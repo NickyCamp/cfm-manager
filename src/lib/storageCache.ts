@@ -2,9 +2,10 @@
 // download them again (2026-11-24: the free plan's 5 GB of cached egress ran out in under a month,
 // mostly the league data files re-downloaded every minute by every server instance).
 //
-// A file is re-checked at most once a minute with If-Modified-Since. Storage answers 304 with no
-// body when it hasn't changed (checked live on league-data), so a check costs almost nothing and a
-// new sync, card art upload or video still shows within about a minute everywhere.
+// A file is re-checked at most once a minute with a HEAD request (its Last-Modified, no body), so a
+// check costs almost nothing and a new sync, card art upload or video still shows within about a
+// minute everywhere. A new version is taken from Vercel's shared data cache when another instance
+// already fetched it (see load()); If-Modified-Since is the fallback.
 
 type Entry = { buf: Buffer; type: string; lastModified: string | null; checkedAt: number; bytes: number };
 
@@ -43,11 +44,59 @@ function request(bucket: string, path: string, isPublic: boolean): { url: string
   return { url: `${base()}/storage/v1/object/authenticated/${bucket}/${p}`, headers: { authorization: `Bearer ${key}`, apikey: key } };
 }
 
+// Objects this size or smaller also go in Vercel's shared data cache (Next.js fetch cache), which
+// stores bodies as base64 inside a 2 MB limit.
+const SHARED_MAX_BYTES = 1_400_000;
+
+/** Last-Modified and size without the body (a HEAD request costs no egress). Null if HEAD isn't usable. */
+async function head(url: string, headers: Record<string, string>): Promise<{ status: number; lastModified: string | null; length: number | null } | null> {
+  try {
+    const res = await fetch(url, { method: "HEAD", headers, cache: "no-store" });
+    const len = res.headers.get("content-length");
+    return { status: res.status, lastModified: res.headers.get("last-modified"), length: len ? Number(len) : null };
+  } catch {
+    return null;
+  }
+}
+
+function forget(key: string, hit: Entry | undefined) {
+  if (hit && entries.get(key) === hit) { total -= hit.bytes; entries.delete(key); }
+}
+
+async function store(key: string, res: Response): Promise<Entry> {
+  const buf = Buffer.from(await res.arrayBuffer());
+  const e: Entry = { buf, type: (res.headers.get("content-type") || "").split(";")[0], lastModified: res.headers.get("last-modified"), checkedAt: Date.now(), bytes: buf.length };
+  remember(key, e);
+  return e;
+}
+
 async function load(key: string, bucket: string, path: string, isPublic: boolean, hit: Entry | undefined): Promise<Entry | null> {
   const { url, headers } = request(bucket, path, isPublic);
-  const h: Record<string, string> = { ...headers };
-  if (hit?.lastModified) h["if-modified-since"] = hit.lastModified;
-  const res = await fetch(url, { headers: h, cache: "no-store" });
+
+  // 2026-11-28: the in-memory copy alone still let ~750 full league-data downloads a day through,
+  // because every new Vercel instance starts empty. So first ask (HEAD, no body) which version is
+  // current, then take that version from Vercel's data cache, shared by all instances: Supabase sends
+  // each version of a file about once instead of once per instance.
+  const h = await head(url, headers);
+  if (h && (h.status === 400 || h.status === 404)) { forget(key, hit); return null; }
+  if (h && h.status === 200 && h.lastModified) {
+    if (hit && hit.lastModified === h.lastModified) {
+      hit.checkedAt = Date.now();
+      touch(key, hit);
+      return hit;
+    }
+    if (h.length !== null && h.length <= SHARED_MAX_BYTES) {
+      // The version in the query only changes cache keys (Supabase ignores it): a new upload is a new entry in
+      // Vercel's cache, and Supabase's CDN can't answer it with the copy it held of the previous version.
+      const res = await fetch(`${url}?v=${encodeURIComponent(h.lastModified)}`, { headers, cache: "force-cache", next: { revalidate: 7 * 86400 } });
+      if (res.ok) return store(key, res);
+    }
+  }
+
+  // Fallback (HEAD unusable, or the file is too big for the shared cache): conditional GET as before.
+  const hh: Record<string, string> = { ...headers };
+  if (hit?.lastModified) hh["if-modified-since"] = hit.lastModified;
+  const res = await fetch(url, { headers: hh, cache: "no-store" });
   if (res.status === 304 && hit) {
     hit.checkedAt = Date.now();
     touch(key, hit);
@@ -55,14 +104,11 @@ async function load(key: string, bucket: string, path: string, isPublic: boolean
   }
   if (res.status === 400 || res.status === 404) {
     // Gone (or never there). Storage answers a missing object with 400 on some routes.
-    if (hit) { total -= hit.bytes; entries.delete(key); }
+    forget(key, hit);
     return null;
   }
   if (!res.ok) throw new Error(`storage ${res.status} for ${bucket}/${path}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  const e: Entry = { buf, type: (res.headers.get("content-type") || "").split(";")[0], lastModified: res.headers.get("last-modified"), checkedAt: Date.now(), bytes: buf.length };
-  remember(key, e);
-  return e;
+  return store(key, res);
 }
 
 /**
