@@ -4,8 +4,10 @@
 //
 // A file is re-checked at most once a minute with a HEAD request (its Last-Modified, no body), so a
 // check costs almost nothing and a new sync, card art upload or video still shows within about a
-// minute everywhere. A new version is taken from Vercel's shared data cache when another instance
+// minute everywhere. A new version is taken from Vercel's shared Runtime Cache when another instance
 // already fetched it (see load()); If-Modified-Since is the fallback.
+
+import { getCache, type RuntimeCache } from "@vercel/functions";
 
 type Entry = { buf: Buffer; type: string; lastModified: string | null; checkedAt: number; bytes: number };
 
@@ -44,9 +46,18 @@ function request(bucket: string, path: string, isPublic: boolean): { url: string
   return { url: `${base()}/storage/v1/object/authenticated/${bucket}/${p}`, headers: { authorization: `Bearer ${key}`, apikey: key } };
 }
 
-// Objects this size or smaller also go in Vercel's shared data cache (Next.js fetch cache), which
-// stores bodies as base64 inside a 2 MB limit.
+// Objects this size or smaller also go in Vercel's Runtime Cache, stored as base64 (2 MB item limit).
 const SHARED_MAX_BYTES = 1_400_000;
+
+type Shared = { b64: string; type: string };
+let runtimeCache: RuntimeCache | null | undefined;
+function sharedCache(): RuntimeCache | null {
+  // Only on Vercel; elsewhere (local dev, GitHub Actions) the in-memory copy above is enough.
+  if (runtimeCache === undefined) {
+    try { runtimeCache = process.env.VERCEL ? getCache({ namespace: "storage" }) : null; } catch { runtimeCache = null; }
+  }
+  return runtimeCache;
+}
 
 /** Last-Modified and size without the body (a HEAD request costs no egress). Null if HEAD isn't usable. */
 async function head(url: string, headers: Record<string, string>): Promise<{ status: number; lastModified: string | null; length: number | null } | null> {
@@ -75,7 +86,7 @@ async function load(key: string, bucket: string, path: string, isPublic: boolean
 
   // 2026-11-28: the in-memory copy alone still let ~750 full league-data downloads a day through,
   // because every new Vercel instance starts empty. So first ask (HEAD, no body) which version is
-  // current, then take that version from Vercel's data cache, shared by all instances: Supabase sends
+  // current, then take that version from Vercel's Runtime Cache, shared by all instances: Supabase sends
   // each version of a file about once instead of once per instance.
   const h = await head(url, headers);
   if (h && (h.status === 400 || h.status === 404)) { forget(key, hit); return null; }
@@ -86,10 +97,36 @@ async function load(key: string, bucket: string, path: string, isPublic: boolean
       return hit;
     }
     if (h.length !== null && h.length <= SHARED_MAX_BYTES) {
-      // The version in the query only changes cache keys (Supabase ignores it): a new upload is a new entry in
-      // Vercel's cache, and Supabase's CDN can't answer it with the copy it held of the previous version.
-      const res = await fetch(`${url}?v=${encodeURIComponent(h.lastModified)}`, { headers, cache: "force-cache", next: { revalidate: 7 * 86400 } });
-      if (res.ok) return store(key, res);
+      // Vercel's Runtime Cache (shared by every instance in the region), keyed by the file's version.
+      // 2026-11-28: Next's fetch cache (force-cache) didn't share anything here: every new instance
+      // still downloaded, so this uses the Runtime Cache API directly.
+      const shared = sharedCache();
+      const sk = `${key}@${h.lastModified}`;
+      if (shared) {
+        try {
+          const v = (await shared.get(sk)) as Shared | null;
+          if (v && typeof v.b64 === "string") {
+            const buf = Buffer.from(v.b64, "base64");
+            const e: Entry = { buf, type: v.type, lastModified: h.lastModified, checkedAt: Date.now(), bytes: buf.length };
+            remember(key, e);
+            return e;
+          }
+        } catch (err) {
+          console.error("runtime cache get", key, (err as Error).message);
+        }
+      }
+      // The version in the query keeps Supabase's CDN from answering with its copy of the previous version.
+      const res = await fetch(`${url}?v=${encodeURIComponent(h.lastModified)}`, { headers, cache: "no-store" });
+      if (res.ok) {
+        const e = await store(key, res);
+        // Supabase's CDN can still hand back the previous version for up to a minute after an upload. Only a
+        // copy that is the version HEAD reported goes in the shared cache (otherwise the next check refetches).
+        if (shared && e.lastModified === h.lastModified) {
+          const v: Shared = { b64: e.buf.toString("base64"), type: e.type };
+          await shared.set(sk, v, { ttl: 7 * 86400, name: key }).catch((err: Error) => console.error("runtime cache set", key, err.message));
+        }
+        return e;
+      }
     }
   }
 
