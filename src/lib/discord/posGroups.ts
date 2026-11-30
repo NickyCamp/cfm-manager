@@ -2,39 +2,93 @@
 
 import { RATING_KEYS, RATING_LABEL, RATING_SHORT } from "../league/ratings";
 
-/** slots: the players a group's ranking uses, as [positions, how many] (e.g. DB = top 3 CBs + top 2 safeties).
- *  0 = the whole active room (QB, RB, TE: Nick, 2026-11-18). */
-export type DiscordPosGroup = { key: string; name: string; label: string; positions: string[]; slots: [string[], number][] };
+/** slots: the players a group's ranking uses, as [positions, starters, backups] (e.g. DB = 3 CBs + 1 backup, 2 safeties + 1).
+ *  Ranking reworked 2026-11-30 (Nick: "the position ranks act a bit buggy"): it used to average the whole QB/RB/TE
+ *  room, so a team with an elite starter and two young backups ranked below a team with one average QB. Now
+ *  every group is starters (full weight) plus its first backups (a quarter weight each); the list still shows
+ *  the whole room. */
+export type DiscordPosGroup = { key: string; name: string; label: string; positions: string[]; slots: [string[], number, number][] };
 
+const OL = ["LT", "LG", "C", "RG", "RT"], DL = ["LEDG", "REDG", "LE", "RE", "DT"], LB = ["SAM", "MIKE", "WILL", "LOLB", "MLB", "ROLB"];
 export const DISCORD_POS_GROUPS: DiscordPosGroup[] = [
-  { key: "qb", name: "QB", label: "Quarterbacks", positions: ["QB"], slots: [[["QB"], 0]] },
-  { key: "rb", name: "RB", label: "Running backs", positions: ["HB", "FB"], slots: [[["HB", "FB"], 0]] },
-  { key: "wr", name: "WR", label: "Wide receivers", positions: ["WR"], slots: [[["WR"], 3]] },
-  { key: "te", name: "TE", label: "Tight ends", positions: ["TE"], slots: [[["TE"], 0]] },
-  { key: "ol", name: "OL", label: "Offensive line", positions: ["LT", "LG", "C", "RG", "RT"], slots: [[["LT", "LG", "C", "RG", "RT"], 5]] },
-  { key: "dl", name: "DL", label: "Defensive line", positions: ["LEDG", "REDG", "LE", "RE", "DT"], slots: [[["LEDG", "REDG", "LE", "RE", "DT"], 4]] },
-  { key: "lb", name: "LB", label: "Linebackers", positions: ["SAM", "MIKE", "WILL", "LOLB", "MLB", "ROLB"], slots: [[["SAM", "MIKE", "WILL", "LOLB", "MLB", "ROLB"], 3]] },
-  { key: "db", name: "DB", label: "Secondary", positions: ["CB", "FS", "SS"], slots: [[["CB"], 3], [["FS", "SS"], 2]] },
-  { key: "cb", name: "CB", label: "Cornerbacks", positions: ["CB"], slots: [[["CB"], 3]] },
-  { key: "s", name: "S", label: "Safeties", positions: ["FS", "SS"], slots: [[["FS", "SS"], 2]] },
-  { key: "kp", name: "K/P", label: "Specialists", positions: ["K", "P", "LS"], slots: [[["K"], 1], [["P"], 1]] },
+  { key: "qb", name: "QB", label: "Quarterbacks", positions: ["QB"], slots: [[["QB"], 1, 1]] },
+  { key: "rb", name: "RB", label: "Running backs", positions: ["HB", "FB"], slots: [[["HB"], 1, 1]] },
+  { key: "wr", name: "WR", label: "Wide receivers", positions: ["WR"], slots: [[["WR"], 3, 2]] },
+  { key: "te", name: "TE", label: "Tight ends", positions: ["TE"], slots: [[["TE"], 1, 1]] },
+  { key: "ol", name: "OL", label: "Offensive line", positions: OL, slots: [[OL, 5, 2]] },
+  { key: "dl", name: "DL", label: "Defensive line", positions: DL, slots: [[DL, 4, 2]] },
+  { key: "lb", name: "LB", label: "Linebackers", positions: LB, slots: [[LB, 3, 1]] },
+  { key: "db", name: "DB", label: "Secondary", positions: ["CB", "FS", "SS"], slots: [[["CB"], 3, 1], [["FS", "SS"], 2, 1]] },
+  { key: "cb", name: "CB", label: "Cornerbacks", positions: ["CB"], slots: [[["CB"], 3, 1]] },
+  { key: "s", name: "S", label: "Safeties", positions: ["FS", "SS"], slots: [[["FS", "SS"], 2, 1]] },
+  { key: "kp", name: "K/P", label: "Specialists", positions: ["K", "P", "LS"], slots: [[["K"], 1, 0], [["P"], 1, 0]] },
 ];
 
-const EMPTY_SLOT = 40; // an unfilled starter spot counts as a 40 OVR
+/** The groups that make up a whole roster, once each (DB covers CB and S), for the roster rank. */
+export const ROSTER_GROUPS = DISCORD_POS_GROUPS.filter((g) => g.key !== "cb" && g.key !== "s");
 
-/** A team's starters in the group (best OVR per slot, practice squad left out) and their average OVR. */
-export function groupStarters<P extends { pos: string; ovr: number; ps: boolean }>(players: P[], g: DiscordPosGroup) {
-  const starters: P[] = [];
-  let sum = 0, n = 0;
-  for (const [pos, count] of g.slots) {
+const EMPTY_SLOT = 40; // an unfilled spot counts as a 40 OVR
+export const BACKUP_WEIGHT = 0.25;
+
+type Rankable = { pos: string; ovr: number; ps: boolean };
+
+/** A team's group: starters (best OVR per slot, practice squad left out), their average, and the score the
+ *  league rank uses (starters full weight, backups a quarter). */
+export function groupStarters<P extends Rankable>(players: P[], g: DiscordPosGroup) {
+  const starters: P[] = [], backups: P[] = [];
+  let sSum = 0, sN = 0, wSum = 0, wN = 0;
+  for (const [pos, count, depth] of g.slots) {
     const room = players.filter((p) => !p.ps && pos.includes(p.pos)).sort((a, b) => b.ovr - a.ovr);
-    const best = count ? room.slice(0, count) : room;
-    const spots = count || Math.max(room.length, 1);
-    starters.push(...best);
-    sum += best.reduce((a, p) => a + p.ovr, 0) + (spots - best.length) * EMPTY_SLOT;
-    n += spots;
+    const s = room.slice(0, count), b = room.slice(count, count + depth);
+    starters.push(...s); backups.push(...b);
+    const sTot = s.reduce((a, p) => a + p.ovr, 0) + (count - s.length) * EMPTY_SLOT;
+    const bTot = b.reduce((a, p) => a + p.ovr, 0) + (depth - b.length) * EMPTY_SLOT;
+    sSum += sTot; sN += count;
+    wSum += sTot + BACKUP_WEIGHT * bTot; wN += count + BACKUP_WEIGHT * depth;
   }
-  return { starters, avg: n ? sum / n : 0 };
+  return { starters, backups, avg: sN ? sSum / sN : 0, score: wN ? wSum / wN : 0 };
+}
+
+/** "3 WR + 2 backups" style note for the rank's footer. */
+export function slotNote(g: DiscordPosGroup) {
+  const s = g.slots.map(([pos, n]) => `${n} ${pos === g.positions ? g.name : pos.join("/")}`).join(" + ");
+  const b = g.slots.reduce((a, [, , d]) => a + d, 0);
+  return `${s}${b ? ` + ${b} backup${b === 1 ? "" : "s"}` : ""}`;
+}
+
+export type BoardRow<T> = { t: T; rank: number; score: number; avg: number };
+
+/** Rank teams by score, ties (to one decimal) sharing a rank. */
+function rankRows<T>(rows: { t: T; score: number; avg: number }[]): BoardRow<T>[] {
+  const sorted = [...rows].sort((a, b) => b.score - a.score || b.avg - a.avg);
+  const out: BoardRow<T>[] = [];
+  sorted.forEach((r, k) => {
+    const prev = out[k - 1];
+    const tie = prev && prev.score.toFixed(1) === r.score.toFixed(1);
+    out.push({ ...r, rank: tie ? prev.rank : k + 1 });
+  });
+  return out;
+}
+
+/** Every team's rank in one group. */
+export function groupBoard<T extends { id: number }>(teams: T[], playersOf: (id: number) => Rankable[], g: DiscordPosGroup) {
+  return rankRows(teams.map((t) => { const s = groupStarters(playersOf(t.id), g); return { t, score: s.score, avg: s.avg }; }));
+}
+
+/** Whole-roster rank (Nick, 2026-11-30: "a team rank for the full roster"): each group's score weighted by its
+ *  number of starters (QB 1, RB 1, WR 3, TE 1, OL 5, DL 4, LB 3, DB 5, K/P 2), plus every group's own rank. */
+export function rosterBoard<T extends { id: number }>(teams: T[], playersOf: (id: number) => Rankable[]) {
+  const weight = (g: DiscordPosGroup) => g.slots.reduce((a, [, n]) => a + n, 0);
+  const boards = ROSTER_GROUPS.map((g) => ({ g, board: groupBoard(teams, playersOf, g) }));
+  const totals = teams.map((t) => {
+    let sum = 0, avg = 0, n = 0;
+    for (const { g, board } of boards) {
+      const r = board.find((x) => x.t.id === t.id)!;
+      sum += r.score * weight(g); avg += r.avg * weight(g); n += weight(g);
+    }
+    return { t, score: sum / n, avg: avg / n };
+  });
+  return { board: rankRows(totals), groups: boards };
 }
 
 // ---------- /players sort: any rating, best to worst or worst to best (Nick, 2026-11-18) ----------
