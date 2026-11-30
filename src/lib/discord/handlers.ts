@@ -5,7 +5,6 @@ import { getLeagueHistory, pastYears } from "@/lib/league/load";
 import { leagueShort, playerSeasons, seasonKey, seasonLabel, seasonLog, seasonRow, seasonsWithGames, totalsText, type SeasonRow } from "@/lib/league/playerSeasons";
 import { realSeasonList } from "@/lib/league/realStats";
 import type { LeagueData, Player, Team } from "@/lib/league/types";
-import { DEV_LABEL } from "@/lib/league/types";
 import { devMark, devName, loadDevEmojis } from "@/lib/discord/devEmoji";
 import {
   capSeason,
@@ -18,10 +17,11 @@ import { leagueCap, projectedLeagueCap } from "@/lib/league/cap";
 import { playoffPicture, recText } from "@/lib/league/playoffs";
 import { askCapHits, recommend, type MarketPlayer } from "@/lib/league/recommend";
 import { standInArt } from "@/lib/league/headshots";
-import { amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, statsImageUrl } from "./cardLink";
+import { amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, statsImageUrl } from "./cardLink";
 import { ODDS, PACK_SIZE, RARITY, cardPoints, luckLabel, openPack, packHits, recordTopPack } from "./packs";
 import { loadPackStats, savePackStats } from "./packStore";
-import { DISCORD_POS_GROUPS, findSortRating, groupStarters, sortRatingChoices, sortValue, type DiscordPosGroup, type PlayerSort } from "./posGroups";
+import { DISCORD_POS_GROUPS, findSortRating, sortRatingChoices, type PlayerSort } from "./posGroups";
+import { playersKey, playersView, type PlayersQuery, type PlayersView } from "./playersView";
 import { comparePlayers, seasonKeyFor, type CompareBy, type CompareView } from "./compare";
 import { STAT_CATS, statLeaders, type StatCat } from "./stats";
 import { pickFact, playerFacts, remember, teamFacts } from "./funfacts";
@@ -505,8 +505,10 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       const dv = String(opt(i, "dev") ?? "");
       const dev = dv !== "" && /^[0-3]$/.test(dv) ? Number(dv) : undefined;
       if (dv !== "" && dev == null) return reply("Pick a dev trait: Normal, Star, Superstar or X-Factor.");
-      if (!t) return { embeds: [leaguePlayersEmbed(d, g, url, footer, sort, dev)] };
-      return { embeds: [groupEmbed(d, t, g, url, footer, sort, dev)] };
+      const q: PlayersQuery = { teamId: t?.id, group: g?.key, dev, sort: sort ? { key: sort.key, dir: sort.dir } : undefined };
+      const v = playersView(d, q);
+      if (!v) return reply("No team by that name.");
+      return { embeds: [playersEmbed(v, url, footer, playersImageUrl(base, lg.slug, playersKey(q), d.pulledAt))] };
     }
     case "rookie": {
       const v = opt(i, "team");
@@ -1150,123 +1152,37 @@ function teamEmbed(d: LeagueData, t: Team, url: Url, footer: Footer): Embed {
   };
 }
 
-/** /players with no team: the league's top 25 rostered players (one position group or everyone) by a rating,
- *  OVR best to worst by default. Free agents left out; practice squad flagged. Nick, 2026-11-18. */
-const LEAGUE_LIST = 25;
-function leaguePlayersEmbed(d: LeagueData, g: DiscordPosGroup | undefined, url: Url, footer: Footer, sort?: PlayerSort, dev?: number): Embed {
-  const s: PlayerSort = sort ?? { ...findSortRating("")!, dir: "desc" };
-  const pool = d.players.filter((p) => p.team > 0 && !p.gone && (!g || g.positions.includes(p.pos)) && (dev == null || (p.dev ?? 0) === dev));
-  const what = `${dev != null ? `${DEV_LABEL[dev]} ` : ""}${g ? g.name : "players"}`;
-  const rated = pool.filter((p) => sortValue(p, s.key) != null);
-  rated.sort((a, b) => {
-    const va = sortValue(a, s.key)!, vb = sortValue(b, s.key)!;
-    return (s.dir === "asc" ? va - vb : vb - va) || b.ovr - a.ovr;
-  });
-  const showVal = s.key !== "ovr";
-  const line = (p: Player, k: number, link: boolean) => {
-    const flags = [p.ps ? "PS" : "", p.ir ? "IR" : p.injury > 0 ? `inj ${p.injury} wk` : ""].filter(Boolean);
-    const yl = p.contract.yearsLeft;
-    return `${k + 1}. ${p.pos} ${link ? `[${fullName(p)}](${url(`/players/${p.id}`)})` : fullName(p)} · ${teamOf(d, p.team)?.abbr || "FA"}`
-      + `${showVal ? ` · ${s.short} **${sortValue(p, s.key)}** · ${p.ovr} OVR` : ` · **${p.ovr}**`}`
-      + `${devMark(p.dev)} · age ${p.age}`
-      + ` · ${money(p.contract.capHit)}, ${yl} yr${yl === 1 ? "" : "s"} left${flags.length ? ` · ${flags.join(" · ")}` : ""}`;
-  };
-  const top = rated.slice(0, LEAGUE_LIST);
-  const head = `${s.dir === "asc" ? "Bottom" : "Top"} ${top.length} of ${rated.length} rostered ${what} league-wide by ${s.label}, `
-    + `${s.dir === "asc" ? "worst to best" : "best to worst"}.${rated.length < pool.length ? `\n-# ${pool.length - rated.length} without ratings in this build left out.` : ""}`;
-  let desc = `${head}\n\n${top.map((p, k) => line(p, k, true)).join("\n")}`;
-  if (desc.length > 4000) desc = `${head}\n\n${top.map((p, k) => line(p, k, false)).join("\n")}`;
-  return {
-    title: `League ${dev != null ? `${DEV_LABEL[dev]} ` : ""}${g ? g.label.toLowerCase() : "players"} by ${s.short}`,
-    url: url("/players"), color: BRAND, footer,
-    description: top.length ? desc : `No rostered ${what} found.`,
-  };
-}
-
-// Every position in depth-chart order, for /players with no group (the whole roster).
-const ALL_POSITIONS = [...new Set(DISCORD_POS_GROUPS.flatMap((x) => x.positions))];
-
-/** /players team [group] [rating] [order]: the team's players (one position group, or the whole roster when the
- *  group is empty), practice squad last. Default order is a depth chart (position, then OVR); with a rating or
- *  order picked it's that rating, best to worst or worst to best. A group also gets its league rank.
- *  Nick, 2026-11-18. */
-function groupEmbed(d: LeagueData, t: Team, g: DiscordPosGroup | undefined, url: Url, footer: Footer, sort?: PlayerSort, dev?: number): Embed {
-  const positions = g?.positions ?? ALL_POSITIONS;
-  const order = (p: Player) => { const k = positions.indexOf(p.pos); return k < 0 ? 99 : k; };
-  const val = (p: Player) => (sort ? sortValue(p, sort.key) : null);
-  // Sorted: missing ratings (older builds) always go last, ties broken by OVR.
-  const bySort = (a: Player, b: Player) => {
-    const va = val(a), vb = val(b);
-    if (va == null || vb == null) return va == null && vb == null ? b.ovr - a.ovr : va == null ? 1 : -1;
-    return (sort!.dir === "asc" ? va - vb : vb - va) || b.ovr - a.ovr;
-  };
-  // The dev filter narrows the list and summary only; the league rank below still uses the whole group.
-  const all = teamPlayers(d, t.id).filter((p) => (!g || g.positions.includes(p.pos)) && (dev == null || (p.dev ?? 0) === dev))
-    .sort((a, b) => Number(a.ps) - Number(b.ps) || (sort ? bySort(a, b) : order(a) - order(b) || b.ovr - a.ovr));
-  const showVal = sort && sort.key !== "ovr";
-  const line = (p: Player, k: number, link = true) => {
-    const flags = [p.ir ? "IR" : p.injury > 0 ? `inj ${p.injury} wk` : ""].filter(Boolean);
-    const yl = p.contract.yearsLeft;
-    const v = val(p);
-    return `${sort ? `${k + 1}. ` : ""}${p.pos} ${link ? `[${fullName(p)}](${url(`/players/${p.id}`)})` : fullName(p)}`
-      + `${showVal ? ` · ${sort!.short} **${v ?? "–"}**` : ""} · ${showVal ? "" : "**"}${p.ovr}${showVal ? " OVR" : "**"}`
-      + `${devMark(p.dev)} · age ${p.age}`
-      + ` · ${money(p.contract.capHit)}, ${yl} yr${yl === 1 ? "" : "s"} left${flags.length ? ` · ${flags.join(" · ")}` : ""}`;
-  };
-  const active = all.filter((p) => !p.ps), ps = all.filter((p) => p.ps);
-  const cap = active.reduce((a, p) => a + p.contract.capHit, 0);
-  const avg = active.length ? Math.round(active.reduce((a, p) => a + p.ovr, 0) / active.length) : 0;
-  const sortNote = sort ? `\n-# Sorted by ${sort.label}, ${sort.dir === "asc" ? "worst to best" : "best to worst"}.` : "";
-  const devNote = dev != null ? ` ${DEV_LABEL[dev]}` : "";
-  const head = active.length
-    ? `${active.length} on the active roster${dev != null ? ` (${DEV_LABEL[dev]} only)` : ""} · avg ${avg} OVR · ${money(cap)} in cap hits this season${sortNote}`
-    : `No${devNote} ${g ? g.name : "players"} on the ${teamLabel(t)} active roster.`;
-  // Where this group ranks: every team's starters in the group by average OVR (Nick, 2026-11-18). Groups only.
-  let rankBlock = "";
-  if (g) {
-    const board = d.teams.map((x) => ({ t: x, ...groupStarters(teamPlayers(d, x.id), g) })).sort((a, b) => b.avg - a.avg);
-    const rankOf = (k: number) => board.findIndex((r) => r.avg.toFixed(1) === board[k].avg.toFixed(1)) + 1; // ties share a rank
-    const me = board.findIndex((r) => r.t.id === t.id);
-    const whole = g.slots.every(([, n]) => n === 0);
-    const starterNote = g.slots.map(([pos, n]) => `${n} ${pos.length > 1 && g.key !== "db" && g.key !== "s" ? g.name : pos.join("/")}`).join(" + ");
-    const show = new Set([0, 1, 2, 3, 4, me - 1, me, me + 1, board.length - 1].filter((k) => k >= 0 && k < board.length));
-    let prev = -1;
-    const rows: string[] = [];
-    for (const k of [...show].sort((a, b) => a - b)) {
-      if (prev >= 0 && k > prev + 1) rows.push("-# …");
-      const r = board[k], mine = k === me;
-      const text = `${rankOf(k)}. ${r.t.abbr} · ${r.avg.toFixed(1)}`;
-      rows.push(mine ? `**▶ ${text}**` : text);
-      prev = k;
-    }
-    const rankHead = whole
-      ? `**League rank: #${rankOf(me)} of ${board.length}** (room avg ${board[me].avg.toFixed(1)} OVR)`
-        + `\n-# Every ${g.name} on each active roster (practice squad left out); an empty room counts as 40.`
-      : `**League rank: #${rankOf(me)} of ${board.length}** (starters avg ${board[me].avg.toFixed(1)} OVR)`
-        + `\n-# Starters: ${starterNote}, best OVR on the active roster; an empty spot counts as 40.`;
-    rankBlock = `${rankHead}\n${rows.join("\n")}\n\n`;
+/** /players (Nick, 2026-11-30: the text list was "a little messy with just words"): a short caption with the
+ *  rank, and the list itself as a picture (playersImage.tsx). Without an image URL (preview.ts) the caption
+ *  gets a plain list instead. What's shown is worked out once in playersView.ts. */
+function playersEmbed(v: PlayersView, url: Url, footer: Footer, image?: string): Embed {
+  const t = v.team;
+  const lines: string[] = [];
+  if (v.board && t) {
+    const me = v.board.find((r) => r.t.id === t.id)!;
+    lines.push(`**League rank: #${me.rank} of ${v.board.length}** in ${v.group!.name} · score ${me.score.toFixed(1)} (starters avg ${me.avg.toFixed(1)} OVR)`);
+  } else if (v.roster) {
+    const r = v.roster;
+    const best = [...r.groups].sort((a, b) => a.rank - b.rank).slice(0, 2), worst = [...r.groups].sort((a, b) => b.rank - a.rank)[0];
+    lines.push(`**Roster rank: #${r.rank} of ${r.of}** · best ${best.map((x) => `${x.g.name} #${x.rank}`).join(", ")} · weakest ${worst.g.name} #${worst.rank}`);
+  } else if (v.league) {
+    lines.push(`${v.sort?.dir === "asc" ? "Bottom" : "Top"} ${v.sections[0].players.length} of ${v.league.total} rostered players by ${v.sort!.label}.`);
   }
-
-  // Player lines, then the practice squad. Discord caps a description at 4,096: if the list doesn't fit with
-  // each name linked (a whole roster usually doesn't), names go unlinked; whatever still doesn't fit is "+N more".
-  const build = (link: boolean) => {
-    let out = `${rankBlock}${head}${active.length ? "\n" : ""}`, shown = 0;
-    const rows = [...active.map((p, k) => line(p, k, link)), ...(ps.length ? ["", "**Practice squad**"] : []), ...ps.map((p, k) => line(p, k, link))];
-    const budget = 4000 - 90; // room for the "+N more" line
-    for (const l of rows) {
-      if (out.length + l.length + 1 > budget) break;
-      out += `\n${l}`;
-      if (l && !l.startsWith("**Practice")) shown++;
+  if (!image) {
+    // Plain list (no picture).
+    for (const s of v.sections) {
+      lines.push("", `**${s.title}**${s.rank ? ` (#${s.rank})` : ""}`);
+      s.players.forEach((p, k) => lines.push(`${v.numbered ? `${k + 1}. ` : ""}${p.pos} ${fullName(p)} **${p.ovr}**${devMark(p.dev)}${!t ? ` · ${teamOf(v.d, p.team)?.abbr || "FA"}` : ""}`));
     }
-    return { out, left: all.length - shown };
-  };
-  let { out: desc, left } = build(true);
-  if (left > 0) ({ out: desc, left } = build(false));
-  if (left > 0) desc += `\n-# +${left} more on the [team page](${url(`/teams/${t.abbr.toLowerCase()}`)}).`;
+    if (v.ps.length) lines.push("", `**Practice squad:** ${v.ps.map((p) => `${p.pos} ${fullName(p)} ${p.ovr}`).join(", ")}`);
+  }
+  let description = lines.join("\n");
+  if (description.length > 4000) description = `${description.slice(0, 3990)}…`;
   return {
-    title: `${teamLabel(t)}: ${dev != null ? `${DEV_LABEL[dev]} ` : ""}${g ? g.label : dev != null ? "players" : "Roster"}${sort ? ` by ${sort.short}` : ""}`,
-    url: url(`/teams/${t.abbr.toLowerCase()}`), color: hexColor(t.primary), footer,
-    description: desc,
+    title: t ? `${teamLabel(t)}: ${v.title}` : v.title,
+    url: t ? url(`/teams/${t.abbr.toLowerCase()}`) : url("/players"), color: t ? hexColor(t.primary) : BRAND, footer,
+    description: description || undefined,
+    ...(image ? { image: { url: image } } : {}),
   };
 }
 
@@ -1517,7 +1433,7 @@ function teamScheduleEmbed(d: LeagueData, t: Team, kick: Kickoffs, url: Url, foo
 }
 
 /** For scripts/discord/preview.ts: the embeds without Discord or the database. */
-export const _preview = { leaguePlayersEmbed, statsEmbed, twsEmbed, playerEmbed, contractEmbed, teamCapEmbed, leagueCapEmbed, teamEmbed, groupEmbed, standingsEmbed, playoffsEmbed, scoresEmbed, weekScheduleEmbed, teamScheduleEmbed, amnestyEmbed, autocompletePlayers: searchPlayers };
+export const _preview = { playersEmbed, playersView, statsEmbed, twsEmbed, playerEmbed, contractEmbed, teamCapEmbed, leagueCapEmbed, teamEmbed, standingsEmbed, playoffsEmbed, scoresEmbed, weekScheduleEmbed, teamScheduleEmbed, amnestyEmbed, autocompletePlayers: searchPlayers };
 
 // ---------- /kickoff: when betting closes on a game (Nick, 2026-11-13) ----------
 // The two teams' managers (linked with /connect) or an admin can set it; once it has

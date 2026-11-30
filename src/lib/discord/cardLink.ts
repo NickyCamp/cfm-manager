@@ -63,3 +63,9 @@ export function compareImageUrl(base: string, slug: string, a: number, b: number
   const exp = expiry(), key = `cmp${a}-${b}-${by}-${view}-${season}`;
   return `${base}/api/discord/compare?l=${encodeURIComponent(slug)}&a=${a}&b=${b}&m=${by}&w=${view}&y=${encodeURIComponent(season)}&e=${exp}&s=${sig(slug, key, exp)}${ver(v)}`;
 }
+
+/** The /players picture. key: playersKey() from playersView.ts (team, group, dev, sort). */
+export function playersImageUrl(base: string, slug: string, key: string, v?: string) {
+  const exp = expiry();
+  return `${base}/api/discord/players?l=${encodeURIComponent(slug)}&k=${encodeURIComponent(key)}&e=${exp}&s=${sig(slug, key, exp)}${ver(v)}`;
+}
