@@ -119,8 +119,11 @@ async function load(key: string, bucket: string, path: string, isPublic: boolean
       const res = await fetch(`${url}?v=${encodeURIComponent(h.lastModified)}`, { headers, cache: "no-store" });
       if (res.ok) {
         const e = await store(key, res);
-        // Supabase's CDN can still hand back the previous version for up to a minute after an upload. Only a
-        // copy that is the version HEAD reported goes in the shared cache (otherwise the next check refetches).
+        // Supabase's CDN can hand back a copy whose Last-Modified doesn't match HEAD's (after two uploads close
+        // together, eml27's history file was re-downloaded on every check for hours, 2026-11-30, though the bytes
+        // were the newest). Same size as HEAD reported = take it as that version; a different size means an
+        // older copy, which stays out of the shared cache and is fetched again on the next check.
+        if (e.lastModified !== h.lastModified && h.length === e.bytes) e.lastModified = h.lastModified;
         if (shared && e.lastModified === h.lastModified) {
           const v: Shared = { b64: e.buf.toString("base64"), type: e.type };
           await shared.set(sk, v, { ttl: 7 * 86400, name: key }).catch((err: Error) => console.error("runtime cache set", key, err.message));
