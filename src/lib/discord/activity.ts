@@ -66,7 +66,49 @@ export type ActivityState = {
   owners?: Record<string, string>;
   /** The seed version whose backfill (pre-/set results, activitySeeds.ts) has been applied. */
   backfilled?: number;
+  /** Fixes commissioners make on the site's Admin → Activity page (activityAdmin.ts). */
+  admin?: ActivityAdmin;
 };
+
+export type SheetRow = { name: string; team: string; ea: string | null; misses: number[]; games?: number[]; left?: boolean };
+export type Sheet = { seasons: string[]; gamesPerSeason: number; count?: number; rows: SheetRow[] };
+/** Weeks are 0-based stage-1 weeks (Madden's), shown 1-based on the site. Each entry says who made it and when. */
+export type ActivityAdmin = {
+  /** The seasons before the bot, edited on the site: used instead of the code seed's rows once set. */
+  sheet?: Sheet;
+  /** A team's new user from `week` on (`name`); games before count for `before` (the old user's EA account).
+   *  `ea`: the new user's EA account, once seen, so he keeps one identity in later seasons. */
+  changes?: { team: string; year: number; week: number; name: string; before?: string | null; ea?: string | null; at: string; by: string }[];
+  /** A team that was a CPU from `from` to `to` (none: still a CPU): its side counts for no one. */
+  cpu?: { team: string; year: number; from: number; to?: number | null; at: string; by: string }[];
+  /** One team's side of one game: played, missed, or counts for no one. */
+  fixes?: { game: string; year: number; team: string; s: "P" | "M" | "none"; at: string; by: string }[];
+  /** EA account (lowercase) → the name a user goes by, from user changes. */
+  names?: Record<string, string>;
+  /** Games to recount on the next run (an edit touched them). */
+  dirty?: string[];
+  log?: { at: string; by: string; text: string }[];
+};
+
+/** The league's sheet for the seasons before the bot: the site's edited copy, else the code seed. */
+export function sheetOf(st: ActivityState | null | undefined): Sheet | null {
+  if (st?.admin?.sheet) return st.admin.sheet;
+  return st?.seed ? { seasons: st.seed.seasons, gamesPerSeason: st.seed.gamesPerSeason, count: st.seed.count, rows: st.seed.rows } : null;
+}
+const regWeek = (wk: string) => { const [s, w] = wk.split(":").map(Number); return s === 1 ? w : -1; };
+/** The admin user change in effect for a team at a week (latest one starting at or before it). */
+function changeAt(st: ActivityState | null | undefined, abbr: string, year: number, week: number) {
+  return (st?.admin?.changes || []).filter((c) => c.team === abbr && c.year === year && week >= 0 && c.week <= week).sort((a, b) => b.week - a.week)[0];
+}
+/** The admin user change that ends before a week: the earliest change after it, whose `before` ran the team then. */
+function changeAfter(st: ActivityState | null | undefined, abbr: string, year: number, week: number) {
+  return (st?.admin?.changes || []).filter((c) => c.team === abbr && c.year === year && week >= 0 && c.week > week).sort((a, b) => a.week - b.week)[0];
+}
+/** Key for an EA account: the name it goes by when an admin set one (a user change), else the account. */
+function keyOfEa(st: ActivityState | null | undefined, ea: string): string {
+  const n = st?.admin?.names?.[ea.toLowerCase()];
+  return n ? `name:${n.toLowerCase()}` : ea.toLowerCase();
+}
 
 const CHANNEL = "activity-tracker-week";
 const TOPIC = "User activity: games played and missed each week. Posted by the bot after every sync and advance.";
@@ -96,12 +138,15 @@ const playedNow = (g: Game) => g.final && g.simmed === false && !g.forced;
 /** The user a team belongs to even while EA shows it as CPU: the name set for the team (seed teamNames),
  *  the last EA user seen running it, or the sheet's EA user for it. */
 function ownerOf(st: ActivityState | null | undefined, t: Team): string {
-  return t.user || st?.seed?.teamNames?.[t.abbr] || st?.owners?.[String(t.id)] || st?.seed?.rows.find((r) => r.team === t.abbr && r.ea && !r.left)?.ea || "";
+  return t.user || st?.seed?.teamNames?.[t.abbr] || st?.owners?.[String(t.id)] || sheetOf(st)?.rows.find((r) => r.team === t.abbr && r.ea && !r.left)?.ea || "";
 }
 /** The user who ran a team before a mid-season change (seed handoffs, e.g. EML's Bucs: Traw → Duffman at Week 8),
  *  for that team's games before the new user's first week; undefined otherwise. */
 function earlierUser(st: ActivityState | null | undefined, d: LeagueData, t: Team, g: Game): string | undefined {
   if (g.stage !== 1) return undefined;
+  const now = changeAt(st, t.abbr, d.season.year, g.week), next = changeAfter(st, t.abbr, d.season.year, g.week);
+  if (now) return now.ea || undefined;
+  if (next?.before) return next.before;
   return st?.seed?.handoffs?.find((h) => h.team === t.abbr && h.year === d.season.year && g.week < h.week)?.before;
 }
 /** Both users of a forced game. Forces are for user games, so a team EA shows as CPU (its user was
@@ -118,6 +163,15 @@ const countedTeams = (st: ActivityState | null | undefined, d: LeagueData, g: Ga
 /** Remembers each team's EA user, so a team that briefly shows as CPU still has one. */
 function noteOwners(st: ActivityState, d: LeagueData) {
   for (const t of d.teams) if (t.user) (st.owners ||= {})[String(t.id)] = t.user;
+  // a team's new user (Admin → Activity): once EA shows his account on the team, he keeps his name in later seasons
+  for (const c of st.admin?.changes || []) {
+    if (c.ea || c.year !== d.season.year) continue;
+    const latest = (st.admin!.changes || []).filter((x) => x.team === c.team && x.year === c.year).sort((a, b) => b.week - a.week)[0];
+    const t = d.teams.find((x) => x.abbr === c.team);
+    if (latest !== c || !t?.user || (c.before && t.user.toLowerCase() === c.before.toLowerCase())) continue;
+    c.ea = t.user;
+    (st.admin!.names ||= {})[t.user.toLowerCase()] = c.name;
+  }
 }
 
 /** Teams whose users get a game played on a forced game: the `activity` pick, or with none picked
@@ -143,17 +197,34 @@ function sameRec(a: Rec | undefined, b: Rec | undefined): boolean {
   return ka.length === kb.length && ka.every((k) => b.by[k] && a.by[k].u === b.by[k].u && a.by[k].s === b.by[k].s);
 }
 
+/** Whether an admin edit or seed rule touches a game (it's recounted in wrapped weeks). */
+const touched = (st: ActivityState | null | undefined, d: LeagueData, g: Game) => cpuSides(st, d, g).length > 0 || fixesOf(st, d, g).length > 0 || Boolean(st?.admin?.dirty?.includes(String(g.id)));
 /** Ids of a game's teams that were a CPU that week (seed cpuWeeks, e.g. EML's Bucs in 2028 Week 6). */
 function cpuSides(st: ActivityState | null | undefined, d: LeagueData, g: Game): string[] {
   if (g.stage !== 1) return [];
-  return (st?.seed?.cpuWeeks || []).filter((c) => c.year === d.season.year && c.week === g.week)
-    .map((c) => d.teams.find((t) => t.abbr === c.team && (t.id === g.home || t.id === g.away))).filter((t): t is Team => Boolean(t)).map((t) => String(t.id));
+  const abbrs = [
+    ...(st?.seed?.cpuWeeks || []).filter((c) => c.year === d.season.year && c.week === g.week).map((c) => c.team),
+    ...(st?.admin?.cpu || []).filter((c) => c.year === d.season.year && g.week >= c.from && (c.to == null || g.week <= c.to)).map((c) => c.team),
+  ];
+  return abbrs.map((a) => d.teams.find((t) => t.abbr === a && (t.id === g.home || t.id === g.away))).filter((t): t is Team => Boolean(t)).map((t) => String(t.id));
 }
+/** The admin's per-side fixes for a game. */
+const fixesOf = (st: ActivityState | null | undefined, d: LeagueData, g: Game) =>
+  (st?.admin?.fixes || []).filter((f) => f.game === String(g.id) && f.year === d.season.year);
 
 /** How a game counts once its week is over (or now, for a game already played); a CPU-week side counts for no one. */
 function judge(d: LeagueData, g: Game, st?: ActivityState | null): Rec {
   const r = judgeRaw(d, g, st);
   for (const k of cpuSides(st, d, g)) delete r.by[k];
+  // a commissioner's fix for one side (Admin → Activity)
+  for (const f of fixesOf(st, d, g)) {
+    const t = d.teams.find((x) => x.abbr === f.team && (x.id === g.home || x.id === g.away));
+    if (!t) continue;
+    const k = String(t.id);
+    if (f.s === "none") { delete r.by[k]; continue; }
+    const u = r.by[k]?.u || earlierUser(st, d, t, g) || ownerOf(st, t);
+    if (u) r.by[k] = { u, s: f.s };
+  }
   return r;
 }
 function judgeRaw(d: LeagueData, g: Game, st?: ActivityState | null): Rec {
@@ -196,15 +267,25 @@ function line(d: LeagueData, g: Game, r: Rec): string {
 
 /** Who a counted game belongs to: the name set for that team (a new user like NO → Lee, whatever EA account
  *  runs it), otherwise the EA user, shown with their sheet name when they have one. */
-function personOf(st: ActivityState, d: LeagueData, teamId: string | number, u: string): { key: string; name: string } {
+function personOf(st: ActivityState, d: LeagueData, teamId: string | number, u: string, wk?: string): { key: string; name: string } {
   const abbr = d.teams.find((t) => String(t.id) === String(teamId))?.abbr;
-  const set = abbr ? st.seed?.teamNames?.[abbr] : undefined;
+  // a commissioner's user change (Admin → Activity): that week on counts for the new user, earlier for the old
+  const w = wk ? regWeek(wk) : -1;
+  const now = abbr ? changeAt(st, abbr, st.season, w) : undefined;
+  if (now) return { key: `name:${now.name.toLowerCase()}`, name: now.name };
+  const next = abbr ? changeAfter(st, abbr, st.season, w) : undefined;
+  if (next?.before) u = next.before;
+  const set = abbr && !next ? st.seed?.teamNames?.[abbr] : undefined;
   if (set) return { key: `name:${set.toLowerCase()}`, name: set };
-  return { key: u.toLowerCase(), name: displayName(st, u) };
+  const key = keyOfEa(st, u);
+  return { key, name: key.startsWith("name:") ? nameOfKey(st, key) : displayName(st, u) };
 }
 /** The name for a key from personOf (history is saved by key). */
 function nameOfKey(st: ActivityState, key: string): string {
-  if (key.startsWith("name:")) return Object.values(st.seed?.teamNames || {}).find((n) => `name:${n.toLowerCase()}` === key) || key.slice(5);
+  if (key.startsWith("name:")) {
+    const names = [...(st.admin?.changes || []).map((c) => c.name), ...Object.values(st.admin?.names || {}), ...Object.values(st.seed?.teamNames || {}), ...(sheetOf(st)?.rows || []).map((r) => r.name)];
+    return names.find((n) => `name:${n.toLowerCase()}` === key) || key.slice(5);
+  }
   return displayName(st, key);
 }
 
@@ -213,7 +294,7 @@ function totals(d: LeagueData, st: ActivityState): Totals {
   const out: Totals = new Map();
   for (const r of Object.values(st.games)) {
     for (const [tid, x] of Object.entries(r.by)) {
-      const who = personOf(st, d, tid, x.u);
+      const who = personOf(st, d, tid, x.u, r.wk);
       const e = out.get(who.key) || { name: who.name, p: 0, m: 0, teams: new Set<string>() };
       if (x.s === "P") e.p++; else e.m++;
       const t = d.teams.find((tt) => String(tt.id) === tid);
@@ -325,50 +406,63 @@ async function refreshTotals(st: ActivityState, d: LeagueData) {
 
 /** How a user shows on the charts: their name from the league's sheet when there is one. */
 function displayName(st: ActivityState, ea: string): string {
-  return st.seed?.rows.find((r) => r.ea && r.ea.toLowerCase() === ea.toLowerCase())?.name || ea;
+  return st.admin?.names?.[ea.toLowerCase()] || sheetOf(st)?.rows.find((r) => r.ea && r.ea.toLowerCase() === ea.toLowerCase())?.name || ea;
 }
 
 /** This season, one row per team (CPU teams included, with no counts). */
 function seasonRows(d: LeagueData, st: ActivityState): ActivityRow[] {
+  const curWk = wkOf(d.season.stage, d.season.week), w = regWeek(curWk);
   const rows = d.teams.map((t) => {
     let played = 0, missed = 0;
-    const set = st.seed?.teamNames?.[t.abbr];
-    // a team with a name set (a new user) counts all its games for that person; otherwise the current EA user's
-    if (t.user || set) for (const r of Object.values(st.games)) { const x = r.by[String(t.id)]; if (x && (set || x.u === t.user)) { if (x.s === "P") played++; else missed++; } }
-    return { user: set || (t.user ? displayName(st, t.user) : "CPU"), team: t, teamAbbr: t.abbr, played, missed };
+    // a CPU right now by an admin's say-so, or a team with no user and no one named for it
+    const cpuNow = (st.admin?.cpu || []).some((c) => c.team === t.abbr && c.year === d.season.year && w >= c.from && (c.to == null || w <= c.to));
+    const named = changeAt(st, t.abbr, st.season, w)?.name || st.seed?.teamNames?.[t.abbr];
+    if (cpuNow || (!t.user && !named)) return { user: "CPU", team: t, teamAbbr: t.abbr, played, missed };
+    // the team's current person (a name set for it, or its EA user); only that person's games of this team count here
+    const me = personOf(st, d, t.id, t.user || "", curWk);
+    for (const r of Object.values(st.games)) {
+      const x = r.by[String(t.id)];
+      if (x && personOf(st, d, t.id, x.u, r.wk).key === me.key) { if (x.s === "P") played++; else missed++; }
+    }
+    return { user: me.name, team: t, teamAbbr: t.abbr, played, missed };
   });
   return rows.sort((a, b) => Number(a.user === "CPU") - Number(b.user === "CPU") || missPct(a) - missPct(b) || a.missed - b.missed || b.played - a.played || a.user.localeCompare(b.user));
 }
 
 /** Every season: the sheet's seasons, then each season the bot counted (this one included). */
 function cycleRows(d: LeagueData, st: ActivityState): { rows: ActivityRow[]; labels: string[] } {
-  const seedN = st.seed?.count || st.seed?.seasons.length || 0;
-  const seedCols = st.seed?.seasons.length || 0;
+  const sheet = sheetOf(st);
+  const seedN = sheet?.count || sheet?.seasons.length || 0;
+  const seedCols = sheet?.seasons.length || 0;
   // this season gets a column once anything counts (or the season is under way), not while it's an empty offseason
   const live = Object.keys(st.games).length > 0 || d.season.stage <= 1;
   const years = [...Object.keys(st.history || {}).map(Number), ...(live ? [st.season] : [])].filter((y, i, a) => a.indexOf(y) === i).sort((a, b) => a - b);
-  const labels = [...(st.seed?.seasons || []), ...years.map((y, i) => `Season ${seedN + i + 1}`)];
+  const labels = [...(sheet?.seasons || []), ...years.map((y, i) => `Season ${seedN + i + 1}`)];
   type P = { key: string; name: string; teamAbbr: string; team?: Team; per: ({ p: number; m: number } | null)[] };
   const people = new Map<string, P>();
   const getKey = (key: string, name: string, abbr: string) => {
     if (!people.has(key)) people.set(key, { key, name, teamAbbr: abbr, per: labels.map(() => null) });
     return people.get(key)!;
   };
-  const get = (ea: string | null, fallback: string, abbr: string) =>
-    ea ? getKey(ea.toLowerCase(), displayName(st, ea), abbr) : getKey(`sheet:${fallback}`.toLowerCase(), fallback, abbr);
-  for (const r of st.seed?.rows || []) {
+  // a sheet row with no EA account goes by its name, so a user an admin names on a team (Admin → Activity) joins it
+  const get = (ea: string | null, name: string, abbr: string) =>
+    ea ? getKey(keyOfEa(st, ea), displayName(st, ea), abbr) : getKey(`name:${name.toLowerCase()}`, name, abbr);
+  for (const r of sheet?.rows || []) {
     const p = get(r.ea, r.name, r.team);
     // games: that column's games when it isn't a full season each (EML's sheet: both seasons in one total)
     // a season with 0 games (a user who wasn't in the league then, e.g. EML's Duffman in Season 2) stays blank
-    r.misses.forEach((m, k) => { const n = r.games?.[k] ?? st.seed!.gamesPerSeason; if (n > 0) p.per[k] = { p: n - m, m }; });
+    r.misses.forEach((m, k) => { const n = r.games?.[k] ?? sheet!.gamesPerSeason; if (n > 0) p.per[k] = { p: n - m, m }; });
   }
+  // the team a named person runs: the latest admin user change, or the seed's teamNames
+  const abbrOf = (key: string) => [...(st.admin?.changes || [])].sort((a, b) => a.year - b.year || a.week - b.week).reverse().find((c) => `name:${c.name.toLowerCase()}` === key)?.team
+    || Object.entries(st.seed?.teamNames || {}).find(([, n]) => `name:${n.toLowerCase()}` === key)?.[0] || "";
   const cur = totals(d, st);
   years.forEach((y, i) => {
     const src: [string, [number, number]][] = y === st.season && !st.history?.[String(y)] ? [...cur].map(([k, e]) => [k, [e.p, e.m]]) : Object.entries(st.history?.[String(y)] || {});
     for (const [k, [pl, mi]] of src) {
       const key = k.toLowerCase();
-      const abbr = key.startsWith("name:") ? Object.entries(st.seed?.teamNames || {}).find(([, n]) => `name:${n.toLowerCase()}` === key)?.[0] || "" : "";
-      const p = getKey(key, nameOfKey(st, key), abbr);
+      const p = getKey(key, nameOfKey(st, key), key.startsWith("name:") ? abbrOf(key) : "");
+      if (key.startsWith("name:") && abbrOf(key)) p.teamAbbr = abbrOf(key);
       p.per[seedCols + i] = { p: pl, m: mi };
     }
   });
@@ -376,7 +470,7 @@ function cycleRows(d: LeagueData, st: ActivityState): { rows: ActivityRow[]; lab
     const t = p.key.startsWith("name:") ? d.teams.find((x) => x.abbr === p.teamAbbr) : d.teams.find((x) => x.user && x.user.toLowerCase() === p.key);
     const played = p.per.reduce((s, x) => s + (x?.p || 0), 0), missed = p.per.reduce((s, x) => s + (x?.m || 0), 0);
     // the sheet's columns count as games / a season's games (EML's sheet: 12 games = 0.7), the bot's seasons as 1 each
-    const seasons = p.per.reduce((s, x, k) => s + (!x || x.p + x.m <= 0 ? 0 : k < seedCols ? (x.p + x.m) / (st.seed!.gamesPerSeason || 17) : 1), 0);
+    const seasons = p.per.reduce((s, x, k) => s + (!x || x.p + x.m <= 0 ? 0 : k < seedCols ? (x.p + x.m) / (sheet!.gamesPerSeason || 17) : 1), 0);
     // newest season first, like the sheet
     return { user: p.name, team: t, teamAbbr: t?.abbr || p.teamAbbr || "—", played, missed, seasons, perSeason: [...p.per].reverse().map((x) => (x ? x.m : null)) };
   }).filter((r) => r.played + r.missed > 0 || r.team);
@@ -397,7 +491,7 @@ async function postCharts(lg: LinkedLeague, st: ActivityState, d: LeagueData): P
     await clearChannel(st.cycleChannelId).catch(() => -1);
     const { rows, labels } = cycleRows(d, st);
     const png = await renderActivity({ title: "Activity: all seasons", subtitle: `${lg.name} · total games played and missed · misses per season`, rows, seasonLabels: labels });
-    await postToChannel(token, st.cycleChannelId, { content: `**Activity over every season**${st.seed ? ` (${st.seed.seasons.join(" and ")} from the league's sheet)` : ""}. Redrawn after each advance.`, allowed_mentions: { parse: [] } }, { data: png, filename: "activity-cycle.png", contentType: "image/png" });
+    await postToChannel(token, st.cycleChannelId, { content: `**Activity over every season**${sheetOf(st)?.seasons.length ? ` (${sheetOf(st)!.seasons.join(" and ")} from the league's sheet)` : ""}. Redrawn after each advance.`, allowed_mentions: { parse: [] } }, { data: png, filename: "activity-cycle.png", contentType: "image/png" });
   }
 }
 
@@ -439,7 +533,9 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
     // counted as played (2026-11-22): it counts as played now (EML 2028 Week 1 MIA @ BUF had no games for either user)
     // (or one with no record at all in a wrapped week)
     // (and a game with a CPU-week side: it may have been counted for a user before)
-    if (!st.wrapped.includes(w) || !(prev ? g.forced || (prev.how === "unknown" && g.final) || cpuSides(st, d, g).length : g.final)) continue;
+    // (an admin edit recounts a counted game in any week, wrapped or not)
+    const done = st.wrapped.includes(w);
+    if (!(prev ? (done && (g.forced || (prev.how === "unknown" && g.final))) || touched(st, d, g) : done && g.final)) continue;
     const next = judge(d, g, st);
     if (prev && sameRec(prev, next)) continue;
     st.games[String(g.id)] = next;
@@ -447,6 +543,8 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
     changed = true; redraw = true;
     notes.push(`recounted ${label(d.teams.find((t) => t.id === g.away))} @ ${label(d.teams.find((t) => t.id === g.home))}`);
   }
+
+  if (st.admin?.dirty) delete st.admin.dirty;
 
   // weeks that are over (the league advanced past them): wrap-up of forces and misses
   const weeks = [...new Set(tracked.map((g) => wkOf(g.stage, g.week)))].filter((w) => rankOf(w) < cur && !st.wrapped.includes(w)).sort((a, b) => rankOf(a) - rankOf(b));
@@ -593,4 +691,28 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
 }
 
 /** For tests. */
-export const _test = { judge, line, countedTeams, totalsEmbed, seasonRows, cycleRows };
+export const _test = { judge, line, countedTeams, totalsEmbed, seasonRows, cycleRows, totals, personOf, noteOwners };
+
+/** A commissioner's edit from the site (Admin → Activity, activityAdmin.ts): under the activity lock, applies
+ *  `edit` to the saved state, logs it, posts a note in #activity-tracker-week, then recounts and redraws. */
+export async function activityAdminRun(slug: string, by: string, edit: (st: ActivityState, d: LeagueData) => string | { error: string }): Promise<{ ok: boolean; text: string }> {
+  const lg0 = await leagueBySlug(slug);
+  if (!lg0 || !readActivity(lg0)) return { ok: false, text: "Activity tracking isn't set up for this league yet: an admin runs /activitychannels in its Discord first." };
+  return withLeagueLock<{ ok: boolean; text: string }>(lg0.id, "activity", { ok: false, text: BUSY }, async () => {
+    const lg = await leagueBySlug(slug);
+    const st = lg ? readActivity(lg) : null;
+    forgetLeagueData(slug);
+    const d = await getLeagueData(slug);
+    if (!lg || !st || !d) return { ok: false, text: "No league data yet." };
+    st.admin ||= {};
+    const res = edit(st, d);
+    if (typeof res !== "string") return { ok: false, text: res.error };
+    st.admin.log = [{ at: new Date().toISOString(), by, text: res }, ...(st.admin.log || [])].slice(0, 100);
+    if (st.channelId) await post(st.channelId, { content: `🛠️ **${by}** (site admin): ${res}` }).catch(() => null);
+    const out = await runActivity(lg, st, d, true);
+    return { ok: true, text: `${res} ${out}` };
+  }).catch((e) => ({ ok: false, text: `Activity failed: ${(e as Error).message}` }));
+}
+
+/** Read-only helpers for the admin page. */
+export const activityView = { judge, personOf, wkOf, regWeek, sheetOf, countedTeams, earlierUser, ownerOf };
