@@ -58,7 +58,9 @@ export type ActivityState = {
     /** Team abbr → the name its games count under from now on, whoever's EA account runs it (a new user, e.g. NO → Lee). */
     teamNames?: Record<string, string>;
     /** Team abbr changed users mid-season: its games before `week` (0-based, regular season) in `year` count for `before` (EA user). */
-    handoffs?: { team: string; year: number; week: number; before: string }[] };
+    handoffs?: { team: string; year: number; week: number; before: string }[];
+    /** Team abbr was a CPU that week (0-based, regular season): its side counts for no one, forced games included. */
+    cpuWeeks?: { team: string; year: number; week: number }[] };
   /** Team id → the last EA user seen running it. A forced game where the user played the other team's CPU
    *  (Nick, 2026-11-21) can sync with that team showing no user; this still gives that user the miss. */
   owners?: Record<string, string>;
@@ -141,8 +143,20 @@ function sameRec(a: Rec | undefined, b: Rec | undefined): boolean {
   return ka.length === kb.length && ka.every((k) => b.by[k] && a.by[k].u === b.by[k].u && a.by[k].s === b.by[k].s);
 }
 
-/** How a game counts once its week is over (or now, for a game already played). */
+/** Ids of a game's teams that were a CPU that week (seed cpuWeeks, e.g. EML's Bucs in 2028 Week 6). */
+function cpuSides(st: ActivityState | null | undefined, d: LeagueData, g: Game): string[] {
+  if (g.stage !== 1) return [];
+  return (st?.seed?.cpuWeeks || []).filter((c) => c.year === d.season.year && c.week === g.week)
+    .map((c) => d.teams.find((t) => t.abbr === c.team && (t.id === g.home || t.id === g.away))).filter((t): t is Team => Boolean(t)).map((t) => String(t.id));
+}
+
+/** How a game counts once its week is over (or now, for a game already played); a CPU-week side counts for no one. */
 function judge(d: LeagueData, g: Game, st?: ActivityState | null): Rec {
+  const r = judgeRaw(d, g, st);
+  for (const k of cpuSides(st, d, g)) delete r.by[k];
+  return r;
+}
+function judgeRaw(d: LeagueData, g: Game, st?: ActivityState | null): Rec {
   const wk = wkOf(g.stage, g.week);
   const users = countedTeams(st, d, g);
   if (g.forced) {
@@ -285,6 +299,7 @@ async function ensureChannel(lg: LinkedLeague, d: LeagueData, repair: boolean): 
       }),
       teamNames: Object.fromEntries(Object.entries(seed.teamNames || {}).map(([nick, name]) => [teamOf(nick)?.abbr || nick, name])),
       ...(seed.handoffs?.length ? { handoffs: seed.handoffs.map((h) => ({ team: teamOf(h.team)?.abbr || h.team, year: h.year, week: h.week - 1, before: h.before })) } : {}),
+      ...(seed.cpuWeeks?.length ? { cpuWeeks: seed.cpuWeeks.map((c) => ({ team: teamOf(c.team)?.abbr || c.team, year: c.year, week: c.week - 1 })) } : {}),
     };
   }
   if (fresh) {
@@ -423,7 +438,8 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
     // also a game a wrap-up left "unknown" (EA never said played or simmed) from before every finished game
     // counted as played (2026-11-22): it counts as played now (EML 2028 Week 1 MIA @ BUF had no games for either user)
     // (or one with no record at all in a wrapped week)
-    if (!st.wrapped.includes(w) || !(prev ? g.forced || (prev.how === "unknown" && g.final) : g.final)) continue;
+    // (and a game with a CPU-week side: it may have been counted for a user before)
+    if (!st.wrapped.includes(w) || !(prev ? g.forced || (prev.how === "unknown" && g.final) || cpuSides(st, d, g).length : g.final)) continue;
     const next = judge(d, g, st);
     if (prev && sameRec(prev, next)) continue;
     st.games[String(g.id)] = next;

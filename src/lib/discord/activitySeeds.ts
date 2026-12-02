@@ -15,11 +15,14 @@ export type SeedRow = { name: string; team: string; misses: number[]; games?: nu
 // user's first week) in `year` count for `before` (the old user's EA account), forced games included; from
 // `week` on, for whoever runs the team. Without this a forced game counts for the team's current user.
 export type Handoff = { team: string; year: number; week: number; before: string };
+// cpuWeeks: weeks (1-based, regular season) a team was a CPU, so its side of that game counts for no one, forced
+// games included. Each such game is recounted on the next run.
+export type CpuWeek = { team: string; year: number; week: number };
 // backfill: results the league set before it used /set, for weeks of the current season the bot didn't count
 // (week is 1-based, regular season; teams by nickname). Applied once per version: each becomes a /set force
 // on the game, and counting starts back at the earliest of these weeks, so that week gets a wrap-up.
 export type Backfill = { week: number; teams: [string, string]; kind: "win" | "sim"; winner?: string };
-export type Seed = { version: number; seasons: string[]; count?: number; gamesPerSeason: number; rows: SeedRow[]; teamNames?: Record<string, string>; backfill?: Backfill[]; handoffs?: Handoff[] };
+export type Seed = { version: number; seasons: string[]; count?: number; gamesPerSeason: number; rows: SeedRow[]; teamNames?: Record<string, string>; backfill?: Backfill[]; handoffs?: Handoff[]; cpuWeeks?: CpuWeek[] };
 
 /** misses: [Season 1, Season 2] */
 const NCL: Seed = {
@@ -76,9 +79,11 @@ const EML: Seed = {
   // v3 2026-12-02 (Nick): Season 1's Bills user left, then "rejoined the league as the buccaneers, so he should have
   // 0 games so far played or missed for season 3, he was replaced during their bye week [Week 7], the old user Traw
   // can stay on the total tracker but the new user should be Duffman going forward, and his old activity from season
-  // 1 should be included as a foundation" (17 games, 3 misses). Traw keeps his EA account (bta-traw) so his 2028
-  // Weeks 1–6 stay his, including the two forced games (Weeks 2 and 6) that had gone to Duffman.
-  handoffs: [{ team: "Buccaneers", year: 2028, week: 8, before: "bta-traw" }],
+  // 1 should be included as a foundation" (17 games, 3 misses), then "Week 6 was when the team became a cpu so that
+  // miss shouldn't count against him". Traw keeps his EA account (bta-traw): 2028 Weeks 1–5 are his (Week 2's
+  // Force Win miss had gone to Duffman); Week 6's Bucs side counts for no one.
+  handoffs: [{ team: "Buccaneers", year: 2028, week: 7, before: "bta-traw" }],
+  cpuWeeks: [{ team: "Buccaneers", year: 2028, week: 6 }],
   // v2 2026-11-25 (Nick): "fix EMLs Season 3 Week 1 tracking because they did not use the bot initially, every
   // other game besides the below was played by users": Week 1 counts, everything played except these two.
   backfill: [
