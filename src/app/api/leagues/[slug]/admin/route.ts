@@ -8,6 +8,7 @@ import { bookKey, ticketsConfig } from "@/lib/tickets";
 import { postPayoutsNow, rebuildMarketChannels, refreshForMarket, refreshGame, syncMarketChannels } from "@/lib/discord/marketChannels";
 import { removeGameChannels, syncGameChannels } from "@/lib/discord/gameChannels";
 import { leagueBySlug } from "@/lib/discord/links";
+import { activityAdminAction } from "@/lib/discord/activityAdmin";
 import { auditRulesOf, parseAbilityRules, parsePositionRules, type AuditRules } from "@/lib/league/audit";
 
 // The site's admin panel (/l/<slug>/admin, Nick 2026-11-14): everything the Discord admin commands do,
@@ -140,6 +141,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       if (!saved.ok) return fail(saved.error || "Couldn't save that.", 500);
       const errs = [...parseAbilityRules(next.abilities).errors, ...parsePositionRules(next.positions.changes).errors];
       return ok(errs.length ? `Saved, but some lines couldn't be read: ${errs.join("; ")}` : "Rules saved. /audit uses them right away.");
+    }
+    case "activity": {
+      // Admin → Activity (activityAdmin.ts): user changes, CPU weeks, one-game fixes, past seasons
+      const r = await activityAdminAction(slug, me, b);
+      return r.ok ? ok(r.text) : fail(r.text);
     }
     case "payouts": return ok(await postPayoutsNow(slug));
     case "marketchannels": return ok(await rebuildMarketChannels(slug));
