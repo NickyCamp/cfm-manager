@@ -5,7 +5,10 @@
 //    his numbers freeze; a returning user can bring his past seasons (EML's Duffman, NCL's Lee, EML's Mega).
 //  - CPU teams: a team that was a CPU from a week (to a week, or still): its side counts for no one (EML's Bucs Week 6).
 //  - Fix one game: each side played, missed, or counts for no one.
-//  - Past seasons: the league's sheet, editable (rows, games and misses per season, columns).
+//  - Past seasons: the league's sheet, editable (rows, games and misses per season, columns), each row linkable
+//    to the user's EA gamertag.
+//  - Users (Nick, 2026-12-02: "include username associated with the teams and nicknames or other names like people
+//    first names … admins can edit or change those too"): every user's name and gamertag; renaming is display only.
 // Everything is saved in leagues.settings.activity.admin (activity.ts reads it), logged, noted in
 // #activity-tracker-week, and the counts and charts are redone right away.
 import type { Game, LeagueData, Team } from "@/lib/league/types";
@@ -26,6 +29,9 @@ export type ActivityAdminData = {
   changes: (NonNullable<ActivityAdmin["changes"]>[number] & { label: string })[];
   cpu: (NonNullable<ActivityAdmin["cpu"]>[number] & { label: string })[];
   fixes: (NonNullable<ActivityAdmin["fixes"]>[number] & { label: string })[];
+  users: { key: string; name: string; tag: string | null; team: string; renamed: boolean }[];
+  /** Every EA gamertag seen in this league's tracking (for linking sheet rows). */
+  tags: string[];
   games: { id: number; w: number; final: boolean; score: string | null; sides: { abbr: string; who: string | null; s: "P" | "M" | null; fix: "P" | "M" | "none" | null }[] }[];
   log: NonNullable<ActivityAdmin["log"]>;
 };
@@ -76,6 +82,10 @@ export async function activityAdminData(slug: string): Promise<ActivityAdminData
     cpu: (st.admin?.cpu || []).map((c) => ({ ...c, label: `${c.team} CPU ${c.year} ${wkLabel(d, c.from)}${c.to == null ? " on" : c.to === c.from ? " only" : ` to ${wkLabel(d, c.to)}`}` })),
     fixes: (st.admin?.fixes || []).map((f) => ({ ...f, label: `${gameName(f.game)} · ${f.team}: ${f.s === "P" ? "played" : f.s === "M" ? "missed" : "doesn't count"}` })),
     games, log: st.admin?.log || [],
+    users: activityView.cycleRows(d, st).rows.filter((r) => r.key).map((r) => ({ key: r.key!, name: r.user, tag: r.tag ?? null, team: r.teamAbbr, renamed: Boolean(st.admin?.display?.[r.key!]) }))
+      .sort((a, b) => a.team.localeCompare(b.team) || a.name.localeCompare(b.name)),
+    tags: [...new Set([...d.teams.map((t) => t.user), ...Object.values(st.owners || {}), ...Object.values(st.games).flatMap((r) => Object.values(r.by).map((x) => x.u))]
+      .filter((x): x is string => Boolean(x)))].sort((a, b) => a.localeCompare(b)),
   };
 }
 
@@ -197,6 +207,17 @@ export async function activityAdminAction(slug: string, by: string, b: Record<st
         if (dupe) return { error: `${dupe.name} is on the sheet twice.` };
         A.sheet = { seasons, gamesPerSeason: per, rows };
         return `Past seasons saved: ${rows.length} user${rows.length === 1 ? "" : "s"}, ${seasons.length ? seasons.join(", ") : "no seasons"}.`;
+      }
+      case "rename": {
+        // the name shown for a user on the charts and totals (display only)
+        const key = String(b.key || "");
+        const person = activityView.cycleRows(d, st).rows.find((r) => r.key === key);
+        if (!person) return { error: "That user isn't on the activity charts." };
+        const name = clean(b.name);
+        const was = person.user;
+        A.display = { ...(A.display || {}) };
+        if (name) A.display[key] = name; else delete A.display[key];
+        return name ? `**${was}** now shows as **${name}**${person.tag ? ` (${person.tag})` : ""}.` : `**${was}** goes back to his usual name.`;
       }
       default:
         return { error: "Unknown activity action." };

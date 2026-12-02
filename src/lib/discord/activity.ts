@@ -85,6 +85,9 @@ export type ActivityAdmin = {
   fixes?: { game: string; year: number; team: string; s: "P" | "M" | "none"; at: string; by: string }[];
   /** EA account (lowercase) → the name a user goes by, from user changes. */
   names?: Record<string, string>;
+  /** Person key (EA account lowercase, or name:<name>) → the name shown for him, set on the site's Users list.
+   *  Display only: it doesn't change whose games are whose. */
+  display?: Record<string, string>;
   /** Games to recount on the next run (an edit touched them). */
   dirty?: string[];
   log?: { at: string; by: string; text: string }[];
@@ -268,6 +271,26 @@ function line(d: LeagueData, g: Game, r: Rec): string {
 /** Who a counted game belongs to: the name set for that team (a new user like NO → Lee, whatever EA account
  *  runs it), otherwise the EA user, shown with their sheet name when they have one. */
 function personOf(st: ActivityState, d: LeagueData, teamId: string | number, u: string, wk?: string): { key: string; name: string } {
+  const p = personRaw(st, d, teamId, u, wk);
+  return { key: p.key, name: shown(st, p.key, p.name) };
+}
+/** The name shown for a person: an admin's rename (Users list), else the one found. */
+const shown = (st: ActivityState | null | undefined, key: string, name: string) => st?.admin?.display?.[key] || name;
+/** A person's EA gamertag (as EA spells it), for the charts: his account, or for a person who goes by a name
+ *  (a team's new user, a returning user), the account linked to that name. Null when none is known. */
+function tagOf(st: ActivityState, d: LeagueData, key: string): string | null {
+  const seen = [...d.teams.map((t) => t.user), ...Object.values(st.owners || {}), ...(sheetOf(st)?.rows || []).map((r) => r.ea),
+    ...(st.admin?.changes || []).map((c) => c.ea), ...Object.values(st.games).flatMap((r) => Object.values(r.by).map((x) => x.u))].filter((x): x is string => Boolean(x));
+  const spelled = (ea: string) => seen.find((u) => u.toLowerCase() === ea.toLowerCase()) || ea;
+  if (!key.startsWith("name:")) return spelled(key);
+  const is = (n: string) => `name:${n.toLowerCase()}` === key;
+  const ea = [...(st.admin?.changes || [])].filter((c) => is(c.name) && c.ea).sort((a, b) => a.year - b.year || a.week - b.week).pop()?.ea
+    || Object.entries(st.admin?.names || {}).find(([, n]) => is(n))?.[0]
+    || (() => { const abbr = Object.entries(st.seed?.teamNames || {}).find(([, n]) => is(n))?.[0]; return abbr ? d.teams.find((t) => t.abbr === abbr)?.user : undefined; })()
+    || sheetOf(st)?.rows.find((r) => is(r.name) && r.ea)?.ea;
+  return ea ? spelled(ea) : null;
+}
+function personRaw(st: ActivityState, d: LeagueData, teamId: string | number, u: string, wk?: string): { key: string; name: string } {
   const abbr = d.teams.find((t) => String(t.id) === String(teamId))?.abbr;
   // a commissioner's user change (Admin → Activity): that week on counts for the new user, earlier for the old
   const w = wk ? regWeek(wk) : -1;
@@ -307,7 +330,8 @@ function totals(d: LeagueData, st: ActivityState): Totals {
 
 function totalsEmbed(d: LeagueData, st: ActivityState): Embed {
   const rows = [...totals(d, st)].sort((a, b) => b[1].m - a[1].m || a[1].name.localeCompare(b[1].name));
-  const lines = rows.map(([, e]) => `**${e.name}** (${[...e.teams].join("/")}): ${e.p} played · ${e.m} missed${e.m ? " ⚠️" : ""}`);
+  // the gamertag beside the name when they differ (Nick, 2026-12-02)
+  const lines = rows.map(([k, e]) => { const tag = tagOf(st, d, k); return `**${e.name}** (${[tag && tag.toLowerCase() !== e.name.toLowerCase() ? tag : "", ...e.teams].filter(Boolean).join(" · ")}): ${e.p} played · ${e.m} missed${e.m ? " ⚠️" : ""}`; });
   return {
     title: `${st.season} activity: games played and missed`,
     color: BRAND,
@@ -424,7 +448,7 @@ function seasonRows(d: LeagueData, st: ActivityState): ActivityRow[] {
       const x = r.by[String(t.id)];
       if (x && personOf(st, d, t.id, x.u, r.wk).key === me.key) { if (x.s === "P") played++; else missed++; }
     }
-    return { user: me.name, team: t, teamAbbr: t.abbr, played, missed };
+    return { user: me.name, tag: t.user || tagOf(st, d, me.key), key: me.key, team: t, teamAbbr: t.abbr, played, missed };
   });
   return rows.sort((a, b) => Number(a.user === "CPU") - Number(b.user === "CPU") || missPct(a) - missPct(b) || a.missed - b.missed || b.played - a.played || a.user.localeCompare(b.user));
 }
@@ -441,7 +465,7 @@ function cycleRows(d: LeagueData, st: ActivityState): { rows: ActivityRow[]; lab
   type P = { key: string; name: string; teamAbbr: string; team?: Team; per: ({ p: number; m: number } | null)[] };
   const people = new Map<string, P>();
   const getKey = (key: string, name: string, abbr: string) => {
-    if (!people.has(key)) people.set(key, { key, name, teamAbbr: abbr, per: labels.map(() => null) });
+    if (!people.has(key)) people.set(key, { key, name: shown(st, key, name), teamAbbr: abbr, per: labels.map(() => null) });
     return people.get(key)!;
   };
   // a sheet row with no EA account goes by its name, so a user an admin names on a team (Admin → Activity) joins it
@@ -472,7 +496,7 @@ function cycleRows(d: LeagueData, st: ActivityState): { rows: ActivityRow[]; lab
     // the sheet's columns count as games / a season's games (EML's sheet: 12 games = 0.7), the bot's seasons as 1 each
     const seasons = p.per.reduce((s, x, k) => s + (!x || x.p + x.m <= 0 ? 0 : k < seedCols ? (x.p + x.m) / (sheet!.gamesPerSeason || 17) : 1), 0);
     // newest season first, like the sheet
-    return { user: p.name, team: t, teamAbbr: t?.abbr || p.teamAbbr || "—", played, missed, seasons, perSeason: [...p.per].reverse().map((x) => (x ? x.m : null)) };
+    return { user: p.name, tag: tagOf(st, d, p.key), key: p.key, team: t, teamAbbr: t?.abbr || p.teamAbbr || "—", played, missed, seasons, perSeason: [...p.per].reverse().map((x) => (x ? x.m : null)) };
   }).filter((r) => r.played + r.missed > 0 || r.team);
   rows.sort((a, b) => missPct(a) - missPct(b) || a.missed - b.missed || a.user.localeCompare(b.user));
   return { rows, labels: [...labels].reverse() };
@@ -715,4 +739,4 @@ export async function activityAdminRun(slug: string, by: string, edit: (st: Acti
 }
 
 /** Read-only helpers for the admin page. */
-export const activityView = { judge, personOf, wkOf, regWeek, sheetOf, countedTeams, earlierUser, ownerOf };
+export const activityView = { judge, personOf, wkOf, regWeek, sheetOf, countedTeams, earlierUser, ownerOf, cycleRows, tagOf };

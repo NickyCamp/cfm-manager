@@ -46,6 +46,9 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
   const [gWeek, setGWeek] = useState(String(lastWeek));
   const weekGames = useMemo(() => D.games.filter((g) => String(g.w) === gWeek), [D.games, gWeek]);
 
+  // users: names shown on the charts
+  const [names, setNames] = useState<Record<string, string>>(() => Object.fromEntries(D.users.map((u) => [u.key, u.name])));
+
   // past seasons
   const [sheet, setSheet] = useState<Sheet>(() => structuredClone(D.sheet || { seasons: [], gamesPerSeason: 17, rows: [] }));
   const setRow = (i: number, patch: Partial<Sheet["rows"][number]>) => setSheet((s) => ({ ...s, rows: s.rows.map((r, k) => (k === i ? { ...r, ...patch } : r)) }));
@@ -62,6 +65,30 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
 
   return (
     <div className="admin-panel">
+      <section className="panel mk-setup">
+        <h3>Users</h3>
+        <p className="muted small">Everyone on the activity charts: the name shown (a first name or nickname) and the EA gamertag beside it. Renaming only changes the name shown, not whose games are whose. To link a past-seasons name to a gamertag, set it under Past seasons.</p>
+        <div className="tbl-wrap">
+          <table className="tbl mk-audit">
+            <thead><tr><th>Team</th><th>Name shown</th><th>Gamertag</th><th></th></tr></thead>
+            <tbody>
+              {D.users.map((u) => (
+                <tr key={u.key}>
+                  <td>{u.team}</td>
+                  <td><input style={{ width: "10em" }} value={names[u.key] ?? ""} maxLength={40} onChange={(e) => setNames((n) => ({ ...n, [u.key]: e.target.value }))} aria-label={`Name for ${u.tag || u.name}`} />{u.renamed && <span className="muted small"> renamed</span>}</td>
+                  <td className="small">{u.tag || <span className="muted">not linked</span>}</td>
+                  <td>
+                    <button className="btn ghost" disabled={busy === `n${u.key}` || (names[u.key] ?? "") === u.name} onClick={() => run(`n${u.key}`, { op: "rename", key: u.key, name: names[u.key] })}>Save</button>
+                    {u.renamed && <button className="btn ghost" disabled={busy === `n${u.key}`} onClick={() => run(`n${u.key}`, { op: "rename", key: u.key, name: "" })}>Reset</button>}
+                    {note(`n${u.key}`)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <section className="panel mk-setup">
         <h3>Change a team&apos;s user</h3>
         <p className="muted small">A new user takes over a team. Games before his first week stay with the old user (forced games too), whose numbers freeze on the all-seasons chart. For a returning user, add his past seasons and they become his starting point.</p>
@@ -182,7 +209,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
         <h3>Past seasons</h3>
         <p className="muted small">
           The league&apos;s own record from before the bot, shown on #activity-tracker-cycle. Each season has games and misses per user; set games to 0 for a season a user wasn&apos;t in.
-          A row with an EA account follows that account; a row without one goes by its name (a user you name in Change a team&apos;s user joins it).
+          Link each row to the user&apos;s EA gamertag so his seasons here and the bot&apos;s seasons add up as one person; a row without one goes by its name (a user you name in Change a team&apos;s user joins it).
           {D.sheetFromCode && " This is the sheet loaded when tracking started; saving here makes this page the one to edit from now on."}
         </p>
         <div className="admin-row">
@@ -194,7 +221,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
           <table className="tbl mk-audit">
             <thead>
               <tr>
-                <th>User</th><th>Team</th>
+                <th>User</th><th>Gamertag</th><th>Team</th>
                 {sheet.seasons.map((s, k) => (
                   <th key={k}>
                     <input style={{ width: "7em" }} value={s} aria-label={`Season ${k + 1} name`} onChange={(e) => setSheet((x) => ({ ...x, seasons: x.seasons.map((y, j) => (j === k ? e.target.value : y)) }))} />
@@ -208,7 +235,8 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
             <tbody>
               {sheet.rows.map((r, i) => (
                 <tr key={i}>
-                  <td><input style={{ width: "8em" }} value={r.name} onChange={(e) => setRow(i, { name: e.target.value })} aria-label="User" />{r.ea && <div className="muted small">EA: {r.ea}</div>}</td>
+                  <td><input style={{ width: "8em" }} value={r.name} onChange={(e) => setRow(i, { name: e.target.value })} aria-label="User" /></td>
+                  <td><input style={{ width: "10em" }} list="act-tags" value={r.ea ?? ""} placeholder="not linked" onChange={(e) => setRow(i, { ea: e.target.value.trim() || null })} aria-label={`${r.name} gamertag`} /></td>
                   <td><select value={r.team} onChange={(e) => setRow(i, { team: e.target.value })} aria-label="Team"><option value="">—</option>{D.teams.map((t) => <option key={t.abbr} value={t.abbr}>{t.abbr}</option>)}</select></td>
                   {sheet.seasons.map((_, k) => (
                     <td key={k} className="num">
@@ -223,6 +251,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
             </tbody>
           </table>
         </div>
+        <datalist id="act-tags">{D.tags.map((t) => <option key={t} value={t} />)}</datalist>
         <div className="admin-row">
           <button className="btn" disabled={busy === "sheet"} onClick={() => run("sheet", { op: "sheet", sheet })}>Save past seasons</button>
           <button type="button" className="btn ghost" onClick={() => setSheet(structuredClone(D.sheet || { seasons: [], gamesPerSeason: 17, rows: [] }))}>Undo edits</button>
