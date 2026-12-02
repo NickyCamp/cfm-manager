@@ -8,12 +8,21 @@
 // whatever EA account runs it. Bump `version` after a change so a league already set up picks it up.
 // games: per column, when a column isn't one full season each (users who joined partway).
 // count: how many league seasons the columns cover, when it isn't one column per season.
-export type SeedRow = { name: string; team: string; misses: number[]; games?: number[]; left?: boolean };
+// ea: the row's EA account when it isn't the team's user at load time (a user who left mid-season keeps his
+// own account, so this season's games he played merge into his row).
+export type SeedRow = { name: string; team: string; misses: number[]; games?: number[]; left?: boolean; ea?: string };
+// handoffs: a team that changed users mid-season. Its games before `week` (1-based, regular season, the new
+// user's first week) in `year` count for `before` (the old user's EA account), forced games included; from
+// `week` on, for whoever runs the team. Without this a forced game counts for the team's current user.
+export type Handoff = { team: string; year: number; week: number; before: string };
+// cpuWeeks: weeks (1-based, regular season) a team was a CPU, so its side of that game counts for no one, forced
+// games included. Each such game is recounted on the next run.
+export type CpuWeek = { team: string; year: number; week: number };
 // backfill: results the league set before it used /set, for weeks of the current season the bot didn't count
 // (week is 1-based, regular season; teams by nickname). Applied once per version: each becomes a /set force
 // on the game, and counting starts back at the earliest of these weeks, so that week gets a wrap-up.
 export type Backfill = { week: number; teams: [string, string]; kind: "win" | "sim"; winner?: string };
-export type Seed = { version: number; seasons: string[]; count?: number; gamesPerSeason: number; rows: SeedRow[]; teamNames?: Record<string, string>; backfill?: Backfill[] };
+export type Seed = { version: number; seasons: string[]; count?: number; gamesPerSeason: number; rows: SeedRow[]; teamNames?: Record<string, string>; backfill?: Backfill[]; handoffs?: Handoff[]; cpuWeeks?: CpuWeek[] };
 
 /** misses: [Season 1, Season 2] */
 const NCL: Seed = {
@@ -64,9 +73,17 @@ const NCL: Seed = {
  *  Users who joined partway have fewer games; the sheet only gives their total, so the short season is taken
  *  to be Season 1 (Sammy's 12 games are Season 2: he has no Season 1). No 49ers row: that user left (Mega is
  *  the new one). No Rams row: CPU team. */
-const r = (name: string, team: string, s1: number, s2: number, games: [number, number] = [17, 17]): SeedRow => ({ name, team, misses: [s1, s2], games });
+const r = (name: string, team: string, s1: number, s2: number, games: [number, number] = [17, 17], more: Partial<SeedRow> = {}): SeedRow => ({ name, team, misses: [s1, s2], games, ...more });
 const EML: Seed = {
-  version: 2,
+  version: 3,
+  // v3 2026-12-02 (Nick): Season 1's Bills user left, then "rejoined the league as the buccaneers, so he should have
+  // 0 games so far played or missed for season 3, he was replaced during their bye week [Week 7], the old user Traw
+  // can stay on the total tracker but the new user should be Duffman going forward, and his old activity from season
+  // 1 should be included as a foundation" (17 games, 3 misses), then "Week 6 was when the team became a cpu so that
+  // miss shouldn't count against him". Traw keeps his EA account (bta-traw): 2028 Weeks 1–5 are his (Week 2's
+  // Force Win miss had gone to Duffman); Week 6's Bucs side counts for no one.
+  handoffs: [{ team: "Buccaneers", year: 2028, week: 7, before: "bta-traw" }],
+  cpuWeeks: [{ team: "Buccaneers", year: 2028, week: 6 }],
   // v2 2026-11-25 (Nick): "fix EMLs Season 3 Week 1 tracking because they did not use the bot initially, every
   // other game besides the below was played by users": Week 1 counts, everything played except these two.
   backfill: [
@@ -85,7 +102,8 @@ const EML: Seed = {
     r("MAYHEM", "Seahawks", 1, 1), r("BRYCE", "Texans", 1, 1), r("JORDAN", "Vikings", 1, 1, [7, 17]), r("CODY", "Eagles", 0, 3),
     r("ORDO", "Patriots", 1, 2), r("CHARON", "Commanders", 1, 2), r("SHON", "Saints", 0, 4), r("SUPE", "Chargers", 1, 3),
     r("SAM", "Colts", 1, 3), r("GENZY", "Giants", 2, 3), r("JOEY", "Jaguars", 3, 2), r("DECK", "Dolphins", 2, 3),
-    r("MAINE", "Panthers", 1, 5), r("TRAW", "Buccaneers", 1, 5), r("RED", "Cowboys", 3, 3, [12, 17]), r("KENNY", "Lions", 4, 4),
+    r("MAINE", "Panthers", 1, 5), r("TRAW", "Buccaneers", 1, 5, [17, 17], { left: true, ea: "bta-traw" }),
+    r("DUFFMAN", "Buccaneers", 3, 0, [17, 0]), r("RED", "Cowboys", 3, 3, [12, 17]), r("KENNY", "Lions", 4, 4),
     r("SAL", "Steelers", 5, 5, [15, 17]), r("YUNGLAW", "Titans", 0, 6, [2, 17]),
   ],
 };
