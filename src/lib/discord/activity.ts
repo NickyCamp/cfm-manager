@@ -52,11 +52,13 @@ export type ActivityState = {
   seasonChannelId?: string;
   cycleChannelId?: string;
   /** The seasons before the bot, from the league's sheet: each row's EA user is the team's user when it was loaded. */
-  seed?: { version?: number; seasons: string[]; gamesPerSeason: number; rows: { name: string; team: string; ea: string | null; misses: number[]; games?: number[] }[];
+  seed?: { version?: number; seasons: string[]; gamesPerSeason: number; rows: { name: string; team: string; ea: string | null; misses: number[]; games?: number[]; left?: boolean }[];
     /** League seasons the sheet covers when its columns aren't one per season (EML: one "Seasons 1–2" total). */
     count?: number;
     /** Team abbr → the name its games count under from now on, whoever's EA account runs it (a new user, e.g. NO → Lee). */
-    teamNames?: Record<string, string> };
+    teamNames?: Record<string, string>;
+    /** Team abbr changed users mid-season: its games before `week` (0-based, regular season) in `year` count for `before` (EA user). */
+    handoffs?: { team: string; year: number; week: number; before: string }[] };
   /** Team id → the last EA user seen running it. A forced game where the user played the other team's CPU
    *  (Nick, 2026-11-21) can sync with that team showing no user; this still gives that user the miss. */
   owners?: Record<string, string>;
@@ -92,7 +94,13 @@ const playedNow = (g: Game) => g.final && g.simmed === false && !g.forced;
 /** The user a team belongs to even while EA shows it as CPU: the name set for the team (seed teamNames),
  *  the last EA user seen running it, or the sheet's EA user for it. */
 function ownerOf(st: ActivityState | null | undefined, t: Team): string {
-  return t.user || st?.seed?.teamNames?.[t.abbr] || st?.owners?.[String(t.id)] || st?.seed?.rows.find((r) => r.team === t.abbr && r.ea)?.ea || "";
+  return t.user || st?.seed?.teamNames?.[t.abbr] || st?.owners?.[String(t.id)] || st?.seed?.rows.find((r) => r.team === t.abbr && r.ea && !r.left)?.ea || "";
+}
+/** The user who ran a team before a mid-season change (seed handoffs, e.g. EML's Bucs: Traw → Duffman at Week 8),
+ *  for that team's games before the new user's first week; undefined otherwise. */
+function earlierUser(st: ActivityState | null | undefined, d: LeagueData, t: Team, g: Game): string | undefined {
+  if (g.stage !== 1) return undefined;
+  return st?.seed?.handoffs?.find((h) => h.team === t.abbr && h.year === d.season.year && g.week < h.week)?.before;
 }
 /** Both users of a forced game. Forces are for user games, so a team EA shows as CPU (its user was
  *  taken off so the other user could play its CPU, a common force-win setup) still counts for its user. */
@@ -101,7 +109,9 @@ function forcedTeams(st: ActivityState | null | undefined, d: LeagueData, g: Gam
     .map((t) => ({ ...t, user: ownerOf(st, t) })).filter((t) => t.user);
 }
 /** Teams a game counts for: forced games include a user team EA shows as CPU (see forcedTeams). */
-const countedTeams = (st: ActivityState | null | undefined, d: LeagueData, g: Game) => (g.forced ? forcedTeams(st, d, g) : userTeams(d, g));
+// A team that changed users mid-season counts its earlier games for the user who ran it then.
+const countedTeams = (st: ActivityState | null | undefined, d: LeagueData, g: Game) =>
+  (g.forced ? forcedTeams(st, d, g) : userTeams(d, g)).map((t) => { const b = earlierUser(st, d, t, g); return b ? { ...t, user: b } : t; });
 
 /** Remembers each team's EA user, so a team that briefly shows as CPU still has one. */
 function noteOwners(st: ActivityState, d: LeagueData) {
@@ -270,9 +280,11 @@ async function ensureChannel(lg: LinkedLeague, d: LeagueData, repair: boolean): 
       rows: seed.rows.map((r) => {
         const t = teamOf(r.team);
         // a user who has left keeps his sheet numbers under his name, tied to no EA account
-        return { name: r.name, team: t?.abbr || r.team, ea: r.left ? null : (t?.user || null), misses: r.misses, ...(r.games ? { games: r.games } : {}) };
+        // (unless the row names his own EA account: EML's Traw, whose 2028 games before he left stay his)
+        return { name: r.name, team: t?.abbr || r.team, ea: r.ea ?? (r.left ? null : (t?.user || null)), misses: r.misses, ...(r.games ? { games: r.games } : {}), ...(r.left ? { left: true } : {}) };
       }),
       teamNames: Object.fromEntries(Object.entries(seed.teamNames || {}).map(([nick, name]) => [teamOf(nick)?.abbr || nick, name])),
+      ...(seed.handoffs?.length ? { handoffs: seed.handoffs.map((h) => ({ team: teamOf(h.team)?.abbr || h.team, year: h.year, week: h.week - 1, before: h.before })) } : {}),
     };
   }
   if (fresh) {
@@ -332,7 +344,8 @@ function cycleRows(d: LeagueData, st: ActivityState): { rows: ActivityRow[]; lab
   for (const r of st.seed?.rows || []) {
     const p = get(r.ea, r.name, r.team);
     // games: that column's games when it isn't a full season each (EML's sheet: both seasons in one total)
-    r.misses.forEach((m, k) => { p.per[k] = { p: (r.games?.[k] ?? st.seed!.gamesPerSeason) - m, m }; });
+    // a season with 0 games (a user who wasn't in the league then, e.g. EML's Duffman in Season 2) stays blank
+    r.misses.forEach((m, k) => { const n = r.games?.[k] ?? st.seed!.gamesPerSeason; if (n > 0) p.per[k] = { p: n - m, m }; });
   }
   const cur = totals(d, st);
   years.forEach((y, i) => {
