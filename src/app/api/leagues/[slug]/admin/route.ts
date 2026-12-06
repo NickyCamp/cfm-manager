@@ -5,7 +5,7 @@ import { forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import { awardDef, LEGACY_AWARD_KEYS, legacyAwardWinners, marketBook } from "@/lib/league/markets";
 import { correctAwardBets, isCommissioner, memberNames, setCloseTime, settleFinished, verifyKickoff, viewer } from "@/lib/marketStore";
 import { bookKey, ticketsConfig } from "@/lib/tickets";
-import { postPayoutsNow, rebuildMarketChannels, refreshForMarket, refreshGame, syncMarketChannels } from "@/lib/discord/marketChannels";
+import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshForMarket, refreshGame, syncMarketChannels } from "@/lib/discord/marketChannels";
 import { removeGameChannels, syncGameChannels } from "@/lib/discord/gameChannels";
 import { leagueBySlug } from "@/lib/discord/links";
 import { activityAdminAction } from "@/lib/discord/activityAdmin";
@@ -44,6 +44,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       if (perBet !== undefined) patch.perBet = perBet || null;
       if (perUser !== undefined) patch.perUserWeek = perUser || null;
       const e = await saveSetting("betCaps", patch);
+      if (!e) await refreshMarketGuide(slug).catch(() => {});
       return e ? fail(e, 500) : ok("Bet caps saved.");
     }
     case "economy": {
@@ -54,6 +55,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       if (floor !== undefined) patch.floor = floor / 100;
       if (fee !== undefined) patch.cashoutFee = fee / 100;
       const e = await saveSetting("economy", patch);
+      if (!e) await refreshMarketGuide(slug).catch(() => {});
       return e ? fail(e, 500) : ok("House rules saved.");
     }
     case "apply":

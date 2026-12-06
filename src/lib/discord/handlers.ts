@@ -36,7 +36,7 @@ import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures,
 import { marketBook, withAwardPlayers } from "@/lib/league/markets";
 import { kickoffProblem, parseKickoff, parseKickoffPast, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
 import { bookKey, discordOfUser, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
-import { postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels } from "./marketChannels";
+import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels } from "./marketChannels";
 import { isLeagueAdmin, NOT_ADMIN } from "./admin";
 import { discordStreams, parseLink, writeDiscordStream, writeStreamLink } from "@/lib/streamStore";
 import { activeLinks, liveStatus, PLATFORM_NAME, streamUrl, type LiveInfo, type StreamLink } from "@/lib/streams";
@@ -627,12 +627,12 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "economy": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
       if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
-      return reply(await economyCmd(i, lg), false);
+      { const r = await economyCmd(i, lg); await refreshMarketGuide(lg.slug).catch(() => {}); return reply(r, false); }
     }
     case "betcap": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
       if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
-      return reply(await betCapCmd(i, lg), false);
+      { const r = await betCapCmd(i, lg); await refreshMarketGuide(lg.slug).catch(() => {}); return reply(r, false); }
     }
     case "payouts": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
