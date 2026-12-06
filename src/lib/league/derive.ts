@@ -28,6 +28,11 @@ export function weekTitle(d: LeagueData, stage: number, week: number) {
   return d.weeks.find((w) => w.stage === stage && w.week === week)?.title || (stage === 0 ? `Preseason Week ${week + 1}` : `Week ${week + 1}`);
 }
 
+/** Week prefix for Discord game channel names (Nick, 2026-12-06): "week-9", "wild-card", "super-bowl". */
+export function weekChannelPrefix(d: LeagueData, g: { stage: number; week: number }) {
+  return weekTitle(d, g.stage, g.week).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
 /** The week the scores page opens on: the current week if any game is final, otherwise the last week with a final. */
 export function defaultScoresWeek(d: LeagueData): { stage: number; week: number } {
   const cur = d.games.filter((g) => g.stage === d.season.stage && g.week === d.season.week);

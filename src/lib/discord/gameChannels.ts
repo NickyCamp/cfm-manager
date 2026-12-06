@@ -22,6 +22,7 @@ import { weekIndex } from "./matchup";
 import { channelGone, dc, sleep } from "./rest";
 import { withLeagueLock } from "./lock";
 import { postBoxScore } from "./gameFinals";
+import { channelNameFor, forcedFor, rename } from "./forceResult";
 
 /** True only when Discord says the channel is gone. If Discord can't say (rate limit, outage), assume it's
  *  still there: recreating on a hiccup is what leaves duplicate channels behind. */
@@ -33,7 +34,7 @@ const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").
 /** finalPostedAt: when the box score went up (gameFinals.ts); closedAt: when the channel was deleted 12 hours later
  *  (closedName keeps its last name for /set). Closed channels stay listed so /gamechannels never rebuilds them. */
 /** scoreName/renamed: the channel's final-score name and whether Discord took the rename yet. */
-export type GameChannel = { channelId: string; messageId: string | null; final?: boolean; finalPostedAt?: string; closedAt?: string; closedName?: string; scoreName?: string; renamed?: boolean };
+export type GameChannel = { channelId: string; messageId: string | null; name?: string; final?: boolean; finalPostedAt?: string; closedAt?: string; closedName?: string; scoreName?: string; renamed?: boolean };
 type WeekChannels = { categoryId: string; name: string; games: Record<string, GameChannel>; closedAt?: string };
 /** One category per week built, keyed "year:stage:week". finalsAt: the last after-sync box score pass. */
 export type GameChannels = { weeks: Record<string, WeekChannels>; finalsAt?: string };
@@ -50,7 +51,6 @@ export function readGameChannels(raw: unknown): GameChannels {
   if (v.categoryId && v.weekKey) return { weeks: { [v.weekKey]: { categoryId: v.categoryId, name: "", games: v.games || {} } } };
   return { weeks: {} };
 }
-const slugName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 90);
 const record = (t: Team) => `${t.rec.w}-${t.rec.l}${t.rec.t ? `-${t.rec.t}` : ""}`;
 
 async function saveState(leagueId: string, state: GameChannels) {
@@ -182,6 +182,7 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
   const roles = await teamRoles(guildId, d.teams);
   const closes = await closeTimes(lg.id, d.season.year).catch(() => new Map<number, { closeAt: string }>());
 
+  const forced = forcedFor(lg.settings, d.season.year);
   let created = 0, updated = 0;
   for (const g of games) {
     if (closed(g)) continue;
@@ -190,13 +191,14 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
     if (gc && (await surelyGone(gc.channelId))) gc = undefined as unknown as GameChannel;
     const c = closes.get(g.id);
     const embed = gameEmbed(slug, d, g, a, h, ids, c ? fmtET(c.closeAt) : undefined);
+    const want = channelNameFor(d, g, a, h, forced[String(g.id)]);
     if (!gc) {
       const ch = await dc("POST", `/guilds/${guildId}/channels`, {
-        name: slugName(`${a.name}-at-${h.name}`), type: 0, parent_id: state.categoryId,
+        name: want, type: 0, parent_id: state.categoryId,
         topic: `${title}: ${a.abbr} (${a.user || "CPU"}) at ${h.abbr} (${h.user || "CPU"}) · schedule your game here`,
       });
       if (!ch.ok) { await saveState(lg.id, all); return ch.status === 403 ? "The bot needs the Manage Channels permission in this server." : `Discord said ${ch.status} creating a game channel.`; }
-      gc = { channelId: String(ch.data.id), messageId: null };
+      gc = { channelId: String(ch.data.id), messageId: null, name: want };
       state.games[String(g.id)] = gc;
       // The opening message tags both teams' server roles (@Eagles @Saints; Nick, 2026-11-14), falling
       // back to the manager's linked Discord account for a team with no role. Only this once; edits don't ping.
@@ -211,6 +213,8 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
       created++;
       await sleep(300);
     } else if (gc.messageId) {
+      // channels made before the week prefix (Nick, 2026-12-06) get it on a refresh; final ones get it with the score name
+      if (!g.final && gc.name !== want && ["ok", "same"].includes(await rename(gc.channelId, want, "week prefix"))) gc.name = want;
       // Keep it current (kickoff, records, final score); the chart link is re-signed each time.
       const r = await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [embed], allowed_mentions: { parse: [] } });
       if (r.ok) updated++;

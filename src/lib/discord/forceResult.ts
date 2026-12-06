@@ -8,7 +8,7 @@
 // like any simmed game, and its game and prop markets close and settle void (every stake back).
 // The game's channel is renamed (e.g. eagles-at-saints-force-win-eagles) and gets a note.
 import { getLeagueData, forgetLeagueData } from "@/lib/league/load";
-import { weekTitle } from "@/lib/league/derive";
+import { weekChannelPrefix, weekTitle } from "@/lib/league/derive";
 import { marketBook } from "@/lib/league/markets";
 import type { Game, LeagueData, Team } from "@/lib/league/types";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
@@ -38,9 +38,10 @@ export function forcedFor(settings: Record<string, unknown> | null | undefined, 
   return ((settings?.forcedGames as ForcedGames | undefined) || {})[String(year)] || {};
 }
 
-/** "eagles-at-saints", plus "-force-win-eagles" / "-force-loss-saints" / "-force-sim" when forced. */
-export function channelNameFor(a: Team, h: Team, f?: { kind: ForceKind; team?: number }): string {
-  const base = slugName(`${a.name}-at-${h.name}`);
+/** "week-9-eagles-at-saints", plus "-force-win-eagles" / "-force-loss-saints" / "-force-sim" when forced.
+ *  Week prefix: Nick, 2026-12-06. */
+export function channelNameFor(d: LeagueData, g: { stage: number; week: number }, a: Team, h: Team, f?: { kind: ForceKind; team?: number }): string {
+  const base = slugName(`${weekChannelPrefix(d, g)}-${a.name}-at-${h.name}`);
   if (!f || f.kind === "played") return base.slice(0, 100);
   const who = f.team === a.id ? a : f.team === h.id ? h : undefined;
   // disconnect winner (Nick, 2026-11-22): eagles-at-saints-disconnect-win-eagles
@@ -96,7 +97,7 @@ export function setChoices(lg: LinkedLeague, d: LeagueData, sub: string | undefi
     .map(({ g, channelId, category }) => {
       const a = teamOf(d, g.away)!, h = teamOf(d, g.home)!;
       const f = forced[String(g.id)];
-      const ch = channelId ? `#${channelNameFor(a, h, f)}` : `${a.name} at ${h.name} (no channel)`;
+      const ch = channelId ? `#${channelNameFor(d, g, a, h, f)}` : `${a.name} at ${h.name} (no channel)`;
       return { name: `${category} · ${ch}${f ? ` · ${describeForce(d, f)}` : ""}`.slice(0, 100), value: String(g.id), key: `${a.city} ${a.name} ${a.abbr} ${h.city} ${h.name} ${h.abbr}` };
     })
     .filter((x) => !n || norm(x.key + x.name).includes(n))
@@ -225,7 +226,7 @@ export async function setForce(lg: LinkedLeague, d: LeagueData, a: { game: unkno
   let note = " This game has no open channel (not made yet, or closed after its box score).";
   const ch = pick.channelId;
   if (ch) {
-    const name = channelNameFor(away, home, f);
+    const name = channelNameFor(d, g, away, home, f);
     note = renameNote(await rename(ch, name), ch, name);
     if (!prev || prev.kind !== f.kind || prev.team !== f.team || JSON.stringify(prev.activity) !== JSON.stringify(f.activity)) {
       const actLine = acts.length ? ` For activity it counts as a game played for ${acts.map((t) => `**${t.city} ${t.name}**${t.user ? ` (${t.user})` : ""}`).join(" and ")}.`
@@ -256,7 +257,7 @@ async function setDisconnect(lg: LinkedLeague, d: LeagueData, pick: Pick, by: st
   const winLine = winner ? ` Winner set in game: **${winner.city} ${winner.name}** (for tracking; both users still get credit).` : "";
   let note = " This game has no open channel (not made yet, or closed after its box score).";
   if (pick.channelId) {
-    const name = channelNameFor(away, home, f);
+    const name = channelNameFor(d, g, away, home, f);
     note = renameNote(await rename(pick.channelId, name), pick.channelId, name);
     if (prev?.kind !== "dc") {
       await dc("POST", `/channels/${pick.channelId}/messages`, { content: `🔌 An admin marked this game as a **disconnect**: it won't be replayed, so ${users.length ? users.map((t) => `**${t.user}** (${t.abbr})`).join(" and ") : "both users"} get credit for playing it, even if it sims. Bets on it are voided (stakes come back).${winLine}${prev ? ` (Replaces the ${describeForce(d, prev)}.)` : ""}`, allowed_mentions: { parse: [] } });
@@ -280,7 +281,7 @@ async function setPlayed(lg: LinkedLeague, d: LeagueData, pick: Pick, by: string
   await saveForced(lg, d.season.year, g.id, f);
   let note = "";
   if (pick.channelId) {
-    if (prev) { const name = channelNameFor(away, home); note = renameNote(await rename(pick.channelId, name), pick.channelId, name); }
+    if (prev) { const name = channelNameFor(d, g, away, home); note = renameNote(await rename(pick.channelId, name), pick.channelId, name); }
     await dc("POST", `/channels/${pick.channelId}/messages`, { content: `✅ An admin marked this game as **played** by both users (EA didn't report it before the advance). Bets on it stand.${prev ? ` (Replaces the ${describeForce(d, prev)}.)` : ""}`, allowed_mentions: { parse: [] } });
   }
   const users = [away, home].filter((t) => t.user).map((t) => `${t.abbr} (${t.user})`);
@@ -301,7 +302,7 @@ export async function removeForce(lg: LinkedLeague, d: LeagueData, a: { game: un
   let note = "";
   const ch = candidates(lg, d).find((x) => x.g.id === g.id)?.channelId || null;
   if (ch) {
-    const name = channelNameFor(away, home);
+    const name = channelNameFor(d, g, away, home);
     note = renameNote(await rename(ch, name), ch, name);
     await dc("POST", `/channels/${ch}/messages`, { content: `↩️ An admin removed the **${describeForce(d, f)}** on this game.`, allowed_mentions: { parse: [] } });
   }

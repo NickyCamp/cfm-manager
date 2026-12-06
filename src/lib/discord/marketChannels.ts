@@ -11,7 +11,7 @@
 // from the /marketchannels command. The bot needs Manage Channels in the server.
 import { createHash } from "node:crypto";
 import { getLeagueData } from "@/lib/league/load";
-import { marketBook } from "@/lib/league/markets";
+import { marketBook, marketWeekGames } from "@/lib/league/markets";
 import { chanceText, prices, type Market } from "@/lib/league/marketTypes";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { fmtET, marketsForDiscord, settleFinished } from "@/lib/marketStore";
@@ -27,12 +27,13 @@ import { botOnly, minimalLock } from "./tradeChannels";
  *  still there: recreating on a hiccup is what leaves duplicate channels behind. */
 const surelyGone = (id: string) => channelGone(id).catch(() => false);
 import type { Game, LeagueData, Team } from "@/lib/league/types";
-import { weekTitle } from "@/lib/league/derive";
+import { weekChannelPrefix, weekTitle } from "@/lib/league/derive";
 
 const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").replace(/\/$/, "");
 
 type Entry = { messageId: string; sig: string };
-type GameChannel = { channelId: string; messageId: string | null; entries?: Record<string, Entry> };
+/** name: the channel name the bot last gave it (renamed once when the "week-9-" prefix came in). */
+type GameChannel = { channelId: string; messageId: string | null; entries?: Record<string, Entry>; name?: string; week?: number };
 export type MarketChannels = {
   categoryId: string;
   feedChannelId?: string;
@@ -57,8 +58,11 @@ async function saveState(leagueId: string, state: MarketChannels | null) {
 }
 
 const weekKeyOf = (d: LeagueData) => `${d.season.year}:${d.season.stage}:${d.season.week}`;
-const thisWeek = (d: LeagueData) => d.games.filter((g) => g.stage === d.season.stage && g.week === d.season.week && g.home && g.away);
-const slugName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 90);
+/** This week's and next week's games (Nick, 2026-12-06): same set as the game markets. */
+const marketGames = (d: LeagueData) => marketWeekGames(d);
+/** "week-9-eagles-at-saints" (Nick, 2026-12-06: week number before the game). */
+const gameChannelName = (d: LeagueData, g: Game, a?: Team, h?: Team) =>
+  `${weekChannelPrefix(d, g)}-${a?.name ?? "away"}-at-${h?.name ?? "home"}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 90);
 
 type Component = Record<string, unknown>;
 type EntryMsg = { key: string; content: string; components: Component[] };
@@ -119,7 +123,7 @@ export function gameEmbed(slug: string, d: LeagueData, g: Game, markets: Market[
     title: `${a.city} ${a.name} at ${h.city} ${h.name}`,
     url: `${APP_URL}/l/${slug}/markets/game-${g.id}`,
     color: hexColor(h.primary) || BRAND,
-    description: `${d.season.title} · ${status}\nEvery line below is a bet: tap **Yes** or **No**, enter how much, done. The price is the chance and moves with every bet. Each contract pays ${unit} if right. Link your Discord once with /connect.`,
+    description: `${weekTitle(d, g.stage, g.week)} · ${status}\nEvery line below is a bet: tap **Yes** or **No**, enter how much, done. The price is the chance and moves with every bet. Each contract pays ${unit} if right. Link your Discord once with /connect.`,
     footer: { text: `${a.abbr} @ ${h.abbr} · updated ${fmtET(new Date())}` },
   };
 }
@@ -260,7 +264,10 @@ export async function orderMarketChannels(guildId: string, state: MarketChannels
   const ids = new Set(kids.map((c) => c.id));
   const head = [state.feedChannelId, state.futuresChannelId, state.payouts?.channelId].filter((x): x is string => Boolean(x && ids.has(x)));
   const tail = state.txChannelId && ids.has(state.txChannelId) ? [state.txChannelId] : [];
-  const middle = kids.map((c) => c.id).filter((id) => !head.includes(id) && !tail.includes(id));
+  // game channels grouped by week (this week first, then next week), keeping their order within a week
+  const weekOf = new Map(Object.values(state.games).map((g) => [g.channelId, g.week ?? 0]));
+  const middle = kids.map((c) => c.id).filter((id) => !head.includes(id) && !tail.includes(id))
+    .map((id, i) => ({ id, i, w: weekOf.get(id) ?? -1 })).sort((x, y) => x.w - y.w || x.i - y.i).map((x) => x.id);
   const want = [...head, ...middle, ...tail];
   if (want.every((id, i) => kids[i]?.id === id)) return;
   const base = kids[0]?.position ?? 0;
@@ -386,12 +393,17 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
     }
   }
 
-  // game channels: roll over on a new week
-  const games = thisWeek(d);
+  // game channels: this week's and next week's games (Nick, 2026-12-06). On an advance only the games that
+  // dropped out (last week's) are deleted; next week's channels carry over as the new current week.
+  const games = marketGames(d);
   let created = 0, removed = 0;
   if (state.weekKey !== key) {
-    for (const g of Object.values(state.games)) { const r = await dc("DELETE", `/channels/${g.channelId}`); if (r.ok) removed++; await sleep(250); }
-    state.games = {};
+    const keep = new Set(games.map((g) => String(g.id)));
+    for (const [id, gc] of Object.entries(state.games)) {
+      if (keep.has(id)) continue;
+      const r = await dc("DELETE", `/channels/${gc.channelId}`); if (r.ok) removed++; await sleep(250);
+      delete state.games[id];
+    }
     state.weekKey = key;
   }
   const teams = new Map(d.teams.map((t) => [t.id, t]));
@@ -399,16 +411,22 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   for (const g of games) {
     let gc = state.games[String(g.id)];
     if (gc && (await surelyGone(gc.channelId))) gc = undefined as unknown as GameChannel;
+    const a = teams.get(g.away), h = teams.get(g.home);
+    const name = gameChannelName(d, g, a, h);
     if (!gc) {
-      const a = teams.get(g.away), h = teams.get(g.home);
       const ch = await dc("POST", `/guilds/${guildId}/channels`, {
-        name: slugName(`${a?.name ?? "away"}-at-${h?.name ?? "home"}`), type: 0, parent_id: state.categoryId,
-        topic: `${d.season.title}: tap Yes/No on any line to bet · ${APP_URL}/l/${slug}/markets/game-${g.id}`,
+        name, type: 0, parent_id: state.categoryId,
+        topic: `${weekTitle(d, g.stage, g.week)}: tap Yes/No on any line to bet · ${APP_URL}/l/${slug}/markets/game-${g.id}`,
       });
       if (!ch.ok) return ch.status === 403 ? "The bot needs the Manage Channels permission in this server." : `Discord said ${ch.status} creating a game channel.`;
-      state.games[String(g.id)] = { channelId: String(ch.data.id), messageId: null, entries: {} };
+      state.games[String(g.id)] = { channelId: String(ch.data.id), messageId: null, entries: {}, name, week: g.week };
       created++;
       await sleep(300);
+    } else if (gc.name !== name) {
+      // channels made before the week prefix: rename once (Discord allows 2 renames per channel per 10 minutes)
+      const r = await dc("PATCH", `/channels/${gc.channelId}`, { name });
+      if (r.ok) gc.name = name;
+      gc.week = g.week;
     }
   }
   // #transactions at the bottom: every bet and cancel, a fresh channel each week
@@ -432,7 +450,7 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   const lockErr = await lockMarketChannels(guildId, state, [state.categoryId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)]).catch(() => "");
   await orderMarketChannels(guildId, state).catch(() => {});
   await saveState(lg.id, state);
-  return `${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated, plus #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""} and #transactions.${report}`;
+  return `${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${[...new Set(games.map((g) => weekTitle(d, g.stage, g.week)))].join(" and ") || d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated, plus #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""} and #transactions.${report}`;
 }
 
 /** /marketchannels (Nick, 2026-11-14): deletes the Markets category and every channel in it, then builds
