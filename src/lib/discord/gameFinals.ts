@@ -10,7 +10,6 @@ import { forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import type { Game, LeagueData, Team } from "@/lib/league/types";
-import { weekChannelPrefix } from "@/lib/league/derive";
 import { BRAND, hexColor, tidy, type Embed } from "./api";
 import { leagueBySlug } from "./links";
 import { matchupImageUrl } from "./cardLink";
@@ -41,14 +40,14 @@ export function boxScoreEmbed(slug: string, d: LeagueData, g: Game, a: Team, h: 
 
 const slugName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
-/** "week-9-eagles-31-at-saints-17" (week prefix: Nick, 2026-12-06), plus "-sim", "-force-win-eagles", "-force-sim" or "-disconnect" (Nick, 2026-11-20). */
-export function scoreChannelName(d: LeagueData, g: Game, a: Team, h: Team): string {
+/** "eagles-31-at-saints-17", plus "-sim", "-force-win-eagles", "-force-sim" or "-disconnect" (Nick, 2026-11-20). */
+export function scoreChannelName(g: Game, a: Team, h: Team): string {
   const f = g.forced, who = f?.team === a.id ? a : f?.team === h.id ? h : undefined;
   const dw = g.disconnectWinner === a.id ? a : g.disconnectWinner === h.id ? h : undefined;
   const tag = g.disconnect ? `-disconnect${dw ? `-win-${slugName(dw.name)}` : ""}`
     : f ? `-force-${f.kind}${f.kind !== "sim" && who ? `-${slugName(who.name)}` : ""}`
       : g.simmed ? "-sim" : "";
-  return `${weekChannelPrefix(d, g)}-${slugName(a.name)}-${g.as}-at-${slugName(h.name)}-${g.hs}${tag}`.slice(0, 100);
+  return `${slugName(a.name)}-${g.as}-at-${slugName(h.name)}-${g.hs}${tag}`.slice(0, 100);
 }
 
 /** Puts the final score in the channel name. Discord allows 2 renames per channel every 10 minutes, so a blocked
@@ -72,7 +71,7 @@ export async function postBoxScore(slug: string, d: LeagueData, g: Game, gc: Gam
   if (!r.ok) return `Discord ${r.status}${r.data.message ? ` (${String(r.data.message)})` : ""}${r.data.errors ? ` ${JSON.stringify(r.data.errors).slice(0, 300)}` : ""}`;
   gc.final = true;
   gc.finalPostedAt = new Date().toISOString();
-  gc.scoreName = scoreChannelName(d, g, a, h);
+  gc.scoreName = scoreChannelName(g, a, h);
   await renameToScore(gc);
   return null;
 }
@@ -150,7 +149,7 @@ export async function gameChannelFinals(slug: string, withData = true): Promise<
               already++;
               // box score posted before channels were renamed: give it its score name too
               const a = d.teams.find((t) => t.id === g.away), h = d.teams.find((t) => t.id === g.home);
-              if (!gc.scoreName && a && h) { gc.scoreName = scoreChannelName(d, g, a, h); changed = true; }
+              if (!gc.scoreName && a && h) { gc.scoreName = scoreChannelName(g, a, h); changed = true; }
               continue;
             }
             const err = await postBoxScore(slug, d, g, gc);
