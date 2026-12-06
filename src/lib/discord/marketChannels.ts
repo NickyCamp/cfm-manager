@@ -315,6 +315,9 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   if (!all) return "Markets aren't set up for this league yet.";
   const { d, markets, tickets } = all;
   let state = (lg.settings?.marketChannels as MarketChannels | undefined) || null;
+  // Two weeks of games can be ~1,800 bet lines, more than one 5-minute run can post (2026-12-06). Stop posting
+  // at the budget and save; the next sync or /marketupdate carries on where this one stopped.
+  const deadline = Date.now() + FILL_BUDGET_MS;
 
   // category (if it's gone, start a new one but keep the payouts channel and its Applied buttons)
   let keepPayouts: PayoutState | undefined;
@@ -442,15 +445,26 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
     }
   }
 
-  let edits = 0;
+  // save the channels now, so a run cut off while posting never leaves channels the next run doesn't know about
+  await saveState(lg.id, state);
+  await removeStrays(guildId, state).catch(() => 0);
+
+  let edits = 0, unfinished = 0;
   const queue = [...games];
+  let lastSave = Date.now();
   await Promise.all(Array.from({ length: 8 }, async () => {
-    for (let g = queue.shift(); g; g = queue.shift()) edits += await fillGameChannel(slug, d, g, markets, tickets, state!.games[String(g.id)]);
+    for (let g = queue.shift(); g; g = queue.shift()) {
+      if (Date.now() > deadline) { unfinished++; continue; }
+      const r = await fillGameChannel(slug, d, g, markets, tickets, state!.games[String(g.id)], deadline);
+      edits += r.n;
+      if (!r.done) unfinished++;
+      if (Date.now() - lastSave > 30_000) { lastSave = Date.now(); await saveState(lg.id, state!).catch(() => {}); }
+    }
   }));
   const lockErr = await lockMarketChannels(guildId, state, [state.categoryId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)]).catch(() => "");
   await orderMarketChannels(guildId, state).catch(() => {});
   await saveState(lg.id, state);
-  return `${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${[...new Set(games.map((g) => weekTitle(d, g.stage, g.week)))].join(" and ") || d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated, plus #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""} and #transactions.${report}`;
+  return `${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${[...new Set(games.map((g) => weekTitle(d, g.stage, g.week)))].join(" and ") || d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated, plus #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""} and #transactions.${unfinished ? `\n⏳ ${unfinished} game channel${unfinished === 1 ? " is" : "s are"} still being filled in (Discord only takes so many messages at once). The next sync finishes them, or run /marketupdate again in a minute.` : ""}${report}`;
 }
 
 /** /marketchannels (Nick, 2026-11-14): deletes the Markets category and every channel in it, then builds
@@ -580,7 +594,7 @@ async function postOddsCharts(slug: string, d: LeagueData, markets: Market[], ch
 }
 
 /** Header + one message per bet line; only lines whose text or price changed are touched. Returns messages written. */
-async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Market[], tickets: boolean, gc: GameChannel): Promise<number> {
+async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Market[], tickets: boolean, gc: GameChannel, deadline = Infinity): Promise<{ n: number; done: boolean }> {
   let n = 0;
   const embed = gameEmbed(slug, d, g, markets, tickets);
   const ed = gc.messageId ? await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [embed], components: [MY_BETS_ROW] }) : null;
@@ -588,6 +602,7 @@ async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Ma
   gc.entries ||= {};
   const main = markets.find((m) => m.key === `game-${g.id}`);
   for (const e of gameEntries(g, markets, Boolean(main?.closed))) {
+    if (Date.now() > deadline) return { n, done: false };
     const sig = sigOf(e);
     const have = gc.entries[e.key];
     if (have?.sig === sig) continue;
@@ -597,6 +612,23 @@ async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Ma
     if (r && !isGone(r)) continue; // Discord is busy: leave the line and try next time, rather than post a second copy
     const p = await dc("POST", `/channels/${gc.channelId}/messages`, body);
     if (p.ok) { gc.entries[e.key] = { messageId: String(p.data.id), sig }; n++; }
+  }
+  return { n, done: true };
+}
+
+const FILL_BUDGET_MS = 225_000; // routes allow 300s; leave room for charts, ordering and the save
+
+/** Deletes text channels in the Markets category the bot has no record of (left behind by a run that was
+ *  cut off before it saved). The category is bot-only, so anything unknown there is ours. */
+async function removeStrays(guildId: string, state: MarketChannels): Promise<number> {
+  const r = await dc("GET", `/guilds/${guildId}/channels`);
+  if (!r.ok || !Array.isArray(r.data)) return 0;
+  const known = new Set([state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)].filter(Boolean) as string[]);
+  let n = 0;
+  for (const c of r.data as { id: string; parent_id?: string; type: number }[]) {
+    if (c.parent_id !== state.categoryId || c.type !== 0 || known.has(c.id)) continue;
+    if ((await dc("DELETE", `/channels/${c.id}`)).ok) n++;
+    await sleep(250);
   }
   return n;
 }
