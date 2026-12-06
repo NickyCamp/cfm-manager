@@ -14,7 +14,8 @@ import { getLeagueData } from "@/lib/league/load";
 import { marketBook, marketWeekGames } from "@/lib/league/markets";
 import { chanceText, prices, type Market } from "@/lib/league/marketTypes";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
-import { fmtET, marketsForDiscord, settleFinished } from "@/lib/marketStore";
+import { betCaps, economyOf, fmtET, marketsForDiscord, settleFinished } from "@/lib/marketStore";
+import { guideEntries, guideSig } from "./marketGuide";
 import { bookKey, ticketsConfig } from "@/lib/tickets";
 import { postPayoutReport, type PayoutState } from "./payouts";
 import { discordOf, leagueBySlug } from "./links";
@@ -41,6 +42,8 @@ export type MarketChannels = {
   weekKey: string;
   chartsWeek?: string;   // week the odds charts were last posted in #market-feed
   payouts?: PayoutState; // #previous-week-payouts (Tickets leagues)
+  guideChannelId?: string;             // #how-it-works (top): mechanics, fair play, current caps (Nick, 2026-12-06)
+  guide?: Record<string, Entry>;
   futuresChannelId?: string;           // #futures: Super Bowl, divisions, awards (bet buttons)
   futures?: Record<string, Entry>;
   txChannelId?: string;                // #transactions (bottom): every bet and cancel this week
@@ -262,7 +265,7 @@ export async function orderMarketChannels(guildId: string, state: MarketChannels
   if (!r.ok || !Array.isArray(r.data)) return;
   const kids = (r.data as { id: string; parent_id?: string; position: number }[]).filter((c) => c.parent_id === state.categoryId).sort((a, b) => a.position - b.position);
   const ids = new Set(kids.map((c) => c.id));
-  const head = [state.feedChannelId, state.futuresChannelId, state.payouts?.channelId].filter((x): x is string => Boolean(x && ids.has(x)));
+  const head = [state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId].filter((x): x is string => Boolean(x && ids.has(x)));
   const tail = state.txChannelId && ids.has(state.txChannelId) ? [state.txChannelId] : [];
   // game channels grouped by week (this week first, then next week), keeping their order within a week
   const weekOf = new Map(Object.values(state.games).map((g) => [g.channelId, g.week ?? 0]));
@@ -333,6 +336,8 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   }
 
   // the feed channel for season-long markets
+  // #how-it-works at the very top: the guide, with the current caps and house rules
+  const guideEdits = await fillGuide(slug, lg.id, guildId, state, tickets).catch((e) => { console.error("market guide", (e as Error).message); return 0; });
   if (state.feedChannelId && (await surelyGone(state.feedChannelId))) { state.feedChannelId = undefined; state.feedMessageId = null; }
   if (!state.feedChannelId) {
     const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "market-feed", type: 0, parent_id: state.categoryId, topic: `Season markets and every bet on them · ${APP_URL}/l/${slug}/markets` });
@@ -461,10 +466,10 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
       if (Date.now() - lastSave > 30_000) { lastSave = Date.now(); await saveState(lg.id, state!).catch(() => {}); }
     }
   }));
-  const lockErr = await lockMarketChannels(guildId, state, [state.categoryId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)]).catch(() => "");
+  const lockErr = await lockMarketChannels(guildId, state, [state.categoryId, state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)]).catch(() => "");
   await orderMarketChannels(guildId, state).catch(() => {});
   await saveState(lg.id, state);
-  return `${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${[...new Set(games.map((g) => weekTitle(d, g.stage, g.week)))].join(" and ") || d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated, plus #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""} and #transactions.${unfinished ? `\n⏳ ${unfinished} game channel${unfinished === 1 ? " is" : "s are"} still being filled in (Discord only takes so many messages at once). The next sync finishes them, or run /marketupdate again in a minute.` : ""}${report}`;
+  return `${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${[...new Set(games.map((g) => weekTitle(d, g.stage, g.week)))].join(" and ") || d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated, plus #how-it-works${guideEdits ? ` (${guideEdits} updated)` : ""}, #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""} and #transactions.${unfinished ? `\n⏳ ${unfinished} game channel${unfinished === 1 ? " is" : "s are"} still being filled in (Discord only takes so many messages at once). The next sync finishes them, or run /marketupdate again in a minute.` : ""}${report}`;
 }
 
 /** /marketchannels (Nick, 2026-11-14): deletes the Markets category and every channel in it, then builds
@@ -486,7 +491,7 @@ async function rebuildMarketChannelsNow(slug: string): Promise<string> {
     const keep = old.payouts?.channelId;
     const r = await dc("GET", `/guilds/${guildId}/channels`);
     const kids = r.ok && Array.isArray(r.data) ? (r.data as { id: string; parent_id?: string }[]).filter((c) => c.parent_id === old.categoryId).map((c) => c.id) : [];
-    const known = [old.feedChannelId, old.futuresChannelId, old.txChannelId, ...Object.values(old.games || {}).map((g) => g.channelId)].filter((x): x is string => Boolean(x));
+    const known = [old.guideChannelId, old.feedChannelId, old.futuresChannelId, old.txChannelId, ...Object.values(old.games || {}).map((g) => g.channelId)].filter((x): x is string => Boolean(x));
     for (const id of new Set([...kids, ...known])) {
       if (id === keep) continue;
       if ((await dc("DELETE", `/channels/${id}`)).ok) removed++;
@@ -623,7 +628,7 @@ const FILL_BUDGET_MS = 225_000; // routes allow 300s; leave room for charts, ord
 async function removeStrays(guildId: string, state: MarketChannels): Promise<number> {
   const r = await dc("GET", `/guilds/${guildId}/channels`);
   if (!r.ok || !Array.isArray(r.data)) return 0;
-  const known = new Set([state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)].filter(Boolean) as string[]);
+  const known = new Set([state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)].filter(Boolean) as string[]);
   let n = 0;
   for (const c of r.data as { id: string; parent_id?: string; type: number }[]) {
     if (c.parent_id !== state.categoryId || c.type !== 0 || known.has(c.id)) continue;
@@ -733,5 +738,54 @@ async function saveFutures(leagueId: string, st: MarketChannels) {
     if (!cur || cur.futuresChannelId !== st.futuresChannelId) return null;
     cur.futures = st.futures;
     return settings;
+  });
+}
+
+/** #how-it-works (Nick, 2026-12-06): made if missing, then each guide message is edited only when its text
+ *  changed (caps, house rules or currency). Returns how many messages were posted or edited. */
+async function fillGuide(slug: string, leagueId: string, guildId: string, state: MarketChannels, tickets: boolean): Promise<number> {
+  if (state.guideChannelId && (await surelyGone(state.guideChannelId))) { state.guideChannelId = undefined; state.guide = {}; }
+  if (!state.guideChannelId) {
+    const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "how-it-works", type: 0, parent_id: state.categoryId,
+      topic: `How the Markets work, how they stop cheating, and the current limits · ${APP_URL}/l/${slug}/markets` });
+    if (!ch.ok) return 0;
+    state.guideChannelId = String(ch.data.id); state.guide = {};
+  }
+  const [caps, eco] = await Promise.all([betCaps(leagueId, tickets), economyOf(leagueId)]);
+  const entries = guideEntries({ slug, appUrl: APP_URL, tickets, caps, eco });
+  state.guide ||= {};
+  let n = 0;
+  // a section that no longer applies (e.g. Tickets turned off) is removed
+  for (const [k, have] of Object.entries(state.guide)) {
+    if (entries.some((e) => e.key === k)) continue;
+    await dc("DELETE", `/channels/${state.guideChannelId}/messages/${have.messageId}`);
+    delete state.guide[k];
+  }
+  for (const e of entries) {
+    const sig = guideSig(e), have = state.guide[e.key];
+    if (have?.sig === sig) continue;
+    const body = { embeds: [e.embed], allowed_mentions: { parse: [] } };
+    const r = have ? await dc("PATCH", `/channels/${state.guideChannelId}/messages/${have.messageId}`, body) : null;
+    if (r?.ok) { have!.sig = sig; n++; continue; }
+    if (r && !isGone(r)) continue;
+    const p = await dc("POST", `/channels/${state.guideChannelId}/messages`, body);
+    if (p.ok) { state.guide[e.key] = { messageId: String(p.data.id), sig }; n++; }
+  }
+  return n;
+}
+
+/** Refreshes #how-it-works right after /betcap, /economy or the admin panel changes a cap or house rule. */
+export async function refreshMarketGuide(slug: string): Promise<void> {
+  const lg = await leagueBySlug(slug);
+  const guildId = lg ? discordOf(lg)?.guildId : null;
+  if (!lg || !guildId) return;
+  await withLeagueLock(lg.id, "marketChannels", BUSY, async () => {
+    const fresh = await leagueBySlug(slug);
+    const state = fresh?.settings?.marketChannels as MarketChannels | undefined;
+    if (!fresh || !state?.categoryId) return "";
+    const tickets = Boolean(await ticketsConfig(slug).catch(() => null));
+    const n = await fillGuide(slug, fresh.id, guildId, state, tickets);
+    if (n) await saveState(fresh.id, state);
+    return "";
   });
 }

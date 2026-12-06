@@ -59,7 +59,7 @@ export function HowItWorks({ slug, shared }: { slug: string; shared: SharedState
             <h4>Tickets</h4>
             <ul>
               <li>Bets are in the league&apos;s real Tickets. Your stake leaves your UnbelievaBoat balance as soon as you bet, and cancels and cash-outs go straight back.</li>
-              <li>Winnings are added by admins after each advance, from the <strong>#previous-week-payouts</strong> report in Discord. Your balance here already counts them, so you can keep betting with them before they land in UnbelievaBoat.</li>
+              <li>Winnings are added by admins after each advance, from the <strong>#previous-week-payouts</strong> report in Discord. Until they land in UnbelievaBoat they can&apos;t be spent in the store or bet again: you can only bet Tickets that are in UnbelievaBoat right now, and every result is applied once.</li>
               <li>Link your Discord once with <code>/connect</code> so your bets and balance are yours on both the site and Discord.</li>
             </ul>
           </section>
