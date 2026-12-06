@@ -23,7 +23,7 @@
 // Prices are deterministic for a given data file (seeded random numbers).
 
 import { playoffPicture } from "./playoffs";
-import { seasonTotals, type Totals } from "./derive";
+import { seasonTotals, weekTitle, type Totals } from "./derive";
 import { propMarkets } from "./props";
 import type { Game, LeagueData, Player, Team } from "./types";
 
@@ -75,6 +75,16 @@ function phi(x: number) {
 
 const isReg = (g: Game) => g.stage === 1 && g.week <= REG_LAST;
 const hasTeams = (g: Game) => Boolean(g.home && g.away);
+
+/** Games with markets (Nick, 2026-12-06): the current week and the next one, so in Week 8 both Week 8 and
+ *  Week 9 games are open; after the advance it's Week 9 and Week 10. Regular season and playoffs only; a next
+ *  week whose matchups aren't set yet (e.g. Wild Card before seeding) adds nothing. */
+export function marketWeekGames(d: LeagueData): Game[] {
+  const cur = d.season;
+  if (cur.stage !== 1) return [];
+  return d.games.filter((g) => g.stage === 1 && (g.week === cur.week || g.week === cur.week + 1) && hasTeams(g))
+    .sort((a, b) => a.week - b.week);
+}
 /** A game counts as played at checkpoint c when it's final and its week is before c. */
 const playedAt = (g: Game, c: number) => g.stage === 1 && g.final && hasTeams(g) && g.week < c;
 
@@ -528,16 +538,15 @@ function buildBook(d: LeagueData): MarketBook {
   const regRule = "Settles when the last regular-season game is final.";
   const modelRule = "Prices start from CFM Manager's season simulation and move with members' bets.";
 
-  // ---- this week's games
+  // ---- this week's and next week's games
   const cur = d.season;
-  const weekGames = games.filter((g) => g.stage === cur.stage && g.week === cur.week && hasTeams(g));
+  const weekGames = marketWeekGames(d);
   for (const g of weekGames) {
-    if (cur.stage !== 1) break;
     const h = teamsById.get(g.home), a = teamsById.get(g.away);
     if (!h || !a) continue;
     const hp = series((s) => s.games.get(g.id));
     const m: Market = {
-      key: `game-${g.id}`, gameId: g.id, cat: "games", title: `${a.name} at ${h.name}`, subtitle: `${cur.title} · who wins?`, kind: "exclusive",
+      key: `game-${g.id}`, gameId: g.id, cat: "games", title: `${a.name} at ${h.name}`, subtitle: `${weekTitle(d, g.stage, g.week)} · who wins?`, kind: "exclusive",
       settled: false, status: g.final ? "Settled" : "Open until kickoff",
       rules: `Settles on the final score of ${a.city} ${a.name} at ${h.city} ${h.name}; a tie is void and every stake comes back. Trading stops at the kickoff time set for the game, or as soon as EA reports it played (checked live on every trade). ${g.week === 22 ? "Neutral site." : "Home field is worth about 1.5 points in the model."} ${modelRule}`,
       outcomes: [
@@ -553,7 +562,8 @@ function buildBook(d: LeagueData): MarketBook {
 
   // ---- per-game player props for the same games
   if (cur.stage === 1) {
-    const props = propMarkets(d, weekGames, cur.title);
+    const props = [...new Set(weekGames.map((g) => g.week))]
+      .flatMap((w) => propMarkets(d, weekGames.filter((g) => g.week === w), weekTitle(d, 1, w)));
     for (const m of props) {
       const fg = weekGames.find((g) => g.id === m.gameId);
       if (!fg?.forced && !fg?.disconnect) continue;
