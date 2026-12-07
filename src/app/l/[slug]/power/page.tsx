@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getPowerRankings } from "@/lib/league/power-load";
-import { CURRENT_SHARE, ROSTER_SHARE, SIM_WEIGHT, TIERS, lineColor, type PowerRow } from "@/lib/league/power";
+import { CURRENT_SHARE, ROSTER_SHARE, TIERS, lineColor, type PowerRow } from "@/lib/league/power";
 import { NoData, TeamBadge } from "@/components/league/bits";
 
 export const metadata: Metadata = { title: "Power Rankings" };
@@ -70,7 +70,7 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
         <div className="pr-head">
           <div>
             <h2>Power Rankings</h2>
-            <p className="muted">{pr.year} · {pr.asOf}{pr.gamesPlayed > 0 ? ` · ${pr.gamesPlayed.toFixed(pr.gamesPlayed % 1 ? 1 : 0)} games a team` : ""}{pr.simmedGames ? ` · ${pr.simmedGames} simmed (count ${pct(SIM_WEIGHT)})` : ""}</p>
+            <p className="muted">{pr.year} · {pr.asOf}{pr.gamesPlayed > 0 ? ` · ${pr.gamesPlayed.toFixed(pr.gamesPlayed % 1 ? 1 : 0)} games a team` : ""}{pr.simmedGames ? ` · ${pr.simmedGames} simmed (not counted)` : ""}</p>
           </div>
           <div className="pr-weights" aria-label="What goes into this week's rankings">
             <div className="pr-weight-bar">
@@ -137,11 +137,11 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
                       {s ? (
                         <dl className="pr-stats">
                           <div><dt>Record</dt><dd>{rec(s.w, s.l, s.t)}{s.pw + s.pl ? ` (${s.pw}-${s.pl} playoffs)` : ""}</dd></div>
-                          <div><dt>Vs users (counted)</dt><dd>{rec(s.uw, s.ul, s.ut)}</dd></div>
+                          <div><dt>Played vs users (counted)</dt><dd>{rec(s.uw, s.ul, s.ut)}</dd></div>
                           <div><dt>Results rating</dt><dd title="Wins and losses weighed by each opponent's own rating; .500 is average">{s.gp ? s.rating.toFixed(3).replace(/^0/, "") : "—"}</dd></div>
                           <div><dt>Opponents&apos; rating</dt><dd>{s.gp ? s.sos.toFixed(3).replace(/^0/, "") : "—"}</dd></div>
                           <div><dt>Games vs CPU</dt><dd>{s.cpuGames ? `${s.cpuGames} (not counted)` : "None"}</dd></div>
-                          <div><dt>Simmed games</dt><dd>{s.sims ? `${s.sims} (count ${pct(SIM_WEIGHT)})` : "None"}</dd></div>
+                          <div><dt>Simmed games</dt><dd>{s.sims ? `${s.sims} (not counted)` : "None"}</dd></div>
                           <div><dt>Best wins</dt><dd>{r.current.key.best.length ? r.current.key.best.map((x) => opp(x.opp)).join(", ") : "—"}</dd></div>
                           <div><dt>Worst losses</dt><dd>{r.current.key.worst.length ? r.current.key.worst.map((x) => opp(x.opp)).join(", ") : "—"}</dd></div>
                         </dl>
@@ -177,7 +177,7 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
             <li><strong>Each season is rated on who you beat</strong>, not stats: wins and losses only, each weighed by the opponent&apos;s own rating, which comes from his wins and losses the same way (the Colley method, the old BCS computer rating). Beating a team that beats good teams counts a lot; losing to one costs little; losing to a weak team costs a lot. Regular season and playoffs.</li>
             <li><strong>CPU teams don&apos;t count:</strong> a user&apos;s games against CPU teams are left out entirely, wins and losses. A CPU team is rated only on its games against users.</li>
             <li><strong>Early in the season</strong> a team&apos;s rating leans on what was known before (his user&apos;s history and the roster) until he has about 4 games.</li>
-            <li><strong>Simmed games</strong> (EA sims and admin forces) count {pct(SIM_WEIGHT)} as much as played games, so a sim doesn&apos;t make a user look much better or worse. Records still show every game.</li>
+            <li><strong>Simmed games don&apos;t count</strong> (EA sims and admin forces), in this season or past ones. Records still show every game.</li>
             <li><strong>History:</strong> every earlier season the team&apos;s <em>current user</em> ran it (a new user doesn&apos;t inherit the old user&apos;s seasons; CPU teams have none), rated the same way. A season under another user counts as league average.</li>
             <li><strong>Roster:</strong> Madden&apos;s team overall, {pct(ROSTER_SHARE)} of the ranking.</li>
             <li><strong>How the seasons split:</strong> the seasons make up {pct(1 - ROSTER_SHARE)} of the ranking. This season is {pct(CURRENT_SHARE)} of that and the earlier seasons split the other {pct(1 - CURRENT_SHARE)} evenly (two earlier seasons: 25% each; three: about 17% each). Before Week 1 the earlier seasons are all of it; with no earlier seasons, this season is. The trend line is each week&apos;s rank (top = 1st).</li>

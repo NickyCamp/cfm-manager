@@ -5,7 +5,7 @@
 //  - Seasons (80%): this season counts half of it and the earlier seasons share the other half evenly
 //    (Nick, 2026-12-07: "current season 50% 2026 25% and 2027 25%", of what seasons weigh). Each season
 //    is rated the same way, on who you beat and lost to (rateSeason: wins and losses only, each weighed by
-//    the opponent's own rating; games with a CPU team don't count; sims count a quarter).
+//    the opponent's own rating; games with a CPU team don't count; simmed games don't count).
 //    A past season counts for a team only if its current user ran it then (power-users.ts);
 //    otherwise its share counts as league average. No earlier seasons: this season is all of it.
 //    Before Week 1: the earlier seasons are all of it.
@@ -19,9 +19,8 @@ export type PowerSeasonInput = { year: number; games: Game[]; teamGames: TeamGam
 
 export const ROSTER_SHARE = 0.2;     // team overall; the seasons share the rest
 export const CURRENT_SHARE = 0.5;    // this season's part of the seasons' share (earlier seasons split the rest evenly)
-// Simmed games (EA's sims and admins' /set forces) say little about how good a user is (Nick, 2026-12-07):
-// they count at this weight. Records shown stay as Madden has them.
-export const SIM_WEIGHT = 0.25;
+// Simmed games (EA's sims and admins' /set forces) say nothing about how good a user is (Nick, 2026-12-07:
+// "Sims shouldn't count at all"): they're left out of every rating. Records shown stay as Madden has them.
 const PRIOR_GAMES = 4;        // a season's results outweigh what was known before it (history + roster) after this many games
 
 /** Madden's playoff weeks (0-based): 18 Wild Card, 19 Divisional, 20 Conference, 22 Super Bowl. */
@@ -33,11 +32,11 @@ export type PowerResult = { opp: number; res: number; w: number; week: number; u
 
 export type TeamSeason = {
   id: number;
-  gp: number;                            // counted games (vs user teams; a CPU team's games vs users)
+  gp: number;                            // counted games: played (not simmed), vs user teams (a CPU team's: vs users)
   all: number;                           // every final, CPU games included
   cpuGames: number;                      // games against CPU teams: not counted
-  sims: number;                          // simmed counted games (count SIM_WEIGHT)
-  wgp: number;                           // counted games, simmed ones at SIM_WEIGHT
+  sims: number;                          // simmed games vs users: not counted
+  wgp: number;                           // counted games (weights kept for the solver; all 1 now)
   w: number; l: number; t: number;       // regular season, every game (as Madden shows it)
   pw: number; pl: number;                // playoffs
   uw: number; ul: number; ut: number;    // counted games (vs users), regular season + playoffs
@@ -73,7 +72,7 @@ function zScores(vals: Map<number, number>): Map<number, number> {
  * solved together for every team. p is what's known before the season (history + roster, `prior`, as a
  * chance 0–1; 0.5 without one) and A how many games it's worth (PRIOR_GAMES; Colley's own is 2 at 0.5).
  * A user's games against CPU teams (`input.cpu`) don't count at all (a CPU team is rated on its games
- * against users only); simmed games count SIM_WEIGHT.
+ * against users only); simmed games don't count either.
  * Regular season and playoffs. `through`: only games up to this week (the week-by-week trend).
  */
 export function rateSeason(input: PowerSeasonInput, teamIds: number[], through?: number, prior?: Map<number, number>): Map<number, TeamSeason> {
@@ -100,9 +99,10 @@ export function rateSeason(input: PowerSeasonInput, teamIds: number[], through?:
       } else if (res === 1) r.w++; else if (res === 0) r.l++; else r.t++;
       // a user's games against CPU teams don't count; a CPU team is rated only on its games against users
       if (cpu.has(op)) { r.cpuGames++; continue; }
-      const w = g.simmed ? SIM_WEIGHT : 1;
+      // simmed games (EA sims, /set forces) don't count at all (Nick, 2026-12-07)
+      if (g.simmed) { r.sims++; continue; }
+      const w = 1;
       r.gp++; r.wgp += w;
-      if (g.simmed) r.sims++;
       if (res === 1) r.uw++; else if (res === 0) r.ul++; else r.ut++;
       r.results.push({ opp: op, res, w, week: g.week, us, them, simmed: Boolean(g.simmed) });
     }
@@ -167,7 +167,7 @@ export type PowerRankings = {
   asOf: string;            // "after Week 13", "Preseason", "after the Super Bowl"
   weights: { current: number; history: number; roster: number };
   gamesPlayed: number;     // average per team, this season
-  simmedGames: number;     // simmed games this season (counted at SIM_WEIGHT)
+  simmedGames: number;     // simmed games this season (not counted)
   historyYears: number[];  // newest first
   rows: PowerRow[];
 };
