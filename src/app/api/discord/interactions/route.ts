@@ -7,7 +7,7 @@ import { after, NextResponse } from "next/server";
 import { editOriginal, followUpPrivate, verifyDiscordRequest, type Message } from "@/lib/discord/api";
 import { autocomplete, myBets, runCommand, type Interaction } from "@/lib/discord/handlers";
 import { loadAlertVideo } from "@/lib/discord/links";
-import { anyPlayerModal, type BetReply, cancelFromButton, otherAmountModal, payoutFromButton, placeAnyPlayer, placeFromModal, placeQuick, quoteReply, type ComponentInteraction } from "@/lib/discord/marketButtons";
+import { anyPlayerModal, anyPlayerPickModal, pickAnyPlayer, pickFromButton, type BetReply, cancelFromButton, otherAmountModal, payoutFromButton, placeAnyPlayer, placeFromModal, placeQuick, quoteReply, type ComponentInteraction } from "@/lib/discord/marketButtons";
 import { refreshForMarket } from "@/lib/discord/marketChannels";
 import { leagueForGuild } from "@/lib/discord/links";
 import { packChannelProblem } from "@/lib/discord/packChannels";
@@ -84,6 +84,15 @@ export async function POST(req: Request) {
   const cid = String((i as ComponentInteraction).data?.custom_id || "");
   // #futures: a team/player picked from a menu opens the amount box; "Any other player…" asks for a name too
   if (i.type === COMPONENT && cid.startsWith("mkany|")) return NextResponse.json(anyPlayerModal(i as ComponentInteraction));
+  // Option B (Nick, 2026-12-06): season-long markets are picks. "Pick …" on a quote, and "Any other player…" (name only)
+  if (i.type === COMPONENT && cid.startsWith("mkanyp|")) return NextResponse.json(anyPlayerPickModal(i as ComponentInteraction));
+  if ((i.type === COMPONENT && cid.startsWith("mkpk|")) || (i.type === MODAL_SUBMIT && cid.startsWith("mkpp|"))) {
+    after(async () => {
+      const text = await (cid.startsWith("mkpk|") ? pickFromButton(i as ComponentInteraction) : pickAnyPlayer(i as ComponentInteraction)).catch((e) => { console.error("discord pick failed", e); return "Something went wrong recording that pick. Try again in a minute."; });
+      await editOriginal(i.application_id, i.token, { content: text, components: [] });
+    });
+    return NextResponse.json(cid.startsWith("mkpk|") ? { type: 6 } : { type: 5, data: { flags: 1 << 6 } });
+  }
   if (i.type === MODAL_SUBMIT && cid.startsWith("mkp|")) {
     after(async () => {
       const res: string | BetReply = await placeAnyPlayer(i as ComponentInteraction).catch((e) => { console.error("discord any-player bet failed", e); return "Something went wrong placing that bet. Try again in a minute."; });

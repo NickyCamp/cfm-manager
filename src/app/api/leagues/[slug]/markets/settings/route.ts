@@ -1,4 +1,5 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
+import { refreshMarketGuide } from "@/lib/discord/marketChannels";
 import { setLeagueSetting } from "@/lib/leagueSettings";
 import { isCommissioner, viewer } from "@/lib/marketStore";
 
@@ -12,7 +13,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (typeof body?.tickets !== "boolean") return NextResponse.json({ error: "Bad request." }, { status: 400 });
   const field = body.field === "bank" ? "bank" : "cash";
-  const r = await setLeagueSetting(v.leagueId, "tickets", { enabled: body.tickets, field });
+  // mode (Nick, 2026-12-06): "tickets" = Option A, "prize" = Option B, "play" = play money
+  const mode = body.mode === "prize" ? "prize" : body.tickets ? "tickets" : "play";
+  const r = await setLeagueSetting(v.leagueId, "tickets", { enabled: mode === "tickets", field, mode });
   if (!r.ok) return NextResponse.json({ error: r.error }, { status: 500 });
-  return NextResponse.json({ ok: true, text: body.tickets ? `Tickets betting is on (members' UnbelievaBoat ${field} balance).` : "Tickets betting is off: the markets use play money." });
+  after(() => refreshMarketGuide(slug).then(() => {}, () => {}));
+  return NextResponse.json({ ok: true, text: mode === "prize" ? `Option B is on: a fresh 10,000-chip balance per game week, profit paid as a Ticket prize (members' UnbelievaBoat ${field} balance).`
+    : mode === "tickets" ? `Option A is on: bets use members' UnbelievaBoat ${field} balance.` : "Tickets are off: the markets use play money." });
 }

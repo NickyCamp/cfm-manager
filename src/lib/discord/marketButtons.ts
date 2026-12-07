@@ -5,7 +5,9 @@
 // ("mkq|…|<amount>") and "Other amount…" ("mko|…"), which opens the amount box ("mkb|…").
 // The tap also refreshes the message it came from. Bets are always filled at the live price.
 import { leagueForGuild } from "./links";
-import { executeTrade } from "@/lib/marketTrade";
+import { executePick, executeTrade, type TradeResult } from "@/lib/marketTrade";
+import { bookForMarket, marketModeOf, PRIZE_START, PRIZE_UNIT, prizeBookWeek } from "@/lib/marketMode";
+import { weekTitle } from "@/lib/league/derive";
 import { userForDiscord } from "@/lib/tickets";
 import type { Interaction } from "./handlers";
 import type { Embed } from "./api";
@@ -14,7 +16,7 @@ import { getLeagueData } from "@/lib/league/load";
 import { awardWho, marketBook, searchAwardPlayers, withAwardPlayers } from "@/lib/league/markets";
 import { betCaps, betThisWeek, closeTimes, economyOf, fmtET, liveQuote, ticketsAvailable, weekStartedAt } from "@/lib/marketStore";
 import { discordOfUser } from "@/lib/tickets";
-import { bookKey, ticketsConfig } from "@/lib/tickets";
+import { bookKey } from "@/lib/tickets";
 import { payoutButton } from "./payouts";
 import { dataBehind, liveWeek } from "@/lib/eaLive";
 import { isLeagueAdmin, NOT_ADMIN } from "./admin";
@@ -31,6 +33,15 @@ export type BetReply = { content: string; components?: unknown[] };
 function placed(text: string, market: string, outcome: string, side: string, qty: number): BetReply {
   const fut = !/^(game|props)-/.test(market);
   return { content: `${text}\n-# This message disappears when you leave the channel. To ${fut ? "cash out" : "cancel"} later, tap 🎟️ My bets in the channel or use /bets.`, components: [{ type: 1, components: [{ type: 2, style: 4, label: fut ? "Cash out this bet" : "Cancel this bet", custom_id: `mkc|${market}|${outcome}|${side}|${qty}`.slice(0, 100) }] }] };
+}
+
+type OkTrade = Extract<TradeResult, { ok: true }>;
+/** An amount in the trade's own money: Tickets (Option A), chips (Option B) or dollars (play money). */
+const fmtR = (r: OkTrade, n: number) => (r.currency === "tickets" ? `${Math.round(n).toLocaleString("en-US")} Tickets` : r.currency === "chips" ? `${Math.round(n).toLocaleString("en-US")} chips` : `$${n.toFixed(2)}`);
+/** The "Bet placed" text, the same for every way of betting from Discord. */
+function placedText(r: OkTrade, side: "yes" | "no", asked?: number) {
+  const week = r.weekLabel ? ` from your ${r.weekLabel} balance` : "";
+  return `✅ Bet placed: ${r.qty} **${side === "yes" ? "Yes" : "No"}** · ${r.outcomeLabel} for **${fmtR(r, r.amount)}**${week} (avg ${Math.round((r.amount / r.qty / r.unit) * 100)}%). Pays **${fmtR(r, r.qty * r.unit)}** if right, locked in (the house keeps a cut of the profit). The price moved ${Math.round(r.before * 100)}% → ${Math.round(r.after * 100)}%.${asked != null && asked - r.amount >= 1 ? `\n-# Bets buy whole contracts, so ${Math.round(asked - r.amount).toLocaleString("en-US")} of the ${Math.round(asked).toLocaleString("en-US")} wasn't needed and wasn't spent.` : ""}`;
 }
 
 /** "1000", "1,000", "1k", "2.5k", "1m" → Tickets; anything else (negative, words) → NaN. */
@@ -51,7 +62,7 @@ export function betModal(i: ComponentInteraction) {
     data: {
       custom_id: `mkb|${market}|${outcome}|${side}`.slice(0, 100),
       title,
-      components: [{ type: 1, components: [{ type: 4, custom_id: "amount", style: 1, label: "How much to bet (Tickets)", placeholder: "e.g. 1000 or 2.5k", required: true, min_length: 1, max_length: 9 }] }],
+      components: [{ type: 1, components: [{ type: 4, custom_id: "amount", style: 1, label: "How much to bet", placeholder: "e.g. 1000 or 2.5k", required: true, min_length: 1, max_length: 9 }] }],
     },
   };
 }
@@ -62,7 +73,7 @@ export async function placeFromModal(i: ComponentInteraction): Promise<string | 
   const side = sideRaw === "no" ? "no" : "yes";
   const raw = i.data?.components?.[0]?.components?.find((c) => c.custom_id === "amount")?.value || "";
   const amount = parseAmount(raw);
-  if (!(amount > 0)) return "Enter a number of Tickets, e.g. 1000 or 2.5k.";
+  if (!(amount > 0)) return "Enter an amount, e.g. 1000 or 2.5k.";
   if (!i.guild_id) return "Bet from the league's Discord server.";
   const lg = await leagueForGuild(i.guild_id);
   if (!lg) return "This server isn't linked to a league (/link).";
@@ -72,9 +83,7 @@ export async function placeFromModal(i: ComponentInteraction): Promise<string | 
   // The game-winner message's "Yes" button carries the team as the outcome.
   const r = await executeTrade({ slug: lg.slug, leagueId: lg.id, userId, market, outcome, side, kind: "buy", amount });
   if (!r.ok) return r.error;
-  const money = r.tickets ? `${Math.round(r.amount).toLocaleString("en-US")} Tickets` : `$${r.amount.toFixed(2)}`;
-  const pays = r.tickets ? `${(r.qty * 100).toLocaleString("en-US")} Tickets` : `$${r.qty.toFixed(2)}`;
-  return placed(`✅ Bet placed: ${r.qty} **${side === "yes" ? "Yes" : "No"}** · ${r.outcomeLabel} for **${money}** (avg ${Math.round((r.amount / r.qty / (r.tickets ? 100 : 1)) * 100)}%). Pays **${pays}** if right, locked in (the house keeps a cut of the profit). The price moved ${Math.round(r.before * 100)}% → ${Math.round(r.after * 100)}%.${amount - r.amount >= 1 ? `\n-# Bets buy whole contracts, so ${Math.round(amount - r.amount).toLocaleString("en-US")} of the ${Math.round(amount).toLocaleString("en-US")} wasn't needed and wasn't spent.` : ""}`, market, outcome, side, r.qty);
+  return placed(placedText(r, side, amount), market, outcome, side, r.qty);
 }
 
 /** "Cancel #n" / "Cash out #n" from /bets (custom_id "mkc|<market>|<outcome>|<side>") sells the whole position;
@@ -91,15 +100,16 @@ export async function cancelFromButton(i: ComponentInteraction): Promise<string>
   if (!userId) return "Link your Discord to your CFM Manager account first: run /connect.";
   const d = await getLeagueData(lg.slug);
   if (!d) return "No league data yet.";
-  const tickets = Boolean(await ticketsConfig(lg.slug).catch(() => null));
-  const { data } = await supabaseAdmin().from("market_positions").select("qty").eq("league_id", lg.id).eq("season", bookKey(d.season.year, tickets))
+  const mi = await marketModeOf(lg.slug);
+  const book = bookForMarket(mi.mode, d, market);
+  if (book == null) return "That bet isn't open any more.";
+  const { data } = await supabaseAdmin().from("market_positions").select("qty").eq("league_id", lg.id).eq("season", book)
     .eq("user_id", userId).eq("market_key", market).eq("outcome_id", outcome).eq("side", side).maybeSingle();
   if (!data) return "That bet isn't open any more.";
   const held = Math.floor(Number(data.qty));
   const r = await executeTrade({ slug: lg.slug, leagueId: lg.id, userId, market, outcome, side, kind: "sell", qty: only ? Math.min(only, held) : held });
   if (!r.ok) return r.error;
-  const money = r.tickets ? `${Math.round(r.amount).toLocaleString("en-US")} Tickets` : `$${r.amount.toFixed(2)}`;
-  return `${r.cashout ? "💵 Cashed out" : "↩️ Cancelled"} ${r.qty} **${side === "yes" ? "Yes" : "No"}** · ${r.outcomeLabel}: **${money}** back.`;
+  return `${r.cashout ? "💵 Cashed out" : "↩️ Cancelled"} ${r.qty} **${side === "yes" ? "Yes" : "No"}** · ${r.outcomeLabel}: **${fmtR(r, r.amount)}** back${r.weekLabel ? ` to your ${r.weekLabel} balance` : ""}.`;
 }
 
 /** Applied / Undo on a #previous-week-payouts card: the server's admin role only. */
@@ -132,7 +142,7 @@ export function anyPlayerModal(i: ComponentInteraction) {
       title: clip(`Any player · ${title}`, 45),
       components: [
         { type: 1, components: [{ type: 4, custom_id: "player", style: 1, label: "Player (first and last name)", placeholder: "e.g. Josh Allen", required: true, min_length: 2, max_length: 60 }] },
-        { type: 1, components: [{ type: 4, custom_id: "amount", style: 1, label: "How much to bet (Tickets)", placeholder: "e.g. 1000 or 2.5k", required: true, min_length: 1, max_length: 9 }] },
+        { type: 1, components: [{ type: 4, custom_id: "amount", style: 1, label: "How much to bet", placeholder: "e.g. 1000 or 2.5k", required: true, min_length: 1, max_length: 9 }] },
       ],
     },
   };
@@ -145,7 +155,7 @@ export async function placeAnyPlayer(i: ComponentInteraction): Promise<string | 
   const field = (id: string) => i.data?.components?.flatMap((r) => r.components || []).find((c) => c.custom_id === id)?.value || "";
   const name = field("player").trim();
   const amount = parseAmount(field("amount"));
-  if (!(amount > 0)) return "Enter a number of Tickets, e.g. 1000 or 2.5k.";
+  if (!(amount > 0)) return "Enter an amount, e.g. 1000 or 2.5k.";
   if (!i.guild_id) return "Bet from the league's Discord server.";
   const lg = await leagueForGuild(i.guild_id);
   if (!lg) return "This server isn't linked to a league (/link).";
@@ -165,9 +175,7 @@ export async function placeAnyPlayer(i: ComponentInteraction): Promise<string | 
   }
   const r = await executeTrade({ slug: lg.slug, leagueId: lg.id, userId, market, outcome: String(pick.id), side: "yes", kind: "buy", amount });
   if (!r.ok) return r.error;
-  const money = r.tickets ? `${Math.round(r.amount).toLocaleString("en-US")} Tickets` : `$${r.amount.toFixed(2)}`;
-  const pays = r.tickets ? `${(r.qty * 100).toLocaleString("en-US")} Tickets` : `$${r.qty.toLocaleString("en-US")}`;
-  return placed(`✅ Bet placed: ${r.qty} **Yes** · ${r.outcomeLabel} for **${money}**. Pays **${pays}** if he wins it. The price moved ${Math.round(r.before * 100)}% → ${Math.round(r.after * 100)}%.`, market, String(pick.id), "yes", r.qty);
+  return placed(`✅ Bet placed: ${r.qty} **Yes** · ${r.outcomeLabel} for **${fmtR(r, r.amount)}**. Pays **${fmtR(r, r.qty * r.unit)}** if he wins it. The price moved ${Math.round(r.before * 100)}% → ${Math.round(r.after * 100)}%.`, market, String(pick.id), "yes", r.qty);
 }
 
 // ---------------------------------------------------------------- live quote step (Nick, 2026-11-14)
@@ -200,8 +208,10 @@ export async function quoteReply(i: ComponentInteraction): Promise<{ content: st
   if (!userId) return { content: "Link your Discord to your CFM Manager account first: run /connect and open the link it gives you." };
   const d = await getLeagueData(lg.slug);
   if (!d) return { content: "No league data yet." };
-  const cfg = await ticketsConfig(lg.slug).catch(() => null);
+  const mi = await marketModeOf(lg.slug);
+  const cfg = mi.tickets;
   const tickets = Boolean(cfg);
+  const prize = mi.mode === "prize";
   const raw = withAwardPlayers(marketBook(d), d, [[t.market, t.outcome]]);
   const m = raw.markets.find((x) => x.key === t.market);
   const o = m?.outcomes.find((x) => x.id === t.outcome);
@@ -217,18 +227,32 @@ export async function quoteReply(i: ComponentInteraction): Promise<{ content: st
     const live = await liveWeek(lg.slug).catch(() => null);
     if (live && dataBehind(lg.slug, live, d)) return { content: "⏸️ A game has been played since the last sync, so season-long bets are paused while the prices update. Try again in a few minutes." };
   }
-  const caps = await betCaps(lg.id, tickets);
-  const cap = caps.perBet ?? (tickets ? 10000 : 100);
-  const amounts = [...new Set((tickets ? [500, 1000, 2500, 5000] : [5, 10, 25, 50]).filter((n) => n < cap).concat(cap))].slice(-4);
-  const weekLeft = caps.perUserWeek != null
+  // Option B: season-long markets are picks (no stake): show the odds and a Pick button
+  if (prize && !m.gameId) {
+    const pct0 = Math.round(o.p * 100);
+    return {
+      content: `**${t.team || o.label}** (${m.title}) is **${pct0}%** right now.\nIn this league season-long markets are **picks**: no balance needed. Your pick is recorded with these odds and the time; rewards for picks are decided later. You can change your pick any time before the market closes (the latest one counts).`,
+      components: [{ type: 1, components: [{ type: 2, style: 3, label: `Pick ${clip(t.team || o.label, 60)} (${pct0}%)`, custom_id: `mkpk|${t.market}|${t.outcome}`.slice(0, 100) }] }],
+    };
+  }
+  const caps = prize ? { perBet: null, perUserWeek: null } : await betCaps(lg.id, tickets);
+  const cap = caps.perBet ?? (tickets || prize ? 5000 : 100);
+  const amounts = [...new Set((tickets || prize ? [500, 1000, 2500, 5000] : [5, 10, 25, 50]).filter((n) => n < cap).concat(cap))].slice(-4);
+  const weekLeft = !prize && caps.perUserWeek != null
     ? Math.max(0, caps.perUserWeek - await betThisWeek(lg.id, userId, await weekStartedAt(lg.id, `${d.season.year}:${d.season.stage}:${d.season.week}`)))
     : null;
   const extend = (ids: string[]) => withAwardPlayers(marketBook(d), d, ids.map((id) => [t.market, id] as [string, string])).markets.find((x) => x.key === t.market);
   const eco = await economyOf(lg.id);
-  const q = await liveQuote(lg.id, bookKey(d.season.year, tickets), m, t.outcome, t.side, amounts, tickets, extend, eco);
+  const book = bookForMarket(mi.mode, d, t.market) ?? bookKey(d.season.year, tickets);
+  const q = await liveQuote(lg.id, book, m, t.outcome, t.side, amounts, tickets, extend, eco, prize ? PRIZE_UNIT : undefined);
   let free: number | null = null;
   if (cfg) { const disc = await discordOfUser(userId).catch(() => null); free = await ticketsAvailable(lg.id, userId, cfg, disc?.id || discordId).then((b) => b.available, () => null); }
-  const money = (n: number) => (tickets ? `${Math.round(n).toLocaleString("en-US")} Tickets` : `$${n.toLocaleString("en-US")}`);
+  if (prize) {
+    const { data: w } = await supabaseAdmin().from("market_wallets").select("cash").eq("league_id", lg.id).eq("season", book).eq("user_id", userId).maybeSingle();
+    free = Math.floor(w ? Number(w.cash) : PRIZE_START);
+  }
+  const weekName = prize ? weekTitle(d, 1, prizeBookWeek(book)) : "";
+  const money = (n: number) => (tickets ? `${Math.round(n).toLocaleString("en-US")} Tickets` : prize ? `${Math.round(n).toLocaleString("en-US")} chips` : `$${n.toLocaleString("en-US")}`);
   const pct = (p: number) => `${Math.round(p * 100)}%`;
   const what = t.team ? `${t.team} to win` : `${t.side === "yes" ? "Yes" : "No"} · ${o.label}`;
   const now = Math.round(q.price * 100);
@@ -237,7 +261,7 @@ export async function quoteReply(i: ComponentInteraction): Promise<{ content: st
     Number.isFinite(t.shown) && Math.abs(t.shown - now) >= 3 ? `⚠️ The button showed ${t.shown}%: someone bet since that message was last updated. You'd get the live price.` : "",
     ...q.buys.map((b) => `• **${money(b.amount)}** buys about **${b.qty.toLocaleString("en-US")}**, pays **${money(b.keep)}** if right${eco.cut > 0 ? " after the house cut" : ""} (price → ${pct(b.after)})`),
     q.price < eco.floor ? `-# Long shot: bets here are priced at the ${Math.round(eco.floor * 100)}% minimum.` : "",
-    free != null ? `You have **${money(free)}** free to bet.` : "",
+    free != null ? (prize ? `You have **${money(free)}** left in your **${weekName}** balance (everyone gets ${money(PRIZE_START)} per game week; profit turns into a Ticket prize).` : `You have **${money(free)}** free to bet.`) : "",
     weekLeft != null ? `You can bet **${money(weekLeft)}** more this week (cap ${money(caps.perUserWeek!)} per week).` : "",
     `-# Prices move with every bet: you get the price at the moment you tap.${caps.perBet != null ? ` Max ${money(caps.perBet)} per bet.` : ""}`,
   ].filter(Boolean);
@@ -259,9 +283,7 @@ export async function placeQuick(i: ComponentInteraction): Promise<string | BetR
   if (!userId) return "Link your Discord to your CFM Manager account first: run /connect.";
   const r = await executeTrade({ slug: lg.slug, leagueId: lg.id, userId, market, outcome, side, kind: "buy", amount });
   if (!r.ok) return r.error;
-  const money = r.tickets ? `${Math.round(r.amount).toLocaleString("en-US")} Tickets` : `$${r.amount.toFixed(2)}`;
-  const pays = r.tickets ? `${(r.qty * 100).toLocaleString("en-US")} Tickets` : `$${r.qty.toFixed(2)}`;
-  return placed(`✅ Bet placed: ${r.qty} **${side === "yes" ? "Yes" : "No"}** · ${r.outcomeLabel} for **${money}** (avg ${Math.round((r.amount / r.qty / (r.tickets ? 100 : 1)) * 100)}%). Pays **${pays}** if right, locked in (the house keeps a cut of the profit). The price moved ${Math.round(r.before * 100)}% → ${Math.round(r.after * 100)}%.${amount - r.amount >= 1 ? `\n-# Bets buy whole contracts, so ${Math.round(amount - r.amount).toLocaleString("en-US")} of the ${Math.round(amount).toLocaleString("en-US")} wasn't needed and wasn't spent.` : ""}`, market, outcome, side, r.qty);
+  return placed(placedText(r, side, amount), market, outcome, side, r.qty);
 }
 
 /** "Other amount…" on the quote ("mko|market|outcome|side|team"): the amount box. */
@@ -269,4 +291,55 @@ export function otherAmountModal(i: ComponentInteraction) {
   const [, market, outcome, side, team] = String(i.data?.custom_id || "").split("|");
   const what = ((i.message?.content || "").match(/\*\*(.+?)\*\*/)?.[1] || "").replace(/^(Yes|No) · /, "");
   return betModal({ ...i, data: { ...i.data, custom_id: `mk|${market}|${outcome}|${side}|${team || ""}` }, message: { content: what ? `**${what}**` : "" } } as ComponentInteraction);
+}
+
+// ---------------------------------------------------------------- Option B picks (Nick, 2026-12-06)
+
+/** "Pick …" on a season-long market's quote ("mkpk|market|outcome"): records the pick with the live odds. */
+export async function pickFromButton(i: ComponentInteraction): Promise<string> {
+  const [, market, outcome] = String(i.data?.custom_id || "").split("|");
+  return pickFor(i, market, outcome);
+}
+async function pickFor(i: ComponentInteraction, market: string, outcome: string): Promise<string> {
+  if (!i.guild_id) return "Pick from the league's Discord server.";
+  const lg = await leagueForGuild(i.guild_id);
+  if (!lg) return "This server isn't linked to a league (/link).";
+  const discordId = i.member?.user.id || i.user?.id || "";
+  const userId = discordId ? await userForDiscord(discordId) : null;
+  if (!userId) return "Link your Discord to your CFM Manager account first: run /connect and open the link it gives you.";
+  const r = await executePick({ slug: lg.slug, leagueId: lg.id, userId, market, outcome });
+  if (!r.ok) return r.error;
+  return `🔮 Picked **${r.label}** · ${r.title} at **${Math.round(r.price * 100)}%**${r.replaced ? " (replaces your earlier pick)" : ""}. Recorded with the time; rewards for picks are decided later.`;
+}
+/** "Any other player…" on an award in Option B ("mkanyp|market"): just the name. */
+export function anyPlayerPickModal(i: ComponentInteraction) {
+  const market = String(i.data?.custom_id || "").split("|")[1];
+  const title = (i.message?.content || "").match(/\*\*(.+?)\*\*/)?.[1] || "this award";
+  return {
+    type: 9,
+    data: {
+      custom_id: `mkpp|${market}`,
+      title: clip(`Pick any player · ${title}`, 45),
+      components: [{ type: 1, components: [{ type: 4, custom_id: "player", style: 1, label: "Player (first and last name)", placeholder: "e.g. Josh Allen", required: true, min_length: 2, max_length: 60 }] }],
+    },
+  };
+}
+/** Submitting that box: finds the player and records the pick. */
+export async function pickAnyPlayer(i: ComponentInteraction): Promise<string> {
+  const market = String(i.data?.custom_id || "").split("|")[1];
+  const name = (i.data?.components?.flatMap((r) => r.components || []).find((c) => c.custom_id === "player")?.value || "").trim();
+  if (!i.guild_id) return "Pick from the league's Discord server.";
+  const lg = await leagueForGuild(i.guild_id);
+  if (!lg) return "This server isn't linked to a league (/link).";
+  const d = await getLeagueData(lg.slug);
+  if (!d) return "No league data yet.";
+  const found = searchAwardPlayers(d, market, name, 6);
+  if (!found.length) return `No eligible player matches "${name}" for this award (it needs ${awardWho(d, market)}).`;
+  const exact = found.filter((p) => `${p.first} ${p.last}`.toLowerCase() === name.toLowerCase());
+  const one = exact.length === 1 ? exact[0] : found.length === 1 ? found[0] : null;
+  if (!one) {
+    const teams = new Map(d.teams.map((t) => [t.id, t.abbr]));
+    return `More than one player matches "${name}". Try again with the full name:\n${found.map((p) => `• ${p.first} ${p.last} (${p.pos}, ${teams.get(p.team) ?? "FA"})`).join("\n")}`;
+  }
+  return pickFor(i, market, String(one.id));
 }

@@ -32,8 +32,9 @@ import { amnestyMoney, amnestyPlan, amnestyRecipe } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
 import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, hexColor, postToChannel, type AlertEvent, type Embed, type Message } from "./api";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff } from "@/lib/marketStore";
-import { marketBook, withAwardPlayers } from "@/lib/league/markets";
+import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState } from "@/lib/marketStore";
+import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
+import { marketModeOf, openPrizeBooks, PRIZE_UNIT, prizeFor } from "@/lib/marketMode";
 import { kickoffProblem, parseKickoff, parseKickoffPast, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
 import { bookKey, discordOfUser, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels } from "./marketChannels";
@@ -628,6 +629,13 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
       if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
       { const r = await economyCmd(i, lg); await refreshMarketGuide(lg.slug).catch(() => {}); return reply(r, false); }
+    }
+    case "marketmode": {
+      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      const r = await marketModeCmd(i, lg);
+      await refreshMarketGuide(lg.slug).catch(() => {});
+      return reply(r, false);
     }
     case "betcap": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
@@ -1493,7 +1501,7 @@ async function verifyKickoffCmd(i: Interaction, lg: LinkedLeague, d: LeagueData,
   if (!when) return reply("I couldn't read that time. Try `9pm`, `sat 7pm`, `yesterday 8:30pm` or `2h ago` (the real kickoff, in the last 3 weeks).");
   const tickets = Boolean(await ticketsConfig(lg.slug).catch(() => null));
   const who = i.member?.user || i.user;
-  const r = await verifyKickoff({ leagueId: lg.id, season: d.season.year, d, book: marketBook(d), gameId: g.id, kickoff: when, tickets, by: { kind: "discord", id: who?.id || "", name: who?.global_name || who?.username || "Admin" } });
+  const r = await verifyKickoff({ leagueId: lg.id, season: d.season.year, d, book: marketBook(d), gameId: g.id, kickoff: when, tickets, prize: (await marketModeOf(lg.slug)).mode === "prize", by: { kind: "discord", id: who?.id || "", name: who?.global_name || who?.username || "Admin" } });
   if (!r.ok) return reply(r.error);
   const teams = new Map(d.teams.map((x) => [x.id, x]));
   const game = `${teams.get(g.away)?.abbr} @ ${teams.get(g.home)?.abbr}`;
@@ -1541,15 +1549,60 @@ async function linkedUser(i: Interaction) {
   return uid;
 }
 async function balanceCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
-  const cfg = await ticketsConfig(lg.slug).catch(() => null);
-  if (!cfg) return reply("This league bets play money on the site, not Tickets.");
+  // Nick, 2026-12-06: what you can bet, what's riding on open bets, and what you'd win (and, in Option B,
+  // the Ticket prize that corresponds to it).
+  const mi = await marketModeOf(lg.slug);
   const uid = await linkedUser(i);
   if (!uid) return reply("Link your Discord to your CFM Manager account first: run /connect.");
+  const d = await getLeagueData(lg.slug);
+  if (!d) return reply("No league data yet.");
+  const eco = await economyOf(lg.id).catch(() => ({ cut: 0, floor: 0, cashoutFee: 0 }));
+  const n = (x: number) => Math.round(x).toLocaleString("en-US");
+  const winPay = (qty: number, cost: number, unit: number) => qty * unit - Math.max(0, qty * unit - cost) * eco.cut;
+  if (mi.mode === "prize") {
+    const books = openPrizeBooks(d);
+    if (!books.length) return reply("No game weeks are open for betting right now.");
+    const st = await prizeState(lg.id, d, uid, true, priceIndex(marketBook(d)));
+    const { data: pos } = await admin2().from("market_positions").select("season, qty, cost").eq("league_id", lg.id).in("season", books).eq("user_id", uid);
+    const fields = (st.prize?.weeks || []).map((w) => {
+      const mine = (pos || []).filter((p) => Number(p.season) === w.book);
+      const ifAll = w.cash + mine.reduce((a, p) => a + winPay(Number(p.qty), Number(p.cost), PRIZE_UNIT), 0) - 10_000;
+      const best = Math.round(ifAll);
+      return {
+        name: `🗓️ ${w.title}`,
+        value: [
+          `💰 **${n(w.cash)}** chips to bet${w.inBets ? ` · 🎯 ${n(w.inBets)} in ${mine.length} bet${mine.length === 1 ? "" : "s"}` : ""}`,
+          `📈 Profit so far: **${w.profit >= 0 ? "+" : "−"}${n(Math.abs(w.profit))}** → 🏆 **${n(w.prize)} Tickets**`,
+          mine.length ? `🚀 If every open bet hits: **+${n(Math.max(0, best))}** → 🏆 **${n(prizeFor(best))} Tickets**` : "",
+          w.next ? `-# Next step: ${n(w.next.tickets)} Tickets at +${n(w.next.need)} more profit` : "-# You're at the 15,000-Ticket weekly cap",
+        ].filter(Boolean).join("\n"),
+        inline: false,
+      };
+    });
+    return { embeds: [{ title: "🎲 Your weekly balances", color: 0x3e8bff, fields, footer: { text: "10,000 chips per game week · profit → Ticket prize (500–15,000) once the week's games are final" } }], flags: EPHEMERAL };
+  }
+  const cfg = mi.tickets;
+  if (!cfg) return reply("This league bets play money on the site, not Tickets.");
   const disc = await discordOfUser(uid).catch(() => null);
   try {
     const b = await ticketsAvailable(lg.id, uid, cfg, disc?.id || userId(i));
-    const n = (x: number) => Math.round(x).toLocaleString("en-US");
-    return reply(`🎟️ **${n(b.available)} Tickets** free to bet\n• UnbelievaBoat balance: ${n(b.ub)}${b.open > 0.5 ? `\n• Older bets not yet taken from UnbelievaBoat: −${n(b.open)}` : ""}\n• Results not added in UnbelievaBoat yet: ${b.pending >= 0 ? "+" : "−"}${n(Math.abs(b.pending))}\nStakes leave UnbelievaBoat when you bet; cancels and cash-outs come straight back; admins add winnings from #previous-week-payouts.`);
+    const { data: pos } = await admin2().from("market_positions").select("qty, cost").eq("league_id", lg.id).eq("season", bookKey(d.season.year, true)).eq("user_id", uid);
+    const staked = (pos || []).reduce((a, p) => a + Number(p.cost), 0);
+    const ifAll = (pos || []).reduce((a, p) => a + winPay(Number(p.qty), Number(p.cost), 100), 0);
+    return {
+      embeds: [{
+        title: "🎟️ Your Tickets", color: 0x2e7d32,
+        fields: [
+          { name: "💰 Free to bet", value: `**${n(Math.min(b.ub, b.available))}** Tickets`, inline: true },
+          { name: "🏦 UnbelievaBoat", value: `${n(b.ub)} Tickets`, inline: true },
+          { name: "⏳ Winnings not added yet", value: `${b.pending >= 0 ? "+" : "−"}${n(Math.abs(b.pending))}`, inline: true },
+          { name: "🎯 Open bets", value: pos?.length ? `${pos.length} bet${pos.length === 1 ? "" : "s"}, ${n(staked)} staked` : "None", inline: true },
+          { name: "🚀 If every open bet hits", value: pos?.length ? `pays **${n(ifAll)}** (+${n(ifAll - staked)} profit${eco.cut > 0 ? " after the house cut" : ""})` : "—", inline: true },
+        ],
+        footer: { text: "Stakes leave UnbelievaBoat when you bet · cancels and cash-outs come straight back · admins add winnings from #previous-week-payouts" },
+      }],
+      flags: EPHEMERAL,
+    };
   } catch {
     return reply("Couldn't read your Tickets from UnbelievaBoat right now. Try again in a minute.");
   }
@@ -1566,15 +1619,18 @@ export async function myBets(i: Interaction, base: string): Promise<Message> {
 async function betsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?: string) => string): Promise<Message> {
   const uid = await linkedUser(i);
   if (!uid) return reply("Link your Discord to your CFM Manager account first: run /connect.");
-  const tickets = Boolean(await ticketsConfig(lg.slug).catch(() => null));
+  const mi = await marketModeOf(lg.slug);
+  const tickets = Boolean(mi.tickets);
+  const prize = mi.mode === "prize";
   const key = bookKey(d.season.year, tickets);
-  const { data } = await admin2().from("market_positions").select("market_key, outcome_id, side, qty, cost").eq("league_id", lg.id).eq("season", key).eq("user_id", uid);
+  const books = prize ? openPrizeBooks(d) : [key];
+  const { data } = await admin2().from("market_positions").select("season, market_key, outcome_id, side, qty, cost").eq("league_id", lg.id).in("season", books.length ? books : [key]).eq("user_id", uid);
   const pos = data || [];
   if (!pos.length) return reply(`You have no open bets. ${url("/markets")}`);
   const view = await marketsForDiscord(lg.slug, marketBook(d), d.season.year, d.season, d);
   const raw = marketBook(d);
   const eco = await economyOf(lg.id).catch(() => undefined);
-  const n = (x: number) => (tickets ? `${Math.round(x).toLocaleString("en-US")} Tickets` : `$${x.toFixed(2)}`);
+  const n = (x: number) => (tickets ? `${Math.round(x).toLocaleString("en-US")} Tickets` : prize ? `${Math.round(x).toLocaleString("en-US")} chips` : `$${x.toFixed(2)}`);
   const lines: string[] = [];
   const buttons: Record<string, unknown>[] = [];
   for (const [ix, p] of pos.slice(0, 20).entries()) {
@@ -1583,7 +1639,7 @@ async function betsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
     const shut = !m || m.closed || m.settled || o?.state !== "open";
     const rawM = withAwardPlayers(raw, d, [[p.market_key, p.outcome_id]]).markets.find((x) => x.key === p.market_key);
     const ext = (ids: string[]) => withAwardPlayers(raw, d, ids.map((id) => [p.market_key, id] as [string, string])).markets.find((x) => x.key === p.market_key);
-    const back = !shut && rawM ? await cancelValue(lg.id, key, rawM, p.outcome_id, p.side, { qty: Number(p.qty), cost: Number(p.cost) }, tickets, ext, eco).catch(() => null) : null;
+    const back = !shut && rawM ? await cancelValue(lg.id, Number(p.season), rawM, p.outcome_id, p.side, { qty: Number(p.qty), cost: Number(p.cost) }, tickets, ext, eco, prize ? PRIZE_UNIT : undefined).catch(() => null) : null;
     const fut = isFutures(p.market_key);
     lines.push(`**${ix + 1}.** ${p.side === "yes" ? "Yes" : "No"} · ${o?.label ?? p.outcome_id} (${m?.title ?? p.market_key}) · ${Math.round(Number(p.qty))} for ${n(Number(p.cost))}${o?.state === "open" ? ` · now ${Math.round((p.side === "yes" ? o.p : 1 - o.p) * 100)}%` : ""}${shut ? " · locked" : back != null ? ` · ${fut ? "cash out" : "cancel"} → ${n(back)}` : ""}`);
     if (!shut && buttons.length < 20) buttons.push({ type: 2, style: 4, label: `${fut ? "Cash out" : "Cancel"} #${ix + 1}`, custom_id: `mkc|${p.market_key}|${p.outcome_id}|${p.side}`.slice(0, 100) });
@@ -1595,6 +1651,30 @@ async function betsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
     flags: EPHEMERAL,
     components: rows,
   };
+}
+
+// ---------- /marketmode (Nick, 2026-12-06): Option A (real Tickets) or Option B (weekly prizes) ----------
+async function marketModeCmd(i: Interaction, lg: LinkedLeague): Promise<string> {
+  const pick = opt(i, "option");
+  const who = i.member?.user.global_name || i.member?.user.username || "An admin";
+  const describe = (m: string) => m === "prize"
+    ? "**Option B: weekly prizes.** Everyone gets 10,000 chips per game week to bet games and props; a week's profit turns into a Ticket prize (500 to 15,000, harder at the top) in #previous-week-payouts. Season-long markets are picks."
+    : m === "tickets" ? "**Option A: real Tickets.** Bets stake members' UnbelievaBoat Tickets; winnings go in #previous-week-payouts."
+      : "**Play money** (Tickets aren't set up for this league).";
+  if (!pick) return `The Markets are on ${describe((await marketModeOf(lg.slug)).mode)}\n-# Change with /marketmode option:A or option:B.`;
+  const mode = pick === "B" ? "prize" : "tickets";
+  const r = await updateLeagueSettings(lg.id, (settings) => {
+    const cur = { ...((settings.tickets as Record<string, unknown>) || {}) };
+    cur.mode = mode;
+    if (mode === "tickets") cur.enabled = true;
+    cur.field = cur.field === "bank" ? "bank" : "cash";
+    settings.tickets = cur;
+    return settings;
+  });
+  if (!r.ok) return `Couldn't save that: ${r.error}`;
+  const now = await marketModeOf(lg.slug);
+  const warn = mode === "tickets" && now.mode !== "tickets" ? "\n⚠️ Tickets betting needs UnbelievaBoat access for this server (setup page step 5), so the Markets stay on play money until that's done." : "";
+  return `🔁 **${who}** switched the Markets to ${describe(mode)}${warn}\nBets already placed keep going: they settle and pay the way they were placed. Run /marketupdate to refresh the channels.`;
 }
 
 // ---------- /betcap (Nick, 2026-11-14): per-bet and per-member-per-market caps ----------

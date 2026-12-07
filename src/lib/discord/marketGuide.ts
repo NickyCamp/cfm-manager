@@ -1,100 +1,84 @@
 // #how-it-works at the top of the Markets category (Nick, 2026-12-06): how every mechanic works, how the
-// Markets protect against cheating, and the league's current caps and house rules with worked examples.
-// The numbers come from the league's settings each time, and the messages are edited whenever they change
-// (every sync, /marketupdate, /betcap, /economy, and the site's admin panel).
+// Markets protect against cheating (and against double dipping with the league store), and the league's
+// current caps and house rules with worked examples. One version per option (A: real Tickets, B: weekly
+// prizes, or plain play money), laid out as short fields with charts (src/lib/discord/guideImage.tsx,
+// served by /api/discord/guide-chart) so the rules read at a glance.
+// The numbers come from the league's settings each time, and messages are edited only when they change
+// (every sync, /marketupdate, /betcap, /economy, /marketmode, and the site's admin panel / setup page).
 import { createHash } from "node:crypto";
 import { DEFAULT_ECONOMY, LIQUIDITY, quoteBuy, type Economy } from "@/lib/league/marketTypes";
 import type { BetCaps } from "@/lib/marketStore";
+import { PRIZE_CAP, PRIZE_START, PRIZE_TABLE, PRIZE_UNIT, prizeFor, type MarketMode } from "@/lib/marketMode";
 import { BRAND, type Embed } from "./api";
 
-export type GuideInput = { slug: string; appUrl: string; tickets: boolean; caps: BetCaps; eco: Economy };
+export type GuideInput = { slug: string; appUrl: string; tickets: boolean; caps: BetCaps; eco: Economy; mode?: MarketMode };
 export type GuideEntry = { key: string; embed: Embed };
 
 const pct = (x: number) => `${Math.round(x * 1000) / 10}%`;
 const whole = (n: number) => Math.round(n).toLocaleString("en-US");
+const C = { blue: 0x3e8bff, green: 0x2fd69c, gold: 0xffb547, red: 0xff5f6d, purple: 0x7a5cff };
+const f = (name: string, value: string, inline = true) => ({ name, value, inline });
+
+const chart = (g: GuideInput, k: "flow" | "payout" | "ladder", mode: MarketMode, eco: Economy) =>
+  ({ url: `${g.appUrl}/api/discord/guide-chart?k=${k}&m=${mode}&cut=${Math.round(eco.cut * 100)}&v=2` });
 
 export function guideEntries(g: GuideInput): GuideEntry[] {
-  const T = g.tickets;
+  const mode: MarketMode = g.mode ?? (g.tickets ? "tickets" : "play");
+  return mode === "prize" ? prizeGuide(g) : ticketsGuide(g, mode);
+}
+
+/** Option A (real Tickets) and plain play money. */
+function ticketsGuide(g: GuideInput, mode: MarketMode): GuideEntry[] {
+  const T = mode === "tickets";
   const unit = T ? 100 : 1;
   const money = (n: number) => (T ? `${whole(n)} Tickets` : `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`);
-  const pays = T ? "100 Tickets" : "$1";
   const eco = g.eco ?? DEFAULT_ECONOMY;
-  const perBet = g.caps.perBet;
-  const perWeek = g.caps.perUserWeek;
+  const perBet = g.caps.perBet, perWeek = g.caps.perUserWeek;
   const site = `${g.appUrl}/l/${g.slug}/markets`;
-
-  // worked examples with the real pricing (same formula the bets use)
   const small = T ? 1000 : 10;
   const exSmall = quoteBuy(0.4, 0, "yes", small / unit);
   const smallPays = exSmall.qty * unit, smallSpent = exSmall.amount * unit;
   const smallKeep = smallPays - (smallPays - smallSpent) * eco.cut;
   const big = perBet ?? (T ? 5000 : 50);
   const exBig = quoteBuy(0.4, 0, "yes", big / unit);
-  const bigPays = exBig.qty * unit;
   const longShotMax = eco.floor > 0 ? Math.floor(1 / eco.floor) : null;
-  const cashVal = T ? 6000 : 60;
 
   const out: GuideEntry[] = [];
   out.push({ key: "intro", embed: {
-    title: "📘 How the Markets work",
-    url: site,
-    color: BRAND,
-    description: [
-      "Bet on the league like a prediction market: every line is a yes/no question with a price, and the price is the chance it happens.",
-      "",
-      "**The channels**",
-      "• **#how-it-works**: this guide. Kept up to date by the bot with the current limits.",
-      "• **#market-feed**: season odds and bets on season-long markets.",
-      "• **#futures**: Super Bowl, conference, division and award bets.",
-      T ? "• **#previous-week-payouts**: after each advance, every bettor's results for admins to apply in UnbelievaBoat." : null,
-      "• **Game channels** (`week-N-away-at-home`): this week's and next week's games, a Yes/No button on every line (who wins, plus player props).",
-      "• **#transactions**: every bet and cancel this week, as it happens.",
-      "",
-      "Link your Discord once with `/connect`. `/balance` shows what you can bet, `/bets` (or **🎟️ My bets**) lists your open bets.",
-    ].filter((x) => x !== null).join("\n"),
+    title: `📘 How the Markets work${T ? " · Option A: real Tickets" : ""}`, url: site, color: C.purple,
+    description: "Every line is a **yes/no question with a price**, and the price is the chance it happens. Bet from any game channel or #futures; link your Discord once with `/connect`.",
+    fields: [
+      f("📈 #market-feed", "Season odds and season-long bets"),
+      f("🏆 #futures", "Super Bowl, divisions, awards"),
+      f("🏈 Game channels", "This week's and next week's games"),
+      T ? f("💵 #previous-week-payouts", "Winnings for admins to add") : f("💵 Your wallet", "Winnings land automatically"),
+      f("🧾 #transactions", "Every bet and cancel, live"),
+      f("🎟️ /balance · /bets", "What you can bet, your open bets"),
+    ],
+    image: chart(g, "flow", mode, eco),
   } });
 
   out.push({ key: "prices", embed: {
-    title: "💲 Prices, contracts and payouts",
-    color: BRAND,
-    description: [
-      "• **Price = chance.** 40% means it happens about 4 times in 10. Prices start from CFM Manager's simulation of the season (re-run every sync) and then **move with what members bet**: buying Yes pushes it up. Early bets get better prices than late bandwagon bets.",
-      `• **A bet buys contracts.** Each pays **${pays}** if you're right, nothing if you're wrong. Lower price = more contracts for your money.`,
-      "• **Your payout is locked when you bet.** Later bets move the price for everyone else, not what your contracts pay.",
-      "• **Big bets move the price as they fill**, so you pay the average price across the move. The private quote shows it before you confirm.",
-      `• Bets buy whole contracts, so a few ${T ? "Tickets" : "cents"} you enter may not be used (you're only charged for what you get).`,
-      "",
-      "",
-      "**Examples (with today's rules)**",
-      `• ${money(small)} on a 40% line buys **${whole(exSmall.qty)} contracts** for ${money(smallSpent)}. If it hits they pay **${money(smallPays)}**${eco.cut > 0 ? `, you keep **${money(smallKeep)}** after the ${pct(eco.cut)} house cut on the profit` : ""}. If it misses you lose the ${money(smallSpent)}.`,
-      `• ${perBet != null ? `The max bet, ${money(big)}` : `${money(big)}`}, on that same 40% line buys ${whole(exBig.qty)} contracts at **${pct(exBig.avg)} average** and moves the line to **${pct(exBig.after)}**. It pays ${money(bigPays)} if it hits.`,
-      longShotMax ? `• Long shots: nothing sells below ${pct(eco.floor)}, so ${money(small)} on a 1% long shot pays at most about ${money(small * longShotMax)} (${longShotMax}x), not 100x.` : "",
-    ].filter(Boolean).join("\n"),
+    title: "💲 Prices and payouts", color: C.blue,
+    description: `Each contract pays **${T ? "100 Tickets" : "$1"}** if you're right. Lower price = more contracts = bigger payout. Your payout is **locked when you bet**; big bets move the price as they fill.`,
+    fields: [
+      f(`💡 ${money(small)} on 40%`, `${whole(exSmall.qty)} contracts → pays **${money(smallPays)}**${eco.cut > 0 ? `\nkeep ${money(smallKeep)} after the cut` : ""}`),
+      f(`🐋 ${perBet != null ? "Max bet" : "Big bet"}: ${money(big)}`, `${whole(exBig.qty)} contracts, avg ${pct(exBig.avg)}\nmoves the line to **${pct(exBig.after)}**`),
+      longShotMax ? f("🎯 Long shots", `priced at least ${pct(eco.floor)}\npays at most **${longShotMax}x**`) : f("🎯 Long shots", "no floor"),
+    ],
+    image: chart(g, "payout", mode, eco),
   } });
 
   out.push({ key: "cancel", embed: {
-    title: "↩️ Cancelling and cashing out",
-    color: BRAND,
-    description: [
-      "• **Game and player-prop bets** can be cancelled until kickoff. You get back what you paid, **or what the bet is worth now if that's less** (the price moved against you).",
-      `• **Season-long bets** (Super Bowl, conference, divisions, awards, playoffs, win totals) can't be cancelled. You can **cash out** any time before they settle at what they're worth now${eco.cashoutFee > 0 ? `, minus a **${pct(eco.cashoutFee)} cash-out fee**` : ""}: more than you paid if the odds moved your way, less if not.`,
-      eco.cashoutFee > 0 ? `  Example: a futures bet now worth ${money(cashVal)} cashes out for ${money(cashVal * (1 - eco.cashoutFee))}.` : "",
-      "• You can't hold **both sides** of the same bet (or both teams in a game, or opposite directions on a prop ladder). Cancel one first.",
-      "• Cancel or cash out from the **Cancel** button on your bet confirmation, **🎟️ My bets**, or `/bets`.",
-    ].filter(Boolean).join("\n"),
-  } });
-
-  out.push({ key: "settle", embed: {
-    title: "⏱️ When betting closes and how bets settle",
-    color: BRAND,
-    description: [
-      "• **Two weeks open at a time:** this week's games and next week's. After the advance, next week's channels become this week's and the following week's open.",
-      "• A game and its props **close at kickoff**: the time its managers set with `/kickoff` (or on the site), or as soon as EA reports the game played (checked live on every bet). Closed lines show 🔒.",
-      "• Bets settle on the final score and box score after the next sync. **A tied game is void**: every stake comes back.",
-      "• A game an admin marks **force win/loss, force sim or disconnect** with `/set` doesn't count for bets: they're voided and stakes come back.",
-      "• Season-long bets settle when the season decides them: the regular season's end for divisions, playoffs and win totals; the Super Bowl for the champion.",
-      "• **Awards** follow Madden's own winners (entered by a commissioner after the season). Betting on them closes when the regular season ends.",
-    ].join("\n"),
+    title: "⏱️ Cancelling, closing and settling", color: C.gold,
+    fields: [
+      f("↩️ Game & prop bets", "Cancel until kickoff: get back what you paid, **or less** if the price fell"),
+      f("💵 Season-long bets", `No cancels. **Cash out** at today's value${eco.cashoutFee > 0 ? ` minus ${pct(eco.cashoutFee)}` : ""}`),
+      f("🔒 Betting closes", "At the `/kickoff` time, or when EA shows the game played"),
+      f("✅ Settles", "At the sync after the game; **ties are void** (stake back)"),
+      f("⚖️ Forced games", "`/set` force or disconnect: bets void, stakes back"),
+      f("🏅 Awards", "Madden's own winners; close at the end of the regular season"),
+    ],
   } });
 
   if (T) {
@@ -102,56 +86,166 @@ export function guideEntries(g: GuideInput): GuideEntry[] {
     const exT = quoteBuy(0.4, 0, "yes", stake / unit);
     const win = exT.qty * unit, keep = Math.round(win - (win - exT.amount * unit) * eco.cut);
     out.push({ key: "tickets", embed: {
-      title: "🎟️ Tickets and the league store (no double dipping)",
-      color: BRAND,
-      description: [
-        "Bets use the league's real Tickets, the same ones you spend in the store. Every Ticket is only ever in one place:",
-        "• **Betting takes the Tickets right away.** Your stake leaves your UnbelievaBoat balance the moment the bet is placed, so Tickets riding on an open bet **can't also be spent in the store**.",
-        "• **You can only bet Tickets that are in UnbelievaBoat right now.** The bot reads your live balance before every bet. Spent them in the store? The bet is refused. If a store purchase and a bet land at the same instant and your balance would go below zero, the bet is undone and the stake goes back.",
-        "• **Cancels and cash-outs go straight back** to UnbelievaBoat, so you can spend them in the store right away.",
-        "• **Winnings aren't in UnbelievaBoat until an admin applies them** after the advance, from **#previous-week-payouts**. Until then they can't be spent in the store **or bet again**. A losing bet needs nothing applied: the stake was already taken.",
-        "• **Each result is applied once.** Every payout card has a ready `!add-money` command and an **Applied** button; applied lines never show up in a later report. Admins: run the command **and** tap Applied, every time.",
-        "",
-        `**Example:** you have ${money(bal)}. You bet ${money(stake)} on a 40% line, so UnbelievaBoat shows about **${money(bal - stake)}** (the few Tickets a whole contract can't use come back). You buy a store item costing ${money(item)}: **${money(bal - stake - item)}** left, and a second ${money(stake)} bet is refused because those Tickets are gone. Your bet hits: after the advance an admin applies **+${money(keep)}**${eco.cut > 0 ? ` (${money(win)} payout less the ${pct(eco.cut)} house cut on the profit)` : ""}, and from then on it can be spent or bet.`,
-      ].join("\n"),
+      title: "🎟️ Tickets and the store: no double dipping", color: C.green,
+      description: "Bets use the same Tickets you spend in the store, and every Ticket is only ever in one place.",
+      fields: [
+        f("1️⃣ Betting takes them now", "Your stake leaves UnbelievaBoat the moment you bet"),
+        f("2️⃣ Only what's there", "Bets can't exceed your live UnbelievaBoat balance"),
+        f("3️⃣ Same instant?", "If a store buy and a bet collide, the bet is undone"),
+        f("4️⃣ Refunds are instant", "Cancels and cash-outs go straight back"),
+        f("5️⃣ Winnings wait", "Not spendable or bettable until an admin applies them"),
+        f("6️⃣ Paid once", "Each result has one **Applied** button; applied lines never return"),
+        f("📒 Example", `${whole(bal)} → bet ${whole(stake)} → **${whole(bal - stake)}** left → store item ${whole(item)} → **${whole(bal - stake - item)}**, so another ${whole(stake)} bet is refused. The bet hits: an admin applies **+${whole(keep)}** after the advance.`, false),
+      ],
     } });
   }
 
   out.push({ key: "fair", embed: {
-    title: "🛡️ How the Markets stop cheating",
-    color: BRAND,
-    description: [
-      "• **No betting on your own game.** You can't bet on either team or any player prop in a game your team plays.",
-      "• **No betting against your own team** anywhere (a No on your team or your players in futures, awards, win totals). Backing your own team is fine.",
-      "• **No hedging both sides** of one line, so nobody can lock in free money by playing the two sides against each other.",
-      "• **Cancels pay back the lower of what you paid and what the bet is worth now.** You can't bet early, wait for bad news and get your full stake back.",
-      eco.cashoutFee > 0 ? `• **Futures can't be cancelled, only cashed out** at market value minus ${pct(eco.cashoutFee)}, so jumping ship late costs you.` : "• **Futures can't be cancelled, only cashed out** at market value, so jumping ship late costs you.",
-      perBet != null || perWeek != null ? `• **Bet caps** (${[perBet != null ? `${money(perBet)} per bet` : "", perWeek != null ? `${money(perWeek)} per person per Madden week` : ""].filter(Boolean).join(", ")}) stop one person from swinging a line on their own.` : "",
-      longShotMax ? `• **Price floor of ${pct(eco.floor)}**: a long shot pays at most ${longShotMax}x, so nobody can dump Tickets into near-impossible lines for a jackpot.` : "",
-      eco.cut > 0 ? `• **${pct(eco.cut)} house cut** on winning profit keeps the market from creating Tickets out of thin air.` : "",
-      "• **Kickoff locks**: betting stops at the kickoff on record or the moment EA shows the game played. If a kickoff was set too late, an admin runs `/verifykickoff` and **every bet placed after the real kickoff is voided**. The payouts report flags any bet placed at or after kickoff.",
-      T ? "• **No double dipping with the store:** stakes are taken when you bet, bets can't exceed your live UnbelievaBoat balance, unapplied winnings can't be spent or re-bet, and each payout is applied once (see the Tickets section)." : "",
-      "• **One Discord, one account:** `/connect` links your Discord to one site account only.",
-      "• **Everything is public and permanent:** every bet, cancel, void, kickoff change and payout is in the trade log on the site, and nobody can edit it. These channels are bot-only, so posts can't be faked.",
-    ].filter(Boolean).join("\n"),
+    title: "🛡️ How the Markets stop cheating", color: C.red,
+    fields: [
+      f("🚫 Your own game", "No bets on either team or its props"),
+      f("🚫 Against your team", "No 'No' on your team or players"),
+      f("🚫 Both sides", "Can't hedge a line both ways"),
+      f("📉 Fair cancels", "Never get more back than the bet is worth"),
+      f("💸 Late bailouts", eco.cashoutFee > 0 ? `Futures only cash out, minus ${pct(eco.cashoutFee)}` : "Futures only cash out, at value"),
+      perBet != null || perWeek != null ? f("🧢 Bet caps", [perBet != null ? `${money(perBet)} per bet` : "", perWeek != null ? `${money(perWeek)} per week` : ""].filter(Boolean).join("\n")) : f("🧢 Bet caps", "None set"),
+      longShotMax ? f("🎯 Price floor", `${pct(eco.floor)}: max ${longShotMax}x`) : f("🎯 Price floor", "None"),
+      eco.cut > 0 ? f("🏦 House cut", `${pct(eco.cut)} of winning profit`) : f("🏦 House cut", "None"),
+      f("⏰ Kickoff locks", "`/verifykickoff` voids bets after the real kickoff"),
+      f("🔗 One account", "`/connect` links one Discord to one site account", false),
+      f("📜 Public & permanent", "Every bet, cancel, void, kickoff change and payout is in the trade log and #transactions; nobody can edit it. These channels are bot-only.", false),
+    ],
   } });
 
   out.push({ key: "limits", embed: {
-    title: "📏 Current limits and house rules",
-    url: `${site}/activity`,
-    color: BRAND,
+    title: "📏 Current limits and house rules", url: `${site}/activity`, color: BRAND,
     fields: [
-      { name: "Max per bet", value: perBet != null ? money(perBet) : "No limit", inline: true },
-      { name: "Max per person per week", value: perWeek != null ? `${money(perWeek)}\n-# cancels/cash-outs give room back` : "No limit", inline: true },
-      { name: "Contract pays", value: pays, inline: true },
-      { name: "House cut", value: eco.cut > 0 ? `${pct(eco.cut)} of a win's profit` : "None", inline: true },
-      { name: "Lowest price", value: eco.floor > 0 ? `${pct(eco.floor)} (max ${longShotMax}x)` : "None", inline: true },
-      { name: "Futures cash-out fee", value: eco.cashoutFee > 0 ? pct(eco.cashoutFee) : "None", inline: true },
-      { name: "Price movement", value: `${whole(LIQUIDITY)} contracts of net buying moves a 50% line to about 73%`, inline: false },
+      f("Max per bet", perBet != null ? money(perBet) : "No limit"),
+      f("Max per person per week", perWeek != null ? money(perWeek) : "No limit"),
+      f("Contract pays", T ? "100 Tickets" : "$1"),
+      f("House cut", eco.cut > 0 ? `${pct(eco.cut)} of profit` : "None"),
+      f("Lowest price", eco.floor > 0 ? `${pct(eco.floor)} (max ${longShotMax}x)` : "None"),
+      f("Cash-out fee", eco.cashoutFee > 0 ? pct(eco.cashoutFee) : "None"),
+      f("Price movement", `${whole(LIQUIDITY)} contracts of net buying moves a 50% line to about 73%`, false),
     ],
-    footer: { text: "Admins change these with /betcap and /economy (or the site's Admin panel). This message updates itself." },
+    footer: { text: "Admins: /betcap, /economy, /marketmode (or the site's Admin panel). This message updates itself." },
+  } });
+  return out;
+}
+
+/** Option B: weekly 10,000-chip balance, profit → Ticket prize, season-long picks (Nick, 2026-12-06). */
+function prizeGuide(g: GuideInput): GuideEntry[] {
+  const eco = g.eco ?? DEFAULT_ECONOMY;
+  const site = `${g.appUrl}/l/${g.slug}/markets`;
+  const chips = (n: number) => `${whole(n)} chips`;
+  const tix = (n: number) => `${whole(n)} Tickets`;
+  const ex = quoteBuy(0.4, 0, "yes", 2000 / PRIZE_UNIT);
+  const exPays = ex.qty * PRIZE_UNIT, exSpent = ex.amount * PRIZE_UNIT;
+  const exKeep = exPays - (exPays - exSpent) * eco.cut;
+  const exProfit = Math.round(exKeep - exSpent);
+  const big = quoteBuy(0.3, 0, "yes", 5000 / PRIZE_UNIT);
+  const bigKeep = big.qty * PRIZE_UNIT - (big.qty * PRIZE_UNIT - big.amount * PRIZE_UNIT) * eco.cut;
+  const bigProfit = Math.round(bigKeep - big.amount * PRIZE_UNIT);
+  const step = (k: number) => PRIZE_TABLE[k - 1];
+
+  const out: GuideEntry[] = [];
+  out.push({ key: "intro", embed: {
+    title: "📘 How the Markets work · Option B: weekly prizes", url: site, color: C.purple,
+    description: `Every game week **everyone gets a fresh ${chips(PRIZE_START)}**. Grow it and your **profit becomes real Tickets**, up to **${tix(PRIZE_CAP)} per person per week**. Chips are play money: they can't be spent anywhere and never carry over.`,
+    fields: [
+      f("🏈 Game channels", "This week's and next week's games"),
+      f("🔮 #futures", "Season-long **picks** (no chips)"),
+      f("📈 #market-feed", "Season odds and everyone's picks"),
+      f("🏆 #previous-week-payouts", "Each week's Ticket prizes"),
+      f("🧾 #transactions", "Every bet, cancel and pick, live"),
+      f("🎲 /balance", "Your chips, profit and prize so far"),
+    ],
+    image: chart(g, "flow", "prize", eco),
   } });
 
+  out.push({ key: "weeks", embed: {
+    title: "📅 One balance per game week", color: C.blue,
+    fields: [
+      f("🆕 Fresh every week", `${chips(PRIZE_START)} for each game week`),
+      f("⏭️ Next week opens early", "Its games use next week's balance"),
+      f("🧹 Wiped after the week", "Nothing carries over, win or lose"),
+      f("✅ Only profit counts", "Chips you don't bet are worth nothing"),
+      f("🛟 No downside", "A bad week costs you no Tickets"),
+      f("🏁 Decided when final", "Once every game of the week is final"),
+    ],
+  } });
+
+  out.push({ key: "prices", embed: {
+    title: "💲 Prices and payouts", color: C.blue,
+    description: `Each contract pays **${PRIZE_UNIT} chips** if you're right. Lower price = bigger payout. Your payout is **locked when you bet**; prices move with everyone's bets, so early bets get better prices.`,
+    fields: [
+      f(`💡 ${chips(2000)} on 40%`, `${whole(ex.qty)} contracts → **${chips(exKeep)}**\n= **+${chips(exProfit)}** profit`),
+      f(`🐋 ${chips(5000)} on 30%`, `${whole(big.qty)} contracts → **${chips(bigKeep)}**\n= **+${chips(bigProfit)}** profit`),
+      eco.floor > 0 ? f("🎯 Long shots", `priced at least ${pct(eco.floor)}\npays at most **${Math.floor(1 / eco.floor)}x**`) : f("🎯 Long shots", "no floor"),
+    ],
+    image: chart(g, "payout", "prize", eco),
+  } });
+
+  out.push({ key: "prizes", embed: {
+    title: "🏆 Weekly profit → Ticket prize", color: C.green,
+    description: `Profit = your balance after the week's bets settle − ${chips(PRIZE_START)}. It converts in steps of **500 Tickets**, and the top steps need a big week. Below +${whole(step(1).profit)} (or a loss): no prize, and no Tickets lost.`,
+    fields: [
+      f("🥉 First step", `+${whole(step(1).profit)} → **${tix(step(1).tickets)}**`),
+      f("🥈 Solid week", `+${whole(step(10).profit)} → **${tix(step(10).tickets)}**`),
+      f("🥇 Huge week", `+${whole(step(20).profit)} → **${tix(step(20).tickets)}**`),
+      f("👑 Cap", `+${whole(step(30).profit)} → **${tix(PRIZE_CAP)}** (max per person per week)`, false),
+      f("📒 Example", `The 2,000-chip bet above hits and nothing else is bet: +${whole(exProfit)} → **${tix(prizeFor(exProfit))}**. Both examples hit: +${whole(exProfit + bigProfit)} → **${tix(prizeFor(exProfit + bigProfit))}**.`, false),
+    ],
+    image: chart(g, "ladder", "prize", eco),
+  } });
+
+  out.push({ key: "cancel", embed: {
+    title: "⏱️ Cancelling, closing and settling", color: C.gold,
+    fields: [
+      f("↩️ Cancel", "Until kickoff: back what you paid, or less if the price fell"),
+      f("🔒 Betting closes", "At the `/kickoff` time, or when EA shows the game played"),
+      f("✅ Settles", "At the sync after the game; **ties are void**"),
+      f("⚖️ Forced games", "`/set` force or disconnect: bets void, chips back"),
+    ],
+  } });
+
+  out.push({ key: "picks", embed: {
+    title: "🔮 Season-long picks", color: C.purple,
+    fields: [
+      f("🆓 No chips needed", "Super Bowl, divisions, awards and more"),
+      f("🕰️ Odds and time recorded", "Early long-shot picks show as exactly that"),
+      f("🔁 Change any time", "Your latest pick per market counts; every change is logged"),
+      f("🎁 Rewards", "Decided later by the league"),
+    ],
+  } });
+
+  out.push({ key: "fair", embed: {
+    title: "🛡️ No cheating, no double dipping", color: C.red,
+    fields: [
+      f("🚫 Your own game", "No bets on either team or its props"),
+      f("🚫 Against your team", "No 'No' on your team or players"),
+      f("🚫 Both sides", "Can't hedge a line both ways"),
+      f("🎟️ Real Tickets untouched", "Chips never stake Tickets, so the store is never affected"),
+      f("☝️ Paid once", "One prize line per person per week; applied lines never return"),
+      f("🧢 Hard cap", `${tix(PRIZE_CAP)} per person per week`),
+      eco.floor > 0 ? f("🎯 Price floor", `${pct(eco.floor)}: no jackpot bets`) : f("🎯 Price floor", "None"),
+      f("⏰ Kickoff locks", "`/verifykickoff` voids bets after the real kickoff"),
+      f("📜 Public & permanent", "Every bet, cancel, pick and prize is in the trade log and #transactions; these channels are bot-only.", false),
+    ],
+  } });
+
+  out.push({ key: "limits", embed: {
+    title: "📏 Current rules", url: `${site}/activity`, color: BRAND,
+    fields: [
+      f("Balance per game week", chips(PRIZE_START)),
+      f("Contract pays", chips(PRIZE_UNIT)),
+      f("Prize cap", `${tix(PRIZE_CAP)} / person / week`),
+      f("First prize step", `+${whole(step(1).profit)} → 500 Tickets`),
+      f("House cut", eco.cut > 0 ? `${pct(eco.cut)} of profit` : "None"),
+      f("Lowest price", eco.floor > 0 ? pct(eco.floor) : "None"),
+    ],
+    footer: { text: "Admins switch between Option A (real Tickets) and Option B (weekly prizes) with /marketmode. This message updates itself." },
+  } });
   return out;
 }
 

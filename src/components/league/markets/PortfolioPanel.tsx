@@ -9,6 +9,8 @@ type Port = ReturnType<typeof usePortfolio>;
 export function PortfolioPanel({ slug, index, port, onlyMarket }: { slug: string; index: PriceIndex; port: Port; onlyMarket?: string }) {
   const { wallet, sell, reset, value, total, fmt, unit, currency } = port;
   const T = currency === "tickets";
+  const B = currency === "chips"; // Option B (Nick, 2026-12-06)
+  const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
   const [confirmReset, setConfirmReset] = useState(false);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -26,14 +28,35 @@ export function PortfolioPanel({ slug, index, port, onlyMarket }: { slug: string
     <aside className="panel mk-port" aria-label="Your portfolio">
       <div className="mk-port-head">
         <h3>{onlyMarket ? "Your position" : "Your portfolio"}</h3>
-        <span className="tag">{T ? "League Tickets" : port.shared ? "League play money" : "Play money"}</span>
+        <span className="tag">{T ? "League Tickets" : B ? "Weekly prize league" : port.shared ? "League play money" : "Play money"}</span>
       </div>
-      <div className="mk-port-stats">
+      {B && port.prize && (
+        <div className="mk-weeks">
+          {port.prize.weeks.map((w) => (
+            <div key={w.book} className="mk-week">
+              <div className="mk-week-head"><strong>{w.title}</strong><span className="muted small">{n0(w.cash)} chips to bet{w.inBets ? ` · ${n0(w.inBets)} in bets` : ""}</span></div>
+              <div className="mk-week-prize">
+                <span>Profit {w.profit >= 0 ? "+" : "−"}{n0(Math.abs(w.profit))}</span>
+                <strong className={w.prize > 0 ? "pos" : ""}>🏆 {n0(w.prize)} Tickets</strong>
+              </div>
+              <div className="mk-meter" aria-hidden><span style={{ width: `${Math.min(100, (w.prize / 15000) * 100)}%` }} /></div>
+              <span className="muted small">{w.next ? `Next: ${n0(w.next.tickets)} Tickets at +${n0(w.next.need)} more profit` : "At the 15,000-Ticket weekly cap"}</span>
+            </div>
+          ))}
+          {!port.prize.weeks.length && <p className="muted small">No game weeks are open for betting right now.</p>}
+          {port.prize.picks.length > 0 && !onlyMarket && (
+            <details className="mk-fills"><summary>Your picks ({port.prize.picks.length})</summary>
+              <ul>{port.prize.picks.map((p) => { const info = outcomeInfo(index, p.m, p.o); return <li key={p.m}><span>{info?.label ?? p.o} · <Link href={`/l/${slug}/markets/${p.m}`}>{info?.title ?? p.m}</Link></span><span className="muted">at {Math.round(p.price * 100)}%</span></li>; })}</ul>
+            </details>
+          )}
+        </div>
+      )}
+      {!B && <div className="mk-port-stats">
         <div><span>{T ? "Free to bet" : "Cash"}</span><strong>{T && port.needsLink ? "—" : fmt(wallet.cash)}</strong></div>
         <div><span>{T ? "In open bets" : "Positions"}</span><strong>{fmt(T ? wallet.positions.reduce((a, p) => a + p.cost, 0) : value)}</strong></div>
         {!T && <div><span>Total</span><strong>{fmt(total)}</strong></div>}
         <div><span>{T ? "Market profit" : "Profit / loss"}</span><strong className={pl > 0.004 ? "pos" : pl < -0.004 ? "neg" : ""}>{pl >= 0 ? "+" : ""}{fmt(pl)}</strong></div>
-      </div>
+      </div>}
 
       {positions.length > 0 ? (
         <ul className="mk-pos-list">
@@ -86,13 +109,13 @@ export function PortfolioPanel({ slug, index, port, onlyMarket }: { slug: string
 
       {!onlyMarket && port.shared && port.leaderboard.length > 0 && (
         <div className="mk-board">
-          <h4>League leaderboard{T ? <span className="muted"> · market profit</span> : null}</h4>
+          <h4>League leaderboard{T ? <span className="muted"> · market profit</span> : B ? <span className="muted"> · this week&apos;s profit</span> : null}</h4>
           <ol>
             {port.leaderboard.slice(0, 32).map((r, i) => (
               <li key={i} className={r.you ? "you" : undefined}>
                 <span className="rk">{i + 1}</span>
                 <span className="nm">{r.name}{r.team ? <span className="muted"> · {r.team}</span> : null}{r.you ? <span className="muted"> (you)</span> : null}</span>
-                <span className={r.total > (T ? 0 : START_CASH) + 0.004 ? "pos" : r.total < (T ? 0 : START_CASH) - 0.004 ? "neg" : ""}>{T && r.total > 0 ? "+" : ""}{fmt(r.total)}</span>
+                <span className={r.total > (T || B ? 0 : START_CASH) + 0.004 ? "pos" : r.total < (T || B ? 0 : START_CASH) - 0.004 ? "neg" : ""}>{(T || B) && r.total > 0 ? "+" : ""}{fmt(r.total)}</span>
               </li>
             ))}
           </ol>
@@ -116,7 +139,9 @@ export function PortfolioPanel({ slug, index, port, onlyMarket }: { slug: string
       {T && port.breakdown && (
         <p className="muted small">UnbelievaBoat {fmt(port.breakdown.ub)}{port.breakdown.open > 0.5 ? ` − older bets not yet taken from it ${fmt(port.breakdown.open)}` : ""} {port.breakdown.pending >= 0 ? "+" : "−"} results not added there yet {fmt(Math.abs(port.breakdown.pending))}. Admins add results after each advance.</p>
       )}
-      <p className="hint small">{T
+      <p className="hint small">{B
+        ? "Option B: a fresh 10,000 chips every game week (next week's games use next week's balance). Only profit counts: once a week's games are final it turns into a Ticket prize of 500 to 15,000, paid by admins from #previous-week-payouts. Season-long markets are picks. Contracts pay 100 chips if right."
+        : T
         ? "Real league Tickets. A bet takes its stake from your UnbelievaBoat balance straight away, and cancels and cash-outs go straight back; winnings are added by admins after each advance. Contracts pay 100 Tickets if right, 0 if wrong. Prices move with everyone's bets: buy early for a better price. Game and prop bets can be cancelled until kickoff for what they cost (or what they're worth then, if less). Season-long bets can be cashed out at what they're worth now: more than you paid if the odds moved your way, less if not."
         : <>{port.shared ? "Fake money, one wallet per league member this season. Prices move with everyone's bets: buy early for a better price." : "Fake money, saved on this device only."} Contracts pay $1 if right, $0 if wrong.</>}</p>
     </aside>

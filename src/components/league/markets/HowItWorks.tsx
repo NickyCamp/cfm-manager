@@ -3,8 +3,10 @@
 import Link from "next/link";
 import type { SharedState } from "@/lib/marketStore";
 import { DEFAULT_ECONOMY, MAX_BET_DOLLARS, MAX_BET_TICKETS } from "@/lib/league/marketTypes";
+import { PRIZE_CAP, PRIZE_START, PRIZE_TABLE } from "@/lib/marketMode";
 
 export function HowItWorks({ slug, shared }: { slug: string; shared: SharedState | null }) {
+  if (shared?.currency === "chips") return <PrizeHowItWorks slug={slug} shared={shared} />;
   const T = shared?.currency === "tickets";
   const eco = shared?.economy ?? DEFAULT_ECONOMY;
   const perBet = shared?.caps ? shared.caps.perBet : T ? MAX_BET_TICKETS : MAX_BET_DOLLARS;
@@ -78,6 +80,49 @@ export function HowItWorks({ slug, shared }: { slug: string; shared: SharedState
           <p>In the league&apos;s Discord, every game has its own channel with a Yes/No button on each line, and <strong>#futures</strong> has the season-long bets. Tap one to see the live price privately and pick an amount. <strong>🎟️ My bets</strong> (or <code>/bets</code>) lists your open bets with Cancel or Cash out buttons. <code>/balance</code> shows what you can bet.</p>
         </section>
         <p className="muted small">Everything is public: every bet, cancel, payout and kickoff change is in the <Link href={`/l/${slug}/markets/activity`}>trade log</Link>, which nobody can edit.</p>
+      </div>
+    </details>
+  );
+}
+
+/** Option B (Nick, 2026-12-06): weekly 10,000-chip balance, profit → Ticket prize, season-long picks. */
+function PrizeHowItWorks({ slug, shared }: { slug: string; shared: SharedState }) {
+  const eco = shared.economy ?? DEFAULT_ECONOMY;
+  const n = (x: number) => Math.round(x).toLocaleString("en-US");
+  const rows = [1, 2, 4, 6, 10, 14, 20, 30].map((k) => PRIZE_TABLE[k - 1]).filter(Boolean);
+  return (
+    <details className="panel mk-how">
+      <summary><strong>How this works</strong> <span className="muted small">weekly balance, Ticket prizes, picks and the house rules</span></summary>
+      <div className="mk-how-body">
+        <section>
+          <h4>A fresh {n(PRIZE_START)} chips every game week</h4>
+          <p>Each game week has its own balance of {n(PRIZE_START)} chips for that week&apos;s games and player props. Next week&apos;s games open early and use next week&apos;s balance. Nothing carries over, and chips can&apos;t be spent anywhere: they&apos;re how the week is scored.</p>
+        </section>
+        <section>
+          <h4>Profit turns into Tickets</h4>
+          <p>Once all of a week&apos;s games are final, your profit (balance after every bet settles, minus {n(PRIZE_START)}) becomes a Ticket prize in steps of 500, capped at <strong>{n(PRIZE_CAP)} Tickets per person per week</strong>. Chips you never bet count for nothing; a loss costs you no Tickets.</p>
+          <table className="mk-prize-table"><thead><tr><th>Profit for the week</th><th>Prize</th></tr></thead>
+            <tbody>{rows.map((r) => <tr key={r.tickets}><td>+{n(r.profit)} chips</td><td>{n(r.tickets)} Tickets</td></tr>)}</tbody>
+          </table>
+          <p className="muted small">Each step k (k × 500 Tickets) needs 1,000·k + 100·k² chips of profit, so the top steps take a big week. Admins pay prizes from <code>#previous-week-payouts</code>; each week is paid once.</p>
+        </section>
+        <section>
+          <h4>Prices and contracts</h4>
+          <p>Every line is a yes/no question and the price is the chance it happens. A contract pays <strong>100 chips</strong> if right. Prices move with everyone&apos;s bets, so early bets get better prices.{eco.cut > 0 ? ` The house keeps ${Math.round(eco.cut * 100)}% of a winning bet's profit.` : ""}{eco.floor > 0 ? ` Nothing sells below ${Math.round(eco.floor * 100)}%.` : ""}</p>
+          <p>Game and prop bets can be cancelled until kickoff for what they cost, or what they&apos;re worth then if less. Betting closes at kickoff or when EA reports the game played; ties and games set by admins (force or disconnect) are void.</p>
+        </section>
+        <section>
+          <h4>Season-long picks</h4>
+          <p>The Super Bowl, conferences, divisions, awards and other season-long markets are <strong>picks</strong>: no chips, no stake. Each pick is recorded with the odds and time; your latest pick per market counts. Rewards for picks are decided later.</p>
+        </section>
+        <section>
+          <h4>House rules</h4>
+          <ul>
+            <li>No betting on your own game or against your own team, and no holding both sides of a line.</li>
+            <li>Your real Tickets are never staked, so the store is never affected; prizes come only from the payouts report, once per week.</li>
+          </ul>
+        </section>
+        <p className="muted small">Everything is public: every bet, cancel, pick and prize is in the <Link href={`/l/${slug}/markets/activity`}>trade log</Link>.</p>
       </div>
     </details>
   );

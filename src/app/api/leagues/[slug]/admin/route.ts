@@ -1,3 +1,4 @@
+import { marketModeOf } from "@/lib/marketMode";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
@@ -168,7 +169,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       }
       if (when.getTime() > Date.now()) return fail("A verified kickoff has to be in the past.");
       const tickets = Boolean(await ticketsConfig(slug).catch(() => null));
-      const r = await verifyKickoff({ leagueId: v.leagueId, season: d.season.year, d, book: marketBook(d), gameId, kickoff: when, tickets, by: { kind: "site", id: v.userId, name: me } });
+      const r = await verifyKickoff({ leagueId: v.leagueId, season: d.season.year, d, book: marketBook(d), gameId, kickoff: when, tickets, prize: (await marketModeOf(slug)).mode === "prize", by: { kind: "site", id: v.userId, name: me } });
       if (!r.ok) return fail(r.error);
       return ok(r.voided.length ? `Kickoff verified. Voided ${r.voided.length} bet${r.voided.length === 1 ? "" : "s"} placed after it; the corrections go in the next payouts report.` : "Kickoff verified. No bets were placed after it.");
     }

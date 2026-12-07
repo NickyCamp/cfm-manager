@@ -22,7 +22,8 @@ export type TicketsConfig = { guildId: string; field: "cash" | "bank" };
 
 /** UnbelievaBoat's page for letting CFM Manager read balances in a server (needs Discord Administrator there). */
 export const UB_AUTHORIZE_URL = `https://unbelievaboat.com/applications/authorize?app_id=${process.env.UNBELIEVABOAT_APP_ID || "1570965539797468846"}`;
-export type TicketsSetting = { enabled?: boolean; field?: "cash" | "bank" };
+/** mode "prize" = Option B (play balance, weekly Ticket prizes; see marketMode.ts): no UnbelievaBoat betting. */
+export type TicketsSetting = { enabled?: boolean; field?: "cash" | "bank"; mode?: "tickets" | "prize" | "play" };
 
 /** Tickets settings for a league, or null if it bets play money. A commissioner turns Tickets on for
  *  their league on the Markets setup page (leagues.settings.tickets); TICKETS_LEAGUES is the older
@@ -32,6 +33,7 @@ export async function ticketsConfig(slug: string): Promise<TicketsConfig | null>
   const lg = await leagueBySlug(slug);
   if (!lg) return null;
   const own = (lg.settings?.tickets || null) as TicketsSetting | null;
+  if (own?.mode === "prize") return null; // Option B: bets use the site's play balance
   const envOn = (process.env.TICKETS_LEAGUES || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).includes(slug.toLowerCase());
   if (!(own?.enabled ?? envOn)) return null;
   const guildId = discordOf(lg)?.guildId;

@@ -356,6 +356,14 @@ export const COMMANDS = [
     ],
   },
   {
+    name: "marketmode",
+    description: "Admins: how the Markets pay: A = real Tickets, B = weekly 10k play balance with Ticket prizes; empty = show",
+    ...SERVER_ONLY,
+    options: [
+      { type: STRING, name: "option", description: "A (bet real Tickets) or B (weekly play balance, profit → Ticket prize)", required: false, choices: [{ name: "A: bet real Tickets", value: "A" }, { name: "B: weekly 10k balance, Ticket prizes", value: "B" }] },
+    ],
+  },
+  {
     name: "economy",
     description: "Admins: the house cut of winnings, lowest price and cash-out fee (in %); empty = show them",
     ...SERVER_ONLY,
