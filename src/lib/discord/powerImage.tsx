@@ -4,7 +4,7 @@
 // Satori (next/og), same dark style as /stats. Lines are inline SVG.
 import { ImageResponse } from "next/og";
 import type { Team } from "../league/types";
-import { SIM_WEIGHT, lineColor, type PowerRankings, type PowerRow } from "../league/power";
+import { CURRENT_SHARE, SIM_WEIGHT, lineColor, type PowerRankings, type PowerRow } from "../league/power";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
 
@@ -133,7 +133,7 @@ export async function renderPower(pr: PowerRankings, leagueName: string, mark?: 
         })}
       </div>
       <div style={{ display: "flex", marginTop: "auto", padding: "12px 32px 18px", fontSize: 17, fontWeight: 700, color: SOFT }}>
-        {`Power 50 = league average · simmed games count ${pct(SIM_WEIGHT)} · Szn/Hist/Rost = rank in each part · history: ${hy.length ? `${hy.length === 1 ? hy[0] : `${hy.at(-1)}–${hy[0]}`}, newest counts most` : "no earlier seasons saved yet"} · trend: rank by week`}
+        {`Power 50 = league average · simmed games count ${pct(SIM_WEIGHT)} · Szn/Hist/Rost = rank in each part · history: ${hy.length ? `${hy.length === 1 ? hy[0] : `${hy.at(-1)}–${hy[0]}`}, each season an even share` : "no earlier seasons saved yet"} · trend: rank by week`}
       </div>
     </div>
   );
@@ -259,14 +259,14 @@ export async function renderPowerTeam(pr: PowerRankings, r: PowerRow, leagueName
               <span style={{ width: 62, fontSize: 22, fontWeight: 800, color: h.champ ? MEDAL[0] : INK }}>{h.year}</span>
               <span style={{ width: 64, fontSize: 21, fontWeight: 800 }}>{rec(h.w, h.l, h.t)}</span>
               <span style={{ flex: 1, fontSize: 19, fontWeight: 700, color: h.champ ? MEDAL[0] : SOFT }}>{h.champ ? "Won Super Bowl" : h.finish}</span>
-              <span style={{ fontSize: 17, fontWeight: 700, color: SOFT }}>{`${ord(h.rank)} · ${pct(h.weight)}`}</span>
+              <span style={{ fontSize: 17, fontWeight: 700, color: SOFT }}>{`${ord(h.rank)} · ${pct(h.weight * (1 - CURRENT_SHARE))}`}</span>
             </div>
           ))}
           {seasons.length > histShown.length && <span style={{ fontSize: 17, fontWeight: 700, color: SOFT, marginTop: 6 }}>{`+${seasons.length - histShown.length} more on the site`}</span>}
         </div>
       </div>
       <div style={{ display: "flex", marginTop: "auto", padding: "12px 32px 18px", fontSize: 17, fontWeight: 700, color: SOFT }}>
-        {`Power 50 = league average · simmed games count ${pct(SIM_WEIGHT)} · history: each past season's rank and how much it counts now`}
+        {`Power 50 = league average · simmed games count ${pct(SIM_WEIGHT)} · history: each past season's rank and its share of the seasons`}
       </div>
     </div>
   );

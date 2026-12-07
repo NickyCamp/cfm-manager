@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getPowerRankings } from "@/lib/league/power-load";
-import { HISTORY_DECAY, HISTORY_FLOOR, MARGIN_CAP, SIM_WEIGHT, TIERS, lineColor, type PowerRow } from "@/lib/league/power";
+import { CURRENT_SHARE, MARGIN_CAP, ROSTER_SHARE, SIM_WEIGHT, TIERS, lineColor, type PowerRow } from "@/lib/league/power";
 import { NoData, TeamBadge } from "@/components/league/bits";
 
 export const metadata: Metadata = { title: "Power Rankings" };
@@ -156,7 +156,7 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
                               <span className="yr">{h.year}</span>
                               <span>{rec(h.w, h.l, h.t)}</span>
                               <span className="muted">{h.champ ? "🏆 Won Super Bowl" : h.finish}</span>
-                              <span className="muted small">{ord(h.rank)} · counts {pct(h.weight)}</span>
+                              <span className="muted small">{ord(h.rank)} · {pct(h.weight * (1 - CURRENT_SHARE))} of seasons</span>
                             </li>
                           ))}
                         </ul>
@@ -176,9 +176,9 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
           <ul>
             <li><strong>This season:</strong> schedule-adjusted point margin (SRS: margin plus the strength of everyone you played; blowouts count up to {MARGIN_CAP}), win %, points-based expected win %, yards per game differential, turnover margin and the last 4 games, plus credit for every playoff win. Regular season and playoffs, every game Madden has a final for.</li>
             <li><strong>Simmed games</strong> (EA sims and admin forces) count {pct(SIM_WEIGHT)} as much as played games in every stat and in playoff credit, so a sim doesn&apos;t make a user look much better or worse. Records still show every game. Past seasons are treated the same way.</li>
-            <li><strong>History:</strong> every earlier season the team&apos;s <em>current user</em> ran it (a new user doesn&apos;t inherit the old user&apos;s seasons or titles; CPU teams have none), rated the same way, with playoff runs and Super Bowl titles on top. Last season counts fully, the one before {pct(HISTORY_DECAY)}, then less each year, but never under {pct(HISTORY_FLOOR)}, so the whole Madden cycle stays in it.</li>
-            <li><strong>Roster:</strong> Madden&apos;s team overall.</li>
-            <li>The season&apos;s share grows as games are played (about half by Week 4, ~70% by the end); before Week 1 it&apos;s all history and roster. The trend line is each week&apos;s rank (top = 1st).</li>
+            <li><strong>History:</strong> every earlier season the team&apos;s <em>current user</em> ran it (a new user doesn&apos;t inherit the old user&apos;s seasons or titles; CPU teams have none), rated the same way, with playoff runs and Super Bowl titles on top. A season under another user counts as league average.</li>
+            <li><strong>Roster:</strong> Madden&apos;s team overall, {pct(ROSTER_SHARE)} of the ranking.</li>
+            <li><strong>How the seasons split:</strong> the seasons make up {pct(1 - ROSTER_SHARE)} of the ranking. This season is {pct(CURRENT_SHARE)} of that and the earlier seasons split the other {pct(1 - CURRENT_SHARE)} evenly (two earlier seasons: 25% each; three: about 17% each). Before Week 1 the earlier seasons are all of it; with no earlier seasons, this season is. The trend line is each week&apos;s rank (top = 1st).</li>
             <li>Tiers by power score: {TIERS.map(([min, label]) => (Number.isFinite(min) ? `${label} ${Math.round(50 + 16 * min)}+` : label)).join(" · ")}. 50 is league average.</li>
           </ul>
         </section>
