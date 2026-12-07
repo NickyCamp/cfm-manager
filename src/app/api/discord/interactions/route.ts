@@ -188,7 +188,7 @@ export async function POST(req: Request) {
       try {
         const msg = await runCommand(i, base);
         // e.g. /cap showing a team under water plays the league's over-the-cap video.
-        const file = msg.video ? await loadAlertVideo(msg.video).catch(() => undefined) : undefined;
+        const file = msg.file ?? (msg.video ? await loadAlertVideo(msg.video).catch(() => undefined) : undefined);
         await editOriginal(i.application_id, i.token, msg, file);
         // e.g. /sync: wait for the run to finish, then update the same reply.
         const next = msg.followUp ? await msg.followUp().catch(() => null) : null;

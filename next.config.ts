@@ -8,6 +8,7 @@ const nextConfig: NextConfig = {
     "/api/discord/stats": ["./assets/fonts/**", "./public/abilities/**", "./public/frames/**", "./public/ovr/**"],
     "/api/discord/players": ["./assets/fonts/**", "./public/dev/**"],
     "/api/discord/power": ["./assets/fonts/**"],
+    "/api/discord/interactions": ["./assets/fonts/**"],
     "/api/discord/compare": ["./assets/fonts/**", "./public/abilities/**", "./public/frames/**", "./public/ovr/**"],
     "/api/discord/matchup": ["./assets/fonts/**", "./public/abilities/**", "./public/frames/**", "./public/ovr/**"],
     "/api/leagues/[slug]/trade-proposal": ["./assets/fonts/**", "./public/abilities/**", "./public/frames/**", "./public/ovr/**"],

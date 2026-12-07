@@ -19,6 +19,7 @@ import { askCapHits, recommend, type MarketPlayer } from "@/lib/league/recommend
 import { standInArt } from "@/lib/league/headshots";
 import { amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, powerImageUrl, statsImageUrl } from "./cardLink";
 import { getPowerRankings } from "../league/power-load";
+import { renderPower, renderPowerTeam } from "./powerImage";
 import { ODDS, PACK_SIZE, RARITY, cardPoints, luckLabel, openPack, packHits, recordTopPack } from "./packs";
 import { loadPackStats, savePackStats } from "./packStore";
 import { DISCORD_POS_GROUPS, findSortRating, sortRatingChoices, type PlayerSort } from "./posGroups";
@@ -306,18 +307,34 @@ async function powerCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p
     const r = pr.rows.find((x) => x.team.id === t.id);
     if (!r) return reply("That team isn't in the rankings.");
     const move = r.prev == null || r.prev === r.rank ? "" : r.prev > r.rank ? ` (up ${r.prev - r.rank})` : ` (down ${r.rank - r.prev})`;
-    return { embeds: [{
+    const file = await powerPng(() => renderPowerTeam(pr, r, lg.name));
+    return { file, embeds: [{
       title: `Power Rankings: #${r.rank} ${t.city} ${t.name}`, url: url("/power"), color: hexColor(t.primary), footer,
       description: `**${r.score}** power · ${r.tier}${move} · ${pr.year} ${pr.asOf}${r.note ? `\n${r.note}` : ""}`,
-      image: { url: powerImageUrl(base, lg.slug, t.id, v2) },
+      image: { url: file ? "attachment://power.png" : powerImageUrl(base, lg.slug, t.id, v2) },
     }] };
   }
   const top = pr.rows.slice(0, 3).map((r) => `**${r.rank}.** ${r.team.city} ${r.team.name} (${r.score})`).join(" · ");
-  return { embeds: [{
+  const file = await powerPng(() => renderPower(pr, lg.name));
+  return { file, embeds: [{
     title: `Power Rankings · ${pr.year} ${pr.asOf}`, url: url("/power"), color: BRAND, footer,
     description: `${top}\n-# ${mix} · ${hist} · \`/power team:\` for one team's breakdown`,
-    image: { url: powerImageUrl(base, lg.slug, undefined, v2) },
+    image: { url: file ? "attachment://power.png" : powerImageUrl(base, lg.slug, undefined, v2) },
   }] };
+}
+
+/** The /power picture drawn here and attached to the reply (2026-12-07: a linked picture didn't show in
+ *  Discord; drawing it here avoids Discord giving up on a slow image link). Falls back to the link. */
+async function powerPng(draw: () => Promise<Response>) {
+  try {
+    const res = await draw();
+    const data = Buffer.from(await res.arrayBuffer());
+    if (data.length < 1000) throw new Error(`picture came back empty (${data.length} bytes)`);
+    return { data, filename: "power.png", contentType: "image/png" };
+  } catch (e) {
+    console.error("power picture failed", e);
+    return undefined;
+  }
 }
 
 // ---------- /league: the same commands for any league you're in ----------
