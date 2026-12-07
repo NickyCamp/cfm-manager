@@ -69,3 +69,9 @@ export function playersImageUrl(base: string, slug: string, key: string, v?: str
   const exp = expiry();
   return `${base}/api/discord/players?l=${encodeURIComponent(slug)}&k=${encodeURIComponent(key)}&e=${exp}&s=${sig(slug, key, exp)}${ver(v)}`;
 }
+
+/** The /power picture: every team, or one team's breakdown. */
+export function powerImageUrl(base: string, slug: string, teamId?: number, v?: string) {
+  const exp = expiry(), key = `pw${teamId ?? ""}`;
+  return `${base}/api/discord/power?l=${encodeURIComponent(slug)}${teamId != null ? `&t=${teamId}` : ""}&e=${exp}&s=${sig(slug, key, exp)}${ver(v)}`;
+}
