@@ -1863,3 +1863,5 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
   .pr-hist li { grid-template-columns: 44px 48px 1fr; }
   .pr-hist li > :last-child { grid-column: 2 / -1; }
 }
+.pr-pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 6px; }
+.pr-pick select { font: 600 0.95rem var(--text); color: var(--ink); background: var(--paper); border: 1.5px solid var(--line); border-radius: var(--radius-control); padding: 7px 10px; max-width: 100%; }

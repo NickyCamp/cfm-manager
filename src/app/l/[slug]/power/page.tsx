@@ -5,7 +5,7 @@ import { HISTORY_DECAY, HISTORY_FLOOR, MARGIN_CAP, TIERS, lineColor, type PowerR
 import { NoData, TeamBadge } from "@/components/league/bits";
 
 export const metadata: Metadata = { title: "Power Rankings" };
-type Props = { params: Promise<{ slug: string }> };
+type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ team?: string }> };
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const sign = (x: number, digits = 1) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(x).toFixed(digits)}`;
@@ -51,12 +51,16 @@ function Part({ label, rank, z, title }: { label: string; rank: number; z: numbe
   );
 }
 
-export default async function PowerRankingsPage({ params }: Props) {
+export default async function PowerRankingsPage({ params, searchParams }: Props) {
   const { slug } = await params;
+  const { team: teamQ = "" } = await searchParams;
   const pr = await getPowerRankings(slug);
   if (!pr) return <NoData />;
   const n = pr.rows.length;
   const hy = pr.historyYears;
+  // ?team=sea (Nick, 2026-12-07): one team's power ranking instead of the whole list.
+  const one = teamQ ? pr.rows.find((r) => r.team.abbr.toLowerCase() === teamQ.toLowerCase()) : undefined;
+  const shown = one ? [one] : pr.rows;
   const histSpan = hy.length ? (hy.length === 1 ? `${hy[0]}` : `${hy.at(-1)}–${hy[0]}`) : "";
 
   return (
@@ -81,10 +85,23 @@ export default async function PowerRankingsPage({ params }: Props) {
           </div>
         </div>
 
+        <form className="pr-pick" method="get" action={`/l/${slug}/power`}>
+          <label htmlFor="pr-team" className="muted small">Show</label>
+          <select id="pr-team" name="team" defaultValue={one ? one.team.abbr.toLowerCase() : ""}>
+            <option value="">All teams</option>
+            {[...pr.rows].sort((a, b) => `${a.team.city} ${a.team.name}`.localeCompare(`${b.team.city} ${b.team.name}`)).map((r) => (
+              <option key={r.team.id} value={r.team.abbr.toLowerCase()}>{r.team.city} {r.team.name} (#{r.rank})</option>
+            ))}
+          </select>
+          <button type="submit" className="btn btn-primary">Go</button>
+          {one && <Link href={`/l/${slug}/power`} className="small">Back to all teams</Link>}
+        </form>
+        {teamQ && !one && <p className="muted">No team &ldquo;{teamQ}&rdquo;. Showing every team.</p>}
+
         <ol className="pr-list">
-          {pr.rows.map((r, i) => {
+          {shown.map((r, i) => {
             const s = r.current.season;
-            const newTier = i === 0 || pr.rows[i - 1].tier !== r.tier;
+            const newTier = i === 0 || shown[i - 1].tier !== r.tier;
             const parts = (
               <>
                 <Part label="Season" rank={r.current.season ? r.current.rank : 0} z={r.current.z} title="This season's play: schedule-adjusted margin, record, points, yards, turnovers and form" />
@@ -95,7 +112,7 @@ export default async function PowerRankingsPage({ params }: Props) {
             return (
               <li key={r.team.id} className="pr-item">
                 {newTier && <div className="pr-tier">{r.tier}</div>}
-                <details className="pr-row" style={{ ["--tc" as string]: r.team.primary }}>
+                <details className="pr-row" open={Boolean(one)} style={{ ["--tc" as string]: r.team.primary }}>
                   <summary>
                     <span className={`pr-rank${r.rank <= 3 ? ` medal-${r.rank}` : ""}`}>{r.rank}</span>
                     <Move r={r} />
