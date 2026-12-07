@@ -4,9 +4,9 @@
 // Two parts:
 //  - Seasons (80%): this season counts half of it and the earlier seasons share the other half evenly
 //    (Nick, 2026-12-07: "current season 50% 2026 25% and 2027 25%", of what seasons weigh). Each season
-//    is rated the same way: schedule-adjusted margin (SRS), win %, Pythagorean win %, yards per game
-//    differential, turnover margin and recent form (last 4 games, opponent-adjusted), plus playoff runs
-//    and titles. A past season counts for a team only if its current user ran it then (power-users.ts);
+//    is rated the same way, on who you beat and lost to (rateSeason: wins and losses only, each weighed by
+//    the opponent's own rating; games with a CPU team don't count; sims count a quarter).
+//    A past season counts for a team only if its current user ran it then (power-users.ts);
 //    otherwise its share counts as league average. No earlier seasons: this season is all of it.
 //    Before Week 1: the earlier seasons are all of it.
 //  - Roster (20%): Madden's team overall.
@@ -14,45 +14,42 @@
 
 import type { Game, LeagueData, Team, TeamGame } from "./types";
 
-export type PowerSeasonInput = { year: number; games: Game[]; teamGames: TeamGame[] };
+/** cpu: teams that were CPU-run that season (wins over them count CPU_WIN_WEIGHT); missing = unknown. */
+export type PowerSeasonInput = { year: number; games: Game[]; teamGames: TeamGame[]; cpu?: Set<number> };
 
-export const MARGIN_CAP = 24;        // blowouts past 24 count as 24 (running up the score shouldn't pay)
 export const ROSTER_SHARE = 0.2;     // team overall; the seasons share the rest
 export const CURRENT_SHARE = 0.5;    // this season's part of the seasons' share (earlier seasons split the rest evenly)
-const PERF_WEIGHTS = { srs: 0.35, win: 0.25, pyth: 0.15, yds: 0.1, to: 0.05, form: 0.1 } as const;
-// Playoff runs, in z units on top of the season's rating.
-const PLAYOFF_MADE = 0.3, PLAYOFF_WIN = 0.25, TITLE = 0.35;
 // Simmed games (EA's sims and admins' /set forces) say little about how good a user is (Nick, 2026-12-07):
-// they count at this weight in every stat (margin, record, points, yards, turnovers, form) and in playoff
-// credit. Records shown stay as Madden has them.
+// they count at this weight. Records shown stay as Madden has them.
 export const SIM_WEIGHT = 0.25;
-const gameWeight = (g: Game) => (g.simmed ? SIM_WEIGHT : 1);
+const PRIOR_GAMES = 4;        // a season's results outweigh what was known before it (history + roster) after this many games
 
 /** Madden's playoff weeks (0-based): 18 Wild Card, 19 Divisional, 20 Conference, 22 Super Bowl. */
 const ROUND: Record<number, string> = { 18: "Wild Card", 19: "Divisional", 20: "Conference Championship", 22: "Super Bowl" };
 const ROUND_SHORT: Record<number, string> = { 18: "WC", 19: "DIV", 20: "CONF", 22: "SB" };
 
+/** One counted result: an opponent, how it went (1 win, 0.5 tie, 0 loss) and how much it counts. */
+export type PowerResult = { opp: number; res: number; w: number; week: number; us: number; them: number; simmed: boolean };
+
 export type TeamSeason = {
   id: number;
-  gp: number;
-  sims: number;                          // simmed games (counted at SIM_WEIGHT)
-  wgp: number;                           // games, simmed ones counted at SIM_WEIGHT
-  w: number; l: number; t: number;       // regular season
+  gp: number;                            // counted games (vs user teams; a CPU team's games vs users)
+  all: number;                           // every final, CPU games included
+  cpuGames: number;                      // games against CPU teams: not counted
+  sims: number;                          // simmed counted games (count SIM_WEIGHT)
+  wgp: number;                           // counted games, simmed ones at SIM_WEIGHT
+  w: number; l: number; t: number;       // regular season, every game (as Madden shows it)
   pw: number; pl: number;                // playoffs
-  pf: number; pa: number;                // every counted game
-  mov: number;                           // capped margin per game
-  sos: number;                           // average opponent SRS
-  srs: number;
-  pyth: number;                          // Pythagorean win %
-  winPct: number;
-  yds: number | null;                    // yards per game minus yards allowed per game
-  to: number | null;                     // takeaways minus giveaways per game
-  form: number;                          // last 4 games, opponent-adjusted margin
+  uw: number; ul: number; ut: number;    // counted games (vs users), regular season + playoffs
+  pf: number; pa: number;                // every game
+  rating: number;                        // results-only strength, 0–1 (0.5 = average), see rateSeason
+  sos: number;                           // average rating of counted opponents
+  results: PowerResult[];                // counted games, in order
   made: boolean;
   champ: boolean;
-  finish: string;                        // "Won Super Bowl", "Lost Divisional", "Missed playoffs", "In progress"
-  perf: number;                          // z of the weighted stat mix
-  score: number;                         // perf + playoff bonus
+  finish: string;                        // "Won Super Bowl", "Lost Divisional", "" (missed / not yet)
+  perf: number;                          // z of rating across the season's teams
+  score: number;                         // = perf
   rank: number;                          // by score among the season's teams
 };
 
@@ -67,114 +64,91 @@ function zScores(vals: Map<number, number>): Map<number, number> {
 }
 
 /**
- * One season rated: every team in `teamIds` gets a row (0 games = all zeros, score 0).
- * `through`: only games up to this week (stage 1), for the week-by-week trend.
+ * One season rated on who you beat (Nick, 2026-12-07: "weight should come from who they beat rather than
+ * individual stats, beating a better player with better win percentages should matter more than beating
+ * bad players"; "stats over cpu teams should be disregarded entirely").
+ * Wins and losses only (no margins, yards or other stats), each against the opponent's own rating, which
+ * comes from his results the same way: the Colley method (the old BCS computer rating),
+ *   rating = (A·p + wins − losses over 2 + sum of opponents' ratings) / (A + games),
+ * solved together for every team. p is what's known before the season (history + roster, `prior`, as a
+ * chance 0–1; 0.5 without one) and A how many games it's worth (PRIOR_GAMES; Colley's own is 2 at 0.5).
+ * A user's games against CPU teams (`input.cpu`) don't count at all (a CPU team is rated on its games
+ * against users only); simmed games count SIM_WEIGHT.
+ * Regular season and playoffs. `through`: only games up to this week (the week-by-week trend).
  */
-export function rateSeason(input: PowerSeasonInput, teamIds: number[], through?: number): Map<number, TeamSeason> {
+export function rateSeason(input: PowerSeasonInput, teamIds: number[], through?: number, prior?: Map<number, number>): Map<number, TeamSeason> {
   const games = input.games.filter((g) => fin(g) && (through == null || g.week <= through)).sort((a, b) => a.week - b.week || a.id - b.id);
   const ids = new Set(teamIds);
   for (const g of games) { ids.add(g.home); ids.add(g.away); }
   const rows = new Map<number, TeamSeason>();
   for (const id of ids) {
-    rows.set(id, { id, gp: 0, sims: 0, wgp: 0, w: 0, l: 0, t: 0, pw: 0, pl: 0, pf: 0, pa: 0, mov: 0, sos: 0, srs: 0, pyth: 0.5, winPct: 0.5, yds: null, to: null, form: 0, made: false, champ: false, finish: "", perf: 0, score: 0, rank: 0 });
+    rows.set(id, { id, gp: 0, all: 0, cpuGames: 0, sims: 0, wgp: 0, w: 0, l: 0, t: 0, pw: 0, pl: 0, uw: 0, ul: 0, ut: 0, pf: 0, pa: 0,
+      rating: 0.5, sos: 0.5, results: [], made: false, champ: false, finish: "", perf: 0, score: 0, rank: 0 });
   }
-  const opps = new Map<number, { opp: number; m: number; week: number; w: number }[]>();
-  const tg = new Map(input.teamGames.map((x) => [`${x.g}:${x.t}`, x]));
-  // [value, weight] pairs
-  const yds = new Map<number, [number, number][]>(), tos = new Map<number, [number, number][]>();
-  const wins = new Map<number, number>(), wpf = new Map<number, number>(), wpa = new Map<number, number>();
-  const pwins = new Map<number, number>();
+  const cpu = input.cpu ?? new Set<number>();
   const lastPlayoff = new Map<number, { week: number; won: boolean }>();
   for (const g of games) {
     for (const [me, op, us, them] of [[g.home, g.away, g.hs, g.as], [g.away, g.home, g.as, g.hs]] as const) {
       const r = rows.get(me)!;
-      const gw = gameWeight(g);
-      r.gp++; r.wgp += gw; r.pf += us; r.pa += them;
-      if (g.simmed) r.sims++;
-      wins.set(me, (wins.get(me) ?? 0) + gw * (us > them ? 1 : us === them ? 0.5 : 0));
-      wpf.set(me, (wpf.get(me) ?? 0) + gw * us);
-      wpa.set(me, (wpa.get(me) ?? 0) + gw * them);
-      if (g.week >= 18 && us > them) pwins.set(me, (pwins.get(me) ?? 0) + gw);
-      const playoff = g.week >= 18;
-      if (playoff) {
+      r.all++; r.pf += us; r.pa += them;
+      const res = us > them ? 1 : us === them ? 0.5 : 0;
+      if (g.week >= 18) {
         if (us > them) r.pw++; else r.pl++;
         r.made = true;
         const was = lastPlayoff.get(me);
         if (!was || g.week >= was.week) lastPlayoff.set(me, { week: g.week, won: us > them });
-      } else if (us > them) r.w++; else if (us < them) r.l++; else r.t++;
-      const m = Math.max(-MARGIN_CAP, Math.min(MARGIN_CAP, us - them));
-      if (!opps.has(me)) opps.set(me, []);
-      opps.get(me)!.push({ opp: op, m, week: g.week, w: gw });
-      const mine = tg.get(`${g.id}:${me}`), theirs = tg.get(`${g.id}:${op}`);
-      if (mine && theirs) {
-        if (!yds.has(me)) yds.set(me, []);
-        yds.get(me)!.push([mine.yds - theirs.yds, gw]);
-      }
-      if (mine) {
-        if (!tos.has(me)) tos.set(me, []);
-        tos.get(me)!.push([(mine.takeaways ?? 0) - (mine.turnovers ?? 0), gw]);
-      }
+      } else if (res === 1) r.w++; else if (res === 0) r.l++; else r.t++;
+      // a user's games against CPU teams don't count; a CPU team is rated only on its games against users
+      if (cpu.has(op)) { r.cpuGames++; continue; }
+      const w = g.simmed ? SIM_WEIGHT : 1;
+      r.gp++; r.wgp += w;
+      if (g.simmed) r.sims++;
+      if (res === 1) r.uw++; else if (res === 0) r.ul++; else r.ut++;
+      r.results.push({ opp: op, res, w, week: g.week, us, them, simmed: Boolean(g.simmed) });
     }
   }
-  const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
-  const wavg = (xs: [number, number][]) => { const w = xs.reduce((a, [, b]) => a + b, 0); return w ? xs.reduce((a, [v, b]) => a + v * b, 0) / w : 0; };
-  for (const r of rows.values()) {
-    const list = opps.get(r.id) ?? [];
-    r.mov = wavg(list.map((x) => [x.m, x.w]));
-    r.srs = r.mov;
-    r.winPct = r.wgp ? (wins.get(r.id) ?? 0) / r.wgp : 0.5;
-    const e = 2.37, f = wpf.get(r.id) ?? 0, a = wpa.get(r.id) ?? 0;
-    r.pyth = f + a > 0 ? f ** e / (f ** e + a ** e) : 0.5;
-    r.yds = yds.has(r.id) ? wavg(yds.get(r.id)!) : null;
-    r.to = tos.has(r.id) ? wavg(tos.get(r.id)!) : null;
-  }
-  // Simple Rating System: rating = average margin + average opponent rating, solved by iteration.
-  for (let it = 0; it < 60; it++) {
-    const next = new Map<number, number>();
+  // Colley ratings, solved by repeated substitution (converges: each row is diagonally dominant).
+  const A = prior ? PRIOR_GAMES : 2;
+  const base = (id: number) => (prior ? prior.get(id) ?? 0.5 : 0.5);
+  for (let it = 0; it < 200; it++) {
+    let moved = 0;
     for (const r of rows.values()) {
-      const list = opps.get(r.id) ?? [];
-      next.set(r.id, list.length ? r.mov + wavg(list.map((x) => [rows.get(x.opp)!.srs, x.w])) : 0);
+      let net = 0, opp = 0;
+      for (const x of r.results) { net += x.w * (x.res - 0.5); opp += x.w * rows.get(x.opp)!.rating; }
+      const next = (A * base(r.id) + net + opp) / (A + r.wgp);
+      moved = Math.max(moved, Math.abs(next - r.rating));
+      r.rating = next;
     }
-    const played = [...rows.values()].filter((r) => r.gp);
-    const mean = avg(played.map((r) => next.get(r.id)!));
-    for (const r of rows.values()) r.srs = r.gp ? next.get(r.id)! - mean : 0;
+    if (moved < 1e-7) break;
   }
   for (const r of rows.values()) {
-    const list = opps.get(r.id) ?? [];
-    r.sos = avg(list.map((x) => rows.get(x.opp)!.srs));
-    r.form = wavg(list.slice(-4).map((x) => [x.m + rows.get(x.opp)!.srs, x.w]));
+    const tw = r.results.reduce((a, x) => a + x.w, 0);
+    r.sos = tw ? r.results.reduce((a, x) => a + x.w * rows.get(x.opp)!.rating, 0) / tw : 0.5;
     const lp = lastPlayoff.get(r.id);
     r.champ = Boolean(lp && lp.week === 22 && lp.won);
     r.finish = r.champ ? "Won Super Bowl" : lp ? (lp.won ? `Won ${ROUND[lp.week] ?? "playoff game"}` : `Lost ${ROUND[lp.week] ?? "playoffs"}`) : "";
   }
-  // The stat mix: each piece standardized across teams that played, then weighted.
-  const played = [...rows.values()].filter((r) => r.gp);
-  const pick = (f: (r: TeamSeason) => number | null) => new Map(played.filter((r) => f(r) != null).map((r) => [r.id, f(r) as number]));
-  const parts: [number, Map<number, number>][] = [
-    [PERF_WEIGHTS.srs, zScores(pick((r) => r.srs))],
-    [PERF_WEIGHTS.win, zScores(pick((r) => r.winPct))],
-    [PERF_WEIGHTS.pyth, zScores(pick((r) => r.pyth))],
-    [PERF_WEIGHTS.yds, zScores(pick((r) => r.yds))],
-    [PERF_WEIGHTS.to, zScores(pick((r) => r.to))],
-    [PERF_WEIGHTS.form, zScores(pick((r) => r.form))],
-  ];
-  const raw = new Map<number, number>();
-  for (const r of played) {
-    let s = 0, w = 0;
-    for (const [wt, z] of parts) if (z.has(r.id)) { s += wt * z.get(r.id)!; w += wt; }
-    raw.set(r.id, w ? s / w : 0);
-  }
-  const perf = zScores(raw);
-  for (const r of rows.values()) {
-    r.perf = perf.get(r.id) ?? 0;
-    r.score = r.perf + (r.made ? PLAYOFF_MADE : 0) + (pwins.get(r.id) ?? 0) * PLAYOFF_WIN + (r.champ ? TITLE : 0);
-  }
+  // Standardized across the teams that have a rating from games (or a prior): CPU teams without user games sit at 0.
+  const rated = [...rows.values()].filter((r) => r.gp || prior?.has(r.id));
+  const perf = zScores(new Map(rated.map((r) => [r.id, r.rating])));
+  for (const r of rows.values()) { r.perf = perf.get(r.id) ?? 0; r.score = r.perf; }
   [...rows.values()].filter((r) => r.gp).sort((a, b) => b.score - a.score).forEach((r, i) => { r.rank = i + 1; });
   return rows;
 }
 
+/** A team's best wins and worst losses of a season, by the opponent's rating. */
+export function keyResults(rows: Map<number, TeamSeason>, id: number, n = 3) {
+  const r = rows.get(id);
+  if (!r) return { best: [], worst: [] };
+  const withOpp = r.results.map((x) => ({ ...x, oppRating: rows.get(x.opp)!.rating }));
+  return {
+    best: withOpp.filter((x) => x.res === 1).sort((a, b) => b.oppRating - a.oppRating).slice(0, n),
+    worst: withOpp.filter((x) => x.res === 0).sort((a, b) => a.oppRating - b.oppRating).slice(0, n),
+  };
+}
+
 export type PowerPart = { z: number; rank: number };
-export type PowerHistory = { year: number; w: number; l: number; t: number; pw: number; pl: number; srs: number; rank: number; finish: string; champ: boolean; weight: number };
+export type PowerHistory = { year: number; w: number; l: number; t: number; pw: number; pl: number; uw: number; ul: number; ut: number; rating: number; rank: number; finish: string; champ: boolean; weight: number };
 export type PowerRow = {
   team: Team;
   rank: number;
@@ -182,7 +156,7 @@ export type PowerRow = {
   z: number;
   score: number;           // 1–99 for display (50 = league average)
   tier: string;
-  current: PowerPart & { season: TeamSeason | null };
+  current: PowerPart & { season: TeamSeason | null; key: ReturnType<typeof keyResults> };
   history: PowerPart & { seasons: PowerHistory[]; titles: number; playoffs: number; owner: string /* why earlier seasons don't count, "" if they all do */ };
   roster: PowerPart & { ovr: number };
   trend: { label: string; rank: number }[];
@@ -273,10 +247,16 @@ export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: Po
   }
   const hasHistory = histRows.length > 0;
   const rosterZ = zScores(new Map(teams.map((t) => [t.id, t.ovr])));
+  // What's known before this season's games: history (the current user's) and roster, for opponent strength.
+  const histStd = zScores(new Map([...histZ].filter(([id]) => withHistory.has(id))));
+  const priorZ = zScores(new Map(teams.map((t) => [t.id, (hasHistory ? 0.5 * (histStd.get(t.id) ?? 0) : 0) + (hasHistory ? 0.5 : 1) * (rosterZ.get(t.id) ?? 0)])));
+  // as a rating (0–1, like rateSeason's): about 0.27–0.73 across ±2 standard deviations
+  const prior = new Map([...priorZ].map(([id, z]) => [id, 1 / (1 + Math.exp(-0.5 * z))]));
+  const curIn: PowerSeasonInput = { ...current, cpu: current.cpu ?? new Set(teams.filter((t) => !t.user).map((t) => t.id)) };
 
   // This season, now and after each week played (the trend line and this week's movement).
   const weeks = [...new Set(current.games.filter(fin).map((g) => g.week))].sort((a, b) => a - b);
-  const cur = rateSeason(current, ids);
+  const cur = rateSeason(curIn, ids, undefined, prior);
   const now = combine(teams, cur, histZ, rosterZ, hasHistory);
   const rankAt = (ranked: Ranked) => new Map(ranked.map((r, i) => [r.id, i + 1]));
   const trend = new Map<number, { label: string; rank: number }[]>(ids.map((id) => [id, []]));
@@ -284,7 +264,7 @@ export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: Po
   for (const id of ids) trend.get(id)!.push({ label: "PRE", rank: start.get(id)! });
   let prev: Map<number, number> | null = weeks.length ? start : null;
   weeks.forEach((wk, i) => {
-    const at = i === weeks.length - 1 ? rankAt(now.ranked) : rankAt(combine(teams, rateSeason(current, ids, wk), histZ, rosterZ, hasHistory).ranked);
+    const at = i === weeks.length - 1 ? rankAt(now.ranked) : rankAt(combine(teams, rateSeason(curIn, ids, wk, prior), histZ, rosterZ, hasHistory).ranked);
     for (const id of ids) trend.get(id)!.push({ label: weekShort(wk), rank: at.get(id)! });
     if (i === weeks.length - 2) prev = at;
   });
@@ -305,7 +285,7 @@ export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: Po
     const season = cur.get(t.id) ?? null;
     const seasons: PowerHistory[] = histRows.flatMap((h) => {
       const x = h.rows.get(t.id);
-      return x?.gp && counts(t.id, h.year) ? [{ year: h.year, w: x.w, l: x.l, t: x.t, pw: x.pw, pl: x.pl, srs: x.srs, rank: x.rank, finish: x.finish || "Missed playoffs", champ: x.champ, weight: h.weight }] : [];
+      return x?.gp && counts(t.id, h.year) ? [{ year: h.year, w: x.w, l: x.l, t: x.t, pw: x.pw, pl: x.pl, uw: x.uw, ul: x.ul, ut: x.ut, rating: x.rating, rank: x.rank, finish: x.finish || "Missed playoffs", champ: x.champ, weight: h.weight }] : [];
     });
     const row: PowerRow = {
       team: t,
@@ -314,7 +294,7 @@ export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: Po
       z: r.z,
       score: displayScore(r.z),
       tier: tierOf(r.z),
-      current: { z: now.curZ.get(t.id) ?? 0, rank: curRank.get(t.id) ?? 0, season: season?.gp ? season : null },
+      current: { z: now.curZ.get(t.id) ?? 0, rank: curRank.get(t.id) ?? 0, season: season?.all ? season : null, key: keyResults(cur, t.id) },
       history: { z: histZ.get(t.id) ?? 0, rank: histRank.get(t.id) ?? 0, seasons, owner: owners.get(t.id)?.why ?? "", titles: seasons.filter((s) => s.champ).length, playoffs: seasons.filter((s) => s.finish !== "Missed playoffs").length },
       roster: { z: rosterZ.get(t.id) ?? 0, rank: rosterRank.get(t.id) ?? 0, ovr: t.ovr },
       trend: trend.get(t.id)!,
@@ -335,6 +315,11 @@ export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: Po
   };
 }
 
+/** A team's rank by this season's rating alone. */
+function rankIn(cur: Map<number, TeamSeason>, id: number) {
+  return [...cur.values()].filter((x) => x.gp).sort((a, b) => b.rating - a.rating).findIndex((x) => x.id === id) + 1 || 99;
+}
+
 /** One short line on what stands out for a team. */
 function noteFor(r: PowerRow, cur: Map<number, TeamSeason>, lastChamp: number | undefined, year: number): string {
   const s = r.current.season;
@@ -345,16 +330,15 @@ function noteFor(r: PowerRow, cur: Map<number, TeamSeason>, lastChamp: number | 
   };
   if (s?.champ) return `${year} champions`;
   if (s && s.pw > 0) return `${s.finish} · ${s.pw}-${s.pl} in the playoffs`;
-  if (s && best((x) => x.srs) === r.team.id && s.gp >= 3) return "Best schedule-adjusted margin in the league";
+  const top = r.current.key.best[0];
+  if (s && top && rankIn(cur, top.opp) <= 3 && s.gp >= 2) return `Beat the No. ${rankIn(cur, top.opp)} team${s.uw > 1 ? `, ${s.uw} user wins` : ""}`;
   if (s && r.team.rec.streak >= 4) return `Won ${r.team.rec.streak} straight`;
   if (s && r.team.rec.streak <= -4) return `Lost ${-r.team.rec.streak} straight`;
-  if (s && best((x) => x.yds) === r.team.id && s.gp >= 3) return "Best yardage differential in the league";
-  if (s && best((x) => x.to) === r.team.id && s.gp >= 3) return "Best turnover margin in the league";
+  if (s && best((x) => x.sos) === r.team.id && s.gp >= 3) return "Toughest schedule of user opponents";
   if (s && r.prev != null && r.prev - r.rank >= 4) return `Up ${r.prev - r.rank} spots this week`;
   if (s && r.prev != null && r.rank - r.prev >= 4) return `Down ${r.rank - r.prev} spots this week`;
   if (lastChamp === r.team.id) return "Defending champions";
   if (r.history.titles >= 2) return `${r.history.titles} titles this cycle`;
-  if (s && best((x) => x.sos) === r.team.id && s.gp >= 3) return "Toughest schedule so far";
   if (r.roster.rank === 1) return "Highest-rated roster in the league";
   if (r.history.owner && !r.history.seasons.length && r.team.user) return "New user: no league history yet";
   return "";

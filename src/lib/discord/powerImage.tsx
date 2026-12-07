@@ -15,7 +15,6 @@ const MEDAL = ["#ffd54a", "#d7deea", "#d08a4a"];
 const CACHE = { "cache-control": "public, max-age=600, s-maxage=3600" };
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
-const sign = (x: number, digits = 1) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(x).toFixed(digits)}`;
 const rec = (w: number, l: number, t: number) => `${w}-${l}${t ? `-${t}` : ""}`;
 const ord = (n: number) => {
   const t = n % 100, o = n % 10;
@@ -133,7 +132,7 @@ export async function renderPower(pr: PowerRankings, leagueName: string, mark?: 
         })}
       </div>
       <div style={{ display: "flex", marginTop: "auto", padding: "12px 32px 18px", fontSize: 17, fontWeight: 700, color: SOFT }}>
-        {`Power 50 = league average · simmed games count ${pct(SIM_WEIGHT)} · Szn/Hist/Rost = rank in each part · history: ${hy.length ? `${hy.length === 1 ? hy[0] : `${hy.at(-1)}–${hy[0]}`}, each season an even share` : "no earlier seasons saved yet"} · trend: rank by week`}
+        {`Power 50 = league average · seasons rated on who you beat (CPU games not counted, sims ${pct(SIM_WEIGHT)}) · Szn/Hist/Rost = rank in each part · history: ${hy.length ? `${hy.length === 1 ? hy[0] : `${hy.at(-1)}–${hy[0]}`}, each season an even share` : "no earlier seasons saved yet"} · trend: rank by week`}
       </div>
     </div>
   );
@@ -191,15 +190,18 @@ export async function renderPowerTeam(pr: PowerRankings, r: PowerRow, leagueName
   const t = r.team, s = r.current.season, n = pr.rows.length;
   const [logo] = await Promise.all([logoOf(t)]);
   const seasons = r.history.seasons;
+  const byTeam = new Map(pr.rows.map((x) => [x.team.id, x]));
+  const opp = (id: number) => { const o = byTeam.get(id); return o ? `${o.team.abbr} (${o.rank})` : "?"; };
+  const r3 = (x: number) => x.toFixed(3).replace(/^0/, "");
   const stats: [string, string][] = s ? [
     ["Record", `${rec(s.w, s.l, s.t)}${s.pw + s.pl ? ` (${s.pw}-${s.pl} playoffs)` : ""}`],
+    ["Vs users (counted)", rec(s.uw, s.ul, s.ut)],
+    ["Results rating", s.gp ? r3(s.rating) : "–"],
+    ["Opponents' rating", s.gp ? r3(s.sos) : "–"],
+    ["Games vs CPU", s.cpuGames ? `${s.cpuGames} (not counted)` : "None"],
     ["Simmed games", s.sims ? `${s.sims} (count ${pct(SIM_WEIGHT)})` : "None"],
-    ["Points", `${s.pf}–${s.pa}`],
-    ["Adj. margin (SRS)", sign(s.srs)],
-    ["Schedule (SOS)", sign(s.sos)],
-    ...(s.yds != null ? [["Yards diff / game", sign(s.yds, 0)] as [string, string]] : []),
-    ...(s.to != null ? [["Turnovers / game", sign(s.to, 2)] as [string, string]] : []),
-    ["Last 4 (adj. margin)", sign(s.form)],
+    ["Best wins", r.current.key.best.length ? r.current.key.best.map((x) => opp(x.opp)).join(", ") : "–"],
+    ["Worst losses", r.current.key.worst.length ? r.current.key.worst.map((x) => opp(x.opp)).join(", ") : "–"],
     ["Roster OVR", String(r.roster.ovr)],
   ] : [["Games", "None yet"], ["Roster OVR", String(r.roster.ovr)]];
   const histShown = seasons.slice(0, 6);
@@ -231,9 +233,9 @@ export async function renderPowerTeam(pr: PowerRankings, r: PowerRow, leagueName
         </div>
       </div>
       <div style={{ display: "flex", flexDirection: "column", padding: "12px 32px 0" }}>
-        <PartBar label="This season" color={CUR} weight={pr.weights.current} rank={s ? r.current.rank : 0} z={r.current.z} detail={s ? `SRS ${sign(s.srs)} · ${s.gp} games` : "no games yet"} />
+        <PartBar label="This season" color={CUR} weight={pr.weights.current} rank={s ? r.current.rank : 0} z={r.current.z} detail={s ? `${rec(s.uw, s.ul, s.ut)} vs users · rating ${s.rating.toFixed(3).replace(/^0/, "")}` : "no games yet"} />
         <PartBar label="History" color={HIST} weight={pr.weights.history} rank={pr.historyYears.length ? r.history.rank : 0} z={r.history.z}
-          detail={!seasons.length && r.history.owner ? "new user: none yet" : seasons.length ? `${seasons.length} season${seasons.length > 1 ? "s" : ""} · ${r.history.playoffs} playoff trip${r.history.playoffs === 1 ? "" : "s"}${r.history.titles ? ` · ${r.history.titles} title${r.history.titles > 1 ? "s" : ""}` : ""}` : "no earlier seasons"} />
+          detail={!t.user ? "CPU team: none" : !seasons.length && r.history.owner ? "new user: none yet" : seasons.length ? `${seasons.length} season${seasons.length > 1 ? "s" : ""} · ${r.history.playoffs} playoff trip${r.history.playoffs === 1 ? "" : "s"}${r.history.titles ? ` · ${r.history.titles} title${r.history.titles > 1 ? "s" : ""}` : ""}` : "no earlier seasons"} />
         <PartBar label="Roster" color={ROS} weight={pr.weights.roster} rank={r.roster.rank} z={r.roster.z} detail={`${r.roster.ovr} team overall`} />
       </div>
       <div style={{ display: "flex", flexDirection: "column", padding: "18px 32px 0" }}>
@@ -252,7 +254,7 @@ export async function renderPowerTeam(pr: PowerRankings, r: PowerRow, leagueName
         </div>
         <div style={{ flex: 1, display: "flex", flexDirection: "column", backgroundColor: PANEL, border: `1px solid ${LINE}`, borderRadius: 14, padding: "14px 20px" }}>
           <span style={{ fontSize: 22, fontWeight: 800, marginBottom: 6 }}>{`History${r.history.titles ? ` · ${r.history.titles} title${r.history.titles > 1 ? "s" : ""}` : ""}`}</span>
-          {!seasons.length && <span style={{ fontSize: 20, fontWeight: 700, color: SOFT }}>{r.history.owner ? "No earlier seasons with this user yet." : "No earlier seasons saved for this league yet."}</span>}
+          {!seasons.length && t.user && <span style={{ fontSize: 20, fontWeight: 700, color: SOFT }}>{r.history.owner ? "No earlier seasons with this user yet." : "No earlier seasons saved for this league yet."}</span>}
           {r.history.owner && <span style={{ fontSize: 17, fontWeight: 700, color: SOFT, marginTop: 6 }}>{r.history.owner}</span>}
           {histShown.map((h) => (
             <div key={h.year} style={{ display: "flex", alignItems: "center", height: 40, borderBottom: `1px solid ${LINE}` }}>

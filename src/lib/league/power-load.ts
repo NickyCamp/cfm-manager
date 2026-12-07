@@ -38,7 +38,12 @@ export async function powerInputs(slug: string, d: LeagueData): Promise<{ curren
     games: mergeGames(arc?.seasons[String(year)]?.games ?? [], d.games),
     teamGames: mergeTeamGames(curStats?.teamGames ?? [], d.teamGames),
   };
-  const past = years.map((y, i) => ({ year: y, games: arc!.seasons[String(y)].games, teamGames: pastStats[i]?.teamGames ?? [] }));
+  const past = years.map((y, i) => {
+    const season = arc!.seasons[String(y)];
+    // CPU teams that season: only known once seasons save their users (2026-12-07 on)
+    const known = season.teams.some((t) => t.user);
+    return { year: y, games: season.games, teamGames: pastStats[i]?.teamGames ?? [], ...(known ? { cpu: new Set(season.teams.filter((t) => !t.user).map((t) => t.id)) } : {}) };
+  });
   // who ran each team when: history counts only the current user's seasons
   const owners = historyOwners(d, arc?.seasons, (lg?.settings?.activity as ActivityLike | undefined) ?? null);
   return { current, past, owners };
