@@ -1,25 +1,24 @@
 // Power rankings (Nick, 2026-12-07): "factors in all of the season's stats… factor in previous
 // seasons where applicable… history should matter through the course of every madden cycle".
 //
-// Three parts, each a z-score across the league's 32 teams:
-//  - This season: schedule-adjusted margin (SRS), win %, Pythagorean win %, yards per game
-//    differential, turnover margin and recent form (last 4 games, opponent-adjusted), plus playoff wins.
-//  - History: every earlier league season, rated the same way (with playoff runs and titles),
-//    newest counting most. Older seasons fade but never drop below HISTORY_FLOOR, so a whole
-//    Madden cycle stays in the picture.
-//  - Roster: Madden's team overall.
-// The season's share grows with games played (n / (n + 3), up to 80%); before Week 1 it's all
-// history and roster. Pure functions: power-load.ts gathers the seasons.
+// Two parts:
+//  - Seasons (80%): this season counts half of it and the earlier seasons share the other half evenly
+//    (Nick, 2026-12-07: "current season 50% 2026 25% and 2027 25%", of what seasons weigh). Each season
+//    is rated the same way: schedule-adjusted margin (SRS), win %, Pythagorean win %, yards per game
+//    differential, turnover margin and recent form (last 4 games, opponent-adjusted), plus playoff runs
+//    and titles. A past season counts for a team only if its current user ran it then (power-users.ts);
+//    otherwise its share counts as league average. No earlier seasons: this season is all of it.
+//    Before Week 1: the earlier seasons are all of it.
+//  - Roster (20%): Madden's team overall.
+// Pure functions: power-load.ts gathers the seasons.
 
 import type { Game, LeagueData, Team, TeamGame } from "./types";
 
 export type PowerSeasonInput = { year: number; games: Game[]; teamGames: TeamGame[] };
 
 export const MARGIN_CAP = 24;        // blowouts past 24 count as 24 (running up the score shouldn't pay)
-export const HISTORY_DECAY = 0.6;    // last season 1, two seasons ago 0.6, then 0.36…
-export const HISTORY_FLOOR = 0.2;    // …but never less than this, so every season of the cycle counts
-export const CURRENT_MAX = 0.8;      // most the current season can weigh
-export const CURRENT_RAMP = 3;       // games for the season to reach half its full weight
+export const ROSTER_SHARE = 0.2;     // team overall; the seasons share the rest
+export const CURRENT_SHARE = 0.5;    // this season's part of the seasons' share (earlier seasons split the rest evenly)
 const PERF_WEIGHTS = { srs: 0.35, win: 0.25, pyth: 0.15, yds: 0.1, to: 0.05, form: 0.1 } as const;
 // Playoff runs, in z units on top of the season's rating.
 const PLAYOFF_MADE = 0.3, PLAYOFF_WIN = 0.25, TITLE = 0.35;
@@ -211,9 +210,11 @@ export function weekName(w: number) {
 export const weekShort = (w: number) => ROUND_SHORT[w] ?? `W${w + 1}`;
 
 function weightsFor(gp: number, hasHistory: boolean) {
-  const current = CURRENT_MAX * (gp / (gp + CURRENT_RAMP));
-  const rest = 1 - current;
-  return hasHistory ? { current, history: rest * 0.55, roster: rest * 0.45 } : { current, history: 0, roster: rest };
+  const seasons = 1 - ROSTER_SHARE;
+  if (!gp) return hasHistory ? { current: 0, history: seasons, roster: ROSTER_SHARE } : { current: 0, history: 0, roster: 1 };
+  return hasHistory
+    ? { current: seasons * CURRENT_SHARE, history: seasons * (1 - CURRENT_SHARE), roster: ROSTER_SHARE }
+    : { current: seasons, history: 0, roster: ROSTER_SHARE };
 }
 
 type Ranked = { id: number; z: number }[];
@@ -225,11 +226,8 @@ function combine(teams: Team[], cur: Map<number, TeamSeason>, hist: Map<number, 
   const curZ = zScores(new Map(teams.map((t) => [t.id, cur.get(t.id)?.score ?? 0])));
   const out: Ranked = teams.map((t) => ({
     id: t.id,
-    z: (gp ? w.current * (curZ.get(t.id) ?? 0) : 0) + w.history * (hist.get(t.id) ?? 0) + w.roster * (roster.get(t.id) ?? 0),
+    z: w.current * (curZ.get(t.id) ?? 0) + w.history * (hist.get(t.id) ?? 0) + w.roster * (roster.get(t.id) ?? 0),
   }));
-  // With no games yet the season's share has nowhere to go: scale back up so scores keep their spread.
-  const used = (gp ? w.current : 0) + w.history + w.roster;
-  for (const r of out) r.z /= used || 1;
   out.sort((a, b) => b.z - a.z);
   return { ranked: out, gp, weights: w, curZ };
 }
@@ -250,24 +248,30 @@ export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: Po
   const ids = teams.map((t) => t.id);
   const pastSorted = past.filter((p) => p.year < current.year && p.games.some(fin)).sort((a, b) => b.year - a.year);
 
-  // History: each season rated on its own, then blended newest-first.
-  const histRows: { year: number; rows: Map<number, TeamSeason>; weight: number }[] = pastSorted.map((p, i) => ({
-    year: p.year, rows: rateSeason(p, ids), weight: Math.max(HISTORY_FLOOR, HISTORY_DECAY ** i),
+  // History: each season rated on its own; each counts the same share.
+  const histRows: { year: number; rows: Map<number, TeamSeason>; weight: number }[] = pastSorted.map((p) => ({
+    year: p.year, rows: rateSeason(p, ids), weight: 1 / pastSorted.length,
   }));
-  const histRaw = new Map<number, number>();
+  // Each season centered on its league average, so a season that doesn't count for a team (another
+  // user's, or one it didn't play) is exactly average for it.
   const counts = (teamId: number, year: number) => year >= (owners.get(teamId)?.from ?? -Infinity);
+  const centered = histRows.map((h) => {
+    const played = [...h.rows.values()].filter((r) => r.gp);
+    const mean = played.length ? played.reduce((a, r) => a + r.score, 0) / played.length : 0;
+    return { ...h, val: (id: number) => { const r = h.rows.get(id); return r?.gp ? r.score - mean : null; } };
+  });
+  const histZ = new Map<number, number>();
+  const withHistory = new Set<number>();
   for (const t of teams) {
-    let s = 0, w = 0;
-    for (const h of histRows) {
-      const r = h.rows.get(t.id);
-      if (!r?.gp || !counts(t.id, h.year)) continue;
-      s += h.weight * r.score; w += h.weight;
+    let s = 0;
+    for (const h of centered) {
+      const v = h.val(t.id);
+      if (v == null || !counts(t.id, h.year)) continue;
+      s += h.weight * v; withHistory.add(t.id);
     }
-    if (w) histRaw.set(t.id, s / w);
+    histZ.set(t.id, s);
   }
   const hasHistory = histRows.length > 0;
-  // standardized over teams whose user has history; the rest sit at league average (0)
-  const histZ = zScores(histRaw);
   const rosterZ = zScores(new Map(teams.map((t) => [t.id, t.ovr])));
 
   // This season, now and after each week played (the trend line and this week's movement).
@@ -292,7 +296,7 @@ export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: Po
 
   const byId = new Map(teams.map((t) => [t.id, t]));
   const rank = (m: Map<number, number>) => new Map([...m].sort((a, b) => b[1] - a[1]).map(([id], i) => [id, i + 1]));
-  const curRank = rank(now.curZ), histRank = rank(histZ), rosterRank = rank(rosterZ);
+  const curRank = rank(now.curZ), histRank = rank(new Map([...histZ].filter(([id]) => withHistory.has(id)))), rosterRank = rank(rosterZ);
   const champ0 = histRows[0] ? [...histRows[0].rows.values()].find((r) => r.champ)?.id : undefined;
   const lastChamp = champ0 != null && counts(champ0, histRows[0].year) ? champ0 : undefined;
 
@@ -323,7 +327,7 @@ export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: Po
   return {
     year: current.year,
     asOf,
-    weights: now.gp ? now.weights : (() => { const u = now.weights.history + now.weights.roster; return { current: 0, history: now.weights.history / u, roster: now.weights.roster / u }; })(),
+    weights: now.weights,
     gamesPlayed: teams.length ? teams.reduce((a, t) => a + (cur.get(t.id)?.gp ?? 0), 0) / teams.length : 0,
     simmedGames: current.games.filter((g) => fin(g) && g.simmed).length,
     historyYears: histRows.map((h) => h.year),
