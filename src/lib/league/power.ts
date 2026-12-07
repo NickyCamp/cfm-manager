@@ -23,6 +23,11 @@ export const CURRENT_RAMP = 3;       // games for the season to reach half its f
 const PERF_WEIGHTS = { srs: 0.35, win: 0.25, pyth: 0.15, yds: 0.1, to: 0.05, form: 0.1 } as const;
 // Playoff runs, in z units on top of the season's rating.
 const PLAYOFF_MADE = 0.3, PLAYOFF_WIN = 0.25, TITLE = 0.35;
+// Simmed games (EA's sims and admins' /set forces) say little about how good a user is (Nick, 2026-12-07):
+// they count at this weight in every stat (margin, record, points, yards, turnovers, form) and in playoff
+// credit. Records shown stay as Madden has them.
+export const SIM_WEIGHT = 0.25;
+const gameWeight = (g: Game) => (g.simmed ? SIM_WEIGHT : 1);
 
 /** Madden's playoff weeks (0-based): 18 Wild Card, 19 Divisional, 20 Conference, 22 Super Bowl. */
 const ROUND: Record<number, string> = { 18: "Wild Card", 19: "Divisional", 20: "Conference Championship", 22: "Super Bowl" };
@@ -31,6 +36,8 @@ const ROUND_SHORT: Record<number, string> = { 18: "WC", 19: "DIV", 20: "CONF", 2
 export type TeamSeason = {
   id: number;
   gp: number;
+  sims: number;                          // simmed games (counted at SIM_WEIGHT)
+  wgp: number;                           // games, simmed ones counted at SIM_WEIGHT
   w: number; l: number; t: number;       // regular season
   pw: number; pl: number;                // playoffs
   pf: number; pa: number;                // every counted game
@@ -70,16 +77,25 @@ export function rateSeason(input: PowerSeasonInput, teamIds: number[], through?:
   for (const g of games) { ids.add(g.home); ids.add(g.away); }
   const rows = new Map<number, TeamSeason>();
   for (const id of ids) {
-    rows.set(id, { id, gp: 0, w: 0, l: 0, t: 0, pw: 0, pl: 0, pf: 0, pa: 0, mov: 0, sos: 0, srs: 0, pyth: 0.5, winPct: 0.5, yds: null, to: null, form: 0, made: false, champ: false, finish: "", perf: 0, score: 0, rank: 0 });
+    rows.set(id, { id, gp: 0, sims: 0, wgp: 0, w: 0, l: 0, t: 0, pw: 0, pl: 0, pf: 0, pa: 0, mov: 0, sos: 0, srs: 0, pyth: 0.5, winPct: 0.5, yds: null, to: null, form: 0, made: false, champ: false, finish: "", perf: 0, score: 0, rank: 0 });
   }
-  const opps = new Map<number, { opp: number; m: number; week: number }[]>();
+  const opps = new Map<number, { opp: number; m: number; week: number; w: number }[]>();
   const tg = new Map(input.teamGames.map((x) => [`${x.g}:${x.t}`, x]));
-  const yds = new Map<number, number[]>(), tos = new Map<number, number[]>();
+  // [value, weight] pairs
+  const yds = new Map<number, [number, number][]>(), tos = new Map<number, [number, number][]>();
+  const wins = new Map<number, number>(), wpf = new Map<number, number>(), wpa = new Map<number, number>();
+  const pwins = new Map<number, number>();
   const lastPlayoff = new Map<number, { week: number; won: boolean }>();
   for (const g of games) {
     for (const [me, op, us, them] of [[g.home, g.away, g.hs, g.as], [g.away, g.home, g.as, g.hs]] as const) {
       const r = rows.get(me)!;
-      r.gp++; r.pf += us; r.pa += them;
+      const gw = gameWeight(g);
+      r.gp++; r.wgp += gw; r.pf += us; r.pa += them;
+      if (g.simmed) r.sims++;
+      wins.set(me, (wins.get(me) ?? 0) + gw * (us > them ? 1 : us === them ? 0.5 : 0));
+      wpf.set(me, (wpf.get(me) ?? 0) + gw * us);
+      wpa.set(me, (wpa.get(me) ?? 0) + gw * them);
+      if (g.week >= 18 && us > them) pwins.set(me, (pwins.get(me) ?? 0) + gw);
       const playoff = g.week >= 18;
       if (playoff) {
         if (us > them) r.pw++; else r.pl++;
@@ -89,36 +105,36 @@ export function rateSeason(input: PowerSeasonInput, teamIds: number[], through?:
       } else if (us > them) r.w++; else if (us < them) r.l++; else r.t++;
       const m = Math.max(-MARGIN_CAP, Math.min(MARGIN_CAP, us - them));
       if (!opps.has(me)) opps.set(me, []);
-      opps.get(me)!.push({ opp: op, m, week: g.week });
+      opps.get(me)!.push({ opp: op, m, week: g.week, w: gw });
       const mine = tg.get(`${g.id}:${me}`), theirs = tg.get(`${g.id}:${op}`);
       if (mine && theirs) {
         if (!yds.has(me)) yds.set(me, []);
-        yds.get(me)!.push(mine.yds - theirs.yds);
+        yds.get(me)!.push([mine.yds - theirs.yds, gw]);
       }
       if (mine) {
         if (!tos.has(me)) tos.set(me, []);
-        tos.get(me)!.push((mine.takeaways ?? 0) - (mine.turnovers ?? 0));
+        tos.get(me)!.push([(mine.takeaways ?? 0) - (mine.turnovers ?? 0), gw]);
       }
     }
   }
   const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+  const wavg = (xs: [number, number][]) => { const w = xs.reduce((a, [, b]) => a + b, 0); return w ? xs.reduce((a, [v, b]) => a + v * b, 0) / w : 0; };
   for (const r of rows.values()) {
     const list = opps.get(r.id) ?? [];
-    r.mov = avg(list.map((x) => x.m));
+    r.mov = wavg(list.map((x) => [x.m, x.w]));
     r.srs = r.mov;
-    const all = r.w + r.l + r.t + r.pw + r.pl;
-    r.winPct = all ? (r.w + r.pw + r.t / 2) / all : 0.5;
-    const e = 2.37;
-    r.pyth = r.pf + r.pa > 0 ? r.pf ** e / (r.pf ** e + r.pa ** e) : 0.5;
-    r.yds = yds.has(r.id) ? avg(yds.get(r.id)!) : null;
-    r.to = tos.has(r.id) ? avg(tos.get(r.id)!) : null;
+    r.winPct = r.wgp ? (wins.get(r.id) ?? 0) / r.wgp : 0.5;
+    const e = 2.37, f = wpf.get(r.id) ?? 0, a = wpa.get(r.id) ?? 0;
+    r.pyth = f + a > 0 ? f ** e / (f ** e + a ** e) : 0.5;
+    r.yds = yds.has(r.id) ? wavg(yds.get(r.id)!) : null;
+    r.to = tos.has(r.id) ? wavg(tos.get(r.id)!) : null;
   }
   // Simple Rating System: rating = average margin + average opponent rating, solved by iteration.
   for (let it = 0; it < 60; it++) {
     const next = new Map<number, number>();
     for (const r of rows.values()) {
       const list = opps.get(r.id) ?? [];
-      next.set(r.id, list.length ? r.mov + avg(list.map((x) => rows.get(x.opp)!.srs)) : 0);
+      next.set(r.id, list.length ? r.mov + wavg(list.map((x) => [rows.get(x.opp)!.srs, x.w])) : 0);
     }
     const played = [...rows.values()].filter((r) => r.gp);
     const mean = avg(played.map((r) => next.get(r.id)!));
@@ -127,7 +143,7 @@ export function rateSeason(input: PowerSeasonInput, teamIds: number[], through?:
   for (const r of rows.values()) {
     const list = opps.get(r.id) ?? [];
     r.sos = avg(list.map((x) => rows.get(x.opp)!.srs));
-    r.form = avg(list.slice(-4).map((x) => x.m + rows.get(x.opp)!.srs));
+    r.form = wavg(list.slice(-4).map((x) => [x.m + rows.get(x.opp)!.srs, x.w]));
     const lp = lastPlayoff.get(r.id);
     r.champ = Boolean(lp && lp.week === 22 && lp.won);
     r.finish = r.champ ? "Won Super Bowl" : lp ? (lp.won ? `Won ${ROUND[lp.week] ?? "playoff game"}` : `Lost ${ROUND[lp.week] ?? "playoffs"}`) : "";
@@ -152,7 +168,7 @@ export function rateSeason(input: PowerSeasonInput, teamIds: number[], through?:
   const perf = zScores(raw);
   for (const r of rows.values()) {
     r.perf = perf.get(r.id) ?? 0;
-    r.score = r.perf + (r.made ? PLAYOFF_MADE : 0) + r.pw * PLAYOFF_WIN + (r.champ ? TITLE : 0);
+    r.score = r.perf + (r.made ? PLAYOFF_MADE : 0) + (pwins.get(r.id) ?? 0) * PLAYOFF_WIN + (r.champ ? TITLE : 0);
   }
   [...rows.values()].filter((r) => r.gp).sort((a, b) => b.score - a.score).forEach((r, i) => { r.rank = i + 1; });
   return rows;
@@ -178,6 +194,7 @@ export type PowerRankings = {
   asOf: string;            // "after Week 13", "Preseason", "after the Super Bowl"
   weights: { current: number; history: number; roster: number };
   gamesPlayed: number;     // average per team, this season
+  simmedGames: number;     // simmed games this season (counted at SIM_WEIGHT)
   historyYears: number[];  // newest first
   rows: PowerRow[];
 };
@@ -202,7 +219,7 @@ function weightsFor(gp: number, hasHistory: boolean) {
 type Ranked = { id: number; z: number }[];
 
 function combine(teams: Team[], cur: Map<number, TeamSeason>, hist: Map<number, number>, roster: Map<number, number>, hasHistory: boolean) {
-  const played = teams.map((t) => cur.get(t.id)?.gp ?? 0);
+  const played = teams.map((t) => cur.get(t.id)?.wgp ?? 0); // simmed games build less confidence too
   const gp = played.length ? played.reduce((a, b) => a + b, 0) / played.length : 0;
   const w = weightsFor(gp, hasHistory);
   const curZ = zScores(new Map(teams.map((t) => [t.id, cur.get(t.id)?.score ?? 0])));
@@ -297,7 +314,8 @@ export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: Po
     year: current.year,
     asOf,
     weights: now.gp ? now.weights : (() => { const u = now.weights.history + now.weights.roster; return { current: 0, history: now.weights.history / u, roster: now.weights.roster / u }; })(),
-    gamesPlayed: now.gp,
+    gamesPlayed: teams.length ? teams.reduce((a, t) => a + (cur.get(t.id)?.gp ?? 0), 0) / teams.length : 0,
+    simmedGames: current.games.filter((g) => fin(g) && g.simmed).length,
     historyYears: histRows.map((h) => h.year),
     rows,
   };

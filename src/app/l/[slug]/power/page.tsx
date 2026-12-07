@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getPowerRankings } from "@/lib/league/power-load";
-import { HISTORY_DECAY, HISTORY_FLOOR, MARGIN_CAP, TIERS, lineColor, type PowerRow } from "@/lib/league/power";
+import { HISTORY_DECAY, HISTORY_FLOOR, MARGIN_CAP, SIM_WEIGHT, TIERS, lineColor, type PowerRow } from "@/lib/league/power";
 import { NoData, TeamBadge } from "@/components/league/bits";
 
 export const metadata: Metadata = { title: "Power Rankings" };
@@ -69,7 +69,7 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
         <div className="pr-head">
           <div>
             <h2>Power Rankings</h2>
-            <p className="muted">{pr.year} · {pr.asOf}{pr.gamesPlayed > 0 ? ` · ${pr.gamesPlayed.toFixed(pr.gamesPlayed % 1 ? 1 : 0)} games a team` : ""}</p>
+            <p className="muted">{pr.year} · {pr.asOf}{pr.gamesPlayed > 0 ? ` · ${pr.gamesPlayed.toFixed(pr.gamesPlayed % 1 ? 1 : 0)} games a team` : ""}{pr.simmedGames ? ` · ${pr.simmedGames} simmed (count ${pct(SIM_WEIGHT)})` : ""}</p>
           </div>
           <div className="pr-weights" aria-label="What goes into this week's rankings">
             <div className="pr-weight-bar">
@@ -136,6 +136,7 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
                       {s ? (
                         <dl className="pr-stats">
                           <div><dt>Record</dt><dd>{rec(s.w, s.l, s.t)}{s.pw + s.pl ? ` (${s.pw}-${s.pl} playoffs)` : ""}</dd></div>
+                          <div><dt>Simmed games</dt><dd>{s.sims ? `${s.sims} (count ${pct(SIM_WEIGHT)})` : "None"}</dd></div>
                           <div><dt>Points</dt><dd>{s.pf}–{s.pa} ({sign((s.pf - s.pa) / s.gp)}/g)</dd></div>
                           <div><dt>Adj. margin (SRS)</dt><dd>{sign(s.srs)}</dd></div>
                           <div><dt>Schedule (SOS)</dt><dd>{sign(s.sos)}</dd></div>
@@ -172,7 +173,8 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
         <section className="panel pr-how">
           <h3>How it works</h3>
           <ul>
-            <li><strong>This season:</strong> schedule-adjusted point margin (SRS: margin plus the strength of everyone you played; blowouts count up to {MARGIN_CAP}), win %, points-based expected win %, yards per game differential, turnover margin and the last 4 games, plus credit for every playoff win. Regular season and playoffs, every game Madden has a final for, simmed games included.</li>
+            <li><strong>This season:</strong> schedule-adjusted point margin (SRS: margin plus the strength of everyone you played; blowouts count up to {MARGIN_CAP}), win %, points-based expected win %, yards per game differential, turnover margin and the last 4 games, plus credit for every playoff win. Regular season and playoffs, every game Madden has a final for.</li>
+            <li><strong>Simmed games</strong> (EA sims and admin forces) count {pct(SIM_WEIGHT)} as much as played games in every stat and in playoff credit, so a sim doesn&apos;t make a user look much better or worse. Records still show every game. Past seasons are treated the same way.</li>
             <li><strong>History:</strong> every earlier season this league has saved, rated the same way, with playoff runs and Super Bowl titles on top. Last season counts fully, the one before {pct(HISTORY_DECAY)}, then less each year, but never under {pct(HISTORY_FLOOR)}, so the whole Madden cycle stays in it.</li>
             <li><strong>Roster:</strong> Madden&apos;s team overall.</li>
             <li>The season&apos;s share grows as games are played (about half by Week 4, ~70% by the end); before Week 1 it&apos;s all history and roster. The trend line is each week&apos;s rank (top = 1st).</li>
