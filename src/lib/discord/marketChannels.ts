@@ -14,7 +14,8 @@ import { getLeagueData } from "@/lib/league/load";
 import { marketBook, marketWeekGames } from "@/lib/league/markets";
 import { chanceText, prices, type Market } from "@/lib/league/marketTypes";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
-import { betCaps, economyOf, fmtET, marketsForDiscord, settleFinished } from "@/lib/marketStore";
+import { betCaps, closeTimes, economyOf, fmtET, marketsForDiscord, settleFinished, type CloseRow } from "@/lib/marketStore";
+import { liveWeekCached } from "@/lib/eaLive";
 import { guideEntries, guideSig } from "./marketGuide";
 import { marketModeOf, prizeRulesOf, type MarketMode } from "@/lib/marketMode";
 import { settlePrizeBooksAndAward } from "@/lib/prizes";
@@ -40,7 +41,8 @@ type Cur = "tickets" | "chips" | "usd";
 const curOf = (mode: MarketMode): Cur => (mode === "tickets" ? "tickets" : mode === "prize" ? "chips" : "usd");
 const payText = (cur: Cur) => (cur === "tickets" ? "100 Tickets" : cur === "chips" ? "100 chips" : "$1");
 /** name: the channel name the bot last gave it (renamed once when the "week-9-" prefix came in). */
-type GameChannel = { channelId: string; messageId: string | null; entries?: Record<string, Entry>; name?: string; week?: number };
+/** kickoff: the kickoff the channel was last told about (a new or changed one gets a note, Nick 2026-12-06). */
+type GameChannel = { channelId: string; messageId: string | null; entries?: Record<string, Entry>; name?: string; week?: number; kickoff?: string };
 export type MarketChannels = {
   categoryId: string;
   feedChannelId?: string;
@@ -70,6 +72,12 @@ async function saveState(leagueId: string, state: MarketChannels | null) {
 const weekKeyOf = (d: LeagueData) => `${d.season.year}:${d.season.stage}:${d.season.week}`;
 /** This week's and next week's games (Nick, 2026-12-06): same set as the game markets. */
 const marketGames = (d: LeagueData) => marketWeekGames(d);
+/** Betting on this game is over (Nick, 2026-12-06: "closed" at the front of the channel once it's been played):
+ *  final, EA says played, the kickoff on record has passed, or an admin forced it. */
+const bettingOver = (slug: string, g: Game, closes?: Map<number, CloseRow>) => {
+  const c = closes?.get(g.id);
+  return Boolean(g.final || g.forced || g.disconnect || liveWeekCached(slug)?.played.has(g.id) || (c && Date.parse(c.closeAt) <= Date.now()));
+};
 /** "week-9-eagles-at-saints" (Nick, 2026-12-06: week number before the game). */
 const gameChannelName = (d: LeagueData, g: Game, a?: Team, h?: Team) =>
   `${weekChannelPrefix(d, g)}-${a?.name ?? "away"}-at-${h?.name ?? "home"}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 90);
@@ -416,6 +424,7 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
     }
   }
 
+  const closes = await closeTimes(lg.id, d.season.year).catch(() => new Map<number, CloseRow>());
   // game channels: this week's and next week's games (Nick, 2026-12-06). On an advance only the games that
   // dropped out (last week's) are deleted; next week's channels carry over as the new current week.
   const games = marketGames(d);
@@ -435,7 +444,7 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
     let gc = state.games[String(g.id)];
     if (gc && (await surelyGone(gc.channelId))) gc = undefined as unknown as GameChannel;
     const a = teams.get(g.away), h = teams.get(g.home);
-    const name = gameChannelName(d, g, a, h);
+    const name = `${bettingOver(slug, g, closes) ? "closed-" : ""}${gameChannelName(d, g, a, h)}`.slice(0, 100);
     if (!gc) {
       const ch = await dc("POST", `/guilds/${guildId}/channels`, {
         name, type: 0, parent_id: state.categoryId,
@@ -475,7 +484,7 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   await Promise.all(Array.from({ length: 8 }, async () => {
     for (let g = queue.shift(); g; g = queue.shift()) {
       if (Date.now() > deadline) { unfinished++; continue; }
-      const r = await fillGameChannel(slug, d, g, markets, cur, state!.games[String(g.id)], deadline);
+      const r = await fillGameChannel(slug, d, g, markets, cur, state!.games[String(g.id)], deadline, closes);
       edits += r.n;
       if (!r.done) unfinished++;
       if (Date.now() - lastSave > 30_000) { lastSave = Date.now(); await saveState(lg.id, state!).catch(() => {}); }
@@ -616,8 +625,9 @@ async function postOddsCharts(slug: string, d: LeagueData, markets: Market[], ch
 }
 
 /** Header + one message per bet line; only lines whose text or price changed are touched. Returns messages written. */
-async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Market[], cur: Cur, gc: GameChannel, deadline = Infinity): Promise<{ n: number; done: boolean }> {
+async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Market[], cur: Cur, gc: GameChannel, deadline = Infinity, closes?: Map<number, CloseRow>): Promise<{ n: number; done: boolean }> {
   let n = 0;
+  await channelNotes(slug, d, g, gc, closes).catch((e) => console.error("game channel notes", (e as Error).message));
   const embed = gameEmbed(slug, d, g, markets, cur);
   const ed = gc.messageId ? await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [embed], components: [MY_BETS_ROW] }) : null;
   if (!ed || (!ed.ok && isGone(ed))) { const m = await dc("POST", `/channels/${gc.channelId}/messages`, { embeds: [embed], components: [MY_BETS_ROW], allowed_mentions: { parse: [] } }); gc.messageId = m.ok ? String(m.data.id) : null; n++; }
@@ -709,7 +719,7 @@ async function refreshGameSettled(slug: string, leagueId: string, gameId: number
   for (let round = 0; round < 3; round++) {
     const g = all.d.games.find((x) => x.id === gameId);
     if (!g) return;
-    await fillGameChannel(slug, all.d, g, all.markets, all.cur, gc);
+    await fillGameChannel(slug, all.d, g, all.markets, all.cur, gc, Infinity, await closeTimes(leagueId, all.d.season.year).catch(() => undefined));
     await saveEntrySigs(leagueId, gameId, gc);
     const next = await loadAll(slug);
     if (!next) return;
@@ -815,4 +825,30 @@ export async function postPick(slug: string, p: { who: string; marketTitle: stri
   if (!lg || !state || !process.env.DISCORD_BOT_TOKEN) return;
   const text = `🔮 **${p.who}** picked **${p.outcomeLabel}** · ${p.marketTitle} at **${Math.round(p.price * 100)}%**${p.replaced ? " (changed pick)" : ""}`;
   for (const ch of [state.feedChannelId, state.txChannelId]) if (ch) await dc("POST", `/channels/${ch}/messages`, { content: clip(text, 2000), allowed_mentions: { parse: [] } });
+}
+
+/** Keeps a Markets game channel's name and kickoff note current (Nick, 2026-12-06):
+ *  - "closed-week-7-eagles-at-saints" once betting is over (played, kickoff passed, or forced);
+ *  - a short note in the channel when a kickoff is set, or changed, so everyone sees when betting closes.
+ *  Discord allows 2 renames per channel per 10 minutes; a refused rename is tried again next time. */
+async function channelNotes(slug: string, d: LeagueData, g: Game, gc: GameChannel, closes?: Map<number, CloseRow>) {
+  const teams = new Map(d.teams.map((t) => [t.id, t]));
+  const a = teams.get(g.away), h = teams.get(g.home);
+  const over = bettingOver(slug, g, closes);
+  const want = `${over ? "closed-" : ""}${gameChannelName(d, g, a, h)}`.slice(0, 100);
+  if (gc.name !== want) {
+    const r = await dc("PATCH", `/channels/${gc.channelId}`, { name: want });
+    if (r.ok) gc.name = want;
+  }
+  const c = closes?.get(g.id);
+  if (c && c.closeAt !== gc.kickoff && !g.final) {
+    const when = fmtET(c.closeAt);
+    const text = c.kind === "verified"
+      ? `✅ **Kickoff verified: ${when}** (by ${c.by}). Any bet placed after it is void.`
+      : gc.kickoff
+        ? `🕒 **Kickoff changed: ${when}** (was ${fmtET(gc.kickoff)}; set by ${c.by}). Betting on this game closes then.`
+        : `🕒 **Kickoff set: ${when}** (by ${c.by}). Betting on this game closes then.`;
+    const m = await dc("POST", `/channels/${gc.channelId}/messages`, { content: text, allowed_mentions: { parse: [] } });
+    if (m.ok) gc.kickoff = c.closeAt;
+  }
 }
