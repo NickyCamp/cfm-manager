@@ -34,7 +34,7 @@ import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, hexColor,
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
-import { marketModeOf, openPrizeBooks, PRIZE_UNIT, prizeFor } from "@/lib/marketMode";
+import { DEFAULT_PRIZE_RULES, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
 import { kickoffProblem, parseKickoff, parseKickoffPast, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
 import { bookKey, discordOfUser, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels } from "./marketChannels";
@@ -634,6 +634,13 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
       if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
       const r = await marketModeCmd(i, lg);
+      await refreshMarketGuide(lg.slug).catch(() => {});
+      return reply(r, false);
+    }
+    case "prizerules": {
+      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      const r = await prizeRulesCmd(i, lg);
       await refreshMarketGuide(lg.slug).catch(() => {});
       return reply(r, false);
     }
@@ -1566,20 +1573,20 @@ async function balanceCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
     const { data: pos } = await admin2().from("market_positions").select("season, qty, cost").eq("league_id", lg.id).in("season", books).eq("user_id", uid);
     const fields = (st.prize?.weeks || []).map((w) => {
       const mine = (pos || []).filter((p) => Number(p.season) === w.book);
-      const ifAll = w.cash + mine.reduce((a, p) => a + winPay(Number(p.qty), Number(p.cost), PRIZE_UNIT), 0) - 10_000;
+      const ifAll = w.cash + mine.reduce((a, p) => a + winPay(Number(p.qty), Number(p.cost), PRIZE_UNIT), 0) - w.start;
       const best = Math.round(ifAll);
       return {
         name: `🗓️ ${w.title}`,
         value: [
           `💰 **${n(w.cash)}** chips to bet${w.inBets ? ` · 🎯 ${n(w.inBets)} in ${mine.length} bet${mine.length === 1 ? "" : "s"}` : ""}`,
           `📈 Profit so far: **${w.profit >= 0 ? "+" : "−"}${n(Math.abs(w.profit))}** → 🏆 **${n(w.prize)} Tickets**`,
-          mine.length ? `🚀 If every open bet hits: **+${n(Math.max(0, best))}** → 🏆 **${n(prizeFor(best))} Tickets**` : "",
-          w.next ? `-# Next step: ${n(w.next.tickets)} Tickets at +${n(w.next.need)} more profit` : "-# You're at the 15,000-Ticket weekly cap",
+          mine.length ? `🚀 If every open bet hits: **+${n(Math.max(0, best))}** → 🏆 **${n(prizeFor(best, st.prize!.rules))} Tickets**` : "",
+          w.next ? `-# Next step: ${n(w.next.tickets)} Tickets at +${n(w.next.need)} more profit` : `-# You're at the ${n(st.prize!.rules.cap)}-Ticket weekly cap`,
         ].filter(Boolean).join("\n"),
         inline: false,
       };
     });
-    return { embeds: [{ title: "🎲 Your weekly balances", color: 0x3e8bff, fields, footer: { text: "10,000 chips per game week · profit → Ticket prize (500–15,000) once the week's games are final" } }], flags: EPHEMERAL };
+    return { embeds: [{ title: "🎲 Your weekly balances", color: 0x3e8bff, fields, footer: { text: `${n(st.prize!.rules.start)} chips per game week · profit → Ticket prize (500–${n(st.prize!.rules.cap)}) once the week's games are final` } }], flags: EPHEMERAL };
   }
   const cfg = mi.tickets;
   if (!cfg) return reply("This league bets play money on the site, not Tickets.");
@@ -1653,12 +1660,52 @@ async function betsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
   };
 }
 
+// ---------- /prizerules (Nick, 2026-12-06): Option B's weekly balance, prize cap and scale ----------
+async function prizeRulesCmd(i: Interaction, lg: LinkedLeague): Promise<string> {
+  const weekly = opt(i, "weekly"), cap = opt(i, "cap"), scale = opt(i, "scale");
+  const changed = weekly != null || cap != null || scale != null;
+  const n = (x: number) => Math.round(x).toLocaleString("en-US");
+  if (changed) {
+    const book = (await getLeagueData(lg.slug).catch(() => null));
+    const open = book ? openPrizeBooks(book) : [];
+    // weeks people have already bet in keep their balance; the new weekly amount starts with the next fresh week
+    const { data: used } = open.length ? await admin2().from("market_wallets").select("season").eq("league_id", lg.id).in("season", open) : { data: [] as { season: number }[] };
+    const r = await updateLeagueSettings(lg.id, (settings) => {
+      const before = prizeRulesOf(settings);
+      const starts = { ...((settings.prizeWeekStart as Record<string, number>) || {}) };
+      for (const u of used || []) if (!starts[String(u.season)]) starts[String(u.season)] = before.start;
+      settings.prizeWeekStart = starts;
+      const cur = { ...((settings.prizeRules as Record<string, unknown>) || {}) };
+      if (weekly != null) cur.start = Math.round(Number(weekly));
+      if (cap != null) cur.cap = Math.max(PRIZE_STEP, Math.floor(Number(cap) / PRIZE_STEP) * PRIZE_STEP);
+      if (scale != null && String(scale) in PRIZE_CURVES) cur.curve = String(scale) as PrizeCurve;
+      settings.prizeRules = cur;
+      return settings;
+    });
+    if (!r.ok) return `Couldn't save that: ${r.error}`;
+  }
+  const fresh = changed ? (await admin2().from("leagues").select("settings").eq("id", lg.id).maybeSingle()).data?.settings as Record<string, unknown> | undefined : lg.settings;
+  const rules = prizeRulesOf(fresh || lg.settings);
+  const steps = Math.floor(rules.cap / PRIZE_STEP);
+  const pick = [1, Math.ceil(steps / 3), Math.ceil((2 * steps) / 3), steps].filter((k, ix, a) => k >= 1 && a.indexOf(k) === ix);
+  const who = i.member?.user.global_name || i.member?.user.username || "An admin";
+  const isDefault = rules.start === DEFAULT_PRIZE_RULES.start && rules.cap === DEFAULT_PRIZE_RULES.cap && rules.curve === DEFAULT_PRIZE_RULES.curve;
+  return [
+    changed ? `🏆 **${who}** changed the Option B prize rules.` : `**Option B prize rules**${isDefault ? " (defaults)" : ""}`,
+    `• Weekly balance: **${n(rules.start)} chips** per member per game week`,
+    `• Prize cap: **${n(rules.cap)} Tickets** per person per week (steps of ${PRIZE_STEP})`,
+    `• Scale: **${PRIZE_CURVES[rules.curve].label}**: ${pick.map((k) => `+${n(prizeThreshold(k, rules))} → ${n(k * PRIZE_STEP)}`).join(" · ")}`,
+    changed ? "-# A new weekly amount starts with the next game week nobody has bet in yet; the cap and scale apply to every prize not paid yet. #how-it-works is updated." : "-# Change with /prizerules weekly:… cap:… scale:… (any of them).",
+  ].join("\n");
+}
+
 // ---------- /marketmode (Nick, 2026-12-06): Option A (real Tickets) or Option B (weekly prizes) ----------
 async function marketModeCmd(i: Interaction, lg: LinkedLeague): Promise<string> {
   const pick = opt(i, "option");
   const who = i.member?.user.global_name || i.member?.user.username || "An admin";
+  const pr = prizeRulesOf(lg.settings);
   const describe = (m: string) => m === "prize"
-    ? "**Option B: weekly prizes.** Everyone gets 10,000 chips per game week to bet games and props; a week's profit turns into a Ticket prize (500 to 15,000, harder at the top) in #previous-week-payouts. Season-long markets are picks."
+    ? `**Option B: weekly prizes.** Everyone gets ${pr.start.toLocaleString("en-US")} chips per game week to bet games and props; a week's profit turns into a Ticket prize (500 to ${pr.cap.toLocaleString("en-US")}, ${PRIZE_CURVES[pr.curve].label.toLowerCase()}) in #previous-week-payouts. Season-long markets are picks. Change these with /prizerules.`
     : m === "tickets" ? "**Option A: real Tickets.** Bets stake members' UnbelievaBoat Tickets; winnings go in #previous-week-payouts."
       : "**Play money** (Tickets aren't set up for this league).";
   if (!pick) return `The Markets are on ${describe((await marketModeOf(lg.slug)).mode)}\n-# Change with /marketmode option:A or option:B.`;

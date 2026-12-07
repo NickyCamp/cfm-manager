@@ -6,7 +6,8 @@ import { awardWho, isAwardMarket, marketBook, withAwardPlayers } from "@/lib/lea
 import { betCaps, closeTimes, economyOf, teamsOfUser, fmtET, isMember, marketsShared, memberNames, placeTrade, placePick, recordAfterTrade, betThisWeek, userPicks, weekStartedAt } from "@/lib/marketStore";
 import { postBet, postPick } from "@/lib/discord/marketChannels";
 import { bookKey } from "@/lib/tickets";
-import { bookForMarket, marketModeOf, PRIZE_START, PRIZE_UNIT, prizeBookWeek } from "@/lib/marketMode";
+import { bookForMarket, marketModeOf, PRIZE_UNIT, prizeBookWeek } from "@/lib/marketMode";
+import { lockWeekStart } from "@/lib/prizes";
 import { weekTitle } from "@/lib/league/derive";
 import { dataBehind, liveWeek, weekMoved } from "@/lib/eaLive";
 import { requestSync } from "@/lib/sync";
@@ -99,8 +100,9 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
   }
   const extend = isAwardMarket(a.market) ? (ids: string[]) => withAwardPlayers(marketBook(d), d, ids.map((id) => [a.market, id] as [string, string])).markets.find((x) => x.key === a.market) : undefined;
   const economy = await economyOf(a.leagueId).catch(() => undefined);
+  const startCash = prize && a.kind === "buy" ? await lockWeekStart(a.leagueId, book) : undefined;
   const r = await placeTrade({ leagueId: a.leagueId, book, userId: a.userId, market: a.market, outcome: a.outcome, side: a.side, kind: a.kind, priced: m, amount, qty, tickets, extend, economy, weekCap,
-    ...(prize ? { unit: PRIZE_UNIT, startCash: PRIZE_START, weekLabel } : {}) });
+    ...(prize ? { unit: PRIZE_UNIT, startCash, weekLabel } : {}) });
   if (!r.ok) return { ok: false, status: 409, error: r.error };
 
   // Post it in the league's Discord Markets channels (if set up) and refresh the prices there.

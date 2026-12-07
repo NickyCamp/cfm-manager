@@ -356,6 +356,16 @@ export const COMMANDS = [
     ],
   },
   {
+    name: "prizerules",
+    description: "Admins: Option B weekly balance, prize cap and scale; empty = show them",
+    ...SERVER_ONLY,
+    options: [
+      { type: INTEGER, name: "weekly", description: "Chips each member gets per game week (default 10,000)", required: false, min_value: 1000, max_value: 1000000 },
+      { type: INTEGER, name: "cap", description: "Most Tickets one person can win per week, in steps of 500 (default 15,000)", required: false, min_value: 500, max_value: 1000000 },
+      { type: STRING, name: "scale", description: "How much harder each prize step gets", required: false, choices: [{ name: "Straight line", value: "line" }, { name: "Harder at the top (default)", value: "harder" }, { name: "Much harder at the top", value: "steep" }] },
+    ],
+  },
+  {
     name: "marketmode",
     description: "Admins: A = bet real Tickets, B = weekly 10k balance with Ticket prizes; empty = show",
     ...SERVER_ONLY,

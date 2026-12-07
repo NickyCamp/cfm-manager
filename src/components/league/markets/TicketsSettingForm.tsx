@@ -28,7 +28,7 @@ export function TicketsSettingForm({ slug, enabled, field, mode: start }: { slug
     <form className="mk-setup-form" onSubmit={(e) => { e.preventDefault(); save(); }}>
       <label><input type="radio" name="cur" checked={mode === "play"} onChange={() => setMode("play")} /> Play money (everyone starts with $1,000 each season)</label>
       <label><input type="radio" name="cur" checked={mode === "tickets"} onChange={() => setMode("tickets")} /> <strong>Option A:</strong> bet the server&apos;s real UnbelievaBoat Tickets</label>
-      <label><input type="radio" name="cur" checked={mode === "prize"} onChange={() => setMode("prize")} /> <strong>Option B:</strong> a fresh 10,000-chip balance every game week; each week&apos;s profit becomes a Ticket prize (500 to 15,000)</label>
+      <label><input type="radio" name="cur" checked={mode === "prize"} onChange={() => setMode("prize")} /> <strong>Option B:</strong> a fresh chip balance every game week (10,000 by default); each week&apos;s profit becomes a Ticket prize (500 to 15,000 by default; admins change these with <code>/prizerules</code>)</label>
       <label className="small">Tickets are paid into members&apos;{" "}
         <select value={f} onChange={(e) => setF(e.target.value === "bank" ? "bank" : "cash")} aria-label="Which UnbelievaBoat balance" disabled={mode === "play"}>
           <option value="cash">cash</option><option value="bank">bank</option>

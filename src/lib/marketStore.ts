@@ -11,7 +11,7 @@ import { propResult } from "@/lib/league/props";
 import { isAwardMarket, legacyAwardResult, withAwardPlayers } from "@/lib/league/markets";
 import type { LeagueData } from "@/lib/league/types";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
-import { bookYear, isPrizeBook, isTicketsBook, marketModeOf, openPrizeBooks, PRIZE_START, PRIZE_UNIT, prizeBook, prizeBookWeek, prizeFor, nextPrize, bookForMarket, gameIdOf, picksBook, type MarketMode } from "@/lib/marketMode";
+import { bookYear, isPrizeBook, isTicketsBook, marketModeOf, openPrizeBooks, PRIZE_UNIT, prizeBook, prizeBookWeek, prizeFor, nextPrize, bookForMarket, gameIdOf, picksBook, prizeRulesOf, weekStartOf, type MarketMode, type PrizeRules } from "@/lib/marketMode";
 import { weekTitle } from "@/lib/league/derive";
 
 export const START_CASH = 1000;
@@ -267,7 +267,8 @@ export type SharedState = {
   leaderboard: { name: string; team: string; total: number; you: boolean }[];
   /** Option B: one balance per open game week, the game → book map, and the viewer's season-long picks. */
   prize?: {
-    weeks: { book: number; title: string; cash: number; inBets: number; profit: number; prize: number; next: { tickets: number; need: number } | null }[];
+    weeks: { book: number; title: string; start: number; cash: number; inBets: number; profit: number; prize: number; next: { tickets: number; need: number } | null }[];
+    rules: PrizeRules;
     bookOfGame: Record<number, number>;
     picks: { m: string; o: string; price: number; at: string }[];
     lastPrizes: { title: string; profit: number; prize: number }[];
@@ -695,6 +696,10 @@ export async function prizeState(leagueId: string, d: LeagueData, userId: string
   const admin = supabaseAdmin();
   const books = openPrizeBooks(d);
   const unit = PRIZE_UNIT;
+  const { data: lgRow } = await admin.from("leagues").select("settings").eq("id", leagueId).maybeSingle();
+  const settings = (lgRow?.settings || {}) as Record<string, unknown>;
+  const rules = prizeRulesOf(settings);
+  const startOf = (b: number) => weekStartOf(settings, b, rules);
   const [w, pos, mem] = await Promise.all([
     books.length ? admin.from("market_wallets").select("season, user_id, cash").eq("league_id", leagueId).in("season", books) : Promise.resolve({ data: [] as { season: number; user_id: string; cash: number }[] }),
     books.length ? admin.from("market_positions").select("season, user_id, market_key, outcome_id, side, qty, cost").eq("league_id", leagueId).in("season", books) : Promise.resolve({ data: [] as { season: number; user_id: string; market_key: string; outcome_id: string; side: "yes" | "no"; qty: number; cost: number }[] }),
@@ -719,7 +724,7 @@ export async function prizeState(leagueId: string, d: LeagueData, userId: string
     held.set(k, (held.get(k) || 0) + valueOf(r));
     inBets.set(k, (inBets.get(k) || 0) + Number(r.cost));
   }
-  const profitOf = (b: number, u: string) => (cash.get(k2(b, u)) ?? PRIZE_START) + (held.get(k2(b, u)) || 0) - PRIZE_START;
+  const profitOf = (b: number, u: string) => (cash.get(k2(b, u)) ?? startOf(b)) + (held.get(k2(b, u)) || 0) - startOf(b);
   const users = [...new Set([...(w.data || []).map((r) => r.user_id)])];
   const names = await memberNames(users);
   const team = new Map((mem.data || []).map((r) => [r.user_id, r.team_abbr || ""]));
@@ -731,10 +736,10 @@ export async function prizeState(leagueId: string, d: LeagueData, userId: string
   const weeks = books.map((b) => {
     const profit = userId ? Math.round(profitOf(b, userId)) : 0;
     return {
-      book: b, title: weekTitle(d, 1, prizeBookWeek(b)),
-      cash: userId ? Math.floor(cash.get(k2(b, userId)) ?? PRIZE_START) : PRIZE_START,
+      book: b, title: weekTitle(d, 1, prizeBookWeek(b)), start: startOf(b),
+      cash: userId ? Math.floor(cash.get(k2(b, userId)) ?? startOf(b)) : startOf(b),
       inBets: userId ? Math.round(inBets.get(k2(b, userId)) || 0) : 0,
-      profit, prize: prizeFor(profit), next: nextPrize(profit),
+      profit, prize: prizeFor(profit, rules), next: nextPrize(profit, rules),
     };
   });
   const bookOfGame: Record<number, number> = {};
@@ -759,12 +764,12 @@ export async function prizeState(leagueId: string, d: LeagueData, userId: string
   const viewerPos = (pos.data || []).filter((r) => r.user_id === userId);
   return {
     member, signedIn: Boolean(userId), currency: "chips", unit,
-    cash: weeks[0]?.cash ?? PRIZE_START,
+    cash: weeks[0]?.cash ?? rules.start,
     caps: { perBet: null, perUserWeek: null },
     economy: await economyOf(leagueId).catch(() => DEFAULT_ECONOMY),
     positions: viewerPos.map((r) => ({ m: r.market_key, o: r.outcome_id, side: r.side, qty: Number(r.qty), cost: Number(r.cost) })),
     fills, leaderboard,
-    prize: { weeks, bookOfGame, picks, lastPrizes },
+    prize: { weeks, rules, bookOfGame, picks, lastPrizes },
   };
 }
 
