@@ -4,7 +4,7 @@
 // Satori (next/og), same dark style as /stats. Lines are inline SVG.
 import { ImageResponse } from "next/og";
 import type { Team } from "../league/types";
-import { CURRENT_SHARE, SIM_WEIGHT, lineColor, type PowerRankings, type PowerRow } from "../league/power";
+import { CURRENT_SHARE, lineColor, type PowerRankings, type PowerRow } from "../league/power";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
 
@@ -132,7 +132,7 @@ export async function renderPower(pr: PowerRankings, leagueName: string, mark?: 
         })}
       </div>
       <div style={{ display: "flex", marginTop: "auto", padding: "12px 32px 18px", fontSize: 17, fontWeight: 700, color: SOFT }}>
-        {`Power 50 = league average · seasons rated on who you beat (CPU games not counted, sims ${pct(SIM_WEIGHT)}) · Szn/Hist/Rost = rank in each part · history: ${hy.length ? `${hy.length === 1 ? hy[0] : `${hy.at(-1)}–${hy[0]}`}, each season an even share` : "no earlier seasons saved yet"} · trend: rank by week`}
+        {`Power 50 = league average · seasons rated on who you beat (CPU and simmed games not counted) · Szn/Hist/Rost = rank in each part · history: ${hy.length ? `${hy.length === 1 ? hy[0] : `${hy.at(-1)}–${hy[0]}`}, each season an even share` : "no earlier seasons saved yet"} · trend: rank by week`}
       </div>
     </div>
   );
@@ -195,11 +195,11 @@ export async function renderPowerTeam(pr: PowerRankings, r: PowerRow, leagueName
   const r3 = (x: number) => x.toFixed(3).replace(/^0/, "");
   const stats: [string, string][] = s ? [
     ["Record", `${rec(s.w, s.l, s.t)}${s.pw + s.pl ? ` (${s.pw}-${s.pl} playoffs)` : ""}`],
-    ["Vs users (counted)", rec(s.uw, s.ul, s.ut)],
+    ["Played vs users (counted)", rec(s.uw, s.ul, s.ut)],
     ["Results rating", s.gp ? r3(s.rating) : "–"],
     ["Opponents' rating", s.gp ? r3(s.sos) : "–"],
     ["Games vs CPU", s.cpuGames ? `${s.cpuGames} (not counted)` : "None"],
-    ["Simmed games", s.sims ? `${s.sims} (count ${pct(SIM_WEIGHT)})` : "None"],
+    ["Simmed games", s.sims ? `${s.sims} (not counted)` : "None"],
     ["Best wins", r.current.key.best.length ? r.current.key.best.map((x) => opp(x.opp)).join(", ") : "–"],
     ["Worst losses", r.current.key.worst.length ? r.current.key.worst.map((x) => opp(x.opp)).join(", ") : "–"],
     ["Roster OVR", String(r.roster.ovr)],
@@ -268,7 +268,7 @@ export async function renderPowerTeam(pr: PowerRankings, r: PowerRow, leagueName
         </div>
       </div>
       <div style={{ display: "flex", marginTop: "auto", padding: "12px 32px 18px", fontSize: 17, fontWeight: 700, color: SOFT }}>
-        {`Power 50 = league average · simmed games count ${pct(SIM_WEIGHT)} · history: each past season's rank and its share of the seasons`}
+        {"Power 50 = league average · CPU and simmed games not counted · history: each past season's rank and its share of the seasons"}
       </div>
     </div>
   );
