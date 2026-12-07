@@ -6,11 +6,13 @@ import { dataBehind, liveWeekCached, PAUSED_STATUS, refreshLiveWeek, weekMoved }
 import { requestSync } from "@/lib/sync";
 import { DEFAULT_ECONOMY, ladderGroup, MAX_BET_DOLLARS, MAX_BET_TICKETS, pricedP, pricerFor, quoteBuyFloored, quoteBuyP, quoteSellP, type Economy, type Market, type MarketBook, type PriceIndex } from "@/lib/league/marketTypes";
 import { after } from "next/server";
-import { bookKey, discordOfUser, moveTickets, ticketBalance, ticketsConfig, TICKETS_PER_CONTRACT, type TicketsConfig } from "@/lib/tickets";
+import { bookKey, discordOfUser, moveTickets, ticketBalance, TICKETS_PER_CONTRACT, type TicketsConfig } from "@/lib/tickets";
 import { propResult } from "@/lib/league/props";
 import { isAwardMarket, legacyAwardResult, withAwardPlayers } from "@/lib/league/markets";
 import type { LeagueData } from "@/lib/league/types";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
+import { bookYear, isPrizeBook, isTicketsBook, marketModeOf, openPrizeBooks, PRIZE_START, PRIZE_UNIT, prizeBook, prizeBookWeek, prizeFor, nextPrize, bookForMarket, gameIdOf, picksBook, type MarketMode } from "@/lib/marketMode";
+import { weekTitle } from "@/lib/league/derive";
 
 export const START_CASH = 1000;
 const poolKey = (m: string, o: string) => `${m}|${o}`;
@@ -131,7 +133,7 @@ export function outcomeResult(d: LeagueData, book: MarketBook, marketKey: string
 }
 
 /** Settles every open position whose outcome has finished. Cheap when there's nothing to do. */
-export async function settleFinished(leagueId: string, book: number, d: LeagueData, mb: MarketBook, tickets = false) {
+export async function settleFinished(leagueId: string, book: number, d: LeagueData, mb: MarketBook, tickets = false, unit?: number) {
   const admin = supabaseAdmin();
   const eco = await economyOf(leagueId).catch(() => DEFAULT_ECONOMY);
   const { data } = await admin.from("market_positions").select("market_key, outcome_id").eq("league_id", leagueId).eq("season", book);
@@ -146,7 +148,7 @@ export async function settleFinished(leagueId: string, book: number, d: LeagueDa
     const label = title?.outcomes.find((x) => x.id === o)?.label || o;
     const { error } = await admin.rpc("market_settle2", {
       p_league: leagueId, p_book: book, p_market: m, p_outcome: o, p_winner: winner,
-      p_per_contract: tickets ? TICKETS_PER_CONTRACT : 1, p_tickets: tickets, p_note: `${label}${title ? `, ${title.title}` : ""}`.slice(0, 200),
+      p_per_contract: unit ?? (tickets ? TICKETS_PER_CONTRACT : 1), p_tickets: tickets, p_note: `${label}${title ? `, ${title.title}` : ""}`.slice(0, 200),
       ...(eco.cut > 0 ? { p_cut: eco.cut } : {}),
     });
     if (error) console.error("market settle", m, o, error.message); else n++;
@@ -162,24 +164,37 @@ export async function settleFinished(leagueId: string, book: number, d: LeagueDa
  *  every stake comes back (Tickets: as a line in the next payouts report; play money: to the wallet). */
 async function voidPastSeasons(leagueId: string, book: number, tickets: boolean) {
   const admin = supabaseAdmin();
-  const yearOf = (b: number) => (b > 9999 ? Math.floor(b / 10) : b);
-  const isTicketsBook = (b: number) => b > 9999;
+  // book kinds (marketMode.ts): play money, Tickets, Option B weekly books; Option B picks have no stakes
+  const kindOf = (b: number) => (isPrizeBook(b) ? "prize" : isTicketsBook(b) ? "tickets" : b > 9999 ? "other" : "play");
+  const mine = kindOf(book);
   const { data, error } = await admin.from("market_positions").select("season, market_key, outcome_id").eq("league_id", leagueId).neq("season", book);
   if (error || !data?.length) return 0;
   const old = new Map<string, { b: number; m: string; o: string }>();
   for (const r of data) {
     const b = Number(r.season);
-    if (isTicketsBook(b) !== tickets || yearOf(b) >= yearOf(book)) continue; // the other currency's book, or not an earlier season
+    if (kindOf(b) !== mine || bookYear(b) >= bookYear(book)) continue; // another kind of book, or not an earlier season
     old.set(`${b}|${r.market_key}|${r.outcome_id}`, { b, m: r.market_key, o: r.outcome_id });
   }
   let n = 0;
   for (const { b, m, o } of old.values()) {
     const { error: e } = await admin.rpc("market_settle2", {
       p_league: leagueId, p_book: b, p_market: m, p_outcome: o, p_winner: "void",
-      p_per_contract: tickets ? TICKETS_PER_CONTRACT : 1, p_tickets: tickets, p_note: `${yearOf(b)} season ended before this bet settled`,
+      p_per_contract: mine === "prize" ? PRIZE_UNIT : tickets ? TICKETS_PER_CONTRACT : 1, p_tickets: tickets, p_note: `${bookYear(b)} season ended before this bet settled`,
     });
     if (e) console.error("void past season", b, m, o, e.message); else n++;
   }
+  return n;
+}
+
+/** Option B: settles every weekly book of this season that still has open bets (a week's games can finish
+ *  after the league has moved on, and bets on next week's games sit in next week's book). */
+export async function settlePrizeBooks(leagueId: string, d: LeagueData, mb: MarketBook) {
+  const { data } = await supabaseAdmin().from("market_positions").select("season").eq("league_id", leagueId).gte("season", prizeBook(d.season.year, 0)).lte("season", prizeBook(d.season.year, 99));
+  const books = new Set((data || []).map((r) => Number(r.season)).filter(isPrizeBook));
+  let n = 0;
+  for (const b of books) n += await settleFinished(leagueId, b, d, mb, false, PRIZE_UNIT).catch((e) => { console.error("settle prize book", b, (e as Error).message); return 0; });
+  // earlier seasons' weekly books: voided by settleFinished's past-season pass from any current one
+  if (!books.size) n += await voidPastSeasons(leagueId, prizeBook(d.season.year, 0), false).catch(() => 0);
   return n;
 }
 
@@ -239,7 +254,7 @@ export type SharedFill = { at: number; m: string; o: string; side: "yes" | "no";
 export type SharedState = {
   member: boolean;
   signedIn: boolean;
-  currency: "usd" | "tickets";
+  currency: "usd" | "tickets" | "chips";
   unit: number;                 // what one winning contract pays: $1, or 100 Tickets
   linked?: boolean;             // Tickets: the viewer's Discord account is linked (/connect)
   balanceError?: string;        // Tickets: UnbelievaBoat couldn't be read
@@ -250,6 +265,13 @@ export type SharedState = {
   positions: { m: string; o: string; side: "yes" | "no"; qty: number; cost: number }[];
   fills: SharedFill[];
   leaderboard: { name: string; team: string; total: number; you: boolean }[];
+  /** Option B: one balance per open game week, the game → book map, and the viewer's season-long picks. */
+  prize?: {
+    weeks: { book: number; title: string; cash: number; inBets: number; profit: number; prize: number; next: { tickets: number; need: number } | null }[];
+    bookOfGame: Record<number, number>;
+    picks: { m: string; o: string; price: number; at: string }[];
+    lastPrizes: { title: string; profit: number; prize: number }[];
+  };
 };
 
 /** Viewer's wallet and positions plus the league leaderboard.
@@ -435,11 +457,18 @@ export async function placeTrade(args: {
   economy?: Economy;
   /** The league's weekly cap per member and when its Madden week started: checked again inside the trade. */
   weekCap?: { cap: number; since: string } | null;
+  /** Option B: what a contract pays (100) and the balance a member's weekly book starts with (10,000). */
+  unit?: number; startCash?: number; weekLabel?: string;
 }): Promise<{ ok: true; qty: number; amount: number; before: number; after: number; cashout: boolean } | { ok: false; error: string }> {
   const cashout = args.kind === "sell" && isFutures(args.market);
   const admin = supabaseAdmin();
   const T = Boolean(args.tickets);
-  const unit = T ? TICKETS_PER_CONTRACT : 1;
+  const unit = args.unit ?? (T ? TICKETS_PER_CONTRACT : 1);
+  const whole = unit > 1; // Tickets and Option B chips are whole numbers
+  // Option B: a member's weekly book starts at 10,000 (the table's default is the old 1,000)
+  if (args.startCash && !T && args.kind === "buy") {
+    await admin.from("market_wallets").upsert({ league_id: args.leagueId, season: args.book, user_id: args.userId, cash: args.startCash }, { onConflict: "league_id,season,user_id", ignoreDuplicates: true });
+  }
   type Out = { ok: true; qty: number; amount: number; before: number; after: number; cashout: boolean; credit: number } | { ok: false; error: string };
 
   // Tickets buys: the stake leaves UnbelievaBoat before the bet is recorded (Nick, 2026-11-14), so it
@@ -486,7 +515,7 @@ export async function placeTrade(args: {
       // futures cash-outs keep the house's cash-out fee
       const value = cashout ? q.amount * (1 - eco.cashoutFee) : q.amount;
       // whole Tickets: a stake rounds up, a cancel's market value rounds down
-      const amount = T ? (args.kind === "buy" ? Math.ceil(q.amount * unit - 1e-6) : Math.floor(value * unit + 1e-6)) : (args.kind === "buy" ? q.amount : Math.floor(value * 100) / 100);
+      const amount = whole ? (args.kind === "buy" ? Math.ceil(q.amount * unit - 1e-6) : Math.floor(value * unit + 1e-6)) : (args.kind === "buy" ? q.amount : Math.floor(value * 100) / 100);
       const params = {
         p_league: args.leagueId, p_book: args.book, p_user: args.userId, p_market: args.market, p_outcome: args.outcome,
         p_side: args.side, p_kind: args.kind, p_qty: q.qty, p_amount: amount,
@@ -508,7 +537,8 @@ export async function placeTrade(args: {
       if (error) return { ok: false, error: error.message };
       const r = data as { r: string; amount?: number; credit?: number };
       if (r.r === "ok") return { ok: true, qty: q.qty, amount: Number(r.amount ?? amount), before: q.before, after: q.after, cashout, credit: Number(r.credit ?? 0) };
-      if (r.r === "cash") return { ok: false, error: T ? `You have ${Math.max(0, Number(r.amount || 0)).toLocaleString("en-US")} Tickets free to bet; that bet costs ${amount.toLocaleString("en-US")}.` : "Not enough cash." };
+      if (r.r === "cash") return { ok: false, error: T ? `You have ${Math.max(0, Number(r.amount || 0)).toLocaleString("en-US")} Tickets free to bet; that bet costs ${amount.toLocaleString("en-US")}.`
+        : args.startCash ? `You have ${Math.max(0, Math.floor(Number(r.amount || 0))).toLocaleString("en-US")} left in your ${args.weekLabel ?? "weekly"} balance; that bet costs ${amount.toLocaleString("en-US")}.` : "Not enough cash." };
       if (r.r === "weekcap") {
         const fmtCap = (n: number) => (T ? `${Math.round(n).toLocaleString("en-US")} Tickets` : `$${n.toLocaleString("en-US")}`);
         const used = Number(r.amount || 0), cap = args.weekCap?.cap ?? 0;
@@ -542,17 +572,18 @@ export async function placeTrade(args: {
 
 /** What selling a whole position gives back right now: futures cash out at market value; game/prop bets
  *  cancel for what they cost, or their market value if that's less. */
-export async function cancelValue(leagueId: string, book: number, m: Market, outcome: string, side: "yes" | "no", pos: { qty: number; cost: number }, tickets: boolean, extend?: (ids: string[]) => Market | undefined, eco?: Economy) {
+export async function cancelValue(leagueId: string, book: number, m: Market, outcome: string, side: "yes" | "no", pos: { qty: number; cost: number }, tickets: boolean, extend?: (ids: string[]) => Market | undefined, eco?: Economy, unitIn?: number) {
   const nets = await marketNets(leagueId, book, m.key);
   const priced = (extend && extend([...nets.keys(), outcome])) || m;
   const q = quoteSellP(pricerFor(priced, outcome, nets), nets.get(outcome) || 0, side, Math.floor(pos.qty));
-  const value = tickets ? Math.floor(q.amount * TICKETS_PER_CONTRACT + 1e-6) : q.amount;
+  const u = unitIn ?? (tickets ? TICKETS_PER_CONTRACT : 1);
+  const value = u > 1 ? Math.floor(q.amount * u + 1e-6) : q.amount;
   return isFutures(m.key) ? Math.floor(value * (1 - (eco ?? DEFAULT_ECONOMY).cashoutFee)) : Math.min(pos.cost, value);
 }
 
 /** The live price of one side and what each amount would buy right now (Discord's quote step). */
-export async function liveQuote(leagueId: string, book: number, m: Market, outcome: string, side: "yes" | "no", amounts: number[], tickets: boolean, extend?: (ids: string[]) => Market | undefined, eco: Economy = DEFAULT_ECONOMY) {
-  const unit = tickets ? TICKETS_PER_CONTRACT : 1;
+export async function liveQuote(leagueId: string, book: number, m: Market, outcome: string, side: "yes" | "no", amounts: number[], tickets: boolean, extend?: (ids: string[]) => Market | undefined, eco: Economy = DEFAULT_ECONOMY, unitIn?: number) {
+  const unit = unitIn ?? (tickets ? TICKETS_PER_CONTRACT : 1);
   const nets = await marketNets(leagueId, book, m.key);
   const priced = (extend && extend([...nets.keys(), outcome])) || m;
   const pr = pricerFor(priced, outcome, nets);
@@ -588,9 +619,11 @@ export type AuditRow = {
   voided?: string;    // why it was voided (placed after the real kickoff)
 };
 /** The public trade log, newest first. Every trade by every member, never edited (see the migration's trigger). */
-export async function auditTrades(leagueId: string, season: number, opts: { market?: string; user?: string; before?: number; limit?: number } = {}) {
+export async function auditTrades(leagueId: string, season: number, opts: { market?: string; user?: string; before?: number; limit?: number; prizeSeason?: number } = {}) {
   let q = supabaseAdmin().from("market_trades").select("id, user_id, market_key, outcome_id, side, kind, qty, amount, price_before, price_after, created_at")
-    .eq("league_id", leagueId).eq("season", season).order("id", { ascending: false }).limit(opts.limit ?? 200);
+    .eq("league_id", leagueId).order("id", { ascending: false }).limit(opts.limit ?? 200);
+  // Option B: every weekly book of the season (Nick, 2026-12-06: every transaction stays public)
+  q = opts.prizeSeason ? q.gte("season", prizeBook(opts.prizeSeason, 0)).lte("season", prizeBook(opts.prizeSeason, 99)) : q.eq("season", season);
   if (opts.market) q = q.eq("market_key", opts.market);
   if (opts.user) q = q.eq("user_id", opts.user);
   if (opts.before) q = q.lt("id", opts.before);
@@ -613,14 +646,21 @@ export async function auditTrades(leagueId: string, season: number, opts: { mark
 /** What a markets page needs: the book (with crowd prices once shared trading is on),
  *  the viewer's wallet/leaderboard, and the league id. Settles finished outcomes first. */
 export async function marketsForPage(slug: string, book: MarketBook, season: number, index: (b: MarketBook) => PriceIndex, dataWeek?: { stage: number; week: number }, d?: LeagueData, want: [string, string][] = []) {
-  const none = { book, shared: null as SharedState | null, leagueId: null as string | null, bookKey: season, tickets: null as TicketsConfig | null };
+  const none = { book, shared: null as SharedState | null, leagueId: null as string | null, bookKey: season, tickets: null as TicketsConfig | null, mode: "play" as MarketMode, bookFor: (k: string) => (k ? season : season) };
   if (!(await marketsShared())) return none;
   try {
     const v = await viewer(slug);
     if (!v.leagueId) return none;
-    const tickets = await ticketsConfig(slug).catch(() => null);
-    const key = bookKey(season, Boolean(tickets));
-    if (d) await settleFinished(v.leagueId, key, d, book, Boolean(tickets));
+    const mi = await marketModeOf(slug);
+    const tickets = mi.tickets;
+    const prize = mi.mode === "prize";
+    const key = prize ? (d ? openPrizeBooks(d)[0] ?? prizeBook(season, dataWeek?.week ?? 0) : prizeBook(season, dataWeek?.week ?? 0)) : bookKey(season, Boolean(tickets));
+    const bookFor = (k: string) => (prize && d ? bookForMarket("prize", d, k) ?? picksBook(season) : key);
+    if (d) {
+      // every kind of book settles, so bets placed before a switch between Option A and B still finish
+      await settlePrizeBooks(v.leagueId, d, book);
+      await settleFinished(v.leagueId, prize ? bookKey(season, true) : key, d, book, prize || Boolean(tickets));
+    }
     // EA's live "played" flags: use what's cached, refresh in the background (never slows the page)
     const live = liveWeekCached(slug);
     refreshLiveWeek(slug);
@@ -628,16 +668,133 @@ export async function marketsForPage(slug: string, book: MarketBook, season: num
     const behind = Boolean(live && d && dataBehind(slug, live, d));
     if (behind) after(() => requestSync(slug, { minGapMs: 10 * 60_000, mode: "auto", by: "market-pause" }).then(() => {}, () => {}));
     const closed = applyCloses(book, closes, live?.played ?? null, Boolean(live && dataWeek && weekMoved(live, dataWeek)), Date.now(), behind);
-    const pools = await loadPools(v.leagueId, key);
+    const pools = prize && d ? await loadPoolsMany(v.leagueId, openPrizeBooks(d)) : await loadPools(v.leagueId, key);
     const crowd = withCrowd(d ? withAwardPlayers(closed, d, [...poolPairs(pools), ...want]) : closed, pools);
-    const shared = await sharedState(v.leagueId, key, v.userId, v.member, index(crowd), tickets);
-    { const lid = v.leagueId; after(() => recordPrices(lid, key, crowd).then(() => {}, () => {})); }
-    return { book: crowd, shared, leagueId: v.leagueId, bookKey: key, tickets };
+    const shared = prize && d ? await prizeState(v.leagueId, d, v.userId, v.member, index(crowd)) : await sharedState(v.leagueId, key, v.userId, v.member, index(crowd), tickets);
+    if (!prize) { const lid = v.leagueId; after(() => recordPrices(lid, key, crowd).then(() => {}, () => {})); }
+    return { book: crowd, shared, leagueId: v.leagueId, bookKey: key, tickets, mode: mi.mode, bookFor };
   } catch (e) {
     console.error("markets shared state", slug, e);
     return none;
   }
 }
+
+/** Pools of several books in one map (Option B: this week's and next week's games; market keys never repeat across weeks). */
+export async function loadPoolsMany(leagueId: string, books: number[]) {
+  const out = new Map<string, { net: number; volume: number }>();
+  for (const b of books) for (const [k, v] of await loadPools(leagueId, b)) out.set(k, v);
+  return out;
+}
+
+// ---------------------------------------------------------------- Option B (Nick, 2026-12-06)
+
+/** The viewer's Option B balances: one per open game week (fresh 10,000 each), what's in bets, the profit so
+ *  far and the Ticket prize it's worth right now; positions and recent activity across those weeks; picks on
+ *  season-long markets; the leaderboard of this week's profit. */
+export async function prizeState(leagueId: string, d: LeagueData, userId: string | null, member: boolean, index: PriceIndex): Promise<SharedState> {
+  const admin = supabaseAdmin();
+  const books = openPrizeBooks(d);
+  const unit = PRIZE_UNIT;
+  const [w, pos, mem] = await Promise.all([
+    books.length ? admin.from("market_wallets").select("season, user_id, cash").eq("league_id", leagueId).in("season", books) : Promise.resolve({ data: [] as { season: number; user_id: string; cash: number }[] }),
+    books.length ? admin.from("market_positions").select("season, user_id, market_key, outcome_id, side, qty, cost").eq("league_id", leagueId).in("season", books) : Promise.resolve({ data: [] as { season: number; user_id: string; market_key: string; outcome_id: string; side: "yes" | "no"; qty: number; cost: number }[] }),
+    admin.from("league_members").select("user_id, team_abbr").eq("league_id", leagueId),
+  ]);
+  const price = (m: string, o: string, side: string) => {
+    const x = index[m]?.o[o];
+    if (!x) return 0;
+    const yes = x[1] === "won" ? 1 : x[1] === "lost" ? 0 : x[0];
+    return side === "yes" ? yes : 1 - yes;
+  };
+  // open bets count at cost (they cancel for that until kickoff); finished outcomes at their payout
+  const valueOf = (r: { market_key: string; outcome_id: string; side: string; qty: number; cost: number }) => {
+    const x = index[r.market_key]?.o[r.outcome_id];
+    return !x || x[1] === "open" ? Number(r.cost) : Number(r.qty) * price(r.market_key, r.outcome_id, r.side) * unit;
+  };
+  const cash = new Map<string, number>(), held = new Map<string, number>(), inBets = new Map<string, number>();
+  const k2 = (b: number, u: string) => `${b}|${u}`;
+  for (const r of w.data || []) cash.set(k2(Number(r.season), r.user_id), Number(r.cash));
+  for (const r of pos.data || []) {
+    const k = k2(Number(r.season), r.user_id);
+    held.set(k, (held.get(k) || 0) + valueOf(r));
+    inBets.set(k, (inBets.get(k) || 0) + Number(r.cost));
+  }
+  const profitOf = (b: number, u: string) => (cash.get(k2(b, u)) ?? PRIZE_START) + (held.get(k2(b, u)) || 0) - PRIZE_START;
+  const users = [...new Set([...(w.data || []).map((r) => r.user_id)])];
+  const names = await memberNames(users);
+  const team = new Map((mem.data || []).map((r) => [r.user_id, r.team_abbr || ""]));
+  const cur = books[0];
+  const leaderboard = users
+    .map((id) => ({ name: names.get(id) || "Member", team: team.get(id) || "", you: id === userId, total: cur ? Math.round(profitOf(cur, id)) : 0 }))
+    .sort((a, b) => b.total - a.total);
+
+  const weeks = books.map((b) => {
+    const profit = userId ? Math.round(profitOf(b, userId)) : 0;
+    return {
+      book: b, title: weekTitle(d, 1, prizeBookWeek(b)),
+      cash: userId ? Math.floor(cash.get(k2(b, userId)) ?? PRIZE_START) : PRIZE_START,
+      inBets: userId ? Math.round(inBets.get(k2(b, userId)) || 0) : 0,
+      profit, prize: prizeFor(profit), next: nextPrize(profit),
+    };
+  });
+  const bookOfGame: Record<number, number> = {};
+  for (const g of d.games) if (g.stage === 1 && books.includes(prizeBook(d.season.year, g.week))) bookOfGame[g.id] = prizeBook(d.season.year, g.week);
+
+  let fills: SharedFill[] = [];
+  let picks: { m: string; o: string; price: number; at: string }[] = [];
+  let lastPrizes: { title: string; profit: number; prize: number }[] = [];
+  if (userId) {
+    const [mine, pk, lp] = await Promise.all([
+      books.length ? admin.from("market_trades").select("market_key, outcome_id, side, kind, qty, amount, created_at").eq("league_id", leagueId).in("season", books).eq("user_id", userId).order("created_at", { ascending: false }).limit(30) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+      userPicks(leagueId, d.season.year, userId).catch(() => []),
+      admin.from("market_ledger").select("market_key, note, amount, created_at").eq("league_id", leagueId).eq("user_id", userId).like("market_key", "prize-%").order("id", { ascending: false }).limit(3),
+    ]);
+    fills = ((mine.data || []) as { market_key: string; outcome_id: string; side: "yes" | "no"; kind: "buy" | "sell" | "settle"; qty: number; amount: number; created_at: string }[]).map((t) => ({
+      at: Date.parse(t.created_at), m: t.market_key, o: t.outcome_id, side: t.side, qty: Number(t.qty), kind: t.kind, amount: Number(t.amount),
+      price: Number(t.qty) ? Math.round((Number(t.amount) / Number(t.qty) / unit) * 100) : 0,
+    }));
+    picks = pk;
+    lastPrizes = (lp.data || []).map((r) => ({ title: String(r.note || "").split(":")[0], profit: 0, prize: Number(r.amount) }));
+  }
+  const viewerPos = (pos.data || []).filter((r) => r.user_id === userId);
+  return {
+    member, signedIn: Boolean(userId), currency: "chips", unit,
+    cash: weeks[0]?.cash ?? PRIZE_START,
+    caps: { perBet: null, perUserWeek: null },
+    economy: await economyOf(leagueId).catch(() => DEFAULT_ECONOMY),
+    positions: viewerPos.map((r) => ({ m: r.market_key, o: r.outcome_id, side: r.side, qty: Number(r.qty), cost: Number(r.cost) })),
+    fills, leaderboard,
+    prize: { weeks, bookOfGame, picks, lastPrizes },
+  };
+}
+
+/** Option B picks on season-long markets (Nick, 2026-12-06): no balance behind them, recorded with the odds
+ *  and the time, for a reward worked out later. One live pick per member per market; changing it adds a
+ *  new row (the old one stays in the log). Table: supabase/migrations/0012_option_b.sql. */
+export async function placePick(a: { leagueId: string; season: number; userId: string; market: string; outcome: string; label: string; price: number }) {
+  const { error } = await supabaseAdmin().from("market_picks").insert({ league_id: a.leagueId, season: a.season, user_id: a.userId, market_key: a.market, outcome_id: a.outcome, label: a.label.slice(0, 120), price: Math.round(a.price * 10000) / 10000 });
+  if (error) throw new Error(/relation .* does not exist/i.test(error.message) ? "Picks aren't set up yet (run supabase/migrations/0012_option_b.sql)." : error.message);
+}
+/** The member's live pick per market (their latest). */
+export async function userPicks(leagueId: string, season: number, userId: string) {
+  const { data, error } = await supabaseAdmin().from("market_picks").select("market_key, outcome_id, price, created_at").eq("league_id", leagueId).eq("season", season).eq("user_id", userId).order("id", { ascending: false }).limit(500);
+  if (error) return [];
+  const seen = new Set<string>();
+  const out: { m: string; o: string; price: number; at: string }[] = [];
+  for (const r of data || []) { if (seen.has(r.market_key)) continue; seen.add(r.market_key); out.push({ m: r.market_key, o: r.outcome_id, price: Number(r.price), at: r.created_at }); }
+  return out;
+}
+/** Every pick this season, newest first (public log). */
+export async function pickLog(leagueId: string, season: number, market?: string) {
+  let q = supabaseAdmin().from("market_picks").select("id, user_id, market_key, outcome_id, label, price, created_at").eq("league_id", leagueId).eq("season", season).order("id", { ascending: false }).limit(500);
+  if (market) q = q.eq("market_key", market);
+  const { data, error } = await q;
+  if (error) return [];
+  const names = await memberNames([...new Set((data || []).map((r) => r.user_id))]);
+  return (data || []).map((r) => ({ id: Number(r.id), user: names.get(r.user_id) || "Member", market: r.market_key, outcome: r.outcome_id, label: r.label as string, price: Number(r.price), at: r.created_at as string }));
+}
+
+export { gameIdOf };
 
 // ---------------------------------------------------------------- kickoff / close times
 
@@ -813,12 +970,12 @@ export async function ledgerRows(leagueId: string, opts: { unapplied?: boolean; 
 
 /** An admin's verified kickoff for a finished game: records it, then voids every bet and cancel on the
  *  game's markets placed at or after it. The game must be final (its markets settle first). */
-export async function verifyKickoff(a: { leagueId: string; season: number; d: LeagueData; book: MarketBook; gameId: number; kickoff: Date; tickets: boolean; by: { kind: "site" | "discord"; id: string; name: string } }) {
+export async function verifyKickoff(a: { leagueId: string; season: number; d: LeagueData; book: MarketBook; gameId: number; kickoff: Date; tickets: boolean; by: { kind: "site" | "discord"; id: string; name: string }; prize?: boolean }) {
   const g = a.d.games.find((x) => x.id === a.gameId);
   if (!g?.final) return { ok: false as const, error: "That game isn't final yet. Verify the kickoff once it has been played and synced." };
   const admin = supabaseAdmin();
-  const key = bookKey(a.season, a.tickets);
-  await settleFinished(a.leagueId, key, a.d, a.book, a.tickets);
+  const key = a.prize ? prizeBook(a.season, g.week) : bookKey(a.season, a.tickets);
+  await settleFinished(a.leagueId, key, a.d, a.book, a.tickets, a.prize ? PRIZE_UNIT : undefined);
   const { error: ce } = await admin.from("market_game_close").insert({
     league_id: a.leagueId, season: a.season, game_id: a.gameId, close_at: a.kickoff.toISOString(), set_by_kind: "verified", set_by_id: a.by.id, set_by_name: a.by.name.slice(0, 64),
   });
@@ -834,7 +991,7 @@ export async function verifyKickoff(a: { leagueId: string; season: number; d: Le
     if (!res) continue;
     const mine = res === "void" ? "void" : (res === "won") === (t.side === "yes") ? "won" : "lost";
     // a winning bet was paid net of the house cut, so its reversal uses the same net payout
-    const per = a.tickets ? TICKETS_PER_CONTRACT : 1;
+    const per = a.tickets || a.prize ? TICKETS_PER_CONTRACT : 1;
     const gross = Number(t.qty) * per, fee = mine === "won" && t.kind === "buy" ? Math.max(0, gross - Number(t.amount)) * cut : 0;
     const { data, error } = await admin.rpc("market_void_trade", {
       p_trade: t.id, p_result: mine, p_per_contract: Number(t.qty) > 0 ? (gross - fee) / Number(t.qty) : per, p_tickets: a.tickets,
@@ -851,16 +1008,17 @@ export async function marketsForDiscord(slug: string, book: MarketBook, season: 
   if (!(await marketsShared())) return null;
   const row = await getLeagueRow(slug);
   if (!row) return null;
-  const tickets = await ticketsConfig(slug).catch(() => null);
-  const key = bookKey(season, Boolean(tickets));
+  const mi = await marketModeOf(slug);
+  const prize = mi.mode === "prize" && Boolean(d);
+  const key = bookKey(season, Boolean(mi.tickets));
   const live = liveWeekCached(slug);
   const closes = await closeTimes(row.id, season);
   refreshLiveWeek(slug); // keep EA's live view warm for the Discord posts too
   const closed = applyCloses(book, closes, live?.played ?? null, Boolean(live && weekMoved(live, dataWeek)), Date.now(), Boolean(live && d && dataBehind(slug, live, d)));
-  const pools = await loadPools(row.id, key);
+  const pools = prize ? await loadPoolsMany(row.id, openPrizeBooks(d!)) : await loadPools(row.id, key);
   const crowd = withCrowd(d ? withAwardPlayers(closed, d, poolPairs(pools)) : closed, pools);
-  await recordPrices(row.id, key, crowd).catch(() => {});
-  return { book: crowd, leagueId: row.id, tickets: Boolean(tickets) };
+  if (!prize) await recordPrices(row.id, key, crowd).catch(() => {});
+  return { book: crowd, leagueId: row.id, tickets: Boolean(mi.tickets), mode: mi.mode };
 }
 
 // ---------------------------------------------------------------- price history (odds over time)

@@ -22,11 +22,17 @@ export function MarketTrade({ slug, mkey, title, settled, closed, status, outcom
   const [sel, setSel] = useState<string | undefined>(outcomes.some((o) => o.id === initialO && o.state === "open") ? initialO : firstOpen?.id);
   const [side, setSide] = useState<Side>(initialSide === "no" ? "no" : "yes");
   const T = shared?.currency === "tickets";
+  const B = shared?.currency === "chips"; // Option B: weekly chip balance (Nick, 2026-12-06)
+  const W = T || B;                        // whole numbers
+  const gid = Number(/^(?:game|props)-(\d+)/.exec(mkey)?.[1] || 0);
+  const week = B ? shared?.prize?.weeks.find((w) => w.book === shared?.prize?.bookOfGame[gid]) : undefined;
+  const pickMode = B && !gid;              // Option B season-long markets: picks, no stake
+  const myPick = pickMode ? shared?.prize?.picks.find((p) => p.m === mkey) : undefined;
   const caps = shared?.caps;
-  const maxBet = caps ? (caps.perBet ?? Number.MAX_SAFE_INTEGER) : T ? MAX_BET_TICKETS : MAX_BET_DOLLARS;
-  const capNote = [caps?.perBet != null || !caps ? `max ${T ? maxBet.toLocaleString("en-US") : `$${maxBet}`} per bet` : "", caps?.perUserWeek != null ? `${T ? caps.perUserWeek.toLocaleString("en-US") : `$${caps.perUserWeek}`} per week` : ""].filter(Boolean).join(" · ");
+  const maxBet = B ? (week?.cash ?? 10000) : caps ? (caps.perBet ?? Number.MAX_SAFE_INTEGER) : T ? MAX_BET_TICKETS : MAX_BET_DOLLARS;
+  const capNote = B ? (week ? `${week.title} balance` : "") : [caps?.perBet != null || !caps ? `max ${T ? maxBet.toLocaleString("en-US") : `$${maxBet}`} per bet` : "", caps?.perUserWeek != null ? `${T ? caps.perUserWeek.toLocaleString("en-US") : `$${caps.perUserWeek}`} per week` : ""].filter(Boolean).join(" · ");
   const unit = shared?.unit ?? 1;
-  const [amount, setAmount] = useState(T ? "1000" : "25");
+  const [amount, setAmount] = useState(W ? "1000" : "25");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [showAll, setShowAll] = useState(false);
 
@@ -34,7 +40,7 @@ export function MarketTrade({ slug, mkey, title, settled, closed, status, outcom
   const pr = o ? prices(o) : null;
   const price = pr ? (side === "yes" ? pr.yes : pr.no) : 0;
   const dollars = Math.max(0, Number(amount) || 0);
-  const cash = port.wallet?.cash ?? 0;
+  const cash = B ? (week?.cash ?? 0) : port.wallet?.cash ?? 0;
   // shared mode: the price slides as you buy, so quote the whole order
   const eco = shared?.economy;
   const q0 = o && port.shared ? quoteBuy(o.model ?? o.p, o.net ?? 0, side, Math.min(dollars, T && port.needsLink ? dollars : cash) / unit) : null;
@@ -43,7 +49,7 @@ export function MarketTrade({ slug, mkey, title, settled, closed, status, outcom
     ? (() => { const n = Math.floor((Math.min(dollars, T && port.needsLink ? dollars : cash) / unit) / eco.floor + 1e-9); return { ...q0, qty: n, amount: n * eco.floor, avg: eco.floor }; })()
     : q0;
   const qty = q ? q.qty : price > 0 ? Math.floor((Math.min(dollars, cash) * 100) / price + 1e-9) : 0;
-  const cost = q ? (T ? Math.ceil(q.amount * unit - 1e-6) : q.amount) : (qty * price) / 100;
+  const cost = q ? (W ? Math.ceil(q.amount * unit - 1e-6) : q.amount) : (qty * price) / 100;
   const fmt = port.fmt;
   const held = port.wallet?.positions.find((p) => p.m === mkey && p.o === sel && p.side === side);
   const heldValue = held && o ? sellValue(index, mkey, o.id, side, held.qty, held, unit, port.shared, shared?.economy?.cashoutFee ?? 0) : 0;
@@ -59,6 +65,7 @@ export function MarketTrade({ slug, mkey, title, settled, closed, status, outcom
   };
   const doBuy = () => o && run(() => port.buy(mkey, o.id, side, dollars));
   const doSell = () => o && held && run(() => port.sell(mkey, o.id, side, held.qty));
+  const doPick = () => o && run(() => port.pick(mkey, o.id));
 
   const list = showAll ? outcomes : outcomes.slice(0, 12);
 
@@ -102,7 +109,21 @@ export function MarketTrade({ slug, mkey, title, settled, closed, status, outcom
         {kickoff}
         {closed && !settled && !/^(game|props)-/.test(mkey) && <div className="panel mk-ticket"><p className="mk-msg err">{status || "Betting on this market is closed for now."}</p></div>}
         {closed && !settled && /^(game|props)-/.test(mkey) && <div className="panel mk-ticket"><p className="mk-msg err">Betting on this game is closed. Positions pay out when the result syncs.</p></div>}
-        {!settled && !closed && o && pr && (
+        {pickMode && !settled && !closed && o && (
+          <div className="panel mk-ticket" aria-label="Pick">
+            <div className="mk-ticket-head">
+              {o.team ? <MiniBadge team={teamMap.get(o.team)} size={30} /> : null}
+              <div><strong>{o.label}</strong><div className="muted small">{title}</div></div>
+            </div>
+            <p className="small">In this league, season-long markets are <strong>picks</strong>: no balance needed. Your pick is recorded with today&apos;s odds (<strong>{Math.round(o.p * 100)}%</strong>) and the time; rewards for picks are decided later. Your latest pick counts.</p>
+            {myPick && <p className="hint small">Your pick: <strong>{outcomes.find((x) => x.id === myPick.o)?.label ?? myPick.o}</strong> at {Math.round(myPick.price * 100)}% ({new Date(myPick.at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}).</p>}
+            {port.canTrade ? (
+              <button type="button" className="btn mk-buy yes" disabled={busy || myPick?.o === o.id} onClick={doPick}>{busy ? "Saving…" : myPick?.o === o.id ? "Already your pick" : myPick ? `Change pick to ${o.label}` : `Pick ${o.label}`}</button>
+            ) : <p className="mk-msg err">{port.why}</p>}
+            {msg && <p className={`mk-msg ${msg.ok ? "ok" : "err"}`} role="status">{msg.text}</p>}
+          </div>
+        )}
+        {!pickMode && !settled && !closed && o && pr && (
           <div className="panel mk-ticket" aria-label="Order ticket">
             <div className="mk-ticket-head">
               {o.team ? <MiniBadge team={teamMap.get(o.team)} size={30} /> : null}
@@ -114,10 +135,10 @@ export function MarketTrade({ slug, mkey, title, settled, closed, status, outcom
             </div>
             <label className="mk-amount">
               <span>Amount {capNote && <span className="muted small">({capNote})</span>}</span>
-              <span className="mk-amount-input">{!T && <span>$</span>}<input inputMode="decimal" value={amount} onChange={(e) => { const v = e.target.value.replace(T ? /[^\d]/g : /[^\d.]/g, ""); setAmount(Number(v) > maxBet ? String(maxBet) : v); setMsg(null); }} aria-label={T ? "Tickets to spend" : "Dollars to spend"} />{T && <span className="mk-unit">Tickets</span>}</span>
+              <span className="mk-amount-input">{!W && <span>$</span>}<input inputMode="decimal" value={amount} onChange={(e) => { const v = e.target.value.replace(W ? /[^\d]/g : /[^\d.]/g, ""); setAmount(Number(v) > maxBet ? String(maxBet) : v); setMsg(null); }} aria-label={T ? "Tickets to spend" : B ? "Chips to spend" : "Dollars to spend"} />{W && <span className="mk-unit">{T ? "Tickets" : "chips"}</span>}</span>
             </label>
             <div className="mk-quick">
-              {(T ? [500, 1000, 2500] : [5, 10, 25]).map((n) => <button key={n} type="button" onClick={() => setAmount(String(Math.min(maxBet, (Number(amount) || 0) + n)))}>+{T ? n.toLocaleString("en-US") : `$${n}`}</button>)}
+              {(W ? [500, 1000, 2500] : [5, 10, 25]).map((n) => <button key={n} type="button" onClick={() => setAmount(String(Math.min(maxBet, (Number(amount) || 0) + n)))}>+{W ? n.toLocaleString("en-US") : `$${n}`}</button>)}
               <button type="button" onClick={() => setAmount(String(Math.floor(Math.min(cash, maxBet))))}>Max</button>
             </div>
             <dl className="mk-ticket-sum">
@@ -138,7 +159,7 @@ export function MarketTrade({ slug, mkey, title, settled, closed, status, outcom
             )}
             {held && port.canTrade && <button type="button" className="mk-link-btn mk-sell" disabled={busy} onClick={doSell}>{port.shared && isFutures(mkey) ? `Cash out your ${held.qty} ${side === "yes" ? "Yes" : "No"} for about ${fmt(heldValue)}` : `Cancel your ${held.qty} ${side === "yes" ? "Yes" : "No"} for a ${fmt(heldValue)} refund`}</button>}
             {msg && <p className={`mk-msg ${msg.ok ? "ok" : "err"}`} role="status">{msg.text}</p>}
-            <p className="hint small">{T ? (port.needsLink ? "" : `You have ${fmt(cash)} free to bet. `) : `Cash: ${money(cash)}. `}Each contract pays {T ? "100 Tickets" : "$1"} if {side === "yes" ? `${o.label} hits` : `${o.label} misses`}.{port.shared ? (isFutures(mkey) ? " Buying moves the price for everyone, so big orders cost more per contract. Until it settles you can cash out at what the bet is worth then: more than you paid if the odds moved your way, less if not." : " Buying moves the price for everyone, so big orders cost more per contract. Until kickoff you can cancel for what you paid, or what the bet is worth then if that's less.") : ""}</p>
+            <p className="hint small">{B ? `You have ${fmt(cash)} left in your ${week?.title ?? "weekly"} balance (profit turns into a Ticket prize). ` : T ? (port.needsLink ? "" : `You have ${fmt(cash)} free to bet. `) : `Cash: ${money(cash)}. `}Each contract pays {T ? "100 Tickets" : B ? "100 chips" : "$1"} if {side === "yes" ? `${o.label} hits` : `${o.label} misses`}.{port.shared ? (isFutures(mkey) ? " Buying moves the price for everyone, so big orders cost more per contract. Until it settles you can cash out at what the bet is worth then: more than you paid if the odds moved your way, less if not." : " Buying moves the price for everyone, so big orders cost more per contract. Until kickoff you can cancel for what you paid, or what the bet is worth then if that's less.") : ""}</p>
             {port.shared && o.model != null && Math.abs(o.model - o.p) >= 0.005 && <p className="hint small">Simulation says {Math.round(o.model * 100)}%; league bets have moved it to {Math.round(o.p * 100)}%.</p>}
           </div>
         )}

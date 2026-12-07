@@ -77,14 +77,15 @@ export default async function MarketsSetup({ params }: Props) {
           <h3>4. Everyone links their Discord once</h3>
           <p>Each member runs <code>/connect</code> and opens the link while signed in here. That ties their Discord account to their CFM Manager account, so their Discord bets and balance are theirs. It carries over if the league moves to another server.</p>
 
-          <h3>5. Optional: bet your server&apos;s UnbelievaBoat currency</h3>
+          <h3>5. Optional: Tickets (Option A or Option B)</h3>
+          <p className="small"><strong>Option A</strong> bets members&apos; real Tickets (the steps below). <strong>Option B</strong> needs none of them: everyone gets a fresh 10,000-chip balance every game week, and each week&apos;s profit turns into a Ticket prize of 500 to 15,000 (harder at the top) in <code>#previous-week-payouts</code> for admins to issue. In Option B, season-long markets are picks recorded with the odds and time. Admins can switch in Discord with <code>/marketmode</code>.</p>
           <ol className="mk-steps">
             <li><strong>Let CFM Manager read balances.</strong> Someone with Discord&apos;s <strong>Administrator</strong> permission in the server (UnbelievaBoat requires it) opens <a href={UB_AUTHORIZE_URL} target="_blank" rel="noreferrer">UnbelievaBoat&apos;s authorize page</a> and picks the server. CFM Manager takes each bet&apos;s stake from the member&apos;s balance when the bet is placed (so it can&apos;t be spent elsewhere) and gives cancels and cash-outs straight back; winnings are added by admins from the payouts report. Every change is listed in the trade log.</li>
             <li><strong>Turn it on.</strong> The commissioner picks it below and says whether members keep the currency in <em>cash</em> or <em>bank</em>.</li>
             <li><strong>Give members something to bet</strong> if your server doesn&apos;t already, e.g. <code>!add-money-role cash @Members 100000</code>.</li>
           </ol>
           {commish ? (
-            <TicketsSettingForm slug={slug} enabled={Boolean(cfg)} field={cfg?.field ?? own?.field ?? "cash"} />
+            <TicketsSettingForm slug={slug} enabled={Boolean(cfg)} field={cfg?.field ?? own?.field ?? "cash"} mode={own?.mode === "prize" ? "prize" : cfg ? "tickets" : "play"} />
           ) : (
             <p className="hint small">Only the league&apos;s commissioner can switch currencies{v.userId ? "" : " (sign in first)"}.</p>
           )}

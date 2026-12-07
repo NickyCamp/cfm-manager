@@ -26,9 +26,10 @@ export default async function MarketPage({ params, searchParams }: Props) {
   if (!d) return <NoData />;
   // award markets: any eligible player can be picked (?o=<player id>), found with the search box (?q=)
   const award = isAwardMarket(key);
-  const { book, shared, leagueId, bookKey } = await marketsForPage(slug, marketBook(d), d.season.year, priceIndex, d.season, d, award && sp.o ? [[key, sp.o]] : []);
+  const { book, shared, leagueId, bookKey: bk0, bookFor } = await marketsForPage(slug, marketBook(d), d.season.year, priceIndex, d.season, d, award && sp.o ? [[key, sp.o]] : []);
   const m = book.markets.find((x) => x.key === key);
   if (!m) notFound();
+  const bookKey = bookFor ? bookFor(m.key) : bk0; // Option B: the game's own weekly book
   let trades: AuditRow[] = [];
   let closes: CloseRow[] = [];
   let points: PricePoint[] = [];

@@ -1,0 +1,65 @@
+// Option B weekly prizes (Nick, 2026-12-06). Each game week every member bets from a fresh 10,000-chip
+// balance (its own book: marketMode.ts prizeBook). Once all of that week's games are final and every bet on
+// them has settled, the bot converts each member's PROFIT (balance at the end − 10,000; chips that were never
+// bet count for nothing) into a Ticket prize: 500 to 15,000 in steps of 500, harder at the top
+// (marketMode.ts prizeFor). Each prize is one market_ledger line ("prize-<book>"), so it shows up in
+// #previous-week-payouts with a ready !add-money command and an Applied button, like Option A's results.
+// A partial unique index (supabase/migrations/0012_option_b.sql) makes sure a week is never paid twice.
+import { supabaseAdmin } from "@/lib/supabase/server";
+import { weekTitle } from "@/lib/league/derive";
+import type { LeagueData } from "@/lib/league/types";
+import type { MarketBook } from "@/lib/league/marketTypes";
+import { isPrizeBook, PRIZE_START, prizeBook, prizeBookWeek, prizeFor } from "@/lib/marketMode";
+import { settlePrizeBooks } from "@/lib/marketStore";
+
+/** Is a week over for prizes: every game with both teams set is final (or forced/disconnect, which void). */
+export function weekDone(d: LeagueData, week: number) {
+  const gs = d.games.filter((g) => g.stage === 1 && g.week === week && g.home && g.away);
+  return gs.length > 0 && gs.every((g) => g.final || g.forced || g.disconnect);
+}
+
+/** Settles every Option B book, then writes the prize lines for every finished week not paid yet.
+ *  Returns how many prize lines were written. Safe to call often (does nothing once a week is paid). */
+export async function settlePrizeBooksAndAward(leagueId: string, d: LeagueData, mb: MarketBook): Promise<number> {
+  await settlePrizeBooks(leagueId, d, mb);
+  return awardPrizes(leagueId, d);
+}
+
+export async function awardPrizes(leagueId: string, d: LeagueData): Promise<number> {
+  const db = supabaseAdmin();
+  const lo = prizeBook(d.season.year, 0), hi = prizeBook(d.season.year, 99);
+  const { data: wallets } = await db.from("market_wallets").select("season, user_id, cash").eq("league_id", leagueId).gte("season", lo).lte("season", hi);
+  const byBook = new Map<number, { user: string; cash: number }[]>();
+  for (const w of wallets || []) {
+    const b = Number(w.season);
+    if (!isPrizeBook(b)) continue;
+    const list = byBook.get(b) || [];
+    list.push({ user: w.user_id, cash: Number(w.cash) });
+    byBook.set(b, list);
+  }
+  let written = 0;
+  for (const [b, list] of byBook) {
+    const week = prizeBookWeek(b);
+    if (!weekDone(d, week)) continue;
+    // every bet on the week settled (an open position means a result hasn't synced yet)
+    const { count } = await db.from("market_positions").select("user_id", { count: "exact", head: true }).eq("league_id", leagueId).eq("season", b);
+    if (count) continue;
+    const key = `prize-${b}`;
+    const { data: done } = await db.from("market_ledger").select("user_id").eq("league_id", leagueId).eq("market_key", key);
+    const paid = new Set((done || []).map((r) => r.user_id));
+    const title = weekTitle(d, 1, week);
+    for (const w of list) {
+      if (paid.has(w.user)) continue;
+      const profit = Math.round(w.cash - PRIZE_START);
+      const prize = prizeFor(profit);
+      if (prize <= 0) continue;
+      const { error } = await db.from("market_ledger").insert({
+        league_id: leagueId, book: b, user_id: w.user, kind: "credit", market_key: key, amount: prize, cost: PRIZE_START, payout: Math.round(w.cash),
+        note: `${d.season.year} ${title} prize: +${profit.toLocaleString("en-US")} chips profit → ${prize.toLocaleString("en-US")} Tickets`,
+      });
+      if (!error) written++;
+      else if (error.code !== "23505") console.error("prize line", b, w.user, error.message); // 23505: already paid (another run got there first)
+    }
+  }
+  return written;
+}

@@ -3,9 +3,11 @@
 import { after } from "next/server";
 import { getLeagueData } from "@/lib/league/load";
 import { awardWho, isAwardMarket, marketBook, withAwardPlayers } from "@/lib/league/markets";
-import { betCaps, closeTimes, economyOf, teamsOfUser, fmtET, isMember, marketsShared, memberNames, placeTrade, recordAfterTrade, betThisWeek, weekStartedAt } from "@/lib/marketStore";
-import { postBet } from "@/lib/discord/marketChannels";
-import { bookKey, ticketsConfig } from "@/lib/tickets";
+import { betCaps, closeTimes, economyOf, teamsOfUser, fmtET, isMember, marketsShared, memberNames, placeTrade, placePick, recordAfterTrade, betThisWeek, userPicks, weekStartedAt } from "@/lib/marketStore";
+import { postBet, postPick } from "@/lib/discord/marketChannels";
+import { bookKey } from "@/lib/tickets";
+import { bookForMarket, marketModeOf, PRIZE_START, PRIZE_UNIT, prizeBookWeek } from "@/lib/marketMode";
+import { weekTitle } from "@/lib/league/derive";
 import { dataBehind, liveWeek, weekMoved } from "@/lib/eaLive";
 import { requestSync } from "@/lib/sync";
 
@@ -14,7 +16,7 @@ export type TradeArgs = {
   side: "yes" | "no"; kind: "buy" | "sell"; amount?: number; qty?: number;
 };
 export type TradeResult =
-  | { ok: true; qty: number; amount: number; before: number; after: number; outcomeLabel: string; marketTitle: string; tickets: boolean; cashout: boolean }
+  | { ok: true; qty: number; amount: number; before: number; after: number; outcomeLabel: string; marketTitle: string; tickets: boolean; cashout: boolean; currency: "usd" | "tickets" | "chips"; unit: number; weekLabel?: string }
   | { ok: false; status: number; error: string };
 
 export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
@@ -59,7 +61,14 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
     }
   }
 
-  const tickets = await ticketsConfig(a.slug).catch(() => null);
+  const mi = await marketModeOf(a.slug);
+  const tickets = mi.tickets;
+  const prize = mi.mode === "prize";
+  // Option B: season-long markets are picks, not bets (no balance behind them)
+  if (prize && !m.gameId) return { ok: false, status: 400, error: "In this league, season-long markets are picks: choose an outcome and tap Pick (no balance needed)." };
+  const book = bookForMarket(mi.mode, d, a.market);
+  if (book == null) return { ok: false, status: 404, error: "That game isn't on the schedule." };
+  const weekLabel = prize ? weekTitle(d, 1, prizeBookWeek(book)) : undefined;
   if (a.kind === "buy") {
     // Integrity (Nick, 2026-11-14): managers can't bet on their own game at all (either team or its props),
     // and can't bet against their own team anywhere else. Backing your own team in futures is fine.
@@ -77,7 +86,7 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
   }
   // the league's caps (/betcap): per bet, and per member per Madden week
   let weekCap: { cap: number; since: string } | null = null;
-  if (a.kind === "buy") {
+  if (a.kind === "buy" && !prize) { // Option B: the weekly 10,000 balance is the limit
     const caps = await betCaps(a.leagueId, Boolean(tickets));
     const fmt = (n: number) => (tickets ? `${Math.round(n).toLocaleString("en-US")} Tickets` : `$${n.toLocaleString("en-US")}`);
     if (caps.perBet != null && amount > caps.perBet) return { ok: false, status: 400, error: `The most one bet can be is ${fmt(caps.perBet)}.` };
@@ -90,17 +99,47 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
   }
   const extend = isAwardMarket(a.market) ? (ids: string[]) => withAwardPlayers(marketBook(d), d, ids.map((id) => [a.market, id] as [string, string])).markets.find((x) => x.key === a.market) : undefined;
   const economy = await economyOf(a.leagueId).catch(() => undefined);
-  const r = await placeTrade({ leagueId: a.leagueId, book: bookKey(d.season.year, Boolean(tickets)), userId: a.userId, market: a.market, outcome: a.outcome, side: a.side, kind: a.kind, priced: m, amount, qty, tickets, extend, economy, weekCap });
+  const r = await placeTrade({ leagueId: a.leagueId, book, userId: a.userId, market: a.market, outcome: a.outcome, side: a.side, kind: a.kind, priced: m, amount, qty, tickets, extend, economy, weekCap,
+    ...(prize ? { unit: PRIZE_UNIT, startCash: PRIZE_START, weekLabel } : {}) });
   if (!r.ok) return { ok: false, status: 409, error: r.error };
 
   // Post it in the league's Discord Markets channels (if set up) and refresh the prices there.
   const uid = a.userId;
   const bk = tickets ? bookKey(d.season.year, true) : d.season.year;
-  after(() => recordAfterTrade(a.leagueId, bk, m).then(() => {}, (e) => console.error("price history", (e as Error).message)));
+  if (!prize) after(() => recordAfterTrade(a.leagueId, bk, m).then(() => {}, (e) => console.error("price history", (e as Error).message)));
   after(async () => {
     const who = (await memberNames([uid]).catch(() => new Map<string, string>())).get(uid) || "Someone";
     await postBet(a.slug, { who, marketKey: a.market, outcomeId: a.outcome, outcomeLabel: o.label, side: a.side, kind: a.kind, qty: r.qty, amount: r.amount, before: r.before, after: r.after })
       .catch((e) => console.error("discord bet post", (e as Error).message));
   });
-  return { ok: true, qty: r.qty, amount: r.amount, before: r.before, after: r.after, outcomeLabel: o.label, marketTitle: m.title, tickets: Boolean(tickets), cashout: r.cashout };
+  return { ok: true, qty: r.qty, amount: r.amount, before: r.before, after: r.after, outcomeLabel: o.label, marketTitle: m.title, tickets: Boolean(tickets), cashout: r.cashout,
+    currency: prize ? "chips" : tickets ? "tickets" : "usd", unit: prize || tickets ? 100 : 1, weekLabel };
+}
+
+/** Option B: a pick on a season-long market (no stake). Recorded with the price at that moment and the time;
+ *  the member's latest pick per market is the live one. Same integrity rules as bets: nothing against your own team. */
+export async function executePick(a: { slug: string; leagueId: string; userId: string; market: string; outcome: string }): Promise<{ ok: true; label: string; title: string; price: number; replaced: boolean } | { ok: false; status: number; error: string }> {
+  if (!(await marketsShared())) return { ok: false, status: 503, error: "Shared trading isn't set up yet." };
+  if (!(await isMember(a.leagueId, a.userId))) return { ok: false, status: 403, error: "Only members of this league can make picks." };
+  const mi = await marketModeOf(a.slug);
+  if (mi.mode !== "prize") return { ok: false, status: 400, error: "Picks are only for leagues on Option B." };
+  const d = await getLeagueData(a.slug);
+  if (!d) return { ok: false, status: 404, error: "No league data yet." };
+  const m = withAwardPlayers(marketBook(d), d, [[a.market, a.outcome]]).markets.find((x) => x.key === a.market);
+  const o = m?.outcomes.find((x) => x.id === a.outcome);
+  if (!m || !o) return { ok: false, status: 404, error: isAwardMarket(a.market) ? `That player can't win this award (it needs ${awardWho(d, a.market)}).` : "That market doesn't exist any more." };
+  if (m.gameId) return { ok: false, status: 400, error: "Games are bet with your weekly balance, not picked." };
+  if (m.settled || m.closed || o.state !== "open") return { ok: false, status: 409, error: "That market has closed." };
+  const live = await liveWeek(a.slug, { fresh: true });
+  if (live && dataBehind(a.slug, live, d)) return { ok: false, status: 409, error: "A game has been played since the last sync, so picks are paused while the odds update. Try again in a few minutes." };
+  const before = (await userPicks(a.leagueId, d.season.year, a.userId)).find((p) => p.m === a.market);
+  if (before?.o === a.outcome) return { ok: false, status: 409, error: `You already picked ${o.label} (at ${Math.round(before.price * 100)}%).` };
+  try { await placePick({ leagueId: a.leagueId, season: d.season.year, userId: a.userId, market: a.market, outcome: a.outcome, label: o.label, price: o.p }); }
+  catch (e) { return { ok: false, status: 500, error: (e as Error).message }; }
+  const uid = a.userId;
+  after(async () => {
+    const who = (await memberNames([uid]).catch(() => new Map<string, string>())).get(uid) || "Someone";
+    await postPick(a.slug, { who, marketTitle: m.title, outcomeLabel: o.label, price: o.p, replaced: Boolean(before) }).catch((e) => console.error("discord pick post", (e as Error).message));
+  });
+  return { ok: true, label: o.label, title: m.title, price: o.p, replaced: Boolean(before) };
 }

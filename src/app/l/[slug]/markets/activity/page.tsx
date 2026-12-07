@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getLeagueData } from "@/lib/league/load";
 import { marketBook, priceIndex } from "@/lib/league/markets";
-import { auditTrades, closeLog, fmtET, houseLedger, ledgerRows, marketsForPage, ticketMoveRows, type AuditRow, type CloseRow, type LedgerRow, type MoveRow } from "@/lib/marketStore";
+import { auditTrades, closeLog, fmtET, pickLog, houseLedger, ledgerRows, marketsForPage, ticketMoveRows, type AuditRow, type CloseRow, type LedgerRow, type MoveRow } from "@/lib/marketStore";
 import { NoData } from "@/components/league/bits";
 import { AuditTable } from "@/components/league/markets/AuditTable";
 
@@ -16,7 +16,7 @@ export default async function MarketActivity({ params, searchParams }: Props) {
   const sp = await searchParams;
   const d = await getLeagueData(slug);
   if (!d) return <NoData />;
-  const { book, shared, leagueId, bookKey, tickets } = await marketsForPage(slug, marketBook(d), d.season.year, priceIndex, d.season, d);
+  const { book, shared, leagueId, bookKey, tickets, mode } = await marketsForPage(slug, marketBook(d), d.season.year, priceIndex, d.season, d);
   const index = priceIndex(book);
   const PAGE = 200;
   let rows: AuditRow[] = [];
@@ -24,13 +24,15 @@ export default async function MarketActivity({ params, searchParams }: Props) {
   let closes: CloseRow[] = [];
   if (leagueId) closes = await closeLog(leagueId, d.season.year).catch(() => []);
   let ledger: LedgerRow[] = [];
-  if (leagueId && tickets && !sp.market) ledger = await ledgerRows(leagueId, { user: sp.user, limit: 500 }).catch(() => []);
-  const house = leagueId && shared && !sp.market && !sp.user ? await houseLedger(leagueId, bookKey).catch(() => null) : null;
+  const prize = mode === "prize";
+  const picks = leagueId && prize ? await pickLog(leagueId, d.season.year, sp.market).catch(() => []) : [];
+  if (leagueId && (tickets || prize) && !sp.market) ledger = await ledgerRows(leagueId, { user: sp.user, limit: 500 }).catch(() => []);
+  const house = leagueId && shared && !prize && !sp.market && !sp.user ? await houseLedger(leagueId, bookKey).catch(() => null) : null;
   const moves: MoveRow[] = leagueId && tickets && !sp.market && !sp.user ? await ticketMoveRows(leagueId).catch(() => []) : [];
   const teamsById = new Map(d.teams.map((t) => [t.id, t]));
   const gameName = (id: number) => { const g = d.games.find((x) => x.id === id); return g ? `${teamsById.get(g.away)?.abbr ?? "?"} @ ${teamsById.get(g.home)?.abbr ?? "?"}` : `Game ${id}`; };
   if (leagueId) {
-    try { rows = await auditTrades(leagueId, bookKey, { market: sp.market, user: sp.user, before: Number(sp.before) || undefined, limit: PAGE }); }
+    try { rows = await auditTrades(leagueId, bookKey, { market: sp.market, user: sp.user, before: Number(sp.before) || undefined, limit: PAGE, prizeSeason: prize ? d.season.year : undefined }); }
     catch (e) { err = e instanceof Error ? e.message : "Couldn't load the log."; }
   }
   const filterText = [sp.market && `market: ${index[sp.market]?.t ?? sp.market}`, sp.user && `member: ${rows[0]?.user ?? "selected"}`].filter(Boolean).join(", ");
@@ -57,7 +59,21 @@ export default async function MarketActivity({ params, searchParams }: Props) {
             {rows.length === PAGE && <p><Link href={keep({ before: String(rows[rows.length - 1].id) })}>Older trades →</Link></p>}
           </div>
         )}
-        {tickets && !sp.market && (
+        {prize && (
+          <div className="panel mk-audit-panel">
+            <h3>Season-long picks</h3>
+            <p className="muted small">Option B: every pick on a season-long market, with the odds when it was made. A member&apos;s latest pick per market is the live one; earlier picks stay listed.</p>
+            {picks.length ? (
+              <div className="tbl-wrap"><table className="tbl mk-audit">
+                <thead><tr><th scope="col">#</th><th scope="col">When</th><th scope="col">Member</th><th scope="col">Market</th><th scope="col">Pick</th><th className="num">Odds then</th></tr></thead>
+                <tbody>{picks.map((x) => (
+                  <tr key={x.id}><td className="muted">{x.id}</td><td className="nw">{fmtET(x.at)}</td><td>{x.user}</td><td><Link href={`/l/${slug}/markets/${x.market}`}>{index[x.market]?.t ?? x.market}</Link></td><td>{x.label}</td><td className="num">{Math.round(x.price * 100)}%</td></tr>
+                ))}</tbody>
+              </table></div>
+            ) : <p className="muted">No picks yet.</p>}
+          </div>
+        )}
+        {(tickets || prize) && !sp.market && (
           <div className="panel mk-audit-panel">
             <h3>Payouts</h3>
             <p className="muted small">The bot doesn&apos;t move Tickets. Every settled bet becomes a line here; after each advance the bot posts them in #previous-week-payouts for admins to add or remove in UnbelievaBoat and mark applied. Your balance on the site already counts them.</p>

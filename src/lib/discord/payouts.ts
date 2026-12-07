@@ -31,6 +31,7 @@ function lineFor(r: LedgerRow): string {
   if (r.kind === "cashout") return `💵 ${side}cashed out (${r.market}) · staked ${n0(r.cost || 0)}, got ${n0(r.payout || 0)} · ${amt}`;
   if (r.kind === "cancel") return `✂️ ${side}cancelled after the price fell (${r.market}) · staked ${n0(r.cost || 0)}, refunded ${n0(r.payout || 0)} · ${amt}`;
   if (r.kind === "void") return `⛔ ${side}bet voided: ${r.note} (${r.market}) · ${amt}`;
+  if (r.market?.startsWith("prize-")) return `🏆 ${r.note} · ${amt}`; // Option B weekly prize
   return `💳 ${r.note} · ${amt}`;
 }
 
@@ -39,6 +40,8 @@ const gameOf = (k: string | null) => Number(/^(?:game|props)-(\d+)/.exec(k || ""
 /** Builds and posts the report. Returns the new state (channel, report key) and a summary line. */
 export async function postPayoutReport(a: {
   slug: string; leagueId: string; guildId: string; categoryId: string; d: LeagueData; book: MarketBook; tickets: TicketsConfig; prev?: PayoutState; title?: string;
+  /** Option B: cards only for members with prize lines (play-balance bets cost no Tickets). */
+  prizeMode?: boolean;
 }): Promise<{ state: PayoutState; text: string }> {
   const db = supabaseAdmin();
   const now = new Date();
@@ -57,7 +60,7 @@ export async function postPayoutReport(a: {
     const o = openBy.get(p.user_id) || { n: 0, cost: 0 };
     o.n++; o.cost += Number(p.cost); openBy.set(p.user_id, o);
   }
-  const users = [...new Set([...rows.map((r) => r.userId), ...recent.map((r) => r.user_id)])];
+  const users = [...new Set([...rows.map((r) => r.userId), ...(a.prizeMode ? [] : recent.map((r) => r.user_id))])];
   const names = await memberNames(users);
   const { data: mem } = await db.from("league_members").select("user_id, team_abbr").eq("league_id", a.leagueId);
   const teamOf = new Map((mem || []).map((r) => [r.user_id, r.team_abbr || ""]));
@@ -132,12 +135,15 @@ export async function postPayoutReport(a: {
       title: `Previous week payouts · ${a.title || a.d.season.title}`,
       url: `${APP_URL}/l/${a.slug}/markets/activity`,
       color: BRAND,
-      description: [
+      description: (a.prizeMode ? [
+        `**Option B weekly prizes.** Each member's profit from their 10,000-chip balance for a finished game week was turned into a Ticket prize (500 to 15,000, steps of 500). Run each command in UnbelievaBoat (or add the amount by hand), then tap **Applied**. Each week is paid once: applied lines never come back.`,
+      ] : [
         `The bot doesn't move Tickets. For each member below, run the command in UnbelievaBoat (or add/remove the amount by hand), then tap **Applied**.`,
         `Members' balances on the site already count these results, so nothing needs to wait on you.`,
+      ]).concat([
         `**Kickoff check:** each card shows the kickoff on record and the member's last bet on that game. If a kickoff was wrong, run \`/verifykickoff team time\` with the real kickoff: bets placed after it are voided and the correction shows up in the next report.`,
-        cards.length ? `**${cards.length}** member${cards.length === 1 ? "" : "s"} · add **${n0(add)}** · remove **${n0(remove)}** Tickets in total.` : "Nobody bet since the last report.",
-      ].join("\n\n"),
+        cards.length ? `**${cards.length}** member${cards.length === 1 ? "" : "s"} · add **${n0(add)}** · remove **${n0(remove)}** Tickets in total.` : a.prizeMode ? "No prizes to pay: nobody finished a week with enough profit (the first tier is +1,100 chips)." : "Nobody bet since the last report.",
+      ]).join("\n\n"),
       footer: { text: `Report ${reportKey} · posted ${fmtET(now)}` },
     }],
   });

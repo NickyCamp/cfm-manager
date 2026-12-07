@@ -16,7 +16,9 @@ import { chanceText, prices, type Market } from "@/lib/league/marketTypes";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { betCaps, economyOf, fmtET, marketsForDiscord, settleFinished } from "@/lib/marketStore";
 import { guideEntries, guideSig } from "./marketGuide";
-import { bookKey, ticketsConfig } from "@/lib/tickets";
+import { marketModeOf, type MarketMode } from "@/lib/marketMode";
+import { settlePrizeBooksAndAward } from "@/lib/prizes";
+import { bookKey } from "@/lib/tickets";
 import { postPayoutReport, type PayoutState } from "./payouts";
 import { discordOf, leagueBySlug } from "./links";
 import { BRAND, clip, hexColor, type Embed } from "./api";
@@ -33,6 +35,10 @@ import { weekChannelPrefix, weekTitle } from "@/lib/league/derive";
 const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").replace(/\/$/, "");
 
 type Entry = { messageId: string; sig: string };
+/** The money a league's Markets use: Tickets (Option A), chips (Option B) or play dollars. */
+type Cur = "tickets" | "chips" | "usd";
+const curOf = (mode: MarketMode): Cur => (mode === "tickets" ? "tickets" : mode === "prize" ? "chips" : "usd");
+const payText = (cur: Cur) => (cur === "tickets" ? "100 Tickets" : cur === "chips" ? "100 chips" : "$1");
 /** name: the channel name the bot last gave it (renamed once when the "week-9-" prefix came in). */
 type GameChannel = { channelId: string; messageId: string | null; entries?: Record<string, Entry>; name?: string; week?: number };
 export type MarketChannels = {
@@ -44,6 +50,7 @@ export type MarketChannels = {
   payouts?: PayoutState; // #previous-week-payouts (Tickets leagues)
   guideChannelId?: string;             // #how-it-works (top): mechanics, fair play, current caps (Nick, 2026-12-06)
   guide?: Record<string, Entry>;
+  guideKeys?: string;                  // the sections posted, in order (a new set reposts them all)
   futuresChannelId?: string;           // #futures: Super Bowl, divisions, awards (bet buttons)
   futures?: Record<string, Entry>;
   txChannelId?: string;                // #transactions (bottom): every bet and cancel this week
@@ -113,12 +120,12 @@ export function gameEntries(g: Game, markets: Market[], closed: boolean): EntryM
 const stamped = (e: EntryMsg) => `${e.content}\n-# odds updated ${new Date().toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" })} ET`;
 const sigOf = (e: EntryMsg) => createHash("sha1").update(JSON.stringify([e.content, e.components])).digest("base64url").slice(0, 12);
 
-export function gameEmbed(slug: string, d: LeagueData, g: Game, markets: Market[], tickets: boolean): Embed {
+export function gameEmbed(slug: string, d: LeagueData, g: Game, markets: Market[], cur: Cur): Embed {
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   const h = teams.get(g.home) as Team, a = teams.get(g.away) as Team;
   const main = markets.find((m) => m.key === `game-${g.id}`);
   const props = markets.filter((m) => m.key.startsWith(`props-${g.id}-`));
-  const unit = tickets ? "100 Tickets" : "$1";
+  const unit = payText(cur);
   void prices;
   void props;
   const status = main?.status || "";
@@ -126,7 +133,7 @@ export function gameEmbed(slug: string, d: LeagueData, g: Game, markets: Market[
     title: `${a.city} ${a.name} at ${h.city} ${h.name}`,
     url: `${APP_URL}/l/${slug}/markets/game-${g.id}`,
     color: hexColor(h.primary) || BRAND,
-    description: `${weekTitle(d, g.stage, g.week)} · ${status}\nEvery line below is a bet: tap **Yes** or **No**, enter how much, done. The price is the chance and moves with every bet. Each contract pays ${unit} if right. Link your Discord once with /connect.`,
+    description: `${weekTitle(d, g.stage, g.week)} · ${status}\nEvery line below is a bet: tap **Yes** or **No**, enter how much, done. The price is the chance and moves with every bet. Each contract pays ${unit} if right.${cur === "chips" ? ` Bets come out of your ${weekTitle(d, g.stage, g.week)} balance (10,000 chips per game week).` : ""} Link your Discord once with /connect.`,
     footer: { text: `${a.abbr} @ ${h.abbr} · updated ${fmtET(new Date())}` },
   };
 }
@@ -141,12 +148,13 @@ export function gameEmbed(slug: string, d: LeagueData, g: Game, markets: Market[
 const FUTURE_AWARD = /^award-(mvp|(opoy|dpoy|oroy|droy)-[a-z]+)$/;
 const pctOf = (p: number) => `${p > 0 && p < 0.01 ? "<1" : Math.round(p * 100)}%`;
 
-export function futuresEntries(d: LeagueData, markets: Market[], tickets: boolean): EntryMsg[] {
+export function futuresEntries(d: LeagueData, markets: Market[], cur: Cur): EntryMsg[] {
   const out: EntryMsg[] = [];
   const conf = new Map(d.teams.map((t) => [t.id, t.conference]));
   const abbr = new Map(d.teams.map((t) => [t.id, t.abbr]));
   const shut = (m: Market) => m.settled || Boolean(m.closed);
-  const pays = tickets ? "100 Tickets" : "$1";
+  const picks = cur === "chips"; // Option B: season-long markets are picks, not bets
+  const pays = payText(cur);
   const open = (m: Market) => m.outcomes.filter((o) => o.state === "open").sort((a, b) => b.p - a.p);
   // a market that's closed but not settled says why (paused while prices update, or waiting for Madden's award winner)
   const head = (m: Market) => (m.settled ? `**${m.title}** · settled: ${m.outcomes.find((o) => o.state === "won")?.label ?? "—"}` : m.closed ? `**${m.title}**\n-# ⏸️ ${m.status}` : `**${m.title}**`);
@@ -156,8 +164,8 @@ export function futuresEntries(d: LeagueData, markets: Market[], tickets: boolea
     const top = open(sb).slice(0, 6).map((o) => `${o.label} ${pctOf(o.p)}`).join(" · ");
     const rows = ["AFC", "NFC"].map((cf) => {
       const opts = open(sb).filter((o) => conf.get(o.team ?? 0) === cf).slice(0, 25);
-      return { type: 1, components: [{ type: 3, custom_id: `mksel|sb|${cf.toLowerCase()}`, placeholder: `Bet on an ${cf} team…`, disabled: shut(sb) || !opts.length,
-        options: (opts.length ? opts : [{ id: "none", label: "—", p: 0 }]).map((o) => ({ label: clip(o.label, 100), value: o.id, description: `${pctOf(o.p)} · pays ${pays} if they win it all` })) }] };
+      return { type: 1, components: [{ type: 3, custom_id: `mksel|sb|${cf.toLowerCase()}`, placeholder: `${picks ? "Pick" : "Bet on"} an ${cf} team…`, disabled: shut(sb) || !opts.length,
+        options: (opts.length ? opts : [{ id: "none", label: "—", p: 0 }]).map((o) => ({ label: clip(o.label, 100), value: o.id, description: picks ? `${pctOf(o.p)} now` : `${pctOf(o.p)} · pays ${pays} if they win it all` })) }] };
     });
     out.push({ key: "sb", content: clip(`${head(sb)}\n${top}`, 2000), components: rows });
   }
@@ -174,27 +182,27 @@ export function futuresEntries(d: LeagueData, markets: Market[], tickets: boolea
     const os = open(m);
     const top = os.slice(0, 5).map((o) => `${o.label} ${pctOf(o.p)}`).join(" · ");
     out.push({
-      key: m.key, content: clip(`${head(m)}\n${top}${os.length ? "\nAny eligible player can be bet on: pick one below or tap **Any other player**." : ""}`, 2000),
+      key: m.key, content: clip(`${head(m)}\n${top}${os.length ? `\nAny eligible player can be ${picks ? "picked" : "bet on"}: pick one below or tap **Any other player**.` : ""}`, 2000),
       components: shut(m) ? [] : [
-        { type: 1, components: [{ type: 3, custom_id: `mksel|${m.key}`, placeholder: "Bet on a contender…", disabled: !os.length,
+        { type: 1, components: [{ type: 3, custom_id: `mksel|${m.key}`, placeholder: picks ? "Pick a contender…" : "Bet on a contender…", disabled: !os.length,
           options: (os.length ? os : [{ id: "none", label: "—", p: 0, sub: "" }]).slice(0, 25).map((o) => ({ label: clip(o.label, 100), value: o.id, description: clip(`${pctOf(o.p)}${o.sub ? ` · ${o.sub.split(" · ").slice(0, 2).join(" · ")}` : ""}`, 100) })) }] },
-        { type: 1, components: [btn("Any other player…", GREY, `mkany|${m.key}`)] },
+        { type: 1, components: [btn("Any other player…", GREY, `${picks ? "mkanyp" : "mkany"}|${m.key}`)] },
       ],
     });
   }
   if (markets.some((m) => m.cat === "posawards")) {
-    out.push({ key: "posawards", content: `**Position awards**: every position's Player of the Year in each conference (QB, HB, WR, TE, OL, DL, LB, CB, S, K, P). Bet on them on the site: Markets tab → Position awards.`, components: [] });
+    out.push({ key: "posawards", content: `**Position awards**: every position's Player of the Year in each conference (QB, HB, WR, TE, OL, DL, LB, CB, S, K, P). ${picks ? "Pick" : "Bet on"} them on the site: Markets tab → Position awards.`, components: [] });
   }
-  out.push({ key: "mybets", content: "**Your bets**: tap to see your open bets, privately, with a button to cancel or cash out each one.", components: [MY_BETS_ROW] });
+  if (!picks) out.push({ key: "mybets", content: "**Your bets**: tap to see your open bets, privately, with a button to cancel or cash out each one.", components: [MY_BETS_ROW] });
   return out;
 }
 
 /** Posts or edits the #futures messages (only the ones that changed). */
-async function fillFutures(d: LeagueData, markets: Market[], tickets: boolean, state: MarketChannels): Promise<number> {
+async function fillFutures(d: LeagueData, markets: Market[], cur: Cur, state: MarketChannels): Promise<number> {
   if (!state.futuresChannelId) return 0;
   state.futures ||= {};
   let n = 0;
-  const entries = futuresEntries(d, markets, tickets);
+  const entries = futuresEntries(d, markets, cur);
   // markets that went away (e.g. the league-wide OPOY before the conference split): drop their messages
   const keep = new Set(entries.map((e) => e.key));
   for (const [k, have] of Object.entries(state.futures)) {
@@ -277,7 +285,7 @@ export async function orderMarketChannels(guildId: string, state: MarketChannels
   await dc("PATCH", `/guilds/${guildId}/channels`, want.map((id, i) => ({ id, position: base + i })));
 }
 
-function feedEmbed(slug: string, markets: Market[], tickets: boolean): Embed {
+function feedEmbed(slug: string, markets: Market[], cur: Cur): Embed {
   const pick = ["sb", "conf-afc", "conf-nfc", "award-mvp"];
   const fields = pick.map((k) => markets.find((m) => m.key === k)).filter((m): m is Market => Boolean(m)).map((m) => ({
     name: m.title,
@@ -288,7 +296,7 @@ function feedEmbed(slug: string, markets: Market[], tickets: boolean): Embed {
     title: "League markets",
     url: `${APP_URL}/l/${slug}/markets`,
     color: BRAND,
-    description: `Season markets: Super Bowl, conferences, divisions, awards, stat leaders and win totals. Bets on them are posted here; game bets go in each game's channel.${tickets ? " Contracts pay 100 Tickets." : ""}`,
+    description: `Season markets: Super Bowl, conferences, divisions, awards, stat leaders and win totals. Bets on them are posted here; game bets go in each game's channel.${cur === "chips" ? " In this league season-long markets are picks (no balance): pick in #futures." : cur === "tickets" ? " Contracts pay 100 Tickets." : ""}`,
     fields,
     footer: { text: `Updated ${fmtET(new Date())}` },
   };
@@ -299,7 +307,7 @@ async function loadAll(slug: string) {
   if (!d) return null;
   const view = await marketsForDiscord(slug, marketBook(d), d.season.year, d.season, d);
   if (!view) return null;
-  return { d, markets: view.book.markets, leagueId: view.leagueId, tickets: view.tickets };
+  return { d, markets: view.book.markets, leagueId: view.leagueId, tickets: view.tickets, mode: view.mode, cur: curOf(view.mode) };
 }
 
 /** Creates/refreshes the Markets category: rolls game channels on an advance, updates every odds message. */
@@ -316,7 +324,7 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   if (!lg || !guildId) return "This league isn't linked to a Discord server (/link).";
   const all = await loadAll(slug);
   if (!all) return "Markets aren't set up for this league yet.";
-  const { d, markets, tickets } = all;
+  const { d, markets, tickets, cur, mode } = all;
   let state = (lg.settings?.marketChannels as MarketChannels | undefined) || null;
   // Two weeks of games can be ~1,800 bet lines, more than one 5-minute run can post (2026-12-06). Stop posting
   // at the budget and save; the next sync or /marketupdate carries on where this one stopped.
@@ -337,7 +345,7 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
 
   // the feed channel for season-long markets
   // #how-it-works at the very top: the guide, with the current caps and house rules
-  const guideEdits = await fillGuide(slug, lg.id, guildId, state, tickets).catch((e) => { console.error("market guide", (e as Error).message); return 0; });
+  const guideEdits = await fillGuide(slug, lg.id, guildId, state, tickets, mode).catch((e) => { console.error("market guide", (e as Error).message); return 0; });
   if (state.feedChannelId && (await surelyGone(state.feedChannelId))) { state.feedChannelId = undefined; state.feedMessageId = null; }
   if (!state.feedChannelId) {
     const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "market-feed", type: 0, parent_id: state.categoryId, topic: `Season markets and every bet on them · ${APP_URL}/l/${slug}/markets` });
@@ -351,7 +359,7 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
     if (cleared >= 0) state.feedMessageId = null;
   }
   if (state.feedChannelId) {
-    const embed = feedEmbed(slug, markets, tickets);
+    const embed = feedEmbed(slug, markets, cur);
     const ed = state.feedMessageId ? await dc("PATCH", `/channels/${state.feedChannelId}/messages/${state.feedMessageId}`, { embeds: [embed], components: [MY_BETS_ROW] }) : null;
     if (!ed || (!ed.ok && isGone(ed))) { const m = await dc("POST", `/channels/${state.feedChannelId}/messages`, { embeds: [embed], components: [MY_BETS_ROW], allowed_mentions: { parse: [] } }); state.feedMessageId = m.ok ? String(m.data.id) : null; }
   }
@@ -363,10 +371,12 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
     if (ch.ok) {
       state.futuresChannelId = String(ch.data.id); state.futures = {};
       await dc("POST", `/channels/${state.futuresChannelId}/messages`, { allowed_mentions: { parse: [] }, embeds: [{ title: "Futures", url: `${APP_URL}/l/${slug}/markets`, color: BRAND,
-        description: `Season-long bets: the Super Bowl, every division and the player awards. Pick a team or player below, enter how much, done. Prices are chances and move with every bet and every sync; they settle at the end of the season.${tickets ? " Contracts pay 100 Tickets." : ""} Link your Discord once with /connect.` }] });
+        description: cur === "chips"
+          ? "Season-long **picks**: the Super Bowl, every division and the player awards. Pick a team or player below: no balance needed. Each pick is recorded with the odds and the time (your latest pick per market counts); rewards for picks are decided later. Link your Discord once with /connect."
+          : `Season-long bets: the Super Bowl, every division and the player awards. Pick a team or player below, enter how much, done. Prices are chances and move with every bet and every sync; they settle at the end of the season.${cur === "tickets" ? " Contracts pay 100 Tickets." : ""} Link your Discord once with /connect.` }] });
     }
   }
-  const futuresEdits = await fillFutures(d, markets, tickets, state);
+  const futuresEdits = await fillFutures(d, markets, cur, state);
 
   // odds charts in #market-feed: reposted with every sync now that the channel is cleared first
   // (if clearing failed, only once per week as before, so they don't pile up)
@@ -378,13 +388,18 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   }
 
   // settle everything that has finished (last week's games included, even after the advance)
-  const cfg = tickets ? await ticketsConfig(slug).catch(() => null) : null;
-  await settleFinished(lg.id, bookKey(d.season.year, Boolean(cfg)), d, marketBook(d), Boolean(cfg)).catch((e) => console.error("settle", (e as Error).message));
+  const mi = await marketModeOf(slug);
+  // Option A pays from the Tickets config; Option B's prizes go in the same report (guild + cash/bank)
+  const cfg = mi.payout;
+  // both options settle every time, so bets placed before a /marketmode switch still finish and pay the way they were placed
+  await settlePrizeBooksAndAward(lg.id, d, marketBook(d)).catch((e) => console.error("settle prize", (e as Error).message));
+  await settleFinished(lg.id, bookKey(d.season.year, true), d, marketBook(d), true).catch((e) => console.error("settle tickets", (e as Error).message));
+  if (mode === "play") await settleFinished(lg.id, d.season.year, d, marketBook(d), false).catch((e) => console.error("settle", (e as Error).message));
 
-  // after an advance: the payouts report for the week that just ended (Tickets leagues)
+  // after an advance: the payouts report for the week that just ended (Tickets and Option B leagues)
   let report = "";
   if (cfg && state.weekKey && state.weekKey !== key) {
-    const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book: marketBook(d), tickets: cfg, prev: state.payouts, title: titleOfWeek(d, state.weekKey) })
+    const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book: marketBook(d), tickets: cfg, prev: state.payouts, title: titleOfWeek(d, state.weekKey), prizeMode: mode === "prize" })
       .catch((e) => ({ state: state!.payouts || {}, text: `Payouts report failed: ${(e as Error).message}` }));
     state.payouts = r.state; report = ` ${r.text}`;
   }
@@ -460,7 +475,7 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   await Promise.all(Array.from({ length: 8 }, async () => {
     for (let g = queue.shift(); g; g = queue.shift()) {
       if (Date.now() > deadline) { unfinished++; continue; }
-      const r = await fillGameChannel(slug, d, g, markets, tickets, state!.games[String(g.id)], deadline);
+      const r = await fillGameChannel(slug, d, g, markets, cur, state!.games[String(g.id)], deadline);
       edits += r.n;
       if (!r.done) unfinished++;
       if (Date.now() - lastSave > 30_000) { lastSave = Date.now(); await saveState(lg.id, state!).catch(() => {}); }
@@ -517,15 +532,17 @@ export async function postPayoutsNow(slug: string): Promise<string> {
   const lg = await leagueBySlug(slug);
   const guildId = lg ? discordOf(lg)?.guildId : null;
   if (!lg || !guildId) return "This league isn't linked to a Discord server (/link).";
-  const cfg = await ticketsConfig(slug).catch(() => null);
-  if (!cfg) return "This league doesn't bet Tickets, so there's nothing to pay out.";
+  const mi = await marketModeOf(slug);
+  const cfg = mi.payout;
+  if (!cfg) return mi.mode === "prize" ? "Link this league to its Discord server first (/link)." : "This league doesn't bet Tickets, so there's nothing to pay out.";
   const state = lg.settings?.marketChannels as MarketChannels | undefined;
   if (!state?.categoryId) return "Set up the Markets category first with /marketchannels.";
   const d = await getLeagueData(slug);
   if (!d) return "No league data yet.";
   const book = marketBook(d);
+  await settlePrizeBooksAndAward(lg.id, d, book);
   await settleFinished(lg.id, bookKey(d.season.year, true), d, book, true);
-  const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book, tickets: cfg, prev: state.payouts, title: `${d.season.title} (so far)` });
+  const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book, tickets: cfg, prev: state.payouts, title: `${d.season.title} (so far)`, prizeMode: mi.mode === "prize" });
   // lock the new channel first (Discord calls), then save in one short step
   const scratch: MarketChannels = { ...state, payouts: r.state };
   await lockMarketChannels(guildId, scratch, [r.state.channelId]).catch(() => "");
@@ -599,9 +616,9 @@ async function postOddsCharts(slug: string, d: LeagueData, markets: Market[], ch
 }
 
 /** Header + one message per bet line; only lines whose text or price changed are touched. Returns messages written. */
-async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Market[], tickets: boolean, gc: GameChannel, deadline = Infinity): Promise<{ n: number; done: boolean }> {
+async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Market[], cur: Cur, gc: GameChannel, deadline = Infinity): Promise<{ n: number; done: boolean }> {
   let n = 0;
-  const embed = gameEmbed(slug, d, g, markets, tickets);
+  const embed = gameEmbed(slug, d, g, markets, cur);
   const ed = gc.messageId ? await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [embed], components: [MY_BETS_ROW] }) : null;
   if (!ed || (!ed.ok && isGone(ed))) { const m = await dc("POST", `/channels/${gc.channelId}/messages`, { embeds: [embed], components: [MY_BETS_ROW], allowed_mentions: { parse: [] } }); gc.messageId = m.ok ? String(m.data.id) : null; n++; }
   gc.entries ||= {};
@@ -651,8 +668,8 @@ export async function postBet(slug: string, bet: { who: string; marketKey: strin
   const channel = gc?.channelId || state.feedChannelId;
   if (!channel) return;
   // Spell out what the bet locked in (Nick, 2026-11-14): stake, the price it got, and the fixed payout.
-  const unit = all.tickets ? 100 : 1;
-  const fmtMoney = (n: number) => (all.tickets ? `${Math.round(n).toLocaleString("en-US")} Tickets` : `$${n.toFixed(2)}`);
+  const unit = all.cur === "usd" ? 1 : 100;
+  const fmtMoney = (n: number) => (all.cur === "tickets" ? `${Math.round(n).toLocaleString("en-US")} Tickets` : all.cur === "chips" ? `${Math.round(n).toLocaleString("en-US")} chips` : `$${n.toFixed(2)}`);
   const sidePct = (yesP: number) => Math.round((bet.side === "yes" ? yesP : 1 - yesP) * 100);
   const sideName = bet.side === "yes" ? "Yes" : "No";
   const what = `**${sideName}** · ${bet.outcomeLabel}${gc ? "" : ` (${m?.title ?? bet.marketKey})`}`;
@@ -668,8 +685,8 @@ export async function postBet(slug: string, bet: { who: string; marketKey: strin
     // update every line whose price moved (linked prices move the other side and the player's other lines too)
     await refreshGameSettled(slug, lg.id, gameId, gc, all);
   } else {
-    if (state.feedChannelId && state.feedMessageId) await dc("PATCH", `/channels/${state.feedChannelId}/messages/${state.feedMessageId}`, { embeds: [feedEmbed(slug, all.markets, all.tickets)], components: [MY_BETS_ROW] });
-    if (state.futuresChannelId && futuresEntries(all.d, all.markets, all.tickets).some((e) => e.key === bet.marketKey)) await refreshForMarket(slug, bet.marketKey);
+    if (state.feedChannelId && state.feedMessageId) await dc("PATCH", `/channels/${state.feedChannelId}/messages/${state.feedMessageId}`, { embeds: [feedEmbed(slug, all.markets, all.cur)], components: [MY_BETS_ROW] });
+    if (state.futuresChannelId && futuresEntries(all.d, all.markets, all.cur).some((e) => e.key === bet.marketKey)) await refreshForMarket(slug, bet.marketKey);
   }
 }
 
@@ -692,7 +709,7 @@ async function refreshGameSettled(slug: string, leagueId: string, gameId: number
   for (let round = 0; round < 3; round++) {
     const g = all.d.games.find((x) => x.id === gameId);
     if (!g) return;
-    await fillGameChannel(slug, all.d, g, all.markets, all.tickets, gc);
+    await fillGameChannel(slug, all.d, g, all.markets, all.cur, gc);
     await saveEntrySigs(leagueId, gameId, gc);
     const next = await loadAll(slug);
     if (!next) return;
@@ -712,11 +729,11 @@ export async function refreshForMarket(slug: string, marketKey: string) {
   if (!lg || !state || !process.env.DISCORD_BOT_TOKEN) return;
   let all = await loadAll(slug);
   for (let round = 0; all && round < 3; round++) {
-    const changed = await fillFutures(all.d, all.markets, all.tickets, state);
-    if (state.feedChannelId && state.feedMessageId && round === 0) await dc("PATCH", `/channels/${state.feedChannelId}/messages/${state.feedMessageId}`, { embeds: [feedEmbed(slug, all.markets, all.tickets)], components: [MY_BETS_ROW] });
+    const changed = await fillFutures(all.d, all.markets, all.cur, state);
+    if (state.feedChannelId && state.feedMessageId && round === 0) await dc("PATCH", `/channels/${state.feedChannelId}/messages/${state.feedMessageId}`, { embeds: [feedEmbed(slug, all.markets, all.cur)], components: [MY_BETS_ROW] });
     if (changed) await saveFutures(lg.id, state);
     const next = await loadAll(slug);
-    if (!next || futuresEntries(next.d, next.markets, next.tickets).every((e) => !state.futures?.[e.key] || state.futures[e.key].sig === sigOf(e))) return;
+    if (!next || futuresEntries(next.d, next.markets, next.cur).every((e) => !state.futures?.[e.key] || state.futures[e.key].sig === sigOf(e))) return;
     all = next;
   }
 }
@@ -743,7 +760,7 @@ async function saveFutures(leagueId: string, st: MarketChannels) {
 
 /** #how-it-works (Nick, 2026-12-06): made if missing, then each guide message is edited only when its text
  *  changed (caps, house rules or currency). Returns how many messages were posted or edited. */
-async function fillGuide(slug: string, leagueId: string, guildId: string, state: MarketChannels, tickets: boolean): Promise<number> {
+async function fillGuide(slug: string, leagueId: string, guildId: string, state: MarketChannels, tickets: boolean, mode: MarketMode = tickets ? "tickets" : "play"): Promise<number> {
   if (state.guideChannelId && (await surelyGone(state.guideChannelId))) { state.guideChannelId = undefined; state.guide = {}; }
   if (!state.guideChannelId) {
     const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "how-it-works", type: 0, parent_id: state.categoryId,
@@ -752,14 +769,15 @@ async function fillGuide(slug: string, leagueId: string, guildId: string, state:
     state.guideChannelId = String(ch.data.id); state.guide = {};
   }
   const [caps, eco] = await Promise.all([betCaps(leagueId, tickets), economyOf(leagueId)]);
-  const entries = guideEntries({ slug, appUrl: APP_URL, tickets, caps, eco });
+  const entries = guideEntries({ slug, appUrl: APP_URL, tickets, caps, eco, mode });
   state.guide ||= {};
   let n = 0;
-  // a section that no longer applies (e.g. Tickets turned off) is removed
-  for (const [k, have] of Object.entries(state.guide)) {
-    if (entries.some((e) => e.key === k)) continue;
-    await dc("DELETE", `/channels/${state.guideChannelId}/messages/${have.messageId}`);
-    delete state.guide[k];
+  // a different set of sections (switching Option A/B with /marketmode): start the channel over so they stay in order
+  const keys = entries.map((e) => e.key).join(",");
+  if (state.guideKeys !== keys) {
+    for (const have of Object.values(state.guide)) { await dc("DELETE", `/channels/${state.guideChannelId}/messages/${have.messageId}`); await sleep(250); }
+    state.guide = {};
+    state.guideKeys = keys;
   }
   for (const e of entries) {
     const sig = guideSig(e), have = state.guide[e.key];
@@ -783,9 +801,18 @@ export async function refreshMarketGuide(slug: string): Promise<void> {
     const fresh = await leagueBySlug(slug);
     const state = fresh?.settings?.marketChannels as MarketChannels | undefined;
     if (!fresh || !state?.categoryId) return "";
-    const tickets = Boolean(await ticketsConfig(slug).catch(() => null));
-    const n = await fillGuide(slug, fresh.id, guildId, state, tickets);
+    const mi = await marketModeOf(slug);
+    const n = await fillGuide(slug, fresh.id, guildId, state, Boolean(mi.tickets), mi.mode);
     if (n) await saveState(fresh.id, state);
     return "";
   });
+}
+
+/** Option B: a season-long pick, posted in #market-feed and #transactions (Nick, 2026-12-06). */
+export async function postPick(slug: string, p: { who: string; marketTitle: string; outcomeLabel: string; price: number; replaced: boolean }) {
+  const lg = await leagueBySlug(slug);
+  const state = lg?.settings?.marketChannels as MarketChannels | undefined;
+  if (!lg || !state || !process.env.DISCORD_BOT_TOKEN) return;
+  const text = `🔮 **${p.who}** picked **${p.outcomeLabel}** · ${p.marketTitle} at **${Math.round(p.price * 100)}%**${p.replaced ? " (changed pick)" : ""}`;
+  for (const ch of [state.feedChannelId, state.txChannelId]) if (ch) await dc("POST", `/channels/${ch}/messages`, { content: clip(text, 2000), allowed_mentions: { parse: [] } });
 }

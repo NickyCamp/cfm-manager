@@ -161,15 +161,27 @@ export function usePortfolio(slug: string, index: PriceIndex, shared?: SharedSta
     return { ok: true, text: `Cancelled ${n} ${sideName}: ${money(amount)} refunded.` };
   }, [slug, index, commit, shared, call, currency]);
 
+  /** Option B: pick an outcome of a season-long market (no stake; recorded with the odds and time). */
+  const pick = useCallback(async (m: string, o: string): Promise<TradeResult> => {
+    try {
+      const res = await fetch(`/api/leagues/${encodeURIComponent(slug)}/markets`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ market: m, outcome: o, kind: "pick" }) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) return { ok: false, text: j.error || "Couldn't record that pick." };
+      router.refresh();
+      return { ok: true, text: `Picked ${j.label} at ${Math.round(j.price * 100)}%${j.replaced ? " (replaces your earlier pick)" : ""}.` };
+    } catch { return { ok: false, text: "Couldn't reach the server." }; }
+  }, [slug, router]);
+
   const reset = useCallback(() => { if (!shared) commit(fresh()); }, [commit, shared]);
 
   const value = wallet ? wallet.positions.reduce((a, p) => a + sellValue(index, p.m, p.o, p.side, p.qty, p, unit, Boolean(shared), shared?.economy?.cashoutFee ?? 0), 0) : 0;
   return {
-    wallet, buy, sell, reset, value: round2(value), total: wallet ? round2(wallet.cash + value) : START_CASH, shared: Boolean(shared), canTrade, why,
-    leaderboard: shared?.leaderboard ?? [], currency, unit, fmt, needsLink, balanceError: shared?.balanceError, breakdown: shared?.ticketsBreakdown, economy: shared?.economy,
+    wallet, buy, sell, pick, reset, value: round2(value), total: wallet ? round2(wallet.cash + value) : START_CASH, shared: Boolean(shared), canTrade, why,
+    leaderboard: shared?.leaderboard ?? [], currency, unit, fmt, needsLink, balanceError: shared?.balanceError, breakdown: shared?.ticketsBreakdown, economy: shared?.economy, prize: shared?.prize,
   };
 }
 
-export const fmtAmount = (x: number, currency: "usd" | "tickets") =>
-  currency === "tickets" ? `${x < 0 ? "−" : ""}${Math.round(Math.abs(x)).toLocaleString("en-US")} Tickets` : money(x);
+export const fmtAmount = (x: number, currency: "usd" | "tickets" | "chips") =>
+  currency === "tickets" ? `${x < 0 ? "−" : ""}${Math.round(Math.abs(x)).toLocaleString("en-US")} Tickets`
+    : currency === "chips" ? `${x < 0 ? "−" : ""}${Math.round(Math.abs(x)).toLocaleString("en-US")} chips` : money(x);
 export const money = (x: number) => `${x < 0 ? "−" : ""}$${Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

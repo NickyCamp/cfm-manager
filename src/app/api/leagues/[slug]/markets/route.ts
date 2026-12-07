@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { marketsShared, marketsStatus, viewer } from "@/lib/marketStore";
-import { executeTrade } from "@/lib/marketTrade";
+import { executePick, executeTrade } from "@/lib/marketTrade";
 
 export const maxDuration = 30;
 
@@ -18,6 +18,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
   if (!v.userId) return NextResponse.json({ error: "Sign in to trade." }, { status: 401 });
   if (!v.member || !v.leagueId) return NextResponse.json({ error: "Only members of this league can trade." }, { status: 403 });
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  // Option B season-long picks (no stake)
+  if (body?.kind === "pick") {
+    const r = await executePick({ slug, leagueId: v.leagueId, userId: v.userId, market: String(body?.market ?? ""), outcome: String(body?.outcome ?? "") });
+    if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.status });
+    return NextResponse.json(r);
+  }
   const side = body?.side === "no" ? "no" : body?.side === "yes" ? "yes" : null;
   const kind = body?.kind === "sell" ? "sell" : body?.kind === "buy" ? "buy" : null;
   if (!side || !kind) return NextResponse.json({ error: "Bad request." }, { status: 400 });
