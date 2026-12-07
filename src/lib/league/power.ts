@@ -184,7 +184,7 @@ export type PowerRow = {
   score: number;           // 1–99 for display (50 = league average)
   tier: string;
   current: PowerPart & { season: TeamSeason | null };
-  history: PowerPart & { seasons: PowerHistory[]; titles: number; playoffs: number };
+  history: PowerPart & { seasons: PowerHistory[]; titles: number; playoffs: number; owner: string /* why earlier seasons don't count, "" if they all do */ };
   roster: PowerPart & { ovr: number };
   trend: { label: string; rank: number }[];
   note: string;
@@ -238,7 +238,14 @@ function combine(teams: Team[], cur: Map<number, TeamSeason>, hist: Map<number, 
  * The rankings. `current`: this season's games and team stats (the archive's copy merged with the
  * live data). `past`: every earlier season kept for the league.
  */
-export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: PowerSeasonInput[]): PowerRankings {
+/**
+ * History belongs to the user (Nick, 2026-12-07: the Saints' new user didn't win their Super Bowl).
+ * `historyFrom`: team id → the first past season its current user ran it (power-users.ts); earlier
+ * seasons don't count for that team. Infinity = no history (a new user or a CPU team). Missing = every season.
+ */
+export type HistoryOwners = Map<number, { from: number; why: string }>;
+
+export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: PowerSeasonInput[], owners: HistoryOwners = new Map()): PowerRankings {
   const teams = d.teams.filter((t) => t.id > 0);
   const ids = teams.map((t) => t.id);
   const pastSorted = past.filter((p) => p.year < current.year && p.games.some(fin)).sort((a, b) => b.year - a.year);
@@ -248,16 +255,18 @@ export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: Po
     year: p.year, rows: rateSeason(p, ids), weight: Math.max(HISTORY_FLOOR, HISTORY_DECAY ** i),
   }));
   const histRaw = new Map<number, number>();
+  const counts = (teamId: number, year: number) => year >= (owners.get(teamId)?.from ?? -Infinity);
   for (const t of teams) {
     let s = 0, w = 0;
     for (const h of histRows) {
       const r = h.rows.get(t.id);
-      if (!r?.gp) continue;
+      if (!r?.gp || !counts(t.id, h.year)) continue;
       s += h.weight * r.score; w += h.weight;
     }
-    histRaw.set(t.id, w ? s / w : 0);
+    if (w) histRaw.set(t.id, s / w);
   }
   const hasHistory = histRows.length > 0;
+  // standardized over teams whose user has history; the rest sit at league average (0)
   const histZ = zScores(histRaw);
   const rosterZ = zScores(new Map(teams.map((t) => [t.id, t.ovr])));
 
@@ -284,14 +293,15 @@ export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: Po
   const byId = new Map(teams.map((t) => [t.id, t]));
   const rank = (m: Map<number, number>) => new Map([...m].sort((a, b) => b[1] - a[1]).map(([id], i) => [id, i + 1]));
   const curRank = rank(now.curZ), histRank = rank(histZ), rosterRank = rank(rosterZ);
-  const lastChamp = histRows[0] ? [...histRows[0].rows.values()].find((r) => r.champ)?.id : undefined;
+  const champ0 = histRows[0] ? [...histRows[0].rows.values()].find((r) => r.champ)?.id : undefined;
+  const lastChamp = champ0 != null && counts(champ0, histRows[0].year) ? champ0 : undefined;
 
   const rows: PowerRow[] = now.ranked.map((r, i) => {
     const t = byId.get(r.id)!;
     const season = cur.get(t.id) ?? null;
     const seasons: PowerHistory[] = histRows.flatMap((h) => {
       const x = h.rows.get(t.id);
-      return x?.gp ? [{ year: h.year, w: x.w, l: x.l, t: x.t, pw: x.pw, pl: x.pl, srs: x.srs, rank: x.rank, finish: x.finish || "Missed playoffs", champ: x.champ, weight: h.weight }] : [];
+      return x?.gp && counts(t.id, h.year) ? [{ year: h.year, w: x.w, l: x.l, t: x.t, pw: x.pw, pl: x.pl, srs: x.srs, rank: x.rank, finish: x.finish || "Missed playoffs", champ: x.champ, weight: h.weight }] : [];
     });
     const row: PowerRow = {
       team: t,
@@ -301,7 +311,7 @@ export function powerRankings(d: LeagueData, current: PowerSeasonInput, past: Po
       score: displayScore(r.z),
       tier: tierOf(r.z),
       current: { z: now.curZ.get(t.id) ?? 0, rank: curRank.get(t.id) ?? 0, season: season?.gp ? season : null },
-      history: { z: histZ.get(t.id) ?? 0, rank: histRank.get(t.id) ?? 0, seasons, titles: seasons.filter((s) => s.champ).length, playoffs: seasons.filter((s) => s.finish !== "Missed playoffs").length },
+      history: { z: histZ.get(t.id) ?? 0, rank: histRank.get(t.id) ?? 0, seasons, owner: owners.get(t.id)?.why ?? "", titles: seasons.filter((s) => s.champ).length, playoffs: seasons.filter((s) => s.finish !== "Missed playoffs").length },
       roster: { z: rosterZ.get(t.id) ?? 0, rank: rosterRank.get(t.id) ?? 0, ovr: t.ovr },
       trend: trend.get(t.id)!,
       note: "",
@@ -342,6 +352,7 @@ function noteFor(r: PowerRow, cur: Map<number, TeamSeason>, lastChamp: number | 
   if (r.history.titles >= 2) return `${r.history.titles} titles this cycle`;
   if (s && best((x) => x.sos) === r.team.id && s.gp >= 3) return "Toughest schedule so far";
   if (r.roster.rank === 1) return "Highest-rated roster in the league";
+  if (r.history.owner && !r.history.seasons.length && r.team.user) return "New user: no league history yet";
   return "";
 }
 

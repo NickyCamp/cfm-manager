@@ -5,7 +5,8 @@
 
 import type { Game, LeagueData, Week } from "./types";
 
-export type ArchivedTeam = { id: number; abbr: string; city: string; name: string; primary: string };
+/** user: who ran the team (EA account; the last one seen that season), saved from 2026-12-07 on for power rankings. */
+export type ArchivedTeam = { id: number; abbr: string; city: string; name: string; primary: string; user?: string };
 export type ArchivedSeason = { year: number; savedAt: string; teams: ArchivedTeam[]; weeks: Week[]; games: Game[] };
 /** seeded: years a one-time import (scripts/season-seeds/) was applied for. */
 export type SeasonArchive = { version: 1; seasons: Record<string, ArchivedSeason>; seeded?: number[] };
@@ -24,7 +25,7 @@ export function archiveSeason(a: SeasonArchive | null, d: LeagueData): SeasonArc
   out.seasons[year] = mergeArchived(old, {
     year: d.season.year,
     savedAt: d.pulledAt,
-    teams: d.teams.map((t) => ({ id: t.id, abbr: t.abbr, city: t.city, name: t.name, primary: t.primary })),
+    teams: d.teams.map((t) => ({ id: t.id, abbr: t.abbr, city: t.city, name: t.name, primary: t.primary, ...(t.user ? { user: t.user } : {}) })),
     weeks: d.weeks,
     games,
   });
@@ -47,7 +48,8 @@ export function mergeArchived(under: ArchivedSeason | undefined, over: ArchivedS
     weeks.set(k, was && was.games > w.games ? { ...was, title: w.title || was.title } : w);
   }
   const teams = new Map(under.teams.map((t) => [t.id, t]));
-  for (const t of over.teams) teams.set(t.id, t);
+  // a team that ends the season as a CPU keeps the user who ran it
+  for (const t of over.teams) teams.set(t.id, { ...t, ...(t.user ?? teams.get(t.id)?.user ? { user: t.user ?? teams.get(t.id)?.user } : {}) });
   return {
     ...over,
     teams: [...teams.values()],

@@ -233,7 +233,7 @@ export async function renderPowerTeam(pr: PowerRankings, r: PowerRow, leagueName
       <div style={{ display: "flex", flexDirection: "column", padding: "12px 32px 0" }}>
         <PartBar label="This season" color={CUR} weight={pr.weights.current} rank={s ? r.current.rank : 0} z={r.current.z} detail={s ? `SRS ${sign(s.srs)} · ${s.gp} games` : "no games yet"} />
         <PartBar label="History" color={HIST} weight={pr.weights.history} rank={pr.historyYears.length ? r.history.rank : 0} z={r.history.z}
-          detail={seasons.length ? `${seasons.length} season${seasons.length > 1 ? "s" : ""} · ${r.history.playoffs} playoff trip${r.history.playoffs === 1 ? "" : "s"}${r.history.titles ? ` · ${r.history.titles} title${r.history.titles > 1 ? "s" : ""}` : ""}` : "no earlier seasons"} />
+          detail={!seasons.length && r.history.owner ? "new user: none yet" : seasons.length ? `${seasons.length} season${seasons.length > 1 ? "s" : ""} · ${r.history.playoffs} playoff trip${r.history.playoffs === 1 ? "" : "s"}${r.history.titles ? ` · ${r.history.titles} title${r.history.titles > 1 ? "s" : ""}` : ""}` : "no earlier seasons"} />
         <PartBar label="Roster" color={ROS} weight={pr.weights.roster} rank={r.roster.rank} z={r.roster.z} detail={`${r.roster.ovr} team overall`} />
       </div>
       <div style={{ display: "flex", flexDirection: "column", padding: "18px 32px 0" }}>
@@ -252,7 +252,8 @@ export async function renderPowerTeam(pr: PowerRankings, r: PowerRow, leagueName
         </div>
         <div style={{ flex: 1, display: "flex", flexDirection: "column", backgroundColor: PANEL, border: `1px solid ${LINE}`, borderRadius: 14, padding: "14px 20px" }}>
           <span style={{ fontSize: 22, fontWeight: 800, marginBottom: 6 }}>{`History${r.history.titles ? ` · ${r.history.titles} title${r.history.titles > 1 ? "s" : ""}` : ""}`}</span>
-          {!seasons.length && <span style={{ fontSize: 20, fontWeight: 700, color: SOFT }}>No earlier seasons saved for this league yet.</span>}
+          {!seasons.length && <span style={{ fontSize: 20, fontWeight: 700, color: SOFT }}>{r.history.owner ? "No earlier seasons with this user yet." : "No earlier seasons saved for this league yet."}</span>}
+          {r.history.owner && <span style={{ fontSize: 17, fontWeight: 700, color: SOFT, marginTop: 6 }}>{r.history.owner}</span>}
           {histShown.map((h) => (
             <div key={h.year} style={{ display: "flex", alignItems: "center", height: 40, borderBottom: `1px solid ${LINE}` }}>
               <span style={{ width: 62, fontSize: 22, fontWeight: 800, color: h.champ ? MEDAL[0] : INK }}>{h.year}</span>

@@ -160,7 +160,8 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
                             </li>
                           ))}
                         </ul>
-                      ) : <p className="muted small">No earlier seasons saved for this league yet.</p>}
+                      ) : <p className="muted small">{r.history.owner ? "No earlier seasons with this user yet." : "No earlier seasons saved for this league yet."}</p>}
+                      {r.history.owner && <p className="muted small">{r.history.owner}.</p>}
                       <p className="small"><Link href={`/l/${slug}/teams/${r.team.abbr.toLowerCase()}`}>Team page →</Link></p>
                     </div>
                   </div>
@@ -175,7 +176,7 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
           <ul>
             <li><strong>This season:</strong> schedule-adjusted point margin (SRS: margin plus the strength of everyone you played; blowouts count up to {MARGIN_CAP}), win %, points-based expected win %, yards per game differential, turnover margin and the last 4 games, plus credit for every playoff win. Regular season and playoffs, every game Madden has a final for.</li>
             <li><strong>Simmed games</strong> (EA sims and admin forces) count {pct(SIM_WEIGHT)} as much as played games in every stat and in playoff credit, so a sim doesn&apos;t make a user look much better or worse. Records still show every game. Past seasons are treated the same way.</li>
-            <li><strong>History:</strong> every earlier season this league has saved, rated the same way, with playoff runs and Super Bowl titles on top. Last season counts fully, the one before {pct(HISTORY_DECAY)}, then less each year, but never under {pct(HISTORY_FLOOR)}, so the whole Madden cycle stays in it.</li>
+            <li><strong>History:</strong> every earlier season the team&apos;s <em>current user</em> ran it (a new user doesn&apos;t inherit the old user&apos;s seasons or titles; CPU teams have none), rated the same way, with playoff runs and Super Bowl titles on top. Last season counts fully, the one before {pct(HISTORY_DECAY)}, then less each year, but never under {pct(HISTORY_FLOOR)}, so the whole Madden cycle stays in it.</li>
             <li><strong>Roster:</strong> Madden&apos;s team overall.</li>
             <li>The season&apos;s share grows as games are played (about half by Week 4, ~70% by the end); before Week 1 it&apos;s all history and roster. The trend line is each week&apos;s rank (top = 1st).</li>
             <li>Tiers by power score: {TIERS.map(([min, label]) => (Number.isFinite(min) ? `${label} ${Math.round(50 + 16 * min)}+` : label)).join(" · ")}. 50 is league average.</li>
