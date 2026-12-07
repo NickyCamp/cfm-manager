@@ -4,7 +4,7 @@
 // Satori (next/og), same dark style as /stats. Lines are inline SVG.
 import { ImageResponse } from "next/og";
 import type { Team } from "../league/types";
-import { lineColor, type PowerRankings, type PowerRow } from "../league/power";
+import { SIM_WEIGHT, lineColor, type PowerRankings, type PowerRow } from "../league/power";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
 
@@ -133,7 +133,7 @@ export async function renderPower(pr: PowerRankings, leagueName: string, mark?: 
         })}
       </div>
       <div style={{ display: "flex", marginTop: "auto", padding: "12px 32px 18px", fontSize: 17, fontWeight: 700, color: SOFT }}>
-        {`Power 50 = league average · Szn/Hist/Rost = rank in each part · history: ${hy.length ? `${hy.length === 1 ? hy[0] : `${hy.at(-1)}–${hy[0]}`}, newest counts most` : "no earlier seasons saved yet"} · trend: rank by week`}
+        {`Power 50 = league average · simmed games count ${pct(SIM_WEIGHT)} · Szn/Hist/Rost = rank in each part · history: ${hy.length ? `${hy.length === 1 ? hy[0] : `${hy.at(-1)}–${hy[0]}`}, newest counts most` : "no earlier seasons saved yet"} · trend: rank by week`}
       </div>
     </div>
   );
@@ -193,6 +193,7 @@ export async function renderPowerTeam(pr: PowerRankings, r: PowerRow, leagueName
   const seasons = r.history.seasons;
   const stats: [string, string][] = s ? [
     ["Record", `${rec(s.w, s.l, s.t)}${s.pw + s.pl ? ` (${s.pw}-${s.pl} playoffs)` : ""}`],
+    ["Simmed games", s.sims ? `${s.sims} (count ${pct(SIM_WEIGHT)})` : "None"],
     ["Points", `${s.pf}–${s.pa}`],
     ["Adj. margin (SRS)", sign(s.srs)],
     ["Schedule (SOS)", sign(s.sos)],
@@ -264,7 +265,7 @@ export async function renderPowerTeam(pr: PowerRankings, r: PowerRow, leagueName
         </div>
       </div>
       <div style={{ display: "flex", marginTop: "auto", padding: "12px 32px 18px", fontSize: 17, fontWeight: 700, color: SOFT }}>
-        {"Power 50 = league average · history: each past season's rank and how much it counts now"}
+        {`Power 50 = league average · simmed games count ${pct(SIM_WEIGHT)} · history: each past season's rank and how much it counts now`}
       </div>
     </div>
   );
