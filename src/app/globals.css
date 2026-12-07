@@ -1429,6 +1429,7 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .mk-port-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .mk-port-head h3 { margin: 0; }
 /* Option B weekly balances (2026-12-06) */
+.mk-prize-chart { display: block; width: 100%; max-width: 560px; height: auto; border-radius: 10px; margin: 8px 0; }
 .mk-prize-table { border-collapse: collapse; margin: 6px 0; font-variant-numeric: tabular-nums; }
 .mk-prize-table th, .mk-prize-table td { padding: 3px 14px 3px 0; text-align: left; }
 .mk-prize-table th { font-size: 0.8em; opacity: 0.7; }

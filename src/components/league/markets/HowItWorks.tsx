@@ -101,6 +101,8 @@ function PrizeHowItWorks({ slug, shared }: { slug: string; shared: SharedState }
         <section>
           <h4>Profit turns into Tickets</h4>
           <p>Once all of a week&apos;s games are final, your profit (balance after every bet settles, minus {n(PRIZE_START)}) becomes a Ticket prize in steps of 500, capped at <strong>{n(PRIZE_CAP)} Tickets per person per week</strong>. Chips you never bet count for nothing; a loss costs you no Tickets.</p>
+          {/* eslint-disable-next-line @next/next/no-img-element -- the bot's chart image, same as #how-it-works */}
+          <img className="mk-prize-chart" src="/api/discord/guide-chart?k=ladder&m=prize&v=2" alt="Every prize step: profit for the week and the Tickets it pays, from +1,100 chips for 500 Tickets to +120,000 chips for 15,000" width={1000} height={1050} loading="lazy" />
           <table className="mk-prize-table"><thead><tr><th>Profit for the week</th><th>Prize</th></tr></thead>
             <tbody>{rows.map((r) => <tr key={r.tickets}><td>+{n(r.profit)} chips</td><td>{n(r.tickets)} Tickets</td></tr>)}</tbody>
           </table>
