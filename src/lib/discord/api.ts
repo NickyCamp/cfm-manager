@@ -31,6 +31,7 @@ export type Message = {
   event?: AlertEvent;  // our tag: which kind of update post this is (alert videos)
   video?: AlertVideo;  // our tag: an alert video to attach to a command reply
   followUp?: () => Promise<Message | null>; // our tag: run after the reply is shown, then edit it again (/sync)
+  file?: FileUpload;   // our tag: a picture drawn here and attached (embed image: attachment://<filename>)
 };
 
 /** League events a server can attach a video to (/alertvideo). */
@@ -54,8 +55,8 @@ export const clip = (s: string, max: number) => (s.length <= max ? s : s.slice(0
 
 /** Keeps every embed within Discord's limits (fields ≤1024, description ≤4096, 25 fields). */
 export function tidy(msg: Message): Message {
-  const { event: _event, video: _video, followUp: _followUp, ...m } = msg; // our own tags, not Discord's
-  void _event; void _video; void _followUp;
+  const { event: _event, video: _video, followUp: _followUp, file: _file, ...m } = msg; // our own tags, not Discord's
+  void _event; void _video; void _followUp; void _file;
   return {
     ...m,
     // No pings unless a message opts in (e.g. the /notify advance post pings @everyone).
