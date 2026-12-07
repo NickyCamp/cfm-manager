@@ -32,7 +32,7 @@ const STATS_BY = { type: STRING, name: "by", description: "Players (top 10, defa
 
 // /league's "more" box: the commands that don't have a box of their own (they read the player/team/week/year boxes).
 export const LEAGUE_MORE: [string, string][] = [
-  ["standings", "Standings"], ["playoffs", "Playoff picture"], ["scores", "Scores (week box)"], ["schedule", "Schedule (team or week box)"], ["cap", "League cap space (year box)"],
+  ["standings", "Standings"], ["playoffs", "Playoff picture"], ["power", "Power rankings (team box for one team)"], ["scores", "Scores (week box)"], ["schedule", "Schedule (team or week box)"], ["cap", "League cap space (year box)"],
   ["gamelog", "Game log (player box, year box)"], ["yearlog", "Stats by year (player box)"], ["rookie", "Top rookies (team box)"], ["expiring", "Expiring contracts (team box)"], ["funfact", "Fun fact (player or team box)"], ["pack", "Open a pack"],
   ["packs", "Pack leaderboard"], ["sync", "Sync now (pull from EA)"], ["info", "League info and links"],
 ];
@@ -157,6 +157,8 @@ const PLAIN = [
   { name: "sync", description: "Pull the latest league data from EA now (once every 15 minutes per league)", ...ANYWHERE },
   { name: "standings", description: "Division standings", ...ANYWHERE },
   { name: "playoffs", description: "Playoff picture with NFL tiebreakers", ...ANYWHERE },
+  // /power (Nick, 2026-12-07): every season's stats plus earlier seasons, as a chart.
+  { name: "power", description: "Power rankings chart: this season's stats plus every earlier season; pick a team for its breakdown", ...ANYWHERE, options: [{ ...team(false), description: "One team's breakdown (start typing); leave empty for all 32" }] },
   {
     // Streams (Nick, 2026-11-22): /streamlink links yours, /live posts yours, /redzone lists who's live.
     name: "streamlink",

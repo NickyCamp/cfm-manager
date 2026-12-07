@@ -17,7 +17,8 @@ import { leagueCap, projectedLeagueCap } from "@/lib/league/cap";
 import { playoffPicture, recText } from "@/lib/league/playoffs";
 import { askCapHits, recommend, type MarketPlayer } from "@/lib/league/recommend";
 import { standInArt } from "@/lib/league/headshots";
-import { amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, statsImageUrl } from "./cardLink";
+import { amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, powerImageUrl, statsImageUrl } from "./cardLink";
+import { getPowerRankings } from "../league/power-load";
 import { ODDS, PACK_SIZE, RARITY, cardPoints, luckLabel, openPack, packHits, recordTopPack } from "./packs";
 import { loadPackStats, savePackStats } from "./packStore";
 import { DISCORD_POS_GROUPS, findSortRating, sortRatingChoices, type PlayerSort } from "./posGroups";
@@ -290,13 +291,42 @@ async function compareCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: 
   }] };
 }
 
+// /power (Nick, 2026-12-07): power rankings as a picture; a team gets its breakdown.
+async function powerCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (path?: string) => string, footer: Embed["footer"], base: string): Promise<Message> {
+  const v = opt(i, "team");
+  const t = v != null && v !== "" ? findTeam(d, v) : undefined;
+  if (v != null && v !== "" && !t) return reply("No team by that name.");
+  const pr = await getPowerRankings(lg.slug);
+  if (!pr) return reply(`${lg.name} hasn't finished its first sync yet.`);
+  const hy = pr.historyYears;
+  const hist = hy.length ? `history ${hy.length === 1 ? hy[0] : `${hy.at(-1)}–${hy[0]}`}` : "no earlier seasons saved yet";
+  const mix = `${pr.weights.current ? `this season ${Math.round(pr.weights.current * 100)}% · ` : ""}${hy.length ? `history ${Math.round(pr.weights.history * 100)}% · ` : ""}roster ${Math.round(pr.weights.roster * 100)}%`;
+  const v2 = `${d.pulledAt}|${hy.join(",")}`;
+  if (t) {
+    const r = pr.rows.find((x) => x.team.id === t.id);
+    if (!r) return reply("That team isn't in the rankings.");
+    const move = r.prev == null || r.prev === r.rank ? "" : r.prev > r.rank ? ` (up ${r.prev - r.rank})` : ` (down ${r.rank - r.prev})`;
+    return { embeds: [{
+      title: `Power Rankings: #${r.rank} ${t.city} ${t.name}`, url: url("/power"), color: hexColor(t.primary), footer,
+      description: `**${r.score}** power · ${r.tier}${move} · ${pr.year} ${pr.asOf}${r.note ? `\n${r.note}` : ""}`,
+      image: { url: powerImageUrl(base, lg.slug, t.id, v2) },
+    }] };
+  }
+  const top = pr.rows.slice(0, 3).map((r) => `**${r.rank}.** ${r.team.city} ${r.team.name} (${r.score})`).join(" · ");
+  return { embeds: [{
+    title: `Power Rankings · ${pr.year} ${pr.asOf}`, url: url("/power"), color: BRAND, footer,
+    description: `${top}\n-# ${mix} · ${hist} · \`/power team:\` for one team's breakdown`,
+    image: { url: powerImageUrl(base, lg.slug, undefined, v2) },
+  }] };
+}
+
 // ---------- /league: the same commands for any league you're in ----------
 
-const LEAGUE_PICK_CMDS = new Set(["player", "gamelog", "yearlog", "contract", "cap", "team", "players", "rookie", "expiring", "tws", "stats", "funfact", "standings", "playoffs", "scores", "schedule", "pack", "packs", "sync", "info"]);
+const LEAGUE_PICK_CMDS = new Set(["player", "gamelog", "yearlog", "contract", "cap", "team", "players", "rookie", "expiring", "tws", "stats", "funfact", "standings", "playoffs", "power", "scores", "schedule", "pack", "packs", "sync", "info"]);
 // Boxes that are a command themselves, and which plain-command option their value becomes.
 const BOX_CMDS: [box: string, cmd: string, as: string][] = [["tws", "tws", "team"], ["stats", "stats", "category"], ["cap", "cap", "team"], ["contract", "contract", "player"], ["player", "player", "player"], ["team", "team", "team"]];
 // Which helper boxes each command also reads.
-const EXTRA: Record<string, string[]> = { players: ["group", "dev", "rating", "order"], tws: ["week", "preseason"], stats: ["team", "by"], cap: ["year"], scores: ["week"], schedule: ["team", "week"], rookie: ["team", "year"], expiring: ["team"], funfact: ["player", "team"], gamelog: ["player", "year"], yearlog: ["player"] };
+const EXTRA: Record<string, string[]> = { players: ["group", "dev", "rating", "order"], tws: ["week", "preseason"], stats: ["team", "by"], power: ["team"], cap: ["year"], scores: ["week"], schedule: ["team", "week"], rookie: ["team", "year"], expiring: ["team"], funfact: ["player", "team"], gamelog: ["player", "year"], yearlog: ["player"] };
 
 /**
  * /league league:<slug> <box>:<value> …  →  the plain command with its own options, plus the picked league.
@@ -736,6 +766,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     }
     case "standings": return { embeds: [standingsEmbed(d, url, footer)] };
     case "playoffs": return { embeds: [playoffsEmbed(d, url, footer)] };
+    case "power": return powerCmd(i, lg, d, url, footer, base);
     case "streamlink": return streamLinkCmd(i, lg, d, url);
     case "live": return liveCmd(i, lg, d);
     case "redzone": return redzoneCmd(lg, d, url, footer);

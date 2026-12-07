@@ -1,0 +1,46 @@
+// Gathers every season a league has kept and builds its power rankings (power.ts).
+// Used by the Power Rankings tab and the Discord /power picture.
+
+import { cache } from "react";
+import { getLeagueData, getLeagueSeasons, getSeasonStats } from "./load";
+import { powerRankings, type PowerRankings, type PowerSeasonInput } from "./power";
+import type { Game, LeagueData, TeamGame } from "./types";
+
+function mergeGames(under: Game[], over: Game[]): Game[] {
+  const m = new Map(under.map((g) => [g.id, g]));
+  for (const g of over) {
+    const was = m.get(g.id);
+    if (was?.final && !g.final) continue; // offseason pulls can list a final as unplayed
+    m.set(g.id, g);
+  }
+  return [...m.values()];
+}
+
+function mergeTeamGames(under: TeamGame[], over: TeamGame[]): TeamGame[] {
+  const m = new Map(under.map((x) => [`${x.g}:${x.t}`, x]));
+  for (const x of over) m.set(`${x.g}:${x.t}`, x);
+  return [...m.values()];
+}
+
+/** This season (the archived copy merged with the live data) and every earlier season. */
+export async function powerInputs(slug: string, d: LeagueData): Promise<{ current: PowerSeasonInput; past: PowerSeasonInput[] }> {
+  const arc = await getLeagueSeasons(slug);
+  const year = d.season.year;
+  const years = Object.keys(arc?.seasons ?? {}).map(Number).filter((y) => y && y < year);
+  const [curStats, ...pastStats] = await Promise.all([getSeasonStats(slug, year), ...years.map((y) => getSeasonStats(slug, y))]);
+  const current: PowerSeasonInput = {
+    year,
+    games: mergeGames(arc?.seasons[String(year)]?.games ?? [], d.games),
+    teamGames: mergeTeamGames(curStats?.teamGames ?? [], d.teamGames),
+  };
+  const past = years.map((y, i) => ({ year: y, games: arc!.seasons[String(y)].games, teamGames: pastStats[i]?.teamGames ?? [] }));
+  return { current, past };
+}
+
+/** The league's power rankings right now, or null before its first sync. */
+export const getPowerRankings = cache(async (slug: string): Promise<PowerRankings | null> => {
+  const d = await getLeagueData(slug);
+  if (!d) return null;
+  const { current, past } = await powerInputs(slug, d);
+  return powerRankings(d, current, past);
+});
