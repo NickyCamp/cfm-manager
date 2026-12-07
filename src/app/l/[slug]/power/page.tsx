@@ -1,14 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getPowerRankings } from "@/lib/league/power-load";
-import { CURRENT_SHARE, MARGIN_CAP, ROSTER_SHARE, SIM_WEIGHT, TIERS, lineColor, type PowerRow } from "@/lib/league/power";
+import { CURRENT_SHARE, ROSTER_SHARE, SIM_WEIGHT, TIERS, lineColor, type PowerRow } from "@/lib/league/power";
 import { NoData, TeamBadge } from "@/components/league/bits";
 
 export const metadata: Metadata = { title: "Power Rankings" };
 type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ team?: string }> };
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
-const sign = (x: number, digits = 1) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(x).toFixed(digits)}`;
 const ord = (n: number) => {
   const t = n % 100, o = n % 10;
   return `${n}${t >= 11 && t <= 13 ? "th" : o === 1 ? "st" : o === 2 ? "nd" : o === 3 ? "rd" : "th"}`;
@@ -61,6 +60,8 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
   // ?team=sea (Nick, 2026-12-07): one team's power ranking instead of the whole list.
   const one = teamQ ? pr.rows.find((r) => r.team.abbr.toLowerCase() === teamQ.toLowerCase()) : undefined;
   const shown = one ? [one] : pr.rows;
+  const byTeam = new Map(pr.rows.map((x) => [x.team.id, x]));
+  const opp = (id: number) => { const o = byTeam.get(id); return o ? `${o.team.abbr} (No. ${o.rank})` : "?"; };
   const histSpan = hy.length ? (hy.length === 1 ? `${hy[0]}` : `${hy.at(-1)}–${hy[0]}`) : "";
 
   return (
@@ -136,14 +137,13 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
                       {s ? (
                         <dl className="pr-stats">
                           <div><dt>Record</dt><dd>{rec(s.w, s.l, s.t)}{s.pw + s.pl ? ` (${s.pw}-${s.pl} playoffs)` : ""}</dd></div>
+                          <div><dt>Vs users (counted)</dt><dd>{rec(s.uw, s.ul, s.ut)}</dd></div>
+                          <div><dt>Results rating</dt><dd title="Wins and losses weighed by each opponent's own rating; .500 is average">{s.gp ? s.rating.toFixed(3).replace(/^0/, "") : "—"}</dd></div>
+                          <div><dt>Opponents&apos; rating</dt><dd>{s.gp ? s.sos.toFixed(3).replace(/^0/, "") : "—"}</dd></div>
+                          <div><dt>Games vs CPU</dt><dd>{s.cpuGames ? `${s.cpuGames} (not counted)` : "None"}</dd></div>
                           <div><dt>Simmed games</dt><dd>{s.sims ? `${s.sims} (count ${pct(SIM_WEIGHT)})` : "None"}</dd></div>
-                          <div><dt>Points</dt><dd>{s.pf}–{s.pa} ({sign((s.pf - s.pa) / s.gp)}/g)</dd></div>
-                          <div><dt>Adj. margin (SRS)</dt><dd>{sign(s.srs)}</dd></div>
-                          <div><dt>Schedule (SOS)</dt><dd>{sign(s.sos)}</dd></div>
-                          {s.yds != null && <div><dt>Yards diff / g</dt><dd>{sign(s.yds, 0)}</dd></div>}
-                          {s.to != null && <div><dt>Turnovers / g</dt><dd>{sign(s.to, 2)}</dd></div>}
-                          <div><dt>Last 4 (adj.)</dt><dd>{sign(s.form)}</dd></div>
-                          <div><dt>Roster OVR</dt><dd>{r.roster.ovr}</dd></div>
+                          <div><dt>Best wins</dt><dd>{r.current.key.best.length ? r.current.key.best.map((x) => opp(x.opp)).join(", ") : "—"}</dd></div>
+                          <div><dt>Worst losses</dt><dd>{r.current.key.worst.length ? r.current.key.worst.map((x) => opp(x.opp)).join(", ") : "—"}</dd></div>
                         </dl>
                       ) : <p className="muted small">No games yet. Roster overall {r.roster.ovr}.</p>}
                     </div>
@@ -160,7 +160,7 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
                             </li>
                           ))}
                         </ul>
-                      ) : <p className="muted small">{r.history.owner ? "No earlier seasons with this user yet." : "No earlier seasons saved for this league yet."}</p>}
+                      ) : !r.team.user ? null : <p className="muted small">{r.history.owner ? "No earlier seasons with this user yet." : "No earlier seasons saved for this league yet."}</p>}
                       {r.history.owner && <p className="muted small">{r.history.owner}.</p>}
                       <p className="small"><Link href={`/l/${slug}/teams/${r.team.abbr.toLowerCase()}`}>Team page →</Link></p>
                     </div>
@@ -174,9 +174,11 @@ export default async function PowerRankingsPage({ params, searchParams }: Props)
         <section className="panel pr-how">
           <h3>How it works</h3>
           <ul>
-            <li><strong>This season:</strong> schedule-adjusted point margin (SRS: margin plus the strength of everyone you played; blowouts count up to {MARGIN_CAP}), win %, points-based expected win %, yards per game differential, turnover margin and the last 4 games, plus credit for every playoff win. Regular season and playoffs, every game Madden has a final for.</li>
-            <li><strong>Simmed games</strong> (EA sims and admin forces) count {pct(SIM_WEIGHT)} as much as played games in every stat and in playoff credit, so a sim doesn&apos;t make a user look much better or worse. Records still show every game. Past seasons are treated the same way.</li>
-            <li><strong>History:</strong> every earlier season the team&apos;s <em>current user</em> ran it (a new user doesn&apos;t inherit the old user&apos;s seasons or titles; CPU teams have none), rated the same way, with playoff runs and Super Bowl titles on top. A season under another user counts as league average.</li>
+            <li><strong>Each season is rated on who you beat</strong>, not stats: wins and losses only, each weighed by the opponent&apos;s own rating, which comes from his wins and losses the same way (the Colley method, the old BCS computer rating). Beating a team that beats good teams counts a lot; losing to one costs little; losing to a weak team costs a lot. Regular season and playoffs.</li>
+            <li><strong>CPU teams don&apos;t count:</strong> a user&apos;s games against CPU teams are left out entirely, wins and losses. A CPU team is rated only on its games against users.</li>
+            <li><strong>Early in the season</strong> a team&apos;s rating leans on what was known before (his user&apos;s history and the roster) until he has about 4 games.</li>
+            <li><strong>Simmed games</strong> (EA sims and admin forces) count {pct(SIM_WEIGHT)} as much as played games, so a sim doesn&apos;t make a user look much better or worse. Records still show every game.</li>
+            <li><strong>History:</strong> every earlier season the team&apos;s <em>current user</em> ran it (a new user doesn&apos;t inherit the old user&apos;s seasons; CPU teams have none), rated the same way. A season under another user counts as league average.</li>
             <li><strong>Roster:</strong> Madden&apos;s team overall, {pct(ROSTER_SHARE)} of the ranking.</li>
             <li><strong>How the seasons split:</strong> the seasons make up {pct(1 - ROSTER_SHARE)} of the ranking. This season is {pct(CURRENT_SHARE)} of that and the earlier seasons split the other {pct(1 - CURRENT_SHARE)} evenly (two earlier seasons: 25% each; three: about 17% each). Before Week 1 the earlier seasons are all of it; with no earlier seasons, this season is. The trend line is each week&apos;s rank (top = 1st).</li>
             <li>Tiers by power score: {TIERS.map(([min, label]) => (Number.isFinite(min) ? `${label} ${Math.round(50 + 16 * min)}+` : label)).join(" · ")}. 50 is league average.</li>
