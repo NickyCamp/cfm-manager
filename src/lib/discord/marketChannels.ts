@@ -14,6 +14,7 @@ import { getLeagueData } from "@/lib/league/load";
 import { marketBook, marketWeekGames } from "@/lib/league/markets";
 import { chanceText, prices, type Market } from "@/lib/league/marketTypes";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
+import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, closeTimes, economyOf, fmtET, marketsForDiscord, settleFinished, type CloseRow } from "@/lib/marketStore";
 import { liveWeekCached } from "@/lib/eaLive";
 import { guideEntries, guideSig } from "./marketGuide";
@@ -21,7 +22,7 @@ import { marketModeOf, prizeRulesOf, type MarketMode } from "@/lib/marketMode";
 import { settlePrizeBooksAndAward } from "@/lib/prizes";
 import { bookKey } from "@/lib/tickets";
 import { postPayoutReport, type PayoutState } from "./payouts";
-import { discordOf, leagueBySlug } from "./links";
+import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
 import { BRAND, clip, hexColor, type Embed } from "./api";
 import { channelGone, dc, isGone, sleep } from "./rest";
 import { withLeagueLock } from "./lock";
@@ -62,11 +63,64 @@ export type MarketChannels = {
   games: Record<string, GameChannel>;
 };
 
-async function saveState(leagueId: string, state: MarketChannels | null) {
+// The game channels (state.games) live in their own table, market_game_channels, one row per game
+// (Nick, 2026-12-07): with a message id for every bet line they were ~190 KB of the league's settings,
+// and settings is read on every Discord command and page, which ate the free Supabase egress.
+// leagues.settings.marketChannels keeps everything else (category, feed, futures, guide, payouts...).
+const GAMES_TABLE = "market_game_channels";
+type StoredMarketChannels = Omit<MarketChannels, "games"> & { games?: Record<string, GameChannel> };
+
+/** The league's Markets state with its game channels loaded. Games still kept in settings (before the
+ *  move) are moved to the table first. Throws if the table can't be read: treating that as "no game
+ *  channels" would make the next sync create duplicates and drop the saved ones. */
+async function readState(lg: LinkedLeague | null | undefined): Promise<MarketChannels | undefined> {
+  const stored = lg?.settings?.marketChannels as StoredMarketChannels | undefined;
+  if (!lg || !stored) return undefined;
+  const db = supabaseAdmin();
+  if (stored.games && Object.keys(stored.games).length) await moveLegacyGames(lg.id, stored.games);
+  const { data, error } = await db.from(GAMES_TABLE).select("game_id, data").eq("league_id", lg.id);
+  if (error) throw new Error(`Couldn't read the Markets game channels: ${error.message}`);
+  const games = Object.fromEntries((data || []).map((r) => [String(r.game_id), r.data as GameChannel]));
+  return { ...stored, games };
+}
+
+async function moveLegacyGames(leagueId: string, games: Record<string, GameChannel>) {
+  const now = new Date().toISOString();
+  const rows = Object.entries(games).map(([game_id, data]) => ({ league_id: leagueId, game_id, data, updated_at: now }));
+  const { error } = await supabaseAdmin().from(GAMES_TABLE).upsert(rows);
+  if (error) throw new Error(`Couldn't move the Markets game channels: ${error.message}`);
   await updateLeagueSettings(leagueId, (settings) => {
-    if (state) settings.marketChannels = state; else delete settings.marketChannels;
+    const mc = settings.marketChannels as StoredMarketChannels | undefined;
+    if (!mc?.games) return null;
+    delete mc.games;
     return settings;
   });
+}
+
+/** Saves the whole state: the game channels to their table (rows for games no longer kept are deleted),
+ *  everything else to settings.marketChannels. `state` must come from readState (games loaded). */
+async function saveState(leagueId: string, state: MarketChannels | null) {
+  const db = supabaseAdmin();
+  const games = state?.games || {};
+  const now = new Date().toISOString();
+  const rows = Object.entries(games).map(([game_id, data]) => ({ league_id: leagueId, game_id, data, updated_at: now }));
+  if (rows.length) {
+    const { error } = await db.from(GAMES_TABLE).upsert(rows);
+    if (error) throw new Error(`Couldn't save the Markets game channels: ${error.message}`);
+  }
+  let del = db.from(GAMES_TABLE).delete().eq("league_id", leagueId);
+  if (rows.length) del = del.not("game_id", "in", `(${rows.map((r) => `"${r.game_id}"`).join(",")})`);
+  const { error: de } = await del;
+  if (de) console.error("market game channels cleanup", de.message);
+  await updateLeagueSettings(leagueId, (settings) => {
+    if (state) { const rest: StoredMarketChannels = { ...state }; delete rest.games; settings.marketChannels = rest; } else delete settings.marketChannels;
+    return settings;
+  });
+}
+
+/** Forgets every saved game channel (the league moved servers): used by links.ts clearMarketChannels. */
+export async function forgetMarketGameChannels(leagueId: string) {
+  await supabaseAdmin().from(GAMES_TABLE).delete().eq("league_id", leagueId);
 }
 
 const weekKeyOf = (d: LeagueData) => `${d.season.year}:${d.season.stage}:${d.season.week}`;
@@ -333,7 +387,7 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   const all = await loadAll(slug);
   if (!all) return "Markets aren't set up for this league yet.";
   const { d, markets, tickets, cur, mode } = all;
-  let state = (lg.settings?.marketChannels as MarketChannels | undefined) || null;
+  let state = (await readState(lg)) || null;
   // Two weeks of games can be ~1,800 bet lines, more than one 5-minute run can post (2026-12-06). Stop posting
   // at the budget and save; the next sync or /marketupdate carries on where this one stopped.
   const deadline = Date.now() + FILL_BUDGET_MS;
@@ -509,7 +563,7 @@ async function rebuildMarketChannelsNow(slug: string): Promise<string> {
   const lg = await leagueBySlug(slug);
   const guildId = lg ? discordOf(lg)?.guildId : null;
   if (!lg || !guildId) return "This league isn't linked to a Discord server (/link).";
-  const old = lg.settings?.marketChannels as MarketChannels | undefined;
+  const old = await readState(lg);
   let removed = 0;
   if (old?.categoryId) {
     const keep = old.payouts?.channelId;
@@ -544,7 +598,7 @@ export async function postPayoutsNow(slug: string): Promise<string> {
   const mi = await marketModeOf(slug);
   const cfg = mi.payout;
   if (!cfg) return mi.mode === "prize" ? "Link this league to its Discord server first (/link)." : "This league doesn't bet Tickets, so there's nothing to pay out.";
-  const state = lg.settings?.marketChannels as MarketChannels | undefined;
+  const state = await readState(lg);
   if (!state?.categoryId) return "Set up the Markets category first with /marketchannels.";
   const d = await getLeagueData(slug);
   if (!d) return "No league data yet.";
@@ -563,8 +617,8 @@ export async function postPayoutsNow(slug: string): Promise<string> {
     st.lockError = scratch.lockError;
     return settings;
   });
-  const st = saved.settings?.marketChannels as MarketChannels | undefined;
-  if (st) await orderMarketChannels(guildId, st).catch(() => {});
+  const st = saved.settings?.marketChannels as StoredMarketChannels | undefined;
+  if (st) await orderMarketChannels(guildId, { ...st, games: state.games }).catch(() => {});
   return r.text;
 }
 
@@ -668,8 +722,9 @@ async function removeStrays(guildId: string, state: MarketChannels): Promise<num
 /** Posts one bet in its game's channel (or #market-feed) and refreshes that odds message. */
 export async function postBet(slug: string, bet: { who: string; marketKey: string; outcomeId?: string; outcomeLabel: string; side: "yes" | "no"; kind: "buy" | "sell"; qty: number; amount: number; before: number; after: number }) {
   const lg = await leagueBySlug(slug);
-  const state = lg?.settings?.marketChannels as MarketChannels | undefined;
-  if (!lg || !state || !process.env.DISCORD_BOT_TOKEN) return;
+  if (!lg?.settings?.marketChannels || !process.env.DISCORD_BOT_TOKEN) return;
+  const state = await readState(lg);
+  if (!state) return;
   const all = await loadAll(slug);
   if (!all) return;
   const m = all.markets.find((x) => x.key === bet.marketKey);
@@ -703,9 +758,9 @@ export async function postBet(slug: string, bet: { who: string; marketKey: strin
 /** Refreshes one game's channel (after /kickoff, or when its betting closes). */
 export async function refreshGame(slug: string, gameId: number) {
   const lg = await leagueBySlug(slug);
-  const state = lg?.settings?.marketChannels as MarketChannels | undefined;
-  const gc = state?.games[String(gameId)];
-  if (!lg || !gc || !process.env.DISCORD_BOT_TOKEN) return;
+  if (!lg?.settings?.marketChannels || !process.env.DISCORD_BOT_TOKEN) return;
+  const gc = (await readState(lg))?.games[String(gameId)];
+  if (!gc) return;
   const all = await loadAll(slug);
   if (!all) return;
   await refreshGameSettled(slug, lg.id, gameId, gc, all);
@@ -735,6 +790,7 @@ export async function refreshForMarket(slug: string, marketKey: string) {
   const gm = /^(?:game|props)-(\d+)/.exec(marketKey);
   if (gm) return refreshGame(slug, Number(gm[1]));
   const lg = await leagueBySlug(slug);
+  // #futures and the feed only: the game channels (state.games) aren't loaded or needed here
   const state = lg?.settings?.marketChannels as MarketChannels | undefined;
   if (!lg || !state || !process.env.DISCORD_BOT_TOKEN) return;
   let all = await loadAll(slug);
@@ -750,12 +806,9 @@ export async function refreshForMarket(slug: string, marketKey: string) {
 
 /** Saves one game's message ids/signatures without clobbering the rest of the state. */
 async function saveEntrySigs(leagueId: string, gameId: number, gc: GameChannel) {
-  await updateLeagueSettings(leagueId, (settings) => {
-    const st = settings.marketChannels as MarketChannels | undefined;
-    if (!st?.games[String(gameId)]) return null;
-    st.games[String(gameId)] = gc;
-    return settings;
-  });
+  // an update, not an upsert: a game whose channel was removed in the meantime stays removed
+  const { error } = await supabaseAdmin().from(GAMES_TABLE).update({ data: gc, updated_at: new Date().toISOString() }).eq("league_id", leagueId).eq("game_id", String(gameId));
+  if (error) console.error("market game channel save", error.message);
 }
 
 /** Saves the #futures message ids/signatures without clobbering the rest of the state. */
@@ -809,7 +862,7 @@ export async function refreshMarketGuide(slug: string): Promise<void> {
   if (!lg || !guildId) return;
   await withLeagueLock(lg.id, "marketChannels", BUSY, async () => {
     const fresh = await leagueBySlug(slug);
-    const state = fresh?.settings?.marketChannels as MarketChannels | undefined;
+    const state = await readState(fresh);
     if (!fresh || !state?.categoryId) return "";
     const mi = await marketModeOf(slug);
     const n = await fillGuide(slug, fresh.id, guildId, state, Boolean(mi.tickets), mi.mode);
