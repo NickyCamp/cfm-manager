@@ -18,31 +18,58 @@ export type ModeInfo =
   | { mode: "prize"; tickets: null; payout: TicketsConfig | null }
   | { mode: "play"; tickets: null; payout: null };
 
-/** Option B's fresh balance per member per game week. */
-export const PRIZE_START = 10_000;
-/** Option B contracts pay 100 (same feel as Tickets). */
-export const PRIZE_UNIT = 100;
-/** Option B: the most one member can win in Tickets in one week. */
-export const PRIZE_CAP = 15_000;
-export const PRIZE_STEP = 500;
+/** Option B defaults (Nick, 2026-12-06). Admins change them with /prizerules (leagues.settings.prizeRules). */
+export const PRIZE_START = 10_000;   // fresh balance per member per game week
+export const PRIZE_UNIT = 100;       // what a winning contract pays (same feel as Tickets)
+export const PRIZE_CAP = 15_000;     // most one member can win in Tickets in one week
+export const PRIZE_STEP = 500;       // prizes come in steps of 500 Tickets
 
-/** Profit needed for prize tier k (k × 500 Tickets): 1,000·k + 100·k² ("harder at the top", Nick 2026-12-06).
- *  +1,100 → 500 · +5,600 → 2,000 · +20,000 → 5,000 · +60,000 → 10,000 · +120,000 → 15,000. */
-export const prizeThreshold = (k: number) => 1000 * k + 100 * k * k;
-/** Tickets won for a week's profit (balance at the end − 10,000). No profit, no prize; never negative. */
-export function prizeFor(profit: number): number {
+/** How steeply the profit needed per prize step grows (/prizerules scale). */
+export type PrizeCurve = "line" | "harder" | "steep";
+export const PRIZE_CURVES: Record<PrizeCurve, { label: string; c: number }> = {
+  line: { label: "Straight line", c: 0 },
+  harder: { label: "Harder at the top", c: 1 },
+  steep: { label: "Much harder at the top", c: 2 },
+};
+export type PrizeRules = { start: number; cap: number; curve: PrizeCurve };
+export const DEFAULT_PRIZE_RULES: PrizeRules = { start: PRIZE_START, cap: PRIZE_CAP, curve: "harder" };
+
+/** The league's Option B rules, defaults filled in. */
+export function prizeRulesOf(settings: Record<string, unknown> | null | undefined): PrizeRules {
+  const r = (settings?.prizeRules || {}) as Partial<PrizeRules>;
+  const start = Number(r.start) > 0 ? Math.round(Number(r.start)) : PRIZE_START;
+  const cap = Number(r.cap) >= PRIZE_STEP ? Math.floor(Number(r.cap) / PRIZE_STEP) * PRIZE_STEP : PRIZE_CAP;
+  const curve = r.curve && r.curve in PRIZE_CURVES ? r.curve : "harder";
+  return { start, cap, curve };
+}
+
+/** Profit needed for prize step k (k × 500 Tickets). Scales with the weekly balance: with 10,000 and
+ *  "harder at the top" it's 1,000·k + 100·k² (+1,100 → 500 · +20,000 → 5,000 · +120,000 → 15,000);
+ *  a straight line is 1,000·k; "much harder" doubles the k² part. */
+export const prizeThreshold = (k: number, r: PrizeRules = DEFAULT_PRIZE_RULES) =>
+  Math.round(r.start * (k / 10 + (PRIZE_CURVES[r.curve].c * k * k) / 100));
+/** Tickets won for a week's profit (balance at the end − the week's start). No profit, no prize; never negative. */
+export function prizeFor(profit: number, r: PrizeRules = DEFAULT_PRIZE_RULES): number {
   let k = 0;
-  while ((k + 1) * PRIZE_STEP <= PRIZE_CAP && profit >= prizeThreshold(k + 1)) k++;
+  while ((k + 1) * PRIZE_STEP <= r.cap && profit >= prizeThreshold(k + 1, r)) k++;
   return k * PRIZE_STEP;
 }
-/** The next tier up from a profit: what it pays and how much more profit it needs. */
-export function nextPrize(profit: number): { tickets: number; need: number } | null {
-  const now = prizeFor(profit);
-  if (now >= PRIZE_CAP) return null;
+/** The next step up from a profit: what it pays and how much more profit it needs. */
+export function nextPrize(profit: number, r: PrizeRules = DEFAULT_PRIZE_RULES): { tickets: number; need: number } | null {
+  const now = prizeFor(profit, r);
+  if (now >= r.cap) return null;
   const k = now / PRIZE_STEP + 1;
-  return { tickets: k * PRIZE_STEP, need: Math.max(0, prizeThreshold(k) - profit) };
+  return { tickets: k * PRIZE_STEP, need: Math.max(0, prizeThreshold(k, r) - profit) };
 }
-export const PRIZE_TABLE = Array.from({ length: PRIZE_CAP / PRIZE_STEP }, (_, i) => ({ tickets: (i + 1) * PRIZE_STEP, profit: prizeThreshold(i + 1) }));
+export const prizeTable = (r: PrizeRules = DEFAULT_PRIZE_RULES) =>
+  Array.from({ length: Math.floor(r.cap / PRIZE_STEP) }, (_, i) => ({ tickets: (i + 1) * PRIZE_STEP, profit: prizeThreshold(i + 1, r) }));
+export const PRIZE_TABLE = prizeTable();
+
+/** The balance a weekly book started with. Recorded the first time anyone bets in that week
+ *  (settings.prizeWeekStart), so a /prizerules change to the weekly amount applies from the next week nobody
+ *  has bet in yet, never halfway through a week. */
+export const weekStartOf = (settings: Record<string, unknown> | null | undefined, book: number, r?: PrizeRules) =>
+  Number(((settings?.prizeWeekStart || {}) as Record<string, number>)[String(book)]) || (r ?? prizeRulesOf(settings)).start;
 
 // ---------------------------------------------------------------- books
 // A book is the int a league's pools/positions/trades/wallets are filed under (column "season").

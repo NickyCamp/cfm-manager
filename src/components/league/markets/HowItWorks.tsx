@@ -3,7 +3,7 @@
 import Link from "next/link";
 import type { SharedState } from "@/lib/marketStore";
 import { DEFAULT_ECONOMY, MAX_BET_DOLLARS, MAX_BET_TICKETS } from "@/lib/league/marketTypes";
-import { PRIZE_CAP, PRIZE_START, PRIZE_TABLE } from "@/lib/marketMode";
+import { DEFAULT_PRIZE_RULES, PRIZE_CURVES, prizeTable } from "@/lib/marketMode";
 
 export function HowItWorks({ slug, shared }: { slug: string; shared: SharedState | null }) {
   if (shared?.currency === "chips") return <PrizeHowItWorks slug={slug} shared={shared} />;
@@ -89,7 +89,10 @@ export function HowItWorks({ slug, shared }: { slug: string; shared: SharedState
 function PrizeHowItWorks({ slug, shared }: { slug: string; shared: SharedState }) {
   const eco = shared.economy ?? DEFAULT_ECONOMY;
   const n = (x: number) => Math.round(x).toLocaleString("en-US");
-  const rows = [1, 2, 4, 6, 10, 14, 20, 30].map((k) => PRIZE_TABLE[k - 1]).filter(Boolean);
+  const r = shared.prize?.rules ?? DEFAULT_PRIZE_RULES;
+  const PRIZE_START = r.start, PRIZE_CAP = r.cap;
+  const table = prizeTable(r);
+  const rows = [...new Set([1, 2, 4, 6, 10, 14, 20, 30, table.length].filter((k) => k <= table.length))].map((k) => table[k - 1]);
   return (
     <details className="panel mk-how">
       <summary><strong>How this works</strong> <span className="muted small">weekly balance, Ticket prizes, picks and the house rules</span></summary>
@@ -102,11 +105,11 @@ function PrizeHowItWorks({ slug, shared }: { slug: string; shared: SharedState }
           <h4>Profit turns into Tickets</h4>
           <p>Once all of a week&apos;s games are final, your profit (balance after every bet settles, minus {n(PRIZE_START)}) becomes a Ticket prize in steps of 500, capped at <strong>{n(PRIZE_CAP)} Tickets per person per week</strong>. Chips you never bet count for nothing; a loss costs you no Tickets.</p>
           {/* eslint-disable-next-line @next/next/no-img-element -- the bot's chart image, same as #how-it-works */}
-          <img className="mk-prize-chart" src="/api/discord/guide-chart?k=ladder&m=prize&v=2" alt="Every prize step: profit for the week and the Tickets it pays, from +1,100 chips for 500 Tickets to +120,000 chips for 15,000" width={1000} height={1050} loading="lazy" />
+          <img className="mk-prize-chart" src={`/api/discord/guide-chart?k=ladder&m=prize&s=${r.start}&cap=${r.cap}&cv=${r.curve}&v=3`} alt={`Every prize step: profit for the week and the Tickets it pays, from +${n(table[0]?.profit ?? 0)} chips for 500 Tickets to +${n(table[table.length - 1]?.profit ?? 0)} chips for ${n(PRIZE_CAP)}`} width={1000} height={1050} loading="lazy" />
           <table className="mk-prize-table"><thead><tr><th>Profit for the week</th><th>Prize</th></tr></thead>
             <tbody>{rows.map((r) => <tr key={r.tickets}><td>+{n(r.profit)} chips</td><td>{n(r.tickets)} Tickets</td></tr>)}</tbody>
           </table>
-          <p className="muted small">Each step k (k × 500 Tickets) needs 1,000·k + 100·k² chips of profit, so the top steps take a big week. Admins pay prizes from <code>#previous-week-payouts</code>; each week is paid once.</p>
+          <p className="muted small">Scale: {PRIZE_CURVES[r.curve].label.toLowerCase()}. Admins pay prizes from <code>#previous-week-payouts</code>; each week is paid once.</p>
         </section>
         <section>
           <h4>Prices and contracts</h4>

@@ -136,7 +136,7 @@ export async function postPayoutReport(a: {
       url: `${APP_URL}/l/${a.slug}/markets/activity`,
       color: BRAND,
       description: (a.prizeMode ? [
-        `**Option B weekly prizes.** Each member's profit from their 10,000-chip balance for a finished game week was turned into a Ticket prize (500 to 15,000, steps of 500). Run each command in UnbelievaBoat (or add the amount by hand), then tap **Applied**. Each week is paid once: applied lines never come back.`,
+        `**Option B weekly prizes.** Each member's profit from their weekly chip balance for a finished game week was turned into a Ticket prize (steps of 500, up to the league's weekly cap; /prizerules). Run each command in UnbelievaBoat (or add the amount by hand), then tap **Applied**. Each week is paid once: applied lines never come back.`,
       ] : [
         `The bot doesn't move Tickets. For each member below, run the command in UnbelievaBoat (or add/remove the amount by hand), then tap **Applied**.`,
         `Members' balances on the site already count these results, so nothing needs to wait on you.`,

@@ -6,7 +6,7 @@
 // The tap also refreshes the message it came from. Bets are always filled at the live price.
 import { leagueForGuild } from "./links";
 import { executePick, executeTrade, type TradeResult } from "@/lib/marketTrade";
-import { bookForMarket, marketModeOf, PRIZE_START, PRIZE_UNIT, prizeBookWeek } from "@/lib/marketMode";
+import { bookForMarket, marketModeOf, PRIZE_UNIT, prizeBookWeek, weekStartOf } from "@/lib/marketMode";
 import { weekTitle } from "@/lib/league/derive";
 import { userForDiscord } from "@/lib/tickets";
 import type { Interaction } from "./handlers";
@@ -249,7 +249,7 @@ export async function quoteReply(i: ComponentInteraction): Promise<{ content: st
   if (cfg) { const disc = await discordOfUser(userId).catch(() => null); free = await ticketsAvailable(lg.id, userId, cfg, disc?.id || discordId).then((b) => b.available, () => null); }
   if (prize) {
     const { data: w } = await supabaseAdmin().from("market_wallets").select("cash").eq("league_id", lg.id).eq("season", book).eq("user_id", userId).maybeSingle();
-    free = Math.floor(w ? Number(w.cash) : PRIZE_START);
+    free = Math.floor(w ? Number(w.cash) : weekStartOf(lg.settings, book));
   }
   const weekName = prize ? weekTitle(d, 1, prizeBookWeek(book)) : "";
   const money = (n: number) => (tickets ? `${Math.round(n).toLocaleString("en-US")} Tickets` : prize ? `${Math.round(n).toLocaleString("en-US")} chips` : `$${n.toLocaleString("en-US")}`);
@@ -261,7 +261,7 @@ export async function quoteReply(i: ComponentInteraction): Promise<{ content: st
     Number.isFinite(t.shown) && Math.abs(t.shown - now) >= 3 ? `⚠️ The button showed ${t.shown}%: someone bet since that message was last updated. You'd get the live price.` : "",
     ...q.buys.map((b) => `• **${money(b.amount)}** buys about **${b.qty.toLocaleString("en-US")}**, pays **${money(b.keep)}** if right${eco.cut > 0 ? " after the house cut" : ""} (price → ${pct(b.after)})`),
     q.price < eco.floor ? `-# Long shot: bets here are priced at the ${Math.round(eco.floor * 100)}% minimum.` : "",
-    free != null ? (prize ? `You have **${money(free)}** left in your **${weekName}** balance (everyone gets ${money(PRIZE_START)} per game week; profit turns into a Ticket prize).` : `You have **${money(free)}** free to bet.`) : "",
+    free != null ? (prize ? `You have **${money(free)}** left in your **${weekName}** balance (everyone gets ${money(weekStartOf(lg.settings, book))} this game week; profit turns into a Ticket prize).` : `You have **${money(free)}** free to bet.`) : "",
     weekLeft != null ? `You can bet **${money(weekLeft)}** more this week (cap ${money(caps.perUserWeek!)} per week).` : "",
     `-# Prices move with every bet: you get the price at the moment you tap.${caps.perBet != null ? ` Max ${money(caps.perBet)} per bet.` : ""}`,
   ].filter(Boolean);

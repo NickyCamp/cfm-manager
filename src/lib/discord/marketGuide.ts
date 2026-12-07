@@ -8,10 +8,10 @@
 import { createHash } from "node:crypto";
 import { DEFAULT_ECONOMY, LIQUIDITY, quoteBuy, type Economy } from "@/lib/league/marketTypes";
 import type { BetCaps } from "@/lib/marketStore";
-import { PRIZE_CAP, PRIZE_START, PRIZE_TABLE, PRIZE_UNIT, prizeFor, type MarketMode } from "@/lib/marketMode";
+import { DEFAULT_PRIZE_RULES, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeFor, prizeTable, type MarketMode, type PrizeRules } from "@/lib/marketMode";
 import { BRAND, type Embed } from "./api";
 
-export type GuideInput = { slug: string; appUrl: string; tickets: boolean; caps: BetCaps; eco: Economy; mode?: MarketMode };
+export type GuideInput = { slug: string; appUrl: string; tickets: boolean; caps: BetCaps; eco: Economy; mode?: MarketMode; prizeRules?: PrizeRules };
 export type GuideEntry = { key: string; embed: Embed };
 
 const pct = (x: number) => `${Math.round(x * 1000) / 10}%`;
@@ -19,8 +19,11 @@ const whole = (n: number) => Math.round(n).toLocaleString("en-US");
 const C = { blue: 0x3e8bff, green: 0x2fd69c, gold: 0xffb547, red: 0xff5f6d, purple: 0x7a5cff };
 const f = (name: string, value: string, inline = true) => ({ name, value, inline });
 
-const chart = (g: GuideInput, k: "flow" | "payout" | "ladder", mode: MarketMode, eco: Economy) =>
-  ({ url: `${g.appUrl}/api/discord/guide-chart?k=${k}&m=${mode}&cut=${Math.round(eco.cut * 100)}&v=2` });
+const chart = (g: GuideInput, k: "flow" | "payout" | "ladder", mode: MarketMode, eco: Economy) => {
+  const r = g.prizeRules ?? DEFAULT_PRIZE_RULES;
+  const rules = mode === "prize" ? `&s=${r.start}&cap=${r.cap}&cv=${r.curve}` : "";
+  return { url: `${g.appUrl}/api/discord/guide-chart?k=${k}&m=${mode}&cut=${Math.round(eco.cut * 100)}${rules}&v=3` };
+};
 
 export function guideEntries(g: GuideInput): GuideEntry[] {
   const mode: MarketMode = g.mode ?? (g.tickets ? "tickets" : "play");
@@ -136,17 +139,23 @@ function ticketsGuide(g: GuideInput, mode: MarketMode): GuideEntry[] {
 /** Option B: weekly 10,000-chip balance, profit → Ticket prize, season-long picks (Nick, 2026-12-06). */
 function prizeGuide(g: GuideInput): GuideEntry[] {
   const eco = g.eco ?? DEFAULT_ECONOMY;
+  const r = g.prizeRules ?? DEFAULT_PRIZE_RULES;
+  const PRIZE_START = r.start, PRIZE_CAP = r.cap;
+  const table = prizeTable(r);
+  const steps = table.length;
   const site = `${g.appUrl}/l/${g.slug}/markets`;
   const chips = (n: number) => `${whole(n)} chips`;
   const tix = (n: number) => `${whole(n)} Tickets`;
-  const ex = quoteBuy(0.4, 0, "yes", 2000 / PRIZE_UNIT);
+  const exStake = Math.max(PRIZE_UNIT, Math.round(PRIZE_START / 5 / 100) * 100), bigStake = Math.max(PRIZE_UNIT, Math.round(PRIZE_START / 2 / 100) * 100);
+  const ex = quoteBuy(0.4, 0, "yes", exStake / PRIZE_UNIT);
   const exPays = ex.qty * PRIZE_UNIT, exSpent = ex.amount * PRIZE_UNIT;
   const exKeep = exPays - (exPays - exSpent) * eco.cut;
   const exProfit = Math.round(exKeep - exSpent);
-  const big = quoteBuy(0.3, 0, "yes", 5000 / PRIZE_UNIT);
+  const big = quoteBuy(0.3, 0, "yes", bigStake / PRIZE_UNIT);
   const bigKeep = big.qty * PRIZE_UNIT - (big.qty * PRIZE_UNIT - big.amount * PRIZE_UNIT) * eco.cut;
   const bigProfit = Math.round(bigKeep - big.amount * PRIZE_UNIT);
-  const step = (k: number) => PRIZE_TABLE[k - 1];
+  const step = (k: number) => table[Math.max(0, Math.min(steps, k) - 1)];
+  const mid1 = Math.max(1, Math.round(steps / 3)), mid2 = Math.max(1, Math.round((2 * steps) / 3));
 
   const out: GuideEntry[] = [];
   out.push({ key: "intro", embed: {
@@ -179,8 +188,8 @@ function prizeGuide(g: GuideInput): GuideEntry[] {
     title: "💲 Prices and payouts", color: C.blue,
     description: `Each contract pays **${PRIZE_UNIT} chips** if you're right. Lower price = bigger payout. Your payout is **locked when you bet**; prices move with everyone's bets, so early bets get better prices.`,
     fields: [
-      f(`💡 ${chips(2000)} on 40%`, `${whole(ex.qty)} contracts → **${chips(exKeep)}**\n= **+${chips(exProfit)}** profit`),
-      f(`🐋 ${chips(5000)} on 30%`, `${whole(big.qty)} contracts → **${chips(bigKeep)}**\n= **+${chips(bigProfit)}** profit`),
+      f(`💡 ${chips(exStake)} on 40%`, `${whole(ex.qty)} contracts → **${chips(exKeep)}**\n= **+${chips(exProfit)}** profit`),
+      f(`🐋 ${chips(bigStake)} on 30%`, `${whole(big.qty)} contracts → **${chips(bigKeep)}**\n= **+${chips(bigProfit)}** profit`),
       eco.floor > 0 ? f("🎯 Long shots", `priced at least ${pct(eco.floor)}\npays at most **${Math.floor(1 / eco.floor)}x**`) : f("🎯 Long shots", "no floor"),
     ],
     image: chart(g, "payout", "prize", eco),
@@ -188,13 +197,13 @@ function prizeGuide(g: GuideInput): GuideEntry[] {
 
   out.push({ key: "prizes", embed: {
     title: "🏆 Weekly profit → Ticket prize", color: C.green,
-    description: `Profit = your balance after the week's bets settle − ${chips(PRIZE_START)}. It converts in steps of **500 Tickets**, and the top steps need a big week. Below +${whole(step(1).profit)} (or a loss): no prize, and no Tickets lost.`,
+    description: `Profit = your balance after the week's bets settle − ${chips(PRIZE_START)}. It converts in steps of **${PRIZE_STEP} Tickets** (scale: ${PRIZE_CURVES[r.curve].label.toLowerCase()}). Below +${whole(step(1).profit)} (or a loss): no prize, and no Tickets lost.`,
     fields: [
       f("🥉 First step", `+${whole(step(1).profit)} → **${tix(step(1).tickets)}**`),
-      f("🥈 Solid week", `+${whole(step(10).profit)} → **${tix(step(10).tickets)}**`),
-      f("🥇 Huge week", `+${whole(step(20).profit)} → **${tix(step(20).tickets)}**`),
-      f("👑 Cap", `+${whole(step(30).profit)} → **${tix(PRIZE_CAP)}** (max per person per week)`, false),
-      f("📒 Example", `The 2,000-chip bet above hits and nothing else is bet: +${whole(exProfit)} → **${tix(prizeFor(exProfit))}**. Both examples hit: +${whole(exProfit + bigProfit)} → **${tix(prizeFor(exProfit + bigProfit))}**.`, false),
+      f("🥈 Solid week", `+${whole(step(mid1).profit)} → **${tix(step(mid1).tickets)}**`),
+      f("🥇 Huge week", `+${whole(step(mid2).profit)} → **${tix(step(mid2).tickets)}**`),
+      f("👑 Cap", `+${whole(step(steps).profit)} → **${tix(PRIZE_CAP)}** (max per person per week)`, false),
+      f("📒 Example", `The ${chips(exStake)} bet above hits and nothing else is bet: +${whole(exProfit)} → **${tix(prizeFor(exProfit, r))}**. Both examples hit: +${whole(exProfit + bigProfit)} → **${tix(prizeFor(exProfit + bigProfit, r))}**.`, false),
     ],
     image: chart(g, "ladder", "prize", eco),
   } });
@@ -240,11 +249,12 @@ function prizeGuide(g: GuideInput): GuideEntry[] {
       f("Balance per game week", chips(PRIZE_START)),
       f("Contract pays", chips(PRIZE_UNIT)),
       f("Prize cap", `${tix(PRIZE_CAP)} / person / week`),
+      f("Scale", PRIZE_CURVES[r.curve].label),
       f("First prize step", `+${whole(step(1).profit)} → 500 Tickets`),
       f("House cut", eco.cut > 0 ? `${pct(eco.cut)} of profit` : "None"),
       f("Lowest price", eco.floor > 0 ? pct(eco.floor) : "None"),
     ],
-    footer: { text: "Admins switch between Option A (real Tickets) and Option B (weekly prizes) with /marketmode. This message updates itself." },
+    footer: { text: "Admins: /marketmode switches Option A/B · /prizerules sets the weekly balance, cap and scale. This message updates itself." },
   } });
   return out;
 }

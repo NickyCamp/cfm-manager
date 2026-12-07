@@ -5,7 +5,7 @@
 //   ladder — Option B: profit for the week → Ticket prize, every step to the 15,000 cap
 import { ImageResponse } from "next/og";
 import { cardFonts } from "./cardImage";
-import { PRIZE_CAP, PRIZE_START, PRIZE_TABLE } from "@/lib/marketMode";
+import { DEFAULT_PRIZE_RULES, PRIZE_CURVES, prizeTable, type PrizeRules } from "@/lib/marketMode";
 
 const W = 1000;
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
@@ -27,12 +27,16 @@ function Frame({ title, kicker, height, children, foot }: { title: string; kicke
 }
 
 /** Option B: profit → prize ladder (every step), bars sized by the prize. */
-export async function renderLadder() {
-  const rows = PRIZE_TABLE;
+export async function renderLadder(r: PrizeRules = DEFAULT_PRIZE_RULES) {
+  const all = prizeTable(r);
+  const PRIZE_START = r.start, PRIZE_CAP = r.cap;
+  // up to 30 rows; a bigger cap shows every other step (always the first and the cap)
+  const every = Math.ceil(all.length / 30);
+  const rows = all.filter((_, i) => i === 0 || i === all.length - 1 || (i + 1) % every === 0);
   const ROW = 27, BAR = 470;
   const height = 150 + rows.length * ROW + 90;
   const node = (
-    <Frame title="Weekly profit into Ticket prizes" kicker={`Option B · ${n0(PRIZE_START)} chips every game week`} height={height}
+    <Frame title="Weekly profit into Ticket prizes" kicker={`Option B · ${n0(PRIZE_START)} chips every game week · ${PRIZE_CURVES[r.curve].label}`} height={height}
       foot={`Profit = balance after the week's bets settle minus ${n0(PRIZE_START)} · chips you never bet count for nothing · cap ${n0(PRIZE_CAP)} Tickets per person per week`}>
       {rows.map((r, i) => {
         const len = Math.max(8, Math.round((r.tickets / PRIZE_CAP) * BAR));
@@ -84,12 +88,13 @@ export async function renderPayout(mode: "tickets" | "prize" | "play", cut: numb
 }
 
 /** The life of a bet (Option A) or of a game week (Option B), as numbered steps. */
-export async function renderFlow(mode: "tickets" | "prize" | "play") {
+export async function renderFlow(mode: "tickets" | "prize" | "play", r: PrizeRules = DEFAULT_PRIZE_RULES) {
+  const PRIZE_START = r.start;
   const steps: { icon: string; title: string; text: string; color: string }[] = mode === "prize" ? [
     { icon: "1", title: "New week", text: `Everyone gets ${n0(PRIZE_START)} chips for this game week`, color: BLUE },
     { icon: "2", title: "Bet", text: "Games and player props, until each kickoff", color: BLUE },
     { icon: "3", title: "Games final", text: "Every bet settles at the sync", color: GOLD },
-    { icon: "4", title: "Profit to prize", text: "500 to 15,000 Tickets, harder at the top", color: GREEN },
+    { icon: "4", title: "Profit to prize", text: `500 to ${n0(r.cap)} Tickets, ${PRIZE_CURVES[r.curve].label.toLowerCase()}`, color: GREEN },
     { icon: "5", title: "Paid", text: "Admins apply it from #previous-week-payouts", color: GREEN },
   ] : mode === "tickets" ? [
     { icon: "1", title: "Bet", text: "Stake leaves your UnbelievaBoat Tickets right away", color: BLUE },

@@ -9,7 +9,8 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { weekTitle } from "@/lib/league/derive";
 import type { LeagueData } from "@/lib/league/types";
 import type { MarketBook } from "@/lib/league/marketTypes";
-import { isPrizeBook, PRIZE_START, prizeBook, prizeBookWeek, prizeFor } from "@/lib/marketMode";
+import { isPrizeBook, prizeBook, prizeBookWeek, prizeFor, prizeRulesOf, weekStartOf } from "@/lib/marketMode";
+import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { settlePrizeBooks } from "@/lib/marketStore";
 
 /** Is a week over for prizes: every game with both teams set is final (or forced/disconnect, which void). */
@@ -25,8 +26,23 @@ export async function settlePrizeBooksAndAward(leagueId: string, d: LeagueData, 
   return awardPrizes(leagueId, d);
 }
 
+/** The balance a weekly book starts with, recorded the first time anyone bets in it (see weekStartOf). */
+export async function lockWeekStart(leagueId: string, book: number): Promise<number> {
+  const r = await updateLeagueSettings(leagueId, (settings) => {
+    const m = { ...((settings.prizeWeekStart as Record<string, number>) || {}) };
+    if (m[String(book)]) return null;
+    m[String(book)] = prizeRulesOf(settings).start;
+    settings.prizeWeekStart = m;
+    return settings;
+  });
+  return weekStartOf(r.settings, book);
+}
+
 export async function awardPrizes(leagueId: string, d: LeagueData): Promise<number> {
   const db = supabaseAdmin();
+  const { data: lg } = await db.from("leagues").select("settings").eq("id", leagueId).maybeSingle();
+  const settings = (lg?.settings || {}) as Record<string, unknown>;
+  const rules = prizeRulesOf(settings);
   const lo = prizeBook(d.season.year, 0), hi = prizeBook(d.season.year, 99);
   const { data: wallets } = await db.from("market_wallets").select("season, user_id, cash").eq("league_id", leagueId).gte("season", lo).lte("season", hi);
   const byBook = new Map<number, { user: string; cash: number }[]>();
@@ -50,11 +66,12 @@ export async function awardPrizes(leagueId: string, d: LeagueData): Promise<numb
     const title = weekTitle(d, 1, week);
     for (const w of list) {
       if (paid.has(w.user)) continue;
-      const profit = Math.round(w.cash - PRIZE_START);
-      const prize = prizeFor(profit);
+      const start = weekStartOf(settings, b, rules);
+      const profit = Math.round(w.cash - start);
+      const prize = prizeFor(profit, rules);
       if (prize <= 0) continue;
       const { error } = await db.from("market_ledger").insert({
-        league_id: leagueId, book: b, user_id: w.user, kind: "credit", market_key: key, amount: prize, cost: PRIZE_START, payout: Math.round(w.cash),
+        league_id: leagueId, book: b, user_id: w.user, kind: "credit", market_key: key, amount: prize, cost: start, payout: Math.round(w.cash),
         note: `${d.season.year} ${title} prize: +${profit.toLocaleString("en-US")} chips profit → ${prize.toLocaleString("en-US")} Tickets`,
       });
       if (!error) written++;

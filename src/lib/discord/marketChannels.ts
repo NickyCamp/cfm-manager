@@ -16,7 +16,7 @@ import { chanceText, prices, type Market } from "@/lib/league/marketTypes";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { betCaps, economyOf, fmtET, marketsForDiscord, settleFinished } from "@/lib/marketStore";
 import { guideEntries, guideSig } from "./marketGuide";
-import { marketModeOf, type MarketMode } from "@/lib/marketMode";
+import { marketModeOf, prizeRulesOf, type MarketMode } from "@/lib/marketMode";
 import { settlePrizeBooksAndAward } from "@/lib/prizes";
 import { bookKey } from "@/lib/tickets";
 import { postPayoutReport, type PayoutState } from "./payouts";
@@ -133,7 +133,7 @@ export function gameEmbed(slug: string, d: LeagueData, g: Game, markets: Market[
     title: `${a.city} ${a.name} at ${h.city} ${h.name}`,
     url: `${APP_URL}/l/${slug}/markets/game-${g.id}`,
     color: hexColor(h.primary) || BRAND,
-    description: `${weekTitle(d, g.stage, g.week)} · ${status}\nEvery line below is a bet: tap **Yes** or **No**, enter how much, done. The price is the chance and moves with every bet. Each contract pays ${unit} if right.${cur === "chips" ? ` Bets come out of your ${weekTitle(d, g.stage, g.week)} balance (10,000 chips per game week).` : ""} Link your Discord once with /connect.`,
+    description: `${weekTitle(d, g.stage, g.week)} · ${status}\nEvery line below is a bet: tap **Yes** or **No**, enter how much, done. The price is the chance and moves with every bet. Each contract pays ${unit} if right.${cur === "chips" ? ` Bets come out of your ${weekTitle(d, g.stage, g.week)} chip balance (a fresh balance every game week).` : ""} Link your Discord once with /connect.`,
     footer: { text: `${a.abbr} @ ${h.abbr} · updated ${fmtET(new Date())}` },
   };
 }
@@ -768,8 +768,8 @@ async function fillGuide(slug: string, leagueId: string, guildId: string, state:
     if (!ch.ok) return 0;
     state.guideChannelId = String(ch.data.id); state.guide = {};
   }
-  const [caps, eco] = await Promise.all([betCaps(leagueId, tickets), economyOf(leagueId)]);
-  const entries = guideEntries({ slug, appUrl: APP_URL, tickets, caps, eco, mode });
+  const [caps, eco, lgRow] = await Promise.all([betCaps(leagueId, tickets), economyOf(leagueId), leagueBySlug(slug)]);
+  const entries = guideEntries({ slug, appUrl: APP_URL, tickets, caps, eco, mode, prizeRules: prizeRulesOf(lgRow?.settings) });
   state.guide ||= {};
   let n = 0;
   // a different set of sections (switching Option A/B with /marketmode): start the channel over so they stay in order

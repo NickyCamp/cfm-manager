@@ -39,8 +39,8 @@ export function PortfolioPanel({ slug, index, port, onlyMarket }: { slug: string
                 <span>Profit {w.profit >= 0 ? "+" : "−"}{n0(Math.abs(w.profit))}</span>
                 <strong className={w.prize > 0 ? "pos" : ""}>🏆 {n0(w.prize)} Tickets</strong>
               </div>
-              <div className="mk-meter" aria-hidden><span style={{ width: `${Math.min(100, (w.prize / 15000) * 100)}%` }} /></div>
-              <span className="muted small">{w.next ? `Next: ${n0(w.next.tickets)} Tickets at +${n0(w.next.need)} more profit` : "At the 15,000-Ticket weekly cap"}</span>
+              <div className="mk-meter" aria-hidden><span style={{ width: `${Math.min(100, (w.prize / (port.prize?.rules.cap ?? 15000)) * 100)}%` }} /></div>
+              <span className="muted small">{w.next ? `Next: ${n0(w.next.tickets)} Tickets at +${n0(w.next.need)} more profit` : `At the ${n0(port.prize?.rules.cap ?? 15000)}-Ticket weekly cap`}</span>
             </div>
           ))}
           {!port.prize.weeks.length && <p className="muted small">No game weeks are open for betting right now.</p>}
@@ -140,7 +140,7 @@ export function PortfolioPanel({ slug, index, port, onlyMarket }: { slug: string
         <p className="muted small">UnbelievaBoat {fmt(port.breakdown.ub)}{port.breakdown.open > 0.5 ? ` − older bets not yet taken from it ${fmt(port.breakdown.open)}` : ""} {port.breakdown.pending >= 0 ? "+" : "−"} results not added there yet {fmt(Math.abs(port.breakdown.pending))}. Admins add results after each advance.</p>
       )}
       <p className="hint small">{B
-        ? "Option B: a fresh 10,000 chips every game week (next week's games use next week's balance). Only profit counts: once a week's games are final it turns into a Ticket prize of 500 to 15,000, paid by admins from #previous-week-payouts. Season-long markets are picks. Contracts pay 100 chips if right."
+        ? `Option B: a fresh ${n0(port.prize?.rules.start ?? 10000)} chips every game week (next week's games use next week's balance). Only profit counts: once a week's games are final it turns into a Ticket prize of 500 to ${n0(port.prize?.rules.cap ?? 15000)}, paid by admins from #previous-week-payouts. Season-long markets are picks. Contracts pay 100 chips if right.`
         : T
         ? "Real league Tickets. A bet takes its stake from your UnbelievaBoat balance straight away, and cancels and cash-outs go straight back; winnings are added by admins after each advance. Contracts pay 100 Tickets if right, 0 if wrong. Prices move with everyone's bets: buy early for a better price. Game and prop bets can be cancelled until kickoff for what they cost (or what they're worth then, if less). Season-long bets can be cashed out at what they're worth now: more than you paid if the odds moved your way, less if not."
         : <>{port.shared ? "Fake money, one wallet per league member this season. Prices move with everyone's bets: buy early for a better price." : "Fake money, saved on this device only."} Contracts pay $1 if right, $0 if wrong.</>}</p>
