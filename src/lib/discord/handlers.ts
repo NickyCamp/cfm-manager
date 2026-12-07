@@ -20,6 +20,9 @@ import { standInArt } from "@/lib/league/headshots";
 import { amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, powerImageUrl, statsImageUrl } from "./cardLink";
 import { getPowerRankings } from "../league/power-load";
 import { renderPower, renderPowerTeam } from "./powerImage";
+import { findPerson, getRivalries } from "../league/rivalry-load";
+import { headToHead, recText as rRec, simText, vsEveryone, type RivalPerson } from "../league/rivalry";
+import { renderRivalry, weekText } from "./rivalryImage";
 import { ODDS, PACK_SIZE, RARITY, cardPoints, luckLabel, openPack, packHits, recordTopPack } from "./packs";
 import { loadPackStats, savePackStats } from "./packStore";
 import { DISCORD_POS_GROUPS, findSortRating, sortRatingChoices, type PlayerSort } from "./posGroups";
@@ -325,16 +328,104 @@ async function powerCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p
 
 /** The /power picture drawn here and attached to the reply (2026-12-07: a linked picture didn't show in
  *  Discord; drawing it here avoids Discord giving up on a slow image link). Falls back to the link. */
-async function powerPng(draw: () => Promise<Response>) {
+async function powerPng(draw: () => Promise<Response>, filename = "power.png") {
   try {
     const res = await draw();
     const data = Buffer.from(await res.arrayBuffer());
     if (data.length < 1000) throw new Error(`picture came back empty (${data.length} bytes)`);
-    return { data, filename: "power.png", contentType: "image/png" };
+    return { data, filename, contentType: "image/png" };
   } catch (e) {
-    console.error("power picture failed", e);
+    console.error(`${filename} picture failed`, e);
     return undefined;
   }
+}
+
+// /rivalry (Nick, 2026-12-07): one user vs every other user over the whole cycle (this league only), or two
+// users head to head with a chart. Users, not teams; sims aren't in the record, they're noted with *.
+
+/** The user boxes: every current user's gamertag (with team and name), then former users from the activity sheet. */
+function rivalryChoices(lg: LinkedLeague, d: LeagueData, q: string, other: unknown): { name: string; value: string }[] {
+  const act = lg.settings?.activity as { seed?: { teamNames?: Record<string, string>; rows?: { name: string; team: string; ea?: string | null; left?: boolean }[] };
+    admin?: { sheet?: { rows: { name: string; team: string; ea?: string | null; left?: boolean }[] }; names?: Record<string, string>; display?: Record<string, string> } } | undefined;
+  const nameOf = (tag: string, abbr: string) => act?.admin?.display?.[tag.toLowerCase()] || act?.admin?.names?.[tag.toLowerCase()] || act?.seed?.teamNames?.[abbr];
+  const out: { name: string; value: string; key: string }[] = [];
+  for (const t of [...d.teams].filter((x) => x.user).sort((a, b) => a.user.localeCompare(b.user))) {
+    const n = nameOf(t.user, t.abbr);
+    out.push({ name: `${t.user} · ${t.abbr}${n && n.toLowerCase() !== t.user.toLowerCase() ? ` · ${n}` : ""}`, value: t.user, key: `${t.user} ${t.abbr} ${t.city} ${t.name} ${n ?? ""}` });
+  }
+  for (const r of (act?.admin?.sheet?.rows ?? act?.seed?.rows ?? []).filter((x) => x.left)) {
+    const v = r.ea || `name:${r.name.replace(/\*$/, "")}`;
+    if (out.some((o) => o.value.toLowerCase() === v.toLowerCase())) continue;
+    out.push({ name: `${r.ea || r.name.replace(/\*$/, "")} · former ${r.team}${r.ea ? ` · ${r.name.replace(/\*$/, "")}` : ""}`, value: v, key: `${r.ea ?? ""} ${r.name} ${r.team}` });
+  }
+  const n = norm(q), skip = String(other ?? "").toLowerCase();
+  return out.filter((o) => (!n || norm(o.key).includes(n)) && o.value.toLowerCase() !== skip).slice(0, 25).map((o) => ({ name: o.name.slice(0, 100), value: o.value.slice(0, 100) }));
+}
+
+const personLabel = (p: RivalPerson) => `**${p.tag}**${[p.team, p.name].filter(Boolean).length ? ` (${[p.team, p.name].filter(Boolean).join(" · ")}${p.current ? "" : " · former"})` : p.current ? "" : " (former)"}`;
+
+async function rivalryCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, footer: Embed["footer"]): Promise<Message> {
+  const r = await getRivalries(lg.slug);
+  if (!r) return reply(`${lg.name} hasn't finished its first sync yet.`);
+  const uq = String(opt(i, "user") ?? ""), vq = String(opt(i, "vs") ?? "");
+  const a = findPerson(r, d, uq);
+  if (!a) return reply(`No user called **${uq}** in ${lg.name}. Start typing and pick from the list.`);
+  const span = r.years.length ? (r.years.length === 1 ? String(r.years[0]) : `${r.years[0]}–${r.years.at(-1)}`) : String(r.year);
+  const unknownNote = r.unknown ? ` · ${r.unknown} older game${r.unknown === 1 ? "" : "s"} left out (user not known)` : "";
+  const foot = { text: `${footer?.text ? `${footer.text} · ` : ""}${lg.name} only · ${span}${unknownNote}` };
+  const ta = d.teams.find((t) => t.abbr === a.team);
+
+  if (vq) {
+    const b = findPerson(r, d, vq);
+    if (!b) return reply(`No user called **${vq}** in ${lg.name}. Start typing and pick from the list.`);
+    if (b.key === a.key) return reply("Pick two different users.");
+    const h = headToHead(a, b, r.games);
+    if (!h.games.length) return { embeds: [{ title: `Rivalry: ${a.tag} vs ${b.tag}`, color: hexColor(ta?.primary), footer: foot,
+      description: `${personLabel(a)} and ${personLabel(b)} haven't played each other in ${lg.name} yet (user vs user games, ${span}).` }] };
+    const played = h.rec.w + h.rec.l + h.rec.t;
+    const lead = h.rec.w > h.rec.l ? `**${a.tag} leads ${rRec(h.rec)}**` : h.rec.l > h.rec.w ? `**${b.tag} leads ${h.rec.l}-${h.rec.w}${h.rec.t ? `-${h.rec.t}` : ""}**` : played ? `**Even at ${rRec(h.rec)}**` : "**No played games yet**";
+    const sims = simText(h.sim);
+    const cur = h.current && h.current.n >= 2 ? `${h.current.who === a.key ? a.tag : b.tag} has won ${h.current.n} straight` : "";
+    const po = h.playoff.w + h.playoff.l + h.playoff.t ? `Playoffs: ${a.tag} ${rRec(h.playoff)}` : "";
+    const file = await powerPng(() => renderRivalry(d, h, lg.name), "rivalry.png");
+    const lines = [
+      `${personLabel(a)} vs ${personLabel(b)}`,
+      `${lead}${sims ? ` · *${a.tag}: ${sims}` : ""}`,
+      [po, cur].filter(Boolean).join(" · "),
+      // no picture: the latest games as text instead
+      ...(file ? [] : [...h.games].reverse().slice(0, 8).map((g) => {
+        const ab = (id: number) => d.teams.find((t) => t.id === id)?.abbr ?? "?";
+        const x = g.home.user === a.key ? g.res : 1 - g.res;
+        return `${g.year} ${weekText(g.week)}: ${ab(g.away.team)} ${g.away.pts} @ ${ab(g.home.team)} ${g.home.pts} · ${x === 1 ? a.tag : x === 0 ? b.tag : "tie"}${g.sim ? " *sim" : ""}`;
+      })),
+      sims ? "-# * Sims (EA sims, /set forces, disconnects) aren't in the record." : "",
+    ].filter(Boolean);
+    return { ...(file ? { file } : {}), embeds: [{
+      title: `Rivalry: ${a.tag} vs ${b.tag}`, color: hexColor(ta?.primary), footer: foot,
+      description: lines.join("\n").slice(0, 4000),
+      ...(file ? { image: { url: "attachment://rivalry.png" } } : {}),
+    }] };
+  }
+
+  // one user vs everyone
+  const v = vsEveryone(a, r.people, r.games);
+  const row = (x: (typeof v.rows)[number]) => {
+    const played = x.rec.w + x.rec.l + x.rec.t;
+    const s = simText(x.sim);
+    const recPart = played ? `**${rRec(x.rec)}**` : s ? "0-0" : "never played";
+    return `${personLabel(x.opp)}: ${recPart}${s ? ` · *${s}` : ""}`;
+  };
+  const cur = v.rows.filter((x) => x.opp.current), former = v.rows.filter((x) => !x.opp.current);
+  const totSims = simText(v.sim);
+  const desc = [
+    `Overall vs users: **${rRec(v.total)}**${totSims ? ` · *${totSims}` : ""}`,
+    "",
+    ...cur.map(row),
+    ...(former.length ? ["", "**Former users**", ...former.map(row)] : []),
+    "",
+    `-# Users, not teams: each game counts for whoever ran each side then. CPU games don't count.${totSims ? " * Sims (EA sims, /set forces, disconnects) aren't in the record." : ""} \`/rivalry vs:\` for a head-to-head chart.`,
+  ].join("\n");
+  return { embeds: [{ title: `Rivalries: ${a.tag}${a.name ? ` (${a.name})` : ""} vs everyone`, color: hexColor(ta?.primary), footer: foot, description: desc.slice(0, 4096) }] };
 }
 
 // ---------- /league: the same commands for any league you're in ----------
@@ -419,6 +510,7 @@ export async function autocomplete(i: Interaction): Promise<{ name: string; valu
   if (i.data?.name === "set") return setChoices(lg, d, (i as { sub?: string }).sub, focused?.name || "", q, opt(i, "game"));
   if (focused?.name === "year" && i.data?.name === "gamelog") return gamelogYears(lg, d, opt(i, "player"), q);
   if (focused?.name === "year" && i.data?.name === "compare") return compareYears(lg, d, opt(i, "player1"), opt(i, "player2"), q);
+  if (i.data?.name === "rivalry" && (focused?.name === "user" || focused?.name === "vs")) return rivalryChoices(lg, d, q, opt(i, focused.name === "vs" ? "user" : "vs"));
   if (focused?.name === "team") {
     const n = norm(q);
     return [...d.teams]
@@ -784,6 +876,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "standings": return { embeds: [standingsEmbed(d, url, footer)] };
     case "playoffs": return { embeds: [playoffsEmbed(d, url, footer)] };
     case "power": return powerCmd(i, lg, d, url, footer, base);
+    case "rivalry": return rivalryCmd(i, lg, d, footer);
     case "streamlink": return streamLinkCmd(i, lg, d, url);
     case "live": return liveCmd(i, lg, d);
     case "redzone": return redzoneCmd(lg, d, url, footer);

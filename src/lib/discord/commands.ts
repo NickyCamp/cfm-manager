@@ -159,6 +159,12 @@ const PLAIN = [
   { name: "playoffs", description: "Playoff picture with NFL tiebreakers", ...ANYWHERE },
   // /power (Nick, 2026-12-07): every season's stats plus earlier seasons, as a chart.
   { name: "power", description: "Power rankings chart: this season's stats plus every earlier season; pick a team for its breakdown", ...ANYWHERE, options: [{ ...team(false), description: "One team's breakdown (start typing); leave empty for all 32" }] },
+  // /rivalry (Nick, 2026-12-07): a user's record vs every other user this cycle (this league only), or two users
+  // head to head with a chart. Sims aren't in the record; they're noted with an asterisk.
+  { name: "rivalry", description: "A user's record vs every other user this cycle; pick a second user for their head-to-head chart", ...ANYWHERE, options: [
+    { type: STRING, name: "user", description: "A user (start typing a gamertag or team)", required: true, autocomplete: true },
+    { type: STRING, name: "vs", description: "Optional: a second user for just their head-to-head (with a chart)", required: false, autocomplete: true },
+  ] },
   {
     // Streams (Nick, 2026-11-22): /streamlink links yours, /live posts yours, /redzone lists who's live.
     name: "streamlink",
