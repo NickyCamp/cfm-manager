@@ -36,6 +36,8 @@ export async function setDiscord(leagueId: string, discord: DiscordSettings | nu
 
 /** Drops the saved Markets category/channels (the league moved to another server). */
 export async function clearMarketChannels(leagueId: string) {
+  const { forgetMarketGameChannels } = await import("./marketChannels"); // its game channels have their own table
+  await forgetMarketGameChannels(leagueId);
   await updateLeagueSettings(leagueId, (settings) => {
     if (!settings.marketChannels && !settings.gameChannels && !settings.txChannels && !settings.tradeChannels) return null;
     delete settings.marketChannels;

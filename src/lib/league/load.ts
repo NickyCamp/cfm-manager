@@ -177,8 +177,9 @@ type Forced = Record<string, { kind: "win" | "loss" | "sim" | "dc" | "played"; t
 export const leagueAwardsByYear = cache(async (slug: string): Promise<Record<string, Record<string, string>>> => {
   if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return {};
   try {
-    const { data } = await supabaseAdmin().from("leagues").select("settings").eq("slug", slug).maybeSingle();
-    return (data?.settings as { awards?: Record<string, Record<string, string>> } | null)?.awards ?? {};
+    // just the one key: the whole settings blob is large and this runs on every page (egress, 2026-12-07)
+    const { data } = await supabaseAdmin().from("leagues").select("awards:settings->awards").eq("slug", slug).maybeSingle();
+    return ((data as { awards?: Record<string, Record<string, string>> | null } | null)?.awards) ?? {};
   } catch (e) {
     console.error("league awards load failed", slug, (e as Error).message);
     return {};
@@ -188,8 +189,9 @@ export const leagueAwardsByYear = cache(async (slug: string): Promise<Record<str
 async function leagueOverlays(slug: string, year: number): Promise<{ awards: Record<string, string> | null; forced: Forced | null; simSeen?: unknown }> {
   if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return { awards: null, forced: null };
   try {
-    const { data } = await supabaseAdmin().from("leagues").select("settings").eq("slug", slug).maybeSingle();
-    const s = data?.settings as { awards?: Record<string, Record<string, string>>; forcedGames?: Record<string, Forced>; simSeen?: unknown } | null;
+    // only the keys used here, not the whole settings blob (egress, 2026-12-07)
+    const { data } = await supabaseAdmin().from("leagues").select("awards:settings->awards, forcedGames:settings->forcedGames, simSeen:settings->simSeen").eq("slug", slug).maybeSingle();
+    const s = data as { awards?: Record<string, Record<string, string>> | null; forcedGames?: Record<string, Forced> | null; simSeen?: unknown } | null;
     const r = s?.awards?.[String(year)];
     const f = s?.forcedGames?.[String(year)];
     return { awards: r && Object.keys(r).length ? r : null, forced: f && Object.keys(f).length ? f : null, simSeen: s?.simSeen };
