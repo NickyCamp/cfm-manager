@@ -10,7 +10,7 @@ import { decryptJson, encryptJson } from "@/lib/crypto";
 import { blazeLogin, leagueHub, refreshToken, type EaToken } from "@/lib/ea/client";
 import { eaPhase } from "@/lib/league/phase";
 import { mergeSimSeen } from "@/lib/league/simSeen";
-import { updateLeagueSettings } from "@/lib/leagueSettings";
+import { setLeagueSetting, updateLeagueSettings } from "@/lib/leagueSettings";
 import { requestSync } from "@/lib/sync";
 
 export type LiveWeek = {
@@ -69,12 +69,43 @@ export async function liveWeek(slug: string, { fresh = false } = {}): Promise<Li
   const hit = memo.get(slug);
   if (hit && !fresh && Date.now() - hit.at < TTL) return hit.v;
   if (hit?.pending) return hit.pending;
-  const pending = withTimeout(fetchLive(slug), 8000).catch((e) => { console.error("ea live week", slug, (e as Error).message); return null; });
+  // EA's Madden login fails now and then (ERR_SYSTEM, 2026-12-08) and works again seconds later: one retry.
+  const once = () => withTimeout(fetchLive(slug), 8000).catch((e) => { console.error("ea live week", slug, (e as Error).message); return null; });
+  const pending = once().then((v) => v ?? (fresh ? once() : null)).then((v) => { if (v) remember(slug, v); return v; });
   memo.set(slug, { at: hit?.at ?? 0, v: hit?.v ?? null, pending });
   const v = await pending;
   // keep the last good answer if EA failed this time (but don't count it as fresh)
   memo.set(slug, v ? { at: Date.now(), v } : { at: hit?.at ?? 0, v: hit?.v ?? null });
   return v;
+}
+
+// Last good answer per league, kept in leagues.settings.eaLiveLast so every server instance can use it
+// when EA briefly can't be reached (saved at most once a minute per instance).
+const savedAt = new Map<string, number>();
+type SavedLive = { at: number; played: number[]; week: LiveWeek["week"] };
+function remember(slug: string, v: LiveWeek) {
+  if (Date.now() - (savedAt.get(slug) ?? 0) < 60_000) return;
+  savedAt.set(slug, Date.now());
+  const save = async () => {
+    const { data: lg } = await supabaseAdmin().from("leagues").select("id").eq("slug", slug).maybeSingle();
+    if (lg?.id) await setLeagueSetting(lg.id as string, "eaLiveLast", { at: v.at, played: [...v.played], week: v.week } satisfies SavedLive);
+  };
+  try { after(() => save().catch(() => {})); } catch { void save().catch(() => {}); }
+}
+
+/** For bets on a game: EA's answer now, or (if EA can't be reached right now) its last good answer from
+ *  the past few minutes, so a short EA hiccup doesn't block betting (Nick, 2026-12-08: some bets on a
+ *  game were refused with "Couldn't check with EA" while others on the same game went through). */
+export const LIVE_FALLBACK_MS = 5 * 60_000;
+export async function liveWeekForBet(slug: string): Promise<{ live: LiveWeek; stale: boolean } | null> {
+  const v = await liveWeek(slug, { fresh: true });
+  if (v) return { live: v, stale: false };
+  const hit = memo.get(slug);
+  if (hit?.v && Date.now() - hit.v.at < LIVE_FALLBACK_MS) return { live: hit.v, stale: true };
+  const { data } = await supabaseAdmin().from("leagues").select("settings").eq("slug", slug).maybeSingle();
+  const s = (data?.settings as { eaLiveLast?: SavedLive } | null)?.eaLiveLast;
+  if (s && Date.now() - s.at < LIVE_FALLBACK_MS) return { live: { at: s.at, played: new Set(s.played), week: s.week, newPlayed: 0 }, stale: true };
+  return null;
 }
 
 /** EA has moved past the week our data shows (an advance happened since the last sync). */
