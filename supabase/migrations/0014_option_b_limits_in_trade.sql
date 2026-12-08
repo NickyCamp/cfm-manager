@@ -6,8 +6,11 @@
 -- so props never counted. market_trade2 now takes the game, the limits and the prop's player:stat group
 -- and checks them under the member's lock ('gamecap' / 'propcap' answers).
 --
--- Same function as 0010 plus four optional parameters. Safe to re-run.
+-- Same function as 0010 plus four optional parameters. Needs 0008 (market_positions.prepaid). Safe to re-run.
 
+-- every older version (0007, 0008, 0010), so a call can't match two of them
+drop function if exists public.market_trade2(uuid, int, uuid, text, text, text, text, numeric, numeric, jsonb, numeric, numeric, numeric, boolean, numeric, jsonb, boolean);
+drop function if exists public.market_trade2(uuid, int, uuid, text, text, text, text, numeric, numeric, jsonb, numeric, numeric, numeric, boolean, numeric, jsonb, boolean, numeric);
 drop function if exists public.market_trade2(uuid, int, uuid, text, text, text, text, numeric, numeric, jsonb, numeric, numeric, numeric, boolean, numeric, jsonb, boolean, numeric, numeric, timestamptz);
 drop function if exists public.market_trade2(uuid, int, uuid, text, text, text, text, numeric, numeric, jsonb, numeric, numeric, numeric, boolean, numeric, jsonb, boolean, numeric, numeric, timestamptz, text, numeric, text, numeric);
 
