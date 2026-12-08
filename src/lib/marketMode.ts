@@ -31,8 +31,16 @@ export const PRIZE_CURVES: Record<PrizeCurve, { label: string; c: number }> = {
   harder: { label: "Harder at the top", c: 1 },
   steep: { label: "Much harder at the top", c: 2 },
 };
-export type PrizeRules = { start: number; cap: number; curve: PrizeCurve };
-export const DEFAULT_PRIZE_RULES: PrizeRules = { start: PRIZE_START, cap: PRIZE_CAP, curve: "harder" };
+/** top = profit needed for the biggest prize (the cap). The scale's shape comes from `curve` and the size
+ *  from `top` (Nick, 2026-12-07: +9,000 for 15,000 Tickets, i.e. 7.5·k·(k+10) with "harder at the top",
+ *  sized for the 10% price floor and 1,000-per-prop / 2,500-per-game bet limits). top = 0 means the old
+ *  sizing, which grows with the weekly balance (+120,000 for 15,000 at 10,000 a week). */
+/** Bet limits (Nick, 2026-12-07): every bet at least minBet; at most perProp on any one player-prop line
+ *  and perGame on one game altogether (its lines and props), per member per game week. 0 = no limit. */
+export type PrizeRules = { start: number; cap: number; curve: PrizeCurve; top: number; minBet: number; perProp: number; perGame: number };
+export const PRIZE_TOP = 9_000;
+export const PRIZE_LIMITS = { minBet: 100, perProp: 1_000, perGame: 2_500 };
+export const DEFAULT_PRIZE_RULES: PrizeRules = { start: PRIZE_START, cap: PRIZE_CAP, curve: "harder", top: PRIZE_TOP, ...PRIZE_LIMITS };
 
 /** The league's Option B rules, defaults filled in. */
 export function prizeRulesOf(settings: Record<string, unknown> | null | undefined): PrizeRules {
@@ -40,14 +48,22 @@ export function prizeRulesOf(settings: Record<string, unknown> | null | undefine
   const start = Number(r.start) > 0 ? Math.round(Number(r.start)) : PRIZE_START;
   const cap = Number(r.cap) >= PRIZE_STEP ? Math.floor(Number(r.cap) / PRIZE_STEP) * PRIZE_STEP : PRIZE_CAP;
   const curve = r.curve && r.curve in PRIZE_CURVES ? r.curve : "harder";
-  return { start, cap, curve };
+  const top = r.top == null ? PRIZE_TOP : Number(r.top) > 0 ? Math.round(Number(r.top)) : 0;
+  const lim = (v: unknown, d: number) => (v == null || v === "" || !Number.isFinite(Number(v)) ? d : Math.max(0, Math.round(Number(v))));
+  return { start, cap, curve, top, minBet: lim(r.minBet, PRIZE_LIMITS.minBet), perProp: lim(r.perProp, PRIZE_LIMITS.perProp), perGame: lim(r.perGame, PRIZE_LIMITS.perGame) };
 }
 
-/** Profit needed for prize step k (k × 500 Tickets). Scales with the weekly balance: with 10,000 and
- *  "harder at the top" it's 1,000·k + 100·k² (+1,100 → 500 · +20,000 → 5,000 · +120,000 → 15,000);
- *  a straight line is 1,000·k; "much harder" doubles the k² part. */
-export const prizeThreshold = (k: number, r: PrizeRules = DEFAULT_PRIZE_RULES) =>
-  Math.round(r.start * (k / 10 + (PRIZE_CURVES[r.curve].c * k * k) / 100));
+/** Profit needed for prize step k (k × 500 Tickets). Shape f(k) = k/10 + c·k²/100 ("harder at the top"
+ *  c = 1, so f ∝ k·(k+10); a straight line c = 0; "much harder" c = 2).
+ *  With `top`, step k needs top · f(k)/f(last step), rounded down to 10: the defaults (+9,000 for 15,000)
+ *  give 7.5·k·(k+10): +80 → 500 · +1,500 → 5,000 · +4,500 → 10,000 · +9,000 → 15,000.
+ *  Without (top 0) it scales with the weekly balance: start · f(k) (+1,100 → 500 … +120,000 → 15,000). */
+const shape = (k: number, r: PrizeRules) => k / 10 + (PRIZE_CURVES[r.curve].c * k * k) / 100;
+export const prizeThreshold = (k: number, r: PrizeRules = DEFAULT_PRIZE_RULES) => {
+  if (!r.top) return Math.round(r.start * shape(k, r));
+  const last = Math.max(1, Math.floor(r.cap / PRIZE_STEP));
+  return Math.max(10, Math.floor((r.top * shape(k, r)) / shape(last, r) / 10 + 1e-9) * 10);
+};
 /** Tickets won for a week's profit (balance at the end − the week's start). No profit, no prize; never negative. */
 export function prizeFor(profit: number, r: PrizeRules = DEFAULT_PRIZE_RULES): number {
   let k = 0;

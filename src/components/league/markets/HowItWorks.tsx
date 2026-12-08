@@ -105,7 +105,7 @@ function PrizeHowItWorks({ slug, shared }: { slug: string; shared: SharedState }
           <h4>Profit turns into Tickets</h4>
           <p>Once all of a week&apos;s games are final, your profit (balance after every bet settles, minus {n(PRIZE_START)}) becomes a Ticket prize in steps of 500, capped at <strong>{n(PRIZE_CAP)} Tickets per person per week</strong>. Chips you never bet count for nothing; a loss costs you no Tickets.</p>
           {/* eslint-disable-next-line @next/next/no-img-element -- the bot's chart image, same as #how-it-works */}
-          <img className="mk-prize-chart" src={`/api/discord/guide-chart?k=ladder&m=prize&s=${r.start}&cap=${r.cap}&cv=${r.curve}&v=3`} alt={`Every prize step: profit for the week and the Tickets it pays, from +${n(table[0]?.profit ?? 0)} chips for 500 Tickets to +${n(table[table.length - 1]?.profit ?? 0)} chips for ${n(PRIZE_CAP)}`} width={1000} height={1050} loading="lazy" />
+          <img className="mk-prize-chart" src={`/api/discord/guide-chart?k=ladder&m=prize&s=${r.start}&cap=${r.cap}&cv=${r.curve}&top=${r.top}&v=4`} alt={`Every prize step: profit for the week and the Tickets it pays, from +${n(table[0]?.profit ?? 0)} chips for 500 Tickets to +${n(table[table.length - 1]?.profit ?? 0)} chips for ${n(PRIZE_CAP)}`} width={1000} height={1050} loading="lazy" />
           <table className="mk-prize-table"><thead><tr><th>Profit for the week</th><th>Prize</th></tr></thead>
             <tbody>{rows.map((r) => <tr key={r.tickets}><td>+{n(r.profit)} chips</td><td>{n(r.tickets)} Tickets</td></tr>)}</tbody>
           </table>
@@ -114,6 +114,8 @@ function PrizeHowItWorks({ slug, shared }: { slug: string; shared: SharedState }
         <section>
           <h4>Prices and contracts</h4>
           <p>Every line is a yes/no question and the price is the chance it happens. A contract pays <strong>100 chips</strong> if right. Prices move with everyone&apos;s bets, so early bets get better prices.{eco.cut > 0 ? ` The house keeps ${Math.round(eco.cut * 100)}% of a winning bet's profit.` : ""}{eco.floor > 0 ? ` Nothing sells below ${Math.round(eco.floor * 100)}%.` : ""}</p>
+          {(r.minBet || r.perProp || r.perGame) ? <p><strong>Bet limits:</strong> {[r.minBet ? `at least ${n(r.minBet)} chips a bet` : "", r.perProp ? `at most ${n(r.perProp)} on one player prop (all its lines together)` : "", r.perGame ? `at most ${n(r.perGame)} on one game (its lines and props together)` : ""].filter(Boolean).join(", ")}. With {n(PRIZE_START)} a week, that means spreading your bets over several games. Cancelling a bet gives the room back.</p> : null}
+          <p>Game lines are deeper markets (a big bet moves a 50% line a few points); player props move more, so the crowd can correct a prop price that looks wrong.</p>
           <p>Game and prop bets can be cancelled until kickoff for what they cost, or what they&apos;re worth then if less. Betting closes at kickoff or when EA reports the game played; ties and games set by admins (force or disconnect) are void.</p>
         </section>
         <section>

@@ -36,7 +36,7 @@ function save(slug: string, w: Wallet) {
 
 export function outcomeInfo(index: PriceIndex, m: string, o: string) {
   const mk = index[m]; const x = mk?.o[o];
-  return x ? { p: x[0], state: x[1] as OutcomeState, label: x[2], model: x[3], net: x[4], title: mk.t } : null;
+  return x ? { p: x[0], state: x[1] as OutcomeState, label: x[2], model: x[3], net: x[4], liq: x[5] ?? undefined, title: mk.t } : null;
 }
 /** Current price of one side, in cents. */
 export function sidePrice(index: PriceIndex, m: string, o: string, side: Side) {
@@ -55,7 +55,7 @@ export function sellValue(index: PriceIndex, m: string, o: string, side: Side, q
   if (!i) return 0;
   if (i.state !== "open") return (i.state === "won") === (side === "yes") ? qty * unit : 0;
   const cost = pos.cost * Math.min(1, qty / pos.qty);
-  const market = shared ? quoteSell(i.model, i.net, side, Math.floor(qty)).amount * unit : cost;
+  const market = shared ? quoteSell(i.model, i.net, side, Math.floor(qty), i.liq).amount * unit : cost;
   // futures cash out at market value; game/prop bets cancel for the cost, or less if the price fell
   const v = shared && isFutures(m) ? market * (1 - cashoutFee) : Math.min(cost, market);
   return unit === 1 ? round2(v) : Math.floor(v);

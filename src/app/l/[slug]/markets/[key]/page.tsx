@@ -70,7 +70,7 @@ export default async function MarketPage({ params, searchParams }: Props) {
   const bets = points.filter((p) => p.cause === "bet").length;
   const hasChart = hasWeekly || hasLive;
   const colorOf = new Map(hasChart ? charted.map((o, i) => [o.id, CHART_COLORS[i]]) : []);
-  const outcomes: TradeOutcome[] = shown.map((o) => ({ id: o.id, label: o.label, sub: o.sub, team: o.team, player: o.player, p: o.p, prev: o.prev, state: o.state, color: colorOf.get(o.id), model: o.model, net: o.net }));
+  const outcomes: TradeOutcome[] = shown.map((o) => ({ id: o.id, label: o.label, sub: o.sub, team: o.team, player: o.player, p: o.p, prev: o.prev, state: o.state, color: colorOf.get(o.id), model: o.model, net: o.net, liq: o.liq }));
   const teams = d.teams.map((t) => ({ id: t.id, abbr: t.abbr, city: t.city, name: t.name, primary: t.primary }));
   const cat = CATS.find((c) => c.key === m.cat);
 

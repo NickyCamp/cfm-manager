@@ -6,7 +6,8 @@
 // The tap also refreshes the message it came from. Bets are always filled at the live price.
 import { leagueForGuild } from "./links";
 import { executePick, executeTrade, type TradeResult } from "@/lib/marketTrade";
-import { bookForMarket, marketModeOf, PRIZE_UNIT, prizeBookWeek, weekStartOf } from "@/lib/marketMode";
+import { bookForMarket, marketModeOf, PRIZE_UNIT, prizeBookWeek, prizeRulesOf, weekStartOf } from "@/lib/marketMode";
+import { ladderGroup } from "@/lib/league/marketTypes";
 import { weekTitle } from "@/lib/league/derive";
 import { userForDiscord } from "@/lib/tickets";
 import type { Interaction } from "./handlers";
@@ -14,7 +15,7 @@ import type { Embed } from "./api";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { getLeagueData } from "@/lib/league/load";
 import { awardWho, marketBook, searchAwardPlayers, withAwardPlayers } from "@/lib/league/markets";
-import { betCaps, betThisWeek, closeTimes, economyOf, fmtET, liveQuote, ticketsAvailable, weekStartedAt } from "@/lib/marketStore";
+import { betCaps, betThisWeek, closeTimes, economyOf, fmtET, liveQuote, prizeStakes, ticketsAvailable, weekStartedAt } from "@/lib/marketStore";
 import { discordOfUser } from "@/lib/tickets";
 import { bookKey } from "@/lib/tickets";
 import { payoutButton } from "./payouts";
@@ -236,8 +237,22 @@ export async function quoteReply(i: ComponentInteraction): Promise<{ content: st
     };
   }
   const caps = prize ? { perBet: null, perUserWeek: null } : await betCaps(lg.id, tickets);
-  const cap = caps.perBet ?? (tickets || prize ? 5000 : 100);
-  const amounts = [...new Set((tickets || prize ? [500, 1000, 2500, 5000] : [5, 10, 25, 50]).filter((n) => n < cap).concat(cap))].slice(-4);
+  // Option B limits (/prizerules): min per bet, max per player prop and per game, counting what's already on it
+  const pr = prize ? prizeRulesOf(lg.settings) : null;
+  let room: number | null = null, roomWhy = "";
+  if (pr && m.gameId) {
+    const st = await prizeStakes(lg.id, bookForMarket(mi.mode, d, t.market) ?? 0, userId, m.gameId).catch(() => null);
+    if (st) {
+      if (pr.perGame) { room = Math.max(0, pr.perGame - st.game); roomWhy = `max ${short(pr.perGame)} per game`; }
+      const grp = t.market.startsWith("props-") ? ladderGroup(t.market, t.outcome) ?? t.outcome : null;
+      if (grp != null && pr.perProp) {
+        const left = Math.max(0, pr.perProp - (st.props.get(grp) || 0));
+        if (room == null || left < room) { room = left; roomWhy = `max ${short(pr.perProp)} per player prop`; }
+      }
+    }
+  }
+  const cap = caps.perBet ?? (pr ? (t.market.startsWith("props-") ? pr.perProp || 1000 : pr.perGame || 2500) : tickets ? 5000 : 100);
+  const amounts = [...new Set((pr ? (cap <= 1000 ? [100, 250, 500, 1000] : [250, 500, 1000, 2500]) : tickets ? [500, 1000, 2500, 5000] : [5, 10, 25, 50]).filter((n) => n < cap && (!pr?.minBet || n >= pr.minBet)).concat(cap))].slice(-4);
   const weekLeft = !prize && caps.perUserWeek != null
     ? Math.max(0, caps.perUserWeek - await betThisWeek(lg.id, userId, await weekStartedAt(lg.id, `${d.season.year}:${d.season.stage}:${d.season.week}`)))
     : null;
@@ -263,9 +278,10 @@ export async function quoteReply(i: ComponentInteraction): Promise<{ content: st
     q.price < eco.floor ? `-# Long shot: bets here are priced at the ${Math.round(eco.floor * 100)}% minimum.` : "",
     free != null ? (prize ? `You have **${money(free)}** left in your **${weekName}** balance (everyone gets ${money(weekStartOf(lg.settings, book))} this game week; profit turns into a Ticket prize).` : `You have **${money(free)}** free to bet.`) : "",
     weekLeft != null ? `You can bet **${money(weekLeft)}** more this week (cap ${money(caps.perUserWeek!)} per week).` : "",
+    room != null ? `You can bet **${money(room)}** more on this (${roomWhy}${pr?.minBet ? `; min ${short(pr.minBet)} a bet` : ""}).` : "",
     `-# Prices move with every bet: you get the price at the moment you tap.${caps.perBet != null ? ` Max ${money(caps.perBet)} per bet.` : ""}`,
   ].filter(Boolean);
-  const buttons = q.buys.map((b) => ({ type: 2, style: 1, label: `Bet ${short(b.amount)}`, custom_id: `mkq|${t.market}|${t.outcome}|${t.side}|${b.amount}`.slice(0, 100), disabled: (free != null && b.amount > free) || (weekLeft != null && b.amount > weekLeft) || b.qty < 1 }));
+  const buttons = q.buys.map((b) => ({ type: 2, style: 1, label: `Bet ${short(b.amount)}`, custom_id: `mkq|${t.market}|${t.outcome}|${t.side}|${b.amount}`.slice(0, 100), disabled: (free != null && b.amount > free) || (weekLeft != null && b.amount > weekLeft) || (room != null && b.amount > room) || b.qty < 1 }));
   buttons.push({ type: 2, style: 2, label: "Other amount…", custom_id: `mko|${t.market}|${t.outcome}|${t.side}|${t.team}`.slice(0, 100), disabled: false });
   return { content: lines.join("\n"), components: [{ type: 1, components: buttons }] };
 }
