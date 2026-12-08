@@ -20,6 +20,8 @@ import { liveWeekCached } from "@/lib/eaLive";
 import { guideEntries, guideSig } from "./marketGuide";
 import { marketModeOf, prizeRulesOf, type MarketMode } from "@/lib/marketMode";
 import { settlePrizeBooksAndAward } from "@/lib/prizes";
+import { weekReady, weekRecap } from "@/lib/marketRecap";
+import { settleSnapshots, snapshotLines } from "@/lib/marketIntegrity";
 import { bookKey } from "@/lib/tickets";
 import { postPayoutReport, type PayoutState } from "./payouts";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
@@ -58,6 +60,8 @@ export type MarketChannels = {
   futures?: Record<string, Entry>;
   txChannelId?: string;                // #transactions (bottom): every bet and cancel this week
   txWeek?: string;
+  recapChannelId?: string;             // #market-recap: a summary per finished game week (Nick, 2026-12-07)
+  recapDone?: string[];                // weeks already summed up ("2028:7")
   locked?: string[];   // channels already set to bot-only (members can't type)
   lockError?: string;
   games: Record<string, GameChannel>;
@@ -335,7 +339,7 @@ export async function orderMarketChannels(guildId: string, state: MarketChannels
   if (!r.ok || !Array.isArray(r.data)) return;
   const kids = (r.data as { id: string; parent_id?: string; position: number }[]).filter((c) => c.parent_id === state.categoryId).sort((a, b) => a.position - b.position);
   const ids = new Set(kids.map((c) => c.id));
-  const head = [state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId].filter((x): x is string => Boolean(x && ids.has(x)));
+  const head = [state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.recapChannelId].filter((x): x is string => Boolean(x && ids.has(x)));
   const tail = state.txChannelId && ids.has(state.txChannelId) ? [state.txChannelId] : [];
   // game channels grouped by week (this week first, then next week), keeping their order within a week
   const weekOf = new Map(Object.values(state.games).map((g) => [g.channelId, g.week ?? 0]));
@@ -394,15 +398,18 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
 
   // category (if it's gone, start a new one but keep the payouts channel and its Applied buttons)
   let keepPayouts: PayoutState | undefined;
+  let keepRecap: { id?: string; done?: string[] } | undefined;
   if (state?.categoryId) {
-    if (await channelGone(state.categoryId)) { keepPayouts = state.payouts; state = null; }
-  } else if (state) { keepPayouts = state.payouts; state = null; }
+    if (await channelGone(state.categoryId)) { keepPayouts = state.payouts; keepRecap = { id: state.recapChannelId, done: state.recapDone }; state = null; }
+  } else if (state) { keepPayouts = state.payouts; keepRecap = { id: state.recapChannelId, done: state.recapDone }; state = null; }
   if (!state) {
     const cat = await dc("POST", `/guilds/${guildId}/channels`, { name: "Markets", type: 4 });
     if (!cat.ok) return cat.status === 403 ? "The bot needs the Manage Channels permission in this server to run the Markets category." : `Discord said ${cat.status}: ${String(cat.data.message || "")}`;
     state = { categoryId: String(cat.data.id), weekKey: "", games: {} };
     if (keepPayouts?.channelId && (await dc("PATCH", `/channels/${keepPayouts.channelId}`, { parent_id: state.categoryId })).ok) state.payouts = keepPayouts;
     else if (keepPayouts) state.payouts = { since: keepPayouts.since };
+    if (keepRecap?.id && (await dc("PATCH", `/channels/${keepRecap.id}`, { parent_id: state.categoryId })).ok) state.recapChannelId = keepRecap.id;
+    if (keepRecap?.done) state.recapDone = keepRecap.done;
   }
 
   // the feed channel for season-long markets
@@ -478,6 +485,37 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
     }
   }
 
+  // #market-recap (Nick, 2026-12-07): a public summary of each finished game week, under the payouts
+  if (state.recapChannelId && (await surelyGone(state.recapChannelId))) state.recapChannelId = undefined;
+  const finished = [...new Set(d.games.filter((g) => g.stage === 1 && g.home && g.away).map((g) => g.week))].sort((a, b) => a - b)
+    .filter((w) => d.games.filter((g) => g.stage === 1 && g.week === w && g.home && g.away).every((g) => g.final || g.forced || g.disconnect));
+  if (!state.recapChannelId) {
+    const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "market-recap", type: 0, parent_id: state.categoryId, topic: `Each week's betting: longest shots, biggest wins, upsets and who cashed them · ${APP_URL}/l/${slug}/markets/activity` });
+    if (ch.ok) {
+      state.recapChannelId = String(ch.data.id);
+      await dc("POST", `/channels/${state.recapChannelId}/messages`, { allowed_mentions: { parse: [] }, embeds: [{ title: "Market recap", color: BRAND, url: `${APP_URL}/l/${slug}/markets/activity`,
+        description: "Once every game of a week is final and settled, the bot posts that week's summary here: the longest shot that hit, the biggest win and bet, upsets and who cashed them, the week's top results and the most-bet game. Every detail is in the trade log." }] });
+      // start with the latest finished week; older weeks aren't posted
+      if (!state.recapDone?.length) state.recapDone = finished.slice(0, -1).map((w) => `${d.season.year}:${w}`);
+    }
+  }
+  let recaps = 0;
+  if (state.recapChannelId) {
+    const done = new Set(state.recapDone || []);
+    for (const w of finished) {
+      const k = `${d.season.year}:${w}`;
+      if (done.has(k) || !(await weekReady(lg.id, d, mode, w).catch(() => false))) continue;
+      const embed = await weekRecap(lg.id, d, marketBook(d), mode, w, `${APP_URL}/l/${slug}`).catch((e) => { console.error("market recap", (e as Error).message); return undefined; });
+      if (embed === undefined) continue; // failed: try again next sync
+      if (embed) { const r = await dc("POST", `/channels/${state.recapChannelId}/messages`, { allowed_mentions: { parse: [] }, embeds: [embed] }); if (!r.ok) continue; recaps++; }
+      done.add(k);
+    }
+    state.recapDone = [...done].slice(-60);
+  }
+  // hit rates and prop calibration: snapshot open lines, record results of finished ones
+  await snapshotLines(lg.id, d, markets).catch((e) => console.error("line snapshots", (e as Error).message));
+  await settleSnapshots(lg.id, d).catch((e) => console.error("settle snapshots", (e as Error).message));
+
   const closes = await closeTimes(lg.id, d.season.year).catch(() => new Map<number, CloseRow>());
   // game channels: this week's and next week's games (Nick, 2026-12-06). On an advance only the games that
   // dropped out (last week's) are deleted; next week's channels carry over as the new current week.
@@ -544,10 +582,10 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
       if (Date.now() - lastSave > 30_000) { lastSave = Date.now(); await saveState(lg.id, state!).catch(() => {}); }
     }
   }));
-  const lockErr = await lockMarketChannels(guildId, state, [state.categoryId, state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)]).catch(() => "");
+  const lockErr = await lockMarketChannels(guildId, state, [state.categoryId, state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.recapChannelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)]).catch(() => "");
   await orderMarketChannels(guildId, state).catch(() => {});
   await saveState(lg.id, state);
-  return `${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${[...new Set(games.map((g) => weekTitle(d, g.stage, g.week)))].join(" and ") || d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated, plus #how-it-works${guideEdits ? ` (${guideEdits} updated)` : ""}, #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""} and #transactions.${unfinished ? `\n⏳ ${unfinished} game channel${unfinished === 1 ? " is" : "s are"} still being filled in (Discord only takes so many messages at once). The next sync finishes them, or run /marketupdate again in a minute.` : ""}${report}`;
+  return `${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${[...new Set(games.map((g) => weekTitle(d, g.stage, g.week)))].join(" and ") || d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated, plus #how-it-works${guideEdits ? ` (${guideEdits} updated)` : ""}, #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""}, #market-recap${recaps ? ` (${recaps} week${recaps === 1 ? "" : "s"} posted)` : ""} and #transactions.${unfinished ? `\n⏳ ${unfinished} game channel${unfinished === 1 ? " is" : "s are"} still being filled in (Discord only takes so many messages at once). The next sync finishes them, or run /marketupdate again in a minute.` : ""}${report}`;
 }
 
 /** /marketchannels (Nick, 2026-11-14): deletes the Markets category and every channel in it, then builds
@@ -566,20 +604,21 @@ async function rebuildMarketChannelsNow(slug: string): Promise<string> {
   const old = await readState(lg);
   let removed = 0;
   if (old?.categoryId) {
-    const keep = old.payouts?.channelId;
+    const keep = old.payouts?.channelId, keepRecap = old.recapChannelId;
     const r = await dc("GET", `/guilds/${guildId}/channels`);
     const kids = r.ok && Array.isArray(r.data) ? (r.data as { id: string; parent_id?: string }[]).filter((c) => c.parent_id === old.categoryId).map((c) => c.id) : [];
     const known = [old.guideChannelId, old.feedChannelId, old.futuresChannelId, old.txChannelId, ...Object.values(old.games || {}).map((g) => g.channelId)].filter((x): x is string => Boolean(x));
     for (const id of new Set([...kids, ...known])) {
-      if (id === keep) continue;
+      if (id === keep || id === keepRecap) continue;
       if ((await dc("DELETE", `/channels/${id}`)).ok) removed++;
       await sleep(250);
     }
     if (keep) await dc("PATCH", `/channels/${keep}`, { parent_id: null });
+    if (keepRecap) await dc("PATCH", `/channels/${keepRecap}`, { parent_id: null });
     await dc("DELETE", `/channels/${old.categoryId}`);
   }
   // keep only what must survive: the payouts report (and the week, so no report is posted early)
-  await saveState(lg.id, old ? { categoryId: "", weekKey: "", games: {}, payouts: old.payouts } : null);
+  await saveState(lg.id, old ? { categoryId: "", weekKey: "", games: {}, payouts: old.payouts, recapChannelId: old.recapChannelId, recapDone: old.recapDone } : null);
   const text = await syncMarketChannelsNow(slug);
   return `${old?.categoryId ? `Deleted the old Markets category (${removed} channel${removed === 1 ? "" : "s"}${old.payouts?.channelId ? "; #previous-week-payouts kept" : ""}) and rebuilt it. ` : ""}${text}`;
 }
@@ -709,7 +748,7 @@ const FILL_BUDGET_MS = 225_000; // routes allow 300s; leave room for charts, ord
 async function removeStrays(guildId: string, state: MarketChannels): Promise<number> {
   const r = await dc("GET", `/guilds/${guildId}/channels`);
   if (!r.ok || !Array.isArray(r.data)) return 0;
-  const known = new Set([state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)].filter(Boolean) as string[]);
+  const known = new Set([state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.recapChannelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)].filter(Boolean) as string[]);
   let n = 0;
   for (const c of r.data as { id: string; parent_id?: string; type: number }[]) {
     if (c.parent_id !== state.categoryId || c.type !== 0 || known.has(c.id)) continue;

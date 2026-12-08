@@ -90,9 +90,15 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
   // Option B bet limits (/prizerules; Nick, 2026-12-07): at least 100 a bet, at most 1,000 on one player
   // prop (every line of the same player's stat counts together) and 2,500 on one game altogether.
   // What's already staked counts (open bets at what they cost; a cancel gives the room back).
+  let limits: { game?: { cap: number; markets: string[] }; prop?: { cap: number; group: string } } | null = null;
   if (a.kind === "buy" && prize && m.gameId) {
     const lg = await leagueBySlug(a.slug).catch(() => null);
     const pr = prizeRulesOf(lg?.settings as Record<string, unknown> | undefined);
+    const propGroup = a.market.startsWith("props-") ? ladderGroup(a.market, a.outcome) ?? a.outcome : null;
+    limits = {
+      ...(pr.perGame ? { game: { cap: pr.perGame, markets: [`game-${m.gameId}`, `props-${m.gameId}-%`] } } : {}),
+      ...(pr.perProp && propGroup ? { prop: { cap: pr.perProp, group: propGroup } } : {}),
+    };
     const c = (n: number) => `${Math.round(n).toLocaleString("en-US")} chips`;
     if (pr.minBet && amount < pr.minBet) return { ok: false, status: 400, error: `The smallest bet is ${c(pr.minBet)}.` };
     if (pr.perGame || pr.perProp) {
@@ -130,7 +136,7 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
   const economy = await economyOf(a.leagueId).catch(() => undefined);
   const startCash = prize && a.kind === "buy" ? await lockWeekStart(a.leagueId, book) : undefined;
   const r = await placeTrade({ leagueId: a.leagueId, book, userId: a.userId, market: a.market, outcome: a.outcome, side: a.side, kind: a.kind, priced: m, amount, qty, tickets, extend, economy, weekCap,
-    ...(prize ? { unit: PRIZE_UNIT, startCash, weekLabel } : {}) });
+    ...(prize ? { unit: PRIZE_UNIT, startCash, weekLabel, limits } : {}) });
   if (!r.ok) return { ok: false, status: 409, error: r.error };
 
   // Post it in the league's Discord Markets channels (if set up) and refresh the prices there.

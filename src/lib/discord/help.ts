@@ -39,7 +39,7 @@ const GROUPS: [string, string[]][] = [
   ["🔎 Audits", ["audit"]],
   ["🃏 Packs", ["pack", "packs"]],
   ["🛠️ Server setup (Manage Server)", ["link", "unlink", "notify"]],
-  ["🛡️ League admins", ["gamechannels", "set", "activitychannels", "marketchannels", "marketupdate", "tradechannels", "transactionchannels", "auditchannels", "packchannels", "marketmode", "prizerules", "betcap", "economy", "payouts", "verifykickoff"]],
+  ["🛡️ League admins", ["gamechannels", "set", "activitychannels", "marketchannels", "marketupdate", "tradechannels", "transactionchannels", "auditchannels", "packchannels", "marketmode", "prizerules", "betcap", "economy", "payouts", "verifykickoff", "voidbets"]],
   ["🎬 Bot owner", ["alertvideo", "removealertvideo"]],
 ];
 
@@ -92,7 +92,7 @@ const TIPS: Record<string, string> = {
 const TOPIC_OF: Record<string, string> = {
   link: "setup", unlink: "setup", notify: "setup", gamechannels: "setup", set: "setup", activitychannels: "setup", marketchannels: "markets", marketupdate: "markets",
   tradechannels: "trades", transactionchannels: "setup", auditchannels: "audits", packchannels: "packs", betcap: "markets",
-  economy: "markets", payouts: "markets", verifykickoff: "markets", kickoff: "markets", balance: "markets", bets: "markets",
+  economy: "markets", payouts: "markets", verifykickoff: "markets", voidbets: "markets", kickoff: "markets", balance: "markets", bets: "markets",
   trade: "trades", tradeblock: "trades", audit: "audits", pack: "packs", packs: "packs", myleague: "start", connect: "start",
   league: "lookups", schedule: "lookups", player: "lookups", cap: "lookups", tws: "lookups", stats: "lookups",
 };

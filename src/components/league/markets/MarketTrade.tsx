@@ -34,7 +34,7 @@ export function MarketTrade({ slug, mkey, title, settled, closed, status, outcom
   const isProp = mkey.startsWith("props-");
   const stakeOn = (f: (p: { m: string; o: string }) => boolean) => (shared?.positions || []).filter(f).reduce((a, p) => a + Math.max(0, p.cost), 0);
   const propGroup = (oid: string) => oid.split(":").slice(0, 2).join(":");
-  const gameRoom = rules?.perGame && gid ? Math.max(0, rules.perGame - stakeOn((p) => p.m === `game-${gid}` || p.m === `props-${gid}`)) : Number.MAX_SAFE_INTEGER;
+  const gameRoom = rules?.perGame && gid ? Math.max(0, rules.perGame - stakeOn((p) => p.m === `game-${gid}` || p.m.startsWith(`props-${gid}-`))) : Number.MAX_SAFE_INTEGER;
   const propRoom = rules?.perProp && isProp && sel ? Math.max(0, rules.perProp - stakeOn((p) => p.m === mkey && propGroup(p.o) === propGroup(sel))) : Number.MAX_SAFE_INTEGER;
   const maxBet = B ? Math.min(week?.cash ?? 10000, gameRoom, propRoom) : caps ? (caps.perBet ?? Number.MAX_SAFE_INTEGER) : T ? MAX_BET_TICKETS : MAX_BET_DOLLARS;
   const capNote = B ? [week ? `${week.title} balance` : "", rules?.minBet ? `min ${rules.minBet.toLocaleString("en-US")}` : "", rules?.perProp && isProp ? `max ${rules.perProp.toLocaleString("en-US")} per player prop` : "", rules?.perGame ? `max ${rules.perGame.toLocaleString("en-US")} per game` : ""].filter(Boolean).join(" · ") : [caps?.perBet != null || !caps ? `max ${T ? maxBet.toLocaleString("en-US") : `$${maxBet}`} per bet` : "", caps?.perUserWeek != null ? `${T ? caps.perUserWeek.toLocaleString("en-US") : `$${caps.perUserWeek}`} per week` : ""].filter(Boolean).join(" · ");

@@ -10,7 +10,7 @@ import { DISCORD_POS_GROUPS } from "./posGroups";
 import { AUDIT_KINDS } from "./audit";
 import { HELP_TOPICS } from "./helpTopics";
 
-const SUB_COMMAND = 1, STRING = 3, CHANNEL = 7, INTEGER = 4, ATTACHMENT = 11;
+const SUB_COMMAND = 1, STRING = 3, CHANNEL = 7, INTEGER = 4, ATTACHMENT = 11, USER = 6;
 const MANAGE_SERVER = String(1 << 5);
 
 // Where a command can be used. Server setup commands need the bot added to the
@@ -396,6 +396,17 @@ export const COMMANDS = [
     ],
   },
   { name: "payouts", description: "Admins: post the payouts report now (normally posted after each advance)", ...SERVER_ONLY },
+  {
+    name: "voidbets",
+    description: "Admins: void every bet one member made on one finished game (stakes back, winnings back)",
+    ...SERVER_ONLY,
+    options: [
+      { type: USER, name: "member", description: "Whose bets", required: true },
+      team(true),
+      { type: STRING, name: "reason", description: "Why (shown in the trade log and the post)", required: true, max_length: 150 },
+      { type: INTEGER, name: "week", description: "Week 1-18 (19 Wild Card … 22 Super Bowl); default: the team's latest finished game", required: false, min_value: 1, max_value: 22 },
+    ],
+  },
   {
     name: "verifykickoff",
     description: "Admins: set a finished game's real kickoff; bets placed after it are voided",

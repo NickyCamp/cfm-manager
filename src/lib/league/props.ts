@@ -16,6 +16,7 @@
 // (yards, TDs, INTs, sacks; no attempts/completions/carries/catches), priced with wider odds, and
 // the harder-to-reach rungs (about 15–45%) rather than coin flips.
 
+import { calibrateP } from "./propCal";
 import type { Game, LeagueData, Player, StatLine } from "./types";
 import type { Market, Outcome } from "./marketTypes";
 import type { PrevPlayer } from "./prevSeason";
@@ -226,7 +227,8 @@ export function propMarkets(d: LeagueData, games: Game[], label: string): Market
             const o: Outcome = {
               id: `${p.id}:${lad.key}:${k}`, label, player: p.id, team: team.id,
               sub: `${team.abbr} ${p.pos} · ${basis}${gamesFor.get(opp.id) && avg > 0 ? ` · ${opp.abbr} ${factor > 1.03 ? "allows more" : factor < 0.97 ? "allows less" : "about average"}` : ""}`,
-              p: chanceK, prev: null, history: [chanceK], state: "open",
+              p: calibrateP(chanceK, d.propCal), prev: null, history: [calibrateP(chanceK, d.propCal)], state: "open",
+              ...(d.propCal ? { raw: chanceK } : {}),
             };
             if (g.final && statsIn) {
               const got = inGame ? val(inGame, lad.key) : 0;

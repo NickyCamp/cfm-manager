@@ -37,7 +37,7 @@ import { amnestyMoney, amnestyPlan, amnestyRecipe } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
 import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, hexColor, postToChannel, type AlertEvent, type Embed, type Message } from "./api";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState } from "@/lib/marketStore";
+import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, voidMemberBets, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
 import { DEFAULT_PRIZE_RULES, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
 import { kickoffProblem, parseKickoff, parseKickoffPast, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
@@ -758,6 +758,11 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "kickoff": {
       if (via !== "server") return reply("Kickoff times can only be set in the league's own Discord server (linked with `/link`).");
       return kickoff(i, lg, d, url);
+    }
+    case "voidbets": {
+      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      return voidBetsCmd(i, lg, d, url);
     }
     case "verifykickoff": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
@@ -1657,6 +1662,34 @@ async function verifyKickoffCmd(i: Interaction, lg: LinkedLeague, d: LeagueData,
   const names = await memberNames([...new Set(r.voided.map((v) => v.user_id))]);
   const lines = r.voided.slice(0, 15).map((v) => `• ${names.get(v.user_id) || "Member"}: ${v.kind === "buy" ? "bet" : "cancel"} ${Math.round(Number(v.qty))} ${v.side === "yes" ? "Yes" : "No"} (${v.market_key}) at ${fmtET(v.created_at)}`);
   return reply(`⛔ Kickoff for **${game}** verified as **${fmtET(when)}**. Voided ${r.voided.length} bet${r.voided.length === 1 ? "" : "s"} placed after it:\n${lines.join("\n")}${r.voided.length > 15 ? `\n…and ${r.voided.length - 15} more` : ""}\nThe corrections show up in the next payouts report (and in the trade log: ${url("/markets/activity")}).`, false);
+}
+
+// ---------- /voidbets (Nick, 2026-12-07): void one member's bets on one finished game ----------
+async function voidBetsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?: string) => string): Promise<Message> {
+  if (!(await marketsShared())) return reply("League betting isn't switched on yet.");
+  const t = findTeam(d, opt(i, "team"));
+  if (!t) return reply("No team by that name.");
+  const wk = Number(opt(i, "week")) || 0;
+  const g = wk ? gameInWeek(d, t, weekIndex(wk))
+    : [...d.games].filter((x) => x.stage === 1 && (x.final || x.forced || x.disconnect) && (x.home === t.id || x.away === t.id)).sort((a, b) => b.week - a.week)[0] || null;
+  if (!g) return reply(wk ? "That team has no game that week." : "That team has no finished game yet.");
+  const discordId = String(opt(i, "member") ?? "");
+  const member = discordId ? await userForDiscord(discordId).catch(() => null) : null;
+  if (!member) return reply(`<@${discordId}> hasn't linked their Discord to CFM Manager, so they have no bets here.`);
+  const reason = String(opt(i, "reason") ?? "").trim() || "Voided by an admin";
+  const who = i.member?.user || i.user;
+  const by = who?.global_name || who?.username || "Admin";
+  const mode = (await marketModeOf(lg.slug)).mode;
+  const tickets = mode === "tickets";
+  const r = await voidMemberBets({ leagueId: lg.id, d, book: marketBook(d), gameId: g.id, userId: member, tickets, prize: mode === "prize", by, reason });
+  if (!r.ok) return reply(r.error);
+  const teams = new Map(d.teams.map((x) => [x.id, x]));
+  const game = `${teams.get(g.away)?.abbr} @ ${teams.get(g.home)?.abbr}`;
+  if (!r.voided.length) return reply(`No bets by <@${discordId}> on **${game}** to void (or they were voided already).`);
+  const money = (n: number) => `${Math.abs(Math.round(n)).toLocaleString("en-US")} ${mode === "prize" ? "chips" : mode === "tickets" ? "Tickets" : "dollars"}`;
+  const net = r.delta === 0 ? "no change to their balance" : r.delta > 0 ? `${money(r.delta)} back to them` : `${money(r.delta)} taken back`;
+  const fix = r.prizeFix ? `\nTheir weekly prize changes from **${r.prizeFix.before.toLocaleString("en-US")}** to **${r.prizeFix.after.toLocaleString("en-US")} Tickets**: the correction is on the payouts report.` : "";
+  return reply(`⛔ **${by}** voided ${r.voided.length} bet${r.voided.length === 1 ? "" : "s"} by <@${discordId}> on **${game}**: ${net}.\nReason: ${reason}${fix}\nEvery void stays in the trade log: ${url("/markets/activity")}`, false);
 }
 
 // ---------- /balance and /bets (Tickets) ----------

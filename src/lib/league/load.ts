@@ -2,6 +2,7 @@
 // The data file lives in public storage (league-data/<slug>/data.json.gz) and
 // is kept in memory and re-checked at most once a minute (storageCache.ts).
 
+import type { PropCalibration } from "./propCal";
 import { fixLineTeams } from "./lineTeams";
 import { cache } from "react";
 import { gunzipSync } from "node:zlib";
@@ -143,8 +144,9 @@ export const getLeagueData = cache(async (slug: string): Promise<LeagueData | nu
         const capAt = (y: number) => (y >= cy ? projectedLeagueCap(base, cy, y, data.knownCaps) : base - CAP_GROWTH_PER_YEAR * (cy - y));
         data.askCal = askCalibration(loggedExtensions(hist?.events), capAt);
       } catch (e) { console.error("ask calibration failed", slug, e); }
-      const { awards, forced, simSeen } = await leagueOverlays(slug, data.season.year);
+      const { awards, forced, simSeen, propCal } = await leagueOverlays(slug, data.season.year);
       if (awards) data.awardResults = awards;
+      if (propCal) data.propCal = propCal;
       // played vs simmed EA said live for games the data file has as unknown (simSeen.ts)
       applySimSeen(data.games, simSeen);
       // /set (Nick, 2026-11-19): a forced result counts as simmed everywhere (site, audits, bets).
@@ -186,15 +188,15 @@ export const leagueAwardsByYear = cache(async (slug: string): Promise<Record<str
   }
 });
 
-async function leagueOverlays(slug: string, year: number): Promise<{ awards: Record<string, string> | null; forced: Forced | null; simSeen?: unknown }> {
+async function leagueOverlays(slug: string, year: number): Promise<{ awards: Record<string, string> | null; forced: Forced | null; simSeen?: unknown; propCal?: PropCalibration | null }> {
   if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return { awards: null, forced: null };
   try {
     // only the keys used here, not the whole settings blob (egress, 2026-12-07)
-    const { data } = await supabaseAdmin().from("leagues").select("awards:settings->awards, forcedGames:settings->forcedGames, simSeen:settings->simSeen").eq("slug", slug).maybeSingle();
-    const s = data as { awards?: Record<string, Record<string, string>> | null; forcedGames?: Record<string, Forced> | null; simSeen?: unknown } | null;
+    const { data } = await supabaseAdmin().from("leagues").select("awards:settings->awards, forcedGames:settings->forcedGames, simSeen:settings->simSeen, propCal:settings->propCalibration").eq("slug", slug).maybeSingle();
+    const s = data as { awards?: Record<string, Record<string, string>> | null; forcedGames?: Record<string, Forced> | null; simSeen?: unknown; propCal?: PropCalibration | null } | null;
     const r = s?.awards?.[String(year)];
     const f = s?.forcedGames?.[String(year)];
-    return { awards: r && Object.keys(r).length ? r : null, forced: f && Object.keys(f).length ? f : null, simSeen: s?.simSeen };
+    return { awards: r && Object.keys(r).length ? r : null, forced: f && Object.keys(f).length ? f : null, simSeen: s?.simSeen, propCal: s?.propCal ?? null };
   } catch (e) {
     console.error("league overlays load failed", slug, (e as Error).message);
     return { awards: null, forced: null };
