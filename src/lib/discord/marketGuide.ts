@@ -6,7 +6,7 @@
 // The numbers come from the league's settings each time, and messages are edited only when they change
 // (every sync, /marketupdate, /betcap, /economy, /marketmode, and the site's admin panel / setup page).
 import { createHash } from "node:crypto";
-import { DEFAULT_ECONOMY, LIQUIDITY, quoteBuy, type Economy } from "@/lib/league/marketTypes";
+import { DEFAULT_ECONOMY, LIQUIDITY, PRIZE_LIQUIDITY, quoteBuy, type Economy } from "@/lib/league/marketTypes";
 import type { BetCaps } from "@/lib/marketStore";
 import { DEFAULT_PRIZE_RULES, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeFor, prizeTable, type MarketMode, type PrizeRules } from "@/lib/marketMode";
 import { BRAND, type Embed } from "./api";
@@ -21,8 +21,8 @@ const f = (name: string, value: string, inline = true) => ({ name, value, inline
 
 const chart = (g: GuideInput, k: "flow" | "payout" | "ladder", mode: MarketMode, eco: Economy) => {
   const r = g.prizeRules ?? DEFAULT_PRIZE_RULES;
-  const rules = mode === "prize" ? `&s=${r.start}&cap=${r.cap}&cv=${r.curve}` : "";
-  return { url: `${g.appUrl}/api/discord/guide-chart?k=${k}&m=${mode}&cut=${Math.round(eco.cut * 100)}${rules}&v=3` };
+  const rules = mode === "prize" ? `&s=${r.start}&cap=${r.cap}&cv=${r.curve}&top=${r.top}` : "";
+  return { url: `${g.appUrl}/api/discord/guide-chart?k=${k}&m=${mode}&cut=${Math.round(eco.cut * 100)}${rules}&v=4` };
 };
 
 export function guideEntries(g: GuideInput): GuideEntry[] {
@@ -146,14 +146,18 @@ function prizeGuide(g: GuideInput): GuideEntry[] {
   const site = `${g.appUrl}/l/${g.slug}/markets`;
   const chips = (n: number) => `${whole(n)} chips`;
   const tix = (n: number) => `${whole(n)} Tickets`;
-  const exStake = Math.max(PRIZE_UNIT, Math.round(PRIZE_START / 5 / 100) * 100), bigStake = Math.max(PRIZE_UNIT, Math.round(PRIZE_START / 2 / 100) * 100);
-  const ex = quoteBuy(0.4, 0, "yes", exStake / PRIZE_UNIT);
+  // examples inside the bet limits: a game line (deeper market) and a long-shot prop (moves more)
+  const gameMax = r.perGame || PRIZE_START, propMax = r.perProp || gameMax;
+  const exStake = Math.max(PRIZE_UNIT, Math.min(1000, gameMax)), bigStake = Math.max(PRIZE_UNIT, propMax);
+  const longP = Math.max(0.1, eco.floor);
+  const ex = quoteBuy(0.4, 0, "yes", exStake / PRIZE_UNIT, PRIZE_LIQUIDITY.game);
   const exPays = ex.qty * PRIZE_UNIT, exSpent = ex.amount * PRIZE_UNIT;
   const exKeep = exPays - (exPays - exSpent) * eco.cut;
   const exProfit = Math.round(exKeep - exSpent);
-  const big = quoteBuy(0.3, 0, "yes", bigStake / PRIZE_UNIT);
+  const big = quoteBuy(longP, 0, "yes", bigStake / PRIZE_UNIT, PRIZE_LIQUIDITY.props);
   const bigKeep = big.qty * PRIZE_UNIT - (big.qty * PRIZE_UNIT - big.amount * PRIZE_UNIT) * eco.cut;
   const bigProfit = Math.round(bigKeep - big.amount * PRIZE_UNIT);
+  const limitText = [r.minBet ? `min **${chips(r.minBet)}** a bet` : "", r.perProp ? `max **${chips(r.perProp)}** per player prop (all its lines)` : "", r.perGame ? `max **${chips(r.perGame)}** per game (lines and props together)` : ""].filter(Boolean).join(" · ");
   const step = (k: number) => table[Math.max(0, Math.min(steps, k) - 1)];
   const mid1 = Math.max(1, Math.round(steps / 3)), mid2 = Math.max(1, Math.round((2 * steps) / 3));
 
@@ -181,6 +185,7 @@ function prizeGuide(g: GuideInput): GuideEntry[] {
       f("✅ Only profit counts", "Chips you don't bet are worth nothing"),
       f("🛟 No downside", "A bad week costs you no Tickets"),
       f("🏁 Decided when final", "Once every game of the week is final"),
+      ...(limitText ? [f("📏 Bet limits", `${limitText}. Cancelling gives the room back.`, false)] : []),
     ],
   } });
 
@@ -188,9 +193,10 @@ function prizeGuide(g: GuideInput): GuideEntry[] {
     title: "💲 Prices and payouts", color: C.blue,
     description: `Each contract pays **${PRIZE_UNIT} chips** if you're right. Lower price = bigger payout. Your payout is **locked when you bet**; prices move with everyone's bets, so early bets get better prices.`,
     fields: [
-      f(`💡 ${chips(exStake)} on 40%`, `${whole(ex.qty)} contracts → **${chips(exKeep)}**\n= **+${chips(exProfit)}** profit`),
-      f(`🐋 ${chips(bigStake)} on 30%`, `${whole(big.qty)} contracts → **${chips(bigKeep)}**\n= **+${chips(bigProfit)}** profit`),
+      f(`💡 ${chips(exStake)} on a 40% game line`, `${whole(ex.qty)} contracts → **${chips(exKeep)}**\n= **+${chips(exProfit)}** profit`),
+      f(`🎯 ${chips(bigStake)} on a ${pct(longP)} prop`, `${whole(big.qty)} contracts → **${chips(bigKeep)}**\n= **+${chips(bigProfit)}** profit`),
       eco.floor > 0 ? f("🎯 Long shots", `priced at least ${pct(eco.floor)}\npays at most **${Math.floor(1 / eco.floor)}x**`) : f("🎯 Long shots", "no floor"),
+      f("📈 Price movement", `Game lines move less (a ${chips(Math.min(2500, gameMax))} bet moves a 50% line ~${Math.round((quoteBuy(0.5, 0, "yes", Math.min(2500, gameMax) / PRIZE_UNIT, PRIZE_LIQUIDITY.game).after - 0.5) * 100)} points); props move more, so the crowd can fix a bad prop price`, false),
     ],
     image: chart(g, "payout", "prize", eco),
   } });
@@ -237,6 +243,7 @@ function prizeGuide(g: GuideInput): GuideEntry[] {
       f("🎟️ Real Tickets untouched", "Chips never stake Tickets, so the store is never affected"),
       f("☝️ Paid once", "One prize line per person per week; applied lines never return"),
       f("🧢 Hard cap", `${tix(PRIZE_CAP)} per person per week`),
+      ...(r.perGame || r.perProp ? [f("📏 Spread out", `${r.perGame ? `${chips(r.perGame)} per game` : ""}${r.perGame && r.perProp ? ", " : ""}${r.perProp ? `${chips(r.perProp)} per prop` : ""}: one game can't make or break a week`)] : []),
       eco.floor > 0 ? f("🎯 Price floor", `${pct(eco.floor)}: no jackpot bets`) : f("🎯 Price floor", "None"),
       f("⏰ Kickoff locks", "`/verifykickoff` voids bets after the real kickoff"),
       f("📜 Public & permanent", "Every bet, cancel, pick and prize is in the trade log and #transactions; these channels are bot-only.", false),
@@ -249,12 +256,15 @@ function prizeGuide(g: GuideInput): GuideEntry[] {
       f("Balance per game week", chips(PRIZE_START)),
       f("Contract pays", chips(PRIZE_UNIT)),
       f("Prize cap", `${tix(PRIZE_CAP)} / person / week`),
-      f("Scale", PRIZE_CURVES[r.curve].label),
+      f("Scale", `${PRIZE_CURVES[r.curve].label}${r.top ? `, +${whole(r.top)} for the cap` : ""}`),
+      f("Min bet", r.minBet ? chips(r.minBet) : "None"),
+      f("Per player prop", r.perProp ? chips(r.perProp) : "No limit"),
+      f("Per game", r.perGame ? chips(r.perGame) : "No limit"),
       f("First prize step", `+${whole(step(1).profit)} → 500 Tickets`),
       f("House cut", eco.cut > 0 ? `${pct(eco.cut)} of profit` : "None"),
       f("Lowest price", eco.floor > 0 ? pct(eco.floor) : "None"),
     ],
-    footer: { text: "Admins: /marketmode switches Option A/B · /prizerules sets the weekly balance, cap and scale. This message updates itself." },
+    footer: { text: "Admins: /marketmode switches Option A/B · /prizerules sets the weekly balance, cap, scale and bet limits · /economy the lowest price. This message updates itself." },
   } });
   return out;
 }

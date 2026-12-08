@@ -1803,8 +1803,9 @@ async function betsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
 
 // ---------- /prizerules (Nick, 2026-12-06): Option B's weekly balance, prize cap and scale ----------
 async function prizeRulesCmd(i: Interaction, lg: LinkedLeague): Promise<string> {
-  const weekly = opt(i, "weekly"), cap = opt(i, "cap"), scale = opt(i, "scale");
-  const changed = weekly != null || cap != null || scale != null;
+  const weekly = opt(i, "weekly"), cap = opt(i, "cap"), scale = opt(i, "scale"), top = opt(i, "top");
+  const minBet = opt(i, "min_bet"), perProp = opt(i, "per_prop"), perGame = opt(i, "per_game");
+  const changed = [weekly, cap, scale, top, minBet, perProp, perGame].some((x) => x != null);
   const n = (x: number) => Math.round(x).toLocaleString("en-US");
   if (changed) {
     const book = (await getLeagueData(lg.slug).catch(() => null));
@@ -1820,6 +1821,10 @@ async function prizeRulesCmd(i: Interaction, lg: LinkedLeague): Promise<string> 
       if (weekly != null) cur.start = Math.round(Number(weekly));
       if (cap != null) cur.cap = Math.max(PRIZE_STEP, Math.floor(Number(cap) / PRIZE_STEP) * PRIZE_STEP);
       if (scale != null && String(scale) in PRIZE_CURVES) cur.curve = String(scale) as PrizeCurve;
+      if (top != null) cur.top = Math.max(0, Math.round(Number(top)));
+      if (minBet != null) cur.minBet = Math.max(0, Math.round(Number(minBet)));
+      if (perProp != null) cur.perProp = Math.max(0, Math.round(Number(perProp)));
+      if (perGame != null) cur.perGame = Math.max(0, Math.round(Number(perGame)));
       settings.prizeRules = cur;
       return settings;
     });
@@ -1830,13 +1835,16 @@ async function prizeRulesCmd(i: Interaction, lg: LinkedLeague): Promise<string> 
   const steps = Math.floor(rules.cap / PRIZE_STEP);
   const pick = [1, Math.ceil(steps / 3), Math.ceil((2 * steps) / 3), steps].filter((k, ix, a) => k >= 1 && a.indexOf(k) === ix);
   const who = i.member?.user.global_name || i.member?.user.username || "An admin";
-  const isDefault = rules.start === DEFAULT_PRIZE_RULES.start && rules.cap === DEFAULT_PRIZE_RULES.cap && rules.curve === DEFAULT_PRIZE_RULES.curve;
+  const isDefault = (Object.keys(DEFAULT_PRIZE_RULES) as (keyof typeof DEFAULT_PRIZE_RULES)[]).every((k) => rules[k] === DEFAULT_PRIZE_RULES[k]);
+  const lim = (x: number, what: string) => (x ? `**${n(x)} chips** ${what}` : `no limit ${what}`);
   return [
     changed ? `🏆 **${who}** changed the Option B prize rules.` : `**Option B prize rules**${isDefault ? " (defaults)" : ""}`,
     `• Weekly balance: **${n(rules.start)} chips** per member per game week`,
     `• Prize cap: **${n(rules.cap)} Tickets** per person per week (steps of ${PRIZE_STEP})`,
-    `• Scale: **${PRIZE_CURVES[rules.curve].label}**: ${pick.map((k) => `+${n(prizeThreshold(k, rules))} → ${n(k * PRIZE_STEP)}`).join(" · ")}`,
-    changed ? "-# A new weekly amount starts with the next game week nobody has bet in yet; the cap and scale apply to every prize not paid yet. #how-it-works is updated." : "-# Change with /prizerules weekly:… cap:… scale:… (any of them).",
+    `• Scale: **${PRIZE_CURVES[rules.curve].label}**${rules.top ? `, +${n(rules.top)} for the top prize` : ", growing with the weekly balance"}: ${pick.map((k) => `+${n(prizeThreshold(k, rules))} → ${n(k * PRIZE_STEP)}`).join(" · ")}`,
+    `• Bet limits: ${rules.minBet ? `min **${n(rules.minBet)}** a bet` : "no minimum"} · ${lim(rules.perProp, "per player prop (all its lines)")} · ${lim(rules.perGame, "per game (lines and props together)")}`,
+    `• Lowest price and house cut: /economy (a 10% floor keeps long shots to 10x).`,
+    changed ? "-# A new weekly amount starts with the next game week nobody has bet in yet; the cap and scale apply to every prize not paid yet, the bet limits to new bets. #how-it-works is updated." : "-# Change with /prizerules weekly:… cap:… scale:… top:… min_bet:… per_prop:… per_game:… (any of them).",
   ].join("\n");
 }
 

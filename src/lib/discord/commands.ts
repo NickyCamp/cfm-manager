@@ -365,12 +365,16 @@ export const COMMANDS = [
   },
   {
     name: "prizerules",
-    description: "Admins: Option B weekly balance, prize cap and scale; empty = show them",
+    description: "Admins: Option B weekly balance, prize scale and bet limits; empty = show them",
     ...SERVER_ONLY,
     options: [
       { type: INTEGER, name: "weekly", description: "Chips each member gets per game week (default 10,000)", required: false, min_value: 1000, max_value: 1000000 },
       { type: INTEGER, name: "cap", description: "Most Tickets one person can win per week, in steps of 500 (default 15,000)", required: false, min_value: 500, max_value: 1000000 },
       { type: STRING, name: "scale", description: "How much harder each prize step gets", required: false, choices: [{ name: "Straight line", value: "line" }, { name: "Harder at the top (default)", value: "harder" }, { name: "Much harder at the top", value: "steep" }] },
+      { type: INTEGER, name: "top", description: "Profit needed for the biggest prize (default 9,000); 0 = grows with the weekly balance", required: false, min_value: 0, max_value: 10000000 },
+      { type: INTEGER, name: "min_bet", description: "Smallest bet in chips (default 100); 0 = none", required: false, min_value: 0, max_value: 1000000 },
+      { type: INTEGER, name: "per_prop", description: "Most chips per member on one player prop, all lines (default 1,000); 0 = none", required: false, min_value: 0, max_value: 1000000 },
+      { type: INTEGER, name: "per_game", description: "Most chips per member on one game, lines and props (default 2,500); 0 = none", required: false, min_value: 0, max_value: 1000000 },
     ],
   },
   {

@@ -4,7 +4,7 @@ import { currentUser, supabaseAdmin, supabaseConfigured } from "@/lib/supabase/s
 import { getLeagueData, getLeagueRow } from "@/lib/league/load";
 import { dataBehind, liveWeekCached, PAUSED_STATUS, refreshLiveWeek, weekMoved } from "@/lib/eaLive";
 import { requestSync } from "@/lib/sync";
-import { DEFAULT_ECONOMY, ladderGroup, MAX_BET_DOLLARS, MAX_BET_TICKETS, pricedP, pricerFor, quoteBuyFloored, quoteBuyP, quoteSellP, type Economy, type Market, type MarketBook, type PriceIndex } from "@/lib/league/marketTypes";
+import { DEFAULT_ECONOMY, ladderGroup, liquidityFor, MAX_BET_DOLLARS, MAX_BET_TICKETS, pricedP, pricerFor, quoteBuyFloored, quoteBuyP, quoteSellP, type Economy, type Market, type MarketBook, type PriceIndex } from "@/lib/league/marketTypes";
 import { after } from "next/server";
 import { bookKey, discordOfUser, moveTickets, ticketBalance, TICKETS_PER_CONTRACT, type TicketsConfig } from "@/lib/tickets";
 import { propResult } from "@/lib/league/props";
@@ -65,7 +65,7 @@ export async function loadPools(leagueId: string, season: number) {
 
 /** The book with crowd prices. Bets move related prices too: in one-winner markets every
  *  outcome (they always add up to 100¢), in prop ladders the player's other lines. */
-export function withCrowd(book: MarketBook, pools: Map<string, { net: number; volume: number }>): MarketBook {
+export function withCrowd(book: MarketBook, pools: Map<string, { net: number; volume: number }>, prize = false): MarketBook {
   if (!pools.size) return book;
   const markets: Market[] = book.markets.map((m) => {
     const nets = new Map<string, number>();
@@ -77,10 +77,10 @@ export function withCrowd(book: MarketBook, pools: Map<string, { net: number; vo
         if (o.state !== "open") return o;
         const pool = pools.get(poolKey(m.key, o.id));
         const net = pool?.net || 0;
-        const pr = pricerFor(m, o.id, nets);
+        const pr = pricerFor(m, o.id, nets, liquidityFor(m.key, prize));
         const p = pricedP(pr, net);
-        // model/net drive the in-browser trade preview (a close approximation; the server quotes exactly)
-        const preview = pr.kind === "binary" ? { model: pr.model, net } : { model: p, net: 0 };
+        // model/net/liq drive the in-browser trade preview (a close approximation; the server quotes exactly)
+        const preview = pr.kind === "binary" ? { model: pr.model, net, liq: pr.b } : { model: p, net: 0, liq: pr.b };
         return { ...o, ...preview, volume: pool?.volume || 0, p };
       }),
     };
@@ -507,7 +507,7 @@ export async function placeTrade(args: {
       const nets = await marketNets(args.leagueId, args.book, args.market);
       const net = nets.get(args.outcome) || 0;
       const priced = (args.extend && args.extend([...nets.keys(), args.outcome])) || args.priced;
-      const pr = pricerFor(priced, args.outcome, nets);
+      const pr = pricerFor(priced, args.outcome, nets, liquidityFor(args.market, isPrizeBook(args.book)));
       const eco = args.economy ?? DEFAULT_ECONOMY;
       const q = args.kind === "buy"
         ? quoteBuyFloored(pr, net, args.side, (args.amount || 0) / unit, eco.floor)
@@ -571,12 +571,28 @@ export async function placeTrade(args: {
   return res.ok ? { ok: true, qty: res.qty, amount: res.amount, before: res.before, after: res.after, cashout: res.cashout } : res;
 }
 
+/** Option B: what a member has staked on one game in a weekly book (open bets, at what they cost), and per
+ *  player prop (all lines of one player's stat together, keyed like ladderGroup). For the bet limits. */
+export async function prizeStakes(leagueId: string, book: number, userId: string, gameId: number) {
+  const { data, error } = await supabaseAdmin().from("market_positions").select("market_key, outcome_id, cost")
+    .eq("league_id", leagueId).eq("season", book).eq("user_id", userId).in("market_key", [`game-${gameId}`, `props-${gameId}`]);
+  if (error) throw new Error(error.message);
+  let game = 0;
+  const props = new Map<string, number>();
+  for (const r of data || []) {
+    const cost = Math.max(0, Number(r.cost) || 0);
+    game += cost;
+    if (r.market_key.startsWith("props-")) { const g = ladderGroup(r.market_key, r.outcome_id) ?? r.outcome_id; props.set(g, (props.get(g) || 0) + cost); }
+  }
+  return { game, props };
+}
+
 /** What selling a whole position gives back right now: futures cash out at market value; game/prop bets
  *  cancel for what they cost, or their market value if that's less. */
 export async function cancelValue(leagueId: string, book: number, m: Market, outcome: string, side: "yes" | "no", pos: { qty: number; cost: number }, tickets: boolean, extend?: (ids: string[]) => Market | undefined, eco?: Economy, unitIn?: number) {
   const nets = await marketNets(leagueId, book, m.key);
   const priced = (extend && extend([...nets.keys(), outcome])) || m;
-  const q = quoteSellP(pricerFor(priced, outcome, nets), nets.get(outcome) || 0, side, Math.floor(pos.qty));
+  const q = quoteSellP(pricerFor(priced, outcome, nets, liquidityFor(m.key, isPrizeBook(book))), nets.get(outcome) || 0, side, Math.floor(pos.qty));
   const u = unitIn ?? (tickets ? TICKETS_PER_CONTRACT : 1);
   const value = u > 1 ? Math.floor(q.amount * u + 1e-6) : q.amount;
   return isFutures(m.key) ? Math.floor(value * (1 - (eco ?? DEFAULT_ECONOMY).cashoutFee)) : Math.min(pos.cost, value);
@@ -587,7 +603,7 @@ export async function liveQuote(leagueId: string, book: number, m: Market, outco
   const unit = unitIn ?? (tickets ? TICKETS_PER_CONTRACT : 1);
   const nets = await marketNets(leagueId, book, m.key);
   const priced = (extend && extend([...nets.keys(), outcome])) || m;
-  const pr = pricerFor(priced, outcome, nets);
+  const pr = pricerFor(priced, outcome, nets, liquidityFor(m.key, isPrizeBook(book)));
   const net = nets.get(outcome) || 0;
   const yes = pricedP(pr, net);
   return {
@@ -670,7 +686,7 @@ export async function marketsForPage(slug: string, book: MarketBook, season: num
     if (behind) after(() => requestSync(slug, { minGapMs: 10 * 60_000, mode: "auto", by: "market-pause" }).then(() => {}, () => {}));
     const closed = applyCloses(book, closes, live?.played ?? null, Boolean(live && dataWeek && weekMoved(live, dataWeek)), Date.now(), behind);
     const pools = prize && d ? await loadPoolsMany(v.leagueId, openPrizeBooks(d)) : await loadPools(v.leagueId, key);
-    const crowd = withCrowd(d ? withAwardPlayers(closed, d, [...poolPairs(pools), ...want]) : closed, pools);
+    const crowd = withCrowd(d ? withAwardPlayers(closed, d, [...poolPairs(pools), ...want]) : closed, pools, prize);
     const shared = prize && d ? await prizeState(v.leagueId, d, v.userId, v.member, index(crowd)) : await sharedState(v.leagueId, key, v.userId, v.member, index(crowd), tickets);
     if (!prize) { const lid = v.leagueId; after(() => recordPrices(lid, key, crowd).then(() => {}, () => {})); }
     return { book: crowd, shared, leagueId: v.leagueId, bookKey: key, tickets, mode: mi.mode, bookFor };
@@ -1021,7 +1037,7 @@ export async function marketsForDiscord(slug: string, book: MarketBook, season: 
   refreshLiveWeek(slug); // keep EA's live view warm for the Discord posts too
   const closed = applyCloses(book, closes, live?.played ?? null, Boolean(live && weekMoved(live, dataWeek)), Date.now(), Boolean(live && d && dataBehind(slug, live, d)));
   const pools = prize ? await loadPoolsMany(row.id, openPrizeBooks(d!)) : await loadPools(row.id, key);
-  const crowd = withCrowd(d ? withAwardPlayers(closed, d, poolPairs(pools)) : closed, pools);
+  const crowd = withCrowd(d ? withAwardPlayers(closed, d, poolPairs(pools)) : closed, pools, prize);
   if (!prize) await recordPrices(row.id, key, crowd).catch(() => {});
   return { book: crowd, leagueId: row.id, tickets: Boolean(mi.tickets), mode: mi.mode };
 }

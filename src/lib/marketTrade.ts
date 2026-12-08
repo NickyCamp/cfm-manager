@@ -3,10 +3,12 @@
 import { after } from "next/server";
 import { getLeagueData } from "@/lib/league/load";
 import { awardWho, isAwardMarket, marketBook, withAwardPlayers } from "@/lib/league/markets";
-import { betCaps, closeTimes, economyOf, teamsOfUser, fmtET, isMember, marketsShared, memberNames, placeTrade, placePick, recordAfterTrade, betThisWeek, userPicks, weekStartedAt } from "@/lib/marketStore";
+import { betCaps, closeTimes, economyOf, teamsOfUser, fmtET, isMember, marketsShared, memberNames, placeTrade, placePick, prizeStakes, recordAfterTrade, betThisWeek, userPicks, weekStartedAt } from "@/lib/marketStore";
 import { postBet, postPick } from "@/lib/discord/marketChannels";
 import { bookKey } from "@/lib/tickets";
-import { bookForMarket, marketModeOf, PRIZE_UNIT, prizeBookWeek } from "@/lib/marketMode";
+import { bookForMarket, marketModeOf, PRIZE_UNIT, prizeBookWeek, prizeRulesOf } from "@/lib/marketMode";
+import { leagueBySlug } from "@/lib/discord/links";
+import { ladderGroup } from "@/lib/league/marketTypes";
 import { lockWeekStart } from "@/lib/prizes";
 import { weekTitle } from "@/lib/league/derive";
 import { dataBehind, liveWeek, weekMoved } from "@/lib/eaLive";
@@ -83,6 +85,32 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
       const g = m.gameId ? d.games.find((x) => x.id === m.gameId) : undefined;
       if (g && (mine.has(g.home) || mine.has(g.away))) return { ok: false, status: 403, error: "You can't bet on your own game: not either team, and not its player props." };
       if (o.team != null && mine.has(o.team) && a.side === "no") return { ok: false, status: 403, error: "You can't bet against your own team." };
+    }
+  }
+  // Option B bet limits (/prizerules; Nick, 2026-12-07): at least 100 a bet, at most 1,000 on one player
+  // prop (every line of the same player's stat counts together) and 2,500 on one game altogether.
+  // What's already staked counts (open bets at what they cost; a cancel gives the room back).
+  if (a.kind === "buy" && prize && m.gameId) {
+    const lg = await leagueBySlug(a.slug).catch(() => null);
+    const pr = prizeRulesOf(lg?.settings as Record<string, unknown> | undefined);
+    const c = (n: number) => `${Math.round(n).toLocaleString("en-US")} chips`;
+    if (pr.minBet && amount < pr.minBet) return { ok: false, status: 400, error: `The smallest bet is ${c(pr.minBet)}.` };
+    if (pr.perGame || pr.perProp) {
+      let st: Awaited<ReturnType<typeof prizeStakes>>;
+      try { st = await prizeStakes(a.leagueId, book, a.userId, m.gameId); }
+      catch (e) { console.error("prize stakes", (e as Error).message); return { ok: false, status: 503, error: "Couldn't check your bets on this game just now, so no bet was placed. Try again in a minute." }; }
+      if (pr.perGame && st.game + amount > pr.perGame) {
+        const left = Math.max(0, pr.perGame - st.game);
+        return { ok: false, status: 400, error: `The most you can bet on one game (its lines and props together) is ${c(pr.perGame)}. You have ${c(st.game)} on this game, so you can bet ${left >= (pr.minBet || 1) ? `up to ${c(left)} more` : "nothing more"} on it.` };
+      }
+      const grp = ladderGroup(a.market, a.outcome) ?? (a.market.startsWith("props-") ? a.outcome : null);
+      if (grp != null && pr.perProp) {
+        const used = st.props.get(grp) || 0;
+        if (used + amount > pr.perProp) {
+          const left = Math.max(0, pr.perProp - used);
+          return { ok: false, status: 400, error: `The most you can bet on one player prop (all its lines together) is ${c(pr.perProp)}. You have ${c(used)} on it, so you can bet ${left >= (pr.minBet || 1) ? `up to ${c(left)} more` : "nothing more"} on it.` };
+        }
+      }
     }
   }
   // the league's caps (/betcap): per bet, and per member per Madden week
