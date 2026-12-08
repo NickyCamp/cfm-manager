@@ -148,8 +148,8 @@ export async function signInWithCode(pasted: string): Promise<{ persona: EaPerso
 }
 
 /** Returns a token that's good for at least another minute. */
-export async function refreshToken(t: EaToken): Promise<EaToken> {
-  if (Date.now() < t.expiry - 60_000) return t;
+export async function refreshToken(t: EaToken, force = false): Promise<EaToken> {
+  if (!force && Date.now() < t.expiry - 60_000) return t;
   const tok = await eaForm(
     `grant_type=refresh_token&client_id=${CLIENT_ID}&client_secret=${clientSecret()}&release_type=prod` +
     `&refresh_token=${t.refreshToken}&authentication_source=${AUTH_SOURCE}&token_format=JWS`,
