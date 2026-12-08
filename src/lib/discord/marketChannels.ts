@@ -761,6 +761,14 @@ export async function postBet(slug: string, bet: { who: string; marketKey: strin
 }
 
 /** Refreshes one game's channel (after /kickoff, or when its betting closes). */
+/** The game whose Markets channel this is, if any (for /voidbets run in a Markets game channel). */
+export async function marketGameOfChannel(slug: string, channelId: string | undefined): Promise<number | undefined> {
+  if (!channelId) return undefined;
+  const st = await readState(await leagueBySlug(slug));
+  const hit = Object.entries(st?.games || {}).find(([, gc]) => gc.channelId === channelId);
+  return hit ? Number(hit[0]) : undefined;
+}
+
 export async function refreshGame(slug: string, gameId: number) {
   const lg = await leagueBySlug(slug);
   if (!lg?.settings?.marketChannels || !process.env.DISCORD_BOT_TOKEN) return;

@@ -1162,3 +1162,73 @@ export async function teamBets(leagueId: string, book: number, teamAbbr: string,
   done.sort((a, b) => Date.parse(b.closedAt!) - Date.parse(a.closedAt!));
   return { open: [...live.values()].sort((a, b) => Date.parse(b.placed) - Date.parse(a.placed)), done, members: ids.map((id) => names.get(id) || "Member") };
 }
+
+// ---------------------------------------------------------------- /voidbets (Nick, 2026-12-08)
+/** Voids every bet on one game (its game line and all its player props, in every book) so members get
+ *  their stakes back: for a game that's going to sim, or did. Closes the game's betting first so nothing
+ *  new comes in. Open bets are settled as void (stake back to the weekly balance; in a Tickets league, a
+ *  line in the payouts report). Bets that already settled are reversed: a win's payout is taken back and
+ *  the stake returned, a loss gets its stake back. Every voided bet stays in the public log, marked void. */
+export async function voidGameBets(a: { leagueId: string; season: number; gameId: number; by: { kind: "site" | "discord"; id: string; name: string } }) {
+  const admin = supabaseAdmin();
+  const gid = a.gameId;
+  const onGame = `market_key.eq.game-${gid},market_key.eq.props-${gid},market_key.like.props-${gid}-*`;
+  await setCloseTime(a.leagueId, a.season, gid, new Date(), a.by);
+  const reason = `Voided by ${a.by.name.slice(0, 40)}: the game simmed (or won't be played)`.slice(0, 200);
+  const perUser = new Map<string, number>();
+  const add = (u: string, n: number) => perUser.set(u, (perUser.get(u) || 0) + n);
+  let open = 0, settled = 0;
+
+  // 1) open bets: settle as void (pays back what they cost)
+  const pos = await allRows<{ season: number; user_id: string; market_key: string; outcome_id: string; cost: number }>((f, t) =>
+    admin.from("market_positions").select("season, user_id, market_key, outcome_id, cost").eq("league_id", a.leagueId).or(onGame).order("season").range(f, t));
+  const outs = new Map<string, { season: number; m: string; o: string }>();
+  for (const p of pos) { outs.set(`${p.season}|${p.market_key}|${p.outcome_id}`, { season: Number(p.season), m: p.market_key, o: p.outcome_id }); add(p.user_id, Math.max(0, Number(p.cost) || 0)); }
+  for (const x of outs.values()) {
+    const tickets = isTicketsBook(x.season);
+    const { data, error } = await admin.rpc("market_settle2", {
+      p_league: a.leagueId, p_book: x.season, p_market: x.m, p_outcome: x.o, p_winner: "void",
+      p_per_contract: tickets ? TICKETS_PER_CONTRACT : isPrizeBook(x.season) ? PRIZE_UNIT : 1, p_tickets: tickets, p_note: reason, p_cut: 0,
+    });
+    if (error) throw new Error(error.message);
+    open += Number(data) || 0;
+  }
+
+  // 2) bets that had already settled for real: reverse each buy/cancel against how its position settled
+  const trades = await allRows<{ id: number; season: number; user_id: string; market_key: string; outcome_id: string; side: string; kind: string; qty: number; amount: number }>((f, t) =>
+    admin.from("market_trades").select("id, season, user_id, market_key, outcome_id, side, kind, qty, amount").eq("league_id", a.leagueId).or(onGame).order("id").range(f, t));
+  const ids = trades.filter((t) => t.kind !== "settle").map((t) => Number(t.id));
+  const done = new Set<number>();
+  for (let i = 0; i < ids.length; i += 500) {
+    const { data } = await admin.from("market_trade_voids").select("trade_id").in("trade_id", ids.slice(i, i + 500));
+    for (const r of data || []) done.add(Number(r.trade_id));
+  }
+  const key = (t: { season: number; user_id: string; market_key: string; outcome_id: string; side: string }) => `${t.season}|${t.user_id}|${t.market_key}|${t.outcome_id}|${t.side}`;
+  const cost = new Map<string, number>(), settle = new Map<string, { qty: number; amount: number }>();
+  for (const t of trades) {
+    const k = key(t);
+    if (t.kind === "settle") { const s = settle.get(k) || { qty: 0, amount: 0 }; settle.set(k, { qty: s.qty + Number(t.qty), amount: s.amount + Number(t.amount) }); }
+    else if (!done.has(Number(t.id))) cost.set(k, (cost.get(k) || 0) + (t.kind === "buy" ? 1 : -1) * Number(t.amount));
+  }
+  for (const t of trades) {
+    if (t.kind === "settle" || done.has(Number(t.id))) continue;
+    const s = settle.get(key(t));
+    if (!s) continue; // still open: nothing to reverse (step 1 handled it) — or cancelled in full before the game
+    const c = cost.get(key(t)) || 0;
+    if (Math.abs(s.amount - c) < 0.01 && s.amount > 0) continue; // already settled as void: the stake came back
+    const result = s.amount > 0.005 ? "won" : "lost";
+    const per = result === "won" && s.qty > 0 ? s.amount / s.qty : 0;
+    const tickets = isTicketsBook(Number(t.season));
+    const { data, error } = await admin.rpc("market_void_trade", { p_trade: t.id, p_result: result, p_per_contract: per, p_tickets: tickets, p_by: a.by.name.slice(0, 64), p_reason: reason });
+    if (error) throw new Error(error.message);
+    if (data === "ok") {
+      settled++;
+      const pay = result === "won" ? Number(t.qty) * per : 0;
+      add(t.user_id, t.kind === "buy" ? Number(t.amount) - pay : pay - Number(t.amount));
+    }
+  }
+  const names = await memberNames([...perUser.keys()]);
+  const back = [...perUser.entries()].filter(([, n]) => Math.abs(n) >= 0.5)
+    .map(([u, n]) => ({ user: names.get(u) || "Member", amount: Math.round(n) })).sort((x, y) => y.amount - x.amount);
+  return { open, settled, back, tickets: [...outs.values()].some((x) => isTicketsBook(x.season)) || trades.some((t) => isTicketsBook(Number(t.season))) };
+}

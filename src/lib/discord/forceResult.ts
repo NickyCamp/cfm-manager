@@ -78,6 +78,12 @@ function candidates(lg: LinkedLeague, d: LeagueData): Pick[] {
     .map((g) => ({ g, channelId: null, category: `${d.season.year} - ${weekTitle(d, g.stage, g.week)}` }));
 }
 
+/** The game whose channel this is (a /gamechannels channel), if any. */
+export function gameOfChannel(lg: LinkedLeague, d: LeagueData, channelId: string | undefined) {
+  if (!channelId) return undefined;
+  return candidates(lg, d).find((x) => x.channelId === channelId)?.g;
+}
+
 /** Autocomplete for /set: `game` lists this week's games (only forced ones for remove); `team` the picked game's two teams. */
 export function setChoices(lg: LinkedLeague, d: LeagueData, sub: string | undefined, focused: string, q: string, gameValue: unknown): { name: string; value: string }[] {
   const forced = forcedFor(lg.settings, d.season.year);
