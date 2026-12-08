@@ -35,7 +35,7 @@ export default async function MarketLeaderboard({ params, searchParams }: Props)
   };
   const unit = b ? unitName(b.currency) : "";
   const list = b ? (loser ? losers(b) : b.rows) : [];
-  const max = Math.max(1, ...list.map((r) => Math.abs(r.net)));
+  const max = Math.max(b?.currency === "usd" ? 25 : 2_500, ...list.map((r) => Math.abs(r.net)));
   const prizeCol = Boolean(b && b.currency === "chips" && b.rows.some((r) => r.prize > 0));
   const wkName = (s: number, w: number) => (s === d.season.year ? weekTitle(d, 1, w) : `Week ${w + 1}`);
 
@@ -46,7 +46,7 @@ export default async function MarketLeaderboard({ params, searchParams }: Props)
         <div className="mk-detail-head">
           <div>
             <h2>{loser ? "Loser board" : "Betting leaderboard"}</h2>
-            <p className="muted">Net {unit || "winnings"} = what came back minus what was bet. A bet counts once it settles, is cancelled or cashed out, or is voided; open bets join when they settle.{prizeCol ? " Prize = Tickets won from weekly profit." : ""} Discord: <code>/leaderboard</code>.</p>
+            <p className="muted">Net {unit || "winnings"} = what came back minus what was bet. A bet counts once it settles (or a season-long bet is cashed out); open bets join when they settle. Game and prop bets cancelled before kickoff and voided bets don&apos;t count.{prizeCol ? " Prize = Tickets won from weekly profit." : ""} Discord: <code>/leaderboard</code>.</p>
           </div>
         </div>
 
@@ -76,12 +76,12 @@ export default async function MarketLeaderboard({ params, searchParams }: Props)
                   : b.seasons.map((s) => <Link key={s} href={href({ season: String(s) })} aria-current={s === b.season ? "page" : undefined}>{s}</Link>)}
               </div>
             )}
-            <p className="small muted">{b.title} · {b.totals.bets.toLocaleString("en-US")} closed bets · {fmtAmt(b.totals.staked, b.currency, false)}{unit ? ` ${unit}` : ""} wagered · {b.totals.members} members</p>
+            <p className="small muted">{b.title} · {b.totals.bets.toLocaleString("en-US")} settled bets · {fmtAmt(b.totals.staked, b.currency, false)}{unit ? ` ${unit}` : ""} wagered · {b.totals.members} members</p>
             {list.length ? (
               <ol className="lb-list">
                 {list.map((r, i) => <Row key={r.user} r={r} i={i} max={max} b={b} prize={prizeCol} loser={loser} />)}
               </ol>
-            ) : <p className="muted">{loser ? "Nobody is down in this range." : "No closed bets in this range yet."}</p>}
+            ) : <p className="muted">{loser ? "Nobody is down in this range." : "No settled bets in this range yet."}</p>}
 
             {loser && (
               <>
@@ -91,7 +91,7 @@ export default async function MarketLeaderboard({ params, searchParams }: Props)
                     {b.worst.map((w, i) => (
                       <li key={`${w.user}-${w.market}-${w.outcome}-${w.side}-${i}`}>
                         <div><strong>{w.name}</strong>{w.team ? <span className="muted"> · {w.team}</span> : null}: {w.pick}
-                          <div className="small muted">{w.where ? `${w.where} · ` : ""}{fmtAmt(w.staked, b.currency, false)} at {w.price}%{w.voided ? " · voided" : w.settled ? "" : " · cancelled / cashed out"}</div>
+                          <div className="small muted">{w.where ? `${w.where} · ` : ""}{fmtAmt(w.staked, b.currency, false)} at {w.price}%{w.settled ? "" : " · cashed out"}</div>
                         </div>
                         <span className="lb-net neg">{fmtAmt(w.net, b.currency)}</span>
                       </li>
