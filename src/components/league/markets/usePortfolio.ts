@@ -57,8 +57,9 @@ export function sellValue(index: PriceIndex, m: string, o: string, side: Side, q
   const cost = pos.cost * Math.min(1, qty / pos.qty);
   const market = shared ? quoteSell(i.model, i.net, side, Math.floor(qty), i.liq).amount * unit : cost;
   // futures cash out at market value; game/prop bets cancel for the cost, or less if the price fell
-  const v = shared && isFutures(m) ? market * (1 - cashoutFee) : Math.min(cost, market);
-  return unit === 1 ? round2(v) : Math.floor(v);
+  if (shared && isFutures(m)) { const v = market * (1 - cashoutFee); return unit === 1 ? round2(v) : Math.floor(v); }
+  // cancels round up to a whole chip/Ticket, capped at the stake (same as the server)
+  return unit === 1 ? round2(Math.min(cost, market)) : Math.min(Math.round(cost), Math.ceil(market - 1e-6));
 }
 
 /** Pays out local positions whose outcome has settled. Returns the same object when nothing changed. */

@@ -519,8 +519,12 @@ export async function placeTrade(args: {
       if (q.qty < 1) return { ok: false, error: args.kind === "buy" ? "That's not enough for one contract." : "Nothing to cancel." };
       // futures cash-outs keep the house's cash-out fee
       const value = cashout ? q.amount * (1 - eco.cashoutFee) : q.amount;
-      // whole Tickets: a stake rounds up, a cancel's market value rounds down
-      const amount = whole ? (args.kind === "buy" ? Math.ceil(q.amount * unit - 1e-6) : Math.floor(value * unit + 1e-6)) : (args.kind === "buy" ? q.amount : Math.floor(value * 100) / 100);
+      // whole Tickets/chips: a stake rounds up. A futures cash-out's value rounds down. A game/prop cancel rounds
+      // up too (Nick, 2026-12-08: cancelling right away gave back 2,411 of a 2,412 stake): the database still
+      // caps a cancel at what was paid for those contracts, so rounding up can never return more than the stake.
+      const amount = whole
+        ? (args.kind === "buy" || !cashout ? Math.ceil((args.kind === "buy" ? q.amount : value) * unit - 1e-6) : Math.floor(value * unit + 1e-6))
+        : (args.kind === "buy" ? q.amount : Math.floor(value * 100) / 100);
       const params = {
         p_league: args.leagueId, p_book: args.book, p_user: args.userId, p_market: args.market, p_outcome: args.outcome,
         p_side: args.side, p_kind: args.kind, p_qty: q.qty, p_amount: amount,
@@ -615,8 +619,9 @@ export async function cancelValue(leagueId: string, book: number, m: Market, out
   const priced = (extend && extend([...nets.keys(), outcome])) || m;
   const q = quoteSellP(pricerFor(priced, outcome, nets, liquidityFor(m.key, isPrizeBook(book))), nets.get(outcome) || 0, side, Math.floor(pos.qty));
   const u = unitIn ?? (tickets ? TICKETS_PER_CONTRACT : 1);
-  const value = u > 1 ? Math.floor(q.amount * u + 1e-6) : q.amount;
-  return isFutures(m.key) ? Math.floor(value * (1 - (eco ?? DEFAULT_ECONOMY).cashoutFee)) : Math.min(pos.cost, value);
+  if (isFutures(m.key)) return Math.floor((u > 1 ? Math.floor(q.amount * u + 1e-6) : q.amount) * (1 - (eco ?? DEFAULT_ECONOMY).cashoutFee));
+  // game/prop cancels round up, capped at the stake (same as placeTrade)
+  return Math.min(pos.cost, u > 1 ? Math.ceil(q.amount * u - 1e-6) : q.amount);
 }
 
 /** The live price of one side and what each amount would buy right now (Discord's quote step). */
