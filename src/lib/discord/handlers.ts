@@ -37,12 +37,12 @@ import { amnestyMoney, amnestyPlan, amnestyRecipe } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
 import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, hexColor, postToChannel, type AlertEvent, type Embed, type Message } from "./api";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState } from "@/lib/marketStore";
+import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState, voidGameBets } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
 import { DEFAULT_PRIZE_RULES, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
 import { kickoffProblem, parseKickoff, parseKickoffPast, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
 import { bookKey, discordOfUser, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
-import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels } from "./marketChannels";
+import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels, marketGameOfChannel } from "./marketChannels";
 import { isLeagueAdmin, NOT_ADMIN } from "./admin";
 import { discordStreams, parseLink, writeDiscordStream, writeStreamLink } from "@/lib/streamStore";
 import { activeLinks, liveStatus, PLATFORM_NAME, streamUrl, type LiveInfo, type StreamLink } from "@/lib/streams";
@@ -50,7 +50,8 @@ import { AUDIT_KINDS, auditMessage, runAudit, type AuditKind } from "./audit";
 import { auditChannelsCmd, postAudit } from "./auditChannels";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { removeGameChannels, syncGameChannels } from "./gameChannels";
-import { removeForce, setChoices, setForce, setGameChoicesFast } from "./forceResult";
+import { gameOfChannel, removeForce, setChoices, setForce, setGameChoicesFast } from "./forceResult";
+import { after } from "next/server";
 import { activityChannelsCmd } from "./activity";
 import { tradeChannelsCmd } from "./tradeChannels";
 import { txChannelsCmd } from "./txChannels";
@@ -685,6 +686,28 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       const st = lg.settings?.marketChannels as { categoryId?: string } | undefined;
       if (!st?.categoryId) return reply("Set up the Markets category first with /marketchannels.");
       return reply(await syncMarketChannels(lg.slug));
+    }
+    case "voidbets": {
+      // Nick, 2026-12-08: an admin runs it in a game's channel when the game sims; everyone gets their chips back
+      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      const gid = gameOfChannel(lg, d, i.channel_id)?.id ?? (await marketGameOfChannel(lg.slug, i.channel_id));
+      const g = gid != null ? d.games.find((x) => x.id === gid) : undefined;
+      if (!g) return reply("Run /voidbets inside the game's channel: one of your /gamechannels game channels, or the game's channel in the Markets category.");
+      const who = i.member?.user || i.user;
+      const name = who ? who.global_name || who.username : "admin";
+      const tn = (id: number) => { const t = d.teams.find((x) => x.id === id); return t ? t.name : "?"; };
+      const title = `${tn(g.away)} at ${tn(g.home)}`;
+      let r: Awaited<ReturnType<typeof voidGameBets>>;
+      try { r = await voidGameBets({ leagueId: lg.id, season: d.season.year, gameId: g.id, by: { kind: "discord", id: who?.id || "", name } }); }
+      catch (e) { return reply(`Couldn't void the bets on ${title}: ${(e as Error).message}. Nothing may have changed; try again.`); }
+      after(() => refreshGame(lg.slug, g.id).catch((e) => console.error("voidbets refresh", (e as Error).message)));
+      const n = r.open + r.settled;
+      const unit = r.tickets ? "Tickets" : "chips";
+      const lines = r.back.map((b) => `• **${b.user}**: ${b.amount >= 0 ? "+" : "−"}${Math.abs(b.amount).toLocaleString("en-US")} ${unit}`);
+      const head = `🚫 **${name}** voided every bet on **${title}** (it simmed or won't be played). Betting on this game is closed.`;
+      if (!n) return reply(`${head}\nThere were no bets on it.`, false);
+      return reply([head, `${n} bet${n === 1 ? "" : "s"} voided; stakes come back${r.settled ? " (bets that had already settled were reversed: winnings taken back, stakes returned)" : ""}${r.tickets ? ". Tickets go in the next payouts report" : ""}:`, ...lines.slice(0, 40), lines.length > 40 ? `…and ${lines.length - 40} more` : ""].filter(Boolean).join("\n"), false);
     }
     case "set": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");

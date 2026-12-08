@@ -235,6 +235,8 @@ export const COMMANDS = [
   },
 
   { name: "marketchannels", description: "Admins: delete and rebuild the Markets category from scratch (payouts channel kept)", ...SERVER_ONLY },
+  // Nick, 2026-12-08: "an admin can put in a game chat /voidbets and it voids all bets on that game so users get their chips back when it becomes a sim"
+  { name: "voidbets", description: "Admins: run in a game channel to void every bet on that game (stakes come back) and close its betting", ...SERVER_ONLY },
   { name: "marketupdate", description: "Admins: refresh every Markets channel with the latest odds, bets and lines", ...SERVER_ONLY },
   {
     // /set (Nick, 2026-11-19): force a result on one of this week's games, or take it back.
