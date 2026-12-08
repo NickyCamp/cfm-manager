@@ -20,6 +20,9 @@ import { standInArt } from "@/lib/league/headshots";
 import { amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, powerImageUrl, statsImageUrl } from "./cardLink";
 import { getPowerRankings } from "../league/power-load";
 import { renderPower, renderPowerTeam } from "./powerImage";
+import { renderBetBoard } from "./betBoardImage";
+import { getBetBoard } from "@/lib/betBoardLoad";
+import { fmtAmt, losers, unitName, type BetBoard, type BoardSort } from "@/lib/league/betBoard";
 import { findPerson, getRivalries } from "../league/rivalry-load";
 import { headToHead, recText as rRec, simText, vsEveryone, type RivalPerson } from "../league/rivalry";
 import { renderRivalry, weekText } from "./rivalryImage";
@@ -339,6 +342,35 @@ async function powerPng(draw: () => Promise<Response>, filename = "power.png") {
     console.error(`${filename} picture failed`, e);
     return undefined;
   }
+}
+
+// /leaderboard (Nick, 2026-12-08): the betting leaderboard as a chart, sorted by the week's, season's or all-time
+// winnings, or the loser board (who's furthest down, then the worst single bets).
+async function leaderboardCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (path?: string) => string, footer: Embed["footer"]): Promise<Message> {
+  const sort = (["week", "season", "all"].includes(String(opt(i, "sort"))) ? String(opt(i, "sort")) : "week") as BoardSort;
+  const loser = opt(i, "board") === "losers";
+  const wq = opt(i, "week"), sq = opt(i, "season");
+  const week = wq != null && wq !== "" ? weekIndex(Number(wq)) : null;
+  const season = sq != null && sq !== "" ? Number(sq) : undefined;
+  let b: BetBoard;
+  try { b = await getBetBoard({ leagueId: lg.id, slug: lg.slug, d, sort, season, week }); }
+  catch (e) { console.error("leaderboard", (e as Error).message); return reply("Couldn't load the betting leaderboard right now. Try again in a minute."); }
+  const q = new URLSearchParams({ sort: b.sort, ...(loser ? { board: "losers" } : {}), ...(b.sort !== "all" ? { season: String(b.season) } : {}), ...(b.sort === "week" && b.week != null ? { week: String(b.week + 1) } : {}) });
+  const link = url(`/markets/leaderboard?${q}`);
+  const list = loser ? losers(b) : b.rows;
+  const unit = unitName(b.currency);
+  const lines = list.slice(0, 5).map((r, k) => `${loser ? "📉" : ["🥇", "🥈", "🥉"][k] ?? `**${k + 1}.**`} ${r.name}${r.team ? ` (${r.team})` : ""} **${fmtAmt(r.net, b.currency)}**${unit ? ` ${unit}` : ""} · ${r.won}-${r.lost}${r.prize && !loser ? ` · 🏆 ${Math.round(r.prize).toLocaleString("en-US")} Tickets` : ""}`);
+  const title = loser ? `Loser Board · ${b.title}` : `${b.sort === "week" ? "Week's" : b.sort === "season" ? "Season's" : "All-time"} winnings · ${b.title}`;
+  const empty = !list.length && !(loser && b.worst.length);
+  const desc = empty
+    ? (loser ? "Nobody is down in this range. 🎉" : "No settled bets in this range yet. Bets count once they settle, are cancelled or are voided.")
+    : `${lines.join("\n")}${loser && b.worst[0] ? `\n💀 Worst bet: ${b.worst[0].name}, ${b.worst[0].pick} (**${fmtAmt(b.worst[0].net, b.currency)}**)` : ""}`;
+  const other = `-# \`sort:\` week / season / all years · \`board:Loser board\` · \`week:\` any week`;
+  const file = empty ? undefined : await powerPng(() => renderBetBoard(b, lg.name, d.teams, loser), "leaderboard.png");
+  return {
+    embeds: [{ title, url: link, color: loser ? 0xff4d63 : 0x2fd69c, footer, description: `${desc}\n${other}`, ...(file ? { image: { url: "attachment://leaderboard.png" } } : {}) }],
+    ...(file ? { file } : {}),
+  };
 }
 
 // /rivalry (Nick, 2026-12-07): one user vs every other user over the whole cycle (this league only), or two
@@ -899,6 +931,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "standings": return { embeds: [standingsEmbed(d, url, footer)] };
     case "playoffs": return { embeds: [playoffsEmbed(d, url, footer)] };
     case "power": return powerCmd(i, lg, d, url, footer, base);
+    case "leaderboard": return leaderboardCmd(i, lg, d, url, footer);
     case "rivalry": return rivalryCmd(i, lg, d, footer);
     case "streamlink": return streamLinkCmd(i, lg, d, url);
     case "live": return liveCmd(i, lg, d);

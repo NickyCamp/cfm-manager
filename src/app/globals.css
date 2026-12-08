@@ -1865,3 +1865,29 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 }
 .pr-pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 6px; }
 .pr-pick select { font: 600 0.95rem var(--text); color: var(--ink); background: var(--paper); border: 1.5px solid var(--line); border-radius: var(--radius-control); padding: 7px 10px; max-width: 100%; }
+
+/* Betting leaderboard (2026-12-08): /l/[slug]/markets/leaderboard */
+.lb-panel { padding: 16px 18px; }
+.lb-pick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.lb-pick a { padding: 4px 10px; border: 1.5px solid var(--line); border-radius: 999px; text-decoration: none; color: var(--ink-soft); font-weight: 700; font-size: 0.85rem; }
+.lb-pick a[aria-current="page"] { background: var(--field); border-color: var(--field); color: #fff; }
+.lb-list, .lb-worst { list-style: none; margin: 8px 0 0; padding: 0; }
+.lb-list li { display: grid; grid-template-columns: 36px minmax(0, 1.3fr) minmax(80px, 1fr) auto auto; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.lb-rank { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-family: var(--display); font-weight: 800; background: var(--rail); }
+.lb-top1 .lb-rank { background: #ffd54a; color: #1a1406; } .lb-top2 .lb-rank { background: #d7deea; color: #1a1406; } .lb-top3 .lb-rank { background: #d08a4a; color: #1a1406; }
+.lb-who { display: flex; flex-direction: column; min-width: 0; }
+.lb-who strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb-bar { position: relative; height: 14px; background: var(--rail); border-radius: 7px; }
+.lb-bar::after { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 2px; background: var(--line); }
+.lb-bar span { position: absolute; top: 0; bottom: 0; border-radius: 7px; background: var(--ink-soft); }
+.lb-bar span.pos { background: var(--ok); } .lb-bar span.neg { background: var(--danger); }
+.lb-net { font-family: var(--display); font-weight: 800; font-size: 1.25rem; text-align: right; min-width: 84px; }
+.lb-net.pos { color: var(--ok); } .lb-net.neg { color: var(--danger); }
+.lb-prize { font-weight: 700; color: #ffd54a; min-width: 70px; text-align: right; }
+.lb-sub { margin: 20px 0 4px; color: var(--danger); }
+.lb-worst li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+@media (max-width: 560px) {
+  .lb-list li { grid-template-columns: 30px minmax(0, 1fr) auto; }
+  .lb-bar { grid-column: 2 / -1; grid-row: 2; }
+  .lb-prize { grid-column: 3; }
+}

@@ -39,7 +39,7 @@ export default async function MarketsPage({ params, searchParams }: Props) {
           <div>
             <h2>Markets</h2>
             <p className="muted">Trade on how the {book.season} season ends. Prices start at the chance from a simulation of the rest of the season (updated after every sync){shared ? " and then move with what league members buy and sell, so getting in early gets a better price" : ""}. {shared?.currency === "tickets" ? "Bets are in league Tickets: stakes come out of UnbelievaBoat when you bet, and admins add winnings after each advance." : "Play money only: everyone starts with $1,000."}</p>
-            <p className="small"><Link href={`/l/${slug}/markets/activity`}>Public trade log →</Link> every trade by every member, for anyone to check.</p>
+            <p className="small"><Link href={`/l/${slug}/markets/leaderboard`}>Leaderboard →</Link> week, season and all-time winnings, plus the loser board · <Link href={`/l/${slug}/markets/activity`}>Public trade log →</Link> every trade by every member, for anyone to check.</p>
           </div>
         </div>
         <HowItWorks slug={slug} shared={shared} />
