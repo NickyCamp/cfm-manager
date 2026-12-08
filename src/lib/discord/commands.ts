@@ -159,6 +159,15 @@ const PLAIN = [
   { name: "playoffs", description: "Playoff picture with NFL tiebreakers", ...ANYWHERE },
   // /power (Nick, 2026-12-07): every season's stats plus earlier seasons, as a chart.
   { name: "power", description: "Power rankings chart: this season's stats plus every earlier season; pick a team for its breakdown", ...ANYWHERE, options: [{ ...team(false), description: "One team's breakdown (start typing); leave empty for all 32" }] },
+  // /leaderboard (Nick, 2026-12-08): betting leaderboard by week / season / all years, or the loser board, as a chart.
+  { name: "leaderboard", description: "Betting leaderboard chart: this week's, the season's or all-time winnings, or the loser board", ...ANYWHERE, options: [
+    { type: STRING, name: "sort", description: "Week's winnings (default), season's winnings or all years", required: false,
+      choices: [{ name: "Week's winnings", value: "week" }, { name: "Season's winnings", value: "season" }, { name: "All years", value: "all" }] },
+    { type: STRING, name: "board", description: "Winners (default) or the loser board: who's furthest down and the worst single bets", required: false,
+      choices: [{ name: "Winners", value: "winners" }, { name: "Loser board", value: "losers" }] },
+    { type: INTEGER, name: "week", description: "A week number (default: the latest week with results). Playoffs: 19-22", required: false, min_value: 1, max_value: 22 },
+    { type: INTEGER, name: "season", description: "A season, e.g. 2028 (default: this season)", required: false, min_value: 2000, max_value: 2100 },
+  ] },
   // /rivalry (Nick, 2026-12-07): a user's record vs every other user this cycle (this league only), or two users
   // head to head with a chart. Sims aren't in the record; they're noted with an asterisk.
   { name: "rivalry", description: "A user's record vs every other user this cycle; pick a second user for their head-to-head chart", ...ANYWHERE, options: [
