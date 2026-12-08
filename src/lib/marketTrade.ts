@@ -11,7 +11,7 @@ import { leagueBySlug } from "@/lib/discord/links";
 import { ladderGroup } from "@/lib/league/marketTypes";
 import { lockWeekStart } from "@/lib/prizes";
 import { weekTitle } from "@/lib/league/derive";
-import { dataBehind, liveWeek, weekMoved } from "@/lib/eaLive";
+import { dataBehind, liveWeek, liveWeekForBet, weekMoved } from "@/lib/eaLive";
 import { requestSync } from "@/lib/sync";
 
 export type TradeArgs = {
@@ -41,13 +41,18 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
   if (m.gameId) {
     const c = (await closeTimes(a.leagueId, d.season.year)).get(m.gameId);
     if (c && Date.parse(c.closeAt) <= Date.now()) return { ok: false, status: 409, error: `Betting on this game closed at kickoff (${fmtET(c.closeAt)}).` };
-    const live = await liveWeek(a.slug, { fresh: true });
+    const lw = await liveWeekForBet(a.slug);
+    const live = lw?.live ?? null;
     if (live && (live.played.has(m.gameId) || weekMoved(live, d.season))) {
       after(() => requestSync(a.slug, { minGapMs: 10 * 60_000, mode: "auto", by: "market-close" }).then(() => {}, () => {}));
       return { ok: false, status: 409, error: "EA says this game has been played, so betting is closed. It settles at the next sync." };
     }
-    if (!live && !(c && Date.parse(c.closeAt) > Date.now())) {
-      return { ok: false, status: 503, error: "Couldn't check with EA that this game hasn't been played yet. Set a kickoff time for it (/kickoff) and betting stays open until then." };
+    // Next week's games (Option B opens two weeks) can't be played before the league advances, so they
+    // don't need EA's answer (Nick, 2026-12-08). Once EA shows an advance, weekMoved above closes them until the sync.
+    const g = d.games.find((x) => x.id === m.gameId);
+    const laterWeek = Boolean(g && g.stage === d.season.stage && g.week > d.season.week);
+    if (!live && !laterWeek && !(c && Date.parse(c.closeAt) > Date.now())) {
+      return { ok: false, status: 503, error: "Couldn't reach EA to check this game hasn't been played yet. Try again in a minute, or set a kickoff time for it (/kickoff) and betting stays open until then." };
     }
   }
 
