@@ -363,7 +363,7 @@ async function leaderboardCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, u
   const title = loser ? `Loser Board · ${b.title}` : `${b.sort === "week" ? "Week's" : b.sort === "season" ? "Season's" : "All-time"} winnings · ${b.title}`;
   const empty = !list.length && !(loser && b.worst.length);
   const desc = empty
-    ? (loser ? "Nobody is down in this range. 🎉" : "No settled bets in this range yet. Bets count once they settle, are cancelled or are voided.")
+    ? (loser ? "Nobody is down in this range. 🎉" : "No settled bets in this range yet. Bets count once their game is played and settles (cancelled and voided bets don't count).")
     : `${lines.join("\n")}${loser && b.worst[0] ? `\n💀 Worst bet: ${b.worst[0].name}, ${b.worst[0].pick} (**${fmtAmt(b.worst[0].net, b.currency)}**)` : ""}`;
   const other = `-# \`sort:\` week / season / all years · \`board:Loser board\` · \`week:\` any week`;
   const file = empty ? undefined : await powerPng(() => renderBetBoard(b, lg.name, d.teams, loser), "leaderboard.png");

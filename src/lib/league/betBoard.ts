@@ -94,6 +94,15 @@ export function inRange(b: { season: number; week: number | null }, sort: BoardS
   return sort === "season" || (week != null && b.week === week);
 }
 
+/** Bets that count on the board (Nick, 2026-12-08: a Week 8 board ranked people for bets that never played out):
+ *  - a game line or prop cancelled before kickoff isn't a bet that was decided (cancels cost at most a chip or two)
+ *  - voided bets (/voidbets, sims, tied games) come back at exactly the stake: net 0, nothing was won or lost
+ *  Season-long cash-outs still count: that's a real result. */
+export const counts = (b: ClosedBet) => {
+  if (!b.settled && /^(game|props)-/.test(b.market)) return false;
+  return Math.abs(b.net) >= 0.5;
+};
+
 /** The board for one range. `prizes`: Option B Ticket prizes by member with their book's season/week. */
 export function buildBoard(a: {
   bets: ClosedBet[]; prizes: { user: string; season: number; week: number | null; amount: number }[];
@@ -102,6 +111,8 @@ export function buildBoard(a: {
   describe: (b: ClosedBet) => { pick: string; where: string };
   weekTitle: (season: number, week: number) => string;
 }): BetBoard {
+  const all = a.bets;
+  a = { ...a, bets: all.filter(counts) };
   const weeks = [...new Map(a.bets.filter((b) => b.week != null).map((b) => [`${b.season}|${b.week}`, { season: b.season, week: b.week! }])).values()]
     .sort((x, y) => y.season - x.season || y.week - x.week);
   const seasons = [...new Set(a.bets.map((b) => b.season))].sort((x, y) => y - x);

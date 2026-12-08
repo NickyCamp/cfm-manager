@@ -41,7 +41,8 @@ export async function renderBetBoard(b: BetBoard, leagueName: string, teams: Tea
   const logos = new Map(await Promise.all(usedTeams.map(async (t) => [t.abbr, await logoOf(t)] as const)));
   const prize = b.currency === "chips" && b.rows.some((r) => r.prize > 0);
   const unit = unitName(b.currency);
-  const max = Math.max(1, ...rows.map((r) => Math.abs(r.net)));
+  // bars scale to the biggest swing, but never less than a real bet's worth, so a 1-chip loss doesn't draw a full bar
+  const max = Math.max(b.currency === "usd" ? 25 : 2_500, ...rows.map((r) => Math.abs(r.net)));
   const R = 48, WR = 62;
   const height = 168 + Math.max(1, rows.length) * R + (loser ? 70 + Math.max(1, worst.length) * WR : 0) + 60;
   const BAR = 260;

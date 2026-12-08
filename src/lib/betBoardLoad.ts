@@ -10,7 +10,7 @@ import { betWords } from "@/lib/discord/betText";
 import type { LeagueData } from "@/lib/league/types";
 
 const TTL = 60_000;
-const cache = new Map<string, { at: number; bets: ClosedBet[]; prizes: { user: string; season: number; week: number | null; amount: number }[]; names: Map<string, string>; teams: Map<string, string> }>();
+const cache = new Map<string, { at: number; bets: ClosedBet[]; prizes: { user: string; season: number; week: number | null; amount: number }[]; names: Map<string, string>; teams: Map<string, string>; tags: Map<string, Set<string>> }>();
 
 async function loadRaw(leagueId: string, slug: string, d: LeagueData) {
   const mode = (await marketModeOf(slug)).mode;
@@ -46,8 +46,13 @@ async function loadRaw(leagueId: string, slug: string, d: LeagueData) {
   });
   const users = [...new Set([...bets.map((b) => b.user), ...pz.map((p) => p.user)])];
   const names = await memberNames(users);
+  const tags = new Map<string, Set<string>>();
+  if (users.length) {
+    const { data: eas } = await admin.from("ea_connections").select("user_id, persona_name").in("user_id", users);
+    for (const e of eas || []) { const s = tags.get(e.user_id) ?? new Set<string>(); s.add(String(e.persona_name || "").toLowerCase()); tags.set(e.user_id, s); }
+  }
   const teams = new Map((mem.data || []).map((r) => [r.user_id as string, (r.team_abbr as string) || ""]));
-  const v = { at: Date.now(), bets, prizes: pz, names, teams };
+  const v = { at: Date.now(), bets, prizes: pz, names, teams, tags };
   cache.set(key, v);
   return { mode, ...v };
 }
@@ -56,10 +61,16 @@ export async function getBetBoard(a: { leagueId: string; slug: string; d: League
   const raw = await loadRaw(a.leagueId, a.slug, a.d);
   const mb = marketBook(a.d);
   const byKey = new Map(mb.markets.map((m) => [m.key, m]));
+  const byTag = new Map(a.d.teams.filter((t) => t.user).map((t) => [t.user.toLowerCase(), t.abbr]));
   return buildBoard({
     bets: raw.bets, prizes: raw.prizes, sort: a.sort, season: a.season ?? a.d.season.year, week: a.week ?? null,
     currency: currencyOf(raw.mode),
-    who: (u) => ({ name: raw.names.get(u) || "Member", team: raw.teams.get(u) || "" }),
+    who: (u) => {
+      // team: the member's team on the site, else the team whose Madden user is the member's EA gamertag
+      const name = raw.names.get(u) || "Member";
+      const team = raw.teams.get(u) || byTag.get(name.toLowerCase()) || [...(raw.tags.get(u) ?? [])].map((t) => byTag.get(t)).find(Boolean) || "";
+      return { name, team };
+    },
     describe: (b) => {
       const m = b.season === a.d.season.year ? byKey.get(b.market) : undefined;
       const label = m?.outcomes.find((o) => o.id === b.outcome)?.label ?? b.outcome;
