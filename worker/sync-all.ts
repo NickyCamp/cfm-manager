@@ -21,7 +21,7 @@
 
 import { gunzipSync, gzipSync } from "node:zlib";
 import { createClient } from "@supabase/supabase-js";
-import { blazeLogin, refreshToken, type EaToken } from "../src/lib/ea/client";
+import { blazeLogin, refreshToken, EaError, type EaToken } from "../src/lib/ea/client";
 import { decryptJson, encryptJson } from "../src/lib/crypto";
 import { signWorkerCall } from "../src/lib/workerSig";
 import { updateSettings } from "../src/lib/leagueSettingsCore";
@@ -239,10 +239,26 @@ async function syncLeague(lg: League): Promise<string> {
 
   let s, hub;
   try {
-    s = await blazeLogin(tok);
+    try {
+      s = await blazeLogin(tok);
+    } catch (e) {
+      // EA can drop an access token before its expiry time. Get a brand-new one and try once more.
+      console.log(`[${lg.slug}] Madden login refused (${(e as EaError).detail || (e as Error).message}); refreshing the EA token and retrying.`);
+      try {
+        tok = await refreshToken(tok, true);
+      } catch (re) {
+        await db.from("ea_connections").update({ status: "expired" }).eq("id", conn.id);
+        log(`- **EA sign-in expired for ${conn.persona_name}.** Connect EA again to keep this league syncing. (${(re as Error).message})`);
+        return finish("failed");
+      }
+      await db.from("ea_connections").update({ token_ciphertext: encryptJson(tok), status: "ok", updated_at: new Date().toISOString() }).eq("id", conn.id);
+      s = await blazeLogin(tok);
+    }
     hub = await getHub(tok, s, lg.ea_league_id);
   } catch (e) {
+    const detail = (e as EaError).detail;
     log(`- **Couldn't reach the league:** ${(e as Error).message}`);
+    if (detail) console.log(`[${lg.slug}] EA said: ${detail}`);
     return finish("failed");
   }
 
