@@ -18,6 +18,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, closeTimes, economyOf, fmtET, marketsForDiscord, settleFinished, type CloseRow } from "@/lib/marketStore";
 import { liveWeekCached } from "@/lib/eaLive";
 import { guideEntries, guideSig } from "./marketGuide";
+import { betWords } from "./betText";
 import { marketModeOf, prizeRulesOf, type MarketMode } from "@/lib/marketMode";
 import { settlePrizeBooksAndAward } from "@/lib/prizes";
 import { bookKey } from "@/lib/tickets";
@@ -737,13 +738,17 @@ export async function postBet(slug: string, bet: { who: string; marketKey: strin
   const fmtMoney = (n: number) => (all.cur === "tickets" ? `${Math.round(n).toLocaleString("en-US")} Tickets` : all.cur === "chips" ? `${Math.round(n).toLocaleString("en-US")} chips` : `$${n.toFixed(2)}`);
   const sidePct = (yesP: number) => Math.round((bet.side === "yes" ? yesP : 1 - yesP) * 100);
   const sideName = bet.side === "yes" ? "Yes" : "No";
-  const what = `**${sideName}** · ${bet.outcomeLabel}${gc ? "" : ` (${m?.title ?? bet.marketKey})`}`;
+  // The full bet in words (Nick, 2026-12-08): "Eagles to beat the Steelers (Yes) · Week 9 · Steelers at Eagles"
+  const words = betWords(m, bet.outcomeId, bet.outcomeLabel, bet.side);
+  const pickTxt = `**${words.pick}** (${sideName})`;
+  const whereTxt = words.where ? ` · ${words.where}` : "";
+  const what = `${pickTxt}${gc ? "" : whereTxt}`; // game channels already say which game
   const text = bet.kind === "buy"
     ? `🎟️ **${bet.who}** bet **${fmtMoney(bet.amount)}** on ${what} · ${bet.qty.toLocaleString("en-US")} contracts at **${Math.round((bet.amount / bet.qty / unit) * 100)}%** avg (was ${sidePct(bet.before)}%, now ${sidePct(bet.after)}%) · **pays ${fmtMoney(bet.qty * unit)}** if it hits (before the house cut)`
-    : `↩️ **${bet.who}** ${/^(game|props)-/.test(bet.marketKey) ? "cancelled" : "cashed out"} ${bet.qty.toLocaleString("en-US")} ${what} and got back **${fmtMoney(bet.amount)}** · ${sideName} ${sidePct(bet.before)}% → ${sidePct(bet.after)}%`;
+    : `↩️ **${bet.who}** ${/^(game|props)-/.test(bet.marketKey) ? "cancelled" : "cashed out"} ${bet.qty.toLocaleString("en-US")} contracts on ${what} and got back **${fmtMoney(bet.amount)}** · ${sideName} ${sidePct(bet.before)}% → ${sidePct(bet.after)}%`;
   await dc("POST", `/channels/${channel}/messages`, { content: clip(text, 2000), allowed_mentions: { parse: [] } });
   if (state.txChannelId) {
-    const full = gc ? text.replace(`· ${bet.outcomeLabel}`, `· ${bet.outcomeLabel} (${m?.title ?? bet.marketKey})`) : text; // game posts leave out the game name
+    const full = gc ? text.replace(pickTxt, `${pickTxt}${whereTxt}`) : text; // game posts leave out the game name
     await dc("POST", `/channels/${state.txChannelId}/messages`, { content: clip(full, 2000), allowed_mentions: { parse: [] } });
   }
   if (gc && gameId) {
