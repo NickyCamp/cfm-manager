@@ -426,6 +426,8 @@ export async function betThisWeek(leagueId: string, userId: string, since: strin
 
 /** Does market_trade2 take the weekly cap (migration 0010)? null = not known yet on this server instance. */
 let weekCapInDb: boolean | null = null;
+/** Does market_trade2 take the Option B game/prop limits (migration 0014)? */
+let limitsInDb: boolean | null = null;
 
 /** Futures (season-long markets) cash out at the market price; game and prop bets cancel (Nick, 2026-11-14). */
 export const isFutures = (marketKey: string) => !/^(game|props)-/.test(marketKey);
@@ -458,6 +460,8 @@ export async function placeTrade(args: {
   economy?: Economy;
   /** The league's weekly cap per member and when its Madden week started: checked again inside the trade. */
   weekCap?: { cap: number; since: string } | null;
+  /** Option B limits on one game and one player prop: checked again inside the trade, under the member's lock. */
+  limits?: { gameId: number; gameCap: number | null; propGroup: string | null; propCap: number | null } | null;
   /** Option B: what a contract pays (100) and the balance a member's weekly book starts with (10,000). */
   unit?: number; startCash?: number; weekLabel?: string;
 }): Promise<{ ok: true; qty: number; amount: number; before: number; after: number; cashout: boolean } | { ok: false; error: string }> {
@@ -528,8 +532,17 @@ export async function placeTrade(args: {
       };
       // the weekly cap is enforced in the database (migration 0010), under the same lock as the trade
       const week = args.kind === "buy" && args.weekCap && weekCapInDb !== false ? { p_week_cap: args.weekCap.cap, p_week_since: args.weekCap.since } : null;
-      let { data, error } = await admin.rpc("market_trade2", { ...params, ...(week || {}) });
-      if (error && week && (error.code === "PGRST202" || /could not find the function/i.test(error.message))) {
+      const L = args.kind === "buy" && args.limits && limitsInDb !== false
+        ? { p_game_id: String(args.limits.gameId), p_game_cap: args.limits.gameCap, p_prop_group: args.limits.propGroup, p_prop_cap: args.limits.propCap } : null;
+      const missingFn = (e: { code?: string; message: string } | null) => Boolean(e && (e.code === "PGRST202" || /could not find the function/i.test(e.message)));
+      let { data, error } = await admin.rpc("market_trade2", { ...params, ...(week || {}), ...(L || {}) });
+      if (missingFn(error) && L) {
+        // migration 0014 hasn't been run yet: the caller already checked the limits (outside the lock)
+        limitsInDb = false;
+        console.warn("market_trade2 has no Option B limit check yet: run supabase/migrations/0014_option_b_limits_in_trade.sql");
+        ({ data, error } = await admin.rpc("market_trade2", { ...params, ...(week || {}) }));
+      } else if (!error && L) limitsInDb = true;
+      if (missingFn(error) && week) {
         // migration 0010 hasn't been run yet: the older function (the cap was already checked by the caller)
         weekCapInDb = false;
         console.warn("market_trade2 has no weekly-cap check yet: run supabase/migrations/0010_weekly_cap_in_trade.sql");
@@ -544,6 +557,12 @@ export async function placeTrade(args: {
         const fmtCap = (n: number) => (T ? `${Math.round(n).toLocaleString("en-US")} Tickets` : `$${n.toLocaleString("en-US")}`);
         const used = Number(r.amount || 0), cap = args.weekCap?.cap ?? 0;
         return { ok: false, error: `The most anyone can bet in one week is ${fmtCap(cap)}. You've bet ${fmtCap(used)} this week, so you can bet up to ${fmtCap(Math.max(0, cap - used))} more until the league advances.` };
+      }
+      if (r.r === "gamecap" || r.r === "propcap") {
+        const cap = (r.r === "gamecap" ? args.limits?.gameCap : args.limits?.propCap) ?? 0, used = Math.max(0, Number(r.amount || 0));
+        const c = (n: number) => `${Math.round(n).toLocaleString("en-US")} chips`;
+        const what = r.r === "gamecap" ? "one game (its lines and props together)" : "one player prop (all its lines together)";
+        return { ok: false, error: `The most you can bet on ${what} is ${c(cap)}. You have ${c(used)} on it, so you can bet ${cap - used >= 1 ? `up to ${c(cap - used)} more` : "nothing more"} on it.` };
       }
       if (r.r === "qty") return { ok: false, error: "You don't hold that many contracts." };
       if (r.r === "conflict") return { ok: false, error: "You already have a bet on the other side of this. Cancel it first if you've changed your mind." };
@@ -575,7 +594,9 @@ export async function placeTrade(args: {
  *  player prop (all lines of one player's stat together, keyed like ladderGroup). For the bet limits. */
 export async function prizeStakes(leagueId: string, book: number, userId: string, gameId: number) {
   const { data, error } = await supabaseAdmin().from("market_positions").select("market_key, outcome_id, cost")
-    .eq("league_id", leagueId).eq("season", book).eq("user_id", userId).in("market_key", [`game-${gameId}`, `props-${gameId}`]);
+    .eq("league_id", leagueId).eq("season", book).eq("user_id", userId)
+    // prop markets are props-<game>-<category> (pass, run, td…), not props-<game>
+    .or(`market_key.eq.game-${gameId},market_key.eq.props-${gameId},market_key.like.props-${gameId}-*`);
   if (error) throw new Error(error.message);
   let game = 0;
   const props = new Map<string, number>();
