@@ -35,3 +35,7 @@ create unique index if not exists market_ledger_prize_once on public.market_ledg
   where market_key like 'prize-%';
 
 notify pgrst, 'reload schema';
+
+-- The site's server key (service_role) reads and adds picks (applied 2026-12-07; picks are append-only).
+grant select, insert on public.market_picks to service_role;
+grant usage, select on all sequences in schema public to service_role;
