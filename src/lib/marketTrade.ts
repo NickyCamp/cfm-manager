@@ -95,9 +95,12 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
   // Option B bet limits (/prizerules; Nick, 2026-12-07): at least 100 a bet, at most 1,000 on one player
   // prop (every line of the same player's stat counts together) and 2,500 on one game altogether.
   // What's already staked counts (open bets at what they cost; a cancel gives the room back).
+  let limits: { gameId: number; gameCap: number | null; propGroup: string | null; propCap: number | null } | null = null;
   if (a.kind === "buy" && prize && m.gameId) {
     const lg = await leagueBySlug(a.slug).catch(() => null);
     const pr = prizeRulesOf(lg?.settings as Record<string, unknown> | undefined);
+    // checked again inside the trade (migration 0014), where a double tap can't pass twice
+    limits = { gameId: m.gameId, gameCap: pr.perGame || null, propGroup: ladderGroup(a.market, a.outcome) ?? (a.market.startsWith("props-") ? a.outcome : null), propCap: pr.perProp || null };
     const c = (n: number) => `${Math.round(n).toLocaleString("en-US")} chips`;
     if (pr.minBet && amount < pr.minBet) return { ok: false, status: 400, error: `The smallest bet is ${c(pr.minBet)}.` };
     if (pr.perGame || pr.perProp) {
@@ -134,7 +137,7 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
   const extend = isAwardMarket(a.market) ? (ids: string[]) => withAwardPlayers(marketBook(d), d, ids.map((id) => [a.market, id] as [string, string])).markets.find((x) => x.key === a.market) : undefined;
   const economy = await economyOf(a.leagueId).catch(() => undefined);
   const startCash = prize && a.kind === "buy" ? await lockWeekStart(a.leagueId, book) : undefined;
-  const r = await placeTrade({ leagueId: a.leagueId, book, userId: a.userId, market: a.market, outcome: a.outcome, side: a.side, kind: a.kind, priced: m, amount, qty, tickets, extend, economy, weekCap,
+  const r = await placeTrade({ leagueId: a.leagueId, book, userId: a.userId, market: a.market, outcome: a.outcome, side: a.side, kind: a.kind, priced: m, amount, qty, tickets, extend, economy, weekCap, limits,
     ...(prize ? { unit: PRIZE_UNIT, startCash, weekLabel } : {}) });
   if (!r.ok) return { ok: false, status: 409, error: r.error };
 
