@@ -11,7 +11,7 @@ import { Badge, logoOf } from "./matchupImage";
 
 const W = 1000;
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
-const WIN = "#3ddc84", LOSS = "#ff6b6b", GOLD = "#ffd54a";
+const WIN = "#2fd69c", LOSS = "#ff4d63", GOLD = "#ffd54a";
 
 type L = Partial<Totals>;
 type Col = { h: string; w: number; v: (t: L) => string };
@@ -100,7 +100,7 @@ async function logos(teams: (Team | undefined)[]) {
 function Head({ p, team, logo, kicker, title }: { p: Player; team?: Team; logo?: string; kicker: string; title: string }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 20, padding: "22px 32px", borderBottom: `2px solid ${LINE}`,
-      backgroundImage: `linear-gradient(90deg, ${team?.primary ?? "#7a5cff"}77, ${PANEL} 60%)` }}>
+      backgroundImage: `linear-gradient(90deg, ${team?.primary ?? "#6d4dff"}77, ${PANEL} 60%)` }}>
       {team && <Badge t={team} logo={logo} size={84} />}
       <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
         <span style={{ fontSize: 22, fontWeight: 700, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>{kicker}</span>

@@ -149,7 +149,7 @@ export async function renderRivalry(d: LeagueData, h2h: HeadToHead, leagueName: 
   const { a, b, sa, sb } = h2h;
   const ta = d.teams.find((t) => t.abbr === a.team), tb = d.teams.find((t) => t.abbr === b.team);
   const [la, lb] = await Promise.all([ta ? logoOf(ta) : undefined, tb ? logoOf(tb) : undefined]);
-  const ca = ta ? lineColor(ta) : "#7a5cff";
+  const ca = ta ? lineColor(ta) : "#6d4dff";
   let cb = tb ? lineColor(tb) : "#ffb547";
   if (!far(ca, cb)) cb = far(ca, "#ffb547") ? "#ffb547" : "#3e8bff";
   const played = h2h.rec.w + h2h.rec.l + h2h.rec.t;

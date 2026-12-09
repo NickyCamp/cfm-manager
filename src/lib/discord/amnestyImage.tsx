@@ -12,7 +12,7 @@ import { Badge, logoOf } from "./matchupImage";
 
 const W = 1000;
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
-const CUT = "#ff6b6b", OPT1 = "#ffd54a", OPT2 = "#4fd1c5", VOID = "#5b6488";
+const CUT = "#ff4d63", OPT1 = "#ffd54a", OPT2 = "#4fd1c5", VOID = "#5b6488";
 
 export async function renderAmnesty(d: LeagueData, p: Player, leagueName: string) {
   const ad = buildAmnestyData(d);
@@ -87,7 +87,7 @@ export async function renderAmnesty(d: LeagueData, p: Player, leagueName: string
   const node = (
     <div style={{ width: W, height, display: "flex", flexDirection: "column", backgroundColor: BG, color: INK, fontFamily: "Barlow Condensed" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 18, padding: "22px 32px", borderBottom: `2px solid ${LINE}`,
-        backgroundImage: `linear-gradient(90deg, ${(t?.primary || "#7a5cff")}66, ${PANEL} 60%)` }}>
+        backgroundImage: `linear-gradient(90deg, ${(t?.primary || "#6d4dff")}66, ${PANEL} 60%)` }}>
         {t && <Badge t={t} logo={logo} size={84} />}
         <div style={{ display: "flex", flexDirection: "column" }}>
           <span style={{ fontSize: 22, fontWeight: 700, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>50% amnesty</span>
@@ -110,7 +110,7 @@ export async function renderAmnesty(d: LeagueData, p: Player, leagueName: string
           <div key={s.y} style={{ display: "flex", alignItems: "center", height: 44 }}>
             <span style={{ width: 90, fontSize: 24, fontWeight: 800 }}>{String(s.y)}</span>
             <div style={{ width: 560, display: "flex", alignItems: "center" }}>
-              {s.hit > 0 && <div style={{ width: Math.max(6, Math.round((s.hit / topHit) * 560)), height: 22, borderRadius: 5, backgroundImage: `linear-gradient(90deg, ${t?.primary || "#3e8bff"}, ${t?.secondary || "#7a5cff"})` }} />}
+              {s.hit > 0 && <div style={{ width: Math.max(6, Math.round((s.hit / topHit) * 560)), height: 22, borderRadius: 5, backgroundImage: `linear-gradient(90deg, ${t?.primary || "#3e8bff"}, ${t?.secondary || "#6d4dff"})` }} />}
               {s.dv > 0 && <div style={{ width: Math.max(6, Math.round((s.dv / topHit) * 560)), height: 22, borderRadius: 5, backgroundColor: VOID, marginLeft: s.hit ? 3 : 0 }} />}
             </div>
             <span style={{ fontSize: 24, fontWeight: 800, marginLeft: 16 }}>{s.hit ? money(s.hit) : ""}</span>
@@ -136,7 +136,7 @@ export async function renderAmnesty(d: LeagueData, p: Player, leagueName: string
                 {deadBar(r.v[1], r.color)}
               </div>
             ))}
-            {warn && <span style={{ display: "flex", fontSize: 19, fontWeight: 700, color: "#ffb454", marginTop: 8 }}>{`${warn.kind === "moreNow" ? `Option 1 costs ${am(plan.target - plan.normal[0])} more in ${y0} than a normal cut, but ${y0 + 1} is clear.` : warn.text}`}</span>}
+            {warn && <span style={{ display: "flex", fontSize: 19, fontWeight: 700, color: "#ffb547", marginTop: 8 }}>{`${warn.kind === "moreNow" ? `Option 1 costs ${am(plan.target - plan.normal[0])} more in ${y0} than a normal cut, but ${y0 + 1} is clear.` : warn.text}`}</span>}
             {spaceRows.length > 0 && at && (
               <div style={{ display: "flex", flexDirection: "column" }}>
                 {section(`${t ? t.name : "Team"} cap space`)}
@@ -149,7 +149,7 @@ export async function renderAmnesty(d: LeagueData, p: Player, leagueName: string
                     <span style={{ width: LAB, flexShrink: 0, fontSize: 24, fontWeight: 800, color: SPACE_COLOR[r.key] }}>{r.label}</span>
                     {[0, 1].map((i) => (
                       <div key={i} style={{ width: COL, flexShrink: 0, display: "flex", alignItems: "baseline", gap: 10 }}>
-                        <span style={{ fontSize: 30, fontWeight: 800, color: r.v[i] < 0 ? "#ff5c6c" : INK }}>{(r.v[i] < 0 ? "−" : "") + money(Math.abs(r.v[i]))}</span>
+                        <span style={{ fontSize: 30, fontWeight: 800, color: r.v[i] < 0 ? "#ff4d63" : INK }}>{(r.v[i] < 0 ? "−" : "") + money(Math.abs(r.v[i]))}</span>
                         {r.key !== "keep" && <span style={{ fontSize: 19, fontWeight: 700, color: SOFT }}>{signed(r.v[i] - spaceRows[0].v[i])}</span>}
                       </div>
                     ))}

@@ -11,7 +11,7 @@ import type { CmpRow, Comparison } from "./compare";
 
 const W = 1000, PAD = 32, CELL = 330, MID = W - PAD * 2 - CELL * 2;
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", GOLD = "#ffd54a";
-const WIN_BG = "rgba(61,220,132,.17)", WIN_INK = "#7dffb0";
+const WIN_BG = "rgba(47,214,156,.17)", WIN_INK = "#5fe6b5";
 const R = 44, SEC = 46, HEAD = 300;
 
 /** Rough line count for a wrapped text cell (abilities), ~34 characters a line at 20 px in 330 px. */
@@ -70,7 +70,7 @@ export async function renderCompare(slug: string, d: LeagueData, a: Player, b: P
   const node = (
     <div style={{ width: W, height, display: "flex", flexDirection: "column", backgroundColor: BG, color: INK, fontFamily: "Barlow Condensed" }}>
       <div style={{ height: HEAD, display: "flex", alignItems: "center", justifyContent: "space-between", padding: `0 ${PAD}px`, borderBottom: `2px solid ${LINE}`,
-        backgroundImage: `linear-gradient(90deg, ${sides[0].team?.primary ?? "#7a5cff"}66, ${PANEL} 40%, ${PANEL} 60%, ${sides[1].team?.primary ?? "#7a5cff"}66)` }}>
+        backgroundImage: `linear-gradient(90deg, ${sides[0].team?.primary ?? "#6d4dff"}66, ${PANEL} 40%, ${PANEL} 60%, ${sides[1].team?.primary ?? "#6d4dff"}66)` }}>
         <PlayerHead s={sides[0]} />
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", width: 180 }}>
           <span style={{ fontSize: 54, fontWeight: 800, color: GOLD }}>VS</span>

@@ -16,7 +16,7 @@ const headers = { "cache-control": "public, max-age=3600, s-maxage=86400" };
 function Frame({ title, kicker, height, children, foot }: { title: string; kicker: string; height: number; children: React.ReactNode; foot?: string }) {
   return (
     <div style={{ width: W, height, display: "flex", flexDirection: "column", backgroundColor: BG, color: INK, fontFamily: "Barlow Condensed" }}>
-      <div style={{ display: "flex", flexDirection: "column", padding: "22px 32px", borderBottom: `2px solid ${LINE}`, backgroundImage: `linear-gradient(90deg, #7a5cff33, ${PANEL} 60%)` }}>
+      <div style={{ display: "flex", flexDirection: "column", padding: "22px 32px", borderBottom: `2px solid ${LINE}`, backgroundImage: `linear-gradient(90deg, #6d4dff33, ${PANEL} 60%)` }}>
         <span style={{ fontSize: 22, fontWeight: 700, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>{kicker}</span>
         <span style={{ fontSize: 46, fontWeight: 800, lineHeight: 1, textTransform: "uppercase" }}>{title}</span>
       </div>

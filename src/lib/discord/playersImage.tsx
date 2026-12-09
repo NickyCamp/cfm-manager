@@ -120,7 +120,7 @@ export async function renderPlayers(v: PlayersView, leagueName: string) {
   const HEAD = 128;
   const header = (
     <div style={{ display: "flex", alignItems: "center", gap: 18, height: HEAD, padding: `0 ${PAD}px`, borderBottom: `2px solid ${LINE}`,
-      backgroundImage: t ? `linear-gradient(90deg, ${t.primary}77, ${PANEL} 60%)` : `linear-gradient(90deg, #7a5cff33, ${PANEL} 55%)` }}>
+      backgroundImage: t ? `linear-gradient(90deg, ${t.primary}77, ${PANEL} 60%)` : `linear-gradient(90deg, #6d4dff33, ${PANEL} 55%)` }}>
       {t && <Badge t={t} logo={teamLogo} size={84} />}
       <div style={{ display: "flex", flexDirection: "column" }}>
         <span style={{ fontSize: 22, fontWeight: 700, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>{t ? `${t.city} ${t.name}${t.user ? ` · ${t.user}` : ""}` : leagueName}</span>

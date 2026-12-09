@@ -9,7 +9,7 @@ import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
 
 const W = 1100;
-const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", GOLD = "#ffd54a", GOOD = "#3ddc84", BAD = "#ff5d6c";
+const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", GOLD = "#ffd54a", GOOD = "#2fd69c", BAD = "#ff4d63";
 /** An arrow drawn as SVG: the bundled fonts have no → glyph, and Satori would try to fetch one from Google Fonts. */
 const Arrow = () => (
   <svg width="22" height="14" viewBox="0 0 22 14" style={{ margin: "0 8px", alignSelf: "center" }}><path d="M0 7h18M12 1l7 6-7 6" stroke={SOFT} strokeWidth="2.5" fill="none" /></svg>

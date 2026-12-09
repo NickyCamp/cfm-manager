@@ -16,7 +16,7 @@ export type GuideEntry = { key: string; embed: Embed };
 
 const pct = (x: number) => `${Math.round(x * 1000) / 10}%`;
 const whole = (n: number) => Math.round(n).toLocaleString("en-US");
-const C = { blue: 0x3e8bff, green: 0x2fd69c, gold: 0xffb547, red: 0xff5f6d, purple: 0x7a5cff };
+const C = { blue: 0x3e8bff, green: 0x2fd69c, gold: 0xffb547, red: 0xff4d63, purple: 0x6d4dff };
 const f = (name: string, value: string, inline = true) => ({ name, value, inline });
 
 const chart = (g: GuideInput, k: "flow" | "payout" | "ladder", mode: MarketMode, eco: Economy) => {
