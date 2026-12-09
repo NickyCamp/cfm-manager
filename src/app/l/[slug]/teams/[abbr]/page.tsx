@@ -1,4 +1,6 @@
 import type { Metadata } from "next";
+import { CapPlanner } from "@/components/league/CapPlanner";
+import { buildTradeData } from "@/lib/league/tradeData";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getLeagueData } from "@/lib/league/load";
@@ -73,7 +75,7 @@ export default async function TeamPage({ params, searchParams }: Props) {
             <Link key={k} href={k === "roster" ? base : `${base}?tab=${k}`} aria-current={tab === k ? "page" : undefined}>{label}</Link>
           ))}
         </nav>
-        {tab === "cap" ? <CapTab d={d} team={team} roster={roster} slug={slug} view={view === "details" || view === "expiring" || view === "amnesty" ? view : "years"} base={base} sort={sort} dir={dir} />
+        {tab === "cap" ? <CapTab d={d} team={team} roster={roster} slug={slug} view={view === "details" || view === "expiring" || view === "amnesty" || view === "planner" ? view : "years"} base={base} sort={sort} dir={dir} />
           : tab === "schedule" ? <ScheduleTab d={d} team={team} slug={slug} />
           : tab === "stats" ? <StatsTab d={d} team={team} slug={slug} />
           : tab === "markets" ? <MarketsTab d={d} team={team} slug={slug} />
@@ -250,7 +252,7 @@ function sortContracts(list: Player[], key: ContractSort, dir: 1 | -1) {
   });
 }
 
-function CapTab({ d, team, roster, slug, view, base, sort: sortParam, dir: dirParam }: { d: LeagueData; team: Team; roster: Player[]; slug: string; view: "years" | "details" | "expiring" | "amnesty"; base: string; sort?: string; dir?: string }) {
+function CapTab({ d, team, roster, slug, view, base, sort: sortParam, dir: dirParam }: { d: LeagueData; team: Team; roster: Player[]; slug: string; view: "years" | "details" | "expiring" | "amnesty" | "planner"; base: string; sort?: string; dir?: string }) {
   const sort: ContractSort = isContractSort(sortParam) ? sortParam : "cap";
   const dir: 1 | -1 = dirParam === "asc" ? 1 : dirParam === "desc" ? -1 : CONTRACT_SORTS[sort].text ? 1 : -1;
   const sortHref = (k: ContractSort) => {
@@ -293,8 +295,9 @@ function CapTab({ d, team, roster, slug, view, base, sort: sortParam, dir: dirPa
         <Link href={`${base}?tab=cap&view=details`} aria-current={view === "details" ? "page" : undefined}>Contract details</Link>
         <Link href={`${base}?tab=cap&view=expiring`} aria-current={view === "expiring" ? "page" : undefined}>Expiring</Link>
         <Link href={`${base}?tab=cap&view=amnesty`} aria-current={view === "amnesty" ? "page" : undefined}>Amnesty</Link>
+        <Link href={`${base}?tab=cap&view=planner`} aria-current={view === "planner" ? "page" : undefined}>What if</Link>
       </div>
-      {view === "years" ? <CapByYear d={d} team={team} slug={slug} /> : view === "amnesty" ? <AmnestyView d={d} team={team} slug={slug} /> : view === "expiring" ? <ExpiringContracts d={d} team={team} expiring={expiring} slug={slug} /> : (
+      {view === "years" ? <CapByYear d={d} team={team} slug={slug} /> : view === "planner" ? <PlannerView d={d} team={team} /> : view === "amnesty" ? <AmnestyView d={d} team={team} slug={slug} /> : view === "expiring" ? <ExpiringContracts d={d} team={team} expiring={expiring} slug={slug} /> : (
         <>
         <nav className="week-chips sort-chips" aria-label="Sort contracts">
           <span className="sort-label">Sort</span>
@@ -571,4 +574,12 @@ function AmnestyView({ d, team, slug }: { d: LeagueData; team: Team; slug: strin
       </p>
     </>
   );
+}
+
+/** "What if" cap planner: the Trade Tool's per-season cap data for this team, explored in the browser. */
+function PlannerView({ d, team }: { d: LeagueData; team: Team }) {
+  const td = buildTradeData(d);
+  const t = td.teams.find((x) => x.id === team.id);
+  if (!t) return <p className="hint">No cap data for this team yet.</p>;
+  return <CapPlanner team={t} players={td.players.filter((p) => p.t === team.id)} years={td.years} capSet={td.capSet} />;
 }
