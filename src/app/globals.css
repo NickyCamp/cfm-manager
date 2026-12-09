@@ -1927,3 +1927,21 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
   .tbl th:first-child, .tbl td:first-child { padding-left: 10px; }
   .tbl th:last-child, .tbl td:last-child { padding-right: 10px; }
 }
+
+/* Not found / error / loading states (impeccable harden). */
+.state-page { padding-top: 8px; }
+.state-page .panel h2 { margin-bottom: 8px; }
+.state-page code { font-size: 0.9em; color: var(--ink-soft); }
+.state-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.state-error { border-color: rgba(255,77,99,.5) !important; background: linear-gradient(180deg, rgba(255,77,99,.07), rgba(255,77,99,0) 70%), var(--paper) !important; }
+.skel { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-panel); position: relative; overflow: hidden; }
+.skel-title { height: 34px; width: 220px; border-radius: var(--radius-control); margin-bottom: 18px; }
+.skel-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+.skel-tile { height: 84px; }
+.skel-panel { height: 320px; }
+@media (max-width: 640px) { .skel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (prefers-reduced-motion: no-preference) {
+  .skel::after { content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.04), transparent); animation: skel-sweep 1.4s ease-in-out infinite; }
+  @keyframes skel-sweep { to { transform: translateX(100%); } }
+}
