@@ -1,0 +1,20 @@
+name: cap-backtest
+
+# Cap projection accuracy check against real league data (scripts/cap-backtest/run.ts). Manual or on this branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: [cap-backtest]
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npx tsx scripts/cap-backtest/run.ts ncl eml27
