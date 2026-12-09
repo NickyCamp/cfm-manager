@@ -383,7 +383,7 @@ export async function sharedState(leagueId: string, season: number, userId: stri
 
 /** Void deltas by trade id (Tickets leaderboard). */
 async function voidDeltas(leagueId: string) {
-  const { data } = await supabaseAdmin().from("market_trade_voids").select("trade_id, delta").eq("league_id", leagueId);
+  const { data } = await supabaseAdmin().from("market_trade_voids_live").select("trade_id, delta").eq("league_id", leagueId);
   return new Map((data || []).map((r) => [Number(r.trade_id), Number(r.delta)]));
 }
 
@@ -694,7 +694,7 @@ export async function auditTrades(leagueId: string, season: number, opts: { mark
   const ids = (data || []).map((r) => Number(r.id));
   const [names, vd] = await Promise.all([
     memberNames([...new Set((data || []).map((r) => r.user_id))]),
-    ids.length ? supabaseAdmin().from("market_trade_voids").select("trade_id, reason").in("trade_id", ids) : Promise.resolve({ data: [] as { trade_id: number; reason: string }[] }),
+    ids.length ? supabaseAdmin().from("market_trade_voids_live").select("trade_id, reason").in("trade_id", ids) : Promise.resolve({ data: [] as { trade_id: number; reason: string }[] }),
   ]);
   const voided = new Map((vd.data || []).map((r) => [Number(r.trade_id), r.reason as string]));
   return (data || []).map((r): AuditRow => ({
@@ -981,7 +981,7 @@ export async function houseLedger(leagueId: string, book: number): Promise<{ wee
   const db = supabaseAdmin();
   const [tr, vd, fees] = await Promise.all([
     allRows<{ kind: string; amount: number; created_at: string }>((f, t) => db.from("market_trades").select("kind, amount, created_at").eq("league_id", leagueId).eq("season", book).order("id").range(f, t)),
-    db.from("market_trade_voids").select("delta, created_at").eq("league_id", leagueId).then((r) => r.data || []),
+    db.from("market_trade_voids_live").select("delta, created_at").eq("league_id", leagueId).then((r) => r.data || []),
     allRows<{ fee: number; created_at: string }>((f, t) => db.from("market_ledger").select("fee, created_at").eq("league_id", leagueId).eq("book", book).gt("fee", 0).order("id").range(f, t)).catch(() => []),
   ]);
   const weekOf = (iso: string) => {
@@ -1048,7 +1048,7 @@ export async function verifyKickoff(a: { leagueId: string; season: number; d: Le
   if (ce) return { ok: false as const, error: ce.message };
   const late = await allRows<{ id: number; user_id: string; market_key: string; outcome_id: string; side: string; kind: string; qty: number; amount: number; created_at: string }>((f, t) =>
     admin.from("market_trades").select("id, user_id, market_key, outcome_id, side, kind, qty, amount, created_at")
-      .eq("league_id", a.leagueId).eq("season", key).in("kind", ["buy", "sell"]).gte("created_at", a.kickoff.toISOString())
+      .eq("league_id", a.leagueId).eq("season", key).eq("kind", "buy").gte("created_at", a.kickoff.toISOString())
       .or(`market_key.eq.game-${a.gameId},market_key.like.props-${a.gameId}-*`).order("id").range(f, t));
   const voided: typeof late = [];
   const cut = (await economyOf(a.leagueId).catch(() => DEFAULT_ECONOMY)).cut;
