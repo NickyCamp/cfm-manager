@@ -22,7 +22,7 @@ export async function renderStats(d: LeagueData, cat: StatCat, team: Team | unde
   const node = (
     <div style={{ width: W, height, display: "flex", flexDirection: "column", backgroundColor: BG, color: INK, fontFamily: "Barlow Condensed" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 18, padding: "24px 32px", borderBottom: `2px solid ${LINE}`,
-        backgroundImage: team ? `linear-gradient(90deg, ${team.primary}66, ${PANEL} 55%)` : `linear-gradient(90deg, #7a5cff33, ${PANEL} 55%)` }}>
+        backgroundImage: team ? `linear-gradient(90deg, ${team.primary}66, ${PANEL} 55%)` : `linear-gradient(90deg, #6d4dff33, ${PANEL} 55%)` }}>
         {team && <Badge t={team} logo={logos.get(team.id)} size={78} />}
         <div style={{ display: "flex", flexDirection: "column" }}>
           <span style={{ fontSize: 22, fontWeight: 700, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>{team ? `${team.city} ${team.name} leaders` : `${leagueName} leaders`}</span>
@@ -45,7 +45,7 @@ export async function renderStats(d: LeagueData, cat: StatCat, team: Team | unde
                 <span style={{ fontSize: 18, fontWeight: 700, color: SOFT }}>{`${p?.pos ?? ""}${t ? ` · ${t.abbr}` : ""}${p ? ` · ${p.ovr} OVR` : ""}`}</span>
               </div>
               <div style={{ width: BAR, height: 22, display: "flex", alignItems: "center" }}>
-                <div style={{ width: len, height: 22, borderRadius: 6, backgroundImage: `linear-gradient(90deg, ${t?.primary || "#3e8bff"}, ${t?.secondary || "#7a5cff"})`, border: "1px solid rgba(255,255,255,.22)" }} />
+                <div style={{ width: len, height: 22, borderRadius: 6, backgroundImage: `linear-gradient(90deg, ${t?.primary || "#3e8bff"}, ${t?.secondary || "#6d4dff"})`, border: "1px solid rgba(255,255,255,.22)" }} />
               </div>
               <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
                 <span style={{ fontSize: 34, fontWeight: 800, lineHeight: 1 }}>{r.value}</span>
@@ -74,7 +74,7 @@ export async function renderTeamStats(d: LeagueData, cat: StatCat, mark: Team | 
   const node = (
     <div style={{ width: W, height, display: "flex", flexDirection: "column", backgroundColor: BG, color: INK, fontFamily: "Barlow Condensed" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 18, padding: "24px 32px", borderBottom: `2px solid ${LINE}`,
-        backgroundImage: `linear-gradient(90deg, #7a5cff33, ${PANEL} 55%)` }}>
+        backgroundImage: `linear-gradient(90deg, #6d4dff33, ${PANEL} 55%)` }}>
         <div style={{ display: "flex", flexDirection: "column" }}>
           <span style={{ fontSize: 22, fontWeight: 700, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>{`${leagueName} team leaders`}</span>
           <span style={{ fontSize: 50, fontWeight: 800, lineHeight: 1, textTransform: "uppercase" }}>{cat.label}</span>
@@ -89,7 +89,7 @@ export async function renderTeamStats(d: LeagueData, cat: StatCat, mark: Team | 
             <div key={r.team} style={{ display: "flex", alignItems: "center", height: R, borderBottom: `1px solid ${LINE}`,
               backgroundColor: on ? "rgba(122,92,255,.18)" : "transparent" }}>
               {/* Accent bar for the highlighted team. A mixed per-side border (borderLeft + borderBottom) made Satori take ~6 s for 32 rows, too slow for Discord. */}
-              <div style={{ width: 4, height: R - 14, marginRight: 6, borderRadius: 2, backgroundColor: on ? t?.primary || "#7a5cff" : "transparent" }} />
+              <div style={{ width: 4, height: R - 14, marginRight: 6, borderRadius: 2, backgroundColor: on ? t?.primary || "#6d4dff" : "transparent" }} />
               <div style={{ width: 38, height: 38, borderRadius: 19, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 21, fontWeight: 800,
                 backgroundColor: MEDAL[r.rank - 1] || "rgba(255,255,255,.07)", color: r.rank <= 3 ? "#1a1406" : INK }}>{r.rank}</div>
               <div style={{ width: 56, display: "flex", justifyContent: "center" }}>{t && <Badge t={t} logo={logos.get(t.id)} size={36} />}</div>
@@ -98,7 +98,7 @@ export async function renderTeamStats(d: LeagueData, cat: StatCat, mark: Team | 
                 {t && <span style={{ fontSize: 17, fontWeight: 700, color: SOFT }}>{`${t.rec.w}-${t.rec.l}${t.rec.t ? `-${t.rec.t}` : ""}`}</span>}
               </div>
               <div style={{ width: BAR, height: 20, display: "flex", alignItems: "center" }}>
-                {len > 0 && <div style={{ width: len, height: 20, borderRadius: 6, backgroundImage: `linear-gradient(90deg, ${t?.primary || "#3e8bff"}, ${t?.secondary || "#7a5cff"})`, border: "1px solid rgba(255,255,255,.22)" }} />}
+                {len > 0 && <div style={{ width: len, height: 20, borderRadius: 6, backgroundImage: `linear-gradient(90deg, ${t?.primary || "#3e8bff"}, ${t?.secondary || "#6d4dff"})`, border: "1px solid rgba(255,255,255,.22)" }} />}
               </div>
               <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
                 <span style={{ fontSize: 28, fontWeight: 800, lineHeight: 1 }}>{r.value}</span>

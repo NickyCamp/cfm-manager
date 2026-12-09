@@ -51,7 +51,7 @@ export async function renderOddsChart(d: LeagueData, m: Market, points: PricePoi
   const logos = new Map<number, string | undefined>(await Promise.all(top.filter((o) => o.team != null).map(async (o) => [o.team!, await logoOf(teams.get(o.team!) as Team)] as const)));
   const node = (
     <div style={{ width: W, height: H, display: "flex", flexDirection: "column", backgroundColor: BG, color: INK, fontFamily: "Barlow Condensed" }}>
-      <div style={{ display: "flex", flexDirection: "column", padding: "20px 32px 14px", borderBottom: `2px solid ${LINE}`, backgroundImage: `linear-gradient(90deg, #7a5cff33, ${PANEL} 55%)` }}>
+      <div style={{ display: "flex", flexDirection: "column", padding: "20px 32px 14px", borderBottom: `2px solid ${LINE}`, backgroundImage: `linear-gradient(90deg, #6d4dff33, ${PANEL} 55%)` }}>
         <span style={{ fontSize: 20, fontWeight: 700, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>{`${leagueName} markets · odds over time`}</span>
         <span style={{ fontSize: 44, fontWeight: 800, lineHeight: 1, textTransform: "uppercase" }}>{m.title}</span>
       </div>

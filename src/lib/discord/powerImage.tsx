@@ -10,7 +10,7 @@ import { Badge, logoOf } from "./matchupImage";
 
 const W = 1000;
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
-const UP = "#2fd69c", DOWN = "#ff4d63", CUR = "#7a5cff", HIST = "#ffb547", ROS = "#3e8bff";
+const UP = "#2fd69c", DOWN = "#ff4d63", CUR = "#6d4dff", HIST = "#ffb547", ROS = "#3e8bff";
 const MEDAL = ["#ffd54a", "#d7deea", "#d08a4a"];
 const CACHE = { "cache-control": "public, max-age=600, s-maxage=3600" };
 
@@ -59,7 +59,7 @@ function WeightBar({ pr, width }: { pr: PowerRankings; width: number }) {
         {parts.filter(([w]) => w > 0).map(([w, c]) => <div key={c} style={{ width: Math.round(w * width), height: 10, backgroundColor: c }} />)}
       </div>
       <div style={{ display: "flex", gap: 14, fontSize: 17, fontWeight: 700, color: SOFT }}>
-        {pr.weights.current > 0 && <span style={{ color: "#b6a6ff" }}>{`Season ${pct(pr.weights.current)}`}</span>}
+        {pr.weights.current > 0 && <span style={{ color: "#a08cff" }}>{`Season ${pct(pr.weights.current)}`}</span>}
         {pr.weights.history > 0 && <span style={{ color: HIST }}>{`History ${pct(pr.weights.history)}`}</span>}
         <span style={{ color: "#8fb8ff" }}>{`Roster ${pct(pr.weights.roster)}`}</span>
       </div>
@@ -82,7 +82,7 @@ export async function renderPower(pr: PowerRankings, leagueName: string, mark?: 
   const node = (
     <div style={{ width: W, height, display: "flex", flexDirection: "column", backgroundColor: BG, color: INK, fontFamily: "Barlow Condensed" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "24px 32px", borderBottom: `2px solid ${LINE}`,
-        backgroundImage: `linear-gradient(90deg, #7a5cff44, ${PANEL} 60%)` }}>
+        backgroundImage: `linear-gradient(90deg, #6d4dff44, ${PANEL} 60%)` }}>
         <div style={{ display: "flex", flexDirection: "column" }}>
           <span style={{ fontSize: 22, fontWeight: 700, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>{`${leagueName} · ${pr.year} · ${pr.asOf}`}</span>
           <span style={{ fontSize: 56, fontWeight: 800, lineHeight: 1, textTransform: "uppercase" }}>Power Rankings</span>
@@ -93,7 +93,7 @@ export async function renderPower(pr: PowerRankings, leagueName: string, mark?: 
         <span style={{ width: 96 }} />
         <span style={{ width: 330 }}>Team</span>
         <span style={{ width: BAR + 50 }}>Power</span>
-        <span style={{ width: 52, color: "#b6a6ff" }}>Szn</span>
+        <span style={{ width: 52, color: "#a08cff" }}>Szn</span>
         <span style={{ width: 52, color: HIST }}>Hist</span>
         <span style={{ width: 52, color: "#8fb8ff" }}>Rost</span>
         <span style={{ width: SPARK }}>Trend</span>
