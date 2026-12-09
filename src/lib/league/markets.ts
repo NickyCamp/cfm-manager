@@ -25,6 +25,7 @@
 import { playoffPicture } from "./playoffs";
 import { seasonTotals, weekTitle, type Totals } from "./derive";
 import { propMarkets } from "./props";
+import { suspensionPoints } from "./suspensions";
 import type { Game, LeagueData, Player, Team } from "./types";
 
 export const REG_LAST = 17;               // last regular-season week (0-based)
@@ -268,7 +269,13 @@ function snapshot(d: LeagueData, c: number, sims: number, lines: Map<number, num
       if (g.hs > g.as) baseW[h] += 1; else if (g.as > g.hs) baseW[a] += 1; else { baseW[h] += 0.5; baseW[a] += 0.5; }
     } else rest.push(g);
   }
-  const restP = rest.map((g) => winProb(R, g.home, g.away));
+  // /suspendbet: a suspended starter weakens his team for that week's game (suspensions.ts); only the live
+  // snapshot knows about it, so the price history before the suspension stays as it was
+  const susp = now ? suspensionPoints(d) : null;
+  const lossOf = (t: number, week: number) => susp?.get(t)?.get(week) || 0;
+  const gameP = (h: number, a: number, week: number, neutral = false) => !susp?.size ? winProb(R, h, a, neutral)
+    : phi(((R.get(h) || 0) - lossOf(h, week) - (R.get(a) || 0) + lossOf(a, week) + (neutral ? 0 : HFA)) / GAME_SD);
+  const restP = rest.map((g) => gameP(g.home, g.away, g.week));
   const restH = rest.map((g) => idx.get(g.home)!), restA = rest.map((g) => idx.get(g.away)!);
   const regDone = rest.length === 0 && played.some((x) => x > 0);
 
@@ -308,6 +315,8 @@ function snapshot(d: LeagueData, c: number, sims: number, lines: Map<number, num
       if (p.gone || p.team === 0 || p.ir) left = 0;
       else if (p.injury > 0) left = Math.max(0, left - p.injury);
       if (p.team !== t.team) left = p.team && idx.has(p.team) ? remaining[idx.get(p.team)!] : 0;
+      // suspended for some of his team's remaining games (/suspendbet): he won't add stats in those
+      if (left > 0 && d.suspended) left = Math.max(0, left - rest.filter((g) => (g.home === p.team || g.away === p.team) && d.suspended![String(g.week)]?.includes(p.id)).length);
     }
     const cur = {} as S, restS = {} as S;
     for (const k of STAT_KEYS) {
@@ -373,7 +382,7 @@ function snapshot(d: LeagueData, c: number, sims: number, lines: Map<number, num
     const h = teams[hi].id, a = teams[ai].id;
     const real = realPO.get(`${week}:${Math.min(h, a)}:${Math.max(h, a)}`);
     if (real != null) return real === h ? hi : ai;
-    return rand() < winProb(R, h, a, neutral) ? hi : ai;
+    return rand() < gameP(h, a, week, neutral) ? hi : ai;
   };
 
   for (let s = 0; s < sims; s++) {
@@ -451,7 +460,7 @@ function snapshot(d: LeagueData, c: number, sims: number, lines: Map<number, num
   const games = new Map<number, number>();
   for (const g of d.games) {
     if (g.stage !== 1 || !hasTeams(g)) continue;
-    games.set(g.id, winProb(R, g.home, g.away, g.week === 22));
+    games.set(g.id, gameP(g.home, g.away, g.week, g.week === 22));
   }
   return {
     team,
@@ -474,7 +483,7 @@ export const DC_STATUS = "Disconnect (admin): void, every stake comes back";
 export const FORCED_STATUS = "Forced result (admin): void, every stake comes back";
 
 export function marketBook(d: LeagueData): MarketBook {
-  const key = `${d.builtAt}|${d.pulledAt}|${d.players.length}|${d.games.length}|${d.teams.map((t) => t.id).join(",")}|${JSON.stringify(d.awardResults || {})}`;
+  const key = `${d.builtAt}|${d.pulledAt}|${d.players.length}|${d.games.length}|${d.teams.map((t) => t.id).join(",")}|${JSON.stringify(d.awardResults || {})}|${JSON.stringify(d.suspended || {})}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const book = buildBook(d);

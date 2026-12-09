@@ -758,6 +758,18 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       const tn = (id: number) => teamOf(d, id)?.name ?? "?";
       const where = g ? `${tn(g.away)} at ${tn(g.home)}` : team ? `${team.name} (no game that week)` : "free agent";
       const refresh = () => { if (g) after(() => refreshGame(lg.slug, g.id).catch((e) => console.error("suspendbet refresh", (e as Error).message))); };
+      // how the game's win chances moved (the model's starting point; members' bets still move the price from there)
+      const lineMove = async () => {
+        if (!g || g.final) return "";
+        try {
+          const d2 = await getLeagueData(lg.slug);
+          const pOf = (x: LeagueData) => marketBook(x).markets.find((m) => m.key === `game-${g.id}`)?.outcomes.find((o) => o.id === String(p.team))?.p;
+          const a0 = pOf(d), a1 = d2 ? pOf(d2) : undefined;
+          if (a0 == null || a1 == null || Math.abs(a0 - a1) < 0.005) return "";
+          const pc = (x: number) => `${Math.round(x * 100)}%`;
+          return `\n📉 ${team?.name ?? "His team"}'s chance to win: ${pc(a0)} → ${pc(a1)} (model odds; bets already placed keep their price, new bets get the new line, and the futures that sim this game move with it).`;
+        } catch { return ""; }
+      };
       const was = Boolean(d.suspended?.[String(wk)]?.includes(p.id));
       if (opt(i, "lift") === true) {
         if (!was) return reply(`${pName} isn't suspended for ${wkName}.`);
@@ -765,7 +777,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
         catch (e) { return reply(`Couldn't lift the suspension: ${(e as Error).message}. Try again.`); }
         forgetLeagueData(lg.slug);
         refresh();
-        return reply(`✅ **${name}** lifted **${pName}**'s ${wkName} suspension. His props for **${where}** come back with the next odds refresh. Bets voided by the suspension stay void.`, false);
+        return reply(`✅ **${name}** lifted **${pName}**'s ${wkName} suspension. His props for **${where}** are back and the odds go back to normal. Bets voided by the suspension stay void.${await lineMove()}`, false);
       }
       try { await saveSuspension(lg.id, d.season.year, wk, p.id, `${name} (discord ${who?.id || "?"})`); }
       catch (e) { return reply(`Couldn't save the suspension: ${(e as Error).message}. Nothing changed; try again.`); }
@@ -779,7 +791,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       const n = r.open + r.settled;
       const unit = r.tickets ? "Tickets" : "chips";
       const lines = r.back.map((b) => `• **${b.user}**: ${b.amount >= 0 ? "+" : "−"}${Math.abs(b.amount).toLocaleString("en-US")} ${unit}`);
-      const head = `🚫 **${name}** suspended **${pName}** (${team?.abbr ?? "FA"} ${p.pos}) for **${wkName}**${was ? " (already on file)" : ""}. His player props for **${where}** are off the board.`;
+      const head = `🚫 **${name}** suspended **${pName}** (${team?.abbr ?? "FA"} ${p.pos}) for **${wkName}**${was ? " (already on file)" : ""}. His player props for **${where}** are off the board.${await lineMove()}`;
       if (!n) return reply(`${head}\nThere were no bets on his props.`, false);
       return reply([head, `${n} bet${n === 1 ? "" : "s"} on him voided; stakes come back${r.settled ? " (bets that had already settled were reversed: winnings taken back, stakes returned)" : ""}${r.tickets ? ". Tickets go in the next payouts report" : ""}:`, ...lines.slice(0, 40), lines.length > 40 ? `…and ${lines.length - 40} more` : ""].filter(Boolean).join("\n"), false);
     }
