@@ -121,7 +121,7 @@ export async function payoutFromButton(i: ComponentInteraction) {
   const who = i.member?.user;
   const cid = String(i.data?.custom_id || "");
   const cfg = cid.startsWith("mpu|") ? null : (await marketModeOf(lg.slug)).payout;
-  return payoutButton(lg.id, cid, who?.global_name || who?.username || "Admin", i.message?.embeds || [], cfg);
+  return payoutButton(lg.id, cid, who?.global_name || who?.username || "Admin", i.message?.embeds || [], cfg, { adminId: who?.id, channelId: i.channel_id });
 }
 
 // ---------------------------------------------------------------- #futures pickers (Nick, 2026-11-14)

@@ -197,35 +197,95 @@ function payCommand(net: number, discordId: string, field: "cash" | "bank") {
 const payButtons = (key: string, userId: string, net: number) => [
   { type: 2, style: 3, label: `${net > 0 ? "Pay" : "Take"} ${n0(Math.abs(net))} Tickets`, emoji: { name: "🎟️" }, custom_id: `mpp|${key}|${userId}` },
 ];
-const undoButton = (key: string, userId: string) => ({ type: 2, style: 2, label: "Undo (marks it unpaid)", custom_id: `mpu|${key}|${userId}` });
+const markRunButton = (key: string, userId: string) => ({ type: 2, style: 2, label: "I ran it ✓", custom_id: `mpa|${key}|${userId}` });
+const undoButton = (key: string, userId: string, label = "Undo (marks it unpaid)") => ({ type: 2, style: 2, label, custom_id: `mpu|${key}|${userId}` });
+const linesOf = (db: ReturnType<typeof supabaseAdmin>, leagueId: string, userId: string, key: string) =>
+  db.from("market_ledger").select("id, amount, applied_at, applied_by").eq("league_id", leagueId).eq("user_id", userId).eq("report_key", key);
 
-/** An admin tapped Pay (mpp) or Undo (mpu) on a member's card (old cards may still carry Applied, mpa = Pay).
- *  Pay marks the member's lines on that card paid and hands the admin the UnbelievaBoat command privately
- *  (`command`), alone in its message so "Copy Text" copies exactly it. Returns the card update (type 7). */
-export async function payoutButton(leagueId: string, customId: string, by: string, embeds: Embed[], cfg?: TicketsConfig | null): Promise<{ type: number; data: Record<string, unknown>; command?: string }> {
+export type RunWatch = { leagueId: string; key: string; userId: string; adminId: string; channelId: string; since: number; token: string; amount: number; discordId: string | null };
+
+/** Pay (mpp): the card waits for the command and the admin gets it privately (`command`, alone in its message so
+ *  Copy Text copies exactly it); `watch` tells the route to look for UnbelievaBoat's reply (watchForRun).
+ *  I ran it (mpa): marks it paid by hand. Undo (mpu): back to unpaid. Returns the card update (type 7). */
+export async function payoutButton(leagueId: string, customId: string, by: string, embeds: Embed[], cfg?: TicketsConfig | null, ctx?: { adminId?: string; channelId?: string }): Promise<{ type: number; data: Record<string, unknown>; command?: string; watch?: RunWatch }> {
   const [kind, key, userId] = customId.split("|");
   const db = supabaseAdmin();
   const e = { ...(embeds[0] || {}) };
   const now = new Date();
-  const pay = kind === "mpp" || kind === "mpa";
-  let q = db.from("market_ledger").update(pay ? { applied_at: now.toISOString(), applied_by: by.slice(0, 64) } : { applied_at: null, applied_by: null })
-    .eq("league_id", leagueId).eq("user_id", userId).eq("report_key", key);
-  q = pay ? q.is("applied_at", null) : q.not("applied_at", "is", null);
-  const { data: rows, error } = await q.select("amount");
-  if (error) return { type: 4, data: { content: `Couldn't save that: ${error.message}`, flags: 1 << 6 } };
-  const amount = Math.round((rows || []).reduce((s, r) => s + Number(r.amount), 0));
-  if (pay && !rows?.length) return { type: 4, data: { content: "Already marked paid.", flags: 1 << 6 } };
-  if (!pay) {
-    e.footer = { text: "Not paid yet" };
-    return { type: 7, data: { embeds: [e], components: [{ type: 1, components: payButtons(key, userId, amount || 1) }], allowed_mentions: { parse: [] } } };
+  const { data: lines, error: le } = await linesOf(db, leagueId, userId, key);
+  if (le) return { type: 4, data: { content: `Couldn't read that card: ${le.message}`, flags: 1 << 6 } };
+  const open = (lines || []).filter((r) => !r.applied_at);
+  const amount = Math.round((lines || []).reduce((s, r) => s + Number(r.amount), 0));
+  const card = (footer: string, components: unknown[]) => ({ type: 7, data: { embeds: [{ ...e, footer: { text: footer } }], components: components.length ? [{ type: 1, components }] : [], allowed_mentions: { parse: [] } } });
+
+  if (kind === "mpu") {
+    const { error } = await db.from("market_ledger").update({ applied_at: null, applied_by: null }).in("id", (lines || []).map((r) => r.id));
+    if (error) return { type: 4, data: { content: `Couldn't save that: ${error.message}`, flags: 1 << 6 } };
+    return card("Not paid yet", payButtons(key, userId, amount || 1));
   }
+  if (!open.length) return { type: 4, data: { content: "Already marked paid.", flags: 1 << 6 } };
+  if (kind === "mpa") {
+    const { error } = await db.from("market_ledger").update({ applied_at: now.toISOString(), applied_by: `${by} (by hand)`.slice(0, 64) }).in("id", open.map((r) => r.id)).is("applied_at", null);
+    if (error) return { type: 4, data: { content: `Couldn't save that: ${error.message}`, flags: 1 << 6 } };
+    return card(`✅ Paid · marked by ${by} · ${fmtET(now)}`, [undoButton(key, userId)]);
+  }
+  // mpp: wait for the command to be run
   const disc = await discordOfUser(userId).catch(() => null);
+  const token = `waiting ${ctx?.adminId || "?"} ${now.getTime().toString(36)}`.slice(0, 64);
+  const { error } = await db.from("market_ledger").update({ applied_by: token }).in("id", open.map((r) => r.id)).is("applied_at", null);
+  if (error) return { type: 4, data: { content: `Couldn't save that: ${error.message}`, flags: 1 << 6 } };
+  const verb = amount > 0 ? "add" : "remove";
   const command = disc
-    ? `/${amount > 0 ? "add" : "remove"}-money target: <@${disc.id}> amount: ${Math.abs(amount)}`
-    : `${amount > 0 ? "Add" : "Remove"} ${n0(Math.abs(amount))} Tickets by hand (this member hasn't linked Discord with /connect).`;
-  e.footer = { text: `✅ Paid · ${by} · ${fmtET(now)}` };
+    ? `/${verb}-money target: <@${disc.id}> amount: ${Math.abs(amount)}${cfg?.field === "bank" ? "\n-# Tickets go in bank in this league." : ""}\n-# Run it in this channel within 4 minutes and the card marks itself paid.`
+    : `${amount > 0 ? "Add" : "Remove"} ${n0(Math.abs(amount))} Tickets by hand (this member hasn't linked Discord with /connect), then tap **I ran it** on the card.`;
   return {
-    type: 7, data: { embeds: [e], components: [{ type: 1, components: [undoButton(key, userId)] }], allowed_mentions: { parse: [] } },
-    command: cfg?.field === "bank" && disc ? `${command}\n-# Tickets go in bank in this league.` : command,
+    ...card(`⏳ Waiting for /${verb}-money from ${by} in this channel · ${fmtET(now)}`, [markRunButton(key, userId), undoButton(key, userId, "Cancel")]),
+    command,
+    watch: disc && ctx?.adminId && ctx.channelId ? { leagueId, key, userId, adminId: ctx.adminId, channelId: ctx.channelId, since: now.getTime(), token, amount, discordId: disc.id } : undefined,
   };
+}
+
+const DISCORD_EPOCH = BigInt(1420070400000);
+const snowflakeAt = (ms: number) => ((BigInt(ms) - DISCORD_EPOCH) << BigInt(22)).toString();
+type Msg = { id: string; author?: { id: string; bot?: boolean }; content?: string; embeds?: { title?: string; description?: string; fields?: { value: string }[] }[];
+  interaction?: { name?: string; user?: { id: string } }; interaction_metadata?: { name?: string; user?: { id: string } } };
+
+/** After Pay: watch the payouts channel for UnbelievaBoat's reply to the admin's /add-money (or /remove-money),
+ *  for up to ~4 minutes. A reply counts when it answers that admin's command of the right name; if the bot can
+ *  read the reply's text, the member's mention or the amount must be in it too. Each reply pays one card only.
+ *  Stops when the card is marked or cancelled some other way. Returns the card update, or null if nothing to change. */
+export async function watchForRun(w: RunWatch, embeds: Embed[], by: string): Promise<Record<string, unknown> | null> {
+  const db = supabaseAdmin();
+  const name = `${w.amount > 0 ? "add" : "remove"}-money`;
+  const after = snowflakeAt(w.since - 5_000);
+  const e = { ...(embeds[0] || {}) };
+  const amt = Math.abs(w.amount);
+  const deadline = Date.now() + 240_000;
+  while (Date.now() < deadline) {
+    await sleep(5_000);
+    const { data: lines } = await linesOf(db, w.leagueId, w.userId, w.key);
+    const mine = (lines || []).filter((r) => !r.applied_at && r.applied_by === w.token);
+    if (!mine.length) return null; // marked by hand, cancelled, or another Pay tap took over
+    const r = await dc("GET", `/channels/${w.channelId}/messages?after=${after}&limit=50`);
+    if (!r.ok) continue;
+    const msgs = (Array.isArray(r.data) ? (r.data as unknown as Msg[]) : []).sort((x, y) => (BigInt(x.id) < BigInt(y.id) ? -1 : 1));
+    for (const m of msgs) {
+      const meta = m.interaction_metadata || m.interaction;
+      const cmd = m.interaction?.name || m.interaction_metadata?.name || "";
+      if (!m.author?.bot || meta?.user?.id !== w.adminId || !cmd.split(" ")[0].endsWith(name)) continue;
+      const text = [m.content, ...(m.embeds || []).flatMap((x) => [x.title, x.description, ...(x.fields || []).map((f) => f.value)])].filter(Boolean).join(" ");
+      if (text && !(w.discordId && text.includes(w.discordId)) && !text.replace(/[,\s]/g, "").includes(String(amt))) continue; // readable, but about someone else
+      const { data: used } = await db.from("market_ledger").select("id").eq("league_id", w.leagueId).like("applied_by", `%msg ${m.id}%`).limit(1);
+      if (used?.length) continue; // that reply already paid another card
+      const now = new Date();
+      const { data: done } = await db.from("market_ledger").update({ applied_at: now.toISOString(), applied_by: `${by} · msg ${m.id}`.slice(0, 64) })
+        .in("id", mine.map((x) => x.id)).is("applied_at", null).eq("applied_by", w.token).select("id");
+      if (!done?.length) return null;
+      return { embeds: [{ ...e, footer: { text: `✅ Paid · ${by} ran /${name} · ${fmtET(now)}` } }], components: [{ type: 1, components: [undoButton(w.key, w.userId)] }], allowed_mentions: { parse: [] } };
+    }
+  }
+  // not seen: put the card back so it can be marked by hand or paid again
+  await db.from("market_ledger").update({ applied_by: null }).eq("league_id", w.leagueId).eq("user_id", w.userId).eq("report_key", w.key).is("applied_at", null).eq("applied_by", w.token);
+  return { embeds: [{ ...e, footer: { text: `Didn't see /${name} run here within 4 minutes. Ran it somewhere else? Tap I ran it. Otherwise tap Pay again.` } }],
+    components: [{ type: 1, components: [...payButtons(w.key, w.userId, w.amount || 1), markRunButton(w.key, w.userId)] }], allowed_mentions: { parse: [] } };
 }
