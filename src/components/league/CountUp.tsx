@@ -16,7 +16,8 @@ export function CountUp({ value, ms = 900 }: { value: number; ms?: number }) {
     const run = () => {
       const t0 = performance.now();
       const step = (t: number) => {
-        const k = Math.min(1, (t - t0) / ms);
+        // rAF can hand back a timestamp from just before t0; clamp so the first frame never goes negative.
+        const k = Math.min(1, Math.max(0, (t - t0) / ms));
         const eased = 1 - Math.pow(1 - k, 3);
         setShown(k >= 1 ? value : value * eased);
         if (k < 1) raf = requestAnimationFrame(step);
