@@ -1915,3 +1915,15 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 /* Cap outlook on phones: show that more seasons sit off to the right (critique F7). */
 .swipe-hint { display: none; font: 500 0.85rem var(--text); }
 @media (max-width: 760px) { .swipe-hint { display: inline; } }
+
+/* Phone polish (impeccable adapt): sortable headers are real tap targets with a visible focus ring,
+   and narrow tables (standings) fit 375px without a sideways nudge. */
+.pl-tbl th.sortable button:focus-visible, .tbl th.th-sort a:focus-visible { outline: 2px solid var(--arc); outline-offset: 2px; border-radius: 4px; }
+@media (pointer: coarse) {
+  .pl-tbl th.sortable button, .tbl th.th-sort a { display: inline-flex; align-items: center; min-height: 32px; }
+}
+@media (max-width: 400px) {
+  .tbl td, .tbl th { padding-left: 5px; padding-right: 5px; }
+  .tbl th:first-child, .tbl td:first-child { padding-left: 10px; }
+  .tbl th:last-child, .tbl td:last-child { padding-right: 10px; }
+}
