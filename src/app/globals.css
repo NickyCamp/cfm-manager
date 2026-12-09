@@ -1974,3 +1974,9 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .planner-tbl .pos { color: var(--ok); }
 @media (max-width: 640px) { .planner input[type="text"] { width: 100%; } .planner-inline { width: 100%; } }
 .tag.est { color: var(--warn); border-color: rgba(255,181,71,.35); background: rgba(255,181,71,.1); margin-left: 6px; }
+
+/* Commissioner setup card on the league home until Discord is linked (onboarding). */
+.setup-card { margin-bottom: 20px; border-color: rgba(109,77,255,.55); background: linear-gradient(180deg, rgba(109,77,255,.10), rgba(109,77,255,0) 70%), var(--paper); }
+.setup-card h2 { margin-bottom: 4px; }
+.setup-steps { margin: 12px 0 0; padding-left: 1.3em; display: grid; gap: 10px; }
+.setup-steps code { font-size: 0.9em; color: var(--field-text); }
