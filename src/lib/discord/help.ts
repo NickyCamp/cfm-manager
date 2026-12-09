@@ -39,7 +39,7 @@ const GROUPS: [string, string[]][] = [
   ["🔎 Audits", ["audit"]],
   ["🃏 Packs", ["pack", "packs"]],
   ["🛠️ Server setup (Manage Server)", ["link", "unlink", "notify"]],
-  ["🛡️ League admins", ["gamechannels", "set", "activitychannels", "marketchannels", "marketupdate", "tradechannels", "transactionchannels", "auditchannels", "packchannels", "marketmode", "prizerules", "betcap", "economy", "payouts", "verifykickoff", "voidbets", "suspendbet"]],
+  ["🛡️ League admins", ["gamechannels", "set", "activitychannels", "marketchannels", "marketupdate", "tradechannels", "transactionchannels", "auditchannels", "packchannels", "marketmode", "prizerules", "betcap", "economy", "payouts", "verifykickoff", "voidbets", "suspendbet", "floater"]],
   ["🎬 Bot owner", ["alertvideo", "removealertvideo"]],
 ];
 

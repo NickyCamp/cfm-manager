@@ -10,6 +10,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { allRows, closeTimes, fmtET, ledgerRows, memberNames, type LedgerRow } from "@/lib/marketStore";
 import { discordOfUser, type TicketsConfig } from "@/lib/tickets";
 import { getWeekSettledBets, type MySettled } from "@/lib/betBoardLoad";
+import { floatersOf } from "@/lib/floaters";
 import { prizeRulesOf, prizeThreshold } from "@/lib/marketMode";
 import type { LeagueData } from "@/lib/league/types";
 import type { MarketBook } from "@/lib/league/marketTypes";
@@ -71,7 +72,10 @@ export async function postPayoutReport(a: {
     : new Map<string, MySettled[]>();
   const lgSettings = a.prizeMode ? await leagueSettingsById(a.leagueId) : null;
   const firstTier = a.prizeMode ? prizeThreshold(1, prizeRulesOf(lgSettings || {})) : 0;
-  const users = [...new Set([...rows.map((r) => r.userId), ...(a.prizeMode ? [...weekBets.keys()] : recent.map((r) => r.user_id))])];
+  // floaters (Nick, 2026-12-09) get no card: nothing to pay them. Only a line to pay (none for floater weeks) brings one back.
+  const floaters = floatersOf(lgSettings ?? (await leagueSettingsById(a.leagueId)));
+  const users = [...new Set([...rows.map((r) => r.userId), ...(a.prizeMode ? [...weekBets.keys()] : recent.map((r) => r.user_id))])]
+    .filter((u) => !floaters[u] || rows.some((r) => r.userId === u));
   const names = await memberNames(users);
   const { data: mem } = await db.from("league_members").select("user_id, team_abbr").eq("league_id", a.leagueId);
   const teamOf = new Map((mem || []).map((r) => [r.user_id, r.team_abbr || ""]));
