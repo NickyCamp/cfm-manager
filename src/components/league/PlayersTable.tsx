@@ -4,6 +4,7 @@
 // mirrored into the URL so a filtered view can be shared.
 import Link from "next/link";
 import { Fragment, useEffect, useMemo, useState } from "react";
+import { unpackRows, type PackedRows } from "@/lib/league/packRows";
 import { RATING_KEYS, RATING_LABEL, type RatingKey } from "@/lib/league/ratings";
 import { RATING_GROUPS } from "@/lib/league/ratingGroups";
 import { DEV_LABEL } from "@/lib/league/types";
@@ -71,7 +72,8 @@ const ATTR_OPTIONS: [number, string][] = RATING_KEYS.map((k, i) => [i, `${RATING
 const TEXT_SORTS = new Set(["n", "team", "pos", "col"]);
 const ratingTone = (v: number) => (v >= 90 ? "rt-elite" : v >= 80 ? "rt-good" : v >= 70 ? "rt-ok" : v < 50 ? "rt-low" : "");
 
-export function PlayersTable({ slug, teams, rows, initial }: { slug: string; teams: TeamLite[]; rows: PlayerRow[]; initial: Record<string, string> }) {
+export function PlayersTable({ slug, teams, packed, initial }: { slug: string; teams: TeamLite[]; packed: PackedRows<PlayerRow>; initial: Record<string, string> }) {
+  const rows = useMemo(() => unpackRows(packed), [packed]);
   const start = useMemo(() => readInitial(initial), [initial]);
   const [f, setF] = useState<Filters>(start.f);
   const [sort, setSort] = useState<SortKey>(start.sort);
