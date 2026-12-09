@@ -6,6 +6,7 @@ import { TicketsSettingForm } from "@/components/league/markets/TicketsSettingFo
 import { BOT_INVITE_URL } from "@/lib/discord/invite";
 import type { BetCaps } from "@/lib/marketStore";
 import type { Economy } from "@/lib/league/marketTypes";
+import type { PrizeRules } from "@/lib/marketMode";
 
 export type AdminData = {
   slug: string; tickets: boolean; field: "cash" | "bank"; caps: BetCaps; eco: Economy;
@@ -16,6 +17,7 @@ export type AdminData = {
   seasonTitle: string;
   awards: { key: string; title: string; pos: boolean; winner: string | null; choices: { id: string; label: string }[] }[];
   awardsOpen: boolean;    // regular season still being played
+  prize: PrizeRules | null; // the weekly prize league (Option B) is on: /betcap doesn't apply
 };
 
 function useAction(slug: string) {
@@ -73,6 +75,14 @@ export function AdminPanel({ data }: { data: AdminData }) {
     <div className="admin-panel">
       <section className="panel mk-setup">
         <h3>Bet caps <span className="muted small">(/betcap)</span></h3>
+        {data.prize && (
+          <div className="notice">
+            <strong>Not in use right now.</strong> The league is on the weekly prize league (Option B), which has its own limits:{" "}
+            at least {data.prize.minBet.toLocaleString("en-US")} chips a bet, {data.prize.perProp ? `at most ${data.prize.perProp.toLocaleString("en-US")} on one player prop` : "no limit per player prop"},{" "}
+            {data.prize.perGame ? `at most ${data.prize.perGame.toLocaleString("en-US")} on one game` : "no limit per game"}, out of {data.prize.start.toLocaleString("en-US")} chips a week.
+            Change them in Discord with <code>/prizerules</code>. The caps below only apply to play money and Tickets (Option A).
+          </div>
+        )}
         <form className="admin-row" onSubmit={(e) => { e.preventDefault(); run("caps", { action: "betcaps", perBet, perUser }); }}>
           <label>Most one bet can be <input inputMode="numeric" value={perBet} onChange={(e) => setPerBet(e.target.value.replace(/\D/g, ""))} /> {T ? "Tickets" : "$"}</label>
           <label>Most one person can bet per Madden week <input inputMode="numeric" value={perUser} onChange={(e) => setPerUser(e.target.value.replace(/\D/g, ""))} /> {T ? "Tickets" : "$"}</label>

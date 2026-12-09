@@ -5,7 +5,10 @@ import { gamesForWeek, indexes, leaders, record, streakText } from "@/lib/league
 import { money } from "@/lib/league/format";
 import { GameCard, NoData, PlayerLink, TeamBadge } from "@/components/league/bits";
 import { getMyTeam } from "@/lib/league/myTeam";
-import { supabaseUser } from "@/lib/supabase/server";
+import { currentUser, supabaseUser } from "@/lib/supabase/server";
+import { isCommissioner } from "@/lib/marketStore";
+import { discordOf, leagueBySlug } from "@/lib/discord/links";
+import { BOT_INVITE_URL } from "@/lib/discord/invite";
 import { Ticker } from "@/components/league/Ticker";
 
 type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ new?: string; joined?: string }> };
@@ -27,7 +30,16 @@ export default async function LeagueHome({ params, searchParams }: Props) {
       {row?.last_sync_status === "failed" && <FailedNotice leagueId={row.id} />}
     </>
   );
-  if (!d) return (<>{notices && <div className="wrap" style={{ paddingTop: 20 }}>{notices}</div>}<NoData /></>);
+  if (!d) return (<>{notices && <div className="wrap" style={{ paddingTop: 20 }}>{notices}</div>}<NoData syncing={Boolean(isNew) || row?.last_sync_status === "pending"} /></>);
+
+  // Commissioner's next steps until the league is linked to a Discord server (onboarding, 2026-12-09).
+  const setup = await (async () => {
+    if (!row || row.id === "local") return false;
+    const user = await currentUser().catch(() => null);
+    if (!user || !(await isCommissioner(row.id, user.id).catch(() => false))) return false;
+    const lg = await leagueBySlug(slug).catch(() => null);
+    return Boolean(lg && !discordOf(lg));
+  })();
 
   const { teams, players } = indexes(d);
   const isMine = (g: { home: number; away: number }) => Boolean(mine) && (g.home === mine!.id || g.away === mine!.id);
@@ -42,6 +54,17 @@ export default async function LeagueHome({ params, searchParams }: Props) {
     <main className="page league-page">
       <div className="wrap">
         {notices}
+        {setup && (
+          <section className="panel setup-card" aria-labelledby="setup-h">
+            <h2 id="setup-h">Finish setting up {row?.name || "your league"}</h2>
+            <p className="muted">Only you see this, as the commissioner. It goes away once the league is linked to Discord.</p>
+            <ol className="setup-steps">
+              <li><strong>Share the league.</strong> Send members this page&apos;s link; they sign in with their EA account and join. <code>/l/{slug}</code></li>
+              <li><strong>Add the bot to your Discord.</strong> Someone with Manage Server opens the <a href={BOT_INVITE_URL} target="_blank" rel="noreferrer">invite</a> and picks the server.</li>
+              <li><strong>Link it.</strong> In Discord, make a role named <code>admin</code> for your league admins, then run <code>/link league:{slug}</code>. Every Discord command, plus game channels, Markets and trade votes, then works for this league.</li>
+            </ol>
+          </section>
+        )}
         <Ticker d={d} slug={slug} teams={teams} />
         <section>
           <div className="section-head">
