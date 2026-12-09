@@ -700,6 +700,17 @@ async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Ma
     const p = await dc("POST", `/channels/${gc.channelId}/messages`, body);
     if (p.ok) { gc.entries[e.key] = { messageId: String(p.data.id), sig }; n++; }
   }
+  // Lines that left the board (a player suspended with /suspendbet, or hurt since the channel was filled):
+  // delete their messages so nobody taps a dead Yes/No. Only when the market itself is still there and just
+  // lacks the line, so a failed or partial data load never wipes a channel.
+  const live = new Set(gameEntries(g, markets, Boolean(main?.closed)).map((e) => e.key));
+  for (const [key, have] of Object.entries(gc.entries)) {
+    if (live.has(key) || !key.startsWith(`props-${g.id}-`)) continue;
+    if (!markets.some((m) => m.key === key.split("|")[0])) continue;
+    if (Date.now() > deadline) return { n, done: false };
+    const r = await dc("DELETE", `/channels/${gc.channelId}/messages/${have.messageId}`);
+    if (r.ok || isGone(r)) { delete gc.entries[key]; n++; }
+  }
   return { n, done: true };
 }
 
