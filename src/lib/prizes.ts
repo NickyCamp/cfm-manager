@@ -12,6 +12,7 @@ import type { MarketBook } from "@/lib/league/marketTypes";
 import { isPrizeBook, prizeBook, prizeBookWeek, prizeFor, prizeRulesOf, weekStartOf } from "@/lib/marketMode";
 import { leagueSettingsById, updateLeagueSettings } from "@/lib/leagueSettings";
 import { settlePrizeBooks } from "@/lib/marketStore";
+import { floaterAt, floatersOf } from "@/lib/floaters";
 
 /** Is a week over for prizes: every game with both teams set is final (or forced/disconnect, which void). */
 export function weekDone(d: LeagueData, week: number) {
@@ -42,6 +43,7 @@ export async function awardPrizes(leagueId: string, d: LeagueData): Promise<numb
   const db = supabaseAdmin();
   const settings = (await leagueSettingsById(leagueId)) || {};
   const rules = prizeRulesOf(settings);
+  const floaters = floatersOf(settings);
   const lo = prizeBook(d.season.year, 0), hi = prizeBook(d.season.year, 99);
   const { data: wallets } = await db.from("market_wallets").select("season, user_id, cash").eq("league_id", leagueId).gte("season", lo).lte("season", hi);
   const byBook = new Map<number, { user: string; cash: number }[]>();
@@ -65,6 +67,13 @@ export async function awardPrizes(leagueId: string, d: LeagueData): Promise<numb
     const title = weekTitle(d, 1, week);
     for (const w of list) {
       if (paid.has(w.user)) continue;
+      // floaters (Nick, 2026-12-09): bragging rights only. A week counts as a floater week when their first bet
+      // in it was placed while they were a floater (so becoming one, or leaving, mid-week doesn't flip it).
+      const fl = floaters[w.user];
+      if (fl) {
+        const { data: first } = await db.from("market_trades").select("created_at").eq("league_id", leagueId).eq("season", b).eq("user_id", w.user).order("id").limit(1).maybeSingle();
+        if (!first || floaterAt(fl, String(first.created_at))) continue;
+      }
       const start = weekStartOf(settings, b, rules);
       const profit = Math.round(w.cash - start);
       const prize = prizeFor(profit, rules);

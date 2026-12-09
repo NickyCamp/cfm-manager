@@ -47,6 +47,7 @@ import { kickoffProblem, parseKickoff, parseKickoffPast, teamGameThisWeek, TIMEZ
 import { bookKey, discordOfUser, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels, marketGameOfChannel } from "./marketChannels";
 import { isLeagueAdmin, NOT_ADMIN } from "./admin";
+import { activeFloater, addFloater, isFloater, leagueFloaters, removeFloater } from "@/lib/floaters";
 import { discordStreams, parseLink, writeDiscordStream, writeStreamLink } from "@/lib/streamStore";
 import { activeLinks, liveStatus, PLATFORM_NAME, streamUrl, type LiveInfo, type StreamLink } from "@/lib/streams";
 import { AUDIT_KINDS, auditMessage, runAudit, type AuditKind } from "./audit";
@@ -81,7 +82,7 @@ export type Interaction = {
   channel_id?: string;
   channel?: { id: string; type: number; parent_id?: string | null };
   forced?: LinkedLeague;                      // set by /league: run the command for this league instead
-  data?: { name: string; options?: Option[]; resolved?: { attachments?: Record<string, { url: string; filename: string; size: number; content_type?: string }> } };
+  data?: { name: string; options?: Option[]; resolved?: { attachments?: Record<string, { url: string; filename: string; size: number; content_type?: string }>; users?: Record<string, { id: string; username: string; global_name?: string | null; bot?: boolean }>; members?: Record<string, { nick?: string | null }> } };
 };
 
 const userId = (i: Interaction) => i.member?.user.id || i.user?.id || "";
@@ -901,6 +902,12 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
       if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
       return reply(await postPayoutsNow(lg.slug));
+    }
+    case "floater": {
+      // Nick, 2026-12-09: people with no team who bet for bragging rights: same rules, on the leaderboard, no payouts
+      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      return floaterCmd(i, lg);
     }
     case "balance": return balanceCmd(i, lg);
     case "bets": return betsCmd(i, lg, d, url);
@@ -1806,6 +1813,30 @@ async function linkedUser(i: Interaction) {
   const uid = await userForDiscord(userId(i)).catch(() => null);
   return uid;
 }
+async function floaterCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
+  const action = String(opt(i, "action") || "list");
+  if (action === "list") {
+    const all = Object.values(await leagueFloaters(lg.id)).filter(activeFloater);
+    if (!all.length) return reply(`${lg.name} has no floaters. Add one with \`/floater action:Add user:@someone\`.`);
+    return reply([`🎈 **Floaters in ${lg.name}** (bet for bragging rights: same rules, on the leaderboard, no Ticket prizes or payouts)`,
+      ...all.map((f) => `• <@${f.discord}> since ${fmtET(f.stints[f.stints.length - 1].since)}`)].join("\n"));
+  }
+  const target = String(opt(i, "user") || "");
+  if (!target) return reply("Pick the member with `user:`.");
+  const u = i.data?.resolved?.users?.[target];
+  if (u?.bot) return reply("Bots can't be floaters.");
+  const name = i.data?.resolved?.members?.[target]?.nick || u?.global_name || u?.username || "Floater";
+  const who = i.member?.user || i.user;
+  try {
+    const r = action === "remove"
+      ? await removeFloater({ leagueId: lg.id, discordId: target, name })
+      : await addFloater({ leagueId: lg.id, leagueName: lg.name, discordId: target, name, by: who?.id || "" });
+    return r.ok ? reply(r.text, false) : reply(r.error);
+  } catch (e) {
+    return reply(`Couldn't change that: ${(e as Error).message}. Nothing may have changed; try again.`);
+  }
+}
+
 async function balanceCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
   // Nick, 2026-12-06: what you can bet, what's riding on open bets, and what you'd win (and, in Option B,
   // the Ticket prize that corresponds to it).
@@ -1821,6 +1852,7 @@ async function balanceCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
     const books = openPrizeBooks(d);
     if (!books.length) return reply("No game weeks are open for betting right now.");
     const st = await prizeState(lg.id, d, uid, true, priceIndex(marketBook(d)));
+    const floater = await isFloater(lg.id, uid).catch(() => false); // bragging rights only: no prize lines
     const { data: pos } = await admin2().from("market_positions").select("season, qty, cost").eq("league_id", lg.id).in("season", books).eq("user_id", uid);
     const fields = (st.prize?.weeks || []).map((w) => {
       const mine = (pos || []).filter((p) => Number(p.season) === w.book);
@@ -1830,14 +1862,17 @@ async function balanceCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
         name: `🗓️ ${w.title}`,
         value: [
           `💰 **${n(w.cash)}** chips to bet${w.inBets ? ` · 🎯 ${n(w.inBets)} in ${mine.length} bet${mine.length === 1 ? "" : "s"}` : ""}`,
-          `📈 Profit so far: **${w.profit >= 0 ? "+" : "−"}${n(Math.abs(w.profit))}** → 🏆 **${n(w.prize)} Tickets**`,
-          mine.length ? `🚀 If every open bet hits: **+${n(Math.max(0, best))}** → 🏆 **${n(prizeFor(best, st.prize!.rules))} Tickets**` : "",
-          w.next ? `-# Next step: ${n(w.next.tickets)} Tickets at +${n(w.next.need)} more profit` : `-# You're at the ${n(st.prize!.rules.cap)}-Ticket weekly cap`,
+          `📈 Profit so far: **${w.profit >= 0 ? "+" : "−"}${n(Math.abs(w.profit))}**${floater ? "" : ` → 🏆 **${n(w.prize)} Tickets**`}`,
+          mine.length ? `🚀 If every open bet hits: **+${n(Math.max(0, best))}**${floater ? "" : ` → 🏆 **${n(prizeFor(best, st.prize!.rules))} Tickets**`}` : "",
+          floater ? "" : w.next ? `-# Next step: ${n(w.next.tickets)} Tickets at +${n(w.next.need)} more profit` : `-# You're at the ${n(st.prize!.rules.cap)}-Ticket weekly cap`,
         ].filter(Boolean).join("\n"),
         inline: false,
       };
     });
-    return { embeds: [{ title: "🎲 Your weekly balances", color: 0x3e8bff, fields, footer: { text: `${n(st.prize!.rules.start)} chips per game week · profit → Ticket prize (500–${n(st.prize!.rules.cap)}) once the week's games are final` } }], flags: EPHEMERAL };
+    return { embeds: [{ title: floater ? "🎈 Your weekly balances (floater)" : "🎲 Your weekly balances", color: 0x3e8bff, fields,
+      footer: { text: floater
+        ? `${n(st.prize!.rules.start)} chips per game week · floaters play for the leaderboard only: no Ticket prizes`
+        : `${n(st.prize!.rules.start)} chips per game week · profit → Ticket prize (500–${n(st.prize!.rules.cap)}) once the week's games are final` } }], flags: EPHEMERAL };
   }
   const cfg = mi.tickets;
   if (!cfg) return reply("This league bets play money on the site, not Tickets.");

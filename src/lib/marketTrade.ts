@@ -13,6 +13,14 @@ import { lockWeekStart } from "@/lib/prizes";
 import { weekTitle } from "@/lib/league/derive";
 import { dataBehind, liveWeek, liveWeekForBet, weekMoved } from "@/lib/eaLive";
 import { requestSync } from "@/lib/sync";
+import { isFloater } from "@/lib/floaters";
+
+/** Members, plus floaters (Nick, 2026-12-09: no team, bet for bragging rights; no Ticket prizes or payouts). */
+async function canBet(leagueId: string, userId: string): Promise<{ ok: boolean; floater: boolean }> {
+  if (await isMember(leagueId, userId)) return { ok: true, floater: false };
+  const floater = await isFloater(leagueId, userId).catch(() => false);
+  return { ok: floater, floater };
+}
 
 export type TradeArgs = {
   slug: string; leagueId: string; userId: string; market: string; outcome: string;
@@ -24,7 +32,8 @@ export type TradeResult =
 
 export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
   if (!(await marketsShared())) return { ok: false, status: 503, error: "Shared trading isn't set up yet." };
-  if (!(await isMember(a.leagueId, a.userId))) return { ok: false, status: 403, error: "Only members of this league can trade." };
+  const who = await canBet(a.leagueId, a.userId);
+  if (!who.ok) return { ok: false, status: 403, error: "Only members of this league (and its floaters) can trade." };
   const amount = Number(a.amount), qty = Number(a.qty);
   if (a.kind === "buy" && !(amount > 0 && amount <= 100_000_000)) return { ok: false, status: 400, error: "Enter an amount." };
   if (a.kind === "sell" && !(qty >= 1)) return { ok: false, status: 400, error: "Nothing to sell." };
@@ -81,6 +90,8 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
   const mi = await marketModeOf(a.slug);
   const tickets = mi.tickets;
   const prize = mi.mode === "prize";
+  // floaters never put real Tickets in (they'd be betting money there are no payouts for)
+  if (who.floater && tickets && !prize) return { ok: false, status: 403, error: "Floaters bet for bragging rights only, and this league bets real Tickets right now (Option A), so floaters can't bet until it's back on Option B." };
   // Option B: season-long markets are picks, not bets (no balance behind them)
   if (prize && !m.gameId) return { ok: false, status: 400, error: "In this league, season-long markets are picks: choose an outcome and tap Pick (no balance needed)." };
   const book = bookForMarket(mi.mode, d, a.market);
@@ -167,7 +178,7 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
  *  the member's latest pick per market is the live one. Same integrity rules as bets: nothing against your own team. */
 export async function executePick(a: { slug: string; leagueId: string; userId: string; market: string; outcome: string }): Promise<{ ok: true; label: string; title: string; price: number; replaced: boolean } | { ok: false; status: number; error: string }> {
   if (!(await marketsShared())) return { ok: false, status: 503, error: "Shared trading isn't set up yet." };
-  if (!(await isMember(a.leagueId, a.userId))) return { ok: false, status: 403, error: "Only members of this league can make picks." };
+  if (!(await canBet(a.leagueId, a.userId)).ok) return { ok: false, status: 403, error: "Only members of this league (and its floaters) can make picks." };
   const mi = await marketModeOf(a.slug);
   if (mi.mode !== "prize") return { ok: false, status: 400, error: "Picks are only for leagues on Option B." };
   const d = await getLeagueData(a.slug);

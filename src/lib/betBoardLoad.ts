@@ -8,11 +8,13 @@ import { marketBook } from "@/lib/league/markets";
 import { propMarkets } from "@/lib/league/props";
 import type { Market } from "@/lib/league/marketTypes";
 import { weekTitle } from "@/lib/league/derive";
+import { floatersOf } from "@/lib/floaters";
+import { leagueSettingsById } from "@/lib/leagueSettings";
 import { betWords } from "@/lib/discord/betText";
 import type { LeagueData } from "@/lib/league/types";
 
 const TTL = 60_000;
-const cache = new Map<string, { at: number; bets: ClosedBet[]; prizes: { user: string; season: number; week: number | null; amount: number }[]; names: Map<string, string>; teams: Map<string, string>; tags: Map<string, Set<string>> }>();
+const cache = new Map<string, { at: number; bets: ClosedBet[]; prizes: { user: string; season: number; week: number | null; amount: number }[]; names: Map<string, string>; teams: Map<string, string>; tags: Map<string, Set<string>>; floaters: Set<string> }>();
 
 async function loadRaw(leagueId: string, slug: string, d: LeagueData, fresh = false) {
   const mode = (await marketModeOf(slug)).mode;
@@ -54,7 +56,8 @@ async function loadRaw(leagueId: string, slug: string, d: LeagueData, fresh = fa
     for (const e of eas || []) { const s = tags.get(e.user_id) ?? new Set<string>(); s.add(String(e.persona_name || "").toLowerCase()); tags.set(e.user_id, s); }
   }
   const teams = new Map((mem.data || []).map((r) => [r.user_id as string, (r.team_abbr as string) || ""]));
-  const v = { at: Date.now(), bets, prizes: pz, names, teams, tags };
+  const floaters = new Set(Object.keys(floatersOf(await leagueSettingsById(leagueId).catch(() => null))));
+  const v = { at: Date.now(), bets, prizes: pz, names, teams, tags, floaters };
   cache.set(key, v);
   return { mode, ...v };
 }
@@ -105,7 +108,8 @@ export async function getBetBoard(a: { leagueId: string; slug: string; d: League
     who: (u) => {
       // team: the member's team on the site, else the team whose Madden user is the member's EA gamertag
       const name = raw.names.get(u) || "Member";
-      const team = raw.teams.get(u) || byTag.get(name.toLowerCase()) || [...(raw.tags.get(u) ?? [])].map((t) => byTag.get(t)).find(Boolean) || "";
+      // floaters (no team, bragging rights only) are tagged "Floater"
+      const team = raw.teams.get(u) || byTag.get(name.toLowerCase()) || [...(raw.tags.get(u) ?? [])].map((t) => byTag.get(t)).find(Boolean) || (raw.floaters.has(u) ? "Floater" : "");
       return { name, team };
     },
     describe: describer(a.d),
