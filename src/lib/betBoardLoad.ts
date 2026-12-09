@@ -14,11 +14,11 @@ import type { LeagueData } from "@/lib/league/types";
 const TTL = 60_000;
 const cache = new Map<string, { at: number; bets: ClosedBet[]; prizes: { user: string; season: number; week: number | null; amount: number }[]; names: Map<string, string>; teams: Map<string, string>; tags: Map<string, Set<string>> }>();
 
-async function loadRaw(leagueId: string, slug: string, d: LeagueData) {
+async function loadRaw(leagueId: string, slug: string, d: LeagueData, fresh = false) {
   const mode = (await marketModeOf(slug)).mode;
   const key = `${leagueId}|${mode}|${d.pulledAt}`;
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < TTL) return { mode, ...hit };
+  if (hit && !fresh && Date.now() - hit.at < TTL) return { mode, ...hit };
   const admin = supabaseAdmin();
   const [trades, voids, prizes, mem] = await Promise.all([
     allRows<{ id: number; season: number; user_id: string; market_key: string; outcome_id: string; side: "yes" | "no"; kind: "buy" | "sell" | "settle"; qty: number; amount: number; created_at: string }>((f, t) =>
@@ -126,4 +126,20 @@ export async function getMySettledBets(a: { leagueId: string; slug: string; d: L
     .map((b) => ({ ...b, ...describe(b) }));
   const prize = raw.prizes.filter((p) => p.user === a.userId && p.season === a.season && (a.week == null || p.week === a.week)).reduce((s, p) => s + p.amount, 0);
   return { bets, prize, currency: currencyOf(raw.mode), weekTitle: weekName(a.d) };
+}
+
+/** #previous-week-payouts in Option B (Nick, 2026-12-08: "every user who placed a bet have a message with the bets
+ *  they placed and results"): every member's settled bets for one game week (week index), by member. */
+export async function getWeekSettledBets(a: { leagueId: string; slug: string; d: LeagueData; season: number; week: number }) {
+  const raw = await loadRaw(a.leagueId, a.slug, a.d, true); // right after settling: never from the cache
+  const describe = describer(a.d);
+  const by = new Map<string, MySettled[]>();
+  for (const b of raw.bets) {
+    if (!b.settled || b.season !== a.season || b.week !== a.week) continue;
+    const list = by.get(b.user) ?? [];
+    list.push({ ...b, ...describe(b) });
+    by.set(b.user, list);
+  }
+  for (const list of by.values()) list.sort((x, y) => x.at.localeCompare(y.at));
+  return by;
 }
