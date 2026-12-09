@@ -1,5 +1,6 @@
 import { getLeagueData } from "@/lib/league/load";
 import { marketBook, priceIndex } from "@/lib/league/markets";
+import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { auditTrades, marketsForPage } from "@/lib/marketStore";
 
 // The whole public trade log as CSV (optionally ?market= / ?user=), for anyone auditing.
@@ -8,6 +9,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
   const url = new URL(req.url);
   const d = await getLeagueData(slug);
   if (!d) return new Response("No league data", { status: 404 });
+  await warmMarketBook(slug, d);
   const { book, leagueId, bookKey, tickets, mode } = await marketsForPage(slug, marketBook(d), d.season.year, priceIndex, d.season, d);
   if (!leagueId) return new Response("Shared trading isn't set up", { status: 404 });
   const index = priceIndex(book);

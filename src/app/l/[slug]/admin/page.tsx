@@ -3,6 +3,7 @@ import Link from "next/link";
 import { getLeagueData } from "@/lib/league/load";
 import { weekTitle } from "@/lib/league/derive";
 import { awardChoices, awardDefs, marketBook } from "@/lib/league/markets";
+import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { leagueBySlug, discordOf } from "@/lib/discord/links";
 import { betCaps, closeTimes, economyOf, fmtET, isCommissioner, ledgerRows, viewer } from "@/lib/marketStore";
 import { discordOfUser, ticketsConfig, type TicketsSetting } from "@/lib/tickets";
@@ -50,6 +51,7 @@ export default async function AdminPage({ params }: Props) {
   const gcWeeks = listGameWeeks(readGameChannels(lg.settings?.gameChannels));
 
   // Madden's award winners (entered here; EA's export doesn't include them)
+  await warmMarketBook(slug, d);
   const book = marketBook(d);
   const awardList = [...awardDefs(d).map((a) => ({ key: a.key, title: a.fullTitle, pos: a.cat === "posawards" })), { key: "award-coy", title: "Coach of the Year", pos: false }]
     .sort((a, b) => Number(a.pos) - Number(b.pos) || (a.key === "award-mvp" ? -1 : b.key === "award-mvp" ? 1 : 0) || (a.key === "award-coy" ? -1 : b.key === "award-coy" ? 1 : 0));

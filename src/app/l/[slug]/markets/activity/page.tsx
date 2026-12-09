@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getLeagueData } from "@/lib/league/load";
 import { marketBook, priceIndex } from "@/lib/league/markets";
+import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { auditTrades, closeLog, fmtET, pickLog, houseLedger, ledgerRows, marketsForPage, ticketMoveRows, type AuditRow, type CloseRow, type LedgerRow, type MoveRow } from "@/lib/marketStore";
 import { NoData } from "@/components/league/bits";
 import { AuditTable } from "@/components/league/markets/AuditTable";
@@ -16,6 +17,7 @@ export default async function MarketActivity({ params, searchParams }: Props) {
   const sp = await searchParams;
   const d = await getLeagueData(slug);
   if (!d) return <NoData />;
+  await warmMarketBook(slug, d);
   const { book, shared, leagueId, bookKey, tickets, mode } = await marketsForPage(slug, marketBook(d), d.season.year, priceIndex, d.season, d);
   const index = priceIndex(book);
   const PAGE = 200;

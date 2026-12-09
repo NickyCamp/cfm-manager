@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getLeagueData } from "@/lib/league/load";
 import { CATS, isAwardMarket, marketBook, priceIndex, searchAwardPlayers } from "@/lib/league/markets";
+import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { auditTrades, closeLog, fmtET, marketsForPage, priceHistory, type AuditRow, type CloseRow, type PricePoint } from "@/lib/marketStore";
 import { KickoffForm } from "@/components/league/markets/KickoffForm";
 import { AuditTable } from "@/components/league/markets/AuditTable";
@@ -15,6 +16,7 @@ type Props = { params: Promise<{ slug: string; key: string }>; searchParams: Pro
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug, key } = await params;
   const d = await getLeagueData(slug);
+  if (d) await warmMarketBook(slug, d);
   const m = d ? marketBook(d).markets.find((x) => x.key === key) : undefined;
   return { title: m ? `${m.title} · Markets` : "Markets" };
 }

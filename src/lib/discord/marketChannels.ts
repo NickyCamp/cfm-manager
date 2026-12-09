@@ -10,6 +10,7 @@
 // POST /api/leagues/<slug>/markets/discord), after each bet, after /kickoff, and
 // from the /marketchannels command. The bot needs Manage Channels in the server.
 import { createHash } from "node:crypto";
+import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { getLeagueData } from "@/lib/league/load";
 import { marketBook, marketWeekGames } from "@/lib/league/markets";
 import { chanceText, prices, type Market } from "@/lib/league/marketTypes";
@@ -374,6 +375,8 @@ function feedEmbed(slug: string, markets: Market[], cur: Cur): Embed {
 async function loadAll(slug: string) {
   const d = await getLeagueData(slug);
   if (!d) return null;
+  // after a sync this is the first build of the new book: share it so the site's Markets pages don't rebuild it
+  await warmMarketBook(slug, d);
   const view = await marketsForDiscord(slug, marketBook(d), d.season.year, d.season, d);
   if (!view) return null;
   return { d, markets: view.book.markets, leagueId: view.leagueId, tickets: view.tickets, mode: view.mode, cur: curOf(view.mode) };
