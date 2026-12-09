@@ -7,7 +7,7 @@
 // so it's right even before admins apply them.
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { allRows, closeTimes, fmtET, ledgerRows, memberNames, type LedgerRow } from "@/lib/marketStore";
-import { discordOfUser, moveTickets, ticketBalance, UB_AUTHORIZE_URL, type TicketsConfig } from "@/lib/tickets";
+import { discordOfUser, type TicketsConfig } from "@/lib/tickets";
 import { getWeekSettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { prizeRulesOf, prizeThreshold } from "@/lib/marketMode";
 import type { LeagueData } from "@/lib/league/types";
@@ -96,7 +96,7 @@ export async function postPayoutReport(a: {
   if (!ch.ok) return { state: a.prev || {}, text: ch.status === 403 ? "The bot needs Manage Channels to post the payouts report." : `Discord said ${ch.status} creating the payouts channel.` };
   const channelId = String(ch.data.id);
 
-  type Card = { userId: string; name: string; net: number; embed: Embed; ids: number[]; discordId?: string };
+  type Card = { userId: string; name: string; net: number; embed: Embed; ids: number[] };
   const cards: Card[] = [];
   for (const uid of users) {
     const mine = rows.filter((r) => r.userId === uid);
@@ -126,7 +126,7 @@ export async function postPayoutReport(a: {
       ? payCommand(net, disc.id, a.tickets.field)
       : `${net > 0 ? "Add" : "Remove"} ${n0(Math.abs(net))} Tickets ${net > 0 ? "to" : "from"} ${name} by hand.`;
     cards.push({
-      userId: uid, name, net, ids: mine.map((r) => r.id), discordId: disc?.id,
+      userId: uid, name, net, ids: mine.map((r) => r.id),
       embed: {
         title: clip(`${name}${teamOf.get(uid) ? ` · ${teamOf.get(uid)}` : ""} · ${net === 0 ? "even" : `${signed(net)} Tickets`}`, 256),
         color: net > 0 ? GREEN_C : net < 0 ? 0xc62828 : BRAND,
@@ -138,9 +138,6 @@ export async function postPayoutReport(a: {
   }
   cards.sort((x, y) => x.name.localeCompare(y.name));
 
-  // Pay only works where UnbelievaBoat has authorized CFM Manager in this server: check once with a balance read
-  const probe = cards.find((c) => c.discordId)?.discordId;
-  const canPay = probe ? await ticketBalance(a.tickets, probe).then(() => true, () => false) : false;
   const add = cards.filter((c) => c.net > 0).reduce((s, c) => s + c.net, 0);
   const remove = cards.filter((c) => c.net < 0).reduce((s, c) => s - c.net, 0);
   await dc("POST", `/channels/${channelId}/messages`, {
@@ -151,11 +148,9 @@ export async function postPayoutReport(a: {
       color: BRAND,
       description: (a.prizeMode ? [
         `**Option B weekly prizes.** One card per member who bet: every settled bet and its result in chips, the week's profit, and the Ticket prize it earned (steps of 500, up to the league's weekly cap; /prizerules).`,
-        canPay ? `**Admins:** tap **Pay** and the bot adds the prize in UnbelievaBoat itself. Or run the command on the card yourself and tap **Paid by hand**. Each week is paid once: paid lines never come back.`
-          : `**Admins:** run the command on each card, then tap **Paid by hand**. (The **Pay** button turns on once a server admin authorizes CFM Manager in UnbelievaBoat for this server: ${UB_AUTHORIZE_URL} , then /payouts reposts.)`,
+        `**Admins:** tap **Pay** on a card: it's marked paid and you get the \`/add-money\` command privately to copy and run. Each week is paid once: paid lines never come back.`,
       ] : [
-        canPay ? `**Admins:** tap **Pay** on a card and the bot adds (or takes) the Tickets in UnbelievaBoat itself. Or run the command on the card yourself and tap **Paid by hand**.`
-          : `**Admins:** run the command on each card, then tap **Paid by hand**. (**Pay** turns on once a server admin authorizes CFM Manager in UnbelievaBoat for this server: ${UB_AUTHORIZE_URL} )`,
+        `**Admins:** tap **Pay** on a card: it's marked paid and you get the UnbelievaBoat command privately to copy and run.`,
         `Members' balances on the site already count these results, so nothing needs to wait on you.`,
       ]).concat([
         `**Kickoff check:** each card shows the kickoff on record and the member's last bet on that game. If a kickoff was wrong, run \`/verifykickoff team time\` with the real kickoff: bets placed after it are voided and the correction shows up in the next report.`,
@@ -174,7 +169,7 @@ export async function postPayoutReport(a: {
   for (const c of cards) {
     await dc("POST", `/channels/${channelId}/messages`, {
       embeds: [c.embed], allowed_mentions: { parse: [] },
-      components: c.net === 0 ? [] : [{ type: 1, components: payButtons(reportKey, c.userId, c.net, canPay) }],
+      components: c.net === 0 ? [] : [{ type: 1, components: payButtons(reportKey, c.userId, c.net) }],
     });
     await sleep(250);
   }
@@ -198,54 +193,39 @@ function payCommand(net: number, discordId: string, field: "cash" | "bank") {
   return `\`\`\`\n/${net > 0 ? "add" : "remove"}-money target: <@${discordId}> amount: ${Math.abs(net)}\n\`\`\`${field === "bank" ? "-# Tickets go in **bank** in this league: pick bank in the command.\n" : ""}`;
 }
 
-/** Pay is left off when UnbelievaBoat hasn't authorized CFM Manager in the server (Paid by hand only). */
-const payButtons = (key: string, userId: string, net: number, canPay = true) => [
-  ...(canPay ? [{ type: 2, style: 3, label: `${net > 0 ? "Pay" : "Take"} ${n0(Math.abs(net))} Tickets`, emoji: { name: "🎟️" }, custom_id: `mpp|${key}|${userId}` }] : []),
-  { type: 2, style: canPay ? 2 : 3, label: "Paid by hand ✓", custom_id: `mpa|${key}|${userId}` },
+/** Admin buttons on a card. The bot never touches UnbelievaBoat (Nick, 2026-12-08: "skip pairing unbelievaboat"). */
+const payButtons = (key: string, userId: string, net: number) => [
+  { type: 2, style: 3, label: `${net > 0 ? "Pay" : "Take"} ${n0(Math.abs(net))} Tickets`, emoji: { name: "🎟️" }, custom_id: `mpp|${key}|${userId}` },
 ];
 const undoButton = (key: string, userId: string) => ({ type: 2, style: 2, label: "Undo (marks it unpaid)", custom_id: `mpu|${key}|${userId}` });
 
-/** An admin tapped Pay (mpp), Paid by hand (mpa) or Undo (mpu) on a member's card. Returns the message update (type 7).
- *  Pay: the bot claims the member's unpaid lines on that card first (so two taps can't pay twice), then adds or takes
- *  the Tickets in UnbelievaBoat (logged in market_ticket_moves). A clear refusal un-claims them so admins can retry or
- *  pay by hand; anything unclear (timeout) stays marked paid with "check UnbelievaBoat". */
-export async function payoutButton(leagueId: string, customId: string, by: string, embeds: Embed[], cfg?: TicketsConfig | null) {
+/** An admin tapped Pay (mpp) or Undo (mpu) on a member's card (old cards may still carry Applied, mpa = Pay).
+ *  Pay marks the member's lines on that card paid and hands the admin the UnbelievaBoat command privately
+ *  (`command`), alone in its message so "Copy Text" copies exactly it. Returns the card update (type 7). */
+export async function payoutButton(leagueId: string, customId: string, by: string, embeds: Embed[], cfg?: TicketsConfig | null): Promise<{ type: number; data: Record<string, unknown>; command?: string }> {
   const [kind, key, userId] = customId.split("|");
   const db = supabaseAdmin();
   const e = { ...(embeds[0] || {}) };
   const now = new Date();
-  if (kind === "mpp") {
-    if (!cfg) return { type: 4, data: { content: "This league isn't set up to move Tickets (link the server with /link and authorize UnbelievaBoat on the Markets setup page). Run the command on the card and tap **Paid by hand**.", flags: 1 << 6 } };
-    const disc = await discordOfUser(userId).catch(() => null);
-    if (!disc) return { type: 4, data: { content: "That member hasn't linked Discord (/connect), so the bot can't pay them. Add it by hand and tap **Paid by hand**.", flags: 1 << 6 } };
-    const tag = `Pay button: ${by}`.slice(0, 64);
-    const { data: claimed, error } = await db.from("market_ledger").update({ applied_at: now.toISOString(), applied_by: tag })
-      .eq("league_id", leagueId).eq("user_id", userId).eq("report_key", key).is("applied_at", null).select("id, amount, book");
-    if (error) return { type: 4, data: { content: `Couldn't save that: ${error.message}`, flags: 1 << 6 } };
-    const amount = Math.round((claimed || []).reduce((s, r) => s + Number(r.amount), 0));
-    if (!claimed?.length || !amount) return { type: 4, data: { content: "Already paid: nothing left on this card.", flags: 1 << 6 } };
-    const r = await moveTickets({ cfg, leagueId, book: Number(claimed[0].book), userId, discordId: disc.id, amount, kind: "payout", reason: `CFM Markets payout (report ${key})` });
-    if (!r.ok) {
-      const clear = /UnbelievaBoat 4\d\d/.test(r.error || "");
-      if (clear) {
-        await db.from("market_ledger").update({ applied_at: null, applied_by: null }).in("id", claimed.map((x) => x.id));
-        return { type: 4, data: { content: `UnbelievaBoat refused it (${r.error}). Nothing was paid. If the bot isn't authorized in this server yet, a server admin opens the UnbelievaBoat link on the site's Markets setup page; or run the command on the card and tap **Paid by hand**.`, flags: 1 << 6 } };
-      }
-      await db.from("market_ledger").update({ applied_by: `${tag} (check UnbelievaBoat)`.slice(0, 64) }).in("id", claimed.map((x) => x.id));
-      e.footer = { text: `⚠️ ${by} tapped Pay · ${fmtET(now)} · UnbelievaBoat didn't answer: check their balance before paying again` };
-      return { type: 7, data: { embeds: [e], components: [{ type: 1, components: [undoButton(key, userId)] }], allowed_mentions: { parse: [] } } };
-    }
-    e.footer = { text: `✅ Bot ${amount > 0 ? "paid" : "took"} ${n0(Math.abs(amount))} Tickets · ${by} · ${fmtET(now)}${r.balance != null ? ` · balance now ${n0(r.balance)}` : ""}` };
-    return { type: 7, data: { embeds: [e], components: [], allowed_mentions: { parse: [] } } };
-  }
-  const apply = kind === "mpa";
-  let q = db.from("market_ledger").update(apply ? { applied_at: now.toISOString(), applied_by: by.slice(0, 64) } : { applied_at: null, applied_by: null })
+  const pay = kind === "mpp" || kind === "mpa";
+  let q = db.from("market_ledger").update(pay ? { applied_at: now.toISOString(), applied_by: by.slice(0, 64) } : { applied_at: null, applied_by: null })
     .eq("league_id", leagueId).eq("user_id", userId).eq("report_key", key);
-  q = apply ? q.is("applied_at", null) : q.not("applied_at", "is", null);
-  const { error } = await q;
+  q = pay ? q.is("applied_at", null) : q.not("applied_at", "is", null);
+  const { data: rows, error } = await q.select("amount");
   if (error) return { type: 4, data: { content: `Couldn't save that: ${error.message}`, flags: 1 << 6 } };
-  const { data: left } = await db.from("market_ledger").select("amount").eq("league_id", leagueId).eq("user_id", userId).eq("report_key", key);
-  const net = Math.round((left || []).reduce((s, r) => s + Number(r.amount), 0)) || 1;
-  e.footer = { text: apply ? `✅ Paid by hand · marked by ${by} · ${fmtET(now)}` : "Not paid yet" };
-  return { type: 7, data: { embeds: [e], components: [{ type: 1, components: apply ? [undoButton(key, userId)] : payButtons(key, userId, net) }], allowed_mentions: { parse: [] } } };
+  const amount = Math.round((rows || []).reduce((s, r) => s + Number(r.amount), 0));
+  if (pay && !rows?.length) return { type: 4, data: { content: "Already marked paid.", flags: 1 << 6 } };
+  if (!pay) {
+    e.footer = { text: "Not paid yet" };
+    return { type: 7, data: { embeds: [e], components: [{ type: 1, components: payButtons(key, userId, amount || 1) }], allowed_mentions: { parse: [] } } };
+  }
+  const disc = await discordOfUser(userId).catch(() => null);
+  const command = disc
+    ? `/${amount > 0 ? "add" : "remove"}-money target: <@${disc.id}> amount: ${Math.abs(amount)}`
+    : `${amount > 0 ? "Add" : "Remove"} ${n0(Math.abs(amount))} Tickets by hand (this member hasn't linked Discord with /connect).`;
+  e.footer = { text: `✅ Paid · ${by} · ${fmtET(now)}` };
+  return {
+    type: 7, data: { embeds: [e], components: [{ type: 1, components: [undoButton(key, userId)] }], allowed_mentions: { parse: [] } },
+    command: cfg?.field === "bank" && disc ? `${command}\n-# Tickets go in bank in this league.` : command,
+  };
 }

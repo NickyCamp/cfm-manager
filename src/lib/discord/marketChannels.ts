@@ -475,7 +475,7 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
     if (ch.ok) {
       state.payouts = { ...(state.payouts || {}), channelId: String(ch.data.id) };
       await dc("POST", `/channels/${state.payouts.channelId}/messages`, { allowed_mentions: { parse: [] }, embeds: [{ title: "Previous week payouts", color: BRAND, url: `${APP_URL}/l/${slug}/markets/activity`,
-        description: "After each advance this channel is replaced with one card per member who bet: every settled bet, their net gain or loss, a ready-to-copy UnbelievaBoat command, and a **Pay** button for admins (the bot adds the Tickets itself).\n\nNo report yet: the first one is posted after the next advance. Admins can post one now with `/payouts`." }] });
+        description: "After each advance this channel is replaced with one card per member who bet: every settled bet, their net gain or loss, a ready-to-copy UnbelievaBoat command, and a **Pay** button for admins that marks it paid and hands them the command to copy.\n\nNo report yet: the first one is posted after the next advance. Admins can post one now with `/payouts`." }] });
     }
   }
 

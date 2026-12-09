@@ -150,6 +150,7 @@ export async function POST(req: Request) {
       try {
         const r = await payoutFromButton(i as ComponentInteraction);
         if (r.type === 7) await editOriginal(i.application_id, i.token, r.data as Message);
+        if (r.type === 7 && r.command) await followUpPrivate(i.application_id, i.token, r.command); // the command alone, easy to copy
         else await followUpPrivate(i.application_id, i.token, String((r.data as { content?: string }).content || "Couldn't do that."));
       } catch (e) {
         console.error("discord payout button failed", e);
