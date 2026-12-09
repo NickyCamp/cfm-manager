@@ -143,8 +143,9 @@ export const getLeagueData = cache(async (slug: string): Promise<LeagueData | nu
         const capAt = (y: number) => (y >= cy ? projectedLeagueCap(base, cy, y, data.knownCaps) : base - CAP_GROWTH_PER_YEAR * (cy - y));
         data.askCal = askCalibration(loggedExtensions(hist?.events), capAt);
       } catch (e) { console.error("ask calibration failed", slug, e); }
-      const { awards, forced, simSeen } = await leagueOverlays(slug, data.season.year);
+      const { awards, forced, simSeen, suspended } = await leagueOverlays(slug, data.season.year);
       if (awards) data.awardResults = awards;
+      if (suspended) data.suspended = suspended;
       // played vs simmed EA said live for games the data file has as unknown (simSeen.ts)
       applySimSeen(data.games, simSeen);
       // /set (Nick, 2026-11-19): a forced result counts as simmed everywhere (site, audits, bets).
@@ -186,15 +187,18 @@ export const leagueAwardsByYear = cache(async (slug: string): Promise<Record<str
   }
 });
 
-async function leagueOverlays(slug: string, year: number): Promise<{ awards: Record<string, string> | null; forced: Forced | null; simSeen?: unknown }> {
+/** settings.suspensions (/suspendbet): season → stage-1 week index → player id → who and when. */
+export type Suspensions = Record<string, Record<string, Record<string, { by: string; at: string }>>>;
+async function leagueOverlays(slug: string, year: number): Promise<{ awards: Record<string, string> | null; forced: Forced | null; simSeen?: unknown; suspended?: Record<string, number[]> }> {
   if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return { awards: null, forced: null };
   try {
     // only the keys used here, not the whole settings blob (egress, 2026-12-07)
-    const { data } = await supabaseAdmin().from("leagues").select("awards:settings->awards, forcedGames:settings->forcedGames, simSeen:settings->simSeen").eq("slug", slug).maybeSingle();
-    const s = data as { awards?: Record<string, Record<string, string>> | null; forcedGames?: Record<string, Forced> | null; simSeen?: unknown } | null;
+    const { data } = await supabaseAdmin().from("leagues").select("awards:settings->awards, forcedGames:settings->forcedGames, simSeen:settings->simSeen, suspensions:settings->suspensions").eq("slug", slug).maybeSingle();
+    const s = data as { awards?: Record<string, Record<string, string>> | null; forcedGames?: Record<string, Forced> | null; simSeen?: unknown; suspensions?: Suspensions | null } | null;
     const r = s?.awards?.[String(year)];
     const f = s?.forcedGames?.[String(year)];
-    return { awards: r && Object.keys(r).length ? r : null, forced: f && Object.keys(f).length ? f : null, simSeen: s?.simSeen };
+    const sus = Object.fromEntries(Object.entries(s?.suspensions?.[String(year)] || {}).map(([w, ps]) => [w, Object.keys(ps).map(Number)]).filter(([, ps]) => (ps as number[]).length));
+    return { awards: r && Object.keys(r).length ? r : null, forced: f && Object.keys(f).length ? f : null, simSeen: s?.simSeen, suspended: Object.keys(sus).length ? sus : undefined };
   } catch (e) {
     console.error("league overlays load failed", slug, (e as Error).message);
     return { awards: null, forced: null };

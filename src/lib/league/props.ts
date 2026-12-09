@@ -115,7 +115,8 @@ function priorFor(p: Player, k: Key, prev: PrevPlayer | undefined, scale: (p: Pl
   return { mean, sd: 0.45 * mean, w: 1.5, basis: "ratings" };
 }
 
-export function propMarkets(d: LeagueData, games: Game[], label: string): Market[] {
+/** opts.keepSuspended: build the lines as if nobody were suspended (naming old bets on a suspended player). */
+export function propMarkets(d: LeagueData, games: Game[], label: string, opts?: { keepSuspended?: boolean }): Market[] {
   const out: Market[] = [];
   const players = new Map(d.players.map((p) => [p.id, p]));
   const teams = new Map(d.teams.map((t) => [t.id, t]));
@@ -152,7 +153,9 @@ export function propMarkets(d: LeagueData, games: Game[], label: string): Market
     for (const [team, opp] of [[a, h], [h, a]] as const) {
       const teamGames = priorGames.filter((x) => x.home === team.id || x.away === team.id).sort((x, y) => y.week - x.week);
       const recent = new Set(teamGames.slice(0, 4).map((x) => x.id));
-      const healthy = (p: Player | undefined) => Boolean(p && p.team === team.id && !p.ir && !p.injury && !p.gone);
+      // /suspendbet (Nick, 2026-12-08): a player suspended this week is out, like an injured one (the next man up gets the props)
+      const benched = opts?.keepSuspended ? null : new Set(d.suspended?.[String(g.week)] || []);
+      const healthy = (p: Player | undefined) => Boolean(p && p.team === team.id && !p.ir && !p.injury && !p.gone && !benched?.has(p.id));
       const pick = (positions: string[], k: Key, n: number) => {
         const tot = new Map<number, number>();
         for (const l of prior) if (recent.has(l.g) && l.t === team.id && val(l, k) > 0) tot.set(l.p, (tot.get(l.p) || 0) + val(l, k));

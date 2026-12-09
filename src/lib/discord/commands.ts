@@ -10,7 +10,7 @@ import { DISCORD_POS_GROUPS } from "./posGroups";
 import { AUDIT_KINDS } from "./audit";
 import { HELP_TOPICS } from "./helpTopics";
 
-const SUB_COMMAND = 1, STRING = 3, CHANNEL = 7, INTEGER = 4, ATTACHMENT = 11;
+const SUB_COMMAND = 1, STRING = 3, CHANNEL = 7, INTEGER = 4, ATTACHMENT = 11, BOOLEAN = 5;
 const MANAGE_SERVER = String(1 << 5);
 
 // Where a command can be used. Server setup commands need the bot added to the
@@ -246,6 +246,15 @@ export const COMMANDS = [
   { name: "marketchannels", description: "Admins: delete and rebuild the Markets category from scratch (payouts channel kept)", ...SERVER_ONLY },
   // Nick, 2026-12-08: "an admin can put in a game chat /voidbets and it voids all bets on that game so users get their chips back when it becomes a sim"
   { name: "voidbets", description: "Admins: run in a game channel to void every bet on that game (stakes come back)", ...SERVER_ONLY },
+  // Nick, 2026-12-08: "/suspendbet ... void all bets including that player individually and remove them from props for that week because they got suspended"
+  {
+    name: "suspendbet", description: "Admins: a player is suspended: void his prop bets and pull him from that week's props", ...SERVER_ONLY,
+    options: [
+      player,
+      { type: INTEGER, name: "week", description: "Week of the suspension: 1-18, playoffs 19 WC, 20 Div, 21 Conf, 22 SB (default: this week)", required: false, min_value: 1, max_value: 22 },
+      { type: BOOLEAN, name: "lift", description: "Take the suspension back: he's in that week's props again (voided bets stay void)", required: false },
+    ],
+  },
   { name: "marketupdate", description: "Admins: refresh every Markets channel with the latest odds, bets and lines", ...SERVER_ONLY },
   {
     // /set (Nick, 2026-11-19): force a result on one of this week's games, or take it back.
