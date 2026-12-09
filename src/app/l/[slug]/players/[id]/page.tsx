@@ -91,6 +91,13 @@ export default async function PlayerPage({ params, searchParams }: Props) {
           {p.gone ? "No longer in the league." : team ? <Link className="team-link" href={`/l/${slug}/teams/${team.abbr.toLowerCase()}`}><TeamBadge team={team} size={22} />{team.city} {team.name}</Link> : "Free agent"}
           {onBlock && <span className="tag inj" title={manualBlock?.note || undefined}>On the trade block</span>} {p.ps && <span className="tag">Practice squad</span>} {p.injury > 0 && <span className="tag inj">Injured, {p.injury} wk</span>} <DevTag dev={p.dev} />
         </p>
+        {!p.gone && p.team > 0 && p.contract.capHit > 0 && (
+          <p className="player-deal">
+            <Link href={`${base}?tab=contract`} scroll={false}>
+              <strong>{money(p.contract.capHit)}</strong> cap hit · {p.contract.yearsLeft} {p.contract.yearsLeft === 1 ? "year" : "years"} left
+            </Link>
+          </p>
+        )}
 
         <div className="player-hero">
           <div className="pcard-col">
@@ -175,20 +182,28 @@ function AbilitiesPanel({ slug, p }: { slug: string; p: import("@/lib/league/typ
 function RatingsTab({ p }: { p: Player }) {
   const groups = ratingGroups(p);
   if (!groups.length) return <p className="hint">Ratings show up after this league&apos;s next sync.</p>;
+  const group = (g: (typeof groups)[number]) => (
+    <section key={g.name} className="panel rt-group">
+      <h3>{g.name}</h3>
+      {g.rows.map((r) => (
+        <div key={r.key} className={`rt-row ${r.value >= 90 ? "hi" : r.value >= 80 ? "good" : r.value < 60 ? "low" : ""}`}>
+          <span className="rt-label">{r.label}</span>
+          <span className="rt-bar"><span style={{ width: `${Math.max(2, Math.min(100, r.value))}%` }} /></span>
+          <b className="rt-val">{r.value}</b>
+        </div>
+      ))}
+    </section>
+  );
+  const main = groups.filter((g) => g.main), rest = groups.filter((g) => !g.main);
   return (
     <div className="rt-groups">
-      {groups.map((g) => (
-        <section key={g.name} className="panel rt-group">
-          <h3>{g.name}</h3>
-          {g.rows.map((r) => (
-            <div key={r.key} className={`rt-row ${r.value >= 90 ? "hi" : r.value >= 80 ? "good" : r.value < 60 ? "low" : ""}`}>
-              <span className="rt-label">{r.label}</span>
-              <span className="rt-bar"><span style={{ width: `${Math.max(2, Math.min(100, r.value))}%` }} /></span>
-              <b className="rt-val">{r.value}</b>
-            </div>
-          ))}
-        </section>
-      ))}
+      {main.map(group)}
+      {rest.length > 0 && (
+        <details className="rt-more">
+          <summary>Other ratings <span className="muted">{rest.map((g) => g.name).join(", ")}</span></summary>
+          <div className="rt-groups">{rest.map(group)}</div>
+        </details>
+      )}
     </div>
   );
 }

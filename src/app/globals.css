@@ -1928,6 +1928,15 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
   .tbl th:last-child, .tbl td:last-child { padding-right: 10px; }
 }
 
+/* Player page: deal at a glance, off-position ratings tucked away. */
+.player-deal { margin: -6px 0 14px; font-size: 0.95rem; color: var(--ink-soft); }
+.player-deal a { color: inherit; text-decoration: none; }
+.player-deal a:hover strong, .player-deal a:hover { color: var(--ink); }
+.player-deal strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.rt-more { grid-column: 1 / -1; }
+.rt-more > summary { cursor: pointer; padding: 10px 2px; font-weight: 700; color: var(--field-text); }
+.rt-more > summary .muted { font-weight: 400; font-size: 0.88rem; margin-left: 6px; }
+.rt-more > .rt-groups { margin-top: 6px; }
 /* Not found / error / loading states (impeccable harden). */
 .state-page { padding-top: 8px; }
 .state-page .panel h2 { margin-bottom: 8px; }

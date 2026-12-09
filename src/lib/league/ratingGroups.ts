@@ -31,7 +31,7 @@ export const ratingFocus = (pos: string): string[] => FIRST[pos] || [];
 export type RatingRow = { key: RatingKey; label: string; value: number };
 
 /** The player's ratings in groups, most relevant first. Empty if this build has no ratings. */
-export function ratingGroups(p: Player): { name: string; rows: RatingRow[] }[] {
+export function ratingGroups(p: Player): { name: string; main: boolean; rows: RatingRow[] }[] {
   if (!p.ratings) return [];
   const val = (k: RatingKey) => p.ratings![RATING_KEYS.indexOf(k)] ?? 0;
   const first = FIRST[p.pos] || [];
@@ -41,5 +41,6 @@ export function ratingGroups(p: Player): { name: string; rows: RatingRow[] }[] {
     const rb = ib >= 0 ? ib : b === "Physical" ? first.length : 99;
     return ra - rb;
   });
-  return ordered.map(([name, keys]) => ({ name, rows: keys.map((k) => ({ key: k, label: RATING_LABEL[k] || k, value: val(k) })) }));
+  // "main": the groups that matter for his position, plus Physical; the rest matter less (a QB's blocking).
+  return ordered.map(([name, keys]) => ({ name, main: first.includes(name) || name === "Physical" || !first.length, rows: keys.map((k) => ({ key: k, label: RATING_LABEL[k] || k, value: val(k) })) }));
 }
