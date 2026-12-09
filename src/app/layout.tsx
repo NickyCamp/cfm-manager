@@ -39,7 +39,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </Link>
             <nav className="head-links" aria-label="Account">
               <Link href="/macro">Macro Builder</Link>
-              <a href={BOT_INVITE_URL} target="_blank" rel="noreferrer" title="Add the CFM Manager bot to a Discord server you manage">Add to Discord</a>
+              <a href={BOT_INVITE_URL} target="_blank" rel="noreferrer" title="Add the CFM Manager bot to a Discord server you manage"><span className="hide-narrow">Add to </span>Discord</a>
               {user ? (
                 <>
                   <Link href="/dashboard">My leagues</Link>
