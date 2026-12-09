@@ -4,24 +4,19 @@
 import { storageObject } from "@/lib/storageCache";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
+import { cachedLeagueRow } from "@/lib/leagueRowCache";
 import type { AlertEvent, AlertVideo } from "./api";
 
 export type DiscordSettings = { guildId: string; channelId?: string | null; linkedBy?: string; linkedAt?: string; videos?: Partial<Record<AlertEvent, AlertVideo>> };
 export type LinkedLeague = { id: string; slug: string; name: string; is_public: boolean; settings: Record<string, unknown> };
 
+// Both read only settings_rev when this instance already holds the current settings (leagueRowCache.ts).
 export async function leagueForGuild(guildId: string): Promise<LinkedLeague | null> {
-  const { data } = await supabaseAdmin()
-    .from("leagues")
-    .select("id, slug, name, is_public, settings")
-    .eq("settings->discord->>guildId", guildId)
-    .limit(1)
-    .maybeSingle();
-  return data as LinkedLeague | null;
+  return cachedLeagueRow(supabaseAdmin(), "settings->discord->>guildId", guildId);
 }
 
 export async function leagueBySlug(slug: string): Promise<LinkedLeague | null> {
-  const { data } = await supabaseAdmin().from("leagues").select("id, slug, name, is_public, settings").eq("slug", slug).maybeSingle();
-  return data as LinkedLeague | null;
+  return cachedLeagueRow(supabaseAdmin(), "slug", slug);
 }
 
 /** Writes (or with null, removes) a league's Discord settings, keeping every other setting. */

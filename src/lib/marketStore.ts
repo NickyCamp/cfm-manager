@@ -10,7 +10,7 @@ import { bookKey, discordOfUser, moveTickets, ticketBalance, TICKETS_PER_CONTRAC
 import { propResult } from "@/lib/league/props";
 import { isAwardMarket, legacyAwardResult, withAwardPlayers } from "@/lib/league/markets";
 import type { LeagueData } from "@/lib/league/types";
-import { updateLeagueSettings } from "@/lib/leagueSettings";
+import { leagueSettingsById, updateLeagueSettings } from "@/lib/leagueSettings";
 import { bookYear, isPrizeBook, isTicketsBook, marketModeOf, openPrizeBooks, PRIZE_UNIT, prizeBook, prizeBookWeek, prizeFor, nextPrize, bookForMarket, gameIdOf, picksBook, prizeRulesOf, weekStartOf, type MarketMode, type PrizeRules } from "@/lib/marketMode";
 import { weekTitle } from "@/lib/league/derive";
 
@@ -407,8 +407,8 @@ export async function ticketsAvailable(leagueId: string, userId: string, cfg: Ti
  *  member (Discord user / site account) can bet in one Madden week, all markets together (default none). */
 export type BetCaps = { perBet: number | null; perUserWeek: number | null };
 export async function betCaps(leagueId: string, tickets: boolean): Promise<BetCaps> {
-  const { data } = await supabaseAdmin().from("leagues").select("settings").eq("id", leagueId).maybeSingle();
-  const c = ((data?.settings as Record<string, unknown> | null)?.betCaps || {}) as { perBet?: number | null; perUserWeek?: number | null };
+  const { data } = await supabaseAdmin().from("leagues").select("betCaps:settings->betCaps").eq("id", leagueId).maybeSingle();
+  const c = ((data as { betCaps?: unknown } | null)?.betCaps || {}) as { perBet?: number | null; perUserWeek?: number | null };
   return {
     perBet: c.perBet === undefined ? (tickets ? MAX_BET_TICKETS : MAX_BET_DOLLARS) : c.perBet || null,
     perUserWeek: c.perUserWeek || null,
@@ -417,8 +417,8 @@ export async function betCaps(leagueId: string, tickets: boolean): Promise<BetCa
 
 /** The league's economy rules (leagues.settings.economy, set with /economy), defaults filled in. */
 export async function economyOf(leagueId: string): Promise<Economy> {
-  const { data } = await supabaseAdmin().from("leagues").select("settings").eq("id", leagueId).maybeSingle();
-  const e = ((data?.settings as Record<string, unknown> | null)?.economy || {}) as Partial<Economy>;
+  const { data } = await supabaseAdmin().from("leagues").select("economy:settings->economy").eq("id", leagueId).maybeSingle();
+  const e = ((data as { economy?: unknown } | null)?.economy || {}) as Partial<Economy>;
   return { cut: e.cut ?? DEFAULT_ECONOMY.cut, floor: e.floor ?? DEFAULT_ECONOMY.floor, cashoutFee: e.cashoutFee ?? DEFAULT_ECONOMY.cashoutFee };
 }
 
@@ -757,8 +757,7 @@ export async function prizeState(leagueId: string, d: LeagueData, userId: string
   const admin = supabaseAdmin();
   const books = openPrizeBooks(d);
   const unit = PRIZE_UNIT;
-  const { data: lgRow } = await admin.from("leagues").select("settings").eq("id", leagueId).maybeSingle();
-  const settings = (lgRow?.settings || {}) as Record<string, unknown>;
+  const settings = (await leagueSettingsById(leagueId)) || {};
   const rules = prizeRulesOf(settings);
   const startOf = (b: number) => weekStartOf(settings, b, rules);
   const [w, pos, mem] = await Promise.all([

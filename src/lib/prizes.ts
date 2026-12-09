@@ -10,7 +10,7 @@ import { weekTitle } from "@/lib/league/derive";
 import type { LeagueData } from "@/lib/league/types";
 import type { MarketBook } from "@/lib/league/marketTypes";
 import { isPrizeBook, prizeBook, prizeBookWeek, prizeFor, prizeRulesOf, weekStartOf } from "@/lib/marketMode";
-import { updateLeagueSettings } from "@/lib/leagueSettings";
+import { leagueSettingsById, updateLeagueSettings } from "@/lib/leagueSettings";
 import { settlePrizeBooks } from "@/lib/marketStore";
 
 /** Is a week over for prizes: every game with both teams set is final (or forced/disconnect, which void). */
@@ -40,8 +40,7 @@ export async function lockWeekStart(leagueId: string, book: number): Promise<num
 
 export async function awardPrizes(leagueId: string, d: LeagueData): Promise<number> {
   const db = supabaseAdmin();
-  const { data: lg } = await db.from("leagues").select("settings").eq("id", leagueId).maybeSingle();
-  const settings = (lg?.settings || {}) as Record<string, unknown>;
+  const settings = (await leagueSettingsById(leagueId)) || {};
   const rules = prizeRulesOf(settings);
   const lo = prizeBook(d.season.year, 0), hi = prizeBook(d.season.year, 99);
   const { data: wallets } = await db.from("market_wallets").select("season, user_id, cash").eq("league_id", leagueId).gte("season", lo).lte("season", hi);
