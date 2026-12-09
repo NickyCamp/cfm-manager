@@ -75,6 +75,9 @@ a { color: inherit; }
 .brand, .head-links a, .head-links button { white-space: nowrap; }
 .site-head .wrap { flex-wrap: wrap; row-gap: 0; }
 .head-links { margin-left: auto; }
+/* Signed in, the four header links didn't fit a 375px phone ("Sign out" was cut off): drop "Add to" and let the row wrap. */
+.head-links { flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 480px) { .hide-narrow { display: none; } }
 @media (max-width: 420px) { .brand { font-size: 1.2rem; gap: 7px; } .brand img { width: 24px; height: 24px; } .head-links { gap: 0; margin-right: -8px; } .head-links a, .head-links button { padding: 8px 8px; font-size: 0.9rem; } .site-head .wrap { padding-bottom: 2px; } }
 .head-links a, .head-links button {
   color: #f3f7f4; text-decoration: none; font: 600 0.95rem var(--text);
