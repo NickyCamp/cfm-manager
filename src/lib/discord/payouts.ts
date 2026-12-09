@@ -5,6 +5,7 @@
 // applied by the next advance carry over into the next report (nothing is lost when the
 // old channel is replaced). The site already counts every result in members' balances,
 // so it's right even before admins apply them.
+import { leagueSettingsById } from "@/lib/leagueSettings";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { allRows, closeTimes, fmtET, ledgerRows, memberNames, type LedgerRow } from "@/lib/marketStore";
 import { discordOfUser, type TicketsConfig } from "@/lib/tickets";
@@ -68,8 +69,8 @@ export async function postPayoutReport(a: {
   const weekBets = a.prizeMode && a.week != null
     ? await getWeekSettledBets({ leagueId: a.leagueId, slug: a.slug, d: a.d, season: a.d.season.year, week: a.week }).catch((e) => { console.error("payouts week bets", (e as Error).message); return new Map<string, MySettled[]>(); })
     : new Map<string, MySettled[]>();
-  const { data: lgRow } = a.prizeMode ? await db.from("leagues").select("settings").eq("id", a.leagueId).maybeSingle() : { data: null };
-  const firstTier = a.prizeMode ? prizeThreshold(1, prizeRulesOf((lgRow?.settings || {}) as Record<string, unknown>)) : 0;
+  const lgSettings = a.prizeMode ? await leagueSettingsById(a.leagueId) : null;
+  const firstTier = a.prizeMode ? prizeThreshold(1, prizeRulesOf(lgSettings || {})) : 0;
   const users = [...new Set([...rows.map((r) => r.userId), ...(a.prizeMode ? [...weekBets.keys()] : recent.map((r) => r.user_id))])];
   const names = await memberNames(users);
   const { data: mem } = await db.from("league_members").select("user_id, team_abbr").eq("league_id", a.leagueId);

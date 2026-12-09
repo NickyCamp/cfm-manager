@@ -15,6 +15,7 @@
 //
 // No Next.js imports here: the sync worker (plain Node) uses it with its own client.
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { cachedSettingsWithRev, rememberWrite } from "./leagueRowCache";
 
 export type Settings = Record<string, unknown>;
 /** Return the new settings, or null to leave them alone (nothing to change, or a claim someone else holds). */
@@ -38,10 +39,19 @@ export async function settingsRevAvailable(db: SupabaseClient): Promise<boolean>
 export async function updateSettings(db: SupabaseClient, leagueId: string, mutate: Mutate, extra: Record<string, unknown> = {}): Promise<SettingsResult> {
   const withRev = await settingsRevAvailable(db);
   for (let attempt = 0; attempt < 8; attempt++) {
-    const { data, error } = await db.from("leagues").select(withRev ? "settings, settings_rev" : "settings").eq("id", leagueId).maybeSingle();
-    if (error) return { ok: false, changed: false, settings: null, error: error.message };
-    if (!data) return { ok: false, changed: false, settings: null, error: "No such league." };
-    const row = data as unknown as { settings: Settings | null; settings_rev?: number };
+    // With settings_rev, the held copy is reused when current (leagueRowCache.ts): only a few bytes are read.
+    let row: { settings: Settings | null; settings_rev?: number };
+    if (withRev) {
+      const got = await cachedSettingsWithRev(db, leagueId).catch(() => undefined);
+      if (got === undefined) return { ok: false, changed: false, settings: null, error: "Couldn't read the league's settings." };
+      if (!got) return { ok: false, changed: false, settings: null, error: "No such league." };
+      row = got;
+    } else {
+      const { data, error } = await db.from("leagues").select("settings").eq("id", leagueId).maybeSingle();
+      if (error) return { ok: false, changed: false, settings: null, error: error.message };
+      if (!data) return { ok: false, changed: false, settings: null, error: "No such league." };
+      row = data as unknown as { settings: Settings | null };
+    }
     const current: Settings = { ...(row.settings || {}) };
     const next = mutate(structuredClone(current));
     if (!next) return { ok: true, changed: false, settings: current };
@@ -49,7 +59,10 @@ export async function updateSettings(db: SupabaseClient, leagueId: string, mutat
     if (withRev) q = q.eq("settings_rev", row.settings_rev ?? 0);
     const { data: done, error: ue } = await q.select("id");
     if (ue) return { ok: false, changed: false, settings: current, error: ue.message };
-    if (done?.length) return { ok: true, changed: true, settings: next };
+    if (done?.length) {
+      if (withRev) rememberWrite(leagueId, next, row.settings_rev ?? 0);
+      return { ok: true, changed: true, settings: next };
+    }
     // someone else changed the settings in between: read again and redo the change
     await new Promise((r) => setTimeout(r, 20 + Math.random() * 60 * (attempt + 1)));
   }
