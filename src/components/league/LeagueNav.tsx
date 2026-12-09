@@ -16,7 +16,7 @@ const TABS = [
   ["markets", "Markets"],
 ] as const;
 
-// League-wide tools: shown up by the league name instead of in the main tab row.
+// League-wide tools: shown up by the league name instead of in the main tab row (and in the phone menu).
 const TOOLS = [
   ["power", "Power Rankings"],
   ["live", "Live"],
@@ -29,6 +29,16 @@ const TOOLS = [
   ["trades", "Trade Tool"],
 ] as const;
 
+// Commissioner tools: only for the league's admins, kept apart from what members use.
+const COMMISH = [
+  ["admin", "Admin"],
+  ["admin/activity", "Activity"],
+  ["admin/audit", "Audits"],
+  ["admin/amnesty", "Amnesty"],
+] as const;
+
+export type MyTeam = { abbr: string; name: string } | null;
+
 function useActive(slug: string) {
   const path = usePathname();
   const base = `/l/${slug}`;
@@ -37,27 +47,34 @@ function useActive(slug: string) {
     if (seg === "scores") return path.startsWith(`${base}/scores`) || path.startsWith(`${base}/games`);
     if (seg === "teams") return path.startsWith(`${base}/teams`) || path.startsWith(`${base}/players/`);
     if (seg === "players") return path === `${base}/players`;
-    return path.startsWith(`${base}/${seg}`);
+    if (seg === "admin") return path === `${base}/admin`;
+    return path === `${base}/${seg}` || path.startsWith(`${base}/${seg}/`);
   };
   return { path, base, active };
 }
 
 export function LeagueTools({ slug, admin = false }: { slug: string; admin?: boolean }) {
-  const tools = admin ? [...TOOLS, ["admin", "Admin"] as const] : TOOLS;
   const { base, active } = useActive(slug);
   return (
-    <nav className="league-tools" aria-label="League tools">
-      {tools.map(([seg, label]) => (
-        <Link key={seg} href={`${base}/${seg}`} aria-current={active(seg) ? "page" : undefined} className={seg === "admin" ? "is-admin" : undefined}>
-          {label}
-        </Link>
-      ))}
-    </nav>
+    <div className="league-tools-wrap">
+      <nav className="league-tools" aria-label="League tools">
+        {TOOLS.map(([seg, label]) => (
+          <Link key={seg} href={`${base}/${seg}`} aria-current={active(seg) ? "page" : undefined}>{label}</Link>
+        ))}
+      </nav>
+      {admin && (
+        <nav className="league-tools commish" aria-label="Commissioner tools">
+          <span className="commish-label">Commissioner</span>
+          {COMMISH.map(([seg, label]) => (
+            <Link key={seg} href={`${base}/${seg}`} aria-current={active(seg) ? "page" : undefined}>{label}</Link>
+          ))}
+        </nav>
+      )}
+    </div>
   );
 }
 
-export function LeagueNav({ slug }: { slug: string }) {
-  const tabs = TABS;
+export function LeagueNav({ slug, admin = false, myTeam = null }: { slug: string; admin?: boolean; myTeam?: MyTeam }) {
   const { path, base, active } = useActive(slug);
   const [open, setOpen] = useState(false);
   useEffect(() => { setOpen(false); }, [path]);
@@ -67,28 +84,46 @@ export function LeagueNav({ slug }: { slug: string }) {
     window.addEventListener("keydown", esc);
     return () => window.removeEventListener("keydown", esc);
   }, [open]);
-  const current = tabs.find(([seg]) => active(seg))?.[1]
-    ?? [...TOOLS, ["admin", "Admin"] as const].find(([seg]) => active(seg))?.[1]
-    ?? "Home";
+
+  // "My team": straight to the team this user runs (their roster, cap, schedule).
+  const mineHref = myTeam ? `${base}/teams/${myTeam.abbr.toLowerCase()}` : "";
+  const onMine = Boolean(mineHref) && (path === mineHref || path.startsWith(`${mineHref}/`));
+  const isOn = (seg: string) => (seg === "teams" && onMine ? false : active(seg));
+  const href = (seg: string) => (seg ? `${base}/${seg}` : base);
+
+  const current = (onMine && "My team")
+    || TABS.find(([seg]) => isOn(seg))?.[1]
+    || [...TOOLS, ...COMMISH].find(([seg]) => active(seg))?.[1]
+    || "Home";
+
+  let i = 0; // stagger index across all phone-menu groups
+  const item = (key: string, to: string, label: string, on: boolean) => (
+    <Link key={key} href={to} aria-current={on ? "page" : undefined} style={{ transitionDelay: open ? `${i++ * 25}ms` : "0ms" }}>{label}</Link>
+  );
+
   return (
     <>
       <nav className="league-nav" aria-label="League">
-        {tabs.map(([seg, label]) => (
-          <Link key={seg} href={seg ? `${base}/${seg}` : base} aria-current={active(seg) ? "page" : undefined}>
-            {label}
-          </Link>
+        {TABS.slice(0, 1).map(([seg, label]) => (
+          <Link key={seg} href={href(seg)} aria-current={isOn(seg) ? "page" : undefined}>{label}</Link>
+        ))}
+        {myTeam && <Link href={mineHref} className="my-team" aria-current={onMine ? "page" : undefined} title={`The ${myTeam.name}, your team`}>My team</Link>}
+        {TABS.slice(1).map(([seg, label]) => (
+          <Link key={seg} href={href(seg)} aria-current={isOn(seg) ? "page" : undefined}>{label}</Link>
         ))}
       </nav>
-      {/* Phones: one button that opens the full menu, items sliding in one after another. */}
+      {/* Phones: one button that opens the full menu: league pages, tools, and (for admins) commissioner tools. */}
       <button type="button" className="league-menu-btn" aria-expanded={open} aria-controls="league-menu" onClick={() => setOpen((o) => !o)}>
         <span>{current}</span><span aria-hidden className={`chev ${open ? "up" : ""}`}>▾</span>
       </button>
       <div id="league-menu" className={`league-menu ${open ? "open" : ""}`}>
-        {tabs.map(([seg, label], i) => (
-          <Link key={seg} href={seg ? `${base}/${seg}` : base} aria-current={active(seg) ? "page" : undefined} style={{ transitionDelay: open ? `${i * 30}ms` : "0ms" }}>
-            {label}
-          </Link>
-        ))}
+        {item("home", base, "Home", isOn(""))}
+        {myTeam && item("mine", mineHref, `My team · ${myTeam.name}`, onMine)}
+        {TABS.slice(1).map(([seg, label]) => item(seg, href(seg), label, isOn(seg)))}
+        <div className="league-menu-h">Tools</div>
+        {TOOLS.map(([seg, label]) => item(seg, href(seg), label, active(seg)))}
+        {admin && <div className="league-menu-h">Commissioner</div>}
+        {admin && COMMISH.map(([seg, label]) => item(seg, href(seg), label, active(seg)))}
       </div>
     </>
   );

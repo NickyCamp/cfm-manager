@@ -2,13 +2,40 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { currentUser, supabaseConfigured } from "@/lib/supabase/server";
 
-const PAGES = [
-  ["Cap & contracts", "Every team's cap room, each player's deal year by year, dead money, and a calculator for offers before you make them."],
-  ["Standings & playoffs", "Division races and the playoff picture with real NFL tiebreakers."],
-  ["Scores & box scores", "Every game, played or simmed, with leaders and full team stats."],
-  ["Transactions", "Trades, signings, extensions and releases in the order they happened."],
-  ["Draft order", "Updated after every advance, tiebreakers included."],
-  ["Player pages", "Contracts, ratings over time, abilities and a game log."],
+// What a league gets, grouped by who it's for (PRODUCT.md: users and commissioners both, site + Discord as one).
+const GETS: { title: string; who: string; items: [string, string][] }[] = [
+  {
+    title: "For every team",
+    who: "Track your franchise without digging through Madden menus.",
+    items: [
+      ["Your team, one tap away", "Roster, cap by year, schedule and stats for the team you run."],
+      ["Cap & contracts", "Every deal year by year, dead money and future-year cap projections."],
+      ["Standings, scores & playoffs", "Box scores for every game and the playoff picture with real tiebreakers."],
+      ["Player cards & pages", "Collectible cards by dev trait, ratings over time and game logs."],
+      ["Power rankings", "Who's actually good, weighted by who each team has beaten."],
+    ],
+  },
+  {
+    title: "For commissioners",
+    who: "Run the league from one place instead of spreadsheets.",
+    items: [
+      ["Trade Tool", "Both teams' cap hits and new dead money, plus a trade score, before anyone accepts."],
+      ["Activity tracking", "Games played and missed by user, across the season and the whole cycle."],
+      ["Rule audits", "Banned abilities, position changes and stat limits checked for you."],
+      ["Transactions & draft picks", "Every trade, signing, cut, dev change and traded pick in order."],
+      ["Admin panel", "Change a team's user, fix a game, amnesty a contract."],
+    ],
+  },
+  {
+    title: "In your Discord",
+    who: "A bot that works off the same data as the site.",
+    items: [
+      ["Game channels", "A channel per game each week, tagging both teams."],
+      ["League feeds", "Scores, trades, signings, dev and rating changes posted after every sync."],
+      ["Lookups", "Players, teams, schedules, game logs, rivalries and power rankings in any server you're in."],
+      ["Markets", "Mock prediction markets on games, props and awards, with every bet logged in public."],
+    ],
+  },
 ];
 
 export default async function Home() {
@@ -21,8 +48,8 @@ export default async function Home() {
           <div>
             <h1>Your Madden franchise league, on every phone in the league.</h1>
             <p>
-              Sign in with your EA account, pick your Connected Franchise league, and CFM Manager builds its site:
-              cap space, contracts, standings, scores and transactions, refreshed from EA after every advance.
+              Sign in with your EA account, pick your Connected Franchise league, and CFM Manager builds its site
+              and Discord bot: cap and contracts, standings, trades, activity and more, refreshed from EA after every advance.
             </p>
             <div className="hero-actions">
               <Link className="btn btn-primary" href="/login?next=/connect">Set up your league</Link>
@@ -47,20 +74,26 @@ export default async function Home() {
         </div>
       </section>
 
-      <section className="section mb-promo">
-        <div className="wrap mb-promo-row">
-          <div>
-            <h2>Macro Builder</h2>
-            <p>
-              Pick any Madden 27 formation, offense or defense, and draw your macro on it: zones, blitzes, man
-              matchups, hot routes and pre-snap adjustments. Send the link to your friends. No account needed.
-            </p>
+      <section className="section">
+        <div className="wrap">
+          <h2>Everything your league needs, in one place</h2>
+          <div className="gets">
+            {GETS.map((g) => (
+              <div key={g.title}>
+                <h3>{g.title}</h3>
+                <p className="gets-for">{g.who}</p>
+                <ul className="pages-list">
+                  {g.items.map(([t, d]) => (
+                    <li key={t}><strong>{t}</strong><span>{d}</span></li>
+                  ))}
+                </ul>
+              </div>
+            ))}
           </div>
-          <Link className="btn btn-primary" href="/macro">Open Macro Builder</Link>
         </div>
       </section>
 
-      <section className="section">
+      <section className="section" style={{ paddingTop: 0 }}>
         <div className="wrap">
           <h2>Running in about five minutes</h2>
           <ol className="steps">
@@ -80,14 +113,16 @@ export default async function Home() {
         </div>
       </section>
 
-      <section className="section" style={{ paddingTop: 0 }}>
-        <div className="wrap">
-          <h2>What your league gets</h2>
-          <ul className="pages-list">
-            {PAGES.map(([t, d]) => (
-              <li key={t}><strong>{t}</strong><span>{d}</span></li>
-            ))}
-          </ul>
+      <section className="section mb-promo" style={{ paddingTop: 0, paddingBottom: 56 }}>
+        <div className="wrap mb-promo-row">
+          <div>
+            <h2>Macro Builder</h2>
+            <p>
+              Pick any Madden 27 formation, offense or defense, and draw your macro on it: zones, blitzes, man
+              matchups, hot routes and pre-snap adjustments. Send the link to your friends. No account needed.
+            </p>
+          </div>
+          <Link className="btn btn-primary" href="/macro">Open Macro Builder</Link>
         </div>
       </section>
 
