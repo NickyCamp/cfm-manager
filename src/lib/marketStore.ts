@@ -133,6 +133,15 @@ export function outcomeResult(d: LeagueData, book: MarketBook, marketKey: string
 }
 
 /** Settles every open position whose outcome has finished. Cheap when there's nothing to do. */
+/** Tags each member whose bet was voided in the Markets #transactions channel (src/lib/discord/voidPosts.ts).
+ *  Loaded lazily: voidPosts reads betBoardLoad, which imports this file. */
+type VoidedBetRow = { userId: string; book: number; market: string; outcome: string; side: string; amount: number; reason: string };
+async function announce(leagueId: string, bets: VoidedBetRow[]) {
+  if (!bets.length) return;
+  const m = await import("@/lib/discord/voidPosts").catch(() => null);
+  await m?.announceVoids(leagueId, bets);
+}
+
 export async function settleFinished(leagueId: string, book: number, d: LeagueData, mb: MarketBook, tickets = false, unit?: number) {
   const admin = supabaseAdmin();
   const eco = await economyOf(leagueId).catch(() => DEFAULT_ECONOMY);
@@ -140,9 +149,12 @@ export async function settleFinished(leagueId: string, book: number, d: LeagueDa
   const open = new Map<string, { m: string; o: string }>();
   for (const r of data || []) open.set(poolKey(r.market_key, r.outcome_id), { m: r.market_key, o: r.outcome_id });
   let n = 0;
+  const voids: VoidedBetRow[] = [];
   for (const { m, o } of open.values()) {
     const res = outcomeResult(d, mb, m, o);
     if (!res) continue;
+    // a line settling as void (simmed / forced game, tie): note who gets their stake back, to tag them
+    const held = res === "void" ? (await admin.from("market_positions").select("user_id, side, cost").eq("league_id", leagueId).eq("season", book).eq("market_key", m).eq("outcome_id", o)).data || [] : [];
     const winner = res === "void" ? "void" : res === "won" ? "yes" : "no";
     const title = mb.markets.find((x) => x.key === m);
     const label = title?.outcomes.find((x) => x.id === o)?.label || o;
@@ -151,8 +163,15 @@ export async function settleFinished(leagueId: string, book: number, d: LeagueDa
       p_per_contract: unit ?? (tickets ? TICKETS_PER_CONTRACT : 1), p_tickets: tickets, p_note: `${label}${title ? `, ${title.title}` : ""}`.slice(0, 200),
       ...(eco.cut > 0 ? { p_cut: eco.cut } : {}),
     });
-    if (error) console.error("market settle", m, o, error.message); else n++;
+    if (error) console.error("market settle", m, o, error.message);
+    else {
+      n++;
+      const gid = gameIdOf(m), g = gid != null ? d.games.find((x) => x.id === gid) : undefined;
+      const why = g?.forced || g?.disconnect ? "the game was simmed or forced (/set)" : g?.final && g.hs === g.as ? "the game ended in a tie" : "the line couldn't be graded";
+      for (const h of held) if (Number(h.cost) > 0) voids.push({ userId: h.user_id, book, market: m, outcome: o, side: h.side, amount: Number(h.cost), reason: `Voided: ${why}` });
+    }
   }
+  await announce(leagueId, voids);
   n += await voidPastSeasons(leagueId, book, tickets).catch((e) => { console.error("void past seasons", (e as Error).message); return 0; });
   return n;
 }
@@ -1047,6 +1066,14 @@ export async function verifyKickoff(a: { leagueId: string; season: number; d: Le
     if (error) return { ok: false as const, error: error.message };
     if (data === "ok") voided.push(t);
   }
+  const per = a.tickets || a.prize ? TICKETS_PER_CONTRACT : 1;
+  await announce(a.leagueId, voided.map((t) => {
+    const res = outcomeResult(a.d, a.book, t.market_key, t.outcome_id);
+    const won = res !== "void" && (res === "won") === (t.side === "yes");
+    const gross = Number(t.qty) * per, pay = won ? gross - Math.max(0, gross - Number(t.amount)) * cut : res === "void" ? Number(t.amount) : 0;
+    const amount = t.kind === "buy" ? Number(t.amount) - pay : pay - Number(t.amount);
+    return { userId: t.user_id, book: key, market: t.market_key, outcome: t.outcome_id, side: t.side, amount, reason: `Voided: placed after the verified kickoff (${fmtET(a.kickoff)})` };
+  }).filter((v) => Math.abs(v.amount) >= 0.5));
   return { ok: true as const, voided };
 }
 
@@ -1229,16 +1256,17 @@ async function voidBetsWhere(leagueId: string, w: { markets: string; outcomePref
   const reason = w.reason.slice(0, 200);
   const perUser = new Map<string, number>();
   const add = (u: string, n: number) => perUser.set(u, (perUser.get(u) || 0) + n);
+  const posts: VoidedBetRow[] = [];
   let open = 0, settled = 0;
 
   // 1) open bets: settle as void (pays back what they cost)
-  const pos = await allRows<{ season: number; user_id: string; market_key: string; outcome_id: string; cost: number }>((f, t) => {
-    let q = admin.from("market_positions").select("season, user_id, market_key, outcome_id, cost").eq("league_id", a.leagueId).or(onGame);
+  const pos = await allRows<{ season: number; user_id: string; market_key: string; outcome_id: string; side: string; cost: number }>((f, t) => {
+    let q = admin.from("market_positions").select("season, user_id, market_key, outcome_id, side, cost").eq("league_id", a.leagueId).or(onGame);
     if (w.outcomePrefix) q = q.like("outcome_id", `${w.outcomePrefix}%`);
     return q.order("season").range(f, t);
   });
   const outs = new Map<string, { season: number; m: string; o: string }>();
-  for (const p of pos) { outs.set(`${p.season}|${p.market_key}|${p.outcome_id}`, { season: Number(p.season), m: p.market_key, o: p.outcome_id }); add(p.user_id, Math.max(0, Number(p.cost) || 0)); }
+  for (const p of pos) { outs.set(`${p.season}|${p.market_key}|${p.outcome_id}`, { season: Number(p.season), m: p.market_key, o: p.outcome_id }); add(p.user_id, Math.max(0, Number(p.cost) || 0)); if (Number(p.cost) > 0) posts.push({ userId: p.user_id, book: Number(p.season), market: p.market_key, outcome: p.outcome_id, side: p.side, amount: Number(p.cost), reason }); }
   for (const x of outs.values()) {
     const tickets = isTicketsBook(x.season);
     const { data, error } = await admin.rpc("market_settle2", {
@@ -1282,9 +1310,12 @@ async function voidBetsWhere(leagueId: string, w: { markets: string; outcomePref
     if (data === "ok") {
       settled++;
       const pay = result === "won" ? Number(t.qty) * per : 0;
-      add(t.user_id, t.kind === "buy" ? Number(t.amount) - pay : pay - Number(t.amount));
+      const back = t.kind === "buy" ? Number(t.amount) - pay : pay - Number(t.amount);
+      add(t.user_id, back);
+      if (Math.abs(back) >= 0.5) posts.push({ userId: t.user_id, book: Number(t.season), market: t.market_key, outcome: t.outcome_id, side: t.side, amount: back, reason });
     }
   }
+  await announce(leagueId, posts);
   const names = await memberNames([...perUser.keys()]);
   const back = [...perUser.entries()].filter(([, n]) => Math.abs(n) >= 0.5)
     .map(([u, n]) => ({ user: names.get(u) || "Member", amount: Math.round(n) })).sort((x, y) => y.amount - x.amount);
