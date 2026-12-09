@@ -482,15 +482,29 @@ const cache = new Map<string, MarketBook>();
 export const DC_STATUS = "Disconnect (admin): void, every stake comes back";
 export const FORCED_STATUS = "Forced result (admin): void, every stake comes back";
 
+/** Everything the book depends on. Same key = same book (the simulation's random numbers are seeded). */
+export function marketBookKey(d: LeagueData): string {
+  return `${d.builtAt}|${d.pulledAt}|${d.players.length}|${d.games.length}|${d.teams.map((t) => t.id).join(",")}|${JSON.stringify(d.awardResults || {})}|${JSON.stringify(d.suspended || {})}`;
+}
+
+function remember(key: string, book: MarketBook) {
+  cache.set(key, book);
+  while (cache.size > 6) cache.delete(cache.keys().next().value!);
+}
+
 export function marketBook(d: LeagueData): MarketBook {
-  const key = `${d.builtAt}|${d.pulledAt}|${d.players.length}|${d.games.length}|${d.teams.map((t) => t.id).join(",")}|${JSON.stringify(d.awardResults || {})}|${JSON.stringify(d.suspended || {})}`;
+  const key = marketBookKey(d);
   const hit = cache.get(key);
   if (hit) return hit;
   const book = buildBook(d);
-  cache.set(key, book);
-  while (cache.size > 6) cache.delete(cache.keys().next().value!);
+  remember(key, book);
   return book;
 }
+
+/** Whether this instance already holds the book for this data (no simulation needed). */
+export const hasMarketBook = (d: LeagueData) => cache.has(marketBookKey(d));
+/** Seed this instance's cache with a book built elsewhere for the same data (marketBookCache.ts). */
+export function primeMarketBook(d: LeagueData, book: MarketBook) { remember(marketBookKey(d), book); }
 
 
 const half = (x: number) => Math.floor(x) + 0.5;

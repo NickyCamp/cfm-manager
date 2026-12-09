@@ -20,6 +20,7 @@ import { leagueCardLayouts } from "@/lib/cardLayoutStore";
 import { standInArt } from "@/lib/league/headshots";
 import { CapGauge } from "@/components/league/CapGauge";
 import { marketBook } from "@/lib/league/markets";
+import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { priceIndex } from "@/lib/league/marketTypes";
 import { marketsForPage, teamBets } from "@/lib/marketStore";
 import { TeamBets } from "@/components/league/markets/TeamBets";
@@ -83,6 +84,7 @@ export default async function TeamPage({ params, searchParams }: Props) {
 }
 
 async function MarketsTab({ d, team, slug }: { d: LeagueData; team: Team; slug: string }) {
+  await warmMarketBook(slug, d);
   const { book, leagueId, bookKey, tickets } = await marketsForPage(slug, marketBook(d), d.season.year, priceIndex, d.season, d);
   if (!leagueId) return <p className="muted">League betting isn&apos;t switched on for this league.</p>;
   const bets = await teamBets(leagueId, bookKey, team.abbr, team.user).catch(() => null);

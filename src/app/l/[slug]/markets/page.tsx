@@ -4,6 +4,7 @@ import Link from "next/link";
 import { HowItWorks } from "@/components/league/markets/HowItWorks";
 import { getLeagueData } from "@/lib/league/load";
 import { marketBook, priceIndex } from "@/lib/league/markets";
+import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { marketsForPage } from "@/lib/marketStore";
 import { NoData } from "@/components/league/bits";
 import { MarketsBoard, type BoardMarket } from "@/components/league/markets/MarketsBoard";
@@ -19,6 +20,7 @@ export default async function MarketsPage({ params, searchParams }: Props) {
   const sp = await searchParams;
   const d = await getLeagueData(slug);
   if (!d) return <NoData />;
+  await warmMarketBook(slug, d);
   const { book, shared } = await marketsForPage(slug, marketBook(d), d.season.year, priceIndex, d.season, d);
 
   const markets: BoardMarket[] = book.markets.map((m) => {

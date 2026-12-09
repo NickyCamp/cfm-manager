@@ -2,6 +2,7 @@
 // Public, like the market pages. Season-long markets only.
 import { getLeagueData } from "@/lib/league/load";
 import { marketBook } from "@/lib/league/markets";
+import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { marketsForDiscord, priceHistory } from "@/lib/marketStore";
 import { bookKey } from "@/lib/tickets";
 import { leagueBySlug } from "@/lib/discord/links";
@@ -14,6 +15,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ slug: s
   const { slug, key } = await params;
   const d = await getLeagueData(slug);
   if (!d) return new Response("Not found", { status: 404 });
+  await warmMarketBook(slug, d);
   const raw = marketBook(d);
   const view = await marketsForDiscord(slug, raw, d.season.year, d.season, d);
   const book = view?.book ?? raw;

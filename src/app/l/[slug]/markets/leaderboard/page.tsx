@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getLeagueData } from "@/lib/league/load";
 import { marketBook, priceIndex } from "@/lib/league/markets";
+import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { marketsForPage } from "@/lib/marketStore";
 import { getBetBoard } from "@/lib/betBoardLoad";
 import { fmtAmt, losers, unitName, type BetBoard, type BoardRow, type BoardSort } from "@/lib/league/betBoard";
@@ -18,6 +19,7 @@ export default async function MarketLeaderboard({ params, searchParams }: Props)
   const sp = await searchParams;
   const d = await getLeagueData(slug);
   if (!d) return <NoData />;
+  await warmMarketBook(slug, d);
   const { shared, leagueId } = await marketsForPage(slug, marketBook(d), d.season.year, priceIndex, d.season, d);
   const sort: BoardSort = sp.sort === "season" || sp.sort === "all" ? sp.sort : "week";
   const loser = sp.board === "losers";
