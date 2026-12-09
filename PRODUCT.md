@@ -10,9 +10,10 @@ Installable as a phone web app; App Store / Play builds may come later via Capac
 
 ## Users
 
-Primary: league commissioners and admins running Madden Connected Franchise (CFM) leagues. They keep the league fair and moving: tracking cap and contracts, approving trades, recording activity and sims, auditing rule breaks, managing Markets, and fixing mid-season roster changes.
+Two primary audiences, weighed together:
 
-Secondary: every league member (about 32 users per league) checking their team, cap space, contracts, stats, standings, Markets bets, power rankings and rivalries.
+- Commissioners and admins running Madden Connected Franchise (CFM) leagues. They keep the league fair and moving: tracking cap and contracts, approving trades, recording activity and sims, auditing rule breaks, managing Markets, and fixing mid-season roster changes. When a commissioner need and a member need truly conflict, the commissioner's wins.
+- Every user in the franchise (about 32 per league), who should be able to track their team easily and conveniently: cap space and future-year projections, contracts, dev progress, stats, standings, schedule, trades, Markets bets, power rankings and rivalries, without digging through Madden menus or spreadsheets.
 
 Also present: "floaters" in a league's Discord with no team or site account who bet in Markets for bragging rights only.
 
@@ -20,7 +21,7 @@ Leagues are friend groups (NCL, EML and others); Nick runs his own team (Seahawk
 
 ## Product Purpose
 
-An all-in-one Connected Franchise Mode manager. Anyone in a league signs in, connects their EA account, picks the league, and CFM Manager keeps it synced from EA and builds the league's pages and Discord tooling. Success: a commissioner can run the whole league from the site and its Discord bot without spreadsheets or manual cap math.
+An all-in-one Connected Franchise Mode manager. Anyone in a league signs in, connects their EA account, picks the league, and CFM Manager keeps it synced from EA and builds the league's pages and Discord tooling. Success: a commissioner can run the whole league from the site and its Discord bot without spreadsheets or manual cap math, and any user can check where their team stands in a few taps.
 
 ## Positioning
 
@@ -56,7 +57,7 @@ One place for everything a CFM league needs, site and Discord bot sharing the sa
 
 ## Product Principles
 
-1. Commissioner first: every feature should reduce admin work or prevent disputes.
+1. Easy to run, easy to follow: every feature should either reduce commissioner work or prevent disputes, or make it quicker for a user to track their own team.
 2. Transparent and auditable: public logs for bets, transactions and activity; nothing that looks rigged.
 3. Truth from EA: show what the game says, flag what EA doesn't export, never fake numbers.
 4. Site and Discord are one product: the same data, actions and identity in both.
