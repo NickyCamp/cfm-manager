@@ -143,3 +143,8 @@ export async function getWeekSettledBets(a: { leagueId: string; slug: string; d:
   for (const list of by.values()) list.sort((x, y) => x.at.localeCompare(y.at));
   return by;
 }
+
+/** One bet in plain words ("Eagles to beat the Steelers" · "Week 9 · Steelers at Eagles"), for void posts. */
+export function describeBet(d: LeagueData, b: { book: number; market: string; outcome: string; side: "yes" | "no" }) {
+  return describer(d)({ user: "", book: b.book, season: bookYear(b.book), week: null, market: b.market, outcome: b.outcome, side: b.side, staked: 0, net: 0, price: 0, settled: true, voided: true, at: "" });
+}
