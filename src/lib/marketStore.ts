@@ -711,26 +711,30 @@ export async function marketsForPage(slug: string, book: MarketBook, season: num
   const none = { book, shared: null as SharedState | null, leagueId: null as string | null, bookKey: season, tickets: null as TicketsConfig | null, mode: "play" as MarketMode, bookFor: (k: string) => (k ? season : season) };
   if (!(await marketsShared())) return none;
   try {
-    const v = await viewer(slug);
+    // independent lookups: run together instead of one after another
+    const [v, mi] = await Promise.all([viewer(slug), marketModeOf(slug)]);
     if (!v.leagueId) return none;
-    const mi = await marketModeOf(slug);
     const tickets = mi.tickets;
     const prize = mi.mode === "prize";
     const key = prize ? (d ? openPrizeBooks(d)[0] ?? prizeBook(season, dataWeek?.week ?? 0) : prizeBook(season, dataWeek?.week ?? 0)) : bookKey(season, Boolean(tickets));
     const bookFor = (k: string) => (prize && d ? bookForMarket("prize", d, k) ?? picksBook(season) : key);
     if (d) {
       // every kind of book settles, so bets placed before a switch between Option A and B still finish
+      // one after the other on purpose: both can run the past-season void pass, and settling pays out
       await settlePrizeBooks(v.leagueId, d, book);
       await settleFinished(v.leagueId, prize ? bookKey(season, true) : key, d, book, prize || Boolean(tickets));
     }
     // EA's live "played" flags: use what's cached, refresh in the background (never slows the page)
     const live = liveWeekCached(slug);
     refreshLiveWeek(slug);
-    const closes = await closeTimes(v.leagueId, season);
+    // kickoff times and the open pools are both plain reads after settling: fetch them together
+    const [closes, pools] = await Promise.all([
+      closeTimes(v.leagueId, season),
+      prize && d ? loadPoolsMany(v.leagueId, openPrizeBooks(d)) : loadPools(v.leagueId, key),
+    ]);
     const behind = Boolean(live && d && dataBehind(slug, live, d));
     if (behind) after(() => requestSync(slug, { minGapMs: 10 * 60_000, mode: "auto", by: "market-pause" }).then(() => {}, () => {}));
     const closed = applyCloses(book, closes, live?.played ?? null, Boolean(live && dataWeek && weekMoved(live, dataWeek)), Date.now(), behind);
-    const pools = prize && d ? await loadPoolsMany(v.leagueId, openPrizeBooks(d)) : await loadPools(v.leagueId, key);
     const crowd = withCrowd(d ? withAwardPlayers(closed, d, [...poolPairs(pools), ...want]) : closed, pools, prize);
     const shared = prize && d ? await prizeState(v.leagueId, d, v.userId, v.member, index(crowd)) : await sharedState(v.leagueId, key, v.userId, v.member, index(crowd), tickets);
     if (!prize) { const lid = v.leagueId; after(() => recordPrices(lid, key, crowd).then(() => {}, () => {})); }
