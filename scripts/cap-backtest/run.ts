@@ -22,7 +22,7 @@ async function run(slug: string) {
   const now = d.season.capYear ?? d.season.year;
   const byP = new Map<number, TxEvent[]>();
   for (const e of h.events) if (e.p && e.after && e.caps) (byP.get(e.p) || byP.set(e.p, []).get(e.p)!).push(e);
-  type Row = { name: string; pos: string; kind: string; src: string; from: number; proj: number; actual: number; err: number };
+  type Row = { name: string; pos: string; kind: string; src: string; from: number; proj: number; actual: number; err: number; c: string };
   const rows: Row[] = [];
   let skipped = 0;
   for (const p of d.players) {
@@ -42,7 +42,7 @@ async function run(slug: string) {
     const proj = (real ? real.hits : projectContract(c, y0))[now];
     if (proj == null) { skipped++; continue; }
     const actual = p.contract.capHit;
-    rows.push({ name: `${p.first} ${p.last}`, pos: p.pos, kind: contractKind(c, y0), src: real ? real.source : "formula", from: y0, proj, actual, err: actual ? (proj - actual) / actual : 0 });
+    rows.push({ name: `${p.first} ${p.last}`, pos: p.pos, kind: contractKind(c, y0), src: real ? real.source : "formula", from: y0, proj, actual, err: actual ? (proj - actual) / actual : 0, c: `then L${L}/left${left} sal ${fmt(sal)} bon ${fmt(bon)} hit ${fmt(hit)} yrsPro ${c.yearsPro} rookie ${c.rookieYear}; now left${p.contract.yearsLeft} pen ${fmt(p.contract.releasePenalty)} | proj ${JSON.stringify(Object.fromEntries(Object.entries(real ? real.hits : projectContract(c, y0)).map(([y, v]) => [y, Math.round(v / 1e4) / 100])))}` });
   }
   const abs = rows.map((r) => Math.abs(r.err)).sort((a, b) => a - b);
   const q = (x: number) => abs.length ? (abs[Math.min(abs.length - 1, Math.floor(abs.length * x))] * 100).toFixed(1) + "%" : "-";
@@ -58,7 +58,7 @@ async function run(slug: string) {
   }
   console.log("biggest misses:");
   for (const r of [...rows].sort((a, b) => Math.abs(b.err) - Math.abs(a.err)).slice(0, 12))
-    console.log(`  ${(r.err * 100).toFixed(1).padStart(6)}%  ${r.name} ${r.pos}  projected ${fmt(r.proj)} vs Madden ${fmt(r.actual)}  (${r.kind}, ${r.src}, from ${r.from})`);
+    console.log(`  ${(r.err * 100).toFixed(1).padStart(6)}%  ${r.name} ${r.pos}  projected ${fmt(r.proj)} vs Madden ${fmt(r.actual)}  (${r.kind}, ${r.src}, from ${r.from})\n           ${r.c}`);
 }
 
 (async () => { for (const s of process.argv.slice(2).length ? process.argv.slice(2) : ["ncl", "eml27"]) await run(s).catch((e) => console.log(s, "failed:", (e as Error).message)); })();
