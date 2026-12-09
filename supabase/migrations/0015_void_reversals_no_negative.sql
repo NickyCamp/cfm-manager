@@ -64,3 +64,7 @@ begin
     end if;
   end if;
 end $$;
+
+-- The server (service_role) reads these; without the grants every read of the view returned 403.
+grant select on public.market_trade_voids_live to service_role;
+grant select, insert on public.market_void_reversals to service_role;
