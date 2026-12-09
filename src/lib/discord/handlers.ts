@@ -21,7 +21,7 @@ import { amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupIma
 import { getPowerRankings } from "../league/power-load";
 import { renderPower, renderPowerTeam } from "./powerImage";
 import { renderBetBoard } from "./betBoardImage";
-import { getBetBoard } from "@/lib/betBoardLoad";
+import { getBetBoard, getMySettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { fmtAmt, losers, unitName, type BetBoard, type BoardSort } from "@/lib/league/betBoard";
 import { findPerson, getRivalries } from "../league/rivalry-load";
 import { headToHead, recText as rRec, simText, vsEveryone, type RivalPerson } from "../league/rivalry";
@@ -1823,6 +1823,9 @@ export async function myBets(i: Interaction, base: string): Promise<Message> {
 async function betsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?: string) => string): Promise<Message> {
   const uid = await linkedUser(i);
   if (!uid) return reply("Link your Discord to your CFM Manager account first: run /connect.");
+  // a week or year only makes sense for settled bets, so either one switches to the settled list
+  const wq = opt(i, "week"), yq = opt(i, "year");
+  if (opt(i, "show") === "settled" || (wq != null && wq !== "") || (yq != null && yq !== "")) return settledBetsCmd(i, lg, d, uid, url);
   const mi = await marketModeOf(lg.slug);
   const tickets = Boolean(mi.tickets);
   const prize = mi.mode === "prize";
@@ -1855,6 +1858,49 @@ async function betsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
     flags: EPHEMERAL,
     components: rows,
   };
+}
+
+// /bets show:Settled (Nick, 2026-12-08): "settled bets the user played, with an option for week and year, if no
+// timing options are chosen do the current week". week alone = that week this season; year alone = that whole
+// season; both = that week of that season. Cancelled bets aren't listed; voided ones are, as a push.
+async function settledBetsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, uid: string, url: (p?: string) => string): Promise<Message> {
+  const wq = opt(i, "week"), yq = opt(i, "year");
+  const hasW = wq != null && wq !== "", hasY = yq != null && yq !== "";
+  const season = hasY ? Number(yq) : d.season.year;
+  const week = hasW ? weekIndex(Number(wq)) : hasY ? null : d.season.week;
+  let r: Awaited<ReturnType<typeof getMySettledBets>>;
+  try { r = await getMySettledBets({ leagueId: lg.id, slug: lg.slug, d, userId: uid, season, week }); }
+  catch (e) { console.error("bets settled", (e as Error).message); return { content: "Couldn't load your settled bets right now. Try again in a minute.", flags: EPHEMERAL }; }
+  const range = week == null ? `${season} season` : `${r.weekTitle(season, week)}${season !== d.season.year ? ` ${season}` : ""}`;
+  const unit = unitName(r.currency);
+  const amt = (x: number, sign = true) => `${fmtAmt(x, r.currency, sign)}${unit ? ` ${unit}` : ""}`;
+  if (!r.bets.length) {
+    const tip = week === d.season.week && !hasW && !hasY ? " Bets show here once their game is played and settles. Try `week:` or `year:` for earlier ones." : "";
+    return { content: `**Your settled bets · ${range}**\nNone.${tip}${r.prize ? `\n🏆 Prize: **${Math.round(r.prize).toLocaleString("en-US")} Tickets**` : ""}`, flags: EPHEMERAL };
+  }
+  const won = r.bets.filter((b) => b.net > 0.005).length, lost = r.bets.filter((b) => b.net < -0.005).length, push = r.bets.length - won - lost;
+  const net = r.bets.reduce((s, b) => s + b.net, 0), staked = r.bets.reduce((s, b) => s + b.staked, 0);
+  const head = [
+    `**Your settled bets · ${range}**`,
+    `${won}-${lost}${push ? `-${push}` : ""} · ${amt(staked, false)} bet · net **${amt(net)}**${r.prize ? ` · 🏆 prize **${Math.round(r.prize).toLocaleString("en-US")} Tickets**` : ""}`,
+  ].join("\n");
+  const line = (b: MySettled) => {
+    const icon = b.net > 0.005 ? "✅" : b.net < -0.005 ? "❌" : "↩️";
+    const res = b.net > 0.005 || b.net < -0.005 ? `**${amt(b.net)}**` : "void, stake back";
+    const where = b.where && week == null ? ` · ${b.where}` : b.where ? ` · ${b.where.split(" · ").slice(1).join(" · ") || b.where}` : "";
+    return `${icon} ${b.pick}${where} · ${amt(b.staked, false)} at ${b.price}% → ${res}`;
+  };
+  // Discord messages stop at 2,000 characters: list as many as fit, newest week last
+  const foot = `\n-# \`/bets show:Settled week: year:\` for other weeks · ${url("/markets/activity")}`;
+  const lines: string[] = [];
+  let len = head.length + foot.length + 40;
+  for (const b of r.bets) {
+    const l = line(b).slice(0, 220);
+    if (len + l.length + 1 > 1990) break;
+    lines.push(l); len += l.length + 1;
+  }
+  const more = r.bets.length - lines.length;
+  return { content: `${head}\n${lines.join("\n")}${more ? `\n…and ${more} more` : ""}${foot}`, flags: EPHEMERAL };
 }
 
 // ---------- /prizerules (Nick, 2026-12-06): Option B's weekly balance, prize cap and scale ----------
