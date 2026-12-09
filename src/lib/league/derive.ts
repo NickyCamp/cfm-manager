@@ -2,7 +2,7 @@
 // scores, season totals and leaders. Pure functions; safe to call per request.
 
 import type { Game, LeagueData, Player, StatLine, Team, Week } from "./types";
-import { isCapSet, leagueCap, projectedLeagueCap } from "./cap";
+import { contractInput, contractKind, isCapSet, leagueCap, projectedLeagueCap } from "./cap";
 import { projectPlayer } from "./projection";
 
 
@@ -264,7 +264,13 @@ export function teamCapProjection(d: LeagueData, team: Team) {
   const baseCap = leagueCap(d.teams);
   const roster = teamPlayers(d, team.id).filter((p) => !p.ps);
   const rows = roster
-    .map((p) => { const pr = projectPlayer(p, capSeason(d)); return { p, hits: pr.hits, dead: pr.dead }; })
+    .map((p) => {
+      const pr = projectPlayer(p, capSeason(d));
+      // Backtest 2026-12-09 (scripts/cap-backtest): formula projections for extensions miss far more
+      // than plain deals or real NFL contracts (one extension on a rookie deal was off by 5x), so flag them.
+      const est = pr.source === "formula" && contractKind(contractInput(p), capSeason(d)) !== "standard" && p.contract.yearsLeft > 1;
+      return { p, hits: pr.hits, dead: pr.dead, est };
+    })
     .sort((a, b) => b.p.contract.capHit - a.p.contract.capHit);
   const totals = years.map((y, i) => {
     if (i === 0) return { year: y, cap: team.cap.room, capSet: true, committed: team.cap.spent, space: team.cap.available, players: rows.filter((r) => r.hits[y] != null).length };

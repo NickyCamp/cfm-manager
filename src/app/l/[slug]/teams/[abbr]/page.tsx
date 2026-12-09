@@ -418,9 +418,9 @@ function CapByYear({ d, team, slug }: { d: LeagueData; team: Team; slug: string 
             </tr>
           </thead>
           <tbody>
-            {shown.map(({ p, hits, dead }) => (
+            {shown.map(({ p, hits, dead, est }) => (
               <tr key={p.id}>
-                <td className="cap-name"><PlayerLink slug={slug} player={p} /> <span className="muted small">{p.pos}</span></td>
+                <td className="cap-name"><PlayerLink slug={slug} player={p} /> <span className="muted small">{p.pos}</span>{est && <span className="tag est" title="An extension: later years are a rough estimate and can be off by 10% or more">est.</span>}</td>
                 {years.map((y, i) => (
                   <td key={y} className={`num ${i === 0 ? "strong" : ""} ${hits[y] == null ? "muted" : ""}`}
                     title={hits[y] == null && dead[y] ? "Void year: leftover signing bonus still counts after the deal ends" : undefined}>
@@ -442,7 +442,7 @@ function CapByYear({ d, team, slug }: { d: LeagueData; team: Team; slug: string 
         {years[0]} uses Madden&apos;s own numbers, dead money included. Later years project each current contract year by year
         the way Madden does: players still on the real NFL contract the franchise started with follow that contract year by year
         (OverTheCap data via nflverse), and other deals rise by an even amount each year with the bonus spread over up to 5 years.
-        Checked against Madden&apos;s own cap screens, most future years land within 2%; extensions and restructures can miss by more. {totals.filter((t, i) => i > 0 && t.capSet).map((t) => `The ${t.year} league cap is Madden's actual ${money(t.cap)}. `).join("")}After that the league cap is assumed to grow {money(CAP_GROWTH_PER_YEAR)} a year.
+        Checked against how last season&apos;s projections turned out in Madden: real NFL contracts and plain deals mostly land within about 5%; extensions (marked est.) can miss by 10% or more, so treat those as rough. {totals.filter((t, i) => i > 0 && t.capSet).map((t) => `The ${t.year} league cap is Madden's actual ${money(t.cap)}. `).join("")}After that the league cap is assumed to grow {money(CAP_GROWTH_PER_YEAR)} a year.
         Void years (leftover bonus from real contracts that still counts after the deal ends) are included and marked; other
         future dead money, new signings and re-signings aren&apos;t. Practice squad deals are left out.
       </p>

@@ -1970,3 +1970,4 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .planner-tbl { margin-top: 14px; }
 .planner-tbl .pos { color: var(--ok); }
 @media (max-width: 640px) { .planner input[type="text"] { width: 100%; } .planner-inline { width: 100%; } }
+.tag.est { color: var(--warn); border-color: rgba(255,181,71,.35); background: rgba(255,181,71,.1); margin-left: 6px; }
