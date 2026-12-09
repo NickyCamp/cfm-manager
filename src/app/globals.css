@@ -1954,3 +1954,5 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
     background: linear-gradient(90deg, transparent, rgba(255,255,255,.04), transparent); animation: skel-sweep 1.4s ease-in-out infinite; }
   @keyframes skel-sweep { to { transform: translateX(100%); } }
 }
+
+.tag.est { color: var(--warn); border-color: rgba(255,181,71,.35); background: rgba(255,181,71,.1); margin-left: 6px; }
