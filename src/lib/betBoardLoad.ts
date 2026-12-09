@@ -23,7 +23,7 @@ async function loadRaw(leagueId: string, slug: string, d: LeagueData, fresh = fa
   const [trades, voids, prizes, mem] = await Promise.all([
     allRows<{ id: number; season: number; user_id: string; market_key: string; outcome_id: string; side: "yes" | "no"; kind: "buy" | "sell" | "settle"; qty: number; amount: number; created_at: string }>((f, t) =>
       admin.from("market_trades").select("id, season, user_id, market_key, outcome_id, side, kind, qty, amount, created_at").eq("league_id", leagueId).order("id").range(f, t)),
-    allRows<{ trade_id: number; delta: number }>((f, t) => admin.from("market_trade_voids").select("trade_id, delta").eq("league_id", leagueId).order("trade_id").range(f, t)),
+    allRows<{ trade_id: number; delta: number }>((f, t) => admin.from("market_trade_voids_live").select("trade_id, delta").eq("league_id", leagueId).order("trade_id").range(f, t)),
     mode === "prize"
       ? allRows<{ user_id: string; market_key: string; amount: number }>((f, t) => admin.from("market_ledger").select("user_id, market_key, amount").eq("league_id", leagueId).like("market_key", "prize-%").order("id").range(f, t))
       : Promise.resolve([]),
