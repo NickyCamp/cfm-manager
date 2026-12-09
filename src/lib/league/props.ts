@@ -19,6 +19,7 @@
 import type { Game, LeagueData, Player, StatLine } from "./types";
 import type { Market, Outcome } from "./marketTypes";
 import type { PrevPlayer } from "./prevSeason";
+import { suspensionEffects, type TeamEffect } from "./suspensions";
 
 type Key = "py" | "pa" | "pc" | "ptd" | "pint" | "ry" | "ra" | "rcy" | "rc" | "td" | "sk";
 type Ladder = { key: Key; unit: string; strikes: number[]; count: boolean; group: "pass" | "run" | "td" };
@@ -148,6 +149,8 @@ export function propMarkets(d: LeagueData, games: Game[], label: string, opts?: 
     const perGame = (team: number, k: Key) => (allowed.get(team)?.get(k) || 0) / Math.max(1, gamesFor.get(team) || 0);
     const leagueAvg = (k: Key) => { const ids = [...gamesFor.keys()]; return ids.reduce((s, t) => s + perGame(t, k), 0) / Math.max(1, ids.length); };
 
+    // /suspendbet: who's out this week and what it does to both sides' lines (suspensions.ts)
+    const fx = opts?.keepSuspended ? new Map<number, TeamEffect>() : suspensionEffects(d, g.week);
     const statsIn = d.lines.some((l) => l.g === g.id); // a final game's props only settle once its box score is in
     const sideMarkets: Record<"pass" | "run" | "td", Outcome[]> = { pass: [], run: [], td: [] };
     for (const [team, opp] of [[a, h], [h, a]] as const) {
@@ -174,10 +177,24 @@ export function propMarkets(d: LeagueData, games: Game[], label: string, opts?: 
         ...(usage ? pick(["WR", "TE", "HB"], "rcy", 2) : starters(["WR", "TE"], "rcy", 5, 2)).map((p) => [p, WR] as [Player, Ladder[]]),
         ...(usage ? pick(EDGE, "sk", 1) : starters(EDGE, "sk", 6, 1)).map((p) => [p, DEF] as [Player, Ladder[]]),
       ];
+      const mineFx = fx.get(team.id), oppFx = fx.get(opp.id);
+      // a backup QB/HB starting for a suspended one has no volume to be picked by: put him in
+      for (const id of mineFx?.fillIns ?? []) {
+        const f = players.get(id);
+        if (!f || roles.some(([x]) => x.id === id)) continue;
+        if (f.pos === "QB" && !roles.some(([x]) => x.pos === "QB")) roles.unshift([f, QB]);
+        else if ((f.pos === "HB" || f.pos === "FB") && !roles.some(([, l]) => l === RB)) roles.push([f, RB]);
+      }
+      const subFor = (id: number) => mineFx?.losses.find((x) => x.replacement?.id === id)?.player;
       const seen = new Set<string>();
       for (const [p, ladders] of roles) {
-        const mine = prior.filter((l) => l.p === p.id);
-        const early = mine.length < EARLY;
+        // starting for a suspended teammate: his backup snaps don't say what he does as the starter, so he's
+        // priced like an early-season player from his ratings (broad lines, wider odds)
+        // (QB/HB only: a WR or TE moving up already has real targets of his own)
+        const stepIn = Boolean(mineFx?.fillIns.has(p.id));
+        const fillIn = stepIn && ["QB", "HB", "FB"].includes(p.pos);
+        const mine = fillIn ? [] : prior.filter((l) => l.p === p.id);
+        const early = fillIn || mine.length < EARLY;
         const inGame = d.lines.find((l) => l.g === g.id && l.p === p.id);
         for (const lad of ladders) {
           if (early && SPECIFIC.includes(lad.key)) continue;
@@ -186,7 +203,7 @@ export function propMarkets(d: LeagueData, games: Game[], label: string, opts?: 
           seen.add(key);
           const xs = mine.map((l) => val(l, lad.key));
           const nCur = xs.length, sumCur = xs.reduce((s, x) => s + x, 0);
-          const pr = early ? priorFor(p, lad.key, prevPl[String(p.id)], scale) : null;
+          const pr = early ? priorFor(p, lad.key, fillIn ? undefined : prevPl[String(p.id)], scale) : null;
           // this season's games, plus (early) his starting point counted as a few games' worth
           const n = nCur + (pr?.w ?? 0);
           const mean = (sumCur + (pr ? pr.w * pr.mean : 0)) / n;
@@ -195,7 +212,13 @@ export function propMarkets(d: LeagueData, games: Game[], label: string, opts?: 
           const avg = leagueAvg(lad.key);
           const oppRate = perGame(opp.id, lad.key);
           const factor = avg > 0 && gamesFor.get(opp.id) ? 1 + 0.5 * (oppRate / avg - 1) : 1;
-          const mu = Math.max(0, mean * factor);
+          // suspensions: a weaker QB/receivers/line shrink this side's passing game (more INTs), a weaker
+          // secondary or pass rush across the field grows it; a weaker opposing line or QB means more sacks
+          const passing = ["py", "pc", "ptd", "rcy", "rc"].includes(lad.key) || (lad.key === "td" && (p.pos === "WR" || p.pos === "TE"));
+          const sus = passing ? (mineFx?.passOff ?? 1) * (oppFx?.passDef ?? 1)
+            : lad.key === "pint" ? 2 - (mineFx?.passOff ?? 1)
+              : lad.key === "sk" ? (oppFx?.sacksAllowed ?? 1) : 1;
+          const mu = Math.max(0, mean * factor * sus);
           if (mu <= 0 && lad.key !== "pint") continue;
           const ss = xs.reduce((s, x) => s + (x - curMean) ** 2, 0) + (pr ? pr.w * pr.sd ** 2 : 0);
           const s2 = ss / Math.max(1, n - (pr ? 0 : 1));
@@ -228,7 +251,7 @@ export function propMarkets(d: LeagueData, games: Game[], label: string, opts?: 
             const label = lad.key === "pint" && k === 1 ? `${p.first} ${p.last} throws an INT` : lad.key === "td" && k === 1 ? `${p.first} ${p.last} scores a TD` : lad.key === "sk" && k === 1 ? `${p.first} ${p.last} gets a sack` : lad.key === "ptd" && k === 1 ? `${p.first} ${p.last} throws a TD` : `${p.first} ${p.last} ${k}+ ${lad.unit}`;
             const o: Outcome = {
               id: `${p.id}:${lad.key}:${k}`, label, player: p.id, team: team.id,
-              sub: `${team.abbr} ${p.pos} · ${basis}${gamesFor.get(opp.id) && avg > 0 ? ` · ${opp.abbr} ${factor > 1.03 ? "allows more" : factor < 0.97 ? "allows less" : "about average"}` : ""}`,
+              sub: `${team.abbr} ${p.pos} · ${((x) => (x ? `starting for suspended ${x.first} ${x.last} · ` : ""))(stepIn ? subFor(p.id) : undefined)}${basis}${gamesFor.get(opp.id) && avg > 0 ? ` · ${opp.abbr} ${factor > 1.03 ? "allows more" : factor < 0.97 ? "allows less" : "about average"}` : ""}`,
               p: chanceK, prev: null, history: [chanceK], state: "open",
             };
             if (g.final && statsIn) {
