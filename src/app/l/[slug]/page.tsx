@@ -4,6 +4,7 @@ import { getLeagueData, getLeagueRow } from "@/lib/league/load";
 import { gamesForWeek, indexes, leaders, record, streakText } from "@/lib/league/derive";
 import { money } from "@/lib/league/format";
 import { GameCard, NoData, PlayerLink, TeamBadge } from "@/components/league/bits";
+import { getMyTeam } from "@/lib/league/myTeam";
 import { supabaseUser } from "@/lib/supabase/server";
 import { Ticker } from "@/components/league/Ticker";
 
@@ -17,7 +18,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function LeagueHome({ params, searchParams }: Props) {
   const { slug } = await params;
   const { new: isNew, joined } = await searchParams;
-  const [row, d] = await Promise.all([getLeagueRow(slug), getLeagueData(slug)]);
+  const [row, d, mine] = await Promise.all([getLeagueRow(slug), getLeagueData(slug), getMyTeam(slug).catch(() => null)]);
 
   const notices = (
     <>
@@ -29,7 +30,10 @@ export default async function LeagueHome({ params, searchParams }: Props) {
   if (!d) return (<>{notices && <div className="wrap" style={{ paddingTop: 20 }}>{notices}</div>}<NoData /></>);
 
   const { teams, players } = indexes(d);
-  const thisWeek = gamesForWeek(d, d.season.stage, d.season.week).filter((g) => g.home || g.away);
+  const isMine = (g: { home: number; away: number }) => Boolean(mine) && (g.home === mine!.id || g.away === mine!.id);
+  // The visitor's own game first (signed in and running a team), then the rest in schedule order.
+  const thisWeek = gamesForWeek(d, d.season.stage, d.season.week).filter((g) => g.home || g.away)
+    .sort((a, b) => Number(isMine(b)) - Number(isMine(a)));
   const best = [...d.teams].sort((a, b) => b.rec.pct - a.rec.pct || (b.rec.pf - b.rec.pa) - (a.rec.pf - a.rec.pa)).slice(0, 6);
   const capRoom = [...d.teams].sort((a, b) => b.cap.available - a.cap.available);
   const lead = leaders(d, 1).filter((c) => ["py", "ry", "rcy", "sk", "int"].includes(c.key));
@@ -45,7 +49,9 @@ export default async function LeagueHome({ params, searchParams }: Props) {
             <Link href={`/l/${slug}/scores`}>All scores</Link>
           </div>
           {thisWeek.length ? (
-            <div className="game-grid">{thisWeek.map((g) => <GameCard key={g.id} slug={slug} game={g} teams={teams} />)}</div>
+            <div className="game-grid">{thisWeek.map((g) => isMine(g)
+              ? <div key={g.id} className="my-game"><span className="my-game-label">Your game</span><GameCard slug={slug} game={g} teams={teams} /></div>
+              : <GameCard key={g.id} slug={slug} game={g} teams={teams} />)}</div>
           ) : (
             <p className="muted">No games this week.</p>
           )}

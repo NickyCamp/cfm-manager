@@ -1895,3 +1895,23 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .gets .gets-for { color: var(--ink-soft); font-size: 0.95rem; margin: 0 0 6px; }
 .gets .pages-list { columns: 1; margin-top: 4px; }
 @media (max-width: 860px) { .gets { grid-template-columns: 1fr; gap: 28px; } }
+
+/* Markets (critique F2/F3): one-tap team picks, and a shorter phone layout. */
+.mk-btn.pick { min-width: 138px; }
+.mk-board-all { display: inline-block; margin-top: 6px; color: var(--field-text); }
+@media (max-width: 960px) {
+  .mk-board ol { max-height: none; }
+  .mk-board li:nth-child(n+6):not(.you) { display: none; }
+}
+@media (max-width: 640px) {
+  .mk-hero p.muted { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+}
+
+/* Your game pinned first on the league home (critique F5). */
+.my-game { display: flex; flex-direction: column; gap: 6px; }
+.my-game-label { font: 600 0.8rem var(--text); color: var(--field-text); }
+.my-game .game-card { border-color: rgba(109,77,255,.6); background: linear-gradient(180deg, rgba(109,77,255,.10), rgba(109,77,255,0) 60%), var(--paper); }
+
+/* Cap outlook on phones: show that more seasons sit off to the right (critique F7). */
+.swipe-hint { display: none; font: 500 0.85rem var(--text); }
+@media (max-width: 760px) { .swipe-hint { display: inline; } }

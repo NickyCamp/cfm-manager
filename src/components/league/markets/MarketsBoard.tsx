@@ -46,6 +46,9 @@ export function MarketsBoard({ slug, markets, teams, index, sinceLabel, initialC
 
   const card = (m: BoardMarket) => {
     const rows = m.outcomes.slice(0, m.kind === "exclusive" ? 3 : 4);
+    // "Who wins" games have exactly two sides: Yes on one team is the same bet as No on the other,
+    // so show one button per team (No stays available on the market page).
+    const oneTap = m.cat === "games" && m.kind === "exclusive" && m.outcomes.length === 2;
     return (
       <article key={m.key} className={`mk-card${m.settled ? " settled" : ""}`}>
         <Link href={`/l/${slug}/markets/${m.key}`} className="mk-card-head">
@@ -70,8 +73,12 @@ export function MarketsBoard({ slug, markets, teams, index, sinceLabel, initialC
                 <span className="mk-row-chance"><Chance p={o.p} state={o.state} /><Delta p={o.p} prev={o.prev} state={o.state} /></span>
                 {o.state === "open" && !m.settled && !m.closed ? (
                   <span className="mk-btns">
-                    <Link className="mk-btn yes" href={href("yes")} aria-label={`Buy Yes on ${o.label} at ${pr.yes}%`}>Yes {pr.yes}%</Link>
-                    <Link className="mk-btn no" href={href("no")} aria-label={`Buy No on ${o.label} at ${pr.no}%`}>No {pr.no}%</Link>
+                    {oneTap ? (
+                      <Link className="mk-btn yes pick" href={href("yes")} aria-label={`Pick ${o.label} to win at ${pr.yes}%`}>Pick {pr.yes}%</Link>
+                    ) : (<>
+                      <Link className="mk-btn yes" href={href("yes")} aria-label={`Buy Yes on ${o.label} at ${pr.yes}%`}>Yes {pr.yes}%</Link>
+                      <Link className="mk-btn no" href={href("no")} aria-label={`Buy No on ${o.label} at ${pr.no}%`}>No {pr.no}%</Link>
+                    </>)}
                   </span>
                 ) : (
                   <span className="mk-btns"><span className={`mk-result ${o.state}`}>{o.state === "won" ? "Yes ✓" : o.state === "lost" ? "No" : "Closed"}</span></span>
