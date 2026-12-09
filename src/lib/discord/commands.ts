@@ -364,7 +364,13 @@ export const COMMANDS = [
   },
   { name: "connect", description: "Link your Discord to your CFM Manager account (for betting league Tickets)", ...ANYWHERE },
   { name: "balance", description: "Your Tickets free to bet: UnbelievaBoat balance, open bets and results not added yet", ...SERVER_ONLY },
-  { name: "bets", description: "Your open bets, with buttons to cancel", ...SERVER_ONLY },
+  // /bets (Nick, 2026-12-08): open bets by default; show:Settled lists settled bets (this week unless week/year given)
+  { name: "bets", description: "Your open bets with cancel buttons, or your settled bets by week or year", ...SERVER_ONLY, options: [
+    { type: STRING, name: "show", description: "Open bets (default) or settled bets", required: false,
+      choices: [{ name: "Open bets", value: "open" }, { name: "Settled bets", value: "settled" }] },
+    { type: INTEGER, name: "week", description: "Settled bets from this week number (default: this week). Playoffs: 19-22", required: false, min_value: 1, max_value: 22 },
+    { type: INTEGER, name: "year", description: "Settled bets from this season, e.g. 2028 (alone: the whole season)", required: false, min_value: 2000, max_value: 2100 },
+  ] },
   {
     name: "betcap",
     description: "Admins: cap each bet and each user's total per Madden week (0 = no cap); empty = show caps",

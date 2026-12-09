@@ -5,6 +5,8 @@ import { allRows, memberNames } from "@/lib/marketStore";
 import { buildBoard, closedBets, type BetBoard, type BoardSort, type ClosedBet, type TradeIn } from "@/lib/league/betBoard";
 import { bookYear, gameIdOf, isPrizeBook, isTicketsBook, marketModeOf, prizeBookWeek, unitOf, currencyOf } from "@/lib/marketMode";
 import { marketBook } from "@/lib/league/markets";
+import { propMarkets } from "@/lib/league/props";
+import type { Market } from "@/lib/league/marketTypes";
 import { weekTitle } from "@/lib/league/derive";
 import { betWords } from "@/lib/discord/betText";
 import type { LeagueData } from "@/lib/league/types";
@@ -57,10 +59,43 @@ async function loadRaw(leagueId: string, slug: string, d: LeagueData) {
   return { mode, ...v };
 }
 
+/** Plain-words pick + where for a closed bet. This week's markets come from the market book; earlier weeks'
+ *  game lines and props this season are rebuilt from the schedule (the book only holds this and next week). */
+function describer(d: LeagueData) {
+  const byKey = new Map(marketBook(d).markets.map((m) => [m.key, m]));
+  const teams = new Map(d.teams.map((t) => [t.id, t]));
+  const games = new Map(d.games.map((g) => [g.id, g]));
+  const built = new Map<string, Market | undefined>();
+  const rebuild = (key: string): Market | undefined => {
+    if (built.has(key)) return built.get(key);
+    let m: Market | undefined;
+    const gid = gameIdOf(key);
+    const g = gid != null ? games.get(gid) : undefined;
+    const h = g && teams.get(g.home), a = g && teams.get(g.away);
+    if (g && h && a) {
+      const wk = weekTitle(d, g.stage, g.week);
+      if (key.startsWith("game-")) {
+        m = { key, gameId: g.id, cat: "games", title: `${a.name} at ${h.name}`, subtitle: `${wk} · who wins?`, kind: "exclusive", settled: true, status: "Settled",
+          outcomes: [{ id: String(a.id), label: a.name }, { id: String(h.id), label: h.name }] } as unknown as Market;
+      } else {
+        try { m = propMarkets(d, [g], wk).find((x) => x.key === key); } catch { m = undefined; }
+      }
+    }
+    built.set(key, m);
+    return m;
+  };
+  return (b: ClosedBet) => {
+    const m = b.season === d.season.year ? byKey.get(b.market) ?? rebuild(b.market) : undefined;
+    const label = m?.outcomes.find((o) => o.id === b.outcome)?.label ?? b.outcome;
+    if (!m) return { pick: `${b.side === "yes" ? "Yes" : "No"} · ${label}`, where: b.market };
+    return betWords(m, b.outcome, label, b.side);
+  };
+}
+const weekName = (d: LeagueData) => (season: number, week: number) =>
+  season === d.season.year ? weekTitle(d, 1, week) : week >= 18 ? ["Wild Card", "Divisional", "Conference", "", "Super Bowl"][week - 18] || `Week ${week + 1}` : `Week ${week + 1}`;
+
 export async function getBetBoard(a: { leagueId: string; slug: string; d: LeagueData; sort: BoardSort; season?: number; week?: number | null }): Promise<BetBoard> {
   const raw = await loadRaw(a.leagueId, a.slug, a.d);
-  const mb = marketBook(a.d);
-  const byKey = new Map(mb.markets.map((m) => [m.key, m]));
   const byTag = new Map(a.d.teams.filter((t) => t.user).map((t) => [t.user.toLowerCase(), t.abbr]));
   return buildBoard({
     bets: raw.bets, prizes: raw.prizes, sort: a.sort, season: a.season ?? a.d.season.year, week: a.week ?? null,
@@ -71,12 +106,22 @@ export async function getBetBoard(a: { leagueId: string; slug: string; d: League
       const team = raw.teams.get(u) || byTag.get(name.toLowerCase()) || [...(raw.tags.get(u) ?? [])].map((t) => byTag.get(t)).find(Boolean) || "";
       return { name, team };
     },
-    describe: (b) => {
-      const m = b.season === a.d.season.year ? byKey.get(b.market) : undefined;
-      const label = m?.outcomes.find((o) => o.id === b.outcome)?.label ?? b.outcome;
-      if (!m) return { pick: `${b.side === "yes" ? "Yes" : "No"} · ${label}`, where: b.market };
-      return betWords(m, b.outcome, label, b.side);
-    },
-    weekTitle: (season, week) => (season === a.d.season.year ? weekTitle(a.d, 1, week) : week >= 18 ? ["Wild Card", "Divisional", "Conference", "", "Super Bowl"][week - 18] || `Week ${week + 1}` : `Week ${week + 1}`),
+    describe: describer(a.d),
+    weekTitle: weekName(a.d),
   });
+}
+
+export type MySettled = ClosedBet & { pick: string; where: string };
+
+/** /bets show:settled (Nick, 2026-12-08): one member's settled bets for a week (week index) or a whole season
+ *  (week null). Cancelled bets aren't listed; voided ones are (stake back). Option B: the week's Ticket prize too. */
+export async function getMySettledBets(a: { leagueId: string; slug: string; d: LeagueData; userId: string; season: number; week: number | null }) {
+  const raw = await loadRaw(a.leagueId, a.slug, a.d);
+  const describe = describer(a.d);
+  const bets: MySettled[] = raw.bets
+    .filter((b) => b.user === a.userId && b.settled && b.season === a.season && (a.week == null || b.week === a.week))
+    .sort((x, y) => (x.week ?? 99) - (y.week ?? 99) || x.at.localeCompare(y.at))
+    .map((b) => ({ ...b, ...describe(b) }));
+  const prize = raw.prizes.filter((p) => p.user === a.userId && p.season === a.season && (a.week == null || p.week === a.week)).reduce((s, p) => s + p.amount, 0);
+  return { bets, prize, currency: currencyOf(raw.mode), weekTitle: weekName(a.d) };
 }
