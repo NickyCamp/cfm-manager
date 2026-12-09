@@ -4,6 +4,7 @@ import { getLeagueData } from "@/lib/league/load";
 import { seasonTotals } from "@/lib/league/derive";
 import { NoData } from "@/components/league/bits";
 import { PlayersTable, type PlayerRow, type TeamLite } from "@/components/league/PlayersTable";
+import { packRows } from "@/lib/league/packRows";
 import { StatsTable, type StatRow } from "@/components/league/StatsTable";
 
 export const metadata: Metadata = { title: "Players" };
@@ -51,7 +52,7 @@ export default async function PlayersPage({ params, searchParams }: Props) {
         dr: p.draft?.round ?? 0,
         r: p.ratings ?? [],
       }));
-    body = <PlayersTable slug={slug} teams={teams} rows={rows} initial={initial} />;
+    body = <PlayersTable slug={slug} teams={teams} packed={packRows(rows)} initial={initial} />;
   } else {
     const ps = new Map(d.players.map((p) => [p.id, p]));
     const rows: StatRow[] = [];
