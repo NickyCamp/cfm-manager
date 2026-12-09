@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getLeagueData } from "@/lib/league/load";
 import {
-  indexes, inferredDeadCap, passerRating, record, rosterGroups, seasonTotals, streakText, teamCapProjection, teamPlayers, teamSchedule, weekTitle,
+  indexes, inferredDeadCap, passerRating, record, rosterGroups, seasonTotals, teamCapProjection, teamPlayers, teamSchedule, weekTitle,
 } from "@/lib/league/derive";
 import { CAP_GROWTH_PER_YEAR, leagueCap, projectedLeagueCap } from "@/lib/league/cap";
 import { avg, heightText, money, onColor, pct } from "@/lib/league/format";
@@ -58,7 +58,7 @@ export default async function TeamPage({ params, searchParams }: Props) {
             <div>
               <h2>{team.city} {team.name}</h2>
               <div className="tb-meta">
-                <span>{record(team)}</span><span>{team.division}</span><span>{streakText(team.rec.streak)}</span>
+                <span>{record(team)}</span><span>{team.division}</span>{team.rec.streak !== 0 && <span>{team.rec.streak > 0 ? `Won ${team.rec.streak}` : `Lost ${-team.rec.streak}`}</span>}
                 <span>{team.user || "CPU team"}</span><span>{team.ovr} OVR</span>
               </div>
             </div>
@@ -96,7 +96,7 @@ function CapOutlook({ d, team, base }: { d: LeagueData; team: Team; base: string
   return (
     <section className="outlook-strip" aria-labelledby="outlook-h">
       <div className="section-head">
-        <h3 id="outlook-h">Cap outlook</h3>
+        <h3 id="outlook-h">Cap outlook <span className="swipe-hint muted">· {totals.length} seasons, swipe</span></h3>
         <Link href={`${base}?tab=cap`}>Full breakdown</Link>
       </div>
       <div className="outlook-cards">

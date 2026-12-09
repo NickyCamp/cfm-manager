@@ -119,6 +119,7 @@ export function PortfolioPanel({ slug, index, port, onlyMarket }: { slug: string
               </li>
             ))}
           </ol>
+          <Link className="mk-board-all small" href={`/l/${slug}/markets/leaderboard`}>Full leaderboard →</Link>
         </div>
       )}
       {!onlyMarket && !port.shared && (

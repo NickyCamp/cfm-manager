@@ -3,6 +3,7 @@ import { getLeagueData } from "@/lib/league/load";
 import { buildTradeData, parseTrade } from "@/lib/league/tradeData";
 import { NoData } from "@/components/league/bits";
 import { TradeTool } from "./TradeTool";
+import { getMyTeam } from "@/lib/league/myTeam";
 
 export const metadata: Metadata = { title: "Trade Tool" };
 type Props = { params: Promise<{ slug: string }>; searchParams: Promise<Record<string, string | undefined>> };
@@ -22,7 +23,9 @@ export default async function TradesPage({ params, searchParams }: Props) {
   if (!d) return <NoData />;
   const td = buildTradeData(d);
   const { a, b } = parseTrade(td, sp);
-  const initial = { a: a.team, b: b.team, pa: a.players, pb: b.players, ka: a.picks, kb: b.picks };
+  // Nothing picked yet: start with the visitor's own team as Team 1.
+  const mine = a.team == null && b.team == null ? await getMyTeam(slug).catch(() => null) : null;
+  const initial = { a: a.team ?? mine?.id ?? null, b: b.team, pa: a.players, pb: b.players, ka: a.picks, kb: b.picks };
 
   return (
     <main className="page league-page">
