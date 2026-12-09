@@ -1,7 +1,7 @@
 // What each slash command answers. Everything reads the same league data file
 // and helpers the website uses, so the bot and the site always agree.
 import { getLeagueDataWithNicknames as getLeagueData } from "@/lib/nicknameStore";
-import { getLeagueHistory, pastYears } from "@/lib/league/load";
+import { forgetLeagueData, getLeagueHistory, pastYears } from "@/lib/league/load";
 import { leagueShort, playerSeasons, seasonKey, seasonLabel, seasonLog, seasonRow, seasonsWithGames, totalsText, type SeasonRow } from "@/lib/league/playerSeasons";
 import { realSeasonList } from "@/lib/league/realStats";
 import type { LeagueData, Player, Team } from "@/lib/league/types";
@@ -40,7 +40,7 @@ import { amnestyMoney, amnestyPlan, amnestyRecipe } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
 import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, hexColor, postToChannel, type AlertEvent, type Embed, type Message } from "./api";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState, voidGameBets } from "@/lib/marketStore";
+import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
 import { DEFAULT_PRIZE_RULES, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
 import { kickoffProblem, parseKickoff, parseKickoffPast, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
@@ -740,6 +740,48 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       const head = `🚫 **${name}** voided every bet on **${title}** (it simmed or won't be played). Betting on this game is closed.`;
       if (!n) return reply(`${head}\nThere were no bets on it.`, false);
       return reply([head, `${n} bet${n === 1 ? "" : "s"} voided; stakes come back${r.settled ? " (bets that had already settled were reversed: winnings taken back, stakes returned)" : ""}${r.tickets ? ". Tickets go in the next payouts report" : ""}:`, ...lines.slice(0, 40), lines.length > 40 ? `…and ${lines.length - 40} more` : ""].filter(Boolean).join("\n"), false);
+    }
+    case "suspendbet": {
+      // Nick, 2026-12-08: a suspended player's prop bets for that week are voided and he's pulled from that week's props
+      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      const p = findPlayer(d, opt(i, "player"));
+      if (!p) return reply("Pick a player from the list.");
+      const wn = Number(opt(i, "week")) || 0;
+      const wk = wn ? weekIndex(wn) : d.season.stage === 1 ? d.season.week : 0;
+      const wkName = weekTitle(d, 1, wk);
+      const pName = `${p.first} ${p.last}`;
+      const team = teamOf(d, p.team);
+      const g = team ? gameInWeek(d, team, wk) : null;
+      const who = i.member?.user || i.user;
+      const name = who ? who.global_name || who.username : "admin";
+      const tn = (id: number) => teamOf(d, id)?.name ?? "?";
+      const where = g ? `${tn(g.away)} at ${tn(g.home)}` : team ? `${team.name} (no game that week)` : "free agent";
+      const refresh = () => { if (g) after(() => refreshGame(lg.slug, g.id).catch((e) => console.error("suspendbet refresh", (e as Error).message))); };
+      const was = Boolean(d.suspended?.[String(wk)]?.includes(p.id));
+      if (opt(i, "lift") === true) {
+        if (!was) return reply(`${pName} isn't suspended for ${wkName}.`);
+        try { await saveSuspension(lg.id, d.season.year, wk, p.id, null); }
+        catch (e) { return reply(`Couldn't lift the suspension: ${(e as Error).message}. Try again.`); }
+        forgetLeagueData(lg.slug);
+        refresh();
+        return reply(`✅ **${name}** lifted **${pName}**'s ${wkName} suspension. His props for **${where}** come back with the next odds refresh. Bets voided by the suspension stay void.`, false);
+      }
+      try { await saveSuspension(lg.id, d.season.year, wk, p.id, `${name} (discord ${who?.id || "?"})`); }
+      catch (e) { return reply(`Couldn't save the suspension: ${(e as Error).message}. Nothing changed; try again.`); }
+      forgetLeagueData(lg.slug);
+      // every game that week, in case he changed teams after bets were placed
+      const weekGames = d.games.filter((x) => x.stage === 1 && x.week === wk).map((x) => x.id);
+      let r: Awaited<ReturnType<typeof voidPlayerPropBets>>;
+      try { r = await voidPlayerPropBets({ leagueId: lg.id, gameIds: weekGames, playerId: p.id, by: { name }, why: `${pName} was suspended for ${wkName}` }); }
+      catch (e) { refresh(); return reply(`${pName} is suspended for ${wkName} (his props are off the board), but voiding his bets failed: ${(e as Error).message}. Run /suspendbet again to finish.`); }
+      refresh();
+      const n = r.open + r.settled;
+      const unit = r.tickets ? "Tickets" : "chips";
+      const lines = r.back.map((b) => `• **${b.user}**: ${b.amount >= 0 ? "+" : "−"}${Math.abs(b.amount).toLocaleString("en-US")} ${unit}`);
+      const head = `🚫 **${name}** suspended **${pName}** (${team?.abbr ?? "FA"} ${p.pos}) for **${wkName}**${was ? " (already on file)" : ""}. His player props for **${where}** are off the board.`;
+      if (!n) return reply(`${head}\nThere were no bets on his props.`, false);
+      return reply([head, `${n} bet${n === 1 ? "" : "s"} on him voided; stakes come back${r.settled ? " (bets that had already settled were reversed: winnings taken back, stakes returned)" : ""}${r.tickets ? ". Tickets go in the next payouts report" : ""}:`, ...lines.slice(0, 40), lines.length > 40 ? `…and ${lines.length - 40} more` : ""].filter(Boolean).join("\n"), false);
     }
     case "set": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");

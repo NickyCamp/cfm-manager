@@ -78,14 +78,16 @@ function describer(d: LeagueData) {
         m = { key, gameId: g.id, cat: "games", title: `${a.name} at ${h.name}`, subtitle: `${wk} · who wins?`, kind: "exclusive", settled: true, status: "Settled",
           outcomes: [{ id: String(a.id), label: a.name }, { id: String(h.id), label: h.name }] } as unknown as Market;
       } else {
-        try { m = propMarkets(d, [g], wk).find((x) => x.key === key); } catch { m = undefined; }
+        try { m = propMarkets(d, [g], wk, { keepSuspended: true }).find((x) => x.key === key); } catch { m = undefined; }
       }
     }
     built.set(key, m);
     return m;
   };
   return (b: ClosedBet) => {
-    const m = b.season === d.season.year ? byKey.get(b.market) ?? rebuild(b.market) : undefined;
+    // a suspended player's lines are gone from this week's book (/suspendbet): rebuild them to name the bet
+    const inBook = byKey.get(b.market);
+    const m = b.season === d.season.year ? (inBook?.outcomes.some((o) => o.id === b.outcome) ? inBook : rebuild(b.market) ?? inBook) : undefined;
     const label = m?.outcomes.find((o) => o.id === b.outcome)?.label ?? b.outcome;
     if (!m) return { pick: `${b.side === "yes" ? "Yes" : "No"} · ${label}`, where: b.market };
     return betWords(m, b.outcome, label, b.side);

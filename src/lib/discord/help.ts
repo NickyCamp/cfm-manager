@@ -39,7 +39,7 @@ const GROUPS: [string, string[]][] = [
   ["🔎 Audits", ["audit"]],
   ["🃏 Packs", ["pack", "packs"]],
   ["🛠️ Server setup (Manage Server)", ["link", "unlink", "notify"]],
-  ["🛡️ League admins", ["gamechannels", "set", "activitychannels", "marketchannels", "marketupdate", "tradechannels", "transactionchannels", "auditchannels", "packchannels", "marketmode", "prizerules", "betcap", "economy", "payouts", "verifykickoff", "voidbets"]],
+  ["🛡️ League admins", ["gamechannels", "set", "activitychannels", "marketchannels", "marketupdate", "tradechannels", "transactionchannels", "auditchannels", "packchannels", "marketmode", "prizerules", "betcap", "economy", "payouts", "verifykickoff", "voidbets", "suspendbet"]],
   ["🎬 Bot owner", ["alertvideo", "removealertvideo"]],
 ];
 
@@ -88,6 +88,7 @@ const TIPS: Record<string, string> = {
   marketchannels: "Deletes and rebuilds the whole Markets category. Use /marketupdate to just refresh it.",
   bets: "Alone: your open bets, privately, with Cancel / Cash out buttons. show:Settled lists your settled bets (✅ won, ❌ lost, ↩️ void) with your record, net and any prize: this week by default, week: for another week this season, year: for a whole season, or both for one week of that season.",
   leaderboard: "Sort by the week's winnings (the latest week with results, or pick one with week), the season's, or all years. board:Loser board shows who's furthest down and the 10 worst single bets. Net = what came back minus what was bet; a bet counts once it settles (cancelled and voided bets don't count). Option B leagues also show the Ticket prizes won.",
+  suspendbet: "Pick a player (and a week; default this week). Every player-prop bet on him that week is voided: open bets get their stake back, settled ones are reversed. He's pulled from that week's props (the next man up gets them) and nobody can bet his lines. lift:True takes it back; voided bets stay void. His award and leader futures aren't touched.",
   voidbets: "Run it inside the game's channel (a /gamechannels channel or its Markets channel). Every bet on that game, its game line and all its player props, is voided: open bets get their stake back, and bets that already settled are reversed (a win's payout is taken back, everyone gets their stake). Betting on the game closes. The bets stay in the public log, marked void.",
   betcap: "Run it with no numbers to see the current caps. 0 means no cap.",
   economy: "Run it with no numbers to see the current settings. Whole percents, e.g. `cut:5`.",
@@ -95,7 +96,7 @@ const TIPS: Record<string, string> = {
 const TOPIC_OF: Record<string, string> = {
   link: "setup", unlink: "setup", notify: "setup", gamechannels: "setup", set: "setup", activitychannels: "setup", marketchannels: "markets", marketupdate: "markets",
   tradechannels: "trades", transactionchannels: "setup", auditchannels: "audits", packchannels: "packs", betcap: "markets",
-  economy: "markets", payouts: "markets", verifykickoff: "markets", voidbets: "markets", kickoff: "markets", balance: "markets", bets: "markets", leaderboard: "markets",
+  economy: "markets", payouts: "markets", verifykickoff: "markets", voidbets: "markets", suspendbet: "markets", kickoff: "markets", balance: "markets", bets: "markets", leaderboard: "markets",
   trade: "trades", tradeblock: "trades", audit: "audits", pack: "packs", packs: "packs", myleague: "start", connect: "start",
   league: "lookups", schedule: "lookups", player: "lookups", cap: "lookups", tws: "lookups", stats: "lookups",
 };

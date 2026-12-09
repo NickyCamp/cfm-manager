@@ -3,7 +3,7 @@
 import { after } from "next/server";
 import { getLeagueData } from "@/lib/league/load";
 import { awardWho, isAwardMarket, marketBook, withAwardPlayers } from "@/lib/league/markets";
-import { betCaps, closeTimes, economyOf, teamsOfUser, fmtET, isMember, marketsShared, memberNames, placeTrade, placePick, prizeStakes, recordAfterTrade, betThisWeek, userPicks, weekStartedAt } from "@/lib/marketStore";
+import { betCaps, closeTimes, economyOf, teamsOfUser, fmtET, isMember, marketsShared, memberNames, placeTrade, placePick, prizeStakes, recordAfterTrade, betThisWeek, userPicks, weekStartedAt, suspendedNow } from "@/lib/marketStore";
 import { postBet, postPick } from "@/lib/discord/marketChannels";
 import { bookKey } from "@/lib/tickets";
 import { bookForMarket, marketModeOf, PRIZE_UNIT, prizeBookWeek, prizeRulesOf } from "@/lib/marketMode";
@@ -36,6 +36,15 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
   const o = m?.outcomes.find((x) => x.id === a.outcome);
   if (!m || !o) return { ok: false, status: 404, error: isAwardMarket(a.market) ? `That player can't win this award (it needs ${awardWho(d, a.market)}).` : "That market doesn't exist any more." };
   if (m.settled || m.closed || o.state !== "open") return { ok: false, status: 409, error: "That market has closed." };
+
+  // /suspendbet: the cached league data can lag the suspension by up to a minute, so check the database
+  if (a.kind === "buy" && m.gameId && o.player && a.market.startsWith("props-")) {
+    const g = d.games.find((x) => x.id === m.gameId);
+    if (g && (await suspendedNow(a.leagueId, d.season.year, g.week, o.player))) {
+      const pl = d.players.find((x) => x.id === o.player);
+      return { ok: false, status: 409, error: `${pl ? `${pl.first} ${pl.last}` : "That player"} is suspended this week, so his props are off the board.` };
+    }
+  }
 
   // Game and player-prop markets: closed at the scheduled kickoff, and the moment EA says the game was played.
   if (m.gameId) {

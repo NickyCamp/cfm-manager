@@ -1175,18 +1175,68 @@ export async function teamBets(leagueId: string, book: number, teamAbbr: string,
  *  line in the payouts report). Bets that already settled are reversed: a win's payout is taken back and
  *  the stake returned, a loss gets its stake back. Every voided bet stays in the public log, marked void. */
 export async function voidGameBets(a: { leagueId: string; season: number; gameId: number; by: { kind: "site" | "discord"; id: string; name: string } }) {
-  const admin = supabaseAdmin();
   const gid = a.gameId;
-  const onGame = `market_key.eq.game-${gid},market_key.eq.props-${gid},market_key.like.props-${gid}-*`;
   await setCloseTime(a.leagueId, a.season, gid, new Date(), a.by);
-  const reason = `Voided by ${a.by.name.slice(0, 40)}: the game simmed (or won't be played)`.slice(0, 200);
+  return voidBetsWhere(a.leagueId, {
+    markets: `market_key.eq.game-${gid},market_key.eq.props-${gid},market_key.like.props-${gid}-*`,
+    reason: `Voided by ${a.by.name.slice(0, 40)}: the game simmed (or won't be played)`,
+    by: a.by.name,
+  });
+}
+
+// ---------------------------------------------------------------- /suspendbet (Nick, 2026-12-08)
+/** Voids every player-prop bet on one player in the given games (his week's game): open bets get their stake
+ *  back, settled ones are reversed, the same way /voidbets does for a whole game. The player's other bets
+ *  (award futures, stat leaders) are left alone. Prop outcome ids are "<player>:<stat>:<line>". */
+export async function voidPlayerPropBets(a: { leagueId: string; gameIds: number[]; playerId: number; by: { name: string }; why: string }) {
+  if (!a.gameIds.length) return { open: 0, settled: 0, back: [] as { user: string; amount: number }[], tickets: false };
+  return voidBetsWhere(a.leagueId, {
+    markets: a.gameIds.map((g) => `market_key.like.props-${g}-*`).join(","),
+    outcomePrefix: `${a.playerId}:`,
+    reason: `Voided by ${a.by.name.slice(0, 40)}: ${a.why}`,
+    by: a.by.name,
+  });
+}
+
+/** Is this player suspended for that week right now? Read straight from the database (not the cached league
+ *  data, which can be up to a minute old on another server), so a bet can't slip in after /suspendbet. */
+export async function suspendedNow(leagueId: string, season: number, week: number, playerId: number): Promise<boolean> {
+  const { data } = await supabaseAdmin().from("leagues").select("suspensions:settings->suspensions").eq("id", leagueId).maybeSingle();
+  const s = (data as { suspensions?: Record<string, Record<string, Record<string, unknown>>> | null } | null)?.suspensions;
+  return Boolean(s?.[String(season)]?.[String(week)]?.[String(playerId)]);
+}
+
+/** Saves (or lifts) a /suspendbet suspension: settings.suspensions[season][week][player] = { by, at }. */
+export async function saveSuspension(leagueId: string, season: number, week: number, playerId: number, by: string | null) {
+  await updateLeagueSettings(leagueId, (settings) => {
+    const all = { ...((settings.suspensions as Record<string, Record<string, Record<string, unknown>>> | undefined) || {}) };
+    const yr = { ...(all[String(season)] || {}) };
+    const wk = { ...(yr[String(week)] || {}) };
+    if (by) wk[String(playerId)] = { by: by.slice(0, 80), at: new Date().toISOString() }; else delete wk[String(playerId)];
+    if (Object.keys(wk).length) yr[String(week)] = wk; else delete yr[String(week)];
+    if (Object.keys(yr).length) all[String(season)] = yr; else delete all[String(season)];
+    if (Object.keys(all).length) settings.suspensions = all; else delete settings.suspensions;
+    return settings;
+  });
+}
+
+/** Shared by /voidbets and /suspendbet: voids the open bets and reverses the settled ones on the markets
+ *  matching `markets` (a PostgREST or-filter on market_key), only outcomes starting with outcomePrefix if given. */
+async function voidBetsWhere(leagueId: string, w: { markets: string; outcomePrefix?: string; reason: string; by: string }) {
+  const admin = supabaseAdmin();
+  const a = { leagueId };
+  const onGame = w.markets;
+  const reason = w.reason.slice(0, 200);
   const perUser = new Map<string, number>();
   const add = (u: string, n: number) => perUser.set(u, (perUser.get(u) || 0) + n);
   let open = 0, settled = 0;
 
   // 1) open bets: settle as void (pays back what they cost)
-  const pos = await allRows<{ season: number; user_id: string; market_key: string; outcome_id: string; cost: number }>((f, t) =>
-    admin.from("market_positions").select("season, user_id, market_key, outcome_id, cost").eq("league_id", a.leagueId).or(onGame).order("season").range(f, t));
+  const pos = await allRows<{ season: number; user_id: string; market_key: string; outcome_id: string; cost: number }>((f, t) => {
+    let q = admin.from("market_positions").select("season, user_id, market_key, outcome_id, cost").eq("league_id", a.leagueId).or(onGame);
+    if (w.outcomePrefix) q = q.like("outcome_id", `${w.outcomePrefix}%`);
+    return q.order("season").range(f, t);
+  });
   const outs = new Map<string, { season: number; m: string; o: string }>();
   for (const p of pos) { outs.set(`${p.season}|${p.market_key}|${p.outcome_id}`, { season: Number(p.season), m: p.market_key, o: p.outcome_id }); add(p.user_id, Math.max(0, Number(p.cost) || 0)); }
   for (const x of outs.values()) {
@@ -1200,8 +1250,11 @@ export async function voidGameBets(a: { leagueId: string; season: number; gameId
   }
 
   // 2) bets that had already settled for real: reverse each buy/cancel against how its position settled
-  const trades = await allRows<{ id: number; season: number; user_id: string; market_key: string; outcome_id: string; side: string; kind: string; qty: number; amount: number }>((f, t) =>
-    admin.from("market_trades").select("id, season, user_id, market_key, outcome_id, side, kind, qty, amount").eq("league_id", a.leagueId).or(onGame).order("id").range(f, t));
+  const trades = await allRows<{ id: number; season: number; user_id: string; market_key: string; outcome_id: string; side: string; kind: string; qty: number; amount: number }>((f, t) => {
+    let q = admin.from("market_trades").select("id, season, user_id, market_key, outcome_id, side, kind, qty, amount").eq("league_id", a.leagueId).or(onGame);
+    if (w.outcomePrefix) q = q.like("outcome_id", `${w.outcomePrefix}%`);
+    return q.order("id").range(f, t);
+  });
   const ids = trades.filter((t) => t.kind !== "settle").map((t) => Number(t.id));
   const done = new Set<number>();
   for (let i = 0; i < ids.length; i += 500) {
@@ -1224,7 +1277,7 @@ export async function voidGameBets(a: { leagueId: string; season: number; gameId
     const result = s.amount > 0.005 ? "won" : "lost";
     const per = result === "won" && s.qty > 0 ? s.amount / s.qty : 0;
     const tickets = isTicketsBook(Number(t.season));
-    const { data, error } = await admin.rpc("market_void_trade", { p_trade: t.id, p_result: result, p_per_contract: per, p_tickets: tickets, p_by: a.by.name.slice(0, 64), p_reason: reason });
+    const { data, error } = await admin.rpc("market_void_trade", { p_trade: t.id, p_result: result, p_per_contract: per, p_tickets: tickets, p_by: w.by.slice(0, 64), p_reason: reason });
     if (error) throw new Error(error.message);
     if (data === "ok") {
       settled++;
