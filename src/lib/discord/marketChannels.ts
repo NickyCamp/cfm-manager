@@ -27,7 +27,7 @@ import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
 import { BRAND, clip, hexColor, type Embed } from "./api";
 import { channelGone, dc, isGone, sleep } from "./rest";
 import { withLeagueLock } from "./lock";
-import { botOnly, minimalLock } from "./tradeChannels";
+import { botAndAdmins, botOnly, minimalLock } from "./tradeChannels";
 
 /** True only when Discord says the channel is gone. If Discord can't say (rate limit, outage), assume it's
  *  still there: recreating on a hiccup is what leaves duplicate channels behind. */
@@ -60,6 +60,7 @@ export type MarketChannels = {
   txChannelId?: string;                // #transactions (bottom): every bet and cancel this week
   txWeek?: string;
   locked?: string[];   // channels already set to bot-only (members can't type)
+  payoutsAdmins?: string; // the #previous-week-payouts channel where the "admin" role can type too (Nick, 2026-12-08)
   lockError?: string;
   games: Record<string, GameChannel>;
 };
@@ -299,10 +300,14 @@ async function fillFutures(d: LeagueData, markets: Market[], cur: Cur, state: Ma
 // minimalLock (just "@everyone can't send").
 /** Makes these channels bot-only (skips ones already done). Returns an error to show, or "". */
 export async function lockMarketChannels(guildId: string, state: MarketChannels, ids: (string | undefined)[]): Promise<string> {
-  const todo = ids.filter((id): id is string => Boolean(id) && !(state.locked || []).includes(id!));
+  // #previous-week-payouts: admins type there too, to run /add-money for the Pay buttons (Nick, 2026-12-08)
+  const pay = state.payouts?.channelId;
+  const payDue = Boolean(pay && ids.includes(pay) && state.payoutsAdmins !== pay);
+  const todo = ids.filter((id): id is string => Boolean(id) && (!(state.locked || []).includes(id!) || (payDue && id === pay)));
   if (!todo.length) { state.lockError = undefined; return ""; }
   const done = new Set(state.locked || []);
   const full = await botOnly(guildId);
+  const withAdmins = payDue ? (await botAndAdmins(guildId)).lock : full;
   let small: Awaited<ReturnType<typeof minimalLock>> | null = null;
   const put = async (id: string, ows: { id: string; type: number; allow: string; deny: string }[]) => {
     for (const o of ows) {
@@ -312,7 +317,8 @@ export async function lockMarketChannels(guildId: string, state: MarketChannels,
     return null;
   };
   for (const id of new Set(todo)) {
-    let bad = await put(id, full);
+    let bad = await put(id, payDue && id === pay ? withAdmins : full);
+    if (!bad && payDue && id === pay) state.payoutsAdmins = pay;
     if (bad?.status === 403) bad = await put(id, (small ||= await minimalLock(guildId)));
     if (bad && !isGone(bad)) {
       const msg = bad.data?.message ? ` (Discord: ${String(bad.data.message)})` : "";
@@ -622,6 +628,7 @@ export async function postPayoutsNow(slug: string): Promise<string> {
     st.payouts = r.state;
     st.locked = [...new Set([...(st.locked || []), ...(scratch.locked || [])])];
     st.lockError = scratch.lockError;
+    if (scratch.payoutsAdmins) st.payoutsAdmins = scratch.payoutsAdmins;
     return settings;
   });
   const st = saved.settings?.marketChannels as StoredMarketChannels | undefined;
