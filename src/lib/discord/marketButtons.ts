@@ -119,7 +119,9 @@ export async function payoutFromButton(i: ComponentInteraction) {
   const lg = i.guild_id ? await leagueForGuild(i.guild_id) : null;
   if (!lg) return { type: 4, data: { content: "This server isn't linked to a league.", flags: 1 << 6 } };
   const who = i.member?.user;
-  return payoutButton(lg.id, String(i.data?.custom_id || ""), who?.global_name || who?.username || "Admin", i.message?.embeds || []);
+  const cid = String(i.data?.custom_id || "");
+  const cfg = cid.startsWith("mpu|") ? null : (await marketModeOf(lg.slug)).payout;
+  return payoutButton(lg.id, cid, who?.global_name || who?.username || "Admin", i.message?.embeds || [], cfg, { adminId: who?.id, channelId: i.channel_id });
 }
 
 // ---------------------------------------------------------------- #futures pickers (Nick, 2026-11-14)

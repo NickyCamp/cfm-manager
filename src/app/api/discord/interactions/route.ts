@@ -9,6 +9,8 @@ import { autocomplete, myBets, runCommand, type Interaction } from "@/lib/discor
 import { loadAlertVideo } from "@/lib/discord/links";
 import { anyPlayerModal, anyPlayerPickModal, pickAnyPlayer, pickFromButton, type BetReply, cancelFromButton, otherAmountModal, payoutFromButton, placeAnyPlayer, placeFromModal, placeQuick, quoteReply, type ComponentInteraction } from "@/lib/discord/marketButtons";
 import { refreshForMarket } from "@/lib/discord/marketChannels";
+import { watchForRun } from "@/lib/discord/payouts";
+import type { Embed } from "@/lib/discord/api";
 import { leagueForGuild } from "@/lib/discord/links";
 import { packChannelProblem } from "@/lib/discord/packChannels";
 import { tradeVote } from "@/lib/discord/tradeChannels";
@@ -142,14 +144,22 @@ export async function POST(req: Request) {
     });
     return NextResponse.json({ type: 6 });
   }
-  // #previous-week-payouts: Applied / Undo (admins)
-  if (i.type === COMPONENT && (cid.startsWith("mpa|") || cid.startsWith("mpu|"))) {
+  // #previous-week-payouts: Pay / Paid by hand / Undo (admins)
+  if (i.type === COMPONENT && (cid.startsWith("mpa|") || cid.startsWith("mpu|") || cid.startsWith("mpp|"))) {
     // Answer at once and do the work after: the admin-role lookup and the save can take longer than the
     // 3 seconds Discord allows, which showed "This interaction failed" even though the save went through.
     after(async () => {
       try {
         const r = await payoutFromButton(i as ComponentInteraction);
         if (r.type === 7) await editOriginal(i.application_id, i.token, r.data as Message);
+        if (r.type === 7 && r.command) await followUpPrivate(i.application_id, i.token, r.command); // the command alone, easy to copy
+        // Pay: watch for UnbelievaBoat's reply to the admin's command, then mark the card paid by itself
+        if (r.type === 7 && r.watch) {
+          const card = (r.data as { embeds?: Embed[] }).embeds || [];
+          const who = i.member?.user;
+          const done = await watchForRun(r.watch, card, who?.global_name || who?.username || "Admin");
+          if (done) await editOriginal(i.application_id, i.token, done as Message);
+        }
         else await followUpPrivate(i.application_id, i.token, String((r.data as { content?: string }).content || "Couldn't do that."));
       } catch (e) {
         console.error("discord payout button failed", e);

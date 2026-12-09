@@ -462,7 +462,7 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   // after an advance: the payouts report for the week that just ended (Tickets and Option B leagues)
   let report = "";
   if (cfg && state.weekKey && state.weekKey !== key) {
-    const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book: marketBook(d), tickets: cfg, prev: state.payouts, title: titleOfWeek(d, state.weekKey), prizeMode: mode === "prize" })
+    const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book: marketBook(d), tickets: cfg, prev: state.payouts, title: titleOfWeek(d, state.weekKey), prizeMode: mode === "prize", week: weekOfKey(state.weekKey) })
       .catch((e) => ({ state: state!.payouts || {}, text: `Payouts report failed: ${(e as Error).message}` }));
     state.payouts = r.state; report = ` ${r.text}`;
   }
@@ -475,7 +475,7 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
     if (ch.ok) {
       state.payouts = { ...(state.payouts || {}), channelId: String(ch.data.id) };
       await dc("POST", `/channels/${state.payouts.channelId}/messages`, { allowed_mentions: { parse: [] }, embeds: [{ title: "Previous week payouts", color: BRAND, url: `${APP_URL}/l/${slug}/markets/activity`,
-        description: "After each advance this channel is replaced with one card per member who bet: every settled bet, their net gain or loss, a ready-to-copy UnbelievaBoat command, and an **Applied** button for admins.\n\nNo report yet: the first one is posted after the next advance. Admins can post one now with `/payouts`." }] });
+        description: "After each advance this channel is replaced with one card per member who bet: every settled bet, their net gain or loss, a ready-to-copy UnbelievaBoat command, and a **Pay** button for admins that marks it paid and hands them the command to copy.\n\nNo report yet: the first one is posted after the next advance. Admins can post one now with `/payouts`." }] });
     }
   }
 
@@ -585,6 +585,12 @@ async function rebuildMarketChannelsNow(slug: string): Promise<string> {
   return `${old?.categoryId ? `Deleted the old Markets category (${removed} channel${removed === 1 ? "" : "s"}${old.payouts?.channelId ? "; #previous-week-payouts kept" : ""}) and rebuilt it. ` : ""}${text}`;
 }
 
+/** The regular-season week index in a saved week key ("2027:1:12" → 12), or null outside the regular season. */
+function weekOfKey(weekKey: string): number | null {
+  const [, stage, week] = weekKey.split(":").map(Number);
+  return stage === 1 && Number.isFinite(week) ? week : null;
+}
+
 /** "Week 13" for a saved week key ("2027:1:12"). */
 function titleOfWeek(d: LeagueData, weekKey: string) {
   const [, stage, week] = weekKey.split(":").map(Number);
@@ -606,7 +612,7 @@ export async function postPayoutsNow(slug: string): Promise<string> {
   const book = marketBook(d);
   await settlePrizeBooksAndAward(lg.id, d, book);
   await settleFinished(lg.id, bookKey(d.season.year, true), d, book, true);
-  const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book, tickets: cfg, prev: state.payouts, title: `${d.season.title} (so far)`, prizeMode: mi.mode === "prize" });
+  const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book, tickets: cfg, prev: state.payouts, title: `${d.season.title} (so far)`, prizeMode: mi.mode === "prize", week: d.season.stage === 1 ? d.season.week : null });
   // lock the new channel first (Discord calls), then save in one short step
   const scratch: MarketChannels = { ...state, payouts: r.state };
   await lockMarketChannels(guildId, scratch, [r.state.channelId]).catch(() => "");

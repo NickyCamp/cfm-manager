@@ -8,6 +8,8 @@
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { allRows, closeTimes, fmtET, ledgerRows, memberNames, type LedgerRow } from "@/lib/marketStore";
 import { discordOfUser, type TicketsConfig } from "@/lib/tickets";
+import { getWeekSettledBets, type MySettled } from "@/lib/betBoardLoad";
+import { prizeRulesOf, prizeThreshold } from "@/lib/marketMode";
 import type { LeagueData } from "@/lib/league/types";
 import type { MarketBook } from "@/lib/league/marketTypes";
 import { BRAND, clip, type Embed } from "./api";
@@ -42,6 +44,8 @@ export async function postPayoutReport(a: {
   slug: string; leagueId: string; guildId: string; categoryId: string; d: LeagueData; book: MarketBook; tickets: TicketsConfig; prev?: PayoutState; title?: string;
   /** Option B: cards only for members with prize lines (play-balance bets cost no Tickets). */
   prizeMode?: boolean;
+  /** Option B: the game week (index) the report is for; every member who bet in it gets a card with their bets. */
+  week?: number | null;
 }): Promise<{ state: PayoutState; text: string }> {
   const db = supabaseAdmin();
   const now = new Date();
@@ -60,7 +64,13 @@ export async function postPayoutReport(a: {
     const o = openBy.get(p.user_id) || { n: 0, cost: 0 };
     o.n++; o.cost += Number(p.cost); openBy.set(p.user_id, o);
   }
-  const users = [...new Set([...rows.map((r) => r.userId), ...(a.prizeMode ? [] : recent.map((r) => r.user_id))])];
+  // Option B: every member who bet that week gets a card with each bet and its result (Nick, 2026-12-08)
+  const weekBets = a.prizeMode && a.week != null
+    ? await getWeekSettledBets({ leagueId: a.leagueId, slug: a.slug, d: a.d, season: a.d.season.year, week: a.week }).catch((e) => { console.error("payouts week bets", (e as Error).message); return new Map<string, MySettled[]>(); })
+    : new Map<string, MySettled[]>();
+  const { data: lgRow } = a.prizeMode ? await db.from("leagues").select("settings").eq("id", a.leagueId).maybeSingle() : { data: null };
+  const firstTier = a.prizeMode ? prizeThreshold(1, prizeRulesOf((lgRow?.settings || {}) as Record<string, unknown>)) : 0;
+  const users = [...new Set([...rows.map((r) => r.userId), ...(a.prizeMode ? [...weekBets.keys()] : recent.map((r) => r.user_id))])];
   const names = await memberNames(users);
   const { data: mem } = await db.from("league_members").select("user_id, team_abbr").eq("league_id", a.leagueId);
   const teamOf = new Map((mem || []).map((r) => [r.user_id, r.team_abbr || ""]));
@@ -93,14 +103,15 @@ export async function postPayoutReport(a: {
     const net = Math.round(mine.reduce((s, r) => s + r.amount, 0));
     const disc = await discordOfUser(uid).catch(() => null);
     const name = names.get(uid) || "Member";
-    const lines = mine.map(lineFor);
+    const bets = weekBets.get(uid) ?? [];
+    const lines = [...bets.map(betLine), ...(bets.length ? [weekNetLine(bets, firstTier, mine.length > 0)] : []), ...mine.map(lineFor)];
     let desc = "";
     for (let i = 0; i < lines.length; i++) {
       const next = `${desc}${lines[i]}\n`;
       if (next.length > 3300) { desc += `…and ${lines.length - i} more on the site.\n`; break; }
       desc = next;
     }
-    if (!mine.length) desc = "No bets settled since the last report.\n";
+    if (!lines.length) desc = "No bets settled since the last report.\n";
     const fields: Embed["fields"] = [];
     const checks = [...new Set(mine.map((r) => gameOf(r.market)).filter((x): x is number => Boolean(x)))].map((g) => {
       const c = closes.get(g), lb = lastBet.get(`${uid}|${g}`);
@@ -112,7 +123,7 @@ export async function postPayoutReport(a: {
     if (ob) fields.push({ name: "Still open (not counted yet)", value: `${ob.n} bet${ob.n === 1 ? "" : "s"}, ${n0(ob.cost)} Tickets staked` });
     const who = disc ? `<@${disc.id}>` : `${name} (no Discord linked)`;
     const cmd = net === 0 ? "Nothing to add or remove." : disc
-      ? `\`\`\`\n!${net > 0 ? "add" : "remove"}-money ${a.tickets.field} <@${disc.id}> ${Math.abs(net)}\n\`\`\``
+      ? payCommand(net, disc.id, a.tickets.field)
       : `${net > 0 ? "Add" : "Remove"} ${n0(Math.abs(net))} Tickets ${net > 0 ? "to" : "from"} ${name} by hand.`;
     cards.push({
       userId: uid, name, net, ids: mine.map((r) => r.id),
@@ -121,7 +132,7 @@ export async function postPayoutReport(a: {
         color: net > 0 ? GREEN_C : net < 0 ? 0xc62828 : BRAND,
         description: `${who}\n${desc}\n**Net: ${signed(net)} Tickets**\n${cmd}`,
         fields,
-        footer: { text: net === 0 ? "Nothing to apply" : "Not applied yet" },
+        footer: { text: net === 0 ? "Nothing to pay" : "Not paid yet" },
       },
     });
   }
@@ -136,13 +147,14 @@ export async function postPayoutReport(a: {
       url: `${APP_URL}/l/${a.slug}/markets/activity`,
       color: BRAND,
       description: (a.prizeMode ? [
-        `**Option B weekly prizes.** Each member's profit from their weekly chip balance for a finished game week was turned into a Ticket prize (steps of 500, up to the league's weekly cap; /prizerules). Run each command in UnbelievaBoat (or add the amount by hand), then tap **Applied**. Each week is paid once: applied lines never come back.`,
+        `**Option B weekly prizes.** One card per member who bet: every settled bet and its result in chips, the week's profit, and the Ticket prize it earned (steps of 500, up to the league's weekly cap; /prizerules).`,
+        `**Admins:** tap **Pay** on a card: it's marked paid and you get the \`/add-money\` command privately to copy and run. Each week is paid once: paid lines never come back.`,
       ] : [
-        `The bot doesn't move Tickets. For each member below, run the command in UnbelievaBoat (or add/remove the amount by hand), then tap **Applied**.`,
+        `**Admins:** tap **Pay** on a card: it's marked paid and you get the UnbelievaBoat command privately to copy and run.`,
         `Members' balances on the site already count these results, so nothing needs to wait on you.`,
       ]).concat([
         `**Kickoff check:** each card shows the kickoff on record and the member's last bet on that game. If a kickoff was wrong, run \`/verifykickoff team time\` with the real kickoff: bets placed after it are voided and the correction shows up in the next report.`,
-        cards.length ? `**${cards.length}** member${cards.length === 1 ? "" : "s"} · add **${n0(add)}** · remove **${n0(remove)}** Tickets in total.` : a.prizeMode ? "No prizes to pay: nobody finished a week with enough profit (the first tier is +1,100 chips)." : "Nobody bet since the last report.",
+        cards.length ? `**${cards.length}** member${cards.length === 1 ? "" : "s"} · add **${n0(add)}**${remove ? ` · remove **${n0(remove)}**` : ""} Tickets in total.` : a.prizeMode ? `Nobody bet that week.` : "Nobody bet since the last report.",
       ]).join("\n\n"),
       footer: { text: `Report ${reportKey} · posted ${fmtET(now)}` },
     }],
@@ -157,28 +169,123 @@ export async function postPayoutReport(a: {
   for (const c of cards) {
     await dc("POST", `/channels/${channelId}/messages`, {
       embeds: [c.embed], allowed_mentions: { parse: [] },
-      components: c.net === 0 ? [] : [{ type: 1, components: [appliedButton(reportKey, c.userId, false)] }],
+      components: c.net === 0 ? [] : [{ type: 1, components: payButtons(reportKey, c.userId, c.net) }],
     });
     await sleep(250);
   }
   return { state: { channelId, reportKey, since: now.toISOString() }, text: `Payouts report posted: ${cards.length} member${cards.length === 1 ? "" : "s"}, add ${n0(add)}, remove ${n0(remove)} Tickets.` };
 }
 
-const appliedButton = (key: string, userId: string, applied: boolean) => applied
-  ? { type: 2, style: 2, label: "Undo applied", custom_id: `mpu|${key}|${userId}` }
-  : { type: 2, style: 3, label: "Applied ✓", custom_id: `mpa|${key}|${userId}` };
+/** Bet line on an Option B card: pick, where, stake and result in chips. */
+function betLine(b: MySettled): string {
+  const icon = b.voided ? "⛔" : b.net > 0 ? "✅" : b.net < 0 ? "❌" : "↩️";
+  return `${icon} ${b.pick} · ${b.where} · staked ${n0(b.staked)} @ ${Math.round(b.price)}% · **${signed(b.net)}**`;
+}
+function weekNetLine(bets: MySettled[], firstTier: number, hasPrize: boolean): string {
+  const net = Math.round(bets.reduce((s, b) => s + b.net, 0));
+  const won = bets.filter((b) => b.net > 0).length, lost = bets.filter((b) => b.net < 0).length;
+  const tail = hasPrize ? "" : net > 0 && firstTier && net >= firstTier ? " · prize comes once every bet that week has settled"
+    : net > 0 && firstTier ? ` · no prize (first prize at +${n0(firstTier)})` : " · no prize";
+  return `**Week: ${won}-${lost}, ${signed(net)} chips**${tail}`;
+}
+/** UnbelievaBoat's slash command, the way the league runs it: /add-money target: @member amount: 7000 */
+function payCommand(net: number, discordId: string, field: "cash" | "bank") {
+  return `\`\`\`\n/${net > 0 ? "add" : "remove"}-money target: <@${discordId}> amount: ${Math.abs(net)}\n\`\`\`${field === "bank" ? "-# Tickets go in **bank** in this league: pick bank in the command.\n" : ""}`;
+}
 
-/** An admin tapped Applied (mpa) or Undo (mpu) on a member's card. Returns the message update (type 7). */
-export async function payoutButton(leagueId: string, customId: string, by: string, embeds: Embed[]) {
+/** Admin buttons on a card. The bot never touches UnbelievaBoat (Nick, 2026-12-08: "skip pairing unbelievaboat"). */
+const payButtons = (key: string, userId: string, net: number) => [
+  { type: 2, style: 3, label: `${net > 0 ? "Pay" : "Take"} ${n0(Math.abs(net))} Tickets`, emoji: { name: "🎟️" }, custom_id: `mpp|${key}|${userId}` },
+];
+const markRunButton = (key: string, userId: string) => ({ type: 2, style: 2, label: "I ran it ✓", custom_id: `mpa|${key}|${userId}` });
+const undoButton = (key: string, userId: string, label = "Undo (marks it unpaid)") => ({ type: 2, style: 2, label, custom_id: `mpu|${key}|${userId}` });
+const linesOf = (db: ReturnType<typeof supabaseAdmin>, leagueId: string, userId: string, key: string) =>
+  db.from("market_ledger").select("id, amount, applied_at, applied_by").eq("league_id", leagueId).eq("user_id", userId).eq("report_key", key);
+
+export type RunWatch = { leagueId: string; key: string; userId: string; adminId: string; channelId: string; since: number; token: string; amount: number; discordId: string | null };
+
+/** Pay (mpp): the card waits for the command and the admin gets it privately (`command`, alone in its message so
+ *  Copy Text copies exactly it); `watch` tells the route to look for UnbelievaBoat's reply (watchForRun).
+ *  I ran it (mpa): marks it paid by hand. Undo (mpu): back to unpaid. Returns the card update (type 7). */
+export async function payoutButton(leagueId: string, customId: string, by: string, embeds: Embed[], cfg?: TicketsConfig | null, ctx?: { adminId?: string; channelId?: string }): Promise<{ type: number; data: Record<string, unknown>; command?: string; watch?: RunWatch }> {
   const [kind, key, userId] = customId.split("|");
-  const apply = kind === "mpa";
   const db = supabaseAdmin();
-  let q = db.from("market_ledger").update(apply ? { applied_at: new Date().toISOString(), applied_by: by.slice(0, 64) } : { applied_at: null, applied_by: null })
-    .eq("league_id", leagueId).eq("user_id", userId).eq("report_key", key);
-  q = apply ? q.is("applied_at", null) : q.not("applied_at", "is", null);
-  const { error } = await q;
-  if (error) return { type: 4, data: { content: `Couldn't save that: ${error.message}`, flags: 1 << 6 } };
   const e = { ...(embeds[0] || {}) };
-  e.footer = { text: apply ? `✅ Applied by ${by} · ${fmtET(new Date())}` : "Not applied yet" };
-  return { type: 7, data: { embeds: [e], components: [{ type: 1, components: [appliedButton(key, userId, apply)] }], allowed_mentions: { parse: [] } } };
+  const now = new Date();
+  const { data: lines, error: le } = await linesOf(db, leagueId, userId, key);
+  if (le) return { type: 4, data: { content: `Couldn't read that card: ${le.message}`, flags: 1 << 6 } };
+  const open = (lines || []).filter((r) => !r.applied_at);
+  const amount = Math.round((lines || []).reduce((s, r) => s + Number(r.amount), 0));
+  const card = (footer: string, components: unknown[]) => ({ type: 7, data: { embeds: [{ ...e, footer: { text: footer } }], components: components.length ? [{ type: 1, components }] : [], allowed_mentions: { parse: [] } } });
+
+  if (kind === "mpu") {
+    const { error } = await db.from("market_ledger").update({ applied_at: null, applied_by: null }).in("id", (lines || []).map((r) => r.id));
+    if (error) return { type: 4, data: { content: `Couldn't save that: ${error.message}`, flags: 1 << 6 } };
+    return card("Not paid yet", payButtons(key, userId, amount || 1));
+  }
+  if (!open.length) return { type: 4, data: { content: "Already marked paid.", flags: 1 << 6 } };
+  if (kind === "mpa") {
+    const { error } = await db.from("market_ledger").update({ applied_at: now.toISOString(), applied_by: `${by} (by hand)`.slice(0, 64) }).in("id", open.map((r) => r.id)).is("applied_at", null);
+    if (error) return { type: 4, data: { content: `Couldn't save that: ${error.message}`, flags: 1 << 6 } };
+    return card(`✅ Paid · marked by ${by} · ${fmtET(now)}`, [undoButton(key, userId)]);
+  }
+  // mpp: wait for the command to be run
+  const disc = await discordOfUser(userId).catch(() => null);
+  const token = `waiting ${ctx?.adminId || "?"} ${now.getTime().toString(36)}`.slice(0, 64);
+  const { error } = await db.from("market_ledger").update({ applied_by: token }).in("id", open.map((r) => r.id)).is("applied_at", null);
+  if (error) return { type: 4, data: { content: `Couldn't save that: ${error.message}`, flags: 1 << 6 } };
+  const verb = amount > 0 ? "add" : "remove";
+  const command = disc
+    ? `/${verb}-money target: <@${disc.id}> amount: ${Math.abs(amount)}${cfg?.field === "bank" ? "\n-# Tickets go in bank in this league." : ""}\n-# Run it in this channel within 4 minutes and the card marks itself paid.`
+    : `${amount > 0 ? "Add" : "Remove"} ${n0(Math.abs(amount))} Tickets by hand (this member hasn't linked Discord with /connect), then tap **I ran it** on the card.`;
+  return {
+    ...card(`⏳ Waiting for /${verb}-money from ${by} in this channel · ${fmtET(now)}`, [markRunButton(key, userId), undoButton(key, userId, "Cancel")]),
+    command,
+    watch: disc && ctx?.adminId && ctx.channelId ? { leagueId, key, userId, adminId: ctx.adminId, channelId: ctx.channelId, since: now.getTime(), token, amount, discordId: disc.id } : undefined,
+  };
+}
+
+const DISCORD_EPOCH = BigInt(1420070400000);
+const snowflakeAt = (ms: number) => ((BigInt(ms) - DISCORD_EPOCH) << BigInt(22)).toString();
+type Msg = { id: string; author?: { id: string; bot?: boolean }; content?: string; embeds?: { title?: string; description?: string; fields?: { value: string }[] }[];
+  interaction?: { name?: string; user?: { id: string } }; interaction_metadata?: { name?: string; user?: { id: string } } };
+
+/** After Pay: watch the payouts channel for UnbelievaBoat's reply to the admin's /add-money (or /remove-money),
+ *  for up to ~4 minutes. A reply counts when it answers that admin's command of the right name; if the bot can
+ *  read the reply's text, the member's mention or the amount must be in it too. Each reply pays one card only.
+ *  Stops when the card is marked or cancelled some other way. Returns the card update, or null if nothing to change. */
+export async function watchForRun(w: RunWatch, embeds: Embed[], by: string): Promise<Record<string, unknown> | null> {
+  const db = supabaseAdmin();
+  const name = `${w.amount > 0 ? "add" : "remove"}-money`;
+  const after = snowflakeAt(w.since - 5_000);
+  const e = { ...(embeds[0] || {}) };
+  const amt = Math.abs(w.amount);
+  const deadline = Date.now() + 240_000;
+  while (Date.now() < deadline) {
+    await sleep(5_000);
+    const { data: lines } = await linesOf(db, w.leagueId, w.userId, w.key);
+    const mine = (lines || []).filter((r) => !r.applied_at && r.applied_by === w.token);
+    if (!mine.length) return null; // marked by hand, cancelled, or another Pay tap took over
+    const r = await dc("GET", `/channels/${w.channelId}/messages?after=${after}&limit=50`);
+    if (!r.ok) continue;
+    const msgs = (Array.isArray(r.data) ? (r.data as unknown as Msg[]) : []).sort((x, y) => (BigInt(x.id) < BigInt(y.id) ? -1 : 1));
+    for (const m of msgs) {
+      const meta = m.interaction_metadata || m.interaction;
+      const cmd = m.interaction?.name || m.interaction_metadata?.name || "";
+      if (!m.author?.bot || meta?.user?.id !== w.adminId || !cmd.split(" ")[0].endsWith(name)) continue;
+      const text = [m.content, ...(m.embeds || []).flatMap((x) => [x.title, x.description, ...(x.fields || []).map((f) => f.value)])].filter(Boolean).join(" ");
+      if (text && !(w.discordId && text.includes(w.discordId)) && !text.replace(/[,\s]/g, "").includes(String(amt))) continue; // readable, but about someone else
+      const { data: used } = await db.from("market_ledger").select("id").eq("league_id", w.leagueId).like("applied_by", `%msg ${m.id}%`).limit(1);
+      if (used?.length) continue; // that reply already paid another card
+      const now = new Date();
+      const { data: done } = await db.from("market_ledger").update({ applied_at: now.toISOString(), applied_by: `${by} · msg ${m.id}`.slice(0, 64) })
+        .in("id", mine.map((x) => x.id)).is("applied_at", null).eq("applied_by", w.token).select("id");
+      if (!done?.length) return null;
+      return { embeds: [{ ...e, footer: { text: `✅ Paid · ${by} ran /${name} · ${fmtET(now)}` } }], components: [{ type: 1, components: [undoButton(w.key, w.userId)] }], allowed_mentions: { parse: [] } };
+    }
+  }
+  // not seen: put the card back so it can be marked by hand or paid again
+  await db.from("market_ledger").update({ applied_by: null }).eq("league_id", w.leagueId).eq("user_id", w.userId).eq("report_key", w.key).is("applied_at", null).eq("applied_by", w.token);
+  return { embeds: [{ ...e, footer: { text: `Didn't see /${name} run here within 4 minutes. Ran it somewhere else? Tap I ran it. Otherwise tap Pay again.` } }],
+    components: [{ type: 1, components: [...payButtons(w.key, w.userId, w.amount || 1), markRunButton(w.key, w.userId)] }], allowed_mentions: { parse: [] } };
 }
