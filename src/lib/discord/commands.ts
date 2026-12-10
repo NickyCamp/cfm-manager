@@ -432,11 +432,12 @@ export const COMMANDS = [
   { name: "payouts", description: "Admins: post the payouts report now (normally posted after each advance)", ...SERVER_ONLY },
   {
     name: "verifykickoff",
-    description: "Admins: set a finished game's real kickoff; bets placed after it are voided",
+    description: "Admins: set a game's real kickoff any time; bets placed after it are voided once the game is final",
     ...SERVER_ONLY,
     options: [
       team(true),
-      { type: STRING, name: "time", description: "When it really kicked off, e.g. 9pm, sat 7pm, yesterday 8:30pm, 2h ago", required: true },
+      { type: STRING, name: "time", description: "When it really kicked off, e.g. 9pm, sat 7pm, yesterday 8:30pm, 2h ago (with date: just the time)", required: true },
+      { type: STRING, name: "date", description: "Exact date it kicked off, e.g. 12/9, dec 9 or 2026-12-09 (then time is the time of day)", required: false },
       { type: INTEGER, name: "week", description: "Week 1-18 (19 Wild Card … 22 Super Bowl); default: the team's latest finished game", required: false, min_value: 1, max_value: 22 },
       { type: STRING, name: "timezone", description: "Time zone you typed the time in (default Eastern)", required: false, choices: [{ name: "Eastern", value: "ET" }, { name: "Central", value: "CT" }, { name: "Mountain", value: "MT" }, { name: "Pacific", value: "PT" }] },
     ],

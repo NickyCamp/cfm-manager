@@ -43,7 +43,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
 import { DEFAULT_PRIZE_RULES, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
-import { kickoffProblem, parseKickoff, parseKickoffDate, parseKickoffPast, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
+import { kickoffProblem, parseKickoff, parseKickoffDate, parseKickoffPast, parseKickoffPastDate, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
 import { bookKey, discordOfUser, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels, marketGameOfChannel } from "./marketChannels";
 import { isLeagueAdmin, NOT_ADMIN } from "./admin";
@@ -1765,17 +1765,22 @@ async function verifyKickoffCmd(i: Interaction, lg: LinkedLeague, d: LeagueData,
   if (!t) return reply("No team by that name.");
   const wk = Number(opt(i, "week")) || 0;
   const g = wk ? gameInWeek(d, t, weekIndex(wk))
-    : [...d.games].filter((x) => x.stage === 1 && x.final && (x.home === t.id || x.away === t.id)).sort((a, b) => b.week - a.week)[0] || null;
-  if (!g) return reply(wk ? "That team has no game that week." : "That team has no finished game yet.");
+    : [...d.games].filter((x) => x.stage === 1 && (x.final || x.week <= d.season.week) && (x.home === t.id || x.away === t.id)).sort((a, b) => b.week - a.week)[0] || null;
+  if (!g) return reply(wk ? "That team has no game that week." : "That team has no game yet.");
   const tz = TIMEZONES[String(opt(i, "timezone") ?? "ET")] || TIMEZONES.ET;
-  const when = parseKickoffPast(String(opt(i, "time") ?? ""), tz);
-  if (!when) return reply("I couldn't read that time. Try `9pm`, `sat 7pm`, `yesterday 8:30pm` or `2h ago` (the real kickoff, in the last 3 weeks).");
+  const dateRaw = String(opt(i, "date") ?? "").trim();
+  const when = dateRaw ? parseKickoffPastDate(dateRaw, String(opt(i, "time") ?? ""), tz) : parseKickoffPast(String(opt(i, "time") ?? ""), tz);
+  if (!when) return reply(dateRaw ? "I couldn't read that date and time (it has to have already happened, within the last 3 weeks). Try `date:12/9 time:9pm` or `date:dec 9 time:8:30pm`." : "I couldn't read that time. Try `9pm`, `sat 7pm`, `yesterday 8:30pm`, `2h ago`, or pick a `date` (the real kickoff, in the last 3 weeks).");
   const tickets = Boolean(await ticketsConfig(lg.slug).catch(() => null));
   const who = i.member?.user || i.user;
   const r = await verifyKickoff({ leagueId: lg.id, season: d.season.year, d, book: marketBook(d), gameId: g.id, kickoff: when, tickets, prize: (await marketModeOf(lg.slug)).mode === "prize", by: { kind: "discord", id: who?.id || "", name: who?.global_name || who?.username || "Admin" } });
   if (!r.ok) return reply(r.error);
   const teams = new Map(d.teams.map((x) => [x.id, x]));
   const game = `${teams.get(g.away)?.abbr} @ ${teams.get(g.home)?.abbr}`;
+  if (!g.final) {
+    after(() => refreshGame(lg.slug, g.id).catch((e) => console.error("verifykickoff refresh", (e as Error).message)));
+    return reply(`✅ Kickoff for **${game}** set to **${fmtET(when)}** (verified). The game isn't final yet, so ${r.pending ? `**${r.pending} bet${r.pending === 1 ? " was" : "s were"} placed after it**; run \`/verifykickoff\` again once the game is final and synced to void ${r.pending === 1 ? "it" : "them"}` : "no bets were placed after it so far; run `/verifykickoff` again once it's final if any show up"}.`, false);
+  }
   if (!r.voided.length) return reply(`✅ Kickoff for **${game}** verified as **${fmtET(when)}**. No bets were placed after it.`, false);
   const names = await memberNames([...new Set(r.voided.map((v) => v.user_id))]);
   const lines = r.voided.slice(0, 15).map((v) => `• ${names.get(v.user_id) || "Member"}: ${v.kind === "buy" ? "bet" : "cancel"} ${Math.round(Number(v.qty))} ${v.side === "yes" ? "Yes" : "No"} (${v.market_key}) at ${fmtET(v.created_at)}`);
