@@ -484,7 +484,7 @@ export const FORCED_STATUS = "Forced result (admin): void, every stake comes bac
 
 /** Everything the book depends on. Same key = same book (the simulation's random numbers are seeded). */
 export function marketBookKey(d: LeagueData): string {
-  return `${d.builtAt}|${d.pulledAt}|${d.players.length}|${d.games.length}|${d.teams.map((t) => t.id).join(",")}|${JSON.stringify(d.awardResults || {})}|${JSON.stringify(d.suspended || {})}`;
+  return `${d.builtAt}|${d.pulledAt}|${d.players.length}|${d.games.length}|${d.teams.map((t) => t.id).join(",")}|${JSON.stringify(d.awardResults || {})}|${JSON.stringify(d.suspended || {})}|${d.propCal?.updatedAt || ""}`;
 }
 
 function remember(key: string, book: MarketBook) {

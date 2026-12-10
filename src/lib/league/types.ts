@@ -1,3 +1,4 @@
+import type { PropCalibration } from "./propCal";
 // The per-league data file the sync worker builds from each EA pull
 // (league-data/<slug>/data.json.gz) and the league pages read.
 // Money is in whole dollars. Ids are EA's.
@@ -144,6 +145,8 @@ export type LeagueData = {
   knownCaps?: Record<number, number>;
   /** The league's logged extensions and how far they sit from the contract-ask model (recommend.ts); added on load. */
   askCal?: AskCalibration;
+  /** Player-prop price calibration from settled lines (propCal.ts, leagues.settings.propCalibration). */
+  propCal?: PropCalibration | null;
   /** Madden's award winners for this season, entered by a commissioner (Admin page): market key →
    *  player id (team id for award-coy). Added on load from leagues.settings.awards[year]. */
   awardResults?: Record<string, string>;
