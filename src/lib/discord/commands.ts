@@ -245,6 +245,15 @@ export const COMMANDS = [
 
   { name: "marketchannels", description: "Admins: delete and rebuild the Markets category from scratch (payouts channel kept)", ...SERVER_ONLY },
   // Nick, 2026-12-08: "an admin can put in a game chat /voidbets and it voids all bets on that game so users get their chips back when it becomes a sim"
+  {
+    name: "repostvoids",
+    description: "Admins: re-post recent voids or admin payouts in #transactions, tagging each member",
+    ...SERVER_ONLY,
+    options: [
+      { type: INTEGER, name: "hours", description: "How far back to look (default 1, max 48)", required: false, min_value: 1, max_value: 48 },
+      { type: STRING, name: "match", description: "Only entries whose reason or admin name contains this, e.g. admin payout", required: false },
+    ],
+  },
   { name: "voidbets", description: "Admins: run in a game channel to void every bet on that game (stakes come back)", ...SERVER_ONLY },
   // Nick, 2026-12-08: "/suspendbet ... void all bets including that player individually and remove them from props for that week because they got suspended"
   {
