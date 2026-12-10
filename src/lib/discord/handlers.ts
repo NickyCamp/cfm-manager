@@ -1746,7 +1746,9 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
   if (!when) return reply("I couldn't read that time. Try `9pm`, `tomorrow 8:30pm`, `sat 7pm`, `in 45m` or `now` (within the next two weeks).");
   const who = i.member?.user || i.user;
   await setCloseTime(lg.id, d.season.year, g!.id, when, { kind: "discord", id: who?.id || "", name: who?.global_name || who?.username || "Discord user" });
-  await refreshGame(lg.slug, g!.id).catch(() => {});
+  // refresh the game channel after the reply goes out: it rebuilds the market book and edits every bet line, which can outlast the interaction
+  const gid = g!.id;
+  after(() => refreshGame(lg.slug, gid).catch((e) => console.error("kickoff refresh", (e as Error).message)));
   const now = when.getTime() <= Date.now() + 60_000;
   return reply(`${now ? "🔒 Betting is now **closed**" : "⏰ Betting closes"} on **${name(teams.get(g!.away))} at ${name(teams.get(g!.home))}**${now ? "" : ` at **${fmtET(when)}**`} (game and player-prop markets). Set by ${who?.global_name || who?.username}; logged publicly. ${url(`/markets/game-${g!.id}`)}`, false);
 }
