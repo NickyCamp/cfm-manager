@@ -208,14 +208,29 @@ async function leagueOverlays(slug: string, year: number): Promise<{ awards: Rec
 }
 
 /** EA's rank on an X-Factor ability isn't reliable (Escape Artist came through as
- *  Bronze), so an ability counts as X-Factor when it sits in the X-Factor slot
- *  (unlock overall 0) or is an X-Factor ability by definition. */
+ *  Bronze), so an ability counts as X-Factor when it is an X-Factor ability by
+ *  definition (the reference data's kind).
+ *
+ *  A slot's unlock overall of 0 is NOT enough on its own (2026-12-10: Sergio Hail's Nasty Streak and
+ *  Run Protector, both ordinary Bronze abilities, showed as X-Factor because their slots came through
+ *  with an overall of 0). It only counts for a title the reference data doesn't know, and only for
+ *  an X-Factor dev player, the only kind with an X-Factor slot. Everything else keeps EA's rank, which
+ *  the slot list still holds even where build.ts stored "X-Factor" on the ability. */
 function markXFactorAbilities(d: LeagueData) {
   for (const p of d.players) {
+    const isXF = (title: string, inXFSlot: boolean) => {
+      const ref = findAbility(title);
+      return ref ? ref.kind === "X-Factor" : inXFSlot && p.dev === 3;
+    };
     for (const a of p.abilities) {
-      if (a.tier === "X-Factor") continue;
-      if (p.slots?.some((s) => s.ovr === 0 && s.title === a.title) || findAbility(a.title)?.kind === "X-Factor") a.tier = "X-Factor";
+      const slot = p.slots?.find((s) => s.title === a.title);
+      if (isXF(a.title, slot?.ovr === 0 || a.tier === "X-Factor")) { a.tier = "X-Factor"; continue; }
+      if (a.tier === "X-Factor") a.tier = slot?.tier && slot.tier !== "X-Factor" ? slot.tier : "Bronze";
     }
-    for (const s of p.slots || []) if (s.ovr === 0 && s.title) s.tier = "X-Factor";
+    for (const s of p.slots || []) {
+      if (!s.title) continue;
+      if (isXF(s.title, s.ovr === 0)) s.tier = "X-Factor";
+      else if (s.tier === "X-Factor") s.tier = "Bronze";
+    }
   }
 }
