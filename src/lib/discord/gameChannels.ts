@@ -222,6 +222,29 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
   return `${isNew ? "Made" : "Refreshed"} **${catName}**: ${games.length} channel${games.length === 1 ? "" : "s"}${created ? ` (${created} new)` : ""}${updated ? `, ${updated} refreshed` : ""}. New channels tag both teams' roles (found ${roles.size} of ${d.teams.length} team roles${roles.size < d.teams.length ? `; missing: ${d.teams.filter((t) => !roles.has(t.id)).map((t) => t.name).slice(0, 12).join(", ")}` : ""}).${others ? ` ${others} other week${others === 1 ? "" : "s"} left as they are.` : ""} Use \`action:Remove\` with the week to delete a week's category.`;
 }
 
+/** Updates just one game's opening message in its /gamechannels channel (the kickoff line, records, score), e.g. right
+ *  after a kickoff is set. Does nothing when the game has no channel there. Never throws. */
+export async function refreshGameChannelMessage(slug: string, gameId: number): Promise<void> {
+  try {
+    const lg = await leagueBySlug(slug);
+    if (!lg || !process.env.DISCORD_BOT_TOKEN) return;
+    const all = readGameChannels(lg.settings?.gameChannels);
+    const gc = Object.values(all.weeks).map((w) => w.games[String(gameId)]).find((x) => x && x.messageId && !x.closedAt);
+    if (!gc?.messageId) return;
+    const d = await getLeagueData(slug);
+    const g = d?.games.find((x) => x.id === gameId);
+    if (!d || !g) return;
+    const teams = new Map(d.teams.map((t) => [t.id, t]));
+    const a = teams.get(g.away), h = teams.get(g.home);
+    if (!a || !h) return;
+    const ids = await managersByTeam(lg.id, d.teams);
+    const c = (await closeTimes(lg.id, d.season.year).catch(() => null))?.get(gameId);
+    await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [gameEmbed(slug, d, g, a, h, ids, c ? fmtET(c.closeAt) : undefined)], allowed_mentions: { parse: [] } });
+  } catch (e) {
+    console.error("game channel refresh", (e as Error).message);
+  }
+}
+
 /** /gamechannels action:Remove: deletes one week's category and its channels (the picked week, or this week). */
 export async function removeGameChannels(slug: string, pick?: { year?: number; week?: number }): Promise<string> {
   const lg = await leagueBySlug(slug);
