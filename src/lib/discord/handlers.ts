@@ -53,7 +53,7 @@ import { activeLinks, liveStatus, PLATFORM_NAME, streamUrl, type LiveInfo, type 
 import { AUDIT_KINDS, auditMessage, runAudit, type AuditKind } from "./audit";
 import { auditChannelsCmd, postAudit } from "./auditChannels";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
-import { removeGameChannels, syncGameChannels } from "./gameChannels";
+import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "./gameChannels";
 import { gameOfChannel, removeForce, setChoices, setForce, setGameChoicesFast } from "./forceResult";
 import { after } from "next/server";
 import { activityChannelsCmd } from "./activity";
@@ -1752,7 +1752,7 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
   await setCloseTime(lg.id, d.season.year, g!.id, when, { kind: "discord", id: who?.id || "", name: who?.global_name || who?.username || "Discord user" });
   // refresh the game channel after the reply goes out: it rebuilds the market book and edits every bet line, which can outlast the interaction
   const gid = g!.id;
-  after(() => refreshGame(lg.slug, gid).catch((e) => console.error("kickoff refresh", (e as Error).message)));
+  after(async () => { await refreshGameChannelMessage(lg.slug, gid); await refreshGame(lg.slug, gid).catch((e) => console.error("kickoff refresh", (e as Error).message)); });
   const now = when.getTime() <= Date.now() + 60_000;
   return reply(`${now ? "🔒 Betting is now **closed**" : "⏰ Betting closes"} on **${name(teams.get(g!.away))} at ${name(teams.get(g!.home))}**${now ? "" : ` at **${fmtET(when)}**`} (game and player-prop markets). Set by ${who?.global_name || who?.username}; logged publicly. ${url(`/markets/game-${g!.id}`)}`, false);
 }
@@ -1778,7 +1778,7 @@ async function verifyKickoffCmd(i: Interaction, lg: LinkedLeague, d: LeagueData,
   const teams = new Map(d.teams.map((x) => [x.id, x]));
   const game = `${teams.get(g.away)?.abbr} @ ${teams.get(g.home)?.abbr}`;
   if (!g.final) {
-    after(() => refreshGame(lg.slug, g.id).catch((e) => console.error("verifykickoff refresh", (e as Error).message)));
+    after(async () => { await refreshGameChannelMessage(lg.slug, g.id); await refreshGame(lg.slug, g.id).catch((e) => console.error("verifykickoff refresh", (e as Error).message)); });
     return reply(`✅ Kickoff for **${game}** set to **${fmtET(when)}** (verified). The game isn't final yet, so ${r.pending ? `**${r.pending} bet${r.pending === 1 ? " was" : "s were"} placed after it**; run \`/verifykickoff\` again once the game is final and synced to void ${r.pending === 1 ? "it" : "them"}` : "no bets were placed after it so far; run `/verifykickoff` again once it's final if any show up"}.`, false);
   }
   if (!r.voided.length) return reply(`✅ Kickoff for **${game}** verified as **${fmtET(when)}**. No bets were placed after it.`, false);
