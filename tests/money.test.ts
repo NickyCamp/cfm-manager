@@ -91,3 +91,18 @@ test("Players table: packed rows come back exactly", () => {
   const rows = Array.from({ length: 50 }, (_, i) => ({ id: i, n: `Name "${i}" \\`, cap: 750_000 + i, ps: i % 2 === 0, r: Array.from({ length: 56 }, (_, j) => (i + j * 7) % 100) }));
   assert.deepEqual(unpackRows(JSON.parse(JSON.stringify(packRows(rows)))), rows);
 });
+
+test("prop calibration: no change without data, nudges toward real hit rates, capped", async () => {
+  const { buildCalibration, calibrateP } = await import("../src/lib/league/propCal");
+  assert.equal(calibrateP(0.2, null), 0.2);
+  // 20% props that actually hit 35% of the time (200 lines): later 20% props open higher, but not all the way
+  const rows = Array.from({ length: 200 }, (_, i) => ({ p: 0.2, hit: i < 70 }));
+  const cal = buildCalibration(rows);
+  const after = calibrateP(0.2, cal);
+  assert.ok(after > 0.2 && after < 0.35, `20% → ${after}`);
+  // too few lines in a range: untouched
+  assert.equal(calibrateP(0.5, buildCalibration(Array.from({ length: 10 }, () => ({ p: 0.5, hit: true })))), 0.5);
+  // the nudge is capped (±0.35 log-odds)
+  const wild = calibrateP(0.2, buildCalibration(Array.from({ length: 5000 }, () => ({ p: 0.2, hit: true }))));
+  assert.ok(wild < 0.27, `capped: ${wild}`);
+});

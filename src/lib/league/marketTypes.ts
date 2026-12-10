@@ -28,6 +28,7 @@ export type Outcome = {
   model?: number;          // the simulation's chance, when members' trades have moved p
   net?: number;            // Yes minus No contracts bought by members
   liq?: number;            // how hard money moves this price (liquidityFor), for the in-browser preview
+  raw?: number;            // props: the model's chance before calibration (propCal.ts), when it was calibrated
   volume?: number;         // dollars traded
 };
 export type Market = {
