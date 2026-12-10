@@ -4,7 +4,7 @@ import { getLeagueDataWithNicknames as getLeagueData } from "@/lib/nicknameStore
 import { forgetLeagueData, getLeagueHistory, pastYears } from "@/lib/league/load";
 import { leagueShort, playerSeasons, seasonKey, seasonLabel, seasonLog, seasonRow, seasonsWithGames, totalsText, type SeasonRow } from "@/lib/league/playerSeasons";
 import { realSeasonList } from "@/lib/league/realStats";
-import type { LeagueData, Player, Team } from "@/lib/league/types";
+import type { Game, LeagueData, Player, Team } from "@/lib/league/types";
 import { devMark, devName, loadDevEmojis } from "@/lib/discord/devEmoji";
 import {
   capSeason,
@@ -21,6 +21,8 @@ import { amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupIma
 import { getPowerRankings } from "../league/power-load";
 import { renderPower, renderPowerTeam } from "./powerImage";
 import { renderBetBoard } from "./betBoardImage";
+import { getGameStakes, type GameStakes } from "@/lib/gameStakesLoad";
+import { stakesEmbed } from "./stakes";
 import { getBetBoard, getMySettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { fmtAmt, losers, unitName, type BetBoard, type BoardSort } from "@/lib/league/betBoard";
 import { findPerson, getRivalries } from "../league/rivalry-load";
@@ -372,6 +374,35 @@ async function leaderboardCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, u
     embeds: [{ title, url: link, color: loser ? 0xff4d63 : 0x2fd69c, footer, description: `${desc}\n${other}`, ...(file ? { image: { url: "attachment://leaderboard.png" } } : {}) }],
     ...(file ? { file } : {}),
   };
+}
+
+// /stakes (Nick, 2026-12-10): "if you post /stakes in a game chat it pulls that game's wager summary, or you can choose
+// a team and week to see past wager summaries for the game involving that team". Public, like the bets themselves.
+async function stakesCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (path?: string) => string, footer: Embed["footer"]): Promise<Message> {
+  const tv = opt(i, "team"), wq = opt(i, "week");
+  const hasTeam = tv != null && tv !== "", hasWeek = wq != null && wq !== "";
+  let g: Game | undefined;
+  if (hasTeam) {
+    const t = findTeam(d, tv);
+    if (!t) return reply("No team by that name.");
+    let stage = 1, week: number;
+    if (hasWeek) week = weekIndex(Number(wq));
+    else if (d.season.stage === 1) week = d.season.week;
+    else { const p = defaultScoresWeek(d); stage = p.stage; week = p.week; }
+    g = gameInWeek(d, t, week, stage) ?? undefined;
+    if (!g) return reply(`${teamLabel(t)} ${hasWeek ? `has no game in ${weekTitle(d, stage, week)}` : "has no game this week"} (a bye?). Try another \`week:\`.`);
+  } else if (hasWeek) {
+    return reply("Add a `team:` with the week: `/stakes team:Eagles week:8`. (Inside a game's channel, just `/stakes`.)");
+  } else {
+    const gid = gameOfChannel(lg, d, i.channel_id)?.id ?? (await marketGameOfChannel(lg.slug, i.channel_id));
+    g = gid != null ? d.games.find((x) => x.id === gid) : undefined;
+    if (!g) return reply("Run `/stakes` inside a game's channel, or pick a `team:` (and a `week:` for an earlier game): `/stakes team:Eagles week:8`.");
+  }
+  let st: GameStakes;
+  try { st = await getGameStakes({ leagueId: lg.id, slug: lg.slug, d, gameId: g.id }); }
+  catch (e) { console.error("stakes", (e as Error).message); return reply("Couldn't load the bets on that game right now. Try again in a minute."); }
+  const kick = (await closeTimes(lg.id, d.season.year).catch(() => null))?.get(g.id);
+  return { embeds: [stakesEmbed({ d, g, ...st, closeAt: kick?.closeAt, closeText: kick ? fmtET(kick.closeAt) : undefined, url: url(`/markets/game-${g.id}`), footer })] };
 }
 
 // /rivalry (Nick, 2026-12-07): one user vs every other user over the whole cycle (this league only), or two
@@ -1001,6 +1032,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "playoffs": return { embeds: [playoffsEmbed(d, url, footer)] };
     case "power": return powerCmd(i, lg, d, url, footer, base);
     case "leaderboard": return leaderboardCmd(i, lg, d, url, footer);
+    case "stakes": return stakesCmd(i, lg, d, url, footer);
     case "rivalry": return rivalryCmd(i, lg, d, footer);
     case "streamlink": return streamLinkCmd(i, lg, d, url);
     case "live": return liveCmd(i, lg, d);

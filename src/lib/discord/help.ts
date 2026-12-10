@@ -35,7 +35,7 @@ const GROUPS: [string, string[]][] = [
   ["💰 Cap", ["cap"]],
   ["📊 Games and stats", ["tws", "scores", "schedule", "streamlink", "live", "redzone", "standings", "playoffs", "power", "rivalry", "stats", "funfact", "sync"]],
   ["🔁 Trades", ["trade", "tradeblock"]],
-  ["🎟️ Markets", ["kickoff", "balance", "bets", "leaderboard"]],
+  ["🎟️ Markets", ["kickoff", "balance", "bets", "stakes", "leaderboard"]],
   ["🔎 Audits", ["audit"]],
   ["🃏 Packs", ["pack", "packs"]],
   ["🛠️ Server setup (Manage Server)", ["link", "unlink", "notify"]],
@@ -87,6 +87,7 @@ const TIPS: Record<string, string> = {
   activitychannels: "Makes the bot-only #activity-tracker-week, counting from the current week. Played games post after every sync; after each advance a wrap-up lists /set forces (the `activity` team gets a game played) and every other game, which counts as played for both users unless an admin sets Force Sim on it (a miss for both). Season totals stay at the top.",
   marketchannels: "Deletes and rebuilds the whole Markets category. Use /marketupdate to just refresh it.",
   bets: "Alone: your open bets, privately, with Cancel / Cash out buttons. show:Settled lists your settled bets (✅ won, ❌ lost, ↩️ void) with your record, net and any prize: this week by default, week: for another week this season, year: for a whole season, or both for one week of that season.",
+  stakes: "Run it inside a game's channel (a /gamechannels channel or its Markets channel) for that game's bets: where the money is on the game line, every game-line and prop bet with its stake, price and result, and who won or lost the most once it settles. Or pick a `team` (this week's game) and a `week` to look up any earlier game this season. Voided bets show as ↩️; cancelled ones aren't listed. Everyone in the channel sees the reply.",
   leaderboard: "Sort by the week's winnings (the latest week with results, or pick one with week), the season's, or all years. board:Loser board shows who's furthest down and the 10 worst single bets. Net = what came back minus what was bet; a bet counts once it settles (cancelled and voided bets don't count). Option B leagues also show the Ticket prizes won.",
   suspendbet: "Pick a player (and a week; default this week). Every player-prop bet on him that week is voided: open bets get their stake back, settled ones are reversed. He's pulled from that week's props (the next man up gets them) and nobody can bet his lines. If he'd have started, the odds adjust for new bets: his team's game line drops by how much worse his backup is (QB counts most), the backup is priced as the starter, and teammates' and opponents' props shift (a backup QB means fewer passing yards and more INTs). Bets already placed keep their price. lift:True takes it back; voided bets stay void. His award and leader futures aren't touched.",
   voidbets: "Run it inside the game's channel (a /gamechannels channel or its Markets channel). Every bet on that game, its game line and all its player props, is voided: open bets get their stake back, and bets that already settled are reversed (a win's payout is taken back, everyone gets their stake). Betting on the game closes. The bets stay in the public log, marked void.",
@@ -96,7 +97,7 @@ const TIPS: Record<string, string> = {
 const TOPIC_OF: Record<string, string> = {
   link: "setup", unlink: "setup", notify: "setup", gamechannels: "setup", set: "setup", activitychannels: "setup", marketchannels: "markets", marketupdate: "markets",
   tradechannels: "trades", transactionchannels: "setup", auditchannels: "audits", packchannels: "packs", betcap: "markets",
-  economy: "markets", payouts: "markets", verifykickoff: "markets", voidbets: "markets", repostvoids: "markets", suspendbet: "markets", kickoff: "markets", balance: "markets", bets: "markets", leaderboard: "markets",
+  economy: "markets", payouts: "markets", verifykickoff: "markets", voidbets: "markets", repostvoids: "markets", suspendbet: "markets", kickoff: "markets", balance: "markets", bets: "markets", stakes: "markets", leaderboard: "markets",
   trade: "trades", tradeblock: "trades", audit: "audits", pack: "packs", packs: "packs", myleague: "start", connect: "start",
   league: "lookups", schedule: "lookups", player: "lookups", cap: "lookups", tws: "lookups", stats: "lookups",
 };
@@ -194,6 +195,7 @@ function topicHelp(key: string): Embed | null {
       "**Prices are chances.** 40% means it happens about 4 times in 10. Prices move with what members bet, so betting early gets a better price.",
       "**To bet:** run `/connect` once, then tap a bet button in the Markets channels (or bet on the site's Markets tab).",
       "• `/balance`: what you have free to bet. `/bets`: your open bets, with Cancel / Cash out buttons; `/bets show:Settled` your settled bets (this week, or pick `week:` / `year:`)",
+      "• `/stakes`: the bets on a game. Run it in the game's channel, or add `team` (and `week`) for an earlier game",
       "• `/leaderboard sort board`: the betting leaderboard as a chart (week's, season's or all-time winnings), or the loser board",
       "• Game and prop bets can be cancelled until kickoff. Season-long bets (Super Bowl, divisions, awards) can be cashed out instead, less a small fee",
       "• Nobody can bet on their own game (either side) or against their own team",

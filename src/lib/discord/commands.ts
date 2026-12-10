@@ -168,6 +168,11 @@ const PLAIN = [
     { type: INTEGER, name: "week", description: "A week number (default: the latest week with results). Playoffs: 19-22", required: false, min_value: 1, max_value: 22 },
     { type: INTEGER, name: "season", description: "A season, e.g. 2028 (default: this season)", required: false, min_value: 2000, max_value: 2100 },
   ] },
+  // /stakes (Nick, 2026-12-10): the wagers on one game. In a game channel: that game. Or a team (and week) for any game this season.
+  { name: "stakes", description: "The bets on a game: run in a game channel, or pick a team (and week) for earlier games", ...ANYWHERE, options: [
+    { ...team(false), description: "A team: shows its game (this week unless you add a week)" },
+    { type: INTEGER, name: "week", description: "Week 1-18 (playoffs 19 WC, 20 Div, 21 Conf, 22 SB); needs a team", required: false, min_value: 1, max_value: 22 },
+  ] },
   // /rivalry (Nick, 2026-12-07): a user's record vs every other user this cycle (this league only), or two users
   // head to head with a chart. Sims aren't in the record; they're noted with an asterisk.
   { name: "rivalry", description: "A user's record vs every other user this cycle; pick a second user for their head-to-head chart", ...ANYWHERE, options: [
