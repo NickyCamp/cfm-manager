@@ -447,7 +447,9 @@ export const COMMANDS = [
     ...SERVER_ONLY,
     options: [
       team(false),
-      { type: STRING, name: "time", description: "e.g. 9pm, tomorrow 8:30pm, sat 7pm, in 45m, now", required: false },
+      { type: STRING, name: "time", description: "e.g. 9pm, tomorrow 8:30pm, sat 7pm, in 45m, now (with date: just the time, e.g. 8:30pm)", required: false },
+      { type: STRING, name: "date", description: "Exact date, e.g. 12/14, dec 14 or 2026-12-14 (then time is the time of day)", required: false },
+      { type: STRING, name: "week", description: "Which game: this week's (default) or next week's", required: false, choices: [{ name: "This week", value: "this" }, { name: "Next week", value: "next" }] },
       { type: STRING, name: "timezone", description: "Time zone you typed the time in (default Eastern)", required: false, choices: [{ name: "Eastern", value: "ET" }, { name: "Central", value: "CT" }, { name: "Mountain", value: "MT" }, { name: "Pacific", value: "PT" }] },
     ],
   },
