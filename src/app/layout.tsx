@@ -19,7 +19,7 @@ export const metadata: Metadata = {
   description: "A home for your Madden franchise league: standings, scores, cap space and contracts, synced from EA.",
   manifest: "/manifest.webmanifest",
   appleWebApp: { capable: true, title: "CFM Manager", statusBarStyle: "black-translucent" },
-  icons: { icon: "/icons/icon-192.png", apple: "/icons/apple-touch-icon.png" },
+  icons: { icon: [{ url: "/favicon.ico", sizes: "any" }, { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" }], apple: "/icons/apple-touch-icon.png" },
 };
 
 export const viewport: Viewport = {
@@ -37,7 +37,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <header className="site-head">
           <div className="wrap">
             <Link href={user ? "/dashboard" : "/"} className="brand">
-              <img src="/icons/mark.svg" alt="" width={30} height={30} />
+              <img src="/icons/mark.png" alt="" width={30} height={30} />
               CFM Manager
             </Link>
             <nav className="head-links" aria-label="Account">
