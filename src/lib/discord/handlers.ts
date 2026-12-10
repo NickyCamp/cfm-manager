@@ -742,6 +742,14 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       if (!n) return reply(`${head}\nThere were no bets on it.`, false);
       return reply([head, `${n} bet${n === 1 ? "" : "s"} voided; stakes come back${r.settled ? " (bets that had already settled were reversed: winnings taken back, stakes returned)" : ""}${r.tickets ? ". Tickets go in the next payouts report" : ""}:`, ...lines.slice(0, 40), lines.length > 40 ? `…and ${lines.length - 40} more` : ""].filter(Boolean).join("\n"), false);
     }
+    case "repostvoids": {
+      // 2026-12-09: an admin payout was written straight to the database, so nothing was posted in #transactions
+      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      const { repostVoids } = await import("./voidPosts");
+      const n = await repostVoids(lg.id, Number(opt(i, "hours")) || 1, String(opt(i, "match") ?? "").trim() || undefined);
+      return reply(n ? `Posted ${n} void/payout entr${n === 1 ? "y" : "ies"} in #transactions, tagging each member.` : "No matching entries in that time window.");
+    }
     case "suspendbet": {
       // Nick, 2026-12-08: a suspended player's prop bets for that week are voided and he's pulled from that week's props
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
