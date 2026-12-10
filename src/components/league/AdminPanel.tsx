@@ -160,7 +160,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
 
       <section className="panel mk-setup">
         <h3>Verify a kickoff <span className="muted small">(/verifykickoff)</span></h3>
-        <p className="muted small">For a finished game: enter when it really kicked off. Every bet and cancel on it placed at or after that time is voided (it stays in the trade log, marked VOID) and the correction goes in the next payouts report.</p>
+        <p className="muted small">Enter when a game really kicked off. For a game that isn't final yet this saves the kickoff and counts the late bets; run it again once the game is final to void them. Every bet and cancel on it placed at or after that time is voided (it stays in the trade log, marked VOID) and the correction goes in the next payouts report.</p>
         <form className="admin-row" onSubmit={(e) => { e.preventDefault(); run("verify", { action: "verify", gameId: Number(vGame), at: iso(vAt) }); }}>
           <select value={vGame} onChange={(e) => setVGame(e.target.value)} aria-label="Game">
             {data.finals.map((g) => <option key={g.id} value={g.id}>{g.name} ({g.kickoffText})</option>)}

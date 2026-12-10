@@ -40,7 +40,7 @@ import { randomInt } from "node:crypto";
 import { currentGame, edges, gameInWeek, gameLeaders, gameTable, sideTable, teamStats, weekIndex } from "./matchup";
 import { amnestyMoney, amnestyPlan, amnestyRecipe } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
-import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, hexColor, postToChannel, type AlertEvent, type Embed, type Message } from "./api";
+import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, clip, hexColor, postToChannel, type AlertEvent, type Embed, type Message } from "./api";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
@@ -1766,9 +1766,12 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
   };
   if (!tv) {
     if (timeRaw || dateRaw) return reply("Pick a team too, e.g. `/kickoff team:Bears time:9pm`.");
-    const week = d.games.filter((g) => g.stage === d.season.stage && g.week === d.season.week && g.home && g.away);
-    if (!week.length) return reply("No games this week.");
-    return reply(`**Kickoffs, ${d.season.title}**\n${week.map(line).join("\n")}\n${url("/markets?cat=games")}`, false);
+    const inWeek = (w: number) => d.games.filter((g) => g.stage === d.season.stage && g.week === w && g.home && g.away);
+    const week = inWeek(d.season.week), next = inWeek(d.season.week + 1);
+    if (!week.length && !next.length) return reply("No games this week.");
+    const parts = [`**Kickoffs, ${d.season.title}**`, week.length ? week.map(line).join("\n") : "No games this week."];
+    if (next.length) parts.push("**Next week** (use `week:next` to set one)", next.map(line).join("\n"));
+    return reply(`${clip(parts.join("\n"), 1800)}\n${url("/markets?cat=games")}`, false);
   }
   const t = findTeam(d, tv);
   if (!t) return reply("No team by that name.");
