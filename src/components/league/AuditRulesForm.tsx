@@ -62,7 +62,7 @@ export function AuditRulesForm({ slug, rules, titles }: { slug: string; rules: A
       </div>
       <p className="muted small">Preseason and the offseason are open; the playoffs are always closed.</p>
 
-      <h4>Games <span className="muted small">(user games only; simmed games are left out)</span></h4>
+      <h4>Games <span className="muted small">(user teams only; per-game rules skip simmed games, season totals count them)</span></h4>
       <div className="admin-row">
         <label>A player with <input inputMode="numeric" value={g.gameCatches} onChange={(e) => setG({ ...g, gameCatches: e.target.value })} /> + catches in a game can have at most <input inputMode="decimal" value={g.gameShare} onChange={(e) => setG({ ...g, gameShare: e.target.value })} /> % of his team&apos;s catches</label>
       </div>
