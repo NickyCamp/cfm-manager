@@ -43,7 +43,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
 import { DEFAULT_PRIZE_RULES, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
-import { kickoffProblem, parseKickoff, parseKickoffPast, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
+import { kickoffProblem, parseKickoff, parseKickoffDate, parseKickoffPast, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
 import { bookKey, discordOfUser, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels, marketGameOfChannel } from "./marketChannels";
 import { isLeagueAdmin, NOT_ADMIN } from "./admin";
@@ -1715,6 +1715,7 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
   if (!(await marketsShared())) return reply("League betting isn't switched on yet (the commissioner needs to run the markets setup in Supabase).");
   const tv = opt(i, "team");
   const timeRaw = String(opt(i, "time") ?? "").trim();
+  const dateRaw = String(opt(i, "date") ?? "").trim();
   const closes = await closeTimes(lg.id, d.season.year);
   const name = (t?: Team) => (t ? `${t.city} ${t.name}` : "TBD");
   const teams = new Map(d.teams.map((t) => [t.id, t]));
@@ -1724,16 +1725,18 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
     return `${teams.get(g.away)?.abbr ?? "?"} @ ${teams.get(g.home)?.abbr ?? "?"}: ${status}`;
   };
   if (!tv) {
-    if (timeRaw) return reply("Pick a team too, e.g. `/kickoff team:Bears time:9pm`.");
+    if (timeRaw || dateRaw) return reply("Pick a team too, e.g. `/kickoff team:Bears time:9pm`.");
     const week = d.games.filter((g) => g.stage === d.season.stage && g.week === d.season.week && g.home && g.away);
     if (!week.length) return reply("No games this week.");
     return reply(`**Kickoffs, ${d.season.title}**\n${week.map(line).join("\n")}\n${url("/markets?cat=games")}`, false);
   }
   const t = findTeam(d, tv);
   if (!t) return reply("No team by that name.");
-  const g = teamGameThisWeek(d, t.id);
+  const wk = String(opt(i, "week") ?? "this");
+  const g = teamGameThisWeek(d, t.id, wk === "next" ? 1 : 0) ?? (wk === "this" && !teamGameThisWeek(d, t.id) ? teamGameThisWeek(d, t.id, 1) : undefined);
   const problem = kickoffProblem(d, g);
   if (problem) return reply(problem);
+  if (dateRaw && !timeRaw) return reply("Add the time of day too, e.g. `/kickoff team:Bears date:12/14 time:8:30pm`.");
   if (!timeRaw) return reply(line(g!), false);
   const caller = await userForDiscord(userId(i)).catch(() => null);
   const denied = kickoffPermission({
@@ -1742,7 +1745,8 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
   });
   if (denied) return reply(caller ? denied : `${denied} If you run one of these teams, link your Discord first with /connect.`);
   const tz = TIMEZONES[String(opt(i, "timezone") ?? "ET")] || TIMEZONES.ET;
-  const when = parseKickoff(timeRaw, tz);
+  const when = dateRaw ? parseKickoffDate(dateRaw, timeRaw, tz) : parseKickoff(timeRaw, tz);
+  if (!when && dateRaw) return reply("I couldn't read that date and time (or it's in the past or more than two weeks out). Try `date:12/14 time:8:30pm`, `date:dec 14 time:8pm` or `date:2026-12-14 time:20:30`.");
   if (!when) return reply("I couldn't read that time. Try `9pm`, `tomorrow 8:30pm`, `sat 7pm`, `in 45m` or `now` (within the next two weeks).");
   const who = i.member?.user || i.user;
   await setCloseTime(lg.id, d.season.year, g!.id, when, { kind: "discord", id: who?.id || "", name: who?.global_name || who?.username || "Discord user" });
