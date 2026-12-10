@@ -1,25 +1,25 @@
 ---
 name: CFM Manager
-description: Front Office, Miami Vice colors — a night-purple league ledger under a cream league header band with a pink and teal stripe, with collectible player cards as the fun layer.
+description: Front Office, Miami Vice colors — a ocean-blue league ledger under a cream league header band with a pink and teal stripe, with collectible player cards as the fun layer.
 colors:
-  night: "#0d0817"
-  panel: "#160e26"
-  rail: "#20153a"
-  seam: "#2f1f4a"
+  night: "#0a1224"
+  panel: "#101b36"
+  rail: "#17264a"
+  seam: "#1d2b4f"
   cream: "#fff2ee"
-  lavender-dust: "#b9a6cc"
+  lavender-dust: "#b9c6e0"
   miami-teal: "#2de2d0"
   flamingo: "#ff5fa8"
   band: "#fdf1e7"
-  band-ink: "#1a0b2e"
+  band-ink: "#0e1a35"
   danger: "#ff7a85"
   ok: "#7ee787"
   warn: "#ffb547"
   trophy-gold: "#ffd54a"
 typography:
   display:
-    fontFamily: "Big Shoulders Display, Barlow Condensed, Arial Narrow, system-ui, sans-serif"
-    fontWeight: 900
+    fontFamily: "Josefin Sans, Barlow Condensed, Arial Narrow, system-ui, sans-serif"
+    fontWeight: 700
   body:
     fontFamily: "IBM Plex Sans, system-ui, -apple-system, Segoe UI, sans-serif"
     fontSize: "17px"
@@ -36,7 +36,7 @@ rounded:
 
 **Creative North Star: "Front Office", in Miami Vice colors**
 
-The league runs from a ledger. The page is night purple, panels are flat plates with a hairline seam, and tables are ruled like a cap sheet: a cream rule over the head, thin rules between rows. Over it sits one loud thing, the league header: a cream "white suit" band with the league name set huge in Big Shoulders Display, and a flamingo-pink and teal stripe along its bottom edge. Everything below the stripe is quiet so the numbers read first.
+The league runs from a ledger. The page is ocean blue, panels are flat plates with a hairline seam, and tables are ruled like a cap sheet: a cream rule over the head, thin rules between rows. Over it sits one loud thing, the league header: a cream "white suit" band with the league name set huge in Josefin Sans, and a flamingo-pink and teal stripe along its bottom edge. Everything below the stripe is quiet so the numbers read first.
 
 Teal means "act here" or "you are here" (primary buttons, active chips and segments, focus, links, sort arrows). Always put dark ink on a teal fill, or use teal as small text on a dark surface. Flamingo pink is decorative only: the stripe under the band and brand marks. Never use pink for actions.
 
@@ -44,7 +44,7 @@ The site must never read as a cluttered sportsbook. Markets show odds as plain n
 
 **Key Characteristics:**
 - Dark body (`color-scheme: dark`) with one light exception: the league header band.
-- Big Shoulders Display for names and big numbers; IBM Plex Sans for reading and tables (tabular figures by default).
+- Josefin Sans for names and big numbers; IBM Plex Sans for reading and tables (tabular figures by default).
 - Flat plates: panels 10px, controls 6px, chips and tags 4px. No glows, no gradient washes, no panel shadows.
 - Player cards are the expressive exception and keep Barlow Condensed lettering and their foil.
 
@@ -62,10 +62,10 @@ CSS tokens keep their older names (`--field`, `--paper`, `--chalk`, `--goalpost`
 
 ## Typography
 
-- **Display:** Big Shoulders Display 900 for h1 and the league name, 800 for h2/h3, stat numbers, tabs and week chips.
+- **Display:** Josefin Sans 700 (its heaviest weight) for h1, h2, h3, the league name, stat numbers, tabs and week chips, with slightly open letter-spacing.
 - **Body:** IBM Plex Sans 400/500/600 for text, table cells and labels.
 - **Card lettering:** Barlow Condensed via `--card-display`, used only inside player cards and Discord card images. Cinzel, Bebas Neue, Oswald, Teko and Graduate stay card-only.
-- Big Shoulders has proportional digits: use Plex (tabular) for any number in a column.
+- Josefin digits are proportional: use Plex (tabular) for any number in a column.
 
 ## Layout
 
@@ -80,8 +80,8 @@ Flat. Depth is Night → Panel → Rail with 1px Seam borders. Shadows are only 
 - **Buttons:** 48px, 6px radius. Primary is flat teal with dark text; quiet is a Seam outline.
 - **Chips, tags, segments, week chips:** 4px plates; the active one fills teal with dark text.
 - **Tables:** cream 3px top rule on the panel, Dust headers over a thin rule, tfoot totals ruled.
-- **Stat tile:** Dust label over a 2.15rem Big Shoulders number.
-- **League header:** cream band, 900-weight league name, season line in display type, outlined tool chips, tab nav with a 4px Band Ink underline on the current page, pink and teal stripe along the bottom (`.league-head::after`).
+- **Stat tile:** Dust label over a 2.15rem Josefin Sans number.
+- **League header:** cream band, 700-weight league name, season line in display type, outlined tool chips, tab nav with a 4px Band Ink underline on the current page, pink and teal stripe along the bottom (`.league-head::after`).
 - **Site header:** solid Night bar, hairline seam, sticky.
 - **Player card:** unchanged (5:7, foil by dev trait, holo on the site only).
 

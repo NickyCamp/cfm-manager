@@ -1066,7 +1066,7 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .league-head { background: var(--band); color: var(--band-ink); border-bottom: 0; position: relative; }
 .league-head::after { content: ""; display: block; height: 8px; background: linear-gradient(180deg, var(--pink) 0 4px, var(--field) 4px 8px); }
 .league-head :focus-visible { outline-color: var(--band-ink); }
-.league-head .wrap { padding-top: 18px; }
+.league-head .wrap { padding-top: 28px; }
 .league-title h1 { font: 900 clamp(2.9rem, 11vw, 5.6rem)/0.88 var(--display); letter-spacing: -0.005em; color: var(--band-ink); margin: 0; }
 .league-sub { color: var(--band-soft); margin-top: 10px; gap: 4px 18px; }
 .league-sub .dot-sep { display: none; }
