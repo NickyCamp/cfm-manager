@@ -10,7 +10,7 @@ import fs from "node:fs";
 import { storageObject } from "@/lib/storageCache";
 import { supabaseAdmin, supabaseUser } from "@/lib/supabase/server";
 import type { LeagueData } from "./types";
-import { findAbility } from "./abilities";
+import { abilityKey, eligibleAbilities, findAbility } from "./abilities";
 import { KNOWN_LEAGUE_CAPS, leagueCap, projectedLeagueCap, CAP_GROWTH_PER_YEAR } from "./cap";
 import { askCalibration, loggedExtensions } from "./recommend";
 import { attachRestructures, type LeagueHistory } from "./history";
@@ -214,8 +214,12 @@ async function leagueOverlays(slug: string, year: number): Promise<{ awards: Rec
  *  A slot's unlock overall of 0 is NOT enough on its own (2026-12-10: Sergio Hail's Nasty Streak and
  *  Run Protector, both ordinary Bronze abilities, showed as X-Factor because their slots came through
  *  with an overall of 0). It only counts for a title the reference data doesn't know, and only for
- *  an X-Factor dev player, the only kind with an X-Factor slot. Everything else keeps EA's rank, which
- *  the slot list still holds even where build.ts stored "X-Factor" on the ability. */
+ *  an X-Factor dev player, the only kind with an X-Factor slot.
+ *
+ *  Bronze/Silver/Gold: EA doesn't export a usable tier (Nick, 2026-12-10: every non-X-Factor ability showed
+ *  as bronze, Jalen Milroe's included), and Madden sets an ability's tier from the player's ratings anyway.
+ *  So a held ability's tier is the best tier he meets the requirements for, the same check the Abilities
+ *  pages use (eligibleAbilities). Where that can't say (no ratings, no slot data), EA's value or Bronze stays. */
 function markXFactorAbilities(d: LeagueData) {
   for (const p of d.players) {
     const isXF = (title: string, inXFSlot: boolean) => {
@@ -231,6 +235,11 @@ function markXFactorAbilities(d: LeagueData) {
       if (!s.title) continue;
       if (isXF(s.title, s.ovr === 0)) s.tier = "X-Factor";
       else if (s.tier === "X-Factor") s.tier = "Bronze";
+    }
+    if (p.ratings && p.slots?.length && p.abilities.some((a) => a.tier !== "X-Factor")) {
+      const best = new Map(eligibleAbilities(p).filter((e) => e.tier !== "Single").map((e) => [e.ability.key, e.tier as string]));
+      for (const a of p.abilities) { const t = a.tier !== "X-Factor" && best.get(abilityKey(a.title)); if (t) a.tier = t; }
+      for (const s of p.slots) { const t = s.title && s.tier !== "X-Factor" && best.get(abilityKey(s.title)); if (t) s.tier = t; }
     }
   }
 }
