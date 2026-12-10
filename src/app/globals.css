@@ -10,27 +10,27 @@
    the main action. Token names are older (field, chalk, goalpost) and kept so
    every page picks the new palette up. */
 :root {
-  /* Front Office, Miami Vice colors (2026-12-10): night-purple body, a cream league band with a pink and teal
+  /* Front Office, Miami Vice colors (2026-12-10): ocean-blue body, a cream league band with a pink and teal
      stripe under it, teal for every action. Token names are older (field, chalk, goalpost) and kept so
      every page picks the palette up. */
-  --night: #0d0817;          /* page */
+  --night: #0a1224;          /* page */
   --field: #2de2d0;          /* accent: Miami teal. Fill with dark ink on top, or small text on any dark surface */
-  --field-deep: #1a0b2e;     /* league header base (dark pages) */
+  --field-deep: #0e1a35;     /* league header base (dark pages) */
   --arc: #2de2d0;
-  --chalk: #0d0817;          /* page (alias) */
-  --paper: #160e26;          /* panels */
-  --rail: #20153a;           /* raised / hover */
+  --chalk: #0a1224;          /* page (alias) */
+  --paper: #101b36;          /* panels */
+  --rail: #17264a;           /* raised / hover */
   --ink: #fff2ee;            /* cream */
-  --ink-soft: #b9a6cc;       /* dust: 7:1 on panels */
-  --line: #2f1f4a;           /* seams */
+  --ink-soft: #b9c6e0;       /* dust: 7:1 on panels */
+  --line: #1d2b4f;           /* seams */
   --goalpost: #2de2d0;       /* primary action + focus */
   --field-text: #2de2d0;
-  --goalpost-ink: #0d0817;
-  --on-accent: #0d0817;      /* text on a teal fill */
+  --goalpost-ink: #0a1224;
+  --on-accent: #0a1224;      /* text on a teal fill */
   --accent-grad: #2de2d0;    /* flat on purpose: no gradient washes */
   --pink: #ff5fa8;           /* decorative only: the stripe under the league band */
   --band: #fdf1e7;           /* the cream header band */
-  --band-ink: #1a0b2e;
+  --band-ink: #0e1a35;
   --band-soft: #7a5a73;      /* 5.3:1 on the band */
   --danger: #ff7a85;
   --ok: #7ee787;
@@ -39,7 +39,7 @@
   --radius-panel: 10px;
   --radius-chip: 4px;
   --gutter: 16px;
-  --display: "Big Shoulders Display", "Barlow Condensed", "Arial Narrow", system-ui, sans-serif;
+  --display: "Josefin Sans", "Barlow Condensed", system-ui, sans-serif;
   --card-display: "Barlow Condensed", "Arial Narrow", system-ui, sans-serif; /* player cards keep their own lettering */
   --text: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   color-scheme: dark;
@@ -133,7 +133,7 @@ input:focus, textarea:focus { border-color: var(--field); outline: none; box-sha
   overflow: hidden;
 }
 .hero-grid { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 40px; align-items: center; }
-.hero p { font-size: 1.15rem; color: #b9a6cc; }
+.hero p { font-size: 1.15rem; color: #b9c6e0; }
 .hero-actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 24px; }
 .hero .btn-quiet { color: #fff2ee; }
 
@@ -214,13 +214,13 @@ input:focus, textarea:focus { border-color: var(--field); outline: none; box-sha
 .league-head { background: var(--field-deep); color: #fff2ee; }
 .league-head .wrap { padding-top: 16px; }
 .league-title h1 { font-size: clamp(1.8rem, 5vw, 2.4rem); margin: 0; }
-.league-sub { color: #b9a6cc; font-size: 0.92rem; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.league-sub { color: #b9c6e0; font-size: 0.92rem; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dot-sep { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: 0.6; }
 .league-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; }
 .league-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 4px; max-width: 700px; }
 .league-tools a { padding: 6px 12px; border-radius: var(--radius-chip); border: 1px solid var(--line); background: var(--rail); color: var(--ink-soft);
   text-decoration: none; font: 700 0.95rem var(--display); letter-spacing: 0.01em; white-space: nowrap; }
-.league-tools a:hover { color: var(--ink); border-color: #4a3866; }
+.league-tools a:hover { color: var(--ink); border-color: #34476e; }
 .league-tools a[aria-current="page"] { background: var(--accent-grad); border-color: transparent; color: var(--on-accent); }
 .league-tools-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin-top: 4px; max-width: 700px; }
 .league-tools-wrap .league-tools { margin-top: 0; }
@@ -234,7 +234,7 @@ input:focus, textarea:focus { border-color: var(--field); outline: none; box-sha
 .league-nav { display: flex; gap: 2px; margin-top: 12px; overflow-x: auto; scrollbar-width: none; }
 .league-nav::-webkit-scrollbar { display: none; }
 .league-nav a {
-  color: #b9a6cc; text-decoration: none; font: 700 1.05rem var(--display); letter-spacing: 0.01em;
+  color: #b9c6e0; text-decoration: none; font: 700 1.05rem var(--display); letter-spacing: 0.01em;
   padding: 10px 14px 12px; border-bottom: 4px solid transparent; white-space: nowrap;
 }
 .league-nav a:hover { color: #fff; }
@@ -1058,7 +1058,7 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .btn-primary:hover { background: #6af0e2; filter: none; }
 .btn-quiet { border-color: var(--line); }
 .pcard-flip { background: var(--rail); border-color: var(--line); color: var(--ink); }
-.pcard-flip:hover { border-color: #4a3866; }
+.pcard-flip:hover { border-color: #34476e; }
 .btn-link { color: #2de2d0; }
 
 /* League header: the one bold moment. A cream band with a pink and teal
@@ -1075,18 +1075,18 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .league-nav a { color: var(--band-soft); font: 800 1.2rem var(--display); padding: 10px 14px 12px; border-bottom: 4px solid transparent; }
 .league-nav a:hover { color: var(--band-ink); }
 .league-nav a[aria-current="page"] { color: var(--band-ink); border-image: none; border-bottom: 4px solid var(--band-ink); }
-.league-tools a { background: transparent; border: 1px solid rgba(26,11,46,.32); color: var(--band-ink); font: 800 1rem var(--display); }
-.league-tools a:hover { background: rgba(26,11,46,.08); border-color: var(--band-ink); color: var(--band-ink); }
+.league-tools a { background: transparent; border: 1px solid rgba(10,18,36,.32); color: var(--band-ink); font: 800 1rem var(--display); }
+.league-tools a:hover { background: rgba(10,18,36,.08); border-color: var(--band-ink); color: var(--band-ink); }
 .league-tools a[aria-current="page"] { background: var(--band-ink); border-color: var(--band-ink); color: var(--band); }
 .commish-label { color: var(--band-soft); }
 .league-head .btn-link { color: var(--band-ink); font-weight: 600; }
-.league-menu-btn { background: transparent !important; border-color: rgba(26,11,46,.4) !important; color: var(--band-ink) !important; }
-.league-menu a { background: rgba(26,11,46,.07) !important; color: var(--band-ink) !important; }
+.league-menu-btn { background: transparent !important; border-color: rgba(10,18,36,.4) !important; color: var(--band-ink) !important; }
+.league-menu a { background: rgba(10,18,36,.07) !important; color: var(--band-ink) !important; }
 .league-menu a[aria-current="page"] { background: var(--band-ink) !important; color: var(--band) !important; }
 
 /* Surfaces: thin seam + a faint top highlight instead of shadows. */
 .panel, .tile, .game-card, .outlook-card, .art-editor, .notice, .capsheet { background: var(--paper); border: 1px solid var(--line); box-shadow: none; }
-.game-card:hover { border-color: #4a3866; }
+.game-card:hover { border-color: #34476e; }
 .tile-label, .oc-label { color: var(--ink-soft); }
 .tile-value, .oc-space { color: #fff; letter-spacing: -0.01em; }
 
@@ -1119,13 +1119,13 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .ticker { background: var(--paper); border: 1px solid var(--line); border-bottom: 0; box-shadow: inset 0 -2px 0 0 var(--field); }
 .ticker-badge { background: var(--field); color: var(--on-accent); }
 .tk-tag.lead { background: var(--accent-grad); color: var(--on-accent); }
-.binder-page { background: linear-gradient(160deg, #1b1230, #120a20); border: 1px solid var(--line); }
-.binder-page::before { background: radial-gradient(circle at 11px 50%, var(--night) 0 5px, rgba(45, 226, 208,.4) 5.5px 6.5px, transparent 7px) 0 0 / 22px 72px repeat-y, #0a0614; }
+.binder-page { background: linear-gradient(160deg, #0f1a33, #0b1429); border: 1px solid var(--line); }
+.binder-page::before { background: radial-gradient(circle at 11px 50%, var(--night) 0 5px, rgba(45, 226, 208,.4) 5.5px 6.5px, transparent 7px) 0 0 / 22px 72px repeat-y, #060d1c; }
 .cap-gauge { background: var(--rail); }
-.toast { background: #251a3c; border: 1px solid rgba(45, 226, 208,.55); }
+.toast { background: #18274a; border: 1px solid rgba(45, 226, 208,.55); }
 .toast.error { background: #3a1830; border-color: rgba(255,77,99,.6); }
 .hold-btn { background: transparent; }
-.flap-tile { background: linear-gradient(180deg, #2a1f45 0 49%, #1c1330 51% 100%); }
+.flap-tile { background: linear-gradient(180deg, #1d2c50 0 49%, #0f1b36 51% 100%); }
 .site-foot { border-top-color: var(--line); }
 .hero { background: var(--night); border-bottom: 1px solid var(--line); }
 .steps li { border-top-color: var(--field); }
@@ -1839,7 +1839,7 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .pr-tier { font: 700 0.85rem var(--display); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-soft); padding: 16px 4px 6px; }
 .pr-row { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 6px; overflow: hidden;
   background-image: linear-gradient(90deg, color-mix(in srgb, var(--tc) 22%, transparent), transparent 38%); }
-.pr-row[open] { border-color: #4a3866; }
+.pr-row[open] { border-color: #34476e; }
 .pr-row summary { list-style: none; cursor: pointer; display: grid; grid-template-columns: 40px 40px minmax(180px, 1fr) minmax(210px, 300px) 120px 54px; align-items: center; gap: 10px; padding: 9px 14px 9px 10px; }
 .pr-row summary::-webkit-details-marker { display: none; }
 .pr-row summary:hover { background-color: rgba(45, 226, 208,.06); }
@@ -2003,18 +2003,18 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 
 
 /* ================= Front Office identity (2026-12-10) =================
-   Type: Big Shoulders Display (stadium-signage condensed) for names and numbers,
+   Type: Josefin Sans (1920s deco geometric, South Beach) for names and numbers,
    IBM Plex Sans for reading and tables (tabular figures by default).
    Structure: flat plates with a hairline seam, squarer chips, ledger-ruled tables.
    Only the league header band and the ruler under it are loud. */
-h1 { font-weight: 900; letter-spacing: -0.005em; line-height: 0.92; font-size: clamp(2.8rem, 8.5vw, 4.75rem); }
-h2 { font-weight: 800; line-height: 0.98; font-size: clamp(1.95rem, 4.6vw, 2.7rem); }
-h3 { font-weight: 800; line-height: 1; font-size: 1.55rem; }
-.brand { font-weight: 900; font-size: 1.7rem; letter-spacing: 0; }
+h1 { font-weight: 700; letter-spacing: 0.03em; line-height: 1; font-size: clamp(2.6rem, 7.5vw, 4.25rem); }
+h2 { font-weight: 700; letter-spacing: 0.02em; line-height: 1.05; font-size: clamp(1.8rem, 4.2vw, 2.4rem); }
+h3 { font-weight: 700; letter-spacing: 0.01em; line-height: 1.1; font-size: 1.4rem; }
+.brand { font-weight: 700; font-size: 1.5rem; letter-spacing: 0.04em; }
 .brand img { border-radius: 8px; }
 .head-links a, .head-links button { font-weight: 500; border-radius: var(--radius-control); }
 .btn { border-radius: var(--radius-control); font-weight: 600; letter-spacing: 0; }
-.btn-quiet { border-color: #4a3866; }
+.btn-quiet { border-color: #34476e; }
 .btn-quiet:hover { border-color: var(--ink); }
 .panel, .tile, .game-card, .outlook-card, .mk-card { border-radius: var(--radius-panel); }
 .hero p { color: var(--ink-soft); }
@@ -2030,9 +2030,9 @@ h3 { font-weight: 800; line-height: 1; font-size: 1.55rem; }
 
 /* Ledger tables: a chalk rule over the head, hairlines between rows, totals double-ruled. */
 .panel.tbl-wrap { border-top: 3px solid var(--ink); border-radius: var(--radius-control) var(--radius-control) var(--radius-panel) var(--radius-panel); }
-.tbl th { font: 600 0.78rem var(--text); color: var(--ink-soft); border-bottom: 1px solid #4a3866; }
+.tbl th { font: 600 0.78rem var(--text); color: var(--ink-soft); border-bottom: 1px solid #34476e; }
 .tbl caption { font: 800 1.4rem var(--display); }
-.tbl td { border-bottom-color: #2a1d45; }
+.tbl td { border-bottom-color: #1e2d52; }
 
 /* Navigation inside pages: chalk underline on a hairline, like the cap sheet's own tabs. */
 .tabs a { font-family: var(--display); font-weight: 800; font-size: 1.15rem; }
@@ -2045,5 +2045,5 @@ h3 { font-weight: 800; line-height: 1; font-size: 1.55rem; }
 .gc-name, .team-link { font-weight: 600; }
 
 /* Soft glows retired: focus, toasts and menus use hairlines and plain shadows. */
-.toast { border-color: #4a3866; }
+.toast { border-color: #34476e; }
 ::selection { background: rgba(45, 226, 208, .35); }
