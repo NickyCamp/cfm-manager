@@ -1,18 +1,19 @@
 ---
 name: CFM Manager
-description: Front Office — an oxblood-black league ledger under a chalk-white league header band, with collectible player cards as the fun layer.
+description: Front Office, Miami Vice colors — a night-purple league ledger under a cream league header band with a pink and teal stripe, with collectible player cards as the fun layer.
 colors:
-  oxblood-black: "#0e090b"
-  leather: "#171013"
-  rail: "#21171b"
-  seam: "#35252b"
-  chalk: "#f3ece6"
-  dust: "#b3a29a"
-  ice: "#8fd0ff"
-  band-ink: "#1c0c12"
-  band-dust: "#6e5a55"
-  danger: "#ff6378"
-  ok: "#3ddc97"
+  night: "#0d0817"
+  panel: "#160e26"
+  rail: "#20153a"
+  seam: "#2f1f4a"
+  cream: "#fff2ee"
+  lavender-dust: "#b9a6cc"
+  miami-teal: "#2de2d0"
+  flamingo: "#ff5fa8"
+  band: "#fdf1e7"
+  band-ink: "#1a0b2e"
+  danger: "#ff7a85"
+  ok: "#7ee787"
   warn: "#ffb547"
   trophy-gold: "#ffd54a"
 typography:
@@ -33,11 +34,11 @@ rounded:
 
 ## Overview
 
-**Creative North Star: "Front Office"**
+**Creative North Star: "Front Office", in Miami Vice colors**
 
-The league runs from a ledger. The page is oxblood-black, panels are flat leather plates with a hairline seam, and tables are ruled like a cap sheet: a chalk rule over the head, thin rules between rows. Over it all sits one loud thing, the league header: a chalk-white band with the league name set huge in Big Shoulders Display and a yard-line ruler along its bottom edge. Everything below the ruler is quiet so the numbers read first.
+The league runs from a ledger. The page is night purple, panels are flat plates with a hairline seam, and tables are ruled like a cap sheet: a cream rule over the head, thin rules between rows. Over it sits one loud thing, the league header: a cream "white suit" band with the league name set huge in Big Shoulders Display, and a flamingo-pink and teal stripe along its bottom edge. Everything below the stripe is quiet so the numbers read first.
 
-One accent, ice blue, means "act here" or "you are here" (primary buttons, active chips and segments, focus, links, sort arrows). It is always used with dark ink on top of a fill, or as small text on a dark surface (11:1).
+Teal means "act here" or "you are here" (primary buttons, active chips and segments, focus, links, sort arrows). Always put dark ink on a teal fill, or use teal as small text on a dark surface. Flamingo pink is decorative only: the stripe under the band and brand marks. Never use pink for actions.
 
 The site must never read as a cluttered sportsbook. Markets show odds as plain numbers in tables and tiles.
 
@@ -49,14 +50,15 @@ The site must never read as a cluttered sportsbook. Markets show odds as plain n
 
 ## Colors
 
-- **Oxblood Black** page, **Leather** panels, **Rail** raised/hover and inputs, **Seam** every border.
-- **Chalk** primary text and the header band; **Dust** secondary text (7:1 on Leather).
-- **Ice** the single accent. Fill with Oxblood Black text on top.
-- **Band Ink / Band Dust** text on the chalk band (16:1 / 5.5:1).
-- **Status:** Danger, OK, Warn for state only; Trophy Gold for reward moments only.
+- **Night** page, **Panel** panels, **Rail** raised/hover and inputs, **Seam** every border.
+- **Cream** primary text; **Lavender Dust** secondary text (8:1 on Panel).
+- **Miami Teal** the single action accent (12:1 against Night). Fill with Night text on top.
+- **Flamingo** decorative stripe only.
+- **Band / Band Ink** the cream header band and its text (16:1), with a dusty-mauve secondary text (5.3:1).
+- **Status:** Danger, OK, Warn for state only; Trophy Gold for reward moments only. Keep them distinct from teal and pink by always pairing with a sign or label.
 - Real NFL team colors identify teams and are exempt from the one-accent rule.
 
-CSS tokens keep their older names (`--field`, `--paper`, `--chalk`, `--goalpost`) so every page picks the palette up; `--field` and `--goalpost` are ice, `--on-accent` is the dark ink for text on an ice fill.
+CSS tokens keep their older names (`--field`, `--paper`, `--chalk`, `--goalpost`) so every page picks the palette up; `--field` and `--goalpost` are teal, `--pink` is flamingo, `--on-accent` is the dark ink for text on a teal fill.
 
 ## Typography
 
@@ -71,24 +73,24 @@ Single centered container (max 1080px, 16px gutters), stacked panels and tile gr
 
 ## Elevation & Depth
 
-Flat. Depth is Oxblood Black → Leather → Rail with 1px Seam borders. Shadows are only for things that float (toasts, dropdowns).
+Flat. Depth is Night → Panel → Rail with 1px Seam borders. Shadows are only for things that float (toasts, dropdowns).
 
 ## Components
 
-- **Buttons:** 48px, 6px radius. Primary is flat ice with dark text; quiet is a Seam outline.
-- **Chips, tags, segments, week chips:** 4px plates; the active one fills ice with dark text.
-- **Tables:** chalk 3px top rule on the panel, Dust headers over a thin rule, tfoot totals ruled.
+- **Buttons:** 48px, 6px radius. Primary is flat teal with dark text; quiet is a Seam outline.
+- **Chips, tags, segments, week chips:** 4px plates; the active one fills teal with dark text.
+- **Tables:** cream 3px top rule on the panel, Dust headers over a thin rule, tfoot totals ruled.
 - **Stat tile:** Dust label over a 2.15rem Big Shoulders number.
-- **League header:** chalk band, 900-weight league name, season line in display type, outlined tool chips, tab nav with a 4px Band Ink underline on the current page, ruler along the bottom (CSS gradients on `.league-head::after`).
-- **Site header:** solid Oxblood Black bar, hairline seam, sticky.
+- **League header:** cream band, 900-weight league name, season line in display type, outlined tool chips, tab nav with a 4px Band Ink underline on the current page, pink and teal stripe along the bottom (`.league-head::after`).
+- **Site header:** solid Night bar, hairline seam, sticky.
 - **Player card:** unchanged (5:7, foil by dev trait, holo on the site only).
 
 ## Do's and Don'ts
 
 ### Do:
-- **Do** keep the chalk band as the only light surface.
-- **Do** use ice only for action and "you are here".
-- **Do** use `--on-accent` for text on an ice fill.
+- **Do** keep the cream band as the only light surface.
+- **Do** use teal only for action and "you are here".
+- **Do** use `--on-accent` for text on a teal fill.
 - **Do** use tabular figures (Plex) for columns of numbers.
 - **Do** respect `prefers-reduced-motion`.
 
