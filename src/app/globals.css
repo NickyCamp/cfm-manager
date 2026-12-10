@@ -69,7 +69,7 @@ h3 { font-size: 1.35rem; }
 p { margin: 0 0 1em; max-width: 68ch; }
 a { color: inherit; }
 
-.wrap { width: 100%; max-width: 1080px; margin: 0 auto; padding: 0 var(--gutter); }
+.wrap { width: 100%; max-width: 1400px; margin: 0 auto; padding: 0 var(--gutter); }
 .narrow { max-width: 620px; }
 
 /* ---------- header ---------- */
