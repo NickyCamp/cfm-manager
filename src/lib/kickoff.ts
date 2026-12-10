@@ -148,3 +148,20 @@ export function parseKickoffDate(dateRaw: string, timeRaw: string, tz = "America
   if (t < now - 5 * 60_000 || t - now > MAX_AHEAD) return null;
   return new Date(Math.max(t, now));
 }
+
+/** An exact date plus time of day that has already happened (an admin verifying a real kickoff): within the last 3 weeks. */
+export function parseKickoffPastDate(dateRaw: string, timeRaw: string, tz = "America/New_York", now = Date.now()): Date | null {
+  const m = /^(?:at )?(\d{1,2})(?::(\d{2}))? ?(am|pm|a|p)?$/.exec(timeRaw.trim().toLowerCase().replace(/\s+/g, " ").replace(/\./g, ""));
+  // a date typed without a year means the most recent time that date came round, not the next one
+  const dp = parseDateParts(dateRaw, tz, now - 30 * 86400_000) ?? null;
+  if (!dp || !m) return null;
+  let h = Number(m[1]); const min = Number(m[2] || 0);
+  const ap = m[3]?.[0];
+  if (min > 59 || h > 23 || (ap && (h < 1 || h > 12))) return null;
+  if (ap === "p" && h < 12) h += 12;
+  if (ap === "a" && h === 12) h = 0;
+  if (!ap && h >= 1 && h <= 11) h += 12;
+  const t = zoned(dp.y, dp.m, dp.d, h, min, tz);
+  if (t > now + 60_000 || now - t > 21 * 86400_000) return null;
+  return new Date(t);
+}

@@ -1041,9 +1041,21 @@ export async function ledgerRows(leagueId: string, opts: { unapplied?: boolean; 
  *  game's markets placed at or after it. The game must be final (its markets settle first). */
 export async function verifyKickoff(a: { leagueId: string; season: number; d: LeagueData; book: MarketBook; gameId: number; kickoff: Date; tickets: boolean; by: { kind: "site" | "discord"; id: string; name: string }; prize?: boolean }) {
   const g = a.d.games.find((x) => x.id === a.gameId);
-  if (!g?.final) return { ok: false as const, error: "That game isn't final yet. Verify the kickoff once it has been played and synced." };
+  if (!g) return { ok: false as const, error: "That game isn't on the schedule." };
   const admin = supabaseAdmin();
   const key = a.prize ? prizeBook(a.season, g.week) : bookKey(a.season, a.tickets);
+  if (!g.final) {
+    // Not played (or not synced) yet: record the verified kickoff so betting is closed from then on. Bets placed after it
+    // can only be reversed once the game has settled, so count them and let the admin run this again after the game is final.
+    const { error: pe } = await admin.from("market_game_close").insert({
+      league_id: a.leagueId, season: a.season, game_id: a.gameId, close_at: a.kickoff.toISOString(), set_by_kind: "verified", set_by_id: a.by.id, set_by_name: a.by.name.slice(0, 64),
+    });
+    if (pe) return { ok: false as const, error: pe.message };
+    const { count } = await admin.from("market_trades").select("id", { count: "exact", head: true })
+      .eq("league_id", a.leagueId).eq("season", key).eq("kind", "buy").gte("created_at", a.kickoff.toISOString())
+      .or(`market_key.eq.game-${a.gameId},market_key.like.props-${a.gameId}-*`);
+    return { ok: true as const, voided: [] as { id: number; user_id: string; market_key: string; outcome_id: string; side: string; kind: string; qty: number; amount: number; created_at: string }[], pending: count || 0 };
+  }
   await settleFinished(a.leagueId, key, a.d, a.book, a.tickets, a.prize ? PRIZE_UNIT : undefined);
   const { error: ce } = await admin.from("market_game_close").insert({
     league_id: a.leagueId, season: a.season, game_id: a.gameId, close_at: a.kickoff.toISOString(), set_by_kind: "verified", set_by_id: a.by.id, set_by_name: a.by.name.slice(0, 64),
@@ -1077,7 +1089,7 @@ export async function verifyKickoff(a: { leagueId: string; season: number; d: Le
     const amount = t.kind === "buy" ? Number(t.amount) - pay : pay - Number(t.amount);
     return { userId: t.user_id, book: key, market: t.market_key, outcome: t.outcome_id, side: t.side, amount, reason: `Voided: placed after the verified kickoff (${fmtET(a.kickoff)})` };
   }).filter((v) => Math.abs(v.amount) >= 0.5));
-  return { ok: true as const, voided };
+  return { ok: true as const, voided, pending: 0 };
 }
 
 /** The book as everyone sees it right now (kickoff closes + crowd prices), with no viewer. For Discord posts. */
