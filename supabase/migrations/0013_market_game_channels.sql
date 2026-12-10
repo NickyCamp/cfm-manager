@@ -16,3 +16,7 @@ create table if not exists public.market_game_channels (
   primary key (league_id, game_id)
 );
 alter table public.market_game_channels enable row level security; -- only the service role reads/writes it
+
+-- The site's server key (service_role) needs to read and write it (applied 2026-12-07 after
+-- /marketupdate failed with "permission denied for table market_game_channels").
+grant select, insert, update, delete on public.market_game_channels to service_role;
