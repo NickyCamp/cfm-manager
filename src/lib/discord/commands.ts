@@ -168,6 +168,11 @@ const PLAIN = [
     { type: INTEGER, name: "week", description: "A week number (default: the latest week with results). Playoffs: 19-22", required: false, min_value: 1, max_value: 22 },
     { type: INTEGER, name: "season", description: "A season, e.g. 2028 (default: this season)", required: false, min_value: 2000, max_value: 2100 },
   ] },
+  // /stakes (Nick, 2026-12-10): the wagers on one game. In a game channel: that game. Or a team (and week) for any game this season.
+  { name: "stakes", description: "The bets on a game: run in a game channel, or pick a team (and week) for earlier games", ...ANYWHERE, options: [
+    { ...team(false), description: "A team: shows its game (this week unless you add a week)" },
+    { type: INTEGER, name: "week", description: "Week 1-18 (playoffs 19 WC, 20 Div, 21 Conf, 22 SB); needs a team", required: false, min_value: 1, max_value: 22 },
+  ] },
   // /rivalry (Nick, 2026-12-07): a user's record vs every other user this cycle (this league only), or two users
   // head to head with a chart. Sims aren't in the record; they're noted with an asterisk.
   { name: "rivalry", description: "A user's record vs every other user this cycle; pick a second user for their head-to-head chart", ...ANYWHERE, options: [
@@ -245,6 +250,15 @@ export const COMMANDS = [
 
   { name: "marketchannels", description: "Admins: delete and rebuild the Markets category from scratch (payouts channel kept)", ...SERVER_ONLY },
   // Nick, 2026-12-08: "an admin can put in a game chat /voidbets and it voids all bets on that game so users get their chips back when it becomes a sim"
+  {
+    name: "repostvoids",
+    description: "Admins: re-post recent voids or admin payouts in #transactions, tagging each member",
+    ...SERVER_ONLY,
+    options: [
+      { type: INTEGER, name: "hours", description: "How far back to look (default 1, max 48)", required: false, min_value: 1, max_value: 48 },
+      { type: STRING, name: "match", description: "Only entries whose reason or admin name contains this, e.g. admin payout", required: false },
+    ],
+  },
   { name: "voidbets", description: "Admins: run in a game channel to void every bet on that game (stakes come back)", ...SERVER_ONLY },
   // Nick, 2026-12-08: "/suspendbet ... void all bets including that player individually and remove them from props for that week because they got suspended"
   {
@@ -432,11 +446,12 @@ export const COMMANDS = [
   { name: "payouts", description: "Admins: post the payouts report now (normally posted after each advance)", ...SERVER_ONLY },
   {
     name: "verifykickoff",
-    description: "Admins: set a finished game's real kickoff; bets placed after it are voided",
+    description: "Admins: set a game's real kickoff any time; bets placed after it are voided once the game is final",
     ...SERVER_ONLY,
     options: [
       team(true),
-      { type: STRING, name: "time", description: "When it really kicked off, e.g. 9pm, sat 7pm, yesterday 8:30pm, 2h ago", required: true },
+      { type: STRING, name: "time", description: "When it really kicked off, e.g. 9pm, sat 7pm, yesterday 8:30pm, 2h ago (with date: just the time)", required: true },
+      { type: STRING, name: "date", description: "Exact date it kicked off, e.g. 12/9, dec 9 or 2026-12-09 (then time is the time of day)", required: false },
       { type: INTEGER, name: "week", description: "Week 1-18 (19 Wild Card … 22 Super Bowl); default: the team's latest finished game", required: false, min_value: 1, max_value: 22 },
       { type: STRING, name: "timezone", description: "Time zone you typed the time in (default Eastern)", required: false, choices: [{ name: "Eastern", value: "ET" }, { name: "Central", value: "CT" }, { name: "Mountain", value: "MT" }, { name: "Pacific", value: "PT" }] },
     ],
@@ -447,7 +462,9 @@ export const COMMANDS = [
     ...SERVER_ONLY,
     options: [
       team(false),
-      { type: STRING, name: "time", description: "e.g. 9pm, tomorrow 8:30pm, sat 7pm, in 45m, now", required: false },
+      { type: STRING, name: "time", description: "e.g. 9pm, tomorrow 8:30pm, sat 7pm, in 45m, now (with date: just the time, e.g. 8:30pm)", required: false },
+      { type: STRING, name: "date", description: "Exact date, e.g. 12/14, dec 14 or 2026-12-14 (then time is the time of day)", required: false },
+      { type: STRING, name: "week", description: "Which game: this week's (default) or next week's", required: false, choices: [{ name: "This week", value: "this" }, { name: "Next week", value: "next" }] },
       { type: STRING, name: "timezone", description: "Time zone you typed the time in (default Eastern)", required: false, choices: [{ name: "Eastern", value: "ET" }, { name: "Central", value: "CT" }, { name: "Mountain", value: "MT" }, { name: "Pacific", value: "PT" }] },
     ],
   },

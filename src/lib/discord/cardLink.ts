@@ -14,7 +14,10 @@ function sig(slug: string, key: string, exp: number) {
 // version (pulledAt, plus anything else shown, like a nickname): a sync or edit gives a new link.
 const DAY = 86400;
 const expiry = () => (Math.floor(Date.now() / 1000 / DAY) + LINK_DAYS) * DAY;
-const ver = (v?: string) => (v ? `&v=${createHmac("sha1", "v").update(v).digest("base64url").slice(0, 10)}` : "");
+// CARD_RENDER changes the link whenever the card's drawing or data rules change (2026-12-10: ability tiers),
+// so Discord and Vercel don't keep showing the picture they already have for the old link.
+const CARD_RENDER = "2026-12-10-ability-tiers";
+const ver = (v?: string) => `&v=${createHmac("sha1", "v").update(`${CARD_RENDER}:${v ?? ""}`).digest("base64url").slice(0, 10)}`;
 
 /** side "both": front and back side by side. */
 export function cardImageUrl(base: string, slug: string, id: number, side: "front" | "both" = "front", v?: string) {

@@ -47,7 +47,7 @@ export default async function LeagueLayout({ children, params }: { children: Rea
           <div className="league-title">
             <h1>{row.name}</h1>
             <div className="league-sub">
-              {data ? `${data.season.year} ${data.season.title}` : "Waiting for the first sync"}
+              <span className="ls-season">{data ? `${data.season.year} ${data.season.title}` : "Waiting for the first sync"}</span>
               <span className="dot-sep" aria-hidden />
               {syncStatusText(row.last_sync_status, row.last_synced_at)}
               {member && <><span className="dot-sep" aria-hidden /><SyncNowButton slug={slug} /></>}

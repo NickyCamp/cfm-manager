@@ -5,14 +5,14 @@ import type { Game, LeagueData } from "@/lib/league/types";
 /** Why a game can't get a kickoff time, or "" if it can. */
 export function kickoffProblem(d: LeagueData, g: Game | undefined) {
   if (!g || !g.home || !g.away) return "That game isn't on the schedule.";
-  if (g.stage !== d.season.stage || g.week !== d.season.week) return "Only this week's games can get a kickoff time.";
+  if (g.stage !== d.season.stage || (g.week !== d.season.week && g.week !== d.season.week + 1)) return "Only this week's and next week's games can get a kickoff time.";
   if (g.final) return "That game is already final.";
   return "";
 }
 
-/** The current week's game for a team. */
-export function teamGameThisWeek(d: LeagueData, teamId: number) {
-  return d.games.find((g) => g.stage === d.season.stage && g.week === d.season.week && (g.home === teamId || g.away === teamId));
+/** A team's game this week (weekOffset 0) or next week (1). */
+export function teamGameThisWeek(d: LeagueData, teamId: number, weekOffset = 0) {
+  return d.games.find((g) => g.stage === d.season.stage && g.week === d.season.week + weekOffset && (g.home === teamId || g.away === teamId));
 }
 
 export const TIMEZONES: Record<string, string> = { ET: "America/New_York", CT: "America/Chicago", MT: "America/Denver", PT: "America/Los_Angeles" };
@@ -106,6 +106,62 @@ export function parseKickoffPast(raw: string, tz = "America/New_York", now = Dat
     if (back === 0 && at(0) > now) back = 7;
     t = at(-back);
   }
+  if (t > now + 60_000 || now - t > 21 * 86400_000) return null;
+  return new Date(t);
+}
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** Reads an exact calendar date: "12/14", "12/14/2026", "2026-12-14", "dec 14", "14 dec", "dec 14th".
+ *  No year = the next time that date comes around (this year, or next if it's long past). */
+export function parseDateParts(raw: string, tz = "America/New_York", now = Date.now()): { y: number; m: number; d: number } | null {
+  const s = raw.trim().toLowerCase().replace(/\s+/g, " ").replace(/,/g, "").replace(/(\d)(st|nd|rd|th)\b/g, "$1");
+  const today = parts(now, tz);
+  let y: number | undefined, m: number, d: number, x: RegExpExecArray | null;
+  if ((x = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s))) { y = +x[1]; m = +x[2]; d = +x[3]; }
+  else if ((x = /^(\d{1,2})[\/.-](\d{1,2})(?:[\/.-](\d{2}|\d{4}))?$/.exec(s))) { m = +x[1]; d = +x[2]; if (x[3]) y = x[3].length === 2 ? 2000 + +x[3] : +x[3]; }
+  else if ((x = /^([a-z]{3})[a-z]* (\d{1,2})(?: (\d{4}))?$/.exec(s)) && MONTHS.includes(x[1])) { m = MONTHS.indexOf(x[1]) + 1; d = +x[2]; if (x[3]) y = +x[3]; }
+  else if ((x = /^(\d{1,2}) ([a-z]{3})[a-z]*(?: (\d{4}))?$/.exec(s)) && MONTHS.includes(x[2])) { m = MONTHS.indexOf(x[2]) + 1; d = +x[1]; if (x[3]) y = +x[3]; }
+  else return null;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const valid = (yy: number) => { const t = new Date(Date.UTC(yy, m - 1, d)); return t.getUTCMonth() === m - 1 && t.getUTCDate() === d; };
+  if (y === undefined) {
+    y = today.y;
+    const before = Date.UTC(y, m - 1, d) < Date.UTC(today.y, today.m - 1, today.d) - 7 * 86400_000; // a date a week or more back means next year
+    if (before) y += 1;
+  }
+  return valid(y) ? { y, m, d } : null;
+}
+
+/** An exact date plus a time of day ("12/14" + "8:30pm") in a time zone. Within 14 days ahead; not in the past. */
+export function parseKickoffDate(dateRaw: string, timeRaw: string, tz = "America/New_York", now = Date.now()): Date | null {
+  const dp = parseDateParts(dateRaw, tz, now);
+  const m = /^(?:at )?(\d{1,2})(?::(\d{2}))? ?(am|pm|a|p)?$/.exec(timeRaw.trim().toLowerCase().replace(/\s+/g, " ").replace(/\./g, ""));
+  if (!dp || !m) return null;
+  let h = Number(m[1]); const min = Number(m[2] || 0);
+  const ap = m[3]?.[0];
+  if (min > 59 || h > 23 || (ap && (h < 1 || h > 12))) return null;
+  if (ap === "p" && h < 12) h += 12;
+  if (ap === "a" && h === 12) h = 0;
+  if (!ap && h >= 1 && h <= 11) h += 12; // same rule as the plain time: no am/pm reads as evening
+  const t = zoned(dp.y, dp.m, dp.d, h, min, tz);
+  if (t < now - 5 * 60_000 || t - now > MAX_AHEAD) return null;
+  return new Date(Math.max(t, now));
+}
+
+/** An exact date plus time of day that has already happened (an admin verifying a real kickoff): within the last 3 weeks. */
+export function parseKickoffPastDate(dateRaw: string, timeRaw: string, tz = "America/New_York", now = Date.now()): Date | null {
+  const m = /^(?:at )?(\d{1,2})(?::(\d{2}))? ?(am|pm|a|p)?$/.exec(timeRaw.trim().toLowerCase().replace(/\s+/g, " ").replace(/\./g, ""));
+  // a date typed without a year means the most recent time that date came round, not the next one
+  const dp = parseDateParts(dateRaw, tz, now - 30 * 86400_000) ?? null;
+  if (!dp || !m) return null;
+  let h = Number(m[1]); const min = Number(m[2] || 0);
+  const ap = m[3]?.[0];
+  if (min > 59 || h > 23 || (ap && (h < 1 || h > 12))) return null;
+  if (ap === "p" && h < 12) h += 12;
+  if (ap === "a" && h === 12) h = 0;
+  if (!ap && h >= 1 && h <= 11) h += 12;
+  const t = zoned(dp.y, dp.m, dp.d, h, min, tz);
   if (t > now + 60_000 || now - t > 21 * 86400_000) return null;
   return new Date(t);
 }

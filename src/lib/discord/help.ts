@@ -35,11 +35,11 @@ const GROUPS: [string, string[]][] = [
   ["💰 Cap", ["cap"]],
   ["📊 Games and stats", ["tws", "scores", "schedule", "streamlink", "live", "redzone", "standings", "playoffs", "power", "rivalry", "stats", "funfact", "sync"]],
   ["🔁 Trades", ["trade", "tradeblock"]],
-  ["🎟️ Markets", ["kickoff", "balance", "bets", "leaderboard"]],
+  ["🎟️ Markets", ["kickoff", "balance", "bets", "stakes", "leaderboard"]],
   ["🔎 Audits", ["audit"]],
   ["🃏 Packs", ["pack", "packs"]],
   ["🛠️ Server setup (Manage Server)", ["link", "unlink", "notify"]],
-  ["🛡️ League admins", ["gamechannels", "set", "activitychannels", "marketchannels", "marketupdate", "tradechannels", "transactionchannels", "auditchannels", "packchannels", "marketmode", "prizerules", "betcap", "economy", "payouts", "verifykickoff", "voidbets", "suspendbet", "floater"]],
+  ["🛡️ League admins", ["gamechannels", "set", "activitychannels", "marketchannels", "marketupdate", "tradechannels", "transactionchannels", "auditchannels", "packchannels", "marketmode", "prizerules", "betcap", "economy", "payouts", "verifykickoff", "voidbets", "repostvoids", "suspendbet", "floater"]],
   ["🎬 Bot owner", ["alertvideo", "removealertvideo"]],
 ];
 
@@ -83,10 +83,11 @@ const TIPS: Record<string, string> = {
   notify: "Pick a channel to get a post each time the league advances. Run it with no channel to turn it off.",
   audit: "Pick abilities, games or players; add a team to check just that team. Results post in the Audits category for everyone.",
   gamechannels: "Each week you pick gets its own category; other weeks stay. Leave year and week empty for this week. Run it again for a week to refresh it. `action:Remove` with a week deletes just that week's category. After a sync, each finished game gets its box score posted in its channel, and the channel closes 12 hours later (the category goes once every game in it is closed). When the league advances, the earlier weeks' categories are deleted at the next sync, channels and all.",
-  set: "`/set force` picks a game channel from your game channel categories (any week), then Force Win, Force Loss or Force Sim (win/loss also need the team). For activity, a Force Win counts as a game played for the winning team's user and a miss for the other (Force Loss: the other team's user played); pick `activity` to choose differently (one team or Both teams). Force Sim credits nobody unless `activity` is picked. `/set sim` is the quick way to mark a game that won't be played: it's a Force Sim and both users get a miss. The channel is renamed and the game counts as simmed: its bets come back and /audit skips it. `/set disconnect` marks a game that disconnected and won't be replayed: both users get a game played even if it sims, and its bets are voided (the channel gets -disconnect). Add `winner` to track which team admins set to win in game; it only changes the channel name to -disconnect-win-<team>. `/set played` is for a game both users played that EA didn't report before the advance (activity shows it as \"not counted\"): both get a game played, /audit includes it, and bets stand. `/set remove` takes a Force, Sim, Disconnect or Played mark back off.",
+  set: "`/set force` picks a game channel from your game channel categories (any week), then Force Win, Force Loss or Force Sim (win/loss also need the team). For activity, a Force Win counts as a game played for the winning team's user and a miss for the other (Force Loss: the other team's user played); pick `activity` to choose differently (one team or Both teams). Force Sim credits nobody unless `activity` is picked. `/set sim` is the quick way to mark a game that won't be played: it's a Force Sim and both users get a miss. The channel is renamed and the game counts as simmed: its bets come back and /audit skips it for per-game rules (season totals still count it). `/set disconnect` marks a game that disconnected and won't be replayed: both users get a game played even if it sims, and its bets are voided (the channel gets -disconnect). Add `winner` to track which team admins set to win in game; it only changes the channel name to -disconnect-win-<team>. `/set played` is for a game both users played that EA didn't report before the advance (activity shows it as \"not counted\"): both get a game played, /audit includes it, and bets stand. `/set remove` takes a Force, Sim, Disconnect or Played mark back off.",
   activitychannels: "Makes the bot-only #activity-tracker-week, counting from the current week. Played games post after every sync; after each advance a wrap-up lists /set forces (the `activity` team gets a game played) and every other game, which counts as played for both users unless an admin sets Force Sim on it (a miss for both). Season totals stay at the top.",
   marketchannels: "Deletes and rebuilds the whole Markets category. Use /marketupdate to just refresh it.",
   bets: "Alone: your open bets, privately, with Cancel / Cash out buttons. show:Settled lists your settled bets (✅ won, ❌ lost, ↩️ void) with your record, net and any prize: this week by default, week: for another week this season, year: for a whole season, or both for one week of that season.",
+  stakes: "Run it inside a game's channel (a /gamechannels channel or its Markets channel) for that game's bets: where the money is on the game line, every game-line and prop bet with its stake, price and result, and who won or lost the most once it settles. Or pick a `team` (this week's game) and a `week` to look up any earlier game this season. Voided bets show as ↩️; cancelled ones aren't listed. Everyone in the channel sees the reply.",
   leaderboard: "Sort by the week's winnings (the latest week with results, or pick one with week), the season's, or all years. board:Loser board shows who's furthest down and the 10 worst single bets. Net = what came back minus what was bet; a bet counts once it settles (cancelled and voided bets don't count). Option B leagues also show the Ticket prizes won.",
   suspendbet: "Pick a player (and a week; default this week). Every player-prop bet on him that week is voided: open bets get their stake back, settled ones are reversed. He's pulled from that week's props (the next man up gets them) and nobody can bet his lines. If he'd have started, the odds adjust for new bets: his team's game line drops by how much worse his backup is (QB counts most), the backup is priced as the starter, and teammates' and opponents' props shift (a backup QB means fewer passing yards and more INTs). Bets already placed keep their price. lift:True takes it back; voided bets stay void. His award and leader futures aren't touched.",
   voidbets: "Run it inside the game's channel (a /gamechannels channel or its Markets channel). Every bet on that game, its game line and all its player props, is voided: open bets get their stake back, and bets that already settled are reversed (a win's payout is taken back, everyone gets their stake). Betting on the game closes. The bets stay in the public log, marked void.",
@@ -96,7 +97,7 @@ const TIPS: Record<string, string> = {
 const TOPIC_OF: Record<string, string> = {
   link: "setup", unlink: "setup", notify: "setup", gamechannels: "setup", set: "setup", activitychannels: "setup", marketchannels: "markets", marketupdate: "markets",
   tradechannels: "trades", transactionchannels: "setup", auditchannels: "audits", packchannels: "packs", betcap: "markets",
-  economy: "markets", payouts: "markets", verifykickoff: "markets", voidbets: "markets", suspendbet: "markets", kickoff: "markets", balance: "markets", bets: "markets", leaderboard: "markets",
+  economy: "markets", payouts: "markets", verifykickoff: "markets", voidbets: "markets", repostvoids: "markets", suspendbet: "markets", kickoff: "markets", balance: "markets", bets: "markets", stakes: "markets", leaderboard: "markets",
   trade: "trades", tradeblock: "trades", audit: "audits", pack: "packs", packs: "packs", myleague: "start", connect: "start",
   league: "lookups", schedule: "lookups", player: "lookups", cap: "lookups", tws: "lookups", stats: "lookups",
 };
@@ -194,6 +195,7 @@ function topicHelp(key: string): Embed | null {
       "**Prices are chances.** 40% means it happens about 4 times in 10. Prices move with what members bet, so betting early gets a better price.",
       "**To bet:** run `/connect` once, then tap a bet button in the Markets channels (or bet on the site's Markets tab).",
       "• `/balance`: what you have free to bet. `/bets`: your open bets, with Cancel / Cash out buttons; `/bets show:Settled` your settled bets (this week, or pick `week:` / `year:`)",
+      "• `/stakes`: the bets on a game. Run it in the game's channel, or add `team` (and `week`) for an earlier game",
       "• `/leaderboard sort board`: the betting leaderboard as a chart (week's, season's or all-time winnings), or the loser board",
       "• Game and prop bets can be cancelled until kickoff. Season-long bets (Super Bowl, divisions, awards) can be cashed out instead, less a small fee",
       "• Nobody can bet on their own game (either side) or against their own team",
@@ -211,7 +213,7 @@ function topicHelp(key: string): Embed | null {
     audits: [
       "**`/audit` checks the league's rules** and posts the results in the Audits category for everyone:",
       "• `/audit abilities`: banned abilities and too many of a limited one",
-      "• `/audit games`: catch shares and the passing/rushing TD split in user games (simmed games don't count)",
+      "• `/audit games`: 10-catch and 80/20 game rules in played games (sims skipped), plus season catch share and pass/rush TD split (sims count)",
       "• `/audit players`: position changes (allowed moves and timing)",
       "Add `team:` to check just one team.",
       "**Admins:** `/auditchannels` makes the category. The rules themselves (banned abilities, limits, position-change rules) are edited on the site: league **Admin** → Rule audits.",

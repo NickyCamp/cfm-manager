@@ -6,6 +6,7 @@ import { TicketsSettingForm } from "@/components/league/markets/TicketsSettingFo
 import { BOT_INVITE_URL } from "@/lib/discord/invite";
 import type { BetCaps } from "@/lib/marketStore";
 import type { Economy } from "@/lib/league/marketTypes";
+import type { PrizeRules } from "@/lib/marketMode";
 
 export type AdminData = {
   slug: string; tickets: boolean; field: "cash" | "bank"; caps: BetCaps; eco: Economy;
@@ -16,6 +17,7 @@ export type AdminData = {
   seasonTitle: string;
   awards: { key: string; title: string; pos: boolean; winner: string | null; choices: { id: string; label: string }[] }[];
   awardsOpen: boolean;    // regular season still being played
+  prize: PrizeRules | null; // the weekly prize league (Option B) is on: /betcap doesn't apply
 };
 
 function useAction(slug: string) {
@@ -73,6 +75,14 @@ export function AdminPanel({ data }: { data: AdminData }) {
     <div className="admin-panel">
       <section className="panel mk-setup">
         <h3>Bet caps <span className="muted small">(/betcap)</span></h3>
+        {data.prize && (
+          <div className="notice">
+            <strong>Not in use right now.</strong> The league is on the weekly prize league (Option B), which has its own limits:{" "}
+            at least {data.prize.minBet.toLocaleString("en-US")} chips a bet, {data.prize.perProp ? `at most ${data.prize.perProp.toLocaleString("en-US")} on one player prop` : "no limit per player prop"},{" "}
+            {data.prize.perGame ? `at most ${data.prize.perGame.toLocaleString("en-US")} on one game` : "no limit per game"}, out of {data.prize.start.toLocaleString("en-US")} chips a week.
+            Change them in Discord with <code>/prizerules</code>. The caps below only apply to play money and Tickets (Option A).
+          </div>
+        )}
         <form className="admin-row" onSubmit={(e) => { e.preventDefault(); run("caps", { action: "betcaps", perBet, perUser }); }}>
           <label>Most one bet can be <input inputMode="numeric" value={perBet} onChange={(e) => setPerBet(e.target.value.replace(/\D/g, ""))} /> {T ? "Tickets" : "$"}</label>
           <label>Most one person can bet per Madden week <input inputMode="numeric" value={perUser} onChange={(e) => setPerUser(e.target.value.replace(/\D/g, ""))} /> {T ? "Tickets" : "$"}</label>
@@ -150,7 +160,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
 
       <section className="panel mk-setup">
         <h3>Verify a kickoff <span className="muted small">(/verifykickoff)</span></h3>
-        <p className="muted small">For a finished game: enter when it really kicked off. Every bet and cancel on it placed at or after that time is voided (it stays in the trade log, marked VOID) and the correction goes in the next payouts report.</p>
+        <p className="muted small">Enter when a game really kicked off. For a game that isn&apos;t final yet this saves the kickoff and counts the late bets; run it again once the game is final to void them. Every bet and cancel on it placed at or after that time is voided (it stays in the trade log, marked VOID) and the correction goes in the next payouts report.</p>
         <form className="admin-row" onSubmit={(e) => { e.preventDefault(); run("verify", { action: "verify", gameId: Number(vGame), at: iso(vAt) }); }}>
           <select value={vGame} onChange={(e) => setVGame(e.target.value)} aria-label="Game">
             {data.finals.map((g) => <option key={g.id} value={g.id}>{g.name} ({g.kickoffText})</option>)}

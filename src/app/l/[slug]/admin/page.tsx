@@ -8,6 +8,7 @@ import { leagueBySlug, discordOf } from "@/lib/discord/links";
 import { betCaps, closeTimes, economyOf, fmtET, isCommissioner, ledgerRows, viewer } from "@/lib/marketStore";
 import { discordOfUser, ticketsConfig, type TicketsSetting } from "@/lib/tickets";
 import { AdminPanel, type AdminData } from "@/components/league/AdminPanel";
+import { prizeRulesOf } from "@/lib/marketMode";
 import { listGameWeeks, readGameChannels } from "@/lib/discord/gameChannels";
 
 export const metadata: Metadata = { title: "Admin" };
@@ -44,7 +45,7 @@ export default async function AdminPage({ params }: Props) {
   }
   const owed = await Promise.all([...byUser.values()].map(async (u) => ({ ...u, net: Math.round(u.net), discord: (await discordOfUser(u.userId).catch(() => null))?.id ?? null })));
   const week = d.games.filter((g) => g.stage === d.season.stage && g.week === d.season.week && g.home && g.away);
-  const finals = d.games.filter((g) => g.final && g.home && g.away).sort((a, b) => b.week - a.week || b.id - a.id).slice(0, 24);
+  const finals = d.games.filter((g) => g.home && g.away && (g.final || (g.stage === d.season.stage && g.week <= d.season.week))).sort((a, b) => b.week - a.week || b.id - a.id).slice(0, 24);
   const own = (lg.settings?.tickets || null) as TicketsSetting | null;
   const guild = discordOf(lg);
   const mc = lg.settings?.marketChannels as { categoryId?: string } | undefined;
@@ -71,9 +72,11 @@ export default async function AdminPage({ params }: Props) {
     caps, eco,
     owed: owed.filter((u) => u.net !== 0 || u.ids.length).sort((a, b) => a.name.localeCompare(b.name)),
     week: week.map((g) => ({ id: g.id, name: name(g), kickoff: closes.get(g.id)?.closeAt ?? null, kickoffText: closes.get(g.id) ? fmtET(closes.get(g.id)!.closeAt) : null, final: Boolean(g.final) })),
-    finals: finals.map((g) => ({ id: g.id, name: `${name(g)} · ${weekTitle(d, g.stage, g.week)}`, kickoffText: closes.get(g.id) ? `${closes.get(g.id)!.kind === "verified" ? "verified" : "listed"} ${fmtET(closes.get(g.id)!.closeAt)}` : "no kickoff on record" })),
+    finals: finals.map((g) => ({ id: g.id, name: `${name(g)} · ${weekTitle(d, g.stage, g.week)}${g.final ? "" : " · not final yet"}`, kickoffText: closes.get(g.id) ? `${closes.get(g.id)!.kind === "verified" ? "verified" : "listed"} ${fmtET(closes.get(g.id)!.closeAt)}` : "no kickoff on record" })),
     discord: { linked: Boolean(guild), markets: Boolean(mc?.categoryId), games: gcWeeks.length > 0, gameWeeks: gcWeeks },
     seasonTitle: `${d.season.year} ${d.season.title}`,
+    // Option B ignores /betcap (marketTrade.ts): say so on the page, with the limits that do apply
+    prize: own?.mode === "prize" ? prizeRulesOf(lg.settings) : null,
   };
   return (
     <main className="page league-page markets-page">

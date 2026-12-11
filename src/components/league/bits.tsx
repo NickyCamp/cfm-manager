@@ -6,6 +6,7 @@ import { record } from "@/lib/league/derive";
 import { FlapNumber } from "@/components/league/FlapNumber";
 import { logoVar, teamLogo } from "@/lib/league/logos";
 import { DevIcon } from "./DevIcon";
+import { AutoRefresh } from "./AutoRefresh";
 
 export function TeamBadge({ team, size = 28 }: { team: Team | undefined; size?: number }) {
   if (!team) return <span className="team-badge tbd" style={{ width: size, height: size }}>?</span>;
@@ -69,13 +70,23 @@ export function GameCard({ slug, game, teams }: { slug: string; game: Game; team
   );
 }
 
-export function NoData() {
+export function NoData({ syncing = false }: { syncing?: boolean } = {}) {
   return (
     <main className="page">
       <div className="wrap narrow">
         <div className="panel">
-          <h2>Waiting for the first sync</h2>
-          <p>CFM Manager checks EA every 3 hours. Once the first pull finishes, this league&apos;s standings, scores, rosters and cap sheets show up here.</p>
+          {syncing ? (
+            <>
+              <h2>Pulling your league from EA</h2>
+              <p>The first sync is running: every roster, contract, schedule and score. It usually takes a few minutes. This page checks again every 30 seconds, so you can leave it open.</p>
+              <AutoRefresh seconds={30} />
+            </>
+          ) : (
+            <>
+              <h2>Waiting for the first sync</h2>
+              <p>CFM Manager checks EA every 3 hours. Once the first pull finishes, this league&apos;s standings, scores, rosters and cap sheets show up here. To pull now, use Sync now at the top of the page.</p>
+            </>
+          )}
         </div>
       </div>
     </main>

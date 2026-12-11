@@ -293,9 +293,12 @@ export function auditGames(d: LeagueData, rules: AuditRules, teamId?: number): A
   const g = rules.games;
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   const players = new Map(d.players.map((p) => [p.id, p]));
-  const games = d.games.filter((x) => x.stage === 1 && x.final && x.home && x.away && (g.includePlayoffs || x.week < 18)
-    && (x.simmed === false || (x.simmed == null && g.includeUnknown)));
+  // Season-long rules (catch share, pass/rush TD split) count every finished game, simmed or not (Nick, 2026-12-10);
+  // only the per-game rules (10-catch, 80/20 play calling) skip sims.
+  const inScope = d.games.filter((x) => x.stage === 1 && x.final && x.home && x.away && (g.includePlayoffs || x.week < 18));
+  const games = inScope.filter((x) => x.simmed === false || (x.simmed == null && g.includeUnknown));
   const gameById = new Map(games.map((x) => [x.id, x]));
+  const seasonById = new Map(inScope.map((x) => [x.id, x]));
   const human = (t: Team | undefined) => Boolean(t?.user);
   const findings: Finding[] = [];
   const unknown = games.filter((x) => x.simmed == null).length;
@@ -310,8 +313,10 @@ export function auditGames(d: LeagueData, rules: AuditRules, teamId?: number): A
   const perGame = new Map<string, Agg>(), season = new Map<number, Agg>();
   const agg = (m: Map<string | number, Agg>, k: string | number) => m.get(k) || m.set(k, { rc: 0, ptd: 0, rtd: 0, byP: new Map() }).get(k)!;
   for (const l of d.lines) {
-    if (!gameById.has(l.g) || (teamId && l.t !== teamId) || !human(teams.get(l.t))) continue;
-    for (const a of [agg(perGame as Map<string | number, Agg>, `${l.g}:${l.t}`), agg(season as Map<string | number, Agg>, l.t)]) {
+    if (!seasonById.has(l.g) || (teamId && l.t !== teamId) || !human(teams.get(l.t))) continue;
+    const targets = [agg(season as Map<string | number, Agg>, l.t)];
+    if (gameById.has(l.g)) targets.push(agg(perGame as Map<string | number, Agg>, `${l.g}:${l.t}`));
+    for (const a of targets) {
       a.rc += l.rc || 0; a.ptd += l.ptd || 0; a.rtd += l.rtd || 0;
       if (l.rc) a.byP.set(l.p, (a.byP.get(l.p) || 0) + l.rc);
     }
@@ -327,14 +332,11 @@ export function auditGames(d: LeagueData, rules: AuditRules, teamId?: number): A
   const regDone = !d.games.some((x) => x.stage === 1 && x.week < 18 && x.home && x.away && !x.final);
   const sev: Finding["severity"] = regDone ? "violation" : "watch";
   const tail = regDone ? "" : " so far";
-  // Which of each team's finished games counted, and which simmed ones were left out (shown with the totals,
-  // so a commissioner can see why a total looks low: Nick, 2026-11-18, Panthers "only 2 rushing TDs").
-  const allFinals = d.games.filter((x) => x.stage === 1 && x.final && x.home && x.away && (g.includePlayoffs || x.week < 18));
+  // Games behind each team's season totals, so a commissioner can see how many were sims.
   const basis = (tid: number) => {
-    const mine = allFinals.filter((x) => x.home === tid || x.away === tid);
-    const used = mine.filter((x) => gameById.has(x.id)).length;
-    const out = mine.filter((x) => !gameById.has(x.id)).map((x) => `Wk ${x.week + 1}`);
-    return ` (${used} user game${used === 1 ? "" : "s"}${out.length ? `; simmed, not counted: ${out.join(", ")}` : ""})`;
+    const mine = inScope.filter((x) => x.home === tid || x.away === tid);
+    const sims = mine.filter((x) => x.simmed === true).length;
+    return ` (${mine.length} game${mine.length === 1 ? "" : "s"}${sims ? `, ${sims} simmed` : ""})`;
   };
   for (const [tid, a] of season) {
     for (const [pid, rc] of a.byP) {
@@ -349,7 +351,7 @@ export function auditGames(d: LeagueData, rules: AuditRules, teamId?: number): A
     }
   }
   const notes = [
-    `${games.length} user game${games.length === 1 ? "" : "s"} checked; ${simmed} simmed game${simmed === 1 ? "" : "s"} left out${g.includePlayoffs ? "" : " (regular season only)"}.`,
+    `${games.length} played game${games.length === 1 ? "" : "s"} checked for per-game rules; ${simmed} simmed game${simmed === 1 ? "" : "s"} left out of those but counted in season totals${g.includePlayoffs ? "" : " (regular season only)"}.`,
   ];
   if (unknown) notes.push(`${unknown} game${unknown === 1 ? "'s" : "s'"} sim status was never seen by a sync, so ${unknown === 1 ? "it's" : "they're"} counted as user games and marked "sim?".`);
   if (d.lineTeamFix?.fixed) notes.push(`${d.lineTeamFix.fixed} stat lines EA had moved to a player's new team were put back on the team he played for${d.lineTeamFix.unresolved ? ` (${d.lineTeamFix.unresolved} couldn't be placed)` : ""}.`);

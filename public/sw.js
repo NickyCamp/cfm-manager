@@ -3,8 +3,8 @@
 // - Pages: network first, falling back to the last copy so a league opens offline.
 // - League data (Supabase storage): network first, cached copy when offline.
 // - API calls and sign-in are never cached.
-const VERSION = "cfm-v1";
-const SHELL = ["/", "/icons/icon-192.png", "/icons/mark.svg", "/manifest.webmanifest"];
+const VERSION = "cfm-v2";
+const SHELL = ["/", "/icons/icon-192.png", "/icons/mark.png", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

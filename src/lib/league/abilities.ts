@@ -107,7 +107,7 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
   for (const s of p.slots || []) {
     if (!s.title || s.locked) continue;
     const k = abilityKey(s.title);
-    const t = (s.ovr === 0 ? "Single" : s.tier === "Gold" || s.tier === "Silver" || s.tier === "Bronze" ? s.tier : "Bronze") as TierName;
+    const t = (s.tier === "X-Factor" ? "Single" : s.tier === "Gold" || s.tier === "Silver" || s.tier === "Bronze" ? s.tier : "Bronze") as TierName;
     if (tierRank(t) > tierRank(heldTier.get(k) || "")) heldTier.set(k, t);
   }
   const out: SlotEligibility[] = [];

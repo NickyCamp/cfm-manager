@@ -39,7 +39,11 @@ export async function announceVoids(leagueId: string, bets: VoidedBet[]) {
         return `• ${what} · ${amt >= 0 ? "+" : "−"}${money(b.book, amt)}`;
       });
       const reasons = [...new Set(list.map((b) => b.reason))].join(" · ");
-      const head = `⛔ ${disc ? `<@${disc.id}>` : "**A member** (no Discord linked)"} ${list.length === 1 ? "your bet was" : `${list.length} of your bets were`} voided: **${total >= 0 ? "+" : "−"}${money(book, total)}** ${total >= 0 ? "back" : "taken back"}${isTicketsBook(book) ? " (in the next payouts report)" : ""}.`;
+      const paid = list.every((b) => b.reason.startsWith("Paid out"));
+      const who = disc ? `<@${disc.id}>` : "**A member** (no Discord linked)";
+      const head = paid
+        ? `💰 ${who} ${list.length === 1 ? "your bet was" : `${list.length} of your bets were`} paid out: **${total >= 0 ? "+" : "−"}${money(book, total)}** net.`
+        : `⛔ ${who} ${list.length === 1 ? "your bet was" : `${list.length} of your bets were`} voided: **${total >= 0 ? "+" : "−"}${money(book, total)}** ${total >= 0 ? "back" : "taken back"}${isTicketsBook(book) ? " (in the next payouts report)" : ""}.`;
       await dc("POST", `/channels/${row.tx}/messages`, {
         content: clip([head, ...lines.slice(0, 20), lines.length > 20 ? `…and ${lines.length - 20} more` : "", `-# ${reasons}`].filter(Boolean).join("\n"), 2000),
         allowed_mentions: { users: disc ? [disc.id] : [] },
@@ -49,4 +53,23 @@ export async function announceVoids(leagueId: string, bets: VoidedBet[]) {
   } catch (e) {
     console.error("void posts", (e as Error).message);
   }
+}
+
+/** Re-posts entries from the void log (admin payouts or voids made straight in the database, whose posts never went
+ *  out): the last `hours` hours, optionally only those whose reason or admin name contains `match`. Returns how many. */
+export async function repostVoids(leagueId: string, hours: number, match?: string): Promise<number> {
+  const admin = supabaseAdmin();
+  const since = new Date(Date.now() - Math.max(1, Math.min(48, hours)) * 3600_000).toISOString();
+  const { data: voids } = await admin.from("market_trade_voids").select("trade_id, delta, reason, voided_by").eq("league_id", leagueId).gte("created_at", since);
+  const rows = (voids || []).filter((v) => !match || `${v.reason} ${v.voided_by}`.toLowerCase().includes(match.toLowerCase()));
+  if (!rows.length) return 0;
+  const { data: trades } = await admin.from("market_trades").select("id, season, user_id, market_key, outcome_id, side").in("id", rows.map((v) => Number(v.trade_id)));
+  const byId = new Map((trades || []).map((t) => [Number(t.id), t]));
+  const bets: VoidedBet[] = [];
+  for (const v of rows) {
+    const t = byId.get(Number(v.trade_id));
+    if (t) bets.push({ userId: t.user_id, book: Number(t.season), market: t.market_key, outcome: t.outcome_id, side: t.side, amount: Number(v.delta), reason: String(v.reason) });
+  }
+  await announceVoids(leagueId, bets);
+  return bets.length;
 }

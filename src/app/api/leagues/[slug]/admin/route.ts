@@ -1,5 +1,5 @@
 import { marketModeOf } from "@/lib/marketMode";
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { forgetLeagueData, getLeagueData } from "@/lib/league/load";
@@ -7,7 +7,7 @@ import { awardDef, LEGACY_AWARD_KEYS, legacyAwardWinners, marketBook } from "@/l
 import { correctAwardBets, isCommissioner, memberNames, setCloseTime, settleFinished, verifyKickoff, viewer } from "@/lib/marketStore";
 import { bookKey, ticketsConfig } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshForMarket, refreshGame, syncMarketChannels } from "@/lib/discord/marketChannels";
-import { removeGameChannels, syncGameChannels } from "@/lib/discord/gameChannels";
+import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "@/lib/discord/gameChannels";
 import { leagueBySlug } from "@/lib/discord/links";
 import { activityAdminAction } from "@/lib/discord/activityAdmin";
 import { auditRulesOf, parseAbilityRules, parsePositionRules, type AuditRules } from "@/lib/league/audit";
@@ -164,13 +164,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       if (b.action === "kickoff") {
         try { await setCloseTime(v.leagueId, d.season.year, gameId, when, { kind: "site", id: v.userId, name: me }); }
         catch (e) { return fail((e as Error).message, 500); }
-        await refreshGame(slug, gameId).catch(() => {});
-        return ok("Kickoff saved.");
+        after(async () => { await refreshGameChannelMessage(slug, gameId); await refreshGame(slug, gameId).catch(() => {}); });
+        return ok("Kickoff saved; the game channel updates in a moment.");
       }
       if (when.getTime() > Date.now()) return fail("A verified kickoff has to be in the past.");
       const tickets = Boolean(await ticketsConfig(slug).catch(() => null));
       const r = await verifyKickoff({ leagueId: v.leagueId, season: d.season.year, d, book: marketBook(d), gameId, kickoff: when, tickets, prize: (await marketModeOf(slug)).mode === "prize", by: { kind: "site", id: v.userId, name: me } });
       if (!r.ok) return fail(r.error);
+      after(async () => { await refreshGameChannelMessage(slug, gameId); await refreshGame(slug, gameId).catch(() => {}); });
+      if (r.pending) return ok(`Kickoff saved. The game isn't final yet, so ${r.pending} bet${r.pending === 1 ? "" : "s"} placed after it can only be voided once it is: verify again after the game is final.`);
       return ok(r.voided.length ? `Kickoff verified. Voided ${r.voided.length} bet${r.voided.length === 1 ? "" : "s"} placed after it; the corrections go in the next payouts report.` : "Kickoff verified. No bets were placed after it.");
     }
   }

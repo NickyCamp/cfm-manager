@@ -2,6 +2,7 @@
 // The data file lives in public storage (league-data/<slug>/data.json.gz) and
 // is kept in memory and re-checked at most once a minute (storageCache.ts).
 
+import type { PropCalibration } from "./propCal";
 import { fixLineTeams } from "./lineTeams";
 import { cache } from "react";
 import { gunzipSync } from "node:zlib";
@@ -10,7 +11,7 @@ import path from "node:path";
 import { storageObject } from "@/lib/storageCache";
 import { supabaseAdmin, supabaseUser } from "@/lib/supabase/server";
 import type { LeagueData } from "./types";
-import { findAbility } from "./abilities";
+import { abilityKey, eligibleAbilities, findAbility } from "./abilities";
 import { KNOWN_LEAGUE_CAPS, leagueCap, projectedLeagueCap, CAP_GROWTH_PER_YEAR } from "./cap";
 import { askCalibration, loggedExtensions } from "./recommend";
 import { attachRestructures, type LeagueHistory } from "./history";
@@ -148,8 +149,9 @@ export const getLeagueData = cache(async (slug: string): Promise<LeagueData | nu
         const capAt = (y: number) => (y >= cy ? projectedLeagueCap(base, cy, y, data.knownCaps) : base - CAP_GROWTH_PER_YEAR * (cy - y));
         data.askCal = askCalibration(loggedExtensions(hist?.events), capAt);
       } catch (e) { console.error("ask calibration failed", slug, e); }
-      const { awards, forced, simSeen, suspended } = await leagueOverlays(slug, data.season.year);
+      const { awards, forced, simSeen, suspended, propCal } = await leagueOverlays(slug, data.season.year);
       if (awards) data.awardResults = awards;
+      if (propCal) data.propCal = propCal;
       if (suspended) data.suspended = suspended;
       // played vs simmed EA said live for games the data file has as unknown (simSeen.ts)
       applySimSeen(data.games, simSeen);
@@ -207,16 +209,16 @@ export const leagueAwardsByYear = cache(async (slug: string): Promise<Record<str
 
 /** settings.suspensions (/suspendbet): season → stage-1 week index → player id → who and when. */
 export type Suspensions = Record<string, Record<string, Record<string, { by: string; at: string }>>>;
-async function leagueOverlays(slug: string, year: number): Promise<{ awards: Record<string, string> | null; forced: Forced | null; simSeen?: unknown; suspended?: Record<string, number[]> }> {
+async function leagueOverlays(slug: string, year: number): Promise<{ awards: Record<string, string> | null; forced: Forced | null; simSeen?: unknown; suspended?: Record<string, number[]>; propCal?: PropCalibration | null }> {
   if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return { awards: null, forced: null };
   try {
     // only the keys used here, not the whole settings blob (egress, 2026-12-07)
-    const { data } = await supabaseAdmin().from("leagues").select("awards:settings->awards, forcedGames:settings->forcedGames, simSeen:settings->simSeen, suspensions:settings->suspensions").eq("slug", slug).maybeSingle();
-    const s = data as { awards?: Record<string, Record<string, string>> | null; forcedGames?: Record<string, Forced> | null; simSeen?: unknown; suspensions?: Suspensions | null } | null;
+    const { data } = await supabaseAdmin().from("leagues").select("awards:settings->awards, forcedGames:settings->forcedGames, simSeen:settings->simSeen, suspensions:settings->suspensions, propCal:settings->propCalibration").eq("slug", slug).maybeSingle();
+    const s = data as { awards?: Record<string, Record<string, string>> | null; forcedGames?: Record<string, Forced> | null; simSeen?: unknown; suspensions?: Suspensions | null; propCal?: PropCalibration | null } | null;
     const r = s?.awards?.[String(year)];
     const f = s?.forcedGames?.[String(year)];
     const sus = Object.fromEntries(Object.entries(s?.suspensions?.[String(year)] || {}).map(([w, ps]) => [w, Object.keys(ps).map(Number)]).filter(([, ps]) => (ps as number[]).length));
-    return { awards: r && Object.keys(r).length ? r : null, forced: f && Object.keys(f).length ? f : null, simSeen: s?.simSeen, suspended: Object.keys(sus).length ? sus : undefined };
+    return { awards: r && Object.keys(r).length ? r : null, forced: f && Object.keys(f).length ? f : null, simSeen: s?.simSeen, suspended: Object.keys(sus).length ? sus : undefined, propCal: s?.propCal ?? null };
   } catch (e) {
     console.error("league overlays load failed", slug, (e as Error).message);
     return { awards: null, forced: null };
@@ -289,14 +291,38 @@ export const loadCycleLeagueSources = cache(async (primarySlug: string, primaryD
 });
 
 /** EA's rank on an X-Factor ability isn't reliable (Escape Artist came through as
- *  Bronze), so an ability counts as X-Factor when it sits in the X-Factor slot
- *  (unlock overall 0) or is an X-Factor ability by definition. */
+ *  Bronze), so an ability counts as X-Factor when it is an X-Factor ability by
+ *  definition (the reference data's kind).
+ *
+ *  A slot's unlock overall of 0 is NOT enough on its own (2026-12-10: Sergio Hail's Nasty Streak and
+ *  Run Protector, both ordinary Bronze abilities, showed as X-Factor because their slots came through
+ *  with an overall of 0). It only counts for a title the reference data doesn't know, and only for
+ *  an X-Factor dev player, the only kind with an X-Factor slot.
+ *
+ *  Bronze/Silver/Gold: EA doesn't export a usable tier (Nick, 2026-12-10: every non-X-Factor ability showed
+ *  as bronze, Jalen Milroe's included), and Madden sets an ability's tier from the player's ratings anyway.
+ *  So a held ability's tier is the best tier he meets the requirements for, the same check the Abilities
+ *  pages use (eligibleAbilities). Where that can't say (no ratings, no slot data), EA's value or Bronze stays. */
 function markXFactorAbilities(d: LeagueData) {
   for (const p of d.players) {
+    const isXF = (title: string, inXFSlot: boolean) => {
+      const ref = findAbility(title);
+      return ref ? ref.kind === "X-Factor" : inXFSlot && p.dev === 3;
+    };
     for (const a of p.abilities) {
-      if (a.tier === "X-Factor") continue;
-      if (p.slots?.some((s) => s.ovr === 0 && s.title === a.title) || findAbility(a.title)?.kind === "X-Factor") a.tier = "X-Factor";
+      const slot = p.slots?.find((s) => s.title === a.title);
+      if (isXF(a.title, slot?.ovr === 0 || a.tier === "X-Factor")) { a.tier = "X-Factor"; continue; }
+      if (a.tier === "X-Factor") a.tier = slot?.tier && slot.tier !== "X-Factor" ? slot.tier : "Bronze";
     }
-    for (const s of p.slots || []) if (s.ovr === 0 && s.title) s.tier = "X-Factor";
+    for (const s of p.slots || []) {
+      if (!s.title) continue;
+      if (isXF(s.title, s.ovr === 0)) s.tier = "X-Factor";
+      else if (s.tier === "X-Factor") s.tier = "Bronze";
+    }
+    if (p.ratings && p.slots?.length && p.abilities.some((a) => a.tier !== "X-Factor")) {
+      const best = new Map(eligibleAbilities(p).filter((e) => e.tier !== "Single").map((e) => [e.ability.key, e.tier as string]));
+      for (const a of p.abilities) { const t = a.tier !== "X-Factor" && best.get(abilityKey(a.title)); if (t) a.tier = t; }
+      for (const s of p.slots) { const t = s.title && s.tier !== "X-Factor" && best.get(abilityKey(s.title)); if (t) s.tier = t; }
+    }
   }
 }

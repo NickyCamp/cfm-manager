@@ -64,7 +64,7 @@ async function loadRaw(leagueId: string, slug: string, d: LeagueData, fresh = fa
 
 /** Plain-words pick + where for a closed bet. This week's markets come from the market book; earlier weeks'
  *  game lines and props this season are rebuilt from the schedule (the book only holds this and next week). */
-function describer(d: LeagueData) {
+export function describer(d: LeagueData) {
   const byKey = new Map(marketBook(d).markets.map((m) => [m.key, m]));
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   const games = new Map(d.games.map((g) => [g.id, g]));

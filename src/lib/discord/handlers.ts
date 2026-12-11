@@ -4,7 +4,7 @@ import { getLeagueDataWithNicknames as getLeagueData } from "@/lib/nicknameStore
 import { forgetLeagueData, getLeagueHistory, pastYears } from "@/lib/league/load";
 import { leagueShort, playerSeasons, seasonKey, seasonLabel, seasonLog, seasonRow, seasonsWithGames, totalsText, type SeasonRow } from "@/lib/league/playerSeasons";
 import { realSeasonList } from "@/lib/league/realStats";
-import type { LeagueData, Player, Team } from "@/lib/league/types";
+import type { Game, LeagueData, Player, Team } from "@/lib/league/types";
 import { devMark, devName, loadDevEmojis } from "@/lib/discord/devEmoji";
 import {
   capSeason,
@@ -21,6 +21,8 @@ import { amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupIma
 import { getPowerRankings } from "../league/power-load";
 import { renderPower, renderPowerTeam } from "./powerImage";
 import { renderBetBoard } from "./betBoardImage";
+import { getGameStakes, type GameStakes } from "@/lib/gameStakesLoad";
+import { stakesEmbed } from "./stakes";
 import { getBetBoard, getMySettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { fmtAmt, losers, unitName, type BetBoard, type BoardSort } from "@/lib/league/betBoard";
 import { findPerson, getRivalries } from "../league/rivalry-load";
@@ -38,12 +40,12 @@ import { randomInt } from "node:crypto";
 import { currentGame, edges, gameInWeek, gameLeaders, gameTable, sideTable, teamStats, weekIndex } from "./matchup";
 import { amnestyMoney, amnestyPlan, amnestyRecipe } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
-import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, hexColor, postToChannel, type AlertEvent, type Embed, type Message } from "./api";
+import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, clip, hexColor, postToChannel, type AlertEvent, type Embed, type Message } from "./api";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
 import { DEFAULT_PRIZE_RULES, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
-import { kickoffProblem, parseKickoff, parseKickoffPast, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
+import { kickoffProblem, parseKickoff, parseKickoffDate, parseKickoffPast, parseKickoffPastDate, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
 import { bookKey, discordOfUser, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels, marketGameOfChannel } from "./marketChannels";
 import { isLeagueAdmin, NOT_ADMIN } from "./admin";
@@ -53,7 +55,7 @@ import { activeLinks, liveStatus, PLATFORM_NAME, streamUrl, type LiveInfo, type 
 import { AUDIT_KINDS, auditMessage, runAudit, type AuditKind } from "./audit";
 import { auditChannelsCmd, postAudit } from "./auditChannels";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
-import { removeGameChannels, syncGameChannels } from "./gameChannels";
+import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "./gameChannels";
 import { gameOfChannel, removeForce, setChoices, setForce, setGameChoicesFast } from "./forceResult";
 import { after } from "next/server";
 import { activityChannelsCmd } from "./activity";
@@ -372,6 +374,35 @@ async function leaderboardCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, u
     embeds: [{ title, url: link, color: loser ? 0xff4d63 : 0x2fd69c, footer, description: `${desc}\n${other}`, ...(file ? { image: { url: "attachment://leaderboard.png" } } : {}) }],
     ...(file ? { file } : {}),
   };
+}
+
+// /stakes (Nick, 2026-12-10): "if you post /stakes in a game chat it pulls that game's wager summary, or you can choose
+// a team and week to see past wager summaries for the game involving that team". Public, like the bets themselves.
+async function stakesCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (path?: string) => string, footer: Embed["footer"]): Promise<Message> {
+  const tv = opt(i, "team"), wq = opt(i, "week");
+  const hasTeam = tv != null && tv !== "", hasWeek = wq != null && wq !== "";
+  let g: Game | undefined;
+  if (hasTeam) {
+    const t = findTeam(d, tv);
+    if (!t) return reply("No team by that name.");
+    let stage = 1, week: number;
+    if (hasWeek) week = weekIndex(Number(wq));
+    else if (d.season.stage === 1) week = d.season.week;
+    else { const p = defaultScoresWeek(d); stage = p.stage; week = p.week; }
+    g = gameInWeek(d, t, week, stage) ?? undefined;
+    if (!g) return reply(`${teamLabel(t)} ${hasWeek ? `has no game in ${weekTitle(d, stage, week)}` : "has no game this week"} (a bye?). Try another \`week:\`.`);
+  } else if (hasWeek) {
+    return reply("Add a `team:` with the week: `/stakes team:Eagles week:8`. (Inside a game's channel, just `/stakes`.)");
+  } else {
+    const gid = gameOfChannel(lg, d, i.channel_id)?.id ?? (await marketGameOfChannel(lg.slug, i.channel_id));
+    g = gid != null ? d.games.find((x) => x.id === gid) : undefined;
+    if (!g) return reply("Run `/stakes` inside a game's channel, or pick a `team:` (and a `week:` for an earlier game): `/stakes team:Eagles week:8`.");
+  }
+  let st: GameStakes;
+  try { st = await getGameStakes({ leagueId: lg.id, slug: lg.slug, d, gameId: g.id }); }
+  catch (e) { console.error("stakes", (e as Error).message); return reply("Couldn't load the bets on that game right now. Try again in a minute."); }
+  const kick = (await closeTimes(lg.id, d.season.year).catch(() => null))?.get(g.id);
+  return { embeds: [stakesEmbed({ d, g, ...st, closeAt: kick?.closeAt, closeText: kick ? fmtET(kick.closeAt) : undefined, url: url(`/markets/game-${g.id}`), footer })] };
 }
 
 // /rivalry (Nick, 2026-12-07): one user vs every other user over the whole cycle (this league only), or two
@@ -742,6 +773,14 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       if (!n) return reply(`${head}\nThere were no bets on it.`, false);
       return reply([head, `${n} bet${n === 1 ? "" : "s"} voided; stakes come back${r.settled ? " (bets that had already settled were reversed: winnings taken back, stakes returned)" : ""}${r.tickets ? ". Tickets go in the next payouts report" : ""}:`, ...lines.slice(0, 40), lines.length > 40 ? `…and ${lines.length - 40} more` : ""].filter(Boolean).join("\n"), false);
     }
+    case "repostvoids": {
+      // 2026-12-09: an admin payout was written straight to the database, so nothing was posted in #transactions
+      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      const { repostVoids } = await import("./voidPosts");
+      const n = await repostVoids(lg.id, Number(opt(i, "hours")) || 1, String(opt(i, "match") ?? "").trim() || undefined);
+      return reply(n ? `Posted ${n} void/payout entr${n === 1 ? "y" : "ies"} in #transactions, tagging each member.` : "No matching entries in that time window.");
+    }
     case "suspendbet": {
       // Nick, 2026-12-08: a suspended player's prop bets for that week are voided and he's pulled from that week's props
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
@@ -993,6 +1032,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "playoffs": return { embeds: [playoffsEmbed(d, url, footer)] };
     case "power": return powerCmd(i, lg, d, url, footer, base);
     case "leaderboard": return leaderboardCmd(i, lg, d, url, footer);
+    case "stakes": return stakesCmd(i, lg, d, url, footer);
     case "rivalry": return rivalryCmd(i, lg, d, footer);
     case "streamlink": return streamLinkCmd(i, lg, d, url);
     case "live": return liveCmd(i, lg, d);
@@ -1715,6 +1755,7 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
   if (!(await marketsShared())) return reply("League betting isn't switched on yet (the commissioner needs to run the markets setup in Supabase).");
   const tv = opt(i, "team");
   const timeRaw = String(opt(i, "time") ?? "").trim();
+  const dateRaw = String(opt(i, "date") ?? "").trim();
   const closes = await closeTimes(lg.id, d.season.year);
   const name = (t?: Team) => (t ? `${t.city} ${t.name}` : "TBD");
   const teams = new Map(d.teams.map((t) => [t.id, t]));
@@ -1724,16 +1765,21 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
     return `${teams.get(g.away)?.abbr ?? "?"} @ ${teams.get(g.home)?.abbr ?? "?"}: ${status}`;
   };
   if (!tv) {
-    if (timeRaw) return reply("Pick a team too, e.g. `/kickoff team:Bears time:9pm`.");
-    const week = d.games.filter((g) => g.stage === d.season.stage && g.week === d.season.week && g.home && g.away);
-    if (!week.length) return reply("No games this week.");
-    return reply(`**Kickoffs, ${d.season.title}**\n${week.map(line).join("\n")}\n${url("/markets?cat=games")}`, false);
+    if (timeRaw || dateRaw) return reply("Pick a team too, e.g. `/kickoff team:Bears time:9pm`.");
+    const inWeek = (w: number) => d.games.filter((g) => g.stage === d.season.stage && g.week === w && g.home && g.away);
+    const week = inWeek(d.season.week), next = inWeek(d.season.week + 1);
+    if (!week.length && !next.length) return reply("No games this week.");
+    const parts = [`**Kickoffs, ${d.season.title}**`, week.length ? week.map(line).join("\n") : "No games this week."];
+    if (next.length) parts.push("**Next week** (use `week:next` to set one)", next.map(line).join("\n"));
+    return reply(`${clip(parts.join("\n"), 1800)}\n${url("/markets?cat=games")}`, false);
   }
   const t = findTeam(d, tv);
   if (!t) return reply("No team by that name.");
-  const g = teamGameThisWeek(d, t.id);
+  const wk = String(opt(i, "week") ?? "this");
+  const g = teamGameThisWeek(d, t.id, wk === "next" ? 1 : 0) ?? (wk === "this" && !teamGameThisWeek(d, t.id) ? teamGameThisWeek(d, t.id, 1) : undefined);
   const problem = kickoffProblem(d, g);
   if (problem) return reply(problem);
+  if (dateRaw && !timeRaw) return reply("Add the time of day too, e.g. `/kickoff team:Bears date:12/14 time:8:30pm`.");
   if (!timeRaw) return reply(line(g!), false);
   const caller = await userForDiscord(userId(i)).catch(() => null);
   const denied = kickoffPermission({
@@ -1742,11 +1788,14 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
   });
   if (denied) return reply(caller ? denied : `${denied} If you run one of these teams, link your Discord first with /connect.`);
   const tz = TIMEZONES[String(opt(i, "timezone") ?? "ET")] || TIMEZONES.ET;
-  const when = parseKickoff(timeRaw, tz);
+  const when = dateRaw ? parseKickoffDate(dateRaw, timeRaw, tz) : parseKickoff(timeRaw, tz);
+  if (!when && dateRaw) return reply("I couldn't read that date and time (or it's in the past or more than two weeks out). Try `date:12/14 time:8:30pm`, `date:dec 14 time:8pm` or `date:2026-12-14 time:20:30`.");
   if (!when) return reply("I couldn't read that time. Try `9pm`, `tomorrow 8:30pm`, `sat 7pm`, `in 45m` or `now` (within the next two weeks).");
   const who = i.member?.user || i.user;
   await setCloseTime(lg.id, d.season.year, g!.id, when, { kind: "discord", id: who?.id || "", name: who?.global_name || who?.username || "Discord user" });
-  await refreshGame(lg.slug, g!.id).catch(() => {});
+  // refresh the game channel after the reply goes out: it rebuilds the market book and edits every bet line, which can outlast the interaction
+  const gid = g!.id;
+  after(async () => { await refreshGameChannelMessage(lg.slug, gid); await refreshGame(lg.slug, gid).catch((e) => console.error("kickoff refresh", (e as Error).message)); });
   const now = when.getTime() <= Date.now() + 60_000;
   return reply(`${now ? "🔒 Betting is now **closed**" : "⏰ Betting closes"} on **${name(teams.get(g!.away))} at ${name(teams.get(g!.home))}**${now ? "" : ` at **${fmtET(when)}**`} (game and player-prop markets). Set by ${who?.global_name || who?.username}; logged publicly. ${url(`/markets/game-${g!.id}`)}`, false);
 }
@@ -1759,17 +1808,22 @@ async function verifyKickoffCmd(i: Interaction, lg: LinkedLeague, d: LeagueData,
   if (!t) return reply("No team by that name.");
   const wk = Number(opt(i, "week")) || 0;
   const g = wk ? gameInWeek(d, t, weekIndex(wk))
-    : [...d.games].filter((x) => x.stage === 1 && x.final && (x.home === t.id || x.away === t.id)).sort((a, b) => b.week - a.week)[0] || null;
-  if (!g) return reply(wk ? "That team has no game that week." : "That team has no finished game yet.");
+    : [...d.games].filter((x) => x.stage === 1 && (x.final || x.week <= d.season.week) && (x.home === t.id || x.away === t.id)).sort((a, b) => b.week - a.week)[0] || null;
+  if (!g) return reply(wk ? "That team has no game that week." : "That team has no game yet.");
   const tz = TIMEZONES[String(opt(i, "timezone") ?? "ET")] || TIMEZONES.ET;
-  const when = parseKickoffPast(String(opt(i, "time") ?? ""), tz);
-  if (!when) return reply("I couldn't read that time. Try `9pm`, `sat 7pm`, `yesterday 8:30pm` or `2h ago` (the real kickoff, in the last 3 weeks).");
+  const dateRaw = String(opt(i, "date") ?? "").trim();
+  const when = dateRaw ? parseKickoffPastDate(dateRaw, String(opt(i, "time") ?? ""), tz) : parseKickoffPast(String(opt(i, "time") ?? ""), tz);
+  if (!when) return reply(dateRaw ? "I couldn't read that date and time (it has to have already happened, within the last 3 weeks). Try `date:12/9 time:9pm` or `date:dec 9 time:8:30pm`." : "I couldn't read that time. Try `9pm`, `sat 7pm`, `yesterday 8:30pm`, `2h ago`, or pick a `date` (the real kickoff, in the last 3 weeks).");
   const tickets = Boolean(await ticketsConfig(lg.slug).catch(() => null));
   const who = i.member?.user || i.user;
   const r = await verifyKickoff({ leagueId: lg.id, season: d.season.year, d, book: marketBook(d), gameId: g.id, kickoff: when, tickets, prize: (await marketModeOf(lg.slug)).mode === "prize", by: { kind: "discord", id: who?.id || "", name: who?.global_name || who?.username || "Admin" } });
   if (!r.ok) return reply(r.error);
   const teams = new Map(d.teams.map((x) => [x.id, x]));
   const game = `${teams.get(g.away)?.abbr} @ ${teams.get(g.home)?.abbr}`;
+  if (!g.final) {
+    after(async () => { await refreshGameChannelMessage(lg.slug, g.id); await refreshGame(lg.slug, g.id).catch((e) => console.error("verifykickoff refresh", (e as Error).message)); });
+    return reply(`✅ Kickoff for **${game}** set to **${fmtET(when)}** (verified). The game isn't final yet, so ${r.pending ? `**${r.pending} bet${r.pending === 1 ? " was" : "s were"} placed after it**; run \`/verifykickoff\` again once the game is final and synced to void ${r.pending === 1 ? "it" : "them"}` : "no bets were placed after it so far; run `/verifykickoff` again once it's final if any show up"}.`, false);
+  }
   if (!r.voided.length) return reply(`✅ Kickoff for **${game}** verified as **${fmtET(when)}**. No bets were placed after it.`, false);
   const names = await memberNames([...new Set(r.voided.map((v) => v.user_id))]);
   const lines = r.voided.slice(0, 15).map((v) => `• ${names.get(v.user_id) || "Member"}: ${v.kind === "buy" ? "bet" : "cancel"} ${Math.round(Number(v.qty))} ${v.side === "yes" ? "Yes" : "No"} (${v.market_key}) at ${fmtET(v.created_at)}`);
