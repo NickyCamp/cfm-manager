@@ -196,7 +196,11 @@ export async function POST(req: Request) {
       || i.data?.name === "audit";
     after(async () => {
       try {
-        const msg = await runCommand(i, base);
+        // Never leave "thinking…" up for the full 300 s: after 100 s say so (the work keeps going, but the person gets an answer).
+        const msg = await Promise.race([
+          runCommand(i, base),
+          new Promise<Message>((r) => setTimeout(() => r({ content: "That took too long. Try again in a minute." }), 100_000)),
+        ]);
         // e.g. /cap showing a team under water plays the league's over-the-cap video.
         const file = msg.file ?? (msg.video ? await loadAlertVideo(msg.video).catch(() => undefined) : undefined);
         await editOriginal(i.application_id, i.token, msg, file);

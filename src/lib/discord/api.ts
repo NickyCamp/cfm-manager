@@ -85,9 +85,26 @@ function messageBody(payload: object, file?: FileUpload): { body: BodyInit; head
 /** Replaces the "thinking…" reply of a deferred interaction with the real answer, optionally with a file. */
 export async function editOriginal(appId: string, token: string, msg: Message, file?: FileUpload) {
   // The reply's visibility was fixed when it was deferred; edits can't change flags.
-  const { body, headers } = messageBody({ ...tidy(msg), flags: undefined }, file);
-  const res = await fetch(`${API}/webhooks/${appId}/${token}/messages/@original`, { method: "PATCH", headers, body });
-  if (!res.ok) console.error("discord edit failed", res.status, await res.text().catch(() => ""));
+  // If Discord rate-limits us (429), wait as long as it asks and try again, so the "thinking…" message
+  // doesn't stay forever (2026-12-11: every /player hung while Discord was blocking the app).
+  let last = "";
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const { body, headers } = messageBody({ ...tidy(msg), flags: undefined }, file);
+      const res = await fetch(`${API}/webhooks/${appId}/${token}/messages/@original`, { method: "PATCH", headers, body, signal: AbortSignal.timeout(15_000) });
+      if (res.ok) return;
+      const text = await res.text().catch(() => "");
+      last = `${res.status} ${text}`;
+      if (res.status !== 429 && res.status < 500) break; // a real error: retrying won't help
+      let wait = Number(res.headers.get("retry-after") || 0);
+      try { wait = Number((JSON.parse(text) as { retry_after?: number }).retry_after ?? wait); } catch { /* not JSON */ }
+      await new Promise((r) => setTimeout(r, Math.min(Math.max(wait || 1, 1), 20) * 1000 + 100));
+    } catch (e) {
+      last = String(e);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  console.error("discord edit failed", last);
 }
 
 /** A private follow-up to an interaction that was already answered or deferred (only the person who tapped sees it). */
