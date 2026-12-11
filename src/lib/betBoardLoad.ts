@@ -5,7 +5,7 @@ import { allRows, memberNames } from "@/lib/marketStore";
 import { buildBoard, closedBets, type BetBoard, type BoardSort, type ClosedBet, type TradeIn } from "@/lib/league/betBoard";
 import { bookYear, gameIdOf, isPrizeBook, isTicketsBook, marketModeOf, prizeBookWeek, unitOf, currencyOf } from "@/lib/marketMode";
 import { marketBook } from "@/lib/league/markets";
-import { propMarkets } from "@/lib/league/props";
+import { propLabelFromId, propMarkets } from "@/lib/league/props";
 import type { Market } from "@/lib/league/marketTypes";
 import { weekTitle } from "@/lib/league/derive";
 import { floatersOf } from "@/lib/floaters";
@@ -91,7 +91,7 @@ export function describer(d: LeagueData) {
     // a suspended player's lines are gone from this week's book (/suspendbet): rebuild them to name the bet
     const inBook = byKey.get(b.market);
     const m = b.season === d.season.year ? (inBook?.outcomes.some((o) => o.id === b.outcome) ? inBook : rebuild(b.market) ?? inBook) : undefined;
-    const label = m?.outcomes.find((o) => o.id === b.outcome)?.label ?? b.outcome;
+    const label = m?.outcomes.find((o) => o.id === b.outcome)?.label ?? propLabelFromId(d, b.outcome) ?? b.outcome;
     if (!m) return { pick: `${b.side === "yes" ? "Yes" : "No"} · ${label}`, where: b.market };
     return betWords(m, b.outcome, label, b.side);
   };

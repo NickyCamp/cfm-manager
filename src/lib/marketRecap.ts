@@ -4,6 +4,7 @@
 // league's best check on rigging; the trade log has every detail.
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { weekTitle } from "@/lib/league/derive";
+import { propLabelFromId } from "@/lib/league/props";
 import type { MarketBook } from "@/lib/league/marketTypes";
 import type { LeagueData } from "@/lib/league/types";
 import { allRows, memberNames, outcomeResult } from "@/lib/marketStore";
@@ -47,9 +48,7 @@ export async function weekRecap(leagueId: string, d: LeagueData, mb: MarketBook,
   const outcomeLabel = (k: string, o: string, side: string) => {
     if (k.startsWith("game-")) { const t = teams.get(Number(o)); return side === "yes" ? `${t?.abbr ?? "?"} to win` : `${t?.abbr ?? "?"} not to win`; }
     const m = mb.markets.find((x) => x.key === k)?.outcomes.find((x) => x.id === o);
-    const [pid, , k2] = o.split(":");
-    const p = m ? null : d.players.find((x) => String(x.id) === pid);
-    const base = m?.label ?? (p ? `${p.first} ${p.last} ${k2}+` : o);
+    const base = m?.label ?? propLabelFromId(d, o) ?? o;
     return side === "yes" ? base : `No: ${base}`;
   };
 
