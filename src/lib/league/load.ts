@@ -7,6 +7,7 @@ import { fixLineTeams } from "./lineTeams";
 import { cache } from "react";
 import { gunzipSync } from "node:zlib";
 import fs from "node:fs";
+import path from "node:path";
 import { storageObject } from "@/lib/storageCache";
 import { supabaseAdmin, supabaseUser } from "@/lib/supabase/server";
 import type { LeagueData } from "./types";
@@ -15,8 +16,10 @@ import { KNOWN_LEAGUE_CAPS, leagueCap, projectedLeagueCap, CAP_GROWTH_PER_YEAR }
 import { askCalibration, loggedExtensions } from "./recommend";
 import { attachRestructures, type LeagueHistory } from "./history";
 import type { SeasonArchive } from "./seasons";
-import { pastSeasonData, type SeasonStats } from "./seasonStats";
+import { mapSeedPlayers, pastSeasonData, type SeasonSeed, type SeasonStats } from "./seasonStats";
+import type { CycleLeagueSource, CycleSeasonSnapshot } from "./abilityRecommenderData";
 import { PREV_SEEDS } from "./prev-seasons";
+import { auditRulesOf, type AuditRules } from "./audit";
 import { applySimSeen } from "./simSeen";
 
 export type LeagueRow = {
@@ -26,7 +29,9 @@ export type LeagueRow = {
 
 export const getLeagueRow = cache(async (slug: string): Promise<LeagueRow | null> => {
   if (process.env.LOCAL_LEAGUE_DATA) {
-    return { id: "local", slug, name: slug.toUpperCase(), console: "ps5", last_sync_status: "synced", last_synced_at: new Date().toISOString() };
+    const f = `${process.env.LOCAL_LEAGUE_DATA}/${slug}.json`;
+    const mtime = fs.existsSync(f) ? fs.statSync(f).mtime.toISOString() : new Date().toISOString();
+    return { id: "local", slug, name: slug.toUpperCase(), console: "ps5", last_sync_status: "synced", last_synced_at: mtime };
   }
   const sb = await supabaseUser();
   const { data } = await sb
@@ -176,6 +181,19 @@ export function forgetLeagueData(slug: string) {
 type Forced = Record<string, { kind: "win" | "loss" | "sim" | "dc" | "played"; team?: number; activity?: number | number[] }>;
 /** From leagues.settings for this season: Madden's award winners a commissioner entered (awards[year])
  *  and the results admins forced with /set (forcedGames[year]). */
+/** The league's configured audit rules (leagues.settings.audit), falling back to DEFAULT_AUDIT_RULES. */
+export const leagueAuditRules = cache(async (slug: string): Promise<AuditRules> => {
+  if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return auditRulesOf(null);
+  try {
+    const { data } = await supabaseAdmin().from("leagues").select("audit:settings->audit").eq("slug", slug).maybeSingle();
+    const audit = (data as { audit?: unknown } | null)?.audit;
+    return auditRulesOf(audit ? { audit } : null);
+  } catch (e) {
+    console.error("league audit rules load failed", slug, (e as Error).message);
+    return auditRulesOf(null);
+  }
+});
+
 /** Madden's award winners for every season a commissioner entered them: year → market key → player id. */
 export const leagueAwardsByYear = cache(async (slug: string): Promise<Record<string, Record<string, string>>> => {
   if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return {};
@@ -206,6 +224,71 @@ async function leagueOverlays(slug: string, year: number): Promise<{ awards: Rec
     return { awards: null, forced: null };
   }
 }
+
+/** The two production leagues pooled together for cycle-long ability meta benchmarks. */
+const CYCLE_BENCHMARK_SLUGS = ["ncl", "eml27"] as const;
+const seedSnapMemo = new Map<string, CycleSeasonSnapshot[]>();
+
+function loadLocalSeedSnapshots(slug: string, d: LeagueData): CycleSeasonSnapshot[] {
+  const key = `${slug}:${d.season.year}:${d.players.length}`;
+  const hit = seedSnapMemo.get(key);
+  if (hit) return hit;
+  const out: CycleSeasonSnapshot[] = [];
+  const dir = path.join(process.cwd(), "scripts", "season-seeds");
+  try {
+    if (fs.existsSync(dir)) {
+      const prefix = `${slug}-`;
+      for (const f of fs.readdirSync(dir)) {
+        if (!f.startsWith(prefix) || !f.endsWith(".json.gz")) continue;
+        const seed = JSON.parse(gunzipSync(fs.readFileSync(path.join(dir, f))).toString("utf8")) as SeasonSeed;
+        if (!seed.year || seed.year === d.season.year || !seed.lines?.length) continue;
+        const { map } = mapSeedPlayers(seed, d.players);
+        const regGames = new Set(seed.games.filter((g) => g.stage === 1 && g.week <= 17 && !g.forced && !g.disconnect).map((g) => g.id));
+        const lines = seed.lines
+          .filter((l) => regGames.size === 0 || regGames.has(l.g))
+          .map((l) => ({ ...l, p: map.get(l.p) ?? Number(l.p) }));
+        out.push({ year: seed.year, lines });
+      }
+    }
+  } catch (e) {
+    console.error("season seed load failed", slug, (e as Error).message);
+  }
+  seedSnapMemo.set(key, out);
+  return out;
+}
+
+/** Loads cycle-long data across both production leagues (NCL + EML27) and all archived seasons. */
+export const loadCycleLeagueSources = cache(async (primarySlug: string, primaryData: LeagueData): Promise<CycleLeagueSource[]> => {
+  const poolSlugs: string[] = (CYCLE_BENCHMARK_SLUGS as readonly string[]).includes(primarySlug)
+    ? [...CYCLE_BENCHMARK_SLUGS]
+    : [primarySlug];
+
+  const loaded = await Promise.all(poolSlugs.map(async (s): Promise<CycleLeagueSource | null> => {
+    const lgData = s === primarySlug ? primaryData : await getLeagueData(s).catch(() => null);
+    if (!lgData) return null;
+
+    const years = await pastYears(s, lgData).catch(() => []);
+    const pastStats = (await Promise.all(years.map((y) => getSeasonStats(s, y).catch(() => null))))
+      .filter((x): x is SeasonStats => Boolean(x && x.lines?.length));
+
+    const pastSeasons: CycleSeasonSnapshot[] = pastStats.map((st) => ({
+      year: st.year,
+      lines: st.lines,
+      abilities: st.abilities,
+      names: st.names,
+    }));
+
+    // In local dev (or if a seed year wasn't archived to storage yet), include scripts/season-seeds/<slug>-*.json.gz
+    const haveYears = new Set(pastSeasons.map((x) => x.year));
+    for (const snap of loadLocalSeedSnapshots(s, lgData)) {
+      if (!haveYears.has(snap.year)) pastSeasons.push(snap);
+    }
+
+    return { slug: s, label: s.toUpperCase(), data: lgData, pastSeasons };
+  }));
+
+  return loaded.filter((x): x is CycleLeagueSource => Boolean(x));
+});
 
 /** EA's rank on an X-Factor ability isn't reliable (Escape Artist came through as
  *  Bronze), so an ability counts as X-Factor when it is an X-Factor ability by

@@ -185,6 +185,16 @@ const pct = (x: number) => `${Math.round(x * 1000) / 10}%`;
 
 const rosterOf = (d: LeagueData, teamId?: number) => d.players.filter((p) => !p.gone && p.team && (!teamId || p.team === teamId));
 
+/** Returns a short reason string if `title` is banned for `p`, or null if legal. */
+export function bannedReasonForPlayer(p: Player, title: string, banned: BannedRule[]): string | null {
+  const b = banned.find((x) => matches(x.name, title));
+  if (!b) return null;
+  if (!b.unless) return `Banned (${b.name})`;
+  const v = TERM.get(b.unless.term)?.({ wt: p.weight, ht: p.height, age: p.age, ovr: p.ovr, r: p.ratings });
+  if (test(b.unless, v)) return null;
+  return `Banned unless ${condText(b.unless)} (has ${v ?? "?"})`;
+}
+
 export function auditAbilities(d: LeagueData, rules: AuditRules, teamId?: number): AuditResult {
   const { banned, limited, errors } = parseAbilityRules(rules.abilities);
   const findings: Finding[] = [];

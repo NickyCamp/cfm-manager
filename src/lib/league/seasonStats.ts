@@ -12,6 +12,9 @@ import type { Game, LeagueData, Player, StatLine, Team, TeamGame, Week } from ".
 /** first, last, position: names for players who may no longer be in the league. */
 export type SeasonName = [first: string, last: string, pos: string];
 
+/** Equipped abilities snapshot for one SS/XF player during a season (captured from 2028 onward). */
+export type SeasonAbility = { title: string; tier: string };
+
 export type SeasonStats = {
   version: 1;
   year: number;
@@ -21,6 +24,8 @@ export type SeasonStats = {
   lines: StatLine[];
   teamGames: TeamGame[];
   names: Record<string, SeasonName>;
+  /** Player id -> equipped abilities during this season (SS/XF players only). */
+  abilities?: Record<string, SeasonAbility[]>;
 };
 
 const lineKey = (l: StatLine) => `${l.g}:${l.p}`;
@@ -35,9 +40,22 @@ export function mergeSeasonStats(old: SeasonStats | null, d: LeagueData): Season
   const tgs = new Map(base.teamGames.map((t) => [tgKey(t), t]));
   for (const t of d.teamGames) tgs.set(tgKey(t), t);
   const names = { ...base.names };
+  const abilities: Record<string, SeasonAbility[]> = { ...(base.abilities || {}) };
   const ids = new Set([...lines.values()].map((l) => l.p));
-  for (const p of d.players) if (ids.has(p.id)) names[String(p.id)] = [p.first, p.last, p.pos];
-  return { ...base, savedAt: d.pulledAt, lines: [...lines.values()], teamGames: [...tgs.values()], names };
+  for (const p of d.players) {
+    if (ids.has(p.id)) names[String(p.id)] = [p.first, p.last, p.pos];
+    if (!p.gone && p.team && !p.ps && p.dev >= 2 && p.abilities.length) {
+      abilities[String(p.id)] = p.abilities.map((a) => ({ title: a.title, tier: a.tier }));
+    }
+  }
+  return {
+    ...base,
+    savedAt: d.pulledAt,
+    lines: [...lines.values()],
+    teamGames: [...tgs.values()],
+    names,
+    ...(Object.keys(abilities).length ? { abilities } : {}),
+  };
 }
 
 // ---------- seeds (one-time imports of seasons played before CFM Manager kept them) ----------
