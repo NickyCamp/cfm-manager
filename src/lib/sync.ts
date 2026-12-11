@@ -15,7 +15,19 @@ export const MANUAL_COOLDOWN_MS = 15 * 60_000;
 
 export type SyncRequest = { started: boolean; reason?: "not-configured" | "recent" | "failed" | "no-league"; nextAt?: number };
 
-export async function requestSync(slug: string, opts: { minGapMs: number; mode: "auto" | "full"; by: string }): Promise<SyncRequest> {
+/** The asking member's own EA connections (newest first, at most 3), so the sync can log in as them instead of the
+ * league's one stored account. Only for members of the league; the worker falls back to the league's connection
+ * if theirs isn't in the EA league or Madden refuses it. */
+async function requesterConnections(leagueId: string, userId: string | null | undefined): Promise<string[]> {
+  if (!userId) return [];
+  const admin = supabaseAdmin();
+  const { data: member } = await admin.from("league_members").select("user_id").eq("league_id", leagueId).eq("user_id", userId).maybeSingle();
+  if (!member) return [];
+  const { data } = await admin.from("ea_connections").select("id").eq("user_id", userId).eq("status", "ok").order("updated_at", { ascending: false }).limit(3);
+  return (data || []).map((c) => c.id as string);
+}
+
+export async function requestSync(slug: string, opts: { minGapMs: number; mode: "auto" | "full"; by: string; userId?: string | null }): Promise<SyncRequest> {
   if (!dispatchConfigured()) return { started: false, reason: "not-configured" };
   const admin = supabaseAdmin();
   const { data: lg } = await admin.from("leagues").select("id, settings").eq("slug", slug).maybeSingle();
@@ -26,6 +38,7 @@ export async function requestSync(slug: string, opts: { minGapMs: number; mode: 
   const last = Math.max(prev ? Date.parse(prev) : 0, run?.started_at ? Date.parse(run.started_at) : 0);
   const now = Date.now();
   if (now - last < opts.minGapMs) return { started: false, reason: "recent", nextAt: last + opts.minGapMs };
+  const conns = await requesterConnections(lg.id as string, opts.userId).catch(() => [] as string[]);
 
   // Claim the request: only one of a burst of visitors gets it.
   if (await leagueSettingsRev()) {
@@ -38,7 +51,7 @@ export async function requestSync(slug: string, opts: { minGapMs: number; mode: 
       return s;
     });
     if (!r.ok || !r.changed) return { started: false, reason: "recent", nextAt: now + opts.minGapMs };
-    const ok = await triggerSync(slug, opts.mode);
+    const ok = await triggerSync(slug, opts.mode, conns);
     return ok ? { started: true } : { started: false, reason: "failed" };
   }
   // Before migration 0011 (no settings_rev): the older claim, conditional on the request time alone.
@@ -47,6 +60,6 @@ export async function requestSync(slug: string, opts: { minGapMs: number; mode: 
   const { data: claimed } = await claim.select("id");
   if (!claimed?.length) return { started: false, reason: "recent", nextAt: now + opts.minGapMs };
 
-  const ok = await triggerSync(slug, opts.mode);
+  const ok = await triggerSync(slug, opts.mode, conns);
   return ok ? { started: true } : { started: false, reason: "failed" };
 }

@@ -2172,7 +2172,9 @@ async function syncCmd(i: Interaction, lg: LinkedLeague, base: string): Promise<
   const who = i.member?.user || i.user;
   const name = who ? who.global_name || who.username : "someone";
   const url = `${base}/l/${lg.slug}`;
-  const r = await requestSync(lg.slug, { minGapMs: MANUAL_COOLDOWN_MS, mode: "full", by: `discord:${who?.id || ""}` });
+  // Sync with the asker's own EA account when their Discord is linked to a site account (/connect) that has one.
+  const siteUser = who?.id ? await userForDiscord(who.id).catch(() => null) : null;
+  const r = await requestSync(lg.slug, { minGapMs: MANUAL_COOLDOWN_MS, mode: "full", by: `discord:${who?.id || ""}`, userId: siteUser });
   if (!r.started) {
     if (r.reason === "recent") {
       const mins = Math.max(1, Math.ceil(((r.nextAt || Date.now()) - Date.now()) / 60_000));

@@ -50,6 +50,8 @@ const db = createClient(url, key, { auth: { persistSession: false } });
 
 const MODE = process.env.MODE === "full" ? "full" : process.env.MODE === "rebuild" ? "rebuild" : "auto";
 const ONLY = (process.env.LEAGUE || "").trim();
+// EA connections of the member who asked for this sync (site button or Discord /sync), tried before the league's own.
+const CONNECTIONS = (process.env.CONNECTIONS || "").split(",").map((x) => x.trim()).filter(Boolean);
 const STALE_HOURS = 20;
 
 type League = {
@@ -222,45 +224,66 @@ async function syncLeague(lg: League): Promise<string> {
   };
 
   log(`# ${lg.name} — ${new Date().toISOString()} (mode: ${MODE})`);
-  if (!lg.ea_connection_id) { log("- **No EA account is linked to this league.** Someone in the league needs to connect EA again."); return finish("failed"); }
+  // Whose EA account pulls the league: the member who pressed Sync (their own connection) first, then the
+  // league's main one. A member who isn't in the EA league, or whose login Madden refuses, just falls through.
+  const candidates = [...CONNECTIONS.filter((id) => id !== lg.ea_connection_id), ...(lg.ea_connection_id ? [lg.ea_connection_id] : [])];
+  if (!candidates.length) { log("- **No EA account is linked to this league.** Someone in the league needs to connect EA again."); return finish("failed"); }
 
-  const { data: conn } = await db.from("ea_connections").select("id, token_ciphertext, persona_name").eq("id", lg.ea_connection_id).single();
-  if (!conn) { log("- **The EA account for this league was removed.** Connect EA again."); return finish("failed"); }
-
-  let tok: EaToken;
-  try {
-    tok = await refreshToken(decryptJson<EaToken>(conn.token_ciphertext));
-    await db.from("ea_connections").update({ token_ciphertext: encryptJson(tok), status: "ok", updated_at: new Date().toISOString() }).eq("id", conn.id);
-  } catch (e) {
-    await db.from("ea_connections").update({ status: "expired" }).eq("id", conn.id);
-    log(`- **EA sign-in expired for ${conn.persona_name}.** Connect EA again to keep this league syncing. (${(e as Error).message})`);
-    return finish("failed");
-  }
-
-  let s, hub;
-  try {
+  class ConnectFail extends Error { constructor(m: string, public detail?: string) { super(m); } }
+  const connect = async (connId: string) => {
+    const { data: conn } = await db.from("ea_connections").select("id, token_ciphertext, persona_name").eq("id", connId).single();
+    if (!conn) throw new ConnectFail(connId === lg.ea_connection_id ? "The EA account for this league was removed. Connect EA again." : "That EA account was removed.");
+    const expired = async (e: Error) => {
+      await db.from("ea_connections").update({ status: "expired" }).eq("id", conn.id);
+      return new ConnectFail(`EA sign-in expired for ${conn.persona_name}. Connect EA again to keep syncing with it. (${e.message})`);
+    };
+    let tok: EaToken;
     try {
-      s = await blazeLogin(tok);
-    } catch (e) {
-      // EA can drop an access token before its expiry time. Get a brand-new one and try once more.
-      console.log(`[${lg.slug}] Madden login refused (${(e as EaError).detail || (e as Error).message}); refreshing the EA token and retrying.`);
-      try {
-        tok = await refreshToken(tok, true);
-      } catch (re) {
-        await db.from("ea_connections").update({ status: "expired" }).eq("id", conn.id);
-        log(`- **EA sign-in expired for ${conn.persona_name}.** Connect EA again to keep this league syncing. (${(re as Error).message})`);
-        return finish("failed");
-      }
+      tok = await refreshToken(decryptJson<EaToken>(conn.token_ciphertext));
       await db.from("ea_connections").update({ token_ciphertext: encryptJson(tok), status: "ok", updated_at: new Date().toISOString() }).eq("id", conn.id);
-      s = await blazeLogin(tok);
+    } catch (e) {
+      throw await expired(e as Error);
     }
-    hub = await getHub(tok, s, lg.ea_league_id);
-  } catch (e) {
-    const detail = (e as EaError).detail;
-    log(`- **Couldn't reach the league:** ${(e as Error).message}`);
-    if (detail) console.log(`[${lg.slug}] EA said: ${detail}`);
-    return finish("failed");
+    try {
+      let s;
+      try {
+        s = await blazeLogin(tok);
+      } catch (e) {
+        // EA can drop an access token before its expiry time. Get a brand-new one and try once more.
+        console.log(`[${lg.slug}] Madden login refused for ${conn.persona_name} (${(e as EaError).detail || (e as Error).message}); refreshing the EA token and retrying.`);
+        try {
+          tok = await refreshToken(tok, true);
+        } catch (re) {
+          throw await expired(re as Error);
+        }
+        await db.from("ea_connections").update({ token_ciphertext: encryptJson(tok), status: "ok", updated_at: new Date().toISOString() }).eq("id", conn.id);
+        s = await blazeLogin(tok);
+      }
+      const hub = await getHub(tok, s, lg.ea_league_id);
+      return { conn, tok, s, hub };
+    } catch (e) {
+      if (e instanceof ConnectFail) throw e;
+      throw new ConnectFail((e as Error).message, (e as EaError).detail);
+    }
+  };
+
+  let used: Awaited<ReturnType<typeof connect>> | null = null;
+  for (let n = 0; n < candidates.length; n++) {
+    try {
+      used = await connect(candidates[n]);
+      break;
+    } catch (e) {
+      const f = e as ConnectFail;
+      const more = n < candidates.length - 1;
+      log(f.message.startsWith("EA sign-in expired") || f.message.includes("was removed")
+        ? `- **${f.message}**${more ? " Trying the league's main EA account instead." : ""}`
+        : `- **Couldn't reach the league${candidates.length > 1 ? " with that EA account" : ""}:** ${f.message}${more ? " Trying the league's main EA account instead." : ""}`);
+      if (f.detail) console.log(`[${lg.slug}] EA said: ${f.detail}`);
+    }
   }
+  if (!used) return finish("failed");
+  const { conn, tok, s, hub } = used;
+  if (conn.id !== lg.ea_connection_id) log(`- Synced with ${conn.persona_name}'s EA account (the member who asked).`);
 
   const { key: syncKey, label } = leagueKey(hub);
   log(`- League: ${label}.`);

@@ -15,7 +15,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ slug: 
   const { data: member } = await admin.from("league_members").select("user_id").eq("league_id", lg.id).eq("user_id", user.id).maybeSingle();
   if (!member) return NextResponse.json({ error: "Only league members can start a sync." }, { status: 403 });
 
-  const r = await requestSync(slug, { minGapMs: MANUAL_COOLDOWN_MS, mode: "full", by: `manual:${user.id}` });
+  const r = await requestSync(slug, { minGapMs: MANUAL_COOLDOWN_MS, mode: "full", by: `manual:${user.id}`, userId: user.id });
   if (r.started) return NextResponse.json({ ok: true, message: "Sync started. New data shows up in about 3 minutes." });
   if (r.reason === "recent") {
     const mins = Math.max(1, Math.ceil(((r.nextAt || Date.now()) - Date.now()) / 60_000));
