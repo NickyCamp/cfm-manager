@@ -1,7 +1,7 @@
 // What each slash command answers. Everything reads the same league data file
 // and helpers the website uses, so the bot and the site always agree.
 import { getLeagueDataWithNicknames as getLeagueData } from "@/lib/nicknameStore";
-import { forgetLeagueData, getLeagueHistory, pastYears } from "@/lib/league/load";
+import { forgetLeagueData, getLeagueHistory, leagueAuditRules, loadCycleLeagueSources, pastYears } from "@/lib/league/load";
 import { leagueShort, playerSeasons, seasonKey, seasonLabel, seasonLog, seasonRow, seasonsWithGames, totalsText, type SeasonRow } from "@/lib/league/playerSeasons";
 import { realSeasonList } from "@/lib/league/realStats";
 import type { Game, LeagueData, Player, Team } from "@/lib/league/types";
@@ -23,6 +23,7 @@ import { renderPower, renderPowerTeam } from "./powerImage";
 import { renderBetBoard } from "./betBoardImage";
 import { getGameStakes, type GameStakes } from "@/lib/gameStakesLoad";
 import { stakesEmbed } from "./stakes";
+import { parseSchemeChoice, playerAbilityRecEmbed } from "./abilityRec";
 import { getBetBoard, getMySettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { fmtAmt, losers, unitName, type BetBoard, type BoardSort } from "@/lib/league/betBoard";
 import { findPerson, getRivalries } from "../league/rivalry-load";
@@ -495,11 +496,11 @@ async function rivalryCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, foote
 
 // ---------- /league: the same commands for any league you're in ----------
 
-const LEAGUE_PICK_CMDS = new Set(["player", "gamelog", "yearlog", "contract", "cap", "team", "players", "rookie", "expiring", "tws", "stats", "funfact", "standings", "playoffs", "power", "scores", "schedule", "pack", "packs", "sync", "info"]);
+const LEAGUE_PICK_CMDS = new Set(["player", "playabilityrec", "gamelog", "yearlog", "contract", "cap", "team", "players", "rookie", "expiring", "tws", "stats", "funfact", "standings", "playoffs", "power", "scores", "schedule", "pack", "packs", "sync", "info"]);
 // Boxes that are a command themselves, and which plain-command option their value becomes.
 const BOX_CMDS: [box: string, cmd: string, as: string][] = [["tws", "tws", "team"], ["stats", "stats", "category"], ["cap", "cap", "team"], ["contract", "contract", "player"], ["player", "player", "player"], ["team", "team", "team"]];
 // Which helper boxes each command also reads.
-const EXTRA: Record<string, string[]> = { players: ["group", "dev", "rating", "order"], tws: ["week", "preseason"], stats: ["team", "by"], power: ["team"], cap: ["year"], scores: ["week"], schedule: ["team", "week"], rookie: ["team", "year"], expiring: ["team"], funfact: ["player", "team"], gamelog: ["player", "year"], yearlog: ["player"] };
+const EXTRA: Record<string, string[]> = { players: ["group", "dev", "rating", "order"], tws: ["week", "preseason"], stats: ["team", "by"], power: ["team"], cap: ["year"], scores: ["week"], schedule: ["team", "week"], rookie: ["team", "year"], expiring: ["team"], funfact: ["player", "team"], gamelog: ["player", "year"], yearlog: ["player"], playabilityrec: ["player"] };
 
 /**
  * /league league:<slug> <box>:<value> …  →  the plain command with its own options, plus the picked league.
@@ -656,6 +657,16 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
         description: `${p.pos} · ${teamLabel(t)} · ${p.ovr} OVR · ${devName(p.dev)}${flags ? ` · ${flags}` : ""}`,
         image: { url: cardImageUrl(base, lg.slug, p.id, "both", `${d.pulledAt}|${p.nick ?? ""}`) },
       }] };
+    }
+    case "playabilityrec": {
+      const p = findPlayer(d, opt(i, "player"));
+      if (!p) return reply("No player by that name. Pick one from the list as you type.");
+      const scheme = parseSchemeChoice(opt(i, "scheme"));
+      const [rules, cycleSources] = await Promise.all([
+        leagueAuditRules(lg.slug).catch(() => undefined),
+        loadCycleLeagueSources(lg.slug, d).catch(() => undefined),
+      ]);
+      return { embeds: [playerAbilityRecEmbed({ d, p, slug: lg.slug, rules, cycleSources, scheme, url, footer })] };
     }
     case "compare": return compareCmd(i, lg, d, url, footer, base);
     case "gamelog":
@@ -1746,7 +1757,7 @@ function teamScheduleEmbed(d: LeagueData, t: Team, kick: Kickoffs, url: Url, foo
 }
 
 /** For scripts/discord/preview.ts: the embeds without Discord or the database. */
-export const _preview = { playersEmbed, playersView, statsEmbed, twsEmbed, playerEmbed, contractEmbed, teamCapEmbed, leagueCapEmbed, teamEmbed, standingsEmbed, playoffsEmbed, scoresEmbed, weekScheduleEmbed, teamScheduleEmbed, amnestyEmbed, autocompletePlayers: searchPlayers };
+export const _preview = { playersEmbed, playersView, statsEmbed, twsEmbed, playerEmbed, playerAbilityRecEmbed, contractEmbed, teamCapEmbed, leagueCapEmbed, teamEmbed, standingsEmbed, playoffsEmbed, scoresEmbed, weekScheduleEmbed, teamScheduleEmbed, amnestyEmbed, autocompletePlayers: searchPlayers };
 
 // ---------- /kickoff: when betting closes on a game (Nick, 2026-11-13) ----------
 // The two teams' managers (linked with /connect) or an admin can set it; once it has

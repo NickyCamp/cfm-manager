@@ -819,3 +819,77 @@ test("mergeSeasonStats archives SS/XF abilities and cycle-long cross-league pool
   assert.ok(gs && gs.statScore > 0, "sister league top producer boosts Gunslinger statScore");
   assert.ok(pd && pd.statScore > 0, "archived 2027 ability snapshot boosts Pocket Deadeye statScore");
 });
+
+test("keeps existing abilities in their current slots instead of shuffling when swapping a single slot", () => {
+  const rules: LimitRuleInput[] = [
+    { id: "lim-no", label: "No Outsiders", keys: ["nooutsiders"], max: 1, perSide: false },
+    { id: "lim-pc", label: "Pass Committed", keys: ["passcommitted"], max: 1, perSide: false },
+    { id: "lim-et", label: "Edge Threat", keys: ["edgethreat"], max: 1, perSide: false },
+    { id: "lim-qj", label: "Quick Jump", keys: ["quickjump"], max: 1, perSide: true },
+  ];
+  const all4 = {
+    1: { tier: "Gold" as const, borderline: false },
+    2: { tier: "Gold" as const, borderline: false },
+    3: { tier: "Gold" as const, borderline: false },
+    4: { tier: "Gold" as const, borderline: false },
+  };
+  const all4Silver = {
+    1: { tier: "Silver" as const, borderline: false },
+    2: { tier: "Silver" as const, borderline: false },
+    3: { tier: "Silver" as const, borderline: false },
+    4: { tier: "Silver" as const, borderline: false },
+  };
+  const all4Bronze = {
+    1: { tier: "Bronze" as const, borderline: false },
+    2: { tier: "Bronze" as const, borderline: false },
+    3: { tier: "Bronze" as const, borderline: false },
+    4: { tier: "Bronze" as const, borderline: false },
+  };
+
+  // Put No Outsiders first in candidates (simulating solver order that previously shuffled S4 -> S1)
+  const fearmonger = cand({ key: "fearmonger", title: "Fearmonger", kind: "X-Factor", slotTiers: { 0: { tier: "Single", borderline: false } } });
+  const noOutsiders = cand({ key: "nooutsiders", title: "No Outsiders", limitRuleId: "lim-no", statScore: 80, slotTiers: all4 });
+  const passCommitted = cand({ key: "passcommitted", title: "Pass Committed", limitRuleId: "lim-pc", statScore: 75, slotTiers: all4Silver });
+  const edgeThreat = cand({ key: "edgethreat", title: "Edge Threat", limitRuleId: "lim-et", statScore: 90, slotTiers: { 3: { tier: "Gold", borderline: false }, 4: { tier: "Gold", borderline: false } } });
+  const quickJump = cand({ key: "quickjump", title: "Quick Jump", limitRuleId: "lim-qj", statScore: 55, slotTiers: all4Bronze });
+  const unpredictable = cand({ key: "unpredictable", title: "Unpredictable", statScore: 40, slotTiers: all4 });
+
+  const input: TeamAbilityPlanInput = {
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 9",
+    hasRatings: true, rules, violations: [],
+    players: [
+      player({
+        id: 31, name: "David Bailey", pos: "REDG", side: "defense", dev: 3, ovr: 95, priority: 1.7,
+        slots: [
+          { n: 0, ovr: 0, title: "Fearmonger", key: "fearmonger", tier: "X-Factor" },
+          { n: 1, ovr: 75, title: "Pass Committed", key: "passcommitted", tier: "Silver" },
+          { n: 2, ovr: 80, title: "Unpredictable", key: "unpredictable", tier: "Gold" },
+          { n: 3, ovr: 85, title: "Edge Threat", key: "edgethreat", tier: "Gold" },
+          { n: 4, ovr: 95, title: "No Outsiders", key: "nooutsiders", tier: "Gold" },
+        ],
+        candidates: [fearmonger, noOutsiders, passCommitted, edgeThreat, quickJump, unpredictable],
+      }),
+    ],
+  };
+
+  const rec = recommendTeamAbilities(input, BASE_CONTROLS);
+  const p = rec.players[0];
+  assert.equal(p.changeCount, 1);
+  assert.deepEqual(
+    p.slots.map((s) => [s.slotN, s.recommended?.key, s.status]),
+    [
+      [0, "fearmonger", "keep"],
+      [1, "passcommitted", "keep"],
+      [2, "quickjump", "swap"],
+      [3, "edgethreat", "keep"],
+      [4, "nooutsiders", "keep"],
+    ],
+    "Quick Jump replaces Unpredictable directly in Slot 2 without moving Pass Committed, Edge Threat, or No Outsiders",
+  );
+
+  // Limited board bestSlotN should also point to the ability's current/recommended slot
+  const noLim = rec.limited.find((l) => l.rule.id === "lim-no")!;
+  assert.equal(noLim.eligiblePlayers[0].bestSlotN, 4, "No Outsiders bestSlotN stays on Slot 4");
+  const qjLim = rec.limited.find((l) => l.rule.id === "lim-qj")!;
+  assert.equal(qjLim.eligiblePlayers[0].bestSlotN, 2, "Quick Jump bestSlotN targets Slot 2");
+});
