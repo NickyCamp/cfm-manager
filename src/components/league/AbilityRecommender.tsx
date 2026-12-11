@@ -259,7 +259,7 @@ export function AbilityRecommender({ input }: { input: TeamAbilityPlanInput }) {
           <summary className="abrec-lim-sum">
             <span>Limited ability board <span className="muted small">· 1 per roster (or per side) — reassign to re-optimize</span></span>
             <span className="muted small">
-              {allocatedLimited.length} assigned{unallocatedLimited.length > 0 ? ` · ${unallocatedLimited.length} slot-blocked` : " · all placed"}
+              {allocatedLimited.length} assigned{unallocatedLimited.length > 0 ? ` · ${unallocatedLimited.length} unassigned` : " · all placed"}
             </span>
           </summary>
           <div className="tbl-wrap" style={{ marginTop: 10 }}>
@@ -324,8 +324,8 @@ export function AbilityRecommender({ input }: { input: TeamAbilityPlanInput }) {
             <p className="small" style={{ margin: "8px 0 0" }}>
               <button type="button" className="pl-link" onClick={() => setShowAllLimited((v) => !v)}>
                 {showAllLimited
-                  ? "Hide slot-blocked limited abilities"
-                  : `Show ${unallocatedLimited.length} slot-blocked limited ${unallocatedLimited.length === 1 ? "ability" : "abilities"} (swap in if preferred)`}
+                  ? "Hide unassigned limited abilities"
+                  : `Show ${unallocatedLimited.length} unassigned limited ${unallocatedLimited.length === 1 ? "ability" : "abilities"} (pin to override)`}
               </button>
             </p>
           )}

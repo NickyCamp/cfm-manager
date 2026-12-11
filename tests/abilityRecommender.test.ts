@@ -112,13 +112,14 @@ test("limited rules: Edge Threat and Edge Threat Elite share 1 roster slot and g
   assert.equal(pinned.players.find((r) => r.player.id === 2)!.slots.some((s) => s.recommended?.key === "edgethreatelite"), true);
 });
 
-test("per-side limited rules: Quick Jump allows 1 on offense and 1 on defense, never 2 on defense", () => {
+test("per-side limited rules: Quick Jump allows 1 on offense and 1 on defense (Gold over Bronze), never 2 on defense", () => {
   const rules: LimitRuleInput[] = [
     { id: "lim-qj", label: "Quick Jump", keys: ["quickjump"], max: 1, perSide: true },
   ];
+  const bronzeSlots = { 1: { tier: "Bronze" as const, borderline: false }, 2: { tier: "Bronze" as const, borderline: false } };
   const qj = cand({ key: "quickjump", title: "Quick Jump", limitRuleId: "lim-qj", statScore: 95 });
-  const alt1 = cand({ key: "alt1", title: "Alt One", statScore: 30, effects: ["E1"] });
-  const alt2 = cand({ key: "alt2", title: "Alt Two", statScore: 25, effects: ["E2"] });
+  const alt1 = cand({ key: "alt1", title: "Alt One", statScore: 30, effects: ["E1"], slotTiers: bronzeSlots });
+  const alt2 = cand({ key: "alt2", title: "Alt Two", statScore: 25, effects: ["E2"], slotTiers: bronzeSlots });
 
   const input: TeamAbilityPlanInput = {
     slug: "test", teamAbbr: "CLE", teamName: "Cleveland Browns", seasonLabel: "2028 Week 9",
@@ -208,7 +209,7 @@ test("prioritizes using all eligible limited abilities first, including Bronze l
   const lurkerGold = cand({ key: "lurker", title: "Lurker", limitRuleId: "lim-a", statScore: 80, slotTiers: { 1: { tier: "Gold", borderline: false } } });
   const lurkerBronze = cand({ key: "lurker", title: "Lurker", limitRuleId: "lim-a", statScore: 20, slotTiers: { 1: { tier: "Bronze", borderline: false } } });
   const osaBronze = cand({ key: "onestepahead", title: "One Step Ahead", limitRuleId: "lim-b", statScore: 10, slotTiers: { 1: { tier: "Bronze", borderline: false } } });
-  const unlimGold = cand({ key: "menace", title: "Menace", statScore: 90, slotTiers: { 1: { tier: "Gold", borderline: false } } });
+  const unlimGold = cand({ key: "menace", title: "Menace", statScore: 30, slotTiers: { 1: { tier: "Bronze", borderline: false } } });
 
   const input: TeamAbilityPlanInput = {
     slug: "test", teamAbbr: "CHI", teamName: "Chicago Bears", seasonLabel: "2028 Week 10",
@@ -322,7 +323,7 @@ test("exact limited-first solver handles 2-hop chain swaps and reports true slot
   const osa = cand({ key: "onestepahead", title: "One Step Ahead", limitRuleId: "lim-4", statScore: 60, slotTiers: { 3: { tier: "Bronze", borderline: false } } });
   const ish = cand({ key: "insideshade", title: "Inside Shade", limitRuleId: "lim-2", statScore: 95, slotTiers: { 1: { tier: "Gold", borderline: false }, 3: { tier: "Gold", borderline: false } } });
   const srko = cand({ key: "shortrouteko", title: "Short Route KO", limitRuleId: "lim-3", statScore: 90, slotTiers: { 1: { tier: "Gold", borderline: false } } });
-  const filler = cand({ key: "menace", title: "Menace", statScore: 50, slotTiers: { 1: { tier: "Gold", borderline: false }, 2: { tier: "Gold", borderline: false }, 3: { tier: "Gold", borderline: false } } });
+  const filler = cand({ key: "menace", title: "Menace", statScore: 30, slotTiers: { 1: { tier: "Bronze", borderline: false }, 2: { tier: "Bronze", borderline: false }, 3: { tier: "Bronze", borderline: false } } });
 
   const input: TeamAbilityPlanInput = {
     slug: "test", teamAbbr: "CHI", teamName: "Chicago Bears", seasonLabel: "2028 Week 10",
@@ -399,9 +400,11 @@ test("Threat Detector is assigned to at most one OL or QB on the roster", () => 
   assert.equal(qbPinned.players.find((r) => r.player.id === 1)!.slots[0].recommended?.key, "postup");
 });
 
-test("Persistent is never recommended (even at Gold) and Menace gets boosted knockout weight", () => {
+test("Persistent and Run Committed are never recommended (even at Gold) and Menace gets boosted knockout weight", () => {
   const persGold = cand({ key: "persistent", title: "Persistent", statScore: 95, leagueCount: 40, slotTiers: { 1: { tier: "Gold", borderline: false } } });
+  const runCommGold = cand({ key: "runcommitted", title: "Run Committed", statScore: 95, leagueCount: 40, slotTiers: { 1: { tier: "Gold", borderline: false } } });
   const altBronze = cand({ key: "fearless", title: "Fearless", statScore: 15, leagueCount: 3, slotTiers: { 1: { tier: "Bronze", borderline: false } } });
+  const defAltBronze = cand({ key: "securetackler", title: "Secure Tackler", statScore: 15, leagueCount: 3, slotTiers: { 1: { tier: "Bronze", borderline: false } } });
 
   const menaceBronze = cand({
     key: "menace", title: "Menace", statScore: 40, leagueCount: 10,
@@ -428,6 +431,11 @@ test("Persistent is never recommended (even at Gold) and Menace gets boosted kno
         slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }],
         candidates: [menaceBronze, onTheBallSilver],
       }),
+      player({
+        id: 3, name: "Star Edge", pos: "LEDG", side: "defense", ovr: 94,
+        slots: [{ n: 1, ovr: 75, title: "Run Committed", key: "runcommitted", tier: "Gold" }],
+        candidates: [runCommGold, defAltBronze],
+      }),
     ],
   };
 
@@ -436,6 +444,7 @@ test("Persistent is never recommended (even at Gold) and Menace gets boosted kno
   const cbSlot = rec.players.find((r) => r.player.id === 2)!.slots[0].recommended!;
   assert.equal(cbSlot.key, "menace", "Menace beats comparable Silver filler due to knockout weight boost");
   assert.ok(cbSlot.reasons.includes("Forces catch-tackle knockouts"));
+  assert.equal(rec.players.find((r) => r.player.id === 3)!.slots[0].recommended?.key, "securetackler", "Gold Run Committed is never recommended");
 });
 
 test("Interior Threat is only assigned to DTs, never LEDG or REDG", () => {
@@ -444,7 +453,7 @@ test("Interior Threat is only assigned to DTs, never LEDG or REDG", () => {
   ];
   const itGold = cand({ key: "interiorthreat", title: "Interior Threat", limitRuleId: "lim-it", statScore: 90, slotTiers: { 3: { tier: "Gold", borderline: false } } });
   const itBronze = cand({ key: "interiorthreat", title: "Interior Threat", limitRuleId: "lim-it", statScore: 50, slotTiers: { 3: { tier: "Bronze", borderline: false } } });
-  const unp = cand({ key: "unpredictable", title: "Unpredictable", statScore: 60, slotTiers: { 3: { tier: "Gold", borderline: false } } });
+  const unp = cand({ key: "unpredictable", title: "Unpredictable", statScore: 40, slotTiers: { 3: { tier: "Bronze", borderline: false } } });
 
   // Case 1: Only EDGE qualifies -> Interior Threat is NOT assigned and not on the limited board
   const edgeOnly: TeamAbilityPlanInput = {
@@ -825,7 +834,7 @@ test("keeps existing abilities in their current slots instead of shuffling when 
     { id: "lim-no", label: "No Outsiders", keys: ["nooutsiders"], max: 1, perSide: false },
     { id: "lim-pc", label: "Pass Committed", keys: ["passcommitted"], max: 1, perSide: false },
     { id: "lim-et", label: "Edge Threat", keys: ["edgethreat"], max: 1, perSide: false },
-    { id: "lim-qj", label: "Quick Jump", keys: ["quickjump"], max: 1, perSide: true },
+    { id: "lim-don", label: "Double Or Nothing", keys: ["doubleornothing"], max: 1, perSide: false },
   ];
   const all4 = {
     1: { tier: "Gold" as const, borderline: false },
@@ -839,19 +848,13 @@ test("keeps existing abilities in their current slots instead of shuffling when 
     3: { tier: "Silver" as const, borderline: false },
     4: { tier: "Silver" as const, borderline: false },
   };
-  const all4Bronze = {
-    1: { tier: "Bronze" as const, borderline: false },
-    2: { tier: "Bronze" as const, borderline: false },
-    3: { tier: "Bronze" as const, borderline: false },
-    4: { tier: "Bronze" as const, borderline: false },
-  };
 
   // Put No Outsiders first in candidates (simulating solver order that previously shuffled S4 -> S1)
   const fearmonger = cand({ key: "fearmonger", title: "Fearmonger", kind: "X-Factor", slotTiers: { 0: { tier: "Single", borderline: false } } });
   const noOutsiders = cand({ key: "nooutsiders", title: "No Outsiders", limitRuleId: "lim-no", statScore: 80, slotTiers: all4 });
   const passCommitted = cand({ key: "passcommitted", title: "Pass Committed", limitRuleId: "lim-pc", statScore: 75, slotTiers: all4Silver });
   const edgeThreat = cand({ key: "edgethreat", title: "Edge Threat", limitRuleId: "lim-et", statScore: 90, slotTiers: { 3: { tier: "Gold", borderline: false }, 4: { tier: "Gold", borderline: false } } });
-  const quickJump = cand({ key: "quickjump", title: "Quick Jump", limitRuleId: "lim-qj", statScore: 55, slotTiers: all4Bronze });
+  const doubleOrNothing = cand({ key: "doubleornothing", title: "Double Or Nothing", limitRuleId: "lim-don", statScore: 55, slotTiers: all4 });
   const unpredictable = cand({ key: "unpredictable", title: "Unpredictable", statScore: 40, slotTiers: all4 });
 
   const input: TeamAbilityPlanInput = {
@@ -867,7 +870,7 @@ test("keeps existing abilities in their current slots instead of shuffling when 
           { n: 3, ovr: 85, title: "Edge Threat", key: "edgethreat", tier: "Gold" },
           { n: 4, ovr: 95, title: "No Outsiders", key: "nooutsiders", tier: "Gold" },
         ],
-        candidates: [fearmonger, noOutsiders, passCommitted, edgeThreat, quickJump, unpredictable],
+        candidates: [fearmonger, noOutsiders, passCommitted, edgeThreat, doubleOrNothing, unpredictable],
       }),
     ],
   };
@@ -880,16 +883,470 @@ test("keeps existing abilities in their current slots instead of shuffling when 
     [
       [0, "fearmonger", "keep"],
       [1, "passcommitted", "keep"],
-      [2, "quickjump", "swap"],
+      [2, "doubleornothing", "swap"],
       [3, "edgethreat", "keep"],
       [4, "nooutsiders", "keep"],
     ],
-    "Quick Jump replaces Unpredictable directly in Slot 2 without moving Pass Committed, Edge Threat, or No Outsiders",
+    "Double Or Nothing replaces Unpredictable directly in Slot 2 without moving Pass Committed, Edge Threat, or No Outsiders",
   );
 
   // Limited board bestSlotN should also point to the ability's current/recommended slot
   const noLim = rec.limited.find((l) => l.rule.id === "lim-no")!;
   assert.equal(noLim.eligiblePlayers[0].bestSlotN, 4, "No Outsiders bestSlotN stays on Slot 4");
-  const qjLim = rec.limited.find((l) => l.rule.id === "lim-qj")!;
-  assert.equal(qjLim.eligiblePlayers[0].bestSlotN, 2, "Quick Jump bestSlotN targets Slot 2");
+  const donLim = rec.limited.find((l) => l.rule.id === "lim-don")!;
+  assert.equal(donLim.eligiblePlayers[0].bestSlotN, 2, "Double Or Nothing bestSlotN targets Slot 2");
+});
+
+test("splits overlapping limited supersets across teammates and drops unsplit strict subsets", () => {
+  const rules: LimitRuleInput[] = [
+    { id: "lim-osa", label: "One Step Ahead", keys: ["onestepahead"], max: 1, perSide: false },
+    { id: "lim-ish", label: "Inside Shade", keys: ["insideshade"], max: 1, perSide: false },
+    { id: "lim-osh", label: "Outside Shade", keys: ["outsideshade"], max: 1, perSide: false },
+    { id: "lim-dzko", label: "Deep Zone KO", keys: ["deepzoneko"], max: 1, perSide: false },
+    { id: "lim-dozko", label: "Deep Out Zone KO", keys: ["deepoutzoneko"], max: 1, perSide: false },
+    { id: "lim-sp", label: "Secure Protector", keys: ["secureprotector"], max: 1, perSide: false },
+  ];
+  const s123 = {
+    1: { tier: "Gold" as const, borderline: false },
+    2: { tier: "Gold" as const, borderline: false },
+    3: { tier: "Gold" as const, borderline: false },
+  };
+  const s3 = { 3: { tier: "Gold" as const, borderline: false } };
+  const manEff = ["CatchingDef_ChanceCounterOutcome_DefWin", "CatchingDef_ChanceDefenderWinOnCut"];
+  const zoneEff = ["CatchingDef_BreakOnThrowTimeReductionPercent", "CatchingDef_ChanceMidAirOutcome_Knockout"];
+  const olEff = ["Blocking_ChanceBlockDefMoveOutcome_DefSuperWin", "Blocking_ChanceBlockStandardOutcome_DefSuperWin"];
+
+  const osa = cand({ key: "onestepahead", title: "One Step Ahead", limitRuleId: "lim-osa", statScore: 90, triggers: ["IsInManDefense"], effects: manEff, slotTiers: s3 });
+  const ish = cand({ key: "insideshade", title: "Inside Shade", limitRuleId: "lim-ish", statScore: 85, triggers: ["IsBetweenTheNumbers", "IsInManDefense"], effects: manEff, slotTiers: s123 });
+  const osh = cand({ key: "outsideshade", title: "Outside Shade", limitRuleId: "lim-osh", statScore: 85, triggers: ["IsInManDefense"], effects: manEff, slotTiers: s123 });
+  const dzko = cand({ key: "deepzoneko", title: "Deep Zone KO", limitRuleId: "lim-dzko", statScore: 90, triggers: ["DownfieldThrowDistanceFromLOS", "IsInZoneDefense", "IsPass19+YardsFromLOS"], effects: zoneEff, slotTiers: s3 });
+  const dozko = cand({ key: "deepoutzoneko", title: "Deep Out Zone KO", limitRuleId: "lim-dozko", statScore: 85, triggers: ["IsInZoneDefense", "IsPass19+YardsFromLOS", "IsThrowTargetOutsideHashmarks"], effects: zoneEff, slotTiers: s123 });
+  const menace = cand({ key: "menace", title: "Menace", statScore: 55, effects: ["Tackle_Elite"], slotTiers: s123 });
+  const pickArt = cand({ key: "pickartist", title: "Pick Artist", statScore: 45, effects: ["CatchingDef_Pick"], slotTiers: s123 });
+
+  const secProt = cand({ key: "secureprotector", title: "Secure Protector", limitRuleId: "lim-sp", statScore: 90, triggers: [], effects: olEff, slotTiers: s3 });
+  const passProt = cand({ key: "passprotector", title: "Pass Protector", statScore: 85, triggers: ["IsPassPlay"], effects: olEff, slotTiers: s123 });
+  const runProt = cand({ key: "runprotector", title: "Run Protector", statScore: 80, triggers: ["IsRunPlay"], effects: olEff, slotTiers: s123 });
+  const postUp = cand({ key: "postup", title: "Post Up", statScore: 40, effects: ["Blocking_DblTeam"], slotTiers: s123 });
+  const allDay = cand({ key: "allday", title: "All Day", statScore: 35, effects: ["Blocking_PocketTime"], slotTiers: s123 });
+
+  // Case 1: Two eligible CBs + one eligible FS -> split OSA off Inside/Outside Shade, split Deep Zone KO off Deep Out Zone KO,
+  // and OL with Secure Protector avoids redundant Pass/Run Protector.
+  const twoCbs: TeamAbilityPlanInput = {
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules, violations: [],
+    players: [
+      player({
+        id: 1, name: "CB One", pos: "CB", side: "defense", ovr: 97, priority: 1.8,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }, { n: 2, ovr: 80, title: "", key: "", tier: "" }, { n: 3, ovr: 85, title: "", key: "", tier: "" }],
+        candidates: [osa, ish, osh, dzko, dozko, menace, pickArt],
+      }),
+      player({
+        id: 2, name: "CB Two", pos: "CB", side: "defense", ovr: 90, priority: 1.3,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }, { n: 2, ovr: 80, title: "", key: "", tier: "" }, { n: 3, ovr: 85, title: "", key: "", tier: "" }],
+        candidates: [ish, osh, dzko, dozko, menace, pickArt],
+      }),
+      player({
+        id: 3, name: "Star RT", pos: "RT", side: "offense", ovr: 95, priority: 1.4,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }, { n: 2, ovr: 80, title: "", key: "", tier: "" }, { n: 3, ovr: 85, title: "", key: "", tier: "" }],
+        candidates: [secProt, passProt, runProt, postUp, allDay],
+      }),
+    ],
+  };
+
+  const rec = recommendTeamAbilities(twoCbs, BASE_CONTROLS);
+  const cb1Keys = new Set(rec.players.find((r) => r.player.id === 1)!.slots.map((s) => s.recommended?.key));
+  const cb2Keys = new Set(rec.players.find((r) => r.player.id === 2)!.slots.map((s) => s.recommended?.key));
+  const rtKeys = new Set(rec.players.find((r) => r.player.id === 3)!.slots.map((s) => s.recommended?.key));
+
+  assert.ok(cb1Keys.has("onestepahead"), "CB1 keeps One Step Ahead");
+  assert.equal(cb1Keys.has("insideshade"), false, "Inside Shade split off CB1");
+  assert.equal(cb1Keys.has("outsideshade"), false, "Outside Shade split off CB1");
+  assert.ok(cb2Keys.has("insideshade") && cb2Keys.has("outsideshade"), "CB2 receives complementary Inside + Outside Shade");
+  assert.ok(cb2Keys.has("deepzoneko") && cb1Keys.has("deepoutzoneko"), "Deep Zone KO and Deep Out Zone KO are split across CB1 and CB2");
+  assert.equal(rec.players.find((r) => r.player.id === 1)!.overlaps.length, 0);
+  assert.equal(rec.players.find((r) => r.player.id === 2)!.overlaps.length, 0);
+  assert.ok(rtKeys.has("secureprotector"), "RT keeps Secure Protector");
+  assert.equal(rtKeys.has("passprotector"), false, "RT does not stack redundant Pass Protector with Secure Protector");
+  assert.equal(rtKeys.has("runprotector"), false, "RT does not stack redundant Run Protector with Secure Protector");
+
+  // Case 2: Only ONE DB qualifies for both Deep Zone KO and Deep Out Zone KO -> drop redundant Deep Out Zone KO
+  const oneCb: TeamAbilityPlanInput = {
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules: [rules[3], rules[4]], violations: [],
+    players: [
+      player({
+        id: 1, name: "Solo CB", pos: "CB", side: "defense", ovr: 97, priority: 1.8,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }, { n: 3, ovr: 85, title: "", key: "", tier: "" }],
+        candidates: [dzko, dozko, menace],
+      }),
+    ],
+  };
+  const recOne = recommendTeamAbilities(oneCb, BASE_CONTROLS);
+  const soloKeys = new Set(recOne.players[0].slots.map((s) => s.recommended?.key));
+  assert.ok(soloKeys.has("deepzoneko"), "Solo CB keeps Deep Zone KO");
+  assert.equal(soloKeys.has("deepoutzoneko"), false, "Solo CB does not waste a slot on redundant Deep Out Zone KO");
+  assert.ok(soloKeys.has("menace"), "Freed slot goes to non-redundant Menace");
+  const dozLim = recOne.limited.find((l) => l.rule.id === "lim-dozko")!;
+  assert.ok(dozLim.blockedReason?.includes("Redundant") && dozLim.blockedReason?.includes("Deep Zone KO"));
+});
+
+test("Quick Jump is only auto-suggested at Gold over a Bronze/empty slot, never Bronze/Silver over Gold Unpredictable", () => {
+  const rules: LimitRuleInput[] = [
+    { id: "lim-qj", label: "Quick Jump", keys: ["quickjump"], max: 1, perSide: true },
+  ];
+  const s1Gold = { 1: { tier: "Gold" as const, borderline: false } };
+  const s1Silver = { 1: { tier: "Silver" as const, borderline: false } };
+  const s1Bronze = { 1: { tier: "Bronze" as const, borderline: false } };
+
+  const qjBronze = cand({ key: "quickjump", title: "Quick Jump", limitRuleId: "lim-qj", statScore: 60, slotTiers: s1Bronze });
+  const qjSilver = cand({ key: "quickjump", title: "Quick Jump", limitRuleId: "lim-qj", statScore: 60, slotTiers: s1Silver });
+  const qjGold = cand({ key: "quickjump", title: "Quick Jump", limitRuleId: "lim-qj", statScore: 60, slotTiers: s1Gold });
+  const unpGold = cand({ key: "unpredictable", title: "Unpredictable", statScore: 45, slotTiers: s1Gold });
+  const unpSilver = cand({ key: "unpredictable", title: "Unpredictable", statScore: 45, slotTiers: s1Silver });
+  const fillerBronze = cand({ key: "bogo", title: "B.O.G.O.", statScore: 20, slotTiers: s1Bronze });
+
+  // 1. Bronze Quick Jump vs Gold Unpredictable -> keeps Gold Unpredictable
+  const recBronze = recommendTeamAbilities({
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules, violations: [],
+    players: [
+      player({
+        id: 1, name: "David Bailey", pos: "REDG", side: "defense", ovr: 95,
+        slots: [{ n: 1, ovr: 75, title: "Unpredictable", key: "unpredictable", tier: "Gold" }],
+        candidates: [qjBronze, unpGold],
+      }),
+    ],
+  }, BASE_CONTROLS);
+  assert.equal(recBronze.players[0].slots[0].recommended?.key, "unpredictable", "Bronze Quick Jump never replaces Gold Unpredictable");
+  assert.equal(recBronze.summary.limitedSlotBlocked, 0, "Optional skipped Quick Jump does not count as slot-blocked");
+  assert.ok(recBronze.limited[0].blockedReason?.includes("Optional"));
+
+  // 2. Silver Quick Jump vs Bronze filler -> still keeps Bronze filler (Gold-only threshold)
+  const recSilver = recommendTeamAbilities({
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules, violations: [],
+    players: [
+      player({
+        id: 2, name: "Edge Silver", pos: "LEDG", side: "defense", ovr: 88,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }],
+        candidates: [qjSilver, fillerBronze],
+      }),
+    ],
+  }, BASE_CONTROLS);
+  assert.equal(recSilver.players[0].slots[0].recommended?.key, "bogo", "Silver Quick Jump is not auto-suggested");
+
+  // 3. Gold Quick Jump vs Silver Unpredictable -> keeps Silver Unpredictable
+  const recGoldVsSilver = recommendTeamAbilities({
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules, violations: [],
+    players: [
+      player({
+        id: 3, name: "Edge Gold", pos: "LEDG", side: "defense", ovr: 94,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }],
+        candidates: [qjGold, unpSilver],
+      }),
+    ],
+  }, BASE_CONTROLS);
+  assert.equal(recGoldVsSilver.players[0].slots[0].recommended?.key, "unpredictable", "Gold Quick Jump does not displace Silver Unpredictable");
+
+  // 4. Gold Quick Jump vs Bronze filler -> suggests Gold Quick Jump!
+  const recGoldVsBronze = recommendTeamAbilities({
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules, violations: [],
+    players: [
+      player({
+        id: 4, name: "Edge Gold", pos: "LEDG", side: "defense", ovr: 94,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }],
+        candidates: [qjGold, fillerBronze],
+      }),
+    ],
+  }, BASE_CONTROLS);
+  assert.equal(recGoldVsBronze.players[0].slots[0].recommended?.key, "quickjump", "Gold Quick Jump replaces Bronze filler");
+
+  // 5. Gold Quick Jump vs low-meta Silver filler (Max Effort, statScore 20) -> suggests Gold Quick Jump!
+  const lowSilver = cand({ key: "maxeffort", title: "Max Effort", statScore: 20, leagueCount: 5, slotTiers: s1Silver });
+  const recGoldVsWeakSilver = recommendTeamAbilities({
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules, violations: [],
+    players: [
+      player({
+        id: 5, name: "Danielle Hunter", pos: "LEDG", side: "defense", ovr: 89,
+        slots: [{ n: 1, ovr: 75, title: "Quick Jump", key: "quickjump", tier: "Gold" }],
+        candidates: [qjGold, lowSilver],
+      }),
+    ],
+  }, BASE_CONTROLS);
+  assert.equal(recGoldVsWeakSilver.players[0].slots[0].recommended?.key, "quickjump", "Gold Quick Jump beats low-meta Silver filler");
+});
+
+test("retains Gold abilities over Bronze hype fillers, keeps Gold Route Technician on WR1 during partial overlap splits, and prefers Gold Evasive over Juke Box", () => {
+  const rules: LimitRuleInput[] = [
+    { id: "lim-rt", label: "Route Technician", keys: ["routetechnician"], max: 1, perSide: false },
+    { id: "lim-se", label: "Short Elite", keys: ["shortelite"], max: 1, perSide: false },
+    { id: "lim-me", label: "Mid Elite", keys: ["midelite"], max: 1, perSide: false },
+  ];
+  const s1234 = {
+    1: { tier: "Gold" as const, borderline: false },
+    2: { tier: "Gold" as const, borderline: false },
+    3: { tier: "Gold" as const, borderline: false },
+    4: { tier: "Gold" as const, borderline: false },
+  };
+  const s1234Bronze = {
+    1: { tier: "Bronze" as const, borderline: false },
+    2: { tier: "Bronze" as const, borderline: false },
+    3: { tier: "Bronze" as const, borderline: false },
+    4: { tier: "Bronze" as const, borderline: false },
+  };
+  const cutEff = ["Catching_ChanceReceiverWinOnCut"];
+  const routeTechGold = cand({ key: "routetechnician", title: "Route Technician", limitRuleId: "lim-rt", statScore: 93, leagueCount: 16, counterScore: 100, effects: ["Catching_ChanceCounterOutcome_OffWin", ...cutEff], slotTiers: { 3: { tier: "Gold", borderline: false }, 4: { tier: "Gold", borderline: false } } });
+  const routeTechBronze = cand({ key: "routetechnician", title: "Route Technician", limitRuleId: "lim-rt", statScore: 31, leagueCount: 16, counterScore: 100, effects: ["Catching_ChanceCounterOutcome_OffWin", ...cutEff], slotTiers: { 3: { tier: "Bronze", borderline: false }, 4: { tier: "Bronze", borderline: false } } });
+  const shortEliteBronze = cand({ key: "shortelite", title: "Short Elite", limitRuleId: "lim-se", statScore: 95, leagueCount: 16, effects: cutEff, slotTiers: s1234Bronze });
+  const midEliteGold = cand({ key: "midelite", title: "Mid Elite", limitRuleId: "lim-me", statScore: 57, leagueCount: 6, effects: cutEff, slotTiers: s1234 });
+  const deepOutGold = cand({ key: "deepoutelite", title: "Deep Out Elite", statScore: 53, leagueCount: 8, effects: ["Catching_DeepOut"], slotTiers: s1234 });
+  const deepInBronze = cand({ key: "deepinelite", title: "Deep In Elite", statScore: 100, leagueCount: 15, effects: ["Catching_DeepIn"], slotTiers: s1234Bronze });
+  const acrobatSilver = cand({ key: "acrobat", title: "Acrobat", statScore: 15, leagueCount: 6, effects: ["Catching_Diving"], slotTiers: { 1: { tier: "Silver", borderline: false }, 2: { tier: "Silver", borderline: false } } });
+  const midInGold = cand({ key: "midinelite", title: "Mid In Elite", statScore: 60, leagueCount: 10, effects: ["Catching_MidIn"], slotTiers: s1234 });
+  const evasiveGold = cand({ key: "evasive", title: "Evasive", statScore: 40, leagueCount: 6, effects: ["BallCarrier_Juke", "BallCarrier_Spin"], slotTiers: s1234 });
+  const jukeGold = cand({ key: "jukebox", title: "Juke Box", statScore: 55, leagueCount: 15, effects: ["BallCarrier_Juke"], slotTiers: s1234 });
+
+  const input: TeamAbilityPlanInput = {
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules, violations: [],
+    players: [
+      player({
+        id: 1, name: "WR One", pos: "WR", side: "offense", ovr: 99, priority: 1.84,
+        slots: [
+          { n: 1, ovr: 75, title: "", key: "", tier: "" },
+          { n: 2, ovr: 80, title: "Deep Out Elite", key: "deepoutelite", tier: "Gold" },
+          { n: 3, ovr: 85, title: "Route Technician", key: "routetechnician", tier: "Gold" },
+          { n: 4, ovr: 95, title: "Mid Elite", key: "midelite", tier: "Gold" },
+        ],
+        candidates: [routeTechGold, shortEliteBronze, midEliteGold, deepOutGold, deepInBronze, acrobatSilver],
+      }),
+      player({
+        id: 2, name: "WR Two", pos: "WR", side: "offense", ovr: 92, priority: 1.59,
+        slots: [
+          { n: 1, ovr: 75, title: "Short Elite", key: "shortelite", tier: "Bronze" },
+          { n: 2, ovr: 80, title: "", key: "", tier: "" },
+        ],
+        candidates: [shortEliteBronze, midInGold],
+      }),
+      player({
+        id: 3, name: "TE One", pos: "TE", side: "offense", ovr: 97, priority: 1.61,
+        slots: [{ n: 3, ovr: 85, title: "", key: "", tier: "" }],
+        candidates: [routeTechBronze, deepOutGold],
+      }),
+      player({
+        id: 4, name: "HB One", pos: "HB", side: "offense", ovr: 99, priority: 1.76,
+        slots: [{ n: 1, ovr: 75, title: "Evasive", key: "evasive", tier: "Gold" }],
+        candidates: [evasiveGold, jukeGold],
+      }),
+    ],
+  };
+
+  const rec = recommendTeamAbilities(input, BASE_CONTROLS);
+  const wr1Keys = new Set(rec.players.find((r) => r.player.id === 1)!.slots.map((s) => s.recommended?.key));
+  const wr2Keys = new Set(rec.players.find((r) => r.player.id === 2)!.slots.map((s) => s.recommended?.key));
+  const hbKeys = new Set(rec.players.find((r) => r.player.id === 4)!.slots.map((s) => s.recommended?.key));
+
+  assert.ok(wr1Keys.has("routetechnician"), "WR1 keeps Gold Route Technician instead of downgrading to Bronze on TE");
+  assert.ok(wr1Keys.has("deepoutelite"), "Gold Deep Out Elite beats Bronze Deep In Elite");
+  assert.ok(wr1Keys.has("midelite"), "WR1 keeps Gold Mid Elite");
+  assert.ok(wr2Keys.has("shortelite"), "WR2 gets Bronze Short Elite split off WR1");
+  assert.ok(hbKeys.has("evasive"), "Gold Evasive beats Gold Juke Box");
+});
+
+test("strong Gold non-limited ability beats lower-tier limited (reassigning to teammate or marking Outscored by Gold), and Bronze Human Joystick beats Gold fillers", () => {
+  const rules: LimitRuleInput[] = [
+    { id: "lim-acro", label: "Acrobat", keys: ["acrobat"], max: 1, perSide: false },
+  ];
+  const s1Gold = { 1: { tier: "Gold" as const, borderline: false } };
+  const s1Silver = { 1: { tier: "Silver" as const, borderline: false } };
+  const s1Bronze = { 1: { tier: "Bronze" as const, borderline: false } };
+  const s34Bronze = { 3: { tier: "Bronze" as const, borderline: false }, 4: { tier: "Bronze" as const, borderline: false } };
+  const s34Gold = { 3: { tier: "Gold" as const, borderline: false }, 4: { tier: "Gold" as const, borderline: false } };
+
+  const acroSilver = cand({ key: "acrobat", title: "Acrobat", limitRuleId: "lim-acro", statScore: 20, leagueCount: 5, effects: ["Catching_Diving"], slotTiers: s1Silver });
+  const slotOMaticGold = cand({ key: "slotomatic", title: "Slot-O-Matic", statScore: 55, leagueCount: 15, effects: ["Catching_Slot"], slotTiers: s1Gold });
+  const fillerBronze = cand({ key: "energizer", title: "Energizer", statScore: 20, leagueCount: 3, effects: ["Stamina_Gain"], slotTiers: s1Bronze });
+
+  // Case 1: WR1 has Gold Slot-O-Matic vs Silver Acrobat, WR2 only has Bronze filler ->
+  // WR1 keeps Gold Slot-O-Matic and Silver Acrobat moves to WR2!
+  const recSplit = recommendTeamAbilities({
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules, violations: [],
+    players: [
+      player({
+        id: 1, name: "WR One", pos: "WR", side: "offense", ovr: 99, priority: 1.84,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }],
+        candidates: [acroSilver, slotOMaticGold],
+      }),
+      player({
+        id: 2, name: "WR Two", pos: "WR", side: "offense", ovr: 86, priority: 1.2,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }],
+        candidates: [acroSilver, fillerBronze],
+      }),
+    ],
+  }, BASE_CONTROLS);
+  assert.equal(recSplit.players.find((r) => r.player.id === 1)!.slots[0].recommended?.key, "slotomatic", "WR1 takes Gold Slot-O-Matic over Silver Acrobat");
+  assert.equal(recSplit.players.find((r) => r.player.id === 2)!.slots[0].recommended?.key, "acrobat", "Silver Acrobat reassigns to WR2");
+
+  // Case 2: Only WR1 qualifies -> Acrobat is left unassigned as Outscored by Gold (not slot-blocked)
+  const recAlone = recommendTeamAbilities({
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules, violations: [],
+    players: [
+      player({
+        id: 1, name: "WR One", pos: "WR", side: "offense", ovr: 99, priority: 1.84,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }],
+        candidates: [acroSilver, slotOMaticGold],
+      }),
+    ],
+  }, BASE_CONTROLS);
+  assert.equal(recAlone.players[0].slots[0].recommended?.key, "slotomatic");
+  assert.equal(recAlone.summary.limitedSlotBlocked, 0);
+  assert.ok(recAlone.limited[0].blockedReason?.includes("Outscored by Gold"));
+
+  // Case 3: Bronze Human Joystick beats Gold Energizer and Silver Acrobat on an HB
+  const hjBronze = cand({ key: "humanjoystick", title: "Human Joystick", statScore: 40, leagueCount: 8, effects: ["Running_EnableSwerveLoco"], slotTiers: s34Bronze });
+  const energizerGold = cand({ key: "energizer", title: "Energizer", statScore: 50, leagueCount: 15, effects: ["Stamina_Gain"], slotTiers: s34Gold });
+  const acroSlot3Silver = cand({ key: "acrobat", title: "Acrobat", limitRuleId: "lim-acro", statScore: 20, leagueCount: 5, effects: ["Catching_Diving"], slotTiers: { 3: { tier: "Silver", borderline: false } } });
+  const recHb = recommendTeamAbilities({
+    slug: "test", teamAbbr: "CLE", teamName: "Cleveland Browns", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules, violations: [],
+    players: [
+      player({
+        id: 3, name: "Star HB", pos: "HB", side: "offense", ovr: 97, priority: 1.7,
+        slots: [{ n: 3, ovr: 85, title: "", key: "", tier: "" }],
+        candidates: [hjBronze, energizerGold, acroSlot3Silver],
+      }),
+    ],
+  }, BASE_CONTROLS);
+  assert.equal(recHb.players[0].slots[0].recommended?.key, "humanjoystick", "Bronze Human Joystick beats Gold Energizer and Silver Acrobat");
+});
+
+test("TE only allows Run Protector among blocking abilities, and Stage 2b never pushes Bronze limited onto a teammate's Gold/higher slot", () => {
+  const rules: LimitRuleInput[] = [
+    { id: "lim-sp", label: "Secure Protector", keys: ["secureprotector"], max: 1, perSide: false },
+    { id: "lim-ad", label: "All Day", keys: ["allday"], max: 1, perSide: false },
+  ];
+  const s1Bronze = { 1: { tier: "Bronze" as const, borderline: false } };
+  const s1Silver = { 1: { tier: "Silver" as const, borderline: false } };
+  const s1Gold = { 1: { tier: "Gold" as const, borderline: false } };
+
+  const secProtBronze = cand({ key: "secureprotector", title: "Secure Protector", limitRuleId: "lim-sp", statScore: 40, effects: ["Blocking_Pass"], slotTiers: s1Bronze });
+  const secProtSilver = cand({ key: "secureprotector", title: "Secure Protector", limitRuleId: "lim-sp", statScore: 40, effects: ["Blocking_Pass"], slotTiers: s1Silver });
+  const allDayBronze = cand({ key: "allday", title: "All Day", limitRuleId: "lim-ad", statScore: 30, effects: ["Blocking_Pocket"], slotTiers: s1Bronze });
+  const passProtGold = cand({ key: "passprotector", title: "Pass Protector", statScore: 80, effects: ["Blocking_Pass"], slotTiers: s1Gold });
+  const runProtBronze = cand({ key: "runprotector", title: "Run Protector", statScore: 35, effects: ["Blocking_Run"], slotTiers: s1Bronze });
+  const matadorSilver = cand({ key: "matador", title: "Matador", statScore: 50, effects: ["Blocking_Bull"], slotTiers: s1Silver });
+  const screenProtGold = cand({ key: "screenprotector", title: "Screen Protector", statScore: 60, effects: ["Blocking_Screen"], slotTiers: s1Gold });
+  const midOutGold = cand({ key: "midoutelite", title: "Mid Out Elite", statScore: 55, effects: ["Catching_Mid"], slotTiers: s1Gold });
+
+  // Case 1: TE with Run Protector + disallowed blocking abilities -> TE picks Run Protector and ignores Secure Protector / All Day / Pass Protector / Matador / Screen Protector
+  const teOnly = recommendTeamAbilities({
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules, violations: [],
+    players: [
+      player({
+        id: 1, name: "Star TE", pos: "TE", side: "offense", ovr: 96, priority: 1.6,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }],
+        candidates: [secProtBronze, allDayBronze, passProtGold, matadorSilver, screenProtGold, runProtBronze],
+      }),
+    ],
+  }, BASE_CONTROLS);
+  assert.equal(teOnly.players[0].slots[0].recommended?.key, "runprotector", "TE picks Run Protector over disallowed blocking abilities");
+  assert.equal(teOnly.limited.length, 0, "TE is not listed on Secure Protector or All Day limited board");
+
+  // Case 2: RT prefers Gold Pass Protector over Silver Secure Protector, and Center already has Gold Mid/Pass/Run Protector (higher score than Bronze Secure Protector) ->
+  // Stage 2b does not force Bronze Secure Protector onto Center (left unassigned as Outscored by Gold)
+  const noPushToGold = recommendTeamAbilities({
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules: [rules[0]], violations: [],
+    players: [
+      player({
+        id: 2, name: "Star RT", pos: "RT", side: "offense", ovr: 97, priority: 1.7,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }],
+        candidates: [secProtSilver, passProtGold],
+      }),
+      player({
+        id: 3, name: "Star TE", pos: "TE", side: "offense", ovr: 95, priority: 1.5,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }],
+        candidates: [secProtBronze, runProtBronze, midOutGold],
+      }),
+      player({
+        id: 4, name: "Star C", pos: "C", side: "offense", ovr: 92, priority: 1.4,
+        slots: [{ n: 1, ovr: 75, title: "", key: "", tier: "" }],
+        candidates: [secProtBronze, passProtGold],
+      }),
+    ],
+  }, BASE_CONTROLS);
+  assert.equal(noPushToGold.players.find((r) => r.player.id === 2)!.slots[0].recommended?.key, "passprotector");
+  assert.equal(noPushToGold.players.find((r) => r.player.id === 3)!.slots[0].recommended?.key, "midoutelite");
+  assert.equal(noPushToGold.players.find((r) => r.player.id === 4)!.slots[0].recommended?.key, "passprotector", "Bronze Secure Protector does not displace Center's Gold Pass Protector");
+  assert.ok(noPushToGold.limited[0].blockedReason?.includes("Outscored by Gold"));
+});
+
+test("does not triple-count partial overlap across mutually exclusive route zones (Gold Red Zone Threat beats Bronze Run Protector)", () => {
+  const catchEff = [
+    "Catching_CatchTiming_PerfectWindowTickMod",
+    "Catching_ChanceBlockCatchTackleOutcome_Knockout",
+    "Catching_ChanceBlockMpCatchOutcome_DropKnockout",
+    "Catching_ChanceDisablePostCatchKnockouts",
+    "Catching_ChanceSpCatch",
+  ];
+  const midIn = cand({
+    key: "midinelite", title: "Mid In Elite", statScore: 86, leagueCount: 12,
+    triggers: ["IsPassBetween9And21YardsFromLOS", "IsThrowTargetInsideNumbers"],
+    effects: ["AIHint_Ability_MidInElite", ...catchEff],
+    slotTiers: { 1: { tier: "Gold", borderline: false } },
+  });
+  const midOut = cand({
+    key: "midoutelite", title: "Mid Out Elite", statScore: 100, leagueCount: 14,
+    triggers: ["GetPlayerYardsPastLOS"],
+    effects: ["AIHint_Ability_MidOutElite", ...catchEff],
+    slotTiers: { 2: { tier: "Gold", borderline: false } },
+  });
+  const deepOut = cand({
+    key: "deepoutelite", title: "Deep Out Elite", statScore: 20, leagueCount: 6,
+    triggers: ["GetPlayerYardsPastLOS", "IsPass19+YardsFromLOS"],
+    effects: ["AIHint_Ability_DeepOutElite", ...catchEff],
+    slotTiers: { 3: { tier: "Gold", borderline: false } },
+  });
+  const rztGold = cand({
+    key: "redzonethreat", title: "Red Zone Threat", statScore: 20, leagueCount: 6,
+    triggers: ["HasMPCatchPositionalAdvantage", "IsInRedZone"],
+    effects: [...catchEff, "Catching_ChanceMidAirOutcome_Catch", "Catching_ChanceMpCatchWin"],
+    slotTiers: { 4: { tier: "Gold", borderline: false } },
+  });
+  const runProtBronze = cand({
+    key: "runprotector", title: "Run Protector", statScore: 41, leagueCount: 15,
+    triggers: ["IsRunPlay"],
+    effects: ["Blocking_Run"],
+    slotTiers: { 4: { tier: "Bronze", borderline: false } },
+  });
+
+  const rec = recommendTeamAbilities({
+    slug: "test", teamAbbr: "NYJ", teamName: "New York Jets", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules: [], violations: [],
+    players: [
+      player({
+        id: 1, name: "Kenyon Sadiq", pos: "TE", side: "offense", ovr: 97, priority: 1.61,
+        slots: [
+          { n: 1, ovr: 75, title: "", key: "", tier: "" },
+          { n: 2, ovr: 80, title: "Mid Out Elite", key: "midoutelite", tier: "Gold" },
+          { n: 3, ovr: 85, title: "Deep Out Elite", key: "deepoutelite", tier: "Gold" },
+          { n: 4, ovr: 95, title: "Red Zone Threat", key: "redzonethreat", tier: "Gold" },
+        ],
+        candidates: [midIn, midOut, deepOut, rztGold, runProtBronze],
+      }),
+    ],
+  }, BASE_CONTROLS);
+
+  assert.equal(
+    rec.players[0].slots.find((s) => s.slotN === 4)?.recommended?.key,
+    "redzonethreat",
+    "Gold Red Zone Threat beats Bronze Run Protector when paired with Mid In / Mid Out / Deep Out Elite",
+  );
 });
