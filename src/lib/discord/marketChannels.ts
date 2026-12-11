@@ -581,7 +581,9 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   await removeStrays(guildId, state).catch(() => 0);
 
   let edits = 0, unfinished = 0;
-  const queue = [...games];
+  // Channels that have never been filled go first (2026-12-10): re-pricing makes every already-posted line
+  // "changed", so refreshing the current week could eat the whole budget and starve next week's new channels.
+  const queue = [...games].sort((a, b) => Number(Boolean(state!.games[String(a.id)]?.messageId)) - Number(Boolean(state!.games[String(b.id)]?.messageId)));
   let lastSave = Date.now();
   await Promise.all(Array.from({ length: 8 }, async () => {
     for (let g = queue.shift(); g; g = queue.shift()) {
