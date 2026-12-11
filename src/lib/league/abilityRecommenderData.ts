@@ -249,7 +249,7 @@ export function buildTeamAbilityPlanInput(
     playerForBan?: Player;
   };
   const cohortPlayers = new Map<string, CohortSample[]>();
-  const combinedAbilityCount = new Map<string, number>();
+  const cohortAbilityCount = new Map<string, Map<string, number>>();
   const scopeParts: string[] = [];
 
   for (const src of sources) {
@@ -307,12 +307,17 @@ export function buildTeamAbilityPlanInput(
     const statOnlySnaps = snapTotals.filter((x) => !x.ps.abilities || !Object.keys(x.ps.abilities).length);
     for (const p of srcActive) {
       if (p.dev < 2) continue;
+      const cohort = cohortOf(p.pos);
+      const cohortCnt = cohortAbilityCount.get(cohort) || new Map<string, number>();
+      const seenAb = new Set<string>();
       for (const a of p.abilities) {
         const k = abilityKey(a.title);
-        combinedAbilityCount.set(k, (combinedAbilityCount.get(k) || 0) + 1);
+        if (seenAb.has(k)) continue;
+        seenAb.add(k);
+        cohortCnt.set(k, (cohortCnt.get(k) || 0) + 1);
       }
+      cohortAbilityCount.set(cohort, cohortCnt);
       if (!p.abilities.length) continue;
-      const cohort = cohortOf(p.pos);
       const tCur = srcTotals.get(p.id);
       let sc = 0;
 
@@ -360,10 +365,16 @@ export function buildTeamAbilityPlanInput(
     }
   }
 
-  // Average adoption per league so the sqrt(leagueCount) curve stays calibrated whether 1 or 2 leagues are pooled
-  const allAbilityCount = new Map<string, number>();
-  for (const [k, cnt] of combinedAbilityCount) {
-    allAbilityCount.set(k, Math.max(1, Math.round(cnt / sources.length)));
+  // Average per-cohort adoption per league so cross-position counts (e.g. OL Run Protector)
+  // never inflate TE/skill-position counts, and the sqrt(leagueCount) curve stays calibrated
+  // whether 1 or 2 leagues are pooled.
+  const avgCohortAbilityCount = new Map<string, Map<string, number>>();
+  for (const [cohort, map] of cohortAbilityCount) {
+    const avgMap = new Map<string, number>();
+    for (const [k, cnt] of map) {
+      avgMap.set(k, Math.max(1, Math.round(cnt / sources.length)));
+    }
+    avgCohortAbilityCount.set(cohort, avgMap);
   }
 
   // cohort -> abilityKey -> { rawWeight, leaders[] }
@@ -529,7 +540,7 @@ export function buildTeamAbilityPlanInput(
         topLeaders: sm?.leaders ?? [],
         counterScore: ct ? Math.round((ct.score / maxCounter) * 100) : 0,
         counters: ct?.top ?? [],
-        leagueCount: allAbilityCount.get(a.key) || 0,
+        leagueCount: avgCohortAbilityCount.get(cohort)?.get(a.key) || 0,
       });
     }
 
