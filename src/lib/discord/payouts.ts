@@ -267,7 +267,7 @@ export async function watchForRun(w: RunWatch, embeds: Embed[], by: string): Pro
   const amt = Math.abs(w.amount);
   const deadline = Date.now() + 240_000;
   while (Date.now() < deadline) {
-    await sleep(5_000);
+    await sleep(10_000); // was 5 s: fewer Discord calls (global rate limit, 2026-12-11)
     const { data: lines } = await linesOf(db, w.leagueId, w.userId, w.key);
     const mine = (lines || []).filter((r) => !r.applied_at && r.applied_by === w.token);
     if (!mine.length) return null; // marked by hand, cancelled, or another Pay tap took over
