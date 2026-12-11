@@ -31,7 +31,7 @@ const byName = (n: string) => ALL.find((c) => c.name === n.replace(/^\//, "").tr
 // The overview's groups, in order. Commands missing from every group go under "Other".
 const GROUPS: [string, string[]][] = [
   ["🚀 Start here", ["help", "web", "myleague", "connect", "league"]],
-  ["🏈 Players and teams", ["player", "compare", "gamelog", "yearlog", "contract", "amnesty", "team", "players", "rookie", "expiring"]],
+  ["🏈 Players and teams", ["player", "playabilityrec", "compare", "gamelog", "yearlog", "contract", "amnesty", "team", "players", "rookie", "expiring"]],
   ["💰 Cap", ["cap"]],
   ["📊 Games and stats", ["tws", "scores", "schedule", "streamlink", "live", "redzone", "standings", "playoffs", "power", "rivalry", "stats", "funfact", "sync"]],
   ["🔁 Trades", ["trade", "tradeblock"]],
@@ -69,6 +69,7 @@ const TIPS: Record<string, string> = {
   league: "Example: `/league league:ncl player:Patrick Mahomes`. Pick the league first, then fill **one** box (player, tws, stats, team, cap, contract or more). The week, year, group, rating and order boxes add to it.",
   players: "Leave team empty for the league-wide top 25 (e.g. `/players group:WR rating:Speed`). Leave group empty for every position. Pick a rating (Overall, Speed, Throw Power…) and/or an order to sort best to worst or worst to best; A team with no group shows its roster rank and every group's rank; a team plus a group shows all 32 teams ranked in that group (starters, plus backups at a quarter weight). Add `dev` for only Normal, Star, Superstar or X-Factor players (e.g. `/players dev:X-Factor`).",
   player: "Start typing and pick the name from the list. The reply is the player's card, front and back.",
+  playabilityrec: "Start typing a player name (same search as `/player`). Runs the full team-wide ability optimizer so limited abilities, active X-Factor slots, league meta, counters, and Madden XP / League Store upgrade paths match the site's Team Abilities tab. Add `scheme:` to bias toward Pass, Run, Zone, Man, or Blitz.",
   cap: "`/cap team:BUF year:2028` focuses that season. `/cap year:2028` with no team lists every team's projected space.",
   schedule: "Leave it empty for this week's games (scores once they're final, kickoffs if set). Pick a team for its whole season, byes and playoffs included; ▶ marks this week.",
   tws: "Leave week empty for this week's matchup. Playoffs: week 19 Wild Card, 20 Divisional, 21 Conference, 22 Super Bowl.",
@@ -99,7 +100,7 @@ const TOPIC_OF: Record<string, string> = {
   tradechannels: "trades", transactionchannels: "setup", auditchannels: "audits", packchannels: "packs", betcap: "markets",
   economy: "markets", payouts: "markets", verifykickoff: "markets", voidbets: "markets", repostvoids: "markets", suspendbet: "markets", kickoff: "markets", balance: "markets", bets: "markets", stakes: "markets", leaderboard: "markets",
   trade: "trades", tradeblock: "trades", audit: "audits", pack: "packs", packs: "packs", myleague: "start", connect: "start",
-  league: "lookups", schedule: "lookups", player: "lookups", cap: "lookups", tws: "lookups", stats: "lookups",
+  league: "lookups", schedule: "lookups", player: "lookups", playabilityrec: "lookups", cap: "lookups", tws: "lookups", stats: "lookups",
 };
 const topicLabel = (k: string) => HELP_TOPICS.find(([v]) => v === k)?.[1] ?? k;
 
@@ -179,6 +180,7 @@ function topicHelp(key: string): Embed | null {
     lookups: [
       "**Names autocomplete.** Start typing a player or team and pick from the list; typed names that aren't picked often won't match.",
       "• `/player`: the player's card, front and back (ratings, stats, contract)",
+      "• `/playabilityrec`: a player's recommended ability stack, limited-ability context, league meta, counters, and XP/Store upgrade path",
       "• `/contract`: what he'll likely ask for on his next deal",
       "• `/amnesty`: his full contract, then the new contract the commissioner sets so cutting him costs exactly 50% of today's penalty: all in one season, or 25% + 25% over two",
       "• `/team`: a team · `/players team group dev rating order`: players by dev trait, sorted by any rating, best to worst or worst to best. Leave team empty for the whole league (top 25)",

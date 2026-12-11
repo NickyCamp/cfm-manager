@@ -29,6 +29,8 @@ import type { LeagueData } from "../../src/lib/league/types";
   const top = [...d.players].filter((p) => p.team && !p.gone).sort((a, b) => b.ovr - a.ovr);
   console.log("autocomplete 'mah':", P.autocompletePlayers(d, "mah", 5).map((p) => `${p.first} ${p.last}`));
   show("player (top)", P.playerEmbed(d, top[0], url, footer));
+  const topXf = top.find((p) => p.dev === 3) || top.find((p) => p.dev >= 2) || top[0];
+  show(`playabilityrec (${topXf.first} ${topXf.last})`, P.playerAbilityRecEmbed({ d, p: topXf, slug, url, footer }));
   show("player (FA)", P.playerEmbed(d, d.players.find((p) => !p.team && !p.gone) || top[1], url, footer));
   show("contract", P.contractEmbed(d, top[3], url, footer));
   show("cap league", P.leagueCapEmbed(d, url, footer));

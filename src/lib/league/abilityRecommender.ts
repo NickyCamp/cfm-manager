@@ -520,7 +520,102 @@ function solvePlayerSlots(
   const fixedBase = chosen.reduce((a, x) => a + x.base, 0);
   dfs(0, 0, fixedBase);
 
-  return { bySlot: bestMap, score: Number.isFinite(bestScore) ? Math.round(bestScore * 10) / 10 : 0 };
+  const aligned = alignSlotsToCurrent(p, controls, fixedValid, bestMap, byKey);
+  return { bySlot: aligned, score: Number.isFinite(bestScore) ? Math.round(bestScore * 10) / 10 : 0 };
+}
+
+/**
+ * Permute non-pinned abilities chosen by `solvePlayerSlots` across the player's
+ * non-pinned unlocked slots so already-equipped (non-banned) abilities stay in
+ * their exact current slots whenever legally possible without reducing score.
+ */
+function alignSlotsToCurrent(
+  p: RecommenderPlayer,
+  controls: PlannerControls,
+  fixedValid: Map<number, CandidateAbility>,
+  bySlot: Map<number, string>,
+  byKey: Map<string, CandidateAbility>,
+): Map<number, string> {
+  const freeSlots = p.slots.map((s) => s.n).filter((n) => !fixedValid.has(n));
+  const movableKeys: string[] = [];
+  for (const [slotN, key] of bySlot) {
+    if (!fixedValid.has(slotN)) movableKeys.push(key);
+  }
+  if (movableKeys.length === 0 || freeSlots.length <= 1) return bySlot;
+
+  const curKeyBySlot = new Map<number, string>();
+  for (const s of p.slots) {
+    if (s.key && !s.banned) curKeyBySlot.set(s.n, s.key);
+  }
+
+  const cands = movableKeys
+    .map((key) => {
+      const c = byKey.get(key);
+      if (!c) return null;
+      const opts = freeSlots
+        .filter((n) => Boolean(c.slotTiers[n]))
+        .map((n) => ({
+          slotN: n,
+          score: candidateSlotScore(p, n, c, controls),
+          sameSlot: curKeyBySlot.get(n) === key ? 1 : 0,
+        }));
+      return { key, opts };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  if (cands.length !== movableKeys.length) return bySlot;
+
+  // Most-constrained abilities first (e.g. X-Factor slot 0 or Slot-3-only abilities)
+  cands.sort((a, b) => a.opts.length - b.opts.length || a.key.localeCompare(b.key));
+  for (const item of cands) {
+    item.opts.sort((a, b) => b.sameSlot - a.sameSlot || b.score - a.score || a.slotN - b.slotN);
+  }
+
+  let bestScore = 0;
+  let bestSame = 0;
+  for (const [slotN, key] of bySlot) {
+    if (fixedValid.has(slotN)) continue;
+    const c = byKey.get(key)!;
+    bestScore += candidateSlotScore(p, slotN, c, controls);
+    if (curKeyBySlot.get(slotN) === key) bestSame++;
+  }
+  bestScore = Math.round(bestScore * 10) / 10;
+
+  let bestAssign = new Map<number, string>();
+  let improved = false;
+  const usedSlots = new Set<number>();
+  const current = new Map<number, string>();
+
+  function search(idx: number, scoreSoFar: number, sameSoFar: number) {
+    if (idx === cands.length) {
+      const rounded = Math.round(scoreSoFar * 10) / 10;
+      if (rounded > bestScore || (rounded === bestScore && sameSoFar > bestSame)) {
+        bestScore = rounded;
+        bestSame = sameSoFar;
+        bestAssign = new Map(current);
+        improved = true;
+      }
+      return;
+    }
+
+    const item = cands[idx];
+    for (const opt of item.opts) {
+      if (usedSlots.has(opt.slotN)) continue;
+      usedSlots.add(opt.slotN);
+      current.set(opt.slotN, item.key);
+      search(idx + 1, scoreSoFar + opt.score, sameSoFar + opt.sameSlot);
+      current.delete(opt.slotN);
+      usedSlots.delete(opt.slotN);
+    }
+  }
+
+  search(0, 0, 0);
+
+  if (!improved) return bySlot;
+  const merged = new Map<number, string>();
+  for (const [slotN, c] of fixedValid) merged.set(slotN, c.key);
+  for (const [slotN, key] of bestAssign) merged.set(slotN, key);
+  return merged;
 }
 
 /**
@@ -1023,7 +1118,7 @@ export function recommendTeamAbilities(
           }
         }
         // Check best eligible slot on this player for this limited rule
-        let bestCand: { c: CandidateAbility; slotN: number; tier: TierName; score: number } | null = null;
+        let bestCand: { c: CandidateAbility; slotN: number; tier: TierName; score: number; pref: number } | null = null;
         for (const c of p.candidates) {
           if (c.limitRuleId !== rule.id) continue;
           if (!isRecommendedPositionAllowed(c.key, p.pos, c.triggers, p.slotCb)) continue;
@@ -1031,7 +1126,19 @@ export function recommendTeamAbilities(
             const sn = Number(snStr);
             const lbRoleBonus = LURKER_KEYS.has(c.key) && LB_POS.has(p.pos) && p.starter ? 250 : 0;
             const sc = candidateSlotScore(p, sn, c, controls) * p.priority + lbRoleBonus;
-            if (!bestCand || sc > bestCand.score) bestCand = { c, slotN: sn, tier: st.tier, score: sc };
+            const curSlot = p.slots.find((s) => s.n === sn);
+            const recSlot = rec.slots.find((s) => s.slotN === sn);
+            const pref = curSlot && curSlot.key === c.key && !curSlot.banned ? 3
+              : recSlot?.recommended?.key === c.key ? 2
+              : recSlot && recSlot.status !== "keep" && recSlot.status !== "upgrade" ? 1
+              : 0;
+            if (
+              !bestCand
+              || sc > bestCand.score
+              || (sc === bestCand.score && pref > bestCand.pref)
+            ) {
+              bestCand = { c, slotN: sn, tier: st.tier, score: sc, pref };
+            }
           }
         }
         if (bestCand) {
