@@ -15,6 +15,9 @@ on:
       mode:
         description: "auto = only leagues that changed; full = always pull; rebuild = rebuild pages from the last pull, no EA"
         default: "auto"
+      connections:
+        description: "EA connection ids (comma-separated) to try before the league's own: the member who asked for this sync"
+        default: ""
 
 concurrency:
   group: sync-${{ inputs.league || 'all' }}
@@ -40,6 +43,7 @@ jobs:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           LEAGUE: ${{ inputs.league }}
           MODE: ${{ inputs.mode || 'auto' }}
+          CONNECTIONS: ${{ inputs.connections }}
         run: npx tsx worker/sync-all.ts
       - name: Keep the built files for 3 days
         if: always()
