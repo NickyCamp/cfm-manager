@@ -3,7 +3,9 @@ import { CapPlanner } from "@/components/league/CapPlanner";
 import { buildTradeData } from "@/lib/league/tradeData";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getLeagueData } from "@/lib/league/load";
+import { getLeagueData, leagueAuditRules, loadCycleLeagueSources } from "@/lib/league/load";
+import { buildTeamAbilityPlanInput } from "@/lib/league/abilityRecommenderData";
+import { AbilityRecommender } from "@/components/league/AbilityRecommender";
 import {
   indexes, inferredDeadCap, passerRating, record, rosterGroups, seasonTotals, teamCapProjection, teamPlayers, teamSchedule, weekTitle,
 } from "@/lib/league/derive";
@@ -31,7 +33,7 @@ import { amnestyPlan } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
 
 type Props = { params: Promise<{ slug: string; abbr: string }>; searchParams: Promise<{ tab?: string; view?: string; unit?: string; sort?: string; dir?: string }> };
-const TABS = [["roster", "Roster"], ["cap", "Cap"], ["schedule", "Schedule"], ["stats", "Stats"], ["markets", "Markets"]] as const;
+const TABS = [["roster", "Roster"], ["cap", "Cap"], ["schedule", "Schedule"], ["stats", "Stats"], ["abilities", "Abilities"], ["markets", "Markets"]] as const;
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug, abbr } = await params;
@@ -78,11 +80,21 @@ export default async function TeamPage({ params, searchParams }: Props) {
         {tab === "cap" ? <CapTab d={d} team={team} roster={roster} slug={slug} view={view === "details" || view === "expiring" || view === "amnesty" || view === "planner" ? view : "years"} base={base} sort={sort} dir={dir} />
           : tab === "schedule" ? <ScheduleTab d={d} team={team} slug={slug} />
           : tab === "stats" ? <StatsTab d={d} team={team} slug={slug} />
+          : tab === "abilities" ? <AbilitiesTab d={d} team={team} slug={slug} />
           : tab === "markets" ? <MarketsTab d={d} team={team} slug={slug} />
           : <RosterTab d={d} team={team} roster={roster} slug={slug} list={view === "list"} unit={unit} base={base} />}
       </div>
     </main>
   );
+}
+
+async function AbilitiesTab({ d, team, slug }: { d: LeagueData; team: Team; slug: string }) {
+  const [rules, cycleSources] = await Promise.all([
+    leagueAuditRules(slug),
+    loadCycleLeagueSources(slug, d),
+  ]);
+  const plan = buildTeamAbilityPlanInput(d, team, slug, rules, cycleSources);
+  return <AbilityRecommender input={plan} />;
 }
 
 async function MarketsTab({ d, team, slug }: { d: LeagueData; team: Team; slug: string }) {

@@ -1971,3 +1971,85 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .planner-tbl .pos { color: var(--ok); }
 @media (max-width: 640px) { .planner input[type="text"] { width: 100%; } .planner-inline { width: 100%; } }
 .tag.est { color: var(--warn); border-color: rgba(255,181,71,.35); background: rgba(255,181,71,.1); margin-left: 6px; }
+
+/* Team Ability Recommender (team Abilities tab). */
+.abrec { display: grid; gap: 14px; }
+.abrec-vlist { margin: 6px 0 0; padding-left: 18px; font-size: 0.92rem; }
+.abrec-vlist li { margin: 2px 0; }
+.abrec-controls { display: grid; gap: 10px; }
+.abrec-ctrl-row { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }
+.abrec-ctrl-row-sub { justify-content: space-between; padding-top: 8px; border-top: 1px solid var(--line); }
+.abrec-ctrl-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.abrec-ctrl-label { font: 700 0.8rem var(--text); text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-soft); }
+.abrec-controls .seg { margin: 0; }
+.abrec-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.abrec-check { display: inline-flex; align-items: center; gap: 6px; font-size: 0.9rem; color: var(--ink); cursor: pointer; }
+.abrec-check input { accent-color: var(--field); width: 16px; height: 16px; }
+.abrec-reset { min-height: 36px; padding: 0 12px; font-size: 0.88rem; }
+
+.abrec-xf-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+.abrec-xf-box { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--rail); }
+.abrec-xf-h { font: 800 0.85rem var(--display); text-transform: uppercase; letter-spacing: 0.05em; color: var(--field-text); margin-bottom: 6px; }
+.abrec-xf-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 0.95rem; }
+.abrec-xf-ab a { color: var(--field-text); text-decoration: none; font-weight: 600; }
+.abrec-xf-ab a:hover { text-decoration: underline; }
+.abrec-xf-bench { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
+
+.abrec-lim-sum { list-style: none; cursor: pointer; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px; font: 700 1.15rem var(--display); }
+.abrec-lim-sum::-webkit-details-marker { display: none; }
+.abrec-lim-tbl td { vertical-align: middle; }
+
+.abrec-sel { min-height: 36px; max-width: 100%; width: 100%; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--rail); color: var(--ink); font: 400 0.88rem var(--text); }
+.abrec-sel:focus-visible { outline: 2px solid var(--arc); outline-offset: 1px; }
+
+.abrec-players { display: grid; gap: 12px; }
+.abrec-card { display: grid; gap: 10px; }
+.abrec-card-fix { border-color: rgba(255,77,99,.45); }
+.abrec-card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; }
+.abrec-card-id { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.abrec-pname { font-size: 1.05rem; text-decoration: none; }
+.abrec-pname:hover { text-decoration: underline; }
+.abrec-pos { font: 700 0.85rem var(--display); letter-spacing: 0.03em; color: var(--ink-soft); }
+.abrec-ovr { font: 800 1.05rem var(--display); font-variant-numeric: tabular-nums; color: var(--ink); }
+.abrec-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.abrec-tag-xf { color: #ff8aa0; border-color: rgba(255,77,99,.4); background: rgba(255,77,99,.12); }
+.abrec-tag-lim { color: var(--field-text); border-color: rgba(109,77,255,.45); background: rgba(109,77,255,.14); }
+.abrec-tag-bad { color: var(--danger); border-color: rgba(255,77,99,.45); background: rgba(255,77,99,.14); }
+
+.abrec-tbl td { vertical-align: middle; }
+.abrec-row-fix td { background: rgba(255,77,99,.06); }
+.abrec-slot-xf { color: #ff8aa0; font-family: var(--display); letter-spacing: 0.02em; }
+.abrec-cell-ab { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.abrec-banned { text-decoration: line-through; color: var(--danger); }
+
+.abrec-st { display: inline-block; padding: 2px 8px; border-radius: 999px; font: 700 0.78rem var(--text); white-space: nowrap; }
+.abrec-st-keep { color: var(--ink-soft); background: var(--rail); border: 1px solid var(--line); }
+.abrec-st-swap { color: var(--arc); background: rgba(62,139,255,.12); border: 1px solid rgba(62,139,255,.35); }
+.abrec-st-up { color: var(--ok); background: rgba(47,214,156,.12); border: 1px solid rgba(47,214,156,.35); }
+.abrec-st-fill { color: var(--warn); background: rgba(255,181,71,.12); border: 1px solid rgba(255,181,71,.35); }
+.abrec-st-fix { color: var(--danger); background: rgba(255,77,99,.14); border: 1px solid rgba(255,77,99,.4); }
+.abrec-st-xp { color: var(--ok); background: rgba(47,214,156,.12); border: 1px solid rgba(47,214,156,.35); }
+.abrec-st-store { color: var(--warn); background: rgba(255,181,71,.12); border: 1px solid rgba(255,181,71,.35); }
+.abrec-st-hybrid { color: var(--arc); background: rgba(62,139,255,.12); border: 1px solid rgba(62,139,255,.35); }
+
+.abrec-up-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 14px; margin-top: 10px; }
+.abrec-up-bar .seg { margin: 0; }
+.abrec-up-tbl td { vertical-align: top; }
+.abrec-up-pid { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 6px; }
+.abrec-up-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.abrec-tag-slot { color: var(--arc); border-color: rgba(62,139,255,.4); background: rgba(62,139,255,.12); }
+.abrec-up-list { margin: 0; padding-left: 16px; display: grid; gap: 6px; }
+.abrec-up-paths { display: grid; gap: 8px; }
+.abrec-up-path { display: grid; gap: 2px; }
+.abrec-up-k { font: 700 0.78rem var(--text); text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-soft); }
+.abrec-up-bucket { color: var(--ok); }
+.abrec-up-store { color: var(--warn); }
+
+.abrec-why { border-top: 1px solid var(--line); padding-top: 8px; }
+.abrec-why > summary { cursor: pointer; color: var(--field-text); font-weight: 600; }
+.abrec-why-list { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 6px; font-size: 0.9rem; }
+.abrec-warn-txt { color: var(--warn); }
+
+@media (max-width: 720px) {
+  .abrec-tbl th:last-child, .abrec-tbl td:last-child { min-width: 150px; }
+}

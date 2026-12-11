@@ -59,7 +59,7 @@ export function slotInfo(p: Player) {
 }
 
 // ---------- eligibility ----------
-export type Shortfall = { label: string; min: number; have: number | null; estimated?: boolean };
+export type Shortfall = { key?: string; label: string; min: number; have: number | null; estimated?: boolean };
 export type Eligibility = {
   ability: Ability;
   tier: TierName;               // best tier he qualifies for
@@ -72,19 +72,106 @@ function checkTier(t: Tier, p: Player, scores: Record<string, number> | null, sl
   const missing: Shortfall[] = [];
   let borderline = false;
   for (const [type, key, min] of t.reqs) {
-    if (type === "ovr") { if (p.ovr < min) missing.push({ label: "Overall", min, have: p.ovr }); continue; }
+    if (type === "ovr") { if (p.ovr < min) missing.push({ key: "OVR", label: "Overall", min, have: p.ovr }); continue; }
     if (type === "rating") {
       const have = p.ratings?.[RATING_KEYS.indexOf(key as never)] ?? null;
-      if (have == null || have < min) missing.push({ label: RATING_LABEL[key] || key, min, have });
+      if (have == null || have < min) missing.push({ key, label: RATING_LABEL[key] || key, min, have });
       continue;
     }
     const s = scores?.[key];
-    if (s == null) { missing.push({ label: `${key} rating`, min, have: null, estimated: true }); continue; }
+    if (s == null) { missing.push({ key: `arch:${key}`, label: `${key} rating`, min, have: null, estimated: true }); continue; }
     if (Math.abs(s - min) < 1) borderline = true;
-    if (Math.round(s) < min) missing.push({ label: `${key} rating`, min, have: Math.round(s), estimated: true });
+    if (Math.round(s) < min) missing.push({ key: `arch:${key}`, label: `${key} rating`, min, have: Math.round(s), estimated: true });
   }
-  if (!slotOk(t.slots)) missing.push({ label: t.slots ? `Ability slot ${t.slots.join(" or ")}` : "X-Factor slot", min: 0, have: null });
+  if (!slotOk(t.slots)) missing.push({ key: "slot", label: t.slots ? `Ability slot ${t.slots.join(" or ")}` : "X-Factor slot", min: 0, have: null });
   return { ok: missing.length === 0, missing, borderline };
+}
+
+/** Per-slot eligibility: for each ability the player qualifies for, which specific unlocked slots
+ *  (0 = X-Factor slot, 1..5 = numbered Superstar slots) accept it and at what best tier. */
+export type SlotEligibility = {
+  ability: Ability;
+  slotTiers: Record<number, { tier: TierName; borderline: boolean }>;
+  next: { tier: TierName; missing: Shortfall[] } | null;
+};
+
+export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
+  if (!p.ratings || !p.slots) return [];
+  const scores = archetypeScores(p);
+  const { xf, numbered } = slotInfo(p);
+  const openNums = numbered.filter((s) => !s.locked).map((s) => s.n);
+  const tierRank = (t: string) => (t === "Single" || t === "X-Factor" ? 4 : t === "Gold" ? 3 : t === "Silver" ? 2 : t === "Bronze" ? 1 : 0);
+  // If the player already holds an ability in Madden at a higher tier than Madden School's table
+  // lists (or our archetype estimate was 1 pt shy), respect the player's actual equipped tier.
+  const heldTier = new Map<string, TierName>();
+  for (const s of p.slots || []) {
+    if (!s.title || s.locked) continue;
+    const k = abilityKey(s.title);
+    const t = (s.ovr === 0 ? "Single" : s.tier === "Gold" || s.tier === "Silver" || s.tier === "Bronze" ? s.tier : "Bronze") as TierName;
+    if (tierRank(t) > tierRank(heldTier.get(k) || "")) heldTier.set(k, t);
+  }
+  const out: SlotEligibility[] = [];
+  for (const a of Object.values(ABILITIES)) {
+    const tiers = a.tiers.filter((t) => t.pos.includes(p.pos));
+    if (!tiers.length) continue;
+    const xfactor = a.kind === "X-Factor";
+    if (xfactor && (p.dev !== 3 || !xf || xf.locked)) continue;
+    const slotTiers: Record<number, { tier: TierName; borderline: boolean }> = {};
+    let bestNext: SlotEligibility["next"] = null;
+
+    if (xfactor) {
+      for (const t of tiers) {
+        const r = checkTier(t, p, scores, () => Boolean(xf && !xf.locked));
+        if (r.ok) { slotTiers[0] = { tier: t.tier, borderline: r.borderline }; break; }
+      }
+      if (!slotTiers[0] && heldTier.get(a.key) === "Single") {
+        slotTiers[0] = { tier: "Single", borderline: false };
+      }
+    } else {
+      const held = heldTier.get(a.key);
+      for (const sn of openNums) {
+        let bestTier: TierName | null = null;
+        let bestBorderline = false;
+        let nextForSlot: SlotEligibility["next"] = null;
+        for (const tierName of TIER_ORDER) {
+          const matching = tiers.filter((t) => t.tier === tierName);
+          if (!matching.length) continue;
+          let passed: { borderline: boolean } | null = null;
+          let bestMissing: Shortfall[] | null = null;
+          for (const t of matching) {
+            const r = checkTier(t, p, scores, (s) => (s || []).includes(sn));
+            if (r.ok) {
+              if (!passed || !r.borderline) passed = { borderline: r.borderline };
+            } else if (!bestMissing || r.missing.length < bestMissing.length) {
+              bestMissing = r.missing;
+            }
+          }
+          if (passed) {
+            bestTier = tierName;
+            bestBorderline = bestBorderline || passed.borderline;
+          } else {
+            if (bestTier && bestMissing) nextForSlot = { tier: tierName, missing: bestMissing };
+            break;
+          }
+        }
+        // Respect currently equipped tier if the slot itself is valid for this ability
+        const slotAllowed = tiers.some((t) => (t.slots || []).includes(sn));
+        if (held && slotAllowed && (!bestTier || tierRank(held) > tierRank(bestTier))) {
+          bestTier = held;
+          bestBorderline = false;
+          nextForSlot = null;
+        }
+        if (bestTier) {
+          slotTiers[sn] = { tier: bestTier, borderline: bestBorderline };
+          if (!bestNext && nextForSlot) bestNext = nextForSlot;
+        }
+      }
+    }
+
+    if (!Object.keys(slotTiers).length) continue;
+    out.push({ ability: a, slotTiers, next: bestNext });
+  }
+  return out;
 }
 
 /** Every ability the player meets the requirements for (and the ones he already has). */

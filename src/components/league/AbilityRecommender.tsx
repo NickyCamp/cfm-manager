@@ -1,0 +1,747 @@
+"use client";
+// Interactive Team Ability Stack Recommender.
+// Runs the pure optimizer (abilityRecommender.ts) live in the browser as the manager
+// switches scheme focus, reassigns scarce 1-per-roster limited abilities, or pins
+// specific abilities onto individual slots. Nothing is written to Madden.
+
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  lockKey, recommendTeamAbilities,
+  type DefenseScheme, type LimitedAllocation, type OffenseScheme, type PlannerControls,
+  type PlayerRecommendation, type SlotRecommendation, type TeamAbilityPlanInput,
+} from "@/lib/league/abilityRecommender";
+import { planTeamUpgrades, type PlayerUpgradePlan, type UpgradeRoute } from "@/lib/league/upgradePaths";
+
+const DEV_LABEL: Record<number, string> = { 2: "Superstar", 3: "X-Factor" };
+const DEV_CLS: Record<number, string> = { 2: "dev-ss", 3: "dev-xf" };
+
+function TierBadge({ tier }: { tier: string }) {
+  if (!tier) return null;
+  const label = tier === "Single" ? "X-Factor" : tier;
+  return <span className={`tier tier-${label.toLowerCase()}`}>{label}</span>;
+}
+
+function StatusChip({ status }: { status: SlotRecommendation["status"] }) {
+  switch (status) {
+    case "fix": return <span className="abrec-st abrec-st-fix">Rule fix</span>;
+    case "fill": return <span className="abrec-st abrec-st-fill">Fill empty</span>;
+    case "upgrade": return <span className="abrec-st abrec-st-up">Upgrade tier</span>;
+    case "swap": return <span className="abrec-st abrec-st-swap">Swap</span>;
+    case "keep": return <span className="abrec-st abrec-st-keep">Keep</span>;
+    default: return <span className="abrec-st abrec-st-keep">—</span>;
+  }
+}
+
+export function AbilityRecommender({ input }: { input: TeamAbilityPlanInput }) {
+  const [offenseScheme, setOffenseScheme] = useState<OffenseScheme>("balanced");
+  const [defenseScheme, setDefenseScheme] = useState<DefenseScheme>("balanced");
+  const [unit, setUnit] = useState<"all" | "offense" | "defense">("all");
+  const [changesOnly, setChangesOnly] = useState(false);
+  const [startersOnlyLimited, setStartersOnlyLimited] = useState(false);
+  const [locks, setLocks] = useState<Record<string, string>>({});
+  const [showAllLimited, setShowAllLimited] = useState(false);
+  const [upgradeRouteFilter, setUpgradeRouteFilter] = useState<"all" | "madden" | "store">("all");
+  const [upgradeQuickOnly, setUpgradeQuickOnly] = useState(true);
+
+  const controls: PlannerControls = useMemo(
+    () => ({ offenseScheme, defenseScheme, locks, startersOnlyLimited }),
+    [offenseScheme, defenseScheme, locks, startersOnlyLimited],
+  );
+
+  const rec = useMemo(() => recommendTeamAbilities(input, controls), [input, controls]);
+  const upgradePlans = useMemo(() => planTeamUpgrades(rec, upgradeQuickOnly), [rec, upgradeQuickOnly]);
+
+  const lockCount = Object.keys(locks).length;
+
+  function setSlotLock(playerId: number, slotN: number, abilityKey: string) {
+    const k = lockKey(playerId, slotN);
+    setLocks((prev) => {
+      const next = { ...prev };
+      if (!abilityKey) {
+        delete next[k];
+      } else {
+        // Clear if the same ability was locked on another slot of this player
+        for (const [ek, ev] of Object.entries(next)) {
+          if (ek.startsWith(`${playerId}:`) && ev === abilityKey) delete next[ek];
+        }
+        next[k] = abilityKey;
+      }
+      return next;
+    });
+  }
+
+  /** Reassign a limited ability rule from the Limited Board to a specific eligible player (or Auto). */
+  function assignLimitedRule(lim: LimitedAllocation, choice: string) {
+    setLocks((prev) => {
+      const next = { ...prev };
+      // First clear any existing pins belonging to this limited rule + scope
+      const ruleKeys = new Set(lim.rule.keys);
+      const playersById = new Map(input.players.map((p) => [p.id, p]));
+      for (const [k, v] of Object.entries(next)) {
+        if (!ruleKeys.has(v)) continue;
+        const pid = Number(k.split(":")[0]);
+        const p = playersById.get(pid);
+        if (!p) continue;
+        if (lim.scope === "roster" || p.side === lim.scope) delete next[k];
+      }
+      if (!choice) return next; // Auto
+      // choice format: `${playerId}:${bestSlotN}:${abilityKey}`
+      const [pidStr, slotStr, abKey] = choice.split(":");
+      const pid = Number(pidStr), slotN = Number(slotStr);
+      if (pid && !Number.isNaN(slotN) && abKey) {
+        // Remove any duplicate pin of same ability on that player
+        for (const [ek, ev] of Object.entries(next)) {
+          if (ek.startsWith(`${pid}:`) && ev === abKey) delete next[ek];
+        }
+        next[lockKey(pid, slotN)] = abKey;
+      }
+      return next;
+    });
+  }
+
+  if (!input.players.length) {
+    return (
+      <div className="panel">
+        <h3>Ability Recommender</h3>
+        <p className="muted">No active Superstar or X-Factor players on the {input.teamName} roster right now.</p>
+      </div>
+    );
+  }
+
+  if (!input.hasRatings) {
+    return (
+      <div className="panel">
+        <h3>Ability Recommender</h3>
+        <p className="muted">Ability recommendations need player ratings, which arrive with this league&apos;s next sync.</p>
+      </div>
+    );
+  }
+
+  const visiblePlayers = rec.players.filter((r) => {
+    if (unit !== "all" && r.player.side !== unit) return false;
+    if (changesOnly && r.changeCount === 0 && !r.hasRuleFix) return false;
+    return true;
+  });
+
+  const xfCount = input.players.filter((p) => p.dev === 3).length;
+  const ssCount = input.players.filter((p) => p.dev === 2).length;
+  const allocatedLimited = rec.limited.filter((l) => l.assigned.length > 0);
+  const unallocatedLimited = rec.limited.filter((l) => l.assigned.length === 0);
+  const limitedShown = showAllLimited ? rec.limited : allocatedLimited;
+
+  const visibleUpgrades = upgradePlans.filter((u) => {
+    if (unit !== "all" && u.side !== unit) return false;
+    if (upgradeRouteFilter === "madden") return u.maddenBuckets.length > 0 || (u.abilities.length === 0 && Boolean(u.nextSlotMilestone));
+    if (upgradeRouteFilter === "store") return u.storeTargets.length > 0;
+    return true;
+  });
+
+  return (
+    <div className="abrec">
+      {input.violations.length > 0 && (
+        <div className="notice error" role="alert">
+          <strong>{input.violations.length} current ability rule {input.violations.length === 1 ? "issue" : "issues"} on this roster</strong>
+          {" — "}the recommended stacks below fix {input.violations.length === 1 ? "it" : "all of them"}:
+          <ul className="abrec-vlist">
+            {input.violations.map((v, i) => <li key={i}>{v.text}</li>)}
+          </ul>
+        </div>
+      )}
+
+      {rec.lockWarnings.length > 0 && (
+        <div className="notice error" role="alert">
+          {rec.lockWarnings.map((w, i) => <div key={i}>{w}</div>)}
+        </div>
+      )}
+
+      <div className="stat-tiles">
+        <div className="tile">
+          <div className="tile-k">SS / X-Factor</div>
+          <div className="tile-v">{rec.summary.totalPlayers}</div>
+          <div className="tile-sub">{xfCount} XF · {ssCount} SS</div>
+        </div>
+        <div className="tile">
+          <div className="tile-k">Suggested changes</div>
+          <div className="tile-v">{rec.summary.totalSlotChanges}</div>
+          <div className="tile-sub">
+            across {rec.summary.playersWithChanges} players{rec.summary.emptySlotsFilled > 0 ? ` · ${rec.summary.emptySlotsFilled} empty filled` : ""}
+          </div>
+        </div>
+        <div className="tile">
+          <div className="tile-k">Limited abilities</div>
+          <div className="tile-v">{rec.summary.limitedUsed} / {rec.summary.limitedAvailable}</div>
+          <div className="tile-sub">
+            {rec.summary.limitedSlotBlocked > 0
+              ? `max deployable (${rec.summary.limitedSlotBlocked} slot-blocked) · 0 duplicates`
+              : "0 duplicates · all rules met"}
+          </div>
+        </div>
+        <div className="tile">
+          <div className="tile-k">Rule audit</div>
+          <div className="tile-v">{input.violations.length === 0 ? "Clean" : `${input.violations.length} fixed`}</div>
+          <div className="tile-sub">league audit rules active</div>
+        </div>
+      </div>
+
+      {/* Interactive scheme & filter bar */}
+      <section className="panel abrec-controls" aria-label="Ability planner controls">
+        <div className="abrec-ctrl-row">
+          <div className="abrec-ctrl-group">
+            <span className="abrec-ctrl-label">Offense focus</span>
+            <div className="seg" role="group" aria-label="Offense scheme">
+              {([["balanced", "Balanced"], ["pass", "Pass"], ["run", "Run"]] as const).map(([k, label]) => (
+                <button key={k} type="button" aria-current={offenseScheme === k ? "page" : undefined} onClick={() => setOffenseScheme(k)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="abrec-ctrl-group">
+            <span className="abrec-ctrl-label">Defense focus</span>
+            <div className="seg" role="group" aria-label="Defense scheme">
+              {([["balanced", "Balanced"], ["zone", "Zone"], ["man", "Man"], ["blitz", "Pass rush"]] as const).map(([k, label]) => (
+                <button key={k} type="button" aria-current={defenseScheme === k ? "page" : undefined} onClick={() => setDefenseScheme(k)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="abrec-ctrl-row abrec-ctrl-row-sub">
+          <div className="seg" role="group" aria-label="Unit filter">
+            {([["all", `All (${rec.players.length})`], ["offense", `Offense (${rec.players.filter((r) => r.player.side === "offense").length})`], ["defense", `Defense (${rec.players.filter((r) => r.player.side === "defense").length})`]] as const).map(([k, label]) => (
+              <button key={k} type="button" aria-current={unit === k ? "page" : undefined} onClick={() => setUnit(k)}>
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="abrec-toggles">
+            <label className="abrec-check">
+              <input type="checkbox" checked={changesOnly} onChange={(e) => setChangesOnly(e.target.checked)} />
+              <span>Changes only</span>
+            </label>
+            <label className="abrec-check">
+              <input type="checkbox" checked={startersOnlyLimited} onChange={(e) => setStartersOnlyLimited(e.target.checked)} />
+              <span>Limited abilities on starters only</span>
+            </label>
+            {lockCount > 0 && (
+              <button type="button" className="btn btn-quiet abrec-reset" onClick={() => setLocks({})}>
+                Reset {lockCount} {lockCount === 1 ? "pin" : "pins"}
+              </button>
+            )}
+          </div>
+        </div>
+        <p className="hint" style={{ margin: "6px 0 0" }}>
+          Scored from cycle-long top statistical producers ({input.metaScope || input.seasonLabel}), Madden 27 tier/slot cutoffs, ClutchTrait effect overlaps &amp; matchup counters, and your league&apos;s banned/limited ability rules. Pin any slot or reassign a limited ability below to re-optimize live.
+        </p>
+      </section>
+
+      {/* Top 3 Active X-Factors per side */}
+      {(rec.activeXf.offense.length > 0 || rec.activeXf.defense.length > 0) && (
+        <section className="panel abrec-xf" aria-labelledby="abrec-xf-h">
+          <div className="section-head">
+            <h3 id="abrec-xf-h">Active X-Factor lineup <span className="muted small">· up to 3 per side</span></h3>
+          </div>
+          <div className="abrec-xf-grid">
+            <XfSideBox title="Offense" active={rec.activeXf.offense} bench={rec.benchXf.offense} slug={input.slug} />
+            <XfSideBox title="Defense" active={rec.activeXf.defense} bench={rec.benchXf.defense} slug={input.slug} />
+          </div>
+        </section>
+      )}
+
+      {/* Roster-Wide Limited Ability Board */}
+      {rec.limited.length > 0 && (
+        <details className="panel abrec-lim-panel" open>
+          <summary className="abrec-lim-sum">
+            <span>Limited ability board <span className="muted small">· 1 per roster (or per side) — reassign to re-optimize</span></span>
+            <span className="muted small">
+              {allocatedLimited.length} assigned{unallocatedLimited.length > 0 ? ` · ${unallocatedLimited.length} slot-blocked` : " · all placed"}
+            </span>
+          </summary>
+          <div className="tbl-wrap" style={{ marginTop: 10 }}>
+            <table className="tbl abrec-lim-tbl">
+              <thead>
+                <tr>
+                  <th>Limited ability</th>
+                  <th>Assigned to</th>
+                  <th>Reassign / pin</th>
+                </tr>
+              </thead>
+              <tbody>
+                {limitedShown.map((lim) => {
+                  const first = lim.assigned[0];
+                  const lockedAssign = lim.assigned.find((a) => a.locked);
+                  const currentVal = lockedAssign ? `${lockedAssign.playerId}:${lockedAssign.slotN}:${lockedAssign.abilityKey}` : "";
+                  return (
+                    <tr key={lim.scopeKey}>
+                      <td>
+                        <span className="strong">{lim.rule.label}</span>
+                        {lim.scope !== "roster" && <span className="tag" style={{ marginLeft: 6 }}>{lim.scope}</span>}
+                      </td>
+                      <td>
+                        {first ? (
+                          <span>
+                            <Link href={`/l/${input.slug}/players/${first.playerId}`} className="strong">{first.playerName}</Link>
+                            {" "}
+                            <span className="muted small">{first.pos} {first.ovr}</span>
+                            {" "}
+                            <TierBadge tier={first.tier} />
+                            {first.locked && <span className="tag" style={{ marginLeft: 4 }}>pinned</span>}
+                          </span>
+                        ) : (
+                          <span className="muted small">{lim.blockedReason || `Unassigned (${lim.eligiblePlayers.length} eligible)`}</span>
+                        )}
+                      </td>
+                      <td>
+                        <select
+                          className="abrec-sel"
+                          aria-label={`Assign ${lim.rule.label}${lim.scope !== "roster" ? ` (${lim.scope})` : ""}`}
+                          value={currentVal}
+                          onChange={(e) => assignLimitedRule(lim, e.target.value)}
+                        >
+                          <option value="">Auto ({first ? `${first.playerName} · ${first.tier}` : "none"})</option>
+                          {lim.eligiblePlayers.map((ep) => {
+                            const val = `${ep.playerId}:${ep.bestSlotN}:${ep.abilityKey}`;
+                            return (
+                              <option key={val} value={val}>
+                                {ep.playerName} ({ep.pos} {ep.ovr}) — {ep.abilityTitle} ({ep.tier})
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {unallocatedLimited.length > 0 && (
+            <p className="small" style={{ margin: "8px 0 0" }}>
+              <button type="button" className="pl-link" onClick={() => setShowAllLimited((v) => !v)}>
+                {showAllLimited
+                  ? "Hide slot-blocked limited abilities"
+                  : `Show ${unallocatedLimited.length} slot-blocked limited ${unallocatedLimited.length === 1 ? "ability" : "abilities"} (swap in if preferred)`}
+              </button>
+            </p>
+          )}
+        </details>
+      )}
+
+      {/* Recommended Upgrades: Madden XP Buckets & League Store Targets */}
+      <UpgradesPanel
+        plans={visibleUpgrades}
+        totalCount={upgradePlans.length}
+        slug={input.slug}
+        routeFilter={upgradeRouteFilter}
+        onRouteFilter={setUpgradeRouteFilter}
+        quickOnly={upgradeQuickOnly}
+        onQuickOnly={setUpgradeQuickOnly}
+      />
+
+      {/* Per-Player Recommended Stacks */}
+      <section className="abrec-players" aria-label="Player ability recommendations">
+        {visiblePlayers.length === 0 ? (
+          <div className="panel"><p className="muted">No players match the current filter.</p></div>
+        ) : (
+          visiblePlayers.map((r) => (
+            <PlayerStackCard
+              key={r.player.id}
+              rec={r}
+              slug={input.slug}
+              onLock={setSlotLock}
+            />
+          ))
+        )}
+      </section>
+    </div>
+  );
+}
+
+function RouteBadge({ route }: { route: UpgradeRoute }) {
+  if (route === "madden") return <span className="abrec-st abrec-st-xp">Madden XP</span>;
+  if (route === "store") return <span className="abrec-st abrec-st-store">Store</span>;
+  return <span className="abrec-st abrec-st-hybrid">XP + Store</span>;
+}
+
+function UpgradesPanel({
+  plans,
+  totalCount,
+  slug,
+  routeFilter,
+  onRouteFilter,
+  quickOnly,
+  onQuickOnly,
+}: {
+  plans: PlayerUpgradePlan[];
+  totalCount: number;
+  slug: string;
+  routeFilter: "all" | "madden" | "store";
+  onRouteFilter: (v: "all" | "madden" | "store") => void;
+  quickOnly: boolean;
+  onQuickOnly: (v: boolean) => void;
+}) {
+  return (
+    <details className="panel abrec-up-panel" open>
+      <summary className="abrec-lim-sum">
+        <span>
+          Recommended upgrades{" "}
+          <span className="muted small">· Madden XP archetype buckets &amp; league store targets for next tiers</span>
+        </span>
+        <span className="muted small">
+          {plans.length} {plans.length === 1 ? "player" : "players"}
+          {quickOnly ? " with quick wins" : ""}
+        </span>
+      </summary>
+
+      <div className="abrec-up-bar">
+        <div className="seg" role="group" aria-label="Upgrade source filter">
+          {([["all", "All paths"], ["madden", "Madden XP"], ["store", "Store"]] as const).map(([k, label]) => (
+            <button key={k} type="button" aria-current={routeFilter === k ? "page" : undefined} onClick={() => onRouteFilter(k)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <label className="abrec-check">
+          <input type="checkbox" checked={quickOnly} onChange={(e) => onQuickOnly(e.target.checked)} />
+          <span>Quick wins only (≤ 5–6 pts)</span>
+        </label>
+      </div>
+
+      {plans.length === 0 ? (
+        <p className="muted small" style={{ margin: "10px 0 0" }}>
+          {totalCount === 0 && quickOnly
+            ? "No quick-win next-tier upgrades right now — uncheck \"Quick wins only\" to see longer-term targets."
+            : "No players match the current upgrade filter."}
+        </p>
+      ) : (
+        <div className="tbl-wrap" style={{ marginTop: 10 }}>
+          <table className="tbl abrec-up-tbl">
+            <thead>
+              <tr>
+                <th style={{ width: 190 }}>Player</th>
+                <th>Next-tier unlocks</th>
+                <th>How to upgrade (Madden XP / Store)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {plans.map((u) => (
+                <tr key={u.playerId}>
+                  <td>
+                    <div className="abrec-up-pid">
+                      <Link href={`/l/${slug}/players/${u.playerId}`} className="strong">{u.playerName}</Link>
+                      <span className="muted small">{u.pos} {u.ovr}</span>
+                      {!u.starter && <span className="tag">backup</span>}
+                    </div>
+                    <div className="abrec-up-badges">
+                      <RouteBadge route={u.route} />
+                      {u.nextSlotMilestone && (
+                        <span className="tag abrec-tag-slot" title={`Unlocks next ability slot at ${u.nextSlotMilestone.unlockOvr} OVR`}>
+                          +{u.nextSlotMilestone.ovrNeeded} OVR → slot
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                  <td>
+                    {u.abilities.length > 0 ? (
+                      <ul className="abrec-up-list">
+                        {u.abilities.map((ab) => (
+                          <li key={ab.abilityKey}>
+                            <span className="strong">{ab.abilityTitle}</span>
+                            {" "}
+                            <TierBadge tier={ab.currentTier} />
+                            <span className="muted small"> → </span>
+                            <TierBadge tier={ab.targetTier} />
+                            {ab.isLimited && <span className="tag abrec-tag-lim" style={{ marginLeft: 4 }}>limited</span>}
+                            <div className="small muted">
+                              Needs{" "}
+                              {ab.gaps.map((g, gi) => (
+                                <span key={g.key}>
+                                  {gi > 0 && ", "}
+                                  <strong>+{g.delta} {g.short}</strong>
+                                  {g.have != null ? ` (${g.have}→${g.min})` : ` (${g.min})`}
+                                </span>
+                              ))}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span className="small muted">
+                        Reach {u.nextSlotMilestone?.unlockOvr} OVR to unlock an extra ability slot.
+                      </span>
+                    )}
+                  </td>
+                  <td>
+                    <div className="abrec-up-paths">
+                      {u.maddenBuckets.map((b) => (
+                        <div key={b.name} className="abrec-up-path">
+                          <div>
+                            <span className="abrec-up-k">Madden XP:</span>{" "}
+                            <strong className="abrec-up-bucket">{b.name}</strong>{" "}
+                            <span className="small muted">→ targets {b.covers.join(", ")}</span>
+                          </div>
+                          <div className="small muted">
+                            Bucket usually upgrades: {b.usuallyUpgrades.join(", ")}
+                          </div>
+                        </div>
+                      ))}
+                      {u.storeTargets.length > 0 && (
+                        <div className="abrec-up-path">
+                          <div>
+                            <span className="abrec-up-k">Store:</span>{" "}
+                            {u.storeTargets.map((st, si) => (
+                              <span key={st.key}>
+                                {si > 0 && " · "}
+                                <strong className="abrec-up-store">
+                                  +{st.minDelta === st.maxDelta ? st.minDelta : `${st.minDelta}–${st.maxDelta}`} {st.short}
+                                </strong>
+                                {st.have != null && (
+                                  <span className="small muted">
+                                    {" "}({st.have}→{st.minNeeded === st.maxNeeded ? st.minNeeded : `${st.minNeeded}/${st.maxNeeded}`})
+                                  </span>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="small muted">
+                            Physical / rare XP roll
+                            {u.storeTargets.some((s) => s.rareBuckets.length > 0) && (
+                              <> · rare in {[...new Set(u.storeTargets.flatMap((s) => s.rareBuckets))].slice(0, 3).join(" / ")}</>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      {u.maddenBuckets.length === 0 && u.storeTargets.length === 0 && u.nextSlotMilestone && (
+                        <div className="abrec-up-path small muted">
+                          Spend Madden XP in his highest-OVR archetype to push {u.ovr} → {u.nextSlotMilestone.unlockOvr} OVR.
+                        </div>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <p className="hint" style={{ margin: "8px 0 0" }}>
+        Madden XP buckets reliably train featured skill ratings (AWR, PRC, MCV/ZCV, PMV/FMV, BSH, TAK, route running, blocking). Physical stats (SPD, ACC, AGI, COD, STR, STA, JMP, TGH) only roll rarely in XP buckets and are flagged as league store targets.
+      </p>
+    </details>
+  );
+}
+
+function XfSideBox({ title, active, bench, slug }: { title: string; active: PlayerRecommendation[]; bench: PlayerRecommendation[]; slug: string }) {
+  return (
+    <div className="abrec-xf-box">
+      <div className="abrec-xf-h">{title}</div>
+      {active.length === 0 ? (
+        <p className="muted small" style={{ margin: 0 }}>No X-Factor players on {title.toLowerCase()}.</p>
+      ) : (
+        <ol className="abrec-xf-list">
+          {active.map((r) => {
+            const xfSlot = r.slots.find((s) => s.slotN === 0);
+            return (
+              <li key={r.player.id}>
+                <Link href={`/l/${slug}/players/${r.player.id}`} className="strong">{r.player.name}</Link>
+                <span className="muted small"> {r.player.pos} · {r.player.ovr}</span>
+                {xfSlot?.recommended && (
+                  <span className="abrec-xf-ab"> → <Link href={`/l/${slug}/abilities/${xfSlot.recommended.key}`}>{xfSlot.recommended.title}</Link></span>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {bench.length > 0 && (
+        <div className="abrec-xf-bench small muted">
+          Bench XF (keep Superstar slots active):{" "}
+          {bench.map((r, i) => (
+            <span key={r.player.id}>{i > 0 && ", "}<Link href={`/l/${slug}/players/${r.player.id}`}>{r.player.name}</Link> ({r.player.pos} {r.player.ovr})</span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PlayerStackCard({
+  rec,
+  slug,
+  onLock,
+}: {
+  rec: PlayerRecommendation;
+  slug: string;
+  onLock: (playerId: number, slotN: number, abilityKey: string) => void;
+}) {
+  const { player: p } = rec;
+  const hasWhy = rec.slots.some((s) => s.recommended && (s.recommended.reasons.length || s.recommended.topLeaders.length || s.recommended.counters.length));
+
+  return (
+    <article className={`panel abrec-card ${rec.hasRuleFix ? "abrec-card-fix" : ""}`}>
+      <header className="abrec-card-head">
+        <div className="abrec-card-id">
+          <span className="jersey">{p.jersey}</span>
+          <Link href={`/l/${slug}/players/${p.id}`} className="strong abrec-pname">{p.name}</Link>
+          <span className="abrec-pos">{p.pos}</span>
+          <span className="abrec-ovr">{p.ovr}</span>
+          <span className={`dev ${DEV_CLS[p.dev]}`}>{DEV_LABEL[p.dev]}</span>
+          {!p.starter && <span className="tag">backup</span>}
+          {rec.xfActive && <span className="tag abrec-tag-xf">Active XF #{rec.xfActiveRank}</span>}
+          {p.dev === 3 && !rec.xfActive && rec.xfActiveRank != null && <span className="tag">Bench XF</span>}
+        </div>
+        <div className="abrec-card-meta">
+          {p.statLine && <span className="small muted">{p.statLine}</span>}
+          {rec.hasRuleFix ? (
+            <span className="abrec-st abrec-st-fix">Fixes rule issue</span>
+          ) : rec.changeCount > 0 ? (
+            <span className="abrec-st abrec-st-swap">{rec.changeCount} {rec.changeCount === 1 ? "change" : "changes"}</span>
+          ) : (
+            <span className="abrec-st abrec-st-keep">Optimal</span>
+          )}
+        </div>
+      </header>
+
+      {rec.slots.length === 0 ? (
+        <p className="muted small" style={{ margin: "6px 0 0" }}>
+          No unlocked ability slots yet{p.lockedOvrs.length ? ` (next unlocks at ${p.lockedOvrs[0]} OVR)` : ""}.
+        </p>
+      ) : (
+        <div className="tbl-wrap">
+          <table className="tbl abrec-tbl">
+            <thead>
+              <tr>
+                <th style={{ width: 92 }}>Slot</th>
+                <th>Current</th>
+                <th>Recommended</th>
+                <th style={{ width: 96 }}>Action</th>
+                <th style={{ width: 190 }}>Pin / swap</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rec.slots.map((s) => {
+                const slotOpts = p.candidates
+                  .filter((c) => Boolean(c.slotTiers[s.slotN]))
+                  .sort((a, b) => {
+                    const rank = (t: string) => (t === "Single" ? 4 : t === "Gold" ? 3 : t === "Silver" ? 2 : 1);
+                    return rank(b.slotTiers[s.slotN].tier) - rank(a.slotTiers[s.slotN].tier)
+                      || b.statScore - a.statScore
+                      || a.title.localeCompare(b.title);
+                  });
+
+                return (
+                  <tr key={s.slotN} className={s.status === "fix" ? "abrec-row-fix" : undefined}>
+                    <td className="small muted">
+                      {s.slotN === 0 ? <strong className="abrec-slot-xf">X-Factor</strong> : <>Slot {s.slotN} <span className="muted">({s.slotOvr})</span></>}
+                    </td>
+                    <td>
+                      {s.current.title ? (
+                        <span className="abrec-cell-ab">
+                          <TierBadge tier={s.current.tier} />
+                          <span className={s.current.banned ? "abrec-banned" : undefined}>{s.current.title}</span>
+                          {s.current.banned && <span className="tag abrec-tag-bad" title={s.current.banned}>banned</span>}
+                        </span>
+                      ) : (
+                        <span className="muted small">Empty</span>
+                      )}
+                    </td>
+                    <td>
+                      {s.recommended ? (
+                        <span className="abrec-cell-ab">
+                          <TierBadge tier={s.recommended.tier} />
+                          <Link href={`/l/${slug}/abilities/${s.recommended.key}`} className="strong">{s.recommended.title}</Link>
+                          {s.recommended.limitLabel && (
+                            <span className="tag abrec-tag-lim" title={`Limited rule: ${s.recommended.limitLabel}`}>limited</span>
+                          )}
+                          {s.recommended.borderline && (
+                            <span className="tag" title="Estimated archetype rating is within 1 point of cutoff">close call</span>
+                          )}
+                          {s.locked && <span className="tag">pinned</span>}
+                        </span>
+                      ) : (
+                        <span className="muted small">No legal option</span>
+                      )}
+                    </td>
+                    <td><StatusChip status={s.status} /></td>
+                    <td>
+                      <select
+                        className="abrec-sel"
+                        aria-label={`Pin ${p.name} ${s.slotN === 0 ? "X-Factor" : `Slot ${s.slotN}`}`}
+                        value={s.locked && s.recommended ? s.recommended.key : ""}
+                        onChange={(e) => onLock(p.id, s.slotN, e.target.value)}
+                      >
+                        <option value="">Auto{s.recommended ? ` (${s.recommended.title})` : ""}</option>
+                        {slotOpts.map((c) => {
+                          const st = c.slotTiers[s.slotN];
+                          const tLabel = st.tier === "Single" ? "XF" : st.tier;
+                          return (
+                            <option key={c.key} value={c.key}>
+                              {c.title} ({tLabel}){c.limitRuleId ? " · Limited" : ""}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {p.lockedOvrs.length > 0 && (
+        <div className="small muted" style={{ marginTop: 6 }}>
+          Locked slots unlock at {p.lockedOvrs.map((o) => `${o} OVR`).join(", ")}.
+        </div>
+      )}
+
+      {hasWhy && (
+        <details className="abrec-why">
+          <summary className="small">
+            Why this stack &amp; league meta
+            {rec.overlaps.length === 0 ? (
+              <span className="muted"> · 0 redundant effect overlaps</span>
+            ) : (
+              <span className="abrec-warn-txt"> · {rec.overlaps.length} effect {rec.overlaps.length === 1 ? "overlap" : "overlaps"}</span>
+            )}
+          </summary>
+          <ul className="abrec-why-list">
+            {rec.slots.filter((s) => s.recommended).map((s) => {
+              const r = s.recommended!;
+              return (
+                <li key={s.slotN}>
+                  <strong>{r.title}</strong> ({r.tier === "Single" ? "X-Factor" : r.tier}):{" "}
+                  <span className="muted">{r.reasons.join(" · ")}</span>
+                  {r.topLeaders.length > 0 && (
+                    <div className="small muted">Top {p.cohort} leaders using it: {r.topLeaders.join(", ")}</div>
+                  )}
+                  {r.counters.length > 0 && (
+                    <div className="small muted">ClutchTrait matchup counter vs league: {r.counters.join(", ")}</div>
+                  )}
+                  {r.nextHint && (
+                    <div className="small muted">Next tier: {r.nextHint}</div>
+                  )}
+                  {r.ctUrl && (
+                    <div className="small"><a href={r.ctUrl} target="_blank" rel="noopener noreferrer">ClutchTrait mechanics ↗</a></div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {rec.overlaps.length > 0 && (
+            <p className="small abrec-warn-txt" style={{ margin: "6px 0 0" }}>
+              Shared ClutchTrait effects: {rec.overlaps.map((o) => `${o.a} + ${o.b}`).join(", ")}.
+            </p>
+          )}
+        </details>
+      )}
+    </article>
+  );
+}
