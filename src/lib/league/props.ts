@@ -43,6 +43,23 @@ const WR: Ladder[] = [
 ];
 const DEF: Ladder[] = [{ key: "sk", unit: "sacks", strikes: [1, 2], count: true, group: "td" }];
 
+/** A bet's own words from its outcome id ("<playerId>:<stat>:<line>"), for bets whose line is no longer in the book
+ *  (the ladder is rebuilt from current stats, so a line that was offered earlier can be gone, or the player). */
+export function propLabelFromId(d: LeagueData, outcomeId: string): string | null {
+  const m = /^(\d+):([a-z]+):(\d+)$/.exec(outcomeId);
+  if (!m) return null;
+  const lad = [...QB, ...RB, ...WR, ...DEF].find((l) => l.key === m[2]);
+  if (!lad) return null;
+  const p = d.players.find((x) => String(x.id) === m[1]);
+  const name = p ? `${p.first} ${p.last}` : `Player #${m[1]}`;
+  const k = Number(m[3]);
+  if (k === 1 && lad.key === "pint") return `${name} throws an INT`;
+  if (k === 1 && lad.key === "td") return `${name} scores a TD`;
+  if (k === 1 && lad.key === "sk") return `${name} gets a sack`;
+  if (k === 1 && lad.key === "ptd") return `${name} throws a TD`;
+  return `${name} ${k}+ ${lad.unit}`;
+}
+
 const val = (l: StatLine, k: Key) => (k === "td" ? (l.rtd || 0) + (l.rctd || 0) : (l[k] as number | undefined) || 0);
 
 function normCdf(x: number) {
