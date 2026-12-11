@@ -65,12 +65,12 @@ export async function ticketBalance(cfg: TicketsConfig, discordId: string): Prom
   return Number(j[cfg.field] ?? 0);
 }
 /** Adds (or with a negative amount, takes) Tickets in UnbelievaBoat, logged in market_ticket_moves first.
- *  Used only for bet stakes (taken when a bet is placed) and cancels / cash-outs (given back straight away),
- *  since 2026-11-14 (Nick: "prevent it"). Winnings still go through the payouts report.
+ *  Used for bet stakes (taken when a bet is placed), cancels / cash-outs (given back straight away),
+ *  and since 2026-12-11 the admin-only Pay button on #previous-week-payouts cards (kind "payout").
  *  A clear refusal marks the move failed; anything ambiguous (timeout, 5xx) is marked failed with
  *  "check UnbelievaBoat", never retried blindly. Returns true only if UnbelievaBoat confirmed it.
  *  balance = the member's balance after the move, as UnbelievaBoat reported it (when it did). */
-export async function moveTickets(a: { cfg: TicketsConfig; leagueId: string; book: number; userId: string; discordId: string; amount: number; kind: "bet" | "refund"; reason: string }): Promise<{ ok: boolean; id: number | null; error?: string; balance?: number }> {
+export async function moveTickets(a: { cfg: TicketsConfig; leagueId: string; book: number; userId: string; discordId: string; amount: number; kind: "bet" | "refund" | "payout"; reason: string }): Promise<{ ok: boolean; id: number | null; error?: string; balance?: number }> {
   const db = supabaseAdmin();
   const amount = Math.round(a.amount);
   if (!amount) return { ok: true, id: null };

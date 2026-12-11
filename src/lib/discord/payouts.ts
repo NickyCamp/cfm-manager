@@ -8,7 +8,7 @@
 import { leagueSettingsById } from "@/lib/leagueSettings";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { allRows, closeTimes, fmtET, ledgerRows, memberNames, type LedgerRow } from "@/lib/marketStore";
-import { discordOfUser, type TicketsConfig } from "@/lib/tickets";
+import { bookKey, discordOfUser, moveTickets, type TicketsConfig } from "@/lib/tickets";
 import { getWeekSettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { floatersOf } from "@/lib/floaters";
 import { prizeRulesOf, prizeThreshold } from "@/lib/marketMode";
@@ -153,7 +153,7 @@ export async function postPayoutReport(a: {
       color: BRAND,
       description: (a.prizeMode ? [
         `**Option B weekly prizes.** One card per member who bet: every settled bet and its result in chips, the week's profit, and the Ticket prize it earned (steps of 500, up to the league's weekly cap; /prizerules).`,
-        `**Admins:** tap **Pay** on a card: it's marked paid and you get the \`/add-money\` command privately to copy and run. Each week is paid once: paid lines never come back.`,
+        `**Admins:** tap **Pay** on a card: the bot sends the Tickets through UnbelievaBoat and marks it paid. Each week is paid once: paid lines never come back. A member with no Discord link gets the \`/add-money\` command privately to run by hand.`,
       ] : [
         `**Admins:** tap **Pay** on a card: it's marked paid and you get the UnbelievaBoat command privately to copy and run.`,
         `Members' balances on the site already count these results, so nothing needs to wait on you.`,
@@ -198,7 +198,7 @@ function payCommand(net: number, discordId: string, field: "cash" | "bank") {
   return `\`\`\`\n/${net > 0 ? "add" : "remove"}-money target: <@${discordId}> amount: ${Math.abs(net)}\n\`\`\`${field === "bank" ? "-# Tickets go in **bank** in this league: pick bank in the command.\n" : ""}`;
 }
 
-/** Admin buttons on a card. The bot never touches UnbelievaBoat (Nick, 2026-12-08: "skip pairing unbelievaboat"). */
+/** Admin buttons on a card. Pay sends prizes through UnbelievaBoat (Nick, 2026-12-11: reversed the 2026-12-08 "skip pairing"). */
 const payButtons = (key: string, userId: string, net: number) => [
   { type: 2, style: 3, label: `${net > 0 ? "Pay" : "Take"} ${n0(Math.abs(net))} Tickets`, emoji: { name: "🎟️" }, custom_id: `mpp|${key}|${userId}` },
 ];
@@ -224,6 +224,8 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
   const card = (footer: string, components: unknown[]) => ({ type: 7, data: { embeds: [{ ...e, footer: { text: footer } }], components: components.length ? [{ type: 1, components }] : [], allowed_mentions: { parse: [] } } });
 
   if (kind === "mpu") {
+    // money already sent through UnbelievaBoat can't be "unpaid" here: that would let the card be paid twice
+    if ((lines || []).some((r) => /paid move \d+/.test(String(r.applied_by || "")))) return { type: 4, data: { content: "That was sent through UnbelievaBoat, so it can't be undone here. To take it back, run /remove-money by hand.", flags: 1 << 6 } };
     const { error } = await db.from("market_ledger").update({ applied_at: null, applied_by: null }).in("id", (lines || []).map((r) => r.id));
     if (error) return { type: 4, data: { content: `Couldn't save that: ${error.message}`, flags: 1 << 6 } };
     return card("Not paid yet", payButtons(key, userId, amount || 1));
@@ -234,8 +236,36 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
     if (error) return { type: 4, data: { content: `Couldn't save that: ${error.message}`, flags: 1 << 6 } };
     return card(`✅ Paid · marked by ${by} · ${fmtET(now)}`, [undoButton(key, userId)]);
   }
-  // mpp: wait for the command to be run
+  // mpp
   const disc = await discordOfUser(userId).catch(() => null);
+  // Prizes (adds) are sent to UnbelievaBoat by the bot (Nick, 2026-12-11). Anything else, or a member with no
+  // Discord link, keeps the old flow: the admin gets the command and runs it by hand.
+  if (cfg && disc && amount > 0) {
+    // claim first (one admin tap wins, a double tap or a second admin finds nothing to claim), then send once
+    const claim = `paying ${ctx?.adminId || "?"} ${now.getTime().toString(36)}`.slice(0, 64);
+    const { data: got, error: ce } = await db.from("market_ledger").update({ applied_by: claim }).in("id", open.map((r) => r.id))
+      .is("applied_at", null).or("applied_by.is.null,applied_by.like.waiting%").select("id");
+    if (ce) return { type: 4, data: { content: `Couldn't save that: ${ce.message}`, flags: 1 << 6 } };
+    if (!got?.length) return { type: 4, data: { content: "Someone is already paying this card.", flags: 1 << 6 } };
+    const ids = got.map((r) => r.id);
+    const yr = Number(key.slice(0, 4)) || new Date().getFullYear();
+    const mv = await moveTickets({ cfg, leagueId, book: bookKey(yr, true), userId, discordId: disc.id, amount, kind: "payout", reason: `CFM Markets weekly prize · paid by ${by}` });
+    if (mv.ok) {
+      const stamp = `${by} · paid move ${mv.id}`.slice(0, 64);
+      await db.from("market_ledger").update({ applied_at: new Date().toISOString(), applied_by: stamp }).in("id", ids).eq("applied_by", claim);
+      return card(`✅ Paid ${n0(amount)} Tickets · ${by} · ${fmtET(new Date())}${mv.balance != null ? ` · balance now ${n0(mv.balance)}` : ""}`, []);
+    }
+    // a clear refusal (UnbelievaBoat 4xx, or no log row) means nothing moved: let the admin try again
+    if (/UnbelievaBoat 4\d\d|Couldn't log/.test(mv.error || "")) {
+      await db.from("market_ledger").update({ applied_by: null }).in("id", ids).eq("applied_by", claim);
+      const why = /404/.test(mv.error || "") ? "UnbelievaBoat doesn't know this member in the server (or the CFM Manager app isn't authorized there)." : /40[13]/.test(mv.error || "") ? "UnbelievaBoat refused: the CFM Manager app isn't authorized for this server." : (mv.error || "").slice(0, 160);
+      return card(`❌ Not paid: ${why} Try again, or pay by hand and tap I ran it.`, [...payButtons(key, userId, amount), markRunButton(key, userId)]);
+    }
+    // timeout / server error: it may have gone through. Keep the claim so nobody pays it twice.
+    await db.from("market_ledger").update({ applied_by: `check UnbelievaBoat · move ${mv.id ?? "?"}`.slice(0, 64) }).in("id", ids).eq("applied_by", claim);
+    return card(`⚠️ UnbelievaBoat didn't answer: check ${disc ? "their balance" : "it"} before paying again. If it went through tap I ran it; if not, tap Not paid.`, [markRunButton(key, userId), undoButton(key, userId, "Not paid (try again)")]);
+  }
+  // fallback: wait for the command to be run
   const token = `waiting ${ctx?.adminId || "?"} ${now.getTime().toString(36)}`.slice(0, 64);
   const { error } = await db.from("market_ledger").update({ applied_by: token }).in("id", open.map((r) => r.id)).is("applied_at", null);
   if (error) return { type: 4, data: { content: `Couldn't save that: ${error.message}`, flags: 1 << 6 } };

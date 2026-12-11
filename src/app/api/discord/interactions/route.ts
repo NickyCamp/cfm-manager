@@ -160,7 +160,7 @@ export async function POST(req: Request) {
           const done = await watchForRun(r.watch, card, who?.global_name || who?.username || "Admin");
           if (done) await editOriginal(i.application_id, i.token, done as Message);
         }
-        else await followUpPrivate(i.application_id, i.token, String((r.data as { content?: string }).content || "Couldn't do that."));
+        else if (r.type !== 7) await followUpPrivate(i.application_id, i.token, String((r.data as { content?: string }).content || "Couldn't do that."));
       } catch (e) {
         console.error("discord payout button failed", e);
         await followUpPrivate(i.application_id, i.token, "Something went wrong saving that. Try again in a minute.");
