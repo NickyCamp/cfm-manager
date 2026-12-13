@@ -8,6 +8,7 @@
 import { normName } from "./headshots";
 import type { ArchivedSeason, ArchivedTeam } from "./seasons";
 import type { Game, LeagueData, Player, StatLine, Team, TeamGame, Week } from "./types";
+import { dropCopiedLines } from "./lineTeams";
 
 /** first, last, position: names for players who may no longer be in the league. */
 export type SeasonName = [first: string, last: string, pos: string];
@@ -39,9 +40,10 @@ export function mergeSeasonStats(old: SeasonStats | null, d: LeagueData): Season
   for (const l of d.lines) lines.set(lineKey(l), l);
   const tgs = new Map(base.teamGames.map((t) => [tgKey(t), t]));
   for (const t of d.teamGames) tgs.set(tgKey(t), t);
+  const kept = dropCopiedLines([...lines.values()], d.games);
   const names = { ...base.names };
   const abilities: Record<string, SeasonAbility[]> = { ...(base.abilities || {}) };
-  const ids = new Set([...lines.values()].map((l) => l.p));
+  const ids = new Set(kept.map((l) => l.p));
   for (const p of d.players) {
     if (ids.has(p.id)) names[String(p.id)] = [p.first, p.last, p.pos];
     if (!p.gone && p.team && !p.ps && p.dev >= 2 && p.abilities.length) {
@@ -51,7 +53,7 @@ export function mergeSeasonStats(old: SeasonStats | null, d: LeagueData): Season
   return {
     ...base,
     savedAt: d.pulledAt,
-    lines: [...lines.values()],
+    lines: kept,
     teamGames: [...tgs.values()],
     names,
     ...(Object.keys(abilities).length ? { abilities } : {}),
@@ -151,7 +153,7 @@ export function pastSeasonData(d: LeagueData, season: ArchivedSeason, stats: Sea
     teams,
     players,
     games: season.games,
-    lines: stats?.lines ?? [],
+    lines: dropCopiedLines(stats?.lines ?? [], season.games),
     teamGames: stats?.teamGames ?? [],
     prevSeason: undefined,
   };
