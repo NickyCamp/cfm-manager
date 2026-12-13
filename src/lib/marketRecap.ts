@@ -8,7 +8,9 @@ import { propLabelFromId } from "@/lib/league/props";
 import type { MarketBook } from "@/lib/league/marketTypes";
 import type { LeagueData } from "@/lib/league/types";
 import { allRows, memberNames, outcomeResult } from "@/lib/marketStore";
-import { prizeBook, prizeRulesOf, weekStartOf, type MarketMode } from "@/lib/marketMode";
+import { prizeBook, prizeRulesOf, weekProtected, weekStartOf, type MarketMode } from "@/lib/marketMode";
+import { prizeProfit } from "@/lib/prizeProfit";
+import { weekTrades } from "@/lib/prizeTrades";
 import type { Embed } from "@/lib/discord/api";
 
 type T = { id: number; user_id: string; market_key: string; outcome_id: string; side: "yes" | "no"; kind: "buy" | "sell" | "settle"; qty: number; amount: number; price_before: number | null };
@@ -106,14 +108,15 @@ export async function weekRecap(leagueId: string, d: LeagueData, mb: MarketBook,
   if (mode === "prize") {
     const [{ data: wallets }, { data: lg }, { data: prizes }] = await Promise.all([
       db.from("market_wallets").select("user_id, cash").eq("league_id", leagueId).eq("season", book),
-      db.from("leagues").select("prizeWeekStart:settings->prizeWeekStart, prizeRules:settings->prizeRules").eq("id", leagueId).maybeSingle(),
+      db.from("leagues").select("prizeWeekStart:settings->prizeWeekStart, prizeRules:settings->prizeRules, prizeWeekProtect:settings->prizeWeekProtect").eq("id", leagueId).maybeSingle(),
       db.from("market_ledger").select("user_id, amount").eq("league_id", leagueId).like("market_key", `prize-${book}%`),
     ]);
     const settings = (lg || {}) as Record<string, unknown>;
     const start = weekStartOf(settings, book, prizeRulesOf(settings));
     const prize = new Map<string, number>();
     for (const r of prizes || []) prize.set(r.user_id, (prize.get(r.user_id) || 0) + Number(r.amount));
-    const top = (wallets || []).map((w) => ({ user: w.user_id, profit: Math.round(Number(w.cash) - start) })).filter((x) => x.profit > 0).sort((a, b) => b.profit - a.profit).slice(0, 3);
+    const history = weekProtected(settings, book) ? await weekTrades(leagueId, book) : null;
+    const top = (wallets || []).map((w) => ({ user: w.user_id, profit: history ? prizeProfit(history.trades.get(w.user_id) || [], history.voids, start) : Math.round(Number(w.cash) - start) })).filter((x) => x.profit > 0).sort((a, b) => b.profit - a.profit).slice(0, 3);
     if (top.length) {
       const nm = await memberNames(top.map((x) => x.user)).catch(() => names);
       fields.push({ name: "🏆 Top weeks", value: top.map((x, i) => `${["🥇", "🥈", "🥉"][i]} **${nm.get(x.user) || who(x.user)}** +${money(x.profit)} → **${(prize.get(x.user) || 0).toLocaleString("en-US")} Tickets**`).join("\n"), inline: false });

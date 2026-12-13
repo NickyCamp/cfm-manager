@@ -87,6 +87,11 @@ export const PRIZE_TABLE = prizeTable();
 export const weekStartOf = (settings: Record<string, unknown> | null | undefined, book: number, r?: PrizeRules) =>
   Number(((settings?.prizeWeekStart || {}) as Record<string, number>)[String(book)]) || (r ?? prizeRulesOf(settings)).start;
 
+/** Does this week use "the first <weekly balance> chips bet carry no downside" (prizeProfit.ts)? Recorded with
+ *  the week's start by the first bet, so weeks already being bet on keep the rule they started with. */
+export const weekProtected = (settings: Record<string, unknown> | null | undefined, book: number) =>
+  Boolean(((settings?.prizeWeekProtect || {}) as Record<string, boolean>)[String(book)]);
+
 // ---------------------------------------------------------------- books
 // A book is the int a league's pools/positions/trades/wallets are filed under (column "season").
 //   play money: the season (2028) · Tickets: season*10+1 (20281) · Option B: one per game week,

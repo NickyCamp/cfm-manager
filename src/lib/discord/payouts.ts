@@ -11,7 +11,9 @@ import { allRows, closeTimes, fmtET, ledgerRows, memberNames, type LedgerRow } f
 import { bookKey, discordOfUser, moveTickets, type TicketsConfig } from "@/lib/tickets";
 import { getWeekSettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { floatersOf } from "@/lib/floaters";
-import { prizeRulesOf, prizeThreshold } from "@/lib/marketMode";
+import { prizeBook, prizeRulesOf, prizeThreshold, weekProtected, weekStartOf } from "@/lib/marketMode";
+import { prizeProfit } from "@/lib/prizeProfit";
+import { weekTrades } from "@/lib/prizeTrades";
 import type { LeagueData } from "@/lib/league/types";
 import type { MarketBook } from "@/lib/league/marketTypes";
 import { BRAND, clip, type Embed } from "./api";
@@ -72,6 +74,9 @@ export async function postPayoutReport(a: {
     : new Map<string, MySettled[]>();
   const lgSettings = a.prizeMode ? await leagueSettingsById(a.leagueId) : null;
   const firstTier = a.prizeMode ? prizeThreshold(1, prizeRulesOf(lgSettings || {})) : 0;
+  const book = a.week != null ? prizeBook(a.d.season.year, a.week) : null;
+  const history = a.prizeMode && book != null && weekProtected(lgSettings, book) ? await weekTrades(a.leagueId, book) : null;
+  const protectedProfit = (user: string) => (history ? prizeProfit(history.trades.get(user) || [], history.voids, weekStartOf(lgSettings, book!)) : null);
   // floaters (Nick, 2026-12-09) get no card: nothing to pay them. Only a line to pay (none for floater weeks) brings one back.
   const floaters = floatersOf(lgSettings ?? (await leagueSettingsById(a.leagueId)));
   const users = [...new Set([...rows.map((r) => r.userId), ...(a.prizeMode ? [...weekBets.keys()] : recent.map((r) => r.user_id))])]
@@ -109,7 +114,7 @@ export async function postPayoutReport(a: {
     const disc = await discordOfUser(uid).catch(() => null);
     const name = names.get(uid) || "Member";
     const bets = weekBets.get(uid) ?? [];
-    const lines = [...bets.map(betLine), ...(bets.length ? [weekNetLine(bets, firstTier, mine.length > 0)] : []), ...mine.map(lineFor)];
+    const lines = [...bets.map(betLine), ...(bets.length ? [weekNetLine(bets, firstTier, mine.length > 0, protectedProfit(uid))] : []), ...mine.map(lineFor)];
     let desc = "";
     for (let i = 0; i < lines.length; i++) {
       const next = `${desc}${lines[i]}\n`;
@@ -152,7 +157,7 @@ export async function postPayoutReport(a: {
       url: `${APP_URL}/l/${a.slug}/markets/activity`,
       color: BRAND,
       description: (a.prizeMode ? [
-        `**Option B weekly prizes.** One card per member who bet: every settled bet and its result in chips, the week's profit, and the Ticket prize it earned (steps of 500, up to the league's weekly cap; /prizerules).`,
+        `**Option B weekly prizes.** One card per member who bet: every settled bet and its result in chips, the week's result, and the Ticket prize it earned (steps of 500, up to the league's weekly cap; /prizerules).`,
         `**Admins:** tap **Pay** on a card: the bot sends the Tickets through UnbelievaBoat and marks it paid. Each week is paid once: paid lines never come back. A member with no Discord link gets the \`/add-money\` command privately to run by hand.`,
       ] : [
         `**Admins:** tap **Pay** on a card: it's marked paid and you get the UnbelievaBoat command privately to copy and run.`,
@@ -186,12 +191,14 @@ function betLine(b: MySettled): string {
   const icon = b.voided ? "⛔" : b.net > 0 ? "✅" : b.net < 0 ? "❌" : "↩️";
   return `${icon} ${b.pick} · ${b.where} · staked ${n0(b.staked)} @ ${Math.round(b.price)}% · **${signed(b.net)}**`;
 }
-function weekNetLine(bets: MySettled[], firstTier: number, hasPrize: boolean): string {
+function weekNetLine(bets: MySettled[], firstTier: number, hasPrize: boolean, prizeProfitNow: number | null = null): string {
   const net = Math.round(bets.reduce((s, b) => s + b.net, 0));
   const won = bets.filter((b) => b.net > 0).length, lost = bets.filter((b) => b.net < 0).length;
-  const tail = hasPrize ? "" : net > 0 && firstTier && net >= firstTier ? " · prize comes once every bet that week has settled"
-    : net > 0 && firstTier ? ` · no prize (first prize at +${n0(firstTier)})` : " · no prize";
-  return `**Week: ${won}-${lost}, ${signed(net)} chips**${tail}`;
+  const counted = prizeProfitNow ?? net; // what the prize is figured on
+  const basis = counted !== net ? ` · prize profit ${signed(counted)}` : "";
+  const tail = hasPrize ? "" : counted > 0 && firstTier && counted >= firstTier ? " · prize comes once every bet that week has settled"
+    : counted > 0 && firstTier ? ` · no prize (first prize at +${n0(firstTier)})` : " · no prize";
+  return `**Week: ${won}-${lost}, ${signed(net)} chips**${basis}${tail}`;
 }
 /** UnbelievaBoat's slash command, the way the league runs it: /add-money target: @member amount: 7000 */
 function payCommand(net: number, discordId: string, field: "cash" | "bank") {
