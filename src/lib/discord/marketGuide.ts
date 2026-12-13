@@ -205,7 +205,7 @@ function prizeGuide(g: GuideInput): GuideEntry[] {
 
   out.push({ key: "prizes", embed: {
     title: "🏆 Weekly profit → Ticket prize", color: C.green,
-    description: `Profit = your balance after the week's bets settle − ${chips(PRIZE_START)}. It converts in steps of **${PRIZE_STEP} Tickets** (scale: ${PRIZE_CURVES[r.curve].label.toLowerCase()}). Below +${whole(step(1).profit)} (or a loss): no prize, and no Tickets lost.`,
+    description: `Your first ${chips(PRIZE_START)} bet carry **no downside**: winners add their profit, losses only count on chips bet past that (a week already being bet on when this rule arrived uses balance − ${chips(PRIZE_START)}). Profit converts in steps of **${PRIZE_STEP} Tickets** (scale: ${PRIZE_CURVES[r.curve].label.toLowerCase()}). Below +${whole(step(1).profit)} (or a loss): no prize, and no Tickets lost.`,
     fields: [
       f("🥉 First step", `+${whole(step(1).profit)} → **${tix(step(1).tickets)}**`),
       f("🥈 Solid week", `+${whole(step(mid1).profit)} → **${tix(step(mid1).tickets)}**`),

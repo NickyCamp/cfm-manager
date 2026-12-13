@@ -103,7 +103,8 @@ function PrizeHowItWorks({ slug, shared }: { slug: string; shared: SharedState }
         </section>
         <section>
           <h4>Profit turns into Tickets</h4>
-          <p>Once all of a week&apos;s games are final, your profit (balance after every bet settles, minus {n(PRIZE_START)}) becomes a Ticket prize in steps of 500, capped at <strong>{n(PRIZE_CAP)} Tickets per person per week</strong>. Chips you never bet count for nothing; a loss costs you no Tickets.</p>
+          <p>Once all of a week&apos;s games are final, your prize profit becomes a Ticket prize in steps of 500, capped at <strong>{n(PRIZE_CAP)} Tickets per person per week</strong>. Chips you never bet count for nothing; a loss costs you no Tickets.</p>
+          <p><strong>Your first {n(PRIZE_START)} chips bet carry no downside:</strong> winning bets add their profit, and a lost bet only counts against you on chips you bet past {n(PRIZE_START)}. A week already being bet on when this rule arrived uses balance minus {n(PRIZE_START)} instead.</p>
           {/* eslint-disable-next-line @next/next/no-img-element -- the bot's chart image, same as #how-it-works */}
           <img className="mk-prize-chart" src={`/api/discord/guide-chart?k=ladder&m=prize&s=${r.start}&cap=${r.cap}&cv=${r.curve}&top=${r.top}&v=4`} alt={`Every prize step: profit for the week and the Tickets it pays, from +${n(table[0]?.profit ?? 0)} chips for 500 Tickets to +${n(table[table.length - 1]?.profit ?? 0)} chips for ${n(PRIZE_CAP)}`} width={1000} height={1050} loading="lazy" />
           <table className="mk-prize-table"><thead><tr><th>Profit for the week</th><th>Prize</th></tr></thead>

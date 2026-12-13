@@ -1,7 +1,7 @@
 // Option B weekly prizes (Nick, 2026-12-06). Each game week every member bets from a fresh 10,000-chip
 // balance (its own book: marketMode.ts prizeBook). Once all of that week's games are final and every bet on
-// them has settled, the bot converts each member's PROFIT (balance at the end − 10,000; chips that were never
-// bet count for nothing) into a Ticket prize: 500 to 15,000 in steps of 500, harder at the top
+// them has settled, the bot converts each member's PROFIT (prizeProfit.ts: the first 10,000 chips
+// bet carry no downside; weeks begun before 2026-12-13's change use balance at the end − 10,000) into a Ticket prize: 500 to 15,000 in steps of 500, harder at the top
 // (marketMode.ts prizeFor). Each prize is one market_ledger line ("prize-<book>"), so it shows up in
 // #previous-week-payouts with a ready !add-money command and an Applied button, like Option A's results.
 // A partial unique index (supabase/migrations/0012_option_b.sql) makes sure a week is never paid twice.
@@ -9,7 +9,9 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { weekTitle } from "@/lib/league/derive";
 import type { LeagueData } from "@/lib/league/types";
 import type { MarketBook } from "@/lib/league/marketTypes";
-import { isPrizeBook, prizeBook, prizeBookWeek, prizeFor, prizeRulesOf, weekStartOf } from "@/lib/marketMode";
+import { isPrizeBook, prizeBook, prizeBookWeek, prizeFor, prizeRulesOf, weekProtected, weekStartOf } from "@/lib/marketMode";
+import { prizeProfit } from "@/lib/prizeProfit";
+import { weekTrades } from "@/lib/prizeTrades";
 import { leagueSettingsById, updateLeagueSettings } from "@/lib/leagueSettings";
 import { settlePrizeBooks } from "@/lib/marketStore";
 import { floaterAt, floatersOf } from "@/lib/floaters";
@@ -34,6 +36,7 @@ export async function lockWeekStart(leagueId: string, book: number): Promise<num
     if (m[String(book)]) return null;
     m[String(book)] = prizeRulesOf(settings).start;
     settings.prizeWeekStart = m;
+    settings.prizeWeekProtect = { ...((settings.prizeWeekProtect as Record<string, boolean>) || {}), [String(book)]: true };
     return settings;
   });
   return weekStartOf(r.settings, book);
@@ -65,6 +68,7 @@ export async function awardPrizes(leagueId: string, d: LeagueData): Promise<numb
     const { data: done } = await db.from("market_ledger").select("user_id").eq("league_id", leagueId).eq("market_key", key);
     const paid = new Set((done || []).map((r) => r.user_id));
     const title = weekTitle(d, 1, week);
+    const history = weekProtected(settings, b) ? await weekTrades(leagueId, b) : null;
     for (const w of list) {
       if (paid.has(w.user)) continue;
       // floaters (Nick, 2026-12-09): bragging rights only. A week counts as a floater week when their first bet
@@ -75,7 +79,7 @@ export async function awardPrizes(leagueId: string, d: LeagueData): Promise<numb
         if (!first || floaterAt(fl, String(first.created_at))) continue;
       }
       const start = weekStartOf(settings, b, rules);
-      const profit = Math.round(w.cash - start);
+      const profit = history ? prizeProfit(history.trades.get(w.user) || [], history.voids, start) : Math.round(w.cash - start);
       const prize = prizeFor(profit, rules);
       if (prize <= 0) continue;
       const { error } = await db.from("market_ledger").insert({

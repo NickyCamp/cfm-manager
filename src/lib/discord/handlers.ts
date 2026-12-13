@@ -1921,13 +1921,13 @@ async function balanceCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
     const { data: pos } = await admin2().from("market_positions").select("season, qty, cost").eq("league_id", lg.id).in("season", books).eq("user_id", uid);
     const fields = (st.prize?.weeks || []).map((w) => {
       const mine = (pos || []).filter((p) => Number(p.season) === w.book);
-      const ifAll = w.cash + mine.reduce((a, p) => a + winPay(Number(p.qty), Number(p.cost), PRIZE_UNIT), 0) - w.start;
-      const best = Math.round(ifAll);
+      // every open bet winning adds its profit on top of the prize profit so far
+      const best = Math.round(w.profit + mine.reduce((a, p) => a + winPay(Number(p.qty), Number(p.cost), PRIZE_UNIT) - Number(p.cost), 0));
       return {
         name: `🗓️ ${w.title}`,
         value: [
           `💰 **${n(w.cash)}** chips to bet${w.inBets ? ` · 🎯 ${n(w.inBets)} in ${mine.length} bet${mine.length === 1 ? "" : "s"}` : ""}`,
-          `📈 Profit so far: **${w.profit >= 0 ? "+" : "−"}${n(Math.abs(w.profit))}**${floater ? "" : ` → 🏆 **${n(w.prize)} Tickets**`}`,
+          `📈 Prize profit so far: **${w.profit >= 0 ? "+" : "−"}${n(Math.abs(w.profit))}**${floater ? "" : ` → 🏆 **${n(w.prize)} Tickets**`}`,
           mine.length ? `🚀 If every open bet hits: **+${n(Math.max(0, best))}**${floater ? "" : ` → 🏆 **${n(prizeFor(best, st.prize!.rules))} Tickets**`}` : "",
           floater ? "" : w.next ? `-# Next step: ${n(w.next.tickets)} Tickets at +${n(w.next.need)} more profit` : `-# You're at the ${n(st.prize!.rules.cap)}-Ticket weekly cap`,
         ].filter(Boolean).join("\n"),

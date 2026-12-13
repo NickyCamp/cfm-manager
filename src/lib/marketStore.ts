@@ -1,5 +1,7 @@
 // Shared play-money trading for the Markets tab (tables from supabase/migrations/0003_markets.sql).
 // Server only: everything goes through the service role after checking who the user is.
+import { prizeProfit } from "@/lib/prizeProfit";
+import { weekTrades } from "@/lib/prizeTrades";
 import { currentUser, supabaseAdmin, supabaseConfigured } from "@/lib/supabase/server";
 import { getLeagueData, getLeagueRow } from "@/lib/league/load";
 import { dataBehind, liveWeekCached, PAUSED_STATUS, refreshLiveWeek, weekMoved } from "@/lib/eaLive";
@@ -11,7 +13,7 @@ import { propResult } from "@/lib/league/props";
 import { isAwardMarket, legacyAwardResult, withAwardPlayers } from "@/lib/league/markets";
 import type { LeagueData } from "@/lib/league/types";
 import { leagueSettingsById, updateLeagueSettings } from "@/lib/leagueSettings";
-import { bookYear, isPrizeBook, isTicketsBook, marketModeOf, openPrizeBooks, PRIZE_UNIT, prizeBook, prizeBookWeek, prizeFor, nextPrize, bookForMarket, gameIdOf, picksBook, prizeRulesOf, weekStartOf, type MarketMode, type PrizeRules } from "@/lib/marketMode";
+import { bookYear, isPrizeBook, isTicketsBook, marketModeOf, openPrizeBooks, PRIZE_UNIT, prizeBook, prizeBookWeek, prizeFor, nextPrize, bookForMarket, gameIdOf, picksBook, prizeRulesOf, weekStartOf, weekProtected, type MarketMode, type PrizeRules } from "@/lib/marketMode";
 import { weekTitle } from "@/lib/league/derive";
 
 export const START_CASH = 1000;
@@ -788,7 +790,12 @@ export async function prizeState(leagueId: string, d: LeagueData, userId: string
     held.set(k, (held.get(k) || 0) + valueOf(r));
     inBets.set(k, (inBets.get(k) || 0) + Number(r.cost));
   }
-  const profitOf = (b: number, u: string) => (cash.get(k2(b, u)) ?? startOf(b)) + (held.get(k2(b, u)) || 0) - startOf(b);
+  const history = new Map(await Promise.all(books.filter((b) => weekProtected(settings, b)).map(async (b) => [b, await weekTrades(leagueId, b)] as const)));
+  const profitOf = (b: number, u: string) => {
+    const h = history.get(b);
+    if (!h) return (cash.get(k2(b, u)) ?? startOf(b)) + (held.get(k2(b, u)) || 0) - startOf(b);
+    return prizeProfit(h.trades.get(u) || [], h.voids, startOf(b), (pos.data || []).filter((r) => Number(r.season) === b && r.user_id === u), valueOf);
+  };
   const users = [...new Set([...(w.data || []).map((r) => r.user_id)])];
   const names = await memberNames(users);
   const team = new Map((mem.data || []).map((r) => [r.user_id, r.team_abbr || ""]));
