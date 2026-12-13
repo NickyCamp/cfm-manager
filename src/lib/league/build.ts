@@ -12,6 +12,7 @@ import { eaPhase, OFFSEASON_STAGE } from "./phase";
 import { RATING_KEYS } from "./ratings";
 import { summarizeSeason } from "./prevSeason";
 import { DATA_VERSION, type Game, type LeagueData, type Player, type StatLine, type Team, type TeamGame, type Week } from "./types";
+import { dropCopiedLines } from "./lineTeams";
 
 // EA's injuryType 98 = healthy. EA doesn't clear injuryLength when a player heals,
 // so a healthy player can still carry his old injury's length (NCL 2026-11-13:
@@ -285,7 +286,7 @@ export function mergeHistory(prev: LeagueData | null, next: LeagueData): LeagueD
     const sum = prev.season.year === next.season.year - 1 && prev.lines.length ? summarizeSeason(prev) : null;
     return sum && Object.keys(sum.players).length ? { ...next, prevSeason: sum } : next;
   }
-  if (!prev) return next;
+  if (!prev) return { ...next, lines: dropCopiedLines(next.lines, next.games) };
   const lineKey = (l: StatLine) => `${l.g}:${l.p}`;
   const lines = new Map(prev.lines.map((l) => [lineKey(l), l]));
   // EA tags lines with a player's current team; keep the team he had in that game (lineTeams.ts).
@@ -302,15 +303,17 @@ export function mergeHistory(prev: LeagueData | null, next: LeagueData): LeagueD
     const old = games.get(g.id);
     games.set(g.id, { ...g, simmed: g.simmed ?? old?.simmed ?? null });
   }
+  // A traded player's earlier weeks come back under his new team's games (lineTeams.ts).
+  const kept = dropCopiedLines([...lines.values()], [...games.values()]);
   const ids = new Set(next.players.map((p) => p.id));
-  const needed = new Set([...lines.values()].map((l) => l.p));
+  const needed = new Set(kept.map((l) => l.p));
   const gone = prev.players.filter((p) => !ids.has(p.id) && needed.has(p.id)).map((p) => ({ ...p, gone: true, team: 0 }));
   return {
     ...next,
     ...(prev.prevSeason ? { prevSeason: prev.prevSeason } : {}),
     players: [...next.players, ...gone],
     games: [...games.values()].sort((a, b) => a.stage - b.stage || a.week - b.week || a.id - b.id),
-    lines: [...lines.values()],
+    lines: kept,
     teamGames: [...teamGames.values()],
   };
 }

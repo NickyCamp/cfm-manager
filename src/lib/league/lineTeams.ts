@@ -12,8 +12,28 @@
 //     in all of them, the opponents change);
 //  3. a team the transaction log has him leaving or joining.
 // Runs when the data loads, so the site, the bot and the audits all get the fixed numbers.
-import type { LeagueData } from "./types";
+import type { LeagueData, StatLine } from "./types";
 import type { LeagueHistory } from "./history";
+
+/**
+ * After a midseason trade EA sends the player's earlier weeks again, filed under his new team's game of
+ * that week, so his stats count twice (Nick, 2026-12-13; NCL: G.Wilson under both Jets and Titans games).
+ * A copy is the same player, stage and week with exactly the same numbers in a different game. The first
+ * one saved is the original: every merge keeps older lines ahead of newly pulled ones.
+ */
+export function dropCopiedLines(lines: StatLine[], games: { id: number; stage: number; week: number }[]): StatLine[] {
+  const byId = new Map(games.map((g) => [g.id, g]));
+  const seen = new Set<string>();
+  return lines.filter((l) => {
+    const g = byId.get(l.g);
+    const stats = Object.entries(l).filter(([k, v]) => k !== "g" && k !== "p" && k !== "t" && v).sort(([a], [b]) => a.localeCompare(b));
+    if (!g || !stats.length) return true;
+    const key = `${l.p}:${g.stage}:${g.week}:${JSON.stringify(stats)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 const SHIFT = 2 ** 18;
 const shifted = (a: number, b: number) => a !== b && Math.abs(a - b) % SHIFT === 0 && Math.abs(a - b) <= 8 * SHIFT;

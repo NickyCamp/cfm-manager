@@ -3,7 +3,7 @@
 // is kept in memory and re-checked at most once a minute (storageCache.ts).
 
 import type { PropCalibration } from "./propCal";
-import { fixLineTeams } from "./lineTeams";
+import { dropCopiedLines, fixLineTeams } from "./lineTeams";
 import { cache } from "react";
 import { gunzipSync } from "node:zlib";
 import fs from "node:fs";
@@ -138,6 +138,8 @@ export const getLeagueData = cache(async (slug: string): Promise<LeagueData | nu
       // Last season's per-game numbers for early-season props: the worker keeps them from now on; leagues
       // that rolled over before that use a recovered copy (prev-seasons/).
       if (!data.prevSeason) { const seed = PREV_SEEDS[`${slug}-${data.season.year - 1}`]; if (seed) data.prevSeason = seed; }
+      // A traded player's earlier weeks, sent again under his new team (lineTeams.ts).
+      data.lines = dropCopiedLines(data.lines, data.games);
       // Stat lines EA re-tagged with a player's new team go back to the team he played for (lineTeams.ts).
       const lt = fixLineTeams(data, hist);
       if (lt.fixed || lt.unresolved) data.lineTeamFix = lt;
