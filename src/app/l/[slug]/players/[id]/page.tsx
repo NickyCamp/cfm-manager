@@ -75,7 +75,7 @@ export default async function PlayerPage({ params, searchParams }: Props) {
           <div className="tb-row">
             <div className="jersey-big">{p.jersey}</div>
             <div>
-              <h2>{p.first} {p.last}</h2>
+              <h2 className="player-name">{p.first} {p.last}</h2>
               {p.nick && <div className="tb-nick">&ldquo;{p.nick}&rdquo;</div>}
               <div className="tb-meta">
                 <span>{p.pos}</span><span>{p.ovr} OVR</span><span><DevName dev={p.dev} /></span><span>Age {p.age}</span>

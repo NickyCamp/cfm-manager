@@ -2146,3 +2146,9 @@ h3 { font-weight: 700; letter-spacing: 0.01em; line-height: 1.1; font-size: 1.4r
 .snowbank { display: flex; align-items: flex-end; justify-content: flex-end; gap: 14px; margin-top: 32px; padding: 0 24px 14px; min-height: 90px;
   background: radial-gradient(60% 40px at 20% 100%, #f4f8ff 98%, transparent) , radial-gradient(70% 30px at 80% 100%, #f4f8ff 98%, transparent), linear-gradient(#f4f8ff, #f4f8ff) bottom / 100% 12px no-repeat; }
 @media (prefers-reduced-motion: reduce) { .flakes { display: none; } }
+
+/* holiday script lettering (seasonal): titles, menus and team names. Player names and stats keep their fonts. */
+:root { --holiday: "Berkshire Swash", "Josefin Sans", cursive; }
+h1, h2:not(.player-name), .league-title h1, .brand, .league-nav a, .league-tools a, .league-menu-btn, .league-menu a, .league-menu-h,
+.league-sub .ls-season, .team-dir h3, .tt-name, .box-team, .pr-team-name {
+  font-family: var(--holiday) !important; font-weight: 400 !important; letter-spacing: 0.01em !important; }
