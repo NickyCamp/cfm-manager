@@ -15,15 +15,18 @@
 //     capHit minus this season's bonus share. Projections run a line through
 //     that known salary, sized so the whole contract adds up to its total
 //     salary. That alone took the typical miss from ~9% to under 1%.
-//  4. EXTENSIONS are merged with the old deal: the contract restarts, the old
-//     deal's remaining years keep their salaries, and EA's bonus becomes the
-//     old bonus not yet charged plus the new bonus, which starts the season
-//     after the old deal ends. New years rise by yearlyRaise(length). Signed
-//     this season shows up as a cap hit below one bonus share, or as this
-//     season's salary sitting above the deal's average (a new deal starts low).
+//  4. EXTENSIONS (checked 2026-12-14 against NCL's 2027 cap screens, read off Madden): a contract of
+//     length L covers k years of the old deal plus N = L - k new years. The old years keep their old cap
+//     hits, and those FULL hits count inside EA's salary total. The new deal is its own straight salary
+//     line over N years, and EA's whole bonus is spread over min(N, 5) years starting in the first NEW
+//     year. So dead-if-cut (the bonus not yet charged) says where the new years start: the whole bonus
+//     is still uncharged until then. contractLayout reads k from that (or from the league's own log of
+//     the extension, which carries it), projectExtension lays the line out. New years rise by a share of
+//     their average salary, rho(N) (RAISE_DEFAULT, fitted and cross-validated by screens.ts). A cap hit
+//     under one new-bonus share means this season is still an old year.
 //  5. GUARANTEED DEALS: when dead-if-cut covers all remaining salary,
 //     (dead money - remaining bonus) is the salary still to be paid; that
-//     fixes the line for extensions that are already underway.
+//     fixes the line (a penalty far above any bonus layout is read this way, not as old years).
 //  6. The rookie blend below targets EA rookieYear == currentYear - elapsed,
 //     i.e. players in their second season on a deal (EA's rookieYear is the
 //     draft year + 1). Fit that way; "fixing" the offset tested worse.
@@ -36,6 +39,9 @@
 //
 // Accuracy vs Madden's cap screens with both (2026-10-28): dollar-weighted miss
 // 9.8% (formula alone was 15%), 68% of future seasons within 2%.
+// 2026-12-14 (screens.ts, NCL 2029-31, real contracts on, no recordings): 6.5% overall; plain deals 2.9%,
+// extensions 11.5% (was 23%). Players on a recorded deal use the recording itself (screens.ts), so
+// the formula only matters for deals nobody recorded, and for leagues that have no recording at all.
 // Research scripts lived in the session sandbox (capfit/); see the project notes.
 
 export const MAX_BONUS_PRORATION_YEARS = 5;
@@ -149,6 +155,12 @@ export type ContractLike = {
   releasePenalty?: number; // Madden's dead-if-cut; improves extension handling
   rookieYear?: number;     // first NFL season
   yearsPro?: number;
+  /**
+   * What the league's own transaction log saw when this deal was signed as an extension (history.ts):
+   * k = years of the old deal that were still to run (they keep their old cap hits inside this deal),
+   * first = the old deal's cap hit in the signing season. Optional: without it k is inferred from the export.
+   */
+  ext?: { k: number; first?: number };
 };
 
 let GTD_SHARE = 0.5;
@@ -156,7 +168,8 @@ export function _setGtdShare(v: number) { GTD_SHARE = v; } // research hook
 
 export type ContractKind = "standard" | "extension-pending" | "extension-guaranteed" | "extension";
 
-export function contractKind(c: ContractLike, currentYear: number): ContractKind {
+/** The contract kind before 2026-12-14 (guessed from the export alone, k from years pro); the backtest's baseline labels. */
+export function legacyKind(c: ContractLike, currentYear: number): ContractKind {
   const L = Math.floor(c.length), el = L - c.yearsLeft;
   const P = Math.min(L, MAX_BONUS_PRORATION_YEARS);
   const B = P ? c.bonus / P : 0;
@@ -184,15 +197,16 @@ export function contractKind(c: ContractLike, currentYear: number): ContractKind
  * Cap hit by year for a contract already signed: this season is Madden's own
  * number; later seasons are projected (see the rules at the top of the file).
  */
-export function projectContract(c: ContractLike, currentYear: number): Record<number, number> {
+function projectLegacy(c: ContractLike, currentYear: number): Record<number, number> {
   const out: Record<number, number> = {};
   const L = Math.floor(c.length), rem = c.yearsLeft, el = L - rem;
   if (rem <= 0) return out;
   out[currentYear] = c.capHit;
+  if (L > 0 && rem > 1 && c.salary + c.bonus <= 0) for (let k = 1; k < rem; k++) out[currentYear + k] = c.capHit; // no money to spread: stays as it is
   if (L <= 0 || rem <= 1 || c.salary + c.bonus <= 0) return out;
   const P = Math.min(L, MAX_BONUS_PRORATION_YEARS);
   const B = c.bonus / P;
-  const kind = contractKind(c, currentYear);
+  const kind = legacyKind(c, currentYear);
   const put = (k: number, v: number) => { out[currentYear + k] = Math.max(0, v); };
 
   if (kind === "extension-pending") {
@@ -238,9 +252,160 @@ export function projectContract(c: ContractLike, currentYear: number): Record<nu
   return out;
 }
 
+// ---------- extensions: old years + a new deal (see the rules at the top, item 4) ----------
+
+/** Old-deal cap hits rise about 10% a year (rookie scale), used for old years nobody has seen. */
+const OLD_GROWTH = 1.1;
+
+/**
+ * How fast a new deal's salary line rises, as a share of its average salary: rho(N) = a + b / N for an
+ * N-year deal. Scale-free, so it doesn't depend on a league's cap. Fitted on NCL's recorded cap screens
+ * (scripts/cap-backtest/screens.ts, 5-fold cross-validated: every fold picked these two values).
+ */
+export const RAISE_DEFAULT = { a: 0.2, b: 0.6 };
+let RAISE = { ...RAISE_DEFAULT };
+export function _setRaiseModel(a: number, b: number) { RAISE = { a, b }; } // research hook
+const rho = (n: number) => (n <= 1 ? 0 : RAISE.a + RAISE.b / n);
+
+/** Bonus not yet charged when the deal's bonus years start at elapsed season `k`: Madden's dead-if-cut, less any guarantee. */
+export function bonusLeft(c: ContractLike, L: number, k: number, el: number) {
+  const P = Math.min(L - k, MAX_BONUS_PRORATION_YEARS);
+  return P > 0 ? (c.bonus / P) * Math.max(0, P - Math.max(0, el - k)) : 0;
+}
+
+const GUARANTEE_SLACK = 0.12;
+/** Least an old season can have cost, as a share of the deal's salary total. */
+const MIN_OLD_SHARE = 0.02;
+
+/** Years of an older deal kept inside this contract (0 = a plain deal), and what that makes the deal. */
+export type Layout = { kind: ContractKind; k: number };
+
+/**
+ * Reads an extension's layout from the export: a contract of length L whose first k seasons are the
+ * old deal's (their full cap hits count inside EA's salary total) and whose new deal, N = L - k years,
+ * starts its salary line and its bonus spread (min(N, 5) years) at season k.
+ * Madden's dead-if-cut is the bonus not yet charged plus any guaranteed salary, so a penalty above what
+ * a plain deal would owe says the bonus started late (k > 0): k is the one whose uncharged bonus is
+ * nearest the penalty. With the league's own log (c.ext) k is known and none of this is guessed.
+ */
+export function contractLayout(c: ContractLike, currentYear: number): Layout {
+  const L = Math.floor(c.length), el = L - c.yearsLeft;
+  const P0 = Math.min(L, MAX_BONUS_PRORATION_YEARS);
+  const tol = Math.max(80_000, 0.01 * c.bonus);
+  const pen = c.releasePenalty;
+  const kindFor = (k: number): ContractKind => {
+    if (el < k) return "extension-pending";
+    return pen != null && pen - bonusLeft(c, L, k, el) > Math.max(tol, 0.05 * c.bonus) ? "extension-guaranteed" : "extension";
+  };
+  if (c.ext && c.ext.k >= 1 && c.ext.k < L) return { kind: kindFor(c.ext.k), k: c.ext.k };
+  const legacy = legacyKind(c, currentYear);
+  // The log saw him sign with none of the old deal left: a plain deal, whatever the numbers look like.
+  if (c.ext && c.ext.k === 0) return { kind: legacy === "extension-guaranteed" ? legacy : "standard", k: 0 };
+  // Signed this season: this season's cap hit is still the old deal's, below a share of the new bonus.
+  if (legacy === "extension-pending") return { kind: legacy, k: Math.min(L - 1, el + 1) };
+  if (pen == null || !(c.bonus > 0) || L < 2) return { kind: legacy === "extension-guaranteed" ? legacy : "standard", k: 0 };
+  if (pen - (c.bonus / P0) * Math.max(0, P0 - el) <= tol) return { kind: "standard", k: 0 };
+  let k = -1, err = Infinity;
+  for (let j = 1; j < L - 1; j++) { // the new deal runs at least two seasons
+    const e = Math.abs(pen - bonusLeft(c, L, j, el));
+    if (e < err - 1e-6) { err = e; k = j; }
+  }
+  if (k < 1) return { kind: "standard", k: 0 };
+  // A penalty far above anything the bonus can explain is guaranteed salary, which says nothing about k:
+  // leave it to the guaranteed-salary line (k = 0) rather than guess old years.
+  if (pen - bonusLeft(c, L, k, el) > GUARANTEE_SLACK * c.bonus) return { kind: "extension-guaranteed", k: 0 };
+  // Every k from el on leaves the whole bonus uncharged; a cap hit under one new bonus share says this season is an old one.
+  const Bn = c.bonus / Math.min(L - k, MAX_BONUS_PRORATION_YEARS);
+  if (el >= k && c.capHit < 0.9 * Bn && el + 1 < L - 1) k = el + 1;
+  return { kind: kindFor(k), k };
+}
+
+export function contractKind(c: ContractLike, currentYear: number): ContractKind {
+  return contractLayout(c, currentYear).kind;
+}
+
+/**
+ * Cap hits of an extension whose old deal keeps k seasons: those seasons at their old hits, then the new
+ * deal's straight salary line (N years, total = EA's salary minus the old hits) plus its bonus share.
+ * Null when the numbers don't describe such a deal (the old hits would be negative).
+ */
+export function projectExtension(c: ContractLike, currentYear: number, k: number): Record<number, number> | null {
+  const L = Math.floor(c.length), rem = c.yearsLeft, el = L - rem;
+  const N = L - k, P = Math.min(N, MAX_BONUS_PRORATION_YEARS), Bn = c.bonus / P, j0 = el - k;
+  if (N < 1 || k < 1) return null;
+  const known = c.ext?.first;
+  const cur = j0 < 0 ? c.capHit : null;
+  let oldAt: (i: number) => number;
+  if (known != null && known > 0) oldAt = (i) => known * OLD_GROWTH ** i;
+  else if (cur != null) oldAt = (i) => cur * OLD_GROWTH ** (i - el);
+  else oldAt = () => 0;
+  let a: number, d: number;
+  if (known != null || cur != null) {
+    let oldSum = 0;
+    for (let i = 0; i < k; i++) oldSum += i === el ? c.capHit : oldAt(i);
+    // The old hits can exceed EA's salary total (an old bonus still being charged isn't in it): then the
+    // new deal gets a sliver of salary and the contract-total cap below scales the bonus years to fit.
+    const T = Math.max(c.salary - oldSum, 0.1 * c.salary);
+    if (!(T > 0)) return null;
+    const avg = T / N;
+    if (j0 >= 0) {
+      // this season's salary and the total fix the line
+      const sCur = c.capHit - (j0 < P ? Bn : 0);
+      const mid = j0 - (N - 1) / 2;
+      d = Math.abs(mid) > 1e-9 ? (sCur - avg) / mid : rho(N) * avg;
+      if (d < 0) d = 0;
+    } else d = rho(N) * avg;
+    a = avg - (d * (N - 1)) / 2;
+  } else {
+    // Old seasons are all behind him and unseen: this season's salary on a line that rises by Madden's usual share fixes the total.
+    const sCur = c.capHit - (j0 < P ? Bn : 0);
+    if (!(sCur > 0)) return null; // this season's hit is under a bonus share: not a new year after all
+    const f = 1 + rho(N) * (j0 - (N - 1) / 2);
+    let avg = sCur / Math.max(0.25, f);
+    // The old seasons cost something (at least a few % of EA's salary total each); when that leaves less than
+    // the line wants, the line is steeper than the usual raise: this season's salary and the total fix it instead.
+    const cap = (c.salary - MIN_OLD_SHARE * c.salary * k) / N;
+    if (!(cap > 0)) return null;
+    if (avg > cap) {
+      avg = cap;
+      const mid = j0 - (N - 1) / 2;
+      d = Math.abs(mid) > 1e-9 ? Math.max(0, (sCur - avg) / mid) : rho(N) * avg;
+    } else d = rho(N) * avg;
+    a = avg - (d * (N - 1)) / 2;
+  }
+  const out: Record<number, number> = { [currentYear]: c.capHit };
+  const hit = (e: number) => {
+    if (e < k) return e === el ? c.capHit : oldAt(e);
+    const j = e - k;
+    return Math.max(0, a + d * j) + (j < P ? Bn : 0);
+  };
+  let later = 0;
+  for (let m = 1; m < rem; m++) { out[currentYear + m] = hit(el + m); later += out[currentYear + m]; }
+  // Never more than the contract can still pay (salary + bonus, this season's hit already spent).
+  const room = Math.max(0, c.salary + c.bonus - c.capHit);
+  if (later > room && later > 0) for (let m = 1; m < rem; m++) out[currentYear + m] *= room / later;
+  return out;
+}
+
+/**
+ * Cap hit by year for a contract already signed: this season is Madden's own
+ * number; later seasons are projected (see the rules at the top of the file).
+ */
+export function projectContract(c: ContractLike, currentYear: number): Record<number, number> {
+  const rem = c.yearsLeft;
+  if (rem > 1 && Math.floor(c.length) > 0 && c.salary + c.bonus > 0) {
+    const lay = contractLayout(c, currentYear);
+    if (lay.k >= 1) {
+      const r = projectExtension(c, currentYear, lay.k);
+      if (r) return r;
+    }
+  }
+  return projectLegacy(c, currentYear);
+}
+
 /** Projection inputs for a league player. */
-export function contractInput(p: { contract: { length: number; yearsLeft: number; salary: number; bonus: number; capHit: number; releasePenalty: number }; draft: { year: number; ea?: number }; yearsPro: number }): ContractLike {
-  return { ...p.contract, rookieYear: p.draft.ea ?? p.draft.year, yearsPro: p.yearsPro };
+export function contractInput(p: { contract: { length: number; yearsLeft: number; salary: number; bonus: number; capHit: number; releasePenalty: number }; draft: { year: number; ea?: number }; yearsPro: number; extension?: { k: number; first?: number } }): ContractLike {
+  return { ...p.contract, rookieYear: p.draft.ea ?? p.draft.year, yearsPro: p.yearsPro, ...(p.extension ? { ext: p.extension } : {}) };
 }
 
 /** The league's cap this season: the most common cap among teams (ignores a team with the cap switched off). */

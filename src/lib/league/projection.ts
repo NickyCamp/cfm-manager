@@ -1,20 +1,39 @@
-// Server-side projection for a league player: his real contract when Madden
-// still carries it (realContracts.ts), otherwise the formula (cap.ts), and on
-// top of either, any restructure the transaction log saw (history.ts).
-import { contractInput, MAX_BONUS_PRORATION_YEARS, projectContract } from "./cap";
+// Server-side projection for a league player, best source first: the cap hits
+// recorded off Madden's own cap screens when his deal is still the recorded one
+// (screens.ts), his real contract when Madden still carries it
+// (realContracts.ts), otherwise the formula (cap.ts). On top of any of them,
+// a restructure the transaction log saw (history.ts).
+import { contractInput, contractKind, MAX_BONUS_PRORATION_YEARS, projectContract } from "./cap";
 import { realProjection, realVoidYears, type RealSource } from "./realContracts";
+import { projectFromScreen } from "./screenLine";
 import type { Player } from "./types";
 
-export type ProjectionSource = RealSource | "formula" | "restructured";
+/**
+ * madden: recorded off Madden's cap screens. real*: his real NFL contract. formula: worked out from
+ * the export. restructured: any of those with a logged restructure on top (see withRestructure).
+ */
+export type ProjectionSource = RealSource | "madden" | "formula" | "restructured";
 
-type Projection = { hits: Record<number, number>; dead: Record<number, number>; source: ProjectionSource };
+export type Projection = {
+  hits: Record<number, number>; dead: Record<number, number>; source: ProjectionSource;
+  /** The projection is the formula's guess at an extension (including one with a restructure on top). */
+  estimated: boolean;
+};
+
+/** Sources whose numbers are Madden's or the real contract's, not a guess. */
+export const isRecordedSource = (s: ProjectionSource) => s !== "formula" && s !== "restructured";
 
 function plainProjection(p: Player, currentYear: number): Projection {
   const c = contractInput(p);
+  if (p.screen) {
+    const sc = projectFromScreen(p.screen, c, currentYear);
+    return { ...sc, source: "madden", estimated: false };
+  }
   const name = { first: p.first, last: p.last, draftYear: p.draft?.year ?? null };
   const real = realProjection(name, c, currentYear);
   const dead = realVoidYears(name, c, currentYear);
-  return real ? { ...real, dead } : { hits: projectContract(c, currentYear), dead, source: "formula" };
+  if (real) return { ...real, dead, estimated: false };
+  return { hits: projectContract(c, currentYear), dead, source: "formula", estimated: contractKind(c, currentYear) !== "standard" && c.yearsLeft > 1 };
 }
 
 /**
@@ -22,8 +41,31 @@ function plainProjection(p: Player, currentYear: number): Projection {
  * dead: void-year bonus still counting after the contract ends (not a roster spot).
  */
 export function projectPlayer(p: Player, currentYear: number): Projection {
-  const plain = plainProjection(p, currentYear);
-  return p.restructure ? withRestructure(p, currentYear, plain) : plain;
+  // A recording of his deal as it is now already has any restructure in it.
+  const plain = plainProjection(p.screen?.on === "now" && p.restructure ? { ...p, restructure: undefined } : p, currentYear);
+  const pr = p.restructure && p.screen?.on !== "now" ? withRestructure(p, currentYear, plain) : plain;
+  return p.screen ? pr : withinContract(p, currentYear, pr);
+}
+
+/**
+ * What a contract can still pay is its salary + bonus less this season's hit (a restructure moves money
+ * between salary and bonus, it adds none). Real NFL deals, formula lines and restructures can overshoot that
+ * when Madden's version of the deal is smaller than the real one; scale the later seasons (and void-year
+ * charges) down to fit. Recordings are Madden's own numbers and are left alone.
+ */
+function withinContract(p: Player, currentYear: number, pr: Projection): Projection {
+  const c = p.contract;
+  const room = c.salary + c.bonus - c.capHit;
+  if (c.yearsLeft < 2 || !(room > 0)) return pr;
+  let later = 0;
+  for (const [y, v] of Object.entries(pr.hits)) if (Number(y) > currentYear) later += v;
+  for (const v of Object.values(pr.dead)) later += v;
+  if (later <= room * 1.005 + 20_000) return pr;
+  const f = room / later;
+  const hits: Record<number, number> = {}, dead: Record<number, number> = {};
+  for (const [y, v] of Object.entries(pr.hits)) hits[Number(y)] = Number(y) > currentYear ? v * f : v;
+  for (const [y, v] of Object.entries(pr.dead)) dead[Number(y)] = v * f;
+  return { ...pr, hits, dead };
 }
 
 /**
@@ -54,5 +96,5 @@ function withRestructure(p: Player, currentYear: number, plain: Projection): Pro
     hits[y] = base + (y - r.year >= 1 && y - r.year < n ? x / n : 0);
   }
   for (let y = Math.max(end + 1, r.year + 1); y < r.year + n; y++) dead[y] = (dead[y] || 0) + x / n;
-  return { hits, dead, source: "restructured" };
+  return { hits, dead, source: "restructured", estimated: old.estimated === true };
 }

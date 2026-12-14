@@ -11,7 +11,7 @@
 // draft class arriving, retirements, dev trait changes and overall changes
 // (merged per league week), and position changes (since 2026-11-18). Practice-squad shuffles are left out.
 
-import type { Contract, LeagueData, Player, Restructure } from "./types";
+import type { Contract, ExtensionInfo, LeagueData, Player, Restructure } from "./types";
 
 /** length, years left, total salary, total bonus, cap hit */
 export type C = [number, number, number, number, number];
@@ -182,6 +182,16 @@ export function appendEvents(h: LeagueHistory, events: TxEvent[]): LeagueHistory
   return { ...h, events: merged.filter((_, i) => !drop.has(i)) };
 }
 
+/** Salary turned into bonus on the same deal: same length, years left and total, more bonus. */
+const sameTotal = (a: NonNullable<TxEvent["after"]>, b: NonNullable<TxEvent["after"]>) => Math.abs(a[2] + a[3] - b[2] - b[3]) <= Math.max(50_000, 0.005 * (b[2] + b[3]));
+/** Restructures, including ones the log filed as "extended". */
+export function isRestructure(e: TxEvent): boolean {
+  if (!e.before || !e.after || !e.caps) return false;
+  if (e.kind === "restructured") return true;
+  const [b, a] = [e.before, e.after];
+  return e.kind === "extended" && a[0] !== a[1] && a[0] === b[0] && a[1] === b[1] - (e.caps[1] - e.caps[0]) && a[3] > b[3] && sameTotal(a, b);
+}
+
 /**
  * The restructure behind each player's current deal, when the log saw it:
  * the latest restructure whose resulting deal is still his deal.
@@ -189,7 +199,7 @@ export function appendEvents(h: LeagueHistory, events: TxEvent[]): LeagueHistory
 export function restructures(h: LeagueHistory | null): Map<number, { e: TxEvent }> {
   const out = new Map<number, { e: TxEvent }>();
   if (!h) return out;
-  for (const e of h.events) if (e.kind === "restructured" && e.p && e.before && e.after && e.caps) out.set(e.p, { e });
+  for (const e of h.events) if (e.p && isRestructure(e)) out.set(e.p, { e });
   return out;
 }
 
@@ -207,6 +217,50 @@ export function attachRestructures(d: LeagueData, h: LeagueHistory | null) {
     if (a[0] !== c.length || !near(a[2], c.salary) || !near(a[3], c.bonus) || a[1] - elapsed !== c.yearsLeft) continue;
     const x: Restructure = { before: fromC(e.before!), fromYear: e.caps![0], year: e.caps![1] };
     p.restructure = x;
+  }
+}
+
+/**
+ * The extension behind each player's current deal, when the log saw it: the latest "extended" event.
+ * k = the old deal's seasons still to run when it was signed (kept inside the new deal at their old
+ * hits), counted in the season the new deal starts: before.yearsLeft, less one when the cap season
+ * ticked between the two syncs (caps). first = the old deal's cap hit in that season (the new
+ * deal's hit then, since the old deal's years come first).
+ */
+export function extensionInfo(e: TxEvent): ExtensionInfo | null {
+  if (e.kind !== "extended" || !e.before || !e.after || !e.caps) return null;
+  // A real extension restarts the contract. The log also says "extended" when a trade or restructure
+  // changed the money on a deal already under way, and for fifth-year options: none start a new deal.
+  if (e.after[0] !== e.after[1]) return null;
+  const k = Math.max(0, e.before[1] - (e.caps[1] - e.caps[0]));
+  return k >= 1 && e.after[4] > 0 ? { k, first: e.after[4] } : { k };
+}
+
+export function extensions(h: LeagueHistory | null): Map<number, { e: TxEvent; info: ExtensionInfo }> {
+  const out = new Map<number, { e: TxEvent; info: ExtensionInfo }>();
+  if (!h) return out;
+  for (const e of h.events) {
+    const info = e.p ? extensionInfo(e) : null;
+    if (info) out.set(e.p, { e, info });
+  }
+  return out;
+}
+
+/** Sets player.extension for players still on the deal a logged extension produced (or the one a logged restructure came from). */
+export function attachExtensions(d: LeagueData, h: LeagueHistory | null) {
+  const map = extensions(h);
+  if (!map.size) return;
+  const near = (a: number, b: number) => Math.abs(a - b) <= 20_000;
+  for (const p of d.players) {
+    const r = map.get(p.id);
+    if (!r) continue;
+    const a = r.e.after!, L = a[0];
+    // his deal now, or (if restructured since) the deal the restructure started from
+    const same = (c: { length: number; salary: number; bonus: number; yearsLeft: number }, year: number) =>
+      a[0] === c.length && near(a[2], c.salary) && near(a[3], c.bonus) && a[1] - (year - r.e.caps![1]) === c.yearsLeft;
+    const now = same(p.contract, capOf(d));
+    const before = p.restructure ? same(p.restructure.before, p.restructure.fromYear) : false;
+    if ((now || before) && r.info.k < L) p.extension = r.info;
   }
 }
 

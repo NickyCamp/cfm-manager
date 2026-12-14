@@ -452,8 +452,8 @@ function CapByYear({ d, team, slug }: { d: LeagueData; team: Team; slug: string 
       </div>
       <p className="hint">
         {years[0]} uses Madden&apos;s own numbers, dead money included. Later years project each current contract year by year
-        the way Madden does: players still on the real NFL contract the franchise started with follow that contract year by year
-        (OverTheCap data via nflverse), and other deals rise by an even amount each year with the bonus spread over up to 5 years.
+        the way Madden does: where the league has recorded Madden&apos;s cap screens, players still on that deal use those numbers exactly; players still on the real NFL contract the franchise started with follow that contract year by year
+        (OverTheCap data via nflverse), and other deals rise by an even amount each year with the bonus spread over up to 5 years (an extension keeps its old deal&apos;s years at their old hits first).
         Checked against how last season&apos;s projections turned out in Madden: real NFL contracts and plain deals mostly land within about 5%; extensions (marked est.) can miss by 10% or more, so treat those as rough. {totals.filter((t, i) => i > 0 && t.capSet).map((t) => `The ${t.year} league cap is Madden's actual ${money(t.cap)}. `).join("")}After that the league cap is assumed to grow {money(CAP_GROWTH_PER_YEAR)} a year.
         Void years (leftover bonus from real contracts that still counts after the deal ends) are included and marked; other
         future dead money, new signings and re-signings aren&apos;t. Practice squad deals are left out.
