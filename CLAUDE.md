@@ -28,6 +28,13 @@ Read this file, docs/progress.md, docs/decisions.md and docs/known-issues.md.
   `git diff --output=.git/review.diff main`, and give reviewer that path
   and the brief.
 
+## Finding things
+- Code: use the codebase-memory search tools first, if connected, before
+  reading whole files.
+- Past notes: docs/private/notes/INDEX.md, if present. Read the index, then
+  open only the notes the task needs. They are a snapshot from 2026-12-14
+  and contain private details: never copy them into committed files.
+
 ## Session end
 1. Update docs/progress.md.
 2. Add new decisions to docs/decisions.md and new gotchas to
