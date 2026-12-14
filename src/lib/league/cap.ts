@@ -220,6 +220,14 @@ export function projectContract(c: ContractLike, currentYear: number): Record<nu
     // When this season is the deal's midpoint the total can't fix the slope;
     // fall back to Madden's usual raise for a deal this long.
     d = Math.abs(denom) > 1e-9 ? (c.salary - L * sNow) / denom : yearlyRaise(L, c.salary / L);
+    // Past a deal's midpoint a high salary this season can make that line climb
+    // to more money than the whole contract holds (Tyler Smith, 2026-12-13).
+    // What's still to come can't exceed total salary minus this season's.
+    if (sNow * rem + (d * rem * (rem - 1)) / 2 > c.salary) {
+      const later = Math.max(0, c.salary - sNow) / (rem - 1);
+      for (let k = 1; k < rem; k++) put(k, later + (el + k < P ? B : 0));
+      return out;
+    }
   }
   const rookie = kind === "standard" && c.rookieYear === currentYear - el && (c.yearsPro ?? 99) <= L;
   for (let k = 1; k < rem; k++) {
