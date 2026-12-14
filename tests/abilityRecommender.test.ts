@@ -15,6 +15,7 @@ import { planTeamUpgrades } from "../src/lib/league/upgradePaths";
 import { buildTeamAbilityPlanInput } from "../src/lib/league/abilityRecommenderData";
 import { mergeSeasonStats } from "../src/lib/league/seasonStats";
 import { bannedReasonForPlayer, DEFAULT_AUDIT_RULES, parseAbilityRules } from "../src/lib/league/audit";
+import { eligibleAbilitySlots } from "../src/lib/league/abilities";
 import { RATING_KEYS } from "../src/lib/league/ratings";
 import type { LeagueData, Player } from "../src/lib/league/types";
 
@@ -1762,4 +1763,21 @@ test("Double Or Nothing goes to the rusher with more stamina, even when both can
   assert.ok(donStaminaAdjust("doubleornothing", "Bronze", 74) < donStaminaAdjust("doubleornothing", "Silver", 74));
   assert.equal(donStaminaAdjust("doubleornothing", "Bronze", null), 0);
   assert.equal(donStaminaAdjust("instantrebate", "Bronze", 74), 0);
+});
+
+test("slots: an equipped ability may stay in its slot even when the table only lists later slots", () => {
+  const center = (titles: string[]): Player => ({
+    id: 1, team: 1, first: "Test", last: "Center", pos: "C", age: 25, ovr: 96, dev: 2, jersey: 1, yearsPro: 3,
+    college: "Test", height: 75, weight: 300, draft: { round: 1, pick: 1, year: 2025 }, ps: false, ir: false, injury: 0,
+    contract: { length: 4, yearsLeft: 3, salary: 1, bonus: 1, capHit: 1, releasePenalty: 1, releaseSavings: 0 },
+    abilities: [],
+    ratings: RATING_KEYS.map(() => 80),
+    slots: [75, 80, 85].map((ovr, i) => ({ ovr, locked: false, title: titles[i] ?? "", tier: titles[i] ? "Bronze" : "" })),
+  });
+  const linchpin = (p: Player) => eligibleAbilitySlots(p).find((e) => e.ability.key === "linchpin")?.slotTiers ?? {};
+  // Equipped in slot 1: slot 1 is offered at the tier he has. Slot 2 still follows the table.
+  assert.equal(linchpin(center(["Linchpin"]))[1]?.tier, "Bronze");
+  assert.equal(linchpin(center(["Linchpin"]))[2], undefined);
+  // Not equipped: the table's slots only.
+  assert.equal(linchpin(center([]))[1], undefined);
 });
