@@ -409,7 +409,7 @@ export const COMMANDS = [
   { name: "bets", description: "Your open bets with cancel buttons, or your settled bets by week or year", ...SERVER_ONLY, options: [
     { type: STRING, name: "show", description: "Open bets (default) or settled bets", required: false,
       choices: [{ name: "Open bets", value: "open" }, { name: "Settled bets", value: "settled" }] },
-    { type: INTEGER, name: "week", description: "Settled bets from this week number (default: this week). Playoffs: 19-22", required: false, min_value: 1, max_value: 22 },
+    { type: INTEGER, name: "week", description: "Only this week number (settled default: this week). Playoffs: 19-22", required: false, min_value: 1, max_value: 22 },
     { type: INTEGER, name: "year", description: "Settled bets from this season, e.g. 2028 (alone: the whole season)", required: false, min_value: 2000, max_value: 2100 },
   ] },
   {

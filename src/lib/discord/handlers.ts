@@ -24,7 +24,7 @@ import { renderBetBoard } from "./betBoardImage";
 import { getGameStakes, type GameStakes } from "@/lib/gameStakesLoad";
 import { stakesEmbed } from "./stakes";
 import { parseSchemeChoice, playerAbilityRecEmbed } from "./abilityRec";
-import { getBetBoard, getMySettledBets, type MySettled } from "@/lib/betBoardLoad";
+import { describeBet, getBetBoard, getMySettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { fmtAmt, losers, unitName, type BetBoard, type BoardSort } from "@/lib/league/betBoard";
 import { findPerson, getRivalries } from "../league/rivalry-load";
 import { headToHead, recText as rRec, simText, vsEveryone, type RivalPerson } from "../league/rivalry";
@@ -45,7 +45,7 @@ import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, clip, hex
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
-import { DEFAULT_PRIZE_RULES, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
+import { DEFAULT_PRIZE_RULES, gameIdOf, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeBook, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
 import { kickoffProblem, parseKickoff, parseKickoffDate, parseKickoffPast, parseKickoffPastDate, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
 import { bookKey, discordOfUser, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels, marketGameOfChannel } from "./marketChannels";
@@ -1977,17 +1977,24 @@ export async function myBets(i: Interaction, base: string): Promise<Message> {
 async function betsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?: string) => string): Promise<Message> {
   const uid = await linkedUser(i);
   if (!uid) return reply("Link your Discord to your CFM Manager account first: run /connect.");
-  // a week or year only makes sense for settled bets, so either one switches to the settled list
-  const wq = opt(i, "week"), yq = opt(i, "year");
-  if (opt(i, "show") === "settled" || (wq != null && wq !== "") || (yq != null && yq !== "")) return settledBetsCmd(i, lg, d, uid, url);
+  // week: filters whichever list was asked for (Open bets is the default). A year with no show: means history.
+  const show = opt(i, "show"), wq = opt(i, "week"), yq = opt(i, "year");
+  const hasY = yq != null && yq !== "";
+  if (show === "settled" || (show !== "open" && hasY)) return settledBetsCmd(i, lg, d, uid, url);
+  if (hasY && Number(yq) !== d.season.year) return reply(`Open bets are only for the ${d.season.year} season. Use \`show:Settled\` for earlier seasons.`);
+  const week = wq != null && wq !== "" ? weekIndex(Number(wq)) : null;
+  const weekLabel = week == null ? "" : weekTitle(d, 1, week);
   const mi = await marketModeOf(lg.slug);
   const tickets = Boolean(mi.tickets);
   const prize = mi.mode === "prize";
   const key = bookKey(d.season.year, tickets);
-  const books = prize ? openPrizeBooks(d) : [key];
+  // Option B keeps each game week in its own book, so a chosen week is that book (even one no longer open for betting)
+  const books = !prize ? [key] : week != null ? [prizeBook(d.season.year, week)] : openPrizeBooks(d);
   const { data } = await admin2().from("market_positions").select("season, market_key, outcome_id, side, qty, cost").eq("league_id", lg.id).in("season", books.length ? books : [key]).eq("user_id", uid);
-  const pos = data || [];
-  if (!pos.length) return reply(`You have no open bets. ${url("/markets")}`);
+  // otherwise all bets share one book: a week keeps that week's game and prop bets (futures have no week)
+  const inWeek = new Set(d.games.filter((g) => g.stage === 1 && g.week === week).map((g) => g.id));
+  const pos = (data || []).filter((p) => { if (week == null || prize) return true; const gid = gameIdOf(p.market_key); return gid != null && inWeek.has(gid); });
+  if (!pos.length) return reply(week == null ? `You have no open bets. ${url("/markets")}` : `You have no open bets for ${weekLabel}. For settled ones use \`/bets show:Settled week:${wq}\`. ${url("/markets")}`);
   const view = await marketsForDiscord(lg.slug, marketBook(d), d.season.year, d.season, d);
   const raw = marketBook(d);
   const eco = await economyOf(lg.id).catch(() => undefined);
@@ -2002,20 +2009,23 @@ async function betsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
     const ext = (ids: string[]) => withAwardPlayers(raw, d, ids.map((id) => [p.market_key, id] as [string, string])).markets.find((x) => x.key === p.market_key);
     const back = !shut && rawM ? await cancelValue(lg.id, Number(p.season), rawM, p.outcome_id, p.side, { qty: Number(p.qty), cost: Number(p.cost) }, tickets, ext, eco, prize ? PRIZE_UNIT : undefined).catch(() => null) : null;
     const fut = isFutures(p.market_key);
-    lines.push(`**${ix + 1}.** ${p.side === "yes" ? "Yes" : "No"} · ${o?.label ?? p.outcome_id} (${m?.title ?? p.market_key}) · ${Math.round(Number(p.qty))} for ${n(Number(p.cost))}${o?.state === "open" ? ` · now ${Math.round((p.side === "yes" ? o.p : 1 - o.p) * 100)}%` : ""}${shut ? " · locked" : back != null ? ` · ${fut ? "cash out" : "cancel"} → ${n(back)}` : ""}`);
+    // an earlier week's game is gone from the book: name the bet from the schedule
+    const old = m ? null : describeBet(d, { book: Number(p.season), market: p.market_key, outcome: p.outcome_id, side: p.side });
+    const what = old ? `${old.pick} (${old.where})` : `${p.side === "yes" ? "Yes" : "No"} · ${o?.label ?? p.outcome_id} (${m?.title})`;
+    lines.push(`**${ix + 1}.** ${what} · ${Math.round(Number(p.qty))} for ${n(Number(p.cost))}${o?.state === "open" ? ` · now ${Math.round((p.side === "yes" ? o.p : 1 - o.p) * 100)}%` : ""}${shut ? " · locked" : back != null ? ` · ${fut ? "cash out" : "cancel"} → ${n(back)}` : ""}`);
     if (!shut && buttons.length < 20) buttons.push({ type: 2, style: 4, label: `${fut ? "Cash out" : "Cancel"} #${ix + 1}`, custom_id: `mkc|${p.market_key}|${p.outcome_id}|${p.side}`.slice(0, 100) });
   }
   const rows = [];
   for (let k = 0; k < buttons.length; k += 5) rows.push({ type: 1, components: buttons.slice(k, k + 5) });
   return {
-    content: `**Your open bets**${pos.length > 20 ? ` (first 20 of ${pos.length})` : ""}\n${lines.join("\n")}\nGame and prop bets cancel for what they cost (or what they're worth now, if less) until kickoff. Futures cash out at what they're worth now, less the cash-out fee. ${url("/markets")}`,
+    content: `**Your open bets${week == null ? "" : ` · ${weekLabel}`}**${pos.length > 20 ? ` (first 20 of ${pos.length})` : ""}\n${lines.join("\n")}\nGame and prop bets cancel for what they cost (or what they're worth now, if less) until kickoff. Futures cash out at what they're worth now, less the cash-out fee. ${url("/markets")}`,
     flags: EPHEMERAL,
     components: rows,
   };
 }
 
 // /bets show:Settled (Nick, 2026-12-08): "settled bets the user played, with an option for week and year, if no
-// timing options are chosen do the current week". week alone = that week this season; year alone = that whole
+// timing options are chosen do the current week". With show:Settled: week alone = that week this season; year alone = that whole
 // season; both = that week of that season. Cancelled bets aren't listed; voided ones are, as a push.
 async function settledBetsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, uid: string, url: (p?: string) => string): Promise<Message> {
   const wq = opt(i, "week"), yq = opt(i, "year");
