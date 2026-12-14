@@ -22,6 +22,7 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import { createClient } from "@supabase/supabase-js";
 import { blazeLogin, refreshToken, EaError, type EaToken } from "../src/lib/ea/client";
+import { eaReason, LOGIN_RETRY_MS } from "../src/lib/ea/loginRetry";
 import { decryptJson, encryptJson } from "../src/lib/crypto";
 import { signWorkerCall } from "../src/lib/workerSig";
 import { updateSettings } from "../src/lib/leagueSettingsCore";
@@ -268,21 +269,36 @@ async function syncLeague(lg: League): Promise<string> {
   };
 
   let used: Awaited<ReturnType<typeof connect>> | null = null;
-  for (let n = 0; n < candidates.length; n++) {
-    try {
-      used = await connect(candidates[n]);
-      break;
-    } catch (e) {
-      const f = e as ConnectFail;
-      const more = n < candidates.length - 1;
-      log(f.message.startsWith("EA sign-in expired") || f.message.includes("was removed")
-        ? `- **${f.message}**${more ? " Trying the league's main EA account instead." : ""}`
-        : `- **Couldn't reach the league${candidates.length > 1 ? " with that EA account" : ""}:** ${f.message}${more ? " Trying the league's main EA account instead." : ""}`);
-      if (f.detail) console.log(`[${lg.slug}] EA said: ${f.detail}`);
+  // Accounts whose sign-in still works but Madden refused: worth one more try after a short wait.
+  let retry: string[] = [];
+  const attempt = async (ids: string[]) => {
+    retry = [];
+    for (let n = 0; n < ids.length; n++) {
+      try {
+        used = await connect(ids[n]);
+        return;
+      } catch (e) {
+        const f = e as ConnectFail;
+        const more = n < ids.length - 1;
+        const signedOut = f.message.startsWith("EA sign-in expired") || f.message.includes("was removed");
+        if (!signedOut) retry.push(ids[n]);
+        const reason = eaReason(f.detail);
+        log(signedOut
+          ? `- **${f.message}**${more ? " Trying the league's main EA account instead." : ""}`
+          : `- **Couldn't reach the league${ids.length > 1 ? " with that EA account" : ""}:** ${f.message}${reason ? ` (EA returned ${reason}.)` : ""}${more ? " Trying the league's main EA account instead." : ""}`);
+        if (f.detail) console.log(`[${lg.slug}] EA said: ${f.detail}`);
+      }
     }
+  };
+  await attempt(candidates);
+  if (!used && retry.length) {
+    log(`- Waiting ${LOGIN_RETRY_MS / 1000} seconds, then trying once more.`);
+    await new Promise((res) => setTimeout(res, LOGIN_RETRY_MS));
+    await attempt(retry);
+    if (used) log("- The second try worked.");
   }
   if (!used) return finish("failed");
-  const { conn, tok, s, hub } = used;
+  const { conn, tok, s, hub } = used as Awaited<ReturnType<typeof connect>>;
   if (conn.id !== lg.ea_connection_id) log(`- Synced with ${conn.persona_name}'s EA account (the member who asked).`);
 
   const { key: syncKey, label } = leagueKey(hub);

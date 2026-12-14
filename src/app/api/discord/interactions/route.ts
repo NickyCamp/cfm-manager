@@ -18,7 +18,7 @@ import { findPlayerModal, pickSpotModal, tradeBuilderTap } from "@/lib/discord/t
 import { helpAutocomplete, helpReply, webReply } from "@/lib/discord/help";
 
 export const runtime = "nodejs";
-export const maxDuration = 300; // /alertvideo copies a video of up to 10 MB; /marketchannels can post a whole week of bet lines
+export const maxDuration = 600; // /sync waits for its run to finish; /marketchannels can post a whole week of bet lines
 
 const PING = 1, COMMAND = 2, COMPONENT = 3, AUTOCOMPLETE = 4, MODAL_SUBMIT = 5;
 
