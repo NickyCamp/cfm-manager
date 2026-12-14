@@ -10,7 +10,9 @@ export type ToolPlayer = {
   c: [length: number, yearsLeft: number, salary: number, bonus: number, capHit: number];
   h: number[];     // cap hit by year from this season, current deal
   real: boolean;   // projected from his real NFL contract
+  scr?: boolean;   // later years recorded off Madden's cap screens
   rs?: boolean;    // includes a restructure from the transaction log
+  est?: boolean;   // an extension the formula estimated
   yp: number;      // years pro (spots rookie-scale deals)
   d: [length: number, salary: number, bonus: number] | null; // Madden's in-game ask
 };
@@ -133,6 +135,8 @@ function Detail({ slug, p, year, years, leagueCaps, capSet, players, teams, team
               </table>
             </div>
           ) : <p className="muted">No contract on file.</p>}
+          {p.scr && currentYears.length > 1 && <p className="hint">Later years are the cap hits Madden&apos;s own cap screens showed for his deal.</p>}
+          {p.est && currentYears.length > 1 && <p className="hint">An extension: later years are the formula&apos;s estimate of how Madden laid it out, and can be off by 10% or more.</p>}
           {p.real && currentYears.length > 1 && <p className="hint">Later years follow his real NFL contract, which Madden copied into the franchise.</p>}
           {p.rs && currentYears.length > 1 && <p className="hint">Includes his restructure: the salary turned into bonus comes back spread over the next seasons of his bonus window.</p>}
         </section>

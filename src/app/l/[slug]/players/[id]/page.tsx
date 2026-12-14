@@ -236,7 +236,7 @@ function ContractTab({ d, p, slug }: { d: LeagueData; p: Player; slug: string })
       {signed && ys.length > 0 && (
         <div className="panel tbl-wrap">
           <table className="tbl">
-            <caption>Cap hit by year <span className="muted">{pr.source === "formula" ? "later years projected from his deal" : pr.source === "restructured" ? "includes his restructure: the converted salary comes back as bonus in later years" : "follows his real NFL contract"}</span></caption>
+            <caption>Cap hit by year <span className="muted">{pr.source === "formula" ? (pr.estimated ? "an extension: later years are an estimate of how Madden laid it out" : "later years projected from his deal") : pr.source === "restructured" ? "includes his restructure: the converted salary comes back as bonus in later years" : pr.source === "madden" ? "later years as shown on Madden's cap screens" : "follows his real NFL contract"}</span></caption>
             <thead><tr><th>Season</th><th className="num">Cap hit</th><th className="num">Share of the cap</th></tr></thead>
             <tbody>
               {ys.map((y, i) => {

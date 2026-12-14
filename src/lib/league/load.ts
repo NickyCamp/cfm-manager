@@ -14,7 +14,8 @@ import type { LeagueData } from "./types";
 import { abilityKey, eligibleAbilities, findAbility } from "./abilities";
 import { KNOWN_LEAGUE_CAPS, leagueCap, projectedLeagueCap, CAP_GROWTH_PER_YEAR } from "./cap";
 import { askCalibration, loggedExtensions } from "./recommend";
-import { attachRestructures, type LeagueHistory } from "./history";
+import { attachExtensions, attachRestructures, type LeagueHistory } from "./history";
+import { attachScreens } from "./screens";
 import type { SeasonArchive } from "./seasons";
 import { mapSeedPlayers, pastSeasonData, type SeasonSeed, type SeasonStats } from "./seasonStats";
 import type { CycleLeagueSource, CycleSeasonSnapshot } from "./abilityRecommenderData";
@@ -135,6 +136,8 @@ export const getLeagueData = cache(async (slug: string): Promise<LeagueData | nu
     if (data) {
       markXFactorAbilities(data);
       attachRestructures(data, hist);
+      attachExtensions(data, hist);
+      attachScreens(data, slug); // after the restructures: a recording can sit under one
       // Last season's per-game numbers for early-season props: the worker keeps them from now on; leagues
       // that rolled over before that use a recovered copy (prev-seasons/).
       if (!data.prevSeason) { const seed = PREV_SEEDS[`${slug}-${data.season.year - 1}`]; if (seed) data.prevSeason = seed; }

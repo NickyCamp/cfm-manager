@@ -1305,7 +1305,7 @@ function capByYear(d: LeagueData, p: Player): string {
   const ys = capYears(d).filter((y) => pr.hits[y] != null || pr.dead[y]);
   if (!ys.length) return "";
   const rows = ys.map((y) => `${y}: **${money(pr.hits[y] ?? 0)}**${pr.dead[y] ? ` (+${money(pr.dead[y])} void)` : ""}`);
-  const how = pr.source === "formula" ? "Future years are projected from his deal." : pr.source === "restructured" ? "Future years include his restructure." : "Future years follow his real NFL contract.";
+  const how = pr.source === "formula" ? (pr.estimated ? "Future years are an estimate of how Madden laid out his extension." : "Future years are projected from his deal.") : pr.source === "restructured" ? "Future years include his restructure." : pr.source === "madden" ? "Future years are as shown on Madden's cap screens." : "Future years follow his real NFL contract.";
   return `${rows.join("\n")}\n-# ${how}`;
 }
 

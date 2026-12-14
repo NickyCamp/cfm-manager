@@ -28,7 +28,7 @@ export default async function ContractsPage({ params, searchParams }: Props) {
       id: p.id, n: `${p.first} ${p.last}`, pos: p.pos, t: p.team, age: p.age, ovr: p.ovr, dev: p.dev, ps: p.ps,
       c: [p.contract.length, p.contract.yearsLeft, p.contract.salary, p.contract.bonus, p.contract.capHit],
       h: years.slice(0, Math.max(0, p.contract.yearsLeft)).map((y) => Math.round(pr.hits[y] || 0)),
-      real: pr.source !== "formula" && pr.source !== "restructured", rs: pr.source === "restructured", yp: p.yearsPro,
+      real: pr.source.startsWith("real"), scr: pr.source === "madden", rs: pr.source === "restructured", est: pr.estimated === true, yp: p.yearsPro,
       d: p.desired && p.desired.length > 0 && p.desired.salary + p.desired.bonus > 0 ? [p.desired.length, p.desired.salary, p.desired.bonus] : null,
     };
   });

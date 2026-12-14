@@ -82,6 +82,25 @@ export type Player = {
   nick?: string;         // nickname set by the team's manager; not in data.json, applied at read time (nicknameStore.ts)
   /** A restructure seen in the transaction log for his current deal; set at load time (history.ts). */
   restructure?: Restructure;
+  /** Year-by-year cap hits read off Madden's own cap screens for this player's deal (screens.ts); set at load time. */
+  screen?: ScreenDeal;
+  /** What the league's own transaction log saw when his current deal was signed as an extension (history.ts); set at load time. */
+  extension?: ExtensionInfo;
+};
+
+/** An extension seen in the log: k = seasons of the old deal that were still to run (kept inside the new deal), first = its cap hit in the signing season. */
+export type ExtensionInfo = { k: number; first?: number };
+
+/**
+ * A recorded cap screen matched to a player. hits are cap hits from `year` on (one per season, zero when
+ * not under contract; a positive hit after the deal's end is void-year bonus). deal is the contract as
+ * recorded. on: "now" = it describes his current deal, "before" = the deal before his logged restructure.
+ */
+export type ScreenDeal = {
+  year: number;
+  hits: number[];
+  deal: { length: number; yearsLeft: number; salary: number; bonus: number; penalty?: number };
+  on: "now" | "before";
 };
 
 /** A restructure: the deal before (as of capYear `fromYear`), and the season it took effect. */

@@ -6,7 +6,7 @@ import { gunzipSync } from "zlib";
 import { contractKind, projectContract, type ContractLike } from "../../src/lib/league/cap";
 import { realProjection } from "../../src/lib/league/realContracts";
 import type { LeagueData } from "../../src/lib/league/types";
-import type { LeagueHistory, TxEvent } from "../../src/lib/league/history";
+import { extensionInfo, type LeagueHistory, type TxEvent } from "../../src/lib/league/history";
 
 const BASE = (process.env.SUPABASE_URL || "https://kdidrydhstmrdaulbbev.supabase.co") + "/storage/v1/object/public/league-data";
 async function get<T>(slug: string, file: string): Promise<T> {
@@ -37,7 +37,9 @@ async function run(slug: string) {
     const k = now - y0;
     // Same deal? length and totals unchanged, years left counted down by the seasons in between.
     if (L !== p.contract.length || left - k !== p.contract.yearsLeft || Math.abs(sal - p.contract.salary) > 10_000 || Math.abs(bon - p.contract.bonus) > 10_000) { skipped++; continue; }
-    const c: ContractLike = { length: L, yearsLeft: left, salary: sal, bonus: bon, capHit: hit, rookieYear: p.draft?.ea ?? p.draft?.year, yearsPro: Math.max(0, p.yearsPro - k) };
+    // the log's own k for an extension (old years inside the deal) and the old hit, as the site uses them
+    const info = extensionInfo(last);
+    const c: ContractLike = { length: L, yearsLeft: left, salary: sal, bonus: bon, capHit: hit, rookieYear: p.draft?.ea ?? p.draft?.year, yearsPro: Math.max(0, p.yearsPro - k), ...(info ? { ext: info } : {}) };
     const real = realProjection({ first: p.first, last: p.last, draftYear: p.draft?.year ?? null }, c, y0);
     const proj = (real ? real.hits : projectContract(c, y0))[now];
     if (proj == null) { skipped++; continue; }
