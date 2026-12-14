@@ -10,6 +10,7 @@ import "@fontsource/josefin-sans/700";
 import "@fontsource/barlow-condensed/600.css";
 import "@fontsource/barlow-condensed/700.css";
 import "@fontsource/barlow-condensed/800.css";
+import "@fontsource/berkshire-swash/400.css";
 import "./globals.css";
 import { currentUser, supabaseConfigured } from "@/lib/supabase/server";
 import { HolidayTrim } from "@/components/HolidayTrim";
