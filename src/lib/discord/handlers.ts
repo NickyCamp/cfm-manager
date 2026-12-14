@@ -17,7 +17,7 @@ import { leagueCap, projectedLeagueCap } from "@/lib/league/cap";
 import { playoffPicture, recText } from "@/lib/league/playoffs";
 import { askCapHits, recommend, type MarketPlayer } from "@/lib/league/recommend";
 import { standInArt } from "@/lib/league/headshots";
-import { amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, powerImageUrl, statsImageUrl } from "./cardLink";
+import { abilityRecImageUrl, amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, powerImageUrl, statsImageUrl } from "./cardLink";
 import { getPowerRankings } from "../league/power-load";
 import { renderPower, renderPowerTeam } from "./powerImage";
 import { renderBetBoard } from "./betBoardImage";
@@ -666,7 +666,9 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
         leagueAuditRules(lg.slug).catch(() => undefined),
         loadCycleLeagueSources(lg.slug, d).catch(() => undefined),
       ]);
-      return { embeds: [playerAbilityRecEmbed({ d, p, slug: lg.slug, rules, cycleSources, scheme, url, footer })] };
+      // A chart picture (abilityrec route) with a short text summary; Normal/Star players get the short text reply.
+      const imageUrl = (v: string) => abilityRecImageUrl(base, lg.slug, p.id, scheme, v);
+      return { embeds: [playerAbilityRecEmbed({ d, p, slug: lg.slug, rules, cycleSources, scheme, url, footer, imageUrl })] };
     }
     case "compare": return compareCmd(i, lg, d, url, footer, base);
     case "gamelog":

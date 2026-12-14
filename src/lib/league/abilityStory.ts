@@ -304,7 +304,7 @@ function ratingsFrom(gaps: RatingGap[]): { stamina?: number; awareness?: number 
   return r;
 }
 
-const gapText = (g: RatingGap) => `+${g.delta} ${g.label} (to ${g.min})`;
+export const gapText = (g: RatingGap) => `+${g.delta} ${g.label} (to ${g.min})`;
 
 function abilityText(a: BoostAbility): string {
   if (!a.isNew) return `${a.title} ${a.tier}`;

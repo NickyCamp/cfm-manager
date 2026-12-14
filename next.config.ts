@@ -10,6 +10,7 @@ const nextConfig: NextConfig = {
     "/api/discord/power": ["./assets/fonts/**"],
     "/api/discord/interactions": ["./assets/fonts/**"],
     "/api/discord/compare": ["./assets/fonts/**", "./public/abilities/**", "./public/frames/**", "./public/ovr/**"],
+    "/api/discord/abilityrec": ["./assets/fonts/**"], // fonts only: the chart is drawn with CSS, and player art comes from the network or storage
     "/api/discord/matchup": ["./assets/fonts/**", "./public/abilities/**", "./public/frames/**", "./public/ovr/**"],
     "/api/leagues/[slug]/trade-proposal": ["./assets/fonts/**", "./public/abilities/**", "./public/frames/**", "./public/ovr/**"],
   },

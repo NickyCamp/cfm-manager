@@ -1,7 +1,12 @@
-// /playabilityrec: single-player Madden 27 ability stack recommendation formatted for mobile Discord.
+// /playabilityrec: single-player Madden 27 ability stack recommendation, drawn as a chart.
 // Runs the full team-wide optimizer (same engine + cycle-long meta + league audit rules as the
 // site's Team Abilities tab) so limited-ability allocation, active X-Factor ranking, synergies,
-// counters, and Madden XP / League Store upgrade paths always agree with the website.
+// and Madden XP / League Store upgrade paths always agree with the website.
+//
+// abilityRecModel() does all the work once and returns a plain view model. The Discord embed
+// (playerAbilityRecEmbed, below) and the picture (abilityRecImage.tsx) both read that model, so they
+// can't disagree about what is recommended.
+import { createHash } from "node:crypto";
 import { clip, hexColor, type Embed } from "./api";
 import { devName } from "./devEmoji";
 import {
@@ -13,10 +18,9 @@ import {
   type SlotRecommendation,
   type TeamAbilityPlanInput,
   type TeamRecommendation,
-  type TierName,
 } from "@/lib/league/abilityRecommender";
 import { buildTeamAbilityPlanInput, type CycleLeagueSource } from "@/lib/league/abilityRecommenderData";
-import { playerStory, type PlayerStory } from "@/lib/league/abilityStory";
+import { gapText, playerStory, type BoostTip } from "@/lib/league/abilityStory";
 import { planTeamUpgrades } from "@/lib/league/upgradePaths";
 import { DEFAULT_AUDIT_RULES, type AuditRules } from "@/lib/league/audit";
 import { fullName } from "@/lib/league/derive";
@@ -43,22 +47,6 @@ const SCHEME_LABEL: Record<SchemeChoice, string> = {
   blitz: "Blitz",
 };
 
-const STATUS_ICON: Record<SlotRecommendation["status"], string> = {
-  keep: "✅",
-  upgrade: "⬆️",
-  swap: "🔄",
-  fill: "➕",
-  fix: "🚨",
-  empty: "⬜",
-};
-
-const TIER_BADGE: Record<TierName, string> = {
-  Gold: "🥇 Gold",
-  Silver: "🥈 Silver",
-  Bronze: "🥉 Bronze",
-  Single: "✦ Single",
-};
-
 const isOffenseScheme = (s: SchemeChoice): s is OffenseScheme => s === "pass" || s === "run";
 const isDefenseScheme = (s: SchemeChoice): s is DefenseScheme => s === "zone" || s === "man" || s === "blitz";
 
@@ -67,6 +55,9 @@ export function parseSchemeChoice(raw: unknown): SchemeChoice {
   if (v === "pass" || v === "run" || v === "zone" || v === "man" || v === "blitz") return v;
   return "balanced";
 }
+
+/** True only for the exact scheme words the bot puts in its links. */
+export const isSchemeChoice = (raw: string): raw is SchemeChoice => SCHEME_CHOICES.some((c) => c.value === raw);
 
 function teamLabel(t: Team | undefined): string {
   return t ? `${t.city} ${t.name}` : "Free Agent";
@@ -89,94 +80,82 @@ export function pickSlotReason(r: NonNullable<SlotRecommendation["recommended"]>
   return r.reasons[0] || "";
 }
 
-/** Joins lines up to Discord's 1,024-char field limit without cutting mid-line. */
-export function fitField(lines: string[], budget = 1015): string {
-  const out: string[] = [];
-  let used = 0;
-  for (const [k, line] of lines.entries()) {
-    const clean = clip(line, 260);
-    if (used + clean.length + 1 > budget) {
-      const rem = lines.length - k;
-      if (rem > 0 && used + 28 <= 1024) out.push(`-# …+${rem} more on site`);
-      break;
-    }
-    out.push(clean);
-    used += clean.length + 1;
-  }
-  return out.join("\n");
-}
+// ---------------------------------------------------------------- view model
 
-/** The story as short lines: what works together, what to watch, small boosts. Empty groups are left out. */
-export function storyLines(story: PlayerStory): string[] {
-  const lines: string[] = [];
-  if (story.works.length) lines.push("**Works together**", ...story.works.map((t) => `✅ ${t}`));
-  if (story.watch.length) lines.push("**Watch out**", ...story.watch.map((t) => `⚠️ ${t}`));
-  if (story.boosts.length) lines.push("**Small boosts**", ...story.boosts.map((b) => `⬆️ ${b.text}`));
-  return lines;
-}
+/** What the Action column says for each slot status. */
+export const ACTION_LABEL: Record<SlotRecommendation["status"], string> = {
+  keep: "Keep", swap: "Swap", upgrade: "Upgrade", fill: "Fill", fix: "Fix", empty: "None",
+};
 
-/** Characters Discord counts toward the 6,000-character embed limit. */
-export function embedChars(e: Embed): number {
-  return (e.title?.length ?? 0) + (e.description?.length ?? 0) + (e.footer?.text.length ?? 0) + (e.author?.name.length ?? 0)
-    + (e.fields ?? []).reduce((n, f) => n + f.name.length + f.value.length, 0);
-}
+export type AbilityRecRow = {
+  slotN: number;
+  /** "XF" for the X-Factor slot, else "S1".."S5". */
+  slotLabel: string;
+  /** OVR that unlocks the slot (null for the X-Factor slot). */
+  unlockOvr: number | null;
+  status: SlotRecommendation["status"];
+  action: string;
+  /** What is equipped now; null for an empty slot. tier is "" when unknown. */
+  now: { title: string; tier: string; banned: boolean } | null;
+  /** What to equip; null when no legal ability is eligible. tier is Bronze, Silver, Gold, Single or X-Factor. */
+  rec: { title: string; tier: string; limited: boolean; limitLabel: string | null; borderline: boolean; reason: string } | null;
+};
 
-/** Leave room under Discord's 6,000-character embed limit. */
-const EMBED_CHAR_BUDGET = 5800;
+export type AbilityRecBoost = {
+  /** The rating points needed, e.g. "+1 Stamina (to 85)". */
+  need: string;
+  /** What that does to the stack, e.g. "Double Or Nothing Silver". */
+  result: string;
+};
 
-function formatSlotBlock(s: SlotRecommendation): string[] {
-  const slotTag = s.slotN === 0 ? "XF" : `S${s.slotN} (${s.slotOvr})`;
-  const icon = STATUS_ICON[s.status];
-  const r = s.recommended;
-  if (!r) {
-    return [
-      `${icon} **${slotTag}:** *No eligible legal ability*`,
-      ...(s.current.title ? [`-# Currently: ${s.current.title}${s.current.banned ? " (banned)" : ""}`] : []),
-    ];
-  }
+export type AbilityRecUpgrade = {
+  /** Every recommended ability is already at its top tier (nothing else to list). */
+  allTop: boolean;
+  madden: { name: string; covers: string[]; helps: string[] }[];
+  store: { label: string; delta: number; have: number | null; need: number; unlock: string }[];
+  nextSlot: { ovrNeeded: number; unlockOvr: number; ovr: number } | null;
+};
 
-  const tierText = s.slotN === 0 ? "X-Factor" : TIER_BADGE[r.tier];
-  const limTag = r.limitRuleId ? " · 🔒" : "";
-  const head = `${icon} **${slotTag}:** **${r.title}** · ${tierText}${limTag}`;
+export type AbilityRecChanges = { count: number; hasRuleFix: boolean; bits: string[] };
 
-  const subParts: string[] = [];
-  if (s.status === "fix") {
-    subParts.push(`Fix banned: ${s.current.title || "rule break"}`);
-  } else if (s.status === "swap" && s.current.title) {
-    const curTier = s.current.tier && s.current.tier !== "X-Factor" ? ` (${s.current.tier})` : "";
-    subParts.push(`Was: ${s.current.title}${curTier}`);
-  } else if (s.status === "upgrade") {
-    subParts.push(`Upgrade from ${s.current.tier || "lower"}`);
-  } else if (s.status === "fill") {
-    subParts.push("Empty slot");
-  } else if (s.status === "keep") {
-    subParts.push("Keep");
-  }
+/** A player who has no ability slots to plan (Normal or Star dev): just the short text reply. */
+export type AbilityRecShort = { kind: "short"; embed: Embed };
 
-  const why = pickSlotReason(r, s.status);
-  if (why) subParts.push(clip(why, 75));
-  if (r.borderline) subParts.push("borderline");
+export type AbilityRecFull = {
+  kind: "full";
+  player: { id: number; first: string; last: string; name: string; pos: string; ovr: number; dev: number; jersey: number };
+  team: Team | undefined;
+  teamLabel: string;
+  /** The team's ability planner on the site (or the player's page for a free agent). */
+  link: string;
+  color: number;
+  standalone: boolean;
+  /** "Starter", "Backup", "Slot CB", "Free Agent" or "Practice Squad". */
+  role: string;
+  /** Active or bench X-Factor rank on his side, for X-Factor players on a team. */
+  xf: { rank: number; active: boolean } | null;
+  statLine: string | null;
+  /** The scheme that was applied ("Man"), or null for Balanced or an ignored scheme. */
+  appliedScheme: string | null;
+  changes: AbilityRecChanges;
+  /** Current audit violations that involve this player. */
+  ruleIssues: string[];
+  /** Standalone, scheme-ignored and missing-ratings notes. */
+  notes: { standalone: string | null; schemeIgnored: string | null; noRatings: string | null };
+  rows: AbilityRecRow[];
+  lockedOvrs: number[];
+  works: string[];
+  watch: string[];
+  boosts: AbilityRecBoost[];
+  /** Pairs of recommended abilities that share effects. */
+  overlaps: string[];
+  /** Limited abilities he qualified for that went to a teammate, short lines. */
+  teammateHeld: string[];
+  upgrade: AbilityRecUpgrade | null;
+  metaScope: string | undefined;
+};
 
-  return [head, `-# ${subParts.join(" · ")}`];
-}
-
-function summarizeChanges(pr: PlayerRecommendation): string {
-  if (pr.changeCount === 0) return "✅ **Stack optimal** (0 changes)";
-  const counts = { fix: 0, swap: 0, upgrade: 0, fill: 0 };
-  for (const s of pr.slots) {
-    if (s.status === "fix") counts.fix++;
-    else if (s.status === "swap") counts.swap++;
-    else if (s.status === "upgrade") counts.upgrade++;
-    else if (s.status === "fill") counts.fill++;
-  }
-  const bits = [
-    counts.fix ? `${counts.fix} rule fix${counts.fix === 1 ? "" : "es"}` : "",
-    counts.swap ? `${counts.swap} swap${counts.swap === 1 ? "" : "s"}` : "",
-    counts.upgrade ? `${counts.upgrade} tier up` : "",
-    counts.fill ? `${counts.fill} fill${counts.fill === 1 ? "" : "s"}` : "",
-  ].filter(Boolean);
-  return `${pr.hasRuleFix ? "🚨" : "🔧"} **${pr.changeCount} change${pr.changeCount === 1 ? "" : "s"}** (${bits.join(", ")})`;
-}
+export type AbilityRecModel = AbilityRecShort | AbilityRecFull;
 
 export type PlayerAbilityRecView = {
   d: LeagueData;
@@ -187,7 +166,22 @@ export type PlayerAbilityRecView = {
   scheme?: SchemeChoice;
   url: (path?: string) => string;
   footer: Embed["footer"];
+  /** Builds the picture's link from the version string (abilityRecVersion). Without it the embed has no image. */
+  imageUrl?: (version: string) => string;
 };
+
+/**
+ * A short fingerprint of everything the picture shows: the league data, the player's and teammates'
+ * nicknames, the league's audit rules and the cycle-long benchmark sources. A change to any of them
+ * gives a new picture link, so Discord and Vercel don't keep showing a picture they already have.
+ */
+export function abilityRecVersion(v: Pick<PlayerAbilityRecView, "d" | "rules" | "cycleSources">): string {
+  const nicks = v.d.players.filter((x) => x.nick).map((x) => `${x.id}:${x.nick}`);
+  const sources = (v.cycleSources ?? []).map((s) =>
+    `${s.slug}:${s.data.pulledAt}:${(s.pastSeasons ?? []).map((y) => `${y.year}/${y.lines.length}`).join(",")}`);
+  const parts = [v.d.pulledAt, JSON.stringify(v.rules ?? DEFAULT_AUDIT_RULES), nicks.join("|"), sources.join("|")];
+  return createHash("sha1").update(parts.join("\n")).digest("base64url").slice(0, 12);
+}
 
 /** Build a standalone synthetic TeamAbilityPlanInput for a Free Agent or Practice Squad SS/XF player. */
 function buildStandalonePlanInput(
@@ -229,12 +223,96 @@ function buildStandalonePlanInput(
   return buildTeamAbilityPlanInput(synthData, synthTeam, slug, rules, cycleSources);
 }
 
+/** True when he already has the recommended ability, but in another slot (the recommender calls that keep or upgrade). */
+const isMove = (s: SlotRecommendation) =>
+  (s.status === "keep" || s.status === "upgrade") && s.recommended != null && s.current.key !== s.recommended.key;
+
+function changesOf(pr: PlayerRecommendation): AbilityRecChanges {
+  const counts = { fix: 0, swap: 0, upgrade: 0, fill: 0 };
+  const moves = pr.slots.filter((s) => s.status === "keep" && isMove(s)).length;
+  for (const s of pr.slots) {
+    if (s.status === "fix") counts.fix++;
+    else if (s.status === "swap") counts.swap++;
+    else if (s.status === "upgrade") counts.upgrade++;
+    else if (s.status === "fill") counts.fill++;
+  }
+  const bits = [
+    counts.fix ? `${counts.fix} rule fix${counts.fix === 1 ? "" : "es"}` : "",
+    counts.swap ? `${counts.swap} swap${counts.swap === 1 ? "" : "s"}` : "",
+    counts.upgrade ? `${counts.upgrade} tier up` : "",
+    counts.fill ? `${counts.fill} fill${counts.fill === 1 ? "" : "s"}` : "",
+    moves ? `${moves} slot move${moves === 1 ? "" : "s"}` : "",
+  ].filter(Boolean);
+  return { count: pr.changeCount, hasRuleFix: pr.hasRuleFix, bits };
+}
+
+function rowOf(s: SlotRecommendation): AbilityRecRow {
+  const r = s.recommended;
+  return {
+    slotN: s.slotN,
+    slotLabel: s.slotN === 0 ? "XF" : `S${s.slotN}`,
+    unlockOvr: s.slotN === 0 ? null : s.slotOvr,
+    status: s.status,
+    action: isMove(s) ? "Move" : ACTION_LABEL[s.status],
+    now: s.current.title ? { title: s.current.title, tier: s.current.tier || "", banned: Boolean(s.current.banned) } : null,
+    rec: r ? {
+      title: r.title,
+      tier: s.slotN === 0 ? "X-Factor" : r.tier,
+      limited: Boolean(r.limitRuleId),
+      limitLabel: r.limitLabel,
+      borderline: r.borderline,
+      reason: clip(pickSlotReason(r, s.status), 90),
+    } : null,
+  };
+}
+
+/** "+1 Stamina (to 85): Double Or Nothing Silver" becomes need and result halves of a boost row. */
+function boostOf(b: BoostTip): AbilityRecBoost {
+  const need = b.gaps.map(gapText).join(", ");
+  let rest = b.text.startsWith(need) ? b.text.slice(need.length) : b.text;
+  rest = rest.replace(/^[:\s]+/, "").replace(/\.$/, "");
+  return { need, result: rest ? rest[0].toUpperCase() + rest.slice(1) : "" };
+}
+
+function upgradeOf(p: Player, rec: TeamRecommendation, pr: PlayerRecommendation): AbilityRecUpgrade | null {
+  const up = planTeamUpgrades(rec, false).find((u) => u.playerId === p.id);
+  if (up) {
+    const view: AbilityRecUpgrade = {
+      allTop: false,
+      madden: up.maddenBuckets.slice(0, 2).map((b) => ({ name: b.name, covers: b.covers, helps: b.helpsAbilities.slice(0, 2) })),
+      store: up.storeTargets.slice(0, 3).map((st) => {
+        const u = st.unlocks[0];
+        return { label: st.label || st.short, delta: st.minDelta, have: st.have, need: st.minNeeded, unlock: `${u.abilityTitle} ${u.targetTier}` };
+      }),
+      nextSlot: up.nextSlotMilestone ? { ovrNeeded: up.nextSlotMilestone.ovrNeeded, unlockOvr: up.nextSlotMilestone.unlockOvr, ovr: p.ovr } : null,
+    };
+    return view.madden.length || view.store.length || view.nextSlot ? view : null;
+  }
+  // No upgrade listed can also mean the next tier is unknown, so only say "top tier" when the tiers shown are the top ones.
+  const picks = pr.slots.filter((s) => s.recommended && s.slotN > 0);
+  if (picks.length && picks.every((s) => s.recommended!.tier === "Gold" || s.recommended!.tier === "Single")) return { allTop: true, madden: [], store: [], nextSlot: null };
+  return null;
+}
+
+/** Limited abilities he qualified for that went to a teammate, as short lines (team players only). Blocked ones are left out. */
+function teammateHeldOf(p: Player, rec: TeamRecommendation): string[] {
+  const out: string[] = [];
+  for (const lim of rec.limited) {
+    if (lim.assigned.some((a) => a.playerId === p.id)) continue;
+    if (!lim.eligiblePlayers.some((e) => e.playerId === p.id)) continue;
+    if (lim.assigned.length > 0) {
+      out.push(`${lim.rule.label} goes to ${lim.assigned.map((a) => `${a.playerName} (${a.ovr} ${a.pos})`).join(", ")}`);
+    }
+  }
+  return out.slice(0, 2);
+}
+
 /**
- * Pure, mobile-first Discord embed for `/playabilityrec`.
- * Works for active rostered SS/XF players (full team-wide optimization), FA/PS SS/XF players
- * (standalone optimization), and Normal/Star players (clear explanation + link).
+ * Everything /playabilityrec shows, computed once. Works for active rostered SS/XF players (full
+ * team-wide optimization), FA/PS SS/XF players (standalone optimization), and Normal/Star players
+ * (a short text reply: `kind: "short"`).
  */
-export function playerAbilityRecEmbed(v: PlayerAbilityRecView): Embed {
+export function abilityRecModel(v: PlayerAbilityRecView): AbilityRecModel {
   const { d, p, slug, cycleSources, url, footer } = v;
   const rules = v.rules ?? DEFAULT_AUDIT_RULES;
   const scheme = v.scheme ?? "balanced";
@@ -248,17 +326,20 @@ export function playerAbilityRecEmbed(v: PlayerAbilityRecView): Embed {
   if (p.dev < 2) {
     const flags = [p.ps && "Practice Squad", p.ir && "IR"].filter(Boolean).join(" · ");
     return {
-      title: `${fullName(p)} · Ability Stack`,
-      url: teamUrl,
-      color,
-      thumbnail,
-      description: [
-        `${p.pos} · ${teamLabel(t)} · **${p.ovr} OVR** · ${devName(p.dev)}${flags ? ` · ${flags}` : ""}`,
-        "",
-        `Only **Superstar** and **X-Factor** players unlock ability slots in Madden.`,
-        t ? `-# Needs a dev trait upgrade to Superstar before assigning abilities. Tap the title for ${t.abbr}'s full team ability planner.` : `-# Needs a dev trait upgrade to Superstar before assigning abilities.`,
-      ].join("\n"),
-      footer,
+      kind: "short",
+      embed: {
+        title: `${fullName(p)} · Ability Stack`,
+        url: teamUrl,
+        color,
+        thumbnail,
+        description: [
+          `${p.pos} · ${teamLabel(t)} · **${p.ovr} OVR** · ${devName(p.dev)}${flags ? ` · ${flags}` : ""}`,
+          "",
+          `Only **Superstar** and **X-Factor** players unlock ability slots in Madden.`,
+          t ? `-# Needs a dev trait upgrade to Superstar before assigning abilities. Tap the title for ${t.abbr}'s full team ability planner.` : `-# Needs a dev trait upgrade to Superstar before assigning abilities.`,
+        ].join("\n"),
+        footer,
+      },
     };
   }
 
@@ -280,11 +361,14 @@ export function playerAbilityRecEmbed(v: PlayerAbilityRecView): Embed {
   const pr = rec.players.find((x) => x.player.id === p.id);
   if (!pr) {
     return {
-      title: `${fullName(p)} · Ability Stack`,
-      url: teamUrl,
-      color,
-      description: `${p.pos} · ${teamLabel(t)} · **${p.ovr} OVR** · ${devName(p.dev)}\n\nNo unlocked ability slots found for this player yet.`,
-      footer,
+      kind: "short",
+      embed: {
+        title: `${fullName(p)} · Ability Stack`,
+        url: teamUrl,
+        color,
+        description: `${p.pos} · ${teamLabel(t)} · **${p.ovr} OVR** · ${devName(p.dev)}\n\nNo unlocked ability slots found for this player yet.`,
+        footer,
+      },
     };
   }
 
@@ -292,201 +376,84 @@ export function playerAbilityRecEmbed(v: PlayerAbilityRecView): Embed {
   const schemeIgnored =
     (rp.side === "offense" && isDefenseScheme(scheme)) ||
     (rp.side === "defense" && isOffenseScheme(scheme));
-  const appliedScheme =
-    scheme !== "balanced" && !schemeIgnored ? SCHEME_LABEL[scheme] : null;
+  const appliedScheme = scheme !== "balanced" && !schemeIgnored ? SCHEME_LABEL[scheme] : null;
 
-  // Header lines (crisp on phone screens)
-  const roleParts: string[] = [];
-  if (standalone) roleParts.push(p.ps ? "Practice Squad" : "Free Agent");
-  else if (rp.slotCb) roleParts.push("Slot CB");
-  else roleParts.push(rp.starter ? "Starter" : "Backup");
+  const role = standalone ? (p.ps ? "Practice Squad" : "Free Agent") : rp.slotCb ? "Slot CB" : rp.starter ? "Starter" : "Backup";
+  const xf = rp.dev === 3 && !standalone && pr.xfActiveRank != null ? { rank: pr.xfActiveRank, active: pr.xfActive } : null;
 
-  if (rp.dev === 3 && !standalone && pr.xfActiveRank != null) {
-    roleParts.push(pr.xfActive ? `⚡ Active XF #${pr.xfActiveRank}/3` : `🪑 Bench XF #${pr.xfActiveRank}`);
-  }
-  if (rp.statLine) roleParts.push(`📊 ${rp.statLine}`);
+  const story = playerStory(pr, rec, controls);
 
-  const playerViolations = input.violations.filter((viol) => viol.playerIds.includes(p.id));
-  const descLines = [
-    `${p.pos} · ${teamLabel(t)} · **${p.ovr} OVR** · ${devName(p.dev)}`,
-    roleParts.join(" · "),
-    `${summarizeChanges(pr)}${appliedScheme ? ` · Scheme: **${appliedScheme}**` : ""}`,
-  ];
-  if (standalone) {
-    descLines.push(`-# Evaluated standalone (${p.ps ? "practice squad" : "free agent"} — no team limited-slot competition)`);
-  }
-  if (schemeIgnored) {
-    descLines.push(`-# ${SCHEME_LABEL[scheme]} is a ${isDefenseScheme(scheme) ? "defense" : "offense"} scheme — showing Balanced for ${rp.side}`);
-  }
-  for (const viol of playerViolations.slice(0, 2)) {
-    descLines.push(`⚠️ **Current rule issue:** ${clip(viol.text, 160)}`);
-  }
+  return {
+    kind: "full",
+    player: { id: p.id, first: p.first, last: p.last, name: fullName(p), pos: p.pos, ovr: p.ovr, dev: p.dev, jersey: p.jersey },
+    team: t,
+    teamLabel: teamLabel(t),
+    link: teamUrl,
+    color,
+    standalone,
+    role,
+    xf,
+    statLine: rp.statLine,
+    appliedScheme,
+    changes: changesOf(pr),
+    ruleIssues: input.violations.filter((viol) => viol.playerIds.includes(p.id)).slice(0, 2).map((viol) => clip(viol.text, 160)),
+    notes: {
+      standalone: standalone ? `Evaluated standalone (${p.ps ? "practice squad" : "free agent"}, so no team limited-ability competition)` : null,
+      schemeIgnored: schemeIgnored ? `${SCHEME_LABEL[scheme]} is a ${isDefenseScheme(scheme) ? "defense" : "offense"} scheme, so Balanced is used for ${rp.side}` : null,
+      noRatings: input.hasRatings ? null : "Detailed ratings are missing from the league export, so this shows equipped and slot fallback",
+    },
+    rows: pr.slots.map(rowOf),
+    lockedOvrs: rp.lockedOvrs,
+    works: story.works,
+    watch: story.watch,
+    boosts: story.boosts.map(boostOf),
+    overlaps: pr.overlaps.map((o) => `${o.a} + ${o.b}`),
+    teammateHeld: standalone ? [] : teammateHeldOf(p, rec),
+    upgrade: upgradeOf(p, rec, pr),
+    metaScope: input.metaScope,
+  };
+}
 
-  const fields: NonNullable<Embed["fields"]> = [];
+// ---------------------------------------------------------------- embed
 
-  // Field 1: Recommended Stack (one compact block per unlocked slot)
-  const stackLines: string[] = [];
-  if (pr.slots.length === 0) {
-    stackLines.push("No unlocked ability slots yet.");
-  } else {
-    for (const s of pr.slots) stackLines.push(...formatSlotBlock(s));
-  }
-  if (rp.lockedOvrs.length > 0) {
-    stackLines.push(`-# 🔒 Locked slots unlock at: ${rp.lockedOvrs.join(", ")} OVR`);
-  }
-  if (!input.hasRatings) {
-    stackLines.push(`-# ℹ️ Detailed ratings missing from league export — showing equipped/slot fallback`);
-  }
-  fields.push({
-    name: `🎯 Recommended Stack (${pr.slots.length} slot${pr.slots.length === 1 ? "" : "s"})`,
-    value: fitField(stackLines),
-    inline: false,
-  });
+/**
+ * The Discord embed for `/playabilityrec`: a short summary and the chart picture. The picture can't be
+ * read by a screen reader, so the description says who he is, how many changes there are, and any rule
+ * issue or standalone/scheme note. Normal/Star players get a short text reply with no picture.
+ */
+export function playerAbilityRecEmbed(v: PlayerAbilityRecView): Embed {
+  const m = abilityRecModel(v);
+  if (m.kind === "short") return m.embed;
 
-  // Field 2: Meta, Counters & Team Context
-  const insightLines: string[] = [];
+  const xfText = m.xf ? ` · ${m.xf.active ? "Active" : "Bench"} XF #${m.xf.rank}${m.xf.active ? "/3" : ""}` : "";
+  const who = `${m.player.pos} · ${m.teamLabel} · **${m.player.ovr} OVR** · ${devName(m.player.dev)}${m.role === m.teamLabel ? "" : ` · ${m.role}`}${xfText}`;
 
-  // Limited abilities held by this player
-  const heldLimited = pr.slots
-    .filter((s) => s.recommended?.limitRuleId)
-    .map((s) => {
-      const r = s.recommended!;
-      return r.limitLabel && r.limitLabel.toLowerCase() !== r.title.toLowerCase()
-        ? `${r.title} (${r.limitLabel})`
-        : r.title;
-    });
-  if (heldLimited.length > 0) {
-    insightLines.push(`🔒 **Limited held:** ${heldLimited.join(", ")}`);
-  }
+  const c = m.changes;
+  const summary = c.count === 0
+    ? `✅ **${c.bits.length ? "Right abilities" : "Stack optimal"}** (${["0 changes", ...c.bits].join(", ")})`
+    : `${c.hasRuleFix ? "🚨" : "🔧"} **${c.count} change${c.count === 1 ? "" : "s"}** (${c.bits.join(", ")})`;
+  const lines = [who, `${summary}${m.appliedScheme ? ` · Scheme: **${m.appliedScheme}**` : ""}`];
 
-  // Limited abilities this player qualified for that went to a teammate instead
-  if (!standalone) {
-    const deferred: string[] = [];
-    for (const lim of rec.limited) {
-      const heldHere = lim.assigned.some((a) => a.playerId === p.id);
-      if (heldHere) continue;
-      const eligHere = lim.eligiblePlayers.some((e) => e.playerId === p.id);
-      if (!eligHere) continue;
-      if (lim.assigned.length > 0) {
-        const who = lim.assigned.map((a) => `**${a.playerName}** (${a.ovr} ${a.pos})`).join(", ");
-        deferred.push(`${lim.rule.label} → ${who}`);
-      } else if (lim.blockedReason) {
-        deferred.push(`${lim.rule.label} (${clip(lim.blockedReason, 60)})`);
-      }
-    }
-    if (deferred.length > 0) {
-      insightLines.push(`🤝 **Team limited priority:** ${deferred.slice(0, 2).join(" · ")}`);
-    }
-  }
-
-  // Cycle-long statistical meta leaders for this player's recommended abilities
-  const seenLeaderAb = new Set<string>();
-  const leaderParts: string[] = [];
-  for (const s of pr.slots) {
-    const r = s.recommended;
-    if (!r || !r.topLeaders.length || seenLeaderAb.has(r.key)) continue;
-    seenLeaderAb.add(r.key);
-    leaderParts.push(`**${r.title}**: ${r.topLeaders.slice(0, 2).join(", ")}`);
-    if (leaderParts.length >= 2) break;
-  }
-  if (leaderParts.length > 0) {
-    insightLines.push(`🏆 **League meta:** ${leaderParts.join(" · ")}`);
-  }
-
-  // Top opposing abilities countered across recommended stack
-  const counterSet = new Set<string>();
-  for (const s of pr.slots) {
-    for (const c of s.recommended?.counters || []) counterSet.add(c);
-  }
-  if (counterSet.size > 0) {
-    insightLines.push(`🛡️ **Counters:** ${[...counterSet].slice(0, 3).join(", ")}`);
-  }
-
-  // Effect overlap warning (if any)
-  if (pr.overlaps.length > 0) {
-    insightLines.push(`⚠️ **Overlap:** ${pr.overlaps.map((o) => `${o.a} + ${o.b}`).join(", ")}`);
-  }
-
-  if (insightLines.length > 0) {
-    fields.push({
-      name: "🧠 Why This Stack",
-      value: fitField(insightLines),
-      inline: false,
-    });
-  }
-
-  // Field 2b: the story (what works together, what to watch, small boosts). Dropped first if the embed runs long.
-  const storyField: NonNullable<Embed["fields"]>[number] | null = (() => {
-    const lines = storyLines(playerStory(pr, rec, controls));
-    return lines.length ? { name: "📖 Stack Story", value: fitField(lines), inline: false } : null;
-  })();
-  if (storyField) fields.push(storyField);
-
-  // Field 3: Upgrade Path (Madden XP Archetype vs League Store)
-  const upPlan = planTeamUpgrades(rec, false).find((u) => u.playerId === p.id);
-  if (upPlan) {
-    const upLines: string[] = [];
-
-    if (upPlan.maddenBuckets.length > 0) {
-      const topBuckets = upPlan.maddenBuckets.slice(0, 2).map((b) =>
-        `**${b.name}** (${b.covers.join("/")}) → *${b.helpsAbilities.slice(0, 2).join(", ")}*`,
-      );
-      upLines.push(`🎮 **Madden XP:** ${topBuckets.join(" · ")}`);
-    }
-
-    if (upPlan.storeTargets.length > 0) {
-      const topStore = upPlan.storeTargets.slice(0, 3).map((st) => {
-        const u = st.unlocks[0];
-        const range = st.have != null ? ` (${st.have}→${st.minNeeded})` : "";
-        return `**${st.short} +${st.minDelta}**${range} for *${u.abilityTitle} ${u.targetTier}*`;
-      });
-      upLines.push(`🏪 **League Store:** ${topStore.join(" · ")}`);
-    }
-
-    if (upPlan.abilities.length > 0) {
-      const nextList = upPlan.abilities.slice(0, 3).map((ab) => {
-        const reqs = ab.gaps.map((g) => `${g.short} +${g.delta}`).join(", ");
-        const badge = ab.isQuickWin ? "⚡ " : "";
-        return `${badge}${ab.abilityTitle} → **${ab.targetTier}** (${reqs})`;
-      });
-      upLines.push(`-# Next tiers: ${nextList.join(" · ")}`);
-    }
-
-    if (upPlan.nextSlotMilestone) {
-      const m = upPlan.nextSlotMilestone;
-      upLines.push(`🔓 **Next Slot:** +${m.ovrNeeded} OVR (${p.ovr} → ${m.unlockOvr} OVR)`);
-    }
-
-    if (upLines.length > 0) {
-      fields.push({
-        name: "⬆️ Upgrade Path",
-        value: fitField(upLines),
-        inline: false,
-      });
-    }
-  } else if (pr.slots.some((s) => s.recommended && s.slotN > 0)) {
-    fields.push({
-      name: "⬆️ Upgrade Path",
-      value: "✨ All recommended abilities are already at their top tier.",
-      inline: false,
-    });
-  }
+  const notes = [
+    ...m.ruleIssues.map((t) => `⚠️ **Rule issue:** ${t}`),
+    m.notes.standalone,
+    m.notes.schemeIgnored,
+    m.notes.noRatings,
+  ].filter((x): x is string => Boolean(x));
+  if (notes.length) lines.push(`-# ${clip(notes.join(" · "), 400)}`);
 
   const footBits = [
-    footer?.text,
-    input.metaScope ? `Meta: ${input.metaScope}` : "",
-    t ? "Tap title for full team planner" : "",
+    v.footer?.text,
+    m.metaScope ? `Meta: ${m.metaScope}` : "",
+    m.team ? "Tap title for full team planner" : "",
   ].filter(Boolean);
 
-  const embed: Embed = {
-    title: `${fullName(p)} · Ability Stack`,
-    url: teamUrl,
-    color,
-    thumbnail,
-    description: descLines.join("\n"),
-    fields,
+  return {
+    title: `${m.player.name} · Ability Stack`,
+    url: m.link,
+    color: m.color,
+    description: lines.join("\n"),
+    ...(v.imageUrl ? { image: { url: v.imageUrl(abilityRecVersion(v)) } } : {}),
     footer: { text: clip(footBits.join(" · "), 2000) },
   };
-  if (storyField && embedChars(embed) > EMBED_CHAR_BUDGET) embed.fields = fields.filter((f) => f !== storyField);
-  return embed;
 }
