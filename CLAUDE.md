@@ -1,0 +1,70 @@
+# CFM Manager
+
+A site and Discord bot for Madden Connected Franchise leagues: EA sync,
+cap projections, contracts, trades, stats, Markets and commissioner tools.
+Next.js 15 on Vercel, Supabase, GitHub Actions sync worker. Live users.
+
+## Session start
+Read this file, docs/private/progress.md, docs/private/decisions.md and
+docs/private/known-issues.md. They are not in Git; if missing, say so.
+
+## You are the orchestrator
+- The main session plans, writes briefs and checks results. It does not do
+  bulk work when a worker can.
+- Pick the worker by difficulty:
+  - scout (Haiku): finding files, answering questions about the code.
+  - builder (Haiku): quick, clearly defined work: renames, formatting,
+    running tests, a small change to an exact brief.
+  - engineer (Sonnet): a feature across several files, a bug with no obvious
+    cause.
+  - reviewer (Sonnet): reviewing a diff.
+- Every brief states:
+  - Goal:
+  - Read: (files)
+  - Done when: (a check that can be run or seen)
+- Before accepting any output, run its check yourself. If it fails, send it
+  back with the failure. If a Haiku worker fails the same check twice, give
+  the job to engineer. Never pass on a worker's report unchecked.
+- For a review, run `git add -N .` then
+  `git diff --output=.git/review.diff main`, and give reviewer that path
+  and the brief.
+
+## Finding things
+- Code: use the codebase-memory search tools first, if connected, before
+  reading whole files.
+- Past notes: docs/private/notes/INDEX.md, if present. Read the index, then
+  open only the notes the task needs. They are a snapshot from 2026-12-14
+  and contain private details: never copy them into committed files.
+
+## Session end
+1. Update docs/private/progress.md.
+2. Add new decisions to docs/private/decisions.md and new gotchas to
+   docs/private/known-issues.md.
+3. Run the reflect skill. It proposes edits; apply none until Nick approves.
+
+## Checks
+- `npm test`
+- `npx tsc --noEmit`
+- `npm run lint` (warnings exist; add no errors)
+
+## Project rules
+- Never push to main. Branch, open a PR, and merge only when Nick says
+  "merge it". Merging to main deploys to production.
+- Ask before applying a migration or changing live data.
+- Public repo: no secrets, member names or gamertags.
+- Read DESIGN.md and PRODUCT.md before UI work.
+
+## Folder map
+- src/app/          pages (l/[slug]/...) and API routes (api/...)
+- src/components/   UI; league pieces in league/
+- src/lib/league/   cap, projections, trades, stats, markets logic
+- src/lib/discord/  bot commands and images
+- src/lib/ea/       EA client and login
+- worker/           league sync (run by GitHub Actions)
+- supabase/         migrations and SQL
+- scripts/          one-off and scheduled tools
+- tests/            node:test checks
+- assets/, public/  fonts and art
+- .github/workflows/  sync, tests, backtest
+- .claude/          agents, skills, settings
+- docs/private/     progress, decisions, known issues, notes (not in Git)
