@@ -31,7 +31,7 @@ import { headToHead, recText as rRec, simText, vsEveryone, type RivalPerson } fr
 import { renderRivalry, weekText } from "./rivalryImage";
 import { ODDS, PACK_SIZE, RARITY, cardPoints, luckLabel, openPack, packHits, recordTopPack } from "./packs";
 import { loadPackStats, savePackStats } from "./packStore";
-import { DISCORD_POS_GROUPS, findSortRating, sortRatingChoices, type PlayerSort } from "./posGroups";
+import { DISCORD_POS_GROUPS, findSortRating, sortRatingChoices, type DiscordPosGroup, type PlayerSort } from "./posGroups";
 import { playersKey, playersView, type PlayersQuery, type PlayersView } from "./playersView";
 import { comparePlayers, seasonKeyFor, type CompareBy, type CompareView } from "./compare";
 import { STAT_CATS, statLeaders, type StatCat } from "./stats";
@@ -500,7 +500,7 @@ const LEAGUE_PICK_CMDS = new Set(["player", "playabilityrec", "gamelog", "yearlo
 // Boxes that are a command themselves, and which plain-command option their value becomes.
 const BOX_CMDS: [box: string, cmd: string, as: string][] = [["tws", "tws", "team"], ["stats", "stats", "category"], ["cap", "cap", "team"], ["contract", "contract", "player"], ["player", "player", "player"], ["team", "team", "team"]];
 // Which helper boxes each command also reads.
-const EXTRA: Record<string, string[]> = { players: ["group", "dev", "rating", "order"], tws: ["week", "preseason"], stats: ["team", "by"], power: ["team"], cap: ["year"], scores: ["week"], schedule: ["team", "week"], rookie: ["team", "year"], expiring: ["team"], funfact: ["player", "team"], gamelog: ["player", "year"], yearlog: ["player"], playabilityrec: ["player"] };
+const EXTRA: Record<string, string[]> = { players: ["group", "dev", "rating", "order"], tws: ["week", "preseason"], stats: ["team", "by"], power: ["team"], cap: ["year"], scores: ["week"], schedule: ["team", "week"], rookie: ["team", "group", "year"], expiring: ["team"], funfact: ["player", "team"], gamelog: ["player", "year"], yearlog: ["player"], playabilityrec: ["player"] };
 
 /**
  * /league league:<slug> <box>:<value> …  →  the plain command with its own options, plus the picked league.
@@ -733,8 +733,11 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
         t = findTeam(d, v);
         if (!t) return reply("No team by that name.");
       }
+      const gv = String(opt(i, "group") ?? "");
+      const g = gv ? DISCORD_POS_GROUPS.find((x) => x.key === gv) : undefined;
+      if (gv && !g) return reply("Pick a position group (QB, RB, WR, TE, OL, DL, LB, DB, CB, S or K/P), or leave it empty for every position.");
       const y = Number(opt(i, "year")) || undefined;
-      return { embeds: [rookiesEmbed(d, t, url, footer, y)] };
+      return { embeds: [rookiesEmbed(d, t, url, footer, y, g)] };
     }
     case "expiring": {
       const v = opt(i, "team");
@@ -1550,8 +1553,8 @@ function expiringEmbed(d: LeagueData, t: Team, url: Url, footer: Footer): Embed 
 
 /** Rookies of the newest draft class (real dev traits, which Madden hides in game). League-wide: the top 10 by
  *  overall, rostered players only. One team (Nick, 2026-11-18): the team's whole class in draft order, then
- *  undrafted rookies by overall, practice squad included. */
-function rookiesEmbed(d: LeagueData, t: Team | undefined, url: Url, footer: Footer, year?: number): Embed {
+ *  undrafted rookies by overall, practice squad included. group: only that position group's rookies. */
+export function rookiesEmbed(d: LeagueData, t: Team | undefined, url: Url, footer: Footer, year?: number, group?: DiscordPosGroup): Embed {
   // The newest draft class by EA's rookieYear, not "0 years pro": around the draft Madden may still show last
   // year's rookies at 0 years pro, which would mix two classes. Players without a rookieYear fall back to yearsPro.
   const newest = d.players.reduce((m, p) => (!p.gone && p.draft.year > m ? p.draft.year : m), 0);
@@ -1559,7 +1562,7 @@ function rookiesEmbed(d: LeagueData, t: Team | undefined, url: Url, footer: Foot
   // A past class (year given) matches by draft year only; the newest class also takes players with no rookieYear at 0 years pro.
   const isRookie = (p: Player) => (p.draft.year ? p.draft.year === cls : !year && p.yearsPro === 0);
   const rookies = d.players
-    .filter((p) => isRookie(p) && !p.gone && (t ? p.team === t.id : p.team > 0))
+    .filter((p) => isRookie(p) && !p.gone && (!group || group.positions.includes(p.pos)) && (t ? p.team === t.id : p.team > 0))
     .sort(t
       ? (a, b) => (a.draft.round || 99) - (b.draft.round || 99) || a.draft.pick - b.draft.pick || b.ovr - a.ovr || b.dev - a.dev
       : (a, b) => b.ovr - a.ovr || b.dev - a.dev || a.draft.round - b.draft.round || a.draft.pick - b.draft.pick)
@@ -1577,10 +1580,10 @@ function rookiesEmbed(d: LeagueData, t: Team | undefined, url: Url, footer: Foot
   while (shown > 0 && body(shown).length > 4000) shown--;
   const count = t && rookies.length ? ` (${rookies.length})` : "";
   return {
-    title: `${t ? `${teamLabel(t)}:` : "Top"}${cls ? ` ${cls}` : ""} ${year && year !== newest ? "draft class" : "rookies"}${t ? count : " in the league"}`,
+    title: `${t ? `${teamLabel(t)}:` : "Top"}${cls ? ` ${cls}` : ""} ${year && year !== newest ? "draft class" : "rookies"}${t ? count : " in the league"}${group ? ` · ${group.label}` : ""}`,
     url: teamUrl,
     color: t ? hexColor(t.primary) : BRAND, footer,
-    description: body(shown) || (year ? `No ${year} draft picks on ${t ? `the ${teamLabel(t)}` : "any roster"}.` : t ? `No rookies on the ${teamLabel(t)}.` : "No rookies on any roster yet."),
+    description: body(shown) || (group ? `No ${cls ? `${cls} ` : ""}rookies at ${group.name} on ${t ? `the ${teamLabel(t)}` : "any roster"}.` : year ? `No ${year} draft picks on ${t ? `the ${teamLabel(t)}` : "any roster"}.` : t ? `No rookies on the ${teamLabel(t)}.` : "No rookies on any roster yet."),
   };
 }
 
