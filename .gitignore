@@ -44,3 +44,6 @@ next-env.d.ts
 # Impeccable / Claude Code per-developer files
 .impeccable/config.local.json
 .claude/settings.local.json
+
+# private project notes (member names): never commit
+/docs/private/
