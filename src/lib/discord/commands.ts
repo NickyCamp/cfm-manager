@@ -34,7 +34,7 @@ const STATS_BY = { type: STRING, name: "by", description: "Players (top 10, defa
 // /league's "more" box: the commands that don't have a box of their own (they read the player/team/week/year boxes).
 export const LEAGUE_MORE: [string, string][] = [
   ["standings", "Standings"], ["playoffs", "Playoff picture"], ["power", "Power rankings (team box for one team)"], ["scores", "Scores (week box)"], ["schedule", "Schedule (team or week box)"], ["cap", "League cap space (year box)"],
-  ["playabilityrec", "Player ability stack (player box)"], ["gamelog", "Game log (player box, year box)"], ["yearlog", "Stats by year (player box)"], ["rookie", "Top rookies (team box)"], ["expiring", "Expiring contracts (team box)"], ["funfact", "Fun fact (player or team box)"], ["pack", "Open a pack"],
+  ["playabilityrec", "Player ability stack (player box)"], ["gamelog", "Game log (player box, year box)"], ["yearlog", "Stats by year (player box)"], ["rookie", "Top rookies (team, group, year boxes)"], ["expiring", "Expiring contracts (team box)"], ["funfact", "Fun fact (player or team box)"], ["pack", "Open a pack"],
   ["packs", "Pack leaderboard"], ["sync", "Sync now (pull from EA)"], ["info", "League info and links"],
 ];
 
@@ -139,7 +139,7 @@ const PLAIN = [
     options: [{ ...team(false), description: "Start typing a team; leave empty for the whole league" }, group(false), dev, rating, order],
   },
   { name: "expiring", description: "A team's top 10 expiring contracts by overall, with each player's projected ask", ...ANYWHERE, options: [team(true)] },
-  { name: "rookie", description: "Top 10 rookies by overall, or a team's whole class; pick a team and/or a draft year", ...ANYWHERE, options: [team(false), { type: INTEGER, name: "year", description: "Draft class year, e.g. 2027 (default: the newest class)", required: false, min_value: 2000, max_value: 2100 }] },
+  { name: "rookie", description: "Top 10 rookies by overall, or a team's whole class; filter by position group and/or draft year", ...ANYWHERE, options: [team(false), { ...group(false), description: "Only rookies in one position group (QB, WR, OL, DL…)" }, { type: INTEGER, name: "year", description: "Draft class year, e.g. 2027 (default: the newest class)", required: false, min_value: 2000, max_value: 2100 }] },
   {
     name: "tws",
     description: "A team's game: this week's matchup with ranks, or a past (or preseason) week's score and stats",
@@ -247,7 +247,7 @@ export const COMMANDS = [
       { type: STRING, name: "cap", description: "A team's cap space by year (add the year box to focus a season)", required: false, autocomplete: true },
       { type: STRING, name: "contract", description: "What a player will likely ask for on his next deal", required: false, autocomplete: true },
       { type: STRING, name: "more", description: "Standings, playoffs, scores, schedule, rookies, expiring deals, fun fact, packs, league info", required: false, choices: LEAGUE_MORE.map(([value, name]) => ({ name, value })) },
-      { ...group(false), description: "Players in one position group (OL, DL, DB…); with the team box, just that team" },
+      { ...group(false), description: "Players (or rookies) in one position group (OL, DL, DB…); with the team box, just that team" },
       { ...rating, description: "Sort players by a rating (start typing); add team or group to narrow it" },
       { ...order, description: "With rating: best to worst (default) or worst to best" },
       { ...dev, description: "Players of one dev trait (Normal, Star, Superstar, X-Factor); add team or group to narrow it" },
