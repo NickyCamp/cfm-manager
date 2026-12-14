@@ -110,6 +110,7 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
     const t = (s.tier === "X-Factor" ? "Single" : s.tier === "Gold" || s.tier === "Silver" || s.tier === "Bronze" ? s.tier : "Bronze") as TierName;
     if (tierRank(t) > tierRank(heldTier.get(k) || "")) heldTier.set(k, t);
   }
+  const homeSlots = new Set(numbered.filter((s) => s.title && !s.locked).map((s) => `${s.n}:${abilityKey(s.title)}`));
   const out: SlotEligibility[] = [];
   for (const a of Object.values(ABILITIES)) {
     const tiers = a.tiers.filter((t) => t.pos.includes(p.pos));
@@ -157,6 +158,13 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
         // Respect currently equipped tier if the slot itself is valid for this ability
         const slotAllowed = tiers.some((t) => (t.slots || []).includes(sn));
         if (held && slotAllowed && (!bestTier || tierRank(held) > tierRank(bestTier))) {
+          bestTier = held;
+          bestBorderline = false;
+          nextForSlot = null;
+        }
+        // The slot he has it in now always works, at the tier he has, even when the table lists only later slots
+        // (seen in real leagues: Edge Threat, Linchpin and others equipped in slots 1 and 2).
+        if (held && homeSlots.has(`${sn}:${a.key}`) && (!bestTier || tierRank(held) > tierRank(bestTier))) {
           bestTier = held;
           bestBorderline = false;
           nextForSlot = null;
