@@ -12,6 +12,7 @@ import "@fontsource/barlow-condensed/700.css";
 import "@fontsource/barlow-condensed/800.css";
 import "./globals.css";
 import { currentUser, supabaseConfigured } from "@/lib/supabase/server";
+import { HolidayTrim } from "@/components/HolidayTrim";
 import { RegisterServiceWorker } from "@/components/RegisterServiceWorker";
 
 export const metadata: Metadata = {
@@ -57,6 +58,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           </div>
         </header>
         {children}
+        <HolidayTrim />
         <RegisterServiceWorker />
       </body>
     </html>
