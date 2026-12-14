@@ -4,7 +4,8 @@
 // 2) League Store attribute purchases for physical / rare-roll stats (SPD, ACC, AGI, COD, STR, STA, JMP, TGH)
 //    or ratings outside the player's position XP buckets.
 
-import type { PlayerRecommendation, RatingGap, TeamRecommendation, TierName } from "./abilityRecommender";
+import type { PlannerControls, PlayerRecommendation, RatingGap, TeamRecommendation, TierName } from "./abilityRecommender";
+import { storyAdditions, type BoostTip } from "./abilityStory";
 
 export type XpBucket = {
   name: string;
@@ -39,6 +40,14 @@ export type AbilityUpgradeItem = {
   /** Store-recommended gaps for this ability (physical / rare / out-of-bucket ratings). */
   storeGaps: ClassifiedGap[];
   isQuickWin: boolean;
+};
+
+/** A small rating boost that would add an ability to the player's stack (see abilityStory.ts). */
+export type UpgradeAddition = Omit<BoostTip, "gaps"> & {
+  gaps: ClassifiedGap[];
+  route: UpgradeRoute;
+  /** Madden XP buckets that reliably train the needed ratings. */
+  maddenBuckets: string[];
 };
 
 export type BucketRecommendation = {
@@ -80,6 +89,8 @@ export type PlayerUpgradePlan = {
   storeTargets: StoreTarget[];
   /** Individual recommended abilities that can reach a higher tier. */
   abilities: AbilityUpgradeItem[];
+  /** Abilities a small boost would add to the stack. Only filled when planTeamUpgrades is given the planner controls. */
+  additions: UpgradeAddition[];
   /** Next locked ability slot if within 4 OVR (e.g. 93 OVR -> Slot 4 at 95 OVR). */
   nextSlotMilestone: { unlockOvr: number; ovrNeeded: number } | null;
   /** Smallest point delta to unlock at least one next-tier upgrade on this player. */
@@ -269,7 +280,19 @@ function pickBestBuckets(
   return picked;
 }
 
-function buildPlayerUpgradePlan(rec: PlayerRecommendation, quickWinsOnly: boolean): PlayerUpgradePlan | null {
+function classifyAddition(tip: BoostTip, buckets: XpBucket[]): UpgradeAddition {
+  const gaps = tip.gaps.map((g) => classifyGap(g, buckets));
+  const hasMadden = gaps.some((g) => g.via === "madden");
+  const hasStore = gaps.some((g) => g.via === "store");
+  return {
+    ...tip,
+    gaps,
+    route: hasMadden && hasStore ? "hybrid" : hasMadden ? "madden" : "store",
+    maddenBuckets: [...new Set(gaps.flatMap((g) => g.maddenBuckets))].slice(0, 2),
+  };
+}
+
+function buildPlayerUpgradePlan(rec: PlayerRecommendation, quickWinsOnly: boolean, additionTips: BoostTip[] = []): PlayerUpgradePlan | null {
   const p = rec.player;
   const buckets = xpBucketsForPos(p.pos);
   const allAbilities: AbilityUpgradeItem[] = [];
@@ -328,7 +351,8 @@ function buildPlayerUpgradePlan(rec: PlayerRecommendation, quickWinsOnly: boolea
     : null;
 
   const abilities = quickWinsOnly ? allAbilities.filter((a) => a.isQuickWin) : allAbilities;
-  if (!abilities.length && !nextSlotMilestone) return null;
+  const additions = additionTips.map((t) => classifyAddition(t, buckets));
+  if (!abilities.length && !nextSlotMilestone && !additions.length) return null;
 
   abilities.sort((a, b) =>
     Number(b.isQuickWin) - Number(a.isQuickWin)
@@ -375,8 +399,9 @@ function buildPlayerUpgradePlan(rec: PlayerRecommendation, quickWinsOnly: boolea
     (a, b) => a.minDelta - b.minDelta || b.unlocks.length - a.unlocks.length,
   );
 
-  const hasMadden = maddenBuckets.length > 0 || (abilities.length === 0 && Boolean(nextSlotMilestone));
-  const hasStore = storeTargets.length > 0;
+  const hasMadden = maddenBuckets.length > 0 || (abilities.length === 0 && Boolean(nextSlotMilestone))
+    || additions.some((a) => a.route !== "store");
+  const hasStore = storeTargets.length > 0 || additions.some((a) => a.route !== "madden");
   const route: UpgradeRoute = hasMadden && hasStore ? "hybrid" : hasStore ? "store" : "madden";
 
   const minAbilityDelta = abilities.length > 0 ? Math.min(...abilities.map((a) => a.totalDelta)) : 99;
@@ -395,6 +420,7 @@ function buildPlayerUpgradePlan(rec: PlayerRecommendation, quickWinsOnly: boolea
   if (maddenBuckets[0]?.helpsAbilities.length >= 2) priorityScore += 16;
   if (storeTargets[0]?.unlocks.length >= 2) priorityScore += 16;
   if (nextSlotMilestone && nextSlotMilestone.ovrNeeded <= 2) priorityScore += 15;
+  if (additions.length) priorityScore += 12;
   priorityScore += p.ovr * 0.2;
 
   return {
@@ -409,6 +435,7 @@ function buildPlayerUpgradePlan(rec: PlayerRecommendation, quickWinsOnly: boolea
     maddenBuckets,
     storeTargets,
     abilities,
+    additions,
     nextSlotMilestone,
     minAbilityDelta,
     hasQuickWin,
@@ -417,10 +444,14 @@ function buildPlayerUpgradePlan(rec: PlayerRecommendation, quickWinsOnly: boolea
   };
 }
 
-export function planTeamUpgrades(rec: TeamRecommendation, quickWinsOnly = true): PlayerUpgradePlan[] {
+/**
+ * Per-player upgrade plans. Pass the planner `controls` to also list the small boosts that would add an
+ * ability to a stack (each one is a re-solve of that player, so leave it out when the plan is not shown).
+ */
+export function planTeamUpgrades(rec: TeamRecommendation, quickWinsOnly = true, controls?: PlannerControls): PlayerUpgradePlan[] {
   const plans: PlayerUpgradePlan[] = [];
   for (const pr of rec.players) {
-    const plan = buildPlayerUpgradePlan(pr, quickWinsOnly);
+    const plan = buildPlayerUpgradePlan(pr, quickWinsOnly, controls ? storyAdditions(pr, rec, controls) : []);
     if (plan) plans.push(plan);
   }
   plans.sort((a, b) => b.priorityScore - a.priorityScore || a.minAbilityDelta - b.minAbilityDelta || b.ovr - a.ovr);

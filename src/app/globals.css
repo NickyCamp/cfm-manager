@@ -2048,7 +2048,7 @@ h3 { font-weight: 700; letter-spacing: 0.01em; line-height: 1.1; font-size: 1.4r
 ::selection { background: rgba(244,197,90, .35); }
 
 /* Team Ability Recommender (team Abilities tab). */
-.abrec { display: grid; gap: 14px; }
+.abrec { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
 .abrec-vlist { margin: 6px 0 0; padding-left: 18px; font-size: 0.92rem; }
 .abrec-vlist li { margin: 2px 0; }
 .abrec-controls { display: grid; gap: 10px; }
@@ -2124,6 +2124,13 @@ h3 { font-weight: 700; letter-spacing: 0.01em; line-height: 1.1; font-size: 1.4r
 .abrec-why > summary { cursor: pointer; color: var(--field-text); font-weight: 600; }
 .abrec-why-list { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 6px; font-size: 0.9rem; }
 .abrec-warn-txt { color: var(--warn); }
+
+.abrec-story { border-top: 1px solid var(--line); padding-top: 8px; }
+.abrec-story > summary { cursor: pointer; color: var(--field-text); font-weight: 600; }
+.abrec-story-body { display: grid; gap: 12px 18px; margin-top: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.abrec-story-h { margin: 0 0 4px; font: 700 0.78rem var(--text); text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-soft); }
+.abrec-story-list { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 0.9rem; }
+.abrec-up-adds { margin-top: 8px; }
 
 @media (max-width: 720px) {
   .abrec-tbl th:last-child, .abrec-tbl td:last-child { min-width: 150px; }

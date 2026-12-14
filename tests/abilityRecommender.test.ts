@@ -5,9 +5,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  lockKey, recommendTeamAbilities,
-  type CandidateAbility, type LimitRuleInput, type PlannerControls, type RecommenderPlayer, type TeamAbilityPlanInput,
+  candidateSlotScore, lockKey, recommendTeamAbilities, scoreAbilityStack, solvePlayerSlots,
+  isAutoPickAllowed,
+  type CandidateAbility, type LimitRuleInput, type PlannerControls, type RecommenderPlayer, type TeamAbilityPlanInput, type TierName,
 } from "../src/lib/league/abilityRecommender";
+import { donStaminaAdjust, SYNERGY_RULES, stackSynergies, staminaReliefFactor, staysSharpBonus, synergyRule, tiredAwareness } from "../src/lib/league/abilitySynergy";
+import { pickSlotReason } from "../src/lib/discord/abilityRec";
 import { planTeamUpgrades } from "../src/lib/league/upgradePaths";
 import { buildTeamAbilityPlanInput } from "../src/lib/league/abilityRecommenderData";
 import { mergeSeasonStats } from "../src/lib/league/seasonStats";
@@ -827,6 +830,7 @@ test("mergeSeasonStats archives SS/XF abilities and cycle-long cross-league pool
   const pd = cands.find((c) => c.key === "pocketdeadeye");
   assert.ok(gs && gs.statScore > 0, "sister league top producer boosts Gunslinger statScore");
   assert.ok(pd && pd.statScore > 0, "archived 2027 ability snapshot boosts Pocket Deadeye statScore");
+  assert.equal(plan.players[0].stamina, 95, "the player's Stamina rating is passed to the optimizer");
 });
 
 test("keeps existing abilities in their current slots instead of shuffling when swapping a single slot", () => {
@@ -1349,4 +1353,413 @@ test("does not triple-count partial overlap across mutually exclusive route zone
     "redzonethreat",
     "Gold Red Zone Threat beats Bronze Run Protector when paired with Mid In / Mid Out / Deep Out Elite",
   );
+});
+
+// ---------------- ability synergies ----------------
+
+const DON_EFFECTS = ["BlockingDef_ChanceUpgradeDefWinToSuper_DefensiveMove", "BlockingDef_DefMoveStaminaScaler"];
+const EC_EFFECTS = ["BlockingDef_DefMoveStaminaScaler"];
+const IR_EFFECTS = ["BlockingDef_ChanceSheddingBlockRestoresStamina", "BlockingDef_RestoreFatigueOnShedWin"];
+
+function tiersFor(tier: TierName, slots: number): CandidateAbility["slotTiers"] {
+  return Object.fromEntries(Array.from({ length: slots }, (_, i) => [i + 1, { tier, borderline: false }]));
+}
+
+function slotsFor(n: number): RecommenderPlayer["slots"] {
+  return Array.from({ length: n }, (_, i) => ({ n: i + 1, ovr: 70 + (i + 1) * 5, title: "", key: "", tier: "" }));
+}
+
+const DON_PC_RULES: LimitRuleInput[] = [
+  { id: "lim-don", label: "Double Or Nothing", keys: ["doubleornothing"], max: 1, perSide: false },
+  { id: "lim-pc", label: "Pass Committed", keys: ["passcommitted"], max: 1, perSide: false },
+];
+
+function planOf(players: RecommenderPlayer[], rules: LimitRuleInput[] = DON_PC_RULES): TeamAbilityPlanInput {
+  return {
+    slug: "test", teamAbbr: "CHI", teamName: "Chicago Bears", seasonLabel: "2028 Week 10",
+    hasRatings: true, rules, violations: [], players,
+  };
+}
+
+/** A 4-slot edge rusher with DoN (limited), Pass Committed (limited), Extra Credit, Instant Rebate and plain alternatives. */
+function edgeWithPartners(partnerTier: TierName, altTier: TierName, nAlts: number): RecommenderPlayer {
+  const cands = [
+    cand({ key: "doubleornothing", title: "Double Or Nothing", limitRuleId: "lim-don", statScore: 70, effects: DON_EFFECTS, slotTiers: tiersFor("Bronze", 4) }),
+    cand({ key: "passcommitted", title: "Pass Committed", limitRuleId: "lim-pc", statScore: 30, leagueCount: 6, effects: ["BlockingDef_PassCommitted"], slotTiers: tiersFor(partnerTier, 4) }),
+    cand({ key: "extracredit", title: "Extra Credit", statScore: 30, leagueCount: 6, effects: EC_EFFECTS, slotTiers: tiersFor(partnerTier, 4) }),
+    cand({ key: "instantrebate", title: "Instant Rebate", statScore: 25, leagueCount: 5, effects: IR_EFFECTS, slotTiers: tiersFor(partnerTier, 4) }),
+    ...Array.from({ length: nAlts }, (_, i) =>
+      cand({ key: `alt${i}`, title: `Alt ${i}`, statScore: 50, leagueCount: 12, effects: [`alt_effect_${i}`], slotTiers: tiersFor(altTier, 4) })),
+  ];
+  return player({ id: 1, name: "Edge One", pos: "LEDG", side: "defense", priority: 1.4, stamina: 80, slots: slotsFor(4), candidates: cands });
+}
+
+const keysOf = (rec: ReturnType<typeof recommendTeamAbilities>, id: number) =>
+  rec.players.find((r) => r.player.id === id)!.slots.map((s) => s.recommended?.key);
+
+test("synergy: an edge rusher gets Double Or Nothing, Extra Credit, Instant Rebate and Pass Committed together, but Gold alternatives still beat Bronze partners", () => {
+  const paired = recommendTeamAbilities(planOf([edgeWithPartners("Silver", "Silver", 6)]), BASE_CONTROLS);
+  const pairedKeys = keysOf(paired, 1);
+  for (const k of ["doubleornothing", "extracredit", "instantrebate", "passcommitted"]) {
+    assert.ok(pairedKeys.includes(k), `${k} is in the 4-slot stack: ${pairedKeys.join(", ")}`);
+  }
+
+  const tierWins = recommendTeamAbilities(planOf([edgeWithPartners("Bronze", "Gold", 6)]), BASE_CONTROLS);
+  const tierKeys = keysOf(tierWins, 1);
+  assert.ok(!tierKeys.includes("extracredit") && !tierKeys.includes("instantrebate"),
+    `Bronze partners lose to clearly stronger Gold alternatives: ${tierKeys.join(", ")}`);
+  assert.ok(tierKeys.filter((k) => k?.startsWith("alt")).length >= 2, "Gold alternatives fill the slots");
+});
+
+test("synergy: Double Or Nothing + Extra Credit is a pair, not a redundant overlap", () => {
+  const don = cand({ key: "doubleornothing", title: "Double Or Nothing", limitRuleId: "lim-don", statScore: 70, effects: DON_EFFECTS });
+  const ec = cand({ key: "extracredit", title: "Extra Credit", statScore: 30, effects: EC_EFFECTS });
+  const rec = recommendTeamAbilities(
+    planOf([player({ id: 1, name: "Edge One", pos: "LEDG", side: "defense", candidates: [don, ec] })]),
+    BASE_CONTROLS,
+  );
+  assert.deepEqual(keysOf(rec, 1).sort(), ["doubleornothing", "extracredit"]);
+  assert.deepEqual(rec.players[0].overlaps, [], "no overlap reported for Double Or Nothing + Extra Credit");
+
+  // Control: two unrelated abilities that share an effect id are still reported.
+  const a = cand({ key: "plaina", title: "Plain A", effects: ["Shared_Effect"] });
+  const b = cand({ key: "plainb", title: "Plain B", effects: ["Shared_Effect"] });
+  const control = recommendTeamAbilities(
+    planOf([player({ id: 1, name: "Edge One", pos: "LEDG", side: "defense", candidates: [a, b] })]),
+    BASE_CONTROLS,
+  );
+  assert.equal(control.players[0].overlaps.length, 1);
+});
+
+test("synergy: El Toro is avoided beside Double Or Nothing when a similar alternative exists", () => {
+  const don = cand({ key: "doubleornothing", title: "Double Or Nothing", limitRuleId: "lim-don", statScore: 70, effects: DON_EFFECTS });
+  const elToro = cand({ key: "eltoro", title: "El Toro", statScore: 62, leagueCount: 10, effects: ["BlockingDef_ChanceBullRushMaxPointsSuperWin"] });
+  const alt = cand({ key: "swimclub", title: "Swim Club", statScore: 55, leagueCount: 10, effects: ["BlockingDef_Swim"] });
+  const rules = [DON_PC_RULES[0]];
+
+  const withDon = recommendTeamAbilities(
+    planOf([player({ id: 1, name: "Edge One", pos: "LEDG", side: "defense", slots: slotsFor(2), candidates: [don, elToro, alt] })], rules),
+    BASE_CONTROLS,
+  );
+  assert.deepEqual(keysOf(withDon, 1).sort(), ["doubleornothing", "swimclub"], "El Toro loses its slot next to Double Or Nothing");
+
+  const withoutDon = recommendTeamAbilities(
+    planOf([player({ id: 1, name: "Edge One", pos: "LEDG", side: "defense", slots: slotsFor(1), candidates: [elToro, alt] })], rules),
+    BASE_CONTROLS,
+  );
+  assert.deepEqual(keysOf(withoutDon, 1), ["eltoro"], "El Toro is the better pick on its own");
+});
+
+test("synergy: low stamina raises the value of stamina relief", () => {
+  assert.equal(staminaReliefFactor(null), 1);
+  assert.equal(staminaReliefFactor(88), 1);
+  assert.equal(staminaReliefFactor(40), 1.35);
+  assert.equal(staminaReliefFactor(99), 0.75);
+  assert.ok(staminaReliefFactor(70) > staminaReliefFactor(80));
+
+  const don = cand({ key: "doubleornothing", title: "Double Or Nothing", limitRuleId: "lim-don", statScore: 70, effects: DON_EFFECTS, slotTiers: tiersFor("Silver", 2) });
+  const ir = cand({ key: "instantrebate", title: "Instant Rebate", statScore: 20, leagueCount: 5, effects: IR_EFFECTS, slotTiers: tiersFor("Silver", 2) });
+  const mk = (stamina: number | null, candidates: CandidateAbility[]) =>
+    player({ id: 1, name: "Edge One", pos: "LEDG", side: "defense", stamina, slots: slotsFor(2), candidates });
+  const score = (stamina: number | null, cands = [don, ir]) =>
+    solvePlayerSlots(mk(stamina, cands), BASE_CONTROLS, new Map(), new Set(["doubleornothing"])).score;
+  // What Instant Rebate adds next to Double Or Nothing
+  const relief = (stamina: number | null) => score(stamina) - score(stamina, [don]);
+  assert.ok(relief(60) > relief(null), "tires sooner -> more relief");
+  assert.equal(score(88), score(null));
+  assert.ok(relief(null) > relief(99), "high stamina -> less relief");
+  assert.ok(score(60) < score(99), "but a low stamina rusher is never the better Double Or Nothing holder");
+
+  // An alternative worth 22 more than Instant Rebate on its own: a 60 STA rusher takes Instant Rebate, a 99 STA rusher does not.
+  const irBase = candidateSlotScore(mk(null, [don, ir]), 1, ir, BASE_CONTROLS);
+  const alt = cand({ key: "swimclub", title: "Swim Club", statScore: 20 + 22 / 0.36, leagueCount: 5, effects: ["BlockingDef_Swim"], slotTiers: tiersFor("Silver", 2) });
+  const altBase = candidateSlotScore(mk(null, [alt]), 1, alt, BASE_CONTROLS);
+  assert.ok(Math.abs(altBase - irBase - 22) < 0.6, `alternative is about 22 above Instant Rebate (${altBase} vs ${irBase})`);
+  const pick = (stamina: number) => solvePlayerSlots(mk(stamina, [don, ir, alt]), BASE_CONTROLS, new Map(), new Set(["doubleornothing"])).bySlot;
+  assert.ok([...pick(60).values()].includes("instantrebate"), "low stamina keeps Instant Rebate");
+  assert.ok([...pick(99).values()].includes("swimclub"), "high stamina prefers the alternative");
+});
+
+test("synergy: Pass Committed moves to the Double Or Nothing holder when equal players could hold either, keeping both deployed", () => {
+  const mkCands = (donStat: number, pcStat: number) => [
+    cand({ key: "doubleornothing", title: "Double Or Nothing", limitRuleId: "lim-don", statScore: donStat, effects: DON_EFFECTS, slotTiers: tiersFor("Silver", 3) }),
+    cand({ key: "passcommitted", title: "Pass Committed", limitRuleId: "lim-pc", statScore: pcStat, effects: ["BlockingDef_PassCommitted"], slotTiers: tiersFor("Silver", 3) }),
+    cand({ key: "swimclub", title: "Swim Club", statScore: 45, leagueCount: 15, effects: ["BlockingDef_Swim"], slotTiers: tiersFor("Silver", 3) }),
+    cand({ key: "bullrush", title: "Bull Rush", statScore: 44, leagueCount: 15, effects: ["BlockingDef_Bull"], slotTiers: tiersFor("Silver", 3) }),
+    cand({ key: "ripmove", title: "Rip Move", statScore: 43, leagueCount: 15, effects: ["BlockingDef_Rip"], slotTiers: tiersFor("Silver", 3) }),
+    cand({ key: "spinmove", title: "Spin Move", statScore: 42, leagueCount: 15, effects: ["BlockingDef_Spin"], slotTiers: tiersFor("Silver", 3) }),
+  ];
+  // Player 1 is slightly better at Double Or Nothing, player 2 slightly better at Pass Committed,
+  // so a one-ability-at-a-time pass splits them; the synergy is worth more than that small edge.
+  const input = planOf([
+    player({ id: 1, name: "Edge One", pos: "LEDG", side: "defense", priority: 1.3, slots: slotsFor(3), candidates: mkCands(80, 40) }),
+    player({ id: 2, name: "Edge Two", pos: "REDG", side: "defense", priority: 1.3, slots: slotsFor(3), candidates: mkCands(66, 42) }),
+  ]);
+  const rec = recommendTeamAbilities(input, BASE_CONTROLS);
+  const holders = (key: string) => rec.players.filter((r) => r.slots.some((s) => s.recommended?.key === key)).map((r) => r.player.id);
+  assert.deepEqual(holders("doubleornothing"), [1], "Double Or Nothing deployed once");
+  assert.deepEqual(holders("passcommitted"), [1], "Pass Committed deployed once, on the Double Or Nothing holder");
+  const pcSlot = rec.players.find((r) => r.player.id === 1)!.slots.find((s) => s.recommended?.key === "passcommitted")!;
+  assert.ok(pcSlot.recommended!.reasons.some((r) => r.startsWith("Pairs with Double Or Nothing")));
+  assert.equal(rec.limited.reduce((a, l) => a + l.assigned.length, 0), 2, "both limited abilities stay deployed");
+});
+
+test("synergy: Fearless + Deadeye counts once per stack, and Roaming Deadeye is not a partner", () => {
+  assert.equal(synergyRule("fearless", "roamingdeadeye"), undefined);
+  const gold = (key: string) => ({ key, tier: "Gold" });
+  const one = stackSynergies([gold("fearless"), gold("pocketdeadeye")], "QB", 1);
+  const two = stackSynergies([gold("fearless"), gold("pocketdeadeye"), gold("insidedeadeye"), gold("longrangedeadeye")], "QB", 1);
+  assert.equal(one.length, 1);
+  assert.equal(two.length, 1, "three Deadeyes next to Fearless still count one pair");
+  assert.equal(two[0].value, one[0].value);
+
+  const titles: Record<string, string> = { fearless: "Fearless", pocketdeadeye: "Pocket Deadeye", insidedeadeye: "Inside Deadeye" };
+  const cands = ["fearless", "pocketdeadeye", "insidedeadeye"].map((k, i) =>
+    cand({ key: k, title: titles[k], statScore: 40, effects: [`fx_${i}`], slotTiers: tiersFor("Gold", 3) }));
+  const rec = recommendTeamAbilities(
+    planOf([player({ id: 1, name: "Passer One", pos: "QB", side: "offense", slots: slotsFor(3), candidates: cands })], []),
+    BASE_CONTROLS,
+  );
+  const fearless = rec.players[0].slots.find((s) => s.recommended?.key === "fearless")!;
+  assert.equal(fearless.recommended!.reasons.filter((r) => r.startsWith("Pairs with")).length, 1);
+  const deadeyes = rec.players[0].slots.filter((s) => s.recommended?.key.endsWith("deadeye"));
+  assert.equal(deadeyes.filter((s) => s.recommended!.reasons.some((r) => r.startsWith("Pairs with Fearless"))).length, 1);
+});
+
+test("synergy: tier scaling, Double Or Nothing + Extra Credit tiers, Relentless penalties and the pair table are consistent", () => {
+  const val = (a: string, ta: string, b: string, tb: string, pos = "LEDG") =>
+    stackSynergies([{ key: a, tier: ta }, { key: b, tier: tb }], pos, 1).reduce((s, x) => s + x.value, 0);
+  // Double Or Nothing + Instant Rebate / B.O.G.O. keep their old flat values (B.O.G.O. only without Instant Rebate)
+  assert.equal(val("doubleornothing", "Bronze", "instantrebate", "Bronze"), 22);
+  assert.equal(val("doubleornothing", "Gold", "instantrebate", "Gold", "DT"), 34);
+  assert.equal(val("doubleornothing", "Bronze", "bogo", "Bronze"), 8);
+  assert.equal(val("doubleornothing", "Bronze", "bogo", "Bronze", "DT"), 12);
+  const withIr = stackSynergies([{ key: "doubleornothing" }, { key: "instantrebate" }, { key: "bogo" }], "DT", 1);
+  assert.deepEqual(withIr.map((s) => s.value), [34]);
+  // Double Or Nothing + Extra Credit is worth more when Double Or Nothing is a lower tier
+  assert.ok(val("doubleornothing", "Bronze", "extracredit", "Gold") > val("doubleornothing", "Silver", "extracredit", "Gold"));
+  assert.ok(val("doubleornothing", "Silver", "extracredit", "Gold") > val("doubleornothing", "Gold", "extracredit", "Gold"));
+  assert.ok(val("doubleornothing", "Gold", "extracredit", "Gold") > val("doubleornothing", "Gold", "extracredit", "Bronze"));
+  // Other pairs use the lower tier of the two
+  assert.ok(Math.abs(val("allday", "Gold", "toughnut", "Bronze") - 6 * 0.6) < 1e-9);
+  assert.ok(Math.abs(val("allday", "Silver", "toughnut", "Gold") - 6 * 0.85) < 1e-9);
+  // Penalties are never scaled
+  assert.equal(val("eltoro", "Bronze", "doubleornothing", "Bronze"), -10);
+  assert.equal(val("relentless", "Single", "extracredit", "Bronze"), -8);
+  assert.equal(val("relentless", "Single", "bogo", "Gold"), -8);
+
+  const seen = new Set<string>();
+  for (const r of SYNERGY_RULES) {
+    assert.notEqual(r.a, r.b);
+    const k = [r.a, r.b].sort().join("|");
+    assert.ok(!seen.has(k), `duplicate pair ${k}`);
+    seen.add(k);
+  }
+});
+
+test("synergy: a slot lists at most two pair reasons, strongest first, and the Discord reason surfaces them", () => {
+  const rec = recommendTeamAbilities(planOf([edgeWithPartners("Silver", "Silver", 6)]), BASE_CONTROLS);
+  const slots = rec.players[0].slots;
+  const donSlot = slots.find((s) => s.recommended?.key === "doubleornothing")!;
+  const pairReasons = donSlot.recommended!.reasons.filter((r) => r.startsWith("Pairs with"));
+  assert.equal(pairReasons.length, 2, "Double Or Nothing has 3 partners but lists only 2");
+  assert.ok(pairReasons[0].startsWith("Pairs with Instant Rebate"), "strongest pair first");
+  const ecSlot = slots.find((s) => s.recommended?.key === "extracredit")!;
+  assert.ok(ecSlot.recommended!.reasons.includes("Pairs with Double Or Nothing (cuts its extra stamina cost)"));
+  const irSlot = slots.find((s) => s.recommended?.key === "instantrebate")!;
+  assert.ok(irSlot.recommended!.reasons.includes("Pairs with Double Or Nothing (restores pass-rush stamina)"));
+  // "Top league stat meta" is listed before the pair reason, but the pair reason is what the Discord line shows
+  const reasons = ["Silver tier", "Top league stat meta", "Pairs with Double Or Nothing (cuts its extra stamina cost)", "Limited (roster 1/1)"];
+  assert.equal(pickSlotReason({ ...ecSlot.recommended!, reasons }, "swap"), reasons[2]);
+  assert.ok(pickSlotReason(ecSlot.recommended!, ecSlot.status).startsWith("Pairs with"));
+});
+
+// ---------------- solver exactness and speed ----------------
+
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const SYNERGY_KEYS = [...new Set(SYNERGY_RULES.flatMap((r) => [r.a, r.b]))];
+const TIER_CHOICES: TierName[] = ["Bronze", "Silver", "Gold"];
+
+function randomPlayer(rng: () => number, nSlots: number, nCands: number, effectPool: number): RecommenderPlayer {
+  const filler = Array.from({ length: 20 }, (_, i) => `filler${i}`);
+  const pool = [...SYNERGY_KEYS, ...filler].map((k) => ({ k, r: rng() })).sort((a, b) => a.r - b.r).map((x) => x.k);
+  const keys = pool.slice(0, nCands);
+  const candidates = keys.map((key, i) => {
+    const slotTiers: CandidateAbility["slotTiers"] = {};
+    for (let n = 1; n <= nSlots; n++) slotTiers[n] = { tier: TIER_CHOICES[Math.floor(rng() * 3)], borderline: rng() < 0.1 };
+    return cand({
+      key, title: key, slotTiers, statScore: Math.floor(rng() * 90), leagueCount: Math.floor(rng() * 25),
+      effects: [`fx_${Math.floor(rng() * effectPool)}`, ...(rng() < 0.2 ? [`fx_${Math.floor(rng() * effectPool)}`] : [])],
+      triggers: [], kind: i % 9 === 8 ? "X-Factor" : "Superstar",
+    });
+  });
+  const pos = ["DT", "LEDG", "QB", "CB"][Math.floor(rng() * 4)];
+  return player({
+    id: 1, name: "Random", pos, side: pos === "QB" ? "offense" : "defense", stamina: rng() < 0.3 ? null : 55 + Math.floor(rng() * 44),
+    slots: slotsFor(nSlots), candidates,
+  });
+}
+
+/**
+ * Best full assignment by trying every one: most required limited abilities placed first, then highest
+ * score (the same order the solver uses). `fixed` slots are kept as given.
+ */
+function bruteForceBest(
+  p: RecommenderPlayer,
+  fixed: Map<number, string> = new Map(),
+  required: Set<string> = new Set(),
+): number {
+  const byKey = new Map(p.candidates.map((c) => [c.key, c]));
+  const usable = p.candidates.filter((c) =>
+    required.has(c.key) || (!c.limitRuleId && isAutoPickAllowed(c, p)));
+  const items: { slotN: number; c: CandidateAbility; base: number }[] = [];
+  const used = new Set<string>();
+  for (const [slotN, key] of fixed) {
+    const c = byKey.get(key)!;
+    items.push({ slotN, c, base: candidateSlotScore(p, slotN, c, BASE_CONTROLS) });
+    used.add(key);
+  }
+  const free = p.slots.map((s) => s.n).filter((n) => !fixed.has(n));
+  let bestReq = -1;
+  let best = -Infinity;
+  const go = (i: number, reqPlaced: number) => {
+    if (i === free.length) {
+      const sc = scoreAbilityStack(p, items);
+      if (reqPlaced > bestReq || (reqPlaced === bestReq && sc > best)) { bestReq = reqPlaced; best = sc; }
+      return;
+    }
+    let any = false;
+    for (const c of usable) {
+      if (used.has(c.key) || !c.slotTiers[free[i]]) continue;
+      any = true;
+      used.add(c.key);
+      items.push({ slotN: free[i], c, base: candidateSlotScore(p, free[i], c, BASE_CONTROLS) });
+      go(i + 1, reqPlaced + (required.has(c.key) ? 1 : 0));
+      items.pop();
+      used.delete(c.key);
+    }
+    if (!any) go(i + 1, reqPlaced);
+  };
+  go(0, 0);
+  return Math.round(best * 10) / 10;
+}
+
+test("solver: the pruned search finds the same optimum as trying every assignment (seeded random candidate sets)", () => {
+  const rng = mulberry32(20271214);
+  for (let trial = 0; trial < 120; trial++) {
+    const nSlots = 2 + Math.floor(rng() * 3); // 2..4 free slots
+    const cutoff = nSlots >= 4 ? 7 : 10;
+    const nCands = nSlots + 2 + Math.floor(rng() * (cutoff - nSlots - 1)); // never more than the per-slot cutoff
+    const p = randomPlayer(rng, nSlots, nCands, 3 + Math.floor(rng() * 12));
+    const solved = solvePlayerSlots(p, BASE_CONTROLS, new Map(), new Set()).score;
+    assert.equal(solved, bruteForceBest(p), `trial ${trial}: ${nSlots} slots, ${nCands} candidates, ${p.pos}`);
+  }
+});
+
+test("solver: stays exact with a locked slot and a required limited ability (seeded random candidate sets)", () => {
+  const rng = mulberry32(424242);
+  for (let trial = 0; trial < 80; trial++) {
+    const nSlots = 3 + Math.floor(rng() * 2); // 3..4
+    const p = randomPlayer(rng, nSlots, nSlots + 3, 12);
+    const don = p.candidates.find((c) => c.key === "doubleornothing");
+    if (don) don.limitRuleId = "lim-don";
+    const locked = p.candidates.find((c) => !c.limitRuleId && isAutoPickAllowed(c, p))!;
+    const fixed = new Map<number, string>([[1, locked.key]]);
+    const required = new Set<string>(don ? ["doubleornothing"] : []);
+    const solved = solvePlayerSlots(p, BASE_CONTROLS, fixed, required);
+    assert.equal(solved.bySlot.get(1), locked.key, "locked slot is kept");
+    assert.equal(solved.score, bruteForceBest(p, fixed, required), `trial ${trial}`);
+  }
+});
+
+test("solver: a realistic 20-player roster solves quickly with synergy pairs everywhere", () => {
+  const rng = mulberry32(99);
+  const limitedKeys = ["doubleornothing", "passcommitted", "edgethreat", "interiorthreat", "unpredictable"];
+  const rules: LimitRuleInput[] = limitedKeys.map((k) => ({ id: `lim-${k}`, label: k, keys: [k], max: 1, perSide: false }));
+  const players: RecommenderPlayer[] = [];
+  for (let i = 1; i <= 20; i++) {
+    const pos = i <= 4 ? "DT" : i <= 8 ? "LEDG" : i <= 12 ? "CB" : i <= 14 ? "QB" : "WR";
+    const p = randomPlayer(rng, 3 + (i % 3), 26, 200);
+    p.id = i;
+    p.pos = pos;
+    p.side = i <= 12 ? "defense" : "offense";
+    p.starter = i % 4 !== 0;
+    for (const c of p.candidates) if (limitedKeys.includes(c.key)) c.limitRuleId = `lim-${c.key}`;
+    players.push(p);
+  }
+  const t0 = performance.now();
+  const rec = recommendTeamAbilities(planOf(players, rules), BASE_CONTROLS);
+  const ms = performance.now() - t0;
+  assert.equal(rec.players.length, 20);
+  assert.ok(ms < 3000, `20-player roster solved in ${ms.toFixed(0)} ms`);
+
+  const dense = randomPlayer(rng, 5, 40, 200);
+  for (const c of dense.candidates) c.limitRuleId = null;
+  const t1 = performance.now();
+  solvePlayerSlots(dense, BASE_CONTROLS, new Map(), new Set());
+  assert.ok(performance.now() - t1 < 2000, "one dense 5-slot player solves quickly");
+});
+
+test("fatigue abilities are worth more to a rusher who loses an Awareness switch when tired", () => {
+  // Matches the published points: 99 -> 84 half tired, 69 fully tired; 85 -> 61 fully tired
+  assert.equal(Math.round(tiredAwareness(99, 0.5)), 84);
+  assert.equal(Math.round(tiredAwareness(99, 1)), 69);
+  assert.equal(Math.round(tiredAwareness(85, 1)), 61);
+
+  assert.equal(staysSharpBonus("instantrebate", "Gold", "LEDG", 85), 3, "85 drops below 80 when half tired");
+  assert.equal(staysSharpBonus("instantrebate", "Gold", "LEDG", 80), 6, "80 loses both switches");
+  assert.equal(staysSharpBonus("instantrebate", "Gold", "LEDG", 96), 0, "96 keeps both");
+  assert.equal(staysSharpBonus("instantrebate", "Gold", "LEDG", 65), 0, "65 never had either");
+  assert.equal(staysSharpBonus("instantrebate", "Bronze", "LEDG", 80), 0, "Bronze restores stamina only");
+  assert.equal(staysSharpBonus("extracredit", "Gold", "LEDG", 80), 0, "Extra Credit does not restore fatigue");
+  assert.equal(staysSharpBonus("adrenalinerush", "Gold", "SAM", 80), 0, "linemen only");
+  assert.equal(staysSharpBonus("instantrebate", "Gold", "LEDG", null), 0, "unknown Awareness changes nothing");
+
+  const rebate = cand({ key: "instantrebate", title: "Instant Rebate" });
+  const p = (awareness: number) => player({ id: 1, name: "Edge", pos: "LEDG", side: "defense", awareness, candidates: [rebate] });
+  assert.equal(candidateSlotScore(p(80), 1, rebate, BASE_CONTROLS) - candidateSlotScore(p(96), 1, rebate, BASE_CONTROLS), 6);
+});
+
+test("Double Or Nothing goes to the rusher with more stamina, even when both can pair Instant Rebate", () => {
+  const rules: LimitRuleInput[] = [{ id: "lim-don", label: "Double Or Nothing", keys: ["doubleornothing"], max: 1, perSide: false }];
+  for (const tier of ["Bronze", "Silver", "Gold"] as TierName[]) {
+    const slotTiers = { 1: { tier, borderline: false }, 2: { tier, borderline: false } };
+    const don = cand({ key: "doubleornothing", title: "Double Or Nothing", limitRuleId: "lim-don", slotTiers });
+    const rebate = cand({ key: "instantrebate", title: "Instant Rebate", slotTiers });
+    const filler = cand({ key: "swimclub", title: "Swim Club", slotTiers });
+    const dt = (id: number, stamina: number) =>
+      player({ id, name: `DT ${id}`, pos: "DT", side: "defense", stamina, candidates: [don, rebate, filler] });
+
+    const rec = recommendTeamAbilities({
+      slug: "test", teamAbbr: "CHI", teamName: "Chicago Bears", seasonLabel: "2028 Week 10",
+      hasRatings: true, rules, violations: [], players: [dt(1, 74), dt(2, 95)],
+    }, BASE_CONTROLS);
+    const holders = rec.players.filter((r) => r.slots.some((s) => s.recommended?.key === "doubleornothing"));
+    assert.deepEqual(holders.map((r) => r.player.id), [2], `${tier}: the 95 stamina DT holds it`);
+
+    const only = (locks: Record<string, string>, stamina = 74) => recommendTeamAbilities({
+      slug: "test", teamAbbr: "CHI", teamName: "Chicago Bears", seasonLabel: "2028 Week 10",
+      hasRatings: true, rules, violations: [], players: [dt(1, stamina)],
+    }, { ...BASE_CONTROLS, locks });
+    const donSlot = (r: ReturnType<typeof only>) => r.players[0].slots.find((s) => s.recommended?.key === "doubleornothing");
+    const held = only({});
+    assert.equal(donSlot(held), undefined, `${tier}: never automatic under 80 stamina`);
+    assert.match(held.limited[0].blockedReason ?? "", /^Held back/);
+    assert.equal(held.summary.limitedSlotBlocked, 0);
+    assert.ok(donSlot(only({}, 80)), `${tier}: 80 stamina is enough`);
+    const alone = donSlot(only({ [lockKey(1, 1)]: "doubleornothing" }))!;
+    assert.match(pickSlotReason(alone.recommended!, alone.status), /^Rotate him: 74 Stamina/);
+  }
+  assert.ok(donStaminaAdjust("doubleornothing", "Bronze", 74) < donStaminaAdjust("doubleornothing", "Silver", 74));
+  assert.equal(donStaminaAdjust("doubleornothing", "Bronze", null), 0);
+  assert.equal(donStaminaAdjust("instantrebate", "Bronze", 74), 0);
 });
