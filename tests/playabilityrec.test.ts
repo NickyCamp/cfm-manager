@@ -4,7 +4,11 @@ import assert from "node:assert/strict";
 import { COMMANDS } from "../src/lib/discord/commands";
 import { helpReply } from "../src/lib/discord/help";
 import { tidy } from "../src/lib/discord/api";
-import { parseSchemeChoice, playerAbilityRecEmbed } from "../src/lib/discord/abilityRec";
+import { embedChars, fitField, parseSchemeChoice, playerAbilityRecEmbed, storyLines } from "../src/lib/discord/abilityRec";
+import { playerStory, type PlayerStory } from "../src/lib/league/abilityStory";
+import { recommendTeamAbilities } from "../src/lib/league/abilityRecommender";
+import { buildTeamAbilityPlanInput } from "../src/lib/league/abilityRecommenderData";
+import { DEFAULT_AUDIT_RULES } from "../src/lib/league/audit";
 import { RATING_KEYS } from "../src/lib/league/ratings";
 import type { LeagueData, Player, Team } from "../src/lib/league/types";
 
@@ -162,4 +166,61 @@ test("playabilityrec: Free Agent Superstar evaluates standalone and notes mismat
   assert.match(embed.description || "", /Zone is a defense scheme/i);
   const stackField = embed.fields?.find((f) => f.name.includes("Recommended Stack"));
   assert.ok(stackField && stackField.value.includes("S1 (75)"));
+});
+
+test("playabilityrec: a defensive lineman gets a Stack Story field with works, watch and boosts that fit Discord's limits", () => {
+  const dt = makePlayer({
+    id: 40, first: "Test", last: "Tackle", pos: "DT", ovr: 95, dev: 3,
+    ratings: makeRatings({
+      speedRating: 80, accelRating: 82, strengthRating: 90, staminaRating: 84, awareRating: 86, powerMovesRating: 94, finesseMovesRating: 80,
+      blockShedRating: 90, tackleRating: 88, hitPowerRating: 85, playRecRating: 86, pursuitRating: 85,
+    }),
+    slots: [
+      { ovr: 0, locked: false, title: "", tier: "" },
+      { ovr: 75, locked: false, title: "", tier: "" },
+      { ovr: 80, locked: false, title: "", tier: "" },
+      { ovr: 85, locked: false, title: "", tier: "" },
+      { ovr: 95, locked: false, title: "", tier: "" },
+    ],
+  });
+  const d = makeLeague([dt]);
+  const embed = playerAbilityRecEmbed({ d, p: dt, slug: "ncl", url, footer });
+  const field = embed.fields?.find((f) => f.name.includes("Stack Story"));
+  assert.ok(field, "should include Stack Story field");
+  assert.match(field.value, /\*\*Works together\*\*\n✅ Instant Rebate \+ Double Or Nothing: its sheds refund the extra stamina cost\./);
+  assert.match(field.value, /\*\*Watch out\*\*\n⚠️ Double Or Nothing: each rush move costs 2x stamina at Bronze\./);
+  assert.match(field.value, /Awareness 86 likely drops to about 74/);
+  assert.match(field.value, /\*\*Small boosts\*\*\n⬆️ \+1 Stamina \(to 85\): Double Or Nothing Silver/);
+  assert.doesNotMatch(field.value, /—/, "no em dashes in the story");
+
+  // The story is the same one the site shows
+  const input = buildTeamAbilityPlanInput(d, d.teams[0], "ncl", DEFAULT_AUDIT_RULES);
+  const controls = { offenseScheme: "balanced", defenseScheme: "balanced", locks: {}, startersOnlyLimited: true } as const;
+  const rec = recommendTeamAbilities(input, controls);
+  const story = playerStory(rec.players.find((x) => x.player.id === 40)!, rec, controls);
+  assert.equal(field.value, fitField(storyLines(story)));
+
+  const cleaned = tidy({ embeds: [embed] }).embeds![0];
+  for (const f of cleaned.fields || []) assert.ok(f.value.length <= 1024, `field ${f.name} exceeded 1024 chars`);
+  assert.ok(embedChars(cleaned) <= 6000, `embed too large: ${embedChars(cleaned)}`);
+  assert.equal(cleaned.fields?.find((f) => f.name.includes("Stack Story"))?.value, field.value, "nothing was cut by tidy()");
+});
+
+test("playabilityrec: a maxed-out story still fits one 1,024-character field and says how much is left on the site", () => {
+  const longLine = (n: number) => `Sentence ${n}: ` + "word ".repeat(60);
+  const maxed: PlayerStory = {
+    works: [longLine(1), longLine(2), longLine(3)],
+    watch: [longLine(4), longLine(5), longLine(6)],
+    boosts: [1, 2, 3].map((n) => ({ text: longLine(n + 6), totalDelta: 5, gaps: [], abilities: [] })),
+  };
+  const lines = storyLines(maxed);
+  assert.equal(lines.length, 12, "three headings plus nine lines");
+  const value = fitField(lines);
+  assert.ok(value.length <= 1024, `story field is ${value.length} chars`);
+  assert.match(value, /more on site$/);
+  assert.ok(value.startsWith("**Works together**"));
+
+  // Empty groups leave no heading
+  assert.deepEqual(storyLines({ works: [], watch: [], boosts: [] }), []);
+  assert.deepEqual(storyLines({ works: ["A + B: c."], watch: [], boosts: [] }), ["**Works together**", "✅ A + B: c."]);
 });

@@ -6,7 +6,7 @@
 import { ABILITIES, abilityKey, archetypeScores, clutchTraitUrl, eligibleAbilitySlots, slotInfo, type Ability } from "./abilities";
 import { auditAbilities, bannedReasonForPlayer, normAbility, parseAbilityRules, type AuditRules, type LimitRule } from "./audit";
 import { seasonTotals, type Totals } from "./derive";
-import { RATING_SHORT } from "./ratings";
+import { RATING_KEYS, RATING_SHORT } from "./ratings";
 import type { LeagueData, Player, StatLine, Team } from "./types";
 import type { PrevPlayer } from "./prevSeason";
 import type { SeasonAbility, SeasonName } from "./seasonStats";
@@ -29,6 +29,9 @@ export type CycleLeagueSource = {
   data: LeagueData;
   pastSeasons?: CycleSeasonSnapshot[];
 };
+
+const STAMINA_IDX = RATING_KEYS.indexOf("staminaRating");
+const AWARENESS_IDX = RATING_KEYS.indexOf("awareRating");
 
 const OFFENSE_POS = new Set(["QB", "HB", "FB", "WR", "TE", "LT", "LG", "C", "RG", "RT"]);
 const SPECIAL_POS = new Set(["K", "P", "LS"]);
@@ -556,6 +559,8 @@ export function buildTeamAbilityPlanInput(
       age: p.age,
       starter,
       ...(slotCbIds.has(p.id) ? { slotCb: true } : {}),
+      stamina: p.ratings?.[STAMINA_IDX] || null,
+      awareness: p.ratings?.[AWARENESS_IDX] || null,
       priority,
       statLine: shortStatLine(cohort, totals.get(p.id)),
       slots,

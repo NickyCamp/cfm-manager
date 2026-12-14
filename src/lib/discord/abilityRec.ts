@@ -8,6 +8,7 @@ import {
   recommendTeamAbilities,
   type DefenseScheme,
   type OffenseScheme,
+  type PlannerControls,
   type PlayerRecommendation,
   type SlotRecommendation,
   type TeamAbilityPlanInput,
@@ -15,6 +16,7 @@ import {
   type TierName,
 } from "@/lib/league/abilityRecommender";
 import { buildTeamAbilityPlanInput, type CycleLeagueSource } from "@/lib/league/abilityRecommenderData";
+import { playerStory, type PlayerStory } from "@/lib/league/abilityStory";
 import { planTeamUpgrades } from "@/lib/league/upgradePaths";
 import { DEFAULT_AUDIT_RULES, type AuditRules } from "@/lib/league/audit";
 import { fullName } from "@/lib/league/derive";
@@ -71,8 +73,12 @@ function teamLabel(t: Team | undefined): string {
 }
 
 /** Pick the single clearest reason to display in mobile slot subtext. */
-function pickSlotReason(r: NonNullable<SlotRecommendation["recommended"]>, status: SlotRecommendation["status"]): string {
+export function pickSlotReason(r: NonNullable<SlotRecommendation["recommended"]>, status: SlotRecommendation["status"]): string {
   // Skip generic "already equipped" or bare tier lines if more informative reasons exist
+  const warning = r.reasons.find((x) => /^rotate him/i.test(x));
+  if (warning) return warning;
+  const pair = r.reasons.find((x) => /^pairs with/i.test(x));
+  if (pair) return pair;
   const priority = r.reasons.find((x) =>
     /limited|synergy|aura|linchpin|rally|lurker|counter|meta|scheme|slot cb|center|stamina|knockout/i.test(x),
   );
@@ -84,7 +90,7 @@ function pickSlotReason(r: NonNullable<SlotRecommendation["recommended"]>, statu
 }
 
 /** Joins lines up to Discord's 1,024-char field limit without cutting mid-line. */
-function fitField(lines: string[], budget = 1015): string {
+export function fitField(lines: string[], budget = 1015): string {
   const out: string[] = [];
   let used = 0;
   for (const [k, line] of lines.entries()) {
@@ -99,6 +105,24 @@ function fitField(lines: string[], budget = 1015): string {
   }
   return out.join("\n");
 }
+
+/** The story as short lines: what works together, what to watch, small boosts. Empty groups are left out. */
+export function storyLines(story: PlayerStory): string[] {
+  const lines: string[] = [];
+  if (story.works.length) lines.push("**Works together**", ...story.works.map((t) => `✅ ${t}`));
+  if (story.watch.length) lines.push("**Watch out**", ...story.watch.map((t) => `⚠️ ${t}`));
+  if (story.boosts.length) lines.push("**Small boosts**", ...story.boosts.map((b) => `⬆️ ${b.text}`));
+  return lines;
+}
+
+/** Characters Discord counts toward the 6,000-character embed limit. */
+export function embedChars(e: Embed): number {
+  return (e.title?.length ?? 0) + (e.description?.length ?? 0) + (e.footer?.text.length ?? 0) + (e.author?.name.length ?? 0)
+    + (e.fields ?? []).reduce((n, f) => n + f.name.length + f.value.length, 0);
+}
+
+/** Leave room under Discord's 6,000-character embed limit. */
+const EMBED_CHAR_BUDGET = 5800;
 
 function formatSlotBlock(s: SlotRecommendation): string[] {
   const slotTag = s.slotN === 0 ? "XF" : `S${s.slotN} (${s.slotOvr})`;
@@ -245,12 +269,13 @@ export function playerAbilityRecEmbed(v: PlayerAbilityRecView): Embed {
 
   const offenseScheme: OffenseScheme = isOffenseScheme(scheme) ? scheme : "balanced";
   const defenseScheme: DefenseScheme = isDefenseScheme(scheme) ? scheme : "balanced";
-  const rec: TeamRecommendation = recommendTeamAbilities(input, {
+  const controls: PlannerControls = {
     offenseScheme,
     defenseScheme,
     locks: {},
     startersOnlyLimited: true,
-  });
+  };
+  const rec: TeamRecommendation = recommendTeamAbilities(input, controls);
 
   const pr = rec.players.find((x) => x.player.id === p.id);
   if (!pr) {
@@ -390,6 +415,13 @@ export function playerAbilityRecEmbed(v: PlayerAbilityRecView): Embed {
     });
   }
 
+  // Field 2b: the story (what works together, what to watch, small boosts). Dropped first if the embed runs long.
+  const storyField: NonNullable<Embed["fields"]>[number] | null = (() => {
+    const lines = storyLines(playerStory(pr, rec, controls));
+    return lines.length ? { name: "📖 Stack Story", value: fitField(lines), inline: false } : null;
+  })();
+  if (storyField) fields.push(storyField);
+
   // Field 3: Upgrade Path (Madden XP Archetype vs League Store)
   const upPlan = planTeamUpgrades(rec, false).find((u) => u.playerId === p.id);
   if (upPlan) {
@@ -446,7 +478,7 @@ export function playerAbilityRecEmbed(v: PlayerAbilityRecView): Embed {
     t ? "Tap title for full team planner" : "",
   ].filter(Boolean);
 
-  return {
+  const embed: Embed = {
     title: `${fullName(p)} · Ability Stack`,
     url: teamUrl,
     color,
@@ -455,4 +487,6 @@ export function playerAbilityRecEmbed(v: PlayerAbilityRecView): Embed {
     fields,
     footer: { text: clip(footBits.join(" · "), 2000) },
   };
+  if (storyField && embedChars(embed) > EMBED_CHAR_BUDGET) embed.fields = fields.filter((f) => f !== storyField);
+  return embed;
 }

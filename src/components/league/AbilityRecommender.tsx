@@ -4,13 +4,14 @@
 // switches scheme focus, reassigns scarce 1-per-roster limited abilities, or pins
 // specific abilities onto individual slots. Nothing is written to Madden.
 
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   lockKey, recommendTeamAbilities,
   type DefenseScheme, type LimitedAllocation, type OffenseScheme, type PlannerControls,
-  type PlayerRecommendation, type SlotRecommendation, type TeamAbilityPlanInput,
+  type PlayerRecommendation, type SlotRecommendation, type TeamAbilityPlanInput, type TeamRecommendation,
 } from "@/lib/league/abilityRecommender";
+import { playerStory, storyMayHaveBoosts, storyWatch, storyWorks } from "@/lib/league/abilityStory";
 import { planTeamUpgrades, type PlayerUpgradePlan, type UpgradeRoute } from "@/lib/league/upgradePaths";
 
 const DEV_LABEL: Record<number, string> = { 2: "Superstar", 3: "X-Factor" };
@@ -50,7 +51,7 @@ export function AbilityRecommender({ input }: { input: TeamAbilityPlanInput }) {
   );
 
   const rec = useMemo(() => recommendTeamAbilities(input, controls), [input, controls]);
-  const upgradePlans = useMemo(() => planTeamUpgrades(rec, upgradeQuickOnly), [rec, upgradeQuickOnly]);
+  const upgradePlans = useMemo(() => planTeamUpgrades(rec, upgradeQuickOnly, controls), [rec, upgradeQuickOnly, controls]);
 
   const lockCount = Object.keys(locks).length;
 
@@ -132,8 +133,11 @@ export function AbilityRecommender({ input }: { input: TeamAbilityPlanInput }) {
 
   const visibleUpgrades = upgradePlans.filter((u) => {
     if (unit !== "all" && u.side !== unit) return false;
-    if (upgradeRouteFilter === "madden") return u.maddenBuckets.length > 0 || (u.abilities.length === 0 && Boolean(u.nextSlotMilestone));
-    if (upgradeRouteFilter === "store") return u.storeTargets.length > 0;
+    if (upgradeRouteFilter === "madden") {
+      return u.maddenBuckets.length > 0 || u.additions.some((a) => a.route !== "store")
+        || (u.abilities.length === 0 && u.additions.length === 0 && Boolean(u.nextSlotMilestone));
+    }
+    if (upgradeRouteFilter === "store") return u.storeTargets.length > 0 || u.additions.some((a) => a.route !== "madden");
     return true;
   });
 
@@ -352,6 +356,8 @@ export function AbilityRecommender({ input }: { input: TeamAbilityPlanInput }) {
             <PlayerStackCard
               key={r.player.id}
               rec={r}
+              team={rec}
+              controls={controls}
               slug={input.slug}
               onLock={setSlotLock}
             />
@@ -447,7 +453,7 @@ function UpgradesPanel({
                     </div>
                   </td>
                   <td>
-                    {u.abilities.length > 0 ? (
+                    {u.abilities.length > 0 && (
                       <ul className="abrec-up-list">
                         {u.abilities.map((ab) => (
                           <li key={ab.abilityKey}>
@@ -470,7 +476,24 @@ function UpgradesPanel({
                           </li>
                         ))}
                       </ul>
-                    ) : (
+                    )}
+                    {u.additions.length > 0 && (
+                      <div className="abrec-up-adds">
+                        <div className="abrec-up-k">Would add to the stack</div>
+                        <ul className="abrec-up-list">
+                          {u.additions.map((a, ai) => (
+                            <li key={ai}>
+                              {a.text}
+                              {a.maddenBuckets.length > 0 && (
+                                <span className="small muted"> · Madden XP: {a.maddenBuckets.join(" / ")}</span>
+                              )}
+                              {a.route !== "madden" && <span className="small muted"> · Store</span>}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {u.abilities.length === 0 && u.additions.length === 0 && (
                       <span className="small muted">
                         Reach {u.nextSlotMilestone?.unlockOvr} OVR to unlock an extra ability slot.
                       </span>
@@ -573,10 +596,14 @@ function XfSideBox({ title, active, bench, slug }: { title: string; active: Play
 
 function PlayerStackCard({
   rec,
+  team,
+  controls,
   slug,
   onLock,
 }: {
   rec: PlayerRecommendation;
+  team: TeamRecommendation;
+  controls: PlannerControls;
   slug: string;
   onLock: (playerId: number, slotN: number, abilityKey: string) => void;
 }) {
@@ -702,6 +729,8 @@ function PlayerStackCard({
         </div>
       )}
 
+      <StoryBlock rec={rec} team={team} controls={controls} />
+
       {hasWhy && (
         <details className="abrec-why">
           <summary className="small">
@@ -743,5 +772,59 @@ function PlayerStackCard({
         </details>
       )}
     </article>
+  );
+}
+
+/**
+ * What works together, what to watch, and which small rating boosts would change the stack.
+ * The cheap parts (pairs, watch-outs) are known up front so the section can stay hidden when there is
+ * nothing to say; the boosts re-solve the player, so they run only after the section is opened.
+ */
+function StoryBlock({ rec, team, controls }: { rec: PlayerRecommendation; team: TeamRecommendation; controls: PlannerControls }) {
+  const uid = useId();
+  const [open, setOpen] = useState(false);
+  const quick = useMemo(() => ({ works: storyWorks(rec), watch: storyWatch(rec) }), [rec]);
+  const mayBoost = useMemo(() => storyMayHaveBoosts(rec, team, controls), [rec, team, controls]);
+  const story = useMemo(() => (open ? playerStory(rec, team, controls) : null), [open, rec, team, controls]);
+
+  if (quick.works.length === 0 && quick.watch.length === 0 && !mayBoost) return null;
+  const empty = story != null && story.works.length === 0 && story.watch.length === 0 && story.boosts.length === 0;
+
+  return (
+    <details className="abrec-story" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="small">
+        Stack story
+        <span className="muted"> · what works, what to watch, small boosts</span>
+      </summary>
+      {story && (
+        <div className="abrec-story-body">
+          {empty && <p className="small muted" style={{ margin: 0 }}>Nothing to flag for this stack.</p>}
+          {story.works.length > 0 && (
+            <section aria-labelledby={`${uid}-works`}>
+              <h4 id={`${uid}-works`} className="abrec-story-h">Works together</h4>
+              <ul className="abrec-story-list">
+                {story.works.map((t) => <li key={t}>{t}</li>)}
+              </ul>
+            </section>
+          )}
+          {story.watch.length > 0 && (
+            <section aria-labelledby={`${uid}-watch`}>
+              <h4 id={`${uid}-watch`} className="abrec-story-h">Watch out</h4>
+              <ul className="abrec-story-list">
+                {story.watch.map((t) => <li key={t}>{t}</li>)}
+              </ul>
+            </section>
+          )}
+          {story.boosts.length > 0 && (
+            <section aria-labelledby={`${uid}-boosts`}>
+              <h4 id={`${uid}-boosts`} className="abrec-story-h">Small boosts</h4>
+              <ul className="abrec-story-list">
+                {story.boosts.map((b) => <li key={b.text}>{b.text}</li>)}
+              </ul>
+            </section>
+          )}
+        </div>
+      )}
+    </details>
   );
 }

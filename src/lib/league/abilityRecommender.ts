@@ -9,6 +9,11 @@
 // Safe to import in Client Components (no 185 KB abilities-data.json import) and
 // fast enough (<10 ms) to re-run live as the user changes scheme or locks picks.
 
+import {
+  DON_MIN_STAMINA, donStaminaAdjust, hasOppositeEffects, staminaReliefFactor, staysSharpBonus, stackSynergies, stackSynergyTotal, synergyEdges, synergyMaxValue, tiresTooFastForDon,
+  type StackEntry,
+} from "./abilitySynergy";
+
 export type TierName = "Bronze" | "Silver" | "Gold" | "Single";
 export type Side = "offense" | "defense" | "special";
 export type OffenseScheme = "balanced" | "pass" | "run";
@@ -93,6 +98,10 @@ export type RecommenderPlayer = {
   starter: boolean;
   /** True for CBs projected as a slot corner (primary Slot archetype or #3 CB on depth chart). */
   slotCb?: boolean;
+  /** Stamina rating (0-99) if known; a tired-sooner rusher gains more from stamina relief abilities. */
+  stamina?: number | null;
+  /** Awareness rating (0-99) if known; fatigue lowers it, which switches off some pass-rush behavior. */
+  awareness?: number | null;
   /** Priority weight for scarce 1-per-roster limited abilities & active XF selection (higher = more important). */
   priority: number;
   /** Stat summary line for this player (if any), e.g. "9.5 sck · 38 tkl". */
@@ -219,6 +228,28 @@ const TIER_RANK: Record<string, number> = {
 
 export const lockKey = (playerId: number, slotN: number) => `${playerId}:${slotN}`;
 
+/** One player's valid pins as slotN -> abilityKey (same rules recommendTeamAbilities applies to `controls.locks`). */
+export function playerLockedSlots(p: RecommenderPlayer, controls: PlannerControls): Map<number, string> {
+  const map = new Map<number, string>();
+  for (const [k, abilityKey] of Object.entries(controls.locks)) {
+    if (!abilityKey) continue;
+    const [pidStr, slotStr] = k.split(":");
+    if (Number(pidStr) !== p.id) continue;
+    const slotN = Number(slotStr);
+    if (!p.candidates.some((c) => c.key === abilityKey && c.slotTiers[slotN])) continue;
+    if ([...map.values()].includes(abilityKey)) continue;
+    map.set(slotN, abilityKey);
+  }
+  return map;
+}
+
+/** Limited abilities this recommendation places on the player (what solvePlayerSlots was asked to keep). */
+export function recommendedLimitedKeys(rec: PlayerRecommendation): Set<string> {
+  const out = new Set<string>();
+  for (const s of rec.slots) if (s.recommended?.limitRuleId) out.add(s.recommended.key);
+  return out;
+}
+
 const CB_ONLY = new Set(["CB"]);
 const LB_POS = new Set(["MIKE", "WILL", "SAM", "MLB", "LOLB", "ROLB"]);
 const LURKER_KEYS = new Set(["lurker", "lurkartist"]);
@@ -255,14 +286,14 @@ const NEVER_RECOMMEND = new Set<string>(["persistent", "recuperation", "runcommi
 const ABILITY_WEIGHT_BONUS: Record<string, number> = {
   menace: 16,         // forces catch-tackle knockouts across all coverage plays
   linchpin: 48,       // boosts run blocking across the entire 5-man offensive line
-  defensiverally: 6,  // restores pass-rush points & composure for the entire DL on 3rd/4th down
+  defensiverally: 6,  // restores stamina/fatigue & composure for the entire DL on 3rd/4th down
   evasive: 10,        // combines Juke Box + Spin Cycle in one slot
   bruiser: 6,         // combines Arm Bar + Bulldozer in one slot
   humanjoystick: 48,  // eliminates speed/accel/COD movement penalties (elite even at Bronze)
 };
 
 /** Non-limited team-wide pre-snap/aura abilities that only need 1 holder on the roster. */
-const TEAM_UNIQUE_NON_LIMITED = new Set<string>(["threatdetector", "defensiverally"]);
+export const TEAM_UNIQUE_NON_LIMITED = new Set<string>(["threatdetector", "defensiverally"]);
 
 /** Limited abilities with questionable in-game effectiveness that should not be forced in Stage 1;
  *  they are only auto-suggested when unlocked at Gold tier replacing an empty or non-limited Bronze slot. */
@@ -280,6 +311,11 @@ export function isRecommendedPositionAllowed(
   if (triggers?.includes("IsInManDefense") && pos !== "CB") return false;
   const allowed = RECOMMENDED_POSITIONS[abilityKey];
   return !allowed || allowed.has(pos);
+}
+
+/** Position rules plus the Double Or Nothing stamina floor. Applies to automatic picks; pins skip it. */
+export function isAutoPickAllowed(c: CandidateAbility, p: RecommenderPlayer): boolean {
+  return isRecommendedPositionAllowed(c.key, p.pos, c.triggers, p.slotCb) && !tiresTooFastForDon(c.key, p.stamina);
 }
 
 export function quotaKey(rule: LimitRuleInput, side: Side): string {
@@ -354,6 +390,8 @@ function complementaryTriggers(a: CandidateAbility, b: CandidateAbility): boolea
 function trueOverlap(a: CandidateAbility, b: CandidateAbility): { shared: number; ratio: number } {
   // X-Factors occupy Slot 0 and only activate in the Zone rather than competing with always-on Superstar slots.
   if (a.kind === "X-Factor" || b.kind === "X-Factor") return { shared: 0, ratio: 0 };
+  // Double Or Nothing and Extra Credit share a stamina effect id but push it in opposite directions.
+  if (hasOppositeEffects(a.key, b.key)) return { shared: 0, ratio: 0 };
   if (complementaryTriggers(a, b)) return { shared: 0, ratio: 0 };
   const r = effectOverlapRatio(a.effects, b.effects);
   if (isStrictSupersetPair(a.key, b.key)) {
@@ -406,6 +444,10 @@ export function candidateSlotScore(
   // Explicit meta weight boost for standout non-limited abilities (e.g. Menace catch-tackle knockouts)
   const weightBonus = ABILITY_WEIGHT_BONUS[c.key];
   if (weightBonus) score += weightBonus;
+  // Fatigue/composure abilities on a rusher whose Awareness drops below a pass-rush switch when tired
+  score += staysSharpBonus(c.key, st.tier, p.pos, p.awareness);
+  // Double Or Nothing's extra stamina cost hurts a rusher who tires quickly
+  score += donStaminaAdjust(c.key, st.tier, p.stamina);
   // Lurker / Lurk Artist is far more impactful on LBs (unlocks DB-style jumping INT animations)
   if (LURKER_KEYS.has(c.key) && LB_POS.has(p.pos)) score += 20;
   // Small stability tie-breaker if the player already has this exact ability in any unlocked slot
@@ -421,13 +463,110 @@ type PlayerAssignment = {
   score: number;
 };
 
+type StackItem = { slotN: number; c: CandidateAbility; base: number };
+
+const stackEntries = (items: StackItem[]): StackEntry[] =>
+  items.map((x) => ({ key: x.c.key, tier: x.c.slotTiers[x.slotN]?.tier }));
+
+type PairInfo = { strict: boolean; pen: number; comp: boolean };
+const pairInfoCache = new WeakMap<CandidateAbility, Map<CandidateAbility, PairInfo>>();
+
+/** Overlap facts for two candidates, cached by object so repeated solves stay cheap. */
+function pairInfo(a: CandidateAbility, b: CandidateAbility): PairInfo {
+  let row = pairInfoCache.get(a);
+  const hit = row?.get(b);
+  if (hit) return hit;
+  const strict = isStrictSupersetPair(a.key, b.key);
+  const pen = strict ? 0 : overlapPenalty(a, b);
+  const info: PairInfo = { strict, pen, comp: !strict && pen === 0 && complementaryTriggers(a, b) };
+  if (!row) { row = new Map(); pairInfoCache.set(a, row); }
+  row.set(b, info);
+  let rev = pairInfoCache.get(b);
+  if (!rev) { rev = new Map(); pairInfoCache.set(b, rev); }
+  rev.set(a, info);
+  return info;
+}
+
+/**
+ * Score of one player's full stack: slot scores, minus effect-overlap penalties, plus pair synergies
+ * (see abilitySynergy.ts).
+ */
+export function scoreAbilityStack(p: RecommenderPlayer, items: StackItem[]): number {
+  const n = items.length;
+  let total = 0;
+
+  const partialAdj: number[][] = Array.from({ length: n }, () => []);
+  const partialPen: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  const compPair: boolean[][] = Array.from({ length: n }, () => new Array<boolean>(n).fill(false));
+
+  for (let i = 0; i < n; i++) {
+    total += items[i].base;
+    for (let j = i + 1; j < n; j++) {
+      const info = pairInfo(items[i].c, items[j].c);
+      if (info.strict) {
+        total -= 65;
+      } else if (info.pen > 0) {
+        partialAdj[i].push(j);
+        partialAdj[j].push(i);
+        partialPen[i][j] = info.pen;
+        partialPen[j][i] = info.pen;
+      } else {
+        compPair[i][j] = info.comp;
+        compPair[j][i] = info.comp;
+      }
+    }
+  }
+
+  // Score non-superset partial overlaps per connected component using the worst single-snap
+  // overlap (subset of abilities in the component with no complementary triggers between them),
+  // so e.g. Red Zone Threat overlapping 3 mutually exclusive route elites isn't triple-counted.
+  const seen = new Array<boolean>(n).fill(false);
+  for (let start = 0; start < n; start++) {
+    if (seen[start] || partialAdj[start].length === 0) continue;
+    const comp: number[] = [];
+    const stack = [start];
+    seen[start] = true;
+    while (stack.length) {
+      const u = stack.pop()!;
+      comp.push(u);
+      for (const v of partialAdj[u]) {
+        if (!seen[v]) {
+          seen[v] = true;
+          stack.push(v);
+        }
+      }
+    }
+    const m = comp.length;
+    let maxSnapPen = 0;
+    for (let mask = 3; mask < (1 << m); mask++) {
+      if ((mask & (mask - 1)) === 0) continue; // need >= 2 abilities
+      let validSnap = true;
+      let snapPen = 0;
+      for (let a = 0; a < m && validSnap; a++) {
+        if (!(mask & (1 << a))) continue;
+        for (let b = a + 1; b < m; b++) {
+          if (!(mask & (1 << b))) continue;
+          if (compPair[comp[a]][comp[b]]) { validSnap = false; break; }
+          snapPen += partialPen[comp[a]][comp[b]];
+        }
+      }
+      if (validSnap && snapPen > maxSnapPen) maxSnapPen = snapPen;
+    }
+    total -= maxSnapPen;
+  }
+
+  // Pair synergies (Double Or Nothing + Instant Rebate, Fearless + a Deadeye, ...)
+  total += stackSynergyTotal(stackEntries(items), p.pos, staminaReliefFactor(p.stamina));
+  return total;
+}
+
 /**
  * Exact best slot assignment for one player, given:
  * - `fixed`: pre-assigned slotN -> abilityKey (from user locks)
  * - `requiredLimited`: set of limited ability keys awarded to this player (must be placed if possible)
- * - `allowedLimited`: set of limited ability keys allowed on this player (only `requiredLimited` + locked ones)
+ * - `excludedKeys`: non-limited keys that must not be used on this player
  */
-function solvePlayerSlots(
+export function solvePlayerSlots(
   p: RecommenderPlayer,
   controls: PlannerControls,
   fixed: Map<number, string>,
@@ -452,140 +591,141 @@ function solvePlayerSlots(
   const freeSlots = openSlots.filter((n) => !fixedValid.has(n));
   const reqKeys = [...requiredLimited].filter((k) => !usedFixedKeys.has(k) && byKey.has(k));
 
-  // Precompute top candidate lists per free slot:
-  // Always include any requiredLimited candidates eligible for that slot, plus top K non-limited candidates
-  // (plus stamina synergy companions like Instant Rebate / B.O.G.O. whenever Double Or Nothing is in play).
-  const hasDoN = requiredLimited.has("doubleornothing")
-    || usedFixedKeys.has("doubleornothing")
-    || p.candidates.some((c) => c.key === "doubleornothing" && !c.limitRuleId && !excludedKeys?.has("doubleornothing"));
-  const synergyKeepKeys = hasDoN ? new Set(["instantrebate", "bogo"]) : null;
-  const maxSynergyBound = hasDoN ? (p.pos === "DT" ? 34 : 22) : 0;
-
-  const MAX_PER_SLOT = freeSlots.length >= 4 ? 7 : 10;
-  const perSlot: Map<number, { c: CandidateAbility; base: number }[]> = new Map();
+  // Gather the per-slot options: every requiredLimited candidate eligible for that slot, plus the
+  // non-limited candidates that may be recommended here.
+  const sf = staminaReliefFactor(p.stamina);
+  type Opt = { c: CandidateAbility; base: number; partners: { key: string; v: number }[] };
+  const reqBySlot = new Map<number, Opt[]>();
+  const freeBySlot = new Map<number, Opt[]>();
+  const usableKeys = new Set<string>([...usedFixedKeys, ...reqKeys]);
   for (const slotN of freeSlots) {
-    const reqHere: { c: CandidateAbility; base: number }[] = [];
-    const freeHere: { c: CandidateAbility; base: number }[] = [];
+    const reqHere: Opt[] = [];
+    const freeHere: Opt[] = [];
     for (const c of p.candidates) {
       if (usedFixedKeys.has(c.key)) continue;
       if (!c.slotTiers[slotN]) continue;
       const base = candidateSlotScore(p, slotN, c, controls);
-      if (requiredLimited.has(c.key)) reqHere.push({ c, base });
-      else if (!c.limitRuleId && !excludedKeys?.has(c.key) && isRecommendedPositionAllowed(c.key, p.pos, c.triggers, p.slotCb)) freeHere.push({ c, base });
-    }
-    freeHere.sort((a, b) => b.base - a.base || a.c.key.localeCompare(b.c.key));
-    const topFree = freeHere.slice(0, MAX_PER_SLOT);
-    if (synergyKeepKeys) {
-      const topSet = new Set(topFree.map((x) => x.c.key));
-      for (const item of freeHere) {
-        if (synergyKeepKeys.has(item.c.key) && !topSet.has(item.c.key)) topFree.push(item);
+      if (requiredLimited.has(c.key)) reqHere.push({ c, base, partners: [] });
+      else if (!c.limitRuleId && !excludedKeys?.has(c.key) && isAutoPickAllowed(c, p)) {
+        freeHere.push({ c, base, partners: [] });
+        usableKeys.add(c.key);
       }
     }
-    perSlot.set(slotN, [...reqHere, ...topFree]);
+    freeHere.sort((a, b) => b.base - a.base || a.c.key.localeCompare(b.c.key));
+    reqBySlot.set(slotN, reqHere);
+    freeBySlot.set(slotN, freeHere);
+  }
+
+  // Positive synergy partners that this player can actually use (fixed, required or free candidates),
+  // with the largest value each pair can reach (best first). They drive both the candidate cutoff and
+  // the search bound.
+  type Partner = { key: string; v: number };
+  const partnerCache = new Map<string, Partner[]>();
+  const partnersOf = (key: string): Partner[] => {
+    let list = partnerCache.get(key);
+    if (!list) {
+      list = [];
+      for (const e of synergyEdges(key)) {
+        const v = synergyMaxValue(e.rule, p.pos, sf);
+        if (v > 0 && e.partner !== key && usableKeys.has(e.partner)) list.push({ key: e.partner, v });
+      }
+      list.sort((a, b) => b.v - a.v);
+      partnerCache.set(key, list);
+    }
+    return list;
+  };
+
+  // Keep the top K non-limited candidates per slot, plus any candidate that has a synergy partner
+  // among this player's usable candidates (so a good pair is never cut by the cutoff). A partner is
+  // dropped only if even with its best possible synergy it cannot reach the weakest top-K candidate.
+  const MAX_PER_SLOT = freeSlots.length >= 4 ? 7 : 10;
+  const perSlot: Map<number, Opt[]> = new Map();
+  for (const slotN of freeSlots) {
+    const freeHere = freeBySlot.get(slotN)!;
+    const floor = freeHere.length >= MAX_PER_SLOT ? freeHere[MAX_PER_SLOT - 1].base : -Infinity;
+    const kept = freeHere.filter((o, i) => {
+      if (i < MAX_PER_SLOT) return true;
+      const partners = partnersOf(o.c.key);
+      if (!partners.length) return false;
+      let reach = o.base;
+      for (let k = 0; k < partners.length && k < freeSlots.length - 1; k++) reach += partners[k].v;
+      return reach >= floor;
+    });
+    perSlot.set(slotN, [...reqBySlot.get(slotN)!, ...kept]);
   }
 
   // Order free slots from fewest options to most options so constrained slots (like XF or Slot 3) resolve fast.
   const orderedSlots = [...freeSlots].sort((a, b) => (perSlot.get(a)?.length ?? 0) - (perSlot.get(b)?.length ?? 0));
 
+  // Search tables keyed by a small integer per ability, so the bound below stays cheap.
+  const keyIdx = new Map<string, number>();
+  const idOf = (key: string) => {
+    let id = keyIdx.get(key);
+    if (id === undefined) { id = keyIdx.size; keyIdx.set(key, id); }
+    return id;
+  };
+  for (const k of usedFixedKeys) idOf(k);
+  type PoolOpt = { c: CandidateAbility; base: number; id: number; partners: { id: number; v: number }[]; req: boolean };
+  const pools: PoolOpt[][] = orderedSlots.map((n) => (perSlot.get(n) ?? []).map((o) => ({
+    c: o.c, base: o.base, id: idOf(o.c.key), partners: [] as { id: number; v: number }[], req: requiredLimited.has(o.c.key),
+  })));
+  for (const list of pools) {
+    for (const o of list) o.partners = partnersOf(o.c.key).map((pr) => ({ id: idOf(pr.key), v: pr.v }));
+  }
+  const nKeys = keyIdx.size;
+  const poolHas = pools.map((list) => {
+    const has = new Array<boolean>(nKeys).fill(false);
+    for (const o of list) has[o.id] = true;
+    return has;
+  });
+  const used = new Array<boolean>(nKeys).fill(false);
+  for (const k of usedFixedKeys) used[idOf(k)] = true;
+  const keyBest = new Array<number>(nKeys).fill(0);
+  const bestValues: number[] = [];
+
   let bestScore = -Infinity;
   let bestMap = new Map<number, string>();
   let bestReqPlaced = -1;
 
-  const chosen: { slotN: number; c: CandidateAbility; base: number }[] = [];
+  const chosen: StackItem[] = [];
   for (const [slotN, c] of fixedValid) {
     chosen.push({ slotN, c, base: candidateSlotScore(p, slotN, c, controls) });
   }
-  const usedKeys = new Set<string>(usedFixedKeys);
 
-  // Upper bound on remaining slots for branch-and-bound pruning
-  const slotMax = orderedSlots.map((n) => {
-    const list = perSlot.get(n);
-    return list?.length ? Math.max(...list.map((x) => x.base)) : 0;
-  });
-  const suffixMax = new Array<number>(orderedSlots.length + 1).fill(0);
-  for (let i = orderedSlots.length - 1; i >= 0; i--) suffixMax[i] = suffixMax[i + 1] + Math.max(0, slotMax[i]);
-
-  function scoreStack(items: { slotN: number; c: CandidateAbility; base: number }[]): number {
-    const n = items.length;
-    let total = 0;
-    let hasDonInStack = false;
-    let hasIrInStack = false;
-    let hasBogoInStack = false;
-
-    const partialAdj: number[][] = Array.from({ length: n }, () => []);
-    const partialPen: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
-    const compPair: boolean[][] = Array.from({ length: n }, () => new Array<boolean>(n).fill(false));
-
-    for (let i = 0; i < n; i++) {
-      const k = items[i].c.key;
-      if (k === "doubleornothing") hasDonInStack = true;
-      else if (k === "instantrebate") hasIrInStack = true;
-      else if (k === "bogo") hasBogoInStack = true;
-      total += items[i].base;
-      for (let j = i + 1; j < n; j++) {
-        if (isStrictSupersetPair(items[i].c.key, items[j].c.key)) {
-          total -= 65;
-        } else {
-          const pen = overlapPenalty(items[i].c, items[j].c);
-          if (pen > 0) {
-            partialAdj[i].push(j);
-            partialAdj[j].push(i);
-            partialPen[i][j] = pen;
-            partialPen[j][i] = pen;
-          } else {
-            const comp = complementaryTriggers(items[i].c, items[j].c);
-            compPair[i][j] = comp;
-            compPair[j][i] = comp;
+  /**
+   * Upper bound on what the slots from `idx` on can still add. Admissible: it ignores every penalty,
+   * counts each synergy pair at its best tiers, and takes the smaller of two relaxations:
+   * (1) every open slot takes its own best option, (2) the open slots take the best distinct abilities.
+   * A pair is counted on the later of its two abilities, so a partner counts for an option only if it is
+   * already chosen or can still sit in an earlier open slot (and only the best (j - idx) of those can).
+   */
+  function remainingBound(idx: number): number {
+    keyBest.fill(0);
+    let slotSum = 0;
+    for (let j = idx; j < pools.length; j++) {
+      let best = 0;
+      for (const o of pools[j]) {
+        if (used[o.id]) continue;
+        let g = o.base;
+        let room = j - idx;
+        for (const pr of o.partners) {
+          if (used[pr.id]) { g += pr.v; continue; }
+          if (room <= 0) continue;
+          for (let k = idx; k < j; k++) {
+            if (poolHas[k][pr.id]) { g += pr.v; room--; break; }
           }
         }
+        if (g > best) best = g;
+        if (g > keyBest[o.id]) keyBest[o.id] = g;
       }
+      slotSum += best;
     }
-
-    // Score non-superset partial overlaps per connected component using the worst single-snap
-    // overlap (subset of abilities in the component with no complementary triggers between them),
-    // so e.g. Red Zone Threat overlapping 3 mutually exclusive route elites isn't triple-counted.
-    const seen = new Array<boolean>(n).fill(false);
-    for (let start = 0; start < n; start++) {
-      if (seen[start] || partialAdj[start].length === 0) continue;
-      const comp: number[] = [];
-      const stack = [start];
-      seen[start] = true;
-      while (stack.length) {
-        const u = stack.pop()!;
-        comp.push(u);
-        for (const v of partialAdj[u]) {
-          if (!seen[v]) {
-            seen[v] = true;
-            stack.push(v);
-          }
-        }
-      }
-      const m = comp.length;
-      let maxSnapPen = 0;
-      for (let mask = 3; mask < (1 << m); mask++) {
-        if ((mask & (mask - 1)) === 0) continue; // need >= 2 abilities
-        let validSnap = true;
-        let snapPen = 0;
-        for (let a = 0; a < m && validSnap; a++) {
-          if (!(mask & (1 << a))) continue;
-          for (let b = a + 1; b < m; b++) {
-            if (!(mask & (1 << b))) continue;
-            if (compPair[comp[a]][comp[b]]) { validSnap = false; break; }
-            snapPen += partialPen[comp[a]][comp[b]];
-          }
-        }
-        if (validSnap && snapPen > maxSnapPen) maxSnapPen = snapPen;
-      }
-      total -= maxSnapPen;
-    }
-
-    // Pair synergy: Double Or Nothing spends 2x pass-rush stamina per move; DTs especially need
-    // Instant Rebate (or B.O.G.O. as fallback) to refund pass-rush points and avoid burning out.
-    if (hasDonInStack) {
-      if (hasIrInStack) total += p.pos === "DT" ? 34 : 22;
-      else if (hasBogoInStack) total += p.pos === "DT" ? 12 : 8;
-    }
-    return total;
+    bestValues.length = 0;
+    for (const v of keyBest) if (v > 0) bestValues.push(v);
+    bestValues.sort((a, b) => b - a);
+    let distinctSum = 0;
+    for (let i = 0; i < bestValues.length && i < pools.length - idx; i++) distinctSum += bestValues[i];
+    return Math.min(slotSum, distinctSum);
   }
 
   function dfs(idx: number, reqPlaced: number, optimisticSoFar: number) {
@@ -594,7 +734,7 @@ function solvePlayerSlots(
     if (reqPlaced + Math.min(reqRemaining, orderedSlots.length - idx) < bestReqPlaced) return;
 
     if (idx === orderedSlots.length) {
-      const sc = scoreStack(chosen);
+      const sc = scoreAbilityStack(p, chosen);
       if (reqPlaced > bestReqPlaced || (reqPlaced === bestReqPlaced && sc > bestScore)) {
         bestReqPlaced = reqPlaced;
         bestScore = sc;
@@ -603,22 +743,23 @@ function solvePlayerSlots(
       return;
     }
 
-    if (reqPlaced === bestReqPlaced && reqRemaining === 0 && optimisticSoFar + suffixMax[idx] + maxSynergyBound <= bestScore) {
+    if (reqPlaced === bestReqPlaced && reqRemaining === 0 && optimisticSoFar + remainingBound(idx) <= bestScore + 1e-9) {
       return;
     }
 
     const slotN = orderedSlots[idx];
-    const opts = perSlot.get(slotN) || [];
     let triedAny = false;
 
-    for (const opt of opts) {
-      if (usedKeys.has(opt.c.key)) continue;
+    for (const opt of pools[idx]) {
+      if (used[opt.id]) continue;
       triedAny = true;
-      usedKeys.add(opt.c.key);
+      let gain = opt.base;
+      for (const pr of opt.partners) if (used[pr.id]) gain += pr.v;
+      used[opt.id] = true;
       chosen.push({ slotN, c: opt.c, base: opt.base });
-      dfs(idx + 1, reqPlaced + (requiredLimited.has(opt.c.key) ? 1 : 0), optimisticSoFar + opt.base);
+      dfs(idx + 1, reqPlaced + (opt.req ? 1 : 0), optimisticSoFar + gain);
       chosen.pop();
-      usedKeys.delete(opt.c.key);
+      used[opt.id] = false;
     }
 
     // Also allow leaving slot empty if no legal option fit
@@ -627,8 +768,19 @@ function solvePlayerSlots(
     }
   }
 
-  const fixedBase = chosen.reduce((a, x) => a + x.base, 0);
-  dfs(0, 0, fixedBase);
+  // Start from the locked abilities (their base scores and the synergy among them).
+  let fixedOptimistic = 0;
+  const fixedSoFar = new Set<string>();
+  for (const item of chosen) {
+    let g = item.base;
+    for (const e of synergyEdges(item.c.key)) {
+      const v = synergyMaxValue(e.rule, p.pos, sf);
+      if (v > 0 && fixedSoFar.has(e.partner)) g += v;
+    }
+    fixedSoFar.add(item.c.key);
+    fixedOptimistic += g;
+  }
+  dfs(0, 0, fixedOptimistic);
 
   const aligned = alignSlotsToCurrent(p, controls, fixedValid, bestMap, byKey);
   return { bySlot: aligned, score: Number.isFinite(bestScore) ? Math.round(bestScore * 10) / 10 : 0 };
@@ -834,7 +986,7 @@ export function recommendTeamAbilities(
 
         // Eligible candidates for this rule on this player
         const ruleCands = p.candidates.filter(
-          (c) => c.limitRuleId === rule.id && !lockedKeys.has(c.key) && isRecommendedPositionAllowed(c.key, p.pos, c.triggers, p.slotCb),
+          (c) => c.limitRuleId === rule.id && !lockedKeys.has(c.key) && isAutoPickAllowed(c, p),
         );
         if (!ruleCands.length) continue;
 
@@ -846,7 +998,7 @@ export function recommendTeamAbilities(
         const freeSlotCount = p.slots.filter((sl) => slotNodeByKey.has(`${p.id}:${sl.n}`)).length;
         // Count how many distinct OTHER limited rules this DT qualifies for (e.g. Inside Stuff + Interior Threat)
         const otherDtLimRules = p.pos === "DT"
-          ? new Set(p.candidates.filter((x) => x.limitRuleId && x.key !== "doubleornothing" && isRecommendedPositionAllowed(x.key, p.pos, x.triggers, p.slotCb)).map((x) => x.limitRuleId)).size
+          ? new Set(p.candidates.filter((x) => x.limitRuleId && x.key !== "doubleornothing" && isAutoPickAllowed(x, p)).map((x) => x.limitRuleId)).size
           : 0;
         const canPairInstantRebate = Boolean(cMap.get("instantrebate"))
           && freeSlotCount >= 2
@@ -1047,7 +1199,7 @@ export function recommendTeamAbilities(
     for (const c of p.candidates) {
       if (c.limitRuleId !== rule.id) continue;
       if (lockedKeys.has(c.key) || excludeKeys.has(c.key)) continue;
-      if (!isRecommendedPositionAllowed(c.key, p.pos, c.triggers, p.slotCb)) continue;
+      if (!isAutoPickAllowed(c, p)) continue;
       for (const sn of freeSlots) {
         const st = c.slotTiers[sn];
         if (!st) continue;
@@ -1259,6 +1411,167 @@ export function recommendTeamAbilities(
   }
 
   const excludedByPlayer = new Map<number, Set<string>>();
+
+  // 2a (post-Stage-2). Synergy pass. Stage 1 and 1b move limited abilities one at a time, so they
+  //     cannot see that two limited abilities (e.g. Double Or Nothing + Pass Committed) or a limited
+  //     ability and a non-limited partner (e.g. Double Or Nothing + Extra Credit) are worth more on one
+  //     player. Try moving a limited ability to a teammate, or swapping two, and keep the move only when
+  //     the priority-weighted sum of both real stack scores rises by a clear margin AND synergy is part
+  //     of the gain. Never changes how many limited abilities are deployed or breaks quotas, locks,
+  //     starters-only, position rules, strict-superset splits, tiers, or the LB Lurker / Center Linchpin picks.
+  {
+    const SYNERGY_MARGIN = 4;
+    const MAX_SYNERGY_MOVES = 12;
+    const solveCache = new Map<string, PlayerAssignment>();
+    const solveWith = (q: RecommenderPlayer, keys: Set<string>): PlayerAssignment => {
+      const ck = `${q.id}|${[...keys].sort().join(",")}`;
+      let r = solveCache.get(ck);
+      if (!r) {
+        r = solvePlayerSlots(q, controls, fixedByPlayer.get(q.id) || new Map(), keys);
+        solveCache.set(ck, r);
+      }
+      return r;
+    };
+    const tierOf = (q: RecommenderPlayer, assign: PlayerAssignment, key: string): TierName | undefined => {
+      for (const [sn, k] of assign.bySlot) if (k === key) return playerByCandKey.get(q.id)?.get(key)?.slotTiers[sn]?.tier;
+      return undefined;
+    };
+    const synergyOf = (q: RecommenderPlayer, assign: PlayerAssignment): number => {
+      const cMap = playerByCandKey.get(q.id)!;
+      const entries = [...assign.bySlot].map(([sn, key]) => ({ key, tier: cMap.get(key)?.slotTiers[sn]?.tier }));
+      return stackSynergyTotal(entries, q.pos, staminaReliefFactor(q.stamina));
+    };
+    const isLockedPreference = (q: RecommenderPlayer, key: string) =>
+      LURKER_KEYS.has(key) && LB_POS.has(q.pos) && q.starter;
+    const losesPreference = (q: RecommenderPlayer, before: PlayerAssignment, after: PlayerAssignment): boolean => {
+      const had = new Set(before.bySlot.values());
+      const has = new Set(after.bySlot.values());
+      if (q.pos === "C" && had.has("linchpin") && !has.has("linchpin")) return true;
+      if (q.starter && LB_POS.has(q.pos)) {
+        for (const k of LURKER_KEYS) if (had.has(k) && !has.has(k)) return true;
+      }
+      return false;
+    };
+    /** True when `key` has a positive synergy partner this player holds or could be given. */
+    const hasPartnerOnPlayer = (q: RecommenderPlayer, key: string, held: Set<string>): boolean => {
+      const cMap = playerByCandKey.get(q.id)!;
+      for (const e of synergyEdges(key)) {
+        if (synergyMaxValue(e.rule, q.pos, 1) <= 0) continue;
+        const pc = cMap.get(e.partner);
+        if (!pc) continue;
+        if (held.has(e.partner)) return true;
+        if (!pc.limitRuleId && isAutoPickAllowed(pc, q)) return true;
+      }
+      return false;
+    };
+    const ruleCandidatesOn = (q: RecommenderPlayer, rule: LimitRuleInput) =>
+      q.candidates.filter((c) => c.limitRuleId === rule.id && isAutoPickAllowed(c, q));
+    const holdsRule = (q: RecommenderPlayer, keys: Set<string>, rule: LimitRuleInput) =>
+      [...keys, ...(fixedByPlayer.get(q.id)?.values() ?? [])].some((ek) => rule.keys.includes(ek));
+
+    for (let iter = 0; iter < MAX_SYNERGY_MOVES; iter++) {
+      let bestMove: { gain: number; apply: () => void } | null = null;
+
+      // moves: ability `key` goes from `from` to `to` as `keyAfter`
+      const consider = (
+        p: RecommenderPlayer, pNew: Set<string>, q: RecommenderPlayer, qNew: Set<string>,
+        moves: { from: RecommenderPlayer; key: string; to: RecommenderPlayer; keyAfter: string }[],
+      ) => {
+        const pSet = assignedLimited.get(p.id)!, qSet = assignedLimited.get(q.id)!;
+        if (!canFitLimitedKeys(p, pNew) || !canFitLimitedKeys(q, qNew)) return;
+        const strictBefore = limitedOverlapCost(p, pSet).strict + limitedOverlapCost(q, qSet).strict;
+        const strictAfter = limitedOverlapCost(p, pNew).strict + limitedOverlapCost(q, qNew).strict;
+        if (strictAfter > strictBefore) return;
+
+        const pCur = currentAssign.get(p.id)!, qCur = currentAssign.get(q.id)!;
+        const pAfter = solveWith(p, pNew), qAfter = solveWith(q, qNew);
+        const pPlaced = new Set(pAfter.bySlot.values()), qPlaced = new Set(qAfter.bySlot.values());
+        if (![...pNew].every((k) => pPlaced.has(k)) || ![...qNew].every((k) => qPlaced.has(k))) return;
+        if (losesPreference(p, pCur, pAfter) || losesPreference(q, qCur, qAfter)) return;
+        for (const mv of moves) {
+          const before = tierOf(mv.from, currentAssign.get(mv.from.id)!, mv.key);
+          const after = tierOf(mv.to, mv.to.id === p.id ? pAfter : qAfter, mv.keyAfter);
+          if (!before || !after || (TIER_RANK[after] || 0) < (TIER_RANK[before] || 0)) return;
+        }
+
+        const gain = p.priority * (pAfter.score - pCur.score) + q.priority * (qAfter.score - qCur.score);
+        const synGain = p.priority * (synergyOf(p, pAfter) - synergyOf(p, pCur))
+          + q.priority * (synergyOf(q, qAfter) - synergyOf(q, qCur));
+        if (gain < SYNERGY_MARGIN || synGain <= 0) return;
+        if (!bestMove || gain > bestMove.gain) {
+          bestMove = {
+            gain,
+            apply: () => {
+              assignedLimited.set(p.id, pNew);
+              assignedLimited.set(q.id, qNew);
+              currentAssign.set(p.id, pAfter);
+              currentAssign.set(q.id, qAfter);
+            },
+          };
+        }
+      };
+
+      for (const p of input.players) {
+        const pSet = assignedLimited.get(p.id)!;
+        const pCur = currentAssign.get(p.id)!;
+        for (const k of pSet) {
+          const ck = playerByCandKey.get(p.id)?.get(k);
+          const rule = ck?.limitRuleId ? ruleById.get(ck.limitRuleId) : undefined;
+          if (!ck || !rule || isLockedPreference(p, k) || !tierOf(p, pCur, k)) continue;
+
+          for (const q of input.players) {
+            if (q.id === p.id) continue;
+            if (controls.startersOnlyLimited && !q.starter) continue;
+            if (rule.perSide && q.side !== p.side) continue;
+            if (p.starter && !q.starter) continue;
+            const qSet = assignedLimited.get(q.id)!;
+            if (holdsRule(q, qSet, rule)) continue;
+            const qCur = currentAssign.get(q.id)!;
+
+            for (const cq of ruleCandidatesOn(q, rule)) {
+              const pWithout = new Set(pSet);
+              pWithout.delete(k);
+              const qWith = new Set(qSet);
+              qWith.add(cq.key);
+              const qHeld = new Set([...qWith, ...(fixedByPlayer.get(q.id)?.values() ?? [])]);
+
+              // Move k -> q
+              if (hasPartnerOnPlayer(q, cq.key, qHeld)) {
+                consider(p, pWithout, q, qWith, [{ from: p, key: k, to: q, keyAfter: cq.key }]);
+              }
+
+              // Swap: k -> q and one of q's limited abilities m -> p (same starter status only)
+              if (p.starter !== q.starter) continue;
+              for (const m of qSet) {
+                const cm = playerByCandKey.get(q.id)?.get(m);
+                const ruleM = cm?.limitRuleId ? ruleById.get(cm.limitRuleId) : undefined;
+                if (!cm || !ruleM || isLockedPreference(q, m) || !tierOf(q, qCur, m)) continue;
+                if (ruleM.perSide && q.side !== p.side) continue;
+                if (holdsRule(p, pWithout, ruleM)) continue;
+                const qSwap = new Set(qWith);
+                qSwap.delete(m);
+                const qSwapHeld = new Set([...qSwap, ...(fixedByPlayer.get(q.id)?.values() ?? [])]);
+                for (const cp of ruleCandidatesOn(p, ruleM)) {
+                  const pSwap = new Set(pWithout);
+                  pSwap.add(cp.key);
+                  const pSwapHeld = new Set([...pSwap, ...(fixedByPlayer.get(p.id)?.values() ?? [])]);
+                  if (!hasPartnerOnPlayer(q, cq.key, qSwapHeld) && !hasPartnerOnPlayer(p, cp.key, pSwapHeld)) continue;
+                  consider(p, pSwap, q, qSwap, [
+                    { from: p, key: k, to: q, keyAfter: cq.key },
+                    { from: q, key: m, to: p, keyAfter: cp.key },
+                  ]);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const chosenMove = bestMove as { gain: number; apply: () => void } | null;
+      if (!chosenMove) break;
+      chosenMove.apply();
+    }
+  }
 
   // 2b (post-Stage-2). A strong Gold non-limited ability beats a lower-tier (Silver/Bronze)
   //     limited ability on the same player. When that happens, drop the Silver/Bronze limited
@@ -1541,7 +1854,7 @@ export function recommendTeamAbilities(
 
           for (const ruleKey of rule.keys) {
             const qjCand = cMap.get(ruleKey);
-            if (!qjCand || !isRecommendedPositionAllowed(qjCand.key, p.pos, qjCand.triggers, p.slotCb)) continue;
+            if (!qjCand || !isAutoPickAllowed(qjCand, p)) continue;
             const hasGoldSlot = freeSlots.some((sn) => qjCand.slotTiers[sn]?.tier === "Gold");
             if (!hasGoldSlot) continue;
 
@@ -1617,7 +1930,7 @@ export function recommendTeamAbilities(
   }
 
   // 3d. Ensure at least one starting DL carries Defensive Rally whenever eligible in a free slot
-  //     (refreshes pass-rush points & composure for the ENTIRE defensive line on 3rd/4th downs).
+  //     (refreshes stamina/fatigue & composure for the ENTIRE defensive line on 3rd/4th downs).
   //     Prefers higher tier (Gold > Silver > Bronze) and smallest opportunity cost to the carrier's stack.
   const hasAnyDefensiveRally = input.players.some((p) =>
     [...currentAssign.get(p.id)!.bySlot.values()].includes("defensiverally"),
@@ -1661,7 +1974,20 @@ export function recommendTeamAbilities(
     const fixed = fixedByPlayer.get(p.id) || new Map();
     const byKey = new Map(p.candidates.map((c) => [c.key, c]));
 
-    const assignedKeys = new Set(assign.bySlot.values());
+    // Active positive pair synergies in the final stack, by ability key (strongest two per slot).
+    const pairReasons = new Map<string, { value: number; text: string }[]>();
+    const finalEntries = [...assign.bySlot].map(([sn, key]) => ({ key, tier: byKey.get(key)?.slotTiers[sn]?.tier }));
+    for (const syn of stackSynergies(finalEntries, p.pos, staminaReliefFactor(p.stamina))) {
+      if (syn.value <= 0) continue;
+      const ka = finalEntries[syn.aIndex].key, kb = finalEntries[syn.bIndex].key;
+      const titleA = byKey.get(ka)?.title ?? ka, titleB = byKey.get(kb)?.title ?? kb;
+      for (const [key, text] of [[ka, `Pairs with ${titleB} (${syn.rule.aWhy})`], [kb, `Pairs with ${titleA} (${syn.rule.bWhy})`]] as const) {
+        const list = pairReasons.get(key) || [];
+        list.push({ value: syn.value, text });
+        pairReasons.set(key, list);
+      }
+    }
+
     const slots: SlotRecommendation[] = p.slots.map((cur) => {
       const recKey = assign.bySlot.get(cur.n);
       const c = recKey ? byKey.get(recKey) : undefined;
@@ -1682,10 +2008,13 @@ export function recommendTeamAbilities(
       if (LURKER_KEYS.has(c.key) && LB_POS.has(p.pos)) reasons.push("Best on LB (user lurk animations)");
       if (c.key === "linchpin") reasons.push("Improves entire OL run blocking");
       if (c.key === "humanjoystick") reasons.push("Eliminates speed/accel/COD movement penalties");
-      if (c.key === "defensiverally") reasons.push("Refreshes entire DL pass-rush points on 3rd/4th down");
-      if ((c.key === "instantrebate" || c.key === "bogo") && assignedKeys.has("doubleornothing")) {
-        reasons.push("Pairs with Double Or Nothing (restores pass-rush stamina)");
+      if (c.key === "defensiverally") reasons.push("Refreshes entire DL stamina and fatigue on 3rd/4th down");
+      if (staysSharpBonus(c.key, st.tier, p.pos, p.awareness) > 0) reasons.push("Keeps his Awareness up when tired");
+      if (c.key === "doubleornothing" && tiresTooFastForDon(c.key, p.stamina)) {
+        reasons.push(`Rotate him: ${p.stamina} Stamina drains fast with this`);
       }
+      const pairs = pairReasons.get(c.key);
+      if (pairs) for (const pr of [...pairs].sort((a, b) => b.value - a.value).slice(0, 2)) reasons.push(pr.text);
       if (rule) reasons.push(`Limited ${rule.perSide ? `(${p.side} 1/${rule.max})` : `(roster 1/${rule.max})`}`);
       if (schemeBonus(c, p.side, controls) > 0) {
         const scName = p.side === "offense" ? controls.offenseScheme : controls.defenseScheme;
@@ -1791,6 +2120,7 @@ export function recommendTeamAbilities(
   // 6. Build Limited Ability Allocation Board (for interactive reassignment).
   const recByPlayerId = new Map(playerRecs.map((r) => [r.player.id, r]));
   const limited: LimitedAllocation[] = [];
+  const heldBack = new Set<string>();
   for (const rule of input.rules) {
     const scopes: ("offense" | "defense" | "roster")[] = rule.perSide ? ["offense", "defense"] : ["roster"];
     for (const scope of scopes) {
@@ -1855,6 +2185,9 @@ export function recommendTeamAbilities(
             blockedReason = "Starters-only filter active (only backups qualify)";
           } else if (rule.keys.every((k) => OPTIONAL_GOLD_ONLY_LIMITED.has(k))) {
             blockedReason = "Optional — only auto-suggested at Gold over a Bronze, empty, or low-meta Silver slot (pin to force)";
+          } else if (activeElig.every((ep) => tiresTooFastForDon(ep.abilityKey, recByPlayerId.get(ep.playerId)?.player.stamina))) {
+            blockedReason = `Held back: everyone eligible is under ${DON_MIN_STAMINA} Stamina and would tire too fast (pin to force)`;
+            heldBack.add(sk);
           } else if (droppedRedundant.has(sk)) {
             const info = droppedRedundant.get(sk)!;
             blockedReason = `Redundant — ${info.playerName} already holds ${info.supersetTitle}`;
@@ -1868,7 +2201,7 @@ export function recommendTeamAbilities(
               if (!pr) continue;
               const slotNums = new Set<number>();
               for (const c of pr.player.candidates) {
-                if (c.limitRuleId !== rule.id || !isRecommendedPositionAllowed(c.key, pr.player.pos, c.triggers, pr.player.slotCb)) continue;
+                if (c.limitRuleId !== rule.id || !isAutoPickAllowed(c, pr.player)) continue;
                 for (const snStr of Object.keys(c.slotTiers)) slotNums.add(Number(snStr));
               }
               const holders = [...slotNums]
@@ -1920,6 +2253,7 @@ export function recommendTeamAbilities(
       && l.eligiblePlayers.length > 0
       && !l.rule.keys.every((k) => OPTIONAL_GOLD_ONLY_LIMITED.has(k))
       && !outscoredByGold.has(l.scopeKey)
+      && !heldBack.has(l.scopeKey)
         ? l.rule.max
         : 0
     ),
