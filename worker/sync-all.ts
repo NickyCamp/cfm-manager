@@ -22,6 +22,7 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import { createClient } from "@supabase/supabase-js";
 import { blazeLogin, refreshToken, EaError, type EaToken } from "../src/lib/ea/client";
+import { pickBackups, type BackupRow } from "../src/lib/ea/backups";
 import { eaReason, LOGIN_RETRY_MS } from "../src/lib/ea/loginRetry";
 import { decryptJson, encryptJson } from "../src/lib/crypto";
 import { signWorkerCall } from "../src/lib/workerSig";
@@ -228,6 +229,15 @@ async function syncLeague(lg: League): Promise<string> {
   // Whose EA account pulls the league: the member who pressed Sync (their own connection) first, then the
   // league's main one. A member who isn't in the EA league, or whose login Madden refuses, just falls through.
   const candidates = [...CONNECTIONS.filter((id) => id !== lg.ea_connection_id), ...(lg.ea_connection_id ? [lg.ea_connection_id] : [])];
+  // Other members who left "backup for league syncs" on; tried only if the accounts above fail.
+  const backups = async () => {
+    const { data: members } = await db.from("league_members").select("user_id").eq("league_id", lg.id);
+    const { data, error } = await db.from("ea_connections").select("id, user_id, console")
+      .in("user_id", (members || []).map((m) => m.user_id)).eq("status", "ok").eq("backup_sync", true)
+      .order("updated_at", { ascending: false });
+    if (error) console.log(`[${lg.slug}] No backup accounts: ${error.message}`);
+    return pickBackups((data || []) as BackupRow[], candidates, lg.console);
+  };
   if (!candidates.length) { log("- **No EA account is linked to this league.** Someone in the league needs to connect EA again."); return finish("failed"); }
 
   class ConnectFail extends Error { constructor(m: string, public detail?: string) { super(m); } }
@@ -270,36 +280,42 @@ async function syncLeague(lg: League): Promise<string> {
 
   let used: Awaited<ReturnType<typeof connect>> | null = null;
   // Accounts whose sign-in still works but Madden refused: worth one more try after a short wait.
-  let retry: string[] = [];
+  const retry: string[] = [];
   const attempt = async (ids: string[]) => {
-    retry = [];
     for (let n = 0; n < ids.length; n++) {
       try {
         used = await connect(ids[n]);
         return;
       } catch (e) {
         const f = e as ConnectFail;
-        const more = n < ids.length - 1;
+        const next = n < ids.length - 1 ? " Trying another account." : "";
         const signedOut = f.message.startsWith("EA sign-in expired") || f.message.includes("was removed");
-        if (!signedOut) retry.push(ids[n]);
+        if (!signedOut && candidates.includes(ids[n])) retry.push(ids[n]);
         const reason = eaReason(f.detail);
         log(signedOut
-          ? `- **${f.message}**${more ? " Trying the league's main EA account instead." : ""}`
-          : `- **Couldn't reach the league${ids.length > 1 ? " with that EA account" : ""}:** ${f.message}${reason ? ` (EA returned ${reason}.)` : ""}${more ? " Trying the league's main EA account instead." : ""}`);
+          ? `- **${f.message}**${next}`
+          : `- **Couldn't reach the league${ids.length > 1 || !candidates.includes(ids[n]) ? " with that EA account" : ""}:** ${f.message}${reason ? ` (EA returned ${reason}.)` : ""}${next}`);
         if (f.detail) console.log(`[${lg.slug}] EA said: ${f.detail}`);
       }
     }
   };
   await attempt(candidates);
+  if (!used) {
+    const others = await backups();
+    if (others.length) {
+      log("- Trying a backup account.");
+      await attempt(others);
+    }
+  }
   if (!used && retry.length) {
     log(`- Waiting ${LOGIN_RETRY_MS / 1000} seconds, then trying once more.`);
     await new Promise((res) => setTimeout(res, LOGIN_RETRY_MS));
-    await attempt(retry);
+    await attempt([...retry]);
     if (used) log("- The second try worked.");
   }
   if (!used) return finish("failed");
   const { conn, tok, s, hub } = used as Awaited<ReturnType<typeof connect>>;
-  if (conn.id !== lg.ea_connection_id) log(`- Synced with ${conn.persona_name}'s EA account (the member who asked).`);
+  if (conn.id !== lg.ea_connection_id) log(`- Synced with ${conn.persona_name}'s EA account (${CONNECTIONS.includes(conn.id) ? "the member who asked" : "backup"}).`);
 
   const { key: syncKey, label } = leagueKey(hub);
   log(`- League: ${label}.`);

@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { currentUser, supabaseAdmin } from "@/lib/supabase/server";
 import { CONSOLE_LABEL } from "@/lib/ea/constants";
 import { syncStatusText } from "@/lib/format";
+import { BackupSync } from "./BackupSync";
 import { RemoveLeague } from "./RemoveLeague";
 
 export const metadata: Metadata = { title: "My leagues" };
@@ -22,6 +23,9 @@ export default async function Dashboard() {
 
   type Row = { role: string; leagues: { slug: string; name: string; console: string; last_sync_status: string | null; last_synced_at: string | null } };
   const rows = ((memberships || []) as unknown as Row[]).filter((m) => m.leagues);
+
+  // Null until migration 0016 has run, or with no EA account connected: the setting is hidden.
+  const { data: conns } = await admin.from("ea_connections").select("backup_sync").eq("user_id", user.id);
 
   return (
     <main className="page">
@@ -52,6 +56,7 @@ export default async function Dashboard() {
                 </div>
               ))}
             </div>
+            {conns?.length ? <BackupSync initial={conns.every((c) => c.backup_sync)} /> : null}
             <Link className="btn btn-primary" href="/connect">Add another league</Link>
           </>
         )}
