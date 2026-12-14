@@ -2187,8 +2187,8 @@ async function economyCmd(i: Interaction, lg: LinkedLeague): Promise<string> {
 
 // /sync (Nick, 2026-11-16): the site's "Sync now" from Discord. Same full pull and the same 15-minute
 // cooldown per league (requestSync), so it can't be spammed between the site and the bot. The reply is
-// public so the chat sees it, then edited when the run finishes (the worker usually takes 2-4 min; the
-// interactions route allows 300 s, so we wait up to ~4.5 min and otherwise leave it at "started").
+// public so the chat sees it, then edited when the run finishes (a large league takes over 5 min; the
+// interactions route allows 600 s, so we wait up to ~9.5 min and otherwise leave it at "started").
 async function syncCmd(i: Interaction, lg: LinkedLeague, base: string): Promise<Message> {
   const who = i.member?.user || i.user;
   const name = who ? who.global_name || who.username : "someone";
@@ -2205,12 +2205,12 @@ async function syncCmd(i: Interaction, lg: LinkedLeague, base: string): Promise<
     return reply("Couldn't start the sync. Try again in a few minutes.", false);
   }
   const startedAt = Date.now();
-  const started = `🔄 **${lg.name}** sync started by ${name}. Pulling from EA, usually 2–4 minutes…`;
+  const started = `🔄 **${lg.name}** sync started by ${name}. Pulling from EA, usually 2–6 minutes…`;
   return {
     content: started,
     followUp: async () => {
       const db = admin2();
-      const deadline = startedAt + 270_000;
+      const deadline = startedAt + 570_000;
       while (Date.now() < deadline) {
         await new Promise((res) => setTimeout(res, 15_000));
         const { data: run } = await db.from("sync_runs").select("started_at, finished_at, result")

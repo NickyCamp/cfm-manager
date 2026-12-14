@@ -14,6 +14,7 @@ export default async function ConnectPage() {
       <div className="wrap narrow">
         <h1>Add a league</h1>
         <p>Use the EA account linked to the console you play Madden on.</p>
+        <p>Your login also works as a backup for syncing your leagues if the usual account can&apos;t sign in. You can turn that off on the My leagues page.</p>
         <ConnectWizard eaSignInUrl={EA_SIGN_IN_URL} />
       </div>
     </main>
