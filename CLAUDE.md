@@ -22,6 +22,9 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   - Goal:
   - Read: (files)
   - Done when: (a check that can be run or seen)
+- Run at most 3 workers at once, and fewer for image-heavy work (each video
+  still costs a lot): 8 at once hit the 5-hour limit and stopped them all.
+  A worker stopped by a limit doesn't restart: resume it with SendMessage.
 - Before accepting any output, run its check yourself. If it fails, send it
   back with the failure. If a Haiku worker fails the same check twice, give
   the job to engineer. Never pass on a worker's report unchecked.
@@ -45,7 +48,9 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 ## Checks
 - `npm test`
 - `npx tsc --noEmit`
-- `npm run lint` (warnings exist; add no errors)
+- `npx eslint src scripts tests` (warnings exist; add no errors). Scratch
+  scripts go in `.tmp/` (excluded in .git/info/exclude); plain `npm run lint`
+  also lints them.
 
 ## Project rules
 - Never push to main. Branch, open a PR, and merge only when Nick says
