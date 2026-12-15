@@ -12,8 +12,8 @@ import { updateLeagueSettings } from "@/lib/leagueSettings";
 import type { Game, LeagueData, Team } from "@/lib/league/types";
 import { BRAND, hexColor, tidy, type Embed } from "./api";
 import { leagueBySlug } from "./links";
-import { matchupImageUrl } from "./cardLink";
-import { dc, isGone, sleep } from "./rest";
+import type { gamePicture } from "./pictures";
+import { dc, dcWithFiles, isGone, sleep } from "./rest";
 import { withLeagueLock } from "./lock";
 import type { GameChannel, GameChannels } from "./gameChannels";
 import { readGameChannels } from "./gameChannels";
@@ -21,19 +21,22 @@ import { rename } from "./forceResult";
 
 export const CLOSE_AFTER_MS = 12 * 3_600_000;
 const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").replace(/\/$/, "");
+// The drawing code is loaded only when a picture is drawn (gameChannels.ts is imported by the admin page for its state helpers).
+const pictures = () => import("./pictures");
 const BUSY = "busy (someone is running /gamechannels); will try again on the next run";
 
 // ---------- the box score post ----------
 
-/** The box score as a picture: scoreboard, team stat bars and leaders (the /tws image for a finished game). */
-export function boxScoreEmbed(slug: string, d: LeagueData, g: Game, a: Team, h: Team): Embed {
+/** The box score as a picture: scoreboard, team stat bars and leaders (the /tws image for a finished game).
+ *  image: from gamePicture (attachment://matchup-<game>.png when drawn). The post is not edited later. */
+export function boxScoreEmbed(slug: string, d: LeagueData, g: Game, a: Team, h: Team, image: string): Embed {
   const winner = g.as === g.hs ? null : g.as > g.hs ? a : h;
   const tags = [g.simmed ? "sim" : "", g.forced ? `forced ${g.forced.kind}` : "", g.disconnect ? "disconnect" : ""].filter(Boolean);
   return {
     title: `Final: ${a.abbr} ${g.as}, ${h.abbr} ${g.hs}${tags.length ? ` (${tags.join(", ")})` : ""}`,
     url: `${APP_URL}/l/${slug}/games/${g.id}`,
     color: hexColor((winner || h).primary) || BRAND,
-    image: { url: matchupImageUrl(APP_URL, slug, g.id, d.pulledAt) },
+    image: { url: image },
     footer: { text: "Full box score on the site (title link)" },
   };
 }
@@ -59,15 +62,19 @@ async function renameToScore(gc: GameChannel): Promise<void> {
 }
 
 /** Posts the box score in a game channel and starts its 12-hour clock. Returns null, or why Discord refused. */
-export async function postBoxScore(slug: string, d: LeagueData, g: Game, gc: GameChannel): Promise<string | null> {
+export async function postBoxScore(slug: string, d: LeagueData, g: Game, gc: GameChannel, o: { leagueName?: string; riv?: Parameters<typeof gamePicture>[3]["riv"] } = {}): Promise<string | null> {
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   const a = teams.get(g.away), h = teams.get(g.home);
   if (!a || !h) return "teams not found";
   const closeAt = Math.floor((Date.now() + CLOSE_AFTER_MS) / 1000);
-  const r = await dc("POST", `/channels/${gc.channelId}/messages`, tidy({
+  // drawn here and uploaded with the post (a linked picture is what Discord dropped in a big league)
+  const pic = await (await pictures()).gamePicture(slug, d, g, { appUrl: APP_URL, leagueName: o.leagueName, riv: o.riv });
+  // If Discord refuses the upload (the bot can't attach files here) or it fails, the same post goes out with the signed link.
+  const post = (image: string) => tidy({
     content: `🏁 **Final.** This channel closes <t:${closeAt}:R> (<t:${closeAt}:f>).`,
-    embeds: [boxScoreEmbed(slug, d, g, a, h)],
-  }));
+    embeds: [boxScoreEmbed(slug, d, g, a, h, image)],
+  });
+  const r = await dcWithFiles("POST", `/channels/${gc.channelId}/messages`, post(pic.image), pic.files, () => post(pic.link()));
   if (!r.ok) return `Discord ${r.status}${r.data.message ? ` (${String(r.data.message)})` : ""}${r.data.errors ? ` ${JSON.stringify(r.data.errors).slice(0, 300)}` : ""}`;
   gc.final = true;
   gc.finalPostedAt = new Date().toISOString();
@@ -139,6 +146,8 @@ export async function gameChannelFinals(slug: string, withData = true): Promise<
       const d = await getLeagueData(slug);
       if (d) {
         const byId = new Map(d.games.map((g) => [String(g.id), g]));
+        // the rivalry strip's data, loaded once (and only if a box score is posted) for every picture in this pass
+        let riv: Parameters<typeof gamePicture>[3]["riv"] | undefined;
         for (const wk of Object.values(state.weeks)) {
           for (const [id, gc] of Object.entries(wk.games)) {
             const g = byId.get(id);
@@ -152,7 +161,8 @@ export async function gameChannelFinals(slug: string, withData = true): Promise<
               if (!gc.scoreName && a && h) { gc.scoreName = scoreChannelName(g, a, h); changed = true; }
               continue;
             }
-            const err = await postBoxScore(slug, d, g, gc);
+            if (riv === undefined) riv = await (await pictures()).sources.rivalries(slug).catch(() => null); // null (no data) is remembered too
+            const err = await postBoxScore(slug, d, g, gc, { leagueName: fresh?.name, riv });
             if (!err) { posted++; changed = true; }
             else {
               // channel deleted by hand: nothing to post in, so treat it as closed

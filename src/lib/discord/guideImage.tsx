@@ -5,7 +5,7 @@
 //   ladder — Option B: profit for the week → Ticket prize, every step to the 15,000 cap
 import { ImageResponse } from "next/og";
 import { cardFonts } from "./cardImage";
-import { DEFAULT_PRIZE_RULES, PRIZE_CURVES, prizeTable, type PrizeRules } from "@/lib/marketMode";
+import { DEFAULT_PRIZE_RULES, PRIZE_CURVES, prizeRulesOf, prizeTable, type PrizeRules } from "@/lib/marketMode";
 
 const W = 1000;
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
@@ -126,4 +126,31 @@ export async function renderFlow(mode: "tickets" | "prize" | "play", r: PrizeRul
     </Frame>
   );
   return new ImageResponse(node, { width: W, height, fonts: await cardFonts(), headers });
+}
+
+// ---------------------------------------------------------------- one chart from its link's query
+
+export type GuideChartKind = "flow" | "payout" | "ladder";
+export type GuideChartSpec = { k: GuideChartKind; mode: "tickets" | "prize" | "play"; cut: number; rules: PrizeRules };
+
+/** The chart a /api/discord/guide-chart?k=&m=&cut=&s=&cap=&cv=&top= link asks for (null: not a chart). Checked and defaulted. */
+export function guideChartFromParams(q: URLSearchParams): GuideChartSpec | null {
+  const k = q.get("k");
+  if (k !== "flow" && k !== "payout" && k !== "ladder") return null;
+  const mode = q.get("m") === "prize" ? "prize" : q.get("m") === "tickets" ? "tickets" : "play";
+  const cut = Math.max(0, Math.min(50, Number(q.get("cut")) || 0)) / 100;
+  // Option B rules from the link (/prizerules): weekly balance, cap, scale, top; checked and defaulted by prizeRulesOf
+  const rules = prizeRulesOf({ prizeRules: { start: Math.min(1_000_000, Number(q.get("s")) || 0) || undefined, cap: Math.min(1_000_000, Number(q.get("cap")) || 0) || undefined, curve: q.get("cv") || undefined, top: q.get("top") == null ? undefined : Number(q.get("top")) } });
+  return { k, mode, cut, rules };
+}
+
+export function renderGuideChart(s: GuideChartSpec) {
+  return s.k === "ladder" ? renderLadder(s.rules) : s.k === "payout" ? renderPayout(s.mode, s.cut) : renderFlow(s.mode, s.rules);
+}
+
+/** The chart a guide-chart link shows, drawn here (the route and the #how-it-works post draw it the same way). */
+export async function renderGuideChartLink(link: string): Promise<Response> {
+  const spec = guideChartFromParams(new URL(link).searchParams);
+  if (!spec) throw new Error(`not a guide chart link: ${link}`);
+  return renderGuideChart(spec);
 }

@@ -4,7 +4,7 @@
 // because Discord allows only 3 seconds for the first answer and the league
 // data may need loading.
 import { after, NextResponse } from "next/server";
-import { editOriginal, followUpPrivate, verifyDiscordRequest, type Message } from "@/lib/discord/api";
+import { editOriginal, followUpPrivate, messageFiles, verifyDiscordRequest, type Message } from "@/lib/discord/api";
 import { autocomplete, myBets, runCommand, type Interaction } from "@/lib/discord/handlers";
 import { loadAlertVideo } from "@/lib/discord/links";
 import { anyPlayerModal, anyPlayerPickModal, pickAnyPlayer, pickFromButton, type BetReply, cancelFromButton, otherAmountModal, payoutFromButton, placeAnyPlayer, placeFromModal, placeQuick, quoteReply, type ComponentInteraction } from "@/lib/discord/marketButtons";
@@ -202,8 +202,10 @@ export async function POST(req: Request) {
           new Promise<Message>((r) => setTimeout(() => r({ content: "That took too long. Try again in a minute." }), 100_000)),
         ]);
         // e.g. /cap showing a team under water plays the league's over-the-cap video.
-        const file = msg.file ?? (msg.video ? await loadAlertVideo(msg.video).catch(() => undefined) : undefined);
-        await editOriginal(i.application_id, i.token, msg, file);
+        // Pictures drawn here (msg.file / msg.files, one or several) go up with the reply; else the alert video.
+        const drawn = messageFiles(msg);
+        const files = drawn.length ? drawn : msg.video ? [await loadAlertVideo(msg.video).catch(() => undefined)].filter((f): f is NonNullable<typeof f> => Boolean(f)) : [];
+        await editOriginal(i.application_id, i.token, msg, files);
         // e.g. /sync: wait for the run to finish, then update the same reply.
         const next = msg.followUp ? await msg.followUp().catch(() => null) : null;
         if (next) await editOriginal(i.application_id, i.token, next);

@@ -168,6 +168,8 @@ export type PlayerAbilityRecView = {
   footer: Embed["footer"];
   /** Builds the picture's link from the version string (abilityRecVersion). Without it the embed has no image. */
   imageUrl?: (version: string) => string;
+  /** The model when the caller already built it from this same view (saves doing it twice). */
+  model?: AbilityRecModel;
 };
 
 /**
@@ -422,7 +424,7 @@ export function abilityRecModel(v: PlayerAbilityRecView): AbilityRecModel {
  * issue or standalone/scheme note. Normal/Star players get a short text reply with no picture.
  */
 export function playerAbilityRecEmbed(v: PlayerAbilityRecView): Embed {
-  const m = abilityRecModel(v);
+  const m = v.model ?? abilityRecModel(v);
   if (m.kind === "short") return m.embed;
 
   const xfText = m.xf ? ` · ${m.xf.active ? "Active" : "Bench"} XF #${m.xf.rank}${m.xf.active ? "/3" : ""}` : "";

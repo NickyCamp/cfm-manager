@@ -2,7 +2,7 @@
 // Markets protect against cheating (and against double dipping with the league store), and the league's
 // current caps and house rules with worked examples. One version per option (A: real Tickets, B: weekly
 // prizes, or plain play money), laid out as short fields with charts (src/lib/discord/guideImage.tsx,
-// served by /api/discord/guide-chart) so the rules read at a glance.
+// drawn and attached to the posts; /api/discord/guide-chart draws the same charts as the fallback link) so the rules read at a glance.
 // The numbers come from the league's settings each time, and messages are edited only when they change
 // (every sync, /marketupdate, /betcap, /economy, /marketmode, and the site's admin panel / setup page).
 import { createHash } from "node:crypto";
@@ -12,22 +12,32 @@ import { DEFAULT_PRIZE_RULES, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeFor, pr
 import { BRAND, type Embed } from "./api";
 
 export type GuideInput = { slug: string; appUrl: string; tickets: boolean; caps: BetCaps; eco: Economy; mode?: MarketMode; prizeRules?: PrizeRules };
-export type GuideEntry = { key: string; embed: Embed };
+/** chart: the entry's picture is drawn when it is posted or edited and attached to the message as `filename`
+ *  (embed image attachment://<filename>); `embed.image.url` stays the link to the chart route, the fallback when drawing fails. */
+export type GuideEntry = { key: string; embed: Embed; chart?: { filename: string } };
 
 const pct = (x: number) => `${Math.round(x * 1000) / 10}%`;
 const whole = (n: number) => Math.round(n).toLocaleString("en-US");
 const C = { blue: 0x3e8bff, green: 0x2fd69c, gold: 0xffb547, red: 0xff4d63, purple: 0x6d4dff };
 const f = (name: string, value: string, inline = true) => ({ name, value, inline });
 
-const chart = (g: GuideInput, k: "flow" | "payout" | "ladder", mode: MarketMode, eco: Economy) => {
+/** The link to a guide chart (the fallback image; the post's own copy is drawn from this same link, so the two always match). */
+export const guideChartImageUrl = (g: GuideInput, k: "flow" | "payout" | "ladder", mode: MarketMode, eco: Economy) => {
   const r = g.prizeRules ?? DEFAULT_PRIZE_RULES;
   const rules = mode === "prize" ? `&s=${r.start}&cap=${r.cap}&cv=${r.curve}&top=${r.top}` : "";
-  return { url: `${g.appUrl}/api/discord/guide-chart?k=${k}&m=${mode}&cut=${Math.round(eco.cut * 100)}${rules}&v=4` };
+  return `${g.appUrl}/api/discord/guide-chart?k=${k}&m=${mode}&cut=${Math.round(eco.cut * 100)}${rules}&v=4`;
+};
+const chart = (g: GuideInput, k: "flow" | "payout" | "ladder", mode: MarketMode, eco: Economy) => ({ url: guideChartImageUrl(g, k, mode, eco) });
+
+/** Marks the entries whose picture comes from the guide-chart route, so the poster draws and attaches it. */
+const withChart = (e: GuideEntry): GuideEntry => {
+  const k = /\/api\/discord\/guide-chart\?k=(\w+)/.exec(e.embed.image?.url ?? "")?.[1];
+  return k ? { ...e, chart: { filename: `guide-${k}.png` } } : e;
 };
 
 export function guideEntries(g: GuideInput): GuideEntry[] {
   const mode: MarketMode = g.mode ?? (g.tickets ? "tickets" : "play");
-  return mode === "prize" ? prizeGuide(g) : ticketsGuide(g, mode);
+  return (mode === "prize" ? prizeGuide(g) : ticketsGuide(g, mode)).map(withChart);
 }
 
 /** Option A (real Tickets) and plain play money. */
@@ -271,4 +281,7 @@ function prizeGuide(g: GuideInput): GuideEntry[] {
   return out;
 }
 
-export const guideSig = (e: GuideEntry) => createHash("sha1").update(JSON.stringify(e.embed)).digest("base64url").slice(0, 12);
+/** What the message shows, to edit it only when that changed. The chart link carries every input the picture is drawn from
+ *  (and a version), so a changed chart changes this too; "attached" marks the move from linked to attached pictures,
+ *  so messages posted with a link get edited once to carry the file. */
+export const guideSig = (e: GuideEntry) => createHash("sha1").update(JSON.stringify(e.chart ? [e.embed, "attached"] : e.embed)).digest("base64url").slice(0, 12);

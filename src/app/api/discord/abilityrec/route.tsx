@@ -11,7 +11,7 @@ import { lineupRecModel, type LineupPartId } from "@/lib/discord/lineupRec";
 import { renderLineupRec } from "@/lib/discord/lineupRecImage";
 import { lineupFilterParam, parseLineupFilter } from "@/lib/league/lineupView";
 import { getLeagueDataWithNicknames as getLeagueData } from "@/lib/nicknameStore";
-import { leagueAuditRules, loadCycleLeagueSources } from "@/lib/league/load";
+import { abilityRecInputs } from "@/lib/discord/pictures";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -34,10 +34,7 @@ export async function GET(req: Request) {
     const d = await getLeagueData(slug);
     const team = d?.teams.find((t) => t.id === teamId);
     if (!d || !team) return new Response("Not found", { status: 404 });
-    const [rules, cycleSources] = await Promise.all([
-      leagueAuditRules(slug).catch(() => undefined),
-      loadCycleLeagueSources(slug, d).catch(() => undefined),
-    ]);
+    const { rules, cycleSources } = await abilityRecInputs(slug, d);
     const model = lineupRecModel({ d, team, filter, slug, rules, cycleSources, scheme, url: (path = "") => path });
     return (await renderLineupRec(model, part as LineupPartId)) ?? new Response("Not found", { status: 404 });
   }
@@ -49,10 +46,7 @@ export async function GET(req: Request) {
   const d = await getLeagueData(slug);
   const p = d?.players.find((x) => x.id === id);
   if (!d || !p) return new Response("Not found", { status: 404 });
-  const [rules, cycleSources] = await Promise.all([
-    leagueAuditRules(slug).catch(() => undefined),
-    loadCycleLeagueSources(slug, d).catch(() => undefined),
-  ]);
+  const { rules, cycleSources } = await abilityRecInputs(slug, d);
   const model = abilityRecModel({ d, p, slug, rules, cycleSources, scheme, url: (path = "") => path, footer: undefined });
   if (model.kind !== "full") return new Response("Not found", { status: 404 });
   return renderAbilityRec(slug, model, p);

@@ -32,6 +32,7 @@ export type Message = {
   video?: AlertVideo;  // our tag: an alert video to attach to a command reply
   followUp?: () => Promise<Message | null>; // our tag: run after the reply is shown, then edit it again (/sync)
   file?: FileUpload;   // our tag: a picture drawn here and attached (embed image: attachment://<filename>)
+  files?: FileUpload[]; // our tag: several pictures (a team lineup is up to three), each with its own filename; wins over `file`
 };
 
 /** League events a server can attach a video to (/alertvideo). */
@@ -55,8 +56,8 @@ export const clip = (s: string, max: number) => (s.length <= max ? s : s.slice(0
 
 /** Keeps every embed within Discord's limits (fields ≤1024, description ≤4096, 25 fields). */
 export function tidy(msg: Message): Message {
-  const { event: _event, video: _video, followUp: _followUp, file: _file, ...m } = msg; // our own tags, not Discord's
-  void _event; void _video; void _followUp; void _file;
+  const { event: _event, video: _video, followUp: _followUp, file: _file, files: _files, ...m } = msg; // our own tags, not Discord's
+  void _event; void _video; void _followUp; void _file; void _files;
   return {
     ...m,
     // No pings unless a message opts in (e.g. the /notify advance post pings @everyone).
@@ -73,17 +74,24 @@ export function tidy(msg: Message): Message {
 
 export type FileUpload = { data: Buffer; filename: string; contentType: string };
 
-/** A JSON body, or multipart (payload_json + files[0]) when a file goes along. */
-function messageBody(payload: object, file?: FileUpload): { body: BodyInit; headers: Record<string, string> } {
-  if (!file) return { body: JSON.stringify(payload), headers: { "content-type": "application/json" } };
+/** The files a message carries: `files` (several pictures), else the single `file` (a picture or an alert video). */
+export function messageFiles(msg: Message): FileUpload[] {
+  return msg.files?.length ? msg.files : msg.file ? [msg.file] : [];
+}
+
+/** A JSON body, or multipart (payload_json + files[0..n]) when files go along. Each file gets an attachment id
+ *  (its position), so an embed can point at it with `attachment://<filename>`. Filenames must differ. */
+export function messageBody(payload: object, file?: FileUpload | FileUpload[]): { body: BodyInit; headers: Record<string, string> } {
+  const files = file ? (Array.isArray(file) ? file : [file]) : [];
+  if (!files.length) return { body: JSON.stringify(payload), headers: { "content-type": "application/json" } };
   const form = new FormData();
-  form.append("payload_json", JSON.stringify({ ...payload, attachments: [{ id: 0, filename: file.filename }] }));
-  form.append("files[0]", new Blob([new Uint8Array(file.data)], { type: file.contentType }), file.filename);
+  form.append("payload_json", JSON.stringify({ ...payload, attachments: files.map((f, id) => ({ id, filename: f.filename })) }));
+  files.forEach((f, id) => form.append(`files[${id}]`, new Blob([new Uint8Array(f.data)], { type: f.contentType }), f.filename));
   return { body: form, headers: {} };
 }
 
-/** Replaces the "thinking…" reply of a deferred interaction with the real answer, optionally with a file. */
-export async function editOriginal(appId: string, token: string, msg: Message, file?: FileUpload) {
+/** Replaces the "thinking…" reply of a deferred interaction with the real answer, optionally with file(s). */
+export async function editOriginal(appId: string, token: string, msg: Message, file?: FileUpload | FileUpload[]) {
   // The reply's visibility was fixed when it was deferred; edits can't change flags.
   // If Discord rate-limits us (429), wait as long as it asks and try again, so the "thinking…" message
   // doesn't stay forever (2026-12-11: every /player hung while Discord was blocking the app).
@@ -118,7 +126,7 @@ export async function followUpPrivate(appId: string, token: string, content: str
 
 /** Posts a message as the bot in a channel, optionally with a file (e.g. a video) attached.
  *  Needs DISCORD_BOT_TOKEN. Returns Discord's error text on failure. */
-export async function postToChannel(botToken: string, channelId: string, msg: Message, file?: FileUpload): Promise<string | null> {
+export async function postToChannel(botToken: string, channelId: string, msg: Message, file?: FileUpload | FileUpload[]): Promise<string | null> {
   let res: Response | null = null;
   for (let i = 0; i < 4; i++) {
     const { body, headers } = messageBody(tidy(msg), file);
