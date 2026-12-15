@@ -33,6 +33,9 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 ## Finding things
 - Code: use the codebase-memory search tools first, if connected, before
   reading whole files.
+- Before saying a feature doesn't exist, also search commit messages
+  (`git log --oneline -i --grep=<word>`) and the code for the words a user
+  would use ("30 days", "remove"), not only guessed field names.
 - Past notes: docs/private/notes/INDEX.md, if present. Read the index, then
   open only the notes the task needs. They are a snapshot from 2026-12-14
   and contain private details: never copy them into committed files.
