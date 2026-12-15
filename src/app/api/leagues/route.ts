@@ -92,7 +92,12 @@ export async function POST(req: Request) {
     .single();
   if (error || !league) return NextResponse.json({ error: `Couldn't create the league: ${error?.message}` }, { status: 500 });
 
-  await admin.from("league_members").insert({ league_id: league.id, user_id: user.id, role: "commissioner" });
+  const { error: memberError } = await admin.from("league_members").insert({ league_id: league.id, user_id: user.id, role: "commissioner" });
+  if (memberError) {
+    // Without the first member the league would be an orphan from birth: undo the create.
+    await admin.from("leagues").delete().eq("id", league.id);
+    return NextResponse.json({ error: `Couldn't create the league: ${memberError.message}` }, { status: 500 });
+  }
   const started = await triggerSync(league.slug).catch(() => false);
   return NextResponse.json({ slug: league.slug, joined: false, syncStarted: started });
 }

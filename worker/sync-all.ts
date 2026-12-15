@@ -27,6 +27,7 @@ import { eaReason, LOGIN_RETRY_MS } from "../src/lib/ea/loginRetry";
 import { decryptJson, encryptJson } from "../src/lib/crypto";
 import { signWorkerCall } from "../src/lib/workerSig";
 import { updateSettings } from "../src/lib/leagueSettingsCore";
+import { ORPHAN_DAYS, orphanStep } from "../src/lib/league/orphan";
 import { fullPull, getHub, leagueKey } from "./pull";
 import { buildLeagueData, mergeHistory } from "../src/lib/league/build";
 import { healRenumberedLog, remapLeagueTeams, teamIdMap } from "../src/lib/league/teamIds";
@@ -525,9 +526,9 @@ async function rebuildLeague(lg: League): Promise<string> {
 }
 
 // ---------- leagues everyone removed (Nick, 2026-11-14) ----------
-// "Remove" on the dashboard by the last member sets settings.orphanedAt. Orphaned leagues don't sync;
-// after 30 days with nobody adding it back, the league and all its files are deleted.
-const ORPHAN_DAYS = 30;
+// "Remove" on the dashboard by the last member sets settings.orphanedAt, and a league found with no members
+// gets it stamped here. Orphaned leagues don't sync; after 30 days with nobody adding it back, the league and
+// all its files are deleted.
 
 /** Every file path under a folder in a bucket, one level of subfolders deep. */
 async function filesUnder(bucket: string, prefix: string): Promise<string[]> {
@@ -544,19 +545,36 @@ async function filesUnder(bucket: string, prefix: string): Promise<string[]> {
   return out;
 }
 
-/** "skip" (still inside the 30 days), "deleted", "back" (someone rejoined) or null (not orphaned). */
+/** A message to log (the league is skipped this run), or null (not orphaned, or just cleared: sync as normal). */
 async function handleOrphan(lg: League): Promise<string | null> {
   const at = (lg.settings as { orphanedAt?: string } | null)?.orphanedAt;
-  if (!at) return null;
-  const { count } = await db.from("league_members").select("user_id", { count: "exact", head: true }).eq("league_id", lg.id);
-  if (count) {
+  const { count, error: countError } = await db.from("league_members").select("user_id", { count: "exact", head: true }).eq("league_id", lg.id);
+  const now = Date.now();
+  const step = orphanStep(at, countError || count == null ? null : count, now);
+  if (step.kind === "none") return null;
+  if (step.kind === "clear") {
     // Someone is a member again: the clock stops.
     const r = await updateSettings(db, lg.id, (s) => { if (!s.orphanedAt) return null; delete s.orphanedAt; return s; });
     if (r.settings) lg.settings = r.settings as League["settings"];
     return null;
   }
-  const due = new Date(new Date(at).getTime() + ORPHAN_DAYS * 86_400_000);
-  if (Date.now() < due.getTime()) return `no members since ${at.slice(0, 10)}, not syncing; deleted on ${due.toISOString().slice(0, 10)} unless someone adds it back`;
+  if (step.kind === "stamp") {
+    // Found with no members: start the 30 days.
+    const r = await updateSettings(db, lg.id, (s) => { if (s.orphanedAt) return null; s.orphanedAt = new Date(now).toISOString(); return s; });
+    if (!r.ok) return `couldn't start the delete clock: ${r.error ?? "unknown error"}`;
+    if (r.settings) lg.settings = r.settings as League["settings"];
+    const due = new Date(now + ORPHAN_DAYS * 86_400_000).toISOString().slice(0, 10);
+    return `no members, not syncing; deleted on ${due} unless someone adds it back`;
+  }
+  if (step.kind === "wait") return `no members since ${(at ?? "").slice(0, 10)}, not syncing; deleted on ${step.due} unless someone adds it back`;
+  // Delete only on a fresh read: the league may have been re-joined or re-stamped since the first look.
+  const skip = "orphan delete skipped: changed during the run";
+  const { data: fresh, error: freshError } = await db.from("leagues").select("settings").eq("id", lg.id).maybeSingle();
+  if (freshError || !fresh) return skip;
+  const { count: freshCount, error: freshCountError } = await db.from("league_members").select("user_id", { count: "exact", head: true }).eq("league_id", lg.id);
+  const freshAt = (fresh.settings as { orphanedAt?: string } | null)?.orphanedAt;
+  const recheck = orphanStep(freshAt, freshCountError || freshCount == null ? null : freshCount, Date.now());
+  if (recheck.kind !== "delete") return skip;
   const files = [
     ...(await filesUnder("league-data", lg.slug)).map((p) => ["league-data", p] as const),
     ...(await filesUnder("card-art", lg.slug)).map((p) => ["card-art", p] as const),
