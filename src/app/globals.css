@@ -2136,6 +2136,41 @@ h3 { font-weight: 700; letter-spacing: 0.01em; line-height: 1.1; font-size: 1.4r
   .abrec-tbl th:last-child, .abrec-tbl td:last-child { min-width: 150px; }
 }
 
+/* Team Abilities tab: team switcher, lineup panel. Flat plates; a change is a colored word, never color alone. */
+.abrec-team-sel { width: auto; min-width: 220px; max-width: 100%; }
+.abrec-switch { margin: 0; }
+.abrec-go { min-height: 36px; padding: 0 16px; font-size: 0.95rem; }
+.abrec-team-note { font-size: 0.85rem; }
+.abrec-card { scroll-margin-top: 72px; }
+.abrec-card:focus-visible { outline: 2px solid var(--field-text); outline-offset: 2px; }
+.abrec-lineup { display: grid; gap: 12px; }
+.abrec-lu-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.abrec-lu-row { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr); gap: 6px 14px; align-items: start; padding: 8px 0; border-top: 1px solid var(--line); }
+.abrec-lu-row:first-child { border-top: 0; }
+.abrec-lu-who a { color: var(--ink); text-decoration-color: var(--line); text-underline-offset: 3px; }
+.abrec-lu-who a:hover { color: var(--field-text); }
+.abrec-lu-who a:focus-visible { outline: 2px solid var(--field-text); outline-offset: 2px; border-radius: 2px; }
+.abrec-lu-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.abrec-lc { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--radius-chip); background: var(--rail); font-size: 0.88rem; min-width: 0; }
+.abrec-lc-keep { color: var(--ink-soft); background: transparent; }
+.abrec-lc-new { border-color: rgba(126,231,135,.5); }
+.abrec-lc-up { border-color: rgba(244,197,90,.5); }
+.abrec-lc-move { border-color: rgba(255,181,71,.5); }
+.abrec-lc-fix { border-color: rgba(255,122,133,.55); }
+.abrec-lc-t { font-weight: 600; overflow-wrap: anywhere; }
+.abrec-lc-w { font: 700 0.72rem var(--text); text-transform: uppercase; letter-spacing: 0.03em; padding: 1px 5px; border-radius: 3px; white-space: nowrap; }
+.abrec-lc-w-new { color: var(--ok); background: rgba(126,231,135,.12); }
+.abrec-lc-w-up { color: var(--arc); background: rgba(244,197,90,.12); }
+.abrec-lc-w-move { color: var(--warn); background: rgba(255,181,71,.12); }
+.abrec-lc-w-fix { color: var(--danger); background: rgba(255,122,133,.14); }
+.abrec-lu-sub { border-top: 1px solid var(--line); padding-top: 10px; }
+.abrec-lu-note { margin: 0; }
+.abrec-lu-hint { margin: 0; }
+@media (max-width: 640px) {
+  .abrec-lu-row { grid-template-columns: minmax(0, 1fr); }
+  .abrec-team-sel { width: 100%; }
+}
+
 /* ---------- holiday trim (seasonal) ---------- */
 .league-head::after { height: 10px; background: repeating-linear-gradient(135deg, #fdf6e9 0 10px, #c8252c 10px 20px); }
 .league-head::before { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .35;

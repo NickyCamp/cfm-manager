@@ -96,7 +96,7 @@ test("playabilityrec: registered in COMMANDS with player autocomplete and option
     | undefined;
   assert.ok(cmd, "playabilityrec should be in COMMANDS");
   const pOpt = cmd.options?.find((o) => o.name === "player");
-  assert.equal(pOpt?.required, true);
+  assert.equal(pOpt?.required, false, "a team can be picked instead of a player");
   assert.equal(pOpt?.autocomplete, true);
   const sOpt = cmd.options?.find((o) => o.name === "scheme");
   assert.equal(sOpt?.required, false);
@@ -374,5 +374,32 @@ test("playabilityrec: the top-tier message never shows next to a Bronze or Silve
   for (const p of [cbPlayer(), dtPlayer()]) {
     const m = full(abilityRecModel({ d: makeLeague([p]), p, slug: "ncl", url, footer, imageUrl }));
     if (m.upgrade?.allTop) assert.ok(m.rows.every((r) => !r.rec || !/Bronze|Silver/.test(r.rec.tier)));
+  }
+});
+
+test("help: every command's help embed fits Discord's limits (fields 1,024, values not clipped)", async () => {
+  const { TIPS } = await import("../src/lib/discord/help");
+  const { HELP_TOPICS } = await import("../src/lib/discord/helpTopics");
+  for (const [name, tip] of Object.entries(TIPS)) assert.ok(tip.length <= 1024, `the ${name} tip is ${tip.length} characters, over 1,024`);
+  assert.doesNotMatch(TIPS.playabilityrec, /—/);
+  const embeds = [
+    ...COMMANDS.map((c) => helpReply({ command: c.name }).embeds![0]),
+    ...HELP_TOPICS.map(([key]) => helpReply({ topic: key }).embeds![0]),
+    helpReply({}).embeds![0],
+  ];
+  assert.ok(embeds.length > 30);
+  for (const e of embeds) {
+    for (const f of e.fields ?? []) {
+      assert.ok(f.value.length <= 1024, `${e.title}: field "${f.name}" is ${f.value.length} characters`);
+      assert.ok(f.name.length <= 256 && f.value.length > 0);
+    }
+    assert.ok((e.fields?.length ?? 0) <= 25);
+    assert.ok((e.description ?? "").length <= 4096);
+    assert.ok((e.title ?? "").length <= 256);
+  }
+  // a tip is never clipped mid-sentence by the safety slice
+  for (const c of COMMANDS) {
+    const tip = TIPS[c.name];
+    if (tip) assert.equal(helpReply({ command: c.name }).embeds![0].fields!.find((f) => f.name === "Tip")!.value, tip);
   }
 });

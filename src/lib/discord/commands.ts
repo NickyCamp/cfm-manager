@@ -10,6 +10,7 @@ import { DISCORD_POS_GROUPS } from "./posGroups";
 import { AUDIT_KINDS } from "./audit";
 import { HELP_TOPICS } from "./helpTopics";
 import { SCHEME_CHOICES } from "./abilityRec";
+import { SHOW_CHOICES } from "./lineupRec";
 
 const SUB_COMMAND = 1, STRING = 3, CHANNEL = 7, INTEGER = 4, ATTACHMENT = 11, BOOLEAN = 5, USER = 6;
 const MANAGE_SERVER = String(1 << 5);
@@ -34,7 +35,7 @@ const STATS_BY = { type: STRING, name: "by", description: "Players (top 10, defa
 // /league's "more" box: the commands that don't have a box of their own (they read the player/team/week/year boxes).
 export const LEAGUE_MORE: [string, string][] = [
   ["standings", "Standings"], ["playoffs", "Playoff picture"], ["power", "Power rankings (team box for one team)"], ["scores", "Scores (week box)"], ["schedule", "Schedule (team or week box)"], ["cap", "League cap space (year box)"],
-  ["playabilityrec", "Player ability stack (player box)"], ["gamelog", "Game log (player box, year box)"], ["yearlog", "Stats by year (player box)"], ["rookie", "Top rookies (team, group, year boxes)"], ["expiring", "Expiring contracts (team box)"], ["funfact", "Fun fact (player or team box)"], ["pack", "Open a pack"],
+  ["playabilityrec", "Ability stack (player box) or team lineup (team box, group box)"], ["gamelog", "Game log (player box, year box)"], ["yearlog", "Stats by year (player box)"], ["rookie", "Top rookies (team, group, year boxes)"], ["expiring", "Expiring contracts (team box)"], ["funfact", "Fun fact (player or team box)"], ["pack", "Open a pack"],
   ["packs", "Pack leaderboard"], ["sync", "Sync now (pull from EA)"], ["info", "League info and links"],
 ];
 
@@ -92,10 +93,13 @@ const PLAIN = [
   { name: "player", description: "A player's ratings, contract and cap hit by year", ...ANYWHERE, options: [player] },
   {
     name: "playabilityrec",
-    description: "Recommended ability stack, league meta, counters, and XP/Store upgrade path for a player",
+    description: "Best ability stack for a player, or the whole lineup for a team, a side or a position group",
     ...ANYWHERE,
+    // A player gives his chart; a team gives its lineup (the show box narrows it). Both: the player wins.
     options: [
-      player,
+      { ...player, required: false, description: "One player's chart (start typing a name)" },
+      { ...team(false), description: "Or a team's lineup (start typing a team)" },
+      { type: STRING, name: "show", description: "With a team: the whole team (default), a side or one position group", required: false, choices: SHOW_CHOICES },
       { type: STRING, name: "scheme", description: "Optional scheme bias (Balanced by default)", required: false, choices: SCHEME_CHOICES },
     ],
   },

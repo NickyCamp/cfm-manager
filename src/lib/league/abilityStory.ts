@@ -5,13 +5,16 @@
 // ability that is a few rating points from its next tier is simulated by re-solving the player's slots
 // with those ratings raised, using the same pins and the same limited abilities as the recommendation.
 // A boost is reported only when the ability really ends up in (or moves up in) the re-solved stack.
+// The re-solve uses the same lineup bonuses the recommendation did (teammates' picks, lineupSynergy.ts), so a
+// boost never promises a stack the recommender would not pick. What a boost is measured against is the recommended
+// stack itself (keys and score), so the story can never disagree with the page about what is recommended.
 //
 // Mechanics text comes from the synergy rule table (abilitySynergy.ts). The Awareness note uses data-mined
 // College Football 27 behavior that may not carry over to Madden 27, so it is worded as an estimate.
 
 import {
-  isRecommendedPositionAllowed, playerLockedSlots, recommendedLimitedKeys, solvePlayerSlots, TEAM_UNIQUE_NON_LIMITED,
-  type CandidateAbility, type PlannerControls, type PlayerRecommendation, type RatingGap, type RecommenderPlayer,
+  exactStackScore, isRecommendedPositionAllowed, lineupContextFromTeam, lineupValueOf, playerLockedSlots, recommendedLimitedKeys, solvePlayerWithLineup, TEAM_UNIQUE_NON_LIMITED,
+  type CandidateAbility, type LineupContext, type PlannerControls, type PlayerRecommendation, type RatingGap, type RecommenderPlayer,
   type TeamRecommendation, type TierName,
 } from "./abilityRecommender";
 import {
@@ -237,6 +240,8 @@ type SimContext = {
   fixed: Map<number, string>;
   required: Set<string>;
   excluded: Set<string>;
+  /** The cross-player lineup context the recommender used for this player (undefined for non-starters). */
+  lineup: LineupContext | undefined;
   baselineKeys: Set<string>;
   baselineScore: number;
   /** Titles of the recommended stack, by key. */
@@ -244,21 +249,35 @@ type SimContext = {
   recKeys: Set<string>;
 };
 
+/** What the story measures boosts against: exported so a test can hold it equal to the recommendation. */
+export function storyBaseline(rec: PlayerRecommendation, team: TeamRecommendation, controls: PlannerControls): { keys: Set<string>; score: number } {
+  const c = simContext(rec, team, controls);
+  return { keys: c.baselineKeys, score: c.baselineScore };
+}
+
 function simContext(rec: PlayerRecommendation, team: TeamRecommendation, controls: PlannerControls): SimContext {
   const p = rec.player;
   const fixed = playerLockedSlots(p, controls);
   const required = recommendedLimitedKeys(rec);
-  // One holder per team for the team-wide abilities: a teammate who has one keeps it.
+  // One holder per team for the team-wide abilities: a teammate who has one keeps it, and its holder keeps his.
   const excluded = new Set<string>();
   const mine = new Set(rec.slots.map((s) => s.recommended?.key));
   const theirs = teammateKeys(rec, team);
-  for (const k of TEAM_UNIQUE_NON_LIMITED) if (theirs.has(k) && !mine.has(k)) excluded.add(k);
-  const base = solvePlayerSlots(p, controls, fixed, required, excluded);
+  for (const k of TEAM_UNIQUE_NON_LIMITED) {
+    if (theirs.has(k) && !mine.has(k)) excluded.add(k);
+    else if (mine.has(k)) required.add(k);
+  }
+  const lineup = lineupContextFromTeam(p, team, controls);
+  // The baseline IS the recommended stack, so a boost is only ever measured against what the page shows. Its score is
+  // the player's own score for those picks plus (for a starter) what they are worth to the lineup.
+  const recBySlot = new Map<number, string>();
+  for (const s of rec.slots) if (s.recommended) recBySlot.set(s.slotN, s.recommended.key);
+  const baselineScore = exactStackScore(p, controls, recBySlot) + (lineup ? lineupValueOf(p, recBySlot, lineup, controls) : 0);
   const recTitles = new Map<string, string>();
   for (const s of rec.slots) if (s.recommended) recTitles.set(s.recommended.key, s.recommended.title);
   return {
-    p, controls, fixed, required, excluded,
-    baselineKeys: new Set(base.bySlot.values()), baselineScore: base.score,
+    p, controls, fixed, required, excluded, lineup,
+    baselineKeys: new Set(recBySlot.values()), baselineScore,
     recTitles, recKeys: new Set(recTitles.keys()),
   };
 }
@@ -283,11 +302,11 @@ function simulate(ctx: SimContext, raises: Raise[], ratings: { stamina?: number;
     candidates: ctx.p.candidates.map((c) => swaps.get(c) ?? c),
   };
   const required = extraRequired ? new Set([...ctx.required, extraRequired]) : ctx.required;
-  const out = solvePlayerSlots(sim, ctx.controls, ctx.fixed, required, ctx.excluded);
+  const out = solvePlayerWithLineup(sim, ctx.controls, ctx.fixed, required, ctx.excluded, ctx.lineup);
   const bySlot = out.bySlot;
   return {
     keys: new Set(bySlot.values()),
-    score: out.score,
+    score: (out.exact ?? out.score) + (out.bonus ?? 0),
     tierOf: (key) => {
       for (const [n, k] of bySlot) if (k === key) return sim.candidates.find((c) => c.key === key)?.slotTiers[n]?.tier;
       return undefined;

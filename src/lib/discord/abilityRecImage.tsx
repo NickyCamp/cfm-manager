@@ -21,22 +21,22 @@ import { cardFonts } from "./cardImage";
 import { woffMetrics, wrapCount, type FontMetrics } from "./fontMetrics";
 
 export const W = 1000;
-const PAD = 28;
-const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", GOLD = "#ffd54a", SUB = "#cfd5ea";
-const GREEN = "#5fe6b5", AMBER = "#ffb547", BLUE = "#6ab7ff", TEAL = "#2de2d0", RED = "#ff7a85", VIOLET = "#b78bff";
+export const PAD = 28;
+export const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", GOLD = "#ffd54a", SUB = "#cfd5ea";
+export const GREEN = "#5fe6b5", AMBER = "#ffb547", BLUE = "#6ab7ff", TEAL = "#2de2d0", RED = "#ff7a85", VIOLET = "#b78bff";
 /** Room left at the bottom beyond the worked-out height. */
 const SLACK = 16;
 /** Smallest text in the picture (px). */
 export const MIN_TEXT = 24;
 
 // Table columns, left to right, adding up to the full inner width.
-const INNER = W - PAD * 2;
+export const INNER = W - PAD * 2;
 const COL = { slot: 92, now: 258, rec: 440, act: 154 };
 const CELL_PAD = 14;
 
-type Weight = 700 | 800;
+export type Weight = 700 | 800;
 export type Metrics = Record<Weight, FontMetrics>;
-type Blk = { h: number; node: ReactNode };
+export type Blk = { h: number; node: ReactNode };
 
 let metricsMemo: Promise<Metrics> | null = null;
 /** Glyph metrics of the two Barlow Condensed weights the picture uses (read once from the loaded fonts). */
@@ -64,12 +64,12 @@ export function safeText(m: Metrics, s: string): string {
   return out.replace(/\s+/g, " ").trim();
 }
 
-type Ctx = { m: Metrics };
+export type Ctx = { m: Metrics };
 
 // ---------------------------------------------------------------- building blocks
 
 /** A paragraph of `size` px text wrapped to `width` px. */
-function para(c: Ctx, text: string, o: { size: number; weight?: Weight; color?: string; width: number; lh?: number; upper?: boolean; spacing?: number; style?: Record<string, unknown> }): Blk {
+export function para(c: Ctx, text: string, o: { size: number; weight?: Weight; color?: string; width: number; lh?: number; upper?: boolean; spacing?: number; style?: Record<string, unknown> }): Blk {
   const { size, weight = 700, color = INK, width, lh = 1.2, upper, spacing } = o;
   const t = safeText(c.m, upper ? text.toUpperCase() : text);
   // letter spacing widens every glyph: measure as if the text were that much longer
@@ -80,12 +80,12 @@ function para(c: Ctx, text: string, o: { size: number; weight?: Weight; color?: 
   };
 }
 
-type ChipStyle = { bg: string; ink: string; border: string };
-const CHIP_SIZE = 26, CHIP_PAD = 10, CHIP_BORDER = 2, CHIP_LH = 1.15;
+export type ChipStyle = { bg: string; ink: string; border: string };
+export const CHIP_SIZE = 26, CHIP_PAD = 10, CHIP_BORDER = 2, CHIP_LH = 1.15;
 const CHIP_H = CHIP_SIZE * CHIP_LH + CHIP_BORDER * 2;
 
 /** A small label chip. Returns its width too, so rows of chips can be wrapped by hand. */
-function chip(c: Ctx, text: string, st: ChipStyle, size = CHIP_SIZE): Blk & { w: number } {
+export function chip(c: Ctx, text: string, st: ChipStyle, size = CHIP_SIZE): Blk & { w: number } {
   const t = safeText(c.m, text);
   const w = c.m[800].width(t, size) * 1.005 + CHIP_PAD * 2 + CHIP_BORDER * 2;
   return {
@@ -96,10 +96,10 @@ function chip(c: Ctx, text: string, st: ChipStyle, size = CHIP_SIZE): Blk & { w:
   };
 }
 
-const solid = (bg: string, ink: string): ChipStyle => ({ bg, ink, border: bg });
-const outline = (color: string): ChipStyle => ({ bg: "transparent", ink: color, border: color });
+export const solid = (bg: string, ink: string): ChipStyle => ({ bg, ink, border: bg });
+export const outline = (color: string): ChipStyle => ({ bg: "transparent", ink: color, border: color });
 
-const TIER_CHIP: Record<string, ChipStyle> = {
+export const TIER_CHIP: Record<string, ChipStyle> = {
   Bronze: solid("#cd7f32", "#1a0e03"),
   Silver: solid("#cfd6e4", "#10131c"),
   Gold: solid(GOLD, "#1a1406"),
@@ -118,7 +118,7 @@ const ACTION_CHIP: Record<string, ChipStyle> = {
 const tierChip = (c: Ctx, tier: string) => chip(c, tier, TIER_CHIP[tier] ?? outline(SOFT));
 
 /** Items laid out left to right and wrapped to `width`, like a flex row with wrap. */
-function flow(items: { w: number; h: number; node: ReactNode }[], width: number, colGap = 10, rowGap = 4): Blk {
+export function flow(items: { w: number; h: number; node: ReactNode }[], width: number, colGap = 10, rowGap = 4): Blk {
   let rows = 1, x = 0, rowH = 0, h = 0;
   for (const it of items) {
     if (x > 0 && x + colGap + it.w > width) { h += rowH + rowGap; rows++; x = 0; rowH = 0; }
@@ -133,7 +133,7 @@ function flow(items: { w: number; h: number; node: ReactNode }[], width: number,
   };
 }
 
-const stack = (blocks: Blk[], gap = 0): Blk => ({
+export const stack = (blocks: Blk[], gap = 0): Blk => ({
   h: blocks.reduce((a, b) => a + b.h, 0) + gap * Math.max(0, blocks.length - 1),
   node: <div style={{ display: "flex", flexDirection: "column", gap }}>{blocks.map((b, i) => <div key={i} style={{ display: "flex" }}>{b.node}</div>)}</div>,
 });
@@ -295,11 +295,11 @@ function lockedRow(c: Ctx, ovrs: number[]): Blk {
 
 // ---------------------------------------------------------------- panels
 
-const PANEL_PAD = 20, PANEL_BORDER = 1;
-const PANEL_IN = INNER - 2 * (PANEL_PAD + PANEL_BORDER);
+export const PANEL_PAD = 20, PANEL_BORDER = 1;
+export const PANEL_IN = INNER - 2 * (PANEL_PAD + PANEL_BORDER);
 const ROW_GAP = 8;
 
-function panel(c: Ctx, title: string, color: string, rows: Blk[]): Blk {
+export function panel(c: Ctx, title: string, color: string, rows: Blk[]): Blk {
   const head = para(c, title, { size: 30, weight: 800, color, width: PANEL_IN, lh: 1.1, upper: true, spacing: 1 });
   const body = stack(rows, ROW_GAP);
   const inner = stack([head, body], 10);
@@ -310,7 +310,7 @@ function panel(c: Ctx, title: string, color: string, rows: Blk[]): Blk {
 }
 
 /** A bullet row: a colored dot, then wrapped text. */
-function bullet(c: Ctx, text: string, color: string): Blk {
+export function bullet(c: Ctx, text: string, color: string): Blk {
   const TW = PANEL_IN - 26;
   const t = para(c, text, { size: 28, color: INK, width: TW, lh: 1.22 });
   return {

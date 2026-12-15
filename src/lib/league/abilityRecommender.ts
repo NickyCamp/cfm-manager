@@ -10,6 +10,10 @@
 // fast enough (<10 ms) to re-run live as the user changes scheme or locks picks.
 
 import {
+  LINEUP_KEYS, NO_XF_ABILITY, compareXf, evaluateLineup, linkWhy, groupLinks, makeLineupBonus,
+  type LineupBonus, type LineupLink, type LineupPick, type PairLink,
+} from "./lineupSynergy";
+import {
   DON_MIN_STAMINA, donStaminaAdjust, hasOppositeEffects, staminaReliefFactor, staysSharpBonus, stackSynergies, stackSynergyTotal, synergyEdges, synergyMaxValue, tiresTooFastForDon,
   type StackEntry,
 } from "./abilitySynergy";
@@ -197,6 +201,10 @@ export type TeamRecommendation = {
   activeXf: { offense: PlayerRecommendation[]; defense: PlayerRecommendation[] };
   benchXf: { offense: PlayerRecommendation[]; defense: PlayerRecommendation[] };
   lockWarnings: string[];
+  /** Cross-player links active in the recommended lineup (see lineupSynergy.ts), largest first. */
+  lineupLinks: LineupLink[];
+  /** Sum of the active links' values (what the lineup pass maximizes on top of the players' own scores). */
+  lineupTotal: number;
   summary: {
     totalPlayers: number;
     playersWithChanges: number;
@@ -460,10 +468,17 @@ export function candidateSlotScore(
 type PlayerAssignment = {
   /** slotN -> abilityKey */
   bySlot: Map<number, string>;
+  /** The player's own stack score (never includes lineup bonuses). */
   score: number;
+  /** The same score before rounding to 0.1, where the solver produced it (comparisons use this). */
+  exact?: number;
+  /** Lineup bonus of the picks when the solve was given one (0 otherwise). */
+  bonus?: number;
+  /** Set by a floored search that found nothing above its floor. */
+  none?: boolean;
 };
 
-type StackItem = { slotN: number; c: CandidateAbility; base: number };
+type StackItem = { slotN: number; c: CandidateAbility; base: number; bonus?: number };
 
 const stackEntries = (items: StackItem[]): StackEntry[] =>
   items.map((x) => ({ key: x.c.key, tier: x.c.slotTiers[x.slotN]?.tier }));
@@ -561,6 +576,14 @@ export function scoreAbilityStack(p: RecommenderPlayer, items: StackItem[]): num
 }
 
 /**
+ * Optional starting point for the search: `stack` is a stack already in hand and `score` its search total (own score
+ * plus bonuses, before rounding, less any slack). Only stacks that place more required abilities than `stack` does, or
+ * the same number with a search total above `score`, are recorded. When none does, the result has
+ * an empty `bySlot` and `none: true`. It makes the search prune hard; the caller already holds the stack to beat.
+ */
+export type SearchFloor = { score: number; stack: ReadonlyMap<number, string> };
+
+/**
  * Exact best slot assignment for one player, given:
  * - `fixed`: pre-assigned slotN -> abilityKey (from user locks)
  * - `requiredLimited`: set of limited ability keys awarded to this player (must be placed if possible)
@@ -572,9 +595,15 @@ export function solvePlayerSlots(
   fixed: Map<number, string>,
   requiredLimited: Set<string>,
   excludedKeys?: Set<string>,
+  lineupBonus?: LineupBonus,
+  floor?: SearchFloor,
 ): PlayerAssignment {
   const byKey = new Map(p.candidates.map((c) => [c.key, c]));
   const openSlots = p.slots.map((s) => s.n);
+  // What an ability is worth to the rest of the lineup (0 without teammates' picks). It is added to each
+  // option's base score, so the search bound below stays admissible.
+  const bonusOf = (c: CandidateAbility, slotN: number): number =>
+    lineupBonus ? lineupBonus(c.key, c.slotTiers[slotN]?.tier, slotN) : 0;
 
   // Separate XF slot (0) from numbered Superstar slots (1..5): XF abilities only go in slot 0.
   const fixedValid = new Map<number, CandidateAbility>();
@@ -594,7 +623,7 @@ export function solvePlayerSlots(
   // Gather the per-slot options: every requiredLimited candidate eligible for that slot, plus the
   // non-limited candidates that may be recommended here.
   const sf = staminaReliefFactor(p.stamina);
-  type Opt = { c: CandidateAbility; base: number; partners: { key: string; v: number }[] };
+  type Opt = { c: CandidateAbility; base: number; bonus: number; partners: { key: string; v: number }[] };
   const reqBySlot = new Map<number, Opt[]>();
   const freeBySlot = new Map<number, Opt[]>();
   const usableKeys = new Set<string>([...usedFixedKeys, ...reqKeys]);
@@ -604,10 +633,11 @@ export function solvePlayerSlots(
     for (const c of p.candidates) {
       if (usedFixedKeys.has(c.key)) continue;
       if (!c.slotTiers[slotN]) continue;
-      const base = candidateSlotScore(p, slotN, c, controls);
-      if (requiredLimited.has(c.key)) reqHere.push({ c, base, partners: [] });
+      const bonus = bonusOf(c, slotN);
+      const base = candidateSlotScore(p, slotN, c, controls) + bonus;
+      if (requiredLimited.has(c.key)) reqHere.push({ c, base, bonus, partners: [] });
       else if (!c.limitRuleId && !excludedKeys?.has(c.key) && isAutoPickAllowed(c, p)) {
-        freeHere.push({ c, base, partners: [] });
+        freeHere.push({ c, base, bonus, partners: [] });
         usableKeys.add(c.key);
       }
     }
@@ -665,9 +695,9 @@ export function solvePlayerSlots(
     return id;
   };
   for (const k of usedFixedKeys) idOf(k);
-  type PoolOpt = { c: CandidateAbility; base: number; id: number; partners: { id: number; v: number }[]; req: boolean };
+  type PoolOpt = { c: CandidateAbility; base: number; bonus: number; id: number; partners: { id: number; v: number }[]; req: boolean };
   const pools: PoolOpt[][] = orderedSlots.map((n) => (perSlot.get(n) ?? []).map((o) => ({
-    c: o.c, base: o.base, id: idOf(o.c.key), partners: [] as { id: number; v: number }[], req: requiredLimited.has(o.c.key),
+    c: o.c, base: o.base, bonus: o.bonus, id: idOf(o.c.key), partners: [] as { id: number; v: number }[], req: requiredLimited.has(o.c.key),
   })));
   for (const list of pools) {
     for (const o of list) o.partners = partnersOf(o.c.key).map((pr) => ({ id: idOf(pr.key), v: pr.v }));
@@ -683,13 +713,16 @@ export function solvePlayerSlots(
   const keyBest = new Array<number>(nKeys).fill(0);
   const bestValues: number[] = [];
 
-  let bestScore = -Infinity;
+  let bestScore = floor ? floor.score : -Infinity;
   let bestMap = new Map<number, string>();
-  let bestReqPlaced = -1;
+  const floorKeys = floor ? new Set(floor.stack.values()) : undefined;
+  let bestReqPlaced = floorKeys ? reqKeys.filter((k) => floorKeys.has(k)).length : -1;
+  let bestBonus = 0;
 
   const chosen: StackItem[] = [];
   for (const [slotN, c] of fixedValid) {
-    chosen.push({ slotN, c, base: candidateSlotScore(p, slotN, c, controls) });
+    const bonus = bonusOf(c, slotN);
+    chosen.push({ slotN, c, base: candidateSlotScore(p, slotN, c, controls) + bonus, bonus });
   }
 
   /**
@@ -738,12 +771,14 @@ export function solvePlayerSlots(
       if (reqPlaced > bestReqPlaced || (reqPlaced === bestReqPlaced && sc > bestScore)) {
         bestReqPlaced = reqPlaced;
         bestScore = sc;
+        bestBonus = lineupBonus ? chosen.reduce((a, x) => a + (x.bonus ?? 0), 0) : 0;
         bestMap = new Map(chosen.map((x) => [x.slotN, x.c.key]));
       }
       return;
     }
 
-    if (reqPlaced === bestReqPlaced && reqRemaining === 0 && optimisticSoFar + remainingBound(idx) <= bestScore + 1e-9) {
+    // Nothing below can place more required keys than the best so far, so only a higher score could win here
+    if (reqPlaced + Math.min(reqRemaining, orderedSlots.length - idx) <= bestReqPlaced && optimisticSoFar + remainingBound(idx) <= bestScore + 1e-9) {
       return;
     }
 
@@ -756,7 +791,7 @@ export function solvePlayerSlots(
       let gain = opt.base;
       for (const pr of opt.partners) if (used[pr.id]) gain += pr.v;
       used[opt.id] = true;
-      chosen.push({ slotN, c: opt.c, base: opt.base });
+      chosen.push({ slotN, c: opt.c, base: opt.base, bonus: opt.bonus });
       dfs(idx + 1, reqPlaced + (opt.req ? 1 : 0), optimisticSoFar + gain);
       chosen.pop();
       used[opt.id] = false;
@@ -782,8 +817,18 @@ export function solvePlayerSlots(
   }
   dfs(0, 0, fixedOptimistic);
 
-  const aligned = alignSlotsToCurrent(p, controls, fixedValid, bestMap, byKey);
-  return { bySlot: aligned, score: Number.isFinite(bestScore) ? Math.round(bestScore * 10) / 10 : 0 };
+  if (floor && !bestMap.size) return { bySlot: new Map(), score: 0, exact: 0, bonus: 0, none: true };
+
+  const aligned = alignSlotsToCurrent(p, controls, fixedValid, bestMap, byKey, bonusOf);
+  const exact = Number.isFinite(bestScore) ? bestScore - bestBonus : 0;
+  const score = Math.round(exact * 10) / 10;
+  if (!lineupBonus) return { bySlot: aligned, score, exact };
+  let bonus = 0;
+  for (const [slotN, key] of aligned) {
+    const c = byKey.get(key);
+    if (c) bonus += bonusOf(c, slotN);
+  }
+  return { bySlot: aligned, score, exact, bonus };
 }
 
 /**
@@ -797,6 +842,7 @@ function alignSlotsToCurrent(
   fixedValid: Map<number, CandidateAbility>,
   bySlot: Map<number, string>,
   byKey: Map<string, CandidateAbility>,
+  bonusOf: (c: CandidateAbility, slotN: number) => number,
 ): Map<number, string> {
   const freeSlots = p.slots.map((s) => s.n).filter((n) => !fixedValid.has(n));
   const movableKeys: string[] = [];
@@ -818,7 +864,7 @@ function alignSlotsToCurrent(
         .filter((n) => Boolean(c.slotTiers[n]))
         .map((n) => ({
           slotN: n,
-          score: candidateSlotScore(p, n, c, controls),
+          score: candidateSlotScore(p, n, c, controls) + bonusOf(c, n),
           sameSlot: curKeyBySlot.get(n) === key ? 1 : 0,
         }));
       return { key, opts };
@@ -838,7 +884,7 @@ function alignSlotsToCurrent(
   for (const [slotN, key] of bySlot) {
     if (fixedValid.has(slotN)) continue;
     const c = byKey.get(key)!;
-    bestScore += candidateSlotScore(p, slotN, c, controls);
+    bestScore += candidateSlotScore(p, slotN, c, controls) + bonusOf(c, slotN);
     if (curKeyBySlot.get(slotN) === key) bestSame++;
   }
   bestScore = Math.round(bestScore * 10) / 10;
@@ -878,6 +924,158 @@ function alignSlotsToCurrent(
   for (const [slotN, c] of fixedValid) merged.set(slotN, c.key);
   for (const [slotN, key] of bestAssign) merged.set(slotN, key);
   return merged;
+}
+
+// ---------------- lineup links (cross-player, see lineupSynergy.ts) ----------------
+
+/** The X-Factor ranking value a slot-0 pick has (same formula the Active X-Factor list sorts on). */
+const xfRankValue = (p: { priority: number; ovr: number }, slotScore: number) => p.priority * (p.ovr + slotScore * 0.6);
+
+/** One player's picks as lineup picks, ordered by slot. */
+function playerLineupPicks(p: RecommenderPlayer, bySlot: Map<number, string>, controls: PlannerControls): LineupPick[] {
+  const byKey = new Map(p.candidates.map((c) => [c.key, c]));
+  const out: LineupPick[] = [];
+  for (const [slotN, key] of [...bySlot].sort((a, b) => a[0] - b[0])) {
+    const c = byKey.get(key);
+    if (!c) continue;
+    out.push({
+      playerId: p.id, pos: p.pos, side: p.side, starter: p.starter, key,
+      tier: c.slotTiers[slotN]?.tier, ovr: p.ovr,
+      xfValue: p.dev === 3 && slotN === 0 ? xfRankValue(p, candidateSlotScore(p, 0, c, controls)) : undefined,
+    });
+  }
+  if (p.dev === 3 && !bySlot.has(0)) out.push(noXfPick(p));
+  return out;
+}
+
+/** A Dev 3 player with no slot-0 pick still ranks on the Active X-Factor board, by his rating alone. */
+const noXfPick = (p: RecommenderPlayer | PlayerRecommendation["player"]): LineupPick => ({
+  playerId: p.id, pos: p.pos, side: p.side, starter: p.starter, key: NO_XF_ABILITY, tier: undefined, ovr: p.ovr, xfValue: xfRankValue(p, 0),
+});
+
+/** The picks a finished recommendation makes, as lineup picks (what the lineup pass and abilityStory read). */
+export function lineupPicksFromRecs(recs: readonly PlayerRecommendation[]): LineupPick[] {
+  const out: LineupPick[] = [];
+  for (const r of recs) {
+    const p = r.player;
+    for (const s of [...r.slots].sort((a, b) => a.slotN - b.slotN)) {
+      if (!s.recommended) continue;
+      out.push({
+        playerId: p.id, pos: p.pos, side: p.side, starter: p.starter, key: s.recommended.key,
+        tier: s.recommended.tier, ovr: p.ovr,
+        xfValue: p.dev === 3 && s.slotN === 0 ? xfRankValue(p, s.recommended.score) : undefined,
+      });
+    }
+    if (p.dev === 3 && !r.slots.some((s) => s.slotN === 0 && s.recommended)) out.push(noXfPick(p));
+  }
+  return out;
+}
+
+/** What a player's lineup solve needs: his per-ability bonus and the picks of everyone else. */
+export type LineupContext = { bonus: LineupBonus; others: readonly LineupPick[] };
+
+/** Lineup context for one player given the other players' picks (undefined for non-starters). */
+function lineupContextFor(p: RecommenderPlayer, others: readonly LineupPick[], controls: PlannerControls): LineupContext | undefined {
+  const byKey = new Map(p.candidates.map((c) => [c.key, c]));
+  const xf = p.dev === 3
+    ? (key: string) => {
+      const c = byKey.get(key);
+      return c?.slotTiers[0] ? xfRankValue(p, candidateSlotScore(p, 0, c, controls)) : undefined;
+    }
+    : undefined;
+  const bonus = makeLineupBonus(p, others, xf);
+  return bonus ? { bonus, others } : undefined;
+}
+
+/** The lineup context abilityStory must use to re-solve a player the way the recommendation did. */
+export function lineupContextFromTeam(p: RecommenderPlayer, team: TeamRecommendation, controls: PlannerControls): LineupContext | undefined {
+  return lineupContextFor(p, lineupPicksFromRecs(team.players.filter((r) => r.player.id !== p.id)), controls);
+}
+
+/** What a starter's lineup bonuses depend on: the relevant picks of everyone else. */
+function lineupSignature(others: readonly LineupPick[]): string {
+  const parts: string[] = [];
+  for (const o of others) if ((o.starter && LINEUP_KEYS.has(o.key)) || o.xfValue !== undefined) parts.push(`${o.playerId}|${o.key}|${o.tier ?? ""}|${o.xfValue ?? ""}`);
+  return parts.join(";");
+}
+
+/** A floor sits this far below the stack it protects, so ties are still explored. */
+const FLOOR_SLACK = 1e-6;
+const byKeyTier = (p: RecommenderPlayer, key: string, slotN: number) => p.candidates.find((c) => c.key === key)?.slotTiers[slotN]?.tier;
+
+/** Lineup pass: at most this many sweeps over the starters. */
+const LINEUP_MAX_ROUNDS = 6;
+/** A link may cost a player at most this much of his own stack score: links decide between close options only. */
+export const LINEUP_MAX_OWN_LOSS = 6;
+
+const sameStack = (a: PlayerAssignment, b: PlayerAssignment) =>
+  a.bySlot.size === b.bySlot.size && [...a.bySlot].every(([sn, k]) => b.bySlot.get(sn) === k);
+
+function tierRanksOf(p: RecommenderPlayer, assign: PlayerAssignment): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const [sn, key] of assign.bySlot) {
+    const tier = p.candidates.find((c) => c.key === key)?.slotTiers[sn]?.tier;
+    m.set(key, tier ? (TIER_RANK[tier] || 0) : 0);
+  }
+  return m;
+}
+
+/** True when no kept ability falls a tier and every removed ability is replaced by one of the same or a higher tier. */
+function noTierLoss(p: RecommenderPlayer, before: PlayerAssignment, after: PlayerAssignment): boolean {
+  const a = tierRanksOf(p, before), b = tierRanksOf(p, after);
+  for (const [k, r] of a) if (b.has(k) && b.get(k)! < r) return false;
+  const removed = [...a].filter(([k]) => !b.has(k)).map(([, r]) => r).sort((x, y) => y - x);
+  const added = [...b].filter(([k]) => !a.has(k)).map(([, r]) => r).sort((x, y) => y - x);
+  return removed.every((r, i) => added[i] !== undefined && added[i] >= r);
+}
+
+/** A stack's own score, unrounded: the solver with every slot pinned to it. */
+export function exactStackScore(p: RecommenderPlayer, controls: PlannerControls, bySlot: Map<number, string>): number {
+  return solvePlayerSlots(p, controls, new Map(bySlot), new Set()).exact ?? 0;
+}
+
+/** What a stack's picks are worth to the lineup, exactly: the team's link total with them minus without. */
+export function lineupValueOf(p: RecommenderPlayer, bySlot: Map<number, string>, lineup: LineupContext, controls: PlannerControls): number {
+  return evaluateLineup([...lineup.others, ...playerLineupPicks(p, bySlot, controls)]).total - evaluateLineup(lineup.others).total;
+}
+
+/**
+ * Solve one player with his lineup bonus, but only let the links change a stack when they decide between close
+ * options and really help the team: no ability may go to a lower tier, his own score may not fall by more than
+ * LINEUP_MAX_OWN_LOSS below `plain`, and the lineup links (checked exactly, not through the solver's additive
+ * bonus) and the team total must both strictly rise, compared on unrounded scores. Otherwise the plain
+ * (bonus-free) answer stands. `plain` is that answer when the caller already has it: it is always the bonus-free
+ * stack, never a stack an earlier lineup step produced, so the cap holds against it however many rounds run.
+ * The result's `bonus` is the exact value of its picks to the lineup.
+ */
+export function solvePlayerWithLineup(
+  p: RecommenderPlayer,
+  controls: PlannerControls,
+  fixed: Map<number, string>,
+  required: Set<string>,
+  excluded: Set<string> | undefined,
+  lineup: LineupContext | undefined,
+  plain?: PlayerAssignment,
+): PlayerAssignment {
+  const base = plain ?? solvePlayerSlots(p, controls, fixed, required, excluded);
+  if (!lineup) return base;
+  const baseLinks = lineupValueOf(p, base.bySlot, lineup, controls);
+  const plainResult: PlayerAssignment = { ...base, bonus: baseLinks };
+  // Pocket Deadeye covers every receiver the area Deadeyes do (lineupSynergy.ts), so links never take it away
+  const keep = base.bySlot.size && [...base.bySlot.values()].includes("pocketdeadeye") && !required.has("pocketdeadeye")
+    ? new Set([...required, "pocketdeadeye"]) : required;
+  // The plain stack plus its links is the one to beat: the search only looks for stacks above it (ties included).
+  const baseExact = base.exact ?? exactStackScore(p, controls, base.bySlot);
+  let baseBonus = 0;
+  for (const [slotN, key] of base.bySlot) baseBonus += lineup.bonus(key, byKeyTier(p, key, slotN), slotN);
+  const next = solvePlayerSlots(p, controls, fixed, keep, excluded, lineup.bonus, { score: baseExact + baseBonus - FLOOR_SLACK, stack: base.bySlot });
+  const nextExact = next.exact ?? 0;
+  if (next.none || sameStack(base, next) || baseExact - nextExact > LINEUP_MAX_OWN_LOSS || !noTierLoss(p, base, next)) return plainResult;
+  const nextLinks = lineupValueOf(p, next.bySlot, lineup, controls);
+  if (nextLinks > baseLinks + 1e-6 && nextExact + nextLinks > baseExact + baseLinks + 1e-6) {
+    return { bySlot: next.bySlot, score: next.score, exact: nextExact, bonus: nextLinks };
+  }
+  return plainResult;
 }
 
 /**
@@ -1967,8 +2165,101 @@ export function recommendTeamAbilities(
     }
   }
 
+  // 3e. Lineup pass. Abilities on different starters can help each other (lineupSynergy.ts). Improve one
+  //     starter at a time: re-solve him with each ability's lineup bonus from his teammates' current picks,
+  //     and keep the change only if the team total (the players' own scores plus the lineup links) strictly
+  //     rises AND the link part itself rises, so it is the links that moved him. Limited abilities stay with
+  //     their holders (moving one would need the Stage 1b/2a swap logic; the links do not move them), pins
+  //     stay put, and a Defensive Rally / Threat Detector holder keeps his one team-wide copy. No change may
+  //     swap an ability for a lower tier or cost a player more than LINEUP_MAX_OWN_LOSS of his own score. Deterministic; stops when a sweep changes nothing.
+  const lineupPlayers = input.players
+    .filter((p) => p.starter)
+    .sort((a, b) => b.priority - a.priority || b.ovr - a.ovr || a.id - b.id);
+  if (lineupPlayers.length > 1) {
+    const picksNow = new Map<number, LineupPick[]>();
+    const picksOf = (p: RecommenderPlayer): LineupPick[] => {
+      let v = picksNow.get(p.id);
+      if (!v) { v = playerLineupPicks(p, currentAssign.get(p.id)!.bySlot, controls); picksNow.set(p.id, v); }
+      return v;
+    };
+    // Every step starts from the same plain stack (the one before this pass), never from an earlier lineup step.
+    // So a player's stack is a function of his teammates' current picks alone: the cap on what links may cost him
+    // holds against the plain stack however many rounds run, and a link a teammate later took away is dropped.
+    const startAssign = new Map(lineupPlayers.map((p) => [p.id, currentAssign.get(p.id)!]));
+    // A starter whose stack came out of a solve is skipped until the teammate picks that matter to him change.
+    const settledOn = new Map<number, string>();
+    for (let round = 0; round < LINEUP_MAX_ROUNDS; round++) {
+      let changed = false;
+      for (const p of lineupPlayers) {
+        const cur = currentAssign.get(p.id)!;
+        const start = startAssign.get(p.id)!;
+        const others: LineupPick[] = [];
+        for (const q of input.players) if (q.id !== p.id) others.push(...picksOf(q));
+        const sig = lineupSignature(others);
+        if (settledOn.get(p.id) === sig) continue;
+        const lineup = lineupContextFor(p, others, controls);
+        if (!lineup) continue;
+        // Nothing to gain unless an ability he does not hold (and may take) is worth something to the lineup
+        const mine = new Set(start.bySlot.values());
+        let anyBonus = false;
+        for (const c of p.candidates) {
+          if (mine.has(c.key) || c.limitRuleId || !isAutoPickAllowed(c, p)) continue;
+          for (const [snStr, st] of Object.entries(c.slotTiers)) {
+            if (lineup.bonus(c.key, st.tier, Number(snStr)) > 0) { anyBonus = true; break; }
+          }
+          if (anyBonus) break;
+        }
+        let target: PlayerAssignment = start;
+        let held = new Set<string>();
+        if (anyBonus) {
+          held = new Set<string>(assignedLimited.get(p.id)!);
+          const excluded = new Set<string>(excludedByPlayer.get(p.id) || []);
+          for (const uniqueKey of TEAM_UNIQUE_NON_LIMITED) {
+            if (mine.has(uniqueKey)) held.add(uniqueKey);
+            else if (input.players.some((q) => q.id !== p.id && [...currentAssign.get(q.id)!.bySlot.values()].includes(uniqueKey))) excluded.add(uniqueKey);
+          }
+          target = solvePlayerWithLineup(p, controls, fixedByPlayer.get(p.id) || new Map(), held, excluded, lineup, start);
+        }
+        settledOn.set(p.id, sig);
+        if (sameStack(cur, target)) continue;
+        const placed = new Set(target.bySlot.values());
+        if (![...held].every((k) => placed.has(k) || !mine.has(k))) continue;
+        currentAssign.set(p.id, { bySlot: target.bySlot, score: target.score });
+        picksNow.set(p.id, playerLineupPicks(p, target.bySlot, controls));
+        changed = true;
+      }
+      if (!changed) break;
+    }
+  }
+
   // 4. Build per-player recommendation details, diff vs current, and overlaps.
   const violatedPlayerIds = new Set(input.violations.flatMap((v) => v.playerIds));
+
+  // Cross-player links in the final lineup, and the one teammate reason each slot may show.
+  const titleByKey = new Map<string, string>();
+  for (const p of input.players) for (const c of p.candidates) if (!titleByKey.has(c.key)) titleByKey.set(c.key, c.title);
+  const titleOf = (key: string) => titleByKey.get(key) ?? key;
+  const nameById = new Map(input.players.map((p) => [p.id, p.name]));
+  const lineup = evaluateLineup(input.players.flatMap((p) => playerLineupPicks(p, currentAssign.get(p.id)!.bySlot, controls)));
+  const lineupLinks = groupLinks(lineup.links, titleOf);
+  const teammateReason = new Map<string, { value: number; text: string }>();
+  const offerReason = (playerId: number, key: string, value: number, text: string) => {
+    const id = `${playerId}:${key}`;
+    const cur = teammateReason.get(id);
+    if (!cur || value > cur.value || (value === cur.value && text < cur.text)) teammateReason.set(id, { value, text });
+  };
+  for (const l of lineup.links as PairLink[]) {
+    const gName = nameById.get(l.giver.playerId) ?? "a teammate", rName = nameById.get(l.receiver.playerId) ?? "a teammate";
+    const gTitle = titleOf(l.giver.key), rTitle = titleOf(l.receiver.key);
+    if (l.rule.kind === "spread") {
+      offerReason(l.giver.playerId, l.giver.key, l.value, `Works with ${rName}'s ${rTitle} (${linkWhy(l.rule, l.giver.key)})`);
+      offerReason(l.receiver.playerId, l.receiver.key, l.value, `Works with ${gName}'s ${gTitle} (${linkWhy(l.rule, l.giver.key)})`);
+    } else {
+      offerReason(l.giver.playerId, l.giver.key, l.value, `Helps ${rName}'s ${rTitle} (${linkWhy(l.rule, l.giver.key)})`);
+      offerReason(l.receiver.playerId, l.receiver.key, l.value, `Helped by ${gName}'s ${gTitle} (${linkWhy(l.rule, l.giver.key)})`);
+    }
+  }
+
   const playerRecs: PlayerRecommendation[] = input.players.map((p) => {
     const assign = currentAssign.get(p.id)!;
     const fixed = fixedByPlayer.get(p.id) || new Map();
@@ -2015,6 +2306,8 @@ export function recommendTeamAbilities(
       }
       const pairs = pairReasons.get(c.key);
       if (pairs) for (const pr of [...pairs].sort((a, b) => b.value - a.value).slice(0, 2)) reasons.push(pr.text);
+      const mate = teammateReason.get(`${p.id}:${c.key}`);
+      if (mate) reasons.push(mate.text);
       if (rule) reasons.push(`Limited ${rule.perSide ? `(${p.side} 1/${rule.max})` : `(roster 1/${rule.max})`}`);
       if (schemeBonus(c, p.side, controls) > 0) {
         const scName = p.side === "offense" ? controls.offenseScheme : controls.defenseScheme;
@@ -2101,13 +2394,9 @@ export function recommendTeamAbilities(
   const rankXf = (side: "offense" | "defense") => {
     const xfs = playerRecs
       .filter((r) => r.player.dev === 3 && r.player.side === side)
-      .sort((a, b) => {
-        const aXf = a.slots.find((s) => s.slotN === 0)?.recommended?.score ?? 0;
-        const bXf = b.slots.find((s) => s.slotN === 0)?.recommended?.score ?? 0;
-        const aVal = a.player.priority * (a.player.ovr + aXf * 0.6);
-        const bVal = b.player.priority * (b.player.ovr + bXf * 0.6);
-        return bVal - aVal || b.player.ovr - a.player.ovr;
-      });
+      .map((r) => ({ r, xfValue: xfRankValue(r.player, r.slots.find((s) => s.slotN === 0)?.recommended?.score ?? 0), ovr: r.player.ovr, playerId: r.player.id }))
+      .sort(compareXf)
+      .map((x) => x.r);
     xfs.forEach((r, i) => {
       r.xfActiveRank = i + 1;
       r.xfActive = i < 3;
@@ -2266,6 +2555,8 @@ export function recommendTeamAbilities(
     activeXf: { offense: offXf.active, defense: defXf.active },
     benchXf: { offense: offXf.bench, defense: defXf.bench },
     lockWarnings,
+    lineupLinks,
+    lineupTotal: Math.round(lineup.total * 10) / 10,
     summary: {
       totalPlayers: playerRecs.length,
       playersWithChanges,
