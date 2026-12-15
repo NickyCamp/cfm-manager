@@ -17,7 +17,6 @@ import { closeTimes, fmtET } from "@/lib/marketStore";
 import { discordOfUser } from "@/lib/tickets";
 import { discordOf, leagueBySlug } from "./links";
 import { BRAND, hexColor, type Embed } from "./api";
-import { matchupImageUrl } from "./cardLink";
 import { weekIndex } from "./matchup";
 import { channelGone, dc, sleep } from "./rest";
 import { withLeagueLock } from "./lock";
@@ -50,6 +49,9 @@ export function readGameChannels(raw: unknown): GameChannels {
   if (v.categoryId && v.weekKey) return { weeks: { [v.weekKey]: { categoryId: v.categoryId, name: "", games: v.games || {} } } };
   return { weeks: {} };
 }
+// The drawing code (next/og, fonts, card art) is loaded only when a picture is drawn: the admin page imports this file
+// just for readGameChannels, and shouldn't carry the picture code along.
+const pictures = () => import("./pictures");
 const slugName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 90);
 const record = (t: Team) => `${t.rec.w}-${t.rec.l}${t.rec.t ? `-${t.rec.t}` : ""}`;
 
@@ -107,7 +109,8 @@ const who = (t: Team, ids: Map<string, string>) => {
   return id ? `<@${id}>` : t.user ? `**${t.user}**` : "CPU";
 };
 
-function gameEmbed(slug: string, d: LeagueData, g: Game, a: Team, h: Team, ids: Map<string, string>, kickoff?: string): Embed {
+/** image: the embed's picture, from gamePicture (attachment://matchup-<game>.png when the picture was drawn). */
+function gameEmbed(slug: string, d: LeagueData, g: Game, a: Team, h: Team, ids: Map<string, string>, image: string, kickoff?: string): Embed {
   const lines = g.final
     ? [`**Final: ${a.abbr} ${g.as}, ${h.abbr} ${g.hs}**${g.simmed ? " (sim)" : ""} · [box score](${APP_URL}/l/${slug}/games/${g.id})`]
     : [
@@ -121,7 +124,7 @@ function gameEmbed(slug: string, d: LeagueData, g: Game, a: Team, h: Team, ids: 
     url: `${APP_URL}/l/${slug}/games/${g.id}`,
     color: hexColor(h.primary) || BRAND,
     description: lines.join("\n"),
-    image: { url: matchupImageUrl(APP_URL, slug, g.id, d.pulledAt) },
+    image: { url: image },
     footer: { text: `${a.abbr} @ ${h.abbr} · ${d.season.year} season` },
   };
 }
@@ -181,6 +184,9 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
   const ids = await managersByTeam(lg.id, d.teams);
   const roles = await teamRoles(guildId, d.teams);
   const closes = await closeTimes(lg.id, d.season.year).catch(() => new Map<number, { closeAt: string }>());
+  // The rivalry strip's data, loaded once for every picture in this pass (it reads several seasons).
+  const { gamePicture, sources } = await pictures();
+  const riv = await sources.rivalries(slug).catch(() => null);
 
   let created = 0, updated = 0;
   for (const g of games) {
@@ -189,7 +195,10 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
     let gc = state.games[String(g.id)];
     if (gc && (await surelyGone(gc.channelId))) gc = undefined as unknown as GameChannel;
     const c = closes.get(g.id);
-    const embed = gameEmbed(slug, d, g, a, h, ids, c ? fmtET(c.closeAt) : undefined);
+    // The picture is drawn here and uploaded with the message (a linked picture made Discord fetch our image route, and
+    // when that was slow it dropped the picture). Falls back to the signed link when drawing fails.
+    const pic = await gamePicture(slug, d, g, { appUrl: APP_URL, leagueName: lg.name, riv });
+    const embed = gameEmbed(slug, d, g, a, h, ids, pic.image, c ? fmtET(c.closeAt) : undefined);
     if (!gc) {
       const ch = await dc("POST", `/guilds/${guildId}/channels`, {
         name: slugName(`${a.name}-at-${h.name}`), type: 0, parent_id: state.categoryId,
@@ -205,16 +214,17 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
       const m = await dc("POST", `/channels/${gc.channelId}/messages`, {
         content: `${text[0]} @ ${text[1]}: your ${title} game. Schedule it here.`,
         embeds: [embed], allowed_mentions: { roles: tag.flatMap((x) => (x?.role ? [x.role] : [])), users: tag.flatMap((x) => (x?.user ? [x.user] : [])) },
-      });
+      }, pic.files);
       gc.messageId = m.ok ? String(m.data.id) : null;
-      if (g.final) await postBoxScore(slug, d, g, gc).catch(() => null); // already played: box score now, closes in 12 hours
+      if (g.final) await postBoxScore(slug, d, g, gc, { leagueName: lg.name, riv }).catch(() => null); // already played: box score now, closes in 12 hours
       created++;
       await sleep(300);
     } else if (gc.messageId) {
-      // Keep it current (kickoff, records, final score); the chart link is re-signed each time.
-      const r = await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [embed], allowed_mentions: { parse: [] } });
+      // Keep it current (kickoff, records, final score, the picture). The new picture goes up again with the edit and replaces
+      // the old attachment; with no picture (drawing failed) the edit clears the attachments and the embed links the image.
+      const r = await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [embed], allowed_mentions: { parse: [] }, ...(pic.files.length ? {} : { attachments: [] }) }, pic.files);
       if (r.ok) updated++;
-      if (g.final && !gc.finalPostedAt) await postBoxScore(slug, d, g, gc).catch(() => null);
+      if (g.final && !gc.finalPostedAt) await postBoxScore(slug, d, g, gc, { leagueName: lg.name, riv }).catch(() => null);
     }
   }
   await saveState(lg.id, all);
@@ -239,7 +249,9 @@ export async function refreshGameChannelMessage(slug: string, gameId: number): P
     if (!a || !h) return;
     const ids = await managersByTeam(lg.id, d.teams);
     const c = (await closeTimes(lg.id, d.season.year).catch(() => null))?.get(gameId);
-    await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [gameEmbed(slug, d, g, a, h, ids, c ? fmtET(c.closeAt) : undefined)], allowed_mentions: { parse: [] } });
+    // the post carries its picture as a file, so an edit sends it again (see gamePicture)
+    const pic = await (await pictures()).gamePicture(slug, d, g, { appUrl: APP_URL, leagueName: lg.name });
+    await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [gameEmbed(slug, d, g, a, h, ids, pic.image, c ? fmtET(c.closeAt) : undefined)], allowed_mentions: { parse: [] }, ...(pic.files.length ? {} : { attachments: [] }) }, pic.files);
   } catch (e) {
     console.error("game channel refresh", (e as Error).message);
   }

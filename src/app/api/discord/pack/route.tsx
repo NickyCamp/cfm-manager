@@ -1,20 +1,13 @@
 // GET /api/discord/pack?l=<slug>&p=<id-id-id-id-id>&e=<expiry>&s=<signature>
 // A pack's cards side by side as one PNG for the bot's /pack reply. Signed
-// links only, like /api/discord/card.
-import { ImageResponse } from "next/og";
+// links only, like /api/discord/card. The bot normally draws this itself and attaches it
+// (packPicture, pictures.ts); this is the fallback link.
 import { checkCardLink } from "@/lib/discord/cardLink";
-import { cardFonts, cardNode, preloadOvrArt, withLogo, xfGems } from "@/lib/discord/cardImage";
-import { cardArtFor } from "@/lib/discord/cardArtLoad";
+import { packPicture } from "@/lib/discord/pictures";
 import { getLeagueDataWithNicknames as getLeagueData } from "@/lib/nicknameStore";
-import { leagueCardLayouts } from "@/lib/cardLayoutStore";
-import { cardArtData, cardFramePath } from "@/lib/cardArtStore";
-import { cardFrameData } from "@/lib/discord/cardImage";
-import { cardProps } from "@/lib/league/cardProps";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
-
-const W = 300, GAP = 16, PAD = 20;
 
 export async function GET(req: Request) {
   const q = new URL(req.url).searchParams;
@@ -24,26 +17,5 @@ export async function GET(req: Request) {
   if (!d) return new Response("Not found", { status: 404 });
   const players = key.split("-").map((id) => d.players.find((p) => p.id === Number(id))).filter((p) => p !== undefined);
   if (!players.length) return new Response("Not found", { status: 404 });
-  const [arts, layouts] = await Promise.all([Promise.all(players.map((p) => cardArtFor(slug, p))), leagueCardLayouts(slug)]);
-  const n = players.length;
-  await Promise.all([xfGems(), preloadOvrArt(players.map((p) => ({ ovr: p.ovr, pos: p.pos })))]);
-  const frameOf = (id: number) => cardFrameData(layouts.get(id), () => cardArtData(slug, id, cardFramePath));
-  const props = await Promise.all(players.map(async (p) => withLogo({ ...cardProps(d, slug, p, d.teams.find((t) => t.id === p.team)), layout: layouts.get(p.id), frameArt: await frameOf(p.id) })));
-  return new ImageResponse(
-    (
-      <div style={{ display: "flex", gap: GAP, padding: PAD, backgroundColor: "#070a14", width: n * W + (n - 1) * GAP + 2 * PAD, height: Math.round(W * 1.4) + 2 * PAD }}>
-        {players.map((p, i) => (
-          <div key={p.id} style={{ display: "flex" }}>
-            {cardNode(props[i], arts[i].art, arts[i].cutout, W)}
-          </div>
-        ))}
-      </div>
-    ),
-    {
-      width: n * W + (n - 1) * GAP + 2 * PAD,
-      height: Math.round(W * 1.4) + 2 * PAD,
-      fonts: await cardFonts(),
-      headers: { "cache-control": "public, max-age=3600, s-maxage=3600" },
-    },
-  );
+  return packPicture(slug, d, players);
 }

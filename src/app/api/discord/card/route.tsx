@@ -1,14 +1,10 @@
 // GET /api/discord/card?l=<slug>&p=<player id>&e=<expiry>&s=<signature>[&side=both]
 // The player's trading card as a PNG for the bot's /player reply. Only signed
 // links from the bot work, since the card can show members-only uploaded art.
+// The bot normally draws the card itself and attaches it (cardPicture, pictures.ts); this is the fallback link.
 import { checkCardLink } from "@/lib/discord/cardLink";
-import { renderCard } from "@/lib/discord/cardImage";
-import { cardArtFor } from "@/lib/discord/cardArtLoad";
+import { cardPicture } from "@/lib/discord/pictures";
 import { getLeagueDataWithNicknames as getLeagueData } from "@/lib/nicknameStore";
-import { leagueCardLayouts } from "@/lib/cardLayoutStore";
-import { cardArtData, cardFramePath } from "@/lib/cardArtStore";
-import { cardFrameData } from "@/lib/discord/cardImage";
-import { cardBackProps, cardProps } from "@/lib/league/cardProps";
 
 export const runtime = "nodejs";
 
@@ -19,10 +15,5 @@ export async function GET(req: Request) {
   const d = await getLeagueData(slug);
   const p = d?.players.find((x) => x.id === id);
   if (!d || !p) return new Response("Not found", { status: 404 });
-  const [{ art, cutout }, layouts] = await Promise.all([cardArtFor(slug, p), leagueCardLayouts(slug)]);
-  const both = q.get("side") === "both";
-  const layout = layouts.get(p.id);
-  const frameArt = await cardFrameData(layout, () => cardArtData(slug, p.id, cardFramePath));
-  const props = { ...cardProps(d, slug, p, d.teams.find((t) => t.id === p.team)), ...(both ? cardBackProps(d, p) : {}), layout, frameArt };
-  return renderCard(props, art, cutout, both ? "both" : "front");
+  return cardPicture(slug, d, p, q.get("side") === "both" ? "both" : "front");
 }

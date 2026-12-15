@@ -1,7 +1,7 @@
 // What each slash command answers. Everything reads the same league data file
 // and helpers the website uses, so the bot and the site always agree.
 import { getLeagueDataWithNicknames as getLeagueData } from "@/lib/nicknameStore";
-import { forgetLeagueData, getLeagueHistory, leagueAuditRules, loadCycleLeagueSources, pastYears } from "@/lib/league/load";
+import { forgetLeagueData, getLeagueHistory, pastYears } from "@/lib/league/load";
 import { leagueShort, playerSeasons, seasonKey, seasonLabel, seasonLog, seasonRow, seasonsWithGames, totalsText, type SeasonRow } from "@/lib/league/playerSeasons";
 import { realSeasonList } from "@/lib/league/realStats";
 import type { Game, LeagueData, Player, Team } from "@/lib/league/types";
@@ -20,14 +20,20 @@ import { standInArt } from "@/lib/league/headshots";
 import { abilityRecImageUrl, abilityRecLineupImageUrl, amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, playoffsImageUrl, powerImageUrl, standingsImageUrl, statsImageUrl } from "./cardLink";
 import { getPowerRankings } from "../league/power-load";
 import { renderPower, renderPowerTeam } from "./powerImage";
+import { attached, abilityRecInputs, cardPicture, drawPng, matchupPicture, packPicture } from "./pictures";
+import { renderGameLog, renderYearLog } from "./logImage";
+import { renderCompare } from "./compareImage";
+import { renderStats, renderTeamStats } from "./statsImage";
+import { renderAmnesty } from "./amnestyImage";
+import { renderPlayers } from "./playersImage";
+import { abilityRecMetrics, renderAbilityRec } from "./abilityRecImage";
+import { lineupPictures, renderLineupRec } from "./lineupRecImage";
 import { PLAYOFF_LEGEND, playoffsTitle, renderPlayoffs, renderStandings } from "./standingsImage";
 import { renderBetBoard } from "./betBoardImage";
 import { getGameStakes, type GameStakes } from "@/lib/gameStakesLoad";
 import { stakesEmbed } from "./stakes";
-import { abilityRecVersion, parseSchemeChoice, playerAbilityRecEmbed } from "./abilityRec";
+import { abilityRecModel, abilityRecVersion, parseSchemeChoice, playerAbilityRecEmbed } from "./abilityRec";
 import { abilityRecRequest, BAD_SHOW_TEXT, lineupRecEmbeds, lineupRecModel, NO_REQUEST_TEXT } from "./lineupRec";
-import { lineupPictures } from "./lineupRecImage";
-import { abilityRecMetrics } from "./abilityRecImage";
 import { lineupFilterParam } from "@/lib/league/lineupView";
 import { describeBet, getBetBoard, getMySettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { fmtAmt, losers, unitName, type BetBoard, type BoardSort } from "@/lib/league/betBoard";
@@ -46,7 +52,7 @@ import { randomInt } from "node:crypto";
 import { currentGame, edges, gameInWeek, gameLeaders, gameTable, sideTable, teamStats, weekIndex } from "./matchup";
 import { amnestyMoney, amnestyPlan, amnestyRecipe } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
-import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, clip, hexColor, postToChannel, type AlertEvent, type Embed, type Message } from "./api";
+import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, clip, hexColor, postToChannel, type AlertEvent, type Embed, type FileUpload, type Message } from "./api";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
@@ -210,14 +216,15 @@ export async function gameLogCmd(lg: LinkedLeague, d: LeagueData, p: Player, yea
   ].filter((x, k) => x || k === 2);
   const lines = log.map((r) => `**${shortWeek(r.week)}** ${r.opp} · ${r.result}${r.simmed ? " (sim)" : ""} · ${r.line}`);
   const otherSeasons = withGames.filter((x) => x !== s).map((x) => seasonLabel(x, league));
-  // The picture (logImage.tsx); the text version stays for tests and if there's no base URL.
+  // The picture (logImage.tsx), drawn here and attached; the text version stays for tests and if there's no base URL.
   if (base) {
-    return { embeds: [{
+    const file = await drawPng(() => renderGameLog(d, p, s, league), "gamelog.png");
+    return { file, embeds: [{
       title: `${fullName(p)} · ${seasonLabel(s, league)} game log`,
       url: url(`/players/${p.id}?tab=log&season=${seasonKey(s)}`),
       color: hexColor(t?.primary),
       description: otherSeasons.length ? `Other seasons: ${otherSeasons.join(", ")}` : undefined,
-      image: { url: logImageUrl(base, lg.slug, p.id, seasonKey(s), d.pulledAt) },
+      image: { url: attached(file, () => logImageUrl(base, lg.slug, p.id, seasonKey(s), d.pulledAt)) },
       footer,
     }] };
   }
@@ -237,12 +244,13 @@ export async function yearLogCmd(lg: LinkedLeague, d: LeagueData, p: Player, url
   if (!rows.length) return reply(`${fullName(p)} has no regular-season games logged yet.`);
   const t = teamOf(d, p.team);
   if (base) {
-    return { embeds: [{
+    const file = await drawPng(() => renderYearLog(d, p, seasons, league), "yearlog.png");
+    return { file, embeds: [{
       title: `${fullName(p)} · stats by year`,
       url: url(`/players/${p.id}?tab=log`),
       color: hexColor(t?.primary),
       description: "Use `/gamelog` for any season's games.",
-      image: { url: logImageUrl(base, lg.slug, p.id, "career", d.pulledAt) },
+      image: { url: attached(file, () => logImageUrl(base, lg.slug, p.id, "career", d.pulledAt)) },
       footer,
     }] };
   }
@@ -296,14 +304,15 @@ async function compareCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: 
   const [ea, eb] = c.edges;
   const lead = ea === eb ? `Even: ${ea} rows each` : `**${ea > eb ? fullName(a) : fullName(b)}** wins ${Math.max(ea, eb)} rows to ${Math.min(ea, eb)}`;
   const ignored = by === "stats" && view !== "season" && year ? ` · year ignored for totals` : by === "ratings" && (year || opt(i, "stats")) ? " · stats options ignored for ratings" : "";
-  return { embeds: [{
+  const file = await drawPng(() => renderCompare(lg.slug, d, a, b, c), "compare.png");
+  return { file, embeds: [{
     title: `${fullName(a)} vs ${fullName(b)}`,
     color: hexColor((ea >= eb ? ta : tb)?.primary),
     description: [
       `[${fullName(a)}](${url(`/players/${a.id}`)}) · ${a.pos} · ${ta?.abbr ?? "FA"}  vs  [${fullName(b)}](${url(`/players/${b.id}`)}) · ${b.pos} · ${tb?.abbr ?? "FA"}`,
       `${c.title} · ${lead}${ignored}`,
     ].join("\n"),
-    image: { url: compareImageUrl(base, lg.slug, a.id, b.id, by, by === "ratings" ? "season" : view, key, `${d.pulledAt}|${a.nick ?? ""}|${b.nick ?? ""}`) },
+    image: { url: attached(file, () => compareImageUrl(base, lg.slug, a.id, b.id, by, by === "ratings" ? "season" : view, key, `${d.pulledAt}|${a.nick ?? ""}|${b.nick ?? ""}`)) },
     footer,
   }] };
 }
@@ -323,7 +332,7 @@ async function powerCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p
     const r = pr.rows.find((x) => x.team.id === t.id);
     if (!r) return reply("That team isn't in the rankings.");
     const move = r.prev == null || r.prev === r.rank ? "" : r.prev > r.rank ? ` (up ${r.prev - r.rank})` : ` (down ${r.rank - r.prev})`;
-    const file = await powerPng(() => renderPowerTeam(pr, r, lg.name));
+    const file = await drawPng(() => renderPowerTeam(pr, r, lg.name), "power.png");
     return { file, embeds: [{
       title: `Power Rankings: #${r.rank} ${t.city} ${t.name}`, url: url("/power"), color: hexColor(t.primary), footer,
       description: `**${r.score}** power · ${r.tier}${move} · ${pr.year} ${pr.asOf}${r.note ? `\n${r.note}` : ""}`,
@@ -331,26 +340,12 @@ async function powerCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p
     }] };
   }
   const top = pr.rows.slice(0, 3).map((r) => `**${r.rank}.** ${r.team.city} ${r.team.name} (${r.score})`).join(" · ");
-  const file = await powerPng(() => renderPower(pr, lg.name));
+  const file = await drawPng(() => renderPower(pr, lg.name), "power.png");
   return { file, embeds: [{
     title: `Power Rankings · ${pr.year} ${pr.asOf}`, url: url("/power"), color: BRAND, footer,
     description: `${top}\n-# ${mix} · ${hist} · \`/power team:\` for one team's breakdown`,
     image: { url: file ? "attachment://power.png" : powerImageUrl(base, lg.slug, undefined, v2) },
   }] };
-}
-
-/** The /power picture drawn here and attached to the reply (2026-12-07: a linked picture didn't show in
- *  Discord; drawing it here avoids Discord giving up on a slow image link). Falls back to the link. */
-async function powerPng(draw: () => Promise<Response>, filename = "power.png") {
-  try {
-    const res = await draw();
-    const data = Buffer.from(await res.arrayBuffer());
-    if (data.length < 1000) throw new Error(`picture came back empty (${data.length} bytes)`);
-    return { data, filename, contentType: "image/png" };
-  } catch (e) {
-    console.error(`${filename} picture failed`, e);
-    return undefined;
-  }
 }
 
 // /leaderboard (Nick, 2026-12-08): the betting leaderboard as a chart, sorted by the week's, season's or all-time
@@ -375,7 +370,7 @@ async function leaderboardCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, u
     ? (loser ? "Nobody is down in this range. 🎉" : "No settled bets in this range yet. Bets count once their game is played and settles (cancelled and voided bets don't count).")
     : `${lines.join("\n")}${loser && b.worst[0] ? `\n💀 Worst bet: ${b.worst[0].name}, ${b.worst[0].pick} (**${fmtAmt(b.worst[0].net, b.currency)}**)` : ""}`;
   const other = `-# \`sort:\` week / season / all years · \`board:Loser board\` · \`week:\` any week`;
-  const file = empty ? undefined : await powerPng(() => renderBetBoard(b, lg.name, d.teams, loser), "leaderboard.png");
+  const file = empty ? undefined : await drawPng(() => renderBetBoard(b, lg.name, d.teams, loser), "leaderboard.png");
   return {
     embeds: [{ title, url: link, color: loser ? 0xff4d63 : 0x2fd69c, footer, description: `${desc}\n${other}`, ...(file ? { image: { url: "attachment://leaderboard.png" } } : {}) }],
     ...(file ? { file } : {}),
@@ -458,7 +453,7 @@ async function rivalryCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, foote
     const sims = simText(h.sim);
     const cur = h.current && h.current.n >= 2 ? `${h.current.who === a.key ? a.tag : b.tag} has won ${h.current.n} straight` : "";
     const po = h.playoff.w + h.playoff.l + h.playoff.t ? `Playoffs: ${a.tag} ${rRec(h.playoff)}` : "";
-    const file = await powerPng(() => renderRivalry(d, h, lg.name), "rivalry.png");
+    const file = await drawPng(() => renderRivalry(d, h, lg.name), "rivalry.png");
     const lines = [
       `${personLabel(a)} vs ${personLabel(b)}`,
       `${lead}${sims ? ` · *${a.tag}: ${sims}` : ""}`,
@@ -654,42 +649,9 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "player": {
       const p = findPlayer(d, opt(i, "player"));
       if (!p) return reply("No player by that name. Pick one from the list as you type.");
-      // The card says it all: front and back side by side, with a one-line caption.
-      const t = teamOf(d, p.team);
-      const flags = [p.ps && "practice squad", p.ir && "IR", p.injury > 0 && `injured ${p.injury} wk`].filter(Boolean).join(" · ");
-      return { embeds: [{
-        title: fullName(p), url: url(`/players/${p.id}`), color: hexColor(t?.primary), footer,
-        description: `${p.pos} · ${teamLabel(t)} · ${p.ovr} OVR · ${devName(p.dev)}${flags ? ` · ${flags}` : ""}`,
-        image: { url: cardImageUrl(base, lg.slug, p.id, "both", `${d.pulledAt}|${p.nick ?? ""}`) },
-      }] };
+      return playerCmd(lg, d, p, url, footer, base);
     }
-    case "playabilityrec": {
-      // A player: his chart. A team: its lineup (the show box picks the whole team, a side or a position group).
-      // Both: the player wins. /league has no show box, so its group box stands in for it.
-      const ask = abilityRecRequest(opt(i, "player"), opt(i, "team"), opt(i, "show") ?? opt(i, "group"));
-      if (ask.mode === "none") return reply(NO_REQUEST_TEXT);
-      if (ask.mode === "badshow") return reply(BAD_SHOW_TEXT);
-      const scheme = parseSchemeChoice(opt(i, "scheme"));
-      const [rules, cycleSources] = await Promise.all([
-        leagueAuditRules(lg.slug).catch(() => undefined),
-        loadCycleLeagueSources(lg.slug, d).catch(() => undefined),
-      ]);
-      if (ask.mode === "team") {
-        const t = findTeam(d, opt(i, "team"));
-        if (!t) return reply("No team by that name.");
-        const model = lineupRecModel({ d, team: t, filter: ask.filter, slug: lg.slug, rules, cycleSources, scheme, url });
-        // The whole team is one picture when it fits, else an Offense and a Defense picture (lineupRecImage.tsx)
-        const pictures = lineupPictures(await abilityRecMetrics(), model).map((x) => x.id);
-        const show = lineupFilterParam(ask.filter);
-        const imageUrl = (part: string, v: string) => abilityRecLineupImageUrl(base, lg.slug, t.id, show, scheme, part, v);
-        return { embeds: lineupRecEmbeds(model, pictures, footer, imageUrl, abilityRecVersion({ d, rules, cycleSources })) };
-      }
-      const p = findPlayer(d, opt(i, "player"));
-      if (!p) return reply("No player by that name. Pick one from the list as you type.");
-      // A chart picture (abilityrec route) with a short text summary; Normal/Star players get the short text reply.
-      const imageUrl = (v: string) => abilityRecImageUrl(base, lg.slug, p.id, scheme, v);
-      return { embeds: [playerAbilityRecEmbed({ d, p, slug: lg.slug, rules, cycleSources, scheme, url, footer, imageUrl })] };
-    }
+    case "playabilityrec": return abilityRecCmd(i, lg, d, url, footer, base);
     case "compare": return compareCmd(i, lg, d, url, footer, base);
     case "gamelog":
     case "yearlog": {
@@ -699,7 +661,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     }
     case "amnesty": {
       const p = findPlayer(d, opt(i, "player"));
-      return p ? { embeds: [amnestyEmbed(d, p, url, footer, p.team ? amnestyImageUrl(base, lg.slug, p.id, d.pulledAt) : undefined)] } : reply("No player by that name. Pick one from the list as you type.");
+      return p ? amnestyCmd(lg, d, p, url, footer, base) : reply("No player by that name. Pick one from the list as you type.");
     }
     case "contract": {
       const p = findPlayer(d, opt(i, "player"));
@@ -746,7 +708,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       const q: PlayersQuery = { teamId: t?.id, group: g?.key, dev, sort: sort ? { key: sort.key, dir: sort.dir } : undefined };
       const v = playersView(d, q);
       if (!v) return reply("No team by that name.");
-      return { embeds: [playersEmbed(v, url, footer, playersImageUrl(base, lg.slug, playersKey(q), d.pulledAt))] };
+      return playersPictureCmd(lg, d, q, v, url, footer, base);
     }
     case "rookie": {
       const v = opt(i, "team");
@@ -773,7 +735,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       if (!t) return reply("No team by that name.");
       const w = Number(opt(i, "week")) || 0, pre = Number(opt(i, "preseason")) || 0;
       if (w && pre) return reply("Pick either a week or a preseason week, not both.");
-      return { embeds: [twsEmbed(d, t, url, footer, w || undefined, { base, slug: lg.slug }, pre || undefined)] };
+      return twsCmd(lg, d, t, url, footer, base, w || undefined, pre || undefined);
     }
     case "marketchannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
@@ -1050,19 +1012,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       const v = opt(i, "team");
       const t = v != null && v !== "" ? findTeam(d, v) : undefined;
       if (v != null && v !== "" && !t) return reply("No team by that name.");
-      // by:Teams (2026-11-22): every team ranked by its season total; the team box just highlights that team.
-      if (opt(i, "by") === "teams") {
-        return { embeds: [{
-          title: `Team leaders: ${cat.label}`, url: url("/leaders"), color: t ? hexColor(t.primary) : BRAND, footer,
-          image: { url: statsImageUrl(base, lg.slug, cat.key, t?.id, true, d.pulledAt) },
-        }] };
-      }
-      // The chart picture carries the list; the text version stays as the caption-less fallback for preview.ts.
-      const scope = t ? `${t.city} ${t.name}` : "League";
-      return { embeds: [{
-        title: `${scope} leaders: ${cat.label}`, url: url("/leaders"), color: t ? hexColor(t.primary) : BRAND, footer,
-        image: { url: statsImageUrl(base, lg.slug, cat.key, t?.id, false, d.pulledAt) },
-      }] };
+      return statsPictureCmd(lg, d, cat, t, opt(i, "by") === "teams", url, footer, base);
     }
     case "standings": return standingsCmd(lg, d, url, footer, base);
     case "playoffs": return playoffsCmd(lg, d, url, footer, base);
@@ -1270,12 +1220,14 @@ async function openPackReply(i: Interaction, lg: LinkedLeague, d: LeagueData, ba
     const r = RARITY[p.dev];
     return `${r.emoji} **${r.name}** · ${p.pos} [${fullName(p)}](${url(`/players/${p.id}`)}) · ${p.ovr} · ${teamOf(d, p.team)?.abbr || "FA"} · **+${pts[k]}**`;
   });
+  const file = await drawPng(() => packPicture(lg.slug, d, cards), "pack.png");
   return {
+    file,
     embeds: [{
       title: `${name} opened a pack: ${luckLabel(total)}`,
       color: RARITY_COLOR[top.dev] ?? BRAND,
       description: `${lines.join("\n")}\n\nPack total: **${total} pts** · ${placeText}`,
-      image: { url: packImageUrl(base, lg.slug, cards.map((c) => c.id)) },
+      image: { url: attached(file, () => packImageUrl(base, lg.slug, cards.map((c) => c.id))) },
       footer: { text: `${name}: ${u.packs} pack${u.packs === 1 ? "" : "s"} opened · /packs for the leaderboard` },
     }],
   };
@@ -1609,19 +1561,29 @@ export function rookiesEmbed(d: LeagueData, t: Team | undefined, url: Url, foote
   };
 }
 
-/** pic: when given, the reply is a short caption plus the chart image (/api/discord/matchup) instead of text tables. */
-function twsEmbed(d: LeagueData, t: Team, url: Url, footer: Footer, weekNum?: number, pic?: { base: string; slug: string }, preWeek?: number): Embed {
-  let game, bye = false;
-  if (preWeek) {
-    // Preseason (Madden stage 0): week index = week - 1. Only games synced during the preseason are in the data.
-    game = gameInWeek(d, t, preWeek - 1, 0);
-    if (!game) return { title: `${teamLabel(t)}: ${weekTitle(d, 0, preWeek - 1)}`, color: hexColor(t.primary), footer, description: `No ${t.abbr} preseason game that week in the site's data (not scheduled, or not synced while the league was in the preseason).` };
-  } else if (weekNum) {
-    const wi = weekIndex(weekNum);
-    game = gameInWeek(d, t, wi);
-    if (!game) return { title: `${teamLabel(t)}: ${weekTitle(d, 1, wi)}`, color: hexColor(t.primary), footer, description: `No ${t.abbr} game that week (a bye, or not scheduled yet).` };
-  } else {
-    ({ game, bye } = currentGame(d, t));
+/** The game /tws means: a preseason week, a regular-season/playoff week, or (neither) this week's game, else the next one. */
+function twsGame(d: LeagueData, t: Team, weekNum?: number, preWeek?: number): { game: Game | null | undefined; bye: boolean } {
+  // Preseason (Madden stage 0): week index = week - 1. Only games synced during the preseason are in the data.
+  if (preWeek) return { game: gameInWeek(d, t, preWeek - 1, 0), bye: false };
+  if (weekNum) return { game: gameInWeek(d, t, weekIndex(weekNum)), bye: false };
+  return currentGame(d, t);
+}
+
+/** /tws: the matchup picture (chart for an unplayed game, box score for a finished one) drawn here and attached to a short
+ *  caption. If drawing fails the embed links the signed image route instead. `riv`: the rivalry data when the caller has it. */
+async function twsCmd(lg: LinkedLeague, d: LeagueData, t: Team, url: Url, footer: Footer, base: string, weekNum?: number, preWeek?: number, riv?: Parameters<typeof matchupPicture>[4]): Promise<Message> {
+  const { game } = twsGame(d, t, weekNum, preWeek);
+  const file = game ? await drawPng(() => matchupPicture(lg.slug, d, game, lg.name, riv), `matchup-${game.id}.png`) : undefined;
+  return { file, embeds: [twsEmbed(d, t, url, footer, weekNum, { base, slug: lg.slug, file: file?.filename }, preWeek)] };
+}
+
+/** pic: when given, the reply is a short caption plus the chart image instead of text tables. `file`: the drawn picture's
+ *  filename (attached to the message); without it the image is the signed link to /api/discord/matchup. */
+function twsEmbed(d: LeagueData, t: Team, url: Url, footer: Footer, weekNum?: number, pic?: { base: string; slug: string; file?: string }, preWeek?: number): Embed {
+  const { game, bye } = twsGame(d, t, weekNum, preWeek);
+  if (!game) {
+    if (preWeek) return { title: `${teamLabel(t)}: ${weekTitle(d, 0, preWeek - 1)}`, color: hexColor(t.primary), footer, description: `No ${t.abbr} preseason game that week in the site's data (not scheduled, or not synced while the league was in the preseason).` };
+    if (weekNum) return { title: `${teamLabel(t)}: ${weekTitle(d, 1, weekIndex(weekNum))}`, color: hexColor(t.primary), footer, description: `No ${t.abbr} game that week (a bye, or not scheduled yet).` };
   }
   if (!game) return { title: `${teamLabel(t)}: no game scheduled`, color: hexColor(t.primary), footer, description: `Nothing left on the ${teamLabel(t)} schedule this season.` };
   const home = teamOf(d, game.home)!, away = teamOf(d, game.away)!;
@@ -1651,7 +1613,7 @@ function twsEmbed(d: LeagueData, t: Team, url: Url, footer: Footer, weekNum?: nu
       const e = ts && os ? edges(t, ts, opp, os) : [];
       if (e.length) caption.push(e.join("\n"));
     }
-    return { ...embed, url: url(`/games/${game.id}`), description: caption.join("\n"), image: { url: matchupImageUrl(pic.base, pic.slug, game.id, d.pulledAt) } };
+    return { ...embed, url: url(`/games/${game.id}`), description: caption.join("\n"), image: { url: pic.file ? `attachment://${pic.file}` : matchupImageUrl(pic.base, pic.slug, game.id, d.pulledAt) } };
   }
   // A finished game: the box score instead of the season matchup.
   if (game.final) {
@@ -1696,15 +1658,84 @@ function statsEmbed(d: LeagueData, cat: StatCat, t: Team | undefined, url: Url, 
   };
 }
 
+// Pictures drawn here and attached (2026-12-15): /player, /stats, /amnesty, /playabilityrec. Each draws from the data the
+// command already loaded and attaches the PNG; if drawing fails the embed keeps the signed link to its /api/discord route.
+
+/** /player: the card, front and back side by side, with a one-line caption. */
+async function playerCmd(lg: LinkedLeague, d: LeagueData, p: Player, url: Url, footer: Footer, base: string): Promise<Message> {
+  const t = teamOf(d, p.team);
+  const flags = [p.ps && "practice squad", p.ir && "IR", p.injury > 0 && `injured ${p.injury} wk`].filter(Boolean).join(" · ");
+  const file = await drawPng(() => cardPicture(lg.slug, d, p, "both"), `card-${p.id}.png`);
+  return { file, embeds: [{
+    title: fullName(p), url: url(`/players/${p.id}`), color: hexColor(t?.primary), footer,
+    description: `${p.pos} · ${teamLabel(t)} · ${p.ovr} OVR · ${devName(p.dev)}${flags ? ` · ${flags}` : ""}`,
+    image: { url: attached(file, () => cardImageUrl(base, lg.slug, p.id, "both", `${d.pulledAt}|${p.nick ?? ""}`)) },
+  }] };
+}
+
+/** /stats: the league's (or one team's) leaders, or every team ranked (by:Teams, 2026-11-22; the team box just highlights that team). */
+async function statsPictureCmd(lg: LinkedLeague, d: LeagueData, cat: StatCat, t: Team | undefined, byTeam: boolean, url: Url, footer: Footer, base: string): Promise<Message> {
+  const file = await drawPng(() => (byTeam ? renderTeamStats(d, cat, t, lg.name) : renderStats(d, cat, t, lg.name)), "stats.png");
+  const link = () => statsImageUrl(base, lg.slug, cat.key, t?.id, byTeam, d.pulledAt);
+  const title = byTeam ? `Team leaders: ${cat.label}` : `${t ? `${t.city} ${t.name}` : "League"} leaders: ${cat.label}`;
+  return { file, embeds: [{ title, url: url("/leaders"), color: t ? hexColor(t.primary) : BRAND, footer, image: { url: attached(file, link) } }] };
+}
+
+/** /players: the list as a picture under a short caption. Nothing on the message edits it later (no page buttons), so the one file is all it needs. */
+async function playersPictureCmd(lg: LinkedLeague, d: LeagueData, q: PlayersQuery, v: PlayersView, url: Url, footer: Footer, base: string): Promise<Message> {
+  const file = await drawPng(() => renderPlayers(v, lg.name), "players.png");
+  return { file, embeds: [playersEmbed(v, url, footer, attached(file, () => playersImageUrl(base, lg.slug, playersKey(q), d.pulledAt)))] };
+}
+
+/** /amnesty: the contract chart (not for a free agent, who has nothing to amnesty). */
+async function amnestyCmd(lg: LinkedLeague, d: LeagueData, p: Player, url: Url, footer: Footer, base: string): Promise<Message> {
+  const file = p.team ? await drawPng(() => renderAmnesty(d, p, lg.name), "amnesty.png") : undefined;
+  return { file, embeds: [amnestyEmbed(d, p, url, footer, p.team ? attached(file, () => amnestyImageUrl(base, lg.slug, p.id, d.pulledAt)) : undefined)] };
+}
+
+/**
+ * /playabilityrec: a player's chart, or a team's lineup. A team lineup can be several pictures (Offense, Defense, Special
+ * teams): each is attached as its own file (lineup-<part>.png) and each embed points at its own attachment.
+ */
+async function abilityRecCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: Url, footer: Footer, base: string): Promise<Message> {
+  // A player: his chart. A team: its lineup (the show box picks the whole team, a side or a position group).
+  // Both: the player wins. /league has no show box, so its group box stands in for it.
+  const ask = abilityRecRequest(opt(i, "player"), opt(i, "team"), opt(i, "show") ?? opt(i, "group"));
+  if (ask.mode === "none") return reply(NO_REQUEST_TEXT);
+  if (ask.mode === "badshow") return reply(BAD_SHOW_TEXT);
+  const scheme = parseSchemeChoice(opt(i, "scheme"));
+  const { rules, cycleSources } = await abilityRecInputs(lg.slug, d);
+  if (ask.mode === "team") {
+    const t = findTeam(d, opt(i, "team"));
+    if (!t) return reply("No team by that name.");
+    const model = lineupRecModel({ d, team: t, filter: ask.filter, slug: lg.slug, rules, cycleSources, scheme, url });
+    // The whole team is one picture when it fits, else an Offense, a Defense and a Special teams picture (lineupRecImage.tsx)
+    const pictures = lineupPictures(await abilityRecMetrics(), model).map((x) => x.id);
+    const show = lineupFilterParam(ask.filter);
+    const drawn = await Promise.all(pictures.map((part) => drawPng(async () => (await renderLineupRec(model, part)) ?? Promise.reject(new Error(`no ${part} picture`)), `lineup-${part}.png`)));
+    const files = drawn.filter((f): f is FileUpload => Boolean(f));
+    // Each part uses its own file when it was drawn; one that failed keeps its signed link.
+    const imageUrl = (part: string, v: string) => attached(drawn[pictures.indexOf(part as (typeof pictures)[number])], () => abilityRecLineupImageUrl(base, lg.slug, t.id, show, scheme, part, v));
+    return { files, embeds: lineupRecEmbeds(model, pictures, footer, imageUrl, abilityRecVersion({ d, rules, cycleSources })) };
+  }
+  const p = findPlayer(d, opt(i, "player"));
+  if (!p) return reply("No player by that name. Pick one from the list as you type.");
+  // A chart picture with a short text summary; Normal/Star players get the short text reply (no picture).
+  const model = abilityRecModel({ d, p, slug: lg.slug, rules, cycleSources, scheme, url, footer });
+  const file = model.kind === "full" ? await drawPng(() => renderAbilityRec(lg.slug, model, p), `abilityrec-${p.id}.png`) : undefined;
+  const imageUrl = (v: string) => attached(file, () => abilityRecImageUrl(base, lg.slug, p.id, scheme, v));
+  return { file, embeds: [playerAbilityRecEmbed({ d, p, slug: lg.slug, rules, cycleSources, scheme, url, footer, imageUrl, model })] };
+}
+
 // /standings and /playoffs (Nick, 2026-12-15): pictures like /power, a short embed around them.
 // The picture is drawn here and attached; if that fails the embed links the signed image route instead.
 async function standingsCmd(lg: LinkedLeague, d: LeagueData, url: Url, footer: Footer, base: string): Promise<Message> {
-  const file = await powerPng(() => renderStandings(d, lg.name), "standings.png");
+  const file = await drawPng(() => renderStandings(d, lg.name), "standings.png");
   return { file, embeds: [standingsEmbed(url, footer, file ? "attachment://standings.png" : standingsImageUrl(base, lg.slug, d.pulledAt))] };
 }
 
 async function playoffsCmd(lg: LinkedLeague, d: LeagueData, url: Url, footer: Footer, base: string): Promise<Message> {
-  const file = await powerPng(() => renderPlayoffs(d, lg.name), "playoffs.png");
+  const file = await drawPng(() => renderPlayoffs(d, lg.name), "playoffs.png");
   return { file, embeds: [playoffsEmbed(d, url, footer, file ? "attachment://playoffs.png" : playoffsImageUrl(base, lg.slug, d.pulledAt))] };
 }
 
@@ -1782,7 +1813,7 @@ function teamScheduleEmbed(d: LeagueData, t: Team, kick: Kickoffs, url: Url, foo
 }
 
 /** For scripts/discord/preview.ts: the embeds without Discord or the database. */
-export const _preview = { playersEmbed, playersView, statsEmbed, twsEmbed, playerEmbed, playerAbilityRecEmbed, contractEmbed, teamCapEmbed, leagueCapEmbed, teamEmbed, standingsEmbed, playoffsEmbed, scoresEmbed, weekScheduleEmbed, teamScheduleEmbed, amnestyEmbed, autocompletePlayers: searchPlayers };
+export const _preview = { playersPictureCmd, compareCmd, twsCmd, playerCmd, statsPictureCmd, abilityRecCmd, amnestyCmd, gameLogCmd, yearLogCmd, openPackReply, playersEmbed, playersView, statsEmbed, twsEmbed, playerEmbed, playerAbilityRecEmbed, contractEmbed, teamCapEmbed, leagueCapEmbed, teamEmbed, standingsEmbed, playoffsEmbed, scoresEmbed, weekScheduleEmbed, teamScheduleEmbed, amnestyEmbed, autocompletePlayers: searchPlayers };
 
 // ---------- /kickoff: when betting closes on a game (Nick, 2026-11-13) ----------
 // The two teams' managers (linked with /connect) or an admin can set it; once it has

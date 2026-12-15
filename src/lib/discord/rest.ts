@@ -1,14 +1,19 @@
 // Discord REST calls as the bot (DISCORD_BOT_TOKEN), retried on rate limits.
+import { messageBody, type FileUpload } from "./api";
+
 const API = "https://discord.com/api/v10";
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export async function dc(method: string, path: string, body?: unknown): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
+/** `files`: pictures to upload with a message POST/PATCH (multipart; embeds point at them with attachment://<filename>). */
+export async function dc(method: string, path: string, body?: unknown, files?: FileUpload[]): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!token) throw new Error("DISCORD_BOT_TOKEN isn't set on the site.");
   for (let i = 0; i < 4; i++) {
+    // rebuilt each try: a FormData body can only be sent once
+    const sent = files?.length ? messageBody(body as object, files) : { body: body ? JSON.stringify(body) : undefined, headers: { "content-type": "application/json" } };
     const res = await fetch(`${API}${path}`, {
-      method, headers: { authorization: `Bot ${token}`, "content-type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
+      method, headers: { authorization: `Bot ${token}`, ...sent.headers },
+      body: sent.body,
       signal: AbortSignal.timeout(15_000), // a hung call would otherwise hold the whole run until the function is killed
     });
     const text = await res.text();
