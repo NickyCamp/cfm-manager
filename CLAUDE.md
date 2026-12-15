@@ -21,13 +21,14 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 - Every brief states:
   - Goal:
   - Read: (files)
+  - Gotchas: (lines from known-issues.md that touch this work)
   - Done when: (a check that can be run or seen)
 - Before accepting any output, run its check yourself. If it fails, send it
   back with the failure. If a Haiku worker fails the same check twice, give
   the job to engineer. Never pass on a worker's report unchecked.
-- For a review, run `git add -N .` then
-  `git diff --output=.git/review.diff main`, and give reviewer that path
-  and the brief.
+- For a review, run `git fetch origin main`, `git add -N .`, then
+  `git diff --output=.git/review.diff origin/main`, and give reviewer that
+  path and the brief.
 
 ## Finding things
 - Code: use the codebase-memory search tools first, if connected, before
