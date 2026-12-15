@@ -79,6 +79,22 @@ export function powerImageUrl(base: string, slug: string, teamId?: number, v?: s
   return `${base}/api/discord/power?l=${encodeURIComponent(slug)}${teamId != null ? `&t=${teamId}` : ""}&e=${exp}&s=${sig(slug, key, exp)}${ver(v)}`;
 }
 
+// STANDINGS_RENDER changes the /standings and /playoffs links whenever their drawing or layout changes
+// (2026-12-15: first pictures), so Discord and Vercel don't keep showing the old picture until the next sync.
+const STANDINGS_RENDER = "2026-12-15-pictures-1";
+
+/** The /standings picture. v: the data's version (pulledAt). */
+export function standingsImageUrl(base: string, slug: string, v?: string) {
+  const exp = expiry();
+  return `${base}/api/discord/standings?l=${encodeURIComponent(slug)}&e=${exp}&s=${sig(slug, "stand", exp)}${ver(`${STANDINGS_RENDER}|${v ?? ""}`)}`;
+}
+
+/** The /playoffs picture. v: the data's version (pulledAt). */
+export function playoffsImageUrl(base: string, slug: string, v?: string) {
+  const exp = expiry();
+  return `${base}/api/discord/playoffs?l=${encodeURIComponent(slug)}&e=${exp}&s=${sig(slug, "poff", exp)}${ver(`${STANDINGS_RENDER}|${v ?? ""}`)}`;
+}
+
 /** What a /playabilityrec link signs: the player and the scheme, so neither can be swapped on a signed link. */
 export const abilityRecLinkKey = (playerId: number, scheme: string) => `ar${playerId}-${scheme}`;
 // ABILITY_REC_RENDER changes the link whenever the chart's drawing or layout changes (2026-12-14: first chart).
