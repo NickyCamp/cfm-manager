@@ -48,7 +48,7 @@ function player(id: number, pos: string, ovr: number, dev: 2 | 3, over: Record<s
 
 const POSITIONS: [string, 2 | 3][] = [
   ["QB", 3], ["HB", 2], ["WR", 3], ["WR", 2], ["WR", 2], ["TE", 2], ["LT", 2], ["LG", 2], ["C", 2], ["RG", 2], ["RT", 2],
-  ["LEDG", 2], ["REDG", 2], ["DT", 3], ["DT", 2], ["SAM", 2], ["MIKE", 3], ["WILL", 2], ["CB", 3], ["CB", 2], ["CB", 2], ["FS", 2], ["SS", 3],
+  ["LEDG", 2], ["REDG", 2], ["DT", 3], ["DT", 2], ["SAM", 2], ["MIKE", 3], ["WILL", 2], ["CB", 3], ["CB", 2], ["CB", 2], ["FS", 2], ["SS", 3], ["K", 2],
 ];
 const players = POSITIONS.map(([pos, dev], k) => player(100 + k, pos, 96 - (k % 5), dev));
 const league: LeagueData = {
@@ -176,12 +176,16 @@ test("lineup model: one row per player in lineup order, chips in slot order, sta
   // nothing is equipped in the test league, so every pick is new or a fill
   assert.ok(m.whole.rows.every((r) => r.chips.every((c) => c.state === "new")));
   // the halves are the same players split by side, nobody lost
-  assert.ok(m.halves);
-  assert.equal(m.halves![0].rows.length + m.halves![1].rows.length, m.whole.rows.length);
-  assert.ok(m.halves![0].rows.every((r) => !["CB", "FS", "SS", "DT", "SAM", "MIKE", "WILL", "LEDG", "REDG"].includes(r.pos)));
+  assert.ok(m.split);
+  assert.deepEqual(m.split!.map((p) => p.id), ["off", "def", "st"]);
+  assert.equal(m.split!.reduce((a, p) => a + p.rows.length, 0), m.whole.rows.length, "every player is in exactly one part");
+  assert.deepEqual(m.split!.flatMap((p) => p.rows.map((r) => r.id)).sort(), m.whole.rows.map((r) => r.id).sort());
+  assert.ok(m.split![0].rows.every((r) => !["CB", "FS", "SS", "DT", "SAM", "MIKE", "WILL", "LEDG", "REDG", "K"].includes(r.pos)));
+  assert.deepEqual(m.split![2].rows.map((r) => r.pos), ["K"], "the kicker is in the special teams part");
+  assert.equal(m.split!.reduce((a, p) => a + p.changes, 0), m.changes, "the parts' changes add up to the team's");
   // a group is its own view with no halves
   const dl = model("dl");
-  assert.equal(dl.halves, null);
+  assert.equal(dl.split, null);
   assert.deepEqual([...new Set(dl.whole.rows.map((r) => r.pos))].sort(), ["DT", "LEDG", "REDG"]);
   assert.equal(dl.link, "https://example.test/l/ncl/teams/chi?tab=abilities&show=dl");
   assert.equal(model("offense").link, "https://example.test/l/ncl/teams/chi?tab=abilities&show=offense");
@@ -228,11 +232,11 @@ test("lineup embed: linked title, three short lines at most, the picture(s) and 
   assert.ok((one[0].description ?? "").split("\n").length <= 3);
   assert.ok(one[0].footer?.text.startsWith(footer.text));
   assert.match(one[0].description ?? "", /change/);
-  const two = lineupRecEmbeds(m, ["off", "def"], footer, imageUrl, "v1");
-  assert.equal(two.length, 2, "a second embed carries the second picture");
+  const two = lineupRecEmbeds(m, ["off", "def", "st"], footer, imageUrl, "v1");
+  assert.equal(two.length, 3, "a further embed carries each further picture");
   assert.equal(two[1].url, m.link, "the same link, so Discord shows them as one gallery");
   assert.equal(two[1].image?.url, "https://example.test/img?u=def&v=v1");
-  assert.match(two[0].description ?? "", /two pictures/);
+  assert.match(two[0].description ?? "", /3 pictures \(Offense, Defense, Special teams\)/);
   assert.ok((two[0].description ?? "").split("\n").length <= 3);
   const scheme = lineupRecEmbeds(model("team", "pass"), ["all"], footer, imageUrl, "v1");
   assert.match(scheme[0].description ?? "", /Scheme: \*\*Pass-heavy\*\*/);
@@ -257,7 +261,7 @@ test("lineup pictures: a full team and every group draw to a PNG under the heigh
   for (const f of LINEUP_FILTERS) {
     const m = model(f);
     const pics = lineupPictures(metrics, m);
-    assert.ok(pics.length >= 1 && pics.length <= 2);
+    assert.ok(pics.length >= 1 && pics.length <= 3);
     // every player is drawn exactly once across the pictures
     const drawn = pics.flatMap((p) => p.part.rows.map((r) => r.id));
     assert.deepEqual([...drawn].sort(), m.whole.rows.map((r) => r.id).sort(), `${f}: nobody dropped`);
@@ -276,17 +280,17 @@ test("lineup pictures: the whole team is one picture when it fits and two (Offen
   const whole = lineupRecLayout(metrics, m, m.whole);
   const pics = lineupPictures(metrics, m);
   if (whole.height <= MAX_HEIGHT) assert.deepEqual(pics.map((p) => p.id), ["all"]);
-  else assert.deepEqual(pics.map((p) => p.id), ["off", "def"]);
+  else assert.deepEqual(pics.map((p) => p.id), ["off", "def", "st"]);
   // force the split: a team with far more players than any real roster, and the same players twice over
   const dupes = (rows: typeof m.whole.rows) => [...rows, ...rows.map((r) => ({ ...r, id: r.id + 1000 }))];
-  const big: LineupRecModel = { ...m, whole: { ...m.whole, rows: dupes(m.whole.rows) }, halves: [{ ...m.halves![0], rows: dupes(m.halves![0].rows) }, { ...m.halves![1], rows: dupes(m.halves![1].rows) }] };
+  const big: LineupRecModel = { ...m, whole: { ...m.whole, rows: dupes(m.whole.rows) }, split: m.split!.map((p) => ({ ...p, rows: dupes(p.rows) })) };
   const split = lineupPictures(metrics, big);
-  assert.deepEqual(split.map((p) => p.id), ["off", "def"]);
+  assert.deepEqual(split.map((p) => p.id), ["off", "def", "st"]);
   assert.equal(split.reduce((a, p) => a + p.part.rows.length, 0), big.whole.rows.length, "nobody dropped when split");
-  for (const p of split) assert.match(p.note ?? "", /picture [12] of 2/);
+  for (const p of split) assert.match(p.note ?? "", /picture [123] of 3/);
   assertPng(await draw(split[0].layout), split[0].layout.height);
   // a side too tall for one picture is drawn tighter, not cut
-  const tall: LineupRecModel = { ...m, filter: "offense", halves: null, whole: { ...m.whole, id: "all", rows: Array.from({ length: 4 }, () => m.whole.rows).flat().map((r, k) => ({ ...r, id: k })) } };
+  const tall: LineupRecModel = { ...m, filter: "offense", split: null, whole: { ...m.whole, id: "all", rows: Array.from({ length: 4 }, () => m.whole.rows).flat().map((r, k) => ({ ...r, id: k })) } };
   const tight = lineupPictures(metrics, tall)[0];
   assert.equal(tight.part.rows.length, tall.whole.rows.length);
   assert.ok(tight.density >= 1, "a crowded side is drawn tighter");
@@ -302,14 +306,39 @@ test("lineup pictures: the legend says the pairing bonuses are estimates and no 
   assert.doesNotMatch(json, /—/, "no em dashes");
 });
 
-test("lineup route: renders a PNG for a part of the model and nothing for a part it does not have", async () => {
+test("lineup route: any part that exists for the filter renders, so an old signed link survives a layout change", async () => {
   const m = model();
-  const pics = lineupPictures(await abilityRecMetrics(), m).map((p) => p.id);
-  const res = await renderLineupRec(m, pics[0]);
-  assert.ok(res);
-  assert.equal(res!.headers.get("content-type"), "image/png");
-  const other = pics.includes("all") ? "off" : "all";
-  assert.equal(await renderLineupRec(m, other), null);
+  // today's plan, and every other valid part: all, off, def and st all draw (a sync may change which the plan picks)
+  for (const part of ["all", "off", "def", "st"] as const) {
+    const res = await renderLineupRec(m, part);
+    assert.ok(res, `${part} renders`);
+    assert.equal(res!.headers.get("content-type"), "image/png");
+  }
+  // a group has only "all"; the special teams part exists only when someone is on special teams
+  const dl = model("dl");
+  assert.ok(await renderLineupRec(dl, "all"));
+  assert.equal(await renderLineupRec(dl, "off"), null);
+  assert.equal(await renderLineupRec(dl, "st"), null);
+  const noKicker = { ...m, split: m.split!.filter((p) => p.id !== "st") };
+  assert.equal(await renderLineupRec(noKicker, "st"), null);
+});
+
+test("lineup parts: kickers and punters are in the special teams part, so the parts add up to the team", () => {
+  const m = model();
+  const st = m.split!.find((p) => p.id === "st")!;
+  assert.equal(st.title, "Special teams");
+  assert.ok(st.rows.length >= 1 && st.rows.every((r) => r.pos === "K" || r.pos === "P"));
+  assert.deepEqual(st.gaps, [], "no gaps are invented for a part that is not a filter");
+  // without a kicker there is no third part
+  const noK = lineupRecModel({ d: { ...league, players: league.players.filter((p) => p.pos !== "K") }, team, filter: "team", slug: "ncl", url });
+  assert.deepEqual(noK.split!.map((p) => p.id), ["off", "def"]);
+  assert.equal(noK.split!.reduce((a, p) => a + p.rows.length, 0), noK.whole.rows.length);
+});
+
+test("lineup parts: the count of smaller links is taken from every link, not a capped list", () => {
+  const m = model();
+  const all = lineupSentences(m.rec, lineupView(m.rec, "team"), Infinity).length;
+  assert.equal(m.whole.sentences.length + m.whole.moreLinks, all);
 });
 
 // ---------------------------------------------------------------- the site's side of it
@@ -367,4 +396,12 @@ test("lineup sentences: Pocket Deadeye reads as one sentence with one reason, an
   const pass = model("team", "pass");
   assert.equal(lineupView(pass.rec, "team").players.length, lineupView(m.rec, "team").players.length);
   assert.ok(qb);
+});
+
+test("lineup picture: no text is drawn smaller than 24 px at any density (chips, change words, notes)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/lib/discord/lineupRecImage.tsx", import.meta.url), "utf8");
+  for (const m of src.matchAll(/\b(?:size|chipSize|fontSize):\s*(\d+)/g)) assert.ok(Number(m[1]) >= 24, `${m[0]} is under 24 px`);
+  assert.doesNotMatch(src, /fontSize:\s*A_SIZE\s*-/, "no text is sized below the chip text without the floor");
+  assert.match(src, /WORD_SIZE = Math\.max\(MIN_TEXT,/);
 });

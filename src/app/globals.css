@@ -2138,6 +2138,9 @@ h3 { font-weight: 700; letter-spacing: 0.01em; line-height: 1.1; font-size: 1.4r
 
 /* Team Abilities tab: team switcher, lineup panel. Flat plates; a change is a colored word, never color alone. */
 .abrec-team-sel { width: auto; min-width: 220px; max-width: 100%; }
+.abrec-switch { margin: 0; }
+.abrec-go { min-height: 36px; padding: 0 16px; font-size: 0.95rem; }
+.abrec-team-note { font-size: 0.85rem; }
 .abrec-card { scroll-margin-top: 72px; }
 .abrec-card:focus-visible { outline: 2px solid var(--field-text); outline-offset: 2px; }
 .abrec-lineup { display: grid; gap: 12px; }

@@ -16,7 +16,7 @@ import { leagueAuditRules, loadCycleLeagueSources } from "@/lib/league/load";
 export const runtime = "nodejs";
 export const maxDuration = 30;
 
-const PARTS: readonly string[] = ["all", "off", "def"];
+const PARTS: readonly string[] = ["all", "off", "def", "st"];
 
 export async function GET(req: Request) {
   const q = new URL(req.url).searchParams;

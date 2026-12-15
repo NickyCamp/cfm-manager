@@ -189,7 +189,18 @@ function lineupGaps(team: TeamRecommendation, filter: LineupFilter): LineupGap[]
 
 /** The lineup for the whole team, one side, or one position group. */
 export function lineupView(team: TeamRecommendation, filter: LineupFilter): LineupView {
-  const players = team.players.filter((r) => inFilter(r, filter)).sort(lineupOrder);
+  return lineupViewWhere(team, filter, (r) => inFilter(r, filter), true);
+}
+
+/** Players on the special teams side (kickers and punters with slots): in the whole team, but in no side or group. */
+export const isSpecialTeams = (r: PlayerRecommendation) => r.player.side !== "offense" && r.player.side !== "defense";
+
+/**
+ * A view of any set of players. `filter` names the set for the view; `withGaps` is off for sets that are not
+ * a filter of their own (the special teams part of a whole team that is drawn as several pictures).
+ */
+export function lineupViewWhere(team: TeamRecommendation, filter: LineupFilter, where: (r: PlayerRecommendation) => boolean, withGaps: boolean): LineupView {
+  const players = team.players.filter(where).sort(lineupOrder);
   const inIds = new Set(players.map((r) => r.player.id));
   const links = team.lineupLinks
     .filter((l) => inIds.has(l.giver.playerId) || l.receivers.some((id) => inIds.has(id)))
@@ -203,7 +214,7 @@ export function lineupView(team: TeamRecommendation, filter: LineupFilter): Line
     links,
     noSlots: players.filter((r) => r.player.starter && r.player.slots.length === 0),
     changes: players.reduce((a, r) => a + r.changeCount, 0),
-    gaps: lineupGaps(team, filter),
+    gaps: withGaps ? lineupGaps(team, filter) : [],
   };
 }
 

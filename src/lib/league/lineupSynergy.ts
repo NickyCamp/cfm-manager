@@ -266,17 +266,27 @@ const TIER_RANK: Record<string, number> = { Bronze: 1, Silver: 2, Gold: 3, Singl
 /** The top 3 X-Factors per side, ranked like the recommender's Active X-Factor list. */
 export const ACTIVE_XF_PER_SIDE = 3;
 
+/**
+ * The order of the Active X-Factor ranking, best first. The recommender's board (rankXf) and the lineup links
+ * (Selfless) both sort with this, so they always credit the same players.
+ */
+export const compareXf = (a: { xfValue: number; ovr: number; playerId: number }, b: { xfValue: number; ovr: number; playerId: number }) =>
+  b.xfValue - a.xfValue || b.ovr - a.ovr || a.playerId - b.playerId;
+
+/** A Dev 3 player on the board with no slot-0 ability still ranks (by his rating alone): his pick has this key. */
+export const NO_XF_ABILITY = "";
+
 export function activeXfPlayers(picks: readonly LineupPick[]): Set<number> {
   const bySide = new Map<string, LineupPick[]>();
   for (const p of picks) {
-    if (p.xfValue === undefined) continue;
+    if (p.xfValue === undefined || (p.side !== "offense" && p.side !== "defense")) continue;
     const list = bySide.get(p.side);
     if (list) list.push(p);
     else bySide.set(p.side, [p]);
   }
   const out = new Set<number>();
   for (const list of bySide.values()) {
-    list.sort((a, b) => b.xfValue! - a.xfValue! || b.ovr - a.ovr || a.playerId - b.playerId);
+    list.sort((a, b) => compareXf({ ...a, xfValue: a.xfValue! }, { ...b, xfValue: b.xfValue! }));
     for (const p of list.slice(0, ACTIVE_XF_PER_SIDE)) out.add(p.playerId);
   }
   return out;
@@ -346,7 +356,7 @@ function rawLinks(picks: readonly LineupPick[]): RawLink[] {
       for (const g of gs) {
         if (!active.has(g.playerId) || g.xfValue === undefined) continue;
         for (const r of picks) {
-          if (!r.starter || r.xfValue === undefined || r.playerId === g.playerId || r.side !== g.side) continue;
+          if (!r.starter || r.xfValue === undefined || r.key === NO_XF_ABILITY || r.playerId === g.playerId || r.side !== g.side) continue;
           if (!active.has(r.playerId)) continue;
           out.push({ rule, giver: g, receiver: r, raw: rule.bonus });
         }

@@ -4,15 +4,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   candidateSlotScore, lockKey, lineupContextFromTeam, recommendTeamAbilities, recommendedLimitedKeys, scoreAbilityStack, solvePlayerSlots, solvePlayerWithLineup,
-  isAutoPickAllowed, LINEUP_MAX_OWN_LOSS, lineupPicksFromRecs,
+  isAutoPickAllowed, LINEUP_MAX_OWN_LOSS, lineupPicksFromRecs, exactStackScore,
   type CandidateAbility, type LimitRuleInput, type PlannerControls, type RecommenderPlayer, type TeamAbilityPlanInput, type TierName,
 } from "../src/lib/league/abilityRecommender";
 import {
-  evaluateLineup, LINEUP_CAP, LINEUP_KEYS, LINEUP_RULES, makeLineupBonus, type LineupPick, type LineupRule,
+  activeXfPlayers, evaluateLineup, LINEUP_CAP, LINEUP_KEYS, LINEUP_RULES, makeLineupBonus, type LineupPick, type LineupRule,
 } from "../src/lib/league/lineupSynergy";
 import { LINEUP_FILTERS, LINEUP_GROUP_POSITIONS, lineupView, type LineupFilter } from "../src/lib/league/lineupView";
 import { DISCORD_POS_GROUPS } from "../src/lib/discord/posGroups";
-import { playerStory } from "../src/lib/league/abilityStory";
+import { playerStory, storyBaseline } from "../src/lib/league/abilityStory";
 import abilityData from "../src/lib/league/abilities-data.json";
 
 const CONTROLS: PlannerControls = { offenseScheme: "balanced", defenseScheme: "balanced", locks: {}, startersOnlyLimited: false };
@@ -216,6 +216,22 @@ test("Selfless helps each other ACTIVE X-Factor on its side, and only starters",
   // a bench X-Factor still takes a top-3 place but gets no link
   const benchTop = [xf(1, "selfless", 100), xf(2, "shutdown", 90, { starter: false }), xf(3, "zonehawk", 80)];
   assert.equal(evaluateLineup(benchTop).total, 4);
+});
+
+test("Selfless credits the same players the Active X-Factor board shows (ties on value and on rating included)", () => {
+  const rng = mulberry32(99);
+  let checked = 0;
+  for (let trial = 0; trial < 30; trial++) {
+    const input = randomTeam(rng);
+    // everyone is Dev 3 with a small set of ratings so ties on value and on overall happen
+    const players = input.players.map((p) => ({ ...p, dev: 3 as const, ovr: 85 + Math.floor(rng() * 3), priority: 1.2 }));
+    const rec = recommendTeamAbilities({ ...input, players }, CONTROLS);
+    const active = activeXfPlayers(lineupPicksFromRecs(rec.players));
+    const board = new Set(rec.players.filter((r) => r.xfActive).map((r) => r.player.id));
+    assert.deepEqual([...active].sort((a, b) => a - b), [...board].sort((a, b) => a - b), `trial ${trial}`);
+    checked += board.size;
+  }
+  assert.ok(checked >= 100);
 });
 
 test("the cap: five linemen cannot make one Deadeye worth more than the cap", () => {
@@ -703,6 +719,35 @@ test("lineupView position groups match DISCORD_POS_GROUPS", () => {
     const key = group === "RB" ? "RB" : group;
     assert.deepEqual([...positions], discord.get(key), group);
   }
+});
+
+// ---------------- the cap is against the plain solve, and the story's baseline is the recommendation ----------------
+
+test("lineup pass: no starter ends more than LINEUP_MAX_OWN_LOSS below his plain stack, and the story's baseline is the recommended stack", () => {
+  const rng = mulberry32(2468);
+  let starters = 0, moved = 0;
+  for (let trial = 0; trial < 40; trial++) {
+    const input = randomTeam(rng);
+    const rec = recommendTeamAbilities(input, CONTROLS);
+    for (const r of rec.players) {
+      const p = r.player;
+      const recBySlot = new Map<number, string>();
+      for (const s of r.slots) if (s.recommended) recBySlot.set(s.slotN, s.recommended.key);
+      // cumulative cap against the plain (bonus-free) solve, on unrounded scores
+      const plain = solvePlayerSlots(p, CONTROLS, new Map(), new Set());
+      const plainExact = plain.exact ?? plain.score;
+      const own = exactStackScore(p, CONTROLS, recBySlot);
+      if (p.starter) {
+        assert.ok(plainExact - own <= LINEUP_MAX_OWN_LOSS + 1e-9, `trial ${trial} ${p.pos}: own score fell ${plainExact - own} below plain`);
+        starters++;
+        if (![...recBySlot.values()].every((k) => [...plain.bySlot.values()].includes(k))) moved++;
+        // the story measures boosts against exactly what is recommended
+        const base = storyBaseline(r, rec, CONTROLS);
+        assert.deepEqual([...base.keys].sort(), [...recBySlot.values()].sort(), `trial ${trial} ${p.pos}: story baseline equals the recommendation`);
+      }
+    }
+  }
+  assert.ok(starters > 200 && moved >= 1, `exercised ${starters} starters, ${moved} moved by links`);
 });
 
 // ---------------- abilityStory uses the same lineup bonuses ----------------

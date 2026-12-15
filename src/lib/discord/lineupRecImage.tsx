@@ -50,7 +50,7 @@ const DENSITY = {
 const A_LH = 1.15, A_BORDER = 2, A_GAP = 8, A_PADL = 4, A_PADR = 10;
 
 function abilityChip(c: Ctx, ch: LineupChip, density: Density): Blk & { w: number } {
-  const A_SIZE = DENSITY[density].chipSize, A_PADV = DENSITY[density].chipPadv, A_SQ = A_SIZE + 8;
+  const A_SIZE = DENSITY[density].chipSize, WORD_SIZE = Math.max(MIN_TEXT, A_SIZE - 2), A_PADV = DENSITY[density].chipPadv, A_SQ = A_SIZE + 8;
   const A_H = A_SIZE * A_LH + A_PADV * 2 + A_BORDER * 2;
   const title = safeText(c.m, ch.title);
   const letter = TIER_LETTER[ch.tier] ?? "?";
@@ -58,7 +58,7 @@ function abilityChip(c: Ctx, ch: LineupChip, density: Density): Blk & { w: numbe
   const word = ch.state === "keep" ? null : CHIP_STATE_WORD[ch.state];
   const st = ch.state === "keep" ? null : STATE_STYLE[ch.state];
   const titleW = Math.ceil(c.m[800].width(title, A_SIZE) * 1.01);
-  const wordW = word ? Math.ceil(c.m[800].width(word, A_SIZE - 2) * 1.01) + 12 : 0;
+  const wordW = word ? Math.ceil(c.m[800].width(word, WORD_SIZE) * 1.01) + 12 : 0;
   const w = A_BORDER * 2 + A_PADL + A_SQ + A_GAP + titleW + (word ? A_GAP + wordW : 0) + A_PADR;
   const dim = ch.state === "keep";
   return {
@@ -70,7 +70,7 @@ function abilityChip(c: Ctx, ch: LineupChip, density: Density): Blk & { w: numbe
           color: tierStyle.ink, fontSize: A_SIZE, fontWeight: 800, lineHeight: 1 }}>{letter}</div>
         <div style={{ display: "flex", marginLeft: A_GAP, fontSize: A_SIZE, fontWeight: 800, lineHeight: A_LH, color: dim ? SUB : INK, whiteSpace: "nowrap" }}>{title}</div>
         {word && st ? (
-          <div style={{ display: "flex", marginLeft: A_GAP, padding: "0 6px", borderRadius: 5, backgroundColor: st.tag, color: st.tagInk, fontSize: A_SIZE - 2, fontWeight: 800, lineHeight: 1.2, whiteSpace: "nowrap" }}>{word}</div>
+          <div style={{ display: "flex", marginLeft: A_GAP, padding: "0 6px", borderRadius: 5, backgroundColor: st.tag, color: st.tagInk, fontSize: WORD_SIZE, fontWeight: 800, lineHeight: 1.2, whiteSpace: "nowrap" }}>{word}</div>
         ) : null}
       </div>
     ),
@@ -200,15 +200,28 @@ function fitted(m: Metrics, model: LineupRecModel, part: LineupPart, note: strin
   return { id: part.id, part, note, layout, density };
 }
 
+const splitNote = (model: LineupRecModel, part: LineupPart) => `${part.title} (picture ${(model.split ?? []).indexOf(part) + 1} of ${(model.split ?? []).length})`;
+
 /**
- * The pictures a lineup is drawn as: one, or Offense and Defense when the whole team would be taller than
- * MAX_HEIGHT. A single side or group that is too tall is drawn tighter (Density) rather than cut: every player stays.
+ * The pictures a lineup is drawn as: one, or Offense, Defense and (when a kicker or punter has slots) Special teams
+ * when the whole team would be taller than MAX_HEIGHT. A single side or group that is too tall is drawn tighter
+ * (Density) rather than cut: every player stays.
  */
 export function lineupPictures(m: Metrics, model: LineupRecModel): LineupPicture[] {
   const whole = lineupRecLayout(m, model, model.whole);
-  if (!model.halves) return [fitted(m, model, model.whole, null)];
+  if (!model.split) return [fitted(m, model, model.whole, null)];
   if (whole.height <= MAX_HEIGHT) return [{ id: "all", part: model.whole, note: null, layout: whole, density: 0 }];
-  return model.halves.map((part, i) => fitted(m, model, part, `${part.title} (picture ${i + 1} of 2)`));
+  return model.split.map((part) => fitted(m, model, part, splitNote(model, part)));
+}
+
+/**
+ * The picture for one requested part. An old signed link keeps working after a sync changes how tall the team is:
+ * any part that exists for the filter is drawn, whether or not it is the plan today's data would choose.
+ */
+export function lineupPictureFor(m: Metrics, model: LineupRecModel, which: LineupPart["id"]): LineupPicture | null {
+  if (which === "all") return fitted(m, model, model.whole, null);
+  const part = model.split?.find((p) => p.id === which);
+  return part ? fitted(m, model, part, splitNote(model, part)) : null;
 }
 
 export function lineupRecNode(layout: LineupLayout, height = layout.height) {
@@ -219,10 +232,10 @@ export function lineupRecNode(layout: LineupLayout, height = layout.height) {
   );
 }
 
-/** One picture (`which` of the plan) as a PNG response. Null when the lineup has no such picture. */
+/** One picture as a PNG response. Null when the lineup has no such part (a position group has only "all"). */
 export async function renderLineupRec(model: LineupRecModel, which: LineupPart["id"]) {
   const m = await abilityRecMetrics();
-  const pic = lineupPictures(m, model).find((p) => p.id === which);
+  const pic = lineupPictureFor(m, model, which);
   if (!pic) return null;
   const fonts = await cardFonts();
   return new ImageResponse(lineupRecNode(pic.layout), { width: W, height: pic.layout.height, fonts, headers: { "cache-control": "public, max-age=600, s-maxage=3600" } });

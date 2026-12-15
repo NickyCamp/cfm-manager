@@ -10,7 +10,7 @@ import {
 import { buildTeamAbilityPlanInput } from "@/lib/league/abilityRecommenderData";
 import { DEFAULT_AUDIT_RULES } from "@/lib/league/audit";
 import {
-  LINEUP_FILTER_LABEL, LINEUP_SENTENCES_IN_CHART, lineupFilterParam, lineupSentences, lineupView, parseLineupFilter, shortPlayerName, slotChange,
+  LINEUP_FILTER_LABEL, LINEUP_SENTENCES_IN_CHART, lineupFilterParam, isSpecialTeams, lineupSentences, lineupView, lineupViewWhere, parseLineupFilter, shortPlayerName, slotChange,
   type LineupFilter, type LineupSentence, type LineupView, type SlotChange,
 } from "@/lib/league/lineupView";
 import type { Team } from "@/lib/league/types";
@@ -74,7 +74,7 @@ export type LineupRow = {
 
 /** One picture's worth: a whole team, a side, or a group, with the links, gaps and starters with no slots that go with it. */
 export type LineupPart = {
-  /** "all" for one picture, or "off" and "def" when the whole team is drawn as two. */
+  /** "all" for one picture, or "off", "def" and (when a kicker or punter has slots) "st" when the whole team is drawn as several. */
   id: LineupPartId;
   title: string;
   filter: LineupFilter;
@@ -88,7 +88,7 @@ export type LineupPart = {
   noSlots: string[];
 };
 
-export type LineupPartId = "all" | "off" | "def";
+export type LineupPartId = "all" | "off" | "def" | "st";
 
 export type LineupRecModel = {
   kind: "lineup";
@@ -113,8 +113,8 @@ export type LineupRecModel = {
   rec: TeamRecommendation;
   /** The picture as one part (everything the filter shows). */
   whole: LineupPart;
-  /** The same lineup as an offense picture and a defense picture (only for the whole team). */
-  halves: [LineupPart, LineupPart] | null;
+  /** The same lineup as Offense, Defense and (if anyone is on special teams) Special teams parts, for the whole team only. Together they hold every player once. */
+  split: LineupPart[] | null;
 };
 
 function chipOf(s: SlotRecommendation): LineupChip | null {
@@ -133,9 +133,8 @@ function rowOf(r: PlayerRecommendation): LineupRow {
   };
 }
 
-function partOf(team: TeamRecommendation, filter: LineupFilter, id: LineupPartId, title: string): LineupPart {
-  const view: LineupView = lineupView(team, filter);
-  const all = lineupSentences(team, view);
+function partOf(team: TeamRecommendation, filter: LineupFilter, id: LineupPartId, title: string, view: LineupView = lineupView(team, filter)): LineupPart {
+  const all = lineupSentences(team, view, Infinity);
   return {
     id, title, filter,
     changes: view.changes,
@@ -165,8 +164,12 @@ export function lineupRecModel(v: Pick<PlayerAbilityRecView, "d" | "slug" | "rul
   };
   const rec = recommendTeamAbilities(input, controls);
   const whole = partOf(rec, filter, "all", LINEUP_FILTER_LABEL[filter]);
-  const halves: [LineupPart, LineupPart] | null = filter === "team"
-    ? [partOf(rec, "offense", "off", "Offense"), partOf(rec, "defense", "def", "Defense")]
+  const split: LineupPart[] | null = filter === "team"
+    ? [
+      partOf(rec, "offense", "off", "Offense"),
+      partOf(rec, "defense", "def", "Defense"),
+      ...(rec.players.some(isSpecialTeams) ? [partOf(rec, "team", "st", "Special teams", lineupViewWhere(rec, "team", isSpecialTeams, false))] : []),
+    ]
     : null;
   const show = filter === "team" ? "" : `&show=${lineupFilterParam(filter)}`;
   return {
@@ -186,7 +189,7 @@ export function lineupRecModel(v: Pick<PlayerAbilityRecView, "d" | "slug" | "rul
     metaScope: input.metaScope,
     rec,
     whole,
-    halves,
+    split,
   };
 }
 
@@ -214,7 +217,10 @@ export function lineupRecEmbeds(
       ? `**No changes** for ${m.playerCount} player${m.playerCount === 1 ? "" : "s"}.`
       : `**${c} change${c === 1 ? "" : "s"}** across ${m.changedPlayers} of ${m.playerCount} player${m.playerCount === 1 ? "" : "s"}.`,
   ];
-  if (pictures.length > 1) lines.push("-# Shown as two pictures, Offense and Defense, so the text stays readable.");
+  if (pictures.length > 1) {
+    const names = (m.split ?? []).filter((p) => pictures.includes(p.id)).map((p) => p.title);
+    lines.push(`-# Shown as ${pictures.length} pictures (${names.join(", ")}) so the text stays readable.`);
+  }
   else if (m.whole.noSlots.length) lines.push(`-# No ability slots yet: ${clip(m.whole.noSlots.join(", "), 200)}.`);
   const foot = [footer?.text, m.metaScope ? `Meta: ${m.metaScope}` : "", "Tap title for the team planner"].filter(Boolean).join(" · ");
   const first: Embed = {

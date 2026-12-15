@@ -42,7 +42,7 @@ export function LineupPanel({ rec, show, onJump }: {
               <div className="abrec-lu-who">
                 <a href={`#${cardAnchor(r.player.id)}`} className="strong" onClick={(e) => { e.preventDefault(); onJump(r.player.id); }}>
                   {r.player.name}
-                  <span className="sr-only">, open his card</span>
+                  <span className="sr-only">, open card</span>
                 </a>
                 <span className="muted small"> {r.player.pos} {r.player.ovr}{r.player.starter ? "" : " · backup"}</span>
               </div>

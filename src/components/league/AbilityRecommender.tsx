@@ -45,6 +45,32 @@ export type TeamChoice = { abbr: string; label: string };
 export const abilitiesHref = (slug: string, abbr: string, show: LineupFilter) =>
   `/l/${slug}/teams/${abbr.toLowerCase()}?tab=abilities${show === "team" ? "" : `&show=${lineupFilterParam(show)}`}`;
 
+/**
+ * Pick another team's Abilities tab. Choosing in the list only changes the pick (arrow keys can browse it);
+ * the page opens on Go, or Enter in the list. Moving to another team starts over: pins and schemes are not kept.
+ */
+function TeamSwitcher({ slug, abbr, teams, show }: { slug: string; abbr: string; teams: TeamChoice[]; show: LineupFilter }) {
+  const router = useRouter();
+  const [pick, setPick] = useState(abbr.toLowerCase());
+  const same = pick === abbr.toLowerCase();
+  if (teams.length < 2) return null;
+  return (
+    <form
+      className="abrec-ctrl-row abrec-switch"
+      onSubmit={(e) => { e.preventDefault(); if (!same) router.push(abilitiesHref(slug, pick, show)); }}
+    >
+      <label className="abrec-ctrl-group" htmlFor="abrec-team">
+        <span className="abrec-ctrl-label">Team</span>
+        <select id="abrec-team" className="abrec-sel abrec-team-sel" value={pick} onChange={(e) => setPick(e.target.value)} aria-describedby="abrec-team-note">
+          {teams.map((t) => <option key={t.abbr} value={t.abbr.toLowerCase()}>{t.label}</option>)}
+        </select>
+      </label>
+      <button type="submit" className="btn btn-quiet abrec-go" disabled={same}>Go</button>
+      <span id="abrec-team-note" className="muted abrec-team-note">Switching teams resets pins and schemes.</span>
+    </form>
+  );
+}
+
 export function AbilityRecommender({ input, abbr, teams = [], initialShow = "team" }: {
   input: TeamAbilityPlanInput;
   /** This team's abbreviation, to build the team switcher's addresses. */
@@ -54,7 +80,6 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
   /** The filter the address asked for (`?show=dl`). */
   initialShow?: LineupFilter;
 }) {
-  const router = useRouter();
   const [offenseScheme, setOffenseScheme] = useState<OffenseScheme>("balanced");
   const [defenseScheme, setDefenseScheme] = useState<DefenseScheme>("balanced");
   const [show, setShowState] = useState<LineupFilter>(initialShow);
@@ -150,6 +175,7 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
       <div className="panel">
         <h3>Ability Recommender</h3>
         <p className="muted">No active Superstar or X-Factor players on the {input.teamName} roster right now.</p>
+        {abbr && <TeamSwitcher slug={input.slug} abbr={abbr} teams={teams} show={show} />}
       </div>
     );
   }
@@ -159,6 +185,7 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
       <div className="panel">
         <h3>Ability Recommender</h3>
         <p className="muted">Ability recommendations need player ratings, which arrive with this league&apos;s next sync.</p>
+        {abbr && <TeamSwitcher slug={input.slug} abbr={abbr} teams={teams} show={show} />}
       </div>
     );
   }
@@ -244,21 +271,7 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
 
       {/* Interactive scheme & filter bar */}
       <section className="panel abrec-controls" aria-label="Ability planner controls">
-        {teams.length > 1 && abbr && (
-          <div className="abrec-ctrl-row">
-            <label className="abrec-ctrl-group" htmlFor="abrec-team">
-              <span className="abrec-ctrl-label">Team</span>
-              <select
-                id="abrec-team"
-                className="abrec-sel abrec-team-sel"
-                value={abbr.toLowerCase()}
-                onChange={(e) => router.push(abilitiesHref(input.slug, e.target.value, show))}
-              >
-                {teams.map((t) => <option key={t.abbr} value={t.abbr.toLowerCase()}>{t.label}</option>)}
-              </select>
-            </label>
-          </div>
-        )}
+        {abbr && <TeamSwitcher slug={input.slug} abbr={abbr} teams={teams} show={show} />}
         <div className="abrec-ctrl-row">
           <div className="abrec-ctrl-group">
             <span className="abrec-ctrl-label">Offense focus</span>
@@ -688,11 +701,11 @@ function PlayerStackCard({
   const hasWhy = rec.slots.some((s) => s.recommended && (s.recommended.reasons.length || s.recommended.topLeaders.length || s.recommended.counters.length));
 
   return (
-    <article id={cardAnchor(p.id)} tabIndex={-1} className={`panel abrec-card ${rec.hasRuleFix ? "abrec-card-fix" : ""}`}>
+    <article id={cardAnchor(p.id)} tabIndex={-1} aria-labelledby={`${cardAnchor(p.id)}-name`} className={`panel abrec-card ${rec.hasRuleFix ? "abrec-card-fix" : ""}`}>
       <header className="abrec-card-head">
         <div className="abrec-card-id">
           <span className="jersey">{p.jersey}</span>
-          <Link href={`/l/${slug}/players/${p.id}`} className="strong abrec-pname">{p.name}</Link>
+          <Link id={`${cardAnchor(p.id)}-name`} href={`/l/${slug}/players/${p.id}`} className="strong abrec-pname">{p.name}</Link>
           <span className="abrec-pos">{p.pos}</span>
           <span className="abrec-ovr">{p.ovr}</span>
           <span className={`dev ${DEV_CLS[p.dev]}`}>{DEV_LABEL[p.dev]}</span>
