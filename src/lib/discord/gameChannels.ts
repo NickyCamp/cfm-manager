@@ -18,7 +18,7 @@ import { discordOfUser } from "@/lib/tickets";
 import { discordOf, leagueBySlug } from "./links";
 import { BRAND, hexColor, type Embed } from "./api";
 import { weekIndex } from "./matchup";
-import { channelGone, dc, sleep } from "./rest";
+import { channelGone, dc, dcWithFiles, sleep } from "./rest";
 import { withLeagueLock } from "./lock";
 import { postBoxScore } from "./gameFinals";
 
@@ -199,6 +199,7 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
     // when that was slow it dropped the picture). Falls back to the signed link when drawing fails.
     const pic = await gamePicture(slug, d, g, { appUrl: APP_URL, leagueName: lg.name, riv });
     const embed = gameEmbed(slug, d, g, a, h, ids, pic.image, c ? fmtET(c.closeAt) : undefined);
+    const linkEmbed = () => gameEmbed(slug, d, g, a, h, ids, pic.link(), c ? fmtET(c.closeAt) : undefined); // when Discord refuses the upload
     if (!gc) {
       const ch = await dc("POST", `/guilds/${guildId}/channels`, {
         name: slugName(`${a.name}-at-${h.name}`), type: 0, parent_id: state.categoryId,
@@ -211,10 +212,11 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
       // back to the manager's linked Discord account for a team with no role. Only this once; edits don't ping.
       const tag = [a, h].map((t) => roles.get(t.id) ? { role: roles.get(t.id)! } : ids.get(t.abbr.toLowerCase()) ? { user: ids.get(t.abbr.toLowerCase())! } : null);
       const text = tag.map((x, k) => x?.role ? `<@&${x.role}>` : x?.user ? `<@${x.user}>` : `**${[a, h][k].name}**`);
-      const m = await dc("POST", `/channels/${gc.channelId}/messages`, {
+      const opening = (e: Embed) => ({
         content: `${text[0]} @ ${text[1]}: your ${title} game. Schedule it here.`,
-        embeds: [embed], allowed_mentions: { roles: tag.flatMap((x) => (x?.role ? [x.role] : [])), users: tag.flatMap((x) => (x?.user ? [x.user] : [])) },
-      }, pic.files);
+        embeds: [e], allowed_mentions: { roles: tag.flatMap((x) => (x?.role ? [x.role] : [])), users: tag.flatMap((x) => (x?.user ? [x.user] : [])) },
+      });
+      const m = await dcWithFiles("POST", `/channels/${gc.channelId}/messages`, opening(embed), pic.files, () => opening(linkEmbed()));
       gc.messageId = m.ok ? String(m.data.id) : null;
       if (g.final) await postBoxScore(slug, d, g, gc, { leagueName: lg.name, riv }).catch(() => null); // already played: box score now, closes in 12 hours
       created++;
@@ -222,7 +224,7 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
     } else if (gc.messageId) {
       // Keep it current (kickoff, records, final score, the picture). The new picture goes up again with the edit and replaces
       // the old attachment; with no picture (drawing failed) the edit clears the attachments and the embed links the image.
-      const r = await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [embed], allowed_mentions: { parse: [] }, ...(pic.files.length ? {} : { attachments: [] }) }, pic.files);
+      const r = await dcWithFiles("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [embed], allowed_mentions: { parse: [] }, ...(pic.files.length ? {} : { attachments: [] }) }, pic.files, () => ({ embeds: [linkEmbed()], allowed_mentions: { parse: [] } }));
       if (r.ok) updated++;
       if (g.final && !gc.finalPostedAt) await postBoxScore(slug, d, g, gc, { leagueName: lg.name, riv }).catch(() => null);
     }
@@ -251,7 +253,9 @@ export async function refreshGameChannelMessage(slug: string, gameId: number): P
     const c = (await closeTimes(lg.id, d.season.year).catch(() => null))?.get(gameId);
     // the post carries its picture as a file, so an edit sends it again (see gamePicture)
     const pic = await (await pictures()).gamePicture(slug, d, g, { appUrl: APP_URL, leagueName: lg.name });
-    await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [gameEmbed(slug, d, g, a, h, ids, pic.image, c ? fmtET(c.closeAt) : undefined)], allowed_mentions: { parse: [] }, ...(pic.files.length ? {} : { attachments: [] }) }, pic.files);
+    const kickoff = c ? fmtET(c.closeAt) : undefined;
+    await dcWithFiles("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [gameEmbed(slug, d, g, a, h, ids, pic.image, kickoff)], allowed_mentions: { parse: [] }, ...(pic.files.length ? {} : { attachments: [] }) }, pic.files,
+      () => ({ embeds: [gameEmbed(slug, d, g, a, h, ids, pic.link(), kickoff)], allowed_mentions: { parse: [] } }));
   } catch (e) {
     console.error("game channel refresh", (e as Error).message);
   }

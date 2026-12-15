@@ -13,7 +13,7 @@ import type { Game, LeagueData, Team } from "@/lib/league/types";
 import { BRAND, hexColor, tidy, type Embed } from "./api";
 import { leagueBySlug } from "./links";
 import type { gamePicture } from "./pictures";
-import { dc, isGone, sleep } from "./rest";
+import { dc, dcWithFiles, isGone, sleep } from "./rest";
 import { withLeagueLock } from "./lock";
 import type { GameChannel, GameChannels } from "./gameChannels";
 import { readGameChannels } from "./gameChannels";
@@ -69,10 +69,12 @@ export async function postBoxScore(slug: string, d: LeagueData, g: Game, gc: Gam
   const closeAt = Math.floor((Date.now() + CLOSE_AFTER_MS) / 1000);
   // drawn here and uploaded with the post (a linked picture is what Discord dropped in a big league)
   const pic = await (await pictures()).gamePicture(slug, d, g, { appUrl: APP_URL, leagueName: o.leagueName, riv: o.riv });
-  const r = await dc("POST", `/channels/${gc.channelId}/messages`, tidy({
+  // If Discord refuses the upload (the bot can't attach files here) or it fails, the same post goes out with the signed link.
+  const post = (image: string) => tidy({
     content: `🏁 **Final.** This channel closes <t:${closeAt}:R> (<t:${closeAt}:f>).`,
-    embeds: [boxScoreEmbed(slug, d, g, a, h, pic.image)],
-  }), pic.files);
+    embeds: [boxScoreEmbed(slug, d, g, a, h, image)],
+  });
+  const r = await dcWithFiles("POST", `/channels/${gc.channelId}/messages`, post(pic.image), pic.files, () => post(pic.link()));
   if (!r.ok) return `Discord ${r.status}${r.data.message ? ` (${String(r.data.message)})` : ""}${r.data.errors ? ` ${JSON.stringify(r.data.errors).slice(0, 300)}` : ""}`;
   gc.final = true;
   gc.finalPostedAt = new Date().toISOString();

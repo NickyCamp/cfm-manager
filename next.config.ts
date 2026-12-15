@@ -31,6 +31,11 @@ const nextConfig: NextConfig = {
     "/api/cron/game-channels": ALL_PICTURES,
     "/api/leagues/[slug]/discord/games": ALL_PICTURES,
     "/api/leagues/[slug]/admin": ALL_PICTURES,
+    // The Markets posts draw their odds charts and #how-it-works charts (fonts only: lines and bars drawn with CSS/SVG, logos fetched):
+    "/api/leagues/[slug]/markets/discord": [FONTS], // the sync's post-pull call: odds charts in #market-feed and the guide
+    "/api/leagues/[slug]/markets/settings": [FONTS], // turning Tickets on or off refreshes the guide
+    "/api/leagues/[slug]/markets/chart/[key]": [FONTS],
+    "/api/discord/guide-chart": [FONTS],
   },
 };
 

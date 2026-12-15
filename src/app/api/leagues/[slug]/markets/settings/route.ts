@@ -3,6 +3,9 @@ import { refreshMarketGuide } from "@/lib/discord/marketChannels";
 import { setLeagueSetting } from "@/lib/leagueSettings";
 import { isCommissioner, viewer } from "@/lib/marketStore";
 
+// The guide refresh after the reply (after()) now draws its charts too: three at 15 s at most, plus the Discord edits.
+export const maxDuration = 60;
+
 // POST { tickets: boolean, field: "cash" | "bank" } — the league's commissioner turns betting in
 // UnbelievaBoat Tickets on or off (leagues.settings.tickets). See /l/<slug>/markets/setup.
 export async function POST(req: Request, { params }: { params: Promise<{ slug: string }> }) {

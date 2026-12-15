@@ -18,7 +18,7 @@ import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, closeTimes, economyOf, fmtET, marketsForDiscord, settleFinished, type CloseRow } from "@/lib/marketStore";
 import { liveWeekCached } from "@/lib/eaLive";
-import { guideEntries, guideSig } from "./marketGuide";
+import { guideEntries, guideSig, type GuideEntry } from "./marketGuide";
 import { betWords } from "./betText";
 import { marketModeOf, prizeRulesOf, type MarketMode } from "@/lib/marketMode";
 import { settlePrizeBooksAndAward } from "@/lib/prizes";
@@ -27,8 +27,11 @@ import { settleSnapshots, snapshotLines } from "@/lib/marketLines";
 import { bookKey } from "@/lib/tickets";
 import { postPayoutReport, type PayoutState } from "./payouts";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
-import { BRAND, clip, hexColor, type Embed } from "./api";
-import { channelGone, dc, isGone, sleep } from "./rest";
+import { BRAND, clip, hexColor, type Embed, type FileUpload } from "./api";
+import { attached, drawPng } from "./pictures";
+import { renderGuideChartLink } from "./guideImage";
+import { chartable, drawOddsCharts, oddsChartImageUrl, within, type OddsChartContext } from "./oddsChartData";
+import { channelGone, dc, dcWithFiles, isGone, sleep } from "./rest";
 import { withLeagueLock } from "./lock";
 import { botAndAdmins, botOnly, minimalLock } from "./tradeChannels";
 
@@ -383,7 +386,7 @@ async function loadAll(slug: string) {
   await warmMarketBook(slug, d);
   const view = await marketsForDiscord(slug, marketBook(d), d.season.year, d.season, d);
   if (!view) return null;
-  return { d, markets: view.book.markets, leagueId: view.leagueId, tickets: view.tickets, mode: view.mode, cur: curOf(view.mode) };
+  return { d, markets: view.book.markets, checkpoints: view.book.checkpoints, leagueId: view.leagueId, tickets: view.tickets, mode: view.mode, cur: curOf(view.mode) };
 }
 
 /** Creates/refreshes the Markets category: rolls game channels on an advance, updates every odds message. */
@@ -462,7 +465,9 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   const key = weekKeyOf(d);
   let charts = 0;
   if (state.feedChannelId && (cleared >= 0 || state.chartsWeek !== key)) {
-    charts = await postOddsCharts(slug, d, markets, state.feedChannelId, key);
+    // a failure here (a Discord upload that threw, a drawing) must not stop the run before it saves its state
+    charts = await postOddsCharts(slug, d, markets, state.feedChannelId, key, { leagueId: all.leagueId, book: bookKey(d.season.year, tickets), checkpoints: all.checkpoints, leagueName: lg.name || slug.toUpperCase() })
+      .catch((e) => { console.error("odds charts", (e as Error).message); return 0; });
     if (charts) state.chartsWeek = key;
   }
 
@@ -680,7 +685,6 @@ export async function postPayoutsNow(slug: string): Promise<string> {
   return r.text;
 }
 
-/** The week's odds charts: Super Bowl + conferences (+ #1 seeds), then the 8 divisions. Returns charts posted. */
 /** Deletes every message in a channel (newest 1,000). Bulk-deletes what's under 14 days old when the
  *  bot has Manage Messages, else one by one (the bot's own posts don't need it). -1 if it couldn't read the channel. */
 export async function clearChannel(channel: string): Promise<number> {
@@ -705,32 +709,42 @@ export async function clearChannel(channel: string): Promise<number> {
   return n;
 }
 
-/** Changes only when the chart would look different (a price moves a whole point, or the market settles),
- *  so a repost of an unchanged chart reuses the copy Discord and Vercel's CDN already have instead of
- *  re-running the chart function (each render was ~4–5s of CPU). */
-const chartVersion = (m: Market) =>
-  createHash("sha1").update(JSON.stringify([m.settled, m.outcomes.map((o) => [o.id, o.state, Math.round(o.p * 100)])])).digest("base64url").slice(0, 10);
+/** Time for drawing the week's odds charts before the rest of the sync goes on (the sync's own deadline, FILL_BUDGET_MS, counts from its start,
+ *  so a slow chart pass only shortens what the game channels get in this run: they carry on next sync). Charts not drawn by then keep the link. */
+const CHART_BUDGET_MS = 45_000;
 
-async function postOddsCharts(slug: string, d: LeagueData, markets: Market[], channel: string, week: string): Promise<number> {
-  const embedOf = (m: Market): Embed => {
+/**
+ * The week's odds charts: Super Bowl + conferences (+ #1 seeds), then the 8 divisions, each drawn here and attached to the
+ * post as a file (up to 10 per message, embed image attachment://odds-<key>.png). A chart that can't be drawn in time keeps
+ * the link to the chart route. Returns charts posted. (Exported for tests/marketPictures.test.ts.)
+ */
+export async function postOddsCharts(slug: string, d: LeagueData, markets: Market[], channel: string, week: string, ctx: OddsChartContext): Promise<number> {
+  const pick = (keys: string[]) => keys.map((k) => markets.find((m) => m.key === k)).filter((m): m is Market => Boolean(m));
+  const groups = [
+    { head: `📈 **Odds as of this sync: ${d.season.title}**\nThe title races, from the market price (moves with every bet).`, list: pick(["sb", "conf-afc", "conf-nfc", "seed1-afc", "seed1-nfc"]).filter(chartable).slice(0, 10) },
+    { head: "📈 **Division races**", list: markets.filter((m) => m.cat === "division" && chartable(m)).slice(0, 10) },
+  ].filter((g) => g.list.length);
+  // Draw every chart first (three at a time, within the budget), then post: a Discord call never waits on a drawing.
+  const all = groups.flatMap((g) => g.list);
+  const drawn = await drawOddsCharts(d, all, ctx, { deadline: Date.now() + CHART_BUDGET_MS, limit: 3 });
+  const fileOf = new Map(all.map((m, i) => [m, drawn[i]] as const));
+  const embedOf = (m: Market, withFiles: boolean): Embed => {
     const top = m.outcomes.filter((o) => o.state !== "lost").sort((a, b) => b.p - a.p).slice(0, 4);
     return {
       title: m.title,
       url: `${APP_URL}/l/${slug}/markets/${m.key}`,
       color: BRAND,
       description: m.settled ? `Settled: **${m.outcomes.find((o) => o.state === "won")?.label ?? "—"}**` : top.map((o) => `${o.label} **${chanceText(o.p)}**`).join(" · "),
-      image: { url: `${APP_URL}/api/leagues/${encodeURIComponent(slug)}/markets/chart/${encodeURIComponent(m.key)}?w=${encodeURIComponent(week)}&v=${chartVersion(m)}` },
+      image: { url: attached(withFiles ? fileOf.get(m) : undefined, () => oddsChartImageUrl(APP_URL, slug, m, week)) },
     };
   };
-  const pick = (keys: string[]) => keys.map((k) => markets.find((m) => m.key === k)).filter((m): m is Market => Boolean(m));
-  const groups = [
-    { head: `📈 **Odds as of this sync: ${d.season.title}**\nThe title races, from the market price (moves with every bet).`, list: pick(["sb", "conf-afc", "conf-nfc", "seed1-afc", "seed1-nfc"]) },
-    { head: "📈 **Division races**", list: markets.filter((m) => m.cat === "division") },
-  ];
   let n = 0;
   for (const g of groups) {
-    if (!g.list.length) continue;
-    const r = await dc("POST", `/channels/${channel}/messages`, { content: g.head, embeds: g.list.slice(0, 10).map(embedOf), allowed_mentions: { parse: [] } });
+    const body = (withFiles: boolean) => ({ content: g.head, embeds: g.list.map((m) => embedOf(m, withFiles)), allowed_mentions: { parse: [] } });
+    const files = g.list.map((m) => fileOf.get(m)).filter((f): f is FileUpload => Boolean(f));
+    // If Discord refuses the upload (the bot lacks Attach Files: 403; too big: 413) or it throws (timeout, network),
+    // the same charts are posted as links instead, and the sync goes on either way.
+    const r = await dcWithFiles("POST", `/channels/${channel}/messages`, body(true), files, () => body(false));
     if (r.ok) n += g.list.length;
   }
   return n;
@@ -770,6 +784,9 @@ async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Ma
   }
   return { n, done: true };
 }
+
+/** One guide chart's drawing, at most (3 charts a guide, drawn one at a time, only when a message is posted or edited). */
+const GUIDE_CHART_MS = 15_000;
 
 const FILL_BUDGET_MS = 225_000; // routes allow 300s; leave room for charts, ordering and the save
 
@@ -902,6 +919,30 @@ async function saveFutures(leagueId: string, st: MarketChannels) {
   });
 }
 
+/**
+ * Posts or edits one #how-it-works message, only when what it shows changed (the signature). Returns whether it wrote.
+ * A chart is drawn for every post or edit and sent with it (an edit that sends files replaces the message's old attachment;
+ * one that doesn't sends `attachments: []`), so the message never points at a file it no longer has. If drawing fails the
+ * embed keeps the link to the chart route, and the saved signature says so ("~link") so the next sync tries the drawing again.
+ */
+export async function writeGuideEntry(channelId: string, guide: Record<string, Entry>, e: GuideEntry): Promise<boolean> {
+  const sig = guideSig(e), have = guide[e.key];
+  if (have?.sig === sig) return false;
+  const file = e.chart ? await within(drawPng(() => renderGuideChartLink(e.embed.image!.url), e.chart.filename), GUIDE_CHART_MS, () => console.error(`${e.chart!.filename} picture took too long, the link stays`)) : undefined;
+  const embed: Embed = file ? { ...e.embed, image: { url: attached(file, () => e.embed.image!.url) } } : e.embed;
+  const body = { embeds: [embed], allowed_mentions: { parse: [] } };
+  const linkBody = { embeds: [e.embed], allowed_mentions: { parse: [] } };
+  // dcWithFiles: a refused (403: no Attach Files, 413, 400) or thrown upload is sent again with the link and no file
+  const r = have ? await dcWithFiles("PATCH", `/channels/${channelId}/messages/${have.messageId}`, file || !e.chart ? body : { ...body, attachments: [] }, file ? [file] : undefined, () => linkBody) : null;
+  // the saved signature says "~link" when the message carries the link, so the next sync tries the drawing and upload again
+  if (r?.ok) { have!.sig = e.chart && (!file || r.linked) ? `${sig}~link` : sig; return true; }
+  if (r && !isGone(r)) return false; // Discord is busy (or the call threw): leave it and try next time, rather than post a second copy. A refused upload was already retried with the link.
+  const p = await dcWithFiles("POST", `/channels/${channelId}/messages`, body, file ? [file] : undefined, () => linkBody);
+  if (!p.ok) return false;
+  guide[e.key] = { messageId: String(p.data.id), sig: e.chart && (!file || p.linked) ? `${sig}~link` : sig };
+  return true;
+}
+
 /** #how-it-works (Nick, 2026-12-06): made if missing, then each guide message is edited only when its text
  *  changed (caps, house rules or currency). Returns how many messages were posted or edited. */
 async function fillGuide(slug: string, leagueId: string, guildId: string, state: MarketChannels, tickets: boolean, mode: MarketMode = tickets ? "tickets" : "play"): Promise<number> {
@@ -923,16 +964,7 @@ async function fillGuide(slug: string, leagueId: string, guildId: string, state:
     state.guide = {};
     state.guideKeys = keys;
   }
-  for (const e of entries) {
-    const sig = guideSig(e), have = state.guide[e.key];
-    if (have?.sig === sig) continue;
-    const body = { embeds: [e.embed], allowed_mentions: { parse: [] } };
-    const r = have ? await dc("PATCH", `/channels/${state.guideChannelId}/messages/${have.messageId}`, body) : null;
-    if (r?.ok) { have!.sig = sig; n++; continue; }
-    if (r && !isGone(r)) continue;
-    const p = await dc("POST", `/channels/${state.guideChannelId}/messages`, body);
-    if (p.ok) { state.guide[e.key] = { messageId: String(p.data.id), sig }; n++; }
-  }
+  for (const e of entries) if (await writeGuideEntry(state.guideChannelId, state.guide, e)) n++;
   return n;
 }
 

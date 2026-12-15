@@ -91,11 +91,13 @@ export async function abilityRecInputs(slug: string, d: LeagueData) {
 /**
  * The matchup picture for a game-channel post (the opening message, and the box score once the game is final), drawn here
  * so the post carries it as a file: `files` to upload with the message, `image` for the embed (attachment://matchup-<game>.png,
- * or the signed link when drawing failed, and then `files` is empty). `riv`: load it once per pass and hand it in.
+ * or the signed link when drawing failed, and then `files` is empty), `link` for the signed link itself (what to send when Discord refuses
+ * the upload: see dcWithFiles). `riv`: load it once per pass and hand it in.
  * Edits of a post must send these files again (a PATCH with files replaces the old attachment) or `attachments: []`
  * when there are none, so the message never points at a file it no longer has.
  */
-export async function gamePicture(slug: string, d: LeagueData, g: Game, o: { appUrl: string; leagueName?: string; riv?: Awaited<ReturnType<typeof getRivalries>> }): Promise<{ files: FileUpload[]; image: string }> {
+export async function gamePicture(slug: string, d: LeagueData, g: Game, o: { appUrl: string; leagueName?: string; riv?: Awaited<ReturnType<typeof getRivalries>> }): Promise<{ files: FileUpload[]; image: string; link: () => string }> {
   const file = await drawPng(() => matchupPicture(slug, d, g, o.leagueName || slug.toUpperCase(), o.riv), `matchup-${g.id}.png`);
-  return { files: file ? [file] : [], image: attached(file, () => matchupImageUrl(o.appUrl, slug, g.id, d.pulledAt)) };
+  const link = () => matchupImageUrl(o.appUrl, slug, g.id, d.pulledAt);
+  return { files: file ? [file] : [], image: attached(file, link), link };
 }
