@@ -5,6 +5,7 @@
 import { ImageResponse } from "next/og";
 import type { Game, LeagueData, Team } from "../league/types";
 import { record, weekTitle } from "../league/derive";
+import { lastMeetingText, rivalryLine, type MatchupRivalry } from "../league/matchupRivalry";
 import { teamLogo } from "../league/logos";
 import { cardFonts, withLogo } from "./cardImage";
 import { gameLeaders, matchupSides, rankBar, type MatchSide } from "./matchup";
@@ -47,6 +48,24 @@ function Header({ d, g, away, home, logos, final }: { d: LeagueData; g: Game; aw
         {g.simmed === true && final && <span style={{ fontSize: 16, fontWeight: 700, color: SOFT }}>SIMMED</span>}
       </div>
       {team(home, logos[1], g.hs, true, g.hs > g.as)}
+    </div>
+  );
+}
+
+/** Height of the rivalry band (with its bottom rule), added to the picture only when it is drawn. */
+export const RIVALRY_BAND = 54;
+
+/** One row under the header: RIVALRY, the user vs user record (sims aside), and the last meeting. */
+function RivalryBand({ x }: { x: MatchupRivalry }) {
+  const last = lastMeetingText(x);
+  // room for the middle text: the width less padding, the label, the gaps and the last meeting (measured with
+  // Barlow Condensed bold: about 7.5 px a character at 20 px, 9.6 px at 24 px)
+  const line = rivalryLine(x, Math.floor((W - 64 - 90 - 40 - last.length * 7.5) / 9.6));
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 20, height: RIVALRY_BAND, padding: "0 32px", backgroundColor: "#0a1020", borderBottom: `2px solid ${LINE}` }}>
+      <span style={{ width: 90, flexShrink: 0, fontSize: 20, fontWeight: 800, color: GOLD, letterSpacing: 2 }}>RIVALRY</span>
+      <span style={{ flex: 1, minWidth: 0, textAlign: "center", fontSize: 24, fontWeight: 800, color: INK, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{line}</span>
+      <span style={{ flexShrink: 0, fontSize: 20, fontWeight: 700, color: SOFT, whiteSpace: "nowrap" }}>{last}</span>
     </div>
   );
 }
@@ -145,16 +164,18 @@ function Leaders({ d, g, away, home }: { d: LeagueData; g: Game; away: Team; hom
   return <div style={{ display: "flex", gap: 16, padding: "10px 32px 24px" }}>{col(away)}{col(home)}</div>;
 }
 
-/** The /tws picture for a game. */
-export async function renderMatchup(d: LeagueData, g: Game, away: Team, home: Team, leagueName: string) {
+/** The /tws picture for a game. `rivalry`: the user vs user strip (matchupRivalry), drawn between the header and the charts when given. */
+export async function renderMatchup(d: LeagueData, g: Game, away: Team, home: Team, leagueName: string, rivalry?: MatchupRivalry | null) {
   const logos = await Promise.all([logoOf(away), logoOf(home)]);
   const m = g.final ? null : matchupSides(d, away, home);
   // leaders boxes grow with the longest list (up to 4 players a side)
   const nLeaders = g.final ? Math.max(1, ...[away, home].map((t) => gameLeaders(d, g, t).split("\n").length)) : 0;
-  const height = g.final ? 150 + 9 * 40 + 26 + 34 + 62 + nLeaders * 61 + 16 : m ? 150 + 2 * (60 + 8 * 38) + 18 + 70 : 150 + 120;
+  const band = rivalry ? RIVALRY_BAND : 0;
+  const height = band + (g.final ? 150 + 9 * 40 + 26 + 34 + 62 + nLeaders * 61 + 16 : m ? 150 + 2 * (60 + 8 * 38) + 18 + 70 : 150 + 120);
   const node = (
     <div style={{ width: W, height, display: "flex", flexDirection: "column", backgroundColor: BG, color: INK, fontFamily: "Barlow Condensed" }}>
       <Header d={d} g={g} away={away} home={home} logos={logos} final={g.final} />
+      {rivalry && <RivalryBand x={rivalry} />}
       {/* Satori drops fragments, so each branch is one flex column. */}
       {g.final ? (
         <div style={{ display: "flex", flexDirection: "column" }}>

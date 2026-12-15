@@ -57,6 +57,10 @@ export function simText(s: SimRec): string {
 }
 export const recText = (r: Rec) => `${r.w}-${r.l}${r.t ? `-${r.t}` : ""}`;
 
+const ROUND: Record<number, string> = { 18: "Wild Card", 19: "Divisional", 20: "Conference", 22: "Super Bowl" };
+/** "Week 5" for a regular-season week (stored from 0), the round's name in the playoffs. */
+export const weekText = (w: number) => (w >= 18 ? ROUND[w] ?? "Playoffs" : `Week ${w + 1}`);
+
 // ---------- one user vs everyone ----------
 
 export type VsRow = { opp: RivalPerson; rec: Rec; sim: SimRec; pf: number; pa: number; games: number; last?: RivalGame };

@@ -30,10 +30,14 @@ export function packImageUrl(base: string, slug: string, ids: number[], v?: stri
   return `${base}/api/discord/pack?l=${encodeURIComponent(slug)}&p=${key}&e=${exp}&s=${sig(slug, key, exp)}${ver(v)}`;
 }
 
-/** The /tws matchup or box-score picture for one game. */
+// MATCHUP_RENDER changes the /tws and game-channel links whenever the picture's drawing or layout changes
+// (2026-12-15: the rivalry strip), so Discord and Vercel don't keep showing the old picture until the next sync.
+const MATCHUP_RENDER = "2026-12-15-rivalry-1";
+
+/** The /tws matchup or box-score picture for one game. v: the data's version (pulledAt). */
 export function matchupImageUrl(base: string, slug: string, gameId: number, v?: string) {
   const exp = expiry(), key = `g${gameId}`;
-  return `${base}/api/discord/matchup?l=${encodeURIComponent(slug)}&g=${gameId}&e=${exp}&s=${sig(slug, key, exp)}${ver(v)}`;
+  return `${base}/api/discord/matchup?l=${encodeURIComponent(slug)}&g=${gameId}&e=${exp}&s=${sig(slug, key, exp)}${ver(`${MATCHUP_RENDER}|${v ?? ""}`)}`;
 }
 
 /** The /stats chart: a category, league-wide or one team. */
