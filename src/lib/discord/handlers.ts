@@ -17,13 +17,17 @@ import { leagueCap, projectedLeagueCap } from "@/lib/league/cap";
 import { playoffPicture, recText } from "@/lib/league/playoffs";
 import { askCapHits, recommend, type MarketPlayer } from "@/lib/league/recommend";
 import { standInArt } from "@/lib/league/headshots";
-import { abilityRecImageUrl, amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, powerImageUrl, statsImageUrl } from "./cardLink";
+import { abilityRecImageUrl, abilityRecLineupImageUrl, amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, powerImageUrl, statsImageUrl } from "./cardLink";
 import { getPowerRankings } from "../league/power-load";
 import { renderPower, renderPowerTeam } from "./powerImage";
 import { renderBetBoard } from "./betBoardImage";
 import { getGameStakes, type GameStakes } from "@/lib/gameStakesLoad";
 import { stakesEmbed } from "./stakes";
-import { parseSchemeChoice, playerAbilityRecEmbed } from "./abilityRec";
+import { abilityRecVersion, parseSchemeChoice, playerAbilityRecEmbed } from "./abilityRec";
+import { abilityRecRequest, BAD_SHOW_TEXT, lineupRecEmbeds, lineupRecModel, NO_REQUEST_TEXT } from "./lineupRec";
+import { lineupPictures } from "./lineupRecImage";
+import { abilityRecMetrics } from "./abilityRecImage";
+import { lineupFilterParam } from "@/lib/league/lineupView";
 import { describeBet, getBetBoard, getMySettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { fmtAmt, losers, unitName, type BetBoard, type BoardSort } from "@/lib/league/betBoard";
 import { findPerson, getRivalries } from "../league/rivalry-load";
@@ -500,7 +504,7 @@ const LEAGUE_PICK_CMDS = new Set(["player", "playabilityrec", "gamelog", "yearlo
 // Boxes that are a command themselves, and which plain-command option their value becomes.
 const BOX_CMDS: [box: string, cmd: string, as: string][] = [["tws", "tws", "team"], ["stats", "stats", "category"], ["cap", "cap", "team"], ["contract", "contract", "player"], ["player", "player", "player"], ["team", "team", "team"]];
 // Which helper boxes each command also reads.
-const EXTRA: Record<string, string[]> = { players: ["group", "dev", "rating", "order"], tws: ["week", "preseason"], stats: ["team", "by"], power: ["team"], cap: ["year"], scores: ["week"], schedule: ["team", "week"], rookie: ["team", "group", "year"], expiring: ["team"], funfact: ["player", "team"], gamelog: ["player", "year"], yearlog: ["player"], playabilityrec: ["player"] };
+const EXTRA: Record<string, string[]> = { players: ["group", "dev", "rating", "order"], tws: ["week", "preseason"], stats: ["team", "by"], power: ["team"], cap: ["year"], scores: ["week"], schedule: ["team", "week"], rookie: ["team", "group", "year"], expiring: ["team"], funfact: ["player", "team"], gamelog: ["player", "year"], yearlog: ["player"], playabilityrec: ["player", "team", "show", "group", "scheme"] };
 
 /**
  * /league league:<slug> <box>:<value> …  →  the plain command with its own options, plus the picked league.
@@ -659,13 +663,28 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       }] };
     }
     case "playabilityrec": {
-      const p = findPlayer(d, opt(i, "player"));
-      if (!p) return reply("No player by that name. Pick one from the list as you type.");
+      // A player: his chart. A team: its lineup (the show box picks the whole team, a side or a position group).
+      // Both: the player wins. /league has no show box, so its group box stands in for it.
+      const ask = abilityRecRequest(opt(i, "player"), opt(i, "team"), opt(i, "show") ?? opt(i, "group"));
+      if (ask.mode === "none") return reply(NO_REQUEST_TEXT);
+      if (ask.mode === "badshow") return reply(BAD_SHOW_TEXT);
       const scheme = parseSchemeChoice(opt(i, "scheme"));
       const [rules, cycleSources] = await Promise.all([
         leagueAuditRules(lg.slug).catch(() => undefined),
         loadCycleLeagueSources(lg.slug, d).catch(() => undefined),
       ]);
+      if (ask.mode === "team") {
+        const t = findTeam(d, opt(i, "team"));
+        if (!t) return reply("No team by that name.");
+        const model = lineupRecModel({ d, team: t, filter: ask.filter, slug: lg.slug, rules, cycleSources, scheme, url });
+        // The whole team is one picture when it fits, else an Offense and a Defense picture (lineupRecImage.tsx)
+        const pictures = lineupPictures(await abilityRecMetrics(), model).map((x) => x.id);
+        const show = lineupFilterParam(ask.filter);
+        const imageUrl = (part: string, v: string) => abilityRecLineupImageUrl(base, lg.slug, t.id, show, scheme, part, v);
+        return { embeds: lineupRecEmbeds(model, pictures, footer, imageUrl, abilityRecVersion({ d, rules, cycleSources })) };
+      }
+      const p = findPlayer(d, opt(i, "player"));
+      if (!p) return reply("No player by that name. Pick one from the list as you type.");
       // A chart picture (abilityrec route) with a short text summary; Normal/Star players get the short text reply.
       const imageUrl = (v: string) => abilityRecImageUrl(base, lg.slug, p.id, scheme, v);
       return { embeds: [playerAbilityRecEmbed({ d, p, slug: lg.slug, rules, cycleSources, scheme, url, footer, imageUrl })] };

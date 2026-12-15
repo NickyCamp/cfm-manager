@@ -96,7 +96,7 @@ test("playabilityrec: registered in COMMANDS with player autocomplete and option
     | undefined;
   assert.ok(cmd, "playabilityrec should be in COMMANDS");
   const pOpt = cmd.options?.find((o) => o.name === "player");
-  assert.equal(pOpt?.required, true);
+  assert.equal(pOpt?.required, false, "a team can be picked instead of a player");
   assert.equal(pOpt?.autocomplete, true);
   const sOpt = cmd.options?.find((o) => o.name === "scheme");
   assert.equal(sOpt?.required, false);

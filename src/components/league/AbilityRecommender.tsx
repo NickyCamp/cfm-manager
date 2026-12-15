@@ -6,6 +6,7 @@
 
 import { useId, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   lockKey, recommendTeamAbilities,
   type DefenseScheme, type LimitedAllocation, type OffenseScheme, type PlannerControls,
@@ -13,6 +14,10 @@ import {
 } from "@/lib/league/abilityRecommender";
 import { playerStory, storyMayHaveBoosts, storyWatch, storyWorks } from "@/lib/league/abilityStory";
 import { planTeamUpgrades, type PlayerUpgradePlan, type UpgradeRoute } from "@/lib/league/upgradePaths";
+import {
+  LINEUP_FILTER_LABEL, LINEUP_FILTERS, lineupFilterParam, playerInLineupFilter, type LineupFilter,
+} from "@/lib/league/lineupView";
+import { cardAnchor, LineupPanel } from "./LineupPanel";
 
 const DEV_LABEL: Record<number, string> = { 2: "Superstar", 3: "X-Factor" };
 const DEV_CLS: Record<number, string> = { 2: "dev-ss", 3: "dev-xf" };
@@ -34,10 +39,25 @@ function StatusChip({ status }: { status: SlotRecommendation["status"] }) {
   }
 }
 
-export function AbilityRecommender({ input }: { input: TeamAbilityPlanInput }) {
+export type TeamChoice = { abbr: string; label: string };
+
+/** The team's Abilities tab address for a team and filter: `?tab=abilities` plus `&show=dl` when a filter is on. */
+export const abilitiesHref = (slug: string, abbr: string, show: LineupFilter) =>
+  `/l/${slug}/teams/${abbr.toLowerCase()}?tab=abilities${show === "team" ? "" : `&show=${lineupFilterParam(show)}`}`;
+
+export function AbilityRecommender({ input, abbr, teams = [], initialShow = "team" }: {
+  input: TeamAbilityPlanInput;
+  /** This team's abbreviation, to build the team switcher's addresses. */
+  abbr?: string;
+  /** Every team, for the switcher (left out: no switcher). */
+  teams?: TeamChoice[];
+  /** The filter the address asked for (`?show=dl`). */
+  initialShow?: LineupFilter;
+}) {
+  const router = useRouter();
   const [offenseScheme, setOffenseScheme] = useState<OffenseScheme>("balanced");
   const [defenseScheme, setDefenseScheme] = useState<DefenseScheme>("balanced");
-  const [unit, setUnit] = useState<"all" | "offense" | "defense">("all");
+  const [show, setShowState] = useState<LineupFilter>(initialShow);
   const [changesOnly, setChangesOnly] = useState(false);
   const [startersOnlyLimited, setStartersOnlyLimited] = useState(false);
   const [locks, setLocks] = useState<Record<string, string>>({});
@@ -54,6 +74,30 @@ export function AbilityRecommender({ input }: { input: TeamAbilityPlanInput }) {
   const upgradePlans = useMemo(() => planTeamUpgrades(rec, upgradeQuickOnly, controls), [rec, upgradeQuickOnly, controls]);
 
   const lockCount = Object.keys(locks).length;
+
+  /** Change the filter and keep the address in step, so the page can be shared or opened from Discord as it is. */
+  function setShow(next: LineupFilter) {
+    setShowState(next);
+    if (typeof window === "undefined") return;
+    const u = new URL(window.location.href);
+    if (next === "team") u.searchParams.delete("show"); else u.searchParams.set("show", lineupFilterParam(next));
+    window.history.replaceState(window.history.state, "", `${u.pathname}${u.search}${u.hash}`);
+  }
+
+  /** Open a player's card: show it if "changes only" hides it, scroll there and move focus to it. */
+  function jumpToCard(playerId: number) {
+    const r = rec.players.find((x) => x.player.id === playerId);
+    if (!r) return;
+    if (!playerInLineupFilter(r.player, show)) setShow("team");
+    if (changesOnly && r.changeCount === 0 && !r.hasRuleFix) setChangesOnly(false);
+    const go = () => {
+      const el = document.getElementById(cardAnchor(playerId));
+      if (!el) return;
+      el.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      el.focus({ preventScroll: true });
+    };
+    requestAnimationFrame(() => requestAnimationFrame(go));
+  }
 
   function setSlotLock(playerId: number, slotN: number, abilityKey: string) {
     const k = lockKey(playerId, slotN);
@@ -119,8 +163,9 @@ export function AbilityRecommender({ input }: { input: TeamAbilityPlanInput }) {
     );
   }
 
+  const inShow = (p: { side: string; pos: string }) => playerInLineupFilter(p, show);
   const visiblePlayers = rec.players.filter((r) => {
-    if (unit !== "all" && r.player.side !== unit) return false;
+    if (!inShow(r.player)) return false;
     if (changesOnly && r.changeCount === 0 && !r.hasRuleFix) return false;
     return true;
   });
@@ -129,10 +174,19 @@ export function AbilityRecommender({ input }: { input: TeamAbilityPlanInput }) {
   const ssCount = input.players.filter((p) => p.dev === 2).length;
   const allocatedLimited = rec.limited.filter((l) => l.assigned.length > 0);
   const unallocatedLimited = rec.limited.filter((l) => l.assigned.length === 0);
-  const limitedShown = showAllLimited ? rec.limited : allocatedLimited;
+  // The limited board follows the filter: a row stays when its holder is in the filter, or (nobody holds it) an eligible player is.
+  const sideById = new Map(input.players.map((p) => [p.id, p.side]));
+  const heldInShow = (x: { playerId: number; pos: string }) => inShow({ side: sideById.get(x.playerId) ?? "", pos: x.pos });
+  const limitedInShow = (l: LimitedAllocation) => show === "team" || (l.assigned.length > 0 ? l.assigned.some(heldInShow) : l.eligiblePlayers.some(heldInShow));
+  const limitedShown = (showAllLimited ? rec.limited : allocatedLimited).filter(limitedInShow);
+
+  // X-Factor boxes follow the filter: a side that has nobody in it is left out.
+  const xfBoxes = ([["Offense", rec.activeXf.offense, rec.benchXf.offense], ["Defense", rec.activeXf.defense, rec.benchXf.defense]] as const)
+    .map(([title, active, bench]) => ({ title, active: active.filter((r) => inShow(r.player)), bench: bench.filter((r) => inShow(r.player)) }))
+    .filter((b) => (show === "team" ? rec.activeXf.offense.length + rec.activeXf.defense.length > 0 : b.active.length + b.bench.length > 0));
 
   const visibleUpgrades = upgradePlans.filter((u) => {
-    if (unit !== "all" && u.side !== unit) return false;
+    if (!inShow(u)) return false;
     if (upgradeRouteFilter === "madden") {
       return u.maddenBuckets.length > 0 || u.additions.some((a) => a.route !== "store")
         || (u.abilities.length === 0 && u.additions.length === 0 && Boolean(u.nextSlotMilestone));
@@ -190,6 +244,21 @@ export function AbilityRecommender({ input }: { input: TeamAbilityPlanInput }) {
 
       {/* Interactive scheme & filter bar */}
       <section className="panel abrec-controls" aria-label="Ability planner controls">
+        {teams.length > 1 && abbr && (
+          <div className="abrec-ctrl-row">
+            <label className="abrec-ctrl-group" htmlFor="abrec-team">
+              <span className="abrec-ctrl-label">Team</span>
+              <select
+                id="abrec-team"
+                className="abrec-sel abrec-team-sel"
+                value={abbr.toLowerCase()}
+                onChange={(e) => router.push(abilitiesHref(input.slug, e.target.value, show))}
+              >
+                {teams.map((t) => <option key={t.abbr} value={t.abbr.toLowerCase()}>{t.label}</option>)}
+              </select>
+            </label>
+          </div>
+        )}
         <div className="abrec-ctrl-row">
           <div className="abrec-ctrl-group">
             <span className="abrec-ctrl-label">Offense focus</span>
@@ -215,12 +284,19 @@ export function AbilityRecommender({ input }: { input: TeamAbilityPlanInput }) {
         </div>
 
         <div className="abrec-ctrl-row abrec-ctrl-row-sub">
-          <div className="seg" role="group" aria-label="Unit filter">
-            {([["all", `All (${rec.players.length})`], ["offense", `Offense (${rec.players.filter((r) => r.player.side === "offense").length})`], ["defense", `Defense (${rec.players.filter((r) => r.player.side === "defense").length})`]] as const).map(([k, label]) => (
-              <button key={k} type="button" aria-current={unit === k ? "page" : undefined} onClick={() => setUnit(k)}>
-                {label}
-              </button>
-            ))}
+          <div className="abrec-ctrl-group">
+            <span className="abrec-ctrl-label" id="abrec-show-label">Show</span>
+            <div className="seg" role="group" aria-labelledby="abrec-show-label">
+              {LINEUP_FILTERS.map((k) => {
+                const n = rec.players.filter((r) => playerInLineupFilter(r.player, k)).length;
+                if (n === 0 && k !== show) return null;
+                return (
+                  <button key={k} type="button" aria-current={show === k ? "page" : undefined} onClick={() => setShow(k)}>
+                    {k === "team" ? "All" : LINEUP_FILTER_LABEL[k]} ({n})
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="abrec-toggles">
@@ -244,15 +320,16 @@ export function AbilityRecommender({ input }: { input: TeamAbilityPlanInput }) {
         </p>
       </section>
 
+      <LineupPanel rec={rec} show={show} onJump={jumpToCard} />
+
       {/* Top 3 Active X-Factors per side */}
-      {(rec.activeXf.offense.length > 0 || rec.activeXf.defense.length > 0) && (
+      {xfBoxes.length > 0 && (
         <section className="panel abrec-xf" aria-labelledby="abrec-xf-h">
           <div className="section-head">
             <h3 id="abrec-xf-h">Active X-Factor lineup <span className="muted small">· up to 3 per side</span></h3>
           </div>
           <div className="abrec-xf-grid">
-            <XfSideBox title="Offense" active={rec.activeXf.offense} bench={rec.benchXf.offense} slug={input.slug} />
-            <XfSideBox title="Defense" active={rec.activeXf.defense} bench={rec.benchXf.defense} slug={input.slug} />
+            {xfBoxes.map((b) => <XfSideBox key={b.title} title={b.title} active={b.active} bench={b.bench} slug={input.slug} />)}
           </div>
         </section>
       )}
@@ -611,7 +688,7 @@ function PlayerStackCard({
   const hasWhy = rec.slots.some((s) => s.recommended && (s.recommended.reasons.length || s.recommended.topLeaders.length || s.recommended.counters.length));
 
   return (
-    <article className={`panel abrec-card ${rec.hasRuleFix ? "abrec-card-fix" : ""}`}>
+    <article id={cardAnchor(p.id)} tabIndex={-1} className={`panel abrec-card ${rec.hasRuleFix ? "abrec-card-fix" : ""}`}>
       <header className="abrec-card-head">
         <div className="abrec-card-id">
           <span className="jersey">{p.jersey}</span>

@@ -82,10 +82,23 @@ export function powerImageUrl(base: string, slug: string, teamId?: number, v?: s
 /** What a /playabilityrec link signs: the player and the scheme, so neither can be swapped on a signed link. */
 export const abilityRecLinkKey = (playerId: number, scheme: string) => `ar${playerId}-${scheme}`;
 // ABILITY_REC_RENDER changes the link whenever the chart's drawing or layout changes (2026-12-14: first chart).
+// 2026-12-15: team lineup pictures added (same render string, so existing player links stay as they are).
 const ABILITY_REC_RENDER = "2026-12-14-chart-1";
 
 /** The /playabilityrec chart for one player and scheme. v: abilityRecVersion() (league data, rules, meta sources, nicknames). */
 export function abilityRecImageUrl(base: string, slug: string, playerId: number, scheme: string, v?: string) {
   const exp = expiry(), key = abilityRecLinkKey(playerId, scheme);
   return `${base}/api/discord/abilityrec?l=${encodeURIComponent(slug)}&p=${playerId}&m=${encodeURIComponent(scheme)}&e=${exp}&s=${sig(slug, key, exp)}${ver(`${ABILITY_REC_RENDER}|${v ?? ""}`)}`;
+}
+
+/**
+ * What a /playabilityrec team link signs: the team, what is shown (the `show` word), the scheme and which picture
+ * ("all", or "off" / "def" when the whole team is two pictures), so none of them can be swapped on a signed link.
+ */
+export const abilityRecLineupLinkKey = (teamId: number, show: string, scheme: string, part: string) => `arl${teamId}-${show}-${scheme}-${part}`;
+
+/** The /playabilityrec lineup picture for one team, what it shows, the scheme and the picture. v: abilityRecVersion(). */
+export function abilityRecLineupImageUrl(base: string, slug: string, teamId: number, show: string, scheme: string, part: string, v?: string) {
+  const exp = expiry(), key = abilityRecLineupLinkKey(teamId, show, scheme, part);
+  return `${base}/api/discord/abilityrec?l=${encodeURIComponent(slug)}&t=${teamId}&g=${encodeURIComponent(show)}&m=${encodeURIComponent(scheme)}&u=${encodeURIComponent(part)}&e=${exp}&s=${sig(slug, key, exp)}${ver(`${ABILITY_REC_RENDER}|${v ?? ""}`)}`;
 }

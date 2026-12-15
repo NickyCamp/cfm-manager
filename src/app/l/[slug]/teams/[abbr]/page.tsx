@@ -6,6 +6,7 @@ import { notFound } from "next/navigation";
 import { getLeagueData, leagueAuditRules, loadCycleLeagueSources } from "@/lib/league/load";
 import { buildTeamAbilityPlanInput } from "@/lib/league/abilityRecommenderData";
 import { AbilityRecommender } from "@/components/league/AbilityRecommender";
+import { parseLineupFilter } from "@/lib/league/lineupView";
 import {
   indexes, inferredDeadCap, passerRating, record, rosterGroups, seasonTotals, teamCapProjection, teamPlayers, teamSchedule, weekTitle,
 } from "@/lib/league/derive";
@@ -32,7 +33,7 @@ import { askCapHits, recommend, type MarketPlayer } from "@/lib/league/recommend
 import { amnestyPlan } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
 
-type Props = { params: Promise<{ slug: string; abbr: string }>; searchParams: Promise<{ tab?: string; view?: string; unit?: string; sort?: string; dir?: string }> };
+type Props = { params: Promise<{ slug: string; abbr: string }>; searchParams: Promise<{ tab?: string; view?: string; unit?: string; sort?: string; dir?: string; show?: string | string[] }> };
 const TABS = [["roster", "Roster"], ["cap", "Cap"], ["schedule", "Schedule"], ["stats", "Stats"], ["abilities", "Abilities"], ["markets", "Markets"]] as const;
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -44,7 +45,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function TeamPage({ params, searchParams }: Props) {
   const { slug, abbr } = await params;
-  const { tab = "roster", view, unit, sort, dir } = await searchParams;
+  const { tab = "roster", view, unit, sort, dir, show } = await searchParams;
   const d = await getLeagueData(slug);
   if (!d) return <NoData />;
   const { byAbbr } = indexes(d);
@@ -80,7 +81,7 @@ export default async function TeamPage({ params, searchParams }: Props) {
         {tab === "cap" ? <CapTab d={d} team={team} roster={roster} slug={slug} view={view === "details" || view === "expiring" || view === "amnesty" || view === "planner" ? view : "years"} base={base} sort={sort} dir={dir} />
           : tab === "schedule" ? <ScheduleTab d={d} team={team} slug={slug} />
           : tab === "stats" ? <StatsTab d={d} team={team} slug={slug} />
-          : tab === "abilities" ? <AbilitiesTab d={d} team={team} slug={slug} />
+          : tab === "abilities" ? <AbilitiesTab d={d} team={team} slug={slug} show={show} />
           : tab === "markets" ? <MarketsTab d={d} team={team} slug={slug} />
           : <RosterTab d={d} team={team} roster={roster} slug={slug} list={view === "list"} unit={unit} base={base} />}
       </div>
@@ -88,13 +89,16 @@ export default async function TeamPage({ params, searchParams }: Props) {
   );
 }
 
-async function AbilitiesTab({ d, team, slug }: { d: LeagueData; team: Team; slug: string }) {
+async function AbilitiesTab({ d, team, slug, show }: { d: LeagueData; team: Team; slug: string; show?: string | string[] }) {
   const [rules, cycleSources] = await Promise.all([
     leagueAuditRules(slug),
     loadCycleLeagueSources(slug, d),
   ]);
   const plan = buildTeamAbilityPlanInput(d, team, slug, rules, cycleSources);
-  return <AbilityRecommender input={plan} />;
+  // ?show=dl (a side or a position group): a value that is not one of ours shows the whole team
+  const initialShow = parseLineupFilter(show) ?? "team";
+  const teams = [...d.teams].sort((a, b) => a.city.localeCompare(b.city)).map((t) => ({ abbr: t.abbr, label: `${t.city} ${t.name}` }));
+  return <AbilityRecommender key={team.abbr} input={plan} abbr={team.abbr} teams={teams} initialShow={initialShow} />;
 }
 
 async function MarketsTab({ d, team, slug }: { d: LeagueData; team: Team; slug: string }) {
