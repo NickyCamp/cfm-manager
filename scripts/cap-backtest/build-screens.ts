@@ -20,7 +20,7 @@ const unit = 10_000;
 const u = (n: number) => Math.round(n / unit);
 const voidAfterEnd = (r: Row) => Object.entries(r.years).some(([y, v]) => Number(y) > year + r.snapshot.contract_years_left - 1 && v > 0);
 const kept = rows
-  .filter((r) => r.snapshot.calendar_year === year && ((r.snapshot.contract_years_left >= 2 && r.snapshot.contract_length >= 2) || voidAfterEnd(r)))
+  .filter((r) => r.snapshot.calendar_year === year && ((r.snapshot.contract_years_left >= 2 && r.snapshot.contract_length >= 2) || (r.snapshot.contract_years_left >= 1 && voidAfterEnd(r))))
   .map((r) => {
     const s = r.snapshot;
     const hits = Array.from({ length: 5 }, (_, i) => u(r.years[String(year + i)] || 0));

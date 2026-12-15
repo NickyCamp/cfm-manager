@@ -57,7 +57,9 @@ export function deadSplit(p: TradePlayer): [number, number] {
 
 /** Dead money from a cut (not a trade), as Madden charges it: this season = cap hit - Madden's savings (bonus share plus any guaranteed salary), the rest of the penalty next season. */
 export function cutDead(p: TradePlayer): [number, number] {
-  if (p.sav == null) return deadSplit(p);
+  // Madden's savings never leave more dead this season than the whole penalty; a figure that would is a
+  // missing one (the export reads it as 0), so fall back to the bonus-share rule.
+  if (p.sav == null || p.hits[0] - p.sav > p.pen + 20_000) return deadSplit(p);
   const now = Math.min(p.pen, Math.max(0, p.hits[0] - p.sav));
   return [now, p.pen - now];
 }

@@ -32,6 +32,9 @@ test("cut: Madden's savings set this season's dead money (guaranteed final year,
   // No savings figure: same as a trade's split.
   const p = player({ pen: 6 * M, bonus: [2 * M] });
   assert.deepEqual(cutDead(p), deadSplit(p));
+  // A savings figure missing from the export reads as 0: more dead now than the whole penalty can't be Madden's, so the trade split.
+  const q = player({ hits: [10 * M], bonus: [2 * M], sav: 0, pen: 6 * M });
+  assert.deepEqual(cutDead(q), deadSplit(q));
 });
 
 test("trade: cap rows add up for both teams", () => {

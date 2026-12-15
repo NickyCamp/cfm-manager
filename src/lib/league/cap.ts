@@ -303,7 +303,8 @@ const PLAIN_TOL = 0.15;
  */
 export function plainLine(c: ContractLike): number[] | null {
   const L = Math.floor(c.length), rem = c.yearsLeft, el = L - rem;
-  if (L < 3 || rem < 2 || el < 0 || !(c.salary > 0)) return null;
+  // 10+ year deals: no level table found for them yet (the recording has only a handful), keep the old line
+  if (L < 3 || L > 9 || rem < 2 || el < 0 || !(c.salary > 0)) return null;
   if (c.yearsPro != null && c.yearsPro === el && L <= 4) return null;
   const m0 = signingMinimum(c);
   if (m0 == null) return null;
