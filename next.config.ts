@@ -8,6 +8,8 @@ const nextConfig: NextConfig = {
     "/api/discord/stats": ["./assets/fonts/**", "./public/abilities/**", "./public/frames/**", "./public/ovr/**"],
     "/api/discord/players": ["./assets/fonts/**", "./public/dev/**"],
     "/api/discord/power": ["./assets/fonts/**"],
+    "/api/discord/standings": ["./assets/fonts/**"],
+    "/api/discord/playoffs": ["./assets/fonts/**"],
     "/api/discord/interactions": ["./assets/fonts/**"],
     "/api/discord/compare": ["./assets/fonts/**", "./public/abilities/**", "./public/frames/**", "./public/ovr/**"],
     "/api/discord/abilityrec": ["./assets/fonts/**"], // fonts only: the chart is drawn with CSS, and player art comes from the network or storage

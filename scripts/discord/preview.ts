@@ -42,8 +42,8 @@ import type { LeagueData } from "../../src/lib/league/types";
   show("tws SEA 15", P.twsEmbed(d, d.teams.find((t) => t.abbr === "SEA") || d.teams[0], url, footer, 15));
   show("tws SEA 19", P.twsEmbed(d, d.teams.find((t) => t.abbr === "SEA") || d.teams[0], url, footer, 19));
   show("tws first", P.twsEmbed(d, d.teams[0], url, footer));
-  show("standings", P.standingsEmbed(d, url, footer));
-  show("playoffs", P.playoffsEmbed(d, url, footer));
+  show("standings", P.standingsEmbed(url, footer, "attachment://standings.png"));
+  show("playoffs", P.playoffsEmbed(d, url, footer, "attachment://playoffs.png"));
   const w = defaultScoresWeek(d);
   show("scores", P.scoresEmbed(d, w.stage, w.week, url, footer));
 

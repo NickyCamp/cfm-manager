@@ -8,7 +8,7 @@ import type { Game, LeagueData, Player, Team } from "@/lib/league/types";
 import { devMark, devName, loadDevEmojis } from "@/lib/discord/devEmoji";
 import {
   capSeason,
-  capYears, fullName, gamesForWeek, inferredDeadCap, record, seasonTotals, standings, streakText,
+  capYears, fullName, gamesForWeek, inferredDeadCap, record, seasonTotals, streakText,
   teamCapProjection, teamPlayers, weekTitle, defaultScoresWeek,
 } from "@/lib/league/derive";
 import { money } from "@/lib/league/format";
@@ -17,9 +17,10 @@ import { leagueCap, projectedLeagueCap } from "@/lib/league/cap";
 import { playoffPicture, recText } from "@/lib/league/playoffs";
 import { askCapHits, recommend, type MarketPlayer } from "@/lib/league/recommend";
 import { standInArt } from "@/lib/league/headshots";
-import { abilityRecImageUrl, abilityRecLineupImageUrl, amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, powerImageUrl, statsImageUrl } from "./cardLink";
+import { abilityRecImageUrl, abilityRecLineupImageUrl, amnestyImageUrl, cardImageUrl, compareImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, playoffsImageUrl, powerImageUrl, standingsImageUrl, statsImageUrl } from "./cardLink";
 import { getPowerRankings } from "../league/power-load";
 import { renderPower, renderPowerTeam } from "./powerImage";
+import { PLAYOFF_LEGEND, playoffsTitle, renderPlayoffs, renderStandings } from "./standingsImage";
 import { renderBetBoard } from "./betBoardImage";
 import { getGameStakes, type GameStakes } from "@/lib/gameStakesLoad";
 import { stakesEmbed } from "./stakes";
@@ -1063,8 +1064,8 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
         image: { url: statsImageUrl(base, lg.slug, cat.key, t?.id, false, d.pulledAt) },
       }] };
     }
-    case "standings": return { embeds: [standingsEmbed(d, url, footer)] };
-    case "playoffs": return { embeds: [playoffsEmbed(d, url, footer)] };
+    case "standings": return standingsCmd(lg, d, url, footer, base);
+    case "playoffs": return playoffsCmd(lg, d, url, footer, base);
     case "power": return powerCmd(i, lg, d, url, footer, base);
     case "leaderboard": return leaderboardCmd(i, lg, d, url, footer);
     case "stakes": return stakesCmd(i, lg, d, url, footer);
@@ -1695,26 +1696,26 @@ function statsEmbed(d: LeagueData, cat: StatCat, t: Team | undefined, url: Url, 
   };
 }
 
-function standingsEmbed(d: LeagueData, url: Url, footer: Footer): Embed {
-  const fields = standings(d).flatMap((c) => c.divisions.map((dv) => ({
-    name: dv.div,
-    value: dv.teams.map((t) => `\`${t.abbr.padEnd(3)}\` ${record(t)}`).join("\n"),
-    inline: true,
-  })));
-  return { title: "Standings", url: url("/standings"), color: BRAND, footer, fields };
+// /standings and /playoffs (Nick, 2026-12-15): pictures like /power, a short embed around them.
+// The picture is drawn here and attached; if that fails the embed links the signed image route instead.
+async function standingsCmd(lg: LinkedLeague, d: LeagueData, url: Url, footer: Footer, base: string): Promise<Message> {
+  const file = await powerPng(() => renderStandings(d, lg.name), "standings.png");
+  return { file, embeds: [standingsEmbed(url, footer, file ? "attachment://standings.png" : standingsImageUrl(base, lg.slug, d.pulledAt))] };
 }
 
-function playoffsEmbed(d: LeagueData, url: Url, footer: Footer): Embed {
-  const pic = playoffPicture(d);
-  const fields = Object.entries(pic.conf).map(([conf, seeds]) => ({
-    name: conf,
-    value: seeds.slice(0, 7).map((s) => `${s.seed}. ${s.c.abbr} ${recText(s.c.w, s.c.l, s.c.t)}${s.mark ? ` ${s.mark}` : ""}`).join("\n")
-      + "\n-# In the hunt: " + (seeds.slice(7, 10).map((s) => `${s.c.abbr} ${recText(s.c.w, s.c.l, s.c.t)}`).join(", ") || "—"),
-    inline: true,
-  }));
+async function playoffsCmd(lg: LinkedLeague, d: LeagueData, url: Url, footer: Footer, base: string): Promise<Message> {
+  const file = await powerPng(() => renderPlayoffs(d, lg.name), "playoffs.png");
+  return { file, embeds: [playoffsEmbed(d, url, footer, file ? "attachment://playoffs.png" : playoffsImageUrl(base, lg.slug, d.pulledAt))] };
+}
+
+function standingsEmbed(url: Url, footer: Footer, image: string): Embed {
+  return { title: "Standings", url: url("/standings"), color: BRAND, footer, image: { url: image } };
+}
+
+function playoffsEmbed(d: LeagueData, url: Url, footer: Footer, image: string): Embed {
   return {
-    title: pic.regularSeasonDone ? "Playoff seeds" : `Playoff picture through week ${pic.throughWeek}`, url: url("/playoffs"), color: BRAND, footer, fields,
-    description: "-# * #1 seed · z division · x playoff spot · e eliminated. NFL tiebreakers; tie notes on the site.",
+    title: playoffsTitle(playoffPicture(d)), url: url("/playoffs"), color: BRAND, footer, image: { url: image },
+    description: `-# ${PLAYOFF_LEGEND}. NFL tiebreakers; tie notes on the site.`,
   };
 }
 
