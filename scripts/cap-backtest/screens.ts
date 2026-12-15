@@ -9,7 +9,7 @@
 // Each is scored from the export only (no log), and with the league's own log where it saw the deal.
 // Then the extension rule's two fitted constants (cap.ts _setRaiseModel) are fitted by 5-fold
 // cross-validation by player, so the table says what they would do on players they weren't fitted on.
-import { _setRaiseModel, contractLayout, contractInput, legacyKind, RAISE_DEFAULT } from "../../src/lib/league/cap";
+import { _setRaiseModel, CAP_GROWTH_PER_YEAR, contractLayout, contractInput, leagueCap, legacyKind, RAISE_DEFAULT } from "../../src/lib/league/cap";
 import { projectPlayer } from "../../src/lib/league/projection";
 import { attachScreens } from "../../src/lib/league/screens";
 import type { Contract, LeagueData, Player } from "../../src/lib/league/types";
@@ -28,8 +28,10 @@ function bare(p: Player, log: boolean): Player {
 
 /** Players with a recording, in the two views. */
 function cases(d: LeagueData, log: boolean) {
-  const cy = d.season.capYear ?? d.season.year;
-  const out: { id: number; view: 1 | 2; p: Player; Y: number; truth: Record<number, number> }[] = [];
+  const cy = d.season.capYear ?? d.season.year, capNow = leagueCap(d.teams);
+  // The league's cap in a past season, as the site works it out when it has no better number: this season's less the baseline growth.
+  const capIn = (y: number) => capNow - CAP_GROWTH_PER_YEAR * (cy - y);
+  const out: { id: number; view: 1 | 2; p: Player; Y: number; cap: number; truth: Record<number, number> }[] = [];
   for (const p of d.players) {
     const s = p.screen;
     if (!s) continue;
@@ -40,7 +42,7 @@ function cases(d: LeagueData, log: boolean) {
       return t;
     };
     if (s.on === "now") {
-      out.push({ id: p.id, view: 1, p: bare(p, log), Y: cy, truth: truthOf(cy + 1, cy + p.contract.yearsLeft - 1) });
+      out.push({ id: p.id, view: 1, p: bare(p, log), Y: cy, cap: capNow, truth: truthOf(cy + 1, cy + p.contract.yearsLeft - 1) });
     }
     // The snapshot: the deal as recorded, its first season's hit known.
     const d0 = s.deal, el = cy - s.year;
@@ -49,7 +51,7 @@ function cases(d: LeagueData, log: boolean) {
       releasePenalty: (d0.penalty ?? undefined) as number, releaseSavings: 0,
     };
     const q = { ...bare(p, false), contract: c, yearsPro: Math.max(0, p.yearsPro - el), extension: undefined };
-    out.push({ id: p.id, view: 2, p: q, Y: s.year, truth: truthOf(s.year + 1, s.year + d0.yearsLeft - 1) });
+    out.push({ id: p.id, view: 2, p: q, Y: s.year, cap: capIn(s.year), truth: truthOf(s.year + 1, s.year + d0.yearsLeft - 1) });
   }
   return out;
 }
@@ -57,8 +59,8 @@ function cases(d: LeagueData, log: boolean) {
 function score(cs: ReturnType<typeof cases>): Row[] {
   const rows: Row[] = [];
   for (const c of cs) {
-    const pr = projectPlayer(c.p, c.Y);
-    const ci = contractInput(c.p);
+    const pr = projectPlayer(c.p, c.Y, c.cap);
+    const ci = contractInput(c.p, c.cap);
     const lay = contractLayout(ci, c.Y);
     for (const [ys, a] of Object.entries(c.truth)) {
       const y = Number(ys);
@@ -104,14 +106,14 @@ const GRID_B = [0, 0.3, 0.6, 0.9, 1.2, 1.5, 1.8];
 function crossValidate(cs: ReturnType<typeof cases>) {
   // only players the extension rule projects (the constants don't touch the rest)
   const ext = cs.filter((c) => {
-    const ci = contractInput(c.p);
-    return ci.yearsLeft > 1 && contractLayout(ci, c.Y).k >= 1 && projectPlayer(c.p, c.Y).source === "formula";
+    const ci = contractInput(c.p, c.cap);
+    return ci.yearsLeft > 1 && contractLayout(ci, c.Y).k >= 1 && projectPlayer(c.p, c.Y, c.cap).source === "formula";
   });
   const fold = (id: number) => Math.abs(Math.floor(Math.sin(id) * 1e6)) % 5; // by player: both views of a player share a fold
   const err = (set: typeof ext, a: number, b: number) => {
     _setRaiseModel(a, b);
     let e = 0, t = 0;
-    for (const c of set) { const h = projectPlayer(c.p, c.Y).hits; for (const [ys, v] of Object.entries(c.truth)) { e += Math.abs((h[Number(ys)] ?? 0) - v); t += v; } }
+    for (const c of set) { const h = projectPlayer(c.p, c.Y, c.cap).hits; for (const [ys, v] of Object.entries(c.truth)) { e += Math.abs((h[Number(ys)] ?? 0) - v); t += v; } }
     return { e, t };
   };
   const best = (set: typeof ext) => {

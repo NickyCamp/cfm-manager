@@ -67,7 +67,7 @@ export function buildTradeData(d: LeagueData) {
 
   const rostered = d.players.filter((p) => !p.gone && p.team);
   const grades = gradePlayers(rostered);
-  const proj = new Map(rostered.map((p) => [p.id, projectPlayer(p, year)]));
+  const proj = new Map(rostered.map((p) => [p.id, projectPlayer(p, year, baseCap)]));
   const committed = committedByTeam(d, years, proj);
   const active = new Map<number, number>();
   const players: TradePlayer[] = [];

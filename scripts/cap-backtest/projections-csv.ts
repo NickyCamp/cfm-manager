@@ -6,7 +6,7 @@
 // season's cap hit (Madden's own), one column per later season, projection source, whether it is flagged
 // as an estimate, and the data's pulledAt time. Later seasons are blank once the contract has ended.
 import { writeFileSync } from "node:fs";
-import { contractInput, contractLayout } from "../../src/lib/league/cap";
+import { contractInput, contractLayout, leagueCap } from "../../src/lib/league/cap";
 import { projectPlayer } from "../../src/lib/league/projection";
 import { attachScreens } from "../../src/lib/league/screens";
 import { loadLeague } from "./lib";
@@ -19,7 +19,7 @@ const q = (v: string | number) => { const s = String(v); return /[",\n]/.test(s)
 (async () => {
   const { d } = await loadLeague(slug);
   attachScreens(d, slug);
-  const Y = d.season.capYear ?? d.season.year;
+  const Y = d.season.capYear ?? d.season.year, cap = leagueCap(d.teams);
   const abbr = new Map(d.teams.map((t) => [t.id, t.abbr]));
   const players = d.players
     .filter((p) => !p.gone && p.team > 0 && p.contract.length > 0 && p.contract.yearsLeft >= 1)
@@ -29,8 +29,8 @@ const q = (v: string | number) => { const s = String(v); return /[",\n]/.test(s)
   const head = ["player", "team", "pos", "contract length", "years left", "kind", "old years inferred", "old years from", `hit ${Y} (Madden)`, ...later.map((y) => `hit ${y}`), "source", "flagged est.", "pulledAt"];
   const lines = [head.map(q).join(",")];
   for (const p of players) {
-    const pr = projectPlayer(p, Y);
-    const lay = contractLayout(contractInput(p), Y);
+    const pr = projectPlayer(p, Y, cap);
+    const lay = contractLayout(contractInput(p, cap), Y);
     const row = [
       `${p.first} ${p.last}`, abbr.get(p.team) || "", p.pos, p.contract.length, p.contract.yearsLeft, lay.kind,
       lay.k, p.extension ? "log" : lay.k ? "export" : "",

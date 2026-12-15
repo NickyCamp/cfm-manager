@@ -30,6 +30,10 @@
 //  6. The rookie blend below targets EA rookieYear == currentYear - elapsed,
 //     i.e. players in their second season on a deal (EA's rookieYear is the
 //     draft year + 1). Fit that way; "fixing" the offset tested worse.
+//  7. PLAIN DEALS (2026-12-15, NCL's 2028 screens): a new N-year deal pays year i  m + u * LEVELS[N][i], a
+//     staircase (not a line), m = the league minimum for his experience when he signed (a share of the league
+//     cap, so it needs ContractLike.cap). This season's salary and the total solve (m, u); when m lands on
+//     the minimum the deal is plain and the staircase is used (plainLine). Otherwise the rules above apply.
 //
 // Madden's save stores each contract as per-year salary and bonus arrays plus
 // a SalaryDistribution (BackLoaded, FrontLoaded, Flat, BellCurve, Custom) and
@@ -161,6 +165,8 @@ export type ContractLike = {
    * first = the old deal's cap hit in the signing season. Optional: without it k is inferred from the export.
    */
   ext?: { k: number; first?: number };
+  /** The league's salary cap this season (it sets Madden's minimum salary, which plainLine needs); optional. */
+  cap?: number;
 };
 
 let GTD_SHARE = 0.5;
@@ -252,6 +258,73 @@ function projectLegacy(c: ContractLike, currentYear: number): Record<number, num
   return out;
 }
 
+// ---------- a plain deal's salary layout (research 2026-12-15, checked against NCL's 2028 cap screens) ----------
+//
+// Every new Madden deal of N years pays year i a salary  m + u * LEVELS[N][i]  where
+//   m = the league minimum salary for the player's experience when he signed (a share of the league cap),
+//   u = (total salary - N * m) / sum(LEVELS[N]),
+// and LEVELS[N] is a staircase of "levels" 1..8 (the last year is always level 8). It is not a straight line:
+// a 5-year deal climbs 1,3,5,7,8 and a 3-year deal 2,5,8.
+
+export const SALARY_LEVELS: Record<number, number[]> = {
+  1: [1], 2: [1, 2], 3: [2, 5, 8], 4: [2, 4, 6, 8], 5: [1, 3, 5, 7, 8], 6: [1, 3, 4, 6, 7, 8],
+  7: [1, 2, 4, 5, 6, 8, 8], 8: [1, 2, 3, 4, 6, 7, 8, 8], 9: [1, 2, 3, 4, 5, 6, 7, 8, 8],
+};
+/** Levels of an N-year deal (N >= 10 is extrapolated, not seen in the data). */
+export function salaryLevels(N: number): number[] {
+  if (SALARY_LEVELS[N]) return SALARY_LEVELS[N];
+  return Array.from({ length: Math.max(0, N) }, (_, i) => (i >= N - 1 ? 8 : Math.max(1, Math.min(8, Math.ceil(1 + (7 * i) / (N - 1))))));
+}
+
+/** League minimum salary by seasons of experience at signing, as a share of the league cap. */
+export const MIN_SALARY_SHARE = [0.00286, 0.00317, 0.00345, 0.00358, 0.00391, 0.00392, 0.00392, 0.00426, 0.0043, 0.0043, 0.0043];
+
+/**
+ * The minimum salary that applied when this contract was signed: his experience then times the cap then
+ * (this season's cap less the baseline growth for each season since). Null when the cap or his experience
+ * isn't known: nothing is assumed about a league's cap.
+ */
+export function signingMinimum(c: Pick<ContractLike, "yearsPro" | "length" | "yearsLeft" | "cap">): number | null {
+  if (!(c.cap != null && c.cap > 0) || c.yearsPro == null) return null;
+  const el = Math.max(0, Math.floor(c.length) - c.yearsLeft);
+  const exp = Math.max(0, Math.min(MIN_SALARY_SHARE.length - 1, c.yearsPro - el));
+  return MIN_SALARY_SHARE[exp] * (c.cap - CAP_GROWTH_PER_YEAR * el);
+}
+
+/** How far the solved minimum may sit from the signing-time minimum (share of it) for the deal to count as plain. */
+const PLAIN_TOL = 0.15;
+
+/**
+ * Salaries (not cap hits) of every year of a plain new deal, or null. A plain deal (no old years inside it) is
+ * fixed exactly by this season's salary and the total: two equations, two unknowns (m, u). If the m that comes
+ * out is not Madden's minimum for his experience at signing, the deal is something else (old years inside it)
+ * and the old path takes it. Null too when it can't be told: no league cap, a draft-slot rookie deal (convex
+ * lines, kept on the old path), a short deal, or a deal whose midpoint is this season (the total can't tell m apart).
+ */
+export function plainLine(c: ContractLike): number[] | null {
+  const L = Math.floor(c.length), rem = c.yearsLeft, el = L - rem;
+  if (L < 3 || rem < 2 || el < 0 || !(c.salary > 0)) return null;
+  if (c.yearsPro != null && c.yearsPro === el && L <= 4) return null;
+  const m0 = signingMinimum(c);
+  if (m0 == null) return null;
+  const P = Math.min(L, MAX_BONUS_PRORATION_YEARS), B = c.bonus / P;
+  const sNow = c.capHit - (el < P ? B : 0);
+  if (!(sNow > 0)) return null;
+  const n = salaryLevels(L), sn = n.reduce((a, b) => a + b, 0);
+  const det = sn - n[el] * L;
+  if (Math.abs(det) < 0.12 * sn) return null;
+  const m = (sNow * sn - n[el] * c.salary) / det, u = (c.salary - L * m) / sn;
+  if (!(u > 0) || Math.abs(m - m0) > PLAIN_TOL * m0) return null;
+  const line = n.map((l) => Math.max(0, m + u * l));
+  // Dead-if-cut less the bonus still uncharged is guaranteed salary, which can't be more than the salary still to come
+  // (this season's included): if it is, money from somewhere else is in the penalty and this is no plain deal.
+  if (c.releasePenalty != null) {
+    const owed = c.releasePenalty - B * Math.max(0, P - el), left = line.slice(el).reduce((a, b) => a + b, 0);
+    if (owed > 1.1 * left + 80_000) return null;
+  }
+  return line;
+}
+
 // ---------- extensions: old years + a new deal (see the rules at the top, item 4) ----------
 
 /** Old-deal cap hits rise about 10% a year (rookie scale), used for old years nobody has seen. */
@@ -289,6 +362,8 @@ export type Layout = { kind: ContractKind; k: number };
  * nearest the penalty. With the league's own log (c.ext) k is known and none of this is guessed.
  */
 export function contractLayout(c: ContractLike, currentYear: number): Layout {
+  // A deal that fits Madden's plain-deal layout has no old years inside it, whatever else its numbers look like.
+  if (plainLine(c)) return { kind: "standard", k: 0 };
   const L = Math.floor(c.length), el = L - c.yearsLeft;
   const P0 = Math.min(L, MAX_BONUS_PRORATION_YEARS);
   const tol = Math.max(80_000, 0.01 * c.bonus);
@@ -394,6 +469,14 @@ export function projectExtension(c: ContractLike, currentYear: number, k: number
 export function projectContract(c: ContractLike, currentYear: number): Record<number, number> {
   const rem = c.yearsLeft;
   if (rem > 1 && Math.floor(c.length) > 0 && c.salary + c.bonus > 0) {
+    const line = plainLine(c);
+    if (line) {
+      // A plain deal: the staircase's later years plus the bonus share (the bonus runs min(L, 5) years from signing).
+      const L = Math.floor(c.length), el = L - rem, P = Math.min(L, MAX_BONUS_PRORATION_YEARS), B = c.bonus / P;
+      const out: Record<number, number> = { [currentYear]: c.capHit };
+      for (let k = 1; k < rem; k++) out[currentYear + k] = line[el + k] + (el + k < P ? B : 0);
+      return out;
+    }
     const lay = contractLayout(c, currentYear);
     if (lay.k >= 1) {
       const r = projectExtension(c, currentYear, lay.k);
@@ -404,8 +487,8 @@ export function projectContract(c: ContractLike, currentYear: number): Record<nu
 }
 
 /** Projection inputs for a league player. */
-export function contractInput(p: { contract: { length: number; yearsLeft: number; salary: number; bonus: number; capHit: number; releasePenalty: number }; draft: { year: number; ea?: number }; yearsPro: number; extension?: { k: number; first?: number } }): ContractLike {
-  return { ...p.contract, rookieYear: p.draft.ea ?? p.draft.year, yearsPro: p.yearsPro, ...(p.extension ? { ext: p.extension } : {}) };
+export function contractInput(p: { contract: { length: number; yearsLeft: number; salary: number; bonus: number; capHit: number; releasePenalty: number }; draft: { year: number; ea?: number }; yearsPro: number; extension?: { k: number; first?: number } }, cap?: number): ContractLike {
+  return { ...p.contract, rookieYear: p.draft.ea ?? p.draft.year, yearsPro: p.yearsPro, ...(p.extension ? { ext: p.extension } : {}), ...(cap && cap > 0 ? { cap } : {}) };
 }
 
 /** The league's cap this season: the most common cap among teams (ignores a team with the cap switched off). */

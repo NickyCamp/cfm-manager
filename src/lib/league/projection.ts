@@ -3,7 +3,7 @@
 // (screens.ts), his real contract when Madden still carries it
 // (realContracts.ts), otherwise the formula (cap.ts). On top of any of them,
 // a restructure the transaction log saw (history.ts).
-import { contractInput, contractKind, MAX_BONUS_PRORATION_YEARS, projectContract } from "./cap";
+import { CAP_GROWTH_PER_YEAR, contractInput, contractKind, MAX_BONUS_PRORATION_YEARS, projectContract } from "./cap";
 import { realProjection, realVoidYears, type RealSource } from "./realContracts";
 import { projectFromScreen } from "./screenLine";
 import type { Player } from "./types";
@@ -23,8 +23,8 @@ export type Projection = {
 /** Sources whose numbers are Madden's or the real contract's, not a guess. */
 export const isRecordedSource = (s: ProjectionSource) => s !== "formula" && s !== "restructured";
 
-function plainProjection(p: Player, currentYear: number): Projection {
-  const c = contractInput(p);
+function plainProjection(p: Player, currentYear: number, cap?: number): Projection {
+  const c = contractInput(p, cap);
   if (p.screen) {
     const sc = projectFromScreen(p.screen, c, currentYear);
     return { ...sc, source: "madden", estimated: false };
@@ -39,11 +39,13 @@ function plainProjection(p: Player, currentYear: number): Projection {
 /**
  * hits: cap hit for each season he's under contract (this season is Madden's).
  * dead: void-year bonus still counting after the contract ends (not a roster spot).
+ * cap: the league's cap in `currentYear` (leagueCap(d.teams)); it sets Madden's minimum salary, which lets the
+ * formula read a plain deal's salary layout. Without it the formula falls back to the older line.
  */
-export function projectPlayer(p: Player, currentYear: number): Projection {
+export function projectPlayer(p: Player, currentYear: number, cap?: number): Projection {
   // A recording of his deal as it is now already has any restructure in it.
-  const plain = plainProjection(p.screen?.on === "now" && p.restructure ? { ...p, restructure: undefined } : p, currentYear);
-  const pr = p.restructure && p.screen?.on !== "now" ? withRestructure(p, currentYear, plain) : plain;
+  const plain = plainProjection(p.screen?.on === "now" && p.restructure ? { ...p, restructure: undefined } : p, currentYear, cap);
+  const pr = p.restructure && p.screen?.on !== "now" ? withRestructure(p, currentYear, plain, cap) : plain;
   return p.screen ? pr : withinContract(p, currentYear, pr);
 }
 
@@ -80,12 +82,12 @@ function withinContract(p: Player, currentYear: number, pr: Projection): Project
  * a few % whenever the old deal itself was projected well (Benford, Bernard,
  * Strange, Njoku, Diaby to 1%).
  */
-function withRestructure(p: Player, currentYear: number, plain: Projection): Projection {
+function withRestructure(p: Player, currentYear: number, plain: Projection, cap?: number): Projection {
   const r = p.restructure!;
   const c = p.contract, b = r.before;
   const x = b.salary - c.salary;
   if (!(x > 0) || Math.abs(c.bonus - b.bonus - x) > Math.max(50_000, 0.02 * x)) return plain;
-  const old = plainProjection({ ...p, contract: { ...b, releasePenalty: 0, releaseSavings: 0 }, yearsPro: p.yearsPro - (currentYear - r.fromYear) }, r.fromYear);
+  const old = plainProjection({ ...p, contract: { ...b, releasePenalty: 0, releaseSavings: 0 }, yearsPro: p.yearsPro - (currentYear - r.fromYear) }, r.fromYear, cap ? cap - CAP_GROWTH_PER_YEAR * (currentYear - r.fromYear) : undefined);
   const leftAtR = c.yearsLeft + (currentYear - r.year);
   const hadVoid = Object.values(old.dead).some((v) => v > 0);
   const W = (hadVoid || leftAtR === 1) && c.length > 1 ? MAX_BONUS_PRORATION_YEARS : Math.min(c.length, MAX_BONUS_PRORATION_YEARS);

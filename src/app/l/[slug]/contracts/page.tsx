@@ -21,7 +21,7 @@ export default async function ContractsPage({ params, searchParams }: Props) {
   const baseCap = leagueCap(d.teams);
   const years = Array.from({ length: YEARS_AHEAD + 1 }, (_, i) => year + i);
 
-  const proj = new Map(d.players.filter((p) => !p.gone).map((p) => [p.id, projectPlayer(p, year)]));
+  const proj = new Map(d.players.filter((p) => !p.gone).map((p) => [p.id, projectPlayer(p, year, baseCap)]));
   const players: ToolPlayer[] = d.players.filter((p) => !p.gone).map((p) => {
     const pr = proj.get(p.id)!;
     return {
