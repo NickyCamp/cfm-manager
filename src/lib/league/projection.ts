@@ -74,7 +74,8 @@ function withinContract(p: Player, currentYear: number, pr: Projection): Project
  * the deal from before the restructure in the log, project that deal and move
  * the money: X leaves the season it was done in and comes back as X/n in each
  * of the next n-1 seasons, n = the seasons left in the 5-year bonus window,
- * at least 2 (a final-year restructure pushes X/2 into a void year).
+ * at least 2. A final-year or already-voided deal spreads over what's left of a 5-season window, so the
+ * rest lands in void years (a 3-year deal's final year: X/3 now and in each of 2 void years).
  * Checked on NCL's 2028 restructures: lands on Madden's 2028 cap hit to within
  * a few % whenever the old deal itself was projected well (Benford, Bernard,
  * Strange, Njoku, Diaby to 1%).
@@ -86,7 +87,9 @@ function withRestructure(p: Player, currentYear: number, plain: Projection): Pro
   if (!(x > 0) || Math.abs(c.bonus - b.bonus - x) > Math.max(50_000, 0.02 * x)) return plain;
   const old = plainProjection({ ...p, contract: { ...b, releasePenalty: 0, releaseSavings: 0 }, yearsPro: p.yearsPro - (currentYear - r.fromYear) }, r.fromYear);
   const leftAtR = c.yearsLeft + (currentYear - r.year);
-  const n = Math.max(2, Math.min(c.length, MAX_BONUS_PRORATION_YEARS) - (c.length - leftAtR));
+  const hadVoid = Object.values(old.dead).some((v) => v > 0);
+  const W = (hadVoid || leftAtR === 1) && c.length > 1 ? MAX_BONUS_PRORATION_YEARS : Math.min(c.length, MAX_BONUS_PRORATION_YEARS);
+  const n = Math.max(2, W - (c.length - leftAtR));
   const end = currentYear + c.yearsLeft - 1;
   const hits: Record<number, number> = { [currentYear]: c.capHit };
   const dead: Record<number, number> = { ...old.dead };

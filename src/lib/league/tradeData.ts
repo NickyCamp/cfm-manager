@@ -93,7 +93,7 @@ export function buildTradeData(d: LeagueData) {
     const base = { g: gr.g, ur: gr.ur, age: p.age, dev: p.dev, yl: c.yearsLeft, ps: p.ps };
     players.push({
       id: p.id, n: `${p.first} ${p.last}`, pos: p.pos, t: p.team, age: p.age, ovr: p.ovr, dev: p.dev, ps: p.ps,
-      yl: c.yearsLeft, hits, bonus, dead: years.map((y) => Math.round(pr.dead[y] || 0)), pen: c.releasePenalty,
+      yl: c.yearsLeft, hits, bonus, dead: years.map((y) => Math.round(pr.dead[y] || 0)), pen: c.releasePenalty, len: c.length, sav: c.releaseSavings,
       g: gr.g, ur: gr.ur, v: Math.round(playerValue(base, hits[0] / baseCap) * 10) / 10,
       spd: p.ratings?.[RATING("speedRating")] ?? 0, acc: p.ratings?.[RATING("accelRating")] ?? 0, h: p.height, w: p.weight,
     });
