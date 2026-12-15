@@ -9,16 +9,15 @@
 import { ImageResponse } from "next/og";
 import type { LeagueData, Team } from "../league/types";
 import { lineColor } from "../league/power";
-import { otherOf, recText, resFor, sideOf, simText, type HeadToHead, type RivalGame, type RivalPerson, type SideStats } from "../league/rivalry";
+import { otherOf, recText, resFor, sideOf, simText, weekText, type HeadToHead, type RivalGame, type RivalPerson, type SideStats } from "../league/rivalry";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
 
 const W = 1000;
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
 const CACHE = { "cache-control": "public, max-age=600, s-maxage=3600" };
-const ROUND: Record<number, string> = { 18: "Wild Card", 19: "Divisional", 20: "Conference", 22: "Super Bowl" };
 
-export const weekText = (w: number) => (w >= 18 ? ROUND[w] ?? "Playoffs" : `Week ${w + 1}`);
+export { weekText };
 const weekShort = (w: number) => (w >= 18 ? ({ 18: "WC", 19: "DIV", 20: "CONF", 22: "SB" } as Record<number, string>)[w] ?? "PO" : `W${w + 1}`);
 
 function lum(hex: string) {
