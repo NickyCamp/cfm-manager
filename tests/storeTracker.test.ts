@@ -1208,3 +1208,87 @@ test("charts are drawn again once when uses start (or stop) counting", () => {
   assert.equal(tracker.applyDrawMode(st, NOW, true), false);
   assert.equal(tracker.applyDrawMode(st, NOW, false), true, "back to purchases only: drawn again");
 });
+
+// ---------- review fixes ----------
+test("OTA: points on one attribute are added together however it is spelled, before any limit is checked", () => {
+  const p = (add: Record<string, number>, ratings: Record<string, number> = { AWR: 70 }): OtaAllocation => ({ playerId: "p1", position: "WR", ratings, add });
+  assert.match(checkOtaUse("ota", 1, [p({ AWR: 3, awr: 2 })])[0], /AWR \(p1\): \+5 is over the \+4 limit/, "case variants can't split an attribute under the limit");
+  assert.match(checkOtaUse("ota", 1, [p({ AWR: 3, " awr ": 3 })]).join(" "), /\+6 is over the \+4 limit/);
+  assert.match(checkOtaUse("ota_xl", 1, [p({ AWR: 7 }, { AWR: 80 })])[0], /87 is over season 1's cap of 85/);
+  assert.match(checkOtaUse("ota_xl", 1, [p({ AWR: 3, awr: 3 }, { AWR: 80 })])[0], /86 is over season 1's cap of 85/, "the season cap sees the merged total");
+  assert.deepEqual(checkOtaUse("ota", 1, [p({ awr: 2, AWR: 1 }, { awr: 70 })]), [], "ratings are matched the same way");
+  assert.match(checkOtaUse("ota", 1, [p({ AWR: 4, awr: 4 })]).join(" "), /8 were added/);
+});
+
+test("OTA: a missing position is an error for OL items, not a crash; a player name is used in errors when given", () => {
+  const noPos = { playerId: "p1", ratings: { PBK: 70 }, add: { PBK: 2 } } as unknown as OtaAllocation;
+  assert.match(checkOtaUse("ol_ota", 1, [noPos])[0], /unknown position.*only for offensive linemen/);
+  assert.deepEqual(checkOtaUse("ota", 1, [noPos]), []);
+  const named: OtaAllocation = { playerId: "p-123", playerName: "Test Player", position: "WR", ratings: { AWR: 84 }, add: { AWR: 4 } };
+  assert.match(checkOtaUse("ota", 1, [named])[0], /^AWR \(Test Player\)/);
+  assert.match(checkOtaUse("ota", 1, [{ ...named, position: "WR", add: { THP: 1 } }])[0], /\(Test Player\) can't be raised/);
+});
+
+test("uses: bold around the quantity and the name is fine", () => {
+  const u = parseUse(usageReply("You have used **2** <:x:1> **OTA-XL**!"))!;
+  assert.deepEqual([u.qty, u.itemKey, u.rawName], [2, "ota_xl", "OTA-XL"]);
+  assert.equal(parseUse(usageReply("**You have used 1 <:x:1> Steroid!**", { form: "components" }))!.itemKey, "steroid");
+});
+
+test("new messages: with nothing read yet only a message from season 1's start on is news (audit log and uses channel alike)", () => {
+  const first = S[0];
+  const before = snowflakeAt(Date.parse(first) - 86_400_000), after = snowflakeAt(Date.parse(first) + 86_400_000);
+  assert.equal(tracker.isNewer(before, undefined, first), false, "a channel with only older history doesn't run every cron");
+  assert.equal(tracker.isNewer(after, undefined, first), true);
+  assert.equal(tracker.isNewer(undefined, undefined, first), false, "an empty channel");
+  assert.equal(tracker.isNewer(after, after, first), false);
+  assert.equal(tracker.isNewer(snowflakeAt(Date.parse(first) + 2 * 86_400_000), after, first), true);
+});
+
+test("the uses channel is looked for by name server-wide, at most once a day, while none is saved", () => {
+  const now = new Date("2026-12-16T12:00:00.000Z");
+  const st = trackerState() as ReturnType<typeof trackerState> & { usesChannelId?: string; usesCheckedAt?: string };
+  assert.equal(tracker.usesLookupDue(st, now), true, "never looked");
+  st.usesCheckedAt = "2026-12-16T00:00:00.000Z";
+  assert.equal(tracker.usesLookupDue(st, now), false, "looked 12 hours ago");
+  assert.equal(tracker.usesLookupDue(st, new Date("2026-12-17T00:00:01.000Z")), true, "a day later");
+  st.usesChannelId = "400000000000000007";
+  assert.equal(tracker.usesLookupDue(st, new Date("2027-01-20T00:00:00.000Z")), false, "a saved channel is kept (a move to another category keeps its id)");
+  const chans = [{ id: "1", name: "general", type: 0 }, { id: "2", name: "self-checkout", type: 0 }, { id: "3", name: "self-checkout", type: 2 }];
+  assert.equal(tracker.findUsesChannel(chans)?.id, "2");
+  assert.equal(tracker.findUsesChannel([{ id: "4", name: "Self_Checkout", type: 0 }])?.id, "4");
+  assert.equal(tracker.findUsesChannel([{ id: "5", name: "store-audit-log", type: 0 }]), undefined);
+});
+
+test("held counts what was bought by the day it was bought, not where an early or start-day buy was placed", () => {
+  // a Steroid bought 2 days before season 3 over season 2's limit is placed in season 3 but is held at the end of season 2
+  const ps = [bought("steroid", 2, 1, { d: 5 }), early("steroid", 3, 2)];
+  const r2 = buildReport(2, S, ps, [], []);
+  assert.equal(rowOf(r2).held!.steroid, 2);
+  assert.equal(rowOf(r2).counts.steroid, 1, "the bought count still follows the placement");
+  // a start-day buy counted in season 2 is held from season 3 on
+  const sd = [bought("steroid", 2, 1, { d: 5 })];
+  const day = { ...bought("steroid", 3, 1), boughtAt: new Date(Date.parse(S[2]) + 600_000).toISOString() };
+  assert.equal(rowOf(buildReport(2, S, [...sd, day], [], [])).held!.steroid, 1);
+  assert.equal(rowOf(buildReport(3, S, [...sd, day], [], [])).held!.steroid, 2);
+});
+
+test("in uses mode the purchase early-buy and start-day lines are hidden (the use start-day lines stay)", () => {
+  const ps = [bought("bulking", 2, 1, { d: 10 }), early("bulking", 3, 2)];
+  const withUses = buildReport(3, S, ps, [{ discordId: USER, name: "Jordan" }], [usedAt("steroid", 3, { min: 30 })]);
+  assert.equal(withUses.moved.length, 1, "the data is still there");
+  assert.equal(footerLinesFor(withUses).some((l) => l.startsWith("Counted from season")), false);
+  assert.doesNotMatch(tracker.chartText(withUses, false, "Dec 16"), /Counted from season/);
+  const legacy = buildReport(3, S, ps, [{ discordId: USER, name: "Jordan" }]);
+  assert.ok(footerLinesFor(legacy).some((l) => l.startsWith("Counted from season 2")));
+  assert.match(tracker.chartText(legacy, false, "Dec 16"), /Counted from season 2/);
+});
+
+test("chart text says 'store use' once uses are counted, and a chart posted earlier is found under either title", () => {
+  const withUses = buildReport(3, S, [], [], []);
+  const legacy = buildReport(3, S, [], []);
+  assert.match(tracker.chartText(withUses, false, "Dec 16"), /^\*\*Season 3 store use\*\*/);
+  assert.match(tracker.chartText(legacy, false, "Dec 16"), /^\*\*Season 3 store purchases\*\*/);
+  for (const t of ["**Season 3 store use** · final", "**Season 2 store purchases** · updated Dec 16", tracker.chartText(withUses, true)]) assert.ok(tracker.CHART_TITLE.test(t), t);
+  assert.equal(tracker.CHART_TITLE.test("**Season 3 store sales**"), false);
+});

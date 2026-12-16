@@ -67,6 +67,8 @@ export const isOffensiveLine = (position: string): boolean => OL_POSITIONS.inclu
 /** One player an OTA is spent on: who, their position, their current ratings, and the points added per attribute. */
 export type OtaAllocation = {
   playerId: string;
+  /** How to name the player in the errors, when it's better than the id. */
+  playerName?: string;
   position: string;
   /** The player's current rating per attribute (the attributes being raised at least). */
   ratings: Record<string, number>;
@@ -90,17 +92,25 @@ export function checkOtaUse(item: string | StoreItem, season: number, allocation
   if (new Set(allocations.map((a) => a.playerId)).size < allocations.length) errors.push("The same player is listed twice; put all of their points together.");
   let total = 0;
   for (const a of allocations) {
-    const who = a.playerId;
-    if (rule.olOnly && !isOffensiveLine(a.position)) errors.push(`${who} plays ${a.position || "an unknown position"}: ${label} is only for offensive linemen.`);
-    const entries = Object.entries(a.add).filter(([, n]) => n !== 0);
-    if (!entries.length) errors.push(`${who} has no points added.`);
-    for (const [raw, pts] of entries) {
+    const who = a.playerName || a.playerId, position = a.position || "";
+    if (rule.olOnly && !isOffensiveLine(position)) errors.push(`${who} plays ${position.trim() || "an unknown position"}: ${label} is only for offensive linemen.`);
+    // points on the same attribute (however it's spelled) are added together before any limit is checked
+    const merged = new Map<string, number>();
+    let any = false;
+    for (const [raw, pts] of Object.entries(a.add || {})) {
+      if (pts === 0) continue;
+      any = true;
       const attr = raw.trim().toUpperCase();
       if (!OTA_ATTRIBUTES[attr]) { errors.push(`${raw} (${who}) can't be raised with an OTA.`); continue; }
       if (!Number.isInteger(pts) || pts < 1) { errors.push(`${attr} (${who}): points must be a whole number, 1 or more.`); continue; }
+      merged.set(attr, (merged.get(attr) || 0) + pts);
+    }
+    if (!any) errors.push(`${who} has no points added.`);
+    const rating = (attr: string) => { for (const [k, v] of Object.entries(a.ratings || {})) if (k.trim().toUpperCase() === attr) return v; return undefined; };
+    for (const [attr, pts] of merged) {
       total += pts;
       if (rule.perAttribute != null && pts > rule.perAttribute) errors.push(`${attr} (${who}): +${pts} is over the +${rule.perAttribute} limit per attribute for ${label}.`);
-      const now = a.ratings[attr] ?? a.ratings[raw];
+      const now = rating(attr);
       if (typeof now !== "number" || !Number.isFinite(now)) { errors.push(`${attr} (${who}): the current rating is missing.`); continue; }
       if (now + pts > cap) errors.push(`${attr} (${who}): ${now} + ${pts} = ${now + pts} is over season ${season}'s cap of ${cap}.`);
     }

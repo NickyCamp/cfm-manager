@@ -41,9 +41,11 @@ export function footerLines(r: Report, max = 150): { text: string; color: string
   const out: { text: string; color: string }[] = [];
   if (r.usesMode) out.push({ text: cut("Number = used this season (red when over a limit). +N = bought and still held. Limits are judged on uses."), color: SOFT });
   const more = (n: number, shown: number) => (n > shown ? ` (+${n - shown} more)` : "");
-  const mv = r.moved.slice(0, 6);
+  // with uses known the limits are judged on uses, so where a purchase was counted no longer matters
+  const moved = r.usesMode ? [] : r.moved;
+  const mv = moved.slice(0, 6);
   for (const m of mv) out.push({ text: cut(movedLine(r.season, m)), color: SOFT });
-  if (r.moved.length > mv.length) out.push({ text: `…and ${r.moved.length - mv.length} more counted in season ${r.season} from another season's purchases`, color: SOFT });
+  if (moved.length > mv.length) out.push({ text: `…and ${moved.length - mv.length} more counted in season ${r.season} from another season's purchases`, color: SOFT });
   const mu = (r.movedUses || []).slice(0, 6);
   for (const m of mu) out.push({ text: cut(movedUseLine(r.season, m)), color: SOFT });
   if ((r.movedUses || []).length > mu.length) out.push({ text: `…and ${(r.movedUses || []).length - mu.length} more uses counted in season ${r.season} from the next season's start day`, color: SOFT });

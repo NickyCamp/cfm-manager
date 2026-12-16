@@ -47,6 +47,8 @@ export type StoreTrackerState = {
   categoryId?: string | null;
   /** #self-checkout (UnbelievaBoat's /item use replies), found by name anywhere in the server; the id is kept once found. */
   usesChannelId?: string;
+  /** When /storetracker or a run last looked for the uses channel by name (it looks again each day while none is saved). */
+  usesCheckedAt?: string;
   /** The last use reply read (a snowflake). */
   lastUseMessageId?: string;
   /** The uses channel has been read up to the present: until then the charts count purchases only. */
@@ -318,9 +320,9 @@ export function chartText(r: Report, final: boolean, updated?: string): string {
     const used = list(x.used, x.over), held = list(x.held);
     return `${who}: used ${used || "nothing"}${held ? ` · holding ${held}` : ""} · ${x.tickets.toLocaleString("en-US")} Tickets`;
   });
-  const head = `**Season ${r.season} store purchases** (${final ? "final" : `updated ${updated}`})`;
+  const head = `**Season ${r.season} store ${r.usesMode ? "use" : "purchases"}** (${final ? "final" : `updated ${updated}`})`;
   const body = lines.length ? lines.join("\n") : r.usesMode ? "No uses or purchases yet." : "No purchases yet.";
-  const moved = [...r.moved.map((m) => movedLine(r.season, m)), ...(r.movedUses || []).map((m) => movedUseLine(r.season, m))];
+  const moved = [...(r.usesMode ? [] : r.moved).map((m) => movedLine(r.season, m)), ...(r.movedUses || []).map((m) => movedUseLine(r.season, m))];
   const movedText = moved.length ? `\n${moved.join("\n")}` : "";
   const roles = r.notes?.length ? `\n${r.notes.join("\n")}` : "";
   const over = r.breaches.length ? `\n**Over the limit:**\n${r.breaches.join("\n")}` : "";
@@ -328,6 +330,8 @@ export function chartText(r: Report, final: boolean, updated?: string): string {
   return `${head}\n${body}${over}${movedText}${roles}`.slice(0, 1990);
 }
 
+/** How a chart message starts (its title says "store purchases", or "store use" once uses are counted): used to find a chart posted earlier. */
+const CHART_TITLE = /^\*\*Season (\d+) store (?:purchases|use)\*\*/;
 let botId: string | null = null;
 /** Chart messages already in the channel (made by an earlier run whose saved state was lost): season → message id, newest first wins. */
 async function existingCharts(st: Active): Promise<Map<number, string>> {
@@ -338,7 +342,7 @@ async function existingCharts(st: Active): Promise<Map<number, string>> {
     const r = await dc("GET", `/channels/${st.trackerChannelId}/messages?limit=100`);
     if (!r.ok || !Array.isArray(r.data)) return out;
     for (const m of r.data as unknown as { id: string; content?: string; author?: { id?: string } }[]) {
-      const n = m.author?.id === botId ? m.content?.match(/^\*\*Season (\d+) store purchases\*\*/)?.[1] : undefined;
+      const n = m.author?.id === botId ? m.content?.match(CHART_TITLE)?.[1] : undefined;
       if (n && !out.has(Number(n))) out.set(Number(n), String(m.id));
     }
   } catch (e) { console.error("store tracker: couldn't look for earlier chart messages", (e as Error).message); }
@@ -349,7 +353,7 @@ async function existingCharts(st: Active): Promise<Map<number, string>> {
 async function postChart(st: Active, report: Report, final: boolean, leagueName: string, teams: Map<string, Team>, now: Date, adopt: () => Promise<Map<number, string>>): Promise<string | null> {
   const n = report.season;
   const updated = final ? undefined : shortET(now);
-  const content = `**Season ${n} store purchases** · ${final ? "final" : `updated ${fmtET(now)}`}`;
+  const content = `**Season ${n} store ${report.usesMode ? "use" : "purchases"}** · ${final ? "final" : `updated ${fmtET(now)}`}`;
   const png = await drawPng(() => renderStoreChart({ leagueName, report, final, updated, teams }), `store-season-${n}.png`);
   const textBody = { content: chartText(report, final, updated), allowed_mentions: { parse: [] as string[] } };
   const body = png ? { content, allowed_mentions: { parse: [] as string[] } } : textBody;
@@ -431,9 +435,16 @@ async function runTracker({ lg, st, data, syncedAt, now, deadline, deps, useDeps
   if (st.guildId && st.guildId !== guildId) return "The store tracker was set up in another Discord server. Run /storetracker in this one.";
   if (!(await storeTableExists())) return "The store_purchases table doesn't exist yet (migration 0017 hasn't been run), so nothing was counted.";
   const notes: string[] = [];
+  const save = makeSaver(st, (mutate) => updateLeagueSettings(lg.id, mutate));
+  // no uses channel saved yet: look for it by name in the whole server, at most once a day
+  if (usesLookupDue(st, now)) {
+    st.usesCheckedAt = now.toISOString();
+    const list = await dc("GET", `/guilds/${guildId}/channels`).catch(() => null);
+    const found = list?.ok && Array.isArray(list.data) ? findUsesChannel(list.data as unknown as { id: string; name: string; type: number }[]) : undefined;
+    if (found) { st.usesChannelId = found.id; notes.push(`found #${found.name}, counting uses from it`); }
+  }
   // uses are optional: without the channel or the table the charts count purchases, as before
   const usesOn = Boolean(st.usesChannelId) && (await usesTableExists().catch(() => false));
-  const save = makeSaver(st, (mutate) => updateLeagueSettings(lg.id, mutate));
   try {
     // a new season when EA's season year moves past the one the last configured season belongs to
     if (seasonCheckDue(st, syncedAt)) {
@@ -508,16 +519,33 @@ async function runTracker({ lg, st, data, syncedAt, now, deadline, deps, useDeps
   return notes.length ? `Store tracker: ${notes.join("; ")}.` : "Store tracker: nothing new.";
 }
 
+/** Is the newest message in a channel one we haven't read? With nothing read yet, only a message from season 1's start on counts (a channel with only older history isn't news). */
+function isNewer(newest: string | undefined, last: string | undefined, firstSeasonStart: string): boolean {
+  if (!newest) return false;
+  return BigInt(newest) > BigInt(last || snowflakeAt(Date.parse(firstSeasonStart)));
+}
+
+/** Looks for #self-checkout again (by name, server-wide) at most once a day while none is saved, so nobody has to re-run /storetracker. */
+const USES_LOOKUP_MS = 24 * 3_600_000;
+function usesLookupDue(st: StoreTrackerState, now: Date): boolean {
+  return !st.usesChannelId && (!st.usesCheckedAt || now.getTime() - Date.parse(st.usesCheckedAt) >= USES_LOOKUP_MS);
+}
+/** The uses channel among a server's channels: a text channel whose name looks like #self-checkout. */
+function findUsesChannel(chans: { id: string; name: string; type: number }[]): { id: string; name: string; type: number } | undefined {
+  return chans.find((c) => c.type === 0 && USES_CHANNEL_RE.test(c.name));
+}
+
 /** A cheap look (no lock, no settings write) at whether a run has anything to do: unfinished reading, charts to draw, a sync to compare, or a newer log message. */
 async function needsRun(st: Active, syncedAt: string | null | undefined, now: Date, canRun = true): Promise<boolean> {
   // (the version only counts when a run can get to the charts: with no/another Discord server it returns early and never sets it)
   if (!st.caughtUp || (canRun && (st.rosterV ?? 0) < ROSTER_VERSION) || chartsToDraw(st, now).length) return true; // (chartsToDraw covers the dirty seasons that have started)
   if (syncedAt && seasonCheckDue(st, syncedAt)) return true;
+  if (canRun && usesLookupDue(st, now)) return true; // time to look for #self-checkout again
   const newerThan = async (channelId: string, last: string | undefined, what: string) => {
     const r = await dc("GET", `/channels/${channelId}/messages?limit=1`).catch((e) => { console.error(`store tracker: couldn't look at the ${what}`, (e as Error).message); return null; });
     if (!r?.ok) { if (r) console.error(`store tracker: Discord said ${r.status} looking at the ${what}`); return false; }
     const newest = Array.isArray(r.data) ? (r.data as unknown as { id: string }[])[0]?.id : undefined;
-    return Boolean(newest && (!last || BigInt(newest) > BigInt(last)));
+    return isNewer(newest, last, st.seasonStarts[0]);
   };
   if (await newerThan(st.auditChannelId, st.lastMessageId, "audit log")) return true;
   // one more cheap look for a newer use reply (a channel the bot can't read, or no uses table, never makes a run)
@@ -684,4 +712,4 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
 }
 
 /** For tests. */
-export const _test = { publicReadOnly, chartText, makeSaver, readNew, readNewUses, applyDrawMode, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty, membersFor, markDegradedDraw, DEGRADED_HASH };
+export const _test = { publicReadOnly, chartText, makeSaver, readNew, readNewUses, applyDrawMode, isNewer, usesLookupDue, findUsesChannel, CHART_TITLE, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty, membersFor, markDegradedDraw, DEGRADED_HASH };

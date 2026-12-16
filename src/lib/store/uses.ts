@@ -66,7 +66,7 @@ export function parseUse(msg: UseMessage): Use | null {
     const userId = msg.interaction_metadata?.user?.id ?? msg.interaction?.user?.id;
     if (!userId || !/^\d+$/.test(String(userId))) return null;
     for (const text of messageTexts(msg)) for (const line of text.split(/\r?\n/)) {
-      const m = line.match(/you have used\s+(\d[\d,]*)\s+(.+?)\s*$/i);
+      const m = line.match(/you have used\s+\**(\d[\d,]*)\**\s+(.+?)\s*$/i);
       if (!m) continue;
       const qty = Number(m[1].replace(/,/g, ""));
       const rawName = cleanName(m[2]);
