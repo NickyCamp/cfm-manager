@@ -5,6 +5,7 @@ import { loadPurchases, loadUses, isMissingTable } from "./db";
 import type { PendingUse, UseDetails } from "./eligibility";
 import { StoreUnavailable, type PurchaseRow, type StoreDb, type UseRow } from "./actions";
 import { acquireLock, releaseLock, type LockStore } from "./locks";
+import type { ResolveDb } from "./resolve";
 
 const NOT_READY = "The store isn't ready yet (a database update hasn't been applied). Tell an admin.";
 
@@ -125,6 +126,15 @@ export function siteDb(leagueId: string): StoreDb {
       const { error } = await db().from(kind === "purchase" ? "store_purchases" : "store_uses").update({ needs_review: false, review_note: null }).eq("league_id", leagueId).eq("message_id", messageId);
       return !error;
     },
+    async blocked(discordId) {
+      const one = async (table: "store_purchases" | "store_uses") => {
+        const { count, error } = await db().from(table).select("message_id", { head: true, count: "exact" })
+          .eq("league_id", leagueId).eq("discord_user_id", discordId).eq("needs_review", true);
+        if (error) return unavailable("looking for requests waiting for an admin", error);
+        return (count ?? 0) > 0;
+      };
+      return (await Promise.all([one("store_purchases"), one("store_uses")])).some(Boolean);
+    },
     async flag(kind, messageId, note) {
       const { error } = await db().from(kind === "purchase" ? "store_purchases" : "store_uses")
         .update({ needs_review: true, review_note: note.slice(0, 500) }).eq("league_id", leagueId).eq("message_id", messageId);
@@ -133,5 +143,26 @@ export function siteDb(leagueId: string): StoreDb {
     },
     lock: (discordId, requestId) => acquireLock(locks, discordId, requestId, new Date()),
     unlock: (discordId, requestId) => releaseLock(locks, discordId, requestId),
+  };
+}
+
+/** The admin's "Mark resolved" (resolve.ts): clears needs_review on one site row. "not_found": no such row waiting for review. */
+export function resolveDb(leagueId: string): ResolveDb {
+  return {
+    async find(kind, messageId) {
+      const t = kind === "purchase" ? "store_purchases" : "store_uses", at = kind === "purchase" ? "bought_at" : "used_at";
+      const { data, error } = await supabaseAdmin().from(t).select(`discord_user_id, review_note, ${at}`).eq("league_id", leagueId).eq("message_id", messageId).eq("needs_review", true).maybeSingle();
+      if (error) return unavailable("looking for the request", error);
+      if (!data) return null;
+      const r = data as unknown as Record<string, string | null>;
+      return { discordUserId: String(r.discord_user_id), at: String(r[at]), note: r.review_note ?? null };
+    },
+    async resolve(kind, messageId, note) {
+      const { data, error } = await supabaseAdmin().from(kind === "purchase" ? "store_purchases" : "store_uses")
+        .update({ needs_review: false, review_note: note })
+        .eq("league_id", leagueId).eq("message_id", messageId).eq("needs_review", true).select("message_id");
+      if (error) return unavailable("marking the request resolved", error);
+      return (data?.length ?? 0) > 0 ? "ok" : "not_found";
+    },
   };
 }

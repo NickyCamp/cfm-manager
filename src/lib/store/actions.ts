@@ -20,7 +20,7 @@ import { buyBlock, limitErrorForUse } from "./limits";
 import { seasonOf, type StoredPurchase, type StoredUse } from "./report";
 import { UbError, ubMessage, type UbPort } from "./ub";
 
-export type ErrCode = "bad" | "unavailable" | "permission" | "not_in_store" | "not_held" | "invalid" | "limit" | "funds" | "duplicate" | "busy" | "ub" | "refund_failed" | "unconfirmed";
+export type ErrCode = "bad" | "unavailable" | "permission" | "not_in_store" | "not_held" | "invalid" | "limit" | "funds" | "duplicate" | "busy" | "ub" | "refund_failed" | "unconfirmed" | "needs_admin";
 
 export type Fail = {
   ok: false; code: ErrCode; error: string;
@@ -36,9 +36,12 @@ export type UseDone = { ok: true; item: string; details: UseDetails };
 export type PurchaseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; amount: number; boughtAt: string; needsReview: boolean; reviewNote: string | null };
 export type UseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; carried: boolean; usedAt: string; details: UseDetails; status: "pending"; needsReview: boolean; reviewNote: string | null };
 
+/** What a row's review note starts with while its request is still going through (an admin must not resolve it yet: resolve.ts). */
+export const IN_PROGRESS_NOTE = "request in progress";
+
 /** A row is written flagged "in progress" and unflagged only once the request is confirmed done: a function that is killed or times out
  *  half-way (after the charge, say) leaves a row an admin can find, never a silent one. */
-const inProgress = (requestId: string) => ({ needsReview: true, reviewNote: `request in progress (${requestId})` });
+const inProgress = (requestId: string) => ({ needsReview: true, reviewNote: `${IN_PROGRESS_NOTE} (${requestId})` });
 
 /** The database side. Methods throw StoreUnavailable when a table (or a migration 0019 column) isn't there. */
 export type StoreDb = {
@@ -55,6 +58,9 @@ export type StoreDb = {
   drop(kind: "purchase" | "use", messageId: string): Promise<boolean>;
   /** Clears the "in progress" mark once the request is confirmed done. False when it couldn't. */
   clearFlag(kind: "purchase" | "use", messageId: string): Promise<boolean>;
+  /** Does the member have a purchase or use marked needs_review (any of this league's rows, whoever's request it was)? Throws StoreUnavailable
+   *  when the needs_review columns aren't there: nothing may move then. */
+  blocked(discordId: string): Promise<boolean>;
   /** Marks the row for an admin (needs_review, with a note). False when it couldn't (the columns aren't there yet, or a database error). */
   flag(kind: "purchase" | "use", messageId: string, note: string): Promise<boolean>;
   /** This member's lock (store_locks): "busy" while another request holds it. Throws StoreUnavailable without the table: no lock, no store. */
@@ -78,7 +84,7 @@ export type Deps = {
 export function httpStatus(code: ErrCode): number {
   switch (code) {
     case "bad": case "invalid": return 400;
-    case "not_held": case "limit": case "funds": case "duplicate": case "busy": return 409;
+    case "not_held": case "limit": case "funds": case "duplicate": case "busy": case "needs_admin": return 409;
     case "permission": case "unavailable": case "not_in_store": return 503;
     default: return 502;
   }
@@ -93,6 +99,10 @@ const failFrom = (e: unknown): Fail => {
 /** A failure only an admin can sort out: the page locks the dialog, and the member is told not to try again. */
 const adminFail = (code: "unconfirmed" | "refund_failed", what: string, requestId: string): Fail =>
   ({ ok: false, code, needsAdmin: true, error: `${what} This needs an admin: don't try again, and give them this request id: ${requestId}.` });
+
+/** What the member is told while an earlier request of theirs waits for an admin. Nothing is bought or used until an admin resolves it. */
+export const NEEDS_ADMIN_TEXT = "A previous store request needs an admin before you can buy or use again. Ask an admin to check it on the Store page's \"Needs an admin\" list.";
+const blockedFail = (): Fail => ({ ok: false, code: "needs_admin", needsAdmin: true, error: NEEDS_ADMIN_TEXT });
 
 /** Could the request have gone through although we got no clear answer (a timeout, a server error, anything unexpected)? */
 const unclear = (e: unknown): boolean => !(e instanceof UbError) || e.ambiguous;
@@ -168,6 +178,8 @@ export async function buyItem(deps: Deps, req: { discordId: string; itemKey: str
   return oneAtATime(`buy:${req.discordId}`, () => locked(deps, req.discordId, rid, async (): Promise<BuyDone | Fail> => {
     const { ub, db } = deps;
     try {
+      // under the member's lock no honest request of theirs is still in progress, so a row marked for review is a stuck one: stop before anything moves
+      if (await db.blocked(req.discordId)) return blockedFail();
       if (await db.exists("purchase", messageId)) return fail("duplicate", "That purchase was already sent. Reload the page to see where it stands.");
       const [found, inv] = await Promise.all([ub.storeItems(), ub.inventory(req.discordId)]); // reading the inventory also proves the app may use it
       const [purchases, uses] = await Promise.all([db.purchases(req.discordId), db.uses(req.discordId)]);
@@ -255,6 +267,7 @@ export async function consumeItem(deps: Deps, req: UseInput): Promise<UseDone | 
   return oneAtATime(`use:${req.discordId}`, () => locked(deps, req.discordId, rid, async (): Promise<UseDone | Fail> => {
     const { ub, db } = deps;
     try {
+      if (await db.blocked(req.discordId)) return blockedFail();
       if (await db.exists("use", messageId)) return fail("duplicate", "That use was already sent. Reload the page to see where it stands.");
       const [inv, found] = await Promise.all([ub.inventory(req.discordId), ub.storeItems().catch(() => undefined)]);
       const row = heldRows(inv, found).find((h) => h.itemId === req.ubItemId);

@@ -10,15 +10,15 @@ import { GROUPS } from "@/lib/store/items";
 import { OTA_ATTRIBUTES, OTA_MAX_PLAYERS, OTA_RULES, isOtaKey, otaSeasonCap } from "@/lib/store/rules";
 import type { CatalogRow, HeldView, StoreView } from "@/lib/store/site";
 
-const fmt = (n: number) => n.toLocaleString("en-US");
-const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-0000`);
+export const fmt = (n: number) => n.toLocaleString("en-US");
+export const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-0000`);
 
-type Reply = { ok: boolean; status: number; error: string; errors: string[]; /** The outcome is unknown or needs an admin: the dialog locks so it can't be sent again. */ needsAdmin: boolean; body: Record<string, unknown> };
-async function post(slug: string, path: "buy" | "use", body: unknown): Promise<Reply> {
+export type Reply = { ok: boolean; status: number; /** The route's error code ("duplicate", "needs_admin", ...), when it sent one. */ code: string; error: string; errors: string[]; /** The outcome is unknown or needs an admin: the dialog locks so it can't be sent again. */ needsAdmin: boolean; body: Record<string, unknown> };
+export async function post(slug: string, path: "buy" | "use" | "resolve", body: unknown): Promise<Reply> {
   const res = await fetch(`/api/leagues/${slug}/store/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
-  if (!res) return { ok: false, status: 0, error: "Couldn't reach the site. Check your connection and tap again: it won't be done twice.", errors: [], needsAdmin: false, body: {} };
+  if (!res) return { ok: false, status: 0, code: "", error: "Couldn't reach the site. Check your connection and tap again: it won't be done twice.", errors: [], needsAdmin: false, body: {} };
   const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  return { ok: res.ok && j.ok === true, status: res.status, error: String(j.error || (res.ok ? "" : "Something went wrong. Try again.")), errors: Array.isArray(j.errors) ? j.errors.map(String) : [], needsAdmin: j.needsAdmin === true, body: j };
+  return { ok: res.ok && j.ok === true, status: res.status, code: typeof j.code === "string" ? j.code : "", error: String(j.error || (res.ok ? "" : "Something went wrong. Try again.")), errors: Array.isArray(j.errors) ? j.errors.map(String) : [], needsAdmin: j.needsAdmin === true, body: j };
 }
 
 type Dlg = { mode: "buy"; item: CatalogRow } | { mode: "use"; held: HeldView };
@@ -31,8 +31,8 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
 
   const limitFor = (key: string) => view.limits.find((l) => l.keys.includes(key));
   const full = (key: string) => { const l = limitFor(key); return Boolean(l && l.used >= l.limit && !view.startDay); };
-  const canUse = view.useReady && Boolean(view.team);
-  const why = !view.useReady ? "Using items from the site isn't switched on yet." : !view.team ? "You don't run a team in this league, so there's no one to use an item on." : "";
+  const canUse = view.useReady && Boolean(view.team) && !view.blocked;
+  const why = view.blocked ? "A previous request of yours needs an admin." : !view.useReady ? "Using items from the site isn't switched on yet." : !view.team ? "You don't run a team in this league, so there's no one to use an item on." : "";
 
   return (
     <>
@@ -40,6 +40,12 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
         <div className="notice error" role="alert">
           {view.problems.map((p) => <p key={p} style={{ margin: 0 }}>{p}</p>)}
           {view.needsAccess && <p className="small" style={{ margin: "6px 0 0" }}>A server admin can fix it by opening <a href={authorizeUrl} target="_blank" rel="noreferrer">UnbelievaBoat&apos;s authorize page</a> for CFM Manager and accepting the inventory permission.</p>}
+        </div>
+      )}
+
+      {view.blocked && (
+        <div className="notice error" role="alert">
+          <p style={{ margin: 0 }}>A previous purchase or use of yours needs an admin to check it before you can buy or use anything again. Ask an admin to look at the &quot;Needs an admin&quot; list on this page.</p>
         </div>
       )}
 
@@ -122,18 +128,20 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
 }
 
 /** A modal that opens when it is mounted. Escape or the backdrop closes it. */
-function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+export function Sheet({ title, onClose, locked = false, children }: { title: string; onClose: () => void; /** A request is going through: Escape, the backdrop and the browser's own close are refused until it ends. */ locked?: boolean; children: React.ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { const d = ref.current; if (d && !d.open) d.showModal(); }, []);
   return (
-    <dialog ref={ref} className="store-dlg" aria-label={title} onClose={onClose} onClick={(e) => { if (e.target === ref.current) ref.current?.close(); }}>
+    <dialog ref={ref} className="store-dlg" aria-label={title} onCancel={(e) => { if (locked) e.preventDefault(); }}
+      onClose={() => { const d = ref.current; if (locked && d && !d.open) { d.showModal(); return; } onClose(); }} // a second Escape can close it anyway: open it again
+      onClick={(e) => { if (e.target === ref.current && !locked) ref.current?.close(); }}>
       <h3>{title}</h3>
       {children}
     </dialog>
   );
 }
 
-function Problems({ error, errors }: { error: string; errors: string[] }) {
+export function Problems({ error, errors }: { error: string; errors: string[] }) {
   if (!error && !errors.length) return null;
   const list = errors.length > 1 ? errors : [error || errors[0]];
   return <div className="notice error store-err" role="alert">{list.map((e) => <p key={e} style={{ margin: 0 }}>{e}</p>)}</div>;
@@ -151,7 +159,7 @@ function BuyDialog({ slug, item, balance, onClose, onStuckClose, onDone }: { slu
     setBusy(false); setErr(r.error); setStuck(r.needsAdmin);
   };
   return (
-    <Sheet title={`Buy ${item.label}`} onClose={() => { if (stuck) onStuckClose(); else onClose(); }}>
+    <Sheet title={`Buy ${item.label}`} locked={busy} onClose={() => { if (stuck) onStuckClose(); else onClose(); }}>
       <dl className="store-sum">
         <div><dt>Price</dt><dd>{fmt(item.price)} Tickets</dd></div>
         {balance != null && <div><dt>Your Tickets</dt><dd>{fmt(balance)} → {fmt(balance - item.price)}</dd></div>}
@@ -202,7 +210,7 @@ function UseDialog({ slug, held, view, onClose, onStuckClose, onDone }: { slug: 
   };
 
   return (
-    <Sheet title={`Use ${held.label}`} onClose={() => { if (stuck) onStuckClose(); else onClose(); }}>
+    <Sheet title={`Use ${held.label}`} locked={busy} onClose={() => { if (stuck) onStuckClose(); else onClose(); }}>
       {stuck ? (
         <>
           <Problems error={err.error} errors={[]} />
