@@ -10,11 +10,11 @@ import { GROUPS } from "@/lib/store/items";
 import { OTA_ATTRIBUTES, OTA_MAX_PLAYERS, OTA_RULES, isOtaKey, otaSeasonCap } from "@/lib/store/rules";
 import type { CatalogRow, HeldView, StoreView } from "@/lib/store/site";
 
-const fmt = (n: number) => n.toLocaleString("en-US");
-const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-0000`);
+export const fmt = (n: number) => n.toLocaleString("en-US");
+export const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-0000`);
 
-type Reply = { ok: boolean; status: number; error: string; errors: string[]; /** The outcome is unknown or needs an admin: the dialog locks so it can't be sent again. */ needsAdmin: boolean; body: Record<string, unknown> };
-async function post(slug: string, path: "buy" | "use", body: unknown): Promise<Reply> {
+export type Reply = { ok: boolean; status: number; error: string; errors: string[]; /** The outcome is unknown or needs an admin: the dialog locks so it can't be sent again. */ needsAdmin: boolean; body: Record<string, unknown> };
+export async function post(slug: string, path: "buy" | "use", body: unknown): Promise<Reply> {
   const res = await fetch(`/api/leagues/${slug}/store/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
   if (!res) return { ok: false, status: 0, error: "Couldn't reach the site. Check your connection and tap again: it won't be done twice.", errors: [], needsAdmin: false, body: {} };
   const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -122,7 +122,7 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
 }
 
 /** A modal that opens when it is mounted. Escape or the backdrop closes it. */
-function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { const d = ref.current; if (d && !d.open) d.showModal(); }, []);
   return (
@@ -133,7 +133,7 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-function Problems({ error, errors }: { error: string; errors: string[] }) {
+export function Problems({ error, errors }: { error: string; errors: string[] }) {
   if (!error && !errors.length) return null;
   const list = errors.length > 1 ? errors : [error || errors[0]];
   return <div className="notice error store-err" role="alert">{list.map((e) => <p key={e} style={{ margin: 0 }}>{e}</p>)}</div>;

@@ -13,9 +13,10 @@ import type { Player } from "@/lib/league/types";
 import { announcePurchase } from "./announce";
 import { buyItem, httpStatus, isRequestId, consumeItem, type BuyDone, type Deps, type Fail, type UseDone } from "./actions";
 import { buyBlock, limitRows, type LimitRow } from "./limits";
-import { heldOf, heldRows, storeItemFor, type HeldRow } from "./catalog";
+import { heldOf, heldRows, storeItemFor, type HeldRow, type UbItem } from "./catalog";
 import { applyPending, cleanAdd, OTA_RATING_KEY, kindOfUse, type PendingUse, type PlayerInfo, type UseKind, type UseRequest } from "./eligibility";
 import { ITEMS, type GroupKey } from "./items";
+import { otaSeasonCap } from "./rules";
 import { seasonOf, startDayEnd, type StoredPurchase, type StoredUse } from "./report";
 import { siteDb, siteLocksReady, siteUsesReady } from "./siteDb";
 import { PERMISSION_TEXT, UbError, makeUbPort, ubMessage } from "./ub";
@@ -47,8 +48,8 @@ export const storeEnabled = async (slug: string): Promise<boolean> => Boolean(aw
 export type Who = { ok: true; setup: Setup; userId: string; discordId: string } | { ok: false; state: "off" | "signin" | "notMember" | "nolink"; status: number; error: string };
 
 /** The signed-in member and their own linked Discord account. The Discord id never comes from the request. */
-export async function whoIsAsking(slug: string): Promise<Who> {
-  const setup = await storeSetup(slug);
+export async function whoIsAsking(slug: string, known?: Setup | null): Promise<Who> {
+  const setup = known === undefined ? await storeSetup(slug) : known;
   if (!setup) return { ok: false, state: "off", status: 404, error: "This league doesn't have a store yet." };
   const user = await currentUser().catch(() => null);
   if (!user) return { ok: false, state: "signin", status: 401, error: "Sign in first." };
@@ -121,10 +122,25 @@ async function ownRoster(slug: string, withRatings: boolean): Promise<{ team: { 
   return { team, players: d.players.filter((p) => p.team === team.id && !p.gone).map((p) => playerInfo(p, withRatings)).sort((a, b) => a.name.localeCompare(b.name)) };
 }
 
-export async function loadStorePage(slug: string): Promise<StorePage> {
-  const who = await whoIsAsking(slug);
-  if (!who.ok) return { state: who.state };
-  const { setup, discordId } = who;
+/** What the store knows about one member right now: Tickets, items, waiting uses and what is switched on. */
+type MemberState = {
+  held: HeldRow[];
+  /** UnbelievaBoat's store items; null when they couldn't be read. */
+  items: UbItem[] | null;
+  invOk: boolean;
+  pending: PendingUse[];
+  purchases: StoredPurchase[];
+  usesList: StoredUse[];
+  balance: number | null;
+  season: number;
+  now: Date;
+  buyReady: boolean;
+  useReady: boolean;
+  needsAccess: boolean;
+  problems: string[];
+};
+
+async function readMember(setup: Setup, discordId: string): Promise<MemberState> {
   const ub = makeUbPort(setup.cfg), db = siteDb(setup.lg.id), now = new Date();
   const [bal, inv, items, buys, uses, pend, usesCol, locksCol] = await Promise.all([
     settle(ub.balance(discordId)), settle(ub.inventory(discordId)), settle(ub.storeItems()),
@@ -141,21 +157,35 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
   if (!items.ok) note("Couldn't read the store's items", items.e);
   for (const r of [buys, uses]) if (!r.ok) problems.push((r.e as Error).message);
   if (needsAccess) problems.unshift(PERMISSION_TEXT);
+  return {
+    held: inv.ok ? heldRows(inv.v, items.ok ? items.v : undefined) : [],
+    items: items.ok ? items.v : null,
+    invOk: inv.ok,
+    pending: pend.ok ? pend.v : [],
+    purchases: buys.ok ? buys.v : [],
+    usesList: uses.ok ? uses.v : [],
+    balance: bal.ok ? bal.v : null,
+    season: seasonOf(now, setup.starts),
+    now,
+    buyReady: buys.ok && uses.ok && locksCol && !needsAccess, // buying and using both need the lock table (migration 0019)
+    useReady: uses.ok && pend.ok && usesCol && locksCol && inv.ok,
+    needsAccess, problems,
+  };
+}
 
-  const held = inv.ok ? heldRows(inv.v, items.ok ? items.v : undefined) : [];
-  const pending: PendingUse[] = pend.ok ? pend.v : [];
-  const season = seasonOf(now, setup.starts);
-  const balance = bal.ok ? bal.v : null;
-  const purchases: StoredPurchase[] = buys.ok ? buys.v : [], usesList: StoredUse[] = uses.ok ? uses.v : [];
-  const buyReady = buys.ok && uses.ok && locksCol && !needsAccess; // buying and using both need the lock table (migration 0019)
-  const useReady = uses.ok && pend.ok && usesCol && locksCol && inv.ok;
+export async function loadStorePage(slug: string): Promise<StorePage> {
+  const who = await whoIsAsking(slug);
+  if (!who.ok) return { state: who.state };
+  const { setup, discordId } = who;
+  const m = await readMember(setup, discordId);
+  const { held, items, pending, purchases, usesList, balance, season, now, buyReady, useReady, needsAccess } = m;
 
   const catalog: CatalogRow[] = ITEMS.map((it) => {
     let blocked: string | undefined;
     if (needsAccess) blocked = "Needs UnbelievaBoat inventory access";
     else if (!buyReady) blocked = "Not available right now";
-    else if (items.ok && inv.ok && !storeItemFor(it.key, items.v)) blocked = "Not in UnbelievaBoat's store yet";
-    else if (!items.ok || !inv.ok) blocked = "Not available right now";
+    else if (items && m.invOk && !storeItemFor(it.key, items)) blocked = "Not in UnbelievaBoat's store yet";
+    else if (!items || !m.invOk) blocked = "Not available right now";
     else {
       blocked = buyBlock(it.key, purchases, usesList, heldOf(it.key, held)) ?? undefined;
       if (!blocked && balance != null && balance < it.price) blocked = "Not enough Tickets";
@@ -174,9 +204,70 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
       held: held.map((h) => ({ ...h, label: ITEMS.find((i) => i.key === h.key)?.label || h.name, kind: kindOfUse(h.key) })),
       limits: limitRows(setup.starts, now, usesList).rows,
       catalog, roster: roster.players.map((p) => applyPending(p, pending)),
-      buyReady, useReady, startDay: season >= 2 && now.getTime() < startDayEnd(setup.starts[season - 1]), needsAccess, problems,
+      buyReady, useReady, startDay: season >= 2 && now.getTime() < startDayEnd(setup.starts[season - 1]), needsAccess, problems: m.problems,
     },
   };
+}
+
+// ---------- the archetype calculator's side (phase 3) ----------
+
+/** The OTA cap with store rules when the league has no store (or no season has started): what the calculator used before. */
+export const DEFAULT_STORE_CAP = 91;
+
+/** What the member can do from the calculator for one player on their own team. */
+export type CalcMine = {
+  balance: number | null;
+  /** Only OTAs and dev upgrades (what a plan can use). */
+  held: HeldRow[];
+  /** Catalog key -> UnbelievaBoat item id, for the OTAs and dev upgrades that are in UnbelievaBoat's store (what a purchase would be). */
+  ubIds: Record<string, string>;
+  /** The player as the store sees him: OTA ratings by attribute code, waiting uses applied. */
+  player: PlayerInfo;
+  limits: LimitRow[];
+  startDay: boolean;
+  buyReady: boolean;
+  useReady: boolean;
+  needsAccess: boolean;
+  problems: string[];
+};
+/** null: this league has no store. `mine` is set only for a signed-in member looking at a player on their own team. */
+export type CalcStore = { season: number; cap: number; note?: string; mine?: CalcMine } | null;
+
+/** The store's side of the archetype calculator for `p`: the season's OTA cap for everyone, and the member's own items, Tickets
+ *  and limits when `p` is on their team. Never throws: anything unreadable means no panel. */
+export async function loadCalcStore(slug: string, p: Player): Promise<CalcStore> {
+  try {
+    const setup = await storeSetup(slug);
+    if (!setup) return null;
+    const season = seasonOf(new Date(), setup.starts);
+    const base = { season, cap: season >= 1 ? otaSeasonCap(season) : DEFAULT_STORE_CAP };
+    if (season < 1) return { ...base, note: "No season has started yet, so nothing can be used from the store." };
+    const who = await whoIsAsking(slug, setup);
+    if (!who.ok) return { ...base, note: who.state === "signin" ? "Sign in to turn a plan into store items." : who.error };
+    const team = await getMyTeam(slug).catch(() => null);
+    if (!team) return { ...base, note: "You don't run a team in this league, so there's no one to use store items on." };
+    if (p.team !== team.id || p.gone) return { ...base, note: "He isn't on your team, so the store can't be used on him. Pick one of your own players to buy and use items." };
+
+    const m = await readMember(setup, who.discordId);
+    const relevant = (k: string) => kindOfUse(k) === "ota" || kindOfUse(k) === "dev";
+    const ubIds: Record<string, string> = {};
+    if (m.items) for (const it of ITEMS) { if (!relevant(it.key)) continue; const found = storeItemFor(it.key, m.items); if (found) ubIds[it.key] = found.id; }
+    return {
+      ...base,
+      mine: {
+        balance: m.balance,
+        held: m.held.filter((h) => relevant(h.key)),
+        ubIds,
+        player: applyPending(playerInfo(p, true), m.pending),
+        limits: limitRows(setup.starts, m.now, m.usesList).rows,
+        startDay: m.season >= 2 && m.now.getTime() < startDayEnd(setup.starts[m.season - 1]),
+        buyReady: m.buyReady, useReady: m.useReady, needsAccess: m.needsAccess, problems: m.problems,
+      },
+    };
+  } catch (e) {
+    console.error("store: the archetype calculator's store side failed", e);
+    return null;
+  }
 }
 
 // ---------- the routes' work ----------

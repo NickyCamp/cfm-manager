@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { RATING_KEYS } from "@/lib/league/ratings";
 import { RATING_GROUPS } from "@/lib/league/ratingGroups";
+import type { CalcStore } from "@/lib/store/site";
+import { StorePlan } from "./StorePlan";
 import {
   abilityEligibility, archetypeScores, bestOf, fastestPath, numberSlots, slotLayout, STORE_LOCKED, tierRank, upgradeLocked,
   type CalcAbility, type CalcArch, type CalcEligibility, type CalcShortfall, type CalcTierName, type PathTarget,
@@ -17,8 +19,12 @@ const keyOf = (title: string) => title.toLowerCase().replace(/[^a-z0-9]/g, "");
 const clamp = (n: number) => Math.max(0, Math.min(99, Math.round(n)));
 const signed = (n: number, digits = 0) => (n > 0 ? "+" : n < 0 ? "−" : "±") + Math.abs(n).toFixed(digits);
 
-export function ArchetypeTool({ slug, list, player, arch, abilities, positions, labels }: {
+const FALLBACK_CAP = 91; // the store's OTA cap when the league's store isn't set up (store rules before the store existed)
+
+export function ArchetypeTool({ slug, list, player, arch, abilities, positions, labels, store }: {
   slug: string; list: CalcListPlayer[]; player: CalcPlayer | null; arch: CalcArch; abilities: CalcAbility[]; positions: string[]; labels: Record<string, string>;
+  /** The league store's side (season cap, the member's items); null: this league has no store. */
+  store: CalcStore;
 }) {
   const router = useRouter();
   const [query, setQuery] = useState(player?.n || "");
@@ -59,20 +65,21 @@ export function ArchetypeTool({ slug, list, player, arch, abilities, positions, 
         </div>
       </div>
       {player ? (arch.positions[player.pos]
-        ? <Calculator slug={slug} p={player} arch={arch} abilities={abilities} positions={positions} labels={labels} />
+        ? <Calculator slug={slug} p={player} arch={arch} abilities={abilities} positions={positions} labels={labels} store={store} />
         : <p className="muted">There are no archetype formulas for {player.pos}s (kickers and punters have a single rating set), so this calculator can&apos;t project him.</p>)
         : <p className="muted">Search for anyone in the league, including free agents.</p>}
     </>
   );
 }
 
-function Calculator({ slug, p, arch, abilities, positions, labels }: {
-  slug: string; p: CalcPlayer; arch: CalcArch; abilities: CalcAbility[]; positions: string[]; labels: Record<string, string>;
+function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
+  slug: string; p: CalcPlayer; arch: CalcArch; abilities: CalcAbility[]; positions: string[]; labels: Record<string, string>; store: CalcStore;
 }) {
   const [ratings, setRatings] = useState<number[]>(p.ratings);
   const [pos, setPos] = useState(p.pos);
   const [dev, setDev] = useState(p.dev);
   const [showAll, setShowAll] = useState(false);
+  const [storeOn, setStoreOn] = useState(false);
 
   const group = arch.positions[pos];
   const formulas = useMemo(() => arch.groups[group] || {}, [arch, group]);
@@ -214,7 +221,9 @@ function Calculator({ slug, p, arch, abilities, positions, labels }: {
       </div>
 
       <FastestPath arch={arch} pos={pos} dev={dev} ratings={ratings} offset={sameGroup ? offset : 0} slots={layout.slots}
-        abilities={abilities} labels={labels} ovr={ovr} scores={scores} onApply={setRatings} />
+        abilities={abilities} labels={labels} ovr={ovr} scores={scores} onApply={setRatings}
+        storeOn={storeOn} setStoreOn={setStoreOn} cap={store?.cap ?? FALLBACK_CAP} season={store?.season ?? 0} />
+      {storeOn && store && <StorePlan slug={slug} store={store} p={p} ratings={ratings} pos={pos} dev={dev} labels={labels} />}
 
       <div className="ac-grid">
         <section className="panel">
@@ -270,9 +279,11 @@ function Calculator({ slug, p, arch, abilities, positions, labels }: {
   );
 }
 
-function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels, ovr, scores, onApply }: {
+function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, cap, season }: {
   arch: CalcArch; pos: string; dev: number; ratings: number[]; offset: number; slots: number[]; abilities: CalcAbility[];
   labels: Record<string, string>; ovr: number; scores: Record<string, number>; onApply: (r: number[]) => void;
+  /** Store rules on or off (kept by the calculator: the store panel under this one needs it), the highest an OTA takes a rating (the season's), and the season (0: not known). */
+  storeOn: boolean; setStoreOn: (on: boolean) => void; cap: number; season: number;
 }) {
   const [kind, setKind] = useState<PathTarget["kind"]>("ovr");
   const [ovrGoal, setOvrGoal] = useState(Math.min(99, ovr + 1));
@@ -286,7 +297,6 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels
   const tiers = ability ? ability.tiers.filter((t) => t.pos.includes(pos)).map((t) => t.tier) : [];
   const [tier, setTier] = useState<CalcTierName>("Bronze");
   const tierPick = tiers.includes(tier) ? tier : tiers[0];
-  const [store, setStore] = useState(false);
   const [upgrades, setUpgrades] = useState(true);
   const name = archNames.includes(archName) ? archName : archNames[0];
   // An archetype goal only gets that archetype's upgrades (e.g. Throw Power only through Strong Arm).
@@ -295,8 +305,8 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels
     const why: Record<string, string> = {};
     if (upgrades) for (const k of upLocked) why[k] = "in-game upgrades rarely raise";
     if (store) for (const k of STORE_LOCKED) why[k] = "the store can't raise";
-    return { cap: store ? 91 : 99, locked: Object.keys(why), why };
-  }, [upgrades, upLocked, store]);
+    return { cap: store ? cap : 99, locked: Object.keys(why), why };
+  }, [upgrades, upLocked, store, cap]);
 
   const target: PathTarget | null = kind === "ovr" ? { kind, min: ovrGoal }
     : kind === "arch" ? { kind, name, min: archGoal }
@@ -340,7 +350,7 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels
           </label>
         </> : <span className="muted small">No abilities for {pos}s.</span>)}
         <label className="ac-path-check" title="Leaves out ratings Madden's archetype upgrades rarely raise"><input type="checkbox" checked={upgrades} onChange={(e) => setUpgrades(e.target.checked)} /> In-game upgrades (no {upLocked.map((k) => SHORT[k] || labels[k] || k).join(", ")})</label>
-        <label className="ac-path-check"><input type="checkbox" checked={store} onChange={(e) => setStore(e.target.checked)} /> Store rules (max 91, no THP, SPD, ACC, AGI, COD, STR, JMP)</label>
+        <label className="ac-path-check"><input type="checkbox" checked={store} onChange={(e) => setStore(e.target.checked)} /> Store rules: {season >= 1 ? `S${season} cap ${cap}` : `max ${cap}`}, no THP, SPD, ACC, AGI, COD, STR, JMP</label>
       </div>
       {res && (!res.ok ? <p className="ac-path-msg">Can&apos;t get there: {res.reason}.</p>
         : res.points === 0 ? <p className="ac-path-msg">Already there.</p>
@@ -350,7 +360,7 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels
             <span className="muted small">{afterOvr} OVR after ({signed(afterOvr! - ovr)}){res.via ? `, overall through ${res.via}` : ""}</span>
             <button type="button" className="btn ac-btn-sm" onClick={() => onApply(res.ratings)}>Apply to ratings</button>
           </div>
-          {res.capped.length > 0 && <p className="muted small">{res.capped.map((k) => labels[k] || k).join(", ")} at the 91 cap, so the rest goes into Awareness (it raises every archetype).</p>}
+          {res.capped.length > 0 && <p className="muted small">{res.capped.map((k) => labels[k] || k).join(", ")} at the {cap} cap, so the rest goes into Awareness (it raises every archetype).</p>}
           <ul className="ac-path-steps">
             {res.steps.map((s) => <li key={s.key}><span>{labels[s.key] || s.key}</span><span className="muted">{s.from} → {s.to}</span><span className="ac-delta up">+{s.to - s.from}</span></li>)}
           </ul>

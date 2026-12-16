@@ -5,6 +5,7 @@ import abilityData from "@/lib/league/abilities-data.json";
 import arch from "@/lib/league/archetypes.json";
 import { RATING_LABEL } from "@/lib/league/ratings";
 import type { CalcAbility, CalcArch } from "@/lib/league/archetypeCalc";
+import { loadCalcStore } from "@/lib/store/site";
 import { ArchetypeTool, type CalcListPlayer, type CalcPlayer } from "./ArchetypeTool";
 
 export const metadata: Metadata = { title: "Archetype calculator" };
@@ -28,6 +29,8 @@ export default async function ArchetypesPage({ params, searchParams }: Props) {
   let selected: CalcPlayer | null = null;
   let abilities: CalcAbility[] = [];
   let positions: string[] = [];
+  // the league store's side: the season's OTA cap, and (for a member looking at their own player) what they hold and can buy
+  const store = p ? await loadCalcStore(slug, p) : null;
   if (p) {
     positions = (OFFENSE.includes(p.pos) ? OFFENSE : DEFENSE.includes(p.pos) ? DEFENSE : []).filter((x) => A.positions[x]);
     const posSet = new Set(positions.length ? positions : [p.pos]);
@@ -51,7 +54,7 @@ export default async function ArchetypesPage({ params, searchParams }: Props) {
           Pick a player, change any rating, and see his overall, every archetype rating and the abilities he qualifies for.
           Archetype ratings are estimated (EA doesn&apos;t export them); the formulas match in-game overall within a point for nearly every player.
         </p>
-        <ArchetypeTool key={selected?.id ?? 0} slug={slug} list={list} player={selected} arch={A} abilities={abilities} positions={positions} labels={RATING_LABEL} />
+        <ArchetypeTool key={selected?.id ?? 0} slug={slug} list={list} player={selected} arch={A} abilities={abilities} positions={positions} labels={RATING_LABEL} store={store} />
       </div>
     </main>
   );
