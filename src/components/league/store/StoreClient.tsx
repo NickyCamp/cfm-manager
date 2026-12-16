@@ -64,7 +64,7 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
             <tbody>
               {view.held.map((h) => (
                 <tr key={h.itemId}>
-                  <td>{h.name}{h.carried && <span className="chip-note" title="Left over from the last Madden year: counts as an OTA use, not bought this cycle">carried over</span>}</td>
+                  <td>{h.name}{h.carried && <span className="chip-note" title="Bought under the store's old Extra OTA name: works like any OTA">old name</span>}</td>
                   <td className="num">{h.qty}</td>
                   <td className="num">
                     {h.kind == null ? <span className="muted small">Not used here</span>
