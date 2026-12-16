@@ -30,7 +30,7 @@ export type Fail = {
   needsAdmin?: true;
 };
 export type BuyDone = { ok: true; item: string; price: number; /** Tickets after, when UnbelievaBoat said. */ balance?: number };
-export type UseDone = { ok: true; item: string; details: UseDetails };
+export type UseDone = { ok: true; item: string; /** The catalog key of the item used. */ key: string; details: UseDetails };
 
 /** A site purchase or use row (store_purchases / store_uses columns, camelCased). */
 export type PurchaseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; amount: number; boughtAt: string; needsReview: boolean; reviewNote: string | null };
@@ -307,7 +307,7 @@ export async function consumeItem(deps: Deps, req: UseInput): Promise<UseDone | 
       if (now2 != null && had - now2 !== 1) await flagRow(deps, "use", messageId, rid, `held ${had} before and ${now2} after using one ${row.name}`);
       else await confirmed(deps, "use", messageId, rid);
       await record(deps, "use", at);
-      return { ok: true, item: ITEM_BY_KEY.get(row.key)?.label || row.name, details: check.details };
+      return { ok: true, item: ITEM_BY_KEY.get(row.key)?.label || row.name, key: row.key, details: check.details };
     } catch (e) {
       return failFrom(e);
     }

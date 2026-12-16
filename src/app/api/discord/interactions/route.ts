@@ -16,6 +16,7 @@ import { packChannelProblem } from "@/lib/discord/packChannels";
 import { tradeVote } from "@/lib/discord/tradeChannels";
 import { findPlayerModal, pickSpotModal, tradeBuilderTap } from "@/lib/discord/tradeBuilder";
 import { helpAutocomplete, helpReply, webReply } from "@/lib/discord/help";
+import { realEnv as storeEnv, storeTap } from "@/lib/discord/storeCommands";
 
 export const runtime = "nodejs";
 export const maxDuration = 600; // /sync waits for its run to finish; /marketchannels can post a whole week of bet lines
@@ -130,6 +131,21 @@ export async function POST(req: Request) {
     });
     return NextResponse.json({ type: 6 });
   }
+  // /store: Confirm and Cancel under a purchase or a use (private). Answer at once, then do the work and edit the confirmation.
+  if (i.type === COMPONENT && (cid.startsWith("sb|") || cid.startsWith("su|") || cid.startsWith("sx|"))) {
+    const base = new URL(req.url).origin;
+    after(async () => {
+      try {
+        const r = await storeTap(i as ComponentInteraction, storeEnv(base));
+        if (r.message) await editOriginal(i.application_id, i.token, r.message);
+        if (r.reply) await followUpPrivate(i.application_id, i.token, r.reply);
+      } catch (e) {
+        console.error("discord store tap failed", e);
+        await followUpPrivate(i.application_id, i.token, "Something went wrong with the store. Check `/store inventory` before you try again: it may have gone through.");
+      }
+    });
+    return NextResponse.json({ type: 6 });
+  }
   // #trade-proposals: Approve / Reject (admins). Answer at once, then save the vote and edit the post.
   if (i.type === COMPONENT && cid.startsWith("tv|")) {
     after(async () => {
@@ -191,7 +207,7 @@ export async function POST(req: Request) {
       if (problem) return NextResponse.json({ type: 4, data: { content: problem, flags: 1 << 6 } });
     }
     // Settings changes reply only to the person who ran them; everything else is public.
-    const quiet = ["link", "unlink", "notify", "myleague", "alertvideo", "removealertvideo", "connect", "marketchannels", "gamechannels", "set", "activitychannels", "tradechannels", "transactionchannels", "auditchannels", "storetracker", "packchannels", "trade", "balance", "bets", "payouts"].includes(i.data?.name || "")
+    const quiet = ["link", "unlink", "notify", "myleague", "alertvideo", "removealertvideo", "connect", "marketchannels", "gamechannels", "set", "activitychannels", "tradechannels", "transactionchannels", "auditchannels", "storetracker", "store", "packchannels", "trade", "balance", "bets", "payouts"].includes(i.data?.name || "")
       // /audit: the results post in the Audits category; the runner gets a private pointer to them
       || i.data?.name === "audit";
     after(async () => {

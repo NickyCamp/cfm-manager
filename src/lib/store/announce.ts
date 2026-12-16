@@ -1,9 +1,106 @@
-// Tells the league's Discord about a purchase made on the site.
-// TODO(phase 4): post it in the new purchases channel in the Store category (the bot posts every purchase there, whether it was made on
-// the site or with /store). Until that channel exists this does nothing, so a purchase on the site is only in UnbelievaBoat's inventory
-// and balance, in store_purchases, and on the store tracker's chart.
-export type PurchaseNotice = { leagueId: string; discordId: string; itemKey: string; price: number; balance?: number; at: string };
+// Tells the league's Discord about a purchase or use made through the new store (the site's Store page, or /store in Discord):
+// the bot posts one line in #store-purchases (set up by /storetracker, saved as storeTracker.purchasesChannelId).
+// Purchases bought in UnbelievaBoat's own store are NOT announced here: they are in its #store-audit-log already.
+//
+// Fire and forget: this runs after the Tickets and the inventory are confirmed and can never change the result of a purchase or use.
+// It never throws, gives up after POST_MS, and a failure is only logged. Without the channel (the tracker isn't set up, or #store-purchases
+// was never made) it does nothing.
+import { ITEM_BY_KEY } from "./items";
+import { DEV_NAMES, DEV_RULES, STEROID_CHOICES, type UseDetails } from "./eligibility";
 
-export async function announcePurchase(notice: PurchaseNotice): Promise<void> {
-  void notice;
+export type PurchaseNotice = { leagueId: string; discordId: string; itemKey: string; qty?: number; price: number; /** Not shown: balances stay private. */ balance?: number; at: string };
+export type UseNotice = { leagueId: string; discordId: string; itemKey: string; /** The member's team (abbreviation): every player of a use is on it. */ team?: string; details: UseDetails; at: string };
+
+/** What announcing needs from outside (a fake stands in for it in the tests). */
+export type AnnounceDeps = {
+  /** #store-purchases for the league, or null when there isn't one. */
+  channelId: (leagueId: string) => Promise<string | null>;
+  post: (channelId: string, body: { content: string; allowed_mentions: { parse: string[] } }) => Promise<{ ok: boolean; status: number }>;
+  log: (message: string) => void;
+  /** How long to wait for the post (default POST_MS). */
+  timeoutMs?: number;
+};
+
+/** Longest wait for the post (the Discord rate-limit retries inside dc can take much longer): the member's reply isn't held up by it. */
+const POST_MS = 6_000;
+const LIMIT = 1900;
+
+const label = (key: string) => ITEM_BY_KEY.get(key)?.label || key;
+const tickets = (n: number) => `${Math.round(n).toLocaleString("en-US")} Tickets`;
+const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
+
+/** "@member bought Steroid for 40,000 Tickets" (the mention is shown, never pinged: allowed_mentions is empty). The new balance isn't in it. */
+export function purchaseText(n: PurchaseNotice): string {
+  const qty = n.qty && n.qty > 1 ? `${n.qty} x ` : "";
+  return clip(`🛒 <@${n.discordId}> bought ${qty}**${label(n.itemKey)}** for ${tickets(n.price)}.`, LIMIT);
 }
+
+const plus = (n: number) => (n > 0 ? `+${n}` : String(n));
+
+/** What a use does to one player, for the admin who applies it and the members reading along. */
+function effect(n: UseNotice, playerId: string): string {
+  const d = n.details, rule = DEV_RULES[n.itemKey];
+  if (rule) return `${DEV_NAMES[rule.from] ?? "?"} → ${DEV_NAMES[rule.to] ?? "?"}`;
+  const add = d.add?.[playerId];
+  if (add) {
+    const parts = Object.entries(add).filter(([, v]) => Number.isFinite(v) && v !== 0).map(([k, v]) => `${plus(v)} ${k}`);
+    return parts.length ? parts.join(", ") : "no points";
+  }
+  if (n.itemKey === "bulking") return "+10 lbs, -1 SPD, +2 STR";
+  if (n.itemKey === "steroid") return d.choice ? STEROID_CHOICES[d.choice] || d.choice : "choice not recorded";
+  return "";
+}
+
+/** "@member used Steroid", then a line per player (name, position, team) with what it does, then the note. */
+export function useText(n: UseNotice): string {
+  const d = n.details;
+  const head = `🧪 <@${n.discordId}> used **${label(n.itemKey)}**`;
+  const lines = d.players.map((p) => {
+    const what = effect(n, p.id);
+    return `• **${p.name}** (${[p.position, n.team].filter(Boolean).join(", ")})${what ? `: ${what}` : ""}`;
+  });
+  // the note is the member's own words: quoted, and nothing in it can ping (allowed_mentions is empty)
+  const note = d.note ? [`> ${d.note.trim().replace(/\r?\n+/g, " ")}`] : [];
+  return clip([head, ...lines, ...note].join("\n"), LIMIT);
+}
+
+const realDeps = (): AnnounceDeps => ({
+  channelId: async (leagueId) => {
+    const { leagueSettingsById } = await import("@/lib/leagueSettings");
+    const st = (await leagueSettingsById(leagueId))?.storeTracker as { off?: boolean; purchasesChannelId?: string } | undefined;
+    return st && !st.off && st.purchasesChannelId ? st.purchasesChannelId : null;
+  },
+  post: async (channelId, body) => {
+    const { dc } = await import("@/lib/discord/rest");
+    const r = await dc("POST", `/channels/${channelId}/messages`, body); // dc waits out a 429 and tries again
+    return { ok: r.ok, status: r.status };
+  },
+  log: (m) => console.error(m),
+});
+
+async function announce(leagueId: string, what: string, text: () => string, deps: AnnounceDeps): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const work = (async () => {
+      const channel = await deps.channelId(leagueId);
+      if (!channel) return false;
+      const r = await deps.post(channel, { content: text(), allowed_mentions: { parse: [] } });
+      if (!r.ok) { deps.log(`store: couldn't announce the ${what} in #store-purchases (Discord said ${r.status})`); return false; }
+      return true;
+    })();
+    work.catch(() => undefined); // a post that finishes after the timeout must not become an unhandled rejection
+    const timeout = new Promise<boolean>((resolve) => { timer = setTimeout(() => { deps.log(`store: announcing the ${what} took too long; moved on`); resolve(false); }, deps.timeoutMs ?? POST_MS); });
+    return await Promise.race([work, timeout]);
+  } catch (e) {
+    try { deps.log(`store: couldn't announce the ${what}: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Posts a purchase in #store-purchases. True when it was posted. Never throws. */
+export const announcePurchase = (n: PurchaseNotice, deps: AnnounceDeps = realDeps()): Promise<boolean> => announce(n.leagueId, "purchase", () => purchaseText(n), deps);
+
+/** Posts a use in #store-purchases. True when it was posted. Never throws. */
+export const announceUse = (n: UseNotice, deps: AnnounceDeps = realDeps()): Promise<boolean> => announce(n.leagueId, "use", () => useText(n), deps);

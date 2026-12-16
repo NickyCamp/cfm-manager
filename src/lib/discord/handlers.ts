@@ -72,6 +72,7 @@ import { gameOfChannel, removeForce, setChoices, setForce, setGameChoicesFast } 
 import { after } from "next/server";
 import { activityChannelsCmd } from "./activity";
 import { storeTrackerCmd } from "./storeTracker";
+import { realEnv as storeEnv, storeAutocomplete, storeCmd } from "./storeCommands";
 import { tradeChannelsCmd } from "./tradeChannels";
 import { txChannelsCmd } from "./txChannels";
 import { packChannelProblem, packChannelsCmd } from "./packChannels";
@@ -543,6 +544,7 @@ async function pickedLeague(i: Interaction, pick: string): Promise<{ lg?: Linked
 // ---------- autocomplete ----------
 
 export async function autocomplete(i: Interaction): Promise<{ name: string; value: string }[]> {
+  const asked = i; // /store reads its own subcommand, so it gets the interaction as Discord sent it
   i = flattenSub(i);
   // The rating box (/players, /league): the same list for every league, no league needed.
   const fr = i.data?.options?.find((o) => o.focused);
@@ -564,6 +566,8 @@ export async function autocomplete(i: Interaction): Promise<{ name: string; valu
   }
   const lg = (await resolveLeague(i))?.lg;
   if (!lg) return [];
+  // /store's boxes: the catalog, what you hold and your own team's players (nothing here needs the whole league's data)
+  if (i.data?.name === "store") return storeAutocomplete(asked, lg.slug, storeEnv(""));
   // /set's game box: answer from the saved game channels, not the (slow to load) league data.
   if (i.data?.name === "set" && i.data.options?.find((o) => o.focused)?.name === "game") {
     void getLeagueData(lg.slug).catch(() => null); // warm it for the team/activity boxes and the command
@@ -864,6 +868,10 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
       if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
       return reply(await activityChannelsCmd(lg.slug, opt(i, "action") === "remove"));
+    }
+    case "store": {
+      if (via !== "server") return reply("Run /store in the league's own Discord server (linked with `/link`).");
+      return storeCmd(i, lg.slug, storeEnv(base));
     }
     case "storetracker": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");

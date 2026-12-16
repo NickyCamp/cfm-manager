@@ -5,12 +5,12 @@ import { currentUser } from "@/lib/supabase/server";
 import { getLeagueData } from "@/lib/league/load";
 import { getMyTeam } from "@/lib/league/myTeam";
 import { RATING_KEYS } from "@/lib/league/ratings";
-import { isCommissioner, isMember } from "@/lib/marketStore";
+import { isCommissioner, isMember, teamsOfUser } from "@/lib/marketStore";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { discordOf, leagueBySlug, type LinkedLeague } from "@/lib/discord/links";
-import { discordOfUser, storeWalletConfig, UB_AUTHORIZE_URL, type TicketsConfig } from "@/lib/tickets";
-import type { Player } from "@/lib/league/types";
-import { announcePurchase } from "./announce";
+import { discordOfUser, storeWalletConfig, UB_AUTHORIZE_URL, userForDiscord, type TicketsConfig } from "@/lib/tickets";
+import type { LeagueData, Player } from "@/lib/league/types";
+import { announcePurchase, announceUse } from "./announce";
 import { buyItem, httpStatus, isRequestId, consumeItem, type BuyDone, type Deps, type Fail, type UseDone } from "./actions";
 import { buyBlock, limitRows, type LimitRow } from "./limits";
 import { heldOf, heldRows, storeItemFor, type HeldRow, type UbItem } from "./catalog";
@@ -126,11 +126,16 @@ export function playerInfo(p: Player, withRatings: boolean): PlayerInfo {
   return { id: p.id, name: `${p.first} ${p.last}`.trim(), pos: p.pos, dev: p.dev, ratings };
 }
 
+/** One team's players, as the checks read them. */
+function rosterOf(d: LeagueData, teamId: number, withRatings: boolean): PlayerInfo[] {
+  return d.players.filter((p) => p.team === teamId && !p.gone).map((p) => playerInfo(p, withRatings)).sort((a, b) => a.name.localeCompare(b.name));
+}
+
 /** The members' own team's players (never anyone else's). */
 async function ownRoster(slug: string, withRatings: boolean): Promise<{ team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[] }> {
   const [team, d] = await Promise.all([getMyTeam(slug).catch(() => null), getLeagueData(slug).catch(() => null)]);
   if (!team || !d) return { team: null, players: [] };
-  return { team, players: d.players.filter((p) => p.team === team.id && !p.gone).map((p) => playerInfo(p, withRatings)).sort((a, b) => a.name.localeCompare(b.name)) };
+  return { team, players: rosterOf(d, team.id, withRatings) };
 }
 
 /** What the store knows about one member right now: Tickets, items, waiting uses and what is switched on. */
@@ -187,14 +192,10 @@ async function readMember(setup: Setup, discordId: string): Promise<MemberState>
   };
 }
 
-export async function loadStorePage(slug: string): Promise<StorePage> {
-  const who = await whoIsAsking(slug);
-  if (!who.ok) return { state: who.state };
-  const { setup, discordId } = who;
-  const m = await readMember(setup, discordId);
-  const { held, items, pending, purchases, usesList, balance, season, now, buyReady, useReady, needsAccess } = m;
-
-  const catalog: CatalogRow[] = ITEMS.map((it) => {
+/** Every catalog item with why it can't be bought right now (the Store page's and /store buy's). */
+function catalogFor(m: MemberState): CatalogRow[] {
+  const { held, items, purchases, usesList, balance, buyReady, needsAccess } = m;
+  return ITEMS.map((it) => {
     let blocked: string | undefined;
     if (needsAccess) blocked = "Needs UnbelievaBoat inventory access";
     else if (m.blocked) blocked = "A previous request needs an admin";
@@ -207,6 +208,16 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
     }
     return { key: it.key, label: it.label, group: it.group, price: it.price, ...(blocked ? { blocked } : {}) };
   });
+}
+
+export async function loadStorePage(slug: string): Promise<StorePage> {
+  const who = await whoIsAsking(slug);
+  if (!who.ok) return { state: who.state };
+  const { setup, discordId } = who;
+  const m = await readMember(setup, discordId);
+  const { held, pending, usesList, balance, season, now, buyReady, useReady, needsAccess } = m;
+
+  const catalog = catalogFor(m);
 
   const wantsRatings = held.some((h) => kindOfUse(h.key) === "ota");
   const roster = await ownRoster(slug, wantsRatings);
@@ -338,22 +349,29 @@ function depsFor(setup: Setup): Deps {
 export type ActionReply = { status: number; body: Record<string, unknown> };
 const failReply = (f: Fail): ActionReply => ({ status: httpStatus(f.code), body: { ok: false, code: f.code, error: f.error, ...(f.errors ? { errors: f.errors } : {}), ...(f.needsAdmin ? { needsAdmin: true } : {}) } });
 
+/** Who is buying or using: their own linked Discord account and the league's store (from the site's session, or from Discord's interaction). */
+type Actor = { setup: Setup; discordId: string };
+
+/** Buys one item for the actor (the site's POST .../store/buy and /store buy both come here), then announces it. */
+async function buyFor(a: Actor, itemKey: string, requestId: string): Promise<ActionReply> {
+  const r: BuyDone | Fail = await buyItem(depsFor(a.setup), { discordId: a.discordId, itemKey, requestId });
+  if (!r.ok) return failReply(r);
+  // after the Tickets and the item are confirmed: announcing can't change or fail the purchase (announce.ts never throws)
+  await announcePurchase({ leagueId: a.setup.lg.id, discordId: a.discordId, itemKey, qty: 1, price: r.price, balance: r.balance, at: new Date().toISOString() }).catch((e) => console.error("store: announcePurchase failed", e));
+  return { status: 200, body: { ok: true, item: r.item, price: r.price, balance: r.balance ?? null } };
+}
+
 /** POST .../store/buy  { itemKey, requestId } */
 export async function siteBuy(slug: string, input: { itemKey?: unknown; requestId?: unknown }): Promise<ActionReply> {
   const who = await whoIsAsking(slug);
   if (!who.ok) return { status: who.status, body: { ok: false, error: who.error } };
   if (typeof input.itemKey !== "string" || !isRequestId(input.requestId)) return { status: 400, body: { ok: false, error: "That request wasn't understood." } };
-  const r: BuyDone | Fail = await buyItem(depsFor(who.setup), { discordId: who.discordId, itemKey: input.itemKey, requestId: input.requestId });
-  if (!r.ok) return failReply(r);
-  await announcePurchase({ leagueId: who.setup.lg.id, discordId: who.discordId, itemKey: input.itemKey, price: r.price, balance: r.balance, at: new Date().toISOString() }).catch((e) => console.error("store: announcePurchase failed", e));
-  return { status: 200, body: { ok: true, item: r.item, price: r.price, balance: r.balance ?? null } };
+  return buyFor(who, input.itemKey, input.requestId);
 }
 
-/** POST .../store/use  { ubItemId, requestId, players: [{id, add?}], choice?, note? } */
-export async function siteUse(slug: string, input: Record<string, unknown>): Promise<ActionReply> {
-  const who = await whoIsAsking(slug);
-  if (!who.ok) return { status: who.status, body: { ok: false, error: who.error } };
-  const bad = (error: string): ActionReply => ({ status: 400, body: { ok: false, error } });
+/** Reads the use form's fields (the site's JSON, or what /store use builds): an error text, or the checked fields. */
+function parseUse(input: Record<string, unknown>): { error: string } | { ubItemId: string; requestId: string; players: UseRequest["players"]; choice?: string; note?: string } {
+  const bad = (error: string) => ({ error });
   if (typeof input.ubItemId !== "string" || !input.ubItemId || input.ubItemId.length > 40 || !isRequestId(input.requestId)) return bad("That request wasn't understood.");
   const playersIn = Array.isArray(input.players) ? input.players : null;
   if (!playersIn || playersIn.length > 4) return bad("Pick the player (or players) first.");
@@ -372,16 +390,97 @@ export async function siteUse(slug: string, input: Record<string, unknown>): Pro
   }
   const choice = typeof input.choice === "string" ? input.choice.slice(0, 20) : undefined;
   const note = typeof input.note === "string" ? input.note.slice(0, 1000) : undefined;
+  return { ubItemId: input.ubItemId, requestId: input.requestId as string, players, choice, note };
+}
 
-  // only the member's own team: nobody else's players are ever in the roster the checks see
-  const roster = await ownRoster(slug, true);
+/** Uses one held item for the actor on players of `roster` (their own team's, never anyone else's), then announces it. The site's POST .../store/use and /store use both come here. */
+async function consumeFor(a: Actor, input: Record<string, unknown>, roster: { team: { abbr: string } | null; players: PlayerInfo[] }): Promise<ActionReply> {
+  const parsed = parseUse(input);
+  if ("error" in parsed) return { status: 400, body: { ok: false, error: parsed.error } };
   if (!roster.team) return { status: 403, body: { ok: false, error: "You don't run a team in this league, so there's no one to use an item on." } };
-  const r: UseDone | Fail = await consumeItem(depsFor(who.setup), {
-    discordId: who.discordId, ubItemId: input.ubItemId, requestId: input.requestId, players, choice, note,
+  const r: UseDone | Fail = await consumeItem(depsFor(a.setup), {
+    discordId: a.discordId, ubItemId: parsed.ubItemId, requestId: parsed.requestId, players: parsed.players, choice: parsed.choice, note: parsed.note,
     roster: new Map(roster.players.map((p) => [p.id, p] as const)),
   });
   if (!r.ok) return failReply(r);
+  await announceUse({ leagueId: a.setup.lg.id, discordId: a.discordId, itemKey: r.key, team: roster.team.abbr, details: r.details, at: new Date().toISOString() }).catch((e) => console.error("store: announceUse failed", e));
   return { status: 200, body: { ok: true, item: r.item, details: r.details } };
+}
+
+/** POST .../store/use  { ubItemId, requestId, players: [{id, add?}], choice?, note? } */
+export async function siteUse(slug: string, input: Record<string, unknown>): Promise<ActionReply> {
+  const who = await whoIsAsking(slug);
+  if (!who.ok) return { status: who.status, body: { ok: false, error: who.error } };
+  const early = parseUse(input); // a bad form is answered before the league data is loaded
+  if ("error" in early) return { status: 400, body: { ok: false, error: early.error } };
+  // only the member's own team: nobody else's players are ever in the roster the checks see
+  return consumeFor(who, input, await ownRoster(slug, true));
+}
+
+// ---------- /store in Discord (phase 4) ----------
+// The same buy and use paths as the site (buyFor, consumeFor above: the member lock, the needs_review guard, refunds, the flags, the
+// announcement); only who is asking differs. The Discord id comes from the interaction, the site account from the /connect link, the
+// team from that account, and the roster is that team's: no id from an option or a button is trusted beyond a lookup in it.
+
+export const LINK_HELP = "Link your Discord to your CFM Manager account first: run /connect and open the link it gives you while signed in to the site.";
+
+/** A member asking from Discord. `players`: their own team's (empty without a team). */
+export type DiscordWho = { setup: Setup; userId: string; discordId: string; team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[] };
+export type DiscordWhoReply = { ok: true; who: DiscordWho } | { ok: false; state: "off" | "nolink" | "notMember" | "noteam"; error: string };
+
+/**
+ * The member behind a Discord user in this league's server: the league must have the store on, the Discord account must be linked to a
+ * site account that is a member of the league, and (with `team`) that account must run a team. The roster is that team's players.
+ */
+export async function whoIsDiscord(slug: string, discordId: string, o: { team?: boolean } = {}): Promise<DiscordWhoReply> {
+  const setup = await storeSetup(slug).catch(() => null);
+  if (!setup) return { ok: false, state: "off", error: "This league doesn't have a store yet." };
+  const userId = discordId ? await userForDiscord(discordId).catch(() => null) : null;
+  if (!userId) return { ok: false, state: "nolink", error: LINK_HELP };
+  if (!(await isMember(setup.lg.id, userId).catch(() => false))) return { ok: false, state: "notMember", error: "Only members of this league can use the store." };
+  if (!o.team) return { ok: true, who: { setup, userId, discordId, team: null, players: [] } };
+  const [abbrs, d] = await Promise.all([teamsOfUser(setup.lg.id, userId).catch(() => [] as string[]), getLeagueData(slug).catch(() => null)]);
+  const t = d ? abbrs.map((a) => d.teams.find((x) => x.abbr.toLowerCase() === a.toLowerCase())).find(Boolean) : undefined;
+  if (!d || !t) return { ok: false, state: "noteam", error: "I can't tell which team is yours: connect your EA account on the site (or ask an admin to set your team), then try again." };
+  return { ok: true, who: { setup, userId, discordId, team: { id: t.id, abbr: t.abbr, name: t.name }, players: rosterOf(d, t.id, false) } };
+}
+
+/** What /store inventory and /store buy show. */
+export type DiscordSnapshot = {
+  season: number; balance: number | null; held: HeldView[]; limits: LimitRow[]; catalog: CatalogRow[];
+  blocked: boolean; needsAccess: boolean; buyReady: boolean; useReady: boolean; problems: string[];
+};
+export async function discordSnapshot(who: DiscordWho): Promise<DiscordSnapshot> {
+  const m = await readMember(who.setup, who.discordId);
+  return {
+    season: m.season, balance: m.balance,
+    held: m.held.map((h) => ({ ...h, label: ITEMS.find((i) => i.key === h.key)?.label || h.name, kind: kindOfUse(h.key) })),
+    limits: limitRows(who.setup.starts, m.now, m.usesList).rows, catalog: catalogFor(m),
+    blocked: m.blocked, needsAccess: m.needsAccess, buyReady: m.buyReady && !m.blocked, useReady: m.useReady && !m.blocked, problems: m.problems,
+  };
+}
+
+/** What the member holds that can go on a player (for the item box of /store use). null: it couldn't be read. */
+export async function discordHeld(slug: string, discordId: string): Promise<HeldView[] | null> {
+  const setup = await storeSetup(slug).catch(() => null);
+  if (!setup) return null;
+  const ub = makeUbPort(setup.cfg);
+  try {
+    const [inv, items] = await Promise.all([ub.inventory(discordId), ub.storeItems().catch(() => undefined)]);
+    return heldRows(inv, items).map((h) => ({ ...h, label: ITEMS.find((i) => i.key === h.key)?.label || h.name, kind: kindOfUse(h.key) }));
+  } catch { return null; }
+}
+
+export const discordBuy = (who: DiscordWho, itemKey: string, requestId: string): Promise<ActionReply> => buyFor(who, itemKey, requestId);
+
+/** What /store use sends: the catalog key of the held item, one player of the member's team, and the item's choice or note. */
+export type DiscordUse = { itemKey: string; requestId: string; playerId: number; choice?: string; note?: string };
+export async function discordUse(who: DiscordWho, u: DiscordUse): Promise<ActionReply> {
+  const held = await discordHeld(who.setup.lg.slug, who.discordId);
+  if (!held) return { status: 502, body: { ok: false, code: "ub", error: "Couldn't read your items from UnbelievaBoat. Try again in a minute." } };
+  const row = held.find((h) => h.key === u.itemKey);
+  if (!row) return { status: 409, body: { ok: false, code: "not_held", error: "You don't hold that item." } };
+  return consumeFor(who, { ubItemId: row.itemId, requestId: u.requestId, players: [{ id: u.playerId }], choice: u.choice, note: u.note }, { team: who.team, players: who.players });
 }
 
 /** POST .../store/resolve  { kind, requestId, note? }: a league admin clears a request marked for review (resolve.ts). */
