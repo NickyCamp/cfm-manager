@@ -19,7 +19,7 @@ import type { LeagueData, Team } from "@/lib/league/types";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { fmtET } from "@/lib/marketStore";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { AUDIT_CHANNEL_NAME, DEFAULT_SEASON_STARTS, ITEMS, OTHER_KEY, TRACKER_CHANNEL_NAME } from "@/lib/store/items";
+import { AUDIT_CHANNEL_NAME, DEFAULT_SEASON_STARTS, ITEMS, OTHER_KEY, PURCHASES_CHANNEL_NAME, STORE_CATEGORY_NAME, TRACKER_CHANNEL_NAME } from "@/lib/store/items";
 import { easternMidnight } from "@/lib/store/time";
 import { insertPurchases, insertUses, loadPurchases, loadUses, storeTableExists, usesTableExists } from "@/lib/store/db";
 import { maxSnowflake, parsePurchase, snowflakeAt, type LogMessage, type Purchase } from "@/lib/store/parse";
@@ -44,6 +44,11 @@ export type StoreTrackerState = {
   auditChannelId?: string;
   /** #store-tracker: where the charts go. */
   trackerChannelId?: string;
+  /** #store-purchases (phase 4): where the bot announces every purchase and use made on the site or with /store. Not needed for the tracker to run. */
+  purchasesChannelId?: string;
+  /** Channels found by name and adopted (not made by the bot): /storetracker moves them but never touches their permissions. */
+  adoptedChannelIds?: string[];
+  /** The "Store" category holding the store channels (phase 4); on state saved before that, the audit log's old category. */
   categoryId?: string | null;
   /** #self-checkout (UnbelievaBoat's /item use replies), found by name anywhere in the server; the id is kept once found. */
   usesChannelId?: string;
@@ -87,7 +92,7 @@ export const activeTracker = (st: StoreTrackerState | null | undefined): Active 
 export const offState = (st: StoreTrackerState): StoreTrackerState => ({
   off: true, seasonStarts: st.seasonStarts, charts: {},
   ...(st.eaYear != null ? { eaYear: st.eaYear } : {}), ...(st.eaCheckedAt ? { eaCheckedAt: st.eaCheckedAt } : {}), ...(st.names ? { names: st.names } : {}),
-  ...(st.guildId ? { guildId: st.guildId } : {}), ...(st.auditChannelId ? { auditChannelId: st.auditChannelId } : {}),
+  ...(st.guildId ? { guildId: st.guildId } : {}), ...(st.auditChannelId ? { auditChannelId: st.auditChannelId } : {}), ...(st.purchasesChannelId ? { purchasesChannelId: st.purchasesChannelId } : {}), ...(st.adoptedChannelIds?.length ? { adoptedChannelIds: st.adoptedChannelIds } : {}),
   ...(st.lastMessageId ? { lastMessageId: st.lastMessageId } : {}), ...(st.caughtUp ? { caughtUp: true } : {}),
   ...(st.usesChannelId ? { usesChannelId: st.usesChannelId } : {}), ...(st.lastUseMessageId ? { lastUseMessageId: st.lastUseMessageId } : {}), ...(st.usesCaughtUp ? { usesCaughtUp: true } : {}),
 });
@@ -634,15 +639,120 @@ export function publicReadOnly(lock: Overwrite[], guildId: string, small = false
   ];
 }
 
+/** What the channel set-up calls (replaceable in tests): Discord REST and the bot-only overwrites. */
+export type StoreChannelDeps = { dc: typeof dc; lock: (guildId: string) => Promise<Overwrite[]> };
+const realChannelDeps: StoreChannelDeps = { dc, lock: async (guildId) => (await botOnly(guildId)) as Overwrite[] };
+
 /** Sets a channel's overwrites to the public read-only lock (the full set, else the small one). Returns the reply when it can't. */
-async function lockTracker(guildId: string, channelId: string): Promise<string | null> {
-  const lock = (await botOnly(guildId)) as Overwrite[];
-  let r = await dc("PATCH", `/channels/${channelId}`, { permission_overwrites: publicReadOnly(lock, guildId) });
-  if (!r.ok && r.status === 403) r = await dc("PATCH", `/channels/${channelId}`, { permission_overwrites: publicReadOnly(lock, guildId, true) });
-  return r.ok ? null : `I couldn't set #store-tracker's permissions (Discord said ${r.status}); check that everyone can read it and only the bot can post.`;
+async function lockTracker(guildId: string, channelId: string, name = TRACKER_CHANNEL_NAME, deps: StoreChannelDeps = realChannelDeps): Promise<string | null> {
+  const lock = await deps.lock(guildId);
+  let r = await deps.dc("PATCH", `/channels/${channelId}`, { permission_overwrites: publicReadOnly(lock, guildId) });
+  if (!r.ok && r.status === 403) r = await deps.dc("PATCH", `/channels/${channelId}`, { permission_overwrites: publicReadOnly(lock, guildId, true) });
+  return r.ok ? null : `I couldn't set #${name}'s permissions (Discord said ${r.status}); check that everyone can read it and only the bot can post.`;
 }
 
 type Chan = { id: string; name: string; type: number; parent_id?: string | null };
+
+export type StorePlaced = { ok: true; categoryId: string; trackerId: string; purchasesId: string; /** Ids of channels adopted by name: saved so a later run still leaves their permissions alone. */ adoptedIds: string[]; lines: string[]; notes: string[] } | { ok: false; message: string };
+
+/**
+ * The Store category (Nick, 2026-12-16, phase 4): finds it by name (any case; made when missing), moves UnbelievaBoat's audit log and
+ * #store-tracker into it, and makes #store-purchases there (public read-only like #store-tracker). The audit log is only moved: its
+ * id and permissions stay (parent_id changes, lock_permissions false, nothing else is sent). #buy-items and #self-checkout stay where
+ * they are. Running it again finds everything and makes or moves nothing.
+ * The first thing Discord refuses (no Manage Channels) stops it: nothing after that is touched, and the message says what was already done.
+ */
+export async function placeStoreChannels(guildId: string, chans: Chan[], want: { audit: Chan; trackerId?: string; purchasesId?: string; adopted?: string[] }, deps: StoreChannelDeps = realChannelDeps): Promise<StorePlaced> {
+  const text = chans.filter((c) => c.type === 0);
+  const done: string[] = [];
+  const stop = (what: string, r: { status: number; data: Record<string, unknown> }): StorePlaced => ({
+    ok: false,
+    message: `I couldn't ${what}: ${r.status === 403 ? "the bot needs the Manage Channels permission in this server" : `Discord said ${r.status}${r.data?.message ? ` (${String(r.data.message)})` : ""}`}. Nothing else was changed${done.length ? ` (already done: ${done.join("; ")})` : ""}.`,
+  });
+
+  // the category: by name, any case; the one that already holds our channels wins when there are several
+  const cats = chans.filter((c) => c.type === 4 && c.name.toLowerCase() === STORE_CATEGORY_NAME.toLowerCase());
+  let catId = (cats.find((c) => text.some((t) => t.parent_id === c.id && (t.id === want.audit.id || t.id === want.trackerId))) || cats[0])?.id;
+  let catMade = false;
+  if (!catId) {
+    const r = await deps.dc("POST", `/guilds/${guildId}/channels`, { name: STORE_CATEGORY_NAME, type: 4 });
+    if (!r.ok) return stop(`make the ${STORE_CATEGORY_NAME} category`, r);
+    catId = String(r.data.id); catMade = true; done.push(`made the ${STORE_CATEGORY_NAME} category`);
+  }
+  const cat = catId;
+  const moved: string[] = [];
+  const move = async (c: Chan): Promise<StorePlaced | null> => {
+    if ((c.parent_id || null) === cat) return null;
+    const r = await deps.dc("PATCH", `/channels/${c.id}`, { parent_id: cat, lock_permissions: false }); // only where it sits: not the permissions, name or topic
+    if (!r.ok) return stop(`move #${c.name} into the ${STORE_CATEGORY_NAME} category`, r);
+    moved.push(`<#${c.id}>`); done.push(`moved #${c.name}`);
+    return null;
+  };
+  const notes: string[] = [];
+
+  // the audit log (UnbelievaBoat's): moved only
+  const movedAudit = await move(want.audit);
+  if (movedAudit) return movedAudit;
+
+  // #store-tracker: moved and re-locked when it exists, made here when not
+  const createLocked = async (name: string, topic: string) => {
+    const body = { name, type: 0, parent_id: cat, topic };
+    const lock = await deps.lock(guildId);
+    let r = await deps.dc("POST", `/guilds/${guildId}/channels`, { ...body, permission_overwrites: publicReadOnly(lock, guildId) });
+    // never a create without overwrites: it would take the category's permissions, which may be private
+    if (!r.ok && r.status === 403) r = await deps.dc("POST", `/guilds/${guildId}/channels`, { ...body, permission_overwrites: publicReadOnly(lock, guildId, true) });
+    return r;
+  };
+  const made: string[] = [];
+  // a channel we know (its id is saved) is ours: it gets the public read-only overwrites. One only found by name may be someone's own
+  // (or made by hand): it is adopted (moved into the category) and its permissions are left alone.
+  const adopted: string[] = [], adoptedIds = new Set(want.adopted || []);
+  let tracker = want.trackerId ? text.find((c) => c.id === want.trackerId) : undefined;
+  const trackerKnown = Boolean(tracker) && !adoptedIds.has(tracker!.id);
+  tracker ||= text.find((c) => c.name === TRACKER_CHANNEL_NAME && (c.parent_id || null) === cat) || text.find((c) => c.name === TRACKER_CHANNEL_NAME && (c.parent_id || null) === (want.audit.parent_id || null)) || text.find((c) => c.name === TRACKER_CHANNEL_NAME);
+  let trackerId: string;
+  if (tracker) {
+    const m = await move(tracker);
+    if (m) return m;
+    if (trackerKnown) {
+      const bad = await lockTracker(guildId, tracker.id, TRACKER_CHANNEL_NAME, deps);
+      if (bad) notes.push(bad);
+    } else { adoptedIds.add(tracker.id); if (!want.adopted?.includes(tracker.id)) adopted.push(`#${tracker.name}`); }
+    trackerId = tracker.id;
+  } else {
+    const r = await createLocked(TRACKER_CHANNEL_NAME, "Each member's store purchases per season, counted from the store audit log. Posted and updated by the bot; everyone can read it.");
+    if (!r.ok) return stop(`make #${TRACKER_CHANNEL_NAME} (it needs Manage Channels, and the permissions it gives)`, r);
+    trackerId = String(r.data.id); made.push(`<#${trackerId}>`); done.push(`made #${TRACKER_CHANNEL_NAME}`);
+  }
+
+  // #store-purchases: every purchase and use made through the new store is announced here
+  let purchases = want.purchasesId ? text.find((c) => c.id === want.purchasesId) : undefined;
+  const purchasesKnown = Boolean(purchases) && !adoptedIds.has(purchases!.id);
+  purchases ||= text.find((c) => c.name === PURCHASES_CHANNEL_NAME && (c.parent_id || null) === cat) || text.find((c) => c.name === PURCHASES_CHANNEL_NAME);
+  let purchasesId: string;
+  if (purchases) {
+    const m = await move(purchases);
+    if (m) return m;
+    if (purchasesKnown) {
+      const bad = await lockTracker(guildId, purchases.id, PURCHASES_CHANNEL_NAME, deps);
+      if (bad) notes.push(bad);
+    } else { adoptedIds.add(purchases.id); if (!want.adopted?.includes(purchases.id)) adopted.push(`#${purchases.name}`); }
+    purchasesId = purchases.id;
+  } else {
+    const r = await createLocked(PURCHASES_CHANNEL_NAME, "Every store purchase and use made on the site or with /store. Posted by the bot; everyone can read it.");
+    if (!r.ok) return stop(`make #${PURCHASES_CHANNEL_NAME} (it needs Manage Channels, and the permissions it gives)`, r);
+    purchasesId = String(r.data.id); made.push(`<#${purchasesId}>`);
+  }
+
+  const lines = [
+    `Store category: <#${cat}> (${catMade ? "made" : "already there"}).`,
+    moved.length ? `Moved ${moved.join(" and ")} into it (permissions unchanged).` : "",
+    adopted.length ? `Adopted existing ${adopted.join(" and ")} (found by name): moved into the category if it wasn't there; its permissions are left as they are, so check that everyone can read it and only the bot posts.` : "",
+    made.length ? `Made ${made.join(" and ")} there; everyone can read, only the bot posts.` : "",
+    `Every purchase and use made on the site or with /store is announced in <#${purchasesId}>. UnbelievaBoat's own store purchases are in <#${want.audit.id}>. #buy-items and #self-checkout were left where they are.`,
+  ].filter(Boolean);
+  return { ok: true, categoryId: cat, trackerId, purchasesId, adoptedIds: [...adoptedIds].filter((id) => id === trackerId || id === purchasesId), lines, notes };
+}
 
 /** /storetracker: find the audit log, make #store-tracker beside it, and count everything from season 1. `remove` takes the tracker down (the saved purchases and the season dates stay). */
 export async function storeTrackerCmd(slug: string, opts: { channelId?: string; remove?: boolean } = {}): Promise<string> {
@@ -676,26 +786,11 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
 
     const here = old && (!old.guildId || old.guildId === guildId) ? old : null; // channel ids from another server mean nothing here
     const on = activeTracker(here);
-    let trackerId = (on && text.find((c) => c.id === on.trackerChannelId)?.id)
-      || (text.find((c) => c.name === TRACKER_CHANNEL_NAME && (c.parent_id || null) === (audit.parent_id || null)) || text.find((c) => c.name === TRACKER_CHANNEL_NAME))?.id;
-    let made = false;
-    const notes: string[] = [];
-    if (trackerId) {
-      // an existing #store-tracker (ours, or one made by hand) gets the same overwrites
-      const bad = await lockTracker(guildId, trackerId);
-      if (bad) notes.push(bad);
-    } else {
-      const body = {
-        name: TRACKER_CHANNEL_NAME, type: 0, ...(audit.parent_id ? { parent_id: audit.parent_id } : {}),
-        topic: "Each member's store purchases per season, counted from the store audit log. Posted and updated by the bot; everyone can read it.",
-      };
-      const lock = (await botOnly(guildId)) as Overwrite[];
-      let r = await dc("POST", `/guilds/${guildId}/channels`, { ...body, permission_overwrites: publicReadOnly(lock, guildId) });
-      // never a create without overwrites: it would take the category's permissions, which may be private
-      if (!r.ok && r.status === 403) r = await dc("POST", `/guilds/${guildId}/channels`, { ...body, permission_overwrites: publicReadOnly(lock, guildId, true) });
-      if (!r.ok) return r.status === 403 ? `The bot couldn't make #${TRACKER_CHANNEL_NAME}: it needs Manage Channels (and the permissions it gives).` : `Discord said ${r.status} making #${TRACKER_CHANNEL_NAME}.`;
-      trackerId = String(r.data.id); made = true;
-    }
+    // the Store category, with the audit log and #store-tracker moved into it and #store-purchases made there; stops (changing nothing more) when Discord refuses
+    const placed = await placeStoreChannels(guildId, chans, { audit, trackerId: on ? text.find((c) => c.id === on.trackerChannelId)?.id : undefined, purchasesId: here?.purchasesChannelId, adopted: here?.adoptedChannelIds });
+    if (!placed.ok) return placed.message;
+    const trackerId = placed.trackerId;
+    const notes = placed.notes;
 
     // the same log in the same server keeps its place in the log and the chart messages; the season dates and EA year always carry over
     const savedUses = here?.usesChannelId ? text.find((c) => c.id === here.usesChannelId) : undefined;
@@ -704,7 +799,7 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
     const same = Boolean(here && here.auditChannelId === audit.id);
     const sameChannel = same && here!.trackerChannelId === trackerId && !here!.off;
     const st: Active = {
-      guildId, auditChannelId: audit.id, trackerChannelId: trackerId, categoryId: audit.parent_id || null,
+      guildId, auditChannelId: audit.id, trackerChannelId: trackerId, purchasesChannelId: placed.purchasesId, ...(placed.adoptedIds.length ? { adoptedChannelIds: placed.adoptedIds } : {}), categoryId: placed.categoryId,
       seasonStarts: old?.seasonStarts?.length ? old.seasonStarts : [...DEFAULT_SEASON_STARTS],
       ...(old?.eaYear != null ? { eaYear: old.eaYear } : {}), ...(old?.eaCheckedAt ? { eaCheckedAt: old.eaCheckedAt } : {}), ...(old?.names ? { names: old.names } : {}),
       ...(sameChannel && here!.rosterV ? { rosterV: here!.rosterV } : {}), ...(sameChannel && here!.rosterHash ? { rosterHash: here!.rosterHash } : {}), ...(sameChannel && here!.rosterTries ? { rosterTries: here!.rosterTries } : {}),
@@ -718,7 +813,8 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
     const lgNow = { ...fresh, settings: { ...fresh.settings, storeTracker: st } };
     const res = await runTracker({ lg: lgNow, st, data: () => getLeagueData(slug), syncedAt: undefined, now: new Date(), deadline: Date.now() + RUN_MS });
     return [
-      made ? `Store tracker is on: <#${trackerId}> (in the same category as <#${audit.id}>; everyone can read it, only the bot posts).` : `Store tracker is on: <#${trackerId}> (already there; everyone can read it, only the bot posts), reading <#${audit.id}>.`,
+      `Store tracker is on: <#${trackerId}>, reading <#${audit.id}> (everyone can read it, only the bot posts).`,
+      ...placed.lines,
       ...notes,
       uses ? `Counting uses from <#${uses.id}> (UnbelievaBoat's /item use replies); limits are judged on uses.` : `I can't find a #self-checkout channel, so uses aren't counted yet (the charts count purchases). Run /storetracker again once the bot can see it.`,
       `Seasons start ${st.seasonStarts.map((s, i) => `S${i + 1} ${s.slice(0, 10)}`).join(", ")} (midnight Eastern). It counts purchases ("buy item" lines) and updates the current season's chart every 15 minutes when something new comes in.`,
@@ -728,4 +824,4 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
 }
 
 /** For tests. */
-export const _test = { publicReadOnly, chartText, makeSaver, readNew, readNewUses, applyDrawMode, isNewer, usesLookupDue, findUsesChannel, CHART_TITLE, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty, membersFor, markDegradedDraw, DEGRADED_HASH };
+export const _test = { placeStoreChannels, lockTracker, publicReadOnly, chartText, makeSaver, readNew, readNewUses, applyDrawMode, isNewer, usesLookupDue, findUsesChannel, CHART_TITLE, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty, membersFor, markDegradedDraw, DEGRADED_HASH };

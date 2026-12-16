@@ -82,3 +82,6 @@ export const DEFAULT_SEASON_STARTS = ["2026-08-14T04:00:00.000Z", "2026-09-29T04
 /** The channel names (the audit log is UnbelievaBoat's; the tracker is ours). */
 export const AUDIT_CHANNEL_NAME = "store-audit-log";
 export const TRACKER_CHANNEL_NAME = "store-tracker";
+/** The Store category and the channel the bot announces purchases and uses in (phase 4). */
+export const STORE_CATEGORY_NAME = "Store";
+export const PURCHASES_CHANNEL_NAME = "store-purchases";

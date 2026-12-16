@@ -374,13 +374,31 @@ export const COMMANDS = [
     ],
   },
   {
+    // /store (Nick, 2026-12-16, store rebuild phase 4): the site's store from Discord. Replies are private; Confirm buttons do the work.
+    name: "store",
+    description: "The league store: your Tickets and items, buy items, use items on your own players",
+    ...SERVER_ONLY,
+    options: [
+      { type: SUB_COMMAND, name: "inventory", description: "Your Tickets, the items you hold and how much of each limit you've used" },
+      { type: SUB_COMMAND, name: "buy", description: "Buy an item with Tickets (you confirm first)", options: [
+        { type: STRING, name: "item", description: "Start typing an item", required: true, autocomplete: true },
+      ] },
+      { type: SUB_COMMAND, name: "use", description: "Use an item you hold on a player of your team (OTAs are done on the site)", options: [
+        { type: STRING, name: "item", description: "An item you hold", required: true, autocomplete: true },
+        { type: STRING, name: "player", description: "A player on your team", required: true, autocomplete: true },
+        { type: STRING, name: "choice", description: "Only for the Steroid: what it does", required: false, choices: [{ name: "+1 Throw Power", value: "thp" }, { name: "+1 Speed, Acceleration, Agility, COD, Jumping", value: "athletic" }] },
+        { type: STRING, name: "note", description: "Only for Rookie Name, Throwing Motion and Long Snapper: what you want done", required: false, max_length: 300 },
+      ] },
+    ],
+  },
+  {
     // /storetracker (Nick, 2026-12-16): #store-tracker, each member's store purchases per season from the store audit log.
     name: "storetracker",
-    description: "Admins: make #store-tracker, a chart of each member's store purchases per season",
+    description: "Admins: make the Store category: #store-tracker (purchase charts), #store-purchases, the audit log",
     ...SERVER_ONLY,
     options: [
       { type: CHANNEL, name: "channel", description: "UnbelievaBoat's store log, if it isn't named #store-audit-log", required: false, channel_types: [0] },
-      { type: STRING, name: "action", description: "Leave empty to make it or catch it up; Remove deletes #store-tracker (counted purchases are kept)", required: false, choices: [{ name: "Remove", value: "remove" }] },
+      { type: STRING, name: "action", description: "Leave empty to set up or catch up; Remove deletes #store-tracker (counted purchases are kept)", required: false, choices: [{ name: "Remove", value: "remove" }] },
     ],
   },
   {

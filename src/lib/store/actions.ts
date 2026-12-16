@@ -30,7 +30,7 @@ export type Fail = {
   needsAdmin?: true;
 };
 export type BuyDone = { ok: true; item: string; price: number; /** Tickets after, when UnbelievaBoat said. */ balance?: number };
-export type UseDone = { ok: true; item: string; details: UseDetails };
+export type UseDone = { ok: true; item: string; /** The catalog key of the item used. */ key: string; details: UseDetails };
 
 /** A site purchase or use row (store_purchases / store_uses columns, camelCased). */
 export type PurchaseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; amount: number; boughtAt: string; needsReview: boolean; reviewNote: string | null };
@@ -251,6 +251,20 @@ export async function buyItem(deps: Deps, req: { discordId: string; itemKey: str
   }));
 }
 
+/**
+ * The checks of a use that need no write: the item's rules on the member's own players (the roster as it will be once the waiting
+ * uses are applied in Madden) and the season's limits. consumeItem runs it before anything is recorded; /store use runs it again
+ * (read-only) before it shows Confirm, so an ineligible use is refused up front.
+ */
+export function checkUseRequest(starts: string[], now: Date, key: string, season: number, uses: StoredUse[], pending: PendingUse[], roster: Map<number, PlayerInfo>, req: UseRequest): { ok: true; details: UseDetails } | Fail {
+  const adjusted = new Map([...roster].map(([id, p]) => [id, applyPending(p, pending)] as const));
+  const check = checkUse(key, season, req, adjusted);
+  if (!check.ok) return fail("invalid", check.errors[0], check.errors);
+  const limit = limitErrorForUse(starts, now, uses, key);
+  if (limit) return fail("limit", limit);
+  return { ok: true, details: check.details };
+}
+
 export type UseInput = UseRequest & {
   discordId: string;
   /** The UnbelievaBoat item the member holds and wants to use. */
@@ -277,12 +291,8 @@ export async function consumeItem(deps: Deps, req: UseInput): Promise<UseDone | 
       if (!kindOfUse(row.key)) return fail("invalid", `${ITEM_BY_KEY.get(row.key)?.label || row.name} can't be used from the site.`);
       const [uses, pending] = await Promise.all([db.uses(req.discordId), db.pending(req.discordId)]);
 
-      // the roster as it will be once the waiting uses are applied in Madden
-      const adjusted = new Map([...req.roster].map(([id, p]) => [id, applyPending(p, pending)] as const));
-      const check = checkUse(row.key, season, { players: req.players, choice: req.choice, note: req.note }, adjusted);
-      if (!check.ok) return fail("invalid", check.errors[0], check.errors);
-      const limit = limitErrorForUse(deps.starts, now, uses, row.key);
-      if (limit) return fail("limit", limit);
+      const check = checkUseRequest(deps.starts, now, row.key, season, uses, pending, req.roster, { players: req.players, choice: req.choice, note: req.note });
+      if (!check.ok) return check;
 
       const at = now.toISOString();
       const useRow: UseRow = { messageId, discordUserId: req.discordId, itemKey: row.key, rawName: row.name, qty: 1, carried: row.carried, usedAt: at, details: check.details, status: "pending", ...inProgress(rid) };
@@ -307,7 +317,7 @@ export async function consumeItem(deps: Deps, req: UseInput): Promise<UseDone | 
       if (now2 != null && had - now2 !== 1) await flagRow(deps, "use", messageId, rid, `held ${had} before and ${now2} after using one ${row.name}`);
       else await confirmed(deps, "use", messageId, rid);
       await record(deps, "use", at);
-      return { ok: true, item: ITEM_BY_KEY.get(row.key)?.label || row.name, details: check.details };
+      return { ok: true, item: ITEM_BY_KEY.get(row.key)?.label || row.name, key: row.key, details: check.details };
     } catch (e) {
       return failFrom(e);
     }
