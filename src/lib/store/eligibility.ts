@@ -51,6 +51,14 @@ export const STEROID_CHOICES: Record<string, string> = {
   athletic: "+1 Speed, Acceleration, Agility, Change of Direction and Jumping",
 };
 
+/** The same two choices, short (the store guide's catalog). */
+export const STEROID_SHORT: Record<string, string> = {
+  thp: "+1 THP",
+  athletic: "+1 SPD, ACC, AGI, COD, JMP",
+};
+/** What the Bulking Diet does. */
+export const BULKING_EFFECT = "+10 lbs, -1 SPD, +2 STR";
+
 /** Is this one of the Steroid's choices? Own keys only: "constructor", "__proto__" and "toString" are not choices. */
 export const isSteroidChoice = (c: unknown): c is string => typeof c === "string" && Object.hasOwn(STEROID_CHOICES, c);
 /** What a Steroid choice does, or undefined for anything else. */

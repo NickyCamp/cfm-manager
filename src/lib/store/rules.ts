@@ -56,6 +56,11 @@ export const OTA_ATTRIBUTES: Record<string, string> = {
   STA: "Stamina", TAK: "Tackle", TOR: "Throw On Run", TRK: "Trucking", TUP: "Throw Under Pressure", ZCV: "Zone Coverage",
 };
 
+/** What an OTA can't raise (speed, strength and Throw Power come from the Steroid and the Bulking Diet). */
+export const OTA_EXCLUDED: Record<string, string> = {
+  THP: "Throw Power", SPD: "Speed", ACC: "Acceleration", AGI: "Agility", COD: "Change of Direction", STR: "Strength", JMP: "Jumping",
+};
+
 /** Season → the highest an OTA can take an attribute: S1 85, S2 88, S3 91, S4 95, S5 99 (and 99 after that). */
 export const OTA_SEASON_CAPS = [85, 88, 91, 95, 99];
 export const otaSeasonCap = (season: number): number => OTA_SEASON_CAPS[Math.min(Math.max(Math.floor(season), 1), OTA_SEASON_CAPS.length) - 1];

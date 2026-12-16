@@ -6,7 +6,7 @@
 // It never throws, gives up after POST_MS, and a failure is only logged. Without the channel (the tracker isn't set up, or #store-purchases
 // was never made) it does nothing.
 import { ITEM_BY_KEY } from "./items";
-import { DEV_NAMES, DEV_RULES, steroidText, type UseDetails } from "./eligibility";
+import { BULKING_EFFECT, DEV_NAMES, DEV_RULES, steroidText, type UseDetails } from "./eligibility";
 
 export type PurchaseNotice = { leagueId: string; discordId: string; itemKey: string; qty?: number; price: number; /** Not shown: balances stay private. */ balance?: number; at: string };
 export type UseNotice = { leagueId: string; discordId: string; itemKey: string; /** The member's team (abbreviation): every player of a use is on it. */ team?: string; details: UseDetails; at: string };
@@ -49,7 +49,7 @@ function effect(n: UseNotice, playerId: string): string {
     const parts = Object.entries(add).filter(([, v]) => Number.isFinite(v) && v !== 0).map(([k, v]) => `${plus(v)} ${k}`);
     return parts.length ? parts.join(", ") : "no points";
   }
-  if (n.itemKey === "bulking") return "+10 lbs, -1 SPD, +2 STR";
+  if (n.itemKey === "bulking") return BULKING_EFFECT;
   if (n.itemKey === "steroid") return d.choice ? steroidText(d.choice) || "choice not recorded" : "choice not recorded";
   return "";
 }
