@@ -149,6 +149,14 @@ export function siteDb(leagueId: string): StoreDb {
 /** The admin's "Mark resolved" (resolve.ts): clears needs_review on one site row. "not_found": no such row waiting for review. */
 export function resolveDb(leagueId: string): ResolveDb {
   return {
+    async find(kind, messageId) {
+      const t = kind === "purchase" ? "store_purchases" : "store_uses", at = kind === "purchase" ? "bought_at" : "used_at";
+      const { data, error } = await supabaseAdmin().from(t).select(`discord_user_id, review_note, ${at}`).eq("league_id", leagueId).eq("message_id", messageId).eq("needs_review", true).maybeSingle();
+      if (error) return unavailable("looking for the request", error);
+      if (!data) return null;
+      const r = data as unknown as Record<string, string | null>;
+      return { discordUserId: String(r.discord_user_id), at: String(r[at]), note: r.review_note ?? null };
+    },
     async resolve(kind, messageId, note) {
       const { data, error } = await supabaseAdmin().from(kind === "purchase" ? "store_purchases" : "store_uses")
         .update({ needs_review: false, review_note: note })

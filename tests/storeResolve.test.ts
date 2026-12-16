@@ -2,23 +2,29 @@
 // Pure checks against a fake database; ids are made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RESOLVE_NOTE_MAX, resolveReview, type ResolveDeps } from "../src/lib/store/resolve";
+import { IN_PROGRESS_MS, RESOLVE_NOTE_MAX, resolveReview, stillInProgress, type ResolveDeps } from "../src/lib/store/resolve";
 import { isSameOriginJson } from "../src/lib/store/csrf";
 
 const RID = "11111111-2222-3333-4444-555555555555";
 const NOW = new Date("2026-12-16T15:00:00.000Z");
-type Row = { kind: "purchase" | "use"; messageId: string; needsReview: boolean; note: string | null };
+type Row = { kind: "purchase" | "use"; messageId: string; needsReview: boolean; note: string | null; member: string; at: string };
+const MEMBER = "100000000000000001", ADMIN = "200000000000000009";
+const OLD = "2026-12-16T14:00:00.000Z"; // an hour before NOW
 
 function setup(over: Partial<ResolveDeps> = {}) {
   const rows: Row[] = [
-    { kind: "purchase", messageId: `site:${RID}`, needsReview: true, note: "request in progress" },
-    { kind: "use", messageId: `site:${RID}`, needsReview: true, note: "request in progress" },
-    { kind: "purchase", messageId: "site:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", needsReview: false, note: null },
+    { kind: "purchase", messageId: `site:${RID}`, needsReview: true, note: "request in progress (x)", member: MEMBER, at: OLD },
+    { kind: "use", messageId: `site:${RID}`, needsReview: true, note: "request in progress (x)", member: MEMBER, at: OLD },
+    { kind: "purchase", messageId: "site:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", needsReview: false, note: null, member: MEMBER, at: OLD },
   ];
   const calls: string[] = [];
   const deps: ResolveDeps = {
-    userId: "admin-user", isAdmin: async (id) => id === "admin-user", whoLabel: async () => "200000000000000009",
+    userId: "admin-user", isAdmin: async (id) => id === "admin-user", discordId: async () => ADMIN, whoLabel: async () => ADMIN,
     db: {
+      async find(kind, messageId) {
+        const r = rows.find((x) => x.kind === kind && x.messageId === messageId && x.needsReview);
+        return r ? { discordUserId: r.member, at: r.at, note: r.note } : null;
+      },
       async resolve(kind, messageId, note) {
         calls.push(`${kind}:${messageId}`);
         const r = rows.find((x) => x.kind === kind && x.messageId === messageId && x.needsReview);
@@ -74,7 +80,7 @@ test("bad input, a row that isn't waiting, and a database that fails", async () 
   const done = await resolveReview(deps, { kind: "purchase", requestId: RID });
   assert.equal(done.status, 200);
   assert.equal((await resolveReview(deps, { kind: "purchase", requestId: RID })).status, 404, "a second tap finds nothing waiting");
-  const down = setup({ db: { resolve: async () => { throw new Error("The store isn't ready yet."); } } });
+  const down = setup({ db: { find: async () => ({ discordUserId: MEMBER, at: OLD, note: null }), resolve: async () => { throw new Error("The store isn't ready yet."); } } });
   const r = await resolveReview(down.deps, { kind: "purchase", requestId: RID });
   assert.deepEqual([r.status, r.body.error], [503, "The store isn't ready yet."]);
 });
@@ -94,4 +100,39 @@ test("the route's same-origin check refuses a cross-site or non-JSON request", (
   assert.equal(isSameOriginJson(h({ "content-type": "application/json", origin: "https://evil.example", host: "cfm.example" })), false);
   assert.equal(isSameOriginJson(h({ "content-type": "text/plain", origin: "https://cfm.example", host: "cfm.example" })), false);
   assert.equal(isSameOriginJson(h({ "content-type": "application/json", host: "cfm.example" })), false);
+});
+
+test("an admin can't resolve their own request: another admin has to", async () => {
+  const { rows, deps, calls } = setup({ discordId: async () => MEMBER });
+  const r = await resolveReview(deps, { kind: "purchase", requestId: RID });
+  assert.equal(r.status, 403);
+  assert.match(String(r.body.error), /your own request/);
+  assert.equal(rows[0].needsReview, true);
+  assert.deepEqual(calls, [], "nothing was written");
+  // another admin may; an admin with no linked Discord account can't be the member
+  assert.equal((await resolveReview(setup({ discordId: async () => "300000000000000003" }).deps, { kind: "purchase", requestId: RID })).status, 200);
+  assert.equal((await resolveReview(setup({ discordId: async () => null }).deps, { kind: "purchase", requestId: RID })).status, 200);
+  assert.equal((await resolveReview(setup({ discordId: async () => { throw new Error("lookup failed"); } }).deps, { kind: "purchase", requestId: RID })).status, 200);
+});
+
+test("a request still in progress for under two minutes can't be resolved; later, or with any other note, it can", async () => {
+  const young = new Date(NOW.getTime() - IN_PROGRESS_MS + 1000).toISOString(), edge = new Date(NOW.getTime() - IN_PROGRESS_MS).toISOString();
+  const a = setup();
+  a.rows[0].at = young;
+  const r = await resolveReview(a.deps, { kind: "purchase", requestId: RID });
+  assert.equal(r.status, 409);
+  assert.match(String(r.body.error), /still in progress/);
+  assert.equal(a.rows[0].needsReview, true);
+  assert.deepEqual(a.calls, []);
+  // two minutes old: allowed
+  const b = setup();
+  b.rows[0].at = edge;
+  assert.equal((await resolveReview(b.deps, { kind: "purchase", requestId: RID })).status, 200);
+  // a young row flagged for another reason (a charge that wasn't confirmed) is not "in progress": an admin may resolve it
+  const c = setup();
+  c.rows[0].at = young; c.rows[0].note = "the charge of 15000 wasn't confirmed: balance was 20000 before and unreadable after";
+  assert.equal((await resolveReview(c.deps, { kind: "purchase", requestId: RID })).status, 200);
+  assert.equal(stillInProgress({ at: young, note: "request in progress (abc)" }, NOW), true);
+  assert.equal(stillInProgress({ at: edge, note: "request in progress (abc)" }, NOW), false);
+  assert.equal(stillInProgress({ at: young, note: null }, NOW), false);
 });

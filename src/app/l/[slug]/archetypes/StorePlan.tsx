@@ -30,12 +30,14 @@ const CACHE_MS = 30_000;
 const cache = new Map<string, { at: number; mine: CalcMine }>();
 
 function Loader(props: Props) {
-  const { slug, p } = props;
-  const key = `${slug}:${p.id}`;
+  const { slug, p, store } = props;
+  const key = `${slug}:${store.viewer ?? ""}:${p.id}`; // per person: the next member to sign in on this browser never sees someone else's items
   const [mine, setMine] = useState<CalcMine | null>(() => { const c = cache.get(key); return c && Date.now() - c.at < CACHE_MS ? c.mine : null; });
+  // stale: what is shown may be out of date (a purchase or use just happened, or the last ask failed): nothing can be bought or used from it
+  const [stale, setStale] = useState(() => !cache.has(key));
   const [error, setError] = useState("");
   const [tick, setTick] = useState(0); // bumped to ask again
-  const reload = useCallback(() => { cache.delete(key); setTick((n) => n + 1); }, [key]);
+  const reload = useCallback(() => { cache.delete(key); setStale(true); setError(""); setTick((n) => n + 1); }, [key]);
 
   useEffect(() => {
     const c = cache.get(key);
@@ -45,24 +47,30 @@ function Loader(props: Props) {
       const res = await fetch(`/api/leagues/${slug}/store/calc?player=${p.id}`, { cache: "no-store" }).catch(() => null);
       const j = (await res?.json().catch(() => null)) as CalcMineReply | null;
       if (!live) return;
-      if (res?.ok && j && j.ok) { cache.set(key, { at: Date.now(), mine: j.mine }); setMine(j.mine); setError(""); }
-      else setError(j && !j.ok ? j.error : "Couldn't load your store data. Check your connection and tick Store rules again.");
+      if (res?.ok && j && j.ok) { cache.set(key, { at: Date.now(), mine: j.mine }); setMine(j.mine); setStale(false); setError(""); }
+      else setError(j && !j.ok ? j.error : "Couldn't load your store data. Check your connection and try again.");
     })();
     return () => { live = false; };
   }, [key, slug, p.id, tick]);
 
+  const failed = error ? (
+    <div className="notice error" role="alert">
+      <p style={{ margin: 0 }}>{error}</p>
+      <div className="store-actions" style={{ marginTop: 8 }}><button type="button" className="btn btn-quiet" onClick={reload}>Try again</button></div>
+    </div>
+  ) : null;
   if (!mine) {
     return (
       <section className="panel ac-store" aria-busy={!error}>
         <h3 className="ac-h">Do this with the store</h3>
-        <p className="muted small" style={{ margin: 0 }} role={error ? "alert" : undefined}>{error || "Loading your items and Tickets…"}</p>
+        {failed ?? <p className="muted small" style={{ margin: 0 }}>Loading your items and Tickets…</p>}
       </section>
     );
   }
-  return <PlanBody {...props} mine={mine} reload={reload} />;
+  return <PlanBody {...props} mine={mine} stale={stale} failed={failed} reload={reload} />;
 }
 
-function PlanBody({ slug, store, mine, reload, p, ratings, pos, dev, labels }: Props & { mine: CalcMine; reload: () => void }) {
+function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, dev, labels }: Props & { mine: CalcMine; stale: boolean; failed: React.ReactNode; reload: () => void }) {
   const [dlg, setDlg] = useState<{ run: Run; steps: RunStep[] } | null>(null);
   const runRef = useRef<Run | null>(null); // the run of the last tap, until it finishes
   const runCount = useRef(0);
@@ -94,7 +102,7 @@ function PlanBody({ slug, store, mine, reload, p, ratings, pos, dev, labels }: P
   if (buys.length && mine.balance == null) blockers.push("Couldn't read your Tickets, so a purchase can't be checked.");
 
   const empty = run.steps.length === 0;
-  const canRun = !empty && blockers.length === 0;
+  const canRun = !empty && blockers.length === 0 && !stale; // not while the items and Tickets shown are out of date
 
   // each OTA's points, with the rating going from where it was to where it ends up (OTAs run in this order)
   const running: Record<string, number> = { ...mine.player.ratings };
@@ -152,6 +160,8 @@ function PlanBody({ slug, store, mine, reload, p, ratings, pos, dev, labels }: P
           <div><dt>Wasted OTA points</dt><dd>{ota.leftover}</dd></div>
         </dl>
       )}
+      {failed}
+      {stale && !failed && <p className="muted small" role="status" style={{ margin: "8px 0 0" }}>Updating your items and Tickets…</p>}
       {blockers.length > 0 && <ul className="store-fix">{blockers.map((b, i) => <li key={`${i}-${b}`}>{b}</li>)}</ul>}
       {notes.length > 0 && <ul className="sp-notes muted small">{notes.map((n, i) => <li key={`${i}-${n}`}>{n}</li>)}</ul>}
       {!empty && (

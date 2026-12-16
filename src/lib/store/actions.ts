@@ -36,9 +36,12 @@ export type UseDone = { ok: true; item: string; details: UseDetails };
 export type PurchaseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; amount: number; boughtAt: string; needsReview: boolean; reviewNote: string | null };
 export type UseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; carried: boolean; usedAt: string; details: UseDetails; status: "pending"; needsReview: boolean; reviewNote: string | null };
 
+/** What a row's review note starts with while its request is still going through (an admin must not resolve it yet: resolve.ts). */
+export const IN_PROGRESS_NOTE = "request in progress";
+
 /** A row is written flagged "in progress" and unflagged only once the request is confirmed done: a function that is killed or times out
  *  half-way (after the charge, say) leaves a row an admin can find, never a silent one. */
-const inProgress = (requestId: string) => ({ needsReview: true, reviewNote: `request in progress (${requestId})` });
+const inProgress = (requestId: string) => ({ needsReview: true, reviewNote: `${IN_PROGRESS_NOTE} (${requestId})` });
 
 /** The database side. Methods throw StoreUnavailable when a table (or a migration 0019 column) isn't there. */
 export type StoreDb = {

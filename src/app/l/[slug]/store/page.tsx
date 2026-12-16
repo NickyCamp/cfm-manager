@@ -63,13 +63,17 @@ function ReviewList({ slug, rows }: { slug: string; rows: ReviewRow[] | null }) 
                   <td>{r.kind === "use" ? "Use" : "Buy"}: {r.item}</td>
                   <td><code>{r.requestId}</code></td>
                   <td>{r.note}</td>
-                  <td><ResolveButton slug={slug} kind={r.kind} requestId={r.requestId} /></td>
+                  <td>
+                    {r.own ? <span className="muted small">Your own request: another admin resolves it</span>
+                      : r.inProgress ? <span className="muted small">In progress: check back in a couple of minutes</span>
+                        : <ResolveButton slug={slug} kind={r.kind} requestId={r.requestId} />}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
-      <p className="muted small store-note">Check the member&apos;s UnbelievaBoat balance and inventory, fix them by hand, then tap Mark resolved. Until you do, that member can&apos;t buy or use anything. A purchase or use still &quot;in progress&quot; a minute after it was made was cut off.</p>
+      <p className="muted small store-note">Check the member&apos;s UnbelievaBoat balance and inventory, fix them by hand, then tap Mark resolved. Until you do, that member can&apos;t buy or use anything. Mark resolved only clears the flag. A use that didn&apos;t happen still counts as pending until the admin queue can cancel it. A purchase or use still &quot;in progress&quot; two minutes after it was made was cut off.</p>
     </section>
   );
 }

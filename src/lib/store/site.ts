@@ -19,7 +19,7 @@ import { ITEMS, type GroupKey } from "./items";
 import { otaSeasonCap } from "./rules";
 import { seasonOf, startDayEnd, type StoredPurchase, type StoredUse } from "./report";
 import { resolveDb, siteDb, siteLocksReady, siteUsesReady } from "./siteDb";
-import { resolveReview } from "./resolve";
+import { resolveReview, stillInProgress } from "./resolve";
 import { PERMISSION_TEXT, UbError, makeUbPort, ubMessage } from "./ub";
 
 export { UB_AUTHORIZE_URL };
@@ -86,11 +86,17 @@ export type StoreView = {
   problems: string[];
 };
 /** A purchase or use an admin has to look at (needs_review): still in progress, or its outcome is unknown. */
-export type ReviewRow = { kind: "purchase" | "use"; at: string; who: string; item: string; requestId: string; note: string };
+export type ReviewRow = {
+  kind: "purchase" | "use"; at: string; who: string; item: string; requestId: string; note: string;
+  /** The admin looking at the list is the member: another admin has to resolve it. */
+  own: boolean;
+  /** Still going through (younger than two minutes): not resolvable yet. */
+  inProgress: boolean;
+};
 export type StorePage = { state: "off" | "signin" | "notMember" | "nolink" } | { state: "ready"; view: StoreView; /** For league admins only. null: the lists couldn't be read. */ review?: ReviewRow[] | null };
 
 /** Rows marked needs_review, newest first (at most 100 of each kind). A read-only list until the admin queue exists. */
-async function loadReview(setup: Setup): Promise<ReviewRow[] | null> {
+async function loadReview(setup: Setup, viewerDiscordId: string | null): Promise<ReviewRow[] | null> {
   const db = supabaseAdmin();
   const names = (setup.lg.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
   const [p, u] = await Promise.all([
@@ -101,9 +107,11 @@ async function loadReview(setup: Setup): Promise<ReviewRow[] | null> {
   const label = (key: string, raw: string) => ITEMS.find((i) => i.key === key)?.label || raw;
   const who = (id: string) => names[id] || id;
   const request = (messageId: string) => messageId.replace(/^site:/, "");
+  const now = new Date();
+  const extra = (discord: unknown, at: unknown, note: unknown) => ({ own: viewerDiscordId != null && String(discord) === viewerDiscordId, inProgress: stillInProgress({ at: String(at), note: note == null ? null : String(note) }, now) });
   const rows: ReviewRow[] = [
-    ...(p.data || []).map((r) => ({ kind: "purchase" as const, at: String(r.bought_at), who: who(String(r.discord_user_id)), item: label(String(r.item_key), String(r.raw_name)), requestId: request(String(r.message_id)), note: String(r.review_note || "") })),
-    ...(u.data || []).map((r) => ({ kind: "use" as const, at: String(r.used_at), who: who(String(r.discord_user_id)), item: label(String(r.item_key), String(r.raw_name)), requestId: request(String(r.message_id)), note: String(r.review_note || "") })),
+    ...(p.data || []).map((r) => ({ kind: "purchase" as const, at: String(r.bought_at), who: who(String(r.discord_user_id)), item: label(String(r.item_key), String(r.raw_name)), requestId: request(String(r.message_id)), note: String(r.review_note || ""), ...extra(r.discord_user_id, r.bought_at, r.review_note) })),
+    ...(u.data || []).map((r) => ({ kind: "use" as const, at: String(r.used_at), who: who(String(r.discord_user_id)), item: label(String(r.item_key), String(r.raw_name)), requestId: request(String(r.message_id)), note: String(r.review_note || ""), ...extra(r.discord_user_id, r.used_at, r.review_note) })),
   ];
   return rows.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
@@ -202,7 +210,7 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
 
   const wantsRatings = held.some((h) => kindOfUse(h.key) === "ota");
   const roster = await ownRoster(slug, wantsRatings);
-  const review = await isCommissioner(setup.lg.id, who.userId).catch(() => false) ? await loadReview(setup).catch(() => null) : undefined;
+  const review = await isCommissioner(setup.lg.id, who.userId).catch(() => false) ? await loadReview(setup, discordId).catch(() => null) : undefined;
   return {
     state: "ready",
     ...(review !== undefined ? { review } : {}),
@@ -244,7 +252,7 @@ export type CalcMine = {
  * starts) and whether the signed-in member can act on this player. `canAct`: the player is on their team, so the panel asks for
  * their items and Tickets (`/store/calc`) once Store rules is ticked. `note`: why there is nothing to do for this player.
  */
-export type CalcStore = { season: number; cap: number; note?: string; canAct?: boolean } | null;
+export type CalcStore = { season: number; cap: number; note?: string; canAct?: boolean; /** The signed-in user (their own id, for keying what the page caches per person). */ viewer?: string } | null;
 export type CalcMineReply = { ok: true; season: number; cap: number; mine: CalcMine } | { ok: false; error: string };
 
 type Gate = { ok: true; setup: Setup; who: Extract<Who, { ok: true }>; season: number; cap: number } | { ok: false; season: number; cap: number; note: string };
@@ -273,7 +281,7 @@ export async function loadCalcStore(slug: string, p: Player): Promise<CalcStore>
   if (!setup) return null;
   try {
     const g = await calcGate(slug, setup, p);
-    return g.ok ? { season: g.season, cap: g.cap, canAct: true } : { season: g.season, cap: g.cap, note: g.note };
+    return g.ok ? { season: g.season, cap: g.cap, canAct: true, viewer: g.who.userId } : { season: g.season, cap: g.cap, note: g.note };
   } catch (e) {
     console.error("store: the archetype calculator's store check failed", e);
     const season = seasonOf(new Date(), setup.starts);
@@ -384,6 +392,7 @@ export async function siteResolve(slug: string, input: Record<string, unknown>):
   return resolveReview({
     userId: user?.id ?? null,
     isAdmin: (id) => isCommissioner(setup.lg.id, id),
+    discordId: async (id) => (await discordOfUser(id).catch(() => null))?.id ?? null,
     whoLabel: async (id) => (await discordOfUser(id).catch(() => null))?.id ?? id,
     db: resolveDb(setup.lg.id), now: () => new Date(),
   }, input);
