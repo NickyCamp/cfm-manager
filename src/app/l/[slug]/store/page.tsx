@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { ResolveButton } from "@/components/league/store/ResolveButton";
 import { StoreClient } from "@/components/league/store/StoreClient";
 import { loadStorePage, UB_AUTHORIZE_URL, type ReviewRow } from "@/lib/store/site";
 
@@ -38,22 +39,22 @@ export default async function StorePage({ params }: Props) {
         Buy items with your Tickets and use them on players on your team. Tickets and items stay in UnbelievaBoat, so its own store and <code>/item use</code> keep working next to this page. An item you use here waits for an admin to apply it in Madden.
       </p>
       <StoreClient slug={slug} view={page.view} authorizeUrl={UB_AUTHORIZE_URL} />
-      {page.review !== undefined && <ReviewList rows={page.review} />}
+      {page.review !== undefined && <ReviewList slug={slug} rows={page.review} />}
     </>,
   );
 }
 
 const when = (iso: string) => new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
 
-/** League admins only: purchases and uses whose outcome an admin has to check in UnbelievaBoat. Read-only until the admin queue (a later phase). */
-function ReviewList({ rows }: { rows: ReviewRow[] | null }) {
+/** League admins only: purchases and uses whose outcome an admin has to check in UnbelievaBoat. "Mark resolved" clears one (until the admin queue, a later phase). */
+function ReviewList({ slug, rows }: { slug: string; rows: ReviewRow[] | null }) {
   return (
     <section className="panel tbl-wrap" aria-labelledby="st-review">
       <h3 id="st-review" className="store-h">Needs an admin</h3>
       {rows == null ? <p className="muted store-note">Couldn&apos;t read the list. The store needs migration 0019 (the needs_review columns) to show it.</p>
         : rows.length === 0 ? <p className="muted store-note">Nothing waiting. Anything that goes wrong halfway, or is still in progress, shows up here with its request id.</p> : (
           <table className="tbl">
-            <thead><tr><th>When</th><th>Member</th><th>What</th><th>Request id</th><th>Note</th></tr></thead>
+            <thead><tr><th>When</th><th>Member</th><th>What</th><th>Request id</th><th>Note</th><th aria-label="Resolve" /></tr></thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={`${r.kind}-${r.requestId}`}>
@@ -62,12 +63,13 @@ function ReviewList({ rows }: { rows: ReviewRow[] | null }) {
                   <td>{r.kind === "use" ? "Use" : "Buy"}: {r.item}</td>
                   <td><code>{r.requestId}</code></td>
                   <td>{r.note}</td>
+                  <td><ResolveButton slug={slug} kind={r.kind} requestId={r.requestId} /></td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
-      <p className="muted small store-note">Check the member&apos;s UnbelievaBoat balance and inventory, fix them by hand, then clear needs_review on the row. A purchase or use still &quot;in progress&quot; a minute after it was made was cut off.</p>
+      <p className="muted small store-note">Check the member&apos;s UnbelievaBoat balance and inventory, fix them by hand, then tap Mark resolved. Until you do, that member can&apos;t buy or use anything. A purchase or use still &quot;in progress&quot; a minute after it was made was cut off.</p>
     </section>
   );
 }

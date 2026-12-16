@@ -6,7 +6,7 @@ import { ITEM_BY_KEY } from "../src/lib/store/items";
 import { checkOtaUse, otaSeasonCap, type OtaKey } from "../src/lib/store/rules";
 import { heldRows, type UbHeld, type UbItem } from "../src/lib/store/catalog";
 import type { PlayerInfo } from "../src/lib/store/eligibility";
-import { heldCounts, increasesFromRatings, planDev, planOtas, runSteps, type OtaPlan } from "../src/lib/store/plan";
+import { heldCounts, increasesFromRatings, openRun, planDev, runFinished, runSignature, planOtas, runSteps, type OtaPlan } from "../src/lib/store/plan";
 
 const P = (k: string) => ITEM_BY_KEY.get(k)!.price;
 const ratings = (n = 70): Record<string, number> => Object.fromEntries(["AWR", "TAK", "PUR", "REC", "MCV", "ZCV", "PBK", "RBK", "RBP", "PBP"].map((a) => [a, n]));
@@ -232,4 +232,45 @@ test("calculator ratings become increases: waiting uses are counted once, other 
   // a rating the league data doesn't have is named by its code so the plan can say it is missing
   const missing = increasesFromRatings({ keys: ["awareRating"], original: [70], target: [72], current: {} });
   assert.deepEqual(missing.increases, { AWR: 2 });
+});
+
+test("start day: only one SS/XF upgrade is planned and the member is told the server decides", () => {
+  const two = planDev({ player: player("WR", 1), to: 3, startDay: true, capLeft: null });
+  assert.deepEqual(two.steps.map((s) => s.key), ["sss"]);
+  assert.equal(two.limited, 1);
+  assert.equal(two.cost, P("sss"));
+  assert.match(two.warnings[0], /server decides/);
+  // N->S doesn't count, so it comes with the first SS/XF one
+  assert.deepEqual(planDev({ player: player("WR", 0), to: 3, startDay: true }).steps.map((s) => s.key), ["ns", "sss"]);
+  // one limited step, or not a start day: nothing changes
+  assert.equal(planDev({ player: player("WR", 2), to: 3, startDay: true }).warnings.length, 0);
+  assert.equal(planDev({ player: player("WR", 1), to: 3 }).steps.length, 2);
+});
+
+test("a finished run is never reused; an unfinished one for the same plan keeps its request ids", () => {
+  const p = plan("WR", { AWR: 8 });
+  const st = runSteps(p.items, [], [], { ota: "s1" }).steps;
+  const sig = runSignature(1, st);
+  let n = 0;
+  const mk = () => `id-${++n}`;
+  const first = openRun(null, sig, st.length, mk, 1);
+  assert.equal(first.ids.length, 2);
+  assert.equal(new Set(first.ids.flatMap((i) => [i.buy, i.use])).size, 4, "a request id for each buy and each use");
+  // a retry (nothing or only some done) is the same run: same ids, what's done is kept
+  first.bought.add(0); first.done.add(0);
+  assert.equal(openRun(first, sig, st.length, mk, 2), first);
+  assert.equal(runFinished(first, st.length), false);
+  // all done: the same plan later is a new run with new ids
+  first.bought.add(1); first.done.add(1);
+  assert.equal(runFinished(first, st.length), true);
+  const again = openRun(first, sig, st.length, mk, 2);
+  assert.notEqual(again, first);
+  assert.equal(again.n, 2);
+  assert.equal(again.done.size, 0);
+  assert.ok(again.ids.every((i, k) => i.buy !== first.ids[k].buy && i.use !== first.ids[k].use));
+  // another plan or player is a new run too
+  const other = runSignature(2, st);
+  assert.notEqual(openRun(again, other, st.length, mk, 3), again);
+  assert.notEqual(runSignature(1, st), runSignature(1, st.slice(1)));
+  assert.equal(runFinished(openRun(null, "x", 0, mk, 1), 0), false, "an empty run is never 'finished'");
 });

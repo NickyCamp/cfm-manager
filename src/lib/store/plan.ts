@@ -232,15 +232,19 @@ export type DevPlan = {
   /** How many of the steps count toward the season's SS/XF dev upgrade limit. */
   limited: number;
   blockers: string[];
+  /** Things to know that don't stop the plan. */
+  warnings: string[];
 };
 
 /**
  * The dev upgrades that take `player` from `player.dev` to `to`, one item per step (N->S, S->SS, SS->XF), each checked for the
  * player's position (OL and QB have their own versions). `capLeft`: SS/XF upgrades still allowed this season (null: not checked).
+ * `startDay`: it is a season's first day, when the server decides which season a limited upgrade counts in (limits.ts), so the limit
+ * isn't judged here and only one SS/XF step is planned: the rest comes back once that one is used.
  */
-export function planDev(input: { player: PlayerInfo; to: number; held?: Record<string, number>; capLeft?: number | null }): DevPlan {
+export function planDev(input: { player: PlayerInfo; to: number; held?: Record<string, number>; capLeft?: number | null; startDay?: boolean }): DevPlan {
   const { player, to } = input;
-  const out: DevPlan = { steps: [], cost: 0, limited: 0, blockers: [] };
+  const out: DevPlan = { steps: [], cost: 0, limited: 0, blockers: [], warnings: [] };
   if (to === player.dev) return out;
   if (to < player.dev) { out.blockers.push("The store can't lower a dev trait."); return out; }
   const left = { ...(input.held || {}) };
@@ -252,6 +256,13 @@ export function planDev(input: { player: PlayerInfo; to: number; held?: Record<s
     if (fromHeld) left[key]--;
     out.steps.push({ key, label: labelOf(key), price: priceOf(key), from: sim.dev, to: DEV_RULES[key].to, fromHeld });
     sim = { ...sim, dev: DEV_RULES[key].to };
+  }
+  if (input.startDay) {
+    const first = out.steps.findIndex((s) => DEV_CAP_ITEMS.includes(s.key));
+    if (first >= 0 && out.steps.slice(first + 1).some((s) => DEV_CAP_ITEMS.includes(s.key))) {
+      out.steps = out.steps.slice(0, first + 1);
+      out.warnings.push("It's a season's first day, when the server decides which season an SS/XF upgrade counts in, so only one is planned now. Do the next one after this is used.");
+    }
   }
   out.cost = out.steps.filter((s) => !s.fromHeld).reduce((a, s) => a + s.price, 0);
   out.limited = out.steps.filter((s) => DEV_CAP_ITEMS.includes(s.key)).length;
@@ -309,4 +320,26 @@ export function heldCounts(held: HeldRow[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const h of held) out[h.key] = (out[h.key] || 0) + h.qty;
   return out;
+}
+
+// ---------- one tap's progress ----------
+
+/** What one tap on "Buy and use" is working through. It outlives the dialog, so a retry sends the same request ids (a repeat of a request
+ *  that went through is answered "already sent", never charged twice). */
+export type Run = { sig: string; /** Which run this is: the dialog remounts for each new one. */ n: number; ids: { buy: string; use: string }[]; bought: Set<number>; done: Set<number>; /** A tap is working through the steps. */ busy: boolean };
+
+/** Same plan for the same player: the same run. */
+export const runSignature = (playerId: number, steps: RunStep[]): string => JSON.stringify([playerId, steps.map((s) => [s.kind, s.key, s.buy, s.ubItemId, s.add])]);
+
+/** Every step is done: the run is over and can't be reused. */
+export const runFinished = (run: Run, stepCount: number): boolean => stepCount > 0 && run.done.size >= stepCount;
+
+/**
+ * The run for the plan `sig` (of `stepCount` steps): the earlier one `prev` when it is for the same plan and not finished (a retry keeps
+ * its ids and what is already bought and used), else a new one with fresh ids. A finished run is never reused: the same plan made again
+ * later (a second OTA for the same ratings) is a new purchase.
+ */
+export function openRun(prev: Run | null, sig: string, stepCount: number, mkId: () => string, n: number): Run {
+  if (prev && prev.sig === sig && !runFinished(prev, stepCount)) return prev;
+  return { sig, n, ids: Array.from({ length: stepCount }, () => ({ buy: mkId(), use: mkId() })), bought: new Set(), done: new Set(), busy: false };
 }

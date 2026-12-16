@@ -307,6 +307,7 @@ class FakeDb implements StoreDb {
     if (kind === "purchase") this.purchaseRows = this.purchaseRows.filter((r) => r.messageId !== id); else this.useRows = this.useRows.filter((r) => r.messageId !== id);
     return true;
   }
+  async blocked() { this.check(); return this.purchaseRows.some((r) => r.needsReview) || this.useRows.some((r) => r.needsReview); }
   private rowOf(kind: "purchase" | "use", id: string) { return (kind === "purchase" ? this.purchaseRows : this.useRows).find((r) => r.messageId === id); }
   async flag(kind: "purchase" | "use", id: string, note: string) {
     this.flags.push({ kind, id, note });
@@ -398,7 +399,7 @@ test("buy: the refund is refused too: the row is kept and flagged, the member is
   assert.ok(logs.some((l) => /NEEDS AN ADMIN/.test(l) && l.includes(RID)));
   // sending it again with the same request id finds the row: no second charge
   const again = await buyItem(deps(ub, db), buyReq("ota"));
-  assert.ok(!again.ok && again.code === "duplicate");
+  assert.ok(!again.ok && again.code === "needs_admin" && again.needsAdmin, "a flagged row stops everything of the member's, the same request id included");
   assert.equal(ub.cash, 5000);
 });
 
@@ -489,9 +490,9 @@ test("buy: unknown outcomes keep the record, flag it, and never refund or retry"
   assert.ok(!ub3.log.includes("adjust+"));
   assert.equal(db3.purchaseRows.length, 1);
   assert.equal(db3.flags.length, 1);
-  // and a repeat with the same request id is a duplicate, not a second charge
+  // and a repeat with the same request id is refused, not a second charge
   const again = await buyItem(deps(ub3, db3), buyReq("ota"));
-  assert.ok(!again.ok && again.code === "duplicate");
+  assert.ok(!again.ok && again.code === "needs_admin");
   assert.equal(ub3.counts.get("adjust-"), 1);
 });
 
@@ -658,7 +659,7 @@ test("use: unknown outcomes keep the row and flag it", async () => {
   assert.equal(db.useRows.length, 1);
   assert.equal(db.flags.length, 1);
   const again = await consumeItem(deps(ub, db), useReq());
-  assert.ok(!again.ok && again.code === "duplicate");
+  assert.ok(!again.ok && again.code === "needs_admin");
   assert.equal(ub.counts.get("removeItem"), 1);
 });
 
@@ -822,4 +823,40 @@ test("one at a time per member", async () => {
   const slow = (name: string, ms: number) => oneAtATime("k", async () => { order.push(`${name}-start`); await new Promise((r) => setTimeout(r, ms)); order.push(`${name}-end`); });
   await Promise.all([slow("a", 20), slow("b", 1)]);
   assert.deepEqual(order, ["a-start", "a-end", "b-start", "b-end"]);
+});
+
+// ---------- a request waiting for an admin stops the member's next ones ----------
+
+const RID2 = "99999999-2222-3333-4444-555555555555";
+const flaggedRow = (kind: "purchase" | "use"): PurchaseRow & UseRow => ({ messageId: `site:${RID2}`, discordUserId: ME, itemKey: "ota", rawName: "OTA", qty: 1, amount: 15000, carried: false, boughtAt: NOW.toISOString(), usedAt: NOW.toISOString(), details: { players: [] }, status: "pending", needsReview: true, reviewNote: `${kind} stuck` });
+
+test("a member with a purchase or use marked for review can't buy or use until it is resolved; nothing moves in UnbelievaBoat", async () => {
+  const spendReq = useReq; // (not named use*: the hooks lint rule reads that as a hook called in a loop)
+  for (const kind of ["purchase", "use"] as const) {
+    const ub = new FakeUb(50000, STORE, OTA_HELD), db = new FakeDb();
+    if (kind === "purchase") db.purchaseRows.push(flaggedRow(kind)); else db.useRows.push(flaggedRow(kind));
+    const buy = await buyItem(deps(ub, db), buyReq("ota"));
+    assert.ok(!buy.ok && buy.code === "needs_admin" && buy.needsAdmin === true && /needs an admin before you can buy or use again/.test(buy.error), kind);
+    const used = await consumeItem(deps(ub, db), spendReq());
+    assert.ok(!used.ok && used.code === "needs_admin" && used.needsAdmin === true, kind);
+    assert.equal(httpStatus("needs_admin"), 409);
+    assert.deepEqual(ub.log.filter((l) => /adjust|addItem|removeItem|balance|inventory|storeItems/.test(l)), [], "no UnbelievaBoat call at all, not even a read");
+    assert.equal(ub.cash, 50000);
+    assert.equal(db.useRows.length + db.purchaseRows.length, 1, "no new row");
+    // resolved: the member can go on
+    const row = (kind === "purchase" ? db.purchaseRows : db.useRows)[0];
+    row.needsReview = false; row.reviewNote = "resolved by an admin";
+    assert.ok((await buyItem(deps(ub, db), buyReq("ota"))).ok);
+  }
+});
+
+test("the guard looks inside the lock: a held lock still answers 'busy' first, and an unreadable table stops the request", async () => {
+  const ub = new FakeUb(50000, STORE, []), db = new FakeDb();
+  db.purchaseRows.push(flaggedRow("purchase"));
+  assert.equal(await db.lock(ME, "other"), "ok");
+  const busy = await buyItem(deps(ub, db), buyReq("ota"));
+  assert.ok(!busy.ok && busy.code === "busy");
+  const down = new FakeDb(); down.down = true;
+  const r = await buyItem(deps(new FakeUb(50000, STORE, []), down), buyReq("ota"));
+  assert.ok(!r.ok && r.code === "unavailable");
 });

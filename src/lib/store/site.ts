@@ -18,7 +18,8 @@ import { applyPending, cleanAdd, OTA_RATING_KEY, kindOfUse, type PendingUse, typ
 import { ITEMS, type GroupKey } from "./items";
 import { otaSeasonCap } from "./rules";
 import { seasonOf, startDayEnd, type StoredPurchase, type StoredUse } from "./report";
-import { siteDb, siteLocksReady, siteUsesReady } from "./siteDb";
+import { resolveDb, siteDb, siteLocksReady, siteUsesReady } from "./siteDb";
+import { resolveReview } from "./resolve";
 import { PERMISSION_TEXT, UbError, makeUbPort, ubMessage } from "./ub";
 
 export { UB_AUTHORIZE_URL };
@@ -75,6 +76,8 @@ export type StoreView = {
   roster: PlayerInfo[];
   buyReady: boolean;
   useReady: boolean;
+  /** An earlier purchase or use of the member's is marked for an admin: nothing can be bought or used until an admin resolves it. */
+  blocked: boolean;
   /** Season start days: a limit that looks full may still have room in the previous season (limits.ts), so the page doesn't block on it. */
   startDay: boolean;
   /** UnbelievaBoat refused the app's inventory or item access. */
@@ -136,15 +139,17 @@ type MemberState = {
   now: Date;
   buyReady: boolean;
   useReady: boolean;
+  blocked: boolean;
   needsAccess: boolean;
   problems: string[];
 };
 
 async function readMember(setup: Setup, discordId: string): Promise<MemberState> {
   const ub = makeUbPort(setup.cfg), db = siteDb(setup.lg.id), now = new Date();
-  const [bal, inv, items, buys, uses, pend, usesCol, locksCol] = await Promise.all([
+  const [bal, inv, items, buys, uses, pend, usesCol, locksCol, stuck] = await Promise.all([
     settle(ub.balance(discordId)), settle(ub.inventory(discordId)), settle(ub.storeItems()),
     settle(db.purchases(discordId)), settle(db.uses(discordId)), settle(db.pending(discordId)), siteUsesReady(), siteLocksReady(),
+    settle(db.blocked(discordId)), // not readable: not shown as blocked here; buying and using refuse on their own when it can't be read
   ]);
   const problems: string[] = [];
   let needsAccess = false;
@@ -169,6 +174,7 @@ async function readMember(setup: Setup, discordId: string): Promise<MemberState>
     now,
     buyReady: buys.ok && uses.ok && locksCol && !needsAccess, // buying and using both need the lock table (migration 0019)
     useReady: uses.ok && pend.ok && usesCol && locksCol && inv.ok,
+    blocked: stuck.ok && stuck.v,
     needsAccess, problems,
   };
 }
@@ -183,6 +189,7 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
   const catalog: CatalogRow[] = ITEMS.map((it) => {
     let blocked: string | undefined;
     if (needsAccess) blocked = "Needs UnbelievaBoat inventory access";
+    else if (m.blocked) blocked = "A previous request needs an admin";
     else if (!buyReady) blocked = "Not available right now";
     else if (items && m.invOk && !storeItemFor(it.key, items)) blocked = "Not in UnbelievaBoat's store yet";
     else if (!items || !m.invOk) blocked = "Not available right now";
@@ -204,17 +211,17 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
       held: held.map((h) => ({ ...h, label: ITEMS.find((i) => i.key === h.key)?.label || h.name, kind: kindOfUse(h.key) })),
       limits: limitRows(setup.starts, now, usesList).rows,
       catalog, roster: roster.players.map((p) => applyPending(p, pending)),
-      buyReady, useReady, startDay: season >= 2 && now.getTime() < startDayEnd(setup.starts[season - 1]), needsAccess, problems: m.problems,
+      buyReady, useReady, blocked: m.blocked, startDay: season >= 2 && now.getTime() < startDayEnd(setup.starts[season - 1]), needsAccess, problems: m.problems,
     },
   };
 }
 
 // ---------- the archetype calculator's side (phase 3) ----------
 
-/** The OTA cap with store rules when the league has no store (or no season has started): what the calculator used before. */
+/** The OTA cap with store rules when the league has no store (or its season isn't known): what the calculator used before. */
 export const DEFAULT_STORE_CAP = 91;
 
-/** What the member can do from the calculator for one player on their own team. */
+/** What the member can do from the calculator for one player on their own team. Loaded when Store rules is ticked (loadCalcMine). */
 export type CalcMine = {
   balance: number | null;
   /** Only OTAs and dev upgrades (what a plan can use). */
@@ -227,33 +234,70 @@ export type CalcMine = {
   startDay: boolean;
   buyReady: boolean;
   useReady: boolean;
+  /** An earlier request of the member's needs an admin: nothing can be bought or used. */
+  blocked: boolean;
   needsAccess: boolean;
   problems: string[];
 };
-/** null: this league has no store. `mine` is set only for a signed-in member looking at a player on their own team. */
-export type CalcStore = { season: number; cap: number; note?: string; mine?: CalcMine } | null;
+/**
+ * null: this league has no store. Otherwise the season's OTA cap (no UnbelievaBoat call: it comes from the store tracker's season
+ * starts) and whether the signed-in member can act on this player. `canAct`: the player is on their team, so the panel asks for
+ * their items and Tickets (`/store/calc`) once Store rules is ticked. `note`: why there is nothing to do for this player.
+ */
+export type CalcStore = { season: number; cap: number; note?: string; canAct?: boolean } | null;
+export type CalcMineReply = { ok: true; season: number; cap: number; mine: CalcMine } | { ok: false; error: string };
 
-/** The store's side of the archetype calculator for `p`: the season's OTA cap for everyone, and the member's own items, Tickets
- *  and limits when `p` is on their team. Never throws: anything unreadable means no panel. */
+type Gate = { ok: true; setup: Setup; who: Extract<Who, { ok: true }>; season: number; cap: number } | { ok: false; season: number; cap: number; note: string };
+
+/** Can the signed-in member act on `p` from the calculator? No UnbelievaBoat call. */
+async function calcGate(slug: string, setup: Setup, p: Player): Promise<Gate> {
+  const season = seasonOf(new Date(), setup.starts);
+  const base = { season, cap: season >= 1 ? otaSeasonCap(season) : DEFAULT_STORE_CAP };
+  if (season < 1) return { ok: false, ...base, note: "No season has started yet, so nothing can be used from the store." };
+  const who = await whoIsAsking(slug, setup);
+  if (!who.ok) return { ok: false, ...base, note: who.state === "signin" ? "Sign in to turn a plan into store items." : who.error };
+  const team = await getMyTeam(slug).catch(() => null);
+  if (!team) return { ok: false, ...base, note: "You don't run a team in this league, so there's no one to use store items on." };
+  if (p.team !== team.id || p.gone) return { ok: false, ...base, note: "Store items can only be used on your own team's players." };
+  return { ok: true, setup, who, ...base };
+}
+
+/** The store's side of the archetype calculator for `p`, without asking UnbelievaBoat anything. Whatever fails, the season's cap still
+ *  comes from the tracker's season starts (a failure after that only drops the "can act" part). */
 export async function loadCalcStore(slug: string, p: Player): Promise<CalcStore> {
+  let setup: Setup | null;
+  try { setup = await storeSetup(slug); } catch (e) {
+    console.error("store: couldn't read the league's store settings for the archetype calculator", e);
+    return { season: 0, cap: DEFAULT_STORE_CAP, note: "Couldn't read this league's store settings just now, so the cap shown is the default 91, not the season's. Reload to try again." };
+  }
+  if (!setup) return null;
+  try {
+    const g = await calcGate(slug, setup, p);
+    return g.ok ? { season: g.season, cap: g.cap, canAct: true } : { season: g.season, cap: g.cap, note: g.note };
+  } catch (e) {
+    console.error("store: the archetype calculator's store check failed", e);
+    const season = seasonOf(new Date(), setup.starts);
+    return { season, cap: season >= 1 ? otaSeasonCap(season) : DEFAULT_STORE_CAP, note: "Couldn't check your store access just now. Reload to try again." };
+  }
+}
+
+/** GET .../store/calc?player=<id>: the member's own items, Tickets and limits for a player on their team (the calculator asks once Store rules is ticked). */
+export async function loadCalcMine(slug: string, playerId: number): Promise<CalcMineReply & { status: number }> {
+  const fail = (status: number, error: string) => ({ ok: false as const, status, error });
   try {
     const setup = await storeSetup(slug);
-    if (!setup) return null;
-    const season = seasonOf(new Date(), setup.starts);
-    const base = { season, cap: season >= 1 ? otaSeasonCap(season) : DEFAULT_STORE_CAP };
-    if (season < 1) return { ...base, note: "No season has started yet, so nothing can be used from the store." };
-    const who = await whoIsAsking(slug, setup);
-    if (!who.ok) return { ...base, note: who.state === "signin" ? "Sign in to turn a plan into store items." : who.error };
-    const team = await getMyTeam(slug).catch(() => null);
-    if (!team) return { ...base, note: "You don't run a team in this league, so there's no one to use store items on." };
-    if (p.team !== team.id || p.gone) return { ...base, note: "He isn't on your team, so the store can't be used on him. Pick one of your own players to buy and use items." };
-
-    const m = await readMember(setup, who.discordId);
+    if (!setup) return fail(404, "This league doesn't have a store yet.");
+    const d = await getLeagueData(slug);
+    const p = d?.players.find((x) => x.id === playerId);
+    if (!p) return fail(404, "That player isn't in the league data.");
+    const g = await calcGate(slug, setup, p);
+    if (!g.ok) return fail(403, g.note);
+    const m = await readMember(setup, g.who.discordId);
     const relevant = (k: string) => kindOfUse(k) === "ota" || kindOfUse(k) === "dev";
     const ubIds: Record<string, string> = {};
     if (m.items) for (const it of ITEMS) { if (!relevant(it.key)) continue; const found = storeItemFor(it.key, m.items); if (found) ubIds[it.key] = found.id; }
     return {
-      ...base,
+      ok: true, status: 200, season: g.season, cap: g.cap,
       mine: {
         balance: m.balance,
         held: m.held.filter((h) => relevant(h.key)),
@@ -261,12 +305,12 @@ export async function loadCalcStore(slug: string, p: Player): Promise<CalcStore>
         player: applyPending(playerInfo(p, true), m.pending),
         limits: limitRows(setup.starts, m.now, m.usesList).rows,
         startDay: m.season >= 2 && m.now.getTime() < startDayEnd(setup.starts[m.season - 1]),
-        buyReady: m.buyReady, useReady: m.useReady, needsAccess: m.needsAccess, problems: m.problems,
+        buyReady: m.buyReady && !m.blocked, useReady: m.useReady && !m.blocked, blocked: m.blocked, needsAccess: m.needsAccess, problems: m.problems,
       },
     };
   } catch (e) {
-    console.error("store: the archetype calculator's store side failed", e);
-    return null;
+    console.error("store: the archetype calculator's store data failed", e);
+    return fail(502, "Couldn't load your store data just now. Try again in a moment.");
   }
 }
 
@@ -330,4 +374,17 @@ export async function siteUse(slug: string, input: Record<string, unknown>): Pro
   });
   if (!r.ok) return failReply(r);
   return { status: 200, body: { ok: true, item: r.item, details: r.details } };
+}
+
+/** POST .../store/resolve  { kind, requestId, note? }: a league admin clears a request marked for review (resolve.ts). */
+export async function siteResolve(slug: string, input: Record<string, unknown>): Promise<ActionReply> {
+  const setup = await storeSetup(slug);
+  if (!setup) return { status: 404, body: { ok: false, error: "This league doesn't have a store yet." } };
+  const user = await currentUser().catch(() => null);
+  return resolveReview({
+    userId: user?.id ?? null,
+    isAdmin: (id) => isCommissioner(setup.lg.id, id),
+    whoLabel: async (id) => (await discordOfUser(id).catch(() => null))?.id ?? id,
+    db: resolveDb(setup.lg.id), now: () => new Date(),
+  }, input);
 }
