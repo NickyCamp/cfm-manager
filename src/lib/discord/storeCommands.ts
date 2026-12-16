@@ -15,15 +15,18 @@ import { BULKING_EFFECT, DEV_NAMES, DEV_RULES, eligiblePlayers, kindOfUse, isSte
 import { ITEM_BY_KEY, ITEMS } from "@/lib/store/items";
 import type { ActionReply, DiscordSnapshot, DiscordUse, DiscordWho, DiscordWhoReply, HeldView } from "@/lib/store/site";
 import { isRequestId } from "@/lib/store/actions";
+import { RATINGS_EXAMPLE, formatRatings, parseRatings } from "@/lib/store/ratingsText";
+import { OTA_MAX_PLAYERS } from "@/lib/store/rules";
 
 /** What /store needs from the store (src/lib/store/site.ts); a fake stands in for it in the tests. */
 export type StorePort = {
-  who(slug: string, discordId: string, o?: { team?: boolean }): Promise<DiscordWhoReply>;
+  who(slug: string, discordId: string, o?: { team?: boolean; ratings?: boolean }): Promise<DiscordWhoReply>;
   snapshot(who: DiscordWho): Promise<DiscordSnapshot>;
   /** What the member holds (null: couldn't be read). */
   held(slug: string, discordId: string): Promise<HeldView[] | null>;
-  /** The read-only checks of a use, before Confirm is shown: the reason it can't be done, or null. */
-  check(who: DiscordWho, u: Omit<DiscordUse, "requestId">): Promise<string | null>;
+  /** The read-only checks of a use, before Confirm is shown: the reason it can't be done, null when it can, or (for an OTA) the players
+   *  as they will be once waiting uses are applied, which is what "from -> to" starts from. */
+  check(who: DiscordWho, u: Omit<DiscordUse, "requestId">): Promise<string | { players: PlayerInfo[] } | null>;
   buy(who: DiscordWho, itemKey: string, requestId: string): Promise<ActionReply>;
   use(who: DiscordWho, u: DiscordUse): Promise<ActionReply>;
 };
@@ -73,6 +76,8 @@ const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,
 // ---------- buttons ----------
 // custom_id: "sb|<discord id>|<request id>|<item key>" (buy), "su|<discord id>|<request id>|<item key>|<player id>|<choice or ->" (use),
 // "sx|<discord id>" (cancel). The Discord id is the member the confirmation was shown to; the request id is made when it is shown.
+// An OTA's button has a 7th part, the second player's id or "-": "su|<discord id>|<request id>|<item key>|<player id>|-|<player 2 id or ->".
+// The points per rating don't fit in a button: they ride on the confirmation's embed (otaEmbed) and are read and checked again on Confirm.
 const buttons = (confirmId: string, cancelId: string) => [{ type: 1, components: [
   { type: 2, style: 3, label: "Confirm", custom_id: confirmId },
   { type: 2, style: 2, label: "Cancel", custom_id: cancelId },
@@ -145,21 +150,37 @@ function effectLine(key: string, p: PlayerInfo, choice?: string): string {
   return "";
 }
 
+/** The confirmation's embed for an OTA: each player's points in the form parseRatings reads back, one line per player, the first player first. */
+const otaEmbed = (adds: Record<string, number>[]): NonNullable<Message["embeds"]> => [{ title: "Rating points (checked again when you confirm)", description: adds.map(formatRatings).join("\n") }];
+
+/** The points of an OTA confirmation, read back from its embed: one entry per player, or an error. Never trusted: the shared path checks them again. */
+function otaFromEmbed(description: string | undefined, players: number): { ok: true; adds: Record<string, number>[] } | { ok: false } {
+  const lines = String(description ?? "").slice(0, 1000).split("\n").map((l) => l.trim()).filter(Boolean);
+  if (lines.length !== players) return { ok: false };
+  const adds: Record<string, number>[] = [];
+  for (const l of lines) { const r = parseRatings(l); if (!r.ok) return { ok: false }; adds.push(r.add); }
+  return { ok: true, adds };
+}
+
+const strOpt = (opts: Opt[], name: string): string => { const v = optOf(opts, name); return v == null ? "" : String(v).trim(); };
+
+/** "AWR 70 → 74 (+4), MCV 65 → 68 (+3)": each rating from where the player is (waiting uses counted) to where the points take it. */
+function changeLine(ratings: Record<string, number>, add: Record<string, number>): string {
+  return Object.entries(add).map(([a, n]) => { const now = ratings[a]; return `${a} ${typeof now === "number" ? `${now} → ${now + n}` : "?"} (+${n})`; }).join(", ");
+}
+
 async function startUse(slug: string, me: string, opts: Opt[], env: StoreEnv): Promise<Message> {
   const key = String(optOf(opts, "item") ?? "");
   const item = ITEM_BY_KEY.get(key), kind = kindOfUse(key);
   if (!item) return say("Pick an item from the list as you type.");
   if (!kind) return say(`**${item.label}** can't be used from here. Ask an admin.`);
-  const w = await env.port.who(slug, me, { team: true });
+  const ota = kind === "ota";
+  const w = await env.port.who(slug, me, { team: true, ...(ota ? { ratings: true } : {}) });
   if (!w.ok) return say(w.error);
   const who = w.who;
   const pid = Number(optOf(opts, "player"));
   const p = Number.isInteger(pid) ? who.players.find((x) => x.id === pid) : undefined;
   if (!p) return say("Pick a player on your own team from the list as you type.");
-  // OTAs spread points over ratings: too fiddly for a slash command, so the site's calculator does them
-  if (kind === "ota") {
-    return say(`**${item.label}** spreads points over ratings, so do it on the site: ${env.base}/l/${slug}/archetypes?player=${p.id} (the archetype calculator for ${p.name}, with "Store rules" ticked), or the store page ${env.base}/l/${slug}/store.`);
-  }
   const held = await env.port.held(slug, me);
   if (!held) return say("Couldn't read your items from UnbelievaBoat. Try again in a minute.");
   if (!held.some((h) => h.key === key)) return say(`You don't hold **${item.label}**. Buy one with \`/store buy\`.`);
@@ -168,17 +189,60 @@ async function startUse(slug: string, me: string, opts: Opt[], env: StoreEnv): P
   // an input the item doesn't use is refused, not quietly dropped: the member would think the admin reads it
   if (note && kind !== "custom") return say(`**${item.label}** doesn't take a note (only Rookie Name, Throwing Motion and Long Snapper do). Run it again without \`note:\`.`);
   if (choice && key !== "steroid") return say(`**${item.label}** doesn't take a choice (only the Steroid does). Run it again without \`choice:\`.`);
+  if (!ota && (strOpt(opts, "ratings") || strOpt(opts, "player2") || strOpt(opts, "ratings2"))) return say(`**${item.label}** doesn't take ratings (only OTAs do). Run it again without \`ratings:\`, \`player2:\` and \`ratings2:\`.`);
   if (key === "steroid" && !isSteroidChoice(choice)) return say("Pick what the Steroid does with `choice:` (+1 Throw Power, or +1 to Speed, Acceleration, Agility, Change of Direction and Jumping).");
   if (kind === "custom") {
     if (!note) return say(`Say what you want done with \`note:\`: **${item.label}** needs a note for the admin.`);
     if (note.length > NOTE_MAX) return say(`The note is ${note.length} characters; the most is ${NOTE_MAX}.`);
   }
-  // the same checks the server makes (the item's rules on this player, the season's limits), read-only, so an ineligible use is refused up front
-  const why = await env.port.check(who, { itemKey: key, playerId: p.id, ...(choice ? { choice } : {}), ...(note ? { note } : {}) });
-  if (why) return say(`❌ ${why}`);
+
+  // an OTA: the points per rating, for this player and (optionally) a second one of the same team
+  let add: Record<string, number> | undefined, second: { player: PlayerInfo; add: Record<string, number> } | undefined;
+  if (ota) {
+    const site = `Easier on the site: <${env.base}/l/${slug}/store>`;
+    const text = strOpt(opts, "ratings");
+    if (!text) return say(`**${item.label}** needs the ratings to raise: run it again with \`ratings:\` like \`${RATINGS_EXAMPLE}\` (+4 on a rating at most for an OTA, +6 for an OL-OTA, none for the XL ones). ${site}`);
+    const r = parseRatings(text);
+    if (!r.ok) return say(`❌ \`ratings:\` ${r.error}`);
+    add = r.add;
+    const text2 = strOpt(opts, "ratings2"), id2 = strOpt(opts, "player2");
+    if (id2 || text2) {
+      if (OTA_MAX_PLAYERS < 2) return say(`**${item.label}** goes on one player.`);
+      if (!id2) return say("`ratings2:` goes with `player2:`. Pick the second player from the list as you type, or leave both out.");
+      const p2 = who.players.find((x) => String(x.id) === id2);
+      if (!p2) return say("Pick the second player (`player2:`) from your own team in the list as you type.");
+      if (p2.id === p.id) return say("`player2:` is the same player. Put all of one player's points in `ratings:`, or pick someone else.");
+      if (!text2) return say(`Say what \`player2:\` gets with \`ratings2:\`, like \`${RATINGS_EXAMPLE}\`.`);
+      const r2 = parseRatings(text2);
+      if (!r2.ok) return say(`❌ \`ratings2:\` ${r2.error}`);
+      second = { player: p2, add: r2.add };
+    }
+  }
+
+  // the same checks the server makes (the item's rules on these players, the season's limits), read-only, so an ineligible use is refused up front
+  const why = await env.port.check(who, {
+    itemKey: key, playerId: p.id, ...(choice ? { choice } : {}), ...(note ? { note } : {}),
+    ...(add ? { add } : {}), ...(second ? { second: { playerId: second.player.id, add: second.add } } : {}),
+  });
+  if (typeof why === "string") return say(`❌ ${why}`);
   const rid = env.newId();
+  const team = who.team?.abbr ?? "?";
+
+  if (ota && add) {
+    // each player's ratings as they will be once waiting uses are applied (the check's players), else as the roster has them
+    const now = (x: PlayerInfo) => (why?.players.find((y) => y.id === x.id) ?? x).ratings;
+    const lines = [`**${p.name}**: ${changeLine(now(p), add)}`, ...(second ? [`**${second.player.name}**: ${changeLine(now(second.player), second.add)}`] : [])];
+    const text = `Use **${item.label}** on **${p.name}** (${p.pos}, ${team})${second ? ` and **${second.player.name}** (${second.player.pos}, ${team})` : ""}?\n${lines.join("\n")}\nIt's recorded for an admin, who applies it in Madden. Easier on the site: <${env.base}/l/${slug}/store>`;
+    return say(
+      text,
+      buttons(`su|${me}|${rid}|${key}|${p.id}|-|${second ? second.player.id : "-"}`, `sx|${me}`),
+      // the points ride on the confirmation itself (a button id is too short for them): Discord sends them back with the tap
+      otaEmbed([add, ...(second ? [second.add] : [])]),
+    );
+  }
+
   const effect = effectLine(key, p, choice);
-  const text = `Use **${item.label}** on **${p.name}** (${p.pos}, ${who.team?.abbr ?? "?"})?${effect ? `\nIt will: ${effect}.` : ""}\nIt's recorded for an admin, who applies it in Madden.${note ? "\nYour note is below." : ""}`;
+  const text = `Use **${item.label}** on **${p.name}** (${p.pos}, ${team})?${effect ? `\nIt will: ${effect}.` : ""}\nIt's recorded for an admin, who applies it in Madden.${note ? "\nYour note is below." : ""}`;
   return say(
     text,
     buttons(`su|${me}|${rid}|${key}|${p.id}|${key === "steroid" && choice ? choice : "-"}`, `sx|${me}`),
@@ -229,12 +293,13 @@ export async function storeAutocomplete(i: Interaction, slug: string, env: Store
       }
       return [...qty].filter(([k, v]) => !q || norm(`${v.label} ${k}`).includes(q)).slice(0, 25).map(([k, v]) => ({ name: `${v.label} · you hold ${v.qty}`.slice(0, 100), value: k }));
     }
-    if (focused.name === "player" && sub === "use") {
+    if ((focused.name === "player" || focused.name === "player2") && sub === "use") {
       const w = me ? await env.port.who(slug, me, { team: true }) : null;
       if (!w?.ok) return [];
       const key = String(optOf(opts, "item") ?? "");
       const pool = ITEM_BY_KEY.has(key) && kindOfUse(key) ? eligiblePlayers(key, w.who.players) : w.who.players;
-      return pool.filter((p) => !q || norm(`${p.name} ${p.pos}`).includes(q)).slice(0, 25)
+      const first = focused.name === "player2" ? String(optOf(opts, "player") ?? "") : ""; // the second player isn't the first
+      return pool.filter((p) => String(p.id) !== first && (!q || norm(`${p.name} ${p.pos}`).includes(q))).slice(0, 25)
         .map((p) => ({ name: `${p.name} · ${p.pos} · ${DEV_NAMES[p.dev] ?? "?"}`.slice(0, 100), value: String(p.id) }));
     }
   } catch (e) { console.error("discord /store autocomplete failed", e); }
@@ -287,17 +352,30 @@ export async function storeTap(i: ComponentInteraction, env: StoreEnv): Promise<
   }
 
   if (parts[0] === "su") {
-    const [, , rid, key, pidText, choiceText] = parts;
-    const pid = Number(pidText);
-    if (parts.length !== 6 || !isRequestId(rid) || !ITEM_BY_KEY.has(key) || !Number.isInteger(pid) || pid <= 0 || (choiceText !== "-" && !isSteroidChoice(choiceText))) return done("That button isn't valid any more. Run /store use again.");
-    if (kindOfUse(key) === "ota") return done("OTAs are done on the site's archetype calculator.");
+    const [, , rid, key, pidText, choiceText, pid2Text] = parts;
+    const pid = Number(pidText), ota = kindOfUse(key) === "ota";
+    const pid2 = ota && pid2Text !== "-" ? Number(pid2Text) : null;
+    // a use button has 6 parts, an OTA's has 7 (the second player's id or "-")
+    const shape = ota ? parts.length === 7 && (pid2Text === "-" || (Number.isInteger(pid2) && (pid2 as number) > 0)) && choiceText === "-" : parts.length === 6 && (choiceText === "-" || isSteroidChoice(choiceText));
+    if (!shape || !isRequestId(rid) || !ITEM_BY_KEY.has(key) || !Number.isInteger(pid) || pid <= 0) return done("That button isn't valid any more. Run /store use again.");
+    // an OTA's points come back from the confirmation's embed and are read again; a note is the embed's text for the others
+    let adds: Record<string, number>[] = [];
+    if (ota) {
+      const read = otaFromEmbed(i.message?.embeds?.[0]?.description, pid2 == null ? 1 : OTA_MAX_PLAYERS);
+      if (!read.ok) return done("I couldn't read the rating points on that confirmation. Run /store use again.");
+      adds = read.adds;
+    }
     if (!firstTap(rid)) return { reply: ALREADY };
-    const w = await env.port.who(slug, me, { team: true });
+    const w = await env.port.who(slug, me, { team: true, ...(ota ? { ratings: true } : {}) });
     if (!w.ok) { tapped.delete(rid); return done(w.error); }
-    const note = i.message?.embeds?.[0]?.description?.slice(0, NOTE_MAX);
-    const r = await env.port.use(w.who, { itemKey: key, requestId: rid, playerId: pid, ...(choiceText !== "-" ? { choice: choiceText } : {}), ...(note ? { note } : {}) });
+    const note = ota ? undefined : i.message?.embeds?.[0]?.description?.slice(0, NOTE_MAX);
+    const r = await env.port.use(w.who, {
+      itemKey: key, requestId: rid, playerId: pid,
+      ...(!ota && choiceText !== "-" ? { choice: choiceText } : {}), ...(note ? { note } : {}),
+      ...(ota ? { add: adds[0], ...(pid2 != null ? { second: { playerId: pid2, add: adds[1] } } : {}) } : {}),
+    });
     return result(r, rid, (b) => {
-      const players = ((b.details as { players?: { name: string; position: string }[] } | undefined)?.players || []).map((p) => `**${p.name}** (${p.position})`).join(", ");
+      const players = ((b.details as { players?: { name: string; position: string }[] } | undefined)?.players || []).map((p) => `**${p.name}** (${p.position})`).join(" and ");
       return `✅ Used **${String(b.item)}**${players ? ` on ${players}` : ""}. It's recorded for an admin to apply in Madden.`;
     });
   }

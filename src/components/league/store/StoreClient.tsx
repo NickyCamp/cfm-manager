@@ -174,8 +174,8 @@ function BuyDialog({ slug, item, balance, onClose, onStuckClose, onDone }: { slu
   );
 }
 
-type Row = { attr: string; pts: string };
-type Pick = { id: string; rows: Row[] };
+export type Row = { attr: string; pts: string };
+export type Pick = { id: string; rows: Row[] };
 
 function UseDialog({ slug, held, view, onClose, onStuckClose, onDone }: { slug: string; held: HeldView; view: StoreView; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
   const [requestId] = useState(newId);
@@ -268,13 +268,14 @@ function UseDialog({ slug, held, view, onClose, onStuckClose, onDone }: { slug: 
   );
 }
 
-function addOf(rows: Row[]): Record<string, number> {
+export function addOf(rows: Row[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const r of rows) if (r.attr && r.pts !== "") out[r.attr] = (out[r.attr] || 0) + Number(r.pts);
   return out;
 }
 
-function PlayerBlock({ index, pick, choices, player, ota, cap, onChange, onRemove }: {
+/** One player of an OTA: the picker, and a row per rating with its points (also used by the archetype calculator, for the leftover). */
+export function PlayerBlock({ index, pick, choices, player, ota, cap, onChange, onRemove }: {
   index: number; pick: Pick; choices: PlayerInfo[]; player?: PlayerInfo; ota: boolean; cap: number; onChange: (p: Pick) => void; onRemove?: () => void;
 }) {
   const hasRatings = Boolean(player && Object.keys(player.ratings).length);

@@ -10,8 +10,11 @@ import { announcePurchase, announceUse, purchaseText, useText, type AnnounceDeps
 import { realEnv, storeAutocomplete, storeCmd, storeTap, type StoreEnv, type StorePort } from "../src/lib/discord/storeCommands";
 import type { Interaction } from "../src/lib/discord/handlers";
 import type { ComponentInteraction } from "../src/lib/discord/marketButtons";
-import type { ActionReply, DiscordSnapshot, DiscordWho, DiscordWhoReply, HeldView } from "../src/lib/store/site";
-import type { PlayerInfo } from "../src/lib/store/eligibility";
+import type { ActionReply, DiscordSnapshot, DiscordUse, DiscordWho, DiscordWhoReply, HeldView } from "../src/lib/store/site";
+import { applyPending, type PendingUse, type PlayerInfo } from "../src/lib/store/eligibility";
+import { ALLOWED_CODES, formatRatings, parseRatings } from "../src/lib/store/ratingsText";
+import { COMMANDS } from "../src/lib/discord/commands";
+import { TIPS } from "../src/lib/discord/help";
 import { ITEMS } from "../src/lib/store/items";
 
 const { placeStoreChannels, publicReadOnly } = tracker;
@@ -232,15 +235,16 @@ const snapshot = (over: Partial<DiscordSnapshot> = {}): DiscordSnapshot => ({
 });
 
 let batches = 0;
-function fakePort(o: { check?: string | null; who?: DiscordWhoReply; snap?: Partial<DiscordSnapshot>; held?: HeldView[] | null; buy?: ActionReply; use?: ActionReply } = {}) {
+type CheckResult = Awaited<ReturnType<StorePort["check"]>>;
+function fakePort(o: { check?: CheckResult | ((who: DiscordWho, u: Parameters<StorePort["check"]>[1]) => Promise<CheckResult>); who?: DiscordWhoReply; snap?: Partial<DiscordSnapshot>; held?: HeldView[] | null; buy?: ActionReply; use?: ActionReply | ((who: DiscordWho, u: DiscordUse) => Promise<ActionReply>) } = {}) {
   const calls = { held: 0, check: [] as unknown[][], buy: [] as unknown[][], use: [] as unknown[][], who: [] as unknown[][] };
   const port: StorePort = {
     who: async (slug, id, opt) => { calls.who.push([slug, id, opt]); return o.who ?? { ok: true, who: { ...WHO, discordId: id, team: opt?.team ? WHO.team : null, players: opt?.team ? players : [] } }; },
     snapshot: async () => snapshot(o.snap),
     held: async () => { calls.held++; return o.held === undefined ? [] : o.held; },
-    check: async (who, u) => { calls.check.push([who.discordId, u]); return o.check ?? null; },
+    check: async (who, u) => { calls.check.push([who.discordId, u]); return typeof o.check === "function" ? o.check(who, u) : o.check ?? null; },
     buy: async (who, key, rid) => { calls.buy.push([who.discordId, key, rid]); return o.buy ?? { status: 200, body: { ok: true, item: "Steroid", price: 40_000, balance: 10_000 } }; },
-    use: async (who, u) => { calls.use.push([who.discordId, u]); return o.use ?? { status: 200, body: { ok: true, item: "Steroid", details: { players: [{ id: "1", name: "Alex Example", position: "QB" }] } } }; },
+    use: async (who, u) => { calls.use.push([who.discordId, u]); return typeof o.use === "function" ? o.use(who, u) : o.use ?? { status: 200, body: { ok: true, item: "Steroid", details: { players: [{ id: "1", name: "Alex Example", position: "QB" }] } } }; },
   };
   const batch = ++batches; // request ids differ between tests (the taps already seen are remembered per server instance)
   let n = 0;
@@ -373,17 +377,236 @@ test("/store use: not on your team, not held, and the Steroid and customization 
   assert.equal(f.calls.use.length, 0);
 });
 
-test("/store use for an OTA answers with the site's links for that player, and asks for no confirmation", async () => {
-  const f = fakePort({ held: [held("ota", "OTA"), held("ol_ota_xl", "OL-OTA-XL")] });
-  const m = await storeCmd(use([{ name: "item", value: "ota" }, { name: "player", value: "2" }]), SLUG, f.env);
-  assert.match(m.content!, /https:\/\/site\.test\/l\/tst\/archetypes\?player=2/);
-  assert.match(m.content!, /https:\/\/site\.test\/l\/tst\/store/);
+// ---------- OTAs in Discord ----------
+
+const rate = (n: number): Record<string, number> => Object.fromEntries(["AWR", "TAK", "PUR", "REC", "MCV", "ZCV", "PBK", "RBK", "RBP", "PBP"].map((a) => [a, n]));
+const rated: PlayerInfo[] = [
+  { id: 1, name: "Alex Example", pos: "QB", dev: 2, ratings: rate(70) },
+  { id: 2, name: "Sam Sample", pos: "WR", dev: 0, ratings: rate(60) },
+  { id: 3, name: "Lee Lineman", pos: "LT", dev: 1, ratings: rate(75) },
+  { id: 4, name: "Ray Right", pos: "RG", dev: 1, ratings: rate(80) },
+];
+const RATED_WHO: DiscordWhoReply = { ok: true, who: { ...WHO, players: rated } };
+const SEASON3 = new Date("2026-12-01T12:00:00.000Z");
+/** The server's own checks (shared use path) as the fake store's check and use: a use that passes is the one Confirm runs. */
+function realChecks(pending: PendingUse[] = []) {
+  const read = (who: DiscordWho, u: Omit<DiscordUse, "requestId">) => {
+    const roster = new Map(who.players.map((p) => [p.id, p] as const));
+    const players = [{ id: u.playerId, ...(u.add ? { add: u.add } : {}) }, ...(u.second ? [{ id: u.second.playerId, add: u.second.add }] : [])];
+    return { roster, players, c: checkUseRequest(DEFAULT_SEASON_STARTS, SEASON3, u.itemKey, 3, [], pending, roster, { players, choice: u.choice, note: u.note }) };
+  };
+  return {
+    check: async (who: DiscordWho, u: Omit<DiscordUse, "requestId">): Promise<CheckResult> => {
+      const { roster, players, c } = read(who, u);
+      return c.ok ? { players: players.map((w) => applyPending(roster.get(w.id)!, pending)) } : c.error;
+    },
+    use: async (who: DiscordWho, u: DiscordUse): Promise<ActionReply> => {
+      const { c } = read(who, u);
+      return c.ok ? { status: 200, body: { ok: true, item: u.itemKey.toUpperCase(), details: c.details } } : { status: 400, body: { ok: false, code: c.code, error: c.error, ...(c.errors ? { errors: c.errors } : {}) } };
+    },
+  };
+}
+const otaPort = (key = "ota", pending: PendingUse[] = []) => fakePort({ held: [held(key, key.toUpperCase())], who: RATED_WHO, ...realChecks(pending) });
+const otaCmd = (key: string, extra: { name: string; value?: string }[], player = "2") => slash("use", [{ name: "item", value: key }, { name: "player", value: player }, ...extra]);
+
+test("ratings text is read leniently: codes in any case, + optional, spaces and commas, repeats added up", () => {
+  const ok = (t: string) => { const r = parseRatings(t); assert.ok(r.ok, `${t}: ${r.ok ? "" : r.error}`); return r.ok ? r.add : {}; };
+  assert.deepEqual(ok("AWR+4 MCV+3"), { AWR: 4, MCV: 3 });
+  assert.deepEqual(ok("awr 4, mcv 3"), { AWR: 4, MCV: 3 });
+  assert.deepEqual(ok("  Awr+4,MCV+3 "), { AWR: 4, MCV: 3 });
+  assert.deepEqual(ok("AWR4 mcv3"), { AWR: 4, MCV: 3 });
+  assert.deepEqual(ok("AWR+4MCV+3"), { AWR: 4, MCV: 3 });
+  assert.deepEqual(ok("awr: 4; mcv = +3 and zcv 1"), { AWR: 4, MCV: 3, ZCV: 1 });
+  assert.deepEqual(ok("AWR+2 awr 2 AWR+1"), { AWR: 5 }, "repeats are merged");
+  assert.deepEqual(ok("AWR + 4"), { AWR: 4 });
+  assert.equal(formatRatings(ok("mcv 3 awr 4")), "MCV+3 AWR+4");
+  assert.deepEqual(ok(formatRatings({ AWR: 4, MCV: 3 })), { AWR: 4, MCV: 3 }, "the confirmation's form reads back");
+});
+
+test("ratings text: unknown codes list the allowed ones, and anything that isn't a code with points is refused", () => {
+  const err = (t: string) => { const r = parseRatings(t); assert.ok(!r.ok, `${t} should be refused`); return r.ok ? "" : r.error; };
+  const unknown = err("XYZ+4");
+  assert.match(unknown, /XYZ/);
+  assert.ok(unknown.includes(ALLOWED_CODES), "the allowed codes are listed");
+  for (const code of ["AWR", "ZCV", "PBK"]) assert.ok(ALLOWED_CODES.split(", ").includes(code));
+  assert.match(err("SPD+1"), /SPD .*can't be raised with an OTA/);
+  assert.match(err("THP+1"), /THP/);
+  assert.match(err("constructor+1"), /don't know/, "an object's own property name is not a rating");
+  assert.match(err("__proto__ 4"), /don't know|read|Write each/);
+  assert.match(err(""), /like `AWR\+4 MCV\+3`/);
+  assert.match(err("   "), /like/);
+  assert.match(err("AWR"), /like/);
+  assert.match(err("AWR+4 MCV"), /MCV/, "a code with no points is not guessed at");
+  assert.match(err("AWR-4"), /like `AWR\+4/, "a minus sign is refused");
+  assert.match(err("AWR+4 MCV-3"), /read/, "a minus sign next to a good pair is refused too");
+  assert.match(err("AWR+0"), /whole number/);
+  assert.match(err("AWR+4 hello"), /hello/);
+  assert.match(err("+4 AWR +3 MCV"), /read/, "points before the code are refused, not read as AWR+3");
+  assert.match(err("AWR+4 ".repeat(60)), /too long/);
+});
+
+test("/store use for an OTA without ratings says how, keeps the site as a hint, and asks for no confirmation", async () => {
+  const f = otaPort();
+  const m = await storeCmd(otaCmd("ota", []), SLUG, f.env);
+  assert.match(m.content!, /needs the ratings/);
+  assert.match(m.content!, /AWR\+4 MCV\+3/);
+  assert.match(m.content!, /Easier on the site: <https:\/\/site\.test\/l\/tst\/store>/);
   assert.equal(buttonIds(m).length, 0);
+  assert.equal(f.calls.check.length, 0);
   assert.equal(f.calls.use.length, 0);
-  for (const key of ["ota_xl", "ol_ota", "ol_ota_xl"]) assert.match((await storeCmd(use([{ name: "item", value: key }, { name: "player", value: "3" }]), SLUG, f.env)).content!, /archetypes\?player=3/);
-  // a tap forged with an OTA key is refused too
-  assert.match((await storeTap(tap(`su|${ME}|abcdef0123456789abcdef6000000001|ota|2|-`), f.env)).message!.content!, /archetype calculator/);
+  // the roster is asked for with ratings (an OTA needs the current ones)
+  assert.deepEqual(f.calls.who[0].slice(2), [{ team: true, ratings: true }]);
+  // other items don't ask for ratings
+  const other = fakePort({ held: [held("ns", "N->S")] });
+  await storeCmd(use([{ name: "item", value: "ns" }, { name: "player", value: "2" }]), SLUG, other.env);
+  assert.deepEqual(other.calls.who[0].slice(2), [{ team: true }]);
+  // an unreadable text is refused with what was wrong
+  assert.match((await storeCmd(otaCmd("ota", [{ name: "ratings", value: "XYZ+4" }]), SLUG, f.env)).content!, /^❌ `ratings:` I don't know the rating "XYZ"/);
+  assert.match((await storeCmd(otaCmd("ota", [{ name: "ratings", value: "SPD+1" }]), SLUG, f.env)).content!, /can't be raised with an OTA/);
+  assert.equal(f.calls.check.length, 0);
+});
+
+test("an OTA on one player: the check runs first, the confirmation shows each rating from and to, Confirm sends the points", async () => {
+  const f = otaPort();
+  const m = await storeCmd(otaCmd("ota", [{ name: "ratings", value: "awr 4, mcv+3" }]), SLUG, f.env);
+  assert.deepEqual(f.calls.check, [[ME, { itemKey: "ota", playerId: 2, add: { AWR: 4, MCV: 3 } }]]);
+  assert.match(m.content!, /Use \*\*OTA\*\* on \*\*Sam Sample\*\* \(WR, TST\)\?/);
+  assert.match(m.content!, /\*\*Sam Sample\*\*: AWR 60 → 64 \(\+4\), MCV 60 → 63 \(\+3\)/);
+  assert.match(m.content!, /Easier on the site: <https:\/\/site\.test\/l\/tst\/store>/);
+  assert.equal(m.embeds![0].description, "AWR+4 MCV+3", "the points ride on the confirmation");
+  const [ok] = buttonIds(m);
+  assert.match(ok.custom_id, new RegExp(`^su\\|${ME}\\|abcdef0123456789abcdef\\d{10}\\|ota\\|2\\|-\\|-$`));
+  assert.ok(ok.custom_id.length <= 100);
+  assert.equal(f.calls.use.length, 0, "nothing is used before Confirm");
+  const r = await storeTap(tap(ok.custom_id, ME, [{ description: "AWR+4 MCV+3" }]), f.env);
+  assert.match(r.message!.content!, /✅ Used \*\*OTA\*\* on \*\*Sam Sample\*\* \(WR\)/);
+  assert.deepEqual(f.calls.use, [[ME, { itemKey: "ota", requestId: ok.custom_id.split("|")[2], playerId: 2, add: { AWR: 4, MCV: 3 } }]]);
+  assert.deepEqual(f.calls.who[f.calls.who.length - 1].slice(2), [{ team: true, ratings: true }], "Confirm reads the roster with ratings");
+  assert.match((await storeTap(tap(ok.custom_id, ME, [{ description: "AWR+4 MCV+3" }]), f.env)).reply!, /already sent/);
+  assert.equal(f.calls.use.length, 1);
+});
+
+test("an OTA shared with a second player: both are checked together, both are shown, Confirm sends both", async () => {
+  const f = otaPort();
+  const m = await storeCmd(otaCmd("ota", [{ name: "ratings", value: "AWR+4 MCV+1" }, { name: "player2", value: "1" }, { name: "ratings2", value: "zcv 2" }]), SLUG, f.env);
+  assert.deepEqual(f.calls.check, [[ME, { itemKey: "ota", playerId: 2, add: { AWR: 4, MCV: 1 }, second: { playerId: 1, add: { ZCV: 2 } } }]]);
+  assert.match(m.content!, /on \*\*Sam Sample\*\* \(WR, TST\) and \*\*Alex Example\*\* \(QB, TST\)\?/);
+  assert.match(m.content!, /\*\*Sam Sample\*\*: AWR 60 → 64 \(\+4\), MCV 60 → 61 \(\+1\)/);
+  assert.match(m.content!, /\*\*Alex Example\*\*: ZCV 70 → 72 \(\+2\)/);
+  assert.equal(m.embeds![0].description, "AWR+4 MCV+1\nZCV+2");
+  const [ok] = buttonIds(m);
+  assert.match(ok.custom_id, new RegExp(`\\|ota\\|2\\|-\\|1$`));
+  assert.ok(ok.custom_id.length <= 100);
+  const r = await storeTap(tap(ok.custom_id, ME, m.embeds as never), f.env);
+  assert.match(r.message!.content!, /✅ Used \*\*OTA\*\* on \*\*Sam Sample\*\* \(WR\) and \*\*Alex Example\*\* \(QB\)/);
+  assert.deepEqual(f.calls.use[0][1], { itemKey: "ota", requestId: ok.custom_id.split("|")[2], playerId: 2, add: { AWR: 4, MCV: 1 }, second: { playerId: 1, add: { ZCV: 2 } } });
+});
+
+test("an OTA that breaks the rules is refused before Confirm: +4 per rating, 7 points, OL-OTA for linemen only, the season's cap", async () => {
+  const f = otaPort();
+  const ask = async (key: string, extra: { name: string; value?: string }[], player = "2", port = f) => (await storeCmd(otaCmd(key, extra, player), SLUG, port.env)).content!;
+  assert.match(await ask("ota", [{ name: "ratings", value: "AWR+5" }]), /^❌ .*AWR .*\+5 is over the \+4 limit/);
+  assert.match(await ask("ota", [{ name: "ratings", value: "AWR+4 MCV+4" }]), /^❌ .*gives 7 points; 8 were added/);
+  // the second player's own +4: the planned player's points don't count against it
+  assert.match(await ask("ota", [{ name: "ratings", value: "AWR+4" }, { name: "player2", value: "1" }, { name: "ratings2", value: "AWR+5" }]), /^❌ .*\+5 is over the \+4 limit/);
+  assert.match(await ask("ota", [{ name: "ratings", value: "AWR+4" }, { name: "player2", value: "1" }, { name: "ratings2", value: "ZCV+4" }]), /^❌ .*gives 7 points; 8 were added/);
+  const ol = otaPort("ol_ota");
+  assert.match(await ask("ol_ota", [{ name: "ratings", value: "PBK+6" }], "2", ol), /^❌ .*Sam Sample .*only for offensive linemen/);
+  assert.match(await ask("ol_ota", [{ name: "ratings", value: "PBK+6" }, { name: "player2", value: "2" }, { name: "ratings2", value: "RBK+2" }], "3", ol), /^❌ .*Sam Sample .*only for offensive linemen/, "both must be linemen");
+  assert.equal(buttonIds(await storeCmd(otaCmd("ol_ota", [{ name: "ratings", value: "PBK+6 RBK+2" }, { name: "player2", value: "4" }, { name: "ratings2", value: "RBP+4" }], "3"), SLUG, ol.env)).length, 2, "two linemen: it goes through");
+  const xl = otaPort("ota_xl");
+  assert.equal(buttonIds(await storeCmd(otaCmd("ota_xl", [{ name: "ratings", value: "AWR+7" }]), SLUG, xl.env)).length, 2, "an XL has no per-rating limit");
+  // the season's cap: season 3 is 91; the second player is on 60 (+4 fine), the first on 75 gets +17 only with an XL
+  const cap = otaPort("ota_xl", [{ itemKey: "ota", details: { players: [{ id: "2", name: "Sam Sample", position: "WR" }], add: { "2": { AWR: 29 } } } }]);
+  assert.match(await ask("ota_xl", [{ name: "ratings", value: "AWR+3" }], "2", cap), /^❌ .*AWR .*60 \+ 29 \+ 3|^❌ .*AWR .*89 \+ 3 = 92 is over season 3's cap of 91/, "a waiting use counts toward the cap");
+  assert.equal(buttonIds(await storeCmd(otaCmd("ota_xl", [{ name: "ratings", value: "AWR+2" }]), SLUG, cap.env)).length, 2);
+  const waitingSecond = otaPort("ota_xl", [{ itemKey: "ota_xl", details: { players: [{ id: "1", name: "Alex Example", position: "QB" }], add: { "1": { AWR: 20 } } } }]);
+  const shared = [{ name: "ratings", value: "AWR+1" }, { name: "player2", value: "1" }];
+  assert.match(await ask("ota_xl", [...shared, { name: "ratings2", value: "AWR+2" }], "2", waitingSecond), /^❌ AWR \(Alex Example.*90 \+ 2 = 92 is over season 3's cap of 91/, "a waiting use of the second player counts too");
+  assert.equal(buttonIds(await storeCmd(otaCmd("ota_xl", [...shared, { name: "ratings2", value: "AWR+1" }]), SLUG, waitingSecond.env)).length, 2);
   assert.equal(f.calls.use.length, 0);
+});
+
+test("the confirmation shows ratings with waiting uses applied (the check's players), not the league data's", async () => {
+  const waiting: PendingUse[] = [{ itemKey: "ota", details: { players: [{ id: "2", name: "Sam Sample", position: "WR" }], add: { "2": { AWR: 3 } } } }];
+  const f = otaPort("ota", waiting);
+  const m = await storeCmd(otaCmd("ota", [{ name: "ratings", value: "AWR+4" }]), SLUG, f.env);
+  assert.match(m.content!, /AWR 63 → 67 \(\+4\)/);
+});
+
+test("the second player: on your own team, not the first player, and ratings2 and player2 go together", async () => {
+  const f = otaPort();
+  const run = async (extra: { name: string; value?: string }[]) => (await storeCmd(otaCmd("ota", [{ name: "ratings", value: "AWR+2" }, ...extra]), SLUG, f.env)).content!;
+  assert.match(await run([{ name: "player2", value: "99" }, { name: "ratings2", value: "ZCV+1" }]), /second player .* from your own team/);
+  assert.match(await run([{ name: "player2", value: "2" }, { name: "ratings2", value: "ZCV+1" }]), /same player/);
+  assert.match(await run([{ name: "ratings2", value: "ZCV+1" }]), /goes with `player2:`/);
+  assert.match(await run([{ name: "player2", value: "1" }]), /Say what `player2:` gets/);
+  assert.match(await run([{ name: "player2", value: "1" }, { name: "ratings2", value: "ZCV+4 SPD+1" }]), /^❌ `ratings2:` SPD/);
+  assert.equal(f.calls.check.length, 0, "nothing was checked: the inputs were refused first");
+  // ratings on an item that isn't an OTA are refused, not dropped
+  const o = fakePort({ held: [held("ns", "N->S")] });
+  assert.match((await storeCmd(use([{ name: "item", value: "ns" }, { name: "player", value: "2" }, { name: "ratings", value: "AWR+2" }]), SLUG, o.env)).content!, /doesn't take ratings \(only OTAs do\)/);
+  assert.match((await storeCmd(use([{ name: "item", value: "ns" }, { name: "player", value: "2" }, { name: "player2", value: "3" }]), SLUG, o.env)).content!, /doesn't take ratings/);
+  assert.equal(o.calls.check.length, 0);
+});
+
+test("Confirm reads the points from the embed again and the shared path re-validates them: a changed embed is refused, never trusted", async () => {
+  const f = otaPort();
+  const m = await storeCmd(otaCmd("ota", [{ name: "ratings", value: "AWR+4" }, { name: "player2", value: "1" }, { name: "ratings2", value: "ZCV+2" }]), SLUG, f.env);
+  const id = buttonIds(m)[0].custom_id;
+  const fresh = (n: number) => id.replace(/\|[0-9a-f]{32}\|/, `|abcdef0123456789abcdef${String(900 + n).padStart(10, "0")}|`);
+  // an embed edited to break the +4 limit: the shared use path's own check says no (and it was called: it has the last word)
+  const over = await storeTap(tap(fresh(1), ME, [{ description: "AWR+6\nZCV+2" }]), f.env);
+  assert.match(over.message!.content!, /^❌ .*\+6 is over the \+4 limit/);
+  assert.equal(f.calls.use.length, 1);
+  // more points on the second player than the OTA has
+  const total = await storeTap(tap(fresh(2), ME, [{ description: "AWR+4\nZCV+4" }]), f.env);
+  assert.match(total.message!.content!, /^❌ .*8 were added/);
+  // an embed that isn't ratings, or has the wrong number of lines: nothing is called
+  for (const [n, d] of [[3, "hello"], [4, "AWR+4"], [5, "AWR+4\nZCV+2\nMCV+1"], [6, undefined], [7, "AWR+4\n"], [8, "SPD+4\nZCV+2"]] as [number, string | undefined][]) {
+    const before: number = f.calls.use.length;
+    const r = await storeTap(tap(fresh(n), ME, d == null ? [] : [{ description: d }]), f.env);
+    assert.match(r.message!.content!, /couldn't read the rating points/, String(d));
+    assert.equal(f.calls.use.length, before, `nothing is used for ${JSON.stringify(d)}`);
+  }
+  // a player id swapped in the button is looked up on the team again (the server says no)
+  const forged = await storeTap(tap(fresh(9).replace("|ota|2|-|1", "|ota|2|-|999"), ME, [{ description: "AWR+4\nZCV+2" }]), f.env);
+  assert.match(forged.message!.content!, /^❌ .*isn't on your team/);
+  // a valid embed still works, and only the tapper's own buttons do anything
+  assert.match((await storeTap(tap(fresh(10), ME, [{ description: "AWR+4\nZCV+2" }]), f.env)).message!.content!, /✅ Used/);
+  const before = f.calls.use.length;
+  assert.match((await storeTap(tap(fresh(11), OTHER, [{ description: "AWR+4\nZCV+2" }]), f.env)).reply!, /aren't yours/);
+  assert.equal(f.calls.use.length, before);
+  // shapes: an OTA button with 6 parts, or another item's with 7, is not valid
+  assert.match((await storeTap(tap(`su|${ME}|abcdef0123456789abcdef9100000001|ota|2|-`, ME, [{ description: "AWR+4" }]), f.env)).message!.content!, /isn't valid any more/);
+  assert.match((await storeTap(tap(`su|${ME}|abcdef0123456789abcdef9100000002|ns|2|-|-`), f.env)).message!.content!, /isn't valid any more/);
+  assert.match((await storeTap(tap(`su|${ME}|abcdef0123456789abcdef9100000003|ota|2|thp|-`, ME, [{ description: "AWR+4" }]), f.env)).message!.content!, /isn't valid any more/);
+});
+
+test("autocomplete: player2 lists your own team without the first player; an OL-OTA's lists linemen only", async () => {
+  const f = otaPort();
+  const second = (item: string, first: string, q = "") => storeAutocomplete(slash("use", [{ name: "item", value: item }, { name: "player", value: first }, { name: "player2", value: q, focused: true }]), SLUG, f.env, "server");
+  assert.deepEqual((await second("ota", "2")).map((c) => c.value), ["1", "3", "4"]);
+  assert.deepEqual((await second("ol_ota", "3")).map((c) => c.value), ["4"], "linemen only, and not the first player");
+  assert.deepEqual((await second("ota", "2", "ray")).map((c) => c.value), ["4"]);
+});
+
+test("the /store use command has the ratings options, descriptions fit 100 characters, and /help fits 1,024", () => {
+  const store = COMMANDS.find((c) => c.name === "store") as unknown as { options: { name: string; description: string; options?: { name: string; description: string; required?: boolean; autocomplete?: boolean; max_length?: number }[] }[] };
+  const sub = store.options.find((o) => o.name === "use")!;
+  assert.ok(sub.description.length <= 100, `${sub.description.length}`);
+  const by = (n: string) => sub.options!.find((o) => o.name === n)!;
+  assert.deepEqual(sub.options!.map((o) => o.name), ["item", "player", "choice", "note", "ratings", "player2", "ratings2"]);
+  assert.equal(by("ratings").required, false);
+  assert.equal(by("player2").autocomplete, true);
+  assert.equal(by("player2").required, false);
+  assert.equal(by("ratings2").required, false);
+  for (const o of sub.options!) assert.ok(o.description.length <= 100 && o.description.length >= 1, `${o.name}: ${o.description.length}`);
+  for (const o of ["ratings", "ratings2"]) assert.ok(by(o).max_length! >= 60 && by(o).max_length! <= 200);
+  assert.ok(TIPS.store.length <= 1024, `${TIPS.store.length}`);
+  assert.match(TIPS.store, /`ratings`/);
+  assert.match(TIPS.store, /`player2`/);
+  assert.doesNotMatch(TIPS.store, /OTAs are done on the site/);
 });
 
 test("/store use confirmation, then Confirm runs the shared use path once with the player, choice and note", async () => {
@@ -455,6 +678,8 @@ test("the real environment makes request ids the server accepts, and buttons fit
   assert.match(id, /^[0-9a-f]{32}$/);
   const longest = `su|${"9".repeat(20)}|${id}|throwing_motion|${"9".repeat(7)}|athletic`;
   assert.ok(longest.length <= 100, String(longest.length));
+  const longestOta = `su|${"9".repeat(20)}|${id}|ol_ota_xl|${"9".repeat(7)}|-|${"9".repeat(7)}`;
+  assert.ok(longestOta.length <= 100, String(longestOta.length));
 });
 
 // ---------- review fixes ----------

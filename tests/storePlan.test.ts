@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { ITEM_BY_KEY } from "../src/lib/store/items";
 import { checkOtaUse, otaSeasonCap, type OtaKey } from "../src/lib/store/rules";
 import { heldRows, type UbHeld, type UbItem } from "../src/lib/store/catalog";
-import type { PlayerInfo } from "../src/lib/store/eligibility";
-import { heldCounts, increasesFromRatings, openRun, planDev, runFinished, runSignature, planOtas, runSteps, type OtaPlan } from "../src/lib/store/plan";
+import { applyPending, type PendingUse, type PlayerInfo } from "../src/lib/store/eligibility";
+import { heldCounts, increasesFromRatings, openRun, planDev, runFinished, runSignature, planOtas, runSteps, splitLeftover, usableLeftover, type OtaPlan } from "../src/lib/store/plan";
 
 const P = (k: string) => ITEM_BY_KEY.get(k)!.price;
 const ratings = (n = 70): Record<string, number> => Object.fromEntries(["AWR", "TAK", "PUR", "REC", "MCV", "ZCV", "PBK", "RBK", "RBP", "PBP"].map((a) => [a, n]));
@@ -273,4 +273,166 @@ test("a finished run is never reused; an unfinished one for the same plan keeps 
   assert.notEqual(openRun(again, other, st.length, mk, 3), again);
   assert.notEqual(runSignature(1, st), runSignature(1, st.slice(1)));
   assert.equal(runFinished(openRun(null, "x", 0, mk, 1), 0), false, "an empty run is never 'finished'");
+});
+
+// ---------- the leftover on a second player ----------
+
+const A = (pos = "WR", r = ratings()): PlayerInfo => ({ id: 1, name: "Alex Example", pos, dev: 1, ratings: r });
+const B = (pos = "CB", r = ratings(), id = 2): PlayerInfo => ({ id, name: "Sam Sample", pos, dev: 1, ratings: r });
+/** Both players' points on one rating, summed over the plan. */
+const secondSum = (p: OtaPlan) => { const t: Record<string, number> = {}; for (const i of p.items) for (const [a, n] of Object.entries(i.second?.add || {})) t[a] = (t[a] || 0) + n; return t; };
+
+test("the leftover of a plan can go to a second player: their points sit on the OTAs that have room, and the plan still passes the rules", () => {
+  const base = planOtas({ position: "WR", ratings: ratings(), increases: { AWR: 4 }, season: 3 }); // one OTA, 3 points over
+  assert.equal(base.leftover, 3);
+  assert.equal(usableLeftover(base, "CB"), 3);
+  const split = splitLeftover(base, A(), B(), { ZCV: 2, MCV: 1 }, 3);
+  assert.deepEqual(split.blockers, []);
+  assert.equal(split.items.length, 1, "no new OTA: the same one is shared");
+  assert.deepEqual(split.items[0].add, { AWR: 4 });
+  assert.deepEqual(split.items[0].second?.add, { MCV: 1, ZCV: 2 });
+  assert.equal(split.items[0].second?.id, 2);
+  assert.equal(split.leftover, 0);
+  assert.equal(split.cost, base.cost, "it doesn't change what is bought");
+  assert.deepEqual(split.second?.add, { MCV: 1, ZCV: 2 });
+  assert.deepEqual(checkOtaUse("ota", 3, [
+    { playerId: "1", position: "WR", ratings: ratings(), add: split.items[0].add },
+    { playerId: "2", position: "CB", ratings: ratings(), add: split.items[0].second!.add },
+  ]), []);
+  // less than the leftover: the rest is still wasted
+  const some = splitLeftover(base, A(), B(), { ZCV: 2 }, 3);
+  assert.equal(some.leftover, 1);
+  assert.equal(some.items[0].leftover, 1);
+  assert.deepEqual(base.items[0].second, undefined, "the plan that was passed in is not changed");
+});
+
+test("the rating limit applies to each player on their own: +4 per rating for an OTA, none for an XL, and over several OTAs", () => {
+  const one = planOtas({ position: "WR", ratings: ratings(), increases: { AWR: 1 }, season: 3 }); // an OTA with 6 left
+  assert.equal(one.leftover, 6);
+  const tooMuch = splitLeftover(one, A(), B(), { ZCV: 5 }, 3);
+  assert.ok(tooMuch.blockers.some((b) => /over|don't fit|at most \+4/i.test(b)), tooMuch.blockers.join("|"));
+  assert.equal(tooMuch.second, undefined, "nothing is assigned when it can't be done");
+  assert.deepEqual(splitLeftover(one, A(), B(), { ZCV: 4, MCV: 2 }, 3).blockers, []);
+  // the same rating as the planned player's is fine: each player has their own +4
+  assert.deepEqual(splitLeftover(planOtas({ position: "WR", ratings: ratings(), increases: { AWR: 4 }, season: 3 }), A(), B(), { AWR: 3 }, 3).blockers, []);
+  // an XL has no per-rating limit: 6 left on one rating of the second player
+  const xl = planOtas({ position: "WR", ratings: ratings(), increases: { AWR: 1 }, season: 3, held: { ota_xl: 1 } }); // the held XL costs nothing, so it is used
+  assert.deepEqual(keys(xl), ["ota_xl"]);
+  assert.deepEqual(splitLeftover(xl, A(), B(), { ZCV: 6 }, 3).blockers, []);
+  // +8 on one rating takes two OTAs (3 points over on each): the second player's +4 on one rating is carried by both, +3 and +1
+  const two = planOtas({ position: "WR", ratings: ratings(), increases: { AWR: 8 }, season: 3 });
+  assert.deepEqual(keys(two), ["ota", "ota"]);
+  assert.equal(two.leftover, 6);
+  const both = splitLeftover(two, A(), B(), { ZCV: 4, MCV: 2 }, 3);
+  assert.deepEqual(both.blockers, [], both.blockers.join("|"));
+  assert.deepEqual(secondSum(both), { MCV: 2, ZCV: 4 });
+  assert.equal(both.leftover, 0);
+  assert.ok(both.items.every((i) => (i.second?.points ?? 0) + i.points <= 7));
+  assert.deepEqual(splitLeftover(two, A(), B(), { ZCV: 6 }, 3).blockers, [], "+3 on each OTA is within +4");
+  assert.ok(splitLeftover(two, A(), B(), { ZCV: 7 }, 3).blockers.length > 0, "only 6 points are left over");
+});
+
+test("an OL-OTA's leftover goes only to an offensive lineman; the regular OTAs' leftover can go to anyone", () => {
+  // +6 on one rating and +1 on another for a lineman: one OL-OTA with 5 over
+  const base = planOtas({ position: "LT", ratings: ratings(), increases: { PBK: 6, RBK: 1 }, season: 3 });
+  assert.deepEqual(keys(base), ["ol_ota"]);
+  assert.equal(base.leftover, 5);
+  assert.equal(usableLeftover(base, "CB"), 0);
+  assert.equal(usableLeftover(base, "RG"), 5);
+  const toCb = splitLeftover(base, A("LT"), B("CB"), { ZCV: 2 }, 3);
+  assert.equal(toCb.second, undefined);
+  assert.ok(toCb.blockers.some((b) => /OL-OTA/.test(b) && /offensive linem/.test(b)), toCb.blockers.join("|"));
+  const toOl = splitLeftover(base, A("LT"), B("RG"), { PBK: 3, RBP: 2 }, 3);
+  assert.deepEqual(toOl.blockers, []);
+  assert.deepEqual(toOl.items[0].second?.add, { PBK: 3, RBP: 2 });
+  assert.equal(toOl.leftover, 0);
+  // a lineman planned with a regular OTA (leftover 3): a non-lineman can take it
+  const reg = planOtas({ position: "LT", ratings: ratings(), increases: { PBK: 4 }, season: 3 });
+  assert.deepEqual(keys(reg), ["ota"]);
+  assert.deepEqual(splitLeftover(reg, A("LT"), B("CB"), { ZCV: 3 }, 3).blockers, []);
+  // more than the leftover is refused with the numbers
+  assert.ok(splitLeftover(reg, A("LT"), B("CB"), { ZCV: 4 }, 3).blockers.some((b) => /can take 3 .* 4 were asked/.test(b)));
+});
+
+test("the season's cap holds for the second player too, counting uses waiting for either of them", () => {
+  const base = planOtas({ position: "WR", ratings: ratings(), increases: { AWR: 4 }, season: 3 });
+  // season 3's cap is 91: a second player on 90 can take +1, not +2
+  const near = B("CB", ratings(90));
+  assert.equal(otaSeasonCap(3), 91);
+  assert.deepEqual(splitLeftover(base, A(), near, { AWR: 1 }, 3).blockers, []);
+  const over = splitLeftover(base, A(), near, { AWR: 2 }, 3);
+  assert.ok(over.blockers.some((b) => /AWR/.test(b) && /cap of 91/.test(b)), over.blockers.join("|"));
+  // a use of theirs waiting for an admin (AWR +20 on the second player, +1 on the planned one) counts for both
+  const waiting: PendingUse[] = [
+    { itemKey: "ota_xl", details: { players: [{ id: "2", name: "Sam Sample", position: "CB" }], add: { "2": { AWR: 20 } } } },
+    { itemKey: "ota", details: { players: [{ id: "1", name: "Alex Example", position: "WR" }], add: { "1": { AWR: 1 } } } },
+  ];
+  const a = applyPending(A(), waiting), b = applyPending(B(), waiting);
+  assert.equal(a.ratings.AWR, 71);
+  assert.equal(b.ratings.AWR, 90);
+  const planA = planOtas({ position: "WR", ratings: a.ratings, increases: { TAK: 4 }, season: 3 });
+  assert.equal(planA.leftover, 3);
+  assert.ok(splitLeftover(planA, a, b, { AWR: 2 }, 3).blockers.some((x) => /cap of 91/.test(x)), "the waiting +20 counts");
+  assert.deepEqual(splitLeftover(planA, a, b, { AWR: 1 }, 3).blockers, []);
+  // the planned player's own waiting points count in the plan: 71 + 4 would be fine, 71 + 21 is over the cap
+  assert.ok(planOtas({ position: "WR", ratings: a.ratings, increases: { AWR: 21 }, season: 3 }).blockers.some((x) => /cap of 91/.test(x)));
+  // over several OTAs the cap is checked on the total: 88 + 4 is over 91 even though each OTA carries only +2
+  const two = planOtas({ position: "WR", ratings: ratings(), increases: { AWR: 8 }, season: 3 });
+  assert.ok(splitLeftover(two, A(), B("CB", ratings(88)), { AWR: 4 }, 3).blockers.some((x) => /AWR/.test(x) && /cap of 91/.test(x)));
+  assert.deepEqual(splitLeftover(two, A(), B("CB", ratings(88)), { AWR: 3 }, 3).blockers, []);
+});
+
+test("a second player: not the same player, only ratings an OTA can raise, whole points, a rating that exists", () => {
+  const base = planOtas({ position: "WR", ratings: ratings(), increases: { AWR: 4 }, season: 3 });
+  assert.ok(splitLeftover(base, A(), B("CB", ratings(), 1), { ZCV: 1 }, 3).blockers.some((x) => /different player/.test(x)));
+  assert.ok(splitLeftover(base, A(), B(), { SPD: 1 }, 3).blockers.some((x) => /SPD/.test(x) && /can't be raised/.test(x)));
+  assert.ok(splitLeftover(base, A(), B(), { ZCV: 1.5 }, 3).blockers.some((x) => /whole number/.test(x)));
+  assert.ok(splitLeftover(base, A(), B("CB", { AWR: 70 }), { ZCV: 1 }, 3).blockers.some((x) => /ZCV/.test(x) && /rating/.test(x)));
+  // nothing asked: the plan is unchanged; spellings and repeats are added together before the limits
+  assert.deepEqual(splitLeftover(base, A(), B(), {}, 3), base);
+  const merged = splitLeftover(base, A(), B(), { zcv: 1, " ZCV": 2 }, 3);
+  assert.deepEqual(merged.blockers, []);
+  assert.deepEqual(merged.second?.add, { ZCV: 3 });
+});
+
+test("a split run sends both players' points for each shared OTA, and a different split is a different run", () => {
+  const base = planOtas({ position: "WR", ratings: ratings(), increases: { AWR: 4 }, season: 3 });
+  const split = splitLeftover(base, A(), B(), { ZCV: 2 }, 3);
+  const mine = (p: OtaPlan) => runSteps(p.items, [], [], { ota: "s1" }).steps;
+  const steps = mine(split);
+  assert.deepEqual(steps[0].add, { AWR: 4 });
+  assert.deepEqual(steps[0].second, { id: 2, name: "Sam Sample", add: { ZCV: 2 } });
+  assert.equal(mine(base)[0].second, undefined);
+  assert.notEqual(runSignature(1, steps), runSignature(1, mine(base)));
+  assert.notEqual(runSignature(1, steps), runSignature(1, mine(splitLeftover(base, A(), B(), { ZCV: 3 }, 3))));
+});
+
+test("every split passes the OTA rules for both players (random plans and splits)", () => {
+  let seed = 777;
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  const codes = ["AWR", "TAK", "PUR", "REC", "MCV", "ZCV", "PBK", "RBK"];
+  let split = 0;
+  for (let t = 0; t < 200; t++) {
+    const posA = rnd(2) ? "LT" : "CB", posB = ["RG", "WR", "C", "CB"][rnd(4)];
+    const inc: Record<string, number> = {};
+    for (let i = 0, n = 1 + rnd(3); i < n; i++) inc[codes[rnd(codes.length)]] = 1 + rnd(9);
+    const ra = ratings(60 + rnd(20)), rb = ratings(60 + rnd(25));
+    const base = planOtas({ position: posA, ratings: ra, increases: inc, season: 3, held: { ota: rnd(2), ol_ota: rnd(2) } });
+    const want: Record<string, number> = {};
+    for (let i = 0, n = 1 + rnd(3); i < n; i++) want[codes[rnd(codes.length)]] = 1 + rnd(7);
+    const a: PlayerInfo = { id: 1, name: "A", pos: posA, dev: 1, ratings: ra }, b: PlayerInfo = { id: 2, name: "B", pos: posB, dev: 1, ratings: rb };
+    const r = splitLeftover(base, a, b, want, 3);
+    if (!r.second) continue;
+    split++;
+    const asked = Object.values(want).reduce((x, y) => x + y, 0);
+    if (r.blockers.length === base.blockers.length) {
+      assert.deepEqual(secondSum(r), want, "every point asked for is on some OTA");
+      assert.equal(r.leftover, base.leftover - asked);
+    }
+    for (const it of r.items) {
+      const allocs = [{ playerId: "1", position: posA, ratings: ra, add: it.add }, ...(it.second ? [{ playerId: "2", position: posB, ratings: rb, add: it.second.add }] : [])];
+      assert.deepEqual(checkOtaUse(it.key, 3, allocs), [], JSON.stringify({ posA, posB, inc, want, it }));
+    }
+  }
+  assert.ok(split > 20, `only ${split} random splits went through`);
 });

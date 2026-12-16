@@ -569,6 +569,26 @@ test("use: takes the item, records a pending use with the details, marks the cha
   assert.deepEqual(marks, ["use"]);
 });
 
+test("use: one OTA shared by two players is one use with each player's own points (what the calculator and /store use send)", async () => {
+  const ub = new FakeUb(0, STORE, OTA_HELD), db = new FakeDb();
+  const two = { players: [{ id: 1, add: { AWR: 4 } }, { id: 2, add: { AWR: 3 } }] };
+  const r = await consumeItem(deps(ub, db), useReq(two));
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  assert.equal(ub.inv[0].quantity, 0, "one item taken");
+  assert.equal(db.useRows.length, 1, "one use row");
+  assert.deepEqual(db.useRows[0].details, { players: [{ id: "1", name: "Player 1", position: "WR" }, { id: "2", name: "Player 2", position: "WR" }], add: { "1": { AWR: 4 }, "2": { AWR: 3 } } });
+  // each player has their own +4: 4 + 4 is 8 points, over the OTA's 7, but +5 on one is over the limit on its own
+  const over = await consumeItem(deps(new FakeUb(0, STORE, OTA_HELD), new FakeDb()), useReq({ players: [{ id: 1, add: { AWR: 4 } }, { id: 2, add: { AWR: 4 } }], requestId: "abcdef0123456789abcdef0123456789" }));
+  assert.ok(!over.ok && over.errors?.some((e) => /8 were added/.test(e)));
+  // a third player is refused
+  const three = await consumeItem(deps(new FakeUb(0, STORE, OTA_HELD), new FakeDb()), useReq({ players: [{ id: 1, add: { AWR: 1 } }, { id: 2, add: { AWR: 1 } }, { id: 1, add: { TAK: 1 } }] }));
+  assert.ok(!three.ok);
+  // a waiting use of the second player counts toward their cap
+  const pending: PendingUse[] = [{ itemKey: "ota", details: { players: [{ id: "2", name: "Player 2", position: "WR" }], add: { "2": { AWR: 29 } } } }];
+  const capped = await consumeItem(deps(new FakeUb(0, STORE, OTA_HELD), new FakeDb({ pending })), useReq({ players: [{ id: 1, add: { AWR: 4 } }, { id: 2, add: { AWR: 3 } }] }));
+  assert.ok(!capped.ok && capped.errors?.some((e) => /89 \+ 3 = 92 is over season 3's cap of 91/.test(e)));
+});
+
 test("use: an item you don't hold, or a player who isn't on your team, changes nothing", async () => {
   const ub = new FakeUb(0, STORE, OTA_HELD), db = new FakeDb();
   const notHeld = await consumeItem(deps(ub, db), useReq({ ubItemId: "u-bulk" }));

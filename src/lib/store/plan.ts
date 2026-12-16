@@ -3,13 +3,13 @@
 // change. Pure: no Discord, no database, no UnbelievaBoat. Prices come from the catalog (items.ts), the rules from rules.ts and
 // eligibility.ts; every allocation made here is re-checked with checkOtaUse before it is returned.
 //
-// An OTA's unused points are wasted (leftover). One OTA can be split across two players, but the calculator plans one player, so
-// the plan only reports the leftover. The search is exact: every useful count of each OTA kind is tried (increases are small), each
+// An OTA's unused points are leftover. One OTA can be split across two players: planOtas plans one player and reports the leftover,
+// and splitLeftover (below) gives some of it to a second player the member picks. The search is exact: every useful count of each OTA kind is tried (increases are small), each
 // candidate is tested with a small max-flow (points -> attributes, with each OTA's own per-attribute limit), and the best is picked by
 //   1. Tickets to buy (items already held cost nothing; carried "Extra OTA" items are held OTAs),
 //   2. the full price of the OTAs used (don't burn an expensive held one when a cheaper one does it),
 //   3. leftover points, 4. how many OTAs.
-import { DEV_RULES, OTA_RATING_KEY, eligiblePlayers, type PlayerInfo } from "./eligibility";
+import { DEV_RULES, OTA_RATING_KEY, cleanAdd, eligiblePlayers, type PlayerInfo } from "./eligibility";
 import type { HeldRow } from "./catalog";
 import { DEV_CAP_ITEMS, ITEM_BY_KEY } from "./items";
 import { OTA_ATTRIBUTES, OTA_RULES, checkOtaUse, isOffensiveLine, otaSeasonCap, type OtaKey } from "./rules";
@@ -29,11 +29,15 @@ export type PlanItem = {
   /** One the member holds already (nothing to buy). */
   fromHeld: boolean;
   add: Record<string, number>;
-  /** Points put on attributes. */
+  /** Points put on attributes (the planned player's). */
   points: number;
   /** Points of this OTA nobody uses. */
   leftover: number;
+  /** The second player's share of this OTA (splitLeftover). */
+  second?: SecondShare;
 };
+/** What a second player gets from one OTA. */
+export type SecondShare = { id: number; name: string; position: string; add: Record<string, number>; points: number };
 export type NotFromStore = { attr: string; points: number; reason: string };
 export type OtaPlan = {
   /** Held ones first. */
@@ -46,6 +50,8 @@ export type OtaPlan = {
   value: number;
   /** Points on the OTAs that nothing is put on. */
   leftover: number;
+  /** The second player the leftover goes to, and all the points they get (splitLeftover). */
+  second?: { id: number; name: string; position: string; add: Record<string, number>; points: number };
   /** The points being planned (after the season cap). */
   planned: Record<string, number>;
   notFromStore: NotFromStore[];
@@ -223,6 +229,86 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   };
 }
 
+// ---------- the leftover on a second player ----------
+
+/** The points of the plan's leftover a player at `position` could take: OL-OTA leftover is for offensive linemen only. */
+export function usableLeftover(plan: OtaPlan, position: string): number {
+  return plan.items.reduce((a, i) => a + (OTA_RULES[i.key].olOnly && !isOffensiveLine(position) ? 0 : i.leftover), 0);
+}
+
+/**
+ * Gives some of the plan's leftover to a second player (`b`), the way the rules allow: one OTA spread over two players, each rating at
+ * most the OTA's own per-attribute limit for that player. `a` is the planned player, `b` the second; both are as the store sees them,
+ * waiting uses already applied (applyPending), so the season's cap counts what is waiting for either of them. `wanted`: the points per
+ * rating `b` should get. Which OTA's leftover carries which points is worked out with the same flow as the plan itself (the OTAs with the
+ * most leftover first, so as few as possible are split). Every OTA that is shared is checked again with checkOtaUse, both players
+ * together. Whatever can't be done comes back as blockers on the plan; the plan is then returned with no second player.
+ */
+export function splitLeftover(plan: OtaPlan, a: PlayerInfo, b: PlayerInfo, wanted: Record<string, number>, season: number): OtaPlan {
+  const bad: string[] = [];
+  const refuse = (): OtaPlan => ({ ...plan, blockers: [...plan.blockers, ...bad] });
+  const who = b.name || "The second player";
+  if (a.id === b.id) { bad.push("Pick a different player for the leftover: this one is already in the plan."); return refuse(); }
+  const merged = cleanAdd(wanted), cap = otaSeasonCap(season);
+  const demandOf: Record<string, number> = {};
+  for (const [attr, pts] of Object.entries(merged)) {
+    if (!OTA_ATTRIBUTES[attr]) { bad.push(`${attr} (${who}) can't be raised with an OTA.`); continue; }
+    if (!Number.isInteger(pts) || pts < 1) { bad.push(`${attr} (${who}): points must be a whole number, 1 or more.`); continue; }
+    const now = b.ratings[attr];
+    if (typeof now !== "number" || !Number.isFinite(now)) { bad.push(`${attr} (${who}): the current rating isn't in the league data yet.`); continue; }
+    if (now + pts > cap) { bad.push(`${attr} (${who}): ${now} + ${pts} = ${now + pts} is over season ${season}'s cap of ${cap}${cap - now > 0 ? ` (most +${cap - now})` : " (already at the cap)"}.`); continue; }
+    demandOf[attr] = pts;
+  }
+  if (bad.length) return refuse();
+  const attrs = Object.keys(demandOf).sort();
+  const demand = attrs.map((x) => demandOf[x]);
+  const total = demand.reduce((x, y) => x + y, 0);
+  if (!total) return plan;
+
+  // the OTAs whose leftover b can take (an OL-OTA's only if b is an offensive lineman), most leftover first
+  const bins = plan.items.map((it, index) => ({ it, index })).filter(({ it }) => it.leftover > 0 && (!OTA_RULES[it.key].olOnly || isOffensiveLine(b.pos)))
+    .sort((x, y) => y.it.leftover - x.it.leftover || x.index - y.index);
+  const room = bins.reduce((x, { it }) => x + it.leftover, 0);
+  if (total > room) {
+    const olLeft = plan.items.reduce((x, it) => x + (OTA_RULES[it.key].olOnly ? it.leftover : 0), 0);
+    bad.push(`${who} can take ${room} of the leftover points, and ${total} were asked for${olLeft > 0 && !isOffensiveLine(b.pos) ? ` (${olLeft} of the leftover is on an OL-OTA, which is only for offensive linemen)` : ""}.`);
+    return refuse();
+  }
+  const flow = split(demand, bins.map(({ it }) => ({ points: it.leftover, per: OTA_RULES[it.key].perAttribute ?? it.leftover })));
+  if (!flow) {
+    bad.push(`Those points don't fit the leftover: each OTA puts at most +${Math.max(...bins.map(({ it }) => OTA_RULES[it.key].perAttribute ?? 0))} on one rating of a player (unless it's an XL), so spread them over more ratings or use fewer.`);
+    return refuse();
+  }
+  const shares = new Map<number, Record<string, number>>();
+  bins.forEach(({ index }, j) => {
+    const add: Record<string, number> = {};
+    attrs.forEach((x, ai) => { if (flow[j][ai] > 0) add[x] = flow[j][ai]; });
+    if (Object.keys(add).length) shares.set(index, add);
+  });
+
+  const items = plan.items.map((it, index): PlanItem => {
+    const add = shares.get(index);
+    if (!add) return it;
+    const points = Object.values(add).reduce((x, y) => x + y, 0);
+    return { ...it, leftover: it.leftover - points, second: { id: b.id, name: b.name, position: b.pos, add, points } };
+  });
+  // the rules have the last word: both players together, on each OTA that is shared
+  const errors: string[] = [];
+  items.forEach((it) => {
+    if (!it.second) return;
+    for (const e of checkOtaUse(it.key, season, [
+      { playerId: String(a.id), playerName: a.name || undefined, position: a.pos, ratings: a.ratings, add: it.add },
+      { playerId: String(b.id), playerName: b.name || undefined, position: b.pos, ratings: b.ratings, add: it.second.add },
+    ])) errors.push(e);
+  });
+  return {
+    ...plan, items,
+    second: { id: b.id, name: b.name, position: b.pos, add: Object.fromEntries(attrs.map((x) => [x, demandOf[x]])), points: total },
+    leftover: items.reduce((x, i) => x + i.leftover, 0),
+    blockers: [...plan.blockers, ...errors],
+  };
+}
+
 // ---------- dev trait ----------
 
 export type DevStep = { key: string; label: string; price: number; from: number; to: number; fromHeld: boolean };
@@ -286,6 +372,8 @@ export type RunStep = {
   ubItemId: string | null;
   /** OTA: points per attribute. */
   add?: Record<string, number>;
+  /** OTA: the second player this one is shared with, and their points per attribute. */
+  second?: { id: number; name: string; add: Record<string, number> };
 };
 
 /**
@@ -301,15 +389,15 @@ export function runSteps(ota: PlanItem[], dev: DevStep[], held: HeldRow[], ubIds
     r.qty--;
     return r.itemId;
   };
-  const make = (kind: RunStep["kind"], key: string, label: string, price: number, fromHeld: boolean, add?: Record<string, number>): RunStep => {
+  const make = (kind: RunStep["kind"], key: string, label: string, price: number, fromHeld: boolean, add?: Record<string, number>, second?: SecondShare): RunStep => {
     const own = fromHeld ? take(key) : null;
     const buy = own == null;
     const id = own ?? ubIds[key] ?? null;
     if (buy && !id) missing.push(label);
-    return { kind, key, label, price, buy, ubItemId: id, ...(add ? { add } : {}) };
+    return { kind, key, label, price, buy, ubItemId: id, ...(add ? { add } : {}), ...(second ? { second: { id: second.id, name: second.name, add: second.add } } : {}) };
   };
   const steps = [
-    ...ota.map((i) => make("ota", i.key, i.label, i.price, i.fromHeld, i.add)),
+    ...ota.map((i) => make("ota", i.key, i.label, i.price, i.fromHeld, i.add, i.second)),
     ...dev.map((d) => make("dev", d.key, d.label, d.price, d.fromHeld)),
   ];
   return { steps, missing: [...new Set(missing)] };
@@ -329,7 +417,7 @@ export function heldCounts(held: HeldRow[]): Record<string, number> {
 export type Run = { sig: string; /** Which run this is: the dialog remounts for each new one. */ n: number; ids: { buy: string; use: string }[]; bought: Set<number>; done: Set<number>; /** A tap is working through the steps. */ busy: boolean };
 
 /** Same plan for the same player: the same run. */
-export const runSignature = (playerId: number, steps: RunStep[]): string => JSON.stringify([playerId, steps.map((s) => [s.kind, s.key, s.buy, s.ubItemId, s.add])]);
+export const runSignature = (playerId: number, steps: RunStep[]): string => JSON.stringify([playerId, steps.map((s) => [s.kind, s.key, s.buy, s.ubItemId, s.add, s.second ? [s.second.id, s.second.add] : null])]);
 
 /** Every step is done: the run is over and can't be reused. */
 export const runFinished = (run: Run, stepCount: number): boolean => stepCount > 0 && run.done.size >= stepCount;

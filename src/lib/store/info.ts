@@ -82,7 +82,7 @@ export function guideText(l: GuideLinks): string {
     "",
     "**Buying and using**",
     `• On the site: the Store page ${site}. OTAs are best done in the archetype calculator ${calc} (tick Store rules).`,
-    "• In Discord: `/store buy`, `/store use` and `/store inventory` (link your account with `/connect` first). OTAs are done on the site.",
+    "• In Discord: `/store buy`, `/store use` and `/store inventory` (link your account with `/connect` first). For an OTA, `/store use` takes `ratings` (like `AWR+4 MCV+3`) and, to share it, `player2` and `ratings2`.",
     "• A use is recorded and waits for an admin to apply it in Madden.",
     `• ${ch(l.trackerId, "store-tracker")} shows everyone's counts; ${ch(l.purchasesId, "store-purchases")} announces each purchase and use.`,
   ].join("\n");

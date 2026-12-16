@@ -4,14 +4,16 @@
 // buys and uses them in order for a player on the member's own team. Money only moves through the store's own buy and use routes
 // (src/app/api/leagues/[slug]/store/...), one request at a time; this page never talks to UnbelievaBoat. The planning is pure
 // (src/lib/store/plan.ts, tested); the server checks every use again and has the last word.
+// An OTA's leftover points can go to a second player of the member's own team (the rules let one OTA be spread over two players, each
+// with the OTA's own limit per rating): the member picks the player and the ratings, plan.ts splitLeftover places them on the OTAs.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RATING_KEYS } from "@/lib/league/ratings";
 import { toast } from "@/components/league/Toaster";
-import { Problems, Sheet, fmt, newId, post, type Reply } from "@/components/league/store/StoreClient";
+import { PlayerBlock, Problems, Sheet, addOf, fmt, newId, post, type Pick, type Reply } from "@/components/league/store/StoreClient";
 import { DEV_NAMES } from "@/lib/store/eligibility";
 import { DEV_CAP_ITEMS } from "@/lib/store/items";
-import { heldCounts, increasesFromRatings, openRun, planDev, planOtas, runSignature, runSteps, type Run, type RunStep } from "@/lib/store/plan";
-import { OTA_ATTRIBUTES } from "@/lib/store/rules";
+import { heldCounts, increasesFromRatings, openRun, planDev, planOtas, runSignature, runSteps, splitLeftover, usableLeftover, type Run, type RunStep } from "@/lib/store/plan";
+import { OTA_ATTRIBUTES, OTA_RULES } from "@/lib/store/rules";
 import type { CalcMine, CalcMineReply, CalcStore } from "@/lib/store/site";
 import type { CalcPlayer } from "./ArchetypeTool";
 
@@ -74,21 +76,26 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   const [dlg, setDlg] = useState<{ run: Run; steps: RunStep[] } | null>(null);
   const runRef = useRef<Run | null>(null); // the run of the last tap, until it finishes
   const runCount = useRef(0);
+  // the leftover on a second player: null while the option is closed, else who and which ratings
+  const [other, setOther] = useState<Pick | null>(null);
 
   const calc = useMemo(() => {
     const { increases, lowered, covered } = increasesFromRatings({ keys: RATING_KEYS, target: ratings, original: p.ratings, current: mine.player.ratings, labels });
     const held = heldCounts(mine.held);
-    const ota = planOtas({ position: p.pos, ratings: mine.player.ratings, increases, season: store.season, held });
+    const base = planOtas({ position: p.pos, ratings: mine.player.ratings, increases, season: store.season, held });
+    // the second player (a teammate with ratings), and what the leftover does with them; with no leftover the option isn't offered
+    const second = other && other.id && base.leftover > 0 ? mine.teammates.find((t) => String(t.id) === other.id) : undefined;
+    const ota = second ? splitLeftover(base, mine.player, second, addOf(other!.rows), store.season) : base;
     // SS/XF upgrades are limited per season; on a season's first day the server may count one in the season before, so it isn't judged here
     const limit = mine.limits.find((l) => l.keys.includes(DEV_CAP_ITEMS[0]));
     const capLeft = limit && !mine.startDay ? Math.max(0, limit.limit - limit.used) : null;
     const wantDev = dev > p.dev ? Math.max(dev, mine.player.dev) : null;
     const devPlan = wantDev != null ? planDev({ player: mine.player, to: wantDev, held, capLeft, startDay: mine.startDay }) : null;
     const run = runSteps(ota.items, devPlan?.steps || [], mine.held, mine.ubIds);
-    return { ota, devPlan, run, lowered, covered, devCovered: dev > p.dev && dev <= mine.player.dev };
-  }, [ratings, p, mine, store.season, dev, labels]);
+    return { base, second, ota, devPlan, run, lowered, covered, devCovered: dev > p.dev && dev <= mine.player.dev };
+  }, [ratings, p, mine, store.season, dev, labels, other]);
 
-  const { ota, devPlan, run } = calc;
+  const { base, second, ota, devPlan, run } = calc;
   const cost = ota.cost + (devPlan?.cost ?? 0);
   const buys = run.steps.filter((s) => s.buy);
   const blockers: string[] = [];
@@ -106,10 +113,18 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
 
   // each OTA's points, with the rating going from where it was to where it ends up (OTAs run in this order)
   const running: Record<string, number> = { ...mine.player.ratings };
-  const otaLines = ota.items.map((it) => ({
-    it,
-    text: Object.entries(it.add).map(([a, n]) => { const from = running[a]; running[a] = (from ?? 0) + n; return `${OTA_ATTRIBUTES[a] || a} +${n}${typeof from === "number" ? ` (${from} → ${from + n})` : ""}`; }).join(", "),
-  }));
+  const runningSecond: Record<string, number> = { ...(second?.ratings ?? {}) };
+  const line = (r: Record<string, number>, add: Record<string, number>) =>
+    Object.entries(add).map(([a, n]) => { const from = r[a]; r[a] = (from ?? 0) + n; return `${OTA_ATTRIBUTES[a] || a} +${n}${typeof from === "number" ? ` (${from} → ${from + n})` : ""}`; }).join(", ");
+  const otaLines = ota.items.map((it) => ({ it, text: line(running, it.add), textSecond: it.second ? line(runningSecond, it.second.add) : "" }));
+
+  // the leftover on another player: how many of the points that player can take (an OL-OTA's only go to linemen), and how many are still free
+  const usable = second ? usableLeftover(base, second.pos) : base.leftover;
+  const given = other ? other.rows.reduce((a, r) => a + (Number(r.pts) || 0), 0) : 0;
+  const limits = [...new Set(base.items.filter((it) => it.leftover > 0).map((it) => OTA_RULES[it.key].perAttribute))];
+  const limitText = limits.every((l) => l == null) ? "no limit per rating" : `at most ${limits.filter((l): l is number => l != null).sort((a, b) => a - b).map((l) => `+${l}`).join(" or ")} on one rating for each OTA${limits.includes(null) ? " (the XL ones have no limit)" : ""}`;
+
+  const canShare = base.leftover > 0 && mine.teammates.length > 0 && !mine.blocked;
 
   const open = () => {
     // the same plan again after a finished run is a new run with new request ids; after an unfinished one it is the same run (a retry)
@@ -138,11 +153,16 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
       {empty && <p className="ac-path-msg">{calc.covered > 0 || calc.devCovered ? "Nothing more to buy: what the plan needs is already used." : "Nothing to buy yet. Apply a path above or change some ratings, and the store items it takes show up here."}</p>}
       {!empty && (
         <ul className="sp-list">
-          {otaLines.map(({ it, text }, i) => (
+          {otaLines.map(({ it, text, textSecond }, i) => (
             <li key={`o${i}`}>
               <div className="sp-main"><strong>{it.label}</strong><span className="tag">{it.fromHeld ? "you hold it" : `buy ${fmt(it.price)}`}</span></div>
-              <div className="small">{text}</div>
-              <div className="small muted">{it.points} of {it.points + it.leftover} points used{it.leftover ? `, ${it.leftover} wasted` : ""}</div>
+              {it.second ? (
+                <>
+                  <div className="small"><strong>{p.n}</strong>: {text}</div>
+                  <div className="small"><strong>{it.second.name}</strong>: {textSecond}</div>
+                </>
+              ) : <div className="small">{text}</div>}
+              <div className="small muted">{it.points + (it.second?.points ?? 0)} of {it.points + (it.second?.points ?? 0) + it.leftover} points used{it.leftover ? `, ${it.leftover} wasted` : ""}</div>
             </li>
           ))}
           {devPlan?.steps.map((s) => (
@@ -152,6 +172,23 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
             </li>
           ))}
         </ul>
+      )}
+      {!empty && canShare && (
+        <div className="sp-split">
+          {!other ? (
+            <button type="button" className="btn-link" onClick={() => setOther({ id: "", rows: [] })}>Use the leftover on another player</button>
+          ) : (
+            <>
+              <p className="muted small" style={{ margin: 0 }}>
+                {base.leftover} point{base.leftover === 1 ? "" : "s"} would be wasted. Give them to another player on your team: {limitText}, and nothing goes above season {store.season}&apos;s cap of {store.cap}.
+                {second && usable < base.leftover ? ` ${base.leftover - usable} of them are on an OL-OTA, which only offensive linemen can use.` : ""}{" "}
+                <strong className={given > usable ? "store-bad" : undefined}>{usable - given} left for {second ? second.name : "them"}.</strong>
+              </p>
+              <PlayerBlock index={1} pick={other} choices={mine.teammates} player={second} ota cap={store.cap}
+                onChange={setOther} onRemove={() => setOther(null)} />
+            </>
+          )}
+        </div>
       )}
       {!empty && (
         <dl className="store-sum">
@@ -217,7 +254,8 @@ function RunDialog({ slug, playerId, name, steps, run, balance, onClose, onChang
         run.bought.add(i);
       }
       mark(i, "using");
-      const r = await post(slug, "use", { ubItemId: s.ubItemId, requestId: id.use, players: [{ id: playerId, ...(s.add ? { add: s.add } : {}) }] });
+      // a shared OTA goes in one request with both players' points (the server checks them together)
+      const r = await post(slug, "use", { ubItemId: s.ubItemId, requestId: id.use, players: [{ id: playerId, ...(s.add ? { add: s.add } : {}) }, ...(s.second ? [{ id: s.second.id, add: s.second.add }] : [])] });
       if (!r.ok) return stop(i, r);
       run.done.add(i);
       mark(i, "done");
@@ -232,12 +270,13 @@ function RunDialog({ slug, playerId, name, steps, run, balance, onClose, onChang
   const boughtOnly = steps.filter((s, i) => run.bought.has(i) && !run.done.has(i)).map((s) => s.label);
   const todo = steps.filter((_, i) => !run.done.has(i)).map((s) => s.label);
   const started = run.bought.size > 0 || run.done.size > 0;
+  const secondNames = [...new Set(steps.flatMap((s) => (s.second ? [s.second.name] : [])))];
 
   return (
     <Sheet title="Buy and use" locked={busy} onClose={close}>
       <p>
         {finished ? <>All done for <strong>{name}</strong>. An admin applies it in Madden.</>
-          : <>These go on <strong>{name}</strong>, one at a time, in this order. Bought items are used right away. If one step fails, the rest are not done.</>}
+          : <>These go on <strong>{name}</strong>{secondNames.length ? <> and <strong>{secondNames.join(", ")}</strong></> : null}, one at a time, in this order. Bought items are used right away. If one step fails, the rest are not done.</>}
       </p>
       <ol className="sp-steps">
         {steps.map((s, i) => (
@@ -246,7 +285,8 @@ function RunDialog({ slug, playerId, name, steps, run, balance, onClose, onChang
               <strong>{s.label}</strong>
               <span className="small muted">{run.bought.has(i) || !s.buy ? "use" : `buy ${fmt(s.price)}, then use`}</span>
             </div>
-            <div className="small">{s.add ? Object.entries(s.add).map(([a, n]) => `${a} +${n}`).join(", ") : "dev trait up one step"}</div>
+            <div className="small">{s.add ? <>{s.second ? `${name}: ` : ""}{Object.entries(s.add).map(([a, n]) => `${a} +${n}`).join(", ")}</> : "dev trait up one step"}</div>
+            {s.second && <div className="small">{s.second.name}: {Object.entries(s.second.add).map(([a, n]) => `${a} +${n}`).join(", ")}</div>}
             <div className="small muted" aria-live="polite">{prog[i] === "buying" ? "Buying…" : prog[i] === "using" ? "Using…" : prog[i] === "done" ? "Done" : stopped?.at === i ? "Stopped here" : finished ? "" : "Waiting"}</div>
           </li>
         ))}
