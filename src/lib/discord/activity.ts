@@ -433,13 +433,35 @@ function displayName(st: ActivityState, ea: string): string {
   return st.admin?.names?.[ea.toLowerCase()] || sheetOf(st)?.rows.find((r) => r.ea && r.ea.toLowerCase() === ea.toLowerCase())?.name || ea;
 }
 
+/** A CPU right now by an admin's say-so (Admin → Activity). */
+const cpuNowOf = (st: ActivityState, d: LeagueData, t: Team, w: number) =>
+  (st.admin?.cpu || []).some((c) => c.team === t.abbr && c.year === d.season.year && w >= c.from && (c.to == null || w <= c.to));
+
+/** Whether the activity tracker counts a team as user-run right now: EA shows a user, or someone is named for it / was last seen
+ *  running it, and an admin hasn't made it a CPU. With no activity state, only EA's user counts. Never throws. */
+export function userRunTeam(st: ActivityState | null | undefined, d: LeagueData, t: Team): boolean {
+  if (!st) return Boolean(t.user);
+  const w = regWeek(wkOf(d.season.stage, d.season.week));
+  if (cpuNowOf(st, d, t, w)) return false;
+  return Boolean(t.user || ownerOf(st, t) || changeAt(st, t.abbr, st.season, w)?.name);
+}
+
+/** The name the activity tracker shows for a team's current user (its Users-list rename included), or null when the team isn't
+ *  user-run or there is no activity state. Used by the store tracker so both charts call a person the same thing. */
+export function teamUserName(st: ActivityState | null | undefined, d: LeagueData, t: Team): string | null {
+  if (!st || !userRunTeam(st, d, t)) return null;
+  try {
+    return personOf(st, d, t.id, t.user || ownerOf(st, t), wkOf(d.season.stage, d.season.week)).name || null;
+  } catch { return null; }
+}
+
 /** This season, one row per team (CPU teams included, with no counts). */
 function seasonRows(d: LeagueData, st: ActivityState): ActivityRow[] {
   const curWk = wkOf(d.season.stage, d.season.week), w = regWeek(curWk);
   const rows = d.teams.map((t) => {
     let played = 0, missed = 0;
     // a CPU right now by an admin's say-so, or a team with no user and no one named for it
-    const cpuNow = (st.admin?.cpu || []).some((c) => c.team === t.abbr && c.year === d.season.year && w >= c.from && (c.to == null || w <= c.to));
+    const cpuNow = cpuNowOf(st, d, t, w);
     const named = changeAt(st, t.abbr, st.season, w)?.name || st.seed?.teamNames?.[t.abbr];
     if (cpuNow || (!t.user && !named)) return { user: "CPU", team: t, teamAbbr: t.abbr, played, missed };
     // the team's current person (a name set for it, or its EA user); only that person's games of this team count here

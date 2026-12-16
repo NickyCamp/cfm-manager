@@ -5,12 +5,14 @@ import { DEV_CAP_ITEMS, EARLY_BUY_DAYS, ITEMS, ONE_PER_CYCLE, ONE_PER_SEASON, OT
 export type StoredPurchase = { discordUserId: string; itemKey: string; rawName: string; qty: number; amount: number; priceMismatch: boolean; boughtAt: string };
 
 /** A person who gets a row even with no purchases (a team's user with a linked Discord). */
-export type Member = { discordId: string; name: string; teamAbbr?: string };
+export type Member = { discordId: string; name: string; teamAbbr?: string; /** No longer in the server (Discord said 404). */ former?: boolean };
 
 export type ReportRow = {
   discordId: string;
   name: string;
   teamAbbr?: string;
+  /** Left the server: listed last. */
+  former?: boolean;
   /** This season's units per item key (plus "other"). */
   counts: Record<string, number>;
   /** Keys whose count includes a price-mismatch line. */
@@ -78,6 +80,16 @@ export function placePurchases(starts: string[], purchases: StoredPurchase[]): P
   return out;
 }
 
+/** How the chart reads, like the activity chart: people on a team first (by team abbr), then buyers with no team (most Tickets spent),
+ *  then people who left the server. */
+export function compareRows(a: ReportRow, b: ReportRow): number {
+  const group = (r: ReportRow) => (r.teamAbbr ? 0 : r.former ? 2 : 1);
+  const name = (r: ReportRow) => r.name || r.discordId;
+  return group(a) - group(b)
+    || (group(a) === 0 ? a.teamAbbr!.localeCompare(b.teamAbbr!) : b.tickets - a.tickets)
+    || name(a).localeCompare(name(b)) || a.discordId.localeCompare(b.discordId);
+}
+
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
 /** Counts for season `season` (1-based), with the rule flags. `purchases` must be every purchase of the league (the cycle rule looks at all seasons up to this one). */
@@ -85,12 +97,12 @@ export function buildReport(season: number, starts: string[], purchases: StoredP
   const mine = placePurchases(starts, purchases).filter((p) => p.season === season);
   const through = purchases.filter((p) => { const s = seasonOf(p.boughtAt, starts); return s >= 1 && s <= season; });
   const rows = new Map<string, ReportRow>();
-  const row = (id: string, name?: string, team?: string): ReportRow => {
+  const row = (id: string, name?: string, team?: string, former?: boolean): ReportRow => {
     let r = rows.get(id);
-    if (!r) { r = { discordId: id, name: name || "", teamAbbr: team, counts: {}, mismatch: [], over: [], tickets: 0 }; rows.set(id, r); }
+    if (!r) { r = { discordId: id, name: name || "", teamAbbr: team, ...(former ? { former: true } : {}), counts: {}, mismatch: [], over: [], tickets: 0 }; rows.set(id, r); }
     return r;
   };
-  for (const m of members) row(m.discordId, m.name, m.teamAbbr);
+  for (const m of members) row(m.discordId, m.name, m.teamAbbr, m.former);
   const other = new Map<string, number>();
   const mismatches: Report["mismatches"] = [];
   const movedIn: { p: Placed }[] = [];
@@ -128,8 +140,7 @@ export function buildReport(season: number, starts: string[], purchases: StoredP
     }
   }
 
-  // buyers first (most Tickets spent), then the rest by team
-  const list = [...rows.values()].sort((a, b) => b.tickets - a.tickets || (a.teamAbbr || "~").localeCompare(b.teamAbbr || "~") || label(a).localeCompare(label(b)));
+  const list = [...rows.values()].sort(compareRows);
   return {
     season, rows: list, breaches,
     other: [...other].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, lines]) => ({ name, lines })),

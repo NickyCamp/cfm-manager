@@ -7,6 +7,9 @@ import { DEFAULT_SEASON_STARTS, EARLY_BUY_DAYS, ITEMS, ITEM_BY_KEY } from "../sr
 import { easternMidnight } from "../src/lib/store/time";
 import { matchItem, maxSnowflake, parseAmount, parsePurchase, quantityOf, snowflakeAt, type LogMessage, type Purchase } from "../src/lib/store/parse";
 import { buildReport, placePurchases, seasonOf, type StoredPurchase } from "../src/lib/store/report";
+import { assignTeams, nameMembers, rosterHash, type MemberInfo } from "../src/lib/store/roster";
+import { teamUserName, userRunTeam, type ActivityState } from "../src/lib/discord/activity";
+import type { LeagueData, Team } from "../src/lib/league/types";
 import { insertPurchases, isMissingTable } from "../src/lib/store/db";
 import { _test as tracker } from "../src/lib/discord/storeTracker";
 import { footerLines } from "../src/lib/discord/storeTrackerImage";
@@ -523,4 +526,119 @@ test("the chart draws to a PNG: current and final", async () => {
     assert.ok(png.readUInt32BE(16) > 1500, "wide enough for every item column");
   }
   assert.match(tracker.chartText(report, false, "Dec 16"), /Season 3 store purchases/);
+});
+
+// ---------- who the rows are: teams, names, order ----------
+const ID = (n: number) => `1000000000000001${String(n).padStart(2, "0")}`;
+const roleFor = new Map([["NYG", "R-NYG"], ["DAL", "R-DAL"], ["PHI", "R-PHI"]]);
+const userTeams = new Set(["NYG", "DAL"]); // PHI is a CPU team
+const base = { linked: new Map<string, string>(), userTeams, roleOfTeam: roleFor, rolesOf: new Map<string, string[]>() };
+
+test("roster: a linked account gives the team; a link beats a role, and a role can't take a linked team", () => {
+  const linked = new Map([["NYG", ID(1)]]);
+  const rolesOf = new Map([[ID(1), ["R-DAL"]], [ID(2), ["R-NYG"]], [ID(3), ["R-DAL"]]]);
+  const out = assignTeams({ ...base, linked, rolesOf });
+  assert.equal(out.get(ID(1)), "NYG", "the link wins over the member's DAL role");
+  assert.equal(out.get(ID(2)), undefined, "NYG is already claimed by the link, so a role holder doesn't get it too");
+  assert.equal(out.get(ID(3)), "DAL");
+});
+
+test("roster: a role counts only when it is the member's one team role and the team is user-run", () => {
+  const rolesOf = new Map([
+    [ID(1), ["R-NYG", "R-DAL"]],        // two team roles: no guess
+    [ID(2), ["R-PHI"]],                 // a CPU team's role
+    [ID(3), ["R-OTHER", "R-NYG"]],      // a non-team role beside one team role is fine
+    [ID(4), ["R-OTHER"]],
+    [ID(5), []],
+  ]);
+  const out = assignTeams({ ...base, rolesOf });
+  assert.deepEqual([...out], [[ID(3), "NYG"]]);
+});
+
+test("roster: two role holders for one team (and no link) give it to neither; a team is never claimed twice", () => {
+  const out = assignTeams({ ...base, rolesOf: new Map([[ID(1), ["R-DAL"]], [ID(2), ["R-DAL"]], [ID(3), ["R-NYG"]]]) });
+  assert.deepEqual([...out], [[ID(3), "NYG"]]);
+  // one id linked to two teams keeps one; the other team isn't handed to a role holder
+  const two = assignTeams({ ...base, linked: new Map([["DAL", ID(1)], ["NYG", ID(1)]]), rolesOf: new Map([[ID(2), ["R-NYG"]]]) });
+  assert.deepEqual([...two], [[ID(1), "DAL"]]);
+  assert.equal(new Set(two.values()).size, two.size);
+  // nothing known: nothing breaks
+  assert.equal(assignTeams({ ...base, roleOfTeam: new Map() }).size, 0);
+});
+
+const info = (o: Record<string, Partial<MemberInfo>>) => new Map<string, MemberInfo>(Object.entries(o).map(([id, v]) => [id, { roles: [] as string[], ...v }]));
+
+test("names: a team's user shows the activity tracker's name; otherwise the Discord name; the left are marked", () => {
+  const ids = [ID(1), ID(2), ID(3), ID(4), ID(5), ID(6)];
+  const m = nameMembers({
+    ids,
+    info: info({ [ID(1)]: { name: "disc one" }, [ID(2)]: { name: "disc two" }, [ID(3)]: { name: "Buyer Three" }, [ID(4)]: { gone: true }, [ID(5)]: { gone: true }, [ID(6)]: {} }),
+    teamOf: new Map([[ID(1), "NYG"], [ID(2), "DAL"]]),
+    teamName: (a) => (a === "NYG" ? "Pat" : null),
+    cached: { [ID(4)]: "Old Name", [ID(6)]: "Cached Six" },
+  });
+  const by = (id: string) => m.find((x) => x.discordId === id)!;
+  assert.deepEqual(by(ID(1)), { discordId: ID(1), name: "Pat", teamAbbr: "NYG" });
+  assert.equal(by(ID(2)).name, "disc two", "no activity name: the Discord name");
+  assert.equal(by(ID(2)).teamAbbr, "DAL");
+  assert.deepEqual(by(ID(3)), { discordId: ID(3), name: "Buyer Three" });
+  assert.deepEqual(by(ID(4)), { discordId: ID(4), name: "Old Name (left)", former: true });
+  assert.deepEqual(by(ID(5)), { discordId: ID(5), name: "Former member", former: true });
+  assert.equal(by(ID(6)).name, "Cached Six", "a failed lookup keeps the last name seen");
+  assert.equal(nameMembers({ ids: [ID(7)], info: new Map(), teamOf: new Map(), teamName: () => null })[0].name, "Unknown member");
+});
+
+test("rows are ordered: teams by abbr, then no-team buyers by Tickets, then the left; breaches use the same names", () => {
+  const ps = [bought("ota", 3, 1, { user: ID(1) }), bought("ota", 3, 3, { user: ID(2) }), bought("ota", 3, 2, { user: ID(3) }), bought("steroid", 3, 2, { user: ID(4) })];
+  const members = [
+    { discordId: ID(4), name: "Old Name (left)", former: true }, { discordId: ID(3), name: "Zed" }, { discordId: ID(2), name: "Amy" },
+    { discordId: ID(1), name: "Pat", teamAbbr: "NYG" }, { discordId: ID(5), name: "Quiet", teamAbbr: "DAL" },
+  ];
+  const r = buildReport(3, S, ps, members);
+  assert.deepEqual(r.rows.map((x) => x.discordId), [ID(5), ID(1), ID(2), ID(3), ID(4)], "DAL (no buys) before NYG, then Amy (45k) before Zed (30k), then the left");
+  assert.match(r.breaches[0], /^Old Name \(left\): 2 x Steroid/);
+});
+
+test("roster hash: changes with a name, a team or leaving; not with order", () => {
+  const a = [{ discordId: ID(1), name: "Pat", teamAbbr: "NYG" }, { discordId: ID(2), name: "Amy" }];
+  assert.equal(rosterHash(a), rosterHash([...a].reverse()));
+  assert.notEqual(rosterHash(a), rosterHash([{ ...a[0], name: "Patrick" }, a[1]]));
+  assert.notEqual(rosterHash(a), rosterHash([a[0], { ...a[1], teamAbbr: "DAL" }]));
+  assert.notEqual(rosterHash(a), rosterHash([a[0], { ...a[1], former: true }]));
+});
+
+test("old charts are all redrawn once for the new names (edits their messages), then not again", () => {
+  const now = new Date("2026-12-16T12:00:00.000Z");
+  const st = { ...trackerState(), charts: { "1": { messageId: "a", final: true }, "2": { messageId: "b", final: true }, "3": { messageId: "c" } } as Record<string, { messageId: string; final?: boolean }>, dirty: [] as number[] } as ReturnType<typeof trackerState> & { dirty: number[]; rosterV?: number };
+  assert.equal(tracker.applyRosterVersion(st, now), true);
+  assert.deepEqual(tracker.chartsToDraw(st, now), [{ n: 1, final: true }, { n: 2, final: true }, { n: 3, final: false }]);
+  assert.equal(st.charts["1"].messageId, "a", "the existing message ids are kept, so the redraw is an edit, not a second post");
+  assert.equal(st.rosterV, tracker.ROSTER_VERSION);
+  st.dirty = [];
+  assert.equal(tracker.applyRosterVersion(st, now), false);
+  assert.deepEqual(tracker.chartsToDraw(st, now), []);
+});
+
+// ---------- the activity tracker's names ----------
+const team = (id: number, abbr: string, user?: string): Team => ({ id, abbr, name: abbr, city: abbr, user } as unknown as Team);
+const league = (teams: Team[]) => ({ teams, season: { year: 2030, stage: 1, week: 4 } } as unknown as LeagueData);
+const act = (o: Partial<ActivityState> = {}): ActivityState => ({ categoryId: "c", channelId: "c", season: 2030, start: "1:0", games: {}, wrapped: [], ...o });
+
+test("teamUserName: the activity tracker's name for a team's user (rename, set name, owner), null for CPU teams or no state", () => {
+  const d = league([team(1, "NYG", "gt_one"), team(2, "DAL"), team(3, "PHI"), team(4, "SEA", "gt_four")]);
+  const st = act({
+    seed: { seasons: [], gamesPerSeason: 17, rows: [], teamNames: { DAL: "Dana" } },
+    owners: { "3": "gt_three" },
+    admin: { display: { gt_one: "Pat" }, cpu: [{ team: "SEA", year: 2030, from: 0, at: "", by: "" }] },
+  });
+  const t = (abbr: string) => d.teams.find((x) => x.abbr === abbr)!;
+  assert.equal(teamUserName(st, d, t("NYG")), "Pat", "the admin's rename");
+  assert.equal(teamUserName(st, d, t("DAL")), "Dana", "a name set for the team while EA shows a CPU");
+  assert.equal(teamUserName(st, d, t("PHI")), "gt_three", "last seen user while EA shows a CPU");
+  assert.equal(userRunTeam(st, d, t("SEA")), false, "an admin made it a CPU");
+  assert.equal(teamUserName(st, d, t("SEA")), null);
+  assert.equal(teamUserName(null, d, t("NYG")), null, "no activity state: the caller falls back to the Discord name");
+  assert.equal(userRunTeam(null, d, t("NYG")), true);
+  assert.equal(userRunTeam(null, d, t("DAL")), false);
+  assert.equal(teamUserName(act(), d, t("DAL")), null);
 });
