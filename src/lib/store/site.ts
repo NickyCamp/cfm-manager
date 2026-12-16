@@ -5,7 +5,8 @@ import { currentUser } from "@/lib/supabase/server";
 import { getLeagueData } from "@/lib/league/load";
 import { getMyTeam } from "@/lib/league/myTeam";
 import { RATING_KEYS } from "@/lib/league/ratings";
-import { isMember } from "@/lib/marketStore";
+import { isCommissioner, isMember } from "@/lib/marketStore";
+import { supabaseAdmin } from "@/lib/supabase/server";
 import { discordOf, leagueBySlug, type LinkedLeague } from "@/lib/discord/links";
 import { discordOfUser, ticketsConfig, UB_AUTHORIZE_URL, type TicketsConfig } from "@/lib/tickets";
 import type { Player } from "@/lib/league/types";
@@ -80,7 +81,28 @@ export type StoreView = {
   /** Things that went wrong loading, in plain words. */
   problems: string[];
 };
-export type StorePage = { state: "off" | "signin" | "notMember" | "nolink" } | { state: "ready"; view: StoreView };
+/** A purchase or use an admin has to look at (needs_review): still in progress, or its outcome is unknown. */
+export type ReviewRow = { kind: "purchase" | "use"; at: string; who: string; item: string; requestId: string; note: string };
+export type StorePage = { state: "off" | "signin" | "notMember" | "nolink" } | { state: "ready"; view: StoreView; /** For league admins only. null: the lists couldn't be read. */ review?: ReviewRow[] | null };
+
+/** Rows marked needs_review, newest first (at most 100 of each kind). A read-only list until the admin queue exists. */
+async function loadReview(setup: Setup): Promise<ReviewRow[] | null> {
+  const db = supabaseAdmin();
+  const names = (setup.lg.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
+  const [p, u] = await Promise.all([
+    db.from("store_purchases").select("message_id, discord_user_id, item_key, raw_name, bought_at, review_note").eq("league_id", setup.lg.id).eq("needs_review", true).order("bought_at", { ascending: false }).limit(100),
+    db.from("store_uses").select("message_id, discord_user_id, item_key, raw_name, used_at, review_note").eq("league_id", setup.lg.id).eq("needs_review", true).order("used_at", { ascending: false }).limit(100),
+  ]);
+  if (p.error || u.error) return null;
+  const label = (key: string, raw: string) => ITEMS.find((i) => i.key === key)?.label || raw;
+  const who = (id: string) => names[id] || id;
+  const request = (messageId: string) => messageId.replace(/^site:/, "");
+  const rows: ReviewRow[] = [
+    ...(p.data || []).map((r) => ({ kind: "purchase" as const, at: String(r.bought_at), who: who(String(r.discord_user_id)), item: label(String(r.item_key), String(r.raw_name)), requestId: request(String(r.message_id)), note: String(r.review_note || "") })),
+    ...(u.data || []).map((r) => ({ kind: "use" as const, at: String(r.used_at), who: who(String(r.discord_user_id)), item: label(String(r.item_key), String(r.raw_name)), requestId: request(String(r.message_id)), note: String(r.review_note || "") })),
+  ];
+  return rows.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
 
 type Settled<T> = { ok: true; v: T } | { ok: false; e: unknown };
 const settle = <T,>(p: Promise<T>): Promise<Settled<T>> => p.then((v) => ({ ok: true as const, v }), (e) => ({ ok: false as const, e }));
@@ -143,8 +165,10 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
 
   const wantsRatings = held.some((h) => kindOfUse(h.key) === "ota");
   const roster = await ownRoster(slug, wantsRatings);
+  const review = await isCommissioner(setup.lg.id, who.userId).catch(() => false) ? await loadReview(setup).catch(() => null) : undefined;
   return {
     state: "ready",
+    ...(review !== undefined ? { review } : {}),
     view: {
       season, field: setup.cfg.field, balance, team: roster.team ? { abbr: roster.team.abbr, name: roster.team.name } : null,
       held: held.map((h) => ({ ...h, label: ITEMS.find((i) => i.key === h.key)?.label || h.name, kind: kindOfUse(h.key) })),

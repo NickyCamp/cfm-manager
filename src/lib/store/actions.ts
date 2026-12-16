@@ -33,8 +33,12 @@ export type BuyDone = { ok: true; item: string; price: number; /** Tickets after
 export type UseDone = { ok: true; item: string; details: UseDetails };
 
 /** A site purchase or use row (store_purchases / store_uses columns, camelCased). */
-export type PurchaseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; amount: number; boughtAt: string };
-export type UseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; carried: boolean; usedAt: string; details: UseDetails; status: "pending" };
+export type PurchaseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; amount: number; boughtAt: string; needsReview: boolean; reviewNote: string | null };
+export type UseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; carried: boolean; usedAt: string; details: UseDetails; status: "pending"; needsReview: boolean; reviewNote: string | null };
+
+/** A row is written flagged "in progress" and unflagged only once the request is confirmed done: a function that is killed or times out
+ *  half-way (after the charge, say) leaves a row an admin can find, never a silent one. */
+const inProgress = (requestId: string) => ({ needsReview: true, reviewNote: `request in progress (${requestId})` });
 
 /** The database side. Methods throw StoreUnavailable when a table (or a migration 0019 column) isn't there. */
 export type StoreDb = {
@@ -49,6 +53,8 @@ export type StoreDb = {
   exists(kind: "purchase" | "use", messageId: string): Promise<boolean>;
   /** True when the row is gone. Only called when it is certain nothing moved in UnbelievaBoat. */
   drop(kind: "purchase" | "use", messageId: string): Promise<boolean>;
+  /** Clears the "in progress" mark once the request is confirmed done. False when it couldn't. */
+  clearFlag(kind: "purchase" | "use", messageId: string): Promise<boolean>;
   /** Marks the row for an admin (needs_review, with a note). False when it couldn't (the columns aren't there yet, or a database error). */
   flag(kind: "purchase" | "use", messageId: string, note: string): Promise<boolean>;
   /** This member's lock (store_locks): "busy" while another request holds it. Throws StoreUnavailable without the table: no lock, no store. */
@@ -124,6 +130,10 @@ async function flagRow(deps: Deps, kind: "purchase" | "use", messageId: string, 
   const marked = await deps.db.flag(kind, messageId, note).catch(() => false);
   deps.log?.(`store: NEEDS AN ADMIN, ${kind} request ${requestId}: ${note}${marked ? "" : " (the row couldn't be marked; this log line is the only flag)"}`);
 }
+/** The request is confirmed done: the "in progress" mark comes off. A mark that can't be cleared is only logged: the row stays listed for an admin. */
+async function confirmed(deps: Deps, kind: "purchase" | "use", messageId: string, requestId: string) {
+  if (!(await deps.db.clearFlag(kind, messageId).catch(() => false))) deps.log?.(`store: ${kind} request ${requestId} is done but its "in progress" mark couldn't be cleared; it stays listed for an admin`);
+}
 /** Removes a row after a clear refusal, when nothing moved. A row that can't be removed is flagged instead. */
 async function dropRow(deps: Deps, kind: "purchase" | "use", messageId: string, requestId: string, note: string) {
   if (!(await deps.db.drop(kind, messageId).catch(() => false))) await flagRow(deps, kind, messageId, requestId, `${note}; the row couldn't be removed`);
@@ -171,7 +181,7 @@ export async function buyItem(deps: Deps, req: { discordId: string; itemKey: str
 
       // the purchase row first: a second tap with the same request id stops here, before any Tickets move
       const at = deps.now().toISOString();
-      const row: PurchaseRow = { messageId, discordUserId: req.discordId, itemKey: req.itemKey, rawName: ubItem.name, qty: 1, amount: item.price, boughtAt: at };
+      const row: PurchaseRow = { messageId, discordUserId: req.discordId, itemKey: req.itemKey, rawName: ubItem.name, qty: 1, amount: item.price, boughtAt: at, ...inProgress(rid) };
       if ((await db.addPurchase(row)) === "duplicate") return fail("duplicate", "That purchase was already sent. Reload the page to see where it stands.");
       deps.log?.(`store: buying ${req.itemKey} for ${req.discordId}, request ${rid}: price ${item.price}, balance ${bal}`);
 
@@ -220,6 +230,7 @@ export async function buyItem(deps: Deps, req: { discordId: string; itemKey: str
           return adminFail(r === "unknown" ? "unconfirmed" : "refund_failed", "Your Tickets were taken but the item couldn't be added.", rid);
         }
       }
+      await confirmed(deps, "purchase", messageId, rid);
       await record(deps, "purchase", at);
       return { ok: true, item: item.label, price: item.price, balance: after ?? (await ub.balance(req.discordId).catch(() => undefined)) };
     } catch (e) {
@@ -261,7 +272,7 @@ export async function consumeItem(deps: Deps, req: UseInput): Promise<UseDone | 
       if (limit) return fail("limit", limit);
 
       const at = now.toISOString();
-      const useRow: UseRow = { messageId, discordUserId: req.discordId, itemKey: row.key, rawName: row.name, qty: 1, carried: row.carried, usedAt: at, details: check.details, status: "pending" };
+      const useRow: UseRow = { messageId, discordUserId: req.discordId, itemKey: row.key, rawName: row.name, qty: 1, carried: row.carried, usedAt: at, details: check.details, status: "pending", ...inProgress(rid) };
       if ((await db.addUse(useRow)) === "duplicate") return fail("duplicate", "That use was already sent. Reload the page to see where it stands.");
       deps.log?.(`store: using ${row.key} for ${req.discordId}, request ${rid}: held ${row.qty}`);
 
@@ -281,6 +292,7 @@ export async function consumeItem(deps: Deps, req: UseInput): Promise<UseDone | 
       // it should be exactly one fewer; more means UnbelievaBoat read the quantity differently than we sent it
       if (now2 == null) now2 = await ub.inventory(req.discordId).then((i) => qtyIn(i, req.ubItemId)).catch(() => null);
       if (now2 != null && had - now2 !== 1) await flagRow(deps, "use", messageId, rid, `held ${had} before and ${now2} after using one ${row.name}`);
+      else await confirmed(deps, "use", messageId, rid);
       await record(deps, "use", at);
       return { ok: true, item: ITEM_BY_KEY.get(row.key)?.label || row.name, details: check.details };
     } catch (e) {

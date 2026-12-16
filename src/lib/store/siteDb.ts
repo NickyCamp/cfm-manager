@@ -1,5 +1,5 @@
 // The database side of the site's store (StoreDb in actions.ts): store_purchases (migration 0017) and store_uses (0018, and 0019's
-// status column for uses made on the site). Service role only. A missing table or column is reported as "unavailable", never a crash.
+// status column for uses made on the site, needs_review columns and the store_locks table). Service role only. A missing table or column is reported as "unavailable", never a crash.
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { loadPurchases, loadUses, isMissingTable } from "./db";
 import type { PendingUse, UseDetails } from "./eligibility";
@@ -26,13 +26,20 @@ export async function siteUsesReady(): Promise<boolean> {
 }
 
 let locksReadyAt = 0, locksReady = false;
-/** Has migration 0019 been run (the store_locks table)? Without it nothing can be bought or used. */
+/** Is everything migration 0019 gives the buy and use flows there: the store_locks table and the needs_review columns on both tables? A
+ *  half-applied migration must not let a purchase run that couldn't be flagged. Remembered for a minute when yes, 15 seconds when no. */
 export async function siteLocksReady(): Promise<boolean> {
   if (Date.now() - locksReadyAt < (locksReady ? 60_000 : 15_000)) return locksReady;
-  const { error } = await supabaseAdmin().from("store_locks").select("discord_user_id", { head: true, count: "exact" }).limit(1);
+  const db = supabaseAdmin();
+  const probes = await Promise.all([
+    db.from("store_locks").select("discord_user_id", { head: true, count: "exact" }).limit(1),
+    db.from("store_purchases").select("needs_review", { head: true, count: "exact" }).limit(1),
+    db.from("store_uses").select("needs_review", { head: true, count: "exact" }).limit(1),
+  ]);
+  const error = probes.map((p) => p.error).find(Boolean) ?? null;
   locksReady = !error;
   locksReadyAt = Date.now();
-  if (error && !isMissingTable(error)) sayOnce(`store: couldn't check the store_locks table: ${error.message}`);
+  if (error && !isMissingTable(error) && !isMissingColumn(error)) sayOnce(`store: couldn't check migration 0019's tables: ${error.message}`);
   return locksReady;
 }
 
@@ -89,7 +96,7 @@ export function siteDb(leagueId: string): StoreDb {
     async addPurchase(row: PurchaseRow) {
       const { error } = await db().from("store_purchases").insert({
         league_id: leagueId, message_id: row.messageId, discord_user_id: row.discordUserId, item_key: row.itemKey, raw_name: row.rawName,
-        qty: row.qty, amount: row.amount, price_mismatch: false, bought_at: row.boughtAt,
+        qty: row.qty, amount: row.amount, price_mismatch: false, bought_at: row.boughtAt, needs_review: row.needsReview, review_note: row.reviewNote,
       });
       if (!error) return "ok";
       if (error.code === "23505") return "duplicate";
@@ -98,7 +105,7 @@ export function siteDb(leagueId: string): StoreDb {
     async addUse(row: UseRow) {
       const { error } = await db().from("store_uses").insert({
         league_id: leagueId, message_id: row.messageId, discord_user_id: row.discordUserId, item_key: row.itemKey, raw_name: row.rawName,
-        qty: row.qty, carried: row.carried, used_at: row.usedAt, source: "site", details: row.details, status: row.status,
+        qty: row.qty, carried: row.carried, used_at: row.usedAt, source: "site", details: row.details, status: row.status, needs_review: row.needsReview, review_note: row.reviewNote,
       });
       if (!error) return "ok";
       if (error.code === "23505") return "duplicate";
@@ -112,6 +119,10 @@ export function siteDb(leagueId: string): StoreDb {
     async drop(kind, messageId) {
       const { error } = await db().from(kind === "purchase" ? "store_purchases" : "store_uses").delete().eq("league_id", leagueId).eq("message_id", messageId);
       if (error) console.error(`store: couldn't remove the ${kind} row ${messageId}: ${error.message}`);
+      return !error;
+    },
+    async clearFlag(kind, messageId) {
+      const { error } = await db().from(kind === "purchase" ? "store_purchases" : "store_uses").update({ needs_review: false, review_note: null }).eq("league_id", leagueId).eq("message_id", messageId);
       return !error;
     },
     async flag(kind, messageId, note) {

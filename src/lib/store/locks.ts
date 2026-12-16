@@ -3,8 +3,9 @@
 // A lock is a row keyed (league, member) with an expiry: it is taken by inserting, or by first clearing an expired one. A request that
 // can't get it is refused ("busy"), never run without it. Pure: the table sits behind LockStore.
 
-/** How long a lock holds if its owner never lets go (a cut-off function). A buy or use takes a few seconds; the routes allow 60. */
-export const LOCK_MS = 60_000;
+/** How long a lock holds if its owner never lets go (a cut-off function). A buy or use takes a few seconds and the routes are cut off at
+ *  60 s (maxDuration), so a lock must outlast that with slack, or a second request could take over while the first is still running. */
+export const LOCK_MS = 120_000;
 
 export type LockStore = {
   /** Removes the member's lock if it expired before `now`. */

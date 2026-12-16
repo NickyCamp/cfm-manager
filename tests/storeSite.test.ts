@@ -307,7 +307,14 @@ class FakeDb implements StoreDb {
     if (kind === "purchase") this.purchaseRows = this.purchaseRows.filter((r) => r.messageId !== id); else this.useRows = this.useRows.filter((r) => r.messageId !== id);
     return true;
   }
-  async flag(kind: "purchase" | "use", id: string, note: string) { this.flags.push({ kind, id, note }); return true; }
+  private rowOf(kind: "purchase" | "use", id: string) { return (kind === "purchase" ? this.purchaseRows : this.useRows).find((r) => r.messageId === id); }
+  async flag(kind: "purchase" | "use", id: string, note: string) {
+    this.flags.push({ kind, id, note });
+    const r = this.rowOf(kind, id);
+    if (r) { r.needsReview = true; r.reviewNote = note; }
+    return true;
+  }
+  async clearFlag(kind: "purchase" | "use", id: string) { const r = this.rowOf(kind, id); if (r) { r.needsReview = false; r.reviewNote = null; } return true; }
   async lock(discordId: string, requestId: string) {
     if (this.noLocks) throw new StoreUnavailable("The store isn't ready yet (a database update hasn't been applied). Tell an admin.");
     return acquireLock(this.locks, discordId, requestId, new Date());
@@ -332,7 +339,7 @@ test("buy: charges, adds to the inventory, records the purchase, marks the chart
   assert.equal(ub.cash, 5000);
   assert.deepEqual(ub.inv.map((i) => [i.itemId, i.quantity]), [["u-ota", 1]]);
   assert.equal(db.purchaseRows.length, 1);
-  assert.deepEqual({ ...db.purchaseRows[0] }, { messageId: `site:${RID}`, discordUserId: ME, itemKey: "ota", rawName: "OTA", qty: 1, amount: 15000, boughtAt: NOW.toISOString() });
+  assert.deepEqual({ ...db.purchaseRows[0] }, { messageId: `site:${RID}`, discordUserId: ME, itemKey: "ota", rawName: "OTA", qty: 1, amount: 15000, boughtAt: NOW.toISOString(), needsReview: false, reviewNote: null });
   assert.deepEqual(marks, [`purchase@${NOW.toISOString()}`]);
   const reasons = ub.log.filter((l) => l.startsWith("reason:"));
   assert.deepEqual(reasons, ["reason:CFM store: OTA"], "the reason is not 'buy item (...)', so the audit-log reader doesn't count it twice");
@@ -683,6 +690,52 @@ test("OTA attribute codes are normalized, so a waiting {awr: 4} counts", async (
   db.history.pending = db.useRows.map((u) => ({ itemKey: u.itemKey, details: u.details }));
   const second = await consumeItem(deps(ub, db), useReq({ requestId: "99999999-2222-3333-4444-555555555555", roster: rost, players: [{ id: 1, add: { AWR: 1 } }] }));
   assert.ok(!second.ok && /91 \+ 1 = 92 is over season 3's cap of 91/.test(second.error), "88 + 3 waiting + 1 is over the cap");
+});
+
+test("a buy that is cut off after the charge leaves a flagged row; a confirmed one is unflagged", async () => {
+  const db = new FakeDb();
+  const ub = new FakeUb(20000, STORE, []);
+  const seen: { review: boolean; note: string | null; cash: number }[] = [];
+  const peek = () => seen.push({ review: db.purchaseRows[0]?.needsReview, note: db.purchaseRows[0]?.reviewNote, cash: ub.cash });
+  const charge = ub.adjust.bind(ub), add = ub.addItem.bind(ub);
+  ub.adjust = async (id, d, why) => { const out = await charge(id, d, why); peek(); return out; }; // right after the Tickets were taken
+  ub.addItem = async (id, itemId) => { peek(); return add(id, itemId); };               // right before the item is added
+  const r = await buyItem(deps(ub, db), buyReq("ota"));
+  assert.ok(r.ok);
+  for (const s of seen) { assert.equal(s.review, true, "flagged while in progress"); assert.equal(s.note, `request in progress (${RID})`); }
+  assert.equal(seen.length, 2);
+  assert.deepEqual([db.purchaseRows[0].needsReview, db.purchaseRows[0].reviewNote], [false, null], "cleared once confirmed");
+  // a function that never gets to confirm (the process is killed while adding): the row is still flagged
+  const db2 = new FakeDb(), ub2 = new FakeUb(20000, STORE, []);
+  ub2.addItem = () => new Promise(() => { /* never answers: the function is cut off */ });
+  void buyItem(deps(ub2, db2), { ...buyReq("ota"), discordId: "200000000000000009" }); // another member: this one's queue is stuck for good
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(ub2.cash, 5000);
+  assert.deepEqual([db2.purchaseRows[0].needsReview, db2.purchaseRows[0].reviewNote], [true, `request in progress (${RID})`]);
+});
+
+test("a use that is cut off after the row is written leaves a flagged row; a confirmed one is unflagged", async () => {
+  const db = new FakeDb(), ub = new FakeUb(0, STORE, OTA_HELD);
+  const remove = ub.removeItem.bind(ub);
+  let during: { review: boolean; note: string | null } | undefined;
+  ub.removeItem = async (id, itemId, qty) => { during = { review: db.useRows[0].needsReview, note: db.useRows[0].reviewNote }; return remove(id, itemId, qty); };
+  const r = await consumeItem(deps(ub, db), useReq());
+  assert.ok(r.ok);
+  assert.deepEqual(during, { review: true, note: `request in progress (${RID})` });
+  assert.deepEqual([db.useRows[0].needsReview, db.useRows[0].reviewNote], [false, null]);
+  const db2 = new FakeDb(), ub2 = new FakeUb(0, STORE, OTA_HELD);
+  ub2.removeItem = () => new Promise(() => { /* cut off */ });
+  void consumeItem(deps(ub2, db2), useReq({ discordId: "200000000000000009" }));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual([db2.useRows[0].needsReview, db2.useRows[0].reviewNote], [true, `request in progress (${RID})`]);
+  // a clean refusal drops the row (nothing to look at); a use that took more than one stays flagged with the real reason
+  const db3 = new FakeDb(), ub3 = new FakeUb(0, STORE, OTA_HELD, (op) => (op === "removeItem" ? new UbError(400, "client", "no") : undefined));
+  assert.ok(!(await consumeItem(deps(ub3, db3), useReq())).ok);
+  assert.equal(db3.useRows.length, 0);
+});
+
+test("the lock outlasts the routes' 60 s limit", () => {
+  assert.ok(LOCK_MS > 60_000);
 });
 
 test("locks: a second request is refused while the first holds it, and an expired lock is taken over", async () => {
