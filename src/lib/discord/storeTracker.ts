@@ -21,11 +21,11 @@ import { easternMidnight } from "@/lib/store/time";
 import { insertPurchases, loadPurchases, storeTableExists } from "@/lib/store/db";
 import { maxSnowflake, parsePurchase, snowflakeAt, type LogMessage, type Purchase } from "@/lib/store/parse";
 import { buildReport, seasonOf, type Member, type Report } from "@/lib/store/report";
-import { assignTeams, nameMembers, rosterHash, type MemberInfo } from "@/lib/store/roster";
+import { assignTeams, lookupsDegraded, MAX_DEGRADED_TRIES, nameMembers, rosterHash, type MemberInfo } from "@/lib/store/roster";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
 import { withLeagueLock } from "./lock";
 import { dc, dcWithFiles } from "./rest";
-import { managersByTeam, teamRoles } from "./gameChannels";
+import { managersByTeam, teamRolesChecked } from "./gameChannels";
 import { readActivity, teamUserName, userRunTeam } from "./activity";
 import { botOnly } from "./tradeChannels";
 import { drawPng } from "./pictures";
@@ -61,6 +61,8 @@ export type StoreTrackerState = {
   rosterV?: number;
   /** A fingerprint of the rows' people and names at the last draw: when it changes, the current season's chart is drawn again. */
   rosterHash?: string;
+  /** Runs in a row that waited for a complete member look-up before applying ROSTER_VERSION (at most MAX_DEGRADED_TRIES). */
+  rosterTries?: number;
 };
 type Active = StoreTrackerState & { auditChannelId: string; trackerChannelId: string };
 
@@ -195,8 +197,9 @@ async function lookUpMembers(guildId: string, ids: string[], st: StoreTrackerSta
  * with /connect) or a Discord team role, plus anyone who bought something. Only the members we already look up are checked for roles
  * (one roles call for the server, no extra call per member).
  */
-async function membersFor(lg: LinkedLeague, d: LeagueData | null, guildId: string, buyers: string[], st: StoreTrackerState): Promise<Member[]> {
-  const byTeam = d ? await managersByTeam(lg.id, d.teams).catch(() => new Map<string, string>()) : new Map<string, string>();
+async function membersFor(lg: LinkedLeague, d: LeagueData | null, guildId: string, buyers: string[], st: StoreTrackerState): Promise<{ members: Member[]; degraded: boolean }> {
+  let linkedOk = true;
+  const byTeam = d ? await managersByTeam(lg.id, d.teams).catch(() => { linkedOk = false; return new Map<string, string>(); }) : new Map<string, string>();
   const linked = new Map([...byTeam].map(([abbr, id]) => [abbr.toUpperCase(), id] as const));
   const ids = [...new Set([...linked.values(), ...buyers])];
   const info = await lookUpMembers(guildId, ids, st);
@@ -205,17 +208,20 @@ async function membersFor(lg: LinkedLeague, d: LeagueData | null, guildId: strin
   const userTeams = new Set<string>();
   if (d) for (const t of teams) { try { if (userRunTeam(act, d, t)) userTeams.add(t.abbr.toUpperCase()); } catch { /* a team the activity state can't read isn't user-run */ } }
   const roleOfTeam = new Map<string, string>();
+  let rolesOk = true;
   if (d && ids.length) {
-    const roles = await teamRoles(guildId, teams).catch(() => new Map<number, string>());
-    for (const t of teams) { const r = roles.get(t.id); if (r) roleOfTeam.set(t.abbr.toUpperCase(), r); }
+    const found = await teamRolesChecked(guildId, teams).catch(() => ({ ok: false, roles: new Map<number, string>() }));
+    rolesOk = found.ok;
+    for (const t of teams) { const r = found.roles.get(t.id); if (r) roleOfTeam.set(t.abbr.toUpperCase(), r); }
   }
   const rolesOf = new Map([...info].filter(([, i]) => !i.gone).map(([id, i]) => [id, i.roles] as const));
   const teamOf = assignTeams({ linked, userTeams, roleOfTeam, rolesOf });
   const team = (abbr: string) => teams.find((t) => t.abbr.toUpperCase() === abbr);
-  return nameMembers({
+  const members = nameMembers({
     ids, info, teamOf, cached: st.names,
     teamName: (abbr) => { const t = team(abbr); return d && t ? teamUserName(act, d, t) : null; },
   });
+  return { members, degraded: lookupsDegraded({ rolesOk, linkedOk, info }) };
 }
 
 // ---------- drawing and posting ----------
@@ -291,13 +297,24 @@ function chartsToDraw(st: StoreTrackerState, now: Date): { n: number; final: boo
   return todo;
 }
 
-/** Charts drawn before the current row naming (ROSTER_VERSION) are all marked to be drawn again, once. Edits the existing messages. Returns whether it marked any. */
-function applyRosterVersion(st: StoreTrackerState, now: Date): boolean {
-  if ((st.rosterV ?? 0) >= ROSTER_VERSION) return false;
-  const dirty = new Set(st.dirty || []);
-  for (let n = 1; n <= seasonOf(now, st.seasonStarts); n++) if (st.charts[String(n)]) dirty.add(n);
+/**
+ * Decides, from this run's member list, which charts must be drawn again for new row names (pure, edits `st`):
+ *  - behind ROSTER_VERSION: every season that has a chart is marked dirty, once (finished ones too; their messages are edited);
+ *  - otherwise, when the roster's fingerprint changed: the current season is marked dirty.
+ * Marks go into st.dirty, so a failed edit is retried. A degraded look-up (roles or a member couldn't be read) applies nothing and
+ * keeps rosterV and rosterHash where they were, so the next run tries again; after MAX_DEGRADED_TRIES runs it goes ahead anyway.
+ * Returns whether it applied.
+ */
+function applyRoster(st: StoreTrackerState, now: Date, hash: string, degraded: boolean): boolean {
+  if (degraded && (st.rosterTries ?? 0) < MAX_DEGRADED_TRIES) { st.rosterTries = (st.rosterTries ?? 0) + 1; return false; }
+  delete st.rosterTries;
+  const dirty = new Set(st.dirty || []), current = seasonOf(now, st.seasonStarts);
+  if ((st.rosterV ?? 0) < ROSTER_VERSION) {
+    for (let n = 1; n <= current; n++) if (st.charts[String(n)]) dirty.add(n);
+    st.rosterV = ROSTER_VERSION;
+  } else if (st.rosterHash && st.rosterHash !== hash && current >= 1) dirty.add(current);
+  st.rosterHash = hash;
   st.dirty = [...dirty].sort((a, b) => a - b);
-  st.rosterV = ROSTER_VERSION;
   return true;
 }
 
@@ -334,19 +351,17 @@ async function runTracker({ lg, st, data, syncedAt, now, deadline, deps }: Ctx):
     if (!st.caughtUp) {
       notes.push("still reading the older log messages; the charts are posted once it has caught up");
     } else {
-      applyRosterVersion(st, now);
-      const todo = chartsToDraw(st, now);
-      if (todo.length) {
+      let todo = chartsToDraw(st, now);
+      if (todo.length || (st.rosterV ?? 0) < ROSTER_VERSION) {
         const all = await loadPurchases(lg.id);
         if (!all.ok) throw new Error(`Couldn't read the saved purchases: ${all.error}`);
         const d = await data();
         const teams = new Map((d?.teams || []).map((t) => [t.abbr.toUpperCase(), t] as const));
         const buyers = [...new Set(all.data.map((p) => p.discordUserId))];
-        const members = await membersFor(lg, d, guildId, buyers, st);
-        // someone's name or team changed since the last draw: the current season's chart is drawn again too
-        const hash = rosterHash(members), current = seasonOf(now, st.seasonStarts);
-        if (st.rosterHash && st.rosterHash !== hash && current >= 1 && !todo.some((x) => x.n === current)) todo.push({ n: current, final: false });
-        st.rosterHash = hash;
+        const { members, degraded } = await membersFor(lg, d, guildId, buyers, st);
+        // new row naming, or someone's name or team changed since the last draw: those charts are marked to be drawn again
+        if (applyRoster(st, now, rosterHash(members), degraded)) todo = chartsToDraw(st, now);
+        else if (degraded) notes.push("some member look-ups failed; charts that only need new names wait for the next run");
         let found: Map<number, string> | null = null;
         const adopt = async () => (found ||= await existingCharts(st));
         for (const t of todo) {
@@ -369,8 +384,9 @@ async function runTracker({ lg, st, data, syncedAt, now, deadline, deps }: Ctx):
 }
 
 /** A cheap look (no lock, no settings write) at whether a run has anything to do: unfinished reading, charts to draw, a sync to compare, or a newer log message. */
-async function needsRun(st: Active, syncedAt: string | null | undefined, now: Date): Promise<boolean> {
-  if (!st.caughtUp || (st.rosterV ?? 0) < ROSTER_VERSION || chartsToDraw(st, now).length) return true; // (chartsToDraw covers the dirty seasons that have started)
+async function needsRun(st: Active, syncedAt: string | null | undefined, now: Date, canRun = true): Promise<boolean> {
+  // (the version only counts when a run can get to the charts: with no/another Discord server it returns early and never sets it)
+  if (!st.caughtUp || (canRun && (st.rosterV ?? 0) < ROSTER_VERSION) || chartsToDraw(st, now).length) return true; // (chartsToDraw covers the dirty seasons that have started)
   if (syncedAt && seasonCheckDue(st, syncedAt)) return true;
   const r = await dc("GET", `/channels/${st.auditChannelId}/messages?limit=1`).catch((e) => { console.error("store tracker: couldn't look at the audit log", (e as Error).message); return null; });
   if (!r?.ok) { if (r) console.error(`store tracker: Discord said ${r.status} looking at the audit log`); return false; }
@@ -385,7 +401,9 @@ export async function syncStoreTracker(slug: string, syncedAt?: string | null, o
     const lg = await leagueBySlug(slug);
     const pre = activeTracker(o.pre || (lg ? readStoreTracker(lg) : null));
     if (!lg || !pre) return "The store tracker isn't set up (/storetracker).";
-    if (o.pre && !(await needsRun(pre, syncedAt, new Date()))) return "Store tracker: nothing new.";
+    const guildId = lg ? discordOf(lg)?.guildId : undefined;
+    const canRun = Boolean(guildId && (!pre.guildId || pre.guildId === guildId));
+    if (o.pre && !(await needsRun(pre, syncedAt, new Date(), canRun))) return "Store tracker: nothing new.";
     return await withLeagueLock(lg.id, "storetracker", BUSY, async () => {
       const fresh = await leagueBySlug(slug);
       const st = activeTracker(fresh ? readStoreTracker(fresh) : null);
@@ -510,7 +528,7 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
       guildId, auditChannelId: audit.id, trackerChannelId: trackerId, categoryId: audit.parent_id || null,
       seasonStarts: old?.seasonStarts?.length ? old.seasonStarts : [...DEFAULT_SEASON_STARTS],
       ...(old?.eaYear != null ? { eaYear: old.eaYear } : {}), ...(old?.eaCheckedAt ? { eaCheckedAt: old.eaCheckedAt } : {}), ...(old?.names ? { names: old.names } : {}),
-      ...(sameChannel && here!.rosterV ? { rosterV: here!.rosterV } : {}), ...(sameChannel && here!.rosterHash ? { rosterHash: here!.rosterHash } : {}),
+      ...(sameChannel && here!.rosterV ? { rosterV: here!.rosterV } : {}), ...(sameChannel && here!.rosterHash ? { rosterHash: here!.rosterHash } : {}), ...(sameChannel && here!.rosterTries ? { rosterTries: here!.rosterTries } : {}),
       ...(same && here!.lastMessageId ? { lastMessageId: here!.lastMessageId } : {}), ...(same && here!.caughtUp ? { caughtUp: true } : {}),
       charts: sameChannel ? here!.charts : {}, ...(sameChannel && here!.dirty ? { dirty: here!.dirty } : {}),
     };
@@ -528,4 +546,4 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
 }
 
 /** For tests. */
-export const _test = { publicReadOnly, chartText, makeSaver, readNew, chartsToDraw, offState, applyRosterVersion, ROSTER_VERSION };
+export const _test = { publicReadOnly, chartText, makeSaver, readNew, chartsToDraw, offState, applyRoster, ROSTER_VERSION };

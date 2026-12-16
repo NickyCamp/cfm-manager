@@ -437,33 +437,32 @@ function displayName(st: ActivityState, ea: string): string {
 const cpuNowOf = (st: ActivityState, d: LeagueData, t: Team, w: number) =>
   (st.admin?.cpu || []).some((c) => c.team === t.abbr && c.year === d.season.year && w >= c.from && (c.to == null || w <= c.to));
 
-/** Whether the activity tracker counts a team as user-run right now: EA shows a user, or someone is named for it / was last seen
- *  running it, and an admin hasn't made it a CPU. With no activity state, only EA's user counts. Never throws. */
+/** Whether the activity chart shows a team's row as a user (not "CPU"): not a CPU by an admin's say-so, and EA shows a user or
+ *  someone is named for it (a user change, or the seed's name for the team). Exactly seasonRows' rule. With no activity state,
+ *  only EA's user counts. */
 export function userRunTeam(st: ActivityState | null | undefined, d: LeagueData, t: Team): boolean {
   if (!st) return Boolean(t.user);
   const w = regWeek(wkOf(d.season.stage, d.season.week));
-  if (cpuNowOf(st, d, t, w)) return false;
-  return Boolean(t.user || ownerOf(st, t) || changeAt(st, t.abbr, st.season, w)?.name);
+  const named = changeAt(st, t.abbr, st.season, w)?.name || st.seed?.teamNames?.[t.abbr];
+  return !(cpuNowOf(st, d, t, w) || (!t.user && !named));
 }
 
-/** The name the activity tracker shows for a team's current user (its Users-list rename included), or null when the team isn't
- *  user-run or there is no activity state. Used by the store tracker so both charts call a person the same thing. */
+/** The name the activity season chart shows for a team's current user (its Users-list rename included), or null when that chart
+ *  shows the team as a CPU or there is no activity state. Used by the store tracker so both charts call a person the same thing. Never throws. */
 export function teamUserName(st: ActivityState | null | undefined, d: LeagueData, t: Team): string | null {
-  if (!st || !userRunTeam(st, d, t)) return null;
   try {
-    return personOf(st, d, t.id, t.user || ownerOf(st, t), wkOf(d.season.stage, d.season.week)).name || null;
+    if (!st || !userRunTeam(st, d, t)) return null;
+    return personOf(st, d, t.id, t.user || "", wkOf(d.season.stage, d.season.week)).name || null;
   } catch { return null; }
 }
 
 /** This season, one row per team (CPU teams included, with no counts). */
 function seasonRows(d: LeagueData, st: ActivityState): ActivityRow[] {
-  const curWk = wkOf(d.season.stage, d.season.week), w = regWeek(curWk);
+  const curWk = wkOf(d.season.stage, d.season.week);
   const rows = d.teams.map((t) => {
     let played = 0, missed = 0;
     // a CPU right now by an admin's say-so, or a team with no user and no one named for it
-    const cpuNow = cpuNowOf(st, d, t, w);
-    const named = changeAt(st, t.abbr, st.season, w)?.name || st.seed?.teamNames?.[t.abbr];
-    if (cpuNow || (!t.user && !named)) return { user: "CPU", team: t, teamAbbr: t.abbr, played, missed };
+    if (!userRunTeam(st, d, t)) return { user: "CPU", team: t, teamAbbr: t.abbr, played, missed };
     // the team's current person (a name set for it, or its EA user); only that person's games of this team count here
     const me = personOf(st, d, t.id, t.user || "", curWk);
     for (const r of Object.values(st.games)) {

@@ -7,7 +7,7 @@ import { DEFAULT_SEASON_STARTS, EARLY_BUY_DAYS, ITEMS, ITEM_BY_KEY } from "../sr
 import { easternMidnight } from "../src/lib/store/time";
 import { matchItem, maxSnowflake, parseAmount, parsePurchase, quantityOf, snowflakeAt, type LogMessage, type Purchase } from "../src/lib/store/parse";
 import { buildReport, placePurchases, seasonOf, type StoredPurchase } from "../src/lib/store/report";
-import { assignTeams, nameMembers, rosterHash, type MemberInfo } from "../src/lib/store/roster";
+import { assignTeams, lookupsDegraded, nameMembers, rosterHash, type MemberInfo } from "../src/lib/store/roster";
 import { teamUserName, userRunTeam, type ActivityState } from "../src/lib/discord/activity";
 import type { LeagueData, Team } from "../src/lib/league/types";
 import { insertPurchases, isMissingTable } from "../src/lib/store/db";
@@ -607,16 +607,55 @@ test("roster hash: changes with a name, a team or leaving; not with order", () =
   assert.notEqual(rosterHash(a), rosterHash([a[0], { ...a[1], former: true }]));
 });
 
+const redrawState = () => ({ ...trackerState(), charts: { "1": { messageId: "a", final: true }, "2": { messageId: "b", final: true }, "3": { messageId: "c" } } as Record<string, { messageId: string; final?: boolean }>, dirty: [] as number[], rosterV: undefined as number | undefined, rosterHash: undefined as string | undefined, rosterTries: undefined as number | undefined });
+const NOW = new Date("2026-12-16T12:00:00.000Z");
+
 test("old charts are all redrawn once for the new names (edits their messages), then not again", () => {
-  const now = new Date("2026-12-16T12:00:00.000Z");
-  const st = { ...trackerState(), charts: { "1": { messageId: "a", final: true }, "2": { messageId: "b", final: true }, "3": { messageId: "c" } } as Record<string, { messageId: string; final?: boolean }>, dirty: [] as number[] } as ReturnType<typeof trackerState> & { dirty: number[]; rosterV?: number };
-  assert.equal(tracker.applyRosterVersion(st, now), true);
-  assert.deepEqual(tracker.chartsToDraw(st, now), [{ n: 1, final: true }, { n: 2, final: true }, { n: 3, final: false }]);
+  const st = redrawState();
+  assert.equal(tracker.applyRoster(st, NOW, "h1", false), true);
+  assert.deepEqual(tracker.chartsToDraw(st, NOW), [{ n: 1, final: true }, { n: 2, final: true }, { n: 3, final: false }]);
   assert.equal(st.charts["1"].messageId, "a", "the existing message ids are kept, so the redraw is an edit, not a second post");
   assert.equal(st.rosterV, tracker.ROSTER_VERSION);
   st.dirty = [];
-  assert.equal(tracker.applyRosterVersion(st, now), false);
-  assert.deepEqual(tracker.chartsToDraw(st, now), []);
+  assert.equal(tracker.applyRoster(st, NOW, "h1", false), true);
+  assert.deepEqual(tracker.chartsToDraw(st, NOW), [], "same roster: nothing to draw");
+});
+
+test("a changed roster marks the current season dirty (kept until the edit works)", () => {
+  const st = { ...redrawState(), rosterV: tracker.ROSTER_VERSION, rosterHash: "h1" };
+  tracker.applyRoster(st, NOW, "h1", false);
+  assert.deepEqual(st.dirty, []);
+  tracker.applyRoster(st, NOW, "h2", false);
+  assert.deepEqual(st.dirty, [3]);
+  assert.equal(st.rosterHash, "h2");
+  assert.deepEqual(tracker.chartsToDraw(st, NOW), [{ n: 3, final: false }], "still due on the next run if the first edit failed");
+});
+
+test("degraded look-ups: the version isn't advanced and finals aren't redrawn; after a few runs it goes ahead", () => {
+  const st = redrawState();
+  for (let k = 1; k <= 3; k++) {
+    assert.equal(tracker.applyRoster(st, NOW, "h1", true), false);
+    assert.equal(st.rosterV, undefined);
+    assert.equal(st.rosterHash, undefined);
+    assert.deepEqual(st.dirty, []);
+    assert.equal(st.rosterTries, k);
+  }
+  assert.equal(tracker.applyRoster(st, NOW, "h1", true), true, "not stuck forever on a look-up that never works");
+  assert.equal(st.rosterV, tracker.ROSTER_VERSION);
+  assert.equal(st.rosterTries, undefined);
+  // a complete look-up resets the count
+  const ok = { ...redrawState(), rosterTries: 2 };
+  tracker.applyRoster(ok, NOW, "h1", false);
+  assert.equal(ok.rosterTries, undefined);
+});
+
+test("degraded look-ups: failed roles, failed link load, or a member lookup that failed (not a 404) count; a 404 doesn't", () => {
+  const good = new Map<string, MemberInfo>([[ID(1), { name: "A", roles: [] }], [ID(2), { roles: [], gone: true }]]);
+  assert.equal(lookupsDegraded({ rolesOk: true, linkedOk: true, info: good }), false);
+  assert.equal(lookupsDegraded({ rolesOk: false, linkedOk: true, info: good }), true);
+  assert.equal(lookupsDegraded({ rolesOk: true, linkedOk: false, info: good }), true);
+  assert.equal(lookupsDegraded({ rolesOk: true, linkedOk: true, info: new Map([...good, [ID(3), { roles: [] }]]) }), true, "a failed lookup has no name and isn't gone");
+  assert.equal(lookupsDegraded({ rolesOk: true, linkedOk: true, info: new Map() }), false);
 });
 
 // ---------- the activity tracker's names ----------
@@ -624,21 +663,32 @@ const team = (id: number, abbr: string, user?: string): Team => ({ id, abbr, nam
 const league = (teams: Team[]) => ({ teams, season: { year: 2030, stage: 1, week: 4 } } as unknown as LeagueData);
 const act = (o: Partial<ActivityState> = {}): ActivityState => ({ categoryId: "c", channelId: "c", season: 2030, start: "1:0", games: {}, wrapped: [], ...o });
 
-test("teamUserName: the activity tracker's name for a team's user (rename, set name, owner), null for CPU teams or no state", () => {
-  const d = league([team(1, "NYG", "gt_one"), team(2, "DAL"), team(3, "PHI"), team(4, "SEA", "gt_four")]);
+test("teamUserName: the name the activity season chart shows (rename, set name, user change); null where that chart shows CPU or can't tell", () => {
+  const d = league([team(1, "NYG", "gt_one"), team(2, "DAL"), team(3, "PHI"), team(4, "SEA", "gt_four"), team(5, "MIA"), team(6, "DEN")]);
   const st = act({
-    seed: { seasons: [], gamesPerSeason: 17, rows: [], teamNames: { DAL: "Dana" } },
+    seed: { seasons: [], gamesPerSeason: 17, rows: [{ name: "Old Owner", team: "DEN", ea: "gt_den", misses: [0] }], teamNames: { DAL: "Dana" } },
     owners: { "3": "gt_three" },
-    admin: { display: { gt_one: "Pat" }, cpu: [{ team: "SEA", year: 2030, from: 0, at: "", by: "" }] },
+    admin: {
+      display: { gt_one: "Pat" }, cpu: [{ team: "SEA", year: 2030, from: 0, at: "", by: "" }],
+      changes: [{ team: "MIA", year: 2030, week: 0, name: "Max", at: "", by: "" }],
+    },
   });
   const t = (abbr: string) => d.teams.find((x) => x.abbr === abbr)!;
   assert.equal(teamUserName(st, d, t("NYG")), "Pat", "the admin's rename");
   assert.equal(teamUserName(st, d, t("DAL")), "Dana", "a name set for the team while EA shows a CPU");
-  assert.equal(teamUserName(st, d, t("PHI")), "gt_three", "last seen user while EA shows a CPU");
+  assert.equal(teamUserName(st, d, t("MIA")), "Max", "a user change names the team's person");
+  // the activity chart shows these as CPU, so no name (an old owner or last-seen user isn't the current user)
+  assert.equal(userRunTeam(st, d, t("PHI")), false);
+  assert.equal(teamUserName(st, d, t("PHI")), null);
+  assert.equal(userRunTeam(st, d, t("DEN")), false);
+  assert.equal(teamUserName(st, d, t("DEN")), null);
   assert.equal(userRunTeam(st, d, t("SEA")), false, "an admin made it a CPU");
   assert.equal(teamUserName(st, d, t("SEA")), null);
   assert.equal(teamUserName(null, d, t("NYG")), null, "no activity state: the caller falls back to the Discord name");
   assert.equal(userRunTeam(null, d, t("NYG")), true);
   assert.equal(userRunTeam(null, d, t("DAL")), false);
   assert.equal(teamUserName(act(), d, t("DAL")), null);
+  // never throws, even on data it can't read
+  assert.equal(teamUserName(st, {} as LeagueData, t("NYG")), null);
+  assert.equal(teamUserName(st, d, undefined as unknown as Team), null);
 });

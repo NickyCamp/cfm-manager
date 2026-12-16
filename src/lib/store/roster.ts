@@ -67,3 +67,16 @@ export function rosterHash(members: Member[]): string {
   const lines = members.map((m) => `${m.discordId}|${m.name}|${m.teamAbbr || ""}|${m.former ? 1 : 0}`).sort();
   return createHash("sha1").update(lines.join("\n")).digest("hex").slice(0, 12);
 }
+
+/** How many runs in a row may wait for a complete look-up before the charts are drawn with what we have. */
+export const MAX_DEGRADED_TRIES = 3;
+
+/**
+ * Whether this run's look-ups were incomplete, so the names may be worse than they should be: the server's roles couldn't be read,
+ * the linked accounts couldn't be loaded, or a member's lookup failed for a reason other than "gone" (404).
+ */
+export function lookupsDegraded(o: { rolesOk: boolean; linkedOk: boolean; info: Map<string, MemberInfo> }): boolean {
+  if (!o.rolesOk || !o.linkedOk) return true;
+  for (const i of o.info.values()) if (!i.gone && !i.name) return true;
+  return false;
+}
