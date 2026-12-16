@@ -1,52 +1,70 @@
-// store_purchases (migration 0017): one row per purchase line in the store audit log. Service role only.
-// Until the migration has been run, every call here answers "no table" instead of throwing, and logs one clear error.
+// store_purchases (migration 0017): one row per purchase line in the store audit log; store_uses (migration 0018): one row per
+// use reply in #self-checkout. Service role only.
+// Until a migration has been run, every call here answers "no table" instead of throwing, and logs one clear error.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import type { Purchase } from "./parse";
-import type { StoredPurchase } from "./report";
+import type { StoredPurchase, StoredUse } from "./report";
+import type { Use } from "./uses";
 
-let warned = false;
+let warned = false, warnedUses = false;
 /** True when a database error means the table isn't there (Postgres 42P01, or PostgREST's schema-cache miss PGRST205). */
 export function isMissingTable(e: { code?: string; message?: string } | null | undefined): boolean {
   if (!e) return false;
-  return e.code === "42P01" || e.code === "PGRST205" || (/store_purchases/.test(e.message || "") && /(does not exist|schema cache|could not find)/i.test(e.message || ""));
+  return e.code === "42P01" || e.code === "PGRST205" || (/store_(purchases|uses)/.test(e.message || "") && /(does not exist|schema cache|could not find)/i.test(e.message || ""));
 }
 function missing() {
   if (!warned) { warned = true; console.error("store tracker: the store_purchases table doesn't exist yet. Run supabase/migrations/0017_store_purchases.sql in the Supabase SQL editor; the store tracker is skipped until then."); }
 }
 
+function missingUses() {
+  if (!warnedUses) { warnedUses = true; console.error("store tracker: the store_uses table doesn't exist yet. Run supabase/migrations/0018_store_uses.sql in the Supabase SQL editor; uses aren't counted (the charts keep counting purchases) until then."); }
+}
+
 export type DbResult<T> = { ok: true; data: T } | { ok: false; missingTable: boolean; error: string };
 
-/** Adds purchases; lines already there (same message id) are skipped. Returns the ones that were new.
+/** Adds rows to a table keyed (league_id, message_id); rows already there are skipped. Returns the ones that were new.
  *  If a batch is refused for a reason other than a missing table, the rows go in one at a time and a bad row is logged and skipped,
  *  so one bad row can't stall the reading cursor forever. */
-export async function insertPurchases(leagueId: string, ps: Purchase[], db: SupabaseClient = supabaseAdmin()): Promise<DbResult<Purchase[]>> {
-  if (!ps.length) return { ok: true, data: [] };
-  const row = (p: Purchase) => ({
-    league_id: leagueId, message_id: p.messageId, discord_user_id: p.userId, item_key: p.itemKey, raw_name: p.rawName,
-    qty: p.qty, amount: p.amount, price_mismatch: p.priceMismatch, bought_at: p.boughtAt,
-  });
-  const put = async (batch: Purchase[]) => {
-    const { data, error } = await db.from("store_purchases").upsert(batch.map(row), { onConflict: "league_id,message_id", ignoreDuplicates: true }).select("message_id");
+async function insertRows<T>(db: SupabaseClient, table: string, what: string, warn: () => void, items: T[], toRow: (x: T) => Record<string, unknown>, idOf: (x: T) => string): Promise<DbResult<T[]>> {
+  if (!items.length) return { ok: true, data: [] };
+  const put = async (batch: T[]) => {
+    const { data, error } = await db.from(table).upsert(batch.map(toRow), { onConflict: "league_id,message_id", ignoreDuplicates: true }).select("message_id");
     return { error, fresh: new Set((data || []).map((r) => r.message_id as string)) };
   };
-  const first = await put(ps);
-  if (!first.error) return { ok: true, data: ps.filter((p) => first.fresh.has(p.messageId)) };
-  if (isMissingTable(first.error)) { missing(); return { ok: false, missingTable: true, error: first.error.message }; }
-  console.error(`store tracker: a batch of ${ps.length} purchases was refused (${first.error.message}); trying them one at a time`);
-  const out: Purchase[] = [];
-  for (const p of ps) {
+  const first = await put(items);
+  if (!first.error) return { ok: true, data: items.filter((p) => first.fresh.has(idOf(p))) };
+  if (isMissingTable(first.error)) { warn(); return { ok: false, missingTable: true, error: first.error.message }; }
+  console.error(`store tracker: a batch of ${items.length} ${what} was refused (${first.error.message}); trying them one at a time`);
+  const out: T[] = [];
+  for (const p of items) {
     const one = await put([p]);
     if (one.error) {
-      if (isMissingTable(one.error)) { missing(); return { ok: false, missingTable: true, error: one.error.message }; }
+      if (isMissingTable(one.error)) { warn(); return { ok: false, missingTable: true, error: one.error.message }; }
       // only a bad row (Postgres data/integrity errors, classes 22 and 23) is skipped; an outage or timeout stops the run so the cursor stays put and it's retried
       if (!/^2[23]/.test(one.error.code || "")) return { ok: false, missingTable: false, error: one.error.message };
-      console.error(`store tracker: skipped purchase message ${p.messageId} (${p.rawName}): ${one.error.message}`);
+      console.error(`store tracker: skipped ${what.replace(/s$/, "")} message ${idOf(p)}: ${one.error.message}`);
       continue;
     }
-    if (one.fresh.has(p.messageId)) out.push(p);
+    if (one.fresh.has(idOf(p))) out.push(p);
   }
   return { ok: true, data: out };
+}
+
+/** Adds purchases; lines already there (same message id) are skipped. Returns the ones that were new. */
+export function insertPurchases(leagueId: string, ps: Purchase[], db: SupabaseClient = supabaseAdmin()): Promise<DbResult<Purchase[]>> {
+  return insertRows(db, "store_purchases", "purchases", missing, ps, (p) => ({
+    league_id: leagueId, message_id: p.messageId, discord_user_id: p.userId, item_key: p.itemKey, raw_name: p.rawName,
+    qty: p.qty, amount: p.amount, price_mismatch: p.priceMismatch, bought_at: p.boughtAt,
+  }), (p) => p.messageId);
+}
+
+/** Adds uses (from #self-checkout); replies already there are skipped. Returns the ones that were new. */
+export function insertUses(leagueId: string, us: Use[], db: SupabaseClient = supabaseAdmin()): Promise<DbResult<Use[]>> {
+  return insertRows(db, "store_uses", "uses", missingUses, us, (u) => ({
+    league_id: leagueId, message_id: u.messageId, discord_user_id: u.userId, item_key: u.itemKey, raw_name: u.rawName,
+    qty: u.qty, carried: u.carried, used_at: u.usedAt, source: "ub",
+  }), (u) => u.messageId);
 }
 
 /** Every purchase of a league (a page of 1,000 at a time). */
@@ -73,5 +91,32 @@ export async function loadPurchases(leagueId: string): Promise<DbResult<StoredPu
 export async function storeTableExists(): Promise<boolean> {
   const { error } = await supabaseAdmin().from("store_purchases").select("message_id", { head: true, count: "exact" }).limit(1);
   if (error && isMissingTable(error)) { missing(); return false; }
+  return true;
+}
+
+/** Every use of a league (a page of 1,000 at a time). */
+export async function loadUses(leagueId: string): Promise<DbResult<StoredUse[]>> {
+  const out: StoredUse[] = [];
+  const db = supabaseAdmin();
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await db.from("store_uses")
+      .select("discord_user_id, item_key, raw_name, qty, carried, used_at")
+      .eq("league_id", leagueId).order("used_at", { ascending: true }).order("message_id", { ascending: true }).range(from, from + 999);
+    if (error) {
+      if (isMissingTable(error)) { missingUses(); return { ok: false, missingTable: true, error: error.message }; }
+      return { ok: false, missingTable: false, error: error.message };
+    }
+    for (const r of data || []) {
+      out.push({ discordUserId: r.discord_user_id as string, itemKey: r.item_key as string, rawName: r.raw_name as string, qty: Number(r.qty), carried: Boolean(r.carried), usedAt: r.used_at as string });
+    }
+    if ((data || []).length < 1000) break;
+  }
+  return { ok: true, data: out };
+}
+
+/** Is the uses table there? (a cheap read: no rows come back). */
+export async function usesTableExists(): Promise<boolean> {
+  const { error } = await supabaseAdmin().from("store_uses").select("message_id", { head: true, count: "exact" }).limit(1);
+  if (error && isMissingTable(error)) { missingUses(); return false; }
   return true;
 }

@@ -30,14 +30,25 @@ export function movedLine(season: number, m: Report["moved"][number]): string {
     : `Counted from season ${m.fromSeason} (bought ${m.daysEarly} day${m.daysEarly === 1 ? "" : "s"} before season ${season}): ${m.name} ${m.item} x${m.qty}`;
 }
 
+/** One line saying a use counts in a season other than the one it was made in. */
+export function movedUseLine(season: number, m: NonNullable<Report["movedUses"]>[number]): string {
+  return `Counted in season ${season} (used on season ${m.fromSeason}'s start day): ${m.name} ${m.item} x${m.qty}`;
+}
+
 /** Lines under the table: early buys counted from the last season, breaches, Other names, price mismatches (each cut to fit one line, the rest counted). */
 export function footerLines(r: Report, max = 150): { text: string; color: string }[] {
   const cut = (s: string) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
   const out: { text: string; color: string }[] = [];
+  if (r.usesMode) out.push({ text: cut("Number = used this season (red when over a limit). +N = bought and still held. Limits are judged on uses."), color: SOFT });
   const more = (n: number, shown: number) => (n > shown ? ` (+${n - shown} more)` : "");
-  const mv = r.moved.slice(0, 6);
+  // with uses known the limits are judged on uses, so where a purchase was counted no longer matters
+  const moved = r.usesMode ? [] : r.moved;
+  const mv = moved.slice(0, 6);
   for (const m of mv) out.push({ text: cut(movedLine(r.season, m)), color: SOFT });
-  if (r.moved.length > mv.length) out.push({ text: `…and ${r.moved.length - mv.length} more counted in season ${r.season} from another season's purchases`, color: SOFT });
+  if (moved.length > mv.length) out.push({ text: `…and ${moved.length - mv.length} more counted in season ${r.season} from another season's purchases`, color: SOFT });
+  const mu = (r.movedUses || []).slice(0, 6);
+  for (const m of mu) out.push({ text: cut(movedUseLine(r.season, m)), color: SOFT });
+  if ((r.movedUses || []).length > mu.length) out.push({ text: `…and ${(r.movedUses || []).length - mu.length} more uses counted in season ${r.season} from the next season's start day`, color: SOFT });
   const nt = (r.notes || []).slice(0, 5);
   for (const n of nt) out.push({ text: cut(n), color: WARN });
   if ((r.notes || []).length > nt.length) out.push({ text: `…and ${(r.notes || []).length - nt.length} more teams without one person holding their role`, color: WARN });
@@ -68,6 +79,17 @@ export async function renderStoreChart(o: StoreChartInput): Promise<ImageRespons
     <div style={{ width: w, display: "flex", justifyContent: opts.left ? "flex-start" : "center", alignItems: "center", fontSize: opts.size || 22, fontWeight: opts.bold ? 800 : 600, color: opts.color || INK, overflow: "hidden" }}>{child}</div>
   );
   const count = (key: string, row: Report["rows"][number], w: number) => {
+    if (r.usesMode) {
+      // used (big, red when over a limit) with what is still held beside it (small); a dot when neither
+      const u = row.used?.[key] || 0, h = row.held?.[key] || 0;
+      if (!u && !h) return <div key={key} style={{ width: w, display: "flex", justifyContent: "center", color: DIM, fontSize: 20 }}>·</div>;
+      return (
+        <div key={key} style={{ width: w, display: "flex", justifyContent: "center", alignItems: "center" }}>
+          {u > 0 && <div style={{ display: "flex", minWidth: 32, justifyContent: "center", padding: "2px 6px", borderRadius: 6, backgroundColor: row.over.includes(key) ? OVER_BG : COUNT_BG, fontSize: 22, fontWeight: 800 }}>{u}</div>}
+          {h > 0 && <div style={{ display: "flex", marginLeft: u > 0 ? 3 : 0, fontSize: 17, fontWeight: 700, color: SOFT }}>{`+${h}${row.mismatch.includes(key) ? "*" : ""}`}</div>}
+        </div>
+      );
+    }
     const n = row.counts[key] || 0;
     if (!n) return <div key={key} style={{ width: w, display: "flex", justifyContent: "center", color: DIM, fontSize: 20 }}>·</div>;
     const over = row.over.includes(key);
@@ -81,8 +103,8 @@ export async function renderStoreChart(o: StoreChartInput): Promise<ImageRespons
     <div style={{ width: W, height, display: "flex", flexDirection: "column", backgroundColor: BG, color: INK, fontFamily: "Barlow Condensed" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", height: HEAD, padding: "0 32px", borderBottom: `2px solid ${LINE}`, backgroundImage: `linear-gradient(90deg, #1f7a4d44, ${PANEL} 60%)` }}>
         <div style={{ display: "flex", flexDirection: "column" }}>
-          <span style={{ fontSize: 20, fontWeight: 700, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>{`${o.leagueName} · Store purchases from the audit log`}</span>
-          <span style={{ fontSize: 46, fontWeight: 800, lineHeight: 1.05, textTransform: "uppercase" }}>{`Season ${r.season} store purchases`}</span>
+          <span style={{ fontSize: 20, fontWeight: 700, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>{`${o.leagueName} · ${r.usesMode ? "Store uses and holdings" : "Store purchases from the audit log"}`}</span>
+          <span style={{ fontSize: 46, fontWeight: 800, lineHeight: 1.05, textTransform: "uppercase" }}>{`Season ${r.season} ${r.usesMode ? "store use" : "store purchases"}`}</span>
         </div>
         <div style={{ display: "flex", padding: "6px 16px", borderRadius: 6, backgroundColor: o.final ? COUNT_BG : "transparent", border: `2px solid ${o.final ? COUNT_BG : LINE}`, fontSize: 24, fontWeight: 800, textTransform: "uppercase", color: o.final ? INK : SOFT }}>
           {o.final ? "Final" : `Updated ${o.updated || ""}`}
@@ -107,7 +129,7 @@ export async function renderStoreChart(o: StoreChartInput): Promise<ImageRespons
         {r.rows.length === 0 && <div style={{ display: "flex", height: ROW, alignItems: "center", color: SOFT, fontSize: 22 }}>No members yet.</div>}
         {r.rows.map((row, i) => {
           const team = row.teamAbbr ? o.teams.get(row.teamAbbr) : undefined;
-          const bought = row.tickets > 0;
+          const bought = row.tickets > 0 || Object.values(row.used || {}).some((n) => n > 0);
           return (
             <div key={i} style={{ display: "flex", height: ROW, alignItems: "center", borderBottom: `1px solid ${LINE}`, backgroundColor: bought ? "#1f7a4d18" : "transparent" }}>
               {cell(W_BADGE, team ? <Badge t={team} logo={logos.get(team.abbr)} size={30} /> : "")}
@@ -115,7 +137,7 @@ export async function renderStoreChart(o: StoreChartInput): Promise<ImageRespons
               {cell(W_TEAM, row.teamAbbr || "—", { color: SOFT })}
               {cols.map((c) => count(c.key, row, COL))}
               {count(OTHER_KEY, row, W_OTHER)}
-              {cell(W_TICKETS, bought ? row.tickets.toLocaleString("en-US") : "·", { bold: bought, color: bought ? INK : DIM })}
+              {cell(W_TICKETS, row.tickets > 0 ? row.tickets.toLocaleString("en-US") : "·", { bold: row.tickets > 0, color: row.tickets > 0 ? INK : DIM })}
             </div>
           );
         })}

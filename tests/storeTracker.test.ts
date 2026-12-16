@@ -6,10 +6,12 @@ import React from "react";
 import { DEFAULT_SEASON_STARTS, EARLY_BUY_DAYS, ITEMS, ITEM_BY_KEY } from "../src/lib/store/items";
 import { easternMidnight } from "../src/lib/store/time";
 import { matchItem, maxSnowflake, parseAmount, parsePurchase, quantityOf, snowflakeAt, type LogMessage, type Purchase } from "../src/lib/store/parse";
-import { buildReport, placePurchases, seasonOf, startDayEnd, type StoredPurchase } from "../src/lib/store/report";
+import { buildReport, placePurchases, placeUses, seasonOf, startDayEnd, type StoredPurchase, type StoredUse } from "../src/lib/store/report";
 import { assignTeams, gatherMembers, issueLines, listAllMembers, lookupsDegraded, nameMembers, resolveTeams, rosterHash, type MemberInfo } from "../src/lib/store/roster";
 import { teamUserName, userRunTeam, type ActivityState } from "../src/lib/discord/activity";
 import type { LeagueData, Team } from "../src/lib/league/types";
+import { checkOtaUse, otaSeasonCap, OTA_ATTRIBUTES, type OtaAllocation } from "../src/lib/store/rules";
+import { parseUse, type UseMessage, type Use } from "../src/lib/store/uses";
 import { insertPurchases, isMissingTable } from "../src/lib/store/db";
 import { _test as tracker } from "../src/lib/discord/storeTracker";
 import { footerLines } from "../src/lib/discord/storeTrackerImage";
@@ -957,4 +959,336 @@ test("role lines show under the current season's chart only, and changing them r
   const st = { ...redrawState(), rosterV: tracker.ROSTER_VERSION - 1 };
   tracker.applyRoster(st, NOW, "h", false);
   assert.deepEqual(tracker.chartsToDraw(st, NOW).map((x) => x.n), [1, 2, 3]);
+});
+
+// ---------- OTA rules (rules.ts) ----------
+const pl = (id: string, add: Record<string, number>, o: { position?: string; rating?: number } = {}): OtaAllocation =>
+  ({ playerId: id, position: o.position || "WR", ratings: Object.fromEntries(Object.keys(OTA_ATTRIBUTES).map((a) => [a, o.rating ?? 70])), add });
+
+test("OTA: +7 points, at most +4 on one attribute; the XL version has no per-attribute limit", () => {
+  assert.deepEqual(checkOtaUse("ota", 1, [pl("p1", { AWR: 4, CAT: 3 })]), []);
+  assert.match(checkOtaUse("ota", 1, [pl("p1", { AWR: 5, CAT: 2 })])[0], /\+5 is over the \+4 limit/);
+  assert.match(checkOtaUse("ota", 1, [pl("p1", { AWR: 4, CAT: 4 })]).join(" "), /gives 7 points; 8 were added/);
+  assert.deepEqual(checkOtaUse("ota_xl", 1, [pl("p1", { AWR: 7 })]), []);
+  assert.match(checkOtaUse("ota_xl", 1, [pl("p1", { AWR: 7, CAT: 1 })]).join(" "), /8 were added/);
+});
+
+test("OL-OTA: +12 points, at most +6 on one attribute, offensive linemen only; OL-OTA-XL allows +12 on one", () => {
+  assert.deepEqual(checkOtaUse("ol_ota", 2, [pl("p1", { PBK: 6, RBK: 6 }, { position: "LT" })]), []);
+  assert.match(checkOtaUse("ol_ota", 2, [pl("p1", { PBK: 7, RBK: 5 }, { position: "RG" })])[0], /\+7 is over the \+6 limit/);
+  assert.match(checkOtaUse("ol_ota", 2, [pl("p1", { PBK: 6 }, { position: "WR" })])[0], /only for offensive linemen/);
+  assert.deepEqual(checkOtaUse("ol_ota_xl", 2, [pl("p1", { PBK: 12 }, { position: "C" })]), []);
+  assert.match(checkOtaUse("ol_ota_xl", 2, [pl("p1", { PBK: 12 }, { position: "QB" })])[0], /only for offensive linemen/);
+  assert.match(checkOtaUse("ol_ota", 2, [pl("p1", { PBK: 6, RBK: 6, PBP: 1 }, { position: "LG" })]).join(" "), /12 points; 13/);
+  for (const position of ["LT", "LG", "C", "RG", "RT"]) assert.deepEqual(checkOtaUse("ol_ota", 1, [pl("p", { PBK: 1 }, { position })]), [], position);
+});
+
+test("OTA: no rating goes above the season's cap (85, 88, 91, 95, 99, then 99)", () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 9].map(otaSeasonCap), [85, 88, 91, 95, 99, 99, 99]);
+  assert.deepEqual(checkOtaUse("ota", 1, [pl("p1", { AWR: 4 }, { rating: 81 })]), [], "81 + 4 = 85 is the cap itself");
+  assert.match(checkOtaUse("ota", 1, [pl("p1", { AWR: 4 }, { rating: 82 })])[0], /86 is over season 1's cap of 85/);
+  assert.deepEqual(checkOtaUse("ota", 3, [pl("p1", { AWR: 4 }, { rating: 87 })]), []);
+  assert.match(checkOtaUse("ota", 3, [pl("p1", { AWR: 4 }, { rating: 88 })])[0], /over season 3's cap of 91/);
+  assert.match(checkOtaUse("ota", 4, [pl("p1", { AWR: 1 }, { rating: 95 })])[0], /over season 4's cap of 95/);
+  assert.deepEqual(checkOtaUse("ota_xl", 7, [pl("p1", { AWR: 1 }, { rating: 98 })]), [], "past season 5 the cap stays 99");
+  assert.match(checkOtaUse("ota_xl", 7, [pl("p1", { AWR: 2 }, { rating: 98 })])[0], /cap of 99/);
+});
+
+test("OTA: one can be split across 2 players (each keeps the per-attribute limit), not 3, not the same player twice", () => {
+  assert.deepEqual(checkOtaUse("ota", 2, [pl("p1", { AWR: 4 }), pl("p2", { AWR: 3 })]), [], "the +4 limit is per attribute per player");
+  assert.match(checkOtaUse("ota", 2, [pl("p1", { AWR: 5 }), pl("p2", { AWR: 2 })])[0], /\+5 is over/);
+  assert.match(checkOtaUse("ota", 2, [pl("p1", { AWR: 3 }), pl("p2", { AWR: 3 }), pl("p3", { AWR: 1 })]).join(" "), /at most 2 players/);
+  assert.match(checkOtaUse("ota", 2, [pl("p1", { AWR: 3 }), pl("p1", { CAT: 3 })]).join(" "), /listed twice/);
+  assert.match(checkOtaUse("ota", 2, [pl("p1", { AWR: 4 }), pl("p2", { CAT: 4 })]).join(" "), /8 were added/, "the 7 points are shared by both players");
+  assert.match(checkOtaUse("ota", 2, [])[0], /Say which player/);
+});
+
+test("OTA: only the listed attributes (never THP, SPD, ACC, AGI, COD, STR or JMP), whole numbers, and a current rating is needed", () => {
+  assert.equal(Object.keys(OTA_ATTRIBUTES).length, 40);
+  for (const bad of ["THP", "SPD", "ACC", "AGI", "COD", "STR", "JMP", "OVR", "XYZ"]) assert.match(checkOtaUse("ota", 1, [pl("p1", { [bad]: 1 })])[0], /can't be raised with an OTA/, bad);
+  assert.deepEqual(checkOtaUse("ota", 1, [pl("p1", { awr: 2 })]), [], "lower case is fine");
+  assert.match(checkOtaUse("ota", 1, [pl("p1", { AWR: 1.5 })])[0], /whole number/);
+  assert.match(checkOtaUse("ota", 1, [{ playerId: "p1", position: "WR", ratings: {}, add: { AWR: 1 } }])[0], /current rating is missing/);
+  assert.match(checkOtaUse("steroid", 1, [pl("p1", { AWR: 1 })])[0], /isn't an OTA/);
+});
+
+// ---------- uses: reading #self-checkout ----------
+let useSeq = 0;
+/** A bot reply to /item use: the text in an embed (older format) or in components (newer). */
+function usageReply(text: string, o: { form?: "embed" | "components" | "section"; user?: string | null; meta?: "metadata" | "interaction" | "again"; at?: string; bot?: boolean } = {}): UseMessage {
+  useSeq++;
+  const form = o.form || "embed";
+  const m: UseMessage = { id: String(BigInt("1700000000000000000") + BigInt(useSeq)), timestamp: o.at || "2026-12-01T12:00:00.000Z", author: { bot: o.bot ?? true } };
+  if (form === "embed") m.embeds = [{ author: { name: "someone" }, description: text }];
+  else if (form === "components") m.components = [{ type: 17, components: [{ type: 10, content: text }] } as never];
+  else m.components = [{ type: 17, components: [{ type: 9, components: [{ type: 10, content: "**Use**" }], accessory: { type: 10, content: text } }, { type: 1, components: [{ type: 2, label: "Use Again" }] }] } as never];
+  const user = o.user === undefined ? USER : o.user;
+  if (user) {
+    if (o.meta === "interaction") m.interaction = { user: { id: user }, name: "item use" };
+    else if (o.meta === "again") m.interaction_metadata = { user: { id: user } };
+    else m.interaction_metadata = { user: { id: user }, name: "item use" };
+  }
+  return m;
+}
+
+test("uses: an embed reply (older format) is read: user, item, quantity, time", () => {
+  const u = parseUse(usageReply("You have used 1 <:ota:123456789012345678> OTA!"))!;
+  assert.deepEqual({ ...u, messageId: "" }, { messageId: "", userId: USER, itemKey: "ota", rawName: "OTA", qty: 1, carried: false, usedAt: "2026-12-01T12:00:00.000Z" });
+  const two = parseUse(usageReply("You have used 2 \u{1F4AA} **S->SS Dev Upgrade (OL)**!"))!;
+  assert.equal(two.itemKey, "sss_ol");
+  assert.equal(two.qty, 2);
+});
+
+test("uses: a components reply (newer format) is read, also from a container, a section and its accessory", () => {
+  assert.equal(parseUse(usageReply("You have used 1 <:x:1> Steroid (max 1 per season)!", { form: "components" }))!.itemKey, "steroid");
+  const s = parseUse(usageReply("You have used 3 <a:x:1> Bulking Diet Plan!", { form: "section" }))!;
+  assert.equal(s.itemKey, "bulking");
+  assert.equal(s.qty, 3);
+});
+
+test("uses: a 'Use Again' reply (no command name) and the older interaction field count the same", () => {
+  assert.equal(parseUse(usageReply("You have used 1 <:x:1> OTA-XL!", { meta: "again" }))!.itemKey, "ota_xl");
+  assert.equal(parseUse(usageReply("You have used 1 <:x:1> OTA-XL!", { meta: "interaction" }))!.userId, USER);
+});
+
+test("uses: 'Extra OTA' items are OTA uses left over from last Madden year (carried)", () => {
+  const a = parseUse(usageReply("You have used 1 <:x:1> Extra OTA!"))!;
+  assert.deepEqual([a.itemKey, a.carried], ["ota", true]);
+  const b = parseUse(usageReply("You have used 1 <:x:1> Extra OTA (3 Max Per Season)!"))!;
+  assert.deepEqual([b.itemKey, b.carried], ["ota", true]);
+  const c = parseUse(usageReply("You have used 1 <:x:1> Extra OTA-XL!"))!;
+  assert.deepEqual([c.itemKey, c.carried], ["ota_xl", true]);
+  assert.equal(parseUse(usageReply("You have used 1 <:x:1> OTA-XL!"))!.carried, false);
+});
+
+test("uses: no user id, a person's post, a buy reply, other text and an unknown item are handled without errors", () => {
+  assert.equal(parseUse(usageReply("You have used 1 <:x:1> OTA!", { user: null })), null, "no interaction user: skipped");
+  assert.equal(parseUse(usageReply("You have used 1 <:x:1> OTA!", { bot: false })), null);
+  assert.equal(parseUse(usageReply("You have bought 1 <:x:1> OTA for 15,000!")), null);
+  assert.equal(parseUse(usageReply("OTA used on my WR, AWR 70 to 74")), null);
+  assert.equal(parseUse({} as UseMessage), null);
+  assert.equal(parseUse(usageReply("You have used 1 <:x:1> Mystery Box!"))!.itemKey, "other");
+  assert.equal(parseUse(usageReply("You have used 0 <:x:1> OTA!")), null);
+});
+
+test("reading uses: pages go forward from the cursor, uses before season 1 are skipped, the season and the one before (start day) are marked dirty", async () => {
+  const st = { ...trackerState(), usesChannelId: "400000000000000003" } as ReturnType<typeof trackerState> & { usesChannelId: string; lastUseMessageId?: string; usesCaughtUp?: boolean; dirty?: number[] };
+  const first = [usageReply("You have used 1 <:x:1> OTA!", { at: "2026-12-01T12:00:00.000Z" }), usageReply("You have used 1 <:x:1> OTA!", { at: "2026-08-01T12:00:00.000Z" })];
+  const afters: string[] = [];
+  const saved: Use[][] = [];
+  const r = await tracker.readNewUses(st, Date.now() + 60_000, async () => {}, {
+    fetchPage: async (after) => { afters.push(after); return { ok: true, status: 200, data: afters.length === 1 ? first : [] }; },
+    insert: async (us) => { saved.push(us); return { ok: true as const, data: us }; },
+  });
+  assert.equal(r.error, undefined);
+  assert.equal(saved[0].length, 1, "the use from before season 1's start isn't kept");
+  assert.equal(st.usesCaughtUp, true);
+  assert.equal(st.lastUseMessageId, first[1].id);
+  assert.deepEqual(st.dirty, [3]);
+  // a use on a season's start day also marks the season before
+  const st2 = { ...trackerState(), dirty: undefined as number[] | undefined };
+  tracker.markDirty(st2, new Date(Date.parse(S[2]) + 60_000).toISOString());
+  assert.deepEqual(st2.dirty, [2, 3]);
+  const bad = await tracker.readNewUses({ ...trackerState() }, Date.now() + 60_000, async () => {}, { fetchPage: async () => ({ ok: false, status: 403, data: {} }), insert: async (us) => ({ ok: true as const, data: us }) });
+  assert.match(bad.error || "", /can't read the uses channel/);
+});
+
+test("reading uses: a table that doesn't exist yet is reported and the cursor stays", async () => {
+  const st = { ...trackerState(), lastUseMessageId: "5" as string | undefined };
+  const r = await tracker.readNewUses(st, Date.now() + 60_000, async () => {}, {
+    fetchPage: async () => ({ ok: true, status: 200, data: [usageReply("You have used 1 <:x:1> OTA!")] }),
+    insert: async () => ({ ok: false as const, missingTable: true, error: "relation store_uses does not exist" }),
+  });
+  assert.match(r.error || "", /migration 0018/);
+  assert.equal(st.lastUseMessageId, "5");
+});
+
+// ---------- uses: placement, held, limits ----------
+const usedAt = (key: string, season: number, o: { user?: string; qty?: number; carried?: boolean; d?: number; min?: number } = {}): StoredUse =>
+  ({ discordUserId: o.user || USER, itemKey: key, rawName: key, qty: o.qty ?? 1, carried: o.carried ?? false, usedAt: new Date(Date.parse(S[season - 1]) + (o.min != null ? o.min * 60_000 : (o.d ?? 5) * 86_400_000)).toISOString() });
+const usedIn = (placed: ReturnType<typeof placeUses>, n: number, key?: string) => placed.filter((u) => u.season === n && (!key || u.itemKey === key)).reduce((a, u) => a + u.qty, 0);
+
+test("use placement: the season of the date; a start-day use goes to the previous season while it has room, the rest stays", () => {
+  assert.equal(usedIn(placeUses(S, [usedAt("steroid", 2)]), 2), 1);
+  const back = placeUses(S, [usedAt("steroid", 3, { min: 30 })]);
+  assert.equal(usedIn(back, 2, "steroid"), 1);
+  assert.equal(back.find((u) => u.season === 2)!.movedFrom, 3);
+  // season 2 already used its Steroid: it stays in season 3
+  const full = placeUses(S, [usedAt("steroid", 2), usedAt("steroid", 3, { min: 30 })]);
+  assert.equal(usedIn(full, 2, "steroid"), 1);
+  assert.equal(usedIn(full, 3, "steroid"), 1);
+  // dev upgrades: season 2 allows 2; one used, a line of 3 on the start day: 1 goes back, 2 stay
+  const dev = placeUses(S, [usedAt("sss", 2), usedAt("ssxf", 3, { min: 10, qty: 3 })]);
+  assert.equal(usedIn(dev, 2), 2);
+  assert.equal(usedIn(dev, 3, "ssxf"), 2);
+});
+
+test("use placement: only the start day counts, unlimited items and season 1's start day stay put", () => {
+  const end = startDayEnd(S[2]);
+  const at = (ms: number): StoredUse => ({ ...usedAt("sss", 3), usedAt: new Date(ms).toISOString() });
+  assert.equal(usedIn(placeUses(S, [at(end - 60_000)]), 2, "sss"), 1);
+  assert.equal(usedIn(placeUses(S, [at(end + 60_000)]), 2, "sss"), 0, "one minute after the start day is never pulled back");
+  assert.equal(usedIn(placeUses(S, [at(end)]), 2, "sss"), 0);
+  const unl = placeUses(S, [usedAt("ota", 3, { min: 30, qty: 3 }), usedAt("amnesty", 3, { min: 30 }), usedAt("sss", 1, { min: 30 })]);
+  assert.equal(usedIn(unl, 2), 0, "OTAs and amnesty (per cycle) stay in the new season");
+  assert.equal(usedIn(unl, 1, "sss"), 1, "season 1's start day has no previous season");
+});
+
+test("held: bought so far minus used so far, never below 0; carried (Extra OTA) uses don't reduce what was bought", () => {
+  const ps = [bought("ota", 2, 4, { d: 3 }), bought("steroid", 2, 1, { d: 3 }), bought("sss", 1, 1, { d: 2 })];
+  const us = [usedAt("ota", 2, { qty: 1 }), usedAt("ota", 2, { qty: 1, carried: true }), usedAt("sss", 3, { qty: 5 })];
+  const r2 = buildReport(2, S, ps, [], us);
+  assert.equal(r2.usesMode, true);
+  assert.equal(rowOf(r2).counts.ota, 4, "bought is still counted for the season");
+  assert.equal(rowOf(r2).used!.ota, 2);
+  assert.equal(rowOf(r2).held!.ota, 3, "4 bought - 1 used; the carried use was never bought");
+  assert.equal(rowOf(r2).held!.steroid, 1);
+  assert.equal(rowOf(r2).held!.sss, 1, "bought in season 1, still held at the end of season 2");
+  const r3 = buildReport(3, S, ps, [], us);
+  assert.equal(rowOf(r3).held!.sss, undefined, "5 used against 1 bought: never below 0 (and left out)");
+  assert.equal(rowOf(r3).held!.ota, 3);
+  // a member who only used something still gets a row
+  assert.equal(buildReport(2, S, [], [], [usedAt("ota", 2, { user: OTHER_USER })]).rows[0].discordId, OTHER_USER);
+});
+
+test("limits are judged on uses: buying more than the limit and holding is fine, using more is flagged", () => {
+  const ps = [bought("steroid", 2, 3, { d: 3 }), bought("bulking", 2, 2, { d: 3 }), bought("sss", 2, 5, { d: 3 })];
+  const held = buildReport(2, S, ps, [{ discordId: USER, name: "Jordan" }], [usedAt("steroid", 2), usedAt("sss", 2, { qty: 2 })]);
+  assert.deepEqual(rowOf(held).over, []);
+  assert.equal(held.breaches.length, 0);
+  assert.equal(rowOf(held).held!.steroid, 2);
+  // the same purchases without uses known: flagged on purchases, as before
+  assert.equal(buildReport(2, S, ps, [], null).breaches.length, 3);
+  assert.equal(buildReport(2, S, ps, []).usesMode, undefined);
+  const over = buildReport(2, S, ps, [{ discordId: USER, name: "Jordan" }], [usedAt("steroid", 2, { qty: 2 }), usedAt("sss", 2, { qty: 2 }), usedAt("ssxf", 2, { qty: 1 })]);
+  assert.deepEqual(rowOf(over).over.sort(), ["sss", "ssxf", "steroid"]);
+  assert.match(over.breaches.join("|"), /Jordan: 2 x Steroid used in season 2 \(max 1 per season\)/);
+  assert.match(over.breaches.join("|"), /Jordan: 3 SS\/XF dev upgrades used in season 2 \(max 2\)/);
+});
+
+test("amnesty is judged per cycle on uses: two uses in different seasons flag the later one; one use never does", () => {
+  const ps = [bought("amnesty", 1, 2, { d: 2 })];
+  assert.equal(buildReport(1, S, ps, [], [usedAt("amnesty", 1)]).breaches.length, 0);
+  const two = [usedAt("amnesty", 1), usedAt("amnesty", 2)];
+  assert.equal(buildReport(1, S, ps, [], two).breaches.length, 0, "season 1's chart has only one so far");
+  const s2 = buildReport(2, S, ps, [], two);
+  assert.deepEqual(rowOf(s2).over, ["amnesty"]);
+  assert.match(s2.breaches[0], /2 x Amnesty used over the cycle \(S1: 1, S2: 1; max 1 per cycle\)/);
+  assert.equal(buildReport(3, S, ps, [], two).breaches.length, 0, "season 3: nothing used there, so nothing is flagged");
+});
+
+test("a start-day use counts in the previous season's chart and is listed there", () => {
+  const us = [usedAt("steroid", 3, { min: 30 })];
+  const r2 = buildReport(2, S, [bought("steroid", 2, 1, { d: 3 })], [{ discordId: USER, name: "Jordan" }], us);
+  assert.equal(rowOf(r2).used!.steroid, 1);
+  assert.deepEqual(r2.movedUses, [{ name: "Jordan", item: "Steroid", qty: 1, fromSeason: 3 }]);
+  assert.ok(footerLinesFor(r2).includes("Counted in season 2 (used on season 3's start day): Jordan Steroid x1"), footerLinesFor(r2).join("|"));
+  assert.match(tracker.chartText(r2, true), /used on season 3's start day\): Jordan Steroid x1/);
+  assert.equal(rowOf(buildReport(3, S, [], [], us), USER)?.used?.steroid, undefined);
+});
+
+test("the chart in uses mode: a legend, the used and held text, and a picture that draws", async () => {
+  const { renderStoreChart } = await import("../src/lib/discord/storeTrackerImage");
+  const ps = [bought("ota", 3, 4), bought("steroid", 3, 2)];
+  const report = buildReport(3, S, ps, [{ discordId: USER, name: "Buyer One" }, { discordId: "100000000000000003", name: "Quiet Member", teamAbbr: "NYG" }], [usedAt("ota", 3, { qty: 2 }), usedAt("steroid", 3, { qty: 2 })]);
+  assert.ok(footerLinesFor(report)[0].startsWith("Number = used this season"));
+  assert.match(tracker.chartText(report, false, "Dec 16"), /\*\*Buyer One\*\*: used 2x OTA, 2x Steroid \(over\) · holding 2x OTA · \d/);
+  for (const final of [false, true]) {
+    const png = Buffer.from(await (await renderStoreChart({ leagueName: "Test League", report, final, updated: "Dec 16, 3:20 PM ET", teams: new Map() })).arrayBuffer());
+    assert.equal(png.subarray(1, 4).toString("latin1"), "PNG");
+  }
+});
+
+test("charts are drawn again once when uses start (or stop) counting", () => {
+  const st = { ...redrawState(), drawnWithUses: undefined as boolean | undefined, dirty: [] as number[] };
+  assert.equal(tracker.applyDrawMode(st, NOW, false), false, "purchases only, as before: nothing changes");
+  assert.equal(tracker.applyDrawMode(st, NOW, true), true);
+  assert.deepEqual(tracker.chartsToDraw(st, NOW).map((x) => x.n), [1, 2, 3]);
+  st.dirty = [];
+  assert.equal(tracker.applyDrawMode(st, NOW, true), false);
+  assert.equal(tracker.applyDrawMode(st, NOW, false), true, "back to purchases only: drawn again");
+});
+
+// ---------- review fixes ----------
+test("OTA: points on one attribute are added together however it is spelled, before any limit is checked", () => {
+  const p = (add: Record<string, number>, ratings: Record<string, number> = { AWR: 70 }): OtaAllocation => ({ playerId: "p1", position: "WR", ratings, add });
+  assert.match(checkOtaUse("ota", 1, [p({ AWR: 3, awr: 2 })])[0], /AWR \(p1\): \+5 is over the \+4 limit/, "case variants can't split an attribute under the limit");
+  assert.match(checkOtaUse("ota", 1, [p({ AWR: 3, " awr ": 3 })]).join(" "), /\+6 is over the \+4 limit/);
+  assert.match(checkOtaUse("ota_xl", 1, [p({ AWR: 7 }, { AWR: 80 })])[0], /87 is over season 1's cap of 85/);
+  assert.match(checkOtaUse("ota_xl", 1, [p({ AWR: 3, awr: 3 }, { AWR: 80 })])[0], /86 is over season 1's cap of 85/, "the season cap sees the merged total");
+  assert.deepEqual(checkOtaUse("ota", 1, [p({ awr: 2, AWR: 1 }, { awr: 70 })]), [], "ratings are matched the same way");
+  assert.match(checkOtaUse("ota", 1, [p({ AWR: 4, awr: 4 })]).join(" "), /8 were added/);
+});
+
+test("OTA: a missing position is an error for OL items, not a crash; a player name is used in errors when given", () => {
+  const noPos = { playerId: "p1", ratings: { PBK: 70 }, add: { PBK: 2 } } as unknown as OtaAllocation;
+  assert.match(checkOtaUse("ol_ota", 1, [noPos])[0], /unknown position.*only for offensive linemen/);
+  assert.deepEqual(checkOtaUse("ota", 1, [noPos]), []);
+  const named: OtaAllocation = { playerId: "p-123", playerName: "Test Player", position: "WR", ratings: { AWR: 84 }, add: { AWR: 4 } };
+  assert.match(checkOtaUse("ota", 1, [named])[0], /^AWR \(Test Player\)/);
+  assert.match(checkOtaUse("ota", 1, [{ ...named, position: "WR", add: { THP: 1 } }])[0], /\(Test Player\) can't be raised/);
+});
+
+test("uses: bold around the quantity and the name is fine", () => {
+  const u = parseUse(usageReply("You have used **2** <:x:1> **OTA-XL**!"))!;
+  assert.deepEqual([u.qty, u.itemKey, u.rawName], [2, "ota_xl", "OTA-XL"]);
+  assert.equal(parseUse(usageReply("**You have used 1 <:x:1> Steroid!**", { form: "components" }))!.itemKey, "steroid");
+});
+
+test("new messages: with nothing read yet only a message from season 1's start on is news (audit log and uses channel alike)", () => {
+  const first = S[0];
+  const before = snowflakeAt(Date.parse(first) - 86_400_000), after = snowflakeAt(Date.parse(first) + 86_400_000);
+  assert.equal(tracker.isNewer(before, undefined, first), false, "a channel with only older history doesn't run every cron");
+  assert.equal(tracker.isNewer(after, undefined, first), true);
+  assert.equal(tracker.isNewer(undefined, undefined, first), false, "an empty channel");
+  assert.equal(tracker.isNewer(after, after, first), false);
+  assert.equal(tracker.isNewer(snowflakeAt(Date.parse(first) + 2 * 86_400_000), after, first), true);
+});
+
+test("the uses channel is looked for by name server-wide, at most once a day, while none is saved", () => {
+  const now = new Date("2026-12-16T12:00:00.000Z");
+  const st = trackerState() as ReturnType<typeof trackerState> & { usesChannelId?: string; usesCheckedAt?: string };
+  assert.equal(tracker.usesLookupDue(st, now), true, "never looked");
+  st.usesCheckedAt = "2026-12-16T00:00:00.000Z";
+  assert.equal(tracker.usesLookupDue(st, now), false, "looked 12 hours ago");
+  assert.equal(tracker.usesLookupDue(st, new Date("2026-12-17T00:00:01.000Z")), true, "a day later");
+  st.usesChannelId = "400000000000000007";
+  assert.equal(tracker.usesLookupDue(st, new Date("2027-01-20T00:00:00.000Z")), false, "a saved channel is kept (a move to another category keeps its id)");
+  const chans = [{ id: "1", name: "general", type: 0 }, { id: "2", name: "self-checkout", type: 0 }, { id: "3", name: "self-checkout", type: 2 }];
+  assert.equal(tracker.findUsesChannel(chans)?.id, "2");
+  assert.equal(tracker.findUsesChannel([{ id: "4", name: "Self_Checkout", type: 0 }])?.id, "4");
+  assert.equal(tracker.findUsesChannel([{ id: "5", name: "store-audit-log", type: 0 }]), undefined);
+});
+
+test("held counts what was bought by the day it was bought, not where an early or start-day buy was placed", () => {
+  // a Steroid bought 2 days before season 3 over season 2's limit is placed in season 3 but is held at the end of season 2
+  const ps = [bought("steroid", 2, 1, { d: 5 }), early("steroid", 3, 2)];
+  const r2 = buildReport(2, S, ps, [], []);
+  assert.equal(rowOf(r2).held!.steroid, 2);
+  assert.equal(rowOf(r2).counts.steroid, 1, "the bought count still follows the placement");
+  // a start-day buy counted in season 2 is held from season 3 on
+  const sd = [bought("steroid", 2, 1, { d: 5 })];
+  const day = { ...bought("steroid", 3, 1), boughtAt: new Date(Date.parse(S[2]) + 600_000).toISOString() };
+  assert.equal(rowOf(buildReport(2, S, [...sd, day], [], [])).held!.steroid, 1);
+  assert.equal(rowOf(buildReport(3, S, [...sd, day], [], [])).held!.steroid, 2);
+});
+
+test("in uses mode the purchase early-buy and start-day lines are hidden (the use start-day lines stay)", () => {
+  const ps = [bought("bulking", 2, 1, { d: 10 }), early("bulking", 3, 2)];
+  const withUses = buildReport(3, S, ps, [{ discordId: USER, name: "Jordan" }], [usedAt("steroid", 3, { min: 30 })]);
+  assert.equal(withUses.moved.length, 1, "the data is still there");
+  assert.equal(footerLinesFor(withUses).some((l) => l.startsWith("Counted from season")), false);
+  assert.doesNotMatch(tracker.chartText(withUses, false, "Dec 16"), /Counted from season/);
+  const legacy = buildReport(3, S, ps, [{ discordId: USER, name: "Jordan" }]);
+  assert.ok(footerLinesFor(legacy).some((l) => l.startsWith("Counted from season 2")));
+  assert.match(tracker.chartText(legacy, false, "Dec 16"), /Counted from season 2/);
+});
+
+test("chart text says 'store use' once uses are counted, and a chart posted earlier is found under either title", () => {
+  const withUses = buildReport(3, S, [], [], []);
+  const legacy = buildReport(3, S, [], []);
+  assert.match(tracker.chartText(withUses, false, "Dec 16"), /^\*\*Season 3 store use\*\*/);
+  assert.match(tracker.chartText(legacy, false, "Dec 16"), /^\*\*Season 3 store purchases\*\*/);
+  for (const t of ["**Season 3 store use** · final", "**Season 2 store purchases** · updated Dec 16", tracker.chartText(withUses, true)]) assert.ok(tracker.CHART_TITLE.test(t), t);
+  assert.equal(tracker.CHART_TITLE.test("**Season 3 store sales**"), false);
 });
