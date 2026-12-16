@@ -6,7 +6,10 @@ import React from "react";
 import { DEFAULT_SEASON_STARTS, EARLY_BUY_DAYS, ITEMS, ITEM_BY_KEY } from "../src/lib/store/items";
 import { easternMidnight } from "../src/lib/store/time";
 import { matchItem, maxSnowflake, parseAmount, parsePurchase, quantityOf, snowflakeAt, type LogMessage, type Purchase } from "../src/lib/store/parse";
-import { buildReport, placePurchases, seasonOf, type StoredPurchase } from "../src/lib/store/report";
+import { buildReport, placePurchases, seasonOf, startDayEnd, type StoredPurchase } from "../src/lib/store/report";
+import { assignTeams, gatherMembers, issueLines, listAllMembers, lookupsDegraded, nameMembers, resolveTeams, rosterHash, type MemberInfo } from "../src/lib/store/roster";
+import { teamUserName, userRunTeam, type ActivityState } from "../src/lib/discord/activity";
+import type { LeagueData, Team } from "../src/lib/league/types";
 import { insertPurchases, isMissingTable } from "../src/lib/store/db";
 import { _test as tracker } from "../src/lib/discord/storeTracker";
 import { footerLines } from "../src/lib/discord/storeTrackerImage";
@@ -286,7 +289,7 @@ test("early buys: an over-limit purchase within 3 days before the next season co
   const s3 = buildReport(3, S, ps, [{ discordId: USER, name: "Jordan" }]);
   assert.equal(rowOf(s3).counts.bulking, 1);
   assert.equal(rowOf(s3).tickets, 6000);
-  assert.deepEqual(s3.moved, [{ name: "Jordan", item: "Bulking Diet", qty: 1, daysEarly: 2, fromSeason: 2 }]);
+  assert.deepEqual(s3.moved, [{ name: "Jordan", item: "Bulking Diet", qty: 1, daysEarly: 2, fromSeason: 2, kind: "early" }]);
   const lines = footerLinesFor(s3);
   assert.ok(lines.includes("Counted from season 2 (bought 2 days before season 3): Jordan Bulking Diet x1"), lines.join("|"));
 });
@@ -523,4 +526,435 @@ test("the chart draws to a PNG: current and final", async () => {
     assert.ok(png.readUInt32BE(16) > 1500, "wide enough for every item column");
   }
   assert.match(tracker.chartText(report, false, "Dec 16"), /Season 3 store purchases/);
+});
+
+// ---------- who the rows are: teams, names, order ----------
+const ID = (n: number) => `1000000000000001${String(n).padStart(2, "0")}`;
+const roleFor = new Map([["NYG", "R-NYG"], ["DAL", "R-DAL"], ["PHI", "R-PHI"]]);
+const userTeams = new Set(["NYG", "DAL"]); // PHI is a CPU team
+const base = { linked: new Map<string, string>(), userTeams, roleOfTeam: roleFor, rolesOf: new Map<string, string[]>() };
+
+test("roster: a linked account gives the team; a link beats a role, and a role can't take a linked team", () => {
+  const linked = new Map([["NYG", ID(1)]]);
+  const rolesOf = new Map([[ID(1), ["R-DAL"]], [ID(2), ["R-NYG"]], [ID(3), ["R-DAL"]]]);
+  const out = assignTeams({ ...base, linked, rolesOf });
+  assert.equal(out.get(ID(1)), "NYG", "the link wins over the member's DAL role");
+  assert.equal(out.get(ID(2)), undefined, "NYG is already claimed by the link, so a role holder doesn't get it too");
+  assert.equal(out.get(ID(3)), "DAL");
+});
+
+test("roster: a role counts only when it is the member's one team role and the team is user-run", () => {
+  const rolesOf = new Map([
+    [ID(1), ["R-NYG", "R-DAL"]],        // two team roles: no guess
+    [ID(2), ["R-PHI"]],                 // a CPU team's role
+    [ID(3), ["R-OTHER", "R-NYG"]],      // a non-team role beside one team role is fine
+    [ID(4), ["R-OTHER"]],
+    [ID(5), []],
+  ]);
+  const out = assignTeams({ ...base, rolesOf });
+  assert.deepEqual([...out], [[ID(3), "NYG"]]);
+});
+
+test("roster: two role holders for one team (and no link) give it to neither; a team is never claimed twice", () => {
+  const out = assignTeams({ ...base, rolesOf: new Map([[ID(1), ["R-DAL"]], [ID(2), ["R-DAL"]], [ID(3), ["R-NYG"]]]) });
+  assert.deepEqual([...out], [[ID(3), "NYG"]]);
+  // one id linked to two teams keeps one; the other team isn't handed to a role holder
+  const two = assignTeams({ ...base, linked: new Map([["DAL", ID(1)], ["NYG", ID(1)]]), rolesOf: new Map([[ID(2), ["R-NYG"]]]) });
+  assert.deepEqual([...two], [[ID(1), "DAL"]]);
+  assert.equal(new Set(two.values()).size, two.size);
+  // nothing known: nothing breaks
+  assert.equal(assignTeams({ ...base, roleOfTeam: new Map() }).size, 0);
+});
+
+const info = (o: Record<string, Partial<MemberInfo>>) => new Map<string, MemberInfo>(Object.entries(o).map(([id, v]) => [id, { roles: [] as string[], ...v }]));
+
+test("names: a team's user shows the activity tracker's name; otherwise the Discord name; the left are marked", () => {
+  const ids = [ID(1), ID(2), ID(3), ID(4), ID(5), ID(6)];
+  const m = nameMembers({
+    ids,
+    info: info({ [ID(1)]: { name: "disc one" }, [ID(2)]: { name: "disc two" }, [ID(3)]: { name: "Buyer Three" }, [ID(4)]: { gone: true }, [ID(5)]: { gone: true }, [ID(6)]: {} }),
+    teamOf: new Map([[ID(1), "NYG"], [ID(2), "DAL"]]),
+    teamName: (a) => (a === "NYG" ? "Pat" : null),
+    cached: { [ID(4)]: "Old Name", [ID(6)]: "Cached Six" },
+  });
+  const by = (id: string) => m.find((x) => x.discordId === id)!;
+  assert.deepEqual(by(ID(1)), { discordId: ID(1), name: "Pat", teamAbbr: "NYG" });
+  assert.equal(by(ID(2)).name, "disc two", "no activity name: the Discord name");
+  assert.equal(by(ID(2)).teamAbbr, "DAL");
+  assert.deepEqual(by(ID(3)), { discordId: ID(3), name: "Buyer Three" });
+  assert.deepEqual(by(ID(4)), { discordId: ID(4), name: "Old Name (left)", former: true });
+  assert.deepEqual(by(ID(5)), { discordId: ID(5), name: "Former member", former: true });
+  assert.equal(by(ID(6)).name, "Cached Six", "a failed lookup keeps the last name seen");
+  assert.equal(nameMembers({ ids: [ID(7)], info: new Map(), teamOf: new Map(), teamName: () => null })[0].name, "Unknown member");
+});
+
+test("rows are ordered: teams by abbr, then no-team buyers by Tickets, then the left; breaches use the same names", () => {
+  const ps = [bought("ota", 3, 1, { user: ID(1) }), bought("ota", 3, 3, { user: ID(2) }), bought("ota", 3, 2, { user: ID(3) }), bought("steroid", 3, 2, { user: ID(4) })];
+  const members = [
+    { discordId: ID(4), name: "Old Name (left)", former: true }, { discordId: ID(3), name: "Zed" }, { discordId: ID(2), name: "Amy" },
+    { discordId: ID(1), name: "Pat", teamAbbr: "NYG" }, { discordId: ID(5), name: "Quiet", teamAbbr: "DAL" },
+  ];
+  const r = buildReport(3, S, ps, members);
+  assert.deepEqual(r.rows.map((x) => x.discordId), [ID(5), ID(1), ID(2), ID(3), ID(4)], "DAL (no buys) before NYG, then Amy (45k) before Zed (30k), then the left");
+  assert.match(r.breaches[0], /^Old Name \(left\): 2 x Steroid/);
+});
+
+test("roster hash: changes with a name, a team or leaving; not with order", () => {
+  const a = [{ discordId: ID(1), name: "Pat", teamAbbr: "NYG" }, { discordId: ID(2), name: "Amy" }];
+  assert.equal(rosterHash(a), rosterHash([...a].reverse()));
+  assert.notEqual(rosterHash(a), rosterHash([{ ...a[0], name: "Patrick" }, a[1]]));
+  assert.notEqual(rosterHash(a), rosterHash([a[0], { ...a[1], teamAbbr: "DAL" }]));
+  assert.notEqual(rosterHash(a), rosterHash([a[0], { ...a[1], former: true }]));
+});
+
+const redrawState = () => ({ ...trackerState(), charts: { "1": { messageId: "a", final: true }, "2": { messageId: "b", final: true }, "3": { messageId: "c" } } as Record<string, { messageId: string; final?: boolean }>, dirty: [] as number[], rosterV: undefined as number | undefined, rosterHash: undefined as string | undefined, rosterTries: undefined as number | undefined });
+const NOW = new Date("2026-12-16T12:00:00.000Z");
+
+test("old charts are all redrawn once for the new names (edits their messages), then not again", () => {
+  const st = redrawState();
+  assert.equal(tracker.applyRoster(st, NOW, "h1", false), true);
+  assert.deepEqual(tracker.chartsToDraw(st, NOW), [{ n: 1, final: true }, { n: 2, final: true }, { n: 3, final: false }]);
+  assert.equal(st.charts["1"].messageId, "a", "the existing message ids are kept, so the redraw is an edit, not a second post");
+  assert.equal(st.rosterV, tracker.ROSTER_VERSION);
+  st.dirty = [];
+  assert.equal(tracker.applyRoster(st, NOW, "h1", false), true);
+  assert.deepEqual(tracker.chartsToDraw(st, NOW), [], "same roster: nothing to draw");
+});
+
+test("a changed roster marks the current season dirty (kept until the edit works)", () => {
+  const st = { ...redrawState(), rosterV: tracker.ROSTER_VERSION, rosterHash: "h1" };
+  tracker.applyRoster(st, NOW, "h1", false);
+  assert.deepEqual(st.dirty, []);
+  tracker.applyRoster(st, NOW, "h2", false);
+  assert.deepEqual(st.dirty, [3]);
+  assert.equal(st.rosterHash, "h2");
+  assert.deepEqual(tracker.chartsToDraw(st, NOW), [{ n: 3, final: false }], "still due on the next run if the first edit failed");
+});
+
+test("degraded look-ups: the version isn't advanced and finals aren't redrawn; after a few runs it goes ahead", () => {
+  const st = redrawState();
+  for (let k = 1; k <= 3; k++) {
+    assert.equal(tracker.applyRoster(st, NOW, "h1", true), false);
+    assert.equal(st.rosterV, undefined);
+    assert.equal(st.rosterHash, undefined);
+    assert.deepEqual(st.dirty, []);
+    assert.equal(st.rosterTries, k);
+  }
+  assert.equal(tracker.applyRoster(st, NOW, "h1", true), true, "not stuck forever on a look-up that never works");
+  assert.equal(st.rosterV, tracker.ROSTER_VERSION);
+  assert.equal(st.rosterTries, undefined);
+  // a complete look-up resets the count
+  const ok = { ...redrawState(), rosterTries: 2 };
+  tracker.applyRoster(ok, NOW, "h1", false);
+  assert.equal(ok.rosterTries, undefined);
+});
+
+test("degraded look-ups: failed roles, failed link load, or a member lookup that failed (not a 404) count; a 404 doesn't", () => {
+  const good = new Map<string, MemberInfo>([[ID(1), { name: "A", roles: [] }], [ID(2), { roles: [], gone: true }]]);
+  assert.equal(lookupsDegraded({ rolesOk: true, linkedOk: true, info: good }), false);
+  assert.equal(lookupsDegraded({ rolesOk: false, linkedOk: true, info: good }), true);
+  assert.equal(lookupsDegraded({ rolesOk: true, linkedOk: false, info: good }), true);
+  assert.equal(lookupsDegraded({ rolesOk: true, linkedOk: true, info: new Map([...good, [ID(3), { roles: [] }]]) }), true, "a failed lookup has no name and isn't gone");
+  assert.equal(lookupsDegraded({ rolesOk: true, linkedOk: true, info: new Map() }), false);
+});
+
+// ---------- the activity tracker's names ----------
+const team = (id: number, abbr: string, user?: string): Team => ({ id, abbr, name: abbr, city: abbr, user } as unknown as Team);
+const league = (teams: Team[]) => ({ teams, season: { year: 2030, stage: 1, week: 4 } } as unknown as LeagueData);
+const act = (o: Partial<ActivityState> = {}): ActivityState => ({ categoryId: "c", channelId: "c", season: 2030, start: "1:0", games: {}, wrapped: [], ...o });
+
+test("teamUserName: the name the activity season chart shows (rename, set name, user change); null where that chart shows CPU or can't tell", () => {
+  const d = league([team(1, "NYG", "gt_one"), team(2, "DAL"), team(3, "PHI"), team(4, "SEA", "gt_four"), team(5, "MIA"), team(6, "DEN")]);
+  const st = act({
+    seed: { seasons: [], gamesPerSeason: 17, rows: [{ name: "Old Owner", team: "DEN", ea: "gt_den", misses: [0] }], teamNames: { DAL: "Dana" } },
+    owners: { "3": "gt_three" },
+    admin: {
+      display: { gt_one: "Pat" }, cpu: [{ team: "SEA", year: 2030, from: 0, at: "", by: "" }],
+      changes: [{ team: "MIA", year: 2030, week: 0, name: "Max", at: "", by: "" }],
+    },
+  });
+  const t = (abbr: string) => d.teams.find((x) => x.abbr === abbr)!;
+  assert.equal(teamUserName(st, d, t("NYG")), "Pat", "the admin's rename");
+  assert.equal(teamUserName(st, d, t("DAL")), "Dana", "a name set for the team while EA shows a CPU");
+  assert.equal(teamUserName(st, d, t("MIA")), "Max", "a user change names the team's person");
+  // the activity chart shows these as CPU, so no name (an old owner or last-seen user isn't the current user)
+  assert.equal(userRunTeam(st, d, t("PHI")), false);
+  assert.equal(teamUserName(st, d, t("PHI")), null);
+  assert.equal(userRunTeam(st, d, t("DEN")), false);
+  assert.equal(teamUserName(st, d, t("DEN")), null);
+  assert.equal(userRunTeam(st, d, t("SEA")), false, "an admin made it a CPU");
+  assert.equal(teamUserName(st, d, t("SEA")), null);
+  assert.equal(teamUserName(null, d, t("NYG")), null, "no activity state: the caller falls back to the Discord name");
+  assert.equal(userRunTeam(null, d, t("NYG")), true);
+  assert.equal(userRunTeam(null, d, t("DAL")), false);
+  assert.equal(teamUserName(act(), d, t("DAL")), null);
+  // never throws, even on data it can't read
+  assert.equal(teamUserName(st, {} as LeagueData, t("NYG")), null);
+  assert.equal(teamUserName(st, d, undefined as unknown as Team), null);
+});
+
+// ---------- start-day purchases count in the season before while it has room (Nick, 2026-12-16) ----------
+/** A purchase `min` minutes after season `n`'s start. */
+const atStart = (key: string, n: number, min: number, o: { user?: string; qty?: number } = {}): StoredPurchase =>
+  ({ discordUserId: o.user || USER, itemKey: key, rawName: key, qty: o.qty ?? 1, amount: (ITEM_BY_KEY.get(key)?.price || 1000) * (o.qty ?? 1), priceMismatch: false, boughtAt: new Date(Date.parse(S[n - 1]) + min * 60_000).toISOString() });
+const inSeason = (placed: ReturnType<typeof placePurchases>, n: number, key?: string) => placed.filter((p) => p.season === n && (!key || p.itemKey === key)).reduce((a, p) => a + p.qty, 0);
+
+test("start day: the day ends at the next Eastern midnight, not 24 hours later (the day the clocks go back is 25 hours)", () => {
+  assert.equal(new Date(startDayEnd(S[2])).toISOString(), "2026-11-16T05:00:00.000Z");   // 2026-11-15 05:00Z + one Eastern day
+  assert.equal(new Date(startDayEnd("2026-11-01T04:00:00.000Z")).toISOString(), "2026-11-02T05:00:00.000Z", "25 hours: the clocks went back that day");
+  assert.equal(new Date(startDayEnd(S[1])).toISOString(), "2026-09-30T04:00:00.000Z");
+});
+
+test("start day: a dev upgrade bought on season 3's start day counts in season 2 when season 2 has room (a member with no devs in season 2)", () => {
+  const placed = placePurchases(S, [atStart("sss", 3, 30)]);
+  assert.equal(inSeason(placed, 2, "sss"), 1);
+  assert.equal(inSeason(placed, 3, "sss"), 0);
+  const r2 = buildReport(2, S, [atStart("sss", 3, 30)], [{ discordId: USER, name: "Jordan" }]);
+  assert.equal(rowOf(r2).counts.sss, 1, "it shows in the season it was counted in");
+  assert.equal(rowOf(r2).tickets, 40_000);
+  assert.deepEqual(r2.moved, [{ name: "Jordan", item: "S->SS", qty: 1, daysEarly: 0, fromSeason: 3, kind: "startday" }]);
+  assert.ok(footerLinesFor(r2).includes("Counted in season 2 (bought on season 3's start day): Jordan S->SS x1"), footerLinesFor(r2).join("|"));
+  assert.match(tracker.chartText(r2, true), /Counted in season 2 \(bought on season 3's start day\): Jordan/);
+  assert.equal(buildReport(3, S, [atStart("sss", 3, 30)], []).rows.length, 0, "and not in season 3");
+});
+
+test("start day: no room in the previous season leaves it in the new season", () => {
+  // season 2 allows 2 SS/XF upgrades and the member bought both
+  const ps = [bought("sss", 2, 1, { d: 5 }), bought("ssxf", 2, 1, { d: 9 }), atStart("sss", 3, 30)];
+  const placed = placePurchases(S, ps);
+  assert.equal(inSeason(placed, 2), 2);
+  assert.equal(inSeason(placed, 3, "sss"), 1);
+  assert.equal(buildReport(3, S, ps, []).moved.length, 0);
+});
+
+test("start day: partial room splits a multi-unit line pro rata (Tickets too), the rest stays in the new season", () => {
+  // season 2 allows 2; one bought mid-season, then 3 on season 3's start day: 1 goes back, 2 stay
+  const ps = [bought("sss", 2, 1, { d: 5 }), atStart("ssxf", 3, 10, { qty: 3 })];
+  const placed = placePurchases(S, ps);
+  assert.equal(inSeason(placed, 2), 2);
+  assert.equal(inSeason(placed, 3, "ssxf"), 2);
+  assert.equal(placed.filter((p) => p.season === 2 && p.itemKey === "ssxf").reduce((a, p) => a + p.amount, 0), 20_000);
+  assert.equal(placed.filter((p) => p.season === 3 && p.itemKey === "ssxf").reduce((a, p) => a + p.amount, 0), 40_000);
+  assert.equal(placed.reduce((a, p) => a + p.amount, 0), 40_000 + 60_000, "Tickets are split, not lost");
+  // season 3 allows 3, so its 2 are fine and nothing is flagged in either season
+  assert.equal(buildReport(2, S, ps, []).breaches.length, 0);
+  assert.equal(buildReport(3, S, ps, []).breaches.length, 0);
+});
+
+test("start day: a unit moved forward by an early buy filled season 2, so the start-day purchase stays", () => {
+  // season 2 has one Steroid already; a second bought 2 days before season 3 moves forward (over the limit); then a Steroid on the start day
+  const ps = [bought("steroid", 2, 1, { d: 5 }), early("steroid", 3, 2), atStart("steroid", 3, 60)];
+  const placed = placePurchases(S, ps);
+  assert.equal(inSeason(placed, 2, "steroid"), 1, "season 2 holds only its own Steroid; the moved-forward unit is never pulled back");
+  assert.equal(inSeason(placed, 3, "steroid"), 2);
+  assert.equal(placed.filter((p) => p.movedFrom === 2).length, 1);
+  // season 3 is over its own limit of 1 Steroid and says so
+  assert.equal(buildReport(3, S, ps, []).breaches.length, 1);
+});
+
+test("start day: a one-per-season item (Steroid) is pulled back when the season hasn't used it, and only once", () => {
+  const ps = [atStart("steroid", 3, 5), atStart("steroid", 3, 6)];
+  const placed = placePurchases(S, ps);
+  assert.equal(inSeason(placed, 2, "steroid"), 1);
+  assert.equal(inSeason(placed, 3, "steroid"), 1);
+  assert.equal(buildReport(2, S, ps, []).breaches.length, 0);
+  assert.equal(buildReport(3, S, ps, []).breaches.length, 0);
+  // bought in season 2 already: nothing to pull
+  const used = placePurchases(S, [bought("steroid", 2, 1, { d: 4 }), atStart("steroid", 3, 5)]);
+  assert.equal(inSeason(used, 2, "steroid"), 1);
+  assert.equal(inSeason(used, 3, "steroid"), 1);
+});
+
+test("start day: one minute after the day ends is never pulled back; the last minute of it is", () => {
+  const end = startDayEnd(S[2]);
+  const at = (ms: number): StoredPurchase => ({ ...atStart("sss", 3, 0), boughtAt: new Date(ms).toISOString() });
+  assert.equal(inSeason(placePurchases(S, [at(end)]), 2, "sss"), 0, "at the next Eastern midnight itself: too late");
+  assert.equal(inSeason(placePurchases(S, [at(end + 60_000)]), 2, "sss"), 0);
+  assert.equal(inSeason(placePurchases(S, [at(end - 60_000)]), 2, "sss"), 1);
+  assert.equal(inSeason(placePurchases(S, [at(Date.parse(S[2]) - 60_000)]), 3, "sss"), 0, "the minute before the start is season 2's own purchase");
+});
+
+test("start day: season 1's start day is untouched, and amnesty and unlimited items are never moved", () => {
+  const first = placePurchases(S, [atStart("sss", 1, 30), atStart("steroid", 1, 30)]);
+  assert.equal(inSeason(first, 1), 2);
+  assert.equal(first.filter((p) => p.movedFrom != null).length, 0);
+  const other = placePurchases(S, [atStart("ota", 3, 30, { qty: 4 }), atStart("amnesty", 3, 30), atStart("other", 3, 30)]);
+  assert.equal(inSeason(other, 3), 6);
+  assert.equal(other.filter((p) => p.movedFrom != null).length, 0);
+});
+
+test("start day: a start-day purchase marks the season before dirty too (it may count there); a later one doesn't", () => {
+  const st = { ...trackerState(), dirty: undefined as number[] | undefined };
+  tracker.markDirty(st, new Date(Date.parse(S[2]) + 30 * 60_000).toISOString());
+  assert.deepEqual(st.dirty, [2, 3]);
+  const st2 = { ...trackerState(), dirty: undefined as number[] | undefined };
+  tracker.markDirty(st2, new Date(startDayEnd(S[2]) + 60_000).toISOString());
+  assert.deepEqual(st2.dirty, [3]);
+});
+
+test("start day: the placement change redraws every existing chart once (ROSTER_VERSION moved past 1)", () => {
+  const st = { ...redrawState(), rosterV: tracker.ROSTER_VERSION - 1, rosterHash: "h1" };
+  assert.equal(tracker.applyRoster(st, NOW, "h1", false), true);
+  assert.deepEqual(tracker.chartsToDraw(st, NOW), [{ n: 1, final: true }, { n: 2, final: true }, { n: 3, final: false }]);
+});
+
+// ---------- the member list: a role holder for every user-run team ----------
+const rolesUsers = { userTeams: new Set(["NYG", "DAL", "SEA"]), roleOfTeam: new Map([["NYG", "R-NYG"], ["DAL", "R-DAL"], ["SEA", "R-SEA"], ["PHI", "R-PHI"]]) };
+
+test("role holders: the one holder of each user-run team's role gets the team, with no link and no purchases", () => {
+  const rolesOf = new Map([[ID(1), ["R-NYG"]], [ID(2), ["R-DAL", "R-OTHER"]], [ID(3), []]]);
+  const r = resolveTeams({ ...rolesUsers, linked: new Map(), rolesOf });
+  assert.deepEqual([...r.teamOf].sort(), [[ID(1), "NYG"], [ID(2), "DAL"]]);
+  assert.deepEqual(r.issues, [{ abbr: "SEA", holders: 0 }], "SEA is user-run and its role exists, but nobody holds it");
+});
+
+test("role holders: a link beats a role; a member with two team roles is skipped; a CPU team's role is ignored", () => {
+  const rolesOf = new Map([
+    [ID(1), ["R-SEA"]],                  // linked to NYG: the link wins, so SEA still has no holder
+    [ID(2), ["R-NYG"]],                  // NYG is linked to someone else
+    [ID(3), ["R-DAL", "R-SEA"]],         // two team roles: skipped
+    [ID(4), ["R-PHI"]],                  // PHI is a CPU team
+  ]);
+  const r = resolveTeams({ ...rolesUsers, linked: new Map([["NYG", ID(1)]]), rolesOf });
+  assert.deepEqual([...r.teamOf], [[ID(1), "NYG"]]);
+  assert.deepEqual(r.issues, [{ abbr: "DAL", holders: 0 }, { abbr: "SEA", holders: 0 }], "no issue for the linked NYG or the CPU team PHI");
+});
+
+test("role holders: two holders give the team to neither and are reported; the lines name the teams", () => {
+  const rolesOf = new Map([[ID(1), ["R-DAL"]], [ID(2), ["R-DAL"]], [ID(3), ["R-NYG"]], [ID(4), ["R-SEA"]]]);
+  const r = resolveTeams({ ...rolesUsers, linked: new Map(), rolesOf });
+  assert.deepEqual([...r.teamOf].sort(), [[ID(3), "NYG"], [ID(4), "SEA"]]);
+  assert.deepEqual(r.issues, [{ abbr: "DAL", holders: 2 }]);
+  const names: Record<string, string> = { DAL: "Cowboys", SEA: "Seahawks" };
+  assert.deepEqual(issueLines([{ abbr: "DAL", holders: 2 }, { abbr: "SEA", holders: 0 }, { abbr: "NYG", holders: 3 }], (a) => names[a] || a), ["2 members hold the Cowboys role", "Nobody holds the Seahawks role", "3 members hold the NYG role"]);
+  // one row per team: no id is on two teams and no team has two ids
+  assert.equal(new Set(r.teamOf.values()).size, r.teamOf.size);
+});
+
+test("role holders: a team whose role doesn't exist, or that isn't user-run, is never reported", () => {
+  const r = resolveTeams({ userTeams: new Set(["NYG", "MIA"]), roleOfTeam: new Map([["NYG", "R-NYG"], ["PHI", "R-PHI"]]), linked: new Map(), rolesOf: new Map([[ID(1), ["R-PHI"]]]) });
+  assert.deepEqual(r.issues, [{ abbr: "NYG", holders: 0 }]);
+});
+
+/** A guild member as GET /guilds/{g}/members returns it. */
+const gm = (n: number, o: { nick?: string; roles?: string[]; bot?: boolean } = {}) => ({ nick: o.nick ?? null, roles: o.roles || [], user: { id: ID(n), username: `user${n}`, global_name: `Global ${n}`, bot: o.bot } });
+
+test("member list: pages are followed with ?after= while a page is full; bots are skipped; names are nick, global name, username", async () => {
+  const all = [gm(1, { nick: "Nick One" }), gm(2), gm(3, { bot: true }), gm(4, { roles: ["R-X"] }), gm(5)];
+  const afters: (string | null)[] = [];
+  const out = await listAllMembers(async (after) => {
+    afters.push(after);
+    const from = after ? all.findIndex((m) => m.user.id === after) + 1 : 0;
+    return { ok: true, data: all.slice(from, from + 2) };
+  }, 2);
+  assert.deepEqual(afters, [null, ID(2), ID(4)], "the cursor is the last id of the previous page");
+  assert.deepEqual([...out!.keys()], [ID(1), ID(2), ID(4), ID(5)]);
+  assert.equal(out!.get(ID(1))!.name, "Nick One");
+  assert.equal(out!.get(ID(2))!.name, "Global 2");
+  assert.deepEqual(out!.get(ID(4))!.roles, ["R-X"]);
+  // an exact multiple of the page size ends on an empty page
+  const exact = await listAllMembers(async (after) => ({ ok: true, data: after ? [] : [gm(1), gm(2)] }), 2);
+  assert.equal(exact!.size, 2);
+});
+
+test("member list: any failed page (403 without the intent, or a later page) is a failure, never a partial list", async () => {
+  assert.equal(await listAllMembers(async () => ({ ok: false, data: {} })), null);
+  let calls = 0;
+  assert.equal(await listAllMembers(async () => (++calls === 1 ? { ok: true, data: [gm(1), gm(2)] } : { ok: false, data: {} }), 2), null);
+  assert.equal(await listAllMembers(async () => ({ ok: true, data: { message: "x" } })), null);
+});
+
+test("members: with the list only the wanted ids it lacks are looked up one by one; without it every wanted id is, and the run is degraded", async () => {
+  const list = new Map<string, MemberInfo>([[ID(1), { name: "One", roles: [] }]]);
+  const looked: string[][] = [];
+  const lookUp = async (ids: string[]) => { looked.push(ids); return new Map<string, MemberInfo>(ids.map((id) => [id, id === ID(9) ? { roles: [], gone: true } : { name: "Solo", roles: [] }])); };
+  const ok = await gatherMembers({ listAll: async () => list, lookUp, ids: [ID(1), ID(2), ID(9)] });
+  assert.equal(ok.listOk, true);
+  assert.deepEqual(looked, [[ID(2), ID(9)]]);
+  assert.equal(ok.info.get(ID(9))!.gone, true, "a 404 on the per-id look-up still means left");
+  looked.length = 0;
+  const none = await gatherMembers({ listAll: async () => list, lookUp, ids: [ID(1)] });
+  assert.deepEqual(looked, [], "everyone wanted is on the list: no per-id call");
+  assert.equal(none.listOk, true);
+  for (const listAll of [async () => null, async () => { throw new Error("boom"); }]) {
+    looked.length = 0;
+    const bad = await gatherMembers({ listAll, lookUp, ids: [ID(1), ID(2)] });
+    assert.equal(bad.listOk, false);
+    assert.deepEqual(looked, [[ID(1), ID(2)]], "exactly today's per-id look-ups");
+    assert.equal(lookupsDegraded({ rolesOk: true, linkedOk: true, listOk: bad.listOk, info: bad.info }), true);
+  }
+  assert.equal(lookupsDegraded({ rolesOk: true, linkedOk: true, listOk: true, info: ok.info, ids: [ID(1)] }), false);
+});
+
+test("membersFor: list read -> buyers named from it; list failed -> per-id look-ups and a degraded run (no league data needed)", async () => {
+  const lg = { id: "l", slug: "s", name: "L", settings: {} } as never;
+  const list = new Map<string, MemberInfo>([[ID(1), { name: "Buyer One", roles: [] }]]);
+  const calls: string[][] = [];
+  const lookUp = async (_g: string, ids: string[]) => { calls.push(ids); return new Map<string, MemberInfo>(ids.map((id) => [id, { name: `Solo ${id.slice(-2)}`, roles: [] }])); };
+  const st = trackerState() as { names?: Record<string, string> };
+  const a = await tracker.membersFor(lg, null, "g", [ID(1)], st as never, { listAll: async () => list, lookUp });
+  assert.equal(a.degraded, true, "no league data: no teams or roles, so the names may be worse than they should be");
+  assert.deepEqual(a.members, [{ discordId: ID(1), name: "Buyer One" }]);
+  assert.deepEqual(calls, []);
+  assert.equal(st.names?.[ID(1)], "Buyer One", "the last name seen is kept for later");
+  const b = await tracker.membersFor(lg, null, "g", [ID(1), ID(2)], st as never, { listAll: async () => null, lookUp });
+  assert.equal(b.degraded, true);
+  assert.deepEqual(calls, [[ID(1), ID(2)]]);
+  assert.deepEqual(b.members.map((m) => m.name), ["Solo 01", "Solo 02"]);
+  assert.deepEqual(b.notes, [], "no 'nobody holds the role' lines from a list we couldn't read");
+});
+
+test("membersFor with league data: a complete look-up isn't degraded; failed roles or links, or a failed list, are", async () => {
+  const lg = { id: "l", slug: "s", name: "L", settings: {} } as never;
+  const d = league([team(1, "NYG", "gt_one"), team(2, "DAL", "gt_two"), team(3, "PHI")]);
+  const t = (n: number) => d.teams[n - 1];
+  const list = new Map<string, MemberInfo>([[ID(1), { name: "Holder One", roles: ["R-NYG"] }], [ID(2), { name: "Linked Two", roles: [] }]]);
+  const deps = {
+    listAll: async () => list, lookUp: async () => new Map<string, MemberInfo>(),
+    managers: async () => new Map([["dal", ID(2)]]),
+    roles: async () => ({ ok: true, roles: new Map([[t(1).id, "R-NYG"], [t(2).id, "R-DAL"], [t(3).id, "R-PHI"]]) }),
+  };
+  const st = trackerState() as never;
+  const ok = await tracker.membersFor(lg, d, "g", [], st, deps);
+  assert.equal(ok.degraded, false);
+  assert.deepEqual(ok.members.map((m) => [m.discordId, m.teamAbbr]).sort(), [[ID(1), "NYG"], [ID(2), "DAL"]], "the role holder and the linked user both get a row with no purchases");
+  assert.deepEqual(ok.notes, []);
+  assert.equal((await tracker.membersFor(lg, d, "g", [], st, { ...deps, roles: async () => ({ ok: false, roles: new Map() }) })).degraded, true);
+  assert.equal((await tracker.membersFor(lg, d, "g", [], st, { ...deps, managers: async () => { throw new Error("db"); } })).degraded, true);
+  assert.equal((await tracker.membersFor(lg, d, "g", [], st, { ...deps, listAll: async () => null })).degraded, true);
+});
+
+test("a chart drawn from a degraded look-up leaves a fingerprint that the next complete run sees as changed (no direct dirty mark)", () => {
+  const st = { ...redrawState(), rosterV: tracker.ROSTER_VERSION, rosterHash: "good", dirty: [] as number[] };
+  // degraded run: nothing applied, then a purchase's chart is drawn
+  assert.equal(tracker.applyRoster(st, NOW, "partial", true), false);
+  tracker.markDegradedDraw(st);
+  assert.equal(st.rosterHash, tracker.DEGRADED_HASH);
+  assert.deepEqual(st.dirty, [], "not dirty: a look-up that never works must not redraw every run");
+  // the next complete run: the same full roster as before the degraded run still differs from the sentinel
+  assert.equal(tracker.applyRoster(st, NOW, "good", false), true);
+  assert.deepEqual(st.dirty, [3], "the current season is redrawn with the full names");
+  assert.equal(st.rosterHash, "good");
+});
+
+test("chartText keeps the over-the-limit lines ahead of the moved and role lines, which a long text drops first", () => {
+  const r = buildReport(3, S, [bought("steroid", 3, 2, { user: USER })], [{ discordId: USER, name: "Jordan" }]);
+  r.moved = Array.from({ length: 40 }, (_, k) => ({ name: `Person ${k}`, item: "S->SS", qty: 1, daysEarly: 0, fromSeason: 4, kind: "startday" as const }));
+  r.notes = ["Nobody holds the Seahawks role"];
+  const text = tracker.chartText(r, false, "Dec 16");
+  assert.ok(text.length <= 1990);
+  assert.match(text, /Over the limit:\*\*\nJordan: 2 x Steroid/);
+  assert.ok(text.indexOf("Over the limit") < text.indexOf("Counted in season 3"));
+});
+
+test("role lines show under the current season's chart only, and changing them redraws it", () => {
+  const r = buildReport(3, S, [], []);
+  r.notes = ["Nobody holds the Seahawks role"];
+  assert.ok(footerLinesFor(r).includes("Nobody holds the Seahawks role"));
+  assert.match(tracker.chartText(r, false, "Dec 16"), /Nobody holds the Seahawks role/);
+  assert.notEqual(rosterHash([], []), rosterHash([], ["Nobody holds the Seahawks role"]));
+  // behind the current version, every chart is drawn again (whatever the number is now)
+  const st = { ...redrawState(), rosterV: tracker.ROSTER_VERSION - 1 };
+  tracker.applyRoster(st, NOW, "h", false);
+  assert.deepEqual(tracker.chartsToDraw(st, NOW).map((x) => x.n), [1, 2, 3]);
 });
