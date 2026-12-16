@@ -374,6 +374,16 @@ export const COMMANDS = [
     ],
   },
   {
+    // /storetracker (Nick, 2026-12-16): #store-tracker, each member's store purchases per season from the store audit log.
+    name: "storetracker",
+    description: "Admins: make #store-tracker, a chart of each member's store purchases per season",
+    ...SERVER_ONLY,
+    options: [
+      { type: CHANNEL, name: "channel", description: "UnbelievaBoat's store log, if it isn't named #store-audit-log", required: false, channel_types: [0] },
+      { type: STRING, name: "action", description: "Leave empty to make it or catch it up; Remove deletes #store-tracker (counted purchases are kept)", required: false, choices: [{ name: "Remove", value: "remove" }] },
+    ],
+  },
+  {
     name: "auditchannels",
     description: "Admins: make the bot-only Audits category (ability, game and player audits)",
     ...SERVER_ONLY,

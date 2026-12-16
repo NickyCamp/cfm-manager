@@ -71,6 +71,7 @@ import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from 
 import { gameOfChannel, removeForce, setChoices, setForce, setGameChoicesFast } from "./forceResult";
 import { after } from "next/server";
 import { activityChannelsCmd } from "./activity";
+import { storeTrackerCmd } from "./storeTracker";
 import { tradeChannelsCmd } from "./tradeChannels";
 import { txChannelsCmd } from "./txChannels";
 import { packChannelProblem, packChannelsCmd } from "./packChannels";
@@ -863,6 +864,12 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
       if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
       return reply(await activityChannelsCmd(lg.slug, opt(i, "action") === "remove"));
+    }
+    case "storetracker": {
+      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      const ch = opt(i, "channel");
+      return reply(await storeTrackerCmd(lg.slug, { channelId: ch ? String(ch) : undefined, remove: opt(i, "action") === "remove" }));
     }
     case "auditchannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
