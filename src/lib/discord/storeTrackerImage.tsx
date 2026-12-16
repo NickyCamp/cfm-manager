@@ -38,6 +38,9 @@ export function footerLines(r: Report, max = 150): { text: string; color: string
   const mv = r.moved.slice(0, 6);
   for (const m of mv) out.push({ text: cut(movedLine(r.season, m)), color: SOFT });
   if (r.moved.length > mv.length) out.push({ text: `…and ${r.moved.length - mv.length} more counted in season ${r.season} from another season's purchases`, color: SOFT });
+  const nt = (r.notes || []).slice(0, 5);
+  for (const n of nt) out.push({ text: cut(n), color: WARN });
+  if ((r.notes || []).length > nt.length) out.push({ text: `…and ${(r.notes || []).length - nt.length} more teams without one person holding their role`, color: WARN });
   const br = r.breaches.slice(0, 8);
   for (const b of br) out.push({ text: cut(`Over the limit: ${b}`), color: DANGER });
   if (r.breaches.length > br.length) out.push({ text: `…and ${r.breaches.length - br.length} more over the limit`, color: DANGER });

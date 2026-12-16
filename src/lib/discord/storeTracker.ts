@@ -21,7 +21,7 @@ import { easternMidnight } from "@/lib/store/time";
 import { insertPurchases, loadPurchases, storeTableExists } from "@/lib/store/db";
 import { maxSnowflake, parsePurchase, snowflakeAt, type LogMessage, type Purchase } from "@/lib/store/parse";
 import { buildReport, seasonOf, startDayEnd, type Member, type Report } from "@/lib/store/report";
-import { assignTeams, lookupsDegraded, MAX_DEGRADED_TRIES, nameMembers, rosterHash, type MemberInfo } from "@/lib/store/roster";
+import { gatherMembers, issueLines, listAllMembers, lookupsDegraded, MAX_DEGRADED_TRIES, nameMembers, resolveTeams, rosterHash, type MemberInfo } from "@/lib/store/roster";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
 import { withLeagueLock } from "./lock";
 import { dc, dcWithFiles } from "./rest";
@@ -82,8 +82,8 @@ const MAX_PAGES = 100;     // 10,000 messages a run; the rest comes on the next 
 const RUN_MS = 200_000;    // stay inside the route's 300 s
 const CRON_MS = 270_000;   // one deadline across every league of a cron run
 /** Bump when how rows are named, ordered or counted changes (1: names from the activity tracker; 2: start-day purchases counted in the
- *  previous season, Nick 2026-12-16): every chart (finished seasons too) is then edited once to match. */
-const ROSTER_VERSION = 2;
+ *  previous season, Nick 2026-12-16; 3: every user-run team's role holder on the chart, from the member list): every chart (finished seasons too) is then edited once to match. */
+const ROSTER_VERSION = 3;
 
 /** "Dec 16, 3:20 PM ET". */
 const shortET = (d: Date) => d.toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
@@ -177,53 +177,66 @@ const realDeps = (lg: LinkedLeague, st: Active): ReadDeps => ({
 
 // ---------- names and members ----------
 
-/** What Discord says about some members: display name (server nickname, else global name, else username) and roles. A lookup that
- *  fails keeps the last name seen; `gone` only when Discord says the member is gone (404). One call per member, one after another. */
-async function lookUpMembers(guildId: string, ids: string[], st: StoreTrackerState): Promise<Map<string, MemberInfo>> {
+/** What Discord says about some members, one call each (one after another): display name (server nickname, else global name, else
+ *  username) and roles. A lookup that fails has no name; `gone` only when Discord says the member is gone (404). */
+async function lookUpMembers(guildId: string, ids: string[]): Promise<Map<string, MemberInfo>> {
   const out = new Map<string, MemberInfo>();
   for (const id of ids) {
     const r = await dc("GET", `/guilds/${guildId}/members/${id}`).catch(() => null);
     if (r?.ok) {
       const u = (r.data.user || {}) as { global_name?: string; username?: string };
       const name = String(r.data.nick || u.global_name || u.username || "");
-      const roles = Array.isArray(r.data.roles) ? (r.data.roles as unknown[]).map(String) : [];
-      if (name && st.names?.[id] !== name) (st.names ||= {})[id] = name;
-      out.set(id, { name: name || undefined, roles });
+      out.set(id, { name: name || undefined, roles: Array.isArray(r.data.roles) ? (r.data.roles as unknown[]).map(String) : [] });
     } else out.set(id, { roles: [], gone: Boolean(r && r.status === 404) });
   }
   return out;
 }
 
+/** The server's member list (needs the bot's Server Members intent), paged 1,000 at a time, one page after another. Null when it can't be read. */
+const listGuildMembers = (guildId: string) =>
+  listAllMembers((after) => dc("GET", `/guilds/${guildId}/members?limit=1000${after ? `&after=${after}` : ""}`));
+
+/** What membersFor's Discord calls come to (replaceable in tests). */
+export type MemberDeps = { listAll: (guildId: string) => Promise<Map<string, MemberInfo> | null>; lookUp: (guildId: string, ids: string[]) => Promise<Map<string, MemberInfo>> };
+const realMemberDeps: MemberDeps = { listAll: listGuildMembers, lookUp: lookUpMembers };
+
 /**
- * The chart's people, named like the activity tracker names them: every league user with a linked Discord (a site account linked
- * with /connect) or a Discord team role, plus anyone who bought something. Only the members we already look up are checked for roles
- * (one roles call for the server, no extra call per member).
+ * The chart's people, named like the activity tracker names them: every user-run team's person (a linked site account, else the one
+ * member holding the team's Discord role), plus anyone who bought something. One member-list fetch and one roles call per run; a
+ * per-id look-up only for the buyers and linked members the list lacks. When the list can't be read (no intent, an error) it falls
+ * back to per-id look-ups of the linked members and buyers, and the run counts as degraded. `notes`: user-run teams whose role has no
+ * single holder (shown under the current season's chart). Never throws.
  */
-async function membersFor(lg: LinkedLeague, d: LeagueData | null, guildId: string, buyers: string[], st: StoreTrackerState): Promise<{ members: Member[]; degraded: boolean }> {
+async function membersFor(lg: LinkedLeague, d: LeagueData | null, guildId: string, buyers: string[], st: StoreTrackerState, deps: MemberDeps = realMemberDeps): Promise<{ members: Member[]; degraded: boolean; notes: string[] }> {
   let linkedOk = true;
   const byTeam = d ? await managersByTeam(lg.id, d.teams).catch(() => { linkedOk = false; return new Map<string, string>(); }) : new Map<string, string>();
   const linked = new Map([...byTeam].map(([abbr, id]) => [abbr.toUpperCase(), id] as const));
-  const ids = [...new Set([...linked.values(), ...buyers])];
-  const info = await lookUpMembers(guildId, ids, st);
+  const wanted = [...new Set([...linked.values(), ...buyers])];
+  const { info, listOk } = await gatherMembers({ listAll: () => deps.listAll(guildId), lookUp: (ids) => deps.lookUp(guildId, ids), ids: wanted })
+    .catch(() => ({ info: new Map<string, MemberInfo>(), listOk: false }));
   const act = readActivity(lg);
   const teams = d?.teams || [];
   const userTeams = new Set<string>();
   if (d) for (const t of teams) { try { if (userRunTeam(act, d, t)) userTeams.add(t.abbr.toUpperCase()); } catch { /* a team the activity state can't read isn't user-run */ } }
   const roleOfTeam = new Map<string, string>();
   let rolesOk = true;
-  if (d && ids.length) {
+  if (d) {
     const found = await teamRolesChecked(guildId, teams).catch(() => ({ ok: false, roles: new Map<number, string>() }));
     rolesOk = found.ok;
     for (const t of teams) { const r = found.roles.get(t.id); if (r) roleOfTeam.set(t.abbr.toUpperCase(), r); }
   }
   const rolesOf = new Map([...info].filter(([, i]) => !i.gone).map(([id, i]) => [id, i.roles] as const));
-  const teamOf = assignTeams({ linked, userTeams, roleOfTeam, rolesOf });
+  const { teamOf, issues } = resolveTeams({ linked, userTeams, roleOfTeam, rolesOf });
+  const ids = [...new Set([...wanted, ...teamOf.keys()])];
+  for (const id of ids) { const n = info.get(id)?.name; if (n && st.names?.[id] !== n) (st.names ||= {})[id] = n; }
   const team = (abbr: string) => teams.find((t) => t.abbr.toUpperCase() === abbr);
   const members = nameMembers({
     ids, info, teamOf, cached: st.names,
     teamName: (abbr) => { const t = team(abbr); return d && t ? teamUserName(act, d, t) : null; },
   });
-  return { members, degraded: lookupsDegraded({ rolesOk, linkedOk, info }) };
+  // "nobody holds the role" means something only when the whole member list was read
+  const notes = listOk && rolesOk ? issueLines(issues, (abbr) => team(abbr)?.name || abbr) : [];
+  return { members, degraded: lookupsDegraded({ rolesOk, linkedOk, listOk, info, ids }), notes };
 }
 
 // ---------- drawing and posting ----------
@@ -238,8 +251,9 @@ export function chartText(r: Report, final: boolean, updated?: string): string {
   const head = `**Season ${r.season} store purchases** (${final ? "final" : `updated ${updated}`})`;
   const body = lines.length ? lines.join("\n") : "No purchases yet.";
   const moved = r.moved.length ? `\n${r.moved.map((m) => movedLine(r.season, m)).join("\n")}` : "";
+  const roles = r.notes?.length ? `\n${r.notes.join("\n")}` : "";
   const over = r.breaches.length ? `\n**Over the limit:**\n${r.breaches.join("\n")}` : "";
-  return `${head}\n${body}${moved}${over}`.slice(0, 1990);
+  return `${head}\n${body}${moved}${roles}${over}`.slice(0, 1990);
 }
 
 let botId: string | null = null;
@@ -361,14 +375,15 @@ async function runTracker({ lg, st, data, syncedAt, now, deadline, deps }: Ctx):
         const d = await data();
         const teams = new Map((d?.teams || []).map((t) => [t.abbr.toUpperCase(), t] as const));
         const buyers = [...new Set(all.data.map((p) => p.discordUserId))];
-        const { members, degraded } = await membersFor(lg, d, guildId, buyers, st);
+        const { members, degraded, notes: roleNotes } = await membersFor(lg, d, guildId, buyers, st);
         // new row naming, or someone's name or team changed since the last draw: those charts are marked to be drawn again
-        if (applyRoster(st, now, rosterHash(members), degraded)) todo = chartsToDraw(st, now);
+        if (applyRoster(st, now, rosterHash(members, roleNotes), degraded)) todo = chartsToDraw(st, now);
         else if (degraded) notes.push("some member look-ups failed; charts that only need new names wait for the next run");
         let found: Map<number, string> | null = null;
         const adopt = async () => (found ||= await existingCharts(st));
         for (const t of todo) {
           const report = buildReport(t.n, st.seasonStarts, all.data, members);
+          if (!t.final && roleNotes.length) report.notes = roleNotes; // only the current season's chart
           const err = await postChart(st, report, t.final, lg.name, teams, now, adopt);
           if (err) { console.error(`store tracker ${lg.slug}: ${err}`); notes.push(err); continue; }
           st.dirty = (st.dirty || []).filter((x) => x !== t.n);
@@ -549,4 +564,4 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
 }
 
 /** For tests. */
-export const _test = { publicReadOnly, chartText, makeSaver, readNew, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty };
+export const _test = { publicReadOnly, chartText, makeSaver, readNew, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty, membersFor };

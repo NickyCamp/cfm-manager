@@ -34,6 +34,8 @@ export type Report = {
   /** Lines whose amount didn't fit the price (counted as 1). */
   mismatches: { name: string; item: string; amount: number }[];
   purchaseCount: number;
+  /** Lines about the roster for under the current season's chart (a team's role with no single holder). Set by the caller. */
+  notes?: string[];
   /** Purchases counted in this season though bought in another. "early": bought just before this season's start, counted here (over
    *  the previous season's limit). "startday": bought on the next season's start day, counted here because this season had room.
    *  `fromSeason` is the season whose calendar it was bought in; `daysEarly` is 0 for "startday". */
