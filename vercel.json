@@ -1,6 +1,7 @@
 {
   "crons": [
     { "path": "/api/cron/sync", "schedule": "17 11 * * *" },
-    { "path": "/api/cron/game-channels", "schedule": "*/15 * * * *" }
+    { "path": "/api/cron/game-channels", "schedule": "*/15 * * * *" },
+    { "path": "/api/cron/store-tracker", "schedule": "*/15 * * * *" }
   ]
 }

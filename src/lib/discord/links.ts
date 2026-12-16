@@ -34,11 +34,16 @@ export async function clearMarketChannels(leagueId: string) {
   const { forgetMarketGameChannels } = await import("./marketChannels"); // its game channels have their own table
   await forgetMarketGameChannels(leagueId);
   await updateLeagueSettings(leagueId, (settings) => {
-    if (!settings.marketChannels && !settings.gameChannels && !settings.txChannels && !settings.tradeChannels) return null;
+    if (!settings.marketChannels && !settings.gameChannels && !settings.txChannels && !settings.tradeChannels && !settings.storeTracker) return null;
     delete settings.marketChannels;
     delete settings.gameChannels; // the weekly game channels belong to the old server too
     delete settings.txChannels;   // so do the Transactions channels
     delete settings.tradeChannels; // and the Trades channels (old proposals' buttons live in the old server)
+    // the store tracker's channels and log position belong to the old server too; the season dates and EA year stay so a set-up in the new one doesn't fold new seasons into old ones (storeTracker.ts offState)
+    const store = settings.storeTracker as { seasonStarts?: string[]; eaYear?: number; eaCheckedAt?: string; names?: Record<string, string> } | undefined;
+    if (store) {
+      settings.storeTracker = { off: true, seasonStarts: store.seasonStarts || [], charts: {}, ...(store.eaYear != null ? { eaYear: store.eaYear } : {}), ...(store.eaCheckedAt ? { eaCheckedAt: store.eaCheckedAt } : {}), ...(store.names ? { names: store.names } : {}) };
+    }
     return settings;
   });
 }

@@ -39,7 +39,7 @@ const GROUPS: [string, string[]][] = [
   ["🔎 Audits", ["audit"]],
   ["🃏 Packs", ["pack", "packs"]],
   ["🛠️ Server setup (Manage Server)", ["link", "unlink", "notify"]],
-  ["🛡️ League admins", ["gamechannels", "set", "activitychannels", "marketchannels", "marketupdate", "tradechannels", "transactionchannels", "auditchannels", "packchannels", "marketmode", "prizerules", "betcap", "economy", "payouts", "verifykickoff", "voidbets", "repostvoids", "suspendbet", "floater"]],
+  ["🛡️ League admins", ["gamechannels", "set", "activitychannels", "marketchannels", "marketupdate", "tradechannels", "transactionchannels", "auditchannels", "storetracker", "packchannels", "marketmode", "prizerules", "betcap", "economy", "payouts", "verifykickoff", "voidbets", "repostvoids", "suspendbet", "floater"]],
   ["🎬 Bot owner", ["alertvideo", "removealertvideo"]],
 ];
 
@@ -87,6 +87,7 @@ export const TIPS: Record<string, string> = {
   gamechannels: "Each week you pick gets its own category; other weeks stay. Leave year and week empty for this week. Run it again for a week to refresh it. `action:Remove` with a week deletes just that week's category. After a sync, each finished game gets its box score posted in its channel, and the channel closes 12 hours later (the category goes once every game in it is closed). When the league advances, the earlier weeks' categories are deleted at the next sync, channels and all.",
   set: "`/set force` picks a game channel (any week), then Force Win, Force Loss or Force Sim (win and loss also need the team). For activity, a Force Win counts as a game played for the winner's user and a miss for the other; pick `activity` to choose differently. Force Sim credits nobody unless `activity` is picked. `/set sim` marks a game that won't be played: both users get a miss, its bets come back and /audit skips it for per-game rules. `/set disconnect` marks a game that disconnected and won't be replayed: both users get a game played, its bets are voided, and `winner` adds -disconnect-win-<team> to the channel name. `/set played` is for a game both users played that EA didn't report before the advance: both get a game played and bets stand. `/set remove` takes any of these marks back off.",
   activitychannels: "Makes the bot-only #activity-tracker-week, counting from the current week. Played games post after every sync; after each advance a wrap-up lists /set forces (the `activity` team gets a game played) and every other game, which counts as played for both users unless an admin sets Force Sim on it (a miss for both). Season totals stay at the top.",
+  storetracker: "Finds UnbelievaBoat's #store-audit-log (or the `channel` you pick) and makes #store-tracker in its category: everyone in the server can read it, only the bot posts. It counts each member's store purchases (the \"buy item\" lines) per item per season, and posts one chart per season: finished seasons once, the current season edited every 15 minutes when something new is bought. Red cells are over a limit (Steroid and Bulking 1 per season, SS/XF upgrades up to the season number, any Amnesty Clause 1 per cycle).",
   marketchannels: "Deletes and rebuilds the whole Markets category. Use /marketupdate to just refresh it.",
   bets: "Alone: your open bets, privately, with Cancel / Cash out buttons. week: narrows them to that week's games. show:Settled lists your settled bets (✅ won, ❌ lost, ↩️ void) with your record, net and any prize: this week by default, week: for another week this season, year: for a whole season (a year on its own switches to settled), or both for one week of that season.",
   stakes: "Run it inside a game's channel (a /gamechannels channel or its Markets channel) for that game's bets: where the money is on the game line, every game-line and prop bet with its stake, price and result, and who won or lost the most once it settles. Or pick a `team` (this week's game) and a `week` to look up any earlier game this season. Voided bets show as ↩️; cancelled ones aren't listed. Everyone in the channel sees the reply.",
@@ -98,7 +99,7 @@ export const TIPS: Record<string, string> = {
 };
 const TOPIC_OF: Record<string, string> = {
   link: "setup", unlink: "setup", notify: "setup", gamechannels: "setup", set: "setup", activitychannels: "setup", marketchannels: "markets", marketupdate: "markets",
-  tradechannels: "trades", transactionchannels: "setup", auditchannels: "audits", packchannels: "packs", betcap: "markets",
+  tradechannels: "trades", transactionchannels: "setup", auditchannels: "audits", storetracker: "setup", packchannels: "packs", betcap: "markets",
   economy: "markets", payouts: "markets", verifykickoff: "markets", voidbets: "markets", repostvoids: "markets", suspendbet: "markets", kickoff: "markets", balance: "markets", bets: "markets", stakes: "markets", leaderboard: "markets",
   trade: "trades", tradeblock: "trades", audit: "audits", pack: "packs", packs: "packs", myleague: "start", connect: "start",
   league: "lookups", schedule: "lookups", player: "lookups", playabilityrec: "lookups", cap: "lookups", tws: "lookups", stats: "lookups",

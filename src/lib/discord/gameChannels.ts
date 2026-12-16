@@ -85,7 +85,7 @@ export async function teamRoles(guildId: string, teams: Team[]): Promise<Map<num
 }
 
 /** Team abbr (lowercase) → the Discord id of the member who runs it (linked with /connect). */
-async function managersByTeam(leagueId: string, teams: Team[]): Promise<Map<string, string>> {
+export async function managersByTeam(leagueId: string, teams: Team[]): Promise<Map<string, string>> {
   const db = supabaseAdmin();
   const { data } = await db.from("league_members").select("user_id, team_abbr").eq("league_id", leagueId);
   const members = (data || []).map((r) => ({ user: r.user_id as string, abbr: (r.team_abbr as string | null) || "" }));

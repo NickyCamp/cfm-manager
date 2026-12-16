@@ -29,6 +29,7 @@ const nextConfig: NextConfig = {
     // Pictures drawn inside the command (and the game posts), not fetched from a link:
     "/api/discord/interactions": ALL_PICTURES,
     "/api/cron/game-channels": ALL_PICTURES,
+    "/api/cron/store-tracker": [FONTS], // the store charts: fonts only (team logos come from the network)
     "/api/leagues/[slug]/discord/games": ALL_PICTURES,
     "/api/leagues/[slug]/admin": ALL_PICTURES,
     // The Markets posts draw their odds charts and #how-it-works charts (fonts only: lines and bars drawn with CSS/SVG, logos fetched):
