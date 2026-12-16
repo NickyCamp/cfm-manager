@@ -1,0 +1,312 @@
+"use client";
+// The store page's interactive part (Nick, 2026-12-16): your Tickets, what you hold (Use), this season's limits, and the catalog (Buy).
+// Every buy and use asks for a confirmation first. The same checks the server runs (src/lib/store/eligibility.ts) run here for quick
+// feedback; the server checks again and has the last word. One request id per dialog, so a double tap can't charge twice.
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { toast } from "../Toaster";
+import { checkUse, eligiblePlayers, DEV_NAMES, NOTE_MAX, STEROID_CHOICES, kindOfUse, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
+import { GROUPS } from "@/lib/store/items";
+import { OTA_ATTRIBUTES, OTA_MAX_PLAYERS, OTA_RULES, isOtaKey, otaSeasonCap } from "@/lib/store/rules";
+import type { CatalogRow, HeldView, StoreView } from "@/lib/store/site";
+
+const fmt = (n: number) => n.toLocaleString("en-US");
+const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-0000`);
+
+type Reply = { ok: boolean; status: number; error: string; errors: string[]; body: Record<string, unknown> };
+async function post(slug: string, path: "buy" | "use", body: unknown): Promise<Reply> {
+  const res = await fetch(`/api/leagues/${slug}/store/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+  if (!res) return { ok: false, status: 0, error: "Couldn't reach the site. Check your connection and tap again: it won't be done twice.", errors: [], body: {} };
+  const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  return { ok: res.ok && j.ok === true, status: res.status, error: String(j.error || (res.ok ? "" : "Something went wrong. Try again.")), errors: Array.isArray(j.errors) ? j.errors.map(String) : [], body: j };
+}
+
+type Dlg = { mode: "buy"; item: CatalogRow } | { mode: "use"; held: HeldView };
+
+export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: StoreView; authorizeUrl: string }) {
+  const router = useRouter();
+  const [dlg, setDlg] = useState<Dlg | null>(null);
+  const done = (text: string) => { setDlg(null); toast(text); router.refresh(); };
+
+  const limitFor = (key: string) => view.limits.find((l) => l.keys.includes(key));
+  const full = (key: string) => { const l = limitFor(key); return Boolean(l && l.used >= l.limit && !view.startDay); };
+  const canUse = view.useReady && Boolean(view.team);
+  const why = !view.useReady ? "Using items from the site isn't switched on yet." : !view.team ? "You don't run a team in this league, so there's no one to use an item on." : "";
+
+  return (
+    <>
+      {view.problems.length > 0 && (
+        <div className="notice error" role="alert">
+          {view.problems.map((p) => <p key={p} style={{ margin: 0 }}>{p}</p>)}
+          {view.needsAccess && <p className="small" style={{ margin: "6px 0 0" }}>A server admin can fix it by opening <a href={authorizeUrl} target="_blank" rel="noreferrer">UnbelievaBoat&apos;s authorize page</a> for CFM Manager and accepting the inventory permission.</p>}
+        </div>
+      )}
+
+      <div className="stat-tiles three store-tiles">
+        <div className="tile"><div className="tile-label">Your Tickets</div><div className="tile-value">{view.balance == null ? "?" : fmt(view.balance)}</div><div className="tile-sub">In UnbelievaBoat ({view.field})</div></div>
+        <div className="tile"><div className="tile-label">Season</div><div className="tile-value">{view.season || "–"}</div><div className="tile-sub">Limits count uses</div></div>
+        <div className="tile"><div className="tile-label">Your team</div><div className="tile-value">{view.team?.abbr ?? "–"}</div><div className="tile-sub">{view.team?.name ?? "Items go on your team's players"}</div></div>
+      </div>
+
+      <section className="panel tbl-wrap" aria-labelledby="st-hold">
+        <h3 id="st-hold" className="store-h">You hold</h3>
+        {why && view.held.length > 0 && <p className="muted small store-note">{why}</p>}
+        {view.held.length === 0 ? <p className="muted store-note">Nothing yet. Buy something below.</p> : (
+          <table className="tbl">
+            <thead><tr><th>Item</th><th className="num">Qty</th><th aria-label="Use" /></tr></thead>
+            <tbody>
+              {view.held.map((h) => (
+                <tr key={h.itemId}>
+                  <td>{h.name}{h.carried && <span className="chip-note" title="Left over from the last Madden year: counts as an OTA use, not bought this cycle">carried over</span>}</td>
+                  <td className="num">{h.qty}</td>
+                  <td className="num">
+                    {h.kind == null ? <span className="muted small">Not used here</span>
+                      : <button type="button" className="btn btn-primary store-btn" disabled={!canUse || full(h.key)} onClick={() => setDlg({ mode: "use", held: h })}>{full(h.key) ? "Limit reached" : "Use"}</button>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      <section className="panel tbl-wrap" aria-labelledby="st-lim">
+        <h3 id="st-lim" className="store-h">Limits this season</h3>
+        {view.limits.length === 0 ? <p className="muted store-note">No season has started yet.</p> : (
+          <table className="tbl">
+            <thead><tr><th>Limit</th><th className="num">Used</th><th className="num">Left</th></tr></thead>
+            <tbody>
+              {view.limits.map((l) => (
+                <tr key={l.label}>
+                  <td>{l.label}</td>
+                  <td className="num">{l.used} of {l.limit}</td>
+                  <td className="num">{Math.max(0, l.limit - l.used)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <p className="muted small store-note">Limits are judged on what you use, so you can buy ahead and hold. Anything used on a season&apos;s first day counts for the season before while it has room.</p>
+      </section>
+
+      {GROUPS.map((g) => {
+        const rows = view.catalog.filter((c) => c.group === g.key);
+        if (!rows.length) return null;
+        return (
+          <section key={g.key} className="panel tbl-wrap" aria-labelledby={`st-${g.key}`}>
+            <h3 id={`st-${g.key}`} className="store-h">{g.label}</h3>
+            <table className="tbl">
+              <thead><tr><th>Item</th><th className="num">Price</th><th aria-label="Buy" /></tr></thead>
+              <tbody>
+                {rows.map((c) => (
+                  <tr key={c.key}>
+                    <td>{c.label}</td>
+                    <td className="num">{fmt(c.price)}</td>
+                    <td className="num">
+                      <button type="button" className="btn btn-primary store-btn" disabled={Boolean(c.blocked)} onClick={() => setDlg({ mode: "buy", item: c })}>Buy</button>
+                      {c.blocked && <div className="muted small store-why">{c.blocked}</div>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        );
+      })}
+
+      {dlg?.mode === "buy" && <BuyDialog slug={slug} item={dlg.item} balance={view.balance} onClose={() => setDlg(null)} onDone={done} />}
+      {dlg?.mode === "use" && <UseDialog slug={slug} held={dlg.held} view={view} onClose={() => setDlg(null)} onDone={done} />}
+    </>
+  );
+}
+
+/** A modal that opens when it is mounted. Escape or the backdrop closes it. */
+function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { const d = ref.current; if (d && !d.open) d.showModal(); }, []);
+  return (
+    <dialog ref={ref} className="store-dlg" aria-label={title} onClose={onClose} onClick={(e) => { if (e.target === ref.current) ref.current?.close(); }}>
+      <h3>{title}</h3>
+      {children}
+    </dialog>
+  );
+}
+
+function Problems({ error, errors }: { error: string; errors: string[] }) {
+  if (!error && !errors.length) return null;
+  const list = errors.length > 1 ? errors : [error || errors[0]];
+  return <div className="notice error store-err" role="alert">{list.map((e) => <p key={e} style={{ margin: 0 }}>{e}</p>)}</div>;
+}
+
+function BuyDialog({ slug, item, balance, onClose, onDone }: { slug: string; item: CatalogRow; balance: number | null; onClose: () => void; onDone: (t: string) => void }) {
+  const [requestId] = useState(newId);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const go = async () => {
+    setBusy(true); setErr("");
+    const r = await post(slug, "buy", { itemKey: item.key, requestId });
+    if (r.ok) return onDone(`Bought ${item.label} for ${fmt(item.price)} Tickets`);
+    setBusy(false); setErr(r.error);
+  };
+  return (
+    <Sheet title={`Buy ${item.label}`} onClose={onClose}>
+      <dl className="store-sum">
+        <div><dt>Price</dt><dd>{fmt(item.price)} Tickets</dd></div>
+        {balance != null && <div><dt>Your Tickets</dt><dd>{fmt(balance)} → {fmt(balance - item.price)}</dd></div>}
+      </dl>
+      <p className="muted small">The Tickets come out of your UnbelievaBoat balance and the item goes in your inventory. You can use it any time within the limits.</p>
+      <Problems error={err} errors={[]} />
+      <div className="store-actions">
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Buying…" : `Buy for ${fmt(item.price)}`}</button>
+        <button type="button" className="btn btn-quiet" disabled={busy} onClick={onClose}>Cancel</button>
+      </div>
+    </Sheet>
+  );
+}
+
+type Row = { attr: string; pts: string };
+type Pick = { id: string; rows: Row[] };
+
+function UseDialog({ slug, held, view, onClose, onDone }: { slug: string; held: HeldView; view: StoreView; onClose: () => void; onDone: (t: string) => void }) {
+  const [requestId] = useState(newId);
+  const kind = kindOfUse(held.key);
+  const ota = isOtaKey(held.key) ? OTA_RULES[held.key] : null;
+  const roster = view.roster;
+  const byId = useMemo(() => new Map(roster.map((p) => [p.id, p] as const)), [roster]);
+  const choices = useMemo(() => eligiblePlayers(held.key, roster), [held.key, roster]);
+  const [picks, setPicks] = useState<Pick[]>([{ id: "", rows: [] }]);
+  const [choice, setChoice] = useState("");
+  const [note, setNote] = useState("");
+  const [touched, setTouched] = useState(false);
+  const [stage, setStage] = useState<"form" | "review">("form");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState({ error: "", errors: [] as string[] });
+
+  const request = {
+    players: picks.filter((p) => p.id).map((p) => ({ id: Number(p.id), ...(ota ? { add: addOf(p.rows) } : {}) })),
+    ...(kind === "physical" && held.key === "steroid" ? { choice } : {}),
+    ...(kind === "custom" ? { note } : {}),
+  };
+  const check = checkUse(held.key, view.season, request, byId);
+  const used = picks.reduce((a, p) => a + p.rows.reduce((b, r) => b + (Number(r.pts) || 0), 0), 0);
+  const set = (fn: () => void) => { setTouched(true); setErr({ error: "", errors: [] }); fn(); };
+
+  const go = async () => {
+    setBusy(true); setErr({ error: "", errors: [] });
+    const r = await post(slug, "use", { ubItemId: held.itemId, requestId, ...request });
+    if (r.ok) return onDone(`${held.label} used. An admin will apply it in Madden.`);
+    setBusy(false); setErr({ error: r.error, errors: r.errors }); setStage("form");
+  };
+
+  return (
+    <Sheet title={`Use ${held.label}`} onClose={onClose}>
+      {stage === "form" ? (
+        <>
+          {ota && (
+            <p className="muted small">
+              {ota.points} points to spend on {OTA_MAX_PLAYERS === 2 ? "one or two players" : "players"}{ota.perAttribute ? `, at most +${ota.perAttribute} on one attribute` : ", as many as you like on one attribute"}.
+              Nothing goes above season {view.season}&apos;s cap of {otaSeasonCap(view.season)}. <strong>{ota.points - used} left.</strong>
+            </p>
+          )}
+          {picks.map((p, i) => (
+            <PlayerBlock key={i} index={i} pick={p} choices={choices} player={byId.get(Number(p.id))} ota={Boolean(ota)} cap={otaSeasonCap(view.season)}
+              onChange={(next) => set(() => setPicks(picks.map((x, j) => (j === i ? next : x))))}
+              onRemove={picks.length > 1 ? () => set(() => setPicks(picks.filter((_, j) => j !== i))) : undefined} />
+          ))}
+          {ota && picks.length < OTA_MAX_PLAYERS && <button type="button" className="btn-link" onClick={() => set(() => setPicks([...picks, { id: "", rows: [] }]))}>Split with a second player</button>}
+          {kind === "physical" && held.key === "steroid" && (
+            <fieldset className="store-choice">
+              <legend>What should it do?</legend>
+              {Object.entries(STEROID_CHOICES).map(([k, text]) => (
+                <label key={k}><input type="radio" name="steroid" checked={choice === k} onChange={() => set(() => setChoice(k))} /> {text}</label>
+              ))}
+            </fieldset>
+          )}
+          {kind === "custom" && (
+            <div className="field">
+              <label htmlFor="store-note">What should the admin do?</label>
+              <textarea id="store-note" value={note} maxLength={NOTE_MAX} rows={3} placeholder="e.g. the new name, or the throwing motion you want" onChange={(e) => set(() => setNote(e.target.value))} />
+            </div>
+          )}
+          {choices.length === 0 && <p className="muted small">None of your players can take this right now.</p>}
+          {touched && !check.ok && <ul className="store-fix">{check.errors.map((e) => <li key={e}>{e}</li>)}</ul>}
+          <Problems error={err.error} errors={err.errors} />
+          <div className="store-actions">
+            <button type="button" className="btn btn-primary" disabled={!check.ok} onClick={() => setStage("review")}>Review</button>
+            <button type="button" className="btn btn-quiet" onClick={onClose}>Cancel</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p>You&apos;re about to use <strong>{held.label}</strong>. It leaves your inventory now, and an admin applies it in Madden.</p>
+          {check.ok && <Effect details={check.details} />}
+          <p className="muted small">This can&apos;t be undone from the site.</p>
+          <Problems error={err.error} errors={err.errors} />
+          <div className="store-actions">
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Using…" : "Confirm and use"}</button>
+            <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => setStage("form")}>Back</button>
+          </div>
+        </>
+      )}
+    </Sheet>
+  );
+}
+
+function addOf(rows: Row[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const r of rows) if (r.attr && r.pts !== "") out[r.attr] = (out[r.attr] || 0) + Number(r.pts);
+  return out;
+}
+
+function PlayerBlock({ index, pick, choices, player, ota, cap, onChange, onRemove }: {
+  index: number; pick: Pick; choices: PlayerInfo[]; player?: PlayerInfo; ota: boolean; cap: number; onChange: (p: Pick) => void; onRemove?: () => void;
+}) {
+  const hasRatings = Boolean(player && Object.keys(player.ratings).length);
+  return (
+    <div className="store-player">
+      <label htmlFor={`st-p${index}`}>{index === 0 ? "Player" : "Second player"}</label>
+      <div className="store-row">
+        <select id={`st-p${index}`} value={pick.id} onChange={(e) => onChange({ id: e.target.value, rows: [] })}>
+          <option value="">Choose a player…</option>
+          {choices.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.pos}{p.dev >= 0 ? ` · ${DEV_NAMES[p.dev] ?? ""}` : ""}</option>)}
+        </select>
+        {onRemove && <button type="button" className="btn-link" onClick={onRemove}>Remove</button>}
+      </div>
+      {ota && player && !hasRatings && <p className="muted small">His ratings aren&apos;t in the league data yet (they arrive with the next sync), so an OTA can&apos;t go on him now.</p>}
+      {ota && player && hasRatings && (
+        <>
+          {pick.rows.map((r, i) => {
+            const now = player.ratings[r.attr];
+            const pts = Number(r.pts) || 0;
+            return (
+              <div key={i} className="store-row store-attr">
+                <select aria-label="Attribute" value={r.attr} onChange={(e) => onChange({ ...pick, rows: pick.rows.map((x, j) => (j === i ? { ...x, attr: e.target.value } : x)) })}>
+                  <option value="">Attribute…</option>
+                  {Object.entries(OTA_ATTRIBUTES).filter(([code]) => player.ratings[code] != null).map(([code, label]) => <option key={code} value={code}>{code} · {label} ({player.ratings[code]})</option>)}
+                </select>
+                <input aria-label="Points" type="number" inputMode="numeric" min={1} max={12} value={r.pts} placeholder="+" onChange={(e) => onChange({ ...pick, rows: pick.rows.map((x, j) => (j === i ? { ...x, pts: e.target.value } : x)) })} />
+                <span className={`small ${typeof now === "number" && now + pts > cap ? "store-bad" : "muted"}`}>{typeof now === "number" && pts ? `${now} → ${now + pts}` : ""}</span>
+                <button type="button" className="btn-link" onClick={() => onChange({ ...pick, rows: pick.rows.filter((_, j) => j !== i) })}>Remove</button>
+              </div>
+            );
+          })}
+          <button type="button" className="btn-link" onClick={() => onChange({ ...pick, rows: [...pick.rows, { attr: "", pts: "" }] })}>Add an attribute</button>
+        </>
+      )}
+      {!ota && player && <p className="muted small">{player.name} · {player.pos} · {DEV_NAMES[player.dev] ?? ""}</p>}
+    </div>
+  );
+}
+
+function Effect({ details }: { details: UseDetails }) {
+  return (
+    <ul className="store-effect">
+      {details.players.map((p) => {
+        const add = details.add?.[p.id];
+        return <li key={p.id}><strong>{p.name}</strong> ({p.position}){add ? `: ${Object.entries(add).map(([a, n]) => `+${n} ${a}`).join(", ")}` : ""}</li>;
+      })}
+      {details.choice && <li>{STEROID_CHOICES[details.choice]}</li>}
+      {details.note && <li>Note: {details.note}</li>}
+    </ul>
+  );
+}

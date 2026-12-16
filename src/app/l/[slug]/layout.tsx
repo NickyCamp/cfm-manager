@@ -11,6 +11,7 @@ import { Toaster } from "@/components/league/Toaster";
 import { canSeeCardArt } from "@/lib/cardArtStore";
 import { isCommissioner } from "@/lib/marketStore";
 import { getMyTeam } from "@/lib/league/myTeam";
+import { storeEnabled } from "@/lib/store/site";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +35,7 @@ export default async function LeagueLayout({ children, params }: { children: Rea
       isCommissioner(row.id, user.id).catch(() => false),
     ]);
   }
-  const myTeam = await getMyTeam(slug).catch(() => null);
+  const [myTeam, store] = await Promise.all([getMyTeam(slug).catch(() => null), storeEnabled(slug).catch(() => false)]);
 
   // NFL logos replace team abbreviations only for signed-in visitors (same rule as card art).
   const logosOn = await canSeeCardArt();
@@ -55,7 +56,7 @@ export default async function LeagueLayout({ children, params }: { children: Rea
           </div>
           {data && <LeagueTools slug={slug} admin={commish} />}
           </div>
-          {data && <LeagueNav slug={slug} admin={commish} myTeam={myTeam} />}
+          {data && <LeagueNav slug={slug} admin={commish} myTeam={myTeam} store={store} />}
           <Toaster />
         </div>
       </div>
