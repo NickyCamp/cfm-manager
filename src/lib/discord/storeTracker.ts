@@ -47,7 +47,7 @@ export type StoreTrackerState = {
   trackerChannelId?: string;
   /** #store-purchases (phase 4): where the bot announces every purchase and use made on the site or with /store. Not needed for the tracker to run. */
   purchasesChannelId?: string;
-  /** #store (the store guide), first in the Store category: three pictures and the text rules, edited by their message ids (storeInfo.ts). */
+  /** #store-guide (the store guide), first in the Store category: three pictures and the text rules, edited by their message ids (storeInfo.ts). */
   infoChannelId?: string;
   infoMessageIds?: string[];
   /** What each post showed when it was last drawn (infoHashes): a part is drawn again only when its hash changes. */
@@ -502,7 +502,7 @@ async function runTracker({ lg, st, data, syncedAt, now, deadline, deps, useDeps
     }
     await save();
 
-    // the store guide in #store: drawn and edited only when what it shows changed (no Discord call otherwise); never throws
+    // the store guide in #store-guide: drawn and edited only when what it shows changed (no Discord call otherwise); never throws
     const guide = await syncStoreInfo(st, { slug: lg.slug, name: lg.name }, now);
     notes.push(...guide.notes);
     if (guide.changed) await save();
@@ -760,10 +760,10 @@ export async function placeStoreChannels(guildId: string, chans: Chan[], want: {
     purchasesId = String(r.data.id); made.push(`<#${purchasesId}>`); done.push(`made #${PURCHASES_CHANNEL_NAME}`); arrivals.push(purchasesId);
   }
 
-  // #store: the guide (the catalog, the OTA rules, the allowed ratings, the text rules), first in the category. One found by name is adopted.
-  let guide = want.infoId ? text.find((c) => c.id === want.infoId) : undefined;
+  // #store-guide: the guide (the catalog, the OTA rules, the allowed ratings, the text rules), first in the category. Found by saved id, or by name (#store-guide) only when it already sits in the Store category (then adopted, permissions left alone). A channel named plain "store" is never touched: a server may already have its own.
+  let guide = want.infoId ? text.find((c) => c.id === want.infoId && c.name.toLowerCase() !== "store") : undefined;
   const guideKnown = Boolean(guide) && !adoptedIds.has(guide!.id);
-  guide ||= text.find((c) => c.name.toLowerCase() === INFO_CHANNEL_NAME && (c.parent_id || null) === cat) || text.find((c) => c.name.toLowerCase() === INFO_CHANNEL_NAME);
+  guide ||= text.find((c) => c.name.toLowerCase() === INFO_CHANNEL_NAME && (c.parent_id || null) === cat);
   let infoId: string, infoMade = false;
   if (guide) {
     const m = await move(guide);
@@ -779,9 +779,10 @@ export async function placeStoreChannels(guildId: string, chans: Chan[], want: {
     infoId = String(r.data.id); infoMade = true; made.push(`<#${infoId}>`); arrivals.push(infoId);
   }
 
-  // #store goes first in the category. Only the channels of this category are given positions (nothing outside it is reordered), keeping
+  // #store-guide goes first in the category. Only the channels of this category are given positions (nothing outside it is reordered), keeping
   // the order they already had; the ones that arrived in this run follow. Nothing is sent when it is already first.
-  const inCat = chans.filter((c) => c.type !== 4 && c.id !== infoId && !arrivals.includes(c.id) && (c.parent_id || null) === cat)
+  // A channel named "store" is some other channel of the server's (not ours): it is never given a position either.
+  const inCat = chans.filter((c) => c.type !== 4 && c.id !== infoId && !arrivals.includes(c.id) && (c.parent_id || null) === cat && c.name.toLowerCase() !== "store")
     .sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
   const infoAt = guide?.position;
   const alreadyFirst = arrivals.length === 0 && infoAt != null && inCat.every((c) => (c.position ?? 0) > infoAt);

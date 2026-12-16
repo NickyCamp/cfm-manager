@@ -86,4 +86,4 @@ export const TRACKER_CHANNEL_NAME = "store-tracker";
 export const STORE_CATEGORY_NAME = "Store";
 export const PURCHASES_CHANNEL_NAME = "store-purchases";
 /** The guide channel (first in the Store category). */
-export const INFO_CHANNEL_NAME = "store";
+export const INFO_CHANNEL_NAME = "store-guide";

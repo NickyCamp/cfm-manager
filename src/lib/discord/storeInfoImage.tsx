@@ -1,4 +1,4 @@
-// The store guide's pictures (#store): the catalog, the OTA rules with the season caps, and the ratings an OTA can raise.
+// The store guide's pictures (#store-guide): the catalog, the OTA rules with the season caps, and the ratings an OTA can raise.
 // Same look as the store-tracker chart (storeTrackerImage.tsx): dark ledger, Barlow Condensed, green plates, a header strip.
 // 1000 px wide with text of 20 px and up, so a picture stays readable when Discord shrinks it on a phone. Everything shown comes
 // from the StoreInfo built from the rules (src/lib/store/info.ts), so the pictures change when a price or a rule does.

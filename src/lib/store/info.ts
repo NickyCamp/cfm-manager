@@ -1,4 +1,4 @@
-// The store guide (#store, top of the Store category): the catalog, the OTA rules and the allowed ratings, built from the code that
+// The store guide (#store-guide, top of the Store category): the catalog, the OTA rules and the allowed ratings, built from the code that
 // judges them (items.ts, rules.ts, eligibility.ts), never typed in again here. A price, a limit or a rule changed there changes the guide.
 // Pure: no Discord, no database. The pictures are drawn from this (src/lib/discord/storeInfoImage.tsx) and posted by
 // src/lib/discord/storeInfo.ts, which draws again only when a part's hash changes.
@@ -7,7 +7,7 @@ import { BULKING_EFFECT, DEV_NAMES, DEV_RULES, STEROID_SHORT } from "./eligibili
 import { DEV_CAP_ITEMS, EARLY_BUY_DAYS, GROUPS, ITEMS, ONE_PER_CYCLE, ONE_PER_SEASON, type GroupKey } from "./items";
 import { CYCLE_LIMIT, OL_POSITIONS, OTA_ATTRIBUTES, OTA_EXCLUDED, OTA_MAX_PLAYERS, OTA_RULES, OTA_SEASON_CAPS, seasonGroups, type OtaKey } from "./rules";
 
-/** The posts in #store, top to bottom: three pictures and the text rules. */
+/** The posts in #store-guide, top to bottom: three pictures and the text rules. */
 export const INFO_PARTS = ["catalog", "ota", "ratings", "rules"] as const;
 export type InfoPart = (typeof INFO_PARTS)[number];
 

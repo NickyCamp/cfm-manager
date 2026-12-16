@@ -1,4 +1,4 @@
-// The store guide in #store (top of the Store category): three pictures (catalog, OTA rules with the season caps, allowed ratings) and the
+// The store guide in #store-guide (top of the Store category): three pictures (catalog, OTA rules with the season caps, allowed ratings) and the
 // text rules, posted once and afterwards EDITED by their saved message ids, never posted again (like the tracker's charts).
 // What each post shows is hashed (src/lib/store/info.ts infoHashes): a part is drawn and edited only when its hash changed, and the
 // check itself (infoDue) makes no Discord call: the season moving on, or a price or rule changing in the code, is noticed by the
@@ -46,7 +46,7 @@ export function infoContext(st: InfoState, lg: League, now: Date, base = APP_URL
   return { info, links, hashes: infoHashes(info, lg.name, links) };
 }
 
-/** Does the guide need drawing or editing? Only once /storetracker has made #store; false while an earlier try is being waited out. */
+/** Does the guide need drawing or editing? Only once /storetracker has made #store-guide; false while an earlier try is being waited out. */
 export function infoDue(st: InfoState, lg: League, now: Date, base = APP_URL): boolean {
   if (!st.infoChannelId) return false;
   if (st.infoRetryAt && now.getTime() < Date.parse(st.infoRetryAt)) return false;
@@ -74,7 +74,7 @@ export async function syncStoreInfo(st: InfoState, lg: League, now: Date, deps: 
     const keep = () => { st.infoMessageIds = [...ids]; st.infoHashes = [...saved]; changed = true; };
     const fail = (what: string, status: number) => {
       st.infoRetryAt = new Date(now.getTime() + RETRY_MS).toISOString(); changed = true;
-      notes.push(`couldn't ${what} in #store (Discord said ${status}); trying again in an hour`);
+      notes.push(`couldn't ${what} in #store-guide (Discord said ${status}); trying again in an hour`);
       console.error(`store guide: couldn't ${what} (Discord said ${status})`);
     };
     for (let i = 0; i < INFO_PARTS.length; i++) {

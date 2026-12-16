@@ -1,4 +1,4 @@
-// The store guide (#store): what it shows (built from the rules), when it is drawn again (hashes), and posting once then editing.
+// The store guide (#store-guide): what it shows (built from the rules), when it is drawn again (hashes), and posting once then editing.
 // No network, no database; every id is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -203,7 +203,7 @@ test("a failed post waits an hour before the next try, keeps what was posted, an
   const st = fresh();
   const f = fakeDeps({ fail: (c) => (c.method === "POST" && f.calls.filter((x) => x.method === "POST").length === 3 ? { ok: false, status: 403 } : undefined) });
   const r = await syncStoreInfo(st, LG, S3, f.deps);
-  assert.match(r.notes.join(" "), /couldn't post the ratings post in #store \(Discord said 403\)/);
+  assert.match(r.notes.join(" "), /couldn't post the ratings post in #store-guide \(Discord said 403\)/);
   assert.deepEqual(st.infoMessageIds, ["m1", "m2"], "the two that went up are remembered");
   assert.ok(st.infoRetryAt);
   assert.equal(infoDue(st, LG, new Date(S3.getTime() + 30 * 60_000), "https://site.test"), false, "waiting");
@@ -219,7 +219,7 @@ test("a failed post waits an hour before the next try, keeps what was posted, an
   assert.match(boom.notes.join(" "), /store guide failed: network down/);
 });
 
-test("without #store there is nothing to do", async () => {
+test("without #store-guide there is nothing to do", async () => {
   const st = fresh({ infoChannelId: undefined });
   assert.equal(infoDue(st, LG, S3), false);
   const f = fakeDeps();
