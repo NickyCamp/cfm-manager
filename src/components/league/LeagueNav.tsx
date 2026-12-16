@@ -37,6 +37,9 @@ const COMMISH = [
   ["admin/amnesty", "Amnesty"],
 ] as const;
 
+// The store tab: only for leagues with Tickets and the store tracker on (layout.tsx decides).
+const STORE_TAB = ["store", "Store"] as const;
+
 export type MyTeam = { abbr: string; name: string } | null;
 
 function useActive(slug: string) {
@@ -74,8 +77,9 @@ export function LeagueTools({ slug, admin = false }: { slug: string; admin?: boo
   );
 }
 
-export function LeagueNav({ slug, admin = false, myTeam = null }: { slug: string; admin?: boolean; myTeam?: MyTeam }) {
+export function LeagueNav({ slug, admin = false, myTeam = null, store = false }: { slug: string; admin?: boolean; myTeam?: MyTeam; store?: boolean }) {
   const { path, base, active } = useActive(slug);
+  const tabs = store ? [...TABS, STORE_TAB] : TABS;
   const [open, setOpen] = useState(false);
   useEffect(() => { setOpen(false); }, [path]);
   useEffect(() => {
@@ -92,7 +96,7 @@ export function LeagueNav({ slug, admin = false, myTeam = null }: { slug: string
   const href = (seg: string) => (seg ? `${base}/${seg}` : base);
 
   const current = (onMine && "My team")
-    || TABS.find(([seg]) => isOn(seg))?.[1]
+    || tabs.find(([seg]) => isOn(seg))?.[1]
     || [...TOOLS, ...COMMISH].find(([seg]) => active(seg))?.[1]
     || "Home";
 
@@ -108,7 +112,7 @@ export function LeagueNav({ slug, admin = false, myTeam = null }: { slug: string
           <Link key={seg} href={href(seg)} aria-current={isOn(seg) ? "page" : undefined}>{label}</Link>
         ))}
         {myTeam && <Link href={mineHref} className="my-team" aria-current={onMine ? "page" : undefined} title={`The ${myTeam.name}, your team`}>My team</Link>}
-        {TABS.slice(1).map(([seg, label]) => (
+        {tabs.slice(1).map(([seg, label]) => (
           <Link key={seg} href={href(seg)} aria-current={isOn(seg) ? "page" : undefined}>{label}</Link>
         ))}
       </nav>
@@ -119,7 +123,7 @@ export function LeagueNav({ slug, admin = false, myTeam = null }: { slug: string
       <div id="league-menu" className={`league-menu ${open ? "open" : ""}`}>
         {item("home", base, "Home", isOn(""))}
         {myTeam && item("mine", mineHref, `My team · ${myTeam.name}`, onMine)}
-        {TABS.slice(1).map(([seg, label]) => item(seg, href(seg), label, isOn(seg)))}
+        {tabs.slice(1).map(([seg, label]) => item(seg, href(seg), label, isOn(seg)))}
         <div className="league-menu-h">Tools</div>
         {TOOLS.map(([seg, label]) => item(seg, href(seg), label, active(seg)))}
         {admin && <div className="league-menu-h">Commissioner</div>}

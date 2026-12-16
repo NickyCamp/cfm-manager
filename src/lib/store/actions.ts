@@ -1,0 +1,302 @@
+// Buying and using store items from the site (Nick, 2026-12-16, store rebuild phase 2). Tickets and inventories stay in
+// UnbelievaBoat; this decides the order of things and what is recorded. Pure of I/O: UnbelievaBoat (UbPort) and the database
+// (StoreDb) are passed in, so the tests run it against fakes. The real ones are wired in site.ts.
+//
+// Every buy or use holds a per-member lock (store_locks, across server instances) from its first read to its last write, so two taps
+// can't both pass the same balance, limit or amnesty check.
+// Buy: checks first (item in UnbelievaBoat's store, inventory readable, amnesty rule, enough Tickets), then the purchase row is
+// written under the request's id (a repeat finds it and does nothing), then Tickets are taken, then the item is added; if adding is
+// refused the Tickets go back. Nothing is charged when the store can't be reached or lacks permission.
+// Use: checks first (held, the member's own player, the item's rules, the season's limits), then the use row (status pending, for an
+// admin to apply in Madden), then the item is taken from the inventory; if that is refused the row is removed.
+//
+// The rule for every money or inventory step: when the outcome is unknown (a timeout, a server error, a follow-up read that fails or
+// doesn't match), nothing is refunded, retried or removed. The row is kept and flagged for an admin (needs_review), and the member is
+// told it needs an admin and not to try again, with the request id. Only a clear refusal (a 4xx) is undone automatically.
+import { ITEM_BY_KEY } from "./items";
+import { heldOf, heldRows, storeItemFor, type UbHeld } from "./catalog";
+import { applyPending, checkUse, kindOfUse, type PendingUse, type PlayerInfo, type UseDetails, type UseRequest } from "./eligibility";
+import { buyBlock, limitErrorForUse } from "./limits";
+import { seasonOf, type StoredPurchase, type StoredUse } from "./report";
+import { UbError, ubMessage, type UbPort } from "./ub";
+
+export type ErrCode = "bad" | "unavailable" | "permission" | "not_in_store" | "not_held" | "invalid" | "limit" | "funds" | "duplicate" | "busy" | "ub" | "refund_failed" | "unconfirmed";
+
+export type Fail = {
+  ok: false; code: ErrCode; error: string;
+  /** Each thing wrong, for a form. */
+  errors?: string[];
+  /** The outcome is unknown or needs fixing by hand: the page locks the dialog and the member must not try again. */
+  needsAdmin?: true;
+};
+export type BuyDone = { ok: true; item: string; price: number; /** Tickets after, when UnbelievaBoat said. */ balance?: number };
+export type UseDone = { ok: true; item: string; details: UseDetails };
+
+/** A site purchase or use row (store_purchases / store_uses columns, camelCased). */
+export type PurchaseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; amount: number; boughtAt: string; needsReview: boolean; reviewNote: string | null };
+export type UseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; carried: boolean; usedAt: string; details: UseDetails; status: "pending"; needsReview: boolean; reviewNote: string | null };
+
+/** A row is written flagged "in progress" and unflagged only once the request is confirmed done: a function that is killed or times out
+ *  half-way (after the charge, say) leaves a row an admin can find, never a silent one. */
+const inProgress = (requestId: string) => ({ needsReview: true, reviewNote: `request in progress (${requestId})` });
+
+/** The database side. Methods throw StoreUnavailable when a table (or a migration 0019 column) isn't there. */
+export type StoreDb = {
+  purchases(discordId: string): Promise<StoredPurchase[]>;
+  uses(discordId: string): Promise<StoredUse[]>;
+  /** The member's site uses still waiting for an admin. */
+  pending(discordId: string): Promise<PendingUse[]>;
+  /** "duplicate": a row with that message id exists already. */
+  addPurchase(row: PurchaseRow): Promise<"ok" | "duplicate">;
+  addUse(row: UseRow): Promise<"ok" | "duplicate">;
+  /** Is there a row with this message id? A repeat of a request that was already sent is told so before anything else is looked at. */
+  exists(kind: "purchase" | "use", messageId: string): Promise<boolean>;
+  /** True when the row is gone. Only called when it is certain nothing moved in UnbelievaBoat. */
+  drop(kind: "purchase" | "use", messageId: string): Promise<boolean>;
+  /** Clears the "in progress" mark once the request is confirmed done. False when it couldn't. */
+  clearFlag(kind: "purchase" | "use", messageId: string): Promise<boolean>;
+  /** Marks the row for an admin (needs_review, with a note). False when it couldn't (the columns aren't there yet, or a database error). */
+  flag(kind: "purchase" | "use", messageId: string, note: string): Promise<boolean>;
+  /** This member's lock (store_locks): "busy" while another request holds it. Throws StoreUnavailable without the table: no lock, no store. */
+  lock(discordId: string, requestId: string): Promise<"ok" | "busy">;
+  unlock(discordId: string, requestId: string): Promise<void>;
+};
+export class StoreUnavailable extends Error {}
+
+export type Deps = {
+  ub: UbPort;
+  db: StoreDb;
+  /** When each season starts (the store tracker's). */
+  starts: string[];
+  now: () => Date;
+  /** Called once something was recorded (the site redraws the tracker's chart). Never throws into the result. */
+  recorded?: (kind: "purchase" | "use", at: string) => Promise<void> | void;
+  log?: (message: string) => void;
+};
+
+/** What the route answers for each kind of failure. */
+export function httpStatus(code: ErrCode): number {
+  switch (code) {
+    case "bad": case "invalid": return 400;
+    case "not_held": case "limit": case "funds": case "duplicate": case "busy": return 409;
+    case "permission": case "unavailable": case "not_in_store": return 503;
+    default: return 502;
+  }
+}
+
+const fail = (code: ErrCode, error: string, errors?: string[]): Fail => ({ ok: false, code, error, ...(errors ? { errors } : {}) });
+const failFrom = (e: unknown): Fail => {
+  if (e instanceof StoreUnavailable) return fail("unavailable", e.message);
+  if (e instanceof UbError && e.kind === "permission") return fail("permission", ubMessage(e));
+  return fail("ub", ubMessage(e));
+};
+/** A failure only an admin can sort out: the page locks the dialog, and the member is told not to try again. */
+const adminFail = (code: "unconfirmed" | "refund_failed", what: string, requestId: string): Fail =>
+  ({ ok: false, code, needsAdmin: true, error: `${what} This needs an admin: don't try again, and give them this request id: ${requestId}.` });
+
+/** Could the request have gone through although we got no clear answer (a timeout, a server error, anything unexpected)? */
+const unclear = (e: unknown): boolean => !(e instanceof UbError) || e.ambiguous;
+
+/** The id the page makes for one tap on Buy or Use: a retry or double click sends the same one. */
+export const isRequestId = (s: unknown): s is string => typeof s === "string" && /^[0-9a-f-]{16,64}$/i.test(s);
+
+// ---------- one at a time per member ----------
+// In this server instance a queue (so a double tap waits, then finds its own row); across instances the store_locks row.
+const tails = new Map<string, Promise<unknown>>();
+export async function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const before = tails.get(key) ?? Promise.resolve();
+  const run = before.catch(() => undefined).then(fn);
+  const tail = run.catch(() => undefined);
+  tails.set(key, tail);
+  try { return await run; } finally { if (tails.get(key) === tail) tails.delete(key); }
+}
+
+async function locked<T>(deps: Deps, discordId: string, requestId: string, fn: () => Promise<T>): Promise<T | Fail> {
+  let got: "ok" | "busy";
+  try { got = await deps.db.lock(discordId, requestId); } catch (e) { return failFrom(e); }
+  if (got === "busy") return fail("busy", "Another purchase or use of yours is still going through. Wait a minute, check your items and Tickets, then try again.");
+  try { return await fn(); } finally { await deps.db.unlock(discordId, requestId).catch((e) => deps.log?.(`store: couldn't release the lock for request ${requestId}: ${(e as Error).message}`)); }
+}
+
+const qtyIn = (inv: UbHeld[], itemId: string) => inv.filter((i) => i.itemId === itemId).reduce((a, i) => a + i.quantity, 0);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function record(deps: Deps, kind: "purchase" | "use", at: string) {
+  try { await deps.recorded?.(kind, at); } catch (e) { deps.log?.(`store: the chart wasn't marked to redraw: ${(e as Error).message}`); }
+}
+
+/** Keeps the row and marks it for an admin. The log line always has the request id, even when the row couldn't be marked. */
+async function flagRow(deps: Deps, kind: "purchase" | "use", messageId: string, requestId: string, note: string) {
+  const marked = await deps.db.flag(kind, messageId, note).catch(() => false);
+  deps.log?.(`store: NEEDS AN ADMIN, ${kind} request ${requestId}: ${note}${marked ? "" : " (the row couldn't be marked; this log line is the only flag)"}`);
+}
+/** The request is confirmed done: the "in progress" mark comes off. A mark that can't be cleared is only logged: the row stays listed for an admin. */
+async function confirmed(deps: Deps, kind: "purchase" | "use", messageId: string, requestId: string) {
+  if (!(await deps.db.clearFlag(kind, messageId).catch(() => false))) deps.log?.(`store: ${kind} request ${requestId} is done but its "in progress" mark couldn't be cleared; it stays listed for an admin`);
+}
+/** Removes a row after a clear refusal, when nothing moved. A row that can't be removed is flagged instead. */
+async function dropRow(deps: Deps, kind: "purchase" | "use", messageId: string, requestId: string, note: string) {
+  if (!(await deps.db.drop(kind, messageId).catch(() => false))) await flagRow(deps, kind, messageId, requestId, `${note}; the row couldn't be removed`);
+}
+
+type Refund = "refunded" | "not_refunded" | "unknown";
+/**
+ * Gives `price` back. A clear refusal is tried once more; a timeout or server error is never repeated (the first may have landed): the
+ * balance is read and compared with `postBalance` (what it was right after the charge), and anything but an exact match is "unknown".
+ */
+async function refund(deps: Deps, discordId: string, price: number, label: string, postBalance: number | undefined): Promise<Refund> {
+  for (let tries = 0; tries < 2; tries++) {
+    try {
+      await deps.ub.adjust(discordId, price, `CFM store: refund, ${label} wasn't added`);
+      return "refunded";
+    } catch (e) {
+      if (unclear(e)) {
+        const b = await deps.ub.balance(discordId).catch(() => null);
+        return b != null && postBalance != null && b === postBalance + price ? "refunded" : "unknown";
+      }
+      if (tries === 0) await sleep(300);
+    }
+  }
+  return "not_refunded";
+}
+
+/** Buys one `itemKey` for `discordId`. */
+export async function buyItem(deps: Deps, req: { discordId: string; itemKey: string; requestId: string }): Promise<BuyDone | Fail> {
+  const item = ITEM_BY_KEY.get(req.itemKey);
+  if (!item || !isRequestId(req.requestId) || !req.discordId) return fail("bad", "That isn't an item in the store.");
+  const rid = req.requestId, messageId = `site:${rid}`;
+  return oneAtATime(`buy:${req.discordId}`, () => locked(deps, req.discordId, rid, async (): Promise<BuyDone | Fail> => {
+    const { ub, db } = deps;
+    try {
+      if (await db.exists("purchase", messageId)) return fail("duplicate", "That purchase was already sent. Reload the page to see where it stands.");
+      const [found, inv] = await Promise.all([ub.storeItems(), ub.inventory(req.discordId)]); // reading the inventory also proves the app may use it
+      const [purchases, uses] = await Promise.all([db.purchases(req.discordId), db.uses(req.discordId)]);
+      const ubItem = storeItemFor(req.itemKey, found);
+      if (!ubItem) return fail("not_in_store", `${item.label} isn't in UnbelievaBoat's store yet. Ask an admin to add it.`);
+      const block = buyBlock(req.itemKey, purchases, uses, heldOf(req.itemKey, heldRows(inv, found)));
+      if (block) return fail("limit", block);
+      const bal = await ub.balance(req.discordId);
+      if (bal < item.price) return fail("funds", `${item.label} costs ${item.price.toLocaleString("en-US")} Tickets and you have ${bal.toLocaleString("en-US")}.`);
+      const had = qtyIn(inv, ubItem.id);
+
+      // the purchase row first: a second tap with the same request id stops here, before any Tickets move
+      const at = deps.now().toISOString();
+      const row: PurchaseRow = { messageId, discordUserId: req.discordId, itemKey: req.itemKey, rawName: ubItem.name, qty: 1, amount: item.price, boughtAt: at, ...inProgress(rid) };
+      if ((await db.addPurchase(row)) === "duplicate") return fail("duplicate", "That purchase was already sent. Reload the page to see where it stands.");
+      deps.log?.(`store: buying ${req.itemKey} for ${req.discordId}, request ${rid}: price ${item.price}, balance ${bal}`);
+
+      // take the Tickets
+      let after: number | undefined;
+      try {
+        after = await ub.adjust(req.discordId, -item.price, `CFM store: ${item.label}`);
+      } catch (e) {
+        if (!unclear(e)) { await dropRow(deps, "purchase", messageId, rid, `the charge was refused (${ubMessage(e)})`); return failFrom(e); }
+        // a timeout or server error: only an exact balance of "before minus the price" shows it went through; anything else is unknown
+        const b = await ub.balance(req.discordId).catch(() => null);
+        if (b !== bal - item.price) {
+          await flagRow(deps, "purchase", messageId, rid, `the charge of ${item.price} wasn't confirmed: balance was ${bal} before and ${b ?? "unreadable"} after`);
+          return adminFail("unconfirmed", "UnbelievaBoat didn't confirm whether your Tickets were taken.", rid);
+        }
+        after = b;
+      }
+
+      // the balance came back negative: it changed between the check and the charge (a spend outside the site); put it back
+      if (after != null && after < 0) {
+        const r = await refund(deps, req.discordId, item.price, item.label, after);
+        if (r === "refunded") { await dropRow(deps, "purchase", messageId, rid, "refunded after the balance went negative"); return fail("funds", `Your balance changed while buying and you didn't have enough Tickets. Nothing was bought and your ${item.price.toLocaleString("en-US")} Tickets were given back.`); }
+        await flagRow(deps, "purchase", messageId, rid, `the balance went to ${after} after the charge and the refund ${r === "unknown" ? "isn't confirmed" : "failed"}`);
+        return adminFail(r === "unknown" ? "unconfirmed" : "refund_failed", "Your balance went negative while buying.", rid);
+      }
+
+      // give the item
+      try {
+        await ub.addItem(req.discordId, ubItem.id, 1);
+      } catch (e) {
+        if (unclear(e)) {
+          // may have been added: only an inventory that shows exactly one more is proof; no refund unless it is clearly refused
+          const q = await ub.inventory(req.discordId).then((i) => qtyIn(i, ubItem.id)).catch(() => null);
+          if (q !== had + 1) {
+            await flagRow(deps, "purchase", messageId, rid, `${item.price} Tickets were taken and adding ${ubItem.name} wasn't confirmed: held ${had} before, ${q ?? "unreadable"} after`);
+            return adminFail("unconfirmed", "Your Tickets were taken but UnbelievaBoat didn't confirm the item was added.", rid);
+          }
+        } else {
+          const r = await refund(deps, req.discordId, item.price, item.label, after);
+          if (r === "refunded") {
+            await dropRow(deps, "purchase", messageId, rid, "refunded after adding the item was refused");
+            const why = e instanceof UbError && e.kind === "permission" ? ubMessage(e) : `The item couldn't be added (${ubMessage(e)}).`;
+            return fail(e instanceof UbError && e.kind === "permission" ? "permission" : "ub", `${why} Your Tickets were given back.`);
+          }
+          await flagRow(deps, "purchase", messageId, rid, `${item.price} Tickets were taken, adding ${ubItem.name} was refused (${ubMessage(e)}) and the refund ${r === "unknown" ? "isn't confirmed" : "failed"}`);
+          return adminFail(r === "unknown" ? "unconfirmed" : "refund_failed", "Your Tickets were taken but the item couldn't be added.", rid);
+        }
+      }
+      await confirmed(deps, "purchase", messageId, rid);
+      await record(deps, "purchase", at);
+      return { ok: true, item: item.label, price: item.price, balance: after ?? (await ub.balance(req.discordId).catch(() => undefined)) };
+    } catch (e) {
+      return failFrom(e);
+    }
+  }));
+}
+
+export type UseInput = UseRequest & {
+  discordId: string;
+  /** The UnbelievaBoat item the member holds and wants to use. */
+  ubItemId: string;
+  requestId: string;
+  /** The members' own team's players (never anyone else's), as the league data has them. */
+  roster: Map<number, PlayerInfo>;
+};
+
+/** Uses one held item on players of the member's own team. */
+export async function consumeItem(deps: Deps, req: UseInput): Promise<UseDone | Fail> {
+  if (!isRequestId(req.requestId) || !req.discordId || !req.ubItemId) return fail("bad", "That request wasn't understood.");
+  const rid = req.requestId, messageId = `site:${rid}`;
+  return oneAtATime(`use:${req.discordId}`, () => locked(deps, req.discordId, rid, async (): Promise<UseDone | Fail> => {
+    const { ub, db } = deps;
+    try {
+      if (await db.exists("use", messageId)) return fail("duplicate", "That use was already sent. Reload the page to see where it stands.");
+      const [inv, found] = await Promise.all([ub.inventory(req.discordId), ub.storeItems().catch(() => undefined)]);
+      const row = heldRows(inv, found).find((h) => h.itemId === req.ubItemId);
+      if (!row) return fail("not_held", "You don't hold that item.");
+      const now = deps.now(), season = seasonOf(now, deps.starts);
+      if (season < 1) return fail("limit", "No season has started yet, so nothing can be used.");
+      if (!kindOfUse(row.key)) return fail("invalid", `${ITEM_BY_KEY.get(row.key)?.label || row.name} can't be used from the site.`);
+      const [uses, pending] = await Promise.all([db.uses(req.discordId), db.pending(req.discordId)]);
+
+      // the roster as it will be once the waiting uses are applied in Madden
+      const adjusted = new Map([...req.roster].map(([id, p]) => [id, applyPending(p, pending)] as const));
+      const check = checkUse(row.key, season, { players: req.players, choice: req.choice, note: req.note }, adjusted);
+      if (!check.ok) return fail("invalid", check.errors[0], check.errors);
+      const limit = limitErrorForUse(deps.starts, now, uses, row.key);
+      if (limit) return fail("limit", limit);
+
+      const at = now.toISOString();
+      const useRow: UseRow = { messageId, discordUserId: req.discordId, itemKey: row.key, rawName: row.name, qty: 1, carried: row.carried, usedAt: at, details: check.details, status: "pending", ...inProgress(rid) };
+      if ((await db.addUse(useRow)) === "duplicate") return fail("duplicate", "That use was already sent. Reload the page to see where it stands.");
+      deps.log?.(`store: using ${row.key} for ${req.discordId}, request ${rid}: held ${row.qty}`);
+
+      const had = qtyIn(inv, req.ubItemId);
+      let now2: number | null = null; // the inventory after, when it was read
+      try {
+        await ub.removeItem(req.discordId, req.ubItemId, 1);
+      } catch (e) {
+        if (!unclear(e)) { await dropRow(deps, "use", messageId, rid, `taking the item was refused (${ubMessage(e)})`); return failFrom(e); }
+        // a timeout or server error: only an inventory that shows exactly one fewer is proof
+        now2 = await ub.inventory(req.discordId).then((i) => qtyIn(i, req.ubItemId)).catch(() => null);
+        if (now2 !== had - 1) {
+          await flagRow(deps, "use", messageId, rid, `taking ${row.name} from the inventory wasn't confirmed: held ${had} before, ${now2 ?? "unreadable"} after`);
+          return adminFail("unconfirmed", "UnbelievaBoat didn't confirm the item was taken from your inventory.", rid);
+        }
+      }
+      // it should be exactly one fewer; more means UnbelievaBoat read the quantity differently than we sent it
+      if (now2 == null) now2 = await ub.inventory(req.discordId).then((i) => qtyIn(i, req.ubItemId)).catch(() => null);
+      if (now2 != null && had - now2 !== 1) await flagRow(deps, "use", messageId, rid, `held ${had} before and ${now2} after using one ${row.name}`);
+      else await confirmed(deps, "use", messageId, rid);
+      await record(deps, "use", at);
+      return { ok: true, item: ITEM_BY_KEY.get(row.key)?.label || row.name, details: check.details };
+    } catch (e) {
+      return failFrom(e);
+    }
+  }));
+}

@@ -150,6 +150,22 @@ const markDirty = (st: StoreTrackerState, at: string) => {
   st.dirty = [...dirty].sort((a, b) => a - b);
 };
 
+/**
+ * The site's store (src/lib/store/site.ts) calls this after it records a purchase or use: the seasons it changes are marked to be drawn
+ * again, and the next cron run (within 15 minutes) redraws the chart. Does nothing when the tracker is off. A run that is going on right
+ * now may write its own copy of the state over this mark; the next recorded purchase or use marks it again.
+ */
+export async function markStoreDirty(leagueId: string, at: string): Promise<void> {
+  const r = await updateLeagueSettings(leagueId, (s) => {
+    const st = s.storeTracker as StoreTrackerState | undefined;
+    if (!st || st.off) return null;
+    const before = JSON.stringify(st.dirty || []);
+    markDirty(st, at);
+    return JSON.stringify(st.dirty || []) === before ? null : s;
+  });
+  if (!r.ok) throw new Error(r.error || "couldn't save");
+}
+
 type Page = { ok: boolean; status: number; data: unknown };
 export type ReadDeps = { fetchPage: (after: string) => Promise<Page>; insert: (ps: Purchase[]) => ReturnType<typeof insertPurchases> };
 type ReadResult = { saved: number; scanned: number; error?: string };

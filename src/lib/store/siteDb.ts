@@ -1,0 +1,137 @@
+// The database side of the site's store (StoreDb in actions.ts): store_purchases (migration 0017) and store_uses (0018, and 0019's
+// status column for uses made on the site, needs_review columns and the store_locks table). Service role only. A missing table or column is reported as "unavailable", never a crash.
+import { supabaseAdmin } from "@/lib/supabase/server";
+import { loadPurchases, loadUses, isMissingTable } from "./db";
+import type { PendingUse, UseDetails } from "./eligibility";
+import { StoreUnavailable, type PurchaseRow, type StoreDb, type UseRow } from "./actions";
+import { acquireLock, releaseLock, type LockStore } from "./locks";
+
+const NOT_READY = "The store isn't ready yet (a database update hasn't been applied). Tell an admin.";
+
+/** Does a database error mean the 0019 columns (status, ...) aren't there? */
+export function isMissingColumn(e: { code?: string; message?: string } | null | undefined): boolean {
+  if (!e) return false;
+  return e.code === "42703" || e.code === "PGRST204" || (/status|applied_by|applied_at|needs_review|review_note/.test(e.message || "") && /(column|schema cache)/i.test(e.message || ""));
+}
+
+let usesReadyAt = 0, usesReady = false;
+/** Has migration 0019 been run (the status column on store_uses)? Remembered for a minute when yes, 15 seconds when no. */
+export async function siteUsesReady(): Promise<boolean> {
+  if (Date.now() - usesReadyAt < (usesReady ? 60_000 : 15_000)) return usesReady;
+  const { error } = await supabaseAdmin().from("store_uses").select("status", { head: true, count: "exact" }).limit(1);
+  usesReady = !error;
+  usesReadyAt = Date.now();
+  if (error && !isMissingColumn(error) && !isMissingTable(error)) sayOnce(`store: couldn't check the store_uses status column: ${error.message}`);
+  return usesReady;
+}
+
+let locksReadyAt = 0, locksReady = false;
+/** Is everything migration 0019 gives the buy and use flows there: the store_locks table and the needs_review columns on both tables? A
+ *  half-applied migration must not let a purchase run that couldn't be flagged. Remembered for a minute when yes, 15 seconds when no. */
+export async function siteLocksReady(): Promise<boolean> {
+  if (Date.now() - locksReadyAt < (locksReady ? 60_000 : 15_000)) return locksReady;
+  const db = supabaseAdmin();
+  const probes = await Promise.all([
+    db.from("store_locks").select("discord_user_id", { head: true, count: "exact" }).limit(1),
+    db.from("store_purchases").select("needs_review", { head: true, count: "exact" }).limit(1),
+    db.from("store_uses").select("needs_review", { head: true, count: "exact" }).limit(1),
+  ]);
+  const error = probes.map((p) => p.error).find(Boolean) ?? null;
+  locksReady = !error;
+  locksReadyAt = Date.now();
+  if (error && !isMissingTable(error) && !isMissingColumn(error)) sayOnce(`store: couldn't check migration 0019's tables: ${error.message}`);
+  return locksReady;
+}
+
+/** The lock table behind locks.ts, for one league. */
+function lockStore(leagueId: string): LockStore {
+  const db = () => supabaseAdmin();
+  return {
+    async clearExpired(key, now) {
+      const { error } = await db().from("store_locks").delete().eq("league_id", leagueId).eq("discord_user_id", key).lt("expires_at", now.toISOString());
+      if (error) unavailable("clearing an old lock", error);
+    },
+    async insert(key, requestId, expiresAt) {
+      const { error } = await db().from("store_locks").insert({ league_id: leagueId, discord_user_id: key, request_id: requestId, expires_at: expiresAt.toISOString() });
+      if (!error) return "ok";
+      if (error.code === "23505") return "taken";
+      return unavailable("taking the member's lock", error);
+    },
+    async remove(key, requestId) {
+      const { error } = await db().from("store_locks").delete().eq("league_id", leagueId).eq("discord_user_id", key).eq("request_id", requestId);
+      if (error) sayOnce(`store: couldn't release a lock: ${error.message}`);
+    },
+  };
+}
+
+const said = new Set<string>();
+/** Logs a problem once per server instance (the same missing table would otherwise fill the log on every tap). */
+const sayOnce = (line: string) => { if (!said.has(line)) { said.add(line); console.error(line); } };
+
+function unavailable(what: string, error: { code?: string; message?: string }): never {
+  sayOnce(`store: ${what}: ${error.message || error.code}`);
+  throw new StoreUnavailable(isMissingTable(error) || isMissingColumn(error) ? NOT_READY : `The store couldn't read the database (${what}). Try again in a minute.`);
+}
+
+export function siteDb(leagueId: string): StoreDb {
+  const db = () => supabaseAdmin();
+  const locks = lockStore(leagueId);
+  return {
+    async purchases(discordId) {
+      const r = await loadPurchases(leagueId, discordId);
+      if (!r.ok) return unavailable("purchases", { code: r.missingTable ? "42P01" : undefined, message: r.error });
+      return r.data;
+    },
+    async uses(discordId) {
+      const r = await loadUses(leagueId, discordId);
+      if (!r.ok) return unavailable("uses", { code: r.missingTable ? "42P01" : undefined, message: r.error });
+      return r.data;
+    },
+    async pending(discordId): Promise<PendingUse[]> {
+      const { data, error } = await db().from("store_uses").select("item_key, details")
+        .eq("league_id", leagueId).eq("discord_user_id", discordId).eq("source", "site").eq("status", "pending");
+      if (error) return unavailable("waiting uses", error);
+      return (data || []).map((r) => ({ itemKey: r.item_key as string, details: (r.details as UseDetails | null) ?? null }));
+    },
+    async addPurchase(row: PurchaseRow) {
+      const { error } = await db().from("store_purchases").insert({
+        league_id: leagueId, message_id: row.messageId, discord_user_id: row.discordUserId, item_key: row.itemKey, raw_name: row.rawName,
+        qty: row.qty, amount: row.amount, price_mismatch: false, bought_at: row.boughtAt, needs_review: row.needsReview, review_note: row.reviewNote,
+      });
+      if (!error) return "ok";
+      if (error.code === "23505") return "duplicate";
+      return unavailable("saving the purchase", error);
+    },
+    async addUse(row: UseRow) {
+      const { error } = await db().from("store_uses").insert({
+        league_id: leagueId, message_id: row.messageId, discord_user_id: row.discordUserId, item_key: row.itemKey, raw_name: row.rawName,
+        qty: row.qty, carried: row.carried, used_at: row.usedAt, source: "site", details: row.details, status: row.status, needs_review: row.needsReview, review_note: row.reviewNote,
+      });
+      if (!error) return "ok";
+      if (error.code === "23505") return "duplicate";
+      return unavailable("saving the use", error);
+    },
+    async exists(kind, messageId) {
+      const { count, error } = await db().from(kind === "purchase" ? "store_purchases" : "store_uses").select("message_id", { head: true, count: "exact" }).eq("league_id", leagueId).eq("message_id", messageId);
+      if (error) return unavailable("looking for the request's row", error);
+      return (count ?? 0) > 0;
+    },
+    async drop(kind, messageId) {
+      const { error } = await db().from(kind === "purchase" ? "store_purchases" : "store_uses").delete().eq("league_id", leagueId).eq("message_id", messageId);
+      if (error) console.error(`store: couldn't remove the ${kind} row ${messageId}: ${error.message}`);
+      return !error;
+    },
+    async clearFlag(kind, messageId) {
+      const { error } = await db().from(kind === "purchase" ? "store_purchases" : "store_uses").update({ needs_review: false, review_note: null }).eq("league_id", leagueId).eq("message_id", messageId);
+      return !error;
+    },
+    async flag(kind, messageId, note) {
+      const { error } = await db().from(kind === "purchase" ? "store_purchases" : "store_uses")
+        .update({ needs_review: true, review_note: note.slice(0, 500) }).eq("league_id", leagueId).eq("message_id", messageId);
+      if (error && isMissingColumn(error)) sayOnce("store: the needs_review columns aren't there yet (migration 0019): rows can't be flagged, only logged");
+      return !error;
+    },
+    lock: (discordId, requestId) => acquireLock(locks, discordId, requestId, new Date()),
+    unlock: (discordId, requestId) => releaseLock(locks, discordId, requestId),
+  };
+}
