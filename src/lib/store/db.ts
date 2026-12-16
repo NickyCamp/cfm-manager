@@ -1,5 +1,6 @@
 // store_purchases (migration 0017): one row per purchase line in the store audit log. Service role only.
 // Until the migration has been run, every call here answers "no table" instead of throwing, and logs one clear error.
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import type { Purchase } from "./parse";
 import type { StoredPurchase } from "./report";
@@ -16,20 +17,36 @@ function missing() {
 
 export type DbResult<T> = { ok: true; data: T } | { ok: false; missingTable: boolean; error: string };
 
-/** Adds purchases; lines already there (same message id) are skipped. Returns the ones that were new. */
-export async function insertPurchases(leagueId: string, ps: Purchase[]): Promise<DbResult<Purchase[]>> {
+/** Adds purchases; lines already there (same message id) are skipped. Returns the ones that were new.
+ *  If a batch is refused for a reason other than a missing table, the rows go in one at a time and a bad row is logged and skipped,
+ *  so one bad row can't stall the reading cursor forever. */
+export async function insertPurchases(leagueId: string, ps: Purchase[], db: SupabaseClient = supabaseAdmin()): Promise<DbResult<Purchase[]>> {
   if (!ps.length) return { ok: true, data: [] };
-  const rows = ps.map((p) => ({
+  const row = (p: Purchase) => ({
     league_id: leagueId, message_id: p.messageId, discord_user_id: p.userId, item_key: p.itemKey, raw_name: p.rawName,
     qty: p.qty, amount: p.amount, price_mismatch: p.priceMismatch, bought_at: p.boughtAt,
-  }));
-  const { data, error } = await supabaseAdmin().from("store_purchases").upsert(rows, { onConflict: "league_id,message_id", ignoreDuplicates: true }).select("message_id");
-  if (error) {
-    if (isMissingTable(error)) { missing(); return { ok: false, missingTable: true, error: error.message }; }
-    return { ok: false, missingTable: false, error: error.message };
+  });
+  const put = async (batch: Purchase[]) => {
+    const { data, error } = await db.from("store_purchases").upsert(batch.map(row), { onConflict: "league_id,message_id", ignoreDuplicates: true }).select("message_id");
+    return { error, fresh: new Set((data || []).map((r) => r.message_id as string)) };
+  };
+  const first = await put(ps);
+  if (!first.error) return { ok: true, data: ps.filter((p) => first.fresh.has(p.messageId)) };
+  if (isMissingTable(first.error)) { missing(); return { ok: false, missingTable: true, error: first.error.message }; }
+  console.error(`store tracker: a batch of ${ps.length} purchases was refused (${first.error.message}); trying them one at a time`);
+  const out: Purchase[] = [];
+  for (const p of ps) {
+    const one = await put([p]);
+    if (one.error) {
+      if (isMissingTable(one.error)) { missing(); return { ok: false, missingTable: true, error: one.error.message }; }
+      // only a bad row (Postgres data/integrity errors, classes 22 and 23) is skipped; an outage or timeout stops the run so the cursor stays put and it's retried
+      if (!/^2[23]/.test(one.error.code || "")) return { ok: false, missingTable: false, error: one.error.message };
+      console.error(`store tracker: skipped purchase message ${p.messageId} (${p.rawName}): ${one.error.message}`);
+      continue;
+    }
+    if (one.fresh.has(p.messageId)) out.push(p);
   }
-  const fresh = new Set((data || []).map((r) => r.message_id as string));
-  return { ok: true, data: ps.filter((p) => fresh.has(p.messageId)) };
+  return { ok: true, data: out };
 }
 
 /** Every purchase of a league (a page of 1,000 at a time). */

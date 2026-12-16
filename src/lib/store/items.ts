@@ -70,8 +70,10 @@ export const ONE_PER_CYCLE = ["amnesty"];
  *  put the member over the season's limit, is counted in the next season instead (people buy early to use next season; Nick, 2026-12-16). */
 export const EARLY_BUY_DAYS = 3;
 
-/** Where each season starts (UTC midnight; the league's local date). Index 0 = season 1. Saved per league in settings.storeTracker. */
-export const DEFAULT_SEASON_STARTS = ["2026-08-14T00:00:00.000Z", "2026-09-29T00:00:00.000Z", "2026-11-15T00:00:00.000Z"];
+/** Where each season starts: midnight US Eastern (the league's time; Nick, 2026-12-16) on 2026-08-14, 2026-09-29 and 2026-11-15
+ *  (EDT is UTC-4, EST is UTC-5). Index 0 = season 1. Saved per league in settings.storeTracker; seasons added later get
+ *  the Eastern midnight of the day they were first seen (time.ts easternMidnight). */
+export const DEFAULT_SEASON_STARTS = ["2026-08-14T04:00:00.000Z", "2026-09-29T04:00:00.000Z", "2026-11-15T05:00:00.000Z"];
 
 /** The channel names (the audit log is UnbelievaBoat's; the tracker is ours). */
 export const AUDIT_CHANNEL_NAME = "store-audit-log";

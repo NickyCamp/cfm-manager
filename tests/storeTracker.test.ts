@@ -4,9 +4,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { DEFAULT_SEASON_STARTS, EARLY_BUY_DAYS, ITEMS, ITEM_BY_KEY } from "../src/lib/store/items";
-import { matchItem, maxSnowflake, parsePurchase, quantityOf, snowflakeAt, type LogMessage } from "../src/lib/store/parse";
+import { easternMidnight } from "../src/lib/store/time";
+import { matchItem, maxSnowflake, parseAmount, parsePurchase, quantityOf, snowflakeAt, type LogMessage, type Purchase } from "../src/lib/store/parse";
 import { buildReport, placePurchases, seasonOf, type StoredPurchase } from "../src/lib/store/report";
-import { isMissingTable } from "../src/lib/store/db";
+import { insertPurchases, isMissingTable } from "../src/lib/store/db";
 import { _test as tracker } from "../src/lib/discord/storeTracker";
 import { footerLines } from "../src/lib/discord/storeTrackerImage";
 const footerLinesFor = (r: ReturnType<typeof buildReport>) => footerLines(r, 400).map((l) => l.text);
@@ -127,16 +128,27 @@ test("amnesty: a 50% line counts 1 with no mismatch flag; the 100% line is 85,00
   assert.equal(full.priceMismatch, false);
 });
 
-test("seasons: a purchase belongs to the latest season that started at or before it, at the boundary dates too", () => {
+test("seasons start at midnight US Eastern: a purchase belongs to the latest season that started at or before it, at the boundary dates too", () => {
   const s = DEFAULT_SEASON_STARTS;
-  assert.equal(seasonOf("2026-08-13T23:59:59.999Z", s), 0);
-  assert.equal(seasonOf("2026-08-14T00:00:00.000Z", s), 1);
-  assert.equal(seasonOf("2026-09-28T23:59:59.999Z", s), 1);
-  assert.equal(seasonOf("2026-09-29T00:00:00.000Z", s), 2);
-  assert.equal(seasonOf("2026-11-14T23:59:59.999Z", s), 2);
-  assert.equal(seasonOf("2026-11-15T00:00:00.000Z", s), 3);
+  assert.deepEqual(s, ["2026-08-14T04:00:00.000Z", "2026-09-29T04:00:00.000Z", "2026-11-15T05:00:00.000Z"]);
+  assert.equal(seasonOf("2026-08-14T03:59:59.999Z", s), 0);   // 11:59 pm Eastern on Aug 13
+  assert.equal(seasonOf("2026-08-14T04:00:00.000Z", s), 1);   // midnight Eastern (EDT)
+  assert.equal(seasonOf("2026-09-29T03:59:59.999Z", s), 1);
+  assert.equal(seasonOf("2026-09-29T04:00:00.000Z", s), 2);
+  assert.equal(seasonOf("2026-11-15T04:59:59.999Z", s), 2);   // after the clocks went back: midnight Eastern is 05:00Z
+  assert.equal(seasonOf("2026-11-15T05:00:00.000Z", s), 3);
   assert.equal(seasonOf("2027-03-01T00:00:00.000Z", s), 3);
-  assert.equal(seasonOf("2027-03-01T00:00:00.000Z", [...s, "2027-02-01T00:00:00.000Z"]), 4);
+  assert.equal(seasonOf("2027-03-01T00:00:00.000Z", [...s, "2027-02-01T05:00:00.000Z"]), 4);
+});
+
+test("easternMidnight: the Eastern day's start, in summer and winter time", () => {
+  assert.equal(easternMidnight("2026-12-16T15:00:00.000Z"), "2026-12-16T05:00:00.000Z");
+  assert.equal(easternMidnight("2026-12-17T04:59:00.000Z"), "2026-12-16T05:00:00.000Z"); // 11:59 pm Eastern is still the 16th
+  assert.equal(easternMidnight("2026-12-17T05:00:00.000Z"), "2026-12-17T05:00:00.000Z");
+  assert.equal(easternMidnight("2027-07-04T02:00:00.000Z"), "2027-07-03T04:00:00.000Z"); // 10 pm on the 3rd (EDT)
+  assert.equal(easternMidnight("2026-11-01T12:00:00.000Z"), "2026-11-01T04:00:00.000Z"); // the day the clocks go back starts in EDT
+  assert.equal(easternMidnight("2027-03-14T12:00:00.000Z"), "2027-03-14T05:00:00.000Z"); // the day they go forward starts in EST
+  assert.equal(easternMidnight(DEFAULT_SEASON_STARTS[2]), DEFAULT_SEASON_STARTS[2]);
 });
 
 test("snowflakes: the first read starts after the season 1 start; the larger id wins", () => {
@@ -233,21 +245,28 @@ test("a missing table is recognised from Postgres and PostgREST errors", () => {
   assert.equal(isMissingTable(null), false);
 });
 
-test("/storetracker's channel lock: the category's permissions stay, posting is for the bot only", () => {
-  const SEND = BigInt(2) ** BigInt(11), VIEW = BigInt(2) ** BigInt(10);
-  const guild = "300000000000000001", bot = "300000000000000002", adminRole = "300000000000000003";
-  const category = [
-    { id: guild, type: 0, allow: "0", deny: String(VIEW) },                  // hidden from everyone
-    { id: adminRole, type: 0, allow: String(VIEW | SEND), deny: "0" },        // admins see and post
-  ];
-  const lock = [{ id: guild, type: 0, deny: String(SEND), allow: "0" }, { id: bot, type: 1, allow: String(VIEW | SEND), deny: "0" }];
-  const out = tracker.botOnlyLike(category, lock, guild);
+test("#store-tracker is public and read-only: its own overwrites, everyone views, only the bot posts", () => {
+  const VIEW = BigInt(2) ** BigInt(10), SEND = BigInt(2) ** BigInt(11), HISTORY = BigInt(2) ** BigInt(16), ATTACH = BigInt(2) ** BigInt(15), EMBED = BigInt(2) ** BigInt(14);
+  const THREADS = (BigInt(2) ** BigInt(35)) | (BigInt(2) ** BigInt(36)) | (BigInt(2) ** BigInt(38));
+  const guild = "300000000000000001", bot = "300000000000000002";
+  // what botOnly() answers: @everyone can't send or start threads, the bot holds these bits
+  const lock = [{ id: guild, type: 0, deny: String(SEND | THREADS), allow: "0" }, { id: bot, type: 1, allow: String(VIEW | SEND | EMBED | ATTACH | HISTORY), deny: "0" }];
+  const out = tracker.publicReadOnly(lock, guild);
   const of = (id: string) => out.find((o) => o.id === id)!;
-  assert.ok(BigInt(of(guild).deny) & VIEW, "still hidden from everyone");
-  assert.ok(BigInt(of(guild).deny) & SEND, "everyone can't post");
-  assert.ok(BigInt(of(adminRole).allow) & VIEW, "admins still see it");
-  assert.equal(BigInt(of(adminRole).allow) & SEND, BigInt(0), "admins can't post");
-  assert.ok(BigInt(of(bot).allow) & SEND, "the bot posts");
+  assert.equal(out.length, 2, "only @everyone and the bot: the category's overwrites are not copied");
+  assert.equal(BigInt(of(guild).allow), VIEW | HISTORY, "everyone can see the channel and read it (even in a private category)");
+  assert.equal(BigInt(of(guild).deny) & (SEND | THREADS), SEND | THREADS, "everyone can't send, create threads or post in them");
+  assert.equal(BigInt(of(guild).deny) & (VIEW | HISTORY), BigInt(0));
+  assert.equal(BigInt(of(bot).allow), VIEW | SEND | ATTACH | EMBED, "the bot views, sends, attaches files and embeds links");
+  // the fallback when Discord refuses the full set: view-only for everyone, plus the bot; never an empty (inheriting) set
+  const small = tracker.publicReadOnly(lock, guild, true);
+  assert.equal(small.length, 2);
+  assert.equal(BigInt(small.find((o) => o.id === guild)!.allow) & VIEW, VIEW);
+  assert.equal(BigInt(small.find((o) => o.id === guild)!.deny) & SEND, SEND);
+  assert.equal(BigInt(small.find((o) => o.id === bot)!.allow) & (VIEW | SEND), VIEW | SEND);
+  // a bot without a permission doesn't ask for it (Discord refuses that)
+  const weak = [lock[0], { ...lock[1], allow: String(VIEW | SEND) }];
+  assert.equal(BigInt(tracker.publicReadOnly(weak, guild).find((o) => o.id === guild)!.allow), VIEW);
 });
 
 // ---------- early buys for the next season ----------
@@ -324,6 +343,173 @@ test("early buys: with no next season known yet, a late over-limit purchase stay
   const am = [bought("amnesty", 1, 1, { d: 5 }), early("amnesty", 2, 1)];
   assert.equal(placePurchases(S, am).filter((p) => p.movedFrom != null).length, 0);
   assert.equal(buildReport(1, S, am, []).breaches.length, 1, "both stay in season 1, flagged over the cycle");
+});
+
+// ---------- amounts, saving, reading, inserting ----------
+test("amounts are whole numbers only", () => {
+  assert.equal(parseAmount("Cash: `-60,000` | Bank: `0`"), 60000);
+  assert.equal(parseAmount("Cash: `-1,234,567` | Bank: `+5`"), 1234572);
+  assert.ok(Number.isNaN(parseAmount("Cash: `-60,000.5` | Bank: `0`")), "a decimal isn't a whole number");
+  assert.ok(Number.isNaN(parseAmount("Cash: `-60,00` | Bank: `0`")), "misplaced comma");
+  assert.ok(Number.isNaN(parseAmount("Cash: `abc` | Bank: `0`")));
+  assert.ok(Number.isNaN(parseAmount("Cash: `∞` | Bank: `0`")));
+  assert.ok(Number.isNaN(parseAmount("no numbers")));
+  assert.equal(parsePurchase(buy("OTA", "-15,000.5")), null);
+});
+
+/** A fake settings row for makeSaver: counts writes. */
+function fakeSettings(tracker0: Record<string, unknown> | undefined) {
+  const row: { settings: Record<string, unknown>; writes: number; fail: number } = { settings: tracker0 ? { storeTracker: tracker0, other: 1 } : { other: 1 }, writes: 0, fail: 0 };
+  const update = async (mutate: (s: Record<string, unknown>) => Record<string, unknown> | null) => {
+    const next = mutate(structuredClone(row.settings));
+    if (!next) return { ok: true };
+    if (row.fail > 0) { row.fail--; return { ok: false, error: "db down" }; }
+    row.writes++; row.settings = next; return { ok: true };
+  };
+  return { row, update };
+}
+const trackerState = () => ({ auditChannelId: "400000000000000001", trackerChannelId: "400000000000000002", seasonStarts: [...DEFAULT_SEASON_STARTS], charts: {} as Record<string, { messageId: string; final?: boolean }> });
+
+test("saving: nothing changed means no write; a change writes once; a failed write throws", async () => {
+  const st = trackerState();
+  const f = fakeSettings(st);
+  const save = tracker.makeSaver(st, f.update);
+  assert.equal(await save(), false);
+  assert.equal(f.row.writes, 0, "an idle run writes nothing");
+  (st as { lastMessageId?: string }).lastMessageId = "500000000000000001";
+  assert.equal(await save(), true);
+  assert.equal(f.row.writes, 1);
+  assert.equal((f.row.settings.storeTracker as { lastMessageId: string }).lastMessageId, "500000000000000001");
+  assert.equal(f.row.settings.other, 1, "other settings are untouched");
+  assert.equal(await save(), false);
+  assert.equal(f.row.writes, 1, "same state again: no second write");
+  st.charts["3"] = { messageId: "600000000000000001" };
+  f.row.fail = 5;
+  await assert.rejects(() => save(), /couldn't save/);
+  f.row.fail = 0;
+  assert.equal(await save(), true, "the state is still pending after a failed write, so the chart's message id isn't lost");
+  assert.deepEqual((f.row.settings.storeTracker as typeof st).charts["3"], { messageId: "600000000000000001" });
+});
+
+test("saving: a tracker that was removed meanwhile isn't brought back", async () => {
+  const st = trackerState();
+  const f = fakeSettings({ off: true, seasonStarts: st.seasonStarts, charts: {} });
+  const save = tracker.makeSaver(st, f.update);
+  (st as { lastMessageId?: string }).lastMessageId = "500000000000000001";
+  assert.equal(await save(), false);
+  assert.equal(f.row.writes, 0);
+  assert.equal((f.row.settings.storeTracker as { off?: boolean }).off, true);
+  // removed entirely, and set up again with another tracker channel
+  const g = fakeSettings(undefined);
+  assert.equal(await tracker.makeSaver(st, g.update)(), false);
+  assert.equal(g.row.writes, 0);
+  const h = fakeSettings({ ...trackerState(), trackerChannelId: "400000000000000099" });
+  (st as { dirty?: number[] }).dirty = [3];
+  assert.equal(await tracker.makeSaver(st, h.update)(), false);
+  assert.equal(h.row.writes, 0);
+});
+
+test("remove keeps the season dates and EA year for a later set-up", () => {
+  const st = { ...trackerState(), seasonStarts: [...DEFAULT_SEASON_STARTS, "2027-02-01T05:00:00.000Z"], eaYear: 2029, lastMessageId: "5", charts: { "1": { messageId: "1", final: true } } };
+  const off = tracker.offState(st);
+  assert.equal(off.off, true);
+  assert.equal(off.seasonStarts.length, 4);
+  assert.equal(off.eaYear, 2029);
+  assert.deepEqual(off.charts, {});
+  assert.equal(off.trackerChannelId, undefined);
+});
+
+/** A log page of `n` purchase messages with ids from `from`. */
+function page(from: number, n: number, at = "2026-12-01T12:00:00.000Z"): LogMessage[] {
+  return Array.from({ length: n }, (_, k) => ({ id: String(BigInt("1700000000000000000") + BigInt(from + k)), timestamp: at, author: { bot: true }, embeds: [{ author: { name: "Balance updated" }, description: `**User:** <@${USER}>\n**Amount:** Cash: \`-15,000\` | Bank: \`0\`\n**Reason:** buy item (OTA)` }] }));
+}
+const okInsert = async (ps: Purchase[]) => ({ ok: true as const, data: ps });
+
+test("reading: a read cut off by an error still marks the season dirty and keeps the cursor of what was saved", async () => {
+  const st = { ...trackerState(), dirty: undefined as number[] | undefined, lastMessageId: undefined as string | undefined, caughtUp: undefined as boolean | undefined };
+  let calls = 0;
+  const r = await tracker.readNew(st, Date.now() + 60_000, async () => {}, {
+    fetchPage: async () => { calls++; if (calls === 2) throw new Error("timeout"); return { ok: true, status: 200, data: page(1, 100) }; },
+    insert: okInsert,
+  });
+  assert.match(r.error || "", /timeout/);
+  assert.equal(r.saved, 100);
+  assert.deepEqual(st.dirty, [3], "the season of the saved rows is marked as soon as they are saved");
+  assert.equal(st.lastMessageId, "1700000000000000100");
+  assert.ok(!st.caughtUp);
+});
+
+test("reading: pages are read in order to the present, and a re-read page marks its season even when every row already existed", async () => {
+  const st = { ...trackerState(), dirty: undefined as number[] | undefined, lastMessageId: undefined as string | undefined, caughtUp: undefined as boolean | undefined };
+  const pages = [page(1, 100), page(101, 30)];
+  const afters: string[] = [];
+  const r = await tracker.readNew(st, Date.now() + 60_000, async () => {}, {
+    fetchPage: async (after) => { afters.push(after); return { ok: true, status: 200, data: pages.shift() || [] }; },
+    insert: async () => ({ ok: true as const, data: [] }), // all duplicates: an earlier cut-off run saved them
+  });
+  assert.equal(r.error, undefined);
+  assert.equal(r.saved, 0);
+  assert.deepEqual(st.dirty, [3]);
+  assert.equal(st.caughtUp, true);
+  assert.equal(st.lastMessageId, "1700000000000000130");
+  assert.equal(afters[0], snowflakeAt(Date.parse(DEFAULT_SEASON_STARTS[0])), "the first read starts after season 1's start");
+  assert.equal(afters[1], "1700000000000000100");
+});
+
+test("reading: a log the bot can't read is reported, and nothing moves", async () => {
+  const st = { ...trackerState(), lastMessageId: "5" as string | undefined };
+  const r = await tracker.readNew(st, Date.now() + 60_000, async () => {}, { fetchPage: async () => ({ ok: false, status: 403, data: {} }), insert: okInsert });
+  assert.match(r.error || "", /can't read/);
+  assert.equal(st.lastMessageId, "5");
+});
+
+test("which charts need drawing: none while up to date, the current one when dirty, finished ones until final", () => {
+  const now = new Date("2026-12-16T12:00:00.000Z");
+  const st = { ...trackerState(), charts: { "1": { messageId: "a", final: true }, "2": { messageId: "b", final: true }, "3": { messageId: "c" } } as Record<string, { messageId: string; final?: boolean }>, dirty: [] as number[] };
+  assert.deepEqual(tracker.chartsToDraw(st, now), []);
+  st.dirty = [3];
+  assert.deepEqual(tracker.chartsToDraw(st, now), [{ n: 3, final: false }]);
+  st.dirty = [];
+  delete st.charts["2"];
+  assert.deepEqual(tracker.chartsToDraw(st, now), [{ n: 2, final: true }]);
+});
+
+/** A fake database client for insertPurchases: `bad` message ids are refused with a Postgres error code. */
+function fakeDb(o: { bad?: string[]; code?: string; whole?: { code?: string; message: string } }) {
+  const stored: string[] = [], log: number[] = [];
+  const db = { from: () => ({ upsert: (rows: { message_id: string }[]) => ({ select: async () => {
+    log.push(rows.length);
+    if (o.whole && rows.length > 1) return { data: null, error: o.whole };
+    const bad = rows.find((r) => o.bad?.includes(r.message_id));
+    if (bad) return { data: null, error: { code: o.code || "22P02", message: `bad row ${bad.message_id}` } };
+    stored.push(...rows.map((r) => r.message_id));
+    return { data: rows.map((r) => ({ message_id: r.message_id })), error: null };
+  } }) }) };
+  return { db: db as never, stored, log };
+}
+const purchases = (ids: string[]): Purchase[] => ids.map((id) => ({ messageId: id, userId: USER, itemKey: "ota", rawName: "OTA", qty: 1, amount: 15000, priceMismatch: false, boughtAt: "2026-12-01T12:00:00.000Z" }));
+
+test("inserting: a refused batch goes in row by row and a bad row is skipped, not stuck on", async () => {
+  const f = fakeDb({ whole: { code: "22P02", message: "invalid input" }, bad: ["2"] });
+  const origError = console.error; console.error = () => {};
+  try {
+    const r = await insertPurchases("league", purchases(["1", "2", "3"]), f.db);
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.ok && r.data.map((p) => p.messageId), ["1", "3"]);
+    assert.deepEqual(f.stored, ["1", "3"]);
+  } finally { console.error = origError; }
+});
+
+test("inserting: an outage (not a bad row) stops the run so the cursor stays; a missing table is reported as such", async () => {
+  const origError = console.error; console.error = () => {};
+  try {
+    const down = fakeDb({ whole: { code: "08006", message: "connection failure" }, bad: ["1", "2"], code: "08006" });
+    const r = await insertPurchases("league", purchases(["1", "2"]), down.db);
+    assert.equal(r.ok, false);
+    const noTable = fakeDb({ whole: { code: "42P01", message: 'relation "public.store_purchases" does not exist' } });
+    const m = await insertPurchases("league", purchases(["1", "2"]), noTable.db);
+    assert.equal(m.ok === false && m.missingTable, true);
+  } finally { console.error = origError; }
 });
 
 // ---------- the chart ----------

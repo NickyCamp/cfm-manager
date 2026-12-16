@@ -40,10 +40,16 @@ export function matchItem(rawName: string): StoreItem | undefined {
   return ITEMS.find((i) => i.test(n));
 }
 
-/** "Cash: `-60,000` | Bank: `0`" → 60000 (both added, absolute values). NaN when no number is there. */
+/** "Cash: `-60,000` | Bank: `0`" → 60000 (both added, absolute values). NaN unless every number is a whole number (no decimals, no text). */
 export function parseAmount(line: string): number {
-  const nums = [...line.matchAll(/`\s*([+-]?[\d,]+(?:\.\d+)?)\s*`/g)].map((m) => Math.abs(Number(m[1].replace(/,/g, ""))));
-  return nums.length ? nums.reduce((a, b) => a + b, 0) : NaN;
+  const tokens = [...line.matchAll(/`([^`]*)`/g)].map((m) => m[1].trim());
+  if (!tokens.length) return NaN;
+  let total = 0;
+  for (const t of tokens) {
+    if (!/^[+-]?(\d{1,3}(,\d{3})+|\d+)$/.test(t)) return NaN;
+    total += Math.abs(Number(t.replace(/,/g, "")));
+  }
+  return Number.isSafeInteger(total) ? total : NaN;
 }
 
 /** How many units a line bought: amount / price when it divides evenly, else 1 with the mismatch mark. Unknown items count 1. */
