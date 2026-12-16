@@ -37,7 +37,7 @@ const COMMISH = [
   ["admin/amnesty", "Amnesty"],
 ] as const;
 
-// The store tab: only for leagues with Tickets and the store tracker on (layout.tsx decides).
+// The store tab: only for leagues with UnbelievaBoat and the store tracker on (layout.tsx decides).
 const STORE_TAB = ["store", "Store"] as const;
 
 export type MyTeam = { abbr: string; name: string } | null;

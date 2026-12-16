@@ -42,6 +42,19 @@ export async function ticketsConfig(slug: string): Promise<TicketsConfig | null>
   return { guildId, field };
 }
 
+/** The UnbelievaBoat wallet for the league's store, whatever its Markets use: the store always spends real Tickets, even when
+ *  bets use the site's play balance (mode "prize"; NCL, 2026-12-16). Null without a token or a linked Discord server. */
+export async function storeWalletConfig(slug: string): Promise<TicketsConfig | null> {
+  if (!process.env.UNBELIEVABOAT_TOKEN) return null;
+  const lg = await leagueBySlug(slug);
+  if (!lg) return null;
+  const guildId = discordOf(lg)?.guildId;
+  if (!guildId) return null;
+  const own = (lg.settings?.tickets || null) as TicketsSetting | null;
+  const field = own?.field ?? (process.env.TICKETS_BALANCE === "bank" ? "bank" : "cash");
+  return { guildId, field };
+}
+
 /** Which book a league's trades go in: play money keeps the season number, Tickets use season*10+1. */
 export const bookKey = (season: number, tickets: boolean) => (tickets ? season * 10 + 1 : season);
 

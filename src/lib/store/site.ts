@@ -8,7 +8,7 @@ import { RATING_KEYS } from "@/lib/league/ratings";
 import { isCommissioner, isMember } from "@/lib/marketStore";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { discordOf, leagueBySlug, type LinkedLeague } from "@/lib/discord/links";
-import { discordOfUser, ticketsConfig, UB_AUTHORIZE_URL, type TicketsConfig } from "@/lib/tickets";
+import { discordOfUser, storeWalletConfig, UB_AUTHORIZE_URL, type TicketsConfig } from "@/lib/tickets";
 import type { Player } from "@/lib/league/types";
 import { announcePurchase } from "./announce";
 import { buyItem, httpStatus, isRequestId, consumeItem, type BuyDone, type Deps, type Fail, type UseDone } from "./actions";
@@ -27,9 +27,9 @@ type TrackerSaved = { off?: boolean; guildId?: string; auditChannelId?: string; 
 
 export type Setup = { lg: LinkedLeague; cfg: TicketsConfig; starts: string[] };
 
-/** The store exists for a league when Tickets are on (UnbelievaBoat linked) and the store tracker is set up: the tracker knows the seasons. */
+/** The store exists for a league with UnbelievaBoat set up (a token and a linked Discord server) and the store tracker on: the tracker knows the seasons. */
 export async function storeSetup(slug: string): Promise<Setup | null> {
-  const cfg = await ticketsConfig(slug).catch(() => null);
+  const cfg = await storeWalletConfig(slug).catch(() => null); // not ticketsConfig: Markets may bet play money while the store spends Tickets
   if (!cfg) return null;
   const lg = await leagueBySlug(slug);
   if (!lg) return null;
