@@ -1,6 +1,7 @@
 // The site's store (/l/<slug>/store): who may use it, what the page shows, and the buy and use routes' work.
 // The rules and the order of things are in actions.ts, eligibility.ts and limits.ts (pure, tested); this file connects them to the
 // signed-in member, UnbelievaBoat (ub.ts), the database (siteDb.ts), the league data and the store tracker.
+import { after } from "next/server";
 import { currentUser } from "@/lib/supabase/server";
 import { getLeagueData } from "@/lib/league/load";
 import { getMyTeam } from "@/lib/league/myTeam";
@@ -11,7 +12,7 @@ import { discordOf, leagueBySlug, type LinkedLeague } from "@/lib/discord/links"
 import { discordOfUser, storeWalletConfig, UB_AUTHORIZE_URL, userForDiscord, type TicketsConfig } from "@/lib/tickets";
 import type { LeagueData, Player } from "@/lib/league/types";
 import { announcePurchase, announceUse } from "./announce";
-import { buyItem, httpStatus, isRequestId, consumeItem, type BuyDone, type Deps, type Fail, type UseDone } from "./actions";
+import { buyItem, checkUseRequest, httpStatus, isRequestId, consumeItem, NEEDS_ADMIN_TEXT, type BuyDone, type Deps, type Fail, type UseDone } from "./actions";
 import { buyBlock, limitRows, type LimitRow } from "./limits";
 import { heldOf, heldRows, storeItemFor, type HeldRow, type UbItem } from "./catalog";
 import { applyPending, cleanAdd, OTA_RATING_KEY, kindOfUse, type PendingUse, type PlayerInfo, type UseKind, type UseRequest } from "./eligibility";
@@ -346,6 +347,13 @@ function depsFor(setup: Setup): Deps {
   };
 }
 
+/** Runs `work` after the response has gone out (next/server after()), so a slow Discord post never holds a member's reply; where after() isn't
+ *  available (no request scope) it just runs without waiting. It never throws and never fails the caller. */
+function afterResponse(work: () => Promise<unknown>): void {
+  const safe = () => work().catch((e) => console.error("store: work after the response failed", e));
+  try { after(safe); } catch { void safe(); }
+}
+
 export type ActionReply = { status: number; body: Record<string, unknown> };
 const failReply = (f: Fail): ActionReply => ({ status: httpStatus(f.code), body: { ok: false, code: f.code, error: f.error, ...(f.errors ? { errors: f.errors } : {}), ...(f.needsAdmin ? { needsAdmin: true } : {}) } });
 
@@ -357,7 +365,8 @@ async function buyFor(a: Actor, itemKey: string, requestId: string): Promise<Act
   const r: BuyDone | Fail = await buyItem(depsFor(a.setup), { discordId: a.discordId, itemKey, requestId });
   if (!r.ok) return failReply(r);
   // after the Tickets and the item are confirmed: announcing can't change or fail the purchase (announce.ts never throws)
-  await announcePurchase({ leagueId: a.setup.lg.id, discordId: a.discordId, itemKey, qty: 1, price: r.price, balance: r.balance, at: new Date().toISOString() }).catch((e) => console.error("store: announcePurchase failed", e));
+  const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey, qty: 1, price: r.price, balance: r.balance, at: new Date().toISOString() };
+  afterResponse(() => announcePurchase(notice));
   return { status: 200, body: { ok: true, item: r.item, price: r.price, balance: r.balance ?? null } };
 }
 
@@ -403,7 +412,8 @@ async function consumeFor(a: Actor, input: Record<string, unknown>, roster: { te
     roster: new Map(roster.players.map((p) => [p.id, p] as const)),
   });
   if (!r.ok) return failReply(r);
-  await announceUse({ leagueId: a.setup.lg.id, discordId: a.discordId, itemKey: r.key, team: roster.team.abbr, details: r.details, at: new Date().toISOString() }).catch((e) => console.error("store: announceUse failed", e));
+  const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey: r.key, team: roster.team.abbr, details: r.details, at: new Date().toISOString() };
+  afterResponse(() => announceUse(notice));
   return { status: 200, body: { ok: true, item: r.item, details: r.details } };
 }
 
@@ -469,6 +479,24 @@ export async function discordHeld(slug: string, discordId: string): Promise<Held
     const [inv, items] = await Promise.all([ub.inventory(discordId), ub.storeItems().catch(() => undefined)]);
     return heldRows(inv, items).map((h) => ({ ...h, label: ITEMS.find((i) => i.key === h.key)?.label || h.name, kind: kindOfUse(h.key) }));
   } catch { return null; }
+}
+
+/**
+ * The read-only part of a use, before /store use shows Confirm: the same checks consumeItem makes (blocked, season, the item's rules on the
+ * member's own players with waiting uses applied, the season's limits). Returns the reason in plain words, or null when it looks fine.
+ * Nothing is written; Confirm checks again under the member's lock.
+ */
+export async function discordCheckUse(who: DiscordWho, u: Omit<DiscordUse, "requestId">): Promise<string | null> {
+  const m = await readMember(who.setup, who.discordId);
+  if (m.needsAccess) return PERMISSION_TEXT;
+  if (m.blocked) return NEEDS_ADMIN_TEXT;
+  if (!m.useReady) return "Using items isn't available right now. Try again in a minute.";
+  if (m.season < 1) return "No season has started yet, so nothing can be used.";
+  const row = m.held.find((h) => h.key === u.itemKey);
+  if (!row) return "You don't hold that item.";
+  if (!kindOfUse(row.key)) return `That item can't be used from here.`;
+  const c = checkUseRequest(who.setup.starts, m.now, row.key, m.season, m.usesList, m.pending, new Map(who.players.map((p) => [p.id, p] as const)), { players: [{ id: u.playerId }], choice: u.choice, note: u.note });
+  return c.ok ? null : c.error;
 }
 
 export const discordBuy = (who: DiscordWho, itemKey: string, requestId: string): Promise<ActionReply> => buyFor(who, itemKey, requestId);

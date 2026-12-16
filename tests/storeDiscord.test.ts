@@ -3,6 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { _test as tracker } from "../src/lib/discord/storeTracker";
+import { checkUse, isSteroidChoice } from "../src/lib/store/eligibility";
+import { checkUseRequest } from "../src/lib/store/actions";
+import { DEFAULT_SEASON_STARTS } from "../src/lib/store/items";
 import { announcePurchase, announceUse, purchaseText, useText, type AnnounceDeps } from "../src/lib/store/announce";
 import { realEnv, storeAutocomplete, storeCmd, storeTap, type StoreEnv, type StorePort } from "../src/lib/discord/storeCommands";
 import type { Interaction } from "../src/lib/discord/handlers";
@@ -222,12 +225,13 @@ const snapshot = (over: Partial<DiscordSnapshot> = {}): DiscordSnapshot => ({
 });
 
 let batches = 0;
-function fakePort(o: { who?: DiscordWhoReply; snap?: Partial<DiscordSnapshot>; held?: HeldView[] | null; buy?: ActionReply; use?: ActionReply } = {}) {
-  const calls = { buy: [] as unknown[][], use: [] as unknown[][], who: [] as unknown[][] };
+function fakePort(o: { check?: string | null; who?: DiscordWhoReply; snap?: Partial<DiscordSnapshot>; held?: HeldView[] | null; buy?: ActionReply; use?: ActionReply } = {}) {
+  const calls = { held: 0, check: [] as unknown[][], buy: [] as unknown[][], use: [] as unknown[][], who: [] as unknown[][] };
   const port: StorePort = {
     who: async (slug, id, opt) => { calls.who.push([slug, id, opt]); return o.who ?? { ok: true, who: { ...WHO, discordId: id, team: opt?.team ? WHO.team : null, players: opt?.team ? players : [] } }; },
     snapshot: async () => snapshot(o.snap),
-    held: async () => (o.held === undefined ? [] : o.held),
+    held: async () => { calls.held++; return o.held === undefined ? [] : o.held; },
+    check: async (who, u) => { calls.check.push([who.discordId, u]); return o.check ?? null; },
     buy: async (who, key, rid) => { calls.buy.push([who.discordId, key, rid]); return o.buy ?? { status: 200, body: { ok: true, item: "Steroid", price: 40_000, balance: 10_000 } }; },
     use: async (who, u) => { calls.use.push([who.discordId, u]); return o.use ?? { status: 200, body: { ok: true, item: "Steroid", details: { players: [{ id: "1", name: "Alex Example", position: "QB" }] } } }; },
   };
@@ -414,29 +418,29 @@ test("another member's use button does nothing; the use is only for the tapper's
 
 test("autocomplete: buy lists the catalog with prices, filtered; use lists what you hold and your own players who can take it", async () => {
   const f = fakePort({ held: [held("steroid", "Steroid", 1, "u1"), held("ns", "N->S", 1, "u2"), held("ns", "N->S", 2, "u3"), held("ota", "OTA", 1, "u4")] });
-  const all = await storeAutocomplete(slash("buy", [{ name: "item", value: "", focused: true }]), SLUG, f.env);
+  const all = await storeAutocomplete(slash("buy", [{ name: "item", value: "", focused: true }]), SLUG, f.env, "server");
   assert.equal(all.length, ITEMS.length);
   assert.deepEqual(all.find((c) => c.value === "steroid"), { name: "Steroid · 40,000 Tickets", value: "steroid" });
-  const filtered = await storeAutocomplete(slash("buy", [{ name: "item", value: "ota", focused: true }]), SLUG, f.env);
+  const filtered = await storeAutocomplete(slash("buy", [{ name: "item", value: "ota", focused: true }]), SLUG, f.env, "server");
   assert.deepEqual(filtered.map((c) => c.value).sort(), ["ol_ota", "ol_ota_xl", "ota", "ota_xl"]);
   assert.ok(filtered.every((c) => /Tickets/.test(c.name)));
-  assert.deepEqual(await storeAutocomplete(slash("buy", [{ name: "item", value: "zzz", focused: true }]), SLUG, f.env), []);
+  assert.deepEqual(await storeAutocomplete(slash("buy", [{ name: "item", value: "zzz", focused: true }]), SLUG, f.env, "server"), []);
 
-  const mine = await storeAutocomplete(slash("use", [{ name: "item", value: "", focused: true }]), SLUG, f.env);
+  const mine = await storeAutocomplete(slash("use", [{ name: "item", value: "", focused: true }]), SLUG, f.env, "server");
   assert.deepEqual(mine.map((c) => c.value).sort(), ["ns", "ota", "steroid"]);
   assert.equal(mine.find((c) => c.value === "ns")!.name, "N->S · you hold 3", "rows of the same item add up");
-  assert.deepEqual((await storeAutocomplete(slash("use", [{ name: "item", value: "ster", focused: true }]), SLUG, f.env)).map((c) => c.value), ["steroid"]);
+  assert.deepEqual((await storeAutocomplete(slash("use", [{ name: "item", value: "ster", focused: true }]), SLUG, f.env, "server")).map((c) => c.value), ["steroid"]);
 
   // players: only those the chosen item can go on (N->S: Normal, not a lineman), filtered by what is typed
-  const p = await storeAutocomplete(slash("use", [{ name: "item", value: "ns" }, { name: "player", value: "", focused: true }]), SLUG, f.env);
+  const p = await storeAutocomplete(slash("use", [{ name: "item", value: "ns" }, { name: "player", value: "", focused: true }]), SLUG, f.env, "server");
   assert.deepEqual(p.map((c) => c.value), ["2"]);
   assert.equal(p[0].name, "Sam Sample · WR · Normal");
-  const any = await storeAutocomplete(slash("use", [{ name: "item", value: "steroid" }, { name: "player", value: "lee", focused: true }]), SLUG, f.env);
+  const any = await storeAutocomplete(slash("use", [{ name: "item", value: "steroid" }, { name: "player", value: "lee", focused: true }]), SLUG, f.env, "server");
   assert.deepEqual(any.map((c) => c.value), ["3"]);
   // not linked: the boxes are just empty
   const out = fakePort({ who: { ok: false, state: "nolink", error: "x" }, held: null });
-  assert.deepEqual(await storeAutocomplete(slash("use", [{ name: "item", value: "ns" }, { name: "player", value: "", focused: true }]), SLUG, out.env), []);
-  assert.deepEqual(await storeAutocomplete(slash("use", [{ name: "item", value: "", focused: true }]), SLUG, out.env), []);
+  assert.deepEqual(await storeAutocomplete(slash("use", [{ name: "item", value: "ns" }, { name: "player", value: "", focused: true }]), SLUG, out.env, "server"), []);
+  assert.deepEqual(await storeAutocomplete(slash("use", [{ name: "item", value: "", focused: true }]), SLUG, out.env, "server"), []);
 });
 
 test("the real environment makes request ids the server accepts, and buttons fit Discord's 100 characters", () => {
@@ -444,4 +448,106 @@ test("the real environment makes request ids the server accepts, and buttons fit
   assert.match(id, /^[0-9a-f]{32}$/);
   const longest = `su|${"9".repeat(20)}|${id}|throwing_motion|${"9".repeat(7)}|athletic`;
   assert.ok(longest.length <= 100, String(longest.length));
+});
+
+// ---------- review fixes ----------
+
+test("Steroid choices are own keys only: constructor, __proto__ and toString are refused", () => {
+  const roster = new Map([[1, { id: 1, name: "Alex Example", pos: "QB", dev: 2, ratings: {} } as PlayerInfo]]);
+  for (const bad of ["constructor", "__proto__", "toString", "hasOwnProperty", "", "THP"]) {
+    assert.equal(isSteroidChoice(bad), false, bad);
+    const r = checkUse("steroid", 3, { players: [{ id: 1 }], choice: bad }, roster);
+    assert.ok(!r.ok && /Pick what the Steroid does/.test(r.errors[0]), bad);
+  }
+  for (const good of ["thp", "athletic"]) assert.ok(checkUse("steroid", 3, { players: [{ id: 1 }], choice: good }, roster).ok);
+  assert.match(useText({ ...notice, itemKey: "steroid", details: { players: [{ id: "1", name: "Alex Example", position: "QB" }], choice: "constructor" } }), /choice not recorded/);
+});
+
+test("a forged Steroid button with a prototype name as the choice is refused", async () => {
+  const f = fakePort({ held: [held("steroid", "Steroid")] });
+  assert.match((await storeTap(tap(`su|${ME}|abcdef0123456789abcdef8000000001|steroid|1|constructor`), f.env)).message!.content!, /isn't valid/);
+  assert.equal(f.calls.use.length, 0);
+});
+
+test("/store autocomplete only answers in the league's own server", async () => {
+  const f = fakePort();
+  const q = slash("buy", [{ name: "item", value: "", focused: true }]);
+  assert.ok((await storeAutocomplete(q, SLUG, f.env, "server")).length > 0);
+  assert.deepEqual(await storeAutocomplete(q, SLUG, f.env, "user"), [], "a league reached by /myleague is not the server's");
+  assert.deepEqual(await storeAutocomplete(q, SLUG, f.env), []);
+  assert.deepEqual(await storeAutocomplete({ ...q, guild_id: undefined }, SLUG, f.env, "server"), []);
+});
+
+test("the item box keeps what you hold for a short while; Confirm and /store use read it fresh", async () => {
+  const f = fakePort({ held: [held("steroid", "Steroid")] });
+  const q = slash("use", [{ name: "item", value: "", focused: true }]);
+  await storeAutocomplete(q, SLUG, f.env, "server");
+  await storeAutocomplete(q, SLUG, f.env, "server");
+  assert.equal(f.calls.held, 1, "the second keystroke used the kept copy");
+  await storeCmd(use([{ name: "item", value: "steroid" }, { name: "player", value: "1" }, { name: "choice", value: "thp" }]), SLUG, f.env);
+  assert.equal(f.calls.held, 2, "/store use asks UnbelievaBoat itself");
+});
+
+test("an adopted channel (found by name) is moved but its permissions are left alone; one we made or know is locked", async () => {
+  const start: Chan[] = [...SERVER, { id: "20", name: "Store", type: 4 }, { id: "30", name: "store-purchases", type: 0, parent_id: "15" }];
+  const f = fakeDiscord(start);
+  const audit = f.chans.find((c) => c.id === "11")!;
+  const r = await placeStoreChannels(GUILD, f.chans, { audit }, f.deps); // no saved ids: both found by name
+  assert.ok(r.ok);
+  assert.equal(f.chans.find((c) => c.id === "30")!.parent_id, "20", "moved into the Store category");
+  assert.equal(f.chans.find((c) => c.id === "12")!.parent_id, "20");
+  assert.ok(!f.calls.some((c) => (c.path === "/channels/30" || c.path === "/channels/12") && c.body && "permission_overwrites" in c.body), "no overwrites were sent");
+  assert.match(r.lines.join("\n"), /Adopted existing #store-tracker and #store-purchases/);
+  assert.deepEqual([...r.adoptedIds].sort(), ["12", "30"]);
+  // the next run (ids saved, adopted remembered) still leaves them alone, and says nothing new
+  const again = await placeStoreChannels(GUILD, f.chans, { audit, trackerId: r.trackerId, purchasesId: r.purchasesId, adopted: r.adoptedIds }, f.deps);
+  assert.ok(again.ok);
+  assert.ok(!f.calls.some((c) => (c.path === "/channels/30" || c.path === "/channels/12") && c.body && "permission_overwrites" in c.body));
+  assert.ok(!/Adopted/.test(again.lines.join("\n")));
+  // a channel whose id was saved as ours is still locked, and one the bot makes gets the overwrites
+  const g = fakeDiscord([...SERVER, { id: "20", name: "Store", type: 4 }]);
+  const mine = await placeStoreChannels(GUILD, g.chans, { audit: g.chans.find((c) => c.id === "11")!, trackerId: "12" }, g.deps);
+  assert.ok(mine.ok);
+  assert.ok(g.calls.some((c) => c.path === "/channels/12" && c.body && "permission_overwrites" in c.body), "our #store-tracker is locked");
+  assert.ok(g.calls.some((c) => c.method === "POST" && c.body?.name === "store-purchases" && c.body.permission_overwrites), "a channel we make is locked");
+  assert.deepEqual(mine.adoptedIds, []);
+});
+
+test("/store use refuses an ineligible use up front, before Confirm", async () => {
+  const f = fakePort({ held: [held("sss", "S->SS")], check: "Alex Example (QB) is Superstar; S->SS is for Star players." });
+  const m = await storeCmd(use([{ name: "item", value: "sss" }, { name: "player", value: "1" }]), SLUG, f.env);
+  assert.match(m.content!, /^❌ Alex Example \(QB\) is Superstar/);
+  assert.equal(buttonIds(m).length, 0);
+  assert.deepEqual(f.calls.check, [[ME, { itemKey: "sss", playerId: 1 }]]);
+  // a use that passes shows Confirm
+  const ok = fakePort({ held: [held("sss", "S->SS")] });
+  assert.equal(buttonIds(await storeCmd(use([{ name: "item", value: "sss" }, { name: "player", value: "3" }]), SLUG, ok.env)).length, 2);
+});
+
+test("the shared use check: the item's rules and the season's limits, read-only", () => {
+  const roster = new Map(players.map((p) => [p.id, p] as const));
+  const now = new Date("2026-12-01T12:00:00.000Z"); // season 3
+  const run = (key: string, id: number, uses: Parameters<typeof checkUseRequest>[4] = [], choice?: string) =>
+    checkUseRequest(DEFAULT_SEASON_STARTS, now, key, 3, uses, [], roster, { players: [{ id }], choice });
+  const wrongGroup = run("sss", 3); // player 3 is a Star lineman: the OL version is his
+  assert.ok(!wrongGroup.ok && wrongGroup.code === "invalid" && /offensive lineman/.test(wrongGroup.error));
+  assert.equal(run("sss_ol", 3).ok, true);
+  const already = run("steroid", 1, [{ discordUserId: ME, itemKey: "steroid", rawName: "Steroid", qty: 1, carried: false, usedAt: "2026-11-20T12:00:00.000Z" }], "thp");
+  assert.ok(!already.ok && already.code === "limit", "one Steroid per season");
+  assert.equal(run("steroid", 1, [], "thp").ok, true);
+});
+
+test("links in a use's note are wrapped in <> so Discord doesn't unfurl them", () => {
+  const t = useText({ ...notice, itemKey: "rookie_name", team: "TST", details: { players: [{ id: "7", name: "Alex Example", position: "QB" }], note: "see https://example.test/a?b=1 and <https://example.test/c> ok" } });
+  assert.match(t, /> see <https:\/\/example\.test\/a\?b=1> and <https:\/\/example\.test\/c> ok/);
+});
+
+test("a blocked buy shows the balance and no doubled period; a note or choice an item doesn't use is refused, not dropped", async () => {
+  const f = fakePort({ snap: { catalog: [{ key: "amnesty", label: "Amnesty", group: "cap", price: 85_000, blocked: "Only one amnesty per Madden cycle." }] } });
+  const m = await storeCmd(slash("buy", [{ name: "item", value: "amnesty" }]), SLUG, f.env);
+  assert.equal(m.content, "You can't buy **Amnesty** right now: Only one amnesty per Madden cycle.\nYou have 50,000 Tickets.");
+  const g = fakePort({ held: [held("ns", "N->S"), held("rookie_name", "Rookie Name")] });
+  assert.match((await storeCmd(use([{ name: "item", value: "ns" }, { name: "player", value: "2" }, { name: "note", value: "hello" }]), SLUG, g.env)).content!, /doesn't take a note/);
+  assert.match((await storeCmd(use([{ name: "item", value: "rookie_name" }, { name: "player", value: "2" }, { name: "note", value: "Sammy" }, { name: "choice", value: "thp" }]), SLUG, g.env)).content!, /doesn't take a choice/);
+  assert.equal(g.calls.check.length, 0);
 });

@@ -6,7 +6,7 @@
 // It never throws, gives up after POST_MS, and a failure is only logged. Without the channel (the tracker isn't set up, or #store-purchases
 // was never made) it does nothing.
 import { ITEM_BY_KEY } from "./items";
-import { DEV_NAMES, DEV_RULES, STEROID_CHOICES, type UseDetails } from "./eligibility";
+import { DEV_NAMES, DEV_RULES, steroidText, type UseDetails } from "./eligibility";
 
 export type PurchaseNotice = { leagueId: string; discordId: string; itemKey: string; qty?: number; price: number; /** Not shown: balances stay private. */ balance?: number; at: string };
 export type UseNotice = { leagueId: string; discordId: string; itemKey: string; /** The member's team (abbreviation): every player of a use is on it. */ team?: string; details: UseDetails; at: string };
@@ -22,7 +22,7 @@ export type AnnounceDeps = {
 };
 
 /** Longest wait for the post (the Discord rate-limit retries inside dc can take much longer): the member's reply isn't held up by it. */
-const POST_MS = 6_000;
+const POST_MS = 4_000;
 const LIMIT = 1900;
 
 const label = (key: string) => ITEM_BY_KEY.get(key)?.label || key;
@@ -34,6 +34,9 @@ export function purchaseText(n: PurchaseNotice): string {
   const qty = n.qty && n.qty > 1 ? `${n.qty} x ` : "";
   return clip(`🛒 <@${n.discordId}> bought ${qty}**${label(n.itemKey)}** for ${tickets(n.price)}.`, LIMIT);
 }
+
+/** Wraps bare links in <> so Discord shows no preview card for them. */
+export const noUnfurl = (s: string): string => s.replace(/<?(https?:\/\/[^\s<>]+)>?/gi, "<$1>");
 
 const plus = (n: number) => (n > 0 ? `+${n}` : String(n));
 
@@ -47,7 +50,7 @@ function effect(n: UseNotice, playerId: string): string {
     return parts.length ? parts.join(", ") : "no points";
   }
   if (n.itemKey === "bulking") return "+10 lbs, -1 SPD, +2 STR";
-  if (n.itemKey === "steroid") return d.choice ? STEROID_CHOICES[d.choice] || d.choice : "choice not recorded";
+  if (n.itemKey === "steroid") return d.choice ? steroidText(d.choice) || "choice not recorded" : "choice not recorded";
   return "";
 }
 
@@ -60,7 +63,8 @@ export function useText(n: UseNotice): string {
     return `• **${p.name}** (${[p.position, n.team].filter(Boolean).join(", ")})${what ? `: ${what}` : ""}`;
   });
   // the note is the member's own words: quoted, and nothing in it can ping (allowed_mentions is empty)
-  const note = d.note ? [`> ${d.note.trim().replace(/\r?\n+/g, " ")}`] : [];
+  // (links are wrapped in <>: Discord doesn't unfurl them into big previews)
+  const note = d.note ? [`> ${noUnfurl(d.note.trim().replace(/\r?\n+/g, " "))}`] : [];
   return clip([head, ...lines, ...note].join("\n"), LIMIT);
 }
 

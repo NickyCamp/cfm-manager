@@ -564,10 +564,11 @@ export async function autocomplete(i: Interaction): Promise<{ name: string; valu
     const { lg } = w.pick ? await pickedLeague(i, w.pick) : { lg: undefined };
     return lg ? autocomplete({ ...w.inner, forced: lg }) : [];
   }
-  const lg = (await resolveLeague(i))?.lg;
+  const found = await resolveLeague(i);
+  const lg = found?.lg;
   if (!lg) return [];
   // /store's boxes: the catalog, what you hold and your own team's players (nothing here needs the whole league's data)
-  if (i.data?.name === "store") return storeAutocomplete(asked, lg.slug, storeEnv(""));
+  if (i.data?.name === "store") return storeAutocomplete(asked, lg.slug, storeEnv(""), found.via);
   // /set's game box: answer from the saved game channels, not the (slow to load) league data.
   if (i.data?.name === "set" && i.data.options?.find((o) => o.focused)?.name === "game") {
     void getLeagueData(lg.slug).catch(() => null); // warm it for the team/activity boxes and the command

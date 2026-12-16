@@ -51,6 +51,11 @@ export const STEROID_CHOICES: Record<string, string> = {
   athletic: "+1 Speed, Acceleration, Agility, Change of Direction and Jumping",
 };
 
+/** Is this one of the Steroid's choices? Own keys only: "constructor", "__proto__" and "toString" are not choices. */
+export const isSteroidChoice = (c: unknown): c is string => typeof c === "string" && Object.hasOwn(STEROID_CHOICES, c);
+/** What a Steroid choice does, or undefined for anything else. */
+export const steroidText = (c: unknown): string | undefined => (isSteroidChoice(c) ? STEROID_CHOICES[c] : undefined);
+
 /** The longest note on a customization item. */
 export const NOTE_MAX = 300;
 
@@ -138,7 +143,7 @@ export function checkUse(key: string, season: number, req: UseRequest, roster: M
     if (r.qb === true && !isQb(p.pos)) errors.push(`${who(p)} isn't a quarterback; ${name} is only for quarterbacks.`);
     if (r.qb === false && isQb(p.pos)) errors.push(`${who(p)} is a quarterback; use the (QB) version.`);
   } else if (kind === "physical" && key === "steroid") {
-    if (!req.choice || !STEROID_CHOICES[req.choice]) errors.push("Pick what the Steroid does: +1 Throw Power, or +1 to Speed, Acceleration, Agility, Change of Direction and Jumping.");
+    if (!isSteroidChoice(req.choice)) errors.push("Pick what the Steroid does: +1 Throw Power, or +1 to Speed, Acceleration, Agility, Change of Direction and Jumping.");
     else details.choice = req.choice;
   } else if (kind === "custom") {
     const note = (req.note || "").trim();

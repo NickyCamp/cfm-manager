@@ -386,8 +386,8 @@ export const COMMANDS = [
       { type: SUB_COMMAND, name: "use", description: "Use an item you hold on a player of your team (OTAs are done on the site)", options: [
         { type: STRING, name: "item", description: "An item you hold", required: true, autocomplete: true },
         { type: STRING, name: "player", description: "A player on your team", required: true, autocomplete: true },
-        { type: STRING, name: "choice", description: "Steroid: what it does", required: false, choices: [{ name: "+1 Throw Power", value: "thp" }, { name: "+1 Speed, Acceleration, Agility, COD, Jumping", value: "athletic" }] },
-        { type: STRING, name: "note", description: "Rookie Name, Throwing Motion, Long Snapper: what you want done", required: false, max_length: 300 },
+        { type: STRING, name: "choice", description: "Only for the Steroid: what it does", required: false, choices: [{ name: "+1 Throw Power", value: "thp" }, { name: "+1 Speed, Acceleration, Agility, COD, Jumping", value: "athletic" }] },
+        { type: STRING, name: "note", description: "Only for Rookie Name, Throwing Motion and Long Snapper: what you want done", required: false, max_length: 300 },
       ] },
     ],
   },
