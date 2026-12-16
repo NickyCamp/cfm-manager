@@ -1,0 +1,38 @@
+// Matching UnbelievaBoat's store to our catalog (pure). UnbelievaBoat keeps the item ids and the inventories; our catalog (items.ts)
+// has the rules and the prices. Items are matched by name with the same tolerant rules the tracker reads the audit log with.
+import { ITEM_BY_KEY } from "./items";
+import { matchItem, normalizeName } from "./parse";
+
+/** An item in UnbelievaBoat's store. `price`: null when UnbelievaBoat's price isn't a plain number. */
+export type UbItem = { id: string; name: string; price: number | null };
+/** An item in a member's UnbelievaBoat inventory. */
+export type UbHeld = { itemId: string; name: string; quantity: number };
+
+/** "Extra OTA" items are left over from last Madden year: they count as OTA uses that weren't bought this cycle (Nick, 2026-12-16). */
+export const isCarriedName = (name: string): boolean => /^extra\s+ota\b/.test(normalizeName(name));
+
+/** The UnbelievaBoat store item that is `key`, or undefined. The old "Extra OTA ..." items are never picked for a purchase; of several
+ *  matches the one at our price, then the one named like ours, wins. */
+export function storeItemFor(key: string, items: UbItem[]): UbItem | undefined {
+  const item = ITEM_BY_KEY.get(key);
+  if (!item) return undefined;
+  const mine = items.filter((i) => !isCarriedName(i.name) && matchItem(i.name)?.key === key);
+  const score = (i: UbItem) => (i.price === item.price ? 2 : 0) + (normalizeName(i.name) === normalizeName(item.label) ? 1 : 0);
+  return [...mine].sort((a, b) => score(b) - score(a))[0];
+}
+
+export type HeldRow = { itemId: string; name: string; qty: number; /** Our catalog key. */ key: string; /** Left over from last Madden year. */ carried: boolean };
+
+/** What a member holds that is in our catalog (quantity 1 or more). Anything else in their inventory is left out. */
+export function heldRows(inventory: UbHeld[]): HeldRow[] {
+  const out: HeldRow[] = [];
+  for (const h of inventory) {
+    const m = matchItem(h.name);
+    if (!m || !(h.quantity >= 1)) continue;
+    out.push({ itemId: h.itemId, name: h.name, qty: h.quantity, key: m.key, carried: isCarriedName(h.name) });
+  }
+  return out;
+}
+
+/** How many of a catalog item a member holds (every UnbelievaBoat item that is it, the old Extra OTA ones too). */
+export const heldOf = (key: string, held: HeldRow[]): number => held.filter((h) => h.key === key).reduce((a, h) => a + h.qty, 0);

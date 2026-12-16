@@ -67,14 +67,16 @@ export function insertUses(leagueId: string, us: Use[], db: SupabaseClient = sup
   }), (u) => u.messageId);
 }
 
-/** Every purchase of a league (a page of 1,000 at a time). */
-export async function loadPurchases(leagueId: string): Promise<DbResult<StoredPurchase[]>> {
+/** Every purchase of a league (a page of 1,000 at a time), or only one member's (`discordId`). */
+export async function loadPurchases(leagueId: string, discordId?: string): Promise<DbResult<StoredPurchase[]>> {
   const out: StoredPurchase[] = [];
   const db = supabaseAdmin();
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await db.from("store_purchases")
+    let q = db.from("store_purchases")
       .select("discord_user_id, item_key, raw_name, qty, amount, price_mismatch, bought_at")
-      .eq("league_id", leagueId).order("bought_at", { ascending: true }).order("message_id", { ascending: true }).range(from, from + 999);
+      .eq("league_id", leagueId);
+    if (discordId) q = q.eq("discord_user_id", discordId);
+    const { data, error } = await q.order("bought_at", { ascending: true }).order("message_id", { ascending: true }).range(from, from + 999);
     if (error) {
       if (isMissingTable(error)) { missing(); return { ok: false, missingTable: true, error: error.message }; }
       return { ok: false, missingTable: false, error: error.message };
@@ -94,14 +96,16 @@ export async function storeTableExists(): Promise<boolean> {
   return true;
 }
 
-/** Every use of a league (a page of 1,000 at a time). */
-export async function loadUses(leagueId: string): Promise<DbResult<StoredUse[]>> {
+/** Every use of a league (a page of 1,000 at a time), or only one member's (`discordId`). */
+export async function loadUses(leagueId: string, discordId?: string): Promise<DbResult<StoredUse[]>> {
   const out: StoredUse[] = [];
   const db = supabaseAdmin();
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await db.from("store_uses")
+    let q = db.from("store_uses")
       .select("discord_user_id, item_key, raw_name, qty, carried, used_at")
-      .eq("league_id", leagueId).order("used_at", { ascending: true }).order("message_id", { ascending: true }).range(from, from + 999);
+      .eq("league_id", leagueId);
+    if (discordId) q = q.eq("discord_user_id", discordId);
+    const { data, error } = await q.order("used_at", { ascending: true }).order("message_id", { ascending: true }).range(from, from + 999);
     if (error) {
       if (isMissingTable(error)) { missingUses(); return { ok: false, missingTable: true, error: error.message }; }
       return { ok: false, missingTable: false, error: error.message };
