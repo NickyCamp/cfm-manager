@@ -1,4 +1,5 @@
 // Season reports from the counted purchases (pure). The Discord chart draws one; a site admin page can use the same function.
+import { easternMidnight } from "./time";
 import { DEV_CAP_ITEMS, EARLY_BUY_DAYS, ITEMS, ONE_PER_CYCLE, ONE_PER_SEASON, OTHER_KEY, ITEM_BY_KEY } from "./items";
 
 /** A stored purchase (a store_purchases row, camelCased). */
@@ -33,12 +34,14 @@ export type Report = {
   /** Lines whose amount didn't fit the price (counted as 1). */
   mismatches: { name: string; item: string; amount: number }[];
   purchaseCount: number;
-  /** Purchases counted in this season though bought before its start (early buys over the previous season's limit). */
-  moved: { name: string; item: string; qty: number; daysEarly: number; fromSeason: number }[];
+  /** Purchases counted in this season though bought in another. "early": bought just before this season's start, counted here (over
+   *  the previous season's limit). "startday": bought on the next season's start day, counted here because this season had room.
+   *  `fromSeason` is the season whose calendar it was bought in; `daysEarly` is 0 for "startday". */
+  moved: { name: string; item: string; qty: number; daysEarly: number; fromSeason: number; kind: "early" | "startday" }[];
 };
 
 /** A purchase with the season it counts in (usually the one it was bought in). */
-export type Placed = StoredPurchase & { season: number; movedFrom?: number };
+export type Placed = StoredPurchase & { season: number; movedFrom?: number; movedKind?: "early" | "startday" };
 
 /** The season a time belongs to: the latest whose start is at or before it (1-based). 0 = before season 1. */
 export function seasonOf(at: string | number | Date, starts: string[]): number {
@@ -50,11 +53,19 @@ export function seasonOf(at: string | number | Date, starts: string[]): number {
 
 const DAY = 86_400_000;
 
+/** The end (exclusive, ms) of a season's start day: the next US Eastern midnight after the start (DST-safe, not start + 24 h). */
+export const startDayEnd = (start: string | number): number => Date.parse(easternMidnight(new Date(start).getTime() + 30 * 3_600_000));
+
 /**
- * The season each purchase counts in. A limited item (Bulking Diet, Steroid, SS/XF dev upgrades) that would put a member over the
- * season's limit and was bought within EARLY_BUY_DAYS before the next season's start (when that start is known) counts in the next
- * season instead, against its limit. Only the units that break the limit move; earlier purchases stay. Seasons are done in order,
- * so a moved purchase counts toward the next season's limit like any other.
+ * The season each purchase counts in. A limited item (Bulking Diet, Steroid, SS/XF dev upgrades) is limited per season, and two
+ * rules move units across a season boundary (Nick, 2026-12-16). Only the units that break or use up a limit move; seasons are done
+ * in order, so a moved purchase counts toward its new season's limit like any other.
+ *  1. Early buy: one bought within EARLY_BUY_DAYS before the next season's start (when that start is known) that would put the
+ *     member over the season's limit counts in the next season instead.
+ *  2. Start day: one bought on the next season's start day (until the next Eastern midnight; nothing later is ever pulled back)
+ *     counts in the season that just ended while that season still has room under its limit (the member's unused purchases);
+ *     the rest stay in the new season. A multi-unit line is split pro rata. A unit moved forward by rule 1 is never pulled back.
+ * Amnesty (per cycle) and unlimited items are never moved. Season 1's start day has no previous season.
  */
 export function placePurchases(starts: string[], purchases: StoredPurchase[]): Placed[] {
   const out: Placed[] = purchases.map((p) => ({ ...p, season: seasonOf(p.boughtAt, starts) })).filter((p) => p.season >= 1)
@@ -72,8 +83,21 @@ export function placePurchases(starts: string[], purchases: StoredPurchase[]): P
         if (p.qty <= room || p.movedFrom != null || t < from || t >= next) { used += p.qty; continue; }
         const over = p.qty - room, amountOver = Math.round(p.amount * over / p.qty);
         used += room;
-        if (room > 0) { out.push({ ...p, season: s + 1, movedFrom: s, qty: over, amount: amountOver }); p.qty = room; p.amount -= amountOver; }
-        else { p.season = s + 1; p.movedFrom = s; }
+        if (room > 0) { out.push({ ...p, season: s + 1, movedFrom: s, movedKind: "early", qty: over, amount: amountOver }); p.qty = room; p.amount -= amountOver; }
+        else { p.season = s + 1; p.movedFrom = s; p.movedKind = "early"; }
+      }
+    }
+    // rule 2: the next season's start-day purchases fill what season s has left of its limit
+    const dayEnd = startDayEnd(starts[s]);
+    const day = out.filter((p) => p.season === s + 1 && p.movedFrom == null && Date.parse(p.boughtAt) >= next && Date.parse(p.boughtAt) < dayEnd && groups.some((g) => g.keys.includes(p.itemKey)));
+    for (const user of new Set(day.map((p) => p.discordUserId))) for (const g of groups) {
+      let room = g.limit - out.filter((p) => p.season === s && p.discordUserId === user && g.keys.includes(p.itemKey)).reduce((a, p) => a + p.qty, 0);
+      for (const p of day.filter((x) => x.discordUserId === user && g.keys.includes(x.itemKey)).sort((a, b) => Date.parse(a.boughtAt) - Date.parse(b.boughtAt))) {
+        if (room <= 0) break;
+        const take = Math.min(p.qty, room), amountTaken = Math.round(p.amount * take / p.qty);
+        room -= take;
+        if (take < p.qty) { out.push({ ...p, season: s, movedFrom: s + 1, movedKind: "startday", qty: take, amount: amountTaken }); p.qty -= take; p.amount -= amountTaken; }
+        else { p.season = s; p.movedFrom = s + 1; p.movedKind = "startday"; }
       }
     }
   }
@@ -147,7 +171,8 @@ export function buildReport(season: number, starts: string[], purchases: StoredP
     mismatches, purchaseCount: mine.length,
     moved: movedIn.map(({ p }) => ({
       name: label(rows.get(p.discordUserId)!), item: ITEM_BY_KEY.get(p.itemKey)?.label || "Other", qty: p.qty, fromSeason: p.movedFrom!,
-      daysEarly: Math.max(1, Math.ceil((Date.parse(starts[season - 1]) - Date.parse(p.boughtAt)) / DAY)),
+      kind: p.movedKind || "early",
+      daysEarly: p.movedKind === "startday" ? 0 : Math.max(1, Math.ceil((Date.parse(starts[season - 1]) - Date.parse(p.boughtAt)) / DAY)),
     })),
   };
 }

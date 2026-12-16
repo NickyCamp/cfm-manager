@@ -20,7 +20,7 @@ import { AUDIT_CHANNEL_NAME, DEFAULT_SEASON_STARTS, ITEMS, OTHER_KEY, TRACKER_CH
 import { easternMidnight } from "@/lib/store/time";
 import { insertPurchases, loadPurchases, storeTableExists } from "@/lib/store/db";
 import { maxSnowflake, parsePurchase, snowflakeAt, type LogMessage, type Purchase } from "@/lib/store/parse";
-import { buildReport, seasonOf, type Member, type Report } from "@/lib/store/report";
+import { buildReport, seasonOf, startDayEnd, type Member, type Report } from "@/lib/store/report";
 import { assignTeams, lookupsDegraded, MAX_DEGRADED_TRIES, nameMembers, rosterHash, type MemberInfo } from "@/lib/store/roster";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
 import { withLeagueLock } from "./lock";
@@ -29,7 +29,7 @@ import { managersByTeam, teamRolesChecked } from "./gameChannels";
 import { readActivity, teamUserName, userRunTeam } from "./activity";
 import { botOnly } from "./tradeChannels";
 import { drawPng } from "./pictures";
-import { renderStoreChart } from "./storeTrackerImage";
+import { movedLine, renderStoreChart } from "./storeTrackerImage";
 
 export type StoreTrackerState = {
   /** Switched off (/storetracker remove, or the league moved to another server): only what must survive is kept (season starts, EA year). */
@@ -81,8 +81,9 @@ const BUSY = "The store tracker is already updating (a cron run or another comma
 const MAX_PAGES = 100;     // 10,000 messages a run; the rest comes on the next run
 const RUN_MS = 200_000;    // stay inside the route's 300 s
 const CRON_MS = 270_000;   // one deadline across every league of a cron run
-/** Bump when how rows are named or ordered changes: every chart (finished seasons too) is then edited once to match. */
-const ROSTER_VERSION = 1;
+/** Bump when how rows are named, ordered or counted changes (1: names from the activity tracker; 2: start-day purchases counted in the
+ *  previous season, Nick 2026-12-16): every chart (finished seasons too) is then edited once to match. */
+const ROSTER_VERSION = 2;
 
 /** "Dec 16, 3:20 PM ET". */
 const shortET = (d: Date) => d.toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
@@ -124,6 +125,7 @@ const markDirty = (st: StoreTrackerState, boughtAt: string) => {
   const dirty = new Set(st.dirty || []);
   dirty.add(s);
   if (st.seasonStarts[s]) dirty.add(s + 1); // an early buy over the limit may count in the next season (placePurchases)
+  if (s >= 2 && Date.parse(boughtAt) < startDayEnd(st.seasonStarts[s - 1])) dirty.add(s - 1); // a start-day buy may count in the season before
   st.dirty = [...dirty].sort((a, b) => a - b);
 };
 
@@ -235,8 +237,9 @@ export function chartText(r: Report, final: boolean, updated?: string): string {
   });
   const head = `**Season ${r.season} store purchases** (${final ? "final" : `updated ${updated}`})`;
   const body = lines.length ? lines.join("\n") : "No purchases yet.";
+  const moved = r.moved.length ? `\n${r.moved.map((m) => movedLine(r.season, m)).join("\n")}` : "";
   const over = r.breaches.length ? `\n**Over the limit:**\n${r.breaches.join("\n")}` : "";
-  return `${head}\n${body}${over}`.slice(0, 1990);
+  return `${head}\n${body}${moved}${over}`.slice(0, 1990);
 }
 
 let botId: string | null = null;
@@ -546,4 +549,4 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
 }
 
 /** For tests. */
-export const _test = { publicReadOnly, chartText, makeSaver, readNew, chartsToDraw, offState, applyRoster, ROSTER_VERSION };
+export const _test = { publicReadOnly, chartText, makeSaver, readNew, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty };

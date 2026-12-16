@@ -69,6 +69,10 @@ export const ONE_PER_CYCLE = ["amnesty"];
 /** A limited item (Bulking Diet, Steroid, SS/XF dev upgrade) bought this many days or fewer before the next season starts, that would
  *  put the member over the season's limit, is counted in the next season instead (people buy early to use next season; Nick, 2026-12-16). */
 export const EARLY_BUY_DAYS = 3;
+/** The other way across a season boundary (Nick, 2026-12-16): a limited item bought on a season's start day (until the next Eastern
+ *  midnight, nothing later) counts in the season that just ended while that season has room under its limit, e.g. a member who
+ *  bought no dev upgrade in season 2 and buys one on season 3's start day has it counted in season 2; the rest stay in the new
+ *  season. Only the start day is looked at; see placePurchases. */
 
 /** Where each season starts: midnight US Eastern (the league's time; Nick, 2026-12-16) on 2026-08-14, 2026-09-29 and 2026-11-15
  *  (EDT is UTC-4, EST is UTC-5). Index 0 = season 1. Saved per league in settings.storeTracker; seasons added later get

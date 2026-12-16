@@ -23,14 +23,21 @@ export type StoreChartInput = {
   teams: Map<string, Team>;
 };
 
+/** One line saying why a purchase counts in a season other than the one it was bought in. */
+export function movedLine(season: number, m: Report["moved"][number]): string {
+  return m.kind === "startday"
+    ? `Counted in season ${season} (bought on season ${m.fromSeason}'s start day): ${m.name} ${m.item} x${m.qty}`
+    : `Counted from season ${m.fromSeason} (bought ${m.daysEarly} day${m.daysEarly === 1 ? "" : "s"} before season ${season}): ${m.name} ${m.item} x${m.qty}`;
+}
+
 /** Lines under the table: early buys counted from the last season, breaches, Other names, price mismatches (each cut to fit one line, the rest counted). */
 export function footerLines(r: Report, max = 150): { text: string; color: string }[] {
   const cut = (s: string) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
   const out: { text: string; color: string }[] = [];
   const more = (n: number, shown: number) => (n > shown ? ` (+${n - shown} more)` : "");
   const mv = r.moved.slice(0, 6);
-  for (const m of mv) out.push({ text: cut(`Counted from season ${m.fromSeason} (bought ${m.daysEarly} day${m.daysEarly === 1 ? "" : "s"} before season ${r.season}): ${m.name} ${m.item} x${m.qty}`), color: SOFT });
-  if (r.moved.length > mv.length) out.push({ text: `…and ${r.moved.length - mv.length} more counted from season ${r.season - 1}`, color: SOFT });
+  for (const m of mv) out.push({ text: cut(movedLine(r.season, m)), color: SOFT });
+  if (r.moved.length > mv.length) out.push({ text: `…and ${r.moved.length - mv.length} more counted in season ${r.season} from another season's purchases`, color: SOFT });
   const br = r.breaches.slice(0, 8);
   for (const b of br) out.push({ text: cut(`Over the limit: ${b}`), color: DANGER });
   if (r.breaches.length > br.length) out.push({ text: `…and ${r.breaches.length - br.length} more over the limit`, color: DANGER });

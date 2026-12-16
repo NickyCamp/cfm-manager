@@ -6,7 +6,7 @@ import React from "react";
 import { DEFAULT_SEASON_STARTS, EARLY_BUY_DAYS, ITEMS, ITEM_BY_KEY } from "../src/lib/store/items";
 import { easternMidnight } from "../src/lib/store/time";
 import { matchItem, maxSnowflake, parseAmount, parsePurchase, quantityOf, snowflakeAt, type LogMessage, type Purchase } from "../src/lib/store/parse";
-import { buildReport, placePurchases, seasonOf, type StoredPurchase } from "../src/lib/store/report";
+import { buildReport, placePurchases, seasonOf, startDayEnd, type StoredPurchase } from "../src/lib/store/report";
 import { assignTeams, lookupsDegraded, nameMembers, rosterHash, type MemberInfo } from "../src/lib/store/roster";
 import { teamUserName, userRunTeam, type ActivityState } from "../src/lib/discord/activity";
 import type { LeagueData, Team } from "../src/lib/league/types";
@@ -289,7 +289,7 @@ test("early buys: an over-limit purchase within 3 days before the next season co
   const s3 = buildReport(3, S, ps, [{ discordId: USER, name: "Jordan" }]);
   assert.equal(rowOf(s3).counts.bulking, 1);
   assert.equal(rowOf(s3).tickets, 6000);
-  assert.deepEqual(s3.moved, [{ name: "Jordan", item: "Bulking Diet", qty: 1, daysEarly: 2, fromSeason: 2 }]);
+  assert.deepEqual(s3.moved, [{ name: "Jordan", item: "Bulking Diet", qty: 1, daysEarly: 2, fromSeason: 2, kind: "early" }]);
   const lines = footerLinesFor(s3);
   assert.ok(lines.includes("Counted from season 2 (bought 2 days before season 3): Jordan Bulking Diet x1"), lines.join("|"));
 });
@@ -691,4 +691,110 @@ test("teamUserName: the name the activity season chart shows (rename, set name, 
   // never throws, even on data it can't read
   assert.equal(teamUserName(st, {} as LeagueData, t("NYG")), null);
   assert.equal(teamUserName(st, d, undefined as unknown as Team), null);
+});
+
+// ---------- start-day purchases count in the season before while it has room (Nick, 2026-12-16) ----------
+/** A purchase `min` minutes after season `n`'s start. */
+const atStart = (key: string, n: number, min: number, o: { user?: string; qty?: number } = {}): StoredPurchase =>
+  ({ discordUserId: o.user || USER, itemKey: key, rawName: key, qty: o.qty ?? 1, amount: (ITEM_BY_KEY.get(key)?.price || 1000) * (o.qty ?? 1), priceMismatch: false, boughtAt: new Date(Date.parse(S[n - 1]) + min * 60_000).toISOString() });
+const inSeason = (placed: ReturnType<typeof placePurchases>, n: number, key?: string) => placed.filter((p) => p.season === n && (!key || p.itemKey === key)).reduce((a, p) => a + p.qty, 0);
+
+test("start day: the day ends at the next Eastern midnight, not 24 hours later (the day the clocks go back is 25 hours)", () => {
+  assert.equal(new Date(startDayEnd(S[2])).toISOString(), "2026-11-16T05:00:00.000Z");   // 2026-11-15 05:00Z + one Eastern day
+  assert.equal(new Date(startDayEnd("2026-11-01T04:00:00.000Z")).toISOString(), "2026-11-02T05:00:00.000Z", "25 hours: the clocks went back that day");
+  assert.equal(new Date(startDayEnd(S[1])).toISOString(), "2026-09-30T04:00:00.000Z");
+});
+
+test("start day: a dev upgrade bought on season 3's start day counts in season 2 when season 2 has room (a member with no devs in season 2)", () => {
+  const placed = placePurchases(S, [atStart("sss", 3, 30)]);
+  assert.equal(inSeason(placed, 2, "sss"), 1);
+  assert.equal(inSeason(placed, 3, "sss"), 0);
+  const r2 = buildReport(2, S, [atStart("sss", 3, 30)], [{ discordId: USER, name: "Jordan" }]);
+  assert.equal(rowOf(r2).counts.sss, 1, "it shows in the season it was counted in");
+  assert.equal(rowOf(r2).tickets, 40_000);
+  assert.deepEqual(r2.moved, [{ name: "Jordan", item: "S->SS", qty: 1, daysEarly: 0, fromSeason: 3, kind: "startday" }]);
+  assert.ok(footerLinesFor(r2).includes("Counted in season 2 (bought on season 3's start day): Jordan S->SS x1"), footerLinesFor(r2).join("|"));
+  assert.match(tracker.chartText(r2, true), /Counted in season 2 \(bought on season 3's start day\): Jordan/);
+  assert.equal(buildReport(3, S, [atStart("sss", 3, 30)], []).rows.length, 0, "and not in season 3");
+});
+
+test("start day: no room in the previous season leaves it in the new season", () => {
+  // season 2 allows 2 SS/XF upgrades and the member bought both
+  const ps = [bought("sss", 2, 1, { d: 5 }), bought("ssxf", 2, 1, { d: 9 }), atStart("sss", 3, 30)];
+  const placed = placePurchases(S, ps);
+  assert.equal(inSeason(placed, 2), 2);
+  assert.equal(inSeason(placed, 3, "sss"), 1);
+  assert.equal(buildReport(3, S, ps, []).moved.length, 0);
+});
+
+test("start day: partial room splits a multi-unit line pro rata (Tickets too), the rest stays in the new season", () => {
+  // season 2 allows 2; one bought mid-season, then 3 on season 3's start day: 1 goes back, 2 stay
+  const ps = [bought("sss", 2, 1, { d: 5 }), atStart("ssxf", 3, 10, { qty: 3 })];
+  const placed = placePurchases(S, ps);
+  assert.equal(inSeason(placed, 2), 2);
+  assert.equal(inSeason(placed, 3, "ssxf"), 2);
+  assert.equal(placed.filter((p) => p.season === 2 && p.itemKey === "ssxf").reduce((a, p) => a + p.amount, 0), 20_000);
+  assert.equal(placed.filter((p) => p.season === 3 && p.itemKey === "ssxf").reduce((a, p) => a + p.amount, 0), 40_000);
+  assert.equal(placed.reduce((a, p) => a + p.amount, 0), 40_000 + 60_000, "Tickets are split, not lost");
+  // season 3 allows 3, so its 2 are fine and nothing is flagged in either season
+  assert.equal(buildReport(2, S, ps, []).breaches.length, 0);
+  assert.equal(buildReport(3, S, ps, []).breaches.length, 0);
+});
+
+test("start day: a unit moved forward by an early buy filled season 2, so the start-day purchase stays", () => {
+  // season 2 has one Steroid already; a second bought 2 days before season 3 moves forward (over the limit); then a Steroid on the start day
+  const ps = [bought("steroid", 2, 1, { d: 5 }), early("steroid", 3, 2), atStart("steroid", 3, 60)];
+  const placed = placePurchases(S, ps);
+  assert.equal(inSeason(placed, 2, "steroid"), 1, "season 2 holds only its own Steroid; the moved-forward unit is never pulled back");
+  assert.equal(inSeason(placed, 3, "steroid"), 2);
+  assert.equal(placed.filter((p) => p.movedFrom === 2).length, 1);
+  // season 3 is over its own limit of 1 Steroid and says so
+  assert.equal(buildReport(3, S, ps, []).breaches.length, 1);
+});
+
+test("start day: a one-per-season item (Steroid) is pulled back when the season hasn't used it, and only once", () => {
+  const ps = [atStart("steroid", 3, 5), atStart("steroid", 3, 6)];
+  const placed = placePurchases(S, ps);
+  assert.equal(inSeason(placed, 2, "steroid"), 1);
+  assert.equal(inSeason(placed, 3, "steroid"), 1);
+  assert.equal(buildReport(2, S, ps, []).breaches.length, 0);
+  assert.equal(buildReport(3, S, ps, []).breaches.length, 0);
+  // bought in season 2 already: nothing to pull
+  const used = placePurchases(S, [bought("steroid", 2, 1, { d: 4 }), atStart("steroid", 3, 5)]);
+  assert.equal(inSeason(used, 2, "steroid"), 1);
+  assert.equal(inSeason(used, 3, "steroid"), 1);
+});
+
+test("start day: one minute after the day ends is never pulled back; the last minute of it is", () => {
+  const end = startDayEnd(S[2]);
+  const at = (ms: number): StoredPurchase => ({ ...atStart("sss", 3, 0), boughtAt: new Date(ms).toISOString() });
+  assert.equal(inSeason(placePurchases(S, [at(end)]), 2, "sss"), 0, "at the next Eastern midnight itself: too late");
+  assert.equal(inSeason(placePurchases(S, [at(end + 60_000)]), 2, "sss"), 0);
+  assert.equal(inSeason(placePurchases(S, [at(end - 60_000)]), 2, "sss"), 1);
+  assert.equal(inSeason(placePurchases(S, [at(Date.parse(S[2]) - 60_000)]), 3, "sss"), 0, "the minute before the start is season 2's own purchase");
+});
+
+test("start day: season 1's start day is untouched, and amnesty and unlimited items are never moved", () => {
+  const first = placePurchases(S, [atStart("sss", 1, 30), atStart("steroid", 1, 30)]);
+  assert.equal(inSeason(first, 1), 2);
+  assert.equal(first.filter((p) => p.movedFrom != null).length, 0);
+  const other = placePurchases(S, [atStart("ota", 3, 30, { qty: 4 }), atStart("amnesty", 3, 30), atStart("other", 3, 30)]);
+  assert.equal(inSeason(other, 3), 6);
+  assert.equal(other.filter((p) => p.movedFrom != null).length, 0);
+});
+
+test("start day: a start-day purchase marks the season before dirty too (it may count there); a later one doesn't", () => {
+  const st = { ...trackerState(), dirty: undefined as number[] | undefined };
+  tracker.markDirty(st, new Date(Date.parse(S[2]) + 30 * 60_000).toISOString());
+  assert.deepEqual(st.dirty, [2, 3]);
+  const st2 = { ...trackerState(), dirty: undefined as number[] | undefined };
+  tracker.markDirty(st2, new Date(startDayEnd(S[2]) + 60_000).toISOString());
+  assert.deepEqual(st2.dirty, [3]);
+});
+
+test("start day: the placement change redraws every existing chart once (ROSTER_VERSION moved past 1)", () => {
+  assert.ok(tracker.ROSTER_VERSION >= 2);
+  const st = { ...redrawState(), rosterV: 1, rosterHash: "h1" };
+  assert.equal(tracker.applyRoster(st, NOW, "h1", false), true);
+  assert.deepEqual(tracker.chartsToDraw(st, NOW), [{ n: 1, final: true }, { n: 2, final: true }, { n: 3, final: false }]);
 });
