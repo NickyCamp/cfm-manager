@@ -20,22 +20,26 @@ const BOT = "900000000000000099";
 
 // ---------- the Store category ----------
 
-type Chan = { id: string; name: string; type: number; parent_id?: string | null };
+type Chan = { id: string; name: string; type: number; parent_id?: string | null; position?: number };
 type Call = { method: string; path: string; body?: Record<string, unknown> };
 
 /** A fake Discord: a channel list that POST and PATCH change, and a log of every call. `refuse`: the n-th mutating call (1-based) answers 403. */
 function fakeDiscord(start: Chan[], refuse?: number) {
   const chans = start.map((c) => ({ ...c }));
   const calls: Call[] = [];
-  let mutations = 0, next = 700000000000000000;
+  let mutations = 0, next = 7000000000000;
   const dc = async (method: string, path: string, body?: unknown) => {
     const b = body as Record<string, unknown> | undefined;
     calls.push({ method, path, body: b });
     if (method === "GET") return { ok: true, status: 200, data: {} as Record<string, unknown> };
     mutations++;
     if (refuse === mutations) return { ok: false, status: 403, data: { message: "Missing Permissions" } as Record<string, unknown> };
+    if (method === "PATCH" && /^\/guilds\/\d+\/channels$/.test(path)) {
+      for (const p of b as unknown as { id: string; position: number }[]) { const c = chans.find((x) => x.id === p.id); if (c) c.position = p.position; }
+      return { ok: true, status: 200, data: {} as Record<string, unknown> };
+    }
     if (method === "POST") {
-      const c: Chan = { id: String(++next), name: String(b?.name), type: Number(b?.type), parent_id: (b?.parent_id as string) ?? null };
+      const c: Chan = { id: String(++next), name: String(b?.name), type: Number(b?.type), parent_id: (b?.parent_id as string) ?? null, position: 1000 + (next % 1000) };
       chans.push(c);
       return { ok: true, status: 200, data: { id: c.id } as Record<string, unknown> };
     }
@@ -52,12 +56,12 @@ function fakeDiscord(start: Chan[], refuse?: number) {
 }
 
 const SERVER: Chan[] = [
-  { id: "10", name: "Economy", type: 4 },
-  { id: "11", name: "store-audit-log", type: 0, parent_id: "10" },
-  { id: "12", name: "store-tracker", type: 0, parent_id: "10" },
-  { id: "13", name: "buy-items", type: 0, parent_id: "10" },
-  { id: "14", name: "self-checkout", type: 0, parent_id: "10" },
-  { id: "15", name: "general", type: 0 },
+  { id: "10", name: "Economy", type: 4, position: 0 },
+  { id: "11", name: "store-audit-log", type: 0, parent_id: "10", position: 1 },
+  { id: "12", name: "store-tracker", type: 0, parent_id: "10", position: 2 },
+  { id: "13", name: "buy-items", type: 0, parent_id: "10", position: 3 },
+  { id: "14", name: "self-checkout", type: 0, parent_id: "10", position: 4 },
+  { id: "15", name: "general", type: 0, position: 5 },
 ];
 
 test("the Store category is found by name (any case); the audit log and #store-tracker move into it, nothing else", async () => {
@@ -103,13 +107,16 @@ test("running it again makes and moves nothing: no duplicates", async () => {
   const first = await placeStoreChannels(GUILD, f.chans, { audit: f.chans.find((c) => c.id === "11")!, trackerId: "12" }, f.deps);
   assert.ok(first.ok);
   const before = f.calls.length;
-  const again = await placeStoreChannels(GUILD, f.chans, { audit: f.chans.find((c) => c.id === "11")!, trackerId: first.trackerId, purchasesId: first.purchasesId }, f.deps);
+  const again = await placeStoreChannels(GUILD, f.chans, { audit: f.chans.find((c) => c.id === "11")!, trackerId: first.trackerId, purchasesId: first.purchasesId, infoId: first.infoId, adopted: first.adoptedIds }, f.deps);
   assert.ok(again.ok);
   assert.equal(again.categoryId, first.categoryId);
+  assert.equal(again.infoId, first.infoId);
   assert.equal(again.purchasesId, first.purchasesId);
   const second = f.calls.slice(before);
   assert.equal(second.filter((c) => c.method === "POST").length, 0, "nothing is created");
   assert.equal(second.filter((c) => c.body && "parent_id" in c.body).length, 0, "nothing is moved");
+  assert.equal(second.filter((c) => c.path === `/guilds/${GUILD}/channels`).length, 0, "nothing is reordered: #store is already first");
+  assert.equal(f.chans.filter((c) => c.name === "store").length, 1);
   assert.equal(f.chans.filter((c) => c.name === "Store").length, 1);
   assert.equal(f.chans.filter((c) => c.name === "store-purchases").length, 1);
   // without the saved id it is found by name, still not duplicated
@@ -500,7 +507,7 @@ test("an adopted channel (found by name) is moved but its permissions are left a
   assert.match(r.lines.join("\n"), /Adopted existing #store-tracker and #store-purchases/);
   assert.deepEqual([...r.adoptedIds].sort(), ["12", "30"]);
   // the next run (ids saved, adopted remembered) still leaves them alone, and says nothing new
-  const again = await placeStoreChannels(GUILD, f.chans, { audit, trackerId: r.trackerId, purchasesId: r.purchasesId, adopted: r.adoptedIds }, f.deps);
+  const again = await placeStoreChannels(GUILD, f.chans, { audit, trackerId: r.trackerId, purchasesId: r.purchasesId, infoId: r.infoId, adopted: r.adoptedIds }, f.deps);
   assert.ok(again.ok);
   assert.ok(!f.calls.some((c) => (c.path === "/channels/30" || c.path === "/channels/12") && c.body && "permission_overwrites" in c.body));
   assert.ok(!/Adopted/.test(again.lines.join("\n")));
@@ -550,4 +557,55 @@ test("a blocked buy shows the balance and no doubled period; a note or choice an
   assert.match((await storeCmd(use([{ name: "item", value: "ns" }, { name: "player", value: "2" }, { name: "note", value: "hello" }]), SLUG, g.env)).content!, /doesn't take a note/);
   assert.match((await storeCmd(use([{ name: "item", value: "rookie_name" }, { name: "player", value: "2" }, { name: "note", value: "Sammy" }, { name: "choice", value: "thp" }]), SLUG, g.env)).content!, /doesn't take a choice/);
   assert.equal(g.calls.check.length, 0);
+});
+
+// ---------- #store, the guide channel ----------
+
+const siblings = (f: ReturnType<typeof fakeDiscord>, cat: string) => f.chans.filter((c) => c.parent_id === cat && c.type === 0).sort((a, b) => (a.position ?? 0) - (b.position ?? 0)).map((c) => c.name);
+
+test("#store is made in the Store category, public read-only, and put first; only the category's channels are reordered", async () => {
+  const f = fakeDiscord([...SERVER, { id: "20", name: "Store", type: 4, position: 6 }, { id: "21", name: "other-thing", type: 0, parent_id: "20", position: 7 }]);
+  const r = await placeStoreChannels(GUILD, f.chans, { audit: f.chans.find((c) => c.id === "11")!, trackerId: "12" }, f.deps);
+  assert.ok(r.ok);
+  const made = f.calls.find((c) => c.method === "POST" && c.body?.name === "store")!;
+  assert.equal(made.body!.parent_id, "20");
+  assert.deepEqual(made.body!.permission_overwrites, publicReadOnly(await f.deps.lock(), GUILD));
+  assert.equal(r.infoId, f.chans.find((c) => c.name === "store")!.id);
+  const reorder = f.calls.find((c) => c.method === "PATCH" && c.path === `/guilds/${GUILD}/channels`)!;
+  const body = reorder.body as unknown as { id: string; position: number }[];
+  assert.equal(body[0].id, r.infoId, "#store is first");
+  assert.deepEqual(body.map((p) => p.position), body.map((_, i) => body[0].position + i), "consecutive positions");
+  for (const p of body) assert.equal(f.chans.find((c) => c.id === p.id)!.parent_id, "20", "only channels of the Store category are given positions");
+  assert.ok(!body.some((p) => ["13", "14", "15", "10", "20"].includes(p.id)), "#buy-items, #self-checkout, #general and the categories are not touched");
+  assert.equal(siblings(f, "20")[0], "store");
+  assert.equal(body[1].id, "21", "the channel that was already there keeps its place after #store");
+});
+
+test("an existing #store (found by name) is adopted: moved to the top, its permissions left alone; re-running changes nothing", async () => {
+  const f = fakeDiscord([...SERVER, { id: "20", name: "Store", type: 4, position: 6 }, { id: "40", name: "store", type: 0, parent_id: "15", position: 9 }]);
+  const audit = f.chans.find((c) => c.id === "11")!;
+  const r = await placeStoreChannels(GUILD, f.chans, { audit, trackerId: "12" }, f.deps);
+  assert.ok(r.ok);
+  assert.equal(r.infoId, "40");
+  assert.ok(!f.calls.some((c) => c.method === "POST" && c.body?.name === "store"), "not made again");
+  assert.ok(!f.calls.some((c) => c.path === "/channels/40" && c.body && "permission_overwrites" in c.body));
+  assert.deepEqual(f.calls.find((c) => c.path === "/channels/40")!.body, { parent_id: "20", lock_permissions: false });
+  assert.match(r.lines.join("\n"), /Adopted existing #store/);
+  assert.ok(r.adoptedIds.includes("40"));
+  assert.equal(siblings(f, "20")[0], "store");
+  const before = f.calls.length;
+  const again = await placeStoreChannels(GUILD, f.chans, { audit, trackerId: r.trackerId, purchasesId: r.purchasesId, infoId: r.infoId, adopted: r.adoptedIds }, f.deps);
+  assert.ok(again.ok);
+  const second = f.calls.slice(before).filter((c) => c.method !== "GET");
+  assert.ok(!second.some((c) => c.method === "POST" || c.path.startsWith("/guilds/") || (c.body && "parent_id" in c.body)), "no creating, moving or reordering");
+  assert.ok(!second.some((c) => c.path === "/channels/40"), "the adopted channel isn't touched at all");
+});
+
+test("a refused reorder is only a note: the channels are all there and their ids saved", async () => {
+  const f = fakeDiscord([...SERVER, { id: "20", name: "Store", type: 4 }]);
+  const dc = f.deps.dc as unknown as (m: string, p: string, b?: unknown) => Promise<{ ok: boolean; status: number; data: Record<string, unknown> }>;
+  const deps = { ...f.deps, dc: (async (m: string, p: string, b?: unknown) => (m === "PATCH" && p === `/guilds/${GUILD}/channels` ? { ok: false, status: 403, data: {} } : dc(m, p, b))) as never };
+  const r = await placeStoreChannels(GUILD, f.chans, { audit: f.chans.find((c) => c.id === "11")!, trackerId: "12" }, deps);
+  assert.ok(r.ok);
+  assert.match(r.notes.join(" "), /at the top of the category.*403/);
 });

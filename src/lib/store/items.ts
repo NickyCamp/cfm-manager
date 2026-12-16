@@ -85,3 +85,5 @@ export const TRACKER_CHANNEL_NAME = "store-tracker";
 /** The Store category and the channel the bot announces purchases and uses in (phase 4). */
 export const STORE_CATEGORY_NAME = "Store";
 export const PURCHASES_CHANNEL_NAME = "store-purchases";
+/** The guide channel (first in the Store category). */
+export const INFO_CHANNEL_NAME = "store";

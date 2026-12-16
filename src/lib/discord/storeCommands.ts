@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { EPHEMERAL, type Message } from "./api";
 import type { Interaction } from "./handlers";
 import type { ComponentInteraction } from "./marketButtons";
-import { DEV_NAMES, DEV_RULES, eligiblePlayers, kindOfUse, isSteroidChoice, steroidText, NOTE_MAX, type PlayerInfo } from "@/lib/store/eligibility";
+import { BULKING_EFFECT, DEV_NAMES, DEV_RULES, eligiblePlayers, kindOfUse, isSteroidChoice, steroidText, NOTE_MAX, type PlayerInfo } from "@/lib/store/eligibility";
 import { ITEM_BY_KEY, ITEMS } from "@/lib/store/items";
 import type { ActionReply, DiscordSnapshot, DiscordUse, DiscordWho, DiscordWhoReply, HeldView } from "@/lib/store/site";
 import { isRequestId } from "@/lib/store/actions";
@@ -139,7 +139,7 @@ async function buyStart(slug: string, me: string, key: string, env: StoreEnv): P
 function effectLine(key: string, p: PlayerInfo, choice?: string): string {
   const rule = DEV_RULES[key];
   if (rule) return `${DEV_NAMES[rule.from]} → ${DEV_NAMES[rule.to]}`;
-  if (key === "bulking") return "+10 lbs, -1 SPD, +2 STR";
+  if (key === "bulking") return BULKING_EFFECT;
   if (key === "steroid" && choice) return steroidText(choice) ?? choice;
   if (key === "amnesty") return `amnesty for ${p.name}`;
   return "";

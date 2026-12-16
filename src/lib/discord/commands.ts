@@ -394,7 +394,7 @@ export const COMMANDS = [
   {
     // /storetracker (Nick, 2026-12-16): #store-tracker, each member's store purchases per season from the store audit log.
     name: "storetracker",
-    description: "Admins: make the Store category: #store-tracker (purchase charts), #store-purchases, the audit log",
+    description: "Admins: make the Store category: #store (the guide), #store-tracker, #store-purchases",
     ...SERVER_ONLY,
     options: [
       { type: CHANNEL, name: "channel", description: "UnbelievaBoat's store log, if it isn't named #store-audit-log", required: false, channel_types: [0] },
