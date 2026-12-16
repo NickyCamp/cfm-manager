@@ -793,8 +793,7 @@ test("start day: a start-day purchase marks the season before dirty too (it may 
 });
 
 test("start day: the placement change redraws every existing chart once (ROSTER_VERSION moved past 1)", () => {
-  assert.ok(tracker.ROSTER_VERSION >= 2);
-  const st = { ...redrawState(), rosterV: 1, rosterHash: "h1" };
+  const st = { ...redrawState(), rosterV: tracker.ROSTER_VERSION - 1, rosterHash: "h1" };
   assert.equal(tracker.applyRoster(st, NOW, "h1", false), true);
   assert.deepEqual(tracker.chartsToDraw(st, NOW), [{ n: 1, final: true }, { n: 2, final: true }, { n: 3, final: false }]);
 });
@@ -894,7 +893,7 @@ test("membersFor: list read -> buyers named from it; list failed -> per-id look-
   const lookUp = async (_g: string, ids: string[]) => { calls.push(ids); return new Map<string, MemberInfo>(ids.map((id) => [id, { name: `Solo ${id.slice(-2)}`, roles: [] }])); };
   const st = trackerState() as { names?: Record<string, string> };
   const a = await tracker.membersFor(lg, null, "g", [ID(1)], st as never, { listAll: async () => list, lookUp });
-  assert.equal(a.degraded, false);
+  assert.equal(a.degraded, true, "no league data: no teams or roles, so the names may be worse than they should be");
   assert.deepEqual(a.members, [{ discordId: ID(1), name: "Buyer One" }]);
   assert.deepEqual(calls, []);
   assert.equal(st.names?.[ID(1)], "Buyer One", "the last name seen is kept for later");
@@ -905,11 +904,57 @@ test("membersFor: list read -> buyers named from it; list failed -> per-id look-
   assert.deepEqual(b.notes, [], "no 'nobody holds the role' lines from a list we couldn't read");
 });
 
+test("membersFor with league data: a complete look-up isn't degraded; failed roles or links, or a failed list, are", async () => {
+  const lg = { id: "l", slug: "s", name: "L", settings: {} } as never;
+  const d = league([team(1, "NYG", "gt_one"), team(2, "DAL", "gt_two"), team(3, "PHI")]);
+  const t = (n: number) => d.teams[n - 1];
+  const list = new Map<string, MemberInfo>([[ID(1), { name: "Holder One", roles: ["R-NYG"] }], [ID(2), { name: "Linked Two", roles: [] }]]);
+  const deps = {
+    listAll: async () => list, lookUp: async () => new Map<string, MemberInfo>(),
+    managers: async () => new Map([["dal", ID(2)]]),
+    roles: async () => ({ ok: true, roles: new Map([[t(1).id, "R-NYG"], [t(2).id, "R-DAL"], [t(3).id, "R-PHI"]]) }),
+  };
+  const st = trackerState() as never;
+  const ok = await tracker.membersFor(lg, d, "g", [], st, deps);
+  assert.equal(ok.degraded, false);
+  assert.deepEqual(ok.members.map((m) => [m.discordId, m.teamAbbr]).sort(), [[ID(1), "NYG"], [ID(2), "DAL"]], "the role holder and the linked user both get a row with no purchases");
+  assert.deepEqual(ok.notes, []);
+  assert.equal((await tracker.membersFor(lg, d, "g", [], st, { ...deps, roles: async () => ({ ok: false, roles: new Map() }) })).degraded, true);
+  assert.equal((await tracker.membersFor(lg, d, "g", [], st, { ...deps, managers: async () => { throw new Error("db"); } })).degraded, true);
+  assert.equal((await tracker.membersFor(lg, d, "g", [], st, { ...deps, listAll: async () => null })).degraded, true);
+});
+
+test("a chart drawn from a degraded look-up leaves a fingerprint that the next complete run sees as changed (no direct dirty mark)", () => {
+  const st = { ...redrawState(), rosterV: tracker.ROSTER_VERSION, rosterHash: "good", dirty: [] as number[] };
+  // degraded run: nothing applied, then a purchase's chart is drawn
+  assert.equal(tracker.applyRoster(st, NOW, "partial", true), false);
+  tracker.markDegradedDraw(st);
+  assert.equal(st.rosterHash, tracker.DEGRADED_HASH);
+  assert.deepEqual(st.dirty, [], "not dirty: a look-up that never works must not redraw every run");
+  // the next complete run: the same full roster as before the degraded run still differs from the sentinel
+  assert.equal(tracker.applyRoster(st, NOW, "good", false), true);
+  assert.deepEqual(st.dirty, [3], "the current season is redrawn with the full names");
+  assert.equal(st.rosterHash, "good");
+});
+
+test("chartText keeps the over-the-limit lines ahead of the moved and role lines, which a long text drops first", () => {
+  const r = buildReport(3, S, [bought("steroid", 3, 2, { user: USER })], [{ discordId: USER, name: "Jordan" }]);
+  r.moved = Array.from({ length: 40 }, (_, k) => ({ name: `Person ${k}`, item: "S->SS", qty: 1, daysEarly: 0, fromSeason: 4, kind: "startday" as const }));
+  r.notes = ["Nobody holds the Seahawks role"];
+  const text = tracker.chartText(r, false, "Dec 16");
+  assert.ok(text.length <= 1990);
+  assert.match(text, /Over the limit:\*\*\nJordan: 2 x Steroid/);
+  assert.ok(text.indexOf("Over the limit") < text.indexOf("Counted in season 3"));
+});
+
 test("role lines show under the current season's chart only, and changing them redraws it", () => {
   const r = buildReport(3, S, [], []);
   r.notes = ["Nobody holds the Seahawks role"];
   assert.ok(footerLinesFor(r).includes("Nobody holds the Seahawks role"));
   assert.match(tracker.chartText(r, false, "Dec 16"), /Nobody holds the Seahawks role/);
   assert.notEqual(rosterHash([], []), rosterHash([], ["Nobody holds the Seahawks role"]));
-  assert.equal(tracker.ROSTER_VERSION, 3);
+  // behind the current version, every chart is drawn again (whatever the number is now)
+  const st = { ...redrawState(), rosterV: tracker.ROSTER_VERSION - 1 };
+  tracker.applyRoster(st, NOW, "h", false);
+  assert.deepEqual(tracker.chartsToDraw(st, NOW).map((x) => x.n), [1, 2, 3]);
 });

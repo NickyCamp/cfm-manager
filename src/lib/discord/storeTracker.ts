@@ -197,8 +197,15 @@ const listGuildMembers = (guildId: string) =>
   listAllMembers((after) => dc("GET", `/guilds/${guildId}/members?limit=1000${after ? `&after=${after}` : ""}`));
 
 /** What membersFor's Discord calls come to (replaceable in tests). */
-export type MemberDeps = { listAll: (guildId: string) => Promise<Map<string, MemberInfo> | null>; lookUp: (guildId: string, ids: string[]) => Promise<Map<string, MemberInfo>> };
-const realMemberDeps: MemberDeps = { listAll: listGuildMembers, lookUp: lookUpMembers };
+export type MemberDeps = {
+  listAll: (guildId: string) => Promise<Map<string, MemberInfo> | null>;
+  lookUp: (guildId: string, ids: string[]) => Promise<Map<string, MemberInfo>>;
+  /** Linked site accounts: team abbr (lowercase) -> Discord id. */
+  managers?: (leagueId: string, teams: Team[]) => Promise<Map<string, string>>;
+  /** The teams' Discord roles. */
+  roles?: (guildId: string, teams: Team[]) => Promise<{ ok: boolean; roles: Map<number, string> }>;
+};
+const realMemberDeps: MemberDeps = { listAll: listGuildMembers, lookUp: lookUpMembers, managers: managersByTeam, roles: teamRolesChecked };
 
 /**
  * The chart's people, named like the activity tracker names them: every user-run team's person (a linked site account, else the one
@@ -209,7 +216,7 @@ const realMemberDeps: MemberDeps = { listAll: listGuildMembers, lookUp: lookUpMe
  */
 async function membersFor(lg: LinkedLeague, d: LeagueData | null, guildId: string, buyers: string[], st: StoreTrackerState, deps: MemberDeps = realMemberDeps): Promise<{ members: Member[]; degraded: boolean; notes: string[] }> {
   let linkedOk = true;
-  const byTeam = d ? await managersByTeam(lg.id, d.teams).catch(() => { linkedOk = false; return new Map<string, string>(); }) : new Map<string, string>();
+  const byTeam = d ? await (deps.managers || managersByTeam)(lg.id, d.teams).catch(() => { linkedOk = false; return new Map<string, string>(); }) : new Map<string, string>();
   const linked = new Map([...byTeam].map(([abbr, id]) => [abbr.toUpperCase(), id] as const));
   const wanted = [...new Set([...linked.values(), ...buyers])];
   const { info, listOk } = await gatherMembers({ listAll: () => deps.listAll(guildId), lookUp: (ids) => deps.lookUp(guildId, ids), ids: wanted })
@@ -217,11 +224,12 @@ async function membersFor(lg: LinkedLeague, d: LeagueData | null, guildId: strin
   const act = readActivity(lg);
   const teams = d?.teams || [];
   const userTeams = new Set<string>();
-  if (d) for (const t of teams) { try { if (userRunTeam(act, d, t)) userTeams.add(t.abbr.toUpperCase()); } catch { /* a team the activity state can't read isn't user-run */ } }
+  let activityOk = true;
+  if (d) for (const t of teams) { try { if (userRunTeam(act, d, t)) userTeams.add(t.abbr.toUpperCase()); } catch { activityOk = false; /* a team the activity state can't read isn't user-run */ } }
   const roleOfTeam = new Map<string, string>();
   let rolesOk = true;
   if (d) {
-    const found = await teamRolesChecked(guildId, teams).catch(() => ({ ok: false, roles: new Map<number, string>() }));
+    const found = await (deps.roles || teamRolesChecked)(guildId, teams).catch(() => ({ ok: false, roles: new Map<number, string>() }));
     rolesOk = found.ok;
     for (const t of teams) { const r = found.roles.get(t.id); if (r) roleOfTeam.set(t.abbr.toUpperCase(), r); }
   }
@@ -236,7 +244,8 @@ async function membersFor(lg: LinkedLeague, d: LeagueData | null, guildId: strin
   });
   // "nobody holds the role" means something only when the whole member list was read
   const notes = listOk && rolesOk ? issueLines(issues, (abbr) => team(abbr)?.name || abbr) : [];
-  return { members, degraded: lookupsDegraded({ rolesOk, linkedOk, listOk, info, ids }), notes };
+  // no league data (no teams, no roles) or an activity state we couldn't read: the names and teams may be worse than they should be
+  return { members, degraded: !d || !activityOk || lookupsDegraded({ rolesOk, linkedOk, listOk, info, ids }), notes };
 }
 
 // ---------- drawing and posting ----------
@@ -253,7 +262,8 @@ export function chartText(r: Report, final: boolean, updated?: string): string {
   const moved = r.moved.length ? `\n${r.moved.map((m) => movedLine(r.season, m)).join("\n")}` : "";
   const roles = r.notes?.length ? `\n${r.notes.join("\n")}` : "";
   const over = r.breaches.length ? `\n**Over the limit:**\n${r.breaches.join("\n")}` : "";
-  return `${head}\n${body}${moved}${roles}${over}`.slice(0, 1990);
+  // the cut at the end drops the least important lines first
+  return `${head}\n${body}${over}${moved}${roles}`.slice(0, 1990);
 }
 
 let botId: string | null = null;
@@ -314,6 +324,9 @@ function chartsToDraw(st: StoreTrackerState, now: Date): { n: number; final: boo
   return todo;
 }
 
+/** Saved as the roster fingerprint when charts were drawn from a degraded look-up: the next complete run sees a change and redraws the current season. */
+const DEGRADED_HASH = "degraded";
+
 /**
  * Decides, from this run's member list, which charts must be drawn again for new row names (pure, edits `st`):
  *  - behind ROSTER_VERSION: every season that has a chart is marked dirty, once (finished ones too; their messages are edited);
@@ -334,6 +347,10 @@ function applyRoster(st: StoreTrackerState, now: Date, hash: string, degraded: b
   st.dirty = [...dirty].sort((a, b) => a - b);
   return true;
 }
+
+/** A chart was drawn from a degraded look-up: the saved fingerprint no longer matches anything, so the next complete run redraws the
+ *  current season (not marked dirty here: a look-up that never works would redraw every run). */
+function markDegradedDraw(st: StoreTrackerState) { st.rosterHash = DEGRADED_HASH; }
 
 /** Reads new log messages, rolls the season when EA's has moved on, and (re)draws the charts that need it. */
 async function runTracker({ lg, st, data, syncedAt, now, deadline, deps }: Ctx): Promise<string> {
@@ -377,8 +394,10 @@ async function runTracker({ lg, st, data, syncedAt, now, deadline, deps }: Ctx):
         const buyers = [...new Set(all.data.map((p) => p.discordUserId))];
         const { members, degraded, notes: roleNotes } = await membersFor(lg, d, guildId, buyers, st);
         // new row naming, or someone's name or team changed since the last draw: those charts are marked to be drawn again
-        if (applyRoster(st, now, rosterHash(members, roleNotes), degraded)) todo = chartsToDraw(st, now);
+        const applied = applyRoster(st, now, rosterHash(members, roleNotes), degraded);
+        if (applied) todo = chartsToDraw(st, now);
         else if (degraded) notes.push("some member look-ups failed; charts that only need new names wait for the next run");
+        const degradedDraw = degraded && !applied; // what is drawn now (new purchases) uses incomplete names
         let found: Map<number, string> | null = null;
         const adopt = async () => (found ||= await existingCharts(st));
         for (const t of todo) {
@@ -387,6 +406,7 @@ async function runTracker({ lg, st, data, syncedAt, now, deadline, deps }: Ctx):
           const err = await postChart(st, report, t.final, lg.name, teams, now, adopt);
           if (err) { console.error(`store tracker ${lg.slug}: ${err}`); notes.push(err); continue; }
           st.dirty = (st.dirty || []).filter((x) => x !== t.n);
+          if (degradedDraw) markDegradedDraw(st);
           notes.push(`season ${t.n} chart ${t.final ? "posted as final" : "updated"}`);
           await save(); // the message id is saved right away: a later failure must not leave a chart nobody remembers
         }
@@ -564,4 +584,4 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
 }
 
 /** For tests. */
-export const _test = { publicReadOnly, chartText, makeSaver, readNew, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty, membersFor };
+export const _test = { publicReadOnly, chartText, makeSaver, readNew, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty, membersFor, markDegradedDraw, DEGRADED_HASH };
