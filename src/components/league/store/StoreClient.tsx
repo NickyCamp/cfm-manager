@@ -13,12 +13,12 @@ import type { CatalogRow, HeldView, StoreView } from "@/lib/store/site";
 const fmt = (n: number) => n.toLocaleString("en-US");
 const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-0000`);
 
-type Reply = { ok: boolean; status: number; error: string; errors: string[]; body: Record<string, unknown> };
+type Reply = { ok: boolean; status: number; error: string; errors: string[]; /** The outcome is unknown or needs an admin: the dialog locks so it can't be sent again. */ needsAdmin: boolean; body: Record<string, unknown> };
 async function post(slug: string, path: "buy" | "use", body: unknown): Promise<Reply> {
   const res = await fetch(`/api/leagues/${slug}/store/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
-  if (!res) return { ok: false, status: 0, error: "Couldn't reach the site. Check your connection and tap again: it won't be done twice.", errors: [], body: {} };
+  if (!res) return { ok: false, status: 0, error: "Couldn't reach the site. Check your connection and tap again: it won't be done twice.", errors: [], needsAdmin: false, body: {} };
   const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  return { ok: res.ok && j.ok === true, status: res.status, error: String(j.error || (res.ok ? "" : "Something went wrong. Try again.")), errors: Array.isArray(j.errors) ? j.errors.map(String) : [], body: j };
+  return { ok: res.ok && j.ok === true, status: res.status, error: String(j.error || (res.ok ? "" : "Something went wrong. Try again.")), errors: Array.isArray(j.errors) ? j.errors.map(String) : [], needsAdmin: j.needsAdmin === true, body: j };
 }
 
 type Dlg = { mode: "buy"; item: CatalogRow } | { mode: "use"; held: HeldView };
@@ -27,6 +27,7 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
   const router = useRouter();
   const [dlg, setDlg] = useState<Dlg | null>(null);
   const done = (text: string) => { setDlg(null); toast(text); router.refresh(); };
+  const stuckClose = () => { setDlg(null); router.refresh(); }; // the balance or items may have changed
 
   const limitFor = (key: string) => view.limits.find((l) => l.keys.includes(key));
   const full = (key: string) => { const l = limitFor(key); return Boolean(l && l.used >= l.limit && !view.startDay); };
@@ -114,8 +115,8 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
         );
       })}
 
-      {dlg?.mode === "buy" && <BuyDialog slug={slug} item={dlg.item} balance={view.balance} onClose={() => setDlg(null)} onDone={done} />}
-      {dlg?.mode === "use" && <UseDialog slug={slug} held={dlg.held} view={view} onClose={() => setDlg(null)} onDone={done} />}
+      {dlg?.mode === "buy" && <BuyDialog slug={slug} item={dlg.item} balance={view.balance} onClose={() => setDlg(null)} onStuckClose={stuckClose} onDone={done} />}
+      {dlg?.mode === "use" && <UseDialog slug={slug} held={dlg.held} view={view} onClose={() => setDlg(null)} onStuckClose={stuckClose} onDone={done} />}
     </>
   );
 }
@@ -138,18 +139,19 @@ function Problems({ error, errors }: { error: string; errors: string[] }) {
   return <div className="notice error store-err" role="alert">{list.map((e) => <p key={e} style={{ margin: 0 }}>{e}</p>)}</div>;
 }
 
-function BuyDialog({ slug, item, balance, onClose, onDone }: { slug: string; item: CatalogRow; balance: number | null; onClose: () => void; onDone: (t: string) => void }) {
+function BuyDialog({ slug, item, balance, onClose, onStuckClose, onDone }: { slug: string; item: CatalogRow; balance: number | null; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
   const [requestId] = useState(newId);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [stuck, setStuck] = useState(false); // an admin must look at this one: it can't be sent again
   const go = async () => {
     setBusy(true); setErr("");
     const r = await post(slug, "buy", { itemKey: item.key, requestId });
     if (r.ok) return onDone(`Bought ${item.label} for ${fmt(item.price)} Tickets`);
-    setBusy(false); setErr(r.error);
+    setBusy(false); setErr(r.error); setStuck(r.needsAdmin);
   };
   return (
-    <Sheet title={`Buy ${item.label}`} onClose={onClose}>
+    <Sheet title={`Buy ${item.label}`} onClose={() => { if (stuck) onStuckClose(); else onClose(); }}>
       <dl className="store-sum">
         <div><dt>Price</dt><dd>{fmt(item.price)} Tickets</dd></div>
         {balance != null && <div><dt>Your Tickets</dt><dd>{fmt(balance)} → {fmt(balance - item.price)}</dd></div>}
@@ -157,8 +159,8 @@ function BuyDialog({ slug, item, balance, onClose, onDone }: { slug: string; ite
       <p className="muted small">The Tickets come out of your UnbelievaBoat balance and the item goes in your inventory. You can use it any time within the limits.</p>
       <Problems error={err} errors={[]} />
       <div className="store-actions">
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Buying…" : `Buy for ${fmt(item.price)}`}</button>
-        <button type="button" className="btn btn-quiet" disabled={busy} onClick={onClose}>Cancel</button>
+        {!stuck && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Buying…" : `Buy for ${fmt(item.price)}`}</button>}
+        <button type="button" className={stuck ? "btn btn-primary" : "btn btn-quiet"} disabled={busy} onClick={stuck ? onStuckClose : onClose}>{stuck ? "Close" : "Cancel"}</button>
       </div>
     </Sheet>
   );
@@ -167,7 +169,7 @@ function BuyDialog({ slug, item, balance, onClose, onDone }: { slug: string; ite
 type Row = { attr: string; pts: string };
 type Pick = { id: string; rows: Row[] };
 
-function UseDialog({ slug, held, view, onClose, onDone }: { slug: string; held: HeldView; view: StoreView; onClose: () => void; onDone: (t: string) => void }) {
+function UseDialog({ slug, held, view, onClose, onStuckClose, onDone }: { slug: string; held: HeldView; view: StoreView; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
   const [requestId] = useState(newId);
   const kind = kindOfUse(held.key);
   const ota = isOtaKey(held.key) ? OTA_RULES[held.key] : null;
@@ -181,6 +183,7 @@ function UseDialog({ slug, held, view, onClose, onDone }: { slug: string; held: 
   const [stage, setStage] = useState<"form" | "review">("form");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState({ error: "", errors: [] as string[] });
+  const [stuck, setStuck] = useState(false); // an admin must look at this one: it can't be sent again
 
   const request = {
     players: picks.filter((p) => p.id).map((p) => ({ id: Number(p.id), ...(ota ? { add: addOf(p.rows) } : {}) })),
@@ -195,12 +198,17 @@ function UseDialog({ slug, held, view, onClose, onDone }: { slug: string; held: 
     setBusy(true); setErr({ error: "", errors: [] });
     const r = await post(slug, "use", { ubItemId: held.itemId, requestId, ...request });
     if (r.ok) return onDone(`${held.label} used. An admin will apply it in Madden.`);
-    setBusy(false); setErr({ error: r.error, errors: r.errors }); setStage("form");
+    setBusy(false); setErr({ error: r.error, errors: r.errors }); setStuck(r.needsAdmin); setStage("form");
   };
 
   return (
-    <Sheet title={`Use ${held.label}`} onClose={onClose}>
-      {stage === "form" ? (
+    <Sheet title={`Use ${held.label}`} onClose={() => { if (stuck) onStuckClose(); else onClose(); }}>
+      {stuck ? (
+        <>
+          <Problems error={err.error} errors={[]} />
+          <div className="store-actions"><button type="button" className="btn btn-primary" onClick={onStuckClose}>Close</button></div>
+        </>
+      ) : stage === "form" ? (
         <>
           {ota && (
             <p className="muted small">
