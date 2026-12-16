@@ -3,10 +3,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
-import { buildStoreInfo, devCapText, guideText, infoHashes, INFO_PARTS, partText } from "../src/lib/store/info";
-import { DEFAULT_SEASON_STARTS, EARLY_BUY_DAYS, ITEMS } from "../src/lib/store/items";
+import { buildStoreInfo, devCapText, guideText, infoHashes, INFO_PARTS, INFO_VERSION, partText } from "../src/lib/store/info";
+import { DEFAULT_SEASON_STARTS, ITEM_BY_KEY, ITEMS } from "../src/lib/store/items";
 import { OTA_ATTRIBUTES, OTA_EXCLUDED, OTA_RULES, OTA_SEASON_CAPS } from "../src/lib/store/rules";
-import { infoDue, syncStoreInfo, type InfoDeps, type InfoState } from "../src/lib/discord/storeInfo";
+import { infoDue, syncGuideStep, syncStoreInfo, type InfoDeps, type InfoState } from "../src/lib/discord/storeInfo";
 import { storeInfoLayout, renderStoreInfo } from "../src/lib/discord/storeInfoImage";
 import type { FileUpload } from "../src/lib/discord/api";
 
@@ -77,9 +77,10 @@ test("the ratings grid: the 40 allowed codes with names, and the seven that are 
 
 test("the text rules carry the numbers and links; links are wrapped in <> so they don't unfurl", () => {
   const t = guideText(links);
-  assert.match(t, new RegExp(`up to ${EARLY_BUY_DAYS} days before a season starts`));
-  assert.match(t, /judged on \*\*uses\*\*/);
-  assert.match(t, /start day count for the previous season/);
+  assert.match(t, /Limits count \*\*uses\*\*, not purchases: they are judged when an item is used, so buying early and holding it is fine/);
+  assert.match(t, /A use on a season's start day counts for the previous season while that season still has room under its limit/);
+  assert.match(t, /Amnesty is 1 per cycle: you can't buy a second one while you hold one or have already used one this cycle/);
+  assert.ok(!/days before/.test(t) && !/bought up to/.test(t), "no early-buy rule: it only decides which season a purchase is charted in");
   assert.match(t, /<https:\/\/site\.test\/l\/tst\/store>/);
   assert.match(t, /<https:\/\/site\.test\/l\/tst\/archetypes>/);
   assert.match(t, /`\/store buy`, `\/store use` and `\/store inventory`/);
@@ -88,6 +89,14 @@ test("the text rules carry the numbers and links; links are wrapped in <> so the
   assert.ok(t.length < 2000);
   assert.match(guideText({ base: "https://site.test", slug: "tst" }), /#store-tracker shows/);
   for (const p of INFO_PARTS) assert.ok(partText(p, buildStoreInfo(3), links).length > 20 && partText(p, buildStoreInfo(3), links).length < 2000, p);
+});
+
+test("what the custom items do is the items' own description, written once in items.ts", () => {
+  const rows = buildStoreInfo(3).groups.flatMap((g) => g.items);
+  for (const k of ["rookie_name", "throwing_motion", "long_snapper", "amnesty"]) {
+    assert.ok(ITEM_BY_KEY.get(k)!.description, k);
+    assert.equal(rows.find((r) => r.key === k)!.effect, ITEM_BY_KEY.get(k)!.description);
+  }
 });
 
 test("hashes: the season changes the catalog's limits and the OTA card, nothing else; a league name or a price changes what shows it", () => {
@@ -109,6 +118,13 @@ test("hashes: the season changes the catalog's limits and the OTA card, nothing 
   const priced = infoHashes(info, "A", links);
   assert.notEqual(priced[0], a[0]);
   assert.equal(priced[1], a[1]);
+});
+
+test("the guide version is in every post's hash: bumping it edits every post once", () => {
+  const info = buildStoreInfo(3);
+  const now = infoHashes(info, "A", links), explicit = infoHashes(info, "A", links, INFO_VERSION), next = infoHashes(info, "A", links, INFO_VERSION + 1);
+  assert.deepEqual(now, explicit);
+  for (let i = 0; i < INFO_PARTS.length; i++) assert.notEqual(next[i], now[i], INFO_PARTS[i]);
 });
 
 // ---------- posting and editing ----------
@@ -193,10 +209,112 @@ test("a picture that can't be drawn is posted as text, and an edit clears the ol
   await syncStoreInfo(st, LG, S3, f.deps);
   assert.ok(f.calls.every((c) => !c.files));
   assert.match(String(f.calls[1].body!.content), /OTA rules/);
-  st.infoHashes![0] = "stale";
+  // its picture isn't done: it waits out the hour, then goes up again as an edit (clearing nothing it doesn't have)
+  assert.ok(st.infoRetryAt);
   const g = fakeDeps({ noPicture: true });
-  await syncStoreInfo(st, LG, S3, g.deps);
+  const later = new Date(S3.getTime() + 61 * 60_000);
+  await syncStoreInfo(st, LG, later, g.deps);
+  assert.deepEqual(g.calls.map((c) => c.method), ["PATCH", "PATCH", "PATCH"], "the three pictures are tried again, by their message ids");
   assert.deepEqual(g.calls[0].body!.attachments, []);
+});
+
+test("a picture that can't be drawn or uploaded: text goes up but the part is not marked done; it is retried after the hour and then settles", async () => {
+  const st = fresh();
+  const f = fakeDeps({ noPicture: true });
+  const r = await syncStoreInfo(st, LG, S3, f.deps);
+  assert.match(r.notes.join(" "), /as text/);
+  assert.deepEqual(st.infoMessageIds, ["m1", "m2", "m3", "m4"], "all four are up (three as text)");
+  assert.deepEqual(st.infoHashes!.slice(0, 3), ["", "", ""], "not saved as done");
+  assert.notEqual(st.infoHashes![3], "", "the text rules are done");
+  assert.ok(st.infoRetryAt, "an hour's wait");
+  assert.equal(infoDue(st, LG, new Date(S3.getTime() + 30 * 60_000), "https://site.test"), false, "no waking the cron meanwhile");
+  const later = new Date(S3.getTime() + 61 * 60_000);
+  assert.equal(infoDue(st, LG, later, "https://site.test"), true);
+  const g = fakeDeps(); // the picture works now
+  await syncStoreInfo(st, LG, later, g.deps);
+  assert.deepEqual(g.calls.map((c) => c.method), ["PATCH", "PATCH", "PATCH"]);
+  assert.ok(g.calls.every((c) => c.files?.length === 1));
+  assert.equal(st.infoRetryAt, undefined);
+  assert.equal(infoDue(st, LG, later, "https://site.test"), false);
+  // an upload Discord refused (the text version went out instead) counts the same way
+  const u = fresh();
+  const linked: InfoDeps = { ...fakeDeps().deps, send: async (m, p, b) => ({ ok: true, status: 200, data: m === "POST" ? { id: "x" + p.length + Math.random() } : {}, linked: Boolean((b as { content?: string })?.content?.startsWith("**Store catalog")) }) };
+  await syncStoreInfo(u, LG, S3, linked);
+  assert.equal(u.infoHashes![0], "");
+  assert.ok(u.infoHashes![1]);
+  assert.ok(u.infoRetryAt);
+});
+
+test("the message ids are saved right after each post, so a killed run can't leave posts nobody remembers", async () => {
+  const st = fresh();
+  const seen: string[][] = [];
+  const f = fakeDeps();
+  await syncStoreInfo(st, LG, S3, f.deps, { persist: async () => { seen.push([...(st.infoMessageIds || [])]); } });
+  assert.deepEqual(seen, [["m1"], ["m1", "m2"], ["m1", "m2", "m3"], ["m1", "m2", "m3", "m4"]], "one save per post, each holding every id so far");
+  // the run dies after the second post: what was saved is what a later run continues from, with no duplicates
+  const dying = fresh();
+  const saved: InfoState[] = [];
+  const g = fakeDeps();
+  const died = await syncStoreInfo(dying, LG, S3, g.deps, { persist: async () => { saved.push(JSON.parse(JSON.stringify(dying))); if (saved.length === 2) throw new Error("killed"); } });
+  assert.match(died.notes.join(" "), /killed/, "the run stopped at the second save");
+  assert.equal(g.calls.length, 2);
+  const after = saved[1];
+  assert.deepEqual(after.infoMessageIds, ["m1", "m2"]);
+  const h = fakeDeps({ prefix: "n" });
+  await syncStoreInfo(after, LG, new Date(S3.getTime() + 2 * 3_600_000), h.deps);
+  assert.deepEqual(h.calls.map((c) => c.method), ["POST", "POST"], "only the two missing posts");
+  assert.deepEqual(after.infoMessageIds, ["m1", "m2", "n1", "n2"]);
+});
+
+test("after the cron's deadline no new post is started; the rest is left for the next run", async () => {
+  const f = fakeDeps();
+  await syncStoreInfo(fresh(), LG, S3, f.deps, { deadline: Date.now() + 60_000 });
+  assert.equal(f.calls.length, 4, "with time, everything goes up");
+  // already out of time: nothing is sent, and there is no hour's wait (the next run goes on)
+  const st2 = fresh();
+  const g = fakeDeps();
+  const late = await syncStoreInfo(st2, LG, S3, g.deps, { deadline: Date.now() - 1 });
+  assert.equal(g.calls.length, 0);
+  assert.match(late.notes.join(" "), /out of time/);
+  assert.equal(st2.infoRetryAt, undefined);
+  assert.equal(infoDue(st2, LG, S3, "https://site.test"), true);
+  // the time runs out while the second picture is drawn: two posts are up, the others wait
+  const st3 = fresh();
+  const h = fakeDeps();
+  const deadline = Date.now() + 300;
+  let draws = 0;
+  const slow: InfoDeps = { ...h.deps, draw: async (...a) => { if (++draws === 2) while (Date.now() <= deadline) await new Promise((r) => setTimeout(r, 20)); return h.deps.draw(...a); } };
+  const r3 = await syncStoreInfo(st3, LG, S3, slow, { deadline });
+  assert.deepEqual(h.calls.map((c) => c.method), ["POST", "POST"]);
+  assert.deepEqual(st3.infoMessageIds, ["m1", "m2"]);
+  assert.match(r3.notes.join(" "), /out of time, the rest next run/);
+  assert.equal(st3.infoRetryAt, undefined);
+  const next = fakeDeps({ prefix: "n" });
+  await syncStoreInfo(st3, LG, S3, next.deps);
+  assert.deepEqual(next.calls.map((c) => c.method), ["POST", "POST"], "the next run does the other two");
+  assert.deepEqual(st3.infoMessageIds, ["m1", "m2", "n1", "n2"]);
+});
+
+test("the guide step runs and saves on its own (no store_purchases table needed), and an hour's wait is saved so the cron isn't woken", async () => {
+  const st = fresh();
+  let saves = 0;
+  const f = fakeDeps();
+  const notes = await syncGuideStep(st, LG, S3, async () => { saves++; }, undefined, f.deps);
+  assert.equal(f.calls.length, 4);
+  assert.ok(saves >= 4, "saved after each post");
+  assert.match(notes.join(" "), /store guide: /);
+  assert.equal(infoDue(st, LG, S3, "https://site.test"), false, "nothing left to wake the cron for");
+  // the channel refuses: a note, the retry time saved, and the cron stays quiet for the hour
+  const bad = fresh();
+  let badSaved = 0;
+  const refuse = fakeDeps({ fail: () => ({ ok: false, status: 403 }) });
+  const n2 = await syncGuideStep(bad, LG, S3, async () => { badSaved++; }, undefined, refuse.deps);
+  assert.match(n2.join(" "), /couldn't post the catalog post in #store-guide/);
+  assert.ok(badSaved >= 1 && bad.infoRetryAt);
+  assert.equal(infoDue(bad, LG, new Date(S3.getTime() + 15 * 60_000), "https://site.test"), false);
+  // a save that fails is a note, not a throw
+  const broken = await syncGuideStep(fresh(), LG, S3, async () => { throw new Error("db down"); }, undefined, fakeDeps().deps);
+  assert.ok(Array.isArray(broken));
 });
 
 test("a failed post waits an hour before the next try, keeps what was posted, and never throws", async () => {

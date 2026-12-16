@@ -24,6 +24,8 @@ export type StoreItem = {
   prices?: { test: (n: string) => boolean; price: number | null }[];
   /** Does a (normalised) log name belong to this item? */
   test: (n: string) => boolean;
+  /** What it does, in a few words, for items whose effect is not a rule in the code (the store guide shows it). */
+  description?: string;
 };
 
 const has = (re: RegExp) => (n: string) => re.test(n);
@@ -48,12 +50,12 @@ export const ITEMS: StoreItem[] = [
   { key: "ol_ota", label: "OL-OTA", group: "training", price: 15_000, test: (n) => OL_OTA.test(n) && !XL.test(n) },
   { key: "ol_ota_xl", label: "OL-OTA-XL", group: "training", price: 18_000, test: (n) => OL_OTA.test(n) && XL.test(n) },
 
-  { key: "rookie_name", label: "Rookie Name", group: "customization", price: 8_000, test: (n) => /rook/.test(n) && /name/.test(n) },
-  { key: "throwing_motion", label: "Throwing Motion", group: "customization", price: 20_000, test: has(/throwing\s*motion/) },
-  { key: "long_snapper", label: "Long Snapper", group: "customization", price: 5_000, test: has(/long\s*snapper/) },
+  { key: "rookie_name", label: "Rookie Name", group: "customization", price: 8_000, description: "Rename an AutoGen rookie", test: (n) => /rook/.test(n) && /name/.test(n) },
+  { key: "throwing_motion", label: "Throwing Motion", group: "customization", price: 20_000, description: "Change a quarterback's throwing motion", test: has(/throwing\s*motion/) },
+  { key: "long_snapper", label: "Long Snapper", group: "customization", price: 5_000, description: "Long Snapper school", test: has(/long\s*snapper/) },
 
   // Every amnesty is one item (Nick, 2026-12-16): it used to be a "50% Amnesity Clause" at a lower price (not known now), later 100%.
-  { key: "amnesty", label: "Amnesty", group: "cap", price: 85_000, prices: [{ test: (n) => /50\s*%/.test(n), price: null }], test: (n) => /amnes/.test(n) },
+  { key: "amnesty", label: "Amnesty", group: "cap", price: 85_000, description: "Cap amnesty on one player", prices: [{ test: (n) => /50\s*%/.test(n), price: null }], test: (n) => /amnes/.test(n) },
 ];
 
 export const OTHER_KEY = "other";

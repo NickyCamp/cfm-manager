@@ -4,7 +4,7 @@
 // src/lib/discord/storeInfo.ts, which draws again only when a part's hash changes.
 import { createHash } from "node:crypto";
 import { BULKING_EFFECT, DEV_NAMES, DEV_RULES, STEROID_SHORT } from "./eligibility";
-import { DEV_CAP_ITEMS, EARLY_BUY_DAYS, GROUPS, ITEMS, ONE_PER_CYCLE, ONE_PER_SEASON, type GroupKey } from "./items";
+import { DEV_CAP_ITEMS, GROUPS, ITEM_BY_KEY, ITEMS, ONE_PER_CYCLE, ONE_PER_SEASON, type GroupKey } from "./items";
 import { CYCLE_LIMIT, OL_POSITIONS, OTA_ATTRIBUTES, OTA_EXCLUDED, OTA_MAX_PLAYERS, OTA_RULES, OTA_SEASON_CAPS, seasonGroups, type OtaKey } from "./rules";
 
 /** The posts in #store-guide, top to bottom: three pictures and the text rules. */
@@ -29,13 +29,7 @@ export type StoreInfo = {
 /** "S3: 3 per season": the SS/XF dev upgrades' limit is the season's number. */
 export const devCapText = (season: number): string => (season >= 1 ? `S${season}: ${seasonGroups(season).find((g) => g.keys === DEV_CAP_ITEMS)?.limit ?? season} per season` : "Season number per season");
 
-/** What each item does, in a few words (the numbers come from the rules). Dev upgrades say from and to. */
-const CUSTOM_EFFECT: Record<string, string> = {
-  rookie_name: "Rename an AutoGen rookie",
-  throwing_motion: "Change a quarterback's throwing motion",
-  long_snapper: "Long Snapper school",
-  amnesty: "Cap amnesty on one player",
-};
+/** What each item does, in a few words (the numbers come from the rules; the rest is the item's own `description`). Dev upgrades say from and to. */
 function effectOf(key: string): string {
   const dev = DEV_RULES[key];
   if (dev) return `${DEV_NAMES[dev.from]} to ${DEV_NAMES[dev.to]}`;
@@ -43,7 +37,7 @@ function effectOf(key: string): string {
   if (key === "steroid") return Object.values(STEROID_SHORT).join(" or ");
   const ota = OTA_RULES[key as OtaKey];
   if (ota) return `${ota.points} rating points${ota.perAttribute == null ? ", no cap per rating" : `, up to +${ota.perAttribute} each`}`;
-  return CUSTOM_EFFECT[key] ?? "";
+  return ITEM_BY_KEY.get(key)?.description ?? "";
 }
 
 function limitOf(key: string, season: number): InfoLimit {
@@ -82,9 +76,9 @@ export function guideText(l: GuideLinks): string {
   const ch = (id: string | undefined, name: string) => (id ? `<#${id}>` : `#${name}`);
   return [
     "**How the limits work**",
-    "• Limits are judged on **uses**, not purchases: buying early and holding an item is fine.",
-    `• A limited item bought up to ${EARLY_BUY_DAYS} days before a season starts that would go over the old season's limit counts for the new season.`,
-    "• Purchases and uses on a season's start day count for the previous season while it has room under the limit.",
+    "• Limits count **uses**, not purchases: they are judged when an item is used, so buying early and holding it is fine.",
+    "• A use on a season's start day counts for the previous season while that season still has room under its limit.",
+    "• Amnesty is 1 per cycle: you can't buy a second one while you hold one or have already used one this cycle.",
     "",
     "**Buying and using**",
     `• On the site: the Store page ${site}. OTAs are best done in the archetype calculator ${calc} (tick Store rules).`,
@@ -94,19 +88,25 @@ export function guideText(l: GuideLinks): string {
   ].join("\n");
 }
 
+/**
+ * Bump this when the guide's layout or wording changes in a way the data doesn't show (a picture drawn differently, a text fixed):
+ * it is part of every post's hash, so every post is edited once on the next run and the fix reaches Discord.
+ */
+export const INFO_VERSION = 2;
+
 const sha = (x: unknown) => createHash("sha1").update(JSON.stringify(x)).digest("hex").slice(0, 16);
 
 /**
  * One hash per post, over exactly what it shows (so the season changing redraws the catalog's limits and the OTA card, not the rest).
  * Nothing is drawn or sent when these equal the saved ones.
  */
-export function infoHashes(info: StoreInfo, leagueName: string, links: GuideLinks): string[] {
+export function infoHashes(info: StoreInfo, leagueName: string, links: GuideLinks, version: number = INFO_VERSION): string[] {
   const { groups, ota, otaMaxPlayers, olPositions, caps, allowed, excluded, season } = info;
   return [
-    sha({ leagueName, season, groups }),
-    sha({ leagueName, season, ota, otaMaxPlayers, olPositions, caps }),
-    sha({ leagueName, allowed, excluded }),
-    sha({ text: guideText(links) }),
+    sha({ version, leagueName, season, groups }),
+    sha({ version, leagueName, season, ota, otaMaxPlayers, olPositions, caps }),
+    sha({ version, leagueName, allowed, excluded }),
+    sha({ version, text: guideText(links) }),
   ];
 }
 

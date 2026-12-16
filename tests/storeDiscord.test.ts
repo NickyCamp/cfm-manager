@@ -495,8 +495,8 @@ test("the item box keeps what you hold for a short while; Confirm and /store use
   assert.equal(f.calls.held, 2, "/store use asks UnbelievaBoat itself");
 });
 
-test("an adopted channel (found by name) is moved but its permissions are left alone; one we made or know is locked", async () => {
-  const start: Chan[] = [...SERVER, { id: "20", name: "Store", type: 4 }, { id: "30", name: "store-purchases", type: 0, parent_id: "15" }];
+test("an adopted channel (found by name beside the audit log) is moved but its permissions are left alone; one we made or know is locked", async () => {
+  const start: Chan[] = [...SERVER, { id: "20", name: "Store", type: 4 }, { id: "30", name: "store-purchases", type: 0, parent_id: "10" }];
   const f = fakeDiscord(start);
   const audit = f.chans.find((c) => c.id === "11")!;
   const r = await placeStoreChannels(GUILD, f.chans, { audit }, f.deps); // no saved ids: both found by name
@@ -518,6 +518,33 @@ test("an adopted channel (found by name) is moved but its permissions are left a
   assert.ok(g.calls.some((c) => c.path === "/channels/12" && c.body && "permission_overwrites" in c.body), "our #store-tracker is locked");
   assert.ok(g.calls.some((c) => c.method === "POST" && c.body?.name === "store-purchases" && c.body.permission_overwrites), "a channel we make is locked");
   assert.deepEqual(mine.adoptedIds, []);
+});
+
+test("#store-tracker and #store-purchases are adopted by name only in the Store category or the audit log's category; elsewhere only a saved id counts", async () => {
+  // found by name in some other place: left alone, new ones are made
+  const other: Chan[] = [{ id: "10", name: "Economy", type: 4, position: 0 }, { id: "11", name: "store-audit-log", type: 0, parent_id: "10", position: 1 },
+    { id: "16", name: "Elsewhere", type: 4, position: 2 },
+    { id: "31", name: "store-tracker", type: 0, parent_id: "16", position: 3 }, { id: "32", name: "store-purchases", type: 0, parent_id: "16", position: 4 }, { id: "33", name: "store-purchases", type: 0, position: 5 }];
+  const f = fakeDiscord([...other, { id: "20", name: "Store", type: 4 }]);
+  const r = await placeStoreChannels(GUILD, f.chans, { audit: f.chans.find((c) => c.id === "11")! }, f.deps);
+  assert.ok(r.ok);
+  assert.ok(!["31", "32", "33"].includes(r.trackerId) && !["31", "32", "33"].includes(r.purchasesId), "new ones were made");
+  assert.ok(!f.calls.some((c) => ["/channels/31", "/channels/32", "/channels/33"].includes(c.path)), "the others were not moved, locked or changed");
+  assert.deepEqual(r.adoptedIds, []);
+  assert.equal(f.calls.filter((c) => c.method === "POST" && /^store-(tracker|purchases)$/.test(String(c.body?.name))).length, 2);
+  // a saved id is ours wherever it is
+  const g = fakeDiscord([...other, { id: "20", name: "Store", type: 4 }]);
+  const kept = await placeStoreChannels(GUILD, g.chans, { audit: g.chans.find((c) => c.id === "11")!, trackerId: "31", purchasesId: "32" }, g.deps);
+  assert.ok(kept.ok);
+  assert.equal(kept.trackerId, "31");
+  assert.equal(kept.purchasesId, "32");
+  assert.equal(g.chans.find((c) => c.id === "31")!.parent_id, "20");
+  assert.equal(g.chans.find((c) => c.id === "33")!.parent_id ?? null, null, "the one with the same name and no saved id stays where it was");
+  // already inside the Store category: adopted by name
+  const h = fakeDiscord([...other, { id: "20", name: "Store", type: 4 }, { id: "34", name: "store-purchases", type: 0, parent_id: "20", position: 7 }]);
+  const inCat = await placeStoreChannels(GUILD, h.chans, { audit: h.chans.find((c) => c.id === "11")! }, h.deps);
+  assert.ok(inCat.ok);
+  assert.equal(inCat.purchasesId, "34");
 });
 
 test("/store use refuses an ineligible use up front, before Confirm", async () => {
