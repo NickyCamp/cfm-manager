@@ -66,6 +66,10 @@ export const ONE_PER_SEASON = ["bulking", "steroid"];
 /** Items limited to 1 across the whole cycle (every season), any variant of the item. */
 export const ONE_PER_CYCLE = ["amnesty"];
 
+/** A limited item (Bulking Diet, Steroid, SS/XF dev upgrade) bought this many days or fewer before the next season starts, that would
+ *  put the member over the season's limit, is counted in the next season instead (people buy early to use next season; Nick, 2026-12-16). */
+export const EARLY_BUY_DAYS = 3;
+
 /** Where each season starts (UTC midnight; the league's local date). Index 0 = season 1. Saved per league in settings.storeTracker. */
 export const DEFAULT_SEASON_STARTS = ["2026-08-14T00:00:00.000Z", "2026-09-29T00:00:00.000Z", "2026-11-15T00:00:00.000Z"];
 

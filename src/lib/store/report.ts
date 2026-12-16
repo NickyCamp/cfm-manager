@@ -1,5 +1,5 @@
 // Season reports from the counted purchases (pure). The Discord chart draws one; a site admin page can use the same function.
-import { DEV_CAP_ITEMS, ITEMS, ONE_PER_CYCLE, ONE_PER_SEASON, OTHER_KEY, ITEM_BY_KEY } from "./items";
+import { DEV_CAP_ITEMS, EARLY_BUY_DAYS, ITEMS, ONE_PER_CYCLE, ONE_PER_SEASON, OTHER_KEY, ITEM_BY_KEY } from "./items";
 
 /** A stored purchase (a store_purchases row, camelCased). */
 export type StoredPurchase = { discordUserId: string; itemKey: string; rawName: string; qty: number; amount: number; priceMismatch: boolean; boughtAt: string };
@@ -31,7 +31,12 @@ export type Report = {
   /** Lines whose amount didn't fit the price (counted as 1). */
   mismatches: { name: string; item: string; amount: number }[];
   purchaseCount: number;
+  /** Purchases counted in this season though bought before its start (early buys over the previous season's limit). */
+  moved: { name: string; item: string; qty: number; daysEarly: number; fromSeason: number }[];
 };
+
+/** A purchase with the season it counts in (usually the one it was bought in). */
+export type Placed = StoredPurchase & { season: number; movedFrom?: number };
 
 /** The season a time belongs to: the latest whose start is at or before it (1-based). 0 = before season 1. */
 export function seasonOf(at: string | number | Date, starts: string[]): number {
@@ -41,11 +46,43 @@ export function seasonOf(at: string | number | Date, starts: string[]): number {
   return n;
 }
 
+const DAY = 86_400_000;
+
+/**
+ * The season each purchase counts in. A limited item (Bulking Diet, Steroid, SS/XF dev upgrades) that would put a member over the
+ * season's limit and was bought within EARLY_BUY_DAYS before the next season's start (when that start is known) counts in the next
+ * season instead, against its limit. Only the units that break the limit move; earlier purchases stay. Seasons are done in order,
+ * so a moved purchase counts toward the next season's limit like any other.
+ */
+export function placePurchases(starts: string[], purchases: StoredPurchase[]): Placed[] {
+  const out: Placed[] = purchases.map((p) => ({ ...p, season: seasonOf(p.boughtAt, starts) })).filter((p) => p.season >= 1)
+    .sort((a, b) => Date.parse(a.boughtAt) - Date.parse(b.boughtAt));
+  for (let s = 1; s < starts.length; s++) {
+    const next = Date.parse(starts[s]), from = next - EARLY_BUY_DAYS * DAY;
+    const groups: { keys: string[]; limit: number }[] = [...ONE_PER_SEASON.map((k) => ({ keys: [k], limit: 1 })), { keys: DEV_CAP_ITEMS, limit: s }];
+    const users = new Set(out.filter((p) => p.season === s).map((p) => p.discordUserId));
+    for (const user of users) for (const g of groups) {
+      const mine = out.filter((p) => p.season === s && p.discordUserId === user && g.keys.includes(p.itemKey)).sort((a, b) => Date.parse(a.boughtAt) - Date.parse(b.boughtAt));
+      let used = 0;
+      for (const p of mine) {
+        const room = Math.max(0, g.limit - used);
+        const t = Date.parse(p.boughtAt);
+        if (p.qty <= room || p.movedFrom != null || t < from || t >= next) { used += p.qty; continue; }
+        const over = p.qty - room, amountOver = Math.round(p.amount * over / p.qty);
+        used += room;
+        if (room > 0) { out.push({ ...p, season: s + 1, movedFrom: s, qty: over, amount: amountOver }); p.qty = room; p.amount -= amountOver; }
+        else { p.season = s + 1; p.movedFrom = s; }
+      }
+    }
+  }
+  return out;
+}
+
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
 /** Counts for season `season` (1-based), with the rule flags. `purchases` must be every purchase of the league (the cycle rule looks at all seasons up to this one). */
 export function buildReport(season: number, starts: string[], purchases: StoredPurchase[], members: Member[]): Report {
-  const mine = purchases.filter((p) => seasonOf(p.boughtAt, starts) === season);
+  const mine = placePurchases(starts, purchases).filter((p) => p.season === season);
   const through = purchases.filter((p) => { const s = seasonOf(p.boughtAt, starts); return s >= 1 && s <= season; });
   const rows = new Map<string, ReportRow>();
   const row = (id: string, name?: string, team?: string): ReportRow => {
@@ -56,7 +93,9 @@ export function buildReport(season: number, starts: string[], purchases: StoredP
   for (const m of members) row(m.discordId, m.name, m.teamAbbr);
   const other = new Map<string, number>();
   const mismatches: Report["mismatches"] = [];
+  const movedIn: { p: Placed }[] = [];
   for (const p of mine) {
+    if (p.movedFrom != null) movedIn.push({ p });
     const r = row(p.discordUserId);
     r.counts[p.itemKey] = (r.counts[p.itemKey] || 0) + p.qty;
     r.tickets += p.amount;
@@ -95,6 +134,10 @@ export function buildReport(season: number, starts: string[], purchases: StoredP
     season, rows: list, breaches,
     other: [...other].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, lines]) => ({ name, lines })),
     mismatches, purchaseCount: mine.length,
+    moved: movedIn.map(({ p }) => ({
+      name: label(rows.get(p.discordUserId)!), item: ITEM_BY_KEY.get(p.itemKey)?.label || "Other", qty: p.qty, fromSeason: p.movedFrom!,
+      daysEarly: Math.max(1, Math.ceil((Date.parse(starts[season - 1]) - Date.parse(p.boughtAt)) / DAY)),
+    })),
   };
 }
 

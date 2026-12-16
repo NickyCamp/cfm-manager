@@ -181,7 +181,12 @@ async function runTracker({ lg, st, data, syncedAt, now }: Ctx): Promise<string>
 
     const read = await readNew(lg, st, Date.now() + RUN_MS, persist);
     const dirty = new Set(st.dirty || []);
-    for (const p of read.fresh) { const s = seasonOf(p.boughtAt, st.seasonStarts); if (s >= 1) dirty.add(s); }
+    for (const p of read.fresh) {
+      const s = seasonOf(p.boughtAt, st.seasonStarts);
+      if (s < 1) continue;
+      dirty.add(s);
+      if (st.seasonStarts[s]) dirty.add(s + 1); // an early buy over the limit may count in the next season (placePurchases)
+    }
     st.dirty = [...dirty];
     if (read.fresh.length) notes.push(`${read.fresh.length} new purchase${read.fresh.length === 1 ? "" : "s"}`);
 

@@ -3,11 +3,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
-import { DEFAULT_SEASON_STARTS, ITEMS, ITEM_BY_KEY } from "../src/lib/store/items";
+import { DEFAULT_SEASON_STARTS, EARLY_BUY_DAYS, ITEMS, ITEM_BY_KEY } from "../src/lib/store/items";
 import { matchItem, maxSnowflake, parsePurchase, quantityOf, snowflakeAt, type LogMessage } from "../src/lib/store/parse";
-import { buildReport, seasonOf, type StoredPurchase } from "../src/lib/store/report";
+import { buildReport, placePurchases, seasonOf, type StoredPurchase } from "../src/lib/store/report";
 import { isMissingTable } from "../src/lib/store/db";
 import { _test as tracker } from "../src/lib/discord/storeTracker";
+import { footerLines } from "../src/lib/discord/storeTrackerImage";
+const footerLinesFor = (r: ReturnType<typeof buildReport>) => footerLines(r, 400).map((l) => l.text);
 
 (globalThis as { React?: unknown }).React = React; // the picture files use the automatic JSX runtime (see pictureAttachments.test.ts)
 
@@ -246,6 +248,82 @@ test("/storetracker's channel lock: the category's permissions stay, posting is 
   assert.ok(BigInt(of(adminRole).allow) & VIEW, "admins still see it");
   assert.equal(BigInt(of(adminRole).allow) & SEND, BigInt(0), "admins can't post");
   assert.ok(BigInt(of(bot).allow) & SEND, "the bot posts");
+});
+
+// ---------- early buys for the next season ----------
+/** A purchase `days` before season `next` starts (next is 2 or 3: a known next start). */
+const early = (key: string, next: number, days: number, o: { user?: string; qty?: number } = {}): StoredPurchase =>
+  ({ discordUserId: o.user || USER, itemKey: key, rawName: key, qty: o.qty ?? 1, amount: (ITEM_BY_KEY.get(key)?.price || 1000) * (o.qty ?? 1), priceMismatch: false, boughtAt: new Date(Date.parse(S[next - 1]) - days * 86_400_000).toISOString() });
+
+test("early buys: the window is a named constant of 3 days", () => assert.equal(EARLY_BUY_DAYS, 3));
+
+test("early buys: an over-limit purchase within 3 days before the next season counts in the next season, listed in its footer", () => {
+  // season 2: a Bulking Diet mid-season, then a second one 2 days before season 3
+  const ps = [bought("bulking", 2, 1, { d: 10 }), early("bulking", 3, 2)];
+  const s2 = buildReport(2, S, ps, [{ discordId: USER, name: "Jordan" }]);
+  assert.equal(rowOf(s2).counts.bulking, 1);
+  assert.deepEqual(rowOf(s2).over, []);
+  assert.equal(s2.breaches.length, 0);
+  const s3 = buildReport(3, S, ps, [{ discordId: USER, name: "Jordan" }]);
+  assert.equal(rowOf(s3).counts.bulking, 1);
+  assert.equal(rowOf(s3).tickets, 6000);
+  assert.deepEqual(s3.moved, [{ name: "Jordan", item: "Bulking Diet", qty: 1, daysEarly: 2, fromSeason: 2 }]);
+  const lines = footerLinesFor(s3);
+  assert.ok(lines.includes("Counted from season 2 (bought 2 days before season 3): Jordan Bulking Diet x1"), lines.join("|"));
+});
+
+test("early buys: an over-limit purchase 4 days before the next season stays in its season, red", () => {
+  const ps = [bought("steroid", 2, 1, { d: 10 }), early("steroid", 3, 4)];
+  const s2 = buildReport(2, S, ps, []);
+  assert.equal(rowOf(s2).counts.steroid, 2);
+  assert.deepEqual(rowOf(s2).over, ["steroid"]);
+  assert.equal(s2.breaches.length, 1);
+  assert.equal(buildReport(3, S, ps, []).moved.length, 0);
+});
+
+test("early buys: a purchase within the limit 1 day before the next season stays", () => {
+  const s2 = buildReport(2, S, [early("steroid", 3, 1)], []);
+  assert.equal(rowOf(s2).counts.steroid, 1);
+  assert.equal(s2.breaches.length, 0);
+  const s3 = buildReport(3, S, [early("steroid", 3, 1)], []);
+  assert.equal(s3.moved.length, 0);
+  assert.equal(s3.rows.length, 0);
+});
+
+test("early buys: only the units that break the limit move, and the earliest stay (time order)", () => {
+  // season 1 allows 1 SS/XF: one mid-season stays; two bought 2 days and 1 day before season 2 both move
+  const ps = [early("ssxf", 2, 1), bought("sss", 1, 1, { d: 5 }), early("ssxf_qb", 2, 2)];
+  const placed = placePurchases(S, ps);
+  assert.deepEqual(placed.filter((p) => p.season === 1).map((p) => p.itemKey), ["sss"]);
+  assert.deepEqual(placed.filter((p) => p.season === 2).map((p) => p.itemKey).sort(), ["ssxf", "ssxf_qb"]);
+  // a line of several units splits: season 2 allows 2; 3 units bought 2 days before season 3 after one earlier: 1 stays, 2 move
+  const q = placePurchases(S, [bought("sss", 2, 1, { d: 10 }), early("ssxf", 3, 2, { qty: 3 })]);
+  assert.equal(q.filter((p) => p.season === 2).reduce((a, p) => a + p.qty, 0), 2);
+  assert.equal(q.filter((p) => p.season === 3).reduce((a, p) => a + p.qty, 0), 2);
+  assert.equal(q.reduce((a, p) => a + p.amount, 0), 40_000 + 3 * 20_000, "Tickets are split, not lost");
+});
+
+test("early buys: a moved SS/XF upgrade counts against the next season's limit (1 higher)", () => {
+  // season 1: 1 mid-season + 1 early (moves to season 2). Season 2 allows 2: the moved one plus one more is fine, a third is flagged.
+  const base = [bought("sss", 1, 1, { d: 5 }), early("ssxf", 2, 2)];
+  const ok = buildReport(2, S, [...base, bought("ssxf_ol", 2, 1, { d: 10 })], []);
+  assert.deepEqual(rowOf(ok).over, []);
+  assert.equal(rowOf(ok).counts.ssxf, 1);
+  const bad = buildReport(2, S, [...base, bought("ssxf_ol", 2, 1, { d: 10 }), bought("sss_ol", 2, 1, { d: 12 })], []);
+  assert.equal(bad.breaches.length, 1);
+  assert.match(bad.breaches[0], /3 SS\/XF dev upgrades in season 2 \(max 2\)/);
+  // season 1 itself is clean
+  assert.equal(buildReport(1, S, base, []).breaches.length, 0);
+});
+
+test("early buys: with no next season known yet, a late over-limit purchase stays red; amnesty is never moved", () => {
+  const late = new Date(Date.parse(S[2]) + 40 * 86_400_000).toISOString();
+  const ps: StoredPurchase[] = [{ ...bought("steroid", 3, 1, { d: 5 }) }, { ...bought("steroid", 3, 1), boughtAt: late }];
+  const r = buildReport(3, S, ps, []);
+  assert.equal(r.breaches.length, 1);
+  const am = [bought("amnesty", 1, 1, { d: 5 }), early("amnesty", 2, 1)];
+  assert.equal(placePurchases(S, am).filter((p) => p.movedFrom != null).length, 0);
+  assert.equal(buildReport(1, S, am, []).breaches.length, 1, "both stay in season 1, flagged over the cycle");
 });
 
 // ---------- the chart ----------
