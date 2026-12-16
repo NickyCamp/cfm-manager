@@ -7,6 +7,9 @@ import { applyPending, checkUse, eligiblePlayers, kindOfUse, type PendingUse, ty
 import { buyBlock, limitRows, limitErrorForUse } from "../src/lib/store/limits";
 import { heldRows, isCarriedName, storeItemFor, type UbHeld, type UbItem } from "../src/lib/store/catalog";
 import { buyItem, httpStatus, oneAtATime, StoreUnavailable, consumeItem, type Deps, type PurchaseRow, type StoreDb, type UseRow } from "../src/lib/store/actions";
+import { acquireLock, LOCK_MS, type LockStore } from "../src/lib/store/locks";
+import { isSameOriginJson } from "../src/lib/store/csrf";
+import { cleanAdd } from "../src/lib/store/eligibility";
 import { PERMISSION_TEXT, UbError, makeUbPort, ubMessage, ubRequest, type UbPort } from "../src/lib/store/ub";
 import type { StoredPurchase, StoredUse } from "../src/lib/store/report";
 
@@ -268,17 +271,29 @@ class FakeUb implements UbPort {
   inv: UbHeld[];
   constructor(public cash: number, public items: UbItem[], inv: UbHeld[], public fault: Fault = () => undefined) { this.inv = inv.map((i) => ({ ...i })); }
   private step(op: string) { const n = (this.counts.get(op) || 0) + 1; this.counts.set(op, n); this.log.push(op); const e = this.fault(op, n); if (e) throw e; }
-  async balance() { this.step("balance"); return this.cash; }
+  staleBalance: number | undefined;
+  async balance() { this.step("balance"); return this.staleBalance ?? this.cash; }
   async adjust(_id: string, delta: number, reason: string) { this.log.push(`reason:${reason}`); this.step(`adjust${delta < 0 ? "-" : "+"}`); this.cash += delta; return this.cash; }
   async storeItems() { this.step("storeItems"); return this.items; }
   async inventory() { this.step("inventory"); return this.inv.map((i) => ({ ...i })); }
   async addItem(_id: string, itemId: string) { this.step("addItem"); const h = this.inv.find((i) => i.itemId === itemId); if (h) h.quantity++; else this.inv.push({ itemId, name: this.items.find((i) => i.id === itemId)!.name, quantity: 1 }); }
   async removeItem(_id: string, itemId: string, qty: number) { this.step("removeItem"); const h = this.inv.find((i) => i.itemId === itemId); if (h) h.quantity -= qty; }
 }
+/** An in-memory lock table with the same rules as store_locks: one row per member, taken over once it has expired. */
+class MemLocks implements LockStore {
+  rows = new Map<string, { request: string; expires: number }>();
+  async clearExpired(key: string, now: Date) { const r = this.rows.get(key); if (r && r.expires < now.getTime()) this.rows.delete(key); }
+  async insert(key: string, request: string, expiresAt: Date) { if (this.rows.has(key)) return "taken" as const; this.rows.set(key, { request, expires: expiresAt.getTime() }); return "ok" as const; }
+  async remove(key: string, request: string) { if (this.rows.get(key)?.request === request) this.rows.delete(key); }
+}
 class FakeDb implements StoreDb {
   purchaseRows: PurchaseRow[] = [];
   useRows: UseRow[] = [];
+  flags: { kind: string; id: string; note: string }[] = [];
+  locks = new MemLocks();
   down = false;
+  noLocks = false;
+  dropFails = false;
   constructor(public history: { purchases?: StoredPurchase[]; uses?: StoredUse[]; pending?: PendingUse[] } = {}) {}
   private check() { if (this.down) throw new StoreUnavailable("The store isn't ready yet (a database update hasn't been applied). Tell an admin."); }
   async purchases() { this.check(); return this.history.purchases || []; }
@@ -286,7 +301,18 @@ class FakeDb implements StoreDb {
   async pending() { this.check(); return this.history.pending || []; }
   async addPurchase(row: PurchaseRow) { this.check(); if (this.purchaseRows.some((r) => r.messageId === row.messageId)) return "duplicate" as const; this.purchaseRows.push(row); return "ok" as const; }
   async addUse(row: UseRow) { this.check(); if (this.useRows.some((r) => r.messageId === row.messageId)) return "duplicate" as const; this.useRows.push(row); return "ok" as const; }
-  async drop(kind: "purchase" | "use", id: string) { if (kind === "purchase") this.purchaseRows = this.purchaseRows.filter((r) => r.messageId !== id); else this.useRows = this.useRows.filter((r) => r.messageId !== id); }
+  async exists(kind: "purchase" | "use", id: string) { return (kind === "purchase" ? this.purchaseRows : this.useRows).some((r) => r.messageId === id); }
+  async drop(kind: "purchase" | "use", id: string) {
+    if (this.dropFails) return false;
+    if (kind === "purchase") this.purchaseRows = this.purchaseRows.filter((r) => r.messageId !== id); else this.useRows = this.useRows.filter((r) => r.messageId !== id);
+    return true;
+  }
+  async flag(kind: "purchase" | "use", id: string, note: string) { this.flags.push({ kind, id, note }); return true; }
+  async lock(discordId: string, requestId: string) {
+    if (this.noLocks) throw new StoreUnavailable("The store isn't ready yet (a database update hasn't been applied). Tell an admin.");
+    return acquireLock(this.locks, discordId, requestId, new Date());
+  }
+  async unlock(discordId: string, requestId: string) { await this.locks.remove(discordId, requestId); }
 }
 
 const STORE: UbItem[] = [
@@ -354,15 +380,59 @@ test("buy: adding the item is refused for permission after the charge: refunded,
   assert.equal(ub.cash, 20000);
 });
 
-test("buy: the refund fails too: the member is told not to retry, and the log has it", async () => {
+test("buy: the refund is refused too: the row is kept and flagged, the member is told not to retry", async () => {
   const logs: string[] = [];
-  const ub = new FakeUb(20000, STORE, [], (op) => (op === "addItem" ? new UbError(500, "server", "x") : op === "adjust+" ? new UbError(500, "server", "y") : undefined));
-  // the add "maybe went through" (500) but the inventory doesn't show it, so it counts as not added
+  const ub = new FakeUb(20000, STORE, [], (op) => (op === "addItem" ? new UbError(400, "client", "x") : op === "adjust+" ? new UbError(400, "client", "y") : undefined));
   const db = new FakeDb();
   const r = await buyItem(deps(ub, db, { log: (m) => logs.push(m) }), buyReq("ota"));
-  assert.ok(!r.ok && r.code === "refund_failed" && /tell an admin/i.test(r.error));
+  assert.ok(!r.ok && r.code === "refund_failed" && r.needsAdmin && /needs an admin/i.test(r.error) && r.error.includes(RID));
+  assert.equal(db.purchaseRows.length, 1, "the record is kept");
+  assert.equal(db.flags.length, 1);
+  assert.ok(logs.some((l) => /NEEDS AN ADMIN/.test(l) && l.includes(RID)));
+  // sending it again with the same request id finds the row: no second charge
+  const again = await buyItem(deps(ub, db), buyReq("ota"));
+  assert.ok(!again.ok && again.code === "duplicate");
+  assert.equal(ub.cash, 5000);
+});
+
+test("buy: a refund that times out is never sent twice (no double refund)", async () => {
+  // adding is refused; the refund lands but its answer is lost: the balance shows it, so it is done once
+  const ub = new FakeUb(20000, STORE, [], (op) => (op === "addItem" ? new UbError(400, "client", "x") : undefined));
+  const orig = ub.adjust.bind(ub);
+  ub.adjust = async (id, d, why) => { const out = await orig(id, d, why); if (d > 0) throw new UbError(0, "network", "timeout"); return out; };
+  const db = new FakeDb();
+  const r = await buyItem(deps(ub, db), buyReq("ota"));
+  assert.ok(!r.ok && r.code === "ub" && /given back/.test(r.error));
+  assert.equal(ub.cash, 20000, "refunded exactly once");
+  assert.equal(ub.counts.get("adjust+"), 1);
   assert.equal(db.purchaseRows.length, 0);
-  assert.ok(logs.some((l) => /refund for request/.test(l)));
+  // a refund that times out and isn't visible in the balance is unknown: not repeated, row kept and flagged
+  const ub2 = new FakeUb(20000, STORE, [], (op) => (op === "addItem" ? new UbError(400, "client", "x") : op === "adjust+" ? new UbError(500, "server", "y") : undefined));
+  const db2 = new FakeDb();
+  const r2 = await buyItem(deps(ub2, db2), buyReq("ota"));
+  assert.ok(!r2.ok && r2.code === "unconfirmed" && r2.needsAdmin);
+  assert.equal(ub2.counts.get("adjust+"), 1, "no second refund attempt");
+  assert.equal(db2.purchaseRows.length, 1);
+  assert.equal(db2.flags.length, 1);
+});
+
+test("buy: a charge that comes back negative is refunded and refused", async () => {
+  const ub = new FakeUb(10000, STORE, []);
+  ub.staleBalance = 20000; // the check saw 20,000; something else spent Tickets before the charge
+  const db = new FakeDb();
+  const r = await buyItem(deps(ub, db), buyReq("ota"));
+  assert.ok(!r.ok && r.code === "funds" && /given back/.test(r.error));
+  assert.equal(ub.cash, 10000);
+  assert.ok(!ub.log.includes("addItem"));
+  assert.equal(db.purchaseRows.length, 0);
+  // and when that refund can't be confirmed it is flagged, not guessed
+  const ub2 = new FakeUb(10000, STORE, [], (op) => (op === "adjust+" ? new UbError(400, "client", "no") : undefined));
+  ub2.staleBalance = 20000;
+  const db2 = new FakeDb();
+  const r2 = await buyItem(deps(ub2, db2), buyReq("ota"));
+  assert.ok(!r2.ok && r2.code === "refund_failed" && r2.needsAdmin);
+  assert.equal(db2.purchaseRows.length, 1);
+  assert.equal(db2.flags.length, 1);
 });
 
 test("buy: a timeout adding the item that did go through counts as bought", async () => {
@@ -376,22 +446,56 @@ test("buy: a timeout adding the item that did go through counts as bought", asyn
   assert.equal(db.purchaseRows.length, 1);
 });
 
-test("buy: a timeout on the charge is settled by looking at the balance", async () => {
-  // it went through
+test("buy: a timeout on the charge counts only when the balance is exactly before minus the price", async () => {
   const ub1 = new FakeUb(20000, STORE, []);
   const orig = ub1.adjust.bind(ub1);
   ub1.adjust = async (id, d, why) => { await orig(id, d, why).catch(() => undefined); throw new UbError(0, "network", "timeout"); };
   const r1 = await buyItem(deps(ub1, new FakeDb()), buyReq("ota"));
-  assert.ok(r1.ok, "the balance dropped, so the charge counts");
+  assert.ok(r1.ok, "the balance dropped by exactly the price, so the charge counts");
   assert.equal(ub1.inv.length, 1);
-  // it didn't
-  const ub2 = new FakeUb(20000, STORE, [], (op) => (op === "adjust-" ? new UbError(0, "network", "timeout") : undefined));
+});
+
+test("buy: unknown outcomes keep the record, flag it, and never refund or retry", async () => {
+  // the charge timed out and the balance didn't move: still unknown (the request may be in flight)
+  const ub = new FakeUb(20000, STORE, [], (op) => (op === "adjust-" ? new UbError(0, "network", "timeout") : undefined));
+  const db = new FakeDb();
+  const r = await buyItem(deps(ub, db), buyReq("ota"));
+  assert.ok(!r.ok && r.code === "unconfirmed" && r.needsAdmin && r.error.includes(RID));
+  assert.equal(db.purchaseRows.length, 1);
+  assert.equal(db.flags.length, 1);
+  assert.equal(ub.counts.get("adjust-"), 1);
+  assert.ok(!ub.log.includes("adjust+") && !ub.log.includes("addItem"));
+  assert.equal(httpStatus(r.code), 502);
+  // the balance can't be read after the timeout
+  const ub2 = new FakeUb(20000, STORE, [], (op, n) => (op === "adjust-" ? new UbError(0, "network", "timeout") : op === "balance" && n >= 2 ? new UbError(0, "network", "down") : undefined));
   const db2 = new FakeDb();
   const r2 = await buyItem(deps(ub2, db2), buyReq("ota"));
-  assert.ok(!r2.ok);
-  assert.equal(ub2.cash, 20000);
-  assert.equal(ub2.inv.length, 0, "no item without a charge");
-  assert.equal(db2.purchaseRows.length, 0);
+  assert.ok(!r2.ok && r2.code === "unconfirmed");
+  assert.equal(db2.purchaseRows.length, 1);
+  assert.match(db2.flags[0].note, /unreadable/);
+  // the charge landed, adding timed out and the inventory can't be read: no refund
+  const ub3 = new FakeUb(20000, STORE, [], (op, n) => (op === "addItem" ? new UbError(0, "network", "timeout") : op === "inventory" && n >= 2 ? new UbError(0, "network", "down") : undefined));
+  const db3 = new FakeDb();
+  const r3 = await buyItem(deps(ub3, db3), buyReq("ota"));
+  assert.ok(!r3.ok && r3.code === "unconfirmed" && r3.needsAdmin);
+  assert.equal(ub3.cash, 5000, "the Tickets are not given back on a guess");
+  assert.ok(!ub3.log.includes("adjust+"));
+  assert.equal(db3.purchaseRows.length, 1);
+  assert.equal(db3.flags.length, 1);
+  // and a repeat with the same request id is a duplicate, not a second charge
+  const again = await buyItem(deps(ub3, db3), buyReq("ota"));
+  assert.ok(!again.ok && again.code === "duplicate");
+  assert.equal(ub3.counts.get("adjust-"), 1);
+});
+
+test("buy: a row that can't be removed after a clean refusal is flagged instead", async () => {
+  const ub = new FakeUb(20000, STORE, [], (op) => (op === "adjust-" ? new UbError(400, "client", "no") : undefined));
+  const db = new FakeDb();
+  db.dropFails = true;
+  const r = await buyItem(deps(ub, db), buyReq("ota"));
+  assert.ok(!r.ok);
+  assert.equal(db.purchaseRows.length, 1);
+  assert.match(db.flags[0].note, /couldn't be removed/);
 });
 
 test("buy: tapping twice with the same request id charges once", async () => {
@@ -537,6 +641,127 @@ test("use: an old Extra OTA is recorded as carried; the use flow says so when it
   const r2 = await consumeItem(deps(ub2, down), useReq());
   assert.ok(!r2.ok && r2.code === "unavailable");
   assert.equal(ub2.inv[0].quantity, 1);
+});
+
+test("use: unknown outcomes keep the row and flag it", async () => {
+  const ub = new FakeUb(0, STORE, OTA_HELD, (op, n) => (op === "removeItem" ? new UbError(0, "network", "timeout") : op === "inventory" && n >= 2 ? new UbError(0, "network", "down") : undefined));
+  const db = new FakeDb();
+  const r = await consumeItem(deps(ub, db), useReq());
+  assert.ok(!r.ok && r.code === "unconfirmed" && r.needsAdmin && r.error.includes(RID));
+  assert.equal(db.useRows.length, 1);
+  assert.equal(db.flags.length, 1);
+  const again = await consumeItem(deps(ub, db), useReq());
+  assert.ok(!again.ok && again.code === "duplicate");
+  assert.equal(ub.counts.get("removeItem"), 1);
+});
+
+test("use: more than one taken from the inventory is flagged", async () => {
+  const ub = new FakeUb(0, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 3 }]);
+  ub.removeItem = async (_id, itemId) => { ub.inv.find((i) => i.itemId === itemId)!.quantity -= 3; };
+  const db = new FakeDb();
+  const r = await consumeItem(deps(ub, db), useReq());
+  assert.ok(r.ok);
+  assert.equal(db.useRows.length, 1);
+  assert.match(db.flags[0].note, /held 3 before and 0 after/);
+});
+
+test("OTA attribute codes are normalized, so a waiting {awr: 4} counts", async () => {
+  assert.deepEqual(cleanAdd({ awr: 4, " AWR ": 2, srr: 1, pbk: 0 }), { AWR: 6, SRR: 1 });
+  assert.ok(Number.isNaN(cleanAdd({ awr: "x" as unknown as number }).AWR));
+  const r = checkUse("ota", 3, { players: [{ id: 1, add: { awr: 4 } }] }, roster(player(1, "WR", 0, { AWR: 80 })));
+  assert.ok(r.ok);
+  if (r.ok) assert.deepEqual(r.details.add, { "1": { AWR: 4 } });
+  // old rows may hold lower-case codes
+  const pend: PendingUse[] = [{ itemKey: "ota", details: { players: [{ id: "1", name: "P", position: "WR" }], add: { "1": { awr: 4 } } } }];
+  assert.equal(applyPending(player(1, "WR", 0, { AWR: 80 }), pend).ratings.AWR, 84);
+  // through the flow: the first use stores AWR 4, and the second one sees it
+  const ub = new FakeUb(0, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 2 }]), db = new FakeDb();
+  const rost = roster(player(1, "WR", 0, { AWR: 88 }));
+  const first = await consumeItem(deps(ub, db), useReq({ roster: rost, players: [{ id: 1, add: { awr: 3 } }] }));
+  assert.ok(first.ok);
+  assert.deepEqual(db.useRows[0].details.add, { "1": { AWR: 3 } });
+  db.history.pending = db.useRows.map((u) => ({ itemKey: u.itemKey, details: u.details }));
+  const second = await consumeItem(deps(ub, db), useReq({ requestId: "99999999-2222-3333-4444-555555555555", roster: rost, players: [{ id: 1, add: { AWR: 1 } }] }));
+  assert.ok(!second.ok && /91 \+ 1 = 92 is over season 3's cap of 91/.test(second.error), "88 + 3 waiting + 1 is over the cap");
+});
+
+test("locks: a second request is refused while the first holds it, and an expired lock is taken over", async () => {
+  const store = new MemLocks();
+  const t0 = new Date("2026-12-01T12:00:00Z");
+  assert.equal(await acquireLock(store, ME, "a", t0), "ok");
+  assert.equal(await acquireLock(store, ME, "b", new Date(t0.getTime() + 1000)), "busy");
+  assert.equal(await acquireLock(store, "someone-else", "c", t0), "ok", "other members aren't held up");
+  assert.equal(await acquireLock(store, ME, "d", new Date(t0.getTime() + LOCK_MS + 1)), "ok", "expired: taken over");
+  await store.remove(ME, "a"); // the old owner letting go late must not free the new owner's lock
+  assert.equal(await acquireLock(store, ME, "e", new Date(t0.getTime() + LOCK_MS + 2)), "busy");
+});
+
+test("buy and use: refused while the member's lock is held, released afterwards, and unavailable without the lock table", async () => {
+  const ub = new FakeUb(100000, STORE, OTA_HELD), db = new FakeDb();
+  await db.lock(ME, "other-request");
+  const busy = await buyItem(deps(ub, db), buyReq("ota"));
+  assert.ok(!busy.ok && busy.code === "busy");
+  const busyUse = await consumeItem(deps(ub, db), useReq());
+  assert.ok(!busyUse.ok && busyUse.code === "busy");
+  assert.equal(httpStatus("busy"), 409);
+  assert.equal(ub.log.length, 0, "nothing was read or moved");
+  await db.unlock(ME, "other-request");
+  assert.ok((await buyItem(deps(ub, db), buyReq("ota"))).ok);
+  assert.equal(db.locks.rows.size, 0, "released after a success");
+  const failing = await buyItem(deps(ub, db), buyReq("nope"));
+  assert.ok(!failing.ok);
+  const refused = await buyItem(deps(new FakeUb(1, STORE, []), db), buyReq("ota", "aaaaaaaa-2222-3333-4444-555555555555"));
+  assert.ok(!refused.ok);
+  assert.equal(db.locks.rows.size, 0, "released after a failure too");
+  const noTable = new FakeDb(); noTable.noLocks = true;
+  const ub2 = new FakeUb(100000, STORE, []);
+  const r = await buyItem(deps(ub2, noTable), buyReq("ota"));
+  assert.ok(!r.ok && r.code === "unavailable");
+  assert.equal(ub2.log.length, 0);
+});
+
+test("csrf: only JSON posted from the site's own origin is accepted", () => {
+  const h = (o: Record<string, string>) => ({ get: (n: string) => o[n.toLowerCase()] ?? null });
+  const ok = { "content-type": "application/json", origin: "https://league.example.com", host: "league.example.com" };
+  assert.equal(isSameOriginJson(h(ok)), true);
+  assert.equal(isSameOriginJson(h({ ...ok, "content-type": "application/json; charset=utf-8" })), true);
+  assert.equal(isSameOriginJson(h({ ...ok, "content-type": "text/plain" })), false);
+  assert.equal(isSameOriginJson(h({ ...ok, origin: "https://evil.example.net" })), false);
+  assert.equal(isSameOriginJson(h({ "content-type": "application/json", host: "league.example.com" })), false, "no Origin header");
+  assert.equal(isSameOriginJson(h({ ...ok, origin: "not a url" })), false);
+  assert.equal(isSameOriginJson(h({ ...ok, host: "other.example.com" }), "https://league.example.com"), true, "APP_URL's host counts");
+  assert.equal(isSameOriginJson(h({ ...ok, origin: "https://league.example.com.evil.net" })), false);
+});
+
+test("inventory rows are matched by item id, not by the name on the row", async () => {
+  const fetchFn = (async (url: string) => {
+    if (/\/inventory\?/.test(String(url))) return reply(200, { page: 1, total_pages: 1, items: [{ item_id: "u-ota", quantity: 2 }, { item_id: "u-bulk", name: "", quantity: 1 }, { name: "no id", quantity: 1 }] });
+    return reply(200, { cash: "1000", bank: 0 });
+  }) as unknown as typeof fetch;
+  const ub = makeUbPort({ guildId: "G1", field: "cash" }, { fetchFn, token: "t", sleep: async () => {} });
+  const inv = await ub.inventory(ME);
+  assert.deepEqual(inv.map((i) => [i.itemId, i.quantity]), [["u-ota", 2], ["u-bulk", 1]], "rows without a name are kept; rows without an id are not");
+  assert.equal(await ub.balance(ME), 1000, "a whole-number string is fine");
+  const held = heldRows(inv, STORE);
+  assert.deepEqual(held.map((h) => [h.key, h.name, h.qty]), [["ota", "OTA", 2], ["bulking", "Bulking Diet Plan", 1]]);
+  assert.equal(heldRows(inv).length, 0, "with no store list the names are all there is");
+  // the flows use the store's names too
+  const flowUb = new FakeUb(0, STORE, [{ itemId: "u-ota", name: "", quantity: 1 }]);
+  const db = new FakeDb();
+  const r = await consumeItem(deps(flowUb, db), useReq());
+  assert.ok(r.ok);
+  assert.equal(db.useRows[0].rawName, "OTA");
+  const am = new FakeUb(200000, STORE, [{ itemId: "u-am", name: "", quantity: 1 }]);
+  const blocked = await buyItem(deps(am, new FakeDb()), buyReq("amnesty"));
+  assert.ok(!blocked.ok && blocked.code === "limit", "a held amnesty is seen even without a name on the row");
+});
+
+test("a balance that isn't a number is an error, never NaN", async () => {
+  const bad = (async () => reply(200, { cash: null, bank: 3 })) as unknown as typeof fetch;
+  const ub = makeUbPort({ guildId: "G1", field: "cash" }, { fetchFn: bad, token: "t" });
+  await assert.rejects(ub.balance(ME), /couldn't read/);
+  const odd = (async () => reply(200, { cash: "12.5" })) as unknown as typeof fetch;
+  await assert.rejects(makeUbPort({ guildId: "G1", field: "cash" }, { fetchFn: odd, token: "t" }).balance(ME));
 });
 
 test("one at a time per member", async () => {

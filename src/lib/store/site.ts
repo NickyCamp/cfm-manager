@@ -13,10 +13,10 @@ import { announcePurchase } from "./announce";
 import { buyItem, httpStatus, isRequestId, consumeItem, type BuyDone, type Deps, type Fail, type UseDone } from "./actions";
 import { buyBlock, limitRows, type LimitRow } from "./limits";
 import { heldOf, heldRows, storeItemFor, type HeldRow } from "./catalog";
-import { applyPending, OTA_RATING_KEY, kindOfUse, type PendingUse, type PlayerInfo, type UseKind, type UseRequest } from "./eligibility";
+import { applyPending, cleanAdd, OTA_RATING_KEY, kindOfUse, type PendingUse, type PlayerInfo, type UseKind, type UseRequest } from "./eligibility";
 import { ITEMS, type GroupKey } from "./items";
 import { seasonOf, startDayEnd, type StoredPurchase, type StoredUse } from "./report";
-import { siteDb, siteUsesReady } from "./siteDb";
+import { siteDb, siteLocksReady, siteUsesReady } from "./siteDb";
 import { PERMISSION_TEXT, UbError, makeUbPort, ubMessage } from "./ub";
 
 export { UB_AUTHORIZE_URL };
@@ -104,9 +104,9 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
   if (!who.ok) return { state: who.state };
   const { setup, discordId } = who;
   const ub = makeUbPort(setup.cfg), db = siteDb(setup.lg.id), now = new Date();
-  const [bal, inv, items, buys, uses, pend, usesCol] = await Promise.all([
+  const [bal, inv, items, buys, uses, pend, usesCol, locksCol] = await Promise.all([
     settle(ub.balance(discordId)), settle(ub.inventory(discordId)), settle(ub.storeItems()),
-    settle(db.purchases(discordId)), settle(db.uses(discordId)), settle(db.pending(discordId)), siteUsesReady(),
+    settle(db.purchases(discordId)), settle(db.uses(discordId)), settle(db.pending(discordId)), siteUsesReady(), siteLocksReady(),
   ]);
   const problems: string[] = [];
   let needsAccess = false;
@@ -120,13 +120,13 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
   for (const r of [buys, uses]) if (!r.ok) problems.push((r.e as Error).message);
   if (needsAccess) problems.unshift(PERMISSION_TEXT);
 
-  const held = inv.ok ? heldRows(inv.v) : [];
+  const held = inv.ok ? heldRows(inv.v, items.ok ? items.v : undefined) : [];
   const pending: PendingUse[] = pend.ok ? pend.v : [];
   const season = seasonOf(now, setup.starts);
   const balance = bal.ok ? bal.v : null;
   const purchases: StoredPurchase[] = buys.ok ? buys.v : [], usesList: StoredUse[] = uses.ok ? uses.v : [];
-  const buyReady = buys.ok && uses.ok && !needsAccess;
-  const useReady = uses.ok && pend.ok && usesCol && inv.ok;
+  const buyReady = buys.ok && uses.ok && locksCol && !needsAccess; // buying and using both need the lock table (migration 0019)
+  const useReady = uses.ok && pend.ok && usesCol && locksCol && inv.ok;
 
   const catalog: CatalogRow[] = ITEMS.map((it) => {
     let blocked: string | undefined;
@@ -169,7 +169,7 @@ function depsFor(setup: Setup): Deps {
 }
 
 export type ActionReply = { status: number; body: Record<string, unknown> };
-const failReply = (f: Fail): ActionReply => ({ status: httpStatus(f.code), body: { ok: false, code: f.code, error: f.error, ...(f.errors ? { errors: f.errors } : {}) } });
+const failReply = (f: Fail): ActionReply => ({ status: httpStatus(f.code), body: { ok: false, code: f.code, error: f.error, ...(f.errors ? { errors: f.errors } : {}), ...(f.needsAdmin ? { needsAdmin: true } : {}) } });
 
 /** POST .../store/buy  { itemKey, requestId } */
 export async function siteBuy(slug: string, input: { itemKey?: unknown; requestId?: unknown }): Promise<ActionReply> {
@@ -198,8 +198,8 @@ export async function siteUse(slug: string, input: Record<string, unknown>): Pro
     if (p.add && typeof p.add === "object") {
       const entries = Object.entries(p.add as Record<string, unknown>);
       if (entries.length > 60) return bad("That request wasn't understood.");
-      add = {};
-      for (const [k, v] of entries) add[String(k).slice(0, 8)] = typeof v === "number" ? v : Number(v);
+      // codes are trimmed and upper-cased and the same attribute written twice is added up, before the checks and before it is stored
+      add = cleanAdd(Object.fromEntries(entries.map(([k, v]) => [String(k).trim().slice(0, 8), typeof v === "number" ? v : Number(v)])));
     }
     players.push({ id, ...(add ? { add } : {}) });
   }

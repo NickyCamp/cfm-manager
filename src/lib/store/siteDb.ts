@@ -4,13 +4,14 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { loadPurchases, loadUses, isMissingTable } from "./db";
 import type { PendingUse, UseDetails } from "./eligibility";
 import { StoreUnavailable, type PurchaseRow, type StoreDb, type UseRow } from "./actions";
+import { acquireLock, releaseLock, type LockStore } from "./locks";
 
 const NOT_READY = "The store isn't ready yet (a database update hasn't been applied). Tell an admin.";
 
 /** Does a database error mean the 0019 columns (status, ...) aren't there? */
 export function isMissingColumn(e: { code?: string; message?: string } | null | undefined): boolean {
   if (!e) return false;
-  return e.code === "42703" || e.code === "PGRST204" || (/status|applied_by|applied_at/.test(e.message || "") && /(column|schema cache)/i.test(e.message || ""));
+  return e.code === "42703" || e.code === "PGRST204" || (/status|applied_by|applied_at|needs_review|review_note/.test(e.message || "") && /(column|schema cache)/i.test(e.message || ""));
 }
 
 let usesReadyAt = 0, usesReady = false;
@@ -20,17 +21,54 @@ export async function siteUsesReady(): Promise<boolean> {
   const { error } = await supabaseAdmin().from("store_uses").select("status", { head: true, count: "exact" }).limit(1);
   usesReady = !error;
   usesReadyAt = Date.now();
-  if (error && !isMissingColumn(error) && !isMissingTable(error)) console.error("store: couldn't check the store_uses status column:", error.message);
+  if (error && !isMissingColumn(error) && !isMissingTable(error)) sayOnce(`store: couldn't check the store_uses status column: ${error.message}`);
   return usesReady;
 }
 
+let locksReadyAt = 0, locksReady = false;
+/** Has migration 0019 been run (the store_locks table)? Without it nothing can be bought or used. */
+export async function siteLocksReady(): Promise<boolean> {
+  if (Date.now() - locksReadyAt < (locksReady ? 60_000 : 15_000)) return locksReady;
+  const { error } = await supabaseAdmin().from("store_locks").select("discord_user_id", { head: true, count: "exact" }).limit(1);
+  locksReady = !error;
+  locksReadyAt = Date.now();
+  if (error && !isMissingTable(error)) sayOnce(`store: couldn't check the store_locks table: ${error.message}`);
+  return locksReady;
+}
+
+/** The lock table behind locks.ts, for one league. */
+function lockStore(leagueId: string): LockStore {
+  const db = () => supabaseAdmin();
+  return {
+    async clearExpired(key, now) {
+      const { error } = await db().from("store_locks").delete().eq("league_id", leagueId).eq("discord_user_id", key).lt("expires_at", now.toISOString());
+      if (error) unavailable("clearing an old lock", error);
+    },
+    async insert(key, requestId, expiresAt) {
+      const { error } = await db().from("store_locks").insert({ league_id: leagueId, discord_user_id: key, request_id: requestId, expires_at: expiresAt.toISOString() });
+      if (!error) return "ok";
+      if (error.code === "23505") return "taken";
+      return unavailable("taking the member's lock", error);
+    },
+    async remove(key, requestId) {
+      const { error } = await db().from("store_locks").delete().eq("league_id", leagueId).eq("discord_user_id", key).eq("request_id", requestId);
+      if (error) sayOnce(`store: couldn't release a lock: ${error.message}`);
+    },
+  };
+}
+
+const said = new Set<string>();
+/** Logs a problem once per server instance (the same missing table would otherwise fill the log on every tap). */
+const sayOnce = (line: string) => { if (!said.has(line)) { said.add(line); console.error(line); } };
+
 function unavailable(what: string, error: { code?: string; message?: string }): never {
-  console.error(`store: ${what}: ${error.message || error.code}`);
+  sayOnce(`store: ${what}: ${error.message || error.code}`);
   throw new StoreUnavailable(isMissingTable(error) || isMissingColumn(error) ? NOT_READY : `The store couldn't read the database (${what}). Try again in a minute.`);
 }
 
 export function siteDb(leagueId: string): StoreDb {
   const db = () => supabaseAdmin();
+  const locks = lockStore(leagueId);
   return {
     async purchases(discordId) {
       const r = await loadPurchases(leagueId, discordId);
@@ -66,9 +104,23 @@ export function siteDb(leagueId: string): StoreDb {
       if (error.code === "23505") return "duplicate";
       return unavailable("saving the use", error);
     },
+    async exists(kind, messageId) {
+      const { count, error } = await db().from(kind === "purchase" ? "store_purchases" : "store_uses").select("message_id", { head: true, count: "exact" }).eq("league_id", leagueId).eq("message_id", messageId);
+      if (error) return unavailable("looking for the request's row", error);
+      return (count ?? 0) > 0;
+    },
     async drop(kind, messageId) {
       const { error } = await db().from(kind === "purchase" ? "store_purchases" : "store_uses").delete().eq("league_id", leagueId).eq("message_id", messageId);
       if (error) console.error(`store: couldn't remove the ${kind} row ${messageId}: ${error.message}`);
+      return !error;
     },
+    async flag(kind, messageId, note) {
+      const { error } = await db().from(kind === "purchase" ? "store_purchases" : "store_uses")
+        .update({ needs_review: true, review_note: note.slice(0, 500) }).eq("league_id", leagueId).eq("message_id", messageId);
+      if (error && isMissingColumn(error)) sayOnce("store: the needs_review columns aren't there yet (migration 0019): rows can't be flagged, only logged");
+      return !error;
+    },
+    lock: (discordId, requestId) => acquireLock(locks, discordId, requestId, new Date()),
+    unlock: (discordId, requestId) => releaseLock(locks, discordId, requestId),
   };
 }

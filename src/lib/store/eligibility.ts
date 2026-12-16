@@ -90,7 +90,8 @@ export function applyPending(p: PlayerInfo, pending: PendingUse[]): PlayerInfo {
     const rule = DEV_RULES[u.itemKey];
     if (rule) out.dev = Math.max(out.dev, rule.to);
     const add = d.add?.[String(p.id)];
-    if (add) for (const [attr, pts] of Object.entries(add)) if (typeof out.ratings[attr] === "number") out.ratings[attr] += pts;
+    // rows saved before codes were normalized may hold "awr": look each up by its normalized code, several spellings added together
+    if (add) for (const [attr, pts] of Object.entries(cleanAdd(add))) if (typeof out.ratings[attr] === "number" && Number.isFinite(pts)) out.ratings[attr] += pts;
   }
   return out;
 }
@@ -148,13 +149,18 @@ export function checkUse(key: string, season: number, req: UseRequest, roster: M
   return errors.length ? { ok: false, errors } : { ok: true, details };
 }
 
-/** Points per attribute with the empty and non-number entries dropped (the OTA check names the rest). */
-function cleanAdd(add: Record<string, number> | undefined): Record<string, number> {
+/** An OTA attribute code as the rules and the details know it: trimmed, upper case ("awr " is AWR). */
+export const normAttr = (raw: string): string => String(raw).trim().toUpperCase();
+
+/** Points per attribute: codes normalized, the same attribute written twice added together, empty entries dropped and non-numbers kept as
+ *  NaN so the OTA check names them. This is also what gets stored, so a waiting use is always found by the same code. */
+export function cleanAdd(add: Record<string, number> | undefined): Record<string, number> {
   const out: Record<string, number> = {};
   for (const [k, v] of Object.entries(add || {})) {
-    const n = Number(v);
     if (v == null || (typeof v === "number" && v === 0)) continue;
-    out[k] = Number.isFinite(n) ? n : NaN;
+    const n = Number(v), key = normAttr(k);
+    if (!key) continue;
+    out[key] = Number.isFinite(n) && Number.isFinite(out[key] ?? 0) ? (out[key] || 0) + n : NaN;
   }
   return out;
 }

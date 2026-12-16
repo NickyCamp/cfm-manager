@@ -23,13 +23,16 @@ export function storeItemFor(key: string, items: UbItem[]): UbItem | undefined {
 
 export type HeldRow = { itemId: string; name: string; qty: number; /** Our catalog key. */ key: string; /** Left over from last Madden year. */ carried: boolean };
 
-/** What a member holds that is in our catalog (quantity 1 or more). Anything else in their inventory is left out. */
-export function heldRows(inventory: UbHeld[]): HeldRow[] {
+/** What a member holds that is in our catalog (quantity 1 or more). Rows are matched by item id to the store's item list (`store`), whose
+ *  names are the reliable ones; an inventory row's own name is only the fallback when the store list is unknown. Anything else is left out. */
+export function heldRows(inventory: UbHeld[], store?: UbItem[]): HeldRow[] {
+  const names = new Map((store || []).map((i) => [i.id, i.name] as const));
   const out: HeldRow[] = [];
   for (const h of inventory) {
-    const m = matchItem(h.name);
+    const name = names.get(h.itemId) || h.name;
+    const m = name ? matchItem(name) : undefined;
     if (!m || !(h.quantity >= 1)) continue;
-    out.push({ itemId: h.itemId, name: h.name, qty: h.quantity, key: m.key, carried: isCarriedName(h.name) });
+    out.push({ itemId: h.itemId, name, qty: h.quantity, key: m.key, carried: isCarriedName(name) });
   }
   return out;
 }

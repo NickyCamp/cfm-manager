@@ -1,7 +1,8 @@
 // UnbelievaBoat's store, inventory and balance for the site's store (https://api-docs.unbelievaboat.com).
 // Tickets stay in UnbelievaBoat: the site reads and moves them there and never keeps a second ledger (PRODUCT.md).
 //  - GET   /guilds/{g}/items?limit=100&page=N                  the store's items (page, total_pages, items[{id, name, price}])
-//  - GET   /guilds/{g}/users/{u}/inventory?limit=100&page=N     a member's inventory (items[{item_id, name, quantity}])
+//  - GET   /guilds/{g}/users/{u}/inventory?limit=100&page=N     a member's inventory (items[{item_id, name, quantity}]; a row without
+//    a name is kept, and named from the store list by item_id)
 //  - POST  /guilds/{g}/users/{u}/inventory   {item_id, quantity} add to the inventory
 //  - DELETE /guilds/{g}/users/{u}/inventory/{item_id}?quantity=N  take from the inventory (204). The docs page names the query
 //    parameter "integer"; the official unb-api client sends it as `quantity`, which is what is used here.
@@ -36,7 +37,7 @@ export function ubMessage(e: unknown): string {
 
 /** Everything the store asks of UnbelievaBoat, for one server and balance field (a fake stands in for it in the tests). */
 export type UbPort = {
-  /** The member's Tickets (the league's balance field). */
+  /** The member's Tickets (the league's balance field). Throws when UnbelievaBoat's answer isn't a number. */
   balance(discordId: string): Promise<number>;
   /** Adds (or with a negative amount, takes) Tickets; returns the balance after, when UnbelievaBoat said. */
   adjust(discordId: string, delta: number, reason: string): Promise<number | undefined>;
@@ -95,17 +96,26 @@ async function pages<T>(path: string, o: UbHttp, pick: (raw: Record<string, unkn
   return out;
 }
 
+/** A number UnbelievaBoat sent (a number, or a whole-number string), else null: never NaN. */
+function numberOf(v: unknown): number | null {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v === "string" && /^-?\d+$/.test(v.trim())) return Number(v);
+  return null;
+}
+
 /** The real thing, for one league's server. */
 export function makeUbPort(cfg: { guildId: string; field: "cash" | "bank" }, o: UbHttp = {}): UbPort {
   const g = encodeURIComponent(cfg.guildId), u = (id: string) => `/guilds/${g}/users/${encodeURIComponent(id)}`;
   return {
     async balance(discordId) {
       const j = await ubRequest(u(discordId), {}, o);
-      return Number(j[cfg.field] ?? 0);
+      const n = numberOf(j[cfg.field]);
+      if (n == null) throw new UbError(0, "client", `UnbelievaBoat sent a ${cfg.field} balance the store couldn't read`);
+      return n;
     },
     async adjust(discordId, delta, reason) {
       const j = await ubRequest(u(discordId), { method: "PATCH", body: JSON.stringify({ [cfg.field]: Math.round(delta), reason: reason.slice(0, 200) }) }, o);
-      return typeof j[cfg.field] === "number" ? (j[cfg.field] as number) : undefined;
+      return numberOf(j[cfg.field]) ?? undefined;
     },
     storeItems() {
       return pages(`/guilds/${g}/items`, o, (r) => {
@@ -116,8 +126,9 @@ export function makeUbPort(cfg: { guildId: string; field: "cash" | "bank" }, o: 
     },
     inventory(discordId) {
       return pages(`${u(discordId)}/inventory`, o, (r) => {
-        if (typeof r.item_id !== "string" || typeof r.name !== "string") return null;
-        return { itemId: r.item_id, name: r.name, quantity: Number(r.quantity ?? 0) };
+        // a row is kept whenever it has an id: the item's name comes from the store's own list (catalog.ts heldRows), not from this row
+        if (typeof r.item_id !== "string") return null;
+        return { itemId: r.item_id, name: typeof r.name === "string" ? r.name : "", quantity: numberOf(r.quantity) ?? 0 };
       });
     },
     async addItem(discordId, itemId, qty) {

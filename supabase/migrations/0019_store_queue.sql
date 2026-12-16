@@ -20,3 +20,25 @@ end $$;
 
 -- the admin queue reads the pending rows of a league
 create index if not exists store_uses_pending on public.store_uses (league_id, used_at) where status = 'pending';
+
+-- Rows an admin must look at (Nick, 2026-12-16; review of the site store). When the site can't tell whether a charge, an item added or an
+-- item taken went through (a timeout, a server error, a follow-up read that doesn't match), it keeps the row, marks it here and tells the
+-- member to wait for an admin. It never refunds, retries or removes anything on an unknown outcome.
+alter table public.store_purchases add column if not exists needs_review boolean not null default false;
+alter table public.store_purchases add column if not exists review_note text;
+alter table public.store_uses add column if not exists needs_review boolean not null default false;
+alter table public.store_uses add column if not exists review_note text;
+create index if not exists store_purchases_review on public.store_purchases (league_id, bought_at) where needs_review;
+create index if not exists store_uses_review on public.store_uses (league_id, used_at) where needs_review;
+
+-- One buy or use at a time per member, across server instances (src/lib/store/locks.ts). A row is the lock: inserted to take it, deleted
+-- to release it, and taken over once expires_at has passed (a cut-off function). Without this table the store is unavailable.
+create table if not exists public.store_locks (
+  league_id uuid not null references public.leagues(id) on delete cascade,
+  discord_user_id text not null,
+  request_id text not null,
+  expires_at timestamptz not null,
+  primary key (league_id, discord_user_id)
+);
+alter table public.store_locks enable row level security; -- no policies: only the service role reads/writes it
+grant select, insert, update, delete on public.store_locks to service_role;
