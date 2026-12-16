@@ -327,7 +327,8 @@ const done = (text: string): TapResult => ({ message: say(text) });
 function failText(body: Record<string, unknown>): string {
   const err = String(body.error || "That didn't go through.");
   const errs = Array.isArray(body.errors) ? (body.errors as unknown[]).map(String) : [];
-  return `❌ ${errs.length > 1 ? errs.join(" ") : err}`;
+  const msg = `❌ ${errs.length > 1 ? errs.join(" ") : err}`;
+  return msg.length > 1900 ? `${msg.slice(0, 1899)}…` : msg; // Discord caps content at 2000
 }
 
 /** A Confirm or Cancel tap. The tapper must be the member the buttons were made for. */
