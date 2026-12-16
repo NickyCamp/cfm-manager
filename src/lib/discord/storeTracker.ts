@@ -6,6 +6,9 @@
 //    only the messages newer than the last one read.
 //  - We only count purchases ("buy item (<name>)" lines); balances stay in UnbelievaBoat (PRODUCT.md).
 //  - The parsing and counting live in src/lib/store (pure), so a site admin page can reuse them.
+//  - Uses (Nick, 2026-12-16): UnbelievaBoat's /item use replies in #self-checkout are counted too (store_uses, migration 0018), and the
+//    limits are judged on USES, so buying early and holding is fine. The charts show used (big) and held (small). Until the uses channel
+//    is found, its table exists and its history is read, the charts count purchases only, as before.
 //  - Rows are named like the activity tracker names them (team users first, by team; then buyers with no team; then members who left):
 //    src/lib/store/roster.ts. A team comes from the linked site account, else the member's one Discord team role.
 //
@@ -18,9 +21,10 @@ import { fmtET } from "@/lib/marketStore";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { AUDIT_CHANNEL_NAME, DEFAULT_SEASON_STARTS, ITEMS, OTHER_KEY, TRACKER_CHANNEL_NAME } from "@/lib/store/items";
 import { easternMidnight } from "@/lib/store/time";
-import { insertPurchases, loadPurchases, storeTableExists } from "@/lib/store/db";
+import { insertPurchases, insertUses, loadPurchases, loadUses, storeTableExists, usesTableExists } from "@/lib/store/db";
 import { maxSnowflake, parsePurchase, snowflakeAt, type LogMessage, type Purchase } from "@/lib/store/parse";
-import { buildReport, seasonOf, startDayEnd, type Member, type Report } from "@/lib/store/report";
+import { buildReport, seasonOf, startDayEnd, type Member, type Report, type StoredUse } from "@/lib/store/report";
+import { parseUse, type Use, type UseMessage } from "@/lib/store/uses";
 import { gatherMembers, issueLines, listAllMembers, lookupsDegraded, MAX_DEGRADED_TRIES, nameMembers, resolveTeams, rosterHash, type MemberInfo } from "@/lib/store/roster";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
 import { withLeagueLock } from "./lock";
@@ -29,7 +33,7 @@ import { managersByTeam, teamRolesChecked } from "./gameChannels";
 import { readActivity, teamUserName, userRunTeam } from "./activity";
 import { botOnly } from "./tradeChannels";
 import { drawPng } from "./pictures";
-import { movedLine, renderStoreChart } from "./storeTrackerImage";
+import { movedLine, movedUseLine, renderStoreChart } from "./storeTrackerImage";
 
 export type StoreTrackerState = {
   /** Switched off (/storetracker remove, or the league moved to another server): only what must survive is kept (season starts, EA year). */
@@ -41,6 +45,14 @@ export type StoreTrackerState = {
   /** #store-tracker: where the charts go. */
   trackerChannelId?: string;
   categoryId?: string | null;
+  /** #self-checkout (UnbelievaBoat's /item use replies), found by name anywhere in the server; the id is kept once found. */
+  usesChannelId?: string;
+  /** The last use reply read (a snowflake). */
+  lastUseMessageId?: string;
+  /** The uses channel has been read up to the present: until then the charts count purchases only. */
+  usesCaughtUp?: boolean;
+  /** The last chart drawing counted uses (limits judged on uses, used and held shown): when that changes, every chart is drawn again. */
+  drawnWithUses?: boolean;
   /** The last log message read (a snowflake); the next read starts after it. */
   lastMessageId?: string;
   /** The reading has reached the present at least once: until then no chart is posted (the counts would be partial). */
@@ -75,15 +87,19 @@ export const offState = (st: StoreTrackerState): StoreTrackerState => ({
   ...(st.eaYear != null ? { eaYear: st.eaYear } : {}), ...(st.eaCheckedAt ? { eaCheckedAt: st.eaCheckedAt } : {}), ...(st.names ? { names: st.names } : {}),
   ...(st.guildId ? { guildId: st.guildId } : {}), ...(st.auditChannelId ? { auditChannelId: st.auditChannelId } : {}),
   ...(st.lastMessageId ? { lastMessageId: st.lastMessageId } : {}), ...(st.caughtUp ? { caughtUp: true } : {}),
+  ...(st.usesChannelId ? { usesChannelId: st.usesChannelId } : {}), ...(st.lastUseMessageId ? { lastUseMessageId: st.lastUseMessageId } : {}), ...(st.usesCaughtUp ? { usesCaughtUp: true } : {}),
 });
 
+/** UnbelievaBoat's /item use replies go to a channel named like this (#self-checkout). */
+const USES_CHANNEL_RE = /self.?checkout/i;
 const BUSY = "The store tracker is already updating (a cron run or another command). Try again in a minute.";
 const MAX_PAGES = 100;     // 10,000 messages a run; the rest comes on the next run
 const RUN_MS = 200_000;    // stay inside the route's 300 s
 const CRON_MS = 270_000;   // one deadline across every league of a cron run
 /** Bump when how rows are named, ordered or counted changes (1: names from the activity tracker; 2: start-day purchases counted in the
- *  previous season, Nick 2026-12-16; 3: every user-run team's role holder on the chart, from the member list): every chart (finished seasons too) is then edited once to match. */
-const ROSTER_VERSION = 3;
+ *  previous season, Nick 2026-12-16; 3: every user-run team's role holder on the chart, from the member list; 4: the chart shows uses
+ *  and what is held): every chart (finished seasons too) is then edited once to match. */
+const ROSTER_VERSION = 4;
 
 /** "Dec 16, 3:20 PM ET". */
 const shortET = (d: Date) => d.toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
@@ -119,13 +135,16 @@ export function makeSaver(st: Active, update: Update) {
 
 // ---------- reading the log ----------
 
-const markDirty = (st: StoreTrackerState, boughtAt: string) => {
-  const s = seasonOf(boughtAt, st.seasonStarts);
+/**
+ * A purchase or use at `at` changes its season's chart, the previous season's when it was on the start day (it may count there, placePurchases /
+ * placeUses), and every later season's (what is held carries on): they are all marked to be drawn again.
+ */
+const markDirty = (st: StoreTrackerState, at: string) => {
+  const s = seasonOf(at, st.seasonStarts);
   if (s < 1) return;
+  const from = s >= 2 && Date.parse(at) < startDayEnd(st.seasonStarts[s - 1]) ? s - 1 : s;
   const dirty = new Set(st.dirty || []);
-  dirty.add(s);
-  if (st.seasonStarts[s]) dirty.add(s + 1); // an early buy over the limit may count in the next season (placePurchases)
-  if (s >= 2 && Date.parse(boughtAt) < startDayEnd(st.seasonStarts[s - 1])) dirty.add(s - 1); // a start-day buy may count in the season before
+  for (let n = from; n <= Math.max(s, st.seasonStarts.length); n++) dirty.add(n);
   st.dirty = [...dirty].sort((a, b) => a - b);
 };
 
@@ -173,6 +192,45 @@ export async function readNew(st: StoreTrackerState, deadline: number, persist: 
 const realDeps = (lg: LinkedLeague, st: Active): ReadDeps => ({
   fetchPage: (after) => dc("GET", `/channels/${st.auditChannelId}/messages?after=${after}&limit=100`),
   insert: (ps) => insertPurchases(lg.id, ps),
+});
+
+export type UseReadDeps = { fetchPage: (after: string) => Promise<Page>; insert: (us: Use[]) => ReturnType<typeof insertUses> };
+
+/** The same as readNew for #self-checkout: reads the use replies forward from the last one read and saves them (cursor `lastUseMessageId`, `usesCaughtUp`). Never throws. */
+export async function readNewUses(st: StoreTrackerState, deadline: number, persist: () => Promise<unknown>, deps: UseReadDeps): Promise<ReadResult> {
+  let saved = 0, scanned = 0;
+  try {
+    let after = st.lastUseMessageId || snowflakeAt(Date.parse(st.seasonStarts[0]));
+    const first = Date.parse(st.seasonStarts[0]);
+    for (let page = 0; page < MAX_PAGES && Date.now() < deadline; page++) {
+      const r = await deps.fetchPage(after);
+      if (!r.ok) {
+        if (r.status === 403 || r.status === 404) return { saved, scanned, error: "The bot can't read the uses channel (it needs View Channel and Read Message History there), or the channel is gone." };
+        return { saved, scanned, error: `Discord said ${r.status} reading the uses channel.` };
+      }
+      const msgs = (Array.isArray(r.data) ? r.data : []) as UseMessage[];
+      if (!msgs.length) { st.usesCaughtUp = true; break; }
+      scanned += msgs.length;
+      const us = msgs.map(parseUse).filter((u): u is Use => Boolean(u) && Date.parse(u!.usedAt) >= first)
+        .sort((a, b) => (BigInt(a.messageId) < BigInt(b.messageId) ? -1 : 1));
+      const ins = await deps.insert(us);
+      if (!ins.ok) return { saved, scanned, error: ins.missingTable ? "The store_uses table doesn't exist yet (migration 0018 hasn't been run)." : `Couldn't save uses: ${ins.error}` };
+      saved += ins.data.length;
+      for (const u of us) markDirty(st, u.usedAt);
+      for (const m of msgs) after = maxSnowflake(after, m.id);
+      st.lastUseMessageId = after;
+      if (msgs.length < 100) { st.usesCaughtUp = true; break; }
+      if (page % 10 === 9) await persist();
+    }
+    return { saved, scanned };
+  } catch (e) {
+    return { saved, scanned, error: `Reading the uses channel failed: ${(e as Error).message}` };
+  }
+}
+
+const realUseDeps = (lg: LinkedLeague, st: StoreTrackerState): UseReadDeps => ({
+  fetchPage: (after) => dc("GET", `/channels/${st.usesChannelId}/messages?after=${after}&limit=100`),
+  insert: (us) => insertUses(lg.id, us),
 });
 
 // ---------- names and members ----------
@@ -253,17 +311,21 @@ async function membersFor(lg: LinkedLeague, d: LeagueData | null, guildId: strin
 /** A plain-text version of a report, for when the picture can't be drawn or attached. */
 export function chartText(r: Report, final: boolean, updated?: string): string {
   const label = new Map<string, string>([...ITEMS.map((i) => [i.key, i.label] as [string, string]), [OTHER_KEY, "Other"]]);
-  const lines = r.rows.filter((x) => x.tickets > 0).map((x) => {
-    const bought = Object.entries(x.counts).filter(([, n]) => n > 0).map(([k, n]) => `${n}x ${label.get(k) || k}${x.over.includes(k) ? " (over)" : ""}`).join(", ");
-    return `**${x.name || "Unknown"}**${x.teamAbbr ? ` (${x.teamAbbr})` : ""}: ${bought} · ${x.tickets.toLocaleString("en-US")} Tickets`;
+  const list = (m: Record<string, number> | undefined, over: string[] = []) => Object.entries(m || {}).filter(([, n]) => n > 0).map(([k, n]) => `${n}x ${label.get(k) || k}${over.includes(k) ? " (over)" : ""}`).join(", ");
+  const lines = r.rows.filter((x) => (r.usesMode ? x.tickets > 0 || Object.values(x.used || {}).some((n) => n > 0) : x.tickets > 0)).map((x) => {
+    const who = `**${x.name || "Unknown"}**${x.teamAbbr ? ` (${x.teamAbbr})` : ""}`;
+    if (!r.usesMode) return `${who}: ${list(x.counts, x.over)} · ${x.tickets.toLocaleString("en-US")} Tickets`;
+    const used = list(x.used, x.over), held = list(x.held);
+    return `${who}: used ${used || "nothing"}${held ? ` · holding ${held}` : ""} · ${x.tickets.toLocaleString("en-US")} Tickets`;
   });
   const head = `**Season ${r.season} store purchases** (${final ? "final" : `updated ${updated}`})`;
-  const body = lines.length ? lines.join("\n") : "No purchases yet.";
-  const moved = r.moved.length ? `\n${r.moved.map((m) => movedLine(r.season, m)).join("\n")}` : "";
+  const body = lines.length ? lines.join("\n") : r.usesMode ? "No uses or purchases yet." : "No purchases yet.";
+  const moved = [...r.moved.map((m) => movedLine(r.season, m)), ...(r.movedUses || []).map((m) => movedUseLine(r.season, m))];
+  const movedText = moved.length ? `\n${moved.join("\n")}` : "";
   const roles = r.notes?.length ? `\n${r.notes.join("\n")}` : "";
   const over = r.breaches.length ? `\n**Over the limit:**\n${r.breaches.join("\n")}` : "";
   // the cut at the end drops the least important lines first
-  return `${head}\n${body}${over}${moved}${roles}`.slice(0, 1990);
+  return `${head}\n${body}${over}${movedText}${roles}`.slice(0, 1990);
 }
 
 let botId: string | null = null;
@@ -309,7 +371,7 @@ async function postChart(st: Active, report: Report, final: boolean, leagueName:
 
 // ---------- one run ----------
 
-type Ctx = { lg: LinkedLeague; st: Active; data: () => Promise<LeagueData | null>; syncedAt?: string | null; now: Date; deadline: number; deps?: ReadDeps };
+type Ctx = { lg: LinkedLeague; st: Active; data: () => Promise<LeagueData | null>; syncedAt?: string | null; now: Date; deadline: number; deps?: ReadDeps; useDeps?: UseReadDeps };
 
 const seasonCheckDue = (st: StoreTrackerState, syncedAt: string | null | undefined) =>
   syncedAt === undefined || Boolean(syncedAt && (!st.eaCheckedAt || Date.parse(syncedAt) > Date.parse(st.eaCheckedAt)));
@@ -322,6 +384,16 @@ function chartsToDraw(st: StoreTrackerState, now: Date): { n: number; final: boo
     if (finished ? !chart?.final || dirty.has(n) : !chart || dirty.has(n)) todo.push({ n, final: finished });
   }
   return todo;
+}
+
+/** The charts change when uses start (or stop) counting: every chart that exists is marked to be drawn again once (it edits its message). Returns whether the mode changed. */
+function applyDrawMode(st: StoreTrackerState, now: Date, usesMode: boolean): boolean {
+  if (Boolean(st.drawnWithUses) === usesMode) return false;
+  const dirty = new Set(st.dirty || []), current = seasonOf(now, st.seasonStarts);
+  for (let n = 1; n <= current; n++) if (st.charts[String(n)]) dirty.add(n);
+  st.dirty = [...dirty].sort((a, b) => a - b);
+  st.drawnWithUses = usesMode;
+  return true;
 }
 
 /** Saved as the roster fingerprint when charts were drawn from a degraded look-up: the next complete run sees a change and redraws the current season. */
@@ -353,12 +425,14 @@ function applyRoster(st: StoreTrackerState, now: Date, hash: string, degraded: b
 function markDegradedDraw(st: StoreTrackerState) { st.rosterHash = DEGRADED_HASH; }
 
 /** Reads new log messages, rolls the season when EA's has moved on, and (re)draws the charts that need it. */
-async function runTracker({ lg, st, data, syncedAt, now, deadline, deps }: Ctx): Promise<string> {
+async function runTracker({ lg, st, data, syncedAt, now, deadline, deps, useDeps }: Ctx): Promise<string> {
   const guildId = discordOf(lg)?.guildId;
   if (!guildId) return "This league isn't linked to a Discord server yet (an admin runs /link there).";
   if (st.guildId && st.guildId !== guildId) return "The store tracker was set up in another Discord server. Run /storetracker in this one.";
   if (!(await storeTableExists())) return "The store_purchases table doesn't exist yet (migration 0017 hasn't been run), so nothing was counted.";
   const notes: string[] = [];
+  // uses are optional: without the channel or the table the charts count purchases, as before
+  const usesOn = Boolean(st.usesChannelId) && (await usesTableExists().catch(() => false));
   const save = makeSaver(st, (mutate) => updateLeagueSettings(lg.id, mutate));
   try {
     // a new season when EA's season year moves past the one the last configured season belongs to
@@ -380,18 +454,31 @@ async function runTracker({ lg, st, data, syncedAt, now, deadline, deps }: Ctx):
     const read = await readNew(st, deadline, save, deps || realDeps(lg, st));
     if (read.saved) notes.push(`${read.saved} new purchase${read.saved === 1 ? "" : "s"}`);
     if (read.error) { console.error(`store tracker ${lg.slug}: ${read.error}`); notes.push(read.error); }
+    if (usesOn) {
+      const ru = await readNewUses(st, deadline, save, useDeps || realUseDeps(lg, st));
+      if (ru.saved) notes.push(`${ru.saved} new use${ru.saved === 1 ? "" : "s"}`);
+      if (ru.error) { console.error(`store tracker ${lg.slug}: ${ru.error}`); notes.push(ru.error); }
+    }
     await save();
 
     if (!st.caughtUp) {
       notes.push("still reading the older log messages; the charts are posted once it has caught up");
     } else {
+      const usesMode = usesOn && Boolean(st.usesCaughtUp); // until its history is read, the charts count purchases only
+      applyDrawMode(st, now, usesMode);
       let todo = chartsToDraw(st, now);
       if (todo.length || (st.rosterV ?? 0) < ROSTER_VERSION) {
         const all = await loadPurchases(lg.id);
         if (!all.ok) throw new Error(`Couldn't read the saved purchases: ${all.error}`);
+        let uses: StoredUse[] | null = null;
+        if (usesMode) {
+          const lu = await loadUses(lg.id);
+          if (!lu.ok) throw new Error(`Couldn't read the saved uses: ${lu.error}`);
+          uses = lu.data;
+        }
         const d = await data();
         const teams = new Map((d?.teams || []).map((t) => [t.abbr.toUpperCase(), t] as const));
-        const buyers = [...new Set(all.data.map((p) => p.discordUserId))];
+        const buyers = [...new Set([...all.data.map((p) => p.discordUserId), ...(uses || []).map((u) => u.discordUserId)])];
         const { members, degraded, notes: roleNotes } = await membersFor(lg, d, guildId, buyers, st);
         // new row naming, or someone's name or team changed since the last draw: those charts are marked to be drawn again
         const applied = applyRoster(st, now, rosterHash(members, roleNotes), degraded);
@@ -401,7 +488,7 @@ async function runTracker({ lg, st, data, syncedAt, now, deadline, deps }: Ctx):
         let found: Map<number, string> | null = null;
         const adopt = async () => (found ||= await existingCharts(st));
         for (const t of todo) {
-          const report = buildReport(t.n, st.seasonStarts, all.data, members);
+          const report = buildReport(t.n, st.seasonStarts, all.data, members, uses);
           if (!t.final && roleNotes.length) report.notes = roleNotes; // only the current season's chart
           const err = await postChart(st, report, t.final, lg.name, teams, now, adopt);
           if (err) { console.error(`store tracker ${lg.slug}: ${err}`); notes.push(err); continue; }
@@ -426,10 +513,15 @@ async function needsRun(st: Active, syncedAt: string | null | undefined, now: Da
   // (the version only counts when a run can get to the charts: with no/another Discord server it returns early and never sets it)
   if (!st.caughtUp || (canRun && (st.rosterV ?? 0) < ROSTER_VERSION) || chartsToDraw(st, now).length) return true; // (chartsToDraw covers the dirty seasons that have started)
   if (syncedAt && seasonCheckDue(st, syncedAt)) return true;
-  const r = await dc("GET", `/channels/${st.auditChannelId}/messages?limit=1`).catch((e) => { console.error("store tracker: couldn't look at the audit log", (e as Error).message); return null; });
-  if (!r?.ok) { if (r) console.error(`store tracker: Discord said ${r.status} looking at the audit log`); return false; }
-  const newest = Array.isArray(r.data) ? (r.data as unknown as { id: string }[])[0]?.id : undefined;
-  return Boolean(newest && (!st.lastMessageId || BigInt(newest) > BigInt(st.lastMessageId)));
+  const newerThan = async (channelId: string, last: string | undefined, what: string) => {
+    const r = await dc("GET", `/channels/${channelId}/messages?limit=1`).catch((e) => { console.error(`store tracker: couldn't look at the ${what}`, (e as Error).message); return null; });
+    if (!r?.ok) { if (r) console.error(`store tracker: Discord said ${r.status} looking at the ${what}`); return false; }
+    const newest = Array.isArray(r.data) ? (r.data as unknown as { id: string }[])[0]?.id : undefined;
+    return Boolean(newest && (!last || BigInt(newest) > BigInt(last)));
+  };
+  if (await newerThan(st.auditChannelId, st.lastMessageId, "audit log")) return true;
+  // one more cheap look for a newer use reply (a channel the bot can't read, or no uses table, never makes a run)
+  return Boolean(st.usesChannelId && (await usesTableExists().catch(() => false)) && (await newerThan(st.usesChannelId, st.lastUseMessageId, "uses channel")));
 }
 
 /** One league's run (the cron, and /storetracker after it sets up). `syncedAt`: the league's last EA sync (undefined: always check the season).
@@ -533,13 +625,15 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
     if (!list.ok) return `Discord said ${list.status} listing the server's channels.`;
     const chans = (Array.isArray(list.data) ? list.data : []) as unknown as Chan[];
     const text = chans.filter((c) => c.type === 0);
-    const audit = opts.channelId ? text.find((c) => c.id === opts.channelId) : text.find((c) => c.name.toLowerCase() === AUDIT_CHANNEL_NAME);
+    // channels are found by name anywhere in the server (the store channels may move to their own category); a saved id is kept while that channel exists
+    const savedAudit = !opts.channelId && old && (!old.guildId || old.guildId === guildId) ? text.find((c) => c.id === old.auditChannelId) : undefined;
+    const audit = opts.channelId ? text.find((c) => c.id === opts.channelId) : savedAudit || text.find((c) => c.name.toLowerCase() === AUDIT_CHANNEL_NAME);
     if (!audit) return opts.channelId ? "I can't find that channel in this server." : `I can't find a #${AUDIT_CHANNEL_NAME} channel. Run /storetracker again with \`channel:\` set to UnbelievaBoat's store log.`;
 
     const here = old && (!old.guildId || old.guildId === guildId) ? old : null; // channel ids from another server mean nothing here
     const on = activeTracker(here);
     let trackerId = (on && text.find((c) => c.id === on.trackerChannelId)?.id)
-      || text.find((c) => c.name === TRACKER_CHANNEL_NAME && (c.parent_id || null) === (audit.parent_id || null))?.id;
+      || (text.find((c) => c.name === TRACKER_CHANNEL_NAME && (c.parent_id || null) === (audit.parent_id || null)) || text.find((c) => c.name === TRACKER_CHANNEL_NAME))?.id;
     let made = false;
     const notes: string[] = [];
     if (trackerId) {
@@ -560,6 +654,9 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
     }
 
     // the same log in the same server keeps its place in the log and the chart messages; the season dates and EA year always carry over
+    const savedUses = here?.usesChannelId ? text.find((c) => c.id === here.usesChannelId) : undefined;
+    const uses = savedUses || text.find((c) => USES_CHANNEL_RE.test(c.name));
+    const sameUses = Boolean(uses && here && here.usesChannelId === uses.id);
     const same = Boolean(here && here.auditChannelId === audit.id);
     const sameChannel = same && here!.trackerChannelId === trackerId && !here!.off;
     const st: Active = {
@@ -568,6 +665,8 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
       ...(old?.eaYear != null ? { eaYear: old.eaYear } : {}), ...(old?.eaCheckedAt ? { eaCheckedAt: old.eaCheckedAt } : {}), ...(old?.names ? { names: old.names } : {}),
       ...(sameChannel && here!.rosterV ? { rosterV: here!.rosterV } : {}), ...(sameChannel && here!.rosterHash ? { rosterHash: here!.rosterHash } : {}), ...(sameChannel && here!.rosterTries ? { rosterTries: here!.rosterTries } : {}),
       ...(same && here!.lastMessageId ? { lastMessageId: here!.lastMessageId } : {}), ...(same && here!.caughtUp ? { caughtUp: true } : {}),
+      ...(uses ? { usesChannelId: uses.id } : {}), ...(sameUses && here!.lastUseMessageId ? { lastUseMessageId: here!.lastUseMessageId } : {}), ...(sameUses && here!.usesCaughtUp ? { usesCaughtUp: true } : {}),
+      ...(sameChannel && here!.drawnWithUses ? { drawnWithUses: true } : {}),
       charts: sameChannel ? here!.charts : {}, ...(sameChannel && here!.dirty ? { dirty: here!.dirty } : {}),
     };
     const saved = await updateLeagueSettings(fresh.id, (s) => { s.storeTracker = st; return s; });
@@ -577,6 +676,7 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
     return [
       made ? `Store tracker is on: <#${trackerId}> (in the same category as <#${audit.id}>; everyone can read it, only the bot posts).` : `Store tracker is on: <#${trackerId}> (already there; everyone can read it, only the bot posts), reading <#${audit.id}>.`,
       ...notes,
+      uses ? `Counting uses from <#${uses.id}> (UnbelievaBoat's /item use replies); limits are judged on uses.` : `I can't find a #self-checkout channel, so uses aren't counted yet (the charts count purchases). Run /storetracker again once the bot can see it.`,
       `Seasons start ${st.seasonStarts.map((s, i) => `S${i + 1} ${s.slice(0, 10)}`).join(", ")} (midnight Eastern). It counts purchases ("buy item" lines) and updates the current season's chart every 15 minutes when something new comes in.`,
       res,
     ].filter(Boolean).join("\n");
@@ -584,4 +684,4 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
 }
 
 /** For tests. */
-export const _test = { publicReadOnly, chartText, makeSaver, readNew, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty, membersFor, markDegradedDraw, DEGRADED_HASH };
+export const _test = { publicReadOnly, chartText, makeSaver, readNew, readNewUses, applyDrawMode, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty, membersFor, markDegradedDraw, DEGRADED_HASH };
