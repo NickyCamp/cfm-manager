@@ -31,7 +31,8 @@ export type StorePort = {
   use(who: DiscordWho, u: DiscordUse): Promise<ActionReply>;
   /** What the member can refund (items bought in the new store, unused, held), or why nothing can be. Read-only. */
   refundables(slug: string, discordId: string): Promise<RefundList>;
-  refund(who: DiscordWho, itemKey: string, requestId: string): Promise<ActionReply>;
+  /** `amount`: the Tickets the confirmation showed; the server refunds only when it would give exactly that. */
+  refund(who: DiscordWho, itemKey: string, requestId: string, amount: number): Promise<ActionReply>;
 };
 
 /** The real thing, loaded only when /store runs (site.ts reaches the database and the session code). */
@@ -43,7 +44,7 @@ export const realPort: StorePort = {
   buy: async (who, key, rid) => (await import("@/lib/store/site")).discordBuy(who, key, rid),
   use: async (who, u) => (await import("@/lib/store/site")).discordUse(who, u),
   refundables: async (slug, id) => (await import("@/lib/store/site")).discordRefundables(slug, id),
-  refund: async (who, key, rid) => (await import("@/lib/store/site")).discordRefund(who, key, rid),
+  refund: async (who, key, rid, amount) => (await import("@/lib/store/site")).discordRefund(who, key, rid, amount),
 };
 
 export type StoreEnv = {
@@ -80,7 +81,7 @@ const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,
 
 // ---------- buttons ----------
 // custom_id: "sb|<discord id>|<request id>|<item key>" (buy), "su|<discord id>|<request id>|<item key>|<player id>|<choice or ->" (use),
-// "sr|<discord id>|<request id>|<item key>" (refund), "sx|<discord id>" (cancel). The Discord id is the member the confirmation was shown to; the request id is made when it is shown.
+// "sr|<discord id>|<request id>|<item key>|<Tickets shown>" (refund), "sx|<discord id>" (cancel). The Discord id is the member the confirmation was shown to; the request id is made when it is shown.
 // An OTA's button has a 7th part, the second player's id or "-": "su|<discord id>|<request id>|<item key>|<player id>|-|<player 2 id or ->".
 // The points per rating don't fit in a button: they ride on the confirmation's embed (otaEmbed) and are read and checked again on Confirm.
 const buttons = (confirmId: string, cancelId: string) => [{ type: 1, components: [
@@ -159,7 +160,7 @@ async function refundStart(slug: string, me: string, key: string, env: StoreEnv)
   const rid = env.newId();
   return say(
     `Refund **${r.label}** for **${tickets(r.price)}**?\nOne ${r.label} leaves your inventory and the Tickets go back to your balance. It can't be undone.${r.count > 1 ? ` You can refund ${r.count} of these, one at a time.` : ""}`,
-    buttons(`sr|${me}|${rid}|${key}`, `sx|${me}`),
+    buttons(`sr|${me}|${rid}|${key}|${r.price}`, `sx|${me}`),
   );
 }
 
@@ -395,12 +396,13 @@ export async function storeTap(i: ComponentInteraction, env: StoreEnv): Promise<
   }
 
   if (parts[0] === "sr") {
-    const [, , rid, key] = parts;
-    if (parts.length !== 4 || !isRequestId(rid) || !ITEM_BY_KEY.has(key)) return done("That button isn't valid any more. Run /store refund again.");
+    const [, , rid, key, shown] = parts;
+    if (parts.length !== 5 || !isRequestId(rid) || !ITEM_BY_KEY.has(key) || !/^[1-9]\d{0,10}$/.test(shown)) return done("That button isn't valid any more. Run /store refund again.");
     if (!firstTap(rid)) return { reply: ALREADY };
     const w = await env.port.who(slug, me);
     if (!w.ok) { tapped.delete(rid); return done(w.error); }
-    const r = await env.port.refund(w.who, key, rid);
+    // the price on the button is only compared with what the server would refund; it never sets it
+    const r = await env.port.refund(w.who, key, rid, Number(shown));
     return result(r, rid, (b) => `✅ Refunded **${String(b.item)}**: **${tickets(Number(b.price))}** back.${b.balance != null ? ` You have ${tickets(Number(b.balance))}.` : ""}`);
   }
 

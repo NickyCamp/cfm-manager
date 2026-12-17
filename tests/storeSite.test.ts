@@ -7,7 +7,7 @@ import { applyPending, checkUse, eligiblePlayers, kindOfUse, type PendingUse, ty
 import { buyBlock, limitRows, limitErrorForUse } from "../src/lib/store/limits";
 import { heldRows, isCarriedName, storeItemFor, type UbHeld, type UbItem } from "../src/lib/store/catalog";
 import { buyItem, httpStatus, oneAtATime, StoreUnavailable, consumeItem, refundItem, type Deps, type PurchaseRow, type StoreDb, type UseRow } from "../src/lib/store/actions";
-import { refundableOf, refundViews, type SitePurchase } from "../src/lib/store/refund";
+import { refundableOf, refundViews, REFUND_NOT_DONE, type SitePurchase } from "../src/lib/store/refund";
 import { purchasesFromRows } from "../src/lib/store/db";
 import { buildReport } from "../src/lib/store/report";
 import { stillInProgress } from "../src/lib/store/resolve";
@@ -312,7 +312,10 @@ class FakeDb implements StoreDb {
     if (kind === "purchase") this.purchaseRows = this.purchaseRows.filter((r) => r.messageId !== id); else this.useRows = this.useRows.filter((r) => r.messageId !== id);
     return true;
   }
-  async blocked() { this.check(); return this.purchaseRows.some((r) => r.needsReview) || this.useRows.some((r) => r.needsReview); }
+  async blocked(_id?: string, except?: string) { this.check(); this.blockedCalls.push(except ?? ""); return this.purchaseRows.some((r) => r.needsReview && r.messageId !== except) || this.useRows.some((r) => r.needsReview); }
+  blockedCalls: string[] = [];
+  /** Runs once, right after the first claim (another request of the member's slipping in under an expired lock). */
+  afterClaim: (() => void) | null = null;
   private rowOf(kind: "purchase" | "use", id: string) { return (kind === "purchase" ? this.purchaseRows : this.useRows).find((r) => r.messageId === id); }
   async flag(kind: "purchase" | "use", id: string, note: string) {
     this.flags.push({ kind, id, note });
@@ -333,21 +336,22 @@ class FakeDb implements StoreDb {
     if (this.noRefundColumns) throw new StoreUnavailable("The store isn't ready yet (a database update hasn't been applied). Tell an admin.");
     if (this.staleSite) return this.staleSite.map((r) => ({ ...r }));
     return this.purchaseRows.filter((r) => r.messageId.startsWith("site:")).map((r): SitePurchase => ({
-      messageId: r.messageId, itemKey: r.itemKey, qty: r.qty, amount: r.amount, boughtAt: r.boughtAt, needsReview: r.needsReview,
+      messageId: r.messageId, itemKey: r.itemKey, qty: r.qty, amount: r.amount, boughtAt: r.boughtAt, needsReview: r.needsReview, reviewNote: r.reviewNote,
       refundState: this.refunds.get(r.messageId)?.state ?? null, refundRequestId: this.refunds.get(r.messageId)?.ref ?? null,
     }));
   }
-  async claimRefund(id: string, ref: string, note: string) {
+  async claimRefund(id: string, ref: string, note: string, previous: string | null) {
     const row = this.purchaseRows.find((r) => r.messageId === id);
-    if (!row || row.needsReview || this.refunds.has(id) || [...this.refunds.values()].some((v) => v.ref === ref)) return false;
+    if (!row || row.needsReview || row.reviewNote !== previous || this.refunds.has(id) || [...this.refunds.values()].some((v) => v.ref === ref)) return false;
     this.refunds.set(id, { state: "refunding", ref });
-    row.needsReview = true; row.reviewNote = note;
+    row.needsReview = true; row.reviewNote = previous ? `${note} (earlier note: ${previous})` : note;
+    const hook = this.afterClaim; this.afterClaim = null; hook?.();
     return true;
   }
-  async releaseRefund(id: string, ref: string) {
+  async releaseRefund(id: string, ref: string, previous: string | null) {
     const row = this.purchaseRows.find((r) => r.messageId === id), c = this.refunds.get(id);
     if (this.releaseFails || !row || !c || c.state !== "refunding" || c.ref !== ref) return false;
-    this.refunds.delete(id); row.needsReview = false; row.reviewNote = null;
+    this.refunds.delete(id); row.needsReview = false; row.reviewNote = previous;
     return true;
   }
   async finishRefund(id: string, ref: string, amount: number, at: string) {
@@ -923,20 +927,21 @@ test("the guard looks inside the lock: a held lock still answers 'busy' first, a
 
 // ---------- refunds (Nick, 2026-12-16) ----------
 
-const price = (key: string) => ITEM_BY_KEY.get(key)!.price;
+const price = (key: string) => ITEM_BY_KEY.get(key)?.price ?? 1;
 let seq = 0;
 /** A purchase made by the new store, as the database holds it. */
-const site = (key: string, at: string, o: Partial<SitePurchase> = {}): SitePurchase => ({ messageId: `site:00000000-0000-0000-0000-${String(++seq).padStart(12, "0")}`, itemKey: key, qty: 1, amount: price(key), boughtAt: at, needsReview: false, refundState: null, refundRequestId: null, ...o });
+const site = (key: string, at: string, o: Partial<SitePurchase> = {}): SitePurchase => ({ messageId: `site:00000000-0000-0000-0000-${String(++seq).padStart(12, "0")}`, itemKey: key, qty: 1, amount: price(key), boughtAt: at, needsReview: false, reviewNote: null, refundState: null, refundRequestId: null, ...o });
 const held1 = (key: string, qty = 1, carried = false) => ({ itemId: `u-${key}`, name: key, qty, key, carried });
 /** Seeds purchase rows into the fake database (the new store's own: message ids start with "site:"). */
 function seed(db: FakeDb, ...ps: SitePurchase[]) {
   for (const p of ps) {
-    db.purchaseRows.push({ messageId: p.messageId, discordUserId: ME, itemKey: p.itemKey, rawName: p.itemKey, qty: p.qty, amount: p.amount, boughtAt: p.boughtAt, needsReview: p.needsReview, reviewNote: null });
+    db.purchaseRows.push({ messageId: p.messageId, discordUserId: ME, itemKey: p.itemKey, rawName: p.itemKey, qty: p.qty, amount: p.amount, boughtAt: p.boughtAt, needsReview: p.needsReview, reviewNote: p.reviewNote });
     if (p.refundState) db.refunds.set(p.messageId, { state: p.refundState, ref: p.refundRequestId ?? `site:seed-${p.messageId}` });
   }
 }
 const REF = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee1", REF2 = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee2";
-const rReq = (itemKey: string, requestId = REF) => ({ discordId: ME, itemKey, requestId });
+/** `amount`: the Tickets the member was shown (the catalog price unless a test says otherwise). */
+const rReq = (itemKey: string, requestId = REF, expectAmount = price(itemKey)) => ({ discordId: ME, itemKey, requestId, expectAmount });
 const STORE_X: UbItem[] = [...STORE, { id: "u-xota", name: "Extra OTA (3 Max Per Season)", price: 15000 }];
 
 test("refundable count: the smaller of what is held and the new-store purchases not refunded or used; uses count against new first", () => {
@@ -992,7 +997,7 @@ test("refund: item removed first, then the Tickets, at the purchase's stored pri
   seed(db, p);
   const marks: string[] = [];
   const logs: string[] = [];
-  const r = await refundItem(deps(ub, db, { recorded: (k, at) => { marks.push(`${k}@${at}`); }, log: (m) => logs.push(m) }), rReq("ota"));
+  const r = await refundItem(deps(ub, db, { recorded: (k, at) => { marks.push(`${k}@${at}`); }, log: (m) => logs.push(m) }), rReq("ota", REF, 12000));
   assert.ok(r.ok && r.price === 12000 && r.key === "ota" && r.boughtAt === p.boughtAt);
   assert.equal(ub.cash, 13000);
   assert.deepEqual(ub.inv.map((i) => [i.itemId, i.quantity]), [["u-ota", 0]]);
@@ -1281,4 +1286,95 @@ test("a refund that started less than two minutes ago is still in progress, what
 
 test("the refund announcement says who got what back, and pings nobody", () => {
   assert.equal(refundText({ leagueId: "l", discordId: ME, itemKey: "ota", price: 15000, at: NOW.toISOString() }), `↩️ <@${ME}> refunded **OTA** for 15,000 Tickets.`);
+});
+
+// ---------- review fixes: stale confirm, flagged purchases, the lock, notes ----------
+
+test("refund: the confirmation's amount is compared with what the server would refund; a different one refuses and moves nothing", async () => {
+  const mk = () => ({ ub: new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 2 }]), db: new FakeDb() });
+  const a = mk();
+  seed(a.db, site("ota", "2026-11-20T12:00:00Z", { amount: 12000 }), site("ota", "2026-11-28T12:00:00Z", { amount: 14000 }));
+  // the member saw 12,000 (or a made-up number): the most recent purchase now would give 14,000
+  for (const shown of [12000, 15000, 1]) {
+    const r = await refundItem(deps(a.ub, a.db), rReq("ota", REF, shown));
+    assert.ok(!r.ok && r.code === "not_refundable" && /14,000/.test(r.error) && /Reload and try again/.test(r.error), String(shown));
+  }
+  assert.ok(!a.ub.log.includes("removeItem") && !a.ub.log.includes("adjust+"));
+  assert.equal(a.ub.cash, 1000);
+  assert.equal(a.db.refunds.size, 0, "no claim was made");
+  // the right amount goes through, and pays exactly that
+  const ok = await refundItem(deps(a.ub, a.db), rReq("ota", REF, 14000));
+  assert.ok(ok.ok && ok.price === 14000);
+  assert.equal(a.ub.cash, 15000);
+  // the amount has to be a positive whole number
+  const b = mk();
+  seed(b.db, site("ota", "2026-11-20T12:00:00Z"));
+  for (const bad of [0, -5, 1.5, Number.NaN, "15000" as unknown as number]) {
+    const r = await refundItem(deps(b.ub, b.db), { ...rReq("ota"), expectAmount: bad });
+    assert.ok(!r.ok && r.code === "bad");
+  }
+  assert.ok(!b.ub.log.includes("removeItem"));
+});
+
+test("refundable: a purchase that was ever flagged (note not empty) is the admin's, never counted or refunded by the member", () => {
+  const T1 = "2026-11-20T12:00:00Z", T2 = "2026-11-25T12:00:00Z";
+  const flagged = site("ota", T1, { reviewNote: "resolved by 2 at 2026-11-21T00:00:00.000Z: charge checked" });
+  assert.equal(refundableOf("ota", [held1("ota", 1)], [flagged], []).count, 0);
+  assert.equal(refundableOf("ota", [held1("ota", 2)], [flagged, site("ota", T2)], []).purchase?.messageId !== flagged.messageId, true);
+  assert.equal(refundableOf("ota", [held1("ota", 2)], [flagged, site("ota", T2)], []).count, 1, "only the clean one can be refunded");
+  // the flagged one is treated like an old item: a use after the clean one's purchase counts against it
+  assert.equal(refundableOf("ota", [held1("ota", 1)], [flagged, site("ota", T2)], [use("ota", "2026-11-26T12:00:00Z")]).count, 0);
+  assert.deepEqual(refundViews([held1("ota", 1)], [flagged], []), []);
+  // a refund an admin marked "not refunded" leaves a note too, but the purchase is refundable again
+  const redo = site("ota", T1, { reviewNote: `${REFUND_NOT_DONE}, resolved by 2 at 2026-11-21T00:00:00.000Z` });
+  assert.equal(refundableOf("ota", [held1("ota", 1)], [redo], []).count, 1);
+});
+
+test("refund: a flagged-then-resolved purchase is refused for the member", async () => {
+  const ub = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }]), db = new FakeDb();
+  seed(db, site("ota", "2026-11-20T12:00:00Z", { reviewNote: "resolved by 2 at 2026-11-21T00:00:00.000Z" }));
+  const r = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(!r.ok && r.code === "not_refundable");
+  assert.ok(!ub.log.includes("removeItem") && !ub.log.includes("adjust+") && db.refunds.size === 0);
+});
+
+test("refund: an earlier note is kept in the claim, in a flag, and put back when the claim is released", async () => {
+  const note = `${REFUND_NOT_DONE}, resolved by 2 at 2026-11-21T00:00:00.000Z`;
+  const refused = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }], (op) => (op === "removeItem" ? new UbError(400, "client", "no") : undefined)), db = new FakeDb();
+  seed(db, site("ota", "2026-11-20T12:00:00Z", { reviewNote: note }));
+  const r = await refundItem(deps(refused, db), rReq("ota"));
+  assert.ok(!r.ok && !r.needsAdmin);
+  assert.equal(db.purchaseRows[0].reviewNote, note, "released: the note is as it was");
+  assert.equal(db.purchaseRows[0].needsReview, false);
+  // a flag on that purchase keeps it too
+  const lost = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }], (op) => (op === "adjust+" ? new UbError(400, "client", "no") : undefined)), db2 = new FakeDb();
+  seed(db2, site("ota", "2026-11-20T12:00:00Z", { reviewNote: note }));
+  await refundItem(deps(lost, db2), rReq("ota"));
+  assert.match(db2.flags[0].note, new RegExp(`earlier note: ${note.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+});
+
+test("refund: the member lock outlasts the longest route, and the member's other requests are checked again right after the claim", async () => {
+  assert.ok(LOCK_MS >= 600_000 + 30_000, "longer than the Discord interactions route's 600 s");
+  const ub = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }]), db = new FakeDb();
+  const p = site("ota", "2026-11-20T12:00:00Z", { reviewNote: null });
+  seed(db, p);
+  // another request of the member's got flagged while this one was starting (a lock that ran out under it)
+  db.afterClaim = () => { db.useRows.push({ messageId: "site:other", discordUserId: ME, itemKey: "steroid", rawName: "Steroid", qty: 1, carried: false, usedAt: NOW.toISOString(), details: { players: [] }, status: "pending", needsReview: true, reviewNote: "x" }); };
+  const r = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(!r.ok && r.code === "needs_admin" && r.needsAdmin);
+  assert.deepEqual(db.blockedCalls, ["", p.messageId], "checked before the claim, and again without this row after it");
+  assert.ok(!ub.log.includes("removeItem") && !ub.log.includes("adjust+"));
+  assert.equal(db.refunds.size, 0, "the claim was given back");
+  assert.equal(db.purchaseRows[0].needsReview, false);
+  assert.equal(ub.cash, 1000);
+  // and when the claim can't be given back, it is flagged for an admin
+  const db2 = new FakeDb();
+  seed(db2, site("ota", "2026-11-20T12:00:00Z"));
+  db2.releaseFails = true;
+  db2.afterClaim = () => { db2.useRows.push({ messageId: "site:other", discordUserId: ME, itemKey: "steroid", rawName: "Steroid", qty: 1, carried: false, usedAt: NOW.toISOString(), details: { players: [] }, status: "pending", needsReview: true, reviewNote: "x" }); };
+  const ub2 = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }]);
+  const r2 = await refundItem(deps(ub2, db2), rReq("ota"));
+  assert.ok(!r2.ok && r2.needsAdmin);
+  assert.match(db2.flags[0].note, /another request of the member's is waiting/);
+  assert.ok(!ub2.log.includes("removeItem"));
 });

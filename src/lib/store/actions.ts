@@ -65,7 +65,7 @@ export type StoreDb = {
   clearFlag(kind: "purchase" | "use", messageId: string): Promise<boolean>;
   /** Does the member have a purchase or use marked needs_review (any of this league's rows, whoever's request it was)? Throws StoreUnavailable
    *  when the needs_review columns aren't there: nothing may move then. */
-  blocked(discordId: string): Promise<boolean>;
+  blocked(discordId: string, exceptPurchase?: string): Promise<boolean>;
   /** Marks the row for an admin (needs_review, with a note). False when it couldn't (the columns aren't there yet, or a database error). */
   flag(kind: "purchase" | "use", messageId: string, note: string): Promise<boolean>;
   /** This member's lock (store_locks): "busy" while another request holds it. Throws StoreUnavailable without the table: no lock, no store. */
@@ -74,10 +74,11 @@ export type StoreDb = {
   /** The member's purchases made by the new store (message id "site:..."), every refund state. Throws StoreUnavailable until migration 0020 is run. */
   sitePurchases(discordId: string): Promise<SitePurchase[]>;
   /** Claims one purchase for a refund: one conditional update, refund_state none -> 'refunding' (flagged "in progress" with `note`), only while the
-   *  row isn't refunded, claimed or flagged. False when someone else got there first (or the request id was used already). */
-  claimRefund(messageId: string, refundRequestId: string, note: string): Promise<boolean>;
-  /** Gives the claim back after a clean refusal (nothing moved): refunding -> none, unflagged. False when it couldn't. */
-  releaseRefund(messageId: string, refundRequestId: string): Promise<boolean>;
+   *  row isn't refunded, claimed or flagged and its note is still `previousNote` (kept inside the new one). False when someone else got there
+   *  first (or the request id was used already). */
+  claimRefund(messageId: string, refundRequestId: string, note: string, previousNote: string | null): Promise<boolean>;
+  /** Gives the claim back after a clean refusal (nothing moved): refunding -> none, unflagged, the review note back to `previousNote`. False when it couldn't. */
+  releaseRefund(messageId: string, refundRequestId: string, previousNote: string | null): Promise<boolean>;
   /** Marks the purchase refunded (state, time, amount, request id) and clears its flag. False when it couldn't. */
   finishRefund(messageId: string, refundRequestId: string, amount: number, at: string): Promise<boolean>;
 };
@@ -352,9 +353,9 @@ export const REFUND_NOTE = "refund";
  * A clean refusal before anything changed gives the claim back. Anything unclear, or the item gone and the Tickets not confirmed, keeps the
  * claim, flags the row for an admin and is never retried.
  */
-export async function refundItem(deps: Deps, req: { discordId: string; itemKey: string; requestId: string }): Promise<RefundDone | Fail> {
+export async function refundItem(deps: Deps, req: { discordId: string; itemKey: string; requestId: string; /** The Tickets the member was shown (the confirmation): compared with what the server would refund, never trusted. */ expectAmount: number }): Promise<RefundDone | Fail> {
   const item = ITEM_BY_KEY.get(req.itemKey);
-  if (!item || !isRequestId(req.requestId) || !req.discordId) return fail("bad", "That isn't an item in the store.");
+  if (!item || !isRequestId(req.requestId) || !req.discordId || !Number.isInteger(req.expectAmount) || req.expectAmount <= 0) return fail("bad", "That isn't an item in the store.");
   const rid = req.requestId, ref = `site:${rid}`, id = req.discordId;
   return oneAtATime(`refund:${id}`, () => locked(deps, id, rid, async (): Promise<RefundDone | Fail> => {
     const { ub, db } = deps;
@@ -374,15 +375,32 @@ export async function refundItem(deps: Deps, req: { discordId: string; itemKey: 
       const target = mine.find((h) => h.itemId === storeItemFor(req.itemKey, found)?.id) ?? mine[0];
       if (!target) return fail("not_refundable", `You can't refund ${item.label}. You don't hold one.`);
       const price = purchase.amount, had = qtyIn(inv, target.itemId);
+      // the confirmation showed another amount (a different purchase would be refunded now): nothing has moved, the member looks again
+      if (price !== req.expectAmount) return fail("not_refundable", `The refund changed since you looked: it is now ${price.toLocaleString("en-US")} Tickets, not ${req.expectAmount.toLocaleString("en-US")}. Reload and try again.`);
       const bal = await ub.balance(id);
 
       // claim the purchase: one conditional update, so a second tap (or another device) finds it taken and refunds nothing
       const startedAt = deps.now().toISOString();
-      if (!(await db.claimRefund(purchase.messageId, ref, `${IN_PROGRESS_NOTE} (${rid}), refund started ${startedAt}`))) {
+      const before = purchase.reviewNote; // an earlier note (a refund that was marked "not refunded") is kept inside the claim's, and put back on release
+      if (!(await db.claimRefund(purchase.messageId, ref, `${IN_PROGRESS_NOTE} (${rid}), refund started ${startedAt}`, before))) {
         return fail("not_refundable", `That ${item.label} was just refunded, or another refund of it is going through. Reload the page to see where it stands.`);
       }
       deps.log?.(`store: refunding ${req.itemKey} for ${id}, request ${rid}: purchase ${purchase.messageId}, price ${price}, held ${had}, balance ${bal}`);
-      const flagIt = (note: string) => flagRow(deps, "purchase", purchase.messageId, rid, `${REFUND_NOTE} (request ${rid}): ${note}`);
+      const flagIt = (note: string) => flagRow(deps, "purchase", purchase.messageId, rid, `${REFUND_NOTE} (request ${rid}): ${note}${before ? ` (earlier note: ${before})` : ""}`);
+      const giveBack = () => db.releaseRefund(purchase.messageId, ref, before).catch(() => false);
+
+      // the member lock may have run out under a slow request: if anything else of theirs is waiting for an admin now, undo the claim and stop
+      let others: boolean;
+      try { others = await db.blocked(id, purchase.messageId); } catch (e) {
+        if (await giveBack()) return failFrom(e);
+        await flagIt("couldn't check the member's other requests after the claim, and the claim couldn't be released");
+        return adminFail("unconfirmed", "The refund couldn't be started, and it couldn't be cleared.", rid);
+      }
+      if (others) {
+        if (await giveBack()) return blockedFail();
+        await flagIt("another request of the member's is waiting for an admin, and the claim couldn't be released");
+        return adminFail("unconfirmed", "The refund couldn't be started, and it couldn't be cleared.", rid);
+      }
 
       // take the item first: whatever goes wrong after this, Tickets are never given while the item stays
       let removeErr: unknown = null;
@@ -391,7 +409,7 @@ export async function refundItem(deps: Deps, req: { discordId: string; itemKey: 
       } catch (e) {
         if (!unclear(e)) {
           // refused: nothing moved, so the claim is given back
-          if (await db.releaseRefund(purchase.messageId, ref).catch(() => false)) return failFrom(e);
+          if (await giveBack()) return failFrom(e);
           await flagIt(`taking the item was refused (${ubMessage(e)}) and the claim couldn't be released`);
           return adminFail("unconfirmed", "UnbelievaBoat refused to take the item, and the refund couldn't be cleared.", rid);
         }

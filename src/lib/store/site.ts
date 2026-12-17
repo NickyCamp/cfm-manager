@@ -20,7 +20,7 @@ import { applyPending, cleanAdd, OTA_RATING_KEY, kindOfUse, type PendingUse, typ
 import { ITEMS, type GroupKey } from "./items";
 import { otaSeasonCap } from "./rules";
 import { seasonOf, startDayEnd, type StoredPurchase, type StoredUse } from "./report";
-import { resolveDb, siteDb, siteLocksReady, siteRefundsReady, siteUsesReady } from "./siteDb";
+import { isMissingColumn, resolveDb, siteDb, siteLocksReady, siteRefundsReady, siteUsesReady } from "./siteDb";
 import { resolveReview, stillInProgress } from "./resolve";
 import { PERMISSION_TEXT, UbError, makeUbPort, ubMessage } from "./ub";
 
@@ -93,13 +93,12 @@ export type StoreView = {
 };
 /** A purchase or use an admin has to look at (needs_review): still in progress, or its outcome is unknown. */
 export type ReviewRow = {
-  kind: "purchase" | "use"; at: string; who: string; item: string; requestId: string; note: string;
+  /** "refund": a purchase whose refund is stuck; its request id is the refund's (the one the member was given). */
+  kind: "purchase" | "use" | "refund"; at: string; who: string; item: string; requestId: string; note: string;
   /** The admin looking at the list is the member: another admin has to resolve it. */
   own: boolean;
   /** Still going through (younger than two minutes): not resolvable yet. */
   inProgress: boolean;
-  /** The purchase's refund is what needs looking at (its note says so). */
-  refund: boolean;
 };
 export type StorePage = { state: "off" | "signin" | "notMember" | "nolink" } | { state: "ready"; view: StoreView; /** For league admins only. null: the lists couldn't be read. */ review?: ReviewRow[] | null };
 
@@ -107,18 +106,25 @@ export type StorePage = { state: "off" | "signin" | "notMember" | "nolink" } | {
 async function loadReview(setup: Setup, viewerDiscordId: string | null): Promise<ReviewRow[] | null> {
   const db = supabaseAdmin();
   const names = (setup.lg.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
-  const [p, u] = await Promise.all([
-    db.from("store_purchases").select("message_id, discord_user_id, item_key, raw_name, bought_at, review_note").eq("league_id", setup.lg.id).eq("needs_review", true).order("bought_at", { ascending: false }).limit(100),
+  const purchases = (cols: string) => db.from("store_purchases").select(cols).eq("league_id", setup.lg.id).eq("needs_review", true).order("bought_at", { ascending: false }).limit(100);
+  const [p0, u] = await Promise.all([
+    purchases("message_id, discord_user_id, item_key, raw_name, bought_at, review_note, refund_state, refund_request_id"),
     db.from("store_uses").select("message_id, discord_user_id, item_key, raw_name, used_at, review_note").eq("league_id", setup.lg.id).eq("needs_review", true).order("used_at", { ascending: false }).limit(100),
   ]);
+  // before migration 0020 there are no refund columns (and no refunds)
+  const p = p0.error && isMissingColumn(p0.error) ? await purchases("message_id, discord_user_id, item_key, raw_name, bought_at, review_note") : p0;
   if (p.error || u.error) return null;
   const label = (key: string, raw: string) => ITEMS.find((i) => i.key === key)?.label || raw;
   const who = (id: string) => names[id] || id;
   const request = (messageId: string) => messageId.replace(/^site:/, "");
   const now = new Date();
-  const extra = (discord: unknown, at: unknown, note: unknown) => ({ own: viewerDiscordId != null && String(discord) === viewerDiscordId, inProgress: stillInProgress({ at: String(at), note: note == null ? null : String(note) }, now), refund: /^refund \(request |refund started /.test(String(note ?? "")) });
+  const extra = (discord: unknown, at: unknown, note: unknown) => ({ own: viewerDiscordId != null && String(discord) === viewerDiscordId, inProgress: stillInProgress({ at: String(at), note: note == null ? null : String(note) }, now) });
   const rows: ReviewRow[] = [
-    ...(p.data || []).map((r) => ({ kind: "purchase" as const, at: String(r.bought_at), who: who(String(r.discord_user_id)), item: label(String(r.item_key), String(r.raw_name)), requestId: request(String(r.message_id)), note: String(r.review_note || ""), ...extra(r.discord_user_id, r.bought_at, r.review_note) })),
+    ...((p.data || []) as unknown as Record<string, unknown>[]).map((r) => {
+      // a stuck refund is listed under the refund's own request id (the one the member was given); admins settle it with an outcome
+      const refund = r.refund_state === "refunding" && r.refund_request_id != null;
+      return { kind: (refund ? "refund" : "purchase") as "refund" | "purchase", at: String(r.bought_at), who: who(String(r.discord_user_id)), item: label(String(r.item_key), String(r.raw_name)), requestId: request(String(refund ? r.refund_request_id : r.message_id)), note: String(r.review_note || ""), ...extra(r.discord_user_id, r.bought_at, r.review_note) };
+    }),
     ...(u.data || []).map((r) => ({ kind: "use" as const, at: String(r.used_at), who: who(String(r.discord_user_id)), item: label(String(r.item_key), String(r.raw_name)), requestId: request(String(r.message_id)), note: String(r.review_note || ""), ...extra(r.discord_user_id, r.used_at, r.review_note) })),
   ];
   return rows.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
@@ -437,14 +443,16 @@ async function consumeFor(a: Actor, input: Record<string, unknown>, roster: { te
   return { status: 200, body: { ok: true, item: r.item, details: r.details } };
 }
 
+const isAmount = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n > 0 && n < 1e12;
+
 /** What a refund says until migration 0020 has been run. */
 export const REFUNDS_OFF = "Refunds aren't switched on yet. An admin has to finish setting them up.";
 
 /** Refunds one item the actor bought in the new store (the site's POST .../store/refund and /store refund both come here), then announces it. */
-async function refundFor(a: Actor, itemKey: string, requestId: string): Promise<ActionReply> {
+async function refundFor(a: Actor, itemKey: string, requestId: string, amount: number): Promise<ActionReply> {
   // before migration 0020 nothing is claimed, taken or credited
   if (!(await siteRefundsReady().catch(() => false))) return { status: 503, body: { ok: false, code: "unavailable", error: REFUNDS_OFF } };
-  const r: RefundDone | Fail = await refundItem(depsFor(a.setup), { discordId: a.discordId, itemKey, requestId });
+  const r: RefundDone | Fail = await refundItem(depsFor(a.setup), { discordId: a.discordId, itemKey, requestId, expectAmount: amount });
   if (!r.ok) return failReply(r);
   // after the item is taken and the Tickets are confirmed: announcing can't change or fail the refund (announce.ts never throws)
   const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey, price: r.price, at: new Date().toISOString() };
@@ -452,12 +460,12 @@ async function refundFor(a: Actor, itemKey: string, requestId: string): Promise<
   return { status: 200, body: { ok: true, item: r.item, price: r.price, balance: r.balance ?? null } };
 }
 
-/** POST .../store/refund  { itemKey, requestId } */
-export async function siteRefund(slug: string, input: { itemKey?: unknown; requestId?: unknown }): Promise<ActionReply> {
+/** POST .../store/refund  { itemKey, requestId, amount }: `amount` is the Tickets the member was shown; the server refunds only when it would give exactly that. */
+export async function siteRefund(slug: string, input: { itemKey?: unknown; requestId?: unknown; amount?: unknown }): Promise<ActionReply> {
   const who = await whoIsAsking(slug);
   if (!who.ok) return { status: who.status, body: { ok: false, error: who.error } };
-  if (typeof input.itemKey !== "string" || !isRequestId(input.requestId)) return { status: 400, body: { ok: false, error: "That request wasn't understood." } };
-  return refundFor(who, input.itemKey, input.requestId);
+  if (typeof input.itemKey !== "string" || !isRequestId(input.requestId) || !isAmount(input.amount)) return { status: 400, body: { ok: false, error: "That request wasn't understood." } };
+  return refundFor(who, input.itemKey, input.requestId, input.amount);
 }
 
 /** POST .../store/use  { ubItemId, requestId, players: [{id, add?}], choice?, note? } */
@@ -547,7 +555,7 @@ export async function discordCheckUse(who: DiscordWho, u: Omit<DiscordUse, "requ
 }
 
 export const discordBuy = (who: DiscordWho, itemKey: string, requestId: string): Promise<ActionReply> => buyFor(who, itemKey, requestId);
-export const discordRefund = (who: DiscordWho, itemKey: string, requestId: string): Promise<ActionReply> => refundFor(who, itemKey, requestId);
+export const discordRefund = (who: DiscordWho, itemKey: string, requestId: string, amount: number): Promise<ActionReply> => refundFor(who, itemKey, requestId, amount);
 
 /** What /store refund offers (and its item box): what the member can refund now, or why nothing can be. Read-only; Confirm checks again under the lock. */
 export type RefundList = { ok: true; items: RefundView[] } | { ok: false; error: string };

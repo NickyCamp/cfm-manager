@@ -246,7 +246,7 @@ function fakePort(o: { check?: CheckResult | ((who: DiscordWho, u: Parameters<St
     buy: async (who, key, rid) => { calls.buy.push([who.discordId, key, rid]); return o.buy ?? { status: 200, body: { ok: true, item: "Steroid", price: 40_000, balance: 10_000 } }; },
     use: async (who, u) => { calls.use.push([who.discordId, u]); return typeof o.use === "function" ? o.use(who, u) : o.use ?? { status: 200, body: { ok: true, item: "Steroid", details: { players: [{ id: "1", name: "Alex Example", position: "QB" }] } } }; },
     refundables: async () => { calls.refundables++; return o.refundables ?? { ok: true, items: [] }; },
-    refund: async (who, key, rid) => { calls.refund.push([who.discordId, key, rid]); return o.refund ?? { status: 200, body: { ok: true, item: "OTA", price: 15_000, balance: 25_000 } }; },
+    refund: async (who, key, rid, amount) => { calls.refund.push([who.discordId, key, rid, amount]); return o.refund ?? { status: 200, body: { ok: true, item: "OTA", price: 15_000, balance: 25_000 } }; },
   };
   const batch = ++batches; // request ids differ between tests (the taps already seen are remembered per server instance)
   let n = 0;
@@ -907,7 +907,7 @@ test("/store refund shows the item, what comes back and Confirm and Cancel; noth
   assert.match(m.content!, /You can refund 2 of these, one at a time/);
   const [ok, cancel] = buttonIds(m);
   assert.equal(ok.label, "Confirm");
-  assert.match(ok.custom_id, new RegExp(`^sr\\|${ME}\\|abcdef0123456789abcdef\\d{10}\\|ota$`));
+  assert.match(ok.custom_id, new RegExp(`^sr\\|${ME}\\|abcdef0123456789abcdef\\d{10}\\|ota\\|14000$`));
   assert.equal(cancel.custom_id, `sx|${ME}`);
   assert.ok(ok.custom_id.length <= 100);
   assert.equal(m.flags, 64);
@@ -934,11 +934,11 @@ test("/store refund: nothing refundable, refunds not switched on, an admin block
 
 test("Confirm on a refund runs the shared refund once per request id and says what came back", async () => {
   const f = fakePort();
-  const id = `sr|${ME}|abcdef0123456789abcdef7700000001|ota`;
+  const id = `sr|${ME}|abcdef0123456789abcdef7700000001|ota|15000`;
   const first = await storeTap(tap(id), f.env);
   assert.match(first.message!.content!, /✅ Refunded \*\*OTA\*\*: \*\*15,000 Tickets\*\* back\. You have 25,000 Tickets\./);
   assert.deepEqual(first.message!.components, []);
-  assert.deepEqual(f.calls.refund, [[ME, "ota", "abcdef0123456789abcdef7700000001"]]);
+  assert.deepEqual(f.calls.refund, [[ME, "ota", "abcdef0123456789abcdef7700000001", 15_000]]);
   const second = await storeTap(tap(id), f.env);
   assert.match(second.reply!, /already sent/);
   assert.equal(second.message, undefined);
@@ -947,9 +947,9 @@ test("Confirm on a refund runs the shared refund once per request id and says wh
 
 test("another member's refund button does nothing; a forged one is refused", async () => {
   const f = fakePort();
-  const r = await storeTap(tap(`sr|${ME}|abcdef0123456789abcdef3100000001|ota`, OTHER), f.env);
+  const r = await storeTap(tap(`sr|${ME}|abcdef0123456789abcdef3100000001|ota|15000`, OTHER), f.env);
   assert.match(r.reply!, /aren't yours/);
-  for (const bad of [`sr|${ME}|short|ota`, `sr|${ME}|abcdef0123456789abcdef3100000002|nope`, `sr|${ME}|abcdef0123456789abcdef3100000003|ota|extra`, `sr|${ME}|abcdef0123456789abcdef3100000004`]) {
+  for (const bad of [`sr|${ME}|short|ota`, `sr|${ME}|abcdef0123456789abcdef3100000002|nope|15000`, `sr|${ME}|abcdef0123456789abcdef3100000003|ota|15000|extra`, `sr|${ME}|abcdef0123456789abcdef3100000004`, `sr|${ME}|abcdef0123456789abcdef3100000005|ota`, `sr|${ME}|abcdef0123456789abcdef3100000006|ota|0`, `sr|${ME}|abcdef0123456789abcdef3100000007|ota|-5`, `sr|${ME}|abcdef0123456789abcdef3100000008|ota|1e3`]) {
     assert.match((await storeTap(tap(bad), f.env)).message!.content!, /isn't valid any more/);
   }
   assert.equal(f.calls.refund.length, 0);
@@ -957,18 +957,18 @@ test("another member's refund button does nothing; a forged one is refused", asy
 
 test("a refund that needs an admin, is refused or is busy says so; busy can be tapped again", async () => {
   const needs = fakePort({ refund: { status: 502, body: { ok: false, code: "unconfirmed", needsAdmin: true, error: "Your item was taken but UnbelievaBoat didn't confirm the Tickets were given back. This needs an admin: don't try again, and give them this request id: abc." } } });
-  const a = await storeTap(tap(`sr|${ME}|abcdef0123456789abcdef3200000001|ota`), needs.env);
+  const a = await storeTap(tap(`sr|${ME}|abcdef0123456789abcdef3200000001|ota|15000`), needs.env);
   assert.match(a.message!.content!, /^❌ Your item was taken/);
   assert.match(a.message!.content!, /needs an admin/);
   const busy = fakePort({ refund: { status: 409, body: { ok: false, code: "busy", error: "Another purchase or use of yours is still going through." } } });
-  const id = `sr|${ME}|abcdef0123456789abcdef3200000002|ota`;
+  const id = `sr|${ME}|abcdef0123456789abcdef3200000002|ota|15000`;
   assert.match((await storeTap(tap(id), busy.env)).reply!, /still going through/);
   assert.match((await storeTap(tap(id), busy.env)).reply!, /still going through/, "nothing was written: tapping Confirm again is fine");
   assert.equal(busy.calls.refund.length, 2);
   const dup = fakePort({ refund: { status: 409, body: { ok: false, code: "duplicate", error: "x" } } });
-  assert.match((await storeTap(tap(`sr|${ME}|abcdef0123456789abcdef3200000003|ota`), dup.env)).reply!, /already sent/);
+  assert.match((await storeTap(tap(`sr|${ME}|abcdef0123456789abcdef3200000003|ota|15000`), dup.env)).reply!, /already sent/);
   const no = fakePort({ refund: { status: 409, body: { ok: false, code: "not_refundable", error: "You can't refund OTA. You don't hold one." } } });
-  assert.match((await storeTap(tap(`sr|${ME}|abcdef0123456789abcdef3200000004|ota`), no.env)).message!.content!, /❌ You can't refund OTA/);
+  assert.match((await storeTap(tap(`sr|${ME}|abcdef0123456789abcdef3200000004|ota|15000`), no.env)).message!.content!, /❌ You can't refund OTA/);
 });
 
 test("/store refund's item box lists what can be refunded, filtered by what is typed, and only in the league's server", async () => {

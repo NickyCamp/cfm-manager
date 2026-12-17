@@ -192,7 +192,7 @@ function RefundDialog({ slug, refund, balance, onClose, onStuckClose, onDone }: 
   const [stuck, setStuck] = useState(false); // an admin must look at this one: it can't be sent again
   const go = async () => {
     setBusy(true); setErr("");
-    const r = await post(slug, "refund", { itemKey: refund.key, requestId });
+    const r = await post(slug, "refund", { itemKey: refund.key, requestId, amount: refund.price });
     if (r.ok) return onDone(`Refunded ${refund.label}: ${fmt(refund.price)} Tickets back`);
     setBusy(false); setErr(r.error); setStuck(r.needsAdmin);
   };
