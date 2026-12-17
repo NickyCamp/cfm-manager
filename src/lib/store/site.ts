@@ -250,6 +250,8 @@ export type CalcMine = {
   ubIds: Record<string, string>;
   /** The player as the store sees him: OTA ratings by attribute code, waiting uses applied. */
   player: PlayerInfo;
+  /** The rest of the member's own team, the same way (for sharing an OTA's leftover points with a second player). */
+  teammates: PlayerInfo[];
   limits: LimitRow[];
   startDay: boolean;
   buyReady: boolean;
@@ -312,7 +314,7 @@ export async function loadCalcMine(slug: string, playerId: number): Promise<Calc
     if (!p) return fail(404, "That player isn't in the league data.");
     const g = await calcGate(slug, setup, p);
     if (!g.ok) return fail(403, g.note);
-    const m = await readMember(setup, g.who.discordId);
+    const [m, roster] = await Promise.all([readMember(setup, g.who.discordId), ownRoster(slug, true)]);
     const relevant = (k: string) => kindOfUse(k) === "ota" || kindOfUse(k) === "dev";
     const ubIds: Record<string, string> = {};
     if (m.items) for (const it of ITEMS) { if (!relevant(it.key)) continue; const found = storeItemFor(it.key, m.items); if (found) ubIds[it.key] = found.id; }
@@ -323,6 +325,8 @@ export async function loadCalcMine(slug: string, playerId: number): Promise<Calc
         held: m.held.filter((h) => relevant(h.key)),
         ubIds,
         player: applyPending(playerInfo(p, true), m.pending),
+        // the member's own team only (calcGate checked p is on it): no ratings of anyone else's players leave the server
+        teammates: roster.players.filter((x) => x.id !== p.id && Object.keys(x.ratings).length > 0).map((x) => applyPending(x, m.pending)),
         limits: limitRows(setup.starts, m.now, m.usesList).rows,
         startDay: m.season >= 2 && m.now.getTime() < startDayEnd(setup.starts[m.season - 1]),
         buyReady: m.buyReady && !m.blocked, useReady: m.useReady && !m.blocked, blocked: m.blocked, needsAccess: m.needsAccess, problems: m.problems,
@@ -440,9 +444,10 @@ export type DiscordWhoReply = { ok: true; who: DiscordWho } | { ok: false; state
 
 /**
  * The member behind a Discord user in this league's server: the league must have the store on, the Discord account must be linked to a
- * site account that is a member of the league, and (with `team`) that account must run a team. The roster is that team's players.
+ * site account that is a member of the league, and (with `team`) that account must run a team. The roster is that team's players
+ * (with `ratings`, their OTA ratings too).
  */
-export async function whoIsDiscord(slug: string, discordId: string, o: { team?: boolean } = {}): Promise<DiscordWhoReply> {
+export async function whoIsDiscord(slug: string, discordId: string, o: { team?: boolean; /** The players' OTA ratings too (for an OTA). */ ratings?: boolean } = {}): Promise<DiscordWhoReply> {
   const setup = await storeSetup(slug).catch(() => null);
   if (!setup) return { ok: false, state: "off", error: "This league doesn't have a store yet." };
   const userId = discordId ? await userForDiscord(discordId).catch(() => null) : null;
@@ -452,7 +457,7 @@ export async function whoIsDiscord(slug: string, discordId: string, o: { team?: 
   const [abbrs, d] = await Promise.all([teamsOfUser(setup.lg.id, userId).catch(() => [] as string[]), getLeagueData(slug).catch(() => null)]);
   const t = d ? abbrs.map((a) => d.teams.find((x) => x.abbr.toLowerCase() === a.toLowerCase())).find(Boolean) : undefined;
   if (!d || !t) return { ok: false, state: "noteam", error: "I can't tell which team is yours: connect your EA account on the site (or ask an admin to set your team), then try again." };
-  return { ok: true, who: { setup, userId, discordId, team: { id: t.id, abbr: t.abbr, name: t.name }, players: rosterOf(d, t.id, false) } };
+  return { ok: true, who: { setup, userId, discordId, team: { id: t.id, abbr: t.abbr, name: t.name }, players: rosterOf(d, t.id, Boolean(o.ratings)) } };
 }
 
 /** What /store inventory and /store buy show. */
@@ -486,7 +491,7 @@ export async function discordHeld(slug: string, discordId: string): Promise<Held
  * member's own players with waiting uses applied, the season's limits). Returns the reason in plain words, or null when it looks fine.
  * Nothing is written; Confirm checks again under the member's lock.
  */
-export async function discordCheckUse(who: DiscordWho, u: Omit<DiscordUse, "requestId">): Promise<string | null> {
+export async function discordCheckUse(who: DiscordWho, u: Omit<DiscordUse, "requestId">): Promise<string | { players: PlayerInfo[] } | null> {
   const m = await readMember(who.setup, who.discordId);
   if (m.needsAccess) return PERMISSION_TEXT;
   if (m.blocked) return NEEDS_ADMIN_TEXT;
@@ -495,20 +500,31 @@ export async function discordCheckUse(who: DiscordWho, u: Omit<DiscordUse, "requ
   const row = m.held.find((h) => h.key === u.itemKey);
   if (!row) return "You don't hold that item.";
   if (!kindOfUse(row.key)) return `That item can't be used from here.`;
-  const c = checkUseRequest(who.setup.starts, m.now, row.key, m.season, m.usesList, m.pending, new Map(who.players.map((p) => [p.id, p] as const)), { players: [{ id: u.playerId }], choice: u.choice, note: u.note });
-  return c.ok ? null : c.error;
+  const roster = new Map(who.players.map((p) => [p.id, p] as const));
+  const c = checkUseRequest(who.setup.starts, m.now, row.key, m.season, m.usesList, m.pending, roster, { players: playersOf(u), choice: u.choice, note: u.note });
+  if (!c.ok) return c.error;
+  // the players as they will be once the waiting uses are applied: what an OTA's "from -> to" starts from
+  return { players: playersOf(u).map((w) => roster.get(w.id)).filter((p): p is PlayerInfo => Boolean(p)).map((p) => applyPending(p, m.pending)) };
 }
 
 export const discordBuy = (who: DiscordWho, itemKey: string, requestId: string): Promise<ActionReply> => buyFor(who, itemKey, requestId);
 
-/** What /store use sends: the catalog key of the held item, one player of the member's team, and the item's choice or note. */
-export type DiscordUse = { itemKey: string; requestId: string; playerId: number; choice?: string; note?: string };
+/**
+ * What /store use sends: the catalog key of the held item, one player of the member's team, and the item's choice or note. An OTA also
+ * carries the points per rating (`add`), and may share them with a second player of the team (`second`).
+ */
+export type DiscordUse = { itemKey: string; requestId: string; playerId: number; choice?: string; note?: string; add?: Record<string, number>; second?: { playerId: number; add: Record<string, number> } };
+/** The players of a use, in the order the shared check reads them (the first one, then the second). */
+const playersOf = (u: Omit<DiscordUse, "requestId">): UseRequest["players"] => [
+  { id: u.playerId, ...(u.add ? { add: u.add } : {}) },
+  ...(u.second ? [{ id: u.second.playerId, add: u.second.add }] : []),
+];
 export async function discordUse(who: DiscordWho, u: DiscordUse): Promise<ActionReply> {
   const held = await discordHeld(who.setup.lg.slug, who.discordId);
   if (!held) return { status: 502, body: { ok: false, code: "ub", error: "Couldn't read your items from UnbelievaBoat. Try again in a minute." } };
   const row = held.find((h) => h.key === u.itemKey);
   if (!row) return { status: 409, body: { ok: false, code: "not_held", error: "You don't hold that item." } };
-  return consumeFor(who, { ubItemId: row.itemId, requestId: u.requestId, players: [{ id: u.playerId }], choice: u.choice, note: u.note }, { team: who.team, players: who.players });
+  return consumeFor(who, { ubItemId: row.itemId, requestId: u.requestId, players: playersOf(u), choice: u.choice, note: u.note }, { team: who.team, players: who.players });
 }
 
 /** POST .../store/resolve  { kind, requestId, note? }: a league admin clears a request marked for review (resolve.ts). */
