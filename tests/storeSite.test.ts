@@ -6,7 +6,12 @@ import { DEFAULT_SEASON_STARTS, ITEM_BY_KEY } from "../src/lib/store/items";
 import { applyPending, checkUse, eligiblePlayers, kindOfUse, type PendingUse, type PlayerInfo } from "../src/lib/store/eligibility";
 import { buyBlock, limitRows, limitErrorForUse } from "../src/lib/store/limits";
 import { heldRows, isCarriedName, storeItemFor, type UbHeld, type UbItem } from "../src/lib/store/catalog";
-import { buyItem, httpStatus, oneAtATime, StoreUnavailable, consumeItem, type Deps, type PurchaseRow, type StoreDb, type UseRow } from "../src/lib/store/actions";
+import { buyItem, httpStatus, oneAtATime, StoreUnavailable, consumeItem, refundItem, type Deps, type PurchaseRow, type StoreDb, type UseRow } from "../src/lib/store/actions";
+import { refundableOf, refundViews, type SitePurchase } from "../src/lib/store/refund";
+import { purchasesFromRows } from "../src/lib/store/db";
+import { buildReport } from "../src/lib/store/report";
+import { stillInProgress } from "../src/lib/store/resolve";
+import { refundText } from "../src/lib/store/announce";
 import { acquireLock, LOCK_MS, type LockStore } from "../src/lib/store/locks";
 import { isSameOriginJson } from "../src/lib/store/csrf";
 import { cleanAdd } from "../src/lib/store/eligibility";
@@ -316,6 +321,41 @@ class FakeDb implements StoreDb {
     return true;
   }
   async clearFlag(kind: "purchase" | "use", id: string) { const r = this.rowOf(kind, id); if (r) { r.needsReview = false; r.reviewNote = null; } return true; }
+  // ---- refunds (migration 0020): the refund state of a purchase row lives beside it, like its columns ----
+  refunds = new Map<string, { state: "refunding" | "refunded"; ref: string; amount?: number; at?: string }>();
+  noRefundColumns = false;
+  releaseFails = false;
+  finishFails = false;
+  /** What sitePurchases answers instead of the table (an older read, for the race between two requests). */
+  staleSite: SitePurchase[] | null = null;
+  async sitePurchases() {
+    this.check();
+    if (this.noRefundColumns) throw new StoreUnavailable("The store isn't ready yet (a database update hasn't been applied). Tell an admin.");
+    if (this.staleSite) return this.staleSite.map((r) => ({ ...r }));
+    return this.purchaseRows.filter((r) => r.messageId.startsWith("site:")).map((r): SitePurchase => ({
+      messageId: r.messageId, itemKey: r.itemKey, qty: r.qty, amount: r.amount, boughtAt: r.boughtAt, needsReview: r.needsReview,
+      refundState: this.refunds.get(r.messageId)?.state ?? null, refundRequestId: this.refunds.get(r.messageId)?.ref ?? null,
+    }));
+  }
+  async claimRefund(id: string, ref: string, note: string) {
+    const row = this.purchaseRows.find((r) => r.messageId === id);
+    if (!row || row.needsReview || this.refunds.has(id) || [...this.refunds.values()].some((v) => v.ref === ref)) return false;
+    this.refunds.set(id, { state: "refunding", ref });
+    row.needsReview = true; row.reviewNote = note;
+    return true;
+  }
+  async releaseRefund(id: string, ref: string) {
+    const row = this.purchaseRows.find((r) => r.messageId === id), c = this.refunds.get(id);
+    if (this.releaseFails || !row || !c || c.state !== "refunding" || c.ref !== ref) return false;
+    this.refunds.delete(id); row.needsReview = false; row.reviewNote = null;
+    return true;
+  }
+  async finishRefund(id: string, ref: string, amount: number, at: string) {
+    const row = this.purchaseRows.find((r) => r.messageId === id), c = this.refunds.get(id);
+    if (this.finishFails || !row || !c || c.state !== "refunding" || c.ref !== ref) return false;
+    this.refunds.set(id, { state: "refunded", ref, amount, at }); row.needsReview = false; row.reviewNote = null;
+    return true;
+  }
   async lock(discordId: string, requestId: string) {
     if (this.noLocks) throw new StoreUnavailable("The store isn't ready yet (a database update hasn't been applied). Tell an admin.");
     return acquireLock(this.locks, discordId, requestId, new Date());
@@ -879,4 +919,366 @@ test("the guard looks inside the lock: a held lock still answers 'busy' first, a
   const down = new FakeDb(); down.down = true;
   const r = await buyItem(deps(new FakeUb(50000, STORE, []), down), buyReq("ota"));
   assert.ok(!r.ok && r.code === "unavailable");
+});
+
+// ---------- refunds (Nick, 2026-12-16) ----------
+
+const price = (key: string) => ITEM_BY_KEY.get(key)!.price;
+let seq = 0;
+/** A purchase made by the new store, as the database holds it. */
+const site = (key: string, at: string, o: Partial<SitePurchase> = {}): SitePurchase => ({ messageId: `site:00000000-0000-0000-0000-${String(++seq).padStart(12, "0")}`, itemKey: key, qty: 1, amount: price(key), boughtAt: at, needsReview: false, refundState: null, refundRequestId: null, ...o });
+const held1 = (key: string, qty = 1, carried = false) => ({ itemId: `u-${key}`, name: key, qty, key, carried });
+/** Seeds purchase rows into the fake database (the new store's own: message ids start with "site:"). */
+function seed(db: FakeDb, ...ps: SitePurchase[]) {
+  for (const p of ps) {
+    db.purchaseRows.push({ messageId: p.messageId, discordUserId: ME, itemKey: p.itemKey, rawName: p.itemKey, qty: p.qty, amount: p.amount, boughtAt: p.boughtAt, needsReview: p.needsReview, reviewNote: null });
+    if (p.refundState) db.refunds.set(p.messageId, { state: p.refundState, ref: p.refundRequestId ?? `site:seed-${p.messageId}` });
+  }
+}
+const REF = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee1", REF2 = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee2";
+const rReq = (itemKey: string, requestId = REF) => ({ discordId: ME, itemKey, requestId });
+const STORE_X: UbItem[] = [...STORE, { id: "u-xota", name: "Extra OTA (3 Max Per Season)", price: 15000 }];
+
+test("refundable count: the smaller of what is held and the new-store purchases not refunded or used; uses count against new first", () => {
+  const T1 = "2026-11-20T12:00:00Z", T2 = "2026-11-25T12:00:00Z";
+  const one = [site("ota", T1)];
+  // a new-store purchase that is still held
+  assert.equal(refundableOf("ota", [held1("ota", 1)], one, []).count, 1);
+  // old and new mixed: 3 held, only 1 was bought here
+  assert.equal(refundableOf("ota", [held1("ota", 3)], one, []).count, 1, "never more than were bought in the new store");
+  // two bought here but only one held (the other was used or given away): held limits it
+  assert.equal(refundableOf("ota", [held1("ota", 1)], [site("ota", T1), site("ota", T2)], []).count, 1);
+  // a use after the first purchase is counted against the new purchases first: 1 held (old or new, who knows), 1 bought, 1 used -> none
+  assert.equal(refundableOf("ota", [held1("ota", 1)], one, [use("ota", "2026-11-22T12:00:00Z")]).count, 0, "a use is taken from the new purchase first, so the one still held may be an old one");
+  assert.equal(refundableOf("ota", [held1("ota", 2)], [site("ota", T1), site("ota", T2)], [use("ota", "2026-11-26T12:00:00Z")]).count, 1);
+  // a use made BEFORE the first new-store purchase was of an old item
+  assert.equal(refundableOf("ota", [held1("ota", 1)], one, [use("ota", "2026-11-10T12:00:00Z")]).count, 1);
+  // a use of another item doesn't count
+  assert.equal(refundableOf("ota", [held1("ota", 1)], one, [use("ota_xl", "2026-11-22T12:00:00Z")]).count, 1);
+  // already refunded or being refunded: gone
+  assert.equal(refundableOf("ota", [held1("ota", 1)], [site("ota", T1, { refundState: "refunded" })], []).count, 0);
+  assert.equal(refundableOf("ota", [held1("ota", 2)], [site("ota", T1, { refundState: "refunded" }), site("ota", T2)], []).count, 1);
+  assert.equal(refundableOf("ota", [held1("ota", 2)], [site("ota", T1, { refundState: "refunding", needsReview: true }), site("ota", T2)], []).count, 1, "an unfinished refund counts as gone");
+  // a refunded first purchase still sets the start of the uses that count
+  assert.equal(refundableOf("ota", [held1("ota", 1)], [site("ota", T1, { refundState: "refunded" }), site("ota", T2)], [use("ota", "2026-11-21T12:00:00Z")]).count, 0);
+  // nothing held, or nothing bought in the new store
+  assert.equal(refundableOf("ota", [], one, []).count, 0);
+  assert.equal(refundableOf("ota", [held1("ota", 2)], [], []).count, 0, "old store items are an admin's");
+  assert.equal(refundableOf("ota", [held1("ota", 1)], [site("steroid", T1)], []).count, 0, "another item's purchase");
+});
+
+test("refundable: the old Extra OTA rows are old items, never counted; purchases waiting for review don't count", () => {
+  const T1 = "2026-11-20T12:00:00Z";
+  assert.equal(refundableOf("ota", [held1("ota", 1, true)], [site("ota", T1)], []).count, 0, "only an Extra OTA is held");
+  assert.equal(refundableOf("ota", [held1("ota", 2, true), held1("ota", 1)], [site("ota", T1)], []).count, 1);
+  assert.equal(refundableOf("ota", [held1("ota", 1)], [site("ota", T1, { needsReview: true })], []).count, 0, "not confirmed");
+  assert.equal(refundableOf("ota", [held1("ota", 2)], [site("ota", T1, { needsReview: true }), site("ota", "2026-11-21T12:00:00Z")], []).count, 1);
+  assert.equal(refundableOf("ota", [held1("ota", 1)], [site("ota", T1, { qty: 2, amount: 30000 })], []).count, 0, "a line of two units is left to an admin");
+  assert.equal(refundableOf("ota", [held1("ota", 1)], [site("ota", T1, { amount: 0 })], []).count, 0);
+  assert.deepEqual(refundViews([held1("ota", 1, true)], [site("ota", T1)], []), []);
+});
+
+test("refundable: the most recent unrefunded purchase is the one, at the price it actually cost", () => {
+  const old = site("ota", "2026-11-20T12:00:00Z", { amount: 12000 }), recent = site("ota", "2026-11-28T12:00:00Z", { amount: 14000 }), refunded = site("ota", "2026-11-30T12:00:00Z", { refundState: "refunded", amount: 99 });
+  const r = refundableOf("ota", [held1("ota", 2)], [old, refunded, recent], []);
+  assert.equal(r.purchase?.messageId, recent.messageId);
+  assert.equal(r.purchase?.amount, 14000, "not today's catalog price of 15,000");
+  assert.deepEqual(refundViews([held1("ota", 2), held1("steroid", 1)], [old, recent], []), [{ key: "ota", label: "OTA", count: 2, price: 14000 }]);
+});
+
+test("refund: item removed first, then the Tickets, at the purchase's stored price; the row is marked refunded", async () => {
+  const ub = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }]), db = new FakeDb();
+  const p = site("ota", "2026-11-20T12:00:00Z", { amount: 12000 });
+  seed(db, p);
+  const marks: string[] = [];
+  const logs: string[] = [];
+  const r = await refundItem(deps(ub, db, { recorded: (k, at) => { marks.push(`${k}@${at}`); }, log: (m) => logs.push(m) }), rReq("ota"));
+  assert.ok(r.ok && r.price === 12000 && r.key === "ota" && r.boughtAt === p.boughtAt);
+  assert.equal(ub.cash, 13000);
+  assert.deepEqual(ub.inv.map((i) => [i.itemId, i.quantity]), [["u-ota", 0]]);
+  // the order: the inventory is changed and read back before any Tickets move
+  const ops = ub.log.filter((l) => l === "removeItem" || l === "adjust+" || l === "inventory");
+  assert.ok(ub.log.indexOf("removeItem") < ub.log.indexOf("adjust+"));
+  assert.equal(ops.slice(ops.indexOf("removeItem"), ops.indexOf("adjust+")).filter((l) => l === "inventory").length, 1, "the inventory is read back between the two");
+  assert.deepEqual(ub.log.filter((l) => l.startsWith("reason:")), ["reason:CFM store: refund OTA"]);
+  assert.deepEqual(db.refunds.get(p.messageId), { state: "refunded", ref: `site:${REF}`, amount: 12000, at: NOW.toISOString() });
+  assert.equal(db.purchaseRows[0].needsReview, false, "the flag is cleared");
+  assert.deepEqual(marks, [`purchase@${p.boughtAt}`], "the chart of the purchase's season redraws");
+  assert.ok(logs.some((l) => l.includes(REF)));
+  // refunded: nothing is left to refund, and the same request again is refused as a repeat
+  const again = await refundItem(deps(ub, db), rReq("ota", REF2));
+  assert.ok(!again.ok && again.code === "not_refundable");
+  assert.equal(httpStatus("not_refundable"), 409);
+});
+
+test("refund after a buy here: the row the buy wrote is the one refunded", async () => {
+  const ub = new FakeUb(20000, STORE, []), db = new FakeDb();
+  assert.ok((await buyItem(deps(ub, db), buyReq("ota"))).ok);
+  assert.equal(ub.cash, 5000);
+  const r = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(r.ok && r.price === 15000);
+  assert.equal(ub.cash, 20000);
+  assert.equal(ub.inv[0].quantity, 0);
+  assert.equal(db.refunds.get(`site:${RID}`)?.state, "refunded");
+});
+
+test("refund: an item bought in UnbelievaBoat's own store (no new-store purchase) is never refunded", async () => {
+  const ub = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 2 }]), db = new FakeDb();
+  // the tracker's rows (Discord message ids) are old-store purchases: not the new store's
+  db.purchaseRows.push({ messageId: "9000000000000001", discordUserId: ME, itemKey: "ota", rawName: "OTA", qty: 1, amount: 15000, boughtAt: "2026-11-20T12:00:00Z", needsReview: false, reviewNote: null });
+  const r = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(!r.ok && r.code === "not_refundable" && /UnbelievaBoat's own store|bought in the new store/.test(r.error));
+  assert.ok(!ub.log.includes("removeItem") && !ub.log.includes("adjust+"));
+  assert.equal(ub.cash, 1000);
+  assert.equal(db.refunds.size, 0);
+});
+
+test("refund: old and new mixed, a use since counts against the new purchase: nothing is given for what may be an old item", async () => {
+  const ub = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }]), db = new FakeDb(); // bought one here, used one, holds one (which one?)
+  seed(db, site("ota", "2026-11-20T12:00:00Z"));
+  db.history.uses = [use("ota", "2026-11-25T12:00:00Z")];
+  const r = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(!r.ok && r.code === "not_refundable");
+  assert.ok(!ub.log.includes("removeItem") && !ub.log.includes("adjust+"));
+});
+
+test("refund: an Extra OTA row is never taken; the new store's OTA is", async () => {
+  const inv = [{ itemId: "u-xota", name: "Extra OTA (3 Max Per Season)", quantity: 2 }];
+  const only = new FakeUb(1000, STORE_X, inv), db0 = new FakeDb();
+  seed(db0, site("ota", "2026-11-20T12:00:00Z"));
+  const r0 = await refundItem(deps(only, db0), rReq("ota"));
+  assert.ok(!r0.ok && r0.code === "not_refundable", "only Extra OTAs are held");
+  assert.ok(!only.log.includes("removeItem"));
+  const both = new FakeUb(1000, STORE_X, [...inv, { itemId: "u-ota", name: "OTA", quantity: 1 }]), db1 = new FakeDb();
+  seed(db1, site("ota", "2026-11-20T12:00:00Z"));
+  const r1 = await refundItem(deps(both, db1), rReq("ota"));
+  assert.ok(r1.ok);
+  assert.deepEqual(both.inv.map((i) => [i.itemId, i.quantity]), [["u-xota", 2], ["u-ota", 0]], "the Extra OTA rows are untouched");
+});
+
+test("refund: two taps with the same request id refund once, even when two units are held", async () => {
+  const ub = new FakeUb(0, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 2 }]), db = new FakeDb();
+  seed(db, site("ota", "2026-11-20T12:00:00Z"), site("ota", "2026-11-21T12:00:00Z"));
+  const [a, b] = await Promise.all([refundItem(deps(ub, db), rReq("ota")), refundItem(deps(ub, db), rReq("ota"))]);
+  assert.equal([a, b].filter((x) => x.ok).length, 1);
+  const dup = [a, b].find((x) => !x.ok)!;
+  assert.ok(!dup.ok && dup.code === "duplicate");
+  assert.equal(ub.cash, 15000);
+  assert.equal(ub.inv[0].quantity, 1);
+  assert.equal(ub.counts.get("removeItem"), 1);
+  assert.equal(ub.counts.get("adjust+"), 1);
+});
+
+test("refund: two taps with different request ids on the only unit: one refund", async () => {
+  const ub = new FakeUb(0, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }]), db = new FakeDb();
+  seed(db, site("ota", "2026-11-20T12:00:00Z"));
+  const [a, b] = await Promise.all([refundItem(deps(ub, db), rReq("ota", REF)), refundItem(deps(ub, db), rReq("ota", REF2))]);
+  assert.equal([a, b].filter((x) => x.ok).length, 1);
+  assert.equal(ub.cash, 15000, "paid once");
+  assert.equal(ub.counts.get("removeItem"), 1);
+});
+
+test("refund: a request that read the purchase before another refunded it loses the claim and moves nothing", async () => {
+  const ub = new FakeUb(0, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }]), db = new FakeDb();
+  const p = site("ota", "2026-11-20T12:00:00Z");
+  seed(db, p);
+  db.staleSite = [p]; // what a second instance read just before the first one claimed it
+  db.refunds.set(p.messageId, { state: "refunding", ref: "site:other" }); // the first instance's claim
+  const r = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(!r.ok && r.code === "not_refundable");
+  assert.ok(!ub.log.includes("removeItem") && !ub.log.includes("adjust+"));
+  assert.equal(ub.cash, 0);
+});
+
+test("refund: the item removal is refused: the claim is released, nothing is credited, and it can be tried again", async () => {
+  const ub = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }], (op, n) => (op === "removeItem" && n === 1 ? new UbError(400, "client", "no") : undefined)), db = new FakeDb();
+  const p = site("ota", "2026-11-20T12:00:00Z");
+  seed(db, p);
+  const r = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(!r.ok && r.code === "ub" && !r.needsAdmin);
+  assert.equal(ub.cash, 1000);
+  assert.ok(!ub.log.includes("adjust+"));
+  assert.equal(db.refunds.size, 0, "the claim is given back");
+  assert.equal(db.purchaseRows[0].needsReview, false);
+  assert.equal(db.flags.length, 0);
+  const retry = await refundItem(deps(ub, db), rReq("ota", REF2));
+  assert.ok(retry.ok, "nothing was stuck");
+  // no permission: the same, with the permission message
+  const denied = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }], (op) => (op === "removeItem" ? new UbError(403, "permission", "") : undefined)), db2 = new FakeDb();
+  seed(db2, site("ota", "2026-11-20T12:00:00Z"));
+  const d = await refundItem(deps(denied, db2), rReq("ota"));
+  assert.ok(!d.ok && d.code === "permission" && d.error === PERMISSION_TEXT);
+  assert.equal(db2.refunds.size, 0);
+  // the claim can't be given back: flagged for an admin
+  const ub3 = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }], (op) => (op === "removeItem" ? new UbError(400, "client", "no") : undefined)), db3 = new FakeDb();
+  db3.releaseFails = true;
+  seed(db3, site("ota", "2026-11-20T12:00:00Z"));
+  const f = await refundItem(deps(ub3, db3), rReq("ota"));
+  assert.ok(!f.ok && f.needsAdmin);
+  assert.match(db3.flags[0].note, /claim couldn't be released/);
+  assert.equal(ub3.cash, 1000);
+});
+
+test("refund: item removed but the credit is unknown or refused: flagged 'item removed, N Tickets not confirmed', never retried", async () => {
+  const mk = (fault: Fault) => ({ ub: new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }], fault), db: new FakeDb() });
+  // a timeout, and the balance shows nothing moved
+  const a = mk((op) => (op === "adjust+" ? new UbError(0, "network", "timeout") : undefined));
+  seed(a.db, site("ota", "2026-11-20T12:00:00Z"));
+  const ra = await refundItem(deps(a.ub, a.db), rReq("ota"));
+  assert.ok(!ra.ok && ra.code === "unconfirmed" && ra.needsAdmin && ra.error.includes(REF));
+  assert.equal(a.ub.counts.get("adjust+"), 1, "never retried");
+  assert.equal(a.db.flags.length, 1);
+  assert.match(a.db.flags[0].note, /item removed, 15000 Tickets not confirmed: balance was 1000 before and 1000 after/);
+  assert.equal(a.db.refunds.get(a.db.purchaseRows[0].messageId)?.state, "refunding", "the claim stays");
+  assert.equal(a.db.purchaseRows[0].needsReview, true);
+  // the member is blocked until an admin resolves it, so it can't be tried again
+  const blockedAgain = await refundItem(deps(a.ub, a.db), rReq("ota", REF2));
+  assert.ok(!blockedAgain.ok && blockedAgain.code === "needs_admin");
+  // the balance can't be read after the timeout
+  const b = mk((op, n) => (op === "adjust+" ? new UbError(500, "server", "x") : op === "balance" && n >= 2 ? new UbError(0, "network", "down") : undefined));
+  seed(b.db, site("ota", "2026-11-20T12:00:00Z"));
+  const rb = await refundItem(deps(b.ub, b.db), rReq("ota"));
+  assert.ok(!rb.ok && rb.code === "unconfirmed");
+  assert.match(b.db.flags[0].note, /unreadable/);
+  // refused outright
+  const c = mk((op) => (op === "adjust+" ? new UbError(400, "client", "nope") : undefined));
+  seed(c.db, site("ota", "2026-11-20T12:00:00Z"));
+  const rc = await refundItem(deps(c.ub, c.db), rReq("ota"));
+  assert.ok(!rc.ok && rc.code === "refund_failed" && rc.needsAdmin);
+  assert.match(c.db.flags[0].note, /item removed, 15000 Tickets not given back/);
+  assert.equal(c.ub.counts.get("adjust+"), 1);
+  // a timeout that did land: the balance shows exactly before plus the price, so it counts
+  const d = mk(() => undefined);
+  const orig = d.ub.adjust.bind(d.ub);
+  d.ub.adjust = async (id, delta, why) => { await orig(id, delta, why); throw new UbError(0, "network", "timeout"); };
+  seed(d.db, site("ota", "2026-11-20T12:00:00Z"));
+  const rd = await refundItem(deps(d.ub, d.db), rReq("ota"));
+  assert.ok(rd.ok && d.ub.cash === 16000);
+  assert.equal(d.ub.counts.get("adjust+"), 1, "sent once, never twice");
+});
+
+test("refund: the removal count is wrong or unknown: flagged and no Tickets are credited", async () => {
+  const mk = (qty: number) => ({ ub: new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: qty }]), db: new FakeDb() });
+  // UnbelievaBoat ignored quantity=1 and took everything
+  const all = mk(3);
+  all.ub.removeItem = async (_id, itemId) => { all.ub.log.push("removeItem"); all.ub.inv.find((i) => i.itemId === itemId)!.quantity = 0; };
+  seed(all.db, site("ota", "2026-11-20T12:00:00Z"));
+  const r1 = await refundItem(deps(all.ub, all.db), rReq("ota"));
+  assert.ok(!r1.ok && r1.code === "unconfirmed" && r1.needsAdmin);
+  assert.match(all.db.flags[0].note, /held 3 before, 0 after; no Tickets were given back/);
+  assert.ok(!all.ub.log.includes("adjust+"));
+  assert.equal(all.ub.cash, 1000);
+  // it answered but removed nothing
+  const none = mk(1);
+  none.ub.removeItem = async () => { none.ub.log.push("removeItem"); };
+  seed(none.db, site("ota", "2026-11-20T12:00:00Z"));
+  const r2 = await refundItem(deps(none.ub, none.db), rReq("ota"));
+  assert.ok(!r2.ok && r2.code === "unconfirmed");
+  assert.match(none.db.flags[0].note, /held 1 before, 1 after/);
+  assert.ok(!none.ub.log.includes("adjust+"));
+  // the inventory can't be read back
+  const blind = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }], (op, n) => (op === "inventory" && n >= 2 ? new UbError(0, "network", "down") : undefined)), dbb = new FakeDb();
+  seed(dbb, site("ota", "2026-11-20T12:00:00Z"));
+  const r3 = await refundItem(deps(blind, dbb), rReq("ota"));
+  assert.ok(!r3.ok && r3.code === "unconfirmed" && r3.needsAdmin);
+  assert.match(dbb.flags[0].note, /unreadable/);
+  assert.ok(!blind.log.includes("adjust+"));
+  // a removal that timed out and did not land: flagged, no credit, no second removal
+  const lost = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }], (op) => (op === "removeItem" ? new UbError(0, "network", "timeout") : undefined)), dbl = new FakeDb();
+  seed(dbl, site("ota", "2026-11-20T12:00:00Z"));
+  const r4 = await refundItem(deps(lost, dbl), rReq("ota"));
+  assert.ok(!r4.ok && r4.code === "unconfirmed" && r4.needsAdmin);
+  assert.match(dbl.flags[0].note, /wasn't confirmed/);
+  assert.equal(lost.counts.get("removeItem"), 1);
+  assert.ok(!lost.log.includes("adjust+"));
+  // a removal that timed out but did land counts, and the Tickets follow
+  const landed = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }]), dbk = new FakeDb();
+  const rm = landed.removeItem.bind(landed);
+  landed.removeItem = async (id, itemId, qty) => { await rm(id, itemId, qty); throw new UbError(0, "network", "timeout"); };
+  seed(dbk, site("ota", "2026-11-20T12:00:00Z"));
+  const r5 = await refundItem(deps(landed, dbk), rReq("ota"));
+  assert.ok(r5.ok);
+  assert.equal(landed.cash, 16000);
+});
+
+test("refund: an earlier request waiting for an admin blocks refunds too", async () => {
+  const ub = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }]), db = new FakeDb();
+  seed(db, site("ota", "2026-11-20T12:00:00Z"));
+  db.useRows.push({ messageId: "site:stuck", discordUserId: ME, itemKey: "steroid", rawName: "Steroid", qty: 1, carried: false, usedAt: "2026-11-21T12:00:00Z", details: { players: [] }, status: "pending", needsReview: true, reviewNote: "x" });
+  const r = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(!r.ok && r.code === "needs_admin" && r.needsAdmin);
+  assert.ok(!ub.log.includes("removeItem") && !ub.log.includes("adjust+") && db.refunds.size === 0);
+});
+
+test("refund: before migration 0020 nothing moves and nothing is offered", async () => {
+  const ub = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }]), db = new FakeDb();
+  seed(db, site("ota", "2026-11-20T12:00:00Z"));
+  db.noRefundColumns = true;
+  const r = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(!r.ok && r.code === "unavailable");
+  assert.ok(!ub.log.includes("removeItem") && !ub.log.includes("adjust+"));
+  assert.equal(ub.cash, 1000);
+  assert.equal(db.refunds.size, 0);
+  // a purchase made meanwhile still works (the buy flow doesn't need the refund columns)
+  assert.ok((await buyItem(deps(new FakeUb(20000, STORE, []), db), buyReq("ota"))).ok);
+});
+
+test("refund: the request has to be well formed, the item real, and the lock free", async () => {
+  const ub = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }]), db = new FakeDb();
+  seed(db, site("ota", "2026-11-20T12:00:00Z"));
+  for (const bad of [rReq("nope"), rReq("ota", "short"), { ...rReq("ota"), discordId: "" }]) {
+    const r = await refundItem(deps(ub, db), bad);
+    assert.ok(!r.ok && r.code === "bad");
+  }
+  assert.ok(!ub.log.includes("removeItem"));
+  db.noLocks = true;
+  const r = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(!r.ok && r.code === "unavailable", "no lock table, no refund");
+  db.noLocks = false;
+  await db.lock(ME, "someone-else");
+  const busy = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(!busy.ok && busy.code === "busy");
+  assert.ok(!ub.log.includes("removeItem"));
+});
+
+test("refund: the purchase is marked refunded but the save fails: flagged, the member still has their Tickets", async () => {
+  const ub = new FakeUb(1000, STORE, [{ itemId: "u-ota", name: "OTA", quantity: 1 }]), db = new FakeDb();
+  db.finishFails = true;
+  seed(db, site("ota", "2026-11-20T12:00:00Z"));
+  const r = await refundItem(deps(ub, db), rReq("ota"));
+  assert.ok(r.ok, "the member was paid back");
+  assert.equal(ub.cash, 16000);
+  assert.match(db.flags[0].note, /couldn't be marked refunded/);
+});
+
+test("refunded purchases are not bought or held: the tracker's read leaves them out", () => {
+  const row = (id: string, key: string, state: string | null) => ({ discord_user_id: ME, item_key: key, raw_name: key, qty: 1, amount: price(key), price_mismatch: false, bought_at: "2026-11-20T12:00:00Z", refund_state: state, message_id: id });
+  const rows = [row("a", "steroid", null), row("b", "steroid", "refunded"), row("c", "ota", "refunding"), row("d", "ota", null)];
+  const kept = purchasesFromRows(rows);
+  assert.deepEqual(kept.map((p) => p.itemKey), ["steroid", "ota"]);
+  assert.equal(purchasesFromRows([{ ...row("e", "ota", null), refund_state: undefined }]).length, 1, "before migration 0020 there is no column: everything counts");
+  const members = [{ discordId: ME, name: "Member", teamAbbr: "TST" }];
+  const withAll = buildReport(3, STARTS, purchasesFromRows(rows.map((r) => ({ ...r, refund_state: null }))), members, []);
+  const without = buildReport(3, STARTS, kept, members, []);
+  assert.equal(withAll.rows[0].counts.steroid, 2);
+  assert.equal(without.rows[0].counts.steroid, 1, "a refunded steroid isn't bought");
+  assert.equal(without.rows[0].counts.ota, 1, "an OTA whose refund is waiting for an admin isn't bought either");
+  assert.equal(without.rows[0].tickets, price("steroid") + price("ota"));
+  assert.deepEqual(without.rows[0].held, { steroid: 1, ota: 1 });
+  assert.equal(without.purchaseCount, 2);
+  // the amnesty check reads the same purchases: a refunded amnesty can be bought again
+  assert.equal(buyBlock("amnesty", purchasesFromRows([row("f", "amnesty", "refunded")]), [], 0), null);
+  assert.match(buyBlock("amnesty", purchasesFromRows([row("g", "amnesty", null)]), [], 0) || "", /one amnesty per Madden cycle/);
+});
+
+test("a refund that started less than two minutes ago is still in progress, whatever the purchase's age", () => {
+  const started = "2026-12-01T12:00:00.000Z";
+  const note = `request in progress (${REF}), refund started ${started}`;
+  assert.equal(stillInProgress({ at: "2026-11-01T00:00:00.000Z", note }, new Date("2026-12-01T12:01:00.000Z")), true);
+  assert.equal(stillInProgress({ at: "2026-11-01T00:00:00.000Z", note }, new Date("2026-12-01T12:03:00.000Z")), false);
+  assert.equal(stillInProgress({ at: "2026-11-01T00:00:00.000Z", note: `refund (request ${REF}): item removed, 15000 Tickets not confirmed` }, new Date("2026-12-01T12:00:10.000Z")), false);
+});
+
+test("the refund announcement says who got what back, and pings nobody", () => {
+  assert.equal(refundText({ leagueId: "l", discordId: ME, itemKey: "ota", price: 15000, at: NOW.toISOString() }), `↩️ <@${ME}> refunded **OTA** for 15,000 Tickets.`);
 });

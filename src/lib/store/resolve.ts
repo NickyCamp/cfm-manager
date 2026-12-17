@@ -9,9 +9,13 @@ export const IN_PROGRESS_MS = 2 * 60_000;
 /** The row an admin is about to resolve, as far as the checks need it. */
 export type ReviewFound = { discordUserId: string; /** When the purchase or use was made (ISO). */ at: string; note: string | null };
 
-/** Is this row a request still going through, too young to call stuck? */
-export const stillInProgress = (row: { at: string; note: string | null }, now: Date): boolean =>
-  (row.note || "").startsWith(IN_PROGRESS_NOTE) && now.getTime() - Date.parse(row.at) < IN_PROGRESS_MS;
+/** Is this row a request still going through, too young to call stuck? A refund's row is the purchase's, made long before the refund: its
+ *  note says when the refund started ("refund started <ISO time>"), and that is the time that counts. */
+export const stillInProgress = (row: { at: string; note: string | null }, now: Date): boolean => {
+  const note = row.note || "";
+  const started = /refund started (\d{4}-\d\d-\d\dT[\d:.]+Z)/.exec(note)?.[1];
+  return note.startsWith(IN_PROGRESS_NOTE) && now.getTime() - Date.parse(started ?? row.at) < IN_PROGRESS_MS;
+};
 
 export type ResolveDb = {
   /** The site row with this message id that is waiting for review, or null. */

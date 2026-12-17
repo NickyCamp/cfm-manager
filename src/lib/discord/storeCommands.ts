@@ -13,7 +13,7 @@ import type { Interaction } from "./handlers";
 import type { ComponentInteraction } from "./marketButtons";
 import { BULKING_EFFECT, DEV_NAMES, DEV_RULES, eligiblePlayers, kindOfUse, isSteroidChoice, steroidText, NOTE_MAX, type PlayerInfo } from "@/lib/store/eligibility";
 import { ITEM_BY_KEY, ITEMS } from "@/lib/store/items";
-import type { ActionReply, DiscordSnapshot, DiscordUse, DiscordWho, DiscordWhoReply, HeldView } from "@/lib/store/site";
+import type { ActionReply, DiscordSnapshot, DiscordUse, DiscordWho, DiscordWhoReply, HeldView, RefundList } from "@/lib/store/site";
 import { isRequestId } from "@/lib/store/actions";
 import { RATINGS_EXAMPLE, formatRatings, parseRatings } from "@/lib/store/ratingsText";
 import { OTA_MAX_PLAYERS } from "@/lib/store/rules";
@@ -29,6 +29,9 @@ export type StorePort = {
   check(who: DiscordWho, u: Omit<DiscordUse, "requestId">): Promise<string | { players: PlayerInfo[] } | null>;
   buy(who: DiscordWho, itemKey: string, requestId: string): Promise<ActionReply>;
   use(who: DiscordWho, u: DiscordUse): Promise<ActionReply>;
+  /** What the member can refund (items bought in the new store, unused, held), or why nothing can be. Read-only. */
+  refundables(slug: string, discordId: string): Promise<RefundList>;
+  refund(who: DiscordWho, itemKey: string, requestId: string): Promise<ActionReply>;
 };
 
 /** The real thing, loaded only when /store runs (site.ts reaches the database and the session code). */
@@ -39,6 +42,8 @@ export const realPort: StorePort = {
   check: async (who, u) => (await import("@/lib/store/site")).discordCheckUse(who, u),
   buy: async (who, key, rid) => (await import("@/lib/store/site")).discordBuy(who, key, rid),
   use: async (who, u) => (await import("@/lib/store/site")).discordUse(who, u),
+  refundables: async (slug, id) => (await import("@/lib/store/site")).discordRefundables(slug, id),
+  refund: async (who, key, rid) => (await import("@/lib/store/site")).discordRefund(who, key, rid),
 };
 
 export type StoreEnv = {
@@ -75,7 +80,7 @@ const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,
 
 // ---------- buttons ----------
 // custom_id: "sb|<discord id>|<request id>|<item key>" (buy), "su|<discord id>|<request id>|<item key>|<player id>|<choice or ->" (use),
-// "sx|<discord id>" (cancel). The Discord id is the member the confirmation was shown to; the request id is made when it is shown.
+// "sr|<discord id>|<request id>|<item key>" (refund), "sx|<discord id>" (cancel). The Discord id is the member the confirmation was shown to; the request id is made when it is shown.
 // An OTA's button has a 7th part, the second player's id or "-": "su|<discord id>|<request id>|<item key>|<player id>|-|<player 2 id or ->".
 // The points per rating don't fit in a button: they ride on the confirmation's embed (otaEmbed) and are read and checked again on Confirm.
 const buttons = (confirmId: string, cancelId: string) => [{ type: 1, components: [
@@ -95,10 +100,11 @@ export async function storeCmd(i: Interaction, slug: string, env: StoreEnv): Pro
     if (sub === "inventory") return await inventory(slug, me, env);
     if (sub === "buy") return await buyStart(slug, me, String(optOf(opts, "item") ?? ""), env);
     if (sub === "use") return await startUse(slug, me, opts, env);
-    return say("Use `/store inventory`, `/store buy` or `/store use`.");
+    if (sub === "refund") return await refundStart(slug, me, String(optOf(opts, "item") ?? ""), env);
+    return say("Use `/store inventory`, `/store buy`, `/store use` or `/store refund`.");
   } catch (e) {
     console.error("discord /store failed", sub, e);
-    return say("Something went wrong with the store. Nothing was bought or used; try again in a minute.");
+    return say("Something went wrong with the store. Nothing was bought, used or refunded; try again in a minute.");
   }
 }
 
@@ -137,6 +143,23 @@ async function buyStart(slug: string, me: string, key: string, env: StoreEnv): P
   return say(
     `Buy **${item.label}** for **${tickets(item.price)}**?\nYou have ${tickets(s.balance)}; ${tickets(s.balance - item.price)} would be left.`,
     buttons(`sb|${me}|${rid}|${key}`, `sx|${me}`),
+  );
+}
+
+/** /store refund item:...: shows what is given back, with Confirm and Cancel. Nothing moves until Confirm; the server checks it all again then. */
+async function refundStart(slug: string, me: string, key: string, env: StoreEnv): Promise<Message> {
+  const item = ITEM_BY_KEY.get(key);
+  if (!item) return say("Pick an item from the list as you type.");
+  const w = await env.port.who(slug, me);
+  if (!w.ok) return say(w.error);
+  const list = await env.port.refundables(slug, me);
+  if (!list.ok) return say(list.error);
+  const r = list.items.find((x) => x.key === key);
+  if (!r) return say(`You can't refund **${item.label}**: only an unused item you bought on the site, in the archetype calculator or with \`/store buy\` can be refunded here. Items bought in UnbelievaBoat's own store: ask an admin.`);
+  const rid = env.newId();
+  return say(
+    `Refund **${r.label}** for **${tickets(r.price)}**?\nOne ${r.label} leaves your inventory and the Tickets go back to your balance. It can't be undone.${r.count > 1 ? ` You can refund ${r.count} of these, one at a time.` : ""}`,
+    buttons(`sr|${me}|${rid}|${key}`, `sx|${me}`),
   );
 }
 
@@ -268,7 +291,21 @@ async function heldForBox(port: StorePort, slug: string, me: string): Promise<He
   return held;
 }
 
-/** The boxes of /store buy and /store use. Never throws: a box that can't be filled is empty. */
+/** What a member can refund, for the item box only (kept 20 s like the item box of /store use). Never used for a refund itself. */
+const refundCache = new WeakMap<StorePort, Map<string, { at: number; items: { key: string; label: string; count: number; price: number }[] }>>();
+async function refundsForBox(port: StorePort, slug: string, me: string) {
+  let m = refundCache.get(port);
+  if (!m) refundCache.set(port, (m = new Map()));
+  const key = `${slug}|${me}`, hit = m.get(key);
+  if (hit && Date.now() - hit.at < HELD_TTL_MS) return hit.items;
+  const r = await port.refundables(slug, me);
+  if (!r.ok) return [];
+  if (m.size > 200) m.clear();
+  m.set(key, { at: Date.now(), items: r.items });
+  return r.items;
+}
+
+/** The boxes of /store buy, /store use and /store refund. Never throws: a box that can't be filled is empty. */
 export async function storeAutocomplete(i: Interaction, slug: string, env: StoreEnv, via: "server" | "user" = "user"): Promise<Choice[]> {
   // like the command itself: only in the league's own linked server
   if (via !== "server" || !i.guild_id) return [];
@@ -292,6 +329,11 @@ export async function storeAutocomplete(i: Interaction, slug: string, env: Store
         if (e) e.qty += h.qty; else qty.set(h.key, { label: h.label, qty: h.qty });
       }
       return [...qty].filter(([k, v]) => !q || norm(`${v.label} ${k}`).includes(q)).slice(0, 25).map(([k, v]) => ({ name: `${v.label} · you hold ${v.qty}`.slice(0, 100), value: k }));
+    }
+    if (focused.name === "item" && sub === "refund") {
+      const items = me ? await refundsForBox(env.port, slug, me) : [];
+      return items.filter((r) => !q || norm(`${r.label} ${r.key}`).includes(q)).slice(0, 25)
+        .map((r) => ({ name: `${r.label} · ${num(r.price)} Tickets back${r.count > 1 ? ` · ${r.count} refundable` : ""}`.slice(0, 100), value: r.key }));
     }
     if ((focused.name === "player" || focused.name === "player2") && sub === "use") {
       const w = me ? await env.port.who(slug, me, { team: true }) : null;
@@ -323,7 +365,7 @@ function firstTap(rid: string): boolean {
 const ALREADY = "That was already sent. Check `/store inventory` to see where it stands; don't tap again.";
 const done = (text: string): TapResult => ({ message: say(text) });
 
-/** Words for a refused or failed buy/use. A request that still needs an admin says so and carries its id. */
+/** Words for a refused or failed buy, use or refund. A request that still needs an admin says so and carries its id. */
 function failText(body: Record<string, unknown>): string {
   const err = String(body.error || "That didn't go through.");
   const errs = Array.isArray(body.errors) ? (body.errors as unknown[]).map(String) : [];
@@ -337,7 +379,7 @@ export async function storeTap(i: ComponentInteraction, env: StoreEnv): Promise<
   const parts = id.split("|");
   const me = userOf(i);
   if (!me || parts[1] !== me) return { reply: "Those buttons aren't yours. Run /store yourself." };
-  if (parts[0] === "sx") return done("Cancelled. Nothing was bought or used.");
+  if (parts[0] === "sx") return done("Cancelled. Nothing was bought, used or refunded.");
 
   const slug = await env.slugFor(i.guild_id).catch(() => null);
   if (!slug) return done("This server isn't linked to a league.");
@@ -350,6 +392,16 @@ export async function storeTap(i: ComponentInteraction, env: StoreEnv): Promise<
     if (!w.ok) { tapped.delete(rid); return done(w.error); }
     const r = await env.port.buy(w.who, key, rid);
     return result(r, rid, (b) => `✅ Bought **${String(b.item)}** for **${tickets(Number(b.price))}**.${b.balance != null ? ` You have ${tickets(Number(b.balance))} left.` : ""}`);
+  }
+
+  if (parts[0] === "sr") {
+    const [, , rid, key] = parts;
+    if (parts.length !== 4 || !isRequestId(rid) || !ITEM_BY_KEY.has(key)) return done("That button isn't valid any more. Run /store refund again.");
+    if (!firstTap(rid)) return { reply: ALREADY };
+    const w = await env.port.who(slug, me);
+    if (!w.ok) { tapped.delete(rid); return done(w.error); }
+    const r = await env.port.refund(w.who, key, rid);
+    return result(r, rid, (b) => `✅ Refunded **${String(b.item)}**: **${tickets(Number(b.price))}** back.${b.balance != null ? ` You have ${tickets(Number(b.balance))}.` : ""}`);
   }
 
   if (parts[0] === "su") {

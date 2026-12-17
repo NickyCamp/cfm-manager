@@ -84,6 +84,7 @@ export function guideText(l: GuideLinks): string {
     `• On the site: the Store page ${site}. OTAs are best done in the archetype calculator ${calc} (tick Store rules).`,
     "• In Discord: `/store buy`, `/store use` and `/store inventory` (link your account with `/connect` first). For an OTA, `/store use` takes `ratings` (like `AWR+4 MCV+3`) and, to share it, `player2` and `ratings2`.",
     "• A use is recorded and waits for an admin to apply it in Madden.",
+    "• Refunds: an unused item you bought in the new store (the site, the calculator or `/store buy`) can be given back for what it cost, with the Refund button on the Store page or `/store refund`. Items bought in UnbelievaBoat's own store: ask an admin.",
     `• ${ch(l.trackerId, "store-tracker")} shows everyone's counts; ${ch(l.purchasesId, "store-purchases")} announces each purchase and use.`,
   ].join("\n");
 }
