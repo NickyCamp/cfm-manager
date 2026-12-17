@@ -20,6 +20,7 @@ const nextConfig: NextConfig = {
     "/api/discord/power": [FONTS],
     "/api/discord/standings": [FONTS],
     "/api/discord/playoffs": [FONTS],
+    "/api/discord/draftorder": [FONTS],
     "/api/discord/compare": [FONTS, ...CARD_ART],
     "/api/discord/abilityrec": [FONTS], // fonts only: the chart is drawn with CSS, and player art comes from the network or storage
     "/api/discord/matchup": [FONTS, ...CARD_ART],

@@ -16,6 +16,10 @@ import { leagueCardLayouts } from "../cardLayoutStore";
 import { cardArtFor } from "./cardArtLoad";
 import { cardFrameData, renderCard } from "./cardImage";
 import { cardBackProps, cardProps } from "../league/cardProps";
+import { loadPickLedger } from "../league/pickLedgerLoad";
+import { roundHolders } from "../league/picks";
+import { nextDraftYear } from "../league/derive";
+import { renderDraftOrder } from "./draftOrderImage";
 import { renderMatchup } from "./matchupImage";
 import { renderPack } from "./packImage";
 import { matchupImageUrl } from "./cardLink";
@@ -28,6 +32,7 @@ export const sources = {
   cardFrameUpload: (slug: string, playerId: number) => cardArtData(slug, playerId, cardFramePath),
   auditRules: (slug: string) => leagueAuditRules(slug),
   cycleSources: (slug: string, d: LeagueData) => loadCycleLeagueSources(slug, d),
+  pickLedger: (slug: string, d: LeagueData, settings?: Record<string, unknown> | null) => loadPickLedger(slug, d, settings),
 };
 
 /**
@@ -100,4 +105,19 @@ export async function gamePicture(slug: string, d: LeagueData, g: Game, o: { app
   const file = await drawPng(() => matchupPicture(slug, d, g, o.leagueName || slug.toUpperCase(), o.riv), `matchup-${g.id}.png`);
   const link = () => matchupImageUrl(o.appUrl, slug, g.id, d.pulledAt);
   return { files: file ? [file] : [], image: attached(file, link), link };
+}
+
+/**
+ * Who holds each team's round-1 pick in the next draft (the site's Draft page year): the pick tracker's ledger
+ * (picks.ts), the same source as the Draft page's "Held by" and /picks. null when the ledger can't be trusted (no trade log, or a
+ * failed load): the picture still draws, with no pick shown as traded and a note saying so.
+ */
+export async function draftOrderOwners(lg: { slug: string; settings?: Record<string, unknown> | null }, d: LeagueData): Promise<Map<number, number> | null> {
+  const ledger = await sources.pickLedger(lg.slug, d, lg.settings).catch((e) => { console.error("draft order pick ledger failed", e); return null; });
+  return ledger ? roundHolders(ledger, nextDraftYear(d), 1, d.teams) : null;
+}
+
+/** The /draftorder picture: round 1 of the next draft (the site's Draft page order) with each traded pick under its new holder. */
+export async function draftOrderPicture(lg: { slug: string; name: string; settings?: Record<string, unknown> }, d: LeagueData, owners?: Map<number, number> | null) {
+  return renderDraftOrder(d, lg.name, owners === undefined ? await draftOrderOwners(lg, d) : owners);
 }

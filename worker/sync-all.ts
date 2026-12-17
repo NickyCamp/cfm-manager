@@ -38,8 +38,9 @@ import fs from "node:fs";
 import { resolvePortraits } from "../src/lib/league/portraits";
 import type { LeagueData } from "../src/lib/league/types";
 import { leagueChanges } from "../src/lib/discord/changes";
-import { approvedTradePlayers, tradeTransactionPosts } from "../src/lib/discord/tradeTransactions";
+import { approvedTradePlayers, syncedTrades, tradeTransactionPosts } from "../src/lib/discord/tradeTransactions";
 import { loadDevEmojis } from "../src/lib/discord/devEmoji";
+import { proposalTradePicks } from "../src/lib/league/picks";
 import type { TradeChannels } from "../src/lib/discord/tradeChannels";
 import { TX_CHANNELS, backlogPosts, transactionPosts, type TxChannelsState, type TxKey } from "../src/lib/discord/txPosts";
 import { maddenBlockChanges, type TradeBlockState } from "../src/lib/league/tradeBlock";
@@ -90,6 +91,30 @@ async function postDiscordUpdates(lg: League, prev: LeagueData | null, data: Lea
     if (msgs.length) log(`- Posted ${msgs.length} update${msgs.length === 1 ? "" : "s"} to Discord.`);
   } catch (e) {
     log(`- Discord post failed: ${(e as Error).message}`);
+  }
+}
+
+/** Pick tracker (picks.ts): a trade this sync found that matches an approved proposal gets that proposal's
+ *  picks in settings.tradePicks (unless a commissioner already set them). Never fails the sync. */
+async function recordTradePicks(lg: League, prev: LeagueData | null, data: LeagueData, log: (s: string) => void) {
+  try {
+    const found = syncedTrades(prev, data, lg.settings?.tradeChannels?.proposals)
+      .map((g) => ({ key: g.key, got: g.match ? proposalTradePicks(g.match, data.teams) : {} }))
+      .filter((x) => Object.keys(x.got).length);
+    if (!found.length) return;
+    let n = 0;
+    const r = await updateSettings(db, lg.id, (s) => {
+      const all = { ...((s.tradePicks as TradePicks | undefined) || {}) };
+      n = 0;
+      for (const x of found) if (!all[x.key]) { all[x.key] = x.got; n++; }
+      if (!n) return null;
+      s.tradePicks = all;
+      return s;
+    });
+    if (r.ok && r.settings) lg.settings = r.settings as League["settings"];
+    if (n) log(`- Pick tracker: picks from ${n} approved trade${n === 1 ? "" : "s"} recorded.`);
+  } catch (e) {
+    log(`- Pick tracker update failed: ${(e as Error).message}`);
   }
 }
 
@@ -348,6 +373,7 @@ async function syncLeague(lg: League): Promise<string> {
   log(`- Saved ${Object.keys(files).length} files (${(bundle.length / 1024).toFixed(0)} KB compressed).`);
   const built = await buildAndSave(lg.slug, files, log, approvedTradePlayers(lg.settings?.tradeChannels));
   if (built) await postDiscordUpdates(lg, built.prev, built.data, log);
+  if (built) await recordTradePicks(lg, built.prev, built.data, log);
   if (built) await postTradeTransactions(lg, built.prev, built.data, log);
   if (built) await postTradeBlock(lg, built.prev, built.data, log);
   if (built) await postTransactionChannels(lg, built.prev, built.data, log);

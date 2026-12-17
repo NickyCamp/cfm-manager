@@ -19,7 +19,7 @@ const DIR = path.join(__dirname, "..", "src", "lib", "discord");
 
 /** Embed images whose value arrives from the caller. The caller builds it with attached(...) or the fallback form, and rule B keeps the link builders out of any other use. */
 const FORWARDED: { file: string; expr: string; decidedBy: string }[] = [
-  { file: "handlers.ts", expr: "image", decidedBy: "amnestyEmbed, playersEmbed, standingsEmbed, playoffsEmbed: their callers pass attached(...) or file ? attachment:// : link" },
+  { file: "handlers.ts", expr: "image", decidedBy: "amnestyEmbed, playersEmbed, standingsEmbed, playoffsEmbed, draftOrderEmbed: their callers pass attached(...) or file ? attachment:// : link" },
   { file: "gameChannels.ts", expr: "image", decidedBy: "the game post's image comes from gamePicture() in pictures.ts" },
   { file: "gameFinals.ts", expr: "image", decidedBy: "the final post's image comes from gamePicture() in pictures.ts" },
   { file: "abilityRec.ts", expr: "v.imageUrl(abilityRecVersion(v))", decidedBy: "handlers.ts abilityRecCmd passes imageUrl = attached(file, ...)" },

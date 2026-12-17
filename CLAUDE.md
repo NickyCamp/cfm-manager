@@ -18,6 +18,9 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   - engineer (Sonnet): a feature across several files, a bug with no obvious
     cause.
   - reviewer (Sonnet): reviewing a diff.
+- If a named worker gets a 429 because its model allowance is exhausted,
+  retry the brief once with a fork so it inherits the session's OmniRoute
+  fallback. Do not try another named Claude worker first.
 - Every brief states:
   - Goal:
   - Read: (files)

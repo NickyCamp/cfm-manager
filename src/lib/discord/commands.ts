@@ -34,7 +34,7 @@ const STATS_BY = { type: STRING, name: "by", description: "Players (top 10, defa
 
 // /league's "more" box: the commands that don't have a box of their own (they read the player/team/week/year boxes).
 export const LEAGUE_MORE: [string, string][] = [
-  ["standings", "Standings"], ["playoffs", "Playoff picture"], ["power", "Power rankings (team box for one team)"], ["scores", "Scores (week box)"], ["schedule", "Schedule (team or week box)"], ["cap", "League cap space (year box)"],
+  ["standings", "Standings"], ["playoffs", "Playoff picture"], ["draftorder", "Round 1 draft order (traded picks marked)"], ["power", "Power rankings (team box for one team)"], ["scores", "Scores (week box)"], ["schedule", "Schedule (team or week box)"], ["cap", "League cap space (year box)"],
   ["playabilityrec", "Ability stack (player box) or team lineup (team box, group box)"], ["gamelog", "Game log (player box, year box)"], ["yearlog", "Stats by year (player box)"], ["rookie", "Top rookies (team, group, year boxes)"], ["expiring", "Expiring contracts (team box)"], ["funfact", "Fun fact (player or team box)"], ["pack", "Open a pack"],
   ["packs", "Pack leaderboard"], ["sync", "Sync now (pull from EA)"], ["info", "League info and links"],
 ];
@@ -171,6 +171,8 @@ const PLAIN = [
   { name: "sync", description: "Pull the latest league data from EA now (once every 15 minutes per league)", ...ANYWHERE },
   { name: "standings", description: "Division standings", ...ANYWHERE },
   { name: "playoffs", description: "Playoff picture with NFL tiebreakers", ...ANYWHERE },
+  // /draftorder: round 1 of the next draft as a picture, traded picks in parentheses.
+  { name: "draftorder", description: "Round 1 draft order as a picture, with traded picks marked (via the original team)", ...ANYWHERE },
   // /power (Nick, 2026-12-07): every season's stats plus earlier seasons, as a chart.
   { name: "power", description: "Power rankings chart: this season's stats plus every earlier season; pick a team for its breakdown", ...ANYWHERE, options: [{ ...team(false), description: "One team's breakdown (start typing); leave empty for all 32" }] },
   // /leaderboard (Nick, 2026-12-08): betting leaderboard by week / season / all years, or the loser board, as a chart.
@@ -341,6 +343,12 @@ export const COMMANDS = [
       { type: INTEGER, name: "week", description: "Week 1-18; playoffs: 19 Wild Card, 20 Divisional, 21 Conference, 22 Super Bowl", required: false, min_value: 1, max_value: 22 },
       { type: STRING, name: "action", description: "Leave empty to build/refresh that week; Remove deletes that week's category", required: false, choices: [{ name: "Remove", value: "remove" }] },
     ],
+  },
+  {
+    name: "picks",
+    description: "Who holds which draft picks (the league's pick tracker): one team, or every traded pick",
+    ...ANYWHERE,
+    options: [team(false), { type: INTEGER, name: "year", description: "Only one draft, e.g. 2029", required: false, min_value: 2000, max_value: 2100 }],
   },
   {
     name: "tradeblock",

@@ -99,6 +99,15 @@ export function playoffsImageUrl(base: string, slug: string, v?: string) {
   return `${base}/api/discord/playoffs?l=${encodeURIComponent(slug)}&e=${exp}&s=${sig(slug, "poff", exp)}${ver(`${STANDINGS_RENDER}|${v ?? ""}`)}`;
 }
 
+// DRAFT_RENDER changes the /draftorder link whenever its drawing or layout changes (2026-12-17: first picture).
+const DRAFT_RENDER = "2026-12-17-draftorder-1";
+
+/** The /draftorder picture. v: the data's version (pulledAt) and ownersKey() of who holds the picks, so a newly approved trade changes the link. */
+export function draftOrderImageUrl(base: string, slug: string, v?: string) {
+  const exp = expiry();
+  return `${base}/api/discord/draftorder?l=${encodeURIComponent(slug)}&e=${exp}&s=${sig(slug, "draft", exp)}${ver(`${DRAFT_RENDER}|${v ?? ""}`)}`;
+}
+
 /** What a /playabilityrec link signs: the player and the scheme, so neither can be swapped on a signed link. */
 export const abilityRecLinkKey = (playerId: number, scheme: string) => `ar${playerId}-${scheme}`;
 // ABILITY_REC_RENDER changes the link whenever the chart's drawing or layout changes (2026-12-14: first chart).

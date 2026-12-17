@@ -9,24 +9,27 @@ import { money } from "../league/format";
 import { hexColor, type Message } from "./api";
 import type { TradeChannels, TradeProposal } from "./tradeChannels";
 import { diffLeague } from "../league/history";
+import { proposalMatchesTrade } from "../league/picks";
 
 const ROUND = ["", "1st", "2nd", "3rd", "4th", "5th", "6th", "7th"];
 
 /** Players in admin-approved trade proposals: diffLeague counts a one-way move of one of them as a trade. */
-export function approvedTradePlayers(st: TradeChannels | null | undefined): Set<number> {
+export function approvedTradePlayers(st: Pick<TradeChannels, "proposals"> | null | undefined): Set<number> {
   const out = new Set<number>();
   for (const p of Object.values(st?.proposals || {})) if (p.status === "approved") for (const id of [...p.pa, ...p.pb]) out.add(id);
   return out;
 }
 
-export function tradeTransactionPosts(prev: LeagueData | null, next: LeagueData, st: TradeChannels, guildId: string | undefined, appUrl: string, slug: string): Message[] {
+/** Trades seen in this sync (players who moved directly between the same two teams), each with the
+ *  admin-approved proposal it matches, if any. Also used by the worker to give the pick tracker their picks. */
+export function syncedTrades(prev: LeagueData | null, next: LeagueData, proposals: TradeChannels["proposals"]) {
   if (!prev || prev.pulledAt === next.pulledAt) return [];
   const teams = new Map(next.teams.map((t) => [t.id, t]));
   const players = new Map(next.players.map((p) => [p.id, p]));
   const groups = new Map<string, { a: number; b: number; toA: Player[]; toB: Player[] }>();
   // Same rule as the Transactions tab (diffLeague): practice-squad claims and cut-then-signed
   // moves are signings, not trades (Nick, 2026-11-19).
-  for (const e of diffLeague(prev, next, next.pulledAt, { approved: approvedTradePlayers(st) })) {
+  for (const e of diffLeague(prev, next, next.pulledAt, { approved: approvedTradePlayers({ proposals }) })) {
     if (e.kind !== "trade" || !e.from || !e.to) continue;
     const p = players.get(e.p!);
     if (!p) continue;
@@ -36,20 +39,25 @@ export function tradeTransactionPosts(prev: LeagueData | null, next: LeagueData,
     const g = groups.get(key)!;
     (p.team === a ? g.toA : g.toB).push(p);
   }
-  const approved = Object.values(st.proposals || {}).filter((p) => p.status === "approved").sort((x, y) => (y.decidedAt || "").localeCompare(x.decidedAt || ""));
-  const line = (p: Player) => `${p.pos} **${p.first} ${p.last}** · ${p.ovr} OVR${devMark(p.dev, " ")} · ${money(p.contract.capHit)}${p.contract.yearsLeft ? `, ${p.contract.yearsLeft} yr${p.contract.yearsLeft === 1 ? "" : "s"}` : ""}`;
-
-  const out: Message[] = [];
+  const approved = Object.values(proposals || {}).filter((p) => p.status === "approved").sort((x, y) => (y.decidedAt || "").localeCompare(x.decidedAt || ""));
+  const out = [];
   for (const g of groups.values()) {
     const ta = teams.get(g.a), tb = teams.get(g.b);
     if (!ta || !tb) continue;
     const moved = new Set([...g.toA, ...g.toB].map((p) => p.id));
     // The approved proposal between these two teams whose players all moved.
-    const match: TradeProposal | undefined = approved.find((p) => {
-      const pair = [p.a, p.b].sort().join("|") === [ta.abbr, tb.abbr].sort().join("|");
-      const ids = [...p.pa, ...p.pb];
-      return pair && ids.length > 0 && ids.every((id) => moved.has(id));
-    });
+    const match: TradeProposal | undefined = approved.find((p) => proposalMatchesTrade(p, ta.abbr, tb.abbr, moved));
+    // key: the transaction log's id for this trade (history.ts tradeKey: sync time, then the team ids).
+    out.push({ ...g, ta, tb, match, key: `${next.pulledAt}:${g.a}-${g.b}` });
+  }
+  return out;
+}
+
+export function tradeTransactionPosts(prev: LeagueData | null, next: LeagueData, st: TradeChannels, guildId: string | undefined, appUrl: string, slug: string): Message[] {
+  const line = (p: Player) => `${p.pos} **${p.first} ${p.last}** · ${p.ovr} OVR${devMark(p.dev, " ")} · ${money(p.contract.capHit)}${p.contract.yearsLeft ? `, ${p.contract.yearsLeft} yr${p.contract.yearsLeft === 1 ? "" : "s"}` : ""}`;
+  const out: Message[] = [];
+  for (const g of syncedTrades(prev, next, st.proposals)) {
+    const { ta, tb, match } = g;
     const picks = (abbr: string) => {
       if (!match) return [];
       // what this team received = what the other side sent
@@ -74,7 +82,7 @@ export function tradeTransactionPosts(prev: LeagueData | null, next: LeagueData,
           { name: `${tb.city} ${tb.name} got`, value: got(tb, g.toB), inline: true },
           { name: "Approval", value: status },
         ],
-        footer: { text: "Draft picks come from the approved proposal; EA's export doesn't list picks." },
+        footer: { text: "Draft picks come from the approved proposal (EA's export doesn't list picks); the league's pick tracker moves them." },
       }],
     });
   }
