@@ -99,7 +99,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   const cost = ota.cost + (devPlan?.cost ?? 0);
   const buys = run.steps.filter((s) => s.buy);
   const blockers: string[] = [];
-  if (mine.blocked) blockers.push("A previous store request of yours needs an admin before you can buy or use again. Ask an admin to check the \"Needs an admin\" list on the Store page.");
+  if (mine.blocked) blockers.push("A previous store request of yours needs an admin before you can buy or use again. Ask an admin to check the \"Needs an admin\" list on the admin Store page.");
   blockers.push(...ota.blockers, ...(devPlan?.blockers ?? []));
   for (const n of ota.notFromStore) blockers.push(`${n.attr} +${n.points}: ${n.reason}. Take it out of the plan to buy the rest.`);
   if (run.missing.length) blockers.push(`${run.missing.join(", ")} ${run.missing.length === 1 ? "isn't" : "aren't"} in UnbelievaBoat's store yet. Ask an admin to add ${run.missing.length === 1 ? "it" : "them"}.`);

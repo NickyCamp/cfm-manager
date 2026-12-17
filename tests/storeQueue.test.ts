@@ -2,21 +2,23 @@
 // the Discord posts, and the check against Madden after a sync. Pure checks with fakes: no network, no database; every id is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyUse, cancelUse, CANCEL_OFF, type QueueDb, type QueueDeps } from "../src/lib/store/queue";
+import { applyUse, cancelUse, CANCEL_OFF, FLAGGED_NO_CANCEL, type QueueDb, type QueueDeps } from "../src/lib/store/queue";
 import { queueDb, queueCancelReady, resetQueueReady, saveQueueMessageId, loadWaitingVerify, saveVerify, loadQueueLists } from "../src/lib/store/queueDb";
-import { todoFor, viewOf, memberStatus, type QueueRow } from "../src/lib/store/queueText";
+import { todoFor, viewOf, memberStatus, CANCEL_BY_HAND, canCancel, type QueueRow } from "../src/lib/store/queueText";
 import { countsAsUse, loadUses } from "../src/lib/store/db";
 import { refundableOf } from "../src/lib/store/refund";
 import { heldRows, type UbHeld, type UbItem } from "../src/lib/store/catalog";
 import { LOCK_MS } from "../src/lib/store/locks";
-import { stillInProgress } from "../src/lib/store/resolve";
+import { CANCEL_IN_PROGRESS_MS, IN_PROGRESS_MS, resolveReview, stillInProgress, type ResolveDeps } from "../src/lib/store/resolve";
+import { resolveDb } from "../src/lib/store/siteDb";
 import { UbError, type UbPort } from "../src/lib/store/ub";
 import { siteQueueAction, type SiteQueueDeps } from "../src/lib/store/queueSite";
 import {
-  QUEUE_APPLY, QUEUE_CANCEL, QUEUE_MODAL, completedMessage, flagText, postFlagNotice, queueCancelModal, queueMessage, queueTap,
+  QUEUE_APPLY, QUEUE_CANCEL, QUEUE_MODAL, ROLE_CHECK_FAILED, completedMessage, flagText, postFlagNotice, queueCancelGate, queueCancelModal, queueMessage, queueTap,
   refreshCompletedMessage, refreshQueueMessage, type QueueEnv, type QueueMsgDeps,
 } from "../src/lib/discord/storeQueue";
-import { MAX_CHECKS, MAX_DAYS, isCheckable, nextStep, snapOf, snapshotOf, verifyLine, verifyUse, windowOver, type PlayerSnap, type Snapshot } from "../src/lib/store/verify";
+import { NOT_ADMIN } from "../src/lib/discord/admin";
+import { MAX_CHECKS, MAX_DAYS, expireNote, isCheckable, nextStep, snapOf, snapshotOf, verifyLine, verifyUse, windowOver, type PlayerSnap, type Snapshot } from "../src/lib/store/verify";
 import { verifyApplied, type VerifyDeps } from "../src/lib/store/verifyRun";
 import type { Player } from "../src/lib/league/types";
 import { RATING_KEYS } from "../src/lib/league/ratings";
@@ -89,7 +91,7 @@ class FakeQueueDb implements QueueDb {
   async claimCancel(id: string, note: string) {
     if (this.notReady) return "not_ready" as const;
     const r = this.rows.get(id);
-    if (!r || r.status !== "pending" || r.needsReview) return "taken" as const;
+    if (!r || r.status !== "pending" || r.needsReview || r.reviewNote != null) return "taken" as const; // the real update also needs review_note null
     Object.assign(r, { status: "cancelling", needsReview: true, reviewNote: note });
     return "ok" as const;
   }
@@ -154,23 +156,20 @@ test("Applied: unknown, bad and flagged requests are refused", async () => {
   assert.ok(!down.ok && down.code === "unavailable");
 });
 
-test("Applied records how it will be checked: its snapshot from when it was made, else the players now, else none; items that can't be seen are not checked", async () => {
+test("Applied records how it will be checked: its snapshot from when it was made; with none it is 'can't check' (never a snapshot taken now); items that can't be seen are not checked", async () => {
   const snap: Snapshot = { at: "use", players: { "1": { dev: 0, r: { AWR: 78 } } } };
   const ub = new FakeUb(STORE, []);
   const own = new FakeQueueDb(row({ before: snap }));
   await applyUse(qdeps(ub, own), { requestId: RID, by: ADMIN });
   assert.deepEqual(own.applied[0].verify, { state: "waiting", note: null, before: snap });
+  // made before the check existed: by Apply time the ratings may already show the change, so nothing is read now and it isn't checked
   const old = new FakeQueueDb(row());
-  const now: Snapshot = { at: "applied", players: { "1": { dev: 0, r: { AWR: 79 } } } };
-  await applyUse(qdeps(ub, old, { snapshot: async () => now }), { requestId: RID, by: ADMIN });
-  const v = old.applied[0].verify as { state: string; note: string; before: Snapshot };
-  assert.equal(v.state, "waiting");
-  assert.deepEqual(v.before, now);
-  assert.match(v.note, /read when it was marked Applied/);
-  const nothing = new FakeQueueDb(row());
-  await applyUse(qdeps(ub, nothing, { snapshot: async () => { throw new Error("league data down"); } }), { requestId: RID, by: ADMIN });
-  assert.equal((nothing.applied[0].verify as { before: unknown }).before, null);
-  assert.match((nothing.applied[0].verify as { note: string }).note, /No ratings from before/);
+  const r = await applyUse(qdeps(ub, old), { requestId: RID, by: ADMIN });
+  const v = old.applied[0].verify as { state: string; note: string; before: Snapshot | null };
+  assert.equal(v.state, "cant_check");
+  assert.equal(v.before, null);
+  assert.match(v.note, /made before the check against Madden existed/);
+  assert.ok(r.ok && r.row.verifyState === "cant_check");
   const am = new FakeQueueDb(row({ itemKey: "amnesty", details: { players: [{ id: "1", name: "Player One", position: "WR" }] } }));
   await applyUse(qdeps(ub, am), { requestId: RID, by: ADMIN });
   assert.equal((am.applied[0].verify as { state: string }).state, "cant_check");
@@ -352,11 +351,120 @@ test("Cancel: reading the store fails before the claim, so nothing is claimed", 
   assert.equal(ub.counts.get("addItem") || 0, 0);
 });
 
+test("Cancel: a clean answer but the inventory can't be read back is NOT marked cancelled: flagged, claim kept, never retried", async () => {
+  const db = new FakeQueueDb(row()), ub = new FakeUb(STORE, [{ itemId: "u-ota", name: "OTA", quantity: 2 }], (op, n) => (op === "inventory" && n >= 2 ? failure("unclear") : undefined));
+  const told: unknown[] = [];
+  const r = await cancelUse(qdeps(ub, db, { flagged: (n) => told.push(n) }), { requestId: RID, by: ADMIN });
+  assert.ok(!r.ok && r.code === "unconfirmed" && r.needsAdmin);
+  assert.match(r.error, /couldn't be read back/);
+  const saved = db.rows.get(`site:${RID}`)!;
+  assert.equal(saved.status, "cancelling");
+  assert.equal(saved.needsReview, true);
+  assert.match(saved.reviewNote!, /was added but the inventory couldn't be read back to confirm it: held 2 before, unreadable after/);
+  assert.equal(ub.counts.get("addItem"), 1, "never retried");
+  assert.equal(told.length, 1);
+});
+
+test("Cancel: a use that was ever flagged (even settled since) is refused, moves nothing, can still be Applied; so is the claim itself", async () => {
+  const settled = row({ reviewNote: "resolved by 100000000000000002 at 2026-12-10T10:00:00.000Z" });
+  assert.equal(canCancel(settled), false);
+  assert.equal(canCancel(row()), true);
+  const db = new FakeQueueDb(settled), ub = new FakeUb(STORE, []);
+  const r = await cancelUse(qdeps(ub, db), { requestId: RID, by: ADMIN });
+  assert.ok(!r.ok && r.code === "flagged" && r.error === FLAGGED_NO_CANCEL);
+  assert.match(r.error, /flagged/);
+  assert.match(r.error, /by hand/);
+  assert.equal(db.rows.get(`site:${RID}`)!.status, "pending");
+  assert.deepEqual(ub.log, [], "UnbelievaBoat wasn't even read");
+  assert.equal(db.held.size, 0);
+  // flagged between the read and the claim (the claim needs no review note): the reread says why
+  const racy = new FakeQueueDb(row()), ub2 = new FakeUb(STORE, []);
+  const claim = racy.claimCancel.bind(racy);
+  racy.claimCancel = async (id, note) => { racy.rows.get(id)!.reviewNote = "flagged meanwhile"; return claim(id, note); };
+  const r2 = await cancelUse(qdeps(ub2, racy), { requestId: RID, by: ADMIN });
+  assert.ok(!r2.ok && r2.code === "flagged");
+  assert.equal(ub2.counts.get("addItem") || 0, 0);
+  // Applied is still fine
+  const a = await applyUse(qdeps(ub, db), { requestId: RID, by: ADMIN });
+  assert.ok(a.ok && a.outcome === "applied");
+  // the view and the Discord post: no Cancel, Applied stays, and it says why
+  const v = viewOf(settled);
+  assert.equal(v.cancellable, false);
+  assert.equal(v.flaggedBefore, true);
+  const m = queueMessage(v, { cancelReady: true });
+  const ids = JSON.stringify(m.components);
+  assert.ok(ids.includes(QUEUE_APPLY + RID) && !ids.includes(QUEUE_CANCEL));
+  assert.match(m.content, /flagged earlier/);
+  assert.equal(viewOf(row()).flaggedBefore, false);
+});
+
+test("queueDb: the claim needs no review note, so a use ever flagged can't be claimed", async () => {
+  const sb = fakeSb({ rows: [dbRow({ review_note: "resolved by x at y" })] });
+  const db = queueDb(LEAGUE, () => sb.client);
+  assert.equal(await db.claimCancel(`site:${RID}`, "cancel in progress (x), cancel started t"), "taken");
+  assert.equal(sb.rows[0].status, "pending");
+});
+
+test("Mark resolved on a cancel that wasn't confirmed is ONE conditional update: cancelled, unflagged, noted as settled by hand", async () => {
+  const note = "resolved by 100000000000000002 at 2026-12-10T12:00:00.000Z: gave it back";
+  const sb = fakeSb({ rows: [dbRow({ status: "cancelling", needs_review: true, review_note: "cancel (request x): giving back OTA wasn't confirmed" })] });
+  const rdb = resolveDb(LEAGUE, () => sb.client);
+  assert.equal(await rdb.resolve("use", `site:${RID}`, note, ADMIN, NOW.toISOString()), "cancelled");
+  const r = sb.rows[0];
+  assert.equal(r.status, "cancelled");
+  assert.equal(r.needs_review, false);
+  assert.ok(String(r.review_note).startsWith(CANCEL_BY_HAND));
+  assert.ok(String(r.review_note).includes(note));
+  assert.equal(r.applied_by, ADMIN);
+  assert.equal(r.applied_at, NOW.toISOString());
+  assert.equal(sb.log.filter((q) => q.op === "update").length, 1, "one update, not two");
+  assert.equal(await rdb.resolve("use", `site:${RID}`, note, ADMIN, NOW.toISOString()), "not_found", "a second tap finds nothing waiting");
+  // any other flagged use: only the flag clears (and the note stays, so it can never be cancelled afterwards)
+  const sb2 = fakeSb({ rows: [dbRow({ needs_review: true, review_note: "taking OTA wasn't confirmed" })] });
+  assert.equal(await resolveDb(LEAGUE, () => sb2.client).resolve("use", `site:${RID}`, note, ADMIN, NOW.toISOString()), "ok");
+  assert.deepEqual([sb2.rows[0].status, sb2.rows[0].needs_review, sb2.rows[0].review_note], ["pending", false, note]);
+  assert.equal(canCancel({ status: "pending", needsReview: false, reviewNote: String(sb2.rows[0].review_note) }), false);
+  // before migration 0021 there is no 'cancelling' row, and a status check that doesn't know it isn't touched
+  const sb3 = fakeSb({ rows: [dbRow({ needs_review: true, review_note: "x" })], statuses: ["pending", "applied"] });
+  assert.equal(await resolveDb(LEAGUE, () => sb3.client).resolve("use", `site:${RID}`, note, ADMIN, NOW.toISOString()), "ok");
+});
+
+test("Mark resolved: a settled cancel is reported so the tracker's chart is redrawn, and the post says an admin settled it, not that the item was given back", async () => {
+  const deps: ResolveDeps = {
+    userId: "admin-user", isAdmin: async () => true, discordId: async () => ADMIN, whoLabel: async () => ADMIN, now: () => NOW,
+    db: {
+      find: async () => ({ discordUserId: ME, at: "2026-12-09T12:00:00.000Z", note: "cancel (request x): giving back OTA wasn't confirmed" }),
+      resolve: async () => "cancelled", resolveRefund: async () => "not_found",
+    },
+  };
+  const r = await resolveReview(deps, { kind: "use", requestId: RID });
+  assert.deepEqual(r.body, { ok: true, cancelled: true, usedAt: "2026-12-09T12:00:00.000Z" });
+  const settled = row({ status: "cancelled", appliedBy: ADMIN, appliedAt: NOW.toISOString(), reviewNote: `${CANCEL_BY_HAND}: resolved by ${ADMIN}` });
+  const v = viewOf(settled);
+  assert.equal(v.byHand, true);
+  assert.equal(v.reason, null);
+  const m = queueMessage(v, { cancelReady: true });
+  assert.match(m.content, /settled by an admin by hand/);
+  assert.doesNotMatch(m.content, /given back to the member/);
+  assert.equal(memberStatus(v), "Cancelled");
+  // a normal cancel still says so
+  assert.match(queueMessage(viewOf(row({ status: "cancelled", appliedBy: ADMIN, reviewNote: "cancelled: oops" })), { cancelReady: true }).content, /given back to the member/);
+});
+
 test("the member lock is held 11 minutes (as long as a refund), and a cancel in progress is still 'in progress' by its own note", () => {
   assert.equal(LOCK_MS, 11 * 60_000);
   const note = `cancel in progress (${ADMIN}), cancel started ${NOW.toISOString()}`;
   assert.equal(stillInProgress({ at: NOW.toISOString(), note }, new Date(NOW.getTime() + 60_000)), true);
   assert.equal(stillInProgress({ at: NOW.toISOString(), note }, new Date(NOW.getTime() + LOCK_MS + 60_000)), false);
+});
+
+test("a cancel is 'in progress' for 11 minutes (the Discord route can run 600 seconds); a purchase's note keeps two", () => {
+  assert.ok(CANCEL_IN_PROGRESS_MS >= 11 * 60_000);
+  const note = `cancel in progress (${ADMIN}), cancel started ${NOW.toISOString()}`;
+  assert.equal(stillInProgress({ at: NOW.toISOString(), note }, new Date(NOW.getTime() + 10 * 60_000)), true, "a 600 second route is still running");
+  assert.equal(stillInProgress({ at: NOW.toISOString(), note }, new Date(NOW.getTime() + CANCEL_IN_PROGRESS_MS)), false);
+  assert.equal(stillInProgress({ at: NOW.toISOString(), note: "request in progress (x)" }, new Date(NOW.getTime() + 5 * 60_000)), false);
+  assert.equal(IN_PROGRESS_MS, 2 * 60_000);
 });
 
 // ---------- what counts as a use ----------
@@ -409,8 +517,9 @@ function fakeSb(opts: { rows?: Record<string, unknown>[]; missing?: string[]; st
         }
         const err = colError(Object.keys(patch!).concat(q.filters.map((f) => f.split(" ")[1])));
         if (err) return { data: null, error: err };
-        if (statuses && patch!.status !== undefined && !statuses.includes(String(patch!.status))) return { data: null, error: { code: "23514", message: 'new row violates check constraint "store_uses_status_check"' } };
         const hit = rows.filter((r) => tests.every((t) => t(r)));
+        // a check constraint is only tested on rows an update actually changes: an update that matches nothing never fails on it
+        if (hit.length && statuses && patch!.status !== undefined && !statuses.includes(String(patch!.status))) return { data: null, error: { code: "23514", message: 'new row violates check constraint "store_uses_status_check"' } };
         for (const r of hit) Object.assign(r, patch);
         return { data: returning ? hit.map((r) => ({ message_id: r.message_id })) : null, error: null };
       };
@@ -857,10 +966,37 @@ test("verify: Steroid (Throw Power, or the five athletic ratings) and Bulking Di
 
 test("verify: a dev upgrade matches when the trait is the target or higher", () => {
   const d: UseDetails = { players: [{ id: "1", name: "Player 1", position: "WR" }] };
-  assert.equal(verifyUse("sss", d, null, 91, { "1": snap({}, 2) }).state, "confirmed");
-  assert.equal(verifyUse("sss", d, null, 91, { "1": snap({}, 3) }).state, "confirmed", "higher is fine");
-  assert.equal(verifyUse("sss", d, null, 91, { "1": snap({}, 1) }).state, "not_matched");
-  assert.equal(verifyUse("ns", d, null, 91, { "1": snap({}, 0) }).state, "not_matched");
+  const was1 = before({ "1": snap({}, 1) }), was0 = before({ "1": snap({}, 0) });
+  assert.equal(verifyUse("sss", d, was1, 91, { "1": snap({}, 2) }).state, "confirmed");
+  assert.equal(verifyUse("sss", d, was1, 91, { "1": snap({}, 3) }).state, "confirmed", "higher is fine");
+  assert.equal(verifyUse("sss", d, was1, 91, { "1": snap({}, 1) }).state, "not_matched", "no rise");
+  assert.equal(verifyUse("ns", d, was0, 91, { "1": snap({}, 0) }).state, "not_matched");
+  assert.equal(verifyUse("ns", d, was0, 91, { "1": snap({}, 1) }).state, "confirmed");
+});
+
+test("verify: a dev upgrade needs the trait recorded before, and a rise: already at the target before, or no snapshot, can't be told", () => {
+  const d: UseDetails = { players: [{ id: "1", name: "Player 1", position: "WR" }] };
+  const none = verifyUse("sss", d, null, 91, { "1": snap({}, 2) });
+  assert.equal(none.state, "cant_check", "a player at the target proves nothing without the trait from before");
+  assert.match((none as { why: string }).why, /no earlier dev trait/);
+  const already = verifyUse("sss", d, before({ "1": snap({}, 2) }), 91, { "1": snap({}, 2) });
+  assert.equal(already.state, "cant_check");
+  assert.match((already as { why: string }).why, /already .* before/);
+  assert.equal(verifyUse("sss", d, before({}), 91, { "1": snap({}, 2) }).state, "cant_check", "the player wasn't in the snapshot");
+});
+
+test("verify: two OTAs stacked on one player are each checked against their own total (the second one's from already holds the first's waiting points)", () => {
+  const snapBefore = before({ "1": snap({ AWR: 78 }) });
+  const first = det({ "1": { AWR: 4 } }, { from: { "1": { AWR: 78 } } });
+  const second = det({ "1": { AWR: 3 } }, { from: { "1": { AWR: 82 } } }); // 78 + the first's 4
+  // only the first applied so far: the rating reads 82
+  assert.equal(verifyUse("ota", first, snapBefore, 91, { "1": snap({ AWR: 82 }) }).state, "confirmed");
+  const miss = verifyUse("ota", second, snapBefore, 91, { "1": snap({ AWR: 82 }) });
+  assert.equal(miss.state, "not_matched", "82 is not the second use's 85: it must not confirm off the shared snapshot's 78 + 3 = 81");
+  assert.match((miss as { why: string[] }).why[0], /expected at least 85/);
+  assert.equal(verifyUse("ota", second, snapBefore, 91, { "1": snap({ AWR: 85 }) }).state, "confirmed");
+  // a use with no "from" still falls back on the snapshot
+  assert.equal(verifyUse("ota", det({ "1": { AWR: 4 } }), snapBefore, 91, { "1": snap({ AWR: 82 }) }).state, "confirmed");
 });
 
 test("verify: items the synced data can't show are not checked, and a player who left can't be", () => {
@@ -1046,4 +1182,81 @@ test("the check's database side: only a use still waiting with the same count is
   assert.equal(waiting[0].verifyChecks, 1);
   await saveVerify(LEAGUE, `site:${RID}`, 1, { ...patch, state: "confirmed", checks: 2, verifiedAt: NOW.toISOString() }, () => sb.client);
   assert.equal((await loadWaitingVerify(LEAGUE, () => sb.client)).length, 0, "a confirmed use is no longer waiting");
+});
+
+test("a use that expired after some checks says 'not seen in Madden after N syncs', not 'no sync finished'", async () => {
+  assert.match(expireNote(2), /Not seen in Madden after 2 syncs/);
+  assert.match(expireNote(1), /after 1 sync,/);
+  assert.match(expireNote(0), /No league sync finished within 7 days/);
+  const v = verifyDeps([waitingRow({ verifyChecks: 2, verifySyncAt: "2026-12-10T20:00:00.000Z" })], null, { now: () => new Date("2026-12-17T12:30:00.000Z") });
+  assert.equal(await verifyApplied("2026-12-10T20:00:00.000Z", v.deps), 1);
+  assert.match(v.saved[0].patch.note!, /Not seen in Madden after 2 syncs/);
+  assert.doesNotMatch(v.saved[0].patch.note!, /No league sync finished/);
+});
+
+test("the check stops at the cron's deadline, and data pulled before the use was applied is not a check (no check is used up)", async () => {
+  const late = verifyDeps([waitingRow()], [pl(1, { AWR: 82, MCV: 63 })], { deadline: new Date("2026-12-11T12:00:00.000Z").getTime() });
+  assert.equal(await verifyApplied(SYNC, late.deps), 0);
+  assert.equal(late.saved.length, 0);
+  assert.equal(late.playerReads(), 0, "out of time: the league data isn't read");
+  assert.match(late.logs.join("\n"), /out of time/);
+  const ok = verifyDeps([waitingRow()], [pl(1, { AWR: 82, MCV: 63 })], { deadline: new Date("2026-12-11T12:00:01.000Z").getTime() });
+  assert.equal(await verifyApplied(SYNC, ok.deps), 1);
+  // the data in hand was pulled before it was applied: it can't show it, so the sync isn't counted
+  const stale = verifyDeps([waitingRow()], [pl(1, { AWR: 78, MCV: 60 })], { pulledAt: async () => "2026-12-10T11:00:00.000Z" });
+  assert.equal(await verifyApplied(SYNC, stale.deps), 0);
+  assert.equal(stale.saved.length, 0);
+  assert.match(stale.logs.join("\n"), /older than use/);
+  const fresh = verifyDeps([waitingRow()], [pl(1, { AWR: 82, MCV: 63 })], { pulledAt: async () => "2026-12-11T05:55:00.000Z" });
+  assert.equal(await verifyApplied(SYNC, fresh.deps), 1);
+});
+
+// ---------- the Cancel button fails closed ----------
+
+test("the Cancel button: a server admin gets the box; anyone else, a failed role lookup and a slow one are refused (no box)", async () => {
+  const i = tap(QUEUE_CANCEL + RID);
+  const yes = await queueCancelGate(i, async () => true);
+  assert.equal(yes.type, 9);
+  const no = await queueCancelGate(i, async () => false);
+  assert.deepEqual([no.type, no.data.content], [4, NOT_ADMIN]);
+  const broke = await queueCancelGate(i, async () => { throw new Error("discord down"); });
+  assert.deepEqual([broke.type, broke.data.content, broke.data.flags], [4, ROLE_CHECK_FAILED, 1 << 6]);
+  const syncThrow = await queueCancelGate(i, () => { throw new Error("sync throw"); });
+  assert.equal(syncThrow.type, 4);
+  const slow = await queueCancelGate(i, () => new Promise<boolean>(() => undefined), 20);
+  assert.deepEqual([slow.type, slow.data.content], [4, ROLE_CHECK_FAILED]);
+  // the timer is cleared once the answer is in (a 60 second timer left running would hold this test process open)
+  assert.equal((await queueCancelGate(i, async () => true, 60_000)).type, 9);
+});
+
+// ---------- saving a queue post's id ----------
+
+test("a database error saving a new post's id is retried once; if it still fails the post is removed (the next refresh posts once), never treated as 'unsupported'", async () => {
+  const calls: string[] = [];
+  const flaky = fakeMsgDeps([row()], { saveId: async () => { calls.push("try"); if (calls.length === 1) return "error"; return "saved"; } });
+  assert.equal(await refreshQueueMessage(LEAGUE, `site:${RID}`, flaky.deps), true);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(flaky.removed, [], "the second try saved it: the post stays");
+  const down = fakeMsgDeps([row()], { saveId: async () => { calls.push("down"); return "error"; } });
+  assert.equal(await refreshQueueMessage(LEAGUE, `site:${RID}`, down.deps), false);
+  assert.equal(calls.filter((c) => c === "down").length, 2, "one retry, no more");
+  assert.deepEqual(down.removed, ["msg-1"], "the post is taken down so the next refresh doesn't make a second one");
+  assert.match(down.logs.join("\n"), /database error/);
+  const thrown = fakeMsgDeps([row()], { saveId: async () => { throw new Error("socket"); } });
+  assert.equal(await refreshQueueMessage(LEAGUE, `site:${RID}`, thrown.deps), false);
+  assert.deepEqual(thrown.removed, ["msg-1"]);
+  // the column not being there (migration 0021) is the one case that keeps the post without an id
+  const off = fakeMsgDeps([row()], { saveId: async () => "unsupported" });
+  assert.equal(await refreshQueueMessage(LEAGUE, `site:${RID}`, off.deps), true);
+  assert.deepEqual(off.removed, []);
+  // #store-completed is the same
+  const done = fakeMsgDeps([row({ status: "applied" })], { saveId: async () => "error" });
+  assert.equal(await refreshCompletedMessage(LEAGUE, `site:${RID}`, done.deps), false);
+  assert.deepEqual(done.removed, ["msg-1"]);
+});
+
+test("queueDb: saving a message id reports a database error as 'error', only a missing column as 'unsupported'", async () => {
+  const failing = (error: { code: string; message: string }) => ({ from: () => { const b: Record<string, unknown> = { update: () => b, eq: () => b, is: () => b, select: () => Promise.resolve({ data: null, error }) }; return b; } }) as never;
+  assert.equal(await saveQueueMessageId(LEAGUE, `site:${RID}`, "5550001", () => failing({ code: "57014", message: "canceling statement due to statement timeout" })), "error");
+  assert.equal(await saveQueueMessageId(LEAGUE, `site:${RID}`, "5550001", () => failing({ code: "42703", message: "column store_uses.queue_message_id does not exist" })), "unsupported");
 });

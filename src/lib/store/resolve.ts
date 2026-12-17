@@ -6,6 +6,9 @@ import { REFUND_NOT_DONE } from "./refund";
 
 /** A request marked "in progress" younger than this may just be slow: it can't be resolved yet. */
 export const IN_PROGRESS_MS = 2 * 60_000;
+/** A cancel in progress: the Discord route that runs it may take up to 600 seconds, and the member's lock is held 11 minutes (locks.ts LOCK_MS), so a cancel is
+ *  "in progress" that long (resolving it sooner could settle a use whose item is still being given back). */
+export const CANCEL_IN_PROGRESS_MS = 11 * 60_000;
 
 /** The row an admin is about to resolve, as far as the checks need it. */
 export type ReviewFound = {
@@ -23,7 +26,8 @@ export type RefundOutcome = "finished" | "not_refunded";
 export const stillInProgress = (row: { at: string; note: string | null }, now: Date): boolean => {
   const note = row.note || "";
   const started = /(?:refund|cancel) started (\d{4}-\d\d-\d\dT[\d:.]+Z)/.exec(note)?.[1];
-  return (note.startsWith(IN_PROGRESS_NOTE) || note.startsWith(CANCEL_IN_PROGRESS_NOTE)) && now.getTime() - Date.parse(started ?? row.at) < IN_PROGRESS_MS;
+  const age = now.getTime() - Date.parse(started ?? row.at);
+  return (note.startsWith(IN_PROGRESS_NOTE) && age < IN_PROGRESS_MS) || (note.startsWith(CANCEL_IN_PROGRESS_NOTE) && age < CANCEL_IN_PROGRESS_MS);
 };
 
 /** What a use's review note starts with while an admin's Cancel is going through (queue.ts): its note says when it started ("cancel started <ISO time>"). */
@@ -33,7 +37,7 @@ export type ResolveDb = {
   /** The site row waiting for review, or null: a purchase or use by its message id, a refund by the refund's request id ("site:<id>"). */
   find(kind: "purchase" | "use" | "refund", ref: string): Promise<ReviewFound | null>;
   /** Clears needs_review on the site row with this message id and writes the note. "not_found": no such row waiting for review. */
-  resolve(kind: "purchase" | "use", messageId: string, note: string, by?: string, at?: string): Promise<"ok" | "not_found">;
+  resolve(kind: "purchase" | "use", messageId: string, note: string, by?: string, at?: string): Promise<"ok" | "cancelled" | "not_found">;
   /** Settles a stuck refund (the purchase row claimed by this refund request id), only while it is still 'refunding' and flagged: "finished" marks it
    *  refunded (time, `amount`); "not_refunded" gives the claim back (state and request id cleared) so it can be refunded again. Both clear the flag. */
   resolveRefund(refundRequestId: string, outcome: RefundOutcome, note: string, amount: number, at: string): Promise<"ok" | "not_found">;
@@ -70,7 +74,7 @@ export async function resolveReview(deps: ResolveDeps, input: { kind?: unknown; 
   if (kind === "purchase" && row.refundState === "refunding") return bad(409, "A refund of that purchase is waiting for an admin: settle it from the refund's own entry (Refund finished or Not refunded).");
   const mine = await deps.discordId(deps.userId).catch(() => null);
   if (mine && mine === row.discordUserId) return bad(403, "That's your own request, so another admin has to resolve it.");
-  if (stillInProgress(row, deps.now())) return bad(409, "That request is still in progress (it may just be slow). Wait a couple of minutes, then check it again.");
+  if (stillInProgress(row, deps.now())) return bad(409, "That request is still in progress (it may just be slow). Wait a few minutes (a cancel can take up to 11), then check it again.");
   const extra = typeof input.note === "string" ? input.note.replace(/\s+/g, " ").trim().slice(0, RESOLVE_NOTE_MAX) : "";
   const by = await deps.whoLabel(deps.userId).catch(() => deps.userId as string);
   const at = deps.now().toISOString();
@@ -85,6 +89,8 @@ export async function resolveReview(deps: ResolveDeps, input: { kind?: unknown; 
       return r === "ok" ? { status: 200, body: { ok: true } } : bad(404, "That refund isn't waiting for an admin any more. Reload the page.");
     }
     const r = await deps.db.resolve(kind, ref, tail, by, at);
+    // "cancelled": it was a cancel that wasn't confirmed and is now settled as cancelled (the use no longer counts: the caller redraws the tracker's charts)
+    if (r === "cancelled") return { status: 200, body: { ok: true, cancelled: true, usedAt: row.at } };
     return r === "ok" ? { status: 200, body: { ok: true } } : bad(404, "That request isn't waiting for an admin any more. Reload the page.");
   } catch (e) {
     return bad(503, (e as Error).message || "Couldn't save that. Try again.");

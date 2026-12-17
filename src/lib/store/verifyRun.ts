@@ -7,7 +7,7 @@ import type { Player } from "@/lib/league/types";
 import { otaSeasonCap } from "./rules";
 import { seasonOf } from "./report";
 import type { QueueRow } from "./queueText";
-import { MAX_DAYS, nextStep, snapOf, verifyLine, verifyUse, windowOver, type PlayerSnap, type VerifyInfo } from "./verify";
+import { expireNote, nextStep, snapOf, verifyLine, verifyUse, windowOver, type PlayerSnap, type VerifyInfo } from "./verify";
 import type { VerifyPatch } from "./queueDb";
 
 export type VerifyDeps = {
@@ -15,6 +15,11 @@ export type VerifyDeps = {
   waiting(): Promise<QueueRow[]>;
   /** The latest synced players. null: couldn't be read (nothing is changed then). */
   players(): Promise<Player[] | null>;
+  /** When the data just read was pulled from EA (LeagueData.pulledAt), if known. Data pulled before a use was applied can't show it: that use isn't checked
+   *  (and the sync isn't counted) until newer data is there. */
+  pulledAt?(): Promise<string | null>;
+  /** The cron's deadline (ms since epoch): no further use is started after it; the rest is picked up by the next run. */
+  deadline?: number;
   /** When each season starts (the tracker's), for the OTA cap of the season a use was made in. */
   starts: string[];
   /** Saves one outcome while the row is still waiting with `expectChecks`. False when another run got there first. */
@@ -40,13 +45,17 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
     const due = rows.map((row) => ({ row, step: nextStep({ appliedAt: row.appliedAt, verifyChecks: row.verifyChecks, verifySyncAt: row.verifySyncAt }, syncedAt, now) })).filter((x) => x.step !== "skip");
     if (!due.length) return 0;
     let players: Player[] | null | undefined; // read once, and only when a comparison is needed
+    let pulledAt: string | null = null;
     for (const { row, step } of due) {
+      if (deps.now().getTime() >= (deps.deadline ?? Infinity)) { deps.log("store verify: out of time; the rest is checked next run"); break; }
       let patch: VerifyPatch;
       if (step === "expire") {
-        patch = { state: "not_matched", checks: row.verifyChecks, syncAt: row.verifySyncAt, verifiedAt: null, note: `No league sync finished within ${MAX_DAYS} days of it being applied, so it couldn't be compared.` };
+        patch = { state: "not_matched", checks: row.verifyChecks, syncAt: row.verifySyncAt, verifiedAt: null, note: expireNote(row.verifyChecks) };
       } else {
-        if (players === undefined) players = await deps.players().catch(() => null);
+        if (players === undefined) { players = await deps.players().catch(() => null); pulledAt = players ? await (deps.pulledAt?.() ?? Promise.resolve(null)).catch(() => null) : null; }
         if (!players) { deps.log("store verify: the synced players couldn't be read; nothing checked this time"); continue; }
+        // data pulled before the use was applied can't show it (a stale copy): not a check, so no check is used up
+        if (pulledAt && row.appliedAt && Date.parse(pulledAt) < Date.parse(row.appliedAt)) { deps.log(`store verify: the synced data (pulled ${pulledAt}) is older than use ${row.requestId} (applied ${row.appliedAt}); not checked yet`); continue; }
         const now1: Record<string, PlayerSnap | null> = {};
         for (const p of row.details.players) { const x = players.find((y) => String(y.id) === p.id && !y.gone); now1[p.id] = x ? snapOf(x) : null; }
         const cap = otaSeasonCap(seasonOf(row.usedAt, deps.starts));
@@ -70,15 +79,26 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
 }
 
 /** The cron's side for one league: the real database, league data and Discord. */
-export async function verifyLeague(league: { id: string; slug: string; lastSyncedAt: string | null; seasonStarts: string[] }): Promise<number> {
+export async function verifyLeague(league: { id: string; slug: string; lastSyncedAt: string | null; seasonStarts: string[]; deadline?: number }): Promise<number> {
   const db = await import("./queueDb");
   const waiting = () => db.loadWaitingVerify(league.id).catch(() => [] as QueueRow[]);
   // cheap exit: nothing waiting means no league data read and no Discord call
   const rows = await waiting();
   if (!rows.length) return 0;
+  let data: Promise<Awaited<ReturnType<typeof import("@/lib/league/load").getLeagueData>>> | undefined;
+  const freshData = () => (data ??= (async () => {
+    const [{ forgetLeagueData, getLeagueData }, { forgetStorageObject }] = await Promise.all([import("@/lib/league/load"), import("@/lib/storageCache")]);
+    forgetLeagueData(league.slug);
+    forgetStorageObject("league-data", `${league.slug}/data.json.gz`);
+    return getLeagueData(league.slug);
+  })());
   const deps: VerifyDeps = {
     waiting: async () => rows,
-    players: async () => (await (await import("@/lib/league/load")).getLeagueData(league.slug))?.players ?? null,
+    // the league data is memoized for a minute (in memory, and the storage file's own check): the tracker read it just before, possibly from before the
+    // sync this check is for. Drop both copies so a check isn't spent on stale ratings.
+    players: async () => (await freshData())?.players ?? null,
+    pulledAt: async () => (await freshData())?.pulledAt ?? null,
+    deadline: league.deadline,
     starts: league.seasonStarts,
     save: (messageId, expect, patch) => db.saveVerify(league.id, messageId, expect, patch),
     refresh: async (messageId) => {

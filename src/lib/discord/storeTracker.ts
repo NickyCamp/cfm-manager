@@ -629,7 +629,7 @@ export async function storeTrackerCron(): Promise<Record<string, string>> {
     if (Date.now() < deadline) {
       try {
         const { verifyLeague } = await import("@/lib/store/verifyRun");
-        const n = await verifyLeague({ id: lg.id, slug: lg.slug, lastSyncedAt: lg.last_synced_at || null, seasonStarts: lg.st!.seasonStarts || [] });
+        const n = await verifyLeague({ id: lg.id, slug: lg.slug, lastSyncedAt: lg.last_synced_at || null, seasonStarts: lg.st!.seasonStarts || [], deadline });
         if (n) out[lg.slug] += ` Checked ${n} applied store use${n === 1 ? "" : "s"} against Madden.`;
       } catch (e) { console.error(`store verify ${lg.slug} failed`, e); }
     }

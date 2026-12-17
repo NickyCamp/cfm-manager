@@ -77,12 +77,26 @@ export type QueueView = {
   at: string | null;
   /** The reason given when it was cancelled. */
   reason: string | null;
+  /** Cancelled by an admin who settled a cancel that wasn't confirmed, by hand (the item may or may not have gone back through the store). */
+  byHand: boolean;
+  /** Cancel may be offered: pending, not flagged now, and never flagged before. */
+  cancellable: boolean;
+  /** Pending and unflagged now, but flagged earlier (an admin settled it): Applied only, the item has to be given back by hand. */
+  flaggedBefore: boolean;
   /** Where the check against Madden stands (verify.ts verifyLine words it). */
   verify: VerifyInfo;
   verifyNote: string | null;
 };
 
 export const CANCELLED_PREFIX = "cancelled";
+/** What the note of a cancel an admin settled by hand starts with ("Mark resolved" on a 'cancelling' use). It isn't "cancelled: <reason>", so it never reads as a reason. */
+export const CANCEL_BY_HAND = "cancelled, settled by hand";
+export const settledByHand = (row: Pick<QueueRow, "status" | "reviewNote">): boolean => row.status === "cancelled" && Boolean(row.reviewNote?.startsWith(CANCEL_BY_HAND));
+/** Was this use ever flagged for an admin? Its note stays after "Mark resolved" (a clean use never has one). Such a use can't be cancelled from the queue:
+ *  nobody can say what happened to the member's inventory, so the item is given back by hand. (Same idea as refunds refusing flagged purchases.) */
+export const wasFlagged = (row: Pick<QueueRow, "reviewNote">): boolean => Boolean(row.reviewNote && row.reviewNote.trim());
+/** Can Cancel be offered for this use? */
+export const canCancel = (row: Pick<QueueRow, "status" | "needsReview" | "reviewNote">): boolean => row.status === "pending" && !row.needsReview && !wasFlagged(row);
 /** The reason inside a cancelled use's review note ("cancelled: <reason>"), or null. */
 export function reasonOf(row: Pick<QueueRow, "status" | "reviewNote">): string | null {
   if (row.status !== "cancelled" || !row.reviewNote) return null;
@@ -105,6 +119,7 @@ export function viewOf(row: QueueRow, o: ViewOpts = {}): QueueView {
     team, itemKey: row.itemKey, item: ITEM_BY_KEY.get(row.itemKey)?.label || row.rawName, carried: row.carried,
     players, note: d.note?.trim() || null, usedAt: row.usedAt, status: row.status, needsReview: row.needsReview,
     reviewNote: row.needsReview ? row.reviewNote : null, by: row.appliedBy, at: row.appliedAt, reason: reasonOf(row),
+    byHand: settledByHand(row), cancellable: canCancel(row), flaggedBefore: row.status === "pending" && !row.needsReview && wasFlagged(row),
     verify: { state: row.verifyState, checks: row.verifyChecks, syncAt: row.verifySyncAt, note: row.verifyNote }, verifyNote: row.verifyNote,
   };
 }

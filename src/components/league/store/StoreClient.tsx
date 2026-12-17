@@ -48,7 +48,7 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
 
       {view.blocked && (
         <div className="notice error" role="alert">
-          <p style={{ margin: 0 }}>A previous purchase or use of yours needs an admin to check it before you can buy or use anything again. Ask an admin to look at the &quot;Needs an admin&quot; list on this page.</p>
+          <p style={{ margin: 0 }}>A previous purchase or use of yours needs an admin to check it before you can buy or use anything again. Ask an admin to look at the &quot;Needs an admin&quot; list on the admin Store page.</p>
         </div>
       )}
 

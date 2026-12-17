@@ -6,19 +6,22 @@
 // Applied: one conditional update, pending -> applied. A second click, or another admin's, finds it taken: "already handled".
 //
 // Cancel follows the refund pattern in actions.ts (it is the same kind of risk: an item moves in UnbelievaBoat):
-//  1. checks and reads (the row is pending and not flagged, the member has nothing else waiting for an admin, the store item and the
+//  1. checks and reads (the row is pending, not flagged now and never flagged before, the member has nothing else waiting for an admin, the store item and the
 //     member's inventory are read), under the member's lock;
 //  2. the row is claimed: one conditional update, pending -> cancelling, flagged "cancel in progress" for an admin, so two admins can't
 //     both give the item back and a cut-off function leaves a row an admin can find;
 //  3. the item is added to the inventory (POST, 1 of the UnbelievaBoat item the catalog item is) and the inventory is read back: exactly one more;
 //  4. the row is marked cancelled (who, when, "cancelled: <reason>") and its flag comes off.
-// A clean refusal (4xx) before anything moved gives the claim back (cancelling -> pending). Anything unclear (a timeout, a server error, an
-// inventory that doesn't read exactly one more) keeps the claim, flags the row for an admin, and is NEVER retried by itself.
+// A clean refusal (4xx) before anything moved gives the claim back (cancelling -> pending). Anything other than a CONFIRMED exactly-one-more
+// (a timeout, a server error, an inventory that can't be read back or doesn't read exactly one more) keeps the claim, flags the row for an
+// admin, and is NEVER retried by itself.
+// A use that was ever flagged (its review note is set, even after "Mark resolved") is never cancelled from here: nobody can say what happened to
+// the member's inventory, so the admin gives the item back by hand. It can still be marked Applied.
 import { ITEM_BY_KEY } from "./items";
 import { storeItemFor } from "./catalog";
 import { StoreUnavailable, isRequestId, oneAtATime, type StoreDb } from "./actions";
 import { CANCEL_IN_PROGRESS_NOTE } from "./resolve";
-import type { QueueRow } from "./queueText";
+import { wasFlagged, type QueueRow } from "./queueText";
 import { UbError, ubMessage, type UbPort } from "./ub";
 import { isCheckable, type Snapshot } from "./verify";
 
@@ -29,7 +32,7 @@ export type QueueDb = Pick<StoreDb, "lock" | "unlock" | "blocked"> & {
   /** pending -> applied, one conditional update (only while pending and not flagged), recording how it will be checked against Madden (verify.ts):
    *  'waiting' (with the players' ratings before) or 'cant_check'. True when this call changed it. Works without migration 0021's columns (they are skipped). */
   markApplied(messageId: string, by: string, at: string, verify: { state: "waiting" | "cant_check"; note: string | null; before: Snapshot | null }): Promise<boolean>;
-  /** pending -> cancelling, flagged with `note` (only while pending and not flagged). "not_ready": the database doesn't accept the status yet (migration 0021). */
+  /** pending -> cancelling, flagged with `note` (only while pending, not flagged and never flagged: no review note). "not_ready": the database doesn't accept the status yet (migration 0021). */
   claimCancel(messageId: string, note: string): Promise<"ok" | "taken" | "not_ready">;
   /** cancelling -> pending, unflagged (a clean refusal: nothing moved). Only a claim still marked "cancel in progress". False when it couldn't. */
   releaseCancel(messageId: string): Promise<boolean>;
@@ -44,8 +47,6 @@ export type QueueDeps = {
   db: QueueDb;
   now: () => Date;
   log?: (message: string) => void;
-  /** The players of a use as the latest sync has them, for a use made before the check existed (no snapshot of its own). null: couldn't be read. */
-  snapshot?: (row: QueueRow) => Promise<Snapshot | null>;
   /** Called when a cancel is flagged for an admin (the outcome is unknown): the admins' channel gets a line. Never throws into the result. */
   flagged?: (n: { kind: "cancel"; discordId: string; requestId: string; note: string }) => void;
 };
@@ -99,6 +100,12 @@ function notActionable(row: QueueRow | null): QueueFail | null {
   return null;
 }
 
+/** Cancel is refused for a use that was ever flagged: the admin gives the item back by hand. Null when Cancel may go on. */
+export const FLAGGED_NO_CANCEL = "This one was flagged earlier: give the item back by hand. It can still be marked Applied.";
+function noCancel(row: QueueRow | null): QueueFail | null {
+  return row && wasFlagged(row) ? fail("flagged", FLAGGED_NO_CANCEL, row) : null;
+}
+
 async function reread(deps: QueueDeps, messageId: string): Promise<QueueRow | null> {
   return deps.db.get(messageId).catch(() => null);
 }
@@ -112,14 +119,12 @@ export async function applyUse(deps: QueueDeps, req: { requestId: string; by: st
     const no = notActionable(row);
     if (no) return no;
     const at = deps.now().toISOString();
-    // how the use will be checked against Madden after the next sync: the snapshot from when it was made, else the latest sync's players now
+    // how the use will be checked against Madden after the next sync: the snapshot taken when it was made. A use with none (made before the check
+    // existed) is NOT given one now: by Apply time the ratings may already show the change, which would "confirm" a use that was never applied.
     let verify: { state: "waiting" | "cant_check"; note: string | null; before: Snapshot | null };
     if (!isCheckable(row!.itemKey)) verify = { state: "cant_check", note: "This item can't be checked automatically (it isn't in the synced data).", before: null };
     else if (row!.before) verify = { state: "waiting", note: null, before: row!.before };
-    else {
-      const before = await (deps.snapshot?.(row!) ?? Promise.resolve(null)).catch(() => null);
-      verify = { state: "waiting", note: before ? "The ratings before were read when it was marked Applied (it was made before the check existed)." : "No ratings from before were saved.", before };
-    }
+    else verify = { state: "cant_check", note: "This use was made before the check against Madden existed, so it has no ratings from before and can't be checked automatically.", before: null };
     if (await deps.db.markApplied(messageId, req.by, at, verify)) {
       deps.log?.(`store queue: use ${req.requestId} applied by ${req.by}`);
       return { ok: true, outcome: "applied", row: { ...row!, status: "applied", appliedBy: req.by, appliedAt: at, verifyState: verify.state, verifyNote: verify.note, verifyChecks: 0, before: verify.before } };
@@ -140,7 +145,7 @@ export async function cancelUse(deps: QueueDeps, req: { requestId: string; by: s
   // the member the use belongs to decides whose lock to take: read the row first, then again under the lock
   let first: QueueRow | null;
   try { first = await deps.db.get(messageId); } catch (e) { return unavailable(e); }
-  const early = notActionable(first);
+  const early = notActionable(first) ?? noCancel(first);
   if (early) return early;
   const member = first!.discordUserId;
   return oneAtATime(`use:${member}`, async (): Promise<QueueOk | QueueFail> => {
@@ -157,7 +162,7 @@ async function cancelLocked(deps: QueueDeps, rid: string, messageId: string, mem
   const { ub, db } = deps;
   try {
     const row = await db.get(messageId);
-    const no = notActionable(row);
+    const no = notActionable(row) ?? noCancel(row);
     if (no) return no;
     const item = ITEM_BY_KEY.get(row!.itemKey);
     if (!item) return fail("bad", "That item isn't in the catalog, so it can't be given back from here. Give it back by hand, then mark the use Applied.");
@@ -179,7 +184,7 @@ async function cancelLocked(deps: QueueDeps, rid: string, messageId: string, mem
     if (claim === "not_ready") return fail("not_ready", CANCEL_OFF);
     if (claim === "taken") {
       const now = await reread(deps, messageId);
-      return notActionable(now) ?? fail("handled", "That use was just handled. Reload the page.", now ?? undefined);
+      return notActionable(now) ?? noCancel(now) ?? fail("handled", "That use was just handled. Reload the page.", now ?? undefined);
     }
     deps.log?.(`store queue: cancelling use ${rid} for ${member} by ${by}: giving back ${row!.itemKey} (${ubName}), held ${had}`);
     const flagIt = async (note: string) => {
@@ -187,7 +192,7 @@ async function cancelLocked(deps: QueueDeps, rid: string, messageId: string, mem
       deps.log?.(`store queue: NEEDS AN ADMIN, cancel of use ${rid}: ${note}${marked ? "" : " (the row couldn't be marked; this log line is the only flag)"}`);
       try { deps.flagged?.({ kind: "cancel", discordId: member, requestId: rid, note }); } catch { /* telling the admins must not change the result */ }
     };
-    const needsAdmin = (what: string): QueueFail => ({ ok: false, code: "unconfirmed", needsAdmin: true, error: `${what} This needs an admin: don't try again. It is on the Store page's "Needs an admin" list under request id ${rid}.` });
+    const needsAdmin = (what: string): QueueFail => ({ ok: false, code: "unconfirmed", needsAdmin: true, error: `${what} This needs an admin: don't try again. It is on the admin Store page's "Needs an admin" list under request id ${rid}.` });
 
     // give the item back
     let addErr: unknown = null;
@@ -202,12 +207,13 @@ async function cancelLocked(deps: QueueDeps, rid: string, messageId: string, mem
       }
       addErr = e;
     }
-    // exactly one more, or the use isn't marked cancelled. After a timeout or server error this read is the only proof; after a clean
-    // answer an unreadable inventory is trusted (UnbelievaBoat said yes) but a different count is not.
+    // The use is marked cancelled only on a CONFIRMED exactly one more: the read-back is the only proof, after a timeout or server error and after a
+    // clean answer alike. An unreadable inventory, or any other count, keeps the claim and flags the row (a wrongly "cancelled" use gives the item twice).
     const after = await ub.inventory(member).then((i) => qtyIn(i, ubItemId)).catch(() => null);
-    if (addErr ? after !== had + 1 : after != null && after !== had + 1) {
-      await flagIt(`giving back ${ubName} ${addErr ? "wasn't confirmed" : "didn't add exactly one"}: held ${had} before, ${after ?? "unreadable"} after`);
-      return needsAdmin("UnbelievaBoat didn't confirm the item was given back.");
+    if (after !== had + 1) {
+      const why = addErr ? "wasn't confirmed" : after == null ? "was added but the inventory couldn't be read back to confirm it" : "didn't add exactly one";
+      await flagIt(`giving back ${ubName} ${why}: held ${had} before, ${after ?? "unreadable"} after`);
+      return needsAdmin(!addErr && after == null ? "UnbelievaBoat said the item was added, but the inventory couldn't be read back to confirm it." : "UnbelievaBoat didn't confirm the item was given back.");
     }
 
     const at = deps.now().toISOString();

@@ -12,7 +12,6 @@ import { loadQueueLists, loadUse, queueCancelReady, queueDb } from "./queueDb";
 import { viewOf, type QueueRow, type QueueView } from "./queueText";
 import { isRequestId, StoreUnavailable } from "./actions";
 import { makeUbPort } from "./ub";
-import { snapshotOf } from "./verify";
 
 const namesOf = (setup: Setup) => (setup.lg.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names;
 
@@ -26,11 +25,6 @@ export async function runQueueAction(setup: Setup, by: string, action: "apply" |
   const deps: QueueDeps = {
     ub: makeUbPort(setup.cfg), db: queueDb(leagueId), now: () => new Date(), log: (m) => console.error(m),
     flagged: (n) => afterResponse(async () => { const { postFlagNotice } = await import("@/lib/discord/storeQueue"); await postFlagNotice(leagueId, n); }),
-    // a use made before the check against Madden existed has no snapshot of its own: the players as the latest sync has them, read when it is applied
-    snapshot: async (row) => {
-      const d = await getLeagueData(setup.lg.slug);
-      return d ? snapshotOf(d.players, row.details.players.map((p) => p.id), "applied") : null;
-    },
   };
   // before migration 0021 nothing is claimed, given or changed by a cancel
   if (action === "cancel" && !(await queueCancelReady().catch(() => false))) {

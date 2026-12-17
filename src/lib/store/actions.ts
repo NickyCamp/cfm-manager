@@ -121,7 +121,7 @@ const adminFail = (code: "unconfirmed" | "refund_failed", what: string, requestI
   ({ ok: false, code, needsAdmin: true, error: `${what} This needs an admin: don't try again, and give them this request id: ${requestId}.` });
 
 /** What the member is told while an earlier request of theirs waits for an admin. Nothing is bought or used until an admin resolves it. */
-export const NEEDS_ADMIN_TEXT = "A previous store request needs an admin before you can buy or use again. Ask an admin to check it on the Store page's \"Needs an admin\" list.";
+export const NEEDS_ADMIN_TEXT = "A previous store request needs an admin before you can buy or use again. Ask an admin to check it on the admin Store page's \"Needs an admin\" list.";
 const blockedFail = (): Fail => ({ ok: false, code: "needs_admin", needsAdmin: true, error: NEEDS_ADMIN_TEXT });
 
 /** Could the request have gone through although we got no clear answer (a timeout, a server error, anything unexpected)? */

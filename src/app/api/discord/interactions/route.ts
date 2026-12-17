@@ -17,8 +17,7 @@ import { tradeVote } from "@/lib/discord/tradeChannels";
 import { findPlayerModal, pickSpotModal, tradeBuilderTap } from "@/lib/discord/tradeBuilder";
 import { helpAutocomplete, helpReply, webReply } from "@/lib/discord/help";
 import { realEnv as storeEnv, storeTap } from "@/lib/discord/storeCommands";
-import { isLeagueAdmin, NOT_ADMIN } from "@/lib/discord/admin";
-import { QUEUE_APPLY, QUEUE_CANCEL, QUEUE_MODAL, queueCancelModal, queueTap, realQueueEnv } from "@/lib/discord/storeQueue";
+import { QUEUE_APPLY, QUEUE_CANCEL, QUEUE_MODAL, queueCancelGate, queueTap, realQueueEnv } from "@/lib/discord/storeQueue";
 
 export const runtime = "nodejs";
 export const maxDuration = 600; // /sync waits for its run to finish; /marketchannels can post a whole week of bet lines
@@ -134,12 +133,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ type: 6 });
   }
   // The admins' store queue: Cancel opens a reason box at once (a box has to be answered within 3 seconds, so the admin-role check gets 2 and the
-  // box's own submit checks again); Applied and the submitted box answer "deferred update", then do the work and edit the queue post.
-  if (i.type === COMPONENT && cid.startsWith(QUEUE_CANCEL)) {
-    const admin = await Promise.race([isLeagueAdmin(i).catch(() => true), new Promise<boolean>((r) => setTimeout(() => r(true), 2000))]);
-    if (!admin) return NextResponse.json({ type: 4, data: { content: NOT_ADMIN, flags: 1 << 6 } });
-    return NextResponse.json(queueCancelModal(i as ComponentInteraction));
-  }
+  // box's own submit checks again); a role lookup that fails or times out refuses (fails closed) rather than showing the box.
+  // Applied and the submitted box answer "deferred update", then do the work and edit the queue post.
+  if (i.type === COMPONENT && cid.startsWith(QUEUE_CANCEL)) return NextResponse.json(await queueCancelGate(i as ComponentInteraction));
   if ((i.type === COMPONENT && cid.startsWith(QUEUE_APPLY)) || (i.type === MODAL_SUBMIT && cid.startsWith(QUEUE_MODAL))) {
     after(async () => {
       try {

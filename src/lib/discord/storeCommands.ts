@@ -123,7 +123,7 @@ async function inventory(slug: string, me: string, env: StoreEnv): Promise<Messa
       ? `Used this season: ${s.limits.map((l) => `${l.label.replace(/ \(per Madden cycle\)$/, "")} ${l.used}/${l.limit}${l.scope === "cycle" ? " (cycle)" : ""}`).join(", ")}`
       : SEASON_NOTE,
   ];
-  if (s.blocked) lines.push("⚠️ A previous request needs an admin before you can buy or use again. Ask an admin to check it on the Store page's \"Needs an admin\" list.");
+  if (s.blocked) lines.push("⚠️ A previous request needs an admin before you can buy or use again. Ask an admin to check it on the admin Store page's \"Needs an admin\" list.");
   if (s.needsAccess) lines.push("The store needs UnbelievaBoat inventory access: an admin re-authorizes the app.");
   for (const p of s.problems) if (!(s.needsAccess && /inventory access/i.test(p))) lines.push(`⚠️ ${p}`);
   return say(lines.join("\n"));
