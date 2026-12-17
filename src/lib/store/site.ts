@@ -22,6 +22,9 @@ import { otaSeasonCap } from "./rules";
 import { seasonOf, startDayEnd, type StoredPurchase, type StoredUse } from "./report";
 import { isMissingColumn, resolveDb, siteDb, siteLocksReady, siteRefundsReady, siteUsesReady } from "./siteDb";
 import { resolveReview, stillInProgress } from "./resolve";
+import { loadMemberUses } from "./queueDb";
+import { snapshotOf } from "./verify";
+import { memberStatus, viewOf, type UseStatus } from "./queueText";
 import { PERMISSION_TEXT, UbError, makeUbPort, ubMessage } from "./ub";
 
 export { UB_AUTHORIZE_URL };
@@ -66,6 +69,9 @@ export async function whoIsAsking(slug: string, known?: Setup | null): Promise<W
 
 export type CatalogRow = { key: string; label: string; group: GroupKey; price: number; /** Why it can't be bought right now. */ blocked?: string };
 export type HeldView = HeldRow & { label: string; kind: UseKind };
+/** One of the member's own uses, as the "Your uses" list shows it. */
+export type MyUse = { requestId: string; item: string; /** "Alex Example (QB)", one per player. */ players: string[]; usedAt: string; status: UseStatus; /** In the member's own words: "Waiting for an admin", "Applied", "Cancelled: reason". */ text: string };
+
 export type StoreView = {
   season: number;
   field: "cash" | "bank";
@@ -82,6 +88,8 @@ export type StoreView = {
   refundsOn: boolean;
   /** What can be refunded (items bought in the new store, unused, still held), with the Tickets each next refund gives back. */
   refunds: RefundView[];
+  /** The member's recent uses made on the site or with /store, newest first, with where each stands (waiting for an admin, applied, cancelled). */
+  myUses: MyUse[];
   /** An earlier purchase or use of the member's is marked for an admin: nothing can be bought or used until an admin resolves it. */
   blocked: boolean;
   /** Season start days: a limit that looks full may still have room in the previous season (limits.ts), so the page doesn't block on it. */
@@ -103,7 +111,7 @@ export type ReviewRow = {
 export type StorePage = { state: "off" | "signin" | "notMember" | "nolink" } | { state: "ready"; view: StoreView; /** For league admins only. null: the lists couldn't be read. */ review?: ReviewRow[] | null };
 
 /** Rows marked needs_review, newest first (at most 100 of each kind). A read-only list until the admin queue exists. */
-async function loadReview(setup: Setup, viewerDiscordId: string | null): Promise<ReviewRow[] | null> {
+export async function loadReview(setup: Setup, viewerDiscordId: string | null): Promise<ReviewRow[] | null> {
   const db = supabaseAdmin();
   const names = (setup.lg.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
   const purchases = (cols: string) => db.from("store_purchases").select(cols).eq("league_id", setup.lg.id).eq("needs_review", true).order("bought_at", { ascending: false }).limit(100);
@@ -244,6 +252,10 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
 
   const wantsRatings = held.some((h) => kindOfUse(h.key) === "ota");
   const roster = await ownRoster(slug, wantsRatings);
+  const myUses: MyUse[] = (await loadMemberUses(setup.lg.id, discordId)).map((r) => {
+    const v = viewOf(r);
+    return { requestId: v.requestId, item: v.item, players: v.players.map((p) => `${p.name} (${p.position})`), usedAt: v.usedAt, status: v.status, text: memberStatus(v) };
+  });
   const review = await isCommissioner(setup.lg.id, who.userId).catch(() => false) ? await loadReview(setup, discordId).catch(() => null) : undefined;
   return {
     state: "ready",
@@ -253,7 +265,7 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
       held: held.map((h) => ({ ...h, label: ITEMS.find((i) => i.key === h.key)?.label || h.name, kind: kindOfUse(h.key) })),
       limits: limitRows(setup.starts, now, usesList).rows,
       catalog, roster: roster.players.map((p) => applyPending(p, pending)),
-      buyReady, useReady, refundsOn: m.refundsOn, refunds: m.refunds, blocked: m.blocked, startDay: season >= 2 && now.getTime() < startDayEnd(setup.starts[season - 1]), needsAccess, problems: m.problems,
+      buyReady, useReady, refundsOn: m.refundsOn, refunds: m.refunds, myUses, blocked: m.blocked, startDay: season >= 2 && now.getTime() < startDayEnd(setup.starts[season - 1]), needsAccess, problems: m.problems,
     },
   };
 }
@@ -370,12 +382,14 @@ function depsFor(setup: Setup): Deps {
       await markStoreDirty(setup.lg.id, at);
     },
     log: (m) => console.error(m),
+    // a request flagged for an admin is also said in the admins' channel (after the response; never part of the result)
+    flagged: (n) => afterResponse(async () => { const { postFlagNotice } = await import("@/lib/discord/storeQueue"); await postFlagNotice(setup.lg.id, n); }),
   };
 }
 
 /** Runs `work` after the response has gone out (next/server after()), so a slow Discord post never holds a member's reply; where after() isn't
  *  available (no request scope) it just runs without waiting. It never throws and never fails the caller. */
-function afterResponse(work: () => Promise<unknown>): void {
+export function afterResponse(work: () => Promise<unknown>): void {
   const safe = () => work().catch((e) => console.error("store: work after the response failed", e));
   try { after(safe); } catch { void safe(); }
 }
@@ -433,13 +447,19 @@ async function consumeFor(a: Actor, input: Record<string, unknown>, roster: { te
   const parsed = parseUse(input);
   if ("error" in parsed) return { status: 400, body: { ok: false, error: parsed.error } };
   if (!roster.team) return { status: 403, body: { ok: false, error: "You don't run a team in this league, so there's no one to use an item on." } };
+  // the players' ratings as the last sync has them, kept with the use: after an admin applies it, the next sync is compared with this (verify.ts)
+  const league = await getLeagueData(a.setup.lg.slug).catch(() => null);
+  const before = league ? snapshotOf(league.players, parsed.players.map((p) => String(p.id)), "use") : null;
   const r: UseDone | Fail = await consumeItem(depsFor(a.setup), {
     discordId: a.discordId, ubItemId: parsed.ubItemId, requestId: parsed.requestId, players: parsed.players, choice: parsed.choice, note: parsed.note,
     roster: new Map(roster.players.map((p) => [p.id, p] as const)),
+    team: roster.team.abbr, before,
   });
   if (!r.ok) return failReply(r);
   const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey: r.key, team: roster.team.abbr, details: r.details, at: new Date().toISOString() };
   afterResponse(() => announceUse(notice));
+  // the admins' queue: the use is posted with Applied / Cancel buttons (after the response: it can't fail or delay the use)
+  afterResponse(async () => { const { postQueueUse } = await import("@/lib/discord/storeQueue"); await postQueueUse(a.setup.lg.id, `site:${parsed.requestId}`); });
   return { status: 200, body: { ok: true, item: r.item, details: r.details } };
 }
 
@@ -596,11 +616,17 @@ export async function siteResolve(slug: string, input: Record<string, unknown>):
   const setup = await storeSetup(slug);
   if (!setup) return { status: 404, body: { ok: false, error: "This league doesn't have a store yet." } };
   const user = await currentUser().catch(() => null);
-  return resolveReview({
+  const r = await resolveReview({
     userId: user?.id ?? null,
     isAdmin: (id) => isCommissioner(setup.lg.id, id),
     discordId: async (id) => (await discordOfUser(id).catch(() => null))?.id ?? null,
     whoLabel: async (id) => (await discordOfUser(id).catch(() => null))?.id ?? id,
     db: resolveDb(setup.lg.id), now: () => new Date(),
   }, input);
+  // a use that is settled joins the admins' queue (or its queue post is edited): after the response, never part of the answer
+  if (r.status === 200 && input.kind === "use" && typeof input.requestId === "string") {
+    const messageId = `site:${input.requestId}`;
+    afterResponse(async () => { const { refreshQueueMessage } = await import("@/lib/discord/storeQueue"); await refreshQueueMessage(setup.lg.id, messageId); });
+  }
+  return r;
 }

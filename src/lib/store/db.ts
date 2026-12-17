@@ -14,6 +14,8 @@ export function isMissingTable(e: { code?: string; message?: string } | null | u
   return e.code === "42P01" || e.code === "PGRST205" || (/store_(purchases|uses)/.test(e.message || "") && /(does not exist|schema cache|could not find)/i.test(e.message || ""));
 }
 /** Does a database error mean a column (needs_review, refund_state, ...) isn't there? */
+/** A missing table by Postgres' or PostgREST's code alone: "column store_uses.status does not exist" also reads like a missing table by its words. */
+const missingByCode = (e: { code?: string }) => e.code === "42P01" || e.code === "PGRST205";
 export function isMissingColumn(e: { code?: string; message?: string } | null | undefined): boolean {
   if (!e) return false;
   return e.code === "42703" || e.code === "PGRST204" || (/status|applied_by|applied_at|needs_review|review_note|refund_/.test(e.message || "") && /(column|schema cache)/i.test(e.message || ""));
@@ -123,16 +125,34 @@ export async function storeTableExists(): Promise<boolean> {
   return true;
 }
 
-/** Every use of a league (a page of 1,000 at a time), or only one member's (`discordId`). */
-export async function loadUses(leagueId: string, discordId?: string): Promise<DbResult<StoredUse[]>> {
+/** Statuses of a use that no longer count as a use (admin queue, migration 0021): a cancelled use gave its item back, and a cancel that is
+ *  claimed but not finished (outcome unknown, flagged for an admin) is not counted either. */
+export const NOT_A_USE = ["cancelling", "cancelled"] as const;
+export const countsAsUse = (status: unknown): boolean => !NOT_A_USE.includes(String(status ?? "") as (typeof NOT_A_USE)[number]);
+
+/** Until migration 0019 is run the status column isn't there: remembered for 30 s so a read doesn't ask twice. */
+let noStatusColumnUntil = 0;
+
+/** Every use of a league (a page of 1,000 at a time), or only one member's (`discordId`). Cancelled and cancelling uses are left out: this is
+ *  the one read behind the limits, the waiting-points check, the refund counts and the tracker's charts. */
+export async function loadUses(leagueId: string, discordId?: string, db: SupabaseClient = supabaseAdmin()): Promise<DbResult<StoredUse[]>> {
   const out: StoredUse[] = [];
-  const db = supabaseAdmin();
   for (let from = 0; ; from += 1000) {
-    let q = db.from("store_uses")
-      .select("discord_user_id, item_key, raw_name, qty, carried, used_at")
-      .eq("league_id", leagueId);
-    if (discordId) q = q.eq("discord_user_id", discordId);
-    const { data, error } = await q.order("used_at", { ascending: true }).order("message_id", { ascending: true }).range(from, from + 999);
+    const page = async (withStatus: boolean) => {
+      let q = db.from("store_uses")
+        .select("discord_user_id, item_key, raw_name, qty, carried, used_at")
+        .eq("league_id", leagueId);
+      if (withStatus) q = q.not("status", "in", `(${NOT_A_USE.join(",")})`);
+      if (discordId) q = q.eq("discord_user_id", discordId);
+      return q.order("used_at", { ascending: true }).order("message_id", { ascending: true }).range(from, from + 999);
+    };
+    let res = await page(Date.now() >= noStatusColumnUntil);
+    // before migration 0019 there is no status column (and no cancelled use): read as before
+    if (res.error && Date.now() >= noStatusColumnUntil && isMissingColumn(res.error) && !missingByCode(res.error)) {
+      noStatusColumnUntil = Date.now() + 30_000;
+      res = await page(false);
+    }
+    const { data, error } = res;
     if (error) {
       if (isMissingTable(error)) { missingUses(); return { ok: false, missingTable: true, error: error.message }; }
       return { ok: false, missingTable: false, error: error.message };

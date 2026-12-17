@@ -23,6 +23,7 @@ import { applyPending, checkUse, kindOfUse, type PendingUse, type PlayerInfo, ty
 import { buyBlock, limitErrorForUse } from "./limits";
 import { seasonOf, type StoredPurchase, type StoredUse } from "./report";
 import { UbError, ubMessage, type UbPort } from "./ub";
+import type { Snapshot } from "./verify";
 
 export type ErrCode = "bad" | "unavailable" | "permission" | "not_in_store" | "not_held" | "invalid" | "limit" | "funds" | "duplicate" | "busy" | "ub" | "refund_failed" | "unconfirmed" | "needs_admin" | "not_refundable";
 
@@ -39,7 +40,7 @@ export type UseDone = { ok: true; item: string; /** The catalog key of the item 
 
 /** A site purchase or use row (store_purchases / store_uses columns, camelCased). */
 export type PurchaseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; amount: number; boughtAt: string; needsReview: boolean; reviewNote: string | null };
-export type UseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; carried: boolean; usedAt: string; details: UseDetails; status: "pending"; needsReview: boolean; reviewNote: string | null };
+export type UseRow = { messageId: string; discordUserId: string; itemKey: string; rawName: string; qty: number; carried: boolean; usedAt: string; details: UseDetails; status: "pending"; needsReview: boolean; reviewNote: string | null; /** The players' ratings before the use (verify.ts), saved with it when migration 0021 is run. */ before?: Snapshot | null };
 
 /** What a row's review note starts with while its request is still going through (an admin must not resolve it yet: resolve.ts). */
 export const IN_PROGRESS_NOTE = "request in progress";
@@ -93,6 +94,10 @@ export type Deps = {
   /** Called once something was recorded (the site redraws the tracker's chart). Never throws into the result. */
   recorded?: (kind: "purchase" | "use", at: string) => Promise<void> | void;
   log?: (message: string) => void;
+  /** Called when a request is flagged for an admin (a purchase, use or refund whose outcome is unknown): the admins' channel gets a line. Never throws into the result. */
+  flagged?: (n: { kind: "purchase" | "use" | "refund"; discordId: string; requestId: string; note: string }) => void;
+  /** Whose request this is (set by buyItem, consumeItem and refundItem for flagged()). */
+  member?: string;
 };
 
 /** What the route answers for each kind of failure. */
@@ -154,6 +159,7 @@ async function record(deps: Deps, kind: "purchase" | "use", at: string) {
 async function flagRow(deps: Deps, kind: "purchase" | "use", messageId: string, requestId: string, note: string) {
   const marked = await deps.db.flag(kind, messageId, note).catch(() => false);
   deps.log?.(`store: NEEDS AN ADMIN, ${kind} request ${requestId}: ${note}${marked ? "" : " (the row couldn't be marked; this log line is the only flag)"}`);
+  try { deps.flagged?.({ kind: note.startsWith(REFUND_NOTE) ? "refund" : kind, discordId: deps.member ?? "", requestId, note }); } catch { /* telling the admins must not change the result */ }
 }
 /** The request is confirmed done: the "in progress" mark comes off. A mark that can't be cleared is only logged: the row stays listed for an admin. */
 async function confirmed(deps: Deps, kind: "purchase" | "use", messageId: string, requestId: string) {
@@ -186,7 +192,8 @@ async function refund(deps: Deps, discordId: string, price: number, label: strin
 }
 
 /** Buys one `itemKey` for `discordId`. */
-export async function buyItem(deps: Deps, req: { discordId: string; itemKey: string; requestId: string }): Promise<BuyDone | Fail> {
+export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: string; requestId: string }): Promise<BuyDone | Fail> {
+  const deps: Deps = { ...deps0, member: req.discordId };
   const item = ITEM_BY_KEY.get(req.itemKey);
   if (!item || !isRequestId(req.requestId) || !req.discordId) return fail("bad", "That isn't an item in the store.");
   const rid = req.requestId, messageId = `site:${rid}`;
@@ -287,10 +294,15 @@ export type UseInput = UseRequest & {
   requestId: string;
   /** The members' own team's players (never anyone else's), as the league data has them. */
   roster: Map<number, PlayerInfo>;
+  /** The member's team (abbreviation), kept in the use's details for the admin queue. */
+  team?: string;
+  /** The players' ratings just before, from the synced league data (verify.ts): kept with the use to check it against Madden after it is applied. */
+  before?: Snapshot | null;
 };
 
 /** Uses one held item on players of the member's own team. */
-export async function consumeItem(deps: Deps, req: UseInput): Promise<UseDone | Fail> {
+export async function consumeItem(deps0: Deps, req: UseInput): Promise<UseDone | Fail> {
+  const deps: Deps = { ...deps0, member: req.discordId };
   if (!isRequestId(req.requestId) || !req.discordId || !req.ubItemId) return fail("bad", "That request wasn't understood.");
   const rid = req.requestId, messageId = `site:${rid}`;
   return oneAtATime(`use:${req.discordId}`, () => locked(deps, req.discordId, rid, async (): Promise<UseDone | Fail> => {
@@ -310,7 +322,8 @@ export async function consumeItem(deps: Deps, req: UseInput): Promise<UseDone | 
       if (!check.ok) return check;
 
       const at = now.toISOString();
-      const useRow: UseRow = { messageId, discordUserId: req.discordId, itemKey: row.key, rawName: row.name, qty: 1, carried: row.carried, usedAt: at, details: check.details, status: "pending", ...inProgress(rid) };
+      const details: UseDetails = { ...check.details, ...(req.team ? { team: req.team } : {}) };
+      const useRow: UseRow = { messageId, discordUserId: req.discordId, itemKey: row.key, rawName: row.name, qty: 1, carried: row.carried, usedAt: at, details, status: "pending", ...(req.before ? { before: req.before } : {}), ...inProgress(rid) };
       if ((await db.addUse(useRow)) === "duplicate") return fail("duplicate", "That use was already sent. Reload the page to see where it stands.");
       deps.log?.(`store: using ${row.key} for ${req.discordId}, request ${rid}: held ${row.qty}`);
 
@@ -332,7 +345,7 @@ export async function consumeItem(deps: Deps, req: UseInput): Promise<UseDone | 
       if (now2 != null && had - now2 !== 1) await flagRow(deps, "use", messageId, rid, `held ${had} before and ${now2} after using one ${row.name}`);
       else await confirmed(deps, "use", messageId, rid);
       await record(deps, "use", at);
-      return { ok: true, item: ITEM_BY_KEY.get(row.key)?.label || row.name, key: row.key, details: check.details };
+      return { ok: true, item: ITEM_BY_KEY.get(row.key)?.label || row.name, key: row.key, details };
     } catch (e) {
       return failFrom(e);
     }
@@ -353,7 +366,8 @@ export const REFUND_NOTE = "refund";
  * A clean refusal before anything changed gives the claim back. Anything unclear, or the item gone and the Tickets not confirmed, keeps the
  * claim, flags the row for an admin and is never retried.
  */
-export async function refundItem(deps: Deps, req: { discordId: string; itemKey: string; requestId: string; /** The Tickets the member was shown (the confirmation): compared with what the server would refund, never trusted. */ expectAmount: number }): Promise<RefundDone | Fail> {
+export async function refundItem(deps0: Deps, req: { discordId: string; itemKey: string; requestId: string; /** The Tickets the member was shown (the confirmation): compared with what the server would refund, never trusted. */ expectAmount: number }): Promise<RefundDone | Fail> {
+  const deps: Deps = { ...deps0, member: req.discordId };
   const item = ITEM_BY_KEY.get(req.itemKey);
   if (!item || !isRequestId(req.requestId) || !req.discordId || !Number.isInteger(req.expectAmount) || req.expectAmount <= 0) return fail("bad", "That isn't an item in the store.");
   const rid = req.requestId, ref = `site:${rid}`, id = req.discordId;

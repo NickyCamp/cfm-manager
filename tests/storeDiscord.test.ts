@@ -734,7 +734,7 @@ test("an adopted channel (found by name beside the audit log) is moved but its p
   assert.match(r.lines.join("\n"), /Adopted existing #store-tracker and #store-purchases/);
   assert.deepEqual([...r.adoptedIds].sort(), ["12", "30"]);
   // the next run (ids saved, adopted remembered) still leaves them alone, and says nothing new
-  const again = await placeStoreChannels(GUILD, f.chans, { audit, trackerId: r.trackerId, purchasesId: r.purchasesId, infoId: r.infoId, adopted: r.adoptedIds }, f.deps);
+  const again = await placeStoreChannels(GUILD, f.chans, { audit, trackerId: r.trackerId, purchasesId: r.purchasesId, completedId: r.completedId, infoId: r.infoId, adopted: r.adoptedIds }, f.deps);
   assert.ok(again.ok);
   assert.ok(!f.calls.some((c) => (c.path === "/channels/30" || c.path === "/channels/12") && c.body && "permission_overwrites" in c.body));
   assert.ok(!/Adopted/.test(again.lines.join("\n")));
@@ -994,4 +994,108 @@ test("/store refund is registered with an item box, a short description, and the
   assert.ok(store.description.length < 100);
   assert.match(TIPS.store, /\/store refund/);
   assert.ok(TIPS.store.length <= 1024, `${TIPS.store.length}`);
+});
+
+// ---------- phase 5: the admins' queue channel and #store-completed ----------
+
+const { findQueueChannel, queueLine } = tracker;
+const QUEUE_SERVER: Chan[] = [
+  ...SERVER,
+  { id: "40", name: "Staff", type: 4, position: 6 },
+  { id: "41", name: "admin-store-purchases", type: 0, parent_id: "40", position: 7 },
+];
+
+test("the admins' queue channel: found by its saved id first, then by name (either spelling) anywhere in the server, else not found", () => {
+  const text = QUEUE_SERVER.filter((c) => c.type === 0);
+  assert.equal(findQueueChannel(text)?.id, "41", "by name, in a category the bot never touches");
+  assert.equal(findQueueChannel(text, "41")?.id, "41");
+  // the misspelling Nick made is accepted too
+  const typo = [...SERVER.filter((c) => c.type === 0), { id: "42", name: "admin-store-puchases", type: 0, position: 9 }];
+  assert.equal(findQueueChannel(typo)?.id, "42");
+  // a saved id wins over a name; and while the saved channel still exists it is the one used
+  const both = [...text, { id: "43", name: "admin-store-puchases", type: 0 as number, position: 1 }];
+  assert.equal(findQueueChannel(both, "43")?.id, "43");
+  assert.equal(findQueueChannel(both)?.id, "43", "the first by position when there are two");
+  // a saved id whose channel is gone falls back to the name
+  assert.equal(findQueueChannel(text, "999")?.id, "41");
+  // not found: nothing is made up
+  assert.equal(findQueueChannel(SERVER.filter((c) => c.type === 0)), undefined);
+  assert.equal(findQueueChannel(SERVER.filter((c) => c.type === 0), "999"), undefined);
+  // similar names are not it
+  assert.equal(findQueueChannel([{ id: "50", name: "store-purchases", type: 0 }, { id: "51", name: "admin-store", type: 0 }]), undefined);
+});
+
+test("the Store category set-up never moves, locks or changes the admins' queue channel, wherever it is", async () => {
+  const f = fakeDiscord([...QUEUE_SERVER, { id: "20", name: "Store", type: 4 }, { id: "44", name: "admin-store-puchases", type: 0, parent_id: "20", position: 3 }]);
+  const audit = f.chans.find((c) => c.id === "11")!;
+  const r = await placeStoreChannels(GUILD, f.chans, { audit, queueId: "41" }, f.deps);
+  assert.ok(r.ok);
+  const touched = f.calls.filter((c) => c.method !== "GET" && (c.path === "/channels/41" || c.path === "/channels/44"));
+  assert.deepEqual(touched, [], "no call changed either queue channel");
+  const positions = f.calls.filter((c) => c.method === "PATCH" && /\/guilds\/\d+\/channels$/.test(c.path)).flatMap((c) => c.body as unknown as { id: string }[]);
+  assert.ok(!positions.some((p) => p.id === "41" || p.id === "44"), "never given a position");
+  assert.ok(!r.adoptedIds.includes("41") && !r.adoptedIds.includes("44"), "it isn't one of the store channels: not recorded as adopted here");
+});
+
+test("#store-completed is made in the Store category, public read-only like #store-purchases", async () => {
+  const f = fakeDiscord([...SERVER, { id: "20", name: "Store", type: 4 }]);
+  const r = await placeStoreChannels(GUILD, f.chans, { audit: f.chans.find((c) => c.id === "11")! }, f.deps);
+  assert.ok(r.ok);
+  const made = f.calls.find((c) => c.method === "POST" && c.body?.name === "store-completed")!;
+  assert.ok(made, "it was made");
+  assert.equal(made.body!.parent_id, "20");
+  assert.deepEqual(made.body!.permission_overwrites, publicReadOnly(await f.deps.lock(), GUILD), "the same overwrites as #store-purchases");
+  assert.equal(r.completedId, f.chans.find((c) => c.name === "store-completed")!.id);
+  assert.notEqual(r.completedId, r.purchasesId);
+  // a second run finds it by its saved id and makes nothing new
+  const again = await placeStoreChannels(GUILD, f.chans, { audit: f.chans.find((c) => c.id === "11")!, trackerId: r.trackerId, purchasesId: r.purchasesId, completedId: r.completedId, infoId: r.infoId, adopted: r.adoptedIds }, f.deps);
+  assert.ok(again.ok);
+  assert.equal(again.completedId, r.completedId);
+  assert.equal(f.chans.filter((c) => c.name === "store-completed").length, 1);
+  // and even without the saved id the one in the Store category is found by name, not made again
+  const byName = await placeStoreChannels(GUILD, f.chans, { audit: f.chans.find((c) => c.id === "11")! }, f.deps);
+  assert.ok(byName.ok);
+  assert.equal(byName.completedId, r.completedId);
+  assert.equal(f.chans.filter((c) => c.name === "store-completed").length, 1);
+});
+
+test("#store-completed: an existing one in the Store category is adopted with its permissions left alone; one elsewhere is not ours", async () => {
+  const inCat = fakeDiscord([...SERVER, { id: "20", name: "Store", type: 4 }, { id: "60", name: "store-completed", type: 0, parent_id: "20" }]);
+  const r = await placeStoreChannels(GUILD, inCat.chans, { audit: inCat.chans.find((c) => c.id === "11")! }, inCat.deps);
+  assert.ok(r.ok);
+  assert.equal(r.completedId, "60");
+  assert.ok(!inCat.calls.some((c) => c.path === "/channels/60" && c.body && "permission_overwrites" in c.body), "its permissions were not touched");
+  assert.ok(r.adoptedIds.includes("60"), "remembered as adopted so later runs leave it alone");
+  // elsewhere in the server (not in the Store category): never adopted, a new one is made
+  const elsewhere = fakeDiscord([...SERVER, { id: "20", name: "Store", type: 4 }, { id: "61", name: "store-completed", type: 0, parent_id: "10" }, { id: "62", name: "store-completed", type: 0 }]);
+  const e = await placeStoreChannels(GUILD, elsewhere.chans, { audit: elsewhere.chans.find((c) => c.id === "11")! }, elsewhere.deps);
+  assert.ok(e.ok);
+  assert.ok(!["61", "62"].includes(e.completedId), "a new one was made");
+  assert.ok(!elsewhere.calls.some((c) => c.path === "/channels/61" || c.path === "/channels/62"), "the others were not touched");
+  assert.ok(!e.adoptedIds.includes("61") && !e.adoptedIds.includes("62"), "not recorded as adopted");
+  // a saved id is ours wherever it is
+  const saved = fakeDiscord([...SERVER, { id: "20", name: "Store", type: 4 }, { id: "61", name: "store-completed", type: 0, parent_id: "10" }]);
+  const s = await placeStoreChannels(GUILD, saved.chans, { audit: saved.chans.find((c) => c.id === "11")!, completedId: "61" }, saved.deps);
+  assert.ok(s.ok);
+  assert.equal(s.completedId, "61");
+});
+
+test("a refused #store-completed stops the set-up and says what it needed", async () => {
+  const f = fakeDiscord([...SERVER, { id: "20", name: "Store", type: 4 }]);
+  const dc = (async (method: string, path: string, body?: unknown) => (method === "POST" && (body as { name?: string })?.name === "store-completed"
+    ? { ok: false, status: 403, data: { message: "Missing Permissions" } } : (f.deps.dc as (m: string, p: string, b?: unknown) => Promise<unknown>)(method, path, body))) as never;
+  const r = await placeStoreChannels(GUILD, f.chans, { audit: f.chans.find((c) => c.id === "11")! }, { ...f.deps, dc });
+  assert.ok(!r.ok);
+  assert.match(r.message, /store-completed/);
+  assert.match(r.message, /Manage Channels/);
+});
+
+test("/storetracker says where the admins' queue is, or that it couldn't find it (naming it) and that uses still work", () => {
+  const found = queueLine(findQueueChannel([{ id: "41", name: "admin-store-puchases", type: 0 }]));
+  assert.match(found, /<#41>/);
+  assert.match(found, /left its permissions and place as they are/);
+  const none = queueLine(findQueueChannel([{ id: "15", name: "general", type: 0 }]));
+  assert.match(none, /couldn't find/);
+  assert.match(none, /#admin-store-purchases/);
+  assert.match(none, /Uses still work/);
 });
