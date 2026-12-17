@@ -19,7 +19,7 @@ import type { LeagueData, Team } from "@/lib/league/types";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { fmtET } from "@/lib/marketStore";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { AUDIT_CHANNEL_NAME, DEFAULT_SEASON_STARTS, INFO_CHANNEL_NAME, ITEMS, OTHER_KEY, PURCHASES_CHANNEL_NAME, STORE_CATEGORY_NAME, TRACKER_CHANNEL_NAME } from "@/lib/store/items";
+import { AUDIT_CHANNEL_NAME, DEFAULT_SEASON_STARTS, INFO_CHANNEL_NAME, ITEMS, OTHER_KEY, PURCHASES_CHANNEL_NAME, COMPLETED_CHANNEL_NAME, QUEUE_CHANNEL_NAMES, STORE_CATEGORY_NAME, TRACKER_CHANNEL_NAME } from "@/lib/store/items";
 import { easternMidnight } from "@/lib/store/time";
 import { insertPurchases, insertUses, loadPurchases, loadUses, storeTableExists, usesTableExists } from "@/lib/store/db";
 import { maxSnowflake, parsePurchase, snowflakeAt, type LogMessage, type Purchase } from "@/lib/store/parse";
@@ -47,6 +47,10 @@ export type StoreTrackerState = {
   trackerChannelId?: string;
   /** #store-purchases (phase 4): where the bot announces every purchase and use made on the site or with /store. Not needed for the tracker to run. */
   purchasesChannelId?: string;
+  /** #store-completed (phase 5): where the bot says an admin applied a use, tagging the member; public and read-only like #store-purchases. */
+  completedChannelId?: string;
+  /** The admins' hidden queue channel (phase 5), adopted by saved id or by name (items.ts QUEUE_CHANNEL_NAMES): every new store use is posted there with Applied / Cancel buttons, and a line when a request is flagged for an admin. Its permissions and place are never changed. */
+  queueChannelId?: string;
   /** #store-guide (the store guide), first in the Store category: three pictures and the text rules, edited by their message ids (storeInfo.ts). */
   infoChannelId?: string;
   infoMessageIds?: string[];
@@ -100,7 +104,7 @@ export const activeTracker = (st: StoreTrackerState | null | undefined): Active 
 export const offState = (st: StoreTrackerState): StoreTrackerState => ({
   off: true, seasonStarts: st.seasonStarts, charts: {},
   ...(st.eaYear != null ? { eaYear: st.eaYear } : {}), ...(st.eaCheckedAt ? { eaCheckedAt: st.eaCheckedAt } : {}), ...(st.names ? { names: st.names } : {}),
-  ...(st.guildId ? { guildId: st.guildId } : {}), ...(st.auditChannelId ? { auditChannelId: st.auditChannelId } : {}), ...(st.purchasesChannelId ? { purchasesChannelId: st.purchasesChannelId } : {}), ...(st.adoptedChannelIds?.length ? { adoptedChannelIds: st.adoptedChannelIds } : {}),
+  ...(st.guildId ? { guildId: st.guildId } : {}), ...(st.auditChannelId ? { auditChannelId: st.auditChannelId } : {}), ...(st.purchasesChannelId ? { purchasesChannelId: st.purchasesChannelId } : {}), ...(st.queueChannelId ? { queueChannelId: st.queueChannelId } : {}), ...(st.completedChannelId ? { completedChannelId: st.completedChannelId } : {}), ...(st.adoptedChannelIds?.length ? { adoptedChannelIds: st.adoptedChannelIds } : {}),
   ...(st.infoChannelId ? { infoChannelId: st.infoChannelId } : {}), ...(st.infoMessageIds ? { infoMessageIds: st.infoMessageIds } : {}), ...(st.infoHashes ? { infoHashes: st.infoHashes } : {}),
   ...(st.lastMessageId ? { lastMessageId: st.lastMessageId } : {}), ...(st.caughtUp ? { caughtUp: true } : {}),
   ...(st.usesChannelId ? { usesChannelId: st.usesChannelId } : {}), ...(st.lastUseMessageId ? { lastUseMessageId: st.lastUseMessageId } : {}), ...(st.usesCaughtUp ? { usesCaughtUp: true } : {}),
@@ -614,13 +618,21 @@ export async function syncStoreTracker(slug: string, syncedAt?: string | null, o
 /** The 15-minute cron: every league with the tracker on, inside one overall deadline. */
 export async function storeTrackerCron(): Promise<Record<string, string>> {
   const deadline = Date.now() + CRON_MS;
-  const { data, error } = await supabaseAdmin().from("leagues").select("slug, last_synced_at, st:settings->storeTracker").not("settings->storeTracker", "is", null);
+  const { data, error } = await supabaseAdmin().from("leagues").select("id, slug, last_synced_at, st:settings->storeTracker").not("settings->storeTracker", "is", null);
   if (error) { console.error("store tracker cron: couldn't list leagues", error.message); return { error: error.message }; }
   const out: Record<string, string> = {};
-  for (const lg of (data || []) as unknown as { slug: string; last_synced_at: string | null; st: StoreTrackerState | null }[]) {
+  for (const lg of (data || []) as unknown as { id: string; slug: string; last_synced_at: string | null; st: StoreTrackerState | null }[]) {
     if (!activeTracker(lg.st)) continue;
     if (Date.now() >= deadline) { out[lg.slug] = "skipped (out of time; next run)"; continue; }
     out[lg.slug] = await syncStoreTracker(lg.slug, lg.last_synced_at || null, { deadline, pre: lg.st! });
+    // applied store uses are compared with the synced ratings after each league sync (src/lib/store/verifyRun.ts); a league with nothing waiting costs one small read
+    if (Date.now() < deadline) {
+      try {
+        const { verifyLeague } = await import("@/lib/store/verifyRun");
+        const n = await verifyLeague({ id: lg.id, slug: lg.slug, lastSyncedAt: lg.last_synced_at || null, seasonStarts: lg.st!.seasonStarts || [] });
+        if (n) out[lg.slug] += ` Checked ${n} applied store use${n === 1 ? "" : "s"} against Madden.`;
+      } catch (e) { console.error(`store verify ${lg.slug} failed`, e); }
+    }
   }
   return out;
 }
@@ -669,7 +681,26 @@ async function lockTracker(guildId: string, channelId: string, name = TRACKER_CH
 
 type Chan = { id: string; name: string; type: number; parent_id?: string | null; position?: number };
 
-export type StorePlaced = { ok: true; categoryId: string; trackerId: string; purchasesId: string; infoId: string; /** Ids of channels adopted by name: saved so a later run still leaves their permissions alone. */ adoptedIds: string[]; lines: string[]; notes: string[] } | { ok: false; message: string };
+/** Is this the name of the admins' queue channel (either spelling)? */
+const isQueueName = (name: string) => QUEUE_CHANNEL_NAMES.includes(name.trim().toLowerCase());
+/**
+ * The admins' queue channel: the saved id while that channel still exists, else a text channel named like one of QUEUE_CHANNEL_NAMES anywhere in
+ * the server (the name is distinctive, so the whole server is searched; the first by position when there are several). Never made, moved or locked.
+ */
+export function findQueueChannel(text: Chan[], savedId?: string): Chan | undefined {
+  const saved = savedId ? text.find((c) => c.id === savedId) : undefined;
+  if (saved) return saved;
+  return text.filter((c) => isQueueName(c.name)).sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || (BigInt(a.id) < BigInt(b.id) ? -1 : 1))[0];
+}
+
+/** What /storetracker says about the admins' queue channel: found (left as it is) or not found (named, so it can be made). */
+export function queueLine(queue: Chan | undefined): string {
+  return queue
+    ? `The admins' store queue is <#${queue.id}>: every new store use is posted there with Applied and Cancel buttons, and a line when a store request is flagged for an admin. I left its permissions and place as they are.`
+    : `I couldn't find the admins' queue channel (#${QUEUE_CHANNEL_NAMES[0]}), so nothing is posted in Discord for the admins yet. Uses still work and the site's Store queue page (/admin/store) shows them. Make the channel (the bot needs to see and post in it) and run /storetracker again.`;
+}
+
+export type StorePlaced = { ok: true; categoryId: string; trackerId: string; purchasesId: string; completedId: string; infoId: string; /** Ids of channels adopted by name: saved so a later run still leaves their permissions alone. */ adoptedIds: string[]; lines: string[]; notes: string[] } | { ok: false; message: string };
 
 /**
  * The Store category (Nick, 2026-12-16, phase 4): finds it by name (any case; made when missing), moves UnbelievaBoat's audit log and
@@ -678,7 +709,7 @@ export type StorePlaced = { ok: true; categoryId: string; trackerId: string; pur
  * they are. Running it again finds everything and makes or moves nothing.
  * The first thing Discord refuses (no Manage Channels) stops it: nothing after that is touched, and the message says what was already done.
  */
-export async function placeStoreChannels(guildId: string, chans: Chan[], want: { audit: Chan; trackerId?: string; purchasesId?: string; infoId?: string; adopted?: string[] }, deps: StoreChannelDeps = realChannelDeps): Promise<StorePlaced> {
+export async function placeStoreChannels(guildId: string, chans: Chan[], want: { audit: Chan; trackerId?: string; purchasesId?: string; completedId?: string; infoId?: string; adopted?: string[]; /** The admins' queue channel: never given a position here. */ queueId?: string }, deps: StoreChannelDeps = realChannelDeps): Promise<StorePlaced> {
   const text = chans.filter((c) => c.type === 0);
   const done: string[] = [];
   const stop = (what: string, r: { status: number; data: Record<string, unknown> }): StorePlaced => ({
@@ -764,6 +795,26 @@ export async function placeStoreChannels(guildId: string, chans: Chan[], want: {
     purchasesId = String(r.data.id); made.push(`<#${purchasesId}>`); done.push(`made #${PURCHASES_CHANNEL_NAME}`); arrivals.push(purchasesId);
   }
 
+  // #store-completed: where the bot says an admin applied a use (tagging the member). Public read-only like #store-purchases. Found by saved id (ours: locked
+  // again), else by name only inside the Store category (then adopted: moved nowhere, permissions left alone); a same-named channel elsewhere is not ours.
+  let completed = want.completedId ? text.find((c) => c.id === want.completedId) : undefined;
+  const completedKnown = Boolean(completed) && !adoptedIds.has(completed!.id);
+  completed ||= text.find((c) => c.name === COMPLETED_CHANNEL_NAME && (c.parent_id || null) === cat);
+  let completedId: string;
+  if (completed) {
+    const m = await move(completed);
+    if (m) return m;
+    if (completedKnown) {
+      const bad = await lockTracker(guildId, completed.id, COMPLETED_CHANNEL_NAME, deps);
+      if (bad) notes.push(bad);
+    } else { adoptedIds.add(completed.id); if (!want.adopted?.includes(completed.id)) adopted.push(`#${completed.name}`); }
+    completedId = completed.id;
+  } else {
+    const r = await createLocked(COMPLETED_CHANNEL_NAME, "Each store use an admin has applied, with the member tagged, and whether Madden shows it after the next sync. Posted by the bot; everyone can read it.");
+    if (!r.ok) return stop(`make #${COMPLETED_CHANNEL_NAME} (it needs Manage Channels, and the permissions it gives)`, r);
+    completedId = String(r.data.id); made.push(`<#${completedId}>`); done.push(`made #${COMPLETED_CHANNEL_NAME}`); arrivals.push(completedId);
+  }
+
   // #store-guide: the guide (the catalog, the OTA rules, the allowed ratings, the text rules), first in the category. Found by saved id, or by name (#store-guide) only when it already sits in the Store category (then adopted, permissions left alone). A channel named plain "store" is never touched: a server may already have its own.
   let guide = want.infoId ? text.find((c) => c.id === want.infoId && c.name.toLowerCase() !== "store") : undefined;
   const guideKnown = Boolean(guide) && !adoptedIds.has(guide!.id);
@@ -786,7 +837,7 @@ export async function placeStoreChannels(guildId: string, chans: Chan[], want: {
   // #store-guide goes first in the category. Only the channels of this category are given positions (nothing outside it is reordered), keeping
   // the order they already had; the ones that arrived in this run follow. Nothing is sent when it is already first.
   // A channel named "store" is some other channel of the server's (not ours): it is never given a position either.
-  const inCat = chans.filter((c) => c.type !== 4 && c.id !== infoId && !arrivals.includes(c.id) && (c.parent_id || null) === cat && c.name.toLowerCase() !== "store")
+  const inCat = chans.filter((c) => c.type !== 4 && c.id !== infoId && !arrivals.includes(c.id) && (c.parent_id || null) === cat && c.name.toLowerCase() !== "store" && c.id !== want.queueId && !isQueueName(c.name))
     .sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
   const infoAt = guide?.position;
   const alreadyFirst = arrivals.length === 0 && infoAt != null && inCat.every((c) => (c.position ?? 0) > infoAt);
@@ -804,9 +855,9 @@ export async function placeStoreChannels(guildId: string, chans: Chan[], want: {
     adopted.length ? `Adopted existing ${adopted.join(" and ")} (found by name): moved into the category if it wasn't there; its permissions are left as they are, so check that everyone can read it and only the bot posts.` : "",
     made.length ? `Made ${made.join(" and ")} there; everyone can read, only the bot posts.` : "",
     `The store guide is <#${infoId}>, first in the category (${infoMade ? "made" : "already there"}).`,
-    `Every purchase and use made on the site or with /store is announced in <#${purchasesId}>. UnbelievaBoat's own store purchases are in <#${want.audit.id}>. #buy-items and #self-checkout were left where they are.`,
+    `Every purchase and use made on the site or with /store is announced in <#${purchasesId}>; <#${completedId}> says when an admin has applied a use (tagging the member) and whether Madden shows it after the next sync. UnbelievaBoat's own store purchases are in <#${want.audit.id}>. #buy-items and #self-checkout were left where they are.`,
   ].filter(Boolean);
-  return { ok: true, categoryId: cat, trackerId, purchasesId, infoId, adoptedIds: [...adoptedIds].filter((id) => id === trackerId || id === purchasesId || id === infoId), lines, notes };
+  return { ok: true, categoryId: cat, trackerId, purchasesId, completedId, infoId, adoptedIds: [...adoptedIds].filter((id) => id === trackerId || id === purchasesId || id === completedId || id === infoId), lines, notes };
 }
 
 /** /storetracker: find the audit log, make #store-tracker beside it, and count everything from season 1. `remove` takes the tracker down (the saved purchases and the season dates stay). */
@@ -841,8 +892,10 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
 
     const here = old && (!old.guildId || old.guildId === guildId) ? old : null; // channel ids from another server mean nothing here
     const on = activeTracker(here);
+    // the admins' hidden queue channel is Nick's own: found, never made, moved or locked
+    const queue = findQueueChannel(text, here?.queueChannelId);
     // the Store category, with the audit log and #store-tracker moved into it and #store-purchases made there; stops (changing nothing more) when Discord refuses
-    const placed = await placeStoreChannels(guildId, chans, { audit, trackerId: on ? text.find((c) => c.id === on.trackerChannelId)?.id : undefined, purchasesId: here?.purchasesChannelId, infoId: here?.infoChannelId, adopted: here?.adoptedChannelIds });
+    const placed = await placeStoreChannels(guildId, chans, { audit, trackerId: on ? text.find((c) => c.id === on.trackerChannelId)?.id : undefined, purchasesId: here?.purchasesChannelId, completedId: here?.completedChannelId, infoId: here?.infoChannelId, adopted: here?.adoptedChannelIds, queueId: queue?.id });
     if (!placed.ok) return placed.message;
     const trackerId = placed.trackerId;
     const notes = placed.notes;
@@ -854,10 +907,11 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
     const same = Boolean(here && here.auditChannelId === audit.id);
     const sameChannel = same && here!.trackerChannelId === trackerId && !here!.off;
     const st: Active = {
-      guildId, auditChannelId: audit.id, trackerChannelId: trackerId, purchasesChannelId: placed.purchasesId, infoChannelId: placed.infoId,
+      guildId, auditChannelId: audit.id, trackerChannelId: trackerId, purchasesChannelId: placed.purchasesId, completedChannelId: placed.completedId, infoChannelId: placed.infoId,
       // the guide's posts stay (and are edited) while its channel is the same one
       ...(here?.infoChannelId === placed.infoId && here.infoMessageIds ? { infoMessageIds: here.infoMessageIds } : {}), ...(here?.infoChannelId === placed.infoId && here.infoHashes ? { infoHashes: here.infoHashes } : {}),
-      ...(placed.adoptedIds.length ? { adoptedChannelIds: placed.adoptedIds } : {}), categoryId: placed.categoryId,
+      ...(queue ? { queueChannelId: queue.id } : {}),
+      ...(placed.adoptedIds.length || queue ? { adoptedChannelIds: [...placed.adoptedIds, ...(queue ? [queue.id] : [])] } : {}), categoryId: placed.categoryId,
       seasonStarts: old?.seasonStarts?.length ? old.seasonStarts : [...DEFAULT_SEASON_STARTS],
       ...(old?.eaYear != null ? { eaYear: old.eaYear } : {}), ...(old?.eaCheckedAt ? { eaCheckedAt: old.eaCheckedAt } : {}), ...(old?.names ? { names: old.names } : {}),
       ...(sameChannel && here!.rosterV ? { rosterV: here!.rosterV } : {}), ...(sameChannel && here!.rosterHash ? { rosterHash: here!.rosterHash } : {}), ...(sameChannel && here!.rosterTries ? { rosterTries: here!.rosterTries } : {}),
@@ -874,6 +928,7 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
       `Store tracker is on: <#${trackerId}>, reading <#${audit.id}> (everyone can read it, only the bot posts).`,
       ...placed.lines,
       ...notes,
+      queueLine(queue),
       uses ? `Counting uses from <#${uses.id}> (UnbelievaBoat's /item use replies); limits are judged on uses.` : `I can't find a #self-checkout channel, so uses aren't counted yet (the charts count purchases). Run /storetracker again once the bot can see it.`,
       `Seasons start ${st.seasonStarts.map((s, i) => `S${i + 1} ${s.slice(0, 10)}`).join(", ")} (midnight Eastern). It counts purchases ("buy item" lines) and updates the current season's chart every 15 minutes when something new comes in.`,
       res,
@@ -882,4 +937,4 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
 }
 
 /** For tests. */
-export const _test = { placeStoreChannels, lockTracker, publicReadOnly, chartText, makeSaver, readNew, readNewUses, applyDrawMode, isNewer, usesLookupDue, findUsesChannel, CHART_TITLE, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty, membersFor, markDegradedDraw, DEGRADED_HASH };
+export const _test = { findQueueChannel, queueLine, placeStoreChannels, lockTracker, publicReadOnly, chartText, makeSaver, readNew, readNewUses, applyDrawMode, isNewer, usesLookupDue, findUsesChannel, CHART_TITLE, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty, membersFor, markDegradedDraw, DEGRADED_HASH };

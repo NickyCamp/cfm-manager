@@ -15,7 +15,7 @@ export const fmt = (n: number) => n.toLocaleString("en-US");
 export const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-0000`);
 
 export type Reply = { ok: boolean; status: number; /** The route's error code ("duplicate", "needs_admin", ...), when it sent one. */ code: string; error: string; errors: string[]; /** The outcome is unknown or needs an admin: the dialog locks so it can't be sent again. */ needsAdmin: boolean; body: Record<string, unknown> };
-export async function post(slug: string, path: "buy" | "use" | "refund" | "resolve", body: unknown): Promise<Reply> {
+export async function post(slug: string, path: "buy" | "use" | "refund" | "resolve" | "queue", body: unknown): Promise<Reply> {
   const res = await fetch(`/api/leagues/${slug}/store/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
   if (!res) return { ok: false, status: 0, code: "", error: "Couldn't reach the site. Check your connection and tap again: it won't be done twice.", errors: [], needsAdmin: false, body: {} };
   const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;

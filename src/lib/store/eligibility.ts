@@ -81,6 +81,10 @@ export type UseDetails = {
   add?: Record<string, Record<string, number>>;
   choice?: string;
   note?: string;
+  /** OTA: player id -> attribute code -> the rating before this use (waiting uses already applied), so the admin queue can show "78 → 82". Absent on older rows. */
+  from?: Record<string, Record<string, number>>;
+  /** The member's team (abbreviation) when the use was made. Absent on older rows. */
+  team?: string;
 };
 
 export type UseCheck = { ok: true; details: UseDetails } | { ok: false; errors: string[] };
@@ -137,6 +141,13 @@ export function checkUse(key: string, season: number, req: UseRequest, roster: M
     const bad = checkOtaUse(key, season, allocations);
     if (bad.length) return { ok: false, errors: bad };
     details.add = Object.fromEntries(allocations.map((a) => [a.playerId, a.add]));
+    const from: Record<string, Record<string, number>> = {};
+    for (const a of allocations) {
+      const r: Record<string, number> = {};
+      for (const code of Object.keys(a.add)) if (typeof a.ratings[code] === "number") r[code] = a.ratings[code];
+      if (Object.keys(r).length) from[a.playerId] = r;
+    }
+    if (Object.keys(from).length) details.from = from;
     return { ok: true, details };
   }
 

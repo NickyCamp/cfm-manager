@@ -17,6 +17,8 @@ import { tradeVote } from "@/lib/discord/tradeChannels";
 import { findPlayerModal, pickSpotModal, tradeBuilderTap } from "@/lib/discord/tradeBuilder";
 import { helpAutocomplete, helpReply, webReply } from "@/lib/discord/help";
 import { realEnv as storeEnv, storeTap } from "@/lib/discord/storeCommands";
+import { isLeagueAdmin, NOT_ADMIN } from "@/lib/discord/admin";
+import { QUEUE_APPLY, QUEUE_CANCEL, QUEUE_MODAL, queueCancelModal, queueTap, realQueueEnv } from "@/lib/discord/storeQueue";
 
 export const runtime = "nodejs";
 export const maxDuration = 600; // /sync waits for its run to finish; /marketchannels can post a whole week of bet lines
@@ -127,6 +129,26 @@ export async function POST(req: Request) {
       } catch (e) {
         console.error("discord trade builder failed", e);
         await followUpPrivate(i.application_id, i.token, "Something went wrong with the trade builder. Try /trade again.");
+      }
+    });
+    return NextResponse.json({ type: 6 });
+  }
+  // The admins' store queue: Cancel opens a reason box at once (a box has to be answered within 3 seconds, so the admin-role check gets 2 and the
+  // box's own submit checks again); Applied and the submitted box answer "deferred update", then do the work and edit the queue post.
+  if (i.type === COMPONENT && cid.startsWith(QUEUE_CANCEL)) {
+    const admin = await Promise.race([isLeagueAdmin(i).catch(() => true), new Promise<boolean>((r) => setTimeout(() => r(true), 2000))]);
+    if (!admin) return NextResponse.json({ type: 4, data: { content: NOT_ADMIN, flags: 1 << 6 } });
+    return NextResponse.json(queueCancelModal(i as ComponentInteraction));
+  }
+  if ((i.type === COMPONENT && cid.startsWith(QUEUE_APPLY)) || (i.type === MODAL_SUBMIT && cid.startsWith(QUEUE_MODAL))) {
+    after(async () => {
+      try {
+        const r = await queueTap(i as ComponentInteraction, realQueueEnv());
+        if (r.message) await editOriginal(i.application_id, i.token, r.message);
+        if (r.reply) await followUpPrivate(i.application_id, i.token, r.reply);
+      } catch (e) {
+        console.error("discord store queue tap failed", e);
+        await followUpPrivate(i.application_id, i.token, "Something went wrong. Check the Store queue page on the site before you try again: it may have gone through.");
       }
     });
     return NextResponse.json({ type: 6 });

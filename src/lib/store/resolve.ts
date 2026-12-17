@@ -22,15 +22,18 @@ export type RefundOutcome = "finished" | "not_refunded";
  *  note says when the refund started ("refund started <ISO time>"), and that is the time that counts. */
 export const stillInProgress = (row: { at: string; note: string | null }, now: Date): boolean => {
   const note = row.note || "";
-  const started = /refund started (\d{4}-\d\d-\d\dT[\d:.]+Z)/.exec(note)?.[1];
-  return note.startsWith(IN_PROGRESS_NOTE) && now.getTime() - Date.parse(started ?? row.at) < IN_PROGRESS_MS;
+  const started = /(?:refund|cancel) started (\d{4}-\d\d-\d\dT[\d:.]+Z)/.exec(note)?.[1];
+  return (note.startsWith(IN_PROGRESS_NOTE) || note.startsWith(CANCEL_IN_PROGRESS_NOTE)) && now.getTime() - Date.parse(started ?? row.at) < IN_PROGRESS_MS;
 };
+
+/** What a use's review note starts with while an admin's Cancel is going through (queue.ts): its note says when it started ("cancel started <ISO time>"). */
+export const CANCEL_IN_PROGRESS_NOTE = "cancel in progress";
 
 export type ResolveDb = {
   /** The site row waiting for review, or null: a purchase or use by its message id, a refund by the refund's request id ("site:<id>"). */
   find(kind: "purchase" | "use" | "refund", ref: string): Promise<ReviewFound | null>;
   /** Clears needs_review on the site row with this message id and writes the note. "not_found": no such row waiting for review. */
-  resolve(kind: "purchase" | "use", messageId: string, note: string): Promise<"ok" | "not_found">;
+  resolve(kind: "purchase" | "use", messageId: string, note: string, by?: string, at?: string): Promise<"ok" | "not_found">;
   /** Settles a stuck refund (the purchase row claimed by this refund request id), only while it is still 'refunding' and flagged: "finished" marks it
    *  refunded (time, `amount`); "not_refunded" gives the claim back (state and request id cleared) so it can be refunded again. Both clear the flag. */
   resolveRefund(refundRequestId: string, outcome: RefundOutcome, note: string, amount: number, at: string): Promise<"ok" | "not_found">;
@@ -81,7 +84,7 @@ export async function resolveReview(deps: ResolveDeps, input: { kind?: unknown; 
       const r = await deps.db.resolveRefund(ref, outcome as RefundOutcome, note, amount ?? 0, at);
       return r === "ok" ? { status: 200, body: { ok: true } } : bad(404, "That refund isn't waiting for an admin any more. Reload the page.");
     }
-    const r = await deps.db.resolve(kind, ref, `${tail}`);
+    const r = await deps.db.resolve(kind, ref, tail, by, at);
     return r === "ok" ? { status: 200, body: { ok: true } } : bad(404, "That request isn't waiting for an admin any more. Reload the page.");
   } catch (e) {
     return bad(503, (e as Error).message || "Couldn't save that. Try again.");

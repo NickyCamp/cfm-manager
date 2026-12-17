@@ -1,5 +1,6 @@
 // The database side of the site's store (StoreDb in actions.ts): store_purchases (migration 0017) and store_uses (0018, and 0019's
 // status column for uses made on the site, needs_review columns and the store_locks table). Service role only. A missing table or column is reported as "unavailable", never a crash.
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { loadPurchases, loadUses, isMissingColumn, isMissingTable } from "./db";
 import type { PendingUse, UseDetails } from "./eligibility";
@@ -84,8 +85,8 @@ function unavailable(what: string, error: { code?: string; message?: string }): 
   throw new StoreUnavailable(isMissingTable(error) || isMissingColumn(error) ? NOT_READY : `The store couldn't read the database (${what}). Try again in a minute.`);
 }
 
-export function siteDb(leagueId: string): StoreDb {
-  const db = () => supabaseAdmin();
+export function siteDb(leagueId: string, client: () => SupabaseClient = supabaseAdmin): StoreDb {
+  const db = client;
   const locks = lockStore(leagueId);
   return {
     async purchases(discordId) {
@@ -114,10 +115,13 @@ export function siteDb(leagueId: string): StoreDb {
       return unavailable("saving the purchase", error);
     },
     async addUse(row: UseRow) {
-      const { error } = await db().from("store_uses").insert({
+      const base: Record<string, unknown> = {
         league_id: leagueId, message_id: row.messageId, discord_user_id: row.discordUserId, item_key: row.itemKey, raw_name: row.rawName,
         qty: row.qty, carried: row.carried, used_at: row.usedAt, source: "site", details: row.details, status: row.status, needs_review: row.needsReview, review_note: row.reviewNote,
-      });
+      };
+      // the ratings before the use (migration 0021's column): saved when the column is there, left out when it isn't (the use never waits for the migration)
+      let { error } = await db().from("store_uses").insert(row.before ? { ...base, before_snapshot: row.before } : base);
+      if (error && row.before && isMissingColumn(error)) ({ error } = await db().from("store_uses").insert(base));
       if (!error) return "ok";
       if (error.code === "23505") return "duplicate";
       return unavailable("saving the use", error);
@@ -225,12 +229,19 @@ export function resolveDb(leagueId: string): ResolveDb {
       const state = r.refund_state === "refunding" || r.refund_state === "refunded" ? r.refund_state : null;
       return { discordUserId: String(r.discord_user_id), at: String(r[at]), note: r.review_note == null ? null : String(r.review_note), ...(kind === "use" ? {} : { refundState: state, amount: Number(r.amount) }) };
     },
-    async resolve(kind, messageId, note) {
+    async resolve(kind, messageId, note, by, at) {
       const { data, error } = await supabaseAdmin().from(kind === "purchase" ? "store_purchases" : "store_uses")
         .update({ needs_review: false, review_note: note })
         .eq("league_id", leagueId).eq("message_id", messageId).eq("needs_review", true).select("message_id");
       if (error) return unavailable("marking the request resolved", error);
-      return (data?.length ?? 0) > 0 ? "ok" : "not_found";
+      if ((data?.length ?? 0) === 0) return "not_found";
+      // a use whose cancel wasn't confirmed ('cancelling', admin queue): the admin checked the member's inventory and fixed it by hand, so the use is cancelled now
+      if (kind === "use") {
+        const fin = await supabaseAdmin().from("store_uses").update({ status: "cancelled", applied_by: by ?? null, applied_at: at ?? new Date().toISOString() })
+          .eq("league_id", leagueId).eq("message_id", messageId).eq("status", "cancelling").select("message_id");
+        if (fin.error) sayOnce(`store: couldn't mark the resolved cancel as cancelled: ${fin.error.message}`);
+      }
+      return "ok";
     },
     async resolveRefund(refundRequestId, outcome, note, amount, at) {
       // atomic: only while the purchase is still claimed by this refund and flagged

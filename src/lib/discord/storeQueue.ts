@@ -1,0 +1,256 @@
+// The admin queue in Discord (Nick, 2026-12-16, store rebuild phase 5): every use made through the new store (the site, /store use) is posted
+// in the admins' hidden channel (#admin-store-purchases, adopted by /storetracker: storeTracker.queueChannelId) with Applied and Cancel
+// buttons, and a short line is posted there whenever a store request is flagged for an admin. The channel's permissions are Nick's own and
+// are never touched here.
+// A tap runs the same server actions as the site's admin page (src/lib/store/queueSite.ts), after checking the tapper holds the server's
+// admin role (admin.ts): being able to see the channel isn't enough. When a use is handled anywhere, its post is edited to show the outcome
+// and the buttons come off.
+//
+// Posting and editing run after the member's reply has gone out and can never change, fail or delay the use (they are only logged).
+// The post's Discord message id is saved on the use (store_uses.queue_message_id, migration 0021); without that column the post can't be
+// found again, so a use handled on the site leaves its buttons up until someone taps them ("already handled" then edits the post).
+import type { Message } from "./api";
+import { isLeagueAdmin, NOT_ADMIN, type AdminCheckable } from "./admin";
+import type { ComponentInteraction } from "./marketButtons";
+import { isRequestId } from "@/lib/store/actions";
+import { noUnfurl } from "@/lib/store/announce";
+import type { QueueRow, QueueView } from "@/lib/store/queueText";
+import { verifyLine } from "@/lib/store/verify";
+
+export const QUEUE_APPLY = "sqa|", QUEUE_CANCEL = "sqc|", QUEUE_MODAL = "sqm|";
+const LIMIT = 1900;
+const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
+const secs = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+
+export type QueueBody = { content: string; components: unknown[]; allowed_mentions: { parse: string[]; users?: string[] } };
+/** How the check against Madden is worded in a post: dates as Discord dates. */
+const discordDate = (iso: string) => `<t:${secs(iso)}:d>`;
+
+/** The queue post for a use, from the use's current state (a pure function of it: every edit is just this again). */
+export function queueMessage(v: QueueView, o: { cancelReady: boolean }): QueueBody {
+  const who = /^\d{15,22}$/.test(v.by || "") ? `<@${v.by}>` : "an admin";
+  const when = v.at ? ` · <t:${secs(v.at)}:f>` : "";
+  const head =
+    v.status === "applied" ? `✅ **Applied** by ${who}${when}`
+      : v.status === "cancelled" ? `❌ **Cancelled** by ${who}${when}${v.reason ? `: ${clip(v.reason, 200)}` : ""}. The item was given back to the member.`
+        : v.status === "cancelling" ? "⚠️ **Cancel not confirmed.** It needs an admin: check the member's UnbelievaBoat inventory, then settle it on the site's Store page (Needs an admin)."
+          : v.needsReview ? `⚠️ **Needs an admin check first**${v.reviewNote ? ` (${clip(v.reviewNote, 200)})` : ""}. Settle it on the site's Store page (Needs an admin); it can be applied after that.`
+            : "🧾 **To apply in Madden**";
+  const lines = [
+    head,
+    `<@${v.discordUserId}>${v.team ? ` · ${v.team}` : ""} · **${v.item}** · <t:${secs(v.usedAt)}:R>`,
+    ...v.players.map((p) => `• **${p.name}** (${p.position})${p.todo ? `: ${p.todo}` : ""}`),
+    ...(v.note ? [`> ${noUnfurl(v.note.replace(/\r?\n+/g, " "))}`] : []),
+    ...(v.status === "applied" && verifyLine(v.verify, discordDate) ? [verifyLine(v.verify, discordDate)!] : []),
+    `-# request id ${v.requestId}`,
+  ];
+  const open = v.status === "pending" && !v.needsReview;
+  const components = open ? [{ type: 1, components: [
+    { type: 2, style: 3, label: "Applied", custom_id: `${QUEUE_APPLY}${v.requestId}` },
+    ...(o.cancelReady ? [{ type: 2, style: 4, label: "Cancel", custom_id: `${QUEUE_CANCEL}${v.requestId}` }] : []),
+  ] }] : [];
+  return { content: clip(lines.join("\n"), LIMIT), components, allowed_mentions: { parse: [] } };
+}
+
+/** The post in #store-completed when an admin has applied a use: tags the member, says what was done for whom, and (edited later) whether Madden shows it. */
+export function completedMessage(v: QueueView): QueueBody {
+  const players = v.players.map((p) => `**${p.name}** (${p.position})${p.todo ? `: ${p.todo}` : ""}`).join("; ");
+  const line = verifyLine(v.verify, discordDate);
+  return {
+    content: clip([`✅ <@${v.discordUserId}>: **${v.item}** applied for ${players || "the player"}`, ...(line ? [line] : [])].join("\n"), LIMIT),
+    components: [],
+    // only the member is pinged, nobody else a name in the text could be
+    allowed_mentions: { parse: [], users: [v.discordUserId] },
+  };
+}
+
+/** A request flagged for an admin: what kind, whose, its id and why. */
+export type FlagNotice = { kind: "purchase" | "use" | "refund" | "cancel" | "verify"; discordId: string; requestId: string; note: string };
+const KIND_WORD: Record<FlagNotice["kind"], string> = { purchase: "purchase", use: "use", refund: "refund", cancel: "cancel", verify: "use" };
+
+/** The short line posted when a store request is flagged: admins see it without opening the site. */
+export function flagText(n: FlagNotice): string {
+  if (n.kind === "verify") return clip(`⚠️ <@${n.discordId}>'s store use (request id \`${n.requestId}\`) was applied but isn't showing in Madden: ${noUnfurl(n.note.replace(/\s+/g, " ").trim())}\nCheck it was applied to the right player and the league has synced; the Store admin page lists it under "Applied but not seen in Madden".`, LIMIT);
+  return clip(`⚠️ <@${n.discordId}>'s store ${KIND_WORD[n.kind]} needs an admin (request id \`${n.requestId}\`): ${noUnfurl(n.note.replace(/\s+/g, " ").trim())}\nSettle it on the site's Store admin page (Needs an admin). Don't retry it by hand until you have checked UnbelievaBoat.`, LIMIT);
+}
+
+// ---------- posting and editing ----------
+
+/** What posting and editing need from outside (a fake stands in for it in the tests). */
+export type QueueMsgDeps = {
+  /** The admins' channel for the league, or null when there isn't one (the tracker didn't find it: the queue just doesn't post). */
+  channelId(leagueId: string, which?: "queue" | "completed"): Promise<string | null>;
+  row(leagueId: string, messageId: string): Promise<QueueRow | null>;
+  view(leagueId: string, row: QueueRow): Promise<QueueView>;
+  cancelReady(): Promise<boolean>;
+  post(channelId: string, body: { content: string; components?: unknown[]; allowed_mentions: { parse: string[]; users?: string[] } }): Promise<{ ok: boolean; status: number; id?: string }>;
+  edit(channelId: string, discordMessageId: string, body: QueueBody): Promise<{ ok: boolean; status: number }>;
+  remove(channelId: string, discordMessageId: string): Promise<void>;
+  /** "saved"; "taken": the use already has a queue message (this one is a second post); "unsupported": the column isn't there yet. */
+  saveId(leagueId: string, messageId: string, discordMessageId: string, which?: "queue" | "completed"): Promise<"saved" | "taken" | "unsupported">;
+  log(message: string): void;
+};
+
+const realDeps = (): QueueMsgDeps => ({
+  channelId: async (leagueId, which = "queue") => {
+    const { leagueSettingsById } = await import("@/lib/leagueSettings");
+    const st = (await leagueSettingsById(leagueId))?.storeTracker as { off?: boolean; queueChannelId?: string; completedChannelId?: string } | undefined;
+    const id = which === "completed" ? st?.completedChannelId : st?.queueChannelId;
+    return st && !st.off && id ? id : null;
+  },
+  row: async (leagueId, messageId) => (await import("@/lib/store/queueDb")).loadUse(leagueId, messageId),
+  view: async (leagueId, row) => {
+    const { leagueSettingsById } = await import("@/lib/leagueSettings");
+    const { viewOf } = await import("@/lib/store/queueText");
+    const names = ((await leagueSettingsById(leagueId))?.storeTracker as { names?: Record<string, string> } | undefined)?.names;
+    return viewOf(row, { names });
+  },
+  cancelReady: async () => (await import("@/lib/store/queueDb")).queueCancelReady(),
+  post: async (channelId, body) => {
+    const { dc } = await import("./rest");
+    const r = await dc("POST", `/channels/${channelId}/messages`, body);
+    return { ok: r.ok, status: r.status, id: typeof r.data?.id === "string" ? r.data.id : undefined };
+  },
+  edit: async (channelId, id, body) => {
+    const { dc } = await import("./rest");
+    const r = await dc("PATCH", `/channels/${channelId}/messages/${id}`, body);
+    return { ok: r.ok, status: r.status };
+  },
+  remove: async (channelId, id) => { const { dc } = await import("./rest"); await dc("DELETE", `/channels/${channelId}/messages/${id}`); },
+  saveId: async (leagueId, messageId, id, which = "queue") => (await import("@/lib/store/queueDb")).saveQueueMessageId(leagueId, messageId, id, undefined, which),
+  log: (m) => console.error(m),
+});
+
+/**
+ * Posts the use in the queue channel, or edits its post when it has one (so the same call after a "Mark resolved" shows the flag gone). A
+ * flagged pending use isn't posted until it is settled. Never throws; false when nothing was posted or edited.
+ */
+export async function refreshQueueMessage(leagueId: string, messageId: string, deps: QueueMsgDeps = realDeps()): Promise<boolean> {
+  try {
+    const channel = await deps.channelId(leagueId);
+    if (!channel) return false;
+    const row = await deps.row(leagueId, messageId);
+    if (!row) return false;
+    const body = queueMessage(await deps.view(leagueId, row), { cancelReady: await deps.cancelReady().catch(() => false) });
+    if (row.queueMessageId) {
+      const r = await deps.edit(channel, row.queueMessageId, body);
+      if (!r.ok) deps.log(`store queue: couldn't edit the queue post of use ${row.requestId} (Discord said ${r.status})`);
+      return r.ok;
+    }
+    if (row.status !== "pending" || row.needsReview) return false; // nothing waiting: nothing to post
+    const r = await deps.post(channel, body);
+    if (!r.ok || !r.id) { deps.log(`store queue: couldn't post use ${row.requestId} in the queue channel (Discord said ${r.status})`); return false; }
+    const saved = await deps.saveId(leagueId, messageId, r.id);
+    // a second post of the same use (two refreshes at once): only the first one is kept
+    if (saved === "taken") await deps.remove(channel, r.id).catch(() => undefined);
+    if (saved === "unsupported") deps.log("store queue: posted, but the post's id can't be saved until migration 0021 is run");
+    return true;
+  } catch (e) {
+    try { deps.log(`store queue: couldn't post or edit use ${messageId}: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
+    return false;
+  }
+}
+export const postQueueUse = refreshQueueMessage;
+
+/**
+ * Posts (or edits) the use's line in #store-completed once an admin has applied it. Never throws; false when nothing was posted or edited. It runs after
+ * Applied has gone out, so it can't change or delay it. The post's id is saved on the use (completed_message_id) so the check against Madden can edit it.
+ */
+export async function refreshCompletedMessage(leagueId: string, messageId: string, deps: QueueMsgDeps = realDeps()): Promise<boolean> {
+  try {
+    const channel = await deps.channelId(leagueId, "completed");
+    if (!channel) return false;
+    const row = await deps.row(leagueId, messageId);
+    if (!row || row.status !== "applied") return false;
+    const body = completedMessage(await deps.view(leagueId, row));
+    if (row.completedMessageId) {
+      const r = await deps.edit(channel, row.completedMessageId, body);
+      if (!r.ok) deps.log(`store queue: couldn't edit the #store-completed post of use ${row.requestId} (Discord said ${r.status})`);
+      return r.ok;
+    }
+    const r = await deps.post(channel, body);
+    if (!r.ok || !r.id) { deps.log(`store queue: couldn't post use ${row.requestId} in #store-completed (Discord said ${r.status})`); return false; }
+    const saved = await deps.saveId(leagueId, messageId, r.id, "completed");
+    if (saved === "taken") await deps.remove(channel, r.id).catch(() => undefined);
+    if (saved === "unsupported") deps.log("store queue: posted in #store-completed, but the post's id can't be saved until migration 0021 is run (the check against Madden can't edit it)");
+    return true;
+  } catch (e) {
+    try { deps.log(`store queue: couldn't post or edit use ${messageId} in #store-completed: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
+    return false;
+  }
+}
+
+/** Posts the "needs an admin" line for a flagged request. Never throws; false when nothing was posted. */
+export async function postFlagNotice(leagueId: string, n: FlagNotice, deps: QueueMsgDeps = realDeps()): Promise<boolean> {
+  try {
+    const channel = await deps.channelId(leagueId);
+    if (!channel) return false;
+    const r = await deps.post(channel, { content: flagText(n), allowed_mentions: { parse: [] } });
+    if (!r.ok) deps.log(`store queue: couldn't post the flag for request ${n.requestId} (Discord said ${r.status})`);
+    return r.ok;
+  } catch (e) {
+    try { deps.log(`store queue: couldn't post the flag for request ${n.requestId}: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
+    return false;
+  }
+}
+
+// ---------- taps ----------
+
+export type QueueActReply = { status: number; body: Record<string, unknown> };
+export type QueuePort = {
+  /** Runs Applied or Cancel for the league linked to `guildId` (queueSite.ts discordQueueAction). `by`: the tapper's Discord id. */
+  act(guildId: string, action: "apply" | "cancel", requestId: string, by: string, reason?: string): Promise<QueueActReply>;
+};
+export type QueueEnv = { isAdmin(i: AdminCheckable): Promise<boolean>; port: QueuePort; cancelReady(): Promise<boolean> };
+export const realQueueEnv = (): QueueEnv => ({
+  isAdmin: isLeagueAdmin,
+  port: { act: async (guildId, action, rid, by, reason) => (await import("@/lib/store/queueSite")).discordQueueAction(guildId, by, action, rid, reason) },
+  cancelReady: async () => (await import("@/lib/store/queueDb")).queueCancelReady(),
+});
+
+export type QueueTapResult = { message?: Message; reply?: string };
+
+/** The tapped post, redrawn from the use as it stands (what the server answered with). */
+async function redraw(body: Record<string, unknown>, env: QueueEnv): Promise<Message | undefined> {
+  const v = body.view as QueueView | undefined;
+  if (!v) return undefined;
+  const m = queueMessage(v, { cancelReady: await env.cancelReady().catch(() => false) });
+  return { content: m.content, components: m.components, allowed_mentions: m.allowed_mentions };
+}
+
+/** The request id on a queue button or box: "<prefix><request id>". null when it isn't one of ours. */
+const ridOf = (id: string, prefix: string): string | null => { const r = id.startsWith(prefix) ? id.slice(prefix.length) : ""; return isRequestId(r) ? r : null; };
+
+/** The box Cancel opens: the reason (optional). Submitting it is the confirmation. */
+export function queueCancelModal(i: ComponentInteraction) {
+  const rid = ridOf(String(i.data?.custom_id || ""), QUEUE_CANCEL);
+  if (!rid) return { type: 4, data: { content: "That button isn't valid any more.", flags: 1 << 6 } };
+  return {
+    type: 9,
+    data: {
+      custom_id: `${QUEUE_MODAL}${rid}`,
+      title: "Cancel this use?",
+      components: [{ type: 1, components: [{ type: 4, custom_id: "reason", style: 1, label: "Reason (optional)", placeholder: "Submitting gives the item back to the member", required: false, max_length: 200 }] }],
+    },
+  };
+}
+
+/**
+ * Applied (a button) or the Cancel box (a modal submit). The tapper must hold the server's admin role (admin.ts), whatever channel the
+ * button is in. The work is the site's (queueSite.ts); this only turns its answer into an edit of the tapped post and, when something
+ * is wrong, a private note.
+ */
+export async function queueTap(i: ComponentInteraction, env: QueueEnv): Promise<QueueTapResult> {
+  const id = String(i.data?.custom_id || "");
+  const by = i.member?.user.id || i.user?.id || "";
+  const cancel = id.startsWith(QUEUE_MODAL);
+  const rid = cancel ? ridOf(id, QUEUE_MODAL) : ridOf(id, QUEUE_APPLY);
+  if (!rid || !by) return { reply: "That button isn't valid any more." };
+  if (!i.guild_id || !(await env.isAdmin(i))) return { reply: NOT_ADMIN };
+  const reason = cancel ? String(i.data?.components?.flatMap((r) => r.components || []).find((c) => c.custom_id === "reason")?.value ?? "") : undefined;
+  const r = await env.port.act(i.guild_id, cancel ? "cancel" : "apply", rid, by, reason);
+  const b = r.body;
+  const message = await redraw(b, env);
+  if (r.status === 200 && b.ok) return { message };
+  return { ...(message ? { message } : {}), reply: `❌ ${String(b.error || "That didn't go through.")}` };
+}
