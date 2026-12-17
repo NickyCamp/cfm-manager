@@ -9,19 +9,20 @@ import { checkUse, eligiblePlayers, DEV_NAMES, NOTE_MAX, STEROID_CHOICES, kindOf
 import { GROUPS } from "@/lib/store/items";
 import { OTA_ATTRIBUTES, OTA_MAX_PLAYERS, OTA_RULES, isOtaKey, otaSeasonCap } from "@/lib/store/rules";
 import type { CatalogRow, HeldView, StoreView } from "@/lib/store/site";
+import type { RefundView } from "@/lib/store/refund";
 
 export const fmt = (n: number) => n.toLocaleString("en-US");
 export const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-0000`);
 
 export type Reply = { ok: boolean; status: number; /** The route's error code ("duplicate", "needs_admin", ...), when it sent one. */ code: string; error: string; errors: string[]; /** The outcome is unknown or needs an admin: the dialog locks so it can't be sent again. */ needsAdmin: boolean; body: Record<string, unknown> };
-export async function post(slug: string, path: "buy" | "use" | "resolve", body: unknown): Promise<Reply> {
+export async function post(slug: string, path: "buy" | "use" | "refund" | "resolve", body: unknown): Promise<Reply> {
   const res = await fetch(`/api/leagues/${slug}/store/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
   if (!res) return { ok: false, status: 0, code: "", error: "Couldn't reach the site. Check your connection and tap again: it won't be done twice.", errors: [], needsAdmin: false, body: {} };
   const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   return { ok: res.ok && j.ok === true, status: res.status, code: typeof j.code === "string" ? j.code : "", error: String(j.error || (res.ok ? "" : "Something went wrong. Try again.")), errors: Array.isArray(j.errors) ? j.errors.map(String) : [], needsAdmin: j.needsAdmin === true, body: j };
 }
 
-type Dlg = { mode: "buy"; item: CatalogRow } | { mode: "use"; held: HeldView };
+type Dlg = { mode: "buy"; item: CatalogRow } | { mode: "use"; held: HeldView } | { mode: "refund"; refund: RefundView };
 
 export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: StoreView; authorizeUrl: string }) {
   const router = useRouter();
@@ -32,6 +33,8 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
   const limitFor = (key: string) => view.limits.find((l) => l.keys.includes(key));
   const full = (key: string) => { const l = limitFor(key); return Boolean(l && l.used >= l.limit && !view.startDay); };
   const canUse = view.useReady && Boolean(view.team) && !view.blocked;
+  // a Refund button goes on the first row of an item that isn't a carried-over one (an old Extra OTA row is never refundable)
+  const refundOf = (h: HeldView) => (view.refundsOn && !h.carried && view.held.find((x) => x.key === h.key && !x.carried)?.itemId === h.itemId ? view.refunds.find((r) => r.key === h.key) : undefined);
   const why = view.blocked ? "A previous request of yours needs an admin." : !view.useReady ? "Using items from the site isn't switched on yet." : !view.team ? "You don't run a team in this league, so there's no one to use an item on." : "";
 
   return (
@@ -58,17 +61,24 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
       <section className="panel tbl-wrap" aria-labelledby="st-hold">
         <h3 id="st-hold" className="store-h">You hold</h3>
         {why && view.held.length > 0 && <p className="muted small store-note">{why}</p>}
+        {view.refundsOn && view.refunds.length > 0 && <p className="muted small store-note">Refund gives back the Tickets you paid for an unused item you bought here, on the site, in the archetype calculator or with /store buy. Items bought in UnbelievaBoat&apos;s own store: ask an admin.</p>}
         {view.held.length === 0 ? <p className="muted store-note">Nothing yet. Buy something below.</p> : (
           <table className="tbl">
-            <thead><tr><th>Item</th><th className="num">Qty</th><th aria-label="Use" /></tr></thead>
+            <thead><tr><th>Item</th><th className="num">Qty</th><th aria-label="Use or refund" /></tr></thead>
             <tbody>
               {view.held.map((h) => (
                 <tr key={h.itemId}>
                   <td>{h.name}{h.carried && <span className="chip-note" title="Bought under the store's old Extra OTA name: works like any OTA">old name</span>}</td>
                   <td className="num">{h.qty}</td>
                   <td className="num">
-                    {h.kind == null ? <span className="muted small">Not used here</span>
-                      : <button type="button" className="btn btn-primary store-btn" disabled={!canUse || full(h.key)} onClick={() => setDlg({ mode: "use", held: h })}>{full(h.key) ? "Limit reached" : "Use"}</button>}
+                    <span className="store-row-actions">
+                      {h.kind == null ? <span className="muted small">Not used here</span>
+                        : <button type="button" className="btn btn-primary store-btn" disabled={!canUse || full(h.key)} onClick={() => setDlg({ mode: "use", held: h })}>{full(h.key) ? "Limit reached" : "Use"}</button>}
+                      {(() => {
+                        const r = refundOf(h);
+                        return r ? <button type="button" className="btn btn-quiet store-btn" disabled={view.blocked} title={`Give it back for ${fmt(r.price)} Tickets`} onClick={() => setDlg({ mode: "refund", refund: r })}>Refund</button> : null;
+                      })()}
+                    </span>
                   </td>
                 </tr>
               ))}
@@ -122,6 +132,7 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
       })}
 
       {dlg?.mode === "buy" && <BuyDialog slug={slug} item={dlg.item} balance={view.balance} onClose={() => setDlg(null)} onStuckClose={stuckClose} onDone={done} />}
+      {dlg?.mode === "refund" && <RefundDialog slug={slug} refund={dlg.refund} balance={view.balance} onClose={() => setDlg(null)} onStuckClose={stuckClose} onDone={done} />}
       {dlg?.mode === "use" && <UseDialog slug={slug} held={dlg.held} view={view} onClose={() => setDlg(null)} onStuckClose={stuckClose} onDone={done} />}
     </>
   );
@@ -168,6 +179,33 @@ function BuyDialog({ slug, item, balance, onClose, onStuckClose, onDone }: { slu
       <Problems error={err} errors={[]} />
       <div className="store-actions">
         {!stuck && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Buying…" : `Buy for ${fmt(item.price)}`}</button>}
+        <button type="button" className={stuck ? "btn btn-primary" : "btn btn-quiet"} disabled={busy} onClick={stuck ? onStuckClose : onClose}>{stuck ? "Close" : "Cancel"}</button>
+      </div>
+    </Sheet>
+  );
+}
+
+function RefundDialog({ slug, refund, balance, onClose, onStuckClose, onDone }: { slug: string; refund: RefundView; balance: number | null; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
+  const [requestId] = useState(newId);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [stuck, setStuck] = useState(false); // an admin must look at this one: it can't be sent again
+  const go = async () => {
+    setBusy(true); setErr("");
+    const r = await post(slug, "refund", { itemKey: refund.key, requestId, amount: refund.price });
+    if (r.ok) return onDone(`Refunded ${refund.label}: ${fmt(refund.price)} Tickets back`);
+    setBusy(false); setErr(r.error); setStuck(r.needsAdmin);
+  };
+  return (
+    <Sheet title={`Refund ${refund.label}`} locked={busy} onClose={() => { if (stuck) onStuckClose(); else onClose(); }}>
+      <dl className="store-sum">
+        <div><dt>You get back</dt><dd>{fmt(refund.price)} Tickets</dd></div>
+        {balance != null && <div><dt>Your Tickets</dt><dd>{fmt(balance)} → {fmt(balance + refund.price)}</dd></div>}
+      </dl>
+      <p className="muted small">One {refund.label} leaves your UnbelievaBoat inventory and the Tickets you paid for it go back to your balance. This can&apos;t be undone: buy it again if you change your mind.</p>
+      <Problems error={err} errors={[]} />
+      <div className="store-actions">
+        {!stuck && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Refunding…" : `Refund for ${fmt(refund.price)}`}</button>}
         <button type="button" className={stuck ? "btn btn-primary" : "btn btn-quiet"} disabled={busy} onClick={stuck ? onStuckClose : onClose}>{stuck ? "Close" : "Cancel"}</button>
       </div>
     </Sheet>

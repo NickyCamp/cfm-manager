@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { IN_PROGRESS_MS, RESOLVE_NOTE_MAX, resolveReview, stillInProgress, type ResolveDeps } from "../src/lib/store/resolve";
 import { isSameOriginJson } from "../src/lib/store/csrf";
+import { refundableOf, REFUND_NOT_DONE, type SitePurchase } from "../src/lib/store/refund";
 
 const RID = "11111111-2222-3333-4444-555555555555";
 const NOW = new Date("2026-12-16T15:00:00.000Z");
@@ -32,6 +33,7 @@ function setup(over: Partial<ResolveDeps> = {}) {
         r.needsReview = false; r.note = note;
         return "ok";
       },
+      async resolveRefund() { return "not_found"; },
     },
     now: () => NOW, ...over,
   };
@@ -80,7 +82,7 @@ test("bad input, a row that isn't waiting, and a database that fails", async () 
   const done = await resolveReview(deps, { kind: "purchase", requestId: RID });
   assert.equal(done.status, 200);
   assert.equal((await resolveReview(deps, { kind: "purchase", requestId: RID })).status, 404, "a second tap finds nothing waiting");
-  const down = setup({ db: { find: async () => ({ discordUserId: MEMBER, at: OLD, note: null }), resolve: async () => { throw new Error("The store isn't ready yet."); } } });
+  const down = setup({ db: { find: async () => ({ discordUserId: MEMBER, at: OLD, note: null }), resolve: async () => { throw new Error("The store isn't ready yet."); }, resolveRefund: async () => "not_found" } });
   const r = await resolveReview(down.deps, { kind: "purchase", requestId: RID });
   assert.deepEqual([r.status, r.body.error], [503, "The store isn't ready yet."]);
 });
@@ -135,4 +137,91 @@ test("a request still in progress for under two minutes can't be resolved; later
   assert.equal(stillInProgress({ at: young, note: "request in progress (abc)" }, NOW), true);
   assert.equal(stillInProgress({ at: edge, note: "request in progress (abc)" }, NOW), false);
   assert.equal(stillInProgress({ at: young, note: null }, NOW), false);
+});
+
+// ---------- a stuck refund: "Refund finished" or "Not refunded" ----------
+
+const REFUND_RID = "99999999-8888-7777-6666-555555555555";
+function refundSetup(over: Partial<ResolveDeps> = {}, note = `refund (request ${REFUND_RID}): item removed, 15000 Tickets not confirmed: balance was 1000 before and 1000 after`) {
+  const row = { messageId: `site:${RID}`, ref: `site:${REFUND_RID}`, state: "refunding" as "refunding" | "refunded" | null, needsReview: true, note: note as string | null, member: MEMBER, at: OLD, amount: 15000, refundedAt: null as string | null, refundAmount: null as number | null };
+  const calls: string[] = [];
+  const deps: ResolveDeps = {
+    userId: "admin-user", isAdmin: async (id) => id === "admin-user", discordId: async () => ADMIN, whoLabel: async () => ADMIN,
+    db: {
+      async find(kind, ref) {
+        if (!row.needsReview) return null;
+        if (kind === "refund" && ref === row.ref && row.state === "refunding") return { discordUserId: row.member, at: row.at, note: row.note, refundState: row.state, amount: row.amount };
+        if (kind === "purchase" && ref === row.messageId) return { discordUserId: row.member, at: row.at, note: row.note, refundState: row.state, amount: row.amount };
+        return null;
+      },
+      async resolve(kind, ref, n) { calls.push(`${kind}:${ref}`); row.needsReview = false; row.note = n; return "ok"; },
+      async resolveRefund(ref, outcome, n, amount, at) {
+        calls.push(`refund:${ref}:${outcome}`);
+        // atomic: only while still refunding and flagged
+        if (ref !== row.ref || row.state !== "refunding" || !row.needsReview) return "not_found";
+        row.needsReview = false; row.note = n;
+        if (outcome === "finished") { row.state = "refunded"; row.refundedAt = at; row.refundAmount = amount; } else { row.state = null; row.ref = ""; }
+        return "ok";
+      },
+    },
+    now: () => NOW, ...over,
+  };
+  return { row, calls, deps };
+}
+
+test("Refund finished: the purchase is refunded (time and amount), the flag is off, the note says who and when", async () => {
+  const { row, deps } = refundSetup();
+  const r = await resolveReview(deps, { kind: "refund", requestId: REFUND_RID, outcome: "finished", note: "gave 15,000 by hand" });
+  assert.deepEqual([r.status, r.body.ok], [200, true]);
+  assert.deepEqual([row.state, row.needsReview, row.refundedAt, row.refundAmount], ["refunded", false, NOW.toISOString(), 15000]);
+  assert.equal(row.note, `refund finished, resolved by ${ADMIN} at ${NOW.toISOString()}: gave 15,000 by hand`);
+  assert.equal((await resolveReview(deps, { kind: "refund", requestId: REFUND_RID, outcome: "finished" })).status, 404, "a second tap finds nothing waiting");
+});
+
+test("Not refunded: the claim is given back, the flag is off, and the purchase can be refunded again; the tracker counts it again", async () => {
+  const { row, deps } = refundSetup();
+  const r = await resolveReview(deps, { kind: "refund", requestId: REFUND_RID, outcome: "not_refunded" });
+  assert.equal(r.status, 200);
+  assert.deepEqual([row.state, row.ref, row.needsReview], [null, "", false]);
+  assert.ok((row.note || "").startsWith(REFUND_NOT_DONE) && (row.note || "").includes(ADMIN) && (row.note || "").includes(NOW.toISOString()));
+  const p: SitePurchase = { messageId: row.messageId, itemKey: "ota", qty: 1, amount: 15000, boughtAt: OLD, needsReview: row.needsReview, reviewNote: row.note, refundState: row.state, refundRequestId: null };
+  const held = [{ itemId: "u-ota", name: "OTA", qty: 1, key: "ota", carried: false }];
+  assert.equal(refundableOf("ota", held, [p], []).count, 1, "refundable again though its note isn't empty");
+  // Refund finished instead: gone for good
+  const done = refundSetup();
+  await resolveReview(done.deps, { kind: "refund", requestId: REFUND_RID, outcome: "finished" });
+  assert.equal(refundableOf("ota", held, [{ ...p, refundState: done.row.state, reviewNote: done.row.note }], []).count, 0);
+});
+
+test("a stuck refund needs an outcome; an outcome belongs to a refund only; a plain resolve of a refunding purchase is refused", async () => {
+  const { row, deps, calls } = refundSetup();
+  for (const input of [{ kind: "refund", requestId: REFUND_RID }, { kind: "refund", requestId: REFUND_RID, outcome: "resolved" }, { kind: "purchase", requestId: RID, outcome: "finished" }, { kind: "use", requestId: RID, outcome: "not_refunded" }]) {
+    assert.equal((await resolveReview(deps, input)).status, 400, JSON.stringify(input));
+  }
+  const plain = await resolveReview(deps, { kind: "purchase", requestId: RID });
+  assert.equal(plain.status, 409);
+  assert.match(String(plain.body.error), /Refund finished or Not refunded/);
+  assert.deepEqual(calls, [], "nothing was written");
+  assert.deepEqual([row.state, row.needsReview], ["refunding", true]);
+});
+
+test("a stuck refund follows the same checks as a resolve: admins only, not their own, not still in progress", async () => {
+  const out = refundSetup({ isAdmin: async () => false });
+  assert.equal((await resolveReview(out.deps, { kind: "refund", requestId: REFUND_RID, outcome: "finished" })).status, 403);
+  const own = refundSetup({ discordId: async () => MEMBER });
+  const r = await resolveReview(own.deps, { kind: "refund", requestId: REFUND_RID, outcome: "not_refunded" });
+  assert.equal(r.status, 403);
+  assert.match(String(r.body.error), /your own request/);
+  // a refund that started a minute ago (the purchase itself is old) is still going through
+  const young = refundSetup({}, `request in progress (${REFUND_RID}), refund started ${new Date(NOW.getTime() - 60_000).toISOString()}`);
+  const y = await resolveReview(young.deps, { kind: "refund", requestId: REFUND_RID, outcome: "not_refunded" });
+  assert.equal(y.status, 409);
+  assert.match(String(y.body.error), /still in progress/);
+  for (const s of [out, own, young]) { assert.equal(s.row.state, "refunding"); assert.ok(!s.calls.some((c) => c.startsWith("refund:"))); }
+  // two minutes later it can be settled
+  const old = refundSetup({}, `request in progress (${REFUND_RID}), refund started ${new Date(NOW.getTime() - IN_PROGRESS_MS).toISOString()}`);
+  assert.equal((await resolveReview(old.deps, { kind: "refund", requestId: REFUND_RID, outcome: "not_refunded" })).status, 200);
+  // the request id is the refund's: the purchase's own id finds no refund
+  const wrong = refundSetup();
+  assert.equal((await resolveReview(wrong.deps, { kind: "refund", requestId: RID, outcome: "finished" })).status, 404);
 });

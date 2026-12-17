@@ -1,19 +1,16 @@
 // The database side of the site's store (StoreDb in actions.ts): store_purchases (migration 0017) and store_uses (0018, and 0019's
 // status column for uses made on the site, needs_review columns and the store_locks table). Service role only. A missing table or column is reported as "unavailable", never a crash.
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { loadPurchases, loadUses, isMissingTable } from "./db";
+import { loadPurchases, loadUses, isMissingColumn, isMissingTable } from "./db";
 import type { PendingUse, UseDetails } from "./eligibility";
 import { StoreUnavailable, type PurchaseRow, type StoreDb, type UseRow } from "./actions";
 import { acquireLock, releaseLock, type LockStore } from "./locks";
+import type { SitePurchase } from "./refund";
 import type { ResolveDb } from "./resolve";
 
 const NOT_READY = "The store isn't ready yet (a database update hasn't been applied). Tell an admin.";
 
-/** Does a database error mean the 0019 columns (status, ...) aren't there? */
-export function isMissingColumn(e: { code?: string; message?: string } | null | undefined): boolean {
-  if (!e) return false;
-  return e.code === "42703" || e.code === "PGRST204" || (/status|applied_by|applied_at|needs_review|review_note/.test(e.message || "") && /(column|schema cache)/i.test(e.message || ""));
-}
+export { isMissingColumn };
 
 let usesReadyAt = 0, usesReady = false;
 /** Has migration 0019 been run (the status column on store_uses)? Remembered for a minute when yes, 15 seconds when no. */
@@ -42,6 +39,19 @@ export async function siteLocksReady(): Promise<boolean> {
   locksReadyAt = Date.now();
   if (error && !isMissingTable(error) && !isMissingColumn(error)) sayOnce(`store: couldn't check migration 0019's tables: ${error.message}`);
   return locksReady;
+}
+
+let refundsReadyAt = 0, refundsReady = false;
+/** Has migration 0020 been run (the refund columns on store_purchases), along with 0019 (locks, needs_review)? Until then no Refund button is shown and
+ *  /store refund says refunds aren't switched on. Remembered for a minute when yes, 15 seconds when no. */
+export async function siteRefundsReady(): Promise<boolean> {
+  if (Date.now() - refundsReadyAt < (refundsReady ? 60_000 : 15_000)) return refundsReady;
+  const { error } = await supabaseAdmin().from("store_purchases").select("refund_state, refunded_at, refund_amount, refund_request_id", { head: true, count: "exact" }).limit(1);
+  const ready = !error && (await siteLocksReady());
+  refundsReady = ready;
+  refundsReadyAt = Date.now();
+  if (error && !isMissingColumn(error) && !isMissingTable(error)) sayOnce(`store: couldn't check migration 0020's columns: ${error.message}`);
+  return ready;
 }
 
 /** The lock table behind locks.ts, for one league. */
@@ -126,10 +136,12 @@ export function siteDb(leagueId: string): StoreDb {
       const { error } = await db().from(kind === "purchase" ? "store_purchases" : "store_uses").update({ needs_review: false, review_note: null }).eq("league_id", leagueId).eq("message_id", messageId);
       return !error;
     },
-    async blocked(discordId) {
+    async blocked(discordId, exceptPurchase) {
       const one = async (table: "store_purchases" | "store_uses") => {
-        const { count, error } = await db().from(table).select("message_id", { head: true, count: "exact" })
+        let q = db().from(table).select("message_id", { head: true, count: "exact" })
           .eq("league_id", leagueId).eq("discord_user_id", discordId).eq("needs_review", true);
+        if (exceptPurchase && table === "store_purchases") q = q.neq("message_id", exceptPurchase);
+        const { count, error } = await q;
         if (error) return unavailable("looking for requests waiting for an admin", error);
         return (count ?? 0) > 0;
       };
@@ -141,6 +153,50 @@ export function siteDb(leagueId: string): StoreDb {
       if (error && isMissingColumn(error)) sayOnce("store: the needs_review columns aren't there yet (migration 0019): rows can't be flagged, only logged");
       return !error;
     },
+    async sitePurchases(discordId): Promise<SitePurchase[]> {
+      // every page: a member's newest purchases must never be dropped silently (the refund is of the newest one)
+      const out: SitePurchase[] = [];
+      for (let from = 0, page = 0; ; from += 1000, page++) {
+        if (page >= 50) return unavailable("your purchases", { message: "more than 50,000 purchases" });
+        const { data, error } = await db().from("store_purchases")
+          .select("message_id, item_key, qty, amount, bought_at, needs_review, review_note, refund_state, refund_request_id")
+          .eq("league_id", leagueId).eq("discord_user_id", discordId).like("message_id", "site:%")
+          .order("bought_at", { ascending: true }).order("message_id", { ascending: true }).range(from, from + 999);
+        if (error) return unavailable("your purchases", error);
+        for (const r of data || []) {
+          out.push({
+            messageId: String(r.message_id), itemKey: String(r.item_key), qty: Number(r.qty), amount: Number(r.amount), boughtAt: String(r.bought_at),
+            needsReview: Boolean(r.needs_review), reviewNote: r.review_note == null ? null : String(r.review_note),
+            refundState: r.refund_state === "refunding" || r.refund_state === "refunded" ? r.refund_state : null,
+            refundRequestId: r.refund_request_id == null ? null : String(r.refund_request_id),
+          });
+        }
+        if ((data || []).length < 1000) break;
+      }
+      return out;
+    },
+    async claimRefund(messageId, refundRequestId, note, previousNote) {
+      // one conditional update: only a purchase that isn't refunded, claimed or flagged, with the note we read, can be taken
+      let q = db().from("store_purchases")
+        .update({ refund_state: "refunding", refund_request_id: refundRequestId, needs_review: true, review_note: (previousNote ? `${note} (earlier note: ${previousNote})` : note).slice(0, 500) })
+        .eq("league_id", leagueId).eq("message_id", messageId).eq("needs_review", false).is("refund_state", null);
+      q = previousNote == null ? q.is("review_note", null) : q.eq("review_note", previousNote);
+      const { data, error } = await q.select("message_id");
+      if (error) { if (error.code === "23505") return false; return unavailable("claiming the purchase for a refund", error); }
+      return (data?.length ?? 0) === 1;
+    },
+    async releaseRefund(messageId, refundRequestId, previousNote) {
+      const { data, error } = await db().from("store_purchases")
+        .update({ refund_state: null, refund_request_id: null, needs_review: false, review_note: previousNote })
+        .eq("league_id", leagueId).eq("message_id", messageId).eq("refund_state", "refunding").eq("refund_request_id", refundRequestId).select("message_id");
+      return !error && (data?.length ?? 0) === 1;
+    },
+    async finishRefund(messageId, refundRequestId, amount, at) {
+      const { data, error } = await db().from("store_purchases")
+        .update({ refund_state: "refunded", refunded_at: at, refund_amount: amount, needs_review: false, review_note: null })
+        .eq("league_id", leagueId).eq("message_id", messageId).eq("refund_state", "refunding").eq("refund_request_id", refundRequestId).select("message_id");
+      return !error && (data?.length ?? 0) === 1;
+    },
     lock: (discordId, requestId) => acquireLock(locks, discordId, requestId, new Date()),
     unlock: (discordId, requestId) => releaseLock(locks, discordId, requestId),
   };
@@ -149,19 +205,41 @@ export function siteDb(leagueId: string): StoreDb {
 /** The admin's "Mark resolved" (resolve.ts): clears needs_review on one site row. "not_found": no such row waiting for review. */
 export function resolveDb(leagueId: string): ResolveDb {
   return {
-    async find(kind, messageId) {
-      const t = kind === "purchase" ? "store_purchases" : "store_uses", at = kind === "purchase" ? "bought_at" : "used_at";
-      const { data, error } = await supabaseAdmin().from(t).select(`discord_user_id, review_note, ${at}`).eq("league_id", leagueId).eq("message_id", messageId).eq("needs_review", true).maybeSingle();
-      if (error) return unavailable("looking for the request", error);
-      if (!data) return null;
-      const r = data as unknown as Record<string, string | null>;
-      return { discordUserId: String(r.discord_user_id), at: String(r[at]), note: r.review_note ?? null };
+    async find(kind, ref) {
+      const t = kind === "use" ? "store_uses" : "store_purchases", at = kind === "use" ? "used_at" : "bought_at";
+      const base = (cols: string) => {
+        let q = supabaseAdmin().from(t).select(cols).eq("league_id", leagueId).eq("needs_review", true);
+        // a refund is found by its own request id (the one the member was given), a purchase or use by its message id
+        q = kind === "refund" ? q.eq("refund_request_id", ref).eq("refund_state", "refunding") : q.eq("message_id", ref);
+        return q.maybeSingle();
+      };
+      // the refund columns exist only after migration 0020: without them there are no refunds to find, and a purchase is read as before
+      let res = await base(kind === "use" ? `discord_user_id, review_note, ${at}` : `discord_user_id, review_note, ${at}, amount, refund_state`);
+      if (res.error && kind !== "use" && isMissingColumn(res.error)) {
+        if (kind === "refund") return null;
+        res = await base(`discord_user_id, review_note, ${at}`);
+      }
+      if (res.error) return unavailable("looking for the request", res.error);
+      if (!res.data) return null;
+      const r = res.data as unknown as Record<string, string | number | null>;
+      const state = r.refund_state === "refunding" || r.refund_state === "refunded" ? r.refund_state : null;
+      return { discordUserId: String(r.discord_user_id), at: String(r[at]), note: r.review_note == null ? null : String(r.review_note), ...(kind === "use" ? {} : { refundState: state, amount: Number(r.amount) }) };
     },
     async resolve(kind, messageId, note) {
       const { data, error } = await supabaseAdmin().from(kind === "purchase" ? "store_purchases" : "store_uses")
         .update({ needs_review: false, review_note: note })
         .eq("league_id", leagueId).eq("message_id", messageId).eq("needs_review", true).select("message_id");
       if (error) return unavailable("marking the request resolved", error);
+      return (data?.length ?? 0) > 0 ? "ok" : "not_found";
+    },
+    async resolveRefund(refundRequestId, outcome, note, amount, at) {
+      // atomic: only while the purchase is still claimed by this refund and flagged
+      const change = outcome === "finished"
+        ? { refund_state: "refunded", refunded_at: at, refund_amount: amount, needs_review: false, review_note: note }
+        : { refund_state: null, refund_request_id: null, needs_review: false, review_note: note };
+      const { data, error } = await supabaseAdmin().from("store_purchases").update(change)
+        .eq("league_id", leagueId).eq("refund_request_id", refundRequestId).eq("refund_state", "refunding").eq("needs_review", true).select("message_id");
+      if (error) return unavailable("settling the refund", error);
       return (data?.length ?? 0) > 0 ? "ok" : "not_found";
     },
   };

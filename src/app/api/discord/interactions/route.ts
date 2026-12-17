@@ -131,8 +131,8 @@ export async function POST(req: Request) {
     });
     return NextResponse.json({ type: 6 });
   }
-  // /store: Confirm and Cancel under a purchase or a use (private). Answer at once, then do the work and edit the confirmation.
-  if (i.type === COMPONENT && (cid.startsWith("sb|") || cid.startsWith("su|") || cid.startsWith("sx|"))) {
+  // /store: Confirm and Cancel under a purchase, a refund or a use (private). Answer at once, then do the work and edit the confirmation.
+  if (i.type === COMPONENT && (cid.startsWith("sb|") || cid.startsWith("su|") || cid.startsWith("sr|") || cid.startsWith("sx|"))) {
     const base = new URL(req.url).origin;
     after(async () => {
       try {

@@ -60,7 +60,7 @@ function ReviewList({ slug, rows }: { slug: string; rows: ReviewRow[] | null }) 
                 <tr key={`${r.kind}-${r.requestId}`}>
                   <td className="nw">{when(r.at)}</td>
                   <td>{r.who}</td>
-                  <td>{r.kind === "use" ? "Use" : "Buy"}: {r.item}</td>
+                  <td>{r.kind === "use" ? "Use" : r.kind === "refund" ? "Refund" : "Buy"}: {r.item}</td>
                   <td><code>{r.requestId}</code></td>
                   <td>{r.note}</td>
                   <td>
@@ -73,7 +73,7 @@ function ReviewList({ slug, rows }: { slug: string; rows: ReviewRow[] | null }) 
             </tbody>
           </table>
         )}
-      <p className="muted small store-note">Check the member&apos;s UnbelievaBoat balance and inventory, fix them by hand, then tap Mark resolved. Until you do, that member can&apos;t buy or use anything. Mark resolved only clears the flag. A use that didn&apos;t happen still counts as pending until the admin queue can cancel it. A purchase or use still &quot;in progress&quot; two minutes after it was made was cut off.</p>
+      <p className="muted small store-note">Check the member&apos;s UnbelievaBoat balance and inventory, fix them by hand, then tap Mark resolved. Until you do, that member can&apos;t buy or use anything. Mark resolved only clears the flag. A use that didn&apos;t happen still counts as pending until the admin queue can cancel it. A purchase or use still &quot;in progress&quot; two minutes after it was made was cut off. A refund&apos;s note says whether the item was taken from the member and whether the Tickets were given back (its request id is the one the member was given). Check UnbelievaBoat, fix whichever is missing, then choose Refund finished (item gone, Tickets given) or Not refunded (the member still has the item and no Tickets; it becomes refundable again).</p>
     </section>
   );
 }

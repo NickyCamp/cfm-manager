@@ -13,6 +13,11 @@ export function isMissingTable(e: { code?: string; message?: string } | null | u
   if (!e) return false;
   return e.code === "42P01" || e.code === "PGRST205" || (/store_(purchases|uses)/.test(e.message || "") && /(does not exist|schema cache|could not find)/i.test(e.message || ""));
 }
+/** Does a database error mean a column (needs_review, refund_state, ...) isn't there? */
+export function isMissingColumn(e: { code?: string; message?: string } | null | undefined): boolean {
+  if (!e) return false;
+  return e.code === "42703" || e.code === "PGRST204" || (/status|applied_by|applied_at|needs_review|review_note|refund_/.test(e.message || "") && /(column|schema cache)/i.test(e.message || ""));
+}
 function missing() {
   if (!warned) { warned = true; console.error("store tracker: the store_purchases table doesn't exist yet. Run supabase/migrations/0017_store_purchases.sql in the Supabase SQL editor; the store tracker is skipped until then."); }
 }
@@ -67,23 +72,45 @@ export function insertUses(leagueId: string, us: Use[], db: SupabaseClient = sup
   }), (u) => u.messageId);
 }
 
-/** Every purchase of a league (a page of 1,000 at a time), or only one member's (`discordId`). */
+/** The purchases a table read gives, as the tracker, the limits and the amnesty check count them: a purchase that was refunded, or whose refund is going
+ *  through or waiting for an admin (refund_state, migration 0020), is left out. It isn't bought or held any more. */
+export function purchasesFromRows(rows: Record<string, unknown>[]): StoredPurchase[] {
+  const out: StoredPurchase[] = [];
+  for (const r of rows) {
+    if (r.refund_state != null) continue;
+    out.push({ discordUserId: r.discord_user_id as string, itemKey: r.item_key as string, rawName: r.raw_name as string, qty: Number(r.qty), amount: Number(r.amount), priceMismatch: Boolean(r.price_mismatch), boughtAt: r.bought_at as string });
+  }
+  return out;
+}
+
+/** Until migration 0020 is run the refund_state column isn't there: remembered for 30 s, so the tracker doesn't ask twice per read. */
+let noRefundColumnUntil = 0;
+
+/** Every purchase of a league (a page of 1,000 at a time), or only one member's (`discordId`). A purchase that was refunded, or whose refund
+ *  is going through or waiting for an admin (migration 0020), is left out: it isn't bought or held any more (the tracker, the limits and
+ *  the amnesty check all read purchases here). */
 export async function loadPurchases(leagueId: string, discordId?: string): Promise<DbResult<StoredPurchase[]>> {
   const out: StoredPurchase[] = [];
   const db = supabaseAdmin();
   for (let from = 0; ; from += 1000) {
-    let q = db.from("store_purchases")
-      .select("discord_user_id, item_key, raw_name, qty, amount, price_mismatch, bought_at")
-      .eq("league_id", leagueId);
-    if (discordId) q = q.eq("discord_user_id", discordId);
-    const { data, error } = await q.order("bought_at", { ascending: true }).order("message_id", { ascending: true }).range(from, from + 999);
+    const page = async (withRefunds: boolean) => {
+      let q = db.from("store_purchases")
+        .select(`discord_user_id, item_key, raw_name, qty, amount, price_mismatch, bought_at${withRefunds ? ", refund_state" : ""}`)
+        .eq("league_id", leagueId);
+      if (discordId) q = q.eq("discord_user_id", discordId);
+      return q.order("bought_at", { ascending: true }).order("message_id", { ascending: true }).range(from, from + 999);
+    };
+    let res = await page(Date.now() >= noRefundColumnUntil);
+    if (res.error && Date.now() >= noRefundColumnUntil && isMissingColumn(res.error) && !isMissingTable(res.error)) {
+      noRefundColumnUntil = Date.now() + 30_000;
+      res = await page(false);
+    }
+    const { data, error } = res;
     if (error) {
       if (isMissingTable(error)) { missing(); return { ok: false, missingTable: true, error: error.message }; }
       return { ok: false, missingTable: false, error: error.message };
     }
-    for (const r of data || []) {
-      out.push({ discordUserId: r.discord_user_id as string, itemKey: r.item_key as string, rawName: r.raw_name as string, qty: Number(r.qty), amount: Number(r.amount), priceMismatch: Boolean(r.price_mismatch), boughtAt: r.bought_at as string });
-    }
+    out.push(...purchasesFromRows((data || []) as unknown as Record<string, unknown>[]));
     if ((data || []).length < 1000) break;
   }
   return { ok: true, data: out };

@@ -1,4 +1,4 @@
-// Tells the league's Discord about a purchase or use made through the new store (the site's Store page, or /store in Discord):
+// Tells the league's Discord about a purchase, refund or use made through the new store (the site's Store page, or /store in Discord):
 // the bot posts one line in #store-purchases (set up by /storetracker, saved as storeTracker.purchasesChannelId).
 // Purchases bought in UnbelievaBoat's own store are NOT announced here: they are in its #store-audit-log already.
 //
@@ -9,6 +9,7 @@ import { ITEM_BY_KEY } from "./items";
 import { BULKING_EFFECT, DEV_NAMES, DEV_RULES, steroidText, type UseDetails } from "./eligibility";
 
 export type PurchaseNotice = { leagueId: string; discordId: string; itemKey: string; qty?: number; price: number; /** Not shown: balances stay private. */ balance?: number; at: string };
+export type RefundNotice = { leagueId: string; discordId: string; itemKey: string; /** The Tickets given back. */ price: number; at: string };
 export type UseNotice = { leagueId: string; discordId: string; itemKey: string; /** The member's team (abbreviation): every player of a use is on it. */ team?: string; details: UseDetails; at: string };
 
 /** What announcing needs from outside (a fake stands in for it in the tests). */
@@ -33,6 +34,11 @@ const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1)
 export function purchaseText(n: PurchaseNotice): string {
   const qty = n.qty && n.qty > 1 ? `${n.qty} x ` : "";
   return clip(`🛒 <@${n.discordId}> bought ${qty}**${label(n.itemKey)}** for ${tickets(n.price)}.`, LIMIT);
+}
+
+/** "@member refunded Steroid for 40,000 Tickets" (a purchase made in the new store, given back; the mention is shown, never pinged). */
+export function refundText(n: RefundNotice): string {
+  return clip(`↩️ <@${n.discordId}> refunded **${label(n.itemKey)}** for ${tickets(n.price)}.`, LIMIT);
 }
 
 /** Wraps bare links in <> so Discord shows no preview card for them. */
@@ -105,6 +111,9 @@ async function announce(leagueId: string, what: string, text: () => string, deps
 
 /** Posts a purchase in #store-purchases. True when it was posted. Never throws. */
 export const announcePurchase = (n: PurchaseNotice, deps: AnnounceDeps = realDeps()): Promise<boolean> => announce(n.leagueId, "purchase", () => purchaseText(n), deps);
+
+/** Posts a refund in #store-purchases. True when it was posted. Never throws. */
+export const announceRefund = (n: RefundNotice, deps: AnnounceDeps = realDeps()): Promise<boolean> => announce(n.leagueId, "refund", () => refundText(n), deps);
 
 /** Posts a use in #store-purchases. True when it was posted. Never throws. */
 export const announceUse = (n: UseNotice, deps: AnnounceDeps = realDeps()): Promise<boolean> => announce(n.leagueId, "use", () => useText(n), deps);

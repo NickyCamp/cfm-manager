@@ -376,12 +376,15 @@ export const COMMANDS = [
   {
     // /store (Nick, 2026-12-16, store rebuild phase 4): the site's store from Discord. Replies are private; Confirm buttons do the work.
     name: "store",
-    description: "The league store: your Tickets and items, buy items, use items on your own players",
+    description: "The league store: your Tickets and items, buy, refund, or use items on your own players",
     ...SERVER_ONLY,
     options: [
       { type: SUB_COMMAND, name: "inventory", description: "Your Tickets, the items you hold and how much of each limit you've used" },
       { type: SUB_COMMAND, name: "buy", description: "Buy an item with Tickets (you confirm first)", options: [
         { type: STRING, name: "item", description: "Start typing an item", required: true, autocomplete: true },
+      ] },
+      { type: SUB_COMMAND, name: "refund", description: "Refund an unused item you bought in the new store (you confirm first)", options: [
+        { type: STRING, name: "item", description: "An item you can refund", required: true, autocomplete: true },
       ] },
       { type: SUB_COMMAND, name: "use", description: "Use an item you hold on a player of your team (OTAs too: say the ratings)", options: [
         { type: STRING, name: "item", description: "An item you hold", required: true, autocomplete: true },
