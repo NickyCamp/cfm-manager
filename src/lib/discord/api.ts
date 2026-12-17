@@ -33,6 +33,8 @@ export type Message = {
   followUp?: () => Promise<Message | null>; // our tag: run after the reply is shown, then edit it again (/sync)
   file?: FileUpload;   // our tag: a picture drawn here and attached (embed image: attachment://<filename>)
   files?: FileUpload[]; // our tag: several pictures (a team lineup is up to three), each with its own filename; wins over `file`
+  fileFallback?: () => Message; // our tag: retry without files when Discord refuses or times out on the upload
+  attachments?: unknown[]; // Discord attachment metadata; [] clears files on a fallback edit
 };
 
 /** League events a server can attach a video to (/alertvideo). */
@@ -56,8 +58,8 @@ export const clip = (s: string, max: number) => (s.length <= max ? s : s.slice(0
 
 /** Keeps every embed within Discord's limits (fields ≤1024, description ≤4096, 25 fields). */
 export function tidy(msg: Message): Message {
-  const { event: _event, video: _video, followUp: _followUp, file: _file, files: _files, ...m } = msg; // our own tags, not Discord's
-  void _event; void _video; void _followUp; void _file; void _files;
+  const { event: _event, video: _video, followUp: _followUp, file: _file, files: _files, fileFallback: _fileFallback, ...m } = msg; // our own tags, not Discord's
+  void _event; void _video; void _followUp; void _file; void _files; void _fileFallback;
   return {
     ...m,
     // No pings unless a message opts in (e.g. the /notify advance post pings @everyone).
@@ -91,7 +93,7 @@ export function messageBody(payload: object, file?: FileUpload | FileUpload[]): 
 }
 
 /** Replaces the "thinking…" reply of a deferred interaction with the real answer, optionally with file(s). */
-export async function editOriginal(appId: string, token: string, msg: Message, file?: FileUpload | FileUpload[]) {
+export async function editOriginal(appId: string, token: string, msg: Message, file?: FileUpload | FileUpload[]): Promise<boolean> {
   // The reply's visibility was fixed when it was deferred; edits can't change flags.
   // If Discord rate-limits us (429), wait as long as it asks and try again, so the "thinking…" message
   // doesn't stay forever (2026-12-11: every /player hung while Discord was blocking the app).
@@ -100,7 +102,7 @@ export async function editOriginal(appId: string, token: string, msg: Message, f
     try {
       const { body, headers } = messageBody({ ...tidy(msg), flags: undefined }, file);
       const res = await fetch(`${API}/webhooks/${appId}/${token}/messages/@original`, { method: "PATCH", headers, body, signal: AbortSignal.timeout(15_000) });
-      if (res.ok) return;
+      if (res.ok) return true;
       const text = await res.text().catch(() => "");
       last = `${res.status} ${text}`;
       if (res.status !== 429 && res.status < 500) break; // a real error: retrying won't help
@@ -113,6 +115,7 @@ export async function editOriginal(appId: string, token: string, msg: Message, f
     }
   }
   console.error("discord edit failed", last);
+  return false;
 }
 
 /** A private follow-up to an interaction that was already answered or deferred (only the person who tapped sees it). */

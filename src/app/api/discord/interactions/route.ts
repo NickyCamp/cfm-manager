@@ -239,7 +239,10 @@ export async function POST(req: Request) {
         // Pictures drawn here (msg.file / msg.files, one or several) go up with the reply; else the alert video.
         const drawn = messageFiles(msg);
         const files = drawn.length ? drawn : msg.video ? [await loadAlertVideo(msg.video).catch(() => undefined)].filter((f): f is NonNullable<typeof f> => Boolean(f)) : [];
-        await editOriginal(i.application_id, i.token, msg, files);
+        const sent = await editOriginal(i.application_id, i.token, msg, files);
+        if (!sent && files.length && msg.fileFallback) {
+          await editOriginal(i.application_id, i.token, { ...msg.fileFallback(), attachments: [] });
+        }
         // e.g. /sync: wait for the run to finish, then update the same reply.
         const next = msg.followUp ? await msg.followUp().catch(() => null) : null;
         if (next) await editOriginal(i.application_id, i.token, next);

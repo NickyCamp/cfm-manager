@@ -15,9 +15,12 @@
 // Made by /tradechannels (admins), or on the first submit if missing.
 // State: leagues.settings.tradeChannels (TradeChannels below).
 import { updateLeagueSettings } from "@/lib/leagueSettings";
-import { getLeagueData } from "@/lib/league/load";
+import { getLeagueData, getLeagueHistory } from "@/lib/league/load";
 import { buildTradeData, parseTrade } from "@/lib/league/tradeData";
-import { pickSpotText, ROUND, scoreTrade, type Pick } from "@/lib/league/tradeMath";
+import { loadPickLedger, ownedPicks } from "@/lib/league/pickLedgerLoad";
+import { planApprovalPicks, type PickMove } from "@/lib/league/picks";
+import type { TradePicks } from "@/lib/league/history";
+import { parsePickParam, pickSpotText, ROUND, scoreTrade, type Pick } from "@/lib/league/tradeMath";
 import { money } from "@/lib/league/format";
 import { discordOf, leagueBySlug, leagueForGuild, type LinkedLeague } from "./links";
 import { hexColor, type Embed } from "./api";
@@ -252,15 +255,23 @@ export async function postTradeProposal(slug: string, query: Record<string, stri
   if (!lg || !discordOf(lg)?.guildId) throw new Error("This league isn't linked to a Discord server yet. An admin runs /link in the league's server first.");
   const d = await getLeagueData(slug);
   if (!d) throw new Error("No league data yet.");
-  const td = buildTradeData(d);
+  const td = buildTradeData(d, ownedPicks(await loadPickLedger(slug, d, lg.settings).catch(() => null)));
   const { a, b } = parseTrade(td, query);
   if (!a.team || !b.team || a.team === b.team) throw new Error("Pick two different teams.");
+  // The pick tracker: a pick the team doesn't hold is dropped by parseTrade; say so instead of posting without it.
+  // Counted the way parseTrade keeps them: once per year, round and whose pick (a repeated param isn't a second pick).
+  const asked = (k: string | undefined, team: number) => new Set((k || "").split(",").map((x) => parsePickParam(x, td.teams)).filter((p): p is Pick => Boolean(p)).map((p) => `${p.y}-${p.r}-${p.o ?? team}`)).size;
+  const askedA = asked(query.ka, a.team), askedB = asked(query.kb, b.team);
+  if (askedA > a.picks.length || askedB > b.picks.length) {
+    const who = askedA > a.picks.length ? query.a : query.b;
+    throw new Error(`${who} doesn't hold one of those picks per the league's pick tracker (Draft picks page). If the tracker is wrong, a commissioner fixes it there first.`);
+  }
   if (!a.players.length && !a.picks.length && !b.players.length && !b.picks.length) throw new Error("Add what each team sends first.");
   const s = scoreTrade({ players: td.players, teams: td.teams, years: td.years, firstDraft: td.firstDraft, a, b, orderFinal: td.orderFinal });
   if (!s) throw new Error("Couldn't score that trade.");
 
   // The same trade twice within 10 minutes is a double tap.
-  const key = [query.a, query.b, a.players.join(","), b.players.join(","), a.picks.map((k) => `${k.y}-${k.r}-${k.s ?? ""}`).join(","), b.picks.map((k) => `${k.y}-${k.r}-${k.s ?? ""}`).join(",")].join("|");
+  const key = [query.a, query.b, a.players.join(","), b.players.join(","), a.picks.map((k) => `${k.y}-${k.r}-${k.s ?? ""}-${k.o ?? ""}`).join(","), b.picks.map((k) => `${k.y}-${k.r}-${k.s ?? ""}-${k.o ?? ""}`).join(",")].join("|");
   const prev = stateOf(lg)?.recent?.[key];
   if (prev && Date.now() - Date.parse(prev) < 10 * 60_000) throw new Error("This exact trade was just posted.");
 
@@ -275,7 +286,10 @@ export async function postTradeProposal(slug: string, query: Record<string, stri
   const tag = (t: typeof ta) => (roles.get(t.id) ? `<@&${roles.get(t.id)}>` : `**${t.name}**`);
   const byId = new Map(td.players.map((p) => [p.id, p]));
   const ownerOf = new Map(td.teams.map((t) => [t.id, t]));
-  const pickText = (k: Pick, from: number) => `${k.y} ${ROUND[k.r]} round pick · ${pickSpotText(k, ownerOf.get(from) || { slot: 16 }, td.firstDraft, td.orderFinal)}`;
+  const pickText = (k: Pick, from: number) => {
+    const via = k.o && k.o !== from ? ownerOf.get(k.o)?.abbr : undefined;
+    return `${k.y} ${ROUND[k.r]} round pick${via ? ` (via ${via})` : ""} · ${pickSpotText(k, ownerOf.get(k.o ?? from) || { slot: 16 }, td.firstDraft, td.orderFinal)}`;
+  };
   const list = (ids: number[], picks: Pick[], from: number) =>
     [...ids.map((id) => { const p = byId.get(id)!; return `${p.pos} ${p.n} (${p.ovr} OVR, ${p.ur} UR, ${money(p.hits[0])})`; }), ...picks.map((k) => pickText(k, from))].join("\n") || "Nothing";
   const link = `${APP_URL}/l/${slug}/trades?${new URLSearchParams(Object.entries(query).filter(([, v]) => v)).toString()}`;
@@ -416,8 +430,12 @@ export async function tradeVote(i: ComponentInteraction): Promise<VoteResult> {
   const p = after as TradeProposal | null;
   if (!p) return { reply: why || "Couldn't save your vote." };
 
+  // The pick tracker (picks.ts): record the approved trade's picks now when a sync can't (picks only) or already has (the
+  // trade was made in Madden before the approval). `picks` says what happened, so the approval post doesn't claim more.
+  let picks: ApprovalNote = "none";
+  if (justDecided && p.status === "approved") picks = await recordApprovedPicks(lg.id, lg.slug, p);
   if (justDecided && p.status === "approved") {
-    const url = await postApproval(lg, p, i).catch((e) => { console.error("trade approval post", e); return null; });
+    const url = await postApproval(lg, p, i, picks).catch((e) => { console.error("trade approval post", e); return null; });
     if (url) {
       p.approvalUrl = url;
       await updateLeagueSettings(lg.id, (s) => {
@@ -444,8 +462,50 @@ export async function tradeVote(i: ComponentInteraction): Promise<VoteResult> {
   return { ...extra, message: { embeds: [embed], components } };
 }
 
+/** What recording an approved trade's picks in the pick tracker did: nothing to do, recorded (picks only), recorded on a trade a sync had already seen, or a commissioner has to record them. */
+export type ApprovalNote = "none" | "picks-recorded" | "synced-recorded" | "picks-manual";
+
+/** The pick tracker's part of an approved proposal's write: records what planApprovalPicks says, and reports what really got saved. */
+async function recordApprovedPicks(leagueId: string, slug: string, p: TradeProposal): Promise<ApprovalNote> {
+  const picksOnly = !p.pa.length && !p.pb.length;
+  try {
+    const [d, hist, row] = await Promise.all([getLeagueData(slug).catch(() => null), picksOnly ? Promise.resolve(null) : getLeagueHistory(slug).catch(() => null), leagueBySlug(slug).catch(() => null)]);
+    const plan = d && (picksOnly || hist) ? planApprovalPicks(p, d.teams, hist?.events || [], (row?.settings?.tradePicks as TradePicks | undefined) || {}) : null;
+    if (!plan) return picksOnly ? "picks-manual" : "none"; // with players, a later sync records them
+    const r = await updateLeagueSettings(leagueId, (s) => {
+      if (plan.kind === "moves") {
+        const list = ((s.pickMoves as PickMove[] | undefined) || []).filter((m) => m.ref !== p.id);
+        s.pickMoves = [...list, ...plan.moves];
+        return s;
+      }
+      const all = { ...((s.tradePicks as TradePicks | undefined) || {}) };
+      if (all[plan.key]) return null; // never replace picks a commissioner (or the worker) already recorded
+      all[plan.key] = plan.got;
+      s.tradePicks = all;
+      return s;
+    });
+    if (!r.ok) { console.error("approved picks not recorded", r.error); return picksOnly ? "picks-manual" : "none"; }
+    if (plan.kind === "moves") return "picks-recorded";
+    return r.changed === false ? "none" : "synced-recorded";
+  } catch (e) {
+    console.error("approved picks", e);
+    return picksOnly ? "picks-manual" : "none";
+  }
+}
+
+/** The end of the approval post: what happens next in Madden and in the pick tracker. */
+function approvalTail(p: TradeProposal, picks: ApprovalNote, transactionsId?: string) {
+  const picksOnly = !p.pa.length && !p.pb.length;
+  if (picksOnly) return picks === "picks-recorded"
+    ? "picks only, so the league's pick tracker has moved the picks already (a sync can't see pick-only trades)."
+    : "picks only, and a sync can't see pick-only trades. The pick tracker couldn't record it, so a commissioner needs to record the picks on the site's Draft picks page.";
+  return picks === "synced-recorded"
+    ? "it's already in the transaction log, and its picks are now in the pick tracker."
+    : `it shows up in <#${transactionsId}> after the next sync.`;
+}
+
 /** Reposts an approved trade (same picture) in #trade-approvals. Returns the post's link. */
-async function postApproval(lg: LinkedLeague, p: TradeProposal, i: ComponentInteraction): Promise<string | null> {
+async function postApproval(lg: LinkedLeague, p: TradeProposal, i: ComponentInteraction, picks: ApprovalNote = "none"): Promise<string | null> {
   const st = stateOf((await leagueBySlug(lg.slug)) || lg);
   if (!st?.approvalsId) return null;
   const guildId = discordOf(lg)!.guildId;
@@ -465,7 +525,7 @@ async function postApproval(lg: LinkedLeague, p: TradeProposal, i: ComponentInte
     ...(png ? { image: { url: "attachment://trade.png" } } : {}),
   };
   const payload = {
-    content: `✅ Trade approved (${p.yes.length}–${p.no.length}): ${tag(ta, p.a)} ⇄ ${tag(tb, p.b)}. Make it in Madden; it shows up in <#${st.transactionsId}> after the next sync.`,
+    content: `✅ Trade approved (${p.yes.length}–${p.no.length}): ${tag(ta, p.a)} ⇄ ${tag(tb, p.b)}. Make it in Madden; ${approvalTail(p, picks, st.transactionsId)}`,
     embeds: [embed],
     allowed_mentions: { roles: [ta, tb].map((t) => (t ? roles.get(t.id) : undefined)).filter((r): r is string => Boolean(r)), users: [] as string[] },
     ...(png ? { attachments: [{ id: 0, filename: "trade.png" }] } : {}),
