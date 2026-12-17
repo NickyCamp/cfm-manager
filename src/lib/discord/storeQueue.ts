@@ -32,10 +32,12 @@ export function queueMessage(v: QueueView, o: { cancelReady: boolean }): QueueBo
   const when = v.at ? ` · <t:${secs(v.at)}:f>` : "";
   const head =
     v.status === "applied" ? `✅ **Applied** by ${who}${when}`
-      : v.status === "cancelled" ? `❌ **Cancelled** by ${who}${when}${v.reason ? `: ${clip(v.reason, 200)}` : ""}. The item was given back to the member.`
-        : v.status === "cancelling" ? "⚠️ **Cancel not confirmed.** It needs an admin: check the member's UnbelievaBoat inventory, then settle it on the site's Store page (Needs an admin)."
-          : v.needsReview ? `⚠️ **Needs an admin check first**${v.reviewNote ? ` (${clip(v.reviewNote, 200)})` : ""}. Settle it on the site's Store page (Needs an admin); it can be applied after that.`
-            : "🧾 **To apply in Madden**";
+      : v.status === "cancelled" && v.byHand ? `❌ **Cancelled**, settled by an admin by hand (${who}${when}). The cancel wasn't confirmed, so the admin checked the member's inventory themselves.`
+        : v.status === "cancelled" ? `❌ **Cancelled** by ${who}${when}${v.reason ? `: ${clip(v.reason, 200)}` : ""}. The item was given back to the member.`
+          : v.status === "cancelling" ? "⚠️ **Cancel not confirmed.** It needs an admin: check the member's UnbelievaBoat inventory, then settle it on the site's admin Store page (Needs an admin list)."
+            : v.needsReview ? `⚠️ **Needs an admin check first**${v.reviewNote ? ` (${clip(v.reviewNote, 200)})` : ""}. Settle it on the site's admin Store page (Needs an admin list); it can be applied after that.`
+              : v.flaggedBefore ? "🧾 **To apply in Madden** · flagged earlier, so it can't be cancelled here (give the item back by hand if it's wrong)"
+                : "🧾 **To apply in Madden**";
   const lines = [
     head,
     `<@${v.discordUserId}>${v.team ? ` · ${v.team}` : ""} · **${v.item}** · <t:${secs(v.usedAt)}:R>`,
@@ -47,7 +49,7 @@ export function queueMessage(v: QueueView, o: { cancelReady: boolean }): QueueBo
   const open = v.status === "pending" && !v.needsReview;
   const components = open ? [{ type: 1, components: [
     { type: 2, style: 3, label: "Applied", custom_id: `${QUEUE_APPLY}${v.requestId}` },
-    ...(o.cancelReady ? [{ type: 2, style: 4, label: "Cancel", custom_id: `${QUEUE_CANCEL}${v.requestId}` }] : []),
+    ...(o.cancelReady && v.cancellable ? [{ type: 2, style: 4, label: "Cancel", custom_id: `${QUEUE_CANCEL}${v.requestId}` }] : []),
   ] }] : [];
   return { content: clip(lines.join("\n"), LIMIT), components, allowed_mentions: { parse: [] } };
 }
@@ -86,8 +88,9 @@ export type QueueMsgDeps = {
   post(channelId: string, body: { content: string; components?: unknown[]; allowed_mentions: { parse: string[]; users?: string[] } }): Promise<{ ok: boolean; status: number; id?: string }>;
   edit(channelId: string, discordMessageId: string, body: QueueBody): Promise<{ ok: boolean; status: number }>;
   remove(channelId: string, discordMessageId: string): Promise<void>;
-  /** "saved"; "taken": the use already has a queue message (this one is a second post); "unsupported": the column isn't there yet. */
-  saveId(leagueId: string, messageId: string, discordMessageId: string, which?: "queue" | "completed"): Promise<"saved" | "taken" | "unsupported">;
+  /** "saved"; "taken": the use already has a queue message (this one is a second post); "unsupported": the column isn't there yet; "error": the database
+   *  failed for another reason (not the same as unsupported: the post's id may still be saved later). */
+  saveId(leagueId: string, messageId: string, discordMessageId: string, which?: "queue" | "completed"): Promise<"saved" | "taken" | "unsupported" | "error">;
   log(message: string): void;
 };
 
@@ -122,6 +125,22 @@ const realDeps = (): QueueMsgDeps => ({
 });
 
 /**
+ * Saves a new post's id on its use. A transient database error is tried once more; if it fails again the post is deleted again (so the next refresh
+ * posts the use once, not a second copy next to an id-less one) and "failed" is returned.
+ */
+async function saveNewPost(deps: QueueMsgDeps, leagueId: string, messageId: string, channel: string, postId: string, which: "queue" | "completed", what: string): Promise<"saved" | "taken" | "unsupported" | "failed"> {
+  const once = () => deps.saveId(leagueId, messageId, postId, which).catch((): "error" => "error");
+  let saved = await once();
+  if (saved === "error") saved = await once();
+  if (saved === "error") {
+    await deps.remove(channel, postId).catch(() => undefined);
+    deps.log(`store queue: couldn't save the id of the ${what} post of use ${messageId} (database error); the post was removed and the next refresh will post it again`);
+    return "failed";
+  }
+  return saved;
+}
+
+/**
  * Posts the use in the queue channel, or edits its post when it has one (so the same call after a "Mark resolved" shows the flag gone). A
  * flagged pending use isn't posted until it is settled. Never throws; false when nothing was posted or edited.
  */
@@ -140,7 +159,8 @@ export async function refreshQueueMessage(leagueId: string, messageId: string, d
     if (row.status !== "pending" || row.needsReview) return false; // nothing waiting: nothing to post
     const r = await deps.post(channel, body);
     if (!r.ok || !r.id) { deps.log(`store queue: couldn't post use ${row.requestId} in the queue channel (Discord said ${r.status})`); return false; }
-    const saved = await deps.saveId(leagueId, messageId, r.id);
+    const saved = await saveNewPost(deps, leagueId, messageId, channel, r.id, "queue", "queue");
+    if (saved === "failed") return false;
     // a second post of the same use (two refreshes at once): only the first one is kept
     if (saved === "taken") await deps.remove(channel, r.id).catch(() => undefined);
     if (saved === "unsupported") deps.log("store queue: posted, but the post's id can't be saved until migration 0021 is run");
@@ -170,7 +190,8 @@ export async function refreshCompletedMessage(leagueId: string, messageId: strin
     }
     const r = await deps.post(channel, body);
     if (!r.ok || !r.id) { deps.log(`store queue: couldn't post use ${row.requestId} in #store-completed (Discord said ${r.status})`); return false; }
-    const saved = await deps.saveId(leagueId, messageId, r.id, "completed");
+    const saved = await saveNewPost(deps, leagueId, messageId, channel, r.id, "completed", "#store-completed");
+    if (saved === "failed") return false;
     if (saved === "taken") await deps.remove(channel, r.id).catch(() => undefined);
     if (saved === "unsupported") deps.log("store queue: posted in #store-completed, but the post's id can't be saved until migration 0021 is run (the check against Madden can't edit it)");
     return true;
@@ -216,6 +237,26 @@ async function redraw(body: Record<string, unknown>, env: QueueEnv): Promise<Mes
   if (!v) return undefined;
   const m = queueMessage(v, { cancelReady: await env.cancelReady().catch(() => false) });
   return { content: m.content, components: m.components, allowed_mentions: m.allowed_mentions };
+}
+
+/** Why the box wasn't opened when the role couldn't be checked (a lookup error or a timeout): the answer is no, never a guess of yes. */
+export const ROLE_CHECK_FAILED = "I couldn't check your role just now, so Cancel wasn't opened. Try again in a moment.";
+
+/**
+ * What the Cancel button answers at once: the reason box for a server admin, a private refusal for anyone else. A box has to be answered within
+ * 3 seconds, so the role lookup gets `ms` (2 seconds); a lookup that fails or runs out of time FAILS CLOSED (refused, no box). The box's own submit
+ * checks the role again (queueTap), so this is a courtesy, not the only guard.
+ */
+export async function queueCancelGate(i: ComponentInteraction, isAdmin: (i: AdminCheckable) => Promise<boolean> = isLeagueAdmin, ms = 2000): Promise<{ type: number; data: Record<string, unknown> }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const answer = await Promise.race([
+    Promise.resolve().then(() => isAdmin(i)).then((a): "yes" | "no" => (a ? "yes" : "no"), (): "unknown" => "unknown"),
+    new Promise<"unknown">((r) => { timer = setTimeout(() => r("unknown"), ms); }),
+  ]).finally(() => clearTimeout(timer));
+  const reply = (content: string) => ({ type: 4, data: { content, flags: 1 << 6 } });
+  if (answer === "no") return reply(NOT_ADMIN);
+  if (answer === "unknown") return reply(ROLE_CHECK_FAILED);
+  return queueCancelModal(i) as { type: number; data: Record<string, unknown> };
 }
 
 /** The request id on a queue button or box: "<prefix><request id>". null when it isn't one of ours. */

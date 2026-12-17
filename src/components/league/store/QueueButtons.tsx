@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
 import { post } from "./StoreClient";
 
-export function QueueButtons({ slug, requestId, item, cancelReady }: { slug: string; requestId: string; item: string; cancelReady: boolean }) {
+export function QueueButtons({ slug, requestId, item, cancelReady, canCancel = true }: { slug: string; requestId: string; item: string; cancelReady: boolean; /** false: the use was flagged at some point, so it can't be cancelled here */ canCancel?: boolean }) {
   const router = useRouter();
   const [mode, setMode] = useState<"none" | "apply" | "cancel">("none");
   const [reason, setReason] = useState("");
@@ -29,8 +29,9 @@ export function QueueButtons({ slug, requestId, item, cancelReady }: { slug: str
     return (
       <div className="store-actions" style={{ marginTop: 0 }}>
         <button type="button" className="btn btn-primary store-btn" onClick={() => setMode("apply")}>Applied</button>
-        <button type="button" className="btn btn-quiet store-btn" disabled={!cancelReady} title={cancelReady ? "Gives the item back to the member" : "Cancelling needs a database update (migration 0021)"} onClick={() => setMode("cancel")}>Cancel</button>
-        {!cancelReady && <span className="muted small">Cancel is off until migration 0021 is run.</span>}
+        {canCancel && <button type="button" className="btn btn-quiet store-btn" disabled={!cancelReady} title={cancelReady ? "Gives the item back to the member" : "Cancelling needs a database update (migration 0021)"} onClick={() => setMode("cancel")}>Cancel</button>}
+        {canCancel && !cancelReady && <span className="muted small">Cancel is off until migration 0021 is run.</span>}
+        {!canCancel && <span className="muted small">Flagged earlier: can&apos;t be cancelled here. Give the item back by hand if needed; it can still be marked Applied.</span>}
       </div>
     );
   }

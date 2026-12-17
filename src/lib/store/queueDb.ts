@@ -84,7 +84,9 @@ export function queueDb(leagueId: string, client: Client = supabaseAdmin): Queue
     },
     async claimCancel(messageId, note) {
       const { data, error } = await t().update({ status: "cancelling", needs_review: true, review_note: note.slice(0, 500) })
-        .eq("league_id", leagueId).eq("message_id", messageId).eq("source", "site").eq("status", "pending").eq("needs_review", false).select("message_id");
+        .eq("league_id", leagueId).eq("message_id", messageId).eq("source", "site").eq("status", "pending").eq("needs_review", false)
+        .is("review_note", null) // a use that was ever flagged (even settled since) is never cancelled from the queue
+        .select("message_id");
       // 23514: the status check doesn't know 'cancelling' yet (migration 0021 isn't run); nothing was changed
       if (error) { if (error.code === "23514" || /store_uses_status_check/.test(error.message || "")) return "not_ready"; return unavailable("claiming the use for a cancel", error); }
       return (data?.length ?? 0) === 1 ? "ok" : "taken";
@@ -107,12 +109,17 @@ export function queueDb(leagueId: string, client: Client = supabaseAdmin): Queue
   };
 }
 
-/** The Discord queue message of a use (migration 0021's column): saved once, and never over another message (a second post of the same use is deleted by the caller). */
-export async function saveQueueMessageId(leagueId: string, messageId: string, discordMessageId: string, client: Client = supabaseAdmin, which: "queue" | "completed" = "queue"): Promise<"saved" | "taken" | "unsupported"> {
+/** The Discord queue message of a use (migration 0021's column): saved once, and never over another message (a second post of the same use is deleted by the caller).
+ *  "unsupported": the column isn't there (migration 0021 not run). "error": the database failed for another reason (transient: the caller may try again). */
+export async function saveQueueMessageId(leagueId: string, messageId: string, discordMessageId: string, client: Client = supabaseAdmin, which: "queue" | "completed" = "queue"): Promise<"saved" | "taken" | "unsupported" | "error"> {
   const col = which === "queue" ? "queue_message_id" : "completed_message_id";
   const { data, error } = await client().from("store_uses").update({ [col]: discordMessageId })
     .eq("league_id", leagueId).eq("message_id", messageId).is(col, null).select("message_id");
-  if (error) { if (isMissingColumn(error)) sayOnce("store queue: queue_message_id and completed_message_id aren't there yet (migration 0021): queue messages can't be edited when a use is handled"); else sayOnce(`store queue: couldn't save a queue message id: ${error.message}`); return "unsupported"; }
+  if (error) {
+    if (isMissingColumn(error)) { sayOnce("store queue: queue_message_id and completed_message_id aren't there yet (migration 0021): queue messages can't be edited when a use is handled"); return "unsupported"; }
+    console.error(`store queue: couldn't save a queue message id: ${error.message}`); // not sayOnce: each failure is its own event
+    return "error";
+  }
   return (data?.length ?? 0) === 1 ? "saved" : "taken";
 }
 

@@ -8,6 +8,7 @@ import { StoreUnavailable, type PurchaseRow, type StoreDb, type UseRow } from ".
 import { acquireLock, releaseLock, type LockStore } from "./locks";
 import type { SitePurchase } from "./refund";
 import type { ResolveDb } from "./resolve";
+import { CANCEL_BY_HAND } from "./queueText";
 
 const NOT_READY = "The store isn't ready yet (a database update hasn't been applied). Tell an admin.";
 
@@ -206,13 +207,14 @@ export function siteDb(leagueId: string, client: () => SupabaseClient = supabase
   };
 }
 
-/** The admin's "Mark resolved" (resolve.ts): clears needs_review on one site row. "not_found": no such row waiting for review. */
-export function resolveDb(leagueId: string): ResolveDb {
+/** The admin's "Mark resolved" (resolve.ts): clears needs_review on one site row. "not_found": no such row waiting for review.
+ *  "cancelled": the row was a use whose cancel wasn't confirmed ('cancelling'): it is settled as cancelled, in the same single update. */
+export function resolveDb(leagueId: string, client: () => SupabaseClient = supabaseAdmin): ResolveDb {
   return {
     async find(kind, ref) {
       const t = kind === "use" ? "store_uses" : "store_purchases", at = kind === "use" ? "used_at" : "bought_at";
       const base = (cols: string) => {
-        let q = supabaseAdmin().from(t).select(cols).eq("league_id", leagueId).eq("needs_review", true);
+        let q = client().from(t).select(cols).eq("league_id", leagueId).eq("needs_review", true);
         // a refund is found by its own request id (the one the member was given), a purchase or use by its message id
         q = kind === "refund" ? q.eq("refund_request_id", ref).eq("refund_state", "refunding") : q.eq("message_id", ref);
         return q.maybeSingle();
@@ -230,25 +232,29 @@ export function resolveDb(leagueId: string): ResolveDb {
       return { discordUserId: String(r.discord_user_id), at: String(r[at]), note: r.review_note == null ? null : String(r.review_note), ...(kind === "use" ? {} : { refundState: state, amount: Number(r.amount) }) };
     },
     async resolve(kind, messageId, note, by, at) {
-      const { data, error } = await supabaseAdmin().from(kind === "purchase" ? "store_purchases" : "store_uses")
+      // a use whose cancel wasn't confirmed ('cancelling', admin queue): the admin checked the member's inventory and fixed it by hand, so the use is
+      // cancelled now. ONE conditional update (status, flag and note together): two separate updates could leave a cleared flag on a use still marked
+      // 'cancelling', which nothing could settle any more. Only while it is still 'cancelling' and flagged; otherwise the plain update below.
+      if (kind === "use") {
+        const fin = await client().from("store_uses")
+          .update({ status: "cancelled", needs_review: false, review_note: `${CANCEL_BY_HAND}: ${note}`.slice(0, 500), applied_by: by ?? null, applied_at: at ?? new Date().toISOString() })
+          .eq("league_id", leagueId).eq("message_id", messageId).eq("status", "cancelling").eq("needs_review", true).select("message_id");
+        // a missing status column (migration 0019 not run) means there is no 'cancelling' to settle: carry on with the plain update
+        if (fin.error && !isMissingColumn(fin.error)) return unavailable("settling the cancel", fin.error);
+        if (!fin.error && (fin.data?.length ?? 0) === 1) return "cancelled";
+      }
+      const { data, error } = await client().from(kind === "purchase" ? "store_purchases" : "store_uses")
         .update({ needs_review: false, review_note: note })
         .eq("league_id", leagueId).eq("message_id", messageId).eq("needs_review", true).select("message_id");
       if (error) return unavailable("marking the request resolved", error);
-      if ((data?.length ?? 0) === 0) return "not_found";
-      // a use whose cancel wasn't confirmed ('cancelling', admin queue): the admin checked the member's inventory and fixed it by hand, so the use is cancelled now
-      if (kind === "use") {
-        const fin = await supabaseAdmin().from("store_uses").update({ status: "cancelled", applied_by: by ?? null, applied_at: at ?? new Date().toISOString() })
-          .eq("league_id", leagueId).eq("message_id", messageId).eq("status", "cancelling").select("message_id");
-        if (fin.error) sayOnce(`store: couldn't mark the resolved cancel as cancelled: ${fin.error.message}`);
-      }
-      return "ok";
+      return (data?.length ?? 0) === 0 ? "not_found" : "ok";
     },
     async resolveRefund(refundRequestId, outcome, note, amount, at) {
       // atomic: only while the purchase is still claimed by this refund and flagged
       const change = outcome === "finished"
         ? { refund_state: "refunded", refunded_at: at, refund_amount: amount, needs_review: false, review_note: note }
         : { refund_state: null, refund_request_id: null, needs_review: false, review_note: note };
-      const { data, error } = await supabaseAdmin().from("store_purchases").update(change)
+      const { data, error } = await client().from("store_purchases").update(change)
         .eq("league_id", leagueId).eq("refund_request_id", refundRequestId).eq("refund_state", "refunding").eq("needs_review", true).select("message_id");
       if (error) return unavailable("settling the refund", error);
       return (data?.length ?? 0) > 0 ? "ok" : "not_found";

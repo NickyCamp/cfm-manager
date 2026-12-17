@@ -4,21 +4,29 @@
 //
 // What counts as matched (ratings can also move on their own, from progression, so every check is "at least"):
 //  - OTA: each rating the use raised is now at least min(before + points, the season's rating cap). A rating at the cap counts as matched.
-//    A use split across two players is checked per player.
+//    "before" is the use's own `from` (the rating when it was used, which already includes the points of earlier OTAs still waiting on the same
+//    player, so two stacked OTAs each need their own total); the snapshot is the fallback. A use split across two players is checked per player.
+//    If an earlier stacked use is cancelled afterwards, the later one can read "not matched": an admin looks at it (a flag, not a loss).
 //  - Steroid: Throw Power +1, or Speed, Acceleration, Agility, Change of Direction and Jumping each +1 (capped at 99).
 //  - Bulking Diet: Strength +2 (capped at 99). Speed -1 and the weight aren't checked: progression can hide a 1-point drop, and the weight isn't in the synced data.
-//  - Dev upgrade: the dev trait is now the upgrade's target or higher.
+//  - Dev upgrade: the dev trait RISE to the upgrade's target or higher, from the trait in the snapshot (no snapshot, or a trait that was already at
+//    the target before: "can't check", since a rise can't be told).
 //  - Anything else (customization, amnesty): it can't be seen in the synced data, so it isn't checked ("can't be checked automatically").
 //  - A player who is gone or isn't in the synced data: "can't check".
 // Only syncs that finished AFTER the use was applied count; it is checked at most MAX_CHECKS times, or for MAX_DAYS days, then flagged.
 import { RATING_KEYS } from "@/lib/league/ratings";
 import type { Player } from "@/lib/league/types";
-import { DEV_RULES, OTA_RATING_KEY, kindOfUse, type UseDetails } from "./eligibility";
+import { DEV_NAMES, DEV_RULES, OTA_RATING_KEY, kindOfUse, type UseDetails } from "./eligibility";
 
 /** Checked at most this many syncs after the use was applied, or for this many days (whichever ends first), then flagged "not matched". */
 export const MAX_CHECKS = 3;
 export const MAX_DAYS = 7;
 const DAY = 86_400_000;
+
+/** The note when the window ran out without a (new) sync to compare: says how many syncs were seen when some were. */
+export const expireNote = (checks: number): string => checks > 0
+  ? `Not seen in Madden after ${checks} sync${checks === 1 ? "" : "s"}, and no newer sync finished within ${MAX_DAYS} days of it being applied.`
+  : `No league sync finished within ${MAX_DAYS} days of it being applied, so it couldn't be compared.`;
 
 /** The other ratings an item changes (the OTA ones are in eligibility.ts OTA_RATING_KEY). */
 const PHYSICAL_RATING_KEY: Record<string, string> = {
@@ -82,7 +90,10 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
     const was = before?.players[p.id];
     const name = `${p.name} (${p.position})`;
     if (rule) {
-      if (after.dev < rule.to) missed.push(`${name}: dev trait isn't up yet`);
+      // a rise from the trait recorded before: without it (or with a trait that was already at the target) "at least the target" proves nothing
+      if (!was || typeof was.dev !== "number") { noBefore.push(`${name}: no earlier dev trait was recorded`); continue; }
+      if (was.dev >= rule.to) { noBefore.push(`${name}: was already ${DEV_NAMES[was.dev] ?? "at that trait"} before, so a rise can't be told`); continue; }
+      if (after.dev < rule.to || after.dev <= was.dev) missed.push(`${name}: dev trait isn't up yet (${DEV_NAMES[after.dev] ?? "?"}, expected ${DEV_NAMES[rule.to] ?? "higher"})`);
       continue;
     }
     // what each rating should have risen by
@@ -93,8 +104,9 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
     const codes = Object.entries(want).filter(([, n]) => Number.isFinite(n) && n > 0);
     if (!codes.length) { noBefore.push(`${name}: nothing to compare`); continue; }
     for (const [code, pts] of codes) {
-      // the snapshot first; an OTA's own "from" (the rating when it was used) when the snapshot lacks it
-      const b = was?.r[code] ?? details.from?.[p.id]?.[code];
+      // an OTA's own "from" first (the rating when it was used, plus the points of earlier waiting OTAs on the player: stacked uses each get their own
+      // target); the snapshot when there is none (steroids and Bulking Diet have no "from")
+      const b = details.from?.[p.id]?.[code] ?? was?.r[code];
       if (typeof b !== "number") { noBefore.push(`${name}: no earlier ${code} rating`); continue; }
       const target = Math.min(b + pts, kindOfUse(itemKey) === "ota" ? cap : MAX_RATING);
       const a = after.r[code];

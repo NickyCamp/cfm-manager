@@ -55,7 +55,7 @@ export default async function StoreQueuePage({ params }: Props) {
                   <td>{u.member}{u.team ? <div className="muted small">{u.team}</div> : null}</td>
                   <td><Details u={u} /></td>
                   <td><code>{u.requestId}</code></td>
-                  <td><QueueButtons slug={slug} requestId={u.requestId} item={u.item} cancelReady={page.cancelReady} /></td>
+                  <td><QueueButtons slug={slug} requestId={u.requestId} item={u.item} cancelReady={page.cancelReady} canCancel={u.cancellable} /></td>
                 </tr>
               ))}
             </tbody>
@@ -98,7 +98,7 @@ export default async function StoreQueuePage({ params }: Props) {
                   <td>{u.member}{u.team ? <div className="muted small">{u.team}</div> : null}</td>
                   <td><Details u={u} /></td>
                   <td>
-                    {u.status === "applied" ? "Applied" : u.reason ? `Cancelled: ${u.reason}` : "Cancelled"}
+                    {u.status === "applied" ? "Applied" : u.byHand ? "Cancelled (an admin settled it by hand)" : u.reason ? `Cancelled: ${u.reason}` : "Cancelled"}
                     <div className="muted small">by {u.by ?? "?"}</div>
                     {u.status === "applied" && verifyLine(u.verify, day) && <div className="small">{verifyLine(u.verify, day)}</div>}
                     {u.status === "applied" && u.verifyNote && <div className="muted small">{u.verifyNote}</div>}
@@ -145,7 +145,7 @@ function ReviewList({ slug, rows }: { slug: string; rows: ReviewRow[] | null }) 
                   <td>{r.note}</td>
                   <td>
                     {r.own ? <span className="muted small">Your own request: another admin resolves it</span>
-                      : r.inProgress ? <span className="muted small">In progress: check back in a couple of minutes</span>
+                      : r.inProgress ? <span className="muted small">In progress: check back in a few minutes</span>
                         : <ResolveButton slug={slug} kind={r.kind} requestId={r.requestId} />}
                   </td>
                 </tr>
@@ -153,7 +153,7 @@ function ReviewList({ slug, rows }: { slug: string; rows: ReviewRow[] | null }) 
             </tbody>
           </table>
         )}
-      <p className="muted small store-note">Check the member&apos;s UnbelievaBoat balance and inventory, fix them by hand, then tap Mark resolved. Until you do, that member can&apos;t buy or use anything. Mark resolved only clears the flag. A use whose note says &quot;cancel&quot; is a cancel that wasn&apos;t confirmed: check whether the item is back in the member&apos;s inventory (give it back by hand if not), then Mark resolved; the use stays cancelled. Any other use that is marked and resolved goes on To apply (and into the Discord channel). A purchase or use still &quot;in progress&quot; two minutes after it was made was cut off. A refund&apos;s note says whether the item was taken from the member and whether the Tickets were given back (its request id is the one the member was given). Check UnbelievaBoat, fix whichever is missing, then choose Refund finished (item gone, Tickets given) or Not refunded (the member still has the item and no Tickets; it becomes refundable again).</p>
+      <p className="muted small store-note">Check the member&apos;s UnbelievaBoat balance and inventory, fix them by hand, then tap Mark resolved. Until you do, that member can&apos;t buy or use anything. Mark resolved only clears the flag. A use whose note says &quot;cancel&quot; is a cancel that wasn&apos;t confirmed: check whether the item is back in the member&apos;s inventory (give it back by hand if not), then Mark resolved; the use stays cancelled. Any other use that is marked and resolved goes on To apply (and into the Discord channel). A purchase or use still &quot;in progress&quot; two minutes after it was made was cut off (a cancel gets eleven minutes). A refund&apos;s note says whether the item was taken from the member and whether the Tickets were given back (its request id is the one the member was given). Check UnbelievaBoat, fix whichever is missing, then choose Refund finished (item gone, Tickets given) or Not refunded (the member still has the item and no Tickets; it becomes refundable again).</p>
     </section>
   );
 }

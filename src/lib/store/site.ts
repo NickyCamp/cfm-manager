@@ -105,7 +105,7 @@ export type ReviewRow = {
   kind: "purchase" | "use" | "refund"; at: string; who: string; item: string; requestId: string; note: string;
   /** The admin looking at the list is the member: another admin has to resolve it. */
   own: boolean;
-  /** Still going through (younger than two minutes): not resolvable yet. */
+  /** Still going through (younger than two minutes; a cancel, eleven): not resolvable yet. */
   inProgress: boolean;
 };
 export type StorePage = { state: "off" | "signin" | "notMember" | "nolink" } | { state: "ready"; view: StoreView; /** For league admins only. null: the lists couldn't be read. */ review?: ReviewRow[] | null };
@@ -627,6 +627,11 @@ export async function siteResolve(slug: string, input: Record<string, unknown>):
   if (r.status === 200 && input.kind === "use" && typeof input.requestId === "string") {
     const messageId = `site:${input.requestId}`;
     afterResponse(async () => { const { refreshQueueMessage } = await import("@/lib/discord/storeQueue"); await refreshQueueMessage(setup.lg.id, messageId); });
+  }
+  // a cancel that wasn't confirmed and was settled by hand: the use no longer counts, so its season's chart is drawn again (as queueSite.ts does for a cancel)
+  if (r.status === 200 && r.body.cancelled === true && typeof r.body.usedAt === "string") {
+    const usedAt = r.body.usedAt;
+    afterResponse(async () => { const { markStoreDirty } = await import("@/lib/discord/storeTracker"); await markStoreDirty(setup.lg.id, usedAt); });
   }
   return r;
 }
