@@ -252,7 +252,7 @@ export const TOOLS: ToolDef[] = [
       const p = onePlayer(d, a.player, a.team);
       const t = d.teams.find((x) => x.id === p.team);
       const cy = capSeason(d);
-      const pr = p.team ? projectPlayer(p, cy) : null;
+      const pr = p.team ? projectPlayer(p, cy, leagueCap(d.teams)) : null;
       const r = p.ratings || [];
       const ratings = Object.fromEntries(RATING_KEYS.map((k, i) => [RATING_LABEL[k] ?? k, r[i]]).filter(([, v]) => typeof v === "number" && (v as number) >= 40).sort((x, y) => (y[1] as number) - (x[1] as number)));
       const seasons = await playerSeasons(slug, d, p).catch(() => []);

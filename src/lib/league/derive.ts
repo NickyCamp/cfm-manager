@@ -242,11 +242,12 @@ export function capYears(d: LeagueData) {
  */
 export function committedByTeam(d: LeagueData, years: number[], proj?: Map<number, ReturnType<typeof projectPlayer>>) {
   const out = new Map<number, number[]>(d.teams.map((t) => [t.id, years.map((_, i) => (i === 0 ? t.cap.spent : 0))]));
+  const cap = leagueCap(d.teams);
   for (const p of d.players) {
     if (p.gone || !p.team || p.ps) continue;
     const row = out.get(p.team);
     if (!row) continue;
-    const pr = proj?.get(p.id) ?? projectPlayer(p, capSeason(d));
+    const pr = proj?.get(p.id) ?? projectPlayer(p, capSeason(d), cap);
     years.forEach((y, i) => { if (i > 0) row[i] += (pr.hits[y] || 0) + (pr.dead[y] || 0); });
   }
   return out;
@@ -265,7 +266,7 @@ export function teamCapProjection(d: LeagueData, team: Team) {
   const roster = teamPlayers(d, team.id).filter((p) => !p.ps);
   const rows = roster
     .map((p) => {
-      const pr = projectPlayer(p, capSeason(d));
+      const pr = projectPlayer(p, capSeason(d), baseCap);
       // Backtest 2026-12-09 (scripts/cap-backtest): formula projections for extensions miss far more
       // than plain deals or recorded ones (one extension on a rookie deal was off by 5x), so flag them.
       // Set by projectPlayer: formula extensions, with a restructure on top or not; never a recorded deal.

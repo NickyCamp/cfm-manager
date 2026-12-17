@@ -18,6 +18,8 @@ export type TradePlayer = {
   bonus: number[];   // the bonus part of each season's cap hit (stays with the old team)
   dead: number[];    // void-year bonus still counting after his deal ends
   pen: number;       // dead money if he leaves now (Madden's own number)
+  len?: number;      // contract length
+  sav?: number;      // Madden's cap saved this season if cut (releaseSavings); capHit - sav = dead now
   // Trade score (tradeData.ts gradePlayers):
   g: string;         // position group (EDGE, OT, IOL, S, OLB, ...)
   ur: number;        // user rating 1-99: his percentile at his position group on the weighted traits
@@ -95,12 +97,22 @@ export function deadSplit(p: TradePlayer): [number, number] {
   return [now, p.pen - now];
 }
 
-export function capRows(team: TradeTeam, out: TradePlayer[], inc: TradePlayer[], years: number[]): CapRow[] {
+/** Dead money from a cut (not a trade), as Madden charges it: this season = cap hit - Madden's savings (bonus share plus any guaranteed salary), the rest of the penalty next season. */
+export function cutDead(p: TradePlayer): [number, number] {
+  // Madden's savings never leave more dead this season than the whole penalty; a figure that would is a
+  // missing one (the export reads it as 0), so fall back to the bonus-share rule.
+  if (p.sav == null || p.hits[0] - p.sav > p.pen + 20_000) return deadSplit(p);
+  const now = Math.min(p.pen, Math.max(0, p.hits[0] - p.sav));
+  return [now, p.pen - now];
+}
+
+export function capRows(team: TradeTeam, out: TradePlayer[], inc: TradePlayer[], years: number[], opts: { cut?: boolean } = {}): CapRow[] {
+  const split = opts.cut ? cutDead : deadSplit;
   return years.map((y, i) => {
     // Leaving: this season his whole cap hit comes off (then the penalty goes on);
     // later seasons, his cap hit and any void-year bonus (practice squad deals aren't counted there).
     const leaving = out.reduce((s, p) => s + (i === 0 ? p.hits[0] : p.ps ? 0 : p.hits[i] + p.dead[i]), 0);
-    const dead = i <= 1 ? out.reduce((s, p) => s + deadSplit(p)[i], 0) : 0;
+    const dead = i <= 1 ? out.reduce((s, p) => s + split(p)[i], 0) : 0;
     const arriving = inc.reduce((s, p) => s + Math.max(0, p.hits[i] - p.bonus[i]), 0);
     const before = team.cap[i] - team.committed[i];
     const change = leaving - dead - arriving;

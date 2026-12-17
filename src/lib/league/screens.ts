@@ -7,6 +7,7 @@
 //
 // To add a recording: build it with scripts/cap-backtest/build-screens.ts and list it below.
 import ncl2027 from "./cap-screens/ncl-2027.json";
+import ncl2028 from "./cap-screens/ncl-2028.json";
 import { normName } from "./realContracts";
 import type { LeagueData, Player, ScreenDeal } from "./types";
 
@@ -16,7 +17,7 @@ export type ScreenFile = { year: number; unit: number; rows: Row[] };
 
 /** Recorded screens by league slug, newest recording last. */
 export const SCREEN_FILES: Record<string, ScreenFile[]> = {
-  ncl: [ncl2027 as unknown as ScreenFile],
+  ncl: [ncl2027 as unknown as ScreenFile, ncl2028 as unknown as ScreenFile],
 };
 
 const initialAndLast = (name: string) => {

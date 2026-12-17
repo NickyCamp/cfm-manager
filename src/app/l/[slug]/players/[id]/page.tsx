@@ -218,7 +218,7 @@ function ContractTab({ d, p, slug }: { d: LeagueData; p: Player; slug: string })
   const c = p.contract;
   if (p.gone) return <p className="muted">No longer in the league.</p>;
   const total = c.salary + c.bonus;
-  const pr = projectPlayer(p, capSeason(d));
+  const pr = projectPlayer(p, capSeason(d), leagueCap(d.teams));
   const ys = Object.keys(pr.hits).map(Number).sort((a, b) => a - b);
   const deadYs = Object.keys(pr.dead).map(Number).filter((y) => !ys.includes(y)).sort((a, b) => a - b);
   const signed = p.team && c.length > 0;

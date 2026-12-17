@@ -1,8 +1,8 @@
 "use client";
 // "What if" cap planner (Nick, 2026-12-09): try cuts, restructures and signings on a team and see
 // each season's cap space change before doing it in Madden. Uses the Trade Tool's cap math
-// (tradeMath.ts capRows: a cut charges this season's bonus share now and the rest of Madden's
-// penalty next season) and the site's restructure rule (projection.ts). Nothing is saved.
+// (tradeMath.ts capRows with { cut: true }: a cut charges this season's bonus share plus any guaranteed salary now,
+// Madden's own savings figure, and the rest of the penalty next season) and the site's restructure rule (projection.ts). Nothing is saved.
 import { useMemo, useState } from "react";
 import { capRows, type TradePlayer, type TradeTeam } from "@/lib/league/tradeMath";
 
@@ -20,7 +20,12 @@ const signed = (n: number) => (Math.round(n) === 0 ? "—" : (n > 0 ? "+" : "") 
 /** A restructure turns salary X into bonus spread over n seasons (what's left of the 5-year window, at
  *  least 2): this season keeps X/n, each of the next n−1 seasons gets X/n. Returns cap space change by season. */
 function restructureDelta(p: TradePlayer, x: number, years: number): number[] {
-  const n = Math.max(2, Math.min(p.yl, 5));
+  const len = p.len ?? p.yl;
+  const hasVoid = p.dead.some((v) => v > 0);
+  // Madden spreads restructured money over what's left of a 5-season window from the deal's start (min(length, 5) for a plain deal);
+  // a final-year deal or one that already has void years uses the full 5, so the rest lands in void years. At least 2 seasons.
+  const W = (hasVoid || p.yl === 1) && len > 1 ? 5 : Math.min(len, 5);
+  const n = Math.max(2, W - (len - p.yl));
   const share = x / n;
   return Array.from({ length: years }, (_, i) => (i === 0 ? x - share : i < n ? -share : 0));
 }
@@ -41,7 +46,7 @@ export function CapPlanner({ team, players, years, capSet }: { team: TradeTeam; 
   const rows = useMemo(() => {
     const cuts = moves.filter((m): m is { k: "cut"; id: number } => m.k === "cut").map((m) => byId.get(m.id)!).filter(Boolean);
     const base = capRows(team, [], [], years);
-    const cut = capRows(team, cuts, [], years);
+    const cut = capRows(team, cuts, [], years, { cut: true });
     const extra = years.map(() => 0);
     for (const m of moves) {
       if (m.k === "restructure") { const p = byId.get(m.id); if (p) restructureDelta(p, m.amount, years.length).forEach((v, i) => { extra[i] += v; }); }
@@ -124,8 +129,8 @@ export function CapPlanner({ team, players, years, capSet }: { team: TradeTeam; 
         </table>
       </div>
       <p className="hint">
-        A cut charges this season&apos;s bonus share now and the rest of Madden&apos;s dead money next season, like a trade.
-        A restructure turns salary into bonus spread over up to 5 seasons (at least 2), so it saves now and costs later.
+        A cut charges this season&apos;s bonus share plus any guaranteed salary now (Madden&apos;s own savings figure) and the rest of Madden&apos;s dead money next season.
+        A restructure turns salary into bonus spread over up to 5 seasons (at least 2), so it saves now and costs later; a final-year or already-voided deal spreads over up to 5 seasons, into void years.
         Signings are entered as a flat cap hit. Later seasons are projections (see Cap by year).
       </p>
     </section>

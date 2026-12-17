@@ -4,6 +4,7 @@
 // so running it again usually gives a different fact. Regular season unless a fact says otherwise.
 import { randomInt } from "node:crypto";
 import { REG_SEASON_LAST_WEEK, capSeason, seasonTotals, weekTitle, type Totals } from "../league/derive";
+import { leagueCap } from "../league/cap";
 import { projectPlayer } from "../league/projection";
 import type { Game, LeagueData, Player, StatLine, Team } from "../league/types";
 import { RATING_KEYS, RATING_LABEL } from "../league/ratings";
@@ -346,7 +347,7 @@ function playerRoasts(c: Ctx, p: Player, t: (Totals & { team: number }) | undefi
   }
   // Old and signed for years.
   if (p.team && p.age >= 31 && c2.yearsLeft >= 3) {
-    const pr = projectPlayer(p, capSeason(d));
+    const pr = projectPlayer(p, capSeason(d), leagueCap(d.teams));
     const lastYear = Math.max(...Object.keys(pr.hits).map(Number));
     const lastHit = pr.hits[lastYear];
     add("old", ROAST - 0.5, [

@@ -3,7 +3,7 @@
 // site's own projection and compare it with the cap hit Madden shows now. Prints accuracy per
 // league and the biggest misses. Run: npx tsx scripts/cap-backtest/run.ts ncl eml27
 import { gunzipSync } from "zlib";
-import { contractKind, projectContract, type ContractLike } from "../../src/lib/league/cap";
+import { CAP_GROWTH_PER_YEAR, contractKind, leagueCap, projectContract, type ContractLike } from "../../src/lib/league/cap";
 import { realProjection } from "../../src/lib/league/realContracts";
 import type { LeagueData } from "../../src/lib/league/types";
 import { extensionInfo, type LeagueHistory, type TxEvent } from "../../src/lib/league/history";
@@ -19,7 +19,7 @@ const fmt = (n: number) => `$${(n / 1e6).toFixed(2)}M`;
 
 async function run(slug: string) {
   const [d, h] = await Promise.all([get<LeagueData>(slug, "data.json.gz"), get<LeagueHistory>(slug, "history.json.gz")]);
-  const now = d.season.capYear ?? d.season.year;
+  const now = d.season.capYear ?? d.season.year, capNow = leagueCap(d.teams);
   const byP = new Map<number, TxEvent[]>();
   for (const e of h.events) if (e.p && e.after && e.caps) (byP.get(e.p) || byP.set(e.p, []).get(e.p)!).push(e);
   type Row = { name: string; pos: string; kind: string; src: string; from: number; proj: number; actual: number; err: number; c: string };
@@ -39,7 +39,7 @@ async function run(slug: string) {
     if (L !== p.contract.length || left - k !== p.contract.yearsLeft || Math.abs(sal - p.contract.salary) > 10_000 || Math.abs(bon - p.contract.bonus) > 10_000) { skipped++; continue; }
     // the log's own k for an extension (old years inside the deal) and the old hit, as the site uses them
     const info = extensionInfo(last);
-    const c: ContractLike = { length: L, yearsLeft: left, salary: sal, bonus: bon, capHit: hit, rookieYear: p.draft?.ea ?? p.draft?.year, yearsPro: Math.max(0, p.yearsPro - k), ...(info ? { ext: info } : {}) };
+    const c: ContractLike = { length: L, yearsLeft: left, salary: sal, bonus: bon, capHit: hit, rookieYear: p.draft?.ea ?? p.draft?.year, yearsPro: Math.max(0, p.yearsPro - k), cap: capNow - CAP_GROWTH_PER_YEAR * k, ...(info ? { ext: info } : {}) };
     const real = realProjection({ first: p.first, last: p.last, draftYear: p.draft?.year ?? null }, c, y0);
     const proj = (real ? real.hits : projectContract(c, y0))[now];
     if (proj == null) { skipped++; continue; }

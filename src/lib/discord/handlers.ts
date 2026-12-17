@@ -1303,7 +1303,7 @@ function statLine(d: LeagueData, p: Player): string | null {
 
 function capByYear(d: LeagueData, p: Player): string {
   if (!p.contract.length || !p.team) return "";
-  const pr = projectPlayer(p, capSeason(d));
+  const pr = projectPlayer(p, capSeason(d), leagueCap(d.teams));
   const ys = capYears(d).filter((y) => pr.hits[y] != null || pr.dead[y]);
   if (!ys.length) return "";
   const rows = ys.map((y) => `${y}: **${money(pr.hits[y] ?? 0)}**${pr.dead[y] ? ` (+${money(pr.dead[y])} void)` : ""}`);

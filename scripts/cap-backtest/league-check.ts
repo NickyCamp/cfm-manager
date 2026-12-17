@@ -6,7 +6,7 @@
 //     EA's own releasePenalty (dead if cut), and did the layout's line come out (or fall back to the plain formula);
 //   - where the league's own log saw the extension: how its k compares with the k inferred from the export alone.
 // Run: npx tsx scripts/cap-backtest/league-check.ts <slug>
-import { bonusLeft, contractInput, contractLayout, projectExtension } from "../../src/lib/league/cap";
+import { bonusLeft, contractInput, contractLayout, leagueCap, projectExtension } from "../../src/lib/league/cap";
 import { projectPlayer } from "../../src/lib/league/projection";
 import { attachScreens } from "../../src/lib/league/screens";
 import { fmt, loadLeague, pct } from "./lib";
@@ -17,7 +17,7 @@ if (!slug) { console.error("usage: league-check.ts <slug>"); process.exit(1); }
 (async () => {
   const { d } = await loadLeague(slug);
   attachScreens(d, slug);
-  const Y = d.season.capYear ?? d.season.year;
+  const Y = d.season.capYear ?? d.season.year, cap = leagueCap(d.teams);
   const live = d.players.filter((p) => !p.gone && p.team > 0 && p.contract.yearsLeft >= 1 && p.contract.length > 0);
   console.log(`${slug}: ${live.length} contracted players, cap season ${Y}, pulled ${d.pulledAt}`);
 
@@ -26,7 +26,7 @@ if (!slug) { console.error("usage: league-check.ts <slug>"); process.exit(1); }
   const bySource = new Map<string, number>();
   let estimated = 0;
   for (const p of live) {
-    const pr = projectPlayer(p, Y), c = p.contract;
+    const pr = projectPlayer(p, Y, cap), c = p.contract;
     bySource.set(pr.source, (bySource.get(pr.source) || 0) + 1);
     if (pr.estimated) estimated++;
     let total = 0;
@@ -50,7 +50,7 @@ if (!slug) { console.error("usage: league-check.ts <slug>"); process.exit(1); }
   const byGroup = new Map<string, { n: number; same: number }>();
   const diffs: string[] = [];
   for (const p of live) {
-    const c = contractInput({ ...p, extension: undefined });
+    const c = contractInput({ ...p, extension: undefined }, cap);
     const lay = contractLayout(c, Y);
     const L = Math.floor(c.length), el = L - c.yearsLeft;
     if (p.extension) {

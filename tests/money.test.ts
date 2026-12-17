@@ -3,7 +3,7 @@
 // market prices and the Players table packing. If one fails after a change, the change moved money.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { capRows, deadSplit, type TradePlayer, type TradeTeam } from "../src/lib/league/tradeMath";
+import { capRows, cutDead, deadSplit, type TradePlayer, type TradeTeam } from "../src/lib/league/tradeMath";
 import { amnestyPlan, amnestyRecipe, amnestyTarget, normalCut } from "../src/lib/league/amnesty";
 import { prices } from "../src/lib/league/marketTypes";
 import { DEFAULT_PRIZE_RULES, nextPrize, prizeFor, prizeThreshold } from "../src/lib/marketMode";
@@ -22,6 +22,19 @@ test("trade: dead money splits this season's bonus now, the rest next season (NC
   assert.deepEqual(deadSplit(player({ pen: 34.6 * M, bonus: [8.65 * M] })), [8.65 * M, 25.95 * M]);
   // Bonus share bigger than the penalty: never charge more than the penalty.
   assert.deepEqual(deadSplit(player({ pen: 1 * M, bonus: [3 * M] })), [1 * M, 0]);
+});
+
+test("cut: Madden's savings set this season's dead money (guaranteed final year, plain bonus, no savings figure)", () => {
+  // Guaranteed final year: all of it is savings-free salary, so all of it is dead this season.
+  assert.deepEqual(cutDead(player({ hits: [101.2 * M], bonus: [0], sav: 0, pen: 101.2 * M, yl: 1 })), [101.2 * M, 0]);
+  // Plain bonus: Madden saves 8M of the 10M hit, so only 2M is dead now and the rest of the 6M penalty next season.
+  assert.deepEqual(cutDead(player({ hits: [10 * M], bonus: [8 * M], sav: 8 * M, pen: 6 * M })), [2 * M, 4 * M]);
+  // No savings figure: same as a trade's split.
+  const p = player({ pen: 6 * M, bonus: [2 * M] });
+  assert.deepEqual(cutDead(p), deadSplit(p));
+  // A savings figure missing from the export reads as 0: more dead now than the whole penalty can't be Madden's, so the trade split.
+  const q = player({ hits: [10 * M], bonus: [2 * M], sav: 0, pen: 6 * M });
+  assert.deepEqual(cutDead(q), deadSplit(q));
 });
 
 test("trade: cap rows add up for both teams", () => {
