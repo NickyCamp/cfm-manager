@@ -163,7 +163,7 @@ const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
  * all seasons up to this one). `uses`: every use of the league, or null/undefined when uses aren't known (then the limits are judged on
  * purchases, as before). With uses, the limits (1 Steroid or Bulking Diet per season, as many SS/XF dev upgrades as the season's number,
  * 1 amnesty per cycle) are judged on what was USED, so buying early and holding is fine; each row also gets `used` for the season
- * and `held` at its end (bought so far, by purchase date, minus used so far, never below 0; "carried" uses, left over from last Madden year, don't reduce it).
+ * and `held` at its end (bought so far, by purchase date, minus used so far, never below 0; every use reduces it, the old-named "Extra OTA" ones too).
  */
 export function buildReport(season: number, starts: string[], purchases: StoredPurchase[], members: Member[], uses?: StoredUse[] | null): Report {
   const usesMode = Array.isArray(uses);
@@ -197,12 +197,13 @@ export function buildReport(season: number, starts: string[], purchases: StoredP
     r.used![u.itemKey] = (r.used![u.itemKey] || 0) + u.qty;
   }
   if (usesMode) {
-    // held at the end of this season: bought so far minus used so far (carried uses weren't bought this cycle)
+    // held at the end of this season: bought so far minus used so far. "Extra OTA" uses count too: those items were bought this
+    // cycle under the store's old OTA names (renamed to OTA / OTA-XL around 2026-10-25; Nick, 2026-12-16)
     const bought = new Map<string, number>(), spent = new Map<string, number>();
     const add = (m: Map<string, number>, user: string, key: string, n: number) => m.set(`${user}|${key}`, (m.get(`${user}|${key}`) || 0) + n);
     // what was bought is counted by the day it was bought, not the season an early buy or a start-day buy was placed in
     for (const p of purchases) { const ps = seasonOf(p.boughtAt, starts); if (ps >= 1 && ps <= season) add(bought, p.discordUserId, p.itemKey, p.qty); }
-    for (const u of placedUses) if (u.season <= season && !u.carried) add(spent, u.discordUserId, u.itemKey, u.qty);
+    for (const u of placedUses) if (u.season <= season) add(spent, u.discordUserId, u.itemKey, u.qty);
     for (const r of rows.values()) for (const it of ITEMS) {
       const n = (bought.get(`${r.discordId}|${it.key}`) || 0) - (spent.get(`${r.discordId}|${it.key}`) || 0);
       if (n > 0) r.held![it.key] = n;

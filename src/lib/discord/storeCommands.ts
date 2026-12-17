@@ -106,7 +106,7 @@ async function inventory(slug: string, me: string, env: StoreEnv): Promise<Messa
   const lines = [
     `**Your store**${s.season >= 1 ? ` (season ${s.season})` : ""}`,
     `Tickets: **${s.balance == null ? "couldn't read them" : num(s.balance)}**`,
-    s.held.length ? `Items: ${s.held.map((h) => `${h.qty}x ${h.label}${h.carried ? " (left over from last year)" : ""}`).join(", ")}` : "Items: none",
+    s.held.length ? `Items: ${s.held.map((h) => `${h.qty}x ${h.label}${h.carried ? " (old Extra OTA name)" : ""}`).join(", ")}` : "Items: none",
     s.limits.length
       ? `Used this season: ${s.limits.map((l) => `${l.label.replace(/ \(per Madden cycle\)$/, "")} ${l.used}/${l.limit}${l.scope === "cycle" ? " (cycle)" : ""}`).join(", ")}`
       : SEASON_NOTE,

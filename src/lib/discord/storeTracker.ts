@@ -115,7 +115,7 @@ const CRON_MS = 270_000;   // one deadline across every league of a cron run
 /** Bump when how rows are named, ordered or counted changes (1: names from the activity tracker; 2: start-day purchases counted in the
  *  previous season, Nick 2026-12-16; 3: every user-run team's role holder on the chart, from the member list; 4: the chart shows uses
  *  and what is held): every chart (finished seasons too) is then edited once to match. */
-const ROSTER_VERSION = 4;
+const ROSTER_VERSION = 5; // 5: Extra OTA uses reduce held (2026-12-16)
 
 /** "Dec 16, 3:20 PM ET". */
 const shortET = (d: Date) => d.toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";

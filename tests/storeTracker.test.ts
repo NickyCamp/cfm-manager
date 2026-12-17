@@ -1134,19 +1134,19 @@ test("use placement: only the start day counts, unlimited items and season 1's s
   assert.equal(usedIn(unl, 1, "sss"), 1, "season 1's start day has no previous season");
 });
 
-test("held: bought so far minus used so far, never below 0; carried (Extra OTA) uses don't reduce what was bought", () => {
+test("held: bought so far minus used so far, never below 0; old-named Extra OTA uses reduce it too", () => {
   const ps = [bought("ota", 2, 4, { d: 3 }), bought("steroid", 2, 1, { d: 3 }), bought("sss", 1, 1, { d: 2 })];
   const us = [usedAt("ota", 2, { qty: 1 }), usedAt("ota", 2, { qty: 1, carried: true }), usedAt("sss", 3, { qty: 5 })];
   const r2 = buildReport(2, S, ps, [], us);
   assert.equal(r2.usesMode, true);
   assert.equal(rowOf(r2).counts.ota, 4, "bought is still counted for the season");
   assert.equal(rowOf(r2).used!.ota, 2);
-  assert.equal(rowOf(r2).held!.ota, 3, "4 bought - 1 used; the carried use was never bought");
+  assert.equal(rowOf(r2).held!.ota, 2, "4 bought - 2 used: an Extra OTA use is an OTA bought this cycle under its old name");
   assert.equal(rowOf(r2).held!.steroid, 1);
   assert.equal(rowOf(r2).held!.sss, 1, "bought in season 1, still held at the end of season 2");
   const r3 = buildReport(3, S, ps, [], us);
   assert.equal(rowOf(r3).held!.sss, undefined, "5 used against 1 bought: never below 0 (and left out)");
-  assert.equal(rowOf(r3).held!.ota, 3);
+  assert.equal(rowOf(r3).held!.ota, 2);
   // a member who only used something still gets a row
   assert.equal(buildReport(2, S, [], [], [usedAt("ota", 2, { user: OTHER_USER })]).rows[0].discordId, OTHER_USER);
 });

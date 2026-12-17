@@ -8,7 +8,8 @@ export type UbItem = { id: string; name: string; price: number | null };
 /** An item in a member's UnbelievaBoat inventory. */
 export type UbHeld = { itemId: string; name: string; quantity: number };
 
-/** "Extra OTA" items are left over from last Madden year: they count as OTA uses that weren't bought this cycle (Nick, 2026-12-16). */
+/** "Extra OTA" items are the store's old names for OTA / OTA-XL (renamed around 2026-10-25): bought this cycle like any OTA. `carried`
+ *  marks a held row under an old name, so plans use those up first. */
 export const isCarriedName = (name: string): boolean => /^extra\s+ota\b/.test(normalizeName(name));
 
 /** The UnbelievaBoat store item that is `key`, or undefined. The old "Extra OTA ..." items are never picked for a purchase; of several
