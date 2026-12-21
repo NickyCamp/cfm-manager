@@ -63,7 +63,7 @@ function ticketsGuide(g: GuideInput, mode: MarketMode): GuideEntry[] {
     fields: [
       f("📈 #market-feed", "Season odds and season-long bets"),
       f("🏆 #futures", "Super Bowl, divisions, awards"),
-      f("🏈 Game channels", "This week's and next week's games"),
+      f("🏈 Game channels", "This week's and next week's games. Each has a Bets thread with every bet and cancel"),
       T ? f("💵 #previous-week-payouts", "Winnings for admins to add") : f("💵 Your wallet", "Winnings land automatically"),
       f("📰 #market-recap", "Each week: long shots, big wins, upsets"),
       f("🧾 #transactions", "Every bet and cancel, live"),
@@ -177,7 +177,7 @@ function prizeGuide(g: GuideInput): GuideEntry[] {
     title: "📘 How the Markets work · Option B: weekly prizes", url: site, color: C.purple,
     description: `Every game week **everyone gets a fresh ${chips(PRIZE_START)}**. Grow it and your **profit becomes real Tickets**, up to **${tix(PRIZE_CAP)} per person per week**. Chips are play money: they can't be spent anywhere and never carry over.`,
     fields: [
-      f("🏈 Game channels", "This week's and next week's games"),
+      f("🏈 Game channels", "This week's and next week's games. Each has a Bets thread with every bet and cancel"),
       f("🔮 #futures", "Season-long **picks** (no chips)"),
       f("📈 #market-feed", "Season odds and everyone's picks"),
       f("🏆 #previous-week-payouts", "Each week's Ticket prizes"),
