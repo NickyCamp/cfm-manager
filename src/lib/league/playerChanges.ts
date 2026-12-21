@@ -121,6 +121,61 @@ export type TimelineWeek = { key: string; wk: TxWeek; groups: TimelineGroup[] };
 
 const ms = (at: string | null) => (at ? Date.parse(at) : NaN);
 
+// ---------- by league year ----------
+
+/** The league years a timeline has changes in, newest first. Years come from each week's own wk.year, never a calendar date (EA reuses ids and the league year isn't the calendar year). */
+export const playerYears = (weeks: TimelineWeek[]): number[] => [...new Set(weeks.map((w) => w.wk.year))].sort((a, b) => b - a);
+
+/** The year to show: the one asked for if the player has changes in it, otherwise the newest. Null when there are none. */
+export function pickYear(years: number[], asked?: string | string[] | null): number | null {
+  const s = Array.isArray(asked) ? asked[0] : asked;
+  const n = s && /^\d{1,5}$/.test(s) ? Number(s) : NaN;
+  return years.includes(n) ? n : years[0] ?? null;
+}
+
+/** Just one league year's weeks, in the order they came. */
+export const weeksInYear = (weeks: TimelineWeek[], year: number): TimelineWeek[] => weeks.filter((w) => w.wk.year === year);
+
+/**
+ * What one league year came to: for each thing that moved, where it stood at the start of the year and where it
+ * ended, as ordinary timeline items (so the page prints them like the log's own lines). Takes one year's weeks
+ * (weeksInYear). Reads oldest first (league week, then sync time; a group with no time counts as earliest in its
+ * week, since only older imported log entries lack one) and takes the first `from` and the last `to`.
+ * Anything that ended where it started (up then back down, an ability gained then lost) is left out.
+ * Overall, development and position come from the transaction log and ratings, traits and abilities from the saved
+ * rows, so either can be missing for a year (a failed save loses that sync's detail) and the rest still reads.
+ * Order: overall, development, position, ratings (biggest net move first), traits, abilities.
+ */
+export function yearSummary(weeks: TimelineWeek[]): TimelineItem[] {
+  const first = new Map<string, TimelineItem>(), last = new Map<string, TimelineItem>(), order: string[] = [];
+  const oldestFirst = [...weeks].sort((a, b) => weekOrder(a.wk) - weekOrder(b.wk));
+  for (const w of oldestFirst) {
+    const t = (at: string | null) => (Number.isNaN(ms(at)) ? -Infinity : ms(at));
+    const groups = [...w.groups].sort((x, y) => (t(x.at) === t(y.at) ? 0 : t(x.at) < t(y.at) ? -1 : 1));
+    for (const g of groups) {
+      for (const it of g.items) {
+        const key = it.type === "rating" || it.type === "trait" ? `${it.type}:${it.k}` : it.type === "ability" ? `ability:${it.title}` : it.type;
+        if (!first.has(key)) { first.set(key, it); order.push(key); }
+        last.set(key, it);
+      }
+    }
+  }
+  const net: TimelineItem[] = [];
+  for (const key of order) {
+    const a = first.get(key)!, b = last.get(key)!;
+    if (a.type === "ability" && b.type === "ability") {
+      if (a.from !== b.to) net.push({ type: "ability", title: a.title, from: a.from, to: b.to });
+    } else if (a.type === "position" && b.type === "position") {
+      if (a.from !== b.to) net.push({ type: "position", from: a.from, to: b.to });
+    } else if (a.type !== "ability" && a.type !== "position" && b.type !== "ability" && b.type !== "position" && a.from !== b.to) {
+      net.push({ ...b, from: a.from, to: b.to });
+    }
+  }
+  const move = (x: TimelineItem) => (x.type === "rating" ? Math.abs(x.to - x.from) : 0);
+  const rank: Record<TimelineItem["type"], number> = { ovr: 0, dev: 1, position: 2, rating: 3, trait: 4, ability: 5 };
+  return net.map((x, i) => ({ x, i })).sort((p, q) => rank[p.x.type] - rank[q.x.type] || move(q.x) - move(p.x) || p.i - q.i).map((e) => e.x);
+}
+
 /**
  * One player's changes, newest league week first, newest sync first inside a week (a sync time the log
  * doesn't have goes last). Saved rows give ratings, traits and abilities; the transaction log gives the

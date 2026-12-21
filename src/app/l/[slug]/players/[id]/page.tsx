@@ -118,7 +118,7 @@ export default async function PlayerPage({ params, searchParams }: Props) {
             {tab === "abilities" ? (p.gone ? <p className="muted">No longer in the league.</p> : <AbilitiesPanel slug={slug} p={p} />)
               : tab === "log" ? <StatsTab d={d} p={p} slug={slug} base={base} pick={sp?.season} />
               : tab === "contract" ? <ContractTab d={d} p={p} slug={slug} />
-              : tab === "changes" ? <ChangesTab slug={slug} p={p} />
+              : tab === "changes" ? <ChangesTab slug={slug} p={p} base={base} pick={sp?.season} />
               : <RatingsTab p={p} />}
           </div>
         </div>
@@ -219,10 +219,10 @@ async function StatsTab({ d, p, slug, base, pick }: { d: LeagueData; p: Player; 
 }
 
 /** Every logged change to him, newest first: this player's rows only (playerChangesStore.ts) merged with the transaction log. A player who's left the league keeps his. */
-async function ChangesTab({ slug, p }: { slug: string; p: Player }) {
+async function ChangesTab({ slug, p, base, pick }: { slug: string; p: Player; base: string; pick?: string }) {
   const [row, hist] = await Promise.all([getLeagueRow(slug).catch(() => null), getLeagueHistory(slug)]);
   const rows = row ? await playerChangeRows(row.id, p.id) : [];
-  return <PlayerChanges weeks={playerTimeline(p.id, rows, hist?.events || [])} />;
+  return <PlayerChanges weeks={playerTimeline(p.id, rows, hist?.events || [])} base={base} pick={pick} />;
 }
 
 function ContractTab({ d, p, slug }: { d: LeagueData; p: Player; slug: string }) {

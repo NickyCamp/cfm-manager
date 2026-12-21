@@ -1,9 +1,10 @@
 // The player page's Changes tab: every rating, trait, ability, overall, development and position change,
 // newest league week first, each labelled with the sync that detected it (playerChanges.ts builds the timeline).
 import type { ReactNode } from "react";
+import Link from "next/link";
 import { DEV_LABEL } from "@/lib/league/types";
 import { RATING_LABEL } from "@/lib/league/ratings";
-import { syncTime, traitLabel, traitOnOff, type TimelineItem, type TimelineWeek } from "@/lib/league/playerChanges";
+import { pickYear, playerYears, syncTime, traitLabel, traitOnOff, weeksInYear, yearSummary, type TimelineItem, type TimelineWeek } from "@/lib/league/playerChanges";
 import { DevName } from "@/components/league/DevIcon";
 import { TierPill } from "@/components/league/AbilityInfo";
 
@@ -47,14 +48,50 @@ function line(it: TimelineItem): { label: string; cls: string; values: ReactNode
   }
 }
 
-export function PlayerChanges({ weeks }: { weeks: TimelineWeek[] }) {
+export function PlayerChanges({ weeks: all, base, pick }: { weeks: TimelineWeek[]; base: string; pick?: string }) {
+  const years = playerYears(all), year = pickYear(years, pick);
+  const weeks = year == null ? [] : weeksInYear(all, year);
+  const summary = yearSummary(weeks);
   return (
     <>
-      {weeks.length === 0 && (
+      {all.length === 0 && (
         <p className="muted">
-          No changes recorded yet. Individual rating, trait and ability changes are saved with each sync from when this tab launched; nothing
-          earlier was kept. Overall, development and position changes show from the league&apos;s transaction log.
+          No changes recorded yet. Rating, trait and ability detail is kept from when this tab launched (Dec 2026); nothing earlier was saved.
+          Overall, development and position changes come from the league&apos;s transaction log, which goes back further.
         </p>
+      )}
+      {years.length > 0 && (
+        <nav className="week-chips" aria-label="League year">
+          {years.map((y) => (
+            <Link key={y} href={`${base}?tab=changes&season=${y}`} scroll={false} aria-current={y === year ? "page" : undefined}>{y}</Link>
+          ))}
+        </nav>
+      )}
+      {year != null && (
+        <div className="panel tbl-wrap">
+          <table className="tbl">
+            <caption>{year} summary <span className="muted small">where each stood at the start of the year and at the end</span></caption>
+            {summary.length > 0 ? (
+              <>
+                <thead><tr><th>Change</th><th className="num">Start &rarr; end</th><th className="num">Net</th></tr></thead>
+                <tbody>
+                  {summary.map((it, i) => {
+                    const l = line(it);
+                    return (
+                      <tr key={i}>
+                        <td className={l.cls}>{l.label}</td>
+                        <td className="num">{l.values}</td>
+                        <td className={`num ${l.cls}`}>{l.delta ?? ""}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </>
+            ) : (
+              <tbody><tr><td className="muted">Nothing ended the year different from how it started.</td></tr></tbody>
+            )}
+          </table>
+        </div>
       )}
       {weeks.map((w) => (
         <div className="panel tbl-wrap" key={w.key}>
@@ -79,8 +116,9 @@ export function PlayerChanges({ weeks }: { weeks: TimelineWeek[] }) {
       ))}
       {weeks.length > 0 && (
         <p className="hint">
-          Each change is stamped with the sync that detected it. Overall and development changes are logged once per league week, from the
-          first value that week to the latest. Rating, trait and ability changes are recorded from when this tab launched.
+          Each change is stamped with the sync that detected it. Overall, development and position changes come from the league&apos;s
+          transaction log, which goes back further, and are logged once per league week, from the first value that week to the latest. Rating,
+          trait and ability detail is kept only from when this tab launched (Dec 2026), so earlier years show just those.
         </p>
       )}
     </>
