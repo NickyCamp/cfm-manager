@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { eaPastGame, eaSaysOver, type LiveWeek } from "@/lib/eaLive";
-import { applyCloses, closesInForce, gameRefs, kickoffPermission, kickoffRemoveProblem, type CloseRow } from "@/lib/marketStore";
+import { applyCloses, closesInForce, gameRefs, kickoffPermission, kickoffRemoveProblem, verifiedRemoveProblem, type CloseRow } from "@/lib/marketStore";
 import { mergeEntrySigs, pickSpare, staleLines, type GameChannel } from "@/lib/discord/marketChannels";
 import type { Market, MarketBook } from "@/lib/league/marketTypes";
 
@@ -154,6 +154,20 @@ test("kickoffRemoveProblem: needs a set, unverified kickoff on a game that isn't
   assert.equal(kickoffRemoveProblem(undefined, false), "No kickoff is set for that game.");
   assert.equal(kickoffRemoveProblem(row(1, 1, "verified"), false), "That kickoff was verified, so it can't be removed.");
   assert.equal(kickoffRemoveProblem(row(1, 1, "site"), true), "That game is already final.");
+});
+
+test("verifiedRemoveProblem: a final game is refused even with a kickoff set", () => {
+  assert.equal(verifiedRemoveProblem(row(1, 1, "verified"), true), "That game is final, so its kickoff stays: the bets placed after it were already voided.");
+  assert.equal(verifiedRemoveProblem(row(1, 1, "site"), true), "That game is final, so its kickoff stays: the bets placed after it were already voided.");
+});
+
+test("verifiedRemoveProblem: no kickoff gives a clear message", () => {
+  assert.equal(verifiedRemoveProblem(undefined, false), "No kickoff is set for that game.");
+});
+
+test("verifiedRemoveProblem: a verified or normal kickoff on a game that isn't final can come off", () => {
+  assert.equal(verifiedRemoveProblem(row(1, 1, "verified"), false), "");
+  assert.equal(verifiedRemoveProblem(row(1, 1, "site"), false), "");
 });
 
 test("kickoffPermission for a removal: a team's manager before kickoff, admins after", () => {
