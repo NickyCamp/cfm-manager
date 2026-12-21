@@ -657,10 +657,11 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
     // Save now: everything after this is optional, and a run cut off there must still keep every message id it posted.
     phase("save1");
     await saveState(lg.id, state);
-    // stray copies of bet lines the bot doesn't track (an old race posted two); inside the lock, within the fill deadline
-    // (earlier than the hard stop, so locking and ordering below still have their time)
+    // stray copies of bet lines the bot doesn't track (an old race posted two); inside the lock. Its own window up to
+    // CLEANUP_STOP_BEFORE_MS before the hard stop, so locking and ordering below still have their time: the fill often uses
+    // the whole budget, and a cleanup bound by the fill deadline got only seconds (2026-12-21: most channels not checked).
     phase("cleanup");
-    const dup = await removeDuplicateLines(state, filled, deadline).catch((e) => { console.error("duplicate lines", (e as Error).message); return { removed: 0, skipped: 0 }; });
+    const dup = await removeDuplicateLines(state, filled, hardStop - CLEANUP_STOP_BEFORE_MS).catch((e) => { console.error("duplicate lines", (e as Error).message); return { removed: 0, skipped: 0 }; });
     const duplicates = dup.removed;
     phase("lockorder");
     const lockErr = await lockMarketChannels(guildId, state, [state.categoryId, state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.recapChannelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)], hardStop).catch(() => "");
@@ -913,6 +914,7 @@ const GUIDE_CHART_MS = 15_000;
 
 const FILL_BUDGET_MS = 225_000; // routes allow 300s; leave room for charts, ordering and the save
 const END_GRACE_MS = 45_000; // cleanup, locking and ordering start no new Discord call after FILL_BUDGET_MS + this (30 s margin before 300 s)
+const CLEANUP_STOP_BEFORE_MS = 15_000; // the duplicate cleanup stops this long before the hard stop, leaving locking and ordering their time
 
 /** Deletes text channels in the Markets category the bot has no record of (left behind by a run that was
  *  cut off before it saved). The category is bot-only, so anything unknown there is ours. */
