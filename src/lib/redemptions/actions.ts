@@ -1,0 +1,252 @@
+// Making, editing and publishing redemption events, picking an option, and cancelling a pick. Pure of I/O: the database (RedemptionDb) and
+// the clock are passed in, so the tests run it against a fake. The real ones are wired in site.ts and db.ts.
+import { countsAsGrantUse, eventPhase, isPublished } from "./holdings";
+import { CUSTOM_KEY, CUSTOM_TEXT_MAX, grantLabel, isGrantKey, specialOf } from "./specials";
+import type { GrantUse, Redemption, RedemptionEvent, RedemptionOption, SpecialDef } from "./types";
+
+export const TITLE_MAX = 80;
+export const LABEL_MAX = 40;
+export const OPTIONS_MAX = 8;
+export const ITEMS_MAX = 20;
+export const QTY_MAX = 99;
+
+export type CleanItem = { grantKey: string; label: string; qty: number; special: SpecialDef | null };
+export type CleanOption = { label: string; items: CleanItem[] };
+export type EventFields = { title: string; opensAt: string; closesAt: string; useBy: string | null; countLimits: boolean; applyRatingCaps: boolean };
+
+export type SaveResult = { status: "ok"; id: string } | { status: "locked" } | { status: "not_found" };
+
+/** The database side, for one league. Methods throw RedemptionsUnavailable when the tables aren't there. */
+export type RedemptionDb = {
+  event(eventId: string): Promise<RedemptionEvent | null>;
+  /** Has anyone picked in this event (cancelled picks included)? */
+  hasRedemption(eventId: string): Promise<boolean>;
+  /** Creates (eventId null; a draft) or saves an event, all or nothing. options null: leave them. "locked": someone picked and the options or a
+   *  cap switch would have changed (checked in the same transaction, so a pick can't slip in between). */
+  saveEvent(eventId: string | null, fields: EventFields, options: CleanOption[] | null, by: string): Promise<SaveResult>;
+  /** One conditional update, draft -> published. False when it wasn't a draft. */
+  publishEvent(eventId: string, by: string, at: string): Promise<boolean>;
+  /** Back to draft, only while nobody has picked (checked in the same transaction). */
+  unpublishEvent(eventId: string): Promise<"ok" | "redeemed" | "not_found">;
+  activeRedemption(eventId: string, discordId: string): Promise<Redemption | null>;
+  /** "already": the member has an active pick (the unique index). "changed": that option isn't there any more. "hidden": the event is a
+   *  draft (again). */
+  addRedemption(row: { eventId: string; discordId: string; optionId: string }): Promise<"ok" | "already" | "changed" | "hidden">;
+  redemption(id: string): Promise<Redemption | null>;
+  usesOf(redemptionId: string): Promise<GrantUse[]>;
+  /** One conditional update, active -> cancelled. False when it wasn't active. */
+  cancelRedemption(id: string, by: string, at: string): Promise<boolean>;
+  /** The member's store lock (store_locks), shared with item uses: "busy" while another request holds it. */
+  lock(discordId: string, requestId: string): Promise<"ok" | "busy">;
+  unlock(discordId: string, requestId: string): Promise<void>;
+};
+export class RedemptionsUnavailable extends Error {}
+
+export type ErrCode = "bad" | "invalid" | "not_found" | "locked" | "not_open" | "already" | "changed" | "has_uses" | "busy";
+export type Fail = { ok: false; code: ErrCode; error: string; errors?: string[] };
+export function httpStatus(code: ErrCode): number {
+  if (code === "bad" || code === "invalid") return 400;
+  return code === "not_found" ? 404 : 409;
+}
+const fail = (code: ErrCode, error: string, errors?: string[]): Fail => ({ ok: false, code, error, ...(errors ? { errors } : {}) });
+const invalid = (errors: string[]): Fail => fail("invalid", errors[0], errors);
+
+export const isId = (x: unknown): x is string => typeof x === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
+
+export const LOCKED_TEXT = "Someone has already redeemed, so the options and the two cap switches can't change. The title and dates still can.";
+/** Also what a member is told about a draft: nothing may give away that it exists. */
+export const NO_EVENT_TEXT = "That event doesn't exist any more. Reload the page.";
+const noEvent = () => fail("not_found", NO_EVENT_TEXT);
+const badRequest = () => fail("bad", "That request wasn't understood.");
+
+// ---------- option names ----------
+
+/** "Option A", "Option B", ...: the name an option at position n gets when it has none. */
+export const optionLetter = (n: number): string => `Option ${String.fromCharCode(65 + n)}`;
+
+/** The name for an added option: the first letter none of the others is using (an unnamed one uses its position's). */
+export function nextOptionLabel(labels: readonly string[]): string {
+  const used = new Set(labels.map((l, n) => (l.trim() || optionLetter(n)).toLowerCase()));
+  let n = 0;
+  while (used.has(optionLetter(n).toLowerCase())) n++;
+  return optionLetter(n);
+}
+
+// ---------- checking what the editor sent ----------
+
+const record = (x: unknown): Record<string, unknown> => (x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, unknown>) : {});
+
+/** An ISO time that says its time zone (one without would be read in the server's), or null. */
+function isoTime(x: unknown): string | null {
+  if (typeof x !== "string" || !/^\d{4}-\d\d-\d\dT.*(Z|[+-]\d\d:?\d\d)$/i.test(x)) return null;
+  const t = Date.parse(x);
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
+}
+
+type Checked<T> = { ok: true; value: T } | { ok: false; errors: string[] };
+
+/** The title and the three times. */
+export function cleanHeader(raw: unknown): Checked<Pick<EventFields, "title" | "opensAt" | "closesAt" | "useBy">> {
+  const r = record(raw), errors: string[] = [];
+  const title = typeof r.title === "string" ? r.title.trim() : "";
+  if (!title) errors.push("Give the event a title.");
+  else if (title.length > TITLE_MAX) errors.push(`The title is too long (${TITLE_MAX} characters at most).`);
+  const opensAt = isoTime(r.opensAt), closesAt = isoTime(r.closesAt);
+  if (!opensAt) errors.push("Set when picking opens.");
+  if (!closesAt) errors.push("Set when picking closes.");
+  if (opensAt && closesAt && Date.parse(closesAt) <= Date.parse(opensAt)) errors.push("Picking has to close after it opens.");
+  let useBy: string | null = null;
+  if (r.useBy != null && r.useBy !== "") {
+    useBy = isoTime(r.useBy);
+    if (!useBy) errors.push("The use-by date wasn't understood.");
+    else if (closesAt && Date.parse(useBy) < Date.parse(closesAt)) errors.push("The use-by date can't be before picking closes.");
+  }
+  return errors.length || !opensAt || !closesAt ? { ok: false, errors } : { ok: true, value: { title, opensAt, closesAt, useBy } };
+}
+
+/** The options and their items. Names come from the catalog, never from the request (a custom item is named by its text). */
+export function cleanOptions(raw: unknown): Checked<CleanOption[]> {
+  if (!Array.isArray(raw) || raw.length === 0) return { ok: false, errors: ["Add at least one option."] };
+  if (raw.length > OPTIONS_MAX) return { ok: false, errors: [`An event has ${OPTIONS_MAX} options at most.`] };
+  const errors: string[] = [], out: CleanOption[] = [], labels = new Set<string>();
+  raw.forEach((o, n) => {
+    const r = record(o), fallback = optionLetter(n);
+    const label = (typeof r.label === "string" ? r.label.trim() : "") || fallback;
+    if (label.length > LABEL_MAX) errors.push(`${fallback}'s name is too long (${LABEL_MAX} characters at most).`);
+    if (labels.has(label.toLowerCase())) errors.push(`Two options are called "${label}".`);
+    labels.add(label.toLowerCase());
+    const list = Array.isArray(r.items) ? r.items : [];
+    if (!list.length) errors.push(`${label} has no items.`);
+    if (list.length > ITEMS_MAX) errors.push(`${label} has too many items (${ITEMS_MAX} at most).`);
+    const items: CleanItem[] = [], seen = new Set<string>();
+    for (const x of list.slice(0, ITEMS_MAX)) {
+      const i = record(x);
+      if (!isGrantKey(i.grantKey)) { errors.push(`${label}: pick an item on every row.`); continue; }
+      const key = i.grantKey;
+      const text = key === CUSTOM_KEY && typeof i.text === "string" ? i.text.trim() : "";
+      if (key === CUSTOM_KEY && !text) { errors.push(`${label}: write what the custom item is.`); continue; }
+      if (text.length > CUSTOM_TEXT_MAX) { errors.push(`${label}: the custom text is too long (${CUSTOM_TEXT_MAX} characters at most).`); continue; }
+      const name = grantLabel(key, text);
+      const same = `${key}\n${text.toLowerCase()}`;
+      if (seen.has(same)) errors.push(`${label} lists ${name} twice: put it on one row.`);
+      seen.add(same);
+      const qty = Number(i.qty);
+      if (!Number.isInteger(qty) || qty < 1 || qty > QTY_MAX) { errors.push(`${label}: ${name} needs a quantity from 1 to ${QTY_MAX}.`); continue; }
+      items.push({ grantKey: key, label: name, qty, special: specialOf(key, text) });
+    }
+    out.push({ label, items });
+  });
+  return errors.length ? { ok: false, errors } : { ok: true, value: out };
+}
+
+/** Do the options offer the same things (names, items, quantities, custom texts, in the same order)? */
+export function sameOptions(saved: RedemptionOption[], next: CleanOption[]): boolean {
+  const shape = (os: { label: string; items: { grantKey: string; qty: number; special: SpecialDef | null }[] }[]) =>
+    JSON.stringify(os.map((o) => [o.label, o.items.map((i) => [i.grantKey, i.qty, i.special?.kind === "custom" ? i.special.text : ""])]));
+  return shape(saved) === shape(next);
+}
+
+// ---------- events (admins; the caller has checked that) ----------
+
+export type EventDone = { ok: true; id: string };
+
+/** A new event is a draft: members don't see it until publishEvent. */
+export async function createEvent(db: RedemptionDb, raw: unknown, by: string): Promise<EventDone | Fail> {
+  const r = record(raw), head = cleanHeader(r), options = cleanOptions(r.options);
+  if (!head.ok || !options.ok) return invalid([...(head.ok ? [] : head.errors), ...(options.ok ? [] : options.errors)]);
+  const saved = await db.saveEvent(null, { ...head.value, countLimits: r.countLimits === true, applyRatingCaps: r.applyRatingCaps === true }, options.value, by);
+  return saved.status === "ok" ? { ok: true, id: saved.id } : fail("bad", "The event couldn't be saved.");
+}
+
+/** The title and dates can always change. `options` and the two switches may be left out (kept as they are); once anyone has picked they
+ *  can't change at all. */
+export async function updateEvent(db: RedemptionDb, eventId: unknown, raw: unknown, by: string): Promise<EventDone | Fail> {
+  if (!isId(eventId)) return badRequest();
+  const current = await db.event(eventId);
+  if (!current) return noEvent();
+  const r = record(raw), head = cleanHeader(r);
+  const options = r.options === undefined ? null : cleanOptions(r.options);
+  if (!head.ok || (options && !options.ok)) return invalid([...(head.ok ? [] : head.errors), ...(options && !options.ok ? options.errors : [])]);
+  const flag = (x: unknown, was: boolean) => (typeof x === "boolean" ? x : was);
+  const fields: EventFields = { ...head.value, countLimits: flag(r.countLimits, current.countLimits), applyRatingCaps: flag(r.applyRatingCaps, current.applyRatingCaps) };
+  // unchanged options aren't rewritten: their ids stay, so a member who is about to confirm isn't turned away
+  const changed = options?.ok && !sameOptions(current.options, options.value) ? options.value : null;
+  const capsChanged = fields.countLimits !== current.countLimits || fields.applyRatingCaps !== current.applyRatingCaps;
+  if ((changed || capsChanged) && (await db.hasRedemption(eventId))) return fail("locked", LOCKED_TEXT);
+  const saved = await db.saveEvent(eventId, fields, changed, by);
+  if (saved.status === "locked") return fail("locked", LOCKED_TEXT);
+  if (saved.status === "not_found") return noEvent();
+  return { ok: true, id: saved.id };
+}
+
+export type PublishDone = { ok: true; id: string; title: string };
+
+/** Makes a draft live: members see it from now (and can pick once it opens). The admin page's "Publish now" and, later, the bot's
+ *  /redemptionupdate both come here. */
+export async function publishEvent(db: RedemptionDb, now: Date, input: { eventId: unknown; by: string }): Promise<PublishDone | Fail> {
+  if (!isId(input.eventId)) return badRequest();
+  const event = await db.event(input.eventId);
+  if (!event) return noEvent();
+  const already = () => fail("already", `${event.title} is already live.`);
+  if (isPublished(event)) return already();
+  return (await db.publishEvent(event.id, input.by, now.toISOString())) ? { ok: true, id: event.id, title: event.title } : already();
+}
+
+/** Hides a live event again, only while nobody has picked from it. */
+export async function unpublishEvent(db: RedemptionDb, input: { eventId: unknown }): Promise<PublishDone | Fail> {
+  if (!isId(input.eventId)) return badRequest();
+  const event = await db.event(input.eventId);
+  if (!event) return noEvent();
+  if (!isPublished(event)) return fail("already", `${event.title} is already a draft.`);
+  const done = await db.unpublishEvent(event.id);
+  if (done === "not_found") return noEvent();
+  if (done === "redeemed") return fail("locked", "Someone has already redeemed, so this event can't go back to a draft.");
+  return { ok: true, id: event.id, title: event.title };
+}
+
+// ---------- picking (members) ----------
+
+export type RedeemDone = { ok: true; title: string; option: string };
+
+/** A member picks one option of an open event. Final: only an admin can cancel it. `discordId` comes from the session, never the request. */
+export async function redeem(db: RedemptionDb, now: Date, input: { discordId: string; eventId: unknown; optionId: unknown }): Promise<RedeemDone | Fail> {
+  const { discordId, eventId, optionId } = input;
+  if (!isId(eventId) || !isId(optionId)) return badRequest();
+  const event = await db.event(eventId);
+  // a draft answers exactly like an event that isn't there, before anything else is looked at
+  if (!event || !isPublished(event)) return noEvent();
+  const mine = await db.activeRedemption(eventId, discordId);
+  const already = (label?: string) => fail("already", label ? `You already picked ${label} for ${event.title}.` : `You already picked for ${event.title}.`);
+  if (mine) return already(event.options.find((o) => o.id === mine.optionId)?.label);
+  const phase = eventPhase(event, now);
+  if (phase !== "open") return fail("not_open", phase === "upcoming" ? "Picking hasn't opened yet." : "Picking has closed.");
+  const option = event.options.find((o) => o.id === optionId);
+  const gone = () => fail("changed", "The options changed. Reload the page and pick again.");
+  if (!option) return gone();
+  const added = await db.addRedemption({ eventId, discordId, optionId });
+  if (added === "already") return already();
+  if (added === "changed") return gone();
+  if (added === "hidden") return noEvent();
+  return { ok: true, title: event.title, option: option.label };
+}
+
+// ---------- cancelling a pick (admins) ----------
+
+export type CancelDone = { ok: true };
+
+/** Frees the member to pick again (while the event is open). Refused while anything from the pick is used or waiting for an admin. */
+export async function cancelRedemption(db: RedemptionDb, now: Date, input: { redemptionId: unknown; by: string; requestId: string }): Promise<CancelDone | Fail> {
+  if (!isId(input.redemptionId)) return badRequest();
+  const found = await db.redemption(input.redemptionId);
+  if (!found) return fail("not_found", "That pick doesn't exist. Reload the page.");
+  const done = () => fail("already", "That pick was already cancelled.");
+  if (found.status !== "active") return done();
+  // the member's lock, which using an item also takes: nothing can be spent between the check and the cancel
+  if ((await db.lock(found.discordUserId, input.requestId)) !== "ok") return fail("busy", "That member has a request going through. Try again in a minute.");
+  try {
+    if ((await db.usesOf(found.id)).some((u) => countsAsGrantUse(u.status))) return fail("has_uses", "Items from this pick have been used or are waiting for an admin. Cancel those uses first.");
+    return (await db.cancelRedemption(found.id, input.by, now.toISOString())) ? { ok: true } : done();
+  } finally {
+    await db.unlock(found.discordUserId, input.requestId);
+  }
+}

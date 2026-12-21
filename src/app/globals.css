@@ -2241,3 +2241,32 @@ h3 { font-weight: 700; letter-spacing: 0.01em; line-height: 1.1; font-size: 1.4r
 h1, h2:not(.player-name), .league-title h1, .brand, .league-nav a, .league-tools a, .league-menu-btn, .league-menu a, .league-menu-h,
 .league-sub .ls-season, .team-dir h3, .tt-name, .box-team, .pr-team-name {
   font-family: var(--holiday) !important; font-weight: 400 !important; letter-spacing: 0.01em !important; }
+
+/* ---------- holiday redemptions (/redeem and admin/redemptions) ---------- */
+.league-page .panel h3.rd-h { margin: 0 0 10px; }
+.league-page .panel h4.rd-h4 { margin: 20px 0 8px; }
+.rd-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; margin-top: 12px; }
+.rd-card { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line); border-radius: var(--radius-panel); padding: 14px; }
+.league-page .panel .rd-card h4 { margin: 0; }
+.rd-card .btn { margin-top: auto; }
+.rd-items { list-style: none; margin: 0; padding: 0; }
+.rd-items li { display: flex; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+.rd-n { font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 2.6em; text-align: right; }
+.rd-does { display: block; }
+.rd-summary { padding-left: 18px; margin: 8px 0 12px; }
+.rd-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.rd-fields { border: 0; padding: 0; margin: 12px 0; min-width: 0; }
+.rd-fields:disabled { opacity: 0.75; }
+.rd-check { display: flex; gap: 10px; align-items: center; min-height: 48px; }
+.admin-panel .rd-editor input:not([type="checkbox"]), .admin-panel .rd-editor select { min-height: 48px; }
+.admin-panel .rd-check input { width: 20px; height: 20px; min-height: 0; accent-color: var(--field); }
+.rd-option-edit { border-top: 1px solid var(--line); padding: 10px 0 14px; }
+/* item, quantity and remove stay on one line, phone included; a custom item's text and a grant's description go underneath */
+.rd-item-row { display: grid; grid-template-columns: minmax(0, 320px) 3.5em 48px; gap: 8px; align-items: center; margin: 0 0 10px; }
+.admin-panel .rd-item-row select, .admin-panel .rd-item-row input { width: 100%; min-width: 0; }
+.rd-item-row .rd-remove { padding: 0; min-height: 48px; font-size: 1.3rem; }
+.rd-item-row .rd-custom, .rd-desc { grid-column: 1 / -1; }
+.admin-panel .rd-wide { flex: 1 1 100%; }
+.admin-panel .rd-wide input { flex: 1; min-width: 0; max-width: 420px; }
+.rd-confirm { text-align: left; min-width: 220px; white-space: normal; }
+.rd-confirm p { margin: 0 0 6px; }

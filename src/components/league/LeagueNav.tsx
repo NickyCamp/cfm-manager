@@ -50,6 +50,7 @@ function useActive(slug: string) {
     if (!seg) return path === base;
     if (seg === "scores") return path.startsWith(`${base}/scores`) || path.startsWith(`${base}/games`);
     if (seg === "teams") return path.startsWith(`${base}/teams`) || path.startsWith(`${base}/players/`);
+    if (seg === "store") return path === `${base}/store` || path === `${base}/redeem`; // /redeem is reached from the store
     if (seg === "players") return path === `${base}/players`;
     if (seg === "admin") return path === `${base}/admin`;
     return path === `${base}/${seg}` || path.startsWith(`${base}/${seg}/`);

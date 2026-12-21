@@ -1,0 +1,167 @@
+// The redemption tables (migration 0024). Service role only. Until the migration has been run, every call throws RedemptionsUnavailable
+// with one logged line, and the pages say redemptions aren't switched on.
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { supabaseAdmin } from "@/lib/supabase/server";
+import { StoreUnavailable } from "@/lib/store/actions";
+import { siteDb } from "@/lib/store/siteDb";
+import { RedemptionsUnavailable, type RedemptionDb } from "./actions";
+import type { GrantUse, GrantUseStatus, Redemption, RedemptionEvent, SpecialDef } from "./types";
+
+export const NOT_READY = "Redemptions aren't switched on yet (a database update hasn't been applied). Tell the site's owner.";
+
+type DbError = { code?: string; message?: string };
+/** A missing table or function, by Postgres' or PostgREST's code alone (a message about a missing column reads much the same). */
+export const isMissing = (e: DbError | null | undefined): boolean => ["42P01", "PGRST205", "42883", "PGRST202"].includes(e?.code ?? "");
+
+const said = new Set<string>();
+function unavailable(what: string, error: DbError): never {
+  const line = `redemptions: ${what}: ${error.message || error.code}`;
+  if (!said.has(line)) { said.add(line); console.error(line); }
+  throw new RedemptionsUnavailable(isMissing(error) ? NOT_READY : `Couldn't read the database (${what}). Try again in a minute.`);
+}
+
+type Client = () => SupabaseClient;
+type Row = Record<string, unknown>;
+
+/** Every row of a query, a page of 1,000 at a time (Supabase returns no more). `page` must order on something unique. */
+async function allRows(what: string, page: (from: number, to: number) => PromiseLike<{ data: unknown; error: DbError | null }>): Promise<Row[]> {
+  const out: Row[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await page(from, from + 999);
+    if (error) return unavailable(what, error);
+    const rows = (data || []) as Row[];
+    out.push(...rows);
+    if (rows.length < 1000) return out;
+  }
+}
+
+const iso = (x: unknown) => new Date(String(x)).toISOString();
+const isoOrNull = (x: unknown) => (x == null ? null : iso(x));
+const EVENT_COLS = "id, title, opens_at, closes_at, use_by, count_limits, apply_rating_caps, published_at, redemption_options(id, position, label, redemption_option_items(id, position, grant_key, label, qty, special))";
+const byPosition = (a: Row, b: Row) => Number(a.position) - Number(b.position);
+
+export function eventOf(r: Row): RedemptionEvent {
+  return {
+    id: String(r.id), title: String(r.title), opensAt: iso(r.opens_at), closesAt: iso(r.closes_at), useBy: isoOrNull(r.use_by),
+    countLimits: Boolean(r.count_limits), applyRatingCaps: Boolean(r.apply_rating_caps), publishedAt: isoOrNull(r.published_at),
+    options: [...((r.redemption_options as Row[] | null) || [])].sort(byPosition).map((o) => ({
+      id: String(o.id), label: String(o.label),
+      items: [...((o.redemption_option_items as Row[] | null) || [])].sort(byPosition).map((i) => ({
+        id: String(i.id), grantKey: String(i.grant_key), label: String(i.label), qty: Number(i.qty), special: (i.special as SpecialDef | null) ?? null,
+      })),
+    })),
+  };
+}
+
+const REDEMPTION_COLS = "id, event_id, discord_user_id, option_id, status, redeemed_at";
+const redemptionOf = (r: Row): Redemption => ({
+  id: String(r.id), eventId: String(r.event_id), discordUserId: String(r.discord_user_id), optionId: String(r.option_id),
+  status: r.status === "cancelled" ? "cancelled" : "active", redeemedAt: iso(r.redeemed_at),
+});
+
+const USE_COLS = "redemption_id, option_item_id, qty, status";
+const useOf = (r: Row): GrantUse => ({ redemptionId: String(r.redemption_id), optionItemId: String(r.option_item_id), qty: Number(r.qty), status: r.status as GrantUseStatus });
+
+/** A league's events with their options and items, the latest to open first. `publishedOnly`: what members may see (no drafts). */
+export async function loadEvents(leagueId: string, o: { publishedOnly?: boolean } = {}, client: Client = supabaseAdmin): Promise<RedemptionEvent[]> {
+  const rows = await allRows("the events", (from, to) => {
+    let q = client().from("redemption_events").select(EVENT_COLS).eq("league_id", leagueId);
+    if (o.publishedOnly) q = q.not("published_at", "is", null);
+    return q.order("opens_at", { ascending: false }).order("id").range(from, to);
+  });
+  return rows.map(eventOf);
+}
+
+/** The league's picks, oldest first; `discordId`: one member's only. */
+export async function loadRedemptions(leagueId: string, discordId?: string, client: Client = supabaseAdmin): Promise<Redemption[]> {
+  const rows = await allRows("the picks", (from, to) => {
+    let q = client().from("redemptions").select(REDEMPTION_COLS).eq("league_id", leagueId);
+    if (discordId) q = q.eq("discord_user_id", discordId);
+    return q.order("redeemed_at").order("id").range(from, to);
+  });
+  return rows.map(redemptionOf);
+}
+
+/** One member's uses of granted items. */
+export async function loadMemberGrantUses(leagueId: string, discordId: string, client: Client = supabaseAdmin): Promise<GrantUse[]> {
+  const rows = await allRows("your uses", (from, to) => client().from("redemption_uses").select(USE_COLS).eq("league_id", leagueId).eq("discord_user_id", discordId)
+    .order("used_at").order("message_id").range(from, to));
+  return rows.map(useOf);
+}
+
+export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): RedemptionDb {
+  const db = client;
+  /** The store's member lock; its "not ready" is ours. */
+  const locked = async <T>(work: () => Promise<T>): Promise<T> => {
+    try { return await work(); } catch (e) { if (e instanceof StoreUnavailable) throw new RedemptionsUnavailable(e.message); throw e; }
+  };
+  return {
+    async event(eventId) {
+      const { data, error } = await db().from("redemption_events").select(EVENT_COLS).eq("league_id", leagueId).eq("id", eventId).maybeSingle();
+      if (error) return unavailable("the event", error);
+      return data ? eventOf(data as unknown as Row) : null;
+    },
+    async hasRedemption(eventId) {
+      const { count, error } = await db().from("redemptions").select("id", { head: true, count: "exact" }).eq("league_id", leagueId).eq("event_id", eventId);
+      // a count that didn't come back must not read as "nobody picked"
+      if (error || count == null) return unavailable("looking for picks", error ?? { message: "no count" });
+      return count > 0;
+    },
+    async saveEvent(eventId, f, options, by) {
+      const { data, error } = await db().rpc("redemption_save_event", {
+        p_league: leagueId, p_event: eventId, p_title: f.title, p_opens: f.opensAt, p_closes: f.closesAt, p_use_by: f.useBy,
+        p_count_limits: f.countLimits, p_apply_rating_caps: f.applyRatingCaps, p_created_by: by,
+        p_options: options && options.map((o) => ({ label: o.label, items: o.items.map((i) => ({ grant_key: i.grantKey, label: i.label, qty: i.qty, special: i.special })) })),
+      });
+      if (error) return unavailable("saving the event", error);
+      const r = (data || {}) as { status?: string; id?: string };
+      if (r.status === "ok" && r.id) return { status: "ok", id: r.id };
+      if (r.status === "locked" || r.status === "not_found") return { status: r.status };
+      return unavailable("saving the event", { message: "an unexpected answer" });
+    },
+    async publishEvent(eventId, by, at) {
+      const { data, error } = await db().from("redemption_events").update({ published_at: at, published_by: by })
+        .eq("league_id", leagueId).eq("id", eventId).is("published_at", null).select("id");
+      if (error) return unavailable("publishing the event", error);
+      return (data?.length ?? 0) === 1;
+    },
+    async unpublishEvent(eventId) {
+      const { data, error } = await db().rpc("redemption_unpublish_event", { p_league: leagueId, p_event: eventId });
+      if (error) return unavailable("hiding the event", error);
+      if (data === "ok" || data === "redeemed" || data === "not_found") return data;
+      return unavailable("hiding the event", { message: "an unexpected answer" });
+    },
+    async activeRedemption(eventId, discordId) {
+      const { data, error } = await db().from("redemptions").select(REDEMPTION_COLS)
+        .eq("league_id", leagueId).eq("event_id", eventId).eq("discord_user_id", discordId).eq("status", "active").maybeSingle();
+      if (error) return unavailable("your pick", error);
+      return data ? redemptionOf(data as Row) : null;
+    },
+    async addRedemption({ eventId, discordId, optionId }) {
+      const { error } = await db().from("redemptions").insert({ league_id: leagueId, event_id: eventId, discord_user_id: discordId, option_id: optionId });
+      if (!error) return "ok";
+      if (error.code === "23505") return "already"; // redemptions_one_active
+      if (error.code === "23503") return "changed"; // the option (or event) was replaced a moment ago
+      if (error.code === "RD001") return "hidden"; // redemptions_need_published: it went back to draft a moment ago
+      return unavailable("saving your pick", error);
+    },
+    async redemption(id) {
+      const { data, error } = await db().from("redemptions").select(REDEMPTION_COLS).eq("league_id", leagueId).eq("id", id).maybeSingle();
+      if (error) return unavailable("the pick", error);
+      return data ? redemptionOf(data as Row) : null;
+    },
+    async usesOf(redemptionId) {
+      const rows = await allRows("the pick's uses", (from, to) => db().from("redemption_uses").select(USE_COLS)
+        .eq("league_id", leagueId).eq("redemption_id", redemptionId).order("used_at").order("message_id").range(from, to));
+      return rows.map(useOf);
+    },
+    async cancelRedemption(id, by, at) {
+      const { data, error } = await db().from("redemptions").update({ status: "cancelled", cancelled_by: by, cancelled_at: at })
+        .eq("league_id", leagueId).eq("id", id).eq("status", "active").select("id");
+      if (error) return unavailable("cancelling the pick", error);
+      return (data?.length ?? 0) === 1;
+    },
+    lock: (discordId, requestId) => locked(() => siteDb(leagueId, client).lock(discordId, requestId)),
+    unlock: (discordId, requestId) => locked(() => siteDb(leagueId, client).unlock(discordId, requestId)),
+  };
+}
