@@ -122,8 +122,9 @@ export const redeemLink = cache(async (slug: string): Promise<"open" | "held" | 
     const lg = await leagueBySlug(slug);
     if (!lg) return null;
     const now = new Date();
-    // only events that have opened and whose items haven't expired can matter; usually none, and then nothing is asked about the member
-    const events = (await loadEvents(lg.id, { publishedOnly: true })).filter((e) => eventPhase(e, now) !== "upcoming" && !isExpired(e.useBy, now));
+    // only events whose items haven't expired can matter (an upcoming one too: its window may have been moved after members picked);
+    // usually none, and then nothing is asked about the member
+    const events = (await loadEvents(lg.id, { publishedOnly: true })).filter((e) => !isExpired(e.useBy, now));
     if (!events.length) return null;
     const who = await whoMayRedeem(slug);
     if (!who.ok) return null;
