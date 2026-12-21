@@ -1497,7 +1497,7 @@ function playersEmbed(v: PlayersView, url: Url, footer: Footer, image?: string):
     const best = [...r.groups].sort((a, b) => a.rank - b.rank).slice(0, 2), worst = [...r.groups].sort((a, b) => b.rank - a.rank)[0];
     lines.push(`**Roster rank: #${r.rank} of ${r.of}** · best ${best.map((x) => `${x.g.name} #${x.rank}`).join(", ")} · weakest ${worst.g.name} #${worst.rank}`);
   } else if (v.league) {
-    lines.push(`${v.sort?.dir === "asc" ? "Bottom" : "Top"} ${v.sections[0].players.length} of ${v.league.total} rostered players by ${v.sort!.label}.`);
+    lines.push(`${v.sort?.key === "height" ? (v.sort.dir === "asc" ? "Shortest" : "Tallest") : v.sort?.dir === "asc" ? "Bottom" : "Top"} ${v.sections[0].players.length} of ${v.league.total} rostered players by ${v.sort!.label}.`);
   }
   if (!image) {
     // Plain list (no picture).
