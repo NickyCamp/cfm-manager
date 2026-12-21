@@ -84,13 +84,14 @@ export function resolveStatCat(raw: unknown, cats: StatCat[] = STAT_CATS): StatC
 
 export type StatRow = { rank: number; player: Player | undefined; team: number; value: string; raw: number; detail?: string };
 
-/** The top `limit` for one category, optionally one team's players only. Ties share a rank. */
-export function statLeaders(d: LeagueData, cat: StatCat, teamId?: number, limit = 10): { rows: StatRow[]; total: number } {
+/** The top `limit` for one category, optionally one team's players and/or players now at one of `positions`. Ties share a rank. */
+export function statLeaders(d: LeagueData, cat: StatCat, teamId?: number, limit = 10, positions?: string[]): { rows: StatRow[]; total: number } {
   const totals = seasonTotals(d);
   const games = Math.max(1, ...[...totals.values()].map((t) => t.gp));
   const ps = new Map(d.players.map((p) => [p.id, p]));
   const list = [...totals.entries()]
-    .filter(([, t]) => (teamId == null || t.team === teamId) && cat.value(t) > 0 && (!cat.qualifies || cat.qualifies(t, games)))
+    .filter(([id, t]) => (teamId == null || t.team === teamId) && (!positions || positions.includes(ps.get(id)?.pos ?? ""))
+      && cat.value(t) > 0 && (!cat.qualifies || cat.qualifies(t, games)))
     .map(([id, t]) => ({ id, t, v: cat.value(t) }))
     .sort((a, b) => b.v - a.v);
   const rows: StatRow[] = [];

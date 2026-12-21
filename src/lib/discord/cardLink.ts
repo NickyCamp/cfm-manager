@@ -40,10 +40,14 @@ export function matchupImageUrl(base: string, slug: string, gameId: number, v?: 
   return `${base}/api/discord/matchup?l=${encodeURIComponent(slug)}&g=${gameId}&e=${exp}&s=${sig(slug, key, exp)}${ver(`${MATCHUP_RENDER}|${v ?? ""}`)}`;
 }
 
-/** The /stats chart: a category, league-wide or one team. */
-export function statsImageUrl(base: string, slug: string, cat: string, teamId?: number, byTeam = false, v?: string) {
-  const exp = expiry(), key = `s${cat}-${teamId ?? ""}${byTeam ? "-T" : ""}`;
-  return `${base}/api/discord/stats?l=${encodeURIComponent(slug)}&c=${cat}${teamId != null ? `&t=${teamId}` : ""}${byTeam ? "&b=t" : ""}&e=${exp}&s=${sig(slug, key, exp)}${ver(v)}`;
+/** What a /stats link signs. Without a position group it is the same as before groups existed, so older links still work. */
+export const statsLinkKey = (cat: string, teamId?: number, byTeam = false, group?: string) =>
+  `s${cat}-${teamId ?? ""}${byTeam ? "-T" : ""}${group ? `-g${group}` : ""}`;
+
+/** The /stats chart: a category, league-wide or one team, optionally one position group (its key). */
+export function statsImageUrl(base: string, slug: string, cat: string, teamId?: number, byTeam = false, v?: string, group?: string) {
+  const exp = expiry(), key = statsLinkKey(cat, teamId, byTeam, group);
+  return `${base}/api/discord/stats?l=${encodeURIComponent(slug)}&c=${cat}${teamId != null ? `&t=${teamId}` : ""}${byTeam ? "&b=t" : ""}${group ? `&g=${encodeURIComponent(group)}` : ""}&e=${exp}&s=${sig(slug, key, exp)}${ver(v)}`;
 }
 
 /** key: the player id, or the pack's ids joined with "-". */

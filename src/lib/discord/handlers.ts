@@ -1041,7 +1041,8 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       const v = opt(i, "team");
       const t = v != null && v !== "" ? findTeam(d, v) : undefined;
       if (v != null && v !== "" && !t) return reply("No team by that name.");
-      return statsPictureCmd(lg, d, cat, t, opt(i, "by") === "teams", url, footer, base);
+      const by = opt(i, "by"); // "teams", a position group's key, or players (anything else)
+      return statsPictureCmd(lg, d, cat, t, by === "teams", url, footer, base, DISCORD_POS_GROUPS.find((g) => g.key === by));
     }
     case "standings": return standingsCmd(lg, d, url, footer, base);
     case "playoffs": return playoffsCmd(lg, d, url, footer, base);
@@ -1703,11 +1704,11 @@ async function playerCmd(lg: LinkedLeague, d: LeagueData, p: Player, url: Url, f
   }] };
 }
 
-/** /stats: the league's (or one team's) leaders, or every team ranked (by:Teams, 2026-11-22; the team box just highlights that team). */
-async function statsPictureCmd(lg: LinkedLeague, d: LeagueData, cat: StatCat, t: Team | undefined, byTeam: boolean, url: Url, footer: Footer, base: string): Promise<Message> {
-  const file = await drawPng(() => (byTeam ? renderTeamStats(d, cat, t, lg.name) : renderStats(d, cat, t, lg.name)), "stats.png");
-  const link = () => statsImageUrl(base, lg.slug, cat.key, t?.id, byTeam, d.pulledAt);
-  const title = byTeam ? `Team leaders: ${cat.label}` : `${t ? `${t.city} ${t.name}` : "League"} leaders: ${cat.label}`;
+/** /stats: the league's (or one team's) leaders, optionally one position group's, or every team ranked (by:Teams, 2026-11-22; the team box just highlights that team). */
+async function statsPictureCmd(lg: LinkedLeague, d: LeagueData, cat: StatCat, t: Team | undefined, byTeam: boolean, url: Url, footer: Footer, base: string, group?: DiscordPosGroup): Promise<Message> {
+  const file = await drawPng(() => (byTeam ? renderTeamStats(d, cat, t, lg.name) : renderStats(d, cat, t, lg.name, group)), "stats.png");
+  const link = () => statsImageUrl(base, lg.slug, cat.key, t?.id, byTeam, d.pulledAt, group?.key);
+  const title = byTeam ? `Team leaders: ${cat.label}` : `${t ? `${t.city} ${t.name}` : "League"}${group ? ` ${group.name}` : ""} leaders: ${cat.label}`;
   return { file, embeds: [{ title, url: url("/leaders"), color: t ? hexColor(t.primary) : BRAND, footer, image: { url: attached(file, link) } }] };
 }
 

@@ -4,14 +4,15 @@ import { ImageResponse } from "next/og";
 import type { LeagueData, Team } from "../league/types";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
+import type { DiscordPosGroup } from "./posGroups";
 import { statLeaders, teamStatLeaders, type StatCat } from "./stats";
 
 const W = 1000, ROW = 66;
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
 const MEDAL = ["#ffd54a", "#d7deea", "#d08a4a"]; // gold, silver, bronze rank chips
 
-export async function renderStats(d: LeagueData, cat: StatCat, team: Team | undefined, leagueName: string) {
-  const { rows, total } = statLeaders(d, cat, team?.id);
+export async function renderStats(d: LeagueData, cat: StatCat, team: Team | undefined, leagueName: string, group?: DiscordPosGroup) {
+  const { rows, total } = statLeaders(d, cat, team?.id, 10, group?.positions);
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   const used = [...new Set(rows.map((r) => r.team))].map((id) => teams.get(id)).filter((t): t is Team => Boolean(t));
   if (team && !used.includes(team)) used.push(team);
@@ -25,7 +26,7 @@ export async function renderStats(d: LeagueData, cat: StatCat, team: Team | unde
         backgroundImage: team ? `linear-gradient(90deg, ${team.primary}66, ${PANEL} 55%)` : `linear-gradient(90deg, #6d4dff33, ${PANEL} 55%)` }}>
         {team && <Badge t={team} logo={logos.get(team.id)} size={78} />}
         <div style={{ display: "flex", flexDirection: "column" }}>
-          <span style={{ fontSize: 22, fontWeight: 700, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>{team ? `${team.city} ${team.name} leaders` : `${leagueName} leaders`}</span>
+          <span style={{ fontSize: 22, fontWeight: 700, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>{`${team ? `${team.city} ${team.name}` : leagueName}${group ? ` ${group.name}` : ""} leaders`}</span>
           <span style={{ fontSize: 50, fontWeight: 800, lineHeight: 1, textTransform: "uppercase" }}>{cat.label}</span>
         </div>
       </div>
