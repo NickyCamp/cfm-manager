@@ -29,7 +29,7 @@ export default async function ActivityAdminPage({ params }: Props) {
         <p className="muted" style={{ maxWidth: "75ch" }}>
           Fix activity tracking when the league changes: a team&apos;s new user, a team that was a CPU, one game&apos;s count, or past seasons.
           Every change is logged, posted in #activity-tracker-week, and the counts and charts are redone right away.{" "}
-          <Link href={`/l/${slug}/admin`}>Back to Admin</Link>
+          <Link href={`/l/${slug}/admin?tab=more`}>Back to Admin</Link>
         </p>
         {data ? <ActivityAdmin slug={slug} data={data} /> : <p className="muted">Activity tracking isn&apos;t set up yet: an admin runs <code>/activitychannels</code> in the league&apos;s Discord first.</p>}
       </div>

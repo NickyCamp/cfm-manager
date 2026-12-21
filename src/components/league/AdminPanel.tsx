@@ -1,7 +1,8 @@
 "use client";
-// The league admin panel's forms (/l/<slug>/admin). Each one posts to /api/leagues/<slug>/admin.
-import { useRouter } from "next/navigation";
-import { useState } from "react";
+// The league admin panel's forms (/l/<slug>/admin), one tab per category. Each one posts to /api/leagues/<slug>/admin.
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { TicketsSettingForm } from "@/components/league/markets/TicketsSettingForm";
 import { BOT_INVITE_URL } from "@/lib/discord/invite";
 import type { BetCaps } from "@/lib/marketStore";
@@ -38,6 +39,17 @@ function useAction(slug: string) {
   return { run, busy, note };
 }
 
+// The other admin pages, listed on the "More tools" tab: [path under /l/<slug>, name, what it's for].
+const TOOLS = [
+  ["admin/audit", "Rule audits", "Write the league\u2019s rules and see who breaks them."],
+  ["admin/amnesty", "Amnesty", "Rebuild a contract so cutting the player charges half the penalty."],
+  ["admin/activity", "Activity", "Fix activity tracking: a team\u2019s new user, a game\u2019s count or past seasons."],
+  ["admin/store", "Store queue", "Store uses waiting to be done in Madden."],
+  ["admin/api", "Agent API", "Read-only keys so AI agents and scripts can read league data."],
+  ["markets/setup", "Setup guide", "Add the Markets to your league\u2019s Discord."],
+  ["markets/activity", "Trade log", "Every bet, cancel, payout and kickoff change."],
+] as const;
+
 const pct = (x: number) => String(Math.round(x * 1000) / 10);
 const localInput = (iso: string | null) => {
   if (!iso) return "";
@@ -57,6 +69,40 @@ export function AdminPanel({ data }: { data: AdminData }) {
   const [vAt, setVAt] = useState("");
   const [gcWeek, setGcWeek] = useState("");
   const iso = (local: string) => (local ? new Date(local).toISOString() : "");
+  const owing = data.owed.filter((u) => u.net !== 0).length;
+  const tabs = [
+    ["games", "Games"],
+    ...(T ? [["payouts", owing ? `Payouts (${owing})` : "Payouts"]] : []),
+    ["markets", "Markets"],
+    ["awards", "Awards"],
+    ["discord", "Discord"],
+    ["more", "More tools"],
+  ];
+  // The tab lives in ?tab=, so a reload or router.refresh() keeps it. A missing, unknown or hidden one is Games.
+  const asked = useSearchParams().get("tab");
+  const tab = tabs.some(([k]) => k === asked) ? asked! : "games";
+  // On a phone the tab row scrolls sideways: bring a reloaded tab (Awards, Discord, More tools) into view.
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const n = nav.current, b = n?.querySelector<HTMLElement>("[aria-selected=\"true\"]");
+    if (!n || !b) return;
+    const nr = n.getBoundingClientRect(), br = b.getBoundingClientRect();
+    if (br.right > nr.right) n.scrollLeft += br.left - nr.left - 16;
+  }, []);
+  // Arrow keys, Home and End move between tabs (the ARIA tabs pattern); only the current tab is in the Tab order.
+  const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
+    const i = tabs.findIndex(([k]) => k === tab), n = tabs.length;
+    const j = e.key === "ArrowRight" ? (i + 1) % n : e.key === "ArrowLeft" ? (i - 1 + n) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
+    if (j < 0) return;
+    e.preventDefault();
+    pickTab(tabs[j][0]);
+    document.getElementById(`admin-tab-${tabs[j][0]}`)?.focus();
+  };
+  const pickTab = (k: string) => {
+    const u = new URL(window.location.href);
+    u.searchParams.set("tab", k);
+    window.history.replaceState(null, "", u); // null state: Next then updates useSearchParams
+  };
   const [aw, setAw] = useState<Record<string, string>>(Object.fromEntries(data.awards.map((a) => [a.key, a.winner ?? ""])));
   const awardRow = (a: AdminData["awards"][number]) => (
     <form key={a.key} className="admin-row" onSubmit={(e) => { e.preventDefault(); run(`aw${a.key}`, { action: "award", market: a.key, winner: aw[a.key] }); }}>
@@ -73,127 +119,158 @@ export function AdminPanel({ data }: { data: AdminData }) {
 
   return (
     <div className="admin-panel">
-      <section className="panel mk-setup">
-        <h3>Bet caps <span className="muted small">(/betcap)</span></h3>
-        {data.prize && (
-          <div className="notice">
-            <strong>Not in use right now.</strong> The league is on the weekly prize league (Option B), which has its own limits:{" "}
-            at least {data.prize.minBet.toLocaleString("en-US")} chips a bet, {data.prize.perProp ? `at most ${data.prize.perProp.toLocaleString("en-US")} on one player prop` : "no limit per player prop"},{" "}
-            {data.prize.perGame ? `at most ${data.prize.perGame.toLocaleString("en-US")} on one game` : "no limit per game"}, out of {data.prize.start.toLocaleString("en-US")} chips a week.
-            Change them in Discord with <code>/prizerules</code>. The caps below only apply to play money and Tickets (Option A).
-          </div>
-        )}
-        <form className="admin-row" onSubmit={(e) => { e.preventDefault(); run("caps", { action: "betcaps", perBet, perUser }); }}>
-          <label>Most one bet can be <input inputMode="numeric" value={perBet} onChange={(e) => setPerBet(e.target.value.replace(/\D/g, ""))} /> {T ? "Tickets" : "$"}</label>
-          <label>Most one person can bet per Madden week <input inputMode="numeric" value={perUser} onChange={(e) => setPerUser(e.target.value.replace(/\D/g, ""))} /> {T ? "Tickets" : "$"}</label>
-          <p className="hint small">0 = no cap. The weekly total resets when the league advances; cancels and cash-outs give room back.</p>
-          <button className="btn" disabled={busy === "caps"}>Save caps</button>
-        </form>
-        {note("caps")}
-      </section>
+      <nav ref={nav} className="tabs" role="tablist" aria-label="Admin sections">
+        {tabs.map(([k, label]) => (
+          <button key={k} type="button" role="tab" id={`admin-tab-${k}`} aria-controls="admin-tabpanel" aria-selected={tab === k} tabIndex={tab === k ? 0 : -1} onClick={() => pickTab(k)} onKeyDown={onTabKey}>{label}</button>
+        ))}
+      </nav>
 
-      <section className="panel mk-setup">
-        <h3>House rules <span className="muted small">(/economy)</span></h3>
-        <form className="admin-row" onSubmit={(e) => { e.preventDefault(); run("eco", { action: "economy", cut, floor, cashoutFee: fee }); }}>
-          <label>House cut of winnings <input inputMode="decimal" value={cut} onChange={(e) => setCut(e.target.value.replace(/[^\d.]/g, ""))} /> % of profit</label>
-          <label>Lowest price <input inputMode="decimal" value={floor} onChange={(e) => setFloor(e.target.value.replace(/[^\d.]/g, ""))} /> %{Number(floor) > 0 ? ` (long shots pay at most ${Math.floor(100 / Number(floor))}x)` : ""}</label>
-          <label>Futures cash-out fee <input inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value.replace(/[^\d.]/g, ""))} /> %</label>
-          <p className="hint small">Always on: nobody can bet on their own game (either team or its props), or against their own team.</p>
-          <button className="btn" disabled={busy === "eco"}>Save house rules</button>
-        </form>
-        {note("eco")}
-      </section>
-
-      <section className="panel mk-setup">
-        <h3>Currency</h3>
-        <TicketsSettingForm slug={data.slug} enabled={T} field={data.field} />
-      </section>
-
-      {T && (
-        <section className="panel mk-setup">
-          <h3>Payouts <span className="muted small">(/payouts)</span></h3>
-          <p className="muted small">Results not yet added or removed in UnbelievaBoat. Run the command in Discord, then mark it applied here (or tap Applied on the card in #previous-week-payouts).</p>
-          {data.owed.length ? (
-            <div className="tbl-wrap"><table className="tbl mk-audit">
-              <thead><tr><th scope="col">Member</th><th className="num">Net</th><th scope="col">UnbelievaBoat command</th><th scope="col">What</th><th scope="col"></th></tr></thead>
-              <tbody>{data.owed.map((u) => (
-                <tr key={u.userId}>
-                  <td>{u.name}</td>
-                  <td className={`num ${u.net > 0 ? "pos" : u.net < 0 ? "neg" : ""}`}>{u.net > 0 ? "+" : u.net < 0 ? "−" : ""}{Math.abs(u.net).toLocaleString("en-US")}</td>
-                  <td>{u.net === 0 ? <span className="muted">nothing to do</span> : u.discord ? <code>{`!${u.net > 0 ? "add" : "remove"}-money ${data.field} <@${u.discord}> ${Math.abs(u.net)}`}</code> : <span className="muted">no Discord linked</span>}</td>
-                  <td className="small">{u.lines.slice(0, 4).map((l, i) => <div key={i}>{l}</div>)}{u.lines.length > 4 && <div className="muted">+{u.lines.length - 4} more</div>}</td>
-                  <td><button type="button" className="btn ghost" disabled={busy === `a${u.userId}`} onClick={() => run(`a${u.userId}`, { action: "apply", ids: u.ids })}>Mark applied</button>{note(`a${u.userId}`)}</td>
-                </tr>
-              ))}</tbody>
-            </table></div>
-          ) : <p className="muted">Nothing waiting: every result has been applied.</p>}
-          <div className="admin-row">
-            <button type="button" className="btn ghost" disabled={busy === "payouts" || !data.discord.markets} onClick={() => run("payouts", { action: "payouts" })}>Post the payouts report in Discord now</button>
-          </div>
-          {note("payouts")}
-        </section>
-      )}
-
-      <section className="panel mk-setup">
-        <h3>Madden&apos;s award winners</h3>
-        <p className="muted small">EA&apos;s export doesn&apos;t include Madden&apos;s awards, so award markets settle on the winners you enter here ({data.seasonTitle.split(" ")[0]} season). Betting on them closes when the regular season ends{data.awardsOpen ? "" : " (it has)"}. Saving a winner settles the market; bets that already settled on someone else (the old formula, or an earlier pick) are corrected once, {data.tickets ? "into the next payouts report" : "straight into wallets"}. Players are listed most likely first.</p>
-        {data.awards.filter((a) => !a.pos).map(awardRow)}
-        <details className="mk-how">
-          <summary>Position awards ({data.awards.filter((a) => a.pos).length}): {data.awards.filter((a) => a.pos && a.winner).length} entered</summary>
-          {data.awards.filter((a) => a.pos).map(awardRow)}
-        </details>
-      </section>
-
-      <section className="panel mk-setup">
-        <h3>Kickoffs this week <span className="muted small">(/kickoff)</span></h3>
-        <p className="muted small">Betting on a game and its props closes at its kickoff. As commissioner you can set or change any game&apos;s, even after it has passed. Times are in your time zone.</p>
-        {data.week.length ? data.week.map((g) => (
-          <form key={g.id} className="admin-row" onSubmit={(e) => { e.preventDefault(); run(`k${g.id}`, { action: "kickoff", gameId: g.id, at: iso(kick[g.id]) }); }}>
-            <strong className="admin-game">{g.name}</strong>
-            <span className="muted small">{g.final ? "final" : g.kickoffText ? `kickoff ${g.kickoffText}` : "no kickoff set"}</span>
-            <input type="datetime-local" value={kick[g.id] ?? ""} onChange={(e) => setKick((k) => ({ ...k, [g.id]: e.target.value }))} aria-label={`Kickoff for ${g.name}`} />
-            <button className="btn ghost" disabled={busy === `k${g.id}` || !kick[g.id]}>Save</button>
-            {note(`k${g.id}`)}
-          </form>
-        )) : <p className="muted">No games scheduled this week.</p>}
-      </section>
-
-      <section className="panel mk-setup">
-        <h3>Verify a kickoff <span className="muted small">(/verifykickoff)</span></h3>
-        <p className="muted small">Enter when a game really kicked off. For a game that isn&apos;t final yet this saves the kickoff and counts the late bets; run it again once the game is final to void them. Every bet and cancel on it placed at or after that time is voided (it stays in the trade log, marked VOID) and the correction goes in the next payouts report.</p>
-        <form className="admin-row" onSubmit={(e) => { e.preventDefault(); run("verify", { action: "verify", gameId: Number(vGame), at: iso(vAt) }); }}>
-          <select value={vGame} onChange={(e) => setVGame(e.target.value)} aria-label="Game">
-            {data.finals.map((g) => <option key={g.id} value={g.id}>{g.name} ({g.kickoffText})</option>)}
-          </select>
-          <input type="datetime-local" value={vAt} onChange={(e) => setVAt(e.target.value)} aria-label="Real kickoff" />
-          <button className="btn" disabled={busy === "verify" || !vGame || !vAt}>Verify and void late bets</button>
-        </form>
-        {note("verify")}
-      </section>
-
-      <section className="panel mk-setup">
-        <h3>Discord</h3>
-        <div className="admin-row">
-          <a className="btn discord-btn" href={BOT_INVITE_URL} target="_blank" rel="noreferrer">{data.discord.linked ? "Add CFM Manager to another server" : "Add CFM Manager to your Discord"}</a>
-          <span className="muted small">{data.discord.linked ? "This league is linked to a Discord server." : <>Pick your league&apos;s server, then run <code>/link league:{data.slug}</code> there (needs Manage Server).</>}</span>
-        </div>
-        {!data.discord.linked ? null : (
+      <div role="tabpanel" id="admin-tabpanel" aria-labelledby={`admin-tab-${tab}`}>
+        {tab === "games" && (
           <>
-            <div className="admin-row">
-              <button type="button" className="btn ghost" disabled={busy === "mu" || !data.discord.markets} onClick={() => run("mu", { action: "marketupdate" })}>Refresh Markets channels (/marketupdate)</button>
-              <button type="button" className="btn ghost" disabled={busy === "mc"} onClick={() => { if (confirm("Delete the Markets category and build it again from scratch? #previous-week-payouts is kept.")) run("mc", { action: "marketchannels" }); }}>{data.discord.markets ? "Rebuild" : "Create"} Markets channels (/marketchannels)</button>
-            </div>
-            {note("mu")}{note("mc")}
-            <form className="admin-row" onSubmit={(e) => { e.preventDefault(); run("gc", { action: "gamechannels", week: gcWeek }); }}>
-              <label>Game channels for week <input inputMode="numeric" placeholder="this week" value={gcWeek} onChange={(e) => setGcWeek(e.target.value.replace(/\D/g, ""))} /></label>
-              <button className="btn ghost" disabled={busy === "gc"}>Build (/gamechannels)</button>
-              {data.discord.games && <button type="button" className="btn ghost" disabled={busy === "gc"} onClick={() => { if (confirm(`Delete the game channels category for ${gcWeek ? `week ${gcWeek}` : "this week"}? Other weeks are kept.`)) run("gc", { action: "gamechannels", week: gcWeek, remove: true }); }}>Remove week</button>}
-            </form>
-            <p className="hint small">Each week gets its own category; building one never touches the others. Weeks 1–18; 19 Wild Card, 20 Divisional, 21 Conference, 22 Super Bowl. These can take a minute or two.{data.discord.gameWeeks.length ? <> Built: {data.discord.gameWeeks.join(", ")}.</> : null}</p>
-            {note("gc")}
+            <section className="panel mk-setup">
+              <h3>Kickoffs this week <span className="muted small">(/kickoff)</span></h3>
+              <p className="muted small">Betting on a game and its props closes at its kickoff. As commissioner you can set or change any game&apos;s, even after it has passed. Times are in your time zone.</p>
+              {data.week.length ? data.week.map((g) => (
+                <form key={g.id} className="admin-row" onSubmit={(e) => { e.preventDefault(); run(`k${g.id}`, { action: "kickoff", gameId: g.id, at: iso(kick[g.id]) }); }}>
+                  <strong className="admin-game">{g.name}</strong>
+                  <span className="muted small">{g.final ? "final" : g.kickoffText ? `kickoff ${g.kickoffText}` : "no kickoff set"}</span>
+                  <input type="datetime-local" value={kick[g.id] ?? ""} onChange={(e) => setKick((k) => ({ ...k, [g.id]: e.target.value }))} aria-label={`Kickoff for ${g.name}`} />
+                  <button className="btn ghost" disabled={busy === `k${g.id}` || !kick[g.id]}>Save</button>
+                  {note(`k${g.id}`)}
+                </form>
+              )) : <p className="muted">No games scheduled this week.</p>}
+            </section>
+
+            <section className="panel mk-setup">
+              <h3>Verify a kickoff <span className="muted small">(/verifykickoff)</span></h3>
+              <p className="muted small">Enter when a game really kicked off. For a game that isn&apos;t final yet this saves the kickoff and counts the late bets; run it again once the game is final to void them. Every bet and cancel on it placed at or after that time is voided (it stays in the trade log, marked VOID) and the correction goes in the next payouts report.</p>
+              <form className="admin-row" onSubmit={(e) => { e.preventDefault(); run("verify", { action: "verify", gameId: Number(vGame), at: iso(vAt) }); }}>
+                <select value={vGame} onChange={(e) => setVGame(e.target.value)} aria-label="Game">
+                  {data.finals.map((g) => <option key={g.id} value={g.id}>{g.name} ({g.kickoffText})</option>)}
+                </select>
+                <input type="datetime-local" value={vAt} onChange={(e) => setVAt(e.target.value)} aria-label="Real kickoff" />
+                <button className="btn" disabled={busy === "verify" || !vGame || !vAt}>Verify and void late bets</button>
+              </form>
+              {note("verify")}
+            </section>
           </>
         )}
-      </section>
+
+        {tab === "payouts" && (
+          <section className="panel mk-setup">
+            <h3>Payouts <span className="muted small">(/payouts)</span></h3>
+            <p className="muted small">Results not yet added or removed in UnbelievaBoat. Run the command in Discord, then mark it applied here (or tap Applied on the card in #previous-week-payouts).</p>
+            {data.owed.length ? (
+              <div className="tbl-wrap"><table className="tbl mk-audit">
+                <thead><tr><th scope="col">Member</th><th className="num">Net</th><th scope="col">UnbelievaBoat command</th><th scope="col">What</th><th scope="col"></th></tr></thead>
+                <tbody>{data.owed.map((u) => (
+                  <tr key={u.userId}>
+                    <td>{u.name}</td>
+                    <td className={`num ${u.net > 0 ? "pos" : u.net < 0 ? "neg" : ""}`}>{u.net > 0 ? "+" : u.net < 0 ? "−" : ""}{Math.abs(u.net).toLocaleString("en-US")}</td>
+                    <td>{u.net === 0 ? <span className="muted">nothing to do</span> : u.discord ? <code>{`!${u.net > 0 ? "add" : "remove"}-money ${data.field} <@${u.discord}> ${Math.abs(u.net)}`}</code> : <span className="muted">no Discord linked</span>}</td>
+                    <td className="small">{u.lines.slice(0, 4).map((l, i) => <div key={i}>{l}</div>)}{u.lines.length > 4 && <div className="muted">+{u.lines.length - 4} more</div>}</td>
+                    <td><button type="button" className="btn ghost" disabled={busy === `a${u.userId}`} onClick={() => run(`a${u.userId}`, { action: "apply", ids: u.ids })}>Mark applied</button>{note(`a${u.userId}`)}</td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            ) : <p className="muted">Nothing waiting: every result has been applied.</p>}
+            <div className="admin-row">
+              <button type="button" className="btn ghost" disabled={busy === "payouts" || !data.discord.markets} onClick={() => run("payouts", { action: "payouts" })}>Post the payouts report in Discord now</button>
+            </div>
+            {note("payouts")}
+          </section>
+        )}
+
+        {tab === "markets" && (
+          <>
+            <section className="panel mk-setup">
+              <h3>Bet caps <span className="muted small">(/betcap)</span></h3>
+              {data.prize && (
+                <div className="notice">
+                  <strong>Not in use right now.</strong> The league is on the weekly prize league (Option B), which has its own limits:{" "}
+                  at least {data.prize.minBet.toLocaleString("en-US")} chips a bet, {data.prize.perProp ? `at most ${data.prize.perProp.toLocaleString("en-US")} on one player prop` : "no limit per player prop"},{" "}
+                  {data.prize.perGame ? `at most ${data.prize.perGame.toLocaleString("en-US")} on one game` : "no limit per game"}, out of {data.prize.start.toLocaleString("en-US")} chips a week.
+                  Change them in Discord with <code>/prizerules</code>. The caps below only apply to play money and Tickets (Option A).
+                </div>
+              )}
+              <form className="admin-row" onSubmit={(e) => { e.preventDefault(); run("caps", { action: "betcaps", perBet, perUser }); }}>
+                <label>Most one bet can be <input inputMode="numeric" value={perBet} onChange={(e) => setPerBet(e.target.value.replace(/\D/g, ""))} /> {T ? "Tickets" : "$"}</label>
+                <label>Most one person can bet per Madden week <input inputMode="numeric" value={perUser} onChange={(e) => setPerUser(e.target.value.replace(/\D/g, ""))} /> {T ? "Tickets" : "$"}</label>
+                <p className="hint small">0 = no cap. The weekly total resets when the league advances; cancels and cash-outs give room back.</p>
+                <button className="btn" disabled={busy === "caps"}>Save caps</button>
+              </form>
+              {note("caps")}
+            </section>
+
+            <section className="panel mk-setup">
+              <h3>House rules <span className="muted small">(/economy)</span></h3>
+              <form className="admin-row" onSubmit={(e) => { e.preventDefault(); run("eco", { action: "economy", cut, floor, cashoutFee: fee }); }}>
+                <label>House cut of winnings <input inputMode="decimal" value={cut} onChange={(e) => setCut(e.target.value.replace(/[^\d.]/g, ""))} /> % of profit</label>
+                <label>Lowest price <input inputMode="decimal" value={floor} onChange={(e) => setFloor(e.target.value.replace(/[^\d.]/g, ""))} /> %{Number(floor) > 0 ? ` (long shots pay at most ${Math.floor(100 / Number(floor))}x)` : ""}</label>
+                <label>Futures cash-out fee <input inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value.replace(/[^\d.]/g, ""))} /> %</label>
+                <p className="hint small">Always on: nobody can bet on their own game (either team or its props), or against their own team.</p>
+                <button className="btn" disabled={busy === "eco"}>Save house rules</button>
+              </form>
+              {note("eco")}
+            </section>
+
+            <section className="panel mk-setup">
+              <h3>Currency</h3>
+              <TicketsSettingForm slug={data.slug} enabled={T} field={data.field} mode={data.prize ? "prize" : T ? "tickets" : "play"} />
+            </section>
+          </>
+        )}
+
+        {tab === "awards" && (
+          <section className="panel mk-setup">
+            <h3>Madden&apos;s award winners</h3>
+            <p className="muted small">EA&apos;s export doesn&apos;t include Madden&apos;s awards, so award markets settle on the winners you enter here ({data.seasonTitle.split(" ")[0]} season). Betting on them closes when the regular season ends{data.awardsOpen ? "" : " (it has)"}. Saving a winner settles the market; bets that already settled on someone else (the old formula, or an earlier pick) are corrected once, {data.tickets ? "into the next payouts report" : "straight into wallets"}. Players are listed most likely first.</p>
+            {data.awards.filter((a) => !a.pos).map(awardRow)}
+            <details className="mk-how">
+              <summary>Position awards ({data.awards.filter((a) => a.pos).length}): {data.awards.filter((a) => a.pos && a.winner).length} entered</summary>
+              {data.awards.filter((a) => a.pos).map(awardRow)}
+            </details>
+          </section>
+        )}
+
+        {tab === "discord" && (
+          <section className="panel mk-setup">
+            <h3>Discord</h3>
+            <div className="admin-row">
+              <a className="btn discord-btn" href={BOT_INVITE_URL} target="_blank" rel="noreferrer">{data.discord.linked ? "Add CFM Manager to another server" : "Add CFM Manager to your Discord"}</a>
+              <span className="muted small">{data.discord.linked ? "This league is linked to a Discord server." : <>Pick your league&apos;s server, then run <code>/link league:{data.slug}</code> there (needs Manage Server).</>}</span>
+            </div>
+            {!data.discord.linked ? null : (
+              <>
+                <div className="admin-row">
+                  <button type="button" className="btn ghost" disabled={busy === "mu" || !data.discord.markets} onClick={() => run("mu", { action: "marketupdate" })}>Refresh Markets channels (/marketupdate)</button>
+                  <button type="button" className="btn ghost" disabled={busy === "mc"} onClick={() => { if (confirm("Delete the Markets category and build it again from scratch? #previous-week-payouts is kept.")) run("mc", { action: "marketchannels" }); }}>{data.discord.markets ? "Rebuild" : "Create"} Markets channels (/marketchannels)</button>
+                </div>
+                {note("mu")}{note("mc")}
+                <form className="admin-row" onSubmit={(e) => { e.preventDefault(); run("gc", { action: "gamechannels", week: gcWeek }); }}>
+                  <label>Game channels for week <input inputMode="numeric" placeholder="this week" value={gcWeek} onChange={(e) => setGcWeek(e.target.value.replace(/\D/g, ""))} /></label>
+                  <button className="btn ghost" disabled={busy === "gc"}>Build (/gamechannels)</button>
+                  {data.discord.games && <button type="button" className="btn ghost" disabled={busy === "gc"} onClick={() => { if (confirm(`Delete the game channels category for ${gcWeek ? `week ${gcWeek}` : "this week"}? Other weeks are kept.`)) run("gc", { action: "gamechannels", week: gcWeek, remove: true }); }}>Remove week</button>}
+                </form>
+                <p className="hint small">Each week gets its own category; building one never touches the others. Weeks 1–18; 19 Wild Card, 20 Divisional, 21 Conference, 22 Super Bowl. These can take a minute or two.{data.discord.gameWeeks.length ? <> Built: {data.discord.gameWeeks.join(", ")}.</> : null}</p>
+                {note("gc")}
+              </>
+            )}
+          </section>
+        )}
+
+        {tab === "more" && (
+          <section className="panel mk-setup">
+            <h3>More tools</h3>
+            <ul className="pages-list">
+              {TOOLS.map(([path, label, what]) => (
+                <li key={path}><Link href={`/l/${data.slug}/${path}`}><strong>{label}</strong></Link><span>{what}</span></li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </div>
       <p className="muted small">{data.seasonTitle}{T ? ` · Tickets in members' UnbelievaBoat ${data.field} balance` : " · play money"} · per bet {data.caps.perBet == null ? "no cap" : money(data.caps.perBet)}</p>
     </div>
   );
