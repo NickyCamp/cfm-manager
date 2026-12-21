@@ -145,6 +145,7 @@ export function PlayersTable({ slug, teams, packed, initial }: { slug: string; t
         case "cap": return r.t ? r.cap : -1;
         case "ht": return r.ht || (dir === 1 ? Infinity : -1); // no height: last either way
         case "wt": return r.wt || (dir === 1 ? Infinity : -1);
+        case "age": return r.age || (dir === 1 ? Infinity : -1);
         default: return (r as unknown as Record<string, number>)[sort] ?? 0;
       }
     };
@@ -213,10 +214,11 @@ export function PlayersTable({ slug, teams, packed, initial }: { slug: string; t
           {hasRatings && (
             <label className="pl-field">
               <span>Sort by attribute</span>
-              <select value={sort.startsWith("r:") || sort === "ht" || sort === "wt" ? sort : ""} onChange={(e) => { const v = e.target.value; if (v) { setSort(v); setDir(-1); } else { setSort("ovr"); setDir(-1); } setPage(0); }}>
+              <select value={sort.startsWith("r:") || sort === "ht" || sort === "wt" || sort === "age" ? sort : ""} onChange={(e) => { const v = e.target.value; if (v) { setSort(v); setDir(-1); } else { setSort("ovr"); setDir(-1); } setPage(0); }}>
                 <option value="">Overall (default)</option>
                 <option value="ht">Height (Ht)</option>
                 <option value="wt">Weight (Wt)</option>
+                <option value="age">Age</option>
                 {ATTR_OPTIONS.map(([i, label]) => <option key={i} value={`r:${i}`}>{label}</option>)}
               </select>
             </label>

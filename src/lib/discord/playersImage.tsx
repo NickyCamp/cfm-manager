@@ -110,7 +110,8 @@ export async function renderPlayers(v: PlayersView, leagueName: string) {
   const dev = await devIcons();
   const t = v.team;
   const of = v.d.teams.length;
-  const rating = v.sort && v.sort.key !== "ovr" ? { short: v.sort.short, key: v.sort.key } : undefined;
+  // OVR and age already have their own columns, so no extra sort column for them.
+  const rating = v.sort && v.sort.key !== "ovr" && v.sort.key !== "age" ? { short: v.sort.short, key: v.sort.key } : undefined;
   const meta = v.league
     ? `${v.league.total} rostered players match · ${sortOrderWords(v.sort)}${v.league.unrated ? ` · ${v.league.unrated} without ${sortMissingWord(v.sort?.key)} left out` : ""}`
     : `${v.active} on the active roster${v.dev != null ? ` (${DEV_LABEL[v.dev]} only)` : ""} · avg ${v.avgOvr} OVR · ${money(v.capHits)} in cap hits`;

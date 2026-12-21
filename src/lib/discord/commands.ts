@@ -22,7 +22,7 @@ const ANYWHERE = { integration_types: [0, 1], contexts: [0, 1, 2] };
 
 const player = { type: STRING, name: "player", description: "Start typing a name", required: true, autocomplete: true };
 const group = (required: boolean) => ({ type: STRING, name: "group", description: "Position group (OL, DL, DB…)", required, choices: DISCORD_POS_GROUPS.map((g) => ({ name: g.name, value: g.key })) });
-const rating = { type: STRING, name: "rating", description: "Sort by a rating, height or weight: Overall, Height, Weight, Speed… (start typing)", required: false, autocomplete: true };
+const rating = { type: STRING, name: "rating", description: "Sort by a rating, height, weight or age: Overall, Height, Age, Speed… (start typing)", required: false, autocomplete: true };
 // Dev trait filter for /players (Nick, 2026-11-27). Values are EA's devTrait numbers.
 const dev = { type: STRING, name: "dev", description: "Only one development trait: Normal, Star, Superstar or X-Factor", required: false, choices: [{ name: "Normal", value: "0" }, { name: "Star", value: "1" }, { name: "Superstar", value: "2" }, { name: "X-Factor", value: "3" }] };
 const order = { type: STRING, name: "order", description: "Best to worst (default) or worst to best", required: false, choices: [{ name: "Best to worst", value: "desc" }, { name: "Worst to best", value: "asc" }] };
@@ -137,7 +137,7 @@ const PLAIN = [
   { name: "team", description: "A team's record, cap space and best players", ...ANYWHERE, options: [team(true)] },
   {
     name: "players",
-    description: "Players by team, position group or dev trait, sorted by rating, height or weight; no team = all",
+    description: "Players by team, position group or dev trait, sorted by rating, height, weight or age",
     ...ANYWHERE,
     options: [{ ...team(false), description: "Start typing a team; leave empty for the whole league" }, group(false), dev, rating, order],
   },

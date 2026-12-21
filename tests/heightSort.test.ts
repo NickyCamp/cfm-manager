@@ -1,5 +1,5 @@
-// /players can sort by height and weight (Nick, 2026-12-21): both sit in the rating box's list, sort by
-// inches or pounds, and a player with none (0) is left out.
+// /players can sort by height, weight and age (Nick, 2026-12-21): all sit in the rating box's list, sort by
+// inches, pounds or years, and a player with none (0) is left out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { findSortRating, sortMissingWord, sortOrderWords, sortRankWord, sortRatingChoices, sortValue } from "../src/lib/discord/posGroups";
@@ -42,4 +42,15 @@ test("order words: ratings best/worst, height tallest/shortest, weight heaviest/
   assert.equal(sortOrderWords({ key: "ovr", dir: "desc" }), "best to worst");
   assert.equal(sortMissingWord("weight"), "a weight");
   assert.equal(sortMissingWord("speedRating"), "ratings");
+});
+
+test("age is a /players sort choice: oldest or youngest first", () => {
+  assert.equal(findSortRating("age")?.key, "age");
+  assert.deepEqual(sortRatingChoices("age")[0], { name: "Age (AGE)", value: "age" });
+  assert.equal(findSortRating("accel")?.key, "accelRating", "typing a rating's start still finds the rating");
+  assert.equal(sortValue({ ovr: 80, age: 27 }, "age"), 27);
+  assert.equal(sortValue({ ovr: 80, age: 0 }, "age"), null);
+  assert.equal(sortRankWord({ key: "age", dir: "asc" }), "Youngest");
+  assert.equal(sortOrderWords({ key: "age", dir: "desc" }), "oldest first");
+  assert.equal(sortMissingWord("age"), "an age");
 });
