@@ -960,6 +960,15 @@ export function strayBetLines(messages: { id?: unknown; author?: { id?: unknown 
  *  Reads each channel's messages (100 a page, newest first, up to 10 pages), deletes what strayBetLines finds:
  *  bulk when 2+ are under 14 days old, one by one otherwise. Skips a channel once the deadline has passed (the
  *  next run does it) and skips everything if the bot's own id can't be read. Returns how many were removed. */
+/** The saved message ids are intact when the whole channel was read and every one of them is still in it. Then any
+ *  untracked bet line is a stray copy, however many there are (a channel doubled by several races can hold more
+ *  copies than real lines). Otherwise many strays may mean the saved ids were lost, so the cleanup leaves it alone. */
+export function savedIdsIntact(tracked: Set<string>, seen: Set<string>, wholeChannel: boolean): boolean {
+  if (!wholeChannel || !tracked.size) return false;
+  for (const id of tracked) if (!seen.has(id)) return false;
+  return true;
+}
+
 async function removeDuplicateLines(state: MarketChannels, gameIds: string[], deadline: number): Promise<{ removed: number; skipped: number }> {
   const none = { removed: 0, skipped: 0 };
   const todo = gameIds.map((id) => state.games[id]).filter((gc): gc is GameChannel => Boolean(gc?.channelId));
@@ -973,21 +982,23 @@ async function removeDuplicateLines(state: MarketChannels, gameIds: string[], de
     try {
       const tracked = new Set<string>([...(gc.messageId ? [gc.messageId] : []), ...Object.values(gc.entries || {}).map((e) => e.messageId)]);
       const strays: string[] = [];
-      let before = "", cut = false;
+      const seen = new Set<string>();
+      let before = "", cut = false, whole = false;
       for (let page = 0; page < 10; page++) {
         if (Date.now() > deadline) { cut = true; break; } // out of time mid-channel: leave it whole for the next run
         const r = await dc("GET", `/channels/${gc.channelId}/messages?limit=100${before ? `&before=${before}` : ""}`);
         if (!r.ok || !Array.isArray(r.data)) break; // what was found so far is still a stray
         const msgs = r.data as unknown as { id: string; author?: { id?: unknown }; components?: unknown }[];
-        if (!msgs.length) break;
+        if (!msgs.length) { whole = true; break; }
+        for (const m of msgs) seen.add(String(m.id));
         strays.push(...strayBetLines(msgs, botId, tracked));
         before = String(msgs[msgs.length - 1].id);
-        if (msgs.length < 100) break;
+        if (msgs.length < 100) { whole = true; break; }
       }
-      // Real duplicates are a few copies next to the tracked lines. More strays than tracked messages means the
-      // saved ids were lost, not that the lines are copies: leave the channel alone rather than wipe it.
+      // More strays than tracked messages may mean the saved ids were lost, not that the lines are copies: then leave
+      // the channel alone rather than wipe it, unless every saved id was found in the channel (see savedIdsIntact).
       if (cut) break;
-      if (strays.length > tracked.size) { skipped++; console.error("duplicate lines: skipped a channel", gc.channelId, strays.length, "untracked vs", tracked.size, "tracked"); continue; }
+      if (strays.length > tracked.size && !savedIdsIntact(tracked, seen, whole)) { skipped++; console.error("duplicate lines: skipped a channel", gc.channelId, strays.length, "untracked vs", tracked.size, "tracked"); continue; }
       n += await deleteMessages(gc.channelId, strays, deadline);
     } catch (e) { console.error("duplicate lines in a game channel", (e as Error).message); }
   }
