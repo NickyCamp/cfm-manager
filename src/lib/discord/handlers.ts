@@ -76,6 +76,8 @@ import { after } from "next/server";
 import { activityChannelsCmd } from "./activity";
 import { storeTrackerCmd } from "./storeTracker";
 import { realEnv as storeEnv, storeAutocomplete, storeCmd } from "./storeCommands";
+import { redemptionChannelsCmd } from "./redemptionChannels";
+import { redemptionEventChoices, redemptionUpdateCmd } from "./redemptionCommands";
 import { tradeChannelsCmd } from "./tradeChannels";
 import { txChannelsCmd } from "./txChannels";
 import { packChannelProblem, packChannelsCmd } from "./packChannels";
@@ -574,6 +576,8 @@ export async function autocomplete(i: Interaction): Promise<{ name: string; valu
   if (!lg) return [];
   // /store's boxes: the catalog, what you hold and your own team's players (nothing here needs the whole league's data)
   if (i.data?.name === "store") return storeAutocomplete(asked, lg.slug, storeEnv(""), found.via);
+  // /redemptionupdate's event box: admins in the league's own server only (it names drafts)
+  if (i.data?.name === "redemptionupdate") return found.via === "server" ? redemptionEventChoices(asked, lg.id, String(i.data.options?.find((o) => o.focused)?.value ?? "")) : [];
   // /set's game box: answer from the saved game channels, not the (slow to load) league data.
   if (i.data?.name === "set" && i.data.options?.find((o) => o.focused)?.name === "game") {
     void getLeagueData(lg.slug).catch(() => null); // warm it for the team/activity boxes and the command
@@ -892,6 +896,17 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
       const ch = opt(i, "channel");
       return reply(await storeTrackerCmd(lg.slug, { channelId: ch ? String(ch) : undefined, remove: opt(i, "action") === "remove" }));
+    }
+    case "redemptionchannels": {
+      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      return reply(await redemptionChannelsCmd(lg.slug));
+    }
+    case "redemptionupdate": {
+      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      const ev = opt(i, "event");
+      return reply(await redemptionUpdateCmd(lg.id, { eventId: ev ? String(ev) : undefined, by: userId(i) }));
     }
     case "auditchannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");

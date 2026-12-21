@@ -5,11 +5,12 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { StoreUnavailable } from "@/lib/store/actions";
 import { loadUses } from "@/lib/store/db";
 import { DEV_RULES, type UseDetails } from "@/lib/store/eligibility";
-import { queueDb } from "@/lib/store/queueDb";
+import { queueDb, rowOf } from "@/lib/store/queueDb";
+import type { QueueRow } from "@/lib/store/queueText";
 import { siteDb } from "@/lib/store/siteDb";
 import { RedemptionsUnavailable, type RedemptionDb } from "./actions";
 import type { GrantQueueDb } from "./queue";
-import type { GrantUse, GrantUseStatus, Redemption, RedemptionEvent, SpecialDef } from "./types";
+import type { EventPosts, GrantUse, GrantUseStatus, Redemption, RedemptionEvent, SpecialDef } from "./types";
 import type { GrantUseDb } from "./use";
 
 export const NOT_READY = "Redemptions aren't switched on yet (a database update hasn't been applied). Tell the site's owner.";
@@ -232,6 +233,96 @@ export function grantQueueDb(leagueId: string, client: Client = supabaseAdmin): 
         .eq("league_id", leagueId).eq("message_id", messageId).eq("status", "pending").eq("needs_review", false).select("message_id");
       if (error) return unavailable("cancelling the use", error);
       return (data?.length ?? 0) === 1;
+    },
+  };
+}
+
+// ---------- what the Discord posts read and save (discord/redemptionTracker.ts) ----------
+
+/** The columns the queue reads (store/queueDb.ts), plus which event the use is of and its line in the log. */
+const POST_USE_COLS = "message_id, discord_user_id, item_key, raw_name, carried, used_at, details, status, needs_review, review_note, applied_by, applied_at, queue_message_id, completed_message_id, verify_state, verify_checks, verify_sync_at, verified_at, verify_note, before_snapshot, event_id, log_message_id";
+const USE_ID_COLUMN = { queue: "queue_message_id", completed: "completed_message_id", log: "log_message_id" } as const;
+
+export type PostUse = { row: QueueRow; eventId: string; logMessageId: string | null };
+export type PostPick = Redemption & { logMessageId: string | null };
+
+/** The database side of the Discord posts, for one league. Methods throw RedemptionsUnavailable when something can't be read or saved. */
+export type PostDb = {
+  /** Every event, drafts included (the caller posts nothing about those). */
+  events(): Promise<RedemptionEvent[]>;
+  event(eventId: string): Promise<RedemptionEvent | null>;
+  posts(eventId: string): Promise<EventPosts>;
+  savePosts(eventId: string, posts: EventPosts): Promise<void>;
+  /** The event's picks, cancelled ones included, oldest first. */
+  picks(eventId: string): Promise<Redemption[]>;
+  uses(eventId: string): Promise<GrantUse[]>;
+  pick(redemptionId: string): Promise<PostPick | null>;
+  activePick(eventId: string, discordId: string): Promise<PostPick | null>;
+  savePickLog(redemptionId: string, messageId: string): Promise<void>;
+  use(messageId: string): Promise<PostUse | null>;
+  /** Saved once, never over another message ("taken": a second post, which the caller deletes). */
+  saveUseId(messageId: string, which: keyof typeof USE_ID_COLUMN, discordMessageId: string): Promise<"saved" | "taken" | "error">;
+};
+
+const strings = (x: unknown): string[] => (Array.isArray(x) ? x.map(String) : []);
+const postsOf = (x: unknown): EventPosts => {
+  const p = (x && typeof x === "object" ? x : {}) as { info?: unknown; tracker?: unknown };
+  return { info: strings(p.info), tracker: strings(p.tracker) };
+};
+
+export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmin): PostDb {
+  const base = redemptionDb(leagueId, client);
+  const pickRow = (r: Row): PostPick => ({ ...redemptionOf(r), logMessageId: r.log_message_id == null ? null : String(r.log_message_id) });
+  return {
+    events: () => loadEvents(leagueId, {}, client),
+    event: base.event,
+    async posts(eventId) {
+      const { data, error } = await client().from("redemption_events").select("info_message_ids").eq("league_id", leagueId).eq("id", eventId).maybeSingle();
+      if (error) return unavailable("the event's posts", error);
+      return postsOf((data as Row | null)?.info_message_ids);
+    },
+    async savePosts(eventId, posts) {
+      const { error } = await client().from("redemption_events").update({ info_message_ids: posts }).eq("league_id", leagueId).eq("id", eventId);
+      if (error) return unavailable("saving the event's posts", error);
+    },
+    async picks(eventId) {
+      const rows = await allRows("the event's picks", (from, to) => client().from("redemptions").select(REDEMPTION_COLS)
+        .eq("league_id", leagueId).eq("event_id", eventId).order("redeemed_at").order("id").range(from, to));
+      return rows.map(redemptionOf);
+    },
+    async uses(eventId) {
+      const rows = await allRows("the event's uses", (from, to) => client().from("redemption_uses").select(USE_COLS)
+        .eq("league_id", leagueId).eq("event_id", eventId).order("used_at").order("message_id").range(from, to));
+      return rows.map(useOf);
+    },
+    async pick(redemptionId) {
+      const { data, error } = await client().from("redemptions").select(`${REDEMPTION_COLS}, log_message_id`).eq("league_id", leagueId).eq("id", redemptionId).maybeSingle();
+      if (error) return unavailable("the pick", error);
+      return data ? pickRow(data as unknown as Row) : null;
+    },
+    async activePick(eventId, discordId) {
+      const { data, error } = await client().from("redemptions").select(`${REDEMPTION_COLS}, log_message_id`)
+        .eq("league_id", leagueId).eq("event_id", eventId).eq("discord_user_id", discordId).eq("status", "active").maybeSingle();
+      if (error) return unavailable("the pick", error);
+      return data ? pickRow(data as unknown as Row) : null;
+    },
+    async savePickLog(redemptionId, messageId) {
+      const { error } = await client().from("redemptions").update({ log_message_id: messageId }).eq("league_id", leagueId).eq("id", redemptionId);
+      if (error) return unavailable("saving the pick's log line", error);
+    },
+    async use(messageId) {
+      const { data, error } = await client().from("redemption_uses").select(POST_USE_COLS).eq("league_id", leagueId).eq("message_id", messageId).maybeSingle();
+      if (error) return unavailable("the use", error);
+      if (!data) return null;
+      const r = data as unknown as Row;
+      return { row: rowOf(r), eventId: String(r.event_id), logMessageId: r.log_message_id == null ? null : String(r.log_message_id) };
+    },
+    async saveUseId(messageId, which, discordMessageId) {
+      const col = USE_ID_COLUMN[which];
+      const { data, error } = await client().from("redemption_uses").update({ [col]: discordMessageId })
+        .eq("league_id", leagueId).eq("message_id", messageId).is(col, null).select("message_id");
+      if (error) { console.error(`redemptions: couldn't save a message id: ${error.message}`); return "error"; }
+      return (data?.length ?? 0) === 1 ? "saved" : "taken";
     },
   };
 }

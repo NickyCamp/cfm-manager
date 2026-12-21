@@ -194,6 +194,16 @@ export async function publishEvent(db: RedemptionDb, now: Date, input: { eventId
   return (await db.publishEvent(event.id, input.by, now.toISOString())) ? { ok: true, id: event.id, title: event.title } : already();
 }
 
+/** The admin page's "Post" and /redemptionupdate: publishes the draft, then posts it in Discord (`post`: the site runs it after its
+ *  answer, the command waits for it). A failed post never changes the answer; /redemptionupdate posts it again. */
+export async function publishAndPost(db: RedemptionDb, now: Date, input: { eventId: unknown; by: string }, post: (eventId: string) => void | Promise<void>): Promise<PublishDone | Fail> {
+  const done = await publishEvent(db, now, input);
+  if (done.ok) {
+    try { await post(done.id); } catch (e) { console.error(`redemptions: event ${done.id} was published but couldn't be posted`, e); }
+  }
+  return done;
+}
+
 /** Hides a live event again, only while nobody has picked from it. */
 export async function unpublishEvent(db: RedemptionDb, input: { eventId: unknown }): Promise<PublishDone | Fail> {
   if (!isId(input.eventId)) return badRequest();

@@ -406,6 +406,18 @@ export const COMMANDS = [
     ],
   },
   {
+    // Holiday redemptions (Nick, 2026-12-21): the Discord channels, and pushing an event live. Nothing about a draft is ever posted.
+    name: "redemptionchannels",
+    description: "Admins: make the Redemption channels (info, log, tracker, completed). Posts no events",
+    ...SERVER_ONLY,
+  },
+  {
+    name: "redemptionupdate",
+    description: "Admins: refresh the redemption posts, or publish a draft event and post it",
+    ...SERVER_ONLY,
+    options: [{ type: STRING, name: "event", description: "A draft to publish now (or a live event). Empty: only refresh the live ones", required: false, autocomplete: true }],
+  },
+  {
     // /storetracker (Nick, 2026-12-16): #store-tracker, each member's store purchases per season from the store audit log.
     name: "storetracker",
     description: "Admins: make the Store category: #store-guide (the guide), #store-tracker, #store-purchases",

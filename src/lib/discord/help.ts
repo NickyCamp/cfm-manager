@@ -40,7 +40,7 @@ const GROUPS: [string, string[]][] = [
   ["🔎 Audits", ["audit"]],
   ["🃏 Packs", ["pack", "packs"]],
   ["🛠️ Server setup (Manage Server)", ["link", "unlink", "notify"]],
-  ["🛡️ League admins", ["gamechannels", "set", "activitychannels", "marketchannels", "marketupdate", "tradechannels", "transactionchannels", "auditchannels", "storetracker", "packchannels", "marketmode", "prizerules", "betcap", "economy", "payouts", "verifykickoff", "voidbets", "repostvoids", "suspendbet", "floater"]],
+  ["🛡️ League admins", ["gamechannels", "set", "activitychannels", "marketchannels", "marketupdate", "tradechannels", "transactionchannels", "auditchannels", "storetracker", "packchannels", "marketmode", "prizerules", "betcap", "economy", "payouts", "verifykickoff", "voidbets", "repostvoids", "suspendbet", "floater", "redemptionchannels", "redemptionupdate"]],
   ["🎬 Bot owner", ["alertvideo", "removealertvideo"]],
 ];
 
@@ -92,6 +92,8 @@ export const TIPS: Record<string, string> = {
   activitychannels: "Makes the bot-only #activity-tracker-week, counting from the current week. Played games post after every sync; after each advance a wrap-up lists /set forces (the `activity` team gets a game played) and every other game, which counts as played for both users unless an admin sets Force Sim on it (a miss for both). Season totals stay at the top.",
   store: "`/store inventory`: your Tickets, items held and limits used. `/store buy item:<start typing>`: shows the price and your Tickets, then Confirm or Cancel. `/store refund item:<start typing>`: give back an unused item bought in the new store (site, calculator or /store buy) for what it cost, after you confirm; items from UnbelievaBoat's own store need an admin. `/store use item player`: use something you hold on a player of your own team (Steroid also needs `choice`, Rookie Name, Throwing Motion and Long Snapper need a `note`); you confirm first and an admin applies it in Madden. OTAs need `ratings` (like `AWR+4 MCV+3`; the + is optional) and can be shared with a second player of your team (`player2`, `ratings2`); you see each rating before and after on the confirmation. The Store page and the archetype calculator do the same with pickers. Link your Discord with /connect first. Every purchase and use made this way or on the site is posted in #store-purchases. Same limits as the site.",
   storetracker: "Makes (or finds) a **Store** category, moves UnbelievaBoat's #store-audit-log (or the `channel` you pick) and #store-tracker into it, makes #store-purchases there (the bot posts every purchase and use made on the site or with /store), and makes #store-guide at the top (prices, limits, OTA rules and caps, allowed ratings; the bot keeps it up to date; a channel named #store is left alone). #buy-items and #self-checkout stay. Needs Manage Channels, else nothing changes. Everyone can read these channels, only the bot posts. It charts each member's store purchases (the \"buy item\" lines) per item per season: finished seasons once, the current one edited every 15 minutes. Red cells are over a limit (Steroid and Bulking 1 per season, SS/XF up to the season number, Amnesty 1 per cycle).",
+  redemptionchannels: "Makes (or finds) a **Redemption** category with #redemption-info, #redemption-log, #redemption-tracker and #redemption-completed: everyone can read them, only the bot posts. Make **#admin-redemptions** yourself first (the bot must see and post in it): it is used as the admins' queue, with Applied and Cancel buttons, and its permissions are never changed. Nothing about any event is posted; /redemptionupdate does that.",
+  redemptionupdate: "Empty: refreshes the info and tracker posts of every live redemption event. `event:` a draft publishes it first (members see it on the site), then posts it. Events are made on the site's Redemptions admin page.",
   marketchannels: "Deletes and rebuilds the whole Markets category. Use /marketupdate to just refresh it.",
   bets: "Alone: your open bets, privately, with Cancel / Cash out buttons. week: narrows them to that week's games. show:Settled lists your settled bets (✅ won, ❌ lost, ↩️ void) with your record, net and any prize: this week by default, week: for another week this season, year: for a whole season (a year on its own switches to settled), or both for one week of that season.",
   stakes: "Run it inside a game's channel (a /gamechannels channel or its Markets channel) for that game's bets: where the money is on the game line, every game-line and prop bet with its stake, price and result, and who won or lost the most once it settles. Or pick a `team` (this week's game) and a `week` to look up any earlier game this season. Voided bets show as ↩️; cancelled ones aren't listed. Everyone in the channel sees the reply.",
@@ -103,7 +105,7 @@ export const TIPS: Record<string, string> = {
 };
 const TOPIC_OF: Record<string, string> = {
   link: "setup", unlink: "setup", notify: "setup", gamechannels: "setup", set: "setup", activitychannels: "setup", marketchannels: "markets", marketupdate: "markets",
-  tradechannels: "trades", transactionchannels: "setup", auditchannels: "audits", storetracker: "setup", packchannels: "packs", betcap: "markets",
+  tradechannels: "trades", transactionchannels: "setup", auditchannels: "audits", storetracker: "setup", redemptionchannels: "setup", redemptionupdate: "setup", packchannels: "packs", betcap: "markets",
   economy: "markets", payouts: "markets", verifykickoff: "markets", voidbets: "markets", repostvoids: "markets", suspendbet: "markets", kickoff: "markets", balance: "markets", bets: "markets", stakes: "markets", leaderboard: "markets",
   trade: "trades", tradeblock: "trades", picks: "trades", audit: "audits", pack: "packs", packs: "packs", myleague: "start", connect: "start",
   league: "lookups", schedule: "lookups", player: "lookups", playabilityrec: "lookups", cap: "lookups", tws: "lookups", stats: "lookups",
@@ -181,6 +183,7 @@ function topicHelp(key: string): Embed | null {
       "• `/transactionchannels`: scores, injuries, rating changes, cuts, trades",
       "• `/auditchannels`: rule audit results",
       "• `/packchannels`: card packs only work in there",
+      "• `/redemptionchannels`: holiday redemptions (info, log, tracker, completed)",
       "Every admin command is also on the site's league **Admin** page.",
     ].join("\n"),
     lookups: [

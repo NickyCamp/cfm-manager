@@ -669,28 +669,28 @@ export function publicReadOnly(lock: Overwrite[], guildId: string, small = false
 
 /** What the channel set-up calls (replaceable in tests): Discord REST and the bot-only overwrites. */
 export type StoreChannelDeps = { dc: typeof dc; lock: (guildId: string) => Promise<Overwrite[]> };
-const realChannelDeps: StoreChannelDeps = { dc, lock: async (guildId) => (await botOnly(guildId)) as Overwrite[] };
+export const realChannelDeps: StoreChannelDeps = { dc, lock: async (guildId) => (await botOnly(guildId)) as Overwrite[] };
 
 /** Sets a channel's overwrites to the public read-only lock (the full set, else the small one). Returns the reply when it can't. */
-async function lockTracker(guildId: string, channelId: string, name = TRACKER_CHANNEL_NAME, deps: StoreChannelDeps = realChannelDeps): Promise<string | null> {
+export async function lockTracker(guildId: string, channelId: string, name = TRACKER_CHANNEL_NAME, deps: StoreChannelDeps = realChannelDeps): Promise<string | null> {
   const lock = await deps.lock(guildId);
   let r = await deps.dc("PATCH", `/channels/${channelId}`, { permission_overwrites: publicReadOnly(lock, guildId) });
   if (!r.ok && r.status === 403) r = await deps.dc("PATCH", `/channels/${channelId}`, { permission_overwrites: publicReadOnly(lock, guildId, true) });
   return r.ok ? null : `I couldn't set #${name}'s permissions (Discord said ${r.status}); check that everyone can read it and only the bot can post.`;
 }
 
-type Chan = { id: string; name: string; type: number; parent_id?: string | null; position?: number };
+export type Chan = { id: string; name: string; type: number; parent_id?: string | null; position?: number };
 
 /** Is this the name of the admins' queue channel (either spelling)? */
-const isQueueName = (name: string) => QUEUE_CHANNEL_NAMES.includes(name.trim().toLowerCase());
+const isQueueName = (name: string, names: readonly string[] = QUEUE_CHANNEL_NAMES) => names.includes(name.trim().toLowerCase());
 /**
- * The admins' queue channel: the saved id while that channel still exists, else a text channel named like one of QUEUE_CHANNEL_NAMES anywhere in
+ * The admins' queue channel: the saved id while that channel still exists, else a text channel named like one of `names` anywhere in
  * the server (the name is distinctive, so the whole server is searched; the first by position when there are several). Never made, moved or locked.
  */
-export function findQueueChannel(text: Chan[], savedId?: string): Chan | undefined {
+export function findQueueChannel(text: Chan[], savedId?: string, names: readonly string[] = QUEUE_CHANNEL_NAMES): Chan | undefined {
   const saved = savedId ? text.find((c) => c.id === savedId) : undefined;
   if (saved) return saved;
-  return text.filter((c) => isQueueName(c.name)).sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || (BigInt(a.id) < BigInt(b.id) ? -1 : 1))[0];
+  return text.filter((c) => isQueueName(c.name, names)).sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || (BigInt(a.id) < BigInt(b.id) ? -1 : 1))[0];
 }
 
 /** What /storetracker says about the admins' queue channel: found (left as it is) or not found (named, so it can be made). */
