@@ -50,7 +50,8 @@ const curOf = (mode: MarketMode): Cur => (mode === "tickets" ? "tickets" : mode 
 const payText = (cur: Cur) => (cur === "tickets" ? "100 Tickets" : cur === "chips" ? "100 chips" : "$1");
 /** name: the channel name the bot last gave it (renamed once when the "week-9-" prefix came in). */
 /** kickoff: the kickoff the channel was last told about (a new or changed one gets a note, Nick 2026-12-06). */
-export type GameChannel = { channelId: string; messageId: string | null; entries?: Record<string, Entry>; name?: string; week?: number; kickoff?: string };
+/** threadId: the "Bets" thread started from the header message (its id is the header's id); bet and cancel posts go there (Nick, 2026-12-21). */
+export type GameChannel = { channelId: string; messageId: string | null; entries?: Record<string, Entry>; name?: string; week?: number; kickoff?: string; threadId?: string };
 export type MarketChannels = {
   categoryId: string;
   feedChannelId?: string;
@@ -68,6 +69,7 @@ export type MarketChannels = {
   recapChannelId?: string;             // #market-recap: a summary per finished game week (Nick, 2026-12-07)
   recapDone?: string[];                // weeks already summed up ("2028:7")
   locked?: string[];   // channels already set to bot-only (members can't type)
+  lockRev?: number;    // the LOCK_REV the locked list was made under (a newer one locks every channel again)
   payoutsAdmins?: string; // the #previous-week-payouts channel where the "admin" role can type too (Nick, 2026-12-08)
   lockError?: string;
   games: Record<string, GameChannel>;
@@ -307,17 +309,24 @@ async function fillFutures(d: LeagueData, markets: Market[], cur: Cur, state: Ma
 // what broke this in the new NCL server (its bot role came from an older invite without Read Message History /
 // thread perms). So the overwrites come from botOnly (masked to the bot's own permissions), falling back to
 // minimalLock (just "@everyone can't send").
+/** Bump to lock every Markets channel again on the next sync. 2: the bot's allow now has Create Public Threads and
+ *  Send Messages in Threads (the "Bets" threads); channels locked before had them denied for the bot too. */
+const LOCK_REV = 2;
 /** Makes these channels bot-only (skips ones already done). Returns an error to show, or "". */
 export async function lockMarketChannels(guildId: string, state: MarketChannels, ids: (string | undefined)[], stopAt = Infinity): Promise<string> {
   // #previous-week-payouts: admins type there too, to run /add-money for the Pay buttons (Nick, 2026-12-08)
   const pay = state.payouts?.channelId;
-  const payDue = Boolean(pay && ids.includes(pay) && state.payoutsAdmins !== pay);
-  const todo = ids.filter((id): id is string => Boolean(id) && (!(state.locked || []).includes(id!) || (payDue && id === pay)));
+  // A lock made under an older LOCK_REV is done again for every channel (the bot's own allow gained the thread bits).
+  const stale = state.lockRev !== LOCK_REV;
+  const lockedNow = stale ? [] : state.locked || [];
+  const payDue = Boolean(pay && ids.includes(pay) && (stale || state.payoutsAdmins !== pay));
+  const todo = ids.filter((id): id is string => Boolean(id) && (!lockedNow.includes(id!) || (payDue && id === pay)));
   if (!todo.length) { state.lockError = undefined; return ""; }
   if (Date.now() > stopAt) return ""; // out of time: the next run locks them (state.locked says which are done)
   // Without the bot's own id the overwrites would deny @everyone and allow nobody, locking the bot out too, and the
   // channels would be recorded as done. Skip this run: nothing is sent, state.locked stays as it was.
   if (!(await botUserId())) return "";
+  if (stale) { state.lockRev = LOCK_REV; state.locked = []; state.payoutsAdmins = undefined; } // progress from here is kept in state.locked
   const done = new Set(state.locked || []);
   const full = await botOnly(guildId);
   const withAdmins = payDue ? (await botAndAdmins(guildId)).lock : full;
@@ -648,7 +657,7 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
     await Promise.all(Array.from({ length: 8 }, async () => {
       for (let g = queue.shift(); g; g = queue.shift()) {
         if (Date.now() > deadline) { unfinished++; continue; }
-        const r = await fillGameChannel(slug, d, g, markets, cur, state!.games[String(g.id)], deadline, closes);
+        const r = await fillGameChannel(slug, d, g, markets, cur, state!.games[String(g.id)], deadline, closes, { threads: threadsReady(state!, state!.games[String(g.id)].channelId) });
         edits += r.n;
         if (!r.done) unfinished++; else filled.push(String(g.id));
         if (Date.now() - lastSave > 30_000) { lastSave = Date.now(); await saveState(lg.id, state!).catch(() => {}); }
@@ -845,7 +854,7 @@ export function pickSpare(spareKeys: string[], newKey: string): string | undefin
  *  post: false = edit only (the bet path, outside the league lock): never posts or deletes a message, only
  *  edits lines that already have one, and leaves the channel name and kickoff note alone; posting, deleting and
  *  notes belong to the locked sync and admin refresh (Nick, 2026-12-21). */
-async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Market[], cur: Cur, gc: GameChannel, deadline = Infinity, closes?: Map<number, CloseRow>, opts: { post?: boolean } = {}): Promise<{ n: number; done: boolean; failed: Set<string> }> {
+async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Market[], cur: Cur, gc: GameChannel, deadline = Infinity, closes?: Map<number, CloseRow>, opts: { post?: boolean; threads?: boolean } = {}): Promise<{ n: number; done: boolean; failed: Set<string> }> {
   const post = opts.post !== false;
   let n = 0;
   const failed = new Set<string>(); // lines whose edit didn't go through this run
@@ -853,7 +862,14 @@ async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Ma
   if (post) await channelNotes(slug, d, g, gc, closes).catch((e) => console.error("game channel notes", (e as Error).message));
   const embed = gameEmbed(slug, d, g, markets, cur);
   const ed = gc.messageId ? await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [embed], components: [MY_BETS_ROW] }) : null;
-  if (post && (!ed || (!ed.ok && isGone(ed)))) { const m = await dc("POST", `/channels/${gc.channelId}/messages`, { embeds: [embed], components: [MY_BETS_ROW], allowed_mentions: { parse: [] } }); gc.messageId = m.ok ? String(m.data.id) : null; n++; }
+  if (post && (!ed || (!ed.ok && isGone(ed)))) {
+    const m = await dc("POST", `/channels/${gc.channelId}/messages`, { embeds: [embed], components: [MY_BETS_ROW], allowed_mentions: { parse: [] } });
+    gc.messageId = m.ok ? String(m.data.id) : null; n++;
+    gc.threadId = undefined; // the "Bets" thread belongs to the old header; a new one is started from this header just below
+  }
+  // The "Bets" thread (the link sits under the header): started here once, so it's there before the first bet. Locked
+  // paths only (a thread start also puts a "started a thread" note in the channel), and a failure is just retried next sync.
+  if (post && opts.threads === true && gc.messageId && !gc.threadId && Date.now() < deadline) await ensureBetsThread(slug, gc).catch((e) => console.error("bets thread", (e as Error).message));
   gc.entries ||= {};
   const main = markets.find((m) => m.key === `game-${g.id}`);
   const entries = gameEntries(g, markets, Boolean(main?.closed));
@@ -1028,7 +1044,104 @@ async function deleteMessages(channel: string, ids: string[], deadline: number):
   return n;
 }
 
-/** Posts one bet in its game's channel (or #market-feed) and refreshes that odds message. */
+// ---------------------------------------------------------------- the "Bets" thread (Nick, 2026-12-21)
+// Bet and cancel announcements for a game go into a thread called "Bets", started from the channel's header message, so
+// the channel itself holds only the header, the bet lines and kickoff notes. #transactions still gets its copy.
+
+/** Where one bet's announcement goes: the game's "Bets" thread when it has one, else the game channel, else #market-feed
+ *  (a bet that isn't on a game). null: nowhere to post. */
+export function betTarget(gc: Pick<GameChannel, "channelId" | "threadId"> | undefined, feedChannelId?: string): { kind: "thread" | "channel" | "feed"; id: string } | null {
+  if (gc?.threadId) return { kind: "thread", id: gc.threadId };
+  if (gc?.channelId) return { kind: "channel", id: gc.channelId };
+  if (feedChannelId) return { kind: "feed", id: feedChannelId };
+  return null;
+}
+
+/** The thread id after trying to start a thread from the header message. A created thread has its own id (equal to the
+ *  header's); Discord answers error 160004 ("a thread has already been created for this message") when it exists
+ *  already, e.g. a second bet got there first or the saved id was lost: then the thread's id is the header's id.
+ *  Anything else (no permission, a rate limit, the header is gone): null. */
+export function threadIdFromCreate(r: { ok: boolean; data?: Record<string, unknown> }, headerId: string): string | null {
+  if (r.ok) return r.data?.id ? String(r.data.id) : headerId;
+  return Number(r.data?.code) === 160004 ? headerId : null;
+}
+
+/** Puts a thread id into a game's saved row (or takes it out, threadId undefined), only if the row still has the same
+ *  channel and header message the thread was started from; the row's other fields stay as they are. null: the row
+ *  moved on (a new header or channel), so nothing is written. */
+export function mergeThreadId(row: GameChannel, from: { channelId: string; messageId: string | null }, threadId: string | undefined): GameChannel | null {
+  if (row.channelId !== from.channelId || row.messageId !== from.messageId) return null;
+  const out = { ...row };
+  if (threadId) out.threadId = threadId; else delete out.threadId;
+  return out;
+}
+
+/** Threads can be started in this game channel only once the bot-only lock made under the current LOCK_REV has reached it:
+ *  before that the bot's own overwrite still denies Create Public Threads (the first sync after the thread change). */
+export function threadsReady(state: Pick<MarketChannels, "lockRev" | "locked">, channelId: string): boolean {
+  return state.lockRev === LOCK_REV && (state.locked || []).includes(channelId);
+}
+
+/** A league whose thread create was refused for permissions (403) isn't asked again for this long: every bet and every
+ *  sync would otherwise retry a call that can't work until someone gives the bot's role the permission. In memory only
+ *  (one server process), which is enough to stop the retries piling up. */
+const NO_THREADS_MS = 10 * 60_000;
+const noThreadsUntil = new Map<string, number>();
+export const threadsBlocked = (key: string, now = Date.now()) => (noThreadsUntil.get(key) ?? 0) > now;
+export const blockThreads = (key: string, now = Date.now()) => { noThreadsUntil.set(key, now + NO_THREADS_MS); };
+export const unblockThreads = (key: string) => { noThreadsUntil.delete(key); };
+
+/** The Discord calls announceInGame makes, so a test can stand in for them. */
+type DcFn = typeof dc;
+type ThreadIo = { dc: DcFn; saveThread: (threadId: string | undefined) => Promise<void> };
+
+/** Makes sure the game has its "Bets" thread: starts one from the header (or reuses the one Discord says exists) and
+ *  sets gc.threadId. `save` persists it (the bet path, outside the lock); the locked paths save the whole row later.
+ *  Capped at MARKETS_MAX_WAIT_MS on a rate limit, so a bet is never held for minutes. A 403 stops further tries for
+ *  `key` (the league) for 10 minutes. Returns the thread id or null. */
+async function ensureBetsThread(key: string, gc: GameChannel, saveThread?: (threadId: string | undefined) => Promise<void>, call: DcFn = dc): Promise<string | null> {
+  if (gc.threadId) return gc.threadId;
+  if (!gc.messageId || threadsBlocked(key)) return null;
+  const header = gc.messageId;
+  const r = await withMaxWait(MARKETS_MAX_WAIT_MS, () => call("POST", `/channels/${gc.channelId}/messages/${header}/threads`, { name: "Bets", auto_archive_duration: 10080 }));
+  const id = threadIdFromCreate(r, header);
+  if (!id) { if (r.status === 403) blockThreads(key); return null; }
+  gc.threadId = id;
+  if (saveThread) await saveThread(id).catch((e) => console.error("bets thread save", (e as Error).message));
+  return id;
+}
+
+/** Posts a bet announcement for a game into its "Bets" thread (started on the first bet if it isn't there yet).
+ *  - The thread post waits out a 429 for at most MARKETS_MAX_WAIT_MS; a throw (timeout, network) counts as a failure.
+ *  - Thread gone (404/403): its id is dropped and a new one started once (unless that gives back the same id).
+ *  - Thread refused with 400: the saved id is stale, so it's dropped and not retried.
+ *  - Any failure: the post goes to the game channel (uncapped, so an announcement is never dropped).
+ *  A bet that isn't on a game goes to #market-feed. */
+export async function announceInGame(key: string, gameId: number | undefined, gc: GameChannel | undefined, feedChannelId: string | undefined, body: object, io: ThreadIo): Promise<void> {
+  if (gc && gameId) {
+    let failedId = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try { await ensureBetsThread(key, gc, io.saveThread, io.dc); } catch (e) { console.error("bets thread", (e as Error).message); }
+      const t = betTarget(gc, feedChannelId);
+      if (t?.kind !== "thread" || t.id === failedId) break; // no thread, or the recreate gave back the one that just failed
+      let r: Awaited<ReturnType<DcFn>>;
+      try { r = await io.dc("POST", `/channels/${t.id}/messages`, body, undefined, { maxWaitMs: MARKETS_MAX_WAIT_MS }); }
+      catch (e) { console.error("bets thread post", (e as Error).message); break; }
+      if (r.ok) return;
+      if (isGone(r)) { // deleted, or the bot can't reach it: forget it, start a new one once, else the channel
+        failedId = t.id; gc.threadId = undefined;
+        await io.saveThread(undefined).catch(() => {});
+        continue;
+      }
+      if (r.status === 400) { gc.threadId = undefined; await io.saveThread(undefined).catch(() => {}); } // a stale id: later bets start fresh
+      break;
+    }
+  }
+  const t = betTarget(gc ? { channelId: gc.channelId } : undefined, feedChannelId);
+  if (t) await io.dc("POST", `/channels/${t.id}/messages`, body);
+}
+
+/** Posts one bet in its game's Bets thread (or #market-feed) and refreshes that odds message. */
 export async function postBet(slug: string, bet: { who: string; marketKey: string; outcomeId?: string; outcomeLabel: string; side: "yes" | "no"; kind: "buy" | "sell"; qty: number; amount: number; before: number; after: number }) {
   const lg = await leagueBySlug(slug);
   if (!lg?.settings?.marketChannels || !process.env.DISCORD_BOT_TOKEN) return;
@@ -1054,7 +1167,9 @@ export async function postBet(slug: string, bet: { who: string; marketKey: strin
   const text = bet.kind === "buy"
     ? `🎟️ **${bet.who}** bet **${fmtMoney(bet.amount)}** on ${what} · ${bet.qty.toLocaleString("en-US")} contracts at **${Math.round((bet.amount / bet.qty / unit) * 100)}%** avg (was ${sidePct(bet.before)}%, now ${sidePct(bet.after)}%) · **pays ${fmtMoney(bet.qty * unit)}** if it hits (before the house cut)`
     : `↩️ **${bet.who}** ${/^(game|props)-/.test(bet.marketKey) ? "cancelled" : "cashed out"} ${bet.qty.toLocaleString("en-US")} contracts on ${what} and got back **${fmtMoney(bet.amount)}** · ${sideName} ${sidePct(bet.before)}% → ${sidePct(bet.after)}%`;
-  await dc("POST", `/channels/${channel}/messages`, { content: clip(text, 2000), allowed_mentions: { parse: [] } });
+  const from = gc ? { channelId: gc.channelId, messageId: gc.messageId } : undefined;
+  await announceInGame(slug, gameId, gc, state.feedChannelId, { content: clip(text, 2000), allowed_mentions: { parse: [] } },
+    { dc, saveThread: async (threadId) => { if (from && gameId) await saveThreadId(lg.id, gameId, from, threadId); } });
   if (state.txChannelId) {
     const full = gc ? text.replace(pickTxt, `${pickTxt}${whereTxt}`) : text; // game posts leave out the game name
     await dc("POST", `/channels/${state.txChannelId}/messages`, { content: clip(full, 2000), allowed_mentions: { parse: [] } });
@@ -1085,11 +1200,12 @@ export async function refreshGame(slug: string, gameId: number) {
   const lg = await leagueBySlug(slug);
   if (!lg?.settings?.marketChannels || !process.env.DISCORD_BOT_TOKEN) return;
   const ran = await withLeagueLock<boolean>(lg.id, "marketChannels", false, async () => {
-    const gc = (await readState(lg))?.games[String(gameId)]; // read inside the lock: a sync may have just saved it
-    if (!gc) return true;
+    const st = await readState(lg); // read inside the lock: a sync may have just saved it
+    const gc = st?.games[String(gameId)];
+    if (!st || !gc) return true;
     const all = await loadAll(slug);
     // capped like the sync: this holds the same lock, so a long 429 wait (a rename) would keep /marketupdate out for minutes
-    if (all) await withMaxWait(MARKETS_MAX_WAIT_MS, () => refreshGameSettled(slug, lg.id, gameId, gc, all, true));
+    if (all) await withMaxWait(MARKETS_MAX_WAIT_MS, () => refreshGameSettled(slug, lg.id, gameId, gc, all, true, threadsReady(st, gc.channelId)));
     return true;
   });
   if (!ran) await refreshGameEdits(slug, gameId);
@@ -1112,12 +1228,12 @@ async function refreshGameEdits(slug: string, gameId: number) {
  *  shows the newest odds. At most 3 rounds. full: the locked admin refresh (posts, deletes, notes);
  *  otherwise edit only (Nick, 2026-12-21: the bet path isn't under the lock, so posting there doubled up with a
  *  sync that's mid-fill). */
-async function refreshGameSettled(slug: string, leagueId: string, gameId: number, gc: GameChannel, first: NonNullable<Awaited<ReturnType<typeof loadAll>>>, full = false) {
+async function refreshGameSettled(slug: string, leagueId: string, gameId: number, gc: GameChannel, first: NonNullable<Awaited<ReturnType<typeof loadAll>>>, full = false, threads = false) {
   let all = first;
   for (let round = 0; round < 3; round++) {
     const g = all.d.games.find((x) => x.id === gameId);
     if (!g) return;
-    const r = await fillGameChannel(slug, all.d, g, all.markets, all.cur, gc, Infinity, await closeTimes(leagueId, all.d.season.year).catch(() => undefined), { post: full });
+    const r = await fillGameChannel(slug, all.d, g, all.markets, all.cur, gc, Infinity, await closeTimes(leagueId, all.d.season.year).catch(() => undefined), { post: full, threads });
     if (full) await saveGameRow(leagueId, gameId, gc); else await saveEntrySigs(leagueId, gameId, gc);
     const next = await loadAll(slug);
     if (!next) return;
@@ -1170,6 +1286,25 @@ async function saveEntrySigs(leagueId: string, gameId: number, gc: GameChannel) 
     // no row: the channel was removed in the meantime and stays removed
     if (!row) return;
     const { data: hit, error } = await db.from(GAMES_TABLE).update({ data: mergeEntrySigs(row.data as GameChannel, gc), updated_at: new Date().toISOString() })
+      .eq("league_id", leagueId).eq("game_id", String(gameId)).eq("updated_at", row.updated_at).select("game_id");
+    if (error) { console.error("market game channel save", error.message); return; }
+    if (hit?.length) return;
+  }
+}
+
+/** Saves just a game's threadId (the bet path, outside the league lock), the same guarded way as saveEntrySigs: it reads
+ *  the row, merges only the threadId (mergeThreadId: only if the row still has the same channel and header), and writes
+ *  back only if nobody saved the row in between (updated_at). Tries twice, then leaves it (the next bet or sync starts
+ *  from Discord's "already created" answer and saves it again). */
+async function saveThreadId(leagueId: string, gameId: number, from: { channelId: string; messageId: string | null }, threadId: string | undefined) {
+  const db = supabaseAdmin();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { data: row, error: re } = await db.from(GAMES_TABLE).select("data, updated_at").eq("league_id", leagueId).eq("game_id", String(gameId)).maybeSingle();
+    if (re) { console.error("market game channel read", re.message); return; }
+    if (!row) return; // the channel was removed in the meantime and stays removed
+    const merged = mergeThreadId(row.data as GameChannel, from, threadId);
+    if (!merged) return; // the row has a new header or channel: this thread isn't its thread
+    const { data: hit, error } = await db.from(GAMES_TABLE).update({ data: merged, updated_at: new Date().toISOString() })
       .eq("league_id", leagueId).eq("game_id", String(gameId)).eq("updated_at", row.updated_at).select("game_id");
     if (error) { console.error("market game channel save", error.message); return; }
     if (hit?.length) return;

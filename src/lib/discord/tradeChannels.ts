@@ -96,7 +96,9 @@ export async function botOnly(guildId: string) {
   const me = await botUserId();
   const has = (await botGuildPerms(guildId)) ?? ~BigInt(0);
   const deny = (SEND | PUB_THREADS | PRIV_THREADS | THREAD_SEND) & has;
-  const allow = (VIEW | SEND | EMBED | ATTACH | HISTORY) & has;
+  // The bot also needs to start and post in threads (the Markets "Bets" threads): @everyone's deny above covers those bits
+  // for the bot too, and a member overwrite only gets back what it allows. Still masked by what the bot holds.
+  const allow = (VIEW | SEND | EMBED | ATTACH | HISTORY | PUB_THREADS | THREAD_SEND) & has;
   return [
     { id: guildId, type: 0, deny: String(deny), allow: "0" },
     ...(me ? [{ id: me, type: 1, allow: String(allow), deny: "0" }] : []),

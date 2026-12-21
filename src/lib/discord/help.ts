@@ -201,7 +201,7 @@ function topicHelp(key: string): Embed | null {
     ].join("\n"),
     markets: [
       "**Prices are chances.** 40% means it happens about 4 times in 10. Prices move with what members bet, so betting early gets a better price.",
-      "**To bet:** run `/connect` once, then tap a bet button in the Markets channels (or bet on the site's Markets tab).",
+      "**To bet:** run `/connect` once, then tap a bet button in the Markets channels (or bet on the site's Markets tab). Each game channel's bets and cancels are posted in its **Bets** thread (the thread link is under the header).",
       "• `/balance`: what you have free to bet. `/bets`: your open bets, with Cancel / Cash out buttons; `/bets show:Settled` your settled bets (this week, or pick `week:` / `year:`)",
       "• `/stakes`: the bets on a game. Run it in the game's channel, or add `team` (and `week`) for an earlier game",
       "• `/leaderboard sort board`: the betting leaderboard as a chart (week's, season's or all-time winnings), or the loser board",
