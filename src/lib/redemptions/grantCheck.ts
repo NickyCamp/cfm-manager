@@ -13,6 +13,9 @@ export type GrantContext = {
   roster: Map<number, PlayerInfo>;
   /** The member's uses still waiting for an admin, store and redeemed. */
   pending: PendingUse[];
+  /** Redeemed dev steps an admin applied that the league data doesn't show yet (applied since its last sync): the player already
+   *  has the step, so it raises his dev trait here, and the next one is the step after it. */
+  applied?: PendingUse[];
   /** The member's uses that count toward the limits (store uses and counted grants). Only read when `counts`. */
   uses: StoredUse[];
   /** The store's season starts. Only needed when `counts` or `capped`. */
@@ -38,9 +41,12 @@ export const devStepKey = (p: PlayerInfo): string | null => Object.keys(DEV_RULE
 export const devWaiting = (pending: readonly PendingUse[], playerId: number): boolean =>
   pending.some((u) => DEV_RULES[u.itemKey] && u.details?.players?.some((p) => p.id === String(playerId)));
 
+/** The player as he stands for a redeemed item: the applied dev steps the data doesn't show yet, then the waiting uses. */
+export const grantPlayer = (p: PlayerInfo, pending: readonly PendingUse[], applied: readonly PendingUse[] = []): PlayerInfo => applyPending(p, [...applied, ...pending]);
+
 /** Who the item can go on at all (for the picker). `roster`: as the league data has it. */
-export function grantPlayers(grantKey: string, roster: readonly PlayerInfo[], pending: readonly PendingUse[]): PlayerInfo[] {
-  const adjusted = roster.map((p) => applyPending(p, [...pending]));
+export function grantPlayers(grantKey: string, roster: readonly PlayerInfo[], pending: readonly PendingUse[], applied: readonly PendingUse[] = []): PlayerInfo[] {
+  const adjusted = roster.map((p) => grantPlayer(p, pending, applied));
   const kind = grantKind(grantKey);
   if (kind === "dev_step") return adjusted.filter((p) => !devWaiting(pending, p.id) && devStepKey(p) != null);
   if (kind === "dev") return eligiblePlayers(grantKey, adjusted).filter((p) => !devWaiting(pending, p.id));
@@ -59,7 +65,7 @@ export function checkGrantUse(grantKey: string, label: string, left: number, req
   const kind = grantKind(grantKey);
   if (!kind) return no([`${label} can't be used from the site.`]);
   if (left < 1) return no([`You've used all of your ${label}.`]);
-  const adjusted = new Map([...ctx.roster].map(([id, p]) => [id, applyPending(p, ctx.pending)] as const));
+  const adjusted = new Map([...ctx.roster].map(([id, p]) => [id, grantPlayer(p, ctx.pending, ctx.applied)] as const));
   const people: PlayerInfo[] = [];
   for (const w of req.players || []) {
     const p = adjusted.get(Number(w.id));

@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { StoreUnavailable } from "@/lib/store/actions";
 import { loadUses } from "@/lib/store/db";
+import { DEV_RULES, type UseDetails } from "@/lib/store/eligibility";
 import { queueDb } from "@/lib/store/queueDb";
 import { siteDb } from "@/lib/store/siteDb";
 import { RedemptionsUnavailable, type RedemptionDb } from "./actions";
@@ -191,6 +192,16 @@ export function grantUseDb(leagueId: string, client: Client = supabaseAdmin): Gr
       return count > 0;
     },
     pending: (discordId) => viaStore(() => store.pending(discordId)),
+    async appliedDevSteps(discordId, syncedAt) {
+      const rows = await allRows("the applied dev steps", (from, to) => {
+        let q = uses().select("item_key, details").eq("league_id", leagueId).eq("discord_user_id", discordId)
+          .eq("status", "applied").eq("verify_state", "waiting").in("item_key", Object.keys(DEV_RULES));
+        if (syncedAt) q = q.gt("applied_at", syncedAt);
+        return q.order("applied_at").order("message_id").range(from, to);
+      });
+      // no `grant` mark: these are done in Madden, so they raise the trait and block nothing
+      return rows.map((r) => ({ itemKey: String(r.item_key), details: (r.details as UseDetails | null) ?? null }));
+    },
     async limitUses(discordId) {
       const [own, granted] = await Promise.all([loadUses(leagueId, discordId, client()), viaStore(async () => (await store.countedGrants?.(discordId)) ?? [])]);
       if (!own.ok) return unavailable("your store uses", { message: own.error });

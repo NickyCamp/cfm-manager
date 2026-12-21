@@ -6,7 +6,7 @@ import type { PendingUse, PlayerInfo, UseDetails } from "@/lib/store/eligibility
 import type { StoredUse } from "@/lib/store/report";
 import type { Snapshot } from "@/lib/store/verify";
 import { isId, NO_EVENT_TEXT, type ErrCode, type Fail, type RedemptionDb } from "./actions";
-import { checkGrantUse, type GrantRequest } from "./grantCheck";
+import { checkGrantUse, grantKind, type GrantRequest } from "./grantCheck";
 import { holdings, isPublished } from "./holdings";
 
 /** What a use's message id starts with in redemption_uses (the store's site uses start "site:"). */
@@ -38,6 +38,8 @@ export type GrantUseDb = Pick<RedemptionDb, "event" | "activeRedemption" | "uses
   exists(messageId: string): Promise<boolean>;
   /** The member's uses still waiting for an admin: store ones and redeemed ones. */
   pending(discordId: string): Promise<PendingUse[]>;
+  /** The member's redeemed dev steps applied since `syncedAt` and still waiting for the check against Madden (null: all still waiting). */
+  appliedDevSteps(discordId: string, syncedAt: string | null): Promise<PendingUse[]>;
   /** The member's uses that count toward the store's limits: store uses and counted grants. */
   limitUses(discordId: string): Promise<StoredUse[]>;
   /** "changed": the pick or its item isn't there any more. */
@@ -57,6 +59,8 @@ export type UseGrantInput = GrantRequest & {
   roster: Map<number, PlayerInfo>;
   team?: string;
   before?: Snapshot | null;
+  /** When the league data the roster comes from was pulled. */
+  syncedAt?: string | null;
   store: StoreState;
 };
 export type UseGrantDone = { ok: true; messageId: string; item: string; itemKey: string; details: UseDetails };
@@ -84,9 +88,14 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       if (line.left < 1) return fail("not_held", `You've used all of your ${line.label}.`);
 
       const counts = input.store.on && event.countLimits, capped = input.store.on && event.applyRatingCaps;
-      const [pending, uses] = await Promise.all([db.pending(discordId), counts ? db.limitUses(discordId) : Promise.resolve([] as StoredUse[])]);
+      const kind = grantKind(line.grantKey);
+      const [pending, uses, applied] = await Promise.all([
+        db.pending(discordId),
+        counts ? db.limitUses(discordId) : Promise.resolve([] as StoredUse[]),
+        kind === "dev" || kind === "dev_step" ? db.appliedDevSteps(discordId, input.syncedAt ?? null) : Promise.resolve([] as PendingUse[]),
+      ]);
       const check = checkGrantUse(line.grantKey, line.label, line.left, { players: input.players, choice: input.choice, note: input.note, units: input.units },
-        { roster: input.roster, pending, uses, starts: input.store.starts, now: at, counts, capped });
+        { roster: input.roster, pending, applied, uses, starts: input.store.starts, now: at, counts, capped });
       if (!check.ok) return fail(check.code, check.errors[0], check.errors);
 
       const details: UseDetails = { ...check.details, ...(input.team ? { team: input.team } : {}) };

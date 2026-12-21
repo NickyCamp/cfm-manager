@@ -62,12 +62,15 @@ export function limitErrorForUse(starts: string[], now: Date | string | number, 
   return null;
 }
 
+/** Does the buy check of `itemKey` look at what was used? Only the once-a-cycle items (the amnesty): everything else can be bought and held. */
+export const buyNeedsUses = (itemKey: string): boolean => ONE_PER_CYCLE.includes(itemKey);
+
 /**
  * Can the member buy `itemKey`? Buying is allowed any time and holding is fine, except the amnesty (1 per cycle, any variant): not when
  * they already bought or used one this cycle, or hold one in UnbelievaBoat now. Returns the reason, or null.
  */
 export function buyBlock(itemKey: string, purchases: StoredPurchase[], uses: StoredUse[], heldQty: number): string | null {
-  if (!ONE_PER_CYCLE.includes(itemKey)) return null;
+  if (!buyNeedsUses(itemKey)) return null;
   const label = (ITEM_BY_KEY.get(itemKey)?.label || itemKey).toLowerCase();
   const bought = sumQty(purchases.filter((p) => p.itemKey === itemKey)), used = sumQty(uses.filter((u) => u.itemKey === itemKey));
   if (bought + used >= CYCLE_LIMIT || heldQty >= 1) {

@@ -15,7 +15,7 @@ import type { PlayerInfo } from "../src/lib/store/eligibility";
 import { DEFAULT_SEASON_STARTS, ITEM_BY_KEY } from "../src/lib/store/items";
 import { planDev } from "../src/lib/store/plan";
 import { siteDb } from "../src/lib/store/siteDb";
-import { trackerStarts } from "../src/lib/store/site";
+import { catalogFor, trackerStarts } from "../src/lib/store/site";
 import type { UbHeld, UbItem } from "../src/lib/store/catalog";
 import type { UbPort } from "../src/lib/store/ub";
 
@@ -31,14 +31,15 @@ const EVENT = uuid(1), OPTION = uuid(2), PICK = uuid(3);
 
 type Row = Record<string, unknown>;
 
-/** Supabase's query builder, as far as these reads and writes use it, over rows in memory. */
-function fakeClient(tables: Record<string, Row[]>) {
+/** Supabase's query builder, as far as these reads and writes use it, over rows in memory. Reads of a table in `down` fail. */
+function fakeClient(tables: Record<string, Row[]>, down: Set<string> = new Set()) {
   const from = (table: string) => {
     const rows = (tables[table] ??= []);
     const tests: ((r: Row) => boolean)[] = [];
     let change: Row | null = null, added: Row | null = null, window: [number, number] | null = null;
     const sorts: { col: string; asc: boolean }[] = [];
     const run = () => {
+      if (down.has(table) && !added && !change) return { data: null, count: null, error: { code: "57014", message: "canceling statement due to statement timeout" } };
       if (added) {
         if (rows.some((r) => r.league_id === added!.league_id && r.message_id === added!.message_id)) return { data: null, count: null, error: { code: "23505", message: "duplicate" } };
         rows.push({ needs_review: false, review_note: null, ...structuredClone(added) }); // the columns' defaults
@@ -62,6 +63,7 @@ function fakeClient(tables: Record<string, Row[]>) {
       not: (col: string, _op: string, list: string) => { const out = list.slice(1, -1).split(","); tests.push((r) => !out.includes(String(r[col]))); return q; },
       like: (col: string, v: string) => { tests.push((r) => String(r[col] ?? "").startsWith(v.replace(/%$/, ""))); return q; },
       gte: (col: string, v: string) => { tests.push((r) => String(r[col] ?? "") >= v); return q; },
+      gt: (col: string, v: string) => { tests.push((r) => String(r[col] ?? "") > v); return q; },
       order: (col: string, o?: { ascending?: boolean }) => { sorts.push({ col, asc: o?.ascending !== false }); return q; },
       range: (a: number, b: number) => { window = [a, b]; return q; },
       limit: (n: number) => { window = [0, n - 1]; return q; },
@@ -103,7 +105,8 @@ function world(o: { countLimits?: boolean; applyRatingCaps?: boolean; useBy?: st
     redemptions: [{ id: PICK, league_id: LEAGUE, event_id: EVENT, discord_user_id: ME, option_id: OPTION, status: "active", redeemed_at: "2026-11-21T00:00:00.000Z" }],
     redemption_uses: [], store_uses: [],
   };
-  const client = fakeClient(tables);
+  const down = new Set<string>();
+  const client = fakeClient(tables, down);
   const locks = new Set<string>();
   const lock = async (id: string) => { if (locks.has(id)) return "busy" as const; locks.add(id); return "ok" as const; };
   const unlock = async (id: string) => { locks.delete(id); };
@@ -115,7 +118,7 @@ function world(o: { countLimits?: boolean; applyRatingCaps?: boolean; useBy?: st
     useGrant(db, () => at, { discordId: ME, eventId: EVENT, optionItemId, requestId: uuid(++n), roster: roster(), team: "AAA", store: state, ...req });
 
   // UnbelievaBoat with a few of each item, for the store's side
-  const items: UbItem[] = ["steroid", "bulking", "ns", "sss", "amnesty"].map((k) => ({ id: `ub-${k}`, name: ITEM_BY_KEY.get(k)!.label, price: ITEM_BY_KEY.get(k)!.price }));
+  const items: UbItem[] = ["steroid", "bulking", "ns", "sss", "amnesty", "ota"].map((k) => ({ id: `ub-${k}`, name: ITEM_BY_KEY.get(k)!.label, price: ITEM_BY_KEY.get(k)!.price }));
   const inv: UbHeld[] = items.map((i) => ({ itemId: i.id, name: i.name, quantity: 5 }));
   const ub: UbPort = {
     storeItems: async () => items, inventory: async () => structuredClone(inv), balance: async () => 1_000_000, adjust: async () => 900_000,
@@ -126,7 +129,7 @@ function world(o: { countLimits?: boolean; applyRatingCaps?: boolean; useBy?: st
   /** The same member uses a store item on the site. */
   const storeUse = (key: string, playerId: number, choice?: string) =>
     consumeItem(deps, { discordId: ME, ubItemId: `ub-${key}`, requestId: uuid(++n), roster: roster(), players: [{ id: playerId }], choice });
-  return { tables, client, db, store, deps, use, storeUse, uses: () => tables.redemption_uses };
+  return { tables, client, down, db, store, deps, use, storeUse, uses: () => tables.redemption_uses };
 }
 
 const on = (id: number) => ({ players: [{ id }] });
@@ -347,6 +350,66 @@ test("another league's admin can't apply or cancel", async () => {
   assert.equal(w.uses()[0].status, "pending");
   assert.deepEqual(done, []);
   assert.equal(await grantQueueDb("league-b", w.client).cancel(`grant:${requestId}`, ADMIN, NOW.toISOString(), "cancelled"), false);
+});
+
+// ---------- a failed read of the redeemed uses ----------
+
+test("redemption_uses can't be read: an OTA can still be bought, an amnesty can't, and store uses still refuse", async () => {
+  const w = world();
+  w.down.add("redemption_uses");
+  assert.ok((await buyItem(w.deps, { discordId: ME, itemKey: "ota", requestId: uuid(901) })).ok);
+  const amnesty = await buyItem(w.deps, { discordId: ME, itemKey: "amnesty", requestId: uuid(902) });
+  assert.ok(!amnesty.ok && amnesty.code === "unavailable");
+  assert.match(amnesty.error, /couldn't read the database \(redeemed items used\)/);
+  assert.deepEqual(w.tables.store_purchases.map((p) => p.item_key), ["ota"]);
+  const used = await w.storeUse("steroid", 1, "thp");
+  assert.ok(!used.ok && used.code === "unavailable");
+  assert.equal(w.tables.store_uses.length, 0);
+});
+
+test("the store page blocks only the amnesty when the redeemed uses couldn't be read", () => {
+  const items: UbItem[] = [...ITEM_BY_KEY.values()].map((i) => ({ id: `ub-${i.key}`, name: i.label, price: i.price }));
+  const m = { held: [], items, invOk: true, purchases: [], usesList: [], balance: 1_000_000, buyReady: true, grantsOk: false, needsAccess: false, blocked: false };
+  const rows = catalogFor(m);
+  assert.deepEqual(rows.filter((r) => r.blocked === "Not available right now").map((r) => r.key), ["amnesty"]);
+  assert.equal(rows.find((r) => r.key === "ota")!.blocked, undefined);
+  assert.equal(catalogFor({ ...m, grantsOk: true }).find((r) => r.key === "amnesty")!.blocked, undefined);
+});
+
+// ---------- applied, not synced yet ----------
+
+test("a redeemed dev step applied since the last sync counts: the next one is the following step", async () => {
+  const w = world();
+  const requestId = uuid(600);
+  const before = { at: "use" as const, players: { "1": { dev: 0, r: {} } } };
+  const synced = "2026-12-01T00:00:00.000Z";
+  assert.ok((await w.use(DEV, { ...on(1), requestId, before, syncedAt: synced })).ok);
+  assert.equal((await siteGrantQueue(LEAGUE, { action: "apply", requestId }, queueDeps(w))).status, 200);
+  const [row] = w.uses();
+  assert.equal(row.verify_state, "waiting");
+  row.applied_at = "2026-12-01T13:00:00.000Z";
+
+  // the data still says Normal: the admin has done N->S, so this one is S->SS
+  const applied = await w.db.appliedDevSteps(ME, synced);
+  assert.deepEqual(grantPlayers(DEV_STEP_KEY, ROSTER, [], applied).find((p) => p.id === 1)!.dev, 1);
+  const next = await w.use(DEV, { ...on(1), syncedAt: synced });
+  assert.ok(next.ok);
+  assert.equal(next.itemKey, "sss");
+  // and that one now waits, so there's no third
+  bad(await w.use(DEV, { ...on(1), syncedAt: synced }), /already has a dev upgrade waiting/);
+  w.uses().pop();
+
+  // a sync after it was applied, or the check settled: the league data is the truth again
+  const later = await w.use(DEV, { ...on(1), syncedAt: "2026-12-02T00:00:00.000Z" });
+  assert.ok(later.ok);
+  assert.equal(later.itemKey, "ns");
+  w.uses().pop();
+  row.verify_state = "confirmed";
+  assert.deepEqual(await w.db.appliedDevSteps(ME, synced), []);
+  row.verify_state = "waiting";
+
+  // the store's own checks don't look at it
+  assert.ok((await w.storeUse("ns", 1)).ok);
 });
 
 // ---------- the check the page runs ----------

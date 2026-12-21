@@ -20,7 +20,7 @@ import { ITEM_BY_KEY } from "./items";
 import { heldOf, heldRows, storeItemFor, type UbHeld } from "./catalog";
 import { refundableOf, type SitePurchase } from "./refund";
 import { applyPending, checkUse, kindOfUse, type PendingUse, type PlayerInfo, type UseDetails, type UseRequest } from "./eligibility";
-import { buyBlock, limitErrorForUse } from "./limits";
+import { buyBlock, buyNeedsUses, limitErrorForUse } from "./limits";
 import { seasonOf, type StoredPurchase, type StoredUse } from "./report";
 import { UbError, ubMessage, type UbPort } from "./ub";
 import type { Snapshot } from "./verify";
@@ -207,7 +207,8 @@ export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: st
       if (await db.blocked(req.discordId)) return blockedFail();
       if (await db.exists("purchase", messageId)) return fail("duplicate", "That purchase was already sent. Reload the page to see where it stands.");
       const [found, inv] = await Promise.all([ub.storeItems(), ub.inventory(req.discordId)]); // reading the inventory also proves the app may use it
-      const [purchases, uses, granted] = await Promise.all([db.purchases(req.discordId), db.uses(req.discordId), db.countedGrants?.(req.discordId) ?? []]);
+      // redeemed items' uses are read only for an item whose buy check needs them: a failed read of that table stops no other purchase
+      const [purchases, uses, granted] = await Promise.all([db.purchases(req.discordId), db.uses(req.discordId), (buyNeedsUses(req.itemKey) && db.countedGrants?.(req.discordId)) || []]);
       const ubItem = storeItemFor(req.itemKey, found);
       if (!ubItem) return fail("not_in_store", `${item.label} isn't in UnbelievaBoat's store yet. Ask an admin to add it.`);
       const block = buyBlock(req.itemKey, purchases, [...uses, ...granted], heldOf(req.itemKey, heldRows(inv, found)));

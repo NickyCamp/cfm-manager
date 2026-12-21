@@ -14,7 +14,7 @@ import type { LeagueData, Player } from "@/lib/league/types";
 import { announcePurchase, announceRefund, announceUse } from "./announce";
 import { buyItem, checkUseRequest, httpStatus, isRequestId, consumeItem, refundItem, NEEDS_ADMIN_TEXT, StoreUnavailable, type BuyDone, type Deps, type Fail, type RefundDone, type UseDone } from "./actions";
 import { refundViews, type RefundView } from "./refund";
-import { buyBlock, limitRows, type LimitRow } from "./limits";
+import { buyBlock, buyNeedsUses, limitRows, type LimitRow } from "./limits";
 import { heldOf, heldRows, storeItemFor, type HeldRow, type UbItem } from "./catalog";
 import { applyPending, cleanAdd, OTA_RATING_KEY, kindOfUse, type PendingUse, type PlayerInfo, type UseKind, type UseRequest } from "./eligibility";
 import { ITEMS, type GroupKey } from "./items";
@@ -182,6 +182,8 @@ type MemberState = {
   season: number;
   now: Date;
   buyReady: boolean;
+  /** The redeemed items' uses that count toward the limits were read. Without them nothing can be used, and no amnesty bought. */
+  grantsOk: boolean;
   useReady: boolean;
   blocked: boolean;
   needsAccess: boolean;
@@ -225,7 +227,8 @@ async function readMember(setup: Setup, discordId: string): Promise<MemberState>
     balance: bal.ok ? bal.v : null,
     season: seasonOf(now, setup.starts),
     now,
-    buyReady: buys.ok && uses.ok && grants.ok && locksCol && !needsAccess, // buying and using both need the lock table (migration 0019)
+    buyReady: buys.ok && uses.ok && locksCol && !needsAccess, // buying and using both need the lock table (migration 0019)
+    grantsOk: grants.ok,
     useReady: uses.ok && grants.ok && pend.ok && usesCol && locksCol && inv.ok,
     blocked: stuck.ok && stuck.v,
     needsAccess, problems,
@@ -233,13 +236,13 @@ async function readMember(setup: Setup, discordId: string): Promise<MemberState>
 }
 
 /** Every catalog item with why it can't be bought right now (the Store page's and /store buy's). */
-function catalogFor(m: MemberState): CatalogRow[] {
+export function catalogFor(m: Pick<MemberState, "held" | "items" | "invOk" | "purchases" | "usesList" | "balance" | "buyReady" | "grantsOk" | "needsAccess" | "blocked">): CatalogRow[] {
   const { held, items, purchases, usesList, balance, buyReady, needsAccess } = m;
   return ITEMS.map((it) => {
     let blocked: string | undefined;
     if (needsAccess) blocked = "Needs UnbelievaBoat inventory access";
     else if (m.blocked) blocked = "A previous request needs an admin";
-    else if (!buyReady) blocked = "Not available right now";
+    else if (!buyReady || (!m.grantsOk && buyNeedsUses(it.key))) blocked = "Not available right now";
     else if (items && m.invOk && !storeItemFor(it.key, items)) blocked = "Not in UnbelievaBoat's store yet";
     else if (!items || !m.invOk) blocked = "Not available right now";
     else {

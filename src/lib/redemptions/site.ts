@@ -161,6 +161,7 @@ export function siteGrantUse(slug: string, input: Record<string, unknown>): Prom
     if (!team.team) return refuse(403, "You don't run a team in this league, so there's no one to use an item on.");
     const r = await useGrant(grantUseDb(who.leagueId), () => new Date(), {
       ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, store,
+      syncedAt: league?.pulledAt ?? null,
       // the players' ratings as the last sync has them, for the check against Madden
       before: league ? snapshotOf(league.players, form.players.map((p) => String(p.id)), "use") : null,
     });
@@ -219,6 +220,8 @@ export type UseData = {
   roster: PlayerInfo[];
   /** Waiting uses, store and redeemed. */
   pending: PendingUse[];
+  /** Redeemed dev steps applied since the league's last sync (grantCheck.ts). */
+  applied: PendingUse[];
   /** The uses that count toward the store's limits (empty when no event counts them). */
   uses: StoredUse[];
   starts: string[];
@@ -236,8 +239,11 @@ async function loadUseData(slug: string, leagueId: string, discordId: string, st
   const db = grantUseDb(leagueId);
   const counts = store.on && events.some((e) => e.event.countLimits && e.mine);
   const wantsRatings = events.some((e) => e.mine?.held.some((h) => h.left > 0 && !h.expired && isOtaKey(h.grantKey)));
-  const [mine, pending, uses] = await Promise.all([ownRoster(slug, wantsRatings), db.pending(discordId), counts ? db.limitUses(discordId) : Promise.resolve([])]);
-  return { team: mine.team ? { abbr: mine.team.abbr, name: mine.team.name } : null, roster: mine.players, pending, uses, starts: store.starts, now: new Date().toISOString() };
+  const league = await getLeagueData(slug).catch(() => null);
+  const [mine, pending, applied, uses] = await Promise.all([
+    ownRoster(slug, wantsRatings), db.pending(discordId), db.appliedDevSteps(discordId, league?.pulledAt ?? null), counts ? db.limitUses(discordId) : Promise.resolve([]),
+  ]);
+  return { team: mine.team ? { abbr: mine.team.abbr, name: mine.team.name } : null, roster: mine.players, pending, applied, uses, starts: store.starts, now: new Date().toISOString() };
 }
 
 /** Published events the member can pick from (now or soon), the ones they picked from, and what using their items needs. */

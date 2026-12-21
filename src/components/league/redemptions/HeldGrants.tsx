@@ -5,11 +5,11 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
 import { addOf, newId, PlayerBlock, Problems, Sheet, type Pick } from "../store/StoreClient";
-import { checkGrantUse, devStepKey, grantKind, grantPlayers, type GrantRequest } from "@/lib/redemptions/grantCheck";
+import { checkGrantUse, devStepKey, grantKind, grantPlayer, grantPlayers, type GrantRequest } from "@/lib/redemptions/grantCheck";
 import type { HeldGrant } from "@/lib/redemptions/holdings";
 import { MINI_STEROID, SPECIAL_BULK, unitsText } from "@/lib/redemptions/specials";
 import type { UseData } from "@/lib/redemptions/site";
-import { applyPending, DEV_NAMES, DEV_RULES, NOTE_MAX, STEROID_CHOICES, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
+import { DEV_NAMES, DEV_RULES, NOTE_MAX, STEROID_CHOICES, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
 import { ITEM_BY_KEY } from "@/lib/store/items";
 import { limitErrorForUse } from "@/lib/store/limits";
 import { isOtaKey, MAX_RATING, OTA_MAX_PLAYERS, OTA_RULES, otaSeasonCap } from "@/lib/store/rules";
@@ -73,9 +73,9 @@ function UseGrantDialog({ slug, eventId, line, use, counts, capped, onClose, onD
   const perAttribute = ota && capped ? ota.perAttribute : null;
   const season = Math.max(1, seasonOf(use.now, use.starts));
   const cap = capped ? otaSeasonCap(season) : MAX_RATING;
-  // ratings and dev traits as they will be once the waiting uses are applied
-  const shown = useMemo(() => new Map(use.roster.map((p) => [p.id, applyPending(p, use.pending)] as const)), [use]);
-  const choices: PlayerInfo[] = useMemo(() => grantPlayers(line.grantKey, use.roster, use.pending), [line.grantKey, use]);
+  // ratings and dev traits as they will be once the waiting uses are applied (and with applied dev steps the data doesn't show yet)
+  const shown = useMemo(() => new Map(use.roster.map((p) => [p.id, grantPlayer(p, use.pending, use.applied)] as const)), [use]);
+  const choices: PlayerInfo[] = useMemo(() => grantPlayers(line.grantKey, use.roster, use.pending, use.applied), [line.grantKey, use]);
   const [picks, setPicks] = useState<Pick[]>([{ id: "", rows: [] }]);
   const [choice, setChoice] = useState("");
   const [note, setNote] = useState("");
@@ -93,7 +93,7 @@ function UseGrantDialog({ slug, eventId, line, use, counts, capped, onClose, onD
     ...(kind === "mini_or_bulk" ? { units: { mini: Number(mini || 0), bulk: Number(bulk || 0) } } : {}),
   };
   const check = checkGrantUse(line.grantKey, line.label, line.left, request,
-    { roster: new Map(use.roster.map((p) => [p.id, p] as const)), pending: use.pending, uses: use.uses, starts: use.starts, now: new Date(use.now), counts, capped });
+    { roster: new Map(use.roster.map((p) => [p.id, p] as const)), pending: use.pending, applied: use.applied, uses: use.uses, starts: use.starts, now: new Date(use.now), counts, capped });
   const used = picks.reduce((a, p) => a + p.rows.reduce((b, r) => b + (Number(r.pts) || 0), 0), 0);
   const set = (fn: () => void) => { setTouched(true); setErr({ error: "", errors: [] }); fn(); };
   const picked = shown.get(Number(picks[0]?.id));
