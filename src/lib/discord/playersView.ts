@@ -59,7 +59,7 @@ export function playersView(d: LeagueData, q: PlayersQuery): PlayersView | null 
     return {
       d, group, dev, sort: s,
       title: `League ${devWord}${group ? group.label.toLowerCase() : "players"} by ${s.short}`,
-      sections: [{ title: `${s.dir === "asc" ? "Bottom" : "Top"} ${top.length}`, players: top }],
+      sections: [{ title: `${s.key === "height" ? (s.dir === "asc" ? "Shortest" : "Tallest") : s.dir === "asc" ? "Bottom" : "Top"} ${top.length}`, players: top }],
       ps: [], active: top.length, avgOvr: avg(top.map((p) => p.ovr)), capHits: sum(top.map((p) => p.contract.capHit)),
       numbered: true, league: { total: rated.length, unrated: pool.length - rated.length },
     };

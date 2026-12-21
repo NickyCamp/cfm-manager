@@ -8,7 +8,7 @@ import path from "node:path";
 import { ImageResponse } from "next/og";
 import type { Player, Team } from "../league/types";
 import { DEV_LABEL } from "../league/types";
-import { money } from "../league/format";
+import { heightText, money } from "../league/format";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
 import { BACKUP_WEIGHT, sortValue } from "./posGroups";
@@ -59,7 +59,7 @@ function PlayerRow({ p, o }: { p: Player; o: RowOpts }) {
       {o.rating && (
         <span style={{ width: 70, display: "flex", justifyContent: "flex-end", alignItems: "baseline", gap: 4 }}>
           <span style={{ fontSize: 14, color: SOFT }}>{o.rating.short}</span>
-          <span style={{ fontSize: 23, fontWeight: 800, color: INK }}>{rv ?? "–"}</span>
+          <span style={{ fontSize: 23, fontWeight: 800, color: INK }}>{rv == null ? "–" : o.rating.key === "height" ? heightText(rv) : rv}</span>
         </span>
       )}
       <div style={{ width: 52, display: "flex", justifyContent: "center" }}>
@@ -106,13 +106,17 @@ function SectionHead({ title, rank, of, width }: { title: string; rank?: number;
   );
 }
 
+// Height has no best or worst: say tallest/shortest first instead.
+const orderWords = (s?: { key: string; dir: "asc" | "desc" }) =>
+  s?.key === "height" ? (s.dir === "asc" ? "shortest first" : "tallest first") : s?.dir === "asc" ? "worst to best" : "best to worst";
+
 export async function renderPlayers(v: PlayersView, leagueName: string) {
   const dev = await devIcons();
   const t = v.team;
   const of = v.d.teams.length;
   const rating = v.sort && v.sort.key !== "ovr" ? { short: v.sort.short, key: v.sort.key } : undefined;
   const meta = v.league
-    ? `${v.league.total} rostered players match · ${v.sort?.dir === "asc" ? "worst to best" : "best to worst"}${v.league.unrated ? ` · ${v.league.unrated} without ratings left out` : ""}`
+    ? `${v.league.total} rostered players match · ${orderWords(v.sort)}${v.league.unrated ? ` · ${v.league.unrated} without ${v.sort?.key === "height" ? "a height" : "ratings"} left out` : ""}`
     : `${v.active} on the active roster${v.dev != null ? ` (${DEV_LABEL[v.dev]} only)` : ""} · avg ${v.avgOvr} OVR · ${money(v.capHits)} in cap hits`;
 
   // ---------- header ----------
@@ -286,7 +290,7 @@ export async function renderPlayers(v: PlayersView, leagueName: string) {
       {header}
       {body}
       <div style={{ display: "flex", marginTop: "auto", height: FOOT, alignItems: "center", padding: `0 ${PAD}px`, fontSize: 17, fontWeight: 700, color: SOFT }}>
-        {`${leagueName} · ${v.d.season.year}${t && !v.board ? " · roster rank: every group's starters (backups count ¼), weighted by starters" : ""}${v.sort && t ? ` · sorted by ${v.sort.label}, ${v.sort.dir === "asc" ? "worst to best" : "best to worst"}` : ""}`}
+        {`${leagueName} · ${v.d.season.year}${t && !v.board ? " · roster rank: every group's starters (backups count ¼), weighted by starters" : ""}${v.sort && t ? ` · sorted by ${v.sort.label}, ${orderWords(v.sort)}` : ""}`}
       </div>
     </div>
   );
