@@ -11,7 +11,7 @@
 // from the /marketchannels command. The bot needs Manage Channels in the server.
 import { createHash } from "node:crypto";
 import { warmMarketBook } from "@/lib/league/marketBookCache";
-import { getLeagueData, getLeagueRow } from "@/lib/league/load";
+import { getLeagueData } from "@/lib/league/load";
 import { marketBook, marketWeekGames } from "@/lib/league/markets";
 import { chanceText, prices, type Market } from "@/lib/league/marketTypes";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
@@ -1117,7 +1117,9 @@ async function channelNotes(slug: string, d: LeagueData, g: Game, gc: GameChanne
   } else if (!c && closes && gc.kickoff && !g.final) {
     // No kickoff in force but one was posted: removed (postponed), or the load failed and the map is empty. Only a removal
     // row in the log counts, so a database blip can't post this.
-    const row = await getLeagueRow(slug).catch(() => null);
+    // leagueBySlug uses the server's own access (getLeagueRow reads the signed-in user's cookies, so a sync or a
+    // Discord command could get nothing back and skip the note)
+    const row = await leagueBySlug(slug).catch(() => null);
     const newest = row ? (await closeLog(row.id, d.season.year, g.id).catch(() => []))[0] : undefined;
     if (newest?.kind === "cleared") {
       const text = `🕒 **Kickoff removed** (was ${fmtET(gc.kickoff)}). Betting stays open until the game is played or a new kickoff is set.`;
