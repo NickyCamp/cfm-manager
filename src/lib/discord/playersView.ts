@@ -3,7 +3,7 @@
 import type { LeagueData, Player, Team } from "../league/types";
 import { DEV_LABEL } from "../league/types";
 import { teamPlayers } from "../league/derive";
-import { DISCORD_POS_GROUPS, ROSTER_GROUPS, findSortRating, groupBoard, rosterBoard, slotNote, sortValue,
+import { DISCORD_POS_GROUPS, ROSTER_GROUPS, findSortRating, groupBoard, sortRankWord, rosterBoard, slotNote, sortValue,
   type BoardRow, type DiscordPosGroup, type PlayerSort } from "./posGroups";
 
 export type PlayersQuery = { teamId?: number; group?: string; dev?: number; sort?: { key: string; dir: "asc" | "desc" } };
@@ -59,7 +59,7 @@ export function playersView(d: LeagueData, q: PlayersQuery): PlayersView | null 
     return {
       d, group, dev, sort: s,
       title: `League ${devWord}${group ? group.label.toLowerCase() : "players"} by ${s.short}`,
-      sections: [{ title: `${s.key === "height" ? (s.dir === "asc" ? "Shortest" : "Tallest") : s.dir === "asc" ? "Bottom" : "Top"} ${top.length}`, players: top }],
+      sections: [{ title: `${sortRankWord(s)} ${top.length}`, players: top }],
       ps: [], active: top.length, avgOvr: avg(top.map((p) => p.ovr)), capHits: sum(top.map((p) => p.contract.capHit)),
       numbered: true, league: { total: rated.length, unrated: pool.length - rated.length },
     };

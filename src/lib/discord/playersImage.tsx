@@ -11,7 +11,7 @@ import { DEV_LABEL } from "../league/types";
 import { heightText, money } from "../league/format";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
-import { BACKUP_WEIGHT, sortValue } from "./posGroups";
+import { BACKUP_WEIGHT, sortMissingWord, sortOrderWords, sortValue } from "./posGroups";
 import type { PlayersView } from "./playersView";
 
 const W = 1000, PAD = 32, ROW = 34, SEC = 40;
@@ -106,17 +106,13 @@ function SectionHead({ title, rank, of, width }: { title: string; rank?: number;
   );
 }
 
-// Height has no best or worst: say tallest/shortest first instead.
-const orderWords = (s?: { key: string; dir: "asc" | "desc" }) =>
-  s?.key === "height" ? (s.dir === "asc" ? "shortest first" : "tallest first") : s?.dir === "asc" ? "worst to best" : "best to worst";
-
 export async function renderPlayers(v: PlayersView, leagueName: string) {
   const dev = await devIcons();
   const t = v.team;
   const of = v.d.teams.length;
   const rating = v.sort && v.sort.key !== "ovr" ? { short: v.sort.short, key: v.sort.key } : undefined;
   const meta = v.league
-    ? `${v.league.total} rostered players match · ${orderWords(v.sort)}${v.league.unrated ? ` · ${v.league.unrated} without ${v.sort?.key === "height" ? "a height" : "ratings"} left out` : ""}`
+    ? `${v.league.total} rostered players match · ${sortOrderWords(v.sort)}${v.league.unrated ? ` · ${v.league.unrated} without ${sortMissingWord(v.sort?.key)} left out` : ""}`
     : `${v.active} on the active roster${v.dev != null ? ` (${DEV_LABEL[v.dev]} only)` : ""} · avg ${v.avgOvr} OVR · ${money(v.capHits)} in cap hits`;
 
   // ---------- header ----------
@@ -290,7 +286,7 @@ export async function renderPlayers(v: PlayersView, leagueName: string) {
       {header}
       {body}
       <div style={{ display: "flex", marginTop: "auto", height: FOOT, alignItems: "center", padding: `0 ${PAD}px`, fontSize: 17, fontWeight: 700, color: SOFT }}>
-        {`${leagueName} · ${v.d.season.year}${t && !v.board ? " · roster rank: every group's starters (backups count ¼), weighted by starters" : ""}${v.sort && t ? ` · sorted by ${v.sort.label}, ${orderWords(v.sort)}` : ""}`}
+        {`${leagueName} · ${v.d.season.year}${t && !v.board ? " · roster rank: every group's starters (backups count ¼), weighted by starters" : ""}${v.sort && t ? ` · sorted by ${v.sort.label}, ${sortOrderWords(v.sort)}` : ""}`}
       </div>
     </div>
   );

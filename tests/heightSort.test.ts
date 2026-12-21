@@ -1,8 +1,8 @@
-// /players can sort by height (Nick, 2026-12-21): "height" sits in the rating box's list, sorts by inches,
-// and a player with no height (0) goes last either way.
+// /players can sort by height and weight (Nick, 2026-12-21): both sit in the rating box's list, sort by
+// inches or pounds, and a player with none (0) is left out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { findSortRating, sortRatingChoices, sortValue } from "../src/lib/discord/posGroups";
+import { findSortRating, sortMissingWord, sortOrderWords, sortRankWord, sortRatingChoices, sortValue } from "../src/lib/discord/posGroups";
 import { parsePlayersKey, playersKey } from "../src/lib/discord/playersView";
 
 test("height is a /players sort choice, found by name, short or key", () => {
@@ -23,4 +23,23 @@ test("sortValue reads height in inches; 0 means missing", () => {
 test("the picture link key round-trips a height sort", () => {
   const q = { teamId: 3, group: "wr", sort: { key: "height", dir: "asc" as const } };
   assert.deepEqual(parsePlayersKey(playersKey(q)), { ...q, dev: undefined });
+});
+
+test("weight is a /players sort choice and reads pounds", () => {
+  assert.equal(findSortRating("weight")?.key, "weight");
+  assert.equal(findSortRating("WT")?.key, "weight");
+  assert.deepEqual(sortRatingChoices("wei")[0], { name: "Weight (WT)", value: "weight" });
+  assert.equal(sortValue({ ovr: 80, weight: 245 }, "weight"), 245);
+  assert.equal(sortValue({ ovr: 80, weight: 0 }, "weight"), null);
+});
+
+test("order words: ratings best/worst, height tallest/shortest, weight heaviest/lightest", () => {
+  assert.equal(sortRankWord({ key: "speedRating", dir: "desc" }), "Top");
+  assert.equal(sortRankWord({ key: "speedRating", dir: "asc" }), "Bottom");
+  assert.equal(sortRankWord({ key: "height", dir: "asc" }), "Shortest");
+  assert.equal(sortRankWord({ key: "weight", dir: "desc" }), "Heaviest");
+  assert.equal(sortOrderWords({ key: "weight", dir: "asc" }), "lightest first");
+  assert.equal(sortOrderWords({ key: "ovr", dir: "desc" }), "best to worst");
+  assert.equal(sortMissingWord("weight"), "a weight");
+  assert.equal(sortMissingWord("speedRating"), "ratings");
 });
