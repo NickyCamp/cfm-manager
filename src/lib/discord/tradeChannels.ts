@@ -69,7 +69,8 @@ const VIEW = bit(10), SEND = bit(11), EMBED = bit(14), ATTACH = bit(15), HISTORY
 const PUB_THREADS = bit(35), PRIV_THREADS = bit(36), THREAD_SEND = bit(38);
 
 let botId: string | null = null;
-async function botUserId() {
+/** The bot's own user id (cached once read), or null when Discord won't say. */
+export async function botUserId() {
   if (botId) return botId;
   const r = await dc("GET", "/users/@me");
   botId = r.ok ? String(r.data.id) : null;

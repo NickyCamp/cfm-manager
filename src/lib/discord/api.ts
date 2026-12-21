@@ -74,6 +74,16 @@ export function tidy(msg: Message): Message {
   };
 }
 
+/** The edit that replaces a "⏳ Still working" note with the real result. editOriginal drops an absent `content`,
+ *  and Discord then keeps the old text, so the note would stay above the answer: send an empty string instead. */
+export function lateEdit(msg: Message): Message {
+  return { ...msg, content: msg.content ?? "" };
+}
+/** The no-files version of a late edit: also clears embeds and buttons the note's reply might still hold, and any attachment. */
+export function lateFallback(msg: Message): Message {
+  return { ...lateEdit(msg), embeds: msg.embeds ?? [], components: msg.components ?? [], attachments: [] };
+}
+
 export type FileUpload = { data: Buffer; filename: string; contentType: string };
 
 /** The files a message carries: `files` (several pictures), else the single `file` (a picture or an alert video). */

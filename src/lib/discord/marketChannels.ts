@@ -31,9 +31,9 @@ import { BRAND, clip, hexColor, type Embed, type FileUpload } from "./api";
 import { attached, drawPng } from "./pictures";
 import { renderGuideChartLink } from "./guideImage";
 import { chartable, drawOddsCharts, oddsChartImageUrl, within, type OddsChartContext } from "./oddsChartData";
-import { channelGone, dc, dcWithFiles, isGone, sleep } from "./rest";
+import { channelGone, dc, dcWithFiles, isGone, MARKETS_MAX_WAIT_MS, sleep, withMaxWait } from "./rest";
 import { withLeagueLock } from "./lock";
-import { botAndAdmins, botOnly, minimalLock } from "./tradeChannels";
+import { botAndAdmins, botOnly, botUserId, minimalLock } from "./tradeChannels";
 
 /** True only when Discord says the channel is gone. If Discord can't say (rate limit, outage), assume it's
  *  still there: recreating on a hiccup is what leaves duplicate channels behind. */
@@ -279,7 +279,8 @@ async function fillFutures(d: LeagueData, markets: Market[], cur: Cur, state: Ma
   const keep = new Set(entries.map((e) => e.key));
   for (const [k, have] of Object.entries(state.futures)) {
     if (keep.has(k)) continue;
-    await dc("DELETE", `/channels/${state.futuresChannelId}/messages/${have.messageId}`);
+    const del = await dc("DELETE", `/channels/${state.futuresChannelId}/messages/${have.messageId}`);
+    if (!del.ok && !isGone(del)) continue; // Discord busy: keep the entry, delete it next time
     delete state.futures[k];
     n++;
   }
@@ -307,12 +308,16 @@ async function fillFutures(d: LeagueData, markets: Market[], cur: Cur, state: Ma
 // thread perms). So the overwrites come from botOnly (masked to the bot's own permissions), falling back to
 // minimalLock (just "@everyone can't send").
 /** Makes these channels bot-only (skips ones already done). Returns an error to show, or "". */
-export async function lockMarketChannels(guildId: string, state: MarketChannels, ids: (string | undefined)[]): Promise<string> {
+export async function lockMarketChannels(guildId: string, state: MarketChannels, ids: (string | undefined)[], stopAt = Infinity): Promise<string> {
   // #previous-week-payouts: admins type there too, to run /add-money for the Pay buttons (Nick, 2026-12-08)
   const pay = state.payouts?.channelId;
   const payDue = Boolean(pay && ids.includes(pay) && state.payoutsAdmins !== pay);
   const todo = ids.filter((id): id is string => Boolean(id) && (!(state.locked || []).includes(id!) || (payDue && id === pay)));
   if (!todo.length) { state.lockError = undefined; return ""; }
+  if (Date.now() > stopAt) return ""; // out of time: the next run locks them (state.locked says which are done)
+  // Without the bot's own id the overwrites would deny @everyone and allow nobody, locking the bot out too, and the
+  // channels would be recorded as done. Skip this run: nothing is sent, state.locked stays as it was.
+  if (!(await botUserId())) return "";
   const done = new Set(state.locked || []);
   const full = await botOnly(guildId);
   const withAdmins = payDue ? (await botAndAdmins(guildId)).lock : full;
@@ -325,6 +330,7 @@ export async function lockMarketChannels(guildId: string, state: MarketChannels,
     return null;
   };
   for (const id of new Set(todo)) {
+    if (Date.now() > stopAt) { state.locked = [...done]; return ""; } // out of time: the rest wait for the next run
     let bad = await put(id, payDue && id === pay ? withAdmins : full);
     if (!bad && payDue && id === pay) state.payoutsAdmins = pay;
     if (bad?.status === 403) bad = await put(id, (small ||= await minimalLock(guildId)));
@@ -344,8 +350,10 @@ export async function lockMarketChannels(guildId: string, state: MarketChannels,
   return "";
 }
 
-/** Keeps the category in order: #market-feed, #futures, #previous-week-payouts, game channels, #transactions last. */
-export async function orderMarketChannels(guildId: string, state: MarketChannels) {
+/** Keeps the category in order: #market-feed, #futures, #previous-week-payouts, game channels, #transactions last.
+ *  stopAt: starts no Discord call after this time (the sync's hard stop); the next run orders them. */
+export async function orderMarketChannels(guildId: string, state: MarketChannels, stopAt = Infinity) {
+  if (Date.now() > stopAt) return;
   const r = await dc("GET", `/guilds/${guildId}/channels`);
   if (!r.ok || !Array.isArray(r.data)) return;
   const kids = (r.data as { id: string; parent_id?: string; position: number }[]).filter((c) => c.parent_id === state.categoryId).sort((a, b) => a.position - b.position);
@@ -359,6 +367,7 @@ export async function orderMarketChannels(guildId: string, state: MarketChannels
   const want = [...head, ...middle, ...tail];
   if (want.every((id, i) => kids[i]?.id === id)) return;
   const base = kids[0]?.position ?? 0;
+  if (Date.now() > stopAt) return;
   await dc("PATCH", `/guilds/${guildId}/channels`, want.map((id, i) => ({ id, position: base + i })));
 }
 
@@ -393,11 +402,42 @@ async function loadAll(slug: string) {
 export async function syncMarketChannels(slug: string): Promise<string> {
   const lg = await leagueBySlug(slug);
   if (!lg) return "This league isn't linked to a Discord server (/link).";
-  return withLeagueLock(lg.id, "marketChannels", BUSY, () => syncMarketChannelsNow(slug).catch((e) => `Stopped: ${(e as Error).message}`));
+  // withMaxWait: a 429 that asks for more than a few seconds (channel renames) is answered at once instead of slept through, so the run keeps its deadline
+  return withLeagueLock(lg.id, "marketChannels", BUSY, () => withMaxWait(MARKETS_MAX_WAIT_MS, () => syncMarketChannelsNow(slug)).catch((e) => `Stopped: ${(e as Error).message}`));
 }
 const BUSY = "The Markets channels are already being updated (a sync, or someone else's command). Give it a minute, then try again.";
 
+/** One line of how long each phase of a sync took, for the runtime logs: "market sync ncl: load 4200 setup 61000 … total 233000".
+ *  `current`: the phase still running (a run being cut off or given up on), with the time it has taken so far. */
+export function phaseLine(slug: string, laps: [string, number][], total: number, current?: [string, number]): string {
+  const parts = laps.map(([name, ms]) => `${name} ${Math.round(ms)}`);
+  if (current) parts.push(`${current[0]} ${Math.round(current[1])}+ (still running)`);
+  return `market sync ${slug}: ${parts.join(" ")}${parts.length ? " " : ""}total ${Math.round(total)}`;
+}
+
+/** Times the phases of a sync: begin("name") ends the one before it. */
+function phaseClock() {
+  const t0 = Date.now();
+  const laps: [string, number][] = [];
+  let name = "", since = t0;
+  const end = () => { if (name) laps.push([name, Date.now() - since]); name = ""; };
+  return {
+    begin(next: string) { end(); name = next; since = Date.now(); },
+    line(slug: string) { const now = Date.now(); return phaseLine(slug, laps, now - t0, name ? [name, now - since] : undefined); },
+    done(slug: string) { end(); return phaseLine(slug, laps, Date.now() - t0); },
+  };
+}
+
+/** Logs the phase times when a sync ends, and again if it is still running 60 s after the fill budget, near the 300 s route limit (so a run the platform kills still shows where it was). */
 async function syncMarketChannelsNow(slug: string): Promise<string> {
+  const clock = phaseClock();
+  const watchdog = setTimeout(() => console.log(`${clock.line(slug)} (giving up soon)`), FILL_BUDGET_MS + 60_000);
+  try { return await syncMarketChannelsBody(slug, clock.begin); }
+  finally { clearTimeout(watchdog); console.log(clock.done(slug)); }
+}
+
+async function syncMarketChannelsBody(slug: string, phase: (name: string) => void): Promise<string> {
+  phase("load");
   const lg = await leagueBySlug(slug);
   const guildId = lg ? discordOf(lg)?.guildId : null;
   if (!lg || !guildId) return "This league isn't linked to a Discord server (/link).";
@@ -408,6 +448,10 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   // Two weeks of games can be ~1,800 bet lines, more than one 5-minute run can post (2026-12-06). Stop posting
   // at the budget and save; the next sync or /marketupdate carries on where this one stopped.
   const deadline = Date.now() + FILL_BUDGET_MS;
+  // The end of the run (cleanup, locking, ordering) starts no new Discord call after this, so the save and the reply fit
+  // in the route's 300 s even when Discord is slow (the Discord route allows more, the worker's markets route 300).
+  const hardStop = deadline + END_GRACE_MS;
+  phase("setup");
 
   // category (if it's gone, start a new one but keep the payouts channel and its Applied buttons)
   let keepPayouts: PayoutState | undefined;
@@ -419,194 +463,215 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
     const cat = await dc("POST", `/guilds/${guildId}/channels`, { name: "Markets", type: 4 });
     if (!cat.ok) return cat.status === 403 ? "The bot needs the Manage Channels permission in this server to run the Markets category." : `Discord said ${cat.status}: ${String(cat.data.message || "")}`;
     state = { categoryId: String(cat.data.id), weekKey: "", games: {} };
-    if (keepPayouts?.channelId && (await dc("PATCH", `/channels/${keepPayouts.channelId}`, { parent_id: state.categoryId })).ok) state.payouts = keepPayouts;
+    // moved, or Discord was only busy (429): keep it. Only a channel that is really gone is dropped (a new one would be a duplicate).
+    const moved = async (id: string) => { const r = await dc("PATCH", `/channels/${id}`, { parent_id: state!.categoryId }); return r.ok || !isGone(r); };
+    if (keepPayouts?.channelId && (await moved(keepPayouts.channelId))) state.payouts = keepPayouts;
     else if (keepPayouts) state.payouts = { since: keepPayouts.since };
-    if (keepRecap?.id && (await dc("PATCH", `/channels/${keepRecap.id}`, { parent_id: state.categoryId })).ok) state.recapChannelId = keepRecap.id;
+    if (keepRecap?.id && (await moved(keepRecap.id))) state.recapChannelId = keepRecap.id;
     if (keepRecap?.done) state.recapDone = keepRecap.done;
   }
 
-  // the feed channel for season-long markets
-  // #how-it-works at the very top: the guide, with the current caps and house rules
-  const guideEdits = await fillGuide(slug, lg.id, guildId, state, tickets, mode).catch((e) => { console.error("market guide", (e as Error).message); return 0; });
-  if (state.feedChannelId && (await surelyGone(state.feedChannelId))) { state.feedChannelId = undefined; state.feedMessageId = null; }
-  if (!state.feedChannelId) {
-    const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "market-feed", type: 0, parent_id: state.categoryId, topic: `Season markets and every bet on them · ${APP_URL}/l/${slug}/markets` });
-    if (ch.ok) { state.feedChannelId = String(ch.data.id); state.feedMessageId = null; }
-  }
-  // every sync starts #market-feed over (Nick, 2026-11-17: new posts were piling up on old ones):
-  // clear it, then the odds message and this sync's charts
-  let cleared = 0;
-  if (state.feedChannelId) {
-    cleared = await clearChannel(state.feedChannelId);
-    if (cleared >= 0) state.feedMessageId = null;
-  }
-  if (state.feedChannelId) {
-    const embed = feedEmbed(slug, markets, cur);
-    const ed = state.feedMessageId ? await dc("PATCH", `/channels/${state.feedChannelId}/messages/${state.feedMessageId}`, { embeds: [embed], components: [MY_BETS_ROW] }) : null;
-    if (!ed || (!ed.ok && isGone(ed))) { const m = await dc("POST", `/channels/${state.feedChannelId}/messages`, { embeds: [embed], components: [MY_BETS_ROW], allowed_mentions: { parse: [] } }); state.feedMessageId = m.ok ? String(m.data.id) : null; }
-  }
-
-  // #futures right under the feed
-  if (state.futuresChannelId && (await surelyGone(state.futuresChannelId))) { state.futuresChannelId = undefined; state.futures = {}; }
-  if (!state.futuresChannelId) {
-    const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "futures", type: 0, parent_id: state.categoryId, topic: `Super Bowl, division and award bets: pick and bet · ${APP_URL}/l/${slug}/markets` });
-    if (ch.ok) {
-      state.futuresChannelId = String(ch.data.id); state.futures = {};
-      await dc("POST", `/channels/${state.futuresChannelId}/messages`, { allowed_mentions: { parse: [] }, embeds: [{ title: "Futures", url: `${APP_URL}/l/${slug}/markets`, color: BRAND,
-        description: cur === "chips"
-          ? "Season-long **picks**: the Super Bowl, every division and the player awards. Pick a team or player below: no balance needed. Each pick is recorded with the odds and the time (your latest pick per market counts); rewards for picks are decided later. Link your Discord once with /connect."
-          : `Season-long bets: the Super Bowl, every division and the player awards. Pick a team or player below, enter how much, done. Prices are chances and move with every bet and every sync; they settle at the end of the season.${cur === "tickets" ? " Contracts pay 100 Tickets." : ""} Link your Discord once with /connect.` }] });
+  // From here a throw (Discord answering a long 429 on a lookup, a database error) saves what this run made first, so a new category or channel isn't forgotten and rebuilt as a copy.
+  try {
+    // the feed channel for season-long markets
+    // #how-it-works at the very top: the guide, with the current caps and house rules
+    const guideEdits = await fillGuide(slug, lg.id, guildId, state, tickets, mode).catch((e) => { console.error("market guide", (e as Error).message); return 0; });
+    if (state.feedChannelId && (await surelyGone(state.feedChannelId))) { state.feedChannelId = undefined; state.feedMessageId = null; }
+    if (!state.feedChannelId) {
+      const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "market-feed", type: 0, parent_id: state.categoryId, topic: `Season markets and every bet on them · ${APP_URL}/l/${slug}/markets` });
+      if (ch.ok) { state.feedChannelId = String(ch.data.id); state.feedMessageId = null; }
     }
-  }
-  const futuresEdits = await fillFutures(d, markets, cur, state);
-
-  // odds charts in #market-feed: reposted with every sync now that the channel is cleared first
-  // (if clearing failed, only once per week as before, so they don't pile up)
-  const key = weekKeyOf(d);
-  let charts = 0;
-  if (state.feedChannelId && (cleared >= 0 || state.chartsWeek !== key)) {
-    // a failure here (a Discord upload that threw, a drawing) must not stop the run before it saves its state
-    charts = await postOddsCharts(slug, d, markets, state.feedChannelId, key, { leagueId: all.leagueId, book: bookKey(d.season.year, tickets), checkpoints: all.checkpoints, leagueName: lg.name || slug.toUpperCase() })
-      .catch((e) => { console.error("odds charts", (e as Error).message); return 0; });
-    if (charts) state.chartsWeek = key;
-  }
-
-  // settle everything that has finished (last week's games included, even after the advance)
-  const mi = await marketModeOf(slug);
-  // Option A pays from the Tickets config; Option B's prizes go in the same report (guild + cash/bank)
-  const cfg = mi.payout;
-  // both options settle every time, so bets placed before a /marketmode switch still finish and pay the way they were placed
-  await settlePrizeBooksAndAward(lg.id, d, marketBook(d)).catch((e) => console.error("settle prize", (e as Error).message));
-  await settleFinished(lg.id, bookKey(d.season.year, true), d, marketBook(d), true).catch((e) => console.error("settle tickets", (e as Error).message));
-  if (mode === "play") await settleFinished(lg.id, d.season.year, d, marketBook(d), false).catch((e) => console.error("settle", (e as Error).message));
-
-  // after an advance: the payouts report for the week that just ended (Tickets and Option B leagues)
-  let report = "";
-  if (cfg && state.weekKey && state.weekKey !== key) {
-    const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book: marketBook(d), tickets: cfg, prev: state.payouts, title: titleOfWeek(d, state.weekKey), prizeMode: mode === "prize", week: weekOfKey(state.weekKey) })
-      .catch((e) => ({ state: state!.payouts || {}, text: `Payouts report failed: ${(e as Error).message}` }));
-    state.payouts = r.state; report = ` ${r.text}`;
-  }
-
-  // #previous-week-payouts always exists in Tickets leagues (Nick, 2026-11-14), with a placeholder until the first report
-  if (cfg && state.payouts?.channelId && (await surelyGone(state.payouts.channelId))) state.payouts = { since: state.payouts.since };
-  if (cfg && !state.payouts?.channelId) {
-    const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "previous-week-payouts", type: 0, parent_id: state.categoryId,
-      topic: `Market results to add/remove in UnbelievaBoat, then tap Applied · ${APP_URL}/l/${slug}/markets/activity` });
-    if (ch.ok) {
-      state.payouts = { ...(state.payouts || {}), channelId: String(ch.data.id) };
-      await dc("POST", `/channels/${state.payouts.channelId}/messages`, { allowed_mentions: { parse: [] }, embeds: [{ title: "Previous week payouts", color: BRAND, url: `${APP_URL}/l/${slug}/markets/activity`,
-        description: "After each advance this channel is replaced with one card per member who bet: every settled bet, their net gain or loss, a ready-to-copy UnbelievaBoat command, and a **Pay** button for admins that marks it paid and hands them the command to copy.\n\nNo report yet: the first one is posted after the next advance. Admins can post one now with `/payouts`." }] });
+    // every sync starts #market-feed over (Nick, 2026-11-17: new posts were piling up on old ones):
+    // clear it, then the odds message and this sync's charts
+    let cleared = 0;
+    if (state.feedChannelId) {
+      cleared = await clearChannel(state.feedChannelId);
+      if (cleared >= 0) state.feedMessageId = null;
     }
-  }
+    if (state.feedChannelId) {
+      const embed = feedEmbed(slug, markets, cur);
+      const ed = state.feedMessageId ? await dc("PATCH", `/channels/${state.feedChannelId}/messages/${state.feedMessageId}`, { embeds: [embed], components: [MY_BETS_ROW] }) : null;
+      if (!ed || (!ed.ok && isGone(ed))) { const m = await dc("POST", `/channels/${state.feedChannelId}/messages`, { embeds: [embed], components: [MY_BETS_ROW], allowed_mentions: { parse: [] } }); state.feedMessageId = m.ok ? String(m.data.id) : null; }
+    }
 
-  // #market-recap (Nick, 2026-12-07): a public summary of each finished game week, under the payouts
-  if (state.recapChannelId && (await surelyGone(state.recapChannelId))) state.recapChannelId = undefined;
-  const finished = [...new Set(d.games.filter((g) => g.stage === 1 && g.home && g.away).map((g) => g.week))].sort((a, b) => a - b)
-    .filter((w) => d.games.filter((g) => g.stage === 1 && g.week === w && g.home && g.away).every((g) => g.final || g.forced || g.disconnect));
-  if (!state.recapChannelId) {
-    const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "market-recap", type: 0, parent_id: state.categoryId, topic: `Each week's betting: longest shots, biggest wins, upsets and who cashed them · ${APP_URL}/l/${slug}/markets/activity` });
-    if (ch.ok) {
-      state.recapChannelId = String(ch.data.id);
-      await dc("POST", `/channels/${state.recapChannelId}/messages`, { allowed_mentions: { parse: [] }, embeds: [{ title: "Market recap", color: BRAND, url: `${APP_URL}/l/${slug}/markets/activity`,
-        description: "Once every game of a week is final and settled, the bot posts that week's summary here: the longest shot that hit, the biggest win and bet, upsets and who cashed them, the week's top results and the most-bet game. Every detail is in the trade log." }] });
-      // start with the latest finished week; older weeks aren't posted
-      if (!state.recapDone?.length) state.recapDone = finished.slice(0, -1).map((w) => `${d.season.year}:${w}`);
+    // #futures right under the feed
+    if (state.futuresChannelId && (await surelyGone(state.futuresChannelId))) { state.futuresChannelId = undefined; state.futures = {}; }
+    if (!state.futuresChannelId) {
+      const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "futures", type: 0, parent_id: state.categoryId, topic: `Super Bowl, division and award bets: pick and bet · ${APP_URL}/l/${slug}/markets` });
+      if (ch.ok) {
+        state.futuresChannelId = String(ch.data.id); state.futures = {};
+        await dc("POST", `/channels/${state.futuresChannelId}/messages`, { allowed_mentions: { parse: [] }, embeds: [{ title: "Futures", url: `${APP_URL}/l/${slug}/markets`, color: BRAND,
+          description: cur === "chips"
+            ? "Season-long **picks**: the Super Bowl, every division and the player awards. Pick a team or player below: no balance needed. Each pick is recorded with the odds and the time (your latest pick per market counts); rewards for picks are decided later. Link your Discord once with /connect."
+            : `Season-long bets: the Super Bowl, every division and the player awards. Pick a team or player below, enter how much, done. Prices are chances and move with every bet and every sync; they settle at the end of the season.${cur === "tickets" ? " Contracts pay 100 Tickets." : ""} Link your Discord once with /connect.` }] });
+      }
     }
-  }
-  let recaps = 0;
-  if (state.recapChannelId) {
-    const done = new Set(state.recapDone || []);
-    for (const w of finished) {
-      const k = `${d.season.year}:${w}`;
-      if (done.has(k) || !(await weekReady(lg.id, d, mode, w).catch(() => false))) continue;
-      const embed = await weekRecap(lg.id, d, marketBook(d), mode, w, `${APP_URL}/l/${slug}`).catch((e) => { console.error("market recap", (e as Error).message); return undefined; });
-      if (embed === undefined) continue; // failed: try again next sync
-      if (embed) { const r = await dc("POST", `/channels/${state.recapChannelId}/messages`, { allowed_mentions: { parse: [] }, embeds: [embed] }); if (!r.ok) continue; recaps++; }
-      done.add(k);
-    }
-    state.recapDone = [...done].slice(-60);
-  }
-  // prop hit rates and calibration: snapshot open lines, record results of finished ones (marketLines.ts)
-  await snapshotLines(lg.id, d, markets).catch((e) => console.error("line snapshots", (e as Error).message));
-  await settleSnapshots(lg.id, d).catch((e) => console.error("settle snapshots", (e as Error).message));
+    const futuresEdits = await fillFutures(d, markets, cur, state);
 
-  const closes = await closeTimes(lg.id, d.season.year).catch(() => new Map<number, CloseRow>());
-  // game channels: this week's and next week's games (Nick, 2026-12-06). On an advance only the games that
-  // dropped out (last week's) are deleted; next week's channels carry over as the new current week.
-  const games = marketGames(d);
-  let created = 0, removed = 0;
-  if (state.weekKey !== key) {
-    const keep = new Set(games.map((g) => String(g.id)));
-    for (const [id, gc] of Object.entries(state.games)) {
-      if (keep.has(id)) continue;
-      const r = await dc("DELETE", `/channels/${gc.channelId}`); if (r.ok) removed++; await sleep(250);
-      delete state.games[id];
+    // odds charts in #market-feed: reposted with every sync now that the channel is cleared first
+    // (if clearing failed, only once per week as before, so they don't pile up)
+    const key = weekKeyOf(d);
+    let charts = 0;
+    if (state.feedChannelId && (cleared >= 0 || state.chartsWeek !== key)) {
+      // a failure here (a Discord upload that threw, a drawing) must not stop the run before it saves its state
+      charts = await postOddsCharts(slug, d, markets, state.feedChannelId, key, { leagueId: all.leagueId, book: bookKey(d.season.year, tickets), checkpoints: all.checkpoints, leagueName: lg.name || slug.toUpperCase() })
+        .catch((e) => { console.error("odds charts", (e as Error).message); return 0; });
+      if (charts) state.chartsWeek = key;
     }
-    state.weekKey = key;
-  }
-  const teams = new Map(d.teams.map((t) => [t.id, t]));
-  // create missing channels one at a time (Discord limits channel creation), then fill them in parallel
-  for (const g of games) {
-    let gc = state.games[String(g.id)];
-    if (gc && (await surelyGone(gc.channelId))) gc = undefined as unknown as GameChannel;
-    const a = teams.get(g.away), h = teams.get(g.home);
-    const name = `${bettingOver(slug, g, closes) ? "closed-" : ""}${gameChannelName(d, g, a, h)}`.slice(0, 100);
-    if (!gc) {
-      const ch = await dc("POST", `/guilds/${guildId}/channels`, {
-        name, type: 0, parent_id: state.categoryId,
-        topic: `${weekTitle(d, g.stage, g.week)}: tap Yes/No on any line to bet · ${APP_URL}/l/${slug}/markets/game-${g.id}`,
-      });
-      if (!ch.ok) return ch.status === 403 ? "The bot needs the Manage Channels permission in this server." : `Discord said ${ch.status} creating a game channel.`;
-      state.games[String(g.id)] = { channelId: String(ch.data.id), messageId: null, entries: {}, name, week: g.week };
-      created++;
-      await sleep(300);
-    } else if (gc.name !== name) {
-      // channels made before the week prefix: rename once (Discord allows 2 renames per channel per 10 minutes)
-      const r = await dc("PATCH", `/channels/${gc.channelId}`, { name });
-      if (r.ok) gc.name = name;
-      gc.week = g.week;
-    }
-  }
-  // #transactions at the bottom: every bet and cancel, a fresh channel each week
-  if (state.txChannelId && (state.txWeek !== key || (await surelyGone(state.txChannelId)))) {
-    if (state.txWeek !== key) await dc("DELETE", `/channels/${state.txChannelId}`);
-    state.txChannelId = undefined;
-  }
-  if (!state.txChannelId) {
-    const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "transactions", type: 0, parent_id: state.categoryId, topic: `Every bet and cancel this week · full log: ${APP_URL}/l/${slug}/markets/activity` });
-    if (ch.ok) {
-      state.txChannelId = String(ch.data.id); state.txWeek = key;
-      await dc("POST", `/channels/${state.txChannelId}/messages`, { content: `**${d.season.year} ${d.season.title}: transactions.** Every bet and cancel this week lands here. The full log, every week, is on the site: ${APP_URL}/l/${slug}/markets/activity`, allowed_mentions: { parse: [] } });
-    }
-  }
 
-  // save the channels now, so a run cut off while posting never leaves channels the next run doesn't know about
-  await saveState(lg.id, state);
-  await removeStrays(guildId, state).catch(() => 0);
+    // settle everything that has finished (last week's games included, even after the advance)
+    phase("settle");
+    const mi = await marketModeOf(slug);
+    // Option A pays from the Tickets config; Option B's prizes go in the same report (guild + cash/bank)
+    const cfg = mi.payout;
+    // both options settle every time, so bets placed before a /marketmode switch still finish and pay the way they were placed
+    await settlePrizeBooksAndAward(lg.id, d, marketBook(d)).catch((e) => console.error("settle prize", (e as Error).message));
+    await settleFinished(lg.id, bookKey(d.season.year, true), d, marketBook(d), true).catch((e) => console.error("settle tickets", (e as Error).message));
+    if (mode === "play") await settleFinished(lg.id, d.season.year, d, marketBook(d), false).catch((e) => console.error("settle", (e as Error).message));
 
-  let edits = 0, unfinished = 0;
-  // Channels that have never been filled go first (2026-12-10): re-pricing makes every already-posted line
-  // "changed", so refreshing the current week could eat the whole budget and starve next week's new channels.
-  const queue = [...games].sort((a, b) => Number(Boolean(state!.games[String(a.id)]?.messageId)) - Number(Boolean(state!.games[String(b.id)]?.messageId)));
-  let lastSave = Date.now();
-  const filled: string[] = []; // game channels whose fill finished this run (only those are checked for stray copies)
-  await Promise.all(Array.from({ length: 8 }, async () => {
-    for (let g = queue.shift(); g; g = queue.shift()) {
-      if (Date.now() > deadline) { unfinished++; continue; }
-      const r = await fillGameChannel(slug, d, g, markets, cur, state!.games[String(g.id)], deadline, closes);
-      edits += r.n;
-      if (!r.done) unfinished++; else filled.push(String(g.id));
-      if (Date.now() - lastSave > 30_000) { lastSave = Date.now(); await saveState(lg.id, state!).catch(() => {}); }
+    // after an advance: the payouts report for the week that just ended (Tickets and Option B leagues)
+    let report = "";
+    if (cfg && state.weekKey && state.weekKey !== key) {
+      const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book: marketBook(d), tickets: cfg, prev: state.payouts, title: titleOfWeek(d, state.weekKey), prizeMode: mode === "prize", week: weekOfKey(state.weekKey) })
+        .catch((e) => ({ state: state!.payouts || {}, text: `Payouts report failed: ${(e as Error).message}` }));
+      state.payouts = r.state; report = ` ${r.text}`;
     }
-  }));
-  // stray copies of bet lines the bot doesn't track (an old race posted two); inside the lock, within the same deadline
-  const dup = await removeDuplicateLines(state, filled, deadline).catch((e) => { console.error("duplicate lines", (e as Error).message); return { removed: 0, skipped: 0 }; });
-  const duplicates = dup.removed;
-  const lockErr = await lockMarketChannels(guildId, state, [state.categoryId, state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.recapChannelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)]).catch(() => "");
-  await orderMarketChannels(guildId, state).catch(() => {});
-  await saveState(lg.id, state);
-  return `${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${[...new Set(games.map((g) => weekTitle(d, g.stage, g.week)))].join(" and ") || d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated${duplicates ? `, ${duplicates} duplicate line${duplicates === 1 ? "" : "s"} removed` : ""}, plus #how-it-works${guideEdits ? ` (${guideEdits} updated)` : ""}, #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""}, #market-recap${recaps ? ` (${recaps} week${recaps === 1 ? "" : "s"} posted)` : ""} and #transactions.${unfinished ? `\n⏳ ${unfinished} game channel${unfinished === 1 ? " is" : "s are"} still being filled in (Discord only takes so many messages at once). The next sync finishes them, or run /marketupdate again in a minute.` : ""}${dup.skipped ? `\n⚠️ ${dup.skipped} game channel${dup.skipped === 1 ? " has" : "s have"} more untracked bet lines than tracked ones, so the duplicate cleanup left ${dup.skipped === 1 ? "it" : "them"} alone (the bot may have lost its saved message ids). /marketchannels rebuilds the category if lines look doubled.` : ""}${report}`;
+
+    // #previous-week-payouts always exists in Tickets leagues (Nick, 2026-11-14), with a placeholder until the first report
+    if (cfg && state.payouts?.channelId && (await surelyGone(state.payouts.channelId))) state.payouts = { since: state.payouts.since };
+    if (cfg && !state.payouts?.channelId) {
+      const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "previous-week-payouts", type: 0, parent_id: state.categoryId,
+        topic: `Market results to add/remove in UnbelievaBoat, then tap Applied · ${APP_URL}/l/${slug}/markets/activity` });
+      if (ch.ok) {
+        state.payouts = { ...(state.payouts || {}), channelId: String(ch.data.id) };
+        await dc("POST", `/channels/${state.payouts.channelId}/messages`, { allowed_mentions: { parse: [] }, embeds: [{ title: "Previous week payouts", color: BRAND, url: `${APP_URL}/l/${slug}/markets/activity`,
+          description: "After each advance this channel is replaced with one card per member who bet: every settled bet, their net gain or loss, a ready-to-copy UnbelievaBoat command, and a **Pay** button for admins that marks it paid and hands them the command to copy.\n\nNo report yet: the first one is posted after the next advance. Admins can post one now with `/payouts`." }] });
+      }
+    }
+
+    // #market-recap (Nick, 2026-12-07): a public summary of each finished game week, under the payouts
+    if (state.recapChannelId && (await surelyGone(state.recapChannelId))) state.recapChannelId = undefined;
+    const finished = [...new Set(d.games.filter((g) => g.stage === 1 && g.home && g.away).map((g) => g.week))].sort((a, b) => a - b)
+      .filter((w) => d.games.filter((g) => g.stage === 1 && g.week === w && g.home && g.away).every((g) => g.final || g.forced || g.disconnect));
+    if (!state.recapChannelId) {
+      const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "market-recap", type: 0, parent_id: state.categoryId, topic: `Each week's betting: longest shots, biggest wins, upsets and who cashed them · ${APP_URL}/l/${slug}/markets/activity` });
+      if (ch.ok) {
+        state.recapChannelId = String(ch.data.id);
+        await dc("POST", `/channels/${state.recapChannelId}/messages`, { allowed_mentions: { parse: [] }, embeds: [{ title: "Market recap", color: BRAND, url: `${APP_URL}/l/${slug}/markets/activity`,
+          description: "Once every game of a week is final and settled, the bot posts that week's summary here: the longest shot that hit, the biggest win and bet, upsets and who cashed them, the week's top results and the most-bet game. Every detail is in the trade log." }] });
+        // start with the latest finished week; older weeks aren't posted
+        if (!state.recapDone?.length) state.recapDone = finished.slice(0, -1).map((w) => `${d.season.year}:${w}`);
+      }
+    }
+    let recaps = 0;
+    if (state.recapChannelId) {
+      const done = new Set(state.recapDone || []);
+      for (const w of finished) {
+        const k = `${d.season.year}:${w}`;
+        if (done.has(k) || !(await weekReady(lg.id, d, mode, w).catch(() => false))) continue;
+        const embed = await weekRecap(lg.id, d, marketBook(d), mode, w, `${APP_URL}/l/${slug}`).catch((e) => { console.error("market recap", (e as Error).message); return undefined; });
+        if (embed === undefined) continue; // failed: try again next sync
+        if (embed) { const r = await dc("POST", `/channels/${state.recapChannelId}/messages`, { allowed_mentions: { parse: [] }, embeds: [embed] }); if (!r.ok) continue; recaps++; }
+        done.add(k);
+      }
+      state.recapDone = [...done].slice(-60);
+    }
+    // prop hit rates and calibration: snapshot open lines, record results of finished ones (marketLines.ts)
+    await snapshotLines(lg.id, d, markets).catch((e) => console.error("line snapshots", (e as Error).message));
+    await settleSnapshots(lg.id, d).catch((e) => console.error("settle snapshots", (e as Error).message));
+
+    phase("channels");
+    const closes = await closeTimes(lg.id, d.season.year).catch(() => new Map<number, CloseRow>());
+    // game channels: this week's and next week's games (Nick, 2026-12-06). On an advance only the games that
+    // dropped out (last week's) are deleted; next week's channels carry over as the new current week.
+    const games = marketGames(d);
+    let created = 0, removed = 0;
+    if (state.weekKey !== key) {
+      const keep = new Set(games.map((g) => String(g.id)));
+      for (const [id, gc] of Object.entries(state.games)) {
+        if (keep.has(id)) continue;
+        const r = await dc("DELETE", `/channels/${gc.channelId}`); if (r.ok) removed++; await sleep(250);
+        delete state.games[id];
+      }
+      state.weekKey = key;
+    }
+    const teams = new Map(d.teams.map((t) => [t.id, t]));
+    // create missing channels one at a time (Discord limits channel creation), then fill them in parallel
+    for (const g of games) {
+      let gc = state.games[String(g.id)];
+      if (gc && (await surelyGone(gc.channelId))) gc = undefined as unknown as GameChannel;
+      const a = teams.get(g.away), h = teams.get(g.home);
+      const name = `${bettingOver(slug, g, closes) ? "closed-" : ""}${gameChannelName(d, g, a, h)}`.slice(0, 100);
+      if (!gc) {
+        const ch = await dc("POST", `/guilds/${guildId}/channels`, {
+          name, type: 0, parent_id: state.categoryId,
+          topic: `${weekTitle(d, g.stage, g.week)}: tap Yes/No on any line to bet · ${APP_URL}/l/${slug}/markets/game-${g.id}`,
+        });
+        if (!ch.ok) {
+          await saveState(lg.id, state).catch(() => {}); // keep the channels made so far (and any new category) so the next run finds them
+          return ch.status === 403 ? "The bot needs the Manage Channels permission in this server." : `Discord said ${ch.status} creating a game channel.`;
+        }
+        state.games[String(g.id)] = { channelId: String(ch.data.id), messageId: null, entries: {}, name, week: g.week };
+        created++;
+        await sleep(300);
+      } else if (gc.name !== name) {
+        // channels made before the week prefix: rename once (Discord allows 2 renames per channel per 10 minutes)
+        const r = await dc("PATCH", `/channels/${gc.channelId}`, { name });
+        if (r.ok) gc.name = name;
+        gc.week = g.week;
+      }
+    }
+    // #transactions at the bottom: every bet and cancel, a fresh channel each week
+    if (state.txChannelId && (state.txWeek !== key || (await surelyGone(state.txChannelId)))) {
+      if (state.txWeek !== key) await dc("DELETE", `/channels/${state.txChannelId}`);
+      state.txChannelId = undefined;
+    }
+    if (!state.txChannelId) {
+      const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "transactions", type: 0, parent_id: state.categoryId, topic: `Every bet and cancel this week · full log: ${APP_URL}/l/${slug}/markets/activity` });
+      if (ch.ok) {
+        state.txChannelId = String(ch.data.id); state.txWeek = key;
+        await dc("POST", `/channels/${state.txChannelId}/messages`, { content: `**${d.season.year} ${d.season.title}: transactions.** Every bet and cancel this week lands here. The full log, every week, is on the site: ${APP_URL}/l/${slug}/markets/activity`, allowed_mentions: { parse: [] } });
+      }
+    }
+
+    // save the channels now, so a run cut off while posting never leaves channels the next run doesn't know about
+    await saveState(lg.id, state);
+    await removeStrays(guildId, state).catch(() => 0);
+
+    phase("fill");
+    let edits = 0, unfinished = 0;
+    // Channels that have never been filled go first (2026-12-10): re-pricing makes every already-posted line
+    // "changed", so refreshing the current week could eat the whole budget and starve next week's new channels.
+    const queue = [...games].sort((a, b) => Number(Boolean(state!.games[String(a.id)]?.messageId)) - Number(Boolean(state!.games[String(b.id)]?.messageId)));
+    let lastSave = Date.now();
+    const filled: string[] = []; // game channels whose fill finished this run (only those are checked for stray copies)
+    await Promise.all(Array.from({ length: 8 }, async () => {
+      for (let g = queue.shift(); g; g = queue.shift()) {
+        if (Date.now() > deadline) { unfinished++; continue; }
+        const r = await fillGameChannel(slug, d, g, markets, cur, state!.games[String(g.id)], deadline, closes);
+        edits += r.n;
+        if (!r.done) unfinished++; else filled.push(String(g.id));
+        if (Date.now() - lastSave > 30_000) { lastSave = Date.now(); await saveState(lg.id, state!).catch(() => {}); }
+      }
+    }));
+    // Save now: everything after this is optional, and a run cut off there must still keep every message id it posted.
+    phase("save1");
+    await saveState(lg.id, state);
+    // stray copies of bet lines the bot doesn't track (an old race posted two); inside the lock, within the fill deadline
+    // (earlier than the hard stop, so locking and ordering below still have their time)
+    phase("cleanup");
+    const dup = await removeDuplicateLines(state, filled, deadline).catch((e) => { console.error("duplicate lines", (e as Error).message); return { removed: 0, skipped: 0 }; });
+    const duplicates = dup.removed;
+    phase("lockorder");
+    const lockErr = await lockMarketChannels(guildId, state, [state.categoryId, state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.recapChannelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)], hardStop).catch(() => "");
+    await orderMarketChannels(guildId, state, hardStop).catch(() => {});
+    phase("save2");
+    await saveState(lg.id, state);
+    return `${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${[...new Set(games.map((g) => weekTitle(d, g.stage, g.week)))].join(" and ") || d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated${duplicates ? `, ${duplicates} duplicate line${duplicates === 1 ? "" : "s"} removed` : ""}, plus #how-it-works${guideEdits ? ` (${guideEdits} updated)` : ""}, #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""}, #market-recap${recaps ? ` (${recaps} week${recaps === 1 ? "" : "s"} posted)` : ""} and #transactions.${unfinished ? `\n⏳ ${unfinished} game channel${unfinished === 1 ? " is" : "s are"} still being filled in (Discord only takes so many messages at once). The next sync finishes them, or run /marketupdate again in a minute.` : ""}${dup.skipped ? `\n⚠️ ${dup.skipped} game channel${dup.skipped === 1 ? " has" : "s have"} more untracked bet lines than tracked ones, so the duplicate cleanup left ${dup.skipped === 1 ? "it" : "them"} alone (the bot may have lost its saved message ids). /marketchannels rebuilds the category if lines look doubled.` : ""}${report}`;
+  } catch (e) {
+    await saveState(lg.id, state).catch(() => {});
+    throw e;
+  }
 }
 
 /** /marketchannels (Nick, 2026-11-14): deletes the Markets category and every channel in it, then builds
@@ -615,8 +680,11 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
 export async function rebuildMarketChannels(slug: string): Promise<string> {
   const lg = await leagueBySlug(slug);
   if (!lg) return "This league isn't linked to a Discord server (/link).";
+  // not capped here: the delete phase must wait out a 429, or an old channel is left behind once the saved state is reset (the cap is applied around the rebuilt sync)
   return withLeagueLock(lg.id, "marketChannels", BUSY, () => rebuildMarketChannelsNow(slug).catch((e) => `Stopped: ${(e as Error).message}`));
 }
+
+const REBUILD_BUSY = "Couldn't delete every old Markets channel (Discord busy); nothing was rebuilt. Try again in a minute.";
 
 async function rebuildMarketChannelsNow(slug: string): Promise<string> {
   const lg = await leagueBySlug(slug);
@@ -627,11 +695,14 @@ async function rebuildMarketChannelsNow(slug: string): Promise<string> {
   if (old?.categoryId) {
     const keep = old.payouts?.channelId, keepRecap = old.recapChannelId;
     const r = await dc("GET", `/guilds/${guildId}/channels`);
+    if (!r.ok && !isGone(r)) return REBUILD_BUSY; // can't see what's in the category: don't reset anything
     const kids = r.ok && Array.isArray(r.data) ? (r.data as { id: string; parent_id?: string }[]).filter((c) => c.parent_id === old.categoryId).map((c) => c.id) : [];
     const known = [old.guideChannelId, old.feedChannelId, old.futuresChannelId, old.txChannelId, ...Object.values(old.games || {}).map((g) => g.channelId)].filter((x): x is string => Boolean(x));
     for (const id of new Set([...kids, ...known])) {
       if (id === keep || id === keepRecap) continue;
-      if ((await dc("DELETE", `/channels/${id}`)).ok) removed++;
+      const del = await dc("DELETE", `/channels/${id}`);
+      if (del.ok) removed++;
+      else if (!isGone(del)) return REBUILD_BUSY; // Discord busy: stop before the saved state is reset, so nothing is orphaned
       await sleep(250);
     }
     if (keep) await dc("PATCH", `/channels/${keep}`, { parent_id: null });
@@ -640,7 +711,7 @@ async function rebuildMarketChannelsNow(slug: string): Promise<string> {
   }
   // keep only what must survive: the payouts report (and the week, so no report is posted early)
   await saveState(lg.id, old ? { categoryId: "", weekKey: "", games: {}, payouts: old.payouts, recapChannelId: old.recapChannelId, recapDone: old.recapDone } : null);
-  const text = await syncMarketChannelsNow(slug);
+  const text = await withMaxWait(MARKETS_MAX_WAIT_MS, () => syncMarketChannelsNow(slug));
   return `${old?.categoryId ? `Deleted the old Markets category (${removed} channel${removed === 1 ? "" : "s"}${old.payouts?.channelId ? "; #previous-week-payouts kept" : ""}) and rebuilt it. ` : ""}${text}`;
 }
 
@@ -841,6 +912,7 @@ export function staleLines(fresh: { key: string; sig: string }[], saved: Record<
 const GUIDE_CHART_MS = 15_000;
 
 const FILL_BUDGET_MS = 225_000; // routes allow 300s; leave room for charts, ordering and the save
+const END_GRACE_MS = 45_000; // cleanup, locking and ordering start no new Discord call after FILL_BUDGET_MS + this (30 s margin before 300 s)
 
 /** Deletes text channels in the Markets category the bot has no record of (left behind by a run that was
  *  cut off before it saved). The category is bot-only, so anything unknown there is ours. */
@@ -1003,7 +1075,8 @@ export async function refreshGame(slug: string, gameId: number) {
     const gc = (await readState(lg))?.games[String(gameId)]; // read inside the lock: a sync may have just saved it
     if (!gc) return true;
     const all = await loadAll(slug);
-    if (all) await refreshGameSettled(slug, lg.id, gameId, gc, all, true);
+    // capped like the sync: this holds the same lock, so a long 429 wait (a rename) would keep /marketupdate out for minutes
+    if (all) await withMaxWait(MARKETS_MAX_WAIT_MS, () => refreshGameSettled(slug, lg.id, gameId, gc, all, true));
     return true;
   });
   if (!ran) await refreshGameEdits(slug, gameId);
@@ -1148,7 +1221,13 @@ async function fillGuide(slug: string, leagueId: string, guildId: string, state:
   // a different set of sections (switching Option A/B with /marketmode): start the channel over so they stay in order
   const keys = entries.map((e) => e.key).join(",");
   if (state.guideKeys !== keys) {
-    for (const have of Object.values(state.guide)) { await dc("DELETE", `/channels/${state.guideChannelId}/messages/${have.messageId}`); await sleep(250); }
+    let busy = false; // a delete Discord didn't take (not "gone"): keep that entry and start over next time
+    for (const [k, have] of Object.entries(state.guide)) {
+      const del = await dc("DELETE", `/channels/${state.guideChannelId}/messages/${have.messageId}`);
+      if (del.ok || isGone(del)) delete state.guide[k]; else busy = true;
+      await sleep(250);
+    }
+    if (busy) return 0; // guideKeys stays old, so the next run re-keys again
     state.guide = {};
     state.guideKeys = keys;
   }
@@ -1166,7 +1245,7 @@ export async function refreshMarketGuide(slug: string): Promise<void> {
     const state = await readState(fresh);
     if (!fresh || !state?.categoryId) return "";
     const mi = await marketModeOf(slug);
-    const n = await fillGuide(slug, fresh.id, guildId, state, Boolean(mi.tickets), mi.mode);
+    const n = await withMaxWait(MARKETS_MAX_WAIT_MS, () => fillGuide(slug, fresh.id, guildId, state, Boolean(mi.tickets), mi.mode)); // capped: same lock as the sync
     if (n) await saveState(fresh.id, state);
     return "";
   });
