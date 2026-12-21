@@ -96,11 +96,12 @@ export function rosterBoard<T extends { id: number }>(teams: T[], playersOf: (id
 
 export type PlayerSort = { key: string; label: string; short: string; dir: "desc" | "asc" };
 
-/** "ovr", height (inches) and weight (lb) (Nick, 2026-12-21), and every EA rating, for the rating box's autocomplete. */
+/** "ovr", height (inches), weight (lb) and age (Nick, 2026-12-21), and every EA rating, for the rating box's autocomplete. */
 export const SORT_RATINGS: { key: string; label: string; short: string }[] = [
   { key: "ovr", label: "Overall", short: "OVR" },
   { key: "height", label: "Height", short: "HT" },
   { key: "weight", label: "Weight", short: "WT" },
+  { key: "age", label: "Age", short: "AGE" },
   ...RATING_KEYS.map((k) => ({ key: k as string, label: RATING_LABEL[k] || k, short: RATING_SHORT[k] || k })),
 ];
 
@@ -123,30 +124,32 @@ export function sortRatingChoices(typed: string) {
     .map((r) => ({ name: `${r.label} (${r.short})`, value: r.key }));
 }
 
-/** The player's value for a sort rating; null when this build has no ratings (or height/weight) for him. */
-export function sortValue(p: { ovr: number; height?: number; weight?: number; ratings?: number[] }, key: string): number | null {
+/** The player's value for a sort rating; null when this build has no ratings (or height/weight/age) for him. */
+export function sortValue(p: { ovr: number; height?: number; weight?: number; age?: number; ratings?: number[] }, key: string): number | null {
   if (key === "ovr") return p.ovr;
   if (key === "height") return p.height || null;
   if (key === "weight") return p.weight || null;
+  if (key === "age") return p.age || null;
   return ratingValue(p, key);
 }
 
-// Height and weight have no best or worst: "Tallest 25", "heaviest first", "without a weight".
+// Height, weight and age have no best or worst: "Tallest 25", "heaviest first", "without a weight".
 const BODY_WORDS: Record<string, { most: string; least: string; noun: string }> = {
   height: { most: "Tallest", least: "Shortest", noun: "a height" },
   weight: { most: "Heaviest", least: "Lightest", noun: "a weight" },
+  age: { most: "Oldest", least: "Youngest", noun: "an age" },
 };
-/** "Top"/"Bottom" for a rating, "Tallest"/"Shortest" for height, "Heaviest"/"Lightest" for weight. */
+/** "Top"/"Bottom" for a rating, "Tallest"/"Shortest" for height, "Heaviest"/"Lightest" for weight, "Oldest"/"Youngest" for age. */
 export function sortRankWord(s?: { key: string; dir: "asc" | "desc" }) {
   const b = s && BODY_WORDS[s.key];
   return b ? (s.dir === "asc" ? b.least : b.most) : s?.dir === "asc" ? "Bottom" : "Top";
 }
-/** "best to worst" / "worst to best", or "tallest first" / "lightest first" for height and weight. */
+/** "best to worst" / "worst to best", or "tallest first" / "youngest first" for height, weight and age. */
 export function sortOrderWords(s?: { key: string; dir: "asc" | "desc" }) {
   const b = s && BODY_WORDS[s.key];
   return b ? `${(s.dir === "asc" ? b.least : b.most).toLowerCase()} first` : s?.dir === "asc" ? "worst to best" : "best to worst";
 }
-/** What a left-out player lacks: "ratings", "a height" or "a weight". */
+/** What a left-out player lacks: "ratings", "a height", "a weight" or "an age". */
 export const sortMissingWord = (key?: string) => (key && BODY_WORDS[key]?.noun) || "ratings";
 
 function ratingValue(p: { ratings?: number[] }, key: string): number | null {
