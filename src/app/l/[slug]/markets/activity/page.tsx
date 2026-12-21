@@ -137,7 +137,7 @@ export default async function MarketActivity({ params, searchParams }: Props) {
             {closes.length ? (
               <div className="tbl-wrap"><table className="tbl mk-audit">
                 <thead><tr><th scope="col">#</th><th scope="col">Set at</th><th scope="col">By</th><th scope="col">Game</th><th scope="col">Betting closes</th></tr></thead>
-                <tbody>{closes.map((c) => <tr key={c.id}><td className="muted">{c.id}</td><td className="nw">{fmtET(c.at)}</td><td>{c.by} <span className="muted">({c.kind === "verified" ? "verified by an admin" : c.kind === "discord" ? "Discord" : "site"})</span></td><td><Link href={`/l/${slug}/markets/game-${c.gameId}`}>{gameName(c.gameId)}</Link></td><td className="nw">{fmtET(c.closeAt)}</td></tr>)}</tbody>
+                <tbody>{closes.map((c) => <tr key={c.id}><td className="muted">{c.id}</td><td className="nw">{fmtET(c.at)}</td><td>{c.by} <span className="muted">({c.kind === "verified" ? "verified by an admin" : c.kind === "cleared" ? "removal" : c.kind === "discord" ? "Discord" : "site"})</span></td><td><Link href={`/l/${slug}/markets/game-${c.gameId}`}>{gameName(c.gameId)}</Link></td><td className="nw">{c.kind === "cleared" ? <span className="muted">Kickoff removed by {c.by}</span> : fmtET(c.closeAt)}</td></tr>)}</tbody>
               </table></div>
             ) : <p className="muted">None yet.</p>}
           </div>

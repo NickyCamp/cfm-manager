@@ -88,7 +88,7 @@ function ticketsGuide(g: GuideInput, mode: MarketMode): GuideEntry[] {
     fields: [
       f("↩️ Game & prop bets", "Cancel until kickoff: get back what you paid, **or less** if the price fell"),
       f("💵 Season-long bets", `No cancels. **Cash out** at today's value${eco.cashoutFee > 0 ? ` minus ${pct(eco.cashoutFee)}` : ""}`),
-      f("🔒 Betting closes", "At the `/kickoff` time, or when EA shows the game played"),
+      f("🔒 Betting closes", "At the `/kickoff` time, or when EA shows the game played. Postponed? `/kickoff team:… remove:true` reopens it"),
       f("✅ Settles", "At the sync after the game; **ties are void** (stake back)"),
       f("⚖️ Forced games", "`/set` force or disconnect: bets void, stakes back"),
       f("🏅 Awards", "Madden's own winners; close at the end of the regular season"),
@@ -230,7 +230,7 @@ function prizeGuide(g: GuideInput): GuideEntry[] {
     title: "⏱️ Cancelling, closing and settling", color: C.gold,
     fields: [
       f("↩️ Cancel", "Until kickoff: back what you paid, or less if the price fell"),
-      f("🔒 Betting closes", "At the `/kickoff` time, or when EA shows the game played"),
+      f("🔒 Betting closes", "At the `/kickoff` time, or when EA shows the game played. Postponed? `/kickoff team:… remove:true` reopens it"),
       f("✅ Settles", "At the sync after the game; **ties are void**"),
       f("⚖️ Forced games", "`/set` force or disconnect: bets void, chips back"),
     ],

@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import { getLeagueData } from "@/lib/league/load";
-import { closeTimes, fmtET, isCommissioner, kickoffPermission, marketsShared, memberNames, setCloseTime, teamsOfUser, viewer } from "@/lib/marketStore";
+import { clearCloseTime, closeTimes, fmtET, isCommissioner, kickoffPermission, kickoffRemoveProblem, marketsShared, memberNames, setCloseTime, teamsOfUser, viewer } from "@/lib/marketStore";
 import { kickoffProblem } from "@/lib/kickoff";
 import { refreshGame } from "@/lib/discord/marketChannels";
+import { refreshGameChannelMessage } from "@/lib/discord/gameChannels";
 import { after } from "next/server";
 
 // POST { gameId, closeAt: ISO time | "now" } — set when a game's markets close (its kickoff).
+// POST { gameId, remove: true } — remove the kickoff (postponed game): betting stays open until played or a new one is set.
 // The two teams' managers or a commissioner; once it has passed, only a commissioner.
 // Every change is kept and shown publicly with who made it.
 export async function POST(req: Request, { params }: { params: Promise<{ slug: string }> }) {
@@ -24,9 +26,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
   const [admin, userTeam, current] = await Promise.all([isCommissioner(v.leagueId, v.userId), teamsOfUser(v.leagueId, v.userId).catch(() => [] as string[]), closeTimes(v.leagueId, d.season.year).then((m) => m.get(g!.id))]);
   const denied = kickoffPermission({ admin, userTeam, homeAbbr: teams.get(g!.home) || "", awayAbbr: teams.get(g!.away) || "", current });
   if (denied) return NextResponse.json({ error: denied }, { status: 403 });
+  const name = (await memberNames([v.userId])).get(v.userId) || "Member";
+  if (body?.remove) {
+    if (body.closeAt) return NextResponse.json({ error: "Use either remove or a time, not both." }, { status: 400 });
+    const why = kickoffRemoveProblem(current, Boolean(g!.final));
+    if (why) return NextResponse.json({ error: why }, { status: 409 });
+    try { await clearCloseTime(v.leagueId, d.season.year, g!.id, { kind: "site", id: v.userId, name }); }
+    catch (e) { return NextResponse.json({ error: (e as Error).message }, { status: 500 }); }
+    after(async () => { await refreshGameChannelMessage(slug, g!.id); await refreshGame(slug, g!.id).catch(() => {}); });
+    return NextResponse.json({ ok: true, text: "Kickoff removed. Betting stays open until the game is played or a new kickoff is set." });
+  }
   const when = parseWhenIso(body?.closeAt);
   if (!when) return NextResponse.json({ error: "Pick a time between now and two weeks from now." }, { status: 400 });
-  const name = (await memberNames([v.userId])).get(v.userId) || "Member";
   await setCloseTime(v.leagueId, d.season.year, g!.id, when, { kind: "site", id: v.userId, name });
   after(() => refreshGame(slug, g!.id).catch(() => {}));
   return NextResponse.json({ ok: true, closeAt: when.toISOString(), text: `Betting closes ${fmtET(when)}.` });

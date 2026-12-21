@@ -874,9 +874,9 @@ export { gameIdOf };
 
 // ---------------------------------------------------------------- kickoff / close times
 
-export type CloseRow = { id: number; gameId: number; closeAt: string; by: string; kind: "site" | "discord" | "verified"; at: string };
+export type CloseRow = { id: number; gameId: number; closeAt: string; by: string; kind: "site" | "discord" | "verified" | "cleared"; at: string };
 
-/** Every close time ever set this season, newest first (public log). */
+/** Every close time ever set this season, newest first (public log). Removals ("cleared") are in it too. */
 export async function closeLog(leagueId: string, season: number, gameId?: number): Promise<CloseRow[]> {
   let q = supabaseAdmin().from("market_game_close").select("id, game_id, close_at, set_by_kind, set_by_name, created_at")
     .eq("league_id", leagueId).eq("season", season).order("id", { ascending: false }).limit(500);
@@ -885,17 +885,40 @@ export async function closeLog(leagueId: string, season: number, gameId?: number
   if (error) throw new Error(error.message);
   return (data || []).map((r) => ({ id: Number(r.id), gameId: Number(r.game_id), closeAt: r.close_at, by: r.set_by_name, kind: r.set_by_kind, at: r.created_at }));
 }
-/** The close time in force for each game (latest row wins). */
-export async function closeTimes(leagueId: string, season: number) {
+/** The close time in force for each game: the newest row wins, and a game whose newest row is a
+ *  removal ("cleared", a postponed game) has none and is left out. Order of `rows` doesn't matter. */
+export function closesInForce(rows: CloseRow[]) {
+  const newest = new Map<number, CloseRow>();
+  for (const r of rows) { const have = newest.get(r.gameId); if (!have || r.id > have.id) newest.set(r.gameId, r); }
   const out = new Map<number, CloseRow>();
-  for (const r of await closeLog(leagueId, season).catch(() => [])) if (!out.has(r.gameId)) out.set(r.gameId, r);
+  for (const [id, r] of newest) if (r.kind !== "cleared") out.set(id, r);
   return out;
+}
+/** The close time in force for each game (latest row wins; removed kickoffs have none). */
+export async function closeTimes(leagueId: string, season: number) {
+  return closesInForce(await closeLog(leagueId, season).catch(() => []));
 }
 export async function setCloseTime(leagueId: string, season: number, gameId: number, closeAt: Date, by: { kind: "site" | "discord"; id: string; name: string }) {
   const { error } = await supabaseAdmin().from("market_game_close").insert({
     league_id: leagueId, season, game_id: gameId, close_at: closeAt.toISOString(), set_by_kind: by.kind, set_by_id: by.id, set_by_name: by.name.slice(0, 64),
   });
   if (error) throw new Error(error.message);
+}
+/** Removes a game's kickoff (it was postponed): logs a "cleared" row, so the game goes back to open until played
+ *  or a new kickoff is set. close_at is required by the table but ignored for a removal. */
+export async function clearCloseTime(leagueId: string, season: number, gameId: number, by: { kind: "site" | "discord"; id: string; name: string }) {
+  const { error } = await supabaseAdmin().from("market_game_close").insert({
+    league_id: leagueId, season, game_id: gameId, close_at: new Date().toISOString(), set_by_kind: "cleared", set_by_id: by.id, set_by_name: by.name.slice(0, 64),
+  });
+  if (error) throw new Error(error.code === "23514" ? "Kickoff removal isn't switched on yet: the database update hasn't been applied." : error.message);
+}
+/** Why a game's kickoff can't be removed, or "" if it can. A verified kickoff means the game was played
+ *  (bets after it were voided), so it stays. */
+export function kickoffRemoveProblem(current: CloseRow | undefined, gameFinal: boolean) {
+  if (gameFinal) return "That game is already final.";
+  if (!current) return "No kickoff is set for that game.";
+  if (current.kind === "verified") return "That kickoff was verified, so it can't be removed.";
+  return "";
 }
 
 /** Is this site user a commissioner here? The person who added the league, a member marked
