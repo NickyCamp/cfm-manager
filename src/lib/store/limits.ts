@@ -34,8 +34,9 @@ export function limitRows(starts: string[], now: Date | string | number, uses: S
 /**
  * Would one more use of `itemKey` right now break a limit? Returns the reason in plain words, or null when it's fine. The new use is
  * placed like any other: on a season's start day it goes to the previous season while that has room, else the new one.
+ * `qty`: how many are used at once (a redemption's Mini Steroid / Special Bulk can spend several).
  */
-export function limitErrorForUse(starts: string[], now: Date | string | number, uses: StoredUse[], itemKey: string): string | null {
+export function limitErrorForUse(starts: string[], now: Date | string | number, uses: StoredUse[], itemKey: string, qty = 1): string | null {
   const label = ITEM_BY_KEY.get(itemKey)?.label || itemKey;
   if (seasonOf(now, starts) < 1) return "No season has started yet, so nothing can be used.";
   if (ONE_PER_CYCLE.includes(itemKey) && sumQty(uses.filter((u) => u.itemKey === itemKey)) >= CYCLE_LIMIT) {
@@ -43,14 +44,16 @@ export function limitErrorForUse(starts: string[], now: Date | string | number, 
   }
   const usedAt = new Date(now).toISOString();
   // placeUses works per member: the uses given are one member's, so they are all treated as the same person as the new one
-  const placed = placeUses(starts, [...uses.map((u) => ({ ...u, discordUserId: "" })), { discordUserId: "", itemKey, rawName: NEW, qty: 1, carried: false, usedAt }]);
-  const mine = placed.find((u) => u.rawName === NEW);
-  if (!mine) return "That use falls before the first season.";
-  for (const g of seasonGroups(mine.season)) {
+  const placed = placeUses(starts, [...uses.map((u) => ({ ...u, discordUserId: "" })), { discordUserId: "", itemKey, rawName: NEW, qty, carried: false, usedAt }]);
+  // on a start day a use of more than one can be split over two seasons: each part is checked in its own
+  const added = placed.filter((u) => u.rawName === NEW);
+  if (!added.length) return "That use falls before the first season.";
+  for (const mine of added) for (const g of seasonGroups(mine.season)) {
     if (!g.keys.includes(itemKey)) continue;
     const n = sumQty(placed.filter((u) => u.season === mine.season && g.keys.includes(u.itemKey)));
     if (n > g.limit) {
-      const used = n - 1;
+      const used = n - mine.qty;
+      if (used < g.limit) return `Only ${g.limit - used} of ${g.limit} ${g.label} left this season (season ${mine.season}), and this would use ${mine.qty}.`;
       return g.keys.length === 1
         ? `You've already used ${used} of ${g.limit} ${g.label} this season (season ${mine.season}).`
         : `You've already used ${used} of ${g.limit} ${g.label} in season ${mine.season}.`;

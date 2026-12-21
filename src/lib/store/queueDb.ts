@@ -11,12 +11,15 @@ import type { Snapshot, VerifyState } from "./verify";
 import { requestIdOf, type QueueRow, type UseStatus } from "./queueText";
 import { siteDb } from "./siteDb";
 
+/** The two tables with a queue of the same shape: store uses, and redeemed items' uses (migration 0024). */
+export type UseTable = "store_uses" | "redemption_uses";
 const NOT_READY = "The store queue isn't ready yet (a database update hasn't been applied). Tell the site's owner.";
+const GRANT_NOT_READY = "The redemption queue isn't ready yet (a database update hasn't been applied). Tell the site's owner.";
 const said = new Set<string>();
 const sayOnce = (line: string) => { if (!said.has(line)) { said.add(line); console.error(line); } };
-function unavailable(what: string, error: { code?: string; message?: string }): never {
-  sayOnce(`store queue: ${what}: ${error.message || error.code}`);
-  throw new StoreUnavailable(isMissingTable(error) || isMissingColumn(error) ? NOT_READY : `The queue couldn't read the database (${what}). Try again in a minute.`);
+function unavailable(what: string, error: { code?: string; message?: string }, table: UseTable = "store_uses"): never {
+  sayOnce(`${table === "store_uses" ? "store" : "redemption"} queue: ${what}: ${error.message || error.code}`);
+  throw new StoreUnavailable(isMissingTable(error) || isMissingColumn(error) ? (table === "store_uses" ? NOT_READY : GRANT_NOT_READY) : `The queue couldn't read the database (${what}). Try again in a minute.`);
 }
 
 type Client = () => SupabaseClient;
@@ -56,19 +59,19 @@ export async function queueCancelReady(client: Client = supabaseAdmin): Promise<
 export const resetQueueReady = () => { cancelReadyAt = 0; cancelReady = false; };
 
 /** Reads rows; before migration 0021 the queue_message_id column isn't there, so the same read is made without it. */
-async function readRows(build: (cols: string) => PromiseLike<{ data: unknown; error: { code?: string; message?: string } | null }>, what: string): Promise<QueueRow[]> {
+async function readRows(build: (cols: string) => PromiseLike<{ data: unknown; error: { code?: string; message?: string } | null }>, what: string, table: UseTable = "store_uses"): Promise<QueueRow[]> {
   let res = await build(`${COLS}, ${NEW_COLS}`);
   if (res.error && isMissingColumn(res.error)) res = await build(COLS);
-  if (res.error) return unavailable(what, res.error);
+  if (res.error) return unavailable(what, res.error, table);
   return ((res.data || []) as Record<string, unknown>[]).map(rowOf);
 }
 
-export function queueDb(leagueId: string, client: Client = supabaseAdmin): QueueDb {
-  const t = () => client().from("store_uses");
+export function queueDb(leagueId: string, client: Client = supabaseAdmin, table: UseTable = "store_uses"): QueueDb {
+  const t = () => client().from(table);
   return {
     ...siteDb(leagueId),
     async get(messageId) {
-      const rows = await readRows((cols) => t().select(cols).eq("league_id", leagueId).eq("message_id", messageId).eq("source", "site").limit(1), "looking for the use");
+      const rows = await readRows((cols) => t().select(cols).eq("league_id", leagueId).eq("message_id", messageId).eq("source", "site").limit(1), "looking for the use", table);
       return rows[0] ?? null;
     },
     async markApplied(messageId, by, at, verify) {
@@ -79,7 +82,7 @@ export function queueDb(leagueId: string, client: Client = supabaseAdmin): Queue
       const rich = { ...plain, verify_state: verify.state, verify_note: verify.note, verify_checks: 0, ...(verify.before ? { before_snapshot: verify.before } : {}) };
       let res = await go(await queueCancelReady(client).catch(() => false) ? rich : plain);
       if (res.error && isMissingColumn(res.error)) res = await go(plain);
-      if (res.error) return unavailable("marking the use applied", res.error);
+      if (res.error) return unavailable("marking the use applied", res.error, table);
       return (res.data?.length ?? 0) === 1;
     },
     async claimCancel(messageId, note) {
@@ -140,24 +143,24 @@ export const HISTORY_LIMIT = 50;
 export const PENDING_LIMIT = 200;
 
 /** The admin page's lists. Throws StoreUnavailable when migration 0019's columns aren't there. */
-export async function loadQueueLists(leagueId: string, client: Client = supabaseAdmin): Promise<QueueLists> {
-  const t = () => client().from("store_uses");
+export async function loadQueueLists(leagueId: string, client: Client = supabaseAdmin, table: UseTable = "store_uses"): Promise<QueueLists> {
+  const t = () => client().from(table);
   const pending = await readRows((cols) => t().select(cols).eq("league_id", leagueId).eq("source", "site").eq("status", "pending").eq("needs_review", false)
-    .order("used_at", { ascending: true }).limit(PENDING_LIMIT), "the waiting uses");
+    .order("used_at", { ascending: true }).limit(PENDING_LIMIT), "the waiting uses", table);
   const history = await readRows((cols) => t().select(cols).eq("league_id", leagueId).eq("source", "site").in("status", ["applied", "cancelled"])
-    .order("applied_at", { ascending: false, nullsFirst: false }).limit(HISTORY_LIMIT), "the handled uses");
+    .order("applied_at", { ascending: false, nullsFirst: false }).limit(HISTORY_LIMIT), "the handled uses", table);
   // applied but not seen in Madden: needs the 0021 columns, so an older database just has none
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
   const notMatched = await readRows((cols) => t().select(cols).eq("league_id", leagueId).eq("source", "site").eq("status", "applied").eq("verify_state", "not_matched")
-    .gte("applied_at", since).order("applied_at", { ascending: false }).limit(50), "the uses not seen in Madden").catch(() => []);
+    .gte("applied_at", since).order("applied_at", { ascending: false }).limit(50), "the uses not seen in Madden", table).catch(() => []);
   return { pending, history, notMatched };
 }
 
 /** A member's own recent uses made with the new store, newest first. Never throws: [] when they can't be read. */
-export async function loadMemberUses(leagueId: string, discordId: string, limit = 10, client: Client = supabaseAdmin): Promise<QueueRow[]> {
+export async function loadMemberUses(leagueId: string, discordId: string, limit = 10, client: Client = supabaseAdmin, table: UseTable = "store_uses"): Promise<QueueRow[]> {
   try {
-    return await readRows((cols) => client().from("store_uses").select(cols).eq("league_id", leagueId).eq("discord_user_id", discordId).eq("source", "site")
-      .order("used_at", { ascending: false }).limit(limit), "your uses");
+    return await readRows((cols) => client().from(table).select(cols).eq("league_id", leagueId).eq("discord_user_id", discordId).eq("source", "site")
+      .order("used_at", { ascending: false }).limit(limit), "your uses", table);
   } catch { return []; }
 }
 

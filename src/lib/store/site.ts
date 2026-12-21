@@ -8,7 +8,7 @@ import { getMyTeam } from "@/lib/league/myTeam";
 import { RATING_KEYS } from "@/lib/league/ratings";
 import { isCommissioner, isMember, teamsOfUser } from "@/lib/marketStore";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { discordOf, leagueBySlug, type LinkedLeague } from "@/lib/discord/links";
+import { leagueBySlug, type LinkedLeague } from "@/lib/discord/links";
 import { discordOfUser, storeWalletConfig, UB_AUTHORIZE_URL, userForDiscord, type TicketsConfig } from "@/lib/tickets";
 import type { LeagueData, Player } from "@/lib/league/types";
 import { announcePurchase, announceRefund, announceUse } from "./announce";
@@ -34,16 +34,23 @@ type TrackerSaved = { off?: boolean; guildId?: string; auditChannelId?: string; 
 
 export type Setup = { lg: LinkedLeague; cfg: TicketsConfig; starts: string[] };
 
+/** The season starts of a league whose store tracker is on for the Discord server it is linked to, from its settings; else null. */
+export function trackerStarts(settings: Record<string, unknown> | null | undefined): string[] | null {
+  const guildId = (settings?.discord as { guildId?: string } | undefined)?.guildId;
+  const st = settings?.storeTracker as TrackerSaved | undefined;
+  if (!guildId || !st || st.off || !st.auditChannelId || !st.trackerChannelId || !st.seasonStarts?.length) return null;
+  if (st.guildId && st.guildId !== guildId) return null;
+  return st.seasonStarts;
+}
+
 /** The store exists for a league with UnbelievaBoat set up (a token and a linked Discord server) and the store tracker on: the tracker knows the seasons. */
 export async function storeSetup(slug: string): Promise<Setup | null> {
   const cfg = await storeWalletConfig(slug).catch(() => null); // not ticketsConfig: Markets may bet play money while the store spends Tickets
   if (!cfg) return null;
   const lg = await leagueBySlug(slug);
   if (!lg) return null;
-  const st = lg.settings?.storeTracker as TrackerSaved | undefined;
-  if (!st || st.off || !st.auditChannelId || !st.trackerChannelId || !st.seasonStarts?.length) return null;
-  if (st.guildId && st.guildId !== (discordOf(lg)?.guildId ?? cfg.guildId)) return null;
-  return { lg, cfg, starts: st.seasonStarts };
+  const starts = trackerStarts(lg.settings);
+  return starts ? { lg, cfg, starts } : null;
 }
 
 /** For the league nav: does this league have a store page? */
@@ -154,7 +161,7 @@ function rosterOf(d: LeagueData, teamId: number, withRatings: boolean): PlayerIn
 }
 
 /** The members' own team's players (never anyone else's). */
-async function ownRoster(slug: string, withRatings: boolean): Promise<{ team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[] }> {
+export async function ownRoster(slug: string, withRatings: boolean): Promise<{ team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[] }> {
   const [team, d] = await Promise.all([getMyTeam(slug).catch(() => null), getLeagueData(slug).catch(() => null)]);
   if (!team || !d) return { team: null, players: [] };
   return { team, players: rosterOf(d, team.id, withRatings) };
@@ -183,12 +190,14 @@ type MemberState = {
 
 async function readMember(setup: Setup, discordId: string): Promise<MemberState> {
   const ub = makeUbPort(setup.cfg), db = siteDb(setup.lg.id), now = new Date();
-  const [bal, inv, items, buys, uses, pend, usesCol, locksCol, stuck, sp] = await Promise.all([
+  const [bal, inv, items, buys, uses, pend, usesCol, locksCol, stuck, sp, grants] = await Promise.all([
     settle(ub.balance(discordId)), settle(ub.inventory(discordId)), settle(ub.storeItems()),
     settle(db.purchases(discordId)), settle(db.uses(discordId)), settle(db.pending(discordId)), siteUsesReady(), siteLocksReady(),
     settle(db.blocked(discordId)), // not readable: not shown as blocked here; buying and using refuse on their own when it can't be read
     // the new store's own purchases, only once migration 0020 is run (before it, no Refund button and no extra query)
     siteRefundsReady().then((on) => (on ? settle(db.sitePurchases(discordId)) : null), () => null),
+    // redeemed items that count toward the limits (never part of refunds: nothing was bought)
+    settle(db.countedGrants?.(discordId) ?? Promise.resolve([])),
   ]);
   const problems: string[] = [];
   let needsAccess = false;
@@ -199,7 +208,7 @@ async function readMember(setup: Setup, discordId: string): Promise<MemberState>
   if (!bal.ok) note("Couldn't read your Tickets", bal.e);
   if (!inv.ok) note("Couldn't read your items", inv.e);
   if (!items.ok) note("Couldn't read the store's items", items.e);
-  for (const r of [buys, uses]) if (!r.ok) problems.push((r.e as Error).message);
+  for (const r of [buys, uses, grants]) if (!r.ok) problems.push((r.e as Error).message);
   if (needsAccess) problems.unshift(PERMISSION_TEXT);
   const held = inv.ok ? heldRows(inv.v, items.ok ? items.v : undefined) : [];
   // a refund needs every read to have worked: what is held, what was bought in the new store, what was used
@@ -212,12 +221,12 @@ async function readMember(setup: Setup, discordId: string): Promise<MemberState>
     invOk: inv.ok,
     pending: pend.ok ? pend.v : [],
     purchases: buys.ok ? buys.v : [],
-    usesList: uses.ok ? uses.v : [],
+    usesList: [...(uses.ok ? uses.v : []), ...(grants.ok ? grants.v : [])],
     balance: bal.ok ? bal.v : null,
     season: seasonOf(now, setup.starts),
     now,
-    buyReady: buys.ok && uses.ok && locksCol && !needsAccess, // buying and using both need the lock table (migration 0019)
-    useReady: uses.ok && pend.ok && usesCol && locksCol && inv.ok,
+    buyReady: buys.ok && uses.ok && grants.ok && locksCol && !needsAccess, // buying and using both need the lock table (migration 0019)
+    useReady: uses.ok && grants.ok && pend.ok && usesCol && locksCol && inv.ok,
     blocked: stuck.ok && stuck.v,
     needsAccess, problems,
   };

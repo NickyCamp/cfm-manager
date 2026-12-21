@@ -64,6 +64,10 @@ export const OTA_EXCLUDED: Record<string, string> = {
 /** Season → the highest an OTA can take an attribute: S1 85, S2 88, S3 91, S4 95, S5 99 (and 99 after that). */
 export const OTA_SEASON_CAPS = [85, 88, 91, 95, 99];
 export const otaSeasonCap = (season: number): number => OTA_SEASON_CAPS[Math.min(Math.max(Math.floor(season), 1), OTA_SEASON_CAPS.length) - 1];
+/** The highest rating there is: the only ceiling of an OTA granted without rating caps. */
+export const MAX_RATING = 99;
+/** `capped: false` (a redemption event with rating caps off): no season cap and no per-attribute limit, only the item's own points. */
+export type CapOpts = { capped?: boolean };
 
 /** Offensive linemen's positions (Madden: LT, LG, C, RG, RT; "OL" too). */
 export const OL_POSITIONS = ["LT", "LG", "C", "RG", "RT", "OL"];
@@ -85,13 +89,14 @@ export type OtaAllocation = {
  * Checks one OTA use of `item` in `season`. Returns what is wrong in plain words; an empty list means it's allowed.
  * Rules: the points (at most 7, or 12 for OL-OTAs) are spread over 1 or 2 players; no attribute gets more than the item's
  * per-attribute limit (+4 OTA, +6 OL-OTA, none for the XL versions); only the listed attributes; no rating goes above the
- * season's cap; OL-OTAs only on offensive linemen.
+ * season's cap; OL-OTAs only on offensive linemen. With `capped: false` the last two caps are off (ratings still stop at 99).
  */
-export function checkOtaUse(item: string | StoreItem, season: number, allocations: OtaAllocation[]): string[] {
+export function checkOtaUse(item: string | StoreItem, season: number, allocations: OtaAllocation[], opts: CapOpts = {}): string[] {
   const key = typeof item === "string" ? item : item.key;
   const label = (typeof item === "string" ? ITEM_BY_KEY.get(item)?.label : item.label) || key;
   if (!isOtaKey(key)) return [`${label} isn't an OTA.`];
-  const rule = OTA_RULES[key], cap = otaSeasonCap(season), errors: string[] = [];
+  const capped = opts.capped !== false;
+  const rule = OTA_RULES[key], cap = capped ? otaSeasonCap(season) : MAX_RATING, perAttribute = capped ? rule.perAttribute : null, errors: string[] = [];
   if (!allocations.length) return [`Say which player gets the ${label} points.`];
   if (allocations.length > OTA_MAX_PLAYERS) errors.push(`One ${label} can be split across at most ${OTA_MAX_PLAYERS} players (this one has ${allocations.length}).`);
   if (new Set(allocations.map((a) => a.playerId)).size < allocations.length) errors.push("The same player is listed twice; put all of their points together.");
@@ -114,10 +119,10 @@ export function checkOtaUse(item: string | StoreItem, season: number, allocation
     const rating = (attr: string) => { for (const [k, v] of Object.entries(a.ratings || {})) if (k.trim().toUpperCase() === attr) return v; return undefined; };
     for (const [attr, pts] of merged) {
       total += pts;
-      if (rule.perAttribute != null && pts > rule.perAttribute) errors.push(`${attr} (${who}): +${pts} is over the +${rule.perAttribute} limit per attribute for ${label}.`);
+      if (perAttribute != null && pts > perAttribute) errors.push(`${attr} (${who}): +${pts} is over the +${perAttribute} limit per attribute for ${label}.`);
       const now = rating(attr);
       if (typeof now !== "number" || !Number.isFinite(now)) { errors.push(`${attr} (${who}): the current rating is missing.`); continue; }
-      if (now + pts > cap) errors.push(`${attr} (${who}): ${now} + ${pts} = ${now + pts} is over season ${season}'s cap of ${cap}.`);
+      if (now + pts > cap) errors.push(`${attr} (${who}): ${now} + ${pts} = ${now + pts} is over ${capped ? `season ${season}'s cap of ${cap}` : `the highest rating there is (${cap})`}.`);
     }
   }
   if (total > rule.points) errors.push(`${label} gives ${rule.points} points; ${total} were added.`);

@@ -133,4 +133,4 @@ export function memberStatus(v: Pick<QueueView, "status" | "needsReview" | "reas
 }
 
 /** The request id as the member and admins quote it: whatever follows "site:". */
-export const requestIdOf = (messageId: string): string => messageId.replace(/^site:/, "");
+export const requestIdOf = (messageId: string): string => messageId.replace(/^(?:site|grant):/, "");

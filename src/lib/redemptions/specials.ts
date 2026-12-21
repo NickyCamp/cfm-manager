@@ -13,6 +13,14 @@ export const MINI_STEROID = { key: "mini_steroid", label: "Mini Steroid", add: {
 /** A Bulking Diet without the Speed loss. */
 export const SPECIAL_BULK = { key: "special_bulk", label: "Special Bulk", weight: 10, add: { STR: 2 }, effect: "+10 lbs, +2 STR" } as const;
 
+/** "2 × Mini Steroid: +2 ACC, +2 AGI, +2 COD, +2 JMP; 1 × Special Bulk: +10 lbs, +2 STR". */
+export function unitsText(units: { mini: number; bulk: number }): string {
+  const parts: string[] = [];
+  if (units.mini > 0) parts.push(`${units.mini} × ${MINI_STEROID.label}: ${Object.entries(MINI_STEROID.add).map(([code, n]) => `+${n * units.mini} ${code}`).join(", ")}`);
+  if (units.bulk > 0) parts.push(`${units.bulk} × ${SPECIAL_BULK.label}: +${SPECIAL_BULK.weight * units.bulk} lbs, ${Object.entries(SPECIAL_BULK.add).map(([code, n]) => `+${n * units.bulk} ${code}`).join(", ")}`);
+  return parts.join("; ");
+}
+
 export const CUSTOM_TEXT_MAX = 120;
 
 /** The choices of the editor's item box, in order. */

@@ -3,9 +3,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { StoreUnavailable } from "@/lib/store/actions";
+import { loadUses } from "@/lib/store/db";
+import { queueDb } from "@/lib/store/queueDb";
 import { siteDb } from "@/lib/store/siteDb";
 import { RedemptionsUnavailable, type RedemptionDb } from "./actions";
+import type { GrantQueueDb } from "./queue";
 import type { GrantUse, GrantUseStatus, Redemption, RedemptionEvent, SpecialDef } from "./types";
+import type { GrantUseDb } from "./use";
 
 export const NOT_READY = "Redemptions aren't switched on yet (a database update hasn't been applied). Tell the site's owner.";
 
@@ -168,5 +172,55 @@ export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): 
     },
     lock: (discordId, requestId) => locked(() => siteDb(leagueId, client).lock(discordId, requestId)),
     unlock: (discordId, requestId) => locked(() => siteDb(leagueId, client).unlock(discordId, requestId)),
+  };
+}
+
+/** Using a redeemed item (use.ts): the pick and its uses as above, the waiting and counted uses the store's way (siteDb), and the insert. */
+export function grantUseDb(leagueId: string, client: Client = supabaseAdmin): GrantUseDb {
+  const base = redemptionDb(leagueId, client), store = siteDb(leagueId, client);
+  const uses = () => client().from("redemption_uses");
+  /** The store's "couldn't read" is ours. */
+  const viaStore = async <T>(work: () => Promise<T>): Promise<T> => {
+    try { return await work(); } catch (e) { if (e instanceof StoreUnavailable) throw new RedemptionsUnavailable(e.message); throw e; }
+  };
+  return {
+    event: base.event, activeRedemption: base.activeRedemption, usesOf: base.usesOf, lock: base.lock, unlock: base.unlock,
+    async exists(messageId) {
+      const { count, error } = await uses().select("message_id", { head: true, count: "exact" }).eq("league_id", leagueId).eq("message_id", messageId);
+      if (error || count == null) return unavailable("looking for the request", error ?? { message: "no count" });
+      return count > 0;
+    },
+    pending: (discordId) => viaStore(() => store.pending(discordId)),
+    async limitUses(discordId) {
+      const [own, granted] = await Promise.all([loadUses(leagueId, discordId, client()), viaStore(async () => (await store.countedGrants?.(discordId)) ?? [])]);
+      if (!own.ok) return unavailable("your store uses", { message: own.error });
+      return [...own.data, ...granted];
+    },
+    async addUse(row) {
+      const { error } = await uses().insert({
+        league_id: leagueId, message_id: row.messageId, event_id: row.eventId, redemption_id: row.redemptionId, option_item_id: row.optionItemId,
+        discord_user_id: row.discordUserId, grant_key: row.grantKey, item_key: row.itemKey, raw_name: row.rawName, qty: row.qty, carried: false,
+        used_at: row.usedAt, source: "site", details: row.details, status: "pending", before_snapshot: row.before,
+        counts_limits: row.countsLimits, rating_capped: row.ratingCapped,
+      });
+      if (!error) return "ok";
+      if (error.code === "23505") return "duplicate";
+      if (error.code === "23503") return "changed";
+      return unavailable("saving the use", error);
+    },
+  };
+}
+
+/** The admin queue over redemption_uses: the store's reads and Applied (queueDb), and a Cancel that only changes the row. */
+export function grantQueueDb(leagueId: string, client: Client = supabaseAdmin): GrantQueueDb {
+  const base = queueDb(leagueId, client, "redemption_uses");
+  return {
+    get: base.get, markApplied: base.markApplied,
+    async cancel(messageId, by, at, note) {
+      const { data, error } = await client().from("redemption_uses").update({ status: "cancelled", applied_by: by, applied_at: at, review_note: note.slice(0, 500) })
+        .eq("league_id", leagueId).eq("message_id", messageId).eq("status", "pending").eq("needs_review", false).select("message_id");
+      if (error) return unavailable("cancelling the use", error);
+      return (data?.length ?? 0) === 1;
+    },
   };
 }
