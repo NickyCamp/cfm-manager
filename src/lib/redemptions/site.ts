@@ -1,13 +1,13 @@
 // The site's side of holiday redemptions: who may do what, what the pages show, and the routes' work. The rules are actions.ts and
-// holdings.ts (pure, tested); this connects them to the signed-in user, the database (db.ts) and the store.
+// holdings.ts (pure, tested); this connects them to the signed-in user and the database (db.ts). No store is needed: any league can redeem.
+import { cache } from "react";
 import { currentUser } from "@/lib/supabase/server";
 import { leagueBySlug } from "@/lib/discord/links";
-import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
+import { isCommissioner, isMember, memberNames, viewer } from "@/lib/marketStore";
 import { discordOfUser, userForDiscord } from "@/lib/tickets";
-import { storeEnabled, whoIsAsking } from "@/lib/store/site";
-import { cancelRedemption, createEvent, httpStatus, publishEvent, redeem, RedemptionsUnavailable, unpublishEvent, updateEvent, type Fail } from "./actions";
+import { cancelRedemption, createEvent, deleteEvent, httpStatus, publishEvent, redeem, RedemptionsUnavailable, unpublishEvent, updateEvent, type Fail } from "./actions";
 import { loadEvents, loadMemberGrantUses, loadRedemptions, redemptionDb } from "./db";
-import { eventPhase, isLocked, isPublished, memberEvents, storeLink, type EventPhase, type MemberEvent } from "./holdings";
+import { eventPhase, isExpired, isLocked, isPublished, memberEvents, storeLink, type EventPhase, type MemberEvent } from "./holdings";
 import type { RedemptionEvent } from "./types";
 
 export type ActionReply = { status: number; body: Record<string, unknown> };
@@ -26,7 +26,7 @@ async function answer(work: () => Promise<ActionReply>): Promise<ActionReply> {
 // ---------- the routes ----------
 
 /** POST .../redemptions/admin  { action: "create", event } | { action: "update", eventId, event } | { action: "publish" | "unpublish", eventId }
- *  | { action: "cancel", redemptionId } */
+ *  | { action: "delete", eventId } | { action: "cancel", redemptionId } */
 export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>): Promise<ActionReply> {
   return answer(async () => {
     // the admin panel's check (api/leagues/[slug]/admin)
@@ -41,25 +41,52 @@ export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>
       case "update": return done(await updateEvent(db, input.eventId, input.event, by));
       case "publish": return done(await publishEvent(db, new Date(), { eventId: input.eventId, by }));
       case "unpublish": return done(await unpublishEvent(db, { eventId: input.eventId }));
+      case "delete": return done(await deleteEvent(db, { eventId: input.eventId }));
       case "cancel": return done(await cancelRedemption(db, new Date(), { redemptionId: input.redemptionId, by, requestId: crypto.randomUUID() }));
       default: return refuse(400, "That request wasn't understood.");
     }
   });
 }
 
-const STATE_TEXT = {
-  off: "Redemptions need the league's store, which isn't turned on.",
-  signin: "Sign in first.",
-  notMember: "Only members of this league can redeem.",
-  nolink: "Link your Discord account first (/connect in the league's server).",
-} as const;
+// ---------- who is asking ----------
+
+export type Member =
+  | { ok: true; leagueId: string; userId: string; discordId: string }
+  | { ok: false; state: "missing" | "signin" | "notMember" | "nolink"; status: number; error: string };
+
+/** What the member check needs from outside (a fake stands in for it in the tests). */
+export type MemberDeps = {
+  leagueId(slug: string): Promise<string | null>;
+  userId(): Promise<string | null>;
+  isMember(leagueId: string, userId: string): Promise<boolean>;
+  discordId(userId: string): Promise<string | null>;
+};
+const realMemberDeps: MemberDeps = {
+  leagueId: async (slug) => (await leagueBySlug(slug))?.id ?? null,
+  userId: async () => (await currentUser().catch(() => null))?.id ?? null,
+  isMember,
+  discordId: async (userId) => (await discordOfUser(userId).catch(() => null))?.id ?? null,
+};
+
+/** A signed-in member of the league with their own linked Discord account, store or no store. The Discord id never comes from the request. */
+export async function whoMayRedeem(slug: string, deps: MemberDeps = realMemberDeps): Promise<Member> {
+  const no = (state: "missing" | "signin" | "notMember" | "nolink", status: number, error: string) => ({ ok: false as const, state, status, error });
+  const leagueId = await deps.leagueId(slug);
+  if (!leagueId) return no("missing", 404, "That league doesn't exist.");
+  const userId = await deps.userId();
+  if (!userId) return no("signin", 401, "Sign in first.");
+  if (!(await deps.isMember(leagueId, userId).catch(() => false))) return no("notMember", 403, "Only members of this league can redeem.");
+  const discordId = await deps.discordId(userId);
+  if (!discordId) return no("nolink", 403, "Link your Discord account first (/connect in the league's server).");
+  return { ok: true, leagueId, userId, discordId };
+}
 
 /** POST .../redemptions/redeem  { eventId, optionId }: the member and their Discord account come from the session, never from the body. */
 export function siteRedeem(slug: string, input: Record<string, unknown>): Promise<ActionReply> {
   return answer(async () => {
-    const who = await whoIsAsking(slug);
-    if (!who.ok) return refuse(who.status, STATE_TEXT[who.state]);
-    const r = await redeem(redemptionDb(who.setup.lg.id), new Date(), { discordId: who.discordId, eventId: input.eventId, optionId: input.optionId });
+    const who = await whoMayRedeem(slug);
+    if (!who.ok) return refuse(who.status, who.error);
+    const r = await redeem(redemptionDb(who.leagueId), new Date(), { discordId: who.discordId, eventId: input.eventId, optionId: input.optionId });
     return r.ok ? { status: 200, body: { ok: true, title: r.title, option: r.option } } : failReply(r);
   });
 }
@@ -67,15 +94,15 @@ export function siteRedeem(slug: string, input: Record<string, unknown>): Promis
 // ---------- the member's page ----------
 
 export type RedeemPage =
-  | { state: "off" | "signin" | "notMember" | "nolink" }
+  | { state: "missing" | "signin" | "notMember" | "nolink" }
   | { state: "unavailable"; error: string }
   | { state: "ready"; events: MemberEvent[] };
 
 /** Published events the member can pick from (now or soon), and the ones they picked from. */
 export async function loadRedeemPage(slug: string): Promise<RedeemPage> {
-  const who = await whoIsAsking(slug);
+  const who = await whoMayRedeem(slug);
   if (!who.ok) return { state: who.state };
-  const leagueId = who.setup.lg.id;
+  const { leagueId } = who;
   try {
     const events = await loadEvents(leagueId, { publishedOnly: true });
     const [picks, uses] = events.length
@@ -88,21 +115,23 @@ export async function loadRedeemPage(slug: string): Promise<RedeemPage> {
   }
 }
 
-/** For the store page: should it point this member at /redeem (holdings.ts storeLink)? Drafts never count. null too when redemptions
- *  aren't switched on. Never throws. */
-export async function redeemLink(slug: string): Promise<"open" | "held" | null> {
+/** For the league nav and the store page: should they point this member at /redeem (holdings.ts storeLink)? Drafts never count. null too
+ *  when redemptions aren't switched on. Once per request. Never throws. */
+export const redeemLink = cache(async (slug: string): Promise<"open" | "held" | null> => {
   try {
     const lg = await leagueBySlug(slug);
     if (!lg) return null;
-    const events = await loadEvents(lg.id, { publishedOnly: true });
-    if (!events.length) return null; // the usual case: nothing to ask about the member
-    const who = await whoIsAsking(slug);
+    const now = new Date();
+    // only events that have opened and whose items haven't expired can matter; usually none, and then nothing is asked about the member
+    const events = (await loadEvents(lg.id, { publishedOnly: true })).filter((e) => eventPhase(e, now) !== "upcoming" && !isExpired(e.useBy, now));
+    if (!events.length) return null;
+    const who = await whoMayRedeem(slug);
     if (!who.ok) return null;
     const picks = await loadRedemptions(lg.id, who.discordId);
     const uses = picks.length ? await loadMemberGrantUses(lg.id, who.discordId) : [];
-    return storeLink(events, picks, uses, new Date());
+    return storeLink(events, picks, uses, now);
   } catch { return null; }
-}
+});
 
 // ---------- the admin page ----------
 
@@ -112,7 +141,7 @@ export type AdminRedemptions =
   | { state: "signin" }
   | { state: "forbidden" }
   | { state: "unavailable"; error: string }
-  | { state: "ready"; storeOn: boolean; events: AdminEvent[] };
+  | { state: "ready"; events: AdminEvent[] };
 
 /** The names the store tracker knows, else the linked site account's. */
 async function namesFor(ids: string[], cached: Record<string, string>): Promise<Map<string, string>> {
@@ -136,12 +165,12 @@ export async function loadAdminRedemptions(slug: string): Promise<AdminRedemptio
   const leagueId = v.leagueId;
   try {
     const events = await loadEvents(leagueId);
-    const [picks, storeOn, lg] = await Promise.all([loadRedemptions(leagueId), storeEnabled(slug), leagueBySlug(slug)]);
+    const [picks, lg] = await Promise.all([loadRedemptions(leagueId), leagueBySlug(slug)]);
     const cached = (lg?.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
     const names = await namesFor([...new Set(picks.map((p) => p.discordUserId))], cached);
     const now = new Date();
     return {
-      state: "ready", storeOn,
+      state: "ready",
       events: events.map((event) => {
         const own = picks.filter((p) => p.eventId === event.id);
         return {

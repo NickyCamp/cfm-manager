@@ -131,6 +131,11 @@ export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): 
       if (data === "ok" || data === "redeemed" || data === "not_found") return data;
       return unavailable("hiding the event", { message: "an unexpected answer" });
     },
+    async deleteDraft(eventId) {
+      const { data, error } = await db().from("redemption_events").delete().eq("league_id", leagueId).eq("id", eventId).is("published_at", null).select("id");
+      if (error) return unavailable("deleting the draft", error);
+      return (data?.length ?? 0) === 1;
+    },
     async activeRedemption(eventId, discordId) {
       const { data, error } = await db().from("redemptions").select(REDEMPTION_COLS)
         .eq("league_id", leagueId).eq("event_id", eventId).eq("discord_user_id", discordId).eq("status", "active").maybeSingle();

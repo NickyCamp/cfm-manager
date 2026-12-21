@@ -67,7 +67,7 @@ export function EventEditor({ slug, event, locked = false, onClose, onLocked }: 
   return (
     <form className="rd-editor" onSubmit={(e) => { e.preventDefault(); void save(); }}>
       <p className="hint small">
-        {!event ? "Saved as a draft: members don't see it until you publish it." : event.publishedAt ? "Live: members see your changes as soon as you save." : "Draft: members don't see it yet."}
+        {!event ? "Saved as a draft: members don't see it until you post it." : event.publishedAt ? "Live: members see your changes as soon as you save." : "Draft: members don't see it yet."}
       </p>
       <div className="admin-row">
         <label className="rd-wide">Title <input type="text" required maxLength={TITLE_MAX} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Holiday redemption" /></label>

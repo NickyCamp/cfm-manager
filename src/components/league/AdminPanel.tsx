@@ -241,7 +241,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
         {tab === "redemptions" && (
           <section className="panel mk-setup">
             <h3>Holiday redemptions</h3>
-            <p className="muted small">Give members a choice of free item bundles for a holiday. Each member picks one option per event. A new event is a hidden draft until you publish it.</p>
+            <p className="muted small">Give members a choice of free item bundles for a holiday. Each member picks one option per event. A new event is a hidden draft until you post it.</p>
             {"error" in data.redemptions ? <p className="muted">{data.redemptions.error}</p> : (
               <>
                 {data.redemptions.events.length ? (

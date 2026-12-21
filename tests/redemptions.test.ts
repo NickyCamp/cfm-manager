@@ -3,10 +3,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  cancelRedemption, createEvent, nextOptionLabel, NO_EVENT_TEXT, publishEvent, redeem, unpublishEvent, updateEvent,
+  cancelRedemption, createEvent, deleteEvent, nextOptionLabel, NO_EVENT_TEXT, publishEvent, redeem, unpublishEvent, updateEvent,
   type CleanOption, type EventFields, type RedemptionDb,
 } from "../src/lib/redemptions/actions";
 import { eventPhase, holdings, isLocked, isOpen, memberEvents, storeLink } from "../src/lib/redemptions/holdings";
+import { redemptionDb } from "../src/lib/redemptions/db";
+import { whoMayRedeem, type MemberDeps } from "../src/lib/redemptions/site";
 import { DEV_STEP_KEY, GRANT_CHOICES, grantDescription, MINI_OR_BULK_KEY, MINI_STEROID, SPECIAL_BULK } from "../src/lib/redemptions/specials";
 import type { EventInput, GrantUse, Redemption, RedemptionEvent } from "../src/lib/redemptions/types";
 
@@ -68,6 +70,10 @@ function fakeDb() {
       if (picks.some((p) => p.eventId === id)) return "redeemed";
       events.set(id, { ...e, publishedAt: null });
       return "ok";
+    },
+    async deleteDraft(id) {
+      const e = events.get(id);
+      return e && !e.publishedAt ? events.delete(id) : false;
     },
     async activeRedemption(eventId, discordId) { return picks.find((p) => p.eventId === eventId && p.discordUserId === discordId && p.status === "active") ?? null; },
     async addRedemption({ eventId, discordId, optionId }) {
@@ -276,6 +282,92 @@ test("an added option takes the first letter not in use", () => {
   assert.equal(nextOptionLabel(["Option A", "Option C"]), "Option B");
   assert.equal(nextOptionLabel([" option a ", "Big bundle"]), "Option B");
   assert.equal(nextOptionLabel(["", "Option C"]), "Option B", "a blank name uses its position's letter");
+});
+
+// ---------- deleting a draft ----------
+
+test("a draft can be deleted for good", async () => {
+  const f = await withEvent(false);
+  const r = await deleteEvent(f.db, { eventId: f.id });
+  assert.ok(r.ok && r.title === EXAMPLE.title);
+  assert.equal(f.events.size, 0);
+  const again = await deleteEvent(f.db, { eventId: f.id });
+  assert.ok(!again.ok && again.code === "not_found");
+});
+
+test("a posted event, or one anyone has redeemed, can't be deleted", async () => {
+  const f = await withEvent();
+  const refused = async (db: RedemptionDb = f.db) => {
+    const r = await deleteEvent(db, { eventId: f.id });
+    assert.ok(!r.ok && r.code === "locked");
+    assert.equal(f.events.size, 1);
+  };
+  await refused();
+  // posted between the check and the delete: the conditional delete takes nothing
+  await refused({ ...f.db, event: async (id) => ({ ...(await f.db.event(id))!, publishedAt: null }) });
+  assert.ok((await f.pick()).ok);
+  assert.ok((await cancelRedemption(f.db, NOW, { redemptionId: f.picks[0].id, by: ADMIN, requestId: "r1" })).ok);
+  f.events.set(f.id, { ...f.event(), publishedAt: null }); // can't happen through the app; a cancelled pick still blocks
+  await refused();
+});
+
+/** Supabase's query builder, as far as the event lookup and the delete use it, over rows in memory. */
+function fakeClient(tables: Record<string, Record<string, unknown>[]>) {
+  const from = (table: string) => {
+    const tests: ((r: Record<string, unknown>) => boolean)[] = [];
+    let removing = false;
+    const hits = () => tables[table].filter((r) => tests.every((t) => t(r)));
+    const run = () => {
+      const data = hits();
+      if (removing) tables[table] = tables[table].filter((r) => !data.includes(r));
+      return { data, count: data.length, error: null };
+    };
+    const q = {
+      select: () => q,
+      delete: () => { removing = true; return q; },
+      eq: (col: string, value: unknown) => { tests.push((r) => r[col] === value); return q; },
+      is: (col: string, value: unknown) => { tests.push((r) => (r[col] ?? null) === value); return q; },
+      maybeSingle: async () => ({ data: hits()[0] ?? null, error: null }),
+      then: (done: (x: ReturnType<typeof run>) => unknown) => Promise.resolve(run()).then(done),
+    };
+    return q;
+  };
+  return () => ({ from }) as never;
+}
+
+test("another league's event is refused: the lookup and the delete are scoped to the league", async () => {
+  const tables = {
+    redemption_events: [{ id: uuid(1), league_id: "league-a", title: "Holiday", opens_at: EXAMPLE.opensAt, closes_at: EXAMPLE.closesAt, use_by: null, published_at: null } as Record<string, unknown>],
+    redemptions: [] as Record<string, unknown>[],
+  };
+  const client = fakeClient(tables);
+  const other = redemptionDb("league-b", client), own = redemptionDb("league-a", client);
+  const r = await deleteEvent(other, { eventId: uuid(1) });
+  assert.ok(!r.ok && r.code === "not_found");
+  assert.equal(await other.deleteDraft(uuid(1)), false);
+  assert.equal(tables.redemption_events.length, 1);
+  assert.ok((await deleteEvent(own, { eventId: uuid(1) })).ok);
+  assert.equal(tables.redemption_events.length, 0);
+});
+
+// ---------- who may redeem ----------
+
+test("a signed-in league member with a linked Discord account may redeem; no store is involved", async () => {
+  const deps: MemberDeps = {
+    leagueId: async (slug) => (slug === "no-store" ? uuid(7) : null),
+    userId: async () => "user-1",
+    isMember: async () => true,
+    discordId: async () => ME,
+  };
+  assert.deepEqual(await whoMayRedeem("no-store", deps), { ok: true, leagueId: uuid(7), userId: "user-1", discordId: ME });
+  const refused = async (change: Partial<MemberDeps>, state: string, status: number, slug = "no-store") => {
+    const who = await whoMayRedeem(slug, { ...deps, ...change });
+    assert.ok(!who.ok && who.state === state && who.status === status, state);
+  };
+  await refused({}, "missing", 404, "elsewhere");
+  await refused({ userId: async () => null }, "signin", 401);
+  await refused({ isMember: async () => false }, "notMember", 403);
+  await refused({ discordId: async () => null }, "nolink", 403);
 });
 
 // ---------- picking ----------

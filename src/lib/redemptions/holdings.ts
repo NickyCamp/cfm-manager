@@ -73,7 +73,7 @@ export function memberEvents(events: readonly RedemptionEvent[], picks: readonly
   return out;
 }
 
-/** What the store page points one member at. "open": an event they can still pick from. "held": items from their own pick that they can
+/** What the league nav and the store page point one member at. "open": an event they can still pick from. "held": items from their own pick that they can
  *  still use. null: nothing. `picks` and `uses` are that member's own. */
 export function storeLink(events: readonly RedemptionEvent[], picks: readonly Redemption[], uses: readonly GrantUse[], now: Date): "open" | "held" | null {
   const shown = memberEvents(events, picks, uses, now);

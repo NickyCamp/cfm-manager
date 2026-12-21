@@ -28,6 +28,8 @@ export type RedemptionDb = {
   publishEvent(eventId: string, by: string, at: string): Promise<boolean>;
   /** Back to draft, only while nobody has picked (checked in the same transaction). */
   unpublishEvent(eventId: string): Promise<"ok" | "redeemed" | "not_found">;
+  /** One conditional delete, only of a draft (its options and items go with it). False when nothing was deleted. */
+  deleteDraft(eventId: string): Promise<boolean>;
   activeRedemption(eventId: string, discordId: string): Promise<Redemption | null>;
   /** "already": the member has an active pick (the unique index). "changed": that option isn't there any more. "hidden": the event is a
    *  draft (again). */
@@ -181,7 +183,7 @@ export async function updateEvent(db: RedemptionDb, eventId: unknown, raw: unkno
 
 export type PublishDone = { ok: true; id: string; title: string };
 
-/** Makes a draft live: members see it from now (and can pick once it opens). The admin page's "Publish now" and, later, the bot's
+/** Makes a draft live: members see it from now (and can pick once it opens). The admin page's "Post" and, later, the bot's
  *  /redemptionupdate both come here. */
 export async function publishEvent(db: RedemptionDb, now: Date, input: { eventId: unknown; by: string }): Promise<PublishDone | Fail> {
   if (!isId(input.eventId)) return badRequest();
@@ -202,6 +204,16 @@ export async function unpublishEvent(db: RedemptionDb, input: { eventId: unknown
   if (done === "not_found") return noEvent();
   if (done === "redeemed") return fail("locked", "Someone has already redeemed, so this event can't go back to a draft.");
   return { ok: true, id: event.id, title: event.title };
+}
+
+/** Deletes a draft for good. Refused once it has been posted or anyone has picked from it. */
+export async function deleteEvent(db: RedemptionDb, input: { eventId: unknown }): Promise<PublishDone | Fail> {
+  if (!isId(input.eventId)) return badRequest();
+  const event = await db.event(input.eventId);
+  if (!event) return noEvent();
+  const refused = () => fail("locked", `${event.title} has been posted or redeemed, so it can't be deleted.`);
+  if (isPublished(event) || (await db.hasRedemption(event.id))) return refused();
+  return (await db.deleteDraft(event.id)) ? { ok: true, id: event.id, title: event.title } : refused();
 }
 
 // ---------- picking (members) ----------

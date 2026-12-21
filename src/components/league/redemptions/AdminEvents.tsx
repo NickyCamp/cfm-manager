@@ -1,5 +1,5 @@
 "use client";
-// The commissioner's redemption page: make an event, edit it, publish it, and see who picked what (with Cancel).
+// The commissioner's redemption page: make an event, edit it, post or delete the draft, and see who picked what (with Cancel).
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
@@ -45,6 +45,7 @@ export function AdminEvents({ slug, events }: { slug: string; events: AdminEvent
                   <div className="rd-tools">
                     <button type="button" className="btn btn-quiet store-btn" onClick={() => { setEditing(event.id); setRefused(null); }}>{locked ? "Edit title or dates" : "Edit"}</button>
                     {!live && <Publish slug={slug} eventId={event.id} />}
+                    {!live && picks.length === 0 && <DeleteDraft slug={slug} eventId={event.id} />}
                     {live && !locked && <Publish slug={slug} eventId={event.id} hide />}
                   </div>
                 </>
@@ -71,22 +72,43 @@ export function AdminEvents({ slug, events }: { slug: string; events: AdminEvent
   );
 }
 
-/** "Publish now" for a draft, "Back to draft" (`hide`) for a live event nobody has picked from. Both ask first. */
+/** "Post" for a draft, "Back to draft" (`hide`) for a live event nobody has picked from. Both ask first. */
 function Publish({ slug, eventId, hide = false }: { slug: string; eventId: string; hide?: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const go = async () => {
-    if (!confirm(hide ? "Hide this event? Members won't see it until you publish it again." : "Members will see this event right away. Publish it?")) return;
+    if (!confirm(hide ? "Hide this event? Members won't see it until you post it again." : "Members will see this event right away")) return;
     setBusy(true); setErr("");
     const r = await postRedemption(slug, "admin", { action: hide ? "unpublish" : "publish", eventId });
     setBusy(false);
-    if (r.ok) toast(hide ? "Back to draft" : "Published"); else setErr(r.error);
+    if (r.ok) toast(hide ? "Back to draft" : "Posted"); else setErr(r.error);
     router.refresh();
   };
   return (
     <>
-      <button type="button" className={`btn ${hide ? "btn-quiet" : "btn-primary"} store-btn`} disabled={busy} onClick={go}>{busy ? "Saving…" : hide ? "Back to draft" : "Publish now"}</button>
+      <button type="button" className={`btn ${hide ? "btn-quiet" : "btn-primary"} store-btn`} disabled={busy} onClick={go}>{busy ? "Saving…" : hide ? "Back to draft" : "Post"}</button>
+      {err && <span className="small store-bad" role="alert">{err}</span>}
+    </>
+  );
+}
+
+/** A draft nobody has picked from can be removed for good. Asks first. */
+function DeleteDraft({ slug, eventId }: { slug: string; eventId: string }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const go = async () => {
+    if (!confirm("Delete this draft? This can't be undone.")) return;
+    setBusy(true); setErr("");
+    const r = await postRedemption(slug, "admin", { action: "delete", eventId });
+    setBusy(false);
+    if (r.ok) toast("Draft deleted"); else setErr(r.error);
+    router.refresh();
+  };
+  return (
+    <>
+      <button type="button" className="btn btn-quiet store-btn" disabled={busy} onClick={go}>{busy ? "Deleting…" : "Delete"}</button>
       {err && <span className="small store-bad" role="alert">{err}</span>}
     </>
   );

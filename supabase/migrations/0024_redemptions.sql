@@ -15,7 +15,7 @@
 -- pick on a draft, so neither can cross with a pick being made.
 --
 -- Read and written by the site's service role only (src/lib/redemptions/db.ts). The redemption pages say "not switched on yet" until
--- this has been run. Needs 0001 (leagues); picking also needs the store (0017-0019).
+-- this has been run. Needs 0001 (leagues) and, to cancel a pick, the store_locks table (0019). A league doesn't need its store turned on.
 -- Run once in the Supabase SQL editor. Safe to re-run.
 
 create table if not exists public.redemption_events (

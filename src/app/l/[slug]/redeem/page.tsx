@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { RedeemOptions } from "@/components/league/redemptions/RedeemOptions";
 import { PHASE_TEXT, when } from "@/components/league/redemptions/text";
 import type { MemberEvent } from "@/lib/redemptions/holdings";
 import { loadRedeemPage } from "@/lib/redemptions/site";
+import { storeEnabled } from "@/lib/store/site";
 
 export const metadata: Metadata = { title: "Redeem" };
 export const dynamic = "force-dynamic";
@@ -13,7 +15,7 @@ type Props = { params: Promise<{ slug: string }> };
 // never loaded here (events are surprises). The rules are in src/lib/redemptions.
 export default async function RedeemPage({ params }: Props) {
   const { slug } = await params;
-  const page = await loadRedeemPage(slug);
+  const [page, store] = await Promise.all([loadRedeemPage(slug), storeEnabled(slug)]);
 
   const shell = (body: React.ReactNode) => (
     <main className="page league-page store-page">
@@ -25,8 +27,8 @@ export default async function RedeemPage({ params }: Props) {
   );
 
   switch (page.state) {
-    case "off":
-      return shell(<p className="muted">Redemptions need the league&apos;s store, which isn&apos;t turned on yet.</p>);
+    case "missing":
+      notFound();
     case "signin":
       return shell(<p>Sign in to redeem. <Link href={`/login?next=/l/${slug}/redeem`}>Sign in</Link></p>);
     case "notMember":
@@ -39,13 +41,13 @@ export default async function RedeemPage({ params }: Props) {
   return shell(
     <>
       {page.events.length === 0 && <p className="muted">Nothing to redeem right now.</p>}
-      {page.events.map((e) => <Event key={e.event.id} slug={slug} e={e} />)}
-      <p className="muted small"><Link href={`/l/${slug}/store`}>Back to the store</Link></p>
+      {page.events.map((e) => <Event key={e.event.id} slug={slug} e={e} store={store} />)}
+      {store && <p className="muted small"><Link href={`/l/${slug}/store`}>Back to the store</Link></p>}
     </>,
   );
 }
 
-function Event({ slug, e }: { slug: string; e: MemberEvent }) {
+function Event({ slug, e, store }: { slug: string; e: MemberEvent; /** The league has the store on: only then is there anything to say about its limits. */ store: boolean }) {
   const { event, phase, mine } = e;
   return (
     <section className="panel" aria-labelledby={`rd-${event.id}`}>
@@ -53,7 +55,7 @@ function Event({ slug, e }: { slug: string; e: MemberEvent }) {
       <p className="muted small">
         {phase === "open" ? `Pick by ${when(event.closesAt)}. ` : phase === "upcoming" ? `Picking opens ${when(event.opensAt)}. ` : ""}
         {event.useBy ? `Use your items by ${when(event.useBy)}. ` : "Items don't expire. "}
-        {event.countLimits ? "Items count toward your season's store limits. " : "Items don't count toward your season's store limits. "}
+        {!store ? "" : event.countLimits ? "Items count toward your season's store limits. " : "Items don't count toward your season's store limits. "}
         {event.applyRatingCaps ? "Rating caps apply." : "Rating caps don't apply."}
       </p>
       {!mine ? <RedeemOptions slug={slug} eventId={event.id} title={event.title} options={event.options} open={phase === "open"} /> : (
