@@ -28,8 +28,9 @@ const dev = { type: STRING, name: "dev", description: "Only one development trai
 const order = { type: STRING, name: "order", description: "Best to worst (default) or worst to best", required: false, choices: [{ name: "Best to worst", value: "desc" }, { name: "Worst to best", value: "asc" }] };
 const team = (required: boolean) => ({ type: STRING, name: "team", description: "Start typing a team", required, autocomplete: true });
 // /stats by (Nick, 2026-11-22): rank teams by their season total instead of players.
-const STATS_BY = { type: STRING, name: "by", description: "Players (top 10, default) or Teams (every team ranked by its total)", required: false,
-  choices: [{ name: "Players", value: "players" }, { name: "Teams", value: "teams" }] };
+// Position groups (2026-12-21): the top 10 among one group's players.
+const STATS_BY = { type: STRING, name: "by", description: "Players (top 10, default), Teams (ranked by total) or one position group's top 10", required: false,
+  choices: [{ name: "Players", value: "players" }, { name: "Teams", value: "teams" }, ...DISCORD_POS_GROUPS.map((g) => ({ name: g.name, value: g.key }))] };
 
 // /league's "more" box: the commands that don't have a box of their own (they read the player/team/week/year boxes).
 export const LEAGUE_MORE: [string, string][] = [
@@ -256,7 +257,7 @@ export const COMMANDS = [
       { ...rating, description: "Sort players by a rating (start typing); add team or group to narrow it" },
       { ...order, description: "With rating: best to worst (default) or worst to best" },
       { ...dev, description: "Players of one dev trait (Normal, Star, Superstar, X-Factor); add team or group to narrow it" },
-      { ...STATS_BY, description: "For stats: Players (top 10, default) or Teams (every team ranked by its total)" },
+      { ...STATS_BY, description: "For stats: Players (top 10, default), Teams (ranked by total) or a position group" },
       { type: INTEGER, name: "week", description: "For tws/scores: week 1-18; tws playoffs 19 WC, 20 Div, 21 Conf, 22 SB", required: false, min_value: 1, max_value: 22 },
       { type: INTEGER, name: "preseason", description: "For tws: a preseason week (1-4) instead of a regular-season week", required: false, min_value: 1, max_value: 4 },
       { type: INTEGER, name: "year", description: "For cap: season, e.g. 2028; rookies: draft class; game log: season", required: false, min_value: 2000, max_value: 2100 },

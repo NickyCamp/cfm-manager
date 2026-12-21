@@ -223,6 +223,10 @@ test("/stats: the chart is attached, league-wide, for a team, and by team", asyn
   const byTeam = await _preview.statsPictureCmd(lg, mid, cat, team, true, url, footer, BASE);
   assertAttached(byTeam, 1);
   assert.equal(byTeam.embeds![0].title, `Team leaders: ${cat.label}`);
+  const qb = (await import("../src/lib/discord/posGroups")).DISCORD_POS_GROUPS.find((g) => g.key === "qb")!;
+  const group = await _preview.statsPictureCmd(lg, mid, cat, undefined, false, url, footer, BASE, qb);
+  assertAttached(group, 1);
+  assert.equal(group.embeds![0].title, `League QB leaders: ${cat.label}`);
 });
 
 test("/amnesty and /players: pictures attached; a free agent's /amnesty has none", async (t) => {
