@@ -43,11 +43,13 @@ export default async function MarketPage({ params, searchParams }: Props) {
   const kickoff = shared && m.gameId && !m.settled ? (
     <div className="panel mk-ticket">
       <h3>Kickoff</h3>
-      <KickoffForm slug={slug} gameId={m.gameId} current={closes[0] ? fmtET(closes[0].closeAt) : null} canSet={shared.member} why={shared.signedIn ? "Only league members can set the kickoff." : "Sign in as a league member to set the kickoff."} />
+      <KickoffForm slug={slug} gameId={m.gameId} current={closes[0] && closes[0].kind !== "cleared" ? fmtET(closes[0].closeAt) : null} canRemove={Boolean(closes[0] && closes[0].kind !== "cleared" && closes[0].kind !== "verified")} canSet={shared.member} why={shared.signedIn ? "Only league members can set the kickoff." : "Sign in as a league member to set the kickoff."} />
       {closes.length > 0 && (
         <details className="mk-fills">
           <summary>Kickoff changes ({closes.length})</summary>
-          <ul>{closes.map((c) => <li key={c.id}><span>{fmtET(c.closeAt)}</span><span className="muted">{c.by} via {c.kind === "discord" ? "Discord" : "site"}, {fmtET(c.at)}</span></li>)}</ul>
+          <ul>{closes.map((c) => c.kind === "cleared"
+            ? <li key={c.id}><span>Kickoff removed by {c.by}</span><span className="muted">{fmtET(c.at)}</span></li>
+            : <li key={c.id}><span>{fmtET(c.closeAt)}</span><span className="muted">{c.by} via {c.kind === "discord" ? "Discord" : c.kind === "verified" ? "admin (verified)" : "site"}, {fmtET(c.at)}</span></li>)}</ul>
         </details>
       )}
     </div>

@@ -11,12 +11,12 @@
 // from the /marketchannels command. The bot needs Manage Channels in the server.
 import { createHash } from "node:crypto";
 import { warmMarketBook } from "@/lib/league/marketBookCache";
-import { getLeagueData } from "@/lib/league/load";
+import { getLeagueData, getLeagueRow } from "@/lib/league/load";
 import { marketBook, marketWeekGames } from "@/lib/league/markets";
 import { chanceText, prices, type Market } from "@/lib/league/marketTypes";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { betCaps, closeTimes, economyOf, fmtET, marketsForDiscord, settleFinished, type CloseRow } from "@/lib/marketStore";
+import { betCaps, closeLog, closeTimes, economyOf, fmtET, marketsForDiscord, settleFinished, type CloseRow } from "@/lib/marketStore";
 import { eaSaysOver, liveWeekCached } from "@/lib/eaLive";
 import { guideEntries, guideSig, type GuideEntry } from "./marketGuide";
 import { betWords } from "./betText";
@@ -1093,7 +1093,7 @@ export async function postPick(slug: string, p: { who: string; marketTitle: stri
 
 /** Keeps a Markets game channel's name and kickoff note current (Nick, 2026-12-06):
  *  - "closed-week-7-eagles-at-saints" once betting is over (played, kickoff passed, or forced);
- *  - a short note in the channel when a kickoff is set, or changed, so everyone sees when betting closes.
+ *  - a short note in the channel when a kickoff is set, changed or removed, so everyone sees when betting closes.
  *  Discord allows 2 renames per channel per 10 minutes; a refused rename is tried again next time. */
 async function channelNotes(slug: string, d: LeagueData, g: Game, gc: GameChannel, closes?: Map<number, CloseRow>) {
   const teams = new Map(d.teams.map((t) => [t.id, t]));
@@ -1114,5 +1114,15 @@ async function channelNotes(slug: string, d: LeagueData, g: Game, gc: GameChanne
         : `🕒 **Kickoff set: ${when}** (by ${c.by}). Betting on this game closes then.`;
     const m = await dc("POST", `/channels/${gc.channelId}/messages`, { content: text, allowed_mentions: { parse: [] } });
     if (m.ok) gc.kickoff = c.closeAt;
+  } else if (!c && closes && gc.kickoff && !g.final) {
+    // No kickoff in force but one was posted: removed (postponed), or the load failed and the map is empty. Only a removal
+    // row in the log counts, so a database blip can't post this.
+    const row = await getLeagueRow(slug).catch(() => null);
+    const newest = row ? (await closeLog(row.id, d.season.year, g.id).catch(() => []))[0] : undefined;
+    if (newest?.kind === "cleared") {
+      const text = `🕒 **Kickoff removed** (was ${fmtET(gc.kickoff)}). Betting stays open until the game is played or a new kickoff is set.`;
+      const m = await dc("POST", `/channels/${gc.channelId}/messages`, { content: text, allowed_mentions: { parse: [] } });
+      if (m.ok) gc.kickoff = undefined;
+    }
   }
 }

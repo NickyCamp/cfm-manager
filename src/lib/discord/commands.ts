@@ -522,6 +522,7 @@ export const COMMANDS = [
       { type: STRING, name: "date", description: "Exact date, e.g. 12/14, dec 14 or 2026-12-14 (then time is the time of day)", required: false },
       { type: STRING, name: "week", description: "Which game: this week's (default) or next week's", required: false, choices: [{ name: "This week", value: "this" }, { name: "Next week", value: "next" }] },
       { type: STRING, name: "timezone", description: "Time zone you typed the time in (default Eastern)", required: false, choices: [{ name: "Eastern", value: "ET" }, { name: "Central", value: "CT" }, { name: "Mountain", value: "MT" }, { name: "Pacific", value: "PT" }] },
+      { type: BOOLEAN, name: "remove", description: "Remove this game's kickoff (postponed): betting stays open until a new one is set", required: false },
     ],
   },
 ];

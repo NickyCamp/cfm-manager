@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { eaPastGame, eaSaysOver, type LiveWeek } from "@/lib/eaLive";
-import { applyCloses, gameRefs, type CloseRow } from "@/lib/marketStore";
+import { applyCloses, closesInForce, gameRefs, kickoffPermission, kickoffRemoveProblem, type CloseRow } from "@/lib/marketStore";
 import { mergeEntrySigs, pickSpare, staleLines, type GameChannel } from "@/lib/discord/marketChannels";
 import type { Market, MarketBook } from "@/lib/league/marketTypes";
 
@@ -119,4 +119,48 @@ test("mergeEntrySigs: takes a new sig only for the same message, keeps the row's
   assert.equal(out.name, "week-1-a-at-b");
   assert.equal(out.kickoff, "2026-12-21T10:00:00Z");
   assert.equal(out.messageId, "m0");
+});
+
+// ---- kickoff removal (a postponed game): the newest row in the log wins, and "cleared" means no kickoff
+const row = (id: number, gameId: number, kind: CloseRow["kind"], closeAt = "2026-12-21T20:00:00Z"): CloseRow => ({ id, gameId, closeAt, by: "x", kind, at: closeAt });
+
+test("closesInForce: newest row wins; a cleared newest row leaves the game with no kickoff", () => {
+  const rows = [row(3, 1, "cleared"), row(2, 1, "site", "2026-12-22T20:00:00Z"), row(1, 2, "discord", "2026-12-23T20:00:00Z")];
+  const m = closesInForce(rows);
+  assert.equal(m.has(1), false);
+  assert.equal(m.get(2)!.id, 1);
+});
+
+test("closesInForce: a kickoff set after a removal is the one in force", () => {
+  const m = closesInForce([row(5, 1, "discord", "2026-12-24T20:00:00Z"), row(4, 1, "cleared"), row(3, 1, "site", "2026-12-22T20:00:00Z")]);
+  assert.equal(m.get(1)!.id, 5);
+});
+
+test("closesInForce: cleared then verified: verified is in force; verified then cleared: none; row order doesn't matter", () => {
+  assert.equal(closesInForce([row(2, 1, "verified"), row(1, 1, "cleared")]).get(1)!.kind, "verified");
+  assert.equal(closesInForce([row(1, 1, "cleared"), row(2, 1, "verified")]).get(1)!.kind, "verified");
+  assert.equal(closesInForce([row(2, 1, "cleared"), row(1, 1, "verified")]).has(1), false);
+});
+
+test("applyCloses: a game whose kickoff was removed is open until played again", () => {
+  const book = bookOf([mk("game-2", 2), mk("props-2-a", 2)]);
+  const out = applyCloses(book, closesInForce([row(2, 2, "cleared"), row(1, 2, "site", "2026-12-21T10:00:00Z")]), live(1, 14), games, NOW);
+  for (const k of ["game-2", "props-2-a"]) { assert.ok(!byKey(out, k).closed, k); assert.equal(byKey(out, k).status, "Open until played (no kickoff set)"); }
+});
+
+test("kickoffRemoveProblem: needs a set, unverified kickoff on a game that isn't final", () => {
+  assert.equal(kickoffRemoveProblem(row(1, 1, "site"), false), "");
+  assert.equal(kickoffRemoveProblem(row(1, 1, "discord"), false), "");
+  assert.equal(kickoffRemoveProblem(undefined, false), "No kickoff is set for that game.");
+  assert.equal(kickoffRemoveProblem(row(1, 1, "verified"), false), "That kickoff was verified, so it can't be removed.");
+  assert.equal(kickoffRemoveProblem(row(1, 1, "site"), true), "That game is already final.");
+});
+
+test("kickoffPermission for a removal: a team's manager before kickoff, admins after", () => {
+  const cur = row(1, 1, "site", "2026-12-21T20:00:00Z");
+  const base = { homeAbbr: "BUF", awayAbbr: "NE", current: cur };
+  assert.equal(kickoffPermission({ ...base, admin: false, userTeam: ["ne"], now: Date.parse("2026-12-21T12:00:00Z") }), "");
+  assert.notEqual(kickoffPermission({ ...base, admin: false, userTeam: ["ne"], now: Date.parse("2026-12-21T21:00:00Z") }), "");
+  assert.notEqual(kickoffPermission({ ...base, admin: false, userTeam: ["mia"], now: Date.parse("2026-12-21T12:00:00Z") }), "");
+  assert.equal(kickoffPermission({ ...base, admin: true, userTeam: null, now: Date.parse("2026-12-21T21:00:00Z") }), "");
 });

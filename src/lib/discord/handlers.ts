@@ -57,7 +57,7 @@ import { amnestyMoney, amnestyPlan, amnestyRecipe } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
 import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, clip, hexColor, postToChannel, type AlertEvent, type Embed, type FileUpload, type Message } from "./api";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, marketsForDiscord, marketsShared, memberNames, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
+import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, kickoffRemoveProblem, marketsForDiscord, marketsShared, memberNames, clearCloseTime, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
 import { DEFAULT_PRIZE_RULES, gameIdOf, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeBook, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
 import { kickoffProblem, parseKickoff, parseKickoffDate, parseKickoffPast, parseKickoffPastDate, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
@@ -1863,6 +1863,8 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
   const tv = opt(i, "team");
   const timeRaw = String(opt(i, "time") ?? "").trim();
   const dateRaw = String(opt(i, "date") ?? "").trim();
+  const remove = opt(i, "remove") === true;
+  if (remove && (timeRaw || dateRaw)) return reply("Use either remove or a time, not both.");
   const closes = await closeTimes(lg.id, d.season.year);
   const name = (t?: Team) => (t ? `${t.city} ${t.name}` : "TBD");
   const teams = new Map(d.teams.map((t) => [t.id, t]));
@@ -1872,6 +1874,7 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
     return `${teams.get(g.away)?.abbr ?? "?"} @ ${teams.get(g.home)?.abbr ?? "?"}: ${status}`;
   };
   if (!tv) {
+    if (remove) return reply("Pick a team too, e.g. `/kickoff team:Bears remove:true`.");
     if (timeRaw || dateRaw) return reply("Pick a team too, e.g. `/kickoff team:Bears time:9pm`.");
     const inWeek = (w: number) => d.games.filter((g) => g.stage === d.season.stage && g.week === w && g.home && g.away);
     const week = inWeek(d.season.week), next = inWeek(d.season.week + 1);
@@ -1887,13 +1890,25 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
   const problem = kickoffProblem(d, g);
   if (problem) return reply(problem);
   if (dateRaw && !timeRaw) return reply("Add the time of day too, e.g. `/kickoff team:Bears date:12/14 time:8:30pm`.");
-  if (!timeRaw) return reply(line(g!), false);
+  if (!timeRaw && !remove) return reply(line(g!), false);
   const caller = await userForDiscord(userId(i)).catch(() => null);
   const denied = kickoffPermission({
     admin: await isLeagueAdmin(i), userTeam: caller ? await teamsOfUser(lg.id, caller).catch(() => null) : null,
     homeAbbr: teams.get(g!.home)?.abbr || "", awayAbbr: teams.get(g!.away)?.abbr || "", current: closes.get(g!.id),
   });
   if (denied) return reply(caller ? denied : `${denied} If you run one of these teams, link your Discord first with /connect.`);
+  if (remove) {
+    // a postponed game: log a removal so the game is open until played or a new kickoff is set (permission is the same as changing it)
+    const was = closes.get(g!.id);
+    const cant = kickoffRemoveProblem(was, Boolean(g!.final));
+    if (cant) return reply(cant);
+    const by = i.member?.user || i.user;
+    try { await clearCloseTime(lg.id, d.season.year, g!.id, { kind: "discord", id: by?.id || "", name: by?.global_name || by?.username || "Discord user" }); }
+    catch (e) { return reply((e as Error).message); }
+    const rid = g!.id;
+    after(async () => { await refreshGameChannelMessage(lg.slug, rid); await refreshGame(lg.slug, rid).catch((e) => console.error("kickoff refresh", (e as Error).message)); });
+    return reply(`🕒 Kickoff removed for **${name(teams.get(g!.away))} at ${name(teams.get(g!.home))}** (was ${fmtET(was!.closeAt)}). Betting stays open until the game is played or a new kickoff is set. Removed by ${by?.global_name || by?.username || "Discord user"}; logged publicly. ${url(`/markets/game-${g!.id}`)}`, false);
+  }
   const tz = TIMEZONES[String(opt(i, "timezone") ?? "ET")] || TIMEZONES.ET;
   const when = dateRaw ? parseKickoffDate(dateRaw, timeRaw, tz) : parseKickoff(timeRaw, tz);
   if (!when && dateRaw) return reply("I couldn't read that date and time (or it's in the past or more than two weeks out). Try `date:12/14 time:8:30pm`, `date:dec 14 time:8pm` or `date:2026-12-14 time:20:30`.");
