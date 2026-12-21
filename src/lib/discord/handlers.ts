@@ -57,7 +57,7 @@ import { amnestyMoney, amnestyPlan, amnestyRecipe } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
 import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, clip, hexColor, postToChannel, type AlertEvent, type Embed, type FileUpload, type Message } from "./api";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, kickoffRemoveProblem, marketsForDiscord, marketsShared, memberNames, clearCloseTime, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
+import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, kickoffRemoveProblem, marketsForDiscord, marketsShared, memberNames, clearCloseTime, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, verifiedRemoveProblem, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
 import { DEFAULT_PRIZE_RULES, gameIdOf, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeBook, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
 import { kickoffProblem, parseKickoff, parseKickoffDate, parseKickoffPast, parseKickoffPastDate, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
@@ -1932,9 +1932,24 @@ async function verifyKickoffCmd(i: Interaction, lg: LinkedLeague, d: LeagueData,
   const g = wk ? gameInWeek(d, t, weekIndex(wk))
     : [...d.games].filter((x) => x.stage === 1 && (x.final || x.week <= d.season.week) && (x.home === t.id || x.away === t.id)).sort((a, b) => b.week - a.week)[0] || null;
   if (!g) return reply(wk ? "That team has no game that week." : "That team has no game yet.");
+  const remove = opt(i, "remove") === true;
+  const timeRaw = String(opt(i, "time") ?? "").trim();
+  if (remove && (timeRaw || String(opt(i, "date") ?? "").trim())) return reply("Use either remove or a time, not both.");
+  if (remove) {
+    const current = (await closeTimes(lg.id, d.season.year)).get(g.id);
+    const cant = verifiedRemoveProblem(current, Boolean(g.final));
+    if (cant) return reply(cant);
+    const by = i.member?.user || i.user;
+    try { await clearCloseTime(lg.id, d.season.year, g.id, { kind: "discord", id: by?.id || "", name: by?.global_name || by?.username || "Admin" }); }
+    catch (e) { return reply((e as Error).message); }
+    const teams = new Map(d.teams.map((x) => [x.id, x]));
+    after(async () => { await refreshGameChannelMessage(lg.slug, g.id); await refreshGame(lg.slug, g.id).catch((e) => console.error("verifykickoff remove refresh", (e as Error).message)); });
+    return reply(`🕒 Kickoff removed for **${teams.get(g.away)?.abbr} @ ${teams.get(g.home)?.abbr}** (was ${fmtET(current!.closeAt)}${current!.kind === "verified" ? ", verified" : ""}). Betting is open again until the game is played or a new kickoff is set. Removed by ${by?.global_name || by?.username || "Admin"}; logged publicly. ${url(`/markets/game-${g.id}`)}`, false);
+  }
+  if (!timeRaw) return reply("Add the time it really kicked off (e.g. `time:9pm`), or `remove:true` to take the kickoff off.");
   const tz = TIMEZONES[String(opt(i, "timezone") ?? "ET")] || TIMEZONES.ET;
   const dateRaw = String(opt(i, "date") ?? "").trim();
-  const when = dateRaw ? parseKickoffPastDate(dateRaw, String(opt(i, "time") ?? ""), tz) : parseKickoffPast(String(opt(i, "time") ?? ""), tz);
+  const when = dateRaw ? parseKickoffPastDate(dateRaw, timeRaw, tz) : parseKickoffPast(timeRaw, tz);
   if (!when) return reply(dateRaw ? "I couldn't read that date and time (it has to have already happened, within the last 3 weeks). Try `date:12/9 time:9pm` or `date:dec 9 time:8:30pm`." : "I couldn't read that time. Try `9pm`, `sat 7pm`, `yesterday 8:30pm`, `2h ago`, or pick a `date` (the real kickoff, in the last 3 weeks).");
   const tickets = Boolean(await ticketsConfig(lg.slug).catch(() => null));
   const who = i.member?.user || i.user;

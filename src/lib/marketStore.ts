@@ -920,6 +920,13 @@ export function kickoffRemoveProblem(current: CloseRow | undefined, gameFinal: b
   if (current.kind === "verified") return "That kickoff was verified, so it can't be removed.";
   return "";
 }
+/** /verifykickoff remove (admins): any kickoff, verified too, can come off until the game is final; once it's
+ *  final, verifying has already voided the late bets and those voids stand (Nick, 2026-12-21). */
+export function verifiedRemoveProblem(current: CloseRow | undefined, gameFinal: boolean) {
+  if (gameFinal) return "That game is final, so its kickoff stays: the bets placed after it were already voided.";
+  if (!current) return "No kickoff is set for that game.";
+  return "";
+}
 
 /** Is this site user a commissioner here? The person who added the league, a member marked
  *  commissioner, or (Nick, 2026-11-14) anyone who's the league owner or an admin in Madden itself:

@@ -207,7 +207,7 @@ function topicHelp(key: string): Embed | null {
       "• `/leaderboard sort board`: the betting leaderboard as a chart (week's, season's or all-time winnings), or the loser board",
       "• Game and prop bets can be cancelled until kickoff. Season-long bets (Super Bowl, divisions, awards) can be cashed out instead, less a small fee",
       "• Nobody can bet on their own game (either side) or against their own team",
-      "**Kickoff:** when you schedule your game, set it with `/kickoff time:sat 7pm`. Betting on it closes then. If a game is postponed, remove the kickoff with `/kickoff team:Bears remove:true` and betting stays open until a new one is set. Admins can fix a wrong one after with `/verifykickoff`; bets placed after the real kickoff are voided.",
+      "**Kickoff:** when you schedule your game, set it with `/kickoff time:sat 7pm`. Betting on it closes then. If a game is postponed, remove the kickoff with `/kickoff team:Bears remove:true` and betting stays open until a new one is set. Admins can fix a wrong one after with `/verifykickoff`; bets placed after the real kickoff are voided. Before the game is final, `/verifykickoff team:Bears remove:true` takes a kickoff off (verified or not).",
       "**Admins:** `/marketchannels` builds the channels, `/marketupdate` refreshes them, `/betcap` and `/economy` set limits and the house rules, `/payouts` posts the payouts report.",
       `Full guide, including UnbelievaBoat Tickets: the **Setup guide** link at the bottom of the site's Markets tab.`,
     ].join("\n"),
