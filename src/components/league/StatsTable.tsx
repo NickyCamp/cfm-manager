@@ -104,7 +104,9 @@ const TABS: PosTab[] = [
       { key: "pavg", label: "Avg", title: "Yards per punt", get: (s) => div(s.pnty, s.pnt), fmt: f1, rate: true },
       { key: "pnet", label: "Net", title: "Net yards per punt", get: (s) => div(s.pntnet, s.pnt), fmt: f1, rate: true },
       { key: "pnt20", label: "In 20", title: "Punts inside the 20", get: (s) => s.pnt20 },
-      { key: "pntlng", label: "Lng", title: "Longest punt", get: (s) => s.pntlng }] },
+      { key: "pntlng", label: "Lng", title: "Longest punt", get: (s) => s.pntlng },
+      { key: "pnttb", label: "TB", title: "Touchbacks", get: (s) => s.pnttb },
+      { key: "pntblk", label: "Blk", title: "Punts blocked", get: (s) => s.pntblk }] },
 ];
 // Share of the position's busiest player a guy needs before rate stats rank him.
 const QUALIFY = 0.35;

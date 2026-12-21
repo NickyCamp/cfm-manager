@@ -141,7 +141,8 @@ for r in rows("punting.csv"):
     mm = r["rosterId"]
     person(y, mm, r.get("extendedName") or r["fullName"], r["pos"])
     L = line(y, num(r["gameId"] or r["scheduleId"]), mm, team(r["teamId"], r["teamName"]))
-    put(L, pnt=num(r["puntAtt"]), pnty=num(r["puntYds"]), pntnet=num(r["puntNetYds"]), pnt20=num(r["puntsIn20"]), pntlng=num(r["puntLongest"]))
+    put(L, pnt=num(r["puntAtt"]), pnty=num(r["puntYds"]), pntnet=num(r["puntNetYds"]), pnt20=num(r["puntsIn20"]), pntlng=num(r["puntLongest"]),
+        pnttb=num(r.get("puntTBs")), pntblk=num(r.get("puntsBlocked")))
 for r in rows("teamStats.csv"):
     y = YEAR_OF.get(num(r["seasonIndex"]))
     if y != 2027:
