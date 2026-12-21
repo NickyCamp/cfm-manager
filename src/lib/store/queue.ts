@@ -49,6 +49,9 @@ export type QueueDeps = {
   log?: (message: string) => void;
   /** Called when a cancel is flagged for an admin (the outcome is unknown): the admins' channel gets a line. Never throws into the result. */
   flagged?: (n: { kind: "cancel"; discordId: string; requestId: string; note: string }) => void;
+  /** What a use's message id starts with ("site:") and what log lines start with: redemption uses have their own (redemptions/queue.ts). */
+  prefix?: string;
+  label?: string;
 };
 
 export type QueueCode = "bad" | "not_found" | "handled" | "flagged" | "busy" | "blocked" | "not_ready" | "unavailable" | "permission" | "ub" | "not_in_store" | "unconfirmed";
@@ -62,7 +65,7 @@ export type QueueFail = {
 export type QueueOk = { ok: true; outcome: "applied" | "cancelled"; row: QueueRow };
 
 export const REASON_MAX = 200;
-const cleanReason = (s: unknown): string => (typeof s === "string" ? s.replace(/\s+/g, " ").trim().slice(0, REASON_MAX) : "");
+export const cleanReason = (s: unknown): string => (typeof s === "string" ? s.replace(/\s+/g, " ").trim().slice(0, REASON_MAX) : "");
 
 export const CANCEL_OFF = "Cancelling isn't switched on yet: it needs a database update (migration 0021). Mark it Applied, or ask the site's owner to run the update.";
 
@@ -93,7 +96,7 @@ export const handledText = (row: QueueRow): string => {
 };
 
 /** A row that can't be acted on: not there, not pending, or flagged. Null when it can. */
-function notActionable(row: QueueRow | null): QueueFail | null {
+export function notActionable(row: QueueRow | null): QueueFail | null {
   if (!row) return fail("not_found", "That use isn't in the queue (or it belongs to another league). Reload the page.");
   if (row.status !== "pending") return fail("handled", handledText(row), row);
   if (row.needsReview) return fail("flagged", `That use is flagged for an admin check${row.reviewNote ? ` (${row.reviewNote})` : ""}. Settle it on the admin Store page's "Needs an admin" list first.`, row);
@@ -106,14 +109,17 @@ function noCancel(row: QueueRow | null): QueueFail | null {
   return row && wasFlagged(row) ? fail("flagged", FLAGGED_NO_CANCEL, row) : null;
 }
 
-async function reread(deps: QueueDeps, messageId: string): Promise<QueueRow | null> {
+async function reread(deps: ApplyDeps | QueueDeps, messageId: string): Promise<QueueRow | null> {
   return deps.db.get(messageId).catch(() => null);
 }
 
+/** What Applied needs (no UnbelievaBoat: nothing moves). */
+export type ApplyDeps = Pick<QueueDeps, "now" | "log" | "prefix" | "label"> & { db: Pick<QueueDb, "get" | "markApplied"> };
+
 /** Marks a pending use Applied (the admin did it in Madden). `by`: the admin's Discord id, else their site user id. */
-export async function applyUse(deps: QueueDeps, req: { requestId: string; by: string }): Promise<QueueOk | QueueFail> {
+export async function applyUse(deps: ApplyDeps, req: { requestId: string; by: string }): Promise<QueueOk | QueueFail> {
   if (!isRequestId(req.requestId) || !req.by) return fail("bad", "That request wasn't understood.");
-  const messageId = `site:${req.requestId}`;
+  const messageId = `${deps.prefix ?? "site:"}${req.requestId}`;
   try {
     const row = await deps.db.get(messageId);
     const no = notActionable(row);
@@ -126,7 +132,7 @@ export async function applyUse(deps: QueueDeps, req: { requestId: string; by: st
     else if (row!.before) verify = { state: "waiting", note: null, before: row!.before };
     else verify = { state: "cant_check", note: "This use was made before the check against Madden existed, so it has no ratings from before and can't be checked automatically.", before: null };
     if (await deps.db.markApplied(messageId, req.by, at, verify)) {
-      deps.log?.(`store queue: use ${req.requestId} applied by ${req.by}`);
+      deps.log?.(`${deps.label ?? "store queue"}: use ${req.requestId} applied by ${req.by}`);
       return { ok: true, outcome: "applied", row: { ...row!, status: "applied", appliedBy: req.by, appliedAt: at, verifyState: verify.state, verifyNote: verify.note, verifyChecks: 0, before: verify.before } };
     }
     // someone got there first (or it was flagged meanwhile): say how it stands now

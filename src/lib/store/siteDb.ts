@@ -2,7 +2,8 @@
 // status column for uses made on the site, needs_review columns and the store_locks table). Service role only. A missing table or column is reported as "unavailable", never a crash.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { loadPurchases, loadUses, isMissingColumn, isMissingTable } from "./db";
+import { loadPurchases, loadUses, isMissingColumn, isMissingTable, NOT_A_USE } from "./db";
+import { grantLimitUses, type GrantLimitRow } from "@/lib/redemptions/limitUses";
 import type { PendingUse, UseDetails } from "./eligibility";
 import { StoreUnavailable, type PurchaseRow, type StoreDb, type UseRow } from "./actions";
 import { acquireLock, releaseLock, type LockStore } from "./locks";
@@ -81,6 +82,9 @@ const said = new Set<string>();
 /** Logs a problem once per server instance (the same missing table would otherwise fill the log on every tap). */
 const sayOnce = (line: string) => { if (!said.has(line)) { said.add(line); console.error(line); } };
 
+/** redemption_uses (migration 0024) isn't there: no redeemed item can have been used. By code alone: a missing column must not read as "none". */
+const noGrantTable = (e: { code?: string }) => e.code === "42P01" || e.code === "PGRST205";
+
 function unavailable(what: string, error: { code?: string; message?: string }): never {
   sayOnce(`store: ${what}: ${error.message || error.code}`);
   throw new StoreUnavailable(isMissingTable(error) || isMissingColumn(error) ? NOT_READY : `The store couldn't read the database (${what}). Try again in a minute.`);
@@ -96,15 +100,31 @@ export function siteDb(leagueId: string, client: () => SupabaseClient = supabase
       return r.data;
     },
     async uses(discordId) {
-      const r = await loadUses(leagueId, discordId);
+      const r = await loadUses(leagueId, discordId, db());
       if (!r.ok) return unavailable("uses", { code: r.missingTable ? "42P01" : undefined, message: r.error });
       return r.data;
+    },
+    async countedGrants(discordId) {
+      const out: GrantLimitRow[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await db().from("redemption_uses").select("discord_user_id, item_key, raw_name, qty, used_at, details")
+          .eq("league_id", leagueId).eq("discord_user_id", discordId).eq("counts_limits", true).not("status", "in", `(${NOT_A_USE.join(",")})`)
+          .order("used_at", { ascending: true }).order("message_id", { ascending: true }).range(from, from + 999);
+        if (error) { if (noGrantTable(error)) return []; return unavailable("redeemed items used", error); }
+        out.push(...((data || []) as GrantLimitRow[]));
+        if ((data || []).length < 1000) break;
+      }
+      return grantLimitUses(out);
     },
     async pending(discordId): Promise<PendingUse[]> {
       const { data, error } = await db().from("store_uses").select("item_key, details")
         .eq("league_id", leagueId).eq("discord_user_id", discordId).eq("source", "site").eq("status", "pending");
       if (error) return unavailable("waiting uses", error);
-      return (data || []).map((r) => ({ itemKey: r.item_key as string, details: (r.details as UseDetails | null) ?? null }));
+      // redeemed items' uses waiting for an admin count the same way (no stacking across the two tables)
+      const g = await db().from("redemption_uses").select("item_key, details").eq("league_id", leagueId).eq("discord_user_id", discordId).eq("status", "pending");
+      if (g.error && !noGrantTable(g.error)) return unavailable("waiting redeemed items", g.error);
+      const rows = (list: Record<string, unknown>[] | null) => (list || []).map((r) => ({ itemKey: r.item_key as string, details: (r.details as UseDetails | null) ?? null }));
+      return [...rows(data), ...rows(g.data).map((u) => ({ ...u, grant: true }))];
     },
     async addPurchase(row: PurchaseRow) {
       const { error } = await db().from("store_purchases").insert({

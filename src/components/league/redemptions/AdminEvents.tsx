@@ -8,7 +8,7 @@ import { EventEditor } from "./EventEditor";
 import { postRedemption } from "./post";
 import { PHASE_TEXT, when } from "./text";
 
-export function AdminEvents({ slug, events }: { slug: string; events: AdminEvent[] }) {
+export function AdminEvents({ slug, events, storeOn }: { slug: string; events: AdminEvent[]; /** The league has the store on: only then are there limits and caps to switch. */ storeOn: boolean }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [refused, setRefused] = useState<string | null>(null); // the event whose save came too late: someone had redeemed
   return (
@@ -16,7 +16,7 @@ export function AdminEvents({ slug, events }: { slug: string; events: AdminEvent
       <section className="panel" aria-labelledby="rd-new">
         <h3 id="rd-new" className="rd-h">New event</h3>
         {editing === "new"
-          ? <EventEditor slug={slug} onClose={() => setEditing(null)} />
+          ? <EventEditor slug={slug} storeOn={storeOn} onClose={() => setEditing(null)} />
           : <button type="button" className="btn btn-primary" onClick={() => setEditing("new")}>New redemption event</button>}
       </section>
 
@@ -29,14 +29,13 @@ export function AdminEvents({ slug, events }: { slug: string; events: AdminEvent
             <h3 id={`rd-${event.id}`} className="rd-h">{event.title} <span className={`status${live ? " synced" : ""}`}>{live ? "Live" : "Draft"}</span> <span className="chip-note">{PHASE_TEXT[phase]}</span></h3>
             <p className="muted small">
               Picking {when(event.opensAt)} to {when(event.closesAt)} · {event.useBy ? `use by ${when(event.useBy)}` : "no use-by date"}
-              {" · "}{event.countLimits ? "counts toward season limits" : "doesn't count toward season limits"}
-              {" · "}{event.applyRatingCaps ? "rating caps apply" : "no rating caps"}
+              {storeOn && <>{" · "}{event.countLimits ? "counts toward season limits" : "doesn't count toward season limits"}{" · "}{event.applyRatingCaps ? "rating caps apply" : "no rating caps"}</>}
               {!live && " · members can't see this yet"}
             </p>
-            {refused === event.id && <p className="notice error" role="alert">Your changes weren&apos;t saved: someone redeemed while you were editing, so the options and the two cap switches are now locked. You can still change the title and dates.</p>}
+            {refused === event.id && <p className="notice error" role="alert">Your changes weren&apos;t saved: someone redeemed while you were editing, so the options{storeOn ? " and the two cap switches" : ""} are now locked. You can still change the title and dates.</p>}
             {editing === event.id
               // keyed on the lock: if it closes while the form is open, the form starts again from the saved event
-              ? <EventEditor key={String(locked)} slug={slug} event={event} locked={locked} onClose={() => setEditing(null)} onLocked={() => { setEditing(null); setRefused(event.id); }} />
+              ? <EventEditor key={String(locked)} slug={slug} storeOn={storeOn} event={event} locked={locked} onClose={() => setEditing(null)} onLocked={() => { setEditing(null); setRefused(event.id); }} />
               : (
                 <>
                   <ul className="rd-summary">

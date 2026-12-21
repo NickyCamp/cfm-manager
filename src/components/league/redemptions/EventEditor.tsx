@@ -23,8 +23,8 @@ const localInput = (iso: string | null) => {
 };
 const toIso = (local: string) => (local ? new Date(local).toISOString() : "");
 
-export function EventEditor({ slug, event, locked = false, onClose, onLocked }: {
-  slug: string; /** Absent: a new event. */ event?: RedemptionEvent; locked?: boolean; onClose: () => void;
+export function EventEditor({ slug, storeOn, event, locked = false, onClose, onLocked }: {
+  slug: string; /** The store is off: the two cap switches aren't shown, and neither applies. */ storeOn: boolean; /** Absent: a new event. */ event?: RedemptionEvent; locked?: boolean; onClose: () => void;
   /** A save was refused because someone redeemed while the form was open. */
   onLocked?: () => void;
 }) {
@@ -79,10 +79,14 @@ export function EventEditor({ slug, event, locked = false, onClose, onLocked }: 
       </div>
       <p className="hint small">Times are in your time zone. No use-by date means items never expire.</p>
 
-      {locked && <p className="notice">Someone has already redeemed, so the options and the two switches below can&apos;t change. The title and dates still can.</p>}
+      {locked && <p className="notice">Someone has already redeemed, so the options{storeOn ? " and the two switches below" : ""} can&apos;t change. The title and dates still can.</p>}
       <fieldset className="rd-fields" disabled={locked}>
-        <label className="rd-check"><input type="checkbox" checked={countLimits} onChange={(e) => setCountLimits(e.target.checked)} /> Count toward store season limits</label>
-        <label className="rd-check"><input type="checkbox" checked={caps} onChange={(e) => setCaps(e.target.checked)} /> Apply rating caps</label>
+        {storeOn && (
+          <>
+            <label className="rd-check"><input type="checkbox" checked={countLimits} onChange={(e) => setCountLimits(e.target.checked)} /> Count toward store season limits</label>
+            <label className="rd-check"><input type="checkbox" checked={caps} onChange={(e) => setCaps(e.target.checked)} /> Apply rating caps</label>
+          </>
+        )}
 
         {options.map((o, n) => (
           <div key={o.id} className="rd-option-edit">

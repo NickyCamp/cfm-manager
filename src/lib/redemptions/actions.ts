@@ -44,7 +44,7 @@ export type RedemptionDb = {
 };
 export class RedemptionsUnavailable extends Error {}
 
-export type ErrCode = "bad" | "invalid" | "not_found" | "locked" | "not_open" | "already" | "changed" | "has_uses" | "busy";
+export type ErrCode = "bad" | "invalid" | "not_found" | "locked" | "not_open" | "already" | "changed" | "has_uses" | "busy" | "limit" | "expired" | "not_held" | "duplicate";
 export type Fail = { ok: false; code: ErrCode; error: string; errors?: string[] };
 export function httpStatus(code: ErrCode): number {
   if (code === "bad" || code === "invalid") return 400;

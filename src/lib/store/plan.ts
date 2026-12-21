@@ -9,7 +9,7 @@
 //   1. Tickets to buy (items already held cost nothing; carried "Extra OTA" items are held OTAs),
 //   2. the full price of the OTAs used (don't burn an expensive held one when a cheaper one does it),
 //   3. leftover points, 4. how many OTAs.
-import { DEV_RULES, OTA_RATING_KEY, cleanAdd, eligiblePlayers, type PlayerInfo } from "./eligibility";
+import { DEV_RULES, OTA_RATING_KEY, cleanAdd, devWaitingText, eligiblePlayers, type PlayerInfo } from "./eligibility";
 import type { HeldRow } from "./catalog";
 import { DEV_CAP_ITEMS, ITEM_BY_KEY } from "./items";
 import { OTA_ATTRIBUTES, OTA_RULES, checkOtaUse, isOffensiveLine, otaSeasonCap, type OtaKey } from "./rules";
@@ -333,6 +333,7 @@ export function planDev(input: { player: PlayerInfo; to: number; held?: Record<s
   const out: DevPlan = { steps: [], cost: 0, limited: 0, blockers: [], warnings: [] };
   if (to === player.dev) return out;
   if (to < player.dev) { out.blockers.push("The store can't lower a dev trait."); return out; }
+  if (player.grantDevWaiting) { out.blockers.push(devWaitingText(player.name || "This player")); return out; }
   const left = { ...(input.held || {}) };
   let sim: PlayerInfo = { ...player };
   while (sim.dev < to) {

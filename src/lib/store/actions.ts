@@ -20,7 +20,7 @@ import { ITEM_BY_KEY } from "./items";
 import { heldOf, heldRows, storeItemFor, type UbHeld } from "./catalog";
 import { refundableOf, type SitePurchase } from "./refund";
 import { applyPending, checkUse, kindOfUse, type PendingUse, type PlayerInfo, type UseDetails, type UseRequest } from "./eligibility";
-import { buyBlock, limitErrorForUse } from "./limits";
+import { buyBlock, buyNeedsUses, limitErrorForUse } from "./limits";
 import { seasonOf, type StoredPurchase, type StoredUse } from "./report";
 import { UbError, ubMessage, type UbPort } from "./ub";
 import type { Snapshot } from "./verify";
@@ -53,7 +53,10 @@ const inProgress = (requestId: string) => ({ needsReview: true, reviewNote: `${I
 export type StoreDb = {
   purchases(discordId: string): Promise<StoredPurchase[]>;
   uses(discordId: string): Promise<StoredUse[]>;
-  /** The member's site uses still waiting for an admin. */
+  /** The member's uses of redeemed items that count toward the season limits (the event's switch): read by the limit and amnesty checks only,
+   *  never by refunds (nothing was bought). */
+  countedGrants?(discordId: string): Promise<StoredUse[]>;
+  /** The member's site uses still waiting for an admin, redeemed items' included. */
   pending(discordId: string): Promise<PendingUse[]>;
   /** "duplicate": a row with that message id exists already. */
   addPurchase(row: PurchaseRow): Promise<"ok" | "duplicate">;
@@ -204,10 +207,11 @@ export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: st
       if (await db.blocked(req.discordId)) return blockedFail();
       if (await db.exists("purchase", messageId)) return fail("duplicate", "That purchase was already sent. Reload the page to see where it stands.");
       const [found, inv] = await Promise.all([ub.storeItems(), ub.inventory(req.discordId)]); // reading the inventory also proves the app may use it
-      const [purchases, uses] = await Promise.all([db.purchases(req.discordId), db.uses(req.discordId)]);
+      // redeemed items' uses are read only for an item whose buy check needs them: a failed read of that table stops no other purchase
+      const [purchases, uses, granted] = await Promise.all([db.purchases(req.discordId), db.uses(req.discordId), (buyNeedsUses(req.itemKey) && db.countedGrants?.(req.discordId)) || []]);
       const ubItem = storeItemFor(req.itemKey, found);
       if (!ubItem) return fail("not_in_store", `${item.label} isn't in UnbelievaBoat's store yet. Ask an admin to add it.`);
-      const block = buyBlock(req.itemKey, purchases, uses, heldOf(req.itemKey, heldRows(inv, found)));
+      const block = buyBlock(req.itemKey, purchases, [...uses, ...granted], heldOf(req.itemKey, heldRows(inv, found)));
       if (block) return fail("limit", block);
       const bal = await ub.balance(req.discordId);
       if (bal < item.price) return fail("funds", `${item.label} costs ${item.price.toLocaleString("en-US")} Tickets and you have ${bal.toLocaleString("en-US")}.`);
@@ -316,9 +320,9 @@ export async function consumeItem(deps0: Deps, req: UseInput): Promise<UseDone |
       const now = deps.now(), season = seasonOf(now, deps.starts);
       if (season < 1) return fail("limit", "No season has started yet, so nothing can be used.");
       if (!kindOfUse(row.key)) return fail("invalid", `${ITEM_BY_KEY.get(row.key)?.label || row.name} can't be used from the site.`);
-      const [uses, pending] = await Promise.all([db.uses(req.discordId), db.pending(req.discordId)]);
+      const [uses, pending, granted] = await Promise.all([db.uses(req.discordId), db.pending(req.discordId), db.countedGrants?.(req.discordId) ?? []]);
 
-      const check = checkUseRequest(deps.starts, now, row.key, season, uses, pending, req.roster, { players: req.players, choice: req.choice, note: req.note });
+      const check = checkUseRequest(deps.starts, now, row.key, season, [...uses, ...granted], pending, req.roster, { players: req.players, choice: req.choice, note: req.note });
       if (!check.ok) return check;
 
       const at = now.toISOString();

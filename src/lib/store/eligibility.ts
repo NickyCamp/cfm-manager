@@ -3,10 +3,10 @@
 // page runs the same checks in the browser for quick feedback. The limits per season (how many) are in limits.ts; the OTA
 // arithmetic is rules.ts checkOtaUse.
 import { ITEM_BY_KEY } from "./items";
-import { checkOtaUse, isOtaKey, isOffensiveLine, OTA_ATTRIBUTES, OTA_MAX_PLAYERS, type OtaAllocation } from "./rules";
+import { checkOtaUse, isOtaKey, isOffensiveLine, OTA_ATTRIBUTES, OTA_MAX_PLAYERS, type CapOpts, type OtaAllocation } from "./rules";
 
 /** One player on the member's team, as the checks need him. Ratings are keyed by the OTA attribute codes (AWR, PBK, ...). */
-export type PlayerInfo = { id: number; name: string; pos: string; dev: number; ratings: Record<string, number> };
+export type PlayerInfo = { id: number; name: string; pos: string; dev: number; ratings: Record<string, number>; /** A dev upgrade from a redemption is waiting for an admin (applyPending): no other dev upgrade goes on him until then. */ grantDevWaiting?: boolean };
 
 /** OTA attribute code -> the EA rating key the league data stores it under (src/lib/league/ratings.ts RATING_KEYS). */
 export const OTA_RATING_KEY: Record<string, string> = {
@@ -85,6 +85,8 @@ export type UseDetails = {
   from?: Record<string, Record<string, number>>;
   /** The member's team (abbreviation) when the use was made. Absent on older rows. */
   team?: string;
+  /** A redemption's Mini Steroid / Special Bulk: how many of each went on the player. */
+  units?: { mini: number; bulk: number };
 };
 
 export type UseCheck = { ok: true; details: UseDetails } | { ok: false; errors: string[] };
@@ -92,8 +94,9 @@ export type UseCheck = { ok: true; details: UseDetails } | { ok: false; errors: 
 const isOl = (pos: string) => isOffensiveLine(pos);
 const isQb = (pos: string) => pos.trim().toUpperCase() === "QB";
 
-/** A use of the same player that is still waiting for an admin (so his ratings and dev trait in the league data are behind). */
-export type PendingUse = { itemKey: string; details: UseDetails | null };
+/** A use of the same player that is still waiting for an admin (so his ratings and dev trait in the league data are behind).
+ *  `grant`: it is a redeemed item's use (redemption_uses), not a store one. */
+export type PendingUse = { itemKey: string; details: UseDetails | null; grant?: boolean };
 
 /**
  * The player as he will be once his waiting site uses are applied in Madden: OTA points added to his ratings, dev upgrades moved up.
@@ -106,6 +109,7 @@ export function applyPending(p: PlayerInfo, pending: PendingUse[]): PlayerInfo {
     if (!d || !d.players?.some((x) => x.id === String(p.id))) continue;
     const rule = DEV_RULES[u.itemKey];
     if (rule) out.dev = Math.max(out.dev, rule.to);
+    if (rule && u.grant) out.grantDevWaiting = true;
     const add = d.add?.[String(p.id)];
     // rows saved before codes were normalized may hold "awr": look each up by its normalized code, several spellings added together
     if (add) for (const [attr, pts] of Object.entries(cleanAdd(add))) if (typeof out.ratings[attr] === "number" && Number.isFinite(pts)) out.ratings[attr] += pts;
@@ -115,11 +119,15 @@ export function applyPending(p: PlayerInfo, pending: PendingUse[]): PlayerInfo {
 
 const label = (key: string) => ITEM_BY_KEY.get(key)?.label || key;
 
+/** Why a dev upgrade can't go on a player who has one waiting. */
+export const devWaitingText = (who: string): string => `${who} already has a dev upgrade waiting for an admin. Wait until it's applied, or pick another player.`;
+
 /**
  * Checks one use of `key` in `season` on players of the member's own team (`roster`: the team's players by id, already adjusted
  * for waiting uses). Returns what is wrong in plain words, or the details to record. The per-season limits are not checked here.
+ * `opts.capped: false` drops the OTA caps (rules.ts).
  */
-export function checkUse(key: string, season: number, req: UseRequest, roster: Map<number, PlayerInfo>): UseCheck {
+export function checkUse(key: string, season: number, req: UseRequest, roster: Map<number, PlayerInfo>, opts: CapOpts = {}): UseCheck {
   const kind = kindOfUse(key), name = label(key), errors: string[] = [];
   if (!kind) return { ok: false, errors: [`${name} can't be used from the site.`] };
   const wanted = req.players || [];
@@ -138,7 +146,7 @@ export function checkUse(key: string, season: number, req: UseRequest, roster: M
       playerId: String(p.id), playerName: who(p), position: p.pos, ratings: p.ratings,
       add: cleanAdd(wanted[i].add),
     }));
-    const bad = checkOtaUse(key, season, allocations);
+    const bad = checkOtaUse(key, season, allocations, opts);
     if (bad.length) return { ok: false, errors: bad };
     details.add = Object.fromEntries(allocations.map((a) => [a.playerId, a.add]));
     const from: Record<string, Record<string, number>> = {};
@@ -156,6 +164,7 @@ export function checkUse(key: string, season: number, req: UseRequest, roster: M
 
   if (kind === "dev") {
     const r = DEV_RULES[key];
+    if (p.grantDevWaiting) return { ok: false, errors: [devWaitingText(who(p))] };
     if (p.dev !== r.from) errors.push(`${who(p)} is ${DEV_NAMES[p.dev] ?? "unknown"}; ${name} is for ${DEV_NAMES[r.from]} players.`);
     if (r.ol && !isOl(p.pos)) errors.push(`${who(p)} isn't an offensive lineman; ${name} is only for offensive linemen.`);
     if (!r.ol && isOl(p.pos)) errors.push(`${who(p)} is an offensive lineman; use the (OL) version.`);
@@ -194,7 +203,7 @@ export function eligiblePlayers(key: string, roster: PlayerInfo[]): PlayerInfo[]
   const kind = kindOfUse(key);
   if (kind === "dev") {
     const r = DEV_RULES[key];
-    return roster.filter((p) => p.dev === r.from && isOl(p.pos) === r.ol && (r.qb == null || isQb(p.pos) === r.qb));
+    return roster.filter((p) => !p.grantDevWaiting && p.dev === r.from && isOl(p.pos) === r.ol && (r.qb == null || isQb(p.pos) === r.qb));
   }
   if (kind === "ota") return isOtaKey(key) && key.startsWith("ol_") ? roster.filter((p) => isOl(p.pos)) : roster;
   return kind ? roster : [];

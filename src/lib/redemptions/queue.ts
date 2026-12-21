@@ -1,0 +1,52 @@
+// The admin queue for redeemed items' uses. It is the store's queue (store/queue.ts, queueText.ts) read from redemption_uses, with one
+// difference: nothing lives in UnbelievaBoat, so Cancel is a single conditional update that gives the item back to the member (holdings
+// are derived from the uses that aren't cancelled). Pure of I/O.
+import { isRequestId } from "@/lib/store/actions";
+import { DEV_NAMES, DEV_RULES } from "@/lib/store/eligibility";
+import { ITEM_BY_KEY } from "@/lib/store/items";
+import { cleanReason, notActionable, type ApplyDeps, type QueueDb, type QueueFail, type QueueOk } from "@/lib/store/queue";
+import { viewOf, type QueueRow, type QueueView, type ViewOpts } from "@/lib/store/queueText";
+import { MINI_OR_BULK_KEY, unitsText } from "./specials";
+import { GRANT_PREFIX } from "./use";
+
+export type GrantQueueDb = Pick<QueueDb, "get" | "markApplied"> & {
+  /** pending -> cancelled, one conditional update, with who, when and the note. True when this call changed it. */
+  cancel(messageId: string, by: string, at: string, note: string): Promise<boolean>;
+};
+export type GrantQueueDeps = Omit<ApplyDeps, "db" | "prefix" | "label"> & { db: GrantQueueDb };
+
+/** What applyUse (store/queue.ts) is given for a redeemed item's use. */
+export const grantApplyDeps = (deps: GrantQueueDeps): ApplyDeps => ({ ...deps, prefix: GRANT_PREFIX, label: "redemption queue" });
+
+/** Cancels a waiting use: the item is the member's again. */
+export async function cancelGrantUse(deps: GrantQueueDeps, req: { requestId: string; by: string; reason?: unknown }): Promise<QueueOk | QueueFail> {
+  if (!isRequestId(req.requestId) || !req.by) return { ok: false, code: "bad", error: "That request wasn't understood." };
+  const messageId = `${GRANT_PREFIX}${req.requestId}`;
+  try {
+    const row = await deps.db.get(messageId);
+    const no = notActionable(row);
+    if (no) return no;
+    const at = deps.now().toISOString(), reason = cleanReason(req.reason), note = reason ? `cancelled: ${reason}` : "cancelled";
+    if (await deps.db.cancel(messageId, req.by, at, note)) {
+      deps.log?.(`redemption queue: use ${req.requestId} cancelled by ${req.by}`);
+      return { ok: true, outcome: "cancelled", row: { ...row!, status: "cancelled", reviewNote: note, appliedBy: req.by, appliedAt: at } };
+    }
+    const now = await deps.db.get(messageId).catch(() => null);
+    return notActionable(now) ?? { ok: false, code: "handled", error: "That use was just handled. Reload the page." };
+  } catch (e) {
+    return { ok: false, code: "unavailable", error: (e as Error).message || "The queue couldn't read the database. Try again in a minute." };
+  }
+}
+
+/** One row as the admin page and the member's "Your uses" list show it: the store's view, with what only a redeemed item has. */
+export function grantViewOf(row: QueueRow, o: ViewOpts = {}): QueueView {
+  const v = viewOf(row, o);
+  const rule = DEV_RULES[row.itemKey], store = ITEM_BY_KEY.get(row.itemKey)?.label;
+  // the name the event gave it, with the store item it resolved to when that says more ("Dev Increase (S->SS)")
+  const item = store && store !== row.rawName ? `${row.rawName} (${store})` : row.rawName;
+  const units = row.itemKey === MINI_OR_BULK_KEY ? row.details.units : undefined;
+  return {
+    ...v, item,
+    players: v.players.map((p) => ({ ...p, todo: units ? unitsText(units) : rule ? `Dev: ${DEV_NAMES[rule.from]} → ${DEV_NAMES[rule.to]}` : p.todo })),
+  };
+}
