@@ -9,6 +9,7 @@ import { discordOfUser, ticketsConfig, type TicketsSetting } from "@/lib/tickets
 import { AdminPanel, type AdminData } from "@/components/league/AdminPanel";
 import { prizeRulesOf } from "@/lib/marketMode";
 import { listGameWeeks, readGameChannels } from "@/lib/discord/gameChannels";
+import { redemptionSummary } from "@/lib/redemptions/site";
 
 export const metadata: Metadata = { title: "Admin" };
 type Props = { params: Promise<{ slug: string }> };
@@ -31,9 +32,10 @@ export default async function AdminPage({ params }: Props) {
   const tickets = Boolean(cfg);
   const teams = new Map(d.teams.map((t) => [t.id, t.abbr]));
   const name = (g: (typeof d.games)[number]) => `${teams.get(g.away) ?? "?"} @ ${teams.get(g.home) ?? "?"}`;
-  const [caps, eco, closes, unapplied] = await Promise.all([
+  const [caps, eco, closes, unapplied, redemptions] = await Promise.all([
     betCaps(v.leagueId, tickets), economyOf(v.leagueId), closeTimes(v.leagueId, d.season.year),
     tickets ? ledgerRows(v.leagueId, { unapplied: true }) : Promise.resolve([]),
+    redemptionSummary(v.leagueId),
   ]);
   // members owed / owing, newest report first
   const byUser = new Map<string, { userId: string; name: string; net: number; ids: number[]; lines: string[] }>();
@@ -68,6 +70,7 @@ export default async function AdminPage({ params }: Props) {
   const data: AdminData = {
     awards, awardsOpen: d.games.some((g) => g.stage === 1 && g.week <= 17 && g.home && g.away && !g.final),
     slug, tickets, field: cfg?.field ?? own?.field ?? "cash",
+    redemptions,
     caps, eco,
     owed: owed.filter((u) => u.net !== 0 || u.ids.length).sort((a, b) => a.name.localeCompare(b.name)),
     week: week.map((g) => ({ id: g.id, name: name(g), kickoff: closes.get(g.id)?.closeAt ?? null, kickoffText: closes.get(g.id) ? fmtET(closes.get(g.id)!.closeAt) : null, final: Boolean(g.final) })),

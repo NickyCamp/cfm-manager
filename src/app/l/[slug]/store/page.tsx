@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { StoreClient } from "@/components/league/store/StoreClient";
 import { loadStorePage, UB_AUTHORIZE_URL, type MyUse } from "@/lib/store/site";
+import { redeemLink } from "@/lib/redemptions/site";
 
 export const metadata: Metadata = { title: "Store" };
 export const dynamic = "force-dynamic";
@@ -11,7 +12,7 @@ type Props = { params: Promise<{ slug: string }> };
 // Tickets and inventories stay in UnbelievaBoat (src/lib/store/ub.ts); the rules are in src/lib/store (rules.ts, eligibility.ts, limits.ts).
 export default async function StorePage({ params }: Props) {
   const { slug } = await params;
-  const page = await loadStorePage(slug);
+  const [page, redeem] = await Promise.all([loadStorePage(slug), redeemLink(slug)]);
 
   const shell = (body: React.ReactNode) => (
     <main className="page league-page store-page">
@@ -37,6 +38,12 @@ export default async function StorePage({ params }: Props) {
       <p className="muted" style={{ maxWidth: "70ch" }}>
         Buy items with your Tickets and use them on players on your team. Tickets and items stay in UnbelievaBoat, so its own store and <code>/item use</code> keep working next to this page. An item you use here waits for an admin to apply it in Madden.
       </p>
+      {redeem && (
+        <p className="notice">
+          {redeem === "open" ? "A holiday redemption is open. " : "Holiday redemption items. "}
+          <Link href={`/l/${slug}/redeem`}>{redeem === "open" ? "Pick yours" : "See what you hold"}</Link>
+        </p>
+      )}
       <StoreClient slug={slug} view={page.view} authorizeUrl={UB_AUTHORIZE_URL} />
       <MyUses uses={page.view.myUses} />
       {page.review !== undefined && <AdminLink slug={slug} review={page.review} />}

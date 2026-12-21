@@ -8,6 +8,8 @@ import { BOT_INVITE_URL } from "@/lib/discord/invite";
 import type { BetCaps } from "@/lib/marketStore";
 import type { Economy } from "@/lib/league/marketTypes";
 import type { PrizeRules } from "@/lib/marketMode";
+import type { RedemptionSummary } from "@/lib/redemptions/site";
+import { PHASE_TEXT } from "./redemptions/text";
 
 export type AdminData = {
   slug: string; tickets: boolean; field: "cash" | "bank"; caps: BetCaps; eco: Economy;
@@ -19,6 +21,7 @@ export type AdminData = {
   awards: { key: string; title: string; pos: boolean; winner: string | null; choices: { id: string; label: string }[] }[];
   awardsOpen: boolean;    // regular season still being played
   prize: PrizeRules | null; // the weekly prize league (Option B) is on: /betcap doesn't apply
+  redemptions: RedemptionSummary; // holiday redemption events (src/lib/redemptions)
 };
 
 function useAction(slug: string) {
@@ -75,6 +78,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
     ...(T ? [["payouts", owing ? `Payouts (${owing})` : "Payouts"]] : []),
     ["markets", "Markets"],
     ["awards", "Awards"],
+    ["redemptions", "Redemptions"],
     ["discord", "Discord"],
     ["more", "More tools"],
   ];
@@ -231,6 +235,23 @@ export function AdminPanel({ data }: { data: AdminData }) {
               <summary>Position awards ({data.awards.filter((a) => a.pos).length}): {data.awards.filter((a) => a.pos && a.winner).length} entered</summary>
               {data.awards.filter((a) => a.pos).map(awardRow)}
             </details>
+          </section>
+        )}
+
+        {tab === "redemptions" && (
+          <section className="panel mk-setup">
+            <h3>Holiday redemptions</h3>
+            <p className="muted small">Give members a choice of free item bundles for a holiday. Each member picks one option per event. A new event is a hidden draft until you post it.</p>
+            {"error" in data.redemptions ? <p className="muted">{data.redemptions.error}</p> : (
+              <>
+                {data.redemptions.events.length ? (
+                  <ul className="rd-summary">
+                    {data.redemptions.events.slice(0, 5).map((e) => <li key={e.id}><strong>{e.title}</strong> <span className="muted small">{e.live ? `Live · ${PHASE_TEXT[e.phase]} · ${e.picked} redeemed` : "Draft"}</span></li>)}
+                  </ul>
+                ) : <p className="muted">No events yet.</p>}
+                <div className="admin-row"><Link className="btn btn-primary" href={`/l/${data.slug}/admin/redemptions`}>Manage redemptions</Link></div>
+              </>
+            )}
           </section>
         )}
 

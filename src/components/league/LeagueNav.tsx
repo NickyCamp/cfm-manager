@@ -40,6 +40,8 @@ const COMMISH = [
 
 // The store tab: only for leagues with UnbelievaBoat and the store tracker on (layout.tsx decides).
 const STORE_TAB = ["store", "Store"] as const;
+// Holiday redemptions: only while this member has something to pick or items to use (layout.tsx decides), so events stay a surprise.
+const REDEEM_TAB = ["redeem", "Redeem"] as const;
 
 export type MyTeam = { abbr: string; name: string } | null;
 
@@ -78,9 +80,9 @@ export function LeagueTools({ slug, admin = false }: { slug: string; admin?: boo
   );
 }
 
-export function LeagueNav({ slug, admin = false, myTeam = null, store = false }: { slug: string; admin?: boolean; myTeam?: MyTeam; store?: boolean }) {
+export function LeagueNav({ slug, admin = false, myTeam = null, store = false, redeem = false }: { slug: string; admin?: boolean; myTeam?: MyTeam; store?: boolean; redeem?: boolean }) {
   const { path, base, active } = useActive(slug);
-  const tabs = store ? [...TABS, STORE_TAB] : TABS;
+  const tabs = [...TABS, ...(store ? [STORE_TAB] : []), ...(redeem ? [REDEEM_TAB] : [])];
   const [open, setOpen] = useState(false);
   useEffect(() => { setOpen(false); }, [path]);
   useEffect(() => {
@@ -99,6 +101,7 @@ export function LeagueNav({ slug, admin = false, myTeam = null, store = false }:
   const current = (onMine && "My team")
     || tabs.find(([seg]) => isOn(seg))?.[1]
     || [...TOOLS, ...COMMISH].find(([seg]) => active(seg))?.[1]
+    || (active("redeem") && "Redeem") // reached without its tab
     || "Home";
 
   let i = 0; // stagger index across all phone-menu groups
