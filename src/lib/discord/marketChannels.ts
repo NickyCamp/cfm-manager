@@ -590,19 +590,23 @@ async function syncMarketChannelsNow(slug: string): Promise<string> {
   // "changed", so refreshing the current week could eat the whole budget and starve next week's new channels.
   const queue = [...games].sort((a, b) => Number(Boolean(state!.games[String(a.id)]?.messageId)) - Number(Boolean(state!.games[String(b.id)]?.messageId)));
   let lastSave = Date.now();
+  const filled: string[] = []; // game channels whose fill finished this run (only those are checked for stray copies)
   await Promise.all(Array.from({ length: 8 }, async () => {
     for (let g = queue.shift(); g; g = queue.shift()) {
       if (Date.now() > deadline) { unfinished++; continue; }
       const r = await fillGameChannel(slug, d, g, markets, cur, state!.games[String(g.id)], deadline, closes);
       edits += r.n;
-      if (!r.done) unfinished++;
+      if (!r.done) unfinished++; else filled.push(String(g.id));
       if (Date.now() - lastSave > 30_000) { lastSave = Date.now(); await saveState(lg.id, state!).catch(() => {}); }
     }
   }));
+  // stray copies of bet lines the bot doesn't track (an old race posted two); inside the lock, within the same deadline
+  const dup = await removeDuplicateLines(state, filled, deadline).catch((e) => { console.error("duplicate lines", (e as Error).message); return { removed: 0, skipped: 0 }; });
+  const duplicates = dup.removed;
   const lockErr = await lockMarketChannels(guildId, state, [state.categoryId, state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.recapChannelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)]).catch(() => "");
   await orderMarketChannels(guildId, state).catch(() => {});
   await saveState(lg.id, state);
-  return `${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${[...new Set(games.map((g) => weekTitle(d, g.stage, g.week)))].join(" and ") || d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated, plus #how-it-works${guideEdits ? ` (${guideEdits} updated)` : ""}, #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""}, #market-recap${recaps ? ` (${recaps} week${recaps === 1 ? "" : "s"} posted)` : ""} and #transactions.${unfinished ? `\n⏳ ${unfinished} game channel${unfinished === 1 ? " is" : "s are"} still being filled in (Discord only takes so many messages at once). The next sync finishes them, or run /marketupdate again in a minute.` : ""}${report}`;
+  return `${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${[...new Set(games.map((g) => weekTitle(d, g.stage, g.week)))].join(" and ") || d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated${duplicates ? `, ${duplicates} duplicate line${duplicates === 1 ? "" : "s"} removed` : ""}, plus #how-it-works${guideEdits ? ` (${guideEdits} updated)` : ""}, #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""}, #market-recap${recaps ? ` (${recaps} week${recaps === 1 ? "" : "s"} posted)` : ""} and #transactions.${unfinished ? `\n⏳ ${unfinished} game channel${unfinished === 1 ? " is" : "s are"} still being filled in (Discord only takes so many messages at once). The next sync finishes them, or run /marketupdate again in a minute.` : ""}${dup.skipped ? `\n⚠️ ${dup.skipped} game channel${dup.skipped === 1 ? " has" : "s have"} more untracked bet lines than tracked ones, so the duplicate cleanup left ${dup.skipped === 1 ? "it" : "them"} alone (the bot may have lost its saved message ids). /marketchannels rebuilds the category if lines look doubled.` : ""}${report}`;
 }
 
 /** /marketchannels (Nick, 2026-11-14): deletes the Markets category and every channel in it, then builds
@@ -849,6 +853,92 @@ async function removeStrays(guildId: string, state: MarketChannels): Promise<num
     if (c.parent_id !== state.categoryId || c.type !== 0 || known.has(c.id)) continue;
     if ((await dc("DELETE", `/channels/${c.id}`)).ok) n++;
     await sleep(250);
+  }
+  return n;
+}
+
+/** custom_ids the bot puts on game-channel bet lines (gameEntries: "mk|" Yes/No, "mkx|" closed/result) and the header ("mkmy"). */
+const isBetLineId = (id: string) => id.startsWith("mk|") || id.startsWith("mkx|") || id === "mkmy";
+
+/** Which of a channel's messages are stray copies of the bot's own bet lines (or header)? Only a message that
+ *  (a) the bot itself posted, (b) carries buttons and nothing but bet-line buttons (every custom_id is "mk|…",
+ *  "mkx|…" or "mkmy"), and (c) isn't one the channel tracks (its header or an entry). Bet announcements, kickoff
+ *  notes and people's posts have no such buttons or another author, so they are never listed.
+ *  `messages` are the raw objects from GET /channels/{id}/messages; returns their ids. */
+export function strayBetLines(messages: { id?: unknown; author?: { id?: unknown }; components?: unknown }[], botId: string, tracked: Set<string>): string[] {
+  if (!botId) return [];
+  const out: string[] = [];
+  for (const m of messages) {
+    const id = typeof m?.id === "string" ? m.id : "";
+    if (!id || tracked.has(id) || m.author?.id !== botId || !Array.isArray(m.components)) continue;
+    const ids: unknown[] = [];
+    let plain = true; // every control in every row has a custom_id (a link button or anything else without one: leave the message alone)
+    for (const row of m.components as { components?: unknown }[]) {
+      if (!row || !Array.isArray(row.components)) { plain = false; break; }
+      for (const c of row.components as { custom_id?: unknown }[]) { if (typeof c?.custom_id !== "string") plain = false; ids.push(c?.custom_id); }
+    }
+    if (plain && ids.length && ids.every((x) => typeof x === "string" && isBetLineId(x))) out.push(id);
+  }
+  return out;
+}
+
+/** Deletes stray bet-line copies from game channels whose fill finished this run (called inside the league lock).
+ *  Reads each channel's messages (100 a page, newest first, up to 10 pages), deletes what strayBetLines finds:
+ *  bulk when 2+ are under 14 days old, one by one otherwise. Skips a channel once the deadline has passed (the
+ *  next run does it) and skips everything if the bot's own id can't be read. Returns how many were removed. */
+async function removeDuplicateLines(state: MarketChannels, gameIds: string[], deadline: number): Promise<{ removed: number; skipped: number }> {
+  const none = { removed: 0, skipped: 0 };
+  const todo = gameIds.map((id) => state.games[id]).filter((gc): gc is GameChannel => Boolean(gc?.channelId));
+  if (!todo.length || Date.now() > deadline) return none;
+  const me = await dc("GET", "/users/@me");
+  const botId = me.ok ? String(me.data.id || "") : "";
+  if (!botId) return none;
+  let n = 0, skipped = 0;
+  for (const gc of todo) {
+    if (Date.now() > deadline) break;
+    try {
+      const tracked = new Set<string>([...(gc.messageId ? [gc.messageId] : []), ...Object.values(gc.entries || {}).map((e) => e.messageId)]);
+      const strays: string[] = [];
+      let before = "", cut = false;
+      for (let page = 0; page < 10; page++) {
+        if (Date.now() > deadline) { cut = true; break; } // out of time mid-channel: leave it whole for the next run
+        const r = await dc("GET", `/channels/${gc.channelId}/messages?limit=100${before ? `&before=${before}` : ""}`);
+        if (!r.ok || !Array.isArray(r.data)) break; // what was found so far is still a stray
+        const msgs = r.data as unknown as { id: string; author?: { id?: unknown }; components?: unknown }[];
+        if (!msgs.length) break;
+        strays.push(...strayBetLines(msgs, botId, tracked));
+        before = String(msgs[msgs.length - 1].id);
+        if (msgs.length < 100) break;
+      }
+      // Real duplicates are a few copies next to the tracked lines. More strays than tracked messages means the
+      // saved ids were lost, not that the lines are copies: leave the channel alone rather than wipe it.
+      if (cut) break;
+      if (strays.length > tracked.size) { skipped++; console.error("duplicate lines: skipped a channel", gc.channelId, strays.length, "untracked vs", tracked.size, "tracked"); continue; }
+      n += await deleteMessages(gc.channelId, strays, deadline);
+    } catch (e) { console.error("duplicate lines in a game channel", (e as Error).message); }
+  }
+  return { removed: n, skipped };
+}
+
+/** Deletes the given messages from a channel: bulk (2 to 100, under 14 days old) where it can, the rest one by one.
+ *  A message or channel that is already gone counts as done. Returns how many were actually removed. */
+async function deleteMessages(channel: string, ids: string[], deadline: number): Promise<number> {
+  const cutoff = Date.now() - 13.5 * 864e5;
+  const recent = ids.filter((id) => Number(BigInt(id) >> BigInt(22)) + 1420070400000 > cutoff);
+  let left = ids, n = 0;
+  for (let i = 0; i < recent.length && recent.length - i >= 2; i += 100) {
+    const chunk = recent.slice(i, i + 100);
+    if (chunk.length < 2) break;
+    const b = await dc("POST", `/channels/${channel}/messages/bulk-delete`, { messages: chunk });
+    if (b.ok) { n += chunk.length; left = left.filter((id) => !chunk.includes(id)); }
+    else if (b.status === 404) return n; // the channel is gone
+    else break; // 403 (bulk delete needs Manage Messages; deleting its own posts one by one doesn't) or busy: one by one below
+  }
+  for (const id of left) {
+    if (Date.now() > deadline) break;
+    const r = await dc("DELETE", `/channels/${channel}/messages/${id}`);
+    if (r.ok || r.status === 404) n++;
+    else if (isGone(r)) break; // 403: the bot can't see or touch this channel
   }
   return n;
 }
