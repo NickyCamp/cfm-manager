@@ -49,6 +49,10 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 - League files (data, history) are public in Storage: league-data/<slug>/
   <file>.json.gz. There is no local .env, so get the project URL from the
   Supabase connector. Scratch scripts with top-level await must be .mts.
+- EA's raw export fields are only in the private league-raw bucket
+  (worker-only; GitHub artifacts hold built files only). To learn a new EA
+  field's name, have the worker log one sample row's keys in a sync, or mark
+  the name unverified.
 - Past notes: docs/private/notes/INDEX.md, if present. Read the index, then
   open only the notes the task needs. They are a snapshot from 2026-12-14
   and contain private details: never copy them into committed files.
@@ -71,7 +75,8 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   "merge it". Merging to main deploys to production. The owner bypass
   (--admin) needs Nick to say "merge and bypass": main's branch policy
   refuses every merge without --admin, so when a PR is ready, ask only for
-  "merge and bypass".
+  "merge and bypass". Before merging, run `gh pr checks <n> --watch` and
+  merge only if every check passes.
 - Start every branch from a fresh fetch:
   `git fetch origin main && git switch -c <name> origin/main`.
 - Ask before applying a migration or changing live data.
@@ -89,6 +94,7 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 - scripts/          one-off and scheduled tools
 - tests/            node:test checks
 - assets/, public/  fonts and art
-- .github/workflows/  sync, tests, backtest
+- .github/workflows/  sync, tests, backtest, Discord command registration
+                      (runs on merge when commands.ts changes; no manual step)
 - .claude/          agents, skills, settings
 - docs/private/     progress, decisions, known issues, notes (not in Git)
