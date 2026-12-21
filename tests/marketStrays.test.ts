@@ -2,7 +2,7 @@
 // strayBetLines picks out only the bot's own untracked messages whose buttons are all bet-line buttons.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { strayBetLines } from "@/lib/discord/marketChannels";
+import { savedIdsIntact, strayBetLines } from "@/lib/discord/marketChannels";
 
 const BOT = "900";
 const row = (...ids: string[]) => ({ type: 1, components: ids.map((custom_id) => ({ type: 2, custom_id })) });
@@ -49,4 +49,21 @@ test("a button without a custom_id (a link) keeps the message; mkmyx is not mkmy
 
 test("no bot id: nothing is a stray", () => {
   assert.deepEqual(strayBetLines([msg("1", "", [row("mkmy")])], "", new Set()), []);
+});
+
+test("savedIdsIntact: every saved id found in a fully read channel", () => {
+  const tracked = new Set(["a", "b"]);
+  assert.equal(savedIdsIntact(tracked, new Set(["a", "b", "x", "y", "z"]), true), true);
+});
+
+test("savedIdsIntact: a saved id missing from the channel means the ids may be lost", () => {
+  assert.equal(savedIdsIntact(new Set(["a", "b"]), new Set(["a", "x", "y"]), true), false);
+});
+
+test("savedIdsIntact: a channel not read to the end can't be trusted", () => {
+  assert.equal(savedIdsIntact(new Set(["a"]), new Set(["a", "x"]), false), false);
+});
+
+test("savedIdsIntact: nothing saved is never intact", () => {
+  assert.equal(savedIdsIntact(new Set(), new Set(["x"]), true), false);
 });
