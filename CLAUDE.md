@@ -32,6 +32,8 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 - Before accepting any output, run its check yourself. If it fails, send it
   back with the failure. If a Haiku worker fails the same check twice, give
   the job to engineer. Never pass on a worker's report unchecked.
+- Before telling Nick what he'll see after a deploy, trace the order the code
+  runs in (e.g. which sync phase comes first), not just what the PR does.
 - For a review, run `git fetch origin main`, `git add -N .`, then
   `git diff --output=.git/review.diff origin/main`, and give reviewer that
   path and the brief.
@@ -42,6 +44,8 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 - Before saying a feature doesn't exist, also search commit messages
   (`git log --oneline -i --grep=<word>`) and the code for the words a user
   would use ("30 days", "remove"), not only guessed field names.
+- Live database: list a table's columns (information_schema.columns) before
+  querying it; don't guess names.
 - Past notes: docs/private/notes/INDEX.md, if present. Read the index, then
   open only the notes the task needs. They are a snapshot from 2026-12-14
   and contain private details: never copy them into committed files.
@@ -61,7 +65,11 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 
 ## Project rules
 - Never push to main. Branch, open a PR, and merge only when Nick says
-  "merge it". Merging to main deploys to production.
+  "merge it". Merging to main deploys to production. The owner bypass
+  (--admin) needs Nick to say "merge and bypass": a plain "merge it" is
+  blocked by the auto-mode check, so ask for that wording.
+- Start every branch from a fresh fetch:
+  `git fetch origin main && git switch -c <name> origin/main`.
 - Ask before applying a migration or changing live data.
 - Public repo: no secrets, member names or gamertags.
 - Read DESIGN.md and PRODUCT.md before UI work.
