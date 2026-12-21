@@ -6,7 +6,8 @@ import type { LeagueData, Player } from "../league/types";
 import { devMark, devName } from "./devEmoji";
 import { money } from "../league/format";
 import { weekTitle } from "../league/derive";
-import { RATING_KEYS, RATING_SHORT } from "../league/ratings";
+import { RATING_SHORT } from "../league/ratings";
+import { diffPlayer, syncTime, traitLabel, traitOnOff, type PlayerChange } from "../league/playerChanges";
 import { diffLeague, tradeKey, weekKey, weekOrder, type C, type LeagueHistory, type TradePicks, type TxEvent } from "../league/history";
 import { BRAND, type Message } from "./api";
 import { approvedTradePlayers, tradeTransactionPosts } from "./tradeTransactions";
@@ -41,19 +42,9 @@ const DESC_MAX = 3900;
 
 // Short rating names, Madden style. Confidence is left out: it moves with every game and would bury the rest.
 const SHORT = RATING_SHORT;
-const SKIP_RATINGS = new Set(["confRating"]);
-
-const TRAIT_LABEL: Record<string, string> = {
-  bigHitTrait: "Big Hitter", clutchTrait: "Clutch", coverBallTrait: "Covers Ball", dLBullRushTrait: "DL Bull Rush", dLSpinTrait: "DL Spin",
-  dLSwimTrait: "DL Swim", dropOpenPassTrait: "Drops Open Passes", feetInBoundsTrait: "Feet In Bounds", fightForYardsTrait: "Fights For Yards",
-  highMotorTrait: "High Motor", hPCatchTrait: "High-Point Catch", lBStyleTrait: "LB Style", penaltyTrait: "Penalty", playBallTrait: "Plays Ball",
-  posCatchTrait: "Possession Catch", predictTrait: "Predictable", qBStyleTrait: "QB Style", sensePressureTrait: "Senses Pressure",
-  sidelineCatchTrait: "Sideline Catch", stripBallTrait: "Strips Ball", throwAwayTrait: "Throws Ball Away", tightSpiralTrait: "Tight Spiral",
-  yACCatchTrait: "YAC Catch",
-};
-/** "someNewThingTrait" → "Some New Thing" for any trait EA adds that isn't named above. */
-export const traitLabel = (k: string) =>
-  TRAIT_LABEL[k] || k.replace(/Trait$/, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase()).replace(/\b([A-Z]) (?=[A-Z]\b)/g, "$1");
+// Confidence is skipped by the shared diff (playerChanges.ts SKIP_RATINGS).
+/** Trait names live with the shared diff; re-exported for anything that imported them from here. */
+export { traitLabel };
 
 /** Team id → abbreviation, from this sync's teams, falling back to the previous sync's when EA sent an empty or partial team list. */
 function teamAbbr(prev: LeagueData | null, next: LeagueData) {
@@ -74,7 +65,7 @@ export function transactionPosts(prev: LeagueData | null, next: LeagueData, o: O
   const known = (g: { home: number; away: number }) => abbr(g.home) !== "?" && abbr(g.away) !== "?";
   const who = (p: { id: number; first: string; last: string; pos: string; ovr: number; team: number }) =>
     `[**${p.first} ${p.last}**](${url(`/players/${p.id}`)}) (${p.pos}, ${abbr(p.team)}, ${p.ovr})`;
-  const footer = { text: `${o.leagueName} · ${next.season.year} ${next.season.title} · sync of ${new Date(next.pulledAt).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} ET` };
+  const footer = { text: `${o.leagueName} · ${next.season.year} ${next.season.title} · sync of ${syncTime(next.pulledAt)}` };
   const meta = Object.fromEntries(TX_CHANNELS.map((c) => [c.key, c])) as Record<TxKey, (typeof TX_CHANNELS)[number]>;
   const list = (key: TxKey, lines: string[], link = url("/transactions")) => posts(meta[key].title, lines, link, BRAND, footer, url("/transactions"));
 
@@ -121,46 +112,35 @@ export function transactionPosts(prev: LeagueData | null, next: LeagueData, o: O
   }
   if (inj.length) out.injuries = list("injuries", inj.sort((x, y) => y.p.ovr - x.p.ovr).map((x) => x.line));
 
+  // What changed on each rostered player's ratings, traits and abilities: one shared diff (playerChanges.ts)
+  // that the worker also saves for the site's Changes tab.
+  const prevTraits = prev.traitKeys || [], nextTraits = next.traitKeys || [];
+  const changes = new Map<number, PlayerChange>();
+  for (const [a, b] of both) if (rostered(b)) changes.set(b.id, diffPlayer(a, b, prevTraits, nextTraits));
+
   // Ability changes: gained, lost, or the same ability at a new tier.
   const ab: { p: Player; line: string }[] = [];
-  for (const [a, b] of both) {
-    if (!rostered(b)) continue;
-    const was = new Map(a.abilities.map((x) => [x.title, x.tier])), now = new Map(b.abilities.map((x) => [x.title, x.tier]));
-    const bits: string[] = [];
-    for (const [t, tier] of now) {
-      if (!was.has(t)) bits.push(`➕ ${t}${tier ? ` (${tier})` : ""}`);
-      else if (was.get(t) !== tier) bits.push(`🔁 ${t}: ${was.get(t) || "?"} → ${tier || "?"}`);
-    }
-    for (const [t, tier] of was) if (!now.has(t)) bits.push(`➖ ${t}${tier ? ` (${tier})` : ""}`);
+  for (const [, b] of both) {
+    const c = changes.get(b.id);
+    if (!c) continue;
+    const bits = c.abilities.map((x) =>
+      x.from == null ? `➕ ${x.title}${x.to ? ` (${x.to})` : ""}`
+      : x.to == null ? `➖ ${x.title}${x.from ? ` (${x.from})` : ""}`
+      : `🔁 ${x.title}: ${x.from || "?"} → ${x.to || "?"}`);
     if (bits.length) ab.push({ p: b, line: `${who(b)}: ${bits.join(" · ")}` });
   }
   if (ab.length) out.abilities = list("abilities", ab.sort((x, y) => y.p.ovr - x.p.ovr).map((x) => x.line), url("/abilities"));
 
   // Ratings and traits, split by direction (Nick, 2026-11-17): increases and traits gained in #ratings-up,
   // drops and traits lost in #ratings-down. A player with both shows in both, each with its own side.
-  const prevTraits = prev.traitKeys || [], nextTraits = next.traitKeys || [];
   const up: { p: Player; d: number; line: string }[] = [], down: { p: Player; d: number; line: string }[] = [];
   for (const [a, b] of both) {
-    if (!rostered(b)) continue;
+    const c = changes.get(b.id);
+    if (!c) continue;
     const rat = { up: [] as { s: string; d: number }[], down: [] as { s: string; d: number }[] };
     const tr = { up: [] as string[], down: [] as string[] };
-    if (a.ratings && b.ratings) {
-      RATING_KEYS.forEach((k, i) => {
-        const from = a.ratings![i], to = b.ratings![i];
-        if (from == null || to == null || from === to || SKIP_RATINGS.has(k)) return;
-        rat[to > from ? "up" : "down"].push({ s: `${SHORT[k] || k} ${from}→${to}`, d: Math.abs(to - from) });
-      });
-    }
-    if (a.traits && b.traits && prevTraits.length && nextTraits.length) {
-      nextTraits.forEach((k, i) => {
-        const j = prevTraits.indexOf(k);
-        if (j < 0) return;
-        const from = a.traits![j], to = b.traits![i];
-        if (from == null || to == null || from === to) return;
-        const onOff = (from === 0 || from === 1) && (to === 0 || to === 1);
-        tr[to > from ? "up" : "down"].push(onOff ? `${to ? "➕" : "➖"} ${traitLabel(k)}` : `${traitLabel(k)} ${from}→${to}`);
-      });
-    }
+    for (const x of c.ratings) rat[x.to > x.from ? "up" : "down"].push({ s: `${SHORT[x.k] || x.k} ${x.from}→${x.to}`, d: Math.abs(x.to - x.from) });
+    for (const x of c.traits) tr[x.to > x.from ? "up" : "down"].push(traitOnOff(x) ? `${x.to ? "➕" : "➖"} ${traitLabel(x.k)}` : `${traitLabel(x.k)} ${x.from}→${x.to}`);
     for (const side of ["up", "down"] as const) {
       const ovrMoved = side === "up" ? b.ovr > a.ovr : b.ovr < a.ovr;
       const r = rat[side].sort((x, y) => y.d - x.d);

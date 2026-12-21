@@ -32,6 +32,8 @@ import { fullPull, getHub, leagueKey } from "./pull";
 import { buildLeagueData, mergeHistory } from "../src/lib/league/build";
 import { healRenumberedLog, remapLeagueTeams, teamIdMap } from "../src/lib/league/teamIds";
 import { appendEvents, diffLeague, seedHistory, type LeagueHistory, type TradePicks } from "../src/lib/league/history";
+import { changeRows, missingByCode } from "../src/lib/league/playerChanges";
+import { withCorrectedAbilityTiers } from "../src/lib/league/abilityTiers";
 import { archiveSeason, mergeArchived, type SeasonArchive } from "../src/lib/league/seasons";
 import { mergeSeasonStats, mergeStatsFiles, seedSeason, type SeasonSeed, type SeasonStats } from "../src/lib/league/seasonStats";
 import fs from "node:fs";
@@ -371,12 +373,12 @@ async function syncLeague(lg: League): Promise<string> {
     { contentType: "application/json", upsert: true },
   );
   log(`- Saved ${Object.keys(files).length} files (${(bundle.length / 1024).toFixed(0)} KB compressed).`);
-  const built = await buildAndSave(lg.slug, files, log, approvedTradePlayers(lg.settings?.tradeChannels));
+  const built = await buildAndSave(lg.slug, files, log, approvedTradePlayers(lg.settings?.tradeChannels), lg.id);
   if (built) await postDiscordUpdates(lg, built.prev, built.data, log);
   if (built) await recordTradePicks(lg, built.prev, built.data, log);
   if (built) await postTradeTransactions(lg, built.prev, built.data, log);
   if (built) await postTradeBlock(lg, built.prev, built.data, log);
-  if (built) await postTransactionChannels(lg, built.prev, built.data, log);
+  if (built) await postTransactionChannels(lg, built.fixed.prev, built.fixed.data, log); // corrected ability tiers, like the site shows
   if (built) await refreshMarketChannels(lg, log);
   if (built) await refreshActivity(lg, log);
   if (built) await refreshGameChannels(lg, log);
@@ -432,7 +434,7 @@ async function moveRawToPrivate(slug: string, log: (s: string) => void) {
   }
 }
 
-async function buildAndSave(slug: string, files: Record<string, unknown>, log: (s: string) => void, approved?: Set<number>): Promise<{ prev: LeagueData | null; data: LeagueData } | null> {
+async function buildAndSave(slug: string, files: Record<string, unknown>, log: (s: string) => void, approved?: Set<number>, leagueId?: string): Promise<{ prev: LeagueData | null; data: LeagueData; fixed: { prev: LeagueData | null; data: LeagueData } } | null> {
   try {
     const prevBuf = await download(`${slug}/data.json.gz`);
     let prev: LeagueData | null = null;
@@ -455,8 +457,17 @@ async function buildAndSave(slug: string, files: Record<string, unknown>, log: (
       log(`- Draft classes: season ${JSON.stringify(data.season.year)}, ${rk.length} at 0 years pro → ${cls || "none"}.`);
     }
     await updateHistory(slug, prev, data, log, approved);
+    // The saved file keeps EA's ability tiers (the site corrects them on read, load.ts). Ability changes are judged on the
+    // corrected tiers the Abilities tab shows, so they're compared on copies of the last two builds: nothing above is touched.
+    // A throw here must not cost the sync its posts (buildAndSave returning null skips them all): fall back to EA's tiers.
+    let fixed: { prev: LeagueData | null; data: LeagueData } = { prev, data };
+    if (prev && prev.pulledAt !== data.pulledAt) {
+      try { fixed = { prev: withCorrectedAbilityTiers(prev), data: withCorrectedAbilityTiers(data) }; }
+      catch (e) { log(`- Ability tier correction failed, comparing EA's tiers: ${(e as Error).message}`); }
+    }
+    if (leagueId) await recordPlayerChanges(leagueId, fixed.prev, fixed.data, log);
     await updateSeasons(slug, data, log);
-    return { prev, data };
+    return { prev, data, fixed };
   } catch (e) {
     log(`- **Couldn't build the league data:** ${(e as Error).message}`);
     return null;
@@ -511,6 +522,35 @@ async function updateSeasons(slug: string, data: LeagueData, log: (s: string) =>
   }
 }
 
+let playerChangesWarned = false;
+/**
+ * Saves what changed on each player's ratings, traits and abilities in this sync (table player_changes, migration 0023)
+ * for the player page's Changes tab. Rostered and unrostered players alike. Nothing on a league's first sync (no earlier
+ * build to compare) or a rebuild of the same pull. Never fails the sync; a missing table is logged once and skipped.
+ */
+async function recordPlayerChanges(leagueId: string, prev: LeagueData | null, data: LeagueData, log: (s: string) => void) {
+  try {
+    // prev has been moved onto this sync's team ids by buildAndSave, so a renumbering isn't read as changes
+    const rows = changeRows(prev, data);
+    if (!rows.length) return;
+    for (let i = 0; i < rows.length; i += 500) {
+      const { error } = await db.from("player_changes").upsert(
+        rows.slice(i, i + 500).map((r) => ({ league_id: leagueId, ...r })),
+        { onConflict: "league_id,player_id,at" },
+      );
+      if (error) {
+        if (missingByCode(error)) {
+          if (!playerChangesWarned) { playerChangesWarned = true; log("- Player changes: the player_changes table doesn't exist yet. Run supabase/migrations/0023_player_changes.sql in the Supabase SQL editor; the Changes tab's rating and ability detail isn't saved until then."); }
+        } else log(`- Player changes not saved: ${error.message}`);
+        return;
+      }
+    }
+    log(`- Player changes: ${rows.length} player${rows.length === 1 ? "" : "s"} with rating, trait or ability changes saved.`);
+  } catch (e) {
+    log(`- Player changes update failed: ${(e as Error).message}`);
+  }
+}
+
 /** Appends this sync's moves to league-data/<slug>/history.json.gz (the Transactions tab). Never fails the sync. */
 async function updateHistory(slug: string, prev: LeagueData | null, data: LeagueData, log: (s: string) => void, approved?: Set<number>) {
   try {
@@ -547,7 +587,7 @@ async function rebuildLeague(lg: League): Promise<string> {
   const log = (s: string) => console.log(`[${lg.slug}] ${s}`);
   const raw = await download(`${lg.slug}/raw.json.gz`, RAW_BUCKET);
   if (!raw) { log("- No saved pull yet."); return "skipped"; }
-  const ok = await buildAndSave(lg.slug, JSON.parse(gunzipSync(raw).toString("utf8")), log);
+  const ok = await buildAndSave(lg.slug, JSON.parse(gunzipSync(raw).toString("utf8")), log, undefined, lg.id);
   return ok ? "rebuilt" : "failed";
 }
 
