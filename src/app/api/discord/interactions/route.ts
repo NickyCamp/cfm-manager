@@ -4,7 +4,7 @@
 // because Discord allows only 3 seconds for the first answer and the league
 // data may need loading.
 import { after, NextResponse } from "next/server";
-import { editOriginal, followUpPrivate, messageFiles, verifyDiscordRequest, type Message } from "@/lib/discord/api";
+import { editOriginal, followUpPrivate, lateEdit, lateFallback, messageFiles, verifyDiscordRequest, type Message } from "@/lib/discord/api";
 import { autocomplete, myBets, runCommand, type Interaction } from "@/lib/discord/handlers";
 import { loadAlertVideo } from "@/lib/discord/links";
 import { anyPlayerModal, anyPlayerPickModal, pickAnyPlayer, pickFromButton, type BetReply, cancelFromButton, otherAmountModal, payoutFromButton, placeAnyPlayer, placeFromModal, placeQuick, quoteReply, type ComponentInteraction } from "@/lib/discord/marketButtons";
@@ -229,19 +229,32 @@ export async function POST(req: Request) {
       // /audit: the results post in the Audits category; the runner gets a private pointer to them
       || i.data?.name === "audit";
     after(async () => {
+      const timers: ReturnType<typeof setTimeout>[] = [];
       try {
-        // Never leave "thinking…" up for the full 300 s: after 100 s say so (the work keeps going, but the person gets an answer).
-        const msg = await Promise.race([
-          runCommand(i, base),
-          new Promise<Message>((r) => setTimeout(() => r({ content: "That took too long. Try again in a minute." }), 100_000)),
-        ]);
+        // Never leave "thinking…" up for long: after 100 s say so. The work keeps going, and when it settles its real result
+        // replaces that note (the token lasts 15 minutes; the route allows 10).
+        const work = runCommand(i, base);
+        const slow = Symbol("slow");
+        // If the function is about to be killed (600 s), say so rather than leave the note up for good. Stops when the work settles.
+        timers.push(setTimeout(() => { void editOriginal(i.application_id, i.token, lateEdit({ content: "That took too long and was stopped. Try again in a minute.", attachments: [] })).catch(() => {}); }, 570_000));
+        const stop = () => timers.forEach(clearTimeout);
+        work.then(stop, stop);
+        const first = await Promise.race([work, new Promise<typeof slow>((r) => { timers.push(setTimeout(() => r(slow), 100_000)); })]);
+        const late = first === slow;
+        let msg: Message;
+        if (late) {
+          await editOriginal(i.application_id, i.token, { content: "⏳ Still working: this one can take a few minutes. This message will update when it's done.", attachments: [] });
+          msg = await work;
+        } else msg = first;
         // e.g. /cap showing a team under water plays the league's over-the-cap video.
         // Pictures drawn here (msg.file / msg.files, one or several) go up with the reply; else the alert video.
         const drawn = messageFiles(msg);
         const files = drawn.length ? drawn : msg.video ? [await loadAlertVideo(msg.video).catch(() => undefined)].filter((f): f is NonNullable<typeof f> => Boolean(f)) : [];
-        const sent = await editOriginal(i.application_id, i.token, msg, files);
+        // after the "Still working" note, an absent content must be sent as "" (else the note's text stays)
+        const sent = await editOriginal(i.application_id, i.token, late ? lateEdit(msg) : msg, files);
         if (!sent && files.length && msg.fileFallback) {
-          await editOriginal(i.application_id, i.token, { ...msg.fileFallback(), attachments: [] });
+          const fb = msg.fileFallback();
+          await editOriginal(i.application_id, i.token, late ? lateFallback(fb) : { ...fb, attachments: [] });
         }
         // e.g. /sync: wait for the run to finish, then update the same reply.
         const next = msg.followUp ? await msg.followUp().catch(() => null) : null;
@@ -249,6 +262,8 @@ export async function POST(req: Request) {
       } catch (e) {
         console.error("discord command failed", i.data?.name, e);
         await editOriginal(i.application_id, i.token, { content: "Something went wrong answering that. Try again in a minute." });
+      } finally {
+        timers.forEach(clearTimeout);
       }
     });
     return NextResponse.json({ type: 5, data: quiet ? { flags: 1 << 6 } : {} });

@@ -1,13 +1,30 @@
 // Discord REST calls as the bot (DISCORD_BOT_TOKEN), retried on rate limits.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { messageBody, type FileUpload } from "./api";
 
 const API = "https://discord.com/api/v10";
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** `files`: pictures to upload with a message POST/PATCH (multipart; embeds point at them with attachment://<filename>). */
-export async function dc(method: string, path: string, body?: unknown, files?: FileUpload[]): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
+/** Should a call that got a 429 sleep `retryAfterSec` and try again? Always, when no cap is set (maxWaitMs undefined or Infinity);
+ *  with a cap, only for waits up to it. A longer wait (a channel rename allows 2 per 10 minutes, so Discord can ask for minutes)
+ *  would hold a whole run past its deadline, so the caller gets the 429 back at once and tries again next time. */
+export function shouldWaitOn429(retryAfterSec: number, maxWaitMs?: number): boolean {
+  if (maxWaitMs === undefined || !Number.isFinite(maxWaitMs)) return true;
+  return Math.ceil(retryAfterSec * 1000) + 100 <= maxWaitMs;
+}
+
+/** The longest wait on a 429 for every `dc` call made inside `withMaxWait` (the Markets sync paths). Calls outside it keep waiting as long as Discord asks. */
+export const MARKETS_MAX_WAIT_MS = 10_000;
+const waitCap = new AsyncLocalStorage<number>();
+/** Runs `fn` with every Discord call in it (however deep, including payouts and permission lookups) capped at `ms` of 429 waiting. */
+export const withMaxWait = <T>(ms: number, fn: () => Promise<T>): Promise<T> => waitCap.run(ms, fn);
+
+/** `files`: pictures to upload with a message POST/PATCH (multipart; embeds point at them with attachment://<filename>).
+ *  `opts.maxWaitMs`: the longest to sleep on a 429 (default: the cap of the enclosing `withMaxWait`, else no cap); a longer ask returns the 429 straight away. */
+export async function dc(method: string, path: string, body?: unknown, files?: FileUpload[], opts?: { maxWaitMs?: number }): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!token) throw new Error("DISCORD_BOT_TOKEN isn't set on the site.");
+  const maxWaitMs = opts?.maxWaitMs ?? waitCap.getStore();
   for (let i = 0; i < 4; i++) {
     // rebuilt each try: a FormData body can only be sent once
     const sent = files?.length ? messageBody(body as object, files) : { body: body ? JSON.stringify(body) : undefined, headers: { "content-type": "application/json" } };
@@ -19,7 +36,11 @@ export async function dc(method: string, path: string, body?: unknown, files?: F
     const text = await res.text();
     let data: Record<string, unknown> = {};
     try { data = text ? JSON.parse(text) : {}; } catch { /* empty */ }
-    if (res.status === 429) { await sleep(Math.ceil(Number(data.retry_after || 1) * 1000) + 100); continue; }
+    if (res.status === 429) {
+      const wait = Number(data.retry_after || 1);
+      if (!shouldWaitOn429(wait, maxWaitMs)) { console.error(`${method} ${path}: rate limited for ${wait}s, not waiting`); return { ok: false, status: 429, data }; }
+      await sleep(Math.ceil(wait * 1000) + 100); continue;
+    }
     return { ok: res.ok, status: res.status, data };
   }
   return { ok: false, status: 429, data: { message: "rate limited" } };
