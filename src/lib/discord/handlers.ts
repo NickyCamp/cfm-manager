@@ -48,7 +48,7 @@ import { loadPackStats, savePackStats } from "./packStore";
 import { DISCORD_POS_GROUPS, findSortRating, sortRatingChoices, type DiscordPosGroup, type PlayerSort } from "./posGroups";
 import { playersKey, playersView, type PlayersQuery, type PlayersView } from "./playersView";
 import { comparePlayers, seasonKeyFor, type CompareBy, type CompareView } from "./compare";
-import { STAT_CATS, statLeaders, type StatCat } from "./stats";
+import { resolveStatCat, statCatChoices, statLeaders, type StatCat } from "./stats";
 import { pickFact, playerFacts, remember, teamFacts } from "./funfacts";
 import { mergeQuips, resolveQuipsWild, type QuipMemory } from "./factFormat";
 import { randomInt } from "node:crypto";
@@ -552,6 +552,8 @@ export async function autocomplete(i: Interaction): Promise<{ name: string; valu
   // The rating box (/players, /league): the same list for every league, no league needed.
   const fr = i.data?.options?.find((o) => o.focused);
   if (fr?.name === "rating") return sortRatingChoices(String(fr.value ?? ""));
+  // The stat category box (/stats category, /league stats): the same list for every league too.
+  if ((fr?.name === "category" && i.data?.name === "stats") || (fr?.name === "stats" && i.data?.name === "league")) return statCatChoices(String(fr.value ?? ""));
   const w = unwrapLeague(i);
   if (w) {
     if (w.focused === "league") {
@@ -1034,8 +1036,8 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       }] };
     }
     case "stats": {
-      const cat = STAT_CATS.find((c) => c.key === opt(i, "category"));
-      if (!cat) return reply("Pick a category from the list.");
+      const cat = resolveStatCat(opt(i, "category"));
+      if (!cat) return reply("I don't know that stat. Start typing (passing yards, sacks, punts…) and pick one from the list.");
       const v = opt(i, "team");
       const t = v != null && v !== "" ? findTeam(d, v) : undefined;
       if (v != null && v !== "" && !t) return reply("No team by that name.");

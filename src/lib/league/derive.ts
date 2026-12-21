@@ -92,7 +92,7 @@ export type Totals = Required<Omit<StatLine, "g" | "p" | "t">> & { gp: number };
 const ZERO: Totals = {
   gp: 0, pa: 0, pc: 0, py: 0, ptd: 0, pint: 0, plng: 0, psk: 0, ra: 0, ry: 0, rtd: 0, rlng: 0, rfum: 0, rbt: 0,
   rc: 0, rcy: 0, rctd: 0, rclng: 0, rcdrop: 0, rcyac: 0, tk: 0, sk: 0, int: 0, ff: 0, fr: 0, dtd: 0, pd: 0, sfty: 0,
-  fga: 0, fgm: 0, fglng: 0, xpa: 0, xpm: 0, pnt: 0, pnty: 0, pntnet: 0, pnt20: 0, pntlng: 0,
+  fga: 0, fgm: 0, fglng: 0, xpa: 0, xpm: 0, pnt: 0, pnty: 0, pntnet: 0, pnt20: 0, pntlng: 0, pnttb: 0, pntblk: 0,
 };
 const MAX_FIELDS = new Set(["plng", "rlng", "rclng", "fglng", "pntlng"]);
 

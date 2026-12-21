@@ -21,12 +21,16 @@ import type { LeagueHistory } from "./history";
  * A copy is the same player, stage and week with exactly the same numbers in a different game. The first
  * one saved is the original: every merge keeps older lines ahead of newly pulled ones.
  */
+// Fields added after lines were already saved (punt touchbacks and blocks, 2026-12-21): an old saved
+// line lacks them while EA's re-sent copy may carry them, so they stay out of the copy signature.
+const NOT_IN_SIGNATURE = new Set(["g", "p", "t", "pnttb", "pntblk"]);
+
 export function dropCopiedLines(lines: StatLine[], games: { id: number; stage: number; week: number }[]): StatLine[] {
   const byId = new Map(games.map((g) => [g.id, g]));
   const seen = new Set<string>();
   return lines.filter((l) => {
     const g = byId.get(l.g);
-    const stats = Object.entries(l).filter(([k, v]) => k !== "g" && k !== "p" && k !== "t" && v).sort(([a], [b]) => a.localeCompare(b));
+    const stats = Object.entries(l).filter(([k, v]) => !NOT_IN_SIGNATURE.has(k) && v).sort(([a], [b]) => a.localeCompare(b));
     if (!g || !stats.length) return true;
     const key = `${l.p}:${g.stage}:${g.week}:${JSON.stringify(stats)}`;
     if (seen.has(key)) return false;

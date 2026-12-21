@@ -131,6 +131,7 @@ export type StatLine = {
   tk?: number; sk?: number; int?: number; ff?: number; fr?: number; dtd?: number; pd?: number; sfty?: number;
   fga?: number; fgm?: number; fglng?: number; xpa?: number; xpm?: number;
   pnt?: number; pnty?: number; pntnet?: number; pnt20?: number; pntlng?: number;
+  pnttb?: number; pntblk?: number; // touchbacks, blocked punts (absent in lines saved before these were kept)
 };
 
 export type TeamGame = {

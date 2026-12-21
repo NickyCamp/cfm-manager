@@ -216,7 +216,9 @@ export function buildLeagueData(files: Raw): LeagueData {
     Object.assign(line(r), { fga: r.fGAtt, fgm: r.fGMade, fglng: r.fGLongest, xpa: r.xPAtt, xpm: r.xPMade });
   }
   for (const f of weekFiles("punting")) for (const r of list(files, f)) {
-    Object.assign(line(r), { pnt: r.puntAtt, pnty: r.puntYds, pntnet: r.puntNetYds, pnt20: r.puntsIn20, pntlng: r.puntLongest });
+    Object.assign(line(r), { pnt: r.puntAtt, pnty: r.puntYds, pntnet: r.puntNetYds, pnt20: r.puntsIn20, pntlng: r.puntLongest,
+      // touchbacks and blocked punts: EA field names from public exporter code, not checked against our pulls (0 = dropped below)
+      pnttb: num(r.puntTBs), pntblk: num(r.puntsBlocked) });
   }
   // Drop zero fields to keep the file small.
   for (const l of lines.values()) for (const k of Object.keys(l) as (keyof StatLine)[]) if (l[k] === 0 && !["g", "p", "t"].includes(k)) delete l[k];

@@ -4,7 +4,6 @@
 // is all it takes to add or change a command.
 
 import { ALERT_EVENTS } from "./api";
-import { STAT_CATS } from "./stats";
 
 import { DISCORD_POS_GROUPS } from "./posGroups";
 import { AUDIT_KINDS } from "./audit";
@@ -163,7 +162,7 @@ const PLAIN = [
     description: "Stat leaders this regular season (passing yards, sacks…): top 10 players, or every team ranked",
     ...ANYWHERE,
     options: [
-      { type: STRING, name: "category", description: "Which stat", required: true, choices: STAT_CATS.map((c) => ({ name: c.label, value: c.key })) },
+      { type: STRING, name: "category", description: "Which stat (start typing: passing yards, sacks, punts…)", required: true, autocomplete: true },
       { ...team(false), description: "Players: just this team's players. Teams: highlight this team in the ranking" },
       STATS_BY,
     ],
@@ -248,7 +247,7 @@ export const COMMANDS = [
       { type: STRING, name: "league", description: "Start typing: every league you're in (link your account with /connect)", required: true, autocomplete: true },
       { type: STRING, name: "player", description: "A player's card (start typing a name from that league)", required: false, autocomplete: true },
       { type: STRING, name: "tws", description: "A team's game this week (or the week box): start typing a team", required: false, autocomplete: true },
-      { type: STRING, name: "stats", description: "Top 10 in a stat this season (add the team box for one team)", required: false, choices: STAT_CATS.map((c) => ({ name: c.label, value: c.key })) },
+      { type: STRING, name: "stats", description: "Top 10 in a stat this season (add the team box for one team)", required: false, autocomplete: true },
       { type: STRING, name: "team", description: "A team's page (start typing a team); add the group box for one position group", required: false, autocomplete: true },
       { type: STRING, name: "cap", description: "A team's cap space by year (add the year box to focus a season)", required: false, autocomplete: true },
       { type: STRING, name: "contract", description: "What a player will likely ask for on his next deal", required: false, autocomplete: true },

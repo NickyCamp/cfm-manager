@@ -1,6 +1,7 @@
 // /stats category [team]: the top 10 in one stat (Nick, 2026-11-13: "like /stats passing yards
 // or interceptions thrown, for all those types of stats"). Regular season, from the same
-// season totals as the site's Leaders page. Discord allows 25 choices, so this list stays ≤ 25.
+// season totals as the site's Leaders page. Discord caps a fixed choice list at 25 and this list is
+// longer, so the category box is an autocomplete (statCatChoices answers it, resolveStatCat reads the pick).
 import { passerRating, REG_SEASON_LAST_WEEK, seasonTotals, type Totals } from "../league/derive";
 import type { LeagueData, Player, StatLine } from "../league/types";
 
@@ -53,7 +54,33 @@ export const STAT_CATS: StatCat[] = [
   { key: "fg_made", label: "Field goals made", value: (t) => t.fgm, detail: (t) => `${t.fgm}/${t.fga}, long ${t.fglng}` },
   { key: "fg_pct", label: "Field goal %", value: (t) => (t.fga ? (t.fgm / t.fga) * 100 : 0), fmt: pctf, detail: (t) => `${t.fgm}/${t.fga}`, qualifies: (t) => t.fga >= 10, minNote: "10+ attempts" },
   { key: "punt_avg", label: "Punting average", value: (t) => (t.pnt ? t.pnty / t.pnt : 0), fmt: one, detail: (t) => `${t.pnt} punts, ${t.pnt20} inside 20`, qualifies: (t) => t.pnt >= 15, minNote: "15+ punts" },
+  { key: "punt_net", label: "Net punting average", value: (t) => (t.pnt ? t.pntnet / t.pnt : 0), fmt: one, detail: (t) => `${t.pnt} punts`, qualifies: (t) => t.pnt >= 15, minNote: "15+ punts" },
+  { key: "punt_in20", label: "Punts inside 20", value: (t) => t.pnt20, detail: (t) => `${t.pnt} punts` },
+  { key: "punt_lng", label: "Longest punt", value: (t) => t.pntlng },
+  { key: "punt_tb", label: "Punt touchbacks", value: (t) => t.pnttb || 0 },
+  { key: "punts", label: "Punts", value: (t) => t.pnt, detail: (t) => `${t.pnty} yds` },
 ];
+
+const lc = (s: string) => s.trim().toLowerCase();
+
+/** The category box's autocomplete: label or key contains what was typed (case-insensitive); empty = the first 25 in list order. */
+export function statCatChoices(typed: string, cats: StatCat[] = STAT_CATS): { name: string; value: string }[] {
+  const q = lc(typed);
+  return cats
+    .filter((c) => !q || lc(c.label).includes(q) || lc(c.key).includes(q))
+    .slice(0, 25)
+    .map((c) => ({ name: c.label, value: c.key }));
+}
+
+/** A category from what the command got: its key, or (typed by hand) its exact label, else a label that's the only match. */
+export function resolveStatCat(raw: unknown, cats: StatCat[] = STAT_CATS): StatCat | undefined {
+  const q = lc(String(raw ?? ""));
+  if (!q) return undefined;
+  const hit = cats.find((c) => c.key === q) || cats.find((c) => lc(c.label) === q);
+  if (hit) return hit;
+  const some = cats.filter((c) => lc(c.label).includes(q));
+  return some.length === 1 ? some[0] : undefined;
+}
 
 export type StatRow = { rank: number; player: Player | undefined; team: number; value: string; raw: number; detail?: string };
 
@@ -103,7 +130,7 @@ export function teamTotals(d: LeagueData): Map<number, T> {
 const ZERO_T: T = {
   gp: 0, pa: 0, pc: 0, py: 0, ptd: 0, pint: 0, plng: 0, psk: 0, ra: 0, ry: 0, rtd: 0, rlng: 0, rfum: 0, rbt: 0,
   rc: 0, rcy: 0, rctd: 0, rclng: 0, rcdrop: 0, rcyac: 0, tk: 0, sk: 0, int: 0, ff: 0, fr: 0, dtd: 0, pd: 0, sfty: 0,
-  fga: 0, fgm: 0, fglng: 0, xpa: 0, xpm: 0, pnt: 0, pnty: 0, pntnet: 0, pnt20: 0, pntlng: 0, team: 0,
+  fga: 0, fgm: 0, fglng: 0, xpa: 0, xpm: 0, pnt: 0, pnty: 0, pntnet: 0, pnt20: 0, pntlng: 0, pnttb: 0, pntblk: 0, team: 0,
 };
 
 export type TeamStatRow = { rank: number; team: number; value: string; raw: number; detail: string };
