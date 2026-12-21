@@ -1,7 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getLeagueData, getLeagueRow } from "@/lib/league/load";
+import { getLeagueData, getLeagueHistory, getLeagueRow } from "@/lib/league/load";
+import { playerTimeline } from "@/lib/league/playerChanges";
+import { playerChangeRows } from "@/lib/playerChangesStore";
+import { PlayerChanges } from "@/components/league/PlayerChanges";
 import { leagueShort, playerSeasons } from "@/lib/league/playerSeasons";
 import { PlayerStats } from "@/components/league/PlayerStats";
 import { capSeason, indexes } from "@/lib/league/derive";
@@ -28,7 +31,7 @@ import { standInArt } from "@/lib/league/headshots";
 import { CountUp } from "@/components/league/CountUp";
 
 type Props = { params: Promise<{ slug: string; id: string }>; searchParams?: Promise<{ tab?: string; season?: string }> };
-const TABS = [["ratings", "Ratings"], ["abilities", "Abilities"], ["log", "Stats"], ["contract", "Contract"]] as const;
+const TABS = [["ratings", "Ratings"], ["abilities", "Abilities"], ["log", "Stats"], ["contract", "Contract"], ["changes", "Changes"]] as const;
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug, id } = await params;
@@ -115,6 +118,7 @@ export default async function PlayerPage({ params, searchParams }: Props) {
             {tab === "abilities" ? (p.gone ? <p className="muted">No longer in the league.</p> : <AbilitiesPanel slug={slug} p={p} />)
               : tab === "log" ? <StatsTab d={d} p={p} slug={slug} base={base} pick={sp?.season} />
               : tab === "contract" ? <ContractTab d={d} p={p} slug={slug} />
+              : tab === "changes" ? <ChangesTab slug={slug} p={p} />
               : <RatingsTab p={p} />}
           </div>
         </div>
@@ -212,6 +216,13 @@ function RatingsTab({ p }: { p: Player }) {
 async function StatsTab({ d, p, slug, base, pick }: { d: LeagueData; p: Player; slug: string; base: string; pick?: string }) {
   const [seasons, row] = await Promise.all([playerSeasons(slug, d, p), getLeagueRow(slug).catch(() => null)]);
   return <PlayerStats slug={slug} p={p} league={leagueShort(row?.name, slug)} seasons={seasons} pick={pick} base={base} />;
+}
+
+/** Every logged change to him, newest first: this player's rows only (playerChangesStore.ts) merged with the transaction log. A player who's left the league keeps his. */
+async function ChangesTab({ slug, p }: { slug: string; p: Player }) {
+  const [row, hist] = await Promise.all([getLeagueRow(slug).catch(() => null), getLeagueHistory(slug)]);
+  const rows = row ? await playerChangeRows(row.id, p.id) : [];
+  return <PlayerChanges weeks={playerTimeline(p.id, rows, hist?.events || [])} />;
 }
 
 function ContractTab({ d, p, slug }: { d: LeagueData; p: Player; slug: string }) {

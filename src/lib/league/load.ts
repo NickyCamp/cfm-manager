@@ -11,7 +11,7 @@ import path from "node:path";
 import { storageObject } from "@/lib/storageCache";
 import { supabaseAdmin, supabaseUser } from "@/lib/supabase/server";
 import type { LeagueData } from "./types";
-import { abilityKey, eligibleAbilities, findAbility } from "./abilities";
+import { correctAbilityTiers } from "./abilityTiers";
 import { KNOWN_LEAGUE_CAPS, leagueCap, projectedLeagueCap, CAP_GROWTH_PER_YEAR } from "./cap";
 import { askCalibration, loggedExtensions } from "./recommend";
 import { attachExtensions, attachRestructures, type LeagueHistory } from "./history";
@@ -134,7 +134,7 @@ export const getLeagueData = cache(async (slug: string): Promise<LeagueData | nu
   try {
     const [data, hist] = await Promise.all([fetchJson<LeagueData>(slug, "data"), getLeagueHistory(slug)]);
     if (data) {
-      markXFactorAbilities(data);
+      correctAbilityTiers(data.players);
       attachRestructures(data, hist);
       attachExtensions(data, hist);
       attachScreens(data, slug); // after the restructures: a recording can sit under one
@@ -294,40 +294,3 @@ export const loadCycleLeagueSources = cache(async (primarySlug: string, primaryD
 
   return loaded.filter((x): x is CycleLeagueSource => Boolean(x));
 });
-
-/** EA's rank on an X-Factor ability isn't reliable (Escape Artist came through as
- *  Bronze), so an ability counts as X-Factor when it is an X-Factor ability by
- *  definition (the reference data's kind).
- *
- *  A slot's unlock overall of 0 is NOT enough on its own (2026-12-10: Sergio Hail's Nasty Streak and
- *  Run Protector, both ordinary Bronze abilities, showed as X-Factor because their slots came through
- *  with an overall of 0). It only counts for a title the reference data doesn't know, and only for
- *  an X-Factor dev player, the only kind with an X-Factor slot.
- *
- *  Bronze/Silver/Gold: EA doesn't export a usable tier (Nick, 2026-12-10: every non-X-Factor ability showed
- *  as bronze, Jalen Milroe's included), and Madden sets an ability's tier from the player's ratings anyway.
- *  So a held ability's tier is the best tier he meets the requirements for, the same check the Abilities
- *  pages use (eligibleAbilities). Where that can't say (no ratings, no slot data), EA's value or Bronze stays. */
-function markXFactorAbilities(d: LeagueData) {
-  for (const p of d.players) {
-    const isXF = (title: string, inXFSlot: boolean) => {
-      const ref = findAbility(title);
-      return ref ? ref.kind === "X-Factor" : inXFSlot && p.dev === 3;
-    };
-    for (const a of p.abilities) {
-      const slot = p.slots?.find((s) => s.title === a.title);
-      if (isXF(a.title, slot?.ovr === 0 || a.tier === "X-Factor")) { a.tier = "X-Factor"; continue; }
-      if (a.tier === "X-Factor") a.tier = slot?.tier && slot.tier !== "X-Factor" ? slot.tier : "Bronze";
-    }
-    for (const s of p.slots || []) {
-      if (!s.title) continue;
-      if (isXF(s.title, s.ovr === 0)) s.tier = "X-Factor";
-      else if (s.tier === "X-Factor") s.tier = "Bronze";
-    }
-    if (p.ratings && p.slots?.length && p.abilities.some((a) => a.tier !== "X-Factor")) {
-      const best = new Map(eligibleAbilities(p).filter((e) => e.tier !== "Single").map((e) => [e.ability.key, e.tier as string]));
-      for (const a of p.abilities) { const t = a.tier !== "X-Factor" && best.get(abilityKey(a.title)); if (t) a.tier = t; }
-      for (const s of p.slots) { const t = s.title && s.tier !== "X-Factor" && best.get(abilityKey(s.title)); if (t) s.tier = t; }
-    }
-  }
-}
