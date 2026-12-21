@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { RATING_KEYS } from "../src/lib/league/ratings";
-import { changeRows, diffPlayer, missingByCode, playerTimeline, syncTime, type ChangeRow } from "../src/lib/league/playerChanges";
+import { changeRows, diffPlayer, missingByCode, pickYear, playerTimeline, playerYears, syncTime, weeksInYear, yearSummary, type ChangeRow } from "../src/lib/league/playerChanges";
 import { transactionPosts } from "../src/lib/discord/txPosts";
 import type { TxEvent } from "../src/lib/league/history";
 import { withCorrectedAbilityTiers } from "../src/lib/league/abilityTiers";
@@ -103,6 +103,88 @@ test("an offseason week sorts after the same year's season weeks; nothing saved 
   const t = playerTimeline(7, [row(3), { ...row(1), wk_stage: 2, wk_title: "Offseason" }, row(22)], []);
   assert.deepEqual(t.map((w) => w.wk.title), ["Offseason", "Week 22", "Week 3"]);
   assert.deepEqual(playerTimeline(7, [], []), []);
+});
+
+// ---------- by league year ----------
+
+const yrow = (year: number, week: number, at: string | null, over: Partial<ChangeRow> = {}): ChangeRow => ({ ...row(week, at as string, over), wk_year: year });
+const yev = (kind: TxEvent["kind"], year: number, week: number, at: string | null, over: Partial<TxEvent> = {}): TxEvent => ({ ...ev(kind, week, at, over), wk: wk(week, 1, year) });
+
+test("years: the ones he has changes in, newest first; the default is the newest; a bad or unknown year falls back to it", () => {
+  const t = playerTimeline(7, [yrow(2028, 2, "2028-01-02T00:00:00Z", { ratings: [{ k: "speedRating", from: 80, to: 81 }] })], [
+    yev("rating", 2027, 20, "2027-12-02T00:00:00.000Z", { change: [80, 82] }), yev("dev", 2029, 1, "2029-01-02T00:00:00.000Z", { change: [0, 1] }),
+    yev("rating", 2027, 3, "2027-09-02T00:00:00.000Z", { change: [78, 80] }),
+  ]);
+  const years = playerYears(t);
+  assert.deepEqual(years, [2029, 2028, 2027]);
+  assert.equal(pickYear(years), 2029);
+  assert.equal(pickYear(years, "2027"), 2027);
+  assert.equal(pickYear(years, "2031"), 2029);
+  assert.equal(pickYear(years, "abc"), 2029);
+  assert.equal(pickYear(years, ""), 2029);
+  assert.equal(pickYear([], "2027"), null);
+  assert.deepEqual(playerYears([]), []);
+});
+
+test("filtering to a year keeps only that year's weeks, in the same order", () => {
+  const t = playerTimeline(7, [yrow(2027, 3, "2027-09-02T00:00:00Z"), yrow(2028, 3, "2028-09-02T00:00:00Z"), yrow(2028, 9, "2028-10-02T00:00:00Z")].map((r) => ({ ...r, ratings: [{ k: "speedRating", from: 1, to: 2 }] })), []);
+  assert.deepEqual(weeksInYear(t, 2028).map((w) => [w.wk.year, w.wk.week]), [[2028, 9], [2028, 3]]);
+  assert.deepEqual(weeksInYear(t, 2027).map((w) => w.wk.year), [2027]);
+  assert.deepEqual(weeksInYear(t, 2030), []);
+});
+
+test("year summary: first from to last to over the year; a rating that ends where it began is left out; biggest net move first", () => {
+  const rows = [
+    yrow(2028, 1, "2028-01-02T00:00:00Z", { ratings: [{ k: "speedRating", from: 80, to: 82 }, { k: "staminaRating", from: 70, to: 75 }, { k: "awareRating", from: 60, to: 61 }], traits: [{ k: "clutchTrait", from: 0, to: 1 }] }),
+    yrow(2028, 5, "2028-02-02T00:00:00Z", { ratings: [{ k: "speedRating", from: 82, to: 85 }, { k: "staminaRating", from: 75, to: 70 }, { k: "strengthRating", from: 50, to: 58 }] }),
+    yrow(2028, 12, "2028-04-02T00:00:00Z", { ratings: [{ k: "speedRating", from: 85, to: 86 }, { k: "awareRating", from: 61, to: 63 }], traits: [{ k: "clutchTrait", from: 1, to: 0 }, { k: "qBStyleTrait", from: 1, to: 2 }] }),
+    yrow(2029, 1, "2029-01-02T00:00:00Z", { ratings: [{ k: "speedRating", from: 86, to: 60 }] }), // next year: not in this one
+  ];
+  const t = weeksInYear(playerTimeline(7, rows, []), 2028);
+  assert.deepEqual(yearSummary(t), [
+    { type: "rating", k: "strengthRating", from: 50, to: 58 },
+    { type: "rating", k: "speedRating", from: 80, to: 86 },
+    { type: "rating", k: "awareRating", from: 60, to: 63 },
+    { type: "trait", k: "qBStyleTrait", from: 1, to: 2 },
+  ]); // stamina went up and back (net zero) and the clutch trait came and went: both left out
+});
+
+test("year summary: an ability gained then lost in the same year is left out; one gained and kept, a tier move and a loss stay", () => {
+  const rows = [
+    yrow(2028, 1, "2028-01-02T00:00:00Z", { abilities: [{ title: "Gone Again", from: null, to: "Bronze" }, { title: "Kept", from: null, to: "Silver" }, { title: "Climbs", from: "Bronze", to: "Silver" }, { title: "Dropped", from: "Gold", to: null }] }),
+    yrow(2028, 8, "2028-03-02T00:00:00Z", { abilities: [{ title: "Gone Again", from: "Bronze", to: null }, { title: "Climbs", from: "Silver", to: "Gold" }, { title: "Kept", from: "Silver", to: "Gold" }] }),
+    yrow(2028, 9, "2028-03-09T00:00:00Z", { abilities: [{ title: "Climbs", from: "Gold", to: "Silver" }] }), // back down to Silver: still a net rise from Bronze
+  ];
+  assert.deepEqual(yearSummary(playerTimeline(7, rows, [])), [
+    { type: "ability", title: "Kept", from: null, to: "Gold" },
+    { type: "ability", title: "Climbs", from: "Bronze", to: "Silver" },
+    { type: "ability", title: "Dropped", from: "Gold", to: null },
+  ]);
+  assert.deepEqual(yearSummary(playerTimeline(7, [yrow(2028, 1, "2028-01-02T00:00:00Z", { abilities: [{ title: "A", from: "Gold", to: "Silver" }] }), yrow(2028, 2, "2028-01-09T00:00:00Z", { abilities: [{ title: "A", from: "Silver", to: "Gold" }] })], [])), []);
+});
+
+test("year summary with log events only (no saved rows): overall, development and position still read, in time order, and a missing time keeps week order", () => {
+  const events = [
+    yev("rating", 2027, 12, "2027-11-02T00:00:00.000Z", { change: [84, 88] }),
+    yev("rating", 2027, 2, "2027-09-05T00:00:00.000Z", { change: [80, 84] }),
+    yev("rating", 2027, 1, null, { change: [79, 80] }), // imported, no time, earliest week
+    yev("dev", 2027, 12, "2027-11-02T00:00:00.000Z", { change: [1, 2] }),
+    yev("position", 2027, 2, "2027-09-05T00:00:00.000Z", { move: ["WR", "TE"] }),
+    yev("rating", 2028, 1, "2028-09-05T00:00:00.000Z", { change: [88, 70] }), // another year
+  ];
+  const t = playerTimeline(7, [], events);
+  assert.deepEqual(yearSummary(weeksInYear(t, 2027)), [
+    { type: "ovr", from: 79, to: 88 },
+    { type: "dev", from: 1, to: 2 },
+    { type: "position", from: "WR", to: "TE" },
+  ]);
+  // overall that came back to where it started is left out
+  assert.deepEqual(yearSummary(weeksInYear(playerTimeline(7, [], [yev("rating", 2027, 2, "2027-09-05T00:00:00.000Z", { change: [80, 84] }), yev("rating", 2027, 9, "2027-10-05T00:00:00.000Z", { change: [84, 80] })]), 2027)), []);
+});
+
+test("year summary: saved rows and the log are read on their own, so a year with overall but no rating detail still has its overall", () => {
+  const t = weeksInYear(playerTimeline(7, [yrow(2028, 4, "2028-02-02T00:00:00Z", { ratings: [{ k: "speedRating", from: 80, to: 83 }] })], [yev("rating", 2028, 9, "2028-03-02T00:00:00.000Z", { change: [80, 85] })]), 2028);
+  assert.deepEqual(yearSummary(t).map((i) => i.type), ["ovr", "rating"]);
 });
 
 test("sync times print in Eastern time like the Discord footers", () => {
