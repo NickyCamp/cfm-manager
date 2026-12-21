@@ -36,7 +36,7 @@ export default async function StoreQueuePage({ params }: Props) {
     <>
       <p className="muted" style={{ maxWidth: "70ch" }}>
         Uses the members made in the store wait here. Do each one in Madden by hand, then tap Applied. Cancel gives the item back to the member in UnbelievaBoat.{" "}
-        <Link href={`/l/${slug}/admin`}>Back to Admin</Link> · <Link href={`/l/${slug}/store`}>Store</Link>
+        <Link href={`/l/${slug}/admin?tab=more`}>Back to Admin</Link> · <Link href={`/l/${slug}/store`}>Store</Link>
         {!page.channel && <> · The admins&apos; Discord channel isn&apos;t set up (run <code>/storetracker</code>), so uses aren&apos;t posted there.</>}
       </p>
       {page.problems.length > 0 && (

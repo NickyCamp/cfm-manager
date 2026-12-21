@@ -32,7 +32,7 @@ export default async function AgentApiPage({ params }: Props) {
         <p className="muted" style={{ maxWidth: "75ch" }}>
           Give AI agents (a podcast host, a Discord assistant, a script) read-only access to this league&apos;s live data: results, box scores,
           players, teams, cap, transactions, playoff picture and a ready-made weekly digest. Each key reads only this league and can be revoked any time.{" "}
-          <Link href={`/l/${slug}/admin`}>Back to Admin</Link>
+          <Link href={`/l/${slug}/admin?tab=more`}>Back to Admin</Link>
         </p>
         <ApiKeysAdmin slug={slug} origin={origin} initial={keys} tools={TOOLS.map((t) => ({ name: t.name, title: t.title, description: t.description }))} />
       </div>

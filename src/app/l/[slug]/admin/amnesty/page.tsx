@@ -31,7 +31,7 @@ export default async function AmnestyPage({ params, searchParams }: Props) {
         <h2>Amnesty (50%)</h2>
         <p className="muted" style={{ maxWidth: "70ch" }}>
           Search any player to see his whole contract and how to rebuild it so cutting him charges exactly half of today&apos;s penalty, all in {ad.year}.{" "}
-          <Link href={`/l/${slug}/admin`}>Back to Admin</Link>
+          <Link href={`/l/${slug}/admin?tab=more`}>Back to Admin</Link>
         </p>
         <AmnestyAdmin slug={slug} year={ad.year} years={ad.years} players={ad.players} teams={ad.teams} initial={Number(player) || null} syncedAt={d.season ? `${d.season.year} ${d.season.title}` : ""} />
       </div>

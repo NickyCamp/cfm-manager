@@ -47,7 +47,7 @@ export default async function AuditPage({ params }: Props) {
         <p className="muted" style={{ maxWidth: "72ch" }}>
           Write the league&apos;s rules here, then run <code>/audit abilities</code>, <code>/audit games</code> or <code>/audit players</code> in Discord
           (anyone can run them; the results post in the bot&apos;s Audits category, which it makes the first time). The results below use the latest sync ({d.season.year} {d.season.title}).
-          {" "}<Link href={`/l/${slug}/admin`}>Back to Admin</Link>
+          {" "}<Link href={`/l/${slug}/admin?tab=more`}>Back to Admin</Link>
         </p>
 
         <nav className="week-chips" aria-label="Audits">
