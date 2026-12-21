@@ -116,6 +116,20 @@ export function weekMoved(live: LiveWeek, data: { stage: number; week: number })
   return ph.stage !== data.stage || ph.week !== data.week;
 }
 
+/** EA's live position is past this game's week: the league advanced beyond it, so it was played or simmed.
+ *  Games in EA's current week and later ones are not past (Nick, 2026-12-21: new-week games stay open
+ *  in the gap between an EA advance and the sync). EA's seasonWeek is 0-based like our Game.week. */
+export function eaPastGame(live: LiveWeek, g: { stage: number; week: number }) {
+  if (!live.week) return false;
+  const ph = eaPhase({ seasonWeekType: live.week.type, seasonWeek: live.week.week });
+  return ph.stage > g.stage || (ph.stage === g.stage && ph.week > g.week);
+}
+
+/** EA says this game is over: it flags it played, or the league has advanced past its week. */
+export function eaSaysOver(live: LiveWeek | null, g: { id: number; stage: number; week: number }) {
+  return Boolean(live && (live.played.has(g.id) || eaPastGame(live, g)));
+}
+
 // When each played-but-not-yet-synced game was first noticed (per server instance).
 const firstSeenPlayed = new Map<string, number>();
 

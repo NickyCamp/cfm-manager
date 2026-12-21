@@ -17,7 +17,7 @@ import { chanceText, prices, type Market } from "@/lib/league/marketTypes";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, closeTimes, economyOf, fmtET, marketsForDiscord, settleFinished, type CloseRow } from "@/lib/marketStore";
-import { liveWeekCached } from "@/lib/eaLive";
+import { eaSaysOver, liveWeekCached } from "@/lib/eaLive";
 import { guideEntries, guideSig, type GuideEntry } from "./marketGuide";
 import { betWords } from "./betText";
 import { marketModeOf, prizeRulesOf, type MarketMode } from "@/lib/marketMode";
@@ -50,7 +50,7 @@ const curOf = (mode: MarketMode): Cur => (mode === "tickets" ? "tickets" : mode 
 const payText = (cur: Cur) => (cur === "tickets" ? "100 Tickets" : cur === "chips" ? "100 chips" : "$1");
 /** name: the channel name the bot last gave it (renamed once when the "week-9-" prefix came in). */
 /** kickoff: the kickoff the channel was last told about (a new or changed one gets a note, Nick 2026-12-06). */
-type GameChannel = { channelId: string; messageId: string | null; entries?: Record<string, Entry>; name?: string; week?: number; kickoff?: string };
+export type GameChannel = { channelId: string; messageId: string | null; entries?: Record<string, Entry>; name?: string; week?: number; kickoff?: string };
 export type MarketChannels = {
   categoryId: string;
   feedChannelId?: string;
@@ -140,7 +140,7 @@ const marketGames = (d: LeagueData) => marketWeekGames(d);
  *  final, EA says played, the kickoff on record has passed, or an admin forced it. */
 const bettingOver = (slug: string, g: Game, closes?: Map<number, CloseRow>) => {
   const c = closes?.get(g.id);
-  return Boolean(g.final || g.forced || g.disconnect || liveWeekCached(slug)?.played.has(g.id) || (c && Date.parse(c.closeAt) <= Date.now()));
+  return Boolean(g.final || g.forced || g.disconnect || eaSaysOver(liveWeekCached(slug), g) || (c && Date.parse(c.closeAt) <= Date.now()));
 };
 /** "week-9-eagles-at-saints" (Nick, 2026-12-06: week number before the game). */
 const gameChannelName = (d: LeagueData, g: Game, a?: Team, h?: Team) =>
@@ -750,39 +750,87 @@ export async function postOddsCharts(slug: string, d: LeagueData, markets: Marke
   return n;
 }
 
-/** Header + one message per bet line; only lines whose text or price changed are touched. Returns messages written. */
-async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Market[], cur: Cur, gc: GameChannel, deadline = Infinity, closes?: Map<number, CloseRow>): Promise<{ n: number; done: boolean }> {
+/** A prop line's saved key is "<market>|<playerId>:<stat>:<strike>", and the strike moves with the model after
+ *  a sync ("250+ yds" becomes "275+ yds"). Which saved line that left the board should the new line take over
+ *  (edit its message instead of posting a new one at the bottom)? Same market only, so the order stays;
+ *  the same player and stat first, then the same player. Never another market or another player
+ *  (Nick, 2026-12-21: lines were being reposted when odds changed). */
+export function pickSpare(spareKeys: string[], newKey: string): string | undefined {
+  const split = (k: string) => { const i = k.indexOf("|"); return i < 0 ? [k, ""] : [k.slice(0, i), k.slice(i + 1)]; };
+  const [market, oid] = split(newKey);
+  const [player, stat] = oid.split(":");
+  if (!player) return undefined;
+  const same = spareKeys.filter((k) => split(k)[0] === market);
+  const parts = (k: string) => split(k)[1].split(":");
+  return same.find((k) => parts(k)[0] === player && parts(k)[1] === stat) ?? same.find((k) => parts(k)[0] === player);
+}
+
+/** Header + one message per bet line; only lines whose text or price changed are touched. Returns messages written.
+ *  post: false = edit only (the bet path, outside the league lock): never posts or deletes a message, only
+ *  edits lines that already have one, and leaves the channel name and kickoff note alone; posting, deleting and
+ *  notes belong to the locked sync and admin refresh (Nick, 2026-12-21). */
+async function fillGameChannel(slug: string, d: LeagueData, g: Game, markets: Market[], cur: Cur, gc: GameChannel, deadline = Infinity, closes?: Map<number, CloseRow>, opts: { post?: boolean } = {}): Promise<{ n: number; done: boolean; failed: Set<string> }> {
+  const post = opts.post !== false;
   let n = 0;
-  await channelNotes(slug, d, g, gc, closes).catch((e) => console.error("game channel notes", (e as Error).message));
+  const failed = new Set<string>(); // lines whose edit didn't go through this run
+  // the channel's name and kickoff note are posted and renamed only under the lock (the edit-only path can't)
+  if (post) await channelNotes(slug, d, g, gc, closes).catch((e) => console.error("game channel notes", (e as Error).message));
   const embed = gameEmbed(slug, d, g, markets, cur);
   const ed = gc.messageId ? await dc("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [embed], components: [MY_BETS_ROW] }) : null;
-  if (!ed || (!ed.ok && isGone(ed))) { const m = await dc("POST", `/channels/${gc.channelId}/messages`, { embeds: [embed], components: [MY_BETS_ROW], allowed_mentions: { parse: [] } }); gc.messageId = m.ok ? String(m.data.id) : null; n++; }
+  if (post && (!ed || (!ed.ok && isGone(ed)))) { const m = await dc("POST", `/channels/${gc.channelId}/messages`, { embeds: [embed], components: [MY_BETS_ROW], allowed_mentions: { parse: [] } }); gc.messageId = m.ok ? String(m.data.id) : null; n++; }
   gc.entries ||= {};
   const main = markets.find((m) => m.key === `game-${g.id}`);
-  for (const e of gameEntries(g, markets, Boolean(main?.closed))) {
-    if (Date.now() > deadline) return { n, done: false };
+  const entries = gameEntries(g, markets, Boolean(main?.closed));
+  const board = new Set(entries.map((e) => e.key));
+  // saved prop lines that left the board: a new line in the same market can take one over instead of posting
+  const spares = Object.keys(gc.entries).filter((k) => !board.has(k) && k.startsWith(`props-${g.id}-`));
+  const held = new Set<string>(); // spares left alone this run (Discord busy): not deleted either
+  for (const e of entries) {
+    if (Date.now() > deadline) return { n, done: false, failed };
     const sig = sigOf(e);
     const have = gc.entries[e.key];
     if (have?.sig === sig) continue;
+    if (!have && !post) continue;
     const body = { content: stamped(e), components: e.components, allowed_mentions: { parse: [] } };
     const r = have ? await dc("PATCH", `/channels/${gc.channelId}/messages/${have.messageId}`, body) : null;
     if (r?.ok) { have!.sig = sig; n++; continue; }
+    failed.add(e.key);
     if (r && !isGone(r)) continue; // Discord is busy: leave the line and try next time, rather than post a second copy
+    if (!post) continue; // its message is gone: the next sync posts it again
+    if (!have) {
+      const spare = pickSpare(spares, e.key);
+      if (spare) {
+        spares.splice(spares.indexOf(spare), 1);
+        const old = gc.entries[spare];
+        const sp = await dc("PATCH", `/channels/${gc.channelId}/messages/${old.messageId}`, body);
+        if (sp.ok) { delete gc.entries[spare]; gc.entries[e.key] = { messageId: old.messageId, sig }; failed.delete(e.key); n++; continue; }
+        if (!isGone(sp)) { held.add(spare); continue; } // Discord is busy: leave the spare under its old key and skip the line
+        delete gc.entries[spare]; // its message is gone: post the line as a new one
+      }
+    }
     const p = await dc("POST", `/channels/${gc.channelId}/messages`, body);
-    if (p.ok) { gc.entries[e.key] = { messageId: String(p.data.id), sig }; n++; }
+    if (p.ok) { gc.entries[e.key] = { messageId: String(p.data.id), sig }; failed.delete(e.key); n++; }
   }
+  if (!post) return { n, done: true, failed };
   // Lines that left the board (a player suspended with /suspendbet, or hurt since the channel was filled):
   // delete their messages so nobody taps a dead Yes/No. Only when the market itself is still there and just
   // lacks the line, so a failed or partial data load never wipes a channel.
-  const live = new Set(gameEntries(g, markets, Boolean(main?.closed)).map((e) => e.key));
+  const live = board;
   for (const [key, have] of Object.entries(gc.entries)) {
-    if (live.has(key) || !key.startsWith(`props-${g.id}-`)) continue;
+    if (live.has(key) || held.has(key) || !key.startsWith(`props-${g.id}-`)) continue;
     if (!markets.some((m) => m.key === key.split("|")[0])) continue;
-    if (Date.now() > deadline) return { n, done: false };
+    if (Date.now() > deadline) return { n, done: false, failed };
     const r = await dc("DELETE", `/channels/${gc.channelId}/messages/${have.messageId}`);
     if (r.ok || isGone(r)) { delete gc.entries[key]; n++; }
   }
-  return { n, done: true };
+  return { n, done: true, failed };
+}
+
+/** After a refresh round: is any line that still has a saved message showing older odds than the newest
+ *  book? Lines whose edit failed this round (Discord busy, or the message is gone) don't count, so they
+ *  can't keep the refresh going round after round. */
+export function staleLines(fresh: { key: string; sig: string }[], saved: Record<string, { sig: string }> | undefined, failed: Set<string>) {
+  return fresh.filter((e) => !failed.has(e.key) && saved?.[e.key] && saved[e.key].sig !== e.sig).map((e) => e.key);
 }
 
 /** One guide chart's drawing, at most (3 charts a guide, drawn one at a time, only when a message is posted or edited). */
@@ -854,31 +902,52 @@ export async function marketGameOfChannel(slug: string, channelId: string | unde
   return hit ? Number(hit[0]) : undefined;
 }
 
+/** Admin actions (/suspendbet, /kickoff, /verifykickoff, /voidbets, forcing a result, closing a game): a full
+ *  refresh of one game's channel (posts new lines, deletes dead ones, renames, kickoff note), under the same
+ *  league lock as the sync and the rebuild so it can't race them. If one of those is running the lines
+ *  are only edited here, and that run finishes the rest. */
 export async function refreshGame(slug: string, gameId: number) {
+  const lg = await leagueBySlug(slug);
+  if (!lg?.settings?.marketChannels || !process.env.DISCORD_BOT_TOKEN) return;
+  const ran = await withLeagueLock<boolean>(lg.id, "marketChannels", false, async () => {
+    const gc = (await readState(lg))?.games[String(gameId)]; // read inside the lock: a sync may have just saved it
+    if (!gc) return true;
+    const all = await loadAll(slug);
+    if (all) await refreshGameSettled(slug, lg.id, gameId, gc, all, true);
+    return true;
+  });
+  if (!ran) await refreshGameEdits(slug, gameId);
+}
+
+/** Edit-only refresh of one game's lines, no lock (after a bet, or a button tap): it never posts or deletes
+ *  a message, so it can't double up with a sync that's mid-fill. */
+async function refreshGameEdits(slug: string, gameId: number) {
   const lg = await leagueBySlug(slug);
   if (!lg?.settings?.marketChannels || !process.env.DISCORD_BOT_TOKEN) return;
   const gc = (await readState(lg))?.games[String(gameId)];
   if (!gc) return;
   const all = await loadAll(slug);
   if (!all) return;
-  await refreshGameSettled(slug, lg.id, gameId, gc, all);
+  await refreshGameSettled(slug, lg.id, gameId, gc, all, false);
 }
 
 /** Refreshes a game channel, then checks again: if another bet moved the odds while this refresh was
  *  running (two bets close together each start one), it goes round again, so the last edit always
- *  shows the newest odds. At most 3 rounds. */
-async function refreshGameSettled(slug: string, leagueId: string, gameId: number, gc: GameChannel, first: NonNullable<Awaited<ReturnType<typeof loadAll>>>) {
+ *  shows the newest odds. At most 3 rounds. full: the locked admin refresh (posts, deletes, notes);
+ *  otherwise edit only (Nick, 2026-12-21: the bet path isn't under the lock, so posting there doubled up with a
+ *  sync that's mid-fill). */
+async function refreshGameSettled(slug: string, leagueId: string, gameId: number, gc: GameChannel, first: NonNullable<Awaited<ReturnType<typeof loadAll>>>, full = false) {
   let all = first;
   for (let round = 0; round < 3; round++) {
     const g = all.d.games.find((x) => x.id === gameId);
     if (!g) return;
-    await fillGameChannel(slug, all.d, g, all.markets, all.cur, gc, Infinity, await closeTimes(leagueId, all.d.season.year).catch(() => undefined));
-    await saveEntrySigs(leagueId, gameId, gc);
+    const r = await fillGameChannel(slug, all.d, g, all.markets, all.cur, gc, Infinity, await closeTimes(leagueId, all.d.season.year).catch(() => undefined), { post: full });
+    if (full) await saveGameRow(leagueId, gameId, gc); else await saveEntrySigs(leagueId, gameId, gc);
     const next = await loadAll(slug);
     if (!next) return;
     const main = next.markets.find((x) => x.key === `game-${g.id}`);
     const fresh = gameEntries(g, next.markets, Boolean(main?.closed));
-    if (fresh.every((e) => !gc.entries?.[e.key] || gc.entries[e.key].sig === sigOf(e))) return;
+    if (!staleLines(fresh.map((e) => ({ key: e.key, sig: sigOf(e) })), gc.entries, r.failed).length) return;
     all = next;
   }
 }
@@ -886,7 +955,7 @@ async function refreshGameSettled(slug: string, leagueId: string, gameId: number
 /** Brings the message(s) for one market up to date (a bet button was tapped): its game channel, or #futures and the feed. */
 export async function refreshForMarket(slug: string, marketKey: string) {
   const gm = /^(?:game|props)-(\d+)/.exec(marketKey);
-  if (gm) return refreshGame(slug, Number(gm[1]));
+  if (gm) return refreshGameEdits(slug, Number(gm[1])); // a button tap: edit only, no lock
   const lg = await leagueBySlug(slug);
   // #futures and the feed only: the game channels (state.games) aren't loaded or needed here
   const state = lg?.settings?.marketChannels as MarketChannels | undefined;
@@ -902,9 +971,38 @@ export async function refreshForMarket(slug: string, marketKey: string) {
   }
 }
 
-/** Saves one game's message ids/signatures without clobbering the rest of the state. */
+/** Merges what an edit-only refresh learned into a game's saved row: a line's new signature, only if the
+ *  message is still the one the row has under that key. Every other entry, and the name and kickoff, stay as the
+ *  row has them (the edit-only path doesn't change those), so a sync that saved new lines in the meantime isn't undone. */
+export function mergeEntrySigs(row: GameChannel, gc: GameChannel): GameChannel {
+  const entries = { ...(row.entries || {}) };
+  for (const [key, e] of Object.entries(gc.entries || {})) {
+    const saved = entries[key];
+    if (saved && saved.messageId === e.messageId) entries[key] = { ...saved, sig: e.sig };
+  }
+  return { ...row, entries, messageId: row.messageId ?? gc.messageId };
+}
+
+/** Saves one game's new signatures without clobbering the rest of the row (the edit-only path, which isn't
+ *  under the league lock). Guarded on the row's updated_at: if someone saved it in between, it reads and merges
+ *  once more, then gives up quietly (the next sync heals it). */
 async function saveEntrySigs(leagueId: string, gameId: number, gc: GameChannel) {
-  // an update, not an upsert: a game whose channel was removed in the meantime stays removed
+  const db = supabaseAdmin();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { data: row, error: re } = await db.from(GAMES_TABLE).select("data, updated_at").eq("league_id", leagueId).eq("game_id", String(gameId)).maybeSingle();
+    if (re) { console.error("market game channel read", re.message); return; }
+    // no row: the channel was removed in the meantime and stays removed
+    if (!row) return;
+    const { data: hit, error } = await db.from(GAMES_TABLE).update({ data: mergeEntrySigs(row.data as GameChannel, gc), updated_at: new Date().toISOString() })
+      .eq("league_id", leagueId).eq("game_id", String(gameId)).eq("updated_at", row.updated_at).select("game_id");
+    if (error) { console.error("market game channel save", error.message); return; }
+    if (hit?.length) return;
+  }
+}
+
+/** Saves one game's whole row (the locked admin refresh: nothing else writes posts or deletes meanwhile).
+ *  An update, not an upsert: a game whose channel was removed in the meantime stays removed. */
+async function saveGameRow(leagueId: string, gameId: number, gc: GameChannel) {
   const { error } = await supabaseAdmin().from(GAMES_TABLE).update({ data: gc, updated_at: new Date().toISOString() }).eq("league_id", leagueId).eq("game_id", String(gameId));
   if (error) console.error("market game channel save", error.message);
 }

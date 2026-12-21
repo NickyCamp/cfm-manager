@@ -4,7 +4,7 @@ import { prizeProfit } from "@/lib/prizeProfit";
 import { weekTrades } from "@/lib/prizeTrades";
 import { currentUser, supabaseAdmin, supabaseConfigured } from "@/lib/supabase/server";
 import { getLeagueData, getLeagueRow } from "@/lib/league/load";
-import { dataBehind, liveWeekCached, PAUSED_STATUS, refreshLiveWeek, weekMoved } from "@/lib/eaLive";
+import { dataBehind, eaSaysOver, liveWeekCached, PAUSED_STATUS, refreshLiveWeek, type LiveWeek } from "@/lib/eaLive";
 import { requestSync } from "@/lib/sync";
 import { DEFAULT_ECONOMY, ladderGroup, liquidityFor, MAX_BET_DOLLARS, MAX_BET_TICKETS, pricedP, pricerFor, quoteBuyFloored, quoteBuyP, quoteSellP, type Economy, type Market, type MarketBook, type PriceIndex } from "@/lib/league/marketTypes";
 import { after } from "next/server";
@@ -736,7 +736,7 @@ export async function marketsForPage(slug: string, book: MarketBook, season: num
     ]);
     const behind = Boolean(live && d && dataBehind(slug, live, d));
     if (behind) after(() => requestSync(slug, { minGapMs: 10 * 60_000, mode: "auto", by: "market-pause" }).then(() => {}, () => {}));
-    const closed = applyCloses(book, closes, live?.played ?? null, Boolean(live && dataWeek && weekMoved(live, dataWeek)), Date.now(), behind);
+    const closed = applyCloses(book, closes, live, d ? gameRefs(d.games) : null, Date.now(), behind);
     const crowd = withCrowd(d ? withAwardPlayers(closed, d, [...poolPairs(pools), ...want]) : closed, pools, prize);
     const shared = prize && d ? await prizeState(v.leagueId, d, v.userId, v.member, index(crowd)) : await sharedState(v.leagueId, key, v.userId, v.member, index(crowd), tickets);
     if (!prize) { const lid = v.leagueId; after(() => recordPrices(lid, key, crowd).then(() => {}, () => {})); }
@@ -965,8 +965,13 @@ export function kickoffPermission(o: { admin: boolean; userTeam: string | string
 
 export const fmtET = (iso: string | Date) => new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
 
-/** Marks game/prop markets closed once their kickoff has passed or EA says the game was played. */
-export function applyCloses(book: MarketBook, closes: Map<number, CloseRow>, played: Set<number> | null, weekMovedOn: boolean, now = Date.now(), behind = false): MarketBook {
+type GameRef = { id: number; stage: number; week: number };
+export const gameRefs = (games: GameRef[]) => new Map(games.map((g): [number, GameRef] => [g.id, { id: g.id, stage: g.stage, week: g.week }]));
+
+/** Marks game/prop markets closed once their kickoff has passed or EA says the game was played (or the
+ *  league advanced past its week). A game missing from `games` is judged by EA's played flags alone.
+ *  New-week games stay open in the gap between an EA advance and the sync (Nick, 2026-12-21). */
+export function applyCloses(book: MarketBook, closes: Map<number, CloseRow>, live: LiveWeek | null, games: Map<number, GameRef> | null, now = Date.now(), behind = false): MarketBook {
   return {
     ...book,
     markets: book.markets.map((m) => {
@@ -974,7 +979,8 @@ export function applyCloses(book: MarketBook, closes: Map<number, CloseRow>, pla
       if (!m.gameId && behind && !m.settled && !m.closed) return { ...m, closed: true, status: PAUSED_STATUS };
       if (!m.gameId || m.settled || m.forced) return m;
       const c = closes.get(m.gameId);
-      if (weekMovedOn || played?.has(m.gameId)) return { ...m, closed: true, status: "Closed: game played, settles at the next sync" };
+      const game = games?.get(m.gameId);
+      if (game ? eaSaysOver(live, game) : Boolean(live?.played.has(m.gameId))) return { ...m, closed: true, status: "Closed: game played, settles at the next sync" };
       if (c && Date.parse(c.closeAt) <= now) return { ...m, closed: true, status: `Closed at kickoff (${fmtET(c.closeAt)})` };
       if (c) return { ...m, status: `Closes ${fmtET(c.closeAt)}` };
       return { ...m, status: "Open until played (no kickoff set)" };
@@ -1110,7 +1116,7 @@ export async function marketsForDiscord(slug: string, book: MarketBook, season: 
   const live = liveWeekCached(slug);
   const closes = await closeTimes(row.id, season);
   refreshLiveWeek(slug); // keep EA's live view warm for the Discord posts too
-  const closed = applyCloses(book, closes, live?.played ?? null, Boolean(live && weekMoved(live, dataWeek)), Date.now(), Boolean(live && d && dataBehind(slug, live, d)));
+  const closed = applyCloses(book, closes, live, d ? gameRefs(d.games) : null, Date.now(), Boolean(live && d && dataBehind(slug, live, d)));
   const pools = prize ? await loadPoolsMany(row.id, openPrizeBooks(d!)) : await loadPools(row.id, key);
   const crowd = withCrowd(d ? withAwardPlayers(closed, d, poolPairs(pools)) : closed, pools, prize);
   if (!prize) await recordPrices(row.id, key, crowd).catch(() => {});
