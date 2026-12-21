@@ -11,7 +11,7 @@ import { leagueBySlug } from "@/lib/discord/links";
 import { ladderGroup } from "@/lib/league/marketTypes";
 import { lockWeekStart } from "@/lib/prizes";
 import { weekTitle } from "@/lib/league/derive";
-import { dataBehind, liveWeek, liveWeekForBet, weekMoved } from "@/lib/eaLive";
+import { dataBehind, eaSaysOver, liveWeek, liveWeekForBet } from "@/lib/eaLive";
 import { requestSync } from "@/lib/sync";
 import { isFloater } from "@/lib/floaters";
 
@@ -61,13 +61,15 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
     if (c && Date.parse(c.closeAt) <= Date.now()) return { ok: false, status: 409, error: `Betting on this game closed at kickoff (${fmtET(c.closeAt)}).` };
     const lw = await liveWeekForBet(a.slug);
     const live = lw?.live ?? null;
-    if (live && (live.played.has(m.gameId) || weekMoved(live, d.season))) {
+    const g = d.games.find((x) => x.id === m.gameId);
+    // EA says this game was played, or the league advanced past its week. New-week games stay open
+    // between an EA advance and the sync (Nick, 2026-12-21).
+    if (live && (g ? eaSaysOver(live, g) : live.played.has(m.gameId))) {
       after(() => requestSync(a.slug, { minGapMs: 10 * 60_000, mode: "auto", by: "market-close" }).then(() => {}, () => {}));
       return { ok: false, status: 409, error: "EA says this game has been played, so betting is closed. It settles at the next sync." };
     }
     // Next week's games (Option B opens two weeks) can't be played before the league advances, so they
-    // don't need EA's answer (Nick, 2026-12-08). Once EA shows an advance, weekMoved above closes them until the sync.
-    const g = d.games.find((x) => x.id === m.gameId);
+    // don't need EA's answer (Nick, 2026-12-08). Once EA advances past a game's week, eaSaysOver above closes it until the sync.
     const laterWeek = Boolean(g && g.stage === d.season.stage && g.week > d.season.week);
     if (!live && !laterWeek && !(c && Date.parse(c.closeAt) > Date.now())) {
       return { ok: false, status: 503, error: "Couldn't reach EA to check this game hasn't been played yet. Try again in a minute, or set a kickoff time for it (/kickoff) and betting stays open until then." };
