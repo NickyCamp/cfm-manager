@@ -34,6 +34,9 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   the job to engineer. Never pass on a worker's report unchecked.
 - Before telling Nick what he'll see after a deploy, trace the order the code
   runs in (e.g. which sync phase comes first), not just what the PR does.
+- After a merge, check that Vercel's production deploy is on the merge commit
+  and READY (list_deployments target=production) before saying it's live.
+  Vercel once skipped a merge; if it's missing, start one with create_deployment.
 - For a review, run `git fetch origin main`, `git add -N .`, then
   `git diff --output=.git/review.diff origin/main`, and give reviewer that
   path and the brief.
