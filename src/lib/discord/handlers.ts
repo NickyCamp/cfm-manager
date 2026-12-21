@@ -45,7 +45,7 @@ import { headToHead, recText as rRec, simText, vsEveryone, type RivalPerson } fr
 import { renderRivalry, weekText } from "./rivalryImage";
 import { ODDS, PACK_SIZE, RARITY, cardPoints, luckLabel, openPack, packHits, recordTopPack } from "./packs";
 import { loadPackStats, savePackStats } from "./packStore";
-import { DISCORD_POS_GROUPS, findSortRating, sortRatingChoices, type DiscordPosGroup, type PlayerSort } from "./posGroups";
+import { DISCORD_POS_GROUPS, findSortRating, sortRankWord, sortRatingChoices, type DiscordPosGroup, type PlayerSort } from "./posGroups";
 import { playersKey, playersView, type PlayersQuery, type PlayersView } from "./playersView";
 import { comparePlayers, seasonKeyFor, type CompareBy, type CompareView } from "./compare";
 import { resolveStatCat, statCatChoices, statLeaders, type StatCat } from "./stats";
@@ -1497,7 +1497,7 @@ function playersEmbed(v: PlayersView, url: Url, footer: Footer, image?: string):
     const best = [...r.groups].sort((a, b) => a.rank - b.rank).slice(0, 2), worst = [...r.groups].sort((a, b) => b.rank - a.rank)[0];
     lines.push(`**Roster rank: #${r.rank} of ${r.of}** · best ${best.map((x) => `${x.g.name} #${x.rank}`).join(", ")} · weakest ${worst.g.name} #${worst.rank}`);
   } else if (v.league) {
-    lines.push(`${v.sort?.key === "height" ? (v.sort.dir === "asc" ? "Shortest" : "Tallest") : v.sort?.dir === "asc" ? "Bottom" : "Top"} ${v.sections[0].players.length} of ${v.league.total} rostered players by ${v.sort!.label}.`);
+    lines.push(`${sortRankWord(v.sort)} ${v.sections[0].players.length} of ${v.league.total} rostered players by ${v.sort!.label}.`);
   }
   if (!image) {
     // Plain list (no picture).
