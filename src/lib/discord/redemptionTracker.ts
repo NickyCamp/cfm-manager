@@ -7,9 +7,10 @@
 // Events are surprises: nothing is ever posted about a draft. A league without the channels gets nothing, silently.
 //
 // Everything runs after the answer has gone out (the site) or inside the admin's own command, and nothing here throws into the caller: a
-// failure is logged and /redemptionupdate puts the info and tracker posts right again. One league's posts are written one run at a time,
-// and every run reads the database again, so the last one to run shows the latest state.
-import { dc, sleep, withMaxWait } from "./rest";
+// failure is logged, and /redemptionupdate puts the info and tracker posts right again and posts any use the admins haven't been sent.
+// One league's info and tracker posts are written one run at a time, and every run reads the database again, so the last one to run shows
+// the latest state. Log lines and the admins' posts don't wait for that turn.
+import { dc, dcWithFiles, sleep, withMaxWait } from "./rest";
 import { refreshCompletedMessage, refreshQueueMessage, type QueueIds, type QueueMsgDeps } from "./storeQueue";
 import { discordOf } from "./links";
 import { drawPng } from "./pictures";
@@ -36,7 +37,7 @@ export type PostDeps = {
   /** The league's channels, or null when /redemptionchannels hasn't been run (or in another server than the league's now). */
   channels(leagueId: string): Promise<ChannelsFor | null>;
   db(leagueId: string): PostDb;
-  dc(method: "POST" | "PATCH" | "DELETE", path: string, body?: unknown, files?: FileUpload[]): Promise<Reply>;
+  dc(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, files?: FileUpload[]): Promise<Reply>;
   /** The info picture of an event, or undefined when it can't be drawn (the post is then the text). */
   draw(event: RedemptionEvent, o: RedemptionPictureOptions): Promise<FileUpload | undefined>;
   /** Is the store on? Only then do an event's two switches mean anything. */
@@ -80,7 +81,8 @@ export const realPostDeps = (): PostDeps => ({
   },
   db: redemptionPostDb,
   // a long rate limit isn't waited out (the site's routes have 60 s): that post is skipped and logged
-  dc: (method, path, body, files) => withMaxWait(10_000, () => dc(method, path, body, files)),
+  // pictures go through dcWithFiles: it never throws (status 0: no answer). It resends nothing here; upsertMessages looks for the post first
+  dc: (method, path, body, files) => withMaxWait(10_000, () => (files?.length ? dcWithFiles(method, path, body as object, files, null) : dc(method, path, body))),
   draw: (event, o) => drawPng(() => renderRedemptionInfo(event, o), "redemption.png"),
   storeOn: async (leagueId) => (await (await import("@/lib/redemptions/site")).storeState(leagueId)).on,
   serial: leagueSerial,
@@ -169,39 +171,79 @@ async function removeMessages(deps: PostDeps, channel: string, ids: readonly str
   return left;
 }
 
-type Post = { content: string; files?: FileUpload[] };
+type Post = {
+  content: string;
+  files?: FileUpload[];
+  /** After an upload Discord never answered: the post's id when it did arrive, null when it didn't, undefined when that can't be told. */
+  arrived?(): Promise<string | null | undefined>;
+};
+
+/** Where one event's list of post ids is kept. */
+type Store = { read(): Promise<string[]>; /** false: not written, the list is no longer `was`. */ write(ids: string[], was: readonly string[]): Promise<boolean> };
+const storeFor = (db: PostDb, eventId: string, key: keyof EventPosts): Store => ({
+  read: async () => (await db.posts(eventId))[key],
+  write: (ids, was) => db.savePosts(eventId, key, ids, was),
+});
+
+/** Discord didn't say yes or no to a picture: what is there stays, and no words are sent over it or beside it. */
+class LeftAsItIs extends Error {}
+const temporary = (status: number) => status === 0 || status === 429 || status >= 500;
 
 /**
- * Makes the channel's posts (`ids`, in order) show `messages`: edits them, posts what is missing and deletes what is left over. A post that
- * was deleted by hand is posted again, and so are the ones after it, to keep the order. `save` is called with the ids after every change.
+ * Makes the channel's saved posts (in order) show `messages`: edits them, posts what is missing and deletes what is left over. A post that
+ * was deleted by hand is posted again, and so are the ones after it, to keep the order. The ids are saved after every change, and only over
+ * the list this run knows: when another run saved one meanwhile, ours comes down and theirs is edited.
  */
-async function upsertMessages(deps: PostDeps, channel: string, ids: readonly string[], messages: readonly Post[], save: (ids: string[]) => Promise<void>): Promise<void> {
-  const out = [...ids];
+async function upsertMessages(deps: PostDeps, channel: string, store: Store, messages: readonly Post[]): Promise<void> {
+  let was = await store.read();
+  let out = [...was];
+  let swaps = 0;
+  const save = async () => {
+    if (!(await store.write(out, was))) return false;
+    was = [...out];
+    return true;
+  };
+  /** Starts over from what another run saved. false: it keeps happening, so this run stops. */
+  const theirs = async () => {
+    was = await store.read();
+    out = [...was];
+    return ++swaps <= 3;
+  };
   const refused = (what: string, status: number) => new Error(`couldn't ${what} (Discord said ${status})${status === 404 ? ": if the channel is gone, run /redemptionchannels" : ""}`);
   for (let i = 0; i < messages.length; i++) {
-    const { content, files } = messages[i];
+    const { content, files, arrived } = messages[i];
     const body = { content, allowed_mentions: NO_PINGS };
     if (out[i]) {
       // an edit sends its picture again, or clears the one it had (attachments: []) when it has none now
       const r = await deps.dc("PATCH", `/channels/${channel}/messages/${out[i]}`, files ? body : { ...body, attachments: [] }, files);
       if (r.ok) continue;
+      if (files && temporary(r.status)) throw new LeftAsItIs(`couldn't update the picture (Discord said ${r.status}), so the post was left as it was`);
       if (r.status !== 404) throw refused("edit a post", r.status);
-      await removeMessages(deps, channel, out.slice(i + 1));
+      const later = out.slice(i + 1);
       out.length = i;
-      await save([...out]);
+      if (!(await save())) { if (!(await theirs())) return; i--; continue; }
+      await removeMessages(deps, channel, later);
     }
-    const r = await deps.dc("POST", `/channels/${channel}/messages`, body, files);
+    let r = await deps.dc("POST", `/channels/${channel}/messages`, body, files);
+    if (files && arrived && (r.status === 0 || r.status >= 500)) {
+      const id = await arrived();
+      if (id === undefined) throw new LeftAsItIs(`couldn't tell whether the picture arrived (Discord said ${r.status})`);
+      if (id) r = { ok: true, status: 200, data: { id } };
+    }
     if (!r.ok || !r.data?.id) throw refused("post", r.status);
-    out[i] = String(r.data.id);
-    try { await save([...out]); } catch (e) {
+    const mine = String(r.data.id);
+    out[i] = mine;
+    let saved = false;
+    try { saved = await save(); } finally {
       // a post nobody remembers would be posted a second time: take it down
-      await removeMessages(deps, channel, [out[i]]);
-      throw e;
+      if (!saved) await removeMessages(deps, channel, [mine]);
     }
+    if (!saved) { if (!(await theirs())) return; i--; }
   }
   if (out.length > messages.length) {
-    const left = await removeMessages(deps, channel, out.slice(messages.length));
-    await save([...out.slice(0, messages.length), ...left]);
+    const extra = out.splice(messages.length);
+    out.push(...(await removeMessages(deps, channel, extra)));
+    await save(); // not saved: the next run finds them gone and drops them
   }
 }
 
@@ -216,16 +258,14 @@ async function step(deps: PostDeps, what: string, problems: string[], work: () =
   }
 }
 
-/** Runs `work` for a league that has the channels, one run at a time. null: no channels. Never throws. */
+/** Runs `work` for a league that has the channels. null: no channels. Never throws. It doesn't wait its turn: log lines and the admins'
+ *  queue posts go out at once (the site's routes have 60 s), and only the posts that are edited in place go through inTurn. */
 async function posting(leagueId: string, deps: PostDeps, what: string, work: (ctx: Ctx, problems: string[]) => Promise<void>): Promise<string[] | null> {
   const problems: string[] = [];
   try {
-    if (!(await deps.channels(leagueId))) return null;
-    await deps.serial(leagueId, async () => {
-      // read again: /redemptionchannels may have run while this waited
-      const ch = await deps.channels(leagueId);
-      if (ch) await work({ ...ch, db: deps.db(leagueId) }, problems);
-    });
+    const ch = await deps.channels(leagueId);
+    if (!ch) return null;
+    await work({ ...ch, db: deps.db(leagueId) }, problems);
   } catch (e) {
     const m = `${what}: ${(e as Error).message}`;
     problems.push(m);
@@ -234,21 +274,27 @@ async function posting(leagueId: string, deps: PostDeps, what: string, work: (ct
   return problems;
 }
 
-async function syncTracker(deps: PostDeps, ctx: Ctx, event: RedemptionEvent, posts: EventPosts): Promise<void> {
-  const [picks, uses] = await Promise.all([ctx.db.picks(event.id), ctx.db.uses(event.id)]);
-  const messages = splitMessages(trackerLines(event, picks, uses, deps.now())).map((content) => ({ content }));
-  await upsertMessages(deps, ctx.cfg.trackerChannelId, posts.tracker, messages, async (ids) => {
-    posts.tracker = ids;
-    await ctx.db.savePosts(event.id, posts);
+/** The info and tracker posts: one run at a time per league. */
+async function inTurn(leagueId: string, deps: PostDeps, work: (ctx: Ctx) => Promise<void>): Promise<void> {
+  await deps.serial(leagueId, async () => {
+    // read again: /redemptionchannels may have run while this waited
+    const ch = await deps.channels(leagueId);
+    if (ch) await work({ ...ch, db: deps.db(leagueId) });
   });
 }
 
+async function syncTracker(deps: PostDeps, ctx: Ctx, event: RedemptionEvent): Promise<void> {
+  const [picks, uses] = await Promise.all([ctx.db.picks(event.id), ctx.db.uses(event.id)]);
+  const messages = splitMessages(trackerLines(event, picks, uses, deps.now())).map((content) => ({ content }));
+  await upsertMessages(deps, ctx.cfg.trackerChannelId, storeFor(ctx.db, event.id, "tracker"), messages);
+}
+
 /** The tracker post of one event, when it is published. */
-async function refreshTracker(deps: PostDeps, ctx: Ctx, eventId: string, problems: string[]): Promise<void> {
-  await step(deps, "#redemption-tracker", problems, async () => {
+async function refreshTracker(deps: PostDeps, leagueId: string, eventId: string, problems: string[]): Promise<void> {
+  await step(deps, "#redemption-tracker", problems, () => inTurn(leagueId, deps, async (ctx) => {
     const event = await ctx.db.event(eventId);
-    if (event && isPublished(event)) await syncTracker(deps, ctx, event, await ctx.db.posts(eventId));
-  });
+    if (event && isPublished(event)) await syncTracker(deps, ctx, event);
+  }));
 }
 
 /** Takes down both posts, keeping the ids of any that wouldn't delete. */
@@ -256,64 +302,113 @@ async function takeDown(deps: PostDeps, cfg: RedemptionChannels, posts: EventPos
   return { info: await removeMessages(deps, cfg.infoChannelId, posts.info), tracker: await removeMessages(deps, cfg.trackerChannelId, posts.tracker) };
 }
 
-/** The info post: the picture with the link in the text (so it can be tapped); when the picture can't be drawn or isn't accepted, all of
- *  it in words. */
-async function syncInfo(deps: PostDeps, ctx: Ctx, leagueId: string, event: RedemptionEvent, posts: EventPosts): Promise<void> {
+/** The bot's own recent post with these words and this picture that no event has saved: an upload that arrived though Discord never said so.
+ *  undefined: the channel couldn't be read, so there's no telling. */
+async function findPost(deps: PostDeps, ctx: Ctx, channel: string, content: string, filename: string): Promise<string | null | undefined> {
+  try {
+    const [me, list] = await Promise.all([deps.dc("GET", "/users/@me"), deps.dc("GET", `/channels/${channel}/messages?limit=20`)]);
+    if (!me.ok || !list.ok || !Array.isArray(list.data)) return undefined;
+    const saved = new Set<string>();
+    for (const e of await ctx.db.events()) for (const id of (await ctx.db.posts(e.id)).info) saved.add(id);
+    const found = (list.data as { id: string; content?: string; author?: { id?: string }; attachments?: { filename?: string }[] }[])
+      .find((m) => m.author?.id === me.data.id && m.content === content && m.attachments?.some((a) => a.filename === filename) && !saved.has(m.id));
+    return found?.id ?? null;
+  } catch { return undefined; }
+}
+
+/** The info post: the picture with the link in the text (so it can be tapped); when the picture can't be drawn or is refused, all of it in
+ *  words. */
+async function syncInfo(deps: PostDeps, ctx: Ctx, leagueId: string, event: RedemptionEvent): Promise<void> {
   const storeOn = await deps.storeOn(leagueId), link = `${deps.base}/l/${ctx.slug}/redeem`;
-  const save = async (ids: string[]) => {
-    posts.info = ids;
-    await ctx.db.savePosts(event.id, posts);
-  };
+  const channel = ctx.cfg.infoChannelId, store = storeFor(ctx.db, event.id, "info");
   const picture = await deps.draw(event, { leagueName: ctx.name, storeOn }).catch(() => undefined);
   if (picture) {
+    const content = `🎁 **${plain(event.title)}**\nPick on the site: <${link}>`;
     try {
-      await upsertMessages(deps, ctx.cfg.infoChannelId, posts.info, [{ content: `🎁 **${plain(event.title)}**\nPick on the site: <${link}>`, files: [picture] }], save);
+      await upsertMessages(deps, channel, store, [{ content, files: [picture], arrived: () => findPost(deps, ctx, channel, content, picture.filename) }]);
       return;
-    } catch (e) { deps.log(`redemptions: the info picture didn't go up (${(e as Error).message}); posting it as text`); }
+    } catch (e) {
+      // Discord not answering says nothing against the picture: the next change or /redemptionupdate brings the post up to date
+      if (e instanceof LeftAsItIs) throw e;
+      deps.log(`redemptions: the info picture didn't go up (${(e as Error).message}); posting it as text`);
+    }
   }
-  const words = splitMessages(infoLines(event, { storeOn, link })).map((content) => ({ content }));
-  await upsertMessages(deps, ctx.cfg.infoChannelId, posts.info, words, save);
+  const words = splitMessages(infoLines(event, { storeOn, link })).map((text) => ({ content: text }));
+  await upsertMessages(deps, channel, store, words);
 }
 
 /** One event's info and tracker posts, brought in line with the database: posted or edited while it is published, removed when it isn't. */
 async function syncEvent(deps: PostDeps, ctx: Ctx, leagueId: string, eventId: string, problems: string[]): Promise<void> {
   const event = await ctx.db.event(eventId);
-  const posts = await ctx.db.posts(eventId);
   if (!event || !isPublished(event)) {
+    const posts = await ctx.db.posts(eventId);
     if (!posts.info.length && !posts.tracker.length) return;
-    await step(deps, "removing the posts", problems, async () => ctx.db.savePosts(eventId, await takeDown(deps, ctx.cfg, posts)));
+    await step(deps, "removing the posts", problems, async () => {
+      const left = await takeDown(deps, ctx.cfg, posts);
+      for (const key of ["info", "tracker"] as const) {
+        const now = (await ctx.db.posts(eventId))[key];
+        await ctx.db.savePosts(eventId, key, now.filter((id) => !posts[key].includes(id) || left[key].includes(id)), now);
+      }
+    });
     return;
   }
   const name = plain(event.title);
-  await step(deps, `#redemption-info (${name})`, problems, () => syncInfo(deps, ctx, leagueId, event, posts));
-  await step(deps, `#redemption-tracker (${name})`, problems, () => syncTracker(deps, ctx, event, posts));
+  await step(deps, `#redemption-info (${name})`, problems, () => syncInfo(deps, ctx, leagueId, event));
+  await step(deps, `#redemption-tracker (${name})`, problems, () => syncTracker(deps, ctx, event));
 }
 
 /** After an event was published, edited or put back to draft. */
 export async function postEvent(leagueId: string, eventId: string, deps: PostDeps = realPostDeps()): Promise<void> {
-  await posting(leagueId, deps, "posting the event", (ctx, problems) => syncEvent(deps, ctx, leagueId, eventId, problems));
+  await posting(leagueId, deps, "posting the event", (_ctx, problems) => inTurn(leagueId, deps, (ctx) => syncEvent(deps, ctx, leagueId, eventId, problems)));
 }
 
-export type LiveResult = { /** false: /redemptionchannels hasn't been run here. */ channels: boolean; /** Titles of the live events whose posts are up to date. */ posted: string[]; problems: string[] };
+export type LiveResult = {
+  /** false: /redemptionchannels hasn't been run here. */
+  channels: boolean;
+  /** Titles of the live events whose posts are up to date. */
+  posted: string[];
+  /** Posts for the admins that were missing and are up now; null: there is no admins' channel. */
+  queued: number | null;
+  problems: string[];
+};
 
-/** /redemptionupdate: every published event's posts, and any post left behind for an event that is a draft again. */
+/** /redemptionupdate: a post for the admins for every waiting use of a live event that has none (it was lost, or the use is older than the
+ *  channels), then every published event's posts, and any post left behind for an event that is a draft again. */
 export async function refreshLiveEvents(leagueId: string, deps: PostDeps = realPostDeps()): Promise<LiveResult> {
   const posted: string[] = [];
-  const problems = await posting(leagueId, deps, "refreshing the posts", async (ctx, found) => {
+  let queued: number | null = null;
+  const problems = await posting(leagueId, deps, "refreshing the posts", async (first, found) => {
     // oldest first, so new posts land in the order the events opened
-    for (const e of [...(await ctx.db.events())].reverse()) {
-      const before = found.length;
-      await step(deps, plain(e.title), found, () => syncEvent(deps, ctx, leagueId, e.id, found));
-      if (isPublished(e) && found.length === before) posted.push(e.title);
+    const events = [...(await first.db.events())].reverse();
+    if (first.cfg.queueChannelId) {
+      let sent = 0;
+      for (const e of events.filter(isPublished)) {
+        await step(deps, `the admins' queue (${plain(e.title)})`, found, async () => {
+          let failed = 0;
+          for (const messageId of await first.db.unqueued(e.id)) {
+            if (await queueUse(deps, first, leagueId, messageId)) sent++;
+            else failed++;
+          }
+          if (failed) throw new Error(`${failed} of the waiting uses couldn't be posted`);
+        });
+      }
+      queued = sent;
     }
+    await inTurn(leagueId, deps, async (ctx) => {
+      for (const e of events) {
+        const before = found.length;
+        await step(deps, plain(e.title), found, () => syncEvent(deps, ctx, leagueId, e.id, found));
+        if (isPublished(e) && found.length === before) posted.push(e.title);
+      }
+    });
   });
-  return { channels: problems != null, posted, problems: problems ?? [] };
+  return { channels: problems != null, posted, queued, problems: problems ?? [] };
 }
 
 /** After a draft was deleted: its row (and the post ids) are gone, so the caller read them first. */
 export async function removeEventPosts(leagueId: string, posts: EventPosts, deps: PostDeps = realPostDeps()): Promise<void> {
   if (!posts.info.length && !posts.tracker.length) return;
-  await posting(leagueId, deps, "removing a deleted event's posts", async (ctx) => { await takeDown(deps, ctx.cfg, posts); });
+  await posting(leagueId, deps, "removing a deleted event's posts", () => inTurn(leagueId, deps, async (ctx) => { await takeDown(deps, ctx.cfg, posts); }));
 }
 
 /** A line in #redemption-log. Returns the message's id. */
@@ -332,7 +427,7 @@ export async function postPick(leagueId: string, eventId: string, discordId: str
       if (!event || !isPublished(event) || !pick || !option || pick.logMessageId) return;
       await ctx.db.savePickLog(pick.id, await logLine(deps, ctx, `🎁 <@${discordId}> picked **${plain(option.label)}** in **${plain(event.title)}**.`));
     });
-    await refreshTracker(deps, ctx, eventId, problems);
+    await refreshTracker(deps, leagueId, eventId, problems);
   });
 }
 
@@ -347,7 +442,7 @@ export async function postPickCancelled(leagueId: string, redemptionId: string, 
       const option = event.options.find((o) => o.id === pick.optionId);
       await logLine(deps, ctx, `↩️ ${byWhom(by)} cancelled <@${pick.discordUserId}>'s pick of **${plain(option?.label ?? "an option")}** in **${plain(event.title)}**.`);
     });
-    await refreshTracker(deps, ctx, pick.eventId, problems);
+    await refreshTracker(deps, leagueId, pick.eventId, problems);
   });
 }
 
@@ -369,7 +464,18 @@ function queueDeps(deps: PostDeps, ctx: Ctx): QueueMsgDeps {
     ids: GRANT_QUEUE_IDS,
     what: "redemption queue",
     completedName: "#redemption-completed",
+    postFlagged: true,
   };
+}
+
+/** Posts the use for the admins (or edits its post). Posts don't take turns, so it can be applied or cancelled while its post goes up:
+ *  then the post is drawn again. false: it has no post and should have one. */
+async function queueUse(deps: PostDeps, ctx: Ctx, leagueId: string, messageId: string): Promise<boolean> {
+  const q = queueDeps(deps, ctx);
+  const sent = await refreshQueueMessage(leagueId, messageId, q);
+  const now = (await ctx.db.use(messageId))?.row;
+  if (sent && now?.queueMessageId && now.status !== "pending") await refreshQueueMessage(leagueId, messageId, q);
+  return sent || !now || Boolean(now.queueMessageId) || now.status !== "pending";
 }
 
 /** "**Item** on **Name** (QB): what was asked; ..." as the log says it. */
@@ -382,16 +488,18 @@ function useWords(view: ReturnType<typeof grantViewOf>, todo: boolean): string {
 export async function postUse(leagueId: string, messageId: string, deps: PostDeps = realPostDeps()): Promise<void> {
   await posting(leagueId, deps, "posting a use", async (ctx, problems) => {
     // never throws; logs its own failures
-    await refreshQueueMessage(leagueId, messageId, queueDeps(deps, ctx));
+    await queueUse(deps, ctx, leagueId, messageId);
     const use = await ctx.db.use(messageId);
     if (!use) return;
     await step(deps, "#redemption-log", problems, async () => {
       if (use.logMessageId) return;
       const v = grantViewOf(use.row);
       const note = v.note ? `\n> ${plain(v.note)}` : "";
-      await ctx.db.saveUseId(messageId, "log", await logLine(deps, ctx, `🧾 <@${v.discordUserId}> used ${useWords(v, true)}${note}`));
+      const line = await logLine(deps, ctx, `🧾 <@${v.discordUserId}> used ${useWords(v, true)}${note}`);
+      // the use already has a line (two runs at once): one is enough
+      if ((await ctx.db.saveUseId(messageId, "log", line)) === "taken") await removeMessages(deps, ctx.cfg.logChannelId, [line]);
     });
-    await refreshTracker(deps, ctx, use.eventId, problems);
+    await refreshTracker(deps, leagueId, use.eventId, problems);
   });
 }
 
@@ -414,6 +522,6 @@ export async function postUseCancelled(leagueId: string, messageId: string, deps
       const v = grantViewOf(use.row);
       await logLine(deps, ctx, `↩️ ${byWhom(v.by)} cancelled <@${v.discordUserId}>'s use of ${useWords(v, false)}${v.reason ? `: ${plain(v.reason)}` : ""}. The item is theirs again.`);
     });
-    await refreshTracker(deps, ctx, use.eventId, problems);
+    await refreshTracker(deps, leagueId, use.eventId, problems);
   });
 }

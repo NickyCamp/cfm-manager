@@ -252,7 +252,9 @@ export type PostDb = {
   events(): Promise<RedemptionEvent[]>;
   event(eventId: string): Promise<RedemptionEvent | null>;
   posts(eventId: string): Promise<EventPosts>;
-  savePosts(eventId: string, posts: EventPosts): Promise<void>;
+  /** Saves one of the two lists, leaving the other as it is saved now. false (nothing written): the list is no longer `was` (another run
+   *  saved it), or the event is gone. */
+  savePosts(eventId: string, key: keyof EventPosts, ids: string[], was: readonly string[]): Promise<boolean>;
   /** The event's picks, cancelled ones included, oldest first. */
   picks(eventId: string): Promise<Redemption[]>;
   uses(eventId: string): Promise<GrantUse[]>;
@@ -260,6 +262,8 @@ export type PostDb = {
   activePick(eventId: string, discordId: string): Promise<PostPick | null>;
   savePickLog(redemptionId: string, messageId: string): Promise<void>;
   use(messageId: string): Promise<PostUse | null>;
+  /** The event's waiting uses (flagged ones too) with no post for the admins yet, oldest first. */
+  unqueued(eventId: string): Promise<string[]>;
   /** Saved once, never over another message ("taken": a second post, which the caller deletes). */
   saveUseId(messageId: string, which: keyof typeof USE_ID_COLUMN, discordMessageId: string): Promise<"saved" | "taken" | "error">;
 };
@@ -281,9 +285,22 @@ export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmi
       if (error) return unavailable("the event's posts", error);
       return postsOf((data as Row | null)?.info_message_ids);
     },
-    async savePosts(eventId, posts) {
-      const { error } = await client().from("redemption_events").update({ info_message_ids: posts }).eq("league_id", leagueId).eq("id", eventId);
-      if (error) return unavailable("saving the event's posts", error);
+    async savePosts(eventId, key, ids, was) {
+      const what = "saving the event's posts";
+      // the write is guarded by what was just read, so a save in between is read again; the last try is a plain write
+      for (const guarded of [true, true, true, false]) {
+        const { data, error } = await client().from("redemption_events").select("info_message_ids").eq("league_id", leagueId).eq("id", eventId).maybeSingle();
+        if (error) return unavailable(what, error);
+        if (!data) return false; // the event was deleted
+        const old = (data as Row).info_message_ids ?? null, now = postsOf(old);
+        if (now[key].join() !== was.join()) return false;
+        let q = client().from("redemption_events").update({ info_message_ids: { ...now, [key]: ids } }).eq("league_id", leagueId).eq("id", eventId);
+        if (guarded) q = old === null ? q.is("info_message_ids", null) : q.eq("info_message_ids", JSON.stringify(old));
+        const done = await q.select("id");
+        if (!done.error && done.data?.length) return true;
+        if (done.error && !guarded) return unavailable(what, done.error);
+      }
+      return false;
     },
     async picks(eventId) {
       const rows = await allRows("the event's picks", (from, to) => client().from("redemptions").select(REDEMPTION_COLS)
@@ -316,6 +333,12 @@ export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmi
       if (!data) return null;
       const r = data as unknown as Row;
       return { row: rowOf(r), eventId: String(r.event_id), logMessageId: r.log_message_id == null ? null : String(r.log_message_id) };
+    },
+    async unqueued(eventId) {
+      const rows = await allRows("the uses waiting to be posted", (from, to) => client().from("redemption_uses").select("message_id")
+        .eq("league_id", leagueId).eq("event_id", eventId).eq("status", "pending").is("queue_message_id", null)
+        .order("used_at").order("message_id").range(from, to));
+      return rows.map((r) => String(r.message_id));
     },
     async saveUseId(messageId, which, discordMessageId) {
       const col = USE_ID_COLUMN[which];

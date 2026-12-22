@@ -55,17 +55,13 @@ async function setUp(leagueId: string, guildId: string, here: RedemptionChannels
   const stop = (what: string, r: { status: number; data: Record<string, unknown> }) =>
     `I couldn't ${what}: ${r.status === 403 ? "the bot needs the Manage Channels permission in this server" : `Discord said ${r.status}${r.data?.message ? ` (${String(r.data.message)})` : ""}`}. Nothing else was changed${done.length ? ` (already done: ${done.join("; ")})` : ""}.`;
 
-  // the category: by name, any case; the one that already holds our channels wins when there are several
+  // the category: the saved one whatever it is called now; else by name, any case (the one that already holds our channels wins when there
+  // are several). It is only made when a channel has to be.
   const ours = new Set(CHANNELS.map((c) => here?.[c.key]).filter(Boolean));
-  const cats = chans.filter((c) => c.type === 4 && c.name.toLowerCase() === REDEMPTION_CATEGORY_NAME.toLowerCase());
-  let categoryId = (cats.find((c) => text.some((t) => t.parent_id === c.id && ours.has(t.id))) || cats[0])?.id;
-  const categoryMade = !categoryId;
-  if (!categoryId) {
-    const r = await deps.dc("POST", `/guilds/${guildId}/channels`, { name: REDEMPTION_CATEGORY_NAME, type: 4 });
-    if (!r.ok) return stop(`make the ${REDEMPTION_CATEGORY_NAME} category`, r);
-    categoryId = String(r.data.id);
-    done.push(`made the ${REDEMPTION_CATEGORY_NAME} category`);
-  }
+  const cats = chans.filter((c) => c.type === 4);
+  const named = cats.filter((c) => c.name.toLowerCase() === REDEMPTION_CATEGORY_NAME.toLowerCase());
+  let categoryId = (cats.find((c) => c.id === here?.categoryId) || named.find((c) => text.some((t) => t.parent_id === c.id && ours.has(t.id))) || named[0])?.id;
+  let categoryMade = false;
 
   // a channel we made (its id is saved) is ours and is locked again; one only found by name in the category may be someone's own: it is
   // used with its permissions left as they are
@@ -82,12 +78,19 @@ async function setUp(leagueId: string, guildId: string, here: RedemptionChannels
       ids[ch.key] = saved.id;
       continue;
     }
-    const found = text.find((c) => c.name === ch.name && c.parent_id === categoryId);
+    const found = categoryId ? text.find((c) => c.name === ch.name && c.parent_id === categoryId) : undefined;
     if (found) {
       adoptedIds.add(found.id);
       adopted.push(`<#${found.id}>`);
       ids[ch.key] = found.id;
       continue;
+    }
+    if (!categoryId) {
+      const r = await deps.dc("POST", `/guilds/${guildId}/channels`, { name: REDEMPTION_CATEGORY_NAME, type: 4 });
+      if (!r.ok) return stop(`make the ${REDEMPTION_CATEGORY_NAME} category`, r);
+      categoryId = String(r.data.id);
+      categoryMade = true;
+      done.push(`made the ${REDEMPTION_CATEGORY_NAME} category`);
     }
     const body = { name: ch.name, type: 0, parent_id: categoryId, topic: ch.topic };
     const lock = await deps.lock(guildId);
@@ -103,7 +106,7 @@ async function setUp(leagueId: string, guildId: string, here: RedemptionChannels
   // the admins' channel is theirs: found, never made, moved or locked
   const queue = findQueueChannel(text, here?.queueChannelId, REDEMPTION_QUEUE_NAMES);
   const cfg: RedemptionChannels = {
-    guildId, categoryId, ...ids,
+    guildId, ...(categoryId ? { categoryId } : {}), ...ids,
     ...(queue ? { queueChannelId: queue.id } : {}),
     ...(adoptedIds.size ? { adoptedChannelIds: [...adoptedIds].filter((id) => Object.values(ids).includes(id)) } : {}),
   };
@@ -112,7 +115,7 @@ async function setUp(leagueId: string, guildId: string, here: RedemptionChannels
 
   return [
     "The Redemption channels are set up. Nothing about any event was posted.",
-    `Redemption category: <#${categoryId}> (${categoryMade ? "made" : "already there"}).`,
+    categoryId ? `Redemption category: <#${categoryId}> (${categoryMade ? "made" : "already there"}).` : "",
     `<#${ids.infoChannelId}> (what can be redeemed), <#${ids.logChannelId}>, <#${ids.trackerChannelId}> and <#${ids.completedChannelId}>.`,
     made.length ? `Made ${made.join(", ")}: everyone can read, only the bot posts.` : "",
     adopted.length ? `Using existing ${adopted.join(", ")} (found by name); permissions left as they are, so check that everyone can read them and only the bot posts.` : "",

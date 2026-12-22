@@ -100,6 +100,8 @@ export type QueueMsgDeps = {
   ids?: QueueIds;
   what?: string;
   completedName?: string;
+  /** Post a waiting use that is flagged for an admin too (it shows why, with no buttons), not only one that can be applied. */
+  postFlagged?: boolean;
 };
 
 const realDeps = (): QueueMsgDeps => ({
@@ -164,7 +166,7 @@ export async function refreshQueueMessage(leagueId: string, messageId: string, d
       if (!r.ok) deps.log(`${deps.what ?? "store queue"}: couldn't edit the queue post of use ${row.requestId} (Discord said ${r.status})`);
       return r.ok;
     }
-    if (row.status !== "pending" || row.needsReview) return false; // nothing waiting: nothing to post
+    if (row.status !== "pending" || (row.needsReview && !deps.postFlagged)) return false; // nothing waiting: nothing to post
     const r = await deps.post(channel, body);
     if (!r.ok || !r.id) { deps.log(`${deps.what ?? "store queue"}: couldn't post use ${row.requestId} in the queue channel (Discord said ${r.status})`); return false; }
     const saved = await saveNewPost(deps, leagueId, messageId, channel, r.id, "queue", "queue");

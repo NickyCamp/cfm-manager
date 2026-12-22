@@ -3,10 +3,11 @@
 // its channels and messages. No network, no database; every id and name is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { NOT_ADMIN } from "../src/lib/discord/admin";
 import { redemptionChannelsCmd, type SetupDeps } from "../src/lib/discord/redemptionChannels";
 import { grantQueueEnv, redemptionEventChoices, redemptionUpdateCmd, type TapDeps, type UpdateDeps } from "../src/lib/discord/redemptionCommands";
-import { channelsOf, GRANT_QUEUE_IDS, postEvent, refreshLiveEvents, splitMessages, type PostDeps } from "../src/lib/discord/redemptionTracker";
+import { channelsOf, GRANT_QUEUE_IDS, postEvent, realPostDeps, refreshLiveEvents, splitMessages, type PostDeps } from "../src/lib/discord/redemptionTracker";
 import { queueCancelGate, queueTap } from "../src/lib/discord/storeQueue";
 import { COMMANDS } from "../src/lib/discord/commands";
 import type { LinkedLeague } from "../src/lib/discord/links";
@@ -57,7 +58,7 @@ function fakeClient(tables: Record<string, Row[]>) {
       insert: (row: Row) => { added = row; return q; },
       update: (patch: Row) => { change = patch; return q; },
       delete: () => { removing = true; return q; },
-      eq: (col: string, v: unknown) => { tests.push((r) => r[col] === v); return q; },
+      eq: (col: string, v: unknown) => { tests.push((r) => (r[col] && typeof r[col] === "object" ? isDeepStrictEqual(r[col], JSON.parse(String(v))) : r[col] === v)); return q; },
       is: (col: string, v: unknown) => { tests.push((r) => (r[col] ?? null) === v); return q; },
       in: (col: string, list: unknown[]) => { tests.push((r) => list.includes(r[col])); return q; },
       not: (col: string) => { tests.push((r) => r[col] != null); return q; },
@@ -107,8 +108,9 @@ function fakeDiscord(start: Chan[] = []) {
   const messages = new Map<string, Msg>();
   const calls: Call[] = [];
   let next = 7000000000000;
-  const down = { on: false, uploads: false };
-  const reply = (status: number, data: Row = {}) => ({ ok: status < 300, status, data });
+  /** uploads: refused. unanswered: a new picture gets no answer, having arrived or not. edits: the status an edit of a picture gets. */
+  const down = { on: false, uploads: false, unanswered: null as "arrived" | "lost" | null, edits: 0, reading: false };
+  const reply = (status: number, data: unknown = {}) => ({ ok: status >= 200 && status < 300, status, data: data as Row });
   const dc = async (method: string, path: string, body?: unknown, files?: { filename: string }[]) => {
     const b = body as Row | undefined;
     calls.push({ method, path, body: b });
@@ -119,13 +121,27 @@ function fakeDiscord(start: Chan[] = []) {
       chans.push(c);
       return reply(200, { id: c.id });
     }
+    if (path === "/users/@me") return reply(200, { id: BOT });
+    const list = /^\/channels\/([^/]+)\/messages\?limit=\d+$/.exec(path);
+    if (list) {
+      if (down.reading) return reply(403);
+      return reply(200, [...messages].filter(([, x]) => x.channel === list[1]).reverse()
+        .map(([id, x]) => ({ id, content: x.content, author: { id: BOT }, attachments: x.files.map((filename) => ({ filename })) })));
+    }
     const m = /^\/channels\/([^/]+)\/messages(?:\/([^/]+))?$/.exec(path);
     if (m) {
       const [, channel, id] = m;
       if (files?.length && down.uploads) return reply(403, { code: 50013 });
       const sent = files?.map((f) => f.filename);
-      if (method === "POST") { const made = String(++next); messages.set(made, { ...(b as Omit<Msg, "channel" | "files">), channel, files: sent ?? [] }); return reply(200, { id: made }); }
+      if (method === "POST") {
+        const unanswered = sent ? down.unanswered : null;
+        if (unanswered === "lost") return reply(0);
+        const made = String(++next);
+        messages.set(made, { ...(b as Omit<Msg, "channel" | "files">), channel, files: sent ?? [] });
+        return unanswered ? reply(0) : reply(200, { id: made });
+      }
       if (messages.get(id)?.channel !== channel) return reply(404);
+      if (method === "PATCH" && sent && down.edits) return reply(down.edits);
       if (method === "DELETE") messages.delete(id);
       else messages.set(id, { ...messages.get(id)!, ...(b as Partial<Msg>), ...(sent ? { files: sent } : b && "attachments" in b ? { files: [] } : {}) });
       return reply(200);
@@ -496,4 +512,159 @@ test("the tracker splits over 2,000 characters, is edited in place, and drops th
   w.tables.redemptions.splice(1);
   await afterEventChanged({ leagueId: LEAGUE, eventId: EVENT }, w.deps);
   assert.equal(w.only("C-track").id, ids[0]);
+});
+
+// ---------- the admins' queue: nothing waits its turn, and what was lost is posted ----------
+
+test("the log line and the queue post don't wait for the posting lock", async () => {
+  const w = world();
+  await w.publish();
+  const pickId = await w.pick();
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  w.tables.redemption_uses.push(grantRow(1, pickId));
+  const run = afterGrantUse({ leagueId: LEAGUE, messageId: `grant:${rid(1)}` }, { ...w.deps, serial: async (_l, work) => { await held; return work(); } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(w.discord.inChannel("C-queue").length, 1);
+  assert.match(w.discord.inChannel("C-log").at(-1)!.content, /used \*\*Steroid\*\*/);
+  assert.match(w.only("C-track").content, /Steroid: 0 used, 2 left/, "the tracker takes its turn");
+  release();
+  await run;
+  assert.match(w.only("C-track").content, /Steroid: 1 used, 1 left/);
+});
+
+test("/redemptionupdate posts each missing queue post once, flagged ones too, and skips uses that have one", async () => {
+  const w = world();
+  await w.publish();
+  const pickId = await w.pick();
+  const had = await w.use(1, pickId);
+  const before = had.queue_message_id;
+  w.tables.redemption_uses.push(
+    grantRow(2, pickId), // its post was lost
+    grantRow(3, pickId, { needs_review: true, review_note: "check this one" }),
+    grantRow(4, pickId, { status: "applied", applied_by: ADMIN, applied_at: NOW.toISOString() }),
+    grantRow(5, pickId, { status: "cancelled" }),
+  );
+  assert.match(await redemptionUpdateCmd(LEAGUE, { by: ADMIN }, w.update), /Admins' queue: posted 2 missing posts\./);
+  const posts = w.discord.inChannel("C-queue");
+  assert.equal(posts.length, 3);
+  const of = (n: number) => w.tables.redemption_uses.find((u) => u.message_id === `grant:${rid(n)}`)!;
+  assert.equal(of(1).queue_message_id, before);
+  assert.deepEqual(buttons(w.discord.messages.get(String(of(2).queue_message_id))!), [`rqa|${rid(2)}`, `rqc|${rid(2)}`]);
+  const flagged = w.discord.messages.get(String(of(3).queue_message_id))!;
+  assert.match(flagged.content, /Needs an admin check first/);
+  assert.deepEqual(buttons(flagged), []);
+  assert.deepEqual([of(4).queue_message_id, of(5).queue_message_id], [null, null]);
+
+  assert.match(await redemptionUpdateCmd(LEAGUE, { by: ADMIN }, w.update), /posted 0/);
+  assert.equal(w.discord.inChannel("C-queue").length, 3);
+});
+
+// ---------- runs that overlap ----------
+
+const saved = (w: ReturnType<typeof world>) => w.tables.redemption_events[0].info_message_ids as { info: string[]; tracker: string[] };
+
+test("saving one list of post ids never writes over the other, even at the same moment", async () => {
+  const w = world();
+  const posts = redemptionPostDb(LEAGUE, w.client);
+  assert.deepEqual(await Promise.all([posts.savePosts(EVENT, "info", ["1"], []), posts.savePosts(EVENT, "tracker", ["2"], [])]), [true, true]);
+  assert.deepEqual(saved(w), { info: ["1"], tracker: ["2"] });
+  await Promise.all([posts.savePosts(EVENT, "tracker", ["3"], ["2"]), posts.savePosts(EVENT, "info", ["4"], ["1"])]);
+  assert.deepEqual(saved(w), { info: ["4"], tracker: ["3"] });
+  // a list another run has saved since is not written over
+  assert.equal(await posts.savePosts(EVENT, "info", ["5"], ["1"]), false);
+  assert.deepEqual(saved(w), { info: ["4"], tracker: ["3"] });
+});
+
+test("two runs posting the same event at once leave one post of each, and it is the saved one", async () => {
+  const w = world({ events: [eventRow({ published_at: NOW.toISOString() })] });
+  await Promise.all([postEvent(LEAGUE, EVENT, w.deps), postEvent(LEAGUE, EVENT, w.deps)]);
+  assert.deepEqual(saved(w), { info: [w.only("C-info").id], tracker: [w.only("C-track").id] });
+  // both found deleted by hand
+  w.discord.messages.clear();
+  await Promise.all([postEvent(LEAGUE, EVENT, w.deps), postEvent(LEAGUE, EVENT, w.deps)]);
+  assert.deepEqual(saved(w), { info: [w.only("C-info").id], tracker: [w.only("C-track").id] });
+});
+
+// ---------- the category ----------
+
+test("/redemptionchannels keeps using a renamed category and never makes a second one", async () => {
+  const s = setup(SERVER);
+  await s.run();
+  const cfg = () => s.lg.settings.redemption as RedemptionChannels;
+  const categoryId = cfg().categoryId!;
+  s.discord.chans.find((c) => c.id === categoryId)!.name = "🎁 Holiday";
+  let mark = s.discord.mark();
+  assert.match(await s.run(), /already there/);
+  assert.equal(s.discord.calls.slice(mark).filter((c) => c.method === "POST").length, 0);
+
+  s.discord.chans.splice(s.discord.chans.findIndex((c) => c.id === cfg().logChannelId), 1);
+  mark = s.discord.mark();
+  await s.run();
+  const made = s.discord.calls.slice(mark).filter((c) => c.method === "POST");
+  assert.deepEqual(made.map((c) => [c.body!.name, c.body!.parent_id]), [["redemption-log", categoryId]]);
+  assert.equal(cfg().categoryId, categoryId);
+
+  // the category itself deleted: its channels are still there, so none is made until a channel is missing
+  s.discord.chans.splice(s.discord.chans.findIndex((c) => c.id === categoryId), 1);
+  mark = s.discord.mark();
+  await s.run();
+  assert.equal(s.discord.calls.slice(mark).filter((c) => c.method === "POST").length, 0);
+  assert.equal(cfg().categoryId, undefined);
+});
+
+// ---------- pictures Discord doesn't answer about ----------
+
+test("an unanswered upload that did arrive is found and kept, not posted again", async () => {
+  const w = world();
+  w.discord.down.unanswered = "arrived";
+  await w.publish();
+  const info = w.only("C-info");
+  assert.deepEqual(info.files, ["redemption.png"]);
+  assert.deepEqual(saved(w).info, [info.id]);
+});
+
+test("an unanswered upload that didn't arrive goes out as text; one that can't be looked for is left", async () => {
+  const w = world();
+  w.discord.down.unanswered = "lost";
+  await w.publish();
+  assert.deepEqual(w.only("C-info").files, []);
+  assert.match(w.only("C-info").content, /2 × Steroid/);
+
+  const v = world();
+  v.discord.down.unanswered = "arrived";
+  v.discord.down.reading = true;
+  await v.publish();
+  assert.equal(v.discord.inChannel("C-info").length, 1, "no words beside a picture that may be there");
+  assert.match(v.logs.join("\n"), /couldn't tell whether the picture arrived/);
+});
+
+test("Discord failing for the moment on an edit leaves the picture there is", async () => {
+  const w = world();
+  await w.publish();
+  const info = w.only("C-info");
+  for (const status of [500, 429, 0 as number]) {
+    w.discord.down.edits = status || 503;
+    const reply = await redemptionUpdateCmd(LEAGUE, { by: ADMIN }, w.update);
+    assert.match(reply, /left as it was/);
+    assert.deepEqual(w.only("C-info"), info);
+    assert.doesNotMatch(reply, /up to date/);
+  }
+});
+
+test("pictures are sent through dcWithFiles: no answer is status 0, with no resend of its own", async () => {
+  const realFetch = globalThis.fetch, token = process.env.DISCORD_BOT_TOKEN, error = console.error;
+  let sends = 0;
+  process.env.DISCORD_BOT_TOKEN = "test-token";
+  globalThis.fetch = (async () => { sends++; throw new Error("timed out"); }) as typeof fetch;
+  console.error = () => {};
+  try {
+    const r = await realPostDeps().dc("POST", "/channels/1/messages", { content: "x" }, [{ data: Buffer.alloc(1), filename: "redemption.png", contentType: "image/png" }]);
+    assert.deepEqual([r.ok, r.status, sends], [false, 0, 1]);
+  } finally {
+    globalThis.fetch = realFetch;
+    console.error = error;
+    if (token === undefined) delete process.env.DISCORD_BOT_TOKEN;
+    else process.env.DISCORD_BOT_TOKEN = token;
+  }
 });

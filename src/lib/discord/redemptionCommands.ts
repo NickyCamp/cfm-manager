@@ -52,6 +52,7 @@ export async function redemptionUpdateCmd(leagueId: string, input: { eventId?: s
   else {
     if (r.posted.length) lines.push(`#redemption-info and #redemption-tracker are up to date for ${r.posted.map((t) => `**${t}**`).join(", ")}.`);
     else if (!r.problems.length) lines.push("No events are live, so there was nothing to post. A draft is only published when you pick it with `event:`.");
+    if (r.queued != null) lines.push(r.queued ? `Admins' queue: posted ${r.queued} missing ${r.queued === 1 ? "post" : "posts"}.` : "Admins' queue: posted 0, no missing posts.");
     if (r.problems.length) lines.push(...r.problems.slice(0, 10).map((p) => `⚠️ ${p}`));
   }
   return lines.join("\n");
