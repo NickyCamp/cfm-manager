@@ -1785,7 +1785,7 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 @media (pointer: coarse) { .rules-toc-list a { min-height: 48px; } }
 .rules-jump { display: none; }
 .rules-main { min-width: 0; }
-.rules-main [data-rules-section], .rules-group > h3 { scroll-margin-top: calc(var(--head-h, 61px) + 12px); }
+.rules-main [data-rules-section], .rules-group > h3, .rules-alias { scroll-margin-top: calc(var(--head-h, 61px) + 12px); }
 .rules-count { margin: 0; }
 .rules-count:not(:empty) { margin-bottom: 12px; }
 .rules-glance h3, .rules-group > h3 { font-size: 1.7rem; }
@@ -1795,9 +1795,13 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .rules-glance .tile-value.long { font-size: min(2.15rem, 18cqi); }
 .rules-group { margin-top: 32px; }
 .rules-main section.rules-card { margin-bottom: 16px; }
-.rules-card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; }
-.league-page .panel .rules-card-head h4 { margin: 0; font-size: 1.3rem; overflow-wrap: anywhere; }
-.rules-card-head .tag { margin: 0; }
+.rules-main section.rules-card { position: relative; }
+.rules-alias { position: absolute; top: 0; }
+.league-page .panel.rules-card h4 { margin: 0 0 8px; font-size: 1.3rem; overflow-wrap: anywhere; }
+/* the rules the site checks, set apart from the league's written ones under them */
+.rules-checks { border: 1px solid var(--line); border-radius: var(--radius-control); padding: 12px 14px; margin: 0 0 12px; }
+.rules-checks > .tag { margin: 0; }
+.rules-checks > :last-child, .rules-checks > .rules-text:last-child > :last-child { margin-bottom: 0; }
 .rules-card h5 { font: 700 1.02rem var(--display); margin: 16px 0 8px; }
 .rules-card h5 .muted { font: 400 0.85rem var(--text); margin-left: 4px; }
 .rules-text { max-width: 72ch; overflow-wrap: anywhere; }
@@ -1881,11 +1885,12 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
   .rules-jump[open] summary::after { content: "▴"; }
   .rules-jump nav { position: absolute; right: 0; top: calc(100% + 4px); width: min(340px, calc(100vw - 2 * var(--gutter))); max-height: 65vh; overflow-y: auto; overscroll-behavior: contain; padding: 4px 8px 8px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-panel); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45); }
   .rules-jump .rules-toc-list a { min-height: 48px; font-size: 1rem; }
-  .rules-main [data-rules-section], .rules-group > h3 { scroll-margin-top: calc(var(--head-h, 61px) + 76px); }
+  .rules-main [data-rules-section], .rules-group > h3, .rules-alias { scroll-margin-top: calc(var(--head-h, 61px) + 76px); }
 }
 @media (max-width: 759px) {
   .rules-glance .stat-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rules-main section.panel { padding: 16px; }
+  .rules-checks { padding: 10px; }
   .rules-store li { grid-template-columns: minmax(0, 1fr) auto; }
   .rules-store li > span:nth-child(n + 3) { grid-column: 1 / -1; }
 }

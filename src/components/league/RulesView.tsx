@@ -5,7 +5,8 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type SyntheticEvent } from "react";
 import { searchGroups, searchWords } from "@/lib/league/rulesSearch";
 import { TIMELINE } from "@/lib/league/ruleTimeline";
-import { type Chip, type Lane, type Move, type RulesView as View, type ViewGroup, type ViewSection } from "@/lib/league/rulesView";
+import { type CapTable, type Checks, type Chip, type Lane, type Move, type RulesView as View, type ViewGroup, type ViewSection } from "@/lib/league/rulesView";
+import type { RulesBlock } from "@/lib/league/rulesText";
 
 const TIMELINE_ID = "season-timeline";
 
@@ -140,47 +141,67 @@ function Moves({ moves }: { moves: Move[] }) {
   );
 }
 
-function Section({ s }: { s: ViewSection }) {
-  const empty = !(s.blocks.length || s.banned || s.limited || s.moves || s.caps || s.manual || s.store || s.storeNote);
+function Caps({ caps }: { caps: CapTable }) {
   return (
-    <section className="panel rules-card" id={s.id} data-rules-section>
-      <div className="rules-card-head">
-        <h4>{s.title}</h4>
-        {s.tagged && <span className="tag">Checked by the site</span>}
-      </div>
-      {s.banned && <Chips title="Banned" chips={s.banned} className="banned" />}
-      {s.limited && <Chips title="Limited" hint="one of each per team, unless marked" chips={s.limited} className="limited" />}
-      {s.moves && <Moves moves={s.moves} />}
-      {s.caps && (
-        <table className="tbl rules-caps">
-          <caption>{s.caps.title}</caption>
-          {s.caps.players.length > 0 && (
-            <>
-              <thead><tr><th scope="col">Per player in one game</th><th scope="col" className="num">Most</th></tr></thead>
-              <tbody>{s.caps.players.map((r) => <tr key={r.label}><th scope="row">{r.label}</th><td className="num">{r.max.toLocaleString("en-US")}</td></tr>)}</tbody>
-            </>
-          )}
-          {s.caps.points !== undefined && (
-            <tbody>
-              <tr className="rules-caps-team"><th scope="rowgroup" colSpan={2}>For the whole team in one game</th></tr>
-              <tr><th scope="row">Points a user&apos;s team scores</th><td className="num">{s.caps.points}</td></tr>
-            </tbody>
-          )}
-        </table>
+    <table className="tbl rules-caps">
+      <caption>{caps.title}</caption>
+      {caps.players.length > 0 && (
+        <>
+          <thead><tr><th scope="col">Per player in one game</th><th scope="col" className="num">Most</th></tr></thead>
+          <tbody>{caps.players.map((r) => <tr key={r.label}><th scope="row">{r.label}</th><td className="num">{r.max.toLocaleString("en-US")}</td></tr>)}</tbody>
+        </>
       )}
-      {s.blocks.length > 0 && (
-        <div className="rules-text">
-          {s.blocks.map((b, j) => (b.list
-            ? <ul key={j}>{b.lines.map((l, k) => <li key={k}>{l}</li>)}</ul>
-            : <p key={j}>{b.lines.join("\n")}</p>))}
+      {caps.points !== undefined && (
+        <tbody>
+          <tr className="rules-caps-team"><th scope="rowgroup" colSpan={2}>For the whole team in one game</th></tr>
+          <tr><th scope="row">Points a user&apos;s team scores</th><td className="num">{caps.points}</td></tr>
+        </tbody>
+      )}
+    </table>
+  );
+}
+
+const Text = ({ blocks }: { blocks: RulesBlock[] }) => blocks.length > 0 && (
+  <div className="rules-text">
+    {blocks.map((b, j) => (b.list
+      ? <ul key={j}>{b.lines.map((l, k) => <li key={k}>{l}</li>)}</ul>
+      : <p key={j}>{b.lines.join("\n")}</p>))}
+  </div>
+);
+
+/** The rules from the settings: boxed and tagged where the site checks them, the league's unchecked lines after. */
+function Checked({ c }: { c: Checks }) {
+  const boxed = c.banned || c.limited || c.moves || c.caps || c.blocks.length > 0;
+  return (
+    <>
+      {boxed && (
+        <div className={c.tagged ? "rules-checks" : undefined}>
+          {c.tagged && <span className="tag">Checked by the site</span>}
+          {c.banned && <Chips title="Banned" chips={c.banned} className="banned" />}
+          {c.limited && <Chips title="Limited" hint="one of each per team, unless marked" chips={c.limited} className="limited" />}
+          {c.moves && <Moves moves={c.moves} />}
+          {c.caps && <Caps caps={c.caps} />}
+          <Text blocks={c.blocks} />
         </div>
       )}
-      {s.manual && (
+      {c.manual && (
         <div className="rules-text">
           <h5>Not checked by the site</h5>
-          <ul>{s.manual.map((l, i) => <li key={i}>{l}</li>)}</ul>
+          <ul>{c.manual.map((l, i) => <li key={i}>{l}</li>)}</ul>
         </div>
       )}
+    </>
+  );
+}
+
+function Section({ s }: { s: ViewSection }) {
+  const empty = !(s.checks || s.blocks.length || s.store || s.storeNote);
+  return (
+    <section className="panel rules-card" id={s.id} data-rules-section>
+      {s.aliases?.map((id) => <span key={id} id={id} className="rules-alias" />)}
+      <h4>{s.title}</h4>
+      {s.checks && <Checked c={s.checks} />}
+      <Text blocks={s.blocks} />
       {s.store && (
         <ul className="rules-store" aria-label="Store items">
           {s.store.map((i, k) => (

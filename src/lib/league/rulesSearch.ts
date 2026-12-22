@@ -1,7 +1,7 @@
 // The Rules page's search: what's left of each section for the words typed. Pure and small: it runs in the browser.
 
 import type { RulesBlock } from "./rulesText";
-import type { CapTable, Chip, Move, ViewGroup, ViewSection } from "./rulesView";
+import type { CapTable, Checks, Chip, Move, ViewGroup, ViewSection } from "./rulesView";
 
 export const searchWords = (query: string) => query.toLowerCase().split(/\s+/).filter(Boolean);
 
@@ -42,22 +42,32 @@ function capsWith(caps: CapTable | undefined, words: string[]): CapTable | undef
   return players.length || points !== undefined ? { title: caps.title, players, ...(points === undefined ? {} : { points }) } : undefined;
 }
 
+/** The rules from the settings with only what matches. A title /rules has them under keeps them all. */
+function checksWith(c: Checks | undefined, words: string[]): Checks | undefined {
+  if (!c || c.from.some((title) => has(title, words))) return c;
+  const out: Checks = {
+    ...c,
+    blocks: blocksWith(c.blocks, words),
+    banned: chipsWith("banned abilities", c.banned, words),
+    limited: chipsWith("limited abilities, one of each per team unless marked", c.limited, words),
+    moves: some(c.moves?.filter((m) => has(moveText(m), words))),
+    caps: capsWith(c.caps, words),
+    manual: some(c.manual?.filter((l) => has(`not checked by the site: ${l}`, words))),
+  };
+  return out.blocks.length || out.banned || out.limited || out.moves || out.caps || out.manual ? out : undefined;
+}
+
 /** The section with only what matches, or null if nothing does. A matching title keeps the whole section. */
 export function searchSection(s: ViewSection, words: string[]): ViewSection | null {
   if (!words.length || has(s.title, words)) return s;
   const out: ViewSection = {
     ...s,
+    checks: checksWith(s.checks, words),
     blocks: blocksWith(s.blocks, words),
-    banned: chipsWith("banned abilities", s.banned, words),
-    limited: chipsWith("limited abilities, one of each per team unless marked", s.limited, words),
-    moves: some(s.moves?.filter((m) => has(moveText(m), words))),
-    caps: capsWith(s.caps, words),
-    manual: some(s.manual?.filter((l) => has(`not checked by the site: ${l}`, words))),
     store: some(s.store?.filter((i) => has(`store items: ${i.name} ${i.price} ${i.price.toLocaleString("en-US")} Tickets ${i.effect} ${i.limit}`, words))),
     storeNote: s.storeNote && has(s.storeNote, words) ? s.storeNote : undefined,
   };
-  const left = out.blocks.length || out.banned || out.limited || out.moves || out.caps || out.manual || out.store || out.storeNote;
-  return left ? out : null;
+  return out.checks || out.blocks.length || out.store || out.storeNote ? out : null;
 }
 
 export function searchGroups(groups: ViewGroup[], query: string): ViewGroup[] {

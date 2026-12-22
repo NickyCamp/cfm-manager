@@ -1,5 +1,7 @@
 // What the Rules page draws: the league's rules (rulesText.ts) in groups, with the headline numbers, the season timeline,
 // the position moves, the stat limits and the ability lists taken from the same settings. Only rules that are on appear.
+// One card a topic: a rule from the settings is shown at the top of the written section about it, and only where the
+// league has none does it keep a card of its own (with /rules's title).
 // Pure: built on the server, and only words that are shown leave it (the ability lists' "#" notes don't).
 
 import { parseAbilityRules } from "./audit";
@@ -8,7 +10,7 @@ import { SECTION_GROUPS, type SectionGroup } from "./ruleGroups";
 import { TIMELINE } from "./ruleTimeline";
 import { CAP_STATS, type CapStat, type LeagueRules } from "./rules";
 import type { LeagueRulesPage, StoreRow } from "./rulesLoad";
-import { APPROVAL_DEFAULT, condWords, moveLine, moveTexts, readMove, rulesBlocks, sectionAnchor, STORE_SECTION, type Cond, type RulesBlock, type RulesSection } from "./rulesText";
+import { APPROVAL_DEFAULT, condWords, moveLine, moveTexts, readMove, rulesBlocks, sectionAnchor, STORE_SECTION, type Cond, type LinePart, type LineTopic, type RulesBlock } from "./rulesText";
 
 export { TIMELINE };
 
@@ -27,20 +29,30 @@ export type Move = { words: string; from?: string; to?: string; both?: boolean; 
 /** `players`: the most each player may have in one game. `points`: the most a user's team may score in one. */
 export type CapTable = { title: string; players: { label: string; max: number }[]; points?: number };
 
-export type ViewSection = {
-  id: string;
-  title: string;
-  /** Built from the settings. */
-  checked: boolean;
-  /** At least one of its rules is one the site checks. */
+/** The rules from the settings in one card. */
+export type Checks = {
+  /** At least one of them is one the site checks. */
   tagged: boolean;
+  /** The titles /rules has them under, so that searching one of those still finds them. */
+  from: string[];
   blocks: RulesBlock[];
   banned?: Chip[];
   limited?: Chip[];
   moves?: Move[];
   caps?: CapTable;
-  /** The league's own lines in a checked section, which nothing checks. */
+  /** The league's own lines among the settings, which nothing checks. */
   manual?: string[];
+};
+export type ViewSection = {
+  id: string;
+  /** Anchors of checked sections now shown in this card: /rules links to them. */
+  aliases?: string[];
+  title: string;
+  /** Built from the settings alone: no written section is about it. */
+  checked: boolean;
+  checks?: Checks;
+  /** The written rules. */
+  blocks: RulesBlock[];
   store?: StoreRow[];
   storeNote?: string;
 };
@@ -197,40 +209,87 @@ export function capTableOf(r: LeagueRules): CapTable | undefined {
 
 // ---------- the page ----------
 
-function sectionOf(s: RulesSection, i: number, page: LeagueRulesPage): ViewSection {
-  const part = (k: number) => s.parts?.[k];
-  const drawn = new Set(Object.values(s.parts ?? {}));
-  // a written section keeps every line; a checked one loses the lines that are drawn or listed by themselves
-  const lines = s.checked ? s.lines.filter((_, k) => !part(k) || part(k) === "unchecked") : s.lines;
-  const out: ViewSection = {
-    id: sectionAnchor(s.title, i), title: s.title, checked: Boolean(s.checked),
-    tagged: Boolean(s.checked) && s.lines.some((_, k) => part(k) !== "manual" && part(k) !== "unchecked"),
-    blocks: rulesBlocks({ ...s, lines }),
+/** The written section each topic belongs in: the first in its group with these words in the title. */
+const HOMES: Record<LineTopic, [SectionGroup, RegExp]> = {
+  abilities: ["abilities", /abilit/i],
+  positions: ["roster", /position/i],
+  roster: ["roster", /roster|salary|\bcap\b/i],
+  preseason: ["roster", /roster|salary|\bcap\b/i],
+  cuts: ["roster", /\bcuts?\b|waiver/i],
+  trades: ["roster", /\btrad(e|es|ing)\b/i],
+  resign: ["roster", /re-?sign/i],
+  names: ["roster", /\bedit|\bnames?\b/i],
+  skillPoints: ["roster", /skill points?/i],
+  padding: ["stats", /padding/i],
+  playCall: ["game", /play.?call/i],
+  cpu: ["stats", /\bcpu\b/i],
+};
+
+type CheckedLine = { text: string; part?: LinePart; from: string };
+
+function checksOf(lines: CheckedLine[], rules: LeagueRules): Checks {
+  const drawn = new Set(lines.map((l) => l.part));
+  const out: Checks = {
+    tagged: lines.some((l) => l.part !== "manual" && l.part !== "unchecked"),
+    from: [...new Set(lines.map((l) => l.from))],
+    // the lines that are drawn or listed by themselves aren't listed here too
+    blocks: rulesBlocks({ title: "", checked: true, lines: lines.filter((l) => !l.part || l.part === "unchecked").map((l) => l.text) }),
   };
-  if (s.checked) {
-    if (drawn.has("banned") || drawn.has("limited")) {
-      const chips = abilityChips(page.rules);
-      if (chips.banned.length) out.banned = chips.banned;
-      if (chips.limited.length) out.limited = chips.limited;
-    }
-    if (drawn.has("move")) out.moves = moveTexts(page.rules.positions.changes).map(moveOf);
-    if (drawn.has("caps")) out.caps = capTableOf(page.rules);
-    if (drawn.has("manual")) out.manual = s.lines.filter((_, k) => part(k) === "manual");
-  } else if (STORE_SECTION.test(s.title)) {
-    if (page.store?.length) out.store = page.store;
-    else if (page.storeNote) out.storeNote = page.storeNote;
+  if (drawn.has("banned") || drawn.has("limited")) {
+    const chips = abilityChips(rules);
+    if (drawn.has("banned")) out.banned = chips.banned;
+    if (drawn.has("limited")) out.limited = chips.limited;
   }
+  if (drawn.has("move")) out.moves = moveTexts(rules.positions.changes).map(moveOf);
+  if (drawn.has("caps")) out.caps = capTableOf(rules);
+  if (drawn.has("manual")) out.manual = lines.filter((l) => l.part === "manual").map((l) => l.text);
   return out;
 }
 
+const push = <T>(map: Map<string, T[]>, key: string, value: T) => { map.set(key, [...(map.get(key) ?? []), value]); };
+
+/** The page's cards in /rules's order, each with its group. */
+function cardsOf(page: LeagueRulesPage): { group: SectionGroup; view: ViewSection }[] {
+  // the anchors are numbered in the order /rules has them, so its links land here whatever card the lines are in
+  const all = page.sections.map((s, i) => ({ s, id: sectionAnchor(s.title, i), group: s.group ?? "other" }));
+  const written = all.filter((x) => !x.s.checked);
+  const homeOf = (topic: LineTopic) => written.find((w) => w.group === HOMES[topic][0] && HOMES[topic][1].test(w.s.title))?.id;
+
+  const moved = new Map<string, CheckedLine[]>(), aliases = new Map<string, string[]>(), kept = new Map<string, CheckedLine[]>();
+  for (const { s, id } of all.filter((x) => x.s.checked)) {
+    let first: string | undefined;
+    s.lines.forEach((text, k) => {
+      const line = { text, part: s.parts?.[k], from: s.title };
+      const home = s.topics && homeOf(s.topics[k]);
+      if (!home) return push(kept, id, line);
+      first ??= home;
+      push(moved, home, line);
+    });
+    // a section that keeps lines keeps its anchor; else the anchor goes with its first line
+    if (first && !kept.has(id)) push(aliases, first, id);
+  }
+
+  return all.flatMap(({ s, id, group }) => {
+    const lines = (s.checked ? kept : moved).get(id);
+    if (s.checked) return lines ? [{ group, view: { id, title: s.title, checked: true, checks: checksOf(lines, page.rules), blocks: [] } }] : [];
+    const view: ViewSection = { id, title: s.title, checked: false, blocks: rulesBlocks(s) };
+    if (aliases.has(id)) view.aliases = aliases.get(id);
+    if (lines) view.checks = checksOf(lines, page.rules);
+    if (STORE_SECTION.test(s.title)) {
+      if (page.store?.length) view.store = page.store;
+      else if (page.storeNote) view.storeNote = page.storeNote;
+    }
+    return [{ group, view }];
+  });
+}
+
 export function rulesView(page: LeagueRulesPage): RulesView {
-  // the anchors are numbered in the order /rules has them, so its links land here whatever group they're in
-  const sections = page.sections.map((s, i) => ({ group: s.group ?? "other", view: sectionOf(s, i, page) }));
+  const cards = cardsOf(page);
   return {
     ...(page.note ? { note: page.note } : {}),
     tiles: tilesOf(page.rules),
     timeline: timelineOf(page.rules),
-    groups: SECTION_GROUPS.map(([key, label]) => ({ key, label, sections: sections.filter((s) => s.group === key).map((s) => s.view) }))
+    groups: SECTION_GROUPS.map(([key, label]) => ({ key, label, sections: cards.filter((c) => c.group === key).map((c) => c.view) }))
       .filter((g) => g.sections.length),
   };
 }

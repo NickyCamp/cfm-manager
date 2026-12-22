@@ -13,15 +13,19 @@ import { ABILITY_TIERS, CAP_STATS, TITLE_MAX, type CapStat, type LeagueRules } f
  *  settings that nothing checks, which the line says itself. /rules lists every line. */
 export type LinePart = "banned" | "limited" | "move" | "caps" | "manual" | "unchecked";
 
-/** `checked`: built from the settings (every line is one rule); else a written section, its lines as typed. `group`: where
- *  the Rules page lists it (ruleGroups.ts). `parts`: by line number. */
-export type RulesSection = { title: string; lines: string[]; checked?: true; group?: SectionGroup; parts?: Record<number, LinePart> };
+/** What a checked line is about: the Rules page shows it in the written section on that topic (rulesView.ts). */
+export type LineTopic = "abilities" | "positions" | "roster" | "cuts" | "trades" | "resign" | "preseason" | "names" | "skillPoints" | "padding" | "playCall" | "cpu";
 
-/** A checked section's lines as they're written, each with its part. */
-function draft() {
-  const lines: string[] = [], parts: Record<number, LinePart> = {};
-  const add = (line: string, part?: LinePart) => { if (part) parts[lines.length] = part; lines.push(line); };
-  return { lines, parts, add };
+/** `checked`: built from the settings (every line is one rule); else a written section, its lines as typed. `group`: where
+ *  the Rules page lists it (ruleGroups.ts). `parts` and `topics`: by line number. */
+export type RulesSection = { title: string; lines: string[]; checked?: true; group?: SectionGroup; parts?: Record<number, LinePart>; topics?: LineTopic[] };
+
+/** A checked section's lines as they're written, each with its part and topic. `about` changes the topic of those after. */
+function draft(topic: LineTopic) {
+  const lines: string[] = [], parts: Record<number, LinePart> = {}, topics: LineTopic[] = [];
+  const about = (next: LineTopic) => { topic = next; };
+  const add = (line: string, part?: LinePart) => { if (part) parts[lines.length] = part; topics.push(topic); lines.push(line); };
+  return { lines, parts, topics, about, add };
 }
 type Draft = ReturnType<typeof draft>;
 
@@ -50,7 +54,7 @@ export function condWords(c: Cond): string {
 }
 
 function abilityLines(r: LeagueRules): Draft {
-  const out = draft();
+  const out = draft("abilities");
   const { banned, limited, teamCaps, duplicates } = r.abilities;
   const rules = parseAbilityRules({ banned: banned.on ? banned.text : "", limited: limited.on ? limited.text : "" });
   const ability = (n: string) => (n.endsWith("*") ? `any ability starting with "${n.slice(0, -1).trim()}"` : n);
@@ -121,7 +125,7 @@ export const moveTexts = (changes: string) => changes.split(/\r?\n/).map((l) => 
 
 function positionLines(r: LeagueRules): Draft {
   const p = r.positions;
-  const out = draft();
+  const out = draft("positions");
   if (!p.on) return out;
   out.add(p.lastWeek >= 18 ? "Positions can be changed in the offseason, the preseason and the regular season. Changes are closed in the playoffs."
     : p.lastWeek >= 1 ? `Positions can be changed in the offseason, the preseason and through Week ${p.lastWeek} of the regular season. Changes are closed after that, including the playoffs.`
@@ -145,18 +149,22 @@ function positionLines(r: LeagueRules): Draft {
 
 function gameLines(r: LeagueRules): Draft {
   const g = r.games, pad = r.padding;
-  const out = draft();
+  const out = draft("padding");
   if (g.catchGame.on) out.add(`No player may have ${g.catchGame.catches} or more catches and more than ${pct(g.catchGame.share)} of his team's catches in a game.`);
   if (g.seasonCatch.on) out.add(`No player may have more than ${pct(g.seasonCatch.share)} of his team's catches over the season.`);
   if (g.tdSplit.on) out.add(`Passing touchdowns may be at most ${pct(g.tdSplit.passShare)} of a team's passing and rushing touchdowns for the season.`);
+  out.about("playCall");
   if (g.playCall.on) out.add(`In a game, neither pass plays (attempts and sacks) nor runs may be more than ${pct(g.playCall.share)} of a team's plays.`);
+  out.about("padding");
   if (pad.blowout.on) out.add(`No user may win a game by more than ${pad.blowout.margin} points.`);
   if (pad.playerCaps.on) {
+    out.about(pad.playerCaps.scope === "vsCpuPlayed" ? "cpu" : "padding");
     const where = pad.playerCaps.scope === "vsCpuPlayed" ? "When playing the CPU" : "In a game";
     const caps = (Object.entries(pad.playerCaps.caps) as [CapStat, number][]).map(([k, v]) => `${v} ${CAP_STATS[k].label}`);
     if (caps.length) out.add(`${where}, each player may have at most ${list(caps)}.`, "caps");
     if (pad.playerCaps.teamPoints != null) out.add(`${where}, a user may score at most ${pad.playerCaps.teamPoints} points.`, "caps");
   }
+  out.about("padding");
   if (pad.lateLead.on) out.add(`No late-lead aggression when ahead by ${pad.lateLead.lead} or more (not checked by the site).`, "unchecked");
   for (const l of pad.text.split(/\r?\n/).map((x) => x.trim().replace(/^-\s+/, "")).filter(Boolean)) out.add(l, "manual");
   return out;
@@ -165,14 +173,14 @@ function gameLines(r: LeagueRules): Draft {
 // ---------- roster, cap and the transaction log ----------
 
 function rosterLines(r: LeagueRules): Draft {
-  const out = draft();
+  const out = draft("roster");
   if (r.roster.on) out.add(`User teams must have exactly ${r.roster.size} players on the active roster in the regular season and playoffs. Injured reserve counts; the practice squad doesn't.`);
   if (r.cap.on) out.add(`User teams' cap space must be at least ${money(r.cap.min)}${r.cap.window.from === "regular" ? " from the first regular-season game until the offseason" : " at all times"}.`);
   return out;
 }
 
 function transactionLines(r: LeagueRules): Draft {
-  const out = draft();
+  const out = draft("cuts");
   const { cuts, trades, signings, skillPoints } = r;
   if (cuts.on) {
     const star = cuts.elite ? ", or any Superstar or X-Factor," : "";
@@ -180,6 +188,7 @@ function transactionLines(r: LeagueRules): Draft {
     if (cuts.season.on && cuts.lastWeek >= 1) out.add(`Through Week ${cuts.lastWeek}, cutting a player rated ${cuts.season.ovr} OVR or higher${star} needs permission.`);
     if (cuts.late.on) out.add(`After Week ${cuts.lastWeek}, every cut needs permission${cuts.elite ? ", and a Superstar or X-Factor can't be cut at all" : ""}.`);
   }
+  out.about("trades");
   if (trades.on) {
     out.add(trades.window.on ? `Trades are made from the start of free agency through Week ${trades.window.lastWeek}.` : "Trades follow the game's NFL trade deadline.");
     if (trades.seasonLimit.on) out.add(`Trades: ${trades.seasonLimit.max} per season, picks-only trades don't count.`);
@@ -188,10 +197,14 @@ function transactionLines(r: LeagueRules): Draft {
     if (trades.reacquire.on) out.add("A player you traded away can't be traded for again until after the next draft (or a later draft, if a pick in that deal was for it), or signed before offseason free agency.");
   }
   if (signings.on) {
+    out.about("resign");
     if (signings.resignCut.on) out.add("A player you cut can't be re-signed that season. If cut in the offseason, not until the stage advances.");
+    out.about("preseason");
     if (signings.preseason.on) out.add(`At most ${signings.preseason.max} free agents signed in Preseason Week 1 may still be on your roster after it.`);
   }
+  out.about("names");
   if (r.names.on) out.add("No player name changes, except a rookie renamed with the store's Rookie Name item.");
+  out.about("skillPoints");
   if (skillPoints.on) {
     for (const l of skillPoints.limits) out.add(`From season ${l.season}, no player may go into Week ${l.week} with ${l.points} or more unspent skill points (not checked by the site).`, "unchecked");
   }
@@ -220,7 +233,7 @@ export function rulesToText(rules: LeagueRules, opts: { store?: string[] | null;
     ["Game limits", "stats", gameLines(rules)],
     ["Roster and cap limits", "roster", rosterLines(rules)],
     ["Transaction limits", "roster", transactionLines(rules)],
-  ] as const).filter(([, , d]) => d.lines.length).map(([title, group, d]): RulesSection => ({ title, lines: d.lines, checked: true, group, parts: d.parts }));
+  ] as const).filter(([, , d]) => d.lines.length).map(([title, group, d]): RulesSection => ({ title, lines: d.lines, checked: true, group, parts: d.parts, topics: d.topics }));
   const written = rules.sections.filter((s) => s.title.trim() || s.body.trim()).map((s): RulesSection => {
     const title = s.title.trim() || "Untitled";
     const lines = bodyLines(s.body);
