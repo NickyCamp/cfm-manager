@@ -49,6 +49,9 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
     const now = deps.now();
     const due = rows.map((row) => ({ row, step: nextStep({ appliedAt: row.appliedAt, verifyChecks: row.verifyChecks, verifySyncAt: row.verifySyncAt }, syncedAt, now) })).filter((x) => x.step !== "skip");
     if (!due.length) return 0;
+    // redeemed uses are checked in the order they were made, so one flagged in this run no longer counts under the later ones (`others` was read before)
+    if (deps.others) due.sort((a, b) => Date.parse(a.row.usedAt) - Date.parse(b.row.usedAt) || a.row.messageId.localeCompare(b.row.messageId));
+    const settledOut = new Set<string>();
     let players: Player[] | null | undefined; // read once, and only when a comparison is needed
     let pulledAt: string | null = null;
     for (const { row, step } of due) {
@@ -70,7 +73,7 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
           // without them a stacked use could pass on another's rise, so it isn't checked (and no check is used up)
           try { mine = await deps.others(row.discordUserId); } catch { deps.log(`${what}: the member's other uses couldn't be read; use ${row.requestId} not checked this time`); continue; }
         }
-        const earlier = earlierRedeemed(row, mine).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r) }));
+        const earlier = earlierRedeemed(row, mine.filter((r) => !settledOut.has(r.messageId))).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r) }));
         const v = verifyUse(row.itemKey, row.details, row.before, capOf(row), now1, earlier);
         const checks = row.verifyChecks + 1;
         if (v.state === "confirmed") patch = { state: "confirmed", checks, syncAt: syncedAt, verifiedAt: now.toISOString(), note: null };
@@ -79,6 +82,7 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
       }
       if (!(await deps.save(row.messageId, row.verifyChecks, patch).catch(() => false))) continue; // another run counted it
       changed++;
+      if (patch.state === "not_matched" || patch.state === "cant_check") settledOut.add(row.messageId);
       // only talk to Discord when what the posts say has changed
       const was = verifyLine(infoOf(row), same), nowLine = verifyLine({ state: patch.state, checks: patch.checks, syncAt: patch.syncAt, note: patch.note }, same);
       if (was !== nowLine) await deps.refresh(row.messageId).catch(() => undefined);

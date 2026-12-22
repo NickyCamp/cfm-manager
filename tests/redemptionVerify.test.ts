@@ -311,6 +311,17 @@ test("a rise the later use's own before already holds isn't counted twice", asyn
   assert.equal((await stacked([seen, second()], athlete(81))).uses()[1].verify_state, "waiting");
 });
 
+test("an earlier use that was flagged, or can't be checked, doesn't flag the later correct ones", async () => {
+  const was = athlete(80);
+  for (const verify_state of ["not_matched", "cant_check"]) {
+    assert.equal((await stacked([mini(1, was, { verify_state }), mini(2, was)], athlete(81))).uses()[1].verify_state, "confirmed", verify_state);
+  }
+  // flagged in the same run as the later one is checked: three Minis that never arrived, then one that did (applied first)
+  const lost = mini(1, was, { details: { players: who, units: { mini: 3, bulk: 0 } }, verify_checks: 2, applied_at: "2026-12-24T15:00:00.000Z" });
+  const done = mini(2, was, { verify_checks: 2, applied_at: "2026-12-24T14:00:00.000Z" });
+  assert.deepEqual(states(await stacked([done, lost], athlete(81))), ["confirmed", "not_matched"]);
+});
+
 test("a Steroid, a Mini Steroid and two Special Bulks stack across kinds and on the weight", async () => {
   const was = athlete(80);
   const steroid = grantRow(1, { details: { players: who, choice: "athletic" }, before_snapshot: before(was) });

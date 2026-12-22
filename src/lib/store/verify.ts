@@ -17,7 +17,8 @@
 //  - A player who is gone or isn't in the synced data: "can't check".
 //  - Redeemed items stack: a use must show on top of the member's earlier redeemed uses on the same player that are still waiting or applied (two
 //    Mini Steroids on ACC 80: the second expects 82), so applying one of two doesn't confirm both. Each target starts from the use's own "before" or
-//    the earlier uses' running total, whichever is higher: a rise "before" already holds isn't counted twice. Store uses stack only their OTA points.
+//    the earlier uses' running total, whichever is higher: a rise "before" already holds isn't counted twice. An earlier use already flagged "not
+//    matched", or one that can't be checked, isn't counted: it would flag every later use too. Store uses stack only their OTA points.
 // Only syncs that finished AFTER the use was applied count; it is checked at most MAX_CHECKS times, or for MAX_DAYS days, then flagged.
 import { RATING_KEYS } from "@/lib/league/ratings";
 import type { Player } from "@/lib/league/types";
@@ -101,13 +102,15 @@ const weightRise = (itemKey: string, details: UseDetails): number => (itemKey ==
 /** An earlier redeemed use as stacking reads it. `cap`: the rating cap if it is an OTA. */
 export type EarlierUse = { itemKey: string; details: UseDetails; before: Snapshot | null; cap: number };
 
-/** The redeemed uses a later one stacks on: made before it, and waiting or applied (not cancelled). One already seen in Madden by a sync that
- *  finished before the later one was made is left out: the later one's "before" holds it. */
+/** The redeemed uses a later one stacks on: made before it, and waiting or applied (not cancelled). Left out: one flagged "not matched" (an
+ *  admin has it) or that can't be checked, and one already seen in Madden by a sync that finished before the later one was made (the later one's
+ *  "before" holds it). */
 export function earlierRedeemed<T extends { messageId: string; usedAt: string; status: string; verifyState: VerifyState | null; verifySyncAt: string | null }>(use: { messageId: string; usedAt: string }, others: readonly T[]): T[] {
   const at = Date.parse(use.usedAt);
   const order = (a: { messageId: string; usedAt: string }, b: { messageId: string; usedAt: string }) => Date.parse(a.usedAt) - Date.parse(b.usedAt) || a.messageId.localeCompare(b.messageId);
   return others
     .filter((o) => (o.status === "pending" || o.status === "applied") && order(o, use) < 0
+      && o.verifyState !== "not_matched" && o.verifyState !== "cant_check"
       && !(o.verifyState === "confirmed" && o.verifySyncAt && Date.parse(o.verifySyncAt) <= at))
     .sort(order);
 }
