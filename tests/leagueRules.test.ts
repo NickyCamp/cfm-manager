@@ -3,13 +3,15 @@
 // the audits found on the fixture league before the documents existed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { auditAbilities, auditGames, auditPlayers, describeRules, firstSignings, parsePositionRules, type AuditResult, type PlayerAuditExtras } from "../src/lib/league/audit";
 import {
-  APPROVAL_KEY, approvalKey, approvalsOf, auditRulesOf, DEFAULT_AUDIT_RULES, editorRules, parseRules, presetRules, resetRules, RULE_PRESETS,
-  rulesFrom, rulesOf, saveEditorRules, toAuditRules, unreadableRules, withAuditRules, type AuditRules, type LeagueRules, type RuleApprovals,
+  APPROVAL_KEY, approvalKey, approvalsOf, auditRulesOf, DEFAULT_AUDIT_RULES, editorRules, parseRules, presetRules, RULE_PRESETS,
+  rulesFrom, rulesOf, toAuditRules, unreadableRules, type LeagueRules, type RuleApprovals,
+  checkRules, DEFAULT_RULES, rulesVersion, saveRules,
 } from "../src/lib/league/rules";
+import before_ from "./fixtures/savedRulesNclExpected.json";
+import { SAVED_DOC, savedRules } from "./fixtures/savedRules";
 import { hasLongSnapperMoves, longSnapperPlayers } from "../src/lib/league/longSnapper";
 import { auditMessage, runAudit } from "../src/lib/discord/audit";
 import { helpReply } from "../src/lib/discord/help";
@@ -22,7 +24,7 @@ import expectedPosts from "./fixtures/auditDiscordExpected.json";
 
 /** NCL with its newer game, roster and cap checks off, to test one thing at a time. */
 function quietNcl(): LeagueRules {
-  const r = presetRules("ncl");
+  const r = savedRules();
   r.games.playCall.on = false;
   r.roster.on = false;
   r.cap.on = false;
@@ -39,7 +41,7 @@ const summary = (r: AuditResult) => r.findings.map((f) => `${f.severity} ${f.rul
 test("a league with no saved rules gets exactly the earlier audits (classic)", () => {
   const d = auditLeague(), h = auditHistory();
   for (const r of [rulesOf(null), rulesOf({}), rulesOf({ somethingElse: 1 })]) {
-    assert.deepEqual(r, RULE_PRESETS.classic);
+    assert.deepEqual(r, DEFAULT_RULES);
     assert.deepEqual(auditAbilities(d, r), expected.abilities);
     assert.deepEqual(auditGames(d, r), expected.games);
     assert.deepEqual(auditPlayers(d, h, r), expected.players);
@@ -67,7 +69,7 @@ test("/audit posts for a league with nothing saved are exactly as before", () =>
 });
 
 test("classic has none of the newer checks", () => {
-  const c = RULE_PRESETS.classic;
+  const c = DEFAULT_RULES;
   assert.ok(!c.games.playCall.on && !c.roster.on && !c.cap.on && !c.abilities.teamCaps.on && !c.abilities.duplicates.on);
   assert.ok(!c.padding.blowout.on && !c.padding.playerCaps.on && !c.padding.lateLead.on);
   assert.ok(c.positions.eliteOnce && !c.positions.resignStage.eliteBlockedIfMovedEarlier && !c.positions.moveBack.on && !c.positions.longSnapper.on);
@@ -78,10 +80,10 @@ test("classic has none of the newer checks", () => {
 
 test("NCL keeps the earlier ability, catch and TD findings", () => {
   const d = auditLeague();
-  assert.deepEqual(auditAbilities(d, presetRules("ncl")), expected.abilities);
+  assert.deepEqual(auditAbilities(d, savedRules()), expected.abilities);
   assert.deepEqual(auditGames(d, quietNcl()), expected.games);
   // with NCL's newer checks on, the earlier findings are all still there
-  const now = auditGames(d, presetRules("ncl")).findings;
+  const now = auditGames(d, savedRules()).findings;
   assert.deepEqual(now.filter((f) => f.rule !== "Play-calling split"), expected.games.findings);
 });
 
@@ -105,27 +107,67 @@ test("every preset reads back as itself", () => {
   }
 });
 
-test("NCL has play calling, roster and cap on; padding and ability caps off", () => {
-  const n = RULE_PRESETS.ncl;
-  assert.deepEqual(n.games.catchGame, { on: true, catches: 10, share: 0.5 });
-  assert.deepEqual(n.games.seasonCatch, { on: true, share: 0.4 });
-  assert.deepEqual(n.games.tdSplit, { on: true, passShare: 0.8 });
-  assert.deepEqual(n.games.playCall, { on: true, share: 0.8 });
-  assert.deepEqual(n.roster, { on: true, size: 53 });
-  assert.deepEqual(n.cap, { on: true, min: 0, window: { from: "regular", until: "offseason" } });
-  assert.ok(!n.padding.blowout.on && !n.padding.lateLead.on);
-  assert.deepEqual(n.padding.playerCaps, {
-    on: true, scope: "vsCpuPlayed", teamPoints: 49,
-    caps: { passYds: 405, recYds: 205, rushYds: 205, sacks: 4, ints: 4, passTds: 5, skillTds: 4 },
+test("a saved document from before templates reads and audits exactly as it did", () => {
+  const n = savedRules();
+  assert.equal(n.preset, "custom");
+  assert.deepEqual({ ...n, preset: "ncl" }, SAVED_DOC);
+  assert.deepEqual(rulesOf({ rules: structuredClone(SAVED_DOC) }), n);
+  assert.equal(rulesFrom({ rules: SAVED_DOC }).note, undefined);
+  const settings = { rules: structuredClone(SAVED_DOC) };
+  const o = { url: (p = "") => `https://x.test/l/demo${p}`, footer: { text: "Demo" } };
+  const before = before_ as unknown as Record<string, unknown>;
+  const round = (x: unknown) => JSON.parse(JSON.stringify(x));
+  for (const kind of ["abilities", "games", "players"] as const) {
+    for (const team of [undefined, 1]) {
+      const d = auditLeague();
+      const r = runAudit(kind, d, auditHistory(), settings, team);
+      assert.deepEqual(round({ result: r, post: auditMessage(kind, r, d, o) }), before[`${kind}${team ? ":team1" : ""}`], `${kind} ${team ?? ""}`);
+    }
+    assert.deepEqual(describeRules(n, kind), before[`${kind}:about`]);
+  }
+  const off = auditOffseason();
+  const r = runAudit("players", off.d, off.h, settings);
+  assert.deepEqual(round({ result: r, post: auditMessage("players", r, off.d, o) }), before["players:offseason"]);
+});
+
+test("the templates: Blank has every check off, Standard every check on, Strict tighter numbers", () => {
+  assert.deepEqual(Object.keys(RULE_PRESETS), ["blank", "basic", "standard", "strict"]);
+  /** Every switch in a document, by where it is. */
+  const switches = (x: unknown, path = ""): [string, boolean][] => Object.entries(x as object).flatMap(([k, v]) => {
+    const at = path ? `${path}.${k}` : k;
+    if (typeof v === "boolean") return /^(include|positions\.moveBack\.requireRules)/.test(k) || at.endsWith("requireRules") ? [] : [[at, v] as [string, boolean]];
+    return v && typeof v === "object" && !Array.isArray(v) && k !== "perTier" ? switches(v, at) : [];
   });
-  assert.ok(!n.abilities.teamCaps.on && !n.abilities.duplicates.on);
-  assert.deepEqual(n.cuts, { on: true, offseason: { on: true, ovr: 85 }, season: { on: true, ovr: 80 }, late: { on: true }, lastWeek: 10, elite: true });
-  assert.deepEqual(n.trades, {
-    on: true, window: { on: true, lastWeek: 10 }, seasonLimit: { on: true, max: 5 }, firstRounders: { on: true, max: 3 }, noFlip: { on: true }, reacquire: { on: true },
-  });
-  assert.deepEqual(n.signings, { on: true, resignCut: { on: true }, preseason: { on: true, max: 3 } });
-  assert.deepEqual([n.names.on, n.skillPoints.on], [true, true]);
-  assert.deepEqual(n.skillPoints.limits, [{ season: 2, week: 2, points: 10 }, { season: 3, week: 3, points: 5 }]);
+  const { blank, basic, standard, strict } = RULE_PRESETS;
+  assert.deepEqual(switches(blank).filter(([, on]) => on), []);
+  assert.deepEqual([blank.sections, blank.abilities.banned.text, blank.abilities.limited.text, blank.positions.changes, blank.padding.text, blank.skillPoints.limits], [[], "", "", "", "", []]);
+  for (const r of [standard, strict]) assert.deepEqual(switches(r).filter(([, on]) => !on), []);
+  assert.deepEqual({ ...basic, sections: [] }, DEFAULT_RULES);
+  assert.deepEqual(basic.sections, standard.sections);
+  assert.deepEqual(basic.sections, strict.sections);
+  assert.ok(strict.games.playCall.share < standard.games.playCall.share && strict.games.catchGame.catches < standard.games.catchGame.catches);
+  assert.ok(strict.trades.seasonLimit.max < standard.trades.seasonLimit.max && strict.cuts.season.ovr < standard.cuts.season.ovr);
+});
+
+test("the templates' written sections are generic, with their own titles", () => {
+  const sections = RULE_PRESETS.standard.sections;
+  assert.equal(new Set(sections.map((s) => s.title)).size, sections.length);
+  assert.ok(sections.length <= 40 && sections.every((s) => s.title && s.body.trim()));
+  assert.ok(sections.some((s) => s.title === "Store items"));
+  assert.doesNotMatch(JSON.stringify(sections), /ncl|canadian|scott jackson|michael gray|\d{1,3},\d{3} tickets|mymadden|<#|<@/i);
+  for (const r of Object.values(RULE_PRESETS)) assert.ok(checkRules(r).ok);
+});
+
+test("an id that isn't a template is custom; classic is Basic", () => {
+  for (const [id, want] of [["ncl", "custom"], ["relaxed", "custom"], ["custom", "custom"], ["classic", "basic"], ["basic", "basic"], ["strict", "strict"]]) {
+    const p = parseRules({ preset: id });
+    assert.ok(p.ok && p.rules.preset === want, id);
+  }
+  // what's missing comes from Standard for those, from the default for classic or no id
+  const filled = (doc: object) => { const p = parseRules(doc); assert.ok(p.ok); return { ...p.rules, preset: "" }; };
+  for (const id of ["ncl", "relaxed", "custom"]) assert.deepEqual(filled({ preset: id }), { ...RULE_PRESETS.standard, preset: "" });
+  assert.deepEqual(filled({ preset: "classic" }), { ...DEFAULT_RULES, preset: "" });
+  assert.deepEqual(filled({}), { ...DEFAULT_RULES, preset: "" });
 });
 
 test("parseRules says what's wrong in plain English", () => {
@@ -173,12 +215,12 @@ test("older audit settings carry over; the newer checks stay off", () => {
   assert.deepEqual(r.games.catchGame, { on: true, catches: 12, share: 0.6 });
   assert.equal(r.games.tdSplit.passShare, 0.9);
   assert.equal(r.games.includePlayoffs, true);
-  assert.deepEqual(r.roster, RULE_PRESETS.classic.roster);
+  assert.deepEqual(r.roster, DEFAULT_RULES.roster);
   assert.deepEqual(auditRulesOf({ audit }), audit);
 });
 
 test("a saved document wins over the older settings", () => {
-  const doc = rules((r) => { r.roster.size = 60; }, presetRules("relaxed"));
+  const doc = rules((r) => { r.roster.size = 60; }, presetRules("standard"));
   assert.equal(rulesOf({ rules: doc, audit: { games: { gameCatches: 3 } } }).roster.size, 60);
 });
 
@@ -189,23 +231,17 @@ test("a bad saved document falls back and says so, and never throws", () => {
     assert.match(note!, /saved rules couldn't be read .*earlier audit settings/);
   }
   assert.match(rulesFrom({ rules: 5 }).note!, /default rules/);
-  assert.deepEqual(rulesOf({ rules: 5, audit: "junk" }), RULE_PRESETS.classic);
-  assert.deepEqual(rulesOf({ audit: { abilities: { banned: 4 }, games: null } }), RULE_PRESETS.classic);
+  assert.deepEqual(rulesOf({ rules: 5, audit: "junk" }), DEFAULT_RULES);
+  assert.deepEqual(rulesOf({ audit: { abilities: { banned: 4 }, games: null } }), DEFAULT_RULES);
   const r = runAudit("abilities", auditLeague(), null, { rules: 5 });
   assert.match(r.notes[0], /couldn't be read/);
   assert.equal(r.findings.length, expected.abilities.findings.length);
 });
 
-test("the editor's save keeps what it doesn't edit, and a list that's off reads empty", () => {
-  const cur = rules((r) => { r.abilities.banned.on = false; r.padding.blowout.on = true; }, presetRules("ncl"));
+test("a list that's off reads empty for the recommender and keeps its text", () => {
+  const cur = rules((r) => { r.abilities.banned.on = false; r.padding.blowout.on = true; }, savedRules());
   assert.equal(toAuditRules(cur).abilities.banned, "");
   assert.match(editorRules(cur).abilities.banned, /Omaha/);
-  const next = withAuditRules(cur, { ...editorRules(cur), games: { ...editorRules(cur).games, gameCatches: 9 } });
-  assert.equal(next.games.catchGame.catches, 9);
-  assert.equal(next.abilities.banned.on, false);
-  assert.match(next.abilities.banned.text, /Omaha/);
-  assert.equal(next.padding.blowout.on, true);
-  assert.ok(parseRules(next).ok);
   assert.equal(found(auditAbilities(auditLeague(), cur), "Banned ability").length, 0);
 });
 
@@ -469,8 +505,8 @@ test("re-sign stage: in the same sync as the first signing, only a move where it
 test("re-sign stage: with the rule off the offseason is one open stretch, as classic has it", () => {
   const events = [inSeason(), again(FIRST), cut(FIRST), signing(LATER)];
   assert.deepEqual(audit(events, (r) => { r.positions.resignStage.on = false; }, unnamed()).findings, []);
-  assert.equal(RULE_PRESETS.classic.positions.resignStage.on, false);
-  assert.deepEqual(auditPlayers(unnamed(), log(...events), RULE_PRESETS.classic).findings, []);
+  assert.equal(DEFAULT_RULES.positions.resignStage.on, false);
+  assert.deepEqual(auditPlayers(unnamed(), log(...events), DEFAULT_RULES).findings, []);
 });
 
 test("the windows: Week 11 is closed, the offseason is open", () => {
@@ -536,7 +572,7 @@ test("saved approvals: anything unreadable counts as still waiting", () => {
   for (const bad of [null, undefined, 5, "x", [good]]) assert.deepEqual(approvalsOf({ ruleApprovals: bad }), {});
   assert.deepEqual(approvalsOf(null), {});
   const h = log(waiting);
-  const settings = (ruleApprovals: unknown) => ({ rules: presetRules("ncl"), ruleApprovals });
+  const settings = (ruleApprovals: unknown) => ({ rules: savedRules(), ruleApprovals });
   const run = (s: Record<string, unknown>) => runAudit("players", league(), h, s).findings.filter((f) => /Position/.test(f.rule)).map((f) => f.severity);
   assert.deepEqual(run(settings("broken")), ["approval"]);
   assert.deepEqual(run(settings({ [key]: good })), []);
@@ -709,7 +745,7 @@ test("reading Long Snapper uses: cancelled ones don't count, a failed read is nu
 // ---------- what people read ----------
 
 test("the NCL rules in words mention the windows and exceptions", () => {
-  const text = describeRules(presetRules("ncl"), "players").join("\n");
+  const text = describeRules(savedRules(), "players").join("\n");
   assert.match(text, /free agency through Week 10, and the re-sign stage/);
   assert.match(text, /until the offseason's first free-agent signing/);
   assert.match(text, /can't change again at the re-sign stage/);
@@ -719,10 +755,10 @@ test("the NCL rules in words mention the windows and exceptions", () => {
   assert.match(text, /User teams: an active roster of 53 \(IR counts/);
   assert.match(text, /User teams: cap space at least \$0/);
   assert.doesNotMatch(text, /once per season/);
-  assert.match(describeRules(presetRules("classic"), "players").join("\n"), /once per season/);
-  assert.match(describeRules(presetRules("ncl"), "games").join("\n"), /neither pass plays \(attempts \+ sacks\) nor runs over 80%/);
+  assert.match(describeRules(presetRules("basic"), "players").join("\n"), /once per season/);
+  assert.match(describeRules(savedRules(), "games").join("\n"), /neither pass plays \(attempts \+ sacks\) nor runs over 80%/);
   // the words follow the league's settings
-  const other = describeRules(rules((r) => { r.positions.lastWeek = 6; r.positions.resignStage.on = false; r.positions.longSnapper.on = false; }, presetRules("ncl")), "players").join("\n");
+  const other = describeRules(rules((r) => { r.positions.lastWeek = 6; r.positions.resignStage.on = false; r.positions.longSnapper.on = false; }, savedRules()), "players").join("\n");
   assert.match(other, /through Week 6, and the re-sign stage/);
   assert.doesNotMatch(other, /Long Snapper|can't change again/);
 });
@@ -730,7 +766,7 @@ test("the NCL rules in words mention the windows and exceptions", () => {
 test("/audit shows review items as their own group, with the rules checked", () => {
   const d = league();
   const events = [move(2, "TE", "LS", wk(2028, 1, 1)), move(1, "CB", "WR", wk(2028, 1, 1))];
-  const r = runAudit("players", d, log(...events), { rules: presetRules("ncl") }, 1, { longSnapper: new Set() });
+  const r = runAudit("players", d, log(...events), { rules: savedRules() }, 1, { longSnapper: new Set() });
   const msg = auditMessage("players", r, d, { url: (p = "") => `https://example.test${p}`, footer: { text: "x" } });
   const body = msg.embeds![0].description!;
   assert.match(body, /\*\*\d violations?\*\*.*1 to review/);
@@ -746,7 +782,7 @@ test("/audit shows review items as their own group, with the rules checked", () 
 test("a long violation list doesn't push the review group out", () => {
   const d = league();
   const events = [move(2, "TE", "LS", wk(2028, 1, 1)), ...Array.from({ length: 80 }, (_, i) => move(1, "CB", "WR", wk(2028, 1, i % 9)))];
-  const r = runAudit("players", d, log(...events), { rules: presetRules("ncl") }, 1, { longSnapper: new Set() });
+  const r = runAudit("players", d, log(...events), { rules: savedRules() }, 1, { longSnapper: new Set() });
   const body = auditMessage("players", r, d, { url: () => "https://example.test", footer: { text: "x" } }).embeds![0].description!;
   assert.match(body, /To review/);
   assert.match(body, /Long Snapper School: Player No2/);
@@ -774,37 +810,59 @@ test("the rules checked take no room from the findings", () => {
 });
 
 test("saved rules that can't be read are only replaced when asked", () => {
-  const merge = (cur: AuditRules): AuditRules => ({ ...cur, positions: { ...cur.positions, lastWeek: 6 } });
   const broken = () => ({ rules: { preset: "ncl", positions: { lastWeek: "soon" } }, ruleApprovals: {}, other: 1 });
   assert.ok(unreadableRules(broken()));
   assert.ok(unreadableRules({ rules: "junk" }));
-  for (const fine of [null, {}, { audit: {} }, { rules: presetRules("ncl") }]) assert.ok(!unreadableRules(fine));
-
+  for (const fine of [null, {}, { audit: {} }, { rules: savedRules() }, { rules: SAVED_DOC }]) assert.ok(!unreadableRules(fine));
   const s: Record<string, unknown> = broken();
-  assert.equal(saveEditorRules(s, merge, false), null);
-  assert.equal(resetRules(s, false), false);
+  const refused = saveRules(s, presetRules("standard"), rulesVersion(s), false);
+  assert.ok(!refused.ok && refused.code === "unreadable");
   assert.deepEqual(s, broken());
-  assert.equal(saveEditorRules(s, merge, true)!.positions.lastWeek, 6);
-  assert.equal(rulesOf(s).positions.lastWeek, 6);
+  assert.ok(saveRules(s, presetRules("standard"), rulesVersion(s), true).ok);
   assert.ok(!unreadableRules(s));
+  assert.deepEqual(s.rules, presetRules("standard"));
   assert.equal(s.other, 1);
+});
 
-  // reset keeps to the preset the unreadable document names
-  const r: Record<string, unknown> = broken();
-  assert.ok(resetRules(r, true));
-  assert.deepEqual(r.rules, presetRules("ncl"));
-  const junk: Record<string, unknown> = { rules: "junk", audit: {}, other: 1 };
-  assert.ok(resetRules(junk, true));
-  assert.deepEqual(junk, { other: 1 });
-  // readable rules never need asking
-  const ok: Record<string, unknown> = { rules: presetRules("ncl") };
-  assert.ok(saveEditorRules(ok, merge, false));
-  assert.ok(resetRules(ok, false));
-  assert.deepEqual(ok.rules, presetRules("ncl"));
+test("a save from an editor opened on other rules is refused and changes nothing", () => {
+  const s: Record<string, unknown> = { rules: structuredClone(SAVED_DOC), other: 1 };
+  const opened = rulesVersion(s);
+  // jsonb gives the keys back in another order: that is still the same rules
+  assert.equal(rulesVersion({ rules: Object.fromEntries(Object.entries(SAVED_DOC).reverse()) }), opened);
+  // settings the rules aren't in don't count
+  assert.equal(rulesVersion({ ...s, syncRequest: { at: 1 }, ruleApprovals: {} }), opened);
+  const first = saveRules(s, presetRules("strict"), opened, false);
+  assert.ok(first.ok && first.version !== opened && first.version === rulesVersion(s));
+  assert.deepEqual(s.audit, toAuditRules(presetRules("strict")));
+  const second = saveRules(s, presetRules("blank"), opened, false);
+  assert.ok(!second.ok && second.code === "conflict");
+  assert.deepEqual(s.rules, presetRules("strict"));
+  for (const version of [undefined, "", 5]) assert.ok(!saveRules(s, presetRules("blank"), version, true).ok);
+});
+
+test("a save is checked like any read, and each written section needs its own title", () => {
+  const s: Record<string, unknown> = {};
+  const bad = saveRules(s, { ...presetRules("standard"), roster: { on: true, size: 0 } }, rulesVersion(s), false);
+  assert.ok(!bad.ok && bad.code === "invalid" && /Roster size/.test(bad.errors.join()));
+  for (const [sections, why] of [
+    [[{ title: " ", body: "x" }], /section 1 needs a title/],
+    [[{ title: "Trading", body: "" }, { title: "trading ", body: "" }], /Two written sections/],
+    [Array.from({ length: 41 }, (_, i) => ({ title: `T${i}`, body: "" })), /at most 40/],
+  ] as const) {
+    const r = saveRules(s, { ...presetRules("blank"), sections }, rulesVersion(s), false);
+    assert.ok(!r.ok && why.test(r.errors.join()), String(why));
+  }
+  assert.deepEqual(s, {});
+  const ok = saveRules(s, { ...presetRules("blank"), sections: [{ title: "  Trading ", body: "text" }] }, rulesVersion(s), false);
+  assert.ok(ok.ok && ok.rules.sections[0].title === "Trading");
+  // only what the document has is kept
+  const extra: Record<string, unknown> = {};
+  assert.ok(saveRules(extra, { ...presetRules("basic"), junk: "x" }, rulesVersion(extra), false).ok);
+  assert.ok(!("junk" in (extra.rules as object)));
 });
 
 test("the SS/XF bar can't be left on with the re-sign stage rules off", () => {
-  const off = { preset: "ncl", positions: { resignStage: { on: false } } }; // the bar comes from NCL
+  const off = { preset: "ncl", positions: { resignStage: { on: false } } }; // the bar comes from Standard
   const parsed = parseRules(off);
   assert.ok(parsed.ok);
   assert.deepEqual(parsed.rules.positions.resignStage, { on: false, eliteBlockedIfMovedEarlier: false });
@@ -814,7 +872,7 @@ test("the SS/XF bar can't be left on with the re-sign stage rules off", () => {
   assert.ok(runAudit("players", league(), null, { rules: off }).notes.includes(parsed.note!));
   // saving from the editor stores what applies, so the note goes away
   const s: Record<string, unknown> = { rules: off };
-  saveEditorRules(s, (cur) => cur, false);
+  assert.ok(saveRules(s, parsed.rules, rulesVersion(s), false).ok);
   assert.equal(rulesFrom(s).note, undefined);
   for (const preset of Object.values(RULE_PRESETS)) {
     const r = parseRules(preset);
@@ -824,23 +882,12 @@ test("the SS/XF bar can't be left on with the re-sign stage rules off", () => {
 
 test("/audit groups moves that need approval", () => {
   const events = [move(1, "CB", "FS", wk(2028, 1, 1)), move(2, "TE", "LS", wk(2028, 1, 1)), move(1, "CB", "WR", wk(2028, 1, 2))];
-  const r = runAudit("players", league(), log(...events), { rules: presetRules("ncl") }, 1, { longSnapper: new Set() });
+  const r = runAudit("players", league(), log(...events), { rules: savedRules() }, 1, { longSnapper: new Set() });
   const body = auditMessage("players", r, league(), { url: () => "https://example.test", footer: { text: "x" } }).embeds![0].description!;
   assert.match(body, /1 to approve · 1 to review/);
   const approve = body.indexOf("Needs approval (an admin approves"), review = body.indexOf("To review (an admin checks)");
   assert.ok(body.indexOf("Position change not allowed") < approve && approve < review);
   assert.ok(body.indexOf("Position change needs approval: Player No1") > approve);
-});
-
-test("the NCL setup script writes the NCL preset, only when the league has no rules", () => {
-  const sql = readFileSync("supabase/scripts/set_ncl_rules.sql", "utf8").replace(/\r\n/g, "\n");
-  const doc = JSON.parse(sql.split("$rules$")[1]);
-  assert.deepEqual(doc, RULE_PRESETS.ncl);
-  assert.deepEqual(rulesOf({ rules: doc }), RULE_PRESETS.ncl);
-  assert.match(sql, /where slug = 'ncl'\s+and not \(coalesce\(settings, '\{\}'::jsonb\) \? 'rules'\)\s+returning slug/);
-  // and says which happened
-  assert.match(sql, /'UPDATED: /);
-  assert.match(sql, /'NOT UPDATED: /);
 });
 
 test("/help explains the audits without one league's numbers", () => {

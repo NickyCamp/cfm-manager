@@ -18,6 +18,7 @@ const TABS = [
 
 // League-wide tools: shown up by the league name instead of in the main tab row (and in the phone menu).
 const TOOLS = [
+  ["rules", "Rules"],
   ["power", "Power Rankings"],
   ["live", "Live"],
   ["playoffs", "Playoffs"],

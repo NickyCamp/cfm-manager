@@ -1,0 +1,317 @@
+// The league's rules in words (rulesText.ts), the Rules editor's form (rulesForm.ts) and /rules in Discord.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { COMMANDS } from "../src/lib/discord/commands";
+import { autocomplete, runCommand, type Interaction } from "../src/lib/discord/handlers";
+import { helpReply } from "../src/lib/discord/help";
+import { rulesChoices, rulesCmd, sectionEmbeds } from "../src/lib/discord/rulesCommand";
+import { checkRules, presetRules, RULE_PRESETS, rulesVersion, saveRules, type LeagueRules, type PresetKey } from "../src/lib/league/rules";
+import { basePreset, formErrors, fromForm, groupState, resetGroup, RULE_GROUPS, templateOf, toForm } from "../src/lib/league/rulesForm";
+import { leagueRulesText, RULES_DEFAULT_NOTE, RULES_UNREAD_NOTE, rulesTextBySlug, storeLines, type RulesLeague } from "../src/lib/league/rulesLoad";
+import { rulesBlocks, rulesToText, sectionAnchor } from "../src/lib/league/rulesText";
+import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc";
+import { SAVED_DOC, savedRules } from "./fixtures/savedRules";
+
+const linesOf = (r: LeagueRules) => rulesToText(r).filter((s) => s.checked).flatMap((s) => s.lines);
+const blankWith = (mutate: (r: LeagueRules) => void) => { const r = presetRules("blank"); mutate(r); return r; };
+
+// ---------- in words ----------
+
+/** Every check on its own: turning it on (on top of Blank) is what puts its line there. */
+const CHECKS: [string, (r: LeagueRules) => void, RegExp][] = [
+  ["banned", (r) => { r.abilities.banned = { on: true, text: "Omaha\nBazooka unless THP 96\nBackyard*" }; }, /^Banned abilities: Omaha, Bazooka \(allowed only if he has 96 throw power or higher\), any ability starting with "Backyard"\.$/],
+  ["limited", (r) => { r.abilities.limited = { on: true, text: "Lurker / Lurk Artist\nAcrobat (per side)" }; }, /^Limited abilities, at most 1 of each per team: Lurker or Lurk Artist \(counted together\)\.$/m],
+  ["team caps", (r) => { r.abilities.teamCaps = { on: true, total: 30, perTier: { "X-Factor": 1 }, perSide: { offense: 12, defense: null } }; }, /^A team may have at most 1 X-Factor ability\.$/m],
+  ["duplicates", (r) => { r.abilities.duplicates = { on: true, max: 2, scope: "side" }; }, /at most 2 times per side of the ball/],
+  ["positions", (r) => { r.positions.on = true; r.positions.changes = "# notes\nOL <-> OL\nEDGE -> DT if WT >= 280\nCB -> S (needs approval)"; }, /^Allowed: EDGE to DT if he weighs 280 lbs or more\.$/m],
+  ["elite once", (r) => { r.positions.on = true; r.positions.eliteOnce = true; }, /only once per season/],
+  ["re-sign stage", (r) => { r.positions.on = true; r.positions.resignStage = { on: true, eliteBlockedIfMovedEarlier: true }; }, /re-sign stage, which lasts/],
+  ["move back", (r) => { r.positions.on = true; r.positions.moveBack = { on: true, requireRules: true, newArrivalException: true }; }, /before his new team plays/],
+  ["long snapper", (r) => { r.positions.on = true; r.positions.longSnapper.on = true; }, /long snapper/],
+  ["catches in a game", (r) => { r.games.catchGame.on = true; }, /^No player may have 10 or more catches and more than 50% of his team's catches in a game\.$/],
+  ["season catches", (r) => { r.games.seasonCatch.on = true; }, /more than 40% of his team's catches over the season/],
+  ["TD split", (r) => { r.games.tdSplit.on = true; }, /at most 80%/],
+  ["play calling", (r) => { r.games.playCall.on = true; }, /nor runs may be more than 80%/],
+  ["winning margin", (r) => { r.padding.blowout.on = true; }, /more than 35 points/],
+  ["stat limits", (r) => { r.padding.playerCaps = { on: true, scope: "vsCpuPlayed", caps: { passYds: 405, ints: 4 }, teamPoints: null }; }, /^When playing the CPU, each player may have at most 405 passing yards and 4 interceptions\.$/],
+  ["points limit", (r) => { r.padding.playerCaps = { on: true, scope: "all", caps: {}, teamPoints: 49 }; }, /^In a game, a user may score at most 49 points\.$/],
+  ["late lead", (r) => { r.padding.lateLead.on = true; }, /17 or more \(not checked/],
+  ["other padding", (r) => { r.padding.text = "- No onside kicks when ahead."; }, /^No onside kicks when ahead\.$/],
+  ["roster", (r) => { r.roster.on = true; }, /exactly 53 players/],
+  ["cap", (r) => { r.cap.on = true; r.cap.window.from = "regular"; }, /cap space must be at least .* from the first regular-season game/],
+  ["offseason cuts", (r) => { r.cuts.on = true; r.cuts.offseason.on = true; }, /offseason and preseason, cutting a player rated 85 OVR/],
+  ["season cuts", (r) => { r.cuts.on = true; r.cuts.season.on = true; }, /Through Week 10, cutting a player rated 80 OVR/],
+  ["late cuts", (r) => { r.cuts.on = true; r.cuts.late.on = true; }, /After Week 10, every cut needs permission/],
+  ["trade window", (r) => { r.trades.on = true; r.trades.window.on = true; }, /from the start of free agency through Week 10/],
+  ["trade limit", (r) => { r.trades.on = true; r.trades.seasonLimit.on = true; }, /^Trades: 5 per season, picks-only trades don't count\.$/],
+  ["first-rounders", (r) => { r.trades.on = true; r.trades.firstRounders.on = true; }, /at most 3 1st-round picks/],
+  ["no flip", (r) => { r.trades.on = true; r.trades.noFlip.on = true; }, /you traded for/],
+  ["reacquire", (r) => { r.trades.on = true; r.trades.reacquire.on = true; }, /you traded away/],
+  ["cut re-signing", (r) => { r.signings.on = true; r.signings.resignCut.on = true; }, /can't be re-signed/],
+  ["preseason signings", (r) => { r.signings.on = true; r.signings.preseason.on = true; }, /At most 3 free agents/],
+  ["names", (r) => { r.names.on = true; }, /No player name changes/],
+  ["skill points", (r) => { r.skillPoints = { on: true, limits: [{ season: 2, week: 3, points: 5 }] }; }, /From season 2, no player may go into Week 3 with 5 or more/],
+];
+
+test("Blank says nothing; each check turned on puts its own line there", () => {
+  assert.deepEqual(rulesToText(presetRules("blank")), []);
+  for (const [name, on, line] of CHECKS) {
+    const lines = linesOf(blankWith(on));
+    assert.match(lines.join("\n"), line, name);
+  }
+});
+
+test("a check that's off says nothing, whatever its numbers", () => {
+  // every master switch off, everything under it on
+  const r = presetRules("strict");
+  r.abilities.banned.on = r.abilities.limited.on = r.abilities.teamCaps.on = r.abilities.duplicates.on = false;
+  r.positions.on = r.roster.on = r.cap.on = r.cuts.on = r.trades.on = r.signings.on = r.names.on = r.skillPoints.on = false;
+  r.games.catchGame.on = r.games.seasonCatch.on = r.games.tdSplit.on = r.games.playCall.on = false;
+  r.padding.blowout.on = r.padding.playerCaps.on = r.padding.lateLead.on = false;
+  assert.deepEqual(linesOf(r), []);
+  // a group with its switch on and nothing under it says nothing either
+  const empty = blankWith((b) => { b.cuts.on = b.trades.on = b.signings.on = b.skillPoints.on = b.padding.playerCaps.on = b.abilities.banned.on = b.abilities.teamCaps.on = true; });
+  assert.deepEqual(linesOf(empty), []);
+});
+
+test("Basic and Standard: the checked limits first, then the written sections in order", () => {
+  for (const key of ["basic", "standard"] as const) {
+    const out = rulesToText(presetRules(key));
+    const checked = out.filter((s) => s.checked), written = out.filter((s) => !s.checked);
+    assert.deepEqual(out, [...checked, ...written]);
+    assert.deepEqual(written.map((s) => s.title), RULE_PRESETS[key].sections.map((s) => s.title));
+    assert.equal(new Set(out.map((s) => s.title.toLowerCase())).size, out.length);
+    assert.ok(out.every((s) => s.title.length <= 100 && s.lines.length));
+  }
+  assert.deepEqual(rulesToText(presetRules("basic")).filter((s) => s.checked).map((s) => s.title), ["Ability limits", "Position change limits", "Game limits"]);
+  assert.deepEqual(rulesToText(presetRules("standard")).filter((s) => s.checked).map((s) => s.title),
+    ["Ability limits", "Position change limits", "Game limits", "Roster and cap limits", "Transaction limits"]);
+});
+
+test("titles stay unique, and a written section keeps its lines", () => {
+  const r = blankWith((b) => {
+    b.games.catchGame.on = true;
+    b.sections = [{ title: "Game limits", body: "\n\nIntro\n- one\n- two\n\nAfter  \n" }, { title: "", body: "" }];
+  });
+  const out = rulesToText(r);
+  assert.deepEqual(out.map((s) => s.title), ["Game limits", "Game limits (2)"]);
+  assert.deepEqual(out[1].lines, ["Intro", "- one", "- two", "", "After"]);
+  assert.deepEqual(rulesBlocks(out[1]), [{ list: false, lines: ["Intro"] }, { list: true, lines: ["one", "two"] }, { list: false, lines: ["After"] }]);
+  assert.deepEqual(rulesBlocks(out[0]), [{ list: true, lines: out[0].lines }]);
+  assert.equal(sectionAnchor("4th down!", 2), "r3-4th-down");
+});
+
+// ---------- the store's items ----------
+
+const storeSettings = {
+  discord: { guildId: "1" },
+  storeTracker: { auditChannelId: "2", trackerChannelId: "3", seasonStarts: ["2026-01-01T00:00:00.000Z"] },
+};
+const league = (settings: Record<string, unknown>): RulesLeague => ({ id: "l1", slug: "demo", name: "Demo League", settings });
+const catalog = { load: async () => ({ ok: true as const, catalog: DEFAULT_CATALOG, version: 0, saved: false }), now: () => new Date("2026-06-01T00:00:00Z") };
+
+test("a saved league's page: 29 written sections, with the store's items under Store Items", async () => {
+  const lg = league({ ...storeSettings, rules: structuredClone(SAVED_DOC) });
+  const items = await storeLines(lg, catalog);
+  assert.ok(items && items.length > 3);
+  assert.ok(items.every((l) => /\(\d[\d,]* Tickets\): .+\. (Limit: .+|No limit.*)\.$/.test(l)), items.join("\n"));
+  const out = await leagueRulesText(lg, (x) => storeLines(x, catalog));
+  assert.equal(out.note, undefined);
+  const written = out.sections.filter((s) => !s.checked);
+  assert.equal(written.length, 29);
+  assert.equal(out.sections.length, 29 + 5);
+  const store = written.filter((s) => /^store items/i.test(s.title));
+  assert.equal(store.length, 1);
+  for (const l of items) assert.ok(store[0].lines.includes(`- ${l}`), l);
+});
+
+test("no store, or a catalog that can't be read, leaves the section's own text", async () => {
+  const rules = structuredClone(SAVED_DOC);
+  const own = rulesToText(savedRules()).find((s) => /^store items/i.test(s.title))!.lines;
+  let calls = 0;
+  const never = { ...catalog, load: async () => { calls++; return { ok: false as const, error: "no" }; } };
+  assert.equal(await storeLines(league({ rules }), never), null);
+  assert.equal(calls, 0); // the store is off: nothing is read
+  assert.equal(await storeLines(league({ ...storeSettings, rules }), never), null);
+  assert.equal(await storeLines(league({ ...storeSettings, rules }), { ...catalog, load: async () => { throw new Error("down"); } }), null);
+  for (const store of [async () => null, async () => { throw new Error("down"); }]) {
+    const out = await leagueRulesText(league({ ...storeSettings, rules }), store);
+    assert.deepEqual(out.sections.find((s) => /^store items/i.test(s.title))!.lines, own);
+  }
+});
+
+test("rules that aren't saved or can't be read are the default's, with a note", async () => {
+  const none = async () => null;
+  assert.equal((await leagueRulesText(league({}), none)).note, RULES_DEFAULT_NOTE);
+  const broken = await leagueRulesText(league({ rules: { positions: { lastWeek: "soon" } } }), none);
+  assert.equal(broken.note, RULES_UNREAD_NOTE);
+  assert.ok(broken.sections.length && broken.sections.every((s) => s.checked));
+  for (const read of [async () => null, async () => { throw new Error("down"); }]) {
+    const out = await rulesTextBySlug("demo", read);
+    assert.equal(out.note, RULES_UNREAD_NOTE);
+    assert.deepEqual(out.sections, broken.sections);
+  }
+});
+
+// ---------- the editor's form ----------
+
+/** What the save button posts, as it arrives at the server. */
+const posted = (r: LeagueRules) => JSON.parse(JSON.stringify(fromForm(toForm(r))));
+
+test("template -> form -> save -> read gives the template back", () => {
+  for (const key of Object.keys(RULE_PRESETS) as PresetKey[]) {
+    const settings: Record<string, unknown> = {};
+    const saved = saveRules(settings, posted(presetRules(key)), rulesVersion(settings), false);
+    assert.ok(saved.ok, key);
+    assert.deepEqual(saved.rules, RULE_PRESETS[key], key);
+    assert.deepEqual(settings.rules, RULE_PRESETS[key], key);
+    assert.equal(templateOf(toForm(saved.rules)), key);
+  }
+});
+
+test("a saved league's rules go through the form unchanged", () => {
+  const r = checkRules(posted(savedRules()));
+  assert.ok(r.ok);
+  assert.deepEqual(r.rules, savedRules());
+  assert.equal(templateOf(toForm(r.rules)), null); // the league's own
+});
+
+test("the form takes typed numbers and percents, and limits left empty", () => {
+  const f = toForm(presetRules("blank"));
+  f.games.catchGame = { on: true, catches: " 8 ", share: "45.5" };
+  f.abilities.teamCaps = { on: true, total: "", perTier: { ...f.abilities.teamCaps.perTier, "X-Factor": "3" }, offense: "", defense: "10" };
+  f.padding.playerCaps.caps.sacks = "4";
+  f.skillPoints.limits = [{ season: "2", week: "2", points: "10" }];
+  const r = checkRules(fromForm(f));
+  assert.ok(r.ok);
+  assert.deepEqual(r.rules.games.catchGame, { on: true, catches: 8, share: 0.455 });
+  assert.deepEqual(r.rules.abilities.teamCaps, { on: true, total: null, perTier: { "X-Factor": 3 }, perSide: { offense: null, defense: 10 } });
+  assert.deepEqual(r.rules.padding.playerCaps.caps, { sacks: 4 });
+
+  f.roster.size = "";
+  f.games.seasonCatch.share = "140";
+  f.cap.min = "lots";
+  const bad = checkRules(fromForm(f));
+  assert.ok(!bad.ok);
+  const text = formErrors(bad.errors).join("\n");
+  assert.match(text, /Roster size/);
+  assert.match(text, /a percent from 1 to 100, not 140\./);
+  assert.equal(bad.errors.length, 3);
+});
+
+test("reset puts one group back to the template the rules started from, else Standard", () => {
+  const f = toForm(presetRules("strict"));
+  f.games.catchGame.catches = "99";
+  f.roster.size = "60";
+  const back = resetGroup(f, "games");
+  assert.deepEqual(back.games, toForm(presetRules("strict")).games);
+  assert.equal(back.roster.size, "60");
+  assert.equal(basePreset("custom"), "standard");
+  assert.deepEqual(resetGroup({ ...toForm(savedRules()), preset: "custom" }, "sections").sections, RULE_PRESETS.standard.sections);
+  // every group the editor lists is part of the form and has a heading
+  for (const [key] of RULE_GROUPS) assert.ok(key in toForm(presetRules("blank")) && groupState(f, key));
+  assert.equal(groupState(f, "abilities"), "On");
+  assert.equal(groupState(toForm(presetRules("basic")), "abilities"), "2 of 4 on");
+  assert.equal(groupState(toForm(presetRules("blank")), "roster"), "Off");
+});
+
+// ---------- /rules ----------
+
+const BASE = "https://x.test";
+const ask = (lg: RulesLeague, section?: string) => runCommand({
+  application_id: "a", data: { name: "rules", options: section === undefined ? [] : [{ name: "section", value: section, type: 3 }] },
+  forced: { ...lg, is_public: true },
+} as unknown as Interaction, BASE);
+
+test("/rules is registered with a section box, and /help lists it", () => {
+  const cmd = (COMMANDS as { name: string; options?: { name: string; autocomplete?: boolean; required?: boolean }[] }[]).find((c) => c.name === "rules")!;
+  assert.deepEqual(cmd.options!.map((o) => [o.name, o.autocomplete, o.required]), [["section", true, false]]);
+  assert.match(JSON.stringify(helpReply({})), /\/rules/);
+  assert.match(helpReply({ command: "rules" }).embeds![0].description!, /sections/);
+});
+
+test("/rules alone: the sections and the link, for everyone to see", async () => {
+  const reply = await ask(league({ rules: structuredClone(SAVED_DOC) }));
+  assert.equal(reply.flags, undefined);
+  const e = reply.embeds![0];
+  assert.equal(e.url, `${BASE}/l/demo/rules`);
+  assert.match(e.description!, /• Game limits/);
+  for (const s of SAVED_DOC.sections) assert.ok(e.description!.includes(`• ${s.title}`), s.title);
+  assert.ok(e.description!.includes(`(${BASE}/l/demo/rules)`) && e.description!.length <= 4096);
+});
+
+test("/rules section: that section, by name whatever the capitals or by part of it", async () => {
+  const lg = league({ rules: structuredClone(SAVED_DOC) });
+  for (const asked of ["Transaction limits", "transaction LIMITS", "transaction"]) {
+    const reply = await ask(lg, asked);
+    assert.equal(reply.flags, undefined);
+    assert.equal(reply.embeds!.length, 1, asked);
+    assert.equal(reply.embeds![0].title, "Transaction limits");
+    assert.match(reply.embeds![0].description!, /^• In the offseason/);
+    assert.match(reply.embeds![0].url!, /\/l\/demo\/rules#r\d+-transaction-limits$/);
+    assert.equal(reply.embeds![0].footer!.text, "Demo League rules");
+  }
+});
+
+test("/rules with a section that isn't there says so", async () => {
+  for (const asked of ["Quidditch", "limits", "@everyone"]) {
+    const reply = await ask(league({}), asked);
+    assert.match(reply.content!, /no section called/);
+    assert.match(reply.content!, /\/l\/demo\/rules$/);
+    assert.deepEqual(reply.allowed_mentions, { parse: [] });
+    assert.equal(reply.embeds, undefined);
+  }
+});
+
+const total = (embeds: { title?: string; description?: string; footer?: { text: string } }[]) =>
+  embeds.reduce((n, e) => n + (e.title?.length || 0) + (e.description?.length || 0) + (e.footer?.text.length || 0), 0);
+
+test("a long section is split within Discord's limits", () => {
+  const url = `${BASE}/l/demo/rules#x`;
+  const line = "Every word of a long rule. ".repeat(3).trim();
+  const lines = Array.from({ length: 70 }, (_, i) => `${i} ${line}`); // about 6,000 characters
+  const fits = sectionEmbeds("Demo", { title: "Long", lines: lines.slice(0, 68) }, url);
+  assert.equal(fits.length, 2);
+  assert.ok(total(fits) <= 6000 && fits.every((e) => e.description!.length <= 4096));
+  assert.equal(fits.map((e) => e.description).join("\n"), lines.slice(0, 68).join("\n"));
+  assert.equal(fits[0].title, "Long");
+  assert.ok(!fits[1].title && fits[1].footer && !fits[0].footer);
+  // past 6,000: cut short, with where the rest is
+  const over = sectionEmbeds("Demo", { title: "x".repeat(100), lines: [...lines, ...lines] }, url);
+  assert.ok(total(over) <= 6000 && over.every((e) => e.description!.length <= 4096));
+  assert.ok(over.at(-1)!.description!.endsWith(`[The rest is on the site](${url})`));
+  // one unbroken run of text still fits
+  const solid = sectionEmbeds("Demo", { title: "Solid", lines: ["y".repeat(8000)] }, url);
+  assert.ok(total(solid) <= 6000 && solid.every((e) => e.description!.length <= 4096));
+  assert.ok(total(solid) > 5500);
+});
+
+test("a long saved section reaches Discord in two embeds", async () => {
+  const body = Array.from({ length: 120 }, (_, i) => `- point ${i} of a long list that goes on and on`).join("\n");
+  const reply = await ask(league({ rules: { ...presetRules("blank"), sections: [{ title: "Long", body }] } }), "Long");
+  assert.equal(reply.embeds!.length, 2);
+  assert.ok(total(reply.embeds!) <= 6000);
+});
+
+test("the section box offers at most 25 titles, filtered by what's typed", async () => {
+  const lg = league({ rules: structuredClone(SAVED_DOC) });
+  assert.equal(rulesChoices(lg, "").length, 25);
+  assert.deepEqual(rulesChoices(lg, "game lim"), [{ name: "Game limits", value: "Game limits" }]);
+  const picks = await autocomplete({ application_id: "a", data: { name: "rules", options: [{ name: "section", value: "trad", focused: true, type: 3 }] }, forced: { ...lg, is_public: true } } as unknown as Interaction);
+  assert.ok(picks.length && picks.every((c) => /trad/i.test(c.name) && c.name.length <= 100));
+});
+
+test("a failure reading the rules only costs this reply", async () => {
+  const reply = await rulesCmd(league({}), "", { base: BASE, load: async () => { throw new Error("down"); } });
+  assert.match(reply.content!, /Couldn't read the rules/);
+});
+
+// ---------- the Discord import is gone ----------
+
+test("the rules import's route and code are removed", () => {
+  for (const path of [
+    "src/app/api/leagues/[slug]/admin/rules-import/route.ts", "src/components/league/RulesImportPanel.tsx",
+    "src/lib/discord/rulesImport.ts", "src/lib/discord/rulesImportDb.ts",
+  ]) assert.ok(!existsSync(path), path);
+});

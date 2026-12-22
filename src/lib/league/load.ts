@@ -186,7 +186,7 @@ export function forgetLeagueData(slug: string) {
 type Forced = Record<string, { kind: "win" | "loss" | "sim" | "dc" | "played"; team?: number; activity?: number | number[] }>;
 /** From leagues.settings for this season: Madden's award winners a commissioner entered (awards[year])
  *  and the results admins forced with /set (forcedGames[year]). */
-/** The league's rules in the ability recommender's shape (rules.ts: settings.rules, else settings.audit, else NCL). */
+/** The league's rules in the ability recommender's shape (rules.ts: settings.rules, else settings.audit, else the default). */
 export const leagueAuditRules = cache(async (slug: string): Promise<AuditRules> => {
   if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return auditRulesOf(null);
   try {

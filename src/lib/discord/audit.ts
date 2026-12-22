@@ -1,5 +1,5 @@
 // /audit abilities | games | players [team] [public] (Nick, 2026-11-18): checks the league's rules,
-// which a commissioner edits on the site (Admin → Rule audits). The checks are in league/audit.ts,
+// which a commissioner edits on the site (Admin → Rules). The checks are in league/audit.ts,
 // the rules document in league/rules.ts.
 import type { LeagueData } from "../league/types";
 import type { LeagueHistory } from "../league/history";

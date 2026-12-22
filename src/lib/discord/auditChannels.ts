@@ -92,6 +92,6 @@ export async function auditChannelsCmd(slug: string, remove: boolean): Promise<s
   return [
     "Audits category ready. Only the bot can post in these; anyone can run /audit and the results land here:",
     ...AUDIT_CHANNELS.map((c) => `• <#${st.channels[c.key]}>: /audit ${c.key}`),
-    "Rules are edited on the site: Admin → Rule audits.",
+    "Rules are edited on the site: Admin → Rules.",
   ].join("\n");
 }

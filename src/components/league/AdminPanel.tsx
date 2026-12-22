@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { TicketsSettingForm } from "@/components/league/markets/TicketsSettingForm";
 import { CatalogEditor } from "@/components/league/store/CatalogEditor";
-import { RulesImportPanel } from "@/components/league/RulesImportPanel";
+import { RulesEditor, type RulesEditorData } from "@/components/league/RulesEditor";
 import { BOT_INVITE_URL } from "@/lib/discord/invite";
 import type { BetCaps } from "@/lib/marketStore";
 import type { Economy } from "@/lib/league/marketTypes";
@@ -24,6 +24,7 @@ export type AdminData = {
   awardsOpen: boolean;    // regular season still being played
   prize: PrizeRules | null; // the weekly prize league (Option B) is on: /betcap doesn't apply
   redemptions: RedemptionSummary; // holiday redemption events (src/lib/redemptions)
+  rules: RulesEditorData | null; // the Rules tab; null: it couldn't be loaded
 };
 
 function useAction(slug: string) {
@@ -46,7 +47,7 @@ function useAction(slug: string) {
 
 // The other admin pages, listed on the "More tools" tab: [path under /l/<slug>, name, what it's for].
 const TOOLS = [
-  ["admin/audit", "Rule audits", "Write the league\u2019s rules and see who breaks them."],
+  ["admin/audit", "Rule audits", "See who breaks the league\u2019s rules."],
   ["admin/amnesty", "Amnesty", "Rebuild a contract so cutting the player charges half the penalty."],
   ["admin/activity", "Activity", "Fix activity tracking: a team\u2019s new user, a game\u2019s count or past seasons."],
   ["admin/store", "Store queue", "Store uses waiting to be done in Madden."],
@@ -76,6 +77,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
   const iso = (local: string) => (local ? new Date(local).toISOString() : "");
   const owing = data.owed.filter((u) => u.net !== 0).length;
   const [storeDirty, setStoreDirty] = useState(false);
+  const [rulesDirty, setRulesDirty] = useState(false);
   const tabs = [
     ["games", "Games"],
     ...(T ? [["payouts", owing ? `Payouts (${owing})` : "Payouts"]] : []),
@@ -83,7 +85,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
     ["awards", "Awards"],
     ["store", storeDirty ? "Store (unsaved)" : "Store"],
     ["redemptions", "Redemptions"],
-    ["rules", "Rules"],
+    ["rules", rulesDirty ? "Rules (unsaved)" : "Rules"],
     ["discord", "Discord"],
     ["more", "More tools"],
   ];
@@ -93,6 +95,8 @@ export function AdminPanel({ data }: { data: AdminData }) {
   // The Store tab stays mounted once opened, so its unsaved changes are still there on the way back.
   const [storeOpened, setStoreOpened] = useState(tab === "store");
   if (tab === "store" && !storeOpened) setStoreOpened(true);
+  const [rulesOpened, setRulesOpened] = useState(tab === "rules"); // the same for the Rules tab
+  if (tab === "rules" && !rulesOpened) setRulesOpened(true);
   // On a phone the tab row scrolls sideways: bring a reloaded tab (Awards, Discord, More tools) into view.
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -265,7 +269,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
           </section>
         )}
 
-        {tab === "rules" && <RulesImportPanel slug={data.slug} />}
+        {rulesOpened && <div hidden={tab !== "rules"}><RulesEditor slug={data.slug} initial={data.rules} onDirty={setRulesDirty} /></div>}
 
         {tab === "discord" && (
           <section className="panel mk-setup">

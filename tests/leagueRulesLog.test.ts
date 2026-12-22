@@ -2,10 +2,9 @@
 // rules (cuts, trades, signings, names; listed only in the week first seen) and the written sections.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { auditGames, auditPlayers, describeRules, type AuditResult, type PlayerAuditExtras } from "../src/lib/league/audit";
-import { parseRules, presetRules, RULE_PRESETS, type LeagueRules } from "../src/lib/league/rules";
-import { NCL_SECTIONS } from "../src/lib/league/nclSections";
+import { checkRules, parseRules, presetRules, type LeagueRules } from "../src/lib/league/rules";
+import { SAVED_DOC, savedRules } from "./fixtures/savedRules";
 import { hasRenames, rookieNamePlayers } from "../src/lib/league/longSnapper";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { appendEvents, diffNames, type LeagueHistory, type Rename, type TxEvent, type TxWeek } from "../src/lib/league/history";
@@ -16,7 +15,7 @@ import { makePlayer, makeTeam } from "./fixtures/auditLeague";
 
 const found = (r: AuditResult, rule: string) => r.findings.filter((f) => f.rule === rule);
 const rulesFound = (r: AuditResult) => r.findings.map((f) => f.rule);
-const change = (f: (r: LeagueRules) => void = () => {}) => { const r = presetRules("ncl"); r.roster.on = false; r.cap.on = false; r.positions.on = false; f(r); return r; };
+const change = (f: (r: LeagueRules) => void = () => {}) => { const r = savedRules(); r.roster.on = false; r.cap.on = false; r.positions.on = false; f(r); return r; };
 
 test("CPU limits: user or CPU is as it was when the game was played", () => {
   // BBB's user has left since game 2: it was still user against user
@@ -451,7 +450,7 @@ test("skill points are only a note until the data has them; no log is said, neve
   assert.equal(found(broken, "Cap space").length, 2);
   assert.ok(broken.notes.some((n) => /transaction log couldn't be read/.test(n)));
   // classic says nothing about any of it
-  assert.ok(!auditPlayers(league(W3), log([]), presetRules("classic")).notes.some((n) => /skill|Cuts|transaction log/i.test(n)));
+  assert.ok(!auditPlayers(league(W3), log([]), presetRules("basic")).notes.some((n) => /skill|Cuts|transaction log/i.test(n)));
 });
 
 // ---------- cap window ----------
@@ -524,7 +523,7 @@ test('CPU limits: scope "all" also checks user games', () => {
 // ---------- words ----------
 
 test("describeRules words the new rules from the settings, within Discord's field limit", () => {
-  const ncl = presetRules("ncl");
+  const ncl = savedRules();
   const games = describeRules(ncl, "games").join("\n");
   assert.match(games, /a user playing the CPU \(played games only\), at most: 405 passing yards, 205 receiving yards/);
   assert.match(games, /scores at most 49/);
@@ -543,7 +542,7 @@ test("/audit shows all the rules checked, within Discord's limits", () => {
   const events = Array.from({ length: 80 }, (_, i) => cut(100 + i, W3, { ovr: 90 }, i));
   const d = league(W3);
   for (const kind of ["abilities", "games", "players"] as const) {
-    const embed = auditMessage(kind, runAudit(kind, d, log(events), { rules: presetRules("ncl") }), d, { url: () => "https://example.test", footer: { text: "x" } }).embeds![0];
+    const embed = auditMessage(kind, runAudit(kind, d, log(events), { rules: savedRules() }), d, { url: () => "https://example.test", footer: { text: "x" } }).embeds![0];
     const fields = embed.fields!;
     assert.ok(fields.every((f) => f.value.length <= 1024), kind);
     const total = [embed.title, embed.description, embed.footer?.text, ...fields.flatMap((f) => [f.name, f.value])].join("").length;
@@ -555,50 +554,25 @@ test("/audit shows all the rules checked, within Discord's limits", () => {
 
 test("/audit puts the one-time items in their own labelled group", () => {
   const d = league(W3);
-  const r = runAudit("players", d, log([cut(10, W3, { ovr: 90 })]), { rules: presetRules("ncl") });
+  const r = runAudit("players", d, log([cut(10, W3, { ovr: 90 })]), { rules: savedRules() });
   const body = auditMessage("players", r, d, { url: () => "https://example.test", footer: { text: "x" } }).embeds![0].description!;
   assert.match(body, /1 to review/);
   assert.ok(body.indexOf("This week's transactions (listed once") < body.indexOf("Cut needs permission"));
   assert.doesNotMatch(body, /To review \(an admin checks\)/);
 });
 
-// ---------- the preset and its sections ----------
+// ---------- a saved document from before templates ----------
 
-test("the NCL preset holds a section for every topic, with no nicknames", () => {
-  assert.deepEqual(presetRules("ncl").sections, NCL_SECTIONS);
-  assert.equal(NCL_SECTIONS.length, 29);
-  assert.equal(new Set(NCL_SECTIONS.map((s) => s.title)).size, 29);
-  const p = parseRules(JSON.parse(JSON.stringify(presetRules("ncl"))));
-  assert.ok(p.ok && !p.note);
-  const all = JSON.stringify(NCL_SECTIONS);
-  assert.doesNotMatch(all, /<#|<@|\d{15,}|\(The [^)]*Rule\)|\b\w+ Rule\)/);
-  assert.ok(NCL_SECTIONS.every((s) => s.body.trim() && s.body.length <= 8000));
-  // every section has its rule text, not a placeholder
-  assert.doesNotMatch(all, /to be added|^Covers |"Covers /i);
-  const body = (title: string) => NCL_SECTIONS.find((s) => s.title === title)!.body;
-  for (const [title, text] of [
-    ["General Settings and Playbooks", /48 hour advance[\s\S]*Very Strong/], ["Switching and Swapping Teams", /only 1 switch/],
-    ["Communication and Scheduling", /before 24 hours remain/], ["Streaming", /game-streams channel/], ["Disconnections", /Never hit Concede/],
-    ["Offense Gameplay", /At most 3 no-huddle plays/], ["Offensive Play Calling", /10-yard line/], ["Defense", /Rush at least 3/],
-    ["4th Down Rules", /1 freebie per game/], ["Chew Clock", /below 0:10/], ["Stat Padding and Breakouts", /unsim behaviour/],
-    ["Cuts and Waivers", /without going through waivers[\s\S]*team logo/], ["Trading", /in any one draft[\s\S]*Conditional trades/], ["Punishments", /play an admin/],
-    ["Special Teams", /1 fake field goal, PAT or punt/], ["Mercy Rule", /you must kneel/], ["Playing the CPU", /CPU command/],
-    ["Roster and Salary Cap", /free agency stage 1 is skipped/], ["Cutting and Re-signing", /in-season injury/],
-    ["Position Changes", /official depth chart/], ["Abilities", /with no cost or rules/], ["Scouts and Coordinators", /\+6 speed perk/],
-    ["Skill Points", /sitting on upgrades/], ["Tickets", /Canadian clean week/],
-  ] as const) assert.match(body(title), text, title);
+test("its written sections are all kept, one per topic", () => {
+  const sections = savedRules().sections;
+  assert.equal(sections.length, 29);
+  assert.equal(new Set(sections.map((s) => s.title)).size, 29);
+  assert.deepEqual(sections, SAVED_DOC.sections);
+  assert.ok(checkRules(SAVED_DOC).ok);
+  assert.doesNotMatch(JSON.stringify(sections), /<#|<@|\d{15,}/);
 });
 
-test("relaxed and strict have none of the CPU limits or log rules", () => {
-  for (const r of [RULE_PRESETS.relaxed, RULE_PRESETS.strict]) {
-    assert.ok(!r.cuts.on && !r.trades.on && !r.signings.on && !r.names.on && !r.skillPoints.on);
-    assert.equal(r.cap.window.from, "always");
-    assert.equal(r.padding.playerCaps.scope, "all");
-    assert.equal(r.padding.playerCaps.teamPoints, null);
-  }
-});
-
-test("a saved NCL document from before these rules picks them up from its preset", () => {
+test("a partial document from before these rules picks them up from Standard", () => {
   const p = parseRules({ preset: "ncl", cap: { on: true, min: 0 }, padding: { playerCaps: { on: false } } });
   assert.ok(p.ok);
   assert.ok(p.rules.cuts.on && p.rules.trades.on && p.rules.signings.on && p.rules.names.on);
@@ -606,17 +580,4 @@ test("a saved NCL document from before these rules picks them up from its preset
   assert.equal(p.rules.padding.playerCaps.on, false);
   const bad = parseRules({ cuts: { season: { ovr: 200 } }, trades: { seasonLimit: { max: -1 } }, skillPoints: { limits: [{ week: 2 }] }, padding: { playerCaps: { scope: "cpu" } } });
   assert.ok(!bad.ok && bad.errors.length >= 4);
-});
-
-test("the NCL update script adds the new preset's parts and says whether it did", () => {
-  const sql = readFileSync("supabase/scripts/update_ncl_rules_2.sql", "utf8").replace(/\r\n/g, "\n");
-  assert.deepEqual(JSON.parse(sql.split("$new$")[1]), RULE_PRESETS.ncl);
-  const old = JSON.parse(sql.split("$old$")[1]);
-  assert.deepEqual(old.sections.map((s: { title: string }) => s.title), ["Depth Chart/Formation Sub Rules", "Bulking Diet Plan", "Long Snapper School"]);
-  // the three earlier sections are still in the preset, word for word
-  for (const s of old.sections) assert.deepEqual(NCL_SECTIONS.find((x) => x.title === s.title), s);
-  assert.equal(old.playerCaps.on, false);
-  assert.match(sql, /where slug = 'ncl'/);
-  assert.match(sql, /'UPDATED: /);
-  assert.match(sql, /'NOT UPDATED: /);
 });
