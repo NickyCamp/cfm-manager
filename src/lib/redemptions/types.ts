@@ -48,3 +48,23 @@ export type EventInput = {
   applyRatingCaps: boolean;
   options: OptionInput[];
 };
+
+// ---------- Discord ----------
+
+/** The channels /redemptionchannels set up (leagues.settings.redemption). */
+export type RedemptionChannels = {
+  /** The server the ids belong to: a league linked to another one posts nothing until the command is run there. */
+  guildId: string;
+  categoryId?: string;
+  infoChannelId: string;
+  logChannelId: string;
+  trackerChannelId: string;
+  completedChannelId: string;
+  /** The admins' own queue channel, adopted by name; never made, moved or locked. Absent: it wasn't found. */
+  queueChannelId?: string;
+  /** Channels found by name rather than made: their permissions are left alone. */
+  adoptedChannelIds?: string[];
+};
+
+/** An event's posts in #redemption-info and #redemption-tracker (redemption_events.info_message_ids). */
+export type EventPosts = { info: string[]; tracker: string[] };

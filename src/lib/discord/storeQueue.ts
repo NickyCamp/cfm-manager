@@ -18,6 +18,9 @@ import type { QueueRow, QueueView } from "@/lib/store/queueText";
 import { verifyLine } from "@/lib/store/verify";
 
 export const QUEUE_APPLY = "sqa|", QUEUE_CANCEL = "sqc|", QUEUE_MODAL = "sqm|";
+/** The custom_id prefixes of a queue's buttons and reason box. Redeemed items' queue has its own (redemptionTracker.ts). */
+export type QueueIds = { apply: string; cancel: string; modal: string };
+export const STORE_QUEUE_IDS: QueueIds = { apply: QUEUE_APPLY, cancel: QUEUE_CANCEL, modal: QUEUE_MODAL };
 const LIMIT = 1900;
 const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
 const secs = (iso: string) => Math.floor(Date.parse(iso) / 1000);
@@ -27,7 +30,8 @@ export type QueueBody = { content: string; components: unknown[]; allowed_mentio
 const discordDate = (iso: string) => `<t:${secs(iso)}:d>`;
 
 /** The queue post for a use, from the use's current state (a pure function of it: every edit is just this again). */
-export function queueMessage(v: QueueView, o: { cancelReady: boolean }): QueueBody {
+export function queueMessage(v: QueueView, o: { cancelReady: boolean; ids?: QueueIds }): QueueBody {
+  const ids = o.ids ?? STORE_QUEUE_IDS;
   const who = /^\d{15,22}$/.test(v.by || "") ? `<@${v.by}>` : "an admin";
   const when = v.at ? ` · <t:${secs(v.at)}:f>` : "";
   const head =
@@ -48,8 +52,8 @@ export function queueMessage(v: QueueView, o: { cancelReady: boolean }): QueueBo
   ];
   const open = v.status === "pending" && !v.needsReview;
   const components = open ? [{ type: 1, components: [
-    { type: 2, style: 3, label: "Applied", custom_id: `${QUEUE_APPLY}${v.requestId}` },
-    ...(o.cancelReady && v.cancellable ? [{ type: 2, style: 4, label: "Cancel", custom_id: `${QUEUE_CANCEL}${v.requestId}` }] : []),
+    { type: 2, style: 3, label: "Applied", custom_id: `${ids.apply}${v.requestId}` },
+    ...(o.cancelReady && v.cancellable ? [{ type: 2, style: 4, label: "Cancel", custom_id: `${ids.cancel}${v.requestId}` }] : []),
   ] }] : [];
   return { content: clip(lines.join("\n"), LIMIT), components, allowed_mentions: { parse: [] } };
 }
@@ -92,6 +96,12 @@ export type QueueMsgDeps = {
    *  failed for another reason (not the same as unsupported: the post's id may still be saved later). */
   saveId(leagueId: string, messageId: string, discordMessageId: string, which?: "queue" | "completed"): Promise<"saved" | "taken" | "unsupported" | "error">;
   log(message: string): void;
+  /** The redemption queue's own button ids, and its names in log lines (default: the store's). */
+  ids?: QueueIds;
+  what?: string;
+  completedName?: string;
+  /** Post a waiting use that is flagged for an admin too (it shows why, with no buttons), not only one that can be applied. */
+  postFlagged?: boolean;
 };
 
 const realDeps = (): QueueMsgDeps => ({
@@ -134,7 +144,7 @@ async function saveNewPost(deps: QueueMsgDeps, leagueId: string, messageId: stri
   if (saved === "error") saved = await once();
   if (saved === "error") {
     await deps.remove(channel, postId).catch(() => undefined);
-    deps.log(`store queue: couldn't save the id of the ${what} post of use ${messageId} (database error); the post was removed and the next refresh will post it again`);
+    deps.log(`${deps.what ?? "store queue"}: couldn't save the id of the ${what} post of use ${messageId} (database error); the post was removed and the next refresh will post it again`);
     return "failed";
   }
   return saved;
@@ -150,15 +160,15 @@ export async function refreshQueueMessage(leagueId: string, messageId: string, d
     if (!channel) return false;
     const row = await deps.row(leagueId, messageId);
     if (!row) return false;
-    const body = queueMessage(await deps.view(leagueId, row), { cancelReady: await deps.cancelReady().catch(() => false) });
+    const body = queueMessage(await deps.view(leagueId, row), { cancelReady: await deps.cancelReady().catch(() => false), ids: deps.ids });
     if (row.queueMessageId) {
       const r = await deps.edit(channel, row.queueMessageId, body);
-      if (!r.ok) deps.log(`store queue: couldn't edit the queue post of use ${row.requestId} (Discord said ${r.status})`);
+      if (!r.ok) deps.log(`${deps.what ?? "store queue"}: couldn't edit the queue post of use ${row.requestId} (Discord said ${r.status})`);
       return r.ok;
     }
-    if (row.status !== "pending" || row.needsReview) return false; // nothing waiting: nothing to post
+    if (row.status !== "pending" || (row.needsReview && !deps.postFlagged)) return false; // nothing waiting: nothing to post
     const r = await deps.post(channel, body);
-    if (!r.ok || !r.id) { deps.log(`store queue: couldn't post use ${row.requestId} in the queue channel (Discord said ${r.status})`); return false; }
+    if (!r.ok || !r.id) { deps.log(`${deps.what ?? "store queue"}: couldn't post use ${row.requestId} in the queue channel (Discord said ${r.status})`); return false; }
     const saved = await saveNewPost(deps, leagueId, messageId, channel, r.id, "queue", "queue");
     if (saved === "failed") return false;
     // a second post of the same use (two refreshes at once): only the first one is kept
@@ -166,7 +176,7 @@ export async function refreshQueueMessage(leagueId: string, messageId: string, d
     if (saved === "unsupported") deps.log("store queue: posted, but the post's id can't be saved until migration 0021 is run");
     return true;
   } catch (e) {
-    try { deps.log(`store queue: couldn't post or edit use ${messageId}: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
+    try { deps.log(`${deps.what ?? "store queue"}: couldn't post or edit use ${messageId}: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
     return false;
   }
 }
@@ -185,18 +195,18 @@ export async function refreshCompletedMessage(leagueId: string, messageId: strin
     const body = completedMessage(await deps.view(leagueId, row));
     if (row.completedMessageId) {
       const r = await deps.edit(channel, row.completedMessageId, body);
-      if (!r.ok) deps.log(`store queue: couldn't edit the #store-completed post of use ${row.requestId} (Discord said ${r.status})`);
+      if (!r.ok) deps.log(`${deps.what ?? "store queue"}: couldn't edit the ${deps.completedName ?? "#store-completed"} post of use ${row.requestId} (Discord said ${r.status})`);
       return r.ok;
     }
     const r = await deps.post(channel, body);
-    if (!r.ok || !r.id) { deps.log(`store queue: couldn't post use ${row.requestId} in #store-completed (Discord said ${r.status})`); return false; }
-    const saved = await saveNewPost(deps, leagueId, messageId, channel, r.id, "completed", "#store-completed");
+    if (!r.ok || !r.id) { deps.log(`${deps.what ?? "store queue"}: couldn't post use ${row.requestId} in ${deps.completedName ?? "#store-completed"} (Discord said ${r.status})`); return false; }
+    const saved = await saveNewPost(deps, leagueId, messageId, channel, r.id, "completed", deps.completedName ?? "#store-completed");
     if (saved === "failed") return false;
     if (saved === "taken") await deps.remove(channel, r.id).catch(() => undefined);
     if (saved === "unsupported") deps.log("store queue: posted in #store-completed, but the post's id can't be saved until migration 0021 is run (the check against Madden can't edit it)");
     return true;
   } catch (e) {
-    try { deps.log(`store queue: couldn't post or edit use ${messageId} in #store-completed: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
+    try { deps.log(`${deps.what ?? "store queue"}: couldn't post or edit use ${messageId} in ${deps.completedName ?? "#store-completed"}: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
     return false;
   }
 }
@@ -222,7 +232,7 @@ export type QueuePort = {
   /** Runs Applied or Cancel for the league linked to `guildId` (queueSite.ts discordQueueAction). `by`: the tapper's Discord id. */
   act(guildId: string, action: "apply" | "cancel", requestId: string, by: string, reason?: string): Promise<QueueActReply>;
 };
-export type QueueEnv = { isAdmin(i: AdminCheckable): Promise<boolean>; port: QueuePort; cancelReady(): Promise<boolean> };
+export type QueueEnv = { isAdmin(i: AdminCheckable): Promise<boolean>; port: QueuePort; cancelReady(): Promise<boolean>; ids?: QueueIds };
 export const realQueueEnv = (): QueueEnv => ({
   isAdmin: isLeagueAdmin,
   port: { act: async (guildId, action, rid, by, reason) => (await import("@/lib/store/queueSite")).discordQueueAction(guildId, by, action, rid, reason) },
@@ -235,7 +245,7 @@ export type QueueTapResult = { message?: Message; reply?: string };
 async function redraw(body: Record<string, unknown>, env: QueueEnv): Promise<Message | undefined> {
   const v = body.view as QueueView | undefined;
   if (!v) return undefined;
-  const m = queueMessage(v, { cancelReady: await env.cancelReady().catch(() => false) });
+  const m = queueMessage(v, { cancelReady: await env.cancelReady().catch(() => false), ids: env.ids });
   return { content: m.content, components: m.components, allowed_mentions: m.allowed_mentions };
 }
 
@@ -247,7 +257,7 @@ export const ROLE_CHECK_FAILED = "I couldn't check your role just now, so Cancel
  * 3 seconds, so the role lookup gets `ms` (2 seconds); a lookup that fails or runs out of time FAILS CLOSED (refused, no box). The box's own submit
  * checks the role again (queueTap), so this is a courtesy, not the only guard.
  */
-export async function queueCancelGate(i: ComponentInteraction, isAdmin: (i: AdminCheckable) => Promise<boolean> = isLeagueAdmin, ms = 2000): Promise<{ type: number; data: Record<string, unknown> }> {
+export async function queueCancelGate(i: ComponentInteraction, isAdmin: (i: AdminCheckable) => Promise<boolean> = isLeagueAdmin, ms = 2000, ids: QueueIds = STORE_QUEUE_IDS): Promise<{ type: number; data: Record<string, unknown> }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const answer = await Promise.race([
     Promise.resolve().then(() => isAdmin(i)).then((a): "yes" | "no" => (a ? "yes" : "no"), (): "unknown" => "unknown"),
@@ -256,20 +266,20 @@ export async function queueCancelGate(i: ComponentInteraction, isAdmin: (i: Admi
   const reply = (content: string) => ({ type: 4, data: { content, flags: 1 << 6 } });
   if (answer === "no") return reply(NOT_ADMIN);
   if (answer === "unknown") return reply(ROLE_CHECK_FAILED);
-  return queueCancelModal(i) as { type: number; data: Record<string, unknown> };
+  return queueCancelModal(i, ids) as { type: number; data: Record<string, unknown> };
 }
 
 /** The request id on a queue button or box: "<prefix><request id>". null when it isn't one of ours. */
 const ridOf = (id: string, prefix: string): string | null => { const r = id.startsWith(prefix) ? id.slice(prefix.length) : ""; return isRequestId(r) ? r : null; };
 
 /** The box Cancel opens: the reason (optional). Submitting it is the confirmation. */
-export function queueCancelModal(i: ComponentInteraction) {
-  const rid = ridOf(String(i.data?.custom_id || ""), QUEUE_CANCEL);
+export function queueCancelModal(i: ComponentInteraction, ids: QueueIds = STORE_QUEUE_IDS) {
+  const rid = ridOf(String(i.data?.custom_id || ""), ids.cancel);
   if (!rid) return { type: 4, data: { content: "That button isn't valid any more.", flags: 1 << 6 } };
   return {
     type: 9,
     data: {
-      custom_id: `${QUEUE_MODAL}${rid}`,
+      custom_id: `${ids.modal}${rid}`,
       title: "Cancel this use?",
       components: [{ type: 1, components: [{ type: 4, custom_id: "reason", style: 1, label: "Reason (optional)", placeholder: "Submitting gives the item back to the member", required: false, max_length: 200 }] }],
     },
@@ -284,8 +294,9 @@ export function queueCancelModal(i: ComponentInteraction) {
 export async function queueTap(i: ComponentInteraction, env: QueueEnv): Promise<QueueTapResult> {
   const id = String(i.data?.custom_id || "");
   const by = i.member?.user.id || i.user?.id || "";
-  const cancel = id.startsWith(QUEUE_MODAL);
-  const rid = cancel ? ridOf(id, QUEUE_MODAL) : ridOf(id, QUEUE_APPLY);
+  const ids = env.ids ?? STORE_QUEUE_IDS;
+  const cancel = id.startsWith(ids.modal);
+  const rid = cancel ? ridOf(id, ids.modal) : ridOf(id, ids.apply);
   if (!rid || !by) return { reply: "That button isn't valid any more." };
   if (!i.guild_id || !(await env.isAdmin(i))) return { reply: NOT_ADMIN };
   const reason = cancel ? String(i.data?.components?.flatMap((r) => r.components || []).find((c) => c.custom_id === "reason")?.value ?? "") : undefined;

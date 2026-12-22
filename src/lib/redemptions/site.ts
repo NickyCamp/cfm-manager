@@ -16,10 +16,10 @@ import { memberStatus, type QueueView, type UseStatus } from "@/lib/store/queueT
 import type { StoredUse } from "@/lib/store/report";
 import { afterResponse, ownRoster, trackerStarts } from "@/lib/store/site";
 import { snapshotOf } from "@/lib/store/verify";
-import { cancelRedemption, createEvent, deleteEvent, httpStatus, publishEvent, redeem, RedemptionsUnavailable, unpublishEvent, updateEvent, type Fail } from "./actions";
-import { grantQueueDb, grantUseDb, loadEvents, loadMemberGrantUses, loadRedemptions, redemptionDb } from "./db";
+import { cancelRedemption, createEvent, deleteEvent, httpStatus, isId, publishAndPost, redeem, RedemptionsUnavailable, unpublishEvent, updateEvent, type Fail } from "./actions";
+import { grantQueueDb, grantUseDb, loadEvents, loadMemberGrantUses, loadRedemptions, redemptionDb, redemptionPostDb } from "./db";
 import { eventPhase, isExpired, isLocked, isPublished, memberEvents, storeLink, type EventPhase, type MemberEvent } from "./holdings";
-import { afterGrantApplied, afterGrantCancelled, afterGrantUse } from "./hooks";
+import { afterEventChanged, afterEventDeleted, afterGrantApplied, afterGrantCancelled, afterGrantUse, afterPick, afterPickCancelled } from "./hooks";
 import { cancelGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type GrantQueueDeps } from "./queue";
 import type { RedemptionEvent } from "./types";
 import { GRANT_PREFIX, useGrant, type StoreState, type UseGrantInput } from "./use";
@@ -67,13 +67,27 @@ export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>
       if (!input.event || typeof input.event !== "object" || (await storeState(v.leagueId!)).on) return input.event;
       return Object.fromEntries(Object.entries(input.event).filter(([k]) => k !== "countLimits" && k !== "applyRatingCaps"));
     };
+    const leagueId = v.leagueId;
+    /** An event's Discord posts, after the answer. */
+    const follow = (eventId: string) => afterResponse(() => afterEventChanged({ leagueId, eventId }));
+    const changed = (r: { ok: true; id: string } | Fail) => { if (r.ok) follow(r.id); return done(r); };
     switch (input.action) {
       case "create": return done(await createEvent(db, await event(), by));
-      case "update": return done(await updateEvent(db, input.eventId, await event(), by));
-      case "publish": return done(await publishEvent(db, new Date(), { eventId: input.eventId, by }));
-      case "unpublish": return done(await unpublishEvent(db, { eventId: input.eventId }));
-      case "delete": return done(await deleteEvent(db, { eventId: input.eventId }));
-      case "cancel": return done(await cancelRedemption(db, new Date(), { redemptionId: input.redemptionId, by, requestId: crypto.randomUUID() }));
+      case "update": return changed(await updateEvent(db, input.eventId, await event(), by));
+      case "publish": return done(await publishAndPost(db, new Date(), { eventId: input.eventId, by }, follow));
+      case "unpublish": return changed(await unpublishEvent(db, { eventId: input.eventId }));
+      case "delete": {
+        // the post ids go with the row, so they are read first (a draft normally has none)
+        const posts = isId(input.eventId) ? await redemptionPostDb(leagueId).posts(input.eventId).catch(() => null) : null;
+        const r = await deleteEvent(db, { eventId: input.eventId });
+        if (r.ok && posts) afterResponse(() => afterEventDeleted({ leagueId, posts }));
+        return done(r);
+      }
+      case "cancel": {
+        const r = await cancelRedemption(db, new Date(), { redemptionId: input.redemptionId, by, requestId: crypto.randomUUID() });
+        if (r.ok) afterResponse(() => afterPickCancelled({ leagueId, redemptionId: String(input.redemptionId), by }));
+        return done(r);
+      }
       default: return refuse(400, "That request wasn't understood.");
     }
   });
@@ -118,6 +132,7 @@ export function siteRedeem(slug: string, input: Record<string, unknown>): Promis
     const who = await whoMayRedeem(slug);
     if (!who.ok) return refuse(who.status, who.error);
     const r = await redeem(redemptionDb(who.leagueId), new Date(), { discordId: who.discordId, eventId: input.eventId, optionId: input.optionId });
+    if (r.ok) afterResponse(() => afterPick({ leagueId: who.leagueId, eventId: String(input.eventId), discordId: who.discordId }));
     return r.ok ? { status: 200, body: { ok: true, title: r.title, option: r.option } } : failReply(r);
   });
 }

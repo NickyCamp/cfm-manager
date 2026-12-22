@@ -54,15 +54,16 @@ export async function dc(method: string, path: string, body?: unknown, files?: F
  * the channel or message is really gone) the same message is sent again without files, with the embeds `withLinks()` builds
  * (the pictures as links to our image routes). A PATCH then also sends `attachments: []`, so the old file is cleared.
  * `linked`: the message went out with the links. A failure of the link send is returned as `ok: false`, status 0 if it threw.
+ * `withLinks` null: nothing is resent; the first result comes back (status 0: no answer) for a caller with its own fallback.
  */
-export async function dcWithFiles(method: string, path: string, body: object, files: FileUpload[] | undefined, withLinks: () => object): Promise<{ ok: boolean; status: number; data: Record<string, unknown>; linked: boolean }> {
+export async function dcWithFiles(method: string, path: string, body: object, files: FileUpload[] | undefined, withLinks: (() => object) | null): Promise<{ ok: boolean; status: number; data: Record<string, unknown>; linked: boolean }> {
   const safe = async (b: object, f?: FileUpload[]) => {
     try { return await dc(method, path, b, f); }
     catch (e) { console.error(`${method} ${path} failed`, (e as Error).message); return { ok: false, status: 0, data: { message: (e as Error).message } as Record<string, unknown> }; }
   };
   if (!files?.length) return { ...(await safe(body)), linked: false };
   const first = await safe(body, files);
-  if (first.ok || first.status === 404) return { ...first, linked: false };
+  if (first.ok || first.status === 404 || !withLinks) return { ...first, linked: false };
   console.error(`${method} ${path}: upload not accepted (${first.status}${first.data.message ? `: ${String(first.data.message)}` : ""}); sending the links instead`);
   let links: object;
   try { links = withLinks(); } // building a signed link throws without EA_TOKEN_KEY
