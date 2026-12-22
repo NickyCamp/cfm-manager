@@ -7,7 +7,7 @@ import type { LeagueData } from "@/lib/league/types";
 import { readActivity, seasonUsers, seasonYears, unwrappedWeeks, type ActivityState } from "@/lib/discord/activity";
 import { leagueBySlug } from "@/lib/discord/links";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
-import { bookKey, discordOfUser, moveTickets, storeWalletConfig, type TicketsConfig } from "@/lib/tickets";
+import { bookKey, discordOfUser, moveTickets, storeWalletConfig, usesTickets, type TicketsConfig } from "@/lib/tickets";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { payoutDb, type PayoutDb } from "./db";
@@ -25,7 +25,7 @@ export type PayoutView = {
   /** Why no payment can be sent at all ("" when one can): the database or Tickets aren't ready. */
   blocked: string;
   rows: PayoutRow[];
-  /** #activity-payouts: the switch, and whether the league has Tickets (without them nothing is posted, on or off). */
+  /** #activity-payouts: the switch, and whether the league uses Tickets (usesTickets; without them nothing is posted, on or off). */
   channel: { on: boolean; tickets: boolean };
 };
 export type PayoutReply = { status: number; body: Record<string, unknown> };
@@ -38,6 +38,8 @@ export type PayoutDeps = {
   members(leagueId: string): Promise<Member[]>;
   db: PayoutDb;
   wallet(slug: string): Promise<TicketsConfig | null>;
+  /** Whether #activity-payouts is for this league at all. */
+  usesTickets(slug: string): Promise<boolean>;
   send(a: { cfg: TicketsConfig; leagueId: string; season: number; userId: string; discordId: string; amount: number; reason: string }): Promise<Sent>;
   saveRates(leagueId: string, rates: Rates): Promise<string | null>;
   saveChannel(leagueId: string, on: boolean): Promise<string | null>;
@@ -86,6 +88,7 @@ const realDeps: PayoutDeps = {
   members: leagueMembers,
   db: payoutDb(),
   wallet: storeWalletConfig, // real Tickets, whatever the Markets bet with
+  usesTickets: (slug) => usesTickets(slug),
   send: ({ season, ...a }) => moveTickets({ ...a, book: bookKey(season, true), kind: "payout" }),
   saveRates: async (leagueId, rates) => {
     const r = await updateLeagueSettings(leagueId, (s) => { s.activityPayout = rates; return s; });
@@ -132,7 +135,7 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const seasons = seasonYears(st, d);
   const season = asked != null && seasons.includes(asked) ? asked : d.season.year;
   const activity = seasonUsers(st, d, season);
-  const [members, stored, wallet] = await Promise.all([deps.members(leagueId), deps.db.list(leagueId, season), deps.wallet(slug).catch(() => null)]);
+  const [members, stored, wallet, tickets] = await Promise.all([deps.members(leagueId), deps.db.list(leagueId, season), deps.wallet(slug).catch(() => null), deps.usesTickets(slug).catch(() => false)]);
   const users = payUsers(activity, members);
   const state = seasonState({ season, now: d.season, activitySeason: st.season, unwrapped: unwrappedWeeks(st, d).length });
   const dbError = stored.ok ? "" : stored.missing ? NOT_READY : UNREAD;
@@ -142,7 +145,7 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const rows = payoutRows({ users, records, rates, payable: state.payable, now: deps.now().getTime() })
     // recording a payment made by hand needs the table, not Tickets
     .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canMark: r.canMark && !dbError }));
-  return { view: { setup: true, season, seasons, rates, payable: state.payable, why: state.why, blocked, rows, channel: { on, tickets: Boolean(wallet) } }, users, records: records || [], wallet, dbError };
+  return { view: { setup: true, season, seasons, rates, payable: state.payable, why: state.why, blocked, rows, channel: { on, tickets } }, users, records: records || [], wallet, dbError };
 }
 
 const seasonOf = (x: unknown) => { const n = Number(x); return x != null && x !== "" && Number.isInteger(n) ? n : null; };
@@ -234,7 +237,7 @@ async function mark(slug: string, who: Admin, input: Record<string, unknown>, de
 /** The #activity-payouts switch. Turning it off deletes the bot's channel; turning it on leaves making it to the redraw that follows. */
 async function channelSwitch(slug: string, who: Admin, on: unknown, deps: PayoutDeps): Promise<PayoutReply> {
   if (typeof on !== "boolean") return refuse(400, "That request wasn't understood.");
-  if (on && !(await deps.wallet(slug).catch(() => null))) return refuse(409, NO_TICKETS);
+  if (on && !(await deps.usesTickets(slug).catch(() => false))) return refuse(409, NO_TICKETS);
   const error = await deps.saveChannel(who.leagueId, on);
   if (error) return refuse(500, error);
   if (on) return reply(200, { ok: true, text: "Turned on. #activity-payouts appears in Discord shortly, or at the next sync." });

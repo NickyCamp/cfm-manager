@@ -8,13 +8,17 @@ import { payoutPostStep } from "../src/lib/discord/activity";
 import { FIGURES_CHANGED, ONLY_ADMINS, POSTING_OFF, payAllTap, realChannelDeps, redrawPayoutPost, removePayoutChannel, type ChannelDeps, type PayAllEnv, type PayAllTap, type PayoutChannel } from "../src/lib/discord/activityPayoutChannel";
 import type { PayoutPicture } from "../src/lib/discord/activityPayoutImage";
 import type { LinkedLeague } from "../src/lib/discord/links";
+import { usesTickets } from "../src/lib/tickets";
 import { LEAGUE, league, member, SLUG, state, team, world } from "./fixtures/payoutWorld";
 
 type Msg = { id: string; content: string; components: { components: { custom_id: string; label: string }[] }[]; picture: PayoutPicture; edits: number };
 
-/** A server with the Activity category, over a payout world. Posting is switched on unless the settings say otherwise. */
+/** A league that has Tickets set up (Option B here). */
+const TICKETS = { tickets: { enabled: false, field: "cash", mode: "prize" } };
+
+/** A server with the Activity category, over a payout world. Tickets are set up and posting is switched on unless the settings say otherwise. */
 function server(o: Parameters<typeof world>[0] = {}, slug = SLUG) {
-  const w = world({ ...o, settings: o.settings ?? { activityPayoutPosting: true } });
+  const w = world({ ...o, settings: o.settings ?? { ...TICKETS, activityPayoutPosting: true } });
   const s = {
     channels: [{ id: "cat", name: "Activity", type: 4 } as { id: string; name: string; type: number; parent_id?: string }],
     messages: [] as Msg[], saved: null as PayoutChannel | null, made: 0, ids: 0,
@@ -37,7 +41,7 @@ function server(o: Parameters<typeof world>[0] = {}, slug = SLUG) {
     teams: async () => [],
     draw: async (picture) => { const data = Buffer.from("png"); drawn.set(data, picture); return { data, filename: "activity-payouts.png", contentType: "image/png" }; },
     botId: async () => "bot",
-    wallet: () => w.deps.wallet(SLUG),
+    usesTickets: () => w.deps.usesTickets(SLUG),
     wait: () => new Promise((r) => setTimeout(r, 10)),
     dc: async (method, path, body, files) => {
       const hang = s.hang?.(method, path);
@@ -79,6 +83,7 @@ function server(o: Parameters<typeof world>[0] = {}, slug = SLUG) {
   const env: PayAllEnv = {
     isAdmin: async (i) => Boolean(i.member?.roles?.includes("admin-role")),
     league: async () => lg(),
+    usesTickets: () => w.deps.usesTickets(SLUG),
     pay: (leagueId, userId, by) => depsForAdmin(leagueId, userId, by, w.deps),
   };
   const redraw = () => redrawPayoutPost(slug, {}, deps);
@@ -430,13 +435,13 @@ test("a difference still owed at the next season keeps the old post", async () =
 const made = (x: ReturnType<typeof server>) => x.s.channels.filter((c) => c.id !== "cat");
 
 test("off by default, or on without Tickets: no channel and no post", async () => {
-  for (const o of [{ settings: {} }, { settings: { activityPayoutPosting: false } }, { noWallet: true }]) {
+  for (const o of [{ settings: TICKETS }, { settings: { ...TICKETS, activityPayoutPosting: false } }, { noWallet: true }]) {
     const x = server(o);
     assert.deepEqual(await x.redraw(), {});
     assert.deepEqual(await redrawPayoutPost(SLUG, { repair: true }, x.chan), {}, "/activitychannels");
     assert.deepEqual([made(x), x.s.messages, x.s.saved], [[], [], null]);
   }
-  const off = server({ settings: {} });
+  const off = server({ settings: TICKETS });
   await off.redraw();
   assert.equal(off.s.locks, 0, "a league that's off isn't written to");
 });
@@ -457,7 +462,7 @@ test("Tickets taken away afterwards: what's there is left alone", async () => {
 });
 
 test("the Activity tab shows the switch, and only a league with Tickets can turn it on", async () => {
-  const x = server({ settings: {}, noWallet: true });
+  const x = server({ settings: TICKETS, noWallet: true });
   const view = async () => (await getPayouts(SLUG, null, x.deps)).body as unknown as PayoutView;
   assert.deepEqual((await view()).channel, { on: false, tickets: false });
   const refused = await x.post(true);
@@ -502,4 +507,33 @@ test("a channel Discord won't delete is said, and its state is cleared all the s
   const off = await x.post(false);
   assert.deepEqual([off.body.ok, x.s.saved, x.w.settings.activityPayoutPosting], [true, null, false]);
   assert.match(String(off.body.text), /delete it by hand/);
+});
+
+test("a league with a linked Discord server but no Tickets setting: no channel, and the switch is refused", async () => {
+  const x = server({ settings: { activityPayoutPosting: true } });
+  assert.deepEqual(await x.redraw(), {});
+  assert.deepEqual(await redrawPayoutPost(SLUG, { repair: true }, x.chan), {}, "/activitychannels");
+  assert.deepEqual([made(x), x.s.messages, x.s.saved], [[], [], null]);
+  const view = (await getPayouts(SLUG, null, x.deps)).body as unknown as PayoutView;
+  assert.deepEqual(view.channel, { on: true, tickets: false });
+  const refused = await x.post(true);
+  assert.deepEqual([refused.status, refused.body.error], [409, NO_TICKETS]);
+  assert.deepEqual(await x.press(`actpay|2027|${SLUG}|000000000000`), { reply: NO_TICKETS });
+  assert.equal(x.w.calls.length, 0);
+});
+
+test("using Tickets: a setting of the league's own in any mode, or TICKETS_LEAGUES, and a wallet", async () => {
+  const uses = (settings: Record<string, unknown>, wallet: unknown = {}) => usesTickets(SLUG, { wallet: async () => wallet, league: async () => ({ settings }) });
+  const env = process.env.TICKETS_LEAGUES;
+  try {
+    process.env.TICKETS_LEAGUES = "";
+    for (const mode of ["tickets", "prize", "play"]) assert.equal(await uses({ tickets: { mode } }), true, mode);
+    assert.equal(await uses({}), false);
+    assert.equal(await uses(TICKETS, null), false);
+    process.env.TICKETS_LEAGUES = `other, ${SLUG.toUpperCase()}`;
+    assert.equal(await uses({}), true);
+    assert.equal(await uses({}, null), false);
+  } finally {
+    if (env === undefined) delete process.env.TICKETS_LEAGUES; else process.env.TICKETS_LEAGUES = env;
+  }
 });

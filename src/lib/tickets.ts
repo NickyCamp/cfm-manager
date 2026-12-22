@@ -55,6 +55,18 @@ export async function storeWalletConfig(slug: string): Promise<TicketsConfig | n
   return { guildId, field };
 }
 
+/** Whether a league uses Tickets at all, which #activity-payouts needs (Nick, 2026-12-22): it has a Tickets setting of its own,
+ *  whatever the mode (Option B's prizes included), or is in TICKETS_LEAGUES, and its wallet works (storeWalletConfig: a linked
+ *  Discord server alone isn't enough). `read` is for tests. */
+export async function usesTickets(slug: string, read: {
+  wallet(slug: string): Promise<unknown>;
+  league(slug: string): Promise<{ settings: Record<string, unknown> } | null>;
+} = { wallet: storeWalletConfig, league: leagueBySlug }): Promise<boolean> {
+  if (!(await read.wallet(slug))) return false;
+  if ((await read.league(slug))?.settings.tickets) return true;
+  return (process.env.TICKETS_LEAGUES || "").split(",").map((s) => s.trim().toLowerCase()).includes(slug.toLowerCase());
+}
+
 /** Which book a league's trades go in: play money keeps the season number, Tickets use season*10+1. */
 export const bookKey = (season: number, tickets: boolean) => (tickets ? season * 10 + 1 : season);
 

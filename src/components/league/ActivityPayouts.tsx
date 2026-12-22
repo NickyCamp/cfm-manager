@@ -166,7 +166,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
               Post payouts in #activity-payouts
             </label>
           </div>
-          {!view.channel.tickets && <p className="muted small">This needs Tickets: UnbelievaBoat and the league&apos;s linked Discord server (/link). Nothing is posted without them.</p>}
+          {!view.channel.tickets && <p className="muted small">This needs Tickets set up for the league (Markets setup or /marketmode), with UnbelievaBoat and the league&apos;s linked Discord server (/link). Nothing is posted without them.</p>}
           {view.why && <p className="notice">{view.why}</p>}
           {view.blocked && <p className="notice error">{view.blocked}</p>}
           {rows.length ? (

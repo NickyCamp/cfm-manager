@@ -1,5 +1,5 @@
 // #activity-payouts (Nick, 2026-12-22): a bot-only channel in the Activity category, readable by everyone, that shows the season's
-// payout table as a picture. Only for a league that has Tickets and has switched it on in Admin → Activity (off by default):
+// payout table as a picture. Only for a league that uses Tickets (tickets.ts usesTickets) and has switched it on in Admin → Activity (off by default):
 // otherwise nothing is made, posted or paid from here. Switching it off deletes the channel. Until the season can be paid it says "Projected" and has no button. After the Super Bowl, with the counts
 // final, it has an admin-only "Pay all unpaid" button that goes through the site's pay path (lib/activityPayouts) and each user's status.
 //  - Redrawn (edited in place) after every activity update: each sync and advance, /activitychannels, /set, site activity fixes, and
@@ -12,12 +12,12 @@
 // State: leagues.settings.activityPayoutPost, its own key so an activity run's save can't overwrite it (settings are public: ids only).
 // Everything here is apart from activity tracking: a failure costs this channel only.
 import { createHash } from "node:crypto";
-import { depsForAdmin, postPayouts, seasonView, type PayoutDeps, type PayoutView } from "@/lib/activityPayouts/api";
+import { depsForAdmin, NO_TICKETS, postPayouts, seasonView, type PayoutDeps, type PayoutView } from "@/lib/activityPayouts/api";
 import { oneAtATime, postingOn, type PayoutRow } from "@/lib/activityPayouts/rules";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { getLeagueData } from "@/lib/league/load";
 import type { Team } from "@/lib/league/types";
-import { storeWalletConfig } from "@/lib/tickets";
+import { usesTickets } from "@/lib/tickets";
 import { isLeagueAdmin, type AdminCheckable } from "./admin";
 import type { FileUpload } from "./api";
 import { renderPayouts, type PayoutPicture } from "./activityPayoutImage";
@@ -53,8 +53,8 @@ export type ChannelDeps = {
   lock<T>(leagueId: string, busy: T, fn: () => Promise<T>): Promise<T>;
   /** The bot's own user id, to tell its posts apart; null when Discord won't say. */
   botId(): Promise<string | null>;
-  /** The league's Tickets, the same check Pay uses; null when it has none. */
-  wallet(slug: string): Promise<unknown>;
+  /** Whether the league uses Tickets. */
+  usesTickets(slug: string): Promise<boolean>;
   wait(ms: number): Promise<unknown>;
 };
 
@@ -73,7 +73,7 @@ export const realChannelDeps: ChannelDeps = {
   },
   lock: (leagueId, busy, fn) => withLeagueLock(leagueId, "activityPayoutPost", busy, fn),
   botId: () => withMaxWait(10_000, botUserId),
-  wallet: storeWalletConfig,
+  usesTickets: (slug) => usesTickets(slug),
   wait: sleep,
 };
 
@@ -137,7 +137,7 @@ const LATE: RedrawResult = { problem: "Ran out of time; it's redrawn at the next
 function untilLate(deps: ChannelDeps, over: () => boolean): ChannelDeps {
   const stop = <A extends unknown[], R>(f: (...a: A) => Promise<R>) => (...a: A): Promise<R> => (over() ? Promise.reject(new Error("out of time")) : f(...a));
   return {
-    ...deps, league: stop(deps.league), view: stop(deps.view), teams: stop(deps.teams), draw: stop(deps.draw), botId: stop(deps.botId), wallet: stop(deps.wallet),
+    ...deps, league: stop(deps.league), view: stop(deps.view), teams: stop(deps.teams), draw: stop(deps.draw), botId: stop(deps.botId), usesTickets: stop(deps.usesTickets),
     dc: stop(deps.dc), create: stop(deps.create), repair: stop(deps.repair), save: stop(deps.save),
   };
 }
@@ -189,7 +189,7 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
   const categoryId = (lg?.settings?.activity as { categoryId?: string } | undefined)?.categoryId;
   const guildId = lg ? discordOf(lg)?.guildId : null;
   // read again under the lock: the switch may have just been turned off
-  if (!lg || !categoryId || !guildId || !postingOn(lg.settings) || !(await deps.wallet(slug))) return {};
+  if (!lg || !categoryId || !guildId || !postingOn(lg.settings) || !(await deps.usesTickets(slug))) return {};
   const cur = await deps.view(slug, lg.id, null);
   if (!cur.setup) return {};
 
@@ -304,9 +304,10 @@ export async function removePayoutChannel(slug: string, deps: ChannelDeps = real
 export type PayAllEnv = {
   isAdmin(i: AdminCheckable): Promise<boolean>;
   league(slug: string): Promise<LinkedLeague | null>;
+  usesTickets(slug: string): Promise<boolean>;
   pay(leagueId: string, discordUserId: string, by: string): PayoutDeps;
 };
-export const realPayAllEnv = (): PayAllEnv => ({ isAdmin: isLeagueAdmin, league: leagueBySlug, pay: depsForAdmin });
+export const realPayAllEnv = (): PayAllEnv => ({ isAdmin: isLeagueAdmin, league: leagueBySlug, usesTickets: (slug) => usesTickets(slug), pay: depsForAdmin });
 
 export type PayAllTap = AdminCheckable & { data?: { custom_id?: string }; member?: { user?: { id: string; username: string; global_name?: string | null } } };
 
@@ -327,6 +328,7 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
     // the admin role checked is this server's, so the league has to be this server's too
     if (!lg || discordOf(lg)?.guildId !== i.guild_id) return { reply: "That button isn't valid any more." };
     if (!postingOn(lg.settings)) return { reply: POSTING_OFF };
+    if (!(await env.usesTickets(slug))) return { reply: NO_TICKETS };
     const deps = env.pay(lg.id, user.id, user.global_name || user.username || "Admin");
     const before = await seasonView(slug, lg.id, season, deps);
     if (before.season !== season) return { reply: "There's no activity for that season.", slug };
