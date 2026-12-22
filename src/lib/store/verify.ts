@@ -8,7 +8,7 @@
 //    player, so two stacked OTAs each need their own total); the snapshot is the fallback. A use split across two players is checked per player.
 //    If an earlier stacked use is cancelled afterwards, the later one can read "not matched": an admin looks at it (a flag, not a loss).
 //  - Steroid: Throw Power +1, or Speed, Acceleration, Agility, Change of Direction and Jumping each +1 (capped at 99).
-//  - Bulking Diet: Strength +2 (capped at 99). Speed -1 and the weight aren't checked: progression can hide a 1-point drop, and the weight isn't in the synced data.
+//  - Bulking Diet: Strength +2 (capped at 99). Speed -1 and the weight aren't checked: progression can hide a 1-point drop (the weight is in the synced data, but the store never checked it).
 //  - Dev upgrade: the dev trait RISE to the upgrade's target or higher, from the trait in the snapshot (no snapshot, or a trait that was already at
 //    the target before: "can't check", since a rise can't be told).
 //  - A redemption's Mini Steroid / Special Bulk: Acceleration, Agility, Change of Direction and Jumping +1 per Mini, Strength +2 per Bulk (capped
