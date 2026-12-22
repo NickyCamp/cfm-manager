@@ -114,7 +114,7 @@ test("cuts: Weeks 1-10 the limit is 80, after Week 10 every cut is listed", () =
   assert.deepEqual(at(W10).map((f) => f.players![0]), [10, 12]);
   assert.match(at(W10)[0].text, /through Week 10, cutting a player at 80\+ OVR/);
   assert.deepEqual(at(W11).map((f) => f.players![0]), [10, 11, 12]);
-  assert.match(at(W11)[1].text, /after Week 10 every cut needs permission/);
+  assert.match(at(W11)[1].text, /after Week 10, no cuts except the listed exceptions/);
   assert.match(at(W11)[2].text, /can't be cut after Week 10/);
   assert.equal(at(wk(2029, 1, 20)).length, 3); // playoffs
 });

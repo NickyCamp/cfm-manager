@@ -186,7 +186,7 @@ function transactionLines(r: LeagueRules): Draft {
     const star = cuts.elite ? ", or any Superstar or X-Factor," : "";
     if (cuts.offseason.on) out.add(`In the offseason and preseason, cutting a player rated ${cuts.offseason.ovr} OVR or higher${star} needs permission.`);
     if (cuts.season.on && cuts.lastWeek >= 1) out.add(`Through Week ${cuts.lastWeek}, cutting a player rated ${cuts.season.ovr} OVR or higher${star} needs permission.`);
-    if (cuts.late.on) out.add(`After Week ${cuts.lastWeek}, every cut needs permission${cuts.elite ? ", and a Superstar or X-Factor can't be cut at all" : ""}.`);
+    if (cuts.late.on) out.add(`After Week ${cuts.lastWeek}, no cuts except the listed exceptions (like replacing a suspended player), which need an admin's OK.${cuts.elite ? ` A Superstar or X-Factor can't be cut after Week ${cuts.lastWeek}.` : ""}`);
   }
   out.about("trades");
   if (trades.on) {

@@ -125,7 +125,7 @@ export function timelineOf(r: LeagueRules): Lane[] {
         : free(TIMELINE.week(1), lineAfter(last), weeks(1, last)));
     }
     segments.push(cuts.late.on
-      ? seg(lineAfter(last), TIMELINE.end, "permit", cuts.elite ? "Every cut needs permission, no SS/XF cuts" : "Every cut needs permission", afterWeek(last))
+      ? seg(lineAfter(last), TIMELINE.end, "permit", cuts.elite ? "No cuts (exceptions need OK), no SS/XF" : "No cuts (exceptions need OK)", afterWeek(last))
       : free(lineAfter(last), TIMELINE.end, afterWeek(last)));
     out.push({ key: "cuts", label: "Cuts", segments });
   }
