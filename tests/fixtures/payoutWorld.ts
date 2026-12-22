@@ -87,13 +87,15 @@ export function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[
   const w = {
     st: o.st ?? season2027(), d: o.d ?? league(), settings: o.settings ?? {}, rows: db.rows, calls: [] as Call[], admin: true,
     time: new Date("2027-03-01T12:00:00.000Z"), noWallet: Boolean(o.noWallet),
+    /** Storage can't be asked, so `d` is only a copy from before. */
+    stale: false, noData: false,
     answer: (async () => ({ ok: true, id: 7 })) as () => Promise<Sent>,
   };
   const deps: PayoutDeps = {
     viewer: async () => ({ userId: "admin-1", leagueId: LEAGUE }),
     isAdmin: async () => w.admin,
     adminName: async () => "Commish",
-    league: async () => ({ st: w.st, d: w.d, settings: w.settings }),
+    league: async () => ({ st: w.st, d: w.noData ? null : w.d, settings: w.settings, confirmed: !w.stale }),
     members: async () => o.members ?? [member(1, "alpha"), member(2, "bravo")],
     db: payoutDb(db.client),
     wallet: async () => (w.noWallet ? null : { guildId: "guild", field: "cash" }),
@@ -106,6 +108,7 @@ export function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[
     usesTickets: (slug) => usesTickets(slug, { wallet: async () => (w.noWallet ? null : {}), league: async () => ({ settings: w.settings }) }),
     saveRates: async (_l, rates: Rates) => { w.settings = { ...w.settings, activityPayout: rates }; return null; },
     saveChannel: async (_l, on) => { w.settings = { ...w.settings, activityPayoutPosting: on }; return null; },
+    saveMark: async (_l, edit) => { edit(w.st); return null; },
     removeChannel: async () => ({}),
     now: () => w.time,
   };

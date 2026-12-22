@@ -54,6 +54,10 @@ export type ActivityState = {
   /** The EA accounts behind each named user (`name:` key) in an earlier season, as its games showed them: year → key → accounts
    *  (none: it couldn't be told). The payout tracker pays these, never whoever has the team now. */
   historyTags?: Record<string, Record<string, string[]>>;
+  /** Commissioners' marks for a season's payout (Admin → Activity). stillHere: a user who renamed in EA "now plays as" this
+   *  gamertag (lowercase), year → user key → gamertag. leftLeague: users who are out, whatever EA shows: year → user keys. */
+  stillHere?: Record<string, Record<string, string>>;
+  leftLeague?: Record<string, string[]>;
   /** Channel lock version: 2 = the bot and the "admin" role can post. */
   lock?: number;
   seasonChannelId?: string;
@@ -828,6 +832,31 @@ export function seasonUsers(st: ActivityState, d: LeagueData, year: number): Sea
   return Object.entries(past).filter(([key]) => key).map(([key, [played, missed]]) => ({
     key, name: shown(st, key, nameOfKey(st, key)), teams: st.historyTeams?.[String(year)]?.[key] || teamsNow(key), tags: tagsOf(key), played, missed,
   }));
+}
+
+/** Sets or (tag null) takes off a user's "now plays as" mark for a season. `keys`: every name and account of theirs, the row's own
+ *  first. A mark already on one of the others moves with it. Changes `st` in place. */
+export function markPlaysAs(st: ActivityState, year: number, keys: string[], tag: string | null): void {
+  const all = { ...(st.stillHere || {}) };
+  const marks = { ...all[String(year)] };
+  const marked = keys.filter((k) => Object.prototype.hasOwnProperty.call(marks, k));
+  for (const k of marked) delete marks[k];
+  if (tag) for (const k of new Set([keys[0], ...marked])) marks[k] = tag;
+  if (Object.keys(marks).length) all[String(year)] = marks;
+  else delete all[String(year)];
+  if (Object.keys(all).length) st.stillHere = all;
+  else delete st.stillHere;
+}
+
+/** Sets or takes off the "Left the league" mark for a season. Changes `st` in place. */
+export function markLeftLeague(st: ActivityState, year: number, keys: string[], on: boolean): void {
+  const all = { ...(st.leftLeague || {}) };
+  const rest = (all[String(year)] || []).filter((k) => !keys.includes(k));
+  const next = on ? [...rest, keys[0]] : rest;
+  if (next.length) all[String(year)] = next;
+  else delete all[String(year)];
+  if (Object.keys(all).length) st.leftLeague = all;
+  else delete st.leftLeague;
 }
 
 /** This season's weeks with user games whose wrap-up (where misses are counted) hasn't run yet. */

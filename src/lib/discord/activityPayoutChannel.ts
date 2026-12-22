@@ -2,6 +2,8 @@
 // payout table as a picture. Only for a league that uses Tickets (tickets.ts usesTickets) and has switched it on in Admin → Activity (off by default):
 // otherwise nothing is made, posted or paid from here. Switching it off deletes the channel. Until the season can be paid it says "Projected" and has no button. After the Super Bowl, with the counts
 // final, it has an admin-only "Pay all unpaid" button that goes through the site's pay path (lib/activityPayouts) and each user's status.
+// Only users who run a team right now are paid: the rest show "Not on a team now" (left, or renamed: the site's tab can mark them), or
+// "Left the league" when an admin marked them so, and don't hold a finished season's post open.
 //  - Redrawn (edited in place) after every activity update: each sync and advance, /activitychannels, /set, site activity fixes, and
 //    after the button. This also makes the channel in leagues that ran /activitychannels before it existed.
 //  - When the league year moves on, the new season's post waits for its first counted game. Then it replaces the finished season's post
@@ -84,7 +86,8 @@ const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
 /** A user's status on the post; "" while the season is only projected. No admin's name: the channel is public. */
 export function statusLabel(r: PayoutRow): string {
   switch (r.status) {
-    case "paid": return `${r.byHand ? "Paid by hand" : "Paid"}${r.paid !== r.payout ? ` ${n0(r.paid)}` : ""}${r.difference > 0 ? ` · ${n0(r.difference)} owed` : ""}`;
+    case "paid": return `${r.byHand ? "Paid by hand" : "Paid"}${r.paid !== r.payout ? ` ${n0(r.paid)}` : ""}${r.difference > 0 ? (r.left ? (r.markedLeft ? " · left the league" : " · not on a team") : ` · ${n0(r.difference)} owed`) : ""}`;
+    case "left": return r.markedLeft ? "Left the league" : "Not on a team now";
     case "unpaid": case "failed": return "Unpaid";
     case "unlinked": return "Not linked";
     case "paying": return "Waiting (check UnbelievaBoat)";
@@ -93,12 +96,16 @@ export function statusLabel(r: PayoutRow): string {
   }
 }
 
-/** Nobody on a finished season's table is still owed, a paid user whose season turned out to be worth more included. */
-const settled = (v: PayoutView) => v.payable && v.rows.every((r) => (r.status === "paid" && r.difference <= 0) || r.status === "nothing");
+/** A user on no team now or marked as left, with money on their row that would otherwise be sent. */
+const notSent = (r: PayoutRow) => r.status === "left" || (r.status === "paid" && r.left && r.difference > 0);
 
-/** A short fingerprint of the figures a table shows: each user's payout and the two amounts. It goes in the button's id. */
+/** Nobody on a finished season's table can still be paid, a paid user whose season turned out to be worth more included. */
+const settled = (v: PayoutView) => v.payable && v.rows.every((r) => (r.status === "paid" && r.difference <= 0) || r.status === "nothing" || notSent(r));
+
+/** A short fingerprint of the figures a table shows: each user's payout, who's left out as on no team, and the two amounts. It goes in the
+ *  button's id, so someone who is back since the table was drawn isn't paid by a press that didn't show them. */
 const figures = (v: PayoutView) => createHash("sha256")
-  .update(JSON.stringify([v.rates.base, v.rates.perMiss, v.rows.map((r) => `${r.key || r.name}:${r.payout}`).sort()])).digest("hex").slice(0, 12);
+  .update(JSON.stringify([v.rates.base, v.rates.perMiss, v.rows.map((r) => `${r.key || r.name}:${r.payout}${notSent(r) ? ":left" : ""}`).sort()])).digest("hex").slice(0, 12);
 
 export type PostModel = { picture: PayoutPicture; content: string; components: unknown[] };
 
@@ -109,7 +116,7 @@ export function postModel(v: PayoutView, o: { slug: string; leagueName: string }
     .map((r) => ({ name: r.name, teams: r.teams, misses: r.misses, payout: r.payout, status: statusLabel(r) }));
   const total = v.rows.reduce((s, r) => s + r.payout, 0);
   const paid = v.rows.reduce((s, r) => s + r.paid, 0);
-  const owed = v.rows.reduce((s, r) => s + (r.status === "unpaid" || r.status === "failed" || r.status === "unlinked" ? r.payout : Math.max(0, r.difference)), 0);
+  const owed = v.rows.reduce((s, r) => s + (r.status === "unpaid" || r.status === "failed" || r.status === "unlinked" ? r.payout : notSent(r) ? 0 : Math.max(0, r.difference)), 0);
   const content = [
     `**${label}**`,
     `${rates}. Total: ${n0(total)} Tickets.`,
@@ -191,7 +198,7 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
   // read again under the lock: the switch may have just been turned off
   if (!lg || !categoryId || !guildId || !postingOn(lg.settings) || !(await deps.usesTickets(slug))) return {};
   const cur = await deps.view(slug, lg.id, null);
-  if (!cur.setup) return {};
+  if (!cur.setup) return cur.blocked ? { problem: cur.blocked } : {};
 
   const list = await deps.dc("GET", `/guilds/${guildId}/channels`);
   if (!list.ok) return { problem: `Discord said ${list.status} listing the server's channels.` };
@@ -217,6 +224,8 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
   const put = async (v: PayoutView, messageId: string | null): Promise<{ id: string } | "gone" | "failed"> => {
     // a finished season whose records can't be read keeps the post it has: "unknown" would wipe the statuses and the button
     if (v.payable && v.rows.some((r) => r.status === "unknown")) { problems.push("couldn't read the payout records"); return "failed"; }
+    // the same when who runs the teams can't be read: everyone who left would go back to "Unpaid"
+    if (v.payable && !v.current) { problems.push("couldn't read who runs each team"); return "failed"; }
     const m = postModel(v, { slug, leagueName: lg.name });
     const file = await deps.draw(m.picture, teams);
     if (!file) { problems.push("couldn't draw the table"); return "failed"; }
@@ -244,6 +253,8 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
     let reuse: string | null = null;
     for (const p of older) {
       const v = await deps.view(slug, lg.id, p.season);
+      // no league data: nothing is known about that season, so its post is neither replaced nor dropped
+      if (!v.setup) { problems.push("couldn't read the league's data"); continue; }
       const there = v.season === p.season; // false: nothing was counted that season
       const done = !there || settled(v);
       if (done && opening && p === older[older.length - 1]) {
@@ -331,6 +342,7 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
     if (!(await env.usesTickets(slug))) return { reply: NO_TICKETS };
     const deps = env.pay(lg.id, user.id, user.global_name || user.username || "Admin");
     const before = await seasonView(slug, lg.id, season, deps);
+    if (!before.setup && before.blocked) return { reply: before.blocked, slug };
     if (before.season !== season) return { reply: "There's no activity for that season.", slug };
     if (!before.payable) return { reply: before.why, slug };
     if (before.blocked) return { reply: before.blocked, slug };
@@ -352,11 +364,12 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
     const after = await seasonView(slug, lg.id, season, deps).catch(() => null);
     const count = (status: PayoutRow["status"]) => after?.rows.filter((r) => r.status === status).length;
     const rest = after ? ` · failed ${count("failed")} · waiting ${count("paying")} (check UnbelievaBoat) · not linked ${count("unlinked")}` : "";
+    const gone = after?.rows.filter(notSent).length;
     return {
       slug,
       reply: [
-        `**${season} payouts**: paid ${paid} (${n0(sent)} Tickets)${rest}.`,
-        skipped ? `Skipped ${skipped}: already paid or being paid, or the figure changed.` : "",
+        `**${season} payouts**: paid ${paid} (${n0(sent)} Tickets)${rest}${gone ? ` · left or not on a team ${gone} (not paid)` : ""}.`,
+        skipped ? `Skipped ${skipped}: already paid or being paid, the figure changed, or they're no longer counted as in the league.` : "",
         stopped ? `${stopped}${left ? ` Stopped there: ${left} not tried.` : ""}` : "",
         !due.length ? "Nobody was left to pay." : "",
       ].filter(Boolean).join("\n"),

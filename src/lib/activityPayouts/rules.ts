@@ -1,5 +1,5 @@
 // The activity payout (Nick, 2026-12-22): per user per season, a base amount less an amount per miss, never below 0. No proration and
-// no bonuses. Pure: no database, no network, safe in the browser. The users and their totals come from the activity tracker
+// no bonuses. Only users who run a team in the league right now are paid. Pure: no database, no network, safe in the browser. The users and their totals come from the activity tracker
 // (seasonUsers in discord/activity.ts).
 import type { SeasonUser } from "@/lib/discord/activity";
 
@@ -45,15 +45,34 @@ export function seasonState(o: { season: number; now: { year: number; stage: num
 export type Member = { userId: string; tags: string[]; discordId: string | null; discordName: string };
 export type Account = { userId: string; discordId: string; discordName: string };
 
-/** One person to pay: activity users who turn out to be the same Discord account are one, their misses added up. */
-export type PayUser = { key: string; keys: string[]; tags: string[]; name: string; teams: string[]; played: number; misses: number; account: Account | null; unlinked: string };
+/** Whether a user runs a team in the league right now. "unknown": who runs the teams couldn't be read, or which account this user was
+ *  can't be told. Only "yes" is ever paid. */
+export type Here = "yes" | "left" | "unknown";
 
-export function payUsers(users: SeasonUser[], members: Member[]): PayUser[] {
+/** One person to pay: activity users who turn out to be the same Discord account are one, their misses added up. */
+export type PayUser = { key: string; keys: string[]; tags: string[]; name: string; teams: string[]; played: number; misses: number; account: Account | null; unlinked: string; here: Here;
+  /** The gamertags a commissioner says they now play as, and whether one marked them as having left. */
+  playsAs: string[]; markedLeft: boolean };
+
+/** A season's marks from the Activity tab (ActivityState.stillHere and leftLeague). */
+export type Marks = { playsAs?: Record<string, string>; left?: readonly string[] };
+
+/** The EA accounts (lowercase) on a team in the latest data. EA's names as they are, and nothing from the activity tracker: its saved
+ *  owners, team names and admin changes outlast a user who left, or name the wrong account. */
+export const currentAccounts = (teams: { user?: string }[]) => new Set(teams.map((t) => (t.user || "").trim().toLowerCase()).filter(Boolean));
+
+/** `current`: currentAccounts, or null when it couldn't be read. */
+export function payUsers(users: SeasonUser[], members: Member[], current: ReadonlySet<string> | null, marks: Marks = {}): PayUser[] {
   const out: PayUser[] = [];
   const byDiscord = new Map<string, PayUser>();
   // most games first, so a merged user goes by the name they mostly played under
   for (const u of [...users].sort((a, b) => b.played + b.missed - (a.played + a.missed) || a.key.localeCompare(b.key))) {
-    const matches = members.filter((m) => m.discordId && m.tags.some((t) => u.tags.includes(t)));
+    const names = [u.key, ...u.tags];
+    // only for a user whose own accounts are known: a mark never says who played a season that can't be told
+    const playsAs = u.tags.length ? [...new Set(names.flatMap((k) => (Object.prototype.hasOwnProperty.call(marks.playsAs ?? {}, k) ? [marks.playsAs![k]] : [])))] : [];
+    const markedLeft = names.some((k) => marks.left?.includes(k));
+    // the new gamertag finds the account too: connecting it overwrites the old one on the site
+    const matches = members.filter((m) => m.discordId && m.tags.some((t) => u.tags.includes(t) || playsAs.includes(t)));
     const ids = new Set(matches.map((m) => m.discordId!));
     const account = ids.size === 1 ? { userId: matches[0].userId, discordId: matches[0].discordId!, discordName: matches[0].discordName } : null;
     const same = account && byDiscord.get(account.discordId);
@@ -63,14 +82,24 @@ export function payUsers(users: SeasonUser[], members: Member[]): PayUser[] {
       same.teams = [...new Set([...same.teams, ...u.teams])];
       same.played += u.played;
       same.misses += u.missed;
+      same.playsAs = [...new Set([...same.playsAs, ...playsAs])];
+      same.markedLeft ||= markedLeft;
       continue;
     }
     const p: PayUser = {
-      key: u.key, keys: [u.key], tags: [...u.tags], name: u.name, teams: [...u.teams], played: u.played, misses: u.missed, account,
-      unlinked: account ? "" : !u.tags.length ? "The tracker can't tell which account this was that season." : ids.size > 1 ? "Two Discord accounts match this gamertag." : "No site account with this gamertag has linked Discord (/connect).",
+      key: u.key, keys: [u.key], tags: [...u.tags], name: u.name, teams: [...u.teams], played: u.played, misses: u.missed, account, here: "unknown", playsAs, markedLeft,
+      unlinked: account ? "" : !u.tags.length ? "The tracker can't tell which account this was that season." : ids.size > 1 ? (playsAs.length ? "The old and new gamertags are linked to different Discord accounts." : "Two Discord accounts match this gamertag.") : "No site account with this gamertag has linked Discord (/connect).",
     };
     if (account) byDiscord.set(account.discordId, p);
     out.push(p);
+  }
+  // after merging, so any of a user's names and accounts counts: the ones they played on, and any other connected under their Discord
+  // account. "Left the league" beats all of it; "now plays as" replaces it, so they're out once that gamertag is.
+  for (const p of out) {
+    if (p.markedLeft) { p.here = "left"; continue; }
+    if (!current || !p.tags.length) continue;
+    const linked = p.account ? members.filter((m) => m.discordId === p.account!.discordId).flatMap((m) => m.tags) : [];
+    p.here = (p.playsAs.length ? p.playsAs : [...p.tags, ...linked]).some((t) => current.has(t)) ? "yes" : "left";
   }
   return out;
 }
@@ -103,7 +132,8 @@ export type PayoutRecord = {
 export const STUCK_MS = 2 * 60_000;
 export const isStuck = (r: PayoutRecord, now: number) => r.status === "paying" && (Boolean(r.error) || !r.claimed_at || now - Date.parse(r.claimed_at) > STUCK_MS);
 
-export type RowStatus = "projected" | "unpaid" | "nothing" | "unlinked" | "paying" | "paid" | "failed" | "unknown";
+/** "left": on no team in EA's data (they left, or renamed) or marked as left, and nothing was sent to them. */
+export type RowStatus = "projected" | "unpaid" | "nothing" | "unlinked" | "paying" | "paid" | "failed" | "unknown" | "left";
 export type PayoutRow = {
   /** "": a payment whose user is no longer on the season's activity list. */
   key: string;
@@ -111,6 +141,10 @@ export type PayoutRow = {
   /** What the season is worth on the activity counted now. */
   payout: number;
   status: RowStatus;
+  /** They're on no team right now, or marked as left (a paid row keeps status "paid"). */
+  left: boolean;
+  /** A commissioner's marks, each of which can be undone. */
+  playsAs: string | null; markedLeft: boolean;
   discordName: string | null;
   /** Not linked because which account held the team that season can't be told. */
   whoUnknown: boolean;
@@ -144,27 +178,31 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     const rates = first ? { base: first.base, perMiss: first.per_miss } : o.rates;
     const misses = u ? u.misses : (first || records[0]).misses;
     const payout = u ? payoutFor(misses, rates) : paid;
-    const status: RowStatus = !o.records ? "unknown" : paying ? "paying" : paid ? "paid" : !o.payable ? "projected"
+    const left = u?.here === "left";
+    const here = u?.here === "yes";
+    const status: RowStatus = !o.records ? "unknown" : paying ? "paying" : paid ? "paid" : left ? "left" : !o.payable ? "projected"
       : !u?.account ? "unlinked" : payout === 0 ? "nothing" : failed ? "failed" : "unpaid";
     const difference = status === "paid" ? payout - paid : 0;
     const sameAccount = Boolean(first && u?.account && u.account.discordId === first.discord_user_id);
     const notes = [
       !u ? "Not on this season's activity list any more." : "",
+      u?.playsAs.length ? `Marked: now plays as ${u.playsAs.join(", ")}.` : "",
       u && u.keys.length > 1 ? `Counts ${u.keys.length} activity names as one user.` : "",
       u && records[0] && !u.keys.includes(records[0].user_key) ? `Paid under the name ${records[0].user_name}.` : "",
       status === "unlinked" ? u!.unlinked : "",
       paying?.error || (status === "failed" ? failed?.error : status === "paid" ? first?.error : "") || "",
-      difference > 0 && !sameAccount ? (first.discord_user_id ? "The linked Discord account isn't the one that was paid: send any difference by hand." : "No Discord account was recorded with this payment: send any difference by hand.") : "",
+      difference > 0 && !sameAccount && !left ? (first.discord_user_id ? "The linked Discord account isn't the one that was paid: send any difference by hand." : "No Discord account was recorded with this payment: send any difference by hand.") : "",
     ];
     return {
-      key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, payout, status,
+      key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, payout, status, left, playsAs: u?.playsAs[0] ?? null, markedLeft: Boolean(u?.markedLeft),
       discordName: u?.account?.discordName ?? null, whoUnknown: status === "unlinked" && !u!.tags.length,
       paid, paidAt: first?.paid_at ?? null, paidBy: first?.paid_by ?? null, byHand: first?.source === "manual", difference,
       recordId: paying?.id ?? null, pending: paying?.pending_amount ?? null, stuck: Boolean(paying && isStuck(paying, o.now)),
       note: notes.filter(Boolean).join(" "),
-      canPay: o.payable && (status === "unpaid" || status === "failed"),
-      canPayDifference: o.payable && difference > 0 && sameAccount,
-      canMark: o.payable && payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked"),
+      canPay: o.payable && here && (status === "unpaid" || status === "failed"),
+      canPayDifference: o.payable && here && difference > 0 && sameAccount,
+      // recording a payment sends nothing, so it's open for someone who has left
+      canMark: o.payable && payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left"),
     };
   };
   const rows = o.users.map((u) => {
