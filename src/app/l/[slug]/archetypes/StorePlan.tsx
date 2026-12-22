@@ -11,7 +11,6 @@ import { RATING_KEYS } from "@/lib/league/ratings";
 import { toast } from "@/components/league/Toaster";
 import { PlayerBlock, Problems, Sheet, addOf, fmt, newId, post, type Pick, type Reply } from "@/components/league/store/StoreClient";
 import { DEV_NAMES } from "@/lib/store/eligibility";
-import { DEV_CAP_ITEMS } from "@/lib/store/items";
 import { heldCounts, increasesFromRatings, openRun, planDev, planOtas, runSignature, runSteps, splitLeftover, usableLeftover, type Run, type RunStep } from "@/lib/store/plan";
 import { OTA_ATTRIBUTES, OTA_RULES } from "@/lib/store/rules";
 import type { CalcMine, CalcMineReply, CalcStore } from "@/lib/store/site";
@@ -82,15 +81,14 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   const calc = useMemo(() => {
     const { increases, lowered, covered } = increasesFromRatings({ keys: RATING_KEYS, target: ratings, original: p.ratings, current: mine.player.ratings, labels });
     const held = heldCounts(mine.held);
-    const base = planOtas({ position: p.pos, ratings: mine.player.ratings, increases, season: store.season, held });
+    const base = planOtas({ position: p.pos, ratings: mine.player.ratings, increases, season: store.season, held, limits: mine.limits });
     // the second player (a teammate with ratings), and what the leftover does with them; with no leftover the option isn't offered
     const second = other && other.id && base.leftover > 0 ? mine.teammates.find((t) => String(t.id) === other.id) : undefined;
     const ota = second ? splitLeftover(base, mine.player, second, addOf(other!.rows), store.season) : base;
-    // SS/XF upgrades are limited per season; on a season's first day the server may count one in the season before, so it isn't judged here
-    const limit = mine.limits.find((l) => l.keys.includes(DEV_CAP_ITEMS[0]));
-    const capLeft = limit && !mine.startDay ? Math.max(0, limit.limit - limit.used) : null;
+    // the dev upgrades are judged against every limit holding them; on a season's first day the server may count one in the season before,
+    // so planDev leaves the season limits to it
     const wantDev = dev > p.dev ? Math.max(dev, mine.player.dev) : null;
-    const devPlan = wantDev != null ? planDev({ player: mine.player, to: wantDev, held, capLeft, startDay: mine.startDay }) : null;
+    const devPlan = wantDev != null ? planDev({ player: mine.player, to: wantDev, held, limits: mine.limits, startDay: mine.startDay }) : null;
     const run = runSteps(ota.items, devPlan?.steps || [], mine.held, mine.ubIds);
     return { base, second, ota, devPlan, run, lowered, covered, devCovered: dev > p.dev && dev <= mine.player.dev };
   }, [ratings, p, mine, store.season, dev, labels, other]);

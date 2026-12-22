@@ -1,33 +1,46 @@
-// How much of each limit a member has used (pure). Limits are judged on USES (buying early and holding is fine, Nick 2026-12-16):
-// 1 Bulking Diet and 1 Steroid per season, as many SS/XF dev upgrades as the season's number, 1 amnesty per Madden cycle.
+// How much of each limit a member has used (pure). The limits are the catalog's: each says what it counts (uses, purchases or both), when
+// it starts over (each season, each Madden cycle, never) and its number. Built in: 1 Bulking Diet and 1 Steroid per season and as many
+// SS/XF dev upgrades as the season's number, all judged on USES (buying early and holding is fine, Nick 2026-12-16), and 1 amnesty per
+// Madden cycle, which can't be bought either while one is bought, used or held.
 // Uses on a season's start day count for the previous season while it has room (report.ts placeUses).
-import { ITEM_BY_KEY, ONE_PER_CYCLE } from "./items";
-import { placeUses, seasonOf, type StoredPurchase, type StoredUse } from "./report";
-import { CYCLE_LIMIT, seasonGroups } from "./rules";
+import { placePurchases, placeUses, seasonOf, type StoredPurchase, type StoredUse } from "./report";
+import { seasonGroups } from "./rules";
+import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
+import { byKey, countsPurchases, countsUses, forSale, inScope, lastingLimits, limitValue, ownedLimitKeys } from "./catalogDoc/lookup";
+import type { Catalog, CatalogLimit, LimitScope } from "./catalogDoc/types";
 
-export type LimitRow = { label: string; used: number; limit: number; /** The item keys that count toward it. */ keys: string[]; scope: "season" | "cycle" };
+export type LimitRow = {
+  label: string; used: number; limit: number; /** The item keys that count toward it. */ keys: string[]; scope: LimitScope;
+  /** Only on a limit that counts purchases alone: `used` is then what was bought. */
+  counts?: "purchases";
+};
 
-/** A marker no stored use has: the use being checked. */
+/** A marker no stored use or purchase has: the one being checked. */
 const NEW = "__new__";
 
 const sumQty = (xs: { qty: number }[]) => xs.reduce((a, x) => a + x.qty, 0);
 
+/** How a limit's period reads in a row's name. */
+const ROW_SUFFIX: Record<LimitScope, string> = { season: "", cycle: " (per Madden cycle)", ever: " (ever)" };
+const PERIOD: Record<LimitScope, string> = { season: "per season", cycle: "per Madden cycle", ever: "ever" };
+
 /**
  * Each limit with what the member has used. `uses`: the member's uses, all seasons (any status, waiting ones too). Seasons before the
- * first start give no rows. Season rows are for the season `now` is in; the amnesty row is the whole cycle.
+ * first start give no rows. Season rows are for the season `now` is in; the others (the amnesty's) are the whole cycle, or ever.
+ * A limit that counts purchases alone has a row only when `purchases` (the member's, all seasons) is given.
  */
-export function limitRows(starts: string[], now: Date | string | number, uses: StoredUse[]): { season: number; rows: LimitRow[] } {
+export function limitRows(starts: string[], now: Date | string | number, uses: StoredUse[], catalog: Catalog = DEFAULT_CATALOG, purchases?: StoredPurchase[]): { season: number; rows: LimitRow[] } {
   const season = seasonOf(now, starts);
   if (season < 1) return { season, rows: [] };
-  const placed = placeUses(starts, uses);
-  const mine = placed.filter((u) => u.season === season);
-  const rows: LimitRow[] = seasonGroups(season).map((g) => ({
-    label: g.label, limit: g.limit, keys: g.keys, scope: "season" as const,
-    used: sumQty(mine.filter((u) => g.keys.includes(u.itemKey))),
-  }));
-  for (const key of ONE_PER_CYCLE) {
-    rows.push({ label: `${ITEM_BY_KEY.get(key)?.label || key} (per Madden cycle)`, limit: CYCLE_LIMIT, keys: [key], scope: "cycle", used: sumQty(placed.filter((u) => u.itemKey === key)) });
-  }
+  const used = placeUses(starts, uses, catalog), bought = purchases ? placePurchases(starts, purchases, catalog) : null;
+  const rows = [...catalog.limits.filter((l) => l.scope === "season"), ...lastingLimits(catalog)].flatMap((l): LimitRow[] => {
+    const inPeriod = (r: { itemKey: string; season: number }, at: string) => l.keys.includes(r.itemKey) && (l.scope === "season" ? r.season === season : inScope(l, at, catalog));
+    let count: number;
+    if (countsUses(l)) count = sumQty(used.filter((u) => inPeriod(u, u.usedAt)));
+    else if (bought) count = sumQty(bought.filter((p) => inPeriod(p, p.boughtAt)));
+    else return [];
+    return [{ label: `${l.label}${ROW_SUFFIX[l.scope]}`, limit: limitValue(l.limit, season), keys: l.keys, scope: l.scope, used: count, ...(countsUses(l) ? {} : { counts: "purchases" as const }) }];
+  });
   return { season, rows };
 }
 
@@ -36,19 +49,26 @@ export function limitRows(starts: string[], now: Date | string | number, uses: S
  * placed like any other: on a season's start day it goes to the previous season while that has room, else the new one.
  * `qty`: how many are used at once (a redemption's Mini Steroid / Special Bulk can spend several).
  */
-export function limitErrorForUse(starts: string[], now: Date | string | number, uses: StoredUse[], itemKey: string, qty = 1): string | null {
-  const label = ITEM_BY_KEY.get(itemKey)?.label || itemKey;
-  if (seasonOf(now, starts) < 1) return "No season has started yet, so nothing can be used.";
-  if (ONE_PER_CYCLE.includes(itemKey) && sumQty(uses.filter((u) => u.itemKey === itemKey)) >= CYCLE_LIMIT) {
-    return `You've already used an ${label.toLowerCase()} this Madden cycle (the limit is ${CYCLE_LIMIT}).`;
+export function limitErrorForUse(starts: string[], now: Date | string | number, uses: StoredUse[], itemKey: string, qty = 1, catalog: Catalog = DEFAULT_CATALOG): string | null {
+  const current = seasonOf(now, starts);
+  if (current < 1) return "No season has started yet, so nothing can be used.";
+  for (const l of lastingLimits(catalog)) {
+    if (!countsUses(l) || !l.keys.includes(itemKey)) continue;
+    const used = sumQty(uses.filter((u) => l.keys.includes(u.itemKey) && inScope(l, u.usedAt, catalog)));
+    const limit = limitValue(l.limit, current), name = l.label.toLowerCase();
+    if (used >= limit) {
+      const what = limit === 1 ? `${/^[aeiou]/.test(name) ? "an" : "a"} ${name}` : `${used} of ${limit} ${name}`;
+      return l.scope === "cycle" ? `You've already used ${what} this Madden cycle (the limit is ${limit}).` : `You've already used ${what} (the limit is ${limit}, ever).`;
+    }
+    if (used + qty > limit) return `Only ${limit - used} of ${limit} ${name} left ${l.scope === "cycle" ? "this Madden cycle" : "(ever)"}, and this would use ${qty}.`;
   }
   const usedAt = new Date(now).toISOString();
   // placeUses works per member: the uses given are one member's, so they are all treated as the same person as the new one
-  const placed = placeUses(starts, [...uses.map((u) => ({ ...u, discordUserId: "" })), { discordUserId: "", itemKey, rawName: NEW, qty, carried: false, usedAt }]);
+  const placed = placeUses(starts, [...uses.map((u) => ({ ...u, discordUserId: "" })), { discordUserId: "", itemKey, rawName: NEW, qty, carried: false, usedAt }], catalog);
   // on a start day a use of more than one can be split over two seasons: each part is checked in its own
   const added = placed.filter((u) => u.rawName === NEW);
   if (!added.length) return "That use falls before the first season.";
-  for (const mine of added) for (const g of seasonGroups(mine.season)) {
+  for (const mine of added) for (const g of seasonGroups(mine.season, catalog, "uses")) {
     if (!g.keys.includes(itemKey)) continue;
     const n = sumQty(placed.filter((u) => u.season === mine.season && g.keys.includes(u.itemKey)));
     if (n > g.limit) {
@@ -62,19 +82,57 @@ export function limitErrorForUse(starts: string[], now: Date | string | number, 
   return null;
 }
 
-/** Does the buy check of `itemKey` look at what was used? Only the once-a-cycle items (the amnesty): everything else can be bought and held. */
-export const buyNeedsUses = (itemKey: string): boolean => ONE_PER_CYCLE.includes(itemKey);
+/** Does the buy check of `itemKey` look at what was used? Only under a limit counting both (the amnesty): everything else can be bought
+ *  whatever has been used. */
+export const buyNeedsUses = (itemKey: string, catalog: Catalog = DEFAULT_CATALOG): boolean => ownedLimitKeys(catalog).includes(itemKey);
+
+/** What a member holds now: of the item being bought, or of every item by key (a limit shared by several items counts them all). */
+export type HeldNow = number | Record<string, number>;
+/** When the purchase is made, for limits that go by season. */
+export type BuyTime = { starts: string[]; now: Date | string | number };
 
 /**
- * Can the member buy `itemKey`? Buying is allowed any time and holding is fine, except the amnesty (1 per cycle, any variant): not when
- * they already bought or used one this cycle, or hold one in UnbelievaBoat now. Returns the reason, or null.
+ * Can the member buy `itemKey`? Not when it is no longer sold (or isn't in the catalog), or when a limit counting purchases is full: for
+ * "purchases" what was bought in the period, for "both" what was bought, used or is held. Built in that is only the amnesty (1 per cycle,
+ * any variant): everything else can be bought any time and held. Returns the reason, or null. `purchases`, `uses`: the member's, all
+ * seasons. A league's own catalog needs `when` too, for its season limits.
  */
-export function buyBlock(itemKey: string, purchases: StoredPurchase[], uses: StoredUse[], heldQty: number): string | null {
-  if (!buyNeedsUses(itemKey)) return null;
-  const label = (ITEM_BY_KEY.get(itemKey)?.label || itemKey).toLowerCase();
-  const bought = sumQty(purchases.filter((p) => p.itemKey === itemKey)), used = sumQty(uses.filter((u) => u.itemKey === itemKey));
-  if (bought + used >= CYCLE_LIMIT || heldQty >= 1) {
-    return `Only one ${label} per Madden cycle, and you've already ${used >= 1 ? "used" : bought >= 1 ? "bought" : "got"} one${used < 1 && heldQty >= 1 ? " (it's in your inventory)" : ""}.`;
+export function buyBlock(itemKey: string, purchases: StoredPurchase[], uses: StoredUse[], held: HeldNow): string | null;
+export function buyBlock(itemKey: string, purchases: StoredPurchase[], uses: StoredUse[], held: HeldNow, catalog: Catalog, when: BuyTime): string | null;
+export function buyBlock(itemKey: string, purchases: StoredPurchase[], uses: StoredUse[], held: HeldNow, catalog: Catalog = DEFAULT_CATALOG, when?: BuyTime): string | null {
+  // an item that is archived, turned off or not in the catalog is never sold, whoever asks
+  const item = byKey(catalog, itemKey);
+  if (!item || !forSale(item)) return `${item?.label || itemKey} is no longer sold.`;
+  const season = when ? seasonOf(when.now, when.starts) : 0;
+  for (const l of catalog.limits) {
+    if (!countsPurchases(l) || !l.keys.includes(itemKey)) continue;
+    const records = periodRecords(l, itemKey, purchases, uses, catalog, when);
+    if (!records) continue;
+    const bought = sumQty(records.bought), used = sumQty(records.used);
+    const holding = typeof held === "number" ? held : l.keys.reduce((a, k) => a + (held[k] || 0), 0);
+    // a use spends something bought or held, so the two are never added together
+    const count = l.counts === "both" ? Math.max(bought, used + holding) : bought;
+    const limit = limitValue(l.limit, Math.max(season, records.season));
+    if (count < limit) continue;
+    const name = l.label.toLowerCase(), period = PERIOD[l.scope];
+    const how = l.counts === "purchases" || (used < 1 && bought >= 1) ? "bought" : used >= 1 ? "used" : "got";
+    if (limit > 1) return `The ${name} limit is ${limit} ${period}, and you've already ${l.counts === "both" ? "bought or used" : "bought"} ${count}.`;
+    return `Only one ${name} ${period}, and you've already ${how} one${l.counts === "both" && used < 1 && holding >= 1 ? " (it's in your inventory)" : ""}.`;
   }
   return null;
+}
+
+/** The member's purchases and uses in a limit's period, and the season the new purchase would count in. Null: no season to count in. */
+function periodRecords(l: CatalogLimit, itemKey: string, purchases: StoredPurchase[], uses: StoredUse[], catalog: Catalog, when?: BuyTime): { season: number; bought: StoredPurchase[]; used: StoredUse[] } | null {
+  const mine = (r: { itemKey: string }) => l.keys.includes(r.itemKey);
+  if (l.scope !== "season") {
+    return { season: when ? seasonOf(when.now, when.starts) : 1, bought: purchases.filter((p) => mine(p) && inScope(l, p.boughtAt, catalog)), used: uses.filter((u) => mine(u) && inScope(l, u.usedAt, catalog)) };
+  }
+  if (!when || seasonOf(when.now, when.starts) < 1) return null;
+  // the new purchase is placed like any other: on a season's start day it goes to the previous season while that has room
+  const one = { discordUserId: "", itemKey, rawName: NEW, qty: 1, amount: 0, priceMismatch: false, boughtAt: new Date(when.now).toISOString() };
+  const placed = placePurchases(when.starts, [...purchases.map((p) => ({ ...p, discordUserId: "" })), one], catalog);
+  const season = placed.find((p) => p.rawName === NEW)!.season;
+  const used = placeUses(when.starts, uses.map((u) => ({ ...u, discordUserId: "" })), catalog);
+  return { season, bought: placed.filter((p) => p.rawName !== NEW && p.season === season && mine(p)), used: used.filter((u) => u.season === season && mine(u)) };
 }

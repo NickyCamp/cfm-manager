@@ -6,6 +6,9 @@ import { createHash } from "node:crypto";
 import { BULKING_EFFECT, DEV_NAMES, DEV_RULES, STEROID_SHORT } from "./eligibility";
 import { DEV_CAP_ITEMS, GROUPS, ITEM_BY_KEY, ITEMS, ONE_PER_CYCLE, ONE_PER_SEASON, type GroupKey } from "./items";
 import { CYCLE_LIMIT, OL_POSITIONS, OTA_ATTRIBUTES, OTA_EXCLUDED, OTA_MAX_PLAYERS, OTA_RULES, OTA_SEASON_CAPS, seasonGroups, type OtaKey } from "./rules";
+import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
+import { devLimit, limitValue } from "./catalogDoc/lookup";
+import type { Catalog, CatalogLimit } from "./catalogDoc/types";
 
 /** The posts in #store-guide, top to bottom: three pictures and the text rules. */
 export const INFO_PARTS = ["catalog", "ota", "ratings", "rules"] as const;
@@ -26,8 +29,21 @@ export type StoreInfo = {
   excluded: { code: string; name: string }[];
 };
 
-/** "S3: 3 per season": the SS/XF dev upgrades' limit is the season's number. */
-export const devCapText = (season: number): string => (season >= 1 ? `S${season}: ${seasonGroups(season).find((g) => g.keys === DEV_CAP_ITEMS)?.limit ?? season} per season` : "Season number per season");
+/** A limit in a few words: "S3: 3 per season", "2 per Madden cycle", "1 bought ever". `season` 0: before the first one. */
+export function limitText(limit: CatalogLimit, season: number): string {
+  const period = limit.scope === "season" ? "per season" : limit.scope === "cycle" ? "per Madden cycle" : "ever";
+  const bought = limit.counts === "purchases" ? "bought " : "";
+  const value = limit.limit, fixed = typeof value === "number";
+  if (season >= 1) return `${fixed && limit.scope !== "season" ? "" : `S${season}: `}${limitValue(value, season)} ${bought}${period}`;
+  if (Array.isArray(value)) return `Set by season, ${bought}${period}`;
+  return `${value === "season" ? "Season number" : value} ${bought}${period}`;
+}
+
+/** "S3: 3 per season": the SS/XF dev upgrades' limit, built in the season's number. */
+export function devCapText(season: number, catalog: Catalog = DEFAULT_CATALOG): string {
+  const limit = devLimit(catalog);
+  return limit ? limitText(limit, season) : "No limit";
+}
 
 /** What each item does, in a few words (the numbers come from the rules; the rest is the item's own `description`). Dev upgrades say from and to. */
 function effectOf(key: string): string {

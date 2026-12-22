@@ -1,7 +1,8 @@
 // From a plan to store items (Nick, 2026-12-16, store rebuild phase 3): given a player and the rating increases the archetype
 // calculator asks for, work out the cheapest OTAs that deliver exactly those increases, and the dev upgrades for a dev trait
-// change. Pure: no Discord, no database, no UnbelievaBoat. Prices come from the catalog (items.ts), the rules from rules.ts and
-// eligibility.ts; every allocation made here is re-checked with checkOtaUse before it is returned.
+// change. Pure: no Discord, no database, no UnbelievaBoat. Prices and rules come from a catalog document (the built-in one unless
+// passed) through rules.ts and eligibility.ts; every allocation made here is re-checked with checkOtaUse before it is returned.
+// Only items held in UnbelievaBoat are planned: what a plan buys and uses goes through its item ids.
 //
 // An OTA's unused points are leftover. One OTA can be split across two players: planOtas plans one player and reports the leftover,
 // and splitLeftover (below) gives some of it to a second player the member picks. The search is exact: every useful count of each OTA kind is tried (increases are small), each
@@ -9,17 +10,22 @@
 //   1. Tickets to buy (items already held cost nothing; carried "Extra OTA" items are held OTAs),
 //   2. the full price of the OTAs used (don't burn an expensive held one when a cheaper one does it),
 //   3. leftover points, 4. how many OTAs.
-import { DEV_RULES, OTA_RATING_KEY, cleanAdd, devWaitingText, eligiblePlayers, type PlayerInfo } from "./eligibility";
+import { RATING_KEY, cleanAdd, devTarget, devWaitingText, eligiblePlayers, type PlayerInfo } from "./eligibility";
 import type { HeldRow } from "./catalog";
-import { DEV_CAP_ITEMS, ITEM_BY_KEY } from "./items";
-import { OTA_ATTRIBUTES, OTA_RULES, checkOtaUse, isOffensiveLine, otaSeasonCap, type OtaKey } from "./rules";
-
-const OTA_ORDER: OtaKey[] = ["ota", "ota_xl", "ol_ota", "ol_ota_xl"];
+import type { LimitRow } from "./limits";
+import { DEV_CAP_ITEMS } from "./items";
+import { MAX_RATING, checkOtaUse, isOffensiveLine, otaSeasonCap, type OtaKey } from "./rules";
+import { OTA_EXCLUDED, RATING_NAMES } from "./catalogDoc/codes";
+import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
+import { attributesOf, devEffect, isLineOnly, orderedItems, pointsEffect, positionAllows } from "./catalogDoc/lookup";
+import type { Catalog, CatalogItem, PointsEffect } from "./catalogDoc/types";
 /** The most points one plan is searched for (a player never needs more than this from the store at once). */
 export const PLAN_MAX_POINTS = 150;
 
-const priceOf = (key: string): number => ITEM_BY_KEY.get(key)?.price ?? 0;
-const labelOf = (key: string): string => ITEM_BY_KEY.get(key)?.label ?? key;
+/** An OTA the planner can use. (The built-in ones are the only items held in UnbelievaBoat, hence OtaKey.) */
+type OtaKind = { key: OtaKey; item: CatalogItem; rule: PointsEffect; attributes: Set<string> };
+const otaItems = (catalog: Catalog): OtaKind[] => orderedItems(catalog).flatMap((item) => (item.holding === "ub" && item.effect.kind === "points"
+  ? [{ key: item.key as OtaKey, item, rule: item.effect, attributes: new Set(attributesOf(item.effect, catalog)) }] : []));
 
 /** One OTA in the plan: which kind, and the points it puts on each attribute. */
 export type PlanItem = {
@@ -35,6 +41,8 @@ export type PlanItem = {
   leftover: number;
   /** The second player's share of this OTA (splitLeftover). */
   second?: SecondShare;
+  /** Third and later players' shares, for an OTA a catalog lets more than two players share. */
+  more?: SecondShare[];
 };
 /** What a second player gets from one OTA. */
 export type SecondShare = { id: number; name: string; position: string; add: Record<string, number>; points: number };
@@ -51,7 +59,9 @@ export type OtaPlan = {
   /** Points on the OTAs that nothing is put on. */
   leftover: number;
   /** The second player the leftover goes to, and all the points they get (splitLeftover). */
-  second?: { id: number; name: string; position: string; add: Record<string, number>; points: number };
+  second?: SecondShare;
+  /** Players after the second (splitLeftover called again). */
+  more?: SecondShare[];
   /** The points being planned (after the season cap). */
   planned: Record<string, number>;
   notFromStore: NotFromStore[];
@@ -68,21 +78,27 @@ export type OtaPlanInput = {
   season: number;
   /** How many of each OTA kind the member holds (carried "Extra OTA" ones counted in "ota" and "ota_xl"). */
   held?: Partial<Record<OtaKey, number>>;
+  /** The member's limit rows (limits.ts limitRows): the plan stays under every one holding an OTA. */
+  limits?: LimitRow[];
+  catalog?: Catalog;
 };
 
 /** The OTA kinds a player can use: OL players can also use the regular ones. */
-export const otaKindsFor = (position: string): OtaKey[] => OTA_ORDER.filter((k) => !OTA_RULES[k].olOnly || isOffensiveLine(position));
+export const otaKindsFor = (position: string, catalog: Catalog = DEFAULT_CATALOG): OtaKey[] =>
+  otaItems(catalog).filter((k) => positionAllows(position, k.rule.positions)).map((k) => k.key);
 
 // ---------- from the calculator's ratings ----------
 
-const CODE_OF_KEY: Record<string, string> = Object.fromEntries(Object.entries(OTA_RATING_KEY).map(([code, key]) => [key, code]));
+const CODE_OF_KEY: Record<string, string> = Object.fromEntries(Object.entries(RATING_KEY).map(([code, key]) => [key, code]));
 
 /**
  * The rating increases a calculator plan asks for. `target`/`original`: the calculator's ratings and the league data's, by `keys`
  * (RATING_KEYS). `current`: the player's ratings by OTA code as the store sees them (uses waiting for an admin already added), so
- * points those cover aren't planned twice (`covered`). Ratings with no OTA code are reported under their label; lowered ones are listed.
+ * points those cover aren't planned twice (`covered`). Ratings with no code, and the physical ones no OTA here raises, are reported
+ * under their label; lowered ones are listed.
  */
-export function increasesFromRatings(a: { keys: readonly string[]; target: number[]; original: number[]; current: Record<string, number>; labels?: Record<string, string> }): { increases: Record<string, number>; lowered: string[]; covered: number } {
+export function increasesFromRatings(a: { keys: readonly string[]; target: number[]; original: number[]; current: Record<string, number>; labels?: Record<string, string>; catalog?: Catalog }): { increases: Record<string, number>; lowered: string[]; covered: number } {
+  const raisable = new Set(otaItems(a.catalog ?? DEFAULT_CATALOG).flatMap((k) => [...k.attributes]));
   const increases: Record<string, number> = {}, lowered: string[] = [];
   let covered = 0;
   a.keys.forEach((k, i) => {
@@ -91,7 +107,7 @@ export function increasesFromRatings(a: { keys: readonly string[]; target: numbe
     const name = a.labels?.[k] || k;
     if (d < 0) { lowered.push(name); return; }
     const code = CODE_OF_KEY[k];
-    if (!code) { increases[name] = d; return; }
+    if (!code || (Object.hasOwn(OTA_EXCLUDED, code) && !raisable.has(code))) { increases[name] = d; return; }
     const now = a.current[code];
     if (typeof now !== "number") { increases[code] = d; return; } // the plan names the missing rating
     if (now > a.original[i]) covered += Math.min(a.target[i], now) - a.original[i];
@@ -102,12 +118,19 @@ export function increasesFromRatings(a: { keys: readonly string[]; target: numbe
 
 // ---------- the flow: can these OTAs deliver these increases? ----------
 
-/** Splits `demand` (points per attribute) over `bins` (each OTA's points and per-attribute limit). Returns points[bin][attribute] or null. */
-function split(demand: number[], bins: { points: number; per: number }[]): number[][] | null {
-  const A = demand.length, B = bins.length, N = A + B + 2, S = A + B, T = A + B + 1;
+/** Splits `demand` (points per attribute) over `bins` (each OTA's points, per-attribute limit and which attributes it takes; all of them
+ *  when not said). `room`: the most per attribute the season-capped bins (`capped`) can add between them. Returns points[bin][attribute]
+ *  or null. */
+function split(demand: number[], bins: { points: number; per: number; takes?: boolean[]; capped?: boolean }[], room?: number[]): number[][] | null {
+  // the capped bins draw on each attribute through one shared, narrower node; only needed when the season cap can bind
+  const held = room != null && bins.some((b) => b.capped) && demand.some((d, a) => d > room[a]);
+  const A = demand.length, C = held ? A : 0, B = bins.length, N = A + C + B + 2, S = A + C + B, T = S + 1, first = A + C;
   const cap: number[][] = Array.from({ length: N }, () => new Array(N).fill(0));
   demand.forEach((d, a) => { cap[S][a] = d; });
-  bins.forEach((b, j) => { for (let a = 0; a < A; a++) cap[a][A + j] = Math.min(b.per, demand[a]); cap[A + j][T] = b.points; });
+  if (held) demand.forEach((_, a) => { cap[a][A + a] = room![a]; });
+  const from = (b: (typeof bins)[number], a: number) => (held && b.capped ? A + a : a);
+  const most = (b: (typeof bins)[number], a: number) => (b.takes?.[a] === false ? 0 : Math.min(b.per, demand[a]));
+  bins.forEach((b, j) => { for (let a = 0; a < A; a++) cap[from(b, a)][first + j] = most(b, a); cap[first + j][T] = b.points; });
   const total = demand.reduce((x, y) => x + y, 0);
   let flow = 0;
   while (flow < total) {
@@ -125,7 +148,7 @@ function split(demand: number[], bins: { points: number; per: number }[]): numbe
     flow += push;
   }
   // what went attribute -> bin is what is left on the way back
-  return bins.map((b, j) => demand.map((d, a) => Math.min(b.per, d) - cap[a][A + j]));
+  return bins.map((b, j) => demand.map((_, a) => most(b, a) - cap[from(b, a)][first + j]));
 }
 
 type Candidate = { counts: number[]; score: [number, number, number, number] };
@@ -137,8 +160,10 @@ const better = (a: Candidate["score"], b: Candidate["score"] | null): boolean =>
 
 /** The cheapest OTAs for `increases` on `position`. See the file's comment for the order of what is cheapest. */
 export function planOtas(input: OtaPlanInput): OtaPlan {
-  const { position, ratings, season } = input;
-  const cap = otaSeasonCap(season);
+  const { position, ratings, season, catalog = DEFAULT_CATALOG } = input;
+  // the kinds this player can use; a turned-off one only as far as the member holds it
+  const usable = otaItems(catalog).filter((k) => positionAllows(position, k.rule.positions) && !k.item.archived && (k.item.enabled || Math.floor(input.held?.[k.key] ?? 0) > 0));
+  const seasonCap = otaSeasonCap(season, catalog);
   const norm = (c: string) => c.trim().toUpperCase();
   const have = (c: string) => { for (const [k, v] of Object.entries(ratings)) if (norm(k) === c) return v; return undefined; };
   const notFromStore: NotFromStore[] = [];
@@ -148,11 +173,14 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   for (const [raw, pts] of Object.entries(input.increases)) {
     if (!(pts > 0)) continue;
     const attr = norm(raw);
-    if (!OTA_ATTRIBUTES[attr]) { notFromStore.push({ attr: raw, points: pts, reason: "the store can't raise it" }); continue; }
+    const takers = usable.filter((k) => k.attributes.has(attr));
+    if (!takers.length) { notFromStore.push({ attr: raw, points: pts, reason: "the store can't raise it" }); continue; }
     const now = have(attr);
-    if (typeof now !== "number" || !Number.isFinite(now)) { blockers.push(`${attr} (${OTA_ATTRIBUTES[attr]}): the current rating isn't in the league data yet, so an OTA can't be planned for it.`); continue; }
+    if (typeof now !== "number" || !Number.isFinite(now)) { blockers.push(`${attr} (${RATING_NAMES[attr]}): the current rating isn't in the league data yet, so an OTA can't be planned for it.`); continue; }
+    // each OTA has its own ceiling: one with no season cap takes a rating past it
+    const bound = takers.every((k) => k.rule.seasonCap), cap = bound ? seasonCap : MAX_RATING;
     const room = cap - now;
-    if (pts > room) blockers.push(`${attr} (${OTA_ATTRIBUTES[attr]}): ${now} + ${pts} = ${now + pts} is over season ${season}'s cap of ${cap}${room > 0 ? ` (most +${room})` : ` (already at the cap)`}.`);
+    if (pts > room) blockers.push(`${attr} (${RATING_NAMES[attr]}): ${now} + ${pts} = ${now + pts} is over ${bound ? `season ${season}'s cap of ${cap}` : `the highest rating there is (${cap})`}${room > 0 ? ` (most +${room})` : ` (already at the cap)`}.`);
     const n = Math.min(Math.round(pts), Math.max(0, room));
     if (n > 0) planned[attr] = (planned[attr] || 0) + n;
   }
@@ -164,33 +192,45 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   if (T === 0) return base;
   if (T > PLAN_MAX_POINTS) { blockers.push(`${T} points is more than one plan can cover (${PLAN_MAX_POINTS}). Aim for fewer rating points.`); return base; }
 
-  const kinds = otaKindsFor(position);
-  const held = kinds.map((k) => Math.max(0, Math.floor(input.held?.[k] ?? 0)));
-  const per = (k: OtaKey) => OTA_RULES[k].perAttribute ?? OTA_RULES[k].points;
+  const kinds = usable;
+  const held = kinds.map((k) => Math.max(0, Math.floor(input.held?.[k.key] ?? 0)));
+  const per = (k: OtaKind) => k.rule.perAttribute ?? k.rule.points;
+  const takes = (k: OtaKind) => attrs.map((a) => k.attributes.has(a));
+  const binOf = (k: OtaKind) => ({ points: k.rule.points, per: per(k), takes: takes(k), capped: k.rule.seasonCap });
+  const underCap = attrs.map((a) => Math.max(0, seasonCap - (have(a) as number)));
   // no kind is ever needed more times than there are points to put on it, at the most one OTA of that kind can take
-  const most = kinds.map((k) => Math.ceil(T / Math.min(OTA_RULES[k].points, per(k))));
+  const most = kinds.map((k, j) => { const n = Math.ceil(T / Math.min(k.rule.points, per(k))); return k.item.enabled ? n : Math.min(n, held[j]); });
+
+  // only limits on an OTA this player can use matter. On a season's first day they are judged by the new season too, which is never
+  // too loose: the server only counts a use in the season before while that one has room.
+  const limited = (input.limits ?? []).filter((r) => r.keys.some((key) => kinds.some((k) => k.key === key)));
+  const fits = (n: number[]) => {
+    if (!limited.length) return true;
+    const used = Object.fromEntries(kinds.map((k, j) => [k.key, n[j]])), buys = Object.fromEntries(kinds.map((k, j) => [k.key, Math.max(0, n[j] - held[j])]));
+    return limited.every((row) => !shortOf(row, used, buys, input.held, catalog));
+  };
 
   let best: Candidate | null = null;
   const counts = new Array(kinds.length).fill(0);
   const visit = (i: number) => {
     if (i === kinds.length) {
-      const capacity = counts.reduce((a, c, j) => a + c * OTA_RULES[kinds[j]].points, 0);
+      const capacity = counts.reduce((a, c, j) => a + c * kinds[j].rule.points, 0);
       if (capacity < T) return;
       // each attribute needs room on enough OTAs
-      for (const d of demand) if (counts.reduce((a, c, j) => a + c * per(kinds[j]), 0) < d) return;
-      const buyCost = counts.reduce((a, c, j) => a + Math.max(0, c - held[j]) * priceOf(kinds[j]), 0);
-      const value = counts.reduce((a, c, j) => a + c * priceOf(kinds[j]), 0);
+      for (const [ai, d] of demand.entries()) if (counts.reduce((a, c, j) => a + (kinds[j].attributes.has(attrs[ai]) ? c * per(kinds[j]) : 0), 0) < d) return;
+      const buyCost = counts.reduce((a, c, j) => a + Math.max(0, c - held[j]) * kinds[j].item.price, 0);
+      const value = counts.reduce((a, c, j) => a + c * kinds[j].item.price, 0);
       const score: Candidate["score"] = [buyCost, value, capacity - T, counts.reduce((a, c) => a + c, 0)];
-      if (!better(score, best?.score ?? null)) return;
-      const bins = kinds.flatMap((k, j) => new Array(counts[j]).fill({ points: OTA_RULES[k].points, per: per(k) }));
-      if (!split(demand, bins)) return;
+      if (!better(score, best?.score ?? null) || !fits(counts)) return;
+      const bins = kinds.flatMap((k, j) => new Array(counts[j]).fill(binOf(k)));
+      if (!split(demand, bins, underCap)) return;
       best = { counts: [...counts], score };
       return;
     }
     for (let c = 0; c <= most[i]; c++) {
       counts[i] = c;
       // buying more of a kind never gets cheaper: stop when the Tickets alone are already worse (equal cost still needs the other tie-breaks)
-      const spent = counts.slice(0, i + 1).reduce((a, n, j) => a + Math.max(0, n - held[j]) * priceOf(kinds[j]), 0);
+      const spent = counts.slice(0, i + 1).reduce((a, n, j) => a + Math.max(0, n - held[j]) * kinds[j].item.price, 0);
       if (best && spent > (best as Candidate).score[0]) break;
       visit(i + 1);
     }
@@ -198,29 +238,39 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   };
   visit(0);
 
-  if (!best) { blockers.push("No set of OTAs delivers those increases."); return base; }
+  if (!best) {
+    // say which limit is in the way: what the cheapest plan without the limits would have needed
+    const free = limited.length ? planOtas({ ...input, limits: [] }).items : [];
+    const tally = (items: PlanItem[]) => items.reduce<Record<string, number>>((a, i) => ({ ...a, [i.key]: (a[i.key] ?? 0) + 1 }), {});
+    const reasons = free.length ? limited.flatMap((row) => { const short = shortOf(row, tally(free), tally(free.filter((i) => !i.fromHeld)), input.held, catalog); return short ? [noRoom(row, short.left, short.needed)] : []; }) : [];
+    blockers.push(...(reasons.length ? reasons : ["No set of OTAs delivers those increases."]));
+    return base;
+  }
   const chosen = best as Candidate;
 
   const bins = kinds.flatMap((k, j) => new Array(chosen.counts[j]).fill(null).map(() => k));
-  const alloc = split(demand, bins.map((k) => ({ points: OTA_RULES[k].points, per: per(k) })))!;
-  const left = new Map(kinds.map((k, j) => [k, held[j]] as const));
-  const items: PlanItem[] = bins.map((key, j) => {
+  const alloc = split(demand, bins.map(binOf), underCap)!;
+  const left = new Map(kinds.map((k, j) => [k.key, held[j]] as const));
+  const items: PlanItem[] = bins.map(({ key, item, rule }, j) => {
     const add: Record<string, number> = {};
     attrs.forEach((a, ai) => { if (alloc[j][ai] > 0) add[a] = alloc[j][ai]; });
     const points = Object.values(add).reduce((a, b) => a + b, 0);
     const fromHeld = (left.get(key) ?? 0) > 0;
     if (fromHeld) left.set(key, (left.get(key) ?? 0) - 1);
-    return { key, label: labelOf(key), price: priceOf(key), fromHeld, add, points, leftover: OTA_RULES[key].points - points };
+    return { key, label: item.label, price: item.price, fromHeld, add, points, leftover: rule.points - points };
   });
-  items.sort((a, b) => Number(b.fromHeld) - Number(a.fromHeld) || OTA_ORDER.indexOf(a.key) - OTA_ORDER.indexOf(b.key));
+  // run order: season-capped OTAs first (they can't go on once an uncapped one has passed the cap), then held ones
+  const order = kinds.map((k) => k.key);
+  const capped = (i: PlanItem) => Number(kinds[order.indexOf(i.key)].rule.seasonCap);
+  items.sort((a, b) => capped(b) - capped(a) || Number(b.fromHeld) - Number(a.fromHeld) || order.indexOf(a.key) - order.indexOf(b.key));
 
   // the rules have the last word: anything checkOtaUse refuses is a blocker, not a plan
   for (const it of items) {
-    const errs = checkOtaUse(it.key, season, [{ playerId: "plan", position, ratings, add: it.add }]);
+    const errs = checkOtaUse(it.key, season, [{ playerId: "plan", position, ratings, add: it.add }], {}, catalog);
     for (const e of errs) blockers.push(e);
   }
 
-  const buy = kinds.map((k, j) => ({ key: k, label: labelOf(k), qty: Math.max(0, chosen.counts[j] - held[j]), price: priceOf(k) })).filter((b) => b.qty > 0);
+  const buy = kinds.map((k, j) => ({ key: k.key, label: k.item.label, qty: Math.max(0, chosen.counts[j] - held[j]), price: k.item.price })).filter((b) => b.qty > 0);
   return {
     items, buy, planned, notFromStore, blockers,
     cost: buy.reduce((a, b) => a + b.qty * b.price, 0),
@@ -229,11 +279,33 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   };
 }
 
+// ---------- limits on a plan ----------
+
+/**
+ * A limit row the planned items don't fit under: what it still allows of them, and what they need. Null: they fit. `used`: planned items
+ * by key; `bought`: those of them that have to be bought (all a purchases-only limit counts). A limit counting both also refuses a
+ * purchase while what was used and is held already fills it, as buyBlock does.
+ */
+function shortOf(row: LimitRow, used: Record<string, number>, bought: Record<string, number>, held: Partial<Record<string, number>> | undefined, catalog: Catalog): { left: number; needed: number } | null {
+  const sum = (by: Partial<Record<string, number>>) => row.keys.reduce((a, k) => a + Math.max(0, Math.floor(by[k] ?? 0)), 0);
+  const needed = sum(row.counts === "purchases" ? bought : used), left = Math.max(0, row.limit - row.used);
+  if (needed > left) return { left, needed };
+  const buying = sum(bought);
+  const both = buying > 0 && catalog.limits.some((l) => l.counts === "both" && l.scope === row.scope && l.keys.length === row.keys.length && l.keys.every((k) => row.keys.includes(k)));
+  if (!both) return null;
+  const canBuy = Math.max(0, left - sum(held ?? {}));
+  return buying > canBuy ? { left: canBuy, needed: buying } : null;
+}
+
 // ---------- the leftover on a second player ----------
 
+/** Can one more player at `position` take part of this OTA? (The planned player and those already sharing it count.) */
+const shareable = (rule: PointsEffect | null, position: string, it: PlanItem): rule is PointsEffect =>
+  rule != null && 1 + (it.second ? 1 : 0) + (it.more?.length ?? 0) < rule.maxPlayers && positionAllows(position, rule.positions);
+
 /** The points of the plan's leftover a player at `position` could take: OL-OTA leftover is for offensive linemen only. */
-export function usableLeftover(plan: OtaPlan, position: string): number {
-  return plan.items.reduce((a, i) => a + (OTA_RULES[i.key].olOnly && !isOffensiveLine(position) ? 0 : i.leftover), 0);
+export function usableLeftover(plan: OtaPlan, position: string, catalog: Catalog = DEFAULT_CATALOG): number {
+  return plan.items.reduce((a, i) => a + (shareable(pointsEffect(catalog, i.key), position, i) ? i.leftover : 0), 0);
 }
 
 /**
@@ -243,20 +315,27 @@ export function usableLeftover(plan: OtaPlan, position: string): number {
  * rating `b` should get. Which OTA's leftover carries which points is worked out with the same flow as the plan itself (the OTAs with the
  * most leftover first, so as few as possible are split). Every OTA that is shared is checked again with checkOtaUse, both players
  * together. Whatever can't be done comes back as blockers on the plan; the plan is then returned with no second player.
+ * Called again on its result it adds a third player, and so on, as far as each OTA's maxPlayers goes.
  */
-export function splitLeftover(plan: OtaPlan, a: PlayerInfo, b: PlayerInfo, wanted: Record<string, number>, season: number): OtaPlan {
+export function splitLeftover(plan: OtaPlan, a: PlayerInfo, b: PlayerInfo, wanted: Record<string, number>, season: number, catalog: Catalog = DEFAULT_CATALOG): OtaPlan {
   const bad: string[] = [];
   const refuse = (): OtaPlan => ({ ...plan, blockers: [...plan.blockers, ...bad] });
   const who = b.name || "The second player";
-  if (a.id === b.id) { bad.push("Pick a different player for the leftover: this one is already in the plan."); return refuse(); }
-  const merged = cleanAdd(wanted), cap = otaSeasonCap(season);
+  if (a.id === b.id || [plan.second, ...(plan.more ?? [])].some((s) => s?.id === b.id)) { bad.push("Pick a different player for the leftover: this one is already in the plan."); return refuse(); }
+  const merged = cleanAdd(wanted), seasonCap = otaSeasonCap(season, catalog);
+  // the OTAs whose leftover b can take (an OL-OTA's only if b is an offensive lineman), most leftover first
+  const bins = plan.items.flatMap((it, index) => { const rule = pointsEffect(catalog, it.key); return it.leftover > 0 && shareable(rule, b.pos, it) ? [{ it, index, rule, attributes: new Set(attributesOf(rule, catalog)) }] : []; })
+    .sort((x, y) => y.it.leftover - x.it.leftover || x.index - y.index);
+  const raisable = new Set(otaItems(catalog).flatMap((k) => [...k.attributes]));
   const demandOf: Record<string, number> = {};
   for (const [attr, pts] of Object.entries(merged)) {
-    if (!OTA_ATTRIBUTES[attr]) { bad.push(`${attr} (${who}) can't be raised with an OTA.`); continue; }
+    if (!raisable.has(attr)) { bad.push(`${attr} (${who}) can't be raised with an OTA.`); continue; }
     if (!Number.isInteger(pts) || pts < 1) { bad.push(`${attr} (${who}): points must be a whole number, 1 or more.`); continue; }
     const now = b.ratings[attr];
     if (typeof now !== "number" || !Number.isFinite(now)) { bad.push(`${attr} (${who}): the current rating isn't in the league data yet.`); continue; }
-    if (now + pts > cap) { bad.push(`${attr} (${who}): ${now} + ${pts} = ${now + pts} is over season ${season}'s cap of ${cap}${cap - now > 0 ? ` (most +${cap - now})` : " (already at the cap)"}.`); continue; }
+    // past the season cap only on an OTA that has none
+    const past = bins.some((x) => !x.rule.seasonCap && x.attributes.has(attr)), cap = past ? MAX_RATING : seasonCap;
+    if (now + pts > cap) { bad.push(`${attr} (${who}): ${now} + ${pts} = ${now + pts} is over ${past ? `the highest rating there is (${cap})` : `season ${season}'s cap of ${cap}`}${cap - now > 0 ? ` (most +${cap - now})` : " (already at the cap)"}.`); continue; }
     demandOf[attr] = pts;
   }
   if (bad.length) return refuse();
@@ -265,18 +344,17 @@ export function splitLeftover(plan: OtaPlan, a: PlayerInfo, b: PlayerInfo, wante
   const total = demand.reduce((x, y) => x + y, 0);
   if (!total) return plan;
 
-  // the OTAs whose leftover b can take (an OL-OTA's only if b is an offensive lineman), most leftover first
-  const bins = plan.items.map((it, index) => ({ it, index })).filter(({ it }) => it.leftover > 0 && (!OTA_RULES[it.key].olOnly || isOffensiveLine(b.pos)))
-    .sort((x, y) => y.it.leftover - x.it.leftover || x.index - y.index);
   const room = bins.reduce((x, { it }) => x + it.leftover, 0);
   if (total > room) {
-    const olLeft = plan.items.reduce((x, it) => x + (OTA_RULES[it.key].olOnly ? it.leftover : 0), 0);
+    const olLeft = plan.items.reduce((x, it) => x + (isLineOnly(pointsEffect(catalog, it.key)?.positions ?? null) ? it.leftover : 0), 0);
     bad.push(`${who} can take ${room} of the leftover points, and ${total} were asked for${olLeft > 0 && !isOffensiveLine(b.pos) ? ` (${olLeft} of the leftover is on an OL-OTA, which is only for offensive linemen)` : ""}.`);
     return refuse();
   }
-  const flow = split(demand, bins.map(({ it }) => ({ points: it.leftover, per: OTA_RULES[it.key].perAttribute ?? it.leftover })));
+  const shareBins = bins.map(({ it, rule, attributes }) => ({ points: it.leftover, per: rule.perAttribute ?? it.leftover, takes: attrs.map((x) => attributes.has(x)), capped: rule.seasonCap }));
+  const flow = split(demand, shareBins, attrs.map((x) => Math.max(0, seasonCap - b.ratings[x])));
   if (!flow) {
-    bad.push(`Those points don't fit the leftover: each OTA puts at most +${Math.max(...bins.map(({ it }) => OTA_RULES[it.key].perAttribute ?? 0))} on one rating of a player (unless it's an XL), so spread them over more ratings or use fewer.`);
+    if (split(demand, shareBins)) bad.push(`Those points would take ${who} past season ${season}'s cap of ${seasonCap} on an OTA that has it. Put fewer on the ratings near the cap.`);
+    else bad.push(`Those points don't fit the leftover: each OTA puts at most +${Math.max(...bins.map(({ rule }) => rule.perAttribute ?? 0))} on one rating of a player (unless it's an XL), so spread them over more ratings or use fewer.`);
     return refuse();
   }
   const shares = new Map<number, Record<string, number>>();
@@ -286,24 +364,27 @@ export function splitLeftover(plan: OtaPlan, a: PlayerInfo, b: PlayerInfo, wante
     if (Object.keys(add).length) shares.set(index, add);
   });
 
+  const shareOf = (add: Record<string, number>, points: number): SecondShare => ({ id: b.id, name: b.name, position: b.pos, add, points });
+  const shared = (to: { second?: SecondShare; more?: SecondShare[] }, share: SecondShare) => (to.second ? { more: [...(to.more ?? []), share] } : { second: share });
   const items = plan.items.map((it, index): PlanItem => {
     const add = shares.get(index);
     if (!add) return it;
     const points = Object.values(add).reduce((x, y) => x + y, 0);
-    return { ...it, leftover: it.leftover - points, second: { id: b.id, name: b.name, position: b.pos, add, points } };
+    return { ...it, leftover: it.leftover - points, ...shared(it, shareOf(add, points)) };
   });
   // the rules have the last word: both players together, on each OTA that is shared
   const errors: string[] = [];
-  items.forEach((it) => {
-    if (!it.second) return;
+  items.forEach((it, index) => {
+    const add = shares.get(index);
+    if (!add) return;
     for (const e of checkOtaUse(it.key, season, [
       { playerId: String(a.id), playerName: a.name || undefined, position: a.pos, ratings: a.ratings, add: it.add },
-      { playerId: String(b.id), playerName: b.name || undefined, position: b.pos, ratings: b.ratings, add: it.second.add },
-    ])) errors.push(e);
+      { playerId: String(b.id), playerName: b.name || undefined, position: b.pos, ratings: b.ratings, add },
+    ], {}, catalog)) errors.push(e);
   });
   return {
     ...plan, items,
-    second: { id: b.id, name: b.name, position: b.pos, add: Object.fromEntries(attrs.map((x) => [x, demandOf[x]])), points: total },
+    ...shared(plan, shareOf(Object.fromEntries(attrs.map((x) => [x, demandOf[x]])), total)),
     leftover: items.reduce((x, i) => x + i.leftover, 0),
     blockers: [...plan.blockers, ...errors],
   };
@@ -325,38 +406,63 @@ export type DevPlan = {
 /**
  * The dev upgrades that take `player` from `player.dev` to `to`, one item per step (N->S, S->SS, SS->XF), each checked for the
  * player's position (OL and QB have their own versions). `capLeft`: SS/XF upgrades still allowed this season (null: not checked).
- * `startDay`: it is a season's first day, when the server decides which season a limited upgrade counts in (limits.ts), so the limit
- * isn't judged here and only one SS/XF step is planned: the rest comes back once that one is used.
+ * `startDay`: it is a season's first day, when the server decides which season a limited upgrade counts in (limits.ts), so the season
+ * limits aren't judged here and only one limited step is planned: the rest comes back once that one is used.
+ * `limits`: the member's limit rows (limits.ts limitRows): every one holding a planned upgrade is judged, whatever its number or period.
  */
-export function planDev(input: { player: PlayerInfo; to: number; held?: Record<string, number>; capLeft?: number | null; startDay?: boolean }): DevPlan {
-  const { player, to } = input;
+export function planDev(input: { player: PlayerInfo; to: number; held?: Record<string, number>; capLeft?: number | null; limits?: LimitRow[]; startDay?: boolean; catalog?: Catalog }): DevPlan {
+  const { player, to, catalog = DEFAULT_CATALOG } = input;
   const out: DevPlan = { steps: [], cost: 0, limited: 0, blockers: [], warnings: [] };
   if (to === player.dev) return out;
   if (to < player.dev) { out.blockers.push("The store can't lower a dev trait."); return out; }
   if (player.grantDevWaiting) { out.blockers.push(devWaitingText(player.name || "This player")); return out; }
   const left = { ...(input.held || {}) };
+  const upgrades = orderedItems(catalog).filter((i) => i.holding === "ub" && !i.archived && i.effect.kind === "dev");
+  // every limit on a dev upgrade counts, whether its number is fixed, the season's, or a list
+  const onDev = catalog.limits.filter((l) => l.keys.some((k) => devEffect(catalog, k)));
+  const limitedKeys = new Set(onDev.flatMap((l) => l.keys)), seasonKeys = new Set(onDev.filter((l) => l.scope === "season").flatMap((l) => l.keys));
+  const startDay = Boolean(input.startDay) && catalog.startDayCarryback;
   let sim: PlayerInfo = { ...player };
   while (sim.dev < to) {
-    const key = Object.keys(DEV_RULES).find((k) => DEV_RULES[k].from === sim.dev && eligiblePlayers(k, [sim]).length === 1);
-    if (!key) { out.blockers.push(`No store item takes ${player.name || "this player"} (${player.pos}) up from dev trait ${sim.dev}.`); return out; }
-    const fromHeld = (left[key] ?? 0) > 0;
-    if (fromHeld) left[key]--;
-    out.steps.push({ key, label: labelOf(key), price: priceOf(key), from: sim.dev, to: DEV_RULES[key].to, fromHeld });
-    sim = { ...sim, dev: DEV_RULES[key].to };
+    // a turned-off upgrade only as far as the member holds it
+    const item = upgrades.find((i) => (i.enabled || (left[i.key] ?? 0) > 0) && eligiblePlayers(i.key, [sim], catalog).length === 1);
+    if (!item || item.effect.kind !== "dev") { out.blockers.push(`No store item takes ${player.name || "this player"} (${player.pos}) up from dev trait ${sim.dev}.`); return out; }
+    const fromHeld = (left[item.key] ?? 0) > 0, next = devTarget(item.effect, sim.dev)!;
+    if (fromHeld) left[item.key]--;
+    out.steps.push({ key: item.key, label: item.label, price: item.price, from: sim.dev, to: next, fromHeld });
+    sim = { ...sim, dev: next };
   }
-  if (input.startDay) {
-    const first = out.steps.findIndex((s) => DEV_CAP_ITEMS.includes(s.key));
-    if (first >= 0 && out.steps.slice(first + 1).some((s) => DEV_CAP_ITEMS.includes(s.key))) {
+  if (startDay) {
+    const first = out.steps.findIndex((s) => seasonKeys.has(s.key));
+    if (first >= 0 && out.steps.slice(first + 1).some((s) => seasonKeys.has(s.key))) {
+      const what = DEV_CAP_ITEMS.includes(out.steps[first].key) ? "an SS/XF upgrade" : "a limited upgrade";
       out.steps = out.steps.slice(0, first + 1);
-      out.warnings.push("It's a season's first day, when the server decides which season an SS/XF upgrade counts in, so only one is planned now. Do the next one after this is used.");
+      out.warnings.push(`It's a season's first day, when the server decides which season ${what} counts in, so only one is planned now. Do the next one after this is used.`);
     }
   }
   out.cost = out.steps.filter((s) => !s.fromHeld).reduce((a, s) => a + s.price, 0);
-  out.limited = out.steps.filter((s) => DEV_CAP_ITEMS.includes(s.key)).length;
+  out.limited = out.steps.filter((s) => limitedKeys.has(s.key)).length;
   if (input.capLeft != null && out.limited > input.capLeft) {
-    out.blockers.push(input.capLeft <= 0 ? "No SS/XF dev upgrades are left this season." : `Only ${input.capLeft} SS/XF dev upgrade${input.capLeft === 1 ? " is" : "s are"} left this season, and this needs ${out.limited}.`);
+    const limit = onDev.find((l) => out.steps.some((s) => l.keys.includes(s.key)))!;
+    out.blockers.push(noRoom(limit, Math.max(0, input.capLeft), out.limited));
+  }
+  for (const row of input.limits ?? []) {
+    if (startDay && row.scope === "season") continue;
+    const tally = (steps: DevStep[]) => steps.reduce<Record<string, number>>((a, s) => ({ ...a, [s.key]: (a[s.key] ?? 0) + 1 }), {});
+    const short = shortOf(row, tally(out.steps), tally(out.steps.filter((s) => !s.fromHeld)), input.held, catalog);
+    if (short) out.blockers.push(noRoom(row, short.left, short.needed));
   }
   return out;
+}
+
+/** "Only 1 SS/XF dev upgrade is left this season, and this needs 2." `of`: a limit or its row (whose name says the period too). */
+function noRoom(of: { label: string; scope: LimitRow["scope"] }, left: number, needed: number): string {
+  const scope = of.scope, label = of.label.replace(/ \((per Madden cycle|ever)\)$/, "");
+  const when = scope === "season" ? "this season" : scope === "cycle" ? "this Madden cycle" : "ever";
+  const plural = label.endsWith("s");
+  if (left <= 0) return `No ${label} ${plural ? "are" : "is"} left ${when}.`;
+  const name = plural && left === 1 ? label.slice(0, -1) : label;
+  return `Only ${left} ${name} ${left === 1 ? "is" : "are"} left ${when}, and this needs ${needed}.`;
 }
 
 // ---------- running the plan ----------
@@ -375,6 +481,8 @@ export type RunStep = {
   add?: Record<string, number>;
   /** OTA: the second player this one is shared with, and their points per attribute. */
   second?: { id: number; name: string; add: Record<string, number> };
+  /** OTA: the third player on, for one more than two can share. */
+  more?: { id: number; name: string; add: Record<string, number> }[];
 };
 
 /**
@@ -390,15 +498,16 @@ export function runSteps(ota: PlanItem[], dev: DevStep[], held: HeldRow[], ubIds
     r.qty--;
     return r.itemId;
   };
-  const make = (kind: RunStep["kind"], key: string, label: string, price: number, fromHeld: boolean, add?: Record<string, number>, second?: SecondShare): RunStep => {
+  const who = (s: SecondShare) => ({ id: s.id, name: s.name, add: s.add });
+  const make = (kind: RunStep["kind"], key: string, label: string, price: number, fromHeld: boolean, add?: Record<string, number>, second?: SecondShare, more?: SecondShare[]): RunStep => {
     const own = fromHeld ? take(key) : null;
     const buy = own == null;
     const id = own ?? ubIds[key] ?? null;
     if (buy && !id) missing.push(label);
-    return { kind, key, label, price, buy, ubItemId: id, ...(add ? { add } : {}), ...(second ? { second: { id: second.id, name: second.name, add: second.add } } : {}) };
+    return { kind, key, label, price, buy, ubItemId: id, ...(add ? { add } : {}), ...(second ? { second: who(second) } : {}), ...(more ? { more: more.map(who) } : {}) };
   };
   const steps = [
-    ...ota.map((i) => make("ota", i.key, i.label, i.price, i.fromHeld, i.add, i.second)),
+    ...ota.map((i) => make("ota", i.key, i.label, i.price, i.fromHeld, i.add, i.second, i.more)),
     ...dev.map((d) => make("dev", d.key, d.label, d.price, d.fromHeld)),
   ];
   return { steps, missing: [...new Set(missing)] };
@@ -418,7 +527,7 @@ export function heldCounts(held: HeldRow[]): Record<string, number> {
 export type Run = { sig: string; /** Which run this is: the dialog remounts for each new one. */ n: number; ids: { buy: string; use: string }[]; bought: Set<number>; done: Set<number>; /** A tap is working through the steps. */ busy: boolean };
 
 /** Same plan for the same player: the same run. */
-export const runSignature = (playerId: number, steps: RunStep[]): string => JSON.stringify([playerId, steps.map((s) => [s.kind, s.key, s.buy, s.ubItemId, s.add, s.second ? [s.second.id, s.second.add] : null])]);
+export const runSignature = (playerId: number, steps: RunStep[]): string => JSON.stringify([playerId, steps.map((s) => [s.kind, s.key, s.buy, s.ubItemId, s.add, s.second ? [s.second.id, s.second.add] : null, ...(s.more ? [s.more.map((m) => [m.id, m.add])] : [])])]);
 
 /** Every step is done: the run is over and can't be reused. */
 export const runFinished = (run: Run, stepCount: number): boolean => stepCount > 0 && run.done.size >= stepCount;
