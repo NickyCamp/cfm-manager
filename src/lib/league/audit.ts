@@ -129,6 +129,7 @@ export function parsePositionRules(text: string) {
 /** approval: the move an admin can approve or reject (its key in settings.ruleApprovals), and the answer if given. */
 export type Finding = { team: number; severity: "violation" | "watch" | "approval" | "review"; rule: string; text: string; players?: number[]; approval?: { key: string; status?: "rejected" } };
 /** A move an admin approved: no finding any more, kept so it can be shown and undone. */
+/** `by` is the admin's user id ("" unknown): the audit's own words never name them. */
 export type Approved = { team: number; key: string; text: string; by: string };
 /** about: the rules that were checked, in words (describeRules), for whoever shows the result. */
 export type AuditResult = { kind: "abilities" | "games" | "players"; findings: Finding[]; notes: string[]; checked: string; about?: string[]; approved?: Approved[] };
@@ -235,44 +236,98 @@ export function auditAbilities(d: LeagueData, input: LeagueRules | AuditRules, t
   return { kind: "abilities", findings, notes, checked: `${rosterOf(d, teamId).length} rostered players (practice squads included)` };
 }
 
-/** Which position-change "cycle" a league week belongs to: free agency through the next re-sign stage. */
-function cycleOf(e: { wk: TxWeek }) {
+// ---------- when in the year a move happened ----------
+
+/** Offseason step names, if EA ever sends them (today every offseason step is just "Offseason"). */
+const RESIGN_TITLE = /re-?sign|recap|retire|pro bowl|super bowl/i;
+const OPEN_TITLE = /free agen|draft/i;
+
+/**
+ * For each offseason (by league year), the first sync that showed a free-agent signing: a "signed" event
+ * in an offseason week (wk.stage 2) by a team (to) other than the player's previous one. The previous
+ * team is the event's `from`, or for a signing out of free agency (from 0) the `from` of his last
+ * "released" or "expired" event; with neither, he was a free agent. Re-signings don't count: they show
+ * as "extended", or as "signed" back to the same team.
+ */
+export function firstSignings(h: LeagueHistory | null): Map<number, string> {
+  const first = new Map<number, string>();
+  const left = new Map<number, number>();
+  const gone = (e: TxEvent) => e.kind === "released" || e.kind === "expired";
+  // by sync, and within a sync the cut before the signing
+  const events = [...(h?.events || [])].sort((a, b) => String(a.at).localeCompare(String(b.at)) || Number(gone(b)) - Number(gone(a)));
+  for (const e of events) {
+    if (gone(e) && e.from) left.set(e.p, e.from);
+    if (e.kind !== "signed" || !e.to || !e.at || e.wk.stage !== 2 || first.has(e.wk.year)) continue;
+    if ((e.from || left.get(e.p) || 0) !== e.to) first.set(e.wk.year, e.at);
+  }
+  return first;
+}
+
+/**
+ * Where in the year a move was seen. With no re-sign rule (`signings` null) the offseason is one open
+ * stretch. With one, the re-sign stage lasts until the offseason's first free-agent signing; a move first
+ * seen in that same sync is "unknown", since the order can't be told.
+ */
+function stageOf(e: { wk: TxWeek; at: string | null }, signings: Map<number, string> | null): "season" | "resign" | "open" | "unknown" {
+  const w = e.wk;
+  if (w.stage === 1) return "season";
+  if (w.stage !== 2 || !signings) return "open";
+  if (RESIGN_TITLE.test(w.title)) return "resign";
+  if (OPEN_TITLE.test(w.title)) return "open";
+  const first = signings.get(w.year);
+  if (!first || String(e.at) < first) return "resign";
+  return e.at === first ? "unknown" : "open";
+}
+
+/** Which season a move counts toward: free agency through the next re-sign stage. */
+function cycleOf(e: { wk: TxWeek; at: string | null }, signings: Map<number, string> | null) {
   const w = e.wk;
   if (w.stage !== 2) return w.year;
-  // Offseason: the re-sign stage (and anything before it) closes the season just played;
-  // free agency onward belongs to the coming one. Unknown offseason names count as the coming one.
-  return RESIGN_TITLE.test(w.title) ? w.year : w.year + 1;
-}
-const RESIGN_TITLE = /re-?sign|recap|retire|pro bowl|super bowl/i;
-
-/** Where in the year a move was seen. "resign": the re-sign stage (or the offseason steps before it).
- *  "unknown": an offseason sync with no step name from EA, so it can't be told apart from free agency. */
-function stageOf(w: TxWeek): "season" | "resign" | "open" | "unknown" {
-  if (w.stage === 1) return "season";
-  if (w.stage !== 2) return "open";
-  if (RESIGN_TITLE.test(w.title)) return "resign";
-  return !w.title || /^offseason$/i.test(w.title) ? "unknown" : "open";
+  // Offseason: the re-sign stage closes the season just played; free agency onward belongs to the coming
+  // one. Without a re-sign rule, only EA's step name can say it's the re-sign stage.
+  const closes = signings ? stageOf(e, signings) === "resign" : RESIGN_TITLE.test(w.title);
+  return closes ? w.year : w.year + 1;
 }
 
 const weekNo = (year: number, stage: number, week: number) => year * 10_000 + stage * 100 + week;
 
-/** Has `team` played since the player arrived, before the move? Regular season and playoffs only. */
+/**
+ * Has `team` played a game between the player arriving and the move? Regular season and playoffs only.
+ * "unknown": the only games are in the arrival's or the move's own week, where the order can't be told
+ * (unless that game still hasn't been played).
+ */
 function playedSince(d: LeagueData, team: number, from: TxWeek, to: TxWeek): "yes" | "no" | "unknown" {
   const a = weekNo(from.year, from.stage, from.week), b = weekNo(to.year, to.stage, to.week);
   let unsure = false;
   for (let year = from.year; year <= to.year; year++) {
-    const between = (week: number) => { const n = weekNo(year, 1, week); return n >= a && n < b; };
+    const within = (week: number) => { const n = weekNo(year, 1, week); return n >= a && n <= b; };
+    const inside = (week: number) => { const n = weekNo(year, 1, week); return n > a && n < b; };
     if (year === d.season.year) {
-      if (d.games.some((g) => g.stage === 1 && (g.home === team || g.away === team) && between(g.week))) return "yes";
+      for (const g of d.games) {
+        if (g.stage !== 1 || (g.home !== team && g.away !== team) || !within(g.week)) continue;
+        if (inside(g.week)) return "yes";
+        // this week's game, still to be played, can't have come before the move
+        if (!(d.season.stage === 1 && g.week === d.season.week && !g.final)) unsure = true;
+      }
       continue;
     }
-    // A past season's schedule isn't in the data. Two regular-season weeks had a game between them;
+    // A past season's schedule isn't in the data. Two regular-season weeks between them had a game;
     // one could have been the bye, and only some teams play on into the playoffs (week 18 on).
-    const weeks = Array.from({ length: 23 }, (_, w) => w).filter(between);
-    if (weeks.filter((w) => w < 18).length >= 2) return "yes";
+    const weeks = Array.from({ length: 23 }, (_, w) => w).filter(within);
+    if (weeks.filter((w) => w < 18 && inside(w)).length >= 2) return "yes";
     if (weeks.length) unsure = true;
   }
   return unsure ? "unknown" : "no";
+}
+
+/** Was he a rookie when he moved? null: can't tell. Years pro goes up in the offseason, before the league
+ *  year rolls (the same rule as markets.ts's rookieYears). */
+function rookieAt(d: LeagueData, e: TxEvent, p: Player | undefined): boolean | null {
+  // years pro at the sync that saw the move
+  if (e.snap?.yp != null) return e.snap.yp <= (e.wk.stage === 2 ? 1 : 0);
+  // older log entries: from today's years pro, the season he was a rookie in
+  if (!p || p.gone || p.archived) return null;
+  return d.season.year - p.yearsPro + (d.season.stage === 2 ? 1 : 0) >= e.wk.year;
 }
 
 const LS_FROM = new Set(["TE", ...POS_GROUPS.OL]);
@@ -292,17 +347,22 @@ function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueR
   if (errors.length) notes.push(`Rules that couldn't be read: ${errors.join("; ")}`);
   const moves = (h?.events || []).filter((e) => e.kind === "position" && e.move);
   const sorted = [...moves].sort((a, b) => String(a.at).localeCompare(String(b.at)));
-  const cur = cycleOf({ wk: { year: d.season.year, stage: d.season.stage, week: d.season.week, title: d.season.title } });
+  const signings = rules.resignStage.on ? firstSignings(h) : null;
+  const stage = (e: TxEvent) => stageOf(e, signings);
+  const cycle = (e: TxEvent) => cycleOf(e, signings);
+  // the season it is now: an offseason with a signing already seen is into the next one
+  const now = { wk: { year: d.season.year, stage: d.season.stage, week: d.season.week, title: d.season.title }, at: null };
+  const cur = signings && d.season.stage === 2 && signings.has(d.season.year) && !RESIGN_TITLE.test(d.season.title) ? d.season.year + 1 : cycleOf(now, signings);
   // This cycle and the one before (moving back next season is checked like any other move).
-  const recent = moves.filter((e) => cycleOf(e) >= cur - 1 && (!teamId || e.to === teamId));
+  const recent = moves.filter((e) => cycle(e) >= cur - 1 && (!teamId || e.to === teamId));
   const players = new Map(d.players.map((p) => [p.id, p]));
   const lsAllowed: string[] = [];
   const approved: Approved[] = [];
   const seen = new Map<string, TxEvent[]>(); // player:cycle → moves (for the once-per-cycle rule)
   /** Moves between free agency and the last week of the same cycle, before `e`. */
-  const inWindow = (e: TxEvent, earlier: TxEvent[], cycle: number) => earlier.filter((x) => {
-    const s = stageOf(x.wk);
-    return x !== e && cycleOf(x) === cycle && s !== "resign" && (s !== "season" || x.wk.week + 1 <= rules.lastWeek);
+  const inWindow = (earlier: TxEvent[], season: number) => earlier.filter((x) => {
+    const s = stage(x);
+    return cycle(x) === season && s !== "resign" && (s !== "season" || x.wk.week + 1 <= rules.lastWeek);
   });
   const moved = (list: TxEvent[]) => list.map((b) => `${b.move![0]} → ${b.move![1]} (${b.wk.title})`).join(", ");
 
@@ -318,11 +378,10 @@ function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueR
 
     // Long Snapper School: a rookie TE or OL becomes a LS at any time.
     if (rules.longSnapper.on && to === "LS" && LS_FROM.has(from)) {
-      // years pro when he moved (the data only has today's)
-      const then = p && !p.gone && !p.archived ? p.yearsPro - (d.season.year - e.wk.year) : null;
-      if (then == null || then <= 0) {
-        if (then != null && extras.longSnapper?.has(e.p)) { lsAllowed.push(who); continue; }
-        add("review", "Long Snapper School", then == null ? "check he was a rookie with Long Snapper School"
+      const rookie = rookieAt(d, e, p);
+      if (rookie !== false) {
+        if (rookie && extras.longSnapper?.has(e.p)) { lsAllowed.push(who); continue; }
+        add("review", "Long Snapper School", rookie == null ? "check he was a rookie with Long Snapper School"
           : extras.longSnapper ? "no Long Snapper School use found for him" : "the store records couldn't be read, so check his Long Snapper School use");
         continue;
       }
@@ -340,7 +399,7 @@ function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueR
         arrival = played === "no" ? "allowed" : played === "unknown" ? "unsure" : "no";
       }
     }
-    const free = back && !rules.moveBack.requireRules && cycleOf(e) > cycleOf(earlier[earlier.length - 1]);
+    const free = back && !rules.moveBack.requireRules && cycle(e) > cycle(earlier[earlier.length - 1]);
 
     // Allowed move?
     if (!free && arrival !== "allowed") {
@@ -350,45 +409,46 @@ function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueR
       const why = back ? " (going back to his original position needs this change's requirements now)" : "";
       const unsure = back && arrival === "unsure";
       const bad = (rule: string, text: string) => unsure
-        ? add("review", "Position change to check", `${text}. Allowed only if his team hasn't played since it got him, which the data can't show`)
+        ? add("review", "Position change to check", `${text}. Allowed only if his team hadn't played since it got him, and the data can't show which came first`)
         : add("violation", rule, text + why);
       if (!fits.length) bad("Position change not allowed", `no rule allows ${from} → ${to}`);
       else if (!passing.length) bad("Position change requirements", `needs ${uniq(fits.map((r) => r.conds.map(condText).join(" and "))).join(" or ")}, had ${got}`);
       else if (passing.every((r) => r.approval != null)) {
-        const key = approvalKey(e.p, from, to, cycleOf(e));
+        const key = approvalKey(e);
         const answer = extras.approvals?.[key];
         const note = `${passing[0].approval} (age ${snap.age ?? "?"}, SPD ${TERM.get("SPD")?.(snap) ?? "?"})`;
         if (answer?.status === "approved") approved.push({ team: t, key, text: who, by: answer.by });
-        else if (answer) add("violation", "Position change rejected", `${note}; rejected by ${answer.by}`, { key, status: "rejected" });
+        else if (answer) add("violation", "Position change rejected", `${note}; rejected by an admin`, { key, status: "rejected" });
         else add("approval", "Position change needs approval", note, { key });
       }
     }
 
     // When?
-    const w = e.wk, stage = stageOf(w);
-    if (stage === "season" && w.week >= 18) {
+    const w = e.wk, when = stage(e);
+    if (when === "season" && w.week >= 18) {
       add("violation", "Position change window", "changes are closed in the playoffs");
-    } else if (stage === "season" && w.week + 1 > rules.lastWeek) {
+    } else if (when === "season" && w.week + 1 > rules.lastWeek) {
       add("violation", "Position change window", `changes close after Week ${rules.lastWeek}`);
-    } else if (stage === "resign" && !rules.resignStage.on) {
-      add("violation", "Position change window", "changes aren't allowed at the re-sign stage");
     }
     // Superstar / X-Factor: once per cycle.
     if (rules.eliteOnce && (e.dev ?? 0) >= 2) {
-      const k = `${e.p}:${cycleOf(e)}`;
+      const k = `${e.p}:${cycle(e)}`;
       const before = seen.get(k) || [];
       if (before.length) add("violation", "SS/XF once per season", `already moved ${moved(before)} this season`);
       seen.set(k, [...before, e]);
     }
     // Superstar / X-Factor: no second change at the re-sign stage.
-    if (rules.resignStage.on && rules.resignStage.eliteBlockedIfMovedEarlier && (e.dev ?? 0) >= 2) {
-      if (stage === "resign") {
-        const before = inWindow(e, earlier, cycleOf(e));
-        if (before.length) add("violation", "SS/XF re-sign change", `Superstar/X-Factor who already moved ${moved(before)} between free agency and Week ${rules.lastWeek}, so he can't change again at the re-sign stage`);
-      } else if (stage === "unknown") {
-        const before = inWindow(e, earlier, cycleOf(e) - 1);
-        if (before.length) add("review", "SS/XF re-sign change", `Superstar/X-Factor who moved ${moved(before)} last season; not allowed if this was at the re-sign stage, which EA didn't name`);
-      }
+    const blocks = rules.resignStage.eliteBlockedIfMovedEarlier && (e.dev ?? 0) >= 2;
+    if (blocks && when === "resign") {
+      const before = inWindow(earlier, cycle(e));
+      // an earlier move whose own stage can't be told doesn't prove he moved inside the window
+      const sure = before.filter((x) => stage(x) !== "unknown");
+      if (sure.length) add("violation", "SS/XF re-sign change", `Superstar/X-Factor who already moved ${moved(sure)} between free agency and Week ${rules.lastWeek}, so he can't change again at the re-sign stage`);
+      else if (before.length) add("review", "SS/XF re-sign change", `Superstar/X-Factor who moved ${moved(before)}, which may have been in free agency; then he can't change again at the re-sign stage`);
+    }
+    if (when === "unknown") {
+      const before = blocks ? inWindow(earlier, w.year) : [];
+      add("review", "Re-sign stage or free agency", `first seen in the same sync as the first free-agent signing, so it can't be told which it was${before.length ? `; he already moved ${moved(before)}, so it isn't allowed if it was at the re-sign stage` : ""}`);
     }
   }
   notes.push(moves.length
@@ -396,7 +456,7 @@ function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueR
     : "No position changes recorded yet. The site records them from each sync starting 2026-11-18, so earlier moves aren't known.");
   notes.push("Depth charts and formation subs aren't in EA's export, so those rules can't be checked here.");
   if (lsAllowed.length) notes.push(`Allowed by Long Snapper School: ${lsAllowed.join("; ")}.`);
-  if (approved.length) notes.push(`Approved by an admin: ${approved.map((a) => `${a.text} by ${a.by}`).join("; ")}.`);
+  if (approved.length) notes.push(`Approved by an admin: ${approved.map((a) => a.text).join("; ")}.`);
   return { findings, notes, approved, checked: `${recent.length} position changes` };
 }
 
@@ -581,9 +641,9 @@ export function describeRules(r: LeagueRules, kind: AuditResult["kind"]): string
   } else {
     const p = r.positions;
     if (p.on) {
-      out.push(`Position changes: free agency through Week ${p.lastWeek}${p.resignStage.on ? ", and the re-sign stage" : ", not the re-sign stage"}; closed in the playoffs.`);
+      out.push(`Position changes: free agency through Week ${p.lastWeek}, and the re-sign stage; closed in the playoffs.`);
       if (p.eliteOnce) out.push("A Superstar/X-Factor changes position once per season (free agency through the re-sign stage).");
-      if (p.resignStage.on && p.resignStage.eliteBlockedIfMovedEarlier) out.push(`A Superstar/X-Factor who changed between free agency and Week ${p.lastWeek} can't change again at the re-sign stage.`);
+      if (p.resignStage.on && p.resignStage.eliteBlockedIfMovedEarlier) out.push(`A Superstar/X-Factor who changed between free agency and Week ${p.lastWeek} can't change again at the re-sign stage, which lasts until the offseason's first free-agent signing.`);
       const changes = lines(p.changes).map((l) => l.replace(APPROVAL_SUFFIX, " (needs an admin's approval)"));
       out.push(clipped(changes.length ? `Allowed: ${changes.join("; ")}. Nothing else.` : "No position changes are allowed.", 400));
       if (p.moveBack.on) {

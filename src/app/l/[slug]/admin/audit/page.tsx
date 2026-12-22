@@ -2,13 +2,13 @@ import type { Metadata } from "next";
 import type { Team } from "@/lib/league/types";
 import Link from "next/link";
 import { getLeagueData, getLeagueHistory } from "@/lib/league/load";
-import { isCommissioner, viewer } from "@/lib/marketStore";
+import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { leagueBySlug } from "@/lib/discord/links";
 import {
   auditAbilities, auditGames, auditPlayers, describeRules, knownAbilityTitles, parseAbilityRules, parsePositionRules,
   unknownAbilityNames, type AuditResult, type Finding,
 } from "@/lib/league/audit";
-import { approvalsOf, editorRules, rulesFrom } from "@/lib/league/rules";
+import { approvalsOf, editorRules, rulesFrom, unreadableRules } from "@/lib/league/rules";
 import { hasLongSnapperMoves, longSnapperPlayers } from "@/lib/league/longSnapper";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import abilitiesData from "@/lib/league/abilities-data.json";
@@ -46,6 +46,9 @@ export default async function AuditPage({ params }: Props) {
     ["players", "Players", auditPlayers(d, h, doc, undefined, { longSnapper, approvals: approvalsOf(lg.settings) })],
   ];
   const teams = new Map(d.teams.map((t) => [t.id, t]));
+  // who approved: ids are saved, names are looked up for this (commissioner only) page
+  const approvers = await memberNames([...new Set(results.flatMap(([, , r]) => r.approved?.map((a) => a.by) || []).filter(Boolean))])
+    .catch(() => new Map<string, string>());
 
   return (
     <main className="page league-page markets-page">
@@ -97,7 +100,7 @@ export default async function AuditPage({ params }: Props) {
                   <h4>✅ Approved</h4>
                   <ul className="audit-list">
                     {r.approved.map((a) => (
-                      <li key={a.key}>{a.text} <span className="muted small">by {a.by}</span> <ApprovalButtons slug={slug} id={a.key} status="approved" /></li>
+                      <li key={a.key}>{a.text} <span className="muted small">by {approvers.get(a.by) || "an admin"}</span> <ApprovalButtons slug={slug} id={a.key} status="approved" /></li>
                     ))}
                   </ul>
                 </>
@@ -115,7 +118,7 @@ export default async function AuditPage({ params }: Props) {
               Not a Madden 27 ability we know of, and nobody in the league has it, so it can&apos;t match anything yet (check the spelling): {unknown.join(", ")}
             </p>
           )}
-          <AuditRulesForm slug={slug} rules={rules} doc={doc} titles={titles} />
+          <AuditRulesForm slug={slug} rules={rules} doc={doc} titles={titles} unreadable={unreadableRules(lg.settings) ? note : undefined} />
         </section>
       </div>
     </main>

@@ -35,7 +35,9 @@ export type TxEvent = {
   change?: [number, number];  // dev or overall, from → to
   /** Position changes (added 2026-11-18 for the rule audits): from → to, and the player just before the move. */
   move?: [string, string];
-  snap?: { wt: number; ht: number; age: number; r?: number[] };
+  snap?: { wt: number; ht: number; age: number; r?: number[];
+    /** Years pro at the sync that saw the move (added 2026-12-22 for the Long Snapper rookie check). */
+    yp?: number };
   /** Trades imported from MyMadden's trade log: everything each team received, picks included. */
   deal?: { teams: [number, number]; got: Record<string, { name?: string; pos?: string; pick?: string }[]> };
   src?: "ncl-site";
@@ -97,7 +99,7 @@ export function diffLeague(prev: LeagueData | null, next: LeagueData, at: string
     if (o.dev !== p.dev) ev("dev", p, { change: [o.dev, p.dev], to: p.team });
     if (o.ovr !== p.ovr) ev("rating", p, { change: [o.ovr, p.ovr], to: p.team });
     if (o.pos !== p.pos && p.team && o.team) {
-      ev("position", p, { move: [o.pos, p.pos], to: p.team, dev: o.dev, snap: { wt: o.weight, ht: o.height, age: o.age, r: o.ratings } });
+      ev("position", p, { move: [o.pos, p.pos], to: p.team, dev: o.dev, snap: { wt: o.weight, ht: o.height, age: o.age, r: o.ratings, yp: p.yearsPro } });
     }
 
     const c = p.contract, oc = o.contract;

@@ -21,7 +21,9 @@ export function runAudit(kind: AuditKind, d: LeagueData, h: LeagueHistory | null
   const { rules, note } = rulesFrom(settings);
   const r = kind === "abilities" ? auditAbilities(d, rules, teamId) : kind === "games" ? auditGames(d, rules, teamId)
     : auditPlayers(d, h, rules, teamId, { approvals: approvalsOf(settings), ...extras });
-  return { ...r, notes: note ? [note, ...r.notes] : r.notes, about: describeRules(rules, kind) };
+  // a league with nothing saved is on the default audit, and its posts stay as they've always been
+  const saved = settings?.rules != null || settings?.audit != null;
+  return { ...r, notes: note ? [note, ...r.notes] : r.notes, ...(saved ? { about: describeRules(rules, kind) } : {}) };
 }
 
 const ICON: Record<Finding["severity"], string> = { violation: "🚫", watch: "⚠️", approval: "🕓", review: "🔎" };
@@ -51,9 +53,8 @@ export function auditMessage(kind: AuditKind, r: AuditResult, d: LeagueData, o: 
   const counts = [violations || !extra.length ? `**${violations} violation${violations === 1 ? "" : "s"}**` : "**No violations**",
     ...(watch ? [`${watch} to watch`] : []), ...(approval ? [`${approval} to approve`] : []), ...(review ? [`${review} to review`] : [])];
   const head = r.findings.length ? `${counts.join(" · ")} on ${onTeams} team${onTeams === 1 ? "" : "s"}` : "✅ **No rule breaks found.**";
-  const about = r.about?.length ? clip(`**Rules checked**\n${r.about.map((a) => `-# • ${a}`).join("\n")}`, 1100) : "";
   const footNotes = clip(r.notes.map((n) => `_${n}_`).join("\n"), 900);
-  const budget = MAX_DESC - footNotes.length - about.length - 160;
+  const budget = MAX_DESC - footNotes.length - 120;
 
   /** Team blocks up to `room` characters; returns the lines and how many findings made it in. */
   const blocks = (list: Finding[], room: number) => {
@@ -85,12 +86,13 @@ export function auditMessage(kind: AuditKind, r: AuditResult, d: LeagueData, o: 
     shown += b.shown;
   });
   if (shown < r.findings.length) parts.push(`\n…and ${r.findings.length - shown} more. Narrow it with the team option, or see them all on the site.`);
-  if (about) parts.push(`\n${about}`);
   if (footNotes) parts.push(`\n${footNotes}`);
   const embed: Embed = {
     title: `${TITLE[kind]}${o.team ? ` · ${o.team}` : ""}`,
     url: o.url(`/admin/audit?k=${kind}`),
     description: parts.join("\n"),
+    // its own field, so it takes nothing from the findings (field limit 1024; the embed stays under 6000)
+    ...(r.about?.length ? { fields: [{ name: "Rules checked", value: clip(r.about.map((a) => `-# • ${a}`).join("\n"), 1024) }] } : {}),
     color: violations ? 0xd64545 : watch || extra.length ? 0xf2c200 : 0x2e9e5b,
     footer: { text: `${o.footer.text} · rules: Admin → Rule audits` },
   };

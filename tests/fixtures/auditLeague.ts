@@ -95,3 +95,24 @@ export function auditHistory(): LeagueHistory {
     ],
   };
 }
+
+/** An offseason with EA's unnamed step and a free-agent signing: SS/XF moves before and after it, and a
+ *  rookie's move to long snapper. */
+export function auditOffseason(): { d: LeagueData; h: LeagueHistory } {
+  const d = auditLeague();
+  d.season = { ...d.season, year: 2028, stage: 2, week: 0, title: "Offseason" };
+  const h = auditHistory();
+  const ev = (p: number, kind: TxEvent["kind"], at: string, over: Partial<TxEvent>): TxEvent => ({
+    id: `${at}:${kind}:${p}`, kind, at, wk: { year: 2028, stage: 2, week: 0, title: "Offseason" }, p,
+    name: `Player No${p}`, pos: "", age: 26, ovr: 80, dev: 1, ...over,
+  });
+  const move = (p: number, from: string, to: string, at: string, dev = 1) =>
+    ev(p, "position", at, { pos: to, dev, to: 1, move: [from, to], snap: { wt: 220, ht: 74, age: 26, r: [] } });
+  h.events.push(
+    move(12, "FS", "SS", "2029-02-01T00:00:00Z", 2),
+    move(2, "TE", "LS", "2029-02-01T00:00:00Z"),
+    ev(99, "signed", "2029-03-01T00:00:00Z", { from: 0, to: 2 }),
+    move(12, "SS", "FS", "2029-04-01T00:00:00Z", 2),
+  );
+  return { d, h };
+}

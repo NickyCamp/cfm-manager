@@ -1,8 +1,11 @@
 -- Give the NCL league the NCL rules preset (Nick, 2026-12-22). A league with nothing saved keeps the
 -- site's default audit (the "classic" preset), so only NCL gets play calling, roster and cap checks and
 -- the newer position rules. Idempotent: it writes only when the league has no rules document yet.
--- Run in the Supabase SQL editor. The JSON is RULE_PRESETS.ncl (src/lib/league/rules.ts);
--- tests/leagueRules.test.ts checks the two match.
+-- Run in the Supabase SQL editor RIGHT AFTER the deploy and before anyone saves or resets the rules on the
+-- site: a save writes a rules document based on the default, and then this changes nothing.
+-- It returns one row saying whether it wrote the rules. The JSON is RULE_PRESETS.ncl
+-- (src/lib/league/rules.ts); tests/leagueRules.test.ts checks the two match.
+with written as (
 update public.leagues
 set settings = jsonb_set(coalesce(settings, '{}'::jsonb), '{rules}', $rules$
 {
@@ -116,4 +119,10 @@ set settings = jsonb_set(coalesce(settings, '{}'::jsonb), '{rules}', $rules$
 }
 $rules$::jsonb, true)
 where slug = 'ncl'
-  and not (coalesce(settings, '{}'::jsonb) ? 'rules');
+  and not (coalesce(settings, '{}'::jsonb) ? 'rules')
+returning slug
+)
+select case
+  when exists (select 1 from written) then 'UPDATED: the ncl league now has the NCL rules.'
+  else 'NOT UPDATED: the ncl league already has saved rules (or there is no league with that slug).'
+end as result;

@@ -7,17 +7,18 @@ import { readFileSync } from "node:fs";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { auditAbilities, auditGames, auditPlayers, describeRules, parsePositionRules, type AuditResult, type PlayerAuditExtras } from "../src/lib/league/audit";
 import {
-  approvalKey, approvalsOf, auditRulesOf, DEFAULT_AUDIT_RULES, editorRules, parseRules, presetRules, RULE_PRESETS, rulesFrom, rulesOf,
-  toAuditRules, withAuditRules, type LeagueRules, type RuleApprovals,
+  APPROVAL_KEY, approvalKey, approvalsOf, auditRulesOf, DEFAULT_AUDIT_RULES, editorRules, parseRules, presetRules, resetRules, RULE_PRESETS,
+  rulesFrom, rulesOf, saveEditorRules, toAuditRules, unreadableRules, withAuditRules, type AuditRules, type LeagueRules, type RuleApprovals,
 } from "../src/lib/league/rules";
 import { hasLongSnapperMoves, longSnapperPlayers } from "../src/lib/league/longSnapper";
 import { auditMessage, runAudit } from "../src/lib/discord/audit";
 import { helpReply } from "../src/lib/discord/help";
-import type { LeagueHistory, TxEvent, TxWeek } from "../src/lib/league/history";
+import { diffLeague, type LeagueHistory, type TxEvent, type TxWeek } from "../src/lib/league/history";
 import type { LeagueData, Player, StatLine } from "../src/lib/league/types";
 import { RATING_KEYS } from "../src/lib/league/ratings";
-import { auditHistory, auditLeague, makePlayer, makeTeam } from "./fixtures/auditLeague";
+import { auditHistory, auditLeague, auditOffseason, makePlayer, makeTeam } from "./fixtures/auditLeague";
 import expected from "./fixtures/auditExpected.json";
+import expectedPosts from "./fixtures/auditDiscordExpected.json";
 
 /** NCL with its newer game, roster and cap checks off, to test one thing at a time. */
 function quietNcl(): LeagueRules {
@@ -45,11 +46,21 @@ test("a league with no saved rules gets exactly the earlier audits (classic)", (
   assert.deepEqual(auditAbilities(d, DEFAULT_AUDIT_RULES), expected.abilities);
   assert.deepEqual(auditGames(d, auditRulesOf(null)), expected.games);
   assert.deepEqual(auditPlayers(d, h, DEFAULT_AUDIT_RULES), expected.players);
-  // and through /audit, which only adds the rules checked
-  for (const kind of ["abilities", "games", "players"] as const) {
-    const { about, ...r } = runAudit(kind, d, h, {});
-    assert.ok(about!.length);
-    assert.deepEqual(r, expected[kind]);
+  // and through /audit, which adds nothing for such a league
+  for (const kind of ["abilities", "games", "players"] as const) assert.deepEqual(runAudit(kind, d, h, {}), expected[kind]);
+});
+
+// auditDiscordExpected.json is what main's code posted for these, before the documents existed
+test("/audit posts for a league with nothing saved are exactly as before", () => {
+  const o = { url: (p = "") => `https://x.test/l/demo${p}`, footer: { text: "Demo" } };
+  const off = auditOffseason();
+  for (const settings of [null, {}, { somethingElse: 1 }]) {
+    for (const kind of ["abilities", "games", "players"] as const) {
+      const d = auditLeague();
+      assert.deepEqual(auditMessage(kind, runAudit(kind, d, auditHistory(), settings), d, o), expectedPosts[kind]);
+      assert.deepEqual(auditMessage(kind, runAudit(kind, d, auditHistory(), settings, 1), d, { ...o, team: "AAA" }), expectedPosts[`${kind}:team1`]);
+    }
+    assert.deepEqual(auditMessage("players", runAudit("players", off.d, off.h, settings), off.d, o), expectedPosts["players:offseason"]);
   }
 });
 
@@ -378,20 +389,64 @@ test("SS/XF who moved between free agency and Week 10 can't move again at re-sig
   assert.deepEqual(audit([move(1, "FS", "SS", wk(2028, 1, 1), { dev: 3 }), move(1, "SS", "FS", wk(2028, 1, 4), { dev: 3 })]).findings, []);
 });
 
-test("an offseason step EA didn't name: a second SS/XF change is for an admin", () => {
-  const unnamed = wk(2028, 2, 0, "Offseason");
-  const d = league({ season: { ...offseason2028, title: "Offseason" } });
-  const r = audit([move(1, "FS", "SS", wk(2028, 1, 2), { dev: 2 }), move(1, "SS", "FS", unnamed, { dev: 2 })], () => {}, d);
-  assert.deepEqual(summary(r), ["review SS/XF re-sign change"]);
+// EA names every offseason step "Offseason": the re-sign stage lasts until the first free-agent signing.
+const OFF = wk(2028, 2, 0, "Offseason");
+const unnamed = () => league({ season: { ...offseason2028, title: "Offseason" } });
+const [FIRST, LATER, LAST] = ["2029-02-01T00:00:00Z", "2029-03-01T00:00:00Z", "2029-04-01T00:00:00Z"];
+const inSeason = () => move(1, "FS", "SS", wk(2028, 1, 2), { dev: 2 });
+const again = (at: string) => move(1, "SS", "FS", OFF, { dev: 2, at });
+const signing = (at: string, p = 50, from = 0, to = 3) => ev(p, "signed", OFF, { from, to, at });
+
+test("re-sign stage: an SS/XF who moved in the window can't move again before the first free-agent signing", () => {
+  const run = (...events: TxEvent[]) => audit([inSeason(), ...events], () => {}, unnamed());
+  for (const r of [run(again(FIRST)), run(again(FIRST), signing(LATER))]) {
+    assert.deepEqual(summary(r), ["violation SS/XF re-sign change"]);
+    assert.match(r.findings[0].text, /already moved FS → SS \(Week 3\)/);
+  }
+  // after it, free agency is underway and the move belongs to the next season
+  assert.deepEqual(run(signing(FIRST), again(LAST)).findings, []);
+  // last year's signings say nothing about this offseason
+  const old = ev(50, "signed", wk(2027, 2, 0, "Offseason"), { from: 0, to: 3, at: "2028-02-01T00:00:00Z" });
+  assert.deepEqual(summary(run(old, again(FIRST))), ["violation SS/XF re-sign change"]);
 });
 
-test("the windows: Week 11 is closed, the re-sign stage is open unless turned off", () => {
+test("re-sign stage: re-signings don't end it, another team's signing does", () => {
+  const run = (...events: TxEvent[]) => summary(audit([inSeason(), ...events, again(LAST)], () => {}, unnamed()));
+  const own = [
+    ev(60, "extended", OFF, { to: 2, at: FIRST }),
+    signing(FIRST, 61, 2, 2), // off the practice squad
+    ev(62, "expired", OFF, { from: 2, to: 0, at: FIRST }), signing(LATER, 62, 0, 2),
+    ev(63, "trade", OFF, { from: 2, to: 3, at: FIRST }),
+  ];
+  assert.deepEqual(run(...own), ["violation SS/XF re-sign change"]);
+  // cut and signed elsewhere, in one sync or over two
+  assert.deepEqual(run(signing(FIRST, 64), ev(64, "released", OFF, { from: 2, to: 0, at: FIRST })), []);
+  assert.deepEqual(run(ev(65, "released", OFF, { from: 2, to: 0, at: FIRST }), signing(LATER, 65)), []);
+  assert.deepEqual(run(signing(FIRST, 66, 2, 3)), []);
+});
+
+test("re-sign stage: a move seen in the same sync as the first signing is for an admin", () => {
+  const r = audit([inSeason(), signing(FIRST), again(FIRST)], () => {}, unnamed());
+  assert.deepEqual(summary(r), ["review Re-sign stage or free agency"]);
+  assert.match(r.findings[0].text, /can't be told which it was; he already moved FS → SS/);
+  // anyone's move is, not just an SS/XF's
+  const plain = audit([signing(FIRST), move(1, "FS", "SS", OFF, { at: FIRST })], () => {}, unnamed());
+  assert.deepEqual(summary(plain), ["review Re-sign stage or free agency"]);
+});
+
+test("re-sign stage: with the rule off the offseason is one open stretch, as classic has it", () => {
+  const events = [inSeason(), again(FIRST), signing(LATER)];
+  assert.deepEqual(audit(events, (r) => { r.positions.resignStage.on = false; }, unnamed()).findings, []);
+  assert.equal(RULE_PRESETS.classic.positions.resignStage.on, false);
+  assert.deepEqual(auditPlayers(unnamed(), log(...events), RULE_PRESETS.classic).findings, []);
+});
+
+test("the windows: Week 11 is closed, the offseason is open", () => {
   assert.deepEqual(summary(audit([move(1, "FS", "SS", wk(2028, 1, 9))])), []);
   assert.deepEqual(summary(audit([move(1, "FS", "SS", wk(2028, 1, 10))])), ["violation Position change window"]);
   const d = league({ season: offseason2028 });
   assert.deepEqual(summary(audit([move(1, "FS", "SS", RESIGN)], () => {}, d)), []);
-  const r = audit([move(1, "FS", "SS", RESIGN)], (x) => { x.positions.resignStage.on = false; }, d);
-  assert.match(r.findings[0].text, /aren't allowed at the re-sign stage/);
+  assert.deepEqual(summary(audit([move(1, "FS", "SS", RESIGN)], (x) => { x.positions.resignStage.on = false; }, d)), []);
   assert.deepEqual(audit([move(1, "FS", "SS", wk(2028, 1, 10))], (x) => { x.positions.on = false; }).findings, []);
 });
 
@@ -402,34 +457,53 @@ test("CB to S: 30 or older passes; under 30 waits for approval at any speed", ()
     const r = cbS(26, speed);
     assert.deepEqual(summary(r), ["approval Position change needs approval"]);
     assert.match(r.findings[0].text, new RegExp(`must be approved after submission \\(age 26, SPD ${speed}\\)`));
-    assert.equal(r.findings[0].approval!.key, "1:CB->FS:2028");
+    assert.match(r.findings[0].approval!.key, /^1:CB->FS:2028\.1\.1\.\d+$/);
+    assert.match(r.findings[0].approval!.key, APPROVAL_KEY);
   }
 });
 
 test("an approved move drops out and is listed; a rejected one is a violation", () => {
   const events = [move(1, "CB", "FS", wk(2028, 1, 1))];
-  const key = approvalKey(1, "CB", "FS", 2028);
-  const answer = (status: "approved" | "rejected"): RuleApprovals => ({ [key]: { status, by: "Admin", at: "2028-10-01T00:00:00Z" } });
+  const key = approvalKey(events[0]);
+  const answer = (status: "approved" | "rejected"): RuleApprovals => ({ [key]: { status, by: "user-id-1", at: "2028-10-01T00:00:00Z" } });
   const yes = audit(events, () => {}, league(), { approvals: answer("approved") });
   assert.deepEqual(yes.findings, []);
-  assert.deepEqual(yes.approved, [{ team: 1, key, text: "Player No1 (CB → FS, 2028 Week 2)", by: "Admin" }]);
-  assert.ok(yes.notes.some((n) => /^Approved by an admin: Player No1 \(CB → FS, 2028 Week 2\) by Admin\./.test(n)));
+  assert.deepEqual(yes.approved, [{ team: 1, key, text: "Player No1 (CB → FS, 2028 Week 2)", by: "user-id-1" }]);
+  // the words never carry who it was
+  assert.ok(yes.notes.includes("Approved by an admin: Player No1 (CB → FS, 2028 Week 2)."));
   const no = audit(events, () => {}, league(), { approvals: answer("rejected") });
   assert.deepEqual(summary(no), ["violation Position change rejected"]);
-  assert.match(no.findings[0].text, /rejected by Admin/);
+  assert.match(no.findings[0].text, /rejected by an admin/);
+  assert.doesNotMatch(JSON.stringify(no.findings), /user-id-1/);
   assert.deepEqual(no.findings[0].approval, { key, status: "rejected" });
-  // a decision is for that season only
-  const other = audit(events, () => {}, league(), { approvals: { [approvalKey(1, "CB", "FS", 2027)]: answer("approved")[key] } });
-  assert.deepEqual(summary(other), ["approval Position change needs approval"]);
+});
+
+test("each logged move needs its own decision, even the same one again", () => {
+  const first = move(1, "CB", "FS", wk(2028, 1, 1)), later = move(1, "CB", "FS", wk(2028, 1, 5));
+  const sameWeek = move(1, "CB", "FS", wk(2028, 1, 5));
+  const events = [first, move(1, "FS", "CB", wk(2028, 1, 3)), later, move(1, "FS", "CB", wk(2028, 1, 5)), sameWeek];
+  const keys = [first, later, sameWeek].map(approvalKey);
+  assert.equal(new Set(keys).size, 3);
+  const yes = { status: "approved" as const, by: "u1", at: "x" };
+  const run = (approvals: RuleApprovals) => audit(events, () => {}, league(), { approvals });
+  const one = run({ [keys[0]]: yes });
+  assert.deepEqual(one.approved!.map((a) => a.key), [keys[0]]);
+  assert.deepEqual(one.findings.filter((f) => f.severity === "approval").map((f) => f.approval!.key), [keys[1], keys[2]]);
+  // undo is taking the one entry out again
+  const all = run({ [keys[0]]: yes, [keys[1]]: yes, [keys[2]]: yes });
+  assert.equal(all.approved!.length, 3);
+  const undone = run({ [keys[0]]: yes, [keys[2]]: yes });
+  assert.deepEqual(undone.findings.map((f) => f.approval?.key), [keys[1]]);
 });
 
 test("saved approvals: anything unreadable counts as still waiting", () => {
-  const key = approvalKey(1, "CB", "FS", 2028);
+  const waiting = move(1, "CB", "FS", wk(2028, 1, 1));
+  const key = approvalKey(waiting);
   const good = { status: "approved", by: "Admin", at: "x" };
-  assert.deepEqual(approvalsOf({ ruleApprovals: { [key]: good, "junk": good, "2:CB->S:2028": { status: "maybe" }, "3:CB->S:2028": 4 } }), { [key]: good });
+  assert.deepEqual(approvalsOf({ ruleApprovals: { [key]: good, "junk": good, "1:CB->FS:2028": good, "2:CB->S:2028.1.1.5": { status: "maybe" }, "3:CB->S:2028.1.1.5": 4 } }), { [key]: good });
   for (const bad of [null, undefined, 5, "x", [good]]) assert.deepEqual(approvalsOf({ ruleApprovals: bad }), {});
   assert.deepEqual(approvalsOf(null), {});
-  const h = log(move(1, "CB", "FS", wk(2028, 1, 1)));
+  const h = log(waiting);
   const settings = (ruleApprovals: unknown) => ({ rules: presetRules("ncl"), ruleApprovals });
   const run = (s: Record<string, unknown>) => runAudit("players", league(), h, s).findings.filter((f) => /Position/.test(f.rule)).map((f) => f.severity);
   assert.deepEqual(run(settings("broken")), ["approval"]);
@@ -485,8 +559,7 @@ test("just traded for or signed: he can revert before his new team plays", () =>
   const played = (week: number): LeagueData => league({ games: [{ id: 9, stage: 1, week, home: 1, away: 3, hs: 7, as: 3, final: true, simmed: false, gotw: false }] });
   for (const kind of ["trade", "signed"] as const) {
     assert.deepEqual(audit(events(kind), cbOnly).findings, []);
-    assert.deepEqual(audit(events(kind), cbOnly, played(6)).findings, []); // this week's game came after
-    assert.deepEqual(summary(audit(events(kind), cbOnly, played(4))), ["violation Position change not allowed"]);
+    assert.deepEqual(summary(audit(events(kind), cbOnly, played(5))), ["violation Position change not allowed"]); // a week in between
   }
   assert.equal(audit(events("trade"), (r) => { cbOnly(r); r.positions.moveBack.newArrivalException = false; }).findings.length, 1);
   // moved by the team that has him now, then re-signed: no exception
@@ -495,6 +568,69 @@ test("just traded for or signed: he can revert before his new team plays", () =>
   // one week of a past season could have been his team's bye
   const past = [move(1, "SS", "CB", wk(2026, 1, 2), { to: 2 }), ev(1, "trade", wk(2027, 1, 17), { from: 2, to: 1 }), move(1, "CB", "SS", wk(2027, 2, 0, "Free Agency"))];
   assert.deepEqual(summary(audit(past, cbOnly)), ["review Position change to check"]);
+});
+
+test("reverting after a trade: a game in the arrival's or the revert's week is for an admin", () => {
+  const cbOnly = (r: LeagueRules) => { r.positions.changes = "S -> CB"; };
+  const events = (arrived: number, reverted: number) => [
+    move(1, "SS", "CB", wk(2028, 1, 2), { to: 2 }),
+    ev(1, "trade", wk(2028, 1, arrived), { from: 2, to: 1 }),
+    move(1, "CB", "SS", wk(2028, 1, reverted)),
+  ];
+  const at = (week: number, game: number | null, final = true) => league({
+    season: { year: 2028, stage: 1, week, title: `Week ${week + 1}`, secsSinceAdvance: null },
+    games: game == null ? [] : [{ id: 9, stage: 1, week: game, home: 1, away: 3, hs: final ? 7 : 0, as: final ? 3 : 0, final, simmed: false, gotw: false }],
+  });
+  const run = (arrived: number, reverted: number, d: LeagueData) => summary(audit(events(arrived, reverted), cbOnly, d));
+  const unsure = ["review Position change to check"];
+  // same week: fine on a bye or before the game is played
+  assert.deepEqual(run(4, 4, at(4, null)), []);
+  assert.deepEqual(run(4, 4, at(4, 4, false)), []);
+  assert.deepEqual(run(4, 4, at(4, 4)), unsure);
+  // he may have arrived after that week's game
+  assert.deepEqual(run(4, 6, at(6, 4)), unsure);
+  // the revert week's game may have been played before the move was made
+  assert.deepEqual(run(4, 6, at(7, 6)), unsure);
+  assert.deepEqual(run(4, 6, at(6, 6, false)), []);
+  // a week in between is certain
+  assert.deepEqual(run(4, 6, at(6, 5)), ["violation Position change not allowed"]);
+});
+
+test("Long Snapper rookie is judged at the time of the move, offseason and re-sign included", () => {
+  // years pro goes up in the offseason, before the league year rolls
+  const season = (year: number, stage: number) => ({ year, stage, week: 0, title: stage === 2 ? "Offseason" : "Week 1", secsSinceAdvance: null });
+  const rookieOk = (when: TxWeek, now: LeagueData["season"], yearsPro: number, yp?: number) => {
+    const d = league({ season: now, players: [makePlayer(2, 1, "LS", [], { yearsPro })] });
+    const snap = { wt: 250, ht: 76, age: 22, ...(yp != null ? { yp } : {}) };
+    const r = audit([move(2, "TE", "LS", when, { snap })], () => {}, d, { longSnapper: new Set([2]) });
+    if (r.findings.length) assert.deepEqual(summary(r), ["violation Position change not allowed"]);
+    return !r.findings.length;
+  };
+  const resign = wk(2028, 2, 0, "Offseason"), week1 = wk(2028, 1, 0);
+  // from the years pro logged with the move
+  assert.ok(rookieOk(resign, season(2028, 2), 1, 1)); // this season's rookie, at the re-sign stage
+  assert.ok(rookieOk(resign, season(2031, 1), 3, 1)); // still judged the same years later
+  assert.ok(!rookieOk(resign, season(2028, 2), 2, 2));
+  assert.ok(rookieOk(week1, season(2028, 1), 0, 0));
+  assert.ok(!rookieOk(week1, season(2028, 1), 1, 1));
+  // older log entries, from today's years pro
+  assert.ok(rookieOk(resign, season(2028, 2), 1)); // seen during that offseason
+  assert.ok(rookieOk(resign, season(2029, 1), 1)); // and the season after
+  assert.ok(!rookieOk(resign, season(2028, 2), 2));
+  assert.ok(!rookieOk(resign, season(2029, 1), 2));
+  assert.ok(rookieOk(week1, season(2028, 2), 1)); // moved as a rookie, looked at after the season
+  assert.ok(!rookieOk(week1, season(2028, 2), 2));
+});
+
+test("the log keeps a player's years pro with a position change", () => {
+  const before = auditLeague(), after = auditLeague();
+  const p = after.players[0];
+  before.players[0].pos = "TE";
+  p.yearsPro = 3;
+  after.pulledAt = "2029-01-01T00:00:00Z";
+  const seen = diffLeague(before, after, "2029-01-01T00:00:00Z").filter((e) => e.kind === "position");
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].snap!.yp, 3);
 });
 
 test("Long Snapper School: a rookie TE or OL to LS is allowed, or left for an admin", () => {
@@ -543,6 +679,7 @@ test("reading Long Snapper uses: cancelled ones don't count, a failed read is nu
 test("the NCL rules in words mention the windows and exceptions", () => {
   const text = describeRules(presetRules("ncl"), "players").join("\n");
   assert.match(text, /free agency through Week 10, and the re-sign stage/);
+  assert.match(text, /until the offseason's first free-agent signing/);
   assert.match(text, /can't change again at the re-sign stage/);
   assert.match(text, /Going back to an original position needs that change's requirements now.*traded for or signed can revert/);
   assert.match(text, /rookie TE or OL can move to LS with Long Snapper School/);
@@ -554,7 +691,7 @@ test("the NCL rules in words mention the windows and exceptions", () => {
   assert.match(describeRules(presetRules("ncl"), "games").join("\n"), /neither pass plays \(attempts \+ sacks\) nor runs over 80%/);
   // the words follow the league's settings
   const other = describeRules(rules((r) => { r.positions.lastWeek = 6; r.positions.resignStage.on = false; r.positions.longSnapper.on = false; }, presetRules("ncl")), "players").join("\n");
-  assert.match(other, /through Week 6, not the re-sign stage/);
+  assert.match(other, /through Week 6, and the re-sign stage/);
   assert.doesNotMatch(other, /Long Snapper|can't change again/);
 });
 
@@ -568,8 +705,9 @@ test("/audit shows review items as their own group, with the rules checked", () 
   const at = body.indexOf("To review (an admin checks)");
   assert.ok(at > body.indexOf("Position change not allowed"));
   assert.ok(body.indexOf("Long Snapper School: Player No2") > at);
-  assert.match(body, /Rules checked/);
-  assert.match(body, /free agency through Week 10, and the re-sign stage/);
+  const [field] = msg.embeds![0].fields!;
+  assert.equal(field.name, "Rules checked");
+  assert.match(field.value, /free agency through Week 10, and the re-sign stage/);
   assert.ok(body.length <= 4096);
 });
 
@@ -582,6 +720,55 @@ test("a long violation list doesn't push the review group out", () => {
   assert.match(body, /Long Snapper School: Player No2/);
   assert.match(body, /and \d+ more/);
   assert.ok(body.length <= 4096);
+});
+
+test("the rules checked take no room from the findings", () => {
+  const d = league();
+  const events = Array.from({ length: 80 }, (_, i) => move(1, "CB", "WR", wk(2028, 1, i % 9)));
+  const o = { url: () => "https://example.test", footer: { text: "x" } };
+  for (const kind of ["abilities", "games", "players"] as const) {
+    const r = runAudit(kind, d, log(...events), { rules: presetRules("strict") });
+    const posted = auditMessage(kind, r, d, o).embeds![0];
+    const without = auditMessage(kind, { ...r, about: undefined }, d, o).embeds![0];
+    assert.equal(posted.description, without.description);
+    assert.ok(posted.description!.length <= 4096);
+    assert.ok(posted.fields![0].value.length <= 1024);
+    const total = posted.title!.length + posted.description!.length + posted.footer!.text.length
+      + posted.fields!.reduce((n, f) => n + f.name.length + f.value.length, 0);
+    assert.ok(total <= 6000);
+  }
+  // anything saved, the older editor's shape included, gets the block
+  assert.ok(runAudit("players", d, null, { audit: {} }).about!.length);
+});
+
+test("saved rules that can't be read are only replaced when asked", () => {
+  const merge = (cur: AuditRules): AuditRules => ({ ...cur, positions: { ...cur.positions, lastWeek: 6 } });
+  const broken = () => ({ rules: { preset: "ncl", positions: { lastWeek: "soon" } }, ruleApprovals: {}, other: 1 });
+  assert.ok(unreadableRules(broken()));
+  assert.ok(unreadableRules({ rules: "junk" }));
+  for (const fine of [null, {}, { audit: {} }, { rules: presetRules("ncl") }]) assert.ok(!unreadableRules(fine));
+
+  const s: Record<string, unknown> = broken();
+  assert.equal(saveEditorRules(s, merge, false), null);
+  assert.equal(resetRules(s, false), false);
+  assert.deepEqual(s, broken());
+  assert.equal(saveEditorRules(s, merge, true)!.positions.lastWeek, 6);
+  assert.equal(rulesOf(s).positions.lastWeek, 6);
+  assert.ok(!unreadableRules(s));
+  assert.equal(s.other, 1);
+
+  // reset keeps to the preset the unreadable document names
+  const r: Record<string, unknown> = broken();
+  assert.ok(resetRules(r, true));
+  assert.deepEqual(r.rules, presetRules("ncl"));
+  const junk: Record<string, unknown> = { rules: "junk", audit: {}, other: 1 };
+  assert.ok(resetRules(junk, true));
+  assert.deepEqual(junk, { other: 1 });
+  // readable rules never need asking
+  const ok: Record<string, unknown> = { rules: presetRules("ncl") };
+  assert.ok(saveEditorRules(ok, merge, false));
+  assert.ok(resetRules(ok, false));
+  assert.deepEqual(ok.rules, presetRules("ncl"));
 });
 
 test("/audit groups moves that need approval", () => {
@@ -599,7 +786,10 @@ test("the NCL setup script writes the NCL preset, only when the league has no ru
   const doc = JSON.parse(sql.split("$rules$")[1]);
   assert.deepEqual(doc, RULE_PRESETS.ncl);
   assert.deepEqual(rulesOf({ rules: doc }), RULE_PRESETS.ncl);
-  assert.match(sql, /where slug = 'ncl'\s+and not \(coalesce\(settings, '\{\}'::jsonb\) \? 'rules'\);/);
+  assert.match(sql, /where slug = 'ncl'\s+and not \(coalesce\(settings, '\{\}'::jsonb\) \? 'rules'\)\s+returning slug/);
+  // and says which happened
+  assert.match(sql, /'UPDATED: /);
+  assert.match(sql, /'NOT UPDATED: /);
 });
 
 test("/help explains the audits without one league's numbers", () => {

@@ -7,7 +7,7 @@ import type { AuditRules, LeagueRules } from "@/lib/league/audit";
 
 const pct = (x: number) => String(Math.round(x * 1000) / 10);
 
-export function AuditRulesForm({ slug, rules, doc, titles }: { slug: string; rules: AuditRules; doc: LeagueRules; titles: string[] }) {
+export function AuditRulesForm({ slug, rules, doc, titles, unreadable }: { slug: string; rules: AuditRules; doc: LeagueRules; titles: string[]; unreadable?: string }) {
   const router = useRouter();
   const [r, setR] = useState(rules);
   const [busy, setBusy] = useState(false);
@@ -26,8 +26,12 @@ export function AuditRulesForm({ slug, rules, doc, titles }: { slug: string; rul
   ] as const).filter(([on]) => !on).map(([, label]) => label);
 
   const save = async (reset = false) => {
+    // saved rules that can't be read are only overwritten on a yes
+    if (unreadable && !confirm("Replace the unreadable rules? What's saved now is lost.")) return;
+    const replace = unreadable ? { replaceUnreadable: true } : {};
     setBusy(true); setMsg({ ok: true, text: "Saving…" });
-    const body = reset ? { action: "audit", reset: true } : {
+    const body = reset ? { action: "audit", reset: true, ...replace } : {
+      ...replace,
       action: "audit",
       rules: { ...r, games: { ...r.games, gameCatches: Number(g.gameCatches), gameShare: Number(g.gameShare) / 100, seasonShare: Number(g.seasonShare) / 100, passTdShare: Number(g.passTdShare) / 100 } },
     };
@@ -43,6 +47,7 @@ export function AuditRulesForm({ slug, rules, doc, titles }: { slug: string; rul
   return (
     <form className="admin-panel audit-form" onSubmit={(e) => { e.preventDefault(); save(); }}>
       <datalist id="ability-titles">{titles.map((t) => <option key={t} value={t} />)}</datalist>
+      {unreadable && <p className="mk-msg err">{unreadable} The fields below show what&apos;s being used instead; saving or resetting replaces the unreadable rules.</p>}
 
       {off.length > 0 && <p className="muted small">Turned off in this league&apos;s rules, so not checked: {off.join(", ")}.</p>}
 
@@ -69,8 +74,8 @@ export function AuditRulesForm({ slug, rules, doc, titles }: { slug: string; rul
         <label><input type="checkbox" checked={r.positions.eliteOnce} onChange={(e) => pos({ eliteOnce: e.target.checked })} /> Superstar / X-Factor players change once per season (free agency through the re-sign stage)</label>
       </div>
       <p className="muted small">
-        {positions.resignStage.on ? "Changes are also allowed at the re-sign stage." : "Changes aren't allowed at the re-sign stage."} The playoffs are always closed.
-        {positions.resignStage.on && positions.resignStage.eliteBlockedIfMovedEarlier && ` A Superstar / X-Factor who changed between free agency and Week ${r.positions.lastWeek} can't change again at the re-sign stage.`}
+        Preseason and the offseason are open; the playoffs are always closed.
+        {positions.resignStage.on && positions.resignStage.eliteBlockedIfMovedEarlier && ` A Superstar / X-Factor who changed between free agency and Week ${r.positions.lastWeek} can't change again at the re-sign stage, which lasts until the offseason's first free-agent signing.`}
         {positions.moveBack.on && (positions.moveBack.requireRules
           ? " Going back to an original position needs that change's requirements at the time."
           : " A player can go back to his original position in a later season.")}
@@ -92,8 +97,8 @@ export function AuditRulesForm({ slug, rules, doc, titles }: { slug: string; rul
       </div>
 
       <div className="admin-row">
-        <button className="btn" disabled={busy}>Save rules</button>
-        <button type="button" className="btn ghost" disabled={busy} onClick={() => { if (confirm(doc.preset === "classic" || doc.preset === "custom" ? "Put back the default rules?" : `Put back the ${doc.preset === "ncl" ? "NCL" : doc.preset} preset's rules?`)) save(true); }}>Reset to defaults</button>
+        <button className="btn" disabled={busy}>{unreadable ? "Replace the unreadable rules" : "Save rules"}</button>
+        <button type="button" className="btn ghost" disabled={busy} onClick={() => { if (unreadable || confirm(doc.preset === "classic" || doc.preset === "custom" ? "Put back the default rules?" : `Put back the ${doc.preset === "ncl" ? "NCL" : doc.preset} preset's rules?`)) save(true); }}>Reset to defaults</button>
         {msg && <p className={`mk-msg ${msg.ok ? "ok" : "err"}`} role="status">{msg.text}</p>}
       </div>
     </form>

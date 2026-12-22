@@ -10,7 +10,7 @@ import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshForMa
 import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "@/lib/discord/gameChannels";
 import { activityAdminAction } from "@/lib/discord/activityAdmin";
 import { parseAbilityRules, parsePositionRules, type AuditRules } from "@/lib/league/audit";
-import { APPROVAL_KEY, approvalsOf, editorRules, isPreset, presetRules, rulesOf, toAuditRules, withAuditRules } from "@/lib/league/rules";
+import { APPROVAL_KEY, approvalsOf, resetRules, saveEditorRules } from "@/lib/league/rules";
 
 // The site's admin panel (/l/<slug>/admin, Nick 2026-11-14): everything the Discord admin commands do,
 // for the league's commissioner or owner. POST { action, ... }.
@@ -117,19 +117,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
     case "audit": {
       // Rule audits (/l/<slug>/admin/audit, /audit in Discord): the league's rules. settings.rules is the
       // document (rules.ts); settings.audit is kept in step for anything that still reads the old shape.
+      // A saved document that can't be read is only overwritten when the admin has said so.
+      const replace = b.replaceUnreadable === true;
+      const UNREADABLE = "The league's saved rules can't be read, so nothing was changed. Reload the page and choose to replace them.";
+      let refused = false;
       if (b.reset) {
-        // back to the preset the league started from (NCL keeps NCL's rules), else the site's default
         const r = await updateLeagueSettings(v.leagueId, (settings) => {
-          const { preset } = rulesOf(settings);
-          if (isPreset(preset) && preset !== "classic") {
-            settings.rules = presetRules(preset);
-            settings.audit = toAuditRules(presetRules(preset));
-          } else {
-            delete settings.rules;
-            delete settings.audit;
-          }
-          return settings;
+          refused = !resetRules(settings, replace);
+          return refused ? null : settings;
         });
+        if (refused) return fail(UNREADABLE, 409);
         return r.ok ? ok("Default rules put back.") : fail(r.error || "Couldn't save that.", 500);
       }
       const r = b.rules as Partial<AuditRules> | undefined;
@@ -151,16 +148,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
           includePlayoffs: typeof r?.games?.includePlayoffs === "boolean" ? r.games.includePlayoffs : cur.games.includePlayoffs,
         },
       });
-      let next: AuditRules | undefined;
+      let next: AuditRules | null = null;
       const saved = await updateLeagueSettings(v.leagueId, (settings) => {
-        const cur = rulesOf(settings);
-        const rules = withAuditRules(cur, merged(editorRules(cur)));
-        next = editorRules(rules);
-        settings.rules = rules;
-        settings.audit = toAuditRules(rules);
-        return settings;
+        next = saveEditorRules(settings, merged, replace);
+        refused = !next;
+        return refused ? null : settings;
       });
+      if (refused) return fail(UNREADABLE, 409);
       if (!saved.ok) return fail(saved.error || "Couldn't save that.", 500);
+      next = next as AuditRules | null; // set inside the callback, which TypeScript can't see
       const errs = next ? [...parseAbilityRules(next.abilities).errors, ...parsePositionRules(next.positions.changes).errors] : [];
       return ok(errs.length ? `Saved, but some lines couldn't be read: ${errs.join("; ")}` : "Rules saved. /audit uses them right away.");
     }
@@ -170,7 +166,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       if (!APPROVAL_KEY.test(key) || !["approved", "rejected", "clear"].includes(decision)) return fail("Bad request.");
       const saved = await updateLeagueSettings(v.leagueId, (settings) => {
         const all = approvalsOf(settings);
-        if (decision === "approved" || decision === "rejected") all[key] = { status: decision, by: me.slice(0, 64), at: new Date().toISOString() };
+        if (decision === "approved" || decision === "rejected") all[key] = { status: decision, by: v.userId!, at: new Date().toISOString() }; // the id only: settings are world-readable
         else delete all[key];
         settings.ruleApprovals = all;
         return settings;

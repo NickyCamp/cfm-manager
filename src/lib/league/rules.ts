@@ -54,8 +54,9 @@ export type LeagueRules = {
     /** Superstar / X-Factor players (dev at the time) change position once per cycle: free agency through
      *  the re-sign stage. */
     eliteOnce: boolean;
-    /** Changes at the re-sign stage; a Superstar / X-Factor who already changed between free agency
-     *  and `lastWeek` that season can be barred from changing again. */
+    /** Tell the re-sign stage apart from the rest of the offseason (it lasts until the first free-agent
+     *  signing), and bar a Superstar / X-Factor who already changed between free agency and `lastWeek`
+     *  that season from changing again in it. Off: the offseason is one open stretch. */
     resignStage: { on: boolean; eliteBlockedIfMovedEarlier: boolean };
     /** Going back to an original position. requireRules: it needs that change's requirements now
      *  (off: allowed in a later season). newArrivalException: a player just traded for or signed may
@@ -199,7 +200,7 @@ const CLASSIC: LeagueRules = {
     changes: CLASSIC_CHANGES,
     lastWeek: 10,
     eliteOnce: true,
-    resignStage: { on: true, eliteBlockedIfMovedEarlier: false },
+    resignStage: { on: false, eliteBlockedIfMovedEarlier: false },
     moveBack: { on: false, requireRules: true, newArrivalException: false },
     longSnapper: { on: false },
   },
@@ -259,7 +260,7 @@ const RELAXED: LeagueRules = {
   positions: {
     ...NCL.positions,
     lastWeek: 14,
-    resignStage: { on: true, eliteBlockedIfMovedEarlier: false },
+    resignStage: { on: false, eliteBlockedIfMovedEarlier: false },
     moveBack: { on: true, requireRules: false, newArrivalException: true },
   },
   games: {
@@ -589,14 +590,49 @@ export const DEFAULT_AUDIT_RULES: AuditRules = toAuditRules(RULE_PRESETS.classic
 
 export const auditRulesOf = (settings: Record<string, unknown> | null | undefined): AuditRules => toAuditRules(rulesOf(settings));
 
+// ---------- saving from the editor ----------
+
+/** settings.rules is there but can't be read, so saving or resetting would throw it away. */
+export const unreadableRules = (settings: Record<string, unknown> | null | undefined) => settings?.rules != null && !parseRules(settings.rules).ok;
+
+/** The Rule audits editor's save, on `settings`. `merge` puts the editor's fields over what applies now.
+ *  Returns what was saved, or null (nothing changed) for an unreadable document that isn't to be replaced. */
+export function saveEditorRules(settings: Record<string, unknown>, merge: (cur: AuditRules) => AuditRules, replaceUnreadable: boolean): AuditRules | null {
+  if (unreadableRules(settings) && !replaceUnreadable) return null;
+  const cur = rulesOf(settings);
+  const rules = withAuditRules(cur, merge(editorRules(cur)));
+  settings.rules = rules;
+  settings.audit = toAuditRules(rules);
+  return editorRules(rules);
+}
+
+/** Reset: back to the preset the league started from (NCL keeps NCL's rules), else the site's default
+ *  (nothing saved). False (nothing changed) for an unreadable document that isn't to be replaced. */
+export function resetRules(settings: Record<string, unknown>, replaceUnreadable: boolean): boolean {
+  if (unreadableRules(settings) && !replaceUnreadable) return false;
+  const named = isObj(settings.rules) ? settings.rules.preset : undefined;
+  const preset = isPreset(named) ? named : rulesOf(settings).preset;
+  if (isPreset(preset) && preset !== "classic") {
+    settings.rules = presetRules(preset);
+    settings.audit = toAuditRules(presetRules(preset));
+  } else {
+    delete settings.rules;
+    delete settings.audit;
+  }
+  return true;
+}
+
 // ---------- admin approvals ----------
 
 /** An admin's answer on a position change whose rule line says "needs approval" (leagues.settings.ruleApprovals). */
+/** `by` is the admin's user id, never a name: leagues.settings is world-readable for a public league. */
 export type RuleApproval = { status: "approved" | "rejected"; by: string; at: string };
 export type RuleApprovals = Record<string, RuleApproval>;
-/** One decision covers a player's from -> to move in one season. */
-export const approvalKey = (player: number, from: string, to: string, season: number) => `${player}:${from}->${to}:${season}`;
-export const APPROVAL_KEY = /^\d+:[A-Z]+->[A-Z]+:\d{4}$/;
+/** One decision per logged move: player, from -> to, and the log entry's league year, stage, week and sync
+ *  time, so the same move made again later needs its own. */
+export const approvalKey = (e: { p: number; move?: [string, string]; wk: { year: number; stage: number; week: number }; at: string | null }) =>
+  `${e.p}:${e.move?.[0]}->${e.move?.[1]}:${e.wk.year}.${e.wk.stage}.${e.wk.week}.${Date.parse(e.at ?? "") || 0}`;
+export const APPROVAL_KEY = /^\d+:[A-Z]+->[A-Z]+:\d{4}\.\d\.\d{1,2}\.\d{1,15}$/;
 
 /** The decisions saved so far. Anything unreadable is left out, so that move shows as still waiting. */
 export function approvalsOf(settings: Record<string, unknown> | null | undefined): RuleApprovals {
@@ -605,7 +641,7 @@ export function approvalsOf(settings: Record<string, unknown> | null | undefined
   if (!isObj(all)) return out;
   for (const [key, v] of Object.entries(all)) {
     if (!APPROVAL_KEY.test(key) || !isObj(v) || (v.status !== "approved" && v.status !== "rejected")) continue;
-    out[key] = { status: v.status, by: typeof v.by === "string" ? v.by.slice(0, 64) : "an admin", at: typeof v.at === "string" ? v.at : "" };
+    out[key] = { status: v.status, by: typeof v.by === "string" ? v.by.slice(0, 64) : "", at: typeof v.at === "string" ? v.at : "" };
   }
   return out;
 }
