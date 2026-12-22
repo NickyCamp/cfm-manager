@@ -16,7 +16,7 @@ import { afterGrantUse, afterPick } from "../src/lib/redemptions/hooks";
 import { whoMayRedeemInDiscord } from "../src/lib/redemptions/site";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "../src/lib/redemptions/specials";
 import type { StoreState } from "../src/lib/redemptions/use";
-import type { PlayerInfo } from "../src/lib/store/eligibility";
+import { effectSnapshot, type PlayerInfo } from "../src/lib/store/eligibility";
 import { DEFAULT_SEASON_STARTS } from "../src/lib/store/items";
 import { LINK_HELP } from "../src/lib/store/site";
 
@@ -328,6 +328,7 @@ test("an OTA-XL with ratings: the confirmation shows from and to, Confirm queues
   assert.deepEqual([u.status, u.item_key, u.option_item_id, u.event_id, u.discord_user_id, u.qty], ["pending", "ota_xl", OTA_XL, OPEN, ME, 1]);
   assert.match(String(u.message_id), /^grant:abcdef/);
   assert.deepEqual((u.details as { add: unknown }).add, { "2": { AWR: 4, MCV: 3 } });
+  assert.deepEqual((u.details as { effect: unknown }).effect, effectSnapshot("ota_xl"), "a redeemed use keeps what the item did");
   assert.equal(w.hooks.uses, 1);
   assert.equal(w.inChannel("C-queue").length, 1);
   assert.equal(w.inChannel("C-log").length, 1);

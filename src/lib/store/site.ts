@@ -16,7 +16,7 @@ import { buyItem, checkUseRequest, httpStatus, isRequestId, consumeItem, refundI
 import { refundViews, type RefundView } from "./refund";
 import { buyBlock, buyNeedsUses, limitRows, type LimitRow } from "./limits";
 import { heldOf, heldRows, storeItemFor, type HeldRow, type UbItem } from "./catalog";
-import { applyPending, cleanAdd, OTA_RATING_KEY, kindOfUse, type PendingUse, type PlayerInfo, type UseKind, type UseRequest } from "./eligibility";
+import { applyPending, cleanAdd, RATING_KEY, kindOfUse, type PendingUse, type PlayerInfo, type UseKind, type UseRequest } from "./eligibility";
 import { ITEMS, type GroupKey } from "./items";
 import { otaSeasonCap } from "./rules";
 import { seasonOf, startDayEnd, type StoredPurchase, type StoredUse } from "./report";
@@ -148,10 +148,10 @@ export async function loadReview(setup: Setup, viewerDiscordId: string | null): 
 type Settled<T> = { ok: true; v: T } | { ok: false; e: unknown };
 const settle = <T,>(p: Promise<T>): Promise<Settled<T>> => p.then((v) => ({ ok: true as const, v }), (e) => ({ ok: false as const, e }));
 
-/** A player the way the checks read him: ratings by the OTA attribute codes. */
+/** A player the way the checks read him: ratings by the store's rating codes. */
 export function playerInfo(p: Player, withRatings: boolean): PlayerInfo {
   const ratings: Record<string, number> = {};
-  if (withRatings && p.ratings) for (const [code, key] of Object.entries(OTA_RATING_KEY)) { const v = p.ratings[RATING_KEYS.indexOf(key as (typeof RATING_KEYS)[number])]; if (typeof v === "number") ratings[code] = v; }
+  if (withRatings && p.ratings) for (const [code, key] of Object.entries(RATING_KEY)) { const v = p.ratings[RATING_KEYS.indexOf(key as (typeof RATING_KEYS)[number])]; if (typeof v === "number") ratings[code] = v; }
   return { id: p.id, name: `${p.first} ${p.last}`.trim(), pos: p.pos, dev: p.dev, ratings };
 }
 

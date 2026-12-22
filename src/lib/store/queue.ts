@@ -128,7 +128,7 @@ export async function applyUse(deps: ApplyDeps, req: { requestId: string; by: st
     // how the use will be checked against Madden after the next sync: the snapshot taken when it was made. A use with none (made before the check
     // existed) is NOT given one now: by Apply time the ratings may already show the change, which would "confirm" a use that was never applied.
     let verify: { state: "waiting" | "cant_check"; note: string | null; before: Snapshot | null };
-    if (!isCheckable(row!.itemKey)) verify = { state: "cant_check", note: "This item can't be checked automatically (it isn't in the synced data).", before: null };
+    if (!isCheckable(row!.itemKey, undefined, row!.details)) verify = { state: "cant_check", note: "This item can't be checked automatically (it isn't in the synced data).", before: null };
     else if (row!.before) verify = { state: "waiting", note: null, before: row!.before };
     else verify = { state: "cant_check", note: "This use was made before the check against Madden existed, so it has no ratings from before and can't be checked automatically.", before: null };
     if (await deps.db.markApplied(messageId, req.by, at, verify)) {

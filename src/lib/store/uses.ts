@@ -6,6 +6,7 @@
 // #store-audit-log (parse.ts).
 import { OTHER_KEY } from "./items";
 import { matchItem, normalizeName } from "./parse";
+import type { Catalog } from "./catalogDoc/types";
 
 type Comp = { content?: unknown; components?: unknown; accessory?: unknown };
 /** The parts of a Discord message this reads. */
@@ -59,8 +60,11 @@ const cleanName = (s: string) => s
   .replace(/<a?:\w+:\d+>/g, " ").replace(/:\w+:/g, " ").replace(/[\p{Extended_Pictographic}‍️]/gu, " ")
   .replace(/[*_`~]/g, "").replace(/[!.\s]+$/, "").replace(/\s+/g, " ").trim();
 
-/** One message in #self-checkout → the use it records, or null when it isn't one (a buy reply, a member's note, no user). Never throws. */
-export function parseUse(msg: UseMessage): Use | null {
+/** One message in #self-checkout → the use it records, or null when it isn't one (a buy reply, a member's note, no user). Never throws.
+ *  `catalog`: the league's, for items renamed there. (Two signatures, so it can still be handed to `map`.) */
+export function parseUse(msg: UseMessage, catalog: Catalog): Use | null;
+export function parseUse(msg: UseMessage): Use | null;
+export function parseUse(msg: UseMessage, catalog?: Catalog): Use | null {
   try {
     if (!msg.author?.bot) return null;
     const userId = msg.interaction_metadata?.user?.id ?? msg.interaction?.user?.id;
@@ -71,7 +75,7 @@ export function parseUse(msg: UseMessage): Use | null {
       const qty = Number(m[1].replace(/,/g, ""));
       const rawName = cleanName(m[2]);
       if (!Number.isSafeInteger(qty) || qty < 1 || !rawName) continue;
-      const item = matchItem(rawName);
+      const item = matchItem(rawName, typeof catalog === "object" ? catalog : undefined);
       return { messageId: msg.id, userId: String(userId), itemKey: item?.key ?? OTHER_KEY, rawName, qty, carried: /^extra\s+ota\b/.test(normalizeName(rawName)), usedAt: msg.timestamp };
     }
     return null;

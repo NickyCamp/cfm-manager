@@ -22,8 +22,12 @@
 // Only syncs that finished AFTER the use was applied count; it is checked at most MAX_CHECKS times, or for MAX_DAYS days, then flagged.
 import { RATING_KEYS } from "@/lib/league/ratings";
 import type { Player } from "@/lib/league/types";
-import { MINI_OR_BULK_KEY, MINI_STEROID, SPECIAL_BULK } from "@/lib/redemptions/specials";
-import { DEV_NAMES, DEV_RULES, OTA_RATING_KEY, kindOfUse, type UseDetails } from "./eligibility";
+import { MINI_OR_BULK_KEY, SPECIAL_BULK } from "@/lib/redemptions/specials";
+import { DEV_NAMES, RATING_KEY, boostOf, devTarget, effectOfUse, type UseDetails } from "./eligibility";
+import { DEV_STEPS, TOP_DEV } from "./catalogDoc/codes";
+import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
+import { chosen } from "./catalogDoc/lookup";
+import type { Catalog, ItemEffect } from "./catalogDoc/types";
 
 /** Checked at most this many syncs after the use was applied, or for this many days (whichever ends first), then flagged "not matched". */
 export const MAX_CHECKS = 3;
@@ -35,12 +39,8 @@ export const expireNote = (checks: number): string => checks > 0
   ? `Not seen in Madden after ${checks} sync${checks === 1 ? "" : "s"}, and no newer sync finished within ${MAX_DAYS} days of it being applied.`
   : `No league sync finished within ${MAX_DAYS} days of it being applied, so it couldn't be compared.`;
 
-/** The other ratings an item changes (the OTA ones are in eligibility.ts OTA_RATING_KEY). */
-const PHYSICAL_RATING_KEY: Record<string, string> = {
-  THP: "throwPowerRating", SPD: "speedRating", ACC: "accelRating", AGI: "agilityRating", COD: "changeOfDirectionRating", JMP: "jumpRating", STR: "strengthRating",
-};
 /** Every rating code the checks read, with the synced rating it comes from. */
-export const VERIFY_CODES: Record<string, string> = { ...OTA_RATING_KEY, ...PHYSICAL_RATING_KEY };
+export const VERIFY_CODES: Record<string, string> = RATING_KEY;
 
 /** What a player was like at one moment: the dev trait, the ratings the checks read (by code) and the weight in lbs (absent when the data has none,
  *  and in snapshots saved before it was recorded). */
@@ -66,10 +66,12 @@ export function snapshotOf(players: Player[], ids: string[], at: Snapshot["at"])
   return { at, players: out };
 }
 
-/** Can the synced data show this item at all? */
-export function isCheckable(itemKey: string): boolean {
-  const kind = kindOfUse(itemKey);
-  return kind === "ota" || kind === "dev" || itemKey === "steroid" || itemKey === "bulking" || itemKey === MINI_OR_BULK_KEY;
+/** Can the synced data show this item at all? Everything but the ones an admin does as written. `details`: the use's, for the effect it
+ *  was stored with. */
+export function isCheckable(itemKey: string, catalog: Catalog = DEFAULT_CATALOG, details?: UseDetails | null): boolean {
+  if (itemKey === MINI_OR_BULK_KEY) return true;
+  const effect = effectOfUse(itemKey, details, catalog);
+  return effect != null && effect.kind !== "manual";
 }
 
 export type Verdict =
@@ -79,25 +81,22 @@ export type Verdict =
 
 const MAX_RATING = 99;
 
-/** What a Mini Steroid / Special Bulk use should have raised, by rating code. */
-function miniBulkRise(units: { mini: number; bulk: number }): Record<string, number> {
-  const want: Record<string, number> = {};
-  for (const [add, times] of [[MINI_STEROID.add, units.mini], [SPECIAL_BULK.add, units.bulk]] as const) {
-    for (const [code, n] of Object.entries(add)) if (times > 0) want[code] = (want[code] ?? 0) + n * times;
-  }
-  return want;
-}
-
 /** What a use should have raised for one player, by rating code. */
-function riseOf(itemKey: string, details: UseDetails, playerId: string): Record<string, number> {
-  if (kindOfUse(itemKey) === "ota") return details.add?.[playerId] ?? {};
-  if (itemKey === "steroid") return details.choice === "thp" ? { THP: 1 } : details.choice === "athletic" ? { SPD: 1, ACC: 1, AGI: 1, COD: 1, JMP: 1 } : {};
-  if (itemKey === "bulking") return { STR: 2 };
-  if (itemKey === MINI_OR_BULK_KEY && details.units) return miniBulkRise(details.units);
-  return {};
+function riseOf(itemKey: string, details: UseDetails, playerId: string, catalog: Catalog): Record<string, number> {
+  const effect = effectOfUse(itemKey, details, catalog);
+  if (effect?.kind === "points") return details.add?.[playerId] ?? {};
+  // a loss (the Bulking Diet's speed) is in here too; only the rises are compared
+  return boostOf(itemKey, details, effect);
 }
-/** The weight a use should have added. Only a Special Bulk's is checked. */
-const weightRise = (itemKey: string, details: UseDetails): number => (itemKey === MINI_OR_BULK_KEY ? SPECIAL_BULK.weight * (details.units?.bulk ?? 0) : 0);
+/** The highest a use can have taken a rating: an OTA under a season cap stops at `cap`, everything else at the highest there is. */
+const ceilingOf = (effect: ItemEffect | undefined, cap: number): number => (effect?.kind === "points" && effect.seasonCap ? cap : MAX_RATING);
+/** The weight a use should have added. Checked for a Special Bulk, and for a fixed boost that says so (the store's Bulking Diet doesn't). */
+function weightRise(itemKey: string, details: UseDetails, catalog: Catalog): number {
+  if (itemKey === MINI_OR_BULK_KEY) return SPECIAL_BULK.weight * (details.units?.bulk ?? 0);
+  const effect = effectOfUse(itemKey, details, catalog);
+  const choice = effect?.kind === "fixed" ? chosen(effect, details.choice) : undefined;
+  return choice?.checkWeight ? choice.weight ?? 0 : 0;
+}
 
 /** An earlier redeemed use as stacking reads it. `cap`: the rating cap if it is an OTA. */
 export type EarlierUse = { itemKey: string; details: UseDetails; before: Snapshot | null; cap: number };
@@ -133,14 +132,15 @@ function standing(earlier: readonly EarlierUse[], playerId: string, own: number,
  * Compares what the use should have done with the players now. `before`: the snapshot (null: none). `cap`: the OTA rating cap of the season the use was
  * made in (99 for a redeemed item whose event had rating caps off). `earlier`: redeemed items only, the uses it stacks on (earlierRedeemed). `now`: each player of the use by id as the latest sync has him, or null when he is gone or missing.
  */
-export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot | null, cap: number, now: Record<string, PlayerSnap | null>, earlier: readonly EarlierUse[] = []): Verdict {
-  if (!isCheckable(itemKey)) return { state: "cant_check", why: "This item can't be checked automatically (it isn't in the synced data)." };
+export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot | null, cap: number, now: Record<string, PlayerSnap | null>, earlier: readonly EarlierUse[] = [], catalog: Catalog = DEFAULT_CATALOG): Verdict {
+  if (!isCheckable(itemKey, catalog, details)) return { state: "cant_check", why: "This item can't be checked automatically (it isn't in the synced data)." };
   const players = details.players || [];
   if (!players.length) return { state: "cant_check", why: "The use has no players recorded." };
   for (const p of players) {
     if (!now[p.id]) return { state: "cant_check", why: `${p.name} isn't on a roster in the synced data any more.` };
   }
-  const rule = DEV_RULES[itemKey];
+  const effect = effectOfUse(itemKey, details, catalog);
+  const rule = effect?.kind === "dev" ? effect : null;
   const missed: string[] = [];
   const noBefore: string[] = [];
   for (const p of players) {
@@ -150,32 +150,35 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
     if (rule) {
       // a rise from the trait recorded before: without it (or with a trait that was already at the target) "at least the target" proves nothing
       if (!was || typeof was.dev !== "number") { noBefore.push(`${name}: no earlier dev trait was recorded`); continue; }
-      if (was.dev >= rule.to) { noBefore.push(`${name}: was already ${DEV_NAMES[was.dev] ?? "at that trait"} before, so a rise can't be told`); continue; }
-      if (after.dev < rule.to || after.dev <= was.dev) missed.push(`${name}: dev trait isn't up yet (${DEV_NAMES[after.dev] ?? "?"}, expected ${DEV_NAMES[rule.to] ?? "higher"})`);
+      // one starting trait: the upgrade's own target; several: one step up from where he was
+      const to = rule.from.length === 1 ? DEV_STEPS.indexOf(rule.from[0]) + 1 : devTarget(rule, was.dev) ?? TOP_DEV;
+      if (was.dev >= to) { noBefore.push(`${name}: was already ${DEV_NAMES[was.dev] ?? "at that trait"} before, so a rise can't be told`); continue; }
+      if (after.dev < to || after.dev <= was.dev) missed.push(`${name}: dev trait isn't up yet (${DEV_NAMES[after.dev] ?? "?"}, expected ${DEV_NAMES[to] ?? "higher"})`);
       continue;
     }
     // what each rating should have risen by
-    const codes = Object.entries(riseOf(itemKey, details, p.id)).filter(([, n]) => Number.isFinite(n) && n > 0);
-    if (!codes.length) { noBefore.push(`${name}: nothing to compare`); continue; }
+    const codes = Object.entries(riseOf(itemKey, details, p.id, catalog)).filter(([, n]) => Number.isFinite(n) && n > 0);
+    // a boost can be weight alone, so that is looked at before giving up (a weight is only compared when both readings have one)
+    const lbs = weightRise(itemKey, details, catalog);
+    if (!codes.length && !(lbs > 0 && was?.wt && after.wt)) { noBefore.push(`${name}: ${lbs > 0 ? "no weight to compare" : "nothing to compare"}`); continue; }
     for (const [code, pts] of codes) {
       // an OTA's own "from" first (the rating when it was used, plus the points of earlier waiting OTAs on the player: stacked uses each get their own
       // target); the snapshot when there is none (steroids and Bulking Diet have no "from")
       const b = details.from?.[p.id]?.[code] ?? was?.r[code];
       if (typeof b !== "number") { noBefore.push(`${name}: no earlier ${code} rating`); continue; }
       const floor = standing(earlier, p.id, b, (e) => ({
-        rise: riseOf(e.itemKey, e.details, p.id)[code] ?? 0,
+        rise: riseOf(e.itemKey, e.details, p.id, catalog)[code] ?? 0,
         from: e.details.from?.[p.id]?.[code] ?? e.before?.players[p.id]?.r[code],
-        cap: kindOfUse(e.itemKey) === "ota" ? e.cap : MAX_RATING,
+        cap: ceilingOf(effectOfUse(e.itemKey, e.details, catalog), e.cap),
       }));
-      const target = Math.min(floor + pts, kindOfUse(itemKey) === "ota" ? cap : MAX_RATING);
+      const target = Math.min(floor + pts, ceilingOf(effect, cap));
       const a = after.r[code];
       if (typeof a !== "number") { noBefore.push(`${name}: ${code} isn't in the synced data`); continue; }
       if (a < target) missed.push(`${name}: ${code} is ${a}, expected at least ${target} (was ${b}, ${floor > b ? `+${floor - b} from earlier redeemed items, ` : ""}+${pts})`);
     }
-    // only a Special Bulk's weight is checked (a store Bulking Diet's isn't), and only when both readings have one
-    const lbs = weightRise(itemKey, details);
+    // a Special Bulk's weight is checked (a store Bulking Diet's isn't), and only when both readings have one
     if (lbs > 0 && was?.wt && after.wt) {
-      const floor = standing(earlier, p.id, was.wt, (e) => ({ rise: weightRise(e.itemKey, e.details), from: e.before?.players[p.id]?.wt, cap: Infinity }));
+      const floor = standing(earlier, p.id, was.wt, (e) => ({ rise: weightRise(e.itemKey, e.details, catalog), from: e.before?.players[p.id]?.wt, cap: Infinity }));
       if (after.wt < floor + lbs) missed.push(`${name}: weight is ${after.wt} lbs, expected at least ${floor + lbs} (was ${was.wt}, ${floor > was.wt ? `+${floor - was.wt} from earlier redeemed items, ` : ""}+${lbs})`);
     }
   }

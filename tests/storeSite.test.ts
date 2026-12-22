@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_SEASON_STARTS, ITEM_BY_KEY } from "../src/lib/store/items";
-import { applyPending, checkUse, eligiblePlayers, kindOfUse, type PendingUse, type PlayerInfo } from "../src/lib/store/eligibility";
+import { applyPending, checkUse, effectSnapshot, eligiblePlayers, kindOfUse, type PendingUse, type PlayerInfo } from "../src/lib/store/eligibility";
 import { buyBlock, limitRows, limitErrorForUse } from "../src/lib/store/limits";
 import { heldRows, isCarriedName, storeItemFor, type UbHeld, type UbItem } from "../src/lib/store/catalog";
 import { buyItem, httpStatus, oneAtATime, StoreUnavailable, consumeItem, refundItem, type Deps, type PurchaseRow, type StoreDb, type UseRow } from "../src/lib/store/actions";
@@ -609,7 +609,7 @@ test("use: takes the item, records a pending use with the details, marks the cha
   assert.equal(db.useRows.length, 1);
   const row = db.useRows[0];
   assert.deepEqual([row.messageId, row.itemKey, row.rawName, row.qty, row.status, row.carried, row.usedAt], [`site:${RID}`, "ota", "OTA", 1, "pending", false, NOW.toISOString()]);
-  assert.deepEqual(row.details, { players: [{ id: "1", name: "Player 1", position: "WR" }], add: { "1": { AWR: 3, SRR: 4 } }, from: { "1": { AWR: 80, SRR: 70 } } });
+  assert.deepEqual(row.details, { players: [{ id: "1", name: "Player 1", position: "WR" }], add: { "1": { AWR: 3, SRR: 4 } }, from: { "1": { AWR: 80, SRR: 70 } }, effect: effectSnapshot("ota") });
   assert.deepEqual(marks, ["use"]);
 });
 
@@ -620,7 +620,7 @@ test("use: one OTA shared by two players is one use with each player's own point
   assert.ok(r.ok, r.ok ? "" : r.error);
   assert.equal(ub.inv[0].quantity, 0, "one item taken");
   assert.equal(db.useRows.length, 1, "one use row");
-  assert.deepEqual(db.useRows[0].details, { players: [{ id: "1", name: "Player 1", position: "WR" }, { id: "2", name: "Player 2", position: "WR" }], add: { "1": { AWR: 4 }, "2": { AWR: 3 } }, from: { "1": { AWR: 80 }, "2": { AWR: 60 } } });
+  assert.deepEqual(db.useRows[0].details, { players: [{ id: "1", name: "Player 1", position: "WR" }, { id: "2", name: "Player 2", position: "WR" }], add: { "1": { AWR: 4 }, "2": { AWR: 3 } }, from: { "1": { AWR: 80 }, "2": { AWR: 60 } }, effect: effectSnapshot("ota") });
   // each player has their own +4: 4 + 4 is 8 points, over the OTA's 7, but +5 on one is over the limit on its own
   const over = await consumeItem(deps(new FakeUb(0, STORE, OTA_HELD), new FakeDb()), useReq({ players: [{ id: 1, add: { AWR: 4 } }, { id: 2, add: { AWR: 4 } }], requestId: "abcdef0123456789abcdef0123456789" }));
   assert.ok(!over.ok && over.errors?.some((e) => /8 were added/.test(e)));

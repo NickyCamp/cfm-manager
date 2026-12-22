@@ -5,7 +5,10 @@
 //   **Reason:** buy item (S->SS Dev Upgrade (OL))
 // Only "buy item (<name>)" reasons are purchases. Admin changes carry an "**Actioned by:**" line, role-wide changes
 // have "**Role:**" instead of a User, and anything else (other bots, people, "Balance reset") is ignored.
-import { ITEMS, OTHER_KEY, type StoreItem } from "./items";
+import { ITEMS, ITEM_BY_KEY, OTHER_KEY, type StoreItem } from "./items";
+import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
+import { byKey } from "./catalogDoc/lookup";
+import type { Catalog } from "./catalogDoc/types";
 
 /** The parts of a Discord message this reads. */
 export type LogMessage = {
@@ -34,9 +37,14 @@ export function normalizeName(name: string): string {
   return name.toLowerCase().replace(/&gt;/g, ">").replace(/[→➔➜➡]/g, "->").replace(/[−–—]>/g, "->").replace(/\s+/g, " ").trim();
 }
 
-/** The store item a log name is for, or undefined (it goes in "Other"). */
-export function matchItem(rawName: string): StoreItem | undefined {
+/** The store item a log name is for, or undefined (it goes in "Other"). With a league's catalog, an original item renamed there is
+ *  found by its new name too (when only one item has it); every other name goes by items.ts's rules, deleted items' included. */
+export function matchItem(rawName: string, catalog?: Catalog): StoreItem | undefined {
   const n = normalizeName(rawName);
+  if (typeof catalog === "object") {
+    const named = catalog.items.filter((i) => i.holding === "ub" && normalizeName(i.label) === n);
+    if (named.length === 1) return ITEM_BY_KEY.get(named[0].key);
+  }
   return ITEMS.find((i) => i.test(n));
 }
 
@@ -52,12 +60,16 @@ export function parseAmount(line: string): number {
   return Number.isSafeInteger(total) ? total : NaN;
 }
 
-/** How many units a line bought: amount / price when it divides evenly, else 1 with the mismatch mark. Unknown items count 1. */
-export function quantityOf(item: StoreItem | undefined, amount: number, name = ""): { qty: number; mismatch: boolean } {
+/** How many units a line bought: amount / price when it divides evenly, else 1 with the mismatch mark. Unknown items count 1. The price
+ *  is the catalog's; a name that isn't an item's name there goes by its old price rule in items.ts first. */
+export function quantityOf(item: StoreItem | undefined, amount: number, name = "", catalog: Catalog = DEFAULT_CATALOG): { qty: number; mismatch: boolean } {
   if (!item) return { qty: 1, mismatch: false };
-  const v = item.prices?.find((p) => p.test(normalizeName(name)));
+  const n = normalizeName(name), listed = byKey(catalog, item.key);
+  const v = listed && normalizeName(listed.label) === n ? undefined : item.prices?.find((p) => p.test(n));
   if (v && v.price == null) return { qty: 1, mismatch: false }; // price unknown: one per line
-  const q = amount / (v?.price ?? item.price);
+  const price = v?.price ?? listed?.price ?? item.price;
+  if (price === 0) return { qty: 1, mismatch: amount !== 0 }; // a free item: one per line
+  const q = amount / price;
   if (Number.isInteger(q) && q >= 1) return { qty: q, mismatch: false };
   return { qty: 1, mismatch: true };
 }
@@ -67,8 +79,11 @@ const field = (desc: string, name: string): string | null => {
   return m ? m[1] : null;
 };
 
-/** One log message → the purchase it records, or null when it isn't one. Never throws. */
-export function parsePurchase(msg: LogMessage): Purchase | null {
+/** One log message → the purchase it records, or null when it isn't one. Never throws. `catalog`: the league's, for names and prices.
+ *  (Two signatures, so it can still be handed to `map`, whose index is not a catalog.) */
+export function parsePurchase(msg: LogMessage, catalog: Catalog): Purchase | null;
+export function parsePurchase(msg: LogMessage): Purchase | null;
+export function parsePurchase(msg: LogMessage, catalog?: Catalog): Purchase | null {
   try {
     const e = msg.embeds?.[0];
     if (!msg.author?.bot || !e || e.author?.name !== "Balance updated" || !e.description) return null;
@@ -81,8 +96,9 @@ export function parsePurchase(msg: LogMessage): Purchase | null {
     const amount = parseAmount(amountLine);
     if (!Number.isFinite(amount)) return null;
     const rawName = reason[1].trim();
-    const item = matchItem(rawName);
-    const { qty, mismatch } = quantityOf(item, amount, rawName);
+    const own = typeof catalog === "object" ? catalog : undefined;
+    const item = matchItem(rawName, own);
+    const { qty, mismatch } = quantityOf(item, amount, rawName, own);
     return { messageId: msg.id, userId: who[1], itemKey: item?.key ?? OTHER_KEY, rawName, qty, amount, priceMismatch: mismatch, boughtAt: msg.timestamp };
   } catch {
     return null;
