@@ -93,7 +93,7 @@ export function CatalogSettings({ kind, catalog, change, problems }: { kind: Cat
       <div className="cat-edit">
         <fieldset className="cat-set cat-wide">
           <legend>Season rating caps</legend>
-          <p className="hint small">The highest an OTA takes a rating in each season.{kind.sold ? "" : " Season caps and season limits need the league's season calendar, which the store tracker keeps."}</p>
+          <p className="hint small">The highest an OTA takes a rating in each season.{kind.sold ? "" : " They apply to the items with \"The season's rating cap applies\" ticked. Season caps and season limits need the league's season calendar, which the store tracker keeps."}</p>
           <SeasonList values={catalog.seasonCaps} onChange={(seasonCaps) => change((c) => ({ ...c, seasonCaps }))} min={1} max={99} most={20} noun="cap" />
           <Errors errors={problems.seasonCaps} />
         </fieldset>

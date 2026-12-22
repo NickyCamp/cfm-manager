@@ -24,14 +24,17 @@ const item = (c: Catalog, key: string) => c.items.find((i) => i.key === key)!;
 
 // ---------- what a league starts with ----------
 
-test("the built-in redemption inventory is the built-in store's items, limits and caps, plus the special items", () => {
+test("the built-in redemption inventory is the built-in store's items plus the special items, with no limits and no rating caps", () => {
   const { items, groups, limits, ...rest } = DEFAULT_REDEMPTION_CATALOG;
   const { items: storeItems, groups: storeGroups, limits: storeLimits, ...storeRest } = DEFAULT_CATALOG;
-  // a store item added later has to be decided on: this says so
-  assert.deepEqual(items.filter((i) => !SPECIALS.includes(i.key)), storeItems);
+  // a store item added later has to be decided on: this says so. The points items alone differ: no cap per rating or per season
+  assert.deepEqual(items.filter((i) => !SPECIALS.includes(i.key)),
+    storeItems.map((i) => (i.effect.kind === "points" ? { ...i, effect: { ...i.effect, perAttribute: null, seasonCap: false } } : i)));
+  assert.ok(storeItems.some((i) => i.effect.kind === "points" && i.effect.seasonCap && i.effect.perAttribute !== null), "the store keeps its own caps");
   assert.deepEqual(items.filter((i) => SPECIALS.includes(i.key)).map((i) => [i.label, i.effect.kind, i.price]), [["Dev Increase", "dev", 0], ["Mini Steroid / Special Bulk", "fixed", 0]]);
   assert.deepEqual(groups, [...storeGroups, { key: "special", label: "Special items" }]);
-  assert.deepEqual(limits, storeLimits);
+  assert.deepEqual(limits, []);
+  assert.ok(storeLimits.length > 0);
   assert.deepEqual(rest, storeRest);
   assert.ok(items.every((i) => !storeItems.includes(i)), "copies, not the store's own objects");
   const parsed = parseInventory(structuredClone(DEFAULT_REDEMPTION_CATALOG));
@@ -123,7 +126,7 @@ test("an item copied from the store is a new item of its own", () => {
   const copy = item(made.catalog, made.key);
   assert.deepEqual([copy.label, copy.price, copy.holding, copy.builtin], ["Steroid (copy)", 0, "site", undefined]);
   assert.deepEqual(copy.effect, item(store, "steroid").effect);
-  // its own copy of the item's limit; the originals' stay as they were
+  // the store's limit on that item comes with it, as the new item's own
   assert.deepEqual(made.catalog.limits.filter((l) => l.keys.includes(made.key)).map((l) => [l.keys, l.limit]), [[[made.key], 1]]);
   assert.equal(made.catalog.limits.length, DEFAULT_REDEMPTION_CATALOG.limits.length + 1);
   const parsed = parseInventory(made.catalog);

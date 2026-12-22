@@ -1,6 +1,7 @@
 // The redemption inventory (Nick, 2026-12-22): redemption events' own items, limits and rating caps, separate from the store's. Neither
 // reads the other's saved document. This module is what a league has until it saves its own (redemption_catalogs, inventoryDb.ts): a
-// one-time copy of the built-in store items plus the items only redemptions have. Pure; the browser loads it.
+// one-time copy of the built-in store items plus the items only redemptions have, with no limits and no rating caps (members use all
+// they're granted; an admin adds their own). Pure; the browser loads it.
 import { OTHER_KEY } from "@/lib/store/items";
 import { DEV_STEPS } from "@/lib/store/catalogDoc/codes";
 import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
@@ -24,7 +25,8 @@ const MINI_OR_BULK_TEXT = `Each one is a ${MINI_STEROID.label} (${MINI_STEROID.e
 export const MANUAL_GRANT_TEXT = "An admin does this one as written.";
 
 const copied = structuredClone(DEFAULT_CATALOG);
-const items = copied.items.filter((i) => COPIED.has(i.key));
+const items = copied.items.filter((i) => COPIED.has(i.key))
+  .map((i): CatalogItem => (i.effect.kind === "points" ? { ...i, effect: { ...i.effect, perAttribute: null, seasonCap: false } } : i));
 const special = (key: string, label: string, description: string, effect: CatalogItem["effect"], n: number): CatalogItem => ({
   key, label, group: SPECIAL_GROUP, price: 0, description, enabled: true, archived: false, order: items.length + n, holding: "site", builtin: true, refundable: false, effect,
 });
@@ -43,7 +45,8 @@ export const DEFAULT_REDEMPTION_CATALOG: Catalog = {
       ],
     }, 1),
   ],
-  limits: copied.limits.map((l) => ({ ...l, keys: l.keys.filter((k) => COPIED.has(k)) })).filter((l) => l.keys.length),
+  // the season caps' numbers stay (copied above), for an item an admin turns the season cap on for
+  limits: [],
 };
 
 export const REDEMPTION_RULES: ParseRules = {

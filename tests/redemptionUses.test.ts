@@ -10,6 +10,7 @@ import { grantViewOf } from "../src/lib/redemptions/queue";
 import { siteGrantQueue, type GrantQueueSiteDeps } from "../src/lib/redemptions/site";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "../src/lib/redemptions/specials";
 import { DEFAULT_REDEMPTION_CATALOG } from "../src/lib/redemptions/inventory";
+import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
 import { useGrant, type GrantUseDb, type UseGrantInput } from "../src/lib/redemptions/use";
 import { buyItem, consumeItem, type Deps, type StoreDb } from "../src/lib/store/actions";
 import type { PlayerInfo } from "../src/lib/store/eligibility";
@@ -26,6 +27,11 @@ const ADMIN = "100000000000000009";
 const STARTS = DEFAULT_SEASON_STARTS; // season 3 began 2026-11-15
 const NOW = new Date("2026-12-01T12:00:00.000Z");
 const NO_SEASONS: string[] = []; // a league with no season calendar
+/** An inventory whose admin has added limits and rating caps (the store's): the built-in one has none. */
+const LIMITED = {
+  ...DEFAULT_REDEMPTION_CATALOG, limits: DEFAULT_CATALOG.limits,
+  items: DEFAULT_REDEMPTION_CATALOG.items.map((i) => DEFAULT_CATALOG.items.find((s) => s.key === i.key) ?? i),
+};
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const EVENT = uuid(1), OPTION = uuid(2), PICK = uuid(3);
 
@@ -94,7 +100,8 @@ const ROSTER = [
 ];
 const roster = () => new Map(ROSTER.map((p) => [p.id, p] as const));
 
-function world(o: { useBy?: string | null } = {}) {
+/** `limited`: the league's admin has added limits and caps (LIMITED). */
+function world(o: { useBy?: string | null; limited?: boolean } = {}) {
   const tables: Record<string, Row[]> = {
     redemption_events: [{
       id: EVENT, league_id: LEAGUE, title: "Holiday", opens_at: "2026-11-20T00:00:00.000Z", closes_at: "2026-11-25T00:00:00.000Z",
@@ -115,7 +122,7 @@ function world(o: { useBy?: string | null } = {}) {
   let n = 100;
   /** The member uses an item, as the route does after it has found the team. */
   const use = (optionItemId: string, req: Partial<UseGrantInput> & { players: UseGrantInput["players"] }, at = NOW, starts: string[] = STARTS) =>
-    useGrant(db, () => at, { discordId: ME, eventId: EVENT, optionItemId, requestId: uuid(++n), roster: roster(), team: "AAA", starts, ...req });
+    useGrant(db, () => at, { discordId: ME, eventId: EVENT, optionItemId, requestId: uuid(++n), roster: roster(), team: "AAA", starts, ...(o.limited ? { catalog: LIMITED } : {}), ...req });
 
   // UnbelievaBoat with a few of each item, for the store's side
   const items: UbItem[] = ["steroid", "bulking", "ns", "sss", "amnesty", "ota"].map((k) => ({ id: `ub-${k}`, name: ITEM_BY_KEY.get(k)!.label, price: ITEM_BY_KEY.get(k)!.price }));
@@ -139,8 +146,21 @@ const bad = (r: { ok: boolean; error?: string }, want: RegExp) => { assert.equal
 
 // ---------- the redemption inventory's own caps ----------
 
-test("the redemption inventory's limits and rating caps apply to every event", async () => {
+test("by default there are no limits or rating caps: an option granting 2 Steroids lets a member use both in one season", async () => {
   const w = world();
+  for (let i = 0; i < 2; i++) assert.ok((await w.use(STEROID, { ...on(1), choice: "thp" })).ok);
+  assert.ok((await w.use(MINI, { ...on(1), units: { mini: 2, bulk: 1 } })).ok);
+  // past season 3's 91, and more than 4 on one rating with a plain OTA's rules gone
+  assert.ok((await w.use(OTA_XL, { players: [{ id: 1, add: { AWR: 7 } }] })).ok);
+  // 99 is still the highest there is (88 + 7 = 95 waiting)
+  bad(await w.use(OTA_XL, { players: [{ id: 1, add: { AWR: 5 } }] }), /highest rating there is \(99\)/);
+  const nine = { players: [{ id: 1, add: { AWR: 7 } }] };
+  const ctx = { roster: roster(), pending: [], uses: [], starts: STARTS, now: NOW };
+  assert.ok(checkGrantUse("ota", "OTA", 1, nine, ctx).ok, "no cap per rating and no season cap on the OTA either");
+});
+
+test("limits and rating caps apply once an admin adds them", async () => {
+  const w = world({ limited: true });
   bad(await w.use(OTA_XL, { players: [{ id: 1, add: { AWR: 7 } }] }), /AWR \(Player 1 \(WR\)\): 88 \+ 7 = 95 is over season 3's cap of 91\./);
   assert.ok((await w.use(STEROID, { ...on(1), choice: "thp" })).ok);
   bad(await w.use(STEROID, { ...on(1), choice: "thp" }), /You've already used 1 of 1 Steroid this season \(season 3\)\./);
@@ -150,13 +170,13 @@ test("the redemption inventory's limits and rating caps apply to every event", a
 });
 
 test("a league with no season calendar has no season limits or season caps; a cycle limit still applies", async () => {
-  const w = world();
+  const w = world({ limited: true });
   assert.ok((await w.use(OTA_XL, { players: [{ id: 1, add: { AWR: 7 } }] }, NOW, NO_SEASONS)).ok);
   for (let i = 0; i < 2; i++) assert.ok((await w.use(STEROID, { ...on(1), choice: "athletic" }, NOW, NO_SEASONS)).ok);
   // the only ceiling left is 99, waiting points included (88 + 7 = 95)
   bad(await w.use(OTA_XL, { players: [{ id: 1, add: { AWR: 5 } }] }, NOW, NO_SEASONS), /highest rating there is \(99\)/);
   const used = [{ discordUserId: ME, itemKey: "amnesty", rawName: "Amnesty", qty: 1, carried: false, usedAt: NOW.toISOString() }];
-  const again = checkGrantUse("amnesty", "Amnesty", 1, { players: [{ id: 1 }] }, { roster: roster(), pending: [], uses: used, starts: NO_SEASONS, now: NOW });
+  const again = checkGrantUse("amnesty", "Amnesty", 1, { players: [{ id: 1 }] }, { roster: roster(), pending: [], uses: used, starts: NO_SEASONS, now: NOW, catalog: LIMITED });
   assert.ok(!again.ok && again.code === "limit" && /already used an amnesty this Madden cycle/.test(again.errors[0]));
 });
 
@@ -171,7 +191,7 @@ test("the store is on only with a linked server and the tracker's channels and s
 // ---------- counted separately ----------
 
 test("redeemed uses never count toward store limits, and store uses never count toward redemption limits", async () => {
-  const w = world();
+  const w = world({ limited: true });
   assert.ok((await w.use(STEROID, { ...on(1), choice: "thp" })).ok);
   assert.ok((await w.storeUse("steroid", 1, "thp")).ok, "the store's own season limit is untouched");
   // each still holds to its own
@@ -189,17 +209,17 @@ test("a redeemed amnesty doesn't stop buying one", async () => {
 });
 
 test("a redeemed Steroid and a Mini Steroid share a limit; a Special Bulk is the season's Bulking Diet", async () => {
-  const w = world();
+  const w = world({ limited: true });
   assert.ok((await w.use(STEROID, { ...on(1), choice: "thp" })).ok);
   bad(await w.use(MINI, { ...on(1), units: { mini: 1, bulk: 0 } }), /You've already used 1 of 1 Steroid/);
   assert.ok((await w.use(MINI, { ...on(1), units: { mini: 0, bulk: 1 } })).ok);
   bad(await w.use(MINI, { ...on(2), units: { mini: 0, bulk: 1 } }), /1 of 1 Bulking Diet/);
   // several at once can't pass it
-  bad(await world().use(MINI, { ...on(1), units: { mini: 2, bulk: 0 } }), /Only 1 of 1 Steroid left this season \(season 3\), and this would use 2\./);
+  bad(await world({ limited: true }).use(MINI, { ...on(1), units: { mini: 2, bulk: 0 } }), /Only 1 of 1 Steroid left this season \(season 3\), and this would use 2\./);
 });
 
 test("the limit is the one set in the redemption inventory", async () => {
-  const two = { ...DEFAULT_REDEMPTION_CATALOG, limits: DEFAULT_REDEMPTION_CATALOG.limits.map((l) => (l.keys.includes("steroid") ? { ...l, limit: 2 } : l)) };
+  const two = { ...LIMITED, limits: LIMITED.limits.map((l) => (l.keys.includes("steroid") ? { ...l, limit: 2 } : l)) };
   const w = world();
   for (let i = 0; i < 2; i++) assert.ok((await w.use(STEROID, { ...on(1), choice: "thp", catalog: two })).ok);
   assert.ok((await w.storeUse("steroid", 1, "thp")).ok);
@@ -212,7 +232,7 @@ test("a Dev Increase is one step for the player's trait and position: N, S and S
   const want: [number, string][] = [[1, "ns"], [2, "ns_ol"], [3, "ns"], [4, "sss"], [5, "sss_ol"], [6, "sss"], [7, "ssxf"], [8, "ssxf_ol"], [9, "ssxf_qb"]];
   const w = world();
   for (const [id, key] of want) {
-    const r = await w.use(DEV, on(id), NOW, NO_SEASONS); // nine steps are more than a season's limit
+    const r = await w.use(DEV, on(id));
     assert.ok(r.ok, `player ${id}: ${r.ok ? "" : r.error}`);
     assert.equal(r.itemKey, key);
   }
@@ -254,7 +274,7 @@ test("Mini Steroid / Special Bulk: three at once on one player is one use", asyn
   bad(await w.use(MINI, { ...on(1), units: { mini: 3, bulk: 1 } }), /You have 3 left/);
   bad(await w.use(MINI, { ...on(1), units: { mini: 0, bulk: 0 } }), /how many/);
   bad(await w.use(MINI, { ...on(1), units: { mini: -1, bulk: 2 } }), /how many/);
-  const r = await w.use(MINI, { ...on(1), units: { mini: 2, bulk: 1 } }, NOW, NO_SEASONS); // two Minis are over the season's Steroid limit
+  const r = await w.use(MINI, { ...on(1), units: { mini: 2, bulk: 1 } });
   assert.ok(r.ok);
   assert.equal(w.uses().length, 1);
   assert.equal(w.uses()[0].qty, 3);
@@ -307,7 +327,7 @@ const left = (w: ReturnType<typeof world>) => holdings(
 ).find((h) => h.optionItemId === STEROID)!.left;
 
 test("admin Cancel frees the item; Applied keeps it spent; a handled use can't be handled again", async () => {
-  const w = world();
+  const w = world({ limited: true });
   const done: string[] = [];
   const requestId = uuid(600);
   assert.ok((await w.use(STEROID, { ...on(1), choice: "thp", requestId })).ok);
