@@ -1,6 +1,7 @@
 // "Import from Discord" (Admin → Rules): copies the text of the league's Discord rules category into a private table
 // (rulesImportDb.ts), a reference draft for setting up the rules. It isn't the source of truth, no audit reads it and
 // only the commissioner can see it. Discord and the database come in as deps, so there's nothing to set up to test it.
+import { componentTexts } from "@/lib/store/uses";
 
 export type ImportedMessage = { id: string; at: string; text: string };
 export type ImportedChannel = { channelId: string; channelName: string; messages: ImportedMessage[] };
@@ -28,7 +29,7 @@ const PERMISSION = "Give the bot View Channel and Read Message History in the ru
 
 type Chan = { id: string; name: string; type: number; parent_id?: string | null; position?: number };
 type Embed = { title?: string; description?: string; fields?: { name?: string; value?: string }[] };
-type Body = { content?: string; embeds?: Embed[]; attachments?: unknown[] };
+type Body = { content?: string; embeds?: Embed[]; components?: unknown[]; attachments?: unknown[] };
 type Msg = Body & { id: string; type?: number; timestamp: string; author?: { id: string }; message_snapshots?: { message?: Body }[] };
 export type Names = { channels: Map<string, string>; roles: Map<string, string> };
 
@@ -41,12 +42,20 @@ export function plainMentions(text: string, names: Names): string {
     .replace(/<@!?\d+>/g, "@member");
 }
 
-/** The words in a message: its content and its embeds' titles, descriptions and fields (a forwarded message's too). */
+/** A message and, when it was forwarded, what it forwards. */
+const bodies = (m: Msg): Body[] => [m, ...(m.message_snapshots || []).map((s) => s.message || {})];
+
+/** The words in a message: its content, its embeds' titles, descriptions and fields, and its components' text (Components V2). */
 export function messageText(m: Msg, names: Names): string {
-  const parts = [m, ...(m.message_snapshots || []).map((s) => s.message || {})].flatMap((b) => [
-    b.content,
-    ...(b.embeds || []).flatMap((e) => [e.title, e.description, ...(e.fields || []).flatMap((f) => [f.name, f.value])]),
-  ]);
+  const parts = bodies(m).flatMap((b) => {
+    const inComponents: string[] = [];
+    componentTexts(b.components, inComponents);
+    return [
+      b.content,
+      ...(b.embeds || []).flatMap((e) => [e.title, e.description, ...(e.fields || []).flatMap((f) => [f.name, f.value])]),
+      ...inComponents,
+    ];
+  });
   // NUL can't be stored in jsonb; a zero-width space is how an embed leaves a field name blank
   const clean = parts.map((p) => (p || "").replace(/[\u0000\u200b]/g, "").trim()).filter(Boolean).join("\n");
   return plainMentions(clean, names);
@@ -88,16 +97,16 @@ export async function importRulesFromDiscord(
 
   const categories = chans.filter((c) => c.type === CATEGORY).sort(byPosition);
   const named = categories.filter((c) => c.name.toLowerCase().includes("rule"));
+  const offered = named.length ? named : categories; // what the picker shows, and all that may be picked
   let category: Chan | undefined;
   if (opts.categoryId) {
-    category = categories.find((c) => c.id === opts.categoryId);
-    if (!category) return fail("That category isn't in the league's Discord server.");
+    category = offered.find((c) => c.id === opts.categoryId);
+    if (!category) return fail("Pick the rules category.");
   } else if (named.length === 1) {
     category = named[0];
   } else {
-    const choose = named.length ? named : categories;
-    if (!choose.length) return fail("The Discord server has no categories.");
-    return { kind: "pick", categories: choose.map((c) => ({ id: c.id, name: c.name })) };
+    if (!offered.length) return fail("The Discord server has no categories.");
+    return { kind: "pick", categories: offered.map((c) => ({ id: c.id, name: c.name })) };
   }
 
   const inside = chans.filter((c) => c.parent_id === category.id).sort(byPosition);
@@ -128,7 +137,7 @@ export async function importRulesFromDiscord(
       if (!WRITTEN.has(m.type ?? 0) || (botId && m.author?.id === botId)) continue;
       written++;
       const text = messageText(m, names);
-      if (!text) { if (m.attachments?.length) filesOnly++; continue; }
+      if (!text) { if (bodies(m).some((b) => b.attachments?.length || b.embeds?.length || b.components?.length)) filesOnly++; continue; }
       const size = Buffer.byteLength(text, "utf8");
       if (bytes + size > MAX_TEXT_BYTES) { full = true; partly = c.name; break; }
       bytes += size;
@@ -142,8 +151,9 @@ export async function importRulesFromDiscord(
   if (!channels.some((c) => c.messages.length)) {
     // Without Read Message History, Discord answers with an empty list rather than an error.
     if (unreadable.length || !written) return fail(`The bot couldn't read any messages in ${category.name}. ${PERMISSION}.`);
-    // Without the Message Content intent, other people's messages arrive with no text, embeds or files.
-    return fail("The bot found messages but no text in them. Turn on Message Content Intent for the bot in the Discord Developer Portal (Bot, under Privileged Gateway Intents). Messages that are only pictures have no text either.");
+    if (filesOnly) return fail(`The messages in ${category.name} are only pictures or files, so there's no text to import.`);
+    // Without the Message Content intent, other people's messages arrive with no text, embeds, components or files at all.
+    return fail("The bot found messages but they're empty. Turn on Message Content Intent for the bot in the Discord Developer Portal (Bot, under Privileged Gateway Intents).");
   }
 
   const notes: string[] = [];

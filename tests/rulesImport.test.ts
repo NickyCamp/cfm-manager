@@ -11,7 +11,7 @@ const LEAGUE = { settings: { discord: { guildId: GUILD } } };
 const OPTS = { by: "user-1", now: NOW };
 
 type Chan = { id: string; name: string; type: number; parent_id?: string; position?: number };
-type Msg = { id: string; type?: number; timestamp: string; content?: string; embeds?: unknown[]; attachments?: unknown[]; author?: { id: string } };
+type Msg = { id: string; type?: number; timestamp: string; content?: string; embeds?: unknown[]; components?: unknown[]; attachments?: unknown[]; author?: { id: string } };
 
 const category = (id: string, name: string, position = 0): Chan => ({ id, name, type: 4, position });
 const channel = (id: string, name: string, parent_id: string, position = 0, type = 0): Chan => ({ id, name, type, parent_id, position });
@@ -73,6 +73,33 @@ test("content and embed titles, descriptions and fields are kept, with mentions 
   assert.deepEqual(rules.notes, ["1 message had only pictures or files, which aren't imported."]);
 });
 
+test("Components V2 messages: text displays in containers, sections and their accessories are read", async () => {
+  const text = (content: string) => ({ type: 10, content });
+  const { get } = fakeDiscord(ONE, { "11": [
+    { id: "1", timestamp: NOW.toISOString(), content: "", embeds: [], attachments: [], components: [
+      { type: 17, components: [
+        text("# Invented heading"),
+        { type: 14 },
+        { type: 9, components: [text("Ask <@123> first")], accessory: { type: 2, style: 5, label: "a button", url: "https://discord.test" } },
+        { type: 9, components: [text("Second section")], accessory: { type: 11, media: { url: "https://discord.test/x.png" } } },
+      ] },
+      text("Closing line"),
+      { type: 1, components: [{ type: 2, label: "not rules text" }] },
+    ] },
+  ] });
+  const rules = await done(get);
+  assert.equal(rules.channels[0].messages[0].text, "# Invented heading\nAsk @member first\nSecond section\nClosing line");
+  assert.equal(rules.notes, undefined);
+});
+
+test("messages with only pictures aren't blamed on the Message Content Intent", async () => {
+  for (const only of [{ attachments: [{}] }, { components: [{ type: 12, items: [{ media: { url: "https://discord.test/x.png" } }] }] }]) {
+    const error = await errorOf(fakeDiscord(ONE, { "11": [{ id: "1", timestamp: NOW.toISOString(), content: "", ...only }] }).get);
+    assert.match(error, /only pictures or files/);
+    assert.doesNotMatch(error, /Intent/);
+  }
+});
+
 test("every page is read with before=, oldest first, with channels in position order", async () => {
   const chans = [category("10", "Rules"), channel("12", "second", "10", 2), channel("11", "first", "10", 1, 5), channel("13", "voice", "10", 0, 2), channel("14", "elsewhere", "99")];
   const { get, calls } = fakeDiscord(chans, { "11": messages(250), "12": messages(1) });
@@ -94,11 +121,25 @@ test("category: the only one named like rules is used; none or several are offer
   };
   assert.deepEqual(await pickFrom([category("2", "Games", 2), category("1", "Info", 1)]), ["Info", "Games"]);
   assert.deepEqual(await pickFrom([category("1", "Rules", 1), category("2", "Old RULES", 2), category("3", "Games", 3)]), ["Rules", "Old RULES"]);
+});
 
-  const { get } = fakeDiscord([category("1", "Info"), channel("5", "handbook", "1"), category("2", "Rules"), category("3", "Old rules")], { "5": messages(1) });
-  assert.equal((await done(get, "1")).categoryName, "Info");
-  const out = await importRulesFromDiscord(get, LEAGUE, { ...OPTS, categoryId: "5" }); // a channel, not a category
-  assert.deepEqual(out, { kind: "error", error: "That category isn't in the league's Discord server." });
+test("category: only one the picker would offer is accepted", async () => {
+  const refused = { status: 400, body: { error: "Pick the rules category." } };
+  const post = async (chans: Chan[], categoryId: string) => {
+    const f = fakeDeps({ userId: "user-1", commissioner: true }, fakeDiscord(chans, { "5": messages(1), "6": messages(1) }));
+    const r = await rulesImportRequest(f.deps, "a", { method: "POST", body: { categoryId } });
+    if (r.status !== 200) assert.ok(!f.calls.some((c) => c.startsWith("/channels/")), "nothing is read from a refused category");
+    return r;
+  };
+  const staff = [category("1", "Staff"), channel("5", "private-notes", "1")];
+
+  const two = [...staff, category("2", "Rules"), channel("6", "basics", "2"), category("3", "Old rules")];
+  assert.deepEqual(await post(two, "1"), refused);
+  assert.deepEqual(await post(two, "6"), refused); // a channel, not a category
+  assert.deepEqual(await post(two, "999"), refused);
+  assert.equal((await post(two, "2")).body.import?.categoryName, "Rules");
+  assert.deepEqual(await post([...staff, category("2", "Rules")], "1"), refused); // one match: used without asking, still the only one allowed
+  assert.equal((await post(staff, "1")).body.import?.categoryName, "Staff"); // none named like rules: any category
 });
 
 test("the text is capped, with a note saying what was cut", async () => {
