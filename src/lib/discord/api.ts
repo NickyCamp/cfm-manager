@@ -26,7 +26,7 @@ export type Embed = {
   thumbnail?: { url: string }; image?: { url: string }; footer?: { text: string }; author?: { name: string; url?: string };
 };
 export type Message = {
-  content?: string; embeds?: Embed[]; flags?: number; allowed_mentions?: { parse: string[] };
+  content?: string; embeds?: Embed[]; flags?: number; allowed_mentions?: { parse: string[]; roles?: string[] };
   components?: unknown[];
   event?: AlertEvent;  // our tag: which kind of update post this is (alert videos)
   video?: AlertVideo;  // our tag: an alert video to attach to a command reply

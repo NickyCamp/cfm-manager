@@ -11,6 +11,7 @@
 //  - The button pays through the site's bonus pay path (lib/activityPayouts/bonusApi.ts), then the post is edited to say who is
 //    paid; it keeps the button while anyone isn't.
 // Everything here is apart from activity tracking and the advance alert: a failure costs this post only.
+import { leagueMemberRoleOf } from "./changes";
 import { createHash } from "node:crypto";
 import { bonusView, postBonuses, realBonusDeps, type BonusDeps, type BonusView } from "@/lib/activityPayouts/bonusApi";
 import { endsAfter, newsFromOf, toSend, type BonusEvent, type BonusKind } from "@/lib/activityPayouts/bonusRules";
@@ -146,7 +147,7 @@ const owed = (e: BonusEvent) => e.payable && e.amount > 0 && e.rows.some((r) => 
 async function memberRole(guildId: string, deps: NewsDeps): Promise<string | null | undefined> {
   const r = await deps.dc("GET", `/guilds/${guildId}/roles`);
   if (!r.ok || !Array.isArray(r.data)) return undefined;
-  return (r.data as unknown as { id: string; name: string }[]).find((x) => x.id !== guildId && /^league ?member$/i.test(x.name.trim()))?.id ?? null;
+  return leagueMemberRoleOf(r.data as unknown as { id: string; name: string }[], guildId);
 }
 
 /** Discord said no, so nothing was posted. Anything else (no answer, its own error) may have gone through. */
