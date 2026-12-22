@@ -20,17 +20,24 @@
 // Findings: "violation" breaks a rule, "watch" will if it holds (season totals), "approval" waits for an
 // admin to approve or reject it, "review" is one the data can't settle, so an admin checks it.
 //
+// The transaction-log rules (cuts, trades, signings, name changes) are in auditLog.ts.
+//
 // What EA's export can't show, so nothing here checks it: depth charts and formation subs, what a store
 // item did in Madden (the Bulking Diet), position changes made before 2026-11-18 (the transaction log
-// only started recording them then), and anything that needs play-by-play (late-lead aggression).
+// only started recording them then), unspent skill points, play calling by half, and anything else that
+// needs play-by-play (late-lead aggression).
 
-import type { LeagueData, Player, Team } from "./types";
+import type { LeagueData, Player, StatLine, Team } from "./types";
 import { RATING_KEYS, RATING_SHORT } from "./ratings";
-import type { LeagueHistory, TxEvent, TxWeek } from "./history";
+import type { LeagueHistory, TradePicks, TxEvent, TxWeek } from "./history";
+import type { PickMove } from "./picks";
+import { logFindings, describeLogRules } from "./auditLog";
+import { cycleOf, firstSignings, RESIGN_TITLE, stageOf } from "./txStage";
 import { money } from "./format";
 import { ABILITY_TIERS, approvalKey, CAP_STATS, fromAuditRules, toAuditRules, type AuditRules, type CapStat, type DuplicateScope, type LeagueRules, type RuleApprovals } from "./rules";
 
 export { DEFAULT_AUDIT_RULES, auditRulesOf, type AuditRules, type LeagueRules } from "./rules";
+export { firstSignings } from "./txStage";
 
 /** The checks take the league's rules document, or the older AuditRules (which has none of the newer checks). */
 const full = (r: LeagueRules | AuditRules): LeagueRules => ("preset" in r ? r : fromAuditRules(r));
@@ -126,8 +133,10 @@ export function parsePositionRules(text: string) {
 
 // ---------- results ----------
 
-/** approval: the move an admin can approve or reject (its key in settings.ruleApprovals), and the answer if given. */
-export type Finding = { team: number; severity: "violation" | "watch" | "approval" | "review"; rule: string; text: string; players?: number[]; approval?: { key: string; status?: "rejected" } };
+/** approval: the move an admin can approve or reject (its key in settings.ruleApprovals), and the answer if given.
+ *  once: a transaction-log finding, listed only in the week it was first seen; id names that occurrence, the same
+ *  on every run, so it can be posted exactly once. */
+export type Finding = { team: number; severity: "violation" | "watch" | "approval" | "review"; rule: string; text: string; players?: number[]; approval?: { key: string; status?: "rejected" }; once?: true; id?: string };
 /** A move an admin approved: no finding any more, kept so it can be shown and undone. */
 /** `by` is the admin's user id ("" unknown): the audit's own words never name them. */
 export type Approved = { team: number; key: string; text: string; by: string };
@@ -236,65 +245,7 @@ export function auditAbilities(d: LeagueData, input: LeagueRules | AuditRules, t
   return { kind: "abilities", findings, notes, checked: `${rosterOf(d, teamId).length} rostered players (practice squads included)` };
 }
 
-// ---------- when in the year a move happened ----------
-
-/** Offseason step names, if EA ever sends them (today every offseason step is just "Offseason"). */
-const RESIGN_TITLE = /re-?sign|recap|retire|pro bowl|super bowl/i;
-const OPEN_TITLE = /free agen|draft/i;
-
-/**
- * For each offseason (by league year), the first sync that showed a free-agent signing. That takes a
- * player an EARLIER offseason sync saw without a team ("released" or "expired", and no signing since),
- * now "signed" (from 0) by a team other than the one he left. Anything less doesn't end the re-sign
- * stage: a signing in the offseason's first sync (Super Bowl week, CPU signings), one whose previous team
- * isn't known (practice squads leave no release), a re-signing, or a move off another team's practice
- * squad. A sync that changed nothing isn't in the log, so it can't count as the earlier one.
- */
-export function firstSignings(h: LeagueHistory | null): Map<number, string> {
-  const events = (h?.events || []).filter((e) => e.at);
-  const syncs = new Map<number, string[]>(); // offseason sync times by league year
-  for (const e of events) if (e.wk.stage === 2) (syncs.get(e.wk.year) || syncs.set(e.wk.year, []).get(e.wk.year)!).push(e.at!);
-  const gone = (e: TxEvent) => e.kind === "released" || e.kind === "expired";
-  const free = new Map<number, { from: number; at: string }>(); // players without a team: whom they left
-  const first = new Map<number, string>();
-  // by sync, and within a sync the cut before the signing
-  for (const e of [...events].sort((a, b) => a.at!.localeCompare(b.at!) || Number(gone(b)) - Number(gone(a)))) {
-    if (gone(e) && e.from) free.set(e.p, { from: e.from, at: e.at! });
-    if (e.kind !== "signed" && e.kind !== "trade") continue;
-    const was = free.get(e.p);
-    free.delete(e.p);
-    if (e.kind !== "signed" || e.from || !e.to || e.wk.stage !== 2 || first.has(e.wk.year) || !was || was.from === e.to) continue;
-    if (syncs.get(e.wk.year)!.some((t) => t >= was.at && t < e.at!)) first.set(e.wk.year, e.at!);
-  }
-  return first;
-}
-
-/**
- * Where in the year a move was seen. With no re-sign rule (`signings` null) the offseason is one open
- * stretch. With one, the re-sign stage lasts until the offseason's first free-agent signing; a move first
- * seen in that same sync is "unknown", since the order can't be told (only an SS/XF who may be barred is
- * flagged for it).
- */
-function stageOf(e: { wk: TxWeek; at: string | null }, signings: Map<number, string> | null): "season" | "resign" | "open" | "unknown" {
-  const w = e.wk;
-  if (w.stage === 1) return "season";
-  if (w.stage !== 2 || !signings) return "open";
-  if (RESIGN_TITLE.test(w.title)) return "resign";
-  if (OPEN_TITLE.test(w.title)) return "open";
-  const first = signings.get(w.year);
-  if (!first || String(e.at) < first) return "resign";
-  return e.at === first ? "unknown" : "open";
-}
-
-/** Which season a move counts toward: free agency through the next re-sign stage. */
-function cycleOf(e: { wk: TxWeek; at: string | null }, signings: Map<number, string> | null) {
-  const w = e.wk;
-  if (w.stage !== 2) return w.year;
-  // Offseason: the re-sign stage closes the season just played; free agency onward belongs to the coming
-  // one. Without a re-sign rule, only EA's step name can say it's the re-sign stage.
-  const closes = signings ? stageOf(e, signings) === "resign" : RESIGN_TITLE.test(w.title);
-  return closes ? w.year : w.year + 1;
-}
+// ---------- position changes ----------
 
 const weekNo = (year: number, stage: number, week: number) => year * 10_000 + stage * 100 + week;
 
@@ -343,8 +294,13 @@ const uniq = (xs: string[]) => [...new Set(xs)];
 export type PlayerAuditExtras = {
   /** Players a Long Snapper School use was made on; null/missing: the store records couldn't be read. */
   longSnapper?: Set<number> | null;
+  /** The same for the store's Rookie Name item, for renamed rookies. */
+  rookieName?: Set<number> | null;
   /** Admins' answers so far (approvalsOf); missing: every move that needs one is still waiting. */
   approvals?: RuleApprovals;
+  /** Recorded pick trades (settings.tradePicks and settings.pickMoves), for the 1st-round pick limit. */
+  tradePicks?: TradePicks;
+  pickMoves?: PickMove[];
 };
 
 function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueRules["positions"], teamId: number | undefined, extras: PlayerAuditExtras) {
@@ -468,7 +424,7 @@ function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueR
   return { findings, notes, approved, checked: `${recent.length} position changes` };
 }
 
-/** Position changes, active roster size and cap space. */
+/** Position changes, active roster size, cap space and the transaction-log rules. */
 export function auditPlayers(d: LeagueData, h: LeagueHistory | null, input: LeagueRules | AuditRules, teamId?: number, extras: PlayerAuditExtras = {}): AuditResult {
   const rules = full(input);
   const pos = rules.positions.on ? positionFindings(d, h, rules.positions, teamId, extras) : null;
@@ -487,7 +443,10 @@ export function auditPlayers(d: LeagueData, h: LeagueHistory | null, input: Leag
       }
     }
   }
-  if (rules.cap.on) {
+  // cap.window "regular": Madden lets teams sit over the cap until the regular season starts
+  if (rules.cap.on && rules.cap.window.from === "regular" && d.season.stage !== 1) {
+    notes.push("Cap space is only checked from the first regular-season game until the offseason.");
+  } else if (rules.cap.on) {
     const missing = teams.filter((t) => !t.cap.room);
     for (const t of teams) {
       if (t.cap.room && t.cap.available < rules.cap.min) {
@@ -496,6 +455,15 @@ export function auditPlayers(d: LeagueData, h: LeagueHistory | null, input: Leag
     }
     if (missing.length) notes.push(`Cap data missing for ${missing.map((t) => t.abbr).join(", ")}, so their cap space wasn't checked.`);
   }
+  // a log the transaction rules can't read costs those findings only, never the rest of the audit
+  try {
+    const log = logFindings(d, h, rules, teamId, extras);
+    findings.push(...log.findings);
+    notes.push(...log.notes);
+  } catch (e) {
+    console.error("audit: the transaction rules failed", (e as Error).message);
+    notes.push("The transaction log couldn't be read, so cuts, trades, signings and name changes weren't checked.");
+  }
   return { kind: "players", findings, notes, checked: pos?.checked ?? `${teams.length} user teams`, ...(pos?.approved.length ? { approved: pos.approved } : {}) };
 }
 
@@ -503,6 +471,8 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   const rules = full(input);
   const g = rules.games, pad = rules.padding;
   const playerCaps = pad.playerCaps.on ? (Object.entries(pad.playerCaps.caps) as [CapStat, number][]) : [];
+  const teamPoints = pad.playerCaps.on ? pad.playerCaps.teamPoints : null;
+  const vsCpu = pad.playerCaps.scope === "vsCpuPlayed";
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   const players = new Map(d.players.map((p) => [p.id, p]));
   // Season-long rules (catch share, pass/rush TD split) count every finished game, simmed or not (Nick, 2026-12-10);
@@ -583,14 +553,39 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
       findings.push({ team: winner, severity: "violation", rule: "Blowout margin", text: `won ${label(x.id)} by ${margin} (${Math.max(x.hs, x.as)}–${Math.min(x.hs, x.as)}); limit ${pad.blowout.margin}` });
     }
   }
+  // Stat limits: every game checked above, or only a user's games against the CPU that were really played
+  // (sim status seen as played: a simmed or unknown one never counts, whatever includeUnknown says).
+  // Who had a user is read from the game's own record. A game from before that was kept is judged on today's
+  // owners, so anything found in it is only for review.
+  const sides = (x: (typeof games)[number]) => x.hadUser ?? { home: human(teams.get(x.home)), away: human(teams.get(x.away)) };
+  const oneUser = (x: (typeof games)[number]) => sides(x).home !== sides(x).away;
+  const userIn = (x: (typeof games)[number], tid: number) =>
+    !vsCpu ? human(teams.get(tid)) : tid === x.home ? sides(x).home : tid === x.away && sides(x).away;
+  const sure = (x: (typeof games)[number]) => !vsCpu || Boolean(x.hadUser);
+  const capSeverity = (x: (typeof games)[number]): Finding["severity"] => (sure(x) ? "violation" : "review");
+  const unsureOwners = (x: (typeof games)[number]) => (sure(x) ? "" : " (user/CPU taken from current owners)");
+  const capGames = vsCpu ? new Set(games.filter((x) => x.simmed === false && oneUser(x)).map((x) => x.id)) : new Set(gameById.keys());
+  const against = vsCpu ? " vs the CPU" : "";
   if (playerCaps.length) {
     for (const l of d.lines) {
-      if (!gameById.has(l.g) || (teamId && l.t !== teamId) || !human(teams.get(l.t))) continue;
+      const x = gameById.get(l.g);
+      if (!x || !capGames.has(l.g) || (teamId && l.t !== teamId) || !userIn(x, l.t)) continue;
       for (const [stat, max] of playerCaps) {
-        const v = l[CAP_STATS[stat].field] || 0;
-        if (v <= max) continue;
+        const cap: { fields: readonly (keyof StatLine)[]; label: string; positions?: readonly string[] } = CAP_STATS[stat];
         const p = players.get(l.p);
-        findings.push({ team: l.t, severity: "violation", rule: "Player game cap", players: [l.p], text: `${p ? name(p) : l.p} (${p?.pos ?? "?"}): ${v} ${CAP_STATS[stat].label} in ${label(l.g)}; limit ${max}` });
+        if (cap.positions && !cap.positions.includes(p?.pos ?? "")) continue;
+        const v = cap.fields.reduce((n, f) => n + (l[f] || 0), 0);
+        if (v <= max) continue;
+        findings.push({ team: l.t, severity: capSeverity(x), rule: "Player game cap", players: [l.p], text: `${p ? name(p) : l.p} (${p?.pos ?? "?"}): ${v} ${cap.label} in ${label(l.g)}${against}; limit ${max}${unsureOwners(x)}` });
+      }
+    }
+  }
+  if (teamPoints != null) {
+    for (const x of games) {
+      if (!capGames.has(x.id)) continue;
+      for (const [tid, points] of [[x.home, x.hs], [x.away, x.as]] as const) {
+        if (points <= teamPoints || !userIn(x, tid) || (teamId && tid !== teamId)) continue;
+        findings.push({ team: tid, severity: capSeverity(x), rule: "Team points cap", text: `scored ${points} in ${label(x.id)}${against}; limit ${teamPoints}${unsureOwners(x)}` });
       }
     }
   }
@@ -598,6 +593,10 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
     `${games.length} played game${games.length === 1 ? "" : "s"} checked for per-game rules; ${simmed} simmed game${simmed === 1 ? "" : "s"} left out of those but counted in season totals${g.includePlayoffs ? "" : " (regular season only)"}.`,
   ];
   if (unknown) notes.push(`${unknown} game${unknown === 1 ? "'s" : "s'"} sim status was never seen by a sync, so ${unknown === 1 ? "it's" : "they're"} counted as user games and marked "sim?".`);
+  if (vsCpu && (playerCaps.length || teamPoints != null)) {
+    const unsure = inScope.filter((x) => x.simmed == null && oneUser(x)).length;
+    notes.push(`Stat limits against the CPU: ${capGames.size} played game${capGames.size === 1 ? "" : "s"} checked${unsure ? `; ${unsure} left out because it isn't known whether ${unsure === 1 ? "it was" : "they were"} played or simmed` : ""}.`);
+  }
   if (d.lineTeamFix?.fixed) notes.push(`${d.lineTeamFix.fixed} stat lines EA had moved to a player's new team were put back on the team he played for${d.lineTeamFix.unresolved ? ` (${d.lineTeamFix.unresolved} couldn't be placed)` : ""}.`);
   if (!regDone && (g.seasonCatch.on || g.tdSplit.on)) notes.push("Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers.");
   if (pad.lateLead.on) notes.push("Late-lead aggression is turned on but isn't checked: the league data has no play-by-play.");
@@ -643,7 +642,9 @@ export function describeRules(r: LeagueRules, kind: AuditResult["kind"]): string
     if (g.playCall.on) out.push(`In a game, neither pass plays (attempts + sacks) nor runs over ${pct(g.playCall.share)}.`);
     if (pad.blowout.on) out.push(`A user wins by at most ${pad.blowout.margin}.`);
     const caps = (Object.entries(pad.playerCaps.caps) as [CapStat, number][]).map(([k, v]) => `${v} ${CAP_STATS[k].label}`);
-    if (pad.playerCaps.on && caps.length) out.push(`Per player in a game, at most: ${caps.join(", ")}.`);
+    const where = pad.playerCaps.scope === "vsCpuPlayed" ? "a user playing the CPU (played games only)" : "a game";
+    if (pad.playerCaps.on && caps.length) out.push(`Per player in ${where}, at most: ${caps.join(", ")}.`);
+    if (pad.playerCaps.on && pad.playerCaps.teamPoints != null) out.push(`A team in ${where} scores at most ${pad.playerCaps.teamPoints}.`);
     if (pad.lateLead.on) out.push(`Late-lead aggression with a ${pad.lateLead.lead}+ point lead (not checked automatically).`);
     if (pad.text.trim()) out.push(clipped(`Also (not checked): ${pad.text.trim()}`, 300));
   } else {
@@ -660,7 +661,8 @@ export function describeRules(r: LeagueRules, kind: AuditResult["kind"]): string
       if (p.longSnapper.on) out.push("A rookie TE or OL can move to LS with Long Snapper School.");
     }
     if (r.roster.on) out.push(`User teams: an active roster of ${r.roster.size} (IR counts, practice squad doesn't), regular season and playoffs.`);
-    if (r.cap.on) out.push(`User teams: cap space at least ${money(r.cap.min)}.`);
+    if (r.cap.on) out.push(`User teams: cap space at least ${money(r.cap.min)}${r.cap.window.from === "regular" ? ", from the first regular-season game until the offseason" : ""}.`);
+    out.push(...describeLogRules(r));
   }
   return out.length ? out : ["No rules are turned on for this audit."];
 }

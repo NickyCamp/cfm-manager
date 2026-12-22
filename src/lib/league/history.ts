@@ -43,7 +43,11 @@ export type TxEvent = {
   src?: "ncl-site";
 };
 
-export type LeagueHistory = { version: 1; trackedSince: string; events: TxEvent[] };
+/** A player whose name changed between two syncs (added 2026-12-22 for the rule audits). Kept beside the
+ *  events, so the Transactions tab and posts don't see it. */
+export type Rename = { id: string; at: string; wk: TxWeek; p: number; from: string; to: string };
+
+export type LeagueHistory = { version: 1; trackedSince: string; events: TxEvent[]; renames?: Rename[] };
 
 /** One synced trade = its players' events from the same sync between the same two teams; this is its id. */
 export const tradeKey = (e: Pick<TxEvent, "at" | "from" | "to">) => `${e.at}:${[e.from || 0, e.to || 0].sort((a, b) => a - b).join("-")}`;
@@ -153,6 +157,22 @@ export function diffLeague(prev: LeagueData | null, next: LeagueData, at: string
   for (const o of before.values()) {
     if (seen.has(o.id) || !o.team) continue;
     ev("retired", o, { from: o.team, to: 0, before: toC(o.contract) });
+  }
+  return out;
+}
+
+/** Players whose first or last name changed between two builds. Matched by id and the same birthday (else
+ *  college), so an id EA hands to someone new isn't read as a rename. */
+export function diffNames(prev: LeagueData | null, next: LeagueData, at: string): Rename[] {
+  if (!prev || prev.pulledAt === next.pulledAt) return [];
+  const before = new Map(prev.players.filter((p) => !p.gone).map((p) => [p.id, p]));
+  const out: Rename[] = [];
+  for (const p of next.players) {
+    const o = before.get(p.id);
+    if (!o || p.gone || (o.first === p.first && o.last === p.last)) continue;
+    const same = o.born && p.born ? o.born === p.born : o.college === p.college && o.height === p.height;
+    if (!same || p.yearsPro < o.yearsPro) continue;
+    out.push({ id: `${at}:name:${p.id}`, at, wk: weekOf(next), p: p.id, from: `${o.first} ${o.last}`, to: `${p.first} ${p.last}` });
   }
   return out;
 }

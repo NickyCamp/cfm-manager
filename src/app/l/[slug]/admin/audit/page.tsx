@@ -9,7 +9,9 @@ import {
   unknownAbilityNames, type AuditResult, type Finding,
 } from "@/lib/league/audit";
 import { approvalsOf, editorRules, rulesFrom, unreadableRules } from "@/lib/league/rules";
-import { hasLongSnapperMoves, longSnapperPlayers } from "@/lib/league/longSnapper";
+import type { TradePicks } from "@/lib/league/history";
+import type { PickMove } from "@/lib/league/picks";
+import { hasLongSnapperMoves, hasRenames, longSnapperPlayers, rookieNamePlayers } from "@/lib/league/longSnapper";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import abilitiesData from "@/lib/league/abilities-data.json";
 import { AuditRulesForm } from "@/components/league/AuditRulesForm";
@@ -36,6 +38,7 @@ export default async function AuditPage({ params }: Props) {
   const { rules: doc, note } = rulesFrom(lg.settings);
   const rules = editorRules(doc);
   const longSnapper = hasLongSnapperMoves(h) ? await longSnapperPlayers(supabaseAdmin(), lg.id) : null;
+  const rookieName = hasRenames(h) ? await rookieNamePlayers(supabaseAdmin(), lg.id) : null;
   const base = Object.values((abilitiesData as { abilities: Record<string, { title: string }> }).abilities).map((a) => a.title);
   const titles = knownAbilityTitles(d, base);
   const unknown = unknownAbilityNames(rules.abilities, titles);
@@ -43,7 +46,10 @@ export default async function AuditPage({ params }: Props) {
   const results: [string, string, AuditResult][] = [
     ["abilities", "Abilities", auditAbilities(d, doc)],
     ["games", "Games", auditGames(d, doc)],
-    ["players", "Players", auditPlayers(d, h, doc, undefined, { longSnapper, approvals: approvalsOf(lg.settings) })],
+    ["players", "Players", auditPlayers(d, h, doc, undefined, {
+      longSnapper, rookieName, approvals: approvalsOf(lg.settings),
+      tradePicks: lg.settings?.tradePicks as TradePicks | undefined, pickMoves: lg.settings?.pickMoves as PickMove[] | undefined,
+    })],
   ];
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   // who approved: ids are saved, names are looked up for this (commissioner only) page
@@ -73,7 +79,8 @@ export default async function AuditPage({ params }: Props) {
         {results.map(([k, label, r]) => {
           const main = r.findings.filter((f) => f.severity === "violation" || f.severity === "watch");
           const approval = r.findings.filter((f) => f.severity === "approval");
-          const review = r.findings.filter((f) => f.severity === "review");
+          const review = r.findings.filter((f) => f.severity === "review" && !f.once);
+          const moves = r.findings.filter((f) => f.once);
           return (
             <section className="panel" id={k} key={k}>
               <h3>{label} <span className="muted small">{r.checked}</span></h3>
@@ -93,6 +100,12 @@ export default async function AuditPage({ params }: Props) {
                 <>
                   <h4>🔎 To review <span className="muted small">the data can&apos;t settle these, so an admin checks them</span></h4>
                   <TeamFindings findings={review} teams={teams} slug={slug} />
+                </>
+              )}
+              {moves.length > 0 && (
+                <>
+                  <h4>🧾 This week&apos;s transactions <span className="muted small">listed only in the week the site first saw them; an admin checks</span></h4>
+                  <TeamFindings findings={moves} teams={teams} slug={slug} />
                 </>
               )}
               {r.approved && (

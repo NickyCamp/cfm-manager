@@ -303,7 +303,7 @@ export function mergeHistory(prev: LeagueData | null, next: LeagueData): LeagueD
   const games = new Map(prev.games.map((g) => [g.id, g]));
   for (const g of next.games) {
     const old = games.get(g.id);
-    games.set(g.id, { ...g, simmed: g.simmed ?? old?.simmed ?? null });
+    games.set(g.id, { ...g, simmed: g.simmed ?? old?.simmed ?? null, ...(old?.hadUser ? { hadUser: old.hadUser } : {}) });
   }
   // A traded player's earlier weeks come back under his new team's games (lineTeams.ts).
   const kept = dropCopiedLines([...lines.values()], [...games.values()]);
@@ -318,6 +318,20 @@ export function mergeHistory(prev: LeagueData | null, next: LeagueData): LeagueD
     lines: kept,
     teamGames: [...teamGames.values()],
   };
+}
+
+/**
+ * Records, on each game the last sync had as unplayed and this one has as final, which sides had a user:
+ * teams change hands, so today's owners can't say whether an old game was against the CPU (audit.ts).
+ * Games already final before this was kept, and a league's first sync of a season, get no record.
+ */
+export function recordGameUsers(prev: LeagueData | null, data: LeagueData): void {
+  if (!prev || prev.season.year !== data.season.year) return;
+  const unplayed = new Set(prev.games.filter((g) => !g.final).map((g) => g.id));
+  const user = new Map(data.teams.map((t) => [t.id, Boolean(t.user)]));
+  for (const g of data.games) {
+    if (g.final && !g.hadUser && g.home && g.away && unplayed.has(g.id)) g.hadUser = { home: Boolean(user.get(g.home)), away: Boolean(user.get(g.away)) };
+  }
 }
 
 /**
