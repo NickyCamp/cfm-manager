@@ -15,11 +15,13 @@ export type Row = Record<string, unknown>;
 
 // ---------- the database ----------
 
-export function fakeClient(o: { missing?: boolean; broken?: boolean } = {}) {
+/** `bucket`: what a user can have one row in (the season, for activity_payouts). */
+export function fakeClient(o: { missing?: boolean; broken?: boolean; bucket?: (r: Row) => string } = {}) {
+  const bucket = o.bucket ?? ((r: Row) => String(r.season));
   const rows: Row[] = [];
   let ids = 0;
   const failure = o.missing ? { code: "PGRST205", message: "no table" } : o.broken ? { code: "57014", message: "timeout" } : null;
-  const clashes = (row: Row, others: Row[]) => row.status !== "superseded" && others.some((r) => r !== row && r.status !== "superseded" && r.league_id === row.league_id && r.season === row.season
+  const clashes = (row: Row, others: Row[]) => row.status !== "superseded" && others.some((r) => r !== row && r.status !== "superseded" && r.league_id === row.league_id && bucket(r) === bucket(row)
     && (r.user_key === row.user_key || (row.discord_user_id != null && r.discord_user_id === row.discord_user_id)));
   const from = () => {
     const tests: ((r: Row) => boolean)[] = [];

@@ -20,13 +20,39 @@ export type PayoutDb = {
 };
 
 /** By code alone: a failed or refused read must never look like "nothing has been paid". */
-const noTable = (e: { code?: string }) => e.code === "42P01" || e.code === "PGRST205";
+export const noTable = (e: { code?: string }) => e.code === "42P01" || e.code === "PGRST205";
 const taken = (e: { code?: string }) => e.code === "23505";
 const num = (x: unknown) => (x == null ? null : Number(x));
+
+/** A payment table's two writes: a new row, and a change that applies only while the row still looks as expected. */
+export function claimWrites(client: () => SupabaseClient, table: string, failed: (what: string, message: string) => void) {
+  return {
+    async insert(leagueId: string, row: object): Promise<{ ok: true; id: string } | { ok: false; taken: boolean }> {
+      const { data, error } = await client().from(table).insert({ league_id: leagueId, ...row }).select("id").single();
+      if (error || !data) {
+        if (error && !taken(error)) failed("couldn't claim one", error.message);
+        return { ok: false, taken: Boolean(error && taken(error)) };
+      }
+      return { ok: true, id: String((data as { id: unknown }).id) };
+    },
+    async update(leagueId: string, id: string, match: Match, patch: object): Promise<{ ok: true; changed: boolean } | { ok: false; taken: boolean }> {
+      let q = client().from(table).update(patch as Record<string, unknown>).eq("league_id", leagueId).eq("id", id).eq("status", match.status);
+      if (match.amount !== undefined) q = q.eq("amount", match.amount);
+      if (match.claim !== undefined) q = match.claim === null ? q.is("claim", null) : q.eq("claim", match.claim);
+      const { data, error } = await q.select("id");
+      if (error) {
+        if (!taken(error)) failed("couldn't save one", error.message);
+        return { ok: false, taken: taken(error) };
+      }
+      return { ok: true, changed: Boolean(data?.length) };
+    },
+  };
+}
 
 export function payoutDb(client: () => SupabaseClient = supabaseAdmin): PayoutDb {
   const failed = (what: string, message: string) => console.error(`activity payouts: ${what}: ${message}`);
   return {
+    ...claimWrites(client, TABLE, failed),
     async list(leagueId, season) {
       const rows: PayoutRecord[] = [];
       for (let from = 0; ; from += 1000) {
@@ -41,25 +67,6 @@ export function payoutDb(client: () => SupabaseClient = supabaseAdmin): PayoutDb
         }
         if ((data || []).length < 1000) return { ok: true, rows };
       }
-    },
-    async insert(leagueId, row) {
-      const { data, error } = await client().from(TABLE).insert({ league_id: leagueId, ...row }).select("id").single();
-      if (error || !data) {
-        if (error && !taken(error)) failed("couldn't claim one", error.message);
-        return { ok: false, taken: Boolean(error && taken(error)) };
-      }
-      return { ok: true, id: String((data as { id: unknown }).id) };
-    },
-    async update(leagueId, id, match, patch) {
-      let q = client().from(TABLE).update(patch).eq("league_id", leagueId).eq("id", id).eq("status", match.status);
-      if (match.amount !== undefined) q = q.eq("amount", match.amount);
-      if (match.claim !== undefined) q = match.claim === null ? q.is("claim", null) : q.eq("claim", match.claim);
-      const { data, error } = await q.select("id");
-      if (error) {
-        if (!taken(error)) failed("couldn't save one", error.message);
-        return { ok: false, taken: taken(error) };
-      }
-      return { ok: true, changed: Boolean(data?.length) };
     },
   };
 }

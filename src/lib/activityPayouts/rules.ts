@@ -130,7 +130,7 @@ export type PayoutRecord = {
 
 /** How long a 'paying' row with no answer is left alone before an admin may mark it (UnbelievaBoat is given 10 s). */
 export const STUCK_MS = 2 * 60_000;
-export const isStuck = (r: PayoutRecord, now: number) => r.status === "paying" && (Boolean(r.error) || !r.claimed_at || now - Date.parse(r.claimed_at) > STUCK_MS);
+export const isStuck = (r: Pick<PayoutRecord, "status" | "error" | "claimed_at">, now: number) => r.status === "paying" && (Boolean(r.error) || !r.claimed_at || now - Date.parse(r.claimed_at) > STUCK_MS);
 
 /** "left": on no team in EA's data (they left, or renamed) or marked as left, and nothing was sent to them. */
 export type RowStatus = "projected" | "unpaid" | "nothing" | "unlinked" | "paying" | "paid" | "failed" | "unknown" | "left";
@@ -161,7 +161,7 @@ export type PayoutRow = {
 };
 
 /** The records that belong to a user: by Discord account, or by any activity name or EA account they share. */
-export function recordsOf(u: PayUser, records: PayoutRecord[]): PayoutRecord[] {
+export function recordsOf<R extends Pick<PayoutRecord, "discord_user_id" | "user_key" | "aliases">>(u: PayUser, records: R[]): R[] {
   const mine = new Set([...u.keys, ...u.tags]);
   return records.filter((r) => (u.account && r.discord_user_id === u.account.discordId) || mine.has(r.user_key) || r.aliases.some((a) => mine.has(a)));
 }

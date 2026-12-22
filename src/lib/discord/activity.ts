@@ -20,7 +20,8 @@
 // State: leagues.settings.activity (see ActivityState). Runs after every sync (the worker calls
 // POST /api/leagues/<slug>/discord/activity), from /activitychannels, and after /set.
 import { getLeagueData, forgetLeagueData } from "@/lib/league/load";
-import { weekTitle } from "@/lib/league/derive";
+import { REG_SEASON_LAST_WEEK, weekTitle } from "@/lib/league/derive";
+import { dueAdvance, isEarly, scheduleOf, type AdvanceSchedule } from "@/lib/activityPayouts/schedule";
 import type { Game, LeagueData, Team } from "@/lib/league/types";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { BRAND, type Embed } from "./api";
@@ -58,6 +59,13 @@ export type ActivityState = {
    *  gamertag (lowercase), year → user key → gamertag. leftLeague: users who are out, whatever EA shows: year → user keys. */
   stillHere?: Record<string, Record<string, string>>;
   leftLeague?: Record<string, string[]>;
+  /** When each new week was first seen, for the early advance bonus (noteAdvance). */
+  advances?: Advances;
+  /** A finished season's regular season weeks, for the weekly bonuses (its games aren't kept): year → week → [user games,
+   *  forced or simmed, unknown]. */
+  weekGames?: Record<string, Record<string, [number, number, number]>>;
+  /** A commissioner's answer on a flagged early advance: "year:week". */
+  earlyDecisions?: Record<string, "confirmed" | "rejected">;
   /** Channel lock version: 2 = the bot and the "admin" role can post. */
   lock?: number;
   seasonChannelId?: string;
@@ -551,10 +559,91 @@ async function postCharts(lg: LinkedLeague, st: ActivityState, d: LeagueData): P
   }
 }
 
+// ---------- weekly bonuses: what each week was (Admin -> Activity; src/lib/activityPayouts/bonusRules.ts) ----------
+
+/** week: the week the last run's data showed ("year:stage:week"), and pulledAt: when that data was pulled. seen: every week entered
+ *  since recording began. at: the first sync that showed it. after: the last sync that still showed the week before. due: the
+ *  scheduled advance the week before should have ended on (only between regular season weeks, with a schedule set). */
+export type Advances = { week: string; pulledAt: string; seen: Record<string, { at: string; after: string; due?: string }> };
+
+const isRegular = (stage: number, week: number) => stage === 1 && week >= 0 && week <= REG_SEASON_LAST_WEEK;
+
+/** Notes the first sync to show each new week, going by when its data was pulled. Changes `st.advances` only. */
+export function noteAdvance(st: ActivityState, d: LeagueData, schedule: AdvanceSchedule | null): void {
+  const at = d.pulledAt, key = `${d.season.year}:${d.season.stage}:${d.season.week}`;
+  if (!Date.parse(at)) return;
+  const a = st.advances;
+  // the first look says which week it is, not when it started
+  if (!a) { st.advances = { week: key, pulledAt: at, seen: {} }; return; }
+  if (Date.parse(at) <= Date.parse(a.pulledAt)) return; // the same pull, or an old copy
+  if (key !== a.week && !a.seen[key]) {
+    const [year, stage, week] = a.week.split(":").map(Number);
+    const ended = a.seen[a.week];
+    // measured only when the week that ended is one regular season week, seen from its start to its end
+    // an early flag a commissioner rejected wasn't early, so it used up no scheduled advance
+    const due = schedule && ended && isRegular(stage, week) && key === `${year}:1:${week + 1}`
+      ? dueAdvance(schedule, ended.after, st.earlyDecisions?.[`${year}:${week - 1}`] === "rejected" ? undefined : ended) : undefined;
+    a.seen[key] = { at, after: a.pulledAt, ...(due ? { due } : {}) };
+  }
+  a.week = key;
+  a.pulledAt = at;
+}
+
+/** A regular season week that ended at least a day ahead of the schedule. week: 0-based. at: the first sync that showed the next one. */
+export type EarlyWeek = { week: number; at: string; due: string; decision: "confirmed" | "rejected" | null };
+export function earlyWeeks(st: ActivityState, year: number): EarlyWeek[] {
+  const out: EarlyWeek[] = [];
+  for (let week = 0; week <= REG_SEASON_LAST_WEEK; week++) {
+    const next = st.advances?.seen[`${year}:1:${week + 1}`];
+    if (next?.due && isEarly(next.at, next.due)) out.push({ week, at: next.at, due: next.due, decision: st.earlyDecisions?.[`${year}:${week}`] ?? null });
+  }
+  return out;
+}
+
+export function decideEarly(st: ActivityState, year: number, week: number, decision: "confirmed" | "rejected"): void {
+  (st.earlyDecisions ||= {})[`${year}:${week}`] = decision;
+}
+
+/** One wrapped-up regular season week's user games. spoiled: not played by their users (forced, missed, disconnect, or a side a
+ *  commissioner marked missed). unknown: the tracker couldn't tell. */
+export type WeekResult = { week: number; games: number; spoiled: number; unknown: number };
+
+export function weekResults(st: ActivityState, year: number): WeekResult[] {
+  const sorted = (rows: WeekResult[]) => rows.sort((a, b) => a.week - b.week);
+  if (year !== st.season || st.history?.[String(year)]) {
+    return sorted(Object.entries(st.weekGames?.[String(year)] || {}).map(([w, [games, spoiled, unknown]]) => ({ week: Number(w), games, spoiled, unknown })));
+  }
+  const out: WeekResult[] = [];
+  for (const wk of st.wrapped) {
+    const [stage, week] = wk.split(":").map(Number);
+    if (!isRegular(stage, week)) continue;
+    // a game with no user side left (both CPU) isn't a user game
+    const games = Object.values(st.games).filter((r) => r.wk === wk && Object.keys(r.by).length);
+    if (!games.length) continue;
+    out.push({
+      week, games: games.length, unknown: games.filter((r) => r.how === "unknown").length,
+      spoiled: games.filter((r) => r.how !== "unknown" && (r.how !== "played" || Object.values(r.by).some((x) => x.s === "M"))).length,
+    });
+  }
+  return sorted(out);
+}
+
+/** The EA user on each team right now, with the name the tracker knows them by. */
+export function teamUsersNow(st: ActivityState, d: LeagueData): { ea: string; team: string; name: string }[] {
+  const wk = wkOf(d.season.stage, d.season.week);
+  return d.teams.flatMap((t) => {
+    const ea = (t.user || "").trim();
+    return ea ? [{ ea, team: t.abbr, name: personOf(st, d, t.id, ea, wk).name }] : [];
+  });
+}
+
 /** The work for one run: new played games, wrap-ups for finished weeks, the totals. */
 async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, redraw = false): Promise<string> {
   const notes: string[] = [];
   noteOwners(st, d);
+  // for the early advance bonus only: never in the way of the tracker
+  try { noteAdvance(st, d, scheduleOf(lg.settings)); }
+  catch (e) { console.error("activity: the advance time wasn't noted", lg.slug, (e as Error).message); }
   // a new season: keep last season's totals, start over
   if (st.season !== d.season.year) {
     if (keepSeason(st, d)) {
@@ -782,6 +871,8 @@ export function keepSeason(st: ActivityState, d: LeagueData): boolean {
   if (!last.length) return false;
   const year = String(st.season);
   // worked out first: it reads the season's games, which only count while the season isn't in history
+  const weeks = weekResults(st, st.season);
+  if (weeks.length) st.weekGames = { ...(st.weekGames || {}), [year]: Object.fromEntries(weeks.map((w) => [String(w.week), [w.games, w.spoiled, w.unknown] as [number, number, number]])) };
   const tags = Object.fromEntries(last.filter(([u]) => u.startsWith("name:")).map(([u]) => [u, seasonAccounts(st, d, st.season, u)]));
   st.historyTags = { ...(st.historyTags || {}), [year]: tags };
   st.historyTeams = { ...(st.historyTeams || {}), [year]: Object.fromEntries(last.map(([u, e]) => [u, [...e.teams]])) };
