@@ -15,10 +15,12 @@
 // A clean refusal (4xx) before anything moved gives the claim back (cancelling -> pending). Anything other than a CONFIRMED exactly-one-more
 // (a timeout, a server error, an inventory that can't be read back or doesn't read exactly one more) keeps the claim, flags the row for an
 // admin, and is NEVER retried by itself.
+// An item an admin added is held on the site (siteHeld.ts): cancelling its use is all it takes to give it back, so nothing is added in
+// UnbelievaBoat; the row is claimed and marked cancelled.
 // A use that was ever flagged (its review note is set, even after "Mark resolved") is never cancelled from here: nobody can say what happened to
 // the member's inventory, so the admin gives the item back by hand. It can still be marked Applied.
 import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
-import { byKey } from "./catalogDoc/lookup";
+import { byKey, isSiteKey, itemLabel } from "./catalogDoc/lookup";
 import type { Catalog } from "./catalogDoc/types";
 import { storeItemFor } from "./catalog";
 import { StoreUnavailable, isRequestId, oneAtATime, type StoreDb } from "./actions";
@@ -175,10 +177,12 @@ async function cancelLocked(deps: QueueDeps, rid: string, messageId: string, mem
     const no = notActionable(row) ?? noCancel(row);
     if (no) return no;
     const catalog = deps.catalog ?? DEFAULT_CATALOG;
+    const onSite = isSiteKey(row!.itemKey);
     const item = byKey(catalog, row!.itemKey);
-    if (!item || item.holding !== "ub") return fail("bad", "That item isn't in the catalog, so it can't be given back from here. Give it back by hand, then mark the use Applied.");
+    if (!onSite && (!item || item.holding !== "ub")) return fail("bad", "That item isn't in the catalog, so it can't be given back from here. Give it back by hand, then mark the use Applied.");
     // anything else of the member's waiting for an admin means their inventory may not be what we expect: stop before anything moves
     if (await db.blocked(member)) return fail("blocked", "That member has another request waiting for an admin. Settle it first (the Needs an admin list), then cancel this use.");
+    if (onSite || !item) return await cancelSite(deps, row!, messageId, rid, member, by, reason, itemLabel(catalog, row!.itemKey, row!.rawName));
 
     // reads: which UnbelievaBoat item this is and how many the member holds. Nothing is claimed yet, so a failure here changes nothing.
     let ubItemId: string, ubName: string, had: number;
@@ -237,4 +241,27 @@ async function cancelLocked(deps: QueueDeps, rid: string, messageId: string, mem
   } catch (e) {
     return unavailable(e);
   }
+}
+
+/** Cancel of a use of an item held on the site: the cancelled use no longer counts against what the member bought, so nothing has to move.
+ *  Claimed and then finished, so two admins can't both do it and the flagged and verify columns behave as for any cancel. */
+async function cancelSite(deps: QueueDeps, row: QueueRow, messageId: string, rid: string, member: string, by: string, reason: string, label: string): Promise<QueueOk | QueueFail> {
+  const { db } = deps;
+  const claim = await db.claimCancel(messageId, `${CANCEL_IN_PROGRESS_NOTE} (${by}), cancel started ${deps.now().toISOString()}`);
+  if (claim === "not_ready") return fail("not_ready", CANCEL_OFF);
+  if (claim === "taken") {
+    const now = await reread(deps, messageId);
+    return notActionable(now) ?? noCancel(now) ?? fail("handled", "That use was just handled. Reload the page.", now ?? undefined);
+  }
+  deps.log?.(`store queue: cancelling use ${rid} for ${member} by ${by}: ${row.itemKey} (${label}), held on the site`);
+  const at = deps.now().toISOString();
+  const note = reason ? `cancelled: ${reason}` : "cancelled";
+  if (await db.finishCancel(messageId, by, at, note).catch(() => false)) return { ok: true, outcome: "cancelled", row: { ...row, status: "cancelled", needsReview: false, reviewNote: note, appliedBy: by, appliedAt: at } };
+  // nothing moved anywhere, so the claim can simply be given back
+  if (await db.releaseCancel(messageId).catch(() => false)) return fail("unavailable", "That use couldn't be cancelled just now. Try again in a minute.");
+  const why = `the use couldn't be marked cancelled (${label} is held on the site)`;
+  const marked = await db.flagCancel(messageId, `cancel (request ${rid}): ${why}`).catch(() => false);
+  deps.log?.(`store queue: NEEDS AN ADMIN, cancel of use ${rid}: ${why}${marked ? "" : " (the row couldn't be marked; this log line is the only flag)"}`);
+  try { deps.flagged?.({ kind: "cancel", discordId: member, requestId: rid, note: why }); } catch { /* telling the admins must not change the result */ }
+  return { ok: false, code: "unconfirmed", needsAdmin: true, error: `The use couldn't be marked cancelled. This needs an admin: don't try again. It is on the admin Store page's "Needs an admin" list under request id ${rid}.` };
 }

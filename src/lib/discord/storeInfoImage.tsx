@@ -36,6 +36,8 @@ function frame(o: { title: string; leagueName: string; badge?: string; height: n
 const section = (label: string, h = 44) => flex({ height: h, padding: `0 ${PAD}px`, alignItems: "center", backgroundColor: PANEL, borderBottom: `1px solid ${LINE}`, fontSize: 24, fontWeight: 800, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }, label);
 
 // ---------- the catalog ----------
+/** Rows have a fixed height, so a league's own long name or description is cut to one line. */
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 const CAT_ROW = 74, CAT_COL = 44;
 const C_PRICE = 130, C_LIMIT = 286;
 
@@ -53,8 +55,8 @@ function catalog(info: StoreInfo, leagueName: string): { node: ReactElement; hei
           {g.items.map((it) => (
             <div key={it.key} style={{ display: "flex", height: CAT_ROW, padding: `0 ${PAD}px`, alignItems: "center", borderBottom: `1px solid ${LINE}` }}>
               <div style={{ display: "flex", flex: 1, flexDirection: "column", overflow: "hidden" }}>
-                <span style={{ fontSize: 32, fontWeight: 800, lineHeight: 1.1 }}>{it.label}</span>
-                <span style={{ fontSize: 23, fontWeight: 600, color: SOFT, lineHeight: 1.15 }}>{it.effect}</span>
+                <span style={{ fontSize: 32, fontWeight: 800, lineHeight: 1.1 }}>{clip(it.label, 34)}</span>
+                <span style={{ fontSize: 23, fontWeight: 600, color: SOFT, lineHeight: 1.15 }}>{clip(it.effect, 54)}</span>
               </div>
               <div style={{ display: "flex", width: C_PRICE, justifyContent: "flex-end", fontSize: 32, fontWeight: 800 }}>{num(it.price)}</div>
               <div style={{ display: "flex", width: C_LIMIT, flexDirection: "column", paddingLeft: 28, overflow: "hidden" }}>
@@ -86,7 +88,7 @@ function ota(info: StoreInfo, leagueName: string): { node: ReactElement; height:
       {flex({ height: 44, padding: `0 ${PAD}px`, alignItems: "center", borderBottom: `2px solid ${LINE}` }, [th(W_ITEM, "OTA"), th(W_PRICE, "Price", true), th(W_PTS, "Points", true), th(W_PER, "Per rating", true), flex({ flex: 1, paddingLeft: 28 }, th(undefined, "Who"))])}
       {info.ota.map((o) => (
         <div key={o.key} style={{ display: "flex", height: O_ROW, padding: `0 ${PAD}px`, alignItems: "center", borderBottom: `1px solid ${LINE}` }}>
-          <div style={{ display: "flex", width: W_ITEM, fontSize: 32, fontWeight: 800 }}>{o.label}</div>
+          <div style={{ display: "flex", width: W_ITEM, fontSize: o.label.length > 15 ? 24 : 32, lineHeight: 1.1, fontWeight: 800 }}>{clip(o.label, 34)}</div>
           <div style={{ display: "flex", width: W_PRICE, justifyContent: "flex-end", fontSize: 30, fontWeight: 800 }}>{num(o.price)}</div>
           <div style={{ display: "flex", width: W_PTS, justifyContent: "flex-end", fontSize: 30, fontWeight: 800 }}>{o.points}</div>
           <div style={{ display: "flex", width: W_PER, justifyContent: "flex-end", fontSize: 30, fontWeight: 800, color: o.perRating == null ? SOFT : INK }}>{o.perRating == null ? "No cap" : `+${o.perRating}`}</div>

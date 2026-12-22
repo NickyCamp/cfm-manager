@@ -71,7 +71,7 @@ export function footerLines(r: Report, max = 150): { text: string; color: string
   return out;
 }
 
-/** The chart's columns, group by group: every item of the store, plus a deleted or site-held one only when this season has some of it. */
+/** The chart's columns, group by group: every built-in item, plus a deleted one or one a league added only when this season has some of it. */
 export function chartColumns(r: Report, catalog: Catalog = DEFAULT_CATALOG): CatalogItem[] {
   const counted = (key: string) => r.rows.some((x) => x.counts[key] || x.used?.[key] || x.held?.[key]);
   const shown = orderedItems(catalog).filter((i) => (!i.archived && i.holding === "ub") || counted(i.key));
@@ -134,7 +134,7 @@ export async function renderStoreChart(o: StoreChartInput): Promise<ImageRespons
         <div style={{ width: W_BADGE, display: "flex" }} />
         <div style={{ width: W_NAME, display: "flex", fontSize: 18, fontWeight: 700, color: SOFT, textTransform: "uppercase" }}>Member</div>
         <div style={{ width: W_TEAM, display: "flex", justifyContent: "center", fontSize: 18, fontWeight: 700, color: SOFT, textTransform: "uppercase" }}>Team</div>
-        {cols.map((c) => <div key={c.key} style={{ width: COL, display: "flex", justifyContent: "center", textAlign: "center", padding: "0 3px", fontSize: 16, lineHeight: 1.05, fontWeight: 700, color: SOFT, textTransform: "uppercase" }}>{c.label}</div>)}
+        {cols.map((c) => <div key={c.key} style={{ width: COL, display: "flex", justifyContent: "center", textAlign: "center", padding: "0 3px", fontSize: 16, lineHeight: 1.05, fontWeight: 700, color: SOFT, textTransform: "uppercase" }}>{c.label.length > 24 ? `${c.label.slice(0, 23)}…` : c.label}</div>)}
         <div style={{ width: W_OTHER, display: "flex", justifyContent: "center", fontSize: 16, fontWeight: 700, color: SOFT, textTransform: "uppercase" }}>Other</div>
         <div style={{ width: W_TICKETS, display: "flex", justifyContent: "center", textAlign: "center", fontSize: 16, lineHeight: 1.05, fontWeight: 700, color: SOFT, textTransform: "uppercase" }}>Tickets spent</div>
       </div>

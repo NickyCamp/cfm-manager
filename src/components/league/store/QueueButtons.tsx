@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
 import { post } from "./StoreClient";
 
-export function QueueButtons({ slug, requestId, item, cancelReady, canCancel = true, grant = false }: { slug: string; requestId: string; item: string; cancelReady: boolean; /** false: the use was flagged at some point, so it can't be cancelled here */ canCancel?: boolean; /** A redeemed item's use (the Redemptions queue): cancelling frees the item, nothing is in UnbelievaBoat. */ grant?: boolean }) {
+export function QueueButtons({ slug, requestId, item, cancelReady, canCancel = true, grant = false, onSite = false }: { slug: string; requestId: string; item: string; cancelReady: boolean; /** false: the use was flagged at some point, so it can't be cancelled here */ canCancel?: boolean; /** A redeemed item's use (the Redemptions queue): cancelling frees the item, nothing is in UnbelievaBoat. */ grant?: boolean; /** A store item an admin added, held on this site: nothing is in UnbelievaBoat either. */ onSite?: boolean }) {
   const router = useRouter();
   const [mode, setMode] = useState<"none" | "apply" | "cancel">("none");
   const [reason, setReason] = useState("");
@@ -41,7 +41,7 @@ export function QueueButtons({ slug, requestId, item, cancelReady, canCancel = t
         ? <p className="small" style={{ margin: 0 }}>Mark this {item} as done in Madden?</p>
         : (
           <>
-            <label className="small" htmlFor={`qc-${requestId}`}>{grant ? `Cancel this use so the member can use the ${item} again.` : `Cancel this use and give the ${item} back to the member in UnbelievaBoat.`} Reason (optional):</label>
+            <label className="small" htmlFor={`qc-${requestId}`}>{grant ? `Cancel this use so the member can use the ${item} again.` : `Cancel this use and give the ${item} back to the member${onSite ? "" : " in UnbelievaBoat"}.`} Reason (optional):</label>
             <input id={`qc-${requestId}`} type="text" maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. wrong player" />
           </>
         )}

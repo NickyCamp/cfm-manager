@@ -2,6 +2,11 @@
 import { OL_POSITIONS, RATING_NAMES, normPosition } from "./codes";
 import type { Catalog, CatalogItem, CatalogLimit, DevEffect, FixedChoice, FixedEffect, LimitValue, PointsEffect } from "./types";
 
+/** What the key of an item an admin added starts with, so it never clashes with a built-in one added later. Such an item is held on this
+ *  site, not in UnbelievaBoat: the key alone says so, even when the league's catalog can't be read. */
+export const SITE_PREFIX = "c_";
+export const isSiteKey = (key: string): boolean => key.startsWith(SITE_PREFIX);
+
 export const byKey = (catalog: Catalog, key: string): CatalogItem | undefined => catalog.items.find((i) => i.key === key);
 export const orderedItems = (catalog: Catalog): CatalogItem[] => [...catalog.items].sort((a, b) => a.order - b.order);
 /** What a list of the store's items shows: everything not archived, in order. */

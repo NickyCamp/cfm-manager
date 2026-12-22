@@ -1,12 +1,12 @@
 "use client";
 // The Store tab's items: a list by group (on sale, order, delete and restore) and each item's editor, with what it does by kind.
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { OL_POSITIONS, POSITIONS, TOP_DEV, DEV_STEPS } from "@/lib/store/catalogDoc/codes";
-import { orderedItems } from "@/lib/store/catalogDoc/lookup";
+import { isSiteKey, orderedItems, SITE_PREFIX } from "@/lib/store/catalogDoc/lookup";
 import { CHOICE_KEY_MAX, ITEM_KEY_MAX, PLAYERS_MAX } from "@/lib/store/catalogDoc/parse";
 import type { Catalog, CatalogItem, DevEffect, EffectKind, FixedChoice, FixedEffect, ItemEffect, PointsEffect } from "@/lib/store/catalogDoc/types";
 import { Check, Errors, errorsOf, Field, NumberInput, Picks } from "./CatalogFields";
-import { changeItem, DEV_STEP_NAMES, effectLine, effectOfKind, inGroup, KIND_NAMES, moveItem, RATING_OPTIONS, regroup, restoreItem, without, type Problem } from "./catalogEdit";
+import { addItem, changeItem, DEV_STEP_NAMES, effectLine, effectOfKind, inGroup, KIND_NAMES, moveItem, keyTaken, newItemKey, RATING_OPTIONS, regroup, removeItem, restoreItem, without, type NewItem, type Problem } from "./catalogEdit";
 
 export type Change = (next: (c: Catalog) => Catalog) => void;
 
@@ -18,7 +18,14 @@ export function CatalogItems({ catalog, saved, change, open, toggle, problems, s
   open: Set<string>; toggle: (id: string) => void; problems: Record<string, Problem[]>; said: string; say: (text: string) => void;
 }) {
   const deleted = orderedItems(catalog).filter((i) => i.archived);
+  const drop = (item: CatalogItem, ask: string) => {
+    if (!confirm(ask)) return;
+    change((c) => removeItem(c, item.key));
+    say(`${item.label || "The item"} removed.`);
+  };
   const remove = (item: CatalogItem) => {
+    // one added and never saved can't have been bought: it just goes
+    if (isSiteKey(item.key) && !saved?.items.some((i) => i.key === item.key)) return drop(item, `Remove ${item.label || "this item"}? It hasn't been saved yet.`);
     if (!confirm(`Delete ${item.label || "this item"}? It stops being sold and listed. Members who hold one can still use it. You can restore it under Deleted.`)) return;
     change((c) => changeItem(c, item.key, { archived: true }));
     say(`${item.label} deleted. It's under Deleted until you restore it.`);
@@ -39,10 +46,10 @@ export function CatalogItems({ catalog, saved, change, open, toggle, problems, s
                 {items.map((item, n) => {
                   const shown = open.has(item.key), bad = problems[item.key];
                   return (
-                    <li key={item.key} className={bad ? "cat-entry cat-bad" : "cat-entry"}>
+                    <li key={item.key} id={`cat-item-${item.key}`} className={bad ? "cat-entry cat-bad" : "cat-entry"}>
                       <div className="cat-row">
                         <div className="cat-main">
-                          <p className="cat-name"><strong>{item.label || "No name"}</strong> <span className="cat-price">{tickets(item.price)}</span>{!item.enabled && <span className="cat-off">Off</span>}</p>
+                          <p className="cat-name"><strong>{item.label || "No name"}</strong> <span className="cat-price">{tickets(item.price)}</span>{!item.enabled && <span className="cat-off">Off</span>}{isSiteKey(item.key) && <span className="cat-added">Added by you</span>}</p>
                           {item.description && <p className="small">{item.description}</p>}
                           <p className="muted small">{effectLine(item.effect)}</p>
                         </div>
@@ -65,8 +72,12 @@ export function CatalogItems({ catalog, saved, change, open, toggle, problems, s
         );
       })}
 
-      {/* "Add item" goes here once custom items, held on the site, can be sold (phase 3). */}
-      <p className="muted small">Adding new items isn&apos;t possible yet.</p>
+      <AddItem catalog={catalog} saved={saved} add={(n) => {
+        change((c) => addItem(c, n));
+        if (!open.has(n.key)) toggle(n.key);
+        say(`${n.label.trim()} added. Set up what it does below, then Save.`);
+        requestAnimationFrame(() => document.getElementById(`cat-item-${n.key}`)?.scrollIntoView({ block: "start" }));
+      }} />
 
       {deleted.length > 0 && (
         <details className="cat-fold cat-deleted">
@@ -78,6 +89,7 @@ export function CatalogItems({ catalog, saved, change, open, toggle, problems, s
                   <div className="cat-main"><p className="cat-name"><strong>{item.label}</strong> <span className="cat-price">{tickets(item.price)}</span></p></div>
                   <div className="cat-tools">
                     <button type="button" className="btn btn-quiet" aria-label={`Restore ${item.label}`} onClick={() => { change((c) => restoreItem(c, item.key)); say(`${item.label} restored.`); }}>Restore</button>
+                    {isSiteKey(item.key) && <button type="button" className="btn btn-quiet" aria-label={`Remove ${item.label} for good`} onClick={() => drop(item, `Remove ${item.label} for good? One somebody has bought stays under Deleted.`)}>Remove</button>}
                   </div>
                 </div>
                 <Errors errors={(problems[item.key] || []).map((p) => p.text)} />
@@ -87,6 +99,65 @@ export function CatalogItems({ catalog, saved, change, open, toggle, problems, s
         </details>
       )}
     </section>
+  );
+}
+
+/** A new item's name, key, group, price and kind. The rest is set in its editor, which opens once it is added. */
+function AddItem({ catalog, saved, add }: { catalog: Catalog; saved: Catalog | null; add: (n: NewItem) => void }) {
+  const [form, setForm] = useState<{ label: string; /** The key after "c_" when typed by hand; null: made from the name. */ key: string | null; group: string; price: number; kind: EffectKind } | null>(null);
+  const [tried, setTried] = useState(false);
+  if (!form) {
+    return <p><button type="button" className="btn btn-quiet" onClick={() => { setForm({ label: "", key: null, group: catalog.groups[0]?.key ?? "", price: 1_000, kind: "manual" }); setTried(false); }}>Add item</button></p>;
+  }
+  const set = (patch: Partial<NonNullable<typeof form>>) => setForm({ ...form, ...patch });
+  // the suggested key skips the saved ones too, removed from the draft or not
+  const used = { ...catalog, items: [...catalog.items, ...(saved?.items ?? [])] };
+  const key = form.key === null ? (form.label.trim() ? newItemKey(form.label, used) : SITE_PREFIX) : SITE_PREFIX + form.key;
+  const taken = keyTaken(key, catalog, saved);
+  const group = catalog.groups.some((g) => g.key === form.group) ? form.group : catalog.groups[0]?.key ?? "";
+  const errors = {
+    label: form.label.trim() ? [] : ["Give it a name."],
+    key: key === SITE_PREFIX ? ["Give it a key."] : taken ? [taken] : [],
+    price: Number.isInteger(form.price) && form.price >= 0 ? [] : ["The price is a whole number of Tickets."],
+  };
+  const show = (e: string[]) => (tried ? e : []);
+  return (
+    <form className="cat-new" aria-labelledby="cat-new-h" noValidate onSubmit={(e) => {
+      e.preventDefault();
+      if (errors.label.length || errors.key.length || errors.price.length) { setTried(true); return; }
+      add({ key, label: form.label, group, price: form.price, kind: form.kind });
+      setForm(null);
+    }}>
+      <h4 id="cat-new-h">New item</h4>
+      <p className="muted small">Members buy it with Tickets here or with /store buy. It is held on this site, not in UnbelievaBoat.</p>
+      <div className="cat-edit">
+        <Field label="Name" errors={show(errors.label)}>{(a) => <input type="text" {...a} autoFocus maxLength={60} value={form.label} onChange={(e) => set({ label: e.target.value })} />}</Field>
+        <Field label="Item key" errors={show(errors.key)} hint={`Starts with ${SITE_PREFIX}, at most ${ITEM_KEY_MAX} characters. It can't change later: records use it.`}>
+          {(a) => (
+            <span className="cat-key">
+              <code aria-hidden="true">{SITE_PREFIX}</code>
+              <input type="text" {...a} maxLength={ITEM_KEY_MAX - SITE_PREFIX.length} autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                value={key.slice(SITE_PREFIX.length)} onChange={(e) => set({ key: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "") })} />
+            </span>
+          )}
+        </Field>
+        <Field label="Group">{(a) => (
+          <select {...a} value={group} onChange={(e) => set({ group: e.target.value })}>
+            {catalog.groups.map((g) => <option key={g.key} value={g.key}>{g.label || "Unnamed group"}</option>)}
+          </select>
+        )}</Field>
+        <Field label="Price (Tickets)" errors={show(errors.price)}>{(a) => <NumberInput {...a} min={0} value={form.price} onChange={(price) => set({ price })} />}</Field>
+        <Field label="What it does" wide>{(a) => (
+          <select {...a} value={form.kind} onChange={(e) => set({ kind: e.target.value as EffectKind })}>
+            {(Object.keys(KIND_NAMES) as EffectKind[]).map((k) => <option key={k} value={k}>{KIND_NAMES[k]}</option>)}
+          </select>
+        )}</Field>
+      </div>
+      <div className="cat-tools">
+        <button type="submit" className="btn btn-primary">Add</button>
+        <button type="button" className="btn btn-quiet" onClick={() => setForm(null)}>Cancel</button>
+      </div>
+    </form>
   );
 }
 
@@ -136,7 +207,7 @@ function ItemEditor({ item, catalog, saved, change, problems }: { item: CatalogI
           </>
         );
       })()}
-      <p className="muted small cat-wide">Item key <code>{item.key}</code> ({ITEM_KEY_MAX} characters at most; it can&apos;t change, records use it).</p>
+      <p className="muted small cat-wide">Item key <code>{item.key}</code> ({ITEM_KEY_MAX} characters at most; it can&apos;t change, records use it).{isSiteKey(item.key) ? " Held on this site, not in UnbelievaBoat." : ""}</p>
     </div>
   );
 }

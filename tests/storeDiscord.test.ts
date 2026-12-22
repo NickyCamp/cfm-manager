@@ -241,7 +241,7 @@ function fakePort(o: { check?: CheckResult | ((who: DiscordWho, u: Parameters<St
   const port: StorePort = {
     who: async (slug, id, opt) => { calls.who.push([slug, id, opt]); return o.who ?? { ok: true, who: { ...WHO, discordId: id, team: opt?.team ? WHO.team : null, players: opt?.team ? players : [] } }; },
     snapshot: async () => snapshot(o.snap),
-    held: async () => { calls.held++; return o.held === undefined ? [] : o.held; },
+    held: async () => { calls.held++; return o.held === null ? null : { items: o.held ?? [] }; },
     check: async (who, u) => { calls.check.push([who.discordId, u]); return typeof o.check === "function" ? o.check(who, u) : o.check ?? null; },
     buy: async (who, key, rid, price) => { calls.buy.push([who.discordId, key, rid, price]); return o.buy ?? { status: 200, body: { ok: true, item: "Steroid", price: 40_000, balance: 10_000 } }; },
     use: async (who, u) => { calls.use.push([who.discordId, u]); return typeof o.use === "function" ? o.use(who, u) : o.use ?? { status: 200, body: { ok: true, item: "Steroid", details: { players: [{ id: "1", name: "Alex Example", position: "QB" }] } } }; },

@@ -36,7 +36,7 @@ export default async function StorePage({ params }: Props) {
   return shell(
     <>
       <p className="muted" style={{ maxWidth: "70ch" }}>
-        Buy items with your Tickets and use them on players on your team. Tickets and items stay in UnbelievaBoat, so its own store and <code>/item use</code> keep working next to this page. An item you use here waits for an admin to apply it in Madden.
+        Buy items with your Tickets and use them on players on your team. Tickets and items stay in UnbelievaBoat, so its own store and <code>/item use</code> keep working next to this page. An item you use here waits for an admin to apply it in Madden.{page.view.rules.items.some((i) => i.holding === "site") ? " Items your league added are held on this site, not in UnbelievaBoat." : ""}
       </p>
       {redeem && (
         <p className="notice">

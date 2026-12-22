@@ -184,13 +184,13 @@ export function siteDb(leagueId: string, client: () => SupabaseClient = supabase
       for (let from = 0, page = 0; ; from += 1000, page++) {
         if (page >= 50) return unavailable("your purchases", { message: "more than 50,000 purchases" });
         const { data, error } = await db().from("store_purchases")
-          .select("message_id, item_key, qty, amount, bought_at, needs_review, review_note, refund_state, refund_request_id")
+          .select("message_id, item_key, raw_name, qty, amount, bought_at, needs_review, review_note, refund_state, refund_request_id")
           .eq("league_id", leagueId).eq("discord_user_id", discordId).like("message_id", "site:%")
           .order("bought_at", { ascending: true }).order("message_id", { ascending: true }).range(from, from + 999);
         if (error) return unavailable("your purchases", error);
         for (const r of data || []) {
           out.push({
-            messageId: String(r.message_id), itemKey: String(r.item_key), qty: Number(r.qty), amount: Number(r.amount), boughtAt: String(r.bought_at),
+            messageId: String(r.message_id), itemKey: String(r.item_key), rawName: String(r.raw_name ?? ""), qty: Number(r.qty), amount: Number(r.amount), boughtAt: String(r.bought_at),
             needsReview: Boolean(r.needs_review), reviewNote: r.review_note == null ? null : String(r.review_note),
             refundState: r.refund_state === "refunding" || r.refund_state === "refunded" ? r.refund_state : null,
             refundRequestId: r.refund_request_id == null ? null : String(r.refund_request_id),
@@ -240,7 +240,7 @@ export function resolveDb(leagueId: string, client: () => SupabaseClient = supab
         return q.maybeSingle();
       };
       // the refund columns exist only after migration 0020: without them there are no refunds to find, and a purchase is read as before
-      let res = await base(kind === "use" ? `discord_user_id, review_note, ${at}` : `discord_user_id, review_note, ${at}, amount, refund_state`);
+      let res = await base(kind === "use" ? `discord_user_id, review_note, ${at}` : `discord_user_id, review_note, ${at}, amount, refund_state, item_key`);
       if (res.error && kind !== "use" && isMissingColumn(res.error)) {
         if (kind === "refund") return null;
         res = await base(`discord_user_id, review_note, ${at}`);
@@ -249,7 +249,7 @@ export function resolveDb(leagueId: string, client: () => SupabaseClient = supab
       if (!res.data) return null;
       const r = res.data as unknown as Record<string, string | number | null>;
       const state = r.refund_state === "refunding" || r.refund_state === "refunded" ? r.refund_state : null;
-      return { discordUserId: String(r.discord_user_id), at: String(r[at]), note: r.review_note == null ? null : String(r.review_note), ...(kind === "use" ? {} : { refundState: state, amount: Number(r.amount) }) };
+      return { discordUserId: String(r.discord_user_id), at: String(r[at]), note: r.review_note == null ? null : String(r.review_note), ...(kind === "use" ? {} : { refundState: state, amount: Number(r.amount), ...(r.item_key == null ? {} : { itemKey: String(r.item_key) }) }) };
     },
     async resolve(kind, messageId, note, by, at) {
       // a use whose cancel wasn't confirmed ('cancelling', admin queue): the admin checked the member's inventory and fixed it by hand, so the use is
@@ -268,6 +268,13 @@ export function resolveDb(leagueId: string, client: () => SupabaseClient = supab
         .eq("league_id", leagueId).eq("message_id", messageId).eq("needs_review", true).select("message_id");
       if (error) return unavailable("marking the request resolved", error);
       return (data?.length ?? 0) === 0 ? "not_found" : "ok";
+    },
+    async removePurchase(messageId, note, at) {
+      const { data, error } = await client().from("store_purchases")
+        .update({ refund_state: "refunded", refunded_at: at, refund_amount: 0, needs_review: false, review_note: note.slice(0, 500) })
+        .eq("league_id", leagueId).eq("message_id", messageId).eq("needs_review", true).is("refund_state", null).select("message_id");
+      if (error) return unavailable("removing the purchase", error);
+      return (data?.length ?? 0) === 1 ? "ok" : "not_found";
     },
     async resolveRefund(refundRequestId, outcome, note, amount, at) {
       // atomic: only while the purchase is still claimed by this refund and flagged

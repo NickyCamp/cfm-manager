@@ -2,7 +2,6 @@
 // calculator asks for, work out the cheapest OTAs that deliver exactly those increases, and the dev upgrades for a dev trait
 // change. Pure: no Discord, no database, no UnbelievaBoat. Prices and rules come from a catalog document (the built-in one unless
 // passed) through rules.ts and eligibility.ts; every allocation made here is re-checked with checkOtaUse before it is returned.
-// Only items held in UnbelievaBoat are planned: what a plan buys and uses goes through its item ids.
 //
 // An OTA's unused points are leftover. One OTA can be split across two players: planOtas plans one player and reports the leftover,
 // and splitLeftover (below) gives some of it to a second player the member picks. The search is exact: every useful count of each OTA kind is tried (increases are small), each
@@ -16,14 +15,17 @@ import type { LimitRow } from "./limits";
 import { MAX_RATING, checkOtaUse, isOffensiveLine, otaSeasonCap, type OtaKey } from "./rules";
 import { OTA_EXCLUDED, RATING_NAMES } from "./catalogDoc/codes";
 import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
-import { attributesOf, devCapKeys, devEffect, isLineOnly, orderedItems, pointsEffect, positionAllows } from "./catalogDoc/lookup";
+import { attributesOf, devCapKeys, devEffect, isLineOnly, isSiteKey, orderedItems, pointsEffect, positionAllows } from "./catalogDoc/lookup";
 import type { Catalog, CatalogItem, PointsEffect } from "./catalogDoc/types";
 /** The most points one plan is searched for (a player never needs more than this from the store at once). */
 export const PLAN_MAX_POINTS = 150;
 
-/** An OTA the planner can use. (The built-in ones are the only items held in UnbelievaBoat, hence OtaKey.) */
+/** How many combinations of the OTAs a league added the search tries (the built-in ones are always searched in full). */
+const ADDED_MAX_COMBOS = 500;
+
+/** An OTA the planner can use: a built-in one or one a league added (`key` is then its own, not one of OtaKey's four). */
 type OtaKind = { key: OtaKey; item: CatalogItem; rule: PointsEffect; attributes: Set<string> };
-const otaItems = (catalog: Catalog): OtaKind[] => orderedItems(catalog).flatMap((item) => (item.holding === "ub" && item.effect.kind === "points"
+const otaItems = (catalog: Catalog): OtaKind[] => orderedItems(catalog).flatMap((item) => (item.effect.kind === "points"
   ? [{ key: item.key as OtaKey, item, rule: item.effect, attributes: new Set(attributesOf(item.effect, catalog)) }] : []));
 
 /** One OTA in the plan: which kind, and the points it puts on each attribute. */
@@ -191,9 +193,21 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   if (T === 0) return base;
   if (T > PLAN_MAX_POINTS) { blockers.push(`${T} points is more than one plan can cover (${PLAN_MAX_POINTS}). Aim for fewer rating points.`); return base; }
 
-  const kinds = usable;
-  const held = kinds.map((k) => Math.max(0, Math.floor(input.held?.[k.key] ?? 0)));
+  const heldOfKind = (k: OtaKind) => Math.max(0, Math.floor(input.held?.[k.key] ?? 0));
   const per = (k: OtaKind) => k.rule.perAttribute ?? k.rule.points;
+  // The search grows with every kind, and a league can add any number: the held and the cheapest per point of the added ones are searched
+  // while the combinations stay few, and always one that is the only way to raise a rating asked for.
+  const chosenKinds = new Set(usable.filter((k) => !isSiteKey(k.key)));
+  let combos = 1;
+  for (const k of usable.filter((x) => isSiteKey(x.key)).sort((a, b) => Number(heldOfKind(b) > 0) - Number(heldOfKind(a) > 0) || a.item.price / a.rule.points - b.item.price / b.rule.points)) {
+    const n = (k.item.enabled ? Math.ceil(T / Math.min(k.rule.points, per(k))) : heldOfKind(k)) + 1;
+    const onlyWay = attrs.some((a) => k.attributes.has(a) && ![...chosenKinds].some((x) => x.attributes.has(a)));
+    if (!onlyWay && combos > 1 && combos * n > ADDED_MAX_COMBOS) continue;
+    chosenKinds.add(k);
+    combos *= n;
+  }
+  const kinds = usable.filter((k) => chosenKinds.has(k));
+  const held = kinds.map(heldOfKind);
   const takes = (k: OtaKind) => attrs.map((a) => k.attributes.has(a));
   const binOf = (k: OtaKind) => ({ points: k.rule.points, per: per(k), takes: takes(k), capped: k.rule.seasonCap });
   const underCap = attrs.map((a) => Math.max(0, seasonCap - (have(a) as number)));
@@ -416,7 +430,7 @@ export function planDev(input: { player: PlayerInfo; to: number; held?: Record<s
   if (to < player.dev) { out.blockers.push("The store can't lower a dev trait."); return out; }
   if (player.grantDevWaiting) { out.blockers.push(devWaitingText(player.name || "This player")); return out; }
   const left = { ...(input.held || {}) };
-  const upgrades = orderedItems(catalog).filter((i) => i.holding === "ub" && !i.archived && i.effect.kind === "dev");
+  const upgrades = orderedItems(catalog).filter((i) => !i.archived && i.effect.kind === "dev");
   // every limit on a dev upgrade counts, whether its number is fixed, the season's, or a list
   const onDev = catalog.limits.filter((l) => l.keys.some((k) => devEffect(catalog, k)));
   const limitedKeys = new Set(onDev.flatMap((l) => l.keys)), seasonKeys = new Set(onDev.filter((l) => l.scope === "season").flatMap((l) => l.keys));
@@ -424,7 +438,9 @@ export function planDev(input: { player: PlayerInfo; to: number; held?: Record<s
   let sim: PlayerInfo = { ...player };
   while (sim.dev < to) {
     // a turned-off upgrade only as far as the member holds it
-    const item = upgrades.find((i) => (i.enabled || (left[i.key] ?? 0) > 0) && eligiblePlayers(i.key, [sim], catalog).length === 1);
+    // one already held first (two items can give the same step), else the first one on sale
+    const fits = upgrades.filter((i) => (i.enabled || (left[i.key] ?? 0) > 0) && eligiblePlayers(i.key, [sim], catalog).length === 1);
+    const item = fits.find((i) => (left[i.key] ?? 0) > 0) ?? fits[0];
     if (!item || item.effect.kind !== "dev") { out.blockers.push(`No store item takes ${player.name || "this player"} (${player.pos}) up from dev trait ${sim.dev}.`); return out; }
     const fromHeld = (left[item.key] ?? 0) > 0, next = devTarget(item.effect, sim.dev)!;
     if (fromHeld) left[item.key]--;
@@ -474,7 +490,7 @@ export type RunStep = {
   price: number;
   /** Buy it first (it isn't held). */
   buy: boolean;
-  /** The UnbelievaBoat item to use: the held row's, or the store's item for one to buy. null: not known (blocker). */
+  /** The item to use: the held row's id, or the id one to buy will have (UnbelievaBoat's item, or "site:<key>"). null: not known (blocker). */
   ubItemId: string | null;
   /** OTA: points per attribute. */
   add?: Record<string, number>;

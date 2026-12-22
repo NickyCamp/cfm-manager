@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
 import { checkUse, eligiblePlayers, DEV_NAMES, NOTE_MAX, kindOfUse, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
 import { MAX_RATING, OTA_MAX_PLAYERS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
-import { attributesOf, byKey, chosen, fixedEffect, pointsEffect } from "@/lib/store/catalogDoc/lookup";
+import { attributesOf, byKey, chosen, fixedEffect, isSiteKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import { otaSeasonCap } from "@/lib/store/rules";
 import type { CatalogRow, HeldView, StoreView } from "@/lib/store/site";
 import type { RefundView } from "@/lib/store/refund";
@@ -182,7 +182,7 @@ function BuyDialog({ slug, item, balance, onClose, onStuckClose, onDone }: { slu
         <div><dt>Price</dt><dd>{fmt(item.price)} Tickets</dd></div>
         {balance != null && <div><dt>Your Tickets</dt><dd>{fmt(balance)} → {fmt(balance - item.price)}</dd></div>}
       </dl>
-      <p className="muted small">The Tickets come out of your UnbelievaBoat balance and the item goes in your inventory. You can use it any time within the limits.</p>
+      <p className="muted small">The Tickets come out of your UnbelievaBoat balance and {isSiteKey(item.key) ? "you hold the item here on the site" : "the item goes in your inventory"}. You can use it any time within the limits.</p>
       <Problems error={err} errors={[]} />
       <div className="store-actions">
         {!stuck && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Buying…" : `Buy for ${fmt(item.price)}`}</button>}
@@ -209,7 +209,7 @@ function RefundDialog({ slug, refund, balance, onClose, onStuckClose, onDone }: 
         <div><dt>You get back</dt><dd>{fmt(refund.price)} Tickets</dd></div>
         {balance != null && <div><dt>Your Tickets</dt><dd>{fmt(balance)} → {fmt(balance + refund.price)}</dd></div>}
       </dl>
-      <p className="muted small">One {refund.label} leaves your UnbelievaBoat inventory and the Tickets you paid for it go back to your balance. This can&apos;t be undone: buy it again if you change your mind.</p>
+      <p className="muted small">One {refund.label} leaves your {isSiteKey(refund.key) ? "items" : "UnbelievaBoat inventory"} and the Tickets you paid for it go back to your balance. This can&apos;t be undone: buy it again if you change your mind.</p>
       <Problems error={err} errors={[]} />
       <div className="store-actions">
         {!stuck && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Refunding…" : `Refund for ${fmt(refund.price)}`}</button>}
@@ -307,7 +307,7 @@ function UseDialog({ slug, held, view, onClose, onStuckClose, onDone }: { slug: 
         </>
       ) : (
         <>
-          <p>You&apos;re about to use <strong>{held.label}</strong>. It leaves your inventory now, and an admin applies it in Madden.</p>
+          <p>You&apos;re about to use <strong>{held.label}</strong>. It leaves your {isSiteKey(held.key) ? "items" : "inventory"} now, and an admin applies it in Madden.</p>
           {check.ok && <Effect details={check.details} />}
           <p className="muted small">This can&apos;t be undone from the site.</p>
           <Problems error={err.error} errors={err.errors} />

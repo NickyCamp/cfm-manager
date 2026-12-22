@@ -10,7 +10,7 @@ import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { toast } from "../Toaster";
 import { CatalogItems, type Change } from "./CatalogItems";
 import { CatalogGroups, CatalogLimits, CatalogSettings } from "./CatalogRules";
-import { forSaving, placeProblems, stable, tidy } from "./catalogEdit";
+import { addedKeys, forSaving, placeProblems, resetToBuiltIn, stable, tidy } from "./catalogEdit";
 
 /** `saved`: what the server holds (null: a stored document it can't read). `stored` false: nothing saved yet, it is the built-in store. */
 type Doc = { saved: Catalog | null; draft: Catalog; version: number; stored: boolean };
@@ -20,7 +20,7 @@ type State =
   | { at: "broken"; error: string; errors: string[]; version: number }
   | ({ at: "ready" } & Doc);
 type Failure = { code: string; error: string; errors: string[] };
-type Reply = { status: number; ok?: boolean; code?: string; error?: string; errors?: string[]; catalog?: Catalog; version?: number; saved?: boolean };
+type Reply = { status: number; ok?: boolean; code?: string; error?: string; errors?: string[]; catalog?: Catalog; version?: number; saved?: boolean; /** What the save changed on its own (a bought item was kept). */ note?: string };
 
 /** Unsaved changes by league, so going Back to the page doesn't lose them. */
 const kept = new Map<string, Doc>();
@@ -119,12 +119,12 @@ function Editor({ slug, onDirty }: { slug: string; onDirty: (dirty: boolean) => 
     const local = parseCatalog(catalog);
     if (!local.ok) return refuse(doc.draft, local.errors);
     setBusy(true);
-    const r = await call(slug, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ catalog, version: doc.version }) });
+    const r = await call(slug, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ catalog, version: doc.version, added: addedKeys(catalog, doc.saved) }) });
     setBusy(false);
     if (r.ok && r.catalog) {
       kept.delete(slug);
       setState({ at: "ready", saved: r.catalog, draft: r.catalog, version: r.version ?? doc.version + 1, stored: true });
-      setTried(false); setNote("Saved."); toast("Store saved");
+      setTried(false); setNote(r.note ? `Saved. ${r.note}` : "Saved."); say(r.note ?? ""); toast("Store saved");
       return;
     }
     if (r.code === "invalid" && r.errors?.length) return refuse(doc.draft, r.errors);
@@ -137,9 +137,10 @@ function Editor({ slug, onDirty }: { slug: string; onDirty: (dirty: boolean) => 
   };
 
   const builtIn = () => {
-    if (!confirm("Replace everything here with the built-in store? Items, limits, groups and settings all go back, and anything added is removed. Nothing changes until you save.")) return;
-    change(() => DEFAULT_CATALOG);
-    setTried(false); setNote(doc?.saved && stable(doc.saved) === stable(DEFAULT_CATALOG) ? "This is already the built-in store." : "The built-in store is loaded. Save to use it.");
+    if (!doc || !confirm("Replace everything here with the built-in store? Items, limits, groups and settings all go back. Items you added are moved to Deleted, so members who hold one can still use it. Nothing changes until you save.")) return;
+    const next = resetToBuiltIn(doc.draft, doc.saved);
+    change(() => next);
+    setTried(false); setNote(doc.saved && stable(doc.saved) === stable(next) ? "This is already the built-in store." : "The built-in store is loaded. Save to use it.");
   };
 
   return (

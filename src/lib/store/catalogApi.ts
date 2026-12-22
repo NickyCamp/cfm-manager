@@ -13,7 +13,7 @@ export type CatalogApiDeps = {
   isAdmin(leagueId: string, userId: string): Promise<boolean>;
   discordId(userId: string): Promise<string | null>;
   load(leagueId: string): Promise<LoadedCatalog>;
-  save(leagueId: string, doc: unknown, version: number, by: string): Promise<SavedCatalog>;
+  save(leagueId: string, doc: unknown, version: number, by: string, added: string[]): Promise<SavedCatalog>;
   /** After the answer: the store guide in Discord, for a league that has the store channels. */
   refresh(slug: string): void;
 };
@@ -23,7 +23,7 @@ const realDeps: CatalogApiDeps = {
   isAdmin: isCommissioner,
   discordId: async (userId) => (await discordOfUser(userId).catch(() => null))?.id ?? null,
   load: (leagueId) => loadCatalog(leagueId),
-  save: (leagueId, doc, version, by) => saveCatalog(leagueId, doc, version, by),
+  save: (leagueId, doc, version, by, added) => saveCatalog(leagueId, doc, version, by, undefined, added),
   refresh: (slug) => afterResponse(async () => (await import("@/lib/discord/storeTracker")).refreshStoreGuide(slug)),
 };
 
@@ -53,7 +53,7 @@ export async function getStoreCatalog(slug: string, deps: CatalogApiDeps = realD
   }
 }
 
-/** PUT { catalog, version }: `version` is the one that was loaded. */
+/** PUT { catalog, version, added }: `version` is the one that was loaded, `added` the keys of the items made new since. */
 export async function putStoreCatalog(slug: string, input: Record<string, unknown> | null, deps: CatalogApiDeps = realDeps): Promise<CatalogReply> {
   try {
     const who = await admin(slug, deps);
@@ -61,14 +61,15 @@ export async function putStoreCatalog(slug: string, input: Record<string, unknow
     const version = input?.version;
     if (!input || typeof version !== "number" || !Number.isInteger(version) || version < 0) return refuse(400, "That request wasn't understood.");
     const by = (await deps.discordId(who.userId).catch(() => null)) ?? who.userId;
-    const r = await deps.save(who.leagueId, input.catalog, version, by);
+    const added = Array.isArray(input.added) ? input.added.filter((k): k is string => typeof k === "string") : [];
+    const r = await deps.save(who.leagueId, input.catalog, version, by, added);
     if (!r.ok) {
       const status = r.code === "invalid" ? 400 : r.code === "conflict" ? 409 : 503;
       return { status, body: { ok: false, code: r.code, error: r.error, ...(r.errors ? { errors: r.errors } : {}) } };
     }
     // never part of the answer: what was saved is saved
     try { deps.refresh(slug); } catch (e) { console.error("store catalog: couldn't start the guide refresh", e); }
-    return { status: 200, body: { ok: true, catalog: r.catalog, version: r.version } };
+    return { status: 200, body: { ok: true, catalog: r.catalog, version: r.version, ...(r.note ? { note: r.note } : {}) } };
   } catch (e) {
     console.error("store catalog: the save failed", e);
     return refuse(500, BROKEN);

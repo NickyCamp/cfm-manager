@@ -266,12 +266,12 @@ test("changed limits are used, in the rows, the errors, the chart and the early-
 });
 
 test("changed dev rules, fixed choices and custom items are used", () => {
-  const anyStep = changed((c) => { c.items.push({ ...custom("dev_any", { kind: "dev", from: ["N", "S", "SS"], positions: null, excludePositions: ["QB"] }), label: "Dev Increase" }); });
+  const anyStep = changed((c) => { c.items.push({ ...custom("c_dev_any", { kind: "dev", from: ["N", "S", "SS"], positions: null, excludePositions: ["QB"] }), label: "Dev Increase" }); });
   assert.ok(parseCatalog(anyStep).ok);
   const star = player(1, "WR", 1);
-  assert.equal(checkUse("dev_any", 3, { players: [{ id: 1 }] }, roster(star), {}, anyStep).ok, true);
-  assert.deepEqual(checkUse("dev_any", 3, { players: [{ id: 1 }] }, roster(player(1, "QB", 1)), {}, anyStep), { ok: false, errors: ["Player 1 (QB) is a quarterback; Dev Increase isn't for quarterbacks."] });
-  assert.equal(applyPending(star, [{ itemKey: "dev_any", details: { players: [{ id: "1", name: "x", position: "WR" }] } }], anyStep).dev, 2);
+  assert.equal(checkUse("c_dev_any", 3, { players: [{ id: 1 }] }, roster(star), {}, anyStep).ok, true);
+  assert.deepEqual(checkUse("c_dev_any", 3, { players: [{ id: 1 }] }, roster(player(1, "QB", 1)), {}, anyStep), { ok: false, errors: ["Player 1 (QB) is a quarterback; Dev Increase isn't for quarterbacks."] });
+  assert.equal(applyPending(star, [{ itemKey: "c_dev_any", details: { players: [{ id: "1", name: "x", position: "WR" }] } }], anyStep).dev, 2);
   assert.deepEqual(planDev({ player: player(1, "WR", 0), to: 1, catalog: anyStep }).steps.map((s) => s.key), ["ns"], "a site-held item isn't planned");
 
   const qbOnly = changed((c) => { effect<DevEffect>(c, "ns").positions = ["QB"]; });
@@ -279,19 +279,19 @@ test("changed dev rules, fixed choices and custom items are used", () => {
   assert.equal(planDev({ player: player(1, "WR", 0), to: 1, catalog: qbOnly }).steps.length, 0);
 
   const legs = changed((c) => {
-    c.items.push(custom("legs", { kind: "fixed", choices: [{ key: "a", label: "Jump", add: { JMP: 3 } }, { key: "b", label: "Kick", add: { STR: 1 }, weight: 5 }] }));
-    c.items.push(custom("shout", { kind: "manual", text: "A shout-out", note: true }));
+    c.items.push(custom("c_legs", { kind: "fixed", choices: [{ key: "a", label: "Jump", add: { JMP: 3 } }, { key: "b", label: "Kick", add: { STR: 1 }, weight: 5 }] }));
+    c.items.push(custom("c_shout", { kind: "manual", text: "A shout-out", note: true }));
   });
   assert.ok(parseCatalog(legs).ok);
-  assert.equal(kindOfUse("legs", legs), "physical");
-  assert.equal(kindOfUse("shout", legs), "custom");
-  assert.equal(isCheckable("legs", legs), true);
-  assert.equal(isCheckable("shout", legs), false);
-  const picked = checkUse("legs", 3, { players: [{ id: 1 }], choice: "b" }, roster(star), {}, legs);
+  assert.equal(kindOfUse("c_legs", legs), "physical");
+  assert.equal(kindOfUse("c_shout", legs), "custom");
+  assert.equal(isCheckable("c_legs", legs), true);
+  assert.equal(isCheckable("c_shout", legs), false);
+  const picked = checkUse("c_legs", 3, { players: [{ id: 1 }], choice: "b" }, roster(star), {}, legs);
   assert.ok(picked.ok);
   assert.equal(picked.details.choice, "b");
   const before = { at: "use" as const, players: { "1": { dev: 1, r: { STR: 60, JMP: 80 } } } };
-  assert.deepEqual(verifyUse("legs", picked.details, before, 99, { "1": { dev: 1, r: { STR: 61, JMP: 80 } } }, [], legs), { state: "confirmed" });
+  assert.deepEqual(verifyUse("c_legs", picked.details, before, 99, { "1": { dev: 1, r: { STR: 61, JMP: 80 } } }, [], legs), { state: "confirmed" });
 });
 
 // ---------- the parser ----------
@@ -300,7 +300,7 @@ test("the parser refuses bad documents and says why", () => {
   // the document is edited as raw JSON, so it can be given what the types forbid
   type Raw = any; // eslint-disable-line @typescript-eslint/no-explicit-any
   const at = (c: Raw, key: string) => c.items.find((i: Raw) => i.key === key);
-  const added = (eff: unknown, extra: object = {}) => (c: Raw) => { c.items.push({ ...custom("extra", { kind: "manual", text: "x", note: true }), effect: eff, ...extra }); };
+  const added = (eff: unknown, extra: object = {}) => (c: Raw) => { c.items.push({ ...custom("c_extra", { kind: "manual", text: "x", note: true }), effect: eff, ...extra }); };
   const cases: [string, (c: Raw) => void, RegExp][] = [
     ["duplicate item key", (c) => { c.items.push(structuredClone(c.items[0])); }, /the key "bulking" is used twice/],
     ["duplicate group", (c) => { c.groups.push({ key: "cap", label: "Cap again" }); }, /the key "cap" is used twice/],
@@ -442,12 +442,12 @@ test("an OTA without a season cap isn't held by one that has it", () => {
 });
 
 test("a boost of weight alone is checked", () => {
-  const bulk = changed((c) => { c.items.push(custom("mass", { kind: "fixed", choices: [{ key: "a", label: "+10 lbs", add: {}, weight: 10, checkWeight: true }] })); });
+  const bulk = changed((c) => { c.items.push(custom("c_mass", { kind: "fixed", choices: [{ key: "a", label: "+10 lbs", add: {}, weight: 10, checkWeight: true }] })); });
   assert.ok(parseCatalog(bulk).ok);
   const details = { players: [one] }, before = { at: "use" as const, players: { "1": snap({}, 200) } };
-  assert.deepEqual(verifyUse("mass", details, before, 99, { "1": snap({}, 210) }, [], bulk), { state: "confirmed" });
-  assert.deepEqual(verifyUse("mass", details, before, 99, { "1": snap({}, 201) }, [], bulk), { state: "not_matched", why: ["Player 1 (WR): weight is 201 lbs, expected at least 210 (was 200, +10)"] });
-  assert.deepEqual(verifyUse("mass", details, before, 99, { "1": snap({}) }, [], bulk), { state: "cant_check", why: "Player 1 (WR): no weight to compare" });
+  assert.deepEqual(verifyUse("c_mass", details, before, 99, { "1": snap({}, 210) }, [], bulk), { state: "confirmed" });
+  assert.deepEqual(verifyUse("c_mass", details, before, 99, { "1": snap({}, 201) }, [], bulk), { state: "not_matched", why: ["Player 1 (WR): weight is 201 lbs, expected at least 210 (was 200, +10)"] });
+  assert.deepEqual(verifyUse("c_mass", details, before, 99, { "1": snap({}) }, [], bulk), { state: "cant_check", why: "Player 1 (WR): no weight to compare" });
 });
 
 test("the longest keys still fit a Discord button id", () => {
@@ -458,8 +458,8 @@ test("the longest keys still fit a Discord button id", () => {
 
 test("waiting fixed boosts count against the caps", () => {
   const p = player(1, "WR", 0, { AWR: 80, STR: 60, SPD: 90, JMP: 99 });
-  const aware = changed((c) => { c.items.push(custom("aware", { kind: "fixed", choices: [{ key: "a", label: "+3 Awareness", add: { AWR: 3 } }] })); });
-  const after = applyPending(p, [{ itemKey: "aware", details: { players: [one] } }], aware);
+  const aware = changed((c) => { c.items.push(custom("c_aware", { kind: "fixed", choices: [{ key: "a", label: "+3 Awareness", add: { AWR: 3 } }] })); });
+  const after = applyPending(p, [{ itemKey: "c_aware", details: { players: [one] } }], aware);
   assert.equal(after.ratings.AWR, 83);
   assert.equal(checkUse("ota", 1, { players: [{ id: 1, add: { AWR: 4 } }] }, roster(after), {}, aware).ok, false, "83 + 4 is over 85");
   const built = applyPending(p, [{ itemKey: "bulking", details: { players: [one] } }, { itemKey: "steroid", details: { players: [one], choice: "athletic" } }]);
@@ -475,12 +475,12 @@ test("a use keeps the effect it was made with", () => {
   assert.equal(effectSnapshot("nope"), undefined);
   const aware: CatalogItem["effect"] = { kind: "fixed", choices: [{ key: "a", label: "+3 Awareness", add: { AWR: 3 } }] };
   const details = { players: [one], effect: aware };
-  const later = changed((c) => { c.items.push(custom("aware", { kind: "manual", text: "gone", note: false })); });
+  const later = changed((c) => { c.items.push(custom("c_aware", { kind: "manual", text: "gone", note: false })); });
   const before = { at: "use" as const, players: { "1": snap({ AWR: 70 }) } };
   for (const catalog of [later, DEFAULT_CATALOG]) {
-    assert.equal(isCheckable("aware", catalog, details), true);
-    assert.deepEqual(verifyUse("aware", details, before, 99, { "1": snap({ AWR: 73 }) }, [], catalog), { state: "confirmed" });
-    assert.equal(applyPending(player(1, "WR", 0, { AWR: 70 }), [{ itemKey: "aware", details }], catalog).ratings.AWR, 73);
+    assert.equal(isCheckable("c_aware", catalog, details), true);
+    assert.deepEqual(verifyUse("c_aware", details, before, 99, { "1": snap({ AWR: 73 }) }, [], catalog), { state: "confirmed" });
+    assert.equal(applyPending(player(1, "WR", 0, { AWR: 70 }), [{ itemKey: "c_aware", details }], catalog).ratings.AWR, 73);
   }
   // without one, the catalog now; an original deleted since is read as built in
   const gone = changed((c) => { c.items = c.items.filter((i) => i.key !== "ns"); });

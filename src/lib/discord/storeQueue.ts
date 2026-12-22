@@ -14,6 +14,7 @@ import { isLeagueAdmin, NOT_ADMIN, type AdminCheckable } from "./admin";
 import type { ComponentInteraction } from "./marketButtons";
 import { isRequestId } from "@/lib/store/actions";
 import { noUnfurl } from "@/lib/store/announce";
+import { isSiteKey } from "@/lib/store/catalogDoc/lookup";
 import type { QueueRow, QueueView } from "@/lib/store/queueText";
 import { verifyLine } from "@/lib/store/verify";
 
@@ -38,7 +39,7 @@ export function queueMessage(v: QueueView, o: { cancelReady: boolean; ids?: Queu
     v.status === "applied" ? `✅ **Applied** by ${who}${when}`
       : v.status === "cancelled" && v.byHand ? `❌ **Cancelled**, settled by an admin by hand (${who}${when}). The cancel wasn't confirmed, so the admin checked the member's inventory themselves.`
         : v.status === "cancelled" ? `❌ **Cancelled** by ${who}${when}${v.reason ? `: ${clip(v.reason, 200)}` : ""}. The item was given back to the member.`
-          : v.status === "cancelling" ? "⚠️ **Cancel not confirmed.** It needs an admin: check the member's UnbelievaBoat inventory, then settle it on the site's admin Store page (Needs an admin list)."
+          : v.status === "cancelling" ? `⚠️ **Cancel not confirmed.** It needs an admin: ${isSiteKey(v.itemKey) ? "" : "check the member's UnbelievaBoat inventory, then "}settle it on the site's admin Store page (Needs an admin list).`
             : v.needsReview ? `⚠️ **Needs an admin check first**${v.reviewNote ? ` (${clip(v.reviewNote, 200)})` : ""}. Settle it on the site's admin Store page (Needs an admin list); it can be applied after that.`
               : v.flaggedBefore ? "🧾 **To apply in Madden** · flagged earlier, so it can't be cancelled here (give the item back by hand if it's wrong)"
                 : "🧾 **To apply in Madden**";

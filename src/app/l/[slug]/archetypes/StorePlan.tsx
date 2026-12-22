@@ -13,7 +13,7 @@ import { PlayerBlock, Problems, Sheet, addOf, fmt, newId, post, type Pick, type 
 import { DEV_NAMES } from "@/lib/store/eligibility";
 import { heldCounts, increasesFromRatings, openRun, perRatingText, planDev, planOtas, runSignature, runSteps, splitLeftover, usableLeftover, type Run, type RunStep } from "@/lib/store/plan";
 import { OTA_MAX_PLAYERS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
-import { attributesOf, byKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";
+import { attributesOf, byKey, isSiteKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import type { CalcMine, CalcMineReply, CalcStore } from "@/lib/store/site";
 import type { CalcPlayer } from "./ArchetypeTool";
 
@@ -103,9 +103,12 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   if (mine.blocked) blockers.push("A previous store request of yours needs an admin before you can buy or use again. Ask an admin to check the \"Needs an admin\" list on the admin Store page.");
   blockers.push(...ota.blockers, ...(devPlan?.blockers ?? []));
   for (const n of ota.notFromStore) blockers.push(`${n.attr} +${n.points}: ${n.reason}. Take it out of the plan to buy the rest.`);
-  if (run.missing.length) blockers.push(`${run.missing.join(", ")} ${run.missing.length === 1 ? "isn't" : "aren't"} in UnbelievaBoat's store yet. Ask an admin to add ${run.missing.length === 1 ? "it" : "them"}.`);
+  // an item held on the site has no id only when it can't be bought just now; an UnbelievaBoat one when its store doesn't have it
+  const missingUb = run.missing.filter((label) => !run.steps.some((s) => s.label === label && isSiteKey(s.key)));
+  if (missingUb.length) blockers.push(`${missingUb.join(", ")} ${missingUb.length === 1 ? "isn't" : "aren't"} in UnbelievaBoat's store yet. Ask an admin to add ${missingUb.length === 1 ? "it" : "them"}.`);
+  if (missingUb.length < run.missing.length) blockers.push("Buying the items your league added isn't available right now.");
   if (!mine.blocked && !mine.catalogError && run.steps.length && !mine.useReady) blockers.push("Using items from the site isn't switched on yet.");
-  if (!mine.blocked && !mine.catalogError && buys.length && !mine.buyReady) blockers.push(mine.needsAccess ? "UnbelievaBoat hasn't given the app access to inventories yet, so nothing can be bought from here." : "Buying isn't available right now.");
+  if (!mine.blocked && !mine.catalogError && buys.some((s) => !(isSiteKey(s.key) ? mine.siteBuyReady : mine.buyReady))) blockers.push(mine.needsAccess ? "UnbelievaBoat hasn't given the app access to inventories yet, so nothing can be bought from here." : "Buying isn't available right now.");
   if (buys.length && mine.balance != null && mine.balance < cost) blockers.push(`You need ${fmt(cost - mine.balance)} more Tickets (this costs ${fmt(cost)}, you have ${fmt(mine.balance)}).`);
   if (buys.length && mine.balance == null) blockers.push("Couldn't read your Tickets, so a purchase can't be checked.");
 
