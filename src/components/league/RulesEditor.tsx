@@ -278,7 +278,7 @@ function Editor({ slug, initial, onDirty }: { slug: string; initial: RulesEditor
           <div className="admin-row"><label>Needs permission at <Num label="Offseason cut rating" value={cuts.offseason.ovr} onChange={(v) => set((d) => { d.cuts.offseason.ovr = v; })} /> OVR or higher</label></div>
           <Check label="During the season, through the last week below" checked={cuts.season.on} onChange={(on) => set((d) => { d.cuts.season.on = on; })} />
           <div className="admin-row"><label>Needs permission at <Num label="Season cut rating" value={cuts.season.ovr} onChange={(v) => set((d) => { d.cuts.season.ovr = v; })} /> OVR or higher</label></div>
-          <Check label="Every cut after the last week" checked={cuts.late.on} onChange={(on) => set((d) => { d.cuts.late.on = on; })} />
+          <Check label="No cuts after the last week (listed exceptions need an admin's OK)" checked={cuts.late.on} onChange={(on) => set((d) => { d.cuts.late.on = on; })} />
           <div className="admin-row"><label>Last week <Num label="Last week for cuts" value={cuts.lastWeek} onChange={(v) => set((d) => { d.cuts.lastWeek = v; })} /></label></div>
           <Check label="A Superstar or X-Factor needs permission whatever his rating" checked={cuts.elite} onChange={(on) => set((d) => { d.cuts.elite = on; })} />
         </Rule>

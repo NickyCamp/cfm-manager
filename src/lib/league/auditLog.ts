@@ -108,7 +108,7 @@ export function logFindings(d: LeagueData, h: LeagueHistory | null, rules: Leagu
       } else if (e.wk.week < cuts.lastWeek) {
         if (cuts.season.on && (e.ovr >= cuts.season.ovr || elite)) why = `through Week ${cuts.lastWeek}, cutting a player at ${cuts.season.ovr}+ OVR${star} needs permission`;
       } else if (cuts.late.on) {
-        why = elite ? `a Superstar / X-Factor can't be cut after Week ${cuts.lastWeek}` : `after Week ${cuts.lastWeek} every cut needs permission`;
+        why = elite ? `a Superstar / X-Factor can't be cut after Week ${cuts.lastWeek}` : `after Week ${cuts.lastWeek}, no cuts except the listed exceptions (like replacing a suspended player), which need an admin's OK`;
       }
       if (!why) continue;
       const lastYear = e.wk.stage === 2 && e.before?.[1] === 1 ? " He was in his last contract year, so check it wasn't his deal running out." : "";

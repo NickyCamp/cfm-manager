@@ -42,7 +42,7 @@ const CHECKS: [string, (r: LeagueRules) => void, RegExp][] = [
   ["cap", (r) => { r.cap.on = true; r.cap.window.from = "regular"; }, /cap space must be at least .* from the first regular-season game/],
   ["offseason cuts", (r) => { r.cuts.on = true; r.cuts.offseason.on = true; }, /offseason and preseason, cutting a player rated 85 OVR/],
   ["season cuts", (r) => { r.cuts.on = true; r.cuts.season.on = true; }, /Through Week 10, cutting a player rated 80 OVR/],
-  ["late cuts", (r) => { r.cuts.on = true; r.cuts.late.on = true; }, /After Week 10, every cut needs permission/],
+  ["late cuts", (r) => { r.cuts.on = true; r.cuts.late.on = true; }, /After Week 10, no cuts except the listed exceptions/],
   ["trade window", (r) => { r.trades.on = true; r.trades.window.on = true; }, /from the start of free agency through Week 10/],
   ["trade limit", (r) => { r.trades.on = true; r.trades.seasonLimit.on = true; }, /^Trades: 5 per season, picks-only trades don't count\.$/m],
   ["first-rounders", (r) => { r.trades.on = true; r.trades.firstRounders.on = true; }, /at most 3 1st-round picks/],

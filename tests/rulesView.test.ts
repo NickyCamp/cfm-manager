@@ -119,7 +119,7 @@ test("each checked line goes to the written section on its topic", async () => {
     lines.forEach((l, i) => assert.match(listed(v, title)[i], l, title));
   };
   has("Roster and Salary Cap", /exactly 53 players/, /cap space/, /Preseason Week 1/);
-  has("Cuts and Waivers", /offseason and preseason, cutting/, /Through Week 10, cutting/, /After Week 10, every cut/);
+  has("Cuts and Waivers", /offseason and preseason, cutting/, /Through Week 10, cutting/, /After Week 10, no cuts/);
   has("Trading", /start of free agency/, /per season/, /1st-round/, /traded for can't/, /traded away/);
   has("Cutting and Re-signing", /can't be re-signed/);
   has("Editing Players", /name changes/);
@@ -185,7 +185,7 @@ test("the saved league's timeline", async () => {
   assert.deepEqual(spans.cuts, [
     [1, TIMELINE.week(1), "permit", "Permission: 85+ OVR or SS/XF"],
     [TIMELINE.week(1), week11, "permit", "Permission: 80+ OVR or SS/XF"],
-    [week11, TIMELINE.end, "permit", "Every cut needs permission, no SS/XF cuts"],
+    [week11, TIMELINE.end, "permit", "No cuts (exceptions need OK), no SS/XF"],
   ]);
   assert.deepEqual(spans.trades, [[1, week11, "open", "Trades open"], [week11, TIMELINE.end, "closed", "No trades"]]);
   assert.deepEqual(spans.signings, [[TIMELINE.preseason, TIMELINE.week(1), "permit", "Keep at most 3"]]);
