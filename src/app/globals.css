@@ -1559,6 +1559,7 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .mk-how-body h4 { margin: 14px 0 4px; }
 .mk-how-body ul { padding-left: 20px; margin: 4px 0; }
 .mk-how-body li { margin: 4px 0; }
+.rules-msg { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mk-how-ex { background: rgba(47,214,156,.07); border: 1px solid rgba(47,214,156,.3); border-radius: var(--radius-control); padding: 10px 12px; }
 
 /* "Add CFM Manager to Discord" */

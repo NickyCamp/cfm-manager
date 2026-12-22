@@ -34,7 +34,7 @@ export type Use = {
 };
 
 /** Every text in a component tree (text displays' `content`, through containers, sections and their accessories). */
-function componentTexts(c: unknown, out: string[], depth = 0): void {
+export function componentTexts(c: unknown, out: string[], depth = 0): void {
   if (!c || typeof c !== "object" || depth > 8) return;
   if (Array.isArray(c)) { for (const x of c) componentTexts(x, out, depth + 1); return; }
   const o = c as Comp;

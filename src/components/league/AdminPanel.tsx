@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { TicketsSettingForm } from "@/components/league/markets/TicketsSettingForm";
 import { CatalogEditor } from "@/components/league/store/CatalogEditor";
+import { RulesImportPanel } from "@/components/league/RulesImportPanel";
 import { BOT_INVITE_URL } from "@/lib/discord/invite";
 import type { BetCaps } from "@/lib/marketStore";
 import type { Economy } from "@/lib/league/marketTypes";
@@ -82,6 +83,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
     ["awards", "Awards"],
     ["store", storeDirty ? "Store (unsaved)" : "Store"],
     ["redemptions", "Redemptions"],
+    ["rules", "Rules"],
     ["discord", "Discord"],
     ["more", "More tools"],
   ];
@@ -262,6 +264,8 @@ export function AdminPanel({ data }: { data: AdminData }) {
             )}
           </section>
         )}
+
+        {tab === "rules" && <RulesImportPanel slug={data.slug} />}
 
         {tab === "discord" && (
           <section className="panel mk-setup">
