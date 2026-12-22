@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { ActivityPayouts } from "@/components/league/ActivityPayouts";
 import { TicketsSettingForm } from "@/components/league/markets/TicketsSettingForm";
 import { CatalogEditor } from "@/components/league/store/CatalogEditor";
 import { RedemptionItems } from "@/components/league/redemptions/RedemptionItems";
@@ -50,7 +51,7 @@ function useAction(slug: string) {
 const TOOLS = [
   ["admin/audit", "Rule audits", "See who breaks the league\u2019s rules."],
   ["admin/amnesty", "Amnesty", "Rebuild a contract so cutting the player charges half the penalty."],
-  ["admin/activity", "Activity", "Fix activity tracking: a team\u2019s new user, a game\u2019s count or past seasons."],
+  ["admin/activity", "Activity fixes", "Fix activity tracking: a team\u2019s new user, a game\u2019s count or past seasons."],
   ["admin/store", "Store queue", "Store uses waiting to be done in Madden."],
   ["admin/api", "Agent API", "Read-only keys so AI agents and scripts can read league data."],
   ["markets/setup", "Setup guide", "Add the Markets to your league\u2019s Discord."],
@@ -85,6 +86,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
     ...(T ? [["payouts", owing ? `Payouts (${owing})` : "Payouts"]] : []),
     ["markets", "Markets"],
     ["awards", "Awards"],
+    ["activity", "Activity"],
     ["store", storeDirty ? "Store (unsaved)" : "Store"],
     ["redemptions", "Redemptions"],
     ["redemption-items", itemsDirty ? "Redemption items (unsaved)" : "Redemption items"],
@@ -102,6 +104,8 @@ export function AdminPanel({ data }: { data: AdminData }) {
   if (tab === "redemption-items" && !itemsOpened) setItemsOpened(true);
   const [rulesOpened, setRulesOpened] = useState(tab === "rules"); // the same for the Rules tab
   if (tab === "rules" && !rulesOpened) setRulesOpened(true);
+  const [activityOpened, setActivityOpened] = useState(tab === "activity"); // stays mounted, so "Pay all" goes on behind another tab
+  if (tab === "activity" && !activityOpened) setActivityOpened(true);
   // On a phone the tab row scrolls sideways: bring a reloaded tab (Awards, Discord, More tools) into view.
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -254,6 +258,8 @@ export function AdminPanel({ data }: { data: AdminData }) {
             </details>
           </section>
         )}
+
+        {activityOpened && <div hidden={tab !== "activity"}><ActivityPayouts slug={data.slug} /></div>}
 
         {storeOpened && <div hidden={tab !== "store"}><CatalogEditor slug={data.slug} onDirty={setStoreDirty} /></div>}
 

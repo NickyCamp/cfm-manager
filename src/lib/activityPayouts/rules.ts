@@ -1,0 +1,154 @@
+// The activity payout (Nick, 2026-12-22): per user per season, a base amount less an amount per miss, never below 0. No proration and
+// no bonuses. Pure: no database, no network, safe in the browser. The users and their totals come from the activity tracker
+// (seasonUsers in discord/activity.ts).
+import type { SeasonUser } from "@/lib/discord/activity";
+
+export type Rates = { base: number; perMiss: number };
+export const DEFAULT_RATES: Rates = { base: 100_000, perMiss: 15_000 };
+export const MAX_AMOUNT = 10_000_000;
+
+const amountOk = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= MAX_AMOUNT;
+
+/** The league's amounts (leagues.settings.activityPayout), else the defaults. */
+export function ratesOf(settings: Record<string, unknown> | null | undefined): Rates {
+  const r = (settings?.activityPayout || {}) as Partial<Rates>;
+  return { base: amountOk(r.base) ? r.base : DEFAULT_RATES.base, perMiss: amountOk(r.perMiss) ? r.perMiss : DEFAULT_RATES.perMiss };
+}
+
+/** The amounts typed into the tab, or null when they can't be used. */
+export function parseRates(base: unknown, perMiss: unknown): Rates | null {
+  const n = (x: unknown) => (typeof x === "string" && /^\d+$/.test(x.trim()) ? Number(x) : x);
+  const b = n(base), p = n(perMiss);
+  return amountOk(b) && amountOk(p) ? { base: b, perMiss: p } : null;
+}
+
+export const payoutFor = (misses: number, r: Rates) => Math.max(0, r.base - r.perMiss * misses);
+
+/**
+ * Whether a season can be paid. It is over once its playoffs are done (the league is in that year's offseason, data stage 2) or the
+ * league is in a later year. Its counts must also be final: misses are only counted by the wrap-up after an advance.
+ */
+export function seasonState(o: { season: number; now: { year: number; stage: number }; activitySeason: number; unwrapped: number }): { payable: boolean; over: boolean; why: string } {
+  const over = o.now.year > o.season || (o.now.year === o.season && o.now.stage >= 2);
+  if (!over) return { payable: false, over, why: "This season isn't over yet, so these are projections. It can be paid once the playoffs are done." };
+  if (o.season === o.activitySeason) {
+    if (o.now.year > o.season) return { payable: false, over, why: "Activity tracking hasn't closed this season yet. It does at the next sync." };
+    if (o.unwrapped) return { payable: false, over, why: "The last weeks' misses aren't counted yet. That happens at the next sync." };
+  }
+  return { payable: true, over, why: "" };
+}
+
+/** A league member's site account: the EA accounts connected to it (lowercase) and the Discord account linked with /connect. */
+export type Member = { userId: string; tags: string[]; discordId: string | null; discordName: string };
+export type Account = { userId: string; discordId: string; discordName: string };
+
+/** One person to pay: activity users who turn out to be the same Discord account are one, their misses added up. */
+export type PayUser = { key: string; keys: string[]; tags: string[]; name: string; teams: string[]; played: number; misses: number; account: Account | null; unlinked: string };
+
+export function payUsers(users: SeasonUser[], members: Member[]): PayUser[] {
+  const out: PayUser[] = [];
+  const byDiscord = new Map<string, PayUser>();
+  // most games first, so a merged user goes by the name they mostly played under
+  for (const u of [...users].sort((a, b) => b.played + b.missed - (a.played + a.missed) || a.key.localeCompare(b.key))) {
+    const matches = members.filter((m) => m.discordId && m.tags.some((t) => u.tags.includes(t)));
+    const ids = new Set(matches.map((m) => m.discordId!));
+    const account = ids.size === 1 ? { userId: matches[0].userId, discordId: matches[0].discordId!, discordName: matches[0].discordName } : null;
+    const same = account && byDiscord.get(account.discordId);
+    if (same) {
+      same.keys.push(u.key);
+      same.tags = [...new Set([...same.tags, ...u.tags])];
+      same.teams = [...new Set([...same.teams, ...u.teams])];
+      same.played += u.played;
+      same.misses += u.missed;
+      continue;
+    }
+    const p: PayUser = {
+      key: u.key, keys: [u.key], tags: [...u.tags], name: u.name, teams: [...u.teams], played: u.played, misses: u.missed, account,
+      unlinked: account ? "" : ids.size > 1 ? "Two Discord accounts match this gamertag." : "No site account with this gamertag has linked Discord (/connect).",
+    };
+    if (account) byDiscord.set(account.discordId, p);
+    out.push(p);
+  }
+  return out;
+}
+
+/** A row of activity_payouts (migration 0028). */
+export type PayoutRecord = {
+  id: string; user_key: string; user_name: string; aliases: string[]; discord_user_id: string;
+  status: "paying" | "paid" | "failed";
+  amount: number; misses: number; pending_amount: number | null; pending_misses: number | null; base: number; per_miss: number;
+  claim: string | null; claimed_at: string | null; move_id: number | null; error: string | null; paid_at: string | null; paid_by: string | null;
+};
+
+/** How long a 'paying' row with no answer is left alone before an admin may mark it (UnbelievaBoat is given 10 s). */
+export const STUCK_MS = 2 * 60_000;
+export const isStuck = (r: PayoutRecord, now: number) => r.status === "paying" && (Boolean(r.error) || !r.claimed_at || now - Date.parse(r.claimed_at) > STUCK_MS);
+
+export type RowStatus = "projected" | "unpaid" | "nothing" | "unlinked" | "paying" | "paid" | "failed" | "unknown";
+export type PayoutRow = {
+  /** "": a payment whose user is no longer on the season's activity list. */
+  key: string;
+  name: string; teams: string[]; games: number; misses: number;
+  /** What the season is worth on the activity counted now. */
+  payout: number;
+  status: RowStatus;
+  discordName: string | null;
+  /** Tickets confirmed sent. */
+  paid: number; paidAt: string | null; paidBy: string | null;
+  /** payout - paid on a paid row (positive: still owed; negative: paid too much). */
+  difference: number;
+  /** The record an admin marks when `stuck`. */
+  recordId: string | null; pending: number | null; stuck: boolean;
+  note: string;
+  canPay: boolean; canPayDifference: boolean;
+};
+
+/** The records that belong to a user: by Discord account, or by any activity name or EA account they share. */
+export function recordsOf(u: PayUser, records: PayoutRecord[]): PayoutRecord[] {
+  const mine = new Set([...u.keys, ...u.tags]);
+  return records.filter((r) => r.discord_user_id === u.account?.discordId || mine.has(r.user_key) || r.aliases.some((a) => mine.has(a)));
+}
+
+export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null; rates: Rates; payable: boolean; now: number }): PayoutRow[] {
+  const used = new Set<string>();
+  const row = (u: PayUser | null, records: PayoutRecord[]): PayoutRow => {
+    const paying = records.find((r) => r.status === "paying");
+    const paidRecords = records.filter((r) => r.amount > 0);
+    const paid = paidRecords.reduce((s, r) => s + r.amount, 0);
+    const first = paidRecords[0];
+    const failed = records.find((r) => r.status === "failed");
+    // a paid season keeps the amounts it was paid with: only the activity can change what it's worth
+    const rates = first ? { base: first.base, perMiss: first.per_miss } : o.rates;
+    const misses = u ? u.misses : (first || records[0]).misses;
+    const payout = u ? payoutFor(misses, rates) : paid;
+    const status: RowStatus = !o.records ? "unknown" : paying ? "paying" : paid ? "paid" : !o.payable ? "projected"
+      : !u?.account ? "unlinked" : payout === 0 ? "nothing" : failed ? "failed" : "unpaid";
+    const difference = status === "paid" ? payout - paid : 0;
+    const sameAccount = Boolean(first && u?.account?.discordId === first.discord_user_id);
+    const notes = [
+      !u ? "Not on this season's activity list any more." : "",
+      u && u.keys.length > 1 ? `Counts ${u.keys.length} activity names as one user.` : "",
+      u && records[0] && !u.keys.includes(records[0].user_key) ? `Paid under the name ${records[0].user_name}.` : "",
+      status === "unlinked" ? u!.unlinked : "",
+      paying?.error || (status === "failed" ? failed?.error : status === "paid" ? first?.error : "") || "",
+      difference > 0 && !sameAccount ? "The linked Discord account isn't the one that was paid: send any difference by hand." : "",
+    ];
+    return {
+      key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, payout, status,
+      discordName: u?.account?.discordName ?? null,
+      paid, paidAt: first?.paid_at ?? null, paidBy: first?.paid_by ?? null, difference,
+      recordId: paying?.id ?? null, pending: paying?.pending_amount ?? null, stuck: Boolean(paying && isStuck(paying, o.now)),
+      note: notes.filter(Boolean).join(" "),
+      canPay: o.payable && (status === "unpaid" || status === "failed"),
+      canPayDifference: o.payable && difference > 0 && sameAccount,
+    };
+  };
+  const rows = o.users.map((u) => {
+    const mine = recordsOf(u, o.records || []);
+    mine.forEach((r) => used.add(r.id));
+    return row(u, mine);
+  });
+  // money already sent (or maybe sent) stays listed even when its user is gone from the activity
+  for (const r of o.records || []) if (!used.has(r.id) && (r.amount > 0 || r.status === "paying")) rows.push(row(null, [r]));
+  return rows.sort((a, b) => a.name.localeCompare(b.name));
+}
