@@ -142,16 +142,46 @@ test("trades: no trading or cutting a player traded for that season", () => {
   assert.deepEqual(found(audit(W4, [got, cut(10, W4)], (r) => { r.trades.noFlip.on = false; }), "Traded-for player moved on"), []);
 });
 
-test("trades: no getting a traded player back until after the draft", () => {
-  const away = trade(10, W3, 1, 2);
-  const back = (w: TxWeek, ...between: TxEvent[]) => found(audit(w, [away, ...between, sign(10, w, 1, 5)]), "Traded player back too soon");
-  assert.equal(back(W4).length, 1);
-  assert.match(back(W4)[0].text, /Player No10 \(WR\), whom they traded away \(2029 Week 3\)/);
-  assert.equal(back(OFF).length, 1); // offseason, no draft seen yet
-  assert.equal(back(OFF, ev(99, "drafted", OFF, { to: 3 }, 1)).length, 0);
-  assert.equal(back(wk(2030, 0, 0)).length, 0);
-  assert.equal(found(audit(W4, [away, trade(10, W4, 2, 1)]), "Traded player back too soon").length, 1);
-  assert.equal(found(audit(W4, [away, sign(10, W4, 3)]), "Traded player back too soon").length, 0);
+/** AAA signs or trades for player 10 at `w`, after trading him to BBB in 2029 Week 3. */
+const BACK = "Traded player back too soon";
+const away = trade(10, W3, 1, 2);
+const tradeBack = (w: TxWeek, between: TxEvent[] = [], extras?: PlayerAuditExtras, gave = away) =>
+  found(audit(w, [gave, ...between, trade(10, w, 2, 1, 5)], undefined, extras), BACK);
+/** The offseason's first free-agent signing: a player cut by BBB signs with CCC. */
+const freeAgency = [cut(50, OFF, { from: 2 }, 1), sign(50, OFF, 3, 2)];
+
+test("trades: no trading for a traded player until after the draft", () => {
+  assert.equal(tradeBack(W4).length, 1);
+  assert.match(tradeBack(W4)[0].text, /traded to get back Player No10 \(WR\), whom they traded away \(2029 Week 3\); not allowed until after the 2030 draft$/);
+  assert.equal(tradeBack(OFF).length, 1); // offseason, no draft seen yet
+  assert.equal(tradeBack(OFF, freeAgency).length, 1); // free agency doesn't lift a trade back
+  assert.equal(tradeBack(OFF, [ev(99, "drafted", OFF, { to: 3 }, 1)]).length, 0);
+  assert.equal(tradeBack(wk(2030, 0, 0)).length, 0);
+  assert.equal(found(audit(W4, [away, trade(10, W4, 2, 3)]), BACK).length, 0);
+  assert.equal(found(audit(W4, [away, trade(10, W4, 2, 1)], (r) => { r.trades.reacquire.on = false; }), BACK).length, 0);
+});
+
+test("trades: a future pick in the deal keeps the ban on until that draft", () => {
+  const picks = { tradePicks: { [`${away.at}:1-2`]: { "1": ["2031 2nd round pick (via BBB)"] } } };
+  const later = wk(2030, 1, 3);
+  assert.equal(tradeBack(later).length, 0);
+  assert.match(tradeBack(later, [], picks)[0].text, /not allowed until after the 2031 draft \(a pick for it was in that deal\)/);
+  assert.equal(tradeBack(wk(2030, 2, 0), [], picks).length, 1);
+  assert.equal(tradeBack(wk(2030, 2, 0), [ev(99, "drafted", wk(2030, 2, 0), { to: 3 }, 1)], picks).length, 0);
+  assert.equal(tradeBack(wk(2031, 0, 0), [], picks).length, 0);
+  // an imported deal carries its own picks
+  const imported = trade(10, W3, 1, 2);
+  imported.deal = { teams: [1, 2], got: { "1": [{ pick: "2031 1st" }], "2": [{ name: "Player No10" }] } };
+  assert.equal(tradeBack(later, [], undefined, imported).length, 1);
+});
+
+test("trades: signing a traded-away player is only barred until offseason free agency", () => {
+  const signs = (w: TxWeek, between: TxEvent[] = []) => found(audit(w, [away, ...between, sign(10, w, 1, 5)]), BACK);
+  assert.match(signs(W4)[0].text, /signed Player No10 \(WR\), whom they traded away \(2029 Week 3\); not allowed until offseason free agency/);
+  assert.equal(signs(OFF).length, 1); // the re-sign stage is still that season
+  assert.equal(signs(OFF, freeAgency).length, 0);
+  assert.equal(signs(wk(2030, 0, 0)).length, 0);
+  assert.equal(found(audit(W4, [away, sign(10, W4, 3)]), BACK).length, 0);
 });
 
 test("trades: at most three 1st-round picks in one draft, from the recorded pick trades", () => {
@@ -177,30 +207,60 @@ test("trades: at most three 1st-round picks in one draft, from the recorded pick
 
 // ---------- signings ----------
 
-test("signings: no re-signing a player the team cut that season", () => {
+const RESIGNED = "Re-signed a cut player";
+
+test("signings: a player cut in the season can't come back that season", () => {
   const out = cut(10, W3);
-  const r = found(audit(W4, [out, sign(10, W4)]), "Re-signed a cut player");
+  const r = found(audit(W4, [out, sign(10, W4)]), RESIGNED);
   assert.equal(r.length, 1);
-  assert.match(r[0].text, /signed Player No10 \(WR\), whom they cut this season \(Week 3\)\. Not allowed apart from the injury exception\./);
-  assert.deepEqual(found(audit(W4, [out, sign(10, W4, 2)]), "Re-signed a cut player"), []);
-  assert.deepEqual(found(audit(wk(2030, 1, 3), [out, sign(10, wk(2030, 1, 3))]), "Re-signed a cut player"), []);
-  assert.deepEqual(found(audit(wk(2029, 1, 4), [out, sign(10, W4)]), "Re-signed a cut player"), []);
-  assert.deepEqual(found(audit(W4, [out, sign(10, W4)], (x) => { x.signings.resignCut.on = false; }), "Re-signed a cut player"), []);
+  assert.equal(r[0].severity, "review");
+  assert.match(r[0].text, /signed Player No10 \(WR\), whom they cut this season \(Week 3\)\. Allowed only under the injury exception/);
+  assert.deepEqual(found(audit(W4, [out, sign(10, W4, 2)]), RESIGNED), []);
+  assert.deepEqual(found(audit(wk(2030, 1, 3), [out, sign(10, wk(2030, 1, 3))]), RESIGNED), []);
+  assert.deepEqual(found(audit(wk(2029, 1, 4), [out, sign(10, W4)]), RESIGNED), []);
+  assert.deepEqual(found(audit(W4, [out, sign(10, W4)], (x) => { x.signings.resignCut.on = false; }), RESIGNED), []);
+  // still that season at the re-sign stage, fair game from free agency
+  assert.equal(found(audit(OFF, [out, sign(10, OFF, 1, 5)]), RESIGNED).length, 1);
+  assert.equal(found(audit(OFF, [out, ...freeAgency, sign(10, OFF, 1, 5)]), RESIGNED).length, 0);
   const hurt = league(W4, [makePlayer(10, 1, "WR", [], { injury: 3 })]);
-  assert.match(found(auditPlayers(hurt, log([out, sign(10, W4)]), change()), "Re-signed a cut player")[0].text, /he is injured now/);
+  assert.match(found(auditPlayers(hurt, log([out, sign(10, W4)]), change()), RESIGNED)[0].text, /he is injured now/);
 });
 
-test("signings: more than three free agents in Preseason Week 1", () => {
+test("signings: a player cut in the offseason can come back once the stage advances", () => {
+  const early = cut(10, OFF, {}, 0);
+  const same = found(audit(OFF, [early, sign(10, OFF, 1, 1)]), RESIGNED);
+  assert.match(same[0].text, /cut in this same offseason stage; not allowed until the stage advances/);
+  // cut at the re-sign stage, signed in free agency
+  assert.deepEqual(found(audit(OFF, [early, ...freeAgency, sign(10, OFF, 1, 5)]), RESIGNED), []);
+  // cut and signed both in free agency
+  assert.equal(found(audit(OFF, [...freeAgency, cut(10, OFF, {}, 3), sign(10, OFF, 1, 5)]), RESIGNED).length, 1);
+  // signed in the preseason
+  assert.deepEqual(found(audit(wk(2030, 0, 0), [early, sign(10, wk(2030, 0, 0))]), RESIGNED), []);
+});
+
+test("signings: more than three Preseason Week 1 signings still on the roster after the week", () => {
+  const RULE = "Preseason Week 1 signings";
   const four = [1, 2, 3, 4].map((i) => sign(60 + i, PRE1, 1, i));
-  assert.deepEqual(found(audit(PRE1, four.slice(0, 3)), "Preseason Week 1 signings"), []);
-  const r = found(audit(PRE1, four), "Preseason Week 1 signings");
+  // the week itself only says when they're counted
+  const during = audit(PRE1, four);
+  assert.deepEqual(found(during, RULE), []);
+  assert.ok(during.notes.some((n) => /counted once the week is over/.test(n)));
+  assert.deepEqual(found(audit(PRE2, four.slice(0, 3)), RULE), []);
+  const r = found(audit(PRE2, four), RULE);
   assert.equal(r.length, 1);
-  assert.match(r[0].text, /4 free agent signings .*Player No61, Player No62, Player No63, Player No64\); limit 3/);
+  assert.match(r[0].text, /4 free agents signed in Preseason Week 1 .*Player No61, Player No62, Player No63, Player No64\); limit 3/);
   assert.equal(r[0].id, "log:preseason:2029:AAA");
-  // a player off another team's practice squad isn't a free agent
-  assert.deepEqual(found(audit(PRE1, [...four.slice(0, 3), sign(70, PRE1, 1, 9, 2)]), "Preseason Week 1 signings"), []);
-  assert.deepEqual(found(audit(PRE2, four), "Preseason Week 1 signings"), []);
-  assert.deepEqual(found(audit(PRE2, [1, 2, 3, 4].map((i) => sign(60 + i, PRE2, 1, i))), "Preseason Week 1 signings"), []);
+  // one cut in the week, or just before the advance (first seen by Week 2's first sync), doesn't count
+  assert.deepEqual(found(audit(PRE2, [...four, cut(61, PRE1, {}, 9)]), RULE), []);
+  assert.deepEqual(found(audit(PRE2, [...four, cut(61, PRE2, {}, 1)]), RULE), []);
+  // cut later in Week 2, after the count
+  assert.equal(found(audit(PRE2, [...four, sign(90, PRE2, 3, 1), cut(61, PRE2, {}, 2)]), RULE).length, 1);
+  // a fifth signed to replace a cut one is still four
+  assert.equal(found(audit(PRE2, [...four, sign(65, PRE1, 1, 6), cut(61, PRE1, {}, 9)]), RULE).length, 1);
+  // off another team's practice squad isn't a free agent; Week 2 signings have no limit
+  assert.deepEqual(found(audit(PRE2, [...four.slice(0, 3), sign(70, PRE1, 1, 9, 2)]), RULE), []);
+  assert.deepEqual(found(audit(PRE2, [1, 2, 3, 4].map((i) => sign(60 + i, PRE2, 1, i))), RULE), []);
+  assert.deepEqual(found(audit(wk(2029, 0, 2), four), RULE), []);
 });
 
 // ---------- names, skill points ----------
@@ -349,7 +409,7 @@ test("describeRules words the new rules from the settings, within Discord's fiel
   assert.match(players, /cap space at least .*from the first regular-season game until the offseason/);
   assert.match(players, /85\+ OVR or SS\/XF in the offseason and preseason; 80\+ OVR or SS\/XF through Week 10; anyone after Week 10/);
   assert.match(players, /5 a season/);
-  assert.match(players, /at most 3 in Preseason Week 1/);
+  assert.match(players, /at most 3 from Preseason Week 1 still on the roster after it/);
   assert.match(players, /No player name changes/);
   ncl.trades.seasonLimit.max = 7;
   assert.match(describeRules(ncl, "players").join("\n"), /7 a season/);

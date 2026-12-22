@@ -9,7 +9,7 @@
 
 import type { Finding, PlayerAuditExtras } from "./audit";
 import { tradeKey, weekOrder, type LeagueHistory, type TradePicks, type TxEvent, type TxWeek } from "./history";
-import { buildPickLedger, pickShort, type PickLedger, type PickStep } from "./picks";
+import { buildPickLedger, parsePickText, pickShort, type PickLedger, type PickStep } from "./picks";
 import type { LeagueRules } from "./rules";
 import { cycleOf, firstSignings, stageOf } from "./txStage";
 import { DEV_LABEL, type LeagueData, type Team } from "./types";
@@ -73,6 +73,9 @@ export function logFindings(d: LeagueData, h: LeagueHistory | null, rules: Leagu
     && (stage !== 2 || (stageOf(m, signed) === "resign") === resignNow);
   const current = events.filter((e) => e.at && isNow(e));
   const season = (m: Moment) => cycleOf(m, signed);
+  /** The same offseason step, as far as the data tells them apart. */
+  const sameStep = (a: Moment, b: Moment) => a.wk.year === b.wk.year && a.wk.stage === b.wk.stage && a.wk.week === b.wk.week && a.wk.title === b.wk.title
+    && (stageOf(a, signed) === "resign") === (stageOf(b, signed) === "resign");
 
   const add = (team: number, rule: string, id: string, text: string, players?: number[]) =>
     findings.push({ team, severity: "review", rule, text, once: true, id: `log:${id}`, ...(players?.length ? { players } : {}) });
@@ -114,18 +117,30 @@ export function logFindings(d: LeagueData, h: LeagueHistory | null, rules: Leagu
 
     if ((e.kind === "signed" || e.kind === "trade") && checked(to) && e.p) {
       if (e.kind === "signed" && signings.on && signings.resignCut.on) {
-        const cut = events.filter((c) => c.p === e.p && c.kind === "released" && c.from === to && before(c, e) && season(c) === season(e)).pop();
-        if (cut) {
+        // an offseason cut is off limits until the stage advances; any other cut for the rest of that season
+        const cut = events.filter((c) => c.p === e.p && c.kind === "released" && c.from === to && before(c, e)).pop();
+        if (cut && (cut.wk.stage === 2 ? sameStep(cut, e) : season(cut) === season(e))) {
           const p = d.players.find((x) => x.id === e.p);
-          add(to, "Re-signed a cut player", `resign:${e.id}`,
-            `signed ${e.name} (${e.pos}), whom they cut this season (${cut.wk.title}). Not allowed apart from the injury exception${p?.injury ? " (he is injured now)" : ""}${cut.wk.stage === 2 ? "; an offseason cut can be re-signed once the stage has advanced" : ""}.`, [e.p]);
+          add(to, "Re-signed a cut player", `resign:${e.id}`, cut.wk.stage === 2
+            ? `signed ${e.name} (${e.pos}), whom they cut in this same offseason stage; not allowed until the stage advances`
+            : `signed ${e.name} (${e.pos}), whom they cut this season (${cut.wk.title}). Allowed only under the injury exception (signed and cut for an in-season injury, then another injury)${p?.injury ? "; he is injured now" : ""}`, [e.p]);
         }
       }
       if (trades.on && trades.reacquire.on && from !== to) {
         const gave = events.filter((t) => t.p === e.p && t.kind === "trade" && t.from === to && before(t, e)).pop();
-        if (gave && beforeNextDraft(events, gave, e)) {
-          add(to, "Traded player back too soon", `back:${e.id}`,
-            `got back ${e.name} (${e.pos}), whom they traded away (${gave.wk.year} ${gave.wk.title}); not allowed until after that season's draft`, [e.p]);
+        const traded = gave ? `whom they traded away (${gave.wk.year} ${gave.wk.title})` : "";
+        // signing him once he's been cut: only barred until offseason free agency
+        if (gave && e.kind === "signed" && season(gave) === season(e)) {
+          add(to, "Traded player back too soon", `back:${e.id}`, `signed ${e.name} (${e.pos}), ${traded}; not allowed until offseason free agency`, [e.p]);
+        }
+        // trading for him: barred until after the next draft, or a later one a pick in that deal was for
+        if (gave && e.kind === "trade") {
+          const next = nextDraft(events, gave);
+          const draft = Math.max(next, ...pickYears(gave, extras.tradePicks).map((y) => y - 1));
+          if (beforeDraft(events, draft, e)) {
+            add(to, "Traded player back too soon", `back:${e.id}`,
+              `traded to get back ${e.name} (${e.pos}), ${traded}; not allowed until after the ${draft + 1} draft${draft > next ? " (a pick for it was in that deal)" : ""}`, [e.p]);
+          }
         }
       }
     }
@@ -196,13 +211,19 @@ export function logFindings(d: LeagueData, h: LeagueHistory | null, rules: Leagu
   }
 
   // ---------- free-agent signings in Preseason Week 1 ----------
-  if (signings.on && signings.preseason.on && stage === 0 && week === 0) {
+  // Counted once the week is over, in Preseason Week 2: the ones a team still has then, so a CPU signing it
+  // cut to make room doesn't count. A move made just before the advance is first seen by Week 2's first sync.
+  if (signings.on && signings.preseason.on && stage === 0 && week === 0) notes.push("Preseason Week 1 signings are counted once the week is over.");
+  if (signings.on && signings.preseason.on && stage === 0 && week === 1) {
+    const inWeek = (e: TxEvent, w: number) => e.wk.year === year && e.wk.stage === 0 && e.wk.week === w;
+    const firstAfter = events.find((e) => e.at && inWeek(e, 1))?.at;
     for (const team of d.teams.map((t) => t.id).filter(checked)) {
-      const got = current.filter((e) => e.kind === "signed" && !e.from && e.to === team);
-      const players = [...new Map(got.map((e) => [e.p || e.id, e])).values()];
-      if (players.length <= signings.preseason.max) continue;
+      const got = events.filter((e) => e.at && inWeek(e, 0) && e.kind === "signed" && !e.from && e.to === team);
+      const kept = [...new Map(got.map((e) => [e.p || e.id, e])).values()].filter((s) => !events.some((x) =>
+        s.p && x.p === s.p && x.from === team && (x.kind === "released" || x.kind === "trade") && before(s, x) && (inWeek(x, 0) || x.at === firstAfter)));
+      if (kept.length <= signings.preseason.max) continue;
       add(team, "Preseason Week 1 signings", `preseason:${year}:${abbr(team)}`,
-        `${players.length} free agent signings first seen in Preseason Week 1 (${names(players)}); limit ${signings.preseason.max}, ones the CPU made included`, players.map((e) => e.p).filter(Boolean));
+        `${kept.length} free agents signed in Preseason Week 1 and still on the roster after it (${names(kept)}); limit ${signings.preseason.max}, ones the CPU made included`, kept.map((e) => e.p).filter(Boolean));
     }
   }
 
@@ -227,12 +248,25 @@ export function logFindings(d: LeagueData, h: LeagueHistory | null, rules: Leagu
   return { findings, notes };
 }
 
-/** Is `back` before the first draft after the trade `gave`? A draft is seen when the site sees rookies
- *  arrive in an offseason. */
-function beforeNextDraft(events: TxEvent[], gave: TxEvent, back: TxEvent) {
-  const drafted = (year: number, by: TxEvent) => events.some((e) => e.kind === "drafted" && e.wk.stage === 2 && e.wk.year === year && !before(by, e));
-  const draft = gave.wk.stage === 2 && drafted(gave.wk.year, gave) ? gave.wk.year + 1 : gave.wk.year;
-  return back.wk.year < draft || (back.wk.year === draft && !(back.wk.stage === 2 && drafted(draft, back)));
+// Drafts are named here by the league year of the offseason they're held in, so a pick for draft year N is
+// made in offseason N - 1. A draft is seen when the site sees rookies arrive in that offseason.
+const drafted = (events: TxEvent[], year: number, by: TxEvent) => events.some((e) => e.kind === "drafted" && e.wk.stage === 2 && e.wk.year === year && !before(by, e));
+/** The first draft after `e`. */
+const nextDraft = (events: TxEvent[], e: TxEvent) => (e.wk.stage === 2 && drafted(events, e.wk.year, e) ? e.wk.year + 1 : e.wk.year);
+/** Is `e` before the draft of offseason `draft`? */
+const beforeDraft = (events: TxEvent[], draft: number, e: TxEvent) =>
+  e.wk.year < draft || (e.wk.year === draft && !(e.wk.stage === 2 && drafted(events, draft, e)));
+
+/** The draft years of the picks in a trade, as far as they're recorded: an imported deal's own, else the
+ *  ones added to the synced trade (settings.tradePicks). */
+function pickYears(e: TxEvent, tradePicks: TradePicks | undefined): number[] {
+  const year = (text: unknown) => (typeof text === "string" ? parsePickText(text) : null);
+  if (e.deal) {
+    // an imported pick with no year belongs to the draft after that season (picks.ts)
+    return Object.values(e.deal.got).flatMap((items) => items.flatMap((i) => { const p = year(i.pick); return p ? [p.y ?? e.wk.year + 1] : []; }));
+  }
+  const got = tradePicks?.[tradeKey(e)];
+  return got ? Object.values(got).flatMap((texts) => (Array.isArray(texts) ? texts : []).flatMap((t) => year(t)?.y ?? [])) : [];
 }
 
 /** The transaction-log rules in words, for describeRules. */
@@ -254,14 +288,14 @@ export function describeLogRules(r: LeagueRules): string[] {
       ...(trades.seasonLimit.on ? [`${trades.seasonLimit.max} a season (picks-only don't count)`] : []),
       ...(trades.firstRounders.on ? [`at most ${trades.firstRounders.max} 1st-round picks in a draft`] : []),
       ...(trades.noFlip.on ? ["no trading or cutting a player traded for that season"] : []),
-      ...(trades.reacquire.on ? ["no getting a traded player back before the draft"] : []),
+      ...(trades.reacquire.on ? ["no trading for a player traded away until after the draft (or a later one with a pick in the deal), or signing him before offseason free agency"] : []),
     ];
     if (parts.length) out.push(`Trades: ${parts.join("; ")}.`);
   }
   if (signings.on) {
     const parts = [
-      ...(signings.resignCut.on ? ["no re-signing a player cut that season"] : []),
-      ...(signings.preseason.on ? [`at most ${signings.preseason.max} in Preseason Week 1`] : []),
+      ...(signings.resignCut.on ? ["no re-signing a player cut that season (an offseason cut: not until the stage advances)"] : []),
+      ...(signings.preseason.on ? [`at most ${signings.preseason.max} from Preseason Week 1 still on the roster after it`] : []),
     ];
     if (parts.length) out.push(`Signings: ${parts.join("; ")}.`);
   }

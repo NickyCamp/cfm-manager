@@ -123,14 +123,15 @@ export type LeagueRules = {
     firstRounders: { on: boolean; max: number };
     /** No trading or cutting a player traded for that season. */
     noFlip: { on: boolean };
-    /** No getting back a player traded away until after the next draft. */
+    /** No trading for a player traded away until after the next draft (or a later one a pick in that deal was
+     *  for), and no signing him before offseason free agency. */
     reacquire: { on: boolean };
   };
   signings: {
     on: boolean;
-    /** No re-signing a player the team cut that season. */
+    /** No re-signing a player the team cut that season; one cut in the offseason, until the stage advances. */
     resignCut: { on: boolean };
-    /** Most free-agent signings per team in Preseason Week 1. */
+    /** Most free-agent signings from Preseason Week 1 a team may still have once the week is over. */
     preseason: { on: boolean; max: number };
   };
   /** A player's name changed since the last sync. */
