@@ -1,5 +1,6 @@
 "use client";
-// The admin panel's Activity tab: each user's season activity and payout, the Pay and "paid by hand" buttons and the two amounts.
+// The admin panel's Activity tab: each user's season activity and payout, the Pay and "paid by hand" buttons, the two amounts and the
+// switch for Discord's #activity-payouts.
 // Reads and writes /api/leagues/<slug>/admin/activity-payouts (src/lib/activityPayouts).
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -123,6 +124,14 @@ export function ActivityPayouts({ slug }: { slug: string }) {
     setLog([{ ok: Boolean(a.ok), text: a.text || a.error || "That didn't work." }]);
   });
 
+  const setChannel = (on: boolean) => {
+    if (!on && !confirm("Turn off #activity-payouts? The bot deletes the channel and its posts in Discord. Payment records are kept.")) return;
+    void run(async () => {
+      const a = await post({ op: "channel", on });
+      setLog([{ ok: Boolean(a.ok), text: a.text || a.error || "That didn't work." }]);
+    });
+  };
+
   const rows = view?.rows ?? [];
   const sum = (f: (r: PayoutRow) => number) => n0(rows.reduce((s, r) => s + f(r), 0));
 
@@ -150,6 +159,14 @@ export function ActivityPayouts({ slug }: { slug: string }) {
             <label>Less per miss <input inputMode="numeric" value={perMiss} onChange={(e) => setPerMiss(e.target.value.replace(/\D/g, ""))} /> Tickets</label>
             <button className="btn ghost" disabled={busy || !base || !perMiss || (Number(base) === view.rates.base && Number(perMiss) === view.rates.perMiss)}>Save amounts</button>
           </form>
+          <div className="admin-row">
+            <label>
+              {/* without Tickets it can't be turned on; one that is on can still be turned off */}
+              <input type="checkbox" checked={view.channel.on} disabled={busy || (!view.channel.tickets && !view.channel.on)} onChange={(e) => setChannel(e.target.checked)} />
+              Post payouts in #activity-payouts
+            </label>
+          </div>
+          {!view.channel.tickets && <p className="muted small">This needs Tickets set up for the league (Markets setup or /marketmode), with UnbelievaBoat and the league&apos;s linked Discord server (/link). Nothing is posted without them.</p>}
           {view.why && <p className="notice">{view.why}</p>}
           {view.blocked && <p className="notice error">{view.blocked}</p>}
           {rows.length ? (

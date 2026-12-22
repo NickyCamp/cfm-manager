@@ -12,6 +12,8 @@
 //  - #activity-tracker-season: a chart of all 32 teams' users (played, missed, miss %) for this season,
 //    cleared and reposted after each advance. #activity-tracker-cycle: every user's totals over every
 //    season, starting from the league's own sheet for the seasons before the bot (activitySeeds.ts).
+//  - #activity-payouts: the season's payout table, redrawn after each of these runs, in a league that has Tickets and switched it
+//    on (activityPayoutChannel.ts, its own state; its failure never stops the tracker).
 //  - Regular season and playoffs only (stage 1); preseason games never count.
 // Only user-run teams count; CPU teams have no one to track.
 //
@@ -661,11 +663,29 @@ async function applyBackfill(lg: LinkedLeague, st: ActivityState, d: LeagueData)
   return Object.keys(forces).length > 0 || st.start !== startWas;
 }
 
+type PayoutRedraw = (slug: string, o: { repair?: boolean; ms?: number }) => Promise<{ channelId?: string; problem?: string }>;
+/** The most the redraw gets, and what a route keeps back of its own time to answer in. */
+const PAYOUT_MS = 20_000, ROUTE_SPARE_MS = 10_000;
+// loaded when used: the channel's code reads this file, and nothing in it may stop activity tracking
+const redrawPayouts: PayoutRedraw = async (slug, o) => (await import("./activityPayoutChannel")).redrawPayoutPost(slug, o);
+
+/** Redraws #activity-payouts after an activity update, within 20 s or what's left of the caller's route (`endsAt`, when it's killed).
+ *  Never throws: a problem there stays there. */
+export async function payoutPostStep(slug: string, o: { repair?: boolean; endsAt?: number } = {}, redraw: PayoutRedraw = redrawPayouts): Promise<{ channelId?: string; problem?: string }> {
+  const ms = o.endsAt == null ? PAYOUT_MS : Math.min(PAYOUT_MS, o.endsAt - Date.now() - ROUTE_SPARE_MS);
+  if (ms <= 0) return { problem: "No time left; it's redrawn at the next update." };
+  try { return await redraw(slug, { repair: o.repair, ms }); }
+  catch (e) {
+    console.error("activity payouts post", slug, (e as Error).message);
+    return { problem: (e as Error).message };
+  }
+}
+
 /** After every sync (and from /activitychannels): only if /activitychannels has been run. */
-export async function syncActivity(slug: string): Promise<string> {
+export async function syncActivity(slug: string, o: { endsAt?: number } = {}): Promise<string> {
   const lg = await leagueBySlug(slug);
   if (!lg || !readActivity(lg)) return "Activity tracking isn't set up (/activitychannels).";
-  return withLeagueLock(lg.id, "activity", BUSY, async () => {
+  const out = await withLeagueLock(lg.id, "activity", BUSY, async () => {
     const fresh = await leagueBySlug(slug);
     forgetLeagueData(slug);
     const d = await getLeagueData(slug);
@@ -678,6 +698,8 @@ export async function syncActivity(slug: string): Promise<string> {
     // a league's sheet just loaded (or changed): redraw the all-seasons chart now, not at the next advance
     return runActivity(fresh, st, d2, back || st.seed?.version !== seedWas);
   }).catch((e) => `Activity failed: ${(e as Error).message}`);
+  const { problem } = await payoutPostStep(slug, o);
+  return problem ? `${out} #activity-payouts: ${problem}` : out;
 }
 
 /** /activitychannels: make or repair the channel and catch up; Remove deletes the channel and the counts. */
@@ -688,17 +710,23 @@ export async function activityChannelsCmd(slug: string, remove: boolean): Promis
     const st = readActivity(lg);
     if (!st) return "Activity tracking isn't set up.";
     for (const id of [st.channelId, st.seasonChannelId, st.cycleChannelId]) if (id) await dc("DELETE", `/channels/${id}`);
+    const payouts = await (await import("./activityPayoutChannel")).removePayoutChannel(slug).catch((e) => {
+      console.error("activity payouts channel remove", slug, (e as Error).message);
+      return { problem: "#activity-payouts couldn't be deleted: delete it by hand." };
+    });
     await dc("DELETE", `/channels/${st.categoryId}`);
     await save(lg, null);
-    return "Activity tracking removed (the channel and its counts). Run /activitychannels again to start over from the current week.";
+    return ["Activity tracking removed (the channel and its counts). Run /activitychannels again to start over from the current week.", payouts.problem].filter(Boolean).join(" ");
   }
-  return withLeagueLock(lg.id, "activity", BUSY, async () => {
+  let ran = false;
+  const out = await withLeagueLock(lg.id, "activity", BUSY, async () => {
     const d = await getLeagueData(slug);
     if (!d) return "No league data yet.";
     const isNew = !readActivity(lg);
     const st = await ensureChannel(lg, d, true);
     if (typeof st === "string") return st;
     const res = await runActivity(lg, st, d, true);
+    ran = true;
     return [
       isNew ? `Activity tracking is on: <#${st.channelId}>, <#${st.seasonChannelId}> and <#${st.cycleChannelId}> (bot-only). Counting starts with ${d.season.year} ${weekTitle(d, ...(st.start.split(":").map(Number) as [number, number]))}; preseason never counts.` : `<#${st.channelId}>, <#${st.seasonChannelId}> and <#${st.cycleChannelId}> repaired and up to date.`,
       st.seed ? `The all-seasons chart starts from the league's sheet (${st.seed.seasons.join(", ")}): ${st.seed.rows.filter((r) => !r.ea).length ? `couldn't match ${st.seed.rows.filter((r) => !r.ea).map((r) => r.name).join(", ")} to a team with a user` : "every row matched to its team's user"}.` : "",
@@ -706,6 +734,10 @@ export async function activityChannelsCmd(slug: string, remove: boolean): Promis
       res,
     ].filter(Boolean).join("\n");
   }).catch((e) => `Activity failed: ${(e as Error).message}`);
+  if (!ran) return out;
+  const pay = await payoutPostStep(slug, { repair: true });
+  return [out, pay.channelId ? `<#${pay.channelId}> shows the season's payouts: projected until the season is over, then admins can pay from it.` : "",
+    pay.problem ? `#activity-payouts: ${pay.problem}` : ""].filter(Boolean).join("\n");
 }
 
 /** After /set changes a force: if that game was already counted (played, or its week wrapped up), recount it and post the change. */
@@ -713,7 +745,7 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
   const lg = await leagueBySlug(slug);
   const st0 = lg ? readActivity(lg) : null;
   if (!lg || !st0) return "";
-  return withLeagueLock(lg.id, "activity", " Activity tracking was busy; the change counts at the next sync's wrap-up if that week isn't wrapped up yet.", async () => {
+  const out = await withLeagueLock(lg.id, "activity", " Activity tracking was busy; the change counts at the next sync's wrap-up if that week isn't wrapped up yet.", async () => {
     const fresh = await leagueBySlug(slug);
     const st = fresh ? readActivity(fresh) : null;
     forgetLeagueData(slug);
@@ -735,6 +767,8 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
     await save(fresh, st);
     return " Activity tracker updated.";
   }).catch(() => "");
+  if (out === " Activity tracker updated.") await payoutPostStep(slug);
+  return out;
 }
 
 /** Saves the season being counted, before the next one starts. False when nothing was counted (tracking began in its offseason):
@@ -813,7 +847,7 @@ export const _test = { judge, line, countedTeams, totalsEmbed, seasonRows, cycle
 export async function activityAdminRun(slug: string, by: string, edit: (st: ActivityState, d: LeagueData) => string | { error: string }): Promise<{ ok: boolean; text: string }> {
   const lg0 = await leagueBySlug(slug);
   if (!lg0 || !readActivity(lg0)) return { ok: false, text: "Activity tracking isn't set up for this league yet: an admin runs /activitychannels in its Discord first." };
-  return withLeagueLock<{ ok: boolean; text: string }>(lg0.id, "activity", { ok: false, text: BUSY }, async () => {
+  const result = await withLeagueLock<{ ok: boolean; text: string }>(lg0.id, "activity", { ok: false, text: BUSY }, async () => {
     const lg = await leagueBySlug(slug);
     const st = lg ? readActivity(lg) : null;
     forgetLeagueData(slug);
@@ -827,6 +861,8 @@ export async function activityAdminRun(slug: string, by: string, edit: (st: Acti
     const out = await runActivity(lg, st, d, true);
     return { ok: true, text: `${res} ${out}` };
   }).catch((e) => ({ ok: false, text: `Activity failed: ${(e as Error).message}` }));
+  if (result.ok) await payoutPostStep(slug);
+  return result;
 }
 
 /** Read-only helpers for the admin page. */

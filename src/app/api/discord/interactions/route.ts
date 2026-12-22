@@ -10,6 +10,8 @@ import { loadAlertVideo } from "@/lib/discord/links";
 import { anyPlayerModal, anyPlayerPickModal, pickAnyPlayer, pickFromButton, type BetReply, cancelFromButton, otherAmountModal, payoutFromButton, placeAnyPlayer, placeFromModal, placeQuick, quoteReply, type ComponentInteraction } from "@/lib/discord/marketButtons";
 import { refreshForMarket } from "@/lib/discord/marketChannels";
 import { watchForRun } from "@/lib/discord/payouts";
+import { PAY_ALL_PREFIX, payAllTap } from "@/lib/discord/activityPayoutChannel";
+import { payoutPostStep } from "@/lib/discord/activity";
 import type { Embed } from "@/lib/discord/api";
 import { leagueForGuild } from "@/lib/discord/links";
 import { packChannelProblem } from "@/lib/discord/packChannels";
@@ -211,6 +213,16 @@ export async function POST(req: Request) {
       }
     });
     return NextResponse.json({ type: 6 });
+  }
+  // #activity-payouts "Pay all unpaid" (admins). Paying takes a while: a private "thinking…" at once, then the summary,
+  // then the post is drawn again with who's paid.
+  if (i.type === COMPONENT && cid.startsWith(PAY_ALL_PREFIX)) {
+    after(async () => {
+      const r = await payAllTap(i as ComponentInteraction);
+      await editOriginal(i.application_id, i.token, { content: r.reply });
+      if (r.slug) await payoutPostStep(r.slug);
+    });
+    return NextResponse.json({ type: 5, data: { flags: 1 << 6 } });
   }
   // #previous-week-payouts: Pay / Paid by hand / Undo (admins)
   if (i.type === COMPONENT && (cid.startsWith("mpa|") || cid.startsWith("mpu|") || cid.startsWith("mpp|"))) {
