@@ -359,7 +359,7 @@ async function mine(slug: string, who: RedeemMember, data: RedeemData, env: Rede
       continue;
     }
     lines.push(`${title} · you picked **${plain(e.mine.option)}**`);
-    for (const h of e.mine.held) lines.push(`• ${plain(h.label)}: ${h.used} used, ${h.left} left`);
+    for (const h of e.mine.held) lines.push(`• ${plain(h.label)}: ${h.used} used, ${h.left} ${h.expired && h.left ? "expired" : "left"}`);
     lines.push(!e.event.useBy ? "No use-by date." : e.mine.held.some((h) => h.expired) ? `Expired ${at(e.event.useBy)}: what's left can't be used.` : `Use by ${at(e.event.useBy)}.`);
     for (const u of waiting.filter((x) => x.eventId === e.event.id)) {
       const v = grantViewOf(u.row);

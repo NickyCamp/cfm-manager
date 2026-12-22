@@ -11,11 +11,14 @@
 //  - Bulking Diet: Strength +2 (capped at 99). Speed -1 and the weight aren't checked: progression can hide a 1-point drop, and the weight isn't in the synced data.
 //  - Dev upgrade: the dev trait RISE to the upgrade's target or higher, from the trait in the snapshot (no snapshot, or a trait that was already at
 //    the target before: "can't check", since a rise can't be told).
+//  - A redemption's Mini Steroid / Special Bulk: Acceleration, Agility, Change of Direction and Jumping +1 per Mini, Strength +2 per Bulk (capped
+//    at 99), and the weight +10 per Bulk when the data had a weight both times.
 //  - Anything else (customization, amnesty): it can't be seen in the synced data, so it isn't checked ("can't be checked automatically").
 //  - A player who is gone or isn't in the synced data: "can't check".
 // Only syncs that finished AFTER the use was applied count; it is checked at most MAX_CHECKS times, or for MAX_DAYS days, then flagged.
 import { RATING_KEYS } from "@/lib/league/ratings";
 import type { Player } from "@/lib/league/types";
+import { MINI_OR_BULK_KEY, MINI_STEROID, SPECIAL_BULK } from "@/lib/redemptions/specials";
 import { DEV_NAMES, DEV_RULES, OTA_RATING_KEY, kindOfUse, type UseDetails } from "./eligibility";
 
 /** Checked at most this many syncs after the use was applied, or for this many days (whichever ends first), then flagged "not matched". */
@@ -35,20 +38,21 @@ const PHYSICAL_RATING_KEY: Record<string, string> = {
 /** Every rating code the checks read, with the synced rating it comes from. */
 export const VERIFY_CODES: Record<string, string> = { ...OTA_RATING_KEY, ...PHYSICAL_RATING_KEY };
 
-/** What a player was like at one moment: the dev trait and the ratings the checks read (by code). */
-export type PlayerSnap = { dev: number; r: Record<string, number> };
+/** What a player was like at one moment: the dev trait, the ratings the checks read (by code) and the weight in lbs (absent when the data has none,
+ *  and in snapshots saved before it was recorded). */
+export type PlayerSnap = { dev: number; r: Record<string, number>; wt?: number };
 /** The players of a use before it was applied. `at`: when it was taken: "use" when the member used the item, "applied" when the use predates this check and
  *  the admin tapped Applied (the ratings are then the last synced ones at that moment). */
 export type Snapshot = { at: "use" | "applied"; players: Record<string, PlayerSnap> };
 
 /** A synced player as the checks read him: the dev trait and each rating by code. */
-export function snapOf(p: Pick<Player, "dev" | "ratings">): PlayerSnap {
+export function snapOf(p: Pick<Player, "dev" | "ratings"> & Partial<Pick<Player, "weight">>): PlayerSnap {
   const r: Record<string, number> = {};
   for (const [code, key] of Object.entries(VERIFY_CODES)) {
     const v = p.ratings?.[RATING_KEYS.indexOf(key as (typeof RATING_KEYS)[number])];
     if (typeof v === "number") r[code] = v;
   }
-  return { dev: p.dev, r };
+  return { dev: p.dev, r, ...(p.weight ? { wt: p.weight } : {}) };
 }
 
 /** The snapshot of these players (by id) from the synced league data. Players not in the data are left out. */
@@ -61,7 +65,7 @@ export function snapshotOf(players: Player[], ids: string[], at: Snapshot["at"])
 /** Can the synced data show this item at all? */
 export function isCheckable(itemKey: string): boolean {
   const kind = kindOfUse(itemKey);
-  return kind === "ota" || kind === "dev" || itemKey === "steroid" || itemKey === "bulking";
+  return kind === "ota" || kind === "dev" || itemKey === "steroid" || itemKey === "bulking" || itemKey === MINI_OR_BULK_KEY;
 }
 
 export type Verdict =
@@ -71,9 +75,18 @@ export type Verdict =
 
 const MAX_RATING = 99;
 
+/** What a Mini Steroid / Special Bulk use should have raised, by rating code. */
+function miniBulkRise(units: { mini: number; bulk: number }): Record<string, number> {
+  const want: Record<string, number> = {};
+  for (const [add, times] of [[MINI_STEROID.add, units.mini], [SPECIAL_BULK.add, units.bulk]] as const) {
+    for (const [code, n] of Object.entries(add)) if (times > 0) want[code] = (want[code] ?? 0) + n * times;
+  }
+  return want;
+}
+
 /**
  * Compares what the use should have done with the players now. `before`: the snapshot (null: none). `cap`: the OTA rating cap of the season the use was
- * made in. `now`: each player of the use by id as the latest sync has him, or null when he is gone or missing.
+ * made in (99 for a redeemed item whose event had rating caps off). `now`: each player of the use by id as the latest sync has him, or null when he is gone or missing.
  */
 export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot | null, cap: number, now: Record<string, PlayerSnap | null>): Verdict {
   if (!isCheckable(itemKey)) return { state: "cant_check", why: "This item can't be checked automatically (it isn't in the synced data)." };
@@ -101,6 +114,7 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
     if (kindOfUse(itemKey) === "ota") want = details.add?.[p.id] ?? {};
     else if (itemKey === "steroid") want = details.choice === "thp" ? { THP: 1 } : details.choice === "athletic" ? { SPD: 1, ACC: 1, AGI: 1, COD: 1, JMP: 1 } : {};
     else if (itemKey === "bulking") want = { STR: 2 };
+    else if (itemKey === MINI_OR_BULK_KEY && details.units) want = miniBulkRise(details.units);
     const codes = Object.entries(want).filter(([, n]) => Number.isFinite(n) && n > 0);
     if (!codes.length) { noBefore.push(`${name}: nothing to compare`); continue; }
     for (const [code, pts] of codes) {
@@ -113,6 +127,9 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
       if (typeof a !== "number") { noBefore.push(`${name}: ${code} isn't in the synced data`); continue; }
       if (a < target) missed.push(`${name}: ${code} is ${a}, expected at least ${target} (was ${b}, +${pts})`);
     }
+    // only a Special Bulk's weight is checked (a store Bulking Diet's isn't), and only when both readings have one
+    const lbs = itemKey === MINI_OR_BULK_KEY ? SPECIAL_BULK.weight * (details.units?.bulk ?? 0) : 0;
+    if (lbs > 0 && was?.wt && after.wt && after.wt < was.wt + lbs) missed.push(`${name}: weight is ${after.wt} lbs, expected at least ${was.wt + lbs} (was ${was.wt}, +${lbs})`);
   }
   if (missed.length) return { state: "not_matched", why: missed };
   if (noBefore.length) return { state: "cant_check", why: noBefore.join("; ") };

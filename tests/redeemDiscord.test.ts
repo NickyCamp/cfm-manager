@@ -464,7 +464,9 @@ test("after use_by nothing new is used: not offered, not confirmable, and a Conf
   assert.match((await press(w, sure, "Confirm")).message!.content!, /❌ Your items from Holiday expired/);
   assert.equal(w.uses().length, 0);
   assert.equal(w.hooks.uses, 0);
-  assert.match((await run(w, "mine")).content!, /Expired <t:\d+:f>/);
+  const gone = (await run(w, "mine")).content!;
+  assert.match(gone, /Expired <t:\d+:f>/);
+  assert.match(gone, /\d used, \d expired/);
 });
 
 test("a busy lock leaves the confirmation to be tapped again", async () => {

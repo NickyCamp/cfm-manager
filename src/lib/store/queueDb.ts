@@ -41,6 +41,7 @@ export function rowOf(r: Record<string, unknown>): QueueRow {
     completedMessageId: str(r.completed_message_id), before: r.before_snapshot && typeof r.before_snapshot === "object" ? (r.before_snapshot as Snapshot) : null,
     verifyState: ["waiting", "confirmed", "not_matched", "cant_check"].includes(String(r.verify_state)) ? (r.verify_state as VerifyState) : null,
     verifyChecks: Number(r.verify_checks ?? 0) || 0, verifySyncAt: str(r.verify_sync_at), verifiedAt: str(r.verified_at), verifyNote: str(r.verify_note),
+    ...(r.rating_capped === undefined ? {} : { ratingCapped: Boolean(r.rating_capped) }),
   };
 }
 
@@ -173,11 +174,15 @@ export async function loadWaitingVerify(leagueId: string, client: Client = supab
 }
 
 export type VerifyPatch = { state: VerifyState; checks: number; syncAt: string | null; verifiedAt: string | null; note: string | null };
-/** Saves one check's outcome, only while the row is still 'waiting' with the check count we read (two overlapping runs can't both count one sync). True when saved. */
-export async function saveVerify(leagueId: string, messageId: string, expectChecks: number, patch: VerifyPatch, client: Client = supabaseAdmin): Promise<boolean> {
-  const { data, error } = await client().from("store_uses")
-    .update({ verify_state: patch.state, verify_checks: patch.checks, verify_sync_at: patch.syncAt, verified_at: patch.verifiedAt, verify_note: patch.note ? patch.note.slice(0, 500) : null })
+/** Saves one check's outcome, only while the row is still 'waiting' with the check count we read (two overlapping runs can't both count one sync). True when saved.
+ *  A redeemed item's use that never showed up is also flagged for an admin on the row (needs_review and the note). Store uses aren't: needs_review there
+ *  stops the member buying and using. */
+export async function saveVerify(leagueId: string, messageId: string, expectChecks: number, patch: VerifyPatch, client: Client = supabaseAdmin, table: UseTable = "store_uses"): Promise<boolean> {
+  const note = patch.note ? patch.note.slice(0, 500) : null;
+  const flag = table === "redemption_uses" && patch.state === "not_matched" ? { needs_review: true, review_note: note } : {};
+  const { data, error } = await client().from(table)
+    .update({ verify_state: patch.state, verify_checks: patch.checks, verify_sync_at: patch.syncAt, verified_at: patch.verifiedAt, verify_note: note, ...flag })
     .eq("league_id", leagueId).eq("message_id", messageId).eq("verify_state", "waiting").eq("verify_checks", expectChecks).select("message_id");
-  if (error) { sayOnce(`store queue: couldn't save a check against Madden: ${error.message}`); return false; }
+  if (error) { sayOnce(`${table === "store_uses" ? "store" : "redemption"} queue: couldn't save a check against Madden: ${error.message}`); return false; }
   return (data?.length ?? 0) === 1;
 }

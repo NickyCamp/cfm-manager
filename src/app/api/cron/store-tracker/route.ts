@@ -1,6 +1,7 @@
 // GET /api/cron/store-tracker — Vercel cron every 15 minutes (vercel.json). For every league with /storetracker set up:
 // reads the new messages in UnbelievaBoat's store audit log, counts the purchases, and edits the current season's chart
-// in #store-tracker when something new was counted (src/lib/discord/storeTracker.ts).
+// in #store-tracker when something new was counted (src/lib/discord/storeTracker.ts). The same run checks applied store
+// and redeemed uses against the synced ratings and expires redemption events (src/lib/redemptions/cron.ts).
 import { NextResponse } from "next/server";
 import { storeTrackerCron } from "@/lib/discord/storeTracker";
 

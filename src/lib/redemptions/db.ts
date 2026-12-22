@@ -250,6 +250,26 @@ export function grantQueueDb(leagueId: string, client: Client = supabaseAdmin): 
 const POST_USE_COLS = "message_id, discord_user_id, item_key, raw_name, carried, used_at, details, status, needs_review, review_note, applied_by, applied_at, queue_message_id, completed_message_id, verify_state, verify_checks, verify_sync_at, verified_at, verify_note, before_snapshot, event_id, log_message_id";
 const USE_ID_COLUMN = { queue: "queue_message_id", completed: "completed_message_id", log: "log_message_id" } as const;
 
+// ---------- what the cron reads (cron.ts): every league at once, one query when there is nothing to do ----------
+
+/** Applied uses of any league still waiting to be seen in Madden, the longest waiting first. */
+export async function loadWaitingGrantVerify(client: Client = supabaseAdmin): Promise<{ leagueId: string; row: QueueRow }[]> {
+  const rows = await allRows("the uses waiting to be checked", (from, to) => client().from("redemption_uses").select(`league_id, rating_capped, ${POST_USE_COLS}`)
+    .eq("source", "site").eq("status", "applied").eq("verify_state", "waiting").order("applied_at").order("league_id").order("message_id").range(from, to));
+  return rows.map((r) => ({ leagueId: String(r.league_id), row: rowOf(r) }));
+}
+
+/** Published events whose use-by date has passed and whose posts haven't been redrawn for that date (info_message_ids.expiredFor: an admin
+ *  who moves the date gets them redrawn again when the new one passes). */
+export async function loadNewlyExpired(now: Date, client: Client = supabaseAdmin): Promise<{ leagueId: string; eventId: string; useBy: string }[]> {
+  const rows = await allRows("the expired events", (from, to) => client().from("redemption_events").select("id, league_id, use_by, info_message_ids")
+    .not("published_at", "is", null).lte("use_by", now.toISOString()).order("use_by").order("id").range(from, to));
+  return rows.flatMap((r) => {
+    const useBy = iso(r.use_by), done = (r.info_message_ids as { expiredFor?: unknown } | null)?.expiredFor;
+    return done === useBy ? [] : [{ leagueId: String(r.league_id), eventId: String(r.id), useBy }];
+  });
+}
+
 export type PostUse = { row: QueueRow; eventId: string; logMessageId: string | null };
 export type PostPick = Redemption & { logMessageId: string | null };
 
@@ -262,6 +282,8 @@ export type PostDb = {
   /** Saves one of the two lists, leaving the other as it is saved now. false (nothing written): the list is no longer `was` (another run
    *  saved it), or the event is gone. */
   savePosts(eventId: string, key: keyof EventPosts, ids: string[], was: readonly string[]): Promise<boolean>;
+  /** Records that the posts show this use-by date as passed (beside the post ids, leaving them as they are). */
+  markExpired(eventId: string, useBy: string): Promise<void>;
   /** The event's picks, cancelled ones included, oldest first. */
   picks(eventId: string): Promise<Redemption[]>;
   uses(eventId: string): Promise<GrantUse[]>;
@@ -283,6 +305,23 @@ const postsOf = (x: unknown): EventPosts => {
 
 export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmin): PostDb {
   const base = redemptionDb(leagueId, client);
+  /** Changes info_message_ids without losing what another run saved: the write is guarded by what was just read, so a save in between is read
+   *  again; the last try is a plain write. `change` gets the column as it is and returns the new one, or null to write nothing. */
+  const changePosts = async (eventId: string, what: string, change: (old: unknown) => Row | null): Promise<boolean> => {
+    for (const guarded of [true, true, true, false]) {
+      const { data, error } = await client().from("redemption_events").select("info_message_ids").eq("league_id", leagueId).eq("id", eventId).maybeSingle();
+      if (error) return unavailable(what, error);
+      if (!data) return false; // the event was deleted
+      const old = (data as Row).info_message_ids ?? null, next = change(old);
+      if (!next) return false;
+      let q = client().from("redemption_events").update({ info_message_ids: next }).eq("league_id", leagueId).eq("id", eventId);
+      if (guarded) q = old === null ? q.is("info_message_ids", null) : q.eq("info_message_ids", JSON.stringify(old));
+      const done = await q.select("id");
+      if (!done.error && done.data?.length) return true;
+      if (done.error && !guarded) return unavailable(what, done.error);
+    }
+    return false;
+  };
   const pickRow = (r: Row): PostPick => ({ ...redemptionOf(r), logMessageId: r.log_message_id == null ? null : String(r.log_message_id) });
   return {
     events: () => loadEvents(leagueId, {}, client),
@@ -292,22 +331,12 @@ export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmi
       if (error) return unavailable("the event's posts", error);
       return postsOf((data as Row | null)?.info_message_ids);
     },
-    async savePosts(eventId, key, ids, was) {
-      const what = "saving the event's posts";
-      // the write is guarded by what was just read, so a save in between is read again; the last try is a plain write
-      for (const guarded of [true, true, true, false]) {
-        const { data, error } = await client().from("redemption_events").select("info_message_ids").eq("league_id", leagueId).eq("id", eventId).maybeSingle();
-        if (error) return unavailable(what, error);
-        if (!data) return false; // the event was deleted
-        const old = (data as Row).info_message_ids ?? null, now = postsOf(old);
-        if (now[key].join() !== was.join()) return false;
-        let q = client().from("redemption_events").update({ info_message_ids: { ...now, [key]: ids } }).eq("league_id", leagueId).eq("id", eventId);
-        if (guarded) q = old === null ? q.is("info_message_ids", null) : q.eq("info_message_ids", JSON.stringify(old));
-        const done = await q.select("id");
-        if (!done.error && done.data?.length) return true;
-        if (done.error && !guarded) return unavailable(what, done.error);
-      }
-      return false;
+    savePosts: (eventId, key, ids, was) => changePosts(eventId, "saving the event's posts", (old) => {
+      const now = postsOf(old);
+      return now[key].join() !== was.join() ? null : { ...(old as Row | null), ...now, [key]: ids };
+    }),
+    async markExpired(eventId, useBy) {
+      await changePosts(eventId, "recording the use-by date", (old) => ({ ...(old as Row | null), ...postsOf(old), expiredFor: useBy }));
     },
     async picks(eventId) {
       const rows = await allRows("the event's picks", (from, to) => client().from("redemptions").select(REDEMPTION_COLS)

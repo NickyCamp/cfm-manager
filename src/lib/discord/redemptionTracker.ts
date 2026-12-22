@@ -125,12 +125,12 @@ export function splitMessages(lines: readonly string[], max = MESSAGE_MAX): stri
 }
 
 /** The #redemption-info post of one event in words: what goes out when the picture can't be drawn or attached. */
-export function infoLines(event: RedemptionEvent, o: { storeOn: boolean; link: string }): string[] {
+export function infoLines(event: RedemptionEvent, o: { storeOn: boolean; link: string; /** The use-by date has passed. */ expired?: boolean }): string[] {
   const explain = (key: string) => (key === DEV_STEP_KEY || key === MINI_OR_BULK_KEY ? `: ${grantDescription(key)}` : key === CUSTOM_KEY ? " (an admin does this one as written)" : "");
   return [
     `🎁 **${plain(event.title)}**`,
     `Picking: ${at(event.opensAt)} to ${at(event.closesAt)}.`,
-    event.useBy ? `Use your items by ${at(event.useBy)}. Anything unused expires then.` : "There is no use-by date: your items don't expire.",
+    !event.useBy ? "There is no use-by date: your items don't expire." : o.expired ? expiredNote(event.useBy) : `Use your items by ${at(event.useBy)}. Anything unused expires then.`,
     ...(o.storeOn ? [
       event.countLimits ? "What you use from this event counts toward the store's season limits." : "What you use from this event doesn't count toward the store's season limits.",
       event.applyRatingCaps ? "The season's rating caps apply to these items." : "The season's rating caps don't apply to these items.",
@@ -138,16 +138,18 @@ export function infoLines(event: RedemptionEvent, o: { storeOn: boolean; link: s
     "Each member picks one option, and the pick is final.",
     ...event.options.flatMap((opt) => ["", `**${plain(opt.label)}**`, ...opt.items.map((i) => `• ${i.qty} × ${plain(i.label)}${explain(i.grantKey)}`)]),
     "",
-    `Pick on the site: <${o.link}> or use /redeem pick in Discord`,
+    o.expired ? `See what you used on the site: <${o.link}>` : `Pick on the site: <${o.link}> or use /redeem pick in Discord`,
   ];
 }
+
+const expiredNote = (useBy: string) => `The use-by date (${at(useBy)}) has passed: unused items have expired.`;
 
 /** The #redemption-tracker post of one event: each member who picked, their option, and used and left per item. */
 export function trackerLines(event: RedemptionEvent, picks: readonly Redemption[], uses: readonly GrantUse[], now: Date): string[] {
   const rows = picks.flatMap((p) => {
     const option = p.status === "active" ? event.options.find((o) => o.id === p.optionId) : undefined;
     if (!option) return [];
-    const held = holdings(p, option.items, uses, event.useBy, now).map((h) => `${plain(h.label)}: ${h.used} used, ${h.left} left`);
+    const held = holdings(p, option.items, uses, event.useBy, now).map((h) => `${plain(h.label)}: ${h.used} used, ${h.left} ${h.expired && h.left ? "expired" : "left"}`);
     return [`• <@${p.discordUserId}> · **${plain(option.label)}** · ${held.join(" · ")}`];
   });
   return [
@@ -321,9 +323,10 @@ async function findPost(deps: PostDeps, ctx: Ctx, channel: string, content: stri
 async function syncInfo(deps: PostDeps, ctx: Ctx, leagueId: string, event: RedemptionEvent): Promise<void> {
   const storeOn = await deps.storeOn(leagueId), link = `${deps.base}/l/${ctx.slug}/redeem`;
   const channel = ctx.cfg.infoChannelId, store = storeFor(ctx.db, event.id, "info");
+  const expired = isExpired(event.useBy, deps.now());
   const picture = await deps.draw(event, { leagueName: ctx.name, storeOn }).catch(() => undefined);
   if (picture) {
-    const content = `🎁 **${plain(event.title)}**\nPick on the site: <${link}> or use /redeem pick in Discord`;
+    const content = `🎁 **${plain(event.title)}**\n${expired ? `${expiredNote(event.useBy!)}\nSee what you used on the site: <${link}>` : `Pick on the site: <${link}> or use /redeem pick in Discord`}`;
     try {
       await upsertMessages(deps, channel, store, [{ content, files: [picture], arrived: () => findPost(deps, ctx, channel, content, picture.filename) }]);
       return;
@@ -333,7 +336,7 @@ async function syncInfo(deps: PostDeps, ctx: Ctx, leagueId: string, event: Redem
       deps.log(`redemptions: the info picture didn't go up (${(e as Error).message}); posting it as text`);
     }
   }
-  const words = splitMessages(infoLines(event, { storeOn, link })).map((text) => ({ content: text }));
+  const words = splitMessages(infoLines(event, { storeOn, link, expired })).map((text) => ({ content: text }));
   await upsertMessages(deps, channel, store, words);
 }
 
@@ -360,6 +363,16 @@ async function syncEvent(deps: PostDeps, ctx: Ctx, leagueId: string, eventId: st
 /** After an event was published, edited or put back to draft. */
 export async function postEvent(leagueId: string, eventId: string, deps: PostDeps = realPostDeps()): Promise<void> {
   await posting(leagueId, deps, "posting the event", (_ctx, problems) => inTurn(leagueId, deps, (ctx) => syncEvent(deps, ctx, leagueId, eventId, problems)));
+}
+
+/** After an event's use-by date passed (the cron): its posts are redrawn to say so. An event with no posts gets none now. false: something
+ *  couldn't be read or posted, so it is worth another try. */
+export async function postExpired(leagueId: string, eventId: string, deps: PostDeps = realPostDeps()): Promise<boolean> {
+  const problems = await posting(leagueId, deps, "posting the use-by date", (_ctx, found) => inTurn(leagueId, deps, async (ctx) => {
+    const posts = await ctx.db.posts(eventId);
+    if (posts.info.length || posts.tracker.length) await syncEvent(deps, ctx, leagueId, eventId, found);
+  }));
+  return !problems?.length;
 }
 
 export type LiveResult = {
@@ -443,6 +456,16 @@ export async function postPickCancelled(leagueId: string, redemptionId: string, 
       await logLine(deps, ctx, `↩️ ${byWhom(by)} cancelled <@${pick.discordUserId}>'s pick of **${plain(option?.label ?? "an option")}** in **${plain(event.title)}**.`);
     });
     await refreshTracker(deps, leagueId, pick.eventId, problems);
+  });
+}
+
+/** A line in the admins' channel: an applied use never showed up in the synced ratings (the cron). Never throws. */
+export async function postVerifyFlag(leagueId: string, n: { discordId: string; requestId: string; note: string }, deps: PostDeps = realPostDeps()): Promise<void> {
+  await posting(leagueId, deps, "posting a use that isn't showing in Madden", async (ctx) => {
+    if (!ctx.cfg.queueChannelId) return;
+    const content = `⚠️ <@${n.discordId}>'s redeemed item (request id \`${n.requestId}\`) was applied but isn't showing in Madden: ${plain(n.note)}\nCheck it was applied to the right player and the league has synced; the Redemptions admin page lists it under "Applied but not seen in Madden".`;
+    const r = await deps.dc("POST", `/channels/${ctx.cfg.queueChannelId}/messages`, { content: splitMessages([content])[0], allowed_mentions: NO_PINGS });
+    if (!r.ok) throw new Error(`couldn't post (Discord said ${r.status})`);
   });
 }
 

@@ -42,7 +42,7 @@ export function HeldGrants({ slug, eventId, held, use, counts, capped }: Props) 
             return (
               <tr key={h.optionItemId}>
                 <td>{h.label}<div className="muted small">{!h.useBy ? "No use-by date" : h.expired ? `Expired ${when(h.useBy)}` : `Use by ${when(h.useBy)}`}</div></td>
-                <td className="num">{h.left} of {h.granted}</td>
+                <td className="num">{h.left} of {h.granted}{h.expired && h.left > 0 ? " expired" : ""}</td>
                 <td className="num">
                   {h.left > 0 && !h.expired && use?.team && (
                     <>

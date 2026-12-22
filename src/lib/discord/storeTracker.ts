@@ -615,12 +615,20 @@ export async function syncStoreTracker(slug: string, syncedAt?: string | null, o
   }
 }
 
-/** The 15-minute cron: every league with the tracker on, inside one overall deadline. */
+/** Holiday redemptions' part of the cron (redemptions/cron.ts) goes first and takes at most this much of the run. */
+const REDEMPTION_MS = 60_000;
+
+/** The 15-minute cron: redeemed items for every league, then every league with the tracker on, inside one overall deadline. */
 export async function storeTrackerCron(): Promise<Record<string, string>> {
   const deadline = Date.now() + CRON_MS;
-  const { data, error } = await supabaseAdmin().from("leagues").select("id, slug, last_synced_at, st:settings->storeTracker").not("settings->storeTracker", "is", null);
-  if (error) { console.error("store tracker cron: couldn't list leagues", error.message); return { error: error.message }; }
   const out: Record<string, string> = {};
+  // redeemed items: the check against Madden and the use-by date, for any league, with or without the store tracker (src/lib/redemptions/cron.ts)
+  try {
+    const { redemptionCron } = await import("@/lib/redemptions/cron");
+    Object.assign(out, await redemptionCron({ deadline: Math.min(deadline, Date.now() + REDEMPTION_MS) }));
+  } catch (e) { console.error("redemptions cron failed", e); }
+  const { data, error } = await supabaseAdmin().from("leagues").select("id, slug, last_synced_at, st:settings->storeTracker").not("settings->storeTracker", "is", null);
+  if (error) { console.error("store tracker cron: couldn't list leagues", error.message); return { ...out, error: error.message }; }
   for (const lg of (data || []) as unknown as { id: string; slug: string; last_synced_at: string | null; st: StoreTrackerState | null }[]) {
     if (!activeTracker(lg.st)) continue;
     if (Date.now() >= deadline) { out[lg.slug] = "skipped (out of time; next run)"; continue; }

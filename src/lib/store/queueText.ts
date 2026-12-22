@@ -34,6 +34,8 @@ export type QueueRow = {
   verifySyncAt: string | null;
   verifiedAt: string | null;
   verifyNote: string | null;
+  /** Redeemed items only: did the event's rating caps apply when it was used? Absent (a store use): they did. */
+  ratingCapped?: boolean;
 };
 
 const plus = (n: number) => (n > 0 ? `+${n}` : String(n));
