@@ -5,7 +5,7 @@ import { getPayouts, postPayouts, type PayoutDeps, type PayoutView } from "../..
 import { payoutDb } from "../../src/lib/activityPayouts/db";
 import type { Sent } from "../../src/lib/activityPayouts/pay";
 import type { Member, Rates } from "../../src/lib/activityPayouts/rules";
-import type { ActivityState } from "../../src/lib/discord/activity";
+import { markStillHere, type ActivityState } from "../../src/lib/discord/activity";
 import type { LeagueData } from "../../src/lib/league/types";
 import { usesTickets } from "../../src/lib/tickets";
 
@@ -108,6 +108,7 @@ export function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[
     usesTickets: (slug) => usesTickets(slug, { wallet: async () => (w.noWallet ? null : {}), league: async () => ({ settings: w.settings }) }),
     saveRates: async (_l, rates: Rates) => { w.settings = { ...w.settings, activityPayout: rates }; return null; },
     saveChannel: async (_l, on) => { w.settings = { ...w.settings, activityPayoutPosting: on }; return null; },
+    saveHere: async (_l, season, keys, on) => { markStillHere(w.st, season, keys, on); return null; },
     removeChannel: async () => ({}),
     now: () => w.time,
   };

@@ -50,10 +50,16 @@ export type Account = { userId: string; discordId: string; discordName: string }
 export type Here = "yes" | "left" | "unknown";
 
 /** One person to pay: activity users who turn out to be the same Discord account are one, their misses added up. */
-export type PayUser = { key: string; keys: string[]; tags: string[]; name: string; teams: string[]; played: number; misses: number; account: Account | null; unlinked: string; here: Here };
+export type PayUser = { key: string; keys: string[]; tags: string[]; name: string; teams: string[]; played: number; misses: number; account: Account | null; unlinked: string; here: Here;
+  /** A commissioner marked them still in the league for this season. */
+  marked: boolean };
 
-/** `current`: the EA accounts running a team right now (activity.ts currentAccounts); null when they couldn't be read. */
-export function payUsers(users: SeasonUser[], members: Member[], current: ReadonlySet<string> | null): PayUser[] {
+/** The EA accounts (lowercase) on a team in the latest data. EA's names as they are, and nothing from the activity tracker: its saved
+ *  owners, team names and admin changes outlast a user who left, or name the wrong account. */
+export const currentAccounts = (teams: { user?: string }[]) => new Set(teams.map((t) => (t.user || "").trim().toLowerCase()).filter(Boolean));
+
+/** `current`: currentAccounts, or null when it couldn't be read. `marked`: the season's "still in the league" user keys. */
+export function payUsers(users: SeasonUser[], members: Member[], current: ReadonlySet<string> | null, marked: ReadonlySet<string> = new Set()): PayUser[] {
   const out: PayUser[] = [];
   const byDiscord = new Map<string, PayUser>();
   // most games first, so a merged user goes by the name they mostly played under
@@ -71,18 +77,18 @@ export function payUsers(users: SeasonUser[], members: Member[], current: Readon
       continue;
     }
     const p: PayUser = {
-      key: u.key, keys: [u.key], tags: [...u.tags], name: u.name, teams: [...u.teams], played: u.played, misses: u.missed, account, here: "unknown",
+      key: u.key, keys: [u.key], tags: [...u.tags], name: u.name, teams: [...u.teams], played: u.played, misses: u.missed, account, here: "unknown", marked: false,
       unlinked: account ? "" : !u.tags.length ? "The tracker can't tell which account this was that season." : ids.size > 1 ? "Two Discord accounts match this gamertag." : "No site account with this gamertag has linked Discord (/connect).",
     };
     if (account) byDiscord.set(account.discordId, p);
     out.push(p);
   }
-  if (!current) return out;
-  // after merging, so any of a user's accounts counts: the ones they played on, and any other connected under their Discord account
+  // after merging, so any of a user's names and accounts counts: the ones they played on, and any other connected under their Discord account
   for (const p of out) {
-    if (!p.tags.length) continue;
+    p.marked = [...p.keys, ...p.tags].some((k) => marked.has(k));
+    if (!current || !p.tags.length) continue;
     const linked = p.account ? members.filter((m) => m.discordId === p.account!.discordId).flatMap((m) => m.tags) : [];
-    p.here = [...p.tags, ...linked].some((t) => current.has(t)) ? "yes" : "left";
+    p.here = p.marked || [...p.tags, ...linked].some((t) => current.has(t)) ? "yes" : "left";
   }
   return out;
 }
@@ -115,7 +121,7 @@ export type PayoutRecord = {
 export const STUCK_MS = 2 * 60_000;
 export const isStuck = (r: PayoutRecord, now: number) => r.status === "paying" && (Boolean(r.error) || !r.claimed_at || now - Date.parse(r.claimed_at) > STUCK_MS);
 
-/** "left": they run no team any more, and nothing was sent to them. */
+/** "left": on no team in EA's data (they left, or renamed), and nothing was sent to them. */
 export type RowStatus = "projected" | "unpaid" | "nothing" | "unlinked" | "paying" | "paid" | "failed" | "unknown" | "left";
 export type PayoutRow = {
   /** "": a payment whose user is no longer on the season's activity list. */
@@ -124,8 +130,10 @@ export type PayoutRow = {
   /** What the season is worth on the activity counted now. */
   payout: number;
   status: RowStatus;
-  /** They run no team in the league right now (a paid row keeps status "paid"). */
+  /** They're on no team right now (a paid row keeps status "paid"). */
   left: boolean;
+  /** A commissioner marked them still in the league, which can be undone. */
+  marked: boolean;
   discordName: string | null;
   /** Not linked because which account held the team that season can't be told. */
   whoUnknown: boolean;
@@ -167,6 +175,7 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     const sameAccount = Boolean(first && u?.account && u.account.discordId === first.discord_user_id);
     const notes = [
       !u ? "Not on this season's activity list any more." : "",
+      u?.marked ? "Marked as still in the league." : "",
       u && u.keys.length > 1 ? `Counts ${u.keys.length} activity names as one user.` : "",
       u && records[0] && !u.keys.includes(records[0].user_key) ? `Paid under the name ${records[0].user_name}.` : "",
       status === "unlinked" ? u!.unlinked : "",
@@ -174,7 +183,7 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
       difference > 0 && !sameAccount && !left ? (first.discord_user_id ? "The linked Discord account isn't the one that was paid: send any difference by hand." : "No Discord account was recorded with this payment: send any difference by hand.") : "",
     ];
     return {
-      key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, payout, status, left,
+      key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, payout, status, left, marked: Boolean(u?.marked),
       discordName: u?.account?.discordName ?? null, whoUnknown: status === "unlinked" && !u!.tags.length,
       paid, paidAt: first?.paid_at ?? null, paidBy: first?.paid_by ?? null, byHand: first?.source === "manual", difference,
       recordId: paying?.id ?? null, pending: paying?.pending_amount ?? null, stuck: Boolean(paying && isStuck(paying, o.now)),

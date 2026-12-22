@@ -8,7 +8,7 @@ import { confirmLeagueData } from "../src/lib/league/load";
 import { storageObject } from "../src/lib/storageCache";
 import { DEFAULT_RATES, oneAtATime, parseRates, payoutFor, payUsers, ratesOf, seasonState, STUCK_MS } from "../src/lib/activityPayouts/rules";
 import { league, member, season2027, SLUG, state, team, world, LEAGUE } from "./fixtures/payoutWorld";
-import { currentAccounts, keepSeason, seasonUsers, seasonYears, unwrappedWeeks } from "../src/lib/discord/activity";
+import { keepSeason, seasonUsers, seasonYears, unwrappedWeeks } from "../src/lib/discord/activity";
 import type { LeagueData } from "../src/lib/league/types";
 
 // ---------- the formula ----------
@@ -525,20 +525,89 @@ test("another gamertag connected under the same Discord account still counts as 
   assert.equal((await world({ d: league({}, [team(4, "DDD", "alpha-alt")]), members: two }).row("Alpha")).status, "unpaid");
 });
 
-test("a team an admin handed over or made a CPU doesn't keep its old user here, even if EA still shows him", async () => {
-  const st = season2027();
-  st.admin = { changes: [{ team: "BBB", year: 2027, week: 10, name: "Sam", before: "Bravo", ea: null, at: "a", by: "x" }] };
-  assert.deepEqual([...currentAccounts(st, league())], ["alpha"]);
-  // the same user on a second team is still here
-  assert.deepEqual([...currentAccounts(st, league({}, [team(2, "BBB", "Bravo"), team(3, "CCC", "Bravo")]))], ["bravo"]);
-  const cpu = season2027();
-  cpu.admin = { cpu: [{ team: "BBB", year: 2028, from: 0, at: "a", by: "x" }] };
-  assert.deepEqual([...currentAccounts(cpu, league({ year: 2028, stage: 1, week: 3 }))], ["alpha"]);
-  // saved owners and team names outlast a user: they never count
-  const saved = season2027();
-  saved.owners = { "2": "Bravo" };
-  saved.seed = { seasons: [], gamesPerSeason: 17, rows: [], teamNames: { BBB: "Bravo" } };
-  assert.deepEqual([...currentAccounts(saved, bravoGone())], ["alpha"]);
+/** Alpha moved from AAA to BBB in week 1 (3 misses over both). Later records on BBB name him as its old user (what the guess for a
+ *  blank "old user" gives) and call it a CPU: both used to shut him out. */
+const movedToBbb = (year: number) => {
+  const st = state([
+    { 1: ["Alpha", "M"], 2: ["Bravo", "P"] },
+    { 1: ["Newbie", "P"], 2: ["Alpha", "M"] },
+    { 2: ["Alpha", "M"] },
+    { 2: ["Alpha", "P"] },
+  ]);
+  st.admin = {
+    changes: [
+      { team: "AAA", year: 2027, week: 1, name: "Newbie", before: "Alpha", ea: "Newbie", at: "a", by: "x" },
+      { team: "BBB", year, week: 10, name: "Al", before: "Alpha", ea: null, at: "b", by: "x" },
+    ],
+    cpu: [{ team: "BBB", year, from: 10, at: "c", by: "x" }],
+  };
+  return st;
+};
+const movedTeams = [team(1, "AAA", "Newbie"), team(2, "BBB", "Alpha")];
+
+test("moved from AAA to BBB in week 1: still here in season, in the offseason and the next year, whatever the admin records say", async () => {
+  for (const [now, year] of [[{ stage: 1, week: 12 }, 2027], [{ stage: 2 }, 2027], [{ year: 2028, stage: 1, week: 12 }, 2028]] as const) {
+    const st = movedToBbb(year);
+    if (year === 2028) { st.history = { "2027": { alpha: [1, 3] } }; st.season = 2028; st.games = {}; st.wrapped = []; }
+    const x = world({ st, d: league(now, movedTeams) });
+    const alpha = (await x.view(2027)).rows.find((r) => r.discordName === "disc1")!;
+    assert.deepEqual([alpha.left, alpha.misses], [false, 3], `${year} stage ${now.stage}`);
+    if (now.stage === 1 && year === 2027) continue; // only a projection so far
+    assert.equal((await x.pay(alpha.key, 55_000)).status, 200);
+    assert.deepEqual(x.w.calls.map((c) => [c.discordId, c.amount]), [["discord-1", 55_000]]);
+  }
+});
+
+test("gamertags are compared whole, underscores and all, whatever the case", async () => {
+  const st = state([{ 1: ["Al_Pha", "P"] }]);
+  st.admin = { changes: [{ team: "AAA", year: 2027, week: 1, name: "Sam", before: "AlPha", ea: null, at: "a", by: "x" }] };
+  const here = world({ st, d: league({}, [team(2, "BBB", "AL_PHA")]), members: [member(1, "al_pha")] });
+  assert.equal((await here.view()).rows[0].left, false);
+  const gone = world({ st, d: league({}, [team(2, "BBB", "AlPha")]), members: [member(1, "al_pha")] });
+  assert.equal((await gone.view()).rows[0].left, true);
+});
+
+// ---------- renamed ----------
+
+/** Bravo now plays as Bravo_New, connected on the site too, but his 2027 games were under the old name. */
+const renamed = () => {
+  const members = [member(1, "alpha"), { ...member(2, "bravo"), tags: ["bravo"] }];
+  return world({ d: league({}, [team(1, "AAA", "Alpha"), team(2, "BBB", "Bravo_New")]), members });
+};
+const hereOp = (x: ReturnType<typeof world>, key: string, on: boolean, season = 2027) => postPayouts(SLUG, { op: "here", season, key, on }, x.deps);
+
+test("a renamed user shows as not on a team until a commissioner marks him, then is paid; the mark can be undone", async () => {
+  const x = renamed();
+  const before = await x.row("Bravo");
+  assert.deepEqual([before.status, before.marked, before.canPay], ["left", false, false]);
+  assert.match(String((await x.pay("bravo", 100_000)).body.error), /left, or renamed: check and mark/);
+  x.w.admin = false;
+  assert.equal((await hereOp(x, "bravo", true)).status, 403);
+  assert.equal(x.w.st.stillHere, undefined);
+  x.w.admin = true;
+  assert.equal((await hereOp(x, "bravo", true)).body.ok, true);
+  assert.deepEqual(x.w.st.stillHere, { "2027": ["bravo"] });
+  const marked = await x.row("Bravo");
+  assert.deepEqual([marked.status, marked.left, marked.marked, marked.canPay], ["unpaid", false, true, true]);
+  assert.equal((await hereOp(x, "bravo", false)).body.ok, true);
+  assert.deepEqual([(await x.row("Bravo")).status, x.w.st.stillHere], ["left", undefined]);
+  await hereOp(x, "bravo", true);
+  assert.equal((await x.pay("bravo", 100_000)).status, 200);
+  assert.deepEqual(x.w.calls.map((c) => [c.discordId, c.amount]), [["discord-2", 100_000]]);
+});
+
+test("a mark is for one season, only goes on someone shown as gone, and never stands in for unreadable data", async () => {
+  const x = renamed();
+  assert.equal((await hereOp(x, "alpha", true)).status, 409, "already on a team");
+  assert.equal((await hereOp(x, "nobody", true)).status, 409);
+  assert.equal((await hereOp(x, "bravo", false)).status, 409, "not marked");
+  x.w.st.history = { "2026": { bravo: [3, 0] } };
+  await hereOp(x, "bravo", true);
+  assert.equal((await x.row("bravo", 2026)).status, "left");
+  x.w.stale = true;
+  const stale = await x.row("Bravo");
+  assert.deepEqual([stale.canPay, stale.marked], [false, true]);
+  assert.deepEqual([(await x.pay("bravo", 100_000)).status, x.w.calls.length], [503, 0]);
 });
 
 test("when who runs the teams can't be read, nothing is paid and nobody is called gone", async () => {

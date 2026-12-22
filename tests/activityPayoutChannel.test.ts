@@ -549,12 +549,12 @@ const alphaOnly = (over: Parameters<typeof league>[0] = {}) => league(over, [tea
 test("the button doesn't pay someone who left, pays the rest, and the post says who left", async () => {
   const x = server({ d: alphaOnly() });
   await x.redraw();
-  assert.deepEqual(x.statuses(), { Alpha: "Unpaid", Bravo: "Left the league" });
+  assert.deepEqual(x.statuses(), { Alpha: "Unpaid", Bravo: "Not on a team now" });
   assert.match(x.s.messages[0].content, /still unpaid 55,000/);
-  assert.match((await x.press()).reply, /paid 1 \(55,000 Tickets\).* left the league 1 \(not paid\)/);
+  assert.match((await x.press()).reply, /paid 1 \(55,000 Tickets\).* not on a team 1 \(not paid\)/);
   assert.deepEqual(x.w.calls.map((c) => c.discordId), ["discord-1"]);
   await x.redraw();
-  assert.deepEqual([x.statuses(), buttons(x.s.messages[0])], [{ Alpha: "Paid", Bravo: "Left the league" }, []]);
+  assert.deepEqual([x.statuses(), buttons(x.s.messages[0])], [{ Alpha: "Paid", Bravo: "Not on a team now" }, []]);
   assert.match(x.s.messages[0].content, /still unpaid 0/);
 });
 
@@ -583,7 +583,7 @@ test("a paid user who left isn't shown as owed, and their difference holds nothi
   x.w.st.games["100"].by["1"].s = "P";
   x.w.d = league({}, [team(2, "BBB", "Bravo")]);
   await x.redraw();
-  assert.deepEqual([x.statuses().Alpha, buttons(x.s.messages[0])], ["Paid 55,000 · left the league", []]);
+  assert.deepEqual([x.statuses().Alpha, buttons(x.s.messages[0])], ["Paid 55,000 · not on a team", []]);
   assert.match(x.s.messages[0].content, /still unpaid 0/);
 });
 
@@ -608,7 +608,7 @@ test("a kept post is finished once everyone still unpaid on it has left", async 
   assert.equal(buttons(x.s.messages[0]).length, 1);
   x.w.d = alphaOnly({ year: 2028, stage: 1, week: 1 });
   await x.redraw();
-  assert.deepEqual([x.statuses(x.s.messages[0]), buttons(x.s.messages[0]), x.s.messages.length], [{ alpha: "Paid", bravo: "Left the league" }, [], 2]);
+  assert.deepEqual([x.statuses(x.s.messages[0]), buttons(x.s.messages[0]), x.s.messages.length], [{ alpha: "Paid", bravo: "Not on a team now" }, [], 2]);
   assert.deepEqual(x.s.saved!.posts, [{ season: 2028, messageId: "msg-2" }]);
 });
 
@@ -637,4 +637,15 @@ test("an earlier season that can't be read keeps its post", async () => {
   assert.match((await x.redraw()).problem!, /league's data/);
   assert.deepEqual(x.s.saved!.posts.map((p) => p.season), [2027, 2028]);
   assert.equal(x.s.messages[0].edits, 0);
+});
+
+test("marking a renamed user puts him back on the post with the button", async () => {
+  const x = server({ d: alphaOnly() });
+  await x.redraw();
+  const old = buttons(x.s.messages[0])[0].custom_id;
+  assert.equal((await postPayouts(SLUG, { op: "here", season: 2027, key: "bravo", on: true }, x.deps)).body.ok, true);
+  assert.equal((await x.press(old)).reply, FIGURES_CHANGED);
+  await x.redraw();
+  assert.deepEqual(x.statuses(), { Alpha: "Unpaid", Bravo: "Unpaid" });
+  assert.match((await x.press()).reply, /paid 2 \(155,000 Tickets\)/);
 });
