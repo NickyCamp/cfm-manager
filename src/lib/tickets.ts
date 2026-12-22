@@ -63,7 +63,9 @@ export async function usesTickets(slug: string, read: {
   league(slug: string): Promise<{ settings: Record<string, unknown> } | null>;
 } = { wallet: storeWalletConfig, league: leagueBySlug }): Promise<boolean> {
   if (!(await read.wallet(slug))) return false;
-  if ((await read.league(slug))?.settings.tickets) return true;
+  // Set up in either mode counts; Tickets switched off on Markets setup ({ enabled: false, mode: "play" }) doesn't.
+  const t = (await read.league(slug))?.settings.tickets as { enabled?: boolean; mode?: string } | undefined;
+  if (t) return !(t.enabled === false && t.mode !== "prize");
   return (process.env.TICKETS_LEAGUES || "").split(",").map((s) => s.trim().toLowerCase()).includes(slug.toLowerCase());
 }
 

@@ -530,6 +530,9 @@ test("using Tickets: a setting of the league's own in any mode, or TICKETS_LEAGU
     for (const mode of ["tickets", "prize", "play"]) assert.equal(await uses({ tickets: { mode } }), true, mode);
     assert.equal(await uses({}), false);
     assert.equal(await uses(TICKETS, null), false);
+    // switched off on Markets setup: saved as play mode, not enabled
+    assert.equal(await uses({ tickets: { enabled: false, mode: "play" } }), false);
+    assert.equal(await uses({ tickets: { enabled: true, mode: "tickets" } }), true);
     process.env.TICKETS_LEAGUES = `other, ${SLUG.toUpperCase()}`;
     assert.equal(await uses({}), true);
     assert.equal(await uses({}, null), false);
