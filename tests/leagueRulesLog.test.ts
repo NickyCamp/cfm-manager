@@ -10,12 +10,66 @@ import { hasRenames, rookieNamePlayers } from "../src/lib/league/longSnapper";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { appendEvents, diffNames, type LeagueHistory, type Rename, type TxEvent, type TxWeek } from "../src/lib/league/history";
 import { auditMessage, runAudit } from "../src/lib/discord/audit";
+import { mergeHistory, recordGameUsers } from "../src/lib/league/build";
 import type { LeagueData, Player, StatLine } from "../src/lib/league/types";
 import { makePlayer, makeTeam } from "./fixtures/auditLeague";
 
 const found = (r: AuditResult, rule: string) => r.findings.filter((f) => f.rule === rule);
 const rulesFound = (r: AuditResult) => r.findings.map((f) => f.rule);
 const change = (f: (r: LeagueRules) => void = () => {}) => { const r = presetRules("ncl"); r.roster.on = false; r.cap.on = false; r.positions.on = false; f(r); return r; };
+
+test("CPU limits: user or CPU is as it was when the game was played", () => {
+  // BBB's user has left since game 2: it was still user against user
+  const left = cpuGames();
+  left.teams[1].user = "";
+  assert.ok(auditGames(left, gameRules()).findings.every((f) => !/Wk 2/.test(f.text)));
+  // CCC has a user now: game 1 was still against the CPU
+  const joined = cpuGames();
+  joined.teams[2].user = "user-three";
+  const r = auditGames(joined, gameRules());
+  assert.equal(r.findings.length, 5);
+  assert.ok(r.findings.every((f) => f.severity === "violation" && f.team === 1));
+  // and his stats in it are still those of a CPU team
+  assert.ok(r.findings.every((f) => f.players?.[0] !== 4));
+});
+
+test("CPU limits: a game with no record is judged on current owners, for review only", () => {
+  const r = auditGames(cpuGames({ recorded: false }), gameRules());
+  assert.equal(r.findings.length, 5);
+  for (const f of r.findings) {
+    assert.equal(f.severity, "review");
+    assert.match(f.text, /user\/CPU taken from current owners/);
+  }
+  // limits on every game don't depend on who was a user, so nothing changes there
+  const all = auditGames(cpuGames({ recorded: false }), gameRules((x) => { x.padding.playerCaps.scope = "all"; }));
+  assert.ok(all.findings.every((f) => f.severity === "violation" && !/current owners/.test(f.text)));
+});
+
+test("who had a user is recorded when a sync first sees a game played", () => {
+  const at = (final: boolean, users: [string, string], had?: { home: boolean; away: boolean }) => {
+    const d = league(W3);
+    d.teams[0].user = users[0];
+    d.teams[2].user = users[1];
+    d.games = [{ id: 1, stage: 1, week: 0, home: 1, away: 3, hs: 7, as: 3, final, simmed: false, gotw: false, ...(had ? { hadUser: had } : {}) }];
+    return d;
+  };
+  const seen = (prev: LeagueData | null, next: LeagueData) => {
+    const data = mergeHistory(prev, next);
+    recordGameUsers(prev, data);
+    return data.games[0].hadUser;
+  };
+  const first = { home: true, away: false };
+  assert.deepEqual(seen(at(false, ["user-one", ""]), at(true, ["user-one", ""])), first);
+  // kept by later syncs, whoever runs the teams by then
+  assert.deepEqual(seen(at(true, ["user-one", ""], first), at(true, ["", "user-three"])), first);
+  // nothing to go on: not played yet, played before this was recorded, the first sync, or a new year's reused id
+  assert.equal(seen(at(false, ["user-one", ""]), at(false, ["user-one", ""])), undefined);
+  assert.equal(seen(at(true, ["user-one", ""]), at(true, ["user-one", ""])), undefined);
+  assert.equal(seen(null, at(true, ["user-one", ""])), undefined);
+  const lastYear = at(true, ["user-one", ""], first);
+  lastYear.season = { ...lastYear.season, year: 2028 };
+  assert.equal(seen(lastYear, at(true, ["user-one", ""])), undefined);
+});
 
 // ---------- the league and its log ----------
 
@@ -195,19 +249,34 @@ test("trades: at most three 1st-round picks in one draft, from the recorded pick
   const r = run([move(1, 2), move(2, 3), move(3, 4)]);
   assert.equal(r.length, 1);
   assert.match(r[0].text, /holds 4 1st-round picks in the 2030 draft \(2030 1st, 2030 1st \(via BBB\), 2030 1st \(via CCC\), 2030 1st \(via DDD\)\); limit 3/);
-  assert.equal(r[0].id, "log:firsts:2030:AAA:m3");
-  // recorded in an earlier week: already listed then
-  assert.deepEqual(run([move(1, 2, when(W3, 1)), move(2, 3, when(W3, 1)), move(3, 4, when(W3, 0))]), []);
+  assert.equal(r[0].id, "log:firsts:2030:AAA");
+  assert.equal(r[0].once, undefined);
+  // a breach is listed for as long as it lasts, under the same id, whenever the picks were recorded
+  assert.deepEqual(run([move(1, 2, when(W3, 1)), move(2, 3, when(W3, 1)), move(3, 4, when(W3, 0))]).map((f) => f.id), ["log:firsts:2030:AAA"]);
   // picks a synced trade carried (settings.tradePicks)
   const t = trade(10, now, 2, 1, 2);
   const tradePicks = { [`${t.at}:1-2`]: { "1": ["2030 1st round pick (via BBB)", "2030 1st round pick (via CCC)", "2030 1st round pick (via DDD)"] } };
   assert.equal(found(audit(now, [t], undefined, { tradePicks }), "1st-round pick limit").length, 0); // team 4 isn't in this league
   assert.equal(found(auditPlayers(d, log([t]), change(), undefined, { tradePicks }), "1st-round pick limit").length, 1);
+  // picks typed into the trade after the week it happened in
+  const later = { ...d, season: { ...W4, secsSinceAdvance: null }, pulledAt: when(W4) };
+  const old = trade(10, W3, 2, 1, 2);
+  const added = { [`${old.at}:1-2`]: tradePicks[`${t.at}:1-2`] };
+  assert.equal(found(auditPlayers(later, log([old]), change(), undefined, { tradePicks: added }), "1st-round pick limit").length, 1);
 });
 
 // ---------- signings ----------
 
 const RESIGNED = "Re-signed a cut player";
+
+test("signings: re-signing a player whose contract ran out isn't re-signing a cut", () => {
+  const expired = { before: [1, 0, 1, 1, 1] as TxEvent["before"] };
+  for (const now of [OFF, W4]) {
+    assert.deepEqual(found(audit(now, [cut(7, now, expired), sign(7, now, 1, 1)]), RESIGNED), []);
+  }
+  // a real cut before the deal ran out still counts
+  assert.equal(found(audit(W4, [cut(7, W3), cut(7, W4, expired, 1), sign(7, W4, 1, 2)]), RESIGNED).length, 1);
+});
 
 test("signings: a player cut in the season can't come back that season", () => {
   const out = cut(10, W3);
@@ -357,13 +426,17 @@ test("the cap window: from the first regular-season game until the offseason", (
 // ---------- stat limits against the CPU ----------
 
 /** AAA (user) plays CCC (CPU) in game 1 and BBB (user) in game 2. */
-function cpuGames(over: { simmed?: boolean | null; hs?: number } = {}): LeagueData {
+function cpuGames(over: { simmed?: boolean | null; hs?: number; recorded?: boolean } = {}): LeagueData {
   const d = league(W3, [makePlayer(1, 1, "QB"), makePlayer(2, 1, "HB"), makePlayer(3, 1, "WR"), makePlayer(4, 3, "QB")]);
   const simmed = over.simmed === undefined ? false : over.simmed;
   d.games = [
     { id: 1, stage: 1, week: 0, home: 1, away: 3, hs: over.hs ?? 56, as: 60, final: true, simmed, gotw: false },
     { id: 2, stage: 1, week: 1, home: 2, away: 1, hs: 3, as: 55, final: true, simmed: false, gotw: false },
   ];
+  if (over.recorded !== false) {
+    d.games[0].hadUser = { home: true, away: false };
+    d.games[1].hadUser = { home: true, away: true };
+  }
   const line = (g: number): StatLine[] => [
     { g, p: 1, t: 1, pa: 30, py: 406, ptd: 6, pint: 1, rtd: 5, ry: 10, ra: 20 },
     { g, p: 2, t: 1, ra: 10, ry: 205, rtd: 3, rc: 2, rcy: 20, rctd: 2 },

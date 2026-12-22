@@ -116,6 +116,7 @@ export type Game = {
   as: number;
   final: boolean;
   simmed: boolean | null; // null = unknown
+  hadUser?: { home: boolean; away: boolean }; // each side had a user when a sync first saw it played (build.ts recordGameUsers)
   gotw: boolean;
   disconnect?: boolean; // /set disconnect: both users get a game played (activity), bets void, result as EA reports it
   disconnectWinner?: number; // /set disconnect winner (Nick, 2026-11-22): team id the admins set to win in game; tracking/channel name only

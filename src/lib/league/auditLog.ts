@@ -9,7 +9,7 @@
 
 import type { Finding, PlayerAuditExtras } from "./audit";
 import { tradeKey, weekOrder, type LeagueHistory, type TradePicks, type TxEvent, type TxWeek } from "./history";
-import { buildPickLedger, parsePickText, pickShort, type PickLedger, type PickStep } from "./picks";
+import { buildPickLedger, parsePickText, pickShort, type PickLedger } from "./picks";
 import type { LeagueRules } from "./rules";
 import { cycleOf, firstSignings, stageOf } from "./txStage";
 import { DEV_LABEL, type LeagueData, type Team } from "./types";
@@ -74,6 +74,8 @@ export function logFindings(d: LeagueData, h: LeagueHistory | null, rules: Leagu
   const current = events.filter((e) => e.at && isNow(e));
   const season = (m: Moment) => cycleOf(m, signed);
   /** The same offseason step, as far as the data tells them apart. */
+  // Assumes the league week index is all that separates two offseason steps (EA titles each one "Offseason"),
+  // so steps sharing an index, on the same side of the re-sign split, count as one here and in isNow.
   const sameStep = (a: Moment, b: Moment) => a.wk.year === b.wk.year && a.wk.stage === b.wk.stage && a.wk.week === b.wk.week && a.wk.title === b.wk.title
     && (stageOf(a, signed) === "resign") === (stageOf(b, signed) === "resign");
 
@@ -118,7 +120,7 @@ export function logFindings(d: LeagueData, h: LeagueHistory | null, rules: Leagu
     if ((e.kind === "signed" || e.kind === "trade") && checked(to) && e.p) {
       if (e.kind === "signed" && signings.on && signings.resignCut.on) {
         // an offseason cut is off limits until the stage advances; any other cut for the rest of that season
-        const cut = events.filter((c) => c.p === e.p && c.kind === "released" && c.from === to && before(c, e)).pop();
+        const cut = events.filter((c) => c.p === e.p && c.kind === "released" && c.from === to && !(c.before && c.before[1] <= 0) && before(c, e)).pop();
         if (cut && (cut.wk.stage === 2 ? sameStep(cut, e) : season(cut) === season(e))) {
           const p = d.players.find((x) => x.id === e.p);
           add(to, "Re-signed a cut player", `resign:${e.id}`, cut.wk.stage === 2
@@ -186,24 +188,13 @@ export function logFindings(d: LeagueData, h: LeagueHistory | null, rules: Leagu
       notes.push("Draft pick ownership couldn't be worked out, so the 1st-round pick limit wasn't checked.");
     }
     if (ledger) {
-      // A move recorded by hand has no league week. After the latest sync, it's this week's; before it, it
-      // belongs to the week of the last logged sync before it was recorded.
-      const thisWeek = (s: PickStep) => {
-        if (s.wk) return isNow({ wk: s.wk, at: s.at });
-        const at = Date.parse(s.at || "");
-        if (!at) return false;
-        if (at >= Date.parse(d.pulledAt)) return true;
-        const seen = events.filter((e) => e.at && Date.parse(e.at) <= at).pop();
-        return Boolean(seen && isNow(seen));
-      };
+      // What a team holds now, listed for as long as it's over: picks can be recorded weeks after the trade.
       for (const team of d.teams.map((t) => t.id).filter(checked)) {
         for (const y of ledger.years) {
           const held = [...ledger.picks.values()].filter((p) => p.y === y && p.r === 1 && p.owner === team);
           if (held.length <= trades.firstRounders.max) continue;
-          const got = held.flatMap((p) => p.trail.filter((s) => s.to === team)).filter(thisWeek).pop();
-          if (!got) continue;
-          add(team, "1st-round pick limit", `firsts:${y}:${abbr(team)}:${got.ref || got.at}`,
-            `holds ${held.length} 1st-round picks in the ${y} draft (${held.map((p) => pickShort(p, team, d.teams)).join(", ")}); limit ${trades.firstRounders.max}`);
+          findings.push({ team, severity: "review", rule: "1st-round pick limit", id: `log:firsts:${y}:${abbr(team)}`,
+            text: `holds ${held.length} 1st-round picks in the ${y} draft (${held.map((p) => pickShort(p, team, d.teams)).join(", ")}); limit ${trades.firstRounders.max}` });
         }
       }
       notes.push("1st-round picks are counted from the pick trades recorded on the site; one that wasn't recorded isn't seen.");

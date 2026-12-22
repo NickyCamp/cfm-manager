@@ -555,19 +555,28 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   }
   // Stat limits: every game checked above, or only a user's games against the CPU that were really played
   // (sim status seen as played: a simmed or unknown one never counts, whatever includeUnknown says).
-  const oneUser = (x: (typeof games)[number]) => human(teams.get(x.home)) !== human(teams.get(x.away));
+  // Who had a user is read from the game's own record. A game from before that was kept is judged on today's
+  // owners, so anything found in it is only for review.
+  const sides = (x: (typeof games)[number]) => x.hadUser ?? { home: human(teams.get(x.home)), away: human(teams.get(x.away)) };
+  const oneUser = (x: (typeof games)[number]) => sides(x).home !== sides(x).away;
+  const userIn = (x: (typeof games)[number], tid: number) =>
+    !vsCpu ? human(teams.get(tid)) : tid === x.home ? sides(x).home : tid === x.away && sides(x).away;
+  const sure = (x: (typeof games)[number]) => !vsCpu || Boolean(x.hadUser);
+  const capSeverity = (x: (typeof games)[number]): Finding["severity"] => (sure(x) ? "violation" : "review");
+  const unsureOwners = (x: (typeof games)[number]) => (sure(x) ? "" : " (user/CPU taken from current owners)");
   const capGames = vsCpu ? new Set(games.filter((x) => x.simmed === false && oneUser(x)).map((x) => x.id)) : new Set(gameById.keys());
   const against = vsCpu ? " vs the CPU" : "";
   if (playerCaps.length) {
     for (const l of d.lines) {
-      if (!capGames.has(l.g) || (teamId && l.t !== teamId) || !human(teams.get(l.t))) continue;
+      const x = gameById.get(l.g);
+      if (!x || !capGames.has(l.g) || (teamId && l.t !== teamId) || !userIn(x, l.t)) continue;
       for (const [stat, max] of playerCaps) {
         const cap: { fields: readonly (keyof StatLine)[]; label: string; positions?: readonly string[] } = CAP_STATS[stat];
         const p = players.get(l.p);
         if (cap.positions && !cap.positions.includes(p?.pos ?? "")) continue;
         const v = cap.fields.reduce((n, f) => n + (l[f] || 0), 0);
         if (v <= max) continue;
-        findings.push({ team: l.t, severity: "violation", rule: "Player game cap", players: [l.p], text: `${p ? name(p) : l.p} (${p?.pos ?? "?"}): ${v} ${cap.label} in ${label(l.g)}${against}; limit ${max}` });
+        findings.push({ team: l.t, severity: capSeverity(x), rule: "Player game cap", players: [l.p], text: `${p ? name(p) : l.p} (${p?.pos ?? "?"}): ${v} ${cap.label} in ${label(l.g)}${against}; limit ${max}${unsureOwners(x)}` });
       }
     }
   }
@@ -575,8 +584,8 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
     for (const x of games) {
       if (!capGames.has(x.id)) continue;
       for (const [tid, points] of [[x.home, x.hs], [x.away, x.as]] as const) {
-        if (points <= teamPoints || !human(teams.get(tid)) || (teamId && tid !== teamId)) continue;
-        findings.push({ team: tid, severity: "violation", rule: "Team points cap", text: `scored ${points} in ${label(x.id)}${against}; limit ${teamPoints}` });
+        if (points <= teamPoints || !userIn(x, tid) || (teamId && tid !== teamId)) continue;
+        findings.push({ team: tid, severity: capSeverity(x), rule: "Team points cap", text: `scored ${points} in ${label(x.id)}${against}; limit ${teamPoints}${unsureOwners(x)}` });
       }
     }
   }

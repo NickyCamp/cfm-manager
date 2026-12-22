@@ -29,7 +29,7 @@ import { signWorkerCall } from "../src/lib/workerSig";
 import { updateSettings } from "../src/lib/leagueSettingsCore";
 import { ORPHAN_DAYS, orphanStep } from "../src/lib/league/orphan";
 import { fullPull, getHub, leagueKey } from "./pull";
-import { buildLeagueData, mergeHistory } from "../src/lib/league/build";
+import { buildLeagueData, mergeHistory, recordGameUsers } from "../src/lib/league/build";
 import { healRenumberedLog, remapLeagueTeams, teamIdMap } from "../src/lib/league/teamIds";
 import { appendEvents, diffLeague, diffNames, seedHistory, type LeagueHistory, type TradePicks } from "../src/lib/league/history";
 import { changeRows, missingByCode } from "../src/lib/league/playerChanges";
@@ -445,6 +445,8 @@ async function buildAndSave(slug: string, files: Record<string, unknown>, log: (
     const renum = teamIdMap(prev, fresh);
     if (prev && renum.size) { prev = remapLeagueTeams(prev, renum); log(`- EA renumbered ${renum.size} team ids; the last sync's data was moved onto the new ids.`); }
     const data = mergeHistory(prev, fresh);
+    // Who had a user in each game just played, for the stat limits against the CPU. Never costs the sync.
+    try { recordGameUsers(prev, data); } catch (e) { log(`- Couldn't record who had a user in the games just played: ${(e as Error).message}`); }
     await resolvePortraits(prev, data, log);
     const gz = gzipSync(Buffer.from(JSON.stringify(data)));
     keepCopy(`${slug}.json.gz`, gz);
