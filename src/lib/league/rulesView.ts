@@ -18,8 +18,8 @@ export type Tile = { key: string; label: string; value: string; sub: string };
 
 /** "deadline": open until a date the game sets, which the site doesn't know. */
 export type SegmentState = "open" | "permit" | "closed" | "deadline";
-/** `narrow`: too few columns for its words, which the bar then lists under itself. */
-export type Segment = { from: number; to: number; state: SegmentState; what: string; when: string; narrow?: boolean };
+/** `mark`: it has too few columns for its words, so the box shows this letter and the words are listed under the bar. */
+export type Segment = { from: number; to: number; state: SegmentState; what: string; when: string; mark?: string };
 export type Lane = { key: "positions" | "cuts" | "trades" | "signings"; label: string; segments: Segment[] };
 
 /** `words`: the rule's longer wording, for the search. */
@@ -29,10 +29,8 @@ export type Move = { words: string; from?: string; to?: string; both?: boolean; 
 /** `players`: the most each player may have in one game. `points`: the most a user's team may score in one. */
 export type CapTable = { title: string; players: { label: string; max: number }[]; points?: number };
 
-/** The rules from the settings in one card. */
+/** The rules from the settings in one card. Everything here but `unchecked` is checked by the site. */
 export type Checks = {
-  /** At least one of them is one the site checks. */
-  tagged: boolean;
   /** The titles /rules has them under, so that searching one of those still finds them. */
   from: string[];
   blocks: RulesBlock[];
@@ -40,8 +38,8 @@ export type Checks = {
   limited?: Chip[];
   moves?: Move[];
   caps?: CapTable;
-  /** The league's own lines among the settings, which nothing checks. */
-  manual?: string[];
+  /** Rules from the settings that nothing checks, the league's own lines among them. */
+  unchecked?: string[];
 };
 export type ViewSection = {
   id: string;
@@ -155,7 +153,9 @@ export function timelineOf(r: LeagueRules): Lane[] {
       segments: [seg(TIMELINE.preseason, TIMELINE.week(1), "permit", `Keep at most ${signings.preseason.max}`, "Preseason Week 1")],
     });
   }
-  return out.map((l) => ({ ...l, segments: l.segments.map((s) => (s.to - s.from < WIDE_COLUMNS ? { ...s, narrow: true } : s)) }));
+  // letters, not numbers: the numbers above the bars are weeks
+  let marks = 0;
+  return out.map((l) => ({ ...l, segments: l.segments.map((s) => (s.to - s.from < WIDE_COLUMNS ? { ...s, mark: String.fromCharCode(65 + marks++) } : s)) }));
 }
 
 // ---------- abilities, positions, stat limits ----------
@@ -229,12 +229,15 @@ type CheckedLine = { text: string; part?: LinePart; from: string };
 
 function checksOf(lines: CheckedLine[], rules: LeagueRules): Checks {
   const drawn = new Set(lines.map((l) => l.part));
+  const unchecked = (l: CheckedLine) => l.part === "manual" || l.part === "unchecked";
   const out: Checks = {
-    tagged: lines.some((l) => l.part !== "manual" && l.part !== "unchecked"),
     from: [...new Set(lines.map((l) => l.from))],
     // the lines that are drawn or listed by themselves aren't listed here too
-    blocks: rulesBlocks({ title: "", checked: true, lines: lines.filter((l) => !l.part || l.part === "unchecked").map((l) => l.text) }),
+    blocks: rulesBlocks({ title: "", checked: true, lines: lines.filter((l) => !l.part).map((l) => l.text) }),
   };
+  // the page lists these under "Not checked by the site", so a line needn't say it again
+  const rest = lines.filter(unchecked).map((l) => l.text.replace(" (not checked by the site)", ""));
+  if (rest.length) out.unchecked = rest;
   if (drawn.has("banned") || drawn.has("limited")) {
     const chips = abilityChips(rules);
     if (drawn.has("banned")) out.banned = chips.banned;
@@ -242,7 +245,6 @@ function checksOf(lines: CheckedLine[], rules: LeagueRules): Checks {
   }
   if (drawn.has("move")) out.moves = moveTexts(rules.positions.changes).map(moveOf);
   if (drawn.has("caps")) out.caps = capTableOf(rules);
-  if (drawn.has("manual")) out.manual = lines.filter((l) => l.part === "manual").map((l) => l.text);
   return out;
 }
 

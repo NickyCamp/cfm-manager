@@ -42,6 +42,10 @@ function capsWith(caps: CapTable | undefined, words: string[]): CapTable | undef
   return players.length || points !== undefined ? { title: caps.title, players, ...(points === undefined ? {} : { points }) } : undefined;
 }
 
+/** Whether there is anything the site checks to box and tag. Asked of what's on screen, so a search can't leave a tag
+ *  over nothing it checks. */
+export const boxed = (c: Checks) => Boolean(c.blocks.length || c.banned || c.limited || c.moves || c.caps);
+
 /** The rules from the settings with only what matches. A title /rules has them under keeps them all. */
 function checksWith(c: Checks | undefined, words: string[]): Checks | undefined {
   if (!c || c.from.some((title) => has(title, words))) return c;
@@ -52,9 +56,9 @@ function checksWith(c: Checks | undefined, words: string[]): Checks | undefined 
     limited: chipsWith("limited abilities, one of each per team unless marked", c.limited, words),
     moves: some(c.moves?.filter((m) => has(moveText(m), words))),
     caps: capsWith(c.caps, words),
-    manual: some(c.manual?.filter((l) => has(`not checked by the site: ${l}`, words))),
+    unchecked: some(c.unchecked?.filter((l) => has(`not checked by the site: ${l}`, words))),
   };
-  return out.blocks.length || out.banned || out.limited || out.moves || out.caps || out.manual ? out : undefined;
+  return boxed(out) || out.unchecked ? out : undefined;
 }
 
 /** The section with only what matches, or null if nothing does. A matching title keeps the whole section. */

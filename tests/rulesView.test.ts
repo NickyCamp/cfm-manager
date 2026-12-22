@@ -7,7 +7,7 @@ import { checkRules, DEFAULT_RULES, parseRules, presetRules, rulesVersion, saveR
 import { fromForm, templateOf, toForm } from "../src/lib/league/rulesForm";
 import { leagueRulesPage, rulesPageBySlug, RULES_UNREAD_NOTE, STORE_SIGN_IN, type RulesLeague, type StoreRow } from "../src/lib/league/rulesLoad";
 import { rulesBlocks, rulesToText, sectionAnchor } from "../src/lib/league/rulesText";
-import { searchGroups } from "../src/lib/league/rulesSearch";
+import { boxed, searchGroups } from "../src/lib/league/rulesSearch";
 import { rulesView, TIMELINE, type RulesView, type ViewSection } from "../src/lib/league/rulesView";
 import { SAVED_DOC, savedRules } from "./fixtures/savedRules";
 
@@ -123,15 +123,19 @@ test("each checked line goes to the written section on its topic", async () => {
   has("Trading", /start of free agency/, /per season/, /1st-round/, /traded for can't/, /traded away/);
   has("Cutting and Re-signing", /can't be re-signed/);
   has("Editing Players", /name changes/);
-  has("Skill Points", /From season 2/, /From season 3/);
-  has("Stat Padding and Breakouts", /10 or more catches/, /over the season/, /Passing touchdowns/, /win a game by more than/, /late-lead/);
+  has("Skill Points"); // nothing checks them, so they're listed apart
+  has("Stat Padding and Breakouts", /10 or more catches/, /over the season/, /Passing touchdowns/, /win a game by more than/);
   has("Offensive Play Calling", /neither pass plays/);
   has("Playing the CPU");
   assert.ok(checksIn(v, "Playing the CPU").caps);
-  assert.deepEqual(checksIn(v, "Stat Padding and Breakouts").manual, ["No onside kicks when ahead."]);
-  // the tag is for rules the site checks: skill points say themselves that they aren't
-  assert.equal(checksIn(v, "Trading").tagged, true);
-  assert.equal(checksIn(v, "Skill Points").tagged, false);
+  // what nothing checks is listed apart from the box, without saying so twice
+  const [lead, ...own] = checksIn(v, "Stat Padding and Breakouts").unchecked!;
+  assert.match(lead, /late-lead aggression when ahead by 17 or more\.$/);
+  assert.deepEqual(own, ["No onside kicks when ahead."]);
+  assert.equal(checksIn(v, "Skill Points").unchecked!.length, 2);
+  assert.equal(boxed(checksIn(v, "Skill Points")), false);
+  assert.equal(boxed(checksIn(v, "Trading")), true);
+  assert.doesNotMatch(JSON.stringify(sectionsOf(v).map((s) => s.checks?.blocks)), /not checked/i);
   // limits for every game aren't CPU limits
   r.padding.playerCaps.scope = "all";
   const every = await viewOf({ rules: r });
@@ -150,7 +154,8 @@ test("a topic with no written section keeps a card of its own, with /rules's tit
   assert.deepEqual(standalone(await viewOf({ rules: presetRules("basic") })), []);
   const standard = await viewOf({ rules: presetRules("standard") });
   assert.deepEqual(standalone(standard), ["Transaction limits"]); // Standard writes nothing on re-signing or skill points
-  assert.deepEqual(listed(standard, "Transaction limits").map((l) => l.slice(0, 20)), ["A player you cut can", "From season 2, no pl", "From season 3, no pl"]);
+  assert.deepEqual(listed(standard, "Transaction limits").map((l) => l.slice(0, 20)), ["A player you cut can"]);
+  assert.deepEqual(checksIn(standard, "Transaction limits").unchecked!.map((l) => l.slice(0, 20)), ["From season 2, no pl", "From season 3, no pl"]);
   assert.equal(section(standard, "Transaction limits").id, sectionAnchor("Transaction limits", 4));
   assert.ok(sectionsOf(standard).every((s) => !s.aliases?.includes(sectionAnchor("Transaction limits", 4))));
 
@@ -161,6 +166,7 @@ test("a topic with no written section keeps a card of its own, with /rules's tit
   const v = await viewOf({ rules: renamed });
   assert.deepEqual(standalone(v), ["Transaction limits"]);
   assert.equal(listed(v, "Transaction limits").length, 8);
+  assert.equal(checksIn(v, "Transaction limits").unchecked, undefined); // the skill points are still in their own section
   assert.equal(section(v, "Deals").checks, undefined);
 });
 
@@ -238,8 +244,8 @@ test("a move line that can't be read is shown as written; the league's own paddi
   const v = await viewOf({ rules: r });
   assert.deepEqual(checksIn(v, "Position change limits").moves![0], { words: "QBs stay put" });
   const game = checksIn(v, "Game limits");
-  assert.equal(game.tagged, false);
-  assert.deepEqual(game.manual, ["No onside kicks when ahead."]);
+  assert.equal(boxed(game), false);
+  assert.deepEqual(game.unchecked, ["No onside kicks when ahead."]);
   assert.deepEqual(game.blocks, []);
 });
 
@@ -325,13 +331,28 @@ test("search finds what's drawn instead of written by its headings and the words
   assert.equal(capsOf(found("team scores"))!.points, 49);
 });
 
+test("a search that leaves only unchecked lines leaves no tagged box", async () => {
+  const v = await viewOf({ rules: presetRules("standard") });
+  const card = (q: string) => searchGroups(v.groups, q).flatMap((g) => g.sections).find((s) => s.title === "Transaction limits")!.checks!;
+  const skill = card("unspent skill");
+  assert.equal(skill.unchecked!.length, 2);
+  assert.equal(boxed(skill), false);
+  const resign = card("re-signed");
+  assert.equal(boxed(resign), true);
+  assert.equal(resign.unchecked, undefined);
+});
+
 test("timeline: a segment too narrow for its words is marked, whatever week the rules end on", async () => {
   const marked = async (mutate: (r: ReturnType<typeof presetRules>) => void) => {
     const r = presetRules("strict");
     mutate(r);
     const lanes = (await viewOf({ rules: r })).timeline;
-    for (const s of lanes.flatMap((l) => l.segments)) assert.equal(Boolean(s.narrow), s.to - s.from < 4, `${s.what} ${s.from}-${s.to}`);
-    return Object.fromEntries(lanes.map((l) => [l.key, l.segments.filter((s) => s.narrow).map((s) => s.when)]));
+    const segments = lanes.flatMap((l) => l.segments);
+    for (const s of segments) assert.equal(Boolean(s.mark), s.to - s.from < 4, `${s.what} ${s.from}-${s.to}`);
+    // each marker is its own letter, in the order they're read
+    const marks = segments.flatMap((s) => s.mark ?? []);
+    assert.deepEqual(marks, [..."ABCDEFGH"].slice(0, marks.length));
+    return Object.fromEntries(lanes.map((l) => [l.key, l.segments.filter((s) => s.mark).map((s) => s.when)]));
   };
   // the playoffs alone, a single week, and the preseason's signing limit
   const late = await marked((r) => { r.positions.lastWeek = r.cuts.lastWeek = 18; });

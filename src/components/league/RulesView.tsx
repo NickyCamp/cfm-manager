@@ -3,7 +3,7 @@
 // a contents list and a search. It only draws what it's given (league/rulesView.ts). The server renders all of it; the
 // search and the "you are here" mark are what JavaScript adds.
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type SyntheticEvent } from "react";
-import { searchGroups, searchWords } from "@/lib/league/rulesSearch";
+import { boxed, searchGroups, searchWords } from "@/lib/league/rulesSearch";
 import { TIMELINE } from "@/lib/league/ruleTimeline";
 import { type CapTable, type Checks, type Chip, type Lane, type Move, type RulesView as View, type ViewGroup, type ViewSection } from "@/lib/league/rulesView";
 import type { RulesBlock } from "@/lib/league/rulesText";
@@ -83,15 +83,16 @@ function Timeline({ lanes }: { lanes: Lane[] }) {
           <h4>{lane.label}</h4>
           <ol className="tl-grid">
             {lane.segments.map((s) => (
-              <li key={s.from} className={`tl-seg tl-${s.state}${s.narrow ? " tl-narrow" : ""}`} style={columns(s)} title={s.narrow ? `${s.when}: ${s.what}` : undefined}>
+              <li key={s.from} className={`tl-seg tl-${s.state}${s.mark ? " tl-narrow" : ""}`} style={columns(s)} title={s.mark ? `${s.when}: ${s.what}` : undefined}>
+                {s.mark && <b className="tl-mark" aria-hidden="true">{s.mark}</b>}
                 <span className="tl-words"><strong>{s.what}</strong> <span>{s.when}</span></span>
               </li>
             ))}
           </ol>
           {/* the words of the narrow boxes, which a screen reader already has from the boxes themselves */}
-          {lane.segments.some((s) => s.narrow) && (
+          {lane.segments.some((s) => s.mark) && (
             <ul className="tl-notes" aria-hidden="true">
-              {lane.segments.filter((s) => s.narrow).map((s) => <li key={s.from}><i className={`tl-${s.state}`} /><strong>{s.when}:</strong> {s.what}</li>)}
+              {lane.segments.filter((s) => s.mark).map((s) => <li key={s.from}><b className={`tl-mark tl-${s.state}`}>{s.mark}</b><strong>{s.when}:</strong> {s.what}</li>)}
             </ul>
           )}
         </div>
@@ -169,14 +170,13 @@ const Text = ({ blocks }: { blocks: RulesBlock[] }) => blocks.length > 0 && (
   </div>
 );
 
-/** The rules from the settings: boxed and tagged where the site checks them, the league's unchecked lines after. */
+/** The rules from the settings: what the site checks boxed and tagged, what nothing checks after. */
 function Checked({ c }: { c: Checks }) {
-  const boxed = c.banned || c.limited || c.moves || c.caps || c.blocks.length > 0;
   return (
     <>
-      {boxed && (
-        <div className={c.tagged ? "rules-checks" : undefined}>
-          {c.tagged && <span className="tag">Checked by the site</span>}
+      {boxed(c) && (
+        <div className="rules-checks">
+          <span className="tag">Checked by the site</span>
           {c.banned && <Chips title="Banned" chips={c.banned} className="banned" />}
           {c.limited && <Chips title="Limited" hint="one of each per team, unless marked" chips={c.limited} className="limited" />}
           {c.moves && <Moves moves={c.moves} />}
@@ -184,10 +184,10 @@ function Checked({ c }: { c: Checks }) {
           <Text blocks={c.blocks} />
         </div>
       )}
-      {c.manual && (
+      {c.unchecked && (
         <div className="rules-text">
           <h5>Not checked by the site</h5>
-          <ul>{c.manual.map((l, i) => <li key={i}>{l}</li>)}</ul>
+          <ul>{c.unchecked.map((l, i) => <li key={i}>{l}</li>)}</ul>
         </div>
       )}
     </>
