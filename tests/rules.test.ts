@@ -8,7 +8,7 @@ import { helpReply } from "../src/lib/discord/help";
 import { rulesChoices, rulesCmd, sectionEmbeds } from "../src/lib/discord/rulesCommand";
 import { checkRules, presetRules, RULE_PRESETS, rulesVersion, saveRules, type LeagueRules, type PresetKey } from "../src/lib/league/rules";
 import { basePreset, formErrors, fromForm, groupState, resetGroup, RULE_GROUPS, templateOf, toForm } from "../src/lib/league/rulesForm";
-import { leagueRulesText, RULES_AUDIT_NOTE, RULES_DEFAULT_NOTE, RULES_UNREAD_NOTE, rulesTextBySlug, STORE_SIGN_IN, storeLines, storeVisible, type RulesLeague } from "../src/lib/league/rulesLoad";
+import { leagueRulesText, RULES_AUDIT_NOTE, RULES_DEFAULT_NOTE, RULES_UNREAD_NOTE, rulesPageBySlug, STORE_SIGN_IN, storeLines, storeVisible, type RulesLeague } from "../src/lib/league/rulesLoad";
 import { rulesBlocks, rulesToText, sectionAnchor } from "../src/lib/league/rulesText";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc";
 import { SAVED_DOC, savedRules } from "./fixtures/savedRules";
@@ -185,7 +185,7 @@ test("rules that aren't saved or can't be read are the default's, with a note", 
   assert.equal(broken.note, RULES_UNREAD_NOTE);
   assert.ok(broken.sections.length && broken.sections.every((s) => s.checked));
   for (const read of [async () => null, async () => { throw new Error("down"); }]) {
-    const out = await rulesTextBySlug("demo", {}, read);
+    const out = await rulesPageBySlug("demo", {}, read);
     assert.equal(out.note, RULES_UNREAD_NOTE);
     assert.deepEqual(out.sections, broken.sections);
   }

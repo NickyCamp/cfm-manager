@@ -10,6 +10,7 @@
 // AuditRules is the older, smaller shape the ability recommender uses; it is derived from the document (toAuditRules).
 // The Rules editor edits the document itself (rulesForm.ts, saveRules).
 
+import { isSectionGroup, type SectionGroup } from "./ruleGroups";
 import { TEMPLATE_SECTIONS } from "./templateSections";
 import type { StatLine } from "./types";
 
@@ -143,8 +144,11 @@ export type LeagueRules = {
    *  Off in every template. */
   autoAudit: { on: boolean };
   /** Free-text rules nothing checks, shown as written. */
-  sections: { title: string; body: string }[];
+  sections: WrittenSection[];
 };
+
+/** `group`: the Rules page's group for it (ruleGroups.ts). Left out: the page goes by the title. */
+export type WrittenSection = { title: string; body: string; group?: SectionGroup };
 
 // ---------- templates ----------
 
@@ -592,7 +596,11 @@ export function parseRules(input: unknown): { ok: true; rules: LeagueRules; note
       out.sections = list.map((x, i) => {
         const s = isObj(x) ? x : {};
         if (!isObj(x)) errors.push(`Written section ${i + 1} should have a title and a body.`);
-        return { title: str(s, "title", "", TITLE_MAX, `Written section ${i + 1}: title`), body: str(s, "body", "", TEXT_MAX, `Written section ${i + 1}: body`) };
+        return {
+          title: str(s, "title", "", TITLE_MAX, `Written section ${i + 1}: title`), body: str(s, "body", "", TEXT_MAX, `Written section ${i + 1}: body`),
+          // only where the page shows it: one this build doesn't know is dropped, never an error that would cost the whole document
+          ...(isSectionGroup(s.group) ? { group: s.group } : {}),
+        };
       });
     }
   }
@@ -736,7 +744,7 @@ export function checkRules(input: unknown): ReturnType<typeof parseRules> {
     if (!title) errors.push(`Written section ${i + 1} needs a title.`);
     else if (seen.has(title.toLowerCase())) errors.push(`Two written sections are called "${title}"; give one another title.`);
     seen.add(title.toLowerCase());
-    return { title, body: s.body };
+    return { ...s, title };
   });
   return errors.length ? { ok: false, errors } : parsed;
 }

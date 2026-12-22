@@ -1,7 +1,8 @@
 // The Rules editor's form (Admin -> Rules): the rules document with numbers as typed text (shares as percents), so a box can be
 // emptied and retyped. fromForm gives back a document for checkRules, which says what's wrong; nothing is judged here. Pure.
 
-import { ABILITY_TIERS, CAP_STATS, isPreset, presetRules, RULE_PRESETS, type AbilityTier, type CapScope, type CapStat, type DuplicateScope, type LeagueRules, type PresetKey } from "./rules";
+import { sectionGroup } from "./ruleGroups";
+import { ABILITY_TIERS, CAP_STATS, isPreset, presetRules, RULE_PRESETS, type AbilityTier, type CapScope, type CapStat, type DuplicateScope, type LeagueRules, type PresetKey, type WrittenSection } from "./rules";
 
 export const PRESET_LABEL: Record<PresetKey, string> = { blank: "Blank", basic: "Basic", standard: "Standard", strict: "Strict" };
 export const PRESET_HINT: Record<PresetKey, string> = {
@@ -57,7 +58,7 @@ export type RulesForm = {
   names: { on: boolean };
   skillPoints: { on: boolean; limits: { season: string; week: string; points: string }[] };
   autoAudit: { on: boolean };
-  sections: { title: string; body: string }[];
+  sections: WrittenSection[];
 };
 
 const s = (n: number | null | undefined) => (n == null ? "" : String(n));
@@ -184,7 +185,8 @@ export function fromForm(f: RulesForm): unknown {
 /** The template the form is exactly, whatever it says it started from; null: the league's own ("Custom").
  *  The automatic posts switch isn't a rule, so it doesn't count. */
 export function templateOf(form: RulesForm): PresetKey | null {
-  const same = (f: RulesForm) => JSON.stringify({ ...f, preset: "", autoAudit: null });
+  // a section's group counts by where it lands: a template saved before sections had one is still that template
+  const same = (f: RulesForm) => JSON.stringify({ ...f, preset: "", autoAudit: null, sections: f.sections.map((s) => [s.title, s.body, sectionGroup(s)]) });
   const mine = same(form);
   return (Object.keys(RULE_PRESETS) as PresetKey[]).find((k) => same(toForm(RULE_PRESETS[k])) === mine) ?? null;
 }
