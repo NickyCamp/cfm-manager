@@ -39,7 +39,7 @@ import { mergeSeasonStats, mergeStatsFiles, seedSeason, type SeasonSeed, type Se
 import fs from "node:fs";
 import { resolvePortraits } from "../src/lib/league/portraits";
 import type { LeagueData } from "../src/lib/league/types";
-import { leagueChanges } from "../src/lib/discord/changes";
+import { leagueChanges, leagueMemberRoleOf } from "../src/lib/discord/changes";
 import { approvedTradePlayers, syncedTrades, tradeTransactionPosts } from "../src/lib/discord/tradeTransactions";
 import { loadDevEmojis } from "../src/lib/discord/devEmoji";
 import { proposalTradePicks } from "../src/lib/league/picks";
@@ -77,7 +77,14 @@ async function postDiscordUpdates(lg: League, prev: LeagueData | null, data: Lea
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!channel || !token) return;
   try {
-    const msgs = leagueChanges(prev, data, lg.name, APP_URL, lg.slug);
+    // The advance alert tags the LeagueMember role; if the roles can't be listed, it falls back to @everyone.
+    let memberRole: string | null = null;
+    const guildId = lg.settings?.discord?.guildId;
+    if (guildId && prev && (prev.season.year !== data.season.year || prev.season.stage !== data.season.stage || prev.season.week !== data.season.week)) {
+      const r = await dc("GET", `/guilds/${guildId}/roles`, undefined, undefined, { maxWaitMs: 5000 }).catch(() => null);
+      if (r?.ok && Array.isArray(r.data)) memberRole = leagueMemberRoleOf(r.data as unknown as { id: string; name: string }[], guildId);
+    }
+    const msgs = leagueChanges(prev, data, lg.name, APP_URL, lg.slug, memberRole);
     const videos = lg.settings?.discord?.videos || {};
     const files = new Map<string, Buffer | null>();
     for (const m of msgs) {
