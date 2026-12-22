@@ -28,16 +28,24 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   - Done when: (a check that can be run or seen)
 - When a rule of a new feature isn't settled (limits, caps, who can see it),
   ask Nick in the same question round instead of briefing an assumption.
+  For anything that pays or grants (Tickets, items), settle all of these
+  before briefing: who receives it (and joiners, leavers, renames), the
+  defaults (on/off, limits), which leagues it applies to, whether bonuses
+  stack, what counts, and when it becomes payable.
 - Run at most 3 workers at once, and fewer for image-heavy work (each video
   still costs a lot): 8 at once hit the 5-hour limit and stopped them all.
   A worker stopped by a limit doesn't restart: resume it with SendMessage.
 - Before accepting any output, run its check yourself. If it fails, send it
   back with the failure. If a Haiku worker fails the same check twice, give
   the job to engineer. Never pass on a worker's report unchecked.
+- Code that sends Tickets or grants items gets a reviewer pass on its final
+  commit, including fix commits, before the PR is offered for merge.
 - Before telling Nick what he'll see after a deploy, trace the order the code
   runs in (e.g. which sync phase comes first), not just what the PR does.
 - After a merge, check that Vercel's production deploy is on the merge commit
   and READY (list_deployments target=production) before saying it's live.
+  Builds take about 8 minutes: check every 3 minutes, not one long sleep,
+  so a session end doesn't leave the state unknown.
   Vercel once skipped a merge; if it's missing, start one with create_deployment.
 - For a review, run `git fetch origin main`, `git add -N .`, then
   `git diff --output=.git/review.diff origin/main`, and give reviewer that
