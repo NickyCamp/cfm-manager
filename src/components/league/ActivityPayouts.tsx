@@ -1,0 +1,209 @@
+"use client";
+// The admin panel's Activity tab: each user's season activity and payout, the Pay and "paid by hand" buttons and the two amounts.
+// Reads and writes /api/leagues/<slug>/admin/activity-payouts (src/lib/activityPayouts).
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { PayoutView } from "@/lib/activityPayouts/api";
+import { oneAtATime, type PayoutRow } from "@/lib/activityPayouts/rules";
+
+type Answer = { ok?: boolean; result?: string; text?: string; error?: string };
+type Line = { ok: boolean; text: string };
+
+const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
+const when = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+
+function statusText(r: PayoutRow) {
+  switch (r.status) {
+    case "projected": return "Projected";
+    case "unpaid": return "Unpaid";
+    case "nothing": return "Nothing to pay";
+    case "unlinked": return r.whoUnknown ? "Not linked (check who held the team)" : "Not linked to Discord";
+    case "failed": return "Failed";
+    case "unknown": return "Unknown";
+    case "paying": return r.stuck ? "Stuck: check UnbelievaBoat before retrying" : "Paying";
+    case "paid": return r.byHand
+      ? `Paid by hand${r.paidAt ? ` · recorded ${when(r.paidAt)}` : ""}${r.paidBy ? ` by ${r.paidBy}` : ""}`
+      : `Paid${r.paidAt ? ` ${when(r.paidAt)}` : ""}${r.paidBy ? ` by ${r.paidBy}` : ""}`;
+  }
+}
+
+export function ActivityPayouts({ slug }: { slug: string }) {
+  const api = `/api/leagues/${encodeURIComponent(slug)}/admin/activity-payouts`;
+  const [view, setView] = useState<PayoutView | null>(null);
+  const [season, setSeason] = useState<number | null>(null); // asked for; actions use the loaded view's own season
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [log, setLog] = useState<Line[]>([]);
+  const [base, setBase] = useState(""), [perMiss, setPerMiss] = useState("");
+  const asked = useRef(0);
+
+  const load = useCallback(async (s: number | null) => {
+    const mine = ++asked.current;
+    const res = await fetch(`${api}${s == null ? "" : `?season=${s}`}`, { cache: "no-store" }).catch(() => null);
+    const body = (await res?.json().catch(() => null)) as (PayoutView & Answer) | null;
+    if (mine !== asked.current) return; // a later season was asked for meanwhile
+    if (!body?.ok) { setError(body?.error || "Couldn't reach the server."); return; }
+    setError(""); setView(body); setSeason(body.season);
+    setBase(String(body.rates.base)); setPerMiss(String(body.rates.perMiss));
+  }, [api]);
+  useEffect(() => { void load(null); }, [load]);
+  // the old season's rows go away at once, so a Pay can't be aimed at the wrong season
+  const pick = (s: number) => { setLog([]); setError(""); setSeason(s); setView(null); void load(s); };
+
+  const post = async (input: Record<string, unknown>): Promise<Answer> => {
+    const res = await fetch(api, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) }).catch(() => null);
+    const body = (await res?.json().catch(() => null)) as Answer | null;
+    return body || { ok: false, result: "unsure", error: "No answer from the server. Reload and check before trying again." };
+  };
+
+  const payOne = async (r: PayoutRow, kind: "pay" | "difference") => {
+    const amount = kind === "pay" ? r.payout : r.difference;
+    const a = await post({ op: "pay", season: view?.season, key: r.key, kind, expect: amount });
+    setLog((l) => [...l, { ok: Boolean(a.ok), text: `${r.name}: ${a.text || a.error || "That didn't work."}` }]);
+    return a;
+  };
+
+  const markOne = async (r: PayoutRow) => {
+    const a = await post({ op: "mark", season: view?.season, key: r.key, expect: r.payout });
+    setLog((l) => [...l, { ok: Boolean(a.ok), text: `${r.name}: ${a.text || a.error || "That didn't work."}` }]);
+    return a;
+  };
+
+  const run = async (work: () => Promise<unknown>) => {
+    setBusy(true); setLog([]);
+    try { await work(); await load(view?.season ?? season); } finally { setBusy(false); }
+  };
+
+  const confirmPay = (r: PayoutRow, kind: "pay" | "difference") => {
+    const amount = kind === "pay" ? r.payout : r.difference;
+    if (confirm(`Send ${n0(amount)} Tickets to ${r.name}${r.discordName ? ` (Discord: ${r.discordName})` : ""} for ${view?.season}?`)) void run(() => payOne(r, kind));
+  };
+
+  const due = view?.rows.filter((r) => r.canPay) ?? [];
+  const dueTotal = due.reduce((s, r) => s + r.payout, 0);
+
+  const payAll = () => {
+    // who gets what, by the Discord account it goes to
+    const list = due.map((r) => `${r.name} (Discord: ${r.discordName || "name unknown"}): ${n0(r.payout)}`).join("\n");
+    if (!confirm(`Send ${n0(dueTotal)} Tickets to ${due.length} user${due.length === 1 ? "" : "s"} for ${view?.season}?\n\n${list}`)) return;
+    void run(async () => {
+      const left = await oneAtATime(due, (r) => payOne(r, "pay"));
+      if (left) setLog((l) => [...l, { ok: false, text: `Stopped there: ${left} not tried.` }]);
+    });
+  };
+
+  const confirmMark = (r: PayoutRow) => {
+    if (confirm(`Record ${n0(r.payout)} Tickets to ${r.name} for ${view?.season} as already paid outside the site? No Tickets are sent, and this can't be undone here.`)) void run(() => markOne(r));
+  };
+
+  const unmarked = view?.rows.filter((r) => r.canMark) ?? [];
+  const unmarkedTotal = unmarked.reduce((s, r) => s + r.payout, 0);
+
+  const markAll = () => {
+    if (!confirm(`Record all ${unmarked.length} unpaid payout${unmarked.length === 1 ? "" : "s"} for ${view?.season} (${n0(unmarkedTotal)} Tickets) as already paid outside the site? No Tickets are sent, and this can't be undone here.`)) return;
+    void run(async () => {
+      const left = await oneAtATime(unmarked, markOne);
+      if (left) setLog((l) => [...l, { ok: false, text: `Stopped there: ${left} not marked.` }]);
+    });
+  };
+
+  const resolve = (r: PayoutRow, as: "paid" | "failed") => {
+    const ask = as === "paid"
+      ? `Did UnbelievaBoat show the ${n0(r.pending ?? 0)} Tickets arriving for ${r.name}? This marks them paid.`
+      : `Are you sure the ${n0(r.pending ?? 0)} Tickets did NOT arrive for ${r.name}? Marking it failed lets it be sent again.`;
+    if (!confirm(ask)) return;
+    void run(async () => {
+      const a = await post({ op: "resolve", season: view?.season, id: r.recordId, as });
+      setLog([{ ok: Boolean(a.ok), text: `${r.name}: ${a.text || a.error}` }]);
+    });
+  };
+
+  const saveRates = () => run(async () => {
+    const a = await post({ op: "rates", base, perMiss });
+    setLog([{ ok: Boolean(a.ok), text: a.text || a.error || "That didn't work." }]);
+  });
+
+  const rows = view?.rows ?? [];
+  const sum = (f: (r: PayoutRow) => number) => n0(rows.reduce((s, r) => s + f(r), 0));
+
+  return (
+    <section className="panel mk-setup">
+      <h3>Activity payouts</h3>
+      <p className="muted small">
+        Games played and missed in a season, and the payout for each user: the base amount less the amount for each miss, never below 0.
+        Teams and misses are added up per user. <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link> if a count is wrong.
+      </p>
+      {error && <p className="mk-msg err" role="alert">{error} <button type="button" className="btn ghost" onClick={() => void load(season)}>Try again</button></p>}
+      {!view ? (error ? null : <p className="muted">Loading…</p>) : !view.setup ? (
+        <p className="muted">Activity tracking isn&apos;t set up yet: an admin runs <code>/activitychannels</code> in the league&apos;s Discord first.</p>
+      ) : (
+        <>
+          <div className="admin-row">
+            <label>Season{" "}
+              <select value={view.season} disabled={busy} onChange={(e) => pick(Number(e.target.value))}>
+                {view.seasons.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </label>
+          </div>
+          <form className="admin-row" onSubmit={(e) => { e.preventDefault(); void saveRates(); }}>
+            <label>Base payout <input inputMode="numeric" value={base} onChange={(e) => setBase(e.target.value.replace(/\D/g, ""))} /> Tickets</label>
+            <label>Less per miss <input inputMode="numeric" value={perMiss} onChange={(e) => setPerMiss(e.target.value.replace(/\D/g, ""))} /> Tickets</label>
+            <button className="btn ghost" disabled={busy || !base || !perMiss || (Number(base) === view.rates.base && Number(perMiss) === view.rates.perMiss)}>Save amounts</button>
+          </form>
+          {view.why && <p className="notice">{view.why}</p>}
+          {view.blocked && <p className="notice error">{view.blocked}</p>}
+          {rows.length ? (
+            <div className="tbl-wrap">
+              <table className="tbl mk-audit">
+                <thead><tr><th scope="col">User</th><th scope="col">Teams</th><th className="num" scope="col">Games</th><th className="num" scope="col">Misses</th><th className="num" scope="col">Payout</th><th scope="col">Status</th><th scope="col"><span className="muted">Actions</span></th></tr></thead>
+                <tbody>
+                  {rows.map((r, i) => (
+                    <tr key={r.key || `gone-${i}`}>
+                      <td>{r.name}{r.discordName && <div className="muted small">Discord: {r.discordName}</div>}</td>
+                      <td>{r.teams.join(", ")}</td>
+                      <td className="num">{r.games}</td>
+                      <td className="num">{r.misses}</td>
+                      <td className="num">{n0(r.payout)}{r.status === "paid" && r.paid !== r.payout && <div className="muted small">paid {n0(r.paid)}</div>}</td>
+                      <td className="small">
+                        {statusText(r)}
+                        {r.difference > 0 && <div>Still owed {n0(r.difference)}</div>}
+                        {r.difference < 0 && <div>Paid {n0(-r.difference)} more than the counts now give</div>}
+                        {r.note && <div className="muted">{r.note}</div>}
+                      </td>
+                      <td>
+                        {r.canPayDifference ? <button type="button" className="btn ghost" disabled={busy} onClick={() => confirmPay(r, "difference")}>Pay difference</button>
+                          : r.status === "paying" ? (r.stuck && (
+                            <>
+                              <button type="button" className="btn ghost" disabled={busy} onClick={() => resolve(r, "paid")}>Mark paid</button>{" "}
+                              <button type="button" className="btn ghost" disabled={busy} onClick={() => resolve(r, "failed")}>Mark failed</button>
+                            </>
+                          )) : r.status !== "paid" && <button type="button" className="btn ghost" disabled={busy || !r.canPay} onClick={() => confirmPay(r, "pay")}>Pay</button>}
+                        {r.canMark && <>{" "}<button type="button" className="btn ghost" disabled={busy} onClick={() => confirmMark(r)}>Mark paid by hand</button></>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <th scope="row">Total ({rows.length})</th><td></td>
+                    <td className="num">{sum((r) => r.games)}</td>
+                    <td className="num">{sum((r) => r.misses)}</td>
+                    <td className="num">{sum((r) => r.payout)}</td>
+                    <td className="small">{sum((r) => r.paid)} paid</td><td></td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          ) : <p className="muted">No games counted for this season yet.</p>}
+          <div className="admin-row">
+            <button type="button" className="btn" disabled={busy || !due.length} onClick={payAll}>{busy ? "Working…" : `Pay all unpaid${due.length ? ` (${due.length} · ${n0(dueTotal)} Tickets)` : ""}`}</button>
+            <button type="button" className="btn ghost" disabled={busy || !unmarked.length} onClick={markAll}>Mark season paid by hand</button>
+          </div>
+          <div role="status">
+            {log.map((l, i) => <p key={i} className={`mk-msg ${l.ok ? "ok" : "err"}`}>{l.text}</p>)}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

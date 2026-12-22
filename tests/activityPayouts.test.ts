@@ -1,0 +1,548 @@
+// Activity payouts (admin panel, Activity tab): the formula, the season totals per user, when a season can be paid, that a payout is
+// sent once at most, recording one paid by hand, and that the public reason never names the admin. The real database adapter runs against a small in-memory client with the table's unique keys; UnbelievaBoat is a fake.
+// No network, no database; every id and name is made up.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { getPayouts, NOT_READY, postPayouts, type PayoutDeps, type PayoutView } from "../src/lib/activityPayouts/api";
+import { payoutDb } from "../src/lib/activityPayouts/db";
+import type { Sent } from "../src/lib/activityPayouts/pay";
+import { DEFAULT_RATES, oneAtATime, parseRates, payoutFor, payUsers, ratesOf, seasonState, STUCK_MS, type Member, type Rates } from "../src/lib/activityPayouts/rules";
+import { keepSeason, seasonUsers, seasonYears, unwrappedWeeks, type ActivityState } from "../src/lib/discord/activity";
+import type { LeagueData } from "../src/lib/league/types";
+
+const LEAGUE = "league-a", SLUG = "tst";
+
+type Row = Record<string, unknown>;
+
+// ---------- the database ----------
+
+function fakeClient(o: { missing?: boolean; broken?: boolean } = {}) {
+  const rows: Row[] = [];
+  let ids = 0;
+  const failure = o.missing ? { code: "PGRST205", message: "no table" } : o.broken ? { code: "57014", message: "timeout" } : null;
+  const clashes = (row: Row, others: Row[]) => row.status !== "superseded" && others.some((r) => r !== row && r.status !== "superseded" && r.league_id === row.league_id && r.season === row.season
+    && (r.user_key === row.user_key || (row.discord_user_id != null && r.discord_user_id === row.discord_user_id)));
+  const from = () => {
+    const tests: ((r: Row) => boolean)[] = [];
+    let change: Row | null = null, added: Row | null = null;
+    const run = () => {
+      if (failure) return { data: null, error: failure };
+      if (added) {
+        if (clashes(added, rows)) return { data: null, error: { code: "23505", message: "duplicate" } };
+        const row = { id: `p${++ids}`, move_id: null, error: null, paid_at: null, paid_by: null, ...structuredClone(added) };
+        rows.push(row);
+        return { data: [structuredClone(row)], error: null };
+      }
+      const hit = rows.filter((r) => tests.every((t) => t(r)));
+      if (change) {
+        if (hit.some((r) => clashes({ ...r, ...change }, rows.filter((x) => x !== r)))) return { data: null, error: { code: "23505", message: "duplicate" } };
+        hit.forEach((r) => Object.assign(r, structuredClone(change!)));
+      }
+      return { data: structuredClone(hit), error: null };
+    };
+    // answers on a later turn, as the network would, so two requests really overlap
+    const later = <T,>(v: () => T) => new Promise<T>((r) => setImmediate(() => r(v())));
+    const q = {
+      select: () => q,
+      insert: (r: Row) => { added = r; return q; },
+      update: (p: Row) => { change = p; return q; },
+      eq: (col: string, v: unknown) => { tests.push((r) => r[col] === v); return q; },
+      is: (col: string, v: unknown) => { tests.push((r) => (r[col] ?? null) === v); return q; },
+      order: () => q,
+      range: () => q,
+      single: () => later(() => { const r = run(); return { data: r.data?.[0] ?? null, error: r.error }; }),
+      then: (ok: (v: unknown) => unknown, no?: (e: unknown) => unknown) => later(run).then(ok, no),
+    };
+    return q;
+  };
+  return { rows, client: () => ({ from }) as never };
+}
+
+// ---------- the league ----------
+
+const team = (id: number, abbr: string, user: string) => ({ id, abbr, user, city: abbr, name: abbr });
+/** Weeks 0.. of the regular season: each entry is team id -> [user, "P" | "M"]. */
+function state(weeks: Record<number, [string, "P" | "M"]>[], season = 2027): ActivityState {
+  return {
+    categoryId: "cat", channelId: "ch", season, start: "1:0",
+    games: Object.fromEntries(weeks.map((w, i) => [String(100 + i), { wk: `1:${i}`, how: "played" as const, by: Object.fromEntries(Object.entries(w).map(([t, [u, s]]) => [t, { u, s }])) }])),
+    wrapped: weeks.map((_, i) => `1:${i}`),
+  };
+}
+const league = (over: Partial<LeagueData["season"]> = {}, teams = [team(1, "AAA", "Alpha"), team(2, "BBB", "Bravo"), team(3, "CCC", "")]) =>
+  ({ season: { year: 2027, stage: 2, week: 1, title: "Offseason", secsSinceAdvance: null, ...over }, teams, games: [], weeks: [], players: [] }) as unknown as LeagueData;
+
+/** Alpha misses 3 (on two teams), Bravo none. */
+const season2027 = () => state([
+  { 1: ["Alpha", "M"], 2: ["Bravo", "P"] },
+  { 1: ["Alpha", "M"], 2: ["Bravo", "P"] },
+  { 3: ["Alpha", "M"], 2: ["Bravo", "P"] },
+  { 3: ["Alpha", "P"] },
+]);
+
+const member = (n: number, tag: string, linked = true): Member => ({ userId: `user-${n}`, tags: [tag], discordId: linked ? `discord-${n}` : null, discordName: linked ? `disc${n}` : "" });
+
+type Call = { userId: string; discordId: string; amount: number; season: number; reason: string };
+function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[]; missing?: boolean; broken?: boolean; noWallet?: boolean; settings?: Record<string, unknown> } = {}) {
+  const db = fakeClient(o);
+  const w = {
+    st: o.st ?? season2027(), d: o.d ?? league(), settings: o.settings ?? {}, rows: db.rows, calls: [] as Call[], admin: true,
+    time: new Date("2027-03-01T12:00:00.000Z"), noWallet: Boolean(o.noWallet),
+    answer: (async () => ({ ok: true, id: 7 })) as () => Promise<Sent>,
+  };
+  const deps: PayoutDeps = {
+    viewer: async () => ({ userId: "admin-1", leagueId: LEAGUE }),
+    isAdmin: async () => w.admin,
+    adminName: async () => "Commish",
+    league: async () => ({ st: w.st, d: w.d, settings: w.settings }),
+    members: async () => o.members ?? [member(1, "alpha"), member(2, "bravo")],
+    db: payoutDb(db.client),
+    wallet: async () => (w.noWallet ? null : { guildId: "guild", field: "cash" }),
+    send: async (a) => {
+      assert.equal(w.rows.find((r) => r.discord_user_id === a.discordId)?.status, "paying", "the row is claimed before UnbelievaBoat is called");
+      w.calls.push(a);
+      return w.answer();
+    },
+    saveRates: async (_l, rates: Rates) => { w.settings = { ...w.settings, activityPayout: rates }; return null; },
+    now: () => w.time,
+  };
+  const view = async (season?: number) => {
+    const r = await getPayouts(SLUG, season == null ? null : String(season), deps);
+    assert.equal(r.status, 200, String(r.body.error));
+    return r.body as unknown as PayoutView;
+  };
+  const row = async (name: string, season?: number) => (await view(season)).rows.find((r) => r.name === name)!;
+  const pay = async (key: string, expect: number, kind: "pay" | "difference" = "pay", season = 2027) => postPayouts(SLUG, { op: "pay", season, key, kind, expect }, deps);
+  const mark = async (key: string, expect: number, season = 2027) => postPayouts(SLUG, { op: "mark", season, key, expect }, deps);
+  return { w, deps, view, row, pay, mark };
+}
+
+// ---------- the formula ----------
+
+test("payout: 100,000 less 15,000 a miss, never below 0, with the league's own amounts when set", () => {
+  assert.equal(payoutFor(0, DEFAULT_RATES), 100_000);
+  assert.equal(payoutFor(3, DEFAULT_RATES), 55_000);
+  assert.equal(payoutFor(6, DEFAULT_RATES), 10_000);
+  for (const n of [7, 8, 20]) assert.equal(payoutFor(n, DEFAULT_RATES), 0);
+  assert.equal(payoutFor(2, ratesOf({ activityPayout: { base: 50_000, perMiss: 5_000 } })), 40_000);
+  assert.deepEqual(ratesOf({}), DEFAULT_RATES);
+  assert.deepEqual(ratesOf({ activityPayout: { base: -1, perMiss: "x" } }), DEFAULT_RATES);
+  assert.deepEqual(parseRates("80000", 0), { base: 80_000, perMiss: 0 });
+  for (const bad of [["", "1"], ["1.5", "1"], [-1, 1], [1, 20_000_000], [null, 1]]) assert.equal(parseRates(bad[0], bad[1]), null);
+});
+
+test("edited amounts apply to what isn't paid yet", async () => {
+  const { deps, row } = world();
+  assert.equal((await row("Alpha")).payout, 55_000);
+  const saved = await postPayouts(SLUG, { op: "rates", base: "200000", perMiss: "20000" }, deps);
+  assert.equal(saved.status, 200);
+  assert.equal((await row("Alpha")).payout, 140_000);
+  assert.equal((await row("Bravo")).payout, 200_000);
+});
+
+// ---------- the season's users ----------
+
+test("a user who switched teams has one row with all his misses", async () => {
+  const users = seasonUsers(season2027(), league(), 2027);
+  const alpha = users.find((u) => u.key === "alpha")!;
+  assert.deepEqual([alpha.missed, alpha.played, alpha.teams.sort()], [3, 1, ["AAA", "CCC"]]);
+  const r = await world().row("Alpha");
+  assert.deepEqual([r.games, r.misses, r.payout, r.teams.sort()], [4, 3, 55_000, ["AAA", "CCC"]]);
+});
+
+test("two activity names with one Discord account are one user, paid one base", () => {
+  const users = [{ key: "alpha", name: "Alpha", teams: ["AAA"], tags: ["alpha"], played: 5, missed: 1 }, { key: "alpha-pc", name: "Alpha PC", teams: ["BBB"], tags: ["alpha-pc"], played: 1, missed: 2 }];
+  const out = payUsers(users, [{ ...member(1, "alpha"), tags: ["alpha", "alpha-pc"] }]);
+  assert.equal(out.length, 1);
+  assert.deepEqual([out[0].name, out[0].misses, out[0].played, out[0].teams], ["Alpha", 3, 6, ["AAA", "BBB"]]);
+});
+
+test("an earlier season comes from the saved totals", async () => {
+  const st = state([{ 1: ["Alpha", "P"] }], 2028);
+  st.history = { "2027": { alpha: [10, 2], gone: [3, 1] } };
+  st.historyTeams = { "2027": { gone: ["CCC"] } };
+  const d = league({ year: 2028, stage: 1 });
+  assert.deepEqual(seasonYears(st, d), [2028, 2027]);
+  const users = seasonUsers(st, d, 2027);
+  assert.deepEqual(users.map((u) => [u.key, u.played, u.missed, u.teams]), [["alpha", 10, 2, ["AAA"]], ["gone", 3, 1, ["CCC"]]]);
+  const { view } = world({ st, d });
+  const v = await view(2027);
+  assert.equal(v.payable, true);
+  assert.equal(v.rows.find((r) => r.key === "gone")!.status, "unlinked");
+  assert.equal((await view()).season, 2028, "the current season is the one shown first");
+});
+
+// ---------- when a season can be paid ----------
+
+test("a season can be paid once it's over and its misses are counted", () => {
+  const at = (year: number, stage: number, unwrapped = 0, activitySeason = 2027) => seasonState({ season: 2027, now: { year, stage }, activitySeason, unwrapped }).payable;
+  assert.equal(at(2027, 0), false);
+  assert.equal(at(2027, 1), false);
+  assert.equal(at(2027, 2), true);
+  assert.equal(at(2027, 2, 1), false, "a wrap-up is still to run");
+  assert.equal(at(2028, 0), false, "tracking hasn't rolled over");
+  assert.equal(at(2028, 0, 0, 2028), true);
+});
+
+test("the current season, not over, is only a projection", async () => {
+  const { view, pay, w } = world({ d: league({ stage: 1, week: 5 }) });
+  const v = await view();
+  assert.equal(v.payable, false);
+  assert.ok(v.rows.every((r) => r.status === "projected" && !r.canPay));
+  const r = await pay("alpha", 55_000);
+  assert.equal(r.status, 409);
+  assert.equal(w.calls.length, 0);
+});
+
+test("in the offseason, a week that hasn't been wrapped up holds payment back", async () => {
+  const st = season2027();
+  const d = league();
+  d.games = [{ id: 200, stage: 1, week: 22, home: 1, away: 2, hs: 7, as: 3, final: true, simmed: false, gotw: false }];
+  assert.deepEqual(unwrappedWeeks(st, d), ["1:22"]);
+  const { pay, w } = world({ st, d });
+  assert.equal((await pay("alpha", 55_000)).status, 409);
+  assert.equal(w.calls.length, 0);
+});
+
+// ---------- paying once ----------
+
+test("paying sends the Tickets and marks the row; a second click sends nothing", async () => {
+  const { pay, row, w } = world();
+  const r = await pay("alpha", 55_000);
+  assert.deepEqual([r.status, r.body.result], [200, "paid"]);
+  assert.deepEqual(w.calls.map((c) => [c.userId, c.discordId, c.amount, c.season]), [["user-1", "discord-1", 55_000, 2027]]);
+  const paid = await row("Alpha");
+  assert.deepEqual([paid.status, paid.paid, paid.paidBy, paid.canPay], ["paid", 55_000, "Commish", false]);
+  assert.equal((await pay("alpha", 55_000)).status, 409);
+  assert.equal(w.calls.length, 1);
+});
+
+test("two admins at once: one payment", async () => {
+  const { pay, w } = world();
+  const [a, b] = await Promise.all([pay("alpha", 55_000), pay("alpha", 55_000)]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+  assert.equal(w.calls.length, 1);
+  assert.equal(w.rows.length, 1);
+});
+
+test("a refusal from UnbelievaBoat marks it failed; it can be tried again, once", async () => {
+  const { pay, row, w } = world();
+  w.answer = async () => ({ ok: false, id: 5, error: "UnbelievaBoat 404: Unknown user" });
+  const r = await pay("alpha", 55_000);
+  assert.equal(r.body.result, "failed");
+  const failed = await row("Alpha");
+  assert.deepEqual([failed.status, failed.paid, failed.canPay], ["failed", 0, true]);
+  assert.match(failed.note, /404/);
+  w.answer = async () => ({ ok: true, id: 6 });
+  const again = await Promise.all([pay("alpha", 55_000), pay("alpha", 55_000)]);
+  assert.deepEqual(again.map((x) => x.status).sort(), [200, 409]);
+  assert.equal(w.calls.length, 2);
+  assert.equal((await row("Alpha")).status, "paid");
+});
+
+test("no clear answer leaves it on 'paying': no second send until an admin marks it", async () => {
+  for (const error of ["The operation was aborted due to timeout", "UnbelievaBoat 502: bad gateway"]) {
+    const { pay, row, deps, w } = world();
+    w.answer = async () => ({ ok: false, id: 5, error });
+    assert.equal((await pay("alpha", 55_000)).body.result, "unsure");
+    const stuck = await row("Alpha");
+    assert.deepEqual([stuck.status, stuck.stuck, stuck.canPay, stuck.pending], ["paying", true, false, 55_000]);
+    assert.match(stuck.note, /check UnbelievaBoat before retrying/);
+    assert.equal((await pay("alpha", 55_000)).status, 409);
+    assert.equal(w.calls.length, 1);
+    const resolved = await postPayouts(SLUG, { op: "resolve", season: 2027, id: stuck.recordId, as: "paid" }, deps);
+    assert.equal(resolved.status, 200);
+    const done = await row("Alpha");
+    assert.deepEqual([done.status, done.paid, done.paidBy], ["paid", 55_000, "Commish (marked)"]);
+    assert.equal((await postPayouts(SLUG, { op: "resolve", season: 2027, id: stuck.recordId, as: "failed" }, deps)).status, 409);
+  }
+});
+
+test("a payment still in flight can't be marked; an old claim with no answer can, and marked failed it can be sent again", async () => {
+  const { row, deps, pay, w } = world();
+  w.rows.push({ id: "p9", league_id: LEAGUE, season: 2027, user_key: "alpha", user_name: "Alpha", aliases: ["alpha"], discord_user_id: "discord-1", status: "paying", source: "ub", amount: 0, misses: 0,
+    pending_amount: 55_000, pending_misses: 3, base: 100_000, per_miss: 15_000, claim: "t1", claimed_at: w.time.toISOString(), move_id: null, error: null, paid_at: null, paid_by: null });
+  const fresh = await row("Alpha");
+  assert.deepEqual([fresh.status, fresh.stuck], ["paying", false]);
+  assert.equal((await postPayouts(SLUG, { op: "resolve", season: 2027, id: "p9", as: "failed" }, deps)).status, 409);
+  w.time = new Date(w.time.getTime() + STUCK_MS + 1000);
+  assert.equal((await row("Alpha")).stuck, true);
+  assert.equal((await postPayouts(SLUG, { op: "resolve", season: 2027, id: "p9", as: "failed" }, deps)).status, 200);
+  assert.equal((await row("Alpha")).status, "failed");
+  assert.equal((await pay("alpha", 55_000)).status, 200);
+  assert.equal(w.calls.length, 1);
+});
+
+// ---------- corrections after paying ----------
+
+test("a correction after payment shows the difference, paid only when asked, once", async () => {
+  const { pay, row, w } = world();
+  await pay("alpha", 55_000);
+  w.st.games["100"].by["1"].s = "P"; // an admin fixes one miss
+  const r = await row("Alpha");
+  assert.deepEqual([r.status, r.misses, r.payout, r.paid, r.difference, r.canPay, r.canPayDifference], ["paid", 2, 70_000, 55_000, 15_000, false, true]);
+  assert.equal(w.calls.length, 1, "nothing is sent on its own");
+  const both = await Promise.all([pay("alpha", 15_000, "difference"), pay("alpha", 15_000, "difference")]);
+  assert.deepEqual(both.map((x) => x.status).sort(), [200, 409]);
+  assert.deepEqual(w.calls.map((c) => c.amount), [55_000, 15_000]);
+  const after = await row("Alpha");
+  assert.deepEqual([after.paid, after.difference, after.canPayDifference], [70_000, 0, false]);
+});
+
+test("a failed or unanswered difference keeps what was already paid", async () => {
+  const { pay, row, deps, w } = world();
+  await pay("alpha", 55_000);
+  w.st.games["100"].by["1"].s = "P";
+  w.answer = async () => ({ ok: false, id: 8, error: "UnbelievaBoat 403: no access" });
+  await pay("alpha", 15_000, "difference");
+  let r = await row("Alpha");
+  assert.deepEqual([r.status, r.paid, r.difference, r.canPayDifference], ["paid", 55_000, 15_000, true]);
+  w.answer = async () => ({ ok: false, id: 9, error: "fetch failed" });
+  await pay("alpha", 15_000, "difference");
+  r = await row("Alpha");
+  assert.deepEqual([r.status, r.stuck, r.paid, r.pending, r.canPayDifference], ["paying", true, 55_000, 15_000, false]);
+  await postPayouts(SLUG, { op: "resolve", season: 2027, id: r.recordId, as: "failed" }, deps);
+  r = await row("Alpha");
+  assert.deepEqual([r.status, r.paid, r.difference], ["paid", 55_000, 15_000]);
+});
+
+test("fewer than paid is shown, never taken back; new amounts don't reopen a paid season", async () => {
+  const { pay, row, deps, w } = world();
+  await pay("alpha", 55_000);
+  w.st.games["103"].by["3"].s = "M";
+  assert.equal((await row("Alpha")).difference, -15_000);
+  assert.equal((await pay("alpha", -15_000, "difference")).status, 409);
+  w.st.games["103"].by["3"].s = "P";
+  await postPayouts(SLUG, { op: "rates", base: 500_000, perMiss: 0 }, deps);
+  const r = await row("Alpha");
+  assert.deepEqual([r.payout, r.difference, r.canPayDifference], [55_000, 0, false]);
+  assert.equal(w.calls.length, 1);
+});
+
+test("a rename after paying doesn't make the user look unpaid", async () => {
+  const { pay, view, w } = world();
+  await pay("alpha", 55_000);
+  w.st.admin = { names: { alpha: "Al" } };
+  const v = await view();
+  const al = v.rows.filter((r) => r.name === "Al");
+  assert.deepEqual(al.map((r) => [r.key, r.status, r.paid, r.canPay]), [["name:al", "paid", 55_000, false]]);
+  assert.equal(v.rows.length, 2);
+  assert.equal((await pay("name:al", 55_000)).status, 409);
+  assert.equal(w.calls.length, 1);
+});
+
+test("a payment stays listed when its user drops off the activity", async () => {
+  const { pay, view, w } = world();
+  await pay("alpha", 55_000);
+  for (const g of Object.values(w.st.games)) { delete g.by["1"]; delete g.by["3"]; }
+  const gone = (await view()).rows.find((r) => r.name === "Alpha")!;
+  assert.deepEqual([gone.key, gone.status, gone.paid, gone.canPay], ["", "paid", 55_000, false]);
+});
+
+// ---------- refusals ----------
+
+test("no Discord link, a changed figure, or not the commissioner: nothing is sent", async () => {
+  const { pay, row, deps, w } = world({ members: [member(1, "alpha"), member(2, "bravo", false)] });
+  assert.equal((await row("Bravo")).status, "unlinked");
+  assert.equal((await pay("bravo", 100_000)).status, 409);
+  assert.equal((await pay("alpha", 100_000)).status, 409);
+  w.admin = false;
+  assert.equal((await pay("alpha", 55_000)).status, 403);
+  assert.equal((await getPayouts(SLUG, null, deps)).status, 403);
+  assert.equal(w.calls.length, 0);
+});
+
+test("before the migration the activity and payouts still show, and paying says the database isn't ready", async () => {
+  const { view, pay, w } = world({ missing: true });
+  const v = await view();
+  assert.equal(v.blocked, NOT_READY);
+  assert.deepEqual(v.rows.map((r) => [r.name, r.payout, r.status, r.canPay]), [["Alpha", 55_000, "unpaid", false], ["Bravo", 100_000, "unpaid", false]]);
+  const r = await pay("alpha", 55_000);
+  assert.deepEqual([r.status, r.body.error], [503, NOT_READY]);
+  assert.equal(w.calls.length, 0);
+});
+
+test("records that can't be read are never shown as unpaid", async () => {
+  const { view, pay, w } = world({ broken: true });
+  assert.ok((await view()).rows.every((r) => r.status === "unknown" && !r.canPay));
+  assert.equal((await pay("alpha", 55_000)).status, 503);
+  assert.equal(w.calls.length, 0);
+});
+
+// ---------- paid by hand ----------
+
+test("marking paid by hand records the computed payout, sends nothing, and can't then be paid", async () => {
+  const { mark, pay, row, w } = world({ noWallet: true });
+  const before = await row("Alpha");
+  assert.deepEqual([before.canPay, before.canMark], [false, true], "no Tickets set up is no reason not to record it");
+  const r = await mark("alpha", 55_000);
+  assert.deepEqual([r.status, r.body.ok], [200, true]);
+  assert.deepEqual(w.rows.map((x) => [x.status, x.source, x.amount, x.misses, x.paid_by, x.discord_user_id, x.move_id]), [["paid", "manual", 55_000, 3, "Commish", "discord-1", null]]);
+  const after = await row("Alpha");
+  assert.deepEqual([after.status, after.byHand, after.paid, after.paidBy, after.canMark, after.canPay], ["paid", true, 55_000, "Commish", false, false]);
+  assert.equal((await mark("alpha", 55_000)).status, 409);
+  w.noWallet = false;
+  assert.equal((await pay("alpha", 55_000)).status, 409);
+  assert.equal(w.calls.length, 0);
+});
+
+test("a Pay and a mark at the same moment: only one happens", async () => {
+  for (const markFirst of [true, false]) {
+    const { mark, pay, w } = world();
+    const both = await Promise.all(markFirst ? [mark("alpha", 55_000), pay("alpha", 55_000)] : [pay("alpha", 55_000), mark("alpha", 55_000)]);
+    assert.deepEqual(both.map((x) => x.status).sort(), [200, 409]);
+    assert.equal(w.rows.length, 1);
+    assert.equal(w.calls.length, w.rows[0].source === "ub" ? 1 : 0);
+  }
+});
+
+test("a failed payment can be marked by hand; a waiting one, a projected season and a missing table can't", async () => {
+  const failed = world();
+  failed.w.answer = async () => ({ ok: false, id: 5, error: "UnbelievaBoat 404: Unknown user" });
+  await failed.pay("alpha", 55_000);
+  const raced = await Promise.all([failed.mark("alpha", 55_000), failed.pay("alpha", 55_000)]);
+  assert.deepEqual(raced.map((x) => x.status).sort(), [200, 409]);
+  assert.equal(failed.w.rows.length, 1);
+
+  const waiting = world();
+  waiting.w.answer = async () => ({ ok: false, id: 5, error: "fetch failed" });
+  await waiting.pay("alpha", 55_000);
+  assert.equal((await waiting.row("Alpha")).canMark, false);
+  assert.equal((await waiting.mark("alpha", 55_000)).status, 409);
+
+  const projected = world({ d: league({ stage: 1, week: 5 }) });
+  assert.equal((await projected.mark("alpha", 55_000)).status, 409);
+  assert.equal(projected.w.rows.length, 0);
+
+  const missing = world({ missing: true });
+  assert.equal((await missing.row("Alpha")).canMark, false);
+  assert.equal((await missing.mark("alpha", 55_000)).status, 503);
+
+  const stranger = world();
+  stranger.w.admin = false;
+  assert.equal((await stranger.mark("alpha", 55_000)).status, 403);
+  assert.equal(stranger.w.rows.length, 0);
+});
+
+test("a user with no Discord link can be marked, and stays paid once linked", async () => {
+  const members = [member(1, "alpha"), member(2, "bravo", false)];
+  const { mark, pay, row, w } = world({ members });
+  assert.deepEqual([(await row("Bravo")).status, (await row("Bravo")).canMark], ["unlinked", true]);
+  assert.equal((await mark("bravo", 100_000)).status, 200);
+  assert.equal(w.rows[0].discord_user_id, null);
+  members[1] = member(2, "bravo");
+  const linked = await row("Bravo");
+  assert.deepEqual([linked.status, linked.byHand, linked.canPay], ["paid", true, false]);
+  assert.equal((await pay("bravo", 100_000)).status, 409);
+  assert.equal(w.calls.length, 0);
+});
+
+// ---------- the public log ----------
+
+test("what goes to the trade log and UnbelievaBoat never names the paying admin", async () => {
+  const { pay, row, w } = world();
+  await pay("alpha", 55_000);
+  w.st.games["100"].by["1"].s = "P";
+  await pay("alpha", 15_000, "difference");
+  assert.deepEqual(w.calls.map((c) => c.reason), ["CFM Manager activity payout, 2027 season", "CFM Manager activity payout, 2027 season"]);
+  assert.ok(!JSON.stringify(w.calls).includes("Commish"));
+  assert.equal((await row("Alpha")).paidBy, "Commish", "the private record still has it");
+});
+
+// ---------- who is paid for a named user ----------
+
+/** BBB's games count for "Lee" whatever EA account runs it (the seed's teamNames). */
+const named = (users: string[], season = 2027) => {
+  const st = state(users.map((u) => ({ 2: [u, "P"] as [string, "P"] })), season);
+  st.seed = { seasons: [], gamesPerSeason: 17, rows: [], teamNames: { BBB: "Lee" } };
+  return st;
+};
+const newOwner = (over: Partial<LeagueData["season"]> = {}) => league(over, [team(1, "AAA", "Alpha"), team(2, "BBB", "Newcomer")]);
+const leeMembers = [member(1, "oldlee"), member(2, "newcomer")];
+
+test("a team handed over in the offseason: the season is paid to who played it, not to who has the team now", async () => {
+  const { row, pay, w } = world({ st: named(["OldLee", "OldLee"]), d: newOwner(), members: leeMembers });
+  assert.equal((await row("Lee")).discordName, "disc1");
+  assert.equal((await pay("name:lee", 100_000)).status, 200);
+  assert.deepEqual(w.calls.map((c) => c.discordId), ["discord-1"]);
+});
+
+test("an earlier season never takes today's team owner: unknown is not linked, and can only be marked by hand", async () => {
+  const st = named(["Newcomer"], 2028);
+  st.history = { "2027": { "name:lee": [10, 1] } };
+  const { row, pay, mark, w } = world({ st, d: newOwner({ year: 2028, stage: 1 }), members: leeMembers });
+  const lee = await row("Lee", 2027);
+  assert.deepEqual([lee.status, lee.whoUnknown, lee.discordName, lee.canPay, lee.canMark], ["unlinked", true, null, false, true]);
+  assert.equal((await pay("name:lee", 85_000, "pay", 2027)).status, 409);
+  assert.equal(w.calls.length, 0);
+  assert.equal((await mark("name:lee", 85_000, 2027)).status, 200);
+});
+
+test("the rollover records who played as a named user, and that is who an earlier season pays", async () => {
+  const st = named(["OldLee", "OldLee"]);
+  assert.equal(keepSeason(st, newOwner({ year: 2028, stage: 0 })), true);
+  assert.deepEqual(st.historyTags?.["2027"], { "name:lee": ["oldlee"] });
+  assert.deepEqual(st.historyTeams?.["2027"], { "name:lee": ["BBB"] });
+  Object.assign(st, { season: 2028, games: {}, wrapped: [] });
+  const { row } = world({ st, d: newOwner({ year: 2028, stage: 0 }), members: leeMembers });
+  assert.equal((await row("Lee", 2027)).discordName, "disc1");
+});
+
+test("two accounts behind one team name can't be told apart; a user change's own account can", () => {
+  assert.deepEqual(seasonUsers(named(["OldLee", "Newcomer"]), newOwner(), 2027)[0].tags, []);
+  const st = state([{ 2: ["NewAcct", "P"] }]);
+  st.admin = { names: { newacct: "Sam" }, changes: [{ team: "BBB", year: 2027, week: 0, name: "Sam", before: "OldAcct", ea: "NewAcct", at: "a", by: "x" }] };
+  assert.deepEqual(seasonUsers(st, newOwner(), 2027)[0].tags, ["newacct"]);
+  // EA never showed the new user: the old user's account isn't taken for him
+  st.admin = { changes: [{ team: "BBB", year: 2027, week: 0, name: "Sam", before: "OldAcct", ea: null, at: "a", by: "x" }] };
+  st.games["100"].by["2"].u = "OldAcct";
+  const sam = seasonUsers(st, newOwner(), 2027)[0];
+  assert.deepEqual([sam.key, sam.tags], ["name:sam", []]);
+});
+
+// ---------- pay all ----------
+
+test("pay all goes on past a user's own refusal and stops on what would stop everyone", async () => {
+  const st = state([{ 1: ["Alpha", "P"], 2: ["Bravo", "M"], 3: ["Cara", "P"] }]);
+  const d = league({}, [team(1, "AAA", "Alpha"), team(2, "BBB", "Bravo"), team(3, "CCC", "Cara")]);
+  const members = [member(1, "alpha"), member(2, "bravo"), member(3, "cara")];
+  const { view, pay, w } = world({ st, d, members });
+  const due = (await view()).rows.filter((r) => r.canPay);
+  // after the list was loaded: another admin paid Alpha, and Bravo's miss was fixed
+  await pay("alpha", 100_000);
+  w.st.games["100"].by["2"].s = "P";
+  const results: (string | undefined)[] = [];
+  const one = async (r: (typeof due)[number]) => {
+    const a = await pay(r.key, r.payout);
+    results.push(a.body.result as string);
+    return a.body as { result?: string };
+  };
+  assert.equal(await oneAtATime(due, one), 0);
+  assert.deepEqual(results, ["skipped", "skipped", "paid"]);
+  assert.deepEqual(w.calls.map((c) => c.discordId), ["discord-1", "discord-3"]);
+  w.admin = false;
+  results.length = 0;
+  assert.equal(await oneAtATime(due, one), 2);
+  assert.deepEqual(results, [undefined]);
+});
+
+test("every refusal of one user's own payment says so", async () => {
+  const { pay, w } = world({ members: [member(1, "alpha"), member(2, "bravo", false)] });
+  for (const r of [await pay("nobody", 1), await pay("bravo", 100_000), await pay("alpha", 1)]) assert.equal(r.body.result, "skipped");
+  assert.equal(w.calls.length, 0);
+});
+
+// ---------- two failed rows ----------
+
+test("with two failed rows the one holding the current Discord account is retried and the other retired", async () => {
+  const { pay, row, w } = world();
+  const failed = (id: string, key: string, discord: string) => ({ id, league_id: LEAGUE, season: 2027, user_key: key, user_name: "Alpha", aliases: ["alpha"], discord_user_id: discord, status: "failed", source: "ub",
+    amount: 0, misses: 0, pending_amount: null, pending_misses: null, base: 100_000, per_miss: 15_000, claim: null, claimed_at: null, move_id: null, error: "Not sent", paid_at: null, paid_by: null });
+  w.rows.push(failed("p1", "alpha", "discord-9"), failed("p2", "name:al", "discord-1"));
+  const both = await Promise.all([pay("alpha", 55_000), pay("alpha", 55_000)]);
+  assert.deepEqual(both.map((x) => x.status).sort(), [200, 409]);
+  assert.deepEqual(w.rows.map((r) => [r.id, r.status, r.discord_user_id]), [["p1", "superseded", "discord-9"], ["p2", "paid", "discord-1"]]);
+  assert.equal(w.calls.length, 1);
+  const alpha = await row("Alpha");
+  assert.deepEqual([alpha.status, alpha.paid], ["paid", 55_000]);
+});

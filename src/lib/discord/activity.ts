@@ -47,6 +47,11 @@ export type ActivityState = {
   wrapped: string[];
   /** Earlier seasons' totals: year → user → [played, missed]. */
   history?: Record<string, Record<string, [number, number]>>;
+  /** The teams each user played for in an earlier season: year → user → team abbrs. Seasons finished before 2026-12-22 have none. */
+  historyTeams?: Record<string, Record<string, string[]>>;
+  /** The EA accounts behind each named user (`name:` key) in an earlier season, as its games showed them: year → key → accounts
+   *  (none: it couldn't be told). The payout tracker pays these, never whoever has the team now. */
+  historyTags?: Record<string, Record<string, string[]>>;
   /** Channel lock version: 2 = the bot and the "admin" role can post. */
   lock?: number;
   seasonChannelId?: string;
@@ -546,10 +551,7 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   noteOwners(st, d);
   // a new season: keep last season's totals, start over
   if (st.season !== d.season.year) {
-    const done = Object.fromEntries([...totals(d, st)].map(([u, e]) => [u, [e.p, e.m] as [number, number]]));
-    // a season with nothing counted (tracking began in its offseason) isn't a season of its own
-    if (Object.keys(done).length) {
-      st.history = { ...(st.history || {}), [String(st.season)]: done };
+    if (keepSeason(st, d)) {
       await post(st.channelId, { content: `**${st.season} season done.** Final activity totals are kept; counting starts over for ${d.season.year}.` });
     }
     Object.assign(st, { season: d.season.year, start: wkOf(d.season.stage, d.season.week), games: {}, wrapped: [], totalsMessageId: null });
@@ -733,6 +735,74 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
     await save(fresh, st);
     return " Activity tracker updated.";
   }).catch(() => "");
+}
+
+/** Saves the season being counted, before the next one starts. False when nothing was counted (tracking began in its offseason):
+ *  that isn't a season of its own. */
+export function keepSeason(st: ActivityState, d: LeagueData): boolean {
+  const last = [...totals(d, st)];
+  if (!last.length) return false;
+  const year = String(st.season);
+  // worked out first: it reads the season's games, which only count while the season isn't in history
+  const tags = Object.fromEntries(last.filter(([u]) => u.startsWith("name:")).map(([u]) => [u, seasonAccounts(st, d, st.season, u)]));
+  st.historyTags = { ...(st.historyTags || {}), [year]: tags };
+  st.historyTeams = { ...(st.historyTeams || {}), [year]: Object.fromEntries(last.map(([u, e]) => [u, [...e.teams]])) };
+  st.history = { ...(st.history || {}), [year]: Object.fromEntries(last.map(([u, e]) => [u, [e.p, e.m] as [number, number]])) };
+  return true;
+}
+
+/** The EA accounts (lowercase) that were the user `key` in season `year`. A plain key is its own account. For a named user, only what
+ *  that season itself shows, never who runs a team today (tagOf's fallback for the charts): the accounts saved at the rollover, else
+ *  the ones a user change linked to the name, else the one account its games were played on. Empty: it can't be told. */
+function seasonAccounts(st: ActivityState, d: LeagueData, year: number, key: string): string[] {
+  if (!key.startsWith("name:")) return [key];
+  const saved = st.historyTags?.[String(year)]?.[key];
+  if (saved) return saved;
+  const changes = (st.admin?.changes || []).filter((c) => `name:${c.name.toLowerCase()}` === key && c.year <= year);
+  const linked = [...new Set(changes.flatMap((c) => (c.ea ? [c.ea.toLowerCase()] : [])))];
+  if (linked.length) return linked;
+  if (year !== st.season || st.history?.[String(year)]) return []; // that season's games aren't kept
+  const seen = new Set(Object.values(st.games).flatMap((r) => Object.entries(r.by)
+    .filter(([tid, x]) => personOf(st, d, tid, x.u, r.wk).key === key).map(([, x]) => x.u.toLowerCase())));
+  // not the user he replaced, and not the name itself (the stand-in for a team EA showed as a CPU)
+  const replaced = new Set(changes.map((c) => (c.before || "").toLowerCase()));
+  const accounts = [...seen].filter((u) => u && u !== key.slice(5) && !replaced.has(u));
+  return accounts.length === 1 ? accounts : [];
+}
+
+// ---------- one season per user, for the payout tracker (Admin -> Activity; src/lib/activityPayouts) ----------
+
+/** tags: the EA accounts (lowercase) this user played that season on (seasonAccounts); empty when it can't be told. */
+export type SeasonUser = { key: string; name: string; teams: string[]; tags: string[]; played: number; missed: number };
+
+/** The seasons the bot counted, plus the league's current one, newest first. The sheet's seasons before the bot aren't here. */
+export function seasonYears(st: ActivityState, d: LeagueData): number[] {
+  return [...new Set([...Object.keys(st.history || {}).map(Number), st.season, d.season.year])].sort((a, b) => b - a);
+}
+
+/** Every user with a game counted in `year`, with the same totals as the tracker's messages and charts. Teams are summed per user. */
+export function seasonUsers(st: ActivityState, d: LeagueData, year: number): SeasonUser[] {
+  const tagsOf = (key: string) => seasonAccounts(st, d, year, key);
+  const past = st.history?.[String(year)];
+  if (!past) {
+    if (year !== st.season) return [];
+    return [...totals(d, st)].filter(([key]) => key).map(([key, e]) => ({ key, name: e.name, teams: [...e.teams], tags: tagsOf(key), played: e.p, missed: e.m }));
+  }
+  // an earlier season: the saved totals. Without saved teams, the ones the user runs now.
+  const curWk = wkOf(d.season.stage, d.season.week);
+  const teamsNow = (key: string) => d.teams.filter((t) => userRunTeam(st, d, t) && personOf(st, d, t.id, t.user || "", curWk).key === key).map((t) => t.abbr);
+  return Object.entries(past).filter(([key]) => key).map(([key, [played, missed]]) => ({
+    key, name: shown(st, key, nameOfKey(st, key)), teams: st.historyTeams?.[String(year)]?.[key] || teamsNow(key), tags: tagsOf(key), played, missed,
+  }));
+}
+
+/** This season's weeks with user games whose wrap-up (where misses are counted) hasn't run yet. */
+export function unwrappedWeeks(st: ActivityState, d: LeagueData): string[] {
+  if (st.season !== d.season.year) return [];
+  const cur = rankOf(wkOf(d.season.stage, d.season.week)), start = rankOf(st.start);
+  const due = d.games.filter((g) => g.stage === 1 && g.home && g.away && rankOf(wkOf(g.stage, g.week)) >= start && rankOf(wkOf(g.stage, g.week)) <= cur && countedTeams(st, d, g).length)
+    .map((g) => wkOf(g.stage, g.week));
+  return [...new Set([...due, ...Object.values(st.games).map((r) => r.wk)])].filter((w) => !st.wrapped.includes(w));
 }
 
 /** For tests. */
