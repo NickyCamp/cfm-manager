@@ -48,6 +48,9 @@ import { TX_CHANNELS, backlogPosts, transactionPosts, type TxChannelsState, type
 import { maddenBlockChanges, type TradeBlockState } from "../src/lib/league/tradeBlock";
 import { maddenBlockPosts } from "../src/lib/discord/tradeBlock";
 import { postToChannel, type AlertEvent, type AlertVideo } from "../src/lib/discord/api";
+import { postNewFindings } from "../src/lib/discord/autoAudit";
+import { dc, isGone } from "../src/lib/discord/rest";
+import { longSnapperPlayers, rookieNamePlayers } from "../src/lib/league/longSnapper";
 
 const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -197,6 +200,33 @@ async function postTransactionChannels(lg: League, prev: LeagueData | null, data
     }
   } catch (e) {
     log(`- Discord Transactions channels failed: ${(e as Error).message}`);
+  }
+}
+
+/** Automatic audit posts (autoAudit.ts): what the audits newly find, in the Audits channels, for a league whose
+ *  rules turn it on. Never fails the sync. */
+async function postAuditFindings(lg: League, data: LeagueData, history: LeagueHistory | null, log: (s: string) => void) {
+  const token = process.env.DISCORD_BOT_TOKEN;
+  if (!token) return;
+  try {
+    await postNewFindings(lg, data, history, APP_URL, {
+      settings: async () => {
+        const { data: row, error } = await db.from("leagues").select("settings").eq("id", lg.id).single();
+        if (error) throw new Error(`Couldn't read the league's settings: ${error.message}`);
+        return (row.settings || {}) as Record<string, unknown>;
+      },
+      save: (mutate) => updateSettings(db, lg.id, mutate),
+      channelGuild: async (id) => {
+        const r = await dc("GET", `/channels/${id}`, undefined, undefined, { maxWaitMs: 5_000 }); // dc has its own request timeout
+        if (r.ok) return String(r.data.guild_id ?? "");
+        if (isGone(r)) return null;
+        throw new Error(`Discord said ${r.status} looking up the channel.`);
+      },
+      post: (channel, msg, signal) => postToChannel(token, channel, msg, undefined, signal),
+      storeUses: (item) => (item === "long_snapper" ? longSnapperPlayers(db, lg.id) : rookieNamePlayers(db, lg.id)),
+    }, log);
+  } catch (e) {
+    log(`- Audit posts failed: ${(e as Error).message}`);
   }
 }
 
@@ -382,6 +412,7 @@ async function syncLeague(lg: League): Promise<string> {
   if (built) await refreshMarketChannels(lg, log);
   if (built) await refreshActivity(lg, log);
   if (built) await refreshGameChannels(lg, log);
+  if (built) await postAuditFindings(lg, built.data, built.history, log); // last, so it holds nothing else up
   return finish(built ? "synced" : "failed", built ? syncKey : undefined);
 }
 
@@ -434,7 +465,7 @@ async function moveRawToPrivate(slug: string, log: (s: string) => void) {
   }
 }
 
-async function buildAndSave(slug: string, files: Record<string, unknown>, log: (s: string) => void, approved?: Set<number>, leagueId?: string): Promise<{ prev: LeagueData | null; data: LeagueData; fixed: { prev: LeagueData | null; data: LeagueData } } | null> {
+async function buildAndSave(slug: string, files: Record<string, unknown>, log: (s: string) => void, approved?: Set<number>, leagueId?: string): Promise<{ prev: LeagueData | null; data: LeagueData; fixed: { prev: LeagueData | null; data: LeagueData }; history: LeagueHistory | null } | null> {
   try {
     const prevBuf = await download(`${slug}/data.json.gz`);
     let prev: LeagueData | null = null;
@@ -458,7 +489,7 @@ async function buildAndSave(slug: string, files: Record<string, unknown>, log: (
       const cls = [...new Set(rk.map((p) => `${p.draft.year} (EA ${p.draft.ea ?? "?"})`))].slice(0, 4).join(", ");
       log(`- Draft classes: season ${JSON.stringify(data.season.year)}, ${rk.length} at 0 years pro → ${cls || "none"}.`);
     }
-    await updateHistory(slug, prev, data, log, approved);
+    const history = await updateHistory(slug, prev, data, log, approved);
     // The saved file keeps EA's ability tiers (the site corrects them on read, load.ts). Ability changes are judged on the
     // corrected tiers the Abilities tab shows, so they're compared on copies of the last two builds: nothing above is touched.
     // A throw here must not cost the sync its posts (buildAndSave returning null skips them all): fall back to EA's tiers.
@@ -469,7 +500,7 @@ async function buildAndSave(slug: string, files: Record<string, unknown>, log: (
     }
     if (leagueId) await recordPlayerChanges(leagueId, fixed.prev, fixed.data, log);
     await updateSeasons(slug, data, log);
-    return { prev, data, fixed };
+    return { prev, data, fixed, history };
   } catch (e) {
     log(`- **Couldn't build the league data:** ${(e as Error).message}`);
     return null;
@@ -553,8 +584,9 @@ async function recordPlayerChanges(leagueId: string, prev: LeagueData | null, da
   }
 }
 
-/** Appends this sync's moves to league-data/<slug>/history.json.gz (the Transactions tab). Never fails the sync. */
-async function updateHistory(slug: string, prev: LeagueData | null, data: LeagueData, log: (s: string) => void, approved?: Set<number>) {
+/** Appends this sync's moves to league-data/<slug>/history.json.gz (the Transactions tab). Returns the log with
+ *  them, or null if it couldn't be updated. Never fails the sync. */
+async function updateHistory(slug: string, prev: LeagueData | null, data: LeagueData, log: (s: string) => void, approved?: Set<number>): Promise<LeagueHistory | null> {
   try {
     const buf = await download(`${slug}/history.json.gz`);
     let hist: LeagueHistory | null = null;
@@ -590,8 +622,10 @@ async function updateHistory(slug: string, prev: LeagueData | null, data: League
     keepCopy(`${slug}.history.json.gz`, gz);
     const up = await db.storage.from("league-data").upload(`${slug}/history.json.gz`, gz, { contentType: "application/gzip", upsert: true, cacheControl: "60" });
     if (up.error) log(`- Couldn't save the transaction log: ${up.error.message}`);
+    return hist;
   } catch (e) {
     log(`- Transaction log update failed: ${(e as Error).message}`);
+    return null;
   }
 }
 

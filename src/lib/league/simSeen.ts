@@ -9,6 +9,8 @@
 //
 // No Next.js imports: plain helpers.
 
+import type { Game } from "./types";
+
 /** scheduleId → [1 simmed / 0 played, stage, week, first seen ISO]. */
 export type SimSeen = Record<string, [number, number, number, string]>;
 
@@ -55,4 +57,19 @@ export function applySimSeen(games: { id: number; stage: number; week: number; f
     n++;
   }
   return n;
+}
+
+/** An admin's /set on a game (leagues.settings.forcedGames[year]), by scheduleId. */
+export type ForcedGames = Record<string, { kind: "win" | "loss" | "sim" | "dc" | "played"; team?: number; activity?: number | number[] }>;
+
+/** Puts /set's answers on the season's games: a forced result counts as simmed everywhere (site, audits, bets). */
+export function applyForced(games: Game[], forced: ForcedGames | null | undefined) {
+  for (const g of games) {
+    const f = forced?.[String(g.id)];
+    // /set disconnect: both users get a game played (activity) and its bets are voided; EA's result is kept as is
+    if (f && g.stage === 1 && f.kind === "dc") { g.disconnect = true; if (f.team != null) g.disconnectWinner = f.team; }
+    // /set played (Nick, 2026-11-22): EA never said, but both users played it; bets and audits treat it as played
+    else if (f && g.stage === 1 && f.kind === "played") g.simmed = false;
+    else if (f && g.stage === 1) { g.forced = { kind: f.kind as "win" | "loss" | "sim", team: f.team, ...(f.activity != null ? { activity: f.activity } : {}) }; g.simmed = true; }
+  }
 }

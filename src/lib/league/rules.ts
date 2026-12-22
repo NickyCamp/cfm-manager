@@ -139,6 +139,9 @@ export type LeagueRules = {
   /** From season `season`, nobody goes into Week `week` with `points` or more unspent skill points.
    *  Not checked yet: the site has no unspent-points figure for a player. */
   skillPoints: { on: boolean; limits: { season: number; week: number; points: number }[] };
+  /** Not a rule: after each sync, post what the audits newly find in the Audits channels (discord/autoAudit.ts).
+   *  Off in every template. */
+  autoAudit: { on: boolean };
   /** Free-text rules nothing checks, shown as written. */
   sections: { title: string; body: string }[];
 };
@@ -239,6 +242,7 @@ export const DEFAULT_RULES: LeagueRules = {
   signings: { on: false, resignCut: { on: true }, preseason: { on: true, max: 3 } },
   names: { on: false },
   skillPoints: { on: false, limits: [{ season: 2, week: 2, points: 10 }, { season: 3, week: 3, points: 5 }] },
+  autoAudit: { on: false },
   sections: [],
 };
 
@@ -278,6 +282,7 @@ const STANDARD: LeagueRules = {
   signings: { ...DEFAULT_RULES.signings, on: true },
   names: { on: true },
   skillPoints: { ...DEFAULT_RULES.skillPoints, on: true },
+  autoAudit: { on: false },
   sections: TEMPLATE_SECTIONS,
 };
 
@@ -358,6 +363,7 @@ const BLANK: LeagueRules = {
   signings: { on: false, resignCut: { on: false }, preseason: { on: false, max: 3 } },
   names: { on: false },
   skillPoints: { on: false, limits: [] },
+  autoAudit: { on: false },
   sections: [],
 };
 
@@ -563,6 +569,7 @@ export function parseRules(input: unknown): { ok: true; rules: LeagueRules; note
     preseason: limit(si, "preseason", "max", out.signings.preseason, 100, "Preseason Week 1 signings"),
   };
   out.names = onOff(input, "names", out.names, "Name changes");
+  out.autoAudit = onOff(input, "autoAudit", out.autoAudit, "Automatic audit posts");
   const sp = group(input, "skillPoints", "Skill points");
   out.skillPoints.on = bool(sp, "on", out.skillPoints.on, "Skill points: on");
   if (sp.limits !== undefined) {
@@ -767,6 +774,8 @@ export function saveRules(settings: Record<string, unknown>, input: unknown, ver
   if (!parsed.ok) return { ok: false, code: "invalid", errors: parsed.errors };
   settings.rules = parsed.rules;
   settings.audit = toAuditRules(parsed.rules);
+  // automatic audit posts off: forget what was seen, so turning them on again starts quietly (discord/autoAudit.ts)
+  if (!parsed.rules.autoAudit.on) delete settings.auditPosted;
   return { ok: true, rules: parsed.rules, version: rulesVersion(settings), ...(parsed.note ? { note: parsed.note } : {}) };
 }
 

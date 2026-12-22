@@ -21,7 +21,7 @@ import { mapSeedPlayers, pastSeasonData, type SeasonSeed, type SeasonStats } fro
 import type { CycleLeagueSource, CycleSeasonSnapshot } from "./abilityRecommenderData";
 import { PREV_SEEDS } from "./prev-seasons";
 import { auditRulesOf, type AuditRules } from "./rules";
-import { applySimSeen } from "./simSeen";
+import { applyForced, applySimSeen, type ForcedGames } from "./simSeen";
 
 export type LeagueRow = {
   id: string; slug: string; name: string; console: string;
@@ -161,14 +161,7 @@ export const getLeagueData = cache(async (slug: string): Promise<LeagueData | nu
       // played vs simmed EA said live for games the data file has as unknown (simSeen.ts)
       applySimSeen(data.games, simSeen);
       // /set (Nick, 2026-11-19): a forced result counts as simmed everywhere (site, audits, bets).
-      for (const g of data.games) {
-        const f = forced?.[String(g.id)];
-        // /set disconnect: both users get a game played (activity) and its bets are voided; EA's result is kept as is
-        if (f && g.stage === 1 && f.kind === "dc") { g.disconnect = true; if (f.team != null) g.disconnectWinner = f.team; }
-        // /set played (Nick, 2026-11-22): EA never said, but both users played it; bets and audits treat it as played
-        else if (f && g.stage === 1 && f.kind === "played") g.simmed = false;
-        else if (f && g.stage === 1) { g.forced = { kind: f.kind as "win" | "loss" | "sim", team: f.team, ...(f.activity != null ? { activity: f.activity } : {}) }; g.simmed = true; }
-      }
+      applyForced(data.games, forced);
     }
     memo.set(slug, { at: Date.now(), data });
     return data;
@@ -183,7 +176,6 @@ export function forgetLeagueData(slug: string) {
   memo.delete(slug);
 }
 
-type Forced = Record<string, { kind: "win" | "loss" | "sim" | "dc" | "played"; team?: number; activity?: number | number[] }>;
 /** From leagues.settings for this season: Madden's award winners a commissioner entered (awards[year])
  *  and the results admins forced with /set (forcedGames[year]). */
 /** The league's rules in the ability recommender's shape (rules.ts: settings.rules, else settings.audit, else the default). */
@@ -213,12 +205,12 @@ export const leagueAwardsByYear = cache(async (slug: string): Promise<Record<str
 
 /** settings.suspensions (/suspendbet): season → stage-1 week index → player id → who and when. */
 export type Suspensions = Record<string, Record<string, Record<string, { by: string; at: string }>>>;
-async function leagueOverlays(slug: string, year: number): Promise<{ awards: Record<string, string> | null; forced: Forced | null; simSeen?: unknown; suspended?: Record<string, number[]>; propCal?: PropCalibration | null }> {
+async function leagueOverlays(slug: string, year: number): Promise<{ awards: Record<string, string> | null; forced: ForcedGames | null; simSeen?: unknown; suspended?: Record<string, number[]>; propCal?: PropCalibration | null }> {
   if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return { awards: null, forced: null };
   try {
     // only the keys used here, not the whole settings blob (egress, 2026-12-07)
     const { data } = await supabaseAdmin().from("leagues").select("awards:settings->awards, forcedGames:settings->forcedGames, simSeen:settings->simSeen, suspensions:settings->suspensions, propCal:settings->propCalibration").eq("slug", slug).maybeSingle();
-    const s = data as { awards?: Record<string, Record<string, string>> | null; forcedGames?: Record<string, Forced> | null; simSeen?: unknown; suspensions?: Suspensions | null; propCal?: PropCalibration | null } | null;
+    const s = data as { awards?: Record<string, Record<string, string>> | null; forcedGames?: Record<string, ForcedGames> | null; simSeen?: unknown; suspensions?: Suspensions | null; propCal?: PropCalibration | null } | null;
     const r = s?.awards?.[String(year)];
     const f = s?.forcedGames?.[String(year)];
     const sus = Object.fromEntries(Object.entries(s?.suspensions?.[String(year)] || {}).map(([w, ps]) => [w, Object.keys(ps).map(Number)]).filter(([, ps]) => (ps as number[]).length));

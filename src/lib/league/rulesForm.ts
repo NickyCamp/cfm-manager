@@ -56,6 +56,7 @@ export type RulesForm = {
   signings: { on: boolean; resignCut: { on: boolean }; preseason: { on: boolean; max: string } };
   names: { on: boolean };
   skillPoints: { on: boolean; limits: { season: string; week: string; points: string }[] };
+  autoAudit: { on: boolean };
   sections: { title: string; body: string }[];
 };
 
@@ -110,6 +111,7 @@ export function toForm(rules: LeagueRules): RulesForm {
     signings: { ...r.signings, preseason: { on: r.signings.preseason.on, max: s(r.signings.preseason.max) } },
     names: r.names,
     skillPoints: { on: r.skillPoints.on, limits: r.skillPoints.limits.map((l) => ({ season: s(l.season), week: s(l.week), points: s(l.points) })) },
+    autoAudit: r.autoAudit,
     sections: r.sections,
   };
 }
@@ -174,13 +176,15 @@ export function fromForm(f: RulesForm): unknown {
     signings: { ...f.signings, preseason: { on: f.signings.preseason.on, max: n(f.signings.preseason.max) } },
     names: f.names,
     skillPoints: { on: f.skillPoints.on, limits: f.skillPoints.limits.map((l) => ({ season: n(l.season), week: n(l.week), points: n(l.points) })) },
+    autoAudit: f.autoAudit,
     sections: f.sections,
   };
 }
 
-/** The template the form is exactly, whatever it says it started from; null: the league's own ("Custom"). */
+/** The template the form is exactly, whatever it says it started from; null: the league's own ("Custom").
+ *  The automatic posts switch isn't a rule, so it doesn't count. */
 export function templateOf(form: RulesForm): PresetKey | null {
-  const same = (f: RulesForm) => JSON.stringify({ ...f, preset: "" });
+  const same = (f: RulesForm) => JSON.stringify({ ...f, preset: "", autoAudit: null });
   const mine = same(form);
   return (Object.keys(RULE_PRESETS) as PresetKey[]).find((k) => same(toForm(RULE_PRESETS[k])) === mine) ?? null;
 }

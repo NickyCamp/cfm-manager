@@ -137,6 +137,9 @@ export function parsePositionRules(text: string) {
  *  once: a transaction-log finding, listed only in the week it was first seen; id names that occurrence, the same
  *  on every run, so it can be posted exactly once. */
 export type Finding = { team: number; severity: "violation" | "watch" | "approval" | "review"; rule: string; text: string; players?: number[]; approval?: { key: string; status?: "rejected" }; once?: true; id?: string };
+/** The logged move a position finding is about (approvalKey: player, from, to and when), for the automatic posts
+ *  (auditKeys.ts). Kept beside the findings so what the audits return stays as it was. */
+export const findingMoves = new WeakMap<Finding, string>();
 /** A move an admin approved: no finding any more, kept so it can be shown and undone. */
 /** `by` is the admin's user id ("" unknown): the audit's own words never name them. */
 export type Approved = { team: number; key: string; text: string; by: string };
@@ -335,8 +338,11 @@ function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueR
     const who = `${e.name} (${from} → ${to}, ${e.wk.year} ${e.wk.title})`;
     const t = e.to || p?.team || 0;
     const snap = { ...(e.snap || { wt: p?.weight ?? 0, ht: p?.height ?? 0, age: e.age }), ovr: e.ovr };
-    const add = (severity: Finding["severity"], rule: string, text: string, approval?: Finding["approval"]) =>
-      findings.push({ team: t, severity, rule, players: [e.p], text: `${who}: ${text}`, ...(approval ? { approval } : {}) });
+    const add = (severity: Finding["severity"], rule: string, text: string, approval?: Finding["approval"]) => {
+      const finding: Finding = { team: t, severity, rule, players: [e.p], text: `${who}: ${text}`, ...(approval ? { approval } : {}) };
+      findingMoves.set(finding, approvalKey(e));
+      findings.push(finding);
+    };
     const earlier = sorted.slice(0, sorted.indexOf(e)).filter((x) => x.p === e.p);
 
     // Long Snapper School: a rookie TE or OL becomes a LS at any time.

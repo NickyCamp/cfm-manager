@@ -110,7 +110,8 @@ test("every preset reads back as itself", () => {
 test("a saved document from before templates reads and audits exactly as it did", () => {
   const n = savedRules();
   assert.equal(n.preset, "custom");
-  assert.deepEqual({ ...n, preset: "ncl" }, SAVED_DOC);
+  // the document predates the automatic posts switch, which is filled in off
+  assert.deepEqual({ ...n, preset: "ncl" }, { ...SAVED_DOC, autoAudit: { on: false } });
   assert.deepEqual(rulesOf({ rules: structuredClone(SAVED_DOC) }), n);
   assert.equal(rulesFrom({ rules: SAVED_DOC }).note, undefined);
   const settings = { rules: structuredClone(SAVED_DOC) };
@@ -132,7 +133,7 @@ test("a saved document from before templates reads and audits exactly as it did"
 
 test("Standard is the saved fixture's settings exactly, apart from its written sections and trade deadline", () => {
   // the fixture's Week 10 trade window is the NFL's own deadline, which the game enforces: the templates don't add one
-  const settings = (x: LeagueRules | typeof SAVED_DOC) => ({ ...x, preset: "", sections: [], trades: { ...x.trades, window: null } });
+  const settings = (x: LeagueRules | typeof SAVED_DOC) => ({ ...x, preset: "", sections: [], autoAudit: null, trades: { ...x.trades, window: null } });
   assert.deepEqual(settings(RULE_PRESETS.standard), settings(SAVED_DOC));
   // no template has an earlier deadline on: it is only an option
   for (const r of [DEFAULT_RULES, ...Object.values(RULE_PRESETS)]) assert.equal(r.trades.window.on, false);
@@ -140,8 +141,9 @@ test("Standard is the saved fixture's settings exactly, apart from its written s
 
 test("the templates: Blank has every check off, Strict all but an earlier trade deadline with tighter numbers", () => {
   assert.deepEqual(Object.keys(RULE_PRESETS), ["blank", "basic", "standard", "strict"]);
-  /** Every switch in a document, by where it is. */
+  /** Every check's switch in a document, by where it is (autoAudit isn't a check). */
   const switches = (x: unknown, path = ""): [string, boolean][] => Object.entries(x as object).flatMap(([k, v]) => {
+    if (k === "autoAudit") return [];
     const at = path ? `${path}.${k}` : k;
     if (typeof v === "boolean") return /^(include|positions\.moveBack\.requireRules)/.test(k) || at.endsWith("requireRules") ? [] : [[at, v] as [string, boolean]];
     return v && typeof v === "object" && !Array.isArray(v) && k !== "perTier" ? switches(v, at) : [];
@@ -174,7 +176,8 @@ test("the saved fixture has every setting, so nothing in it is filled in", () =>
     ? Object.entries(x).flatMap(([k, v]) => paths(v, `${at}.${k}`)) : [at]);
   const have = new Set(paths(SAVED_DOC));
   // the stat limits are read as a whole list, so one left out is never filled
-  assert.deepEqual(paths(DEFAULT_RULES).filter((k) => !have.has(k) && !/perTier|perSide|playerCaps\.caps\./.test(k)), []);
+  // the automatic posts switch is newer than the document: it is filled in off
+  assert.deepEqual(paths(DEFAULT_RULES).filter((k) => !have.has(k) && !/perTier|perSide|playerCaps\.caps\.|autoAudit/.test(k)), []);
 });
 
 test("the templates' written sections are generic, with their own titles", () => {
