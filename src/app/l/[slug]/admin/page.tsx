@@ -10,6 +10,11 @@ import { AdminPanel, type AdminData } from "@/components/league/AdminPanel";
 import { prizeRulesOf } from "@/lib/marketMode";
 import { listGameWeeks, readGameChannels } from "@/lib/discord/gameChannels";
 import { redemptionSummary } from "@/lib/redemptions/site";
+import { knownAbilityTitles } from "@/lib/league/audit";
+import { rulesFrom, rulesVersion, unreadableRules } from "@/lib/league/rules";
+import abilitiesData from "@/lib/league/abilities-data.json";
+import type { RulesEditorData } from "@/components/league/RulesEditor";
+import type { LeagueData } from "@/lib/league/types";
 
 export const metadata: Metadata = { title: "Admin" };
 type Props = { params: Promise<{ slug: string }> };
@@ -68,6 +73,7 @@ export default async function AdminPage({ params }: Props) {
   });
 
   const data: AdminData = {
+    rules: rulesEditorData(lg.settings, d),
     awards, awardsOpen: d.games.some((g) => g.stage === 1 && g.week <= 17 && g.home && g.away && !g.final),
     slug, tickets, field: cfg?.field ?? own?.field ?? "cash",
     redemptions,
@@ -89,4 +95,20 @@ export default async function AdminPage({ params }: Props) {
       </div>
     </main>
   );
+}
+
+// The Rules tab's starting point. A failure here only costs that tab.
+function rulesEditorData(settings: Record<string, unknown>, d: LeagueData): RulesEditorData | null {
+  try {
+    const { rules, note } = rulesFrom(settings);
+    const base = Object.values((abilitiesData as { abilities: Record<string, { title: string }> }).abilities).map((a) => a.title);
+    return {
+      rules, note, version: rulesVersion(settings), unreadable: unreadableRules(settings),
+      stored: settings?.rules != null || settings?.audit != null,
+      titles: knownAbilityTitles(d, base),
+    };
+  } catch (e) {
+    console.error("rules editor: couldn't load", (e as Error).message);
+    return null;
+  }
 }

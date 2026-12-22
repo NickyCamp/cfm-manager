@@ -37,7 +37,7 @@ const GROUPS: [string, string[]][] = [
   ["🔁 Trades", ["trade", "tradeblock", "picks"]],
   ["🎟️ Markets", ["kickoff", "balance", "bets", "stakes", "leaderboard"]],
   ["🛒 Store and redemptions", ["store", "redeem"]],
-  ["🔎 Audits", ["audit"]],
+  ["🔎 Rules and audits", ["rules", "audit"]],
   ["🃏 Packs", ["pack", "packs"]],
   ["🛠️ Server setup (Manage Server)", ["link", "unlink", "notify"]],
   ["🛡️ League admins", ["gamechannels", "set", "activitychannels", "marketchannels", "marketupdate", "tradechannels", "transactionchannels", "auditchannels", "storetracker", "packchannels", "marketmode", "prizerules", "betcap", "economy", "payouts", "verifykickoff", "voidbets", "repostvoids", "suspendbet", "floater", "redemptionchannels", "redemptionupdate"]],
@@ -86,6 +86,7 @@ export const TIPS: Record<string, string> = {
   kickoff: "Set it when you've scheduled your game in chat, e.g. `/kickoff time:sat 7pm`. Betting on the game closes then. If it's postponed, `/kickoff team:Bears remove:true` takes the kickoff off so betting stays open.",
   link: "Use the part after /l/ in your league's web address, e.g. `/link league:ncl`. One league per server, and the league must be public.",
   notify: "Pick a channel to get a post each time the league advances. Run it with no channel to turn it off.",
+  rules: "Leave `section` empty for the list of sections, or start typing to pick one. They're the same rules as the site's Rules page.",
   audit: "Pick abilities, games or players; add a team to check just that team. Results post in the Audits category for everyone.",
   gamechannels: "Each week you pick gets its own category; other weeks stay. Leave year and week empty for this week. Run it again for a week to refresh it. `action:Remove` with a week deletes just that week's category. After a sync, each finished game gets its box score posted in its channel, and the channel closes 12 hours later (the category goes once every game in it is closed). When the league advances, the earlier weeks' categories are deleted at the next sync, channels and all.",
   set: "`/set force` picks a game channel (any week), then Force Win, Force Loss or Force Sim (win and loss also need the team). For activity, a Force Win counts as a game played for the winner's user and a miss for the other; pick `activity` to choose differently. Force Sim credits nobody unless `activity` is picked. `/set sim` marks a game that won't be played: both users get a miss, its bets come back and /audit skips it for per-game rules. `/set disconnect` marks a game that disconnected and won't be replayed: both users get a game played, its bets are voided, and `winner` adds -disconnect-win-<team> to the channel name. `/set played` is for a game both users played that EA didn't report before the advance: both get a game played and bets stand. `/set remove` takes any of these marks back off.",
@@ -108,7 +109,7 @@ const TOPIC_OF: Record<string, string> = {
   link: "setup", unlink: "setup", notify: "setup", gamechannels: "setup", set: "setup", activitychannels: "setup", marketchannels: "markets", marketupdate: "markets",
   tradechannels: "trades", transactionchannels: "setup", auditchannels: "audits", storetracker: "setup", redemptionchannels: "setup", redemptionupdate: "setup", packchannels: "packs", betcap: "markets",
   economy: "markets", payouts: "markets", verifykickoff: "markets", voidbets: "markets", repostvoids: "markets", suspendbet: "markets", kickoff: "markets", balance: "markets", bets: "markets", stakes: "markets", leaderboard: "markets",
-  trade: "trades", tradeblock: "trades", picks: "trades", audit: "audits", pack: "packs", packs: "packs", myleague: "start", connect: "start",
+  trade: "trades", tradeblock: "trades", picks: "trades", audit: "audits", rules: "audits", pack: "packs", packs: "packs", myleague: "start", connect: "start",
   league: "lookups", schedule: "lookups", player: "lookups", playabilityrec: "lookups", cap: "lookups", tws: "lookups", stats: "lookups",
 };
 const topicLabel = (k: string) => HELP_TOPICS.find(([v]) => v === k)?.[1] ?? k;
@@ -230,7 +231,7 @@ function topicHelp(key: string): Embed | null {
       "• `/audit players`: position changes (allowed moves, timing, moving back), roster size, cap space, and this week's cuts, trades, signings and name changes",
       "Each league sets its own numbers and turns rules on or off; every result lists the rules it checked. 🚫 breaks a rule, ⚠️ will if it holds, 🕓 waits for an admin to approve or reject it on the site, 🔎 is one the data can't settle, so an admin checks it.",
       "Add `team:` to check just one team.",
-      "**Admins:** `/auditchannels` makes the category. The rules are edited on the site: league **Admin** → Rule audits.",
+      "**Admins:** `/auditchannels` makes the category. The rules are edited on the site: league **Admin** → Rules. `/rules` shows them.",
     ].join("\n"),
     packs: [
       "**`/pack`** opens 5 random cards from the league's rostered players. Rarity follows dev trait: X-Factors are the rarest (about 1 card in 100).",

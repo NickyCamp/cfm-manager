@@ -1,18 +1,16 @@
-// A league's rules as one document (Nick, 2026-12-22): named presets (Classic, NCL, Relaxed, Strict),
-// every rule with its own on/off and numbers. A league starts from a preset and can change any setting;
-// its saved version is what counts. Stored in leagues.settings.rules. Pure: the checks are in audit.ts.
+// A league's rules as one document (Nick, 2026-12-22): every rule with its own on/off and numbers. A league builds its rules
+// in Admin -> Rules, from scratch or starting from a template (Blank, Basic, Standard, Strict; none is one league's), and can
+// change any setting; its saved version is what counts. Stored in leagues.settings.rules. Pure: the checks are in audit.ts.
 //
-// Classic is the audit as it was before these documents, and what a league with nothing saved gets.
-// NCL's rules apply to the NCL league because its settings.rules holds that preset
-// (supabase/scripts/set_ncl_rules.sql).
+// Basic's checks are the audit as it was before these documents, and what a league with nothing saved gets (DEFAULT_RULES).
 //
-// rulesFrom(settings): settings.rules if it reads cleanly, else the older settings.audit carried over
-// onto Classic, else Classic. It never throws: a bad saved document only costs a note on the audit.
+// rulesFrom(settings): settings.rules if it reads cleanly, else the older settings.audit carried over onto the default,
+// else the default. It never throws: a bad saved document only costs a note on the audit.
 //
-// AuditRules is the older, smaller shape the Rule audits editor and the ability recommender use; it is
-// derived from the document (toAuditRules).
+// AuditRules is the older, smaller shape the ability recommender uses; it is derived from the document (toAuditRules).
+// The Rules editor edits the document itself (rulesForm.ts, saveRules).
 
-import { NCL_SECTIONS } from "./nclSections";
+import { TEMPLATE_SECTIONS } from "./templateSections";
 import type { StatLine } from "./types";
 
 export const ABILITY_TIERS = ["Bronze", "Silver", "Gold", "X-Factor"] as const;
@@ -40,7 +38,8 @@ export type CapScope = "all" | "vsCpuPlayed";
 export type DuplicateScope = "team" | "side" | "group";
 
 export type LeagueRules = {
-  /** The preset it started from ("classic", "ncl", "relaxed", "strict" or "custom"). Settings below are what counts. */
+  /** The template it started from ("blank", "basic", "standard", "strict") or "custom". Only information: the settings below are
+   *  what counts. */
   preset: string;
   abilities: {
     banned: { on: boolean; text: string };
@@ -144,14 +143,14 @@ export type LeagueRules = {
   sections: { title: string; body: string }[];
 };
 
-// ---------- presets ----------
+// ---------- templates ----------
 
-const NCL_BANNED = [
+const BANNED = [
   "Omaha", "Film Study", "Mind Reader", "Backyard QB", "Backyard HB", "Backyard WR", "Backyard TE",
   "Bazooka unless THP 96", "Field General",
 ].join("\n");
 
-const NCL_LIMITED = [
+const LIMITED = [
   "# Offense",
   "Route Technician", "Acrobat (per side)", "Deep Elite", "Mid Elite", "Short Elite", "Quick Jump (per side)",
   "# OL",
@@ -163,8 +162,8 @@ const NCL_LIMITED = [
   "Enforcer Supreme", "Interior Threat",
 ].join("\n");
 
-/** The position changes every league had before rules documents (Classic). */
-const CLASSIC_CHANGES = [
+/** The position changes every league had before rules documents. */
+const BASIC_CHANGES = [
   "OL <-> OL",
   "LB <-> LB",
   "EDGE <-> EDGE",
@@ -175,9 +174,9 @@ const CLASSIC_CHANGES = [
   "CB -> S if AGE >= 30 and SPD <= 87",
 ].join("\n");
 
-/** NCL's allowed position changes (Nick, 2026-12-22). A CB under 30 moving to S has to be approved by an
- *  admin. K and P can't change: nothing lists them. */
-const NCL_CHANGES = [
+/** Standard's and Strict's allowed position changes. A CB under 30 moving to S has to be approved by an admin.
+ *  K and P can't change: nothing lists them. */
+const STANDARD_CHANGES = [
   "OL <-> OL",
   "LB <-> LB",
   "EDGE <-> EDGE",
@@ -193,19 +192,19 @@ const PADDING_NUMBERS: Partial<Record<CapStat, number>> = {
   passYds: 450, passTds: 6, rushYds: 250, rushTds: 4, recYds: 200, recTds: 4, sacks: 5, ints: 4,
 };
 
-/** The audit as it was before rules documents (Nick, 2026-11-18): the fallback for a league with nothing
- *  saved. The newer checks are off; their numbers are only there to start from. */
-const CLASSIC: LeagueRules = {
-  preset: "classic",
+/** The audit as it was before rules documents (Nick, 2026-11-18): what a league with nothing saved gets. The newer
+ *  checks are off; their numbers are only there to start from. No written sections: the league never wrote any. */
+export const DEFAULT_RULES: LeagueRules = {
+  preset: "basic",
   abilities: {
-    banned: { on: true, text: NCL_BANNED },
-    limited: { on: true, text: NCL_LIMITED },
+    banned: { on: true, text: BANNED },
+    limited: { on: true, text: LIMITED },
     teamCaps: { on: false, total: null, perTier: null, perSide: null },
     duplicates: { on: false, max: 1, scope: "team" },
   },
   positions: {
     on: true,
-    changes: CLASSIC_CHANGES,
+    changes: BASIC_CHANGES,
     lastWeek: 10,
     eliteOnce: true,
     resignStage: { on: false, eliteBlockedIfMovedEarlier: false },
@@ -231,7 +230,7 @@ const CLASSIC: LeagueRules = {
   cuts: { on: false, offseason: { on: true, ovr: 85 }, season: { on: true, ovr: 80 }, late: { on: true }, lastWeek: 10, elite: true },
   trades: {
     on: false,
-    window: { on: true, lastWeek: 10 },
+    window: { on: false, lastWeek: 10 }, // an earlier deadline is a league's own choice; the NFL's is the game's
     seasonLimit: { on: true, max: 5 },
     firstRounders: { on: true, max: 3 },
     noFlip: { on: true },
@@ -243,101 +242,58 @@ const CLASSIC: LeagueRules = {
   sections: [],
 };
 
-/** NCL's limits for a user playing the CPU (Nick, 2026-12-22). */
-const NCL_CPU_CAPS: Partial<Record<CapStat, number>> = { passYds: 405, recYds: 205, rushYds: 205, sacks: 4, ints: 4, passTds: 5, skillTds: 4 };
+/** Basic: the default's checks, with the generic written sections to edit. */
+const BASIC: LeagueRules = { ...DEFAULT_RULES, sections: TEMPLATE_SECTIONS };
 
-/** NCL's rules (Nick, 2026-12-22): Classic's ability and catch / TD rules, plus play calling, roster and
- *  cap, the newer position rules, stat limits against the CPU, the transaction-log rules and the written
- *  sections. The blowout margin and team ability caps are off. */
-const NCL: LeagueRules = {
-  ...CLASSIC,
-  preset: "ncl",
+/** Standard: the fuller set. Play calling, roster, cap, the position rules, stat limits against the CPU and the
+ *  transaction-log rules. Team ability caps, duplicates, the winning margin, late leads and once-per-season elite moves stay off. */
+const STANDARD: LeagueRules = {
+  preset: "standard",
+  abilities: {
+    banned: { on: true, text: BANNED },
+    limited: { on: true, text: LIMITED },
+    teamCaps: { on: false, total: null, perTier: null, perSide: null },
+    duplicates: { on: false, max: 1, scope: "team" },
+  },
   positions: {
     on: true,
-    changes: NCL_CHANGES,
+    changes: STANDARD_CHANGES,
     lastWeek: 10,
     eliteOnce: false,
     resignStage: { on: true, eliteBlockedIfMovedEarlier: true },
     moveBack: { on: true, requireRules: true, newArrivalException: true },
     longSnapper: { on: true },
   },
-  games: { ...CLASSIC.games, playCall: { on: true, share: 0.8 } },
+  games: { ...DEFAULT_RULES.games, playCall: { on: true, share: 0.8 } },
   roster: { on: true, size: 53 },
   cap: { on: true, min: 0, window: { from: "regular", until: "offseason" } },
-  padding: { ...CLASSIC.padding, playerCaps: { on: true, scope: "vsCpuPlayed", caps: NCL_CPU_CAPS, teamPoints: 49 } },
-  cuts: { ...CLASSIC.cuts, on: true },
-  trades: { ...CLASSIC.trades, on: true },
-  signings: { ...CLASSIC.signings, on: true },
+  padding: {
+    blowout: { on: false, margin: 35 },
+    playerCaps: { on: true, scope: "vsCpuPlayed", caps: { passYds: 405, recYds: 205, rushYds: 205, sacks: 4, ints: 4, passTds: 5, skillTds: 4 }, teamPoints: 49 },
+    lateLead: { on: false, lead: 17 },
+    text: "",
+  },
+  cuts: { ...DEFAULT_RULES.cuts, on: true },
+  trades: { ...DEFAULT_RULES.trades, on: true },
+  signings: { ...DEFAULT_RULES.signings, on: true },
   names: { on: true },
-  skillPoints: { ...CLASSIC.skillPoints, on: true },
-  sections: NCL_SECTIONS,
+  skillPoints: { ...DEFAULT_RULES.skillPoints, on: true },
+  sections: TEMPLATE_SECTIONS,
 };
 
-/** Relaxed and Strict have none of NCL's CPU limits or transaction-log rules. */
-const NOT_NCL = {
-  cap: { on: true, min: 0, window: { from: "always", until: "offseason" } },
-  padding: CLASSIC.padding,
-  cuts: CLASSIC.cuts,
-  trades: CLASSIC.trades,
-  signings: CLASSIC.signings,
-  names: CLASSIC.names,
-  skillPoints: CLASSIC.skillPoints,
-} satisfies Partial<LeagueRules>;
-
-/**
- * Looser than NCL: a short banned list and no per-roster limits; position changes to Week 14, no re-sign
- * block for SS/XF, going back to an old position is free the next season; catches 12+ at 60% and 50% for
- * the season, TDs 85/15, play calling 85/15. Roster 53 and cap $0 stay. No padding rules.
- */
-const RELAXED: LeagueRules = {
-  ...NCL,
-  ...NOT_NCL,
-  preset: "relaxed",
-  abilities: {
-    banned: { on: true, text: ["Omaha", "Film Study", "Mind Reader"].join("\n") },
-    limited: { on: false, text: NCL_LIMITED },
-    teamCaps: { on: false, total: null, perTier: null, perSide: null },
-    duplicates: { on: false, max: 2, scope: "side" },
-  },
-  positions: {
-    ...NCL.positions,
-    lastWeek: 14,
-    resignStage: { on: false, eliteBlockedIfMovedEarlier: false },
-    moveBack: { on: true, requireRules: false, newArrivalException: true },
-  },
-  games: {
-    catchGame: { on: true, catches: 12, share: 0.6 },
-    seasonCatch: { on: true, share: 0.5 },
-    tdSplit: { on: true, passShare: 0.85 },
-    playCall: { on: true, share: 0.85 },
-    includeUnknown: true,
-    includePlayoffs: false,
-  },
-  sections: [],
-};
-
-/**
- * Tighter than NCL: NCL's lists plus 30 abilities a team (4 X-Factor) and no ability more than twice;
- * position changes to Week 6, no traded-or-signed exception; catches 45% in a game and 35% for the season,
- * TDs 75/25, play calling 75/25, playoffs included; win margin 35 and per-player game caps on.
- */
+/** Strict: Standard with tighter numbers, playoff games counted, and the checks Standard leaves off turned on (not an
+ *  earlier trade deadline). */
 const STRICT: LeagueRules = {
-  ...NCL,
-  ...NOT_NCL,
+  ...STANDARD,
   preset: "strict",
   abilities: {
-    banned: { on: true, text: NCL_BANNED },
-    limited: { on: true, text: NCL_LIMITED },
+    ...STANDARD.abilities,
     teamCaps: { on: true, total: 30, perTier: { "X-Factor": 4 }, perSide: null },
     duplicates: { on: true, max: 2, scope: "team" },
   },
-  positions: {
-    ...NCL.positions,
-    lastWeek: 6,
-    moveBack: { on: true, requireRules: true, newArrivalException: false },
-  },
+  positions: { ...STANDARD.positions, lastWeek: 6, eliteOnce: true },
   games: {
-    catchGame: { on: true, catches: 10, share: 0.45 },
+    catchGame: { on: true, catches: 8, share: 0.45 },
     seasonCatch: { on: true, share: 0.35 },
     tdSplit: { on: true, passShare: 0.75 },
     playCall: { on: true, share: 0.75 },
@@ -345,36 +301,93 @@ const STRICT: LeagueRules = {
     includePlayoffs: true,
   },
   padding: {
-    blowout: { on: true, margin: 35 },
-    playerCaps: { on: true, scope: "all", caps: PADDING_NUMBERS, teamPoints: null },
+    blowout: { on: true, margin: 28 },
+    playerCaps: { on: true, scope: "vsCpuPlayed", caps: { passYds: 350, recYds: 175, rushYds: 175, sacks: 3, ints: 3, passTds: 4, skillTds: 3 }, teamPoints: 42 },
+    lateLead: { on: true, lead: 14 },
+    text: "",
+  },
+  cuts: { on: true, offseason: { on: true, ovr: 80 }, season: { on: true, ovr: 75 }, late: { on: true }, lastWeek: 8, elite: true },
+  trades: { on: true, window: { on: false, lastWeek: 8 }, seasonLimit: { on: true, max: 4 }, firstRounders: { on: true, max: 2 }, noFlip: { on: true }, reacquire: { on: true } },
+  signings: { on: true, resignCut: { on: true }, preseason: { on: true, max: 2 } },
+  skillPoints: { on: true, limits: [{ season: 2, week: 2, points: 8 }, { season: 3, week: 3, points: 4 }] },
+};
+
+/** Blank: nothing checked and nothing written, to build from scratch. The numbers are only there to start from. */
+const BLANK: LeagueRules = {
+  preset: "blank",
+  abilities: {
+    banned: { on: false, text: "" },
+    limited: { on: false, text: "" },
+    teamCaps: { on: false, total: null, perTier: null, perSide: null },
+    duplicates: { on: false, max: 1, scope: "team" },
+  },
+  positions: {
+    on: false,
+    changes: "",
+    lastWeek: 10,
+    eliteOnce: false,
+    resignStage: { on: false, eliteBlockedIfMovedEarlier: false },
+    moveBack: { on: false, requireRules: true, newArrivalException: false },
+    longSnapper: { on: false },
+  },
+  games: {
+    catchGame: { on: false, catches: 10, share: 0.5 },
+    seasonCatch: { on: false, share: 0.4 },
+    tdSplit: { on: false, passShare: 0.8 },
+    playCall: { on: false, share: 0.8 },
+    includeUnknown: true,
+    includePlayoffs: false,
+  },
+  roster: { on: false, size: 53 },
+  cap: { on: false, min: 0, window: { from: "always", until: "offseason" } },
+  padding: {
+    blowout: { on: false, margin: 35 },
+    playerCaps: { on: false, scope: "all", caps: {}, teamPoints: null },
     lateLead: { on: false, lead: 17 },
     text: "",
   },
+  cuts: { on: false, offseason: { on: false, ovr: 85 }, season: { on: false, ovr: 80 }, late: { on: false }, lastWeek: 10, elite: false },
+  trades: {
+    on: false,
+    window: { on: false, lastWeek: 10 },
+    seasonLimit: { on: false, max: 5 },
+    firstRounders: { on: false, max: 3 },
+    noFlip: { on: false },
+    reacquire: { on: false },
+  },
+  signings: { on: false, resignCut: { on: false }, preseason: { on: false, max: 3 } },
+  names: { on: false },
+  skillPoints: { on: false, limits: [] },
   sections: [],
 };
 
-export const RULE_PRESETS = { classic: CLASSIC, ncl: NCL, relaxed: RELAXED, strict: STRICT };
+export const RULE_PRESETS = { blank: BLANK, basic: BASIC, standard: STANDARD, strict: STRICT };
 export type PresetKey = keyof typeof RULE_PRESETS;
 export const isPreset = (x: unknown): x is PresetKey => typeof x === "string" && Object.prototype.hasOwnProperty.call(RULE_PRESETS, x);
-/** A fresh copy of a preset, safe to change. */
+/** A fresh copy of a template, safe to change. */
 export const presetRules = (key: PresetKey): LeagueRules => structuredClone(RULE_PRESETS[key]);
+
+/** Ids saved documents may still name: "classic" is now Basic. Any other id that isn't a template is "custom". */
+const presetId = (id: string): string => (id === "classic" ? "basic" : isPreset(id) ? id : "custom");
 
 // ---------- reading a saved document ----------
 
 type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj => Boolean(x) && typeof x === "object" && !Array.isArray(x);
 const shown = (x: unknown) => (JSON.stringify(x) ?? String(x)).slice(0, 40);
-const TEXT_MAX = 8000;
-const MAX_SECTIONS = 40;
+export const TEXT_MAX = 8000;
+export const MAX_SECTIONS = 40;
+export const TITLE_MAX = 100;
 
 /**
- * Reads a rules document. A setting it doesn't have comes from the preset it names (else Classic), so a
- * rule added later doesn't break saved documents; a setting of the wrong kind or out of range is an error.
+ * Reads a rules document. A setting it doesn't have comes from the default (what a league with nothing saved gets), where every
+ * newer check is off, whatever template it names: the league may have changed it since, and a rule added later doesn't break a
+ * saved document or switch itself on. A setting of the wrong kind or out of range is an error.
  */
 export function parseRules(input: unknown): { ok: true; rules: LeagueRules; note?: string } | { ok: false; errors: string[] } {
   if (!isObj(input)) return { ok: false, errors: ["The rules aren't a rules document."] };
   const errors: string[] = [];
-  const out = presetRules(isPreset(input.preset) ? input.preset : "classic");
+  const out = structuredClone(DEFAULT_RULES);
   out.preset = "custom";
 
   const group = (o: Obj, key: string, where: string): Obj => {
@@ -411,7 +424,7 @@ export function parseRules(input: unknown): { ok: true; rules: LeagueRules; note
     return fallback;
   };
 
-  if (input.preset !== undefined) out.preset = str(input, "preset", "custom", 40, "Preset");
+  if (input.preset !== undefined) out.preset = presetId(str(input, "preset", "custom", 40, "Preset"));
 
   const ab = group(input, "abilities", "Abilities");
   for (const [k, label] of [["banned", "Banned abilities"], ["limited", "Limited abilities"]] as const) {
@@ -572,7 +585,7 @@ export function parseRules(input: unknown): { ok: true; rules: LeagueRules; note
       out.sections = list.map((x, i) => {
         const s = isObj(x) ? x : {};
         if (!isObj(x)) errors.push(`Written section ${i + 1} should have a title and a body.`);
-        return { title: str(s, "title", "", 100, `Written section ${i + 1}: title`), body: str(s, "body", "", TEXT_MAX, `Written section ${i + 1}: body`) };
+        return { title: str(s, "title", "", TITLE_MAX, `Written section ${i + 1}: title`), body: str(s, "body", "", TEXT_MAX, `Written section ${i + 1}: body`) };
       });
     }
   }
@@ -620,10 +633,10 @@ const view = (r: LeagueRules, banned: string, limited: string): AuditRules => ({
 export const toAuditRules = (r: LeagueRules): AuditRules =>
   view(r, r.abilities.banned.on ? r.abilities.banned.text : "", r.abilities.limited.on ? r.abilities.limited.text : "");
 
-/** What the Rule audits editor shows: the lists as written, on or off. */
+/** The lists as written, on or off. */
 export const editorRules = (r: LeagueRules): AuditRules => view(r, r.abilities.banned.text, r.abilities.limited.text);
 
-/** `cur` with the editor's fields put in; everything the editor doesn't have stays. */
+/** `cur` with the older shape's fields put in; everything it doesn't have stays. */
 export function withAuditRules(cur: LeagueRules, a: AuditRules): LeagueRules {
   const r = structuredClone(cur);
   r.abilities.banned.text = a.abilities.banned;
@@ -641,20 +654,20 @@ export function withAuditRules(cur: LeagueRules, a: AuditRules): LeagueRules {
 
 /** Just the older settings as a document: the checks they never had are off. For callers that hold AuditRules. */
 export function fromAuditRules(a: AuditRules): LeagueRules {
-  const r = withAuditRules(presetRules("classic"), a);
+  const r = withAuditRules(structuredClone(DEFAULT_RULES), a);
   r.preset = "custom";
   return r;
 }
 
-/** settings.audit (before rules documents) carried over field by field; anything missing or unreadable is Classic's. */
+/** settings.audit (before rules documents) carried over field by field; anything missing or unreadable is the default's. */
 function migrate(audit: Obj): LeagueRules {
-  const base = editorRules(RULE_PRESETS.classic);
+  const base = editorRules(DEFAULT_RULES);
   const part = (k: string): Obj => (isObj(audit[k]) ? (audit[k] as Obj) : {});
   const a = part("abilities"), p = part("positions"), g = part("games");
   const str = (x: unknown, d: string) => (typeof x === "string" ? x.slice(0, TEXT_MAX) : d);
   const num = (x: unknown, lo: number, hi: number, d: number) => (typeof x === "number" && x >= lo && x <= hi ? x : d);
   const bool = (x: unknown, d: boolean) => (typeof x === "boolean" ? x : d);
-  const r = withAuditRules(presetRules("classic"), {
+  const r = withAuditRules(structuredClone(DEFAULT_RULES), {
     abilities: { banned: str(a.banned, base.abilities.banned), limited: str(a.limited, base.abilities.limited) },
     positions: {
       changes: str(p.changes, base.positions.changes),
@@ -670,14 +683,14 @@ function migrate(audit: Obj): LeagueRules {
       includePlayoffs: bool(g.includePlayoffs, base.games.includePlayoffs),
     },
   });
-  if (JSON.stringify(r) !== JSON.stringify(RULE_PRESETS.classic)) r.preset = "custom";
+  if (JSON.stringify(r) !== JSON.stringify(DEFAULT_RULES)) r.preset = "custom";
   return r;
 }
 
 /** The league's rules, with a note for the audit when the saved document couldn't be used as written. */
 export function rulesFrom(settings: Record<string, unknown> | null | undefined): { rules: LeagueRules; note?: string } {
   const audit = isObj(settings?.audit) ? (settings.audit as Obj) : null;
-  const fallback = () => (audit ? migrate(audit) : presetRules("classic"));
+  const fallback = () => (audit ? migrate(audit) : structuredClone(DEFAULT_RULES));
   if (settings?.rules == null) return { rules: fallback() };
   let errors: string[];
   try {
@@ -696,40 +709,65 @@ export function rulesFrom(settings: Record<string, unknown> | null | undefined):
 export const rulesOf = (settings: Record<string, unknown> | null | undefined): LeagueRules => rulesFrom(settings).rules;
 
 /** The default rules in the older shape. */
-export const DEFAULT_AUDIT_RULES: AuditRules = toAuditRules(RULE_PRESETS.classic);
+export const DEFAULT_AUDIT_RULES: AuditRules = toAuditRules(DEFAULT_RULES);
 
 export const auditRulesOf = (settings: Record<string, unknown> | null | undefined): AuditRules => toAuditRules(rulesOf(settings));
 
 // ---------- saving from the editor ----------
 
-/** settings.rules is there but can't be read, so saving or resetting would throw it away. */
+/** settings.rules is there but can't be read, so saving would throw it away. */
 export const unreadableRules = (settings: Record<string, unknown> | null | undefined) => settings?.rules != null && !parseRules(settings.rules).ok;
 
-/** The Rule audits editor's save, on `settings`. `merge` puts the editor's fields over what applies now.
- *  Returns what was saved, or null (nothing changed) for an unreadable document that isn't to be replaced. */
-export function saveEditorRules(settings: Record<string, unknown>, merge: (cur: AuditRules) => AuditRules, replaceUnreadable: boolean): AuditRules | null {
-  if (unreadableRules(settings) && !replaceUnreadable) return null;
-  const cur = rulesOf(settings);
-  const rules = withAuditRules(cur, merge(editorRules(cur)));
-  settings.rules = rules;
-  settings.audit = toAuditRules(rules);
-  return editorRules(rules);
+/** parseRules, plus what the editor needs of the written sections: each has a title of its own (the Rules page and /rules go by it). */
+export function checkRules(input: unknown): ReturnType<typeof parseRules> {
+  const parsed = parseRules(input);
+  if (!parsed.ok) return parsed;
+  const errors: string[] = [];
+  const seen = new Set<string>();
+  parsed.rules.sections = parsed.rules.sections.map((s, i) => {
+    const title = s.title.trim();
+    if (!title) errors.push(`Written section ${i + 1} needs a title.`);
+    else if (seen.has(title.toLowerCase())) errors.push(`Two written sections are called "${title}"; give one another title.`);
+    seen.add(title.toLowerCase());
+    return { title, body: s.body };
+  });
+  return errors.length ? { ok: false, errors } : parsed;
 }
 
-/** Reset: back to the preset the league started from (NCL keeps NCL's rules), else the site's default
- *  (nothing saved). False (nothing changed) for an unreadable document that isn't to be replaced. */
-export function resetRules(settings: Record<string, unknown>, replaceUnreadable: boolean): boolean {
-  if (unreadableRules(settings) && !replaceUnreadable) return false;
-  const named = isObj(settings.rules) ? settings.rules.preset : undefined;
-  const preset = isPreset(named) ? named : rulesOf(settings).preset;
-  if (isPreset(preset) && preset !== "classic") {
-    settings.rules = presetRules(preset);
-    settings.audit = toAuditRules(presetRules(preset));
-  } else {
-    delete settings.rules;
-    delete settings.audit;
-  }
-  return true;
+/** The same text whatever order the keys come in (Postgres jsonb reorders them). */
+const stable = (x: unknown): string =>
+  Array.isArray(x) ? `[${x.map(stable).join(",")}]`
+    : isObj(x) ? `{${Object.keys(x).sort().map((k) => `${JSON.stringify(k)}:${stable(x[k])}`).join(",")}}`
+      : JSON.stringify(x) ?? "null";
+
+/** Which saved rules an editor was opened on: changes when what's saved changes, and for nothing else in the settings. */
+export function rulesVersion(settings: Record<string, unknown> | null | undefined): string {
+  const text = stable([settings?.rules ?? null, settings?.audit ?? null]);
+  let h = 0x811c9dc5; // FNV-1a
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return `${(h >>> 0).toString(16)}-${text.length}`;
+}
+
+export const RULES_CONFLICT = "Someone else saved the rules since you opened them. Reload and make your changes again.";
+export const RULES_UNREADABLE = "The league's saved rules can't be read, so nothing was changed. Reload the page and choose to replace them.";
+
+export type SaveRulesResult =
+  | { ok: true; rules: LeagueRules; version: string; note?: string }
+  | { ok: false; code: "conflict" | "unreadable" | "invalid"; errors: string[] };
+
+/**
+ * The Rules editor's save, on `settings` (changed only when ok). `version`: rulesVersion of what the editor was opened on, so two
+ * admins can't overwrite each other. A saved document that can't be read is only replaced when the admin has said so.
+ * settings.audit is kept in step for anything that still reads the old shape.
+ */
+export function saveRules(settings: Record<string, unknown>, input: unknown, version: unknown, replaceUnreadable: boolean): SaveRulesResult {
+  if (version !== rulesVersion(settings)) return { ok: false, code: "conflict", errors: [RULES_CONFLICT] };
+  if (unreadableRules(settings) && !replaceUnreadable) return { ok: false, code: "unreadable", errors: [RULES_UNREADABLE] };
+  const parsed = checkRules(input);
+  if (!parsed.ok) return { ok: false, code: "invalid", errors: parsed.errors };
+  settings.rules = parsed.rules;
+  settings.audit = toAuditRules(parsed.rules);
+  return { ok: true, rules: parsed.rules, version: rulesVersion(settings), ...(parsed.note ? { note: parsed.note } : {}) };
 }
 
 // ---------- admin approvals ----------

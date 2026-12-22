@@ -70,6 +70,7 @@ import { activeLinks, liveStatus, PLATFORM_NAME, streamUrl, type LiveInfo, type 
 import { AUDIT_KINDS, auditMessage, runAudit, type AuditKind } from "./audit";
 import { auditChannelsCmd, postAudit } from "./auditChannels";
 import { hasLongSnapperMoves, hasRenames, longSnapperPlayers, rookieNamePlayers } from "@/lib/league/longSnapper";
+import { rulesChoices, rulesCmd } from "./rulesCommand";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "./gameChannels";
 import { gameOfChannel, removeForce, setChoices, setForce, setGameChoicesFast } from "./forceResult";
@@ -576,6 +577,8 @@ export async function autocomplete(i: Interaction): Promise<{ name: string; valu
   const found = await resolveLeague(i);
   const lg = found?.lg;
   if (!lg) return [];
+  // /rules' section box: from the saved settings alone
+  if (i.data?.name === "rules") return rulesChoices(lg, String(i.data.options?.find((o) => o.focused)?.value ?? ""));
   // /store's boxes: the catalog, what you hold and your own team's players (nothing here needs the whole league's data)
   if (i.data?.name === "store") return storeAutocomplete(asked, lg.slug, storeEnv(""), found.via);
   // /redeem's boxes: live events, what you hold and your own team's players (never a draft)
@@ -658,6 +661,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
   }
 
   if (name === "sync") return syncCmd(i, lg, base);
+  if (name === "rules") return rulesCmd(lg, String(opt(i, "section") ?? ""), { base, seesStore: via === "server" }); // no league data needed
 
   const d = await getLeagueData(lg.slug);
   if (!d) return reply(`${lg.name} hasn't finished its first sync yet. Try again in a few minutes.`);

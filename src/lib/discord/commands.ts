@@ -52,6 +52,13 @@ const PLAIN = [
   },
   // /web (Nick, 2026-11-18): just posts the link to the main site. Public reply.
   { name: "web", description: "Post the link to the CFM Manager website", ...ANYWHERE },
+  // /rules [section]: the league's rules, as on the site's Rules page. Public reply.
+  {
+    name: "rules",
+    description: "The league's rules: the list of sections, or one of them",
+    ...ANYWHERE,
+    options: [{ type: STRING, name: "section", description: "One section (start typing its name)", required: false, autocomplete: true }],
+  },
   {
     name: "link",
     description: "Connect this Discord server to a CFM Manager league",
@@ -363,7 +370,7 @@ export const COMMANDS = [
     ],
   },
   {
-    // /audit abilities | games | players (Nick, 2026-11-18). Rules are edited on the site: Admin → Rule audits.
+    // /audit abilities | games | players (Nick, 2026-11-18). Rules are edited on the site: Admin → Rules.
     name: "audit",
     // the subcommands' descriptions are AUDIT_KINDS (audit.ts); a change there needs registering too
     description: "Check the league's rules; results post in the Audits category for everyone",

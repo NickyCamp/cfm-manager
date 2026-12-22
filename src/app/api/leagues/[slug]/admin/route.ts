@@ -9,8 +9,8 @@ import { bookKey, ticketsConfig } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshForMarket, refreshGame, syncMarketChannels } from "@/lib/discord/marketChannels";
 import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "@/lib/discord/gameChannels";
 import { activityAdminAction } from "@/lib/discord/activityAdmin";
-import { parseAbilityRules, parsePositionRules, type AuditRules } from "@/lib/league/audit";
-import { APPROVAL_KEY, approvalsOf, resetRules, saveEditorRules } from "@/lib/league/rules";
+import { parseAbilityRules, parsePositionRules } from "@/lib/league/audit";
+import { APPROVAL_KEY, approvalsOf, saveRules, toAuditRules, type SaveRulesResult } from "@/lib/league/rules";
 
 // The site's admin panel (/l/<slug>/admin, Nick 2026-11-14): everything the Discord admin commands do,
 // for the league's commissioner or owner. POST { action, ... }.
@@ -114,51 +114,23 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       if (fix.stuck) parts.push(`⚠️ ${fix.stuck} bet${fix.stuck === 1 ? " was" : "s were"} already corrected once and need${fix.stuck === 1 ? "s" : ""} fixing by hand.`);
       return ok(parts.join(" "));
     }
-    case "audit": {
-      // Rule audits (/l/<slug>/admin/audit, /audit in Discord): the league's rules. settings.rules is the
-      // document (rules.ts); settings.audit is kept in step for anything that still reads the old shape.
-      // A saved document that can't be read is only overwritten when the admin has said so.
-      const replace = b.replaceUnreadable === true;
-      const UNREADABLE = "The league's saved rules can't be read, so nothing was changed. Reload the page and choose to replace them.";
-      let refused = false;
-      if (b.reset) {
-        const r = await updateLeagueSettings(v.leagueId, (settings) => {
-          refused = !resetRules(settings, replace);
-          return refused ? null : settings;
-        });
-        if (refused) return fail(UNREADABLE, 409);
-        return r.ok ? ok("Default rules put back.") : fail(r.error || "Couldn't save that.", 500);
-      }
-      const r = b.rules as Partial<AuditRules> | undefined;
-      const str = (x: unknown, max = 8000) => (typeof x === "string" ? x.slice(0, max) : undefined);
-      const n = (x: unknown, lo: number, hi: number) => (typeof x === "number" && Number.isFinite(x) && x >= lo && x <= hi ? x : undefined);
-      const merged = (cur: AuditRules): AuditRules => ({
-        abilities: { banned: str(r?.abilities?.banned) ?? cur.abilities.banned, limited: str(r?.abilities?.limited) ?? cur.abilities.limited },
-        positions: {
-          changes: str(r?.positions?.changes) ?? cur.positions.changes,
-          lastWeek: n(r?.positions?.lastWeek, 0, 18) ?? cur.positions.lastWeek,
-          eliteOnce: typeof r?.positions?.eliteOnce === "boolean" ? r.positions.eliteOnce : cur.positions.eliteOnce,
-        },
-        games: {
-          gameCatches: n(r?.games?.gameCatches, 1, 50) ?? cur.games.gameCatches,
-          gameShare: n(r?.games?.gameShare, 0.01, 1) ?? cur.games.gameShare,
-          seasonShare: n(r?.games?.seasonShare, 0.01, 1) ?? cur.games.seasonShare,
-          passTdShare: n(r?.games?.passTdShare, 0.01, 1) ?? cur.games.passTdShare,
-          includeUnknown: typeof r?.games?.includeUnknown === "boolean" ? r.games.includeUnknown : cur.games.includeUnknown,
-          includePlayoffs: typeof r?.games?.includePlayoffs === "boolean" ? r.games.includePlayoffs : cur.games.includePlayoffs,
-        },
-      });
-      let next: AuditRules | null = null;
+    case "rules": {
+      // Admin -> Rules (rules.ts, RulesEditor.tsx): the league's rules document. A save from an editor opened on rules that
+      // have since changed is refused, and a saved document that can't be read is only replaced when the admin said so.
+      let result = null as SaveRulesResult | null;
       const saved = await updateLeagueSettings(v.leagueId, (settings) => {
-        next = saveEditorRules(settings, merged, replace);
-        refused = !next;
-        return refused ? null : settings;
+        result = saveRules(settings, b.rules, b.version, b.replaceUnreadable === true);
+        return result.ok ? settings : null;
       });
-      if (refused) return fail(UNREADABLE, 409);
-      if (!saved.ok) return fail(saved.error || "Couldn't save that.", 500);
-      next = next as AuditRules | null; // set inside the callback, which TypeScript can't see
-      const errs = next ? [...parseAbilityRules(next.abilities).errors, ...parsePositionRules(next.positions.changes).errors] : [];
-      return ok(errs.length ? `Saved, but some lines couldn't be read: ${errs.join("; ")}` : "Rules saved. /audit uses them right away.");
+      if (result && !result.ok) return fail(result.errors.join(" "), result.code === "invalid" ? 400 : 409);
+      if (!saved.ok || !result?.ok) return fail(saved.error || "Couldn't save that.", 500);
+      const { rules, version, note } = result;
+      const unread = [...parseAbilityRules(toAuditRules(rules).abilities).errors, ...parsePositionRules(toAuditRules(rules).positions.changes).errors];
+      const text = [
+        "Rules saved. /audit and the Rules page use them right away.", note,
+        unread.length ? `Some lines couldn't be read: ${unread.join("; ")}` : "",
+      ].filter(Boolean).join(" ");
+      return NextResponse.json({ ok: true, text, rules, version });
     }
     case "ruleapproval": {
       // Approve / Reject on the audit page, for position changes whose rule needs an admin's approval

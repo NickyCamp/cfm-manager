@@ -8,21 +8,20 @@ import {
   auditAbilities, auditGames, auditPlayers, describeRules, knownAbilityTitles, parseAbilityRules, parsePositionRules,
   unknownAbilityNames, type AuditResult, type Finding,
 } from "@/lib/league/audit";
-import { approvalsOf, editorRules, rulesFrom, unreadableRules } from "@/lib/league/rules";
+import { approvalsOf, editorRules, rulesFrom } from "@/lib/league/rules";
 import type { TradePicks } from "@/lib/league/history";
 import type { PickMove } from "@/lib/league/picks";
 import { hasLongSnapperMoves, hasRenames, longSnapperPlayers, rookieNamePlayers } from "@/lib/league/longSnapper";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import abilitiesData from "@/lib/league/abilities-data.json";
-import { AuditRulesForm } from "@/components/league/AuditRulesForm";
 import { ApprovalButtons } from "@/components/league/ApprovalButtons";
 import { TeamBadge } from "@/components/league/bits";
 
 export const metadata: Metadata = { title: "Rule audits" };
 type Props = { params: Promise<{ slug: string }> };
 
-// Rule audits (Nick, 2026-11-18): the commissioner edits the league's rules here; /audit in Discord
-// and the results below check them against the latest sync.
+// Rule audits (Nick, 2026-11-18): what /audit in Discord finds, checked against the latest sync, with the approvals.
+// The rules themselves are edited in Admin -> Rules.
 export default async function AuditPage({ params }: Props) {
   const { slug } = await params;
   const [v, d, h, lg] = await Promise.all([viewer(slug), getLeagueData(slug), getLeagueHistory(slug), leagueBySlug(slug)]);
@@ -61,11 +60,17 @@ export default async function AuditPage({ params }: Props) {
       <div className="wrap">
         <h2>Rule audits</h2>
         <p className="muted" style={{ maxWidth: "72ch" }}>
-          Write the league&apos;s rules here, then run <code>/audit abilities</code>, <code>/audit games</code> or <code>/audit players</code> in Discord
+          Set the league&apos;s rules in <Link href={`/l/${slug}/admin?tab=rules`}>Admin → Rules</Link>, then run <code>/audit abilities</code>, <code>/audit games</code> or <code>/audit players</code> in Discord
           (anyone can run them; the results post in the bot&apos;s Audits category, which it makes the first time). The results below use the latest sync ({d.season.year} {d.season.title}).
           {" "}<Link href={`/l/${slug}/admin?tab=more`}>Back to Admin</Link>
         </p>
         {note && <p className="mk-msg err">{note}</p>}
+        {errors.length > 0 && <p className="mk-msg err">Couldn&apos;t read these rule lines: {errors.join(" · ")}</p>}
+        {unknown.length > 0 && (
+          <p className="mk-msg err">
+            Not a Madden 27 ability we know of, and nobody in the league has it, so it can&apos;t match anything yet (check the spelling): {unknown.join(", ")}
+          </p>
+        )}
 
         <nav className="week-chips" aria-label="Audits">
           {results.map(([k, label, r]) => {
@@ -73,7 +78,7 @@ export default async function AuditPage({ params }: Props) {
             const review = r.findings.filter((f) => f.severity === "review").length;
             return <a key={k} href={`#${k}`}>{label} <span className="muted small">{r.findings.length - approval - review}{approval ? ` · ${approval} to approve` : ""}{review ? ` · ${review} to review` : ""}</span></a>;
           })}
-          <a href="#rules">Edit rules</a>
+          <Link href={`/l/${slug}/admin?tab=rules`}>Edit rules</Link>
         </nav>
 
         {results.map(([k, label, r]) => {
@@ -123,16 +128,6 @@ export default async function AuditPage({ params }: Props) {
           );
         })}
 
-        <section className="panel" id="rules">
-          <h3>Edit rules</h3>
-          {errors.length > 0 && <p className="mk-msg err">Couldn&apos;t read: {errors.join(" · ")}</p>}
-          {unknown.length > 0 && (
-            <p className="mk-msg err">
-              Not a Madden 27 ability we know of, and nobody in the league has it, so it can&apos;t match anything yet (check the spelling): {unknown.join(", ")}
-            </p>
-          )}
-          <AuditRulesForm slug={slug} rules={rules} doc={doc} titles={titles} unreadable={unreadableRules(lg.settings) ? note : undefined} />
-        </section>
       </div>
     </main>
   );

@@ -1,0 +1,680 @@
+{
+  "abilities": {
+    "result": {
+      "kind": "abilities",
+      "findings": [
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Banned ability",
+          "players": [
+            1
+          ],
+          "text": "Player No1 (QB) has **Omaha**"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Limited ability",
+          "players": [
+            3,
+            4
+          ],
+          "text": "2× **Route Technician** (limit 1): Player No3 (WR), Player No4 (WR, PS)"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Limited ability",
+          "players": [
+            2,
+            3
+          ],
+          "text": "2× **Acrobat** on offense (limit 1): Player No2 (HB), Player No3 (WR)"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Limited ability",
+          "players": [
+            6,
+            7
+          ],
+          "text": "2× **Edge Threat / Edge Threat Elite** (limit 1): Player No6 (LEDG), Player No7 (REDG, Edge Threat Elite)"
+        },
+        {
+          "team": 2,
+          "severity": "violation",
+          "rule": "Banned ability",
+          "players": [
+            8
+          ],
+          "text": "Player No8 (QB) has **Film Study**"
+        },
+        {
+          "team": 3,
+          "severity": "violation",
+          "rule": "Banned ability",
+          "players": [
+            11
+          ],
+          "text": "Player No11 (QB) has **Omaha**"
+        }
+      ],
+      "notes": [],
+      "checked": "13 rostered players (practice squads included)",
+      "about": [
+        "Banned: Omaha, Film Study, Mind Reader, Backyard QB, Backyard HB, Backyard WR, Backyard TE, Bazooka (unless THP >= 96), Field General.",
+        "Limited abilities: 28 roster limits from the league's list."
+      ]
+    },
+    "post": {
+      "embeds": [
+        {
+          "title": "🎖️ Ability audit",
+          "url": "https://x.test/l/demo/admin/audit?k=abilities",
+          "description": "**6 violations** on 3 teams\n\n**AAA Team 1** · user-one\n🚫 Banned ability: Player No1 (QB) has **Omaha**\n🚫 Limited ability: 2× **Route Technician** (limit 1): Player No3 (WR), Player No4 (WR, PS)\n🚫 Limited ability: 2× **Acrobat** on offense (limit 1): Player No2 (HB), Player No3 (WR)\n🚫 Limited ability: 2× **Edge Threat / Edge Threat Elite** (limit 1): Player No6 (LEDG), Player No7 (REDG, Edge Threat Elite)\n\n**BBB Team 2** · user-two\n🚫 Banned ability: Player No8 (QB) has **Film Study**\n\n**CCC Team 3**\n🚫 Banned ability: Player No11 (QB) has **Omaha**",
+          "fields": [
+            {
+              "name": "Rules checked",
+              "value": "-# • Banned: Omaha, Film Study, Mind Reader, Backyard QB, Backyard HB, Backyard WR, Backyard TE, Bazooka (unless THP >= 96), Field General.\n-# • Limited abilities: 28 roster limits from the league's list."
+            }
+          ],
+          "color": 14042437,
+          "footer": {
+            "text": "Demo · rules: Admin → Rules"
+          }
+        }
+      ],
+      "allowed_mentions": {
+        "parse": []
+      }
+    }
+  },
+  "abilities:team1": {
+    "result": {
+      "kind": "abilities",
+      "findings": [
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Banned ability",
+          "players": [
+            1
+          ],
+          "text": "Player No1 (QB) has **Omaha**"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Limited ability",
+          "players": [
+            3,
+            4
+          ],
+          "text": "2× **Route Technician** (limit 1): Player No3 (WR), Player No4 (WR, PS)"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Limited ability",
+          "players": [
+            2,
+            3
+          ],
+          "text": "2× **Acrobat** on offense (limit 1): Player No2 (HB), Player No3 (WR)"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Limited ability",
+          "players": [
+            6,
+            7
+          ],
+          "text": "2× **Edge Threat / Edge Threat Elite** (limit 1): Player No6 (LEDG), Player No7 (REDG, Edge Threat Elite)"
+        }
+      ],
+      "notes": [],
+      "checked": "8 rostered players (practice squads included)",
+      "about": [
+        "Banned: Omaha, Film Study, Mind Reader, Backyard QB, Backyard HB, Backyard WR, Backyard TE, Bazooka (unless THP >= 96), Field General.",
+        "Limited abilities: 28 roster limits from the league's list."
+      ]
+    },
+    "post": {
+      "embeds": [
+        {
+          "title": "🎖️ Ability audit",
+          "url": "https://x.test/l/demo/admin/audit?k=abilities",
+          "description": "**4 violations** on 1 team\n\n**AAA Team 1** · user-one\n🚫 Banned ability: Player No1 (QB) has **Omaha**\n🚫 Limited ability: 2× **Route Technician** (limit 1): Player No3 (WR), Player No4 (WR, PS)\n🚫 Limited ability: 2× **Acrobat** on offense (limit 1): Player No2 (HB), Player No3 (WR)\n🚫 Limited ability: 2× **Edge Threat / Edge Threat Elite** (limit 1): Player No6 (LEDG), Player No7 (REDG, Edge Threat Elite)",
+          "fields": [
+            {
+              "name": "Rules checked",
+              "value": "-# • Banned: Omaha, Film Study, Mind Reader, Backyard QB, Backyard HB, Backyard WR, Backyard TE, Bazooka (unless THP >= 96), Field General.\n-# • Limited abilities: 28 roster limits from the league's list."
+            }
+          ],
+          "color": 14042437,
+          "footer": {
+            "text": "Demo · rules: Admin → Rules"
+          }
+        }
+      ],
+      "allowed_mentions": {
+        "parse": []
+      }
+    }
+  },
+  "abilities:about": [
+    "Banned: Omaha, Film Study, Mind Reader, Backyard QB, Backyard HB, Backyard WR, Backyard TE, Bazooka (unless THP >= 96), Field General.",
+    "Limited abilities: 28 roster limits from the league's list."
+  ],
+  "games": {
+    "result": {
+      "kind": "games",
+      "findings": [
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Catches in a game",
+          "players": [
+            3
+          ],
+          "text": "Player No3 (WR): 12 of 15 catches (80%) in Wk 1 BBB @ AAA; limit 50% at 10+"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Catches in a game",
+          "players": [
+            3
+          ],
+          "text": "Player No3 (WR): 11 of 12 catches (91.7%) in Wk 3 CCC @ AAA (sim?); limit 50% at 10+"
+        },
+        {
+          "team": 1,
+          "severity": "watch",
+          "rule": "Season catch share",
+          "players": [
+            3
+          ],
+          "text": "Player No3 (WR): 37 of 41 team catches (90.2%) so far (3 games, 1 simmed); limit 40%"
+        },
+        {
+          "team": 1,
+          "severity": "watch",
+          "rule": "Pass/rush TD split",
+          "text": "6 passing to 0 rushing TDs (100% passing) so far (3 games, 1 simmed); limit 80/20 · needs 2 more rushing TDs at this pace"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Play-calling split",
+          "text": "88% passing (22 pass plays, 3 runs) in Wk 1 BBB @ AAA; limit 80% either way"
+        }
+      ],
+      "notes": [
+        "2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only).",
+        "1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\".",
+        "Stat limits against the CPU: 0 played games checked; 1 left out because it isn't known whether it was played or simmed.",
+        "Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers."
+      ],
+      "checked": "2 games",
+      "about": [
+        "In a game, a player with 10+ catches has at most 50% of his team's.",
+        "Season: no player over 40% of his team's catches.",
+        "Season: passing TDs at most 80% of passing + rushing TDs.",
+        "In a game, neither pass plays (attempts + sacks) nor runs over 80%.",
+        "Per player in a user playing the CPU (played games only), at most: 405 passing yards, 205 receiving yards, 205 rushing yards, 4 sacks, 4 interceptions, 5 passing TDs, 4 total TDs (RB/WR/TE).",
+        "A team in a user playing the CPU (played games only) scores at most 49."
+      ]
+    },
+    "post": {
+      "embeds": [
+        {
+          "title": "🏈 Game audit",
+          "url": "https://x.test/l/demo/admin/audit?k=games",
+          "description": "**3 violations** · 2 to watch on 1 team\n\n**AAA Team 1** · user-one\n🚫 Catches in a game: Player No3 (WR): 12 of 15 catches (80%) in Wk 1 BBB @ AAA; limit 50% at 10+\n🚫 Catches in a game: Player No3 (WR): 11 of 12 catches (91.7%) in Wk 3 CCC @ AAA (sim?); limit 50% at 10+\n🚫 Play-calling split: 88% passing (22 pass plays, 3 runs) in Wk 1 BBB @ AAA; limit 80% either way\n⚠️ Season catch share: Player No3 (WR): 37 of 41 team catches (90.2%) so far (3 games, 1 simmed); limit 40%\n⚠️ Pass/rush TD split: 6 passing to 0 rushing TDs (100% passing) so far (3 games, 1 simmed); limit 80/20 · needs 2 more rushing TDs at this pace\n\n_2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only)._\n_1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\"._\n_Stat limits against the CPU: 0 played games checked; 1 left out because it isn't known whether it was played or simmed._\n_Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers._",
+          "fields": [
+            {
+              "name": "Rules checked",
+              "value": "-# • In a game, a player with 10+ catches has at most 50% of his team's.\n-# • Season: no player over 40% of his team's catches.\n-# • Season: passing TDs at most 80% of passing + rushing TDs.\n-# • In a game, neither pass plays (attempts + sacks) nor runs over 80%.\n-# • Per player in a user playing the CPU (played games only), at most: 405 passing yards, 205 receiving yards, 205 rushing yards, 4 sacks, 4 interceptions, 5 passing TDs, 4 total TDs (RB/WR/TE).\n-# • A team in a user playing the CPU (played games only) scores at most 49."
+            }
+          ],
+          "color": 14042437,
+          "footer": {
+            "text": "Demo · rules: Admin → Rules"
+          }
+        }
+      ],
+      "allowed_mentions": {
+        "parse": []
+      }
+    }
+  },
+  "games:team1": {
+    "result": {
+      "kind": "games",
+      "findings": [
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Catches in a game",
+          "players": [
+            3
+          ],
+          "text": "Player No3 (WR): 12 of 15 catches (80%) in Wk 1 BBB @ AAA; limit 50% at 10+"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Catches in a game",
+          "players": [
+            3
+          ],
+          "text": "Player No3 (WR): 11 of 12 catches (91.7%) in Wk 3 CCC @ AAA (sim?); limit 50% at 10+"
+        },
+        {
+          "team": 1,
+          "severity": "watch",
+          "rule": "Season catch share",
+          "players": [
+            3
+          ],
+          "text": "Player No3 (WR): 37 of 41 team catches (90.2%) so far (3 games, 1 simmed); limit 40%"
+        },
+        {
+          "team": 1,
+          "severity": "watch",
+          "rule": "Pass/rush TD split",
+          "text": "6 passing to 0 rushing TDs (100% passing) so far (3 games, 1 simmed); limit 80/20 · needs 2 more rushing TDs at this pace"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Play-calling split",
+          "text": "88% passing (22 pass plays, 3 runs) in Wk 1 BBB @ AAA; limit 80% either way"
+        }
+      ],
+      "notes": [
+        "2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only).",
+        "1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\".",
+        "Stat limits against the CPU: 0 played games checked; 1 left out because it isn't known whether it was played or simmed.",
+        "Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers."
+      ],
+      "checked": "2 games",
+      "about": [
+        "In a game, a player with 10+ catches has at most 50% of his team's.",
+        "Season: no player over 40% of his team's catches.",
+        "Season: passing TDs at most 80% of passing + rushing TDs.",
+        "In a game, neither pass plays (attempts + sacks) nor runs over 80%.",
+        "Per player in a user playing the CPU (played games only), at most: 405 passing yards, 205 receiving yards, 205 rushing yards, 4 sacks, 4 interceptions, 5 passing TDs, 4 total TDs (RB/WR/TE).",
+        "A team in a user playing the CPU (played games only) scores at most 49."
+      ]
+    },
+    "post": {
+      "embeds": [
+        {
+          "title": "🏈 Game audit",
+          "url": "https://x.test/l/demo/admin/audit?k=games",
+          "description": "**3 violations** · 2 to watch on 1 team\n\n**AAA Team 1** · user-one\n🚫 Catches in a game: Player No3 (WR): 12 of 15 catches (80%) in Wk 1 BBB @ AAA; limit 50% at 10+\n🚫 Catches in a game: Player No3 (WR): 11 of 12 catches (91.7%) in Wk 3 CCC @ AAA (sim?); limit 50% at 10+\n🚫 Play-calling split: 88% passing (22 pass plays, 3 runs) in Wk 1 BBB @ AAA; limit 80% either way\n⚠️ Season catch share: Player No3 (WR): 37 of 41 team catches (90.2%) so far (3 games, 1 simmed); limit 40%\n⚠️ Pass/rush TD split: 6 passing to 0 rushing TDs (100% passing) so far (3 games, 1 simmed); limit 80/20 · needs 2 more rushing TDs at this pace\n\n_2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only)._\n_1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\"._\n_Stat limits against the CPU: 0 played games checked; 1 left out because it isn't known whether it was played or simmed._\n_Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers._",
+          "fields": [
+            {
+              "name": "Rules checked",
+              "value": "-# • In a game, a player with 10+ catches has at most 50% of his team's.\n-# • Season: no player over 40% of his team's catches.\n-# • Season: passing TDs at most 80% of passing + rushing TDs.\n-# • In a game, neither pass plays (attempts + sacks) nor runs over 80%.\n-# • Per player in a user playing the CPU (played games only), at most: 405 passing yards, 205 receiving yards, 205 rushing yards, 4 sacks, 4 interceptions, 5 passing TDs, 4 total TDs (RB/WR/TE).\n-# • A team in a user playing the CPU (played games only) scores at most 49."
+            }
+          ],
+          "color": 14042437,
+          "footer": {
+            "text": "Demo · rules: Admin → Rules"
+          }
+        }
+      ],
+      "allowed_mentions": {
+        "parse": []
+      }
+    }
+  },
+  "games:about": [
+    "In a game, a player with 10+ catches has at most 50% of his team's.",
+    "Season: no player over 40% of his team's catches.",
+    "Season: passing TDs at most 80% of passing + rushing TDs.",
+    "In a game, neither pass plays (attempts + sacks) nor runs over 80%.",
+    "Per player in a user playing the CPU (played games only), at most: 405 passing yards, 205 receiving yards, 205 rushing yards, 4 sacks, 4 interceptions, 5 passing TDs, 4 total TDs (RB/WR/TE).",
+    "A team in a user playing the CPU (played games only) scores at most 49."
+  ],
+  "players": {
+    "result": {
+      "kind": "players",
+      "findings": [
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Position change not allowed",
+          "players": [
+            5
+          ],
+          "text": "Player No5 (CB → WR, 2028 Week 3): no rule allows CB → WR"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Position change requirements",
+          "players": [
+            6
+          ],
+          "text": "Player No6 (LEDG → DT, 2028 Week 4): needs WT >= 280, had WT 220"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Position change window",
+          "players": [
+            3
+          ],
+          "text": "Player No3 (FS → SS, 2028 Week 20): changes are closed in the playoffs"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Position change window",
+          "players": [
+            2
+          ],
+          "text": "Player No2 (LT → LG, 2028 Week 15): changes close after Week 10"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Roster size",
+          "text": "7 players on the active roster (needs 53; practice squad not counted)"
+        },
+        {
+          "team": 2,
+          "severity": "violation",
+          "rule": "Roster size",
+          "text": "4 players on the active roster (needs 53; practice squad not counted)"
+        }
+      ],
+      "notes": [
+        "6 position changes checked (this season and last).",
+        "Depth charts and formation subs aren't in EA's export, so those rules can't be checked here.",
+        "Unspent skill points aren't checked (needs data): the site doesn't get how many each player has.",
+        "1st-round picks are counted from the pick trades recorded on the site; one that wasn't recorded isn't seen.",
+        "Cuts, trades, signings and name changes are listed only in the week the site first saw them (now: Week 13). Practice-squad moves aren't logged."
+      ],
+      "checked": "6 position changes",
+      "about": [
+        "Position changes: free agency through Week 10, and the re-sign stage; closed in the playoffs.",
+        "A Superstar/X-Factor who changed between free agency and Week 10 can't change again at the re-sign stage, which lasts until the offseason's first free-agent signing.",
+        "Allowed: OL <-> OL; LB <-> LB; EDGE <-> EDGE; S <-> S; DT -> EDGE; EDGE -> DT if WT >= 280; S -> CB if WT <= 210; CB -> S if AGE >= 30; CB -> S (needs an admin's approval). Nothing else.",
+        "Going back to an original position needs that change's requirements now; one just traded for or signed can revert before his new team plays.",
+        "A rookie TE or OL can move to LS with Long Snapper School.",
+        "User teams: an active roster of 53 (IR counts, practice squad doesn't), regular season and playoffs.",
+        "User teams: cap space at least $0, from the first regular-season game until the offseason.",
+        "Cuts that need permission: 85+ OVR or SS/XF in the offseason and preseason; 80+ OVR or SS/XF through Week 10; anyone after Week 10.",
+        "Trades: from the start of free agency through Week 10; 5 a season (picks-only don't count); at most 3 1st-round picks in a draft; no trading or cutting a player traded for that season; no trading for a player traded away until after the draft (or a later one with a pick in the deal), or signing him before offseason free agency.",
+        "Signings: no re-signing a player cut that season (an offseason cut: not until the stage advances); at most 3 from Preseason Week 1 still on the roster after it.",
+        "No player name changes, except a rookie renamed with the store's Rookie Name item.",
+        "Unspent skill points (not checked, needs data): from season 2, under 10 entering Week 2; from season 3, under 5 entering Week 3."
+      ]
+    },
+    "post": {
+      "embeds": [
+        {
+          "title": "🔀 Player audit",
+          "url": "https://x.test/l/demo/admin/audit?k=players",
+          "description": "**6 violations** on 2 teams\n\n**AAA Team 1** · user-one\n🚫 Position change not allowed: Player No5 (CB → WR, 2028 Week 3): no rule allows CB → WR\n🚫 Position change requirements: Player No6 (LEDG → DT, 2028 Week 4): needs WT >= 280, had WT 220\n🚫 Position change window: Player No3 (FS → SS, 2028 Week 20): changes are closed in the playoffs\n🚫 Position change window: Player No2 (LT → LG, 2028 Week 15): changes close after Week 10\n🚫 Roster size: 7 players on the active roster (needs 53; practice squad not counted)\n\n**BBB Team 2** · user-two\n🚫 Roster size: 4 players on the active roster (needs 53; practice squad not counted)\n\n_6 position changes checked (this season and last)._\n_Depth charts and formation subs aren't in EA's export, so those rules can't be checked here._\n_Unspent skill points aren't checked (needs data): the site doesn't get how many each player has._\n_1st-round picks are counted from the pick trades recorded on the site; one that wasn't recorded isn't seen._\n_Cuts, trades, signings and name changes are listed only in the week the site first saw them (now: Week 13). Practice-squad moves aren't logged._",
+          "fields": [
+            {
+              "name": "Rules checked",
+              "value": "-# • Position changes: free agency through Week 10, and the re-sign stage; closed in the playoffs.\n-# • A Superstar/X-Factor who changed between free agency and Week 10 can't change again at the re-sign stage, which lasts until the offseason's first free-agent signing.\n-# • Allowed: OL <-> OL; LB <-> LB; EDGE <-> EDGE; S <-> S; DT -> EDGE; EDGE -> DT if WT >= 280; S -> CB if WT <= 210; CB -> S if AGE >= 30; CB -> S (needs an admin's approval). Nothing else.\n-# • Going back to an original position needs that change's requirements now; one just traded for or signed can revert before his new team plays.\n-# • A rookie TE or OL can move to LS with Long Snapper School.\n-# • User teams: an active roster of 53 (IR counts, practice squad doesn't), regular season and playoffs.\n-# • User teams: cap space at least $0, from the first regular-season game until the offseason.\n-# • Cuts that need permission: 85+ OVR or SS/XF in the offseason and preseason; 80+ OVR or SS/XF through Week 10; anyone after Week 10."
+            },
+            {
+              "name": "Rules checked (more)",
+              "value": "-# • Trades: from the start of free agency through Week 10; 5 a season (picks-only don't count); at most 3 1st-round picks in a draft; no trading or cutting a player traded for that season; no trading for a player traded away until after the draft (or a later one with a pick in the deal), or signing him before offseason free agency.\n-# • Signings: no re-signing a player cut that season (an offseason cut: not until the stage advances); at most 3 from Preseason Week 1 still on the roster after it.\n-# • No player name changes, except a rookie renamed with the store's Rookie Name item.\n-# • Unspent skill points (not checked, needs data): from season 2, under 10 entering Week 2; from season 3, under 5 entering Week 3."
+            }
+          ],
+          "color": 14042437,
+          "footer": {
+            "text": "Demo · rules: Admin → Rules"
+          }
+        }
+      ],
+      "allowed_mentions": {
+        "parse": []
+      }
+    }
+  },
+  "players:team1": {
+    "result": {
+      "kind": "players",
+      "findings": [
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Position change not allowed",
+          "players": [
+            5
+          ],
+          "text": "Player No5 (CB → WR, 2028 Week 3): no rule allows CB → WR"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Position change requirements",
+          "players": [
+            6
+          ],
+          "text": "Player No6 (LEDG → DT, 2028 Week 4): needs WT >= 280, had WT 220"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Position change window",
+          "players": [
+            3
+          ],
+          "text": "Player No3 (FS → SS, 2028 Week 20): changes are closed in the playoffs"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Position change window",
+          "players": [
+            2
+          ],
+          "text": "Player No2 (LT → LG, 2028 Week 15): changes close after Week 10"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Roster size",
+          "text": "7 players on the active roster (needs 53; practice squad not counted)"
+        }
+      ],
+      "notes": [
+        "6 position changes checked (this season and last).",
+        "Depth charts and formation subs aren't in EA's export, so those rules can't be checked here.",
+        "Unspent skill points aren't checked (needs data): the site doesn't get how many each player has.",
+        "1st-round picks are counted from the pick trades recorded on the site; one that wasn't recorded isn't seen.",
+        "Cuts, trades, signings and name changes are listed only in the week the site first saw them (now: Week 13). Practice-squad moves aren't logged."
+      ],
+      "checked": "6 position changes",
+      "about": [
+        "Position changes: free agency through Week 10, and the re-sign stage; closed in the playoffs.",
+        "A Superstar/X-Factor who changed between free agency and Week 10 can't change again at the re-sign stage, which lasts until the offseason's first free-agent signing.",
+        "Allowed: OL <-> OL; LB <-> LB; EDGE <-> EDGE; S <-> S; DT -> EDGE; EDGE -> DT if WT >= 280; S -> CB if WT <= 210; CB -> S if AGE >= 30; CB -> S (needs an admin's approval). Nothing else.",
+        "Going back to an original position needs that change's requirements now; one just traded for or signed can revert before his new team plays.",
+        "A rookie TE or OL can move to LS with Long Snapper School.",
+        "User teams: an active roster of 53 (IR counts, practice squad doesn't), regular season and playoffs.",
+        "User teams: cap space at least $0, from the first regular-season game until the offseason.",
+        "Cuts that need permission: 85+ OVR or SS/XF in the offseason and preseason; 80+ OVR or SS/XF through Week 10; anyone after Week 10.",
+        "Trades: from the start of free agency through Week 10; 5 a season (picks-only don't count); at most 3 1st-round picks in a draft; no trading or cutting a player traded for that season; no trading for a player traded away until after the draft (or a later one with a pick in the deal), or signing him before offseason free agency.",
+        "Signings: no re-signing a player cut that season (an offseason cut: not until the stage advances); at most 3 from Preseason Week 1 still on the roster after it.",
+        "No player name changes, except a rookie renamed with the store's Rookie Name item.",
+        "Unspent skill points (not checked, needs data): from season 2, under 10 entering Week 2; from season 3, under 5 entering Week 3."
+      ]
+    },
+    "post": {
+      "embeds": [
+        {
+          "title": "🔀 Player audit",
+          "url": "https://x.test/l/demo/admin/audit?k=players",
+          "description": "**5 violations** on 1 team\n\n**AAA Team 1** · user-one\n🚫 Position change not allowed: Player No5 (CB → WR, 2028 Week 3): no rule allows CB → WR\n🚫 Position change requirements: Player No6 (LEDG → DT, 2028 Week 4): needs WT >= 280, had WT 220\n🚫 Position change window: Player No3 (FS → SS, 2028 Week 20): changes are closed in the playoffs\n🚫 Position change window: Player No2 (LT → LG, 2028 Week 15): changes close after Week 10\n🚫 Roster size: 7 players on the active roster (needs 53; practice squad not counted)\n\n_6 position changes checked (this season and last)._\n_Depth charts and formation subs aren't in EA's export, so those rules can't be checked here._\n_Unspent skill points aren't checked (needs data): the site doesn't get how many each player has._\n_1st-round picks are counted from the pick trades recorded on the site; one that wasn't recorded isn't seen._\n_Cuts, trades, signings and name changes are listed only in the week the site first saw them (now: Week 13). Practice-squad moves aren't logged._",
+          "fields": [
+            {
+              "name": "Rules checked",
+              "value": "-# • Position changes: free agency through Week 10, and the re-sign stage; closed in the playoffs.\n-# • A Superstar/X-Factor who changed between free agency and Week 10 can't change again at the re-sign stage, which lasts until the offseason's first free-agent signing.\n-# • Allowed: OL <-> OL; LB <-> LB; EDGE <-> EDGE; S <-> S; DT -> EDGE; EDGE -> DT if WT >= 280; S -> CB if WT <= 210; CB -> S if AGE >= 30; CB -> S (needs an admin's approval). Nothing else.\n-# • Going back to an original position needs that change's requirements now; one just traded for or signed can revert before his new team plays.\n-# • A rookie TE or OL can move to LS with Long Snapper School.\n-# • User teams: an active roster of 53 (IR counts, practice squad doesn't), regular season and playoffs.\n-# • User teams: cap space at least $0, from the first regular-season game until the offseason.\n-# • Cuts that need permission: 85+ OVR or SS/XF in the offseason and preseason; 80+ OVR or SS/XF through Week 10; anyone after Week 10."
+            },
+            {
+              "name": "Rules checked (more)",
+              "value": "-# • Trades: from the start of free agency through Week 10; 5 a season (picks-only don't count); at most 3 1st-round picks in a draft; no trading or cutting a player traded for that season; no trading for a player traded away until after the draft (or a later one with a pick in the deal), or signing him before offseason free agency.\n-# • Signings: no re-signing a player cut that season (an offseason cut: not until the stage advances); at most 3 from Preseason Week 1 still on the roster after it.\n-# • No player name changes, except a rookie renamed with the store's Rookie Name item.\n-# • Unspent skill points (not checked, needs data): from season 2, under 10 entering Week 2; from season 3, under 5 entering Week 3."
+            }
+          ],
+          "color": 14042437,
+          "footer": {
+            "text": "Demo · rules: Admin → Rules"
+          }
+        }
+      ],
+      "allowed_mentions": {
+        "parse": []
+      }
+    }
+  },
+  "players:about": [
+    "Position changes: free agency through Week 10, and the re-sign stage; closed in the playoffs.",
+    "A Superstar/X-Factor who changed between free agency and Week 10 can't change again at the re-sign stage, which lasts until the offseason's first free-agent signing.",
+    "Allowed: OL <-> OL; LB <-> LB; EDGE <-> EDGE; S <-> S; DT -> EDGE; EDGE -> DT if WT >= 280; S -> CB if WT <= 210; CB -> S if AGE >= 30; CB -> S (needs an admin's approval). Nothing else.",
+    "Going back to an original position needs that change's requirements now; one just traded for or signed can revert before his new team plays.",
+    "A rookie TE or OL can move to LS with Long Snapper School.",
+    "User teams: an active roster of 53 (IR counts, practice squad doesn't), regular season and playoffs.",
+    "User teams: cap space at least $0, from the first regular-season game until the offseason.",
+    "Cuts that need permission: 85+ OVR or SS/XF in the offseason and preseason; 80+ OVR or SS/XF through Week 10; anyone after Week 10.",
+    "Trades: from the start of free agency through Week 10; 5 a season (picks-only don't count); at most 3 1st-round picks in a draft; no trading or cutting a player traded for that season; no trading for a player traded away until after the draft (or a later one with a pick in the deal), or signing him before offseason free agency.",
+    "Signings: no re-signing a player cut that season (an offseason cut: not until the stage advances); at most 3 from Preseason Week 1 still on the roster after it.",
+    "No player name changes, except a rookie renamed with the store's Rookie Name item.",
+    "Unspent skill points (not checked, needs data): from season 2, under 10 entering Week 2; from season 3, under 5 entering Week 3."
+  ],
+  "players:offseason": {
+    "result": {
+      "kind": "players",
+      "findings": [
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Position change not allowed",
+          "players": [
+            5
+          ],
+          "text": "Player No5 (CB → WR, 2028 Week 3): no rule allows CB → WR"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Position change requirements",
+          "players": [
+            6
+          ],
+          "text": "Player No6 (LEDG → DT, 2028 Week 4): needs WT >= 280, had WT 220"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Position change window",
+          "players": [
+            3
+          ],
+          "text": "Player No3 (FS → SS, 2028 Week 20): changes are closed in the playoffs"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Position change window",
+          "players": [
+            2
+          ],
+          "text": "Player No2 (LT → LG, 2028 Week 15): changes close after Week 10"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "SS/XF re-sign change",
+          "players": [
+            12
+          ],
+          "text": "Player No12 (FS → SS, 2028 Offseason): Superstar/X-Factor who already moved FS → SS (Week 2), SS → FS (Week 5) between free agency and Week 10, so he can't change again at the re-sign stage"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "Position change not allowed",
+          "players": [
+            2
+          ],
+          "text": "Player No2 (TE → LS, 2028 Offseason): no rule allows TE → LS"
+        },
+        {
+          "team": 1,
+          "severity": "violation",
+          "rule": "SS/XF re-sign change",
+          "players": [
+            12
+          ],
+          "text": "Player No12 (SS → FS, 2028 Offseason): Superstar/X-Factor who already moved FS → SS (Week 2), SS → FS (Week 5) between free agency and Week 10, so he can't change again at the re-sign stage"
+        }
+      ],
+      "notes": [
+        "9 position changes checked (this season and last).",
+        "Depth charts and formation subs aren't in EA's export, so those rules can't be checked here.",
+        "Roster size is only checked during the regular season and playoffs.",
+        "Cap space is only checked from the first regular-season game until the offseason.",
+        "Unspent skill points aren't checked (needs data): the site doesn't get how many each player has.",
+        "1st-round picks are counted from the pick trades recorded on the site; one that wasn't recorded isn't seen.",
+        "Cuts, trades, signings and name changes are listed only in the week the site first saw them (now: Offseason). Practice-squad moves aren't logged."
+      ],
+      "checked": "9 position changes",
+      "about": [
+        "Position changes: free agency through Week 10, and the re-sign stage; closed in the playoffs.",
+        "A Superstar/X-Factor who changed between free agency and Week 10 can't change again at the re-sign stage, which lasts until the offseason's first free-agent signing.",
+        "Allowed: OL <-> OL; LB <-> LB; EDGE <-> EDGE; S <-> S; DT -> EDGE; EDGE -> DT if WT >= 280; S -> CB if WT <= 210; CB -> S if AGE >= 30; CB -> S (needs an admin's approval). Nothing else.",
+        "Going back to an original position needs that change's requirements now; one just traded for or signed can revert before his new team plays.",
+        "A rookie TE or OL can move to LS with Long Snapper School.",
+        "User teams: an active roster of 53 (IR counts, practice squad doesn't), regular season and playoffs.",
+        "User teams: cap space at least $0, from the first regular-season game until the offseason.",
+        "Cuts that need permission: 85+ OVR or SS/XF in the offseason and preseason; 80+ OVR or SS/XF through Week 10; anyone after Week 10.",
+        "Trades: from the start of free agency through Week 10; 5 a season (picks-only don't count); at most 3 1st-round picks in a draft; no trading or cutting a player traded for that season; no trading for a player traded away until after the draft (or a later one with a pick in the deal), or signing him before offseason free agency.",
+        "Signings: no re-signing a player cut that season (an offseason cut: not until the stage advances); at most 3 from Preseason Week 1 still on the roster after it.",
+        "No player name changes, except a rookie renamed with the store's Rookie Name item.",
+        "Unspent skill points (not checked, needs data): from season 2, under 10 entering Week 2; from season 3, under 5 entering Week 3."
+      ]
+    },
+    "post": {
+      "embeds": [
+        {
+          "title": "🔀 Player audit",
+          "url": "https://x.test/l/demo/admin/audit?k=players",
+          "description": "**7 violations** on 1 team\n\n**AAA Team 1** · user-one\n🚫 Position change not allowed: Player No5 (CB → WR, 2028 Week 3): no rule allows CB → WR\n🚫 Position change requirements: Player No6 (LEDG → DT, 2028 Week 4): needs WT >= 280, had WT 220\n🚫 Position change window: Player No3 (FS → SS, 2028 Week 20): changes are closed in the playoffs\n🚫 Position change window: Player No2 (LT → LG, 2028 Week 15): changes close after Week 10\n🚫 SS/XF re-sign change: Player No12 (FS → SS, 2028 Offseason): Superstar/X-Factor who already moved FS → SS (Week 2), SS → FS (Week 5) between free agency and Week 10, so he can't change again at the re-sign stage\n🚫 Position change not allowed: Player No2 (TE → LS, 2028 Offseason): no rule allows TE → LS\n🚫 SS/XF re-sign change: Player No12 (SS → FS, 2028 Offseason): Superstar/X-Factor who already moved FS → SS (Week 2), SS → FS (Week 5) between free agency and Week 10, so he can't change again at the re-sign stage\n\n_9 position changes checked (this season and last)._\n_Depth charts and formation subs aren't in EA's export, so those rules can't be checked here._\n_Roster size is only checked during the regular season and playoffs._\n_Cap space is only checked from the first regular-season game until the offseason._\n_Unspent skill points aren't checked (needs data): the site doesn't get how many each player has._\n_1st-round picks are counted from the pick trades recorded on the site; one that wasn't recorded isn't seen._\n_Cuts, trades, signings and name changes are listed only in the week the site first saw them (now: Offseason). Practice-squad moves aren't logged._",
+          "fields": [
+            {
+              "name": "Rules checked",
+              "value": "-# • Position changes: free agency through Week 10, and the re-sign stage; closed in the playoffs.\n-# • A Superstar/X-Factor who changed between free agency and Week 10 can't change again at the re-sign stage, which lasts until the offseason's first free-agent signing.\n-# • Allowed: OL <-> OL; LB <-> LB; EDGE <-> EDGE; S <-> S; DT -> EDGE; EDGE -> DT if WT >= 280; S -> CB if WT <= 210; CB -> S if AGE >= 30; CB -> S (needs an admin's approval). Nothing else.\n-# • Going back to an original position needs that change's requirements now; one just traded for or signed can revert before his new team plays.\n-# • A rookie TE or OL can move to LS with Long Snapper School.\n-# • User teams: an active roster of 53 (IR counts, practice squad doesn't), regular season and playoffs.\n-# • User teams: cap space at least $0, from the first regular-season game until the offseason.\n-# • Cuts that need permission: 85+ OVR or SS/XF in the offseason and preseason; 80+ OVR or SS/XF through Week 10; anyone after Week 10."
+            },
+            {
+              "name": "Rules checked (more)",
+              "value": "-# • Trades: from the start of free agency through Week 10; 5 a season (picks-only don't count); at most 3 1st-round picks in a draft; no trading or cutting a player traded for that season; no trading for a player traded away until after the draft (or a later one with a pick in the deal), or signing him before offseason free agency.\n-# • Signings: no re-signing a player cut that season (an offseason cut: not until the stage advances); at most 3 from Preseason Week 1 still on the roster after it.\n-# • No player name changes, except a rookie renamed with the store's Rookie Name item.\n-# • Unspent skill points (not checked, needs data): from season 2, under 10 entering Week 2; from season 3, under 5 entering Week 3."
+            }
+          ],
+          "color": 14042437,
+          "footer": {
+            "text": "Demo · rules: Admin → Rules"
+          }
+        }
+      ],
+      "allowed_mentions": {
+        "parse": []
+      }
+    }
+  }
+}
