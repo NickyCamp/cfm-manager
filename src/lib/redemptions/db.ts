@@ -122,10 +122,17 @@ export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): 
       return count > 0;
     },
     async saveEvent(eventId, f, options, by) {
+      // Two switches nothing reads any more (0027). The function before it (0024) takes a different value for a change to them, and
+      // refuses that once someone has picked: so an event's stored ones are passed back as they are.
+      let switches = { count_limits: false, apply_rating_caps: false };
+      if (eventId) {
+        const kept = await db().from("redemption_events").select("count_limits, apply_rating_caps").eq("league_id", leagueId).eq("id", eventId).maybeSingle();
+        if (kept.error) return unavailable("the event", kept.error);
+        if (kept.data) switches = kept.data as typeof switches;
+      }
       const { data, error } = await db().rpc("redemption_save_event", {
         p_league: leagueId, p_event: eventId, p_title: f.title, p_opens: f.opensAt, p_closes: f.closesAt, p_use_by: f.useBy,
-        // two switches no longer used (migration 0027): the function still takes them
-        p_count_limits: false, p_apply_rating_caps: false, p_created_by: by,
+        p_count_limits: switches.count_limits, p_apply_rating_caps: switches.apply_rating_caps, p_created_by: by,
         p_options: options && options.map((o) => ({ label: o.label, items: o.items.map((i) => ({ grant_key: i.grantKey, label: i.label, qty: i.qty, special: i.special })) })),
       });
       if (error) return unavailable("saving the event", error);

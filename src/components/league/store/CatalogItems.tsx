@@ -93,7 +93,7 @@ export function CatalogItems({ kind, catalog, saved, change, open, toggle, probl
                   <div className="cat-main"><p className="cat-name"><strong>{item.label}</strong> {kind.sold && <span className="cat-price">{tickets(item.price)}</span>}</p></div>
                   <div className="cat-tools">
                     <button type="button" className="btn btn-quiet" aria-label={`Restore ${item.label}`} onClick={() => { change((c) => restoreItem(c, item.key)); say(`${item.label} restored.`); }}>Restore</button>
-                    {own(item.key) && <button type="button" className="btn btn-quiet" aria-label={`Remove ${item.label} for good`} onClick={() => drop(item, `Remove ${item.label} for good? ${kind.sold ? "One somebody has bought stays under Deleted." : "An event that grants it will show it as one an admin does as written."}`)}>Remove</button>}
+                    {own(item.key) && (kind.sold || !saved?.items.some((i) => i.key === item.key)) && <button type="button" className="btn btn-quiet" aria-label={`Remove ${item.label} for good`} onClick={() => drop(item, `Remove ${item.label} for good? ${kind.sold ? "One somebody has bought stays under Deleted." : "It hasn't been saved yet."}`)}>Remove</button>}
                   </div>
                 </div>
                 <Errors errors={(problems[item.key] || []).map((p) => p.text)} />

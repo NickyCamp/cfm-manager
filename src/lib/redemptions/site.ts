@@ -322,6 +322,10 @@ async function loadUseData(slug: string, leagueId: string, discordId: string, st
   return { team: mine.team ? { abbr: mine.team.abbr, name: mine.team.name } : null, roster: mine.players, pending, applied, uses, starts, now: new Date().toISOString(), catalog };
 }
 
+/** The inventory the member's page goes by, read only when there is an event or a past use of theirs to describe. */
+export const redeemPageCatalog = (events: readonly unknown[], uses: readonly unknown[], load: () => Promise<Catalog>): Promise<Catalog> =>
+  events.length || uses.length ? load() : Promise.resolve(DEFAULT_REDEMPTION_CATALOG);
+
 /** Published events the member can pick from (now or soon), the ones they picked from, and what using their items needs. */
 export async function loadRedeemPage(slug: string): Promise<RedeemPage> {
   const who = await whoMayRedeem(slug);
@@ -335,7 +339,7 @@ export async function loadRedeemPage(slug: string): Promise<RedeemPage> {
     const events = memberEvents(all, picks, uses, new Date());
     // what using needs can fail on its own: picking still works then, and nothing is offered to use
     let use: UseData | null = null, useError: string | undefined;
-    const catalog = events.length ? await inventoryOrDefault(leagueId) : DEFAULT_REDEMPTION_CATALOG;
+    const catalog = await redeemPageCatalog(events, uses, () => inventoryOrDefault(leagueId));
     try {
       if (events.some((e) => e.mine?.held.some((h) => h.left > 0 && !h.expired))) use = await loadUseData(slug, leagueId, discordId, await seasonStarts(leagueId), events, catalog);
     } catch (e) {

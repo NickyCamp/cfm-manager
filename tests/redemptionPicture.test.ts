@@ -35,7 +35,7 @@ test("the example event draws to a PNG", async () => { await png(EXAMPLE); });
 
 test("every item has a few words for what it does", () => {
   assert.equal(itemEffect(DEV_STEP_KEY), "One dev step on any player");
-  assert.equal(itemEffect(MINI_OR_BULK_KEY), "+1 ACC/AGI/COD/JMP or +10 lbs +2 STR, pick at use");
+  assert.equal(itemEffect(MINI_OR_BULK_KEY), "+1 ACC, AGI, COD, JMP or +10 lbs, +2 STR, pick at use");
   for (const i of DEFAULT_REDEMPTION_CATALOG.items) assert.ok(itemEffect(i.key), i.key);
   assert.equal(itemEffect("c_gone"), "An admin does this one as written");
 });

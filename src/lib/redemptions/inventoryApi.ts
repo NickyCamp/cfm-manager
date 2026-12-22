@@ -11,7 +11,7 @@ const realDeps: CatalogApiDeps = {
   isAdmin: isCommissioner,
   discordId: async (userId) => (await discordOfUser(userId).catch(() => null))?.id ?? null,
   load: (leagueId) => loadInventory(leagueId),
-  save: (leagueId, doc, version, by) => saveInventory(leagueId, doc, version, by),
+  save: (leagueId, doc, version, by, added) => saveInventory(leagueId, doc, version, by, undefined, added),
   refresh: () => {},
 };
 

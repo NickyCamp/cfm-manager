@@ -5,7 +5,7 @@
 import { OTHER_KEY } from "@/lib/store/items";
 import { DEV_STEPS } from "@/lib/store/catalogDoc/codes";
 import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
-import { byKey, listedItems, orderedItems } from "@/lib/store/catalogDoc/lookup";
+import { byKey, choiceShort, listedItems, orderedItems } from "@/lib/store/catalogDoc/lookup";
 import { parseCatalog, type ParsedCatalog, type ParseRules } from "@/lib/store/catalogDoc/parse";
 import type { Catalog, CatalogItem } from "@/lib/store/catalogDoc/types";
 import { CUSTOM_KEY, DEV_STEP_KEY, MINI_OR_BULK_KEY, MINI_STEROID, SPECIAL_BULK } from "./specials";
@@ -20,15 +20,14 @@ const COPIED = new Set([
 ]);
 const SPECIAL_GROUP = "special";
 const DEV_STEP_TEXT = "One dev trait step on any player on your team: Normal to Star, Star to Superstar, or Superstar to X-Factor.";
-const MINI_OR_BULK_TEXT = `Each one is a ${MINI_STEROID.label} (${MINI_STEROID.effect}) or a ${SPECIAL_BULK.label} (${SPECIAL_BULK.effect}). You pick when you use it.`;
 /** What a member is told of a grant that is done as written: a custom one, or one the inventory no longer has. */
 export const MANUAL_GRANT_TEXT = "An admin does this one as written.";
 
 const copied = structuredClone(DEFAULT_CATALOG);
 const items = copied.items.filter((i) => COPIED.has(i.key))
   .map((i): CatalogItem => (i.effect.kind === "points" ? { ...i, effect: { ...i.effect, perAttribute: null, seasonCap: false } } : i));
-const special = (key: string, label: string, description: string, effect: CatalogItem["effect"], n: number): CatalogItem => ({
-  key, label, group: SPECIAL_GROUP, price: 0, description, enabled: true, archived: false, order: items.length + n, holding: "site", builtin: true, refundable: false, effect,
+const special = (key: string, label: string, description: string | undefined, effect: CatalogItem["effect"], n: number): CatalogItem => ({
+  key, label, group: SPECIAL_GROUP, price: 0, ...(description ? { description } : {}), enabled: true, archived: false, order: items.length + n, holding: "site", builtin: true, refundable: false, effect,
 });
 
 export const DEFAULT_REDEMPTION_CATALOG: Catalog = {
@@ -37,7 +36,7 @@ export const DEFAULT_REDEMPTION_CATALOG: Catalog = {
   items: [
     ...items,
     special(DEV_STEP_KEY, "Dev Increase", DEV_STEP_TEXT, { kind: "dev", from: [...DEV_STEPS], positions: null, excludePositions: null }, 0),
-    special(MINI_OR_BULK_KEY, `${MINI_STEROID.label} / ${SPECIAL_BULK.label}`, MINI_OR_BULK_TEXT, {
+    special(MINI_OR_BULK_KEY, `${MINI_STEROID.label} / ${SPECIAL_BULK.label}`, undefined, {
       kind: "fixed", multi: true,
       choices: [
         { key: "mini", label: MINI_STEROID.label, add: { ...MINI_STEROID.add } },
@@ -61,7 +60,11 @@ export const REDEMPTION_RULES: ParseRules = {
     return null;
   },
 };
-export const parseInventory = (doc: unknown): ParsedCatalog => parseCatalog(doc, REDEMPTION_RULES);
+/** A limit here counts uses, whatever it said: redemption items aren't bought. */
+export function parseInventory(doc: unknown): ParsedCatalog {
+  const parsed = parseCatalog(doc, REDEMPTION_RULES);
+  return parsed.ok ? { ok: true, catalog: { ...parsed.catalog, limits: parsed.catalog.limits.map((l) => ({ ...l, counts: "uses" as const })) } } : parsed;
+}
 
 // ---------- what an event's option can grant ----------
 
@@ -85,9 +88,14 @@ export function grantLabel(key: string, catalog: Catalog = DEFAULT_REDEMPTION_CA
 /** Is this grant done by an admin as written, with no item behind it (a custom one, or a key the inventory doesn't know)? */
 export const isManualGrant = (key: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): boolean => !byKey(catalog, key);
 
-/** A line under an item saying what it does, when its name doesn't. */
+/** A line under an item saying what it does, when its name doesn't. The Mini Steroid / Special Bulk's figures are said from its choices,
+ *  after whatever an admin wrote, so an edit shows. */
 export function grantDescription(key: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): string | undefined {
-  return isManualGrant(key, catalog) ? MANUAL_GRANT_TEXT : byKey(catalog, key)!.description;
+  if (isManualGrant(key, catalog)) return MANUAL_GRANT_TEXT;
+  const { description, effect } = byKey(catalog, key)!;
+  if (key !== MINI_OR_BULK_KEY || effect.kind !== "fixed") return description;
+  const each = effect.choices.map((c) => `a ${c.label} (${choiceShort(c)})`).join(" or ");
+  return [description, `Each one is ${each}. You pick when you use it.`].filter(Boolean).join(" ");
 }
 
 /** The built-in items first: a Dev Increase's step is one of theirs when one fits. */

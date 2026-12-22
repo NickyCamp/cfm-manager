@@ -85,7 +85,7 @@ export function addItem(c: Catalog, n: NewItem): Catalog {
 
 /**
  * A copy of `key` from another document (the store's) as a new item of this one, independent of it: its own key, a copy of its effect,
- * and copies of the limits on that item alone. Null when `from` has no such item.
+ * and copies of the limits on that item alone, counting uses (the copy isn't bought). Null when `from` has no such item.
  */
 export function copyItem(c: Catalog, from: Catalog, key: string, prefix: string, saved: Catalog | null = null): { catalog: Catalog; key: string } | null {
   const source = from.items.find((i) => i.key === key);
@@ -96,7 +96,7 @@ export function copyItem(c: Catalog, from: Catalog, key: string, prefix: string,
   const group = c.groups.find((g) => g.key === item.group)?.key ?? c.groups[0].key;
   const limits = [...c.limits];
   for (const l of from.limits.filter((l) => l.keys.length === 1 && l.keys[0] === key)) {
-    limits.push({ ...structuredClone(l), id: newKey(l.id, limits.map((x) => x.id)), label, keys: [newOne] });
+    limits.push({ ...structuredClone(l), id: newKey(l.id, limits.map((x) => x.id)), label, keys: [newOne], counts: "uses" });
   }
   const copy: CatalogItem = { ...item, key: newOne, label, group, price: 0, holding: "site", refundable: false, enabled: true, archived: false, order: last(c) };
   return { catalog: { ...c, items: [...c.items, copy], limits }, key: newOne };

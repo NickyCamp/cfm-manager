@@ -10,7 +10,7 @@ import { DEFAULT_REDEMPTION_CATALOG, MANUAL_GRANT_TEXT } from "@/lib/redemptions
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "@/lib/redemptions/specials";
 import type { RedemptionEvent, RedemptionOption } from "@/lib/redemptions/types";
 import { effectOf } from "@/lib/store/info";
-import { byKey } from "@/lib/store/catalogDoc/lookup";
+import { byKey, choiceShort } from "@/lib/store/catalogDoc/lookup";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", GREEN = "#1f7a4d";
@@ -31,7 +31,6 @@ export type RedemptionPictureOptions = {
 /** "Thu, Dec 24, 12:00 AM ET". */
 const et = (iso: string) => `${new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).replace(/\s+/g, " ")} ET`;
 
-const sameAdds = (add: Record<string, number>) => `+${Object.values(add)[0]} ${Object.keys(add).join("/")}`;
 /** What one of an item does, in a few words. */
 export function itemEffect(grantKey: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): string {
   const item = byKey(catalog, grantKey);
@@ -39,7 +38,7 @@ export function itemEffect(grantKey: string, catalog: Catalog = DEFAULT_REDEMPTI
   const e = item.effect;
   if (grantKey === DEV_STEP_KEY && e.kind === "dev" && e.from.length > 1 && !e.positions && !e.excludePositions) return "One dev step on any player";
   if (grantKey === MINI_OR_BULK_KEY && e.kind === "fixed") {
-    return `${e.choices.map((c) => [...(c.weight ? [`+${c.weight} lbs`] : []), ...(Object.keys(c.add).length ? [sameAdds(c.add)] : [])].join(" ")).join(" or ")}, pick at use`;
+    return `${e.choices.map(choiceShort).join(" or ")}, pick at use`;
   }
   // the store guide's own words for items of these kinds
   return effectOf(item);

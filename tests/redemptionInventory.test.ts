@@ -5,13 +5,17 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { copyItem } from "../src/components/league/store/catalogEdit";
+import { itemEffect } from "../src/lib/discord/redemptionInfoImage";
 import { infoLines } from "../src/lib/discord/redemptionTracker";
 import { cleanOptions } from "../src/lib/redemptions/actions";
+import { redemptionDb } from "../src/lib/redemptions/db";
 import { checkGrantUse, grantKind } from "../src/lib/redemptions/grantCheck";
 import {
   DEFAULT_REDEMPTION_CATALOG, grantChoices, grantDescription, isManualGrant, MANUAL_GRANT_TEXT, parseInventory, REDEMPTION_PREFIX,
 } from "../src/lib/redemptions/inventory";
 import { inventoryOrDefault, loadInventory, saveInventory } from "../src/lib/redemptions/inventoryDb";
+import { redemptionLimitErrors } from "../src/lib/redemptions/limitUses";
+import { redeemPageCatalog } from "../src/lib/redemptions/site";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "../src/lib/redemptions/specials";
 import type { RedemptionEvent } from "../src/lib/redemptions/types";
 import { loadCatalog } from "../src/lib/store/catalogDoc/db";
@@ -142,6 +146,110 @@ test("an item copied from the store is a new item of its own", () => {
   const twice = copyItem(made.catalog, DEFAULT_CATALOG, "steroid", REDEMPTION_PREFIX)!;
   assert.notEqual(twice.key, made.key);
   assert.equal(copyItem(DEFAULT_REDEMPTION_CATALOG, store, "c_gone", REDEMPTION_PREFIX), null);
+});
+
+test("a limit on a redemption item always counts uses, however it arrives", () => {
+  const store = structuredClone(DEFAULT_CATALOG);
+  for (const counts of ["purchases", "both"] as const) {
+    store.limits = [{ id: "camp", label: "Camp", keys: ["steroid"], scope: "ever", counts, limit: 1 }];
+    const made = copyItem(DEFAULT_REDEMPTION_CATALOG, store, "steroid", REDEMPTION_PREFIX)!;
+    assert.deepEqual(made.catalog.limits.map((l) => l.counts), ["uses"], counts);
+    // and one already in a document is read, and so saved, as uses
+    const parsed = parseInventory({ ...made.catalog, limits: made.catalog.limits.map((l) => ({ ...l, counts })) });
+    assert.ok(parsed.ok);
+    assert.deepEqual(parsed.catalog.limits.map((l) => l.counts), ["uses"], counts);
+    const used = [{ discordUserId: "1", itemKey: made.key, rawName: "Steroid", qty: 1, carried: false, usedAt: "2026-12-01T00:00:00Z" }];
+    assert.equal(redemptionLimitErrors([], "2026-12-22T00:00:00Z", used, [{ keys: [made.key], qty: 1 }], parsed.catalog).length, 1);
+  }
+});
+
+// ---------- the Mini Steroid / Special Bulk's figures ----------
+
+test("what a Mini Steroid / Special Bulk gives is said from the item's own figures", () => {
+  const edited: Catalog = {
+    ...DEFAULT_REDEMPTION_CATALOG,
+    items: DEFAULT_REDEMPTION_CATALOG.items.map((i) => (i.key !== MINI_OR_BULK_KEY || i.effect.kind !== "fixed" ? i : {
+      ...i, effect: { ...i.effect, choices: i.effect.choices.map((c) => ({ ...c, add: (c.key === "mini" ? { ACC: 2, AGI: 1 } : { STR: 2, SPD: -1 }) as Record<string, number> })) },
+    })),
+  };
+  for (const said of [itemEffect(MINI_OR_BULK_KEY, edited), grantDescription(MINI_OR_BULK_KEY, edited)!]) {
+    assert.match(said, /\+2 ACC, \+1 AGI/);
+    assert.match(said, /\+10 lbs, -1 SPD, \+2 STR/);
+    assert.doesNotMatch(said, /\+-|COD/);
+  }
+  assert.equal(grantDescription(MINI_OR_BULK_KEY), "Each one is a Mini Steroid (+1 ACC, AGI, COD, JMP) or a Special Bulk (+10 lbs, +2 STR). You pick when you use it.");
+});
+
+// ---------- removing an item ----------
+
+/** The redemption_catalogs row, as saveInventory reads and writes it. */
+function catalogRow() {
+  let row: { catalog: Catalog; version: number } | null = null;
+  const client = () => ({
+    from: () => {
+      let change: typeof row = null, version: number | null = null;
+      const q = {
+        select: () => (change ? Promise.resolve(row && row.version === version ? ((row = change), { data: [{ version: row!.version }], error: null }) : { data: [], error: null }) : q),
+        eq: (col: string, v: number) => { if (col === "version") version = v; return q; },
+        maybeSingle: async () => ({ data: structuredClone(row), error: null }),
+        insert: async (r: NonNullable<typeof row>) => { row = structuredClone(r); return { error: null }; },
+        update: (r: NonNullable<typeof row>) => { change = structuredClone(r); return q; },
+      };
+      return q;
+    },
+  }) as never;
+  return { client, saved: () => row! };
+}
+
+test("an added item that was saved is never dropped, and its key is never used again", async () => {
+  const { client, saved } = catalogRow();
+  const made = copyItem(DEFAULT_REDEMPTION_CATALOG, DEFAULT_CATALOG, "steroid", REDEMPTION_PREFIX)!;
+  assert.ok((await saveInventory("league-a", made.catalog, 0, "admin", client, [made.key])).ok);
+  // the editor's "Remove": the item and its limit are left out
+  const without = await saveInventory("league-a", DEFAULT_REDEMPTION_CATALOG, 1, "admin", client, []);
+  assert.ok(without.ok, without.ok ? "" : without.error);
+  for (const c of [saved().catalog, without.ok ? without.catalog : null]) assert.equal(item(c!, made.key)?.archived, true);
+  assert.match(without.ok ? without.note ?? "" : "", /kept under Deleted/);
+  assert.ok(!grantChoices(saved().catalog).some((c) => c.key === made.key), "not offered to new events");
+  assert.equal(isManualGrant(made.key, saved().catalog), false, "events that grant it keep working");
+  // a new item on the same key
+  const again = await saveInventory("league-a", made.catalog, 2, "admin", client, [made.key]);
+  assert.ok(!again.ok && again.code === "invalid" && /was used before/.test(again.error));
+  assert.equal(saved().version, 2);
+  // saved again as it is, the item is not new
+  assert.ok((await saveInventory("league-a", saved().catalog, 2, "admin", client, [])).ok);
+  assert.ok((await saveInventory("league-a", made.catalog, 1, "admin", client, [])).ok === false, "an old version is refused");
+});
+
+// ---------- the database before and after 0027 ----------
+
+test("saving an event passes its stored switches back, so the function before 0027 doesn't take it for a change", async () => {
+  for (const stored of [{ count_limits: true, apply_rating_caps: true }, { count_limits: false, apply_rating_caps: false }]) {
+    const sent: Record<string, unknown>[] = [];
+    const client = () => ({
+      from: () => { const q = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: stored, error: null }) }; return q; },
+      // 0024's rule, for an event somebody picked from
+      rpc: async (_name: string, args: Record<string, unknown>) => {
+        sent.push(args);
+        const changed = args.p_event && (args.p_count_limits !== stored.count_limits || args.p_apply_rating_caps !== stored.apply_rating_caps);
+        return { data: { status: changed ? "locked" : "ok", id: "e" }, error: null };
+      },
+    }) as never;
+    const fields = { title: "New title", opensAt: "2026-12-24T05:00:00.000Z", closesAt: "2026-12-27T05:00:00.000Z", useBy: null };
+    assert.equal((await redemptionDb("league-a", client).saveEvent("e", fields, null, "admin")).status, "ok");
+    assert.equal((await redemptionDb("league-a", client).saveEvent(null, fields, [], "admin")).status, "ok");
+    assert.deepEqual(sent.map((a) => [a.p_count_limits, a.p_apply_rating_caps]), [[stored.count_limits, stored.apply_rating_caps], [false, false]]);
+  }
+});
+
+// ---------- the member's page ----------
+
+test("the member's page reads the league's inventory for their history too", async () => {
+  const mine = structuredClone(DEFAULT_REDEMPTION_CATALOG);
+  const load = async () => mine;
+  assert.equal(await redeemPageCatalog([], [{}], load), mine, "uses, and no event left to show");
+  assert.equal(await redeemPageCatalog([{}], [], load), mine);
+  assert.equal(await redeemPageCatalog([], [], load), DEFAULT_REDEMPTION_CATALOG);
 });
 
 // ---------- when it can't be read ----------
