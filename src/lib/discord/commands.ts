@@ -365,7 +365,8 @@ export const COMMANDS = [
   {
     // /audit abilities | games | players (Nick, 2026-11-18). Rules are edited on the site: Admin → Rule audits.
     name: "audit",
-    description: "Check the league rules for breaks; results post in the Audits category for everyone",
+    // the subcommands' descriptions are AUDIT_KINDS (audit.ts); a change there needs registering too
+    description: "Check the league's rules; results post in the Audits category for everyone",
     ...SERVER_ONLY,
     options: Object.entries(AUDIT_KINDS).map(([name, description]) => ({
       type: SUB_COMMAND, name, description,

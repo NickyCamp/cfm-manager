@@ -20,7 +20,7 @@ import type { SeasonArchive } from "./seasons";
 import { mapSeedPlayers, pastSeasonData, type SeasonSeed, type SeasonStats } from "./seasonStats";
 import type { CycleLeagueSource, CycleSeasonSnapshot } from "./abilityRecommenderData";
 import { PREV_SEEDS } from "./prev-seasons";
-import { auditRulesOf, type AuditRules } from "./audit";
+import { auditRulesOf, type AuditRules } from "./rules";
 import { applySimSeen } from "./simSeen";
 
 export type LeagueRow = {
@@ -186,13 +186,12 @@ export function forgetLeagueData(slug: string) {
 type Forced = Record<string, { kind: "win" | "loss" | "sim" | "dc" | "played"; team?: number; activity?: number | number[] }>;
 /** From leagues.settings for this season: Madden's award winners a commissioner entered (awards[year])
  *  and the results admins forced with /set (forcedGames[year]). */
-/** The league's configured audit rules (leagues.settings.audit), falling back to DEFAULT_AUDIT_RULES. */
+/** The league's rules in the ability recommender's shape (rules.ts: settings.rules, else settings.audit, else NCL). */
 export const leagueAuditRules = cache(async (slug: string): Promise<AuditRules> => {
   if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return auditRulesOf(null);
   try {
-    const { data } = await supabaseAdmin().from("leagues").select("audit:settings->audit").eq("slug", slug).maybeSingle();
-    const audit = (data as { audit?: unknown } | null)?.audit;
-    return auditRulesOf(audit ? { audit } : null);
+    const { data } = await supabaseAdmin().from("leagues").select("rules:settings->rules,audit:settings->audit").eq("slug", slug).maybeSingle();
+    return auditRulesOf(data as Record<string, unknown> | null);
   } catch (e) {
     console.error("league audit rules load failed", slug, (e as Error).message);
     return auditRulesOf(null);

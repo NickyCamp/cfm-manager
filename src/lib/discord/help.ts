@@ -225,11 +225,12 @@ function topicHelp(key: string): Embed | null {
     ].join("\n"),
     audits: [
       "**`/audit` checks the league's rules** and posts the results in the Audits category for everyone:",
-      "• `/audit abilities`: banned abilities and too many of a limited one",
-      "• `/audit games`: 10-catch and 80/20 game rules in played games (sims skipped), plus season catch share and pass/rush TD split (sims count)",
-      "• `/audit players`: position changes (allowed moves and timing)",
+      "• `/audit abilities`: banned and limited abilities, team ability caps and duplicates",
+      "• `/audit games`: catch limits, play calling and padding rules in played games (sims skipped), plus season catch share and pass/rush TD split (sims count)",
+      "• `/audit players`: position changes (allowed moves, timing, moving back), roster size and cap space",
+      "Each league sets its own numbers and turns rules on or off; every result lists the rules it checked. 🚫 breaks a rule, ⚠️ will if it holds, 🕓 waits for an admin to approve or reject it on the site, 🔎 is one the data can't settle, so an admin checks it.",
       "Add `team:` to check just one team.",
-      "**Admins:** `/auditchannels` makes the category. The rules themselves (banned abilities, limits, position-change rules) are edited on the site: league **Admin** → Rule audits.",
+      "**Admins:** `/auditchannels` makes the category. The rules are edited on the site: league **Admin** → Rule audits.",
     ].join("\n"),
     packs: [
       "**`/pack`** opens 5 random cards from the league's rostered players. Rarity follows dev trait: X-Factors are the rarest (about 1 card in 100).",
