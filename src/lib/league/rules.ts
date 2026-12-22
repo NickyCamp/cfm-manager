@@ -774,6 +774,8 @@ export function saveRules(settings: Record<string, unknown>, input: unknown, ver
   if (!parsed.ok) return { ok: false, code: "invalid", errors: parsed.errors };
   settings.rules = parsed.rules;
   settings.audit = toAuditRules(parsed.rules);
+  // automatic audit posts off: forget what was seen, so turning them on again starts quietly (discord/autoAudit.ts)
+  if (!parsed.rules.autoAudit.on) delete settings.auditPosted;
   return { ok: true, rules: parsed.rules, version: rulesVersion(settings), ...(parsed.note ? { note: parsed.note } : {}) };
 }
 

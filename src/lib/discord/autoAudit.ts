@@ -7,7 +7,10 @@
 //   - A new season clears the keys. Position changes from last season are still listed by the audit, so the
 //     keys of the ones already posted stay.
 //   - A key is kept only once its message was posted.
-//   - Turning the switch off clears everything, so turning it back on starts quietly again.
+//   - A key for how things stand (roster, cap, abilities, season totals) is dropped once an audit no longer finds it,
+//     so the same breach made again is new. Keys for what happened (a game, a move, a transaction) stay.
+//   - Turning the switch off clears everything (the editor's save does it too: rules.ts), so turning it back on starts
+//     quietly again.
 //
 // The sync worker runs this last (worker/sync-all.ts). It never throws, and writes nothing but auditPosted.
 // It can't hold the sync up for long: every outside call has a timeout, and a league's whole step has a budget.
@@ -17,7 +20,7 @@
 import type { Mutate } from "../leagueSettingsCore";
 import { withCorrectedAbilityTiers } from "../league/abilityTiers";
 import type { Finding } from "../league/audit";
-import { findingKey, isMoveFinding } from "../league/auditKeys";
+import { findingKey, isMoveFinding, isStateKey } from "../league/auditKeys";
 import type { LeagueHistory } from "../league/history";
 import { dropCopiedLines, fixLineTeams } from "../league/lineTeams";
 import { hasLongSnapperMoves, hasRenames } from "../league/longSnapper";
@@ -36,6 +39,8 @@ export const CALL_TIMEOUT_MS = 15_000;
 export const STEP_BUDGET_MS = 60_000;
 
 const KINDS: AuditKind[] = ["abilities", "games", "players"];
+/** An audit's notes saying part of it couldn't be checked: what's missing from it then isn't fixed. */
+const PARTIAL = /^(The transaction log couldn't be read|Draft pick ownership couldn't be worked out|Cap data missing)/;
 const CHANNEL_NAME: Record<AuditKind, string> = { abilities: "#ability-audits", games: "#game-audits", players: "#player-audits" };
 
 export type Posted = Partial<Record<AuditKind, { season: number; keys: string[] }>>;
@@ -144,15 +149,20 @@ export async function postNewFindings(
           longSnapper: hasLongSnapperMoves(history) ? await timed("reading the store records", () => deps.storeUses("long_snapper")) : null,
           rookieName: hasRenames(history) ? await timed("reading the store records", () => deps.storeUses("rookie_name")) : null,
         } : undefined;
-        const { findings } = runAudit(kind, d, history, settings, undefined, extras);
+        const { findings, notes } = runAudit(kind, d, history, settings, undefined, extras);
         const keys = findings.map((f) => findingKey(kind, f, abbr.get(f.team) ?? String(f.team)));
         const had = posted[kind];
 
+        // a whole audit says which breaches are over; part of one doesn't
+        const current = new Set(keys), whole = !notes.some((n) => PARTIAL.test(n));
+        const stays = (k: string) => !whole || !isStateKey(k) || current.has(k);
         /** Keeps `add` on top of what's there for this season (`base` when nothing is, or it's last season's). */
         const keep = async (base: string[], add: string[]) => {
           const r = await save((s) => {
+            // turned off since this run read the settings: the editor's save cleared the record, so leave it cleared
+            if (!rulesFrom(s).rules.autoAudit.on) return null;
             const all = { ...((s.auditPosted as Posted | undefined) || {}) };
-            const now = all[kind]?.season === season ? all[kind]!.keys : base;
+            const now = all[kind]?.season === season ? all[kind]!.keys.filter(stays) : base;
             all[kind] = { season, keys: [...new Set([...now, ...add])].slice(-MAX_POSTED) };
             s.auditPosted = all;
             return s;
@@ -165,17 +175,14 @@ export async function postNewFindings(
           if (await keep([], keys)) log(`- Audit posts: first run of the ${kind} audit, so its ${findings.length} current finding${findings.length === 1 ? "" : "s"} were recorded and not posted.`);
           continue;
         }
-        let base = had.keys;
-        if (had.season !== season) {
-          const moves = new Set(keys.filter((_, i) => isMoveFinding(findings[i])));
-          base = had.keys.filter((k) => moves.has(k));
-        }
+        const moves = had.season === season ? null : new Set(keys.filter((_, i) => isMoveFinding(findings[i])));
+        const base = had.keys.filter((k) => (moves ? moves.has(k) : stays(k)));
+        // a new season, or a breach that's over: written down even if nothing new gets posted
+        const changed = had.season !== season || base.length !== had.keys.length;
         const seen = new Set(base);
         const fresh = findings.map((_, i) => i).filter((i) => !seen.has(keys[i]));
-        if (!fresh.length) {
-          if (had.season !== season) await keep(base, []);
-          continue;
-        }
+        if (changed) await keep(base, []);
+        if (!fresh.length) continue;
         const channel = channels[kind];
         const n = `${fresh.length} new ${kind} finding${fresh.length === 1 ? "" : "s"}`;
         if (!channel || !guildId || (await timed("looking up the channel", (signal) => deps.channelGuild(channel, signal))) !== guildId) {

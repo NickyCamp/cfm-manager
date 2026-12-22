@@ -8,7 +8,7 @@ import { postToChannel, type Message } from "../src/lib/discord/api";
 import type { Finding } from "../src/lib/league/audit";
 import { findingKey, isMoveFinding } from "../src/lib/league/auditKeys";
 import type { LeagueHistory } from "../src/lib/league/history";
-import { parseRules, presetRules, RULE_PRESETS, rulesOf, type LeagueRules, type PresetKey } from "../src/lib/league/rules";
+import { parseRules, presetRules, RULE_PRESETS, rulesOf, rulesVersion, saveRules, type LeagueRules, type PresetKey } from "../src/lib/league/rules";
 import { fromForm, templateOf, toForm } from "../src/lib/league/rulesForm";
 import type { LeagueData } from "../src/lib/league/types";
 import { auditHistory, auditLeague, makePlayer, makeTeam } from "./fixtures/auditLeague";
@@ -40,7 +40,7 @@ test("the same findings keep their keys on the next sync, numbers moved or not",
     assert.ok(a.keys.length, kind);
     assert.equal(new Set(a.keys).size, a.keys.length, `${kind}: every finding has its own key`);
     assert.deepEqual(keysOf(kind, auditLeague()).keys, a.keys, kind);
-    assert.ok(a.keys.every((k) => /^[0-9a-f]{12}$/.test(k)));
+    assert.ok(a.keys.every((k) => /^(s:)?[0-9a-f]{12}$/.test(k)));
   }
   const rules = on((r) => { r.roster = { on: true, size: 53 }; r.cap = { on: true, min: 0, window: { from: "always", until: "offseason" } }; });
   const d1 = auditLeague();
@@ -335,4 +335,141 @@ test("postToChannel gives up on its signal, in the request and in a rate-limit w
   setTimeout(() => stop.abort(new Error("too long")), 30);
   await assert.rejects(postToChannel("t", "c", { content: "x" }, undefined, stop.signal), /too long/);
   assert.equal(calls.length, 1);
+});
+
+// ---------- a fixed breach that comes back ----------
+
+/** Only the roster check, switched on. */
+function rosterRules() {
+  const r = presetRules("blank");
+  r.roster = { on: true, size: 53 };
+  r.autoAudit.on = true;
+  return r;
+}
+/** Team AAA with `n` on its active roster. */
+function roster(n: number) {
+  const d = auditLeague();
+  d.players = Array.from({ length: n }, (_, i) => makePlayer(2000 + i, 1, "WR"));
+  return d;
+}
+const noMoves: LeagueHistory = { version: 1, trackedSince: "2028-01-01T00:00:00Z", events: [] };
+const playerPosts = (t: ReturnType<typeof fake>) => t.state.posts.filter((p) => p.channel === "ch-p").length;
+
+test("a breach that was fixed and comes back is posted again", async () => {
+  const t = fake(rosterRules(), { auditPosted: unposted() });
+  await t.run(roster(52), noMoves);
+  assert.equal(playerPosts(t), 1);
+  await t.run(roster(52), noMoves);
+  assert.equal(playerPosts(t), 1, "still the same breach");
+  await t.run(roster(53), noMoves);
+  assert.deepEqual(t.posted().players!.keys, []);
+  await t.run(roster(52), noMoves);
+  assert.equal(playerPosts(t), 2);
+});
+
+test("a breach that was there at the first run posts once it has been fixed and broken again, channel or not", async () => {
+  const t = fake(rosterRules());
+  await t.run(roster(52), noMoves);
+  const channels = t.state.settings.auditChannels;
+  delete t.state.settings.auditChannels;
+  await t.run(roster(53), noMoves); // fixed: forgotten even though nothing could be posted
+  t.state.settings.auditChannels = channels;
+  await t.run(roster(52), noMoves);
+  assert.equal(playerPosts(t), 1);
+});
+
+test("what happened in a game stays recorded when the audit no longer lists it", async () => {
+  const caps = presetRules("blank");
+  caps.padding.playerCaps = { on: true, scope: "all", caps: { recYds: 100 }, teamPoints: null };
+  caps.autoAudit.on = true;
+  const t = fake(caps, { auditPosted: unposted() });
+  await t.run();
+  const kept = t.posted().games!.keys;
+  assert.ok(kept.length);
+  const gone = auditLeague();
+  gone.lines = [];
+  await t.run(gone);
+  assert.deepEqual(t.posted().games!.keys, kept);
+});
+
+test("a check that couldn't be made forgets nothing", async () => {
+  const rules = presetRules("blank");
+  rules.cap = { on: true, min: 0, window: { from: "always", until: "offseason" } };
+  rules.autoAudit.on = true;
+  const t = fake(rules, { auditPosted: unposted() });
+  const over = auditLeague();
+  over.teams[0] = makeTeam(1, "AAA", "user-one", -1);
+  await t.run(over, noMoves);
+  const kept = t.posted().players!.keys;
+  assert.equal(kept.length, 1);
+  const unknown = structuredClone(over);
+  unknown.teams[0].cap.room = 0; // EA sent no cap for the team
+  await t.run(unknown, noMoves);
+  assert.deepEqual(t.posted().players!.keys, kept);
+});
+
+// ---------- the switch, from the editor ----------
+
+test("saving the rules with the switch off forgets what was seen, so on again starts quietly", () => {
+  const settings: Record<string, unknown> = { auditPosted: unposted() };
+  const save = (on: boolean) => {
+    const r = presetRules("standard");
+    r.autoAudit.on = on;
+    assert.ok(saveRules(settings, r, rulesVersion(settings), false).ok);
+  };
+  save(true);
+  assert.deepEqual(settings.auditPosted, unposted());
+  save(false);
+  assert.ok(!("auditPosted" in settings));
+  // a save that's refused changes nothing
+  settings.auditPosted = unposted();
+  assert.ok(!saveRules(settings, presetRules("standard"), "stale", false).ok);
+  assert.deepEqual(settings.auditPosted, unposted());
+});
+
+test("a run that finds the switch turned off meanwhile records nothing", async () => {
+  const t = fake(rosterRules(), { auditPosted: unposted() });
+  const post = t.deps.post;
+  t.deps.post = (channel, message, signal) => {
+    t.state.settings.rules = presetRules("blank");
+    delete t.state.settings.auditPosted; // the editor's save
+    return post(channel, message, signal);
+  };
+  await t.run(roster(52), noMoves);
+  assert.equal(t.posted(), undefined);
+});
+
+// ---------- position moves ----------
+
+test("a move that turns from a violation into a review next season isn't posted again", async () => {
+  const at = (week: number) => `2028-10-0${week}T00:00:00Z`;
+  const event = (kind: "position" | "trade", week: number, over: object) => ({
+    id: `${kind}-${week}`, kind, at: at(week), wk: { year: 2028, stage: 1, week: week - 1, title: `Week ${week}` },
+    p: 500, name: "Player No500", pos: "CB", age: 26, ovr: 80, dev: 1, ...over,
+  });
+  const snap = { wt: 220, ht: 74, age: 26, r: [] };
+  // moved away, traded in Week 4, moved back in Week 6 after his new team played in Week 5
+  const h: LeagueHistory = { version: 1, trackedSince: at(1), events: [
+    event("position", 2, { to: 2, move: ["CB", "S"], snap }),
+    event("trade", 4, { from: 2, to: 1 }),
+    event("position", 6, { to: 1, move: ["S", "CB"], snap }),
+  ] };
+  const rules = presetRules("standard");
+  rules.autoAudit.on = true;
+  const d = auditLeague();
+  d.players = [makePlayer(500, 1, "CB")];
+  d.games = [{ id: 300, stage: 1, week: 4, home: 1, away: 2, hs: 21, as: 14, final: true, simmed: false, gotw: false }];
+  d.lines = [];
+  const backIn = (year: LeagueData) => runAudit("players", year, h, { rules }).findings.find((f) => f.text.includes("S → CB"))!;
+  const next = structuredClone(d);
+  next.season = { ...next.season, year: 2029, week: 0, title: "Week 1" };
+  next.games = [];
+  assert.deepEqual([backIn(d).severity, backIn(next).severity], ["violation", "review"]);
+  assert.equal(findingKey("players", backIn(d), "AAA"), findingKey("players", backIn(next), "AAA"));
+
+  const t = fake(rules, { auditPosted: unposted() });
+  await t.run(d, h);
+  assert.equal(playerPosts(t), 1);
+  await t.run(next, h);
+  assert.ok(!t.state.posts.slice(1).some((p) => p.channel === "ch-p" && text(p.message).includes("S → CB")));
 });

@@ -1,32 +1,37 @@
 // A stable name for each audit finding, so the automatic posts (discord/autoAudit.ts) only send what's new.
-// A key is a short hash of ids, never of names. What goes into it:
+// A key is a short hash of ids, never of names. There are two sorts:
 //
-//   - a finding with an id (the transaction-log ones): the audit kind and that id;
-//   - anything else: kind, severity (a season total's "watch" and its final "violation" are both news), rule,
-//     team (its abbreviation: EA can renumber team ids), the players' ids, and the part of the finding that
-//     says which one it is: the ability, the side or position group, the game and stat, or the position move
-//     (an approval's own key). Counts, ratings, percentages and money are left out, so a finding that only
-//     moves its numbers keeps its key.
-//   - team-wide ability caps also leave the players out: any roster move would change them.
+//   What happened (a game, a move, a transaction): kept for the season once posted.
+//   - a position change: the move itself (player, from, to, and when it was logged), whatever the audit now says
+//     about it: the same move can be a violation one season and a review the next;
+//   - a transaction-log finding with an id: the audit kind and that id;
+//   - a game rule: the rule, team, players, the game and, for a stat limit, the stat.
 //
-// The "which one" part is read from the finding's words (the rule names and texts in audit.ts). Pure.
+//   How things stand (abilities, roster, cap, season totals, 1st-round picks held): starts with "s:", and is
+//   dropped once the audit no longer finds it, so the same breach made again is new.
+//   - kind, severity (a season total's "watch" and its final "violation" are both news), rule, team (its
+//     abbreviation: EA can renumber team ids), the players' ids, and which ability or side it is. Counts, ratings,
+//     percentages and money are left out, so a finding that only moves its numbers keeps its key. Team-wide
+//     ability caps also leave the players out: any roster move would change them.
+//
+// The ability, side, game and stat are read from the finding's words (the rule names and texts in audit.ts). Pure.
 
 import { createHash } from "node:crypto";
-import type { AuditResult, Finding } from "./audit";
+import { findingMoves, type AuditResult, type Finding } from "./audit";
 
+const GAME_RULES = new Set(["Catches in a game", "Blowout margin", "Team points cap", "Play-calling split", "Player game cap"]);
 const TEAM_WIDE = new Set(["Team ability cap", "Ability tier cap", "Ability side cap"]);
 
 const bold = (text: string) => text.match(/\*\*(.+?)\*\*/)?.[1] ?? "";
 const sideOf = (text: string) => text.match(/ on (offense|defense|special teams)\b/)?.[1] ?? text.match(/ in the (\S+) group\b/)?.[1] ?? "";
 const gameOf = (text: string) => text.match(/(?:Wk \d+|Wild Card|Divisional|Conference|Super Bowl) [^\s;]+ @ [^\s;(]+/)?.[0] ?? "";
-/** A position change finding starts "name (CB → S, 2028 Week 3): …". */
-const moveOf = (text: string) => text.match(/\(([A-Za-z]+ → [A-Za-z]+, \d{4} [^()]*)\)/)?.[1] ?? "";
 
 /** A finding about a move in the log, which stays listed into the next season. */
-export const isMoveFinding = (f: Finding) => !f.id && Boolean(f.approval || moveOf(f.text));
+export const isMoveFinding = (f: Finding) => findingMoves.has(f);
+/** A key for how things stand, not for something that happened. */
+export const isStateKey = (key: string) => key.startsWith("s:");
 
 function which(f: Finding): string {
-  if (f.approval) return f.approval.key;
   switch (f.rule) {
     case "Banned ability":
     case "Ability tier cap": return bold(f.text);
@@ -43,14 +48,19 @@ function which(f: Finding): string {
     case "Team points cap": return gameOf(f.text);
     case "Play-calling split": return `${gameOf(f.text)}|${f.text.match(/% (passing|running)\b/)?.[1] ?? ""}`;
     case "Player game cap": return `${gameOf(f.text)}|${f.text.match(/: -?\d+ (.+?) in /)?.[1] ?? ""}`;
-    // a move, else (a rule added since) its words without the numbers
-    default: return moveOf(f.text) || f.text.replace(/\d+(?:\.\d+)?/g, "#");
+    // a rule added since: its words without the numbers
+    default: return f.text.replace(/\d+(?:\.\d+)?/g, "#");
   }
 }
 
+const hash = (parts: string[]) => createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 12);
+
 /** `team`: the finding's team abbreviation. */
 export function findingKey(kind: AuditResult["kind"], f: Finding, team: string): string {
-  const parts = f.id ? [kind, f.id]
-    : [kind, f.severity, f.rule, team, TEAM_WIDE.has(f.rule) ? "" : [...(f.players || [])].sort((a, b) => a - b).join(","), which(f)];
-  return createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 12);
+  const move = findingMoves.get(f);
+  if (move) return hash([kind, "move", move]);
+  // a transaction is listed once; an id without that (1st-round picks held) is how things stand
+  if (f.id) return `${f.once ? "" : "s:"}${hash([kind, f.id])}`;
+  const key = hash([kind, f.severity, f.rule, team, TEAM_WIDE.has(f.rule) ? "" : [...(f.players || [])].sort((a, b) => a - b).join(","), which(f)]);
+  return GAME_RULES.has(f.rule) ? key : `s:${key}`;
 }
