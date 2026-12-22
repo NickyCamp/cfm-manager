@@ -18,6 +18,15 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   - engineer (Sonnet): a feature across several files, a bug with no obvious
     cause.
   - reviewer (Sonnet): reviewing a diff.
+  - silent-failure-hunter (Sonnet): a second review for diffs with error
+    handling, outside calls (EA, Discord, UnbelievaBoat) or Ticket/item
+    payouts, and for new features near live ones.
+  - db-reviewer (Sonnet): a second review for diffs with a migration or new
+    Supabase queries.
+  - test-reviewer (Sonnet): whether a diff's tests cover what it changes; use
+    on features and fixes that pay, grant or touch sync.
+  Give the extra reviewers the same diff path and brief as reviewer, and run
+  them alongside it (within the 3-worker limit).
 - If a named worker gets a 429 because its model allowance is exhausted,
   retry the brief once with a fork so it inherits the session's OmniRoute
   fallback. Do not try another named Claude worker first.
