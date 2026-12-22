@@ -182,6 +182,44 @@ test("trades: the sixth with a player in a season is over, picks-only trades don
   assert.equal(found(audit(wk(2029, 1, 5), [...old, trade(30, wk(2029, 1, 5), 3, 1)]), "Trades per season").length, 0);
 });
 
+/** The offseason right after the 2028 season (OFF is the one after 2029). */
+const OFF28 = wk(2028, 2, 0);
+
+test("trades: an offseason trade, re-sign stage included, counts toward the coming season", () => {
+  const limit = (now: TxWeek, events: TxEvent[]) => found(audit(now, events), "Trades per season").filter((f) => f.team === 1);
+  const five = [0, 1, 2, 3, 4].map((i) => trade(20 + i, wk(2028, 1, i), 1, 3));
+  const early = trade(30, OFF28, 3, 1, 1); // no free-agent signing yet: the re-sign stage
+  // five in 2028 and one after its Super Bowl isn't a sixth
+  assert.deepEqual(limit(OFF28, [...five, early]), []);
+  // it is the first of the 2029 season's five
+  const next = [0, 1, 2, 3].map((i) => trade(40 + i, wk(2029, 1, i), 1, 3));
+  assert.deepEqual(limit(wk(2029, 1, 3), [...five, early, ...next]), []);
+  const sixth = limit(wk(2029, 1, 4), [...five, early, ...next, trade(44, wk(2029, 1, 4), 1, 3)]);
+  assert.equal(sixth.length, 1);
+  assert.match(sixth[0].text, /6th trade of the 2029 season/);
+  // free agency in the same offseason is that same season
+  const opening = [cut(50, OFF28, { from: 2 }, 2), sign(50, OFF28, 3, 3)];
+  const later = [31, 32, 33, 34, 35].map((p, i) => trade(p, OFF28, 1, 3, 4 + i));
+  const r = limit(OFF28, [early, ...opening, ...later]);
+  assert.equal(r.length, 1);
+  assert.match(r[0].text, /6th trade of the 2029 season, with CCC \(sent Player No35\)/);
+});
+
+test("trades: a trade seen at the re-sign stage isn't a trade window finding", () => {
+  assert.deepEqual(audit(OFF28, [trade(10, OFF28, 1, 2)]).findings, []);
+});
+
+test("trades: a player traded for in the season just ended can be moved on after the Super Bowl", () => {
+  const MOVED = "Traded-for player moved on";
+  const got = trade(10, wk(2028, 1, 3), 2, 1);
+  for (const gone of [trade(10, OFF28, 1, 3, 1), cut(10, OFF28, {}, 1)]) assert.deepEqual(found(audit(OFF28, [got, gone]), MOVED), []);
+  // one traded for at the re-sign stage is the coming season's, through its regular season
+  const early = trade(10, OFF28, 2, 1);
+  const opening = [cut(50, OFF28, { from: 2 }, 1), sign(50, OFF28, 3, 2)];
+  assert.equal(found(audit(OFF28, [early, ...opening, cut(10, OFF28, {}, 5)]), MOVED).length, 1);
+  assert.equal(found(audit(W4, [early, trade(10, W4, 1, 3)]), MOVED).length, 1);
+});
+
 test("trades: no trading or cutting a player traded for that season", () => {
   const got = trade(10, W3, 2, 1);
   for (const gone of [trade(10, W4, 1, 3), cut(10, W4)]) {
@@ -236,6 +274,18 @@ test("trades: signing a traded-away player is only barred until offseason free a
   assert.equal(signs(OFF, freeAgency).length, 0);
   assert.equal(signs(wk(2030, 0, 0)).length, 0);
   assert.equal(found(audit(W4, [away, sign(10, W4, 3)]), BACK).length, 0);
+});
+
+test("trades: a player traded away at the re-sign stage can't be signed back that season", () => {
+  const early = trade(10, OFF, 1, 2);
+  const signs = (w: TxWeek, between: TxEvent[] = []) => found(audit(w, [early, ...between, sign(10, w, 1, 5)]), BACK);
+  assert.equal(signs(OFF).length, 1);
+  assert.equal(signs(OFF, freeAgency).length, 1);
+  assert.equal(signs(wk(2030, 1, 3)).length, 1); // cut mid-season
+  assert.equal(signs(wk(2030, 0, 0)).length, 1);
+  // until that season's offseason free agency
+  const next = wk(2030, 2, 0);
+  assert.equal(signs(next, [...freeAgency, cut(51, next, { from: 2 }, 1), sign(51, next, 3, 2)]).length, 0);
 });
 
 test("trades: at most three 1st-round picks in one draft, from the recorded pick trades", () => {
@@ -481,7 +531,7 @@ test("describeRules words the new rules from the settings, within Discord's fiel
   const players = describeRules(ncl, "players").join("\n");
   assert.match(players, /cap space at least .*from the first regular-season game until the offseason/);
   assert.match(players, /85\+ OVR or SS\/XF in the offseason and preseason; 80\+ OVR or SS\/XF through Week 10; anyone after Week 10/);
-  assert.match(players, /5 a season/);
+  assert.match(players, /from the start of free agency through Week 10; 5 a season/);
   assert.match(players, /at most 3 from Preseason Week 1 still on the roster after it/);
   assert.match(players, /No player name changes/);
   ncl.trades.seasonLimit.max = 7;
