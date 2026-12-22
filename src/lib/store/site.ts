@@ -15,10 +15,16 @@ import { announcePurchase, announceRefund, announceUse } from "./announce";
 import { buyItem, checkUseRequest, httpStatus, isRequestId, consumeItem, refundItem, NEEDS_ADMIN_TEXT, StoreUnavailable, type BuyDone, type Deps, type Fail, type RefundDone, type UseDone } from "./actions";
 import { refundViews, type RefundView } from "./refund";
 import { buyBlock, buyNeedsUses, limitRows, type LimitRow } from "./limits";
-import { heldOf, heldRows, storeItemFor, type HeldRow, type UbItem } from "./catalog";
+import { heldRows, storeItemFor, type HeldRow, type UbItem } from "./catalog";
 import { applyPending, cleanAdd, RATING_KEY, kindOfUse, type PendingUse, type PlayerInfo, type UseKind, type UseRequest } from "./eligibility";
-import { ITEMS, type GroupKey } from "./items";
+import { heldCounts } from "./plan";
 import { otaSeasonCap } from "./rules";
+import { catalogOrDefault, loadCatalog } from "./catalogDoc/db";
+import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
+import { RATING_NAMES } from "./catalogDoc/codes";
+import { attributesOf, CATALOG_UNREAD, forSale, itemLabel, listedItems } from "./catalogDoc/lookup";
+import { PLAYERS_MAX } from "./catalogDoc/parse";
+import type { Catalog } from "./catalogDoc/types";
 import { seasonOf, startDayEnd, type StoredPurchase, type StoredUse } from "./report";
 import { isMissingColumn, resolveDb, siteDb, siteLocksReady, siteRefundsReady, siteUsesReady } from "./siteDb";
 import { resolveReview, stillInProgress } from "./resolve";
@@ -74,7 +80,7 @@ export async function whoIsAsking(slug: string, known?: Setup | null): Promise<W
 
 // ---------- the page ----------
 
-export type CatalogRow = { key: string; label: string; group: GroupKey; price: number; /** Why it can't be bought right now. */ blocked?: string };
+export type CatalogRow = { key: string; label: string; group: string; price: number; /** Why it can't be bought right now. */ blocked?: string };
 export type HeldView = HeldRow & { label: string; kind: UseKind };
 /** One of the member's own uses, as the "Your uses" list shows it. */
 export type MyUse = { requestId: string; item: string; /** "Alex Example (QB)", one per player. */ players: string[]; usedAt: string; status: UseStatus; /** In the member's own words: "Waiting for an admin", "Applied", "Cancelled: reason". */ text: string };
@@ -87,6 +93,10 @@ export type StoreView = {
   held: HeldView[];
   limits: LimitRow[];
   catalog: CatalogRow[];
+  /** The league's catalog document: what the page's own checks and group headings go by. */
+  rules: Catalog;
+  /** The league's catalog couldn't be read: nothing is bought, used or refunded, and `rules` is the built-in one. */
+  rulesError?: string;
   /** The member's own team's players (ratings only when they hold an OTA). Ratings include uses still waiting for an admin. */
   roster: PlayerInfo[];
   buyReady: boolean;
@@ -120,6 +130,7 @@ export type StorePage = { state: "off" | "signin" | "notMember" | "nolink" } | {
 /** Rows marked needs_review, newest first (at most 100 of each kind). A read-only list until the admin queue exists. */
 export async function loadReview(setup: Setup, viewerDiscordId: string | null): Promise<ReviewRow[] | null> {
   const db = supabaseAdmin();
+  const catalog = await catalogOrDefault(setup.lg.id);
   const names = (setup.lg.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
   const purchases = (cols: string) => db.from("store_purchases").select(cols).eq("league_id", setup.lg.id).eq("needs_review", true).order("bought_at", { ascending: false }).limit(100);
   const [p0, u] = await Promise.all([
@@ -129,7 +140,7 @@ export async function loadReview(setup: Setup, viewerDiscordId: string | null): 
   // before migration 0020 there are no refund columns (and no refunds)
   const p = p0.error && isMissingColumn(p0.error) ? await purchases("message_id, discord_user_id, item_key, raw_name, bought_at, review_note") : p0;
   if (p.error || u.error) return null;
-  const label = (key: string, raw: string) => ITEMS.find((i) => i.key === key)?.label || raw;
+  const label = (key: string, raw: string) => itemLabel(catalog, key, raw);
   const who = (id: string) => names[id] || id;
   const request = (messageId: string) => messageId.replace(/^site:/, "");
   const now = new Date();
@@ -188,11 +199,15 @@ type MemberState = {
   blocked: boolean;
   needsAccess: boolean;
   problems: string[];
+  starts: string[];
+  /** The league's catalog; the built-in one when `catalogOk` is false, and then nothing can be bought, used or refunded. */
+  catalog: Catalog;
+  catalogOk: boolean;
 };
 
 async function readMember(setup: Setup, discordId: string): Promise<MemberState> {
   const ub = makeUbPort(setup.cfg), db = siteDb(setup.lg.id), now = new Date();
-  const [bal, inv, items, buys, uses, pend, usesCol, locksCol, stuck, sp, grants] = await Promise.all([
+  const [bal, inv, items, buys, uses, pend, usesCol, locksCol, stuck, sp, grants, loaded] = await Promise.all([
     settle(ub.balance(discordId)), settle(ub.inventory(discordId)), settle(ub.storeItems()),
     settle(db.purchases(discordId)), settle(db.uses(discordId)), settle(db.pending(discordId)), siteUsesReady(), siteLocksReady(),
     settle(db.blocked(discordId)), // not readable: not shown as blocked here; buying and using refuse on their own when it can't be read
@@ -200,7 +215,9 @@ async function readMember(setup: Setup, discordId: string): Promise<MemberState>
     siteRefundsReady().then((on) => (on ? settle(db.sitePurchases(discordId)) : null), () => null),
     // redeemed items that count toward the limits (never part of refunds: nothing was bought)
     settle(db.countedGrants?.(discordId) ?? Promise.resolve([])),
+    loadCatalog(setup.lg.id),
   ]);
+  const catalog = loaded.ok ? loaded.catalog : DEFAULT_CATALOG;
   const problems: string[] = [];
   let needsAccess = false;
   const note = (what: string, e: unknown) => {
@@ -211,14 +228,15 @@ async function readMember(setup: Setup, discordId: string): Promise<MemberState>
   if (!inv.ok) note("Couldn't read your items", inv.e);
   if (!items.ok) note("Couldn't read the store's items", items.e);
   for (const r of [buys, uses, grants]) if (!r.ok) problems.push((r.e as Error).message);
+  if (!loaded.ok) problems.push(loaded.error);
   if (needsAccess) problems.unshift(PERMISSION_TEXT);
-  const held = inv.ok ? heldRows(inv.v, items.ok ? items.v : undefined) : [];
+  const held = inv.ok ? heldRows(inv.v, items.ok ? items.v : undefined, catalog) : [];
   // a refund needs every read to have worked: what is held, what was bought in the new store, what was used
-  const refundsOn = Boolean(sp && sp.ok && inv.ok && items.ok && uses.ok && locksCol && !needsAccess);
+  const refundsOn = Boolean(sp && sp.ok && inv.ok && items.ok && uses.ok && locksCol && !needsAccess && loaded.ok);
   return {
     held,
     refundsOn,
-    refunds: refundsOn && sp && sp.ok && uses.ok ? refundViews(held, sp.v, uses.v) : [],
+    refunds: refundsOn && sp && sp.ok && uses.ok ? refundViews(held, sp.v, uses.v, catalog) : [],
     items: items.ok ? items.v : null,
     invOk: inv.ok,
     pending: pend.ok ? pend.v : [],
@@ -227,26 +245,31 @@ async function readMember(setup: Setup, discordId: string): Promise<MemberState>
     balance: bal.ok ? bal.v : null,
     season: seasonOf(now, setup.starts),
     now,
-    buyReady: buys.ok && uses.ok && locksCol && !needsAccess, // buying and using both need the lock table (migration 0019)
+    buyReady: buys.ok && uses.ok && locksCol && !needsAccess && loaded.ok, // buying and using both need the lock table (migration 0019)
     grantsOk: grants.ok,
-    useReady: uses.ok && grants.ok && pend.ok && usesCol && locksCol && inv.ok,
+    useReady: uses.ok && grants.ok && pend.ok && usesCol && locksCol && inv.ok && loaded.ok,
     blocked: stuck.ok && stuck.v,
     needsAccess, problems,
+    starts: setup.starts, catalog, catalogOk: loaded.ok,
   };
 }
 
-/** Every catalog item with why it can't be bought right now (the Store page's and /store buy's). */
-export function catalogFor(m: Pick<MemberState, "held" | "items" | "invOk" | "purchases" | "usesList" | "balance" | "buyReady" | "grantsOk" | "needsAccess" | "blocked">): CatalogRow[] {
+/** Every item on sale with why it can't be bought right now (the Store page's and /store buy's). Items added by an admin (held on the
+ *  site) can't be bought yet. */
+export function catalogFor(m: Pick<MemberState, "held" | "items" | "invOk" | "purchases" | "usesList" | "balance" | "buyReady" | "grantsOk" | "needsAccess" | "blocked">
+  & Partial<Pick<MemberState, "starts" | "now" | "catalog" | "catalogOk">>): CatalogRow[] {
   const { held, items, purchases, usesList, balance, buyReady, needsAccess } = m;
-  return ITEMS.map((it) => {
+  const catalog = m.catalog ?? DEFAULT_CATALOG, when = { starts: m.starts ?? [], now: m.now ?? new Date() };
+  return listedItems(catalog).filter((i) => forSale(i) && i.holding === "ub").map((it) => {
     let blocked: string | undefined;
     if (needsAccess) blocked = "Needs UnbelievaBoat inventory access";
     else if (m.blocked) blocked = "A previous request needs an admin";
-    else if (!buyReady || (!m.grantsOk && buyNeedsUses(it.key))) blocked = "Not available right now";
-    else if (items && m.invOk && !storeItemFor(it.key, items)) blocked = "Not in UnbelievaBoat's store yet";
+    else if (m.catalogOk === false) blocked = CATALOG_UNREAD;
+    else if (!buyReady || (!m.grantsOk && buyNeedsUses(it.key, catalog))) blocked = "Not available right now";
+    else if (items && m.invOk && !storeItemFor(it.key, items, catalog)) blocked = "Not in UnbelievaBoat's store yet";
     else if (!items || !m.invOk) blocked = "Not available right now";
     else {
-      blocked = buyBlock(it.key, purchases, usesList, heldOf(it.key, held)) ?? undefined;
+      blocked = buyBlock(it.key, purchases, usesList, heldCounts(held), catalog, when) ?? undefined;
       if (!blocked && balance != null && balance < it.price) blocked = "Not enough Tickets";
     }
     return { key: it.key, label: it.label, group: it.group, price: it.price, ...(blocked ? { blocked } : {}) };
@@ -258,14 +281,14 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
   if (!who.ok) return { state: who.state };
   const { setup, discordId } = who;
   const m = await readMember(setup, discordId);
-  const { held, pending, usesList, balance, season, now, buyReady, useReady, needsAccess } = m;
+  const { held, pending, usesList, balance, season, now, buyReady, useReady, needsAccess, catalog: rules } = m;
 
   const catalog = catalogFor(m);
 
-  const wantsRatings = held.some((h) => kindOfUse(h.key) === "ota");
+  const wantsRatings = held.some((h) => kindOfUse(h.key, rules) === "ota");
   const roster = await ownRoster(slug, wantsRatings);
   const myUses: MyUse[] = (await loadMemberUses(setup.lg.id, discordId)).map((r) => {
-    const v = viewOf(r);
+    const v = viewOf(r, { catalog: rules });
     return { requestId: v.requestId, item: v.item, players: v.players.map((p) => `${p.name} (${p.position})`), usedAt: v.usedAt, status: v.status, text: memberStatus(v) };
   });
   const review = await isCommissioner(setup.lg.id, who.userId).catch(() => false) ? await loadReview(setup, discordId).catch(() => null) : undefined;
@@ -274,13 +297,16 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
     ...(review !== undefined ? { review } : {}),
     view: {
       season, field: setup.cfg.field, balance, team: roster.team ? { abbr: roster.team.abbr, name: roster.team.name } : null,
-      held: held.map((h) => ({ ...h, label: ITEMS.find((i) => i.key === h.key)?.label || h.name, kind: kindOfUse(h.key) })),
-      limits: limitRows(setup.starts, now, usesList).rows,
-      catalog, roster: roster.players.map((p) => applyPending(p, pending)),
+      held: held.map((h) => heldView(h, rules)),
+      limits: limitRows(setup.starts, now, usesList, rules, m.purchases).rows,
+      catalog, rules, ...(m.catalogOk ? {} : { rulesError: CATALOG_UNREAD }), roster: roster.players.map((p) => applyPending(p, pending, rules)),
       buyReady, useReady, refundsOn: m.refundsOn, refunds: m.refunds, myUses, blocked: m.blocked, startDay: season >= 2 && now.getTime() < startDayEnd(setup.starts[season - 1]), needsAccess, problems: m.problems,
     },
   };
 }
+
+/** A held item with the league's name for it and the kind of form it takes. */
+const heldView = (h: HeldRow, catalog: Catalog): HeldView => ({ ...h, label: itemLabel(catalog, h.key, h.name), kind: kindOfUse(h.key, catalog) });
 
 // ---------- the archetype calculator's side (phase 3) ----------
 
@@ -296,6 +322,10 @@ export type CalcMine = {
   ubIds: Record<string, string>;
   /** The player as the store sees him: OTA ratings by attribute code, waiting uses applied. */
   player: PlayerInfo;
+  /** The league's catalog: what the planner goes by. */
+  catalog: Catalog;
+  /** The league's catalog couldn't be read: nothing can be bought or used. */
+  catalogError?: string;
   /** The rest of the member's own team, the same way (for sharing an OTA's leftover points with a second player). */
   teammates: PlayerInfo[];
   limits: LimitRow[];
@@ -312,15 +342,21 @@ export type CalcMine = {
  * starts) and whether the signed-in member can act on this player. `canAct`: the player is on their team, so the panel asks for
  * their items and Tickets (`/store/calc`) once Store rules is ticked. `note`: why there is nothing to do for this player.
  */
-export type CalcStore = { season: number; cap: number; note?: string; canAct?: boolean; /** The signed-in user (their own id, for keying what the page caches per person). */ viewer?: string } | null;
+export type CalcStore = { season: number; cap: number; /** The rating codes no points item of this league raises. */ locked?: string[]; note?: string; canAct?: boolean; /** The signed-in user (their own id, for keying what the page caches per person). */ viewer?: string } | null;
 export type CalcMineReply = { ok: true; season: number; cap: number; mine: CalcMine } | { ok: false; error: string };
 
 type Gate = { ok: true; setup: Setup; who: Extract<Who, { ok: true }>; season: number; cap: number } | { ok: false; season: number; cap: number; note: string };
 
+/** The ratings the store's points items can't raise (what "Store rules" locks in the calculator). */
+const lockedCodes = (catalog: Catalog): string[] => {
+  const raisable = new Set(listedItems(catalog).flatMap((i) => (i.holding === "ub" && i.effect.kind === "points" ? attributesOf(i.effect, catalog) : [])));
+  return Object.keys(RATING_NAMES).filter((c) => !raisable.has(c));
+};
+
 /** Can the signed-in member act on `p` from the calculator? No UnbelievaBoat call. */
-async function calcGate(slug: string, setup: Setup, p: Player): Promise<Gate> {
+async function calcGate(slug: string, setup: Setup, p: Player, catalog: Catalog): Promise<Gate> {
   const season = seasonOf(new Date(), setup.starts);
-  const base = { season, cap: season >= 1 ? otaSeasonCap(season) : DEFAULT_STORE_CAP };
+  const base = { season, cap: season >= 1 ? otaSeasonCap(season, catalog) : DEFAULT_STORE_CAP };
   if (season < 1) return { ok: false, ...base, note: "No season has started yet, so nothing can be used from the store." };
   const who = await whoIsAsking(slug, setup);
   if (!who.ok) return { ok: false, ...base, note: who.state === "signin" ? "Sign in to turn a plan into store items." : who.error };
@@ -339,13 +375,14 @@ export async function loadCalcStore(slug: string, p: Player): Promise<CalcStore>
     return { season: 0, cap: DEFAULT_STORE_CAP, note: "Couldn't read this league's store settings just now, so the cap shown is the default 91, not the season's. Reload to try again." };
   }
   if (!setup) return null;
+  const catalog = await catalogOrDefault(setup.lg.id), locked = lockedCodes(catalog);
   try {
-    const g = await calcGate(slug, setup, p);
-    return g.ok ? { season: g.season, cap: g.cap, canAct: true, viewer: g.who.userId } : { season: g.season, cap: g.cap, note: g.note };
+    const g = await calcGate(slug, setup, p, catalog);
+    return g.ok ? { season: g.season, cap: g.cap, locked, canAct: true, viewer: g.who.userId } : { season: g.season, cap: g.cap, locked, note: g.note };
   } catch (e) {
     console.error("store: the archetype calculator's store check failed", e);
     const season = seasonOf(new Date(), setup.starts);
-    return { season, cap: season >= 1 ? otaSeasonCap(season) : DEFAULT_STORE_CAP, note: "Couldn't check your store access just now. Reload to try again." };
+    return { season, cap: season >= 1 ? otaSeasonCap(season, catalog) : DEFAULT_STORE_CAP, locked, note: "Couldn't check your store access just now. Reload to try again." };
   }
 }
 
@@ -358,22 +395,24 @@ export async function loadCalcMine(slug: string, playerId: number): Promise<Calc
     const d = await getLeagueData(slug);
     const p = d?.players.find((x) => x.id === playerId);
     if (!p) return fail(404, "That player isn't in the league data.");
-    const g = await calcGate(slug, setup, p);
+    const g = await calcGate(slug, setup, p, await catalogOrDefault(setup.lg.id));
     if (!g.ok) return fail(403, g.note);
     const [m, roster] = await Promise.all([readMember(setup, g.who.discordId), ownRoster(slug, true)]);
-    const relevant = (k: string) => kindOfUse(k) === "ota" || kindOfUse(k) === "dev";
+    const relevant = (k: string) => kindOfUse(k, m.catalog) === "ota" || kindOfUse(k, m.catalog) === "dev";
     const ubIds: Record<string, string> = {};
-    if (m.items) for (const it of ITEMS) { if (!relevant(it.key)) continue; const found = storeItemFor(it.key, m.items); if (found) ubIds[it.key] = found.id; }
+    // only what is on sale has a store id: the planner can't buy a hidden or deleted item
+    if (m.items) for (const it of listedItems(m.catalog)) { if (!forSale(it) || !relevant(it.key)) continue; const found = storeItemFor(it.key, m.items, m.catalog); if (found) ubIds[it.key] = found.id; }
     return {
       ok: true, status: 200, season: g.season, cap: g.cap,
       mine: {
         balance: m.balance,
         held: m.held.filter((h) => relevant(h.key)),
         ubIds,
-        player: applyPending(playerInfo(p, true), m.pending),
+        catalog: m.catalog, ...(m.catalogOk ? {} : { catalogError: CATALOG_UNREAD }),
+        player: applyPending(playerInfo(p, true), m.pending, m.catalog),
         // the member's own team only (calcGate checked p is on it): no ratings of anyone else's players leave the server
-        teammates: roster.players.filter((x) => x.id !== p.id && Object.keys(x.ratings).length > 0).map((x) => applyPending(x, m.pending)),
-        limits: limitRows(setup.starts, m.now, m.usesList).rows,
+        teammates: roster.players.filter((x) => x.id !== p.id && Object.keys(x.ratings).length > 0).map((x) => applyPending(x, m.pending, m.catalog)),
+        limits: limitRows(setup.starts, m.now, m.usesList, m.catalog, m.purchases).rows,
         startDay: m.season >= 2 && m.now.getTime() < startDayEnd(setup.starts[m.season - 1]),
         buyReady: m.buyReady && !m.blocked, useReady: m.useReady && !m.blocked, blocked: m.blocked, needsAccess: m.needsAccess, problems: m.problems,
       },
@@ -386,8 +425,10 @@ export async function loadCalcMine(slug: string, playerId: number): Promise<Calc
 
 // ---------- the routes' work ----------
 
-function depsFor(setup: Setup): Deps {
+/** `catalog` null: it couldn't be read, so buyItem, consumeItem and refundItem refuse (actions.ts). */
+function depsFor(setup: Setup, catalog: Catalog | null): Deps {
   return {
+    catalog,
     ub: makeUbPort(setup.cfg), db: siteDb(setup.lg.id), starts: setup.starts, now: () => new Date(),
     recorded: async (_kind, at) => {
       const { markStoreDirty } = await import("@/lib/discord/storeTracker"); // loaded only when something was recorded
@@ -413,21 +454,24 @@ const failReply = (f: Fail): ActionReply => ({ status: httpStatus(f.code), body:
 type Actor = { setup: Setup; discordId: string };
 
 /** Buys one item for the actor (the site's POST .../store/buy and /store buy both come here), then announces it. */
-async function buyFor(a: Actor, itemKey: string, requestId: string): Promise<ActionReply> {
-  const r: BuyDone | Fail = await buyItem(depsFor(a.setup), { discordId: a.discordId, itemKey, requestId });
+async function buyFor(a: Actor, itemKey: string, requestId: string, price: number): Promise<ActionReply> {
+  const loaded = await loadCatalog(a.setup.lg.id), catalog = loaded.ok ? loaded.catalog : null;
+  const r: BuyDone | Fail = await buyItem(depsFor(a.setup, catalog), { discordId: a.discordId, itemKey, requestId, expectPrice: price });
   if (!r.ok) return failReply(r);
   // after the Tickets and the item are confirmed: announcing can't change or fail the purchase (announce.ts never throws)
-  const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey, qty: 1, price: r.price, balance: r.balance, at: new Date().toISOString() };
+  const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey, qty: 1, price: r.price, balance: r.balance, at: new Date().toISOString(), ...(catalog ? { catalog } : {}) };
   afterResponse(() => announcePurchase(notice));
   return { status: 200, body: { ok: true, item: r.item, price: r.price, balance: r.balance ?? null } };
 }
 
-/** POST .../store/buy  { itemKey, requestId } */
-export async function siteBuy(slug: string, input: { itemKey?: unknown; requestId?: unknown }): Promise<ActionReply> {
+/** POST .../store/buy  { itemKey, requestId, price }: `price` is the Tickets the member was shown; another price now charges nothing. */
+export async function siteBuy(slug: string, input: { itemKey?: unknown; requestId?: unknown; price?: unknown }): Promise<ActionReply> {
   const who = await whoIsAsking(slug);
   if (!who.ok) return { status: who.status, body: { ok: false, error: who.error } };
   if (typeof input.itemKey !== "string" || !isRequestId(input.requestId)) return { status: 400, body: { ok: false, error: "That request wasn't understood." } };
-  return buyFor(who, input.itemKey, input.requestId);
+  // a page opened before the price was sent along
+  if (typeof input.price !== "number" || !Number.isInteger(input.price) || input.price < 0) return { status: 400, body: { ok: false, error: "Reload the page and try again." } };
+  return buyFor(who, input.itemKey, input.requestId, input.price);
 }
 
 /** Reads the use form's fields (the site's JSON, or what /store use builds): an error text, or the checked fields. */
@@ -435,7 +479,8 @@ function parseUse(input: Record<string, unknown>): { error: string } | { ubItemI
   const bad = (error: string) => ({ error });
   if (typeof input.ubItemId !== "string" || !input.ubItemId || input.ubItemId.length > 40 || !isRequestId(input.requestId)) return bad("That request wasn't understood.");
   const playersIn = Array.isArray(input.players) ? input.players : null;
-  if (!playersIn || playersIn.length > 4) return bad("Pick the player (or players) first.");
+  // the bound only; the item's own number of players is checked with the use (rules.ts checkOtaUse)
+  if (!playersIn || playersIn.length > PLAYERS_MAX) return bad("Pick the player (or players) first.");
   const players: UseRequest["players"] = [];
   for (const p of playersIn as Record<string, unknown>[]) {
     const id = Number(p?.id);
@@ -462,13 +507,14 @@ async function consumeFor(a: Actor, input: Record<string, unknown>, roster: { te
   // the players' ratings as the last sync has them, kept with the use: after an admin applies it, the next sync is compared with this (verify.ts)
   const league = await getLeagueData(a.setup.lg.slug).catch(() => null);
   const before = league ? snapshotOf(league.players, parsed.players.map((p) => String(p.id)), "use") : null;
-  const r: UseDone | Fail = await consumeItem(depsFor(a.setup), {
+  const loaded = await loadCatalog(a.setup.lg.id), catalog = loaded.ok ? loaded.catalog : null;
+  const r: UseDone | Fail = await consumeItem(depsFor(a.setup, catalog), {
     discordId: a.discordId, ubItemId: parsed.ubItemId, requestId: parsed.requestId, players: parsed.players, choice: parsed.choice, note: parsed.note,
     roster: new Map(roster.players.map((p) => [p.id, p] as const)),
     team: roster.team.abbr, before,
   });
   if (!r.ok) return failReply(r);
-  const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey: r.key, team: roster.team.abbr, details: r.details, at: new Date().toISOString() };
+  const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey: r.key, team: roster.team.abbr, details: r.details, at: new Date().toISOString(), ...(catalog ? { catalog } : {}) };
   afterResponse(() => announceUse(notice));
   // the admins' queue: the use is posted with Applied / Cancel buttons (after the response: it can't fail or delay the use)
   afterResponse(async () => { const { postQueueUse } = await import("@/lib/discord/storeQueue"); await postQueueUse(a.setup.lg.id, `site:${parsed.requestId}`); });
@@ -484,10 +530,11 @@ export const REFUNDS_OFF = "Refunds aren't switched on yet. An admin has to fini
 async function refundFor(a: Actor, itemKey: string, requestId: string, amount: number): Promise<ActionReply> {
   // before migration 0020 nothing is claimed, taken or credited
   if (!(await siteRefundsReady().catch(() => false))) return { status: 503, body: { ok: false, code: "unavailable", error: REFUNDS_OFF } };
-  const r: RefundDone | Fail = await refundItem(depsFor(a.setup), { discordId: a.discordId, itemKey, requestId, expectAmount: amount });
+  const loaded = await loadCatalog(a.setup.lg.id), catalog = loaded.ok ? loaded.catalog : null;
+  const r: RefundDone | Fail = await refundItem(depsFor(a.setup, catalog), { discordId: a.discordId, itemKey, requestId, expectAmount: amount });
   if (!r.ok) return failReply(r);
   // after the item is taken and the Tickets are confirmed: announcing can't change or fail the refund (announce.ts never throws)
-  const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey, price: r.price, at: new Date().toISOString() };
+  const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey, price: r.price, at: new Date().toISOString(), ...(catalog ? { catalog } : {}) };
   afterResponse(() => announceRefund(notice));
   return { status: 200, body: { ok: true, item: r.item, price: r.price, balance: r.balance ?? null } };
 }
@@ -557,10 +604,18 @@ export async function discordSnapshot(who: DiscordWho): Promise<DiscordSnapshot>
   const m = await readMember(who.setup, who.discordId);
   return {
     season: m.season, balance: m.balance,
-    held: m.held.map((h) => ({ ...h, label: ITEMS.find((i) => i.key === h.key)?.label || h.name, kind: kindOfUse(h.key) })),
-    limits: limitRows(who.setup.starts, m.now, m.usesList).rows, catalog: catalogFor(m),
+    held: m.held.map((h) => heldView(h, m.catalog)),
+    limits: limitRows(who.setup.starts, m.now, m.usesList, m.catalog, m.purchases).rows, catalog: catalogFor(m),
     blocked: m.blocked, needsAccess: m.needsAccess, buyReady: m.buyReady && !m.blocked, useReady: m.useReady && !m.blocked, problems: m.problems,
   };
+}
+
+/** The league's catalog for /store's words and item boxes; null: it couldn't be read (nothing is bought, used or refunded then). */
+export async function discordCatalog(slug: string): Promise<Catalog | null> {
+  const setup = await storeSetup(slug).catch(() => null);
+  if (!setup) return DEFAULT_CATALOG; // no store: the reply that follows says so
+  const loaded = await loadCatalog(setup.lg.id);
+  return loaded.ok ? loaded.catalog : null;
 }
 
 /** What the member holds that can go on a player (for the item box of /store use). null: it couldn't be read. */
@@ -569,8 +624,8 @@ export async function discordHeld(slug: string, discordId: string): Promise<Held
   if (!setup) return null;
   const ub = makeUbPort(setup.cfg);
   try {
-    const [inv, items] = await Promise.all([ub.inventory(discordId), ub.storeItems().catch(() => undefined)]);
-    return heldRows(inv, items).map((h) => ({ ...h, label: ITEMS.find((i) => i.key === h.key)?.label || h.name, kind: kindOfUse(h.key) }));
+    const [inv, items, catalog] = await Promise.all([ub.inventory(discordId), ub.storeItems().catch(() => undefined), catalogOrDefault(setup.lg.id)]);
+    return heldRows(inv, items, catalog).map((h) => heldView(h, catalog));
   } catch { return null; }
 }
 
@@ -583,19 +638,20 @@ export async function discordCheckUse(who: DiscordWho, u: Omit<DiscordUse, "requ
   const m = await readMember(who.setup, who.discordId);
   if (m.needsAccess) return PERMISSION_TEXT;
   if (m.blocked) return NEEDS_ADMIN_TEXT;
+  if (!m.catalogOk) return CATALOG_UNREAD;
   if (!m.useReady) return "Using items isn't available right now. Try again in a minute.";
   if (m.season < 1) return "No season has started yet, so nothing can be used.";
   const row = m.held.find((h) => h.key === u.itemKey);
   if (!row) return "You don't hold that item.";
-  if (!kindOfUse(row.key)) return `That item can't be used from here.`;
+  if (!kindOfUse(row.key, m.catalog)) return `That item can't be used from here.`;
   const roster = new Map(who.players.map((p) => [p.id, p] as const));
-  const c = checkUseRequest(who.setup.starts, m.now, row.key, m.season, m.usesList, m.pending, roster, { players: playersOf(u), choice: u.choice, note: u.note });
+  const c = checkUseRequest(who.setup.starts, m.now, row.key, m.season, m.usesList, m.pending, roster, { players: playersOf(u), choice: u.choice, note: u.note }, m.catalog);
   if (!c.ok) return c.error;
   // the players as they will be once the waiting uses are applied: what an OTA's "from -> to" starts from
-  return { players: playersOf(u).map((w) => roster.get(w.id)).filter((p): p is PlayerInfo => Boolean(p)).map((p) => applyPending(p, m.pending)) };
+  return { players: playersOf(u).map((w) => roster.get(w.id)).filter((p): p is PlayerInfo => Boolean(p)).map((p) => applyPending(p, m.pending, m.catalog)) };
 }
 
-export const discordBuy = (who: DiscordWho, itemKey: string, requestId: string): Promise<ActionReply> => buyFor(who, itemKey, requestId);
+export const discordBuy = (who: DiscordWho, itemKey: string, requestId: string, price: number): Promise<ActionReply> => buyFor(who, itemKey, requestId, price);
 export const discordRefund = (who: DiscordWho, itemKey: string, requestId: string, amount: number): Promise<ActionReply> => refundFor(who, itemKey, requestId, amount);
 
 /** What /store refund offers (and its item box): what the member can refund now, or why nothing can be. Read-only; Confirm checks again under the lock. */
@@ -604,11 +660,13 @@ export async function discordRefundables(slug: string, discordId: string): Promi
   const setup = await storeSetup(slug).catch(() => null);
   if (!setup) return { ok: false, error: "This league doesn't have a store yet." };
   if (!(await siteRefundsReady().catch(() => false))) return { ok: false, error: REFUNDS_OFF };
+  const loaded = await loadCatalog(setup.lg.id);
+  if (!loaded.ok) return { ok: false, error: loaded.error };
   const ub = makeUbPort(setup.cfg), db = siteDb(setup.lg.id);
   try {
     if (await db.blocked(discordId)) return { ok: false, error: NEEDS_ADMIN_TEXT };
     const [inv, items, purchases, uses] = await Promise.all([ub.inventory(discordId), ub.storeItems(), db.sitePurchases(discordId), db.uses(discordId)]);
-    return { ok: true, items: refundViews(heldRows(inv, items), purchases, uses) };
+    return { ok: true, items: refundViews(heldRows(inv, items, loaded.catalog), purchases, uses, loaded.catalog) };
   } catch (e) {
     return { ok: false, error: e instanceof StoreUnavailable ? e.message : `Couldn't read your items: ${ubMessage(e)}` };
   }

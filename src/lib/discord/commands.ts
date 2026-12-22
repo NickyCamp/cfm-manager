@@ -397,7 +397,7 @@ export const COMMANDS = [
       { type: SUB_COMMAND, name: "use", description: "Use an item you hold on a player of your team (OTAs too: say the ratings)", options: [
         { type: STRING, name: "item", description: "An item you hold", required: true, autocomplete: true },
         { type: STRING, name: "player", description: "A player on your team", required: true, autocomplete: true },
-        { type: STRING, name: "choice", description: "Only for the Steroid: what it does", required: false, choices: [{ name: "+1 Throw Power", value: "thp" }, { name: "+1 Speed, Acceleration, Agility, COD, Jumping", value: "athletic" }] },
+        { type: STRING, name: "choice", description: "Only for an item with more than one option (the Steroid): what it does", required: false, autocomplete: true },
         { type: STRING, name: "note", description: "Only for Rookie Name, Throwing Motion and Long Snapper: what you want done", required: false, max_length: 300 },
         { type: STRING, name: "ratings", description: "OTAs: the ratings and points for this player, like AWR+4 MCV+3", required: false, max_length: 120 },
         { type: STRING, name: "player2", description: "OTAs: a second player of your team to share the points with", required: false, autocomplete: true },
@@ -420,7 +420,7 @@ export const COMMANDS = [
         { type: STRING, name: "ratings", description: "OTAs: the ratings and points for this player, like AWR+4 MCV+3", required: false, max_length: 120 },
         { type: STRING, name: "player2", description: "OTAs: a second player of your team to share the points with", required: false, autocomplete: true },
         { type: STRING, name: "ratings2", description: "OTAs: the ratings and points for the second player, like ZCV+2", required: false, max_length: 120 },
-        { type: STRING, name: "choice", description: "Only for the Steroid: what it does", required: false, choices: [{ name: "+1 Throw Power", value: "thp" }, { name: "+1 Speed, Acceleration, Agility, COD, Jumping", value: "athletic" }] },
+        { type: STRING, name: "choice", description: "Only for an item with more than one option (the Steroid): what it does", required: false, autocomplete: true },
         { type: INTEGER, name: "mini", description: "Mini Steroid / Special Bulk: how many Mini Steroids", required: false, min_value: 0, max_value: 99 },
         { type: INTEGER, name: "bulk", description: "Mini Steroid / Special Bulk: how many Special Bulks", required: false, min_value: 0, max_value: 99 },
         { type: STRING, name: "note", description: "Custom items (and Rookie Name, Throwing Motion, Long Snapper): what you want done", required: false, max_length: 300 },

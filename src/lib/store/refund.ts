@@ -6,7 +6,9 @@
 // is conservative: min(what is held now, new-store purchases not refunded, minus every use of that item made since the first of those
 // purchases). Uses are counted against new-store purchases first, so when old and new items are mixed a member can never be given Tickets
 // for an old one. The old "Extra OTA" items are never counted as held: they are old items.
-import { ITEM_BY_KEY } from "./items";
+import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
+import { byKey, itemLabel } from "./catalogDoc/lookup";
+import type { Catalog } from "./catalogDoc/types";
 import type { HeldRow } from "./catalog";
 import type { StoredUse } from "./report";
 
@@ -65,11 +67,11 @@ export function refundableOf(itemKey: string, held: HeldRow[], purchases: SitePu
 }
 
 /** Everything the member can refund now: one row per catalog item with a refundable unit. */
-export function refundViews(held: HeldRow[], purchases: SitePurchase[], uses: StoredUse[]): RefundView[] {
+export function refundViews(held: HeldRow[], purchases: SitePurchase[], uses: StoredUse[], catalog: Catalog = DEFAULT_CATALOG): RefundView[] {
   const out: RefundView[] = [];
   for (const key of new Set(held.filter((h) => !h.carried).map((h) => h.key))) {
     const r = refundableOf(key, held, purchases, uses);
-    if (r.purchase) out.push({ key, label: ITEM_BY_KEY.get(key)?.label || key, count: r.count, price: r.purchase.amount });
+    if (r.purchase && byKey(catalog, key)?.refundable !== false) out.push({ key, label: itemLabel(catalog, key), count: r.count, price: r.purchase.amount });
   }
   return out;
 }

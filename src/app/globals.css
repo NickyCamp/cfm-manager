@@ -2270,3 +2270,70 @@ h1, h2:not(.player-name), .league-title h1, .brand, .league-nav a, .league-tools
 .admin-panel .rd-wide input { flex: 1; min-width: 0; max-width: 420px; }
 .rd-confirm { text-align: left; min-width: 220px; white-space: normal; }
 .rd-confirm p { margin: 0 0 6px; }
+
+/* The admin panel's Store tab (components/league/store/Catalog*.tsx). */
+.admin-panel .cat input:not([type="checkbox"]), .admin-panel .cat select { min-height: 48px; padding: 8px 10px; font: 400 1rem var(--text); max-width: 100%; }
+.admin-panel .cat input[type="text"], .admin-panel .cat textarea { width: 100%; min-width: 0; }
+.admin-panel .cat textarea { min-height: 96px; word-break: normal; }
+.admin-panel .cat input[type="number"] { width: 9em; }
+.admin-panel .cat input[type="checkbox"] { width: 20px; height: 20px; flex: none; accent-color: var(--field); }
+.admin-panel .cat [aria-invalid="true"] { border-color: var(--danger); }
+.cat .btn { padding: 0 14px; font-size: 0.95rem; }
+.cat .btn[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.cat .btn.cat-icon { min-width: 48px; padding: 0; font-size: 1.2rem; }
+.cat-panel h3 { margin: 0 0 6px; }
+.cat-panel h4 { margin: 18px 0 4px; font: 700 1.05rem var(--display); color: var(--ink-soft); }
+.cat-panel p { margin: 0 0 6px; }
+.cat-all { border: 0; margin: 0; padding: 0; min-width: 0; }
+.cat-list { list-style: none; margin: 0 0 10px; padding: 0; }
+.cat-entry { border-top: 1px solid var(--line); padding: 10px 0; }
+.cat-row { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.cat-main { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.cat-panel .cat-main p { margin: 0; }
+.cat-price { font-variant-numeric: tabular-nums; margin-left: 8px; }
+.cat-off { margin-left: 8px; padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius-chip); font-size: 0.8rem; color: var(--ink-soft); }
+.cat-bad .cat-name strong { color: var(--danger); }
+.cat-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.cat-tools .rd-check { margin: 0 4px 0 0; }
+.cat-edit { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px 16px; align-items: start; margin-top: 12px; }
+.cat-entry > .cat-edit { background: var(--night); border: 1px solid var(--line); border-radius: var(--radius-control); padding: 14px; }
+.cat-edit > .cat-err:empty { display: none; }
+.cat-edit > .cat-err, .cat-wide { grid-column: 1 / -1; }
+.cat-f { min-width: 0; }
+.cat-f > label { margin: 0 0 4px; }
+.cat-f > select { width: 100%; }
+.cat-panel .cat-f .hint { margin: 4px 0 0; }
+.cat-err { color: var(--danger); font-size: 0.9rem; }
+.cat-panel .cat-err p { margin: 4px 0 0; }
+.cat-set { border: 0; padding: 0; margin: 0; min-width: 0; }
+.cat-set > legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
+.cat-choice { border: 1px solid var(--line); border-radius: var(--radius-control); padding: 10px 12px 12px; margin-bottom: 12px; }
+.cat-choice > legend { padding: 0 6px; }
+.cat-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: 0 12px; margin-top: 6px; }
+.cat-picks .rd-check { margin: 0; font-weight: 400; }
+.cat-fold > summary { cursor: pointer; min-height: 48px; padding: 12px 0; }
+.cat-deleted { border-top: 1px solid var(--line); margin-top: 8px; }
+.cat-rating { display: grid; grid-template-columns: minmax(0, 320px) 5.5em 48px; gap: 8px; margin-bottom: 8px; }
+.admin-panel .cat .cat-rating input[type="number"], .cat-rating select { width: 100%; min-width: 0; }
+.cat-seasons { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: end; }
+.cat-season { margin: 0; }
+.admin-panel .cat .cat-season input { display: block; width: 6em; }
+.cat-seasons > .cat-tools, .cat-seasons > .hint { flex: 1 1 100%; }
+.cat-groupline { display: grid; grid-template-columns: minmax(0, 320px) max-content; gap: 8px; margin-bottom: 8px; }
+.cat-groupline .cat-err { grid-column: 1 / -1; }
+.cat-problems { scroll-margin-top: 80px; }
+.cat-problems ul { margin: 6px 0 0; padding-left: 18px; }
+.cat-bar { position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; padding: 10px 14px; margin-bottom: 12px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-panel); }
+.cat-bar p { margin: 0; }
+.cat-bar-text { flex: 1 1 200px; }
+.cat-bar-bad { color: var(--danger); }
+@media (max-width: 640px) {
+  .cat .cat-panel { padding: 18px 14px 14px; }
+  .cat-entry > .cat-edit { padding: 10px; }
+  .cat-row .cat-tools { gap: 6px; }
+  .cat-row .cat-tools .rd-check { flex: 1 0 100%; }
+  .cat .cat-row .btn:not(.cat-icon) { padding: 0 10px; }
+  /* the rating's name gets the whole line */
+  .cat-rating { grid-template-columns: minmax(0, 1fr) 48px; }
+  .cat-rating select { grid-column: 1 / -1; }
+}

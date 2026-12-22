@@ -12,6 +12,7 @@ import { dc, dcWithFiles } from "./rest";
 import { INFO_TITLES, renderStoreInfo } from "./storeInfoImage";
 import { buildStoreInfo, guideText, infoHashes, INFO_PARTS, partText, type GuideLinks, type InfoPart, type StoreInfo } from "@/lib/store/info";
 import { seasonOf } from "@/lib/store/report";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
 
 const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").replace(/\/$/, "");
 const RETRY_MS = 3_600_000;
@@ -35,8 +36,8 @@ export type InfoDeps = {
  * otherwise the cron would take the lock every 15 minutes for a guide that is never brought up to date. Saves through `save` after each
  * post and at the end. Returns the notes.
  */
-export async function syncGuideStep(st: InfoState, lg: League, now: Date, save: () => Promise<unknown>, deadline?: number, deps: InfoDeps = realInfoDeps): Promise<string[]> {
-  const r = await syncStoreInfo(st, lg, now, deps, { persist: save, deadline });
+export async function syncGuideStep(st: InfoState, lg: League, now: Date, save: () => Promise<unknown>, deadline?: number, deps: InfoDeps = realInfoDeps, catalog?: Catalog): Promise<string[]> {
+  const r = await syncStoreInfo(st, lg, now, deps, { persist: save, deadline, catalog });
   const notes = [...r.notes];
   if (r.changed) await save().catch((e) => { notes.push(`couldn't save the guide's state: ${(e as Error).message}`); });
   return notes;
@@ -52,17 +53,17 @@ export const realInfoDeps: InfoDeps = {
 };
 
 /** What the guide shows now: the data, where its text points, and one hash per post. No Discord call. */
-export function infoContext(st: InfoState, lg: League, now: Date, base = APP_URL) {
-  const info = buildStoreInfo(seasonOf(now, st.seasonStarts));
+export function infoContext(st: InfoState, lg: League, now: Date, base = APP_URL, catalog?: Catalog) {
+  const info = buildStoreInfo(seasonOf(now, st.seasonStarts), catalog);
   const links: GuideLinks = { base, slug: lg.slug, trackerId: st.trackerChannelId, purchasesId: st.purchasesChannelId };
   return { info, links, hashes: infoHashes(info, lg.name, links) };
 }
 
 /** Does the guide need drawing or editing? Only once /storetracker has made #store-guide; false while an earlier try is being waited out. */
-export function infoDue(st: InfoState, lg: League, now: Date, base = APP_URL): boolean {
+export function infoDue(st: InfoState, lg: League, now: Date, base = APP_URL, catalog?: Catalog): boolean {
   if (!st.infoChannelId) return false;
   if (st.infoRetryAt && now.getTime() < Date.parse(st.infoRetryAt)) return false;
-  const { hashes } = infoContext(st, lg, now, base);
+  const { hashes } = infoContext(st, lg, now, base, catalog);
   const ids = st.infoMessageIds || [], saved = st.infoHashes || [];
   return ids.length < INFO_PARTS.length || hashes.some((h, i) => saved[i] !== h);
 }
@@ -75,6 +76,8 @@ export type SyncOpts = {
   persist?: () => Promise<unknown>;
   /** Date.now() ms: no new post is started after it (the rest waits for the next run). */
   deadline?: number;
+  /** The league's catalog (the built-in one when left out). */
+  catalog?: Catalog;
 };
 
 /**
@@ -87,9 +90,9 @@ export async function syncStoreInfo(st: InfoState, lg: League, now: Date, deps: 
   const notes: string[] = [];
   let changed = false;
   try {
-    if (!infoDue(st, lg, now, deps.base)) return { notes, changed };
+    if (!infoDue(st, lg, now, deps.base, opts.catalog)) return { notes, changed };
     const channel = st.infoChannelId!;
-    const { info, links, hashes } = infoContext(st, lg, now, deps.base);
+    const { info, links, hashes } = infoContext(st, lg, now, deps.base, opts.catalog);
     const ids = [...(st.infoMessageIds || [])], saved = [...(st.infoHashes || [])];
     let reposting = false;
     const keep = async () => { st.infoMessageIds = [...ids]; st.infoHashes = [...saved]; changed = true; await opts.persist?.(); };
@@ -106,7 +109,7 @@ export async function syncStoreInfo(st: InfoState, lg: League, now: Date, deps: 
       if (Date.now() >= (opts.deadline ?? Infinity)) { outOfTime = true; break; }
       // the post: the picture with a short title, or (rules, or a picture that can't be drawn) the text
       let body: object, textBody: object, files: FileUpload[] | undefined, noPicture = false;
-      if (part === "rules") { body = textBody = { content: guideText(links), allowed_mentions: NO_PINGS }; }
+      if (part === "rules") { body = textBody = { content: guideText(links, info), allowed_mentions: NO_PINGS }; }
       else {
         const file = await deps.draw(part, info, lg.name).catch(() => undefined);
         textBody = { content: partText(part, info, links), allowed_mentions: NO_PINGS };

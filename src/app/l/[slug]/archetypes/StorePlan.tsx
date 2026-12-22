@@ -11,8 +11,9 @@ import { RATING_KEYS } from "@/lib/league/ratings";
 import { toast } from "@/components/league/Toaster";
 import { PlayerBlock, Problems, Sheet, addOf, fmt, newId, post, type Pick, type Reply } from "@/components/league/store/StoreClient";
 import { DEV_NAMES } from "@/lib/store/eligibility";
-import { heldCounts, increasesFromRatings, openRun, planDev, planOtas, runSignature, runSteps, splitLeftover, usableLeftover, type Run, type RunStep } from "@/lib/store/plan";
-import { OTA_ATTRIBUTES, OTA_RULES } from "@/lib/store/rules";
+import { heldCounts, increasesFromRatings, openRun, perRatingText, planDev, planOtas, runSignature, runSteps, splitLeftover, usableLeftover, type Run, type RunStep } from "@/lib/store/plan";
+import { OTA_MAX_PLAYERS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
+import { attributesOf, byKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import type { CalcMine, CalcMineReply, CalcStore } from "@/lib/store/site";
 import type { CalcPlayer } from "./ArchetypeTool";
 
@@ -79,16 +80,17 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   const [other, setOther] = useState<Pick | null>(null);
 
   const calc = useMemo(() => {
-    const { increases, lowered, covered } = increasesFromRatings({ keys: RATING_KEYS, target: ratings, original: p.ratings, current: mine.player.ratings, labels });
+    const catalog = mine.catalog;
+    const { increases, lowered, covered } = increasesFromRatings({ keys: RATING_KEYS, target: ratings, original: p.ratings, current: mine.player.ratings, labels, catalog });
     const held = heldCounts(mine.held);
-    const base = planOtas({ position: p.pos, ratings: mine.player.ratings, increases, season: store.season, held, limits: mine.limits });
+    const base = planOtas({ position: p.pos, ratings: mine.player.ratings, increases, season: store.season, held, limits: mine.limits, catalog });
     // the second player (a teammate with ratings), and what the leftover does with them; with no leftover the option isn't offered
     const second = other && other.id && base.leftover > 0 ? mine.teammates.find((t) => String(t.id) === other.id) : undefined;
-    const ota = second ? splitLeftover(base, mine.player, second, addOf(other!.rows), store.season) : base;
+    const ota = second ? splitLeftover(base, mine.player, second, addOf(other!.rows), store.season, catalog) : base;
     // the dev upgrades are judged against every limit holding them; on a season's first day the server may count one in the season before,
     // so planDev leaves the season limits to it
     const wantDev = dev > p.dev ? Math.max(dev, mine.player.dev) : null;
-    const devPlan = wantDev != null ? planDev({ player: mine.player, to: wantDev, held, limits: mine.limits, startDay: mine.startDay }) : null;
+    const devPlan = wantDev != null ? planDev({ player: mine.player, to: wantDev, held, limits: mine.limits, startDay: mine.startDay, catalog }) : null;
     const run = runSteps(ota.items, devPlan?.steps || [], mine.held, mine.ubIds);
     return { base, second, ota, devPlan, run, lowered, covered, devCovered: dev > p.dev && dev <= mine.player.dev };
   }, [ratings, p, mine, store.season, dev, labels, other]);
@@ -97,12 +99,13 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   const cost = ota.cost + (devPlan?.cost ?? 0);
   const buys = run.steps.filter((s) => s.buy);
   const blockers: string[] = [];
+  if (mine.catalogError) blockers.push(mine.catalogError);
   if (mine.blocked) blockers.push("A previous store request of yours needs an admin before you can buy or use again. Ask an admin to check the \"Needs an admin\" list on the admin Store page.");
   blockers.push(...ota.blockers, ...(devPlan?.blockers ?? []));
   for (const n of ota.notFromStore) blockers.push(`${n.attr} +${n.points}: ${n.reason}. Take it out of the plan to buy the rest.`);
   if (run.missing.length) blockers.push(`${run.missing.join(", ")} ${run.missing.length === 1 ? "isn't" : "aren't"} in UnbelievaBoat's store yet. Ask an admin to add ${run.missing.length === 1 ? "it" : "them"}.`);
-  if (!mine.blocked && run.steps.length && !mine.useReady) blockers.push("Using items from the site isn't switched on yet.");
-  if (!mine.blocked && buys.length && !mine.buyReady) blockers.push(mine.needsAccess ? "UnbelievaBoat hasn't given the app access to inventories yet, so nothing can be bought from here." : "Buying isn't available right now.");
+  if (!mine.blocked && !mine.catalogError && run.steps.length && !mine.useReady) blockers.push("Using items from the site isn't switched on yet.");
+  if (!mine.blocked && !mine.catalogError && buys.length && !mine.buyReady) blockers.push(mine.needsAccess ? "UnbelievaBoat hasn't given the app access to inventories yet, so nothing can be bought from here." : "Buying isn't available right now.");
   if (buys.length && mine.balance != null && mine.balance < cost) blockers.push(`You need ${fmt(cost - mine.balance)} more Tickets (this costs ${fmt(cost)}, you have ${fmt(mine.balance)}).`);
   if (buys.length && mine.balance == null) blockers.push("Couldn't read your Tickets, so a purchase can't be checked.");
 
@@ -113,16 +116,19 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   const running: Record<string, number> = { ...mine.player.ratings };
   const runningSecond: Record<string, number> = { ...(second?.ratings ?? {}) };
   const line = (r: Record<string, number>, add: Record<string, number>) =>
-    Object.entries(add).map(([a, n]) => { const from = r[a]; r[a] = (from ?? 0) + n; return `${OTA_ATTRIBUTES[a] || a} +${n}${typeof from === "number" ? ` (${from} → ${from + n})` : ""}`; }).join(", ");
+    Object.entries(add).map(([a, n]) => { const from = r[a]; r[a] = (from ?? 0) + n; return `${RATING_NAMES[a] || a} +${n}${typeof from === "number" ? ` (${from} → ${from + n})` : ""}`; }).join(", ");
   const otaLines = ota.items.map((it) => ({ it, text: line(running, it.add), textSecond: it.second ? line(runningSecond, it.second.add) : "" }));
 
   // the leftover on another player: how many of the points that player can take (an OL-OTA's only go to linemen), and how many are still free
-  const usable = second ? usableLeftover(base, second.pos) : base.leftover;
+  const catalog = mine.catalog;
+  const usable = second ? usableLeftover(base, second.pos, catalog) : base.leftover;
   const given = other ? other.rows.reduce((a, r) => a + (Number(r.pts) || 0), 0) : 0;
-  const limits = [...new Set(base.items.filter((it) => it.leftover > 0).map((it) => OTA_RULES[it.key].perAttribute))];
-  const limitText = limits.every((l) => l == null) ? "no limit per rating" : `at most ${limits.filter((l): l is number => l != null).sort((a, b) => a - b).map((l) => `+${l}`).join(" or ")} on one rating for each OTA${limits.includes(null) ? " (the XL ones have no limit)" : ""}`;
+  const spare = base.items.filter((it) => it.leftover > 0).flatMap((it) => { const rule = pointsEffect(catalog, it.key); return rule && Math.min(OTA_MAX_PLAYERS, rule.maxPlayers) > 1 ? [{ it, rule }] : []; });
+  const shareCodes = [...new Set(spare.flatMap((x) => attributesOf(x.rule, catalog)))];
+  const sharePoints = spare.length ? Math.max(...spare.map((x) => x.rule.points)) : undefined;
+  const limitText = perRatingText(spare.map((x) => ({ label: byKey(catalog, x.it.key)?.label ?? "", perAttribute: x.rule.perAttribute })));
 
-  const canShare = base.leftover > 0 && mine.teammates.length > 0 && !mine.blocked;
+  const canShare = spare.length > 0 && mine.teammates.length > 0 && !mine.blocked;
 
   const open = () => {
     // the same plan again after a finished run is a new run with new request ids; after an unfinished one it is the same run (a retry)
@@ -182,7 +188,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
                 {second && usable < base.leftover ? ` ${base.leftover - usable} of them are on an OL-OTA, which only offensive linemen can use.` : ""}{" "}
                 <strong className={given > usable ? "store-bad" : undefined}>{usable - given} left for {second ? second.name : "them"}.</strong>
               </p>
-              <PlayerBlock index={1} pick={other} choices={mine.teammates} player={second} ota cap={store.cap}
+              <PlayerBlock index={1} pick={other} choices={mine.teammates} player={second} ota cap={store.cap} attributes={shareCodes} max={sharePoints}
                 onChange={setOther} onRemove={() => setOther(null)} />
             </>
           )}
@@ -227,9 +233,11 @@ function RunDialog({ slug, playerId, name, steps, run, balance, onClose, onChang
   const buying = steps.filter((s, i) => s.buy && !run.bought.has(i));
   const toPay = buying.reduce((a, s) => a + s.price, 0);
   const stuck = stopped != null && (stopped.reply.needsAdmin || stopped.unsure);
+  // a price changed while this was open: the plan shows the old one, so it can only be closed (which loads the new one)
+  const repriced = stopped?.reply.code === "price_changed";
 
   // Tickets or items may have changed: ask for them again. (Closing is refused while a request is going through: Sheet's `locked`.)
-  const close = () => { if (run.bought.size || run.done.size || stuck) onChanged(); onClose(); };
+  const close = () => { if (run.bought.size || run.done.size || stuck || repriced) onChanged(); onClose(); };
 
   const stop = (i: number, reply: Reply) => {
     mark(i, "wait");
@@ -247,7 +255,7 @@ function RunDialog({ slug, playerId, name, steps, run, balance, onClose, onChang
       const s = steps[i], id = run.ids[i];
       if (s.buy && !run.bought.has(i)) {
         mark(i, "buying");
-        const r = await post(slug, "buy", { itemKey: s.key, requestId: id.buy });
+        const r = await post(slug, "buy", { itemKey: s.key, requestId: id.buy, price: s.price });
         if (!r.ok) return stop(i, r);
         run.bought.add(i);
       }
@@ -299,14 +307,14 @@ function RunDialog({ slug, playerId, name, steps, run, balance, onClose, onChang
           <Problems error={stopped.unsure ? UNSURE_TEXT : stopped.reply.error} errors={stopped.unsure ? [] : stopped.reply.errors} />
           <p className="small">
             Done so far: {doneNames.length ? doneNames.join(", ") : "nothing"}.{boughtOnly.length ? ` Bought but not used yet: ${boughtOnly.join(", ")} (it's in your items).` : ""} Not done: {todo.join(", ")}.
-            {stuck ? (stopped.unsure ? "" : " Stop here and give an admin the request id above.") : " Nothing is charged twice if you tap again."}
+            {stuck ? (stopped.unsure ? "" : " Stop here and give an admin the request id above.") : repriced ? " Close this to see the new price." : " Nothing is charged twice if you tap again."}
           </p>
         </>
       )}
       <p className="muted small">This can&apos;t be undone from the site.</p>
       <div className="store-actions">
-        {!finished && !stuck && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Working…" : stopped ? "Try the rest again" : toPay ? `Buy and use (${fmt(toPay)} Tickets)` : "Use"}</button>}
-        <button type="button" className={finished || stuck ? "btn btn-primary" : "btn btn-quiet"} disabled={busy} onClick={close}>{finished || stuck ? "Close" : "Cancel"}</button>
+        {!finished && !stuck && !repriced && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Working…" : stopped ? "Try the rest again" : toPay ? `Buy and use (${fmt(toPay)} Tickets)` : "Use"}</button>}
+        <button type="button" className={finished || stuck || repriced ? "btn btn-primary" : "btn btn-quiet"} disabled={busy} onClick={close}>{finished || stuck || repriced ? "Close" : "Cancel"}</button>
       </div>
     </Sheet>
   );

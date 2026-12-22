@@ -5,9 +5,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
-import { checkUse, eligiblePlayers, DEV_NAMES, NOTE_MAX, STEROID_CHOICES, kindOfUse, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
-import { GROUPS } from "@/lib/store/items";
-import { OTA_ATTRIBUTES, OTA_MAX_PLAYERS, OTA_RULES, isOtaKey, otaSeasonCap } from "@/lib/store/rules";
+import { checkUse, eligiblePlayers, DEV_NAMES, NOTE_MAX, kindOfUse, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
+import { MAX_RATING, OTA_MAX_PLAYERS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
+import { attributesOf, byKey, chosen, fixedEffect, pointsEffect } from "@/lib/store/catalogDoc/lookup";
+import { otaSeasonCap } from "@/lib/store/rules";
 import type { CatalogRow, HeldView, StoreView } from "@/lib/store/site";
 import type { RefundView } from "@/lib/store/refund";
 
@@ -30,12 +31,14 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
   const done = (text: string) => { setDlg(null); toast(text); router.refresh(); };
   const stuckClose = () => { setDlg(null); router.refresh(); }; // the balance or items may have changed
 
-  const limitFor = (key: string) => view.limits.find((l) => l.keys.includes(key));
-  const full = (key: string) => { const l = limitFor(key); return Boolean(l && l.used >= l.limit && !view.startDay); };
+  // a limit on what is bought never stops a use; on a season's first day the server may still count it in the season before
+  const carried = view.startDay && view.rules.startDayCarryback;
+  const full = (key: string) => !carried && view.limits.some((l) => l.counts !== "purchases" && l.keys.includes(key) && l.used >= l.limit);
+  const bought = view.limits.some((l) => l.counts === "purchases");
   const canUse = view.useReady && Boolean(view.team) && !view.blocked;
   // a Refund button goes on the first row of an item that isn't a carried-over one (an old Extra OTA row is never refundable)
   const refundOf = (h: HeldView) => (view.refundsOn && !h.carried && view.held.find((x) => x.key === h.key && !x.carried)?.itemId === h.itemId ? view.refunds.find((r) => r.key === h.key) : undefined);
-  const why = view.blocked ? "A previous request of yours needs an admin." : !view.useReady ? "Using items from the site isn't switched on yet." : !view.team ? "You don't run a team in this league, so there's no one to use an item on." : "";
+  const why = view.blocked ? "A previous request of yours needs an admin." : view.rulesError ? view.rulesError : !view.useReady ? "Using items from the site isn't switched on yet." : !view.team ? "You don't run a team in this league, so there's no one to use an item on." : "";
 
   return (
     <>
@@ -94,19 +97,22 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
             <thead><tr><th>Limit</th><th className="num">Used</th><th className="num">Left</th></tr></thead>
             <tbody>
               {view.limits.map((l) => (
-                <tr key={l.label}>
+                <tr key={`${l.label}|${l.keys.join()}|${l.counts ?? "uses"}`}>
                   <td>{l.label}</td>
-                  <td className="num">{l.used} of {l.limit}</td>
+                  <td className="num">{l.used} of {l.limit}{l.counts === "purchases" ? " bought" : ""}</td>
                   <td className="num">{Math.max(0, l.limit - l.used)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
-        <p className="muted small store-note">Limits are judged on what you use, so you can buy ahead and hold. Anything used on a season&apos;s first day counts for the season before while it has room.</p>
+        <p className="muted small store-note">
+          {bought ? "Limits are judged on what you use, except the ones marked bought." : "Limits are judged on what you use, so you can buy ahead and hold."}
+          {view.rules.startDayCarryback ? " Anything used on a season's first day counts for the season before while it has room." : ""}
+        </p>
       </section>
 
-      {GROUPS.map((g) => {
+      {view.rules.groups.map((g) => {
         const rows = view.catalog.filter((c) => c.group === g.key);
         if (!rows.length) return null;
         return (
@@ -165,9 +171,10 @@ function BuyDialog({ slug, item, balance, onClose, onStuckClose, onDone }: { slu
   const [stuck, setStuck] = useState(false); // an admin must look at this one: it can't be sent again
   const go = async () => {
     setBusy(true); setErr("");
-    const r = await post(slug, "buy", { itemKey: item.key, requestId });
+    const r = await post(slug, "buy", { itemKey: item.key, requestId, price: item.price });
     if (r.ok) return onDone(`Bought ${item.label} for ${fmt(item.price)} Tickets`);
-    setBusy(false); setErr(r.error); setStuck(r.needsAdmin);
+    // after a price change this dialog shows the old price: only Close is left, which loads the new one
+    setBusy(false); setErr(r.error); setStuck(r.needsAdmin || r.code === "price_changed");
   };
   return (
     <Sheet title={`Buy ${item.label}`} locked={busy} onClose={() => { if (stuck) onStuckClose(); else onClose(); }}>
@@ -217,11 +224,18 @@ export type Pick = { id: string; rows: Row[] };
 
 function UseDialog({ slug, held, view, onClose, onStuckClose, onDone }: { slug: string; held: HeldView; view: StoreView; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
   const [requestId] = useState(newId);
-  const kind = kindOfUse(held.key);
-  const ota = isOtaKey(held.key) ? OTA_RULES[held.key] : null;
+  const rules = view.rules;
+  const kind = kindOfUse(held.key, rules);
+  const ota = pointsEffect(rules, held.key);
+  const fixed = fixedEffect(rules, held.key), pickOne = fixed && fixed.choices.length > 1 ? fixed.choices : null;
+  const effect = byKey(rules, held.key)?.effect;
+  const ask = effect?.kind === "manual" && !byKey(rules, held.key)?.builtin ? effect.text : "";
+  const attributes = ota ? attributesOf(ota, rules) : [];
+  const maxPlayers = ota ? Math.min(OTA_MAX_PLAYERS, ota.maxPlayers) : 1;
+  const cap = ota && !ota.seasonCap ? MAX_RATING : otaSeasonCap(view.season, rules);
   const roster = view.roster;
   const byId = useMemo(() => new Map(roster.map((p) => [p.id, p] as const)), [roster]);
-  const choices = useMemo(() => eligiblePlayers(held.key, roster), [held.key, roster]);
+  const choices = useMemo(() => eligiblePlayers(held.key, roster, rules), [held.key, roster, rules]);
   const [picks, setPicks] = useState<Pick[]>([{ id: "", rows: [] }]);
   const [choice, setChoice] = useState("");
   const [note, setNote] = useState("");
@@ -233,10 +247,10 @@ function UseDialog({ slug, held, view, onClose, onStuckClose, onDone }: { slug: 
 
   const request = {
     players: picks.filter((p) => p.id).map((p) => ({ id: Number(p.id), ...(ota ? { add: addOf(p.rows) } : {}) })),
-    ...(kind === "physical" && held.key === "steroid" ? { choice } : {}),
+    ...(pickOne ? { choice } : {}),
     ...(kind === "custom" ? { note } : {}),
   };
-  const check = checkUse(held.key, view.season, request, byId);
+  const check = checkUse(held.key, view.season, request, byId, {}, rules);
   const used = picks.reduce((a, p) => a + p.rows.reduce((b, r) => b + (Number(r.pts) || 0), 0), 0);
   const set = (fn: () => void) => { setTouched(true); setErr({ error: "", errors: [] }); fn(); };
 
@@ -258,24 +272,25 @@ function UseDialog({ slug, held, view, onClose, onStuckClose, onDone }: { slug: 
         <>
           {ota && (
             <p className="muted small">
-              {ota.points} points to spend on {OTA_MAX_PLAYERS === 2 ? "one or two players" : "players"}{ota.perAttribute ? `, at most +${ota.perAttribute} on one attribute` : ", as many as you like on one attribute"}.
-              Nothing goes above season {view.season}&apos;s cap of {otaSeasonCap(view.season)}. <strong>{ota.points - used} left.</strong>
+              {ota.points} points to spend on {maxPlayers === 2 ? "one or two players" : "one player"}{ota.perAttribute ? `, at most +${ota.perAttribute} on one attribute` : ", as many as you like on one attribute"}.
+              {ota.seasonCap ? ` Nothing goes above season ${view.season}'s cap of ${cap}.` : ` No season cap: ratings stop at ${MAX_RATING}.`} <strong>{ota.points - used} left.</strong>
             </p>
           )}
           {picks.map((p, i) => (
-            <PlayerBlock key={i} index={i} pick={p} choices={choices} player={byId.get(Number(p.id))} ota={Boolean(ota)} cap={otaSeasonCap(view.season)}
+            <PlayerBlock key={i} index={i} pick={p} choices={choices} player={byId.get(Number(p.id))} ota={Boolean(ota)} cap={cap} attributes={attributes} max={ota?.points}
               onChange={(next) => set(() => setPicks(picks.map((x, j) => (j === i ? next : x))))}
               onRemove={picks.length > 1 ? () => set(() => setPicks(picks.filter((_, j) => j !== i))) : undefined} />
           ))}
-          {ota && picks.length < OTA_MAX_PLAYERS && <button type="button" className="btn-link" onClick={() => set(() => setPicks([...picks, { id: "", rows: [] }]))}>Split with a second player</button>}
-          {kind === "physical" && held.key === "steroid" && (
+          {ota && picks.length < maxPlayers && <button type="button" className="btn-link" onClick={() => set(() => setPicks([...picks, { id: "", rows: [] }]))}>Split with a second player</button>}
+          {pickOne && (
             <fieldset className="store-choice">
               <legend>What should it do?</legend>
-              {Object.entries(STEROID_CHOICES).map(([k, text]) => (
-                <label key={k}><input type="radio" name="steroid" checked={choice === k} onChange={() => set(() => setChoice(k))} /> {text}</label>
+              {pickOne.map((c) => (
+                <label key={c.key}><input type="radio" name="store-choice" checked={choice === c.key} onChange={() => set(() => setChoice(c.key))} /> {c.label}</label>
               ))}
             </fieldset>
           )}
+          {ask && <p className="muted small">{ask}</p>}
           {kind === "custom" && (
             <div className="field">
               <label htmlFor="store-note">What should the admin do?</label>
@@ -313,8 +328,8 @@ export function addOf(rows: Row[]): Record<string, number> {
 }
 
 /** One player of an OTA: the picker, and a row per rating with its points (also used by the archetype calculator, for the leftover). */
-export function PlayerBlock({ index, pick, choices, player, ota, cap, onChange, onRemove }: {
-  index: number; pick: Pick; choices: PlayerInfo[]; player?: PlayerInfo; ota: boolean; cap: number; onChange: (p: Pick) => void; onRemove?: () => void;
+export function PlayerBlock({ index, pick, choices, player, ota, cap, attributes = [], max, onChange, onRemove }: {
+  index: number; pick: Pick; choices: PlayerInfo[]; player?: PlayerInfo; ota: boolean; cap: number; /** The rating codes the item can raise. */ attributes?: readonly string[]; /** The item's points. */ max?: number; onChange: (p: Pick) => void; onRemove?: () => void;
 }) {
   const hasRatings = Boolean(player && Object.keys(player.ratings).length);
   return (
@@ -337,9 +352,9 @@ export function PlayerBlock({ index, pick, choices, player, ota, cap, onChange, 
               <div key={i} className="store-row store-attr">
                 <select aria-label="Attribute" value={r.attr} onChange={(e) => onChange({ ...pick, rows: pick.rows.map((x, j) => (j === i ? { ...x, attr: e.target.value } : x)) })}>
                   <option value="">Attribute…</option>
-                  {Object.entries(OTA_ATTRIBUTES).filter(([code]) => player.ratings[code] != null).map(([code, label]) => <option key={code} value={code}>{code} · {label} ({player.ratings[code]})</option>)}
+                  {attributes.filter((code) => player.ratings[code] != null).map((code) => <option key={code} value={code}>{code} · {RATING_NAMES[code]} ({player.ratings[code]})</option>)}
                 </select>
-                <input aria-label="Points" type="number" inputMode="numeric" min={1} max={12} value={r.pts} placeholder="+" onChange={(e) => onChange({ ...pick, rows: pick.rows.map((x, j) => (j === i ? { ...x, pts: e.target.value } : x)) })} />
+                <input aria-label="Points" type="number" inputMode="numeric" min={1} max={max} value={r.pts} placeholder="+" onChange={(e) => onChange({ ...pick, rows: pick.rows.map((x, j) => (j === i ? { ...x, pts: e.target.value } : x)) })} />
                 <span className={`small ${typeof now === "number" && now + pts > cap ? "store-bad" : "muted"}`}>{typeof now === "number" && pts ? `${now} → ${now + pts}` : ""}</span>
                 <button type="button" className="btn-link" onClick={() => onChange({ ...pick, rows: pick.rows.filter((_, j) => j !== i) })}>Remove</button>
               </div>
@@ -353,6 +368,9 @@ export function PlayerBlock({ index, pick, choices, player, ota, cap, onChange, 
   );
 }
 
+/** The words of the choice a use picked, when its item had more than one. */
+export const choiceLine = (details: UseDetails): string => (details.effect?.kind === "fixed" && details.effect.choices.length > 1 ? chosen(details.effect, details.choice)?.label ?? "" : "");
+
 function Effect({ details }: { details: UseDetails }) {
   return (
     <ul className="store-effect">
@@ -360,7 +378,7 @@ function Effect({ details }: { details: UseDetails }) {
         const add = details.add?.[p.id];
         return <li key={p.id}><strong>{p.name}</strong> ({p.position}){add ? `: ${Object.entries(add).map(([a, n]) => `+${n} ${a}`).join(", ")}` : ""}</li>;
       })}
-      {details.choice && <li>{STEROID_CHOICES[details.choice]}</li>}
+      {choiceLine(details) && <li>{choiceLine(details)}</li>}
       {details.note && <li>Note: {details.note}</li>}
     </ul>
   );

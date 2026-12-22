@@ -16,8 +16,11 @@
 // The rule for every money or inventory step: when the outcome is unknown (a timeout, a server error, a follow-up read that fails or
 // doesn't match), nothing is refunded, retried or removed. The row is kept and flagged for an admin (needs_review), and the member is
 // told it needs an admin and not to try again, with the request id. Only a clear refusal (a 4xx) is undone automatically.
-import { ITEM_BY_KEY } from "./items";
-import { heldOf, heldRows, storeItemFor, type UbHeld } from "./catalog";
+import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
+import { byKey, CATALOG_UNREAD, forSale, itemLabel } from "./catalogDoc/lookup";
+import type { Catalog } from "./catalogDoc/types";
+import { heldRows, storeItemFor, type UbHeld } from "./catalog";
+import { heldCounts } from "./plan";
 import { refundableOf, type SitePurchase } from "./refund";
 import { applyPending, checkUse, kindOfUse, type PendingUse, type PlayerInfo, type UseDetails, type UseRequest } from "./eligibility";
 import { buyBlock, buyNeedsUses, limitErrorForUse } from "./limits";
@@ -25,7 +28,7 @@ import { seasonOf, type StoredPurchase, type StoredUse } from "./report";
 import { UbError, ubMessage, type UbPort } from "./ub";
 import type { Snapshot } from "./verify";
 
-export type ErrCode = "bad" | "unavailable" | "permission" | "not_in_store" | "not_held" | "invalid" | "limit" | "funds" | "duplicate" | "busy" | "ub" | "refund_failed" | "unconfirmed" | "needs_admin" | "not_refundable";
+export type ErrCode = "bad" | "unavailable" | "permission" | "not_in_store" | "not_held" | "invalid" | "limit" | "funds" | "duplicate" | "busy" | "ub" | "refund_failed" | "unconfirmed" | "needs_admin" | "not_refundable" | "price_changed";
 
 export type Fail = {
   ok: false; code: ErrCode; error: string;
@@ -101,13 +104,16 @@ export type Deps = {
   flagged?: (n: { kind: "purchase" | "use" | "refund"; discordId: string; requestId: string; note: string }) => void;
   /** Whose request this is (set by buyItem, consumeItem and refundItem for flagged()). */
   member?: string;
+  /** The league's catalog (catalogDoc/db.ts loadCatalog). null: it couldn't be read, so nothing is bought, used or refunded. Left out: the
+   *  built-in one. */
+  catalog?: Catalog | null;
 };
 
 /** What the route answers for each kind of failure. */
 export function httpStatus(code: ErrCode): number {
   switch (code) {
     case "bad": case "invalid": return 400;
-    case "not_held": case "limit": case "funds": case "duplicate": case "busy": case "needs_admin": case "not_refundable": return 409;
+    case "not_held": case "limit": case "funds": case "duplicate": case "busy": case "needs_admin": case "not_refundable": case "price_changed": return 409;
     case "permission": case "unavailable": case "not_in_store": return 503;
     default: return 502;
   }
@@ -195,10 +201,16 @@ async function refund(deps: Deps, discordId: string, price: number, label: strin
 }
 
 /** Buys one `itemKey` for `discordId`. */
-export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: string; requestId: string }): Promise<BuyDone | Fail> {
+export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: string; requestId: string; /** The Tickets the member was shown (the site's Buy and /store buy send it): another price now charges nothing. */ expectPrice?: number }): Promise<BuyDone | Fail> {
   const deps: Deps = { ...deps0, member: req.discordId };
-  const item = ITEM_BY_KEY.get(req.itemKey);
+  if (deps.catalog === null) return fail("unavailable", CATALOG_UNREAD);
+  const catalog = deps.catalog ?? DEFAULT_CATALOG;
+  const item = byKey(catalog, req.itemKey);
   if (!item || !isRequestId(req.requestId) || !req.discordId) return fail("bad", "That isn't an item in the store.");
+  // hidden and deleted items are never sold, whoever asks (held ones can still be used)
+  if (!forSale(item)) return fail("limit", `${item.label} is no longer sold.`);
+  if (item.holding !== "ub") return fail("not_in_store", `${item.label} can't be bought yet.`);
+  if (req.expectPrice != null && req.expectPrice !== item.price) return fail("price_changed", `The price changed to ${item.price.toLocaleString("en-US")} Tickets; check and buy again.`);
   const rid = req.requestId, messageId = `site:${rid}`;
   return oneAtATime(`buy:${req.discordId}`, () => locked(deps, req.discordId, rid, async (): Promise<BuyDone | Fail> => {
     const { ub, db } = deps;
@@ -208,10 +220,10 @@ export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: st
       if (await db.exists("purchase", messageId)) return fail("duplicate", "That purchase was already sent. Reload the page to see where it stands.");
       const [found, inv] = await Promise.all([ub.storeItems(), ub.inventory(req.discordId)]); // reading the inventory also proves the app may use it
       // redeemed items' uses are read only for an item whose buy check needs them: a failed read of that table stops no other purchase
-      const [purchases, uses, granted] = await Promise.all([db.purchases(req.discordId), db.uses(req.discordId), (buyNeedsUses(req.itemKey) && db.countedGrants?.(req.discordId)) || []]);
-      const ubItem = storeItemFor(req.itemKey, found);
+      const [purchases, uses, granted] = await Promise.all([db.purchases(req.discordId), db.uses(req.discordId), (buyNeedsUses(req.itemKey, catalog) && db.countedGrants?.(req.discordId)) || []]);
+      const ubItem = storeItemFor(req.itemKey, found, catalog);
       if (!ubItem) return fail("not_in_store", `${item.label} isn't in UnbelievaBoat's store yet. Ask an admin to add it.`);
-      const block = buyBlock(req.itemKey, purchases, [...uses, ...granted], heldOf(req.itemKey, heldRows(inv, found)));
+      const block = buyBlock(req.itemKey, purchases, [...uses, ...granted], heldCounts(heldRows(inv, found, catalog)), catalog, { starts: deps.starts, now: deps.now() });
       if (block) return fail("limit", block);
       const bal = await ub.balance(req.discordId);
       if (bal < item.price) return fail("funds", `${item.label} costs ${item.price.toLocaleString("en-US")} Tickets and you have ${bal.toLocaleString("en-US")}.`);
@@ -282,11 +294,11 @@ export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: st
  * uses are applied in Madden) and the season's limits. consumeItem runs it before anything is recorded; /store use runs it again
  * (read-only) before it shows Confirm, so an ineligible use is refused up front.
  */
-export function checkUseRequest(starts: string[], now: Date, key: string, season: number, uses: StoredUse[], pending: PendingUse[], roster: Map<number, PlayerInfo>, req: UseRequest): { ok: true; details: UseDetails } | Fail {
-  const adjusted = new Map([...roster].map(([id, p]) => [id, applyPending(p, pending)] as const));
-  const check = checkUse(key, season, req, adjusted);
+export function checkUseRequest(starts: string[], now: Date, key: string, season: number, uses: StoredUse[], pending: PendingUse[], roster: Map<number, PlayerInfo>, req: UseRequest, catalog: Catalog = DEFAULT_CATALOG): { ok: true; details: UseDetails } | Fail {
+  const adjusted = new Map([...roster].map(([id, p]) => [id, applyPending(p, pending, catalog)] as const));
+  const check = checkUse(key, season, req, adjusted, {}, catalog);
   if (!check.ok) return fail("invalid", check.errors[0], check.errors);
-  const limit = limitErrorForUse(starts, now, uses, key);
+  const limit = limitErrorForUse(starts, now, uses, key, 1, catalog);
   if (limit) return fail("limit", limit);
   return { ok: true, details: check.details };
 }
@@ -307,6 +319,8 @@ export type UseInput = UseRequest & {
 /** Uses one held item on players of the member's own team. */
 export async function consumeItem(deps0: Deps, req: UseInput): Promise<UseDone | Fail> {
   const deps: Deps = { ...deps0, member: req.discordId };
+  if (deps.catalog === null) return fail("unavailable", CATALOG_UNREAD);
+  const catalog = deps.catalog ?? DEFAULT_CATALOG;
   if (!isRequestId(req.requestId) || !req.discordId || !req.ubItemId) return fail("bad", "That request wasn't understood.");
   const rid = req.requestId, messageId = `site:${rid}`;
   return oneAtATime(`use:${req.discordId}`, () => locked(deps, req.discordId, rid, async (): Promise<UseDone | Fail> => {
@@ -315,14 +329,14 @@ export async function consumeItem(deps0: Deps, req: UseInput): Promise<UseDone |
       if (await db.blocked(req.discordId)) return blockedFail();
       if (await db.exists("use", messageId)) return fail("duplicate", "That use was already sent. Reload the page to see where it stands.");
       const [inv, found] = await Promise.all([ub.inventory(req.discordId), ub.storeItems().catch(() => undefined)]);
-      const row = heldRows(inv, found).find((h) => h.itemId === req.ubItemId);
+      const row = heldRows(inv, found, catalog).find((h) => h.itemId === req.ubItemId);
       if (!row) return fail("not_held", "You don't hold that item.");
       const now = deps.now(), season = seasonOf(now, deps.starts);
       if (season < 1) return fail("limit", "No season has started yet, so nothing can be used.");
-      if (!kindOfUse(row.key)) return fail("invalid", `${ITEM_BY_KEY.get(row.key)?.label || row.name} can't be used from the site.`);
+      if (!kindOfUse(row.key, catalog)) return fail("invalid", `${itemLabel(catalog, row.key, row.name)} can't be used from the site.`);
       const [uses, pending, granted] = await Promise.all([db.uses(req.discordId), db.pending(req.discordId), db.countedGrants?.(req.discordId) ?? []]);
 
-      const check = checkUseRequest(deps.starts, now, row.key, season, [...uses, ...granted], pending, req.roster, { players: req.players, choice: req.choice, note: req.note });
+      const check = checkUseRequest(deps.starts, now, row.key, season, [...uses, ...granted], pending, req.roster, { players: req.players, choice: req.choice, note: req.note }, catalog);
       if (!check.ok) return check;
 
       const at = now.toISOString();
@@ -349,7 +363,7 @@ export async function consumeItem(deps0: Deps, req: UseInput): Promise<UseDone |
       if (now2 != null && had - now2 !== 1) await flagRow(deps, "use", messageId, rid, `held ${had} before and ${now2} after using one ${row.name}`);
       else await confirmed(deps, "use", messageId, rid);
       await record(deps, "use", at);
-      return { ok: true, item: ITEM_BY_KEY.get(row.key)?.label || row.name, key: row.key, details };
+      return { ok: true, item: itemLabel(catalog, row.key, row.name), key: row.key, details };
     } catch (e) {
       return failFrom(e);
     }
@@ -372,7 +386,10 @@ export const REFUND_NOTE = "refund";
  */
 export async function refundItem(deps0: Deps, req: { discordId: string; itemKey: string; requestId: string; /** The Tickets the member was shown (the confirmation): compared with what the server would refund, never trusted. */ expectAmount: number }): Promise<RefundDone | Fail> {
   const deps: Deps = { ...deps0, member: req.discordId };
-  const item = ITEM_BY_KEY.get(req.itemKey);
+  if (deps.catalog === null) return fail("unavailable", CATALOG_UNREAD);
+  const catalog = deps.catalog ?? DEFAULT_CATALOG;
+  const item = byKey(catalog, req.itemKey);
+  if (item && !item.refundable) return fail("not_refundable", `${item.label} can't be refunded here. Ask an admin.`);
   if (!item || !isRequestId(req.requestId) || !req.discordId || !Number.isInteger(req.expectAmount) || req.expectAmount <= 0) return fail("bad", "That isn't an item in the store.");
   const rid = req.requestId, ref = `site:${rid}`, id = req.discordId;
   return oneAtATime(`refund:${id}`, () => locked(deps, id, rid, async (): Promise<RefundDone | Fail> => {
@@ -384,13 +401,13 @@ export async function refundItem(deps0: Deps, req: { discordId: string; itemKey:
       if (rows.some((r) => r.refundRequestId === ref)) return fail("duplicate", "That refund was already sent. Reload the page to see where it stands.");
       const [found, inv] = await Promise.all([ub.storeItems(), ub.inventory(id)]); // reading the inventory also proves the app may use it
       const uses = await db.uses(id);
-      const held = heldRows(inv, found);
+      const held = heldRows(inv, found, catalog);
       const can = refundableOf(req.itemKey, held, rows, uses);
       const purchase = can.purchase;
       if (!purchase) return fail("not_refundable", `You can't refund ${item.label}. ${can.why ?? ""}`.trim());
       // the old "Extra OTA" rows are never taken; the new store's own item first when the member holds it
       const mine = held.filter((h) => h.key === req.itemKey && !h.carried);
-      const target = mine.find((h) => h.itemId === storeItemFor(req.itemKey, found)?.id) ?? mine[0];
+      const target = mine.find((h) => h.itemId === storeItemFor(req.itemKey, found, catalog)?.id) ?? mine[0];
       if (!target) return fail("not_refundable", `You can't refund ${item.label}. You don't hold one.`);
       const price = purchase.amount, had = qtyIn(inv, target.itemId);
       // the confirmation showed another amount (a different purchase would be refunded now): nothing has moved, the member looks again

@@ -12,11 +12,14 @@ export type ParsedCatalog = { ok: true; catalog: Catalog } | { ok: false; errors
 //   su|<20>|<32>|<item>|<10>|<choice>   = 69 + item + choice = 97 at most  (storeCommands.ts, use)
 //   su|<20>|<32>|<item>|<10>|-|<10>     = 81 + item          = 97 at most  (an OTA on two players)
 //   sr|<20>|<32>|<item>|<11 Tickets>    = 69 + item          = 85 at most  (refund)
+//   sb|<20>|<32>|<item>|<9 Tickets>     = 67 + item          = 83 at most  (buy)
 // /redeem's buttons carry no key (the choice and the key ride on the embed). More than two players won't fit in a button at all.
 export const ITEM_KEY_MAX = 16, CHOICE_KEY_MAX = 12;
+/** The most players a points item can be split across. */
+export const PLAYERS_MAX = 10;
 /** Group keys and limit ids go in no button. */
 const KEY_MAX = 32;
-const MAX = { groups: 20, items: 100, limits: 50, caps: 20, players: 10, choices: 10, label: 60, text: 300, price: 100_000_000, weight: 200, count: 999, earlyBuyDays: 30 };
+const MAX = { groups: 20, items: 100, limits: 50, caps: 20, players: PLAYERS_MAX, choices: 10, label: 60, text: 300, price: 100_000_000, weight: 200, count: 999, earlyBuyDays: 30 };
 const SCOPES: LimitScope[] = ["season", "cycle", "ever"];
 const COUNTS: LimitCounts[] = ["uses", "purchases", "both"];
 /** Keys the code already uses for something else. */
@@ -113,7 +116,7 @@ export function parseCatalog(input: unknown): ParsedCatalog {
       case "fixed": {
         fields(x, ["kind", "choices", "multi"], where);
         const seen = new Set<string>();
-        const choices = list(x.choices, where, "choices", 1, MAX.choices).map((c) => choice(c, where, seen));
+        const choices = list(x.choices, where, "choices", 1, MAX.choices).map((c, i) => choice(c, `${where}, choice ${i + 1}`, seen));
         return { kind: "fixed", choices, ...(x.multi === undefined ? {} : { multi: flag(x.multi, where, "multi") }) };
       }
       case "dev": {
@@ -158,7 +161,7 @@ export function parseCatalog(input: unknown): ParsedCatalog {
     if (it.builtin !== undefined) flag(it.builtin, where, "builtin");
     const e = effect(it.effect, where);
 
-    // the original items' keys stay theirs: UnbelievaBoat's names are matched to them. Anything else about them may change, or they may go.
+    // the original items' keys stay theirs: UnbelievaBoat's names are matched to them. Anything else about them may change; they are archived, never removed (below).
     const original = BUILTIN.has(k);
     if (original) {
       if (it.builtin !== true || it.holding !== "ub") bad(`${where}: "${k}" is one of the store's original items, so it stays built-in and held in UnbelievaBoat.`);
@@ -173,6 +176,11 @@ export function parseCatalog(input: unknown): ParsedCatalog {
       holding: it.holding === "ub" ? "ub" : "site", ...(original ? { builtin: true } : {}), refundable: flag(it.refundable, where, "refundable"), effect: e,
     });
   }
+  // the original items stay in the document: UnbelievaBoat's names, members' held items and the old logs are read through them.
+  // (Removing an added item needs to know that nobody holds or has used it, which can't be seen from the document: phase 3.)
+  const missing = Array.isArray(input.items) ? DEFAULT_CATALOG.items.filter((i) => !itemKeys.has(i.key)).map((i) => i.label) : [];
+  if (missing.length) bad(`The store's original items can't be removed (archive them instead): ${missing.join(", ")}.`);
+
   const limitIds = new Set<string>();
   const limits: CatalogLimit[] = list(input.limits, "The catalog", "limits", 0, MAX.limits).map((x, i) => {
     const l = isObj(x) ? x : {};

@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { RATING_KEYS } from "@/lib/league/ratings";
 import { RATING_GROUPS } from "@/lib/league/ratingGroups";
+import { OTA_EXCLUDED } from "@/lib/store/catalogDoc/codes";
+import { RATING_KEY } from "@/lib/store/eligibility";
 import type { CalcStore } from "@/lib/store/site";
 import { StorePlan } from "./StorePlan";
 import {
@@ -222,7 +224,7 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
 
       <FastestPath arch={arch} pos={pos} dev={dev} ratings={ratings} offset={sameGroup ? offset : 0} slots={layout.slots}
         abilities={abilities} labels={labels} ovr={ovr} scores={scores} onApply={setRatings}
-        storeOn={storeOn} setStoreOn={setStoreOn} cap={store?.cap ?? FALLBACK_CAP} season={store?.season ?? 0} />
+        storeOn={storeOn} setStoreOn={setStoreOn} cap={store?.cap ?? FALLBACK_CAP} season={store?.season ?? 0} storeLocked={store?.locked} />
       {storeOn && store && <StorePlan slug={slug} store={store} p={p} ratings={ratings} pos={pos} dev={dev} labels={labels} />}
 
       <div className="ac-grid">
@@ -279,11 +281,13 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
   );
 }
 
-function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, cap, season }: {
+function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, cap, season, storeLocked }: {
   arch: CalcArch; pos: string; dev: number; ratings: number[]; offset: number; slots: number[]; abilities: CalcAbility[];
   labels: Record<string, string>; ovr: number; scores: Record<string, number>; onApply: (r: number[]) => void;
   /** Store rules on or off (kept by the calculator: the store panel under this one needs it), the highest an OTA takes a rating (the season's), and the season (0: not known). */
   storeOn: boolean; setStoreOn: (on: boolean) => void; cap: number; season: number;
+  /** The rating codes this league's store can't raise (left out: the usual ones). */
+  storeLocked?: string[];
 }) {
   const [kind, setKind] = useState<PathTarget["kind"]>("ovr");
   const [ovrGoal, setOvrGoal] = useState(Math.min(99, ovr + 1));
@@ -301,12 +305,14 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels
   const name = archNames.includes(archName) ? archName : archNames[0];
   // An archetype goal only gets that archetype's upgrades (e.g. Throw Power only through Strong Arm).
   const upLocked = useMemo(() => upgradeLocked(arch, pos, kind === "arch" ? name : undefined), [arch, pos, kind, name]);
+  const locked = useMemo(() => (storeLocked ? storeLocked.flatMap((c) => (RATING_KEY[c] ? [RATING_KEY[c]] : [])) : STORE_LOCKED), [storeLocked]);
+  const codes = storeLocked ?? Object.keys(OTA_EXCLUDED);
   const rules = useMemo(() => {
     const why: Record<string, string> = {};
     if (upgrades) for (const k of upLocked) why[k] = "in-game upgrades rarely raise";
-    if (store) for (const k of STORE_LOCKED) why[k] = "the store can't raise";
+    if (store) for (const k of locked) why[k] = "the store can't raise";
     return { cap: store ? cap : 99, locked: Object.keys(why), why };
-  }, [upgrades, upLocked, store, cap]);
+  }, [upgrades, upLocked, store, cap, locked]);
 
   const target: PathTarget | null = kind === "ovr" ? { kind, min: ovrGoal }
     : kind === "arch" ? { kind, name, min: archGoal }
@@ -350,7 +356,7 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels
           </label>
         </> : <span className="muted small">No abilities for {pos}s.</span>)}
         <label className="ac-path-check" title="Leaves out ratings Madden's archetype upgrades rarely raise"><input type="checkbox" checked={upgrades} onChange={(e) => setUpgrades(e.target.checked)} /> In-game upgrades (no {upLocked.map((k) => SHORT[k] || labels[k] || k).join(", ")})</label>
-        <label className="ac-path-check"><input type="checkbox" checked={store} onChange={(e) => setStore(e.target.checked)} /> Store rules: {season >= 1 ? `S${season} cap ${cap}` : `max ${cap}`}, no THP, SPD, ACC, AGI, COD, STR, JMP</label>
+        <label className="ac-path-check"><input type="checkbox" checked={store} onChange={(e) => setStore(e.target.checked)} /> Store rules: {season >= 1 ? `S${season} cap ${cap}` : `max ${cap}`}, {codes.length === 0 ? "any rating" : codes.length > 10 ? `${codes.length} ratings left out` : `no ${codes.join(", ")}`}</label>
       </div>
       {res && (!res.ok ? <p className="ac-path-msg">Can&apos;t get there: {res.reason}.</p>
         : res.points === 0 ? <p className="ac-path-msg">Already there.</p>

@@ -4,7 +4,10 @@
 // the "Other" names and the price mismatches are listed under the table.
 import { ImageResponse } from "next/og";
 import type { Team } from "../league/types";
-import { GROUPS, ITEMS, OTHER_KEY, type StoreItem } from "../store/items";
+import { OTHER_KEY } from "../store/items";
+import { DEFAULT_CATALOG } from "../store/catalogDoc/defaults";
+import { orderedItems } from "../store/catalogDoc/lookup";
+import type { Catalog, CatalogItem } from "../store/catalogDoc/types";
 import type { Report } from "../store/report";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
@@ -21,6 +24,8 @@ export type StoreChartInput = {
   /** The "updated" time as shown (current season). */
   updated?: string;
   teams: Map<string, Team>;
+  /** The league's catalog: the columns and their groups (the built-in one when left out). */
+  catalog?: Catalog;
 };
 
 /** One line saying why a purchase counts in a season other than the one it was bought in. */
@@ -66,9 +71,17 @@ export function footerLines(r: Report, max = 150): { text: string; color: string
   return out;
 }
 
+/** The chart's columns, group by group: every item of the store, plus a deleted or site-held one only when this season has some of it. */
+export function chartColumns(r: Report, catalog: Catalog = DEFAULT_CATALOG): CatalogItem[] {
+  const counted = (key: string) => r.rows.some((x) => x.counts[key] || x.used?.[key] || x.held?.[key]);
+  const shown = orderedItems(catalog).filter((i) => (!i.archived && i.holding === "ub") || counted(i.key));
+  return catalog.groups.flatMap((g) => shown.filter((i) => i.group === g.key));
+}
+
 export async function renderStoreChart(o: StoreChartInput): Promise<ImageResponse> {
   const { report: r } = o;
-  const cols: StoreItem[] = ITEMS;
+  const catalog = o.catalog ?? DEFAULT_CATALOG;
+  const cols = chartColumns(r, catalog);
   const W = 64 + W_BADGE + W_NAME + W_TEAM + cols.length * COL + W_OTHER + W_TICKETS;
   const lines = footerLines(r, Math.floor((W - 64) / 9));
   const teams = [...new Set(r.rows.map((x) => x.teamAbbr).filter((x): x is string => Boolean(x)))].map((a) => o.teams.get(a)).filter((t): t is Team => Boolean(t));
@@ -112,7 +125,7 @@ export async function renderStoreChart(o: StoreChartInput): Promise<ImageRespons
       </div>
       <div style={{ display: "flex", padding: "0 32px", height: GROUP, alignItems: "center", borderBottom: `1px solid ${LINE}` }}>
         <div style={{ width: W_BADGE + W_NAME + W_TEAM, display: "flex" }} />
-        {GROUPS.map((g) => {
+        {catalog.groups.filter((g) => cols.some((c) => c.group === g.key)).map((g) => {
           const n = cols.filter((c) => c.group === g.key).length;
           return <div key={g.key} style={{ width: n * COL, height: GROUP, display: "flex", justifyContent: "center", alignItems: "center", borderLeft: `2px solid ${LINE}`, fontSize: 18, fontWeight: 800, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>{g.label}</div>;
         })}

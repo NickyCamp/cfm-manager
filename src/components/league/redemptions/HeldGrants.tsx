@@ -4,15 +4,17 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
-import { addOf, newId, PlayerBlock, Problems, Sheet, type Pick } from "../store/StoreClient";
+import { addOf, choiceLine, newId, PlayerBlock, Problems, Sheet, type Pick } from "../store/StoreClient";
 import { checkGrantUse, devStepKey, grantKind, grantPlayer, grantPlayers, type GrantRequest } from "@/lib/redemptions/grantCheck";
 import type { HeldGrant } from "@/lib/redemptions/holdings";
 import { MINI_STEROID, SPECIAL_BULK, unitsText } from "@/lib/redemptions/specials";
 import type { UseData } from "@/lib/redemptions/site";
-import { DEV_NAMES, DEV_RULES, NOTE_MAX, STEROID_CHOICES, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
-import { ITEM_BY_KEY } from "@/lib/store/items";
+import { NOTE_MAX, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
+import { MAX_RATING, OTA_MAX_PLAYERS } from "@/lib/store/catalogDoc/codes";
+import { attributesOf, byKey, devEffect, fixedEffect, pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import { limitErrorForUse } from "@/lib/store/limits";
-import { isOtaKey, MAX_RATING, OTA_MAX_PLAYERS, OTA_RULES, otaSeasonCap } from "@/lib/store/rules";
+import { devWords } from "@/lib/store/queueText";
+import { otaSeasonCap } from "@/lib/store/rules";
 import { seasonOf } from "@/lib/store/report";
 import { postRedemption } from "./post";
 import { when } from "./text";
@@ -22,9 +24,10 @@ type Props = { slug: string; eventId: string; held: HeldGrant[]; use: UseData | 
 /** Why the season's limits leave nothing to do with this item now, or null. A Dev Increase depends on the player: the form says. */
 function limitReached(h: HeldGrant, use: UseData, counts: boolean): string | null {
   if (!counts) return null;
-  const error = (key: string) => limitErrorForUse(use.starts, use.now, use.uses, key);
-  if (grantKind(h.grantKey) === "mini_or_bulk") return error("steroid") && error("bulking");
-  return ITEM_BY_KEY.has(h.grantKey) ? error(h.grantKey) : null;
+  const error = (key: string) => limitErrorForUse(use.starts, use.now, use.uses, key, 1, use.catalog);
+  // a Mini Steroid / Special Bulk counts against these two items' limits
+  if (grantKind(h.grantKey, use.catalog) === "mini_or_bulk") return error("steroid") && error("bulking");
+  return byKey(use.catalog, h.grantKey) ? error(h.grantKey) : null;
 }
 
 export function HeldGrants({ slug, eventId, held, use, counts, capped }: Props) {
@@ -68,14 +71,21 @@ function UseGrantDialog({ slug, eventId, line, use, counts, capped, onClose, onD
 }) {
   const router = useRouter();
   const [requestId] = useState(newId);
-  const kind = grantKind(line.grantKey);
-  const ota = isOtaKey(line.grantKey) ? OTA_RULES[line.grantKey] : null;
+  const catalog = use.catalog;
+  const kind = grantKind(line.grantKey, catalog);
+  const ota = pointsEffect(catalog, line.grantKey);
+  const fixed = fixedEffect(catalog, line.grantKey), pickOne = fixed && fixed.choices.length > 1 ? fixed.choices : null;
+  const item = byKey(catalog, line.grantKey);
+  const ask = item?.effect.kind === "manual" && !item.builtin ? item.effect.text : "";
+  const attributes = ota ? attributesOf(ota, catalog) : [];
+  const maxPlayers = ota ? Math.min(OTA_MAX_PLAYERS, ota.maxPlayers) : 1;
   const perAttribute = ota && capped ? ota.perAttribute : null;
   const season = Math.max(1, seasonOf(use.now, use.starts));
-  const cap = capped ? otaSeasonCap(season) : MAX_RATING;
+  const seasonCapped = capped && ota?.seasonCap !== false;
+  const cap = seasonCapped ? otaSeasonCap(season, catalog) : MAX_RATING;
   // ratings and dev traits as they will be once the waiting uses are applied (and with applied dev steps the data doesn't show yet)
-  const shown = useMemo(() => new Map(use.roster.map((p) => [p.id, grantPlayer(p, use.pending, use.applied)] as const)), [use]);
-  const choices: PlayerInfo[] = useMemo(() => grantPlayers(line.grantKey, use.roster, use.pending, use.applied), [line.grantKey, use]);
+  const shown = useMemo(() => new Map(use.roster.map((p) => [p.id, grantPlayer(p, use.pending, use.applied, use.catalog)] as const)), [use]);
+  const choices: PlayerInfo[] = useMemo(() => grantPlayers(line.grantKey, use.roster, use.pending, use.applied, use.catalog), [line.grantKey, use]);
   const [picks, setPicks] = useState<Pick[]>([{ id: "", rows: [] }]);
   const [choice, setChoice] = useState("");
   const [note, setNote] = useState("");
@@ -88,16 +98,17 @@ function UseGrantDialog({ slug, eventId, line, use, counts, capped, onClose, onD
 
   const request: GrantRequest = {
     players: picks.filter((p) => p.id).map((p) => ({ id: Number(p.id), ...(ota ? { add: addOf(p.rows) } : {}) })),
-    ...(line.grantKey === "steroid" ? { choice } : {}),
+    ...(pickOne ? { choice } : {}),
     ...(kind === "custom" || kind === "custom_grant" ? { note } : {}),
     ...(kind === "mini_or_bulk" ? { units: { mini: Number(mini || 0), bulk: Number(bulk || 0) } } : {}),
   };
   const check = checkGrantUse(line.grantKey, line.label, line.left, request,
-    { roster: new Map(use.roster.map((p) => [p.id, p] as const)), pending: use.pending, applied: use.applied, uses: use.uses, starts: use.starts, now: new Date(use.now), counts, capped });
+    { roster: new Map(use.roster.map((p) => [p.id, p] as const)), pending: use.pending, applied: use.applied, uses: use.uses, starts: use.starts, now: new Date(use.now), counts, capped, catalog });
   const used = picks.reduce((a, p) => a + p.rows.reduce((b, r) => b + (Number(r.pts) || 0), 0), 0);
   const set = (fn: () => void) => { setTouched(true); setErr({ error: "", errors: [] }); fn(); };
   const picked = shown.get(Number(picks[0]?.id));
-  const step = kind === "dev_step" && picked ? devStepKey(picked) : null;
+  const stepKey = kind === "dev_step" && picked ? devStepKey(picked, catalog) : null;
+  const step = stepKey ? devEffect(catalog, stepKey) : null;
 
   const go = async () => {
     setBusy(true); setErr({ error: "", errors: [] });
@@ -114,26 +125,27 @@ function UseGrantDialog({ slug, eventId, line, use, counts, capped, onClose, onD
         <>
           {ota && (
             <p className="muted small">
-              {ota.points} points to spend on {OTA_MAX_PLAYERS === 2 ? "one or two players" : "players"}{perAttribute ? `, at most +${perAttribute} on one attribute` : ", as many as you like on one attribute"}.
-              {capped ? ` Nothing goes above season ${season}'s cap of ${cap}.` : ` No season cap: ratings stop at ${MAX_RATING}.`} <strong>{ota.points - used} left.</strong>
+              {ota.points} points to spend on {maxPlayers === 2 ? "one or two players" : "one player"}{perAttribute ? `, at most +${perAttribute} on one attribute` : ", as many as you like on one attribute"}.
+              {seasonCapped ? ` Nothing goes above season ${season}'s cap of ${cap}.` : ` No season cap: ratings stop at ${MAX_RATING}.`} <strong>{ota.points - used} left.</strong>
             </p>
           )}
           {kind === "custom_grant" && <p className="muted small">Pick a player if it&apos;s about one, and say what you want below.</p>}
           {picks.map((p, i) => (
-            <PlayerBlock key={i} index={i} pick={p} choices={choices} player={shown.get(Number(p.id))} ota={Boolean(ota)} cap={cap}
+            <PlayerBlock key={i} index={i} pick={p} choices={choices} player={shown.get(Number(p.id))} ota={Boolean(ota)} cap={cap} attributes={attributes} max={ota?.points}
               onChange={(next) => set(() => setPicks(picks.map((x, j) => (j === i ? next : x))))}
               onRemove={picks.length > 1 ? () => set(() => setPicks(picks.filter((_, j) => j !== i))) : undefined} />
           ))}
-          {ota && picks.length < OTA_MAX_PLAYERS && <button type="button" className="btn-link" onClick={() => set(() => setPicks([...picks, { id: "", rows: [] }]))}>Split with a second player</button>}
-          {step && <p className="small">{DEV_NAMES[DEV_RULES[step].from]} → <strong>{DEV_NAMES[DEV_RULES[step].to]}</strong></p>}
-          {line.grantKey === "steroid" && (
+          {ota && picks.length < maxPlayers && <button type="button" className="btn-link" onClick={() => set(() => setPicks([...picks, { id: "", rows: [] }]))}>Split with a second player</button>}
+          {step && <p className="small">{devWords(step.from)}</p>}
+          {pickOne && (
             <fieldset className="store-choice">
               <legend>What should it do?</legend>
-              {Object.entries(STEROID_CHOICES).map(([k, text]) => (
-                <label key={k}><input type="radio" name="steroid" checked={choice === k} onChange={() => set(() => setChoice(k))} /> {text}</label>
+              {pickOne.map((c) => (
+                <label key={c.key}><input type="radio" name="store-choice" checked={choice === c.key} onChange={() => set(() => setChoice(c.key))} /> {c.label}</label>
               ))}
             </fieldset>
           )}
+          {ask && <p className="muted small">{ask}</p>}
           {kind === "mini_or_bulk" && (
             <fieldset className="store-choice">
               <legend>How many of each? You have {line.left}.</legend>
@@ -158,7 +170,7 @@ function UseGrantDialog({ slug, eventId, line, use, counts, capped, onClose, onD
       ) : (
         <>
           <p>You&apos;re about to use <strong>{line.label}</strong>. An admin applies it in Madden.</p>
-          {check.ok && <Effect details={check.details} itemKey={check.itemKey} />}
+          {check.ok && <Effect details={check.details} />}
           <p className="muted small">You can&apos;t undo this yourself.</p>
           <Problems error={err.error} errors={err.errors} />
           <div className="store-actions">
@@ -171,18 +183,18 @@ function UseGrantDialog({ slug, eventId, line, use, counts, capped, onClose, onD
   );
 }
 
-function Effect({ details, itemKey }: { details: UseDetails; itemKey: string }) {
-  const rule = DEV_RULES[itemKey];
+function Effect({ details }: { details: UseDetails }) {
+  const rule = details.effect?.kind === "dev" ? details.effect : null;
   return (
     <ul className="store-effect">
       {details.players.map((p) => {
         const add = details.add?.[p.id];
         const what = add ? Object.entries(add).map(([a, n]) => `+${n} ${a}`).join(", ")
           : details.units ? unitsText(details.units)
-          : rule ? `${DEV_NAMES[rule.from]} → ${DEV_NAMES[rule.to]}` : "";
+          : rule ? devWords(rule.from) : "";
         return <li key={p.id}><strong>{p.name}</strong> ({p.position}){what ? `: ${what}` : ""}</li>;
       })}
-      {details.choice && <li>{STEROID_CHOICES[details.choice]}</li>}
+      {choiceLine(details) && <li>{choiceLine(details)}</li>}
       {details.note && <li>Note: {details.note}</li>}
     </ul>
   );

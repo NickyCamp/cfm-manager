@@ -2,10 +2,11 @@
 // difference: nothing lives in UnbelievaBoat, so Cancel is a single conditional update that gives the item back to the member (holdings
 // are derived from the uses that aren't cancelled). Pure of I/O.
 import { isRequestId } from "@/lib/store/actions";
-import { DEV_NAMES, DEV_RULES } from "@/lib/store/eligibility";
-import { ITEM_BY_KEY } from "@/lib/store/items";
+import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
+import { byKey } from "@/lib/store/catalogDoc/lookup";
+import { effectOfUse } from "@/lib/store/eligibility";
 import { cleanReason, notActionable, type ApplyDeps, type QueueDb, type QueueFail, type QueueOk } from "@/lib/store/queue";
-import { viewOf, type QueueRow, type QueueView, type ViewOpts } from "@/lib/store/queueText";
+import { devWords, viewOf, type QueueRow, type QueueView, type ViewOpts } from "@/lib/store/queueText";
 import { MINI_OR_BULK_KEY, unitsText } from "./specials";
 import { GRANT_PREFIX } from "./use";
 
@@ -41,12 +42,13 @@ export async function cancelGrantUse(deps: GrantQueueDeps, req: { requestId: str
 /** One row as the admin page and the member's "Your uses" list show it: the store's view, with what only a redeemed item has. */
 export function grantViewOf(row: QueueRow, o: ViewOpts = {}): QueueView {
   const v = viewOf(row, o);
-  const rule = DEV_RULES[row.itemKey], store = ITEM_BY_KEY.get(row.itemKey)?.label;
+  const catalog = o.catalog ?? DEFAULT_CATALOG;
+  const effect = effectOfUse(row.itemKey, row.details, catalog), rule = effect?.kind === "dev" ? effect : null, store = byKey(catalog, row.itemKey)?.label;
   // the name the event gave it, with the store item it resolved to when that says more ("Dev Increase (S->SS)")
   const item = store && store !== row.rawName ? `${row.rawName} (${store})` : row.rawName;
   const units = row.itemKey === MINI_OR_BULK_KEY ? row.details.units : undefined;
   return {
     ...v, item,
-    players: v.players.map((p) => ({ ...p, todo: units ? unitsText(units) : rule ? `Dev: ${DEV_NAMES[rule.from]} → ${DEV_NAMES[rule.to]}` : p.todo })),
+    players: v.players.map((p) => ({ ...p, todo: units ? unitsText(units) : rule ? `Dev: ${devWords(rule.from)}` : p.todo })),
   };
 }

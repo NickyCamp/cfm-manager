@@ -5,6 +5,8 @@
 // makes no Discord call either.
 import type { Player } from "@/lib/league/types";
 import { MAX_RATING, otaSeasonCap } from "./rules";
+import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
+import type { Catalog } from "./catalogDoc/types";
 import { seasonOf } from "./report";
 import type { QueueRow } from "./queueText";
 import { earlierRedeemed, expireNote, nextStep, snapOf, verifyLine, verifyUse, windowOver, type PlayerSnap, type VerifyInfo } from "./verify";
@@ -22,6 +24,8 @@ export type VerifyDeps = {
   deadline?: number;
   /** When each season starts (the tracker's), for the OTA cap of the season a use was made in. */
   starts: string[];
+  /** The league's catalog: its season caps. Left out: the built-in one. */
+  catalog?: Catalog;
   /** Saves one outcome while the row is still waiting with `expectChecks`. False when another run got there first. */
   save(messageId: string, expectChecks: number, patch: VerifyPatch): Promise<boolean>;
   /** Edits the use's posts (#store-completed and the admins' channel). Never throws. */
@@ -67,14 +71,14 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
         const now1: Record<string, PlayerSnap | null> = {};
         for (const p of row.details.players) { const x = players.find((y) => String(y.id) === p.id && !y.gone); now1[p.id] = x ? snapOf(x) : null; }
         // a redeemed item from an event with rating caps off only stops at the highest rating there is
-        const capOf = (r: QueueRow) => (r.ratingCapped === false ? MAX_RATING : otaSeasonCap(seasonOf(r.usedAt, deps.starts)));
+        const capOf = (r: QueueRow) => (r.ratingCapped === false ? MAX_RATING : otaSeasonCap(seasonOf(r.usedAt, deps.starts), deps.catalog ?? DEFAULT_CATALOG));
         let mine: QueueRow[] = [];
         if (deps.others) {
           // without them a stacked use could pass on another's rise, so it isn't checked (and no check is used up)
           try { mine = await deps.others(row.discordUserId); } catch { deps.log(`${what}: the member's other uses couldn't be read; use ${row.requestId} not checked this time`); continue; }
         }
         const earlier = earlierRedeemed(row, mine.filter((r) => !settledOut.has(r.messageId))).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r) }));
-        const v = verifyUse(row.itemKey, row.details, row.before, capOf(row), now1, earlier);
+        const v = verifyUse(row.itemKey, row.details, row.before, capOf(row), now1, earlier, deps.catalog);
         const checks = row.verifyChecks + 1;
         if (v.state === "confirmed") patch = { state: "confirmed", checks, syncAt: syncedAt, verifiedAt: now.toISOString(), note: null };
         else if (v.state === "cant_check") patch = { state: "cant_check", checks, syncAt: syncedAt, verifiedAt: null, note: v.why };
@@ -112,7 +116,10 @@ export async function verifyLeague(league: { id: string; slug: string; lastSynce
   if (!rows.length) return 0;
   let data: ReturnType<typeof freshLeagueData> | undefined;
   const freshData = () => (data ??= freshLeagueData(league.slug));
+  // a catalog that can't be read is the built-in one here: the check goes on
+  const { catalogOrDefault } = await import("./catalogDoc/db");
   const deps: VerifyDeps = {
+    catalog: await catalogOrDefault(league.id),
     waiting: async () => rows,
     players: async () => (await freshData())?.players ?? null,
     pulledAt: async () => (await freshData())?.pulledAt ?? null,

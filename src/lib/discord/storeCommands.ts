@@ -11,8 +11,11 @@ import { randomUUID } from "node:crypto";
 import { EPHEMERAL, type Message } from "./api";
 import type { Interaction } from "./handlers";
 import type { ComponentInteraction } from "./marketButtons";
-import { BULKING_EFFECT, DEV_NAMES, DEV_RULES, eligiblePlayers, kindOfUse, isSteroidChoice, steroidText, NOTE_MAX, type PlayerInfo } from "@/lib/store/eligibility";
-import { ITEM_BY_KEY, ITEMS } from "@/lib/store/items";
+import { DEV_NAMES, eligiblePlayers, kindOfUse, NOTE_MAX, type PlayerInfo } from "@/lib/store/eligibility";
+import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
+import { andWords, attributesOf, byKey, CATALOG_UNREAD, choicePhrase, choiceShort, chosen, fixedEffect, forSale, listedItems, pointsEffect } from "@/lib/store/catalogDoc/lookup";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
+import { devWords } from "@/lib/store/queueText";
 import type { ActionReply, DiscordSnapshot, DiscordUse, DiscordWho, DiscordWhoReply, HeldView, RefundList } from "@/lib/store/site";
 import { isRequestId } from "@/lib/store/actions";
 import { RATINGS_EXAMPLE, formatRatings, parseRatings } from "@/lib/store/ratingsText";
@@ -21,13 +24,15 @@ import { OTA_MAX_PLAYERS } from "@/lib/store/rules";
 /** What /store needs from the store (src/lib/store/site.ts); a fake stands in for it in the tests. */
 export type StorePort = {
   who(slug: string, discordId: string, o?: { team?: boolean; ratings?: boolean }): Promise<DiscordWhoReply>;
+  /** The league's catalog; null: it couldn't be read, so nothing is bought, used or refunded. Left out (tests): the built-in one. */
+  catalog?(slug: string): Promise<Catalog | null>;
   snapshot(who: DiscordWho): Promise<DiscordSnapshot>;
   /** What the member holds (null: couldn't be read). */
   held(slug: string, discordId: string): Promise<HeldView[] | null>;
   /** The read-only checks of a use, before Confirm is shown: the reason it can't be done, null when it can, or (for an OTA) the players
    *  as they will be once waiting uses are applied, which is what "from -> to" starts from. */
   check(who: DiscordWho, u: Omit<DiscordUse, "requestId">): Promise<string | { players: PlayerInfo[] } | null>;
-  buy(who: DiscordWho, itemKey: string, requestId: string): Promise<ActionReply>;
+  buy(who: DiscordWho, itemKey: string, requestId: string, price: number): Promise<ActionReply>;
   use(who: DiscordWho, u: DiscordUse): Promise<ActionReply>;
   /** What the member can refund (items bought in the new store, unused, held), or why nothing can be. Read-only. */
   refundables(slug: string, discordId: string): Promise<RefundList>;
@@ -38,10 +43,11 @@ export type StorePort = {
 /** The real thing, loaded only when /store runs (site.ts reaches the database and the session code). */
 export const realPort: StorePort = {
   who: async (slug, id, o) => (await import("@/lib/store/site")).whoIsDiscord(slug, id, o),
+  catalog: async (slug) => (await import("@/lib/store/site")).discordCatalog(slug),
   snapshot: async (who) => (await import("@/lib/store/site")).discordSnapshot(who),
   held: async (slug, id) => (await import("@/lib/store/site")).discordHeld(slug, id),
   check: async (who, u) => (await import("@/lib/store/site")).discordCheckUse(who, u),
-  buy: async (who, key, rid) => (await import("@/lib/store/site")).discordBuy(who, key, rid),
+  buy: async (who, key, rid, price) => (await import("@/lib/store/site")).discordBuy(who, key, rid, price),
   use: async (who, u) => (await import("@/lib/store/site")).discordUse(who, u),
   refundables: async (slug, id) => (await import("@/lib/store/site")).discordRefundables(slug, id),
   refund: async (who, key, rid, amount) => (await import("@/lib/store/site")).discordRefund(who, key, rid, amount),
@@ -76,6 +82,9 @@ function subOf(i: Interaction): { sub: string; opts: Opt[] } {
   return s?.type === 1 ? { sub: s.name, opts: s.options || [] } : { sub: "", opts: (i.data?.options as Opt[] | undefined) || [] };
 }
 const optOf = (opts: Opt[], name: string) => opts.find((o) => o.name === name)?.value;
+
+/** The league's catalog, or null when it couldn't be read. */
+const rulesOf = async (env: StoreEnv, slug: string): Promise<Catalog | null> => (env.port.catalog ? env.port.catalog(slug) : DEFAULT_CATALOG);
 
 const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9 ]/g, "").trim();
 
@@ -120,7 +129,7 @@ async function inventory(slug: string, me: string, env: StoreEnv): Promise<Messa
     `Tickets: **${s.balance == null ? "couldn't read them" : num(s.balance)}**`,
     s.held.length ? `Items: ${s.held.map((h) => `${h.qty}x ${h.label}${h.carried ? " (old Extra OTA name)" : ""}`).join(", ")}` : "Items: none",
     s.limits.length
-      ? `Used this season: ${s.limits.map((l) => `${l.label.replace(/ \(per Madden cycle\)$/, "")} ${l.used}/${l.limit}${l.scope === "cycle" ? " (cycle)" : ""}`).join(", ")}`
+      ? `Used this season: ${s.limits.map((l) => `${l.label.replace(/ \(per Madden cycle\)$/, "")} ${l.used}/${l.limit}${l.counts === "purchases" ? " bought" : ""}${l.scope === "cycle" ? " (cycle)" : ""}`).join(", ")}`
       : SEASON_NOTE,
   ];
   if (s.blocked) lines.push("⚠️ A previous request needs an admin before you can buy or use again. Ask an admin to check it on the admin Store page's \"Needs an admin\" list.");
@@ -130,8 +139,12 @@ async function inventory(slug: string, me: string, env: StoreEnv): Promise<Messa
 }
 
 async function buyStart(slug: string, me: string, key: string, env: StoreEnv): Promise<Message> {
-  const item = ITEM_BY_KEY.get(key);
+  const catalog = await rulesOf(env, slug);
+  if (!catalog) return say(CATALOG_UNREAD);
+  const item = byKey(catalog, key);
   if (!item) return say("Pick an item from the list as you type.");
+  if (!forSale(item)) return say(`**${item.label}** is no longer sold.`);
+  if (item.holding !== "ub") return say(`**${item.label}** can't be bought yet.`);
   const w = await env.port.who(slug, me);
   if (!w.ok) return say(w.error);
   const s = await env.port.snapshot(w.who);
@@ -143,13 +156,15 @@ async function buyStart(slug: string, me: string, key: string, env: StoreEnv): P
   const rid = env.newId();
   return say(
     `Buy **${item.label}** for **${tickets(item.price)}**?\nYou have ${tickets(s.balance)}; ${tickets(s.balance - item.price)} would be left.`,
-    buttons(`sb|${me}|${rid}|${key}`, `sx|${me}`),
+    buttons(`sb|${me}|${rid}|${key}|${item.price}`, `sx|${me}`),
   );
 }
 
 /** /store refund item:...: shows what is given back, with Confirm and Cancel. Nothing moves until Confirm; the server checks it all again then. */
 async function refundStart(slug: string, me: string, key: string, env: StoreEnv): Promise<Message> {
-  const item = ITEM_BY_KEY.get(key);
+  const catalog = await rulesOf(env, slug);
+  if (!catalog) return say(CATALOG_UNREAD);
+  const item = byKey(catalog, key);
   if (!item) return say("Pick an item from the list as you type.");
   const w = await env.port.who(slug, me);
   if (!w.ok) return say(w.error);
@@ -165,12 +180,16 @@ async function refundStart(slug: string, me: string, key: string, env: StoreEnv)
 }
 
 /** What an item does, for the confirmation. */
-function effectLine(key: string, p: PlayerInfo, choice?: string): string {
-  const rule = DEV_RULES[key];
-  if (rule) return `${DEV_NAMES[rule.from]} → ${DEV_NAMES[rule.to]}`;
-  if (key === "bulking") return BULKING_EFFECT;
-  if (key === "steroid" && choice) return steroidText(choice) ?? choice;
-  if (key === "amnesty") return `amnesty for ${p.name}`;
+function effectLine(key: string, p: PlayerInfo, choice?: string, catalog: Catalog = DEFAULT_CATALOG): string {
+  const item = byKey(catalog, key), effect = item?.effect;
+  if (effect?.kind === "dev") return devWords(effect.from);
+  if (effect?.kind === "fixed") {
+    const pick = chosen(effect, choice);
+    // one of several is named by its own words; the only one by what it changes
+    return !pick ? "" : effect.choices.length > 1 ? pick.label : choiceShort(pick);
+  }
+  // done as written with nothing to say about it (the amnesty): what and for whom is all there is
+  if (effect?.kind === "manual" && !effect.note) return `${item!.label.toLowerCase()} for ${p.name}`;
   return "";
 }
 
@@ -178,11 +197,11 @@ function effectLine(key: string, p: PlayerInfo, choice?: string): string {
 const otaEmbed = (adds: Record<string, number>[]): NonNullable<Message["embeds"]> => [{ title: "Rating points (checked again when you confirm)", description: adds.map(formatRatings).join("\n") }];
 
 /** The points of an OTA confirmation, read back from its embed: one entry per player, or an error. Never trusted: the shared path checks them again. */
-function otaFromEmbed(description: string | undefined, players: number): { ok: true; adds: Record<string, number>[] } | { ok: false } {
+function otaFromEmbed(description: string | undefined, players: number, allowed: readonly string[]): { ok: true; adds: Record<string, number>[] } | { ok: false } {
   const lines = String(description ?? "").slice(0, 1000).split("\n").map((l) => l.trim()).filter(Boolean);
   if (lines.length !== players) return { ok: false };
   const adds: Record<string, number>[] = [];
-  for (const l of lines) { const r = parseRatings(l); if (!r.ok) return { ok: false }; adds.push(r.add); }
+  for (const l of lines) { const r = parseRatings(l, allowed); if (!r.ok) return { ok: false }; adds.push(r.add); }
   return { ok: true, adds };
 }
 
@@ -195,7 +214,9 @@ function changeLine(ratings: Record<string, number>, add: Record<string, number>
 
 async function startUse(slug: string, me: string, opts: Opt[], env: StoreEnv): Promise<Message> {
   const key = String(optOf(opts, "item") ?? "");
-  const item = ITEM_BY_KEY.get(key), kind = kindOfUse(key);
+  const catalog = await rulesOf(env, slug);
+  if (!catalog) return say(CATALOG_UNREAD);
+  const item = byKey(catalog, key), kind = kindOfUse(key, catalog);
   if (!item) return say("Pick an item from the list as you type.");
   if (!kind) return say(`**${item.label}** can't be used from here. Ask an admin.`);
   const ota = kind === "ota";
@@ -211,10 +232,18 @@ async function startUse(slug: string, me: string, opts: Opt[], env: StoreEnv): P
   const choice = optOf(opts, "choice") == null ? undefined : String(optOf(opts, "choice"));
   const note = (optOf(opts, "note") == null ? "" : String(optOf(opts, "note"))).trim();
   // an input the item doesn't use is refused, not quietly dropped: the member would think the admin reads it
-  if (note && kind !== "custom") return say(`**${item.label}** doesn't take a note (only Rookie Name, Throwing Motion and Long Snapper do). Run it again without \`note:\`.`);
-  if (choice && key !== "steroid") return say(`**${item.label}** doesn't take a choice (only the Steroid does). Run it again without \`choice:\`.`);
+  if (note && kind !== "custom") {
+    const takers = listedItems(catalog).filter((i) => i.effect.kind === "manual" && i.effect.note).map((i) => i.label);
+    return say(`**${item.label}** doesn't take a note${takers.length ? ` (only ${andWords(takers)} ${takers.length === 1 ? "does" : "do"})` : ""}. Run it again without \`note:\`.`);
+  }
+  // only a fixed boost with more than one way to spend it asks which
+  const fixed = fixedEffect(catalog, key), picks = fixed && fixed.choices.length > 1 ? fixed.choices : null;
+  if (choice && !picks) {
+    const takers = listedItems(catalog).filter((i) => i.effect.kind === "fixed" && i.effect.choices.length > 1).map((i) => i.label);
+    return say(`**${item.label}** doesn't take a choice${takers.length ? ` (only the ${andWords(takers)} ${takers.length === 1 ? "does" : "do"})` : ""}. Run it again without \`choice:\`.`);
+  }
   if (!ota && (strOpt(opts, "ratings") || strOpt(opts, "player2") || strOpt(opts, "ratings2"))) return say(`**${item.label}** doesn't take ratings (only OTAs do). Run it again without \`ratings:\`, \`player2:\` and \`ratings2:\`.`);
-  if (key === "steroid" && !isSteroidChoice(choice)) return say("Pick what the Steroid does with `choice:` (+1 Throw Power, or +1 to Speed, Acceleration, Agility, Change of Direction and Jumping).");
+  if (picks && !picks.some((c) => c.key === choice)) return say(`Pick what the ${item.label} does with \`choice:\` (${picks.map(choicePhrase).join(", or ")}).`);
   if (kind === "custom") {
     if (!note) return say(`Say what you want done with \`note:\`: **${item.label}** needs a note for the admin.`);
     if (note.length > NOTE_MAX) return say(`The note is ${note.length} characters; the most is ${NOTE_MAX}.`);
@@ -224,20 +253,21 @@ async function startUse(slug: string, me: string, opts: Opt[], env: StoreEnv): P
   let add: Record<string, number> | undefined, second: { player: PlayerInfo; add: Record<string, number> } | undefined;
   if (ota) {
     const site = `Easier on the site: <${env.base}/l/${slug}/store>`;
+    const rule = pointsEffect(catalog, key)!, allowed = attributesOf(rule, catalog);
     const text = strOpt(opts, "ratings");
-    if (!text) return say(`**${item.label}** needs the ratings to raise: run it again with \`ratings:\` like \`${RATINGS_EXAMPLE}\` (+4 on a rating at most for an OTA, +6 for an OL-OTA, none for the XL ones). ${site}`);
-    const r = parseRatings(text);
+    if (!text) return say(`**${item.label}** needs the ratings to raise: run it again with \`ratings:\` like \`${RATINGS_EXAMPLE}\` (${rule.points} points, ${rule.perAttribute == null ? "no limit on one rating" : `at most +${rule.perAttribute} on one rating`}). ${site}`);
+    const r = parseRatings(text, allowed);
     if (!r.ok) return say(`❌ \`ratings:\` ${r.error}`);
     add = r.add;
     const text2 = strOpt(opts, "ratings2"), id2 = strOpt(opts, "player2");
     if (id2 || text2) {
-      if (OTA_MAX_PLAYERS < 2) return say(`**${item.label}** goes on one player.`);
+      if (Math.min(OTA_MAX_PLAYERS, rule.maxPlayers) < 2) return say(`**${item.label}** goes on one player.`);
       if (!id2) return say("`ratings2:` goes with `player2:`. Pick the second player from the list as you type, or leave both out.");
       const p2 = who.players.find((x) => String(x.id) === id2);
       if (!p2) return say("Pick the second player (`player2:`) from your own team in the list as you type.");
       if (p2.id === p.id) return say("`player2:` is the same player. Put all of one player's points in `ratings:`, or pick someone else.");
       if (!text2) return say(`Say what \`player2:\` gets with \`ratings2:\`, like \`${RATINGS_EXAMPLE}\`.`);
-      const r2 = parseRatings(text2);
+      const r2 = parseRatings(text2, allowed);
       if (!r2.ok) return say(`❌ \`ratings2:\` ${r2.error}`);
       second = { player: p2, add: r2.add };
     }
@@ -265,11 +295,11 @@ async function startUse(slug: string, me: string, opts: Opt[], env: StoreEnv): P
     );
   }
 
-  const effect = effectLine(key, p, choice);
+  const effect = effectLine(key, p, choice, catalog);
   const text = `Use **${item.label}** on **${p.name}** (${p.pos}, ${team})?${effect ? `\nIt will: ${effect}.` : ""}\nIt's recorded for an admin, who applies it in Madden.${note ? "\nYour note is below." : ""}`;
   return say(
     text,
-    buttons(`su|${me}|${rid}|${key}|${p.id}|${key === "steroid" && choice ? choice : "-"}`, `sx|${me}`),
+    buttons(`su|${me}|${rid}|${key}|${p.id}|${picks && choice ? choice : "-"}`, `sx|${me}`),
     // the note rides on the confirmation itself (a button id is too short for it): Discord sends it back with the tap
     note ? [{ title: "Note for the admin", description: note }] : undefined,
   );
@@ -316,8 +346,10 @@ export async function storeAutocomplete(i: Interaction, slug: string, env: Store
   const q = norm(String(focused.value ?? ""));
   const me = userOf(i);
   try {
+    // an unreadable catalog still fills the boxes from the built-in one: the command itself then says why nothing can be done
+    const catalog = (await rulesOf(env, slug)) ?? DEFAULT_CATALOG;
     if (focused.name === "item" && sub === "buy") {
-      return ITEMS.filter((it) => !q || norm(`${it.label} ${it.key}`).includes(q)).slice(0, 25)
+      return listedItems(catalog).filter((it) => forSale(it) && it.holding === "ub" && (!q || norm(`${it.label} ${it.key}`).includes(q))).slice(0, 25)
         .map((it) => ({ name: `${it.label} · ${num(it.price)} Tickets`.slice(0, 100), value: it.key }));
     }
     if (focused.name === "item" && sub === "use") {
@@ -325,7 +357,7 @@ export async function storeAutocomplete(i: Interaction, slug: string, env: Store
       if (!held) return [];
       const qty = new Map<string, { label: string; qty: number }>();
       for (const h of held) {
-        if (!kindOfUse(h.key)) continue; // nothing to use it on
+        if (!kindOfUse(h.key, catalog)) continue; // nothing to use it on
         const e = qty.get(h.key);
         if (e) e.qty += h.qty; else qty.set(h.key, { label: h.label, qty: h.qty });
       }
@@ -336,11 +368,15 @@ export async function storeAutocomplete(i: Interaction, slug: string, env: Store
       return items.filter((r) => !q || norm(`${r.label} ${r.key}`).includes(q)).slice(0, 25)
         .map((r) => ({ name: `${r.label} · ${num(r.price)} Tickets back${r.count > 1 ? ` · ${r.count} refundable` : ""}`.slice(0, 100), value: r.key }));
     }
+    if (focused.name === "choice" && sub === "use") {
+      const picks = fixedEffect(catalog, String(optOf(opts, "item") ?? ""))?.choices ?? [];
+      return picks.length < 2 ? [] : picks.filter((c) => !q || norm(`${c.label} ${c.key}`).includes(q)).slice(0, 25).map((c) => ({ name: c.label.slice(0, 100), value: c.key }));
+    }
     if ((focused.name === "player" || focused.name === "player2") && sub === "use") {
       const w = me ? await env.port.who(slug, me, { team: true }) : null;
       if (!w?.ok) return [];
       const key = String(optOf(opts, "item") ?? "");
-      const pool = ITEM_BY_KEY.has(key) && kindOfUse(key) ? eligiblePlayers(key, w.who.players) : w.who.players;
+      const pool = kindOfUse(key, catalog) ? eligiblePlayers(key, w.who.players, catalog) : w.who.players;
       const first = focused.name === "player2" ? String(optOf(opts, "player") ?? "") : ""; // the second player isn't the first
       return pool.filter((p) => String(p.id) !== first && (!q || norm(`${p.name} ${p.pos}`).includes(q))).slice(0, 25)
         .map((p) => ({ name: `${p.name} · ${p.pos} · ${DEV_NAMES[p.dev] ?? "?"}`.slice(0, 100), value: String(p.id) }));
@@ -385,19 +421,23 @@ export async function storeTap(i: ComponentInteraction, env: StoreEnv): Promise<
   const slug = await env.slugFor(i.guild_id).catch(() => null);
   if (!slug) return done("This server isn't linked to a league.");
 
+  const catalog = await rulesOf(env, slug);
+  if (!catalog) return { reply: CATALOG_UNREAD };
+
   if (parts[0] === "sb") {
-    const [, , rid, key] = parts;
-    if (parts.length !== 4 || !isRequestId(rid) || !ITEM_BY_KEY.has(key)) return done("That button isn't valid any more. Run /store buy again.");
+    const [, , rid, key, shown] = parts;
+    if (parts.length !== 5 || !isRequestId(rid) || !byKey(catalog, key) || !/^\d{1,9}$/.test(shown)) return done("That button isn't valid any more. Run /store buy again.");
     if (!firstTap(rid)) return { reply: ALREADY };
     const w = await env.port.who(slug, me);
     if (!w.ok) { tapped.delete(rid); return done(w.error); }
-    const r = await env.port.buy(w.who, key, rid);
+    // the price on the button is only compared with the item's price now; it never sets it
+    const r = await env.port.buy(w.who, key, rid, Number(shown));
     return result(r, rid, (b) => `✅ Bought **${String(b.item)}** for **${tickets(Number(b.price))}**.${b.balance != null ? ` You have ${tickets(Number(b.balance))} left.` : ""}`);
   }
 
   if (parts[0] === "sr") {
     const [, , rid, key, shown] = parts;
-    if (parts.length !== 5 || !isRequestId(rid) || !ITEM_BY_KEY.has(key) || !/^[1-9]\d{0,10}$/.test(shown)) return done("That button isn't valid any more. Run /store refund again.");
+    if (parts.length !== 5 || !isRequestId(rid) || !byKey(catalog, key) || !/^[1-9]\d{0,10}$/.test(shown)) return done("That button isn't valid any more. Run /store refund again.");
     if (!firstTap(rid)) return { reply: ALREADY };
     const w = await env.port.who(slug, me);
     if (!w.ok) { tapped.delete(rid); return done(w.error); }
@@ -408,15 +448,15 @@ export async function storeTap(i: ComponentInteraction, env: StoreEnv): Promise<
 
   if (parts[0] === "su") {
     const [, , rid, key, pidText, choiceText, pid2Text] = parts;
-    const pid = Number(pidText), ota = kindOfUse(key) === "ota";
+    const pid = Number(pidText), ota = kindOfUse(key, catalog) === "ota";
     const pid2 = ota && pid2Text !== "-" ? Number(pid2Text) : null;
     // a use button has 6 parts, an OTA's has 7 (the second player's id or "-")
-    const shape = ota ? parts.length === 7 && (pid2Text === "-" || (Number.isInteger(pid2) && (pid2 as number) > 0)) && choiceText === "-" : parts.length === 6 && (choiceText === "-" || isSteroidChoice(choiceText));
-    if (!shape || !isRequestId(rid) || !ITEM_BY_KEY.has(key) || !Number.isInteger(pid) || pid <= 0) return done("That button isn't valid any more. Run /store use again.");
+    const shape = ota ? parts.length === 7 && (pid2Text === "-" || (Number.isInteger(pid2) && (pid2 as number) > 0)) && choiceText === "-" : parts.length === 6 && (choiceText === "-" || Boolean(fixedEffect(catalog, key)?.choices.some((c) => c.key === choiceText)));
+    if (!shape || !isRequestId(rid) || !byKey(catalog, key) || !Number.isInteger(pid) || pid <= 0) return done("That button isn't valid any more. Run /store use again.");
     // an OTA's points come back from the confirmation's embed and are read again; a note is the embed's text for the others
     let adds: Record<string, number>[] = [];
     if (ota) {
-      const read = otaFromEmbed(i.message?.embeds?.[0]?.description, pid2 == null ? 1 : OTA_MAX_PLAYERS);
+      const read = otaFromEmbed(i.message?.embeds?.[0]?.description, pid2 == null ? 1 : OTA_MAX_PLAYERS, attributesOf(pointsEffect(catalog, key)!, catalog));
       if (!read.ok) return done("I couldn't read the rating points on that confirmation. Run /store use again.");
       adds = read.adds;
     }

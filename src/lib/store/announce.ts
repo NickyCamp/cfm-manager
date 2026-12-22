@@ -5,12 +5,15 @@
 // Fire and forget: this runs after the Tickets and the inventory are confirmed and can never change the result of a purchase or use.
 // It never throws, gives up after POST_MS, and a failure is only logged. Without the channel (the tracker isn't set up, or #store-purchases
 // was never made) it does nothing.
-import { ITEM_BY_KEY } from "./items";
-import { BULKING_EFFECT, DEV_NAMES, DEV_RULES, steroidText, type UseDetails } from "./eligibility";
+import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
+import { byKey, choiceShort, chosen, itemLabel } from "./catalogDoc/lookup";
+import type { Catalog } from "./catalogDoc/types";
+import { effectOfUse, type UseDetails } from "./eligibility";
+import { devWords } from "./queueText";
 
-export type PurchaseNotice = { leagueId: string; discordId: string; itemKey: string; qty?: number; price: number; /** Not shown: balances stay private. */ balance?: number; at: string };
-export type RefundNotice = { leagueId: string; discordId: string; itemKey: string; /** The Tickets given back. */ price: number; at: string };
-export type UseNotice = { leagueId: string; discordId: string; itemKey: string; /** The member's team (abbreviation): every player of a use is on it. */ team?: string; details: UseDetails; at: string };
+export type PurchaseNotice = { leagueId: string; discordId: string; itemKey: string; qty?: number; price: number; /** Not shown: balances stay private. */ balance?: number; at: string; /** The league's catalog, for the item's name. */ catalog?: Catalog };
+export type RefundNotice = { leagueId: string; discordId: string; itemKey: string; /** The Tickets given back. */ price: number; at: string; catalog?: Catalog };
+export type UseNotice = { leagueId: string; discordId: string; itemKey: string; /** The member's team (abbreviation): every player of a use is on it. */ team?: string; details: UseDetails; at: string; catalog?: Catalog };
 
 /** What announcing needs from outside (a fake stands in for it in the tests). */
 export type AnnounceDeps = {
@@ -26,19 +29,19 @@ export type AnnounceDeps = {
 const POST_MS = 4_000;
 const LIMIT = 1900;
 
-const label = (key: string) => ITEM_BY_KEY.get(key)?.label || key;
+const label = (n: { itemKey: string; catalog?: Catalog }) => itemLabel(n.catalog ?? DEFAULT_CATALOG, n.itemKey);
 const tickets = (n: number) => `${Math.round(n).toLocaleString("en-US")} Tickets`;
 const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
 
 /** "@member bought Steroid for 40,000 Tickets" (the mention is shown, never pinged: allowed_mentions is empty). The new balance isn't in it. */
 export function purchaseText(n: PurchaseNotice): string {
   const qty = n.qty && n.qty > 1 ? `${n.qty} x ` : "";
-  return clip(`🛒 <@${n.discordId}> bought ${qty}**${label(n.itemKey)}** for ${tickets(n.price)}.`, LIMIT);
+  return clip(`🛒 <@${n.discordId}> bought ${qty}**${label(n)}** for ${tickets(n.price)}.`, LIMIT);
 }
 
 /** "@member refunded Steroid for 40,000 Tickets" (a purchase made in the new store, given back; the mention is shown, never pinged). */
 export function refundText(n: RefundNotice): string {
-  return clip(`↩️ <@${n.discordId}> refunded **${label(n.itemKey)}** for ${tickets(n.price)}.`, LIMIT);
+  return clip(`↩️ <@${n.discordId}> refunded **${label(n)}** for ${tickets(n.price)}.`, LIMIT);
 }
 
 /** Wraps bare links in <> so Discord shows no preview card for them. */
@@ -48,22 +51,27 @@ const plus = (n: number) => (n > 0 ? `+${n}` : String(n));
 
 /** What a use does to one player, for the admin who applies it and the members reading along. */
 function effect(n: UseNotice, playerId: string): string {
-  const d = n.details, rule = DEV_RULES[n.itemKey];
-  if (rule) return `${DEV_NAMES[rule.from] ?? "?"} → ${DEV_NAMES[rule.to] ?? "?"}`;
+  const d = n.details, catalog = n.catalog ?? DEFAULT_CATALOG, does = effectOfUse(n.itemKey, d, catalog);
+  if (does?.kind === "dev") return devWords(does.from);
   const add = d.add?.[playerId];
   if (add) {
     const parts = Object.entries(add).filter(([, v]) => Number.isFinite(v) && v !== 0).map(([k, v]) => `${plus(v)} ${k}`);
     return parts.length ? parts.join(", ") : "no points";
   }
-  if (n.itemKey === "bulking") return BULKING_EFFECT;
-  if (n.itemKey === "steroid") return d.choice ? steroidText(d.choice) || "choice not recorded" : "choice not recorded";
+  if (does?.kind === "fixed") {
+    const choice = chosen(does, d.choice);
+    if (!choice) return "choice not recorded";
+    // one of several is named by its own words; the only one by what it changes
+    return does.choices.length > 1 ? choice.label : choiceShort(choice);
+  }
+  if (does?.kind === "manual" && !byKey(catalog, n.itemKey)?.builtin) return does.text;
   return "";
 }
 
 /** "@member used Steroid", then a line per player (name, position, team) with what it does, then the note. */
 export function useText(n: UseNotice): string {
   const d = n.details;
-  const head = `🧪 <@${n.discordId}> used **${label(n.itemKey)}**`;
+  const head = `🧪 <@${n.discordId}> used **${label(n)}**`;
   const lines = d.players.map((p) => {
     const what = effect(n, p.id);
     return `• **${p.name}** (${[p.position, n.team].filter(Boolean).join(", ")})${what ? `: ${what}` : ""}`;

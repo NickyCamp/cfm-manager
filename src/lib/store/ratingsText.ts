@@ -1,12 +1,14 @@
 // OTA ratings typed as text, for /store use in Discord (Nick, 2026-12-16): "AWR+4 MCV+3", "awr 4, mcv 3", "AWR4 mcv+3".
 // Pure: no Discord, no database. This only reads the words; the OTA rules (limits, caps, who can take what) are checkOtaUse's,
 // and the server checks every use again.
-import { OTA_ATTRIBUTES, OTA_EXCLUDED } from "./rules";
+import { OTA_ATTRIBUTES, RATING_NAMES } from "./catalogDoc/codes";
 
 export type RatingsParse = { ok: true; add: Record<string, number> } | { ok: false; error: string };
 
-/** The codes an OTA can raise, for a message. */
-export const ALLOWED_CODES = Object.keys(OTA_ATTRIBUTES).join(", ");
+/** The codes an OTA can raise by default. An item's own (catalogDoc/lookup.ts attributesOf) is passed to parseRatings. */
+const DEFAULT_CODES = Object.keys(OTA_ATTRIBUTES);
+/** The default ones, for a message. */
+export const ALLOWED_CODES = DEFAULT_CODES.join(", ");
 /** An example that is always right. */
 export const RATINGS_EXAMPLE = "AWR+4 MCV+3";
 
@@ -18,7 +20,7 @@ const MAX_TEXT = 200;
  * and "and" separate. The same code twice is added together. Unknown codes and anything that isn't a code with its points are refused
  * with what was wrong; the allowed codes are listed for an unknown one.
  */
-export function parseRatings(text: string): RatingsParse {
+export function parseRatings(text: string, allowed: readonly string[] = DEFAULT_CODES): RatingsParse {
   const raw = String(text ?? "");
   if (raw.length > MAX_TEXT) return { ok: false, error: `That's too long to read (${raw.length} characters). Write each rating with its points, like \`${RATINGS_EXAMPLE}\`.` };
   const re = /([A-Za-z]+)\s*[:=]?\s*\+?\s*(\d+)/g;
@@ -29,8 +31,10 @@ export function parseRatings(text: string): RatingsParse {
     last = m.index + m[0].length;
     any = true;
     const code = m[1].toUpperCase();
-    if (code in OTA_EXCLUDED) return { ok: false, error: `${code} (${OTA_EXCLUDED[code]}) can't be raised with an OTA: OTAs skip ${Object.keys(OTA_EXCLUDED).join(", ")}.` };
-    if (!Object.hasOwn(OTA_ATTRIBUTES, code)) return { ok: false, error: `I don't know the rating "${m[1].slice(0, 12)}". The ratings an OTA can raise: ${ALLOWED_CODES}.` };
+    if (!allowed.includes(code)) {
+      if (!Object.hasOwn(RATING_NAMES, code)) return { ok: false, error: `I don't know the rating "${m[1].slice(0, 12)}". The ratings an OTA can raise: ${allowed.join(", ")}.` };
+      return { ok: false, error: `${code} (${RATING_NAMES[code]}) can't be raised with an OTA: OTAs skip ${Object.keys(RATING_NAMES).filter((c) => !allowed.includes(c)).join(", ")}.` };
+    }
     const pts = Number(m[2]);
     if (!Number.isInteger(pts) || pts < 1 || pts > 99) return { ok: false, error: `${code}: the points must be a whole number from 1 up.` };
     add[code] = (add[code] || 0) + pts;

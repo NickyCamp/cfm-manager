@@ -14,13 +14,17 @@
 //
 // State: leagues.settings.storeTracker (StoreTrackerState), written only when it changed. Purchases: the store_purchases
 // table (migration 0017); without it the tracker is skipped with one logged error.
+import { createHash } from "node:crypto";
 import { getLeagueData } from "@/lib/league/load";
 import type { LeagueData, Team } from "@/lib/league/types";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { fmtET } from "@/lib/marketStore";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { AUDIT_CHANNEL_NAME, DEFAULT_SEASON_STARTS, INFO_CHANNEL_NAME, ITEMS, OTHER_KEY, PURCHASES_CHANNEL_NAME, COMPLETED_CHANNEL_NAME, QUEUE_CHANNEL_NAMES, STORE_CATEGORY_NAME, TRACKER_CHANNEL_NAME } from "@/lib/store/items";
+import { AUDIT_CHANNEL_NAME, DEFAULT_SEASON_STARTS, INFO_CHANNEL_NAME, OTHER_KEY, PURCHASES_CHANNEL_NAME, COMPLETED_CHANNEL_NAME, QUEUE_CHANNEL_NAMES, STORE_CATEGORY_NAME, TRACKER_CHANNEL_NAME } from "@/lib/store/items";
 import { easternMidnight } from "@/lib/store/time";
+import { loadCatalog, type LoadedCatalog } from "@/lib/store/catalogDoc/db";
+import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { insertPurchases, insertUses, loadPurchases, loadUses, storeTableExists, usesTableExists } from "@/lib/store/db";
 import { maxSnowflake, parsePurchase, snowflakeAt, type LogMessage, type Purchase } from "@/lib/store/parse";
 import { buildReport, seasonOf, startDayEnd, type Member, type Report, type StoredUse } from "@/lib/store/report";
@@ -94,6 +98,8 @@ export type StoreTrackerState = {
   rosterHash?: string;
   /** Runs in a row that waited for a complete member look-up before applying ROSTER_VERSION (at most MAX_DEGRADED_TRIES). */
   rosterTries?: number;
+  /** The fingerprint of the league's catalog as last noted for the charts; not set while it is the built-in one. */
+  catalogHash?: string;
 };
 type Active = StoreTrackerState & { auditChannelId: string; trackerChannelId: string };
 
@@ -115,6 +121,7 @@ const USES_CHANNEL_RE = /self.?checkout/i;
 const BUSY = "The store tracker is already updating (a cron run or another command). Try again in a minute.";
 const MAX_PAGES = 100;     // 10,000 messages a run; the rest comes on the next run
 const RUN_MS = 200_000;    // stay inside the route's 300 s
+const REFRESH_MS = 30_000; // the guide after an admin's save (that route has 60 s)
 const CRON_MS = 270_000;   // one deadline across every league of a cron run
 /** Bump when how rows are named, ordered or counted changes (1: names from the activity tracker; 2: start-day purchases counted in the
  *  previous season, Nick 2026-12-16; 3: every user-run team's role holder on the chart, from the member list; 4: the chart shows uses
@@ -185,7 +192,8 @@ export async function markStoreDirty(leagueId: string, at: string): Promise<void
 }
 
 type Page = { ok: boolean; status: number; data: unknown };
-export type ReadDeps = { fetchPage: (after: string) => Promise<Page>; insert: (ps: Purchase[]) => ReturnType<typeof insertPurchases> };
+/** `catalog`: the prices and names the lines are read with (the built-in ones when left out). */
+export type ReadDeps = { fetchPage: (after: string) => Promise<Page>; insert: (ps: Purchase[]) => ReturnType<typeof insertPurchases>; catalog?: Catalog };
 type ReadResult = { saved: number; scanned: number; error?: string };
 
 /**
@@ -207,7 +215,7 @@ export async function readNew(st: StoreTrackerState, deadline: number, persist: 
       const msgs = (Array.isArray(r.data) ? r.data : []) as LogMessage[];
       if (!msgs.length) { st.caughtUp = true; break; }
       scanned += msgs.length;
-      const ps = msgs.map(parsePurchase).filter((p): p is Purchase => Boolean(p) && Date.parse(p!.boughtAt) >= first)
+      const ps = msgs.map((m) => parsePurchase(m, deps.catalog ?? DEFAULT_CATALOG)).filter((p): p is Purchase => Boolean(p) && Date.parse(p!.boughtAt) >= first)
         .sort((a, b) => (BigInt(a.messageId) < BigInt(b.messageId) ? -1 : 1));
       const ins = await deps.insert(ps);
       if (!ins.ok) return { saved, scanned, error: ins.missingTable ? "The store_purchases table doesn't exist yet (migration 0017 hasn't been run)." : `Couldn't save purchases: ${ins.error}` };
@@ -225,12 +233,13 @@ export async function readNew(st: StoreTrackerState, deadline: number, persist: 
   }
 }
 
-const realDeps = (lg: LinkedLeague, st: Active): ReadDeps => ({
+const realDeps = (lg: LinkedLeague, st: Active, catalog: Catalog): ReadDeps => ({
+  catalog,
   fetchPage: (after) => dc("GET", `/channels/${st.auditChannelId}/messages?after=${after}&limit=100`),
   insert: (ps) => insertPurchases(lg.id, ps),
 });
 
-export type UseReadDeps = { fetchPage: (after: string) => Promise<Page>; insert: (us: Use[]) => ReturnType<typeof insertUses> };
+export type UseReadDeps = { fetchPage: (after: string) => Promise<Page>; insert: (us: Use[]) => ReturnType<typeof insertUses>; catalog?: Catalog };
 
 /** The same as readNew for #self-checkout: reads the use replies forward from the last one read and saves them (cursor `lastUseMessageId`, `usesCaughtUp`). Never throws. */
 export async function readNewUses(st: StoreTrackerState, deadline: number, persist: () => Promise<unknown>, deps: UseReadDeps): Promise<ReadResult> {
@@ -247,7 +256,7 @@ export async function readNewUses(st: StoreTrackerState, deadline: number, persi
       const msgs = (Array.isArray(r.data) ? r.data : []) as UseMessage[];
       if (!msgs.length) { st.usesCaughtUp = true; break; }
       scanned += msgs.length;
-      const us = msgs.map(parseUse).filter((u): u is Use => Boolean(u) && Date.parse(u!.usedAt) >= first)
+      const us = msgs.map((m) => parseUse(m, deps.catalog ?? DEFAULT_CATALOG)).filter((u): u is Use => Boolean(u) && Date.parse(u!.usedAt) >= first)
         .sort((a, b) => (BigInt(a.messageId) < BigInt(b.messageId) ? -1 : 1));
       const ins = await deps.insert(us);
       if (!ins.ok) return { saved, scanned, error: ins.missingTable ? "The store_uses table doesn't exist yet (migration 0018 hasn't been run)." : `Couldn't save uses: ${ins.error}` };
@@ -264,7 +273,8 @@ export async function readNewUses(st: StoreTrackerState, deadline: number, persi
   }
 }
 
-const realUseDeps = (lg: LinkedLeague, st: StoreTrackerState): UseReadDeps => ({
+const realUseDeps = (lg: LinkedLeague, st: StoreTrackerState, catalog: Catalog): UseReadDeps => ({
+  catalog,
   fetchPage: (after) => dc("GET", `/channels/${st.usesChannelId}/messages?after=${after}&limit=100`),
   insert: (us) => insertUses(lg.id, us),
 });
@@ -345,8 +355,8 @@ async function membersFor(lg: LinkedLeague, d: LeagueData | null, guildId: strin
 // ---------- drawing and posting ----------
 
 /** A plain-text version of a report, for when the picture can't be drawn or attached. */
-export function chartText(r: Report, final: boolean, updated?: string): string {
-  const label = new Map<string, string>([...ITEMS.map((i) => [i.key, i.label] as [string, string]), [OTHER_KEY, "Other"]]);
+export function chartText(r: Report, final: boolean, updated?: string, catalog: Catalog = DEFAULT_CATALOG): string {
+  const label = new Map<string, string>([...catalog.items.map((i) => [i.key, i.label] as [string, string]), [OTHER_KEY, "Other"]]);
   const list = (m: Record<string, number> | undefined, over: string[] = []) => Object.entries(m || {}).filter(([, n]) => n > 0).map(([k, n]) => `${n}x ${label.get(k) || k}${over.includes(k) ? " (over)" : ""}`).join(", ");
   const lines = r.rows.filter((x) => (r.usesMode ? x.tickets > 0 || Object.values(x.used || {}).some((n) => n > 0) : x.tickets > 0)).map((x) => {
     const who = `**${x.name || "Unknown"}**${x.teamAbbr ? ` (${x.teamAbbr})` : ""}`;
@@ -384,12 +394,12 @@ async function existingCharts(st: Active): Promise<Map<number, string>> {
 }
 
 /** Posts a season's chart, or edits the message that holds it (made again if it was deleted). Returns an error text or null. */
-async function postChart(st: Active, report: Report, final: boolean, leagueName: string, teams: Map<string, Team>, now: Date, adopt: () => Promise<Map<number, string>>): Promise<string | null> {
+async function postChart(st: Active, report: Report, final: boolean, leagueName: string, teams: Map<string, Team>, now: Date, adopt: () => Promise<Map<number, string>>, catalog: Catalog): Promise<string | null> {
   const n = report.season;
   const updated = final ? undefined : shortET(now);
   const content = `**Season ${n} store ${report.usesMode ? "use" : "purchases"}** · ${final ? "final" : `updated ${fmtET(now)}`}`;
-  const png = await drawPng(() => renderStoreChart({ leagueName, report, final, updated, teams }), `store-season-${n}.png`);
-  const textBody = { content: chartText(report, final, updated), allowed_mentions: { parse: [] as string[] } };
+  const png = await drawPng(() => renderStoreChart({ leagueName, report, final, updated, teams, catalog }), `store-season-${n}.png`);
+  const textBody = { content: chartText(report, final, updated, catalog), allowed_mentions: { parse: [] as string[] } };
   const body = png ? { content, allowed_mentions: { parse: [] as string[] } } : textBody;
   const files = png ? [png] : undefined;
   // a chart posted earlier whose message id was never saved is found again instead of posted twice
@@ -462,15 +472,56 @@ function applyRoster(st: StoreTrackerState, now: Date, hash: string, degraded: b
  *  current season (not marked dirty here: a look-up that never works would redraw every run). */
 function markDegradedDraw(st: StoreTrackerState) { st.rosterHash = DEGRADED_HASH; }
 
+/** The guide is only brought up to date when the league's catalog can be read: a passing failure must not put the built-in store over
+ *  the league's own. Returns the notes; never throws. */
+async function guideStep(st: StoreTrackerState, lg: LinkedLeague, loaded: LoadedCatalog, now: Date, save: () => Promise<unknown>, deadline?: number): Promise<string[]> {
+  return loaded.ok ? syncGuideStep(st, { slug: lg.slug, name: lg.name }, now, save, deadline, undefined, loaded.catalog) : [];
+}
+
+const catalogHash = (c: Catalog) => createHash("sha1").update(JSON.stringify(c)).digest("hex").slice(0, 16);
+/** Is the league's catalog another one than the current chart was drawn with? False when it can't be read. */
+const catalogChanged = (st: StoreTrackerState, loaded: LoadedCatalog) => loaded.ok && catalogHash(loaded.catalog) !== (st.catalogHash ?? catalogHash(DEFAULT_CATALOG));
+
+/** A changed catalog marks the current season's chart to be drawn again. Seen from the catalog itself, so a save made while another run
+ *  held the lock (refreshStoreGuide) is picked up by the next one (edits `st`). */
+function noteCatalog(st: StoreTrackerState, loaded: LoadedCatalog, now: Date): void {
+  if (!loaded.ok || !catalogChanged(st, loaded)) return;
+  st.catalogHash = catalogHash(loaded.catalog);
+  const current = seasonOf(now, st.seasonStarts);
+  if (current >= 1) st.dirty = [...new Set([...(st.dirty || []), current])].sort((a, b) => a - b);
+}
+
+/** The purchases and, when uses are on, the uses logged since the last run. Returns the notes; never throws. */
+async function readLogs(st: StoreTrackerState, loaded: LoadedCatalog, slug: string, deadline: number, save: () => Promise<unknown>, deps: ReadDeps, useDeps: UseReadDeps | null): Promise<string[]> {
+  const notes: string[] = [];
+  // the built-in prices and names would read the league's own lines wrong, and a line once read isn't read again
+  if (!loaded.ok) {
+    console.error(`store tracker ${slug}: ${loaded.error} New log lines are left unread.`);
+    return ["the store's settings couldn't be read, so new log lines wait for the next run"];
+  }
+  const read = await readNew(st, deadline, save, deps);
+  if (read.saved) notes.push(`${read.saved} new purchase${read.saved === 1 ? "" : "s"}`);
+  if (read.error) { console.error(`store tracker ${slug}: ${read.error}`); notes.push(read.error); }
+  if (useDeps) {
+    const ru = await readNewUses(st, deadline, save, useDeps);
+    if (ru.saved) notes.push(`${ru.saved} new use${ru.saved === 1 ? "" : "s"}`);
+    if (ru.error) { console.error(`store tracker ${slug}: ${ru.error}`); notes.push(ru.error); }
+  }
+  return notes;
+}
+
 /** Reads new log messages, rolls the season when EA's has moved on, and (re)draws the charts that need it. */
 async function runTracker({ lg, st, data, syncedAt, now, deadline, deps, useDeps }: Ctx): Promise<string> {
   const guildId = discordOf(lg)?.guildId;
   if (!guildId) return "This league isn't linked to a Discord server yet (an admin runs /link there).";
   if (st.guildId && st.guildId !== guildId) return "The store tracker was set up in another Discord server. Run /storetracker in this one.";
   const save = makeSaver(st, (mutate) => updateLeagueSettings(lg.id, mutate));
+  // never throws; the tracker reads and draws with the built-in catalog when the league's can't be read
+  const loaded = await loadCatalog(lg.id);
+  const catalog = loaded.ok ? loaded.catalog : DEFAULT_CATALOG;
   if (!(await storeTableExists())) {
     // the guide doesn't need the table: it is still kept up to date (and its retry wait saved), so the cron isn't woken for it every 15 minutes
-    const g = await syncGuideStep(st, { slug: lg.slug, name: lg.name }, now, save, deadline);
+    const g = await guideStep(st, lg, loaded, now, save, deadline);
     return `The store_purchases table doesn't exist yet (migration 0017 hasn't been run), so nothing was counted.${g.length ? ` ${g.join("; ")}.` : ""}`;
   }
   const notes: string[] = [];
@@ -500,18 +551,12 @@ async function runTracker({ lg, st, data, syncedAt, now, deadline, deps, useDeps
       }
     }
 
-    const read = await readNew(st, deadline, save, deps || realDeps(lg, st));
-    if (read.saved) notes.push(`${read.saved} new purchase${read.saved === 1 ? "" : "s"}`);
-    if (read.error) { console.error(`store tracker ${lg.slug}: ${read.error}`); notes.push(read.error); }
-    if (usesOn) {
-      const ru = await readNewUses(st, deadline, save, useDeps || realUseDeps(lg, st));
-      if (ru.saved) notes.push(`${ru.saved} new use${ru.saved === 1 ? "" : "s"}`);
-      if (ru.error) { console.error(`store tracker ${lg.slug}: ${ru.error}`); notes.push(ru.error); }
-    }
+    notes.push(...(await readLogs(st, loaded, lg.slug, deadline, save, deps || realDeps(lg, st, catalog), usesOn ? useDeps || realUseDeps(lg, st, catalog) : null)));
+    noteCatalog(st, loaded, now);
     await save();
 
     // the store guide in #store-guide: drawn and edited only when what it shows changed (no Discord call otherwise); never throws
-    notes.push(...(await syncGuideStep(st, { slug: lg.slug, name: lg.name }, now, save, deadline)));
+    notes.push(...(await guideStep(st, lg, loaded, now, save, deadline)));
 
     if (!st.caughtUp) {
       notes.push("still reading the older log messages; the charts are posted once it has caught up");
@@ -540,12 +585,13 @@ async function runTracker({ lg, st, data, syncedAt, now, deadline, deps, useDeps
         let found: Map<number, string> | null = null;
         const adopt = async () => (found ||= await existingCharts(st));
         for (const t of todo) {
-          const report = buildReport(t.n, st.seasonStarts, all.data, members, uses);
+          const report = buildReport(t.n, st.seasonStarts, all.data, members, uses, catalog);
           if (!t.final && roleNotes.length) report.notes = roleNotes; // only the current season's chart
-          const err = await postChart(st, report, t.final, lg.name, teams, now, adopt);
+          const err = await postChart(st, report, t.final, lg.name, teams, now, adopt, catalog);
           if (err) { console.error(`store tracker ${lg.slug}: ${err}`); notes.push(err); continue; }
           st.dirty = (st.dirty || []).filter((x) => x !== t.n);
-          if (degradedDraw) markDegradedDraw(st);
+          // drawn from incomplete names or without the league's catalog: the next good run redraws the current season
+          if (degradedDraw || !loaded.ok) markDegradedDraw(st);
           notes.push(`season ${t.n} chart ${t.final ? "posted as final" : "updated"}`);
           await save(); // the message id is saved right away: a later failure must not leave a chart nobody remembers
         }
@@ -602,7 +648,7 @@ export async function syncStoreTracker(slug: string, syncedAt?: string | null, o
     if (!lg || !pre) return "The store tracker isn't set up (/storetracker).";
     const guildId = lg ? discordOf(lg)?.guildId : undefined;
     const canRun = Boolean(guildId && (!pre.guildId || pre.guildId === guildId));
-    if (o.pre && !(await needsRun(pre, syncedAt, new Date(), canRun)) && !(canRun && infoDue(pre, lg, new Date()))) return "Store tracker: nothing new.";
+    if (o.pre && !(await needsRun(pre, syncedAt, new Date(), canRun)) && !(canRun && (await catalogDue(pre, lg)))) return "Store tracker: nothing new.";
     return await withLeagueLock(lg.id, "storetracker", BUSY, async () => {
       const fresh = await leagueBySlug(slug);
       const st = activeTracker(fresh ? readStoreTracker(fresh) : null);
@@ -613,6 +659,38 @@ export async function syncStoreTracker(slug: string, syncedAt?: string | null, o
     console.error(`store tracker ${slug} failed`, e);
     return `Store tracker failed: ${(e as Error).message}`;
   }
+}
+
+/** Does a new catalog need the chart or the guide? False when the catalog can't be read (neither would be drawn from it). */
+async function catalogDue(st: StoreTrackerState, lg: LinkedLeague): Promise<boolean> {
+  const loaded = await loadCatalog(lg.id);
+  if (!loaded.ok) return false;
+  return catalogChanged(st, loaded) || (Boolean(st.infoChannelId) && infoDue(st, lg, new Date(), undefined, loaded.catalog));
+}
+
+/**
+ * After an admin saves the store (api/leagues/[slug]/store/catalog): the guide is brought up to date and the current season's chart is
+ * marked to be drawn again (the next cron run does it). Under the tracker's lock; when a run is already going, the next cron run sees
+ * the changed catalog by itself (noteCatalog, infoDue). Nothing happens for a league without the store channels. May throw: the caller runs it in the background.
+ */
+export async function refreshStoreGuide(slug: string): Promise<string> {
+  const lg = await leagueBySlug(slug);
+  if (!lg || !activeTracker(readStoreTracker(lg))) return "no store channels";
+  return withLeagueLock(lg.id, "storetracker", BUSY, async () => {
+    const fresh = await leagueBySlug(slug);
+    const st = activeTracker(fresh ? readStoreTracker(fresh) : null);
+    const guildId = fresh ? discordOf(fresh)?.guildId : undefined;
+    if (!fresh || !st || !guildId || (st.guildId && st.guildId !== guildId)) return "no store channels";
+    const save = makeSaver(st, (mutate) => updateLeagueSettings(fresh.id, mutate));
+    const now = new Date(), current = seasonOf(now, st.seasonStarts);
+    if (current >= 1) st.dirty = [...new Set([...(st.dirty || []), current])].sort((a, b) => a - b);
+    // a new catalog is worth a try right away, even while an earlier failed post is being waited out
+    delete st.infoRetryAt;
+    // inside the save route's 60 s: a post not started by then goes up on the next cron run
+    const notes = await guideStep(st, fresh, await loadCatalog(fresh.id), now, save, Date.now() + REFRESH_MS);
+    await save();
+    return notes.join("; ") || "nothing to change";
+  });
 }
 
 /** Holiday redemptions' part of the cron (redemptions/cron.ts) goes first and takes at most this much of the run. */
@@ -945,4 +1023,4 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
 }
 
 /** For tests. */
-export const _test = { findQueueChannel, queueLine, placeStoreChannels, lockTracker, publicReadOnly, chartText, makeSaver, readNew, readNewUses, applyDrawMode, isNewer, usesLookupDue, findUsesChannel, CHART_TITLE, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty, membersFor, markDegradedDraw, DEGRADED_HASH };
+export const _test = { findQueueChannel, queueLine, placeStoreChannels, lockTracker, publicReadOnly, chartText, makeSaver, readNew, readNewUses, applyDrawMode, isNewer, usesLookupDue, findUsesChannel, CHART_TITLE, chartsToDraw, offState, applyRoster, ROSTER_VERSION, markDirty, membersFor, markDegradedDraw, DEGRADED_HASH, readLogs, noteCatalog, catalogChanged };

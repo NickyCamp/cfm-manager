@@ -1,6 +1,6 @@
 // Season reports from the counted purchases (pure). The Discord chart draws one; a site admin page can use the same function.
 import { easternMidnight } from "./time";
-import { ITEMS, OTHER_KEY } from "./items";
+import { OTHER_KEY } from "./items";
 import { seasonGroups, type LimitGroup } from "./rules";
 import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
 import { byKey, countsUses, inScope, lastingLimits, limitValue } from "./catalogDoc/lookup";
@@ -287,6 +287,3 @@ export function buildReport(season: number, starts: string[], purchases: StoredP
     })),
   };
 }
-
-/** Every column the chart and a site table show, in order: the items, then Other. */
-export const COLUMN_KEYS = [...ITEMS.map((i) => i.key), OTHER_KEY];

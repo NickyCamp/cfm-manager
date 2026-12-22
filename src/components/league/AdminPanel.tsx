@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { TicketsSettingForm } from "@/components/league/markets/TicketsSettingForm";
+import { CatalogEditor } from "@/components/league/store/CatalogEditor";
 import { BOT_INVITE_URL } from "@/lib/discord/invite";
 import type { BetCaps } from "@/lib/marketStore";
 import type { Economy } from "@/lib/league/marketTypes";
@@ -73,11 +74,13 @@ export function AdminPanel({ data }: { data: AdminData }) {
   const [gcWeek, setGcWeek] = useState("");
   const iso = (local: string) => (local ? new Date(local).toISOString() : "");
   const owing = data.owed.filter((u) => u.net !== 0).length;
+  const [storeDirty, setStoreDirty] = useState(false);
   const tabs = [
     ["games", "Games"],
     ...(T ? [["payouts", owing ? `Payouts (${owing})` : "Payouts"]] : []),
     ["markets", "Markets"],
     ["awards", "Awards"],
+    ["store", storeDirty ? "Store (unsaved)" : "Store"],
     ["redemptions", "Redemptions"],
     ["discord", "Discord"],
     ["more", "More tools"],
@@ -85,6 +88,9 @@ export function AdminPanel({ data }: { data: AdminData }) {
   // The tab lives in ?tab=, so a reload or router.refresh() keeps it. A missing, unknown or hidden one is Games.
   const asked = useSearchParams().get("tab");
   const tab = tabs.some(([k]) => k === asked) ? asked! : "games";
+  // The Store tab stays mounted once opened, so its unsaved changes are still there on the way back.
+  const [storeOpened, setStoreOpened] = useState(tab === "store");
+  if (tab === "store" && !storeOpened) setStoreOpened(true);
   // On a phone the tab row scrolls sideways: bring a reloaded tab (Awards, Discord, More tools) into view.
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -237,6 +243,8 @@ export function AdminPanel({ data }: { data: AdminData }) {
             </details>
           </section>
         )}
+
+        {storeOpened && <div hidden={tab !== "store"}><CatalogEditor slug={data.slug} onDirty={setStoreDirty} /></div>}
 
         {tab === "redemptions" && (
           <section className="panel mk-setup">

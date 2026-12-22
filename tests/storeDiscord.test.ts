@@ -243,7 +243,7 @@ function fakePort(o: { check?: CheckResult | ((who: DiscordWho, u: Parameters<St
     snapshot: async () => snapshot(o.snap),
     held: async () => { calls.held++; return o.held === undefined ? [] : o.held; },
     check: async (who, u) => { calls.check.push([who.discordId, u]); return typeof o.check === "function" ? o.check(who, u) : o.check ?? null; },
-    buy: async (who, key, rid) => { calls.buy.push([who.discordId, key, rid]); return o.buy ?? { status: 200, body: { ok: true, item: "Steroid", price: 40_000, balance: 10_000 } }; },
+    buy: async (who, key, rid, price) => { calls.buy.push([who.discordId, key, rid, price]); return o.buy ?? { status: 200, body: { ok: true, item: "Steroid", price: 40_000, balance: 10_000 } }; },
     use: async (who, u) => { calls.use.push([who.discordId, u]); return typeof o.use === "function" ? o.use(who, u) : o.use ?? { status: 200, body: { ok: true, item: "Steroid", details: { players: [{ id: "1", name: "Alex Example", position: "QB" }] } } }; },
     refundables: async () => { calls.refundables++; return o.refundables ?? { ok: true, items: [] }; },
     refund: async (who, key, rid, amount) => { calls.refund.push([who.discordId, key, rid, amount]); return o.refund ?? { status: 200, body: { ok: true, item: "OTA", price: 15_000, balance: 25_000 } }; },
@@ -290,7 +290,7 @@ test("/store buy shows the item, price and Tickets with Confirm and Cancel; the 
   assert.match(m.content!, /You have 50,000 Tickets; 10,000 Tickets would be left/);
   const [ok, cancel] = buttonIds(m);
   assert.equal(ok.label, "Confirm");
-  assert.match(ok.custom_id, new RegExp(`^sb\\|${ME}\\|abcdef0123456789abcdef\\d{10}\\|steroid$`));
+  assert.match(ok.custom_id, new RegExp(`^sb\\|${ME}\\|abcdef0123456789abcdef\\d{10}\\|steroid\\|40000$`));
   assert.equal(cancel.custom_id, `sx|${ME}`);
   assert.ok(ok.custom_id.length <= 100);
   assert.equal(f.calls.buy.length, 0, "nothing is bought until Confirm");
@@ -312,7 +312,7 @@ test("/store buy: an item that can't be bought, too few Tickets, or a made-up it
 
 test("another member's Confirm button does nothing", async () => {
   const f = fakePort();
-  const r = await storeTap(tap(`sb|${ME}|abcdef0123456789abcdef1000000001|steroid`, OTHER), f.env);
+  const r = await storeTap(tap(`sb|${ME}|abcdef0123456789abcdef1000000001|steroid|40000`, OTHER), f.env);
   assert.match(r.reply!, /aren't yours/);
   assert.equal(r.message, undefined, "the owner's message isn't edited");
   assert.equal(f.calls.buy.length, 0);
@@ -322,7 +322,7 @@ test("another member's Confirm button does nothing", async () => {
 
 test("Confirm runs the shared buy path once per request id; the second tap of a double click is told so", async () => {
   const f = fakePort();
-  const id = `sb|${ME}|abcdef0123456789abcdef2000000001|steroid`;
+  const id = `sb|${ME}|abcdef0123456789abcdef2000000001|steroid|40000`;
   const first = await storeTap(tap(id), f.env);
   assert.match(first.message!.content!, /✅ Bought \*\*Steroid\*\* for \*\*40,000 Tickets\*\*/);
   assert.match(first.message!.content!, /10,000 Tickets left/);
@@ -331,16 +331,16 @@ test("Confirm runs the shared buy path once per request id; the second tap of a 
   assert.match(second.reply!, /already sent/);
   assert.equal(second.message, undefined, "the first tap's answer isn't overwritten");
   assert.equal(f.calls.buy.length, 1);
-  assert.deepEqual(f.calls.buy[0], [ME, "steroid", "abcdef0123456789abcdef2000000001"]);
+  assert.deepEqual(f.calls.buy[0], [ME, "steroid", "abcdef0123456789abcdef2000000001", 40_000]);
 });
 
 test("a duplicate answer from the server (another instance) leaves the message alone too; a busy lock lets the tap be tried again", async () => {
   const dup = fakePort({ buy: { status: 409, body: { ok: false, code: "duplicate", error: "That purchase was already sent." } } });
-  const r = await storeTap(tap(`sb|${ME}|abcdef0123456789abcdef3000000001|steroid`), dup.env);
+  const r = await storeTap(tap(`sb|${ME}|abcdef0123456789abcdef3000000001|steroid|40000`), dup.env);
   assert.match(r.reply!, /already sent/);
   assert.equal(r.message, undefined);
   const busy = fakePort({ buy: { status: 409, body: { ok: false, code: "busy", error: "Another purchase or use of yours is still going through." } } });
-  const id = `sb|${ME}|abcdef0123456789abcdef3000000002|steroid`;
+  const id = `sb|${ME}|abcdef0123456789abcdef3000000002|steroid|40000`;
   assert.match((await storeTap(tap(id), busy.env)).reply!, /still going through/);
   assert.match((await storeTap(tap(id), busy.env)).reply!, /still going through/);
   assert.equal(busy.calls.buy.length, 2, "nothing was written, so the same button may try again");
@@ -348,11 +348,11 @@ test("a duplicate answer from the server (another instance) leaves the message a
 
 test("a refused or failed buy is shown plainly, with an admin hand-off when the server says so", async () => {
   const funds = fakePort({ buy: { status: 409, body: { ok: false, code: "funds", error: "Steroid costs 40,000 Tickets and you have 10." } } });
-  const a = await storeTap(tap(`sb|${ME}|abcdef0123456789abcdef4000000001|steroid`), funds.env);
+  const a = await storeTap(tap(`sb|${ME}|abcdef0123456789abcdef4000000001|steroid|40000`), funds.env);
   assert.match(a.message!.content!, /❌ Steroid costs 40,000 Tickets and you have 10\./);
   assert.deepEqual(a.message!.components, []);
   const admin = fakePort({ buy: { status: 409, body: { ok: false, code: "unconfirmed", needsAdmin: true, error: "UnbelievaBoat didn't confirm. This needs an admin: don't try again, and give them this request id: abcdef0123456789abcdef4000000002." } } });
-  const b = await storeTap(tap(`sb|${ME}|abcdef0123456789abcdef4000000002|steroid`), admin.env);
+  const b = await storeTap(tap(`sb|${ME}|abcdef0123456789abcdef4000000002|steroid|40000`), admin.env);
   assert.match(b.message!.content!, /needs an admin: don't try again.*abcdef0123456789abcdef4000000002/);
 });
 
@@ -360,8 +360,9 @@ test("Cancel buys nothing; a button with a bad id is refused", async () => {
   const f = fakePort();
   const c = await storeTap(tap(`sx|${ME}`), f.env);
   assert.match(c.message!.content!, /Cancelled/);
-  assert.match((await storeTap(tap(`sb|${ME}|short|steroid`), f.env)).message!.content!, /isn't valid/);
-  assert.match((await storeTap(tap(`sb|${ME}|abcdef0123456789abcdef5000000001|nope`), f.env)).message!.content!, /isn't valid/);
+  assert.match((await storeTap(tap(`sb|${ME}|short|steroid|40000`), f.env)).message!.content!, /isn't valid/);
+  assert.match((await storeTap(tap(`sb|${ME}|abcdef0123456789abcdef5000000001|nope|40000`), f.env)).message!.content!, /isn't valid/);
+  for (const bad of ["", "|x", "|-1"]) assert.match((await storeTap(tap(`sb|${ME}|abcdef0123456789abcdef5000000002|steroid${bad}`), f.env)).message!.content!, /isn't valid/);
   assert.equal(f.calls.buy.length, 0);
 });
 

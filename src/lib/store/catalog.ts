@@ -1,6 +1,9 @@
-// Matching UnbelievaBoat's store to our catalog (pure). UnbelievaBoat keeps the item ids and the inventories; our catalog (items.ts)
-// has the rules and the prices. Items are matched by name with the same tolerant rules the tracker reads the audit log with.
-import { ITEM_BY_KEY } from "./items";
+// Matching UnbelievaBoat's store to our catalog (pure). UnbelievaBoat keeps the item ids and the inventories; our catalog (catalogDoc/)
+// has the rules and the prices. Items are matched by name with the same tolerant rules the tracker reads the audit log with (parse.ts
+// matchItem: an original item renamed in the league's catalog is found by its old names and by its new one).
+import { byKey } from "./catalogDoc/lookup";
+import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
+import type { Catalog } from "./catalogDoc/types";
 import { matchItem, normalizeName } from "./parse";
 
 /** An item in UnbelievaBoat's store. `price`: null when UnbelievaBoat's price isn't a plain number. */
@@ -14,10 +17,10 @@ export const isCarriedName = (name: string): boolean => /^extra\s+ota\b/.test(no
 
 /** The UnbelievaBoat store item that is `key`, or undefined. The old "Extra OTA ..." items are never picked for a purchase; of several
  *  matches the one at our price, then the one named like ours, wins. */
-export function storeItemFor(key: string, items: UbItem[]): UbItem | undefined {
-  const item = ITEM_BY_KEY.get(key);
-  if (!item) return undefined;
-  const mine = items.filter((i) => !isCarriedName(i.name) && matchItem(i.name)?.key === key);
+export function storeItemFor(key: string, items: UbItem[], catalog: Catalog = DEFAULT_CATALOG): UbItem | undefined {
+  const item = byKey(catalog, key);
+  if (!item || item.holding !== "ub") return undefined;
+  const mine = items.filter((i) => !isCarriedName(i.name) && matchItem(i.name, catalog)?.key === key);
   const score = (i: UbItem) => (i.price === item.price ? 2 : 0) + (normalizeName(i.name) === normalizeName(item.label) ? 1 : 0);
   return [...mine].sort((a, b) => score(b) - score(a))[0];
 }
@@ -26,12 +29,12 @@ export type HeldRow = { itemId: string; name: string; qty: number; /** Our catal
 
 /** What a member holds that is in our catalog (quantity 1 or more). Rows are matched by item id to the store's item list (`store`), whose
  *  names are the reliable ones; an inventory row's own name is only the fallback when the store list is unknown. Anything else is left out. */
-export function heldRows(inventory: UbHeld[], store?: UbItem[]): HeldRow[] {
+export function heldRows(inventory: UbHeld[], store?: UbItem[], catalog: Catalog = DEFAULT_CATALOG): HeldRow[] {
   const names = new Map((store || []).map((i) => [i.id, i.name] as const));
   const out: HeldRow[] = [];
   for (const h of inventory) {
     const name = names.get(h.itemId) || h.name;
-    const m = name ? matchItem(name) : undefined;
+    const m = name ? matchItem(name, catalog) : undefined;
     if (!m || !(h.quantity >= 1)) continue;
     out.push({ itemId: h.itemId, name, qty: h.quantity, key: m.key, carried: isCarriedName(name) });
   }

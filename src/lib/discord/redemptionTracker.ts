@@ -22,6 +22,8 @@ import { noUnfurl } from "@/lib/store/announce";
 import { redemptionPostDb, type PostDb } from "@/lib/redemptions/db";
 import { eventPhase, holdings, isExpired, isPublished } from "@/lib/redemptions/holdings";
 import { grantViewOf } from "@/lib/redemptions/queue";
+import { catalogOrDefault } from "@/lib/store/catalogDoc/db";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { DEV_STEP_KEY, grantDescription, MINI_OR_BULK_KEY, CUSTOM_KEY } from "@/lib/redemptions/specials";
 import type { EventPosts, GrantUse, Redemption, RedemptionChannels, RedemptionEvent } from "@/lib/redemptions/types";
 
@@ -44,6 +46,8 @@ export type PostDeps = {
   draw(event: RedemptionEvent, o: RedemptionPictureOptions): Promise<FileUpload | undefined>;
   /** Is the store on? Only then do an event's two switches mean anything. */
   storeOn(leagueId: string): Promise<boolean>;
+  /** The league's catalog, for item names (the built-in one when it can't be read; never throws). Left out (tests): the built-in one. */
+  catalog?(leagueId: string): Promise<Catalog>;
   /** One run at a time per league. */
   serial<T>(leagueId: string, work: () => Promise<T>): Promise<T>;
   /** The site's address, for links. */
@@ -94,6 +98,7 @@ export const realPostDeps = (): PostDeps => ({
   draw: (event, o) => drawPng(() => renderRedemptionInfo(event, o), "redemption.png"),
   storeOn: async (leagueId) => (await (await import("@/lib/redemptions/site")).storeState(leagueId)).on,
   serial: leagueSerial,
+  catalog: (leagueId) => catalogOrDefault(leagueId),
   base: APP_URL,
   now: () => new Date(),
   log: (m) => console.error(m),
@@ -335,7 +340,8 @@ async function syncInfo(deps: PostDeps, ctx: Ctx, leagueId: string, event: Redem
   const storeOn = await deps.storeOn(leagueId), link = `${deps.base}/l/${ctx.slug}/redeem`;
   const channel = ctx.cfg.infoChannelId, store = storeFor(ctx.db, event.id, "info");
   const expired = isExpired(event.useBy, deps.now()), closed = eventPhase(event, deps.now()) === "closed";
-  const picture = await deps.draw(event, { leagueName: ctx.name, storeOn, ...(closed ? { closed } : {}), ...(expired ? { expired } : {}) }).catch(() => undefined);
+  const catalog = await deps.catalog?.(leagueId);
+  const picture = await deps.draw(event, { leagueName: ctx.name, storeOn, ...(closed ? { closed } : {}), ...(expired ? { expired } : {}), ...(catalog ? { catalog } : {}) }).catch(() => undefined);
   if (picture) {
     const content = [`🎁 **${plain(event.title)}**`, ...(expired ? [expiredNote(event.useBy!)] : closed ? ["Picking has closed."] : []), linkLine({ link, closed, expired })].join("\n");
     try {
@@ -485,7 +491,7 @@ function queueDeps(deps: PostDeps, ctx: Ctx): QueueMsgDeps {
   return {
     channelId: async (_l, which = "queue") => (which === "completed" ? ctx.cfg.completedChannelId : ctx.cfg.queueChannelId) || null,
     row: async (_l, messageId) => (await ctx.db.use(messageId))?.row ?? null,
-    view: async (_l, row) => grantViewOf(row),
+    view: async (leagueId, row) => grantViewOf(row, { catalog: await deps.catalog?.(leagueId) }),
     cancelReady: async () => true,
     post: async (channel, body) => {
       const r = await deps.dc("POST", `/channels/${channel}/messages`, body);
@@ -527,7 +533,7 @@ export async function postUse(leagueId: string, messageId: string, deps: PostDep
     if (!use) return;
     await step(deps, "#redemption-log", problems, async () => {
       if (use.logMessageId) return;
-      const v = grantViewOf(use.row);
+      const v = grantViewOf(use.row, { catalog: await deps.catalog?.(leagueId) });
       const note = v.note ? `\n> ${plain(v.note)}` : "";
       const line = await logLine(deps, ctx, `🧾 <@${v.discordUserId}> used ${useWords(v, true)}${note}`);
       // the use already has a line (two runs at once): one is enough
@@ -553,7 +559,7 @@ export async function postUseCancelled(leagueId: string, messageId: string, deps
     const use = await ctx.db.use(messageId);
     if (!use || use.row.status !== "cancelled") return;
     await step(deps, "#redemption-log", problems, async () => {
-      const v = grantViewOf(use.row);
+      const v = grantViewOf(use.row, { catalog: await deps.catalog?.(leagueId) });
       await logLine(deps, ctx, `↩️ ${byWhom(v.by)} cancelled <@${v.discordUserId}>'s use of ${useWords(v, false)}${v.reason ? `: ${plain(v.reason)}` : ""}. The item is theirs again.`);
     });
     await refreshTracker(deps, leagueId, use.eventId, problems);
