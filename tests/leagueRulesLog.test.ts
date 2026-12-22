@@ -1,0 +1,394 @@
+// NCL's full preset (Nick, 2026-12-22): the cap window, the stat limits against the CPU, the transaction-log
+// rules (cuts, trades, signings, names; listed only in the week first seen) and the written sections.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { auditGames, auditPlayers, describeRules, type AuditResult, type PlayerAuditExtras } from "../src/lib/league/audit";
+import { parseRules, presetRules, RULE_PRESETS, type LeagueRules } from "../src/lib/league/rules";
+import { NCL_SECTIONS, NCL_UNWRITTEN } from "../src/lib/league/nclSections";
+import { appendEvents, diffNames, type LeagueHistory, type Rename, type TxEvent, type TxWeek } from "../src/lib/league/history";
+import { auditMessage, runAudit } from "../src/lib/discord/audit";
+import type { LeagueData, Player, StatLine } from "../src/lib/league/types";
+import { makePlayer, makeTeam } from "./fixtures/auditLeague";
+
+const found = (r: AuditResult, rule: string) => r.findings.filter((f) => f.rule === rule);
+const rulesFound = (r: AuditResult) => r.findings.map((f) => f.rule);
+const change = (f: (r: LeagueRules) => void = () => {}) => { const r = presetRules("ncl"); r.roster.on = false; r.cap.on = false; r.positions.on = false; f(r); return r; };
+
+// ---------- the league and its log ----------
+
+const wk = (year: number, stage: number, week: number): TxWeek =>
+  ({ year, stage, week, title: stage === 2 ? "Offseason" : stage === 0 ? `Preseason Week ${week + 1}` : `Week ${week + 1}` });
+const league = (now: TxWeek, players: Player[] = []): LeagueData => ({
+  version: 1, builtAt: "2030-01-01T00:00:00Z", pulledAt: when(now), // the latest sync
+  season: { ...now, secsSinceAdvance: null }, weeks: [],
+  teams: [makeTeam(1, "AAA", "user-one"), makeTeam(2, "BBB", "user-two"), makeTeam(3, "CCC", "")],
+  players, games: [], lines: [], teamGames: [],
+});
+
+/** A sync time in the order of the league weeks: minute `n` of the week. */
+const when = (w: TxWeek, n = 0) => new Date(Date.UTC(w.year, 0, 1) + (w.stage * 100 + w.week) * 86_400_000 + n * 60_000).toISOString();
+function ev(p: number, kind: TxEvent["kind"], w: TxWeek, over: Partial<TxEvent> = {}, n = 0): TxEvent {
+  const at = when(w, n);
+  return { id: `${at}:${kind}:${p}`, kind, at, wk: w, p, name: `Player No${p}`, pos: "WR", age: 26, ovr: 70, dev: 0, ...over };
+}
+const cut = (p: number, w: TxWeek, over: Partial<TxEvent> = {}, n = 0) => ev(p, "released", w, { from: 1, to: 0, before: [4, 3, 1, 1, 1], ...over }, n);
+const sign = (p: number, w: TxWeek, to = 1, n = 0, from = 0) => ev(p, "signed", w, { from, to }, n);
+const trade = (p: number, w: TxWeek, from: number, to: number, n = 0) => ev(p, "trade", w, { from, to }, n);
+const log = (events: TxEvent[], renames?: Rename[]): LeagueHistory => ({ version: 1, trackedSince: "2028-01-01T00:00:00Z", events, ...(renames ? { renames } : {}) });
+const audit = (now: TxWeek, events: TxEvent[], f?: (r: LeagueRules) => void, extras?: PlayerAuditExtras, teamId?: number) =>
+  auditPlayers(league(now), log(events), change(f), teamId, extras);
+
+const W3 = wk(2029, 1, 2), W4 = wk(2029, 1, 3), W10 = wk(2029, 1, 9), W11 = wk(2029, 1, 10);
+const PRE1 = wk(2029, 0, 0), PRE2 = wk(2029, 0, 1), OFF = wk(2029, 2, 0);
+
+// ---------- cuts ----------
+
+test("cuts: the offseason and preseason limit is 85 OVR or SS/XF", () => {
+  for (const now of [OFF, PRE2]) {
+    const r = audit(now, [cut(10, now, { ovr: 85 }), cut(11, now, { ovr: 70, dev: 2 }), cut(12, now, { ovr: 84, dev: 1 })]);
+    assert.deepEqual(r.findings.map((f) => [f.severity, f.rule, f.players![0], f.once]), [
+      ["review", "Cut needs permission", 10, true], ["review", "Cut needs permission", 11, true],
+    ]);
+    assert.match(r.findings[0].text, /cut Player No10 \(WR, 85 OVR, Normal\).*85\+ OVR or a Superstar \/ X-Factor needs permission/);
+  }
+});
+
+test("cuts: Weeks 1-10 the limit is 80, after Week 10 every cut is listed", () => {
+  const at = (w: TxWeek) => audit(w, [cut(10, w, { ovr: 80 }), cut(11, w, { ovr: 79 }), cut(12, w, { ovr: 60, dev: 3 })]).findings;
+  assert.deepEqual(at(W10).map((f) => f.players![0]), [10, 12]);
+  assert.match(at(W10)[0].text, /through Week 10, cutting a player at 80\+ OVR/);
+  assert.deepEqual(at(W11).map((f) => f.players![0]), [10, 11, 12]);
+  assert.match(at(W11)[1].text, /after Week 10 every cut needs permission/);
+  assert.match(at(W11)[2].text, /can't be cut after Week 10/);
+  assert.equal(at(wk(2029, 1, 20)).length, 3); // playoffs
+});
+
+test("cuts: only user teams, not an expired contract, and each part can be off", () => {
+  const events = [cut(10, W3, { from: 3, ovr: 99 }), cut(11, W3, { ovr: 99, before: [4, 0, 1, 1, 1] }), cut(12, W3, { ovr: 99 })];
+  assert.deepEqual(audit(W3, events).findings.map((f) => f.players![0]), [12]);
+  assert.deepEqual(audit(W3, events, (r) => { r.cuts.season.on = false; }).findings, []);
+  assert.deepEqual(audit(W3, events, (r) => { r.cuts.on = false; }).findings, []);
+  assert.deepEqual(audit(W3, events, (r) => { r.cuts.season.ovr = 99; r.cuts.elite = false; }).findings.length, 1);
+  assert.deepEqual(audit(W3, events, undefined, {}, 2).findings, []);
+});
+
+test("a log finding shows only in the week it was first seen, with an id that stays the same", () => {
+  const events = [cut(10, W3, { ovr: 90 })];
+  const first = audit(W3, events).findings;
+  assert.equal(first.length, 1);
+  assert.equal(first[0].id, `log:cut:${events[0].id}`);
+  // a later sync of the same week, with more in the log
+  assert.equal(audit(W3, [...events, sign(50, W3, 2, 5)]).findings[0].id, first[0].id);
+  assert.deepEqual(audit(W4, events).findings, []);
+  assert.deepEqual(audit(wk(2030, 1, 2), events).findings, []);
+  // an imported move with no sync time is never "this week"
+  assert.deepEqual(audit(W3, [{ ...events[0], at: null }]).findings, []);
+});
+
+test("the offseason's re-sign stage and free agency are kept apart", () => {
+  const early = cut(10, OFF, { ovr: 90 }, 1);
+  const opening = [cut(50, OFF, { from: 2 }, 2), sign(50, OFF, 3, 3)];
+  assert.deepEqual(audit(OFF, [early]).findings.map((f) => f.players![0]), [10]);
+  const late = cut(11, OFF, { ovr: 90 }, 4);
+  assert.deepEqual(audit(OFF, [early, ...opening, late]).findings.map((f) => f.players![0]), [11]);
+});
+
+// ---------- trades ----------
+
+test("trades: closed after Week 10, listed for each user team in it", () => {
+  const events = [trade(10, W11, 1, 2), trade(11, W11, 2, 1)];
+  const r = found(audit(W11, events), "Trade window");
+  assert.deepEqual(r.map((f) => f.team).sort(), [1, 2]);
+  assert.match(r.find((f) => f.team === 1)!.text, /traded with BBB in Week 11 \(sent Player No10 and got Player No11\)/);
+  assert.equal(new Set(r.map((f) => f.id)).size, 2);
+  for (const w of [W10, PRE1, OFF]) assert.deepEqual(audit(w, [trade(10, w, 1, 2)]).findings, []);
+  assert.deepEqual(audit(wk(2029, 1, 12), events).findings, []);
+  assert.deepEqual(audit(W11, events, (r2) => { r2.trades.window.on = false; }).findings, []);
+});
+
+test("trades: the sixth with a player in a season is over, picks-only trades don't count", () => {
+  const five = [0, 1, 2, 3, 4].map((i) => trade(20 + i, wk(2029, 1, i), 1, 3));
+  assert.deepEqual(found(audit(wk(2029, 1, 4), five), "Trades per season"), []);
+  const sixth = [...five, trade(30, wk(2029, 1, 5), 3, 1)];
+  const r = found(audit(wk(2029, 1, 5), sixth), "Trades per season");
+  assert.equal(r.length, 1);
+  assert.equal(r[0].team, 1);
+  assert.match(r[0].text, /6th trade of the 2029 season, with CCC \(got Player No30\); limit 5/);
+  assert.deepEqual(found(audit(wk(2029, 1, 6), sixth), "Trades per season"), []);
+  // an imported deal with only picks in it
+  const picks = ev(0, "trade", wk(2029, 1, 0), { from: 1, to: 3, deal: { teams: [1, 3], got: { "3": [{ pick: "2030 2nd" }], "1": [{ pick: "2030 3rd" }] } } }, 9);
+  assert.equal(found(audit(wk(2029, 1, 4), [...five, picks]), "Trades per season").length, 0);
+  // two players in one trade are one trade; last season's don't count
+  const pair = [...five.slice(0, 4), trade(31, wk(2029, 1, 5), 1, 3), trade(32, wk(2029, 1, 5), 3, 1)];
+  assert.equal(found(audit(wk(2029, 1, 5), pair), "Trades per season").length, 0);
+  const old = [0, 1, 2, 3, 4].map((i) => trade(40 + i, wk(2028, 1, i), 1, 3));
+  assert.equal(found(audit(wk(2029, 1, 5), [...old, trade(30, wk(2029, 1, 5), 3, 1)]), "Trades per season").length, 0);
+});
+
+test("trades: no trading or cutting a player traded for that season", () => {
+  const got = trade(10, W3, 2, 1);
+  for (const gone of [trade(10, W4, 1, 3), cut(10, W4)]) {
+    const r = found(audit(W4, [got, gone]), "Traded-for player moved on");
+    assert.equal(r.length, 1);
+    assert.match(r[0].text, /Player No10 \(WR\), who was traded for this season \(Week 3\)/);
+    assert.deepEqual(found(audit(wk(2029, 1, 4), [got, gone]), "Traded-for player moved on"), []);
+  }
+  // signed, not traded for; or traded for last season
+  assert.deepEqual(found(audit(W4, [sign(10, W3), cut(10, W4)]), "Traded-for player moved on"), []);
+  assert.deepEqual(found(audit(W4, [trade(10, wk(2028, 1, 3), 2, 1), cut(10, W4)]), "Traded-for player moved on"), []);
+  assert.deepEqual(found(audit(W4, [got, cut(10, W4)], (r) => { r.trades.noFlip.on = false; }), "Traded-for player moved on"), []);
+});
+
+test("trades: no getting a traded player back until after the draft", () => {
+  const away = trade(10, W3, 1, 2);
+  const back = (w: TxWeek, ...between: TxEvent[]) => found(audit(w, [away, ...between, sign(10, w, 1, 5)]), "Traded player back too soon");
+  assert.equal(back(W4).length, 1);
+  assert.match(back(W4)[0].text, /Player No10 \(WR\), whom they traded away \(2029 Week 3\)/);
+  assert.equal(back(OFF).length, 1); // offseason, no draft seen yet
+  assert.equal(back(OFF, ev(99, "drafted", OFF, { to: 3 }, 1)).length, 0);
+  assert.equal(back(wk(2030, 0, 0)).length, 0);
+  assert.equal(found(audit(W4, [away, trade(10, W4, 2, 1)]), "Traded player back too soon").length, 1);
+  assert.equal(found(audit(W4, [away, sign(10, W4, 3)]), "Traded player back too soon").length, 0);
+});
+
+test("trades: at most three 1st-round picks in one draft, from the recorded pick trades", () => {
+  const now = W4;
+  const move = (i: number, from: number, at = when(now, i)) => ({ id: `m${i}`, at, y: 2030, r: 1, from, to: 1, src: "manual" as const });
+  const d = league(now);
+  d.teams.push(makeTeam(4, "DDD", "user-four"));
+  const run = (pickMoves: ReturnType<typeof move>[], season = now) =>
+    found(auditPlayers({ ...d, season: { ...season, secsSinceAdvance: null } }, log([cut(50, W3, { from: 3 }), sign(51, now, 3, 9)]), change(), undefined, { pickMoves }), "1st-round pick limit");
+  assert.deepEqual(run([move(1, 2), move(2, 3)]), []); // three: at the limit
+  const r = run([move(1, 2), move(2, 3), move(3, 4)]);
+  assert.equal(r.length, 1);
+  assert.match(r[0].text, /holds 4 1st-round picks in the 2030 draft \(2030 1st, 2030 1st \(via BBB\), 2030 1st \(via CCC\), 2030 1st \(via DDD\)\); limit 3/);
+  assert.equal(r[0].id, "log:firsts:2030:AAA:m3");
+  // recorded in an earlier week: already listed then
+  assert.deepEqual(run([move(1, 2, when(W3, 1)), move(2, 3, when(W3, 1)), move(3, 4, when(W3, 0))]), []);
+  // picks a synced trade carried (settings.tradePicks)
+  const t = trade(10, now, 2, 1, 2);
+  const tradePicks = { [`${t.at}:1-2`]: { "1": ["2030 1st round pick (via BBB)", "2030 1st round pick (via CCC)", "2030 1st round pick (via DDD)"] } };
+  assert.equal(found(audit(now, [t], undefined, { tradePicks }), "1st-round pick limit").length, 0); // team 4 isn't in this league
+  assert.equal(found(auditPlayers(d, log([t]), change(), undefined, { tradePicks }), "1st-round pick limit").length, 1);
+});
+
+// ---------- signings ----------
+
+test("signings: no re-signing a player the team cut that season", () => {
+  const out = cut(10, W3);
+  const r = found(audit(W4, [out, sign(10, W4)]), "Re-signed a cut player");
+  assert.equal(r.length, 1);
+  assert.match(r[0].text, /signed Player No10 \(WR\), whom they cut this season \(Week 3\)\. Not allowed apart from the injury exception\./);
+  assert.deepEqual(found(audit(W4, [out, sign(10, W4, 2)]), "Re-signed a cut player"), []);
+  assert.deepEqual(found(audit(wk(2030, 1, 3), [out, sign(10, wk(2030, 1, 3))]), "Re-signed a cut player"), []);
+  assert.deepEqual(found(audit(wk(2029, 1, 4), [out, sign(10, W4)]), "Re-signed a cut player"), []);
+  assert.deepEqual(found(audit(W4, [out, sign(10, W4)], (x) => { x.signings.resignCut.on = false; }), "Re-signed a cut player"), []);
+  const hurt = league(W4, [makePlayer(10, 1, "WR", [], { injury: 3 })]);
+  assert.match(found(auditPlayers(hurt, log([out, sign(10, W4)]), change()), "Re-signed a cut player")[0].text, /he is injured now/);
+});
+
+test("signings: more than three free agents in Preseason Week 1", () => {
+  const four = [1, 2, 3, 4].map((i) => sign(60 + i, PRE1, 1, i));
+  assert.deepEqual(found(audit(PRE1, four.slice(0, 3)), "Preseason Week 1 signings"), []);
+  const r = found(audit(PRE1, four), "Preseason Week 1 signings");
+  assert.equal(r.length, 1);
+  assert.match(r[0].text, /4 free agent signings .*Player No61, Player No62, Player No63, Player No64\); limit 3/);
+  assert.equal(r[0].id, "log:preseason:2029:AAA");
+  // a player off another team's practice squad isn't a free agent
+  assert.deepEqual(found(audit(PRE1, [...four.slice(0, 3), sign(70, PRE1, 1, 9, 2)]), "Preseason Week 1 signings"), []);
+  assert.deepEqual(found(audit(PRE2, four), "Preseason Week 1 signings"), []);
+  assert.deepEqual(found(audit(PRE2, [1, 2, 3, 4].map((i) => sign(60 + i, PRE2, 1, i))), "Preseason Week 1 signings"), []);
+});
+
+// ---------- names, skill points ----------
+
+test("name changes are recorded between syncs and listed that week", () => {
+  const born = "2000-01-01";
+  const before = { ...league(W3, [makePlayer(1, 1, "QB", [], { born }), makePlayer(2, 1, "HB", [], { born })]), pulledAt: "a" };
+  const after = { ...league(W3, [makePlayer(1, 1, "QB", [], { born, last: "Renamed" }), makePlayer(2, 1, "HB", [], { born: "1999-09-09", last: "SomeoneElse" })]), pulledAt: "b" };
+  const renames = diffNames(before, after, when(W3));
+  assert.deepEqual(renames, [{ id: `${when(W3)}:name:1`, at: when(W3), wk: W3, p: 1, from: "Player No1", to: "Player Renamed" }]);
+  assert.deepEqual(diffNames(before, before, "x"), []);
+  assert.deepEqual(diffNames(null, after, "x"), []);
+  const h = log([], renames);
+  assert.deepEqual(appendEvents(h, [cut(5, W3)]).renames, renames);
+  const r = auditPlayers(after, h, change());
+  assert.deepEqual(rulesFound(r), ["Name changed"]);
+  assert.match(r.findings[0].text, /Player No1 is now Player Renamed \(QB\)/);
+  assert.equal(r.findings[0].id, `log:${renames[0].id}`);
+  assert.deepEqual(auditPlayers({ ...after, season: { ...W4, secsSinceAdvance: null } }, h, change()).findings, []);
+  assert.deepEqual(auditPlayers(after, h, change((x) => { x.names.on = false; })).findings, []);
+});
+
+test("skill points are only a note until the data has them; no log is said, never a crash", () => {
+  const r = audit(W3, []);
+  assert.ok(r.notes.some((n) => /Unspent skill points aren't checked \(needs data\)/.test(n)));
+  const none = auditPlayers(league(W3), null, change());
+  assert.ok(none.notes.some((n) => /transaction log isn't available/.test(n)));
+  assert.deepEqual(none.findings, []);
+  // settings that aren't what they should be
+  const junk = auditPlayers(league(W3), log([]), change(), undefined, { pickMoves: "x" as never, tradePicks: 4 as never });
+  assert.deepEqual(junk.findings, []);
+  // a log that can't be read costs only its own checks
+  const broken = auditPlayers(league(W3), log([null as never]), change((x) => { x.cap.on = true; x.cap.min = 1e9; }));
+  assert.equal(found(broken, "Cap space").length, 2);
+  assert.ok(broken.notes.some((n) => /transaction log couldn't be read/.test(n)));
+  // classic says nothing about any of it
+  assert.ok(!auditPlayers(league(W3), log([]), presetRules("classic")).notes.some((n) => /skill|Cuts|transaction log/i.test(n)));
+});
+
+// ---------- cap window ----------
+
+test("the cap window: from the first regular-season game until the offseason", () => {
+  const over = (now: TxWeek, f: (r: LeagueRules) => void = () => {}) => {
+    const d = league(now);
+    d.teams = [makeTeam(1, "AAA", "user-one", -1_000_000)];
+    return auditPlayers(d, null, change((r) => { r.cap.on = true; r.cuts.on = r.trades.on = r.signings.on = r.names.on = r.skillPoints.on = false; f(r); }));
+  };
+  assert.equal(over(wk(2029, 1, 0)).findings.length, 1);
+  assert.equal(over(wk(2029, 1, 21)).findings.length, 1);
+  for (const w of [PRE1, OFF]) {
+    assert.deepEqual(over(w).findings, []);
+    assert.ok(over(w).notes.some((n) => /from the first regular-season game until the offseason/.test(n)));
+    assert.equal(over(w, (r) => { r.cap.window.from = "always"; }).findings.length, 1);
+  }
+  const bad = parseRules({ cap: { window: { from: "preseason", until: "never" } } });
+  assert.ok(!bad.ok && bad.errors.length === 2);
+});
+
+// ---------- stat limits against the CPU ----------
+
+/** AAA (user) plays CCC (CPU) in game 1 and BBB (user) in game 2. */
+function cpuGames(over: { simmed?: boolean | null; hs?: number } = {}): LeagueData {
+  const d = league(W3, [makePlayer(1, 1, "QB"), makePlayer(2, 1, "HB"), makePlayer(3, 1, "WR"), makePlayer(4, 3, "QB")]);
+  const simmed = over.simmed === undefined ? false : over.simmed;
+  d.games = [
+    { id: 1, stage: 1, week: 0, home: 1, away: 3, hs: over.hs ?? 56, as: 60, final: true, simmed, gotw: false },
+    { id: 2, stage: 1, week: 1, home: 2, away: 1, hs: 3, as: 55, final: true, simmed: false, gotw: false },
+  ];
+  const line = (g: number): StatLine[] => [
+    { g, p: 1, t: 1, pa: 30, py: 406, ptd: 6, pint: 1, rtd: 5, ry: 10, ra: 20 },
+    { g, p: 2, t: 1, ra: 10, ry: 205, rtd: 3, rc: 2, rcy: 20, rctd: 2 },
+    { g, p: 3, t: 1, rc: 5, rcy: 206, rctd: 4 },
+  ];
+  d.lines = [...line(1), ...line(2), { g: 1, p: 4, t: 3, py: 600 }];
+  return d;
+}
+const gameRules = (f: (r: LeagueRules) => void = () => {}) =>
+  change((r) => { r.games.playCall.on = r.games.catchGame.on = r.games.seasonCatch.on = r.games.tdSplit.on = false; f(r); });
+
+test("CPU limits: only a user's played game against the CPU", () => {
+  const r = auditGames(cpuGames(), gameRules());
+  assert.deepEqual(r.findings.map((f) => [f.severity, f.rule, f.players?.[0] ?? f.team]), [
+    ["violation", "Player game cap", 1], ["violation", "Player game cap", 1], // 406 yards, 6 passing TDs (a QB's rushing TDs aren't capped)
+    ["violation", "Player game cap", 2], // 5 total TDs; 205 rushing yards is allowed
+    ["violation", "Player game cap", 3], // 206 receiving yards; 4 TDs is allowed
+    ["violation", "Team points cap", 1],
+  ]);
+  assert.match(r.findings[2].text, /5 total TDs \(RB\/WR\/TE\) in Wk 1 CCC @ AAA|5 total TDs \(RB\/WR\/TE\) in Wk 1 .* vs the CPU; limit 4/);
+  assert.match(r.findings[4].text, /scored 56 in .* vs the CPU; limit 49/);
+  assert.ok(r.notes.some((n) => /against the CPU: 1 played game checked/.test(n)));
+  for (const simmed of [true, null]) assert.deepEqual(auditGames(cpuGames({ simmed }), gameRules()).findings, []);
+  assert.ok(auditGames(cpuGames({ simmed: null }), gameRules()).notes.some((n) => /1 left out because it isn't known/.test(n)));
+  assert.equal(found(auditGames(cpuGames({ hs: 49 }), gameRules()), "Team points cap").length, 0);
+});
+
+test('CPU limits: scope "all" also checks user games', () => {
+  const r = auditGames(cpuGames(), gameRules((x) => { x.padding.playerCaps.scope = "all"; }));
+  assert.equal(found(r, "Player game cap").length, 8);
+  assert.deepEqual(found(r, "Team points cap").map((f) => [f.team, f.text.includes("CPU")]), [[1, false], [1, false]]);
+  assert.deepEqual(auditGames(cpuGames(), gameRules((x) => { x.padding.playerCaps.on = false; })).findings, []);
+});
+
+// ---------- words ----------
+
+test("describeRules words the new rules from the settings, within Discord's field limit", () => {
+  const ncl = presetRules("ncl");
+  const games = describeRules(ncl, "games").join("\n");
+  assert.match(games, /a user playing the CPU \(played games only\), at most: 405 passing yards, 205 receiving yards/);
+  assert.match(games, /scores at most 49/);
+  const players = describeRules(ncl, "players").join("\n");
+  assert.match(players, /cap space at least .*from the first regular-season game until the offseason/);
+  assert.match(players, /85\+ OVR or SS\/XF in the offseason and preseason; 80\+ OVR or SS\/XF through Week 10; anyone after Week 10/);
+  assert.match(players, /5 a season/);
+  assert.match(players, /at most 3 in Preseason Week 1/);
+  assert.match(players, /No player name changes/);
+  ncl.trades.seasonLimit.max = 7;
+  assert.match(describeRules(ncl, "players").join("\n"), /7 a season/);
+});
+
+test("/audit shows all the rules checked, within Discord's limits", () => {
+  // a long findings list too, so the description is near its limit
+  const events = Array.from({ length: 80 }, (_, i) => cut(100 + i, W3, { ovr: 90 }, i));
+  const d = league(W3);
+  for (const kind of ["abilities", "games", "players"] as const) {
+    const embed = auditMessage(kind, runAudit(kind, d, log(events), { rules: presetRules("ncl") }), d, { url: () => "https://example.test", footer: { text: "x" } }).embeds![0];
+    const fields = embed.fields!;
+    assert.ok(fields.every((f) => f.value.length <= 1024), kind);
+    const total = [embed.title, embed.description, embed.footer?.text, ...fields.flatMap((f) => [f.name, f.value])].join("").length;
+    assert.ok(total <= 6000, `${kind}: ${total}`);
+    const shown = fields.map((f) => f.value).join("\n");
+    if (kind === "players") assert.match(shown, /No player name changes[\s\S]*Unspent skill points/);
+  }
+});
+
+test("/audit puts the one-time items in their own labelled group", () => {
+  const d = league(W3);
+  const r = runAudit("players", d, log([cut(10, W3, { ovr: 90 })]), { rules: presetRules("ncl") });
+  const body = auditMessage("players", r, d, { url: () => "https://example.test", footer: { text: "x" } }).embeds![0].description!;
+  assert.match(body, /1 to review/);
+  assert.ok(body.indexOf("This week's transactions (listed once") < body.indexOf("Cut needs permission"));
+  assert.doesNotMatch(body, /To review \(an admin checks\)/);
+});
+
+// ---------- the preset and its sections ----------
+
+test("the NCL preset holds a section for every topic, with no nicknames", () => {
+  assert.deepEqual(presetRules("ncl").sections, NCL_SECTIONS);
+  assert.equal(NCL_SECTIONS.length, 29);
+  assert.equal(new Set(NCL_SECTIONS.map((s) => s.title)).size, 29);
+  const p = parseRules(JSON.parse(JSON.stringify(presetRules("ncl"))));
+  assert.ok(p.ok && !p.note);
+  const all = JSON.stringify(NCL_SECTIONS);
+  assert.doesNotMatch(all, /<#|<@|\d{15,}|\(The [^)]*Rule\)|\b\w+ Rule\)/);
+  assert.ok(NCL_SECTIONS.every((s) => s.body.trim() && s.body.length <= 8000));
+  // the ones still waiting for some or all of their text: take a title off when it's written
+  assert.deepEqual(NCL_SECTIONS.filter((s) => s.body.includes(NCL_UNWRITTEN)).map((s) => s.title), [
+    "General Settings and Playbooks", "Switching and Swapping Teams", "Communication and Scheduling", "Streaming", "Disconnections",
+    "Offense Gameplay", "Offensive Play Calling", "Defense", "4th Down Rules", "Chew Clock", "Stat Padding and Breakouts",
+    "Cuts and Waivers", "Trading", "Punishments",
+  ]);
+});
+
+test("relaxed and strict have none of the CPU limits or log rules", () => {
+  for (const r of [RULE_PRESETS.relaxed, RULE_PRESETS.strict]) {
+    assert.ok(!r.cuts.on && !r.trades.on && !r.signings.on && !r.names.on && !r.skillPoints.on);
+    assert.equal(r.cap.window.from, "always");
+    assert.equal(r.padding.playerCaps.scope, "all");
+    assert.equal(r.padding.playerCaps.teamPoints, null);
+  }
+});
+
+test("a saved NCL document from before these rules picks them up from its preset", () => {
+  const p = parseRules({ preset: "ncl", cap: { on: true, min: 0 }, padding: { playerCaps: { on: false } } });
+  assert.ok(p.ok);
+  assert.ok(p.rules.cuts.on && p.rules.trades.on && p.rules.signings.on && p.rules.names.on);
+  assert.equal(p.rules.cap.window.from, "regular");
+  assert.equal(p.rules.padding.playerCaps.on, false);
+  const bad = parseRules({ cuts: { season: { ovr: 200 } }, trades: { seasonLimit: { max: -1 } }, skillPoints: { limits: [{ week: 2 }] }, padding: { playerCaps: { scope: "cpu" } } });
+  assert.ok(!bad.ok && bad.errors.length >= 4);
+});
+
+test("the NCL update script adds the new preset's parts and says whether it did", () => {
+  const sql = readFileSync("supabase/scripts/update_ncl_rules_2.sql", "utf8").replace(/\r\n/g, "\n");
+  assert.deepEqual(JSON.parse(sql.split("$new$")[1]), RULE_PRESETS.ncl);
+  const old = JSON.parse(sql.split("$old$")[1]);
+  assert.deepEqual(old.sections.map((s: { title: string }) => s.title), ["Depth Chart/Formation Sub Rules", "Bulking Diet Plan", "Long Snapper School"]);
+  // the three earlier sections are still in the preset, word for word
+  for (const s of old.sections) assert.deepEqual(NCL_SECTIONS.find((x) => x.title === s.title), s);
+  assert.equal(old.playerCaps.on, false);
+  assert.match(sql, /where slug = 'ncl'/);
+  assert.match(sql, /'UPDATED: /);
+  assert.match(sql, /'NOT UPDATED: /);
+});

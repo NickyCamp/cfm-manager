@@ -26,6 +26,8 @@ function quietNcl(): LeagueRules {
   r.games.playCall.on = false;
   r.roster.on = false;
   r.cap.on = false;
+  r.padding.playerCaps.on = false;
+  r.cuts.on = r.trades.on = r.signings.on = r.names.on = r.skillPoints.on = false;
   return r;
 }
 const rules = (change: (r: LeagueRules) => void, base: LeagueRules = quietNcl()) => { change(base); return base; };
@@ -110,12 +112,20 @@ test("NCL has play calling, roster and cap on; padding and ability caps off", ()
   assert.deepEqual(n.games.tdSplit, { on: true, passShare: 0.8 });
   assert.deepEqual(n.games.playCall, { on: true, share: 0.8 });
   assert.deepEqual(n.roster, { on: true, size: 53 });
-  assert.deepEqual(n.cap, { on: true, min: 0 });
-  assert.ok(!n.padding.blowout.on && !n.padding.playerCaps.on && !n.padding.lateLead.on);
+  assert.deepEqual(n.cap, { on: true, min: 0, window: { from: "regular", until: "offseason" } });
+  assert.ok(!n.padding.blowout.on && !n.padding.lateLead.on);
+  assert.deepEqual(n.padding.playerCaps, {
+    on: true, scope: "vsCpuPlayed", teamPoints: 49,
+    caps: { passYds: 405, recYds: 205, rushYds: 205, sacks: 4, ints: 4, passTds: 5, skillTds: 4 },
+  });
   assert.ok(!n.abilities.teamCaps.on && !n.abilities.duplicates.on);
-  assert.deepEqual(n.sections.map((s) => s.title), ["Depth Chart/Formation Sub Rules", "Bulking Diet Plan", "Long Snapper School"]);
-  assert.match(n.sections[0].body, /- RB\/TE at FB if 86 speed or lower/);
-  assert.doesNotMatch(JSON.stringify(n.sections), /<#|\d{15,}/);
+  assert.deepEqual(n.cuts, { on: true, offseason: { on: true, ovr: 85 }, season: { on: true, ovr: 80 }, late: { on: true }, lastWeek: 10, elite: true });
+  assert.deepEqual(n.trades, {
+    on: true, window: { on: true, lastWeek: 10 }, seasonLimit: { on: true, max: 5 }, firstRounders: { on: true, max: 3 }, noFlip: { on: true }, reacquire: { on: true },
+  });
+  assert.deepEqual(n.signings, { on: true, resignCut: { on: true }, preseason: { on: true, max: 3 } });
+  assert.deepEqual([n.names.on, n.skillPoints.on], [true, true]);
+  assert.deepEqual(n.skillPoints.limits, [{ season: 2, week: 2, points: 10 }, { season: 3, week: 3, points: 5 }]);
 });
 
 test("parseRules says what's wrong in plain English", () => {
@@ -244,14 +254,14 @@ test("blowout margin: the winner of a played game, only when it's on", () => {
 
 test("per-player game caps", () => {
   const d = oneGame([{ g: 1, p: 1, t: 1, py: 500, ptd: 6 }, { g: 1, p: 2, t: 1, ry: 100, sk: 6 }]);
-  const on = rules((r) => { r.padding.playerCaps = { on: true, caps: { passYds: 450, passTds: 6, rushYds: 250, sacks: 5 } }; });
+  const on = rules((r) => { r.padding.playerCaps = { on: true, scope: "all", teamPoints: null, caps: { passYds: 450, passTds: 6, rushYds: 250, sacks: 5 } }; });
   const r = found(auditGames(d, on), "Player game cap");
   assert.deepEqual(r.map((f) => f.players![0]), [1, 2]);
   assert.match(r[0].text, /500 passing yards in Wk 1 BBB @ AAA; limit 450/);
   assert.match(r[1].text, /6 sacks .* limit 5/);
   on.padding.playerCaps.caps = { passYds: 500 };
   assert.equal(found(auditGames(d, on), "Player game cap").length, 0);
-  on.padding.playerCaps = { on: false, caps: { passYds: 1 } };
+  on.padding.playerCaps = { on: false, scope: "all", teamPoints: 1, caps: { passYds: 1 } };
   assert.equal(found(auditGames(d, on), "Player game cap").length, 0);
 });
 

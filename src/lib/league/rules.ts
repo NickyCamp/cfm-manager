@@ -12,21 +12,30 @@
 // AuditRules is the older, smaller shape the Rule audits editor and the ability recommender use; it is
 // derived from the document (toAuditRules).
 
+import { NCL_SECTIONS } from "./nclSections";
+import type { StatLine } from "./types";
+
 export const ABILITY_TIERS = ["Bronze", "Silver", "Gold", "X-Factor"] as const;
 export type AbilityTier = (typeof ABILITY_TIERS)[number];
 
-/** Per-player game caps: the stats a player's line in one game has (StatLine field in `field`). */
+/** Per-player game caps: the stats a player's line in one game has (the StatLine fields in `fields`, added
+ *  up). `positions`: only players at these positions. */
 export const CAP_STATS = {
-  passYds: { field: "py", label: "passing yards" },
-  passTds: { field: "ptd", label: "passing TDs" },
-  rushYds: { field: "ry", label: "rushing yards" },
-  rushTds: { field: "rtd", label: "rushing TDs" },
-  recYds: { field: "rcy", label: "receiving yards" },
-  recTds: { field: "rctd", label: "receiving TDs" },
-  sacks: { field: "sk", label: "sacks" },
-  ints: { field: "int", label: "interceptions" },
-} as const;
+  passYds: { fields: ["py"], label: "passing yards" },
+  passTds: { fields: ["ptd"], label: "passing TDs" },
+  rushYds: { fields: ["ry"], label: "rushing yards" },
+  rushTds: { fields: ["rtd"], label: "rushing TDs" },
+  recYds: { fields: ["rcy"], label: "receiving yards" },
+  recTds: { fields: ["rctd"], label: "receiving TDs" },
+  skillTds: { fields: ["rtd", "rctd"], label: "total TDs (RB/WR/TE)", positions: ["HB", "FB", "WR", "TE"] },
+  sacks: { fields: ["sk"], label: "sacks" },
+  ints: { fields: ["int"], label: "interceptions" },
+} as const satisfies Record<string, { fields: readonly (keyof StatLine)[]; label: string; positions?: readonly string[] }>;
 export type CapStat = keyof typeof CAP_STATS;
+
+/** "all": every played game of a user team. "vsCpuPlayed": only a user against the CPU, in a game the site
+ *  knows was played (never a simmed one, or one whose sim status it never saw). */
+export type CapScope = "all" | "vsCpuPlayed";
 
 export type DuplicateScope = "team" | "side" | "group";
 
@@ -80,16 +89,55 @@ export type LeagueRules = {
   };
   /** Active roster size, practice squad not counted. */
   roster: { on: boolean; size: number };
-  /** Lowest cap space allowed, in dollars. */
-  cap: { on: boolean; min: number };
+  /** Lowest cap space allowed, in dollars. window.from "regular": only from the first regular-season game
+   *  until the offseason (regular season and playoffs); "always": whenever the audit runs. */
+  cap: { on: boolean; min: number; window: { from: "regular" | "always"; until: "offseason" } };
   padding: {
     blowout: { on: boolean; margin: number };
-    playerCaps: { on: boolean; caps: Partial<Record<CapStat, number>> };
+    /** teamPoints: most points a user team may score in a game in scope (null: no limit). */
+    playerCaps: { on: boolean; scope: CapScope; caps: Partial<Record<CapStat, number>>; teamPoints: number | null };
     /** Kept for later: nothing checks it yet (the league data has no play-by-play). */
     lateLead: { on: boolean; lead: number };
     /** Written rules only. */
     text: string;
   };
+  // The transaction-log rules (auditLog.ts). Their findings are for an admin to check ("review"), since
+  // waivers and admin exceptions aren't in the data, and each is listed only in the week it was first seen.
+  /** Cuts that need permission: in the offseason and preseason at offseason.ovr or higher, in Weeks 1 to
+   *  lastWeek at season.ovr or higher (elite: any Superstar / X-Factor too), and after lastWeek any cut. */
+  cuts: {
+    on: boolean;
+    offseason: { on: boolean; ovr: number };
+    season: { on: boolean; ovr: number };
+    late: { on: boolean };
+    lastWeek: number;
+    elite: boolean;
+  };
+  trades: {
+    on: boolean;
+    /** Trades are open from the offseason through this regular-season week. */
+    window: { on: boolean; lastWeek: number };
+    /** Trades with a player in them, per team per season (picks-only trades don't count). */
+    seasonLimit: { on: boolean; max: number };
+    /** Most 1st-round picks a team can hold in one draft. */
+    firstRounders: { on: boolean; max: number };
+    /** No trading or cutting a player traded for that season. */
+    noFlip: { on: boolean };
+    /** No getting back a player traded away until after the next draft. */
+    reacquire: { on: boolean };
+  };
+  signings: {
+    on: boolean;
+    /** No re-signing a player the team cut that season. */
+    resignCut: { on: boolean };
+    /** Most free-agent signings per team in Preseason Week 1. */
+    preseason: { on: boolean; max: number };
+  };
+  /** A player's name changed since the last sync. */
+  names: { on: boolean };
+  /** From season `season`, nobody goes into Week `week` with `points` or more unspent skill points.
+   *  Not checked yet: the site has no unspent-points figure for a player. */
+  skillPoints: { on: boolean; limits: { season: number; week: number; points: number }[] };
   /** Free-text rules nothing checks, shown as written. */
   sections: { title: string; body: string }[];
 };
@@ -139,48 +187,6 @@ const NCL_CHANGES = [
   "CB -> S (needs approval)",
 ].join("\n");
 
-const NCL_SECTIONS: LeagueRules["sections"] = [
-  {
-    title: "Depth Chart/Formation Sub Rules",
-    body: [
-      "Whatever position a player is, he must be on your depth chart/formation subs at that position, at any of the slots.",
-      "- Example A: Cannot have CB as backup S.",
-      "- Example B: Cannot sub in a CB at Slot Safety in Big Nickel.",
-      "",
-      "The following groups are the only exceptions, where you can have players \"out of position\" in your depth chart:",
-      "- OL are interchangeable",
-      "- SAM - MIKE - WILL",
-      "- DE and DT unless DE is under 280 lbs",
-      "- S at SubLB on Depth Chart if 87 speed or slower and 205+ lbs (1 S at SubLB max)",
-      "- RB/TE at FB if 86 speed or lower",
-      "- FB at TE if 86 speed or lower",
-      "- TE at SlotWR",
-      "- non-K at K/KOS, if their KPW is 85+",
-      "",
-      "The following are allowed as formation subs, not allowed on depth chart:",
-      "- 6th OL in at TE (must block, cannot run route)",
-      "- Sub in DT at FB in Goal Line formation",
-    ].join("\n"),
-  },
-  {
-    title: "Bulking Diet Plan",
-    body: [
-      "Bulking Diet Plan is available in the store:",
-      "- +10 lbs, -1 Speed, +2 Strength",
-      "- Can only be applied to each player once per season",
-    ].join("\n"),
-  },
-  {
-    title: "Long Snapper School",
-    body: [
-      "Long Snapper School (store):",
-      "- Turns any rookie TE or OL into a LS",
-      "- Changes his natural position to LS",
-      "- Upgrades Long Snap to 80",
-    ].join("\n"),
-  },
-];
-
 const PADDING_NUMBERS: Partial<Record<CapStat, number>> = {
   passYds: 450, passTds: 6, rushYds: 250, rushTds: 4, recYds: 200, recTds: 4, sacks: 5, ints: 4,
 };
@@ -213,18 +219,34 @@ const CLASSIC: LeagueRules = {
     includePlayoffs: false,
   },
   roster: { on: false, size: 53 },
-  cap: { on: false, min: 0 },
+  cap: { on: false, min: 0, window: { from: "always", until: "offseason" } },
   padding: {
     blowout: { on: false, margin: 35 },
-    playerCaps: { on: false, caps: PADDING_NUMBERS },
+    playerCaps: { on: false, scope: "all", caps: PADDING_NUMBERS, teamPoints: null },
     lateLead: { on: false, lead: 17 },
     text: "",
   },
+  cuts: { on: false, offseason: { on: true, ovr: 85 }, season: { on: true, ovr: 80 }, late: { on: true }, lastWeek: 10, elite: true },
+  trades: {
+    on: false,
+    window: { on: true, lastWeek: 10 },
+    seasonLimit: { on: true, max: 5 },
+    firstRounders: { on: true, max: 3 },
+    noFlip: { on: true },
+    reacquire: { on: true },
+  },
+  signings: { on: false, resignCut: { on: true }, preseason: { on: true, max: 3 } },
+  names: { on: false },
+  skillPoints: { on: false, limits: [{ season: 2, week: 2, points: 10 }, { season: 3, week: 3, points: 5 }] },
   sections: [],
 };
 
+/** NCL's limits for a user playing the CPU (Nick, 2026-12-22). */
+const NCL_CPU_CAPS: Partial<Record<CapStat, number>> = { passYds: 405, recYds: 205, rushYds: 205, sacks: 4, ints: 4, passTds: 5, skillTds: 4 };
+
 /** NCL's rules (Nick, 2026-12-22): Classic's ability and catch / TD rules, plus play calling, roster and
- *  cap, the newer position rules and the written sections. Padding rules and team ability caps are off. */
+ *  cap, the newer position rules, stat limits against the CPU, the transaction-log rules and the written
+ *  sections. The blowout margin and team ability caps are off. */
 const NCL: LeagueRules = {
   ...CLASSIC,
   preset: "ncl",
@@ -239,9 +261,26 @@ const NCL: LeagueRules = {
   },
   games: { ...CLASSIC.games, playCall: { on: true, share: 0.8 } },
   roster: { on: true, size: 53 },
-  cap: { on: true, min: 0 },
+  cap: { on: true, min: 0, window: { from: "regular", until: "offseason" } },
+  padding: { ...CLASSIC.padding, playerCaps: { on: true, scope: "vsCpuPlayed", caps: NCL_CPU_CAPS, teamPoints: 49 } },
+  cuts: { ...CLASSIC.cuts, on: true },
+  trades: { ...CLASSIC.trades, on: true },
+  signings: { ...CLASSIC.signings, on: true },
+  names: { on: true },
+  skillPoints: { ...CLASSIC.skillPoints, on: true },
   sections: NCL_SECTIONS,
 };
+
+/** Relaxed and Strict have none of NCL's CPU limits or transaction-log rules. */
+const NOT_NCL = {
+  cap: { on: true, min: 0, window: { from: "always", until: "offseason" } },
+  padding: CLASSIC.padding,
+  cuts: CLASSIC.cuts,
+  trades: CLASSIC.trades,
+  signings: CLASSIC.signings,
+  names: CLASSIC.names,
+  skillPoints: CLASSIC.skillPoints,
+} satisfies Partial<LeagueRules>;
 
 /**
  * Looser than NCL: a short banned list and no per-roster limits; position changes to Week 14, no re-sign
@@ -250,6 +289,7 @@ const NCL: LeagueRules = {
  */
 const RELAXED: LeagueRules = {
   ...NCL,
+  ...NOT_NCL,
   preset: "relaxed",
   abilities: {
     banned: { on: true, text: ["Omaha", "Film Study", "Mind Reader"].join("\n") },
@@ -281,6 +321,7 @@ const RELAXED: LeagueRules = {
  */
 const STRICT: LeagueRules = {
   ...NCL,
+  ...NOT_NCL,
   preset: "strict",
   abilities: {
     banned: { on: true, text: NCL_BANNED },
@@ -303,7 +344,7 @@ const STRICT: LeagueRules = {
   },
   padding: {
     blowout: { on: true, margin: 35 },
-    playerCaps: { on: true, caps: PADDING_NUMBERS },
+    playerCaps: { on: true, scope: "all", caps: PADDING_NUMBERS, teamPoints: null },
     lateLead: { on: false, lead: 17 },
     text: "",
   },
@@ -322,6 +363,7 @@ type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj => Boolean(x) && typeof x === "object" && !Array.isArray(x);
 const shown = (x: unknown) => (JSON.stringify(x) ?? String(x)).slice(0, 40);
 const TEXT_MAX = 8000;
+const MAX_SECTIONS = 40;
 
 /**
  * Reads a rules document. A setting it doesn't have comes from the preset it names (else Classic), so a
@@ -441,7 +483,14 @@ export function parseRules(input: unknown): { ok: true; rules: LeagueRules; note
   const ro = group(input, "roster", "Roster size");
   out.roster = { on: bool(ro, "on", out.roster.on, "Roster size: on"), size: num(ro, "size", out.roster.size, 1, 100, "Roster size: players", true) };
   const ca = group(input, "cap", "Cap space");
-  out.cap = { on: bool(ca, "on", out.cap.on, "Cap space: on"), min: num(ca, "min", out.cap.min, -1e9, 1e9, "Cap space: minimum dollars") };
+  const win = group(ca, "window", "Cap space: when");
+  const from = win.from === undefined ? out.cap.window.from : win.from;
+  if (from !== "regular" && from !== "always") errors.push(`Cap space: check from "regular" (the first regular-season game) or "always", not ${shown(from)}.`);
+  if (win.until !== undefined && win.until !== "offseason") errors.push(`Cap space: the window can only run until "offseason", not ${shown(win.until)}.`);
+  out.cap = {
+    on: bool(ca, "on", out.cap.on, "Cap space: on"), min: num(ca, "min", out.cap.min, -1e9, 1e9, "Cap space: minimum dollars"),
+    window: { from: from === "regular" ? "regular" : "always", until: "offseason" },
+  };
 
   const pa = group(input, "padding", "Stat padding");
   const pad = out.padding;
@@ -449,6 +498,11 @@ export function parseRules(input: unknown): { ok: true; rules: LeagueRules; note
   pad.blowout = { on: bool(bl, "on", pad.blowout.on, "Blowout margin: on"), margin: num(bl, "margin", pad.blowout.margin, 1, 200, "Blowout margin: points", true) };
   const pl = group(pa, "playerCaps", "Player game caps");
   pad.playerCaps.on = bool(pl, "on", pad.playerCaps.on, "Player game caps: on");
+  if (pl.scope !== undefined) {
+    if (pl.scope === "all" || pl.scope === "vsCpuPlayed") pad.playerCaps.scope = pl.scope;
+    else errors.push(`Player game caps: check "all" games or "vsCpuPlayed" (a user's played games against the CPU), not ${shown(pl.scope)}.`);
+  }
+  pad.playerCaps.teamPoints = numOrNull(pl, "teamPoints", pad.playerCaps.teamPoints, "Player game caps: team points");
   if (pl.caps !== undefined) {
     const c = group(pl, "caps", "Player game caps: caps");
     pad.playerCaps.caps = {};
@@ -461,9 +515,57 @@ export function parseRules(input: unknown): { ok: true; rules: LeagueRules; note
   pad.lateLead = { on: bool(lt, "on", pad.lateLead.on, "Late-lead aggression: on"), lead: num(lt, "lead", pad.lateLead.lead, 1, 200, "Late-lead aggression: lead", true) };
   pad.text = str(pa, "text", pad.text, TEXT_MAX, "Stat padding: written rules");
 
+  const week = (o: Obj, key: string, fallback: number, where: string) => num(o, key, fallback, 0, 18, where, true);
+  /** A part of a rule that is only on or off, or on/off with one whole number. */
+  const onOff = (o: Obj, key: string, fallback: { on: boolean }, where: string) => ({ on: bool(group(o, key, where), "on", fallback.on, `${where}: on`) });
+  const limit = <K extends string>(o: Obj, key: string, field: K, fallback: { on: boolean } & Record<K, number>, hi: number, where: string) => {
+    const x = group(o, key, where);
+    return { on: bool(x, "on", fallback.on, `${where}: on`), [field]: num(x, field, fallback[field], 0, hi, `${where}: ${field}`, true) } as { on: boolean } & Record<K, number>;
+  };
+
+  const cu = group(input, "cuts", "Cuts");
+  out.cuts = {
+    on: bool(cu, "on", out.cuts.on, "Cuts: on"),
+    offseason: limit(cu, "offseason", "ovr", out.cuts.offseason, 99, "Cuts in the offseason and preseason"),
+    season: limit(cu, "season", "ovr", out.cuts.season, 99, "Cuts in the season"),
+    late: onOff(cu, "late", out.cuts.late, "Cuts after the last week"),
+    lastWeek: week(cu, "lastWeek", out.cuts.lastWeek, "Cuts: last week"),
+    elite: bool(cu, "elite", out.cuts.elite, "Cuts: Superstar / X-Factor"),
+  };
+  const tr = group(input, "trades", "Trades");
+  out.trades = {
+    on: bool(tr, "on", out.trades.on, "Trades: on"),
+    window: limit(tr, "window", "lastWeek", out.trades.window, 18, "Trade window"),
+    seasonLimit: limit(tr, "seasonLimit", "max", out.trades.seasonLimit, 100, "Trades per season"),
+    firstRounders: limit(tr, "firstRounders", "max", out.trades.firstRounders, 32, "1st-round picks held"),
+    noFlip: onOff(tr, "noFlip", out.trades.noFlip, "Moving on a player traded for"),
+    reacquire: onOff(tr, "reacquire", out.trades.reacquire, "Getting back a traded player"),
+  };
+  const si = group(input, "signings", "Signings");
+  out.signings = {
+    on: bool(si, "on", out.signings.on, "Signings: on"),
+    resignCut: onOff(si, "resignCut", out.signings.resignCut, "Re-signing a cut player"),
+    preseason: limit(si, "preseason", "max", out.signings.preseason, 100, "Preseason Week 1 signings"),
+  };
+  out.names = onOff(input, "names", out.names, "Name changes");
+  const sp = group(input, "skillPoints", "Skill points");
+  out.skillPoints.on = bool(sp, "on", out.skillPoints.on, "Skill points: on");
+  if (sp.limits !== undefined) {
+    const list = sp.limits;
+    if (!Array.isArray(list) || list.length > 10) errors.push("Skill point limits should be a list of at most 10.");
+    else {
+      out.skillPoints.limits = list.map((x, i) => {
+        const l = isObj(x) ? x : {};
+        const where = `Skill point limit ${i + 1}`;
+        if (!isObj(x) || l.season === undefined || l.week === undefined || l.points === undefined) errors.push(`${where} needs a season, a week and points.`);
+        return { season: num(l, "season", 1, 1, 100, `${where}: season`, true), week: num(l, "week", 1, 1, 18, `${where}: week`, true), points: num(l, "points", 1, 1, 1000, `${where}: points`, true) };
+      });
+    }
+  }
+
   if (input.sections !== undefined) {
     const list = input.sections;
-    if (!Array.isArray(list) || list.length > 20) errors.push("Written sections should be a list of at most 20.");
+    if (!Array.isArray(list) || list.length > MAX_SECTIONS) errors.push(`Written sections should be a list of at most ${MAX_SECTIONS}.`);
     else {
       out.sections = list.map((x, i) => {
         const s = isObj(x) ? x : {};

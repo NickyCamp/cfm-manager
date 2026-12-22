@@ -31,7 +31,7 @@ import { ORPHAN_DAYS, orphanStep } from "../src/lib/league/orphan";
 import { fullPull, getHub, leagueKey } from "./pull";
 import { buildLeagueData, mergeHistory } from "../src/lib/league/build";
 import { healRenumberedLog, remapLeagueTeams, teamIdMap } from "../src/lib/league/teamIds";
-import { appendEvents, diffLeague, seedHistory, type LeagueHistory, type TradePicks } from "../src/lib/league/history";
+import { appendEvents, diffLeague, diffNames, seedHistory, type LeagueHistory, type TradePicks } from "../src/lib/league/history";
 import { changeRows, missingByCode } from "../src/lib/league/playerChanges";
 import { withCorrectedAbilityTiers } from "../src/lib/league/abilityTiers";
 import { archiveSeason, mergeArchived, type SeasonArchive } from "../src/lib/league/seasons";
@@ -569,6 +569,16 @@ async function updateHistory(slug: string, prev: LeagueData | null, data: League
     if (healed.dropped) { hist = healed.hist; log(`- Transaction log: dropped ${healed.dropped} fake trades from a team-id renumbering and moved ${healed.fixed} older moves onto the new team ids.`); }
     const events = diffLeague(prev, data, data.pulledAt || new Date().toISOString(), { approved });
     hist = appendEvents(hist, events);
+    // name changes, for the rule audits: a failure here mustn't cost the sync its transaction log
+    try {
+      const renames = diffNames(prev, data, data.pulledAt || new Date().toISOString());
+      if (renames.length) {
+        hist = { ...hist, renames: [...(hist.renames || []), ...renames] };
+        log(`- Name changes: ${renames.length}.`);
+      }
+    } catch (e) {
+      log(`- Name changes not recorded: ${(e as Error).message}`);
+    }
     if (events.length) {
       const n: Record<string, number> = {};
       for (const e of events) n[e.kind] = (n[e.kind] || 0) + 1;

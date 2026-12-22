@@ -5,6 +5,8 @@ import type { LeagueData } from "../league/types";
 import type { LeagueHistory } from "../league/history";
 import { auditAbilities, auditGames, auditPlayers, describeRules, type AuditResult, type Finding, type PlayerAuditExtras } from "../league/audit";
 import { approvalsOf, rulesFrom } from "../league/rules";
+import type { TradePicks } from "../league/history";
+import type { PickMove } from "../league/picks";
 import { clip, type Embed, type Message } from "./api";
 
 export const AUDIT_KINDS = {
@@ -17,10 +19,33 @@ export type AuditKind = keyof typeof AUDIT_KINDS;
 const TITLE: Record<AuditKind, string> = { abilities: "🎖️ Ability audit", games: "🏈 Game audit", players: "🔀 Player audit" };
 const MAX_DESC = 3900;
 
+/** The rules checked, as fields of their own so they take nothing from the findings: a field holds 1024
+ *  characters, and what doesn't fit goes on in the next, as far as `room` (the embed stays under 6000). */
+function ruleFields(about: string[], room: number) {
+  const chunks: string[] = [];
+  for (const line of about.map((a) => clip(`-# • ${a}`, 1024))) {
+    const last = chunks[chunks.length - 1];
+    if (last != null && last.length + line.length + 1 <= 1024) chunks[chunks.length - 1] = `${last}\n${line}`;
+    else chunks.push(line);
+  }
+  const fields: { name: string; value: string }[] = [];
+  for (const value of chunks) {
+    if (fields.length && room < 200) break;
+    const name = fields.length ? "Rules checked (more)" : "Rules checked";
+    fields.push({ name, value: fields.length ? clip(value, room - name.length) : value });
+    room -= name.length + fields[fields.length - 1].value.length;
+  }
+  return fields;
+}
+
 export function runAudit(kind: AuditKind, d: LeagueData, h: LeagueHistory | null, settings: Record<string, unknown> | null | undefined, teamId?: number, extras?: PlayerAuditExtras): AuditResult {
   const { rules, note } = rulesFrom(settings);
   const r = kind === "abilities" ? auditAbilities(d, rules, teamId) : kind === "games" ? auditGames(d, rules, teamId)
-    : auditPlayers(d, h, rules, teamId, { approvals: approvalsOf(settings), ...extras });
+    : auditPlayers(d, h, rules, teamId, {
+      approvals: approvalsOf(settings),
+      tradePicks: settings?.tradePicks as TradePicks | undefined, pickMoves: settings?.pickMoves as PickMove[] | undefined,
+      ...extras,
+    });
   // a league with nothing saved is on the default audit, and its posts stay as they've always been
   const saved = settings?.rules != null || settings?.audit != null;
   return { ...r, notes: note ? [note, ...r.notes] : r.notes, ...(saved ? { about: describeRules(rules, kind) } : {}) };
@@ -28,11 +53,13 @@ export function runAudit(kind: AuditKind, d: LeagueData, h: LeagueHistory | null
 
 const ICON: Record<Finding["severity"], string> = { violation: "🚫", watch: "⚠️", approval: "🕓", review: "🔎" };
 const RANK: Record<Finding["severity"], number> = { violation: 0, watch: 1, approval: 2, review: 3 };
-/** The groups listed after the violations, each under its own heading. */
-const EXTRA_GROUPS = [
-  { severity: "approval", head: "\n**🕓 Needs approval (an admin approves or rejects on the site)**" },
-  { severity: "review", head: "\n**🔎 To review (an admin checks)**" },
-] as const;
+/** The groups listed after the violations, each under its own heading. Transaction-log findings (once) are
+ *  review items with a group of their own: they're listed only in the week they were first seen. */
+const EXTRA_GROUPS: { match: (f: Finding) => boolean; head: string }[] = [
+  { match: (f) => f.severity === "approval", head: "\n**🕓 Needs approval (an admin approves or rejects on the site)**" },
+  { match: (f) => f.severity === "review" && !f.once, head: "\n**🔎 To review (an admin checks)**" },
+  { match: (f) => f.severity === "review" && Boolean(f.once), head: "\n**🧾 This week's transactions (listed once; an admin checks)**" },
+];
 
 export function auditMessage(kind: AuditKind, r: AuditResult, d: LeagueData, o: { url: (p?: string) => string; footer: { text: string }; team?: string }): Message {
   const teams = new Map(d.teams.map((t) => [t.id, t]));
@@ -46,7 +73,7 @@ export function auditMessage(kind: AuditKind, r: AuditResult, d: LeagueData, o: 
   };
   const of = (s: Finding["severity"]) => r.findings.filter((f) => f.severity === s);
   const main = r.findings.filter((f) => f.severity === "violation" || f.severity === "watch");
-  const extra = EXTRA_GROUPS.map((g) => ({ ...g, list: of(g.severity) })).filter((g) => g.list.length);
+  const extra = EXTRA_GROUPS.map((g) => ({ ...g, list: r.findings.filter(g.match) })).filter((g) => g.list.length);
   const violations = of("violation").length, watch = of("watch").length, approval = of("approval").length, review = of("review").length;
   const onTeams = new Set(r.findings.map((f) => f.team)).size;
 
@@ -87,12 +114,13 @@ export function auditMessage(kind: AuditKind, r: AuditResult, d: LeagueData, o: 
   });
   if (shown < r.findings.length) parts.push(`\n…and ${r.findings.length - shown} more. Narrow it with the team option, or see them all on the site.`);
   if (footNotes) parts.push(`\n${footNotes}`);
+  const description = parts.join("\n");
   const embed: Embed = {
     title: `${TITLE[kind]}${o.team ? ` · ${o.team}` : ""}`,
     url: o.url(`/admin/audit?k=${kind}`),
-    description: parts.join("\n"),
-    // its own field, so it takes nothing from the findings (field limit 1024; the embed stays under 6000)
-    ...(r.about?.length ? { fields: [{ name: "Rules checked", value: clip(r.about.map((a) => `-# • ${a}`).join("\n"), 1024) }] } : {}),
+    description,
+    // 300: the title, the footer and some slack
+    ...(r.about?.length ? { fields: ruleFields(r.about, 6000 - description.length - 300) } : {}),
     color: violations ? 0xd64545 : watch || extra.length ? 0xf2c200 : 0x2e9e5b,
     footer: { text: `${o.footer.text} · rules: Admin → Rule audits` },
   };
