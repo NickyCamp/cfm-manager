@@ -51,7 +51,12 @@ export function stageOf(e: { wk: TxWeek; at: string | null }, signings: Map<numb
   return e.at === first ? "unknown" : "open";
 }
 
-/** Which season a move counts toward: free agency through the next re-sign stage. */
+/** Which season a trade counts toward, for the trade rules. After the Super Bowl it's a new season (Nick,
+ *  2026-12-22): every offseason trade, the re-sign stage included, is the coming season's. */
+export const tradeSeasonOf = (e: { wk: TxWeek }) => (e.wk.stage === 2 ? e.wk.year + 1 : e.wk.year);
+
+/** Which season any other move counts toward (position changes, re-signing a cut player): free agency
+ *  through the next re-sign stage. */
 export function cycleOf(e: { wk: TxWeek; at: string | null }, signings: Map<number, string> | null) {
   const w = e.wk;
   if (w.stage !== 2) return w.year;

@@ -11,7 +11,7 @@ import type { Finding, PlayerAuditExtras } from "./audit";
 import { tradeKey, weekOrder, type LeagueHistory, type TradePicks, type TxEvent, type TxWeek } from "./history";
 import { buildPickLedger, parsePickText, pickShort, type PickLedger } from "./picks";
 import type { LeagueRules } from "./rules";
-import { cycleOf, firstSignings, stageOf } from "./txStage";
+import { cycleOf, firstSignings, stageOf, tradeSeasonOf } from "./txStage";
 import { DEV_LABEL, type LeagueData, type Team } from "./types";
 
 const anyOn = (r: LeagueRules) => r.cuts.on || r.trades.on || r.signings.on || r.names.on || r.skillPoints.on;
@@ -88,7 +88,7 @@ export function logFindings(d: LeagueData, h: LeagueHistory | null, rules: Leagu
   const flipped = (e: TxEvent, team: number) => {
     if (!trades.on || !trades.noFlip.on || !e.p) return;
     const got = arrival(e, team);
-    if (got?.kind !== "trade" || season(got) !== season(e)) return;
+    if (got?.kind !== "trade" || tradeSeasonOf(got) !== tradeSeasonOf(e)) return;
     add(team, "Traded-for player moved on", `flip:${e.id}`,
       `${e.kind === "trade" ? "traded" : "cut"} ${e.name} (${e.pos}), who was traded for this season (${got.wk.title})`, [e.p]);
   };
@@ -131,8 +131,8 @@ export function logFindings(d: LeagueData, h: LeagueHistory | null, rules: Leagu
       if (trades.on && trades.reacquire.on && from !== to) {
         const gave = events.filter((t) => t.p === e.p && t.kind === "trade" && t.from === to && before(t, e)).pop();
         const traded = gave ? `whom they traded away (${gave.wk.year} ${gave.wk.title})` : "";
-        // signing him once he's been cut: only barred until offseason free agency
-        if (gave && e.kind === "signed" && season(gave) === season(e)) {
+        // signing him once he's been cut: barred until the offseason free agency that ends the trade's season
+        if (gave && e.kind === "signed" && season(e) <= tradeSeasonOf(gave)) {
           add(to, "Traded player back too soon", `back:${e.id}`, `signed ${e.name} (${e.pos}), ${traded}; not allowed until offseason free agency`, [e.p]);
         }
         // trading for him: barred until after the next draft, or a later one a pick in that deal was for
@@ -160,11 +160,11 @@ export function logFindings(d: LeagueData, h: LeagueHistory | null, rules: Leagu
         const other = t.teams.filter((x) => x !== team).map(abbr).join(", ");
         const ids = t.players.map((e) => e.p).filter(Boolean);
         if (trades.window.on && t.wk.stage === 1 && t.wk.week >= trades.window.lastWeek) {
-          add(team, "Trade window", `window:${t.id}:${abbr(team)}`, `traded with ${other} in ${t.wk.title} (${what}); trades are open from the offseason through Week ${trades.window.lastWeek}`, ids);
+          add(team, "Trade window", `window:${t.id}:${abbr(team)}`, `traded with ${other} in ${t.wk.title} (${what}); trades are made from the start of free agency through Week ${trades.window.lastWeek}`, ids);
         }
         if (trades.seasonLimit.on && t.hasPlayer) {
-          const cycle = season(t);
-          const mine = all.filter((x) => x.hasPlayer && x.teams.includes(team) && season(x) === cycle);
+          const cycle = tradeSeasonOf(t);
+          const mine = all.filter((x) => x.hasPlayer && x.teams.includes(team) && tradeSeasonOf(x) === cycle);
           const no = mine.indexOf(t) + 1;
           if (no > trades.seasonLimit.max) {
             add(team, "Trades per season", `count:${t.id}:${abbr(team)}`, `${nth(no)} trade of the ${cycle} season, with ${other} (${what}); limit ${trades.seasonLimit.max}, picks-only trades not counted`, ids);
@@ -275,7 +275,7 @@ export function describeLogRules(r: LeagueRules): string[] {
   }
   if (trades.on) {
     const parts = [
-      ...(trades.window.on ? [`offseason through Week ${trades.window.lastWeek}`] : []),
+      ...(trades.window.on ? [`from the start of free agency through Week ${trades.window.lastWeek}`] : []),
       ...(trades.seasonLimit.on ? [`${trades.seasonLimit.max} a season (picks-only don't count)`] : []),
       ...(trades.firstRounders.on ? [`at most ${trades.firstRounders.max} 1st-round picks in a draft`] : []),
       ...(trades.noFlip.on ? ["no trading or cutting a player traded for that season"] : []),

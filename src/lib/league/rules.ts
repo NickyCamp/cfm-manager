@@ -115,7 +115,8 @@ export type LeagueRules = {
   };
   trades: {
     on: boolean;
-    /** Trades are open from the offseason through this regular-season week. */
+    /** Trades are made from the start of free agency (the game blocks them before) through this
+     *  regular-season week. */
     window: { on: boolean; lastWeek: number };
     /** Trades with a player in them, per team per season (picks-only trades don't count). */
     seasonLimit: { on: boolean; max: number };

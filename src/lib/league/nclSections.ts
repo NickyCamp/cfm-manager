@@ -139,7 +139,7 @@ export const NCL_SECTIONS: { title: string; body: string }[] = [
     "- A player cut mid-season is fair game once offseason free agency begins.",
     "- A player cut during the offseason can't be re-signed until the current stage advances."),
   section("Trading",
-    "- Trades are allowed from the offseason through Week 10.",
+    "- Trades can be proposed anytime; they can be made from the start of free agency through Week 10.",
     "- 5 trades per season (free agency through Week 10). Trades involving only draft picks don't count.",
     "- At most three 1st-round picks (in any one draft).",
     "- You can't trade away, or cut, a player you traded for that same season.",
