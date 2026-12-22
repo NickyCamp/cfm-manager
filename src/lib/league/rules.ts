@@ -327,7 +327,7 @@ const TEXT_MAX = 8000;
  * Reads a rules document. A setting it doesn't have comes from the preset it names (else Classic), so a
  * rule added later doesn't break saved documents; a setting of the wrong kind or out of range is an error.
  */
-export function parseRules(input: unknown): { ok: true; rules: LeagueRules } | { ok: false; errors: string[] } {
+export function parseRules(input: unknown): { ok: true; rules: LeagueRules; note?: string } | { ok: false; errors: string[] } {
   if (!isObj(input)) return { ok: false, errors: ["The rules aren't a rules document."] };
   const errors: string[] = [];
   const out = presetRules(isPreset(input.preset) ? input.preset : "classic");
@@ -473,7 +473,13 @@ export function parseRules(input: unknown): { ok: true; rules: LeagueRules } | {
     }
   }
 
-  return errors.length ? { ok: false, errors } : { ok: true, rules: out };
+  if (errors.length) return { ok: false, errors };
+  // the SS/XF bar is part of the re-sign stage rules: don't keep it "on" where it would do nothing
+  if (!pos.resignStage.on && pos.resignStage.eliteBlockedIfMovedEarlier) {
+    pos.resignStage.eliteBlockedIfMovedEarlier = false;
+    return { ok: true, rules: out, note: "Re-sign stage changes are turned off, so barring a Superstar/X-Factor who already moved was turned off too." };
+  }
+  return { ok: true, rules: out };
 }
 
 // ---------- the older audit settings ----------
@@ -564,7 +570,7 @@ function migrate(audit: Obj): LeagueRules {
   return r;
 }
 
-/** The league's rules, with a note for the audit when the saved document couldn't be used. */
+/** The league's rules, with a note for the audit when the saved document couldn't be used as written. */
 export function rulesFrom(settings: Record<string, unknown> | null | undefined): { rules: LeagueRules; note?: string } {
   const audit = isObj(settings?.audit) ? (settings.audit as Obj) : null;
   const fallback = () => (audit ? migrate(audit) : presetRules("classic"));
@@ -572,7 +578,7 @@ export function rulesFrom(settings: Record<string, unknown> | null | undefined):
   let errors: string[];
   try {
     const parsed = parseRules(settings.rules);
-    if (parsed.ok) return { rules: parsed.rules };
+    if (parsed.ok) return { rules: parsed.rules, ...(parsed.note ? { note: parsed.note } : {}) };
     errors = parsed.errors;
   } catch (e) {
     errors = [(e as Error).message];

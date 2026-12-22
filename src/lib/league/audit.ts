@@ -243,22 +243,28 @@ const RESIGN_TITLE = /re-?sign|recap|retire|pro bowl|super bowl/i;
 const OPEN_TITLE = /free agen|draft/i;
 
 /**
- * For each offseason (by league year), the first sync that showed a free-agent signing: a "signed" event
- * in an offseason week (wk.stage 2) by a team (to) other than the player's previous one. The previous
- * team is the event's `from`, or for a signing out of free agency (from 0) the `from` of his last
- * "released" or "expired" event; with neither, he was a free agent. Re-signings don't count: they show
- * as "extended", or as "signed" back to the same team.
+ * For each offseason (by league year), the first sync that showed a free-agent signing. That takes a
+ * player an EARLIER offseason sync saw without a team ("released" or "expired", and no signing since),
+ * now "signed" (from 0) by a team other than the one he left. Anything less doesn't end the re-sign
+ * stage: a signing in the offseason's first sync (Super Bowl week, CPU signings), one whose previous team
+ * isn't known (practice squads leave no release), a re-signing, or a move off another team's practice
+ * squad. A sync that changed nothing isn't in the log, so it can't count as the earlier one.
  */
 export function firstSignings(h: LeagueHistory | null): Map<number, string> {
-  const first = new Map<number, string>();
-  const left = new Map<number, number>();
+  const events = (h?.events || []).filter((e) => e.at);
+  const syncs = new Map<number, string[]>(); // offseason sync times by league year
+  for (const e of events) if (e.wk.stage === 2) (syncs.get(e.wk.year) || syncs.set(e.wk.year, []).get(e.wk.year)!).push(e.at!);
   const gone = (e: TxEvent) => e.kind === "released" || e.kind === "expired";
+  const free = new Map<number, { from: number; at: string }>(); // players without a team: whom they left
+  const first = new Map<number, string>();
   // by sync, and within a sync the cut before the signing
-  const events = [...(h?.events || [])].sort((a, b) => String(a.at).localeCompare(String(b.at)) || Number(gone(b)) - Number(gone(a)));
-  for (const e of events) {
-    if (gone(e) && e.from) left.set(e.p, e.from);
-    if (e.kind !== "signed" || !e.to || !e.at || e.wk.stage !== 2 || first.has(e.wk.year)) continue;
-    if ((e.from || left.get(e.p) || 0) !== e.to) first.set(e.wk.year, e.at);
+  for (const e of [...events].sort((a, b) => a.at!.localeCompare(b.at!) || Number(gone(b)) - Number(gone(a)))) {
+    if (gone(e) && e.from) free.set(e.p, { from: e.from, at: e.at! });
+    if (e.kind !== "signed" && e.kind !== "trade") continue;
+    const was = free.get(e.p);
+    free.delete(e.p);
+    if (e.kind !== "signed" || e.from || !e.to || e.wk.stage !== 2 || first.has(e.wk.year) || !was || was.from === e.to) continue;
+    if (syncs.get(e.wk.year)!.some((t) => t >= was.at && t < e.at!)) first.set(e.wk.year, e.at!);
   }
   return first;
 }
@@ -266,7 +272,8 @@ export function firstSignings(h: LeagueHistory | null): Map<number, string> {
 /**
  * Where in the year a move was seen. With no re-sign rule (`signings` null) the offseason is one open
  * stretch. With one, the re-sign stage lasts until the offseason's first free-agent signing; a move first
- * seen in that same sync is "unknown", since the order can't be told.
+ * seen in that same sync is "unknown", since the order can't be told (only an SS/XF who may be barred is
+ * flagged for it).
  */
 function stageOf(e: { wk: TxWeek; at: string | null }, signings: Map<number, string> | null): "season" | "resign" | "open" | "unknown" {
   const w = e.wk;
@@ -446,8 +453,9 @@ function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueR
       if (sure.length) add("violation", "SS/XF re-sign change", `Superstar/X-Factor who already moved ${moved(sure)} between free agency and Week ${rules.lastWeek}, so he can't change again at the re-sign stage`);
       else if (before.length) add("review", "SS/XF re-sign change", `Superstar/X-Factor who moved ${moved(before)}, which may have been in free agency; then he can't change again at the re-sign stage`);
     }
-    if (when === "unknown") {
-      const before = blocks ? inWindow(earlier, w.year) : [];
+    // only where the answer changes anything
+    if (when === "unknown" && blocks) {
+      const before = inWindow(earlier, w.year);
       add("review", "Re-sign stage or free agency", `first seen in the same sync as the first free-agent signing, so it can't be told which it was${before.length ? `; he already moved ${moved(before)}, so it isn't allowed if it was at the re-sign stage` : ""}`);
     }
   }

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { auditAbilities, auditGames, auditPlayers, describeRules, parsePositionRules, type AuditResult, type PlayerAuditExtras } from "../src/lib/league/audit";
+import { auditAbilities, auditGames, auditPlayers, describeRules, firstSignings, parsePositionRules, type AuditResult, type PlayerAuditExtras } from "../src/lib/league/audit";
 import {
   APPROVAL_KEY, approvalKey, approvalsOf, auditRulesOf, DEFAULT_AUDIT_RULES, editorRules, parseRules, presetRules, resetRules, RULE_PRESETS,
   rulesFrom, rulesOf, saveEditorRules, toAuditRules, unreadableRules, withAuditRules, type AuditRules, type LeagueRules, type RuleApprovals,
@@ -392,50 +392,72 @@ test("SS/XF who moved between free agency and Week 10 can't move again at re-sig
 // EA names every offseason step "Offseason": the re-sign stage lasts until the first free-agent signing.
 const OFF = wk(2028, 2, 0, "Offseason");
 const unnamed = () => league({ season: { ...offseason2028, title: "Offseason" } });
-const [FIRST, LATER, LAST] = ["2029-02-01T00:00:00Z", "2029-03-01T00:00:00Z", "2029-04-01T00:00:00Z"];
+const [BEFORE, FIRST, LATER, LAST] = ["2029-01-01T00:00:00Z", "2029-02-01T00:00:00Z", "2029-03-01T00:00:00Z", "2029-04-01T00:00:00Z"];
 const inSeason = () => move(1, "FS", "SS", wk(2028, 1, 2), { dev: 2 });
 const again = (at: string) => move(1, "SS", "FS", OFF, { dev: 2, at });
 const signing = (at: string, p = 50, from = 0, to = 3) => ev(p, "signed", OFF, { from, to, at });
+const cut = (at: string, p = 50, from = 4, when = OFF) => ev(p, "released", when, { from, to: 0, at });
+const seasonCut = (p = 50) => cut("2028-11-01T00:00:00Z", p, 4, wk(2028, 1, 9));
+const otherSync = (at: string) => ev(99, "retired", OFF, { at });
+const opened = (...events: TxEvent[]) => firstSignings(log(...events)).get(2028);
 
 test("re-sign stage: an SS/XF who moved in the window can't move again before the first free-agent signing", () => {
   const run = (...events: TxEvent[]) => audit([inSeason(), ...events], () => {}, unnamed());
-  for (const r of [run(again(FIRST)), run(again(FIRST), signing(LATER))]) {
+  for (const r of [run(again(FIRST)), run(again(FIRST), cut(FIRST), signing(LATER))]) {
     assert.deepEqual(summary(r), ["violation SS/XF re-sign change"]);
     assert.match(r.findings[0].text, /already moved FS → SS \(Week 3\)/);
   }
   // after it, free agency is underway and the move belongs to the next season
-  assert.deepEqual(run(signing(FIRST), again(LAST)).findings, []);
+  assert.deepEqual(run(cut(BEFORE), signing(FIRST), again(LAST)).findings, []);
   // last year's signings say nothing about this offseason
-  const old = ev(50, "signed", wk(2027, 2, 0, "Offseason"), { from: 0, to: 3, at: "2028-02-01T00:00:00Z" });
-  assert.deepEqual(summary(run(old, again(FIRST))), ["violation SS/XF re-sign change"]);
+  const last = wk(2027, 2, 0, "Offseason");
+  const old = [cut("2028-01-01T00:00:00Z", 50, 4, last), ev(50, "signed", last, { from: 0, to: 3, at: "2028-02-01T00:00:00Z" })];
+  assert.deepEqual(summary(run(...old, again(FIRST))), ["violation SS/XF re-sign change"]);
 });
 
-test("re-sign stage: re-signings don't end it, another team's signing does", () => {
-  const run = (...events: TxEvent[]) => summary(audit([inSeason(), ...events, again(LAST)], () => {}, unnamed()));
-  const own = [
-    ev(60, "extended", OFF, { to: 2, at: FIRST }),
-    signing(FIRST, 61, 2, 2), // off the practice squad
-    ev(62, "expired", OFF, { from: 2, to: 0, at: FIRST }), signing(LATER, 62, 0, 2),
-    ev(63, "trade", OFF, { from: 2, to: 3, at: FIRST }),
-  ];
-  assert.deepEqual(run(...own), ["violation SS/XF re-sign change"]);
-  // cut and signed elsewhere, in one sync or over two
-  assert.deepEqual(run(signing(FIRST, 64), ev(64, "released", OFF, { from: 2, to: 0, at: FIRST })), []);
-  assert.deepEqual(run(ev(65, "released", OFF, { from: 2, to: 0, at: FIRST }), signing(LATER, 65)), []);
-  assert.deepEqual(run(signing(FIRST, 66, 2, 3)), []);
+test("re-sign stage: only a player seen without a team in an earlier offseason sync ends it", () => {
+  assert.equal(opened(cut(BEFORE), signing(FIRST)), FIRST);
+  assert.equal(opened(ev(50, "expired", OFF, { from: 4, to: 0, at: BEFORE }), signing(FIRST)), FIRST);
+  // cut in the season, and an offseason sync went by before anyone took him
+  assert.equal(opened(seasonCut(), otherSync(BEFORE), signing(FIRST)), FIRST);
+  // the offseason's first sync (Super Bowl week, CPU signings)
+  assert.equal(opened(seasonCut(), signing(BEFORE)), undefined);
+  assert.equal(opened(cut(BEFORE), signing(BEFORE)), undefined);
+  // cut and signed again between the same two syncs: never seen without a team
+  assert.equal(opened(otherSync(BEFORE), cut(FIRST), signing(FIRST)), undefined);
+  // the later signing is the one that counts
+  assert.equal(opened(seasonCut(51), signing(BEFORE, 51), cut(BEFORE), signing(FIRST)), FIRST);
 });
 
-test("re-sign stage: a move seen in the same sync as the first signing is for an admin", () => {
-  const r = audit([inSeason(), signing(FIRST), again(FIRST)], () => {}, unnamed());
+test("re-sign stage: an unknown previous team, a practice squad or his own team doesn't end it", () => {
+  // no release in the log: a practice squad player, or one who was never tracked
+  assert.equal(opened(otherSync(BEFORE), signing(FIRST)), undefined);
+  // off another team's practice squad, or promoted from his own
+  assert.equal(opened(otherSync(BEFORE), signing(FIRST, 50, 2, 3), signing(FIRST, 61, 2, 2)), undefined);
+  // back to the team that let him go
+  assert.equal(opened(cut(BEFORE, 50, 3), signing(FIRST, 50, 0, 3)), undefined);
+  // the release was used up by an earlier signing
+  assert.equal(opened(cut(BEFORE, 50, 3), signing(FIRST, 50, 0, 3), signing(LATER, 50, 0, 5)), undefined);
+  const rest = [ev(60, "extended", OFF, { to: 2, at: BEFORE }), ev(63, "trade", OFF, { from: 2, to: 3, at: FIRST })];
+  const r = audit([inSeason(), ...rest, signing(FIRST), again(LAST)], () => {}, unnamed());
+  assert.deepEqual(summary(r), ["violation SS/XF re-sign change"]);
+});
+
+test("re-sign stage: in the same sync as the first signing, only a move where it matters is for an admin", () => {
+  const opening = [cut(BEFORE), signing(FIRST)];
+  const r = audit([inSeason(), ...opening, again(FIRST)], () => {}, unnamed());
   assert.deepEqual(summary(r), ["review Re-sign stage or free agency"]);
   assert.match(r.findings[0].text, /can't be told which it was; he already moved FS → SS/);
-  // anyone's move is, not just an SS/XF's
-  const plain = audit([signing(FIRST), move(1, "FS", "SS", OFF, { at: FIRST })], () => {}, unnamed());
-  assert.deepEqual(summary(plain), ["review Re-sign stage or free agency"]);
+  // anyone else's move is judged as usual
+  assert.deepEqual(audit([...opening, move(1, "FS", "SS", OFF, { at: FIRST })], () => {}, unnamed()).findings, []);
+  const bad = audit([...opening, move(1, "CB", "WR", OFF, { at: FIRST })], () => {}, unnamed());
+  assert.deepEqual(summary(bad), ["violation Position change not allowed"]);
+  const unbarred = audit([inSeason(), ...opening, again(FIRST)], (x) => { x.positions.resignStage.eliteBlockedIfMovedEarlier = false; }, unnamed());
+  assert.deepEqual(unbarred.findings, []);
 });
 
 test("re-sign stage: with the rule off the offseason is one open stretch, as classic has it", () => {
-  const events = [inSeason(), again(FIRST), signing(LATER)];
+  const events = [inSeason(), again(FIRST), cut(FIRST), signing(LATER)];
   assert.deepEqual(audit(events, (r) => { r.positions.resignStage.on = false; }, unnamed()).findings, []);
   assert.equal(RULE_PRESETS.classic.positions.resignStage.on, false);
   assert.deepEqual(auditPlayers(unnamed(), log(...events), RULE_PRESETS.classic).findings, []);
@@ -769,6 +791,25 @@ test("saved rules that can't be read are only replaced when asked", () => {
   assert.ok(saveEditorRules(ok, merge, false));
   assert.ok(resetRules(ok, false));
   assert.deepEqual(ok.rules, presetRules("ncl"));
+});
+
+test("the SS/XF bar can't be left on with the re-sign stage rules off", () => {
+  const off = { preset: "ncl", positions: { resignStage: { on: false } } }; // the bar comes from NCL
+  const parsed = parseRules(off);
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.rules.positions.resignStage, { on: false, eliteBlockedIfMovedEarlier: false });
+  assert.match(parsed.note!, /turned off too/);
+  assert.ok(!unreadableRules({ rules: off }));
+  assert.equal(rulesFrom({ rules: off }).note, parsed.note);
+  assert.ok(runAudit("players", league(), null, { rules: off }).notes.includes(parsed.note!));
+  // saving from the editor stores what applies, so the note goes away
+  const s: Record<string, unknown> = { rules: off };
+  saveEditorRules(s, (cur) => cur, false);
+  assert.equal(rulesFrom(s).note, undefined);
+  for (const preset of Object.values(RULE_PRESETS)) {
+    const r = parseRules(preset);
+    assert.ok(r.ok && !r.note);
+  }
 });
 
 test("/audit groups moves that need approval", () => {
