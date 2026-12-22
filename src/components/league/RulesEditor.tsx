@@ -86,7 +86,8 @@ function Editor({ slug, initial, onDirty }: { slug: string; initial: RulesEditor
 
   const load = (key: PresetKey) => {
     if (!window.confirm(`Replace every setting and written section here with the ${PRESET_LABEL[key]} template? Nothing is saved until you press Save.`)) return;
-    setForm(toForm(presetRules(key))); setErrors([]); setOpenSection(null);
+    // the automatic posts switch isn't a rule, so a template doesn't change it
+    setForm({ ...toForm(presetRules(key)), autoAudit: form.autoAudit }); setErrors([]); setOpenSection(null);
     setMsg({ ok: true, text: `${PRESET_LABEL[key]} loaded. Press Save to use it.` });
   };
   const reset = (group: GroupKey, label: string) => {
@@ -369,6 +370,14 @@ function Editor({ slug, initial, onDirty }: { slug: string; initial: RulesEditor
       </section>
 
       <fieldset className="rules-body" disabled={busy}>
+        <section className="panel">
+          <Rule label="Post new audit findings in Discord after each sync" on={form.autoAudit.on} onToggle={(on) => set((d) => { d.autoAudit.on = on; })}>
+            <p className="muted small">
+              All three audits post what&apos;s new in the Audits channels, without pinging anyone (run <code>/auditchannels</code> once if the channels don&apos;t exist).
+              The first sync after you turn this on posts nothing: what the audits find then counts as already seen. A new season starts the list over.
+            </p>
+          </Rule>
+        </section>
         {RULE_GROUPS.map(([key, label]) => (
           <details className="panel" key={key}>
             <summary>{label} <span className="muted small">{groupState(form, key)}</span></summary>
