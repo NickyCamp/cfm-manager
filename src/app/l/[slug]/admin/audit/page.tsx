@@ -1,12 +1,16 @@
 import type { Metadata } from "next";
+import type { Team } from "@/lib/league/types";
 import Link from "next/link";
 import { getLeagueData, getLeagueHistory } from "@/lib/league/load";
 import { isCommissioner, viewer } from "@/lib/marketStore";
 import { leagueBySlug } from "@/lib/discord/links";
 import {
-  auditAbilities, auditGames, auditPlayers, auditRulesOf, knownAbilityTitles, parseAbilityRules, parsePositionRules,
-  unknownAbilityNames, type AuditResult,
+  auditAbilities, auditGames, auditPlayers, describeRules, knownAbilityTitles, parseAbilityRules, parsePositionRules,
+  unknownAbilityNames, type AuditResult, type Finding,
 } from "@/lib/league/audit";
+import { editorRules, rulesFrom } from "@/lib/league/rules";
+import { hasLongSnapperMoves, longSnapperPlayers } from "@/lib/league/longSnapper";
+import { supabaseAdmin } from "@/lib/supabase/server";
 import abilitiesData from "@/lib/league/abilities-data.json";
 import { AuditRulesForm } from "@/components/league/AuditRulesForm";
 import { TeamBadge } from "@/components/league/bits";
@@ -28,15 +32,17 @@ export default async function AuditPage({ params }: Props) {
       </div></main>
     );
   }
-  const rules = auditRulesOf(lg.settings);
+  const { rules: doc, note } = rulesFrom(lg.settings);
+  const rules = editorRules(doc);
+  const longSnapper = hasLongSnapperMoves(h) ? await longSnapperPlayers(supabaseAdmin(), lg.id) : null;
   const base = Object.values((abilitiesData as { abilities: Record<string, { title: string }> }).abilities).map((a) => a.title);
   const titles = knownAbilityTitles(d, base);
   const unknown = unknownAbilityNames(rules.abilities, titles);
   const errors = [...parseAbilityRules(rules.abilities).errors, ...parsePositionRules(rules.positions.changes).errors];
   const results: [string, string, AuditResult][] = [
-    ["abilities", "Abilities", auditAbilities(d, rules)],
-    ["games", "Games", auditGames(d, rules)],
-    ["players", "Players", auditPlayers(d, h, rules)],
+    ["abilities", "Abilities", auditAbilities(d, doc)],
+    ["games", "Games", auditGames(d, doc)],
+    ["players", "Players", auditPlayers(d, h, doc, undefined, { longSnapper })],
   ];
   const teams = new Map(d.teams.map((t) => [t.id, t]));
 
@@ -49,31 +55,34 @@ export default async function AuditPage({ params }: Props) {
           (anyone can run them; the results post in the bot&apos;s Audits category, which it makes the first time). The results below use the latest sync ({d.season.year} {d.season.title}).
           {" "}<Link href={`/l/${slug}/admin?tab=more`}>Back to Admin</Link>
         </p>
+        {note && <p className="mk-msg err">{note}</p>}
 
         <nav className="week-chips" aria-label="Audits">
-          {results.map(([k, label, r]) => <a key={k} href={`#${k}`}>{label} <span className="muted small">{r.findings.length}</span></a>)}
+          {results.map(([k, label, r]) => {
+            const review = r.findings.filter((f) => f.severity === "review").length;
+            return <a key={k} href={`#${k}`}>{label} <span className="muted small">{r.findings.length - review}{review ? ` · ${review} to review` : ""}</span></a>;
+          })}
           <a href="#rules">Edit rules</a>
         </nav>
 
         {results.map(([k, label, r]) => {
-          const byTeam = new Map<number, typeof r.findings>();
-          for (const f of r.findings) (byTeam.get(f.team) || byTeam.set(f.team, []).get(f.team)!).push(f);
+          const main = r.findings.filter((f) => f.severity !== "review");
+          const review = r.findings.filter((f) => f.severity === "review");
           return (
             <section className="panel" id={k} key={k}>
               <h3>{label} <span className="muted small">{r.checked}</span></h3>
+              <details>
+                <summary className="muted small">Rules checked</summary>
+                <ul className="muted small">{describeRules(doc, r.kind).map((x, i) => <li key={i}>{x}</li>)}</ul>
+              </details>
               {!r.findings.length && <p>✅ No rule breaks found.</p>}
-              {[...byTeam.entries()].sort(([a], [b]) => (teams.get(a)?.abbr || "").localeCompare(teams.get(b)?.abbr || "")).map(([tid, list]) => (
-                <div key={tid} className="audit-team">
-                  <h4><TeamBadge team={teams.get(tid)} size={20} /> {teams.get(tid) ? `${teams.get(tid)!.city} ${teams.get(tid)!.name}` : "Unknown team"} {teams.get(tid)?.user ? <span className="muted small">{teams.get(tid)!.user}</span> : null}</h4>
-                  <ul className="audit-list">
-                    {list.map((f, i) => (
-                      <li key={i} className={f.severity}>
-                        <span aria-hidden>{f.severity === "violation" ? "🚫" : "⚠️"}</span> <strong>{f.rule}</strong>: {md(f.text)}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
+              <TeamFindings findings={main} teams={teams} />
+              {review.length > 0 && (
+                <>
+                  <h4>🔎 To review <span className="muted small">the data can&apos;t settle these, so an admin decides</span></h4>
+                  <TeamFindings findings={review} teams={teams} />
+                </>
+              )}
               {r.notes.map((n, i) => <p key={i} className="muted small">{n}</p>)}
             </section>
           );
@@ -87,11 +96,30 @@ export default async function AuditPage({ params }: Props) {
               Not a Madden 27 ability we know of, and nobody in the league has it, so it can&apos;t match anything yet (check the spelling): {unknown.join(", ")}
             </p>
           )}
-          <AuditRulesForm slug={slug} rules={rules} titles={titles} />
+          <AuditRulesForm slug={slug} rules={rules} doc={doc} titles={titles} />
         </section>
       </div>
     </main>
   );
+}
+
+const ICON: Record<Finding["severity"], [string, string]> = { violation: ["🚫", "Violation"], watch: ["⚠️", "To watch"], review: ["🔎", "To review"] };
+
+function TeamFindings({ findings, teams }: { findings: Finding[]; teams: Map<number, Team> }) {
+  const byTeam = new Map<number, Finding[]>();
+  for (const f of findings) (byTeam.get(f.team) || byTeam.set(f.team, []).get(f.team)!).push(f);
+  return [...byTeam.entries()].sort(([a], [b]) => (teams.get(a)?.abbr || "").localeCompare(teams.get(b)?.abbr || "")).map(([tid, list]) => (
+    <div key={tid} className="audit-team">
+      <h4><TeamBadge team={teams.get(tid)} size={20} /> {teams.get(tid) ? `${teams.get(tid)!.city} ${teams.get(tid)!.name}` : "Unknown team"} {teams.get(tid)?.user ? <span className="muted small">{teams.get(tid)!.user}</span> : null}</h4>
+      <ul className="audit-list">
+        {list.map((f, i) => (
+          <li key={i} className={f.severity}>
+            <span role="img" aria-label={ICON[f.severity][1]} title={ICON[f.severity][1]}>{ICON[f.severity][0]}</span> <strong>{f.rule}</strong>: {md(f.text)}
+          </li>
+        ))}
+      </ul>
+    </div>
+  ));
 }
 
 /** The findings use **bold** like Discord; show it as bold here too. */

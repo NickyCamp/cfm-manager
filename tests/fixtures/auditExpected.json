@@ -1,0 +1,165 @@
+{
+ "abilities": {
+  "kind": "abilities",
+  "findings": [
+   {
+    "team": 1,
+    "severity": "violation",
+    "rule": "Banned ability",
+    "players": [
+     1
+    ],
+    "text": "Player No1 (QB) has **Omaha**"
+   },
+   {
+    "team": 1,
+    "severity": "violation",
+    "rule": "Limited ability",
+    "players": [
+     3,
+     4
+    ],
+    "text": "2× **Route Technician** (limit 1): Player No3 (WR), Player No4 (WR, PS)"
+   },
+   {
+    "team": 1,
+    "severity": "violation",
+    "rule": "Limited ability",
+    "players": [
+     2,
+     3
+    ],
+    "text": "2× **Acrobat** on offense (limit 1): Player No2 (HB), Player No3 (WR)"
+   },
+   {
+    "team": 1,
+    "severity": "violation",
+    "rule": "Limited ability",
+    "players": [
+     6,
+     7
+    ],
+    "text": "2× **Edge Threat / Edge Threat Elite** (limit 1): Player No6 (LEDG), Player No7 (REDG, Edge Threat Elite)"
+   },
+   {
+    "team": 2,
+    "severity": "violation",
+    "rule": "Banned ability",
+    "players": [
+     8
+    ],
+    "text": "Player No8 (QB) has **Film Study**"
+   },
+   {
+    "team": 3,
+    "severity": "violation",
+    "rule": "Banned ability",
+    "players": [
+     11
+    ],
+    "text": "Player No11 (QB) has **Omaha**"
+   }
+  ],
+  "notes": [],
+  "checked": "13 rostered players (practice squads included)"
+ },
+ "games": {
+  "kind": "games",
+  "findings": [
+   {
+    "team": 1,
+    "severity": "violation",
+    "rule": "Catches in a game",
+    "players": [
+     3
+    ],
+    "text": "Player No3 (WR): 12 of 15 catches (80%) in Wk 1 BBB @ AAA; limit 50% at 10+"
+   },
+   {
+    "team": 1,
+    "severity": "violation",
+    "rule": "Catches in a game",
+    "players": [
+     3
+    ],
+    "text": "Player No3 (WR): 11 of 12 catches (91.7%) in Wk 3 CCC @ AAA (sim?); limit 50% at 10+"
+   },
+   {
+    "team": 1,
+    "severity": "watch",
+    "rule": "Season catch share",
+    "players": [
+     3
+    ],
+    "text": "Player No3 (WR): 37 of 41 team catches (90.2%) so far (3 games, 1 simmed); limit 40%"
+   },
+   {
+    "team": 1,
+    "severity": "watch",
+    "rule": "Pass/rush TD split",
+    "text": "6 passing to 0 rushing TDs (100% passing) so far (3 games, 1 simmed); limit 80/20 · needs 2 more rushing TDs at this pace"
+   }
+  ],
+  "notes": [
+   "2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only).",
+   "1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\".",
+   "Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers."
+  ],
+  "checked": "2 games"
+ },
+ "players": {
+  "kind": "players",
+  "findings": [
+   {
+    "team": 1,
+    "severity": "violation",
+    "rule": "Position change not allowed",
+    "players": [
+     5
+    ],
+    "text": "Player No5 (CB → WR, 2028 Week 3): no rule allows CB → WR"
+   },
+   {
+    "team": 1,
+    "severity": "violation",
+    "rule": "Position change requirements",
+    "players": [
+     6
+    ],
+    "text": "Player No6 (LEDG → DT, 2028 Week 4): needs WT >= 280, had WT 220"
+   },
+   {
+    "team": 1,
+    "severity": "violation",
+    "rule": "Position change window",
+    "players": [
+     3
+    ],
+    "text": "Player No3 (FS → SS, 2028 Week 20): changes are closed in the playoffs"
+   },
+   {
+    "team": 1,
+    "severity": "violation",
+    "rule": "SS/XF once per season",
+    "players": [
+     12
+    ],
+    "text": "Player No12 (SS → FS, 2028 Week 5): already moved FS → SS (Week 2) this season"
+   },
+   {
+    "team": 1,
+    "severity": "violation",
+    "rule": "Position change window",
+    "players": [
+     2
+    ],
+    "text": "Player No2 (LT → LG, 2028 Week 15): changes close after Week 10"
+   }
+  ],
+  "notes": [
+   "6 position changes checked (this season and last).",
+   "Depth charts and formation subs aren't in EA's export, so those rules can't be checked here."
+  ],
+  "checked": "6 position changes"
+ }
+}

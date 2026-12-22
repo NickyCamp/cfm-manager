@@ -11,8 +11,8 @@ import type { AuditKind } from "./audit";
 
 export const AUDIT_CHANNELS: { key: AuditKind; name: string; topic: string }[] = [
   { key: "abilities", name: "ability-audits", topic: "Results of /audit abilities: banned abilities and limited-ability duplicates. Posted by the bot." },
-  { key: "games", name: "game-audits", topic: "Results of /audit games: catch shares and the passing/rushing TD split in user games. Posted by the bot." },
-  { key: "players", name: "player-audits", topic: "Results of /audit players: position changes. Posted by the bot." },
+  { key: "games", name: "game-audits", topic: "Results of /audit games: catch shares, TD split, play calling and padding rules in user games. Posted by the bot." },
+  { key: "players", name: "player-audits", topic: "Results of /audit players: position changes, roster size and cap space. Posted by the bot." },
 ];
 export type AuditChannelsState = { categoryId: string; channels: Partial<Record<AuditKind, string>> };
 

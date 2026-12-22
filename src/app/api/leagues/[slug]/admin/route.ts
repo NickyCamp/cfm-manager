@@ -8,9 +8,9 @@ import { correctAwardBets, isCommissioner, memberNames, setCloseTime, settleFini
 import { bookKey, ticketsConfig } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshForMarket, refreshGame, syncMarketChannels } from "@/lib/discord/marketChannels";
 import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "@/lib/discord/gameChannels";
-import { leagueBySlug } from "@/lib/discord/links";
 import { activityAdminAction } from "@/lib/discord/activityAdmin";
-import { auditRulesOf, parseAbilityRules, parsePositionRules, type AuditRules } from "@/lib/league/audit";
+import { parseAbilityRules, parsePositionRules, type AuditRules } from "@/lib/league/audit";
+import { editorRules, rulesOf, toAuditRules, withAuditRules } from "@/lib/league/rules";
 
 // The site's admin panel (/l/<slug>/admin, Nick 2026-11-14): everything the Discord admin commands do,
 // for the league's commissioner or owner. POST { action, ... }.
@@ -115,16 +115,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       return ok(parts.join(" "));
     }
     case "audit": {
-      // Rule audits (/l/<slug>/admin/audit, /audit in Discord): the league's rules
+      // Rule audits (/l/<slug>/admin/audit, /audit in Discord): the league's rules. settings.rules is the
+      // document (rules.ts); settings.audit is kept in step for anything that still reads the old shape.
       if (b.reset) {
-        const r = await updateLeagueSettings(v.leagueId, (settings) => { delete settings.audit; return settings; });
+        const r = await updateLeagueSettings(v.leagueId, (settings) => { delete settings.audit; delete settings.rules; return settings; });
         return r.ok ? ok("Default rules put back.") : fail(r.error || "Couldn't save that.", 500);
       }
       const r = b.rules as Partial<AuditRules> | undefined;
       const str = (x: unknown, max = 8000) => (typeof x === "string" ? x.slice(0, max) : undefined);
       const n = (x: unknown, lo: number, hi: number) => (typeof x === "number" && Number.isFinite(x) && x >= lo && x <= hi ? x : undefined);
-      const cur = auditRulesOf((await leagueBySlug(slug))?.settings);
-      const next: AuditRules = {
+      const merged = (cur: AuditRules): AuditRules => ({
         abilities: { banned: str(r?.abilities?.banned) ?? cur.abilities.banned, limited: str(r?.abilities?.limited) ?? cur.abilities.limited },
         positions: {
           changes: str(r?.positions?.changes) ?? cur.positions.changes,
@@ -139,10 +139,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
           includeUnknown: typeof r?.games?.includeUnknown === "boolean" ? r.games.includeUnknown : cur.games.includeUnknown,
           includePlayoffs: typeof r?.games?.includePlayoffs === "boolean" ? r.games.includePlayoffs : cur.games.includePlayoffs,
         },
-      };
-      const saved = await updateLeagueSettings(v.leagueId, (settings) => { settings.audit = next; return settings; });
+      });
+      let next: AuditRules | undefined;
+      const saved = await updateLeagueSettings(v.leagueId, (settings) => {
+        const cur = rulesOf(settings);
+        const rules = withAuditRules(cur, merged(editorRules(cur)));
+        next = editorRules(rules);
+        settings.rules = rules;
+        settings.audit = toAuditRules(rules);
+        return settings;
+      });
       if (!saved.ok) return fail(saved.error || "Couldn't save that.", 500);
-      const errs = [...parseAbilityRules(next.abilities).errors, ...parsePositionRules(next.positions.changes).errors];
+      const errs = next ? [...parseAbilityRules(next.abilities).errors, ...parsePositionRules(next.positions.changes).errors] : [];
       return ok(errs.length ? `Saved, but some lines couldn't be read: ${errs.join("; ")}` : "Rules saved. /audit uses them right away.");
     }
     case "activity": {

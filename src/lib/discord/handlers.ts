@@ -69,6 +69,7 @@ import { discordStreams, parseLink, writeDiscordStream, writeStreamLink } from "
 import { activeLinks, liveStatus, PLATFORM_NAME, streamUrl, type LiveInfo, type StreamLink } from "@/lib/streams";
 import { AUDIT_KINDS, auditMessage, runAudit, type AuditKind } from "./audit";
 import { auditChannelsCmd, postAudit } from "./auditChannels";
+import { hasLongSnapperMoves, longSnapperPlayers } from "@/lib/league/longSnapper";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "./gameChannels";
 import { gameOfChannel, removeForce, setChoices, setForce, setGameChoicesFast } from "./forceResult";
@@ -933,12 +934,15 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
         if (!t) return reply("No team by that name.");
       }
       const h = kind === "players" ? await getLeagueHistory(lg.slug).catch(() => null) : null;
-      const r = runAudit(kind, d, h, lg.settings, t?.id);
+      // the player audit's Long Snapper exception looks in the store records, only when there's a move to LS
+      const longSnapper = hasLongSnapperMoves(h) ? await longSnapperPlayers(supabaseAdmin(), lg.id) : null;
+      const r = runAudit(kind, d, h, lg.settings, t?.id, { longSnapper });
       const msg = auditMessage(kind, r, d, { url, footer, team: t ? `${t.city} ${t.name}` : undefined });
       const posted = await postAudit(lg, kind, msg, `<@${userId(i)}>`);
       if ("error" in posted) return { ...msg, content: `Couldn't post in the Audits category (${posted.error}), so here are the results:`, flags: undefined };
       const v = r.findings.filter((x) => x.severity === "violation").length;
-      return reply(`Posted in <#${posted.channelId}>: ${v ? `${v} violation${v === 1 ? "" : "s"}` : "no rule breaks"}${r.findings.length > v ? `, ${r.findings.length - v} to watch` : ""}.`);
+      const watch = r.findings.filter((x) => x.severity === "watch").length, review = r.findings.filter((x) => x.severity === "review").length;
+      return reply(`Posted in <#${posted.channelId}>: ${v ? `${v} violation${v === 1 ? "" : "s"}` : "no rule breaks"}${watch ? `, ${watch} to watch` : ""}${review ? `, ${review} for an admin to review` : ""}.`);
     }
     case "tradechannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");

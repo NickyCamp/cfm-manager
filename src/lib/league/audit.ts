@@ -1,8 +1,9 @@
 // League rule audits (Nick, 2026-11-18): "/audit abilities", "/audit games" and "/audit players" in
 // Discord, plus the Audit page in the site's admin panel, where a commissioner edits the rules.
 //
-// The rules live in leagues.settings.audit (AuditRules). Ability and position rules are short text,
-// one rule per line, so any league can write its own:
+// The rules are a document per league (rules.ts: LeagueRules, with presets); every rule has an on/off
+// and its numbers, and only the ones turned on run. Ability and position rules are short text, one rule
+// per line, so any league can write its own:
 //
 //   Banned abilities           Omaha
 //                              Bazooka unless THP 96        (allowed when the rating is 96+)
@@ -13,84 +14,26 @@
 //                              Juke Box max 2
 //   Position changes allowed   OL <-> OL
 //                              EDGE -> DT if WT >= 280
-//                              CB -> S if AGE >= 30 and SPD <= 87
+//                              CB -> S if AGE >= 30 or SPD <= 87
+//                              CB -> S if SPD < 90 (review: what the admin has to check)
 //
-// What EA's export can't show, so nothing here checks it: depth charts and formation subs, store
-// purchases (the Bulking Diet), and position changes made before 2026-11-18 (the transaction log
-// only started recording them then).
+// Findings: "violation" breaks a rule, "watch" will if it holds (season totals), "review" is one the
+// data can't settle, so an admin decides.
+//
+// What EA's export can't show, so nothing here checks it: depth charts and formation subs, what a store
+// item did in Madden (the Bulking Diet), position changes made before 2026-11-18 (the transaction log
+// only started recording them then), and anything that needs play-by-play (late-lead aggression).
 
 import type { LeagueData, Player, Team } from "./types";
 import { RATING_KEYS, RATING_SHORT } from "./ratings";
-import type { LeagueHistory, TxEvent } from "./history";
+import type { LeagueHistory, TxEvent, TxWeek } from "./history";
+import { money } from "./format";
+import { ABILITY_TIERS, CAP_STATS, fromAuditRules, toAuditRules, type AuditRules, type CapStat, type DuplicateScope, type LeagueRules } from "./rules";
 
-export type AuditRules = {
-  abilities: { banned: string; limited: string };
-  positions: {
-    changes: string;
-    /** Last regular-season week (1-18) a position can change in; the playoffs are always closed. */
-    lastWeek: number;
-    /** Superstar / X-Factor players (dev at the time) change position once per cycle: free agency → re-sign stage. */
-    eliteOnce: boolean;
-  };
-  games: {
-    /** A player with this many catches in a game can't have more than gameShare of his team's catches. */
-    gameCatches: number;
-    gameShare: number;
-    /** No player over this share of his team's catches for the season. */
-    seasonShare: number;
-    /** Passing TDs can't be more than this share of passing + rushing TDs for the season. */
-    passTdShare: number;
-    /** Count games whose sim status the site never saw (null) as user games. */
-    includeUnknown: boolean;
-    includePlayoffs: boolean;
-  };
-};
+export { DEFAULT_AUDIT_RULES, auditRulesOf, type AuditRules, type LeagueRules } from "./rules";
 
-/** NCL's rules (Nick, 2026-11-18). New leagues start with these until a commissioner changes them. */
-export const DEFAULT_AUDIT_RULES: AuditRules = {
-  abilities: {
-    banned: [
-      "Omaha", "Film Study", "Mind Reader", "Backyard QB", "Backyard HB", "Backyard WR", "Backyard TE",
-      "Bazooka unless THP 96", "Field General",
-    ].join("\n"),
-    limited: [
-      "# Offense",
-      "Route Technician", "Acrobat (per side)", "Deep Elite", "Mid Elite", "Short Elite", "Quick Jump (per side)",
-      "# OL",
-      "All Day", "Edge Protector", "Secure Protector",
-      "# Defense",
-      "Edge Threat / Edge Threat Elite", "Double Or Nothing", "Pass Committed", "One Step Ahead", "Lurker / Lurk Artist",
-      "Inside Stuff", "No Outsiders", "Inside Shade", "Outside Shade",
-      "Deep Zone KO", "Deep Route KO", "Deep In Zone KO", "Deep Out Zone KO", "Mid Zone KO", "Medium Route KO", "Short Route KO", "Flat Zone KO",
-      "Enforcer Supreme", "Interior Threat",
-    ].join("\n"),
-  },
-  positions: {
-    changes: [
-      "OL <-> OL",
-      "LB <-> LB",
-      "EDGE <-> EDGE",
-      "S <-> S",
-      "DT -> EDGE",
-      "EDGE -> DT if WT >= 280",
-      "S -> CB if WT <= 210",
-      "CB -> S if AGE >= 30 and SPD <= 87",
-    ].join("\n"),
-    lastWeek: 10,
-    eliteOnce: true,
-  },
-  games: { gameCatches: 10, gameShare: 0.5, seasonShare: 0.4, passTdShare: 0.8, includeUnknown: true, includePlayoffs: false },
-};
-
-export function auditRulesOf(settings: Record<string, unknown> | null | undefined): AuditRules {
-  const s = (settings?.audit || {}) as Partial<AuditRules>;
-  const d = DEFAULT_AUDIT_RULES;
-  return {
-    abilities: { ...d.abilities, ...(s.abilities || {}) },
-    positions: { ...d.positions, ...(s.positions || {}) },
-    games: { ...d.games, ...(s.games || {}) },
-  };
-}
+/** The checks take the league's rules document, or the older AuditRules (which has none of the newer checks). */
+const full = (r: LeagueRules | AuditRules): LeagueRules => ("preset" in r ? r : fromAuditRules(r));
 
 // ---------- parsing ----------
 
@@ -156,26 +99,34 @@ export const POS_GROUPS: Record<string, string[]> = {
 };
 const posSet = (x: string) => POS_GROUPS[x.toUpperCase()] || [x.toUpperCase()];
 
-export type ChangeRule = { from: string[]; to: string[]; conds: Cond[]; text: string };
+/** conds all have to hold ("or" makes one rule per side). review: set when fitting it isn't enough, an admin checks (the note). */
+export type ChangeRule = { from: string[]; to: string[]; conds: Cond[]; text: string; review?: string };
 
 export function parsePositionRules(text: string) {
   const errors: string[] = [];
   const rules: ChangeRule[] = [];
   for (const l of lines(text)) {
-    const m = l.match(/^([A-Za-z]+)\s*(<->|->|→|↔)\s*([A-Za-z]+)(?:\s+if\s+(.+))?$/i);
+    const rv = l.match(/\s*\(review(?::\s*(.*))?\)$/i);
+    const m = (rv ? l.slice(0, rv.index) : l).match(/^([A-Za-z]+)\s*(<->|->|→|↔)\s*([A-Za-z]+)(?:\s+if\s+(.+))?$/i);
     if (!m) { errors.push(`"${l}": write it like DT -> EDGE, OL <-> OL or EDGE -> DT if WT >= 280`); continue; }
-    const conds = m[4] ? parseConds(m[4], errors, l) : [];
+    let alts = m[4] ? m[4].split(/\s+or\s+/i).map((x) => parseConds(x, errors, l)) : [[]];
+    // an unreadable side of an "or" mustn't turn into "always allowed"
+    if (alts.some((c) => c.length)) alts = alts.filter((c) => c.length);
     const a = posSet(m[1]), b = posSet(m[3]);
-    rules.push({ from: a, to: b, conds, text: l });
-    if (m[2] === "<->" || m[2] === "↔") rules.push({ from: b, to: a, conds, text: l });
+    const review = rv ? { review: rv[1]?.trim() || "an admin has to check this change" } : {};
+    for (const conds of alts) {
+      rules.push({ from: a, to: b, conds, text: l, ...review });
+      if (m[2] === "<->" || m[2] === "↔") rules.push({ from: b, to: a, conds, text: l, ...review });
+    }
   }
   return { rules, errors };
 }
 
 // ---------- results ----------
 
-export type Finding = { team: number; severity: "violation" | "watch"; rule: string; text: string; players?: number[] };
-export type AuditResult = { kind: "abilities" | "games" | "players"; findings: Finding[]; notes: string[]; checked: string };
+export type Finding = { team: number; severity: "violation" | "watch" | "review"; rule: string; text: string; players?: number[] };
+/** about: the rules that were checked, in words (describeRules), for whoever shows the result. */
+export type AuditResult = { kind: "abilities" | "games" | "players"; findings: Finding[]; notes: string[]; checked: string; about?: string[] };
 
 const OFFENSE = new Set(["QB", "HB", "FB", "WR", "TE", "LT", "LG", "C", "RG", "RT"]);
 const SPECIAL = new Set(["K", "P", "LS"]);
@@ -195,8 +146,56 @@ export function bannedReasonForPlayer(p: Player, title: string, banned: BannedRu
   return `Banned unless ${condText(b.unless)} (has ${v ?? "?"})`;
 }
 
-export function auditAbilities(d: LeagueData, rules: AuditRules, teamId?: number): AuditResult {
-  const { banned, limited, errors } = parseAbilityRules(rules.abilities);
+/** Position groups for the duplicate-ability limit. */
+const DUP_GROUPS: [string, string[]][] = [
+  ["QB", ["QB"]], ["RB", ["HB", "FB"]], ["WR", ["WR"]], ["TE", ["TE"]], ["OL", POS_GROUPS.OL],
+  ["DL", POS_GROUPS.DL], ["LB", POS_GROUPS.LB], ["DB", POS_GROUPS.DB], ["K/P", ["K", "P", "LS"]],
+];
+const bucketOf = (scope: DuplicateScope, pos: string) =>
+  scope === "team" ? "" : scope === "side" ? sideOf(pos) : DUP_GROUPS.find(([, p]) => p.includes(pos))?.[0] ?? pos;
+
+type Held = { p: Player; a: Player["abilities"][number] };
+const holder = (h: Held) => `${name(h.p)} (${h.p.pos}, ${h.a.title}${h.p.ps ? ", PS" : ""})`;
+
+/** Team-wide ability caps and the duplicate limit, for one team's roster. */
+function abilityCaps(t: number, roster: Player[], r: LeagueRules["abilities"], limited: LimitRule[]): Finding[] {
+  const out: Finding[] = [];
+  const all: Held[] = roster.flatMap((p) => p.abilities.map((a) => ({ p, a })));
+  const add = (rule: string, hs: Held[], text: string) => out.push({ team: t, severity: "violation", rule, players: [...new Set(hs.map((h) => h.p.id))], text });
+  if (r.teamCaps.on) {
+    const { total, perTier, perSide } = r.teamCaps;
+    if (total != null && all.length > total) add("Team ability cap", all, `${all.length} abilities on the roster (limit ${total}, practice squad included)`);
+    for (const tier of ABILITY_TIERS) {
+      const max = perTier?.[tier];
+      const hs = all.filter((h) => h.a.tier === tier);
+      if (max != null && hs.length > max) add("Ability tier cap", hs, `${hs.length} **${tier}** abilities (limit ${max}): ${hs.map(holder).join(", ")}`);
+    }
+    for (const side of ["offense", "defense"] as const) {
+      const max = perSide?.[side];
+      const hs = all.filter((h) => sideOf(h.p.pos) === side);
+      if (max != null && hs.length > max) add("Ability side cap", hs, `${hs.length} abilities on ${side} (limit ${max})`);
+    }
+  }
+  if (r.duplicates.on) {
+    const { max, scope } = r.duplicates;
+    const same = new Map<string, Held[]>();
+    for (const h of all) {
+      if (limited.some((l) => l.names.some((n) => matches(n, h.a.title)))) continue; // its own line rules it
+      const k = `${normAbility(h.a.title)}:${bucketOf(scope, h.p.pos)}`;
+      (same.get(k) || same.set(k, []).get(k)!).push(h);
+    }
+    for (const hs of same.values()) {
+      if (hs.length <= max) continue;
+      const bucket = bucketOf(scope, hs[0].p.pos);
+      add("Duplicate ability", hs, `${hs.length}× **${hs[0].a.title}**${scope === "side" ? ` on ${bucket}` : scope === "group" ? ` in the ${bucket} group` : ""} (limit ${max}): ${hs.map((h) => `${name(h.p)} (${h.p.pos}${h.p.ps ? ", PS" : ""})`).join(", ")}`);
+    }
+  }
+  return out;
+}
+
+export function auditAbilities(d: LeagueData, input: LeagueRules | AuditRules, teamId?: number): AuditResult {
+  const rules = full(input);
+  const { banned, limited, errors } = parseAbilityRules(toAuditRules(rules).abilities);
   const findings: Finding[] = [];
   const thp = (p: Player, c: Cond) => TERM.get(c.term)?.({ wt: p.weight, ht: p.height, age: p.age, ovr: p.ovr, r: p.ratings });
   const byTeam = new Map<number, Player[]>();
@@ -225,76 +224,195 @@ export function auditAbilities(d: LeagueData, rules: AuditRules, teamId?: number
         });
       }
     }
+    findings.push(...abilityCaps(t, roster, rules.abilities, limited));
   }
   const notes = errors.length ? [`Rules that couldn't be read: ${errors.join("; ")}`] : [];
   return { kind: "abilities", findings, notes, checked: `${rosterOf(d, teamId).length} rostered players (practice squads included)` };
 }
 
 /** Which position-change "cycle" a league week belongs to: free agency through the next re-sign stage. */
-function cycleOf(e: TxEvent) {
+function cycleOf(e: { wk: TxWeek }) {
   const w = e.wk;
   if (w.stage !== 2) return w.year;
   // Offseason: the re-sign stage (and anything before it) closes the season just played;
   // free agency onward belongs to the coming one. Unknown offseason names count as the coming one.
-  return /re-?sign|recap|retire|pro bowl|super bowl/i.test(w.title) ? w.year : w.year + 1;
+  return RESIGN_TITLE.test(w.title) ? w.year : w.year + 1;
+}
+const RESIGN_TITLE = /re-?sign|recap|retire|pro bowl|super bowl/i;
+
+/** Where in the year a move was seen. "resign": the re-sign stage (or the offseason steps before it).
+ *  "unknown": an offseason sync with no step name from EA, so it can't be told apart from free agency. */
+function stageOf(w: TxWeek): "season" | "resign" | "open" | "unknown" {
+  if (w.stage === 1) return "season";
+  if (w.stage !== 2) return "open";
+  if (RESIGN_TITLE.test(w.title)) return "resign";
+  return !w.title || /^offseason$/i.test(w.title) ? "unknown" : "open";
 }
 
-export function auditPlayers(d: LeagueData, h: LeagueHistory | null, rules: AuditRules, teamId?: number): AuditResult {
-  const { rules: changes, errors } = parsePositionRules(rules.positions.changes);
+const weekNo = (year: number, stage: number, week: number) => year * 10_000 + stage * 100 + week;
+
+/** Has `team` played since the player arrived, before the move? Regular season and playoffs only. */
+function playedSince(d: LeagueData, team: number, from: TxWeek, to: TxWeek): "yes" | "no" | "unknown" {
+  const a = weekNo(from.year, from.stage, from.week), b = weekNo(to.year, to.stage, to.week);
+  let unsure = false;
+  for (let year = from.year; year <= to.year; year++) {
+    const between = (week: number) => { const n = weekNo(year, 1, week); return n >= a && n < b; };
+    if (year === d.season.year) {
+      if (d.games.some((g) => g.stage === 1 && (g.home === team || g.away === team) && between(g.week))) return "yes";
+      continue;
+    }
+    // A past season's schedule isn't in the data. Two regular-season weeks had a game between them;
+    // one could have been the bye, and only some teams play on into the playoffs (week 18 on).
+    const weeks = Array.from({ length: 23 }, (_, w) => w).filter(between);
+    if (weeks.filter((w) => w < 18).length >= 2) return "yes";
+    if (weeks.length) unsure = true;
+  }
+  return unsure ? "unknown" : "no";
+}
+
+const LS_FROM = new Set(["TE", ...POS_GROUPS.OL]);
+const uniq = (xs: string[]) => [...new Set(xs)];
+
+export type PlayerAuditExtras = {
+  /** Players a Long Snapper School use was made on; null/missing: the store records couldn't be read. */
+  longSnapper?: Set<number> | null;
+};
+
+function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueRules["positions"], teamId: number | undefined, extras: PlayerAuditExtras) {
+  const { rules: changes, errors } = parsePositionRules(rules.changes);
   const findings: Finding[] = [];
   const notes: string[] = [];
   if (errors.length) notes.push(`Rules that couldn't be read: ${errors.join("; ")}`);
   const moves = (h?.events || []).filter((e) => e.kind === "position" && e.move);
-  const cur = cycleOf({ wk: { year: d.season.year, stage: d.season.stage, week: d.season.week, title: d.season.title } } as TxEvent);
+  const sorted = [...moves].sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const cur = cycleOf({ wk: { year: d.season.year, stage: d.season.stage, week: d.season.week, title: d.season.title } });
   // This cycle and the one before (moving back next season is checked like any other move).
   const recent = moves.filter((e) => cycleOf(e) >= cur - 1 && (!teamId || e.to === teamId));
   const players = new Map(d.players.map((p) => [p.id, p]));
-  const seen = new Map<string, TxEvent[]>(); // player:cycle → moves (for the once-per-cycle rule)
+  const lsAllowed: string[] = [];
+  /** Moves between free agency and the last week of the same cycle, before `e`. */
+  const inWindow = (e: TxEvent, earlier: TxEvent[], cycle: number) => earlier.filter((x) => {
+    const s = stageOf(x.wk);
+    return x !== e && cycleOf(x) === cycle && s !== "resign" && (s !== "season" || x.wk.week + 1 <= rules.lastWeek);
+  });
+  const moved = (list: TxEvent[]) => list.map((b) => `${b.move![0]} → ${b.move![1]} (${b.wk.title})`).join(", ");
+
   for (const e of [...recent].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
     const [from, to] = e.move!;
     const p = players.get(e.p);
     const who = `${e.name} (${from} → ${to}, ${e.wk.year} ${e.wk.title})`;
     const t = e.to || p?.team || 0;
     const snap = { ...(e.snap || { wt: p?.weight ?? 0, ht: p?.height ?? 0, age: e.age }), ovr: e.ovr };
-    // Allowed move?
-    const fits = changes.filter((r) => r.from.includes(from) && r.to.includes(to));
-    if (!fits.length) {
-      findings.push({ team: t, severity: "violation", rule: "Position change not allowed", players: [e.p], text: `${who}: no rule allows ${from} → ${to}` });
-    } else if (!fits.some((r) => r.conds.every((c) => test(c, TERM.get(c.term)?.(snap))))) {
-      const r = fits[0];
-      const got = r.conds.map((c) => `${c.term} ${TERM.get(c.term)?.(snap) ?? "?"}`).join(", ");
-      findings.push({ team: t, severity: "violation", rule: "Position change requirements", players: [e.p], text: `${who}: needs ${r.conds.map(condText).join(" and ")}, had ${got}` });
-    }
-    // When?
-    const w = e.wk;
-    if (w.stage === 1 && w.week >= 18) {
-      findings.push({ team: t, severity: "violation", rule: "Position change window", players: [e.p], text: `${who}: changes are closed in the playoffs` });
-    } else if (w.stage === 1 && w.week + 1 > rules.positions.lastWeek) {
-      findings.push({ team: t, severity: "violation", rule: "Position change window", players: [e.p], text: `${who}: changes close after Week ${rules.positions.lastWeek}` });
-    }
-    // Superstar / X-Factor: once per cycle.
-    if (rules.positions.eliteOnce && (e.dev ?? 0) >= 2) {
-      const k = `${e.p}:${cycleOf(e)}`;
-      const before = seen.get(k) || [];
-      if (before.length) {
-        findings.push({ team: t, severity: "violation", rule: "SS/XF once per season", players: [e.p], text: `${who}: already moved ${before.map((b) => `${b.move![0]} → ${b.move![1]} (${b.wk.title})`).join(", ")} this season` });
+    const add = (severity: Finding["severity"], rule: string, text: string) => findings.push({ team: t, severity, rule, players: [e.p], text: `${who}: ${text}` });
+    const earlier = sorted.slice(0, sorted.indexOf(e)).filter((x) => x.p === e.p);
+
+    // Long Snapper School: a rookie TE or OL becomes a LS at any time.
+    if (rules.longSnapper.on && to === "LS" && LS_FROM.has(from)) {
+      // years pro when he moved (the data only has today's)
+      const then = p && !p.gone && !p.archived ? p.yearsPro - (d.season.year - e.wk.year) : null;
+      if (then == null || then <= 0) {
+        if (then != null && extras.longSnapper?.has(e.p)) { lsAllowed.push(who); continue; }
+        add("review", "Long Snapper School", then == null ? "check he was a rookie with Long Snapper School"
+          : extras.longSnapper ? "no Long Snapper School use found for him" : "the store records couldn't be read, so check his Long Snapper School use");
+        continue;
       }
-      seen.set(k, [...before, e]);
+    }
+
+    // Going back to the position he started at (as far as the log goes).
+    const back = rules.moveBack.on && earlier.length > 0 && earlier[0].move![0] === to;
+    let arrival: "no" | "allowed" | "unsure" = "no";
+    if (back && rules.moveBack.newArrivalException) {
+      const got = (h?.events || []).filter((a) => a.p === e.p && (a.kind === "trade" || a.kind === "signed") && a.to === e.to && String(a.at) <= String(e.at))
+        .sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
+      // only when the change away from it was made before he got here
+      if (got && String(earlier[earlier.length - 1].at) <= String(got.at)) {
+        const played = playedSince(d, e.to!, got.wk, e.wk);
+        arrival = played === "no" ? "allowed" : played === "unknown" ? "unsure" : "no";
+      }
+    }
+    const free = back && !rules.moveBack.requireRules && cycleOf(e) > cycleOf(earlier[earlier.length - 1]);
+
+    // Allowed move?
+    if (!free && arrival !== "allowed") {
+      const fits = changes.filter((r) => r.from.includes(from) && r.to.includes(to));
+      const passing = fits.filter((r) => r.conds.every((c) => test(c, TERM.get(c.term)?.(snap))));
+      const got = uniq(fits.flatMap((r) => r.conds).map((c) => `${c.term} ${TERM.get(c.term)?.(snap) ?? "?"}`)).join(", ");
+      const why = back ? " (going back to his original position needs this change's requirements now)" : "";
+      const unsure = back && arrival === "unsure";
+      const bad = (rule: string, text: string) => unsure
+        ? add("review", "Position change to check", `${text}. Allowed only if his team hasn't played since it got him, which the data can't show`)
+        : add("violation", rule, text + why);
+      if (!fits.length) bad("Position change not allowed", `no rule allows ${from} → ${to}`);
+      else if (!passing.length) bad("Position change requirements", `needs ${uniq(fits.map((r) => r.conds.map(condText).join(" and "))).join(" or ")}, had ${got}`);
+      else if (passing.every((r) => r.review != null)) add("review", "Position change to check", `${passing[0].review}${got ? ` (has ${got})` : ""}`);
+    }
+
+    // When?
+    const w = e.wk, stage = stageOf(w);
+    if (stage === "season" && w.week >= 18) {
+      add("violation", "Position change window", "changes are closed in the playoffs");
+    } else if (stage === "season" && w.week + 1 > rules.lastWeek) {
+      add("violation", "Position change window", `changes close after Week ${rules.lastWeek}${rules.resignStage.on ? " until the re-sign stage" : ""}`);
+    } else if (stage === "resign" && !rules.resignStage.on) {
+      add("violation", "Position change window", "changes aren't allowed at the re-sign stage");
+    }
+    // Superstar / X-Factor: no second change at the re-sign stage.
+    if (rules.resignStage.on && rules.resignStage.eliteBlockedIfMovedEarlier && (e.dev ?? 0) >= 2) {
+      if (stage === "resign") {
+        const before = inWindow(e, earlier, cycleOf(e));
+        if (before.length) add("violation", "SS/XF re-sign change", `Superstar/X-Factor who already moved ${moved(before)} between free agency and Week ${rules.lastWeek}, so he can't change again at the re-sign stage`);
+      } else if (stage === "unknown") {
+        const before = inWindow(e, earlier, cycleOf(e) - 1);
+        if (before.length) add("review", "SS/XF re-sign change", `Superstar/X-Factor who moved ${moved(before)} last season; not allowed if this was at the re-sign stage, which EA didn't name`);
+      }
     }
   }
   notes.push(moves.length
     ? `${recent.length} position change${recent.length === 1 ? "" : "s"} checked (this season and last).`
     : "No position changes recorded yet. The site records them from each sync starting 2026-11-18, so earlier moves aren't known.");
   notes.push("Depth charts and formation subs aren't in EA's export, so those rules can't be checked here.");
-  return { kind: "players", findings, notes, checked: `${recent.length} position changes` };
+  if (lsAllowed.length) notes.push(`Allowed by Long Snapper School: ${lsAllowed.join("; ")}.`);
+  return { findings, notes, checked: `${recent.length} position changes` };
 }
 
-export function auditGames(d: LeagueData, rules: AuditRules, teamId?: number): AuditResult {
-  const g = rules.games;
+/** Position changes, active roster size and cap space. */
+export function auditPlayers(d: LeagueData, h: LeagueHistory | null, input: LeagueRules | AuditRules, teamId?: number, extras: PlayerAuditExtras = {}): AuditResult {
+  const rules = full(input);
+  const pos = rules.positions.on ? positionFindings(d, h, rules.positions, teamId, extras) : null;
+  const findings: Finding[] = pos?.findings ?? [];
+  const notes: string[] = pos?.notes ?? ["Position change rules are turned off."];
+  const teams = d.teams.filter((t) => !teamId || t.id === teamId);
+  if (rules.roster.on) {
+    // Madden's rosters run past 53 outside the season, so only then
+    if (d.season.stage !== 1) notes.push("Roster size is only checked during the regular season and playoffs.");
+    else for (const t of teams) {
+      const mine = rosterOf(d, t.id);
+      const active = mine.filter((p) => !p.ps).length;
+      if (mine.length && active !== rules.roster.size) {
+        findings.push({ team: t.id, severity: "violation", rule: "Roster size", text: `${active} player${active === 1 ? "" : "s"} on the active roster (needs ${rules.roster.size}; practice squad not counted)` });
+      }
+    }
+  }
+  if (rules.cap.on) {
+    const missing = teams.filter((t) => !t.cap.room);
+    for (const t of teams) {
+      if (t.cap.room && t.cap.available < rules.cap.min) {
+        findings.push({ team: t.id, severity: "violation", rule: "Cap space", text: `${money(t.cap.available)} cap space (minimum ${money(rules.cap.min)})` });
+      }
+    }
+    if (missing.length) notes.push(`Cap data missing for ${missing.map((t) => t.abbr).join(", ")}, so their cap space wasn't checked.`);
+  }
+  return { kind: "players", findings, notes, checked: pos?.checked ?? `${teams.length} teams` };
+}
+
+export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamId?: number): AuditResult {
+  const rules = full(input);
+  const g = rules.games, pad = rules.padding;
+  const playerCaps = pad.playerCaps.on ? (Object.entries(pad.playerCaps.caps) as [CapStat, number][]) : [];
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   const players = new Map(d.players.map((p) => [p.id, p]));
   // Season-long rules (catch share, pass/rush TD split) count every finished game, simmed or not (Nick, 2026-12-10);
-  // only the per-game rules (10-catch, 80/20 play calling) skip sims.
+  // only the per-game rules (catches in a game, play calling, padding) skip sims.
   const inScope = d.games.filter((x) => x.stage === 1 && x.final && x.home && x.away && (g.includePlayoffs || x.week < 18));
   const games = inScope.filter((x) => x.simmed === false || (x.simmed == null && g.includeUnknown));
   const gameById = new Map(games.map((x) => [x.id, x]));
@@ -308,25 +426,26 @@ export function auditGames(d: LeagueData, rules: AuditRules, teamId?: number): A
     return `${x.week >= 18 ? ["Wild Card", "Divisional", "Conference", "", "Super Bowl"][x.week - 18] : `Wk ${x.week + 1}`} ${teams.get(x.away)?.abbr} @ ${teams.get(x.home)?.abbr}${x.simmed == null ? " (sim?)" : ""}`;
   };
 
-  // Per team per game, and season totals per team.
-  type Agg = { rc: number; ptd: number; rtd: number; byP: Map<number, number> };
+  // Per team per game, and season totals per team. pass: attempts + sacks; run: rush attempts.
+  type Agg = { rc: number; ptd: number; rtd: number; pass: number; run: number; byP: Map<number, number> };
   const perGame = new Map<string, Agg>(), season = new Map<number, Agg>();
-  const agg = (m: Map<string | number, Agg>, k: string | number) => m.get(k) || m.set(k, { rc: 0, ptd: 0, rtd: 0, byP: new Map() }).get(k)!;
+  const agg = (m: Map<string | number, Agg>, k: string | number) => m.get(k) || m.set(k, { rc: 0, ptd: 0, rtd: 0, pass: 0, run: 0, byP: new Map() }).get(k)!;
   for (const l of d.lines) {
     if (!seasonById.has(l.g) || (teamId && l.t !== teamId) || !human(teams.get(l.t))) continue;
     const targets = [agg(season as Map<string | number, Agg>, l.t)];
     if (gameById.has(l.g)) targets.push(agg(perGame as Map<string | number, Agg>, `${l.g}:${l.t}`));
     for (const a of targets) {
       a.rc += l.rc || 0; a.ptd += l.ptd || 0; a.rtd += l.rtd || 0;
+      a.pass += (l.pa || 0) + (l.psk || 0); a.run += l.ra || 0;
       if (l.rc) a.byP.set(l.p, (a.byP.get(l.p) || 0) + l.rc);
     }
   }
   for (const [k, a] of perGame) {
     const [gid, tid] = k.split(":").map(Number);
-    for (const [pid, rc] of a.byP) {
-      if (rc < g.gameCatches || rc / a.rc <= g.gameShare) continue;
+    for (const [pid, rc] of g.catchGame.on ? a.byP : []) {
+      if (rc < g.catchGame.catches || rc / a.rc <= g.catchGame.share) continue;
       const p = players.get(pid);
-      findings.push({ team: tid, severity: "violation", rule: "Catches in a game", players: [pid], text: `${p ? name(p) : pid} (${p?.pos ?? "?"}): ${rc} of ${a.rc} catches (${pct(rc / a.rc)}) in ${label(gid)}; limit ${pct(g.gameShare)} at ${g.gameCatches}+` });
+      findings.push({ team: tid, severity: "violation", rule: "Catches in a game", players: [pid], text: `${p ? name(p) : pid} (${p?.pos ?? "?"}): ${rc} of ${a.rc} catches (${pct(rc / a.rc)}) in ${label(gid)}; limit ${pct(g.catchGame.share)} at ${g.catchGame.catches}+` });
     }
   }
   const regDone = !d.games.some((x) => x.stage === 1 && x.week < 18 && x.home && x.away && !x.final);
@@ -339,15 +458,46 @@ export function auditGames(d: LeagueData, rules: AuditRules, teamId?: number): A
     return ` (${mine.length} game${mine.length === 1 ? "" : "s"}${sims ? `, ${sims} simmed` : ""})`;
   };
   for (const [tid, a] of season) {
-    for (const [pid, rc] of a.byP) {
-      if (a.rc < 20 || rc / a.rc <= g.seasonShare) continue;
+    for (const [pid, rc] of g.seasonCatch.on ? a.byP : []) {
+      if (a.rc < 20 || rc / a.rc <= g.seasonCatch.share) continue;
       const p = players.get(pid);
-      findings.push({ team: tid, severity: sev, rule: "Season catch share", players: [pid], text: `${p ? name(p) : pid} (${p?.pos ?? "?"}): ${rc} of ${a.rc} team catches (${pct(rc / a.rc)})${tail}${basis(tid)}; limit ${pct(g.seasonShare)}` });
+      findings.push({ team: tid, severity: sev, rule: "Season catch share", players: [pid], text: `${p ? name(p) : pid} (${p?.pos ?? "?"}): ${rc} of ${a.rc} team catches (${pct(rc / a.rc)})${tail}${basis(tid)}; limit ${pct(g.seasonCatch.share)}` });
     }
     const tds = a.ptd + a.rtd;
-    if (tds >= 5 && a.ptd / tds > g.passTdShare) {
-      const need = Math.ceil(a.ptd * (1 - g.passTdShare) / g.passTdShare - a.rtd);
-      findings.push({ team: tid, severity: sev, rule: "Pass/rush TD split", text: `${a.ptd} passing to ${a.rtd} rushing TDs (${pct(a.ptd / tds)} passing)${tail}${basis(tid)}; limit ${Math.round(g.passTdShare * 100)}/${Math.round(100 - g.passTdShare * 100)}${regDone ? "" : ` · needs ${need} more rushing TD${need === 1 ? "" : "s"} at this pace`}` });
+    const max = g.tdSplit.passShare;
+    if (g.tdSplit.on && tds >= 5 && a.ptd / tds > max) {
+      const need = Math.ceil(a.ptd * (1 - max) / max - a.rtd);
+      findings.push({ team: tid, severity: sev, rule: "Pass/rush TD split", text: `${a.ptd} passing to ${a.rtd} rushing TDs (${pct(a.ptd / tds)} passing)${tail}${basis(tid)}; limit ${Math.round(max * 100)}/${Math.round(100 - max * 100)}${regDone ? "" : ` · needs ${need} more rushing TD${need === 1 ? "" : "s"} at this pace`}` });
+    }
+  }
+  // Play calling: either way over the share, in a played game.
+  if (g.playCall.on) {
+    for (const [k, a] of perGame) {
+      const [gid, tid] = k.split(":").map(Number);
+      const plays = a.pass + a.run;
+      if (!plays) continue;
+      const passing = a.pass >= a.run;
+      const share = (passing ? a.pass : a.run) / plays;
+      if (share <= g.playCall.share) continue;
+      findings.push({ team: tid, severity: "violation", rule: "Play-calling split", text: `${pct(share)} ${passing ? "passing" : "running"} (${a.pass} pass plays, ${a.run} runs) in ${label(gid)}; limit ${pct(g.playCall.share)} either way` });
+    }
+  }
+  if (pad.blowout.on) {
+    for (const x of games) {
+      const margin = Math.abs(x.hs - x.as), winner = x.hs > x.as ? x.home : x.away;
+      if (margin <= pad.blowout.margin || !human(teams.get(winner)) || (teamId && winner !== teamId)) continue;
+      findings.push({ team: winner, severity: "violation", rule: "Blowout margin", text: `won ${label(x.id)} by ${margin} (${Math.max(x.hs, x.as)}–${Math.min(x.hs, x.as)}); limit ${pad.blowout.margin}` });
+    }
+  }
+  if (playerCaps.length) {
+    for (const l of d.lines) {
+      if (!gameById.has(l.g) || (teamId && l.t !== teamId) || !human(teams.get(l.t))) continue;
+      for (const [stat, max] of playerCaps) {
+        const v = l[CAP_STATS[stat].field] || 0;
+        if (v <= max) continue;
+        const p = players.get(l.p);
+        findings.push({ team: l.t, severity: "violation", rule: "Player game cap", players: [l.p], text: `${p ? name(p) : l.p} (${p?.pos ?? "?"}): ${v} ${CAP_STATS[stat].label} in ${label(l.g)}; limit ${max}` });
+      }
     }
   }
   const notes = [
@@ -355,7 +505,8 @@ export function auditGames(d: LeagueData, rules: AuditRules, teamId?: number): A
   ];
   if (unknown) notes.push(`${unknown} game${unknown === 1 ? "'s" : "s'"} sim status was never seen by a sync, so ${unknown === 1 ? "it's" : "they're"} counted as user games and marked "sim?".`);
   if (d.lineTeamFix?.fixed) notes.push(`${d.lineTeamFix.fixed} stat lines EA had moved to a player's new team were put back on the team he played for${d.lineTeamFix.unresolved ? ` (${d.lineTeamFix.unresolved} couldn't be placed)` : ""}.`);
-  if (!regDone) notes.push("Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers.");
+  if (!regDone && (g.seasonCatch.on || g.tdSplit.on)) notes.push("Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers.");
+  if (pad.lateLead.on) notes.push("Late-lead aggression is turned on but isn't checked: the league data has no play-by-play.");
   return { kind: "games", findings, notes, checked: `${games.length} games` };
 }
 
@@ -369,4 +520,52 @@ export function unknownAbilityNames(rules: AuditRules["abilities"], titles: stri
   const { banned, limited } = parseAbilityRules(rules);
   const names = [...banned.map((b) => b.name), ...limited.flatMap((l) => l.names)];
   return names.filter((n) => !titles.some((t) => matches(n, t)));
+}
+
+const clipped = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** The rules one audit checks, in words, from the league's settings. */
+export function describeRules(r: LeagueRules, kind: AuditResult["kind"]): string[] {
+  const out: string[] = [];
+  if (kind === "abilities") {
+    const { banned, limited, teamCaps, duplicates } = r.abilities;
+    const rules = parseAbilityRules(toAuditRules(r).abilities);
+    if (banned.on && rules.banned.length) out.push(clipped(`Banned: ${rules.banned.map((b) => `${b.name}${b.unless ? ` (unless ${condText(b.unless)})` : ""}`).join(", ")}.`, 300));
+    if (limited.on && rules.limited.length) out.push(`Limited abilities: ${rules.limited.length} roster limits from the league's list.`);
+    if (teamCaps.on) {
+      const caps = [
+        ...(teamCaps.total != null ? [`${teamCaps.total} in all`] : []),
+        ...ABILITY_TIERS.flatMap((t) => (teamCaps.perTier?.[t] != null ? [`${teamCaps.perTier[t]} ${t}`] : [])),
+        ...(["offense", "defense"] as const).flatMap((s) => (teamCaps.perSide?.[s] != null ? [`${teamCaps.perSide[s]} on ${s}`] : [])),
+      ];
+      if (caps.length) out.push(`Abilities per team, at most: ${caps.join(", ")}.`);
+    }
+    if (duplicates.on) out.push(`The same ability at most ${duplicates.max} per ${duplicates.scope === "team" ? "team" : duplicates.scope === "side" ? "side of the ball" : "position group"} (limited abilities follow their own line).`);
+  } else if (kind === "games") {
+    const g = r.games, pad = r.padding;
+    if (g.catchGame.on) out.push(`In a game, a player with ${g.catchGame.catches}+ catches has at most ${pct(g.catchGame.share)} of his team's.`);
+    if (g.seasonCatch.on) out.push(`Season: no player over ${pct(g.seasonCatch.share)} of his team's catches.`);
+    if (g.tdSplit.on) out.push(`Season: passing TDs at most ${pct(g.tdSplit.passShare)} of passing + rushing TDs.`);
+    if (g.playCall.on) out.push(`In a game, neither pass plays (attempts + sacks) nor runs over ${pct(g.playCall.share)}.`);
+    if (pad.blowout.on) out.push(`Win by at most ${pad.blowout.margin}.`);
+    const caps = (Object.entries(pad.playerCaps.caps) as [CapStat, number][]).map(([k, v]) => `${v} ${CAP_STATS[k].label}`);
+    if (pad.playerCaps.on && caps.length) out.push(`Per player in a game, at most: ${caps.join(", ")}.`);
+    if (pad.lateLead.on) out.push(`Late-lead aggression with a ${pad.lateLead.lead}+ point lead (not checked automatically).`);
+    if (pad.text.trim()) out.push(clipped(`Also (not checked): ${pad.text.trim()}`, 300));
+  } else {
+    const p = r.positions;
+    if (p.on) {
+      out.push(`Position changes: free agency through Week ${p.lastWeek}${p.resignStage.on ? ", and the re-sign stage" : ", not the re-sign stage"}; closed in the playoffs.`);
+      if (p.resignStage.on && p.resignStage.eliteBlockedIfMovedEarlier) out.push(`A Superstar/X-Factor who changed between free agency and Week ${p.lastWeek} can't change again at the re-sign stage.`);
+      const changes = lines(p.changes).map((l) => l.replace(/\s*\(review.*\)$/i, " (an admin checks)"));
+      out.push(clipped(changes.length ? `Allowed: ${changes.join("; ")}. Nothing else.` : "No position changes are allowed.", 400));
+      if (p.moveBack.on) {
+        out.push(`${p.moveBack.requireRules ? "Going back to an original position needs that change's requirements now" : "A player can go back to his original position in a later season"}${p.moveBack.newArrivalException ? "; one just traded for or signed can revert before his new team plays" : ""}.`);
+      }
+      if (p.longSnapper.on) out.push("A rookie TE or OL can move to LS with Long Snapper School.");
+    }
+    if (r.roster.on) out.push(`Active roster of ${r.roster.size} (practice squad not counted), regular season and playoffs.`);
+    if (r.cap.on) out.push(`Cap space at least ${money(r.cap.min)}.`);
+  }
+  return out.length ? out : ["No rules are turned on for this audit."];
 }
