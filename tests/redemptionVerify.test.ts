@@ -4,7 +4,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { postEvent, type PostDeps } from "../src/lib/discord/redemptionTracker";
+import type { RedemptionPictureOptions } from "../src/lib/discord/redemptionInfoImage";
+import { postEvent, readChannels, type PostDeps } from "../src/lib/discord/redemptionTracker";
 import { RATING_KEYS } from "../src/lib/league/ratings";
 import type { Player } from "../src/lib/league/types";
 import { redemptionCron, type CronDeps } from "../src/lib/redemptions/cron";
@@ -121,9 +122,11 @@ function world(o: { uses?: Row[]; events?: Row[]; players?: Player[]; starts?: s
   const discord = fakeDiscord();
   const clock = { now: NOW };
   const players = { list: o.players ?? [], fail: new Set<string>() };
+  /** What each info picture drawn was told. */
+  const drawn: RedemptionPictureOptions[] = [];
   const posts: PostDeps = {
     channels: async (leagueId) => ({ slug: leagueId === LEAGUE ? "test" : "other", name: "Test League", cfg: { guildId: "g", infoChannelId: "C-info", logChannelId: "C-log", trackerChannelId: "C-track", completedChannelId: "C-done", queueChannelId: "C-queue" } }),
-    draw: async () => ({ data: Buffer.alloc(10), filename: "redemption.png", contentType: "image/png" }),
+    draw: async (_event, o) => { drawn.push(o); return { data: Buffer.alloc(10), filename: "redemption.png", contentType: "image/png" }; },
     db: (leagueId) => redemptionPostDb(leagueId, client),
     dc: discord.dc as PostDeps["dc"],
     storeOn: async () => false,
@@ -141,7 +144,7 @@ function world(o: { uses?: Row[]; events?: Row[]; players?: Player[]; starts?: s
   };
   const run = () => redemptionCron({}, deps);
   const uses = () => tables.redemption_uses;
-  return { tables, client, discord, posts, deps, run, uses, writes, logs, dataReads, clock, players };
+  return { tables, client, discord, posts, deps, run, uses, writes, logs, dataReads, clock, players, drawn };
 }
 
 // ---------- the check against Madden ----------
@@ -258,6 +261,67 @@ test("with nothing waiting and nothing expired, no league data is read and nothi
   assert.deepEqual([w.dataReads.length, w.discord.calls.length, w.writes.length, w.logs.length], [0, 0, 0, 0]);
 });
 
+// ---------- uses stacked on one player ----------
+
+const LATER = "2026-12-24T13:00:00.000Z";
+const mini = (n: number, was: Player, over: Row = {}) => grantRow(n, {
+  grant_key: "special:mini_or_bulk", item_key: "special:mini_or_bulk", raw_name: "Mini Steroid / Special Bulk",
+  details: { players: who, units: { mini: 1, bulk: 0 } }, before_snapshot: before(was), used_at: n === 1 ? APPLIED : LATER, ...over,
+});
+/** The uses after one run against the player as synced. */
+const stacked = async (uses: Row[], now: Player) => {
+  const w = world({ uses, players: [now] });
+  await w.run();
+  return w;
+};
+const states = (w: ReturnType<typeof world>) => w.uses().map((u) => u.verify_state);
+
+test("two Mini uses on one player: applying only one in Madden confirms only one", async () => {
+  const was = athlete(80);
+  const one = await stacked([mini(1, was), mini(2, was)], athlete(81));
+  assert.deepEqual(states(one), ["confirmed", "waiting"]);
+  assert.match(String(one.uses()[1].verify_note), /ACC is 81, expected at least 82 \(was 80, \+1 from earlier redeemed items, \+1\)/);
+  // the next syncs still don't show it: the first one stays counted although it is settled
+  for (const sync of ["2026-12-26T06:00:00.000Z", "2026-12-27T06:00:00.000Z"]) {
+    one.tables.leagues[0].last_synced_at = sync;
+    one.deps.data = async () => ({ players: [athlete(81)], pulledAt: sync });
+    one.clock.now = sync.replace("T06", "T12");
+    await one.run();
+  }
+  assert.deepEqual(states(one), ["confirmed", "not_matched"]);
+
+  assert.deepEqual(states(await stacked([mini(1, was), mini(2, was)], athlete(82))), ["confirmed", "confirmed"]);
+});
+
+test("a use stacks on an earlier one that is still waiting for an admin, not on a cancelled one", async () => {
+  const was = athlete(80);
+  const unapplied = { status: "pending", applied_by: null, applied_at: null, verify_state: null };
+  assert.equal((await stacked([mini(1, was, unapplied), mini(2, was)], athlete(81))).uses()[1].verify_state, "waiting");
+  assert.equal((await stacked([mini(1, was, { ...unapplied, status: "cancelled" }), mini(2, was)], athlete(81))).uses()[1].verify_state, "confirmed");
+  // another member's use on the same player isn't counted
+  assert.equal((await stacked([mini(1, was, { ...unapplied, discord_user_id: ADMIN }), mini(2, was)], athlete(81))).uses()[1].verify_state, "confirmed");
+});
+
+test("a rise the later use's own before already holds isn't counted twice", async () => {
+  // the first was synced (81 is in the second's before), confirmed or not yet looked at
+  const second = () => mini(2, athlete(81));
+  const seen = mini(1, athlete(80), { verify_state: "confirmed", verify_sync_at: "2026-12-24T12:30:00.000Z" });
+  assert.equal((await stacked([seen, second()], athlete(82))).uses()[1].verify_state, "confirmed");
+  assert.equal((await stacked([mini(1, athlete(80)), second()], athlete(82))).uses()[1].verify_state, "confirmed");
+  assert.equal((await stacked([seen, second()], athlete(81))).uses()[1].verify_state, "waiting");
+});
+
+test("a Steroid, a Mini Steroid and two Special Bulks stack across kinds and on the weight", async () => {
+  const was = athlete(80);
+  const steroid = grantRow(1, { details: { players: who, choice: "athletic" }, before_snapshot: before(was) });
+  assert.equal((await stacked([steroid, mini(2, was)], athlete(81))).uses()[1].verify_state, "waiting");
+  const bulk = (n: number) => mini(n, was, { details: { players: who, units: { mini: 0, bulk: 1 } } });
+  const half = await stacked([bulk(1), bulk(2)], athlete(80, { STR: 74 }, 230));
+  assert.deepEqual(states(half), ["confirmed", "waiting"]);
+  assert.match(String(half.uses()[1].verify_note), /weight is 230 lbs, expected at least 240/);
+  assert.deepEqual(states(await stacked([bulk(1), bulk(2)], athlete(80, { STR: 74 }, 240))), ["confirmed", "confirmed"]);
+});
+
 // ---------- the use-by date ----------
 
 const saved = (w: ReturnType<typeof world>) => w.tables.redemption_events[0].info_message_ids as { info: string[]; tracker: string[]; expiredFor?: string };
@@ -273,6 +337,8 @@ test("past the use-by date the posts show the leftovers as expired, once", async
   assert.match(said["redemption expiry"], /1 event past/);
   assert.match(w.discord.inChannel("C-track")[0], /use-by date has passed[\s\S]*Steroid: 1 used, 2 expired/);
   assert.match(w.discord.inChannel("C-info")[0], /unused items have expired/);
+  assert.doesNotMatch(w.discord.inChannel("C-info")[0], /redeem pick/);
+  assert.deepEqual(w.drawn.at(-1), { leagueName: "Test League", storeOn: false, closed: true, expired: true });
   assert.deepEqual(saved(w), { ...ids, expiredFor: USE_BY }, "the same posts, edited");
   assert.equal(w.uses()[0].status, "pending", "a use made in time still waits for the admin");
 
@@ -308,4 +374,44 @@ test("an expiry that can't be posted is tried again for a day, then left; an eve
   await unposted.run();
   assert.equal(unposted.discord.calls.length, 0);
   assert.equal(saved(unposted).expiredFor, USE_BY);
+});
+
+test("a league that can't be read isn't taken for one without channels: the expiry is tried again", async () => {
+  const w = world({ events: [eventRow()] });
+  await postEvent(LEAGUE, EVENT, w.posts);
+  const channels = w.posts.channels;
+  const failing = () => {
+    const q = { select: () => q, eq: () => q, limit: () => q, maybeSingle: async () => ({ data: null, error: { message: "statement timeout" } }) };
+    return { from: () => q } as never;
+  };
+  w.posts.channels = () => readChannels(failing(), "league-unread");
+  w.clock.now = "2027-01-15T06:00:00.000Z";
+  await w.run();
+  assert.equal(saved(w).expiredFor, undefined);
+  assert.match(w.logs.join(), /couldn't read the league: statement timeout/);
+
+  w.posts.channels = channels;
+  await w.run();
+  assert.equal(saved(w).expiredFor, USE_BY);
+  assert.match(w.discord.inChannel("C-info")[0], /unused items have expired/);
+
+  // a league that is read and has no channels is done at once
+  const bare = world({ events: [eventRow()] });
+  await postEvent(LEAGUE, EVENT, bare.posts);
+  const none = () => {
+    const q = { select: () => q, eq: () => q, limit: () => q, maybeSingle: async () => ({ data: { id: "league-bare", slug: "test", name: "Test", settings: {} }, error: null }) };
+    return { from: () => q } as never;
+  };
+  bare.posts.channels = () => readChannels(none(), "league-bare");
+  bare.clock.now = "2027-01-15T06:00:00.000Z";
+  await bare.run();
+  assert.equal(saved(bare).expiredFor, USE_BY);
+});
+
+test("an info post redrawn after picking closed, before the use-by date, asks for no pick", async () => {
+  const w = world({ events: [eventRow()] });
+  await postEvent(LEAGUE, EVENT, w.posts);
+  assert.deepEqual(w.drawn.at(-1), { leagueName: "Test League", storeOn: false, closed: true });
+  assert.match(w.discord.inChannel("C-info")[0], /Picking has closed\.\nSee your items on the site/);
+  assert.doesNotMatch(w.discord.inChannel("C-info")[0], /redeem pick/);
 });

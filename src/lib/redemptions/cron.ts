@@ -12,7 +12,7 @@ import type { Player } from "@/lib/league/types";
 import { saveVerify } from "@/lib/store/queueDb";
 import type { QueueRow } from "@/lib/store/queueText";
 import { freshLeagueData, verifyApplied, type VerifyDeps } from "@/lib/store/verifyRun";
-import { loadNewlyExpired, loadWaitingGrantVerify, redemptionPostDb } from "./db";
+import { loadNewlyExpired, loadStackableGrantUses, loadWaitingGrantVerify, redemptionPostDb } from "./db";
 
 /** How long after the use-by date a post that won't go up is still tried again. */
 const RETRY_MS = 86_400_000;
@@ -49,9 +49,16 @@ async function leaguesById(deps: CronDeps, ids: string[]): Promise<League[]> {
 function verifyGrantUses(league: League, rows: QueueRow[], deadline: number | undefined, deps: CronDeps): Promise<number> {
   let data: ReturnType<CronDeps["data"]> | undefined;
   const fresh = () => (data ??= deps.data(league.slug));
+  // each member's other uses, read once and only when one of theirs is compared
+  const members = new Map<string, Promise<QueueRow[]>>();
   const verify: VerifyDeps = {
     what: `redemption verify ${league.slug}`,
     waiting: async () => rows,
+    others: (discordId) => {
+      const held = members.get(discordId) ?? loadStackableGrantUses(league.id, discordId, deps.client);
+      members.set(discordId, held);
+      return held;
+    },
     players: async () => (await fresh())?.players ?? null,
     pulledAt: async () => (await fresh())?.pulledAt ?? null,
     deadline,

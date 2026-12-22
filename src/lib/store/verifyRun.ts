@@ -7,7 +7,7 @@ import type { Player } from "@/lib/league/types";
 import { MAX_RATING, otaSeasonCap } from "./rules";
 import { seasonOf } from "./report";
 import type { QueueRow } from "./queueText";
-import { expireNote, nextStep, snapOf, verifyLine, verifyUse, windowOver, type PlayerSnap, type VerifyInfo } from "./verify";
+import { earlierRedeemed, expireNote, nextStep, snapOf, verifyLine, verifyUse, windowOver, type PlayerSnap, type VerifyInfo } from "./verify";
 import type { VerifyPatch } from "./queueDb";
 
 export type VerifyDeps = {
@@ -32,6 +32,8 @@ export type VerifyDeps = {
   log(message: string): void;
   /** What log lines start with: redeemed items' uses have their own (redemptions/cron.ts). */
   what?: string;
+  /** Redeemed items only: the member's uses that aren't cancelled, for stacking (verify.ts earlierRedeemed). A store use has none. */
+  others?(discordId: string): Promise<QueueRow[]>;
 };
 
 const infoOf = (r: QueueRow): VerifyInfo => ({ state: r.verifyState, checks: r.verifyChecks, syncAt: r.verifySyncAt, note: r.verifyNote });
@@ -62,8 +64,14 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
         const now1: Record<string, PlayerSnap | null> = {};
         for (const p of row.details.players) { const x = players.find((y) => String(y.id) === p.id && !y.gone); now1[p.id] = x ? snapOf(x) : null; }
         // a redeemed item from an event with rating caps off only stops at the highest rating there is
-        const cap = row.ratingCapped === false ? MAX_RATING : otaSeasonCap(seasonOf(row.usedAt, deps.starts));
-        const v = verifyUse(row.itemKey, row.details, row.before, cap, now1);
+        const capOf = (r: QueueRow) => (r.ratingCapped === false ? MAX_RATING : otaSeasonCap(seasonOf(r.usedAt, deps.starts)));
+        let mine: QueueRow[] = [];
+        if (deps.others) {
+          // without them a stacked use could pass on another's rise, so it isn't checked (and no check is used up)
+          try { mine = await deps.others(row.discordUserId); } catch { deps.log(`${what}: the member's other uses couldn't be read; use ${row.requestId} not checked this time`); continue; }
+        }
+        const earlier = earlierRedeemed(row, mine).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r) }));
+        const v = verifyUse(row.itemKey, row.details, row.before, capOf(row), now1, earlier);
         const checks = row.verifyChecks + 1;
         if (v.state === "confirmed") patch = { state: "confirmed", checks, syncAt: syncedAt, verifiedAt: now.toISOString(), note: null };
         else if (v.state === "cant_check") patch = { state: "cant_check", checks, syncAt: syncedAt, verifiedAt: null, note: v.why };

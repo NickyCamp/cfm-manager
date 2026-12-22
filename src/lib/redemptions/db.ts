@@ -259,6 +259,13 @@ export async function loadWaitingGrantVerify(client: Client = supabaseAdmin): Pr
   return rows.map((r) => ({ leagueId: String(r.league_id), row: rowOf(r) }));
 }
 
+/** A member's uses that are waiting or applied, not cancelled: what a later one is stacked on when it is checked. */
+export async function loadStackableGrantUses(leagueId: string, discordId: string, client: Client = supabaseAdmin): Promise<QueueRow[]> {
+  const rows = await allRows("the member's other uses", (from, to) => client().from("redemption_uses").select(`rating_capped, ${POST_USE_COLS}`)
+    .eq("league_id", leagueId).eq("discord_user_id", discordId).in("status", ["pending", "applied"]).order("used_at").order("message_id").range(from, to));
+  return rows.map(rowOf);
+}
+
 /** Published events whose use-by date has passed and whose posts haven't been redrawn for that date (info_message_ids.expiredFor: an admin
  *  who moves the date gets them redrawn again when the new one passes). */
 export async function loadNewlyExpired(now: Date, client: Client = supabaseAdmin): Promise<{ leagueId: string; eventId: string; useBy: string }[]> {

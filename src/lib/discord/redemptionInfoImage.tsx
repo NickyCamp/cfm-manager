@@ -15,7 +15,15 @@ export const REDEMPTION_W = 1000;
 const PAD = 32, GAP = 16, INNER = REDEMPTION_W - 2 * PAD;
 const CARD_PAD = 18, QTY_W = 72, LABEL_W = 170;
 
-export type RedemptionPictureOptions = { leagueName: string; /** The store is on: only then do the event's two switches mean anything. */ storeOn: boolean };
+export type RedemptionPictureOptions = {
+  leagueName: string;
+  /** The store is on: only then do the event's two switches mean anything. */
+  storeOn: boolean;
+  /** Picking has closed: the picture stops asking for a pick. */
+  closed?: boolean;
+  /** The use-by date has passed. */
+  expired?: boolean;
+};
 
 /** "Thu, Dec 24, 12:00 AM ET". */
 const et = (iso: string) => `${new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).replace(/\s+/g, " ")} ET`;
@@ -84,7 +92,10 @@ export async function redemptionInfoLayout(event: RedemptionEvent, o: Redemption
   const headH = 24 + league.height + title.height + 22;
 
   const value = INNER - LABEL_W;
-  const dates = ([["Picking", `${et(event.opensAt)} to ${et(event.closesAt)}`], ["Use by", event.useBy ? `${et(event.useBy)}. Anything unused expires then.` : "No use-by date: your items don't expire."]] as const).map(([label, words]) => {
+  const useBy: readonly [string, string] = !event.useBy ? ["Use by", "No use-by date: your items don't expire."]
+    : o.expired ? ["Expired", `Use-by passed ${et(event.useBy)}: unused items have expired.`]
+    : ["Use by", `${et(event.useBy)}. Anything unused expires then.`];
+  const dates = [["Picking", `${et(event.opensAt)} to ${et(event.closesAt)}`] as const, useBy].map(([label, words]) => {
     const p = para(m, words, value, { size: 30, line: 36, weight: 800 });
     return {
       height: p.height + 10,
@@ -121,7 +132,8 @@ export async function redemptionInfoLayout(event: RedemptionEvent, o: Redemption
     });
   }
   const gridH = GAP + rows.reduce((n, r) => n + r.height + GAP, 0);
-  const FOOT = 58;
+  // the pick line, gone once picking has closed
+  const FOOT = o.closed ? 0 : 58;
 
   const height = headH + 2 + datesH + rulesH + gridH + FOOT;
   const node = (
@@ -130,7 +142,7 @@ export async function redemptionInfoLayout(event: RedemptionEvent, o: Redemption
       {column({ height: datesH, padding: `14px ${PAD}px 0` }, dates.map((d) => d.node))}
       {rules.length > 0 && column({ height: rulesH, padding: `10px ${PAD}px`, borderTop: `1px solid ${LINE}` }, rules.map((r) => r.node))}
       {column({ height: gridH, padding: `${GAP}px ${PAD}px 0`, gap: GAP, borderTop: `1px solid ${LINE}` }, rows.map((r) => r.node))}
-      <div style={{ display: "flex", height: FOOT, padding: `0 ${PAD}px`, alignItems: "center", fontSize: 24, fontWeight: 700, color: SOFT }}>Pick one option on the site or with /redeem pick. Your pick is final.</div>
+      {FOOT > 0 && <div style={{ display: "flex", height: FOOT, padding: `0 ${PAD}px`, alignItems: "center", fontSize: 24, fontWeight: 700, color: SOFT }}>Pick one option on the site or with /redeem pick. Your pick is final.</div>}
     </div>
   );
   return { node, height };
