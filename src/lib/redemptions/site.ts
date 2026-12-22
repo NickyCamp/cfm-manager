@@ -186,7 +186,7 @@ export function siteRedeem(slug: string, input: Record<string, unknown>): Promis
 
 export const NO_TEAM_TEXT = "You don't run a team in this league, so there's no one to use an item on.";
 
-export type UseForm = Pick<UseGrantInput, "eventId" | "optionItemId" | "requestId" | "players" | "choice" | "note" | "units">;
+export type UseForm = Pick<UseGrantInput, "eventId" | "optionItemId" | "requestId" | "players" | "choice" | "note" | "units" | "expectItemKey">;
 /** The member's own team and its players, never anyone else's. */
 export type MemberTeam = { team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[] };
 

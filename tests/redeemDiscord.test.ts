@@ -134,7 +134,15 @@ function world(o: { useBy?: string | null; countLimits?: boolean; applyRatingCap
   const inChannel = (c: string) => messages.filter((m) => m.channel === c).map((m) => m.content);
 
   const locks = new Set<string>();
-  const lock = async (id: string) => { if (locks.has(id)) return "busy" as const; locks.add(id); return "ok" as const; };
+  /** Makes the next writes go wrong the ways the site's own messages cover. */
+  const fails = { lock: false, addUse: false, addPick: false };
+  const roster = structuredClone(ROSTER);
+  const lock = async (id: string) => {
+    if (fails.lock) throw new Error("the database is down");
+    if (locks.has(id)) return "busy" as const;
+    locks.add(id);
+    return "ok" as const;
+  };
   const unlock = async (id: string) => { locks.delete(id); };
   const posts: Promise<void>[] = [];
   const hooks = { picks: 0, uses: 0 };
@@ -143,9 +151,15 @@ function world(o: { useBy?: string | null; countLimits?: boolean; applyRatingCap
   const port = redeemPort({
     client,
     member: (slug, discordId) => whoMayRedeemInDiscord(slug, discordId, { leagueId: async () => LEAGUE, isMember: async (_l, u) => u !== "user-3", userFor: async (d) => users[d] ?? null }),
-    team: async (_slug, _league, userId) => (userId === "user-1" ? { team: { id: 5, abbr: "TST", name: "Testers" }, players: ROSTER } : { team: null, players: [] }),
-    db: () => ({ ...redemptionDb(LEAGUE, client), lock, unlock }),
-    useDb: () => ({ ...grantUseDb(LEAGUE, client), lock, unlock }),
+    team: async (_slug, _league, userId) => (userId === "user-1" ? { team: { id: 5, abbr: "TST", name: "Testers" }, players: roster } : { team: null, players: [] }),
+    db: () => {
+      const db = redemptionDb(LEAGUE, client);
+      return { ...db, lock, unlock, addRedemption: async (r) => (fails.addPick ? "changed" : db.addRedemption(r)) };
+    },
+    useDb: () => {
+      const db = grantUseDb(LEAGUE, client);
+      return { ...db, lock, unlock, addUse: async (r) => (fails.addUse ? "changed" : db.addUse(r)) };
+    },
     storeState: async () => o.store ?? { on: false, starts: [] },
     leagueData: async () => null,
     now: () => now,
@@ -156,7 +170,7 @@ function world(o: { useBy?: string | null; countLimits?: boolean; applyRatingCap
   const batch = ++batches; // request ids differ between tests (the taps already seen are remembered per server instance)
   const env: RedeemEnv = { port, newId: () => `abcdef0123456789abcdef${String(batch).padStart(5, "0")}${String(++n).padStart(5, "0")}`, slugFor: async () => SLUG, now: () => now, base: "https://site.test" };
   return {
-    tables, env, hooks, locks, inChannel,
+    tables, env, hooks, locks, fails, roster, inChannel,
     uses: () => tables.redemption_uses,
     picks: () => tables.redemptions,
     later: (iso: string) => { now = new Date(iso); },
@@ -186,7 +200,7 @@ const press = (w: ReturnType<typeof world>, shown: Sent, label: string, user = M
 };
 const run = (w: ReturnType<typeof world>, sub: string, options: O[] = [], user = ME) => redeemCmd(slash(sub, options, user), SLUG, w.env);
 const box = (w: ReturnType<typeof world>, sub: string, options: O[], user = ME) => redeemAutocomplete(slash(sub, options, user), SLUG, w.env, "server");
-const useCmd = (w: ReturnType<typeof world>, item: string, opts: O[] = []) => run(w, "use", [{ name: "item", value: item }, ...opts]);
+const askUse = (w: ReturnType<typeof world>, item: string, opts: O[] = []) => run(w, "use", [{ name: "item", value: item }, ...opts]);
 /** A refusal: the words, and no Confirm to tap. */
 const refused = (m: Sent, want: RegExp) => { assert.match(m.content!, want); assert.equal(buttons(m).length, 0, "no buttons"); };
 
@@ -293,7 +307,7 @@ test("/redeem use boxes: held items with what's left, and your own players only"
 
 test("an OTA-XL with ratings: the confirmation shows from and to, Confirm queues one pending use and the hook posts it", async () => {
   const w = world({ picked: true });
-  const sure = await useCmd(w, OTA_XL, [{ name: "player", value: "2" }, { name: "ratings", value: "awr 4, mcv 3" }]);
+  const sure = await askUse(w, OTA_XL, [{ name: "player", value: "2" }, { name: "ratings", value: "awr 4, mcv 3" }]);
   assert.match(sure.content!, /Use \*\*OTA-XL\*\* on \*\*Sam Sample\*\* \(WR, TST\)\?/);
   assert.match(sure.content!, /\*\*Sam Sample\*\*: AWR 60 → 64 \(\+4\), MCV 50 → 53 \(\+3\)/);
   assert.match(sure.content!, /2 of 3 would be left/);
@@ -322,7 +336,7 @@ test("an OTA-XL with ratings: the confirmation shows from and to, Confirm queues
 
 test("an OTA-XL shared with a second player sends both sets of points", async () => {
   const w = world({ picked: true });
-  const sure = await useCmd(w, OTA_XL, [{ name: "player", value: "2" }, { name: "ratings", value: "AWR+4" }, { name: "player2", value: "1" }, { name: "ratings2", value: "mcv 3" }]);
+  const sure = await askUse(w, OTA_XL, [{ name: "player", value: "2" }, { name: "ratings", value: "AWR+4" }, { name: "player2", value: "1" }, { name: "ratings2", value: "mcv 3" }]);
   assert.match(sure.content!, /\*\*Alex Example\*\*: MCV 40 → 43 \(\+3\)/);
   await press(w, sure, "Confirm");
   assert.deepEqual((w.uses()[0].details as { add: unknown }).add, { "2": { AWR: 4 }, "1": { MCV: 3 } });
@@ -330,7 +344,7 @@ test("an OTA-XL shared with a second player sends both sets of points", async ()
 
 test("a Dev Increase says which step it is; Cancel queues nothing", async () => {
   const w = world({ picked: true });
-  const sure = await useCmd(w, DEV, [{ name: "player", value: "2" }]);
+  const sure = await askUse(w, DEV, [{ name: "player", value: "2" }]);
   assert.match(sure.content!, /It will: Dev: Normal → Star\./);
   const cancelled = (await press(w, sure, "Cancel")).message!;
   assert.match(cancelled.content!, /Cancelled/);
@@ -338,29 +352,87 @@ test("a Dev Increase says which step it is; Cancel queues nothing", async () => 
   assert.equal(w.uses().length, 0);
   await press(w, sure, "Confirm");
   assert.equal(w.uses()[0].item_key, "ns");
-  refused(await useCmd(w, DEV, [{ name: "player", value: "2" }]), /already has a dev upgrade waiting/);
-  refused(await useCmd(w, DEV, [{ name: "player", value: "3" }]), /already X-Factor/);
+  refused(await askUse(w, DEV, [{ name: "player", value: "2" }]), /already has a dev upgrade waiting/);
+  refused(await askUse(w, DEV, [{ name: "player", value: "3" }]), /already X-Factor/);
+});
+
+test("a Dev Increase that would now be another step is refused on Confirm; the success reply names the step", async () => {
+  const w = world({ picked: true });
+  const sure = await askUse(w, DEV, [{ name: "player", value: "2" }]);
+  assert.match(sure.content!, /Dev: Normal → Star/);
+  w.roster[1].dev = 1; // a sync showed him as a Star before Confirm was tapped
+  const r = (await press(w, sure, "Confirm")).message!;
+  assert.equal(r.content, "❌ Sam Sample's dev changed since you checked: it would now be Star → Superstar. Run /redeem use again.");
+  assert.deepEqual(r.components, []);
+  assert.equal(w.uses().length, 0);
+  assert.equal(w.hooks.uses, 0);
+
+  const again = await askUse(w, DEV, [{ name: "player", value: "2" }]);
+  assert.match((await press(w, again, "Confirm")).message!.content!, /✅ Used \*\*Dev Increase\*\* on \*\*Sam Sample\*\* \(WR\): Dev: Star → Superstar\./);
+  assert.deepEqual(w.uses().map((u) => u.item_key), ["sss"]);
+});
+
+test("a dev step an admin applied between the check and Confirm changes the step too", async () => {
+  const w = world({ picked: true });
+  const sure = await askUse(w, DEV, [{ name: "player", value: "2" }]);
+  w.uses().push({
+    league_id: LEAGUE, message_id: "grant:ffff0000ffff0000", event_id: OPEN, redemption_id: uuid(900), option_item_id: DEV, discord_user_id: ME, item_key: "ns", qty: 1,
+    status: "applied", verify_state: "waiting", applied_at: NOW.toISOString(), used_at: NOW.toISOString(), details: { players: [{ id: "2", name: "Sam Sample", position: "WR" }] },
+  });
+  assert.match((await press(w, sure, "Confirm")).message!.content!, /dev changed since you checked: it would now be Star → Superstar/);
+  assert.equal(w.uses().length, 1, "only the applied one");
+});
+
+test("after a pick or a use the boxes show it at once", async () => {
+  const w = world();
+  const items = () => box(w, "use", [{ name: "item", value: "", focused: true }]);
+  assert.deepEqual(await items(), []);
+  assert.equal((await box(w, "pick", [{ name: "event", value: "", focused: true }])).length, 1);
+  const options = await run(w, "pick", [{ name: "event", value: OPEN }]);
+  await press(w, (await press(w, options, "Option A")).message!, "Confirm");
+  assert.equal((await items()).length, 5);
+  assert.deepEqual(await box(w, "pick", [{ name: "event", value: "", focused: true }]), []);
+  const held = (await items()).find((c) => c.name.startsWith("Steroid"))!;
+  assert.equal(held.name, "Steroid · 2 left · Holiday");
+  await press(w, await askUse(w, held.value, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]), "Confirm");
+  assert.equal((await items()).find((c) => c.value === held.value)!.name, "Steroid · 1 left · Holiday");
+});
+
+test("the site's 'reload the page' messages are said in Discord's words", async () => {
+  const w = world({ picked: true });
+  const confirm = async () => (await press(w, await askUse(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]), "Confirm")).message!.content!;
+  w.fails.lock = true;
+  assert.equal(await confirm(), "❌ Something went wrong. Check `/redeem mine` before you try again: it may have gone through.");
+  w.fails.lock = false;
+  w.fails.addUse = true;
+  assert.equal(await confirm(), "❌ Your pick changed. Check `/redeem mine`, then try again.");
+
+  const p = world();
+  const options = await run(p, "pick", [{ name: "event", value: OPEN }]);
+  const sure = (await press(p, options, "Option A")).message!;
+  p.fails.addPick = true;
+  assert.equal((await press(p, sure, "Confirm")).message!.content, "❌ The options changed. Run /redeem pick again.");
 });
 
 test("Mini / Bulk: more than you hold is refused; within it, one use spends both counts", async () => {
   const w = world({ picked: true });
-  refused(await useCmd(w, MINI, [{ name: "player", value: "1" }, { name: "mini", value: 2 }, { name: "bulk", value: 2 }]), /❌ You have 3 left, and that is 4\./);
-  refused(await useCmd(w, MINI, [{ name: "player", value: "1" }]), /Say how many to use/);
-  const sure = await useCmd(w, MINI, [{ name: "player", value: "1" }, { name: "mini", value: 2 }, { name: "bulk", value: 1 }]);
+  refused(await askUse(w, MINI, [{ name: "player", value: "1" }, { name: "mini", value: 2 }, { name: "bulk", value: 2 }]), /❌ You have 3 left, and that is 4\./);
+  refused(await askUse(w, MINI, [{ name: "player", value: "1" }]), /Say how many to use/);
+  const sure = await askUse(w, MINI, [{ name: "player", value: "1" }, { name: "mini", value: 2 }, { name: "bulk", value: 1 }]);
   assert.match(sure.content!, /2 × Mini Steroid: \+2 ACC[\s\S]*1 × Special Bulk: \+10 lbs, \+2 STR/);
   assert.match(sure.content!, /0 of 3 would be left/);
   await press(w, sure, "Confirm");
   assert.equal(w.uses().length, 1);
   assert.equal(w.uses()[0].qty, 3);
   assert.deepEqual((w.uses()[0].details as { units: unknown }).units, { mini: 2, bulk: 1 });
-  refused(await useCmd(w, MINI, [{ name: "player", value: "1" }, { name: "mini", value: 1 }]), /You've used all of your/);
+  refused(await askUse(w, MINI, [{ name: "player", value: "1" }, { name: "mini", value: 1 }]), /You've used all of your/);
 });
 
 test("a custom grant needs a note, which reaches the queue; it may be about no player", async () => {
   const w = world({ picked: true });
-  refused(await useCmd(w, CUSTOM), /needs a note for the admin/);
-  refused(await useCmd(w, CUSTOM, [{ name: "player", value: "1" }]), /needs a note for the admin/);
-  const sure = await useCmd(w, CUSTOM, [{ name: "note", value: "Kick power for my punter, ref 1 2 thp 3.4" }]);
+  refused(await askUse(w, CUSTOM), /needs a note for the admin/);
+  refused(await askUse(w, CUSTOM, [{ name: "player", value: "1" }]), /needs a note for the admin/);
+  const sure = await askUse(w, CUSTOM, [{ name: "note", value: "Kick power for my punter, ref 1 2 thp 3.4" }]);
   assert.match(sure.content!, /Your note is below/);
   assert.match(JSON.stringify(sure.embeds), /Kick power for my punter/);
   await press(w, sure, "Confirm");
@@ -369,15 +441,15 @@ test("a custom grant needs a note, which reaches the queue; it may be about no p
 
 test("the Steroid needs its choice; inputs an item doesn't use, and other people's players, are refused", async () => {
   const w = world({ picked: true });
-  refused(await useCmd(w, STEROID, [{ name: "player", value: "1" }]), /Pick what the Steroid does/);
-  refused(await useCmd(w, STEROID, [{ name: "player", value: "99" }, { name: "choice", value: "thp" }]), /player on your own team/);
-  refused(await useCmd(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }, { name: "note", value: "x" }]), /doesn't take a note/);
-  refused(await useCmd(w, STEROID, [{ name: "player", value: "1" }, { name: "ratings", value: "AWR+1" }]), /doesn't take ratings/);
-  refused(await useCmd(w, STEROID, [{ name: "player", value: "1" }, { name: "mini", value: 1 }]), /doesn't take `mini:`/);
-  refused(await useCmd(w, OTA_XL, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]), /doesn't take a choice/);
-  refused(await useCmd(w, OTA_XL, [{ name: "player", value: "1" }]), /needs the ratings/);
-  refused(await useCmd(w, uuid(888), [{ name: "player", value: "1" }]), /Pick an item you hold/);
-  const sure = await useCmd(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]);
+  refused(await askUse(w, STEROID, [{ name: "player", value: "1" }]), /Pick what the Steroid does/);
+  refused(await askUse(w, STEROID, [{ name: "player", value: "99" }, { name: "choice", value: "thp" }]), /player on your own team/);
+  refused(await askUse(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }, { name: "note", value: "x" }]), /doesn't take a note/);
+  refused(await askUse(w, STEROID, [{ name: "player", value: "1" }, { name: "ratings", value: "AWR+1" }]), /doesn't take ratings/);
+  refused(await askUse(w, STEROID, [{ name: "player", value: "1" }, { name: "mini", value: 1 }]), /doesn't take `mini:`/);
+  refused(await askUse(w, OTA_XL, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]), /doesn't take a choice/);
+  refused(await askUse(w, OTA_XL, [{ name: "player", value: "1" }]), /needs the ratings/);
+  refused(await askUse(w, uuid(888), [{ name: "player", value: "1" }]), /Pick an item you hold/);
+  const sure = await askUse(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]);
   assert.match(sure.content!, /It will: \+1 Throw Power\./);
   await press(w, sure, "Confirm");
   assert.equal((w.uses()[0].details as { choice: string }).choice, "thp");
@@ -385,10 +457,10 @@ test("the Steroid needs its choice; inputs an item doesn't use, and other people
 
 test("after use_by nothing new is used: not offered, not confirmable, and a Confirm shown before it is refused", async () => {
   const w = world({ picked: true, useBy: "2026-12-31T00:00:00.000Z" });
-  const sure = await useCmd(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]);
+  const sure = await askUse(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]);
   assert.match(sure.content!, /expire <t:\d+:f>/);
   w.later("2026-12-31T00:00:00.000Z");
-  refused(await useCmd(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]), /expired, so nothing new can be used/);
+  refused(await askUse(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]), /expired, so nothing new can be used/);
   assert.match((await press(w, sure, "Confirm")).message!.content!, /❌ Your items from Holiday expired/);
   assert.equal(w.uses().length, 0);
   assert.equal(w.hooks.uses, 0);
@@ -397,7 +469,7 @@ test("after use_by nothing new is used: not offered, not confirmable, and a Conf
 
 test("a busy lock leaves the confirmation to be tapped again", async () => {
   const w = world({ picked: true });
-  const sure = await useCmd(w, DEV, [{ name: "player", value: "2" }]);
+  const sure = await askUse(w, DEV, [{ name: "player", value: "2" }]);
   w.locks.add(ME);
   const busy = await press(w, sure, "Confirm");
   assert.match(busy.reply!, /still going through/);
@@ -410,12 +482,12 @@ test("a busy lock leaves the confirmation to be tapped again", async () => {
 test("with the store on, the event's switches are said and applied", async () => {
   const store: StoreState = { on: true, starts: DEFAULT_SEASON_STARTS };
   const w = world({ picked: true, store, countLimits: true, applyRatingCaps: true });
-  const sure = await useCmd(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]);
+  const sure = await askUse(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]);
   assert.match(sure.content!, /This counts toward the store's season limits\./);
   await press(w, sure, "Confirm");
-  refused(await useCmd(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]), /❌ You've already used 1 of 1 Steroid/);
-  refused(await useCmd(w, OTA_XL, [{ name: "player", value: "3" }, { name: "ratings", value: "AWR+7" }]), /❌ .*cap of \d+/);
-  const ota = await useCmd(w, OTA_XL, [{ name: "player", value: "2" }, { name: "ratings", value: "AWR+7" }]);
+  refused(await askUse(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]), /❌ You've already used 1 of 1 Steroid/);
+  refused(await askUse(w, OTA_XL, [{ name: "player", value: "3" }, { name: "ratings", value: "AWR+7" }]), /❌ .*cap of \d+/);
+  const ota = await askUse(w, OTA_XL, [{ name: "player", value: "2" }, { name: "ratings", value: "AWR+7" }]);
   assert.match(ota.content!, /The season's rating caps apply\./);
 });
 
@@ -431,7 +503,7 @@ test("no team: nothing to use an item on", async () => {
 test("/redeem mine lists the pick, used and left, use-by and what waits for an admin; drafts are never in it", async () => {
   const w = world({ events: manyEvents() });
   w.picks().push({ id: uuid(900), league_id: LEAGUE, event_id: OPEN, discord_user_id: ME, option_id: A, status: "active", redeemed_at: "2026-12-21T00:00:00.000Z" });
-  const sure = await useCmd(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]);
+  const sure = await askUse(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]);
   await press(w, sure, "Confirm");
   const m = await run(w, "mine");
   assert.equal(m.flags, 64);

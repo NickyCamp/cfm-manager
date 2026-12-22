@@ -121,34 +121,36 @@ const row = (...components: unknown[]) => ({ type: 1, components });
 const bare = (uuid: string) => uuid.replace(/-/g, "");
 const dashed = (hex: string) => `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 
-type Form = Pick<UseForm, "players" | "choice" | "note" | "units">;
+type Form = Pick<UseForm, "players" | "choice" | "note" | "units" | "expectItemKey">;
 
-/** The confirmation's embed: the points (one line per player) or the note as its text, and the ids and counts in its footer. */
-function packForm(f: Form): Embed {
+/** The confirmation's embed: the points (one line per player) or the note as its text, and in its footer the ids, the counts and the item
+ *  key the check resolved to (which step a Dev Increase was shown as). */
+function packForm(f: Form, itemKey: string): Embed {
   const [a, b] = f.players;
   const description = a?.add ? f.players.map((p) => formatRatings(p.add!)).join("\n") : f.note;
   return {
     title: "Checked again when you confirm",
     ...(description ? { description } : {}),
-    footer: { text: `ref ${a?.id ?? "-"} ${b?.id ?? "-"} ${f.choice ?? "-"} ${f.units?.mini ?? 0}.${f.units?.bulk ?? 0}` },
+    footer: { text: `ref ${a?.id ?? "-"} ${b?.id ?? "-"} ${f.choice ?? "-"} ${f.units?.mini ?? 0}.${f.units?.bulk ?? 0} ${itemKey}` },
   };
 }
 
 /** packForm read back, or null. Never trusted: the shared path checks all of it again. */
 function readForm(embed: Embed | undefined, kind: GrantKind): Form | null {
-  const m = /^ref (\d{1,15}|-) (\d{1,15}|-) (thp|athletic|-) (\d{1,2})\.(\d{1,2})$/.exec(String(embed?.footer?.text ?? ""));
+  const m = /^ref (\d{1,15}|-) (\d{1,15}|-) (thp|athletic|-) (\d{1,2})\.(\d{1,2}) ([a-z0-9_:]{1,40})$/.exec(String(embed?.footer?.text ?? ""));
   if (!m) return null;
   const ids = [m[1], m[2]].filter((x) => x !== "-").map(Number);
   const text = String(embed?.description ?? "").slice(0, 1000);
-  const choice = m[3] === "-" ? undefined : m[3];
+  const choice = m[3] === "-" ? undefined : m[3], expectItemKey = m[6];
   if (kind === "ota") {
     const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
     if (!ids.length || lines.length !== ids.length) return null;
     const players: Form["players"] = [];
     for (const [n, l] of lines.entries()) { const r = parseRatings(l); if (!r.ok) return null; players.push({ id: ids[n], add: r.add }); }
-    return { players };
+    return { players, expectItemKey };
   }
   return {
+    expectItemKey,
     players: ids.map((id) => ({ id })),
     ...(choice ? { choice } : {}),
     ...(text ? { note: text } : {}),
@@ -159,11 +161,19 @@ function readForm(embed: Embed | undefined, kind: GrantKind): Form | null {
 // ---------- /redeem ----------
 
 const NOTHING = "Nothing was picked or used.";
+/** The shared paths' messages are written for the site's pages; in Discord there is no page to reload. Longest first. */
+const SITE_WORDS: [string, string][] = [
+  ["Reload the page and check before trying again.", "Check `/redeem mine` before you try again: it may have gone through."],
+  ["Reload the page and pick again.", "Run /redeem pick again."],
+  ["Reload the page to see where it stands.", "Check `/redeem mine` to see where it stands."],
+  ["Reload the page.", "Check `/redeem mine`, then try again."],
+];
+const discordWords = (text: string): string => SITE_WORDS.reduce((t, [site, here]) => t.split(site).join(here), text);
 const failed = (what: string, e: unknown): Message => {
   console.error(`discord /redeem ${what} failed`, e);
   // "not switched on" and an unreadable database say so in their own words
   const text = e instanceof RedemptionsUnavailable ? e.message : `Something went wrong with redemptions. ${NOTHING} Try again in a minute.`;
-  return say(text);
+  return say(discordWords(text));
 };
 
 /** The reply to /redeem (private). `slug`: the league linked to this server. */
@@ -330,7 +340,7 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
   return say(
     summary(line, check, ctx.store, team.team.abbr),
     [row(button(3, "Confirm", `rdu|${who.discordId}|${rid}|${bare(held.optionItemId)}`), button(2, "Cancel", `rdx|${who.discordId}`))],
-    [packForm(form)],
+    [packForm(form, check.itemKey)],
   );
 }
 
@@ -369,6 +379,8 @@ type Choice = { name: string; value: string };
 const BOX_TTL_MS = 20_000;
 type Box = { at: number; who: RedeemMember; data: RedeemData };
 const boxCache = new WeakMap<RedeemPort, Map<string, Box>>();
+/** After a pick or a use: what the boxes kept is out of date. */
+const forgetBox = (port: RedeemPort, slug: string, me: string) => boxCache.get(port)?.delete(`${slug}|${me}`);
 async function boxData(port: RedeemPort, slug: string, me: string): Promise<Box | null> {
   let m = boxCache.get(port);
   if (!m) boxCache.set(port, (m = new Map()));
@@ -440,7 +452,7 @@ const ALREADY = "That was already sent. Check `/redeem mine` to see where it sta
 const done = (text: string): TapResult => ({ message: say(text) });
 const failText = (body: Record<string, unknown>): string => {
   const errs = Array.isArray(body.errors) ? (body.errors as unknown[]).map(String) : [];
-  return clip(`❌ ${errs.length > 1 ? errs.join(" ") : String(body.error || "That didn't go through.")}`, 1900);
+  return clip(discordWords(`❌ ${errs.length > 1 ? errs.join(" ") : String(body.error || "That didn't go through.")}`), 1900);
 };
 
 /** A tap on one of /redeem's buttons. The tapper must be the member the buttons were made for. */
@@ -489,9 +501,10 @@ export async function redeemTap(i: ComponentInteraction, env: RedeemEnv): Promis
       if (!found) return notSent(done(CHANGED));
       sent = true;
       const r = await env.port.pick(w.who, found.event.id, found.option.id);
+      forgetBox(env.port, slug, me);
       const b = r.body;
       // a double tap that reached another instance: the pick is in, so this isn't shown as a failure
-      if (b.code === "already") return done(`${String(b.error)} \`/redeem mine\` shows what you hold.`);
+      if (b.code === "already") return done(`${discordWords(String(b.error))} \`/redeem mine\` shows what you hold.`);
       if (r.status !== 200 || !b.ok) return done(failText(b));
       return done(`✅ You picked **${plain(String(b.option))}** for **${plain(String(b.title))}**. Use your items with \`/redeem use\`, or see them with \`/redeem mine\`.`);
     }
@@ -507,14 +520,18 @@ export async function redeemTap(i: ComponentInteraction, env: RedeemEnv): Promis
       const team = await env.port.team(slug, w.who, itemKind === "ota");
       sent = true;
       const r = await env.port.use(slug, w.who, { eventId: line.event.id, optionItemId: itemId, requestId: rid, ...form }, team);
+      forgetBox(env.port, slug, me);
       const b = r.body;
       if (r.status === 200 && b.ok) {
         const players = ((b.details as { players?: { name: string; position: string }[] } | undefined)?.players || []).map((p) => `**${p.name}** (${p.position})`).join(" and ");
-        return done(`✅ Used **${plain(String(b.item))}**${players ? ` on ${players}` : ""}. It's recorded for an admin to apply in Madden.`);
+        // a dev step is the one the confirmation showed: any other was refused
+        const rule = DEV_RULES[form.expectItemKey!];
+        const step = rule ? `: Dev: ${DEV_NAMES[rule.from]} → ${DEV_NAMES[rule.to]}` : "";
+        return done(`✅ Used **${plain(String(b.item))}**${players ? ` on ${players}` : ""}${step}. It's recorded for an admin to apply in Madden.`);
       }
       if (b.code === "duplicate") return { reply: ALREADY };
       // nothing was written, and the confirmation stays
-      if (b.code === "busy") return notSent({ reply: String(b.error) });
+      if (b.code === "busy") return notSent({ reply: discordWords(String(b.error)) });
       return done(failText(b));
     }
     return invalid();
