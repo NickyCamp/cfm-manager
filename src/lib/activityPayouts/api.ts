@@ -1,10 +1,10 @@
 // The admin panel's Activity tab (app/api/leagues/[slug]/admin/activity-payouts) and Discord's #activity-payouts (discord/activityPayoutChannel.ts): the season's activity and payout per user, paying it,
 // recording one paid outside the site, marking a stuck payment, and the two amounts. The commissioner only. Every payment is worked out again here from the activity and the
-// payout records; the page only says which user, and the figure it showed. What this needs from outside is passed in, for the tests.
+// payout records, and who runs a team right now (only they are paid); the page only says which user, and the figure it showed. What this needs from outside is passed in, for the tests.
 // Nothing here writes the activity tracker's state: a failure costs this tab only.
-import { forgetLeagueData, getLeagueData } from "@/lib/league/load";
+import { confirmLeagueData, forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import type { LeagueData } from "@/lib/league/types";
-import { readActivity, seasonUsers, seasonYears, unwrappedWeeks, type ActivityState } from "@/lib/discord/activity";
+import { currentAccounts, readActivity, seasonUsers, seasonYears, unwrappedWeeks, type ActivityState } from "@/lib/discord/activity";
 import { leagueBySlug } from "@/lib/discord/links";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { bookKey, discordOfUser, moveTickets, storeWalletConfig, usesTickets, type TicketsConfig } from "@/lib/tickets";
@@ -25,6 +25,8 @@ export type PayoutView = {
   /** Why no payment can be sent at all ("" when one can): the database or Tickets aren't ready. */
   blocked: string;
   rows: PayoutRow[];
+  /** False: who runs each team right now couldn't be read, so nobody can be paid and nobody is shown as having left. */
+  current: boolean;
   /** #activity-payouts: the switch, and whether the league uses Tickets (usesTickets; without them nothing is posted, on or off). */
   channel: { on: boolean; tickets: boolean };
 };
@@ -34,7 +36,8 @@ export type PayoutDeps = {
   viewer(slug: string): Promise<{ userId: string | null; leagueId: string | null }>;
   isAdmin(leagueId: string, userId: string): Promise<boolean>;
   adminName(userId: string): Promise<string>;
-  league(slug: string): Promise<{ st: ActivityState | null; d: LeagueData | null; settings: Record<string, unknown> }>;
+  /** confirmed: `d` is what storage holds right now, not an old copy kept because storage couldn't be asked. */
+  league(slug: string): Promise<{ st: ActivityState | null; d: LeagueData | null; settings: Record<string, unknown>; confirmed: boolean }>;
   members(leagueId: string): Promise<Member[]>;
   db: PayoutDb;
   wallet(slug: string): Promise<TicketsConfig | null>;
@@ -82,8 +85,9 @@ const realDeps: PayoutDeps = {
   adminName: async (userId) => (await memberNames([userId])).get(userId) || "Commissioner",
   league: async (slug) => {
     const lg = await leagueBySlug(slug);
+    const confirmed = await confirmLeagueData(slug);
     forgetLeagueData(slug);
-    return { st: lg ? readActivity(lg) : null, d: await getLeagueData(slug), settings: lg?.settings || {} };
+    return { st: lg ? readActivity(lg) : null, d: await getLeagueData(slug), settings: lg?.settings || {}, confirmed };
   },
   members: leagueMembers,
   db: payoutDb(),
@@ -108,6 +112,8 @@ const UNREAD = "Couldn't read the payout records, so nothing can be paid right n
 const NO_WALLET = "Tickets aren't set up: the site needs UnbelievaBoat and the league's linked Discord server (/link).";
 const BROKEN = "Something went wrong. Try again shortly.";
 export const NO_TICKETS = "Tickets aren't set up for this league, so payouts can't be posted in Discord.";
+export const NO_CURRENT = "Couldn't read who runs each team right now, so nothing can be paid. Try again in a moment.";
+export const HAS_LEFT = "They've left the league, so nothing is sent.";
 
 const reply = (status: number, body: Record<string, unknown>): PayoutReply => ({ status, body });
 const refuse = (status: number, error: string) => reply(status, { ok: false, error });
@@ -123,29 +129,34 @@ async function admin(slug: string, deps: PayoutDeps): Promise<Admin | PayoutRepl
 }
 
 /** dbError: why the payout records can't be used ("" when they can). */
-type Loaded = { view: PayoutView; users: PayUser[]; records: PayoutRecord[]; wallet: TicketsConfig | null; dbError: string };
+type Loaded = { view: PayoutView; users: PayUser[]; records: PayoutRecord[]; wallet: TicketsConfig | null; dbError: string; noData: boolean };
 async function load(slug: string, leagueId: string, asked: number | null, deps: PayoutDeps): Promise<Loaded> {
-  const { st, d, settings } = await deps.league(slug);
+  const { st, d, settings, confirmed } = await deps.league(slug);
   const rates = ratesOf(settings);
   const on = postingOn(settings);
   if (!st || !d) {
-    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], rates, payable: false, why: "", blocked: "", rows: [], channel: { on, tickets: false } };
-    return { view, users: [], records: [], wallet: null, dbError: "" };
+    // tracking is set up but there's no data to read: not the same as not set up
+    const noData = Boolean(st);
+    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], rates, payable: false, why: "", blocked: noData ? NO_CURRENT : "", rows: [], current: false, channel: { on, tickets: false } };
+    return { view, users: [], records: [], wallet: null, dbError: "", noData };
   }
   const seasons = seasonYears(st, d);
   const season = asked != null && seasons.includes(asked) ? asked : d.season.year;
   const activity = seasonUsers(st, d, season);
   const [members, stored, wallet, tickets] = await Promise.all([deps.members(leagueId), deps.db.list(leagueId, season), deps.wallet(slug).catch(() => null), deps.usesTickets(slug).catch(() => false)]);
-  const users = payUsers(activity, members);
+  // no user on any team is a bad read, not a league everyone left
+  const accounts = confirmed ? currentAccounts(st, d) : null;
+  const current = accounts?.size ? accounts : null;
+  const users = payUsers(activity, members, current);
   const state = seasonState({ season, now: d.season, activitySeason: st.season, unwrapped: unwrappedWeeks(st, d).length });
   const dbError = stored.ok ? "" : stored.missing ? NOT_READY : UNREAD;
-  const blocked = dbError || (wallet ? "" : NO_WALLET);
+  const blocked = dbError || (!current ? NO_CURRENT : wallet ? "" : NO_WALLET);
   // no table yet means nothing was ever paid; a failed read means nobody knows
   const records = stored.ok ? stored.rows : stored.missing ? [] : null;
   const rows = payoutRows({ users, records, rates, payable: state.payable, now: deps.now().getTime() })
     // recording a payment made by hand needs the table, not Tickets
     .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canMark: r.canMark && !dbError }));
-  return { view: { setup: true, season, seasons, rates, payable: state.payable, why: state.why, blocked, rows, channel: { on, tickets } }, users, records: records || [], wallet, dbError };
+  return { view: { setup: true, season, seasons, rates, payable: state.payable, why: state.why, blocked, rows, current: Boolean(current), channel: { on, tickets } }, users, records: records || [], wallet, dbError, noData: false };
 }
 
 const seasonOf = (x: unknown) => { const n = Number(x); return x != null && x !== "" && Number.isInteger(n) ? n : null; };
@@ -178,7 +189,8 @@ export async function getPayouts(slug: string, season: string | null, deps: Payo
   try {
     const who = await admin(slug, deps);
     if ("status" in who) return who;
-    return reply(200, { ok: true, ...(await load(slug, who.leagueId, seasonOf(season), deps)).view });
+    const l = await load(slug, who.leagueId, seasonOf(season), deps);
+    return l.noData ? refuse(503, NO_CURRENT) : reply(200, { ok: true, ...l.view });
   } catch (e) {
     console.error("activity payouts: the read failed", e);
     return refuse(500, "Couldn't load the activity payouts. Try again shortly.");
@@ -188,19 +200,23 @@ export async function getPayouts(slug: string, season: string | null, deps: Payo
 const statusText = (r: PayoutRow) => ({
   projected: "This season isn't over yet.", unpaid: "That can't be paid right now.", failed: "That can't be paid right now.", nothing: "There's nothing to pay them.",
   unlinked: "They haven't linked Discord (/connect).", paying: "A payment to them is already waiting.", paid: "They're already paid.", unknown: "Couldn't read the payout records.",
+  left: HAS_LEFT,
 }[r.status]);
 
 async function pay(slug: string, who: Admin, input: Record<string, unknown>, deps: PayoutDeps): Promise<PayoutReply> {
   const season = seasonOf(input.season), key = String(input.key || ""), kind = input.kind === "difference" ? "difference" : "pay";
   if (season == null || !key || typeof input.expect !== "number") return refuse(400, "That request wasn't understood.");
   const l = await load(slug, who.leagueId, season, deps);
+  if (l.noData) return refuse(503, NO_CURRENT);
   if (l.view.season !== season) return refuse(400, "There's no activity for that season.");
   if (l.view.blocked) return refuse(503, l.view.blocked);
   const row = l.view.rows.find((r) => r.key === key);
   const user = l.users.find((u) => u.key === key);
   if (!l.view.payable) return refuse(409, l.view.why);
   if (!row || !user) return skip("That user isn't on the season's list any more. Reload.");
-  if (!(kind === "pay" ? row.canPay : row.canPayDifference) || !user.account || !l.wallet) return skip(statusText(row));
+  if (!(kind === "pay" ? row.canPay : row.canPayDifference) || !user.account || !l.wallet) {
+    return skip(kind === "difference" && row.left && row.difference > 0 ? HAS_LEFT : statusText(row));
+  }
   const amount = kind === "pay" ? row.payout : row.difference;
   if (amount !== input.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
   const by = await deps.adminName(who.userId);
@@ -219,6 +235,7 @@ async function mark(slug: string, who: Admin, input: Record<string, unknown>, de
   const season = seasonOf(input.season), key = String(input.key || "");
   if (season == null || !key || typeof input.expect !== "number") return refuse(400, "That request wasn't understood.");
   const l = await load(slug, who.leagueId, season, deps);
+  if (l.noData) return refuse(503, NO_CURRENT);
   if (l.view.season !== season) return refuse(400, "There's no activity for that season.");
   if (l.dbError) return refuse(503, l.dbError);
   const row = l.view.rows.find((r) => r.key === key);

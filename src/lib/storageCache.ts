@@ -154,11 +154,13 @@ async function load(key: string, bucket: string, path: string, isPublic: boolean
 /**
  * A storage object's bytes, from memory when checked in the last minute. Returns null when the
  * object doesn't exist. If storage can't be reached, the last copy is used rather than failing.
+ * `now`: ask storage this time, and throw if it can't be reached (a copy that's still current isn't downloaded again).
  */
-export async function storageObject(bucket: string, path: string, opts: { public?: boolean } = {}): Promise<{ buf: Buffer; type: string; lastModified: string | null } | null> {
+export async function storageObject(bucket: string, path: string, opts: { public?: boolean; now?: boolean } = {}): Promise<{ buf: Buffer; type: string; lastModified: string | null } | null> {
   if (!base()) return null;
   const key = `${bucket}/${path}`;
   const hit = entries.get(key);
+  if (opts.now) return load(key, bucket, path, opts.public ?? false, hit);
   if (hit && Date.now() - hit.checkedAt < RECHECK_MS) { touch(key, hit); return hit; }
   let p = pending.get(key);
   if (!p) {

@@ -830,6 +830,21 @@ export function seasonUsers(st: ActivityState, d: LeagueData, year: number): Sea
   }));
 }
 
+/** The EA accounts (lowercase) running a team right now: who the payout tracker can still pay. EA's user on each team, except a team
+ *  an admin says is a CPU, or one an admin handed over that EA still shows on the old account. Never the saved owners, team names or
+ *  sheet rows: those outlast a user who left. */
+export function currentAccounts(st: ActivityState, d: LeagueData): Set<string> {
+  const out = new Set<string>();
+  for (const t of d.teams) {
+    const ea = (t.user || "").trim().toLowerCase();
+    if (!ea || !userRunTeam(st, d, t)) continue;
+    const change = (st.admin?.changes || []).filter((c) => c.team === t.abbr && c.year === d.season.year).sort((a, b) => b.week - a.week)[0];
+    if (change?.before?.trim().toLowerCase() === ea) continue;
+    out.add(ea);
+  }
+  return out;
+}
+
 /** This season's weeks with user games whose wrap-up (where misses are counted) hasn't run yet. */
 export function unwrappedWeeks(st: ActivityState, d: LeagueData): string[] {
   if (st.season !== d.season.year) return [];

@@ -21,6 +21,7 @@ function statusText(r: PayoutRow) {
     case "unlinked": return r.whoUnknown ? "Not linked (check who held the team)" : "Not linked to Discord";
     case "failed": return "Failed";
     case "unknown": return "Unknown";
+    case "left": return "Left the league";
     case "paying": return r.stuck ? "Stuck: check UnbelievaBoat before retrying" : "Paying";
     case "paid": return r.byHand
       ? `Paid by hand${r.paidAt ? ` · recorded ${when(r.paidAt)}` : ""}${r.paidBy ? ` by ${r.paidBy}` : ""}`
@@ -101,7 +102,8 @@ export function ActivityPayouts({ slug }: { slug: string }) {
   const unmarkedTotal = unmarked.reduce((s, r) => s + r.payout, 0);
 
   const markAll = () => {
-    if (!confirm(`Record all ${unmarked.length} unpaid payout${unmarked.length === 1 ? "" : "s"} for ${view?.season} (${n0(unmarkedTotal)} Tickets) as already paid outside the site? No Tickets are sent, and this can't be undone here.`)) return;
+    const gone = unmarked.filter((r) => r.status === "left").length;
+    if (!confirm(`Record all ${unmarked.length} unpaid payout${unmarked.length === 1 ? "" : "s"} for ${view?.season} (${n0(unmarkedTotal)} Tickets) as already paid outside the site?${gone ? ` ${gone} of them ${gone === 1 ? "is for a user who has" : "are for users who have"} left the league.` : ""} No Tickets are sent, and this can't be undone here.`)) return;
     void run(async () => {
       const left = await oneAtATime(unmarked, markOne);
       if (left) setLog((l) => [...l, { ok: false, text: `Stopped there: ${left} not marked.` }]);
@@ -140,7 +142,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
       <h3>Activity payouts</h3>
       <p className="muted small">
         Games played and missed in a season, and the payout for each user: the base amount less the amount for each miss, never below 0.
-        Teams and misses are added up per user. <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link> if a count is wrong.
+        Teams and misses are added up per user. Only users who run a team in the league right now can be paid. <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link> if a count is wrong.
       </p>
       {error && <p className="mk-msg err" role="alert">{error} <button type="button" className="btn ghost" onClick={() => void load(season)}>Try again</button></p>}
       {!view ? (error ? null : <p className="muted">Loading…</p>) : !view.setup ? (
@@ -183,7 +185,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                       <td className="num">{n0(r.payout)}{r.status === "paid" && r.paid !== r.payout && <div className="muted small">paid {n0(r.paid)}</div>}</td>
                       <td className="small">
                         {statusText(r)}
-                        {r.difference > 0 && <div>Still owed {n0(r.difference)}</div>}
+                        {r.difference > 0 && <div>{r.left ? `Left the league, so ${n0(r.difference)} more isn't sent` : `Still owed ${n0(r.difference)}`}</div>}
                         {r.difference < 0 && <div>Paid {n0(-r.difference)} more than the counts now give</div>}
                         {r.note && <div className="muted">{r.note}</div>}
                       </td>
@@ -194,7 +196,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                               <button type="button" className="btn ghost" disabled={busy} onClick={() => resolve(r, "paid")}>Mark paid</button>{" "}
                               <button type="button" className="btn ghost" disabled={busy} onClick={() => resolve(r, "failed")}>Mark failed</button>
                             </>
-                          )) : r.status !== "paid" && <button type="button" className="btn ghost" disabled={busy || !r.canPay} onClick={() => confirmPay(r, "pay")}>Pay</button>}
+                          )) : r.status !== "paid" && r.status !== "left" && <button type="button" className="btn ghost" disabled={busy || !r.canPay} onClick={() => confirmPay(r, "pay")}>Pay</button>}
                         {r.canMark && <>{" "}<button type="button" className="btn ghost" disabled={busy} onClick={() => confirmMark(r)}>Mark paid by hand</button></>}
                       </td>
                     </tr>

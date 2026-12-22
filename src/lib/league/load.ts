@@ -171,6 +171,18 @@ export const getLeagueData = cache(async (slug: string): Promise<LeagueData | nu
   }
 });
 
+/** Whether storage confirms the league's data file right now. False: it couldn't be asked, so what getLeagueData returns may be an old
+ *  copy kept through an outage. For work that mustn't act on one (activity payouts). Call it before forgetLeagueData + getLeagueData. */
+export async function confirmLeagueData(slug: string): Promise<boolean> {
+  if (process.env.LOCAL_LEAGUE_DATA) return true;
+  try {
+    return Boolean(await storageObject("league-data", `${slug}/data.json.gz`, { public: true, now: true }));
+  } catch (e) {
+    console.error("league data couldn't be confirmed", slug, (e as Error).message);
+    return false;
+  }
+}
+
 /** Drops the cached data file so the next load picks up a change (e.g. an award winner entered). */
 export function forgetLeagueData(slug: string) {
   memo.delete(slug);
