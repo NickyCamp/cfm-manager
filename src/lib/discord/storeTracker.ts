@@ -622,7 +622,7 @@ const REDEMPTION_MS = 60_000;
 export async function storeTrackerCron(): Promise<Record<string, string>> {
   const deadline = Date.now() + CRON_MS;
   const out: Record<string, string> = {};
-  // redeemed items: the check against Madden and the use-by date, for any league, with or without the store tracker (src/lib/redemptions/cron.ts)
+  // redemptions: the check against Madden and the posts after the close and use-by dates, for any league, with or without the store tracker (src/lib/redemptions/cron.ts)
   try {
     const { redemptionCron } = await import("@/lib/redemptions/cron");
     Object.assign(out, await redemptionCron({ deadline: Math.min(deadline, Date.now() + REDEMPTION_MS) }));

@@ -376,10 +376,10 @@ export async function postEvent(leagueId: string, eventId: string, deps: PostDep
   await posting(leagueId, deps, "posting the event", (_ctx, problems) => inTurn(leagueId, deps, (ctx) => syncEvent(deps, ctx, leagueId, eventId, problems)));
 }
 
-/** After an event's use-by date passed (the cron): its posts are redrawn to say so. An event with no posts gets none now. false: something
- *  couldn't be read or posted, so it is worth another try. */
-export async function postExpired(leagueId: string, eventId: string, deps: PostDeps = realPostDeps()): Promise<boolean> {
-  const problems = await posting(leagueId, deps, "posting the use-by date", (_ctx, found) => inTurn(leagueId, deps, async (ctx) => {
+/** After picking closed or the use-by date passed (the cron): the event's posts are redrawn to say so. An event with no posts gets none now.
+ *  false: something couldn't be read or posted, so it is worth another try. */
+export async function postDatePassed(leagueId: string, eventId: string, deps: PostDeps = realPostDeps()): Promise<boolean> {
+  const problems = await posting(leagueId, deps, "posting a passed date", (_ctx, found) => inTurn(leagueId, deps, async (ctx) => {
     const posts = await ctx.db.posts(eventId);
     if (posts.info.length || posts.tracker.length) await syncEvent(deps, ctx, leagueId, eventId, found);
   }));

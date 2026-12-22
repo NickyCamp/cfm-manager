@@ -266,14 +266,22 @@ export async function loadStackableGrantUses(leagueId: string, discordId: string
   return rows.map(rowOf);
 }
 
-/** Published events whose use-by date has passed and whose posts haven't been redrawn for that date (info_message_ids.expiredFor: an admin
- *  who moves the date gets them redrawn again when the new one passes). */
-export async function loadNewlyExpired(now: Date, client: Client = supabaseAdmin): Promise<{ leagueId: string; eventId: string; useBy: string }[]> {
-  const rows = await allRows("the expired events", (from, to) => client().from("redemption_events").select("id, league_id, use_by, info_message_ids")
-    .not("published_at", "is", null).lte("use_by", now.toISOString()).order("use_by").order("id").range(from, to));
+/** The dates an event's posts have been redrawn for (kept in info_message_ids beside the post ids): an admin who moves one gets the posts
+ *  redrawn again when the new date passes. */
+export type PassedDates = { closedFor?: string; expiredFor?: string };
+
+/** Published events with a date that has passed and isn't recorded yet: the close of picking, the use-by date or both. One query: the use-by
+ *  date is never before the close (actions.ts cleanHeader), so every event with either has closed. */
+export async function loadPassedDates(now: Date, client: Client = supabaseAdmin): Promise<{ leagueId: string; eventId: string; due: PassedDates }[]> {
+  const rows = await allRows("the closed events", (from, to) => client().from("redemption_events").select("id, league_id, closes_at, use_by, info_message_ids")
+    .not("published_at", "is", null).lte("closes_at", now.toISOString()).order("closes_at").order("id").range(from, to));
   return rows.flatMap((r) => {
-    const useBy = iso(r.use_by), done = (r.info_message_ids as { expiredFor?: unknown } | null)?.expiredFor;
-    return done === useBy ? [] : [{ leagueId: String(r.league_id), eventId: String(r.id), useBy }];
+    const done = (r.info_message_ids ?? {}) as PassedDates, closes = iso(r.closes_at), useBy = isoOrNull(r.use_by);
+    const due: PassedDates = {
+      ...(done.closedFor !== closes ? { closedFor: closes } : {}),
+      ...(useBy && Date.parse(useBy) <= now.getTime() && done.expiredFor !== useBy ? { expiredFor: useBy } : {}),
+    };
+    return due.closedFor || due.expiredFor ? [{ leagueId: String(r.league_id), eventId: String(r.id), due }] : [];
   });
 }
 
@@ -289,8 +297,8 @@ export type PostDb = {
   /** Saves one of the two lists, leaving the other as it is saved now. false (nothing written): the list is no longer `was` (another run
    *  saved it), or the event is gone. */
   savePosts(eventId: string, key: keyof EventPosts, ids: string[], was: readonly string[]): Promise<boolean>;
-  /** Records that the posts show this use-by date as passed (beside the post ids, leaving them as they are). */
-  markExpired(eventId: string, useBy: string): Promise<void>;
+  /** Records the dates the posts now show as passed (beside the post ids, leaving them as they are). */
+  markPassed(eventId: string, dates: PassedDates): Promise<void>;
   /** The event's picks, cancelled ones included, oldest first. */
   picks(eventId: string): Promise<Redemption[]>;
   uses(eventId: string): Promise<GrantUse[]>;
@@ -342,8 +350,8 @@ export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmi
       const now = postsOf(old);
       return now[key].join() !== was.join() ? null : { ...(old as Row | null), ...now, [key]: ids };
     }),
-    async markExpired(eventId, useBy) {
-      await changePosts(eventId, "recording the use-by date", (old) => ({ ...(old as Row | null), ...postsOf(old), expiredFor: useBy }));
+    async markPassed(eventId, dates) {
+      await changePosts(eventId, "recording a passed date", (old) => ({ ...(old as Row | null), ...postsOf(old), ...dates }));
     },
     async picks(eventId) {
       const rows = await allRows("the event's picks", (from, to) => client().from("redemptions").select(REDEMPTION_COLS)

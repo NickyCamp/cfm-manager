@@ -1,4 +1,4 @@
-// Holiday redemptions, phase 5: the check of applied redeemed uses against Madden, and the use-by date. The cron (redemptions/cron.ts) runs
+// Holiday redemptions, phase 5: the check of applied redeemed uses against Madden, and the posts after the close and use-by dates. The cron (redemptions/cron.ts) runs
 // with the real database adapters over a small in-memory client, a fake Discord and made-up league data. No network, no database; every id
 // and name is made up.
 import { test } from "node:test";
@@ -255,8 +255,8 @@ test("each league is checked on its own, and one whose data can't be read doesn'
   assert.deepEqual(w.dataReads.sort(), ["other", "test"]);
 });
 
-test("with nothing waiting and nothing expired, no league data is read and nothing is posted or written", async () => {
-  const w = world({ uses: [grantRow(1, { verify_state: "confirmed" })], events: [eventRow()] });
+test("with nothing waiting and no date passed, no league data is read and nothing is posted or written", async () => {
+  const w = world({ uses: [grantRow(1, { verify_state: "confirmed" })], events: [eventRow({ closes_at: "2026-12-30T05:00:00.000Z" })] });
   assert.deepEqual(await w.run(), {});
   assert.deepEqual([w.dataReads.length, w.discord.calls.length, w.writes.length, w.logs.length], [0, 0, 0, 0]);
 });
@@ -322,9 +322,46 @@ test("a Steroid, a Mini Steroid and two Special Bulks stack across kinds and on 
   assert.deepEqual(states(await stacked([bulk(1), bulk(2)], athlete(80, { STR: 74 }, 240))), ["confirmed", "confirmed"]);
 });
 
-// ---------- the use-by date ----------
+// ---------- the close of picking and the use-by date ----------
 
-const saved = (w: ReturnType<typeof world>) => w.tables.redemption_events[0].info_message_ids as { info: string[]; tracker: string[]; expiredFor?: string };
+const saved = (w: ReturnType<typeof world>) => w.tables.redemption_events[0].info_message_ids as { info: string[]; tracker: string[]; closedFor?: string; expiredFor?: string };
+const CLOSES = "2026-12-23T05:00:00.000Z";
+
+test("once picking closes the posts are redrawn without the pick line, once for that date", async () => {
+  const w = world({ events: [eventRow()] });
+  w.clock.now = "2026-12-22T12:00:00.000Z";
+  await postEvent(LEAGUE, EVENT, w.posts);
+  assert.match(w.discord.inChannel("C-info")[0], /redeem pick/);
+  const ids = structuredClone(saved(w));
+  assert.deepEqual(await w.run(), {}, "still open");
+
+  w.clock.now = "2026-12-23T05:10:00.000Z";
+  const calls = w.discord.calls.length;
+  const said = await w.run();
+  assert.match(said["redemption dates"], /1 event past/);
+  assert.deepEqual(w.discord.calls.slice(calls).map((c) => c.method), ["PATCH", "PATCH"], "the info and tracker posts, edited once each");
+  assert.deepEqual(w.drawn.at(-1), { leagueName: "Test League", storeOn: false, closed: true });
+  assert.match(w.discord.inChannel("C-info")[0], /Picking has closed/);
+  assert.doesNotMatch(w.discord.inChannel("C-info")[0], /redeem pick|expired/);
+  assert.deepEqual(saved(w), { ...ids, closedFor: CLOSES });
+
+  const after = w.discord.calls.length, writes = w.writes.length;
+  assert.deepEqual(await w.run(), {});
+  assert.deepEqual([w.discord.calls.length, w.writes.length], [after, writes], "the second run does nothing");
+
+  // the admin moves the close: it runs again when the new one passes, and a league that can't be read is tried again
+  w.tables.redemption_events[0].closes_at = "2026-12-28T05:00:00.000Z";
+  assert.deepEqual(await w.run(), {});
+  w.clock.now = "2026-12-28T06:00:00.000Z";
+  const channels = w.posts.channels;
+  w.posts.channels = async () => { throw new Error("couldn't read the league"); };
+  await w.run();
+  assert.equal(saved(w).closedFor, CLOSES);
+  w.posts.channels = channels;
+  await w.run();
+  assert.equal(saved(w).closedFor, "2026-12-28T05:00:00.000Z");
+  assert.equal(saved(w).expiredFor, undefined);
+});
 
 test("past the use-by date the posts show the leftovers as expired, once", async () => {
   const w = world({ events: [eventRow()], uses: [grantRow(1, { status: "pending", verify_state: null })] });
@@ -334,12 +371,12 @@ test("past the use-by date the posts show the leftovers as expired, once", async
 
   w.clock.now = "2027-01-15T06:00:00.000Z";
   const said = await w.run();
-  assert.match(said["redemption expiry"], /1 event past/);
+  assert.match(said["redemption dates"], /1 event past/);
   assert.match(w.discord.inChannel("C-track")[0], /use-by date has passed[\s\S]*Steroid: 1 used, 2 expired/);
   assert.match(w.discord.inChannel("C-info")[0], /unused items have expired/);
   assert.doesNotMatch(w.discord.inChannel("C-info")[0], /redeem pick/);
   assert.deepEqual(w.drawn.at(-1), { leagueName: "Test League", storeOn: false, closed: true, expired: true });
-  assert.deepEqual(saved(w), { ...ids, expiredFor: USE_BY }, "the same posts, edited");
+  assert.deepEqual(saved(w), { ...ids, closedFor: CLOSES, expiredFor: USE_BY }, "the same posts, edited");
   assert.equal(w.uses()[0].status, "pending", "a use made in time still waits for the admin");
 
   const calls = w.discord.calls.length, writes = w.writes.length;

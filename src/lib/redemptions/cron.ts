@@ -2,19 +2,19 @@
 // store tracker, since any league can redeem. Two jobs:
 //  - applied uses still waiting to be seen in Madden are compared with the synced ratings, the store's way (store/verify.ts, verifyRun.ts
 //    verifyApplied) over redemption_uses; a use that never shows up is flagged and both of its posts are edited;
-//  - an event whose use-by date has passed gets its info and tracker posts redrawn, once. Nothing about the items changes: whether they
-//    have expired is read from the date wherever they are shown or used (holdings.ts).
+//  - an event whose picking has closed, or whose use-by date has passed, gets its info and tracker posts redrawn, once for each date. Nothing
+//    about the event or its items changes: both are read from the dates wherever they are shown or used (holdings.ts).
 // With nothing to do it costs one small read for each job. Each league has its own try/catch, so one can't stop the next.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { postExpired, postUseApplied, postVerifyFlag, realPostDeps, type PostDeps } from "@/lib/discord/redemptionTracker";
+import { postDatePassed, postUseApplied, postVerifyFlag, realPostDeps, type PostDeps } from "@/lib/discord/redemptionTracker";
 import type { Player } from "@/lib/league/types";
 import { saveVerify } from "@/lib/store/queueDb";
 import type { QueueRow } from "@/lib/store/queueText";
 import { freshLeagueData, verifyApplied, type VerifyDeps } from "@/lib/store/verifyRun";
-import { loadNewlyExpired, loadStackableGrantUses, loadWaitingGrantVerify, redemptionPostDb } from "./db";
+import { loadPassedDates, loadStackableGrantUses, loadWaitingGrantVerify, redemptionPostDb } from "./db";
 
-/** How long after the use-by date a post that won't go up is still tried again. */
+/** How long after a date passed a post that won't go up is still tried again. */
 const RETRY_MS = 86_400_000;
 
 /** What the run needs from outside (the tests stand fakes in for it). */
@@ -86,25 +86,26 @@ async function checkUses(deadline: number | undefined, deps: CronDeps, out: Reco
   }
 }
 
-async function expireEvents(deadline: number | undefined, deps: CronDeps, out: Record<string, string>): Promise<void> {
+async function redrawPassed(deadline: number | undefined, deps: CronDeps, out: Record<string, string>): Promise<void> {
   let done = 0;
-  for (const e of await loadNewlyExpired(deps.now(), deps.client)) {
-    if (deps.now().getTime() >= (deadline ?? Infinity)) { deps.log("redemption expiry: out of time; the rest is done next run"); break; }
+  for (const e of await loadPassedDates(deps.now(), deps.client)) {
+    if (deps.now().getTime() >= (deadline ?? Infinity)) { deps.log("redemption dates: out of time; the rest is done next run"); break; }
     try {
-      const posted = await postExpired(e.leagueId, e.eventId, deps.posts);
-      // not recorded while it can't be posted, so the next run tries again; after a day it is left to /redemptionupdate
-      if (!posted && deps.now().getTime() - Date.parse(e.useBy) < RETRY_MS) continue;
-      await redemptionPostDb(e.leagueId, deps.client).markExpired(e.eventId, e.useBy);
+      const posted = await postDatePassed(e.leagueId, e.eventId, deps.posts);
+      // not recorded while it can't be posted, so the next run tries again; a day after the latest of the dates it is left to /redemptionupdate
+      const passed = Date.parse(e.due.expiredFor ?? e.due.closedFor!);
+      if (!posted && deps.now().getTime() - passed < RETRY_MS) continue;
+      await redemptionPostDb(e.leagueId, deps.client).markPassed(e.eventId, e.due);
       done++;
-    } catch (err) { deps.log(`redemption expiry of event ${e.eventId} (league ${e.leagueId}) failed: ${(err as Error).message}`); }
+    } catch (err) { deps.log(`redemption dates of event ${e.eventId} (league ${e.leagueId}) failed: ${(err as Error).message}`); }
   }
-  if (done) out["redemption expiry"] = `${done} event${done === 1 ? "" : "s"} past the use-by date.`;
+  if (done) out["redemption dates"] = `${done} event${done === 1 ? "" : "s"} past the close of picking or the use-by date.`;
 }
 
 /** One run. `deadline` (ms since epoch): nothing further is started after it. Never throws; says what it did, by league. */
 export async function redemptionCron(o: { deadline?: number } = {}, deps: CronDeps = realCronDeps()): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  for (const [name, job] of [["verify", checkUses], ["expiry", expireEvents]] as const) {
+  for (const [name, job] of [["verify", checkUses], ["dates", redrawPassed]] as const) {
     try { await job(o.deadline, deps, out); } catch (e) { deps.log(`redemption ${name} failed: ${(e as Error).message}`); }
   }
   return out;
