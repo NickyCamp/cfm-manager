@@ -7,30 +7,29 @@ import { toast } from "../Toaster";
 import { addOf, choiceLine, newId, PlayerBlock, Problems, Sheet, type Pick } from "../store/StoreClient";
 import { checkGrantUse, devStepKey, grantKind, grantPlayer, grantPlayers, type GrantRequest } from "@/lib/redemptions/grantCheck";
 import type { HeldGrant } from "@/lib/redemptions/holdings";
-import { MINI_STEROID, SPECIAL_BULK, unitsText } from "@/lib/redemptions/specials";
+import { redemptionLimitErrors } from "@/lib/redemptions/limitUses";
+import { unitsText } from "@/lib/redemptions/specials";
 import type { UseData } from "@/lib/redemptions/site";
 import { NOTE_MAX, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
 import { MAX_RATING, OTA_MAX_PLAYERS } from "@/lib/store/catalogDoc/codes";
-import { attributesOf, byKey, devEffect, fixedEffect, pointsEffect } from "@/lib/store/catalogDoc/lookup";
-import { limitErrorForUse } from "@/lib/store/limits";
+import { attributesOf, byKey, choiceShort, devEffect, fixedEffect, pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import { devWords } from "@/lib/store/queueText";
 import { otaSeasonCap } from "@/lib/store/rules";
 import { seasonOf } from "@/lib/store/report";
 import { postRedemption } from "./post";
 import { when } from "./text";
 
-type Props = { slug: string; eventId: string; held: HeldGrant[]; use: UseData | null; counts: boolean; capped: boolean };
+type Props = { slug: string; eventId: string; held: HeldGrant[]; use: UseData | null };
 
-/** Why the season's limits leave nothing to do with this item now, or null. A Dev Increase depends on the player: the form says. */
-function limitReached(h: HeldGrant, use: UseData, counts: boolean): string | null {
-  if (!counts) return null;
-  const error = (key: string) => limitErrorForUse(use.starts, use.now, use.uses, key, 1, use.catalog);
+/** Why the redemption limits leave nothing to do with this item now, or null. A Dev Increase depends on the player: the form says. */
+function limitReached(h: HeldGrant, use: UseData): string | null {
+  const error = (keys: string[]) => redemptionLimitErrors(use.starts, use.now, use.uses, [{ keys, qty: 1 }], use.catalog)[0] ?? null;
   // a Mini Steroid / Special Bulk counts against these two items' limits
-  if (grantKind(h.grantKey, use.catalog) === "mini_or_bulk") return error("steroid") && error("bulking");
-  return byKey(use.catalog, h.grantKey) ? error(h.grantKey) : null;
+  if (grantKind(h.grantKey, use.catalog) === "mini_or_bulk") return error([h.grantKey, "steroid"]) && error([h.grantKey, "bulking"]);
+  return byKey(use.catalog, h.grantKey) ? error([h.grantKey]) : null;
 }
 
-export function HeldGrants({ slug, eventId, held, use, counts, capped }: Props) {
+export function HeldGrants({ slug, eventId, held, use }: Props) {
   const router = useRouter();
   const [open, setOpen] = useState<string | null>(null);
   const line = held.find((h) => h.optionItemId === open);
@@ -41,7 +40,7 @@ export function HeldGrants({ slug, eventId, held, use, counts, capped }: Props) 
         <thead><tr><th scope="col">Item</th><th scope="col" className="num">Left</th><th scope="col" aria-label="Use" /></tr></thead>
         <tbody>
           {held.map((h) => {
-            const full = use && h.left > 0 && !h.expired ? limitReached(h, use, counts) : null;
+            const full = use && h.left > 0 && !h.expired ? limitReached(h, use) : null;
             return (
               <tr key={h.optionItemId}>
                 <td>{h.label}<div className="muted small">{!h.useBy ? "No use-by date" : h.expired ? `Expired ${when(h.useBy)}` : `Use by ${when(h.useBy)}`}</div></td>
@@ -60,28 +59,30 @@ export function HeldGrants({ slug, eventId, held, use, counts, capped }: Props) 
         </tbody>
       </table></div>
       {usable && use && !use.team && <p className="muted small store-note">You don&apos;t run a team in this league, so there&apos;s no one to use these on.</p>}
-      {line && use && <UseGrantDialog slug={slug} eventId={eventId} line={line} use={use} counts={counts} capped={capped}
+      {line && use && <UseGrantDialog slug={slug} eventId={eventId} line={line} use={use}
         onClose={() => setOpen(null)} onDone={(t) => { setOpen(null); toast(t); router.refresh(); }} />}
     </>
   );
 }
 
-function UseGrantDialog({ slug, eventId, line, use, counts, capped, onClose, onDone }: {
-  slug: string; eventId: string; line: HeldGrant; use: UseData; counts: boolean; capped: boolean; onClose: () => void; onDone: (text: string) => void;
+function UseGrantDialog({ slug, eventId, line, use, onClose, onDone }: {
+  slug: string; eventId: string; line: HeldGrant; use: UseData; onClose: () => void; onDone: (text: string) => void;
 }) {
   const router = useRouter();
   const [requestId] = useState(newId);
   const catalog = use.catalog;
   const kind = grantKind(line.grantKey, catalog);
   const ota = pointsEffect(catalog, line.grantKey);
-  const fixed = fixedEffect(catalog, line.grantKey), pickOne = fixed && fixed.choices.length > 1 ? fixed.choices : null;
+  const fixed = fixedEffect(catalog, line.grantKey), pickOne = fixed && fixed.choices.length > 1 && kind !== "mini_or_bulk" ? fixed.choices : null;
+  const unit = (key: "mini" | "bulk") => fixed?.choices.find((c) => c.key === key);
   const item = byKey(catalog, line.grantKey);
   const ask = item?.effect.kind === "manual" && !item.builtin ? item.effect.text : "";
   const attributes = ota ? attributesOf(ota, catalog) : [];
   const maxPlayers = ota ? Math.min(OTA_MAX_PLAYERS, ota.maxPlayers) : 1;
-  const perAttribute = ota && capped ? ota.perAttribute : null;
-  const season = Math.max(1, seasonOf(use.now, use.starts));
-  const seasonCapped = capped && ota?.seasonCap !== false;
+  const perAttribute = ota ? ota.perAttribute : null;
+  const current = seasonOf(use.now, use.starts), season = Math.max(1, current);
+  // no season calendar, no season cap
+  const seasonCapped = current >= 1 && ota?.seasonCap !== false;
   const cap = seasonCapped ? otaSeasonCap(season, catalog) : MAX_RATING;
   // ratings and dev traits as they will be once the waiting uses are applied (and with applied dev steps the data doesn't show yet)
   const shown = useMemo(() => new Map(use.roster.map((p) => [p.id, grantPlayer(p, use.pending, use.applied, use.catalog)] as const)), [use]);
@@ -103,7 +104,7 @@ function UseGrantDialog({ slug, eventId, line, use, counts, capped, onClose, onD
     ...(kind === "mini_or_bulk" ? { units: { mini: Number(mini || 0), bulk: Number(bulk || 0) } } : {}),
   };
   const check = checkGrantUse(line.grantKey, line.label, line.left, request,
-    { roster: new Map(use.roster.map((p) => [p.id, p] as const)), pending: use.pending, applied: use.applied, uses: use.uses, starts: use.starts, now: new Date(use.now), counts, capped, catalog });
+    { roster: new Map(use.roster.map((p) => [p.id, p] as const)), pending: use.pending, applied: use.applied, uses: use.uses, starts: use.starts, now: new Date(use.now), catalog });
   const used = picks.reduce((a, p) => a + p.rows.reduce((b, r) => b + (Number(r.pts) || 0), 0), 0);
   const set = (fn: () => void) => { setTouched(true); setErr({ error: "", errors: [] }); fn(); };
   const picked = shown.get(Number(picks[0]?.id));
@@ -146,11 +147,11 @@ function UseGrantDialog({ slug, eventId, line, use, counts, capped, onClose, onD
             </fieldset>
           )}
           {ask && <p className="muted small">{ask}</p>}
-          {kind === "mini_or_bulk" && (
+          {kind === "mini_or_bulk" && unit("mini") && unit("bulk") && (
             <fieldset className="store-choice">
               <legend>How many of each? You have {line.left}.</legend>
-              <label><input type="number" inputMode="numeric" min={0} max={line.left} value={mini} placeholder="0" onChange={(e) => set(() => setMini(e.target.value))} /> <span>{MINI_STEROID.label} <span className="muted small">{MINI_STEROID.effect}</span></span></label>
-              <label><input type="number" inputMode="numeric" min={0} max={line.left} value={bulk} placeholder="0" onChange={(e) => set(() => setBulk(e.target.value))} /> <span>{SPECIAL_BULK.label} <span className="muted small">{SPECIAL_BULK.effect}</span></span></label>
+              <label><input type="number" inputMode="numeric" min={0} max={line.left} value={mini} placeholder="0" onChange={(e) => set(() => setMini(e.target.value))} /> <span>{unit("mini")!.label} <span className="muted small">{choiceShort(unit("mini")!)}</span></span></label>
+              <label><input type="number" inputMode="numeric" min={0} max={line.left} value={bulk} placeholder="0" onChange={(e) => set(() => setBulk(e.target.value))} /> <span>{unit("bulk")!.label} <span className="muted small">{choiceShort(unit("bulk")!)}</span></span></label>
             </fieldset>
           )}
           {(kind === "custom" || kind === "custom_grant") && (
@@ -190,7 +191,7 @@ function Effect({ details }: { details: UseDetails }) {
       {details.players.map((p) => {
         const add = details.add?.[p.id];
         const what = add ? Object.entries(add).map(([a, n]) => `+${n} ${a}`).join(", ")
-          : details.units ? unitsText(details.units)
+          : details.units ? unitsText(details.units, details.effect)
           : rule ? devWords(rule.from) : "";
         return <li key={p.id}><strong>{p.name}</strong> ({p.position}){what ? `: ${what}` : ""}</li>;
       })}

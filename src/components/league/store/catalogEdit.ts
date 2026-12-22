@@ -2,7 +2,7 @@
 // lib/store/catalogDoc/parse.ts; nothing here decides what is allowed.
 import { OL_POSITIONS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
 import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
-import { isSiteKey, orderedItems, SITE_PREFIX } from "@/lib/store/catalogDoc/lookup";
+import { orderedItems, SITE_PREFIX } from "@/lib/store/catalogDoc/lookup";
 import { ITEM_KEY_MAX } from "@/lib/store/catalogDoc/parse";
 import type { Catalog, CatalogItem, CatalogLimit, EffectKind, FixedChoice, ItemEffect } from "@/lib/store/catalogDoc/types";
 import { easternMidnight } from "@/lib/store/time";
@@ -58,10 +58,11 @@ export const regroup = (c: Catalog, key: string, group: string): Catalog => chan
 export const restoreItem = (c: Catalog, key: string): Catalog => changeItem(c, key, { archived: false, order: last(c) });
 
 // ---------- items the league adds (held on the site) ----------
+// `prefix`: what an added item's key starts with (the store's "c_"; the redemption inventory has its own).
 
 /** A free key for a new item, made from its name. */
-export const newItemKey = (name: string, c: Catalog): string =>
-  SITE_PREFIX + newKey(name, c.items.filter((i) => isSiteKey(i.key)).map((i) => i.key.slice(SITE_PREFIX.length)), ITEM_KEY_MAX - SITE_PREFIX.length);
+export const newItemKey = (name: string, c: Catalog, prefix = SITE_PREFIX): string =>
+  prefix + newKey(name, c.items.filter((i) => i.key.startsWith(prefix)).map((i) => i.key.slice(prefix.length)), ITEM_KEY_MAX - prefix.length);
 
 /** Why a new item can't take `key`, or null: items in the draft have their keys, and so does every saved one, removed from the draft or
  *  not (members' records of it would be read as the new item). Saving also refuses a key somebody bought (catalogDoc/db.ts). */
@@ -71,8 +72,8 @@ export function keyTaken(key: string, draft: Catalog, saved: Catalog | null): st
 }
 
 /** The added items the saved document doesn't have: what the save says is new. */
-export const addedKeys = (draft: Catalog, saved: Catalog | null): string[] =>
-  draft.items.filter((i) => isSiteKey(i.key) && !saved?.items.some((s) => s.key === i.key)).map((i) => i.key);
+export const addedKeys = (draft: Catalog, saved: Catalog | null, prefix = SITE_PREFIX): string[] =>
+  draft.items.filter((i) => i.key.startsWith(prefix) && !saved?.items.some((s) => s.key === i.key)).map((i) => i.key);
 
 export type NewItem = { key: string; label: string; group: string; price: number; kind: EffectKind };
 
@@ -82,10 +83,29 @@ export function addItem(c: Catalog, n: NewItem): Catalog {
   return { ...c, items: [...c.items, { ...base, effect: effectOfKind(n.kind, { ...base, effect: { kind: "manual", text: "", note: true } }) }] };
 }
 
+/**
+ * A copy of `key` from another document (the store's) as a new item of this one, independent of it: its own key, a copy of its effect,
+ * and copies of the limits on that item alone, counting uses (the copy isn't bought). Null when `from` has no such item.
+ */
+export function copyItem(c: Catalog, from: Catalog, key: string, prefix: string, saved: Catalog | null = null): { catalog: Catalog; key: string } | null {
+  const source = from.items.find((i) => i.key === key);
+  if (!source) return null;
+  const item = without(structuredClone(source), "builtin");
+  const newOne = newItemKey(item.label, { ...c, items: [...c.items, ...(saved?.items ?? [])] }, prefix);
+  const label = c.items.some((i) => i.label === item.label) ? `${item.label.slice(0, 53)} (copy)` : item.label;
+  const group = c.groups.find((g) => g.key === item.group)?.key ?? c.groups[0].key;
+  const limits = [...c.limits];
+  for (const l of from.limits.filter((l) => l.keys.length === 1 && l.keys[0] === key)) {
+    limits.push({ ...structuredClone(l), id: newKey(l.id, limits.map((x) => x.id)), label, keys: [newOne], counts: "uses" });
+  }
+  const copy: CatalogItem = { ...item, key: newOne, label, group, price: 0, holding: "site", refundable: false, enabled: true, archived: false, order: last(c) };
+  return { catalog: { ...c, items: [...c.items, copy], limits }, key: newOne };
+}
+
 /** Takes an added item out altogether, with its place in the limits (a limit left with no item goes too). Saving keeps one somebody
  *  bought, as deleted (catalogDoc/db.ts). A built-in item stays. */
-export function removeItem(c: Catalog, key: string): Catalog {
-  if (!isSiteKey(key)) return c;
+export function removeItem(c: Catalog, key: string, prefix = SITE_PREFIX): Catalog {
+  if (!key.startsWith(prefix)) return c;
   const limits = c.limits.flatMap((l) => {
     if (!l.keys.includes(key)) return [l];
     const keys = l.keys.filter((k) => k !== key);
@@ -98,17 +118,17 @@ export function removeItem(c: Catalog, key: string): Catalog {
  * The built-in store again. Added items that were saved are deleted rather than dropped (members may hold them), with the limits they
  * had; ones never saved just go.
  */
-export function resetToBuiltIn(current: Catalog, saved: Catalog | null): Catalog {
+export function resetToBuiltIn(current: Catalog, saved: Catalog | null, base: Catalog = DEFAULT_CATALOG, prefix = SITE_PREFIX): Catalog {
   const was = new Set((saved?.items ?? current.items).map((i) => i.key));
-  const mine = current.items.filter((i) => isSiteKey(i.key) && was.has(i.key));
-  if (!mine.length) return DEFAULT_CATALOG;
-  const keys = new Set(mine.map((i) => i.key)), groups = new Set(DEFAULT_CATALOG.groups.map((g) => g.key));
-  let order = Math.max(0, ...DEFAULT_CATALOG.items.map((i) => i.order));
-  const items = mine.map((i) => ({ ...i, archived: true, group: groups.has(i.group) ? i.group : DEFAULT_CATALOG.groups[0].key, order: ++order }));
+  const mine = current.items.filter((i) => i.key.startsWith(prefix) && was.has(i.key));
+  if (!mine.length) return base;
+  const keys = new Set(mine.map((i) => i.key)), groups = new Set(base.groups.map((g) => g.key));
+  let order = Math.max(0, ...base.items.map((i) => i.order));
+  const items = mine.map((i) => ({ ...i, archived: true, group: groups.has(i.group) ? i.group : base.groups[0].key, order: ++order }));
   const kept = (l: CatalogLimit | undefined) => (l?.keys ?? []).filter((k) => keys.has(k));
-  const builtIn = DEFAULT_CATALOG.limits.map((l) => ({ ...l, keys: [...l.keys, ...kept(current.limits.find((x) => x.id === l.id))] }));
-  const added = current.limits.flatMap((l) => (DEFAULT_CATALOG.limits.some((x) => x.id === l.id) || !kept(l).length ? [] : [{ ...l, keys: kept(l) }]));
-  return { ...DEFAULT_CATALOG, items: [...DEFAULT_CATALOG.items, ...items], limits: [...builtIn, ...added] };
+  const builtIn = base.limits.map((l) => ({ ...l, keys: [...l.keys, ...kept(current.limits.find((x) => x.id === l.id))] }));
+  const added = current.limits.flatMap((l) => (base.limits.some((x) => x.id === l.id) || !kept(l).length ? [] : [{ ...l, keys: kept(l) }]));
+  return { ...base, items: [...base.items, ...items], limits: [...builtIn, ...added] };
 }
 
 // ---------- what an item does ----------
@@ -147,20 +167,21 @@ export const RATING_OPTIONS = Object.keys(RATING_NAMES).sort().map((code) => ({ 
 
 // ---------- limits ----------
 
-export function limitLine(l: CatalogLimit): string {
+/** `counts`: say what it counts too (only where items are bought). */
+export function limitLine(l: CatalogLimit, counts = true): string {
   const n = l.limit === "season" ? "the season\u2019s number" : Array.isArray(l.limit) ? `${l.limit.map(num).join(", ")} by season` : num(l.limit);
   const per = l.scope === "season" ? "a season" : l.scope === "cycle" ? "a Madden cycle" : "ever";
-  return `${n} ${per}, counts ${l.counts === "both" ? "owned at once" : l.counts}`;
+  return counts ? `${n} ${per}, counts ${l.counts === "both" ? "owned at once" : l.counts}` : `${n} ${per}`;
 }
 
 // ---------- groups ----------
 
 /** Removes a group that no listed item is in (deleted items left in it move to another group), or says why not. */
-export function deleteGroup(c: Catalog, key: string): { catalog: Catalog } | { error: string } {
+export function deleteGroup(c: Catalog, key: string, name = "store"): { catalog: Catalog } | { error: string } {
   const label = c.groups.find((g) => g.key === key)?.label || "This group";
   const rest = c.groups.filter((g) => g.key !== key);
   if (inGroup(c, key).length) return { error: `${label} still has items in it. Move them to another group or delete them first.` };
-  if (!rest.length) return { error: "The store needs at least one group." };
+  if (!rest.length) return { error: `The ${name} needs at least one group.` };
   return { catalog: { ...c, groups: rest, items: c.items.map((i) => (i.group === key ? { ...i, group: rest[0].key } : i)) } };
 }
 

@@ -92,8 +92,11 @@ function riseOf(itemKey: string, details: UseDetails, playerId: string, catalog:
 const ceilingOf = (effect: ItemEffect | undefined, cap: number): number => (effect?.kind === "points" && effect.seasonCap ? cap : MAX_RATING);
 /** The weight a use should have added. Checked for a Special Bulk, and for a fixed boost that says so (the store's Bulking Diet doesn't). */
 function weightRise(itemKey: string, details: UseDetails, catalog: Catalog): number {
-  if (itemKey === MINI_OR_BULK_KEY) return SPECIAL_BULK.weight * (details.units?.bulk ?? 0);
-  const effect = effectOfUse(itemKey, details, catalog);
+  const effect = effectOfUse(itemKey, details, catalog), units = details.units;
+  if (units) {
+    if (effect?.kind === "fixed") return effect.choices.reduce((n, c) => n + (c.checkWeight ? (c.weight ?? 0) * (units[c.key as keyof typeof units] ?? 0) : 0), 0);
+    return itemKey === MINI_OR_BULK_KEY ? SPECIAL_BULK.weight * units.bulk : 0;
+  }
   const choice = effect?.kind === "fixed" ? chosen(effect, details.choice) : undefined;
   return choice?.checkWeight ? choice.weight ?? 0 : 0;
 }
@@ -130,7 +133,7 @@ function standing(earlier: readonly EarlierUse[], playerId: string, own: number,
 
 /**
  * Compares what the use should have done with the players now. `before`: the snapshot (null: none). `cap`: the OTA rating cap of the season the use was
- * made in (99 for a redeemed item whose event had rating caps off). `earlier`: redeemed items only, the uses it stacks on (earlierRedeemed). `now`: each player of the use by id as the latest sync has him, or null when he is gone or missing.
+ * made in (99 for a redeemed item used with no season calendar). `earlier`: redeemed items only, the uses it stacks on (earlierRedeemed). `now`: each player of the use by id as the latest sync has him, or null when he is gone or missing.
  */
 export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot | null, cap: number, now: Record<string, PlayerSnap | null>, earlier: readonly EarlierUse[] = [], catalog: Catalog = DEFAULT_CATALOG): Verdict {
   if (!isCheckable(itemKey, catalog, details)) return { state: "cant_check", why: "This item can't be checked automatically (it isn't in the synced data)." };

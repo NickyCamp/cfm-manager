@@ -192,13 +192,13 @@ test("if the site's records of what is held can't be read, custom items stop and
   assert.ok(used.ok, used.ok ? "" : used.error);
 
   // the page: the built-in rows stay buyable
-  const rows = catalogFor({ held: [], items: ub.items, invOk: true, purchases: [], usesList: [], balance: 100_000, buyReady: true, grantsOk: true, needsAccess: false, blocked: false, starts: STARTS, now: NOW, catalog: CATALOG, catalogOk: true, siteReady: false });
+  const rows = catalogFor({ held: [], items: ub.items, invOk: true, purchases: [], usesList: [], balance: 100_000, buyReady: true, needsAccess: false, blocked: false, starts: STARTS, now: NOW, catalog: CATALOG, catalogOk: true, siteReady: false });
   assert.equal(rows.find((r) => r.key === "ota")!.blocked, undefined);
   assert.equal(rows.find((r) => r.key === "c_camp")!.blocked, "Not available right now");
 });
 
 test("custom items are listed for sale without UnbelievaBoat's store or inventory", () => {
-  const base = { held: [], items: null, invOk: false, purchases: [], usesList: [], buyReady: false, grantsOk: true, needsAccess: true, blocked: false, starts: STARTS, now: NOW, catalog: CATALOG, catalogOk: true, siteReady: true };
+  const base = { held: [], items: null, invOk: false, purchases: [], usesList: [], buyReady: false, needsAccess: true, blocked: false, starts: STARTS, now: NOW, catalog: CATALOG, catalogOk: true, siteReady: true };
   const rows = catalogFor({ ...base, balance: 100_000 });
   assert.equal(rows.find((r) => r.key === "c_camp")!.blocked, undefined);
   assert.ok(rows.find((r) => r.key === "ota")!.blocked);

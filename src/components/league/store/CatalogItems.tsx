@@ -1,11 +1,13 @@
 "use client";
-// The Store tab's items: a list by group (on sale, order, delete and restore) and each item's editor, with what it does by kind.
+// The catalog editor's items (the Store tab's, and the Redemption items tab's): a list by group (on sale, order, delete and restore) and
+// each item's editor, with what it does by kind.
 import { useRef, useState } from "react";
 import { OL_POSITIONS, POSITIONS, TOP_DEV, DEV_STEPS } from "@/lib/store/catalogDoc/codes";
-import { isSiteKey, orderedItems, SITE_PREFIX } from "@/lib/store/catalogDoc/lookup";
+import { orderedItems } from "@/lib/store/catalogDoc/lookup";
 import { CHOICE_KEY_MAX, ITEM_KEY_MAX, PLAYERS_MAX } from "@/lib/store/catalogDoc/parse";
 import type { Catalog, CatalogItem, DevEffect, EffectKind, FixedChoice, FixedEffect, ItemEffect, PointsEffect } from "@/lib/store/catalogDoc/types";
 import { Check, Errors, errorsOf, Field, NumberInput, Picks } from "./CatalogFields";
+import type { CatalogKind } from "./catalogKind";
 import { addItem, changeItem, DEV_STEP_NAMES, effectLine, effectOfKind, inGroup, KIND_NAMES, moveItem, keyTaken, newItemKey, RATING_OPTIONS, regroup, removeItem, restoreItem, without, type NewItem, type Problem } from "./catalogEdit";
 
 export type Change = (next: (c: Catalog) => Catalog) => void;
@@ -13,28 +15,30 @@ export type Change = (next: (c: Catalog) => Catalog) => void;
 const POSITION_OPTIONS = POSITIONS.map((p) => ({ value: p, label: p }));
 const tickets = (n: number) => (Number.isFinite(n) ? `${n.toLocaleString("en-US")} Tickets` : "no price");
 
-export function CatalogItems({ catalog, saved, change, open, toggle, problems, said, say }: {
-  catalog: Catalog; /** As saved: going back to an item's old kind brings its settings back. */ saved: Catalog | null; change: Change;
+export function CatalogItems({ kind, catalog, saved, change, open, toggle, problems, said, say }: {
+  kind: CatalogKind; catalog: Catalog; /** As saved: going back to an item's old kind brings its settings back. */ saved: Catalog | null; change: Change;
   open: Set<string>; toggle: (id: string) => void; problems: Record<string, Problem[]>; said: string; say: (text: string) => void;
 }) {
   const deleted = orderedItems(catalog).filter((i) => i.archived);
   const drop = (item: CatalogItem, ask: string) => {
     if (!confirm(ask)) return;
-    change((c) => removeItem(c, item.key));
+    change((c) => removeItem(c, item.key, kind.prefix));
     say(`${item.label || "The item"} removed.`);
   };
+  const own = (key: string) => key.startsWith(kind.prefix);
   const remove = (item: CatalogItem) => {
     // one added and never saved can't have been bought: it just goes
-    if (isSiteKey(item.key) && !saved?.items.some((i) => i.key === item.key)) return drop(item, `Remove ${item.label || "this item"}? It hasn't been saved yet.`);
-    if (!confirm(`Delete ${item.label || "this item"}? It stops being sold and listed. Members who hold one can still use it. You can restore it under Deleted.`)) return;
+    if (own(item.key) && !saved?.items.some((i) => i.key === item.key)) return drop(item, `Remove ${item.label || "this item"}? It hasn't been saved yet.`);
+    if (!confirm(`Delete ${item.label || "this item"}? ${kind.sold ? "It stops being sold and listed." : "It can't be added to new events."} Members who hold one can still use it. You can restore it under Deleted.`)) return;
     change((c) => changeItem(c, item.key, { archived: true }));
     say(`${item.label} deleted. It's under Deleted until you restore it.`);
   };
 
   return (
-    <section className="panel cat-panel" aria-labelledby="cat-items">
-      <h3 id="cat-items">Items</h3>
-      <p className="muted small">What the store sells. An item turned off isn&apos;t sold; members who hold one can still use it.</p>
+    <section className="panel cat-panel" aria-labelledby={`${kind.id}cat-items`}>
+      <h3 id={`${kind.id}cat-items`}>Items</h3>
+      <p className="muted small">{kind.sold ? "What the store sells. An item turned off isn't sold; members who hold one can still use it."
+        : "What a redemption event can grant. One that isn't offered can't be added to an event; members who hold one can still use it."}</p>
       <p className="muted small" role="status">{said}</p>
       {catalog.groups.map((g) => {
         const items = inGroup(catalog, g.key);
@@ -46,15 +50,15 @@ export function CatalogItems({ catalog, saved, change, open, toggle, problems, s
                 {items.map((item, n) => {
                   const shown = open.has(item.key), bad = problems[item.key];
                   return (
-                    <li key={item.key} id={`cat-item-${item.key}`} className={bad ? "cat-entry cat-bad" : "cat-entry"}>
+                    <li key={item.key} id={`${kind.id}cat-item-${item.key}`} className={bad ? "cat-entry cat-bad" : "cat-entry"}>
                       <div className="cat-row">
                         <div className="cat-main">
-                          <p className="cat-name"><strong>{item.label || "No name"}</strong> <span className="cat-price">{tickets(item.price)}</span>{!item.enabled && <span className="cat-off">Off</span>}{isSiteKey(item.key) && <span className="cat-added">Added by you</span>}</p>
+                          <p className="cat-name"><strong>{item.label || "No name"}</strong> {kind.sold && <span className="cat-price">{tickets(item.price)}</span>}{!item.enabled && <span className="cat-off">{kind.sold ? "Off" : "Not offered"}</span>}{own(item.key) && <span className="cat-added">Added by you</span>}</p>
                           {item.description && <p className="small">{item.description}</p>}
                           <p className="muted small">{effectLine(item.effect)}</p>
                         </div>
                         <div className="cat-tools">
-                          <Check label={<>On sale<span className="sr-only">: {item.label}</span></>} checked={item.enabled} onChange={(enabled) => change((c) => changeItem(c, item.key, { enabled }))} />
+                          <Check label={<>{kind.sold ? "On sale" : "Offered"}<span className="sr-only">: {item.label}</span></>} checked={item.enabled} onChange={(enabled) => change((c) => changeItem(c, item.key, { enabled }))} />
                           <button type="button" className="btn btn-quiet cat-icon" aria-label={`Move ${item.label} up`} title="Move up" aria-disabled={n === 0} onClick={() => change((c) => moveItem(c, item.key, -1))}>↑</button>
                           <button type="button" className="btn btn-quiet cat-icon" aria-label={`Move ${item.label} down`} title="Move down" aria-disabled={n === items.length - 1} onClick={() => change((c) => moveItem(c, item.key, 1))}>↓</button>
                           <button type="button" className="btn btn-quiet" aria-expanded={shown} aria-label={`${shown ? "Close" : "Edit"} ${item.label}`} onClick={() => toggle(item.key)}>{shown ? "Close" : "Edit"}</button>
@@ -62,7 +66,7 @@ export function CatalogItems({ catalog, saved, change, open, toggle, problems, s
                         </div>
                       </div>
                       {bad && !shown && <Errors errors={bad.map((p) => p.text)} />}
-                      {shown && <ItemEditor item={item} catalog={catalog} saved={saved?.items.find((i) => i.key === item.key)} change={change} problems={bad} />}
+                      {shown && <ItemEditor kind={kind} item={item} catalog={catalog} saved={saved?.items.find((i) => i.key === item.key)} change={change} problems={bad} />}
                     </li>
                   );
                 })}
@@ -72,11 +76,11 @@ export function CatalogItems({ catalog, saved, change, open, toggle, problems, s
         );
       })}
 
-      <AddItem catalog={catalog} saved={saved} add={(n) => {
+      <AddItem kind={kind} catalog={catalog} saved={saved} add={(n) => {
         change((c) => addItem(c, n));
         if (!open.has(n.key)) toggle(n.key);
         say(`${n.label.trim()} added. Set up what it does below, then Save.`);
-        requestAnimationFrame(() => document.getElementById(`cat-item-${n.key}`)?.scrollIntoView({ block: "start" }));
+        requestAnimationFrame(() => document.getElementById(`${kind.id}cat-item-${n.key}`)?.scrollIntoView({ block: "start" }));
       }} />
 
       {deleted.length > 0 && (
@@ -86,10 +90,10 @@ export function CatalogItems({ catalog, saved, change, open, toggle, problems, s
             {deleted.map((item) => (
               <li key={item.key} className={problems[item.key] ? "cat-entry cat-bad" : "cat-entry"}>
                 <div className="cat-row">
-                  <div className="cat-main"><p className="cat-name"><strong>{item.label}</strong> <span className="cat-price">{tickets(item.price)}</span></p></div>
+                  <div className="cat-main"><p className="cat-name"><strong>{item.label}</strong> {kind.sold && <span className="cat-price">{tickets(item.price)}</span>}</p></div>
                   <div className="cat-tools">
                     <button type="button" className="btn btn-quiet" aria-label={`Restore ${item.label}`} onClick={() => { change((c) => restoreItem(c, item.key)); say(`${item.label} restored.`); }}>Restore</button>
-                    {isSiteKey(item.key) && <button type="button" className="btn btn-quiet" aria-label={`Remove ${item.label} for good`} onClick={() => drop(item, `Remove ${item.label} for good? One somebody has bought stays under Deleted.`)}>Remove</button>}
+                    {own(item.key) && (kind.sold || !saved?.items.some((i) => i.key === item.key)) && <button type="button" className="btn btn-quiet" aria-label={`Remove ${item.label} for good`} onClick={() => drop(item, `Remove ${item.label} for good? ${kind.sold ? "One somebody has bought stays under Deleted." : "It hasn't been saved yet."}`)}>Remove</button>}
                   </div>
                 </div>
                 <Errors errors={(problems[item.key] || []).map((p) => p.text)} />
@@ -103,41 +107,42 @@ export function CatalogItems({ catalog, saved, change, open, toggle, problems, s
 }
 
 /** A new item's name, key, group, price and kind. The rest is set in its editor, which opens once it is added. */
-function AddItem({ catalog, saved, add }: { catalog: Catalog; saved: Catalog | null; add: (n: NewItem) => void }) {
-  const [form, setForm] = useState<{ label: string; /** The key after "c_" when typed by hand; null: made from the name. */ key: string | null; group: string; price: number; kind: EffectKind } | null>(null);
+function AddItem({ kind, catalog, saved, add }: { kind: CatalogKind; catalog: Catalog; saved: Catalog | null; add: (n: NewItem) => void }) {
+  const { prefix, sold } = kind;
+  const [form, setForm] = useState<{ label: string; /** The key after the prefix when typed by hand; null: made from the name. */ key: string | null; group: string; price: number; kind: EffectKind } | null>(null);
   const [tried, setTried] = useState(false);
   if (!form) {
-    return <p><button type="button" className="btn btn-quiet" onClick={() => { setForm({ label: "", key: null, group: catalog.groups[0]?.key ?? "", price: 1_000, kind: "manual" }); setTried(false); }}>Add item</button></p>;
+    return <p><button type="button" className="btn btn-quiet" onClick={() => { setForm({ label: "", key: null, group: catalog.groups[0]?.key ?? "", price: sold ? 1_000 : 0, kind: "manual" }); setTried(false); }}>Add item</button></p>;
   }
   const set = (patch: Partial<NonNullable<typeof form>>) => setForm({ ...form, ...patch });
   // the suggested key skips the saved ones too, removed from the draft or not
   const used = { ...catalog, items: [...catalog.items, ...(saved?.items ?? [])] };
-  const key = form.key === null ? (form.label.trim() ? newItemKey(form.label, used) : SITE_PREFIX) : SITE_PREFIX + form.key;
+  const key = form.key === null ? (form.label.trim() ? newItemKey(form.label, used, prefix) : prefix) : prefix + form.key;
   const taken = keyTaken(key, catalog, saved);
   const group = catalog.groups.some((g) => g.key === form.group) ? form.group : catalog.groups[0]?.key ?? "";
   const errors = {
     label: form.label.trim() ? [] : ["Give it a name."],
-    key: key === SITE_PREFIX ? ["Give it a key."] : taken ? [taken] : [],
+    key: key === prefix ? ["Give it a key."] : taken ? [taken] : [],
     price: Number.isInteger(form.price) && form.price >= 0 ? [] : ["The price is a whole number of Tickets."],
   };
   const show = (e: string[]) => (tried ? e : []);
   return (
-    <form className="cat-new" aria-labelledby="cat-new-h" noValidate onSubmit={(e) => {
+    <form className="cat-new" aria-labelledby={`${kind.id}cat-new-h`} noValidate onSubmit={(e) => {
       e.preventDefault();
       if (errors.label.length || errors.key.length || errors.price.length) { setTried(true); return; }
       add({ key, label: form.label, group, price: form.price, kind: form.kind });
       setForm(null);
     }}>
-      <h4 id="cat-new-h">New item</h4>
-      <p className="muted small">Members buy it with Tickets here or with /store buy. It is held on this site, not in UnbelievaBoat.</p>
+      <h4 id={`${kind.id}cat-new-h`}>New item</h4>
+      <p className="muted small">{sold ? "Members buy it with Tickets here or with /store buy. It is held on this site, not in UnbelievaBoat." : "Once saved, a redemption event can grant it."}</p>
       <div className="cat-edit">
         <Field label="Name" errors={show(errors.label)}>{(a) => <input type="text" {...a} autoFocus maxLength={60} value={form.label} onChange={(e) => set({ label: e.target.value })} />}</Field>
-        <Field label="Item key" errors={show(errors.key)} hint={`Starts with ${SITE_PREFIX}, at most ${ITEM_KEY_MAX} characters. It can't change later: records use it.`}>
+        <Field label="Item key" errors={show(errors.key)} hint={`Starts with ${prefix}, at most ${ITEM_KEY_MAX} characters. It can't change later: records use it.`}>
           {(a) => (
             <span className="cat-key">
-              <code aria-hidden="true">{SITE_PREFIX}</code>
-              <input type="text" {...a} maxLength={ITEM_KEY_MAX - SITE_PREFIX.length} autoCapitalize="none" autoCorrect="off" spellCheck={false}
-                value={key.slice(SITE_PREFIX.length)} onChange={(e) => set({ key: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "") })} />
+              <code aria-hidden="true">{prefix}</code>
+              <input type="text" {...a} maxLength={ITEM_KEY_MAX - prefix.length} autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                value={key.slice(prefix.length)} onChange={(e) => set({ key: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "") })} />
             </span>
           )}
         </Field>
@@ -146,7 +151,7 @@ function AddItem({ catalog, saved, add }: { catalog: Catalog; saved: Catalog | n
             {catalog.groups.map((g) => <option key={g.key} value={g.key}>{g.label || "Unnamed group"}</option>)}
           </select>
         )}</Field>
-        <Field label="Price (Tickets)" errors={show(errors.price)}>{(a) => <NumberInput {...a} min={0} value={form.price} onChange={(price) => set({ price })} />}</Field>
+        {sold && <Field label="Price (Tickets)" errors={show(errors.price)}>{(a) => <NumberInput {...a} min={0} value={form.price} onChange={(price) => set({ price })} />}</Field>}
         <Field label="What it does" wide>{(a) => (
           <select {...a} value={form.kind} onChange={(e) => set({ kind: e.target.value as EffectKind })}>
             {(Object.keys(KIND_NAMES) as EffectKind[]).map((k) => <option key={k} value={k}>{KIND_NAMES[k]}</option>)}
@@ -161,24 +166,27 @@ function AddItem({ catalog, saved, add }: { catalog: Catalog; saved: Catalog | n
   );
 }
 
-function ItemEditor({ item, catalog, saved, change, problems }: { item: CatalogItem; catalog: Catalog; saved?: CatalogItem; change: Change; problems?: Problem[] }) {
+function ItemEditor({ kind, item, catalog, saved, change, problems }: { kind: CatalogKind; item: CatalogItem; catalog: Catalog; saved?: CatalogItem; change: Change; problems?: Problem[] }) {
   const set = (patch: Partial<CatalogItem>) => change((c) => changeItem(c, item.key, patch));
   const setEffect = (effect: ItemEffect) => set({ effect });
   // what was set up under each kind, so switching to another and back loses nothing
   const had = useRef<Partial<Record<EffectKind, ItemEffect>>>({});
-  const setKind = (kind: EffectKind) => {
+  const setKind = (next: EffectKind) => {
     had.current[item.effect.kind] = item.effect;
-    setEffect(had.current[kind] ?? effectOfKind(kind, item, saved?.effect));
+    setEffect(had.current[next] ?? effectOfKind(next, item, saved?.effect));
   };
+  const kept = kind.keepsShape(item.key);
   const err = (field: string) => errorsOf(problems, field);
   return (
     <div className="cat-edit">
       <Errors errors={err("")} />
       <Field label="Name" errors={err("label")}>{(a) => <input type="text" {...a} maxLength={60} value={item.label} onChange={(e) => set({ label: e.target.value })} />}</Field>
-      <Field label="Price (Tickets)" errors={err("price")}
-        hint={item.holding === "ub" ? "UnbelievaBoat's own store has its own price for this item: change it there too." : undefined}>
-        {(a) => <NumberInput {...a} min={0} value={item.price} onChange={(price) => set({ price })} />}
-      </Field>
+      {kind.sold && (
+        <Field label="Price (Tickets)" errors={err("price")}
+          hint={item.holding === "ub" ? "UnbelievaBoat's own store has its own price for this item: change it there too." : undefined}>
+          {(a) => <NumberInput {...a} min={0} value={item.price} onChange={(price) => set({ price })} />}
+        </Field>
+      )}
       <Field label="Group">{(a) => (
         <select {...a} value={item.group} onChange={(e) => change((c) => regroup(c, item.key, e.target.value))}>
           {catalog.groups.map((g) => <option key={g.key} value={g.key}>{g.label || "Unnamed group"}</option>)}
@@ -187,15 +195,15 @@ function ItemEditor({ item, catalog, saved, change, problems }: { item: CatalogI
       <Field label="Description (optional)" wide errors={err("description")}>
         {(a) => <input type="text" {...a} maxLength={300} value={item.description ?? ""} onChange={(e) => set({ description: e.target.value })} />}
       </Field>
-      <div className="cat-wide"><Check label="Members can refund it for its Tickets" checked={item.refundable} onChange={(refundable) => set({ refundable })} /></div>
+      {kind.sold && <div className="cat-wide"><Check label="Members can refund it for its Tickets" checked={item.refundable} onChange={(refundable) => set({ refundable })} /></div>}
 
-      <Field label="What it does" wide hint="Changing this doesn't change earlier uses: they keep their old effect.">{(a) => (
+      {!kept && <Field label="What it does" wide hint="Changing this doesn't change earlier uses: they keep their old effect.">{(a) => (
         <select {...a} value={item.effect.kind} onChange={(e) => setKind(e.target.value as EffectKind)}>
           {(Object.keys(KIND_NAMES) as EffectKind[]).map((k) => <option key={k} value={k}>{KIND_NAMES[k]}</option>)}
         </select>
-      )}</Field>
+      )}</Field>}
       {item.effect.kind === "points" && <Points effect={item.effect} catalog={catalog} set={setEffect} err={err} />}
-      {item.effect.kind === "fixed" && <Fixed effect={item.effect} set={setEffect} errors={err("choices")} />}
+      {item.effect.kind === "fixed" && <Fixed effect={item.effect} set={setEffect} errors={err("choices")} kept={kept} />}
       {item.effect.kind === "dev" && <Dev effect={item.effect} set={setEffect} err={err} />}
       {item.effect.kind === "manual" && (() => {
         const e = item.effect;
@@ -207,7 +215,7 @@ function ItemEditor({ item, catalog, saved, change, problems }: { item: CatalogI
           </>
         );
       })()}
-      <p className="muted small cat-wide">Item key <code>{item.key}</code> ({ITEM_KEY_MAX} characters at most; it can&apos;t change, records use it).{isSiteKey(item.key) ? " Held on this site, not in UnbelievaBoat." : ""}</p>
+      <p className="muted small cat-wide">Item key <code>{item.key}</code> ({ITEM_KEY_MAX} characters at most; it can&apos;t change, records use it).{kind.sold && item.key.startsWith(kind.prefix) ? " Held on this site, not in UnbelievaBoat." : ""}</p>
     </div>
   );
 }
@@ -267,21 +275,22 @@ function Dev({ effect: e, set, err }: { effect: DevEffect; set: (e: ItemEffect) 
   );
 }
 
-function Fixed({ effect: e, set, errors }: { effect: FixedEffect; set: (e: ItemEffect) => void; errors: string[] }) {
+/** `kept`: its choices stay as they are; only what each gives can change. */
+function Fixed({ effect: e, set, errors, kept }: { effect: FixedEffect; set: (e: ItemEffect) => void; errors: string[]; kept: boolean }) {
   const choices = (next: FixedChoice[]) => set({ ...e, choices: next });
   const at = (i: number, c: FixedChoice) => choices(e.choices.map((x, j) => (j === i ? c : x)));
   const freeKey = () => { let n = e.choices.length + 1; while (e.choices.some((c) => c.key === `choice_${n}`)) n++; return `choice_${n}`; };
   return (
     <div className="cat-wide">
       <Errors errors={errors} />
-      {e.choices.length > 1 && <p className="hint small">The member picks one of these when using it.</p>}
-      {e.choices.map((c, i) => <Choice key={i} n={i + 1} choice={c} set={(next) => at(i, next)} remove={e.choices.length > 1 ? () => choices(e.choices.filter((_, j) => j !== i)) : undefined} />)}
-      {e.choices.length < 10 && <button type="button" className="btn btn-quiet" onClick={() => choices([...e.choices, { key: freeKey(), label: "", add: {} }])}>Add choice</button>}
+      {e.choices.length > 1 && <p className="hint small">{kept ? "The member says how many of each when using it." : "The member picks one of these when using it."}</p>}
+      {e.choices.map((c, i) => <Choice key={i} n={i + 1} choice={c} set={(next) => at(i, next)} kept={kept} remove={!kept && e.choices.length > 1 ? () => choices(e.choices.filter((_, j) => j !== i)) : undefined} />)}
+      {!kept && e.choices.length < 10 && <button type="button" className="btn btn-quiet" onClick={() => choices([...e.choices, { key: freeKey(), label: "", add: {} }])}>Add choice</button>}
     </div>
   );
 }
 
-function Choice({ n, choice: c, set, remove }: { n: number; choice: FixedChoice; set: (c: FixedChoice) => void; remove?: () => void }) {
+function Choice({ n, choice: c, set, remove, kept }: { n: number; choice: FixedChoice; set: (c: FixedChoice) => void; remove?: () => void; kept: boolean }) {
   const rows = Object.entries(c.add);
   // rebuilt row by row, so a rating changed in place keeps its place
   const setAdd = (next: [string, number][]) => set({ ...c, add: Object.fromEntries(next) });
@@ -293,9 +302,11 @@ function Choice({ n, choice: c, set, remove }: { n: number; choice: FixedChoice;
       <legend>Choice {n}</legend>
       <div className="cat-edit">
         <Field label="Name">{(a) => <input type="text" {...a} maxLength={100} value={c.label} onChange={(x) => set({ ...c, label: x.target.value })} />}</Field>
-        <Field label="Key" hint={`Up to ${CHOICE_KEY_MAX}: a-z, 0-9 and _. Uses record it, so leave it once someone has picked it.`}>
-          {(a) => <input type="text" {...a} maxLength={CHOICE_KEY_MAX} autoCapitalize="none" autoCorrect="off" value={c.key} onChange={(x) => set({ ...c, key: x.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "") })} />}
-        </Field>
+        {!kept && (
+          <Field label="Key" hint={`Up to ${CHOICE_KEY_MAX}: a-z, 0-9 and _. Uses record it, so leave it once someone has picked it.`}>
+            {(a) => <input type="text" {...a} maxLength={CHOICE_KEY_MAX} autoCapitalize="none" autoCorrect="off" value={c.key} onChange={(x) => set({ ...c, key: x.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "") })} />}
+          </Field>
+        )}
         <div className="cat-wide">
           {rows.map(([code, amount], i) => (
             // by place, not by rating: the row must stay the same element when its rating changes, or the select loses focus

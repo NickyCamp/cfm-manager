@@ -14,8 +14,6 @@ export type RedemptionEvent = {
   closesAt: string;
   /** Unused items expire then; null: never. */
   useBy: string | null;
-  countLimits: boolean;
-  applyRatingCaps: boolean;
   /** null: a draft, which members never see. */
   publishedAt: string | null;
   options: RedemptionOption[];
@@ -44,8 +42,6 @@ export type EventInput = {
   opensAt: string;
   closesAt: string;
   useBy: string | null;
-  countLimits: boolean;
-  applyRatingCaps: boolean;
   options: OptionInput[];
 };
 

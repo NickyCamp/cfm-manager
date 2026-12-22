@@ -2,12 +2,12 @@
 // difference: nothing lives in UnbelievaBoat, so Cancel is a single conditional update that gives the item back to the member (holdings
 // are derived from the uses that aren't cancelled). Pure of I/O.
 import { isRequestId } from "@/lib/store/actions";
-import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
 import { byKey } from "@/lib/store/catalogDoc/lookup";
 import { effectOfUse } from "@/lib/store/eligibility";
 import { cleanReason, notActionable, type ApplyDeps, type QueueDb, type QueueFail, type QueueOk } from "@/lib/store/queue";
 import { devWords, viewOf, type QueueRow, type QueueView, type ViewOpts } from "@/lib/store/queueText";
-import { MINI_OR_BULK_KEY, unitsText } from "./specials";
+import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
+import { unitsText } from "./specials";
 import { GRANT_PREFIX } from "./use";
 
 export type GrantQueueDb = Pick<QueueDb, "get" | "markApplied"> & {
@@ -41,14 +41,16 @@ export async function cancelGrantUse(deps: GrantQueueDeps, req: { requestId: str
 
 /** One row as the admin page and the member's "Your uses" list show it: the store's view, with what only a redeemed item has. */
 export function grantViewOf(row: QueueRow, o: ViewOpts = {}): QueueView {
-  const v = viewOf(row, o);
-  const catalog = o.catalog ?? DEFAULT_CATALOG;
-  const effect = effectOfUse(row.itemKey, row.details, catalog), rule = effect?.kind === "dev" ? effect : null, store = byKey(catalog, row.itemKey)?.label;
-  // the name the event gave it, with the store item it resolved to when that says more ("Dev Increase (S->SS)")
-  const item = store && store !== row.rawName ? `${row.rawName} (${store})` : row.rawName;
-  const units = row.itemKey === MINI_OR_BULK_KEY ? row.details.units : undefined;
+  const catalog = o.catalog ?? DEFAULT_REDEMPTION_CATALOG;
+  const v = viewOf(row, { ...o, catalog });
+  const effect = effectOfUse(row.itemKey, row.details, catalog), rule = effect?.kind === "dev" ? effect : null, known = byKey(catalog, row.itemKey)?.label;
+  // the name the event gave it, with the item it resolved to when that says more ("Dev Increase (S->SS)")
+  const item = known && known !== row.rawName ? `${row.rawName} (${known})` : row.rawName;
+  const units = row.details.units;
+  // a custom grant's text is already the item's name
+  const named = effect?.kind === "manual" && effect.text === row.rawName;
   return {
     ...v, item,
-    players: v.players.map((p) => ({ ...p, todo: units ? unitsText(units) : rule ? `Dev: ${devWords(rule.from)}` : p.todo })),
+    players: v.players.map((p) => ({ ...p, todo: units ? unitsText(units, effect) : rule ? `Dev: ${devWords(rule.from)}` : named ? "" : p.todo })),
   };
 }

@@ -16,37 +16,36 @@ import { RedemptionsUnavailable } from "@/lib/redemptions/actions";
 import { isRequestId } from "@/lib/store/actions";
 import { noUnfurl } from "@/lib/store/announce";
 import { DEV_NAMES, effectOfUse, NOTE_MAX, type PendingUse, type PlayerInfo } from "@/lib/store/eligibility";
-import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
 import { andWords, attributesOf, choiceShort, chosen, fixedEffect, itemLabel, listedItems, pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import { CHOICE_KEY_MAX } from "@/lib/store/catalogDoc/parse";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { devWords } from "@/lib/store/queueText";
 import { formatRatings, parseRatings, RATINGS_EXAMPLE } from "@/lib/store/ratingsText";
-import type { StoredUse } from "@/lib/store/report";
 import { OTA_MAX_PLAYERS } from "@/lib/store/rules";
 import type { QueueRow } from "@/lib/store/queueText";
 import { checkGrantUse, grantKind, grantPlayers, type GrantCheck, type GrantKind } from "@/lib/redemptions/grantCheck";
 import { eventPhase, memberEvents, type HeldGrant } from "@/lib/redemptions/holdings";
 import { grantViewOf } from "@/lib/redemptions/queue";
-import { DEV_STEP_KEY, grantDescription, MINI_OR_BULK_KEY, unitsText } from "@/lib/redemptions/specials";
+import { DEFAULT_REDEMPTION_CATALOG, grantDescription } from "@/lib/redemptions/inventory";
+import { DEV_STEP_KEY, MINI_OR_BULK_KEY, unitsText } from "@/lib/redemptions/specials";
 import type { GrantUse, Redemption, RedemptionEvent, RedemptionOption } from "@/lib/redemptions/types";
 import type { ActionReply, MemberTeam, UseForm } from "@/lib/redemptions/site";
-import type { StoreState } from "@/lib/redemptions/use";
+import type { RedeemedUse } from "@/lib/redemptions/limitUses";
 
 export type RedeemMember = { leagueId: string; userId: string; discordId: string };
 /** The league's published events and this member's own picks and uses. */
 export type RedeemData = { events: RedemptionEvent[]; picks: Redemption[]; uses: GrantUse[] };
-export type UseContext = { store: StoreState; pending: PendingUse[]; applied: PendingUse[]; uses: StoredUse[] };
+export type UseContext = { starts: string[]; pending: PendingUse[]; applied: PendingUse[]; uses: RedeemedUse[] };
 
 /** What /redeem needs from the site (src/lib/redemptions/discordPort.ts). */
 export type RedeemPort = {
   who(slug: string, discordId: string): Promise<{ ok: true; who: RedeemMember } | { ok: false; error: string }>;
   data(who: RedeemMember): Promise<RedeemData>;
   team(slug: string, who: RedeemMember, withRatings: boolean): Promise<MemberTeam>;
-  /** The league's catalog (the built-in one when it can't be read: redeeming goes on). Left out (tests): the built-in one. */
+  /** The league's redemption inventory (the built-in one when it can't be read: redeeming goes on). Left out (tests): the built-in one. */
   catalog?(who: RedeemMember): Promise<Catalog>;
   /** What the check before Confirm needs besides the roster. */
-  useContext(slug: string, who: RedeemMember, countLimits: boolean): Promise<UseContext>;
+  useContext(slug: string, who: RedeemMember): Promise<UseContext>;
   /** The member's uses still waiting for an admin. */
   waiting(who: RedeemMember): Promise<{ eventId: string; row: QueueRow }[]>;
   pick(who: RedeemMember, eventId: string, optionId: string): Promise<ActionReply>;
@@ -59,8 +58,8 @@ export const realPort: RedeemPort = {
   who: async (slug, id) => (await real()).who(slug, id),
   data: async (who) => (await real()).data(who),
   team: async (slug, who, ratings) => (await real()).team(slug, who, ratings),
-  catalog: async (who) => (await (await real()).catalog?.(who)) ?? DEFAULT_CATALOG,
-  useContext: async (slug, who, counts) => (await real()).useContext(slug, who, counts),
+  catalog: async (who) => (await (await real()).catalog?.(who)) ?? DEFAULT_REDEMPTION_CATALOG,
+  useContext: async (slug, who) => (await real()).useContext(slug, who),
   waiting: async (who) => (await real()).waiting(who),
   pick: async (who, eventId, optionId) => (await real()).pick(who, eventId, optionId),
   use: async (slug, who, form, team) => (await real()).use(slug, who, form, team),
@@ -83,7 +82,7 @@ const defaultSlugFor = async (guildId: string | undefined) => {
 };
 export const realEnv = (base: string): RedeemEnv => ({ port: realPort, newId: () => randomUUID().replace(/-/g, ""), slugFor: defaultSlugFor, now: () => new Date(), base });
 
-const rulesOf = async (env: RedeemEnv, who: RedeemMember): Promise<Catalog> => (await env.port.catalog?.(who)) ?? DEFAULT_CATALOG;
+const rulesOf = async (env: RedeemEnv, who: RedeemMember): Promise<Catalog> => (await env.port.catalog?.(who)) ?? DEFAULT_REDEMPTION_CATALOG;
 /** The ratings a points item can raise. */
 const raisable = (catalog: Catalog, key: string): string[] | undefined => { const e = pointsEffect(catalog, key); return e ? attributesOf(e, catalog) : undefined; };
 
@@ -223,8 +222,10 @@ function notPickable(event: RedemptionEvent, data: RedeemData, now: Date): strin
   return phase === "open" ? null : phase === "upcoming" ? "Picking hasn't opened yet." : "Picking has closed.";
 }
 
-const itemLines = (o: RedemptionOption, explain = false) => o.items.map((i) => {
-  const what = explain && (i.grantKey === DEV_STEP_KEY || i.grantKey === MINI_OR_BULK_KEY) ? `: ${grantDescription(i.grantKey)}` : "";
+const itemLines = (o: RedemptionOption, catalog?: Catalog) => o.items.map((i) => {
+  // `catalog` given: the two redemption-only items also say what they do
+  const does = catalog && (i.grantKey === DEV_STEP_KEY || i.grantKey === MINI_OR_BULK_KEY) ? grantDescription(i.grantKey, catalog) : undefined;
+  const what = does ? `: ${does}` : "";
   return `• ${i.qty} × ${plain(i.label)}${what}`;
 });
 
@@ -268,13 +269,13 @@ const changeLine = (from: Record<string, number> | undefined, add: Record<string
   Object.entries(add).map(([code, n]) => { const now = from?.[code]; return `${code} ${typeof now === "number" ? `${now} → ${now + n}` : "?"} (+${n})`; }).join(", ");
 
 /** Exactly what Confirm will queue. */
-function summary(line: Line, check: Extract<GrantCheck, { ok: true }>, store: StoreState, team: string, catalog: Catalog): string {
+function summary(line: Line, check: Extract<GrantCheck, { ok: true }>, team: string, catalog: Catalog): string {
   const d = check.details, kind = grantKind(line.held.grantKey, catalog), effect = d.effect;
   const people = d.players.map((p) => `**${p.name}** (${p.position}, ${team})`).join(" and ");
   const what: string[] = [];
   if (kind === "ota") for (const p of d.players) what.push(`**${p.name}**: ${changeLine(d.from?.[p.id], d.add?.[p.id] ?? {})}`);
   else if (effect?.kind === "dev") what.push(`It will: Dev: ${devWords(effect.from)}.`);
-  else if (d.units) what.push(`It will: ${unitsText(d.units)}.`);
+  else if (d.units) what.push(`It will: ${unitsText(d.units, effect)}.`);
   else if (effect?.kind === "fixed") {
     const pick = chosen(effect, d.choice);
     if (pick) what.push(`It will: ${effect.choices.length > 1 ? pick.label : choiceShort(pick)}.`);
@@ -284,10 +285,6 @@ function summary(line: Line, check: Extract<GrantCheck, { ok: true }>, store: St
     `Use **${plain(line.held.label)}**${people ? ` on ${people}` : ""}?`,
     ...what,
     `From **${plain(event.title)}** (${plain(line.option)}): ${line.held.left - check.qty} of ${line.held.granted} would be left.`,
-    ...(store.on ? [
-      event.countLimits ? "This counts toward the store's season limits." : "This doesn't count toward the store's season limits.",
-      ...(kind === "ota" ? [event.applyRatingCaps ? "The season's rating caps apply." : "The season's rating caps don't apply."] : []),
-    ] : []),
     ...(line.held.useBy ? [`Your items from this event expire ${at(line.held.useBy)}.`] : []),
     `It's recorded for an admin, who applies it in Madden.${d.note ? "\nYour note is below." : ""}`,
   ].join("\n");
@@ -307,8 +304,8 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
   const ota = kind === "ota";
   const note = strOpt(opts, "note"), choice = strOpt(opts, "choice"), mini = numOpt(opts, "mini"), bulk = numOpt(opts, "bulk");
   if (note && kind !== "custom" && kind !== "custom_grant") return say(`${label} doesn't take a note. Run it again without \`note:\`.`);
-  if (choice && !((fixedEffect(catalog, held.grantKey)?.choices.length ?? 0) > 1)) {
-    const takers = listedItems(catalog).filter((i) => i.effect.kind === "fixed" && i.effect.choices.length > 1).map((i) => i.label);
+  if (choice && (kind === "mini_or_bulk" || !((fixedEffect(catalog, held.grantKey)?.choices.length ?? 0) > 1))) {
+    const takers = listedItems(catalog).filter((i) => i.key !== MINI_OR_BULK_KEY && i.effect.kind === "fixed" && i.effect.choices.length > 1).map((i) => i.label);
     return say(`${label} doesn't take a choice${takers.length ? ` (only the ${andWords(takers)} ${takers.length === 1 ? "does" : "do"})` : ""}. Run it again without \`choice:\`.`);
   }
   if (!ota && (strOpt(opts, "ratings") || strOpt(opts, "player2") || strOpt(opts, "ratings2"))) return say(`${label} doesn't take ratings (only OTAs do). Run it again without \`ratings:\`, \`player2:\` and \`ratings2:\`.`);
@@ -351,15 +348,14 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
   }
 
   // the checks the server makes under the lock on Confirm, read-only here, so an ineligible use is refused up front
-  const ctx = await env.port.useContext(slug, who, line.event.countLimits);
-  const counts = ctx.store.on && line.event.countLimits, capped = ctx.store.on && line.event.applyRatingCaps;
+  const ctx = await env.port.useContext(slug, who);
   const check = checkGrantUse(held.grantKey, held.label, held.left, form,
-    { roster: new Map(team.players.map((x) => [x.id, x] as const)), pending: ctx.pending, applied: ctx.applied, uses: ctx.uses, starts: ctx.store.starts, now: env.now(), counts, capped, catalog });
+    { roster: new Map(team.players.map((x) => [x.id, x] as const)), pending: ctx.pending, applied: ctx.applied, uses: ctx.uses, starts: ctx.starts, now: env.now(), catalog });
   if (!check.ok) return say(clip(`❌ ${check.errors.join(" ")}`, 1900));
 
   const rid = env.newId();
   return say(
-    summary(line, check, ctx.store, team.team.abbr, catalog),
+    summary(line, check, team.team.abbr, catalog),
     [row(button(3, "Confirm", `rdu|${who.discordId}|${rid}|${bare(held.optionItemId)}`), button(2, "Cancel", `rdx|${who.discordId}`))],
     [packForm(form, check.itemKey)],
   );
@@ -371,7 +367,7 @@ async function mine(slug: string, who: RedeemMember, data: RedeemData, env: Rede
   const now = env.now(), shown = eventsOf(data, now);
   if (!shown.length) return say("There's nothing to redeem right now, and you don't hold any items.");
   const waiting = shown.some((e) => e.mine) ? await env.port.waiting(who) : [];
-  const catalog = waiting.length ? await rulesOf(env, who) : DEFAULT_CATALOG;
+  const catalog = waiting.length ? await rulesOf(env, who) : DEFAULT_REDEMPTION_CATALOG;
   const lines: string[] = [];
   for (const e of shown) {
     if (lines.length) lines.push("");
@@ -439,7 +435,7 @@ export async function redeemAutocomplete(i: Interaction, slug: string, env: Rede
     }
     if (focused.name === "choice" && sub === "use") {
       const held = linesOf(box.data, now).find((l) => l.held.optionItemId === strOpt(opts, "item"))?.held;
-      const picks = held ? fixedEffect(await rulesOf(env, box.who), held.grantKey)?.choices ?? [] : [];
+      const picks = held && held.grantKey !== MINI_OR_BULK_KEY ? fixedEffect(await rulesOf(env, box.who), held.grantKey)?.choices ?? [] : [];
       return picks.length < 2 ? [] : picks.filter((c) => !q || norm(`${c.label} ${c.key}`).includes(q)).slice(0, 25).map((c) => ({ name: clip(c.label, 100), value: c.key }));
     }
     if ((focused.name === "player" || focused.name === "player2") && sub === "use") {
@@ -451,7 +447,7 @@ export async function redeemAutocomplete(i: Interaction, slug: string, env: Rede
         // only a dev upgrade depends on what is already waiting or applied
         const catalog = await rulesOf(env, box.who);
         const kind = grantKind(key, catalog);
-        const ctx = kind === "dev" || kind === "dev_step" ? await env.port.useContext(slug, box.who, false) : null;
+        const ctx = kind === "dev" || kind === "dev_step" ? await env.port.useContext(slug, box.who) : null;
         pool = grantPlayers(key, team.players, ctx?.pending ?? [], ctx?.applied ?? [], catalog);
       }
       const first = focused.name === "player2" ? strOpt(opts, "player") : ""; // the second player isn't the first
@@ -519,7 +515,7 @@ export async function redeemTap(i: ComponentInteraction, env: RedeemEnv): Promis
         message: say(
           `Pick **${plain(option.label)}** for **${plain(event.title)}**?\n**This is final — confirm?** Only an admin can undo a pick.`,
           [row(button(3, "Confirm", `rdc|${me}|${env.newId()}|${option.id}`), button(2, "Back", `rdb|${me}|${option.id}`))],
-          [{ title: clip(plain(option.label), 250), description: fit(itemLines(option, true), 4000).text }],
+          [{ title: clip(plain(option.label), 250), description: fit(itemLines(option, await rulesOf(env, w.who)), 4000).text }],
         ),
       };
     }

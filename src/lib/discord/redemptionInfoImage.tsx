@@ -1,16 +1,16 @@
-// The #redemption-info picture: one per live event, with the picking window, the use-by date, each option as a card of its items, and the
-// store's cap switches when they are on. Same look as the store guide (storeInfoImage.tsx): dark ledger, Barlow Condensed, green plates,
+// The #redemption-info picture: one per live event, with the picking window, the use-by date and each option as a card of its items. Same
+// look as the store guide (storeInfoImage.tsx): dark ledger, Barlow Condensed, green plates,
 // 1000 px wide with text of 22 px and up. Cards sit two to a row and the picture grows with what is in them: every text's line count is
 // measured from the fonts (fontMetrics.ts), because Satori needs the height up front.
 import type { ReactElement, ReactNode } from "react";
 import { ImageResponse } from "next/og";
 import { cardFonts } from "./cardImage";
 import { woffMetrics, wrapCount, type FontMetrics } from "./fontMetrics";
-import { CUSTOM_KEY, DEV_STEP_KEY, MINI_OR_BULK_KEY, MINI_STEROID, SPECIAL_BULK } from "@/lib/redemptions/specials";
+import { DEFAULT_REDEMPTION_CATALOG, MANUAL_GRANT_TEXT } from "@/lib/redemptions/inventory";
+import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "@/lib/redemptions/specials";
 import type { RedemptionEvent, RedemptionOption } from "@/lib/redemptions/types";
 import { effectOf } from "@/lib/store/info";
-import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
-import { byKey } from "@/lib/store/catalogDoc/lookup";
+import { byKey, choiceShort } from "@/lib/store/catalogDoc/lookup";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", GREEN = "#1f7a4d";
@@ -20,28 +20,28 @@ const CARD_PAD = 18, QTY_W = 72, LABEL_W = 170;
 
 export type RedemptionPictureOptions = {
   leagueName: string;
-  /** The store is on: only then do the event's two switches mean anything. */
-  storeOn: boolean;
   /** Picking has closed: the picture stops asking for a pick. */
   closed?: boolean;
   /** The use-by date has passed. */
   expired?: boolean;
-  /** The league's catalog: what its store items do (the built-in one when left out). */
+  /** The league's redemption inventory: what its items do (the built-in one when left out). */
   catalog?: Catalog;
 };
 
 /** "Thu, Dec 24, 12:00 AM ET". */
 const et = (iso: string) => `${new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).replace(/\s+/g, " ")} ET`;
 
-const addText = (add: Record<string, number>) => `+${Object.values(add)[0]} ${Object.keys(add).join("/")}`;
 /** What one of an item does, in a few words. */
-export function itemEffect(grantKey: string, catalog: Catalog = DEFAULT_CATALOG): string {
-  if (grantKey === DEV_STEP_KEY) return "One dev step on any player";
-  if (grantKey === MINI_OR_BULK_KEY) return `${addText(MINI_STEROID.add)} or +${SPECIAL_BULK.weight} lbs ${addText(SPECIAL_BULK.add)}, pick at use`;
-  if (grantKey === CUSTOM_KEY) return "An admin does this one as written";
-  // the store guide's own words for its items
+export function itemEffect(grantKey: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): string {
   const item = byKey(catalog, grantKey);
-  return item ? effectOf(item) : "";
+  if (!item) return MANUAL_GRANT_TEXT.slice(0, -1);
+  const e = item.effect;
+  if (grantKey === DEV_STEP_KEY && e.kind === "dev" && e.from.length > 1 && !e.positions && !e.excludePositions) return "One dev step on any player";
+  if (grantKey === MINI_OR_BULK_KEY && e.kind === "fixed") {
+    return `${e.choices.map(choiceShort).join(" or ")}, pick at use`;
+  }
+  // the store guide's own words for items of these kinds
+  return effectOf(item);
 }
 
 type Measure = { bold: FontMetrics; heavy: FontMetrics };
@@ -113,12 +113,6 @@ export async function redemptionInfoLayout(event: RedemptionEvent, o: Redemption
   });
   const datesH = 14 + dates.reduce((n, d) => n + d.height, 0) + 8;
 
-  const rules = [
-    ...(o.storeOn && event.countLimits ? ["What you use from this event counts toward the store's season limits."] : []),
-    ...(o.storeOn && event.applyRatingCaps ? ["The season's rating caps apply to these items."] : []),
-  ].map((words, n) => para(m, words, INNER, { size: 26, line: 32, weight: 700 }, n));
-  const rulesH = rules.length ? 20 + rules.reduce((n, r) => n + r.height, 0) : 0;
-
   const perRow = event.options.length > 1 ? 2 : 1;
   const cardW = (INNER - GAP * (perRow - 1)) / perRow;
   const cards = event.options.map((opt) => ({ id: opt.id, ...card(m, opt, cardW, o.catalog) }));
@@ -139,12 +133,11 @@ export async function redemptionInfoLayout(event: RedemptionEvent, o: Redemption
   // the pick line, gone once picking has closed
   const FOOT = o.closed ? 0 : 58;
 
-  const height = headH + 2 + datesH + rulesH + gridH + FOOT;
+  const height = headH + 2 + datesH + gridH + FOOT;
   const node = (
     <div style={{ width: REDEMPTION_W, height, display: "flex", flexDirection: "column", backgroundColor: BG, color: INK, fontFamily: "Barlow Condensed" }}>
       {column({ height: headH + 2, padding: `24px ${PAD}px 0`, borderBottom: `2px solid ${LINE}`, backgroundImage: `linear-gradient(90deg, ${GREEN}44, ${PANEL} 60%)` }, [league.node, title.node])}
       {column({ height: datesH, padding: `14px ${PAD}px 0` }, dates.map((d) => d.node))}
-      {rules.length > 0 && column({ height: rulesH, padding: `10px ${PAD}px`, borderTop: `1px solid ${LINE}` }, rules.map((r) => r.node))}
       {column({ height: gridH, padding: `${GAP}px ${PAD}px 0`, gap: GAP, borderTop: `1px solid ${LINE}` }, rows.map((r) => r.node))}
       {FOOT > 0 && <div style={{ display: "flex", height: FOOT, padding: `0 ${PAD}px`, alignItems: "center", fontSize: 24, fontWeight: 700, color: SOFT }}>Pick one option on the site or with /redeem pick. Your pick is final.</div>}
     </div>

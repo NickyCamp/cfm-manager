@@ -41,7 +41,6 @@ export function rowOf(r: Record<string, unknown>): QueueRow {
     completedMessageId: str(r.completed_message_id), before: r.before_snapshot && typeof r.before_snapshot === "object" ? (r.before_snapshot as Snapshot) : null,
     verifyState: ["waiting", "confirmed", "not_matched", "cant_check"].includes(String(r.verify_state)) ? (r.verify_state as VerifyState) : null,
     verifyChecks: Number(r.verify_checks ?? 0) || 0, verifySyncAt: str(r.verify_sync_at), verifiedAt: str(r.verified_at), verifyNote: str(r.verify_note),
-    ...(r.rating_capped === undefined ? {} : { ratingCapped: Boolean(r.rating_capped) }),
   };
 }
 

@@ -15,7 +15,7 @@ export const isPublished = (e: Pick<RedemptionEvent, "publishedAt">): boolean =>
 /** Can members pick? Published, and from `opensAt` up to (not including) `closesAt`. */
 export const isOpen = (e: Pick<RedemptionEvent, "opensAt" | "closesAt" | "publishedAt">, now: Date): boolean => isPublished(e) && eventPhase(e, now) === "open";
 
-/** The event's options and cap switches are locked once anyone has picked. A pick an admin cancelled still counts: the event's history
+/** The event's options are locked once anyone has picked. A pick an admin cancelled still counts: the event's history
  *  keeps what was offered. */
 export const isLocked = (redemptions: readonly unknown[]): boolean => redemptions.length > 0;
 

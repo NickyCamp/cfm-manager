@@ -52,8 +52,9 @@ export const otaSeasonCap: SeasonCap = (season: number, catalog?: Catalog): numb
   const caps = (typeof catalog === "object" ? catalog : DEFAULT_CATALOG).seasonCaps;
   return caps[Math.min(Math.max(Math.floor(season), 1), caps.length) - 1];
 };
-/** `capped: false` (a redemption event with rating caps off): no season cap and no per-attribute limit, only the item's own points. */
-export type CapOpts = { capped?: boolean };
+/** `capped: false`: no season cap and no per-attribute limit, only the item's own points. `seasonCap: false` (a redemption in a league with
+ *  no season calendar): no season cap; the per-attribute limit still applies. */
+export type CapOpts = { capped?: boolean; seasonCap?: boolean };
 
 export const isOffensiveLine = (position: string): boolean => OL_POSITIONS.includes(normPosition(position));
 
@@ -81,7 +82,7 @@ export function checkOtaUse(item: string | StoreItem, season: number, allocation
   const label = (typeof item === "string" ? byKey(catalog, item)?.label : item.label) || key;
   const rule = pointsEffect(catalog, key);
   if (!rule) return [`${label} isn't an OTA.`];
-  const capped = opts.capped !== false, seasonCapped = capped && rule.seasonCap;
+  const capped = opts.capped !== false, seasonCapped = capped && rule.seasonCap && opts.seasonCap !== false;
   const cap = seasonCapped ? otaSeasonCap(season, catalog) : MAX_RATING, perAttribute = capped ? rule.perAttribute : null, errors: string[] = [];
   const allowed = new Set(attributesOf(rule, catalog));
   if (!allocations.length) return [`Say which player gets the ${label} points.`];

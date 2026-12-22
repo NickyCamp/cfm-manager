@@ -2,15 +2,15 @@
 // UnbelievaBoat and nothing is charged. It holds the same per-member lock as the store's buy, use and refund (store_locks), so a store
 // use and a redeemed one can't both pass the same limit or go on the same player. Pure of I/O: the database and the clock are passed in.
 import { isRequestId, oneAtATime } from "@/lib/store/actions";
-import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { effectOfUse, type PendingUse, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
 import { devWords } from "@/lib/store/queueText";
-import type { StoredUse } from "@/lib/store/report";
 import type { Snapshot } from "@/lib/store/verify";
 import { isId, NO_EVENT_TEXT, type ErrCode, type Fail, type RedemptionDb } from "./actions";
 import { checkGrantUse, grantKind, type GrantRequest } from "./grantCheck";
 import { holdings, isPublished } from "./holdings";
+import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
+import type { RedeemedUse } from "./limitUses";
 
 /** What a use's message id starts with in redemption_uses (the store's site uses start "site:"). */
 export const GRANT_PREFIX = "grant:";
@@ -30,9 +30,6 @@ export type GrantUseRow = {
   usedAt: string;
   details: UseDetails;
   before: Snapshot | null;
-  /** The event's two switches as they applied at use time. */
-  countsLimits: boolean;
-  ratingCapped: boolean;
 };
 
 /** The database side, for one league (db.ts grantUseDb). Methods throw RedemptionsUnavailable when something can't be read. */
@@ -43,14 +40,11 @@ export type GrantUseDb = Pick<RedemptionDb, "event" | "activeRedemption" | "uses
   pending(discordId: string): Promise<PendingUse[]>;
   /** The member's redeemed dev steps applied since `syncedAt` and still waiting for the check against Madden (null: all still waiting). */
   appliedDevSteps(discordId: string, syncedAt: string | null): Promise<PendingUse[]>;
-  /** The member's uses that count toward the store's limits: store uses and counted grants. */
-  limitUses(discordId: string): Promise<StoredUse[]>;
+  /** The member's redeemed uses that aren't cancelled: what the redemption limits count. */
+  limitUses(discordId: string): Promise<RedeemedUse[]>;
   /** "changed": the pick or its item isn't there any more. */
   addUse(row: GrantUseRow): Promise<"ok" | "duplicate" | "changed">;
 };
-
-/** The league's store as it matters here: off (no season limits or rating caps at all), or on with its season starts. */
-export type StoreState = { on: boolean; starts: string[] };
 
 export type UseGrantInput = GrantRequest & {
   /** From the session, never the request. */
@@ -64,11 +58,12 @@ export type UseGrantInput = GrantRequest & {
   before?: Snapshot | null;
   /** When the league data the roster comes from was pulled. */
   syncedAt?: string | null;
-  store: StoreState;
+  /** The league's season starts (empty: no season calendar). */
+  starts: string[];
   /** /redeem only: the item key its confirmation showed. A Dev Increase is worked out from the player again here, and when that now gives
    *  another step, nothing is queued. */
   expectItemKey?: string;
-  /** The league's catalog (the built-in one when left out). */
+  /** The league's redemption inventory (the built-in one when left out). */
   catalog?: Catalog;
 };
 export type UseGrantDone = { ok: true; messageId: string; item: string; itemKey: string; details: UseDetails };
@@ -77,7 +72,7 @@ const fail = (code: ErrCode, error: string, errors?: string[]): Fail => ({ ok: f
 const SENT = "That use was already sent. Reload the page to see where it stands.";
 
 /** Only /redeem sends `expectItemKey`, so this is said in Discord's words. */
-function stepChanged(itemKey: string, name = "That player", catalog: Catalog = DEFAULT_CATALOG): string {
+function stepChanged(itemKey: string, name = "That player", catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): string {
   const rule = effectOfUse(itemKey, null, catalog);
   return `${name}'s dev changed since you checked${rule?.kind === "dev" ? `: it would now be ${devWords(rule.from)}` : ""}. Run /redeem use again.`;
 }
@@ -101,23 +96,22 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       if (line.expired) return fail("expired", `Your items from ${event.title} expired, so nothing new can be used.`);
       if (line.left < 1) return fail("not_held", `You've used all of your ${line.label}.`);
 
-      const counts = input.store.on && event.countLimits, capped = input.store.on && event.applyRatingCaps;
-      const catalog = input.catalog ?? DEFAULT_CATALOG;
+      const catalog = input.catalog ?? DEFAULT_REDEMPTION_CATALOG;
       const kind = grantKind(line.grantKey, catalog);
       const [pending, uses, applied] = await Promise.all([
         db.pending(discordId),
-        counts ? db.limitUses(discordId) : Promise.resolve([] as StoredUse[]),
+        db.limitUses(discordId),
         kind === "dev" || kind === "dev_step" ? db.appliedDevSteps(discordId, input.syncedAt ?? null) : Promise.resolve([] as PendingUse[]),
       ]);
       const check = checkGrantUse(line.grantKey, line.label, line.left, { players: input.players, choice: input.choice, note: input.note, units: input.units },
-        { roster: input.roster, pending, applied, uses, starts: input.store.starts, now: at, counts, capped, catalog });
+        { roster: input.roster, pending, applied, uses, starts: input.starts, now: at, catalog });
       if (!check.ok) return fail(check.code, check.errors[0], check.errors);
       if (input.expectItemKey && check.itemKey !== input.expectItemKey) return fail("changed", stepChanged(check.itemKey, check.details.players[0]?.name, catalog));
 
       const details: UseDetails = { ...check.details, ...(input.team ? { team: input.team } : {}) };
       const added = await db.addUse({
         messageId, eventId: event.id, redemptionId: pick.id, optionItemId: line.optionItemId, discordUserId: discordId, grantKey: line.grantKey, itemKey: check.itemKey,
-        rawName: line.label, qty: check.qty, usedAt: at.toISOString(), details, before: input.before ?? null, countsLimits: counts, ratingCapped: capped,
+        rawName: line.label, qty: check.qty, usedAt: at.toISOString(), details, before: input.before ?? null,
       });
       if (added === "duplicate") return fail("duplicate", SENT);
       if (added === "changed") return fail("changed", "Your pick changed. Reload the page.");

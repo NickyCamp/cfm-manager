@@ -22,9 +22,10 @@ import { noUnfurl } from "@/lib/store/announce";
 import { redemptionPostDb, type PostDb } from "@/lib/redemptions/db";
 import { eventPhase, holdings, isExpired, isPublished } from "@/lib/redemptions/holdings";
 import { grantViewOf } from "@/lib/redemptions/queue";
-import { catalogOrDefault } from "@/lib/store/catalogDoc/db";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
-import { DEV_STEP_KEY, grantDescription, MINI_OR_BULK_KEY, CUSTOM_KEY } from "@/lib/redemptions/specials";
+import { DEFAULT_REDEMPTION_CATALOG, grantDescription, isManualGrant } from "@/lib/redemptions/inventory";
+import { inventoryOrDefault } from "@/lib/redemptions/inventoryDb";
+import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "@/lib/redemptions/specials";
 import type { EventPosts, GrantUse, Redemption, RedemptionChannels, RedemptionEvent } from "@/lib/redemptions/types";
 
 /** The redemption queue's buttons and reason box (the store's are sqa| sqc| sqm|). */
@@ -44,9 +45,7 @@ export type PostDeps = {
   dc(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, files?: FileUpload[]): Promise<Reply>;
   /** The info picture of an event, or undefined when it can't be drawn (the post is then the text). */
   draw(event: RedemptionEvent, o: RedemptionPictureOptions): Promise<FileUpload | undefined>;
-  /** Is the store on? Only then do an event's two switches mean anything. */
-  storeOn(leagueId: string): Promise<boolean>;
-  /** The league's catalog, for item names (the built-in one when it can't be read; never throws). Left out (tests): the built-in one. */
+  /** The league's redemption inventory, for what items do (the built-in one when it can't be read; never throws). Left out (tests): the built-in one. */
   catalog?(leagueId: string): Promise<Catalog>;
   /** One run at a time per league. */
   serial<T>(leagueId: string, work: () => Promise<T>): Promise<T>;
@@ -96,9 +95,8 @@ export const realPostDeps = (): PostDeps => ({
   // pictures go through dcWithFiles: it never throws (status 0: no answer). It resends nothing here; upsertMessages looks for the post first
   dc: (method, path, body, files) => withMaxWait(10_000, () => (files?.length ? dcWithFiles(method, path, body as object, files, null) : dc(method, path, body))),
   draw: (event, o) => drawPng(() => renderRedemptionInfo(event, o), "redemption.png"),
-  storeOn: async (leagueId) => (await (await import("@/lib/redemptions/site")).storeState(leagueId)).on,
   serial: leagueSerial,
-  catalog: (leagueId) => catalogOrDefault(leagueId),
+  catalog: (leagueId) => inventoryOrDefault(leagueId),
   base: APP_URL,
   now: () => new Date(),
   log: (m) => console.error(m),
@@ -138,16 +136,14 @@ export function splitMessages(lines: readonly string[], max = MESSAGE_MAX): stri
 }
 
 /** The #redemption-info post of one event in words: what goes out when the picture can't be drawn or attached. */
-export function infoLines(event: RedemptionEvent, o: { storeOn: boolean; link: string; /** Picking has closed. */ closed?: boolean; /** The use-by date has passed. */ expired?: boolean }): string[] {
-  const explain = (key: string) => (key === DEV_STEP_KEY || key === MINI_OR_BULK_KEY ? `: ${grantDescription(key)}` : key === CUSTOM_KEY ? " (an admin does this one as written)" : "");
+export function infoLines(event: RedemptionEvent, o: { link: string; /** Picking has closed. */ closed?: boolean; /** The use-by date has passed. */ expired?: boolean; /** The redemption inventory (the built-in one when left out). */ catalog?: Catalog }): string[] {
+  const catalog = o.catalog ?? DEFAULT_REDEMPTION_CATALOG;
+  const explain = (key: string) => (isManualGrant(key, catalog) ? " (an admin does this one as written)"
+    : (key === DEV_STEP_KEY || key === MINI_OR_BULK_KEY) && grantDescription(key, catalog) ? `: ${grantDescription(key, catalog)}` : "");
   return [
     `🎁 **${plain(event.title)}**`,
     `Picking: ${at(event.opensAt)} to ${at(event.closesAt)}.`,
     !event.useBy ? "There is no use-by date: your items don't expire." : o.expired ? expiredNote(event.useBy) : `Use your items by ${at(event.useBy)}. Anything unused expires then.`,
-    ...(o.storeOn ? [
-      event.countLimits ? "What you use from this event counts toward the store's season limits." : "What you use from this event doesn't count toward the store's season limits.",
-      event.applyRatingCaps ? "The season's rating caps apply to these items." : "The season's rating caps don't apply to these items.",
-    ] : []),
     o.closed ? "Picking has closed." : "Each member picks one option, and the pick is final.",
     ...event.options.flatMap((opt) => ["", `**${plain(opt.label)}**`, ...opt.items.map((i) => `• ${i.qty} × ${plain(i.label)}${explain(i.grantKey)}`)]),
     "",
@@ -337,11 +333,11 @@ async function findPost(deps: PostDeps, ctx: Ctx, channel: string, content: stri
 /** The info post: the picture with the link in the text (so it can be tapped); when the picture can't be drawn or is refused, all of it in
  *  words. */
 async function syncInfo(deps: PostDeps, ctx: Ctx, leagueId: string, event: RedemptionEvent): Promise<void> {
-  const storeOn = await deps.storeOn(leagueId), link = `${deps.base}/l/${ctx.slug}/redeem`;
+  const link = `${deps.base}/l/${ctx.slug}/redeem`;
   const channel = ctx.cfg.infoChannelId, store = storeFor(ctx.db, event.id, "info");
   const expired = isExpired(event.useBy, deps.now()), closed = eventPhase(event, deps.now()) === "closed";
   const catalog = await deps.catalog?.(leagueId);
-  const picture = await deps.draw(event, { leagueName: ctx.name, storeOn, ...(closed ? { closed } : {}), ...(expired ? { expired } : {}), ...(catalog ? { catalog } : {}) }).catch(() => undefined);
+  const picture = await deps.draw(event, { leagueName: ctx.name, ...(closed ? { closed } : {}), ...(expired ? { expired } : {}), ...(catalog ? { catalog } : {}) }).catch(() => undefined);
   if (picture) {
     const content = [`🎁 **${plain(event.title)}**`, ...(expired ? [expiredNote(event.useBy!)] : closed ? ["Picking has closed."] : []), linkLine({ link, closed, expired })].join("\n");
     try {
@@ -353,7 +349,7 @@ async function syncInfo(deps: PostDeps, ctx: Ctx, leagueId: string, event: Redem
       deps.log(`redemptions: the info picture didn't go up (${(e as Error).message}); posting it as text`);
     }
   }
-  const words = splitMessages(infoLines(event, { storeOn, link, closed, expired })).map((text) => ({ content: text }));
+  const words = splitMessages(infoLines(event, { link, closed, expired, ...(catalog ? { catalog } : {}) })).map((text) => ({ content: text }));
   await upsertMessages(deps, channel, store, words);
 }
 

@@ -3,12 +3,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { StoreUnavailable } from "@/lib/store/actions";
-import { loadUses } from "@/lib/store/db";
+import { NOT_A_USE } from "@/lib/store/db";
 import { effectOfUse, type UseDetails } from "@/lib/store/eligibility";
 import { queueDb, rowOf } from "@/lib/store/queueDb";
 import type { QueueRow } from "@/lib/store/queueText";
 import { siteDb } from "@/lib/store/siteDb";
 import { RedemptionsUnavailable, type RedemptionDb } from "./actions";
+import { redeemedUses, type GrantLimitRow } from "./limitUses";
 import type { GrantQueueDb } from "./queue";
 import type { EventPosts, GrantUse, GrantUseStatus, Redemption, RedemptionEvent, SpecialDef } from "./types";
 import type { GrantUseDb } from "./use";
@@ -43,13 +44,13 @@ async function allRows(what: string, page: (from: number, to: number) => Promise
 
 const iso = (x: unknown) => new Date(String(x)).toISOString();
 const isoOrNull = (x: unknown) => (x == null ? null : iso(x));
-const EVENT_COLS = "id, title, opens_at, closes_at, use_by, count_limits, apply_rating_caps, published_at, redemption_options(id, position, label, redemption_option_items(id, position, grant_key, label, qty, special))";
+const EVENT_COLS = "id, title, opens_at, closes_at, use_by, published_at, redemption_options(id, position, label, redemption_option_items(id, position, grant_key, label, qty, special))";
 const byPosition = (a: Row, b: Row) => Number(a.position) - Number(b.position);
 
 export function eventOf(r: Row): RedemptionEvent {
   return {
     id: String(r.id), title: String(r.title), opensAt: iso(r.opens_at), closesAt: iso(r.closes_at), useBy: isoOrNull(r.use_by),
-    countLimits: Boolean(r.count_limits), applyRatingCaps: Boolean(r.apply_rating_caps), publishedAt: isoOrNull(r.published_at),
+    publishedAt: isoOrNull(r.published_at),
     options: [...((r.redemption_options as Row[] | null) || [])].sort(byPosition).map((o) => ({
       id: String(o.id), label: String(o.label),
       items: [...((o.redemption_option_items as Row[] | null) || [])].sort(byPosition).map((i) => ({
@@ -121,9 +122,17 @@ export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): 
       return count > 0;
     },
     async saveEvent(eventId, f, options, by) {
+      // Two switches nothing reads any more (0027). The function before it (0024) takes a different value for a change to them, and
+      // refuses that once someone has picked: so an event's stored ones are passed back as they are.
+      let switches = { count_limits: false, apply_rating_caps: false };
+      if (eventId) {
+        const kept = await db().from("redemption_events").select("count_limits, apply_rating_caps").eq("league_id", leagueId).eq("id", eventId).maybeSingle();
+        if (kept.error) return unavailable("the event", kept.error);
+        if (kept.data) switches = kept.data as typeof switches;
+      }
       const { data, error } = await db().rpc("redemption_save_event", {
         p_league: leagueId, p_event: eventId, p_title: f.title, p_opens: f.opensAt, p_closes: f.closesAt, p_use_by: f.useBy,
-        p_count_limits: f.countLimits, p_apply_rating_caps: f.applyRatingCaps, p_created_by: by,
+        p_count_limits: switches.count_limits, p_apply_rating_caps: switches.apply_rating_caps, p_created_by: by,
         p_options: options && options.map((o) => ({ label: o.label, items: o.items.map((i) => ({ grant_key: i.grantKey, label: i.label, qty: i.qty, special: i.special })) })),
       });
       if (error) return unavailable("saving the event", error);
@@ -184,7 +193,8 @@ export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): 
   };
 }
 
-/** Using a redeemed item (use.ts): the pick and its uses as above, the waiting and counted uses the store's way (siteDb), and the insert. */
+/** Using a redeemed item (use.ts): the pick and its uses as above, the waiting uses the store's way (siteDb: a player's waiting upgrades
+ *  from either side), the member's redeemed uses for the limits, and the insert. */
 export function grantUseDb(leagueId: string, client: Client = supabaseAdmin): GrantUseDb {
   const base = redemptionDb(leagueId, client), store = siteDb(leagueId, client);
   const uses = () => client().from("redemption_uses");
@@ -213,16 +223,16 @@ export function grantUseDb(leagueId: string, client: Client = supabaseAdmin): Gr
         .filter((u) => effectOfUse(u.itemKey, u.details)?.kind === "dev");
     },
     async limitUses(discordId) {
-      const [own, granted] = await Promise.all([loadUses(leagueId, discordId, client()), viaStore(async () => (await store.countedGrants?.(discordId)) ?? [])]);
-      if (!own.ok) return unavailable("your store uses", { message: own.error });
-      return [...own.data, ...granted];
+      const rows = await allRows("your redeemed uses", (from, to) => uses().select("discord_user_id, grant_key, item_key, raw_name, qty, used_at, details")
+        .eq("league_id", leagueId).eq("discord_user_id", discordId).not("status", "in", `(${NOT_A_USE.join(",")})`)
+        .order("used_at").order("message_id").range(from, to));
+      return redeemedUses(rows as unknown as GrantLimitRow[]);
     },
     async addUse(row) {
       const { error } = await uses().insert({
         league_id: leagueId, message_id: row.messageId, event_id: row.eventId, redemption_id: row.redemptionId, option_item_id: row.optionItemId,
         discord_user_id: row.discordUserId, grant_key: row.grantKey, item_key: row.itemKey, raw_name: row.rawName, qty: row.qty, carried: false,
         used_at: row.usedAt, source: "site", details: row.details, status: "pending", before_snapshot: row.before,
-        counts_limits: row.countsLimits, rating_capped: row.ratingCapped,
       });
       if (!error) return "ok";
       if (error.code === "23505") return "duplicate";
@@ -256,14 +266,14 @@ const USE_ID_COLUMN = { queue: "queue_message_id", completed: "completed_message
 
 /** Applied uses of any league still waiting to be seen in Madden, the longest waiting first. */
 export async function loadWaitingGrantVerify(client: Client = supabaseAdmin): Promise<{ leagueId: string; row: QueueRow }[]> {
-  const rows = await allRows("the uses waiting to be checked", (from, to) => client().from("redemption_uses").select(`league_id, rating_capped, ${POST_USE_COLS}`)
+  const rows = await allRows("the uses waiting to be checked", (from, to) => client().from("redemption_uses").select(`league_id, ${POST_USE_COLS}`)
     .eq("source", "site").eq("status", "applied").eq("verify_state", "waiting").order("applied_at").order("league_id").order("message_id").range(from, to));
   return rows.map((r) => ({ leagueId: String(r.league_id), row: rowOf(r) }));
 }
 
 /** A member's uses that are waiting or applied, not cancelled: what a later one is stacked on when it is checked. */
 export async function loadStackableGrantUses(leagueId: string, discordId: string, client: Client = supabaseAdmin): Promise<QueueRow[]> {
-  const rows = await allRows("the member's other uses", (from, to) => client().from("redemption_uses").select(`rating_capped, ${POST_USE_COLS}`)
+  const rows = await allRows("the member's other uses", (from, to) => client().from("redemption_uses").select(POST_USE_COLS)
     .eq("league_id", leagueId).eq("discord_user_id", discordId).in("status", ["pending", "applied"]).order("used_at").order("message_id").range(from, to));
   return rows.map(rowOf);
 }

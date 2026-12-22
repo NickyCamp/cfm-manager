@@ -82,7 +82,7 @@ function fakeClient(tables: Record<string, Row[]>) {
 const item = (id: string, position: number, grant_key: string, label: string, qty: number) => ({ id, position, grant_key, label, qty, special: null });
 const eventRow = (over: Row = {}): Row => ({
   league_id: LEAGUE, id: EVENT, title: "Holiday Redemption", opens_at: "2026-12-24T05:00:00.000Z", closes_at: "2027-01-08T04:59:00.000Z", use_by: null,
-  count_limits: false, apply_rating_caps: false, published_at: null, info_message_ids: null,
+  published_at: null, info_message_ids: null,
   redemption_options: [
     { id: OPTION_A, position: 1, label: "Option A", redemption_option_items: [item(ITEM_STEROID, 1, "steroid", "Steroid", 2)] },
     { id: OPTION_B, position: 2, label: "Option B", redemption_option_items: [item(ITEM_SPECIAL, 1, "special:mini_or_bulk", "Mini Steroid / Special Bulk", 3), item(ITEM_OTA, 2, "ota_xl", "OTA-XL", 5)] },
@@ -162,7 +162,7 @@ function world(o: { events?: Row[]; cfg?: RedemptionChannels | null } = {}) {
   const discord = fakeDiscord();
   const logs: string[] = [];
   /** What each picture drawn would show: the event as it was then. */
-  const drawn: { title: string; storeOn: boolean; leagueName: string }[] = [];
+  const drawn: { title: string; leagueName: string }[] = [];
   const picture = { broken: false };
   const cfg = o.cfg === undefined ? CFG : o.cfg;
   const deps: PostDeps = {
@@ -174,7 +174,6 @@ function world(o: { events?: Row[]; cfg?: RedemptionChannels | null } = {}) {
     },
     db: () => redemptionPostDb(LEAGUE, client),
     dc: discord.dc as PostDeps["dc"],
-    storeOn: async () => true,
     serial: (_l, work) => work(),
     base: "https://example.test",
     now: () => NOW,
@@ -289,7 +288,7 @@ test("publishing posts the picture with the link, and the tracker, once and with
   const info = w.only("C-info"), tracker = w.only("C-track");
   assert.equal(info.content, "🎁 **Holiday Redemption**\nPick on the site: <https://example.test/l/test/redeem> or use /redeem pick in Discord");
   assert.deepEqual(info.files, ["redemption.png"]);
-  assert.deepEqual(w.drawn, [{ title: "Holiday Redemption", storeOn: true, leagueName: "Test League" }]);
+  assert.deepEqual(w.drawn, [{ title: "Holiday Redemption", leagueName: "Test League" }]);
   assert.match(tracker.content, /Nobody has picked yet/);
   assert.deepEqual([info.allowed_mentions, tracker.allowed_mentions], [{ parse: [] }, { parse: [] }]);
   assert.deepEqual(w.tables.redemption_events[0].info_message_ids, { info: [info.id], tracker: [tracker.id] });
@@ -354,7 +353,7 @@ test("a picture that can't be drawn or isn't accepted goes out as text, and come
   assert.deepEqual(words.files, []);
   assert.match(words.content, /2 × Steroid/);
   assert.match(words.content, /3 × Mini Steroid \/ Special Bulk: Each one is a Mini Steroid \(\+1 ACC, AGI, COD, JMP\) or a Special Bulk/);
-  assert.match(words.content, /doesn't count toward the store's season limits/);
+  assert.doesNotMatch(words.content, /store/i);
   assert.match(words.content, /Pick on the site: <https:\/\/example\.test\/l\/test\/redeem> or use \/redeem pick in Discord/);
 
   w.picture.broken = false;

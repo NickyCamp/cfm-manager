@@ -1,7 +1,9 @@
 // Making, editing and publishing redemption events, picking an option, and cancelling a pick. Pure of I/O: the database (RedemptionDb) and
 // the clock are passed in, so the tests run it against a fake. The real ones are wired in site.ts and db.ts.
+import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { countsAsGrantUse, eventPhase, isPublished } from "./holdings";
-import { CUSTOM_KEY, CUSTOM_TEXT_MAX, grantLabel, isGrantKey, specialOf } from "./specials";
+import { DEFAULT_REDEMPTION_CATALOG, grantChoices, grantLabel } from "./inventory";
+import { CUSTOM_KEY, CUSTOM_TEXT_MAX, specialOf } from "./specials";
 import type { GrantUse, Redemption, RedemptionEvent, RedemptionOption, SpecialDef } from "./types";
 
 export const TITLE_MAX = 80;
@@ -12,7 +14,7 @@ export const QTY_MAX = 99;
 
 export type CleanItem = { grantKey: string; label: string; qty: number; special: SpecialDef | null };
 export type CleanOption = { label: string; items: CleanItem[] };
-export type EventFields = { title: string; opensAt: string; closesAt: string; useBy: string | null; countLimits: boolean; applyRatingCaps: boolean };
+export type EventFields = { title: string; opensAt: string; closesAt: string; useBy: string | null };
 
 export type SaveResult = { status: "ok"; id: string } | { status: "locked" } | { status: "not_found" };
 
@@ -21,8 +23,8 @@ export type RedemptionDb = {
   event(eventId: string): Promise<RedemptionEvent | null>;
   /** Has anyone picked in this event (cancelled picks included)? */
   hasRedemption(eventId: string): Promise<boolean>;
-  /** Creates (eventId null; a draft) or saves an event, all or nothing. options null: leave them. "locked": someone picked and the options or a
-   *  cap switch would have changed (checked in the same transaction, so a pick can't slip in between). */
+  /** Creates (eventId null; a draft) or saves an event, all or nothing. options null: leave them. "locked": someone picked and the options
+   *  would have changed (checked in the same transaction, so a pick can't slip in between). */
   saveEvent(eventId: string | null, fields: EventFields, options: CleanOption[] | null, by: string): Promise<SaveResult>;
   /** One conditional update, draft -> published. False when it wasn't a draft. */
   publishEvent(eventId: string, by: string, at: string): Promise<boolean>;
@@ -55,7 +57,7 @@ const invalid = (errors: string[]): Fail => fail("invalid", errors[0], errors);
 
 export const isId = (x: unknown): x is string => typeof x === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
 
-export const LOCKED_TEXT = "Someone has already redeemed, so the options and the two cap switches can't change. The title and dates still can.";
+export const LOCKED_TEXT = "Someone has already redeemed, so the options can't change. The title and dates still can.";
 /** Also what a member is told about a draft: nothing may give away that it exists. */
 export const NO_EVENT_TEXT = "That event doesn't exist any more. Reload the page.";
 const noEvent = () => fail("not_found", NO_EVENT_TEXT);
@@ -106,8 +108,11 @@ export function cleanHeader(raw: unknown): Checked<Pick<EventFields, "title" | "
   return errors.length || !opensAt || !closesAt ? { ok: false, errors } : { ok: true, value: { title, opensAt, closesAt, useBy } };
 }
 
-/** The options and their items. Names come from the catalog, never from the request (a custom item is named by its text). */
-export function cleanOptions(raw: unknown): Checked<CleanOption[]> {
+/** The options and their items: what the redemption inventory offers, a custom item, or one the event already had (`had`: kept, though
+ *  the inventory may have dropped it since). Names come from the inventory, never from the request (a custom item is named by its text). */
+export function cleanOptions(raw: unknown, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG, had: readonly RedemptionOption[] = []): Checked<CleanOption[]> {
+  const offered = new Set(grantChoices(catalog).map((c) => c.key));
+  const saved = new Map(had.flatMap((o) => o.items.map((i) => [i.grantKey, i.label] as const)));
   if (!Array.isArray(raw) || raw.length === 0) return { ok: false, errors: ["Add at least one option."] };
   if (raw.length > OPTIONS_MAX) return { ok: false, errors: [`An event has ${OPTIONS_MAX} options at most.`] };
   const errors: string[] = [], out: CleanOption[] = [], labels = new Set<string>();
@@ -123,12 +128,13 @@ export function cleanOptions(raw: unknown): Checked<CleanOption[]> {
     const items: CleanItem[] = [], seen = new Set<string>();
     for (const x of list.slice(0, ITEMS_MAX)) {
       const i = record(x);
-      if (!isGrantKey(i.grantKey)) { errors.push(`${label}: pick an item on every row.`); continue; }
-      const key = i.grantKey;
+      const key = typeof i.grantKey === "string" ? i.grantKey : "";
+      if (!offered.has(key) && !saved.has(key)) { errors.push(`${label}: pick an item on every row.`); continue; }
       const text = key === CUSTOM_KEY && typeof i.text === "string" ? i.text.trim() : "";
       if (key === CUSTOM_KEY && !text) { errors.push(`${label}: write what the custom item is.`); continue; }
       if (text.length > CUSTOM_TEXT_MAX) { errors.push(`${label}: the custom text is too long (${CUSTOM_TEXT_MAX} characters at most).`); continue; }
-      const name = grantLabel(key, text);
+      // one the inventory no longer has keeps the name the event gave it
+      const name = key !== CUSTOM_KEY && !catalog.items.some((c) => c.key === key) ? saved.get(key)! : grantLabel(key, catalog, text);
       const same = `${key}\n${text.toLowerCase()}`;
       if (seen.has(same)) errors.push(`${label} lists ${name} twice: put it on one row.`);
       seen.add(same);
@@ -153,29 +159,25 @@ export function sameOptions(saved: RedemptionOption[], next: CleanOption[]): boo
 export type EventDone = { ok: true; id: string };
 
 /** A new event is a draft: members don't see it until publishEvent. */
-export async function createEvent(db: RedemptionDb, raw: unknown, by: string): Promise<EventDone | Fail> {
-  const r = record(raw), head = cleanHeader(r), options = cleanOptions(r.options);
+export async function createEvent(db: RedemptionDb, raw: unknown, by: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): Promise<EventDone | Fail> {
+  const r = record(raw), head = cleanHeader(r), options = cleanOptions(r.options, catalog);
   if (!head.ok || !options.ok) return invalid([...(head.ok ? [] : head.errors), ...(options.ok ? [] : options.errors)]);
-  const saved = await db.saveEvent(null, { ...head.value, countLimits: r.countLimits === true, applyRatingCaps: r.applyRatingCaps === true }, options.value, by);
+  const saved = await db.saveEvent(null, head.value, options.value, by);
   return saved.status === "ok" ? { ok: true, id: saved.id } : fail("bad", "The event couldn't be saved.");
 }
 
-/** The title and dates can always change. `options` and the two switches may be left out (kept as they are); once anyone has picked they
- *  can't change at all. */
-export async function updateEvent(db: RedemptionDb, eventId: unknown, raw: unknown, by: string): Promise<EventDone | Fail> {
+/** The title and dates can always change. `options` may be left out (kept as they are); once anyone has picked they can't change at all. */
+export async function updateEvent(db: RedemptionDb, eventId: unknown, raw: unknown, by: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): Promise<EventDone | Fail> {
   if (!isId(eventId)) return badRequest();
   const current = await db.event(eventId);
   if (!current) return noEvent();
   const r = record(raw), head = cleanHeader(r);
-  const options = r.options === undefined ? null : cleanOptions(r.options);
+  const options = r.options === undefined ? null : cleanOptions(r.options, catalog, current.options);
   if (!head.ok || (options && !options.ok)) return invalid([...(head.ok ? [] : head.errors), ...(options && !options.ok ? options.errors : [])]);
-  const flag = (x: unknown, was: boolean) => (typeof x === "boolean" ? x : was);
-  const fields: EventFields = { ...head.value, countLimits: flag(r.countLimits, current.countLimits), applyRatingCaps: flag(r.applyRatingCaps, current.applyRatingCaps) };
   // unchanged options aren't rewritten: their ids stay, so a member who is about to confirm isn't turned away
   const changed = options?.ok && !sameOptions(current.options, options.value) ? options.value : null;
-  const capsChanged = fields.countLimits !== current.countLimits || fields.applyRatingCaps !== current.applyRatingCaps;
-  if ((changed || capsChanged) && (await db.hasRedemption(eventId))) return fail("locked", LOCKED_TEXT);
-  const saved = await db.saveEvent(eventId, fields, changed, by);
+  if (changed && (await db.hasRedemption(eventId))) return fail("locked", LOCKED_TEXT);
+  const saved = await db.saveEvent(eventId, head.value, changed, by);
   if (saved.status === "locked") return fail("locked", LOCKED_TEXT);
   if (saved.status === "not_found") return noEvent();
   return { ok: true, id: saved.id };

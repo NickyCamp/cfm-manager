@@ -104,14 +104,17 @@ export function effectSnapshot(key: string, catalog: Catalog = DEFAULT_CATALOG):
 export const effectOfUse = (key: string, details: Pick<UseDetails, "effect"> | null | undefined, catalog: Catalog = DEFAULT_CATALOG): ItemEffect | undefined =>
   details?.effect ?? byKey(DEFAULT_CATALOG, key)?.effect ?? byKey(catalog, key)?.effect;
 
-/** The ratings a fixed boost changes for its player, by code: the stored choice's, or a redemption's Mini Steroid / Special Bulk units. */
+/** The ratings a fixed boost changes for its player, by code: the stored choice's, or a redemption's Mini Steroid / Special Bulk units
+ *  (as the item was when used; the built-in ones for a use with nothing stored). */
 export function boostOf(key: string, details: UseDetails, effect: ItemEffect | undefined): Record<string, number> {
-  if (effect?.kind === "fixed") return chosen(effect, details.choice)?.add ?? {};
+  const units = details.units;
+  if (!units) return effect?.kind === "fixed" ? chosen(effect, details.choice)?.add ?? {} : {};
+  if (effect?.kind !== "fixed" && key !== MINI_OR_BULK_KEY) return {};
+  const parts = effect?.kind === "fixed" ? effect.choices : [{ key: "mini", add: MINI_STEROID.add }, { key: "bulk", add: SPECIAL_BULK.add }];
   const want: Record<string, number> = {};
-  if (key === MINI_OR_BULK_KEY && details.units) {
-    for (const [add, times] of [[MINI_STEROID.add, details.units.mini], [SPECIAL_BULK.add, details.units.bulk]] as const) {
-      for (const [code, n] of Object.entries(add)) if (times > 0) want[code] = (want[code] ?? 0) + n * times;
-    }
+  for (const part of parts) {
+    const times = units[part.key as keyof typeof units] ?? 0;
+    if (times > 0) for (const [code, n] of Object.entries(part.add)) want[code] = (want[code] ?? 0) + n * times;
   }
   return want;
 }

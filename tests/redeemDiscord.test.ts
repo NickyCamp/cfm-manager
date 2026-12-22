@@ -14,8 +14,9 @@ import { grantUseDb, redemptionDb, redemptionPostDb } from "../src/lib/redemptio
 import { redeemPort } from "../src/lib/redemptions/discordPort";
 import { afterGrantUse, afterPick } from "../src/lib/redemptions/hooks";
 import { whoMayRedeemInDiscord } from "../src/lib/redemptions/site";
+import { DEFAULT_REDEMPTION_CATALOG } from "../src/lib/redemptions/inventory";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "../src/lib/redemptions/specials";
-import type { StoreState } from "../src/lib/redemptions/use";
+import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
 import { effectSnapshot, type PlayerInfo } from "../src/lib/store/eligibility";
 import { DEFAULT_SEASON_STARTS } from "../src/lib/store/items";
 import { LINK_HELP } from "../src/lib/store/site";
@@ -101,13 +102,20 @@ const optionRows = (base: number) => [
 ];
 const eventRow = (id: string, title: string, base: number, over: Row = {}): Row => ({
   id, league_id: LEAGUE, title, opens_at: "2026-12-20T00:00:00.000Z", closes_at: "2026-12-30T00:00:00.000Z", use_by: "2027-01-15T00:00:00.000Z",
-  count_limits: false, apply_rating_caps: false, published_at: "2026-12-19T00:00:00.000Z", info_message_ids: null, redemption_options: optionRows(base), ...over,
+  published_at: "2026-12-19T00:00:00.000Z", info_message_ids: null, redemption_options: optionRows(base), ...over,
 });
 const A = uuid(100), B = uuid(101);
 
-function world(o: { useBy?: string | null; countLimits?: boolean; applyRatingCaps?: boolean; store?: StoreState; picked?: boolean; events?: Row[] } = {}) {
+/** An inventory whose admin has added limits and rating caps (the store's): the built-in one has none. */
+const LIMITED = {
+  ...DEFAULT_REDEMPTION_CATALOG, limits: DEFAULT_CATALOG.limits,
+  items: DEFAULT_REDEMPTION_CATALOG.items.map((i) => DEFAULT_CATALOG.items.find((s) => s.key === i.key) ?? i),
+};
+
+/** `starts`: the league's season calendar; left out, it has none. `limited`: its redemption inventory is LIMITED. */
+function world(o: { useBy?: string | null; starts?: string[]; picked?: boolean; events?: Row[]; limited?: boolean } = {}) {
   const tables: Record<string, Row[]> = {
-    redemption_events: o.events ?? [eventRow(OPEN, "Holiday", 100, { use_by: o.useBy === undefined ? "2027-01-15T00:00:00.000Z" : o.useBy, count_limits: o.countLimits ?? false, apply_rating_caps: o.applyRatingCaps ?? false })],
+    redemption_events: o.events ?? [eventRow(OPEN, "Holiday", 100, { use_by: o.useBy === undefined ? "2027-01-15T00:00:00.000Z" : o.useBy })],
     redemptions: [], redemption_uses: [], store_uses: [],
   };
   if (o.picked) tables.redemptions.push({ id: uuid(900), league_id: LEAGUE, event_id: OPEN, discord_user_id: ME, option_id: A, status: "active", redeemed_at: "2026-12-21T00:00:00.000Z", log_message_id: null });
@@ -125,7 +133,6 @@ function world(o: { useBy?: string | null; countLimits?: boolean; applyRatingCap
       return { ok: true, status: 200, data: {} };
     },
     draw: async () => undefined,
-    storeOn: async () => false,
     serial: (_l, work) => work(),
     base: "https://site.test",
     now: () => NOW,
@@ -160,7 +167,8 @@ function world(o: { useBy?: string | null; countLimits?: boolean; applyRatingCap
       const db = grantUseDb(LEAGUE, client);
       return { ...db, lock, unlock, addUse: async (r) => (fails.addUse ? "changed" : db.addUse(r)) };
     },
-    storeState: async () => o.store ?? { on: false, starts: [] },
+    seasonStarts: async () => o.starts ?? [],
+    ...(o.limited ? { catalog: async () => LIMITED } : {}),
     leagueData: async () => null,
     now: () => now,
     picked: (e) => { hooks.picks++; posts.push(afterPick(e, postDeps)); },
@@ -328,7 +336,7 @@ test("an OTA-XL with ratings: the confirmation shows from and to, Confirm queues
   assert.deepEqual([u.status, u.item_key, u.option_item_id, u.event_id, u.discord_user_id, u.qty], ["pending", "ota_xl", OTA_XL, OPEN, ME, 1]);
   assert.match(String(u.message_id), /^grant:abcdef/);
   assert.deepEqual((u.details as { add: unknown }).add, { "2": { AWR: 4, MCV: 3 } });
-  assert.deepEqual((u.details as { effect: unknown }).effect, effectSnapshot("ota_xl"), "a redeemed use keeps what the item did");
+  assert.deepEqual((u.details as { effect: unknown }).effect, effectSnapshot("ota_xl", DEFAULT_REDEMPTION_CATALOG), "a redeemed use keeps what the item did");
   assert.equal(w.hooks.uses, 1);
   assert.equal(w.inChannel("C-queue").length, 1);
   assert.equal(w.inChannel("C-log").length, 1);
@@ -482,16 +490,14 @@ test("a busy lock leaves the confirmation to be tapped again", async () => {
   assert.equal(w.uses().length, 1);
 });
 
-test("with the store on, the event's switches are said and applied", async () => {
-  const store: StoreState = { on: true, starts: DEFAULT_SEASON_STARTS };
-  const w = world({ picked: true, store, countLimits: true, applyRatingCaps: true });
+test("with a season calendar the redemption inventory's limits and rating caps apply", async () => {
+  const w = world({ picked: true, starts: DEFAULT_SEASON_STARTS, limited: true });
   const sure = await askUse(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]);
-  assert.match(sure.content!, /This counts toward the store's season limits\./);
+  assert.doesNotMatch(sure.content!, /store/i);
   await press(w, sure, "Confirm");
   refused(await askUse(w, STEROID, [{ name: "player", value: "1" }, { name: "choice", value: "thp" }]), /❌ You've already used 1 of 1 Steroid/);
   refused(await askUse(w, OTA_XL, [{ name: "player", value: "3" }, { name: "ratings", value: "AWR+7" }]), /❌ .*cap of \d+/);
-  const ota = await askUse(w, OTA_XL, [{ name: "player", value: "2" }, { name: "ratings", value: "AWR+7" }]);
-  assert.match(ota.content!, /The season's rating caps apply\./);
+  assert.equal((await askUse(w, OTA_XL, [{ name: "player", value: "2" }, { name: "ratings", value: "AWR+7" }])).components?.length, 1);
 });
 
 test("no team: nothing to use an item on", async () => {

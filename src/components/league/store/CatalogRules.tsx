@@ -1,14 +1,15 @@
 "use client";
-// The Store tab's rules: limits, the store-wide settings and the groups.
+// The catalog editor's rules (the Store tab's, and the Redemption items tab's): limits, the settings for all items and the groups.
 import { useState } from "react";
 import { orderedItems } from "@/lib/store/catalogDoc/lookup";
 import type { Catalog, CatalogLimit, LimitCounts, LimitScope } from "@/lib/store/catalogDoc/types";
 import { Check, Errors, errorsOf, Field, NumberInput, Picks, SeasonList } from "./CatalogFields";
 import type { Change } from "./CatalogItems";
+import type { CatalogKind } from "./catalogKind";
 import { deleteGroup, limitLine, newKey, RATING_OPTIONS, without, type Placed, type Problem } from "./catalogEdit";
 
-export function CatalogLimits({ catalog, change, open, toggle, problems }: {
-  catalog: Catalog; change: Change; open: Set<string>; toggle: (id: string) => void; problems: Record<string, Problem[]>;
+export function CatalogLimits({ kind, catalog, change, open, toggle, problems }: {
+  kind: CatalogKind; catalog: Catalog; change: Change; open: Set<string>; toggle: (id: string) => void; problems: Record<string, Problem[]>;
 }) {
   const set = (id: string, patch: Partial<CatalogLimit>) => change((c) => ({ ...c, limits: c.limits.map((l) => (l.id === id ? { ...l, ...patch } : l)) }));
   const add = () => {
@@ -21,9 +22,9 @@ export function CatalogLimits({ catalog, change, open, toggle, problems }: {
     change((c) => ({ ...c, limits: c.limits.filter((x) => x.id !== l.id) }));
   };
   return (
-    <section className="panel cat-panel" aria-labelledby="cat-limits">
-      <h3 id="cat-limits">Limits</h3>
-      <p className="muted small">How many of an item, or of a set of items together, one member gets. An item in no limit has none.</p>
+    <section className="panel cat-panel" aria-labelledby={`${kind.id}cat-limits`}>
+      <h3 id={`${kind.id}cat-limits`}>Limits</h3>
+      <p className="muted small">How many of an item, or of a set of items together, one member gets. An item in no limit has none.{kind.sold ? "" : " Only redeemed items count here: store purchases and uses never do."}</p>
       {catalog.limits.length === 0 && <p className="muted small">No limits.</p>}
       <ul className="cat-list">
         {catalog.limits.map((l) => {
@@ -36,7 +37,7 @@ export function CatalogLimits({ catalog, change, open, toggle, problems }: {
               <div className="cat-row">
                 <div className="cat-main">
                   <p className="cat-name"><strong>{l.label || "No name"}</strong></p>
-                  <p className="muted small">{limitLine(l)} · {items.filter((i) => l.keys.includes(i.value)).map((i) => i.label).join(", ") || "no items"}</p>
+                  <p className="muted small">{limitLine(l, kind.sold)} · {items.filter((i) => l.keys.includes(i.value)).map((i) => i.label).join(", ") || "no items"}</p>
                 </div>
                 <div className="cat-tools">
                   <button type="button" className="btn btn-quiet" aria-expanded={shown} aria-label={`${shown ? "Close" : "Edit"} the limit ${l.label}`} onClick={() => toggle(`limit:${l.id}`)}>{shown ? "Close" : "Edit"}</button>
@@ -64,13 +65,13 @@ export function CatalogLimits({ catalog, change, open, toggle, problems }: {
                       <option value="ever">Never</option>
                     </select>
                   )}</Field>
-                  <Field label="What it counts">{(a) => (
+                  {kind.sold && <Field label="What it counts">{(a) => (
                     <select {...a} value={l.counts} onChange={(e) => set(l.id, { counts: e.target.value as LimitCounts })}>
                       <option value="uses">Items used (checked when using)</option>
                       <option value="purchases">Items bought (checked when buying)</option>
                       <option value="both">Owned at once (bought, used or held)</option>
                     </select>
-                  )}</Field>
+                  )}</Field>}
                   {Array.isArray(l.limit) && (
                     <div className="cat-wide"><SeasonList values={l.limit} onChange={(limit) => set(l.id, { limit })} min={1} max={999} most={20} noun="number" /><Errors errors={err("limit")} /></div>
                   )}
@@ -85,22 +86,24 @@ export function CatalogLimits({ catalog, change, open, toggle, problems }: {
   );
 }
 
-export function CatalogSettings({ catalog, change, problems }: { catalog: Catalog; change: Change; problems: Placed }) {
+export function CatalogSettings({ kind, catalog, change, problems }: { kind: CatalogKind; catalog: Catalog; change: Change; problems: Placed }) {
   return (
-    <section className="panel cat-panel" aria-labelledby="cat-wide">
-      <h3 id="cat-wide">Store-wide</h3>
+    <section className="panel cat-panel" aria-labelledby={`${kind.id}cat-wide`}>
+      <h3 id={`${kind.id}cat-wide`}>{kind.sold ? "Store-wide" : "All items"}</h3>
       <div className="cat-edit">
         <fieldset className="cat-set cat-wide">
           <legend>Season rating caps</legend>
-          <p className="hint small">The highest an OTA takes a rating in each season.</p>
+          <p className="hint small">The highest an OTA takes a rating in each season.{kind.sold ? "" : " They apply to the items with \"The season's rating cap applies\" ticked. Season caps and season limits need the league's season calendar, which the store tracker keeps."}</p>
           <SeasonList values={catalog.seasonCaps} onChange={(seasonCaps) => change((c) => ({ ...c, seasonCaps }))} min={1} max={99} most={20} noun="cap" />
           <Errors errors={problems.seasonCaps} />
         </fieldset>
         <Picks legend="OTA ratings" fold hint="The ratings an OTA can raise." options={RATING_OPTIONS} value={catalog.otaAttributes}
           onChange={(otaAttributes) => change((c) => ({ ...c, otaAttributes }))} errors={problems.ota} />
-        <Field label="Early-buy days" errors={problems.earlyBuy} hint="A limited item bought this many days or fewer before the next season can count in it.">
-          {(a) => <NumberInput {...a} min={0} max={30} value={catalog.earlyBuyDays} onChange={(earlyBuyDays) => change((c) => ({ ...c, earlyBuyDays }))} />}
-        </Field>
+        {kind.sold && (
+          <Field label="Early-buy days" errors={problems.earlyBuy} hint="A limited item bought this many days or fewer before the next season can count in it.">
+            {(a) => <NumberInput {...a} min={0} max={30} value={catalog.earlyBuyDays} onChange={(earlyBuyDays) => change((c) => ({ ...c, earlyBuyDays }))} />}
+          </Field>
+        )}
         <Field label="Madden cycle start (optional)" errors={problems.cycleStart} hint="“Each Madden cycle” limits count nothing older. Empty: everything on record.">
           {(a) => (
             <input type="date" {...a} value={catalog.cycleStart?.slice(0, 10) ?? ""}
@@ -116,7 +119,7 @@ export function CatalogSettings({ catalog, change, problems }: { catalog: Catalo
   );
 }
 
-export function CatalogGroups({ catalog, change, problems }: { catalog: Catalog; change: Change; problems: Record<string, Problem[]> }) {
+export function CatalogGroups({ kind, catalog, change, problems }: { kind: CatalogKind; catalog: Catalog; change: Change; problems: Record<string, Problem[]> }) {
   const [name, setName] = useState("");
   const [refused, setRefused] = useState("");
   const add = () => {
@@ -126,14 +129,14 @@ export function CatalogGroups({ catalog, change, problems }: { catalog: Catalog;
     setName(""); setRefused("");
   };
   const remove = (key: string) => {
-    const r = deleteGroup(catalog, key);
+    const r = deleteGroup(catalog, key, kind.name);
     if ("error" in r) return setRefused(r.error);
     setRefused("");
     change(() => r.catalog);
   };
   return (
-    <section className="panel cat-panel" aria-labelledby="cat-groups">
-      <h3 id="cat-groups">Groups</h3>
+    <section className="panel cat-panel" aria-labelledby={`${kind.id}cat-groups`}>
+      <h3 id={`${kind.id}cat-groups`}>Groups</h3>
       <p className="muted small">The headings items are listed under.</p>
       <ul className="cat-list">
         {catalog.groups.map((g, i) => (

@@ -4,7 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { RedeemPort } from "@/lib/discord/redeemCommands";
 import { LINK_HELP, rosterOfUser } from "@/lib/store/site";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
+import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
 import { loadEvents, loadMemberGrantUses, loadMemberPendingUses, loadRedemptions } from "./db";
 import { grantUseFor, pickFor, realActionDeps, whoMayRedeemInDiscord, type ActionDeps, type Member, type MemberTeam } from "./site";
 
@@ -34,17 +34,17 @@ export function redeemPort(d: PortDeps = realDeps): RedeemPort {
       return { events, picks, uses };
     },
     team: (slug, who, withRatings) => d.team(slug, who.leagueId, who.userId, withRatings),
-    // never fails: the built-in catalog when the league's can't be read
-    catalog: async (who) => (await d.catalog?.(who.leagueId)) ?? DEFAULT_CATALOG,
-    async useContext(slug, who, countLimits) {
-      const [store, league] = await Promise.all([d.storeState(who.leagueId), d.leagueData(slug)]);
+    // never fails: the built-in redemption inventory when the league's can't be read
+    catalog: async (who) => (await d.catalog?.(who.leagueId)) ?? DEFAULT_REDEMPTION_CATALOG,
+    async useContext(slug, who) {
+      const [starts, league] = await Promise.all([d.seasonStarts(who.leagueId), d.leagueData(slug)]);
       const db = d.useDb(who.leagueId);
       const [pending, applied, uses] = await Promise.all([
         db.pending(who.discordId),
         db.appliedDevSteps(who.discordId, league?.pulledAt ?? null),
-        store.on && countLimits ? db.limitUses(who.discordId) : Promise.resolve([]),
+        db.limitUses(who.discordId),
       ]);
-      return { store, pending, applied, uses };
+      return { starts, pending, applied, uses };
     },
     waiting: (who) => loadMemberPendingUses(who.leagueId, who.discordId, d.client),
     pick: (who, eventId, optionId) => pickFor(who, { eventId, optionId }, d),

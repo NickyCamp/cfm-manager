@@ -37,7 +37,7 @@ export type QueueRow = {
   verifySyncAt: string | null;
   verifiedAt: string | null;
   verifyNote: string | null;
-  /** Redeemed items only: did the event's rating caps apply when it was used? Absent (a store use): they did. */
+  /** false: no season rating cap applied to it (a redeemed item in a league with no season calendar, redemptions/cron.ts). Absent: it did. */
   ratingCapped?: boolean;
 };
 

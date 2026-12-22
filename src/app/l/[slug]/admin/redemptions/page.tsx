@@ -28,10 +28,12 @@ export default async function AdminRedemptionsPage({ params }: Props) {
       <p className="muted" style={{ maxWidth: "70ch" }}>
         Make an event with one or more options. It stays a hidden draft until you post it. Each member then picks one option on the{" "}
         <Link href={`/l/${slug}/redeem`}>Redeem page</Link>, and it&apos;s final unless you cancel it here. When a member uses an item it waits under To apply.{" "}
+        What can be granted, and each item&apos;s limits, are set under{" "}
+        <Link href={`/l/${slug}/admin?tab=redemption-items`}>Redemption items</Link>.{" "}
         <Link href={`/l/${slug}/admin?tab=redemptions`}>Back to Admin</Link>
       </p>
       <GrantQueue slug={slug} queue={page.queue} />
-      <AdminEvents slug={slug} events={page.events} storeOn={page.storeOn} />
+      <AdminEvents slug={slug} events={page.events} items={page.items} />
     </>,
   );
 }
