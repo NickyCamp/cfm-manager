@@ -10,7 +10,7 @@ import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshForMa
 import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "@/lib/discord/gameChannels";
 import { activityAdminAction } from "@/lib/discord/activityAdmin";
 import { parseAbilityRules, parsePositionRules, type AuditRules } from "@/lib/league/audit";
-import { editorRules, rulesOf, toAuditRules, withAuditRules } from "@/lib/league/rules";
+import { APPROVAL_KEY, approvalsOf, editorRules, isPreset, presetRules, rulesOf, toAuditRules, withAuditRules } from "@/lib/league/rules";
 
 // The site's admin panel (/l/<slug>/admin, Nick 2026-11-14): everything the Discord admin commands do,
 // for the league's commissioner or owner. POST { action, ... }.
@@ -118,7 +118,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       // Rule audits (/l/<slug>/admin/audit, /audit in Discord): the league's rules. settings.rules is the
       // document (rules.ts); settings.audit is kept in step for anything that still reads the old shape.
       if (b.reset) {
-        const r = await updateLeagueSettings(v.leagueId, (settings) => { delete settings.audit; delete settings.rules; return settings; });
+        // back to the preset the league started from (NCL keeps NCL's rules), else the site's default
+        const r = await updateLeagueSettings(v.leagueId, (settings) => {
+          const { preset } = rulesOf(settings);
+          if (isPreset(preset) && preset !== "classic") {
+            settings.rules = presetRules(preset);
+            settings.audit = toAuditRules(presetRules(preset));
+          } else {
+            delete settings.rules;
+            delete settings.audit;
+          }
+          return settings;
+        });
         return r.ok ? ok("Default rules put back.") : fail(r.error || "Couldn't save that.", 500);
       }
       const r = b.rules as Partial<AuditRules> | undefined;
@@ -152,6 +163,20 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       if (!saved.ok) return fail(saved.error || "Couldn't save that.", 500);
       const errs = next ? [...parseAbilityRules(next.abilities).errors, ...parsePositionRules(next.positions.changes).errors] : [];
       return ok(errs.length ? `Saved, but some lines couldn't be read: ${errs.join("; ")}` : "Rules saved. /audit uses them right away.");
+    }
+    case "ruleapproval": {
+      // Approve / Reject on the audit page, for position changes whose rule needs an admin's approval
+      const key = String(b.key || ""), decision = String(b.decision || "");
+      if (!APPROVAL_KEY.test(key) || !["approved", "rejected", "clear"].includes(decision)) return fail("Bad request.");
+      const saved = await updateLeagueSettings(v.leagueId, (settings) => {
+        const all = approvalsOf(settings);
+        if (decision === "approved" || decision === "rejected") all[key] = { status: decision, by: me.slice(0, 64), at: new Date().toISOString() };
+        else delete all[key];
+        settings.ruleApprovals = all;
+        return settings;
+      });
+      if (!saved.ok) return fail(saved.error || "Couldn't save that.", 500);
+      return ok(decision === "approved" ? "Approved." : decision === "rejected" ? "Rejected: it now counts as a violation." : "Undone: it's waiting for approval again.");
     }
     case "activity": {
       // Admin → Activity (activityAdmin.ts): user changes, CPU weeks, one-game fixes, past seasons

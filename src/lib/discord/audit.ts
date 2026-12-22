@@ -4,7 +4,7 @@
 import type { LeagueData } from "../league/types";
 import type { LeagueHistory } from "../league/history";
 import { auditAbilities, auditGames, auditPlayers, describeRules, type AuditResult, type Finding, type PlayerAuditExtras } from "../league/audit";
-import { rulesFrom } from "../league/rules";
+import { approvalsOf, rulesFrom } from "../league/rules";
 import { clip, type Embed, type Message } from "./api";
 
 export const AUDIT_KINDS = {
@@ -19,17 +19,22 @@ const MAX_DESC = 3900;
 
 export function runAudit(kind: AuditKind, d: LeagueData, h: LeagueHistory | null, settings: Record<string, unknown> | null | undefined, teamId?: number, extras?: PlayerAuditExtras): AuditResult {
   const { rules, note } = rulesFrom(settings);
-  const r = kind === "abilities" ? auditAbilities(d, rules, teamId) : kind === "games" ? auditGames(d, rules, teamId) : auditPlayers(d, h, rules, teamId, extras);
+  const r = kind === "abilities" ? auditAbilities(d, rules, teamId) : kind === "games" ? auditGames(d, rules, teamId)
+    : auditPlayers(d, h, rules, teamId, { approvals: approvalsOf(settings), ...extras });
   return { ...r, notes: note ? [note, ...r.notes] : r.notes, about: describeRules(rules, kind) };
 }
 
-const ICON: Record<Finding["severity"], string> = { violation: "🚫", watch: "⚠️", review: "🔎" };
-const RANK: Record<Finding["severity"], number> = { violation: 0, watch: 1, review: 2 };
-const REVIEW_HEAD = "\n**🔎 To review (an admin decides)**";
+const ICON: Record<Finding["severity"], string> = { violation: "🚫", watch: "⚠️", approval: "🕓", review: "🔎" };
+const RANK: Record<Finding["severity"], number> = { violation: 0, watch: 1, approval: 2, review: 3 };
+/** The groups listed after the violations, each under its own heading. */
+const EXTRA_GROUPS = [
+  { severity: "approval", head: "\n**🕓 Needs approval (an admin approves or rejects on the site)**" },
+  { severity: "review", head: "\n**🔎 To review (an admin checks)**" },
+] as const;
 
 export function auditMessage(kind: AuditKind, r: AuditResult, d: LeagueData, o: { url: (p?: string) => string; footer: { text: string }; team?: string }): Message {
   const teams = new Map(d.teams.map((t) => [t.id, t]));
-  // Violations and watch items by team, then the ones an admin has to decide, as their own group.
+  // Violations and watch items by team, then what waits for an admin, each as its own group.
   const grouped = (list: Finding[]) => {
     const byTeam = new Map<number, Finding[]>();
     for (const f of list) (byTeam.get(f.team) || byTeam.set(f.team, []).get(f.team)!).push(f);
@@ -37,14 +42,14 @@ export function auditMessage(kind: AuditKind, r: AuditResult, d: LeagueData, o: 
       y.filter((f) => f.severity === "violation").length - x.filter((f) => f.severity === "violation").length
       || (teams.get(a)?.abbr || "").localeCompare(teams.get(b)?.abbr || ""));
   };
-  const main = r.findings.filter((f) => f.severity !== "review");
-  const review = r.findings.filter((f) => f.severity === "review");
-  const violations = main.filter((f) => f.severity === "violation").length;
-  const watch = main.length - violations;
+  const of = (s: Finding["severity"]) => r.findings.filter((f) => f.severity === s);
+  const main = r.findings.filter((f) => f.severity === "violation" || f.severity === "watch");
+  const extra = EXTRA_GROUPS.map((g) => ({ ...g, list: of(g.severity) })).filter((g) => g.list.length);
+  const violations = of("violation").length, watch = of("watch").length, approval = of("approval").length, review = of("review").length;
   const onTeams = new Set(r.findings.map((f) => f.team)).size;
 
-  const counts = [violations || !review.length ? `**${violations} violation${violations === 1 ? "" : "s"}**` : "**No violations**",
-    ...(watch ? [`${watch} to watch`] : []), ...(review.length ? [`${review.length} to review`] : [])];
+  const counts = [violations || !extra.length ? `**${violations} violation${violations === 1 ? "" : "s"}**` : "**No violations**",
+    ...(watch ? [`${watch} to watch`] : []), ...(approval ? [`${approval} to approve`] : []), ...(review ? [`${review} to review`] : [])];
   const head = r.findings.length ? `${counts.join(" · ")} on ${onTeams} team${onTeams === 1 ? "" : "s"}` : "✅ **No rule breaks found.**";
   const about = r.about?.length ? clip(`**Rules checked**\n${r.about.map((a) => `-# • ${a}`).join("\n")}`, 1100) : "";
   const footNotes = clip(r.notes.map((n) => `_${n}_`).join("\n"), 900);
@@ -66,13 +71,19 @@ export function auditMessage(kind: AuditKind, r: AuditResult, d: LeagueData, o: 
     }
     return { out, used, shown };
   };
-  // Keep some room for the review group so a long violation list can't push it out.
-  const reserve = review.length ? Math.min(blocks(review, Infinity).used + REVIEW_HEAD.length, Math.floor(budget * 0.3)) : 0;
-  const first = blocks(main, budget - head.length - reserve);
-  const second = review.length ? blocks(review, budget - head.length - first.used - REVIEW_HEAD.length) : { out: [], used: 0, shown: 0 };
+  // Keep some room for those groups so a long violation list can't push them out.
+  const reserves = extra.map((g) => Math.min(blocks(g.list, Infinity).used + g.head.length, Math.floor(budget * 0.25)));
+  const first = blocks(main, budget - head.length - reserves.reduce((n, x) => n + x, 0));
   const parts: string[] = [head, ...first.out];
-  if (second.out.length) parts.push(REVIEW_HEAD, ...second.out);
-  const shown = first.shown + second.shown;
+  let used = head.length + first.used, shown = first.shown;
+  extra.forEach((g, i) => {
+    const later = reserves.slice(i + 1).reduce((n, x) => n + x, 0);
+    const b = blocks(g.list, budget - used - g.head.length - later);
+    if (!b.out.length) return;
+    parts.push(g.head, ...b.out);
+    used += b.used + g.head.length;
+    shown += b.shown;
+  });
   if (shown < r.findings.length) parts.push(`\n…and ${r.findings.length - shown} more. Narrow it with the team option, or see them all on the site.`);
   if (about) parts.push(`\n${about}`);
   if (footNotes) parts.push(`\n${footNotes}`);
@@ -80,7 +91,7 @@ export function auditMessage(kind: AuditKind, r: AuditResult, d: LeagueData, o: 
     title: `${TITLE[kind]}${o.team ? ` · ${o.team}` : ""}`,
     url: o.url(`/admin/audit?k=${kind}`),
     description: parts.join("\n"),
-    color: violations ? 0xd64545 : watch || review.length ? 0xf2c200 : 0x2e9e5b,
+    color: violations ? 0xd64545 : watch || extra.length ? 0xf2c200 : 0x2e9e5b,
     footer: { text: `${o.footer.text} · rules: Admin → Rule audits` },
   };
   return { embeds: [embed], allowed_mentions: { parse: [] } };

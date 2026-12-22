@@ -1753,6 +1753,7 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .audit-list { list-style: none; padding: 0; margin: 0; }
 .audit-list li { padding: 4px 0; border-top: 1px solid var(--line, rgba(255,255,255,.08)); }
 .audit-list li.watch { opacity: .85; }
+.audit-decide { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 4px 8px; }
 .audit-form h4 { margin: 18px 0 6px; }
 .audit-form .audit-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
 .audit-form label { display: flex; flex-direction: column; gap: 6px; }

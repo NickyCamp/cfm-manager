@@ -8,11 +8,12 @@ import {
   auditAbilities, auditGames, auditPlayers, describeRules, knownAbilityTitles, parseAbilityRules, parsePositionRules,
   unknownAbilityNames, type AuditResult, type Finding,
 } from "@/lib/league/audit";
-import { editorRules, rulesFrom } from "@/lib/league/rules";
+import { approvalsOf, editorRules, rulesFrom } from "@/lib/league/rules";
 import { hasLongSnapperMoves, longSnapperPlayers } from "@/lib/league/longSnapper";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import abilitiesData from "@/lib/league/abilities-data.json";
 import { AuditRulesForm } from "@/components/league/AuditRulesForm";
+import { ApprovalButtons } from "@/components/league/ApprovalButtons";
 import { TeamBadge } from "@/components/league/bits";
 
 export const metadata: Metadata = { title: "Rule audits" };
@@ -42,7 +43,7 @@ export default async function AuditPage({ params }: Props) {
   const results: [string, string, AuditResult][] = [
     ["abilities", "Abilities", auditAbilities(d, doc)],
     ["games", "Games", auditGames(d, doc)],
-    ["players", "Players", auditPlayers(d, h, doc, undefined, { longSnapper })],
+    ["players", "Players", auditPlayers(d, h, doc, undefined, { longSnapper, approvals: approvalsOf(lg.settings) })],
   ];
   const teams = new Map(d.teams.map((t) => [t.id, t]));
 
@@ -59,14 +60,16 @@ export default async function AuditPage({ params }: Props) {
 
         <nav className="week-chips" aria-label="Audits">
           {results.map(([k, label, r]) => {
+            const approval = r.findings.filter((f) => f.severity === "approval").length;
             const review = r.findings.filter((f) => f.severity === "review").length;
-            return <a key={k} href={`#${k}`}>{label} <span className="muted small">{r.findings.length - review}{review ? ` · ${review} to review` : ""}</span></a>;
+            return <a key={k} href={`#${k}`}>{label} <span className="muted small">{r.findings.length - approval - review}{approval ? ` · ${approval} to approve` : ""}{review ? ` · ${review} to review` : ""}</span></a>;
           })}
           <a href="#rules">Edit rules</a>
         </nav>
 
         {results.map(([k, label, r]) => {
-          const main = r.findings.filter((f) => f.severity !== "review");
+          const main = r.findings.filter((f) => f.severity === "violation" || f.severity === "watch");
+          const approval = r.findings.filter((f) => f.severity === "approval");
           const review = r.findings.filter((f) => f.severity === "review");
           return (
             <section className="panel" id={k} key={k}>
@@ -76,11 +79,27 @@ export default async function AuditPage({ params }: Props) {
                 <ul className="muted small">{describeRules(doc, r.kind).map((x, i) => <li key={i}>{x}</li>)}</ul>
               </details>
               {!r.findings.length && <p>✅ No rule breaks found.</p>}
-              <TeamFindings findings={main} teams={teams} />
+              <TeamFindings findings={main} teams={teams} slug={slug} />
+              {approval.length > 0 && (
+                <>
+                  <h4>🕓 Needs approval <span className="muted small">approve it, or reject it and it counts as a violation</span></h4>
+                  <TeamFindings findings={approval} teams={teams} slug={slug} />
+                </>
+              )}
               {review.length > 0 && (
                 <>
-                  <h4>🔎 To review <span className="muted small">the data can&apos;t settle these, so an admin decides</span></h4>
-                  <TeamFindings findings={review} teams={teams} />
+                  <h4>🔎 To review <span className="muted small">the data can&apos;t settle these, so an admin checks them</span></h4>
+                  <TeamFindings findings={review} teams={teams} slug={slug} />
+                </>
+              )}
+              {r.approved && (
+                <>
+                  <h4>✅ Approved</h4>
+                  <ul className="audit-list">
+                    {r.approved.map((a) => (
+                      <li key={a.key}>{a.text} <span className="muted small">by {a.by}</span> <ApprovalButtons slug={slug} id={a.key} status="approved" /></li>
+                    ))}
+                  </ul>
                 </>
               )}
               {r.notes.map((n, i) => <p key={i} className="muted small">{n}</p>)}
@@ -103,9 +122,9 @@ export default async function AuditPage({ params }: Props) {
   );
 }
 
-const ICON: Record<Finding["severity"], [string, string]> = { violation: ["🚫", "Violation"], watch: ["⚠️", "To watch"], review: ["🔎", "To review"] };
+const ICON: Record<Finding["severity"], [string, string]> = { violation: ["🚫", "Violation"], watch: ["⚠️", "To watch"], approval: ["🕓", "Needs approval"], review: ["🔎", "To review"] };
 
-function TeamFindings({ findings, teams }: { findings: Finding[]; teams: Map<number, Team> }) {
+function TeamFindings({ findings, teams, slug }: { findings: Finding[]; teams: Map<number, Team>; slug: string }) {
   const byTeam = new Map<number, Finding[]>();
   for (const f of findings) (byTeam.get(f.team) || byTeam.set(f.team, []).get(f.team)!).push(f);
   return [...byTeam.entries()].sort(([a], [b]) => (teams.get(a)?.abbr || "").localeCompare(teams.get(b)?.abbr || "")).map(([tid, list]) => (
@@ -115,6 +134,7 @@ function TeamFindings({ findings, teams }: { findings: Finding[]; teams: Map<num
         {list.map((f, i) => (
           <li key={i} className={f.severity}>
             <span role="img" aria-label={ICON[f.severity][1]} title={ICON[f.severity][1]}>{ICON[f.severity][0]}</span> <strong>{f.rule}</strong>: {md(f.text)}
+            {f.approval && <> <ApprovalButtons slug={slug} id={f.approval.key} status={f.approval.status} /></>}
           </li>
         ))}
       </ul>

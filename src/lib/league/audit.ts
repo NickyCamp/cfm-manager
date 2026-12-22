@@ -15,10 +15,10 @@
 //   Position changes allowed   OL <-> OL
 //                              EDGE -> DT if WT >= 280
 //                              CB -> S if AGE >= 30 or SPD <= 87
-//                              CB -> S if SPD < 90 (review: what the admin has to check)
+//                              CB -> S (needs approval)     (an admin approves or rejects each one)
 //
-// Findings: "violation" breaks a rule, "watch" will if it holds (season totals), "review" is one the
-// data can't settle, so an admin decides.
+// Findings: "violation" breaks a rule, "watch" will if it holds (season totals), "approval" waits for an
+// admin to approve or reject it, "review" is one the data can't settle, so an admin checks it.
 //
 // What EA's export can't show, so nothing here checks it: depth charts and formation subs, what a store
 // item did in Madden (the Bulking Diet), position changes made before 2026-11-18 (the transaction log
@@ -28,7 +28,7 @@ import type { LeagueData, Player, Team } from "./types";
 import { RATING_KEYS, RATING_SHORT } from "./ratings";
 import type { LeagueHistory, TxEvent, TxWeek } from "./history";
 import { money } from "./format";
-import { ABILITY_TIERS, CAP_STATS, fromAuditRules, toAuditRules, type AuditRules, type CapStat, type DuplicateScope, type LeagueRules } from "./rules";
+import { ABILITY_TIERS, approvalKey, CAP_STATS, fromAuditRules, toAuditRules, type AuditRules, type CapStat, type DuplicateScope, type LeagueRules, type RuleApprovals } from "./rules";
 
 export { DEFAULT_AUDIT_RULES, auditRulesOf, type AuditRules, type LeagueRules } from "./rules";
 
@@ -99,24 +99,26 @@ export const POS_GROUPS: Record<string, string[]> = {
 };
 const posSet = (x: string) => POS_GROUPS[x.toUpperCase()] || [x.toUpperCase()];
 
-/** conds all have to hold ("or" makes one rule per side). review: set when fitting it isn't enough, an admin checks (the note). */
-export type ChangeRule = { from: string[]; to: string[]; conds: Cond[]; text: string; review?: string };
+/** conds all have to hold ("or" makes one rule per side). approval: set when fitting it isn't enough and an
+ *  admin has to approve the move (the note to show). */
+export type ChangeRule = { from: string[]; to: string[]; conds: Cond[]; text: string; approval?: string };
+const APPROVAL_SUFFIX = /\s+(?:\(\s*needs approval(?:\s*:\s*(.*?))?\s*\)|needs approval)$/i;
 
 export function parsePositionRules(text: string) {
   const errors: string[] = [];
   const rules: ChangeRule[] = [];
   for (const l of lines(text)) {
-    const rv = l.match(/\s*\(review(?::\s*(.*))?\)$/i);
-    const m = (rv ? l.slice(0, rv.index) : l).match(/^([A-Za-z]+)\s*(<->|->|→|↔)\s*([A-Za-z]+)(?:\s+if\s+(.+))?$/i);
+    const ap = l.match(APPROVAL_SUFFIX);
+    const m = (ap ? l.slice(0, ap.index) : l).match(/^([A-Za-z]+)\s*(<->|->|→|↔)\s*([A-Za-z]+)(?:\s+if\s+(.+))?$/i);
     if (!m) { errors.push(`"${l}": write it like DT -> EDGE, OL <-> OL or EDGE -> DT if WT >= 280`); continue; }
     let alts = m[4] ? m[4].split(/\s+or\s+/i).map((x) => parseConds(x, errors, l)) : [[]];
     // an unreadable side of an "or" mustn't turn into "always allowed"
     if (alts.some((c) => c.length)) alts = alts.filter((c) => c.length);
     const a = posSet(m[1]), b = posSet(m[3]);
-    const review = rv ? { review: rv[1]?.trim() || "an admin has to check this change" } : {};
+    const approval = ap ? { approval: ap[1]?.trim() || "must be approved after submission" } : {};
     for (const conds of alts) {
-      rules.push({ from: a, to: b, conds, text: l, ...review });
-      if (m[2] === "<->" || m[2] === "↔") rules.push({ from: b, to: a, conds, text: l, ...review });
+      rules.push({ from: a, to: b, conds, text: l, ...approval });
+      if (m[2] === "<->" || m[2] === "↔") rules.push({ from: b, to: a, conds, text: l, ...approval });
     }
   }
   return { rules, errors };
@@ -124,9 +126,12 @@ export function parsePositionRules(text: string) {
 
 // ---------- results ----------
 
-export type Finding = { team: number; severity: "violation" | "watch" | "review"; rule: string; text: string; players?: number[] };
+/** approval: the move an admin can approve or reject (its key in settings.ruleApprovals), and the answer if given. */
+export type Finding = { team: number; severity: "violation" | "watch" | "approval" | "review"; rule: string; text: string; players?: number[]; approval?: { key: string; status?: "rejected" } };
+/** A move an admin approved: no finding any more, kept so it can be shown and undone. */
+export type Approved = { team: number; key: string; text: string; by: string };
 /** about: the rules that were checked, in words (describeRules), for whoever shows the result. */
-export type AuditResult = { kind: "abilities" | "games" | "players"; findings: Finding[]; notes: string[]; checked: string; about?: string[] };
+export type AuditResult = { kind: "abilities" | "games" | "players"; findings: Finding[]; notes: string[]; checked: string; about?: string[]; approved?: Approved[] };
 
 const OFFENSE = new Set(["QB", "HB", "FB", "WR", "TE", "LT", "LG", "C", "RG", "RT"]);
 const SPECIAL = new Set(["K", "P", "LS"]);
@@ -276,6 +281,8 @@ const uniq = (xs: string[]) => [...new Set(xs)];
 export type PlayerAuditExtras = {
   /** Players a Long Snapper School use was made on; null/missing: the store records couldn't be read. */
   longSnapper?: Set<number> | null;
+  /** Admins' answers so far (approvalsOf); missing: every move that needs one is still waiting. */
+  approvals?: RuleApprovals;
 };
 
 function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueRules["positions"], teamId: number | undefined, extras: PlayerAuditExtras) {
@@ -290,6 +297,8 @@ function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueR
   const recent = moves.filter((e) => cycleOf(e) >= cur - 1 && (!teamId || e.to === teamId));
   const players = new Map(d.players.map((p) => [p.id, p]));
   const lsAllowed: string[] = [];
+  const approved: Approved[] = [];
+  const seen = new Map<string, TxEvent[]>(); // player:cycle → moves (for the once-per-cycle rule)
   /** Moves between free agency and the last week of the same cycle, before `e`. */
   const inWindow = (e: TxEvent, earlier: TxEvent[], cycle: number) => earlier.filter((x) => {
     const s = stageOf(x.wk);
@@ -303,7 +312,8 @@ function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueR
     const who = `${e.name} (${from} → ${to}, ${e.wk.year} ${e.wk.title})`;
     const t = e.to || p?.team || 0;
     const snap = { ...(e.snap || { wt: p?.weight ?? 0, ht: p?.height ?? 0, age: e.age }), ovr: e.ovr };
-    const add = (severity: Finding["severity"], rule: string, text: string) => findings.push({ team: t, severity, rule, players: [e.p], text: `${who}: ${text}` });
+    const add = (severity: Finding["severity"], rule: string, text: string, approval?: Finding["approval"]) =>
+      findings.push({ team: t, severity, rule, players: [e.p], text: `${who}: ${text}`, ...(approval ? { approval } : {}) });
     const earlier = sorted.slice(0, sorted.indexOf(e)).filter((x) => x.p === e.p);
 
     // Long Snapper School: a rookie TE or OL becomes a LS at any time.
@@ -344,7 +354,14 @@ function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueR
         : add("violation", rule, text + why);
       if (!fits.length) bad("Position change not allowed", `no rule allows ${from} → ${to}`);
       else if (!passing.length) bad("Position change requirements", `needs ${uniq(fits.map((r) => r.conds.map(condText).join(" and "))).join(" or ")}, had ${got}`);
-      else if (passing.every((r) => r.review != null)) add("review", "Position change to check", `${passing[0].review}${got ? ` (has ${got})` : ""}`);
+      else if (passing.every((r) => r.approval != null)) {
+        const key = approvalKey(e.p, from, to, cycleOf(e));
+        const answer = extras.approvals?.[key];
+        const note = `${passing[0].approval} (age ${snap.age ?? "?"}, SPD ${TERM.get("SPD")?.(snap) ?? "?"})`;
+        if (answer?.status === "approved") approved.push({ team: t, key, text: who, by: answer.by });
+        else if (answer) add("violation", "Position change rejected", `${note}; rejected by ${answer.by}`, { key, status: "rejected" });
+        else add("approval", "Position change needs approval", note, { key });
+      }
     }
 
     // When?
@@ -352,9 +369,16 @@ function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueR
     if (stage === "season" && w.week >= 18) {
       add("violation", "Position change window", "changes are closed in the playoffs");
     } else if (stage === "season" && w.week + 1 > rules.lastWeek) {
-      add("violation", "Position change window", `changes close after Week ${rules.lastWeek}${rules.resignStage.on ? " until the re-sign stage" : ""}`);
+      add("violation", "Position change window", `changes close after Week ${rules.lastWeek}`);
     } else if (stage === "resign" && !rules.resignStage.on) {
       add("violation", "Position change window", "changes aren't allowed at the re-sign stage");
+    }
+    // Superstar / X-Factor: once per cycle.
+    if (rules.eliteOnce && (e.dev ?? 0) >= 2) {
+      const k = `${e.p}:${cycleOf(e)}`;
+      const before = seen.get(k) || [];
+      if (before.length) add("violation", "SS/XF once per season", `already moved ${moved(before)} this season`);
+      seen.set(k, [...before, e]);
     }
     // Superstar / X-Factor: no second change at the re-sign stage.
     if (rules.resignStage.on && rules.resignStage.eliteBlockedIfMovedEarlier && (e.dev ?? 0) >= 2) {
@@ -372,7 +396,8 @@ function positionFindings(d: LeagueData, h: LeagueHistory | null, rules: LeagueR
     : "No position changes recorded yet. The site records them from each sync starting 2026-11-18, so earlier moves aren't known.");
   notes.push("Depth charts and formation subs aren't in EA's export, so those rules can't be checked here.");
   if (lsAllowed.length) notes.push(`Allowed by Long Snapper School: ${lsAllowed.join("; ")}.`);
-  return { findings, notes, checked: `${recent.length} position changes` };
+  if (approved.length) notes.push(`Approved by an admin: ${approved.map((a) => `${a.text} by ${a.by}`).join("; ")}.`);
+  return { findings, notes, approved, checked: `${recent.length} position changes` };
 }
 
 /** Position changes, active roster size and cap space. */
@@ -381,7 +406,8 @@ export function auditPlayers(d: LeagueData, h: LeagueHistory | null, input: Leag
   const pos = rules.positions.on ? positionFindings(d, h, rules.positions, teamId, extras) : null;
   const findings: Finding[] = pos?.findings ?? [];
   const notes: string[] = pos?.notes ?? ["Position change rules are turned off."];
-  const teams = d.teams.filter((t) => !teamId || t.id === teamId);
+  // roster and cap are for user teams: a CPU team has no user name in EA's data
+  const teams = d.teams.filter((t) => t.user && (!teamId || t.id === teamId));
   if (rules.roster.on) {
     // Madden's rosters run past 53 outside the season, so only then
     if (d.season.stage !== 1) notes.push("Roster size is only checked during the regular season and playoffs.");
@@ -402,7 +428,7 @@ export function auditPlayers(d: LeagueData, h: LeagueHistory | null, input: Leag
     }
     if (missing.length) notes.push(`Cap data missing for ${missing.map((t) => t.abbr).join(", ")}, so their cap space wasn't checked.`);
   }
-  return { kind: "players", findings, notes, checked: pos?.checked ?? `${teams.length} teams` };
+  return { kind: "players", findings, notes, checked: pos?.checked ?? `${teams.length} user teams`, ...(pos?.approved.length ? { approved: pos.approved } : {}) };
 }
 
 export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamId?: number): AuditResult {
@@ -547,7 +573,7 @@ export function describeRules(r: LeagueRules, kind: AuditResult["kind"]): string
     if (g.seasonCatch.on) out.push(`Season: no player over ${pct(g.seasonCatch.share)} of his team's catches.`);
     if (g.tdSplit.on) out.push(`Season: passing TDs at most ${pct(g.tdSplit.passShare)} of passing + rushing TDs.`);
     if (g.playCall.on) out.push(`In a game, neither pass plays (attempts + sacks) nor runs over ${pct(g.playCall.share)}.`);
-    if (pad.blowout.on) out.push(`Win by at most ${pad.blowout.margin}.`);
+    if (pad.blowout.on) out.push(`A user wins by at most ${pad.blowout.margin}.`);
     const caps = (Object.entries(pad.playerCaps.caps) as [CapStat, number][]).map(([k, v]) => `${v} ${CAP_STATS[k].label}`);
     if (pad.playerCaps.on && caps.length) out.push(`Per player in a game, at most: ${caps.join(", ")}.`);
     if (pad.lateLead.on) out.push(`Late-lead aggression with a ${pad.lateLead.lead}+ point lead (not checked automatically).`);
@@ -556,16 +582,17 @@ export function describeRules(r: LeagueRules, kind: AuditResult["kind"]): string
     const p = r.positions;
     if (p.on) {
       out.push(`Position changes: free agency through Week ${p.lastWeek}${p.resignStage.on ? ", and the re-sign stage" : ", not the re-sign stage"}; closed in the playoffs.`);
+      if (p.eliteOnce) out.push("A Superstar/X-Factor changes position once per season (free agency through the re-sign stage).");
       if (p.resignStage.on && p.resignStage.eliteBlockedIfMovedEarlier) out.push(`A Superstar/X-Factor who changed between free agency and Week ${p.lastWeek} can't change again at the re-sign stage.`);
-      const changes = lines(p.changes).map((l) => l.replace(/\s*\(review.*\)$/i, " (an admin checks)"));
+      const changes = lines(p.changes).map((l) => l.replace(APPROVAL_SUFFIX, " (needs an admin's approval)"));
       out.push(clipped(changes.length ? `Allowed: ${changes.join("; ")}. Nothing else.` : "No position changes are allowed.", 400));
       if (p.moveBack.on) {
         out.push(`${p.moveBack.requireRules ? "Going back to an original position needs that change's requirements now" : "A player can go back to his original position in a later season"}${p.moveBack.newArrivalException ? "; one just traded for or signed can revert before his new team plays" : ""}.`);
       }
       if (p.longSnapper.on) out.push("A rookie TE or OL can move to LS with Long Snapper School.");
     }
-    if (r.roster.on) out.push(`Active roster of ${r.roster.size} (practice squad not counted), regular season and playoffs.`);
-    if (r.cap.on) out.push(`Cap space at least ${money(r.cap.min)}.`);
+    if (r.roster.on) out.push(`User teams: an active roster of ${r.roster.size} (IR counts, practice squad doesn't), regular season and playoffs.`);
+    if (r.cap.on) out.push(`User teams: cap space at least ${money(r.cap.min)}.`);
   }
   return out.length ? out : ["No rules are turned on for this audit."];
 }

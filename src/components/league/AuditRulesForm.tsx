@@ -61,17 +61,16 @@ export function AuditRulesForm({ slug, rules, doc, titles }: { slug: string; rul
 
       <h4>Position changes</h4>
       <label className="audit-wide">
-        <span>Allowed moves <span className="muted small">one per line: <code>DT -&gt; EDGE</code>, <code>OL &lt;-&gt; OL</code> (both ways), <code>EDGE -&gt; DT if WT &gt;= 280</code>, <code>CB -&gt; S if AGE &gt;= 30 and SPD &lt;= 87</code>. Groups: OL, OT, OG, LB, OLB, EDGE, DL, S, DB. Checks use the player just before the move: WT, HT (inches), AGE, OVR or any rating (SPD, STR, THP…). Anything not listed is not allowed (so K/P can&apos;t change). <code>or</code> allows either condition, and ending a line with <code>(review: what to check)</code> sends those moves to an admin to decide.</span></span>
+        <span>Allowed moves <span className="muted small">one per line: <code>DT -&gt; EDGE</code>, <code>OL &lt;-&gt; OL</code> (both ways), <code>EDGE -&gt; DT if WT &gt;= 280</code>, <code>CB -&gt; S if AGE &gt;= 30 and SPD &lt;= 87</code>. Groups: OL, OT, OG, LB, OLB, EDGE, DL, S, DB. Checks use the player just before the move: WT, HT (inches), AGE, OVR or any rating (SPD, STR, THP…). Anything not listed is not allowed (so K/P can&apos;t change). <code>or</code> allows either condition, and ending a line with <code>(needs approval)</code> makes an admin approve or reject each such move.</span></span>
         <textarea rows={8} value={r.positions.changes} onChange={(e) => pos({ changes: e.target.value })} spellCheck={false} />
       </label>
       <div className="admin-row">
         <label>Changes allowed from free agency through Week <input inputMode="numeric" value={r.positions.lastWeek} onChange={(e) => pos({ lastWeek: Number(e.target.value.replace(/\D/g, "")) || 0 })} /></label>
-        {positions.resignStage.on && (
-          <label><input type="checkbox" checked={r.positions.eliteOnce} onChange={(e) => pos({ eliteOnce: e.target.checked })} /> A Superstar / X-Factor who changed between free agency and Week {r.positions.lastWeek} can&apos;t change again at the re-sign stage</label>
-        )}
+        <label><input type="checkbox" checked={r.positions.eliteOnce} onChange={(e) => pos({ eliteOnce: e.target.checked })} /> Superstar / X-Factor players change once per season (free agency through the re-sign stage)</label>
       </div>
       <p className="muted small">
         {positions.resignStage.on ? "Changes are also allowed at the re-sign stage." : "Changes aren't allowed at the re-sign stage."} The playoffs are always closed.
+        {positions.resignStage.on && positions.resignStage.eliteBlockedIfMovedEarlier && ` A Superstar / X-Factor who changed between free agency and Week ${r.positions.lastWeek} can't change again at the re-sign stage.`}
         {positions.moveBack.on && (positions.moveBack.requireRules
           ? " Going back to an original position needs that change's requirements at the time."
           : " A player can go back to his original position in a later season.")}
@@ -94,7 +93,7 @@ export function AuditRulesForm({ slug, rules, doc, titles }: { slug: string; rul
 
       <div className="admin-row">
         <button className="btn" disabled={busy}>Save rules</button>
-        <button type="button" className="btn ghost" disabled={busy} onClick={() => { if (confirm("Put back the default (NCL) rules?")) save(true); }}>Reset to defaults</button>
+        <button type="button" className="btn ghost" disabled={busy} onClick={() => { if (confirm(doc.preset === "classic" || doc.preset === "custom" ? "Put back the default rules?" : `Put back the ${doc.preset === "ncl" ? "NCL" : doc.preset} preset's rules?`)) save(true); }}>Reset to defaults</button>
         {msg && <p className={`mk-msg ${msg.ok ? "ok" : "err"}`} role="status">{msg.text}</p>}
       </div>
     </form>

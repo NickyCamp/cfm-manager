@@ -941,8 +941,9 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       const posted = await postAudit(lg, kind, msg, `<@${userId(i)}>`);
       if ("error" in posted) return { ...msg, content: `Couldn't post in the Audits category (${posted.error}), so here are the results:`, flags: undefined };
       const v = r.findings.filter((x) => x.severity === "violation").length;
-      const watch = r.findings.filter((x) => x.severity === "watch").length, review = r.findings.filter((x) => x.severity === "review").length;
-      return reply(`Posted in <#${posted.channelId}>: ${v ? `${v} violation${v === 1 ? "" : "s"}` : "no rule breaks"}${watch ? `, ${watch} to watch` : ""}${review ? `, ${review} for an admin to review` : ""}.`);
+      const count = (s: string) => r.findings.filter((x) => x.severity === s).length;
+      const watch = count("watch"), approval = count("approval"), review = count("review");
+      return reply(`Posted in <#${posted.channelId}>: ${v ? `${v} violation${v === 1 ? "" : "s"}` : "no rule breaks"}${watch ? `, ${watch} to watch` : ""}${approval ? `, ${approval} waiting for approval` : ""}${review ? `, ${review} for an admin to review` : ""}.`);
     }
     case "tradechannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
