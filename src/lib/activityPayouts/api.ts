@@ -1,4 +1,4 @@
-// The admin panel's Activity tab (app/api/leagues/[slug]/admin/activity-payouts): the season's activity and payout per user, paying it,
+// The admin panel's Activity tab (app/api/leagues/[slug]/admin/activity-payouts) and Discord's #activity-payouts (discord/activityPayoutChannel.ts): the season's activity and payout per user, paying it,
 // recording one paid outside the site, marking a stuck payment, and the two amounts. The commissioner only. Every payment is worked out again here from the activity and the
 // payout records; the page only says which user, and the figure it showed. What this needs from outside is passed in, for the tests.
 // Nothing here writes the activity tracker's state: a failure costs this tab only.
@@ -133,6 +133,17 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
 }
 
 const seasonOf = (x: unknown) => { const n = Number(x); return x != null && x !== "" && Number.isInteger(n) ? n : null; };
+
+/** One season's table for #activity-payouts (null: the current one). No viewer: the channel is public. Throws when it can't be read. */
+export async function seasonView(slug: string, leagueId: string, season: number | null, deps: PayoutDeps = realDeps): Promise<PayoutView> {
+  return (await load(slug, leagueId, season, deps)).view;
+}
+
+/** The same pay path for #activity-payouts' Pay all button, which has already checked that the presser holds the server's admin role
+ *  (the site asks for the commissioner). `by` goes on the private payout record only. */
+export function depsForAdmin(leagueId: string, discordUserId: string, by: string, deps: PayoutDeps = realDeps): PayoutDeps {
+  return { ...deps, viewer: async () => ({ userId: `discord:${discordUserId}`, leagueId }), isAdmin: async () => true, adminName: async () => by };
+}
 
 export async function getPayouts(slug: string, season: string | null, deps: PayoutDeps = realDeps): Promise<PayoutReply> {
   try {

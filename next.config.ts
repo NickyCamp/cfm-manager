@@ -33,6 +33,7 @@ const nextConfig: NextConfig = {
     "/api/cron/game-channels": ALL_PICTURES,
     "/api/cron/store-tracker": [FONTS], // the store charts: fonts only (team logos come from the network)
     "/api/leagues/[slug]/discord/games": ALL_PICTURES,
+    "/api/leagues/[slug]/discord/activity": [FONTS], // the sync's activity call: the season charts and the #activity-payouts table
     "/api/leagues/[slug]/admin": ALL_PICTURES,
     // The Markets posts draw their odds charts and #how-it-works charts (fonts only: lines and bars drawn with CSS/SVG, logos fetched):
     "/api/leagues/[slug]/markets/discord": [FONTS], // the sync's post-pull call: odds charts in #market-feed and the guide
