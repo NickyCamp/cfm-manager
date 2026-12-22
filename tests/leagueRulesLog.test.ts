@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { auditGames, auditPlayers, describeRules, type AuditResult, type PlayerAuditExtras } from "../src/lib/league/audit";
 import { parseRules, presetRules, RULE_PRESETS, type LeagueRules } from "../src/lib/league/rules";
-import { NCL_SECTIONS, NCL_UNWRITTEN } from "../src/lib/league/nclSections";
+import { NCL_SECTIONS } from "../src/lib/league/nclSections";
+import { hasRenames, rookieNamePlayers } from "../src/lib/league/longSnapper";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { appendEvents, diffNames, type LeagueHistory, type Rename, type TxEvent, type TxWeek } from "../src/lib/league/history";
 import { auditMessage, runAudit } from "../src/lib/discord/audit";
 import type { LeagueData, Player, StatLine } from "../src/lib/league/types";
@@ -221,6 +223,41 @@ test("name changes are recorded between syncs and listed that week", () => {
   assert.deepEqual(auditPlayers(after, h, change((x) => { x.names.on = false; })).findings, []);
 });
 
+test("name changes: a rookie with a Rookie Name use is allowed; without one it's for an admin", () => {
+  const renames: Rename[] = [{ id: "r1", at: when(W3), wk: W3, p: 1, from: "Old Name", to: "New Name" }];
+  const run = (yearsPro: number, rookieName?: Set<number> | null) =>
+    auditPlayers(league(W3, [makePlayer(1, 1, "QB", [], { yearsPro })]), log([], renames), change(), undefined, { rookieName });
+  const ok = run(0, new Set([1]));
+  assert.deepEqual(ok.findings, []);
+  assert.ok(ok.notes.includes("Allowed by Rookie Name: Old Name → New Name."));
+  for (const [uses, why] of [[new Set([2]), /no Rookie Name use found for him/], [null, /store records couldn't be read/]] as const) {
+    const r = run(0, uses);
+    assert.deepEqual(r.findings.map((f) => [f.severity, f.rule]), [["review", "Name changed"]]);
+    assert.match(r.findings[0].text, why);
+  }
+  // the item is only for rookies
+  assert.match(run(3, new Set([1])).findings[0].text, /only for rookies/);
+});
+
+test("reading Rookie Name uses goes to its own item, and a failed read is null", async () => {
+  const asked: string[] = [];
+  const query = (result: { data?: unknown[]; error?: { message: string } }) => {
+    const q = {
+      select: () => q, order: () => q,
+      eq: (column: string, value: string) => { if (column === "item_key") asked.push(value); return q; },
+      range: async () => ({ data: result.data ?? null, error: result.error ?? null }),
+    };
+    return q;
+  };
+  const db = (result: Parameters<typeof query>[0]) => ({ from: () => query(result) }) as unknown as SupabaseClient;
+  assert.deepEqual([...(await rookieNamePlayers(db({ data: [{ status: "applied", details: { players: [{ id: "7" }] } }] }), "lg"))!], [7]);
+  assert.deepEqual(asked, ["rookie_name", "rookie_name"]); // store and redemption uses
+  const error = console.error;
+  console.error = () => {};
+  try { assert.equal(await rookieNamePlayers(db({ error: { message: "nope" } }), "lg"), null); } finally { console.error = error; }
+  assert.ok(hasRenames(log([], [{ id: "r", at: "a", wk: W3, p: 1, from: "a", to: "b" }])) && !hasRenames(log([])) && !hasRenames(null));
+});
+
 test("skill points are only a note until the data has them; no log is said, never a crash", () => {
   const r = audit(W3, []);
   assert.ok(r.notes.some((n) => /Unspent skill points aren't checked \(needs data\)/.test(n)));
@@ -353,12 +390,16 @@ test("the NCL preset holds a section for every topic, with no nicknames", () => 
   const all = JSON.stringify(NCL_SECTIONS);
   assert.doesNotMatch(all, /<#|<@|\d{15,}|\(The [^)]*Rule\)|\b\w+ Rule\)/);
   assert.ok(NCL_SECTIONS.every((s) => s.body.trim() && s.body.length <= 8000));
-  // the ones still waiting for some or all of their text: take a title off when it's written
-  assert.deepEqual(NCL_SECTIONS.filter((s) => s.body.includes(NCL_UNWRITTEN)).map((s) => s.title), [
-    "General Settings and Playbooks", "Switching and Swapping Teams", "Communication and Scheduling", "Streaming", "Disconnections",
-    "Offense Gameplay", "Offensive Play Calling", "Defense", "4th Down Rules", "Chew Clock", "Stat Padding and Breakouts",
-    "Cuts and Waivers", "Trading", "Punishments",
-  ]);
+  // every section has its rule text, not a placeholder
+  assert.doesNotMatch(all, /to be added|^Covers |"Covers /i);
+  const body = (title: string) => NCL_SECTIONS.find((s) => s.title === title)!.body;
+  for (const [title, text] of [
+    ["General Settings and Playbooks", /48 hour advance[\s\S]*Very Strong/], ["Switching and Swapping Teams", /only 1 switch/],
+    ["Communication and Scheduling", /before 24 hours remain/], ["Streaming", /game-streams channel/], ["Disconnections", /Never hit Concede/],
+    ["Offense Gameplay", /At most 3 no-huddle plays/], ["Offensive Play Calling", /10-yard line/], ["Defense", /Rush at least 3/],
+    ["4th Down Rules", /1 freebie per game/], ["Chew Clock", /below 0:10/], ["Stat Padding and Breakouts", /unsim behaviour/],
+    ["Cuts and Waivers", /team logo/], ["Trading", /Conditional trades/], ["Punishments", /play an admin/],
+  ] as const) assert.match(body(title), text, title);
 });
 
 test("relaxed and strict have none of the CPU limits or log rules", () => {

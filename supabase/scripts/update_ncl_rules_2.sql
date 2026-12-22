@@ -182,35 +182,35 @@ new as (select $new$
   "sections": [
     {
       "title": "General Settings and Playbooks",
-      "body": "Covers the league's game settings and which playbooks may be used. (Wording to be added.)"
+      "body": "- 48 hour advance.\n- All Madden difficulty.\n- 6 minute quarters.\n- Sim gameplay mode.\n- Accelerated clock off.\n- Play cooldown setting: 4.\n- Play call limit: 3 on offense, 5 on defense.\n- Injuries off.\n- Draft classes fully \"Very Strong\".\n- No custom playbooks.\n- You may use any team-specific playbook (for example, be Baltimore with Atlanta's playbooks) or a Madden default playbook (Run n Gun, West Coast and so on).\n- You must show your playbook to your opponent, or on stream."
     },
     {
       "title": "Switching and Swapping Teams",
-      "body": "Covers moving to another team and swapping teams with another member. (Wording to be added.)"
+      "body": "- Switching teams is allowed, unless you've traded away your current and/or any future 1st-round picks.\n- You get only 1 switch (reboots reset this).\n- A team in high demand gets a waiver period, in order of seniority and activity, generally 24 hours.\n- Swapping teams with another user is allowed if you're both in good activity and punishment standing and an admin approves, and only after Season 3."
     },
     {
       "title": "Communication and Scheduling",
-      "body": "Covers getting in touch with your opponent and scheduling your game. (Wording to be added.)"
+      "body": "- This is a fast-paced league; communication is key.\n- A game thread is created for every game every week. Talk to your opponent there.\n- You must try to schedule before 24 hours remain to the advance to qualify for a force win, and to avoid giving one up.\n- If you both have roughly equal availability but none of it matches, it's a sim.\n- If you can't play your opponent, let them know. It's then their choice: force win, force loss or sim.\n- Admins look at whether a user earned a force win more than at who was available more.\n- If your opponent changes users during the week, or there's no user when the week starts, you're entitled to a force win (you may still play).\n- Starting your game in the 48th hour (9-10 PM ET) is only allowed if that time was set before advance day."
     },
     {
       "title": "Streaming",
-      "body": "Covers streaming your games. (Wording to be added.)"
+      "body": "- All games must be streamed, posted in the game-streams channel and archived.\n- Both teams must stream, to show play-call summaries and to show their playbook choices before starting.\n- Watching your opponent's stream during the game: heavy punishment, possibly removal."
     },
     {
       "title": "Disconnections",
-      "body": "Covers what happens when a game disconnects. (Wording to be added.)"
+      "body": "- If both users agree, you can always restart the game.\n- A disconnect in the 1st half is restarted, unless a team is up by 28.\n- Users can recreate the situation to decide the force win. For example, after a disconnect around halftime, replay the 1st half as the 2nd half and tell the admins who won.\n- Admins have the final say. If the situation is too hard to recreate: restart, sim or force.\n- A recreated game can never be a fully played game. Don't trade easy long touchdowns to match the score (that's stat padding).\n- Suspicious disconnections can be punished.\n- If you can't agree on a replay or recreation, an admin decides, considering who was responsible (or couldn't stream or prove it). You can't play the CPU in these force decisions.\n- Never hit Concede (it saves the stats as a 2-0 final). When quitting to replay, or to stop a recreation, always close the Madden app instead."
     },
     {
       "title": "Offense Gameplay",
-      "body": "Covers motion, playmaker, play flips, insta-scramble, no huddle, player lock and swerve catching. (Wording to be added.)"
+      "body": "- If you motion a player, wait for him to set before snapping.\n- Playmaker is banned.\n- No flipping plays at the line (flipping a run where nobody actually motions is fine).\n- No insta-scrambling with your QB: unless pressure dictates, set your feet in the pocket and make a read first. Goal-to-go doesn't excuse it (a shorter window is allowed). Scrambling is allowed on play action boot plays. A screen designed to let the defense through doesn't give a free instant rollout. Admins' discretion.\n- At most 3 no-huddle plays a game, except in the final 2:00 of each half, when down by 17 or more in the 3rd quarter, or when down by 9 or more in the 4th.\n- No no-huddle when winning by 17 or more, or by 9 or more in the 4th quarter.\n- No no-huddle to call the same play back-to-back.\n- Never use the player-lock feature on offense.\n- No swerve catching (usering your receiver to move the defensive back over while the ball is in the air on streaks, without offensive pass interference or losing speed)."
     },
     {
       "title": "Offensive Play Calling",
-      "body": "- In each half, neither passing nor running may be more than 80% of your plays.\n- QB scrambles and sacks on a pass play count as passing.\n- The site checks each game's totals, with sacks counted as passes. Madden records scrambles as runs and has no half-by-half totals, so admins judge the per-half rule.\n- Change the routes or blocking of at most 3 players on a play.\n- At most 1 custom stem.\nCovers play action and running back use, sub packages, goal line and macros. (Wording to be added.)"
+      "body": "- Mix up your play calling (formations, concepts, plays).\n- In each half, not just over the whole game, neither passing nor running may be more than 80% of your plays. Extreme situations (up or down big early) are at the admins' discretion.\n- QB scrambles and sacks on pass plays count as pass plays.\n- The site checks each game's totals, with sacks counted as passes. Madden records scrambles as runs and has no half-by-half totals, so admins judge the per-half rule.\n- No audible or hot route on the running back in a play action pass. Hitting R2 mid-play is fine, but if play action is cancelled on a rollout you can't roll out instantly as on a normal rollout.\n- No sub packages that break position rules, including turning on gadget sub packages by hand (gadget players are fine in formations and playsheets that feature them by default). The only exception is a 6th OL at TE.\n- Goal line offense formations only at the 10-yard line or closer (not backed up in your own end).\n- Alter the routes or blocking of at most 3 players per play.\n- A custom stem on only 1 player per play.\n- Those limits include macros: no 4 hot-route adjustments in a macro, and no 3 in a macro plus a 4th by hand."
     },
     {
       "title": "Defense",
-      "body": "Covers how you may play defense. (Wording to be added.)"
+      "body": "- Mix up your play calling.\n- No sub packages that break position rules.\n- Rush at least 3 on every play. Blitzing linebackers and defensive backs count; a QB spy doesn't, QB contain does.\n- Goal line formation only when backed up inside your own 10.\n- No field goal or punt block plays unless it's a field goal or punt attempt.\n- You may user 1 defender by hand before the snap, but don't bring your user up to the line between the defensive linemen or near the edge rushers.\n- Menu adjustments are fine (pinch, spread, shift the line and so on).\n- If the offense motions or flips, the 1-user rule resets, but moves aren't banked: it's still just 1."
     },
     {
       "title": "Special Teams",
@@ -218,7 +218,7 @@ new as (select $new$
     },
     {
       "title": "4th Down Rules",
-      "body": "- You may go for it on 4th and 5 or shorter from your own 40-yard line or beyond.\n- You get 1 freebie outside these limits.\n- While the mercy rule applies, go for it only on 4th and 1, or in a game-ending situation.\n- There are exceptions to these limits. (Wording to be added.)"
+      "body": "- You may go for it on 4th and 5 or shorter from your own 40-yard line or beyond.\n- Exceptions: when you're losing by 9 or more, when you're losing or tied in the 4th quarter, and in overtime.\n- You get 1 freebie per game that breaks the rules.\n- While the mercy rule applies, go for it only on 4th and 1 or shorter, or if it ends the game.\n- You get 1 fake per game in total. It ignores the 4th down rules, isn't allowed when you're up by 9 or more, and isn't your freebie."
     },
     {
       "title": "Mercy Rule",
@@ -226,11 +226,11 @@ new as (select $new$
     },
     {
       "title": "Chew Clock",
-      "body": "Covers when and how to run down the clock. (Wording to be added.)"
+      "body": "Chew clock means the feature itself, or letting the play clock run below 0:10. Either team may use it more than once in a drive when:\n- one team is under the mercy rule;\n- both users agree; or\n- there are under 2 minutes left in a half, the game or overtime."
     },
     {
       "title": "Stat Padding and Breakouts",
-      "body": "- The catch and touchdown limits are in this league's game settings.\nCovers the penalties for breaking them and what to do after an unsimmed game. (Wording to be added.)"
+      "body": "- The catch and touchdown limits are in this league's game settings.\n- Breaking these rules can lead to losing a breakout, a lower dev trait, fines and/or suspensions.\n- Any unsim behaviour against a user, to tank or to improve your chances of completing or earning a breakout, is punished at the admins' discretion: suspensions, fines or removal of the breakout dev earned.\n- If you have a breakout and get a force that week, play the CPU for the breakout, or delay it a week with a screenshot or clip of the exact breakout scenario and stats.\n- Only open breakout prompts while streaming."
     },
     {
       "title": "Playing the CPU",
@@ -242,7 +242,7 @@ new as (select $new$
     },
     {
       "title": "Cuts and Waivers",
-      "body": "- Offseason through the preseason: don't cut a player rated 85 OVR or higher, or a Superstar or X-Factor.\n- Weeks 1-10: don't cut a player rated 80 OVR or higher, or a Superstar or X-Factor.\n- Week 11 through the postseason: no cuts. A Superstar or X-Factor is never cut after Week 10.\n- Admins may allow exceptions.\n- Waiver claims from the preseason through Week 3 are decided at random; from Week 4 through Week 10 they're decided by team record.\n- How to make a claim, and the rules for a claim you win. (Wording to be added.)"
+      "body": "- Offseason through the preseason: don't cut a player rated 85 OVR or higher, or a Superstar or X-Factor.\n- Weeks 1-10: don't cut a player rated 80 OVR or higher, or a Superstar or X-Factor.\n- Week 11 through the postseason: no cuts. A Superstar or X-Factor is never cut after Week 10.\n- Admins may allow exceptions.\n- To claim a player, react with your team logo on his post in the waivers channel.\n- Claims from the preseason through Week 3 are decided at random.\n- Claims from Week 4 through Week 10 are decided by record (the previous year's record, with activity as the tiebreak).\n- Players with the most bids are processed first.\n- If you win a claim: you must sign him, you can't trade him that season, and you can't win another claim that season (unless you're the only bidder). Backing out bans you from waivers for the cycle.\n- Admins may let a cut skip waivers if the player isn't worth one; admins won't pick these players up."
     },
     {
       "title": "Cutting and Re-signing",
@@ -250,7 +250,7 @@ new as (select $new$
     },
     {
       "title": "Trading",
-      "body": "- Trades are open from the offseason through Week 10.\n- At most 5 trades a season. Trades of picks only don't count.\n- No team may hold more than three 1st-round picks in a draft.\n- Don't trade or cut a player you traded for that season.\n- You can't get back a player you traded away until after that season's draft.\n- Submit trades on MyMadden. A trade is made only after it's approved.\nCovers conditional trades and trades involving suspended players. (Wording to be added.)"
+      "body": "- Trades are open from the offseason through Week 10.\n- At most 5 trades a season. Trades of picks only don't count.\n- No team may hold more than three 1st-round picks in a draft.\n- Don't trade or cut a player you traded for that season.\n- You can't get back a player you traded away until after that season's draft.\n- Submit trades on the MyMadden website. Make the trade on console only once it goes from ACCEPTED to APPROVED in the trades channel; making it early is punished.\n- It must be a trade transaction, not a sign-and-release. A trade isn't final until it's made on console.\n- New users may trade right away, but major trades can be denied until they're established.\n- Suspended players can't be traded.\n- Conditional trades: right after submitting, one partner must message or tag the committee with the conditions.\n- Conditions can be denied if they're too complicated or unrelated to the game. Approved conditions are posted for review every offseason, and following through is the traders' responsibility.\n- Examples: \"If Player X retires, Team A adds a 3rd\"; \"If Player Y is healthy for the postseason and Team B makes the playoffs, Team A gets a 2nd\"."
     },
     {
       "title": "Position Changes",
@@ -278,7 +278,7 @@ new as (select $new$
     },
     {
       "title": "Punishments",
-      "body": "Covers the penalties for breaking the rules. (Wording to be added.)"
+      "body": "- Carrying out your punishment is your responsibility. \"I forgot\" isn't an excuse, and penalties that aren't served are lengthened.\n- If your punishment is to play an admin, you may postpone it to the next week (your choice; not for postseason games). Any force or sim postpones it a week too.\n- While punished you can't trade for a player of the same position. Replace a suspended player from your roster or with a free agent pickup."
     },
     {
       "title": "Tickets",

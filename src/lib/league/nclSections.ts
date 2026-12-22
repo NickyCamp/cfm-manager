@@ -2,49 +2,101 @@
 // picks "NCL" gets the whole rulebook with no Discord import). Nothing checks these; what the audits check
 // is the settings in rules.ts, so a number that is a setting there isn't the last word here.
 //
-// Written from a topic map of the Discord rules, not copied from them (the Depth Chart, Bulking Diet and
-// Long Snapper sections are the earlier exact text). Where the map names a topic but not the rule, the
-// section says so with NCL_UNWRITTEN instead of guessing. Public repo: no member names or nicknames.
-
-/** Ends a section, or a part of one, whose rule text still has to be added. */
-export const NCL_UNWRITTEN = "(Wording to be added.)";
+// Each section says where its words came from: the league's Discord rules (tidied), a topic map of them
+// ("wording from map; Nick may edit"), or both. Public repo: no member names or nicknames.
 
 const section = (title: string, ...lines: string[]) => ({ title, body: lines.join("\n") });
-const covers = (what: string) => `Covers ${what}. ${NCL_UNWRITTEN}`;
 
 export const NCL_SECTIONS: { title: string; body: string }[] = [
-  // wording from map; Nick may edit
-  section("General Settings and Playbooks", covers("the league's game settings and which playbooks may be used")),
-  // wording from map; Nick may edit
-  section("Switching and Swapping Teams", covers("moving to another team and swapping teams with another member")),
-  // wording from map; Nick may edit
-  section("Communication and Scheduling", covers("getting in touch with your opponent and scheduling your game")),
-  // wording from map; Nick may edit
-  section("Streaming", covers("streaming your games")),
-  // wording from map; Nick may edit
-  section("Disconnections", covers("what happens when a game disconnects")),
-  // wording from map; Nick may edit
-  section("Offense Gameplay", covers("motion, playmaker, play flips, insta-scramble, no huddle, player lock and swerve catching")),
-  // wording from map; Nick may edit
+  // the league's Discord rules, tidied
+  section("General Settings and Playbooks",
+    "- 48 hour advance.",
+    "- All Madden difficulty.",
+    "- 6 minute quarters.",
+    "- Sim gameplay mode.",
+    "- Accelerated clock off.",
+    "- Play cooldown setting: 4.",
+    "- Play call limit: 3 on offense, 5 on defense.",
+    "- Injuries off.",
+    "- Draft classes fully \"Very Strong\".",
+    "- No custom playbooks.",
+    "- You may use any team-specific playbook (for example, be Baltimore with Atlanta's playbooks) or a Madden default playbook (Run n Gun, West Coast and so on).",
+    "- You must show your playbook to your opponent, or on stream."),
+  // the league's Discord rules, tidied
+  section("Switching and Swapping Teams",
+    "- Switching teams is allowed, unless you've traded away your current and/or any future 1st-round picks.",
+    "- You get only 1 switch (reboots reset this).",
+    "- A team in high demand gets a waiver period, in order of seniority and activity, generally 24 hours.",
+    "- Swapping teams with another user is allowed if you're both in good activity and punishment standing and an admin approves, and only after Season 3."),
+  // the league's Discord rules, tidied
+  section("Communication and Scheduling",
+    "- This is a fast-paced league; communication is key.",
+    "- A game thread is created for every game every week. Talk to your opponent there.",
+    "- You must try to schedule before 24 hours remain to the advance to qualify for a force win, and to avoid giving one up.",
+    "- If you both have roughly equal availability but none of it matches, it's a sim.",
+    "- If you can't play your opponent, let them know. It's then their choice: force win, force loss or sim.",
+    "- Admins look at whether a user earned a force win more than at who was available more.",
+    "- If your opponent changes users during the week, or there's no user when the week starts, you're entitled to a force win (you may still play).",
+    "- Starting your game in the 48th hour (9-10 PM ET) is only allowed if that time was set before advance day."),
+  // the league's Discord rules, tidied
+  section("Streaming",
+    "- All games must be streamed, posted in the game-streams channel and archived.",
+    "- Both teams must stream, to show play-call summaries and to show their playbook choices before starting.",
+    "- Watching your opponent's stream during the game: heavy punishment, possibly removal."),
+  // the league's Discord rules, tidied
+  section("Disconnections",
+    "- If both users agree, you can always restart the game.",
+    "- A disconnect in the 1st half is restarted, unless a team is up by 28.",
+    "- Users can recreate the situation to decide the force win. For example, after a disconnect around halftime, replay the 1st half as the 2nd half and tell the admins who won.",
+    "- Admins have the final say. If the situation is too hard to recreate: restart, sim or force.",
+    "- A recreated game can never be a fully played game. Don't trade easy long touchdowns to match the score (that's stat padding).",
+    "- Suspicious disconnections can be punished.",
+    "- If you can't agree on a replay or recreation, an admin decides, considering who was responsible (or couldn't stream or prove it). You can't play the CPU in these force decisions.",
+    "- Never hit Concede (it saves the stats as a 2-0 final). When quitting to replay, or to stop a recreation, always close the Madden app instead."),
+  // the league's Discord rules, tidied
+  section("Offense Gameplay",
+    "- If you motion a player, wait for him to set before snapping.",
+    "- Playmaker is banned.",
+    "- No flipping plays at the line (flipping a run where nobody actually motions is fine).",
+    "- No insta-scrambling with your QB: unless pressure dictates, set your feet in the pocket and make a read first. Goal-to-go doesn't excuse it (a shorter window is allowed). Scrambling is allowed on play action boot plays. A screen designed to let the defense through doesn't give a free instant rollout. Admins' discretion.",
+    "- At most 3 no-huddle plays a game, except in the final 2:00 of each half, when down by 17 or more in the 3rd quarter, or when down by 9 or more in the 4th.",
+    "- No no-huddle when winning by 17 or more, or by 9 or more in the 4th quarter.",
+    "- No no-huddle to call the same play back-to-back.",
+    "- Never use the player-lock feature on offense.",
+    "- No swerve catching (usering your receiver to move the defensive back over while the ball is in the air on streaks, without offensive pass interference or losing speed)."),
+  // the league's Discord rules, tidied; the rest is wording from map; Nick may edit
   section("Offensive Play Calling",
-    "- In each half, neither passing nor running may be more than 80% of your plays.",
-    "- QB scrambles and sacks on a pass play count as passing.",
+    "- Mix up your play calling (formations, concepts, plays).",
+    "- In each half, not just over the whole game, neither passing nor running may be more than 80% of your plays. Extreme situations (up or down big early) are at the admins' discretion.",
+    "- QB scrambles and sacks on pass plays count as pass plays.",
     "- The site checks each game's totals, with sacks counted as passes. Madden records scrambles as runs and has no half-by-half totals, so admins judge the per-half rule.",
-    "- Change the routes or blocking of at most 3 players on a play.",
-    "- At most 1 custom stem.",
-    covers("play action and running back use, sub packages, goal line and macros")),
-  // wording from map; Nick may edit
-  section("Defense", covers("how you may play defense")),
+    "- No audible or hot route on the running back in a play action pass. Hitting R2 mid-play is fine, but if play action is cancelled on a rollout you can't roll out instantly as on a normal rollout.",
+    "- No sub packages that break position rules, including turning on gadget sub packages by hand (gadget players are fine in formations and playsheets that feature them by default). The only exception is a 6th OL at TE.",
+    "- Goal line offense formations only at the 10-yard line or closer (not backed up in your own end).",
+    "- Alter the routes or blocking of at most 3 players per play.",
+    "- A custom stem on only 1 player per play.",
+    "- Those limits include macros: no 4 hot-route adjustments in a macro, and no 3 in a macro plus a 4th by hand."),
+  // the league's Discord rules, tidied
+  section("Defense",
+    "- Mix up your play calling.",
+    "- No sub packages that break position rules.",
+    "- Rush at least 3 on every play. Blitzing linebackers and defensive backs count; a QB spy doesn't, QB contain does.",
+    "- Goal line formation only when backed up inside your own 10.",
+    "- No field goal or punt block plays unless it's a field goal or punt attempt.",
+    "- You may user 1 defender by hand before the snap, but don't bring your user up to the line between the defensive linemen or near the edge rushers.",
+    "- Menu adjustments are fine (pinch, spread, shift the line and so on).",
+    "- If the offense motions or flips, the 1-user rule resets, but moves aren't banked: it's still just 1."),
   // wording from map; Nick may edit
   section("Special Teams",
     "- Onside kicks only when you're losing in the 4th quarter.",
     "- At most 1 fake per game, and none when you're up by 9 or more."),
-  // wording from map; Nick may edit
+  // the league's Discord rules, tidied; the rest is wording from map; Nick may edit
   section("4th Down Rules",
     "- You may go for it on 4th and 5 or shorter from your own 40-yard line or beyond.",
-    "- You get 1 freebie outside these limits.",
-    "- While the mercy rule applies, go for it only on 4th and 1, or in a game-ending situation.",
-    `- There are exceptions to these limits. ${NCL_UNWRITTEN}`),
+    "- Exceptions: when you're losing by 9 or more, when you're losing or tied in the 4th quarter, and in overtime.",
+    "- You get 1 freebie per game that breaks the rules.",
+    "- While the mercy rule applies, go for it only on 4th and 1 or shorter, or if it ends the game.",
+    "- You get 1 fake per game in total. It ignores the 4th down rules, isn't allowed when you're up by 9 or more, and isn't your freebie."),
   // wording from map; Nick may edit
   section("Mercy Rule",
     "- No passing touchdowns when you're up by 35 or more, or by 28 or more in the 4th quarter.",
@@ -52,12 +104,19 @@ export const NCL_SECTIONS: { title: string; body: string }[] = [
     "- Kneel out the end of the game.",
     "- No petty timeouts.",
     "- Quitting a game means a ban."),
-  // wording from map; Nick may edit
-  section("Chew Clock", covers("when and how to run down the clock")),
-  // wording from map; Nick may edit
+  // the league's Discord rules, tidied
+  section("Chew Clock",
+    "Chew clock means the feature itself, or letting the play clock run below 0:10. Either team may use it more than once in a drive when:",
+    "- one team is under the mercy rule;",
+    "- both users agree; or",
+    "- there are under 2 minutes left in a half, the game or overtime."),
+  // the league's Discord rules, tidied; the rest is wording from map; Nick may edit
   section("Stat Padding and Breakouts",
     "- The catch and touchdown limits are in this league's game settings.",
-    covers("the penalties for breaking them and what to do after an unsimmed game")),
+    "- Breaking these rules can lead to losing a breakout, a lower dev trait, fines and/or suspensions.",
+    "- Any unsim behaviour against a user, to tank or to improve your chances of completing or earning a breakout, is punished at the admins' discretion: suspensions, fines or removal of the breakout dev earned.",
+    "- If you have a breakout and get a force that week, play the CPU for the breakout, or delay it a week with a screenshot or clip of the exact breakout scenario and stats.",
+    "- Only open breakout prompts while streaming."),
   // wording from map; Nick may edit
   section("Playing the CPU",
     "- Playing your CPU game is optional.",
@@ -72,27 +131,36 @@ export const NCL_SECTIONS: { title: string; body: string }[] = [
     "- Preseason Week 1: at most 3 free agent signings. Signings the CPU makes for your team count.",
     "- You may take players from other teams' practice squads from Week 2.",
     "- The whole league skips the first stage of free agency."),
-  // wording from map; Nick may edit
+  // the league's Discord rules, tidied; the rest is wording from map; Nick may edit
   section("Cuts and Waivers",
     "- Offseason through the preseason: don't cut a player rated 85 OVR or higher, or a Superstar or X-Factor.",
     "- Weeks 1-10: don't cut a player rated 80 OVR or higher, or a Superstar or X-Factor.",
     "- Week 11 through the postseason: no cuts. A Superstar or X-Factor is never cut after Week 10.",
     "- Admins may allow exceptions.",
-    "- Waiver claims from the preseason through Week 3 are decided at random; from Week 4 through Week 10 they're decided by team record.",
-    `- How to make a claim, and the rules for a claim you win. ${NCL_UNWRITTEN}`),
+    "- To claim a player, react with your team logo on his post in the waivers channel.",
+    "- Claims from the preseason through Week 3 are decided at random.",
+    "- Claims from Week 4 through Week 10 are decided by record (the previous year's record, with activity as the tiebreak).",
+    "- Players with the most bids are processed first.",
+    "- If you win a claim: you must sign him, you can't trade him that season, and you can't win another claim that season (unless you're the only bidder). Backing out bans you from waivers for the cycle.",
+    "- Admins may let a cut skip waivers if the player isn't worth one; admins won't pick these players up."),
   // wording from map; Nick may edit
   section("Cutting and Re-signing",
     "- You can't re-sign a player you cut that season, apart from the injury exception.",
     "- A player cut in the offseason can't be re-signed until the league has advanced to the next stage."),
-  // wording from map; Nick may edit
+  // the league's Discord rules, tidied; the rest is wording from map; Nick may edit
   section("Trading",
     "- Trades are open from the offseason through Week 10.",
     "- At most 5 trades a season. Trades of picks only don't count.",
     "- No team may hold more than three 1st-round picks in a draft.",
     "- Don't trade or cut a player you traded for that season.",
     "- You can't get back a player you traded away until after that season's draft.",
-    "- Submit trades on MyMadden. A trade is made only after it's approved.",
-    covers("conditional trades and trades involving suspended players")),
+    "- Submit trades on the MyMadden website. Make the trade on console only once it goes from ACCEPTED to APPROVED in the trades channel; making it early is punished.",
+    "- It must be a trade transaction, not a sign-and-release. A trade isn't final until it's made on console.",
+    "- New users may trade right away, but major trades can be denied until they're established.",
+    "- Suspended players can't be traded.",
+    "- Conditional trades: right after submitting, one partner must message or tag the committee with the conditions.",
+    "- Conditions can be denied if they're too complicated or unrelated to the game. Approved conditions are posted for review every offseason, and following through is the traders' responsibility.",
+    "- Examples: \"If Player X retires, Team A adds a 3rd\"; \"If Player Y is healthy for the postseason and Team B makes the playoffs, Team A gets a 2nd\"."),
   // wording from map; Nick may edit
   section("Position Changes",
     "- Changes follow the allowed moves and timing in this league's position settings.",
@@ -139,8 +207,11 @@ export const NCL_SECTIONS: { title: string; body: string }[] = [
   section("Skill Points",
     "- From season 2, no player may go into Week 2 with 10 or more unspent skill points.",
     "- From season 3, no player may go into Week 3 with 5 or more unspent skill points."),
-  // wording from map; Nick may edit
-  section("Punishments", covers("the penalties for breaking the rules")),
+  // the league's Discord rules, tidied
+  section("Punishments",
+    "- Carrying out your punishment is your responsibility. \"I forgot\" isn't an excuse, and penalties that aren't served are lengthened.",
+    "- If your punishment is to play an admin, you may postpone it to the next week (your choice; not for postseason games). Any force or sim postpones it a week too.",
+    "- While punished you can't trade for a player of the same position. Replace a suspended player from your roster or with a free agent pickup."),
   // wording from map; Nick may edit
   section("Tickets",
     "- 100,000 Tickets per season.",

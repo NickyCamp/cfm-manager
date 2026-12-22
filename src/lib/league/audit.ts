@@ -294,6 +294,8 @@ const uniq = (xs: string[]) => [...new Set(xs)];
 export type PlayerAuditExtras = {
   /** Players a Long Snapper School use was made on; null/missing: the store records couldn't be read. */
   longSnapper?: Set<number> | null;
+  /** The same for the store's Rookie Name item, for renamed rookies. */
+  rookieName?: Set<number> | null;
   /** Admins' answers so far (approvalsOf); missing: every move that needs one is still waiting. */
   approvals?: RuleApprovals;
   /** Recorded pick trades (settings.tradePicks and settings.pickMoves), for the 1st-round pick limit. */

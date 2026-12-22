@@ -11,7 +11,7 @@ import {
 import { approvalsOf, editorRules, rulesFrom, unreadableRules } from "@/lib/league/rules";
 import type { TradePicks } from "@/lib/league/history";
 import type { PickMove } from "@/lib/league/picks";
-import { hasLongSnapperMoves, longSnapperPlayers } from "@/lib/league/longSnapper";
+import { hasLongSnapperMoves, hasRenames, longSnapperPlayers, rookieNamePlayers } from "@/lib/league/longSnapper";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import abilitiesData from "@/lib/league/abilities-data.json";
 import { AuditRulesForm } from "@/components/league/AuditRulesForm";
@@ -38,6 +38,7 @@ export default async function AuditPage({ params }: Props) {
   const { rules: doc, note } = rulesFrom(lg.settings);
   const rules = editorRules(doc);
   const longSnapper = hasLongSnapperMoves(h) ? await longSnapperPlayers(supabaseAdmin(), lg.id) : null;
+  const rookieName = hasRenames(h) ? await rookieNamePlayers(supabaseAdmin(), lg.id) : null;
   const base = Object.values((abilitiesData as { abilities: Record<string, { title: string }> }).abilities).map((a) => a.title);
   const titles = knownAbilityTitles(d, base);
   const unknown = unknownAbilityNames(rules.abilities, titles);
@@ -46,7 +47,7 @@ export default async function AuditPage({ params }: Props) {
     ["abilities", "Abilities", auditAbilities(d, doc)],
     ["games", "Games", auditGames(d, doc)],
     ["players", "Players", auditPlayers(d, h, doc, undefined, {
-      longSnapper, approvals: approvalsOf(lg.settings),
+      longSnapper, rookieName, approvals: approvalsOf(lg.settings),
       tradePicks: lg.settings?.tradePicks as TradePicks | undefined, pickMoves: lg.settings?.pickMoves as PickMove[] | undefined,
     })],
   ];

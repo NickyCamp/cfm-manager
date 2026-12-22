@@ -209,11 +209,18 @@ export function logFindings(d: LeagueData, h: LeagueHistory | null, rules: Leagu
   // ---------- names ----------
   if (rules.names.on) {
     const players = new Map(d.players.map((p) => [p.id, p]));
+    const allowed: string[] = [];
     for (const r of h.renames || []) {
       const p = players.get(r.p);
       if (!p || !isNow(r) || !checked(p.team)) continue;
-      add(p.team, "Name changed", r.id, `${r.from} is now ${r.to} (${p.pos}); name changes aren't allowed${p.yearsPro === 0 ? " (he is a rookie: the store's Rookie Name item allows one for an AutoGen rookie)" : ""}`, [r.p]);
+      // the store's Rookie Name item is the one exception; years pro goes up in the offseason
+      const rookie = p.yearsPro <= (r.wk.stage === 2 ? 1 : 0);
+      if (rookie && extras.rookieName?.has(r.p)) { allowed.push(`${r.from} → ${r.to}`); continue; }
+      const why = !rookie ? "name changes aren't allowed (the store's Rookie Name item is only for rookies)"
+        : extras.rookieName ? "no Rookie Name use found for him" : "the store records couldn't be read, so check his Rookie Name use";
+      add(p.team, "Name changed", r.id, `${r.from} is now ${r.to} (${p.pos}); ${why}`, [r.p]);
     }
+    if (allowed.length) notes.push(`Allowed by Rookie Name: ${allowed.join("; ")}.`);
   }
 
   notes.push(`Cuts, trades, signings and name changes are listed only in the week the site first saw them (now: ${title}). Practice-squad moves aren't logged.`);
@@ -258,7 +265,7 @@ export function describeLogRules(r: LeagueRules): string[] {
     ];
     if (parts.length) out.push(`Signings: ${parts.join("; ")}.`);
   }
-  if (r.names.on) out.push("No player name changes.");
+  if (r.names.on) out.push("No player name changes, except a rookie renamed with the store's Rookie Name item.");
   if (skillPoints.on && skillPoints.limits.length) {
     out.push(`Unspent skill points (not checked, needs data): ${skillPoints.limits.map((l) => `from season ${l.season}, under ${l.points} entering Week ${l.week}`).join("; ")}.`);
   }

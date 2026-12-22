@@ -69,7 +69,7 @@ import { discordStreams, parseLink, writeDiscordStream, writeStreamLink } from "
 import { activeLinks, liveStatus, PLATFORM_NAME, streamUrl, type LiveInfo, type StreamLink } from "@/lib/streams";
 import { AUDIT_KINDS, auditMessage, runAudit, type AuditKind } from "./audit";
 import { auditChannelsCmd, postAudit } from "./auditChannels";
-import { hasLongSnapperMoves, longSnapperPlayers } from "@/lib/league/longSnapper";
+import { hasLongSnapperMoves, hasRenames, longSnapperPlayers, rookieNamePlayers } from "@/lib/league/longSnapper";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "./gameChannels";
 import { gameOfChannel, removeForce, setChoices, setForce, setGameChoicesFast } from "./forceResult";
@@ -934,9 +934,10 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
         if (!t) return reply("No team by that name.");
       }
       const h = kind === "players" ? await getLeagueHistory(lg.slug).catch(() => null) : null;
-      // the player audit's Long Snapper exception looks in the store records, only when there's a move to LS
+      // the player audit's Long Snapper and Rookie Name exceptions look in the store records, only when needed
       const longSnapper = hasLongSnapperMoves(h) ? await longSnapperPlayers(supabaseAdmin(), lg.id) : null;
-      const r = runAudit(kind, d, h, lg.settings, t?.id, { longSnapper });
+      const rookieName = hasRenames(h) ? await rookieNamePlayers(supabaseAdmin(), lg.id) : null;
+      const r = runAudit(kind, d, h, lg.settings, t?.id, { longSnapper, rookieName });
       const msg = auditMessage(kind, r, d, { url, footer, team: t ? `${t.city} ${t.name}` : undefined });
       const posted = await postAudit(lg, kind, msg, `<@${userId(i)}>`);
       if ("error" in posted) return { ...msg, content: `Couldn't post in the Audits category (${posted.error}), so here are the results:`, flags: undefined };
