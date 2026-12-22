@@ -87,7 +87,7 @@ export type TapDeps = {
   /** The league linked to the server the button was tapped in. */
   leagueId(guildId: string): Promise<string | null>;
   db(leagueId: string): Promise<GrantQueueDb>;
-  /** The league's catalog, for item names. Left out (tests): the built-in one. */
+  /** The league's redemption inventory, for item names. Left out (tests): the built-in one. */
   catalog?(leagueId: string): Promise<Catalog>;
   /** After the answer: the posts that follow what was done. */
   done(what: "applied" | "cancelled", e: { leagueId: string; messageId: string }): Promise<void> | void;
@@ -96,7 +96,7 @@ export type TapDeps = {
 const realTapDeps: TapDeps = {
   leagueId: async (guildId) => (await (await import("./links")).leagueForGuild(guildId).catch(() => null))?.id ?? null,
   db: async (leagueId) => (await import("@/lib/redemptions/db")).grantQueueDb(leagueId),
-  catalog: async (leagueId) => (await import("@/lib/store/catalogDoc/db")).catalogOrDefault(leagueId),
+  catalog: async (leagueId) => (await import("@/lib/redemptions/inventoryDb")).inventoryOrDefault(leagueId),
   done: async (what, e) => {
     const { afterResponse } = await import("@/lib/store/site");
     const hooks = await import("@/lib/redemptions/hooks");

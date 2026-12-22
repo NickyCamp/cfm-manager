@@ -48,20 +48,22 @@ export function limitRows(starts: string[], now: Date | string | number, uses: S
  * Would one more use of `itemKey` right now break a limit? Returns the reason in plain words, or null when it's fine. The new use is
  * placed like any other: on a season's start day it goes to the previous season while that has room, else the new one.
  * `qty`: how many are used at once (a redemption's Mini Steroid / Special Bulk can spend several).
+ * `noSeasonOk` (redemptions): with no season started, the season limits are skipped and only the lasting ones are checked.
  */
-export function limitErrorForUse(starts: string[], now: Date | string | number, uses: StoredUse[], itemKey: string, qty = 1, catalog: Catalog = DEFAULT_CATALOG): string | null {
+export function limitErrorForUse(starts: string[], now: Date | string | number, uses: StoredUse[], itemKey: string, qty = 1, catalog: Catalog = DEFAULT_CATALOG, noSeasonOk = false): string | null {
   const current = seasonOf(now, starts);
-  if (current < 1) return "No season has started yet, so nothing can be used.";
+  if (current < 1 && !noSeasonOk) return "No season has started yet, so nothing can be used.";
   for (const l of lastingLimits(catalog)) {
     if (!countsUses(l) || !l.keys.includes(itemKey)) continue;
     const used = sumQty(uses.filter((u) => l.keys.includes(u.itemKey) && inScope(l, u.usedAt, catalog)));
-    const limit = limitValue(l.limit, current), name = l.label.toLowerCase();
+    const limit = limitValue(l.limit, Math.max(current, 1)), name = l.label.toLowerCase();
     if (used >= limit) {
       const what = limit === 1 ? `${/^[aeiou]/.test(name) ? "an" : "a"} ${name}` : `${used} of ${limit} ${name}`;
       return l.scope === "cycle" ? `You've already used ${what} this Madden cycle (the limit is ${limit}).` : `You've already used ${what} (the limit is ${limit}, ever).`;
     }
     if (used + qty > limit) return `Only ${limit - used} of ${limit} ${name} left ${l.scope === "cycle" ? "this Madden cycle" : "(ever)"}, and this would use ${qty}.`;
   }
+  if (current < 1) return null;
   const usedAt = new Date(now).toISOString();
   // placeUses works per member: the uses given are one member's, so they are all treated as the same person as the new one
   const placed = placeUses(starts, [...uses.map((u) => ({ ...u, discordUserId: "" })), { discordUserId: "", itemKey, rawName: NEW, qty, carried: false, usedAt }], catalog);

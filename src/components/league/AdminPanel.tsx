@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { TicketsSettingForm } from "@/components/league/markets/TicketsSettingForm";
 import { CatalogEditor } from "@/components/league/store/CatalogEditor";
+import { RedemptionItems } from "@/components/league/redemptions/RedemptionItems";
 import { RulesEditor, type RulesEditorData } from "@/components/league/RulesEditor";
 import { BOT_INVITE_URL } from "@/lib/discord/invite";
 import type { BetCaps } from "@/lib/marketStore";
@@ -77,6 +78,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
   const iso = (local: string) => (local ? new Date(local).toISOString() : "");
   const owing = data.owed.filter((u) => u.net !== 0).length;
   const [storeDirty, setStoreDirty] = useState(false);
+  const [itemsDirty, setItemsDirty] = useState(false);
   const [rulesDirty, setRulesDirty] = useState(false);
   const tabs = [
     ["games", "Games"],
@@ -85,6 +87,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
     ["awards", "Awards"],
     ["store", storeDirty ? "Store (unsaved)" : "Store"],
     ["redemptions", "Redemptions"],
+    ["redemption-items", itemsDirty ? "Redemption items (unsaved)" : "Redemption items"],
     ["rules", rulesDirty ? "Rules (unsaved)" : "Rules"],
     ["discord", "Discord"],
     ["more", "More tools"],
@@ -95,6 +98,8 @@ export function AdminPanel({ data }: { data: AdminData }) {
   // The Store tab stays mounted once opened, so its unsaved changes are still there on the way back.
   const [storeOpened, setStoreOpened] = useState(tab === "store");
   if (tab === "store" && !storeOpened) setStoreOpened(true);
+  const [itemsOpened, setItemsOpened] = useState(tab === "redemption-items"); // the same for the Redemption items tab
+  if (tab === "redemption-items" && !itemsOpened) setItemsOpened(true);
   const [rulesOpened, setRulesOpened] = useState(tab === "rules"); // the same for the Rules tab
   if (tab === "rules" && !rulesOpened) setRulesOpened(true);
   // On a phone the tab row scrolls sideways: bring a reloaded tab (Awards, Discord, More tools) into view.
@@ -251,6 +256,8 @@ export function AdminPanel({ data }: { data: AdminData }) {
         )}
 
         {storeOpened && <div hidden={tab !== "store"}><CatalogEditor slug={data.slug} onDirty={setStoreDirty} /></div>}
+
+        {itemsOpened && <div hidden={tab !== "redemption-items"}><RedemptionItems slug={data.slug} onDirty={setItemsDirty} /></div>}
 
         {tab === "redemptions" && (
           <section className="panel mk-setup">

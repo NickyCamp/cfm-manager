@@ -1,17 +1,41 @@
-// How a redeemed item's use counts toward the store's season limits, when its event says it does (counts_limits). Pure.
+// The redemption inventory's own limits, counted over a member's redeemed uses only: store uses and purchases never come into it. Pure.
+// The arithmetic is the store's (store/limits.ts), run one limit at a time, so that a use known by two keys counts once in each.
+import { limitErrorForUse } from "@/lib/store/limits";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
 import type { StoredUse } from "@/lib/store/report";
-import { MINI_OR_BULK_KEY } from "./specials";
+import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "./specials";
 
 /** A redemption_uses row, as far as the limits need it. */
-export type GrantLimitRow = { discord_user_id: string; item_key: string; raw_name: string; qty: number; used_at: string; details: { units?: { mini?: number; bulk?: number } } | null };
+export type GrantLimitRow = { discord_user_id: string; grant_key: string; item_key: string; raw_name: string; qty: number; used_at: string; details: { units?: { mini?: number; bulk?: number } } | null };
 
-/** The rows as store uses. A Mini Steroid counts as the season's Steroid and a Special Bulk as its Bulking Diet (Nick, 2026-12-21);
- *  every other item counts as what it resolved to (a Dev Increase as 'sss', say). */
-export function grantLimitUses(rows: readonly GrantLimitRow[]): StoredUse[] {
+/** A redeemed use as a limit counts it. `aka`: the redemption-only item it came from, which a limit may name instead. */
+export type RedeemedUse = StoredUse & { aka?: string };
+/** What one more use would count as: any of these keys. */
+export type Wanted = { keys: string[]; qty: number };
+
+/** The rows as uses. A Mini Steroid counts as a Steroid and a Special Bulk as a Bulking Diet (Nick, 2026-12-21); a Dev Increase as the
+ *  step it resolved to ('sss', say). */
+export function redeemedUses(rows: readonly GrantLimitRow[]): RedeemedUse[] {
   return rows.flatMap((r) => {
-    const use = (itemKey: string, qty: number): StoredUse => ({ discordUserId: r.discord_user_id, itemKey, rawName: r.raw_name, qty, carried: false, usedAt: r.used_at });
-    if (r.item_key !== MINI_OR_BULK_KEY) return [use(r.item_key, Number(r.qty))];
+    const use = (itemKey: string, qty: number, aka?: string): RedeemedUse => ({ discordUserId: r.discord_user_id, itemKey, rawName: r.raw_name, qty, carried: false, usedAt: r.used_at, ...(aka ? { aka } : {}) });
+    if (r.item_key !== MINI_OR_BULK_KEY) return [use(r.item_key, Number(r.qty), r.grant_key === DEV_STEP_KEY && r.item_key !== DEV_STEP_KEY ? DEV_STEP_KEY : undefined)];
     const mini = Number(r.details?.units?.mini ?? 0), bulk = Number(r.details?.units?.bulk ?? 0);
-    return [...(mini > 0 ? [use("steroid", mini)] : []), ...(bulk > 0 ? [use("bulking", bulk)] : [])];
+    return [...(mini > 0 ? [use("steroid", mini, MINI_OR_BULK_KEY)] : []), ...(bulk > 0 ? [use("bulking", bulk, MINI_OR_BULK_KEY)] : [])];
+  });
+}
+
+/**
+ * Why using `wanted` now would break a limit of the redemption inventory (`catalog`); empty when it wouldn't. With no season started (a
+ * league with no season calendar) the season limits are skipped.
+ */
+export function redemptionLimitErrors(starts: string[], now: Date | string | number, uses: readonly RedeemedUse[], wanted: readonly Wanted[], catalog: Catalog): string[] {
+  return catalog.limits.flatMap((l) => {
+    const covers = (keys: (string | undefined)[]) => keys.some((k) => k != null && l.keys.includes(k));
+    const qty = wanted.reduce((n, w) => n + (covers(w.keys) ? w.qty : 0), 0);
+    if (!qty) return [];
+    const one = l.keys[0];
+    const mine = uses.filter((u) => covers([u.itemKey, u.aka])).map((u) => ({ ...u, itemKey: one }));
+    const error = limitErrorForUse(starts, now, mine, one, qty, { ...catalog, limits: [l] }, true);
+    return error ? [error] : [];
   });
 }

@@ -99,12 +99,12 @@ const grantRow = (n: number, over: Row = {}): Row => ({
   grant_key: "steroid", item_key: "steroid", raw_name: "Steroid", qty: 1, carried: false, used_at: APPLIED, source: "site",
   details: { players: who, choice: "thp" }, status: "applied", needs_review: false, review_note: null, applied_by: ADMIN, applied_at: APPLIED,
   queue_message_id: null, completed_message_id: null, log_message_id: null, before_snapshot: before(player(1, { THP: 80 })),
-  verify_state: "waiting", verify_checks: 0, verify_sync_at: null, verified_at: null, verify_note: null, rating_capped: false, ...over,
+  verify_state: "waiting", verify_checks: 0, verify_sync_at: null, verified_at: null, verify_note: null, ...over,
 });
 
 const eventRow = (over: Row = {}): Row => ({
   league_id: LEAGUE, id: EVENT, title: "Holiday", opens_at: "2026-12-20T05:00:00.000Z", closes_at: "2026-12-23T05:00:00.000Z", use_by: USE_BY,
-  count_limits: false, apply_rating_caps: false, published_at: "2026-12-19T00:00:00.000Z", info_message_ids: null,
+  published_at: "2026-12-19T00:00:00.000Z", info_message_ids: null,
   redemption_options: [{ id: OPTION, position: 1, label: "Option A", redemption_option_items: [{ id: ITEM, position: 1, grant_key: "steroid", label: "Steroid", qty: 3, special: null }] }],
   ...over,
 });
@@ -129,7 +129,6 @@ function world(o: { uses?: Row[]; events?: Row[]; players?: Player[]; starts?: s
     draw: async (_event, o) => { drawn.push(o); return { data: Buffer.alloc(10), filename: "redemption.png", contentType: "image/png" }; },
     db: (leagueId) => redemptionPostDb(leagueId, client),
     dc: discord.dc as PostDeps["dc"],
-    storeOn: async () => false,
     serial: (_l, work) => work(),
     base: "https://example.test",
     now: () => new Date(clock.now),
@@ -149,27 +148,27 @@ function world(o: { uses?: Row[]; events?: Row[]; players?: Player[]; starts?: s
 
 // ---------- the check against Madden ----------
 
-const otaXl = (capped: boolean) => grantRow(1, {
+const otaXl = () => grantRow(1, {
   grant_key: "ota_xl", item_key: "ota_xl", raw_name: "OTA-XL", details: { players: who, add: { "1": { AWR: 7 } }, from: { "1": { AWR: 88 } } },
-  before_snapshot: before(player(1, { AWR: 88 })), rating_capped: capped,
+  before_snapshot: before(player(1, { AWR: 88 })),
 });
 
-test("an OTA-XL with rating caps off is checked up to 99, not down to the season's cap", async () => {
-  // season 3 (cap 91): 88 + 7 = 95 is past it
-  const short = world({ uses: [otaXl(false)], players: [player(1, { AWR: 91 })], starts: DEFAULT_SEASON_STARTS });
+test("with no season calendar there was no season cap: an OTA-XL is checked up to 99", async () => {
+  // past what season 3 would cap at (91): 88 + 7 = 95
+  const short = world({ uses: [otaXl()], players: [player(1, { AWR: 91 })] });
   await short.run();
   assert.equal(short.uses()[0].verify_state, "waiting", "91 is only the cap: the 95 the item gives isn't there");
   assert.match(String(short.uses()[0].verify_note), /expected at least 95/);
 
-  const shown = world({ uses: [otaXl(false)], players: [player(1, { AWR: 95 })], starts: DEFAULT_SEASON_STARTS });
+  const shown = world({ uses: [otaXl()], players: [player(1, { AWR: 95 })] });
   const said = await shown.run();
   assert.equal(shown.uses()[0].verify_state, "confirmed");
   assert.equal(shown.uses()[0].verify_sync_at, SYNC);
   assert.match(said["test redemptions"], /Checked 1 applied redeemed use against Madden/);
 });
 
-test("an OTA-XL with rating caps on is confirmed at the season's cap", async () => {
-  const w = world({ uses: [otaXl(true)], players: [player(1, { AWR: 91 })], starts: DEFAULT_SEASON_STARTS });
+test("with a season calendar an OTA-XL is confirmed at the season's cap", async () => {
+  const w = world({ uses: [otaXl()], players: [player(1, { AWR: 91 })], starts: DEFAULT_SEASON_STARTS });
   await w.run();
   assert.equal(w.uses()[0].verify_state, "confirmed");
 });
@@ -351,7 +350,7 @@ test("once picking closes the posts are redrawn without the pick line, once for 
   const said = await w.run();
   assert.match(said["redemption dates"], /1 event past/);
   assert.deepEqual(w.discord.calls.slice(calls).map((c) => c.method), ["PATCH", "PATCH"], "the info and tracker posts, edited once each");
-  assert.deepEqual(w.drawn.at(-1), { leagueName: "Test League", storeOn: false, closed: true });
+  assert.deepEqual(w.drawn.at(-1), { leagueName: "Test League", closed: true });
   assert.match(w.discord.inChannel("C-info")[0], /Picking has closed/);
   assert.doesNotMatch(w.discord.inChannel("C-info")[0], /redeem pick|expired/);
   assert.deepEqual(saved(w), { ...ids, closedFor: CLOSES });
@@ -386,7 +385,7 @@ test("past the use-by date the posts show the leftovers as expired, once", async
   assert.match(w.discord.inChannel("C-track")[0], /use-by date has passed[\s\S]*Steroid: 1 used, 2 expired/);
   assert.match(w.discord.inChannel("C-info")[0], /unused items have expired/);
   assert.doesNotMatch(w.discord.inChannel("C-info")[0], /redeem pick/);
-  assert.deepEqual(w.drawn.at(-1), { leagueName: "Test League", storeOn: false, closed: true, expired: true });
+  assert.deepEqual(w.drawn.at(-1), { leagueName: "Test League", closed: true, expired: true });
   assert.deepEqual(saved(w), { ...ids, closedFor: CLOSES, expiredFor: USE_BY }, "the same posts, edited");
   assert.equal(w.uses()[0].status, "pending", "a use made in time still waits for the admin");
 
@@ -459,7 +458,7 @@ test("a league that can't be read isn't taken for one without channels: the expi
 test("an info post redrawn after picking closed, before the use-by date, asks for no pick", async () => {
   const w = world({ events: [eventRow()] });
   await postEvent(LEAGUE, EVENT, w.posts);
-  assert.deepEqual(w.drawn.at(-1), { leagueName: "Test League", storeOn: false, closed: true });
+  assert.deepEqual(w.drawn.at(-1), { leagueName: "Test League", closed: true });
   assert.match(w.discord.inChannel("C-info")[0], /Picking has closed\.\nSee your items on the site/);
   assert.doesNotMatch(w.discord.inChannel("C-info")[0], /redeem pick/);
 });

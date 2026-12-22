@@ -3,7 +3,7 @@
 import { OTHER_KEY } from "../items";
 import { DEV_STEPS, MAX_RATING, POSITIONS, isRatingCode, type DevStepName } from "./codes";
 import { DEFAULT_CATALOG } from "./defaults";
-import { isSiteKey, SITE_PREFIX } from "./lookup";
+import { SITE_PREFIX } from "./lookup";
 import type { Catalog, CatalogGroup, CatalogItem, CatalogLimit, FixedChoice, ItemEffect, LimitCounts, LimitScope, LimitValue } from "./types";
 
 export type ParsedCatalog = { ok: true; catalog: Catalog } | { ok: false; errors: string[] };
@@ -25,24 +25,43 @@ const KEY_MAX = 32;
 const MAX = { groups: 20, items: 100, limits: 50, caps: 20, players: PLAYERS_MAX, choices: 10, label: 60, text: 300, price: 100_000_000, weight: 200, count: 999, earlyBuyDays: 30 };
 const SCOPES: LimitScope[] = ["season", "cycle", "ever"];
 const COUNTS: LimitCounts[] = ["uses", "purchases", "both"];
-/** Keys the code already uses for something else. */
-const RESERVED = [OTHER_KEY, "dev_step"];
 
-const BUILTIN = new Set(DEFAULT_CATALOG.items.map((i) => i.key));
-const BUILTIN_GROUPS = new Set(DEFAULT_CATALOG.groups.map((g) => g.key));
-const BUILTIN_LIMITS = new Set(DEFAULT_CATALOG.limits.map((l) => l.id));
+/** What differs between the two documents checked here: the store's (the default) and the redemption inventory's (redemptions/inventory.ts). */
+export type ParseRules = {
+  /** The built-in document: its items must stay, and its items, groups and limits don't count toward the maximums. */
+  builtIn: Catalog;
+  /** What the key of an item an admin added starts with. */
+  prefix: string;
+  /** Keys the code already uses for something else. */
+  reserved: string[];
+  /** What the messages call the document, and its built-in items. */
+  noun: string;
+  originals: string;
+  /** Said when a built-in item no longer says it is one. */
+  kept(key: string): string;
+  /** Anything else an item has to be; null: fine. */
+  check?(item: CatalogItem): string | null;
+};
+export const STORE_RULES: ParseRules = {
+  builtIn: DEFAULT_CATALOG, prefix: SITE_PREFIX, reserved: [OTHER_KEY, "dev_step"], noun: "store", originals: "The store's original items",
+  kept: (k) => `"${k}" is one of the store's original items, so it stays built-in and held in UnbelievaBoat.`,
+};
 
 type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj => typeof x === "object" && x !== null && !Array.isArray(x);
 const isInt = (x: unknown, min: number, max: number): x is number => typeof x === "number" && Number.isInteger(x) && x >= min && x <= max;
 const shown = (x: unknown) => (typeof x === "string" ? `"${x.slice(0, 40)}"` : JSON.stringify(x)?.slice(0, 40) ?? "nothing");
 
-export function parseCatalog(input: unknown): ParsedCatalog {
+export function parseCatalog(input: unknown, rules: ParseRules = STORE_RULES): ParsedCatalog {
+  const { builtIn, prefix, reserved, noun } = rules;
+  const BUILTIN = new Map(builtIn.items.map((i) => [i.key, i]));
+  const BUILTIN_GROUPS = new Set(builtIn.groups.map((g) => g.key));
+  const BUILTIN_LIMITS = new Set(builtIn.limits.map((l) => l.id));
   const errors: string[] = [];
   const bad = (message: string) => { errors.push(message); };
 
   const fields = (o: Obj, allowed: string[], where: string) => {
-    for (const k of Object.keys(o)) if (!allowed.includes(k)) bad(`${where}: "${k}" isn't a setting the store knows.`);
+    for (const k of Object.keys(o)) if (!allowed.includes(k)) bad(`${where}: "${k}" isn't a setting the ${noun} knows.`);
   };
   const text = (x: unknown, where: string, what: string, max = MAX.label): string => {
     if (typeof x !== "string" || !x.trim()) { bad(`${where}: ${what} is missing.`); return ""; }
@@ -64,13 +83,14 @@ export function parseCatalog(input: unknown): ParsedCatalog {
     return x.slice(0, max);
   };
   /** At most `max` of the league's own entries in a list; the built-in ones don't count. */
-  const own = (x: unknown, where: string, what: string, min: number, max: number, field: "key" | "id", builtin: Set<string>): unknown[] => {
+  const own = (x: unknown, where: string, what: string, min: number, max: number, field: "key" | "id", builtin: { has(k: string): boolean; size: number }): unknown[] => {
     if (!Array.isArray(x)) return list(x, where, what, min, max);
     if (x.filter((e) => !(isObj(e) && builtin.has(e[field] as string))).length > max) bad(`${where}: ${what} can have at most ${max} of your own.`);
     return list(x, where, what, min, max + builtin.size);
   };
-  const key = (x: unknown, where: string, seen: Set<string>, max = KEY_MAX): string => {
-    if (typeof x !== "string" || !/^[a-z0-9_]+$/.test(x) || x.length > max || x in Object.prototype) {
+  /** `known`: a built-in item's key, which needn't follow the rule (the redemption inventory's "special:..." one). */
+  const key = (x: unknown, where: string, seen: Set<string>, max = KEY_MAX, known = false): string => {
+    if (typeof x !== "string" || (!known && (!/^[a-z0-9_]+$/.test(x) || x.length > max || x in Object.prototype))) {
       bad(`${where}: the key ${shown(x)} isn't allowed (use lowercase letters, numbers and _, at most ${max}).`);
       return "";
     }
@@ -96,7 +116,7 @@ export function parseCatalog(input: unknown): ParsedCatalog {
     const add: Record<string, number> = {};
     if (!isObj(c.add)) bad(`${where}: say which ratings it changes.`);
     else for (const [code, n] of Object.entries(c.add)) {
-      if (!isRatingCode(code)) bad(`${where}: "${code}" isn't a rating code the store knows.`);
+      if (!isRatingCode(code)) bad(`${where}: "${code}" isn't a rating code the ${noun} knows.`);
       else if (!isInt(n, -MAX_RATING, MAX_RATING) || n === 0) bad(`${where}: the change to ${code} must be a whole number from -${MAX_RATING} to ${MAX_RATING}, not 0.`);
       else add[code] = n;
     }
@@ -163,8 +183,8 @@ export function parseCatalog(input: unknown): ParsedCatalog {
     const it = isObj(x) ? x : {};
     const where = `Item ${typeof it.label === "string" && it.label.trim() ? `"${it.label.trim()}"` : i + 1}`;
     fields(it, ["key", "label", "group", "price", "description", "enabled", "archived", "order", "holding", "builtin", "refundable", "effect"], where);
-    const k = key(it.key, where, itemKeys, ITEM_KEY_MAX);
-    if (RESERVED.includes(k)) bad(`${where}: the key "${k}" is taken by the store itself.`);
+    const k = key(it.key, where, itemKeys, ITEM_KEY_MAX, typeof it.key === "string" && BUILTIN.has(it.key));
+    if (reserved.includes(k)) bad(`${where}: the key "${k}" is taken by the ${noun} itself.`);
     if (typeof it.group !== "string" || !groupKeys.has(it.group)) bad(`${where}: there is no group ${shown(it.group)}.`);
     const price = whole(it.price, 0, MAX.price, where, "price");
     if (it.holding !== "ub" && it.holding !== "site") bad(`${where}: holding must be "ub" or "site".`);
@@ -173,16 +193,18 @@ export function parseCatalog(input: unknown): ParsedCatalog {
     const e = effect(it.effect, where);
 
     // the original items' keys stay theirs: UnbelievaBoat's names are matched to them. Anything else about them may change; they are archived, never removed (below).
-    const original = BUILTIN.has(k);
-    if (original) {
-      if (it.builtin !== true || it.holding !== "ub") bad(`${where}: "${k}" is one of the store's original items, so it stays built-in and held in UnbelievaBoat.`);
+    const home = BUILTIN.get(k), original = home !== undefined;
+    if (home) {
+      if (it.builtin !== true || it.holding !== home.holding) bad(`${where}: ${rules.kept(k)}`);
     } else if (k) {
       if (it.builtin === true || it.holding === "ub") bad(`${where}: a new item is held on the site, not in UnbelievaBoat, and isn't built-in.`);
       // so it never clashes with a built-in item added later, and so its key alone says where it is held
-      if (!isSiteKey(k)) bad(`${where}: a new item's key starts with "${SITE_PREFIX}".`);
+      if (!k.startsWith(prefix)) bad(`${where}: a new item's key starts with "${prefix}".`);
     }
 
     if (!e) continue;
+    const other = rules.check?.({ key: k, effect: e } as CatalogItem);
+    if (other) bad(`${where}: ${other}`);
     items.push({
       key: k, label: text(it.label, where, "the name"), group: String(it.group), price, ...(description ? { description } : {}),
       enabled: flag(it.enabled, where, "enabled"), archived: it.archived === undefined ? false : flag(it.archived, where, "archived"), order: whole(it.order, 0, MAX.price, where, "order"),
@@ -191,8 +213,8 @@ export function parseCatalog(input: unknown): ParsedCatalog {
   }
   // the original items stay in the document: UnbelievaBoat's names, members' held items and the old logs are read through them.
   // (An added item may go only if nobody ever bought it, which can't be seen from the document: saving checks that, db.ts.)
-  const missing = Array.isArray(input.items) ? DEFAULT_CATALOG.items.filter((i) => !itemKeys.has(i.key)).map((i) => i.label) : [];
-  if (missing.length) bad(`The store's original items can't be removed (archive them instead): ${missing.join(", ")}.`);
+  const missing = Array.isArray(input.items) ? builtIn.items.filter((i) => !itemKeys.has(i.key)).map((i) => i.label) : [];
+  if (missing.length) bad(`${rules.originals} can't be removed (archive them instead): ${missing.join(", ")}.`);
 
   const limitIds = new Set<string>();
   const limits: CatalogLimit[] = own(input.limits, "The catalog", "limits", 0, MAX.limits, "id", BUILTIN_LIMITS).map((x, i) => {

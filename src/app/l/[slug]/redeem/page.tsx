@@ -6,6 +6,7 @@ import { RedeemOptions } from "@/components/league/redemptions/RedeemOptions";
 import { PHASE_TEXT, when } from "@/components/league/redemptions/text";
 import { isExpired, type MemberEvent } from "@/lib/redemptions/holdings";
 import { loadRedeemPage, type UseData } from "@/lib/redemptions/site";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { storeEnabled } from "@/lib/store/site";
 
 export const metadata: Metadata = { title: "Redeem" };
@@ -43,7 +44,7 @@ export default async function RedeemPage({ params }: Props) {
     <>
       {page.useError && <div className="notice error" role="alert">Using items isn&apos;t available right now: {page.useError}</div>}
       {page.events.length === 0 && <p className="muted">Nothing to redeem right now.</p>}
-      {page.events.map((e) => <Event key={e.event.id} slug={slug} e={e} storeOn={page.storeOn} use={page.use} />)}
+      {page.events.map((e) => <Event key={e.event.id} slug={slug} e={e} catalog={page.catalog} use={page.use} />)}
       {page.myUses.length > 0 && (
         <section className="panel tbl-wrap" aria-labelledby="rd-mine">
           <h3 id="rd-mine" className="store-h">Your uses</h3>
@@ -70,7 +71,7 @@ export default async function RedeemPage({ params }: Props) {
   );
 }
 
-function Event({ slug, e, storeOn, use }: { slug: string; e: MemberEvent; /** The league has the store on: only then is there anything to say about limits and caps. */ storeOn: boolean; use: UseData | null }) {
+function Event({ slug, e, catalog, use }: { slug: string; e: MemberEvent; catalog: Catalog; use: UseData | null }) {
   const { event, phase, mine } = e;
   return (
     <section className="panel" aria-labelledby={`rd-${event.id}`}>
@@ -78,13 +79,11 @@ function Event({ slug, e, storeOn, use }: { slug: string; e: MemberEvent; /** Th
       <p className="muted small">
         {phase === "open" ? `Pick by ${when(event.closesAt)}. ` : phase === "upcoming" ? `Picking opens ${when(event.opensAt)}. ` : ""}
         {!event.useBy ? "Items don't expire. " : isExpired(event.useBy, new Date()) ? `Unused items expired ${when(event.useBy)}. ` : `Use your items by ${when(event.useBy)}. `}
-        {!storeOn ? "" : event.countLimits ? "Items count toward your season's store limits. " : "Items don't count toward your season's store limits. "}
-        {!storeOn ? "" : event.applyRatingCaps ? "Rating caps apply." : "Rating caps don't apply."}
       </p>
-      {!mine ? <RedeemOptions slug={slug} eventId={event.id} title={event.title} options={event.options} open={phase === "open"} /> : (
+      {!mine ? <RedeemOptions slug={slug} eventId={event.id} title={event.title} options={event.options} catalog={catalog} open={phase === "open"} /> : (
         <>
           <p><strong>You picked {mine.option}</strong> <span className="muted small">on {when(mine.redeemedAt)}</span></p>
-          <HeldGrants slug={slug} eventId={event.id} held={mine.held} use={use} counts={storeOn && event.countLimits} capped={storeOn && event.applyRatingCaps} />
+          <HeldGrants slug={slug} eventId={event.id} held={mine.held} use={use} />
         </>
       )}
     </section>

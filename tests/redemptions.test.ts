@@ -9,7 +9,8 @@ import {
 import { eventPhase, holdings, isLocked, isOpen, memberEvents, storeLink } from "../src/lib/redemptions/holdings";
 import { redemptionDb } from "../src/lib/redemptions/db";
 import { whoMayRedeem, type MemberDeps } from "../src/lib/redemptions/site";
-import { DEV_STEP_KEY, GRANT_CHOICES, grantDescription, MINI_OR_BULK_KEY, MINI_STEROID, SPECIAL_BULK } from "../src/lib/redemptions/specials";
+import { grantChoices, grantDescription } from "../src/lib/redemptions/inventory";
+import { DEV_STEP_KEY, MINI_OR_BULK_KEY, MINI_STEROID, SPECIAL_BULK } from "../src/lib/redemptions/specials";
 import type { EventInput, GrantUse, Redemption, RedemptionEvent } from "../src/lib/redemptions/types";
 
 const ME = "100000000000000001";
@@ -24,8 +25,6 @@ const EXAMPLE: EventInput = {
   opensAt: "2026-12-24T05:00:00.000Z",
   closesAt: "2026-12-27T05:00:00.000Z",
   useBy: "2027-01-15T05:00:00.000Z",
-  countLimits: false,
-  applyRatingCaps: false,
   options: [
     { label: "Option A", items: [{ grantKey: DEV_STEP_KEY, qty: 2 }, { grantKey: "steroid", qty: 2 }, { grantKey: "ota_xl", qty: 3 }, { grantKey: "amnesty", qty: 1 }] },
     { label: "Option B", items: [{ grantKey: DEV_STEP_KEY, qty: 1 }, { grantKey: "steroid", qty: 1 }, { grantKey: MINI_OR_BULK_KEY, qty: 3 }, { grantKey: "ota_xl", qty: 5 }] },
@@ -52,8 +51,7 @@ function fakeDb() {
       }
       const old = events.get(id);
       if (!old) return { status: "not_found" };
-      const capsChange = fields.countLimits !== old.countLimits || fields.applyRatingCaps !== old.applyRatingCaps;
-      if ((options || capsChange) && picks.some((p) => p.eventId === id)) return { status: "locked" };
+      if (options && picks.some((p) => p.eventId === id)) return { status: "locked" };
       if (options) rewrites.count++;
       events.set(id, { ...old, ...fields, options: options ? build(options) : old.options });
       return { status: "ok", id };
@@ -120,8 +118,6 @@ test("the plan's example event (two options, store items and special grants) can
     { label: "Option B", items: ["1 Dev Increase", "1 Steroid", "3 Mini Steroid / Special Bulk", "5 OTA-XL"] },
   ]);
   assert.deepEqual(event().options[1].items[2].special, { kind: "mini_or_bulk" });
-  assert.equal(event().countLimits, false);
-  assert.equal(event().applyRatingCaps, false);
 });
 
 test("the specials: a mini steroid leaves Speed alone and a special bulk doesn't lower it", () => {
@@ -129,12 +125,12 @@ test("the specials: a mini steroid leaves Speed alone and a special bulk doesn't
   assert.deepEqual(SPECIAL_BULK.add, { STR: 2 });
   assert.equal(SPECIAL_BULK.weight, 10);
   assert.ok(grantDescription(MINI_OR_BULK_KEY)!.includes(MINI_STEROID.effect));
-  const keys = GRANT_CHOICES.map((c) => c.key);
+  const keys = grantChoices().map((c) => c.key);
   assert.equal(new Set(keys).size, keys.length);
   for (const k of ["ota_xl", "steroid", "amnesty", DEV_STEP_KEY, MINI_OR_BULK_KEY, "special:custom"]) assert.ok(keys.includes(k), k);
 });
 
-test("a custom grant is named by its text; store names never come from the request", async () => {
+test("a custom grant is named by its text; an item's name never comes from the request", async () => {
   const f = fakeDb();
   const made = await createEvent(f.db, { ...EXAMPLE, options: [{ items: [{ grantKey: "special:custom", qty: 1, text: "  +1 Kick Power  " }, { grantKey: "ota", qty: "2", label: "Free money" }] }] }, ADMIN);
   assert.ok(made.ok);
@@ -398,20 +394,19 @@ test("a pick is refused when picking has closed, when the option isn't the event
 
 // ---------- the lock ----------
 
-test("options and cap switches can change until someone picks; unchanged options aren't rewritten", async () => {
+test("options can change until someone picks; unchanged options aren't rewritten", async () => {
   const f = await withEvent();
   const ids = () => f.event().options.map((o) => o.id);
   const before = ids();
   assert.ok((await updateEvent(f.db, f.id, { ...EXAMPLE, title: "Winter redemption" }, ADMIN)).ok);
   assert.deepEqual(ids(), before);
   assert.equal(f.rewrites.count, 0);
-  const changed = { ...EXAMPLE, countLimits: true, options: [{ label: "Option A", items: [{ grantKey: "ota", qty: 1 }] }] };
+  const changed = { ...EXAMPLE, options: [{ label: "Option A", items: [{ grantKey: "ota", qty: 1 }] }] };
   assert.ok((await updateEvent(f.db, f.id, changed, ADMIN)).ok);
-  assert.equal(f.event().countLimits, true);
   assert.equal(f.event().options.length, 1);
 });
 
-test("after a pick the options and switches are refused, but title and dates still save", async () => {
+test("after a pick the options are refused, but title and dates still save", async () => {
   const f = await withEvent();
   assert.equal(isLocked(f.picks), false);
   assert.ok((await f.pick()).ok);
@@ -420,8 +415,6 @@ test("after a pick the options and switches are refused, but title and dates sti
     const r = await updateEvent(f.db, f.id, { ...EXAMPLE, ...change }, ADMIN);
     assert.ok(!r.ok && r.code === "locked", JSON.stringify(change));
   };
-  await refused({ countLimits: true });
-  await refused({ applyRatingCaps: true });
   await refused({ options: [EXAMPLE.options[0]] });
   await refused({ options: [EXAMPLE.options[0], { ...EXAMPLE.options[1], items: [{ grantKey: "ota_xl", qty: 6 }] }] });
   // the editor of a locked event sends no options; sending the same ones is fine too
@@ -431,7 +424,7 @@ test("after a pick the options and switches are refused, but title and dates sti
   assert.equal(f.event().title, "Again");
   // the database refuses too, for a pick made between the check and the save
   const blind: RedemptionDb = { ...f.db, hasRedemption: async () => false };
-  const raced = await updateEvent(blind, f.id, { ...EXAMPLE, countLimits: true }, ADMIN);
+  const raced = await updateEvent(blind, f.id, { ...EXAMPLE, options: [EXAMPLE.options[0]] }, ADMIN);
   assert.ok(!raced.ok && raced.code === "locked");
 });
 

@@ -4,15 +4,16 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
 import { Sheet } from "../store/StoreClient";
-import { grantDescription } from "@/lib/redemptions/specials";
+import { grantDescription } from "@/lib/redemptions/inventory";
 import type { RedemptionOption } from "@/lib/redemptions/types";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { postRedemption } from "./post";
 
-function Items({ option }: { option: RedemptionOption }) {
+function Items({ option, catalog }: { option: RedemptionOption; catalog: Catalog }) {
   return (
     <ul className="rd-items">
       {option.items.map((i) => {
-        const does = grantDescription(i.grantKey);
+        const does = grantDescription(i.grantKey, catalog);
         return (
           <li key={i.id}>
             <span className="rd-n">{i.qty} ×</span>
@@ -24,7 +25,7 @@ function Items({ option }: { option: RedemptionOption }) {
   );
 }
 
-export function RedeemOptions({ slug, eventId, title, options, open }: { slug: string; eventId: string; title: string; options: RedemptionOption[]; open: boolean }) {
+export function RedeemOptions({ slug, eventId, title, options, catalog, open }: { slug: string; eventId: string; title: string; options: RedemptionOption[]; catalog: Catalog; open: boolean }) {
   const router = useRouter();
   const [picked, setPicked] = useState<RedemptionOption | null>(null);
   const [busy, setBusy] = useState(false);
@@ -44,7 +45,7 @@ export function RedeemOptions({ slug, eventId, title, options, open }: { slug: s
         {options.map((o) => (
           <div key={o.id} className="rd-card">
             <h4>{o.label}</h4>
-            <Items option={o} />
+            <Items option={o} catalog={catalog} />
             {open && <button type="button" className="btn btn-primary" onClick={() => setPicked(o)}>Pick {o.label}</button>}
           </div>
         ))}
@@ -52,7 +53,7 @@ export function RedeemOptions({ slug, eventId, title, options, open }: { slug: s
       {picked && (
         <Sheet title={`Pick ${picked.label}`} locked={busy} onClose={close}>
           <p className="muted small">{title}</p>
-          <Items option={picked} />
+          <Items option={picked} catalog={catalog} />
           <p><strong>This is final.</strong> You get one pick for this event and can&apos;t change it.</p>
           {err && <div className="notice error store-err" role="alert">{err}</div>}
           <div className="store-actions">

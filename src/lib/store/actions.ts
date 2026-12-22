@@ -24,7 +24,7 @@ import { heldRows, storeItemFor, type UbHeld } from "./catalog";
 import { heldCounts } from "./plan";
 import { refundableOf, type SitePurchase } from "./refund";
 import { applyPending, checkUse, kindOfUse, type PendingUse, type PlayerInfo, type UseDetails, type UseRequest } from "./eligibility";
-import { buyBlock, buyNeedsUses, limitErrorForUse } from "./limits";
+import { buyBlock, limitErrorForUse } from "./limits";
 import { seasonOf, type StoredPurchase, type StoredUse } from "./report";
 import { UbError, ubMessage, type UbPort } from "./ub";
 import type { Snapshot } from "./verify";
@@ -57,9 +57,6 @@ const inProgress = (requestId: string) => ({ needsReview: true, reviewNote: `${I
 export type StoreDb = {
   purchases(discordId: string): Promise<StoredPurchase[]>;
   uses(discordId: string): Promise<StoredUse[]>;
-  /** The member's uses of redeemed items that count toward the season limits (the event's switch): read by the limit and amnesty checks only,
-   *  never by refunds (nothing was bought). */
-  countedGrants?(discordId: string): Promise<StoredUse[]>;
   /** The member's site uses still waiting for an admin, redeemed items' included. */
   pending(discordId: string): Promise<PendingUse[]>;
   /** "duplicate": a row with that message id exists already. */
@@ -222,11 +219,10 @@ export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: st
       if (await db.exists("purchase", messageId)) return fail("duplicate", "That purchase was already sent. Reload the page to see where it stands.");
       if (item.holding === "site") return await buySite(deps, catalog, item, req.discordId, rid);
       const [found, inv] = await Promise.all([ub.storeItems(), ub.inventory(req.discordId)]); // reading the inventory also proves the app may use it
-      // redeemed items' uses are read only for an item whose buy check needs them: a failed read of that table stops no other purchase
-      const [purchases, uses, granted] = await Promise.all([db.purchases(req.discordId), db.uses(req.discordId), (buyNeedsUses(req.itemKey, catalog) && db.countedGrants?.(req.discordId)) || []]);
+      const [purchases, uses] = await Promise.all([db.purchases(req.discordId), db.uses(req.discordId)]);
       const ubItem = storeItemFor(req.itemKey, found, catalog);
       if (!ubItem) return fail("not_in_store", `${item.label} isn't in UnbelievaBoat's store yet. Ask an admin to add it.`);
-      const block = buyBlock(req.itemKey, purchases, [...uses, ...granted], heldCounts([...heldRows(inv, found, catalog), ...siteHeld(purchases, uses, catalog)]), catalog, { starts: deps.starts, now: deps.now() });
+      const block = buyBlock(req.itemKey, purchases, uses, heldCounts([...heldRows(inv, found, catalog), ...siteHeld(purchases, uses, catalog)]), catalog, { starts: deps.starts, now: deps.now() });
       if (block) return fail("limit", block);
       const bal = await ub.balance(req.discordId);
       if (bal < item.price) return fail("funds", `${item.label} costs ${item.price.toLocaleString("en-US")} Tickets and you have ${bal.toLocaleString("en-US")}.`);
@@ -306,13 +302,13 @@ async function buySite(deps: Deps, catalog: Catalog, item: CatalogItem, discordI
   const { ub, db } = deps, messageId = `site:${rid}`;
   // what is held comes from these rows, refunds included: without them (migration 0020) the item can't be held, so it isn't sold
   const rows = await db.sitePurchases(discordId);
-  const [purchases, uses, granted] = await Promise.all([db.purchases(discordId), db.uses(discordId), (buyNeedsUses(item.key, catalog) && db.countedGrants?.(discordId)) || []]);
+  const [purchases, uses] = await Promise.all([db.purchases(discordId), db.uses(discordId)]);
   let held = siteHeld(rows, uses, catalog);
   if (needsUbHeld(item.key, catalog)) {
     const [found, inv] = await Promise.all([ub.storeItems(), ub.inventory(discordId)]);
     held = [...held, ...heldRows(inv, found, catalog)];
   }
-  const block = buyBlock(item.key, purchases, [...uses, ...granted], heldCounts(held), catalog, { starts: deps.starts, now: deps.now() });
+  const block = buyBlock(item.key, purchases, uses, heldCounts(held), catalog, { starts: deps.starts, now: deps.now() });
   if (block) return fail("limit", block);
   const bal = await ub.balance(discordId);
   if (bal < item.price) return fail("funds", `${item.label} costs ${item.price.toLocaleString("en-US")} Tickets and you have ${bal.toLocaleString("en-US")}.`);
@@ -386,9 +382,9 @@ export async function consumeItem(deps0: Deps, req: UseInput): Promise<UseDone |
       const now = deps.now(), season = seasonOf(now, deps.starts);
       if (season < 1) return fail("limit", "No season has started yet, so nothing can be used.");
       if (!kindOfUse(row.key, catalog)) return fail("invalid", `${itemLabel(catalog, row.key, row.name)} can't be used from the site.`);
-      const [uses, pending, granted] = await Promise.all([db.uses(req.discordId), db.pending(req.discordId), db.countedGrants?.(req.discordId) ?? []]);
+      const [uses, pending] = await Promise.all([db.uses(req.discordId), db.pending(req.discordId)]);
 
-      const check = checkUseRequest(deps.starts, now, row.key, season, [...uses, ...granted], pending, req.roster, { players: req.players, choice: req.choice, note: req.note }, catalog);
+      const check = checkUseRequest(deps.starts, now, row.key, season, uses, pending, req.roster, { players: req.players, choice: req.choice, note: req.note }, catalog);
       if (!check.ok) return check;
 
       const at = now.toISOString();
@@ -426,13 +422,13 @@ export async function consumeItem(deps0: Deps, req: UseInput): Promise<UseDone |
 async function consumeSite(deps: Deps, catalog: Catalog, key: string, req: UseInput, messageId: string): Promise<UseDone | Fail> {
   const { db } = deps, id = req.discordId, rid = req.requestId;
   const rows = await db.sitePurchases(id);
-  const [uses, pending, granted] = await Promise.all([db.uses(id), db.pending(id), db.countedGrants?.(id) ?? []]);
+  const [uses, pending] = await Promise.all([db.uses(id), db.pending(id)]);
   const row = siteHeld(rows, uses, catalog).find((h) => h.key === key);
   if (!row) return fail("not_held", "You don't hold that item.");
   const now = deps.now(), season = seasonOf(now, deps.starts);
   if (season < 1) return fail("limit", "No season has started yet, so nothing can be used.");
   if (!kindOfUse(key, catalog)) return fail("invalid", `${row.name} can't be used from the site.`);
-  const check = checkUseRequest(deps.starts, now, key, season, [...uses, ...granted], pending, req.roster, { players: req.players, choice: req.choice, note: req.note }, catalog);
+  const check = checkUseRequest(deps.starts, now, key, season, uses, pending, req.roster, { players: req.players, choice: req.choice, note: req.note }, catalog);
   if (!check.ok) return check;
 
   const at = now.toISOString();

@@ -9,11 +9,12 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { postDatePassed, postUseApplied, postVerifyFlag, realPostDeps, type PostDeps } from "@/lib/discord/redemptionTracker";
 import type { Player } from "@/lib/league/types";
-import { catalogOrDefault } from "@/lib/store/catalogDoc/db";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { saveVerify } from "@/lib/store/queueDb";
+import { seasonOf } from "@/lib/store/report";
 import type { QueueRow } from "@/lib/store/queueText";
 import { freshLeagueData, verifyApplied, type VerifyDeps } from "@/lib/store/verifyRun";
+import { inventoryOrDefault } from "./inventoryDb";
 import { loadPassedDates, loadStackableGrantUses, loadWaitingGrantVerify, redemptionPostDb } from "./db";
 
 /** How long after a date passed a post that won't go up is still tried again. */
@@ -34,7 +35,7 @@ const realCronDeps = (): CronDeps => ({
 
 type League = { id: string; slug: string; lastSyncedAt: string | null; seasonStarts: string[] };
 
-/** The leagues with waiting uses. The season starts are the store tracker's, read even when it is off: a capped use was made while it was on. */
+/** The leagues with waiting uses. The season starts are the store tracker's, read even when it is off (site.ts seasonStarts). */
 async function leaguesById(deps: CronDeps, ids: string[]): Promise<League[]> {
   const out: League[] = [];
   for (let from = 0; from < ids.length; from += 200) {
@@ -53,11 +54,13 @@ function verifyGrantUses(league: League, rows: QueueRow[], deadline: number | un
   const fresh = () => (data ??= deps.data(league.slug));
   // each member's other uses, read once and only when one of theirs is compared
   const members = new Map<string, Promise<QueueRow[]>>();
+  // a use made with no season calendar had no season cap (grantCheck.ts)
+  const capped = (list: QueueRow[]) => list.map((r) => ({ ...r, ratingCapped: seasonOf(r.usedAt, league.seasonStarts) >= 1 }));
   const verify: VerifyDeps = {
     what: `redemption verify ${league.slug}`,
-    waiting: async () => rows,
+    waiting: async () => capped(rows),
     others: (discordId) => {
-      const held = members.get(discordId) ?? loadStackableGrantUses(league.id, discordId, deps.client);
+      const held = members.get(discordId) ?? loadStackableGrantUses(league.id, discordId, deps.client).then(capped);
       members.set(discordId, held);
       return held;
     },
@@ -83,7 +86,7 @@ async function checkUses(deadline: number | undefined, deps: CronDeps, out: Reco
   for (const league of await leaguesById(deps, [...byLeague.keys()])) {
     if (deps.now().getTime() >= (deadline ?? Infinity)) { deps.log("redemption verify: out of time; the other leagues are checked next run"); return; }
     try {
-      const catalog = await catalogOrDefault(league.id, deps.client);
+      const catalog = await inventoryOrDefault(league.id, deps.client);
       const n = await verifyGrantUses(league, byLeague.get(league.id)!, deadline, deps, catalog);
       if (n) out[`${league.slug} redemptions`] = `Checked ${n} applied redeemed use${n === 1 ? "" : "s"} against Madden.`;
     } catch (e) { deps.log(`redemption verify ${league.slug} failed: ${(e as Error).message}`); }

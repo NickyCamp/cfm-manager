@@ -148,8 +148,8 @@ test("using goes by the league's points, players, limit and choices", async () =
   if (arm.ok) assert.equal(todoFor("steroid", arm.details, "1", LEAGUE_CATALOG), "Steroid: +2 THP");
 });
 
-test("redeeming checks against the league's catalog too", () => {
-  const ctx = { roster: roster(player(1, "WR", { AWR: 70 })), pending: [], uses: [], starts: STARTS, now: NOW, counts: false, capped: true };
+test("redeeming checks against the document it is given (the league's redemption inventory)", () => {
+  const ctx = { roster: roster(player(1, "WR", { AWR: 70 })), pending: [], uses: [], starts: STARTS, now: NOW };
   const nine = { players: [{ id: 1, add: { AWR: 4, CAT: 4, TAK: 1 } }] };
   const team = { ...ctx, roster: roster(player(1, "WR", { AWR: 70, CAT: 70, TAK: 70 })) };
   assert.ok(checkGrantUse("ota", "OTA", 1, nine, { ...team, catalog: LEAGUE_CATALOG }).ok);
@@ -197,7 +197,7 @@ test("a hidden or deleted item isn't sold anywhere; a held one can still be used
     assert.deepEqual(ub.log, [], "refused before UnbelievaBoat is touched");
     assert.equal(f.purchaseRows.length, 0);
 
-    const rows = catalogFor({ held: [], items: STORE, invOk: true, purchases: [], usesList: [], balance: 100_000, buyReady: true, grantsOk: true, needsAccess: false, blocked: false, starts: STARTS, now: NOW, catalog, catalogOk: true });
+    const rows = catalogFor({ held: [], items: STORE, invOk: true, purchases: [], usesList: [], balance: 100_000, buyReady: true, needsAccess: false, blocked: false, starts: STARTS, now: NOW, catalog, catalogOk: true });
     assert.ok(!rows.some((r) => r.key === "ota"), "not on the Store page");
     assert.ok(!buildStoreInfo(3, catalog).groups.some((g) => g.items.some((i) => i.key === "ota")), "not in the guide");
 
@@ -222,7 +222,7 @@ test("a read failure stops buying, using and refunding with a plain message", as
     await refundItem(deps(ub, f.db, null), { discordId: ME, itemKey: "ota", requestId: RID, expectAmount: 15_000 }),
   ]) assert.ok(!r.ok && r.code === "unavailable" && r.error === CATALOG_UNREAD);
   assert.deepEqual(ub.log, []);
-  const rows = catalogFor({ held: [], items: STORE, invOk: true, purchases: [], usesList: [], balance: 100_000, buyReady: false, grantsOk: true, needsAccess: false, blocked: false, catalogOk: false });
+  const rows = catalogFor({ held: [], items: STORE, invOk: true, purchases: [], usesList: [], balance: 100_000, buyReady: false, needsAccess: false, blocked: false, catalogOk: false });
   assert.ok(rows.length > 0 && rows.every((r) => r.blocked === CATALOG_UNREAD));
 
   assert.deepEqual(await catalogOrDefault(LEAGUE, broken.client), DEFAULT_CATALOG);

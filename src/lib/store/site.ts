@@ -14,7 +14,7 @@ import type { LeagueData, Player } from "@/lib/league/types";
 import { announcePurchase, announceRefund, announceUse } from "./announce";
 import { buyItem, checkUseRequest, httpStatus, isRequestId, consumeItem, refundItem, NEEDS_ADMIN_TEXT, StoreUnavailable, type BuyDone, type Deps, type Fail, type RefundDone, type UseDone } from "./actions";
 import { refundViews, type RefundView } from "./refund";
-import { buyBlock, buyNeedsUses, limitRows, type LimitRow } from "./limits";
+import { buyBlock, limitRows, type LimitRow } from "./limits";
 import { heldRows, storeItemFor, type HeldRow, type UbItem } from "./catalog";
 import { applyPending, cleanAdd, RATING_KEY, kindOfUse, type PendingUse, type PlayerInfo, type UseKind, type UseRequest } from "./eligibility";
 import { heldCounts } from "./plan";
@@ -196,8 +196,6 @@ type MemberState = {
   season: number;
   now: Date;
   buyReady: boolean;
-  /** The redeemed items' uses that count toward the limits were read. Without them nothing can be used, and no amnesty bought. */
-  grantsOk: boolean;
   useReady: boolean;
   blocked: boolean;
   needsAccess: boolean;
@@ -212,14 +210,12 @@ type MemberState = {
 
 async function readMember(setup: Setup, discordId: string): Promise<MemberState> {
   const ub = makeUbPort(setup.cfg), db = siteDb(setup.lg.id), now = new Date();
-  const [bal, inv, items, buys, uses, pend, usesCol, locksCol, stuck, sp, grants, loaded] = await Promise.all([
+  const [bal, inv, items, buys, uses, pend, usesCol, locksCol, stuck, sp, loaded] = await Promise.all([
     settle(ub.balance(discordId)), settle(ub.inventory(discordId)), settle(ub.storeItems()),
     settle(db.purchases(discordId)), settle(db.uses(discordId)), settle(db.pending(discordId)), siteUsesReady(), siteLocksReady(),
     settle(db.blocked(discordId)), // not readable: not shown as blocked here; buying and using refuse on their own when it can't be read
     // the new store's own purchases, only once migration 0020 is run (before it, no Refund button and no extra query)
     siteRefundsReady().then((on) => (on ? settle(db.sitePurchases(discordId)) : null), () => null),
-    // redeemed items that count toward the limits (never part of refunds: nothing was bought)
-    settle(db.countedGrants?.(discordId) ?? Promise.resolve([])),
     loadCatalog(setup.lg.id),
   ]);
   const catalog = loaded.ok ? loaded.catalog : DEFAULT_CATALOG;
@@ -232,7 +228,7 @@ async function readMember(setup: Setup, discordId: string): Promise<MemberState>
   if (!bal.ok) note("Couldn't read your Tickets", bal.e);
   if (!inv.ok) note("Couldn't read your items", inv.e);
   if (!items.ok) note("Couldn't read the store's items", items.e);
-  for (const r of [buys, uses, grants]) if (!r.ok) problems.push((r.e as Error).message);
+  for (const r of [buys, uses]) if (!r.ok) problems.push((r.e as Error).message);
   if (!loaded.ok) problems.push(loaded.error);
   if (needsAccess) problems.unshift(PERMISSION_TEXT);
   // the items held on the site: bought minus used, from the same rows refunds are judged by. A failed read hides them and nothing else.
@@ -251,13 +247,12 @@ async function readMember(setup: Setup, discordId: string): Promise<MemberState>
     invOk: inv.ok,
     pending: pend.ok ? pend.v : [],
     purchases: buys.ok ? buys.v : [],
-    usesList: [...(uses.ok ? uses.v : []), ...(grants.ok ? grants.v : [])],
+    usesList: uses.ok ? uses.v : [],
     balance: bal.ok ? bal.v : null,
     season: seasonOf(now, setup.starts),
     now,
     buyReady: buys.ok && uses.ok && locksCol && !needsAccess && loaded.ok, // buying and using both need the lock table (migration 0019)
-    grantsOk: grants.ok,
-    useReady: uses.ok && grants.ok && pend.ok && usesCol && locksCol && (inv.ok || onSite.length > 0) && loaded.ok,
+    useReady: uses.ok && pend.ok && usesCol && locksCol && (inv.ok || onSite.length > 0) && loaded.ok,
     siteReady: Boolean(sp?.ok) && buys.ok && uses.ok && locksCol && loaded.ok,
     blocked: stuck.ok && stuck.v,
     needsAccess, problems,
@@ -267,7 +262,7 @@ async function readMember(setup: Setup, discordId: string): Promise<MemberState>
 
 /** Every item on sale with why it can't be bought right now (the Store page's and /store buy's). Items added by an admin are held on the
  *  site: UnbelievaBoat's store and inventory have nothing to do with them. */
-export function catalogFor(m: Pick<MemberState, "held" | "items" | "invOk" | "purchases" | "usesList" | "balance" | "buyReady" | "grantsOk" | "needsAccess" | "blocked">
+export function catalogFor(m: Pick<MemberState, "held" | "items" | "invOk" | "purchases" | "usesList" | "balance" | "buyReady" | "needsAccess" | "blocked">
   & Partial<Pick<MemberState, "starts" | "now" | "catalog" | "catalogOk" | "siteReady">>): CatalogRow[] {
   const { held, items, purchases, usesList, balance, buyReady, needsAccess } = m;
   const catalog = m.catalog ?? DEFAULT_CATALOG, when = { starts: m.starts ?? [], now: m.now ?? new Date() };
@@ -277,7 +272,7 @@ export function catalogFor(m: Pick<MemberState, "held" | "items" | "invOk" | "pu
     if (needsAccess && !onSite) blocked = "Needs UnbelievaBoat inventory access";
     else if (m.blocked) blocked = "A previous request needs an admin";
     else if (m.catalogOk === false) blocked = CATALOG_UNREAD;
-    else if (!(onSite ? m.siteReady : buyReady) || (!m.grantsOk && buyNeedsUses(it.key, catalog))) blocked = "Not available right now";
+    else if (!(onSite ? m.siteReady : buyReady)) blocked = "Not available right now";
     else if (!onSite && items && m.invOk && !storeItemFor(it.key, items, catalog)) blocked = "Not in UnbelievaBoat's store yet";
     else if ((!onSite || needsUbHeld(it.key, catalog)) && (!items || !m.invOk)) blocked = "Not available right now";
     else if (onSite && balance == null) blocked = "Not available right now";

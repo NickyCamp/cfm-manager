@@ -10,24 +10,24 @@ import { isCommissioner, isMember, memberNames, viewer } from "@/lib/marketStore
 import { discordOfUser, userForDiscord } from "@/lib/tickets";
 import { isRequestId, StoreUnavailable } from "@/lib/store/actions";
 import { cleanAdd, type PendingUse, type PlayerInfo, type UseRequest } from "@/lib/store/eligibility";
-import { catalogOrDefault } from "@/lib/store/catalogDoc/db";
-import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
 import { pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import { PLAYERS_MAX } from "@/lib/store/catalogDoc/parse";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { applyUse, queueStatus } from "@/lib/store/queue";
 import { loadMemberUses, loadQueueLists } from "@/lib/store/queueDb";
 import { memberStatus, type QueueView, type UseStatus } from "@/lib/store/queueText";
-import type { StoredUse } from "@/lib/store/report";
-import { afterResponse, ownRoster, trackerStarts } from "@/lib/store/site";
+import { afterResponse, ownRoster } from "@/lib/store/site";
 import { snapshotOf } from "@/lib/store/verify";
 import { cancelRedemption, createEvent, deleteEvent, httpStatus, isId, publishAndPost, redeem, RedemptionsUnavailable, unpublishEvent, updateEvent, type Fail, type RedemptionDb } from "./actions";
 import { grantQueueDb, grantUseDb, loadEvents, loadMemberGrantUses, loadRedemptions, redemptionDb, redemptionPostDb } from "./db";
 import { eventPhase, isExpired, isLocked, isPublished, memberEvents, storeLink, type EventPhase, type MemberEvent } from "./holdings";
+import { DEFAULT_REDEMPTION_CATALOG, grantChoices, grantDescription, type GrantChoice } from "./inventory";
+import { inventoryOrDefault } from "./inventoryDb";
+import type { RedeemedUse } from "./limitUses";
 import { afterEventChanged, afterEventDeleted, afterGrantApplied, afterGrantCancelled, afterGrantUse, afterPick, afterPickCancelled } from "./hooks";
 import { cancelGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type GrantQueueDeps } from "./queue";
 import type { RedemptionEvent } from "./types";
-import { GRANT_PREFIX, useGrant, type GrantUseDb, type StoreState, type UseGrantInput } from "./use";
+import { GRANT_PREFIX, useGrant, type GrantUseDb, type UseGrantInput } from "./use";
 
 export type ActionReply = { status: number; body: Record<string, unknown> };
 const refuse = (status: number, error: string): ActionReply => ({ status, body: { ok: false, error } });
@@ -42,16 +42,16 @@ async function answer(work: () => Promise<ActionReply>): Promise<ActionReply> {
   }
 }
 
-// ---------- the league's store ----------
+// ---------- the league's season calendar ----------
 
-/** Is the store on for this league, and when do its seasons start? Off: redeemed items have no season limits and no rating caps.
- *  Read from the settings themselves and throws when they can't be read: a failed read must never look like "off" and drop the caps. */
-export async function storeState(leagueId: string): Promise<StoreState> {
-  if (!process.env.UNBELIEVABOAT_TOKEN) return { on: false, starts: [] };
+/** When the league's seasons start: what the redemption inventory's season limits and season rating cap go by. The store tracker keeps the
+ *  calendar; it counts whether or not the store is on. Empty: the league has none. Throws when the settings can't be read: a failed read
+ *  must never look like "no calendar" and drop the caps. */
+export async function seasonStarts(leagueId: string): Promise<string[]> {
   const held = await cachedSettingsWithRev(supabaseAdmin(), leagueId);
-  if (!held) throw new RedemptionsUnavailable("Couldn't read the league's store settings. Try again in a minute.");
-  const starts = trackerStarts(held.settings);
-  return starts ? { on: true, starts } : { on: false, starts: [] };
+  if (!held) throw new RedemptionsUnavailable("Couldn't read the league's season calendar. Try again in a minute.");
+  const starts = (held.settings?.storeTracker as { seasonStarts?: unknown } | undefined)?.seasonStarts;
+  return Array.isArray(starts) ? starts.filter((s): s is string => typeof s === "string") : [];
 }
 
 // ---------- the routes ----------
@@ -67,18 +67,13 @@ export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>
     const db = redemptionDb(v.leagueId);
     const by = (await discordOfUser(v.userId).catch(() => null))?.id ?? v.userId;
     const done = (r: { ok: true; id?: string } | Fail): ActionReply => (r.ok ? { status: 200, body: { ok: true, ...(r.id ? { id: r.id } : {}) } } : failReply(r));
-    // with the store off the two cap switches aren't offered: a new event has both off, a saved one keeps what it has (they don't apply)
-    const event = async () => {
-      if (!input.event || typeof input.event !== "object" || (await storeState(v.leagueId!)).on) return input.event;
-      return Object.fromEntries(Object.entries(input.event).filter(([k]) => k !== "countLimits" && k !== "applyRatingCaps"));
-    };
     const leagueId = v.leagueId;
     /** An event's Discord posts, after the answer. */
     const follow = (eventId: string) => afterResponse(() => afterEventChanged({ leagueId, eventId }));
     const changed = (r: { ok: true; id: string } | Fail) => { if (r.ok) follow(r.id); return done(r); };
     switch (input.action) {
-      case "create": return done(await createEvent(db, await event(), by));
-      case "update": return changed(await updateEvent(db, input.eventId, await event(), by));
+      case "create": return done(await createEvent(db, input.event, by, await inventoryOrDefault(leagueId)));
+      case "update": return changed(await updateEvent(db, input.eventId, input.event, by, await inventoryOrDefault(leagueId)));
       case "publish": return done(await publishAndPost(db, new Date(), { eventId: input.eventId, by }, follow));
       case "unpublish": return changed(await unpublishEvent(db, { eventId: input.eventId }));
       case "delete": {
@@ -152,8 +147,8 @@ export function whoMayRedeemInDiscord(
 export type ActionDeps = {
   db(leagueId: string): RedemptionDb;
   useDb(leagueId: string): GrantUseDb;
-  storeState(leagueId: string): Promise<StoreState>;
-  /** The league's catalog; the built-in one when it can't be read (never throws). Left out (tests): the built-in one. */
+  seasonStarts(leagueId: string): Promise<string[]>;
+  /** The league's redemption inventory; the built-in one when it can't be read (never throws). Left out (tests): the built-in one. */
   catalog?(leagueId: string): Promise<Catalog>;
   leagueData(slug: string): Promise<{ players: Player[]; pulledAt: string } | null>;
   now(): Date;
@@ -164,8 +159,8 @@ export type ActionDeps = {
 export const realActionDeps: ActionDeps = {
   db: (leagueId) => redemptionDb(leagueId),
   useDb: (leagueId) => grantUseDb(leagueId),
-  storeState: (leagueId) => storeState(leagueId),
-  catalog: (leagueId) => catalogOrDefault(leagueId),
+  seasonStarts: (leagueId) => seasonStarts(leagueId),
+  catalog: (leagueId) => inventoryOrDefault(leagueId),
   leagueData: (slug) => getLeagueData(slug).catch(() => null),
   now: () => new Date(),
   picked: (e) => afterResponse(() => afterPick(e)),
@@ -201,9 +196,9 @@ export type MemberTeam = { team: { id: number; abbr: string; name: string } | nu
 export function grantUseFor(who: { leagueId: string; discordId: string }, slug: string, form: UseForm, team: MemberTeam, deps: ActionDeps = realActionDeps): Promise<ActionReply> {
   return answer(async () => {
     if (!team.team) return refuse(403, NO_TEAM_TEXT);
-    const [league, store, catalog] = await Promise.all([deps.leagueData(slug), deps.storeState(who.leagueId), deps.catalog?.(who.leagueId)]);
+    const [league, starts, catalog] = await Promise.all([deps.leagueData(slug), deps.seasonStarts(who.leagueId), deps.catalog?.(who.leagueId)]);
     const r = await useGrant(deps.useDb(who.leagueId), () => deps.now(), {
-      ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, store, catalog,
+      ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, starts, catalog,
       syncedAt: league?.pulledAt ?? null,
       // the players' ratings as the last sync has them, for the check against Madden
       before: league ? snapshotOf(league.players, form.players.map((p) => String(p.id)), "use") : null,
@@ -302,11 +297,11 @@ export type UseData = {
   pending: PendingUse[];
   /** Redeemed dev steps applied since the league's last sync (grantCheck.ts). */
   applied: PendingUse[];
-  /** The uses that count toward the store's limits (empty when no event counts them). */
-  uses: StoredUse[];
+  /** The member's redeemed uses: what the redemption limits count. */
+  uses: RedeemedUse[];
   starts: string[];
   now: string;
-  /** The league's catalog: what the page's own checks go by. */
+  /** The league's redemption inventory: what the page's own checks go by. */
   catalog: Catalog;
 };
 /** One of the member's own uses of redeemed items. */
@@ -315,17 +310,16 @@ export type MyGrantUse = { requestId: string; item: string; /** "Alex Example (Q
 export type RedeemPage =
   | { state: "missing" | "signin" | "notMember" | "nolink" }
   | { state: "unavailable"; error: string }
-  | { state: "ready"; events: MemberEvent[]; /** The league has the store on: only then do limits and caps apply. */ storeOn: boolean; /** null: nothing left to use, or it couldn't be read (`useError`). */ use: UseData | null; useError?: string; myUses: MyGrantUse[] };
+  | { state: "ready"; events: MemberEvent[]; /** The league's redemption inventory, for what each item does. */ catalog: Catalog; /** null: nothing left to use, or it couldn't be read (`useError`). */ use: UseData | null; useError?: string; myUses: MyGrantUse[] };
 
-async function loadUseData(slug: string, leagueId: string, discordId: string, store: StoreState, events: MemberEvent[], catalog: Catalog): Promise<UseData> {
+async function loadUseData(slug: string, leagueId: string, discordId: string, starts: string[], events: MemberEvent[], catalog: Catalog): Promise<UseData> {
   const db = grantUseDb(leagueId);
-  const counts = store.on && events.some((e) => e.event.countLimits && e.mine);
   const wantsRatings = events.some((e) => e.mine?.held.some((h) => h.left > 0 && !h.expired && pointsEffect(catalog, h.grantKey) != null));
   const league = await getLeagueData(slug).catch(() => null);
   const [mine, pending, applied, uses] = await Promise.all([
-    ownRoster(slug, wantsRatings), db.pending(discordId), db.appliedDevSteps(discordId, league?.pulledAt ?? null), counts ? db.limitUses(discordId) : Promise.resolve([]),
+    ownRoster(slug, wantsRatings), db.pending(discordId), db.appliedDevSteps(discordId, league?.pulledAt ?? null), db.limitUses(discordId),
   ]);
-  return { team: mine.team ? { abbr: mine.team.abbr, name: mine.team.name } : null, roster: mine.players, pending, applied, uses, starts: store.starts, now: new Date().toISOString(), catalog };
+  return { team: mine.team ? { abbr: mine.team.abbr, name: mine.team.name } : null, roster: mine.players, pending, applied, uses, starts, now: new Date().toISOString(), catalog };
 }
 
 /** Published events the member can pick from (now or soon), the ones they picked from, and what using their items needs. */
@@ -340,11 +334,10 @@ export async function loadRedeemPage(slug: string): Promise<RedeemPage> {
       : [[], []];
     const events = memberEvents(all, picks, uses, new Date());
     // what using needs can fail on its own: picking still works then, and nothing is offered to use
-    let store: StoreState = { on: false, starts: [] }, use: UseData | null = null, useError: string | undefined;
-    const catalog = uses.length || events.some((e) => e.mine) ? await catalogOrDefault(leagueId) : DEFAULT_CATALOG;
+    let use: UseData | null = null, useError: string | undefined;
+    const catalog = events.length ? await inventoryOrDefault(leagueId) : DEFAULT_REDEMPTION_CATALOG;
     try {
-      store = await storeState(leagueId);
-      if (events.some((e) => e.mine?.held.some((h) => h.left > 0 && !h.expired))) use = await loadUseData(slug, leagueId, discordId, store, events, catalog);
+      if (events.some((e) => e.mine?.held.some((h) => h.left > 0 && !h.expired))) use = await loadUseData(slug, leagueId, discordId, await seasonStarts(leagueId), events, catalog);
     } catch (e) {
       if (!(e instanceof RedemptionsUnavailable || e instanceof StoreUnavailable)) throw e;
       useError = e.message;
@@ -353,7 +346,7 @@ export async function loadRedeemPage(slug: string): Promise<RedeemPage> {
       const v = grantViewOf(r, { catalog });
       return { requestId: v.requestId, item: v.item, players: v.players.map((p) => `${p.name} (${p.position})${p.todo ? `: ${p.todo}` : ""}`), note: v.note, usedAt: v.usedAt, status: v.status, text: memberStatus(v) };
     }) : [];
-    return { state: "ready", events, storeOn: store.on, use, ...(useError ? { useError } : {}), myUses };
+    return { state: "ready", events, catalog, use, ...(useError ? { useError } : {}), myUses };
   } catch (e) {
     if (e instanceof RedemptionsUnavailable) return { state: "unavailable", error: e.message };
     throw e;
@@ -387,7 +380,7 @@ export type AdminRedemptions =
   | { state: "signin" }
   | { state: "forbidden" }
   | { state: "unavailable"; error: string }
-  | { state: "ready"; events: AdminEvent[]; /** The league has the store on: the two cap switches are offered. */ storeOn: boolean; queue: AdminQueue };
+  | { state: "ready"; events: AdminEvent[]; /** What an option can grant, from the redemption inventory. */ items: (GrantChoice & { description?: string })[]; queue: AdminQueue };
 
 /** Redeemed items' uses: waiting (oldest first) and the latest handled; `error`: couldn't be read. */
 export type AdminQueue = { pending: QueueView[]; history: QueueView[]; /** Applied in the last 30 days but never seen in Madden. */ notMatched: QueueView[] } | { error: string };
@@ -414,8 +407,8 @@ export async function loadAdminRedemptions(slug: string): Promise<AdminRedemptio
   const leagueId = v.leagueId;
   try {
     const events = await loadEvents(leagueId);
-    const [picks, lg, store, lists] = await Promise.all([
-      loadRedemptions(leagueId), leagueBySlug(slug), storeState(leagueId),
+    const [picks, lg, lists] = await Promise.all([
+      loadRedemptions(leagueId), leagueBySlug(slug),
       loadQueueLists(leagueId, supabaseAdmin, "redemption_uses").then(
         (l) => ({ ok: true as const, ...l }),
         (e) => ({ ok: false as const, error: e instanceof StoreUnavailable ? e.message : "Couldn't read the queue. Try again in a minute." })),
@@ -423,11 +416,12 @@ export async function loadAdminRedemptions(slug: string): Promise<AdminRedemptio
     const cached = (lg?.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
     const used = lists.ok ? [...lists.pending, ...lists.history, ...lists.notMatched] : [];
     const names = await namesFor([...new Set([...picks, ...used].map((p) => p.discordUserId))], cached);
-    const views = { names: Object.fromEntries(names), catalog: await catalogOrDefault(leagueId) };
+    const catalog = await inventoryOrDefault(leagueId);
+    const views = { names: Object.fromEntries(names), catalog };
     const now = new Date();
     return {
       state: "ready",
-      storeOn: store.on,
+      items: grantChoices(catalog).map((c) => ({ ...c, description: grantDescription(c.key, catalog) })),
       queue: lists.ok ? { pending: lists.pending.map((r) => grantViewOf(r, views)), history: lists.history.map((r) => grantViewOf(r, views)), notMatched: lists.notMatched.map((r) => grantViewOf(r, views)) } : { error: lists.error },
       events: events.map((event) => {
         const own = picks.filter((p) => p.eventId === event.id);
