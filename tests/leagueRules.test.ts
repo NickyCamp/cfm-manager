@@ -159,6 +159,24 @@ test("the templates: Blank has every check off, Strict all but an earlier trade 
   assert.ok(strict.trades.seasonLimit.max < standard.trades.seasonLimit.max && strict.cuts.season.ovr < standard.cuts.season.ovr);
 });
 
+test("a custom league saved before a rule existed doesn't get it switched on", () => {
+  const saved = structuredClone(presetRules("standard")) as unknown as Record<string, unknown>;
+  saved.preset = "custom";
+  for (const key of ["roster", "cuts", "trades", "signings", "names", "skillPoints"]) delete saved[key];
+  const p = parseRules(saved);
+  assert.ok(p.ok);
+  for (const key of ["roster", "cuts", "trades", "signings", "names", "skillPoints"] as const) assert.equal(p.rules[key].on, false, key);
+  assert.equal(p.rules.games.playCall.on, true); // what it did save stays
+});
+
+test("the saved fixture has every setting, so nothing in it is filled in", () => {
+  const paths = (x: unknown, at = ""): string[] => (x && typeof x === "object" && !Array.isArray(x)
+    ? Object.entries(x).flatMap(([k, v]) => paths(v, `${at}.${k}`)) : [at]);
+  const have = new Set(paths(SAVED_DOC));
+  // the stat limits are read as a whole list, so one left out is never filled
+  assert.deepEqual(paths(DEFAULT_RULES).filter((k) => !have.has(k) && !/perTier|perSide|playerCaps\.caps\./.test(k)), []);
+});
+
 test("the templates' written sections are generic, with their own titles", () => {
   const sections = RULE_PRESETS.standard.sections;
   assert.equal(new Set(sections.map((s) => s.title)).size, sections.length);
@@ -173,10 +191,9 @@ test("an id that isn't a template is custom; classic is Basic", () => {
     const p = parseRules({ preset: id });
     assert.ok(p.ok && p.rules.preset === want, id);
   }
-  // what's missing comes from Standard for those, from the default for classic or no id
+  // what's missing comes from the default for those, so no check is switched on by itself
   const filled = (doc: object) => { const p = parseRules(doc); assert.ok(p.ok); return { ...p.rules, preset: "" }; };
-  for (const id of ["ncl", "relaxed", "custom"]) assert.deepEqual(filled({ preset: id }), { ...RULE_PRESETS.standard, preset: "" });
-  assert.deepEqual(filled({ preset: "classic" }), { ...DEFAULT_RULES, preset: "" });
+  for (const id of ["ncl", "relaxed", "custom", "classic"]) assert.deepEqual(filled({ preset: id }), { ...DEFAULT_RULES, preset: "" });
   assert.deepEqual(filled({}), { ...DEFAULT_RULES, preset: "" });
 });
 
@@ -872,7 +889,7 @@ test("a save is checked like any read, and each written section needs its own ti
 });
 
 test("the SS/XF bar can't be left on with the re-sign stage rules off", () => {
-  const off = { preset: "ncl", positions: { resignStage: { on: false } } }; // the bar comes from Standard
+  const off = { preset: "ncl", positions: { resignStage: { on: false, eliteBlockedIfMovedEarlier: true } } };
   const parsed = parseRules(off);
   assert.ok(parsed.ok);
   assert.deepEqual(parsed.rules.positions.resignStage, { on: false, eliteBlockedIfMovedEarlier: false });

@@ -9,7 +9,13 @@ import { BRAND, clip, type Embed, type Message } from "./api";
 /** Discord's limits: one embed's description, and everything in one message's embeds together. */
 const DESCRIPTION_MAX = 4096, TOTAL_MAX = 6000;
 
-export type RulesEnv = { base: string; load?: (lg: RulesLeague) => Promise<LeagueRulesText> };
+export type RulesEnv = {
+  base: string;
+  /** Run in the league's own server, whose people are its members: they see the store's items (/myleague can pick any league). */
+  seesStore?: boolean;
+  store?: (lg: RulesLeague) => Promise<string[] | null>;
+  load?: (lg: RulesLeague) => Promise<LeagueRulesText>;
+};
 
 const say = (content: string): Message => ({ content, allowed_mentions: { parse: [] } });
 
@@ -74,7 +80,7 @@ export function sectionEmbeds(league: string, s: RulesSection, url: string, note
 export async function rulesCmd(lg: RulesLeague, asked: string, env: RulesEnv): Promise<Message> {
   const url = `${env.base}/l/${lg.slug}/rules`;
   try {
-    const { sections, note } = await (env.load ?? leagueRulesText)(lg);
+    const { sections, note } = await (env.load ? env.load(lg) : leagueRulesText(lg, { seesStore: env.seesStore, store: env.store }));
     if (!sections.length) return say(`**${lg.name}** has no rules written yet: ${url}`);
     if (!asked.trim()) {
       const list = [note ? `*${note}*\n` : "", ...sections.map((s) => `• ${s.title}`)].filter(Boolean).join("\n");

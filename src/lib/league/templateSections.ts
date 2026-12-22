@@ -51,7 +51,7 @@ export const TEMPLATE_SECTIONS: { title: string; body: string }[] = [
   section("Trading",
     "- Trades need admin approval before they are made in Madden.",
     "- Lopsided trades can be turned down.",
-    "- The trade deadline is the NFL's, which the game enforces. It isn't a league rule."),
+    "- The game enforces the NFL trade deadline; the league may set an earlier one (see the checked rules above)."),
   section("Position changes",
     "- Only the moves in the league's position limits are allowed."),
   section("Abilities",

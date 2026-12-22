@@ -179,9 +179,9 @@ function bodyLines(body: string): string[] {
 /**
  * The league's rules as titled sections: the limits that are on, then the written sections. Titles are unique and at most
  * 100 characters (they are /rules' choices). `store`: the league's store items, one line each (rulesLoad.ts), listed under
- * the written "Store items" section.
+ * the written "Store items" section. `storeNote`: a line under that section instead, for someone who isn't shown the items.
  */
-export function rulesToText(rules: LeagueRules, opts: { store?: string[] | null } = {}): RulesSection[] {
+export function rulesToText(rules: LeagueRules, opts: { store?: string[] | null; storeNote?: string } = {}): RulesSection[] {
   const checked = ([
     ["Ability limits", abilityLines(rules)],
     ["Position change limits", positionLines(rules)],
@@ -192,7 +192,10 @@ export function rulesToText(rules: LeagueRules, opts: { store?: string[] | null 
   const written = rules.sections.filter((s) => s.title.trim() || s.body.trim()).map((s): RulesSection => {
     const title = s.title.trim() || "Untitled";
     const lines = bodyLines(s.body);
-    if (STORE_SECTION.test(title) && opts.store?.length) lines.push(...(lines.length ? [""] : []), ...opts.store.map((l) => `- ${l}`));
+    if (STORE_SECTION.test(title)) {
+      const extra = opts.store?.length ? opts.store.map((l) => `- ${l}`) : opts.storeNote ? [opts.storeNote] : [];
+      if (extra.length) lines.push(...(lines.length ? [""] : []), ...extra);
+    }
     return { title, lines };
   });
   const seen = new Set<string>();

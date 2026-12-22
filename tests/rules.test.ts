@@ -8,7 +8,7 @@ import { helpReply } from "../src/lib/discord/help";
 import { rulesChoices, rulesCmd, sectionEmbeds } from "../src/lib/discord/rulesCommand";
 import { checkRules, presetRules, RULE_PRESETS, rulesVersion, saveRules, type LeagueRules, type PresetKey } from "../src/lib/league/rules";
 import { basePreset, formErrors, fromForm, groupState, resetGroup, RULE_GROUPS, templateOf, toForm } from "../src/lib/league/rulesForm";
-import { leagueRulesText, RULES_DEFAULT_NOTE, RULES_UNREAD_NOTE, rulesTextBySlug, storeLines, type RulesLeague } from "../src/lib/league/rulesLoad";
+import { leagueRulesText, RULES_AUDIT_NOTE, RULES_DEFAULT_NOTE, RULES_UNREAD_NOTE, rulesTextBySlug, STORE_SIGN_IN, storeLines, storeVisible, type RulesLeague } from "../src/lib/league/rulesLoad";
 import { rulesBlocks, rulesToText, sectionAnchor } from "../src/lib/league/rulesText";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc";
 import { SAVED_DOC, savedRules } from "./fixtures/savedRules";
@@ -123,7 +123,7 @@ test("a saved league's page: 29 written sections, with the store's items under S
   const items = await storeLines(lg, catalog);
   assert.ok(items && items.length > 3);
   assert.ok(items.every((l) => /\(\d[\d,]* Tickets\): .+\. (Limit: .+|No limit.*)\.$/.test(l)), items.join("\n"));
-  const out = await leagueRulesText(lg, (x) => storeLines(x, catalog));
+  const out = await leagueRulesText(lg, { seesStore: true, store: (x) => storeLines(x, catalog) });
   assert.equal(out.note, undefined);
   const written = out.sections.filter((s) => !s.checked);
   assert.equal(written.length, 29);
@@ -143,22 +143,61 @@ test("no store, or a catalog that can't be read, leaves the section's own text",
   assert.equal(await storeLines(league({ ...storeSettings, rules }), never), null);
   assert.equal(await storeLines(league({ ...storeSettings, rules }), { ...catalog, load: async () => { throw new Error("down"); } }), null);
   for (const store of [async () => null, async () => { throw new Error("down"); }]) {
-    const out = await leagueRulesText(league({ ...storeSettings, rules }), store);
+    const out = await leagueRulesText(league({ ...storeSettings, rules }), { seesStore: true, store });
     assert.deepEqual(out.sections.find((s) => /^store items/i.test(s.title))!.lines, own);
+  }
+});
+
+test("only the league's members are shown the store's items", async () => {
+  const rules = structuredClone(SAVED_DOC);
+  const lg = league({ ...storeSettings, rules });
+  const own = rulesToText(savedRules()).find((s) => /^store items/i.test(s.title))!.lines;
+  let reads = 0;
+  const store = async () => { reads++; return ["Secret Item (5 Tickets): x. No limit."]; };
+  const section = async (opts: Parameters<typeof leagueRulesText>[1], l = lg) => (await leagueRulesText(l, opts)).sections.find((s) => /^store items/i.test(s.title))!.lines;
+  for (const opts of [{ store }, { store, seesStore: false }]) assert.deepEqual(await section(opts), [...own, "", STORE_SIGN_IN]);
+  assert.equal(reads, 0); // not even read for them
+  assert.ok((await section({ store, seesStore: true })).includes("- Secret Item (5 Tickets): x. No limit."));
+  // no store: nothing to sign in for
+  assert.deepEqual(await section({ store }, league({ rules })), own);
+  // the page's check: a signed-in member, and nobody when it can't be told
+  const who = (member: boolean) => async () => ({ leagueId: "l1", userId: member ? "u1" : null, member });
+  assert.equal(await storeVisible("demo", who(true)), true);
+  assert.equal(await storeVisible("demo", who(false)), false);
+  assert.equal(await storeVisible("demo", async () => { throw new Error("down"); }), false);
+});
+
+test("/rules lists the store's items in the league's own server only", async () => {
+  const lg = league({ ...storeSettings, rules: structuredClone(SAVED_DOC) });
+  const env = { base: BASE, store: async () => ["Secret Item (5 Tickets): x. No limit."] };
+  const inServer = await rulesCmd(lg, "Store Items", { ...env, seesStore: true });
+  assert.match(inServer.embeds!.map((e) => e.description).join("\n"), /Secret Item/);
+  for (const reply of [await rulesCmd(lg, "Store Items", env), await ask(lg, "Store Items")]) {
+    const text = reply.embeds!.map((e) => e.description).join("\n");
+    assert.ok(text.includes(STORE_SIGN_IN) && !text.includes("Tickets): "));
   }
 });
 
 test("rules that aren't saved or can't be read are the default's, with a note", async () => {
   const none = async () => null;
-  assert.equal((await leagueRulesText(league({}), none)).note, RULES_DEFAULT_NOTE);
-  const broken = await leagueRulesText(league({ rules: { positions: { lastWeek: "soon" } } }), none);
+  assert.equal((await leagueRulesText(league({}), { store: none })).note, RULES_DEFAULT_NOTE);
+  const broken = await leagueRulesText(league({ rules: { positions: { lastWeek: "soon" } } }), { store: none });
   assert.equal(broken.note, RULES_UNREAD_NOTE);
   assert.ok(broken.sections.length && broken.sections.every((s) => s.checked));
   for (const read of [async () => null, async () => { throw new Error("down"); }]) {
-    const out = await rulesTextBySlug("demo", read);
+    const out = await rulesTextBySlug("demo", {}, read);
     assert.equal(out.note, RULES_UNREAD_NOTE);
     assert.deepEqual(out.sections, broken.sections);
   }
+});
+
+test("unreadable rules over saved audit settings are labelled as those", async () => {
+  const lg = league({ rules: { positions: { lastWeek: "soon" } }, audit: { abilities: { banned: "Omaha Only" } } });
+  const out = await leagueRulesText(lg);
+  assert.equal(out.note, RULES_AUDIT_NOTE);
+  assert.match(out.sections[0].lines.join(" "), /Omaha Only/);
+  // readable rules, or audit settings alone, need no note
+  assert.equal((await leagueRulesText(league({ audit: { abilities: { banned: "x" } } }))).note, undefined);
 });
 
 // ---------- the editor's form ----------

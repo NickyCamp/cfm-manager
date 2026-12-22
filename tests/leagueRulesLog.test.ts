@@ -572,11 +572,11 @@ test("its written sections are all kept, one per topic", () => {
   assert.doesNotMatch(JSON.stringify(sections), /<#|<@|\d{15,}/);
 });
 
-test("a partial document from before these rules picks them up from Standard", () => {
+test("a partial document from before these rules doesn't have them switched on", () => {
   const p = parseRules({ preset: "ncl", cap: { on: true, min: 0 }, padding: { playerCaps: { on: false } } });
   assert.ok(p.ok);
-  assert.ok(p.rules.cuts.on && p.rules.trades.on && p.rules.signings.on && p.rules.names.on);
-  assert.equal(p.rules.cap.window.from, "regular");
+  assert.ok(!p.rules.cuts.on && !p.rules.trades.on && !p.rules.signings.on && !p.rules.names.on);
+  assert.equal(p.rules.cap.window.from, "always");
   assert.equal(p.rules.padding.playerCaps.on, false);
   const bad = parseRules({ cuts: { season: { ovr: 200 } }, trades: { seasonLimit: { max: -1 } }, skillPoints: { limits: [{ week: 2 }] }, padding: { playerCaps: { scope: "cpu" } } });
   assert.ok(!bad.ok && bad.errors.length >= 4);

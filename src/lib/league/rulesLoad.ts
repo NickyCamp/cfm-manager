@@ -3,6 +3,7 @@
 // section's own text. Reads only, so a failure here touches nothing else.
 
 import { leagueBySlug } from "@/lib/discord/links";
+import { viewer } from "@/lib/marketStore";
 import { loadCatalog } from "@/lib/store/catalogDoc/db";
 import { buildStoreInfo } from "@/lib/store/info";
 import { seasonOf } from "@/lib/store/report";
@@ -14,6 +15,8 @@ export type RulesLeague = { id: string; slug: string; name: string; settings: Re
 export type LeagueRulesText = { sections: RulesSection[]; note?: string };
 
 export const RULES_UNREAD_NOTE = "This league's saved rules couldn't be read, so these are the site's default rules.";
+export const RULES_AUDIT_NOTE = "This league's full rules couldn't be read, so these come from its saved audit settings.";
+export const STORE_SIGN_IN = "Sign in to see the store's items.";
 export const RULES_DEFAULT_NOTE = "This league hasn't saved its own rules; these are the site's default audit rules.";
 
 export type StoreDeps = { load: typeof loadCatalog; now: () => Date };
@@ -37,18 +40,39 @@ export async function storeLines(lg: RulesLeague, deps: StoreDeps = realStore): 
   }
 }
 
-export async function leagueRulesText(lg: RulesLeague, store: (lg: RulesLeague) => Promise<string[] | null> = storeLines): Promise<LeagueRulesText> {
+export type RulesTextOpts = {
+  /** The reader may see the store's items: the Store page is for the league's members, so these are too. */
+  seesStore?: boolean;
+  store?: (lg: RulesLeague) => Promise<string[] | null>;
+};
+
+export async function leagueRulesText(lg: RulesLeague, opts: RulesTextOpts = {}): Promise<LeagueRulesText> {
   const { rules } = rulesFrom(lg.settings);
-  const note = unreadableRules(lg.settings) ? RULES_UNREAD_NOTE : lg.settings?.rules == null && lg.settings?.audit == null ? RULES_DEFAULT_NOTE : undefined;
-  const items = rules.sections.some((s) => STORE_SECTION.test(s.title.trim())) ? await store(lg).catch(() => null) : null;
-  return { sections: rulesToText(rules, { store: items }), ...(note ? { note } : {}) };
+  const audit = lg.settings?.audit;
+  // unreadable rules fall back to the older audit settings where there are some (rulesFrom)
+  const note = unreadableRules(lg.settings) ? (audit && typeof audit === "object" && !Array.isArray(audit) ? RULES_AUDIT_NOTE : RULES_UNREAD_NOTE)
+    : lg.settings?.rules == null && audit == null ? RULES_DEFAULT_NOTE : undefined;
+  const listed = rules.sections.some((s) => STORE_SECTION.test(s.title.trim()));
+  const items = listed && opts.seesStore ? await (opts.store ?? storeLines)(lg).catch(() => null) : null;
+  const storeNote = listed && !opts.seesStore && trackerStarts(lg.settings) ? STORE_SIGN_IN : undefined;
+  return { sections: rulesToText(rules, { store: items, storeNote }), ...(note ? { note } : {}) };
+}
+
+/** Whether the Rules page lists the store's items for this visitor: the Store page's check, a signed-in member of the league. */
+export async function storeVisible(slug: string, who: typeof viewer = viewer): Promise<boolean> {
+  try {
+    return (await who(slug)).member;
+  } catch (e) {
+    console.error(`rules: couldn't check who is reading ${slug}'s rules`, (e as Error).message);
+    return false;
+  }
 }
 
 /** The same by slug, for the page. */
-export async function rulesTextBySlug(slug: string, read: typeof leagueBySlug = leagueBySlug): Promise<LeagueRulesText> {
+export async function rulesTextBySlug(slug: string, opts: RulesTextOpts = {}, read: typeof leagueBySlug = leagueBySlug): Promise<LeagueRulesText> {
   try {
     const lg = await read(slug);
-    if (lg) return await leagueRulesText(lg);
+    if (lg) return await leagueRulesText(lg, opts);
   } catch (e) {
     console.error(`rules: couldn't read ${slug}'s rules`, (e as Error).message);
   }

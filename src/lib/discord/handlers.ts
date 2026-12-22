@@ -661,7 +661,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
   }
 
   if (name === "sync") return syncCmd(i, lg, base);
-  if (name === "rules") return rulesCmd(lg, String(opt(i, "section") ?? ""), { base }); // no league data needed
+  if (name === "rules") return rulesCmd(lg, String(opt(i, "section") ?? ""), { base, seesStore: via === "server" }); // no league data needed
 
   const d = await getLeagueData(lg.slug);
   if (!d) return reply(`${lg.name} hasn't finished its first sync yet. Try again in a few minutes.`);
