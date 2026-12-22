@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { Component, useEffect, useState, type ReactNode } from "react";
 import { parseAbilityRules, parsePositionRules, unknownAbilityNames } from "@/lib/league/audit";
 import { money } from "@/lib/league/format";
+import { groupForTitle, isSectionGroup, SECTION_GROUP_LABEL, SECTION_GROUPS } from "@/lib/league/ruleGroups";
 import { ABILITY_TIERS, CAP_STATS, checkRules, isPreset, MAX_SECTIONS, presetRules, RULE_PRESETS, TEXT_MAX, TITLE_MAX, type CapStat, type LeagueRules, type PresetKey } from "@/lib/league/rules";
 import { basePreset, formErrors, fromForm, groupState, PRESET_HINT, PRESET_LABEL, resetGroup, RULE_GROUPS, templateOf, toForm, type GroupKey, type RulesForm } from "@/lib/league/rulesForm";
 
@@ -328,6 +329,13 @@ function Editor({ slug, initial, onDirty }: { slug: string; initial: RulesEditor
             <label className="rules-wide">
               <span>Title</span>
               <input value={s.title} maxLength={TITLE_MAX} onChange={(e) => set((d) => { d.sections[i].title = e.target.value; })} />
+            </label>
+            <label className="rules-wide">
+              <span>Group on the Rules page</span>
+              <select value={s.group ?? ""} onChange={(e) => set((d) => { const g = e.target.value; if (isSectionGroup(g)) d.sections[i].group = g; else delete d.sections[i].group; })}>
+                <option value="">By its title ({SECTION_GROUP_LABEL[groupForTitle(s.title)]})</option>
+                {SECTION_GROUPS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              </select>
             </label>
             <label className="rules-wide">
               <span>Text</span>

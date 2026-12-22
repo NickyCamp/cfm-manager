@@ -5,10 +5,25 @@
 import { parseAbilityRules, parsePositionRules } from "./audit";
 import { money, heightText } from "./format";
 import { RATING_LABEL, RATING_SHORT } from "./ratings";
+import { sectionGroup, type SectionGroup } from "./ruleGroups";
 import { ABILITY_TIERS, CAP_STATS, TITLE_MAX, type CapStat, type LeagueRules } from "./rules";
 
-/** `checked`: built from the settings (every line is one rule); else a written section, its lines as typed. */
-export type RulesSection = { title: string; lines: string[]; checked?: true };
+/** What the Rules page does with a checked line besides listing it: it draws "banned", "limited", "move" and "caps" lines as
+ *  chips, a diagram and a table instead. "manual": the league's own words that nothing checks. "unchecked": a rule from the
+ *  settings that nothing checks, which the line says itself. /rules lists every line. */
+export type LinePart = "banned" | "limited" | "move" | "caps" | "manual" | "unchecked";
+
+/** `checked`: built from the settings (every line is one rule); else a written section, its lines as typed. `group`: where
+ *  the Rules page lists it (ruleGroups.ts). `parts`: by line number. */
+export type RulesSection = { title: string; lines: string[]; checked?: true; group?: SectionGroup; parts?: Record<number, LinePart> };
+
+/** A checked section's lines as they're written, each with its part. */
+function draft() {
+  const lines: string[] = [], parts: Record<number, LinePart> = {};
+  const add = (line: string, part?: LinePart) => { if (part) parts[lines.length] = part; lines.push(line); };
+  return { lines, parts, add };
+}
+type Draft = ReturnType<typeof draft>;
 
 /** The written section the store's items are listed under. */
 export const STORE_SECTION = /^store items\b/i;
@@ -18,12 +33,12 @@ const list = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1)
 
 // ---------- abilities ----------
 
-type Cond = ReturnType<typeof parsePositionRules>["rules"][number]["conds"][number];
+export type Cond = ReturnType<typeof parsePositionRules>["rules"][number]["conds"][number];
 
 const RATING_BY_SHORT = new Map(Object.entries(RATING_SHORT).map(([key, short]) => [short, (RATING_LABEL[key] || short).toLowerCase()]));
 
 /** "weighs 280 lbs or more", to follow "if he". */
-function condWords(c: Cond): string {
+export function condWords(c: Cond): string {
   const say = (atLeast: string, atMost: string, over: string, under: string, exact: string) =>
     ({ ">=": atLeast, "<=": atMost, ">": over, "<": under, "=": exact })[c.op];
   const v = c.value;
@@ -34,13 +49,13 @@ function condWords(c: Cond): string {
   return say(`has ${v} ${what} or higher`, `has ${v} ${what} or lower`, `has more than ${v} ${what}`, `has less than ${v} ${what}`, `has ${v} ${what}`);
 }
 
-function abilityLines(r: LeagueRules): string[] {
-  const out: string[] = [];
+function abilityLines(r: LeagueRules): Draft {
+  const out = draft();
   const { banned, limited, teamCaps, duplicates } = r.abilities;
   const rules = parseAbilityRules({ banned: banned.on ? banned.text : "", limited: limited.on ? limited.text : "" });
   const ability = (n: string) => (n.endsWith("*") ? `any ability starting with "${n.slice(0, -1).trim()}"` : n);
   if (rules.banned.length) {
-    out.push(`Banned abilities: ${rules.banned.map((b) => `${ability(b.name)}${b.unless ? ` (allowed only if he ${condWords(b.unless)})` : ""}`).join(", ")}.`);
+    out.add(`Banned abilities: ${rules.banned.map((b) => `${ability(b.name)}${b.unless ? ` (allowed only if he ${condWords(b.unless)})` : ""}`).join(", ")}.`, "banned");
   }
   // one line per kind of limit
   const kinds = new Map<string, { max: number; perSide: boolean; names: string[] }>();
@@ -51,117 +66,134 @@ function abilityLines(r: LeagueRules): string[] {
   }
   for (const { max, perSide, names } of kinds.values()) {
     const how = perSide ? `at most ${max} of each on offense and ${max} on defense` : `at most ${max} of each per team`;
-    out.push(`Limited abilities, ${how}: ${names.join(", ")}.`);
+    out.add(`Limited abilities, ${how}: ${names.join(", ")}.`, "limited");
   }
   if (teamCaps.on) {
-    if (teamCaps.total != null) out.push(`A team may have at most ${teamCaps.total} ${teamCaps.total === 1 ? "ability" : "abilities"}, practice squad included.`);
+    if (teamCaps.total != null) out.add(`A team may have at most ${teamCaps.total} ${teamCaps.total === 1 ? "ability" : "abilities"}, practice squad included.`);
     for (const tier of ABILITY_TIERS) {
       const max = teamCaps.perTier?.[tier];
-      if (max != null) out.push(`A team may have at most ${max} ${tier} ${max === 1 ? "ability" : "abilities"}.`);
+      if (max != null) out.add(`A team may have at most ${max} ${tier} ${max === 1 ? "ability" : "abilities"}.`);
     }
     for (const side of ["offense", "defense"] as const) {
       const max = teamCaps.perSide?.[side];
-      if (max != null) out.push(`A team may have at most ${max} ${max === 1 ? "ability" : "abilities"} on ${side}.`);
+      if (max != null) out.add(`A team may have at most ${max} ${max === 1 ? "ability" : "abilities"} on ${side}.`);
     }
   }
   if (duplicates.on) {
     const per = duplicates.scope === "team" ? "per team" : duplicates.scope === "side" ? "per side of the ball" : "per position group";
-    out.push(`The same ability may be equipped at most ${duplicates.max === 1 ? "once" : `${duplicates.max} times`} ${per}. Limited abilities follow their own limit.`);
+    out.add(`The same ability may be equipped at most ${duplicates.max === 1 ? "once" : `${duplicates.max} times`} ${per}. Limited abilities follow their own limit.`);
   }
   return out;
 }
 
 // ---------- position changes ----------
 
-/** One allowed-moves line in words; a line that can't be read is shown as written. */
-function moveLine(line: string): string {
+/** One allowed-moves line taken apart, or null if it can't be read. `ways`: the conditions, any one of which will do. */
+export function readMove(line: string): { from: string; to: string; both: boolean; ways: Cond[][]; approval?: string } | null {
   const { rules, errors } = parsePositionRules(line);
   const m = line.match(/^([A-Za-z]+)\s*(<->|->|→|↔)\s*([A-Za-z]+)/);
-  if (errors.length || !rules.length || !m) return line;
-  const a = m[1].toUpperCase(), b = m[3].toUpperCase(), both = m[2] === "<->" || m[2] === "↔";
-  const move = a === b ? `Any ${a} position to another ${a} position` : both ? `${a} and ${b}, either way` : `${a} to ${b}`;
+  if (errors.length || !rules.length || !m) return null;
   // "or" gives one rule per side; a two-way line has each of them twice
-  const ways = [...new Set(rules.map((x) => x.conds.map(condWords).join(" and ")))].filter(Boolean);
+  const ways = [...new Map(rules.map((x) => [JSON.stringify(x.conds), x.conds])).values()].filter((c) => c.length);
+  return {
+    from: m[1].toUpperCase(), to: m[3].toUpperCase(), both: m[2] === "<->" || m[2] === "↔", ways,
+    ...(rules[0].approval == null ? {} : { approval: rules[0].approval }),
+  };
+}
+
+export const APPROVAL_DEFAULT = "must be approved after submission";
+
+/** One allowed-moves line in words; a line that can't be read is shown as written. */
+export function moveLine(line: string): string {
+  const x = readMove(line);
+  if (!x) return line;
+  const { from: a, to: b, both } = x;
+  const move = a === b ? `Any ${a} position to another ${a} position` : both ? `${a} and ${b}, either way` : `${a} to ${b}`;
+  const ways = x.ways.map((c) => c.map(condWords).join(" and "));
   const cond = ways.length ? ` if he ${ways.join(", or ")}` : "";
-  const note = rules[0].approval;
-  const approval = note == null ? "" : `${cond ? ", and" : ", if"} an admin approves it${note === "must be approved after submission" ? "" : ` (${note})`}`;
+  const note = x.approval;
+  const approval = note == null ? "" : `${cond ? ", and" : ", if"} an admin approves it${note === APPROVAL_DEFAULT ? "" : ` (${note})`}`;
   return `${move}${cond}${approval}.`;
 }
 
-function positionLines(r: LeagueRules): string[] {
+/** The allowed moves as written, without notes and blank lines. */
+export const moveTexts = (changes: string) => changes.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+
+function positionLines(r: LeagueRules): Draft {
   const p = r.positions;
-  if (!p.on) return [];
-  const out = [p.lastWeek >= 18 ? "Positions can be changed in the offseason, the preseason and the regular season. Changes are closed in the playoffs."
+  const out = draft();
+  if (!p.on) return out;
+  out.add(p.lastWeek >= 18 ? "Positions can be changed in the offseason, the preseason and the regular season. Changes are closed in the playoffs."
     : p.lastWeek >= 1 ? `Positions can be changed in the offseason, the preseason and through Week ${p.lastWeek} of the regular season. Changes are closed after that, including the playoffs.`
-      : "Positions can be changed only in the offseason and the preseason."];
-  const moves = p.changes.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-  if (moves.length) out.push(...moves.map((l) => `Allowed: ${moveLine(l)}`), "No other position change is allowed.");
-  else out.push("No position changes are allowed.");
-  if (p.eliteOnce) out.push("A Superstar or X-Factor may change position only once per season (free agency through the re-sign stage).");
+      : "Positions can be changed only in the offseason and the preseason.");
+  const moves = moveTexts(p.changes);
+  for (const l of moves) out.add(`Allowed: ${moveLine(l)}`, "move");
+  out.add(moves.length ? "No other position change is allowed." : "No position changes are allowed.");
+  if (p.eliteOnce) out.add("A Superstar or X-Factor may change position only once per season (free agency through the re-sign stage).");
   if (p.resignStage.on && p.resignStage.eliteBlockedIfMovedEarlier) {
-    out.push(`A Superstar or X-Factor who changed position between free agency and Week ${p.lastWeek} can't change again at the re-sign stage, which lasts until the offseason's first free-agent signing.`);
+    out.add(`A Superstar or X-Factor who changed position between free agency and Week ${p.lastWeek} can't change again at the re-sign stage, which lasts until the offseason's first free-agent signing.`);
   }
   if (p.moveBack.on) {
-    out.push(p.moveBack.requireRules ? "Going back to an original position needs that change's requirements at the time." : "A player may go back to his original position in a later season.");
-    if (p.moveBack.newArrivalException) out.push("A player just traded for or signed may go back to his original position before his new team plays.");
+    out.add(p.moveBack.requireRules ? "Going back to an original position needs that change's requirements at the time." : "A player may go back to his original position in a later season.");
+    if (p.moveBack.newArrivalException) out.add("A player just traded for or signed may go back to his original position before his new team plays.");
   }
-  if (p.longSnapper.on) out.push("A rookie TE or offensive lineman may move to long snapper with the store's Long Snapper School.");
+  if (p.longSnapper.on) out.add("A rookie TE or offensive lineman may move to long snapper with the store's Long Snapper School.");
   return out;
 }
 
 // ---------- games ----------
 
-function gameLines(r: LeagueRules): string[] {
+function gameLines(r: LeagueRules): Draft {
   const g = r.games, pad = r.padding;
-  const out: string[] = [];
-  if (g.catchGame.on) out.push(`No player may have ${g.catchGame.catches} or more catches and more than ${pct(g.catchGame.share)} of his team's catches in a game.`);
-  if (g.seasonCatch.on) out.push(`No player may have more than ${pct(g.seasonCatch.share)} of his team's catches over the season.`);
-  if (g.tdSplit.on) out.push(`Passing touchdowns may be at most ${pct(g.tdSplit.passShare)} of a team's passing and rushing touchdowns for the season.`);
-  if (g.playCall.on) out.push(`In a game, neither pass plays (attempts and sacks) nor runs may be more than ${pct(g.playCall.share)} of a team's plays.`);
-  if (pad.blowout.on) out.push(`No user may win a game by more than ${pad.blowout.margin} points.`);
+  const out = draft();
+  if (g.catchGame.on) out.add(`No player may have ${g.catchGame.catches} or more catches and more than ${pct(g.catchGame.share)} of his team's catches in a game.`);
+  if (g.seasonCatch.on) out.add(`No player may have more than ${pct(g.seasonCatch.share)} of his team's catches over the season.`);
+  if (g.tdSplit.on) out.add(`Passing touchdowns may be at most ${pct(g.tdSplit.passShare)} of a team's passing and rushing touchdowns for the season.`);
+  if (g.playCall.on) out.add(`In a game, neither pass plays (attempts and sacks) nor runs may be more than ${pct(g.playCall.share)} of a team's plays.`);
+  if (pad.blowout.on) out.add(`No user may win a game by more than ${pad.blowout.margin} points.`);
   if (pad.playerCaps.on) {
     const where = pad.playerCaps.scope === "vsCpuPlayed" ? "When playing the CPU" : "In a game";
     const caps = (Object.entries(pad.playerCaps.caps) as [CapStat, number][]).map(([k, v]) => `${v} ${CAP_STATS[k].label}`);
-    if (caps.length) out.push(`${where}, each player may have at most ${list(caps)}.`);
-    if (pad.playerCaps.teamPoints != null) out.push(`${where}, a user may score at most ${pad.playerCaps.teamPoints} points.`);
+    if (caps.length) out.add(`${where}, each player may have at most ${list(caps)}.`, "caps");
+    if (pad.playerCaps.teamPoints != null) out.add(`${where}, a user may score at most ${pad.playerCaps.teamPoints} points.`, "caps");
   }
-  if (pad.lateLead.on) out.push(`No late-lead aggression when ahead by ${pad.lateLead.lead} or more (not checked by the site).`);
-  out.push(...pad.text.split(/\r?\n/).map((l) => l.trim().replace(/^-\s+/, "")).filter(Boolean));
+  if (pad.lateLead.on) out.add(`No late-lead aggression when ahead by ${pad.lateLead.lead} or more (not checked by the site).`, "unchecked");
+  for (const l of pad.text.split(/\r?\n/).map((x) => x.trim().replace(/^-\s+/, "")).filter(Boolean)) out.add(l, "manual");
   return out;
 }
 
 // ---------- roster, cap and the transaction log ----------
 
-function rosterLines(r: LeagueRules): string[] {
-  const out: string[] = [];
-  if (r.roster.on) out.push(`User teams must have exactly ${r.roster.size} players on the active roster in the regular season and playoffs. Injured reserve counts; the practice squad doesn't.`);
-  if (r.cap.on) out.push(`User teams' cap space must be at least ${money(r.cap.min)}${r.cap.window.from === "regular" ? " from the first regular-season game until the offseason" : " at all times"}.`);
+function rosterLines(r: LeagueRules): Draft {
+  const out = draft();
+  if (r.roster.on) out.add(`User teams must have exactly ${r.roster.size} players on the active roster in the regular season and playoffs. Injured reserve counts; the practice squad doesn't.`);
+  if (r.cap.on) out.add(`User teams' cap space must be at least ${money(r.cap.min)}${r.cap.window.from === "regular" ? " from the first regular-season game until the offseason" : " at all times"}.`);
   return out;
 }
 
-function transactionLines(r: LeagueRules): string[] {
-  const out: string[] = [];
+function transactionLines(r: LeagueRules): Draft {
+  const out = draft();
   const { cuts, trades, signings, skillPoints } = r;
   if (cuts.on) {
     const star = cuts.elite ? ", or any Superstar or X-Factor," : "";
-    if (cuts.offseason.on) out.push(`In the offseason and preseason, cutting a player rated ${cuts.offseason.ovr} OVR or higher${star} needs permission.`);
-    if (cuts.season.on && cuts.lastWeek >= 1) out.push(`Through Week ${cuts.lastWeek}, cutting a player rated ${cuts.season.ovr} OVR or higher${star} needs permission.`);
-    if (cuts.late.on) out.push(`After Week ${cuts.lastWeek}, every cut needs permission${cuts.elite ? ", and a Superstar or X-Factor can't be cut at all" : ""}.`);
+    if (cuts.offseason.on) out.add(`In the offseason and preseason, cutting a player rated ${cuts.offseason.ovr} OVR or higher${star} needs permission.`);
+    if (cuts.season.on && cuts.lastWeek >= 1) out.add(`Through Week ${cuts.lastWeek}, cutting a player rated ${cuts.season.ovr} OVR or higher${star} needs permission.`);
+    if (cuts.late.on) out.add(`After Week ${cuts.lastWeek}, every cut needs permission${cuts.elite ? ", and a Superstar or X-Factor can't be cut at all" : ""}.`);
   }
   if (trades.on) {
-    out.push(trades.window.on ? `Trades are made from the start of free agency through Week ${trades.window.lastWeek}.` : "Trades follow the game's NFL trade deadline.");
-    if (trades.seasonLimit.on) out.push(`Trades: ${trades.seasonLimit.max} per season, picks-only trades don't count.`);
-    if (trades.firstRounders.on) out.push(`A team may hold at most ${trades.firstRounders.max} 1st-round picks in one draft.`);
-    if (trades.noFlip.on) out.push("A player you traded for can't be traded or cut in the same season.");
-    if (trades.reacquire.on) out.push("A player you traded away can't be traded for again until after the next draft (or a later draft, if a pick in that deal was for it), or signed before offseason free agency.");
+    out.add(trades.window.on ? `Trades are made from the start of free agency through Week ${trades.window.lastWeek}.` : "Trades follow the game's NFL trade deadline.");
+    if (trades.seasonLimit.on) out.add(`Trades: ${trades.seasonLimit.max} per season, picks-only trades don't count.`);
+    if (trades.firstRounders.on) out.add(`A team may hold at most ${trades.firstRounders.max} 1st-round picks in one draft.`);
+    if (trades.noFlip.on) out.add("A player you traded for can't be traded or cut in the same season.");
+    if (trades.reacquire.on) out.add("A player you traded away can't be traded for again until after the next draft (or a later draft, if a pick in that deal was for it), or signed before offseason free agency.");
   }
   if (signings.on) {
-    if (signings.resignCut.on) out.push("A player you cut can't be re-signed that season. If cut in the offseason, not until the stage advances.");
-    if (signings.preseason.on) out.push(`At most ${signings.preseason.max} free agents signed in Preseason Week 1 may still be on your roster after it.`);
+    if (signings.resignCut.on) out.add("A player you cut can't be re-signed that season. If cut in the offseason, not until the stage advances.");
+    if (signings.preseason.on) out.add(`At most ${signings.preseason.max} free agents signed in Preseason Week 1 may still be on your roster after it.`);
   }
-  if (r.names.on) out.push("No player name changes, except a rookie renamed with the store's Rookie Name item.");
+  if (r.names.on) out.add("No player name changes, except a rookie renamed with the store's Rookie Name item.");
   if (skillPoints.on) {
-    for (const l of skillPoints.limits) out.push(`From season ${l.season}, no player may go into Week ${l.week} with ${l.points} or more unspent skill points (not checked by the site).`);
+    for (const l of skillPoints.limits) out.add(`From season ${l.season}, no player may go into Week ${l.week} with ${l.points} or more unspent skill points (not checked by the site).`, "unchecked");
   }
   return out;
 }
@@ -183,12 +215,12 @@ function bodyLines(body: string): string[] {
  */
 export function rulesToText(rules: LeagueRules, opts: { store?: string[] | null; storeNote?: string } = {}): RulesSection[] {
   const checked = ([
-    ["Ability limits", abilityLines(rules)],
-    ["Position change limits", positionLines(rules)],
-    ["Game limits", gameLines(rules)],
-    ["Roster and cap limits", rosterLines(rules)],
-    ["Transaction limits", transactionLines(rules)],
-  ] as const).filter(([, lines]) => lines.length).map(([title, lines]): RulesSection => ({ title, lines: [...lines], checked: true }));
+    ["Ability limits", "abilities", abilityLines(rules)],
+    ["Position change limits", "roster", positionLines(rules)],
+    ["Game limits", "stats", gameLines(rules)],
+    ["Roster and cap limits", "roster", rosterLines(rules)],
+    ["Transaction limits", "roster", transactionLines(rules)],
+  ] as const).filter(([, , d]) => d.lines.length).map(([title, group, d]): RulesSection => ({ title, lines: d.lines, checked: true, group, parts: d.parts }));
   const written = rules.sections.filter((s) => s.title.trim() || s.body.trim()).map((s): RulesSection => {
     const title = s.title.trim() || "Untitled";
     const lines = bodyLines(s.body);
@@ -196,7 +228,7 @@ export function rulesToText(rules: LeagueRules, opts: { store?: string[] | null;
       const extra = opts.store?.length ? opts.store.map((l) => `- ${l}`) : opts.storeNote ? [opts.storeNote] : [];
       if (extra.length) lines.push(...(lines.length ? [""] : []), ...extra);
     }
-    return { title, lines };
+    return { title, lines, group: sectionGroup(s) };
   });
   const seen = new Set<string>();
   return [...checked, ...written].map((s) => {
