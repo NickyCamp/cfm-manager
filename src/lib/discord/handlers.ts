@@ -78,6 +78,7 @@ import { storeTrackerCmd } from "./storeTracker";
 import { realEnv as storeEnv, storeAutocomplete, storeCmd } from "./storeCommands";
 import { redemptionChannelsCmd } from "./redemptionChannels";
 import { redemptionEventChoices, redemptionUpdateCmd } from "./redemptionCommands";
+import { realEnv as redeemEnv, redeemAutocomplete, redeemCmd } from "./redeemCommands";
 import { tradeChannelsCmd } from "./tradeChannels";
 import { txChannelsCmd } from "./txChannels";
 import { packChannelProblem, packChannelsCmd } from "./packChannels";
@@ -576,6 +577,8 @@ export async function autocomplete(i: Interaction): Promise<{ name: string; valu
   if (!lg) return [];
   // /store's boxes: the catalog, what you hold and your own team's players (nothing here needs the whole league's data)
   if (i.data?.name === "store") return storeAutocomplete(asked, lg.slug, storeEnv(""), found.via);
+  // /redeem's boxes: live events, what you hold and your own team's players (never a draft)
+  if (i.data?.name === "redeem") return redeemAutocomplete(asked, lg.slug, redeemEnv(""), found.via);
   // /redemptionupdate's event box: admins in the league's own server only (it names drafts)
   if (i.data?.name === "redemptionupdate") return found.via === "server" ? redemptionEventChoices(asked, lg.id, String(i.data.options?.find((o) => o.focused)?.value ?? "")) : [];
   // /set's game box: answer from the saved game channels, not the (slow to load) league data.
@@ -890,6 +893,10 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "store": {
       if (via !== "server") return reply("Run /store in the league's own Discord server (linked with `/link`).");
       return storeCmd(i, lg.slug, storeEnv(base));
+    }
+    case "redeem": {
+      if (via !== "server") return reply("Run /redeem in the league's own Discord server (linked with `/link`).");
+      return redeemCmd(i, lg.slug, redeemEnv(base));
     }
     case "storetracker": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");

@@ -2,7 +2,7 @@
 // UnbelievaBoat and nothing is charged. It holds the same per-member lock as the store's buy, use and refund (store_locks), so a store
 // use and a redeemed one can't both pass the same limit or go on the same player. Pure of I/O: the database and the clock are passed in.
 import { isRequestId, oneAtATime } from "@/lib/store/actions";
-import type { PendingUse, PlayerInfo, UseDetails } from "@/lib/store/eligibility";
+import { DEV_NAMES, DEV_RULES, type PendingUse, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
 import type { StoredUse } from "@/lib/store/report";
 import type { Snapshot } from "@/lib/store/verify";
 import { isId, NO_EVENT_TEXT, type ErrCode, type Fail, type RedemptionDb } from "./actions";
@@ -62,11 +62,20 @@ export type UseGrantInput = GrantRequest & {
   /** When the league data the roster comes from was pulled. */
   syncedAt?: string | null;
   store: StoreState;
+  /** /redeem only: the item key its confirmation showed. A Dev Increase is worked out from the player again here, and when that now gives
+   *  another step, nothing is queued. */
+  expectItemKey?: string;
 };
 export type UseGrantDone = { ok: true; messageId: string; item: string; itemKey: string; details: UseDetails };
 
 const fail = (code: ErrCode, error: string, errors?: string[]): Fail => ({ ok: false, code, error, ...(errors ? { errors } : {}) });
 const SENT = "That use was already sent. Reload the page to see where it stands.";
+
+/** Only /redeem sends `expectItemKey`, so this is said in Discord's words. */
+function stepChanged(itemKey: string, name = "That player"): string {
+  const rule = DEV_RULES[itemKey];
+  return `${name}'s dev changed since you checked${rule ? `: it would now be ${DEV_NAMES[rule.from]} → ${DEV_NAMES[rule.to]}` : ""}. Run /redeem use again.`;
+}
 
 export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantInput): Promise<UseGrantDone | Fail> {
   const { discordId, eventId, optionItemId, requestId } = input;
@@ -97,6 +106,7 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       const check = checkGrantUse(line.grantKey, line.label, line.left, { players: input.players, choice: input.choice, note: input.note, units: input.units },
         { roster: input.roster, pending, applied, uses, starts: input.store.starts, now: at, counts, capped });
       if (!check.ok) return fail(check.code, check.errors[0], check.errors);
+      if (input.expectItemKey && check.itemKey !== input.expectItemKey) return fail("changed", stepChanged(check.itemKey, check.details.players[0]?.name));
 
       const details: UseDetails = { ...check.details, ...(input.team ? { team: input.team } : {}) };
       const added = await db.addUse({

@@ -95,6 +95,13 @@ export async function loadMemberGrantUses(leagueId: string, discordId: string, c
   return rows.map(useOf);
 }
 
+/** One member's uses still waiting for an admin, with the event each is from, oldest first (/redeem mine). */
+export async function loadMemberPendingUses(leagueId: string, discordId: string, client: Client = supabaseAdmin): Promise<{ eventId: string; row: QueueRow }[]> {
+  const rows = await allRows("your waiting uses", (from, to) => client().from("redemption_uses").select(POST_USE_COLS)
+    .eq("league_id", leagueId).eq("discord_user_id", discordId).eq("status", "pending").order("used_at").order("message_id").range(from, to));
+  return rows.map((r) => ({ eventId: String(r.event_id), row: rowOf(r) }));
+}
+
 export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): RedemptionDb {
   const db = client;
   /** The store's member lock; its "not ready" is ours. */
