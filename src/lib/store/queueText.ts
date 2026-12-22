@@ -1,8 +1,11 @@
 // What an admin has to do for a use waiting in the store queue (Nick, 2026-12-16, store rebuild phase 5): one plain view of a store_uses
 // row that the admin page, the member's "Your uses" list and the #store-queue post all read, so they can't disagree. Pure.
-import { ITEM_BY_KEY } from "./items";
+import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
+import { byKey, choiceShort, chosen, itemLabel } from "./catalogDoc/lookup";
+import { DEV_STEPS } from "./catalogDoc/codes";
+import type { Catalog } from "./catalogDoc/types";
 import type { Snapshot, VerifyInfo, VerifyState } from "./verify";
-import { BULKING_EFFECT, DEV_NAMES, DEV_RULES, STEROID_SHORT, type UseDetails } from "./eligibility";
+import { DEV_NAMES, effectOfUse, type UseDetails } from "./eligibility";
 
 export type UseStatus = "pending" | "applied" | "cancelling" | "cancelled";
 
@@ -41,9 +44,10 @@ export type QueueRow = {
 const plus = (n: number) => (n > 0 ? `+${n}` : String(n));
 
 /** What to do for one player, e.g. "AWR +4 (78 → 82), MCV +3", "Star → Superstar", "+1 THP". */
-export function todoFor(itemKey: string, d: UseDetails, playerId: string): string {
-  const rule = DEV_RULES[itemKey];
-  if (rule) return `Dev: ${DEV_NAMES[rule.from] ?? "?"} → ${DEV_NAMES[rule.to] ?? "?"}`;
+export function todoFor(itemKey: string, d: UseDetails, playerId: string, catalog: Catalog = DEFAULT_CATALOG): string {
+  // what the item did when it was used, not what it does now
+  const effect = effectOfUse(itemKey, d, catalog);
+  if (effect?.kind === "dev") return `Dev: ${devWords(effect.from)}`;
   const add = d.add?.[playerId];
   if (add) {
     const from = d.from?.[playerId];
@@ -53,9 +57,19 @@ export function todoFor(itemKey: string, d: UseDetails, playerId: string): strin
     });
     return parts.length ? parts.join(", ") : "no points";
   }
-  if (itemKey === "bulking") return `Bulking Diet: ${BULKING_EFFECT}`;
-  if (itemKey === "steroid") return `Steroid: ${d.choice && Object.hasOwn(STEROID_SHORT, d.choice) ? STEROID_SHORT[d.choice] : "choice not recorded"}`;
+  if (effect?.kind === "fixed") {
+    const choice = chosen(effect, d.choice);
+    return `${itemLabel(catalog, itemKey)}: ${choice ? choiceShort(choice) : "choice not recorded"}`;
+  }
+  // an original item done as written is known by its name; one an admin made says what to do
+  if (effect?.kind === "manual" && !byKey(catalog, itemKey)?.builtin) return effect.text;
   return "";
+}
+
+/** "Star → Superstar"; an upgrade with several starting traits: "one step up (from Normal or Star)". */
+export function devWords(from: readonly (typeof DEV_STEPS)[number][]): string {
+  const at = from.map((s) => DEV_STEPS.indexOf(s));
+  return at.length === 1 ? `${DEV_NAMES[at[0]] ?? "?"} → ${DEV_NAMES[at[0] + 1] ?? "?"}` : `one step up (from ${at.map((n) => DEV_NAMES[n]).join(" or ")})`;
 }
 
 export type QueueView = {
@@ -110,15 +124,17 @@ export type ViewOpts = {
   names?: Record<string, string>;
   /** The team of a player id, for rows saved without one. */
   teamOfPlayer?: (playerId: string) => string | undefined;
+  /** The league's catalog, for item names (and what a use with nothing stored does). */
+  catalog?: Catalog;
 };
 
 export function viewOf(row: QueueRow, o: ViewOpts = {}): QueueView {
   const d = row.details || { players: [] };
-  const players = (d.players || []).map((p) => ({ name: p.name, position: p.position, todo: todoFor(row.itemKey, d, p.id) }));
+  const players = (d.players || []).map((p) => ({ name: p.name, position: p.position, todo: todoFor(row.itemKey, d, p.id, o.catalog) }));
   const team = d.team || (d.players || []).map((p) => o.teamOfPlayer?.(p.id)).find(Boolean) || null;
   return {
     requestId: row.requestId, discordUserId: row.discordUserId, member: o.names?.[row.discordUserId] || row.discordUserId,
-    team, itemKey: row.itemKey, item: ITEM_BY_KEY.get(row.itemKey)?.label || row.rawName, carried: row.carried,
+    team, itemKey: row.itemKey, item: itemLabel(o.catalog ?? DEFAULT_CATALOG, row.itemKey, row.rawName), carried: row.carried,
     players, note: d.note?.trim() || null, usedAt: row.usedAt, status: row.status, needsReview: row.needsReview,
     reviewNote: row.needsReview ? row.reviewNote : null, by: row.appliedBy, at: row.appliedAt, reason: reasonOf(row),
     byHand: settledByHand(row), cancellable: canCancel(row), flaggedBefore: row.status === "pending" && !row.needsReview && wasFlagged(row),

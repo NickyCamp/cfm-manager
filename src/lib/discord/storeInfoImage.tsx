@@ -4,7 +4,7 @@
 // from the StoreInfo built from the rules (src/lib/store/info.ts), so the pictures change when a price or a rule does.
 import type { ReactElement, ReactNode } from "react";
 import { ImageResponse } from "next/og";
-import type { InfoPart, StoreInfo } from "../store/info";
+import { uncappedNote, type InfoPart, type StoreInfo } from "../store/info";
 import { cardFonts } from "./cardImage";
 
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
@@ -65,7 +65,7 @@ function catalog(info: StoreInfo, leagueName: string): { node: ReactElement; hei
           ))}
         </div>
       ))}
-      {flex({ height: FOOT, padding: `0 ${PAD}px`, alignItems: "center", fontSize: 22, fontWeight: 600, color: SOFT }, "Prices are in Tickets. Limits are per member, counted on uses.")}
+      {flex({ height: FOOT, padding: `0 ${PAD}px`, alignItems: "center", fontSize: 22, fontWeight: 600, color: SOFT }, info.rules.some((r) => r.includes("**bought**")) ? "Prices are in Tickets. Limits are per member, counted on uses unless they say bought." : "Prices are in Tickets. Limits are per member, counted on uses.")}
     </div>
   );
   return { height, node: frame({ title: INFO_TITLES.catalog, leagueName, badge: info.season >= 1 ? `Season ${info.season}` : undefined, height, body }) };
@@ -77,11 +77,12 @@ function ota(info: StoreInfo, leagueName: string): { node: ReactElement; height:
   const W_ITEM = 250, W_PRICE = 120, W_PTS = 110, W_PER = 150;
   const lastCap = info.caps[info.caps.length - 1];
   const TILE_H = 132, NOTE = 112;
+  const uncappedText = uncappedNote(info.ota);
   const height = HEAD + 44 + 44 + info.ota.length * O_ROW + NOTE + 44 + TILE_H + 28 + 84;
   const th = (w: number | undefined, label: string, right = false) => flex({ ...(w ? { width: w } : { flex: 1 }), justifyContent: right ? "flex-end" : "flex-start", fontSize: 22, fontWeight: 700, color: SOFT, textTransform: "uppercase" }, label);
   const body = (
     <div style={{ display: "flex", flexDirection: "column" }}>
-      {section("The four OTAs")}
+      {section(info.ota.length === 4 ? "The four OTAs" : "OTAs")}
       {flex({ height: 44, padding: `0 ${PAD}px`, alignItems: "center", borderBottom: `2px solid ${LINE}` }, [th(W_ITEM, "OTA"), th(W_PRICE, "Price", true), th(W_PTS, "Points", true), th(W_PER, "Per rating", true), flex({ flex: 1, paddingLeft: 28 }, th(undefined, "Who"))])}
       {info.ota.map((o) => (
         <div key={o.key} style={{ display: "flex", height: O_ROW, padding: `0 ${PAD}px`, alignItems: "center", borderBottom: `1px solid ${LINE}` }}>
@@ -90,14 +91,14 @@ function ota(info: StoreInfo, leagueName: string): { node: ReactElement; height:
           <div style={{ display: "flex", width: W_PTS, justifyContent: "flex-end", fontSize: 30, fontWeight: 800 }}>{o.points}</div>
           <div style={{ display: "flex", width: W_PER, justifyContent: "flex-end", fontSize: 30, fontWeight: 800, color: o.perRating == null ? SOFT : INK }}>{o.perRating == null ? "No cap" : `+${o.perRating}`}</div>
           <div style={{ display: "flex", flex: 1, paddingLeft: 28, flexDirection: "column", overflow: "hidden" }}>
-            <span style={{ fontSize: 26, fontWeight: 800, lineHeight: 1.1 }}>{o.olOnly ? "Offensive line only" : "Any position"}</span>
-            {o.olOnly && <span style={{ fontSize: 20, fontWeight: 600, color: SOFT, lineHeight: 1.15 }}>{info.olPositions.join(", ")}</span>}
+            <span style={{ fontSize: 26, fontWeight: 800, lineHeight: 1.1 }}>{o.olOnly ? "Offensive line only" : o.who ?? "Any position"}</span>
+            {o.olOnly && <span style={{ fontSize: 20, fontWeight: 600, color: SOFT, lineHeight: 1.15 }}>{o.who ? `${info.olPositions.join(", ")} · ${o.who}` : info.olPositions.join(", ")}</span>}
           </div>
         </div>
       ))}
       <div style={{ display: "flex", flexDirection: "column", height: NOTE, padding: "14px 32px 0", fontSize: 25, fontWeight: 600, color: INK, lineHeight: 1.25 }}>
-        <span>{`One OTA can be split across ${info.otaMaxPlayers} players; the per-rating cap applies to each of them.`}</span>
-        <span style={{ color: SOFT }}>Points go to the ratings on the next card. The XL versions have no cap per rating.</span>
+        <span>{info.otaMaxPlayers > 1 ? `One OTA can be split across ${info.otaMaxPlayers} players; the per-rating cap applies to each of them.` : "An OTA goes on one player."}</span>
+        <span style={{ color: SOFT }}>{`Points go to the ratings on the next card.${uncappedText}`}</span>
       </div>
       {section("Highest an OTA can take a rating")}
       <div style={{ display: "flex", height: TILE_H, padding: "16px 32px 0", gap: 12 }}>
@@ -143,7 +144,7 @@ function ratings(info: StoreInfo, leagueName: string): { node: ReactElement; hei
       {cols(info.allowed, per, false)}
       {section("Not allowed")}
       {cols(info.excluded, exRows, true)}
-      {flex({ height: FOOT, padding: `0 ${PAD}px`, alignItems: "center", fontSize: 22, fontWeight: 600, color: SOFT }, "Speed, strength and Throw Power come from the Steroid and the Bulking Diet.")}
+      {flex({ height: FOOT, padding: `0 ${PAD}px`, alignItems: "center", fontSize: 22, fontWeight: 600, color: SOFT }, info.ratingsFoot)}
     </div>
   );
   return { height, node: frame({ title: INFO_TITLES.ratings, leagueName, height, body }) };

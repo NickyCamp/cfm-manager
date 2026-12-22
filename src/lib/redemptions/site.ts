@@ -10,7 +10,11 @@ import { isCommissioner, isMember, memberNames, viewer } from "@/lib/marketStore
 import { discordOfUser, userForDiscord } from "@/lib/tickets";
 import { isRequestId, StoreUnavailable } from "@/lib/store/actions";
 import { cleanAdd, type PendingUse, type PlayerInfo, type UseRequest } from "@/lib/store/eligibility";
-import { isOtaKey } from "@/lib/store/rules";
+import { catalogOrDefault } from "@/lib/store/catalogDoc/db";
+import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
+import { pointsEffect } from "@/lib/store/catalogDoc/lookup";
+import { PLAYERS_MAX } from "@/lib/store/catalogDoc/parse";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { applyUse, queueStatus } from "@/lib/store/queue";
 import { loadMemberUses, loadQueueLists } from "@/lib/store/queueDb";
 import { memberStatus, type QueueView, type UseStatus } from "@/lib/store/queueText";
@@ -149,6 +153,8 @@ export type ActionDeps = {
   db(leagueId: string): RedemptionDb;
   useDb(leagueId: string): GrantUseDb;
   storeState(leagueId: string): Promise<StoreState>;
+  /** The league's catalog; the built-in one when it can't be read (never throws). Left out (tests): the built-in one. */
+  catalog?(leagueId: string): Promise<Catalog>;
   leagueData(slug: string): Promise<{ players: Player[]; pulledAt: string } | null>;
   now(): Date;
   /** After the answer: the Discord posts (hooks.ts). */
@@ -159,6 +165,7 @@ export const realActionDeps: ActionDeps = {
   db: (leagueId) => redemptionDb(leagueId),
   useDb: (leagueId) => grantUseDb(leagueId),
   storeState: (leagueId) => storeState(leagueId),
+  catalog: (leagueId) => catalogOrDefault(leagueId),
   leagueData: (slug) => getLeagueData(slug).catch(() => null),
   now: () => new Date(),
   picked: (e) => afterResponse(() => afterPick(e)),
@@ -194,9 +201,9 @@ export type MemberTeam = { team: { id: number; abbr: string; name: string } | nu
 export function grantUseFor(who: { leagueId: string; discordId: string }, slug: string, form: UseForm, team: MemberTeam, deps: ActionDeps = realActionDeps): Promise<ActionReply> {
   return answer(async () => {
     if (!team.team) return refuse(403, NO_TEAM_TEXT);
-    const [league, store] = await Promise.all([deps.leagueData(slug), deps.storeState(who.leagueId)]);
+    const [league, store, catalog] = await Promise.all([deps.leagueData(slug), deps.storeState(who.leagueId), deps.catalog?.(who.leagueId)]);
     const r = await useGrant(deps.useDb(who.leagueId), () => deps.now(), {
-      ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, store,
+      ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, store, catalog,
       syncedAt: league?.pulledAt ?? null,
       // the players' ratings as the last sync has them, for the check against Madden
       before: league ? snapshotOf(league.players, form.players.map((p) => String(p.id)), "use") : null,
@@ -210,7 +217,7 @@ export function grantUseFor(who: { leagueId: string; discordId: string }, slug: 
 /** The use form's fields, checked and bounded, or null. */
 function parseGrantUse(input: Record<string, unknown>): UseForm | null {
   const list = Array.isArray(input.players) ? input.players : null;
-  if (!list || list.length > 4 || !isRequestId(input.requestId)) return null;
+  if (!list || list.length > PLAYERS_MAX || !isRequestId(input.requestId)) return null;
   const players: UseRequest["players"] = [];
   for (const p of list as Record<string, unknown>[]) {
     const id = Number(p?.id);
@@ -299,6 +306,8 @@ export type UseData = {
   uses: StoredUse[];
   starts: string[];
   now: string;
+  /** The league's catalog: what the page's own checks go by. */
+  catalog: Catalog;
 };
 /** One of the member's own uses of redeemed items. */
 export type MyGrantUse = { requestId: string; item: string; /** "Alex Example (QB): what was asked for". */ players: string[]; note: string | null; usedAt: string; status: UseStatus; text: string };
@@ -308,15 +317,15 @@ export type RedeemPage =
   | { state: "unavailable"; error: string }
   | { state: "ready"; events: MemberEvent[]; /** The league has the store on: only then do limits and caps apply. */ storeOn: boolean; /** null: nothing left to use, or it couldn't be read (`useError`). */ use: UseData | null; useError?: string; myUses: MyGrantUse[] };
 
-async function loadUseData(slug: string, leagueId: string, discordId: string, store: StoreState, events: MemberEvent[]): Promise<UseData> {
+async function loadUseData(slug: string, leagueId: string, discordId: string, store: StoreState, events: MemberEvent[], catalog: Catalog): Promise<UseData> {
   const db = grantUseDb(leagueId);
   const counts = store.on && events.some((e) => e.event.countLimits && e.mine);
-  const wantsRatings = events.some((e) => e.mine?.held.some((h) => h.left > 0 && !h.expired && isOtaKey(h.grantKey)));
+  const wantsRatings = events.some((e) => e.mine?.held.some((h) => h.left > 0 && !h.expired && pointsEffect(catalog, h.grantKey) != null));
   const league = await getLeagueData(slug).catch(() => null);
   const [mine, pending, applied, uses] = await Promise.all([
     ownRoster(slug, wantsRatings), db.pending(discordId), db.appliedDevSteps(discordId, league?.pulledAt ?? null), counts ? db.limitUses(discordId) : Promise.resolve([]),
   ]);
-  return { team: mine.team ? { abbr: mine.team.abbr, name: mine.team.name } : null, roster: mine.players, pending, applied, uses, starts: store.starts, now: new Date().toISOString() };
+  return { team: mine.team ? { abbr: mine.team.abbr, name: mine.team.name } : null, roster: mine.players, pending, applied, uses, starts: store.starts, now: new Date().toISOString(), catalog };
 }
 
 /** Published events the member can pick from (now or soon), the ones they picked from, and what using their items needs. */
@@ -332,15 +341,16 @@ export async function loadRedeemPage(slug: string): Promise<RedeemPage> {
     const events = memberEvents(all, picks, uses, new Date());
     // what using needs can fail on its own: picking still works then, and nothing is offered to use
     let store: StoreState = { on: false, starts: [] }, use: UseData | null = null, useError: string | undefined;
+    const catalog = uses.length || events.some((e) => e.mine) ? await catalogOrDefault(leagueId) : DEFAULT_CATALOG;
     try {
       store = await storeState(leagueId);
-      if (events.some((e) => e.mine?.held.some((h) => h.left > 0 && !h.expired))) use = await loadUseData(slug, leagueId, discordId, store, events);
+      if (events.some((e) => e.mine?.held.some((h) => h.left > 0 && !h.expired))) use = await loadUseData(slug, leagueId, discordId, store, events, catalog);
     } catch (e) {
       if (!(e instanceof RedemptionsUnavailable || e instanceof StoreUnavailable)) throw e;
       useError = e.message;
     }
     const myUses = uses.length ? (await loadMemberUses(leagueId, discordId, 20, supabaseAdmin, "redemption_uses")).map((r): MyGrantUse => {
-      const v = grantViewOf(r);
+      const v = grantViewOf(r, { catalog });
       return { requestId: v.requestId, item: v.item, players: v.players.map((p) => `${p.name} (${p.position})${p.todo ? `: ${p.todo}` : ""}`), note: v.note, usedAt: v.usedAt, status: v.status, text: memberStatus(v) };
     }) : [];
     return { state: "ready", events, storeOn: store.on, use, ...(useError ? { useError } : {}), myUses };
@@ -413,7 +423,7 @@ export async function loadAdminRedemptions(slug: string): Promise<AdminRedemptio
     const cached = (lg?.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
     const used = lists.ok ? [...lists.pending, ...lists.history, ...lists.notMatched] : [];
     const names = await namesFor([...new Set([...picks, ...used].map((p) => p.discordUserId))], cached);
-    const views = { names: Object.fromEntries(names) };
+    const views = { names: Object.fromEntries(names), catalog: await catalogOrDefault(leagueId) };
     const now = new Date();
     return {
       state: "ready",

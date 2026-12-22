@@ -17,7 +17,9 @@
 // admin, and is NEVER retried by itself.
 // A use that was ever flagged (its review note is set, even after "Mark resolved") is never cancelled from here: nobody can say what happened to
 // the member's inventory, so the admin gives the item back by hand. It can still be marked Applied.
-import { ITEM_BY_KEY } from "./items";
+import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
+import { byKey } from "./catalogDoc/lookup";
+import type { Catalog } from "./catalogDoc/types";
 import { storeItemFor } from "./catalog";
 import { StoreUnavailable, isRequestId, oneAtATime, type StoreDb } from "./actions";
 import { CANCEL_IN_PROGRESS_NOTE } from "./resolve";
@@ -52,6 +54,8 @@ export type QueueDeps = {
   /** What a use's message id starts with ("site:") and what log lines start with: redemption uses have their own (redemptions/queue.ts). */
   prefix?: string;
   label?: string;
+  /** The league's catalog (the built-in one when left out, or when it can't be read: the queue goes on). */
+  catalog?: Catalog;
 };
 
 export type QueueCode = "bad" | "not_found" | "handled" | "flagged" | "busy" | "blocked" | "not_ready" | "unavailable" | "permission" | "ub" | "not_in_store" | "unconfirmed";
@@ -114,7 +118,7 @@ async function reread(deps: ApplyDeps | QueueDeps, messageId: string): Promise<Q
 }
 
 /** What Applied needs (no UnbelievaBoat: nothing moves). */
-export type ApplyDeps = Pick<QueueDeps, "now" | "log" | "prefix" | "label"> & { db: Pick<QueueDb, "get" | "markApplied"> };
+export type ApplyDeps = Pick<QueueDeps, "now" | "log" | "prefix" | "label" | "catalog"> & { db: Pick<QueueDb, "get" | "markApplied"> };
 
 /** Marks a pending use Applied (the admin did it in Madden). `by`: the admin's Discord id, else their site user id. */
 export async function applyUse(deps: ApplyDeps, req: { requestId: string; by: string }): Promise<QueueOk | QueueFail> {
@@ -128,7 +132,7 @@ export async function applyUse(deps: ApplyDeps, req: { requestId: string; by: st
     // how the use will be checked against Madden after the next sync: the snapshot taken when it was made. A use with none (made before the check
     // existed) is NOT given one now: by Apply time the ratings may already show the change, which would "confirm" a use that was never applied.
     let verify: { state: "waiting" | "cant_check"; note: string | null; before: Snapshot | null };
-    if (!isCheckable(row!.itemKey, undefined, row!.details)) verify = { state: "cant_check", note: "This item can't be checked automatically (it isn't in the synced data).", before: null };
+    if (!isCheckable(row!.itemKey, deps.catalog, row!.details)) verify = { state: "cant_check", note: "This item can't be checked automatically (it isn't in the synced data).", before: null };
     else if (row!.before) verify = { state: "waiting", note: null, before: row!.before };
     else verify = { state: "cant_check", note: "This use was made before the check against Madden existed, so it has no ratings from before and can't be checked automatically.", before: null };
     if (await deps.db.markApplied(messageId, req.by, at, verify)) {
@@ -170,8 +174,9 @@ async function cancelLocked(deps: QueueDeps, rid: string, messageId: string, mem
     const row = await db.get(messageId);
     const no = notActionable(row) ?? noCancel(row);
     if (no) return no;
-    const item = ITEM_BY_KEY.get(row!.itemKey);
-    if (!item) return fail("bad", "That item isn't in the catalog, so it can't be given back from here. Give it back by hand, then mark the use Applied.");
+    const catalog = deps.catalog ?? DEFAULT_CATALOG;
+    const item = byKey(catalog, row!.itemKey);
+    if (!item || item.holding !== "ub") return fail("bad", "That item isn't in the catalog, so it can't be given back from here. Give it back by hand, then mark the use Applied.");
     // anything else of the member's waiting for an admin means their inventory may not be what we expect: stop before anything moves
     if (await db.blocked(member)) return fail("blocked", "That member has another request waiting for an admin. Settle it first (the Needs an admin list), then cancel this use.");
 
@@ -179,7 +184,7 @@ async function cancelLocked(deps: QueueDeps, rid: string, messageId: string, mem
     let ubItemId: string, ubName: string, had: number;
     try {
       const [found, inv] = await Promise.all([ub.storeItems(), ub.inventory(member)]);
-      const ubItem = storeItemFor(row!.itemKey, found);
+      const ubItem = storeItemFor(row!.itemKey, found, catalog);
       if (!ubItem) return fail("not_in_store", `${item.label} isn't in UnbelievaBoat's store, so it can't be given back from here. Give it back by hand, then mark the use Applied.`);
       ubItemId = ubItem.id; ubName = ubItem.name; had = qtyIn(inv, ubItem.id);
     } catch (e) { return failFromUb(e); }

@@ -8,7 +8,10 @@ import { cardFonts } from "./cardImage";
 import { woffMetrics, wrapCount, type FontMetrics } from "./fontMetrics";
 import { CUSTOM_KEY, DEV_STEP_KEY, MINI_OR_BULK_KEY, MINI_STEROID, SPECIAL_BULK } from "@/lib/redemptions/specials";
 import type { RedemptionEvent, RedemptionOption } from "@/lib/redemptions/types";
-import { buildStoreInfo } from "@/lib/store/info";
+import { effectOf } from "@/lib/store/info";
+import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
+import { byKey } from "@/lib/store/catalogDoc/lookup";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
 
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", GREEN = "#1f7a4d";
 export const REDEMPTION_W = 1000;
@@ -23,21 +26,22 @@ export type RedemptionPictureOptions = {
   closed?: boolean;
   /** The use-by date has passed. */
   expired?: boolean;
+  /** The league's catalog: what its store items do (the built-in one when left out). */
+  catalog?: Catalog;
 };
 
 /** "Thu, Dec 24, 12:00 AM ET". */
 const et = (iso: string) => `${new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).replace(/\s+/g, " ")} ET`;
 
 const addText = (add: Record<string, number>) => `+${Object.values(add)[0]} ${Object.keys(add).join("/")}`;
-let storeEffects: Map<string, string> | null = null;
 /** What one of an item does, in a few words. */
-export function itemEffect(grantKey: string): string {
+export function itemEffect(grantKey: string, catalog: Catalog = DEFAULT_CATALOG): string {
   if (grantKey === DEV_STEP_KEY) return "One dev step on any player";
   if (grantKey === MINI_OR_BULK_KEY) return `${addText(MINI_STEROID.add)} or +${SPECIAL_BULK.weight} lbs ${addText(SPECIAL_BULK.add)}, pick at use`;
   if (grantKey === CUSTOM_KEY) return "An admin does this one as written";
   // the store guide's own words for its items
-  storeEffects ??= new Map(buildStoreInfo(0).groups.flatMap((g) => g.items.map((i) => [i.key, i.effect] as const)));
-  return storeEffects.get(grantKey) ?? "";
+  const item = byKey(catalog, grantKey);
+  return item ? effectOf(item) : "";
 }
 
 type Measure = { bold: FontMetrics; heavy: FontMetrics };
@@ -62,13 +66,13 @@ function para(m: Measure, text: string, width: number, s: Style, key?: string | 
 const column = (style: Record<string, unknown>, children: ReactNode, key?: string | number) => <div key={key} style={{ display: "flex", flexDirection: "column", ...style }}>{children}</div>;
 
 /** One option: a green plate with its name, then its items. */
-function card(m: Measure, option: RedemptionOption, width: number): { head: Block; items: Block[]; height: number } {
+function card(m: Measure, option: RedemptionOption, width: number, catalog?: Catalog): { head: Block; items: Block[]; height: number } {
   const text = width - 4 - 2 * CARD_PAD;
   const name = para(m, option.label.toUpperCase(), text, { size: 34, line: 40, weight: 800 });
   const head: Block = { height: name.height + 20, node: <div style={{ display: "flex", height: name.height + 20, padding: `10px ${CARD_PAD}px`, backgroundColor: GREEN }}>{name.node}</div> };
   const items = option.items.map((it, n): Block => {
     const title = para(m, it.label, text - QTY_W, { size: 30, line: 34, weight: 800 }, "t");
-    const effect = para(m, itemEffect(it.grantKey), text - QTY_W, { size: 22, line: 27, weight: 700, color: SOFT }, "e");
+    const effect = para(m, itemEffect(it.grantKey, catalog), text - QTY_W, { size: 22, line: 27, weight: 700, color: SOFT }, "e");
     const height = 20 + title.height + effect.height + 1;
     return {
       height,
@@ -117,7 +121,7 @@ export async function redemptionInfoLayout(event: RedemptionEvent, o: Redemption
 
   const perRow = event.options.length > 1 ? 2 : 1;
   const cardW = (INNER - GAP * (perRow - 1)) / perRow;
-  const cards = event.options.map((opt) => ({ id: opt.id, ...card(m, opt, cardW) }));
+  const cards = event.options.map((opt) => ({ id: opt.id, ...card(m, opt, cardW, o.catalog) }));
   const rows: Block[] = [];
   for (let i = 0; i < cards.length; i += perRow) {
     const inRow = cards.slice(i, i + perRow);

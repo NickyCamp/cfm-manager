@@ -1,4 +1,4 @@
-// POST /api/leagues/<slug>/store/buy  { itemKey, requestId }
+// POST /api/leagues/<slug>/store/buy  { itemKey, requestId, price }
 // Buys one item for the signed-in member: Tickets come out of their UnbelievaBoat balance and the item goes into their UnbelievaBoat
 // inventory (src/lib/store/actions.ts buyItem). The member and their Discord account come from the session, never from the body.
 import { NextResponse } from "next/server";

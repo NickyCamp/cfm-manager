@@ -9,6 +9,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { postDatePassed, postUseApplied, postVerifyFlag, realPostDeps, type PostDeps } from "@/lib/discord/redemptionTracker";
 import type { Player } from "@/lib/league/types";
+import { catalogOrDefault } from "@/lib/store/catalogDoc/db";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { saveVerify } from "@/lib/store/queueDb";
 import type { QueueRow } from "@/lib/store/queueText";
 import { freshLeagueData, verifyApplied, type VerifyDeps } from "@/lib/store/verifyRun";
@@ -46,7 +48,7 @@ async function leaguesById(deps: CronDeps, ids: string[]): Promise<League[]> {
 }
 
 /** One league's waiting uses against its latest sync. Returns how many changed. */
-function verifyGrantUses(league: League, rows: QueueRow[], deadline: number | undefined, deps: CronDeps): Promise<number> {
+function verifyGrantUses(league: League, rows: QueueRow[], deadline: number | undefined, deps: CronDeps, catalog: Catalog): Promise<number> {
   let data: ReturnType<CronDeps["data"]> | undefined;
   const fresh = () => (data ??= deps.data(league.slug));
   // each member's other uses, read once and only when one of theirs is compared
@@ -63,6 +65,7 @@ function verifyGrantUses(league: League, rows: QueueRow[], deadline: number | un
     pulledAt: async () => (await fresh())?.pulledAt ?? null,
     deadline,
     starts: league.seasonStarts,
+    catalog,
     save: (messageId, expect, patch) => saveVerify(league.id, messageId, expect, patch, deps.client, "redemption_uses"),
     refresh: (messageId) => postUseApplied(league.id, messageId, deps.posts),
     flag: (n) => postVerifyFlag(league.id, n, deps.posts),
@@ -80,7 +83,8 @@ async function checkUses(deadline: number | undefined, deps: CronDeps, out: Reco
   for (const league of await leaguesById(deps, [...byLeague.keys()])) {
     if (deps.now().getTime() >= (deadline ?? Infinity)) { deps.log("redemption verify: out of time; the other leagues are checked next run"); return; }
     try {
-      const n = await verifyGrantUses(league, byLeague.get(league.id)!, deadline, deps);
+      const catalog = await catalogOrDefault(league.id, deps.client);
+      const n = await verifyGrantUses(league, byLeague.get(league.id)!, deadline, deps, catalog);
       if (n) out[`${league.slug} redemptions`] = `Checked ${n} applied redeemed use${n === 1 ? "" : "s"} against Madden.`;
     } catch (e) { deps.log(`redemption verify ${league.slug} failed: ${(e as Error).message}`); }
   }

@@ -487,15 +487,15 @@ test("a use keeps the effect it was made with", () => {
   assert.equal(applyPending(player(1, "WR", 0), [{ itemKey: "ns", details: { players: [one] } }], gone).dev, 1);
 });
 
-test("any item can be deleted or archived, originals too, and nothing falls over", () => {
+test("a document without one of the items falls over nowhere; originals are archived, not removed", () => {
   const without = changed((c) => {
     c.items = c.items.filter((i) => i.key !== "steroid");
     c.limits = c.limits.filter((l) => l.id !== "steroid");
     byKey(c, "rookie_name")!.effect = { kind: "fixed", choices: [{ key: "a", label: "Name", add: { AWR: 1 } }] };
   });
-  const parsed = parseCatalog(without);
-  assert.ok(parsed.ok, parsed.ok ? "" : parsed.errors.join("\n"));
-  assert.ok(parseCatalog(changed((c) => { c.items = []; c.limits = []; })).ok);
+  assert.ok(!parseCatalog(without).ok);
+  assert.ok(!parseCatalog(changed((c) => { c.items = []; c.limits = []; })).ok);
+  assert.ok(parseCatalog(changed((c) => { c.items.forEach((i) => { i.archived = true; }); })).ok);
   assert.equal(kindOfUse("steroid", without), null);
   assert.equal(buyBlock("steroid", [], [], 0, without, { starts: STARTS, now: NOW }), "steroid is no longer sold.");
   assert.equal(limitErrorForUse(STARTS, NOW, [use("steroid")], "steroid", 1, without), null);

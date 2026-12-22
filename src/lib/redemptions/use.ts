@@ -2,7 +2,10 @@
 // UnbelievaBoat and nothing is charged. It holds the same per-member lock as the store's buy, use and refund (store_locks), so a store
 // use and a redeemed one can't both pass the same limit or go on the same player. Pure of I/O: the database and the clock are passed in.
 import { isRequestId, oneAtATime } from "@/lib/store/actions";
-import { DEV_NAMES, DEV_RULES, type PendingUse, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
+import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
+import { effectOfUse, type PendingUse, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
+import { devWords } from "@/lib/store/queueText";
 import type { StoredUse } from "@/lib/store/report";
 import type { Snapshot } from "@/lib/store/verify";
 import { isId, NO_EVENT_TEXT, type ErrCode, type Fail, type RedemptionDb } from "./actions";
@@ -65,6 +68,8 @@ export type UseGrantInput = GrantRequest & {
   /** /redeem only: the item key its confirmation showed. A Dev Increase is worked out from the player again here, and when that now gives
    *  another step, nothing is queued. */
   expectItemKey?: string;
+  /** The league's catalog (the built-in one when left out). */
+  catalog?: Catalog;
 };
 export type UseGrantDone = { ok: true; messageId: string; item: string; itemKey: string; details: UseDetails };
 
@@ -72,9 +77,9 @@ const fail = (code: ErrCode, error: string, errors?: string[]): Fail => ({ ok: f
 const SENT = "That use was already sent. Reload the page to see where it stands.";
 
 /** Only /redeem sends `expectItemKey`, so this is said in Discord's words. */
-function stepChanged(itemKey: string, name = "That player"): string {
-  const rule = DEV_RULES[itemKey];
-  return `${name}'s dev changed since you checked${rule ? `: it would now be ${DEV_NAMES[rule.from]} → ${DEV_NAMES[rule.to]}` : ""}. Run /redeem use again.`;
+function stepChanged(itemKey: string, name = "That player", catalog: Catalog = DEFAULT_CATALOG): string {
+  const rule = effectOfUse(itemKey, null, catalog);
+  return `${name}'s dev changed since you checked${rule?.kind === "dev" ? `: it would now be ${devWords(rule.from)}` : ""}. Run /redeem use again.`;
 }
 
 export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantInput): Promise<UseGrantDone | Fail> {
@@ -97,16 +102,17 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       if (line.left < 1) return fail("not_held", `You've used all of your ${line.label}.`);
 
       const counts = input.store.on && event.countLimits, capped = input.store.on && event.applyRatingCaps;
-      const kind = grantKind(line.grantKey);
+      const catalog = input.catalog ?? DEFAULT_CATALOG;
+      const kind = grantKind(line.grantKey, catalog);
       const [pending, uses, applied] = await Promise.all([
         db.pending(discordId),
         counts ? db.limitUses(discordId) : Promise.resolve([] as StoredUse[]),
         kind === "dev" || kind === "dev_step" ? db.appliedDevSteps(discordId, input.syncedAt ?? null) : Promise.resolve([] as PendingUse[]),
       ]);
       const check = checkGrantUse(line.grantKey, line.label, line.left, { players: input.players, choice: input.choice, note: input.note, units: input.units },
-        { roster: input.roster, pending, applied, uses, starts: input.store.starts, now: at, counts, capped });
+        { roster: input.roster, pending, applied, uses, starts: input.store.starts, now: at, counts, capped, catalog });
       if (!check.ok) return fail(check.code, check.errors[0], check.errors);
-      if (input.expectItemKey && check.itemKey !== input.expectItemKey) return fail("changed", stepChanged(check.itemKey, check.details.players[0]?.name));
+      if (input.expectItemKey && check.itemKey !== input.expectItemKey) return fail("changed", stepChanged(check.itemKey, check.details.players[0]?.name, catalog));
 
       const details: UseDetails = { ...check.details, ...(input.team ? { team: input.team } : {}) };
       const added = await db.addUse({

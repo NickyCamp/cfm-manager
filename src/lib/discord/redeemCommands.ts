@@ -15,7 +15,12 @@ import type { ComponentInteraction } from "./marketButtons";
 import { RedemptionsUnavailable } from "@/lib/redemptions/actions";
 import { isRequestId } from "@/lib/store/actions";
 import { noUnfurl } from "@/lib/store/announce";
-import { BULKING_EFFECT, DEV_NAMES, DEV_RULES, NOTE_MAX, steroidText, type PendingUse, type PlayerInfo } from "@/lib/store/eligibility";
+import { DEV_NAMES, effectOfUse, NOTE_MAX, type PendingUse, type PlayerInfo } from "@/lib/store/eligibility";
+import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
+import { andWords, attributesOf, choiceShort, chosen, fixedEffect, itemLabel, listedItems, pointsEffect } from "@/lib/store/catalogDoc/lookup";
+import { CHOICE_KEY_MAX } from "@/lib/store/catalogDoc/parse";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
+import { devWords } from "@/lib/store/queueText";
 import { formatRatings, parseRatings, RATINGS_EXAMPLE } from "@/lib/store/ratingsText";
 import type { StoredUse } from "@/lib/store/report";
 import { OTA_MAX_PLAYERS } from "@/lib/store/rules";
@@ -38,6 +43,8 @@ export type RedeemPort = {
   who(slug: string, discordId: string): Promise<{ ok: true; who: RedeemMember } | { ok: false; error: string }>;
   data(who: RedeemMember): Promise<RedeemData>;
   team(slug: string, who: RedeemMember, withRatings: boolean): Promise<MemberTeam>;
+  /** The league's catalog (the built-in one when it can't be read: redeeming goes on). Left out (tests): the built-in one. */
+  catalog?(who: RedeemMember): Promise<Catalog>;
   /** What the check before Confirm needs besides the roster. */
   useContext(slug: string, who: RedeemMember, countLimits: boolean): Promise<UseContext>;
   /** The member's uses still waiting for an admin. */
@@ -52,6 +59,7 @@ export const realPort: RedeemPort = {
   who: async (slug, id) => (await real()).who(slug, id),
   data: async (who) => (await real()).data(who),
   team: async (slug, who, ratings) => (await real()).team(slug, who, ratings),
+  catalog: async (who) => (await (await real()).catalog?.(who)) ?? DEFAULT_CATALOG,
   useContext: async (slug, who, counts) => (await real()).useContext(slug, who, counts),
   waiting: async (who) => (await real()).waiting(who),
   pick: async (who, eventId, optionId) => (await real()).pick(who, eventId, optionId),
@@ -74,6 +82,10 @@ const defaultSlugFor = async (guildId: string | undefined) => {
   return (await leagueForGuild(guildId).catch(() => null))?.slug ?? null;
 };
 export const realEnv = (base: string): RedeemEnv => ({ port: realPort, newId: () => randomUUID().replace(/-/g, ""), slugFor: defaultSlugFor, now: () => new Date(), base });
+
+const rulesOf = async (env: RedeemEnv, who: RedeemMember): Promise<Catalog> => (await env.port.catalog?.(who)) ?? DEFAULT_CATALOG;
+/** The ratings a points item can raise. */
+const raisable = (catalog: Catalog, key: string): string[] | undefined => { const e = pointsEffect(catalog, key); return e ? attributesOf(e, catalog) : undefined; };
 
 // ---------- words and shapes ----------
 
@@ -135,9 +147,12 @@ function packForm(f: Form, itemKey: string): Embed {
   };
 }
 
-/** packForm read back, or null. Never trusted: the shared path checks all of it again. */
-function readForm(embed: Embed | undefined, kind: GrantKind): Form | null {
-  const m = /^ref (\d{1,15}|-) (\d{1,15}|-) (thp|athletic|-) (\d{1,2})\.(\d{1,2}) ([a-z0-9_:]{1,40})$/.exec(String(embed?.footer?.text ?? ""));
+/** A choice is any key a catalog allows (catalogDoc/parse.ts), or "-". */
+const FOOTER = new RegExp(`^ref (\\d{1,15}|-) (\\d{1,15}|-) ([a-z0-9_]{1,${CHOICE_KEY_MAX}}|-) (\\d{1,2})\\.(\\d{1,2}) ([a-z0-9_:]{1,40})$`);
+
+/** packForm read back, or null. Never trusted: the shared path checks all of it again. `allowed`: the ratings a points item can raise. */
+function readForm(embed: Embed | undefined, kind: GrantKind, allowed?: readonly string[]): Form | null {
+  const m = FOOTER.exec(String(embed?.footer?.text ?? ""));
   if (!m) return null;
   const ids = [m[1], m[2]].filter((x) => x !== "-").map(Number);
   const text = String(embed?.description ?? "").slice(0, 1000);
@@ -146,7 +161,7 @@ function readForm(embed: Embed | undefined, kind: GrantKind): Form | null {
     const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
     if (!ids.length || lines.length !== ids.length) return null;
     const players: Form["players"] = [];
-    for (const [n, l] of lines.entries()) { const r = parseRatings(l); if (!r.ok) return null; players.push({ id: ids[n], add: r.add }); }
+    for (const [n, l] of lines.entries()) { const r = parseRatings(l, allowed); if (!r.ok) return null; players.push({ id: ids[n], add: r.add }); }
     return { players, expectItemKey };
   }
   return {
@@ -253,16 +268,17 @@ const changeLine = (from: Record<string, number> | undefined, add: Record<string
   Object.entries(add).map(([code, n]) => { const now = from?.[code]; return `${code} ${typeof now === "number" ? `${now} → ${now + n}` : "?"} (+${n})`; }).join(", ");
 
 /** Exactly what Confirm will queue. */
-function summary(line: Line, check: Extract<GrantCheck, { ok: true }>, store: StoreState, team: string): string {
-  const d = check.details, kind = grantKind(line.held.grantKey);
+function summary(line: Line, check: Extract<GrantCheck, { ok: true }>, store: StoreState, team: string, catalog: Catalog): string {
+  const d = check.details, kind = grantKind(line.held.grantKey, catalog), effect = d.effect;
   const people = d.players.map((p) => `**${p.name}** (${p.position}, ${team})`).join(" and ");
   const what: string[] = [];
   if (kind === "ota") for (const p of d.players) what.push(`**${p.name}**: ${changeLine(d.from?.[p.id], d.add?.[p.id] ?? {})}`);
-  else if (DEV_RULES[check.itemKey]) what.push(`It will: Dev: ${DEV_NAMES[DEV_RULES[check.itemKey].from]} → ${DEV_NAMES[DEV_RULES[check.itemKey].to]}.`);
+  else if (effect?.kind === "dev") what.push(`It will: Dev: ${devWords(effect.from)}.`);
   else if (d.units) what.push(`It will: ${unitsText(d.units)}.`);
-  else if (check.itemKey === "bulking") what.push(`It will: ${BULKING_EFFECT}.`);
-  else if (d.choice) what.push(`It will: ${steroidText(d.choice)}.`);
-  else if (check.itemKey === "amnesty") what.push(`It will: amnesty for ${d.players[0]?.name}.`);
+  else if (effect?.kind === "fixed") {
+    const pick = chosen(effect, d.choice);
+    if (pick) what.push(`It will: ${effect.choices.length > 1 ? pick.label : choiceShort(pick)}.`);
+  } else if (effect?.kind === "manual" && !effect.note) what.push(`It will: ${itemLabel(catalog, check.itemKey, line.held.label).toLowerCase()} for ${d.players[0]?.name}.`);
   const event = line.event;
   return [
     `Use **${plain(line.held.label)}**${people ? ` on ${people}` : ""}?`,
@@ -281,7 +297,8 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
   const itemId = strOpt(opts, "item");
   const line = linesOf(data, env.now()).find((l) => l.held.optionItemId === itemId);
   if (!line) return say("Pick an item you hold from the list as you type. `/redeem mine` shows what you hold.");
-  const { held } = line, label = `**${plain(held.label)}**`, kind = grantKind(held.grantKey);
+  const catalog = await rulesOf(env, who);
+  const { held } = line, label = `**${plain(held.label)}**`, kind = grantKind(held.grantKey, catalog);
   if (held.expired) return say(expiredText(plain(line.event.title)));
   if (held.left < 1) return say(`You've used all of your ${label}.`);
   if (!kind) return say(`${label} can't be used from here. Ask an admin.`);
@@ -290,7 +307,10 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
   const ota = kind === "ota";
   const note = strOpt(opts, "note"), choice = strOpt(opts, "choice"), mini = numOpt(opts, "mini"), bulk = numOpt(opts, "bulk");
   if (note && kind !== "custom" && kind !== "custom_grant") return say(`${label} doesn't take a note. Run it again without \`note:\`.`);
-  if (choice && held.grantKey !== "steroid") return say(`${label} doesn't take a choice (only the Steroid does). Run it again without \`choice:\`.`);
+  if (choice && !((fixedEffect(catalog, held.grantKey)?.choices.length ?? 0) > 1)) {
+    const takers = listedItems(catalog).filter((i) => i.effect.kind === "fixed" && i.effect.choices.length > 1).map((i) => i.label);
+    return say(`${label} doesn't take a choice${takers.length ? ` (only the ${andWords(takers)} ${takers.length === 1 ? "does" : "do"})` : ""}. Run it again without \`choice:\`.`);
+  }
   if (!ota && (strOpt(opts, "ratings") || strOpt(opts, "player2") || strOpt(opts, "ratings2"))) return say(`${label} doesn't take ratings (only OTAs do). Run it again without \`ratings:\`, \`player2:\` and \`ratings2:\`.`);
   if (kind !== "mini_or_bulk" && (mini != null || bulk != null)) return say(`${label} doesn't take \`mini:\` or \`bulk:\`. Run it again without them.`);
   if (note.length > NOTE_MAX) return say(`The note is ${note.length} characters; the most is ${NOTE_MAX}.`);
@@ -312,18 +332,19 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
     if (!p) return say(`Pick the player for ${label} with \`player:\`.`);
     const text = strOpt(opts, "ratings");
     if (!text) return say(`${label} needs the ratings to raise: run it again with \`ratings:\` like \`${RATINGS_EXAMPLE}\`. Easier on the site: <${env.base}/l/${slug}/redeem>`);
-    const r = parseRatings(text);
+    const rule = pointsEffect(catalog, held.grantKey)!, allowed = attributesOf(rule, catalog);
+    const r = parseRatings(text, allowed);
     if (!r.ok) return say(`❌ \`ratings:\` ${r.error}`);
     form.players = [{ id: p.id, add: r.add }];
     const text2 = strOpt(opts, "ratings2"), id2 = strOpt(opts, "player2");
     if (id2 || text2) {
-      if (OTA_MAX_PLAYERS < 2) return say(`${label} goes on one player.`);
+      if (Math.min(OTA_MAX_PLAYERS, rule.maxPlayers) < 2) return say(`${label} goes on one player.`);
       if (!id2) return say("`ratings2:` goes with `player2:`. Pick the second player from the list as you type, or leave both out.");
       const p2 = onTeam(id2);
       if (!p2) return say("Pick the second player (`player2:`) from your own team in the list as you type.");
       if (p2.id === p.id) return say("`player2:` is the same player. Put all of one player's points in `ratings:`, or pick someone else.");
       if (!text2) return say(`Say what \`player2:\` gets with \`ratings2:\`, like \`${RATINGS_EXAMPLE}\`.`);
-      const r2 = parseRatings(text2);
+      const r2 = parseRatings(text2, allowed);
       if (!r2.ok) return say(`❌ \`ratings2:\` ${r2.error}`);
       form.players.push({ id: p2.id, add: r2.add });
     }
@@ -333,12 +354,12 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
   const ctx = await env.port.useContext(slug, who, line.event.countLimits);
   const counts = ctx.store.on && line.event.countLimits, capped = ctx.store.on && line.event.applyRatingCaps;
   const check = checkGrantUse(held.grantKey, held.label, held.left, form,
-    { roster: new Map(team.players.map((x) => [x.id, x] as const)), pending: ctx.pending, applied: ctx.applied, uses: ctx.uses, starts: ctx.store.starts, now: env.now(), counts, capped });
+    { roster: new Map(team.players.map((x) => [x.id, x] as const)), pending: ctx.pending, applied: ctx.applied, uses: ctx.uses, starts: ctx.store.starts, now: env.now(), counts, capped, catalog });
   if (!check.ok) return say(clip(`❌ ${check.errors.join(" ")}`, 1900));
 
   const rid = env.newId();
   return say(
-    summary(line, check, ctx.store, team.team.abbr),
+    summary(line, check, ctx.store, team.team.abbr, catalog),
     [row(button(3, "Confirm", `rdu|${who.discordId}|${rid}|${bare(held.optionItemId)}`), button(2, "Cancel", `rdx|${who.discordId}`))],
     [packForm(form, check.itemKey)],
   );
@@ -350,6 +371,7 @@ async function mine(slug: string, who: RedeemMember, data: RedeemData, env: Rede
   const now = env.now(), shown = eventsOf(data, now);
   if (!shown.length) return say("There's nothing to redeem right now, and you don't hold any items.");
   const waiting = shown.some((e) => e.mine) ? await env.port.waiting(who) : [];
+  const catalog = waiting.length ? await rulesOf(env, who) : DEFAULT_CATALOG;
   const lines: string[] = [];
   for (const e of shown) {
     if (lines.length) lines.push("");
@@ -362,7 +384,7 @@ async function mine(slug: string, who: RedeemMember, data: RedeemData, env: Rede
     for (const h of e.mine.held) lines.push(`• ${plain(h.label)}: ${h.used} used, ${h.left} ${h.expired && h.left ? "expired" : "left"}`);
     lines.push(!e.event.useBy ? "No use-by date." : e.mine.held.some((h) => h.expired) ? `Expired ${at(e.event.useBy)}: what's left can't be used.` : `Use by ${at(e.event.useBy)}.`);
     for (const u of waiting.filter((x) => x.eventId === e.event.id)) {
-      const v = grantViewOf(u.row);
+      const v = grantViewOf(u.row, { catalog });
       const on = v.players.map((p) => `${p.name} (${p.position})${p.todo ? `: ${p.todo}` : ""}`).join("; ");
       lines.push(`⏳ Waiting for an admin: ${plain(v.item)}${on ? ` on ${on}` : ""}${v.note ? ` · "${plain(v.note)}"` : ""}`);
     }
@@ -415,6 +437,11 @@ export async function redeemAutocomplete(i: Interaction, slug: string, env: Rede
       return linesOf(box.data, now).filter((l) => l.held.left > 0 && !l.held.expired && (!q || norm(`${l.held.label} ${l.event.title}`).includes(q))).slice(0, 25)
         .map((l) => ({ name: clip(`${l.held.label} · ${l.held.left} left · ${l.event.title}`, 100), value: l.held.optionItemId }));
     }
+    if (focused.name === "choice" && sub === "use") {
+      const held = linesOf(box.data, now).find((l) => l.held.optionItemId === strOpt(opts, "item"))?.held;
+      const picks = held ? fixedEffect(await rulesOf(env, box.who), held.grantKey)?.choices ?? [] : [];
+      return picks.length < 2 ? [] : picks.filter((c) => !q || norm(`${c.label} ${c.key}`).includes(q)).slice(0, 25).map((c) => ({ name: clip(c.label, 100), value: c.key }));
+    }
     if ((focused.name === "player" || focused.name === "player2") && sub === "use") {
       const team = await env.port.team(slug, box.who, false);
       const itemId = strOpt(opts, "item");
@@ -422,9 +449,10 @@ export async function redeemAutocomplete(i: Interaction, slug: string, env: Rede
       let pool: PlayerInfo[] = team.players;
       if (key) {
         // only a dev upgrade depends on what is already waiting or applied
-        const kind = grantKind(key);
+        const catalog = await rulesOf(env, box.who);
+        const kind = grantKind(key, catalog);
         const ctx = kind === "dev" || kind === "dev_step" ? await env.port.useContext(slug, box.who, false) : null;
-        pool = grantPlayers(key, team.players, ctx?.pending ?? [], ctx?.applied ?? []);
+        pool = grantPlayers(key, team.players, ctx?.pending ?? [], ctx?.applied ?? [], catalog);
       }
       const first = focused.name === "player2" ? strOpt(opts, "player") : ""; // the second player isn't the first
       return pool.filter((p) => String(p.id) !== first && (!q || norm(`${p.name} ${p.pos}`).includes(q))).slice(0, 25)
@@ -514,8 +542,9 @@ export async function redeemTap(i: ComponentInteraction, env: RedeemEnv): Promis
       const itemId = dashed(parts[3]);
       const line = linesOf(data, env.now()).find((l) => l.held.optionItemId === itemId);
       if (!line) return notSent(done("You don't hold that item any more. `/redeem mine` shows what you hold."));
-      const itemKind = grantKind(line.held.grantKey);
-      const form = readForm(i.message?.embeds?.[0], itemKind);
+      const catalog = await rulesOf(env, w.who);
+      const itemKind = grantKind(line.held.grantKey, catalog);
+      const form = readForm(i.message?.embeds?.[0], itemKind, raisable(catalog, line.held.grantKey));
       if (!form) return notSent(done("I couldn't read that confirmation. Run /redeem use again."));
       const team = await env.port.team(slug, w.who, itemKind === "ota");
       sent = true;
@@ -525,8 +554,8 @@ export async function redeemTap(i: ComponentInteraction, env: RedeemEnv): Promis
       if (r.status === 200 && b.ok) {
         const players = ((b.details as { players?: { name: string; position: string }[] } | undefined)?.players || []).map((p) => `**${p.name}** (${p.position})`).join(" and ");
         // a dev step is the one the confirmation showed: any other was refused
-        const rule = DEV_RULES[form.expectItemKey!];
-        const step = rule ? `: Dev: ${DEV_NAMES[rule.from]} → ${DEV_NAMES[rule.to]}` : "";
+        const rule = effectOfUse(form.expectItemKey!, null, catalog);
+        const step = rule?.kind === "dev" ? `: Dev: ${devWords(rule.from)}` : "";
         return done(`✅ Used **${plain(String(b.item))}**${players ? ` on ${players}` : ""}${step}. It's recorded for an admin to apply in Madden.`);
       }
       if (b.code === "duplicate") return { reply: ALREADY };

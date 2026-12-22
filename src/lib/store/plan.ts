@@ -13,11 +13,10 @@
 import { RATING_KEY, cleanAdd, devTarget, devWaitingText, eligiblePlayers, type PlayerInfo } from "./eligibility";
 import type { HeldRow } from "./catalog";
 import type { LimitRow } from "./limits";
-import { DEV_CAP_ITEMS } from "./items";
 import { MAX_RATING, checkOtaUse, isOffensiveLine, otaSeasonCap, type OtaKey } from "./rules";
 import { OTA_EXCLUDED, RATING_NAMES } from "./catalogDoc/codes";
 import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
-import { attributesOf, devEffect, isLineOnly, orderedItems, pointsEffect, positionAllows } from "./catalogDoc/lookup";
+import { attributesOf, devCapKeys, devEffect, isLineOnly, orderedItems, pointsEffect, positionAllows } from "./catalogDoc/lookup";
 import type { Catalog, CatalogItem, PointsEffect } from "./catalogDoc/types";
 /** The most points one plan is searched for (a player never needs more than this from the store at once). */
 export const PLAN_MAX_POINTS = 150;
@@ -435,7 +434,7 @@ export function planDev(input: { player: PlayerInfo; to: number; held?: Record<s
   if (startDay) {
     const first = out.steps.findIndex((s) => seasonKeys.has(s.key));
     if (first >= 0 && out.steps.slice(first + 1).some((s) => seasonKeys.has(s.key))) {
-      const what = DEV_CAP_ITEMS.includes(out.steps[first].key) ? "an SS/XF upgrade" : "a limited upgrade";
+      const what = devCapKeys(catalog).includes(out.steps[first].key) ? "an SS/XF upgrade" : "a limited upgrade";
       out.steps = out.steps.slice(0, first + 1);
       out.warnings.push(`It's a season's first day, when the server decides which season ${what} counts in, so only one is planned now. Do the next one after this is used.`);
     }
@@ -484,6 +483,15 @@ export type RunStep = {
   /** OTA: the third player on, for one more than two can share. */
   more?: { id: number; name: string; add: Record<string, number> }[];
 };
+
+/** What the leftover points line says about the limit per rating, for the OTAs with points left. "XL" at the end of a name is how the
+ *  built-in ones without a limit are named; any other set of names just says some have none. */
+export function perRatingText(spare: readonly { label: string; perAttribute: number | null }[]): string {
+  const limits = [...new Set(spare.map((s) => s.perAttribute))];
+  if (limits.every((l) => l == null)) return "no limit per rating";
+  const uncapped = spare.filter((s) => s.perAttribute == null).every((s) => /\bXL$/.test(s.label)) ? "the XL ones have no limit" : "some have no limit";
+  return `at most ${limits.filter((l): l is number => l != null).sort((a, b) => a - b).map((l) => `+${l}`).join(" or ")} on one rating for each OTA${limits.includes(null) ? ` (${uncapped})` : ""}`;
+}
 
 /**
  * The steps in order: OTAs (held first), then dev upgrades. A held item is taken from the member's rows (the carried "Extra OTA" ones

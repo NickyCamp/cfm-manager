@@ -11,6 +11,7 @@ import { applyUse, cancelUse, CANCEL_OFF, queueStatus, type QueueDeps } from "./
 import { loadQueueLists, loadUse, queueCancelReady, queueDb } from "./queueDb";
 import { viewOf, type QueueRow, type QueueView } from "./queueText";
 import { isRequestId, StoreUnavailable } from "./actions";
+import { catalogOrDefault } from "./catalogDoc/db";
 import { makeUbPort } from "./ub";
 
 const namesOf = (setup: Setup) => (setup.lg.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names;
@@ -22,7 +23,10 @@ const namesOf = (setup: Setup) => (setup.lg.settings?.storeTracker as { names?: 
  */
 export async function runQueueAction(setup: Setup, by: string, action: "apply" | "cancel", requestId: string, reason?: unknown): Promise<ActionReply> {
   const leagueId = setup.lg.id, messageId = `site:${requestId}`;
+  // the queue goes on with the built-in catalog when the league's can't be read
+  const catalog = await catalogOrDefault(leagueId);
   const deps: QueueDeps = {
+    catalog,
     ub: makeUbPort(setup.cfg), db: queueDb(leagueId), now: () => new Date(), log: (m) => console.error(m),
     flagged: (n) => afterResponse(async () => { const { postFlagNotice } = await import("@/lib/discord/storeQueue"); await postFlagNotice(leagueId, n); }),
   };
@@ -33,7 +37,7 @@ export async function runQueueAction(setup: Setup, by: string, action: "apply" |
   const r = action === "apply" ? await applyUse(deps, { requestId, by }) : await cancelUse(deps, { requestId, by, reason });
   let row: QueueRow | undefined = r.row;
   if (!r.ok && r.code === "unconfirmed" && !row) row = (await loadUse(leagueId, messageId)) ?? undefined;
-  const view: QueueView | undefined = row ? viewOf(row, { names: namesOf(setup) }) : undefined;
+  const view: QueueView | undefined = row ? viewOf(row, { names: namesOf(setup), catalog }) : undefined;
   if (r.ok || r.code === "handled" || r.code === "unconfirmed") {
     afterResponse(async () => { const { refreshQueueMessage } = await import("@/lib/discord/storeQueue"); await refreshQueueMessage(leagueId, messageId); });
   }
@@ -115,7 +119,8 @@ export async function loadQueuePage(slug: string): Promise<QueuePage> {
   if (!(await isCommissioner(setup.lg.id, user.id).catch(() => false))) return { state: "forbidden" };
   const problems: string[] = [];
   const viewer = (await discordOfUser(user.id).catch(() => null))?.id ?? null;
-  const [lists, review, cancelReady, d] = await Promise.all([
+  const [catalog, lists, review, cancelReady, d] = await Promise.all([
+    catalogOrDefault(setup.lg.id),
     loadQueueLists(setup.lg.id).catch((e) => { problems.push(e instanceof StoreUnavailable ? e.message : "Couldn't read the queue. Try again in a minute."); return null; }),
     loadReview(setup, viewer).catch(() => null),
     queueCancelReady().catch(() => false),
@@ -129,8 +134,8 @@ export async function loadQueuePage(slug: string): Promise<QueuePage> {
   const st = setup.lg.settings?.storeTracker as { queueChannelId?: string } | undefined;
   return {
     state: "ready", problems, review, cancelReady, channel: Boolean(st?.queueChannelId),
-    pending: (lists?.pending ?? []).map((r) => viewOf(r, { names, teamOfPlayer })),
-    history: (lists?.history ?? []).map((r) => viewOf(r, { names, teamOfPlayer })),
-    notMatched: (lists?.notMatched ?? []).map((r) => viewOf(r, { names, teamOfPlayer })),
+    pending: (lists?.pending ?? []).map((r) => viewOf(r, { names, teamOfPlayer, catalog })),
+    history: (lists?.history ?? []).map((r) => viewOf(r, { names, teamOfPlayer, catalog })),
+    notMatched: (lists?.notMatched ?? []).map((r) => viewOf(r, { names, teamOfPlayer, catalog })),
   };
 }

@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { RedeemPort } from "@/lib/discord/redeemCommands";
 import { LINK_HELP, rosterOfUser } from "@/lib/store/site";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
 import { loadEvents, loadMemberGrantUses, loadMemberPendingUses, loadRedemptions } from "./db";
 import { grantUseFor, pickFor, realActionDeps, whoMayRedeemInDiscord, type ActionDeps, type Member, type MemberTeam } from "./site";
 
@@ -33,6 +34,8 @@ export function redeemPort(d: PortDeps = realDeps): RedeemPort {
       return { events, picks, uses };
     },
     team: (slug, who, withRatings) => d.team(slug, who.leagueId, who.userId, withRatings),
+    // never fails: the built-in catalog when the league's can't be read
+    catalog: async (who) => (await d.catalog?.(who.leagueId)) ?? DEFAULT_CATALOG,
     async useContext(slug, who, countLimits) {
       const [store, league] = await Promise.all([d.storeState(who.leagueId), d.leagueData(slug)]);
       const db = d.useDb(who.leagueId);

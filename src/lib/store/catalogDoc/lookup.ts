@@ -95,3 +95,14 @@ export const choiceShort = (c: FixedChoice): string =>
 /** "+1 to Speed, Acceleration and Jumping". */
 export const choicePhrase = (c: FixedChoice): string =>
   [...(c.weight ? [`${signed(c.weight)} lbs`] : []), ...runs(c.add).map((r) => `${signed(r.n)} ${r.codes.length > 1 ? "to " : ""}${andList(r.codes.map((x) => RATING_NAMES[x]))}`)].join(" and ");
+
+// ---------- in words ----------
+
+/** What a member is told when the league's saved catalog can't be read: buying, using and refunding wait for it (catalogDoc/db.ts). */
+export const CATALOG_UNREAD = "The store's settings couldn't be read; try again shortly.";
+
+/** An item's name in this catalog; `fallback` (else the key) for one it doesn't have. */
+export const itemLabel = (catalog: Catalog, key: string, fallback?: string): string => byKey(catalog, key)?.label || fallback || key;
+
+/** "A", "A and B", "A, B and C". */
+export const andWords = (xs: string[]): string => andList(xs);

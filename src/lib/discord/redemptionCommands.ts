@@ -9,6 +9,7 @@ import { cancelGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type Gr
 import { GRANT_PREFIX } from "@/lib/redemptions/use";
 import type { RedemptionEvent } from "@/lib/redemptions/types";
 import { applyUse, queueStatus } from "@/lib/store/queue";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
 
 export type UpdateDeps = {
   db(leagueId: string): Promise<RedemptionDb>;
@@ -86,6 +87,8 @@ export type TapDeps = {
   /** The league linked to the server the button was tapped in. */
   leagueId(guildId: string): Promise<string | null>;
   db(leagueId: string): Promise<GrantQueueDb>;
+  /** The league's catalog, for item names. Left out (tests): the built-in one. */
+  catalog?(leagueId: string): Promise<Catalog>;
   /** After the answer: the posts that follow what was done. */
   done(what: "applied" | "cancelled", e: { leagueId: string; messageId: string }): Promise<void> | void;
   now(): Date;
@@ -93,6 +96,7 @@ export type TapDeps = {
 const realTapDeps: TapDeps = {
   leagueId: async (guildId) => (await (await import("./links")).leagueForGuild(guildId).catch(() => null))?.id ?? null,
   db: async (leagueId) => (await import("@/lib/redemptions/db")).grantQueueDb(leagueId),
+  catalog: async (leagueId) => (await import("@/lib/store/catalogDoc/db")).catalogOrDefault(leagueId),
   done: async (what, e) => {
     const { afterResponse } = await import("@/lib/store/site");
     const hooks = await import("@/lib/redemptions/hooks");
@@ -108,7 +112,7 @@ export async function grantQueueAction(guildId: string, by: string, action: "app
   if (!leagueId) return { status: 404, body: { ok: false, error: "This server isn't linked to a league." } as Record<string, unknown> };
   const work: GrantQueueDeps = { db: await deps.db(leagueId), now: () => deps.now(), log: (m) => console.error(m) };
   const r = action === "apply" ? await applyUse(grantApplyDeps(work), { requestId, by }) : await cancelGrantUse(work, { requestId, by, reason });
-  const view = r.row ? grantViewOf(r.row) : undefined;
+  const view = r.row ? grantViewOf(r.row, { catalog: await deps.catalog?.(leagueId) }) : undefined;
   if (!r.ok) return { status: queueStatus(r.code), body: { ok: false, code: r.code, error: r.error, ...(view ? { view } : {}) } as Record<string, unknown> };
   // never part of the answer: what was done is done
   try { await deps.done(r.outcome, { leagueId, messageId: `${GRANT_PREFIX}${requestId}` }); } catch (e) { console.error("redemptions: couldn't start the posts after a button", e); }
