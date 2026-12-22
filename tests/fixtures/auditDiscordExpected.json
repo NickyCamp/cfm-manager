@@ -7,7 +7,7 @@
         "description": "**6 violations** on 3 teams\n\n**AAA Team 1** · user-one\n🚫 Banned ability: Player No1 (QB) has **Omaha**\n🚫 Limited ability: 2× **Route Technician** (limit 1): Player No3 (WR), Player No4 (WR, PS)\n🚫 Limited ability: 2× **Acrobat** on offense (limit 1): Player No2 (HB), Player No3 (WR)\n🚫 Limited ability: 2× **Edge Threat / Edge Threat Elite** (limit 1): Player No6 (LEDG), Player No7 (REDG, Edge Threat Elite)\n\n**BBB Team 2** · user-two\n🚫 Banned ability: Player No8 (QB) has **Film Study**\n\n**CCC Team 3**\n🚫 Banned ability: Player No11 (QB) has **Omaha**",
         "color": 14042437,
         "footer": {
-          "text": "Demo · rules: Admin → Rule audits"
+          "text": "Demo · rules: Admin → Rules"
         }
       }
     ],
@@ -23,7 +23,7 @@
         "description": "**4 violations** on 1 team\n\n**AAA Team 1** · user-one\n🚫 Banned ability: Player No1 (QB) has **Omaha**\n🚫 Limited ability: 2× **Route Technician** (limit 1): Player No3 (WR), Player No4 (WR, PS)\n🚫 Limited ability: 2× **Acrobat** on offense (limit 1): Player No2 (HB), Player No3 (WR)\n🚫 Limited ability: 2× **Edge Threat / Edge Threat Elite** (limit 1): Player No6 (LEDG), Player No7 (REDG, Edge Threat Elite)",
         "color": 14042437,
         "footer": {
-          "text": "Demo · rules: Admin → Rule audits"
+          "text": "Demo · rules: Admin → Rules"
         }
       }
     ],
@@ -39,7 +39,7 @@
         "description": "**2 violations** · 2 to watch on 1 team\n\n**AAA Team 1** · user-one\n🚫 Catches in a game: Player No3 (WR): 12 of 15 catches (80%) in Wk 1 BBB @ AAA; limit 50% at 10+\n🚫 Catches in a game: Player No3 (WR): 11 of 12 catches (91.7%) in Wk 3 CCC @ AAA (sim?); limit 50% at 10+\n⚠️ Season catch share: Player No3 (WR): 37 of 41 team catches (90.2%) so far (3 games, 1 simmed); limit 40%\n⚠️ Pass/rush TD split: 6 passing to 0 rushing TDs (100% passing) so far (3 games, 1 simmed); limit 80/20 · needs 2 more rushing TDs at this pace\n\n_2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only)._\n_1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\"._\n_Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers._",
         "color": 14042437,
         "footer": {
-          "text": "Demo · rules: Admin → Rule audits"
+          "text": "Demo · rules: Admin → Rules"
         }
       }
     ],
@@ -55,7 +55,7 @@
         "description": "**2 violations** · 2 to watch on 1 team\n\n**AAA Team 1** · user-one\n🚫 Catches in a game: Player No3 (WR): 12 of 15 catches (80%) in Wk 1 BBB @ AAA; limit 50% at 10+\n🚫 Catches in a game: Player No3 (WR): 11 of 12 catches (91.7%) in Wk 3 CCC @ AAA (sim?); limit 50% at 10+\n⚠️ Season catch share: Player No3 (WR): 37 of 41 team catches (90.2%) so far (3 games, 1 simmed); limit 40%\n⚠️ Pass/rush TD split: 6 passing to 0 rushing TDs (100% passing) so far (3 games, 1 simmed); limit 80/20 · needs 2 more rushing TDs at this pace\n\n_2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only)._\n_1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\"._\n_Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers._",
         "color": 14042437,
         "footer": {
-          "text": "Demo · rules: Admin → Rule audits"
+          "text": "Demo · rules: Admin → Rules"
         }
       }
     ],
@@ -71,7 +71,7 @@
         "description": "**5 violations** on 1 team\n\n**AAA Team 1** · user-one\n🚫 Position change not allowed: Player No5 (CB → WR, 2028 Week 3): no rule allows CB → WR\n🚫 Position change requirements: Player No6 (LEDG → DT, 2028 Week 4): needs WT >= 280, had WT 220\n🚫 Position change window: Player No3 (FS → SS, 2028 Week 20): changes are closed in the playoffs\n🚫 SS/XF once per season: Player No12 (SS → FS, 2028 Week 5): already moved FS → SS (Week 2) this season\n🚫 Position change window: Player No2 (LT → LG, 2028 Week 15): changes close after Week 10\n\n_6 position changes checked (this season and last)._\n_Depth charts and formation subs aren't in EA's export, so those rules can't be checked here._",
         "color": 14042437,
         "footer": {
-          "text": "Demo · rules: Admin → Rule audits"
+          "text": "Demo · rules: Admin → Rules"
         }
       }
     ],
@@ -87,7 +87,7 @@
         "description": "**5 violations** on 1 team\n\n**AAA Team 1** · user-one\n🚫 Position change not allowed: Player No5 (CB → WR, 2028 Week 3): no rule allows CB → WR\n🚫 Position change requirements: Player No6 (LEDG → DT, 2028 Week 4): needs WT >= 280, had WT 220\n🚫 Position change window: Player No3 (FS → SS, 2028 Week 20): changes are closed in the playoffs\n🚫 SS/XF once per season: Player No12 (SS → FS, 2028 Week 5): already moved FS → SS (Week 2) this season\n🚫 Position change window: Player No2 (LT → LG, 2028 Week 15): changes close after Week 10\n\n_6 position changes checked (this season and last)._\n_Depth charts and formation subs aren't in EA's export, so those rules can't be checked here._",
         "color": 14042437,
         "footer": {
-          "text": "Demo · rules: Admin → Rule audits"
+          "text": "Demo · rules: Admin → Rules"
         }
       }
     ],
@@ -103,7 +103,7 @@
         "description": "**7 violations** on 1 team\n\n**AAA Team 1** · user-one\n🚫 Position change not allowed: Player No5 (CB → WR, 2028 Week 3): no rule allows CB → WR\n🚫 Position change requirements: Player No6 (LEDG → DT, 2028 Week 4): needs WT >= 280, had WT 220\n🚫 Position change window: Player No3 (FS → SS, 2028 Week 20): changes are closed in the playoffs\n🚫 SS/XF once per season: Player No12 (SS → FS, 2028 Week 5): already moved FS → SS (Week 2) this season\n🚫 Position change window: Player No2 (LT → LG, 2028 Week 15): changes close after Week 10\n🚫 Position change not allowed: Player No2 (TE → LS, 2028 Offseason): no rule allows TE → LS\n🚫 SS/XF once per season: Player No12 (SS → FS, 2028 Offseason): already moved FS → SS (Offseason) this season\n\n_9 position changes checked (this season and last)._\n_Depth charts and formation subs aren't in EA's export, so those rules can't be checked here._",
         "color": 14042437,
         "footer": {
-          "text": "Demo · rules: Admin → Rule audits"
+          "text": "Demo · rules: Admin → Rules"
         }
       }
     ],

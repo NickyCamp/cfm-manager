@@ -122,7 +122,7 @@ export function auditMessage(kind: AuditKind, r: AuditResult, d: LeagueData, o: 
     // 300: the title, the footer and some slack
     ...(r.about?.length ? { fields: ruleFields(r.about, 6000 - description.length - 300) } : {}),
     color: violations ? 0xd64545 : watch || extra.length ? 0xf2c200 : 0x2e9e5b,
-    footer: { text: `${o.footer.text} · rules: Admin → Rule audits` },
+    footer: { text: `${o.footer.text} · rules: Admin → Rules` },
   };
   return { embeds: [embed], allowed_mentions: { parse: [] } };
 }

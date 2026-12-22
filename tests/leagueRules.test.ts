@@ -130,7 +130,12 @@ test("a saved document from before templates reads and audits exactly as it did"
   assert.deepEqual(round({ result: r, post: auditMessage("players", r, off.d, o) }), before["players:offseason"]);
 });
 
-test("the templates: Blank has every check off, Standard every check on, Strict tighter numbers", () => {
+test("Standard is the saved fixture's settings exactly, apart from its written sections", () => {
+  const settings = (x: object) => ({ ...x, preset: "", sections: [] });
+  assert.deepEqual(settings(RULE_PRESETS.standard), settings(SAVED_DOC));
+});
+
+test("the templates: Blank has every check off, Strict every check on with tighter numbers", () => {
   assert.deepEqual(Object.keys(RULE_PRESETS), ["blank", "basic", "standard", "strict"]);
   /** Every switch in a document, by where it is. */
   const switches = (x: unknown, path = ""): [string, boolean][] => Object.entries(x as object).flatMap(([k, v]) => {
@@ -141,7 +146,9 @@ test("the templates: Blank has every check off, Standard every check on, Strict 
   const { blank, basic, standard, strict } = RULE_PRESETS;
   assert.deepEqual(switches(blank).filter(([, on]) => on), []);
   assert.deepEqual([blank.sections, blank.abilities.banned.text, blank.abilities.limited.text, blank.positions.changes, blank.padding.text, blank.skillPoints.limits], [[], "", "", "", "", []]);
-  for (const r of [standard, strict]) assert.deepEqual(switches(r).filter(([, on]) => !on), []);
+  assert.deepEqual(switches(strict).filter(([, on]) => !on), []);
+  assert.deepEqual(switches(standard).filter(([, on]) => !on).map(([at]) => at),
+    ["abilities.teamCaps.on", "abilities.duplicates.on", "positions.eliteOnce", "padding.blowout.on", "padding.lateLead.on"]);
   assert.deepEqual({ ...basic, sections: [] }, DEFAULT_RULES);
   assert.deepEqual(basic.sections, standard.sections);
   assert.deepEqual(basic.sections, strict.sections);

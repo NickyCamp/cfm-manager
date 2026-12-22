@@ -7,7 +7,7 @@ export const PRESET_LABEL: Record<PresetKey, string> = { blank: "Blank", basic: 
 export const PRESET_HINT: Record<PresetKey, string> = {
   blank: "Nothing checked and nothing written.",
   basic: "The original checks: abilities, position changes, catches and the touchdown split.",
-  standard: "Every check on.",
+  standard: "Adds play calling, roster and cap, stat limits against the CPU and the transaction rules.",
   strict: "Every check on, with tighter numbers.",
 };
 

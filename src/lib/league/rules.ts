@@ -245,21 +245,21 @@ export const DEFAULT_RULES: LeagueRules = {
 /** Basic: the default's checks, with the generic written sections to edit. */
 const BASIC: LeagueRules = { ...DEFAULT_RULES, sections: TEMPLATE_SECTIONS };
 
-/** Standard: every check on. Play calling, roster, cap, the position rules, stat limits against the CPU and the
- *  transaction-log rules, plus team ability caps, a duplicate limit and a winning margin. */
+/** Standard: the fuller set. Play calling, roster, cap, the position rules, stat limits against the CPU and the
+ *  transaction-log rules. Team ability caps, duplicates, the winning margin, late leads and once-per-season elite moves stay off. */
 const STANDARD: LeagueRules = {
   preset: "standard",
   abilities: {
     banned: { on: true, text: BANNED },
     limited: { on: true, text: LIMITED },
-    teamCaps: { on: true, total: 35, perTier: { "X-Factor": 5 }, perSide: null },
-    duplicates: { on: true, max: 3, scope: "team" },
+    teamCaps: { on: false, total: null, perTier: null, perSide: null },
+    duplicates: { on: false, max: 1, scope: "team" },
   },
   positions: {
     on: true,
     changes: STANDARD_CHANGES,
     lastWeek: 10,
-    eliteOnce: true,
+    eliteOnce: false,
     resignStage: { on: true, eliteBlockedIfMovedEarlier: true },
     moveBack: { on: true, requireRules: true, newArrivalException: true },
     longSnapper: { on: true },
@@ -268,9 +268,9 @@ const STANDARD: LeagueRules = {
   roster: { on: true, size: 53 },
   cap: { on: true, min: 0, window: { from: "regular", until: "offseason" } },
   padding: {
-    blowout: { on: true, margin: 35 },
+    blowout: { on: false, margin: 35 },
     playerCaps: { on: true, scope: "vsCpuPlayed", caps: { passYds: 405, recYds: 205, rushYds: 205, sacks: 4, ints: 4, passTds: 5, skillTds: 4 }, teamPoints: 49 },
-    lateLead: { on: true, lead: 17 },
+    lateLead: { on: false, lead: 17 },
     text: "",
   },
   cuts: { ...DEFAULT_RULES.cuts, on: true },
@@ -281,7 +281,7 @@ const STANDARD: LeagueRules = {
   sections: TEMPLATE_SECTIONS,
 };
 
-/** Strict: Standard's checks with tighter numbers, and playoff games counted. */
+/** Strict: Standard with tighter numbers, the checks Standard leaves off turned on, and playoff games counted. */
 const STRICT: LeagueRules = {
   ...STANDARD,
   preset: "strict",
@@ -290,7 +290,7 @@ const STRICT: LeagueRules = {
     teamCaps: { on: true, total: 30, perTier: { "X-Factor": 4 }, perSide: null },
     duplicates: { on: true, max: 2, scope: "team" },
   },
-  positions: { ...STANDARD.positions, lastWeek: 6 },
+  positions: { ...STANDARD.positions, lastWeek: 6, eliteOnce: true },
   games: {
     catchGame: { on: true, catches: 8, share: 0.45 },
     seasonCatch: { on: true, share: 0.35 },
