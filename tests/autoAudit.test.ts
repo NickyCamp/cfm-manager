@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runAudit, type AuditKind } from "../src/lib/discord/audit";
 import { AUTO_HEADING, auditView, newMessages, postNewFindings, type AutoAuditDeps, type Posted } from "../src/lib/discord/autoAudit";
-import type { Message } from "../src/lib/discord/api";
+import { postToChannel, type Message } from "../src/lib/discord/api";
 import type { Finding } from "../src/lib/league/audit";
 import { findingKey, isMoveFinding } from "../src/lib/league/auditKeys";
 import type { LeagueHistory } from "../src/lib/league/history";
@@ -121,8 +121,8 @@ function fake(rules: unknown = on(), extra: Record<string, unknown> = {}) {
     },
     storeUses: async () => new Set(),
   };
-  const run = (d: LeagueData = auditLeague(), h: LeagueHistory | null = auditHistory()) =>
-    postNewFindings({ slug: "demo", name: "Demo" }, d, h, "https://x.test", deps, (s) => state.logs.push(s));
+  const run = (d: LeagueData = auditLeague(), h: LeagueHistory | null = auditHistory(), limits?: { callMs?: number; budgetMs?: number }) =>
+    postNewFindings({ slug: "demo", name: "Demo" }, d, h, "https://x.test", deps, (s) => state.logs.push(s), limits);
   const posted = () => state.settings.auditPosted as Posted;
   return { state, deps, run, posted };
 }
@@ -279,4 +279,60 @@ test("the audit sees games as the site does, without touching the sync's data", 
   assert.equal(view.games.find((g) => g.id === 100)!.simmed, true);
   assert.equal(view.games.find((g) => g.id === 102)!.simmed, true);
   assert.deepEqual(d, copy);
+});
+
+// ---------- time limits ----------
+
+const unposted = (): Posted => ({ abilities: { season: 2028, keys: [] }, games: { season: 2028, keys: [] }, players: { season: 2028, keys: [] } });
+const never = <T>() => new Promise<T>(() => {});
+
+test("a hung post doesn't hang the step, and only what was posted is recorded", { timeout: 5000 }, async () => {
+  const t = fake(on(), { auditPosted: unposted() });
+  const post = t.deps.post, signals: AbortSignal[] = [];
+  t.deps.post = (channel, message, signal) => { signals.push(signal); return channel === "ch-g" ? never() : post(channel, message, signal); };
+  await t.run(auditLeague(), auditHistory(), { callMs: 40 });
+  assert.deepEqual(t.state.posts.map((p) => p.channel), ["ch-a", "ch-p"], "the other audits still posted");
+  assert.ok(t.posted().abilities!.keys.length && t.posted().players!.keys.length);
+  assert.deepEqual(t.posted().games!.keys, []);
+  assert.ok(t.state.logs.some((l) => l.includes("#game-audits: the post timed out")));
+  assert.equal(signals[1].aborted, true);
+});
+
+test("when the step's time is up it stops posting, says so, and keeps what was posted", { timeout: 5000 }, async () => {
+  const t = fake(on(), { auditPosted: unposted() });
+  const post = t.deps.post;
+  t.deps.post = (channel, message, signal) => (channel === "ch-a" ? post(channel, message, signal) : never());
+  const started = Date.now();
+  await t.run(auditLeague(), auditHistory(), { callMs: 10_000, budgetMs: 150 });
+  assert.ok(Date.now() - started < 2000);
+  assert.ok(t.posted().abilities!.keys.length);
+  assert.deepEqual([t.posted().games!.keys, t.posted().players!.keys], [[], []]);
+  assert.ok(t.state.logs.some((l) => l.includes("#game-audits: out of time")));
+  assert.ok(t.state.logs.some((l) => l.includes("the rest waits for the next sync")));
+});
+
+test("every other outside call is timed out too", { timeout: 5000 }, async () => {
+  for (const hang of [
+    (d: AutoAuditDeps) => { d.settings = () => never(); },
+    (d: AutoAuditDeps) => { d.channelGuild = () => never(); },
+    (d: AutoAuditDeps) => { d.save = () => never(); },
+  ]) {
+    const t = fake(on(), { auditPosted: unposted() });
+    hang(t.deps);
+    await t.run(auditLeague(), auditHistory(), { callMs: 30 });
+    assert.ok(t.state.logs.some((l) => l.includes("timed out")));
+  }
+});
+
+test("postToChannel gives up on its signal, in the request and in a rate-limit wait", { timeout: 5000 }, async (c) => {
+  const calls: (AbortSignal | null | undefined)[] = [];
+  c.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    calls.push(init.signal);
+    init.signal?.throwIfAborted();
+    return new Response(JSON.stringify({ retry_after: 600 }), { status: 429 });
+  });
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(new Error("too long")), 30);
+  await assert.rejects(postToChannel("t", "c", { content: "x" }, undefined, stop.signal), /too long/);
+  assert.equal(calls.length, 1);
 });

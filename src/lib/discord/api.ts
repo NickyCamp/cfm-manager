@@ -138,16 +138,23 @@ export async function followUpPrivate(appId: string, token: string, content: str
 }
 
 /** Posts a message as the bot in a channel, optionally with a file (e.g. a video) attached.
- *  Needs DISCORD_BOT_TOKEN. Returns Discord's error text on failure. */
-export async function postToChannel(botToken: string, channelId: string, msg: Message, file?: FileUpload | FileUpload[]): Promise<string | null> {
+ *  Needs DISCORD_BOT_TOKEN. Returns Discord's error text on failure.
+ *  `signal` (optional): gives up, by throwing, when it aborts, including during a rate-limit wait. */
+export async function postToChannel(botToken: string, channelId: string, msg: Message, file?: FileUpload | FileUpload[], signal?: AbortSignal): Promise<string | null> {
   let res: Response | null = null;
   for (let i = 0; i < 4; i++) {
     const { body, headers } = messageBody(tidy(msg), file);
-    res = await fetch(`${API}/channels/${channelId}/messages`, { method: "POST", headers: { ...headers, authorization: `Bot ${botToken}` }, body });
+    res = await fetch(`${API}/channels/${channelId}/messages`, { method: "POST", headers: { ...headers, authorization: `Bot ${botToken}` }, body, signal });
     if (res.status !== 429) break;
     // Rate limited (many posts in a row after a sync): wait as long as Discord asks, then try again.
     const j = (await res.json().catch(() => ({}))) as { retry_after?: number };
-    await new Promise((r) => setTimeout(r, Math.ceil(Number(j.retry_after || 1) * 1000) + 100));
+    await new Promise<void>((resolve) => {
+      const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
+      const timer = setTimeout(done, Math.ceil(Number(j.retry_after || 1) * 1000) + 100);
+      signal?.addEventListener("abort", done);
+      if (signal?.aborted) done();
+    });
+    signal?.throwIfAborted();
   }
   if (!res) return "No response from Discord.";
   if (res.ok) return null;

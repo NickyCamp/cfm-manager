@@ -217,12 +217,12 @@ async function postAuditFindings(lg: League, data: LeagueData, history: LeagueHi
       },
       save: (mutate) => updateSettings(db, lg.id, mutate),
       channelGuild: async (id) => {
-        const r = await dc("GET", `/channels/${id}`);
+        const r = await dc("GET", `/channels/${id}`, undefined, undefined, { maxWaitMs: 5_000 }); // dc has its own request timeout
         if (r.ok) return String(r.data.guild_id ?? "");
         if (isGone(r)) return null;
         throw new Error(`Discord said ${r.status} looking up the channel.`);
       },
-      post: (channel, msg) => postToChannel(token, channel, msg),
+      post: (channel, msg, signal) => postToChannel(token, channel, msg, undefined, signal),
       storeUses: (item) => (item === "long_snapper" ? longSnapperPlayers(db, lg.id) : rookieNamePlayers(db, lg.id)),
     }, log);
   } catch (e) {

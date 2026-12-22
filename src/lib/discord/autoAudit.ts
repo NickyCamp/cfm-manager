@@ -10,6 +10,8 @@
 //   - Turning the switch off clears everything, so turning it back on starts quietly again.
 //
 // The sync worker runs this last (worker/sync-all.ts). It never throws, and writes nothing but auditPosted.
+// It can't hold the sync up for long: every outside call has a timeout, and a league's whole step has a budget.
+// When that runs out it stops and keeps only what was posted; recording that may take one more call's timeout.
 // No Next.js imports: the worker is plain Node.
 
 import type { Mutate } from "../leagueSettingsCore";
@@ -29,6 +31,9 @@ export const AUTO_HEADING = "**New since the last sync**";
 /** The most keys kept per audit; the oldest go first. */
 export const MAX_POSTED = 2000;
 const MAX_FINDING = 1500;
+/** The longest one outside call may take, and the longest a league's whole step may spend reading and posting. */
+export const CALL_TIMEOUT_MS = 15_000;
+export const STEP_BUDGET_MS = 60_000;
 
 const KINDS: AuditKind[] = ["abilities", "games", "players"];
 const CHANNEL_NAME: Record<AuditKind, string> = { abilities: "#ability-audits", games: "#game-audits", players: "#player-audits" };
@@ -40,12 +45,27 @@ export type AutoAuditDeps = {
   settings: () => Promise<Record<string, unknown>>;
   save: (mutate: Mutate) => Promise<{ ok: boolean; error?: string }>;
   /** The Discord server a channel is in; null: it isn't there any more. Throws when Discord can't say. */
-  channelGuild: (channelId: string) => Promise<string | null>;
-  /** Discord's error text, or null once posted. */
-  post: (channelId: string, msg: Message) => Promise<string | null>;
+  channelGuild: (channelId: string, signal: AbortSignal) => Promise<string | null>;
+  /** Discord's error text, or null once posted. `signal` aborts when the call has taken too long. */
+  post: (channelId: string, msg: Message, signal: AbortSignal) => Promise<string | null>;
   /** Who a store item was used on (longSnapper.ts); null: couldn't be read. */
   storeUses: (item: "long_snapper" | "rookie_name") => Promise<Set<number> | null>;
 };
+
+/** `call`, given up on after `ms` (its signal aborts too), whether or not it listens. */
+async function within<T>(ms: number, late: string, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  if (ms <= 0) throw new Error(late);
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      call(stop.signal),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => { const e = new Error(late); stop.abort(e); reject(e); }, ms); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** The league as /audit sees it (load.ts): corrected ability tiers and stat lines, and games marked played or
  *  simmed. A copy: what the sync saved and posts from stays as it was. */
@@ -88,14 +108,23 @@ export function newMessages(kind: AuditKind, findings: Finding[], d: LeagueData,
 
 export async function postNewFindings(
   lg: { slug: string; name: string }, data: LeagueData, history: LeagueHistory | null, appUrl: string,
-  deps: AutoAuditDeps, log: (s: string) => void,
+  deps: AutoAuditDeps, log: (s: string) => void, limits: { callMs?: number; budgetMs?: number } = {},
 ): Promise<void> {
+  const callMs = limits.callMs ?? CALL_TIMEOUT_MS, budgetMs = limits.budgetMs ?? STEP_BUDGET_MS;
+  const deadline = Date.now() + budgetMs;
+  const left = () => deadline - Date.now();
+  const outOfTime = `out of time (${budgetMs / 1000} s for the step)`;
+  /** An outside call: its own timeout, or what's left of the step's budget if that's less. */
+  const timed = <T>(what: string, call: (signal: AbortSignal) => Promise<T>) =>
+    within(Math.min(callMs, left()), left() < callMs ? outOfTime : `${what} timed out`, call);
+  /** Recording what happened still has to be tried once the budget is spent. */
+  const save = (mutate: Mutate) => within(callMs, "saving timed out", () => deps.save(mutate));
   try {
-    const settings = await deps.settings();
+    const settings = await timed("reading the settings", () => deps.settings());
     // rules that can't be read say nothing about the switch: post nothing and forget nothing
     if (unreadableRules(settings)) return;
     if (!rulesFrom(settings).rules.autoAudit.on) {
-      if (settings.auditPosted != null) await deps.save((s) => { if (s.auditPosted == null) return null; delete s.auditPosted; return s; });
+      if (settings.auditPosted != null) await save((s) => { if (s.auditPosted == null) return null; delete s.auditPosted; return s; });
       return;
     }
     const season = data.season.year;
@@ -107,12 +136,13 @@ export async function postNewFindings(
     const guildId = (settings.discord as { guildId?: string } | undefined)?.guildId;
 
     for (const kind of KINDS) {
+      if (left() <= 0) { log(`- Audit posts: ${outOfTime}; the rest waits for the next sync.`); break; }
       try {
         // without the log the player audit is only part of itself: it would look seeded, then dump the rest later
         if (kind === "players" && !history) { log("- Audit posts: the transaction log isn't available, so the player audit was skipped."); continue; }
         const extras = kind === "players" ? {
-          longSnapper: hasLongSnapperMoves(history) ? await deps.storeUses("long_snapper") : null,
-          rookieName: hasRenames(history) ? await deps.storeUses("rookie_name") : null,
+          longSnapper: hasLongSnapperMoves(history) ? await timed("reading the store records", () => deps.storeUses("long_snapper")) : null,
+          rookieName: hasRenames(history) ? await timed("reading the store records", () => deps.storeUses("rookie_name")) : null,
         } : undefined;
         const { findings } = runAudit(kind, d, history, settings, undefined, extras);
         const keys = findings.map((f) => findingKey(kind, f, abbr.get(f.team) ?? String(f.team)));
@@ -120,7 +150,7 @@ export async function postNewFindings(
 
         /** Keeps `add` on top of what's there for this season (`base` when nothing is, or it's last season's). */
         const keep = async (base: string[], add: string[]) => {
-          const r = await deps.save((s) => {
+          const r = await save((s) => {
             const all = { ...((s.auditPosted as Posted | undefined) || {}) };
             const now = all[kind]?.season === season ? all[kind]!.keys : base;
             all[kind] = { season, keys: [...new Set([...now, ...add])].slice(-MAX_POSTED) };
@@ -148,14 +178,16 @@ export async function postNewFindings(
         }
         const channel = channels[kind];
         const n = `${fresh.length} new ${kind} finding${fresh.length === 1 ? "" : "s"}`;
-        if (!channel || !guildId || (await deps.channelGuild(channel)) !== guildId) {
+        if (!channel || !guildId || (await timed("looking up the channel", (signal) => deps.channelGuild(channel, signal))) !== guildId) {
           log(`- Audit posts: ${n} not posted, because there's no ${CHANNEL_NAME[kind]} channel in the league's server. An admin runs /auditchannels (or /audit) there once.`);
           continue;
         }
         const done: string[] = [];
         try {
           for (const m of newMessages(kind, fresh.map((i) => findings[i]), d, o)) {
-            const err = await deps.post(channel, m.message);
+            if (left() <= 0) { log(`- Audit posts: ${outOfTime}; the rest of ${CHANNEL_NAME[kind]} waits for the next sync.`); break; }
+            // a post that timed out or threw isn't recorded, so it's tried again
+            const err = await timed("the post", (signal) => deps.post(channel, m.message, signal)).catch((e: Error) => e.message);
             if (err) { log(`- Audit posts: ${CHANNEL_NAME[kind]}: ${err}`); break; }
             done.push(...m.findings.map((i) => keys[fresh[i]]));
           }
