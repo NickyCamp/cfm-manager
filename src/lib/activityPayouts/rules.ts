@@ -15,6 +15,9 @@ export function ratesOf(settings: Record<string, unknown> | null | undefined): R
   return { base: amountOk(r.base) ? r.base : DEFAULT_RATES.base, perMiss: amountOk(r.perMiss) ? r.perMiss : DEFAULT_RATES.perMiss };
 }
 
+/** The tab's "Post payouts in #activity-payouts" switch (leagues.settings.activityPayoutPosting), off unless turned on. */
+export const postingOn = (settings: Record<string, unknown> | null | undefined) => settings?.activityPayoutPosting === true;
+
 /** The amounts typed into the tab, or null when they can't be used. */
 export function parseRates(base: unknown, perMiss: unknown): Rates | null {
   const n = (x: unknown) => (typeof x === "string" && /^\d+$/.test(x.trim()) ? Number(x) : x);

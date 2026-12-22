@@ -12,7 +12,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { payoutDb, type PayoutDb } from "./db";
 import { markByHand, resolvePayout, sendPayout, type Sent } from "./pay";
-import { parseRates, payoutRows, payUsers, ratesOf, recordsOf, seasonState, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates } from "./rules";
+import { parseRates, payoutRows, payUsers, postingOn, ratesOf, recordsOf, seasonState, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates } from "./rules";
 
 export type PayoutView = {
   /** False: /activitychannels hasn't been run, so there's nothing to show. */
@@ -25,6 +25,8 @@ export type PayoutView = {
   /** Why no payment can be sent at all ("" when one can): the database or Tickets aren't ready. */
   blocked: string;
   rows: PayoutRow[];
+  /** #activity-payouts: the switch, and whether the league has Tickets (without them nothing is posted, on or off). */
+  channel: { on: boolean; tickets: boolean };
 };
 export type PayoutReply = { status: number; body: Record<string, unknown> };
 
@@ -38,6 +40,9 @@ export type PayoutDeps = {
   wallet(slug: string): Promise<TicketsConfig | null>;
   send(a: { cfg: TicketsConfig; leagueId: string; season: number; userId: string; discordId: string; amount: number; reason: string }): Promise<Sent>;
   saveRates(leagueId: string, rates: Rates): Promise<string | null>;
+  saveChannel(leagueId: string, on: boolean): Promise<string | null>;
+  /** Deletes #activity-payouts and forgets its posts. */
+  removeChannel(slug: string): Promise<{ problem?: string }>;
   now(): Date;
 };
 
@@ -86,6 +91,12 @@ const realDeps: PayoutDeps = {
     const r = await updateLeagueSettings(leagueId, (s) => { s.activityPayout = rates; return s; });
     return r.ok ? null : r.error || "Couldn't save that.";
   },
+  saveChannel: async (leagueId, on) => {
+    const r = await updateLeagueSettings(leagueId, (s) => { s.activityPayoutPosting = on; return s; });
+    return r.ok ? null : r.error || "Couldn't save that.";
+  },
+  // loaded when used: the channel's code reads this file
+  removeChannel: async (slug) => (await import("@/lib/discord/activityPayoutChannel")).removePayoutChannel(slug),
   now: () => new Date(),
 };
 
@@ -93,6 +104,7 @@ export const NOT_READY = "The database isn't ready for payouts yet: migration 00
 const UNREAD = "Couldn't read the payout records, so nothing can be paid right now. Reload in a moment.";
 const NO_WALLET = "Tickets aren't set up: the site needs UnbelievaBoat and the league's linked Discord server (/link).";
 const BROKEN = "Something went wrong. Try again shortly.";
+export const NO_TICKETS = "Tickets aren't set up for this league, so payouts can't be posted in Discord.";
 
 const reply = (status: number, body: Record<string, unknown>): PayoutReply => ({ status, body });
 const refuse = (status: number, error: string) => reply(status, { ok: false, error });
@@ -112,8 +124,9 @@ type Loaded = { view: PayoutView; users: PayUser[]; records: PayoutRecord[]; wal
 async function load(slug: string, leagueId: string, asked: number | null, deps: PayoutDeps): Promise<Loaded> {
   const { st, d, settings } = await deps.league(slug);
   const rates = ratesOf(settings);
+  const on = postingOn(settings);
   if (!st || !d) {
-    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], rates, payable: false, why: "", blocked: "", rows: [] };
+    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], rates, payable: false, why: "", blocked: "", rows: [], channel: { on, tickets: false } };
     return { view, users: [], records: [], wallet: null, dbError: "" };
   }
   const seasons = seasonYears(st, d);
@@ -129,7 +142,7 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const rows = payoutRows({ users, records, rates, payable: state.payable, now: deps.now().getTime() })
     // recording a payment made by hand needs the table, not Tickets
     .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canMark: r.canMark && !dbError }));
-  return { view: { setup: true, season, seasons, rates, payable: state.payable, why: state.why, blocked, rows }, users, records: records || [], wallet, dbError };
+  return { view: { setup: true, season, seasons, rates, payable: state.payable, why: state.why, blocked, rows, channel: { on, tickets: Boolean(wallet) } }, users, records: records || [], wallet, dbError };
 }
 
 const seasonOf = (x: unknown) => { const n = Number(x); return x != null && x !== "" && Number.isInteger(n) ? n : null; };
@@ -218,13 +231,30 @@ async function mark(slug: string, who: Admin, input: Record<string, unknown>, de
   return reply(status, { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: out.text } : { error: out.text }) });
 }
 
-/** POST { op: "pay", season, key, kind, expect } | { op: "mark", season, key, expect } | { op: "resolve", season, id, as } | { op: "rates", base, perMiss }. */
+/** The #activity-payouts switch. Turning it off deletes the bot's channel; turning it on leaves making it to the redraw that follows. */
+async function channelSwitch(slug: string, who: Admin, on: unknown, deps: PayoutDeps): Promise<PayoutReply> {
+  if (typeof on !== "boolean") return refuse(400, "That request wasn't understood.");
+  if (on && !(await deps.wallet(slug).catch(() => null))) return refuse(409, NO_TICKETS);
+  const error = await deps.saveChannel(who.leagueId, on);
+  if (error) return refuse(500, error);
+  if (on) return reply(200, { ok: true, text: "Turned on. #activity-payouts appears in Discord shortly, or at the next sync." });
+  // off is saved first, so nothing makes the channel again while it's being deleted
+  const { problem } = await deps.removeChannel(slug).catch((e) => {
+    console.error("activity payouts: the channel wasn't removed", (e as Error).message);
+    return { problem: "The #activity-payouts channel couldn't be deleted: delete it by hand." };
+  });
+  return reply(200, { ok: true, text: problem ? `Turned off. ${problem}` : "Turned off. The bot's #activity-payouts channel and its posts are gone." });
+}
+
+/** POST { op: "pay", season, key, kind, expect } | { op: "mark", season, key, expect } | { op: "resolve", season, id, as }
+ *  | { op: "rates", base, perMiss } | { op: "channel", on }. */
 export async function postPayouts(slug: string, input: Record<string, unknown> | null, deps: PayoutDeps = realDeps): Promise<PayoutReply> {
   try {
     const who = await admin(slug, deps);
     if ("status" in who) return who;
     if (input?.op === "pay") return await pay(slug, who, input, deps);
     if (input?.op === "mark") return await mark(slug, who, input, deps);
+    if (input?.op === "channel") return await channelSwitch(slug, who, input.on, deps);
     if (input?.op === "rates") {
       const rates = parseRates(input.base, input.perMiss);
       if (!rates) return refuse(400, "Both amounts must be whole numbers from 0 to 10,000,000.");

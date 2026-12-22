@@ -102,6 +102,8 @@ export function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[
       return w.answer();
     },
     saveRates: async (_l, rates: Rates) => { w.settings = { ...w.settings, activityPayout: rates }; return null; },
+    saveChannel: async (_l, on) => { w.settings = { ...w.settings, activityPayoutPosting: on }; return null; },
+    removeChannel: async () => ({}),
     now: () => w.time,
   };
   const view = async (season?: number) => {

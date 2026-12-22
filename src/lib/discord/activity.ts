@@ -12,8 +12,8 @@
 //  - #activity-tracker-season: a chart of all 32 teams' users (played, missed, miss %) for this season,
 //    cleared and reposted after each advance. #activity-tracker-cycle: every user's totals over every
 //    season, starting from the league's own sheet for the seasons before the bot (activitySeeds.ts).
-//  - #activity-payouts: the season's payout table, redrawn after each of these runs (activityPayoutChannel.ts, its own state;
-//    its failure never stops the tracker).
+//  - #activity-payouts: the season's payout table, redrawn after each of these runs, in a league that has Tickets and switched it
+//    on (activityPayoutChannel.ts, its own state; its failure never stops the tracker).
 //  - Regular season and playoffs only (stage 1); preseason games never count.
 // Only user-run teams count; CPU teams have no one to track.
 //
@@ -710,10 +710,13 @@ export async function activityChannelsCmd(slug: string, remove: boolean): Promis
     const st = readActivity(lg);
     if (!st) return "Activity tracking isn't set up.";
     for (const id of [st.channelId, st.seasonChannelId, st.cycleChannelId]) if (id) await dc("DELETE", `/channels/${id}`);
-    await (await import("./activityPayoutChannel")).removePayoutChannel(slug).catch((e) => console.error("activity payouts channel remove", slug, (e as Error).message));
+    const payouts = await (await import("./activityPayoutChannel")).removePayoutChannel(slug).catch((e) => {
+      console.error("activity payouts channel remove", slug, (e as Error).message);
+      return { problem: "#activity-payouts couldn't be deleted: delete it by hand." };
+    });
     await dc("DELETE", `/channels/${st.categoryId}`);
     await save(lg, null);
-    return "Activity tracking removed (the channel and its counts). Run /activitychannels again to start over from the current week.";
+    return ["Activity tracking removed (the channel and its counts). Run /activitychannels again to start over from the current week.", payouts.problem].filter(Boolean).join(" ");
   }
   let ran = false;
   const out = await withLeagueLock(lg.id, "activity", BUSY, async () => {

@@ -1,5 +1,6 @@
 // #activity-payouts (Nick, 2026-12-22): a bot-only channel in the Activity category, readable by everyone, that shows the season's
-// payout table as a picture. Until the season can be paid it says "Projected" and has no button. After the Super Bowl, with the counts
+// payout table as a picture. Only for a league that has Tickets and has switched it on in Admin → Activity (off by default):
+// otherwise nothing is made, posted or paid from here. Switching it off deletes the channel. Until the season can be paid it says "Projected" and has no button. After the Super Bowl, with the counts
 // final, it has an admin-only "Pay all unpaid" button that goes through the site's pay path (lib/activityPayouts) and each user's status.
 //  - Redrawn (edited in place) after every activity update: each sync and advance, /activitychannels, /set, site activity fixes, and
 //    after the button. This also makes the channel in leagues that ran /activitychannels before it existed.
@@ -12,23 +13,25 @@
 // Everything here is apart from activity tracking: a failure costs this channel only.
 import { createHash } from "node:crypto";
 import { depsForAdmin, postPayouts, seasonView, type PayoutDeps, type PayoutView } from "@/lib/activityPayouts/api";
-import { oneAtATime, type PayoutRow } from "@/lib/activityPayouts/rules";
+import { oneAtATime, postingOn, type PayoutRow } from "@/lib/activityPayouts/rules";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { getLeagueData } from "@/lib/league/load";
 import type { Team } from "@/lib/league/types";
+import { storeWalletConfig } from "@/lib/tickets";
 import { isLeagueAdmin, type AdminCheckable } from "./admin";
 import type { FileUpload } from "./api";
 import { renderPayouts, type PayoutPicture } from "./activityPayoutImage";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
 import { withLeagueLock } from "./lock";
 import { drawPng } from "./pictures";
-import { dc, dcWithFiles, withMaxWait } from "./rest";
+import { dc, dcWithFiles, sleep, withMaxWait } from "./rest";
 import { botOnly, botUserId, makeChannel } from "./tradeChannels";
 
 export const PAYOUT_CHANNEL = "activity-payouts";
 const TOPIC = "Season activity payouts per user. Projected until the season is over; redrawn after each sync.";
 export const PAY_ALL_PREFIX = "actpay|";
 export const ONLY_ADMINS = "Only admins can pay.";
+export const POSTING_OFF = "Posting payouts in Discord is turned off for this league. Admins can still pay from Admin → Activity on the site.";
 export const FIGURES_CHANGED = "The figures changed; the table was refreshed, check it and press again";
 
 /** messageId "": this season should have a post and has none (it's posted at the next redraw). */
@@ -50,6 +53,9 @@ export type ChannelDeps = {
   lock<T>(leagueId: string, busy: T, fn: () => Promise<T>): Promise<T>;
   /** The bot's own user id, to tell its posts apart; null when Discord won't say. */
   botId(): Promise<string | null>;
+  /** The league's Tickets, the same check Pay uses; null when it has none. */
+  wallet(slug: string): Promise<unknown>;
+  wait(ms: number): Promise<unknown>;
 };
 
 export const realChannelDeps: ChannelDeps = {
@@ -67,6 +73,8 @@ export const realChannelDeps: ChannelDeps = {
   },
   lock: (leagueId, busy, fn) => withLeagueLock(leagueId, "activityPayoutPost", busy, fn),
   botId: () => withMaxWait(10_000, botUserId),
+  wallet: storeWalletConfig,
+  wait: sleep,
 };
 
 // ---------- the post ----------
@@ -129,7 +137,7 @@ const LATE: RedrawResult = { problem: "Ran out of time; it's redrawn at the next
 function untilLate(deps: ChannelDeps, over: () => boolean): ChannelDeps {
   const stop = <A extends unknown[], R>(f: (...a: A) => Promise<R>) => (...a: A): Promise<R> => (over() ? Promise.reject(new Error("out of time")) : f(...a));
   return {
-    ...deps, league: stop(deps.league), view: stop(deps.view), teams: stop(deps.teams), draw: stop(deps.draw), botId: stop(deps.botId),
+    ...deps, league: stop(deps.league), view: stop(deps.view), teams: stop(deps.teams), draw: stop(deps.draw), botId: stop(deps.botId), wallet: stop(deps.wallet),
     dc: stop(deps.dc), create: stop(deps.create), repair: stop(deps.repair), save: stop(deps.save),
   };
 }
@@ -148,7 +156,8 @@ export async function redrawPayoutPost(slug: string, o: { repair?: boolean; ms?:
   const bounded = untilLate(deps, () => over);
   const run = async () => {
     const lg = await bounded.league(slug);
-    if (!lg?.settings?.activity) return {};
+    // off: not even the lock is written
+    if (!lg?.settings?.activity || !postingOn(lg.settings)) return {};
     // the limit is inside the lock, so the lock is let go when it's reached
     return deps.lock(lg.id, BUSY, () => (over ? Promise.resolve(LATE) : Promise.race([redraw(slug, Boolean(o.repair), bounded), limit])));
   };
@@ -179,7 +188,8 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
   const lg = await deps.league(slug);
   const categoryId = (lg?.settings?.activity as { categoryId?: string } | undefined)?.categoryId;
   const guildId = lg ? discordOf(lg)?.guildId : null;
-  if (!lg || !categoryId || !guildId) return {};
+  // read again under the lock: the switch may have just been turned off
+  if (!lg || !categoryId || !guildId || !postingOn(lg.settings) || !(await deps.wallet(slug))) return {};
   const cur = await deps.view(slug, lg.id, null);
   if (!cur.setup) return {};
 
@@ -268,13 +278,25 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
   return { channelId, ...(problems.length ? { problem: [...new Set(problems)].join("; ") } : {}) };
 }
 
-/** /activitychannels Remove: deletes the channel and forgets its posts. */
-export async function removePayoutChannel(slug: string, deps: ChannelDeps = realChannelDeps): Promise<void> {
+/** Deletes the channel and forgets its posts: the switch turned off, or /activitychannels Remove. */
+export async function removePayoutChannel(slug: string, deps: ChannelDeps = realChannelDeps): Promise<{ problem?: string }> {
   const lg = await deps.league(slug);
-  const st = lg ? readPayoutChannel(lg) : null;
-  if (!lg || !st) return;
-  await deps.dc("DELETE", `/channels/${st.channelId}`);
-  await deps.save(lg.id, null);
+  if (!lg) return {};
+  const remove = async (): Promise<{ problem?: string }> => {
+    const now = await deps.league(slug);
+    const st = now ? readPayoutChannel(now) : null;
+    if (!st) return {};
+    const r = await deps.dc("DELETE", `/channels/${st.channelId}`).catch(() => ({ ok: false, status: 0 }));
+    await deps.save(lg.id, null);
+    return r.ok || r.status === 404 ? {} : { problem: `The bot couldn't delete #${PAYOUT_CHANNEL} (Discord said ${r.status || "nothing"}): delete it by hand.` };
+  };
+  // a redraw that's running could make the channel again, so it finishes first (it takes PAYOUT_STEP_MS and RELEASE_MS at most)
+  for (let attempt = 0; attempt < 9; attempt++) {
+    if (attempt) await deps.wait(3000);
+    const done = await deps.lock<{ problem?: string } | null>(lg.id, null, remove);
+    if (done) return done;
+  }
+  return remove(); // the lock was never let go: a run that was cut off
 }
 
 // ---------- the button ----------
@@ -304,6 +326,7 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
     const lg = slug && Number.isInteger(season) ? await env.league(slug) : null;
     // the admin role checked is this server's, so the league has to be this server's too
     if (!lg || discordOf(lg)?.guildId !== i.guild_id) return { reply: "That button isn't valid any more." };
+    if (!postingOn(lg.settings)) return { reply: POSTING_OFF };
     const deps = env.pay(lg.id, user.id, user.global_name || user.username || "Admin");
     const before = await seasonView(slug, lg.id, season, deps);
     if (before.season !== season) return { reply: "There's no activity for that season.", slug };

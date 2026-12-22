@@ -3,18 +3,18 @@
 // and a Discord failure that stays in this channel. Discord and UnbelievaBoat are fakes; every id and name is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { depsForAdmin, NOT_READY, postPayouts, redrawAfter, seasonView } from "../src/lib/activityPayouts/api";
+import { depsForAdmin, getPayouts, NO_TICKETS, NOT_READY, postPayouts, redrawAfter, seasonView, type PayoutView } from "../src/lib/activityPayouts/api";
 import { payoutPostStep } from "../src/lib/discord/activity";
-import { FIGURES_CHANGED, ONLY_ADMINS, payAllTap, realChannelDeps, redrawPayoutPost, removePayoutChannel, type ChannelDeps, type PayAllEnv, type PayAllTap, type PayoutChannel } from "../src/lib/discord/activityPayoutChannel";
+import { FIGURES_CHANGED, ONLY_ADMINS, POSTING_OFF, payAllTap, realChannelDeps, redrawPayoutPost, removePayoutChannel, type ChannelDeps, type PayAllEnv, type PayAllTap, type PayoutChannel } from "../src/lib/discord/activityPayoutChannel";
 import type { PayoutPicture } from "../src/lib/discord/activityPayoutImage";
 import type { LinkedLeague } from "../src/lib/discord/links";
 import { LEAGUE, league, member, SLUG, state, team, world } from "./fixtures/payoutWorld";
 
 type Msg = { id: string; content: string; components: { components: { custom_id: string; label: string }[] }[]; picture: PayoutPicture; edits: number };
 
-/** A server with the Activity category, over a payout world. */
+/** A server with the Activity category, over a payout world. Posting is switched on unless the settings say otherwise. */
 function server(o: Parameters<typeof world>[0] = {}, slug = SLUG) {
-  const w = world(o);
+  const w = world({ ...o, settings: o.settings ?? { activityPayoutPosting: true } });
   const s = {
     channels: [{ id: "cat", name: "Activity", type: 4 } as { id: string; name: string; type: number; parent_id?: string }],
     messages: [] as Msg[], saved: null as PayoutChannel | null, made: 0, ids: 0,
@@ -24,9 +24,11 @@ function server(o: Parameters<typeof world>[0] = {}, slug = SLUG) {
     hang: null as null | ((method: string, path: string) => "lost" | "done" | null),
     /** How long the channel list takes. */
     slow: 0, held: false,
+    /** How many times the lock was asked for. */
+    locks: 0,
   };
   const never = <T,>() => new Promise<T>(() => {});
-  const lg = (): LinkedLeague => ({ id: LEAGUE, slug, name: "Test League", is_public: true, settings: { discord: { guildId: "guild" }, activity: { categoryId: "cat" }, ...(s.saved ? { activityPayoutPost: structuredClone(s.saved) } : {}) } });
+  const lg = (): LinkedLeague => ({ id: LEAGUE, slug, name: "Test League", is_public: true, settings: { ...w.w.settings, discord: { guildId: "guild" }, activity: { categoryId: "cat" }, ...(s.saved ? { activityPayoutPost: structuredClone(s.saved) } : {}) } });
   const drawn = new Map<Buffer, PayoutPicture>();
   const ok = (data: unknown = {}) => ({ ok: true, status: 200, data: data as Record<string, unknown> });
   const deps: ChannelDeps = {
@@ -35,6 +37,8 @@ function server(o: Parameters<typeof world>[0] = {}, slug = SLUG) {
     teams: async () => [],
     draw: async (picture) => { const data = Buffer.from("png"); drawn.set(data, picture); return { data, filename: "activity-payouts.png", contentType: "image/png" }; },
     botId: async () => "bot",
+    wallet: () => w.deps.wallet(SLUG),
+    wait: () => new Promise((r) => setTimeout(r, 10)),
     dc: async (method, path, body, files) => {
       const hang = s.hang?.(method, path);
       if (hang === "lost") return never();
@@ -66,6 +70,7 @@ function server(o: Parameters<typeof world>[0] = {}, slug = SLUG) {
     repair: async () => {},
     save: async (_l, saved) => { s.saved = saved; },
     lock: async (_l, busy, fn) => {
+      s.locks++;
       if (s.held) return busy;
       s.held = true;
       try { return await fn(); } finally { s.held = false; }
@@ -77,12 +82,15 @@ function server(o: Parameters<typeof world>[0] = {}, slug = SLUG) {
     pay: (leagueId, userId, by) => depsForAdmin(leagueId, userId, by, w.deps),
   };
   const redraw = () => redrawPayoutPost(slug, {}, deps);
+  w.deps.removeChannel = () => removePayoutChannel(slug, deps);
+  /** The Activity tab's switch. */
+  const post = (on: boolean) => postPayouts(SLUG, { op: "channel", on }, w.deps);
   const press = (customId = s.messages.at(-1)?.components[0]?.components[0].custom_id ?? `actpay|2027|${slug}`, roles = ["admin-role"], guild = "guild") => {
     const tap: PayAllTap = { guild_id: guild, data: { custom_id: customId }, member: { roles, user: { id: "100", username: "presser" } } };
     return payAllTap(tap, env);
   };
   const statuses = (m = s.messages.at(-1)!) => Object.fromEntries(m.picture.rows.map((r) => [r.name, r.status]));
-  return { ...w, s, chan: deps, redraw, press, statuses };
+  return { ...w, s, chan: deps, redraw, press, statuses, post };
 }
 const buttons = (m: Msg) => m.components.flatMap((r) => r.components);
 
@@ -340,7 +348,7 @@ test("the channel is made with only the bot able to post", async () => {
 test("figures that changed since the post was drawn pay nothing and redraw it", async () => {
   for (const change of [
     (x: ReturnType<typeof server>) => { x.w.st.games["100"].by["1"].s = "P"; },
-    (x: ReturnType<typeof server>) => { x.w.settings = { activityPayout: { base: 200_000, perMiss: 15_000 } }; },
+    (x: ReturnType<typeof server>) => { x.w.settings = { ...x.w.settings, activityPayout: { base: 200_000, perMiss: 15_000 } }; },
   ]) {
     const x = server();
     await x.redraw();
@@ -414,4 +422,84 @@ test("a difference still owed at the next season keeps the old post", async () =
   await x.redraw();
   assert.equal(x.s.messages.length, 2);
   assert.equal(buttons(x.s.messages[0]).length, 1);
+});
+
+// ---------- the switch, and Tickets ----------
+
+/** The server's channels other than the Activity category. */
+const made = (x: ReturnType<typeof server>) => x.s.channels.filter((c) => c.id !== "cat");
+
+test("off by default, or on without Tickets: no channel and no post", async () => {
+  for (const o of [{ settings: {} }, { settings: { activityPayoutPosting: false } }, { noWallet: true }]) {
+    const x = server(o);
+    assert.deepEqual(await x.redraw(), {});
+    assert.deepEqual(await redrawPayoutPost(SLUG, { repair: true }, x.chan), {}, "/activitychannels");
+    assert.deepEqual([made(x), x.s.messages, x.s.saved], [[], [], null]);
+  }
+  const off = server({ settings: {} });
+  await off.redraw();
+  assert.equal(off.s.locks, 0, "a league that's off isn't written to");
+});
+
+test("on with Tickets: the channel and its post", async () => {
+  const x = server();
+  assert.deepEqual(await x.redraw(), { channelId: "chan-1" });
+  assert.deepEqual([made(x).map((c) => c.name), x.s.messages.length], [["activity-payouts"], 1]);
+});
+
+test("Tickets taken away afterwards: what's there is left alone", async () => {
+  const x = server();
+  await x.redraw();
+  x.w.noWallet = true;
+  x.w.st.games["100"].by["1"].s = "P";
+  assert.deepEqual(await x.redraw(), {});
+  assert.deepEqual([x.s.messages[0].edits, made(x).length], [0, 1]);
+});
+
+test("the Activity tab shows the switch, and only a league with Tickets can turn it on", async () => {
+  const x = server({ settings: {}, noWallet: true });
+  const view = async () => (await getPayouts(SLUG, null, x.deps)).body as unknown as PayoutView;
+  assert.deepEqual((await view()).channel, { on: false, tickets: false });
+  const refused = await x.post(true);
+  assert.deepEqual([refused.status, refused.body.error, x.w.settings.activityPayoutPosting], [409, NO_TICKETS, undefined]);
+  x.w.noWallet = false;
+  assert.equal((await x.post(true)).body.ok, true);
+  assert.deepEqual((await view()).channel, { on: true, tickets: true });
+  x.w.admin = false;
+  assert.equal((await x.post(false)).status, 403);
+  assert.equal(x.w.settings.activityPayoutPosting, true);
+});
+
+test("turning it off deletes the channel, clears its state, and nothing is drawn or paid from it again", async () => {
+  const x = server();
+  await x.redraw();
+  const id = buttons(x.s.messages[0])[0].custom_id;
+  const off = await x.post(false);
+  assert.deepEqual([off.status, off.body.ok], [200, true]);
+  assert.deepEqual([made(x), x.s.saved, x.w.settings.activityPayoutPosting], [[], null, false]);
+  assert.deepEqual(await x.redraw(), {});
+  assert.deepEqual(made(x), []);
+  assert.deepEqual(await x.press(id), { reply: POSTING_OFF });
+  assert.equal(x.w.calls.length, 0);
+  await x.post(true);
+  await x.redraw();
+  assert.deepEqual(made(x).map((c) => c.id), ["chan-2"]);
+});
+
+test("turning it off waits for a redraw that's running, which would otherwise leave a channel behind", async () => {
+  const x = server();
+  x.s.slow = 30;
+  const running = x.redraw();
+  await new Promise((r) => setTimeout(r, 5));
+  await Promise.all([running, x.post(false)]);
+  assert.deepEqual([made(x), x.s.saved], [[], null]);
+});
+
+test("a channel Discord won't delete is said, and its state is cleared all the same", async () => {
+  const x = server();
+  await x.redraw();
+  x.s.down = "status";
+  const off = await x.post(false);
+  assert.deepEqual([off.body.ok, x.s.saved, x.w.settings.activityPayoutPosting], [true, null, false]);
+  assert.match(String(off.body.text), /delete it by hand/);
 });
