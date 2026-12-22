@@ -380,15 +380,14 @@ export const MAX_SECTIONS = 40;
 export const TITLE_MAX = 100;
 
 /**
- * Reads a rules document. A setting it doesn't have comes from the template it names, else from the default (what a league with
- * nothing saved gets), where every newer check is off: a rule added later doesn't break a saved document or switch itself on.
- * A setting of the wrong kind or out of range is an error.
+ * Reads a rules document. A setting it doesn't have comes from the default (what a league with nothing saved gets), where every
+ * newer check is off, whatever template it names: the league may have changed it since, and a rule added later doesn't break a
+ * saved document or switch itself on. A setting of the wrong kind or out of range is an error.
  */
 export function parseRules(input: unknown): { ok: true; rules: LeagueRules; note?: string } | { ok: false; errors: string[] } {
   if (!isObj(input)) return { ok: false, errors: ["The rules aren't a rules document."] };
   const errors: string[] = [];
-  const id = input.preset;
-  const out = structuredClone(isPreset(id) ? RULE_PRESETS[id] : DEFAULT_RULES);
+  const out = structuredClone(DEFAULT_RULES);
   out.preset = "custom";
 
   const group = (o: Obj, key: string, where: string): Obj => {

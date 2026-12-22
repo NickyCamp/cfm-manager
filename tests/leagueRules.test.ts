@@ -219,12 +219,13 @@ test("parseRules says what's wrong in plain English", () => {
   assert.ok(!parseRules({ games: 4 }).ok);
 });
 
-test("a setting a document doesn't have comes from the preset it names", () => {
-  const p = parseRules({ preset: "strict", roster: { size: 55 } });
-  assert.ok(p.ok);
-  assert.equal(p.rules.roster.size, 55);
-  assert.equal(p.rules.games.playCall.share, 0.75);
-  assert.equal(p.rules.preset, "strict");
+test("a setting a document doesn't have comes from the default, whatever template it names", () => {
+  // the league may have changed the template since: a rule added to it later mustn't switch itself on for them
+  for (const preset of Object.keys(RULE_PRESETS)) {
+    const p = parseRules({ preset, roster: { size: 55 } });
+    assert.ok(p.ok);
+    assert.deepEqual(p.rules, { ...DEFAULT_RULES, preset, roster: { on: false, size: 55 } }, preset);
+  }
 });
 
 test("older audit settings carry over; the newer checks stay off", () => {
