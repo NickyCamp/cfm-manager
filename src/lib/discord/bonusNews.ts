@@ -2,14 +2,18 @@
 // goes), mentioning the LeagueMember role, with an admin-only "Pay bonus" button. Only for a league that uses Tickets and has
 // switched it on in Admin → Activity (off by default).
 //  - A week is announced once it can be paid: clean and Canadian after its wrap-up, an early advance once an admin confirms it.
-//    Once per season, week and kind: that is noted in the activity state BEFORE the post is sent, so a re-sync, a redraw or a post
-//    Discord never answered can't send it twice. A deleted post isn't sent again. Turning the switch on announces nothing old.
+//    Only weeks that end after the switch was turned on, and only this season's.
+//  - Once per season, week and kind: that is noted in the activity state BEFORE the post is sent. A note with no message id is one
+//    whose post isn't known to have arrived: the next run looks for it in the channel by its button and adopts it, or sends it.
+//    A deleted post isn't sent again.
+//  - A post is edited only when what it shows changes, newest first. One run at a time (the "bonuspost" lock), reading inside it,
+//    so an older picture can't land last. Last season's posts are left as they are.
 //  - The button pays through the site's bonus pay path (lib/activityPayouts/bonusApi.ts), then the post is edited to say who is
 //    paid; it keeps the button while anyone isn't.
 // Everything here is apart from activity tracking and the advance alert: a failure costs this post only.
 import { createHash } from "node:crypto";
 import { bonusView, postBonuses, realBonusDeps, type BonusDeps, type BonusView } from "@/lib/activityPayouts/bonusApi";
-import { toSend, type BonusEvent, type BonusKind } from "@/lib/activityPayouts/bonusRules";
+import { endsAfter, newsFromOf, toSend, type BonusEvent, type BonusKind } from "@/lib/activityPayouts/bonusRules";
 import { oneAtATime } from "@/lib/activityPayouts/rules";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { usesTickets } from "@/lib/tickets";
@@ -18,6 +22,7 @@ import { isLeagueAdmin, type AdminCheckable } from "./admin";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
 import { withLeagueLock } from "./lock";
 import { dc, withMaxWait } from "./rest";
+import { botUserId } from "./tradeChannels";
 
 export const BONUS_PAY_PREFIX = "actbon|";
 export const ONLY_ADMINS = "Only admins can pay.";
@@ -25,11 +30,12 @@ export const NEWS_OFF = "Congratulating bonus weeks is turned off for this leagu
 export const NEWS_NO_TICKETS = "Tickets aren't set up for this league, so bonuses can't be paid from Discord.";
 export const FIGURES_CHANGED = "The figures changed; the post was refreshed, check it and press again";
 
-/** A week that has been announced (or passed over). messageId "": nothing to edit. done: the post is left as it is. */
-export type BonusPost = { channelId: string; messageId: string; roleId: string | null; title: string; amount: number; done?: boolean };
+/** An announced week. messageId "": the post isn't known to have arrived. shown: a fingerprint of what it last said. done: it is
+ *  left as it is. */
+export type BonusPost = { channelId: string; messageId: string; roleId: string | null; title: string; amount: number; shown?: string; done?: boolean };
 export type BonusPosts = Record<string, BonusPost>;
-/** leagues.settings.activityBonusNews: the Activity tab's switch, off unless turned on. */
-export const newsOn = (settings: Record<string, unknown> | null | undefined) => settings?.activityBonusNews === true;
+/** The Activity tab's switch, off unless turned on. */
+export const newsOn = (settings: Record<string, unknown> | null | undefined) => Boolean(newsFromOf(settings));
 const keyOf = (season: number, week: number, kind: BonusKind) => `${season}:${week}:${kind}`;
 
 type Reply = { ok: boolean; status: number; data: Record<string, unknown> };
@@ -38,9 +44,13 @@ export type NewsDeps = {
   view(slug: string, leagueId: string, season: number | null): Promise<BonusView>;
   usesTickets(slug: string): Promise<boolean>;
   dc(method: string, path: string, body?: unknown): Promise<Reply>;
+  botId(): Promise<string | null>;
+  wait(ms: number): Promise<unknown>;
+  /** Runs `fn` as the only run working on the league's bonus posts: `busy` if another is. */
+  lock<T>(leagueId: string, busy: T, fn: () => Promise<T>): Promise<T>;
   /** Changes the announced weeks in the activity state, under the activity lock. `edit` returns false to change nothing.
-   *  Resolves true only when a change was saved. */
-  posts(leagueId: string, edit: (posts: BonusPosts) => boolean): Promise<boolean>;
+   *  True: a change was saved. False: there was nothing to change. Null: it couldn't be saved (the lock was held, say). */
+  posts(leagueId: string, edit: (posts: BonusPosts) => boolean): Promise<boolean | null>;
 };
 
 export const realNewsDeps: NewsDeps = {
@@ -49,14 +59,28 @@ export const realNewsDeps: NewsDeps = {
   usesTickets: (slug) => usesTickets(slug),
   // a long rate limit is left for the next update rather than holding the sync's call
   dc: (method, path, body) => withMaxWait(5_000, () => dc(method, path, body)),
-  posts: (leagueId, edit) => withLeagueLock(leagueId, "activity", false, async () => {
+  botId: () => withMaxWait(5_000, botUserId),
+  wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  lock: (leagueId, busy, fn) => withLeagueLock(leagueId, "bonuspost", busy, fn),
+  posts: (leagueId, edit) => withLeagueLock<boolean | null>(leagueId, "activity", null, async () => {
     const r = await updateLeagueSettings(leagueId, (s) => {
       const st = s.activity as (ActivityState & { bonusPosts?: BonusPosts }) | undefined;
       return st && edit((st.bonusPosts ||= {})) ? s : null;
     });
-    return r.ok && r.changed;
+    return r.ok ? r.changed : null;
   }),
 };
+
+const SAVE_TRIES = 10, SAVE_WAIT_MS = 500;
+/** Saves a change to the announced weeks, waiting for the lock rather than skipping. True: saved. */
+async function save(deps: NewsDeps, leagueId: string, edit: (posts: BonusPosts) => boolean): Promise<boolean> {
+  for (let i = 0; i < SAVE_TRIES; i++) {
+    const r = await deps.posts(leagueId, edit);
+    if (r !== null) return r;
+    await deps.wait(SAVE_WAIT_MS);
+  }
+  return false;
+}
 
 const postsOf = (lg: LinkedLeague) => (lg.settings.activity as ActivityState | undefined)?.bonusPosts ?? {};
 
@@ -128,96 +152,128 @@ async function memberRole(guildId: string, deps: NewsDeps): Promise<string | nul
 /** Discord said no, so nothing was posted. Anything else (no answer, its own error) may have gone through. */
 const refused = (r: Reply) => r.status >= 400 && r.status < 500 && r.status !== 408;
 
-async function announce(slug: string, deps: NewsDeps, over: () => boolean): Promise<{ problem?: string }> {
+/** The bot's post for a week among the channel's latest messages: its Pay button says which it is. Null: not there. undefined:
+ *  it couldn't be checked. */
+async function findPost(deps: NewsDeps, channelId: string, mark: string): Promise<string | null | undefined> {
+  const [me, r] = await Promise.all([deps.botId(), deps.dc("GET", `/channels/${channelId}/messages?limit=100`)]);
+  // the channel itself is gone
+  if (r.status === 404) return null;
+  if (!me || !r.ok || !Array.isArray(r.data)) return undefined;
+  type Message = { id: string; author?: { id: string }; components?: { components?: { custom_id?: string }[] }[] };
+  return (r.data as unknown as Message[]).find((m) => m.author?.id === me && m.components?.some((row) => row.components?.some((c) => c.custom_id?.startsWith(mark))))?.id ?? null;
+}
+
+const fingerprint = (m: PostModel) => createHash("sha256").update(JSON.stringify([m.content, m.components])).digest("hex").slice(0, 12);
+
+type Only = { season: number; week: number };
+const OUT_OF_TIME = "Ran out of time; the rest is done at the next update.";
+
+/** One run's work, inside the bonus post lock. `only`: that week's post and no other. */
+async function update(slug: string, deps: NewsDeps, over: () => boolean, only: Only | undefined): Promise<{ problem?: string }> {
+  // read here, under the lock: what is drawn is never older than what another run drew
   const lg = await deps.league(slug);
-  if (!lg?.settings?.activity || !newsOn(lg.settings) || !(await deps.usesTickets(slug))) return {};
-  const guildId = discordOf(lg)?.guildId, channelId = discordOf(lg)?.channelId;
-  if (!guildId) return {};
+  const from = newsFromOf(lg?.settings);
+  const guildId = lg ? discordOf(lg)?.guildId : null;
+  if (!lg?.settings?.activity || !from || !guildId) return {};
+  const channelId = discordOf(lg)?.channelId;
   const view = await deps.view(slug, lg.id, null);
   if (!view.setup) return {};
-  const posts = postsOf(lg);
+  // without the payment records nothing can be said about who is paid
+  if (!view.ready) return { problem: view.blocked };
+  // with the teams' users unread the lists are empty, not paid up
+  if (!view.current) return {};
+  const posts = { ...postsOf(lg) };
   const problems: string[] = [];
+  const asked = (week: number) => !only || (only.season === view.season && only.week === week);
 
-  // weeks to announce
-  const fresh = view.events.filter((e) => owed(e) && !posts[keyOf(view.season, e.week, e.kind)]);
-  const roleId = fresh.length && channelId ? await memberRole(guildId, deps) : undefined;
-  if (fresh.length && !channelId) problems.push("there's no news channel (/notify)");
-  else if (fresh.length && roleId === undefined) problems.push("couldn't read the server's roles");
-  else {
-    for (const e of fresh) {
-      if (over()) return { problem: "Ran out of time; the rest is posted at the next update." };
-      const key = keyOf(view.season, e.week, e.kind);
-      const post: BonusPost = { channelId: channelId!, messageId: "", roleId: roleId!, title: e.title, amount: e.amount };
-      // noted first: whoever saves the note is the only one who sends it
-      if (!(await deps.posts(lg.id, (p) => (p[key] ? false : Boolean((p[key] = post)))))) continue;
-      const model = postModel({ slug, season: view.season, kind: e.kind, post, event: e })!;
-      const r = await deps.dc("POST", `/channels/${channelId}/messages`, { content: model.content, components: model.components, allowed_mentions: { parse: [], roles: roleId ? [roleId] : [] } });
-      if (r.ok) await deps.posts(lg.id, (p) => Boolean(p[key] && (p[key].messageId = String(r.data.id))));
-      else {
-        problems.push(`Discord said ${r.status || "nothing"} posting the bonus message`);
-        if (refused(r)) await deps.posts(lg.id, (p) => delete p[key]);
+  // posts not known to have arrived (whether or not the week still earns that bonus), and weeks to announce
+  const events = new Map(view.events.map((e) => [keyOf(view.season, e.week, e.kind), e]));
+  const announceable = (e: BonusEvent) => owed(e) && endsAfter(from, view.season, e.week);
+  const pending = Object.keys(posts).filter((k) => !posts[k].messageId && !posts[k].done);
+  const fresh = [...events].filter(([k, e]) => !posts[k] && announceable(e)).map(([k]) => k);
+  const todo = [...pending, ...fresh].map((key) => {
+    const [season, week, kind] = key.split(":");
+    return { key, season: Number(season), week: Number(week), kind: kind as BonusKind };
+  }).filter((x) => x.season === view.season && asked(x.week)).sort((a, b) => a.week - b.week);
+  let role: string | null | undefined;
+  for (const { key, week, kind } of todo) {
+    if (over()) return { problem: OUT_OF_TIME };
+    const had = posts[key], e = events.get(key);
+    if (had) {
+      const found = await findPost(deps, had.channelId, `${BONUS_PAY_PREFIX}${view.season}|${week}|${kind}|${slug}|`);
+      if (found === undefined) { problems.push("couldn't check the news channel for an earlier bonus message"); continue; }
+      if (found) {
+        // redrawn below, in this run
+        if (await save(deps, lg.id, (p) => Boolean(p[key] && (p[key].messageId = found)))) posts[key] = { ...had, messageId: found };
+        continue;
       }
+    }
+    // it never arrived, and there's nothing to say any more
+    if (!e || !announceable(e)) { await save(deps, lg.id, (p) => delete p[key]); continue; }
+    if (!channelId) { problems.push("there's no news channel (/notify)"); break; }
+    if (role === undefined) role = await memberRole(guildId, deps);
+    if (role === undefined) { problems.push("couldn't read the server's roles"); break; }
+    const post: BonusPost = { channelId, messageId: "", roleId: role, title: e.title, amount: e.amount };
+    // noted first, so a post is never sent that nothing remembers
+    if (!(await save(deps, lg.id, (p) => Boolean((p[key] = post))))) { problems.push("couldn't note the bonus message"); continue; }
+    const model = postModel({ slug, season: view.season, kind, post, event: e })!;
+    const r = await deps.dc("POST", `/channels/${channelId}/messages`, { content: model.content, components: model.components, allowed_mentions: { parse: [], roles: role ? [role] : [] } });
+    if (r.ok) await save(deps, lg.id, (p) => Boolean(p[key] && Object.assign(p[key], { messageId: String(r.data.id), shown: fingerprint(model) })));
+    else {
+      problems.push(`Discord said ${r.status || "nothing"} posting the bonus message`);
+      if (refused(r)) await save(deps, lg.id, (p) => delete p[key]);
     }
   }
 
-  // posts that can still change
-  const views = new Map([[view.season, view]]);
-  for (const [key, post] of Object.entries(posts)) {
-    if (over()) return { problem: "Ran out of time; the rest is updated at the next update." };
-    if (!post.messageId || post.done) continue;
-    const [season, week, kind] = [Number(key.split(":")[0]), Number(key.split(":")[1]), key.split(":")[2] as BonusKind];
-    if (!views.has(season)) views.set(season, await deps.view(slug, lg.id, season));
-    const v = views.get(season)!;
-    // with the teams' users unread the list is empty, not paid up
-    if (!v.setup || v.season !== season || !v.current) continue;
-    const model = postModel({ slug, season, kind, post, event: v.events.find((e) => e.week === week) });
+  // this season's posts whose picture changed, newest week first
+  const open = Object.entries(posts).map(([key, post]) => {
+    const [season, week, kind] = key.split(":");
+    return { key, post, season: Number(season), week: Number(week), kind: kind as BonusKind };
+  }).filter((x) => x.post.messageId && !x.post.done && x.season === view.season && asked(x.week)).sort((a, b) => b.week - a.week);
+  for (const { key, post, season, week, kind } of open) {
+    if (over()) return { problem: OUT_OF_TIME };
+    const model = postModel({ slug, season, kind, post, event: view.events.find((e) => e.week === week) });
     if (!model) continue;
+    const shown = fingerprint(model);
+    if (shown === post.shown) continue;
     const r = await deps.dc("PATCH", `/channels/${post.channelId}/messages/${post.messageId}`, { content: model.content, components: model.components, allowed_mentions: { parse: [] } });
     // deleted: it isn't sent again
-    const done = r.status === 404 || (r.ok && model.done);
-    if (done) await deps.posts(lg.id, (p) => Boolean(p[key] && (p[key].done = true)));
-    else if (!r.ok) problems.push(`Discord said ${r.status || "nothing"} editing the bonus message`);
+    if (r.status === 404) await save(deps, lg.id, (p) => Boolean(p[key] && (p[key].done = true)));
+    else if (r.ok) await save(deps, lg.id, (p) => Boolean(p[key] && Object.assign(p[key], { shown, done: model.done })));
+    else problems.push(`Discord said ${r.status || "nothing"} editing the bonus message`);
   }
   return problems.length ? { problem: [...new Set(problems)].join("; ") } : {};
 }
 
-/** Announces the weeks that can now be paid and brings the open posts up to date, within `ms`. Never throws. */
-export async function announceBonuses(slug: string, o: { ms?: number } = {}, deps: NewsDeps = realNewsDeps): Promise<{ problem?: string }> {
+/** How long past the time budget a run that's stuck on something other than Discord is waited for. */
+const GRACE_MS = 1_000;
+
+/** Announces the weeks that can now be paid and redraws the posts that changed (`only`: one week's), within `ms`. Never throws. */
+export async function announceBonuses(slug: string, o: { ms?: number; only?: Only } = {}, deps: NewsDeps = realNewsDeps): Promise<{ problem?: string }> {
   const ms = o.ms ?? 15_000;
   let over = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<{ problem: string }>((resolve) => { timer = setTimeout(() => { over = true; resolve({ problem: "Ran out of time; it's done at the next update." }); }, ms); });
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  const after = <T,>(wait: number, value: () => T) => new Promise<T>((resolve) => { timers.push(setTimeout(() => resolve(value()), wait)); });
+  const expired = after(ms, () => { over = true; return { ok: false, status: 0, data: {} } as Reply; });
+  // a Discord call still unanswered when the time is up counts as no answer, so the run ends and lets its lock go
+  const timed: NewsDeps = { ...deps, dc: (method, path, body) => Promise.race([deps.dc(method, path, body), expired]) };
   try {
-    const r = await Promise.race([announce(slug, deps, () => over), limit]);
+    const run = async () => {
+      // looked at before taking the lock: most leagues have this off
+      const lg = await deps.league(slug);
+      if (!lg?.settings?.activity || !newsOn(lg.settings) || !(await deps.usesTickets(slug))) return {};
+      const r = await deps.lock<{ problem?: string }>(lg.id, { problem: "The bonus posts are already being updated." }, () => update(slug, timed, () => over, o.only));
+      return over ? { problem: OUT_OF_TIME } : r;
+    };
+    const r = await Promise.race([run(), after(ms + GRACE_MS, () => ({ problem: OUT_OF_TIME }))]);
     if (r.problem) console.error("activity bonus post", slug, r.problem);
     return r;
   } catch (e) {
     console.error("activity bonus post", slug, (e as Error).message);
     return { problem: (e as Error).message };
   } finally {
-    clearTimeout(timer);
+    timers.forEach(clearTimeout);
   }
-}
-
-/** The switch being turned on: the weeks that can already be paid are passed over, so old weeks don't ping everyone at once.
- *  Says why it couldn't, else null. */
-export async function seedNews(slug: string, leagueId: string, deps: NewsDeps = realNewsDeps): Promise<string | null> {
-  const view = await deps.view(slug, leagueId, null);
-  if (!view.setup) return "Activity tracking isn't set up yet.";
-  const old = view.events.filter((e) => e.payable);
-  // nothing to add is fine; anything else has to be saved (false also means the activity lock was held)
-  let needed = false;
-  let ran = false;
-  const saved = await deps.posts(leagueId, (p) => {
-    ran = true;
-    needed = false;
-    for (const e of old) {
-      const key = keyOf(view.season, e.week, e.kind);
-      if (!p[key]) { p[key] = { channelId: "", messageId: "", roleId: null, title: e.title, amount: e.amount, done: true }; needed = true; }
-    }
-    return needed;
-  });
-  return saved || (ran && !needed) ? null : "Activity tracking is updating. Try again in a minute.";
 }
 
 // ---------- the button ----------
@@ -242,12 +298,13 @@ const TAP_MS = 8 * 60_000;
 /**
  * "Pay bonus": every user the week's bonus is still owed to, one at a time through the site's claim, so nobody is paid twice
  * however it's pressed. Nothing is paid if the figures aren't the ones on the post any more. The custom_id is
- * "actbon|<season>|<week>|<kind>|<slug>|<figures>". Returns the private reply, and `slug` when the post should be redrawn.
- * Never throws.
+ * "actbon|<season>|<week>|<kind>|<slug>|<figures>". Returns the private reply, and `slug` and `week` when that week's post should
+ * be redrawn. Never throws.
  */
-export async function bonusTap(i: BonusTap, env: BonusTapEnv = realBonusTapEnv()): Promise<{ reply: string; slug?: string }> {
+export async function bonusTap(i: BonusTap, env: BonusTapEnv = realBonusTapEnv()): Promise<{ reply: string; slug?: string; week?: Only }> {
   const [, seasonText, weekText, kind, slug, shown] = String(i.data?.custom_id || "").split("|");
   const season = Number(seasonText), week = Number(weekText);
+  const redraw = { slug, week: { season, week } };
   let tried = false;
   try {
     const user = i.member?.user;
@@ -260,9 +317,9 @@ export async function bonusTap(i: BonusTap, env: BonusTapEnv = realBonusTapEnv()
     const deps = env.pay(lg.id, user.id, user.global_name || user.username || "Admin");
     const before = await bonusView(slug, lg.id, season, deps);
     const event = before.season === season ? before.events.find((e) => e.week === week && e.kind === kind) : undefined;
-    if (!event?.payable) return { reply: before.blocked || "That bonus can't be paid any more.", slug };
-    if (before.blocked) return { reply: before.blocked, slug };
-    if (figures(season, event) !== shown) return { reply: FIGURES_CHANGED, slug };
+    if (!event?.payable) return { reply: before.blocked || "That bonus can't be paid any more.", ...redraw };
+    if (before.blocked) return { reply: before.blocked, ...redraw };
+    if (figures(season, event) !== shown) return { reply: FIGURES_CHANGED, ...redraw };
     const due = event.rows.filter((r) => toSend(r) > 0);
 
     let paid = 0, sent = 0, skipped = 0;
@@ -283,7 +340,7 @@ export async function bonusTap(i: BonusTap, env: BonusTapEnv = realBonusTapEnv()
     const count = (status: string) => after?.rows.filter((r) => r.status === status).length;
     const rest = after ? ` · failed ${count("failed")} · waiting ${count("paying")} (check UnbelievaBoat) · not linked ${count("unlinked")}` : "";
     return {
-      slug,
+      ...redraw,
       reply: [
         `**${season} ${event.title} bonus**: paid ${paid} (${n0(sent)} Tickets)${rest}.`,
         skipped ? `Skipped ${skipped}: already paid or being paid, or the list changed.` : "",
@@ -293,6 +350,6 @@ export async function bonusTap(i: BonusTap, env: BonusTapEnv = realBonusTapEnv()
     };
   } catch (e) {
     console.error("activity bonuses: the Pay button failed", e);
-    return { reply: `Something went wrong.${tried ? " Some payments may have gone through: check Admin → Activity on the site before pressing again." : " Try again shortly."}`, slug };
+    return { reply: `Something went wrong.${tried ? " Some payments may have gone through: check Admin → Activity on the site before pressing again." : " Try again shortly."}`, ...(slug ? redraw : {}) };
   }
 }

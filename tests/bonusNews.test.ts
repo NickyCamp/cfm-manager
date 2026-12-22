@@ -4,47 +4,65 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bonusView } from "../src/lib/activityPayouts/bonusApi";
-import { bonusNewsStep } from "../src/lib/discord/activity";
-import { announceBonuses, bonusTap, FIGURES_CHANGED, NEWS_NO_TICKETS, NEWS_OFF, ONLY_ADMINS, seedNews, type BonusTap, type BonusTapEnv, type NewsDeps } from "../src/lib/discord/bonusNews";
+import { bonusNewsStep, keepSeason } from "../src/lib/discord/activity";
+import { announceBonuses, bonusTap, FIGURES_CHANGED, NEWS_NO_TICKETS, NEWS_OFF, ONLY_ADMINS, type BonusTap, type BonusTapEnv, type NewsDeps } from "../src/lib/discord/bonusNews";
 import type { LinkedLeague } from "../src/lib/discord/links";
 import { bonusWorld, CLEAN, flagged, inSeason, scheduled, season } from "./fixtures/bonusWorld";
 import { LEAGUE, league, member, SLUG } from "./fixtures/payoutWorld";
 
 type Msg = { id: string; content: string; components: { components: { custom_id: string; label: string }[] }[]; mentions: unknown; edits: number };
 
+const FROM_THE_START = { season: 2027, stage: 0, week: 0 };
+
 function server(o: Parameters<typeof bonusWorld>[0] = {}, slug = SLUG) {
-  const x = bonusWorld(o);
+  const x = bonusWorld({ ...o, settings: { activityBonusNews: FROM_THE_START, ...o.settings } });
   const s = {
-    messages: [] as Msg[], ids: 0, on: true, news: "news" as string | null,
+    messages: [] as Msg[], ids: 0, news: "news" as string | null,
     roles: [{ id: "guild", name: "@everyone" }, { id: "role-9", name: "League Member" }, { id: "role-1", name: "admin" }],
-    /** What the next POST answers, instead of taking it. 0: no answer. */
+    /** What the next POST answers. 0: no answer. */
     fail: null as number | null,
-    /** The activity lock is held by someone else. */
-    held: false,
+    /** A POST that fails above is taken all the same. */
+    taken: false,
+    /** How many more writes of the activity state find its lock held. */
+    busy: 0,
+    /** The bonus post lock is held by another run. */
+    locked: false, inLock: false,
     calls: [] as string[],
+    /** Reads of the league's bonuses made outside the bonus post lock. */
+    outside: 0,
   };
-  const lg = (): LinkedLeague => ({ id: LEAGUE, slug, name: "Test League", is_public: true, settings: { ...x.w.settings, activityBonusNews: s.on, discord: { guildId: "guild", channelId: s.news }, activity: x.w.st } });
+  const lg = (): LinkedLeague => ({ id: LEAGUE, slug, name: "Test League", is_public: true, settings: { ...x.w.settings, discord: { guildId: "guild", channelId: s.news }, activity: x.w.st } });
   const ok = (data: unknown = {}) => ({ ok: true, status: 200, data: data as Record<string, unknown> });
   const deps: NewsDeps = {
     league: async () => lg(),
-    view: (_slug, leagueId, year) => bonusView(SLUG, leagueId, year, x.deps),
+    view: (_slug, leagueId, year) => { if (!s.inLock) s.outside++; return bonusView(SLUG, leagueId, year, x.deps); },
     usesTickets: async () => x.w.tickets,
+    botId: async () => "bot",
+    wait: async () => {},
+    lock: async (_l, busy, fn) => {
+      if (s.locked || s.inLock) return busy;
+      s.inLock = true;
+      try { return await fn(); } finally { s.inLock = false; }
+    },
     dc: async (method, path, body) => {
       s.calls.push(`${method} ${path}`);
       if (path.endsWith("/roles")) return ok(s.roles);
+      if (method === "GET") return ok([...s.messages].reverse().map((z) => ({ id: z.id, content: z.content, components: z.components, author: { id: "bot" } })));
       const m = body as { content: string; components: Msg["components"]; allowed_mentions: unknown };
       if (method === "POST") {
-        if (s.fail != null) return { ok: false, status: s.fail, data: {} };
-        const id = `msg-${++s.ids}`;
-        s.messages.push({ id, content: m.content, components: m.components, mentions: m.allowed_mentions, edits: 0 });
-        return ok({ id });
+        const take = () => { const id = `msg-${++s.ids}`; s.messages.push({ id, content: m.content, components: m.components, mentions: m.allowed_mentions, edits: 0 }); return id; };
+        if (s.fail != null) { if (s.taken) take(); return { ok: false, status: s.fail, data: {} }; }
+        return ok({ id: take() });
       }
       const old = s.messages.find((z) => path.endsWith(`/${z.id}`));
       if (!old) return { ok: false, status: 404, data: {} };
       Object.assign(old, { content: m.content, components: m.components, edits: old.edits + 1 });
       return ok({ id: old.id });
     },
-    posts: async (_l, edit) => (s.held ? false : edit((x.w.st.bonusPosts ||= {}))),
+    posts: async (_l, edit) => {
+      if (s.busy > 0) { s.busy--; return null; }
+      return edit((x.w.st.bonusPosts ||= {}));
+    },
   };
   const env: BonusTapEnv = {
     isAdmin: async (i) => Boolean(i.member?.roles?.includes("role-1")),
@@ -52,12 +70,20 @@ function server(o: Parameters<typeof bonusWorld>[0] = {}, slug = SLUG) {
     usesTickets: async () => x.w.tickets,
     pay: (_leagueId, _userId, by) => ({ ...x.deps, adminName: async () => by }),
   };
-  const update = () => announceBonuses(slug, {}, deps);
+  const update = (only?: { season: number; week: number }) => announceBonuses(slug, { only }, deps);
   const press = (customId = s.messages.at(-1)!.components[0].components[0].custom_id, roles = ["role-1"], guild = "guild") => {
     const tap: BonusTap = { guild_id: guild, data: { custom_id: customId }, member: { roles, user: { id: "100", username: "presser" } } };
     return bonusTap(tap, env);
   };
-  return { ...x, s, news: deps, update, press };
+  const patched = () => s.calls.filter((c) => c.startsWith("PATCH")).map((c) => c.split("/").at(-1));
+  return { ...x, s, news: deps, update, press, patched };
+}
+/** Two clean weeks, each announced in its own post. */
+async function twoWeeks() {
+  const x = server({ st: season({ "1:0": [["played", CLEAN]], "1:1": [["played", CLEAN]] }), d: inSeason(2) });
+  await x.update();
+  assert.deepEqual(x.s.messages.map((m) => /Week \d/.exec(m.content)![0]), ["Week 1", "Week 2"]);
+  return x;
 }
 const buttons = (m: Msg) => m.components.flatMap((r) => r.components);
 const CLEAN_LINE = "🎉 <@&role-9> Clean week! Every user game in Week 1 was played. Everyone earns 2,500 Tickets.";
@@ -101,7 +127,7 @@ test("a Canadian week has its own line", async () => {
 
 test("nothing is posted with the switch off, without Tickets, or without a news channel", async () => {
   const off = server();
-  off.s.on = false;
+  delete off.w.settings.activityBonusNews;
   await off.update();
   const none = server();
   none.w.tickets = false;
@@ -146,7 +172,7 @@ test("only this server's admins can press it, and not once it's switched off or 
   x.w.tickets = false;
   assert.equal((await x.press()).reply, NEWS_NO_TICKETS);
   x.w.tickets = true;
-  x.s.on = false;
+  delete x.w.settings.activityBonusNews;
   assert.equal((await x.press()).reply, NEWS_OFF);
   assert.deepEqual([x.w.calls.length, x.w.rows.length], [0, 0]);
 });
@@ -186,7 +212,7 @@ test("figures that changed since the post was drawn pay nothing and redraw it", 
   const x = server();
   await x.update();
   await x.post({ op: "rates", clean: "3000", canadian: "1000", early: "10000" });
-  assert.deepEqual(await x.press(), { reply: FIGURES_CHANGED, slug: SLUG });
+  assert.deepEqual(await x.press(), { reply: FIGURES_CHANGED, slug: SLUG, week: { season: 2027, week: 0 } });
   assert.equal(x.w.calls.length, 0);
   await x.update();
   assert.match(x.s.messages[0].content, /earns 3,000 Tickets/);
@@ -214,55 +240,173 @@ test("a deleted post isn't sent again, and the site still pays", async () => {
   const x = server();
   await x.update();
   x.s.messages = [];
+  assert.equal((await x.pay(0, "clean", "alpha", 2_500)).body.result, "paid");
   await x.update();
   await x.update();
   assert.equal(x.s.messages.length, 0);
   assert.equal(x.w.st.bonusPosts!["2027:0:clean"].done, true);
-  assert.equal((await x.pay(0, "clean", "alpha", 2_500)).body.result, "paid");
 });
 
-test("a refused post is tried again; one Discord never answered isn't", async () => {
-  const refused = server();
-  refused.s.fail = 403;
-  assert.match((await refused.update()).problem!, /403/);
-  refused.s.fail = null;
-  await refused.update();
-  assert.equal(refused.s.messages.length, 1);
+// ---------- redraws ----------
 
-  for (const status of [0, 500]) {
-    const lost = server();
-    lost.s.fail = status;
-    assert.ok((await lost.update()).problem);
-    lost.s.fail = null;
-    await lost.update();
-    assert.equal(lost.s.messages.length, 0);
+test("only a post whose figures changed is edited, newest first", async () => {
+  const x = await twoWeeks();
+  await x.update();
+  await x.update();
+  assert.deepEqual(x.patched(), []);
+  await x.post({ op: "rates", clean: "3000", canadian: "1000", early: "10000" });
+  await x.update();
+  assert.deepEqual(x.patched(), ["msg-2", "msg-1"]);
+  await x.update();
+  assert.equal(x.patched().length, 2);
+});
+
+test("a payment redraws only its own week's post", async () => {
+  const x = await twoWeeks();
+  await x.post({ op: "rates", clean: "3000", canadian: "1000", early: "10000" });
+  await x.pay(0, "clean", "alpha", 3_000);
+  await x.update({ season: 2027, week: 0 });
+  assert.deepEqual(x.patched(), ["msg-1"]);
+  assert.deepEqual((await x.press()).slug, SLUG);
+  assert.deepEqual((await x.press()).week, { season: 2027, week: 1 });
+});
+
+test("one redraw at a time, from data read under its lock", async () => {
+  const x = await twoWeeks();
+  assert.equal(x.s.outside, 0);
+  await x.pay(0, "clean", "alpha", 2_500);
+  x.s.locked = true;
+  const before = x.s.calls.length;
+  assert.match((await x.update()).problem!, /already/);
+  assert.equal(x.s.calls.length, before);
+  x.s.locked = false;
+  await x.update();
+  assert.deepEqual([x.patched(), x.s.outside], [["msg-1"], 0]);
+});
+
+test("a redraw stops at its time budget and lets the lock go", async () => {
+  const x = await twoWeeks();
+  await x.post({ op: "rates", clean: "3000", canadian: "1000", early: "10000" });
+  const dc = x.news.dc;
+  let edits = 0;
+  x.news.dc = (method, path, body) => (method === "PATCH" && ++edits === 1 ? new Promise((r) => setTimeout(() => r(dc(method, path, body)), 80)) : dc(method, path, body));
+  assert.match((await announceBonuses(SLUG, { ms: 20 }, x.news)).problem!, /time/);
+  assert.equal(x.s.inLock, false);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(edits, 1, "nothing more once the time is up");
+});
+
+test("last season's posts are left as they are", async () => {
+  const x = await twoWeeks();
+  await x.pay(0, "clean", "alpha", 2_500);
+  keepSeason(x.w.st, league({ year: 2028, stage: 0 }));
+  Object.assign(x.w.st, { season: 2028, games: {}, wrapped: [] });
+  x.w.d = league({ year: 2028, stage: 1, week: 0 });
+  await x.update();
+  assert.deepEqual([x.patched(), x.s.messages.length], [[], 2]);
+  assert.equal((await x.pay(0, "clean", "bravo", 2_500)).body.result, "paid", "the site still pays");
+});
+
+// ---------- the message's id ----------
+
+test("a held activity lock is waited for, so the message's id is saved", async () => {
+  const x = server();
+  const dc = x.news.dc;
+  x.news.dc = (method, path, body) => { if (method === "POST") x.s.busy = 3; return dc(method, path, body); };
+  await x.update();
+  assert.equal(x.w.st.bonusPosts!["2027:0:clean"].messageId, "msg-1");
+});
+
+test("an id that couldn't be saved is found again in the channel, not posted twice", async () => {
+  const x = server();
+  const dc = x.news.dc;
+  x.news.dc = (method, path, body) => { if (method === "POST") x.s.busy = 1000; return dc(method, path, body); };
+  await x.update();
+  assert.equal(x.w.st.bonusPosts!["2027:0:clean"].messageId, "");
+  x.s.busy = 0;
+  await x.update();
+  await x.update();
+  assert.deepEqual([x.s.messages.length, x.w.st.bonusPosts!["2027:0:clean"].messageId], [1, "msg-1"]);
+});
+
+test("a refused post is tried again, even if the lock was held when it was refused", async () => {
+  for (const held of [0, 1000]) {
+    const x = server();
+    const dc = x.news.dc;
+    x.news.dc = (method, path, body) => { if (method === "POST") x.s.busy = held; return dc(method, path, body); };
+    x.s.fail = 403;
+    assert.match((await x.update()).problem!, /403/);
+    x.news.dc = dc;
+    x.s.busy = 0;
+    x.s.fail = null;
+    await x.update();
+    await x.update();
+    assert.equal(x.s.messages.length, 1, `held: ${held}`);
   }
 });
 
-test("nothing is sent while the activity state can't be written", async () => {
-  const x = server();
-  x.s.held = true;
-  await x.update();
-  assert.equal(x.s.messages.length, 0);
-  x.s.held = false;
-  await x.update();
-  assert.equal(x.s.messages.length, 1);
+test("a post Discord never answered is adopted if it got there, and sent if it didn't", async () => {
+  for (const status of [0, 500]) {
+    for (const taken of [true, false]) {
+      const x = server();
+      Object.assign(x.s, { fail: status, taken });
+      assert.ok((await x.update()).problem);
+      x.s.fail = null;
+      await x.update();
+      await x.update();
+      assert.equal(x.s.messages.length, 1, `status ${status}, taken ${taken}`);
+      assert.equal(x.w.st.bonusPosts!["2027:0:clean"].messageId, "msg-1");
+    }
+  }
 });
 
-test("turning the switch on announces nothing old, only weeks from then on", async () => {
-  const x = server({ st: season({ "1:0": [["played", CLEAN]] }), d: inSeason(2) });
-  assert.equal(await seedNews(SLUG, LEAGUE, x.news), null);
-  assert.equal(await seedNews(SLUG, LEAGUE, x.news), null, "nothing left to pass over");
+test("a lost post is still found after an early advance has replaced its week's bonus", async () => {
+  const x = server({ st: flagged(), settings: scheduled });
+  x.w.st.earlyDecisions = { "2027:0": "rejected" };
+  Object.assign(x.s, { fail: 500, taken: true });
+  await x.update();
+  x.s.fail = null;
+  x.w.st.earlyDecisions = { "2027:0": "confirmed" };
+  await x.update();
+  await x.update();
+  assert.equal(x.w.st.bonusPosts!["2027:0:clean"].messageId, "msg-1");
+  assert.match(x.s.messages[0].content, /replaces/);
+  assert.equal(x.s.messages.length, 2);
+});
+
+// ---------- the switch ----------
+
+test("turning the switch on passes over every week that was already there, flags waiting included", async () => {
+  const x = server({ st: flagged(), d: inSeason(1), settings: { ...scheduled, activityBonusNews: undefined } });
+  assert.equal((await x.post({ op: "news", on: true })).status, 200);
+  assert.deepEqual(x.w.settings.activityBonusNews, { season: 2027, stage: 1, week: 1 });
+  await x.update();
+  await x.post({ op: "early", season: 2027, week: 0, decision: "confirmed" });
   await x.update();
   assert.equal(x.s.messages.length, 0);
+  // week 1 ends after the switch went on
   x.w.st.games["200"] = { ...x.w.st.games["100"], wk: "1:1" };
   x.w.st.wrapped.push("1:1");
+  x.w.d = inSeason(2);
   await x.update();
   assert.deepEqual(x.s.messages.map((m) => m.content.includes("Week 2")), [true]);
+  assert.equal((await x.post({ op: "news", on: false })).status, 200);
+  assert.equal(x.w.settings.activityBonusNews, undefined);
+});
 
-  const busy = server();
-  busy.s.held = true;
-  assert.match((await seedNews(SLUG, LEAGUE, busy.news))!, /updating/);
+test("until the bonus table can be read, nothing is posted and the switch won't turn on", async () => {
+  for (const broken of [{ missing: true }, { broken: true }]) {
+    const x = server(broken);
+    await x.update();
+    assert.equal(x.s.messages.length, 0);
+    assert.deepEqual(x.w.st.bonusPosts ?? {}, {});
+    delete x.w.settings.activityBonusNews;
+    const r = await x.post({ op: "news", on: true });
+    assert.equal(r.status, 503);
+    assert.match(r.body.error as string, /database isn't ready/);
+    assert.equal(x.w.settings.activityBonusNews, undefined);
+    assert.equal((await x.view()).ready, false);
+  }
 });
 
 test("a failure or a hang stays here", async () => {

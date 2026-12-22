@@ -1,7 +1,7 @@
 // The weekly Ticket bonuses (Nick, 2026-12-22): regular season weeks only, paid to every user who runs a team at pay time.
 //   clean     every user game that week was played by its users
 //   canadian  exactly one user game forced or simmed
-//   early     the week ended at least a day ahead of the league's advance schedule (schedule.ts), once an admin confirms it
+//   early     the week ended on an earlier day than the league's advance schedule (schedule.ts), once an admin confirms it
 // They don't stack: a week earns one, the highest (early, then clean, then canadian). A flagged week that nobody has answered holds
 // its clean or canadian bonus. One paid before the early advance was confirmed is topped up by the difference, never paid in full again.
 // What a week was comes from the activity tracker (weekResults and earlyWeeks in discord/activity.ts). Pure: no database, no network,
@@ -67,6 +67,38 @@ export function recipients(activity: SeasonUser[], teams: { ea: string; team: st
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
+
+/**
+ * Adds to each user's keys every other name and gamertag that shares a group with one of theirs (a season's name and accounts, a
+ * "now plays as" mark, the gamertags connected on the site). So a payment recorded under an old one is still theirs (recordsOf) and
+ * a new record keeps them all: any match is "already paid".
+ */
+export function withAliases(users: PayUser[], groups: string[][]): PayUser[] {
+  return users.map((u) => {
+    const ids = new Set([...u.keys, ...u.tags]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const g of groups) {
+        if (!g.some((x) => ids.has(x))) continue;
+        for (const x of g) if (!ids.has(x)) { ids.add(x); grew = true; }
+      }
+    }
+    return { ...u, keys: [...new Set([...u.keys, ...ids])] };
+  });
+}
+
+/** leagues.settings.activityBonusNews: the league's week when the congratulations post was switched on. */
+export type NewsFrom = { season: number; stage: number; week: number };
+
+/** Null: the post is off. */
+export function newsFromOf(settings: Record<string, unknown> | null | undefined): NewsFrom | null {
+  const s = settings?.activityBonusNews as Partial<NewsFrom> | null | undefined;
+  return s && [s.season, s.stage, s.week].every(Number.isInteger) ? (s as NewsFrom) : null;
+}
+
+/** Whether a regular season week (0-based) hadn't ended when the post was switched on. */
+export const endsAfter = (from: NewsFrom, season: number, week: number) =>
+  season > from.season || (season === from.season && (from.stage === 0 || (from.stage === 1 && week >= from.week)));
 
 export type BonusStatus = "unpaid" | "failed" | "unlinked" | "paying" | "paid" | "unknown";
 export type BonusRow = {

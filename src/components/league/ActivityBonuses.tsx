@@ -108,7 +108,7 @@ export function ActivityBonuses({ slug }: { slug: string }) {
     if (confirm(ask)) send({ op: "resolve", season: view?.season, id: r.recordId, as });
   };
   const decide = (e: BonusEvent, decision: "confirmed" | "rejected") => send({ op: "early", season: view?.season, week: e.week, decision });
-  const earlySent = (e: BonusEvent) => e.kind === "early" && e.rows.some((r) => r.status === "paying" || (r.status === "paid" && !r.difference));
+  const earlySent = (e: BonusEvent) => e.kind === "early" && e.rows.some((r) => r.status === "paying" || r.status === "failed" || (r.status === "paid" && !r.difference));
 
   const savedAmounts = view && (["clean", "canadian", "early"] as const).every((k) => Number(amounts[k]) === view.amounts[k]);
   const savedSchedule = view && JSON.stringify([view.schedule?.days ?? [], view.schedule?.time ?? ""]) === JSON.stringify([days, days.length ? time : ""]);
@@ -118,8 +118,8 @@ export function ActivityBonuses({ slug }: { slug: string }) {
       <h3>Weekly bonuses</h3>
       <p className="muted small">
         Regular season weeks only, paid to every user who runs a team when you pay. A clean week: every user game was played. A Canadian
-        clean week: exactly one was forced or simmed. Bonuses don&apos;t stack: a week pays one, the highest. Weeks are judged from the activity tracker after the advance, and there a simmed
-        game counts as played until an admin runs <code>/set force</code> Force Sim on it.
+        clean week: exactly one was forced or simmed. Bonuses don&apos;t stack: a week pays one, the highest. Weeks are judged from the activity tracker after the advance. A disconnect
+        doesn&apos;t count against a week, and a game EA simmed counts as played until an admin runs <code>/set force</code> Force Sim on it.
       </p>
       {error && <p className="mk-msg err" role="alert">{error} <button type="button" className="btn ghost" onClick={() => void load(season)}>Try again</button></p>}
       {!view ? (error ? null : <p className="muted">Loading…</p>) : !view.setup ? (
@@ -151,19 +151,19 @@ export function ActivityBonuses({ slug }: { slug: string }) {
             <button className="btn ghost" disabled={busy || (days.length > 0 && !time) || Boolean(savedSchedule)}>Save schedule</button>
           </form>
           <p className="muted small">
-            An extreme early advance is flagged when a week ends at least a day before its scheduled advance, going by the first sync that
-            shows the next week (syncs run about every 3 hours). With no schedule nothing is flagged, and a flagged week is paid only
+            An extreme early advance is flagged when a week ends on an earlier day (Eastern) than its scheduled advance, going by the
+            first sync that shows the next week (syncs run about every 3 hours). With no schedule nothing is flagged, and a flagged week is paid only
             after you confirm it.
           </p>
           <div className="admin-row">
             <label>
               {/* without Tickets it can't be turned on; one that is on can still be turned off */}
-              <input type="checkbox" checked={view.news.on} disabled={busy || (!view.news.tickets && !view.news.on)} onChange={(e) => send({ op: "news", on: e.target.checked })} />
+              <input type="checkbox" checked={view.news.on} disabled={busy || ((!view.news.tickets || !view.ready) && !view.news.on)} onChange={(e) => send({ op: "news", on: e.target.checked })} />
               Congratulate bonus weeks in the news channel
             </label>
           </div>
           <p className="muted small">
-            {view.news.tickets ? "Posts in the /notify channel with a LeagueMember mention and a Pay bonus button for admins. Weeks already listed here aren't posted." : "This needs Tickets set up for the league, with UnbelievaBoat and the league's linked Discord server (/link). Nothing is posted without them."}
+            {view.news.tickets ? "Posts in the /notify channel with a LeagueMember mention and a Pay bonus button for admins. Only weeks that end after you turn it on are posted." : "This needs Tickets set up for the league, with UnbelievaBoat and the league's linked Discord server (/link). Nothing is posted without them."}
             {view.news.on && !view.news.channel ? " There's no news channel yet: an admin runs /notify." : ""}
           </p>
           {view.blocked && <p className="notice error">{view.blocked}</p>}

@@ -231,7 +231,7 @@ export async function POST(req: Request) {
     after(async () => {
       const r = await bonusTap(i as ComponentInteraction);
       await editOriginal(i.application_id, i.token, { content: r.reply });
-      if (r.slug) await bonusNewsStep(r.slug);
+      if (r.slug) await bonusNewsStep(r.slug, { only: r.week });
     });
     return NextResponse.json({ type: 5, data: { flags: 1 << 6 } });
   }

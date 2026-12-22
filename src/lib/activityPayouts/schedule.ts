@@ -1,4 +1,4 @@
-// The league's normal advance schedule (days of the week and a time, Eastern), and whether an advance came at least a day ahead of it:
+// The league's normal advance schedule (days of the week and a time, Eastern), and whether an advance came on an earlier day than it:
 // the "extreme early advance" weekly bonus (Nick, 2026-12-22). Pure.
 //
 // Syncs run about every 3 hours and sometimes not at all, so an advance is only known to lie between two syncs. Both ends are read the
@@ -10,8 +10,6 @@
 export type AdvanceSchedule = { days: number[]; time: string };
 
 const HOUR = 3_600_000;
-/** How far ahead of its scheduled advance a week has to end. */
-export const EARLY_MS = 24 * HOUR;
 /** A scheduled advance this soon after a week started is taken to be the one that started it. */
 const STARTED_MS = 12 * HOUR;
 
@@ -55,14 +53,23 @@ export function nextSlot(s: AdvanceSchedule, after: number): number {
   throw new Error("no scheduled advance found");
 }
 
-export const isEarly = (at: string, due: string) => Date.parse(due) - Date.parse(at) >= EARLY_MS;
+/** The Eastern calendar date at `ms`, as a day number. */
+const dayOf = (ms: number) => Math.floor(wall(ms) / (24 * HOUR));
+
+/** Early: seen on an earlier Eastern date than the one scheduled, however many hours that is (Nick, 2026-12-22). */
+export const isEarly = (at: string, due: string) => dayOf(Date.parse(at)) < dayOf(Date.parse(due));
 
 /**
- * The scheduled advance that should end a week. `startedAfter`: the last sync before the week started. `previous`: the advance that
- * started it, with the schedule it was measured against; when that one was itself a day early, the slot it beat is used up.
+ * The scheduled advance that should end a week. `started`: the first sync that showed the week (`at`) and the last one before it
+ * (`after`), so the advance that started it lies between. `taken`: the scheduled advance that one was early for, when it was flagged
+ * and not rejected. Either way a slot the starting advance used up isn't this week's: the one after it is.
  */
-export function dueAdvance(s: AdvanceSchedule, startedAfter: string, previous?: { at: string; due?: string }): string {
-  let due = nextSlot(s, Date.parse(startedAfter) + STARTED_MS);
-  if (previous?.due && isEarly(previous.at, previous.due) && Date.parse(previous.due) >= due) due = nextSlot(s, due);
+export function dueAdvance(s: AdvanceSchedule, started: { at: string; after: string }, taken?: string): string {
+  const at = Date.parse(started.at), after = Date.parse(started.after);
+  let due = nextSlot(s, after + STARTED_MS);
+  // it advanced on the slot's own day, ahead of the time (5 am for 9 pm): that was the slot. Only when the two syncs are close
+  // enough to say so: after an outage the advance may belong to a slot days before
+  const sameDay = dayOf(at) === dayOf(due) && nextSlot(s, after) === due && at - after <= 24 * HOUR;
+  if (sameDay || (taken && Date.parse(taken) >= due)) due = nextSlot(s, due);
   return new Date(due).toISOString();
 }

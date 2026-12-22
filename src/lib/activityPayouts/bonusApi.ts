@@ -4,14 +4,16 @@
 // activity, the records and who runs a team right now; the page only says which week and user, and the figure it showed.
 // Nothing here writes the activity tracker's counts: a failure costs the bonuses only.
 import { weekTitle } from "@/lib/league/derive";
-import { decideEarly, earlyWeeks, seasonUsers, seasonYears, teamUsersNow, weekResults } from "@/lib/discord/activity";
+import { decideEarly, earlyWeeks, seasonUsers, seasonYears, teamUsersNow, weekResults, type ActivityState } from "@/lib/discord/activity";
+import { withLeagueLock } from "@/lib/discord/lock";
+import type { LeagueData } from "@/lib/league/types";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import type { TicketsConfig } from "@/lib/tickets";
 import { commissioner, NO_CURRENT, realDeps, type PayoutDeps, type PayoutReply } from "./api";
 import { bonusDb, type BonusDb } from "./bonusDb";
-import { bonusAmountsOf, bonusEvents, KIND_LABEL, parseAmounts, recipients, toMark, toSend, type Amounts, type BonusEvent, type BonusKind, type BonusRecord, type BonusRow } from "./bonusRules";
+import { bonusAmountsOf, bonusEvents, KIND_LABEL, newsFromOf, parseAmounts, recipients, toMark, toSend, withAliases, type Amounts, type BonusEvent, type BonusKind, type BonusRecord, type BonusRow } from "./bonusRules";
 import { claimUnpaid, markClaimed, resolveClaim, sendClaimed, TAKEN, type Claimed, type Columns, type PayResult } from "./pay";
-import { currentAccounts, recordsOf, type PayUser } from "./rules";
+import { currentAccounts, recordsOf, type Member, type PayUser } from "./rules";
 import { parseSchedule, scheduleOf, type AdvanceSchedule } from "./schedule";
 
 export type BonusView = {
@@ -22,6 +24,8 @@ export type BonusView = {
   schedule: AdvanceSchedule | null;
   /** Why no payment can be sent at all ("" when one can): the database, who runs the teams, or Tickets aren't ready. */
   blocked: string;
+  /** False: the payment records can't be read, so nothing is posted or paid. */
+  ready: boolean;
   /** False: who runs each team right now couldn't be read, so the weeks list nobody. */
   current: boolean;
   /** The congratulations post: the switch, whether the league uses Tickets (without them nothing is posted) and whether it has a
@@ -34,8 +38,8 @@ export type BonusDeps = Pick<PayoutDeps, "viewer" | "isAdmin" | "adminName" | "l
   db: BonusDb;
   /** Saves one of the leagues.settings keys (null takes it off). */
   saveSetting(leagueId: string, key: "activityBonus" | "activityAdvanceSchedule" | "activityBonusNews", value: unknown): Promise<string | null>;
-  /** Passes over the weeks already payable, before the congratulations post is switched on. Says why it couldn't. */
-  seedNews(slug: string, leagueId: string): Promise<string | null>;
+  /** Runs `fn` while no other early advance claim or rejection can: `busy` if one is under way. */
+  earlyLock<T>(leagueId: string, busy: T, fn: () => Promise<T>): Promise<T>;
 };
 
 export const realBonusDeps: BonusDeps = {
@@ -45,12 +49,12 @@ export const realBonusDeps: BonusDeps = {
     const r = await updateLeagueSettings(leagueId, (s) => { if (value == null) delete s[key]; else s[key] = value; return s; });
     return r.ok ? null : r.error || "Couldn't save that.";
   },
-  // loaded when used: the post's code reads this file
-  seedNews: async (slug, leagueId) => (await import("@/lib/discord/bonusNews")).seedNews(slug, leagueId),
+  earlyLock: (leagueId, busy, fn) => withLeagueLock(leagueId, "bonusclaim", busy, fn),
 };
 
 export const NOT_READY_BONUS = "The database isn't ready for weekly bonuses yet: migration 0029 hasn't been applied.";
-const UNREAD = "Couldn't read the bonus records, so nothing can be paid right now. Reload in a moment.";
+const UNREAD = "The database isn't ready: the bonus records couldn't be read, so nothing can be paid or posted right now. Reload in a moment.";
+const EARLY_BUSY = "Another early advance payment or answer is being saved. Try again in a moment.";
 const NO_WALLET = "Tickets aren't set up: the site needs UnbelievaBoat and the league's linked Discord server (/link).";
 const BROKEN = "Something went wrong. Try again shortly.";
 const GONE = "That bonus isn't on the list for them any more. Reload.";
@@ -60,14 +64,29 @@ const refuse = (status: number, error: string) => reply(status, { ok: false, err
 /** A refusal that is one user's own: Pay all goes on past it (oneAtATime). */
 const skip = (error: string) => reply(409, { ok: false, result: "skipped", error });
 
+/** The names and gamertags that are one person's: each season's users with the accounts behind them, the "now plays as" marks, and
+ *  the gamertags connected to one site or Discord account. */
+function aliasGroups(st: ActivityState, d: LeagueData, members: Member[]): string[][] {
+  const connected = new Map<string, string[]>();
+  for (const m of members) {
+    const who = m.discordId ?? m.userId;
+    connected.set(who, [...(connected.get(who) || []), ...m.tags]);
+  }
+  return [
+    ...seasonYears(st, d).flatMap((y) => seasonUsers(st, d, y).map((u) => [u.key, ...u.tags])),
+    ...Object.values(st.stillHere || {}).flatMap((marks) => Object.entries(marks)),
+    ...connected.values(),
+  ];
+}
+
 type Loaded = { view: BonusView; users: PayUser[]; records: BonusRecord[]; wallet: TicketsConfig | null; dbError: string; noData: boolean };
 async function load(slug: string, leagueId: string, asked: number | null, deps: BonusDeps): Promise<Loaded> {
   const { st, d, settings, confirmed } = await deps.league(slug);
   const amounts = bonusAmountsOf(settings), schedule = scheduleOf(settings);
-  const news = { on: settings.activityBonusNews === true, tickets: false, channel: Boolean((settings.discord as { channelId?: string | null } | undefined)?.channelId) };
+  const news = { on: Boolean(newsFromOf(settings)), tickets: false, channel: Boolean((settings.discord as { channelId?: string | null } | undefined)?.channelId) };
   if (!st || !d) {
     const noData = Boolean(st);
-    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], amounts, schedule, blocked: noData ? NO_CURRENT : "", current: false, news, events: [] };
+    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], amounts, schedule, blocked: noData ? NO_CURRENT : "", ready: true, current: false, news, events: [] };
     return { view, users: [], records: [], wallet: null, dbError: "", noData };
   }
   const seasons = seasonYears(st, d);
@@ -76,7 +95,7 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   // no user on any team is a bad read, not a league everyone left
   const accounts = confirmed ? currentAccounts(d.teams) : null;
   const current = accounts?.size ? accounts : null;
-  const users = recipients(seasonUsers(st, d, season), teamUsersNow(st, d), members, current, { playsAs: st.stillHere?.[String(season)], left: st.leftLeague?.[String(season)] });
+  const users = withAliases(recipients(seasonUsers(st, d, season), teamUsersNow(st, d), members, current, { playsAs: st.stillHere?.[String(season)], left: st.leftLeague?.[String(season)] }), aliasGroups(st, d, members));
   const dbError = stored.ok ? "" : stored.missing ? NOT_READY_BONUS : UNREAD;
   const blocked = dbError || (!current ? NO_CURRENT : wallet ? "" : NO_WALLET);
   // no table yet means nothing was ever paid; a failed read means nobody knows
@@ -84,7 +103,7 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const events = bonusEvents({ weeks: weekResults(st, season), early: earlyWeeks(st, season), users, records, amounts, scheduleSet: Boolean(schedule), now: deps.now().getTime(), title: (week) => weekTitle(d, 1, week) })
     // recording a payment made by hand needs the table, not Tickets
     .map((e) => ({ ...e, rows: e.rows.map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canMark: r.canMark && !dbError })) }));
-  return { view: { setup: true, season, seasons, amounts, schedule, blocked, current: Boolean(current), news: { ...news, tickets }, events }, users, records: records || [], wallet, dbError, noData: false };
+  return { view: { setup: true, season, seasons, amounts, schedule, blocked, ready: stored.ok, current: Boolean(current), news: { ...news, tickets }, events }, users, records: records || [], wallet, dbError, noData: false };
 }
 
 const numberOf = (x: unknown) => { const n = Number(x); return x != null && x !== "" && Number.isInteger(n) ? n : null; };
@@ -148,16 +167,21 @@ async function payOrMark(slug: string, who: Who, input: Record<string, unknown>,
   const by = await deps.adminName(who.userId);
   const columns: Columns = { row: { season, week }, claim: { kind } };
   const at = { db: deps.db, leagueId: who.leagueId, user, records, amount, by, now: deps.now };
+  // an early bonus is claimed under the lock a Reject takes, reading the answer again: neither can go through after the other
+  const claiming = <T,>(claim: () => Promise<T>): Promise<T | PayResult> => (kind !== "early" ? claim() : deps.earlyLock<T | PayResult>(who.leagueId, { result: "taken", text: EARLY_BUSY }, async () => {
+    const { st } = await deps.league(slug);
+    return st?.earlyDecisions?.[`${season}:${week}`] === "confirmed" ? claim() : { result: "taken", text: "That early advance isn't confirmed any more. Reload." };
+  }));
   let out: PayResult;
   if (marking && paid) {
-    const got = await claimDifference(deps, who.leagueId, user, paid, { amount: paid.amount + amount, kind, paid_at: deps.now().toISOString(), paid_by: `${by} (difference by hand)` });
+    const got = await claiming(() => claimDifference(deps, who.leagueId, user, paid, { amount: paid.amount + amount, kind, paid_at: deps.now().toISOString(), paid_by: `${by} (difference by hand)` }));
     out = "result" in got ? got : { result: "paid", text: `Marked the ${amount.toLocaleString("en-US")} difference as paid by hand. Nothing was sent.` };
-  } else if (marking) out = await markClaimed(at, columns);
+  } else if (marking) out = await claiming(() => markClaimed(at, columns));
   else {
     if (!user.account || !l.wallet) return skip(statusText(row));
     const cfg = l.wallet, account = user.account, token = crypto.randomUUID();
     const pending = { status: "paying", pending_amount: amount, pending_kind: kind, claim: token, claimed_at: deps.now().toISOString() };
-    const got = paid ? await claimDifference(deps, who.leagueId, user, paid, pending) : await claimUnpaid(at, columns, { ...pending, source: "ub" });
+    const got = await claiming(() => (paid ? claimDifference(deps, who.leagueId, user, paid, pending) : claimUnpaid(at, columns, { ...pending, source: "ub" })));
     // the reason shows in the public trade log and in UnbelievaBoat: it never names the admin (the record keeps that)
     const reason = `CFM Manager ${KIND_LABEL[kind].toLowerCase()} bonus, ${season} ${event.title}`;
     out = "result" in got ? got : await sendClaimed({
@@ -177,23 +201,36 @@ async function answerEarly(slug: string, who: Who, input: Record<string, unknown
   if (l.noData) return refuse(503, NO_CURRENT);
   const event = l.view.events.find((e) => e.week === week);
   if (l.view.season !== season || !event?.early) return refuse(409, "That week isn't flagged any more. Reload.");
-  const sent = l.records.some((r) => r.week === week && ((r.amount > 0 && r.kind === "early") || (r.status === "paying" && r.pending_kind === "early")));
-  if (decision === "rejected" && sent) return refuse(409, "Some of that bonus has already been sent, so it can't be rejected now.");
-  const error = await deps.saveMark(who.leagueId, (st) => decideEarly(st, season, week, decision));
-  return error ? refuse(409, error) : reply(200, { ok: true, text: decision === "confirmed" ? `${event.title}: early advance confirmed. It can be paid now.` : `${event.title}: early advance rejected.` });
+  const save = async () => {
+    const error = await deps.saveMark(who.leagueId, (st) => decideEarly(st, season, week, decision));
+    return error ? refuse(409, error) : reply(200, { ok: true, text: decision === "confirmed" ? `${event.title}: early advance confirmed. It can be paid now.` : `${event.title}: early advance rejected.` });
+  };
+  if (decision === "confirmed") return save();
+  // read under the lock: a claim made before it is seen here, and none can be made while it's held
+  return deps.earlyLock(who.leagueId, refuse(409, EARLY_BUSY), async () => {
+    const stored = await deps.db.list(who.leagueId, season);
+    if (!stored.ok) return refuse(503, stored.missing ? NOT_READY_BONUS : UNREAD);
+    const claimed = stored.rows.some((r) => r.week === week && (r.kind === "early" || r.pending_kind === "early"));
+    return claimed ? refuse(409, "There's an early advance payment on record for that week, so it can't be rejected now.") : save();
+  });
 }
 
 /** The "Congratulate bonus weeks in the news channel" switch. */
 async function newsSwitch(slug: string, who: Who, on: unknown, deps: BonusDeps): Promise<PayoutReply> {
   if (typeof on !== "boolean") return refuse(400, "That request wasn't understood.");
+  let from = null;
   if (on) {
     if (!(await deps.usesTickets(slug).catch(() => false))) return refuse(409, "Tickets aren't set up for this league, so bonuses can't be posted in Discord.");
-    // first, so no sync can announce old weeks in between
-    const error = await deps.seedNews(slug, who.leagueId);
-    if (error) return refuse(409, error);
+    const { st, d, settings } = await deps.league(slug);
+    if (!st || !d) return refuse(409, "Activity tracking isn't set up yet.");
+    // not switched on until the payment records can be read
+    const stored = await deps.db.list(who.leagueId, d.season.year);
+    if (!stored.ok) return refuse(503, stored.missing ? NOT_READY_BONUS : UNREAD);
+    // the week it was switched on: only weeks that end from here are posted
+    from = newsFromOf(settings) ?? { season: d.season.year, stage: d.season.stage, week: d.season.week };
   }
-  const error = await deps.saveSetting(who.leagueId, "activityBonusNews", on);
-  return error ? refuse(500, error) : reply(200, { ok: true, text: on ? "Turned on. Bonus weeks from now on are posted in the news channel." : "Turned off. Bonuses are paid from this page only." });
+  const error = await deps.saveSetting(who.leagueId, "activityBonusNews", from);
+  return error ? refuse(500, error) : reply(200, { ok: true, text: on ? "Turned on. Weeks that end from now on are posted in the news channel." : "Turned off. Bonuses are paid from this page only." });
 }
 
 /** POST { op: "pay" | "mark", season, week, kind, key, expect } | { op: "resolve", season, id, as }
@@ -227,7 +264,8 @@ export async function postBonuses(slug: string, input: Record<string, unknown> |
       if (!record) return refuse(409, "That one isn't there any more. Reload the list.");
       const out = await resolveClaim({ db: deps.db, leagueId: who.leagueId, record, as, by: await deps.adminName(who.userId), now: deps.now,
         paid: { kind: record.pending_kind ?? record.kind, pending_kind: null }, dropped: { pending_kind: null } });
-      return out.ok ? reply(200, { ok: true, text: out.text }) : refuse(409, out.text);
+      // the week, so its post alone is redrawn
+      return out.ok ? reply(200, { ok: true, text: out.text, week: record.week }) : refuse(409, out.text);
     }
     return refuse(400, "That request wasn't understood.");
   } catch (e) {

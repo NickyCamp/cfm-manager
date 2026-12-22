@@ -43,6 +43,7 @@ export function bonusWorld(o: { st?: ActivityState; d?: LeagueData; members?: Me
     time: new Date("2027-10-01T12:00:00.000Z"), stale: false, tickets: true,
     answer: (async () => ({ ok: true, id: 7 })) as () => Promise<Sent>,
   };
+  let answering = false;
   const deps: BonusDeps = {
     viewer: async () => ({ userId: "admin-1", leagueId: LEAGUE }),
     isAdmin: async () => w.admin,
@@ -52,14 +53,23 @@ export function bonusWorld(o: { st?: ActivityState; d?: LeagueData; members?: Me
     db: bonusDb(db.client),
     wallet: async () => ({ guildId: "guild", field: "cash" }),
     usesTickets: async () => w.tickets,
-    seedNews: async () => null,
+    // try once: whoever holds it, the other is told it's busy
+    earlyLock: async (_l, busy, fn) => {
+      if (answering) return busy;
+      answering = true;
+      try { return await fn(); } finally { answering = false; }
+    },
     send: async (a) => {
       assert.ok(w.rows.some((r) => r.discord_user_id === a.discordId && r.status === "paying"), "the row is claimed before UnbelievaBoat is called");
       w.calls.push(a);
       return w.answer();
     },
     saveMark: async (_l, edit) => { edit(w.st); return null; },
-    saveSetting: async (_l, key, value) => { w.settings = { ...w.settings, [key]: value }; return null; },
+    saveSetting: async (_l, key, value) => {
+      w.settings = { ...w.settings, [key]: value };
+      if (value == null) delete w.settings[key];
+      return null;
+    },
     now: () => w.time,
   };
   const view = async (s?: number) => {

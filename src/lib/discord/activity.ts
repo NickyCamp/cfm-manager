@@ -67,7 +67,7 @@ export type ActivityState = {
   /** A commissioner's answer on a flagged early advance: "year:week". */
   earlyDecisions?: Record<string, "confirmed" | "rejected">;
   /** The bonus weeks announced in the news channel (bonusNews.ts): "year:week:kind". */
-  bonusPosts?: Record<string, { channelId: string; messageId: string; roleId: string | null; title: string; amount: number; done?: boolean }>;
+  bonusPosts?: Record<string, { channelId: string; messageId: string; roleId: string | null; title: string; amount: number; shown?: string; done?: boolean }>;
   /** Channel lock version: 2 = the bot and the "admin" role can post. */
   lock?: number;
   seasonChannelId?: string;
@@ -564,9 +564,10 @@ async function postCharts(lg: LinkedLeague, st: ActivityState, d: LeagueData): P
 // ---------- weekly bonuses: what each week was (Admin -> Activity; src/lib/activityPayouts/bonusRules.ts) ----------
 
 /** week: the week the last run's data showed ("year:stage:week"), and pulledAt: when that data was pulled. seen: every week entered
- *  since recording began. at: the first sync that showed it. after: the last sync that still showed the week before. due: the
- *  scheduled advance the week before should have ended on (only between regular season weeks, with a schedule set). */
-export type Advances = { week: string; pulledAt: string; seen: Record<string, { at: string; after: string; due?: string }> };
+ *  since recording began, this season and last. at: the first sync that showed it. after: the last sync that still showed the week
+ *  before. schedule: the advance schedule at the time, kept when the week before is a regular season week seen from its start (so it
+ *  can be measured; which slot it was due on is worked out when read, so a later Reject counts). */
+export type Advances = { week: string; pulledAt: string; seen: Record<string, { at: string; after: string; schedule?: AdvanceSchedule }> };
 
 const isRegular = (stage: number, week: number) => stage === 1 && week >= 0 && week <= REG_SEASON_LAST_WEEK;
 
@@ -580,24 +581,29 @@ export function noteAdvance(st: ActivityState, d: LeagueData, schedule: AdvanceS
   if (Date.parse(at) <= Date.parse(a.pulledAt)) return; // the same pull, or an old copy
   if (key !== a.week && !a.seen[key]) {
     const [year, stage, week] = a.week.split(":").map(Number);
-    const ended = a.seen[a.week];
     // measured only when the week that ended is one regular season week, seen from its start to its end
-    // an early flag a commissioner rejected wasn't early, so it used up no scheduled advance
-    const due = schedule && ended && isRegular(stage, week) && key === `${year}:1:${week + 1}`
-      ? dueAdvance(schedule, ended.after, st.earlyDecisions?.[`${year}:${week - 1}`] === "rejected" ? undefined : ended) : undefined;
-    a.seen[key] = { at, after: a.pulledAt, ...(due ? { due } : {}) };
+    const measured = schedule && a.seen[a.week] && isRegular(stage, week) && key === `${year}:1:${week + 1}`;
+    a.seen[key] = { at, after: a.pulledAt, ...(measured ? { schedule } : {}) };
+    for (const k of Object.keys(a.seen)) if (Number(k.split(":")[0]) < d.season.year - 1) delete a.seen[k];
   }
   a.week = key;
   a.pulledAt = at;
 }
 
-/** A regular season week that ended at least a day ahead of the schedule. week: 0-based. at: the first sync that showed the next one. */
+/** A regular season week that ended on an earlier day than scheduled. week: 0-based. at: the first sync that showed the next one. */
 export type EarlyWeek = { week: number; at: string; due: string; decision: "confirmed" | "rejected" | null };
 export function earlyWeeks(st: ActivityState, year: number): EarlyWeek[] {
   const out: EarlyWeek[] = [];
+  // the slot the advance that started this week was early for: used up, unless the flag was rejected
+  let taken: string | undefined;
   for (let week = 0; week <= REG_SEASON_LAST_WEEK; week++) {
-    const next = st.advances?.seen[`${year}:1:${week + 1}`];
-    if (next?.due && isEarly(next.at, next.due)) out.push({ week, at: next.at, due: next.due, decision: st.earlyDecisions?.[`${year}:${week}`] ?? null });
+    const started = st.advances?.seen[`${year}:1:${week}`], next = st.advances?.seen[`${year}:1:${week + 1}`];
+    const due = started && next?.schedule ? dueAdvance(next.schedule, started, taken) : undefined;
+    const decision = st.earlyDecisions?.[`${year}:${week}`] ?? null;
+    const early = Boolean(due) && isEarly(next!.at, due!);
+    // a commissioner's confirmation stands, even if rejecting the week before now measures this one differently
+    if (due && (early || decision === "confirmed")) out.push({ week, at: next!.at, due, decision });
+    taken = early && decision !== "rejected" ? due : undefined;
   }
   return out;
 }
@@ -606,8 +612,9 @@ export function decideEarly(st: ActivityState, year: number, week: number, decis
   (st.earlyDecisions ||= {})[`${year}:${week}`] = decision;
 }
 
-/** One wrapped-up regular season week's user games. spoiled: not played by their users (forced, missed, disconnect, or a side a
- *  commissioner marked missed). unknown: the tracker couldn't tell. */
+/** One wrapped-up regular season week's user games. spoiled: forced or simmed by an admin (Force Sim, Force Win, a side fixed to
+ *  missed) or never final, which the wrap-up counts as a sim. A disconnect doesn't spoil (Nick, 2026-12-22). unknown: the tracker
+ *  couldn't tell. */
 export type WeekResult = { week: number; games: number; spoiled: number; unknown: number };
 
 export function weekResults(st: ActivityState, year: number): WeekResult[] {
@@ -624,7 +631,7 @@ export function weekResults(st: ActivityState, year: number): WeekResult[] {
     if (!games.length) continue;
     out.push({
       week, games: games.length, unknown: games.filter((r) => r.how === "unknown").length,
-      spoiled: games.filter((r) => r.how !== "unknown" && (r.how !== "played" || Object.values(r.by).some((x) => x.s === "M"))).length,
+      spoiled: games.filter((r) => r.how === "forced" || r.how === "missed" || (r.how !== "unknown" && Object.values(r.by).some((x) => x.s === "M"))).length,
     });
   }
   return sorted(out);
@@ -776,17 +783,17 @@ export async function payoutPostStep(slug: string, o: { repair?: boolean; endsAt
   }
 }
 
-type NewsStep = (slug: string, o: { ms?: number }) => Promise<{ problem?: string }>;
+type NewsStep = (slug: string, o: { ms?: number; only?: { season: number; week: number } }) => Promise<{ problem?: string }>;
 const NEWS_MS = 15_000;
 // loaded when used, for the same reason as redrawPayouts
 const announce: NewsStep = async (slug, o) => (await import("./bonusNews")).announceBonuses(slug, o);
 
 /** The bonus weeks' congratulations posts, after an activity update or a change on the site, within 15 s or what's left of the
- *  caller's route. Never throws: a problem there stays there. */
-export async function bonusNewsStep(slug: string, o: { endsAt?: number } = {}, step: NewsStep = announce): Promise<{ problem?: string }> {
+ *  caller's route. `only`: after a payment, that week's post. Never throws: a problem there stays there. */
+export async function bonusNewsStep(slug: string, o: { endsAt?: number; only?: { season: number; week: number } } = {}, step: NewsStep = announce): Promise<{ problem?: string }> {
   const ms = o.endsAt == null ? NEWS_MS : Math.min(NEWS_MS, o.endsAt - Date.now() - ROUTE_SPARE_MS);
   if (ms <= 0) return { problem: "No time left; it's done at the next update." };
-  try { return await step(slug, { ms }); }
+  try { return await step(slug, { ms, ...(o.only ? { only: o.only } : {}) }); }
   catch (e) {
     console.error("activity bonus post", slug, (e as Error).message);
     return { problem: (e as Error).message };

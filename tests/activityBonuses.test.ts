@@ -8,8 +8,9 @@ import { NOT_READY_BONUS, postBonuses } from "../src/lib/activityPayouts/bonusAp
 import { bonusAmountsOf, DEFAULT_AMOUNTS, parseAmounts, toSend, type BonusKind } from "../src/lib/activityPayouts/bonusRules";
 import { oneAtATime, STUCK_MS } from "../src/lib/activityPayouts/rules";
 import { nextSlot, parseSchedule, scheduleOf } from "../src/lib/activityPayouts/schedule";
-import { earlyWeeks, keepSeason, weekResults, type ActivityState } from "../src/lib/discord/activity";
+import { earlyWeeks, keepSeason, noteAdvance, weekResults, type ActivityState } from "../src/lib/discord/activity";
 import { bonusWorld as world, CLEAN, flagged, inSeason, MON_THU, scheduled, season, syncs, at, started, type Week } from "./fixtures/bonusWorld";
+import type { LeagueData } from "../src/lib/league/types";
 import { league, member, team } from "./fixtures/payoutWorld";
 
 // ---------- which weeks ----------
@@ -26,10 +27,14 @@ test("no forced or simmed user game is a clean week, exactly one is a Canadian w
   assert.deepEqual(v.events.map((e) => [e.title, e.amount, e.payable]), [["Week 1", 2_500, true], ["Week 2", 1_000, true]]);
 });
 
-test("a disconnect, a sim or a side marked missed spoils a week; a CPU game counts for nothing", () => {
+test("a force, a sim or a side an admin marked missed spoils a week; a disconnect or a CPU game doesn't", async () => {
   const one = (how: "forced" | "missed" | "disconnect" | "played", by: Week) => weekResults(season({ "1:0": [["played", CLEAN], [how, by]] }), 2027)[0];
-  for (const how of ["forced", "missed", "disconnect"] as const) assert.deepEqual([one(how, { 3: ["Cara", "P"] }).spoiled, one(how, { 3: ["Cara", "P"] }).games], [1, 2]);
+  for (const how of ["forced", "missed"] as const) assert.deepEqual([one(how, { 3: ["Cara", "P"] }).spoiled, one(how, { 3: ["Cara", "P"] }).games], [1, 2]);
   assert.equal(one("played", { 3: ["Cara", "M"] }).spoiled, 1, "a commissioner's missed on one side");
+  assert.equal(one("disconnect", { 3: ["Cara", "P"] }).spoiled, 0);
+  assert.equal(one("disconnect", { 3: ["Cara", "M"] }).spoiled, 1, "an admin's missed counts as a sim on any game");
+  const x = world({ st: season({ "1:0": [["played", CLEAN], ["disconnect", { 3: ["Cara", "P"] }]] }) });
+  assert.deepEqual(await x.list(), [[0, "clean"]]);
   // CPU vs CPU: no user side, however it ended
   assert.deepEqual(one("forced", {}), { week: 0, games: 1, spoiled: 0, unknown: 0 });
   assert.deepEqual(weekResults(season({ "1:0": [["missed", {}]] }), 2027), []);
@@ -92,12 +97,21 @@ test("the next scheduled advance, in Eastern time through a daylight saving chan
   assert.equal(scheduleOf({ activityAdvanceSchedule: { days: [1], time: "bad" } }), null);
 });
 
-test("an advance seen a day ahead of its schedule is flagged; on time or a few hours ahead isn't", () => {
+test("an advance seen on an earlier Eastern date than scheduled is early, however few hours ahead", () => {
   // week 0 is due Thursday the 9th at 9 pm (01:00Z on the 10th)
   const early = syncs(season({}), [...started(), [0, at(8, 0)], [1, at(8, 3)]]);
   assert.deepEqual(earlyWeeks(early, 2027), [{ week: 0, at: at(8, 3), due: "2027-09-10T01:00:00.000Z", decision: null }]);
+  assert.deepEqual(flags(syncs(season({}), [...started(), [0, at(9, 0)], [1, at(9, 3)]])), [0], "Wednesday 11 pm, 22 hours ahead");
+  assert.deepEqual(flags(syncs(season({}), [...started(), [0, at(9, 3)], [1, at(9, 6)]])), [], "first seen Thursday 2 am: the day itself");
   assert.deepEqual(flags(syncs(season({}), [...started(), [0, at(9, 21)], [1, at(10, 3)]])), [], "on time");
-  assert.deepEqual(flags(syncs(season({}), [...started(), [0, at(9, 3)], [1, at(9, 6)]])), [], "19 hours ahead");
+});
+
+test("an advance on a slot's own day uses it up, so the next week is measured against the one after", () => {
+  // week 0 ends Thursday at 5 am, the day it was due; week 1 ends Sunday night, a day ahead of Monday
+  for (const last of [at(9, 6), at(9, 3)]) {
+    const st = syncs(season({}), [...started(), [0, last], [1, at(9, 9)], [1, at(13, 0)], [2, at(13, 3)]]);
+    assert.deepEqual(earlyWeeks(st, 2027).map((e) => [e.week, e.due]), [[1, "2027-09-14T01:00:00.000Z"]], `last week 0 sync ${last}`);
+  }
 });
 
 test("late or missed syncs never invent an early advance", () => {
@@ -114,12 +128,34 @@ test("late or missed syncs never invent an early advance", () => {
   assert.deepEqual(st.advances, before);
 });
 
-test("after an early week the slot it beat is used up, unless the flag was rejected", () => {
-  // week 0 ends Tuesday, ahead of Thursday; week 1 then ends Thursday: a day or more ahead of Monday
+test("after an outage an advance seen on a slot's day isn't taken to be that slot's", async () => {
+  // no sync from Tuesday 2 am to Thursday 5 am, so week 1 may well have started days before
+  const st = syncs(season({}), [...started(), [0, at(7, 6)], [1, at(9, 9)], [1, at(10, 0)], [2, at(10, 3)]]);
+  assert.deepEqual(flags(st), []);
+});
+
+test("a flagged week's slot is used up, pending or confirmed; rejected, the next week is measured against it again", () => {
+  // week 0 ends Tuesday, ahead of Thursday; week 1 then ends Thursday night: days ahead of Monday
   const run: [number, string][] = [...started(), [0, at(8, 0)], [1, at(8, 3)], [1, at(9, 21)], [2, at(10, 3)]];
   assert.deepEqual(flags(syncs(season({}), run)), [0, 1]);
-  const rejected = syncs(season({}, { earlyDecisions: { "2027:0": "rejected" } }), run);
-  assert.equal(rejected.advances!.seen["2027:1:2"].due, "2027-09-10T01:00:00.000Z");
+  assert.deepEqual(flags(syncs(season({}, { earlyDecisions: { "2027:0": "confirmed" } }), run)), [0, 1]);
+  assert.deepEqual(flags(syncs(season({}, { earlyDecisions: { "2027:0": "rejected" } }), run)), [0]);
+  // rejected only after week 1 had already ended: the same answer
+  const late = syncs(season({}), run);
+  late.earlyDecisions = { "2027:0": "rejected" };
+  assert.deepEqual(flags(late), [0]);
+  // and a week 1 that really is a day ahead of that slot is still flagged against it
+  const again = syncs(season({}, { earlyDecisions: { "2027:0": "rejected" } }), [...started(), [0, at(8, 0)], [1, at(8, 3)], [1, at(9, 0)], [2, at(9, 3)]]);
+  assert.deepEqual(earlyWeeks(again, 2027).map((e) => [e.week, e.due]).slice(1), [[1, "2027-09-10T01:00:00.000Z"]]);
+});
+
+test("only this season's and last season's first sightings are kept", () => {
+  const st = season({});
+  let n = 0;
+  for (const year of [2025, 2026, 2027, 2028]) {
+    for (const week of [0, 1]) noteAdvance(st, { season: { year, stage: 1, week }, pulledAt: new Date(Date.UTC(2027, 0, 1, ++n)).toISOString() } as LeagueData, MON_THU);
+  }
+  assert.deepEqual(Object.keys(st.advances!.seen).sort(), ["2027:1:0", "2027:1:1", "2028:1:0", "2028:1:1"]);
 });
 
 test("with no schedule nothing is flagged, and noting advances changes nothing else", () => {
@@ -159,7 +195,7 @@ test("confirmed, only the early advance is owed", async () => {
   for (const kind of ["clean", "canadian"] as const) assert.equal((await x.pay(0, kind, "alpha", 2_500)).status, 409);
   assert.equal((await x.pay(0, "early", "alpha", 10_000)).status, 409);
   assert.deepEqual(sent(x), [["discord-1", 10_000]]);
-  assert.match((await answer(x, "rejected")).body.error as string, /already been sent/);
+  assert.match((await answer(x, "rejected")).body.error as string, /on record/);
   // and the answer stands with the schedule taken away
   assert.equal((await x.post({ op: "schedule", days: [], time: "" })).status, 200);
   assert.equal((await x.event(0, "early")).early, "confirmed");
@@ -263,6 +299,79 @@ test("with the schedule removed an unanswered flag goes away", async () => {
   const x = world({ st: flagged() });
   assert.deepEqual(await x.list(), [[0, "clean"]]);
   assert.equal((await answer(x, "confirmed")).status, 409);
+});
+
+// ---------- rejecting against paying ----------
+
+test("an early bonus row in any state stops Reject", async () => {
+  for (const answered of [{ ok: false, id: 1, error: "UnbelievaBoat 404: Unknown user" }, { ok: false, id: 2, error: "fetch failed" }, { ok: true, id: 3 }]) {
+    const x = world({ st: flagged(), settings: scheduled });
+    await answer(x, "confirmed");
+    x.w.answer = async () => answered;
+    await x.pay(0, "early", "alpha", 10_000);
+    const r = await answer(x, "rejected");
+    assert.equal(r.status, 409, answered.error ?? "paid");
+    assert.equal(x.w.st.earlyDecisions!["2027:0"], "confirmed");
+  }
+});
+
+test("Reject is refused when the records can't be read", async () => {
+  for (const broken of [{ broken: true }, { missing: true }]) {
+    const x = world({ st: flagged(), settings: scheduled, ...broken });
+    assert.equal((await answer(x, "rejected")).status, 503);
+    assert.equal(x.w.st.earlyDecisions, undefined);
+  }
+});
+
+test("a Reject and an early payment at the same moment: only one goes through", async () => {
+  for (const rejectFirst of [false, true]) {
+    const x = world({ st: flagged(), settings: scheduled });
+    await answer(x, "confirmed");
+    const pay = () => x.pay(0, "early", "alpha", 10_000);
+    const reject = () => answer(x, "rejected");
+    const [a, b] = await Promise.all(rejectFirst ? [reject(), pay()] : [pay(), reject()]);
+    assert.equal([a.body.ok, b.body.ok].filter(Boolean).length, 1, `reject first: ${rejectFirst}`);
+    const rejected = x.w.st.earlyDecisions!["2027:0"] === "rejected";
+    assert.equal(x.w.calls.length, rejected ? 0 : 1);
+  }
+});
+
+test("an early payment loaded before a Reject sends nothing after it", async () => {
+  const x = world({ st: flagged(), settings: scheduled });
+  await answer(x, "confirmed");
+  // the decision flips between the page's read and the claim
+  x.deps.adminName = async () => { x.w.st.earlyDecisions = { "2027:0": "rejected" }; return "Commish"; };
+  for (const op of ["pay", "mark"] as const) {
+    x.w.st.earlyDecisions = { "2027:0": "confirmed" };
+    const r = await x.pay(0, "early", "alpha", 10_000, op);
+    assert.equal(r.status, 409, op);
+  }
+  assert.deepEqual([x.w.calls.length, x.w.rows.length], [0, 0]);
+});
+
+// ---------- a renamed user ----------
+
+const unlinked = (n: number, ...tags: string[]) => ({ userId: `user-${n}`, tags, discordId: null, discordName: "" });
+const linked = (n: number, ...tags: string[]) => ({ userId: `user-${n}`, tags, discordId: `discord-${n}`, discordName: `disc${n}` });
+
+test("paid by hand with no Discord link, then renamed: any gamertag they've had counts as already paid", async () => {
+  const alone = () => season({ "1:0": [["played", { 1: ["Alpha", "P"] }]] });
+  const renamed = inSeason(1, [team(1, "AAA", "Alpha"), team(2, "BBB", "Bravo2")]);
+  const cases: [string, Partial<ActivityState>, ReturnType<typeof linked>][] = [
+    ["both gamertags connected on the site", {}, linked(2, "bravo", "bravo2")],
+    ["an earlier season's accounts", { history: { "2026": { "name:sam": [1, 0] } }, historyTags: { "2026": { "name:sam": ["bravo", "bravo2"] } } }, linked(2, "bravo2")],
+    ["another season's now plays as", { stillHere: { "2026": { bravo: "bravo2" } } }, linked(2, "bravo2")],
+  ];
+  for (const [why, over, account] of cases) {
+    const members = [member(1, "alpha"), unlinked(2, "bravo")];
+    const x = world({ st: { ...alone(), ...over }, members });
+    assert.equal((await x.pay(0, "clean", "bravo", 2_500, "mark")).body.result, "paid");
+    x.w.d = renamed;
+    members[1] = account;
+    assert.deepEqual(await rowsOf(x), { Alpha: "unpaid", Bravo2: "paid" }, why);
+    assert.equal((await x.pay(0, "clean", "bravo2", 2_500)).status, 409, why);
+    assert.equal(x.w.calls.length, 0);
+  }
 });
 
 // ---------- who is paid ----------

@@ -22,7 +22,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ slug: string }
   const { slug } = await ctx.params;
   // a request that moves Tickets must come from the site's own pages: JSON with this site as its Origin (csrf.ts)
   if (!isSameOriginJson(req.headers, process.env.APP_URL)) return send({ status: 400, body: { ok: false, error: "That request wasn't understood." } });
-  const reply = await postBonuses(slug, (await req.json().catch(() => null)) as Record<string, unknown> | null);
-  // a confirmed early advance is announced, and a payment or mark shows on the post, once the answer is on its way
-  return send(redrawAfter(reply, after, () => bonusNewsStep(slug, { endsAt })));
+  const input = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  const reply = await postBonuses(slug, input);
+  // a confirmed early advance is announced, and a payment or mark shows on the post, once the answer is on its way. A payment's
+  // redraws its own week's post and no other
+  const one = input?.op === "pay" || input?.op === "mark" || input?.op === "resolve";
+  const only = one ? { season: Number(input.season), week: Number(input.week ?? reply.body.week) } : undefined;
+  return send(redrawAfter(reply, after, () => bonusNewsStep(slug, { endsAt, only })));
 }
