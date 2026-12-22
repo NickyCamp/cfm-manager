@@ -1,0 +1,276 @@
+// The congratulations post for a bonus week (src/lib/discord/bonusNews.ts): once per week and kind, only when switched on in a league
+// with Tickets, mentioning only the LeagueMember role, and paid from its admin-only button. Discord and UnbelievaBoat are fakes;
+// every id and name is made up.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { bonusView } from "../src/lib/activityPayouts/bonusApi";
+import { bonusNewsStep } from "../src/lib/discord/activity";
+import { announceBonuses, bonusTap, FIGURES_CHANGED, NEWS_NO_TICKETS, NEWS_OFF, ONLY_ADMINS, seedNews, type BonusTap, type BonusTapEnv, type NewsDeps } from "../src/lib/discord/bonusNews";
+import type { LinkedLeague } from "../src/lib/discord/links";
+import { bonusWorld, CLEAN, flagged, inSeason, scheduled, season } from "./fixtures/bonusWorld";
+import { LEAGUE, league, member, SLUG } from "./fixtures/payoutWorld";
+
+type Msg = { id: string; content: string; components: { components: { custom_id: string; label: string }[] }[]; mentions: unknown; edits: number };
+
+function server(o: Parameters<typeof bonusWorld>[0] = {}, slug = SLUG) {
+  const x = bonusWorld(o);
+  const s = {
+    messages: [] as Msg[], ids: 0, on: true, news: "news" as string | null,
+    roles: [{ id: "guild", name: "@everyone" }, { id: "role-9", name: "League Member" }, { id: "role-1", name: "admin" }],
+    /** What the next POST answers, instead of taking it. 0: no answer. */
+    fail: null as number | null,
+    /** The activity lock is held by someone else. */
+    held: false,
+    calls: [] as string[],
+  };
+  const lg = (): LinkedLeague => ({ id: LEAGUE, slug, name: "Test League", is_public: true, settings: { ...x.w.settings, activityBonusNews: s.on, discord: { guildId: "guild", channelId: s.news }, activity: x.w.st } });
+  const ok = (data: unknown = {}) => ({ ok: true, status: 200, data: data as Record<string, unknown> });
+  const deps: NewsDeps = {
+    league: async () => lg(),
+    view: (_slug, leagueId, year) => bonusView(SLUG, leagueId, year, x.deps),
+    usesTickets: async () => x.w.tickets,
+    dc: async (method, path, body) => {
+      s.calls.push(`${method} ${path}`);
+      if (path.endsWith("/roles")) return ok(s.roles);
+      const m = body as { content: string; components: Msg["components"]; allowed_mentions: unknown };
+      if (method === "POST") {
+        if (s.fail != null) return { ok: false, status: s.fail, data: {} };
+        const id = `msg-${++s.ids}`;
+        s.messages.push({ id, content: m.content, components: m.components, mentions: m.allowed_mentions, edits: 0 });
+        return ok({ id });
+      }
+      const old = s.messages.find((z) => path.endsWith(`/${z.id}`));
+      if (!old) return { ok: false, status: 404, data: {} };
+      Object.assign(old, { content: m.content, components: m.components, edits: old.edits + 1 });
+      return ok({ id: old.id });
+    },
+    posts: async (_l, edit) => (s.held ? false : edit((x.w.st.bonusPosts ||= {}))),
+  };
+  const env: BonusTapEnv = {
+    isAdmin: async (i) => Boolean(i.member?.roles?.includes("role-1")),
+    league: async () => lg(),
+    usesTickets: async () => x.w.tickets,
+    pay: (_leagueId, _userId, by) => ({ ...x.deps, adminName: async () => by }),
+  };
+  const update = () => announceBonuses(slug, {}, deps);
+  const press = (customId = s.messages.at(-1)!.components[0].components[0].custom_id, roles = ["role-1"], guild = "guild") => {
+    const tap: BonusTap = { guild_id: guild, data: { custom_id: customId }, member: { roles, user: { id: "100", username: "presser" } } };
+    return bonusTap(tap, env);
+  };
+  return { ...x, s, news: deps, update, press };
+}
+const buttons = (m: Msg) => m.components.flatMap((r) => r.components);
+const CLEAN_LINE = "🎉 <@&role-9> Clean week! Every user game in Week 1 was played. Everyone earns 2,500 Tickets.";
+
+test("a clean week is announced once, with the role, the button and no other mention; a re-sync posts nothing more", async () => {
+  const slug = "a".repeat(40);
+  const x = server({}, slug);
+  assert.deepEqual(await x.update(), {});
+  await x.update();
+  await x.update();
+  assert.equal(x.s.messages.length, 1);
+  const [m] = x.s.messages;
+  assert.equal(m.content, CLEAN_LINE);
+  assert.deepEqual(m.mentions, { parse: [], roles: ["role-9"] });
+  const [b, ...more] = buttons(m);
+  assert.deepEqual([more.length, b.label], [0, "Pay bonus"]);
+  assert.match(b.custom_id, new RegExp(`^actbon\\|2027\\|0\\|clean\\|${slug}\\|[0-9a-f]{12}$`));
+  assert.ok(b.custom_id.length <= 100);
+  assert.deepEqual(Object.keys(x.w.st.bonusPosts!), ["2027:0:clean"]);
+});
+
+test("only the LeagueMember role can be pinged; without one the post goes out with no mention", async () => {
+  const x = server();
+  const sent: unknown[] = [];
+  const dc = x.news.dc;
+  x.news.dc = (method, path, body) => { if (method === "POST") sent.push((body as { allowed_mentions: unknown }).allowed_mentions); return dc(method, path, body); };
+  await x.update();
+  assert.deepEqual(sent, [{ parse: [], roles: ["role-9"] }]);
+
+  const none = server();
+  none.s.roles = [{ id: "guild", name: "@everyone" }, { id: "role-2", name: "League Members VIP" }];
+  await none.update();
+  assert.equal(none.s.messages[0].content, "🎉 Clean week! Every user game in Week 1 was played. Everyone earns 2,500 Tickets.");
+});
+
+test("a Canadian week has its own line", async () => {
+  const x = server({ st: season({ "1:0": [["forced", { 1: ["Alpha", "M"] }], ["played", CLEAN]] }) });
+  await x.update();
+  assert.equal(x.s.messages[0].content, "🎉 <@&role-9> Canadian clean week! Only one user game in Week 1 was forced or simmed. Everyone earns 1,000 Tickets.");
+});
+
+test("nothing is posted with the switch off, without Tickets, or without a news channel", async () => {
+  const off = server();
+  off.s.on = false;
+  await off.update();
+  const none = server();
+  none.w.tickets = false;
+  await none.update();
+  const nowhere = server();
+  nowhere.s.news = null;
+  assert.match((await nowhere.update()).problem!, /news channel/);
+  for (const x of [off, none, nowhere]) assert.deepEqual([x.s.messages.length, x.w.st.bonusPosts ?? {}], [0, {}]);
+});
+
+test("playoffs and preseason are never announced", async () => {
+  const x = server({ st: season({ "0:1": [["played", CLEAN]], "1:18": [["played", CLEAN]], "1:22": [["played", CLEAN]] }), d: league() });
+  await x.update();
+  assert.equal(x.s.messages.length, 0);
+});
+
+test("a flagged week is announced only once it's answered: the early advance on Confirm", async () => {
+  const x = server({ st: flagged(), settings: scheduled });
+  await x.update();
+  assert.equal(x.s.messages.length, 0, "held");
+  await x.post({ op: "early", season: 2027, week: 0, decision: "confirmed" });
+  await x.update();
+  await x.update();
+  assert.equal(x.s.messages.length, 1);
+  assert.equal(x.s.messages[0].content, "🎉 <@&role-9> Extreme early advance! Week 1 was done a day ahead of schedule. Everyone earns 10,000 Tickets.");
+  assert.match(buttons(x.s.messages[0])[0].custom_id, /\|0\|early\|/);
+  assert.match((await x.press()).reply, /paid 2 \(20,000 Tickets\)/);
+});
+
+test("rejected, the clean bonus is the one announced", async () => {
+  const x = server({ st: flagged(), settings: scheduled });
+  await x.post({ op: "early", season: 2027, week: 0, decision: "rejected" });
+  await x.update();
+  assert.deepEqual(x.s.messages.map((m) => m.content), [CLEAN_LINE]);
+});
+
+test("only this server's admins can press it, and not once it's switched off or Tickets are gone", async () => {
+  const x = server();
+  await x.update();
+  assert.deepEqual(await x.press(undefined, ["member-role"]), { reply: ONLY_ADMINS });
+  assert.match((await x.press(undefined, ["role-1"], "another-guild")).reply, /isn't valid/);
+  x.w.tickets = false;
+  assert.equal((await x.press()).reply, NEWS_NO_TICKETS);
+  x.w.tickets = true;
+  x.s.on = false;
+  assert.equal((await x.press()).reply, NEWS_OFF);
+  assert.deepEqual([x.w.calls.length, x.w.rows.length], [0, 0]);
+});
+
+test("a double press pays each user once; the post then says so and the button goes", async () => {
+  const x = server();
+  await x.update();
+  const id = buttons(x.s.messages[0])[0].custom_id;
+  const both = await Promise.all([x.press(), x.press()]);
+  assert.deepEqual(x.w.calls.map((c) => c.discordId).sort(), ["discord-1", "discord-2"]);
+  assert.equal(x.w.rows.length, 2);
+  assert.ok(x.w.rows.every((r) => r.paid_by === "presser"));
+  assert.ok(x.w.calls.every((c) => !c.reason.includes("presser")));
+  assert.equal(both.map((r) => Number(/paid (\d+)/.exec(r.reply)![1])).reduce((a, b) => a + b), 2);
+  await x.update();
+  assert.deepEqual([x.s.messages[0].content, buttons(x.s.messages[0])], [`${CLEAN_LINE}\n✅ Paid to 2 users.`, []]);
+  assert.match((await x.press(id)).reply, /paid 0 [\s\S]*Nobody was left to pay/);
+  const edits = x.s.messages[0].edits;
+  await x.update();
+  assert.deepEqual([x.s.messages[0].edits, x.w.calls.length], [edits, 2], "a paid-up post is left alone");
+});
+
+test("whoever couldn't be paid is said so, and the button stays", async () => {
+  const x = server({ members: [member(1, "alpha")] });
+  await x.update();
+  assert.match((await x.press()).reply, /paid 1 \(2,500 Tickets\) · failed 0 · waiting 0 \(check UnbelievaBoat\) · not linked 1/);
+  await x.update();
+  assert.equal(x.s.messages[0].content, `${CLEAN_LINE}\n✅ Paid to 1 user.\nNot paid yet: 1 not linked to Discord.`);
+  assert.equal(buttons(x.s.messages[0]).length, 1);
+  // marked by hand on the site: the post catches up
+  await x.pay(0, "clean", "bravo", 2_500, "mark");
+  await x.update();
+  assert.deepEqual([x.s.messages[0].content, buttons(x.s.messages[0])], [`${CLEAN_LINE}\n✅ Paid to 2 users.`, []]);
+});
+
+test("figures that changed since the post was drawn pay nothing and redraw it", async () => {
+  const x = server();
+  await x.update();
+  await x.post({ op: "rates", clean: "3000", canadian: "1000", early: "10000" });
+  assert.deepEqual(await x.press(), { reply: FIGURES_CHANGED, slug: SLUG });
+  assert.equal(x.w.calls.length, 0);
+  await x.update();
+  assert.match(x.s.messages[0].content, /earns 3,000 Tickets/);
+  assert.match((await x.press()).reply, /paid 2 \(6,000 Tickets\)/);
+});
+
+test("a late early advance gets its own post and pays the difference; the old post loses its button", async () => {
+  const x = server({ settings: scheduled, members: [member(1, "alpha")] });
+  await x.update();
+  await x.press();
+  x.w.st.advances = flagged().advances;
+  await x.update();
+  assert.match(x.s.messages[0].content, /On hold/);
+  assert.deepEqual(buttons(x.s.messages[0]), []);
+  await x.post({ op: "early", season: 2027, week: 0, decision: "confirmed" });
+  await x.update();
+  await x.update();
+  assert.equal(x.s.messages.length, 2);
+  assert.match(x.s.messages[0].content, /✅ Paid to 1 user\.\nThe early advance bonus replaces this one\./);
+  assert.match((await x.press()).reply, /paid 1 \(7,500 Tickets\)/);
+  assert.deepEqual(x.w.calls.map((c) => c.amount), [2_500, 7_500]);
+});
+
+test("a deleted post isn't sent again, and the site still pays", async () => {
+  const x = server();
+  await x.update();
+  x.s.messages = [];
+  await x.update();
+  await x.update();
+  assert.equal(x.s.messages.length, 0);
+  assert.equal(x.w.st.bonusPosts!["2027:0:clean"].done, true);
+  assert.equal((await x.pay(0, "clean", "alpha", 2_500)).body.result, "paid");
+});
+
+test("a refused post is tried again; one Discord never answered isn't", async () => {
+  const refused = server();
+  refused.s.fail = 403;
+  assert.match((await refused.update()).problem!, /403/);
+  refused.s.fail = null;
+  await refused.update();
+  assert.equal(refused.s.messages.length, 1);
+
+  for (const status of [0, 500]) {
+    const lost = server();
+    lost.s.fail = status;
+    assert.ok((await lost.update()).problem);
+    lost.s.fail = null;
+    await lost.update();
+    assert.equal(lost.s.messages.length, 0);
+  }
+});
+
+test("nothing is sent while the activity state can't be written", async () => {
+  const x = server();
+  x.s.held = true;
+  await x.update();
+  assert.equal(x.s.messages.length, 0);
+  x.s.held = false;
+  await x.update();
+  assert.equal(x.s.messages.length, 1);
+});
+
+test("turning the switch on announces nothing old, only weeks from then on", async () => {
+  const x = server({ st: season({ "1:0": [["played", CLEAN]] }), d: inSeason(2) });
+  assert.equal(await seedNews(SLUG, LEAGUE, x.news), null);
+  assert.equal(await seedNews(SLUG, LEAGUE, x.news), null, "nothing left to pass over");
+  await x.update();
+  assert.equal(x.s.messages.length, 0);
+  x.w.st.games["200"] = { ...x.w.st.games["100"], wk: "1:1" };
+  x.w.st.wrapped.push("1:1");
+  await x.update();
+  assert.deepEqual(x.s.messages.map((m) => m.content.includes("Week 2")), [true]);
+
+  const busy = server();
+  busy.s.held = true;
+  assert.match((await seedNews(SLUG, LEAGUE, busy.news))!, /updating/);
+});
+
+test("a failure or a hang stays here", async () => {
+  const x = server();
+  x.news.dc = async () => { throw new Error("Discord is down"); };
+  assert.deepEqual(await bonusNewsStep(SLUG, {}, (slug, o) => announceBonuses(slug, o, x.news)), { problem: "Discord is down" });
+  assert.deepEqual(await bonusNewsStep(SLUG, {}, async () => { throw new Error("the post code broke"); }), { problem: "the post code broke" });
+  x.news.dc = () => new Promise(() => {});
+  assert.match((await announceBonuses(SLUG, { ms: 30 }, x.news)).problem!, /time/);
+  assert.deepEqual(await bonusNewsStep(SLUG, { endsAt: Date.now() + 5_000 }, async () => assert.fail("no time left: skipped")), { problem: "No time left; it's done at the next update." });
+});

@@ -155,6 +155,17 @@ export function ActivityBonuses({ slug }: { slug: string }) {
             shows the next week (syncs run about every 3 hours). With no schedule nothing is flagged, and a flagged week is paid only
             after you confirm it.
           </p>
+          <div className="admin-row">
+            <label>
+              {/* without Tickets it can't be turned on; one that is on can still be turned off */}
+              <input type="checkbox" checked={view.news.on} disabled={busy || (!view.news.tickets && !view.news.on)} onChange={(e) => send({ op: "news", on: e.target.checked })} />
+              Congratulate bonus weeks in the news channel
+            </label>
+          </div>
+          <p className="muted small">
+            {view.news.tickets ? "Posts in the /notify channel with a LeagueMember mention and a Pay bonus button for admins. Weeks already listed here aren't posted." : "This needs Tickets set up for the league, with UnbelievaBoat and the league's linked Discord server (/link). Nothing is posted without them."}
+            {view.news.on && !view.news.channel ? " There's no news channel yet: an admin runs /notify." : ""}
+          </p>
           {view.blocked && <p className="notice error">{view.blocked}</p>}
           {events.length ? (
             <div className="tbl-wrap">

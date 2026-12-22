@@ -140,7 +140,7 @@ export function bonusEvents(o: {
       const notes = [
         !u ? "Not on a team now." : "",
         first && first.kind !== e.kind && e.qualifies ? `Paid as the ${KIND_LABEL[first.kind].toLowerCase()} bonus.${difference ? " Only the difference is owed." : ""}` : "",
-        difference && u && !sameAccount ? "The linked Discord account isn't the one that was paid: send the difference by hand." : "",
+        difference && u && !sameAccount ? (first.discord_user_id && u.account ? "The linked Discord account isn't the one that was paid: send the difference by hand." : "No Discord account to match the earlier payment: send the difference by hand.") : "",
         status === "unlinked" ? u!.unlinked : "",
         paying?.error || (status === "failed" ? failed?.error : status === "paid" ? first?.error : "") || "",
       ];

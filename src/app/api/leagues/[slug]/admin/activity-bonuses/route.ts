@@ -1,11 +1,12 @@
 // GET  /api/leagues/<slug>/admin/activity-bonuses?season=  → the weeks that earned a bonus, and who has been paid
-// POST /api/leagues/<slug>/admin/activity-bonuses          { op: "pay" | "mark" | "resolve" | "early" | "rates" | "schedule", ... }
+// POST /api/leagues/<slug>/admin/activity-bonuses          { op: "pay" | "mark" | "resolve" | "early" | "rates" | "schedule" | "news", ... }
 // The admin panel's Activity tab, for the league's commissioner only (src/lib/activityPayouts/bonusApi.ts). The admin comes from the
 // session and the league from the URL, never the body.
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { isSameOriginJson } from "@/lib/store/csrf";
 import { getBonuses, postBonuses } from "@/lib/activityPayouts/bonusApi";
-import type { PayoutReply } from "@/lib/activityPayouts/api";
+import { redrawAfter, type PayoutReply } from "@/lib/activityPayouts/api";
+import { bonusNewsStep } from "@/lib/discord/activity";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -17,8 +18,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ slug: string }>
 }
 
 export async function POST(req: Request, ctx: { params: Promise<{ slug: string }> }) {
+  const endsAt = Date.now() + maxDuration * 1000;
   const { slug } = await ctx.params;
   // a request that moves Tickets must come from the site's own pages: JSON with this site as its Origin (csrf.ts)
   if (!isSameOriginJson(req.headers, process.env.APP_URL)) return send({ status: 400, body: { ok: false, error: "That request wasn't understood." } });
-  return send(await postBonuses(slug, (await req.json().catch(() => null)) as Record<string, unknown> | null));
+  const reply = await postBonuses(slug, (await req.json().catch(() => null)) as Record<string, unknown> | null);
+  // a confirmed early advance is announced, and a payment or mark shows on the post, once the answer is on its way
+  return send(redrawAfter(reply, after, () => bonusNewsStep(slug, { endsAt })));
 }

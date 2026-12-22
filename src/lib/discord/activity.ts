@@ -66,6 +66,8 @@ export type ActivityState = {
   weekGames?: Record<string, Record<string, [number, number, number]>>;
   /** A commissioner's answer on a flagged early advance: "year:week". */
   earlyDecisions?: Record<string, "confirmed" | "rejected">;
+  /** The bonus weeks announced in the news channel (bonusNews.ts): "year:week:kind". */
+  bonusPosts?: Record<string, { channelId: string; messageId: string; roleId: string | null; title: string; amount: number; done?: boolean }>;
   /** Channel lock version: 2 = the bot and the "admin" role can post. */
   lock?: number;
   seasonChannelId?: string;
@@ -774,6 +776,23 @@ export async function payoutPostStep(slug: string, o: { repair?: boolean; endsAt
   }
 }
 
+type NewsStep = (slug: string, o: { ms?: number }) => Promise<{ problem?: string }>;
+const NEWS_MS = 15_000;
+// loaded when used, for the same reason as redrawPayouts
+const announce: NewsStep = async (slug, o) => (await import("./bonusNews")).announceBonuses(slug, o);
+
+/** The bonus weeks' congratulations posts, after an activity update or a change on the site, within 15 s or what's left of the
+ *  caller's route. Never throws: a problem there stays there. */
+export async function bonusNewsStep(slug: string, o: { endsAt?: number } = {}, step: NewsStep = announce): Promise<{ problem?: string }> {
+  const ms = o.endsAt == null ? NEWS_MS : Math.min(NEWS_MS, o.endsAt - Date.now() - ROUTE_SPARE_MS);
+  if (ms <= 0) return { problem: "No time left; it's done at the next update." };
+  try { return await step(slug, { ms }); }
+  catch (e) {
+    console.error("activity bonus post", slug, (e as Error).message);
+    return { problem: (e as Error).message };
+  }
+}
+
 /** After every sync (and from /activitychannels): only if /activitychannels has been run. */
 export async function syncActivity(slug: string, o: { endsAt?: number } = {}): Promise<string> {
   const lg = await leagueBySlug(slug);
@@ -792,7 +811,8 @@ export async function syncActivity(slug: string, o: { endsAt?: number } = {}): P
     return runActivity(fresh, st, d2, back || st.seed?.version !== seedWas);
   }).catch((e) => `Activity failed: ${(e as Error).message}`);
   const { problem } = await payoutPostStep(slug, o);
-  return problem ? `${out} #activity-payouts: ${problem}` : out;
+  const news = await bonusNewsStep(slug, o);
+  return [out, problem ? `#activity-payouts: ${problem}` : "", news.problem ? `Bonus post: ${news.problem}` : ""].filter(Boolean).join(" ");
 }
 
 /** /activitychannels: make or repair the channel and catch up; Remove deletes the channel and the counts. */
@@ -829,6 +849,7 @@ export async function activityChannelsCmd(slug: string, remove: boolean): Promis
   }).catch((e) => `Activity failed: ${(e as Error).message}`);
   if (!ran) return out;
   const pay = await payoutPostStep(slug, { repair: true });
+  await bonusNewsStep(slug);
   return [out, pay.channelId ? `<#${pay.channelId}> shows the season's payouts: projected until the season is over, then admins can pay from it.` : "",
     pay.problem ? `#activity-payouts: ${pay.problem}` : ""].filter(Boolean).join("\n");
 }
@@ -860,7 +881,7 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
     await save(fresh, st);
     return " Activity tracker updated.";
   }).catch(() => "");
-  if (out === " Activity tracker updated.") await payoutPostStep(slug);
+  if (out === " Activity tracker updated.") { await payoutPostStep(slug); await bonusNewsStep(slug); }
   return out;
 }
 
@@ -981,7 +1002,7 @@ export async function activityAdminRun(slug: string, by: string, edit: (st: Acti
     const out = await runActivity(lg, st, d, true);
     return { ok: true, text: `${res} ${out}` };
   }).catch((e) => ({ ok: false, text: `Activity failed: ${(e as Error).message}` }));
-  if (result.ok) await payoutPostStep(slug);
+  if (result.ok) { await payoutPostStep(slug); await bonusNewsStep(slug); }
   return result;
 }
 

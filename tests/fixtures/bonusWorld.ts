@@ -40,7 +40,7 @@ export function bonusWorld(o: { st?: ActivityState; d?: LeagueData; members?: Me
   const db = fakeClient({ ...o, bucket: (r) => `${r.season}|${r.week}` });
   const w = {
     st: o.st ?? season({ "1:0": [["played", CLEAN]] }), d: o.d ?? inSeason(1), settings: o.settings ?? ({} as Record<string, unknown>), rows: db.rows, calls: [] as Call[], admin: true,
-    time: new Date("2027-10-01T12:00:00.000Z"), stale: false,
+    time: new Date("2027-10-01T12:00:00.000Z"), stale: false, tickets: true,
     answer: (async () => ({ ok: true, id: 7 })) as () => Promise<Sent>,
   };
   const deps: BonusDeps = {
@@ -51,6 +51,8 @@ export function bonusWorld(o: { st?: ActivityState; d?: LeagueData; members?: Me
     members: async () => o.members ?? [member(1, "alpha"), member(2, "bravo")],
     db: bonusDb(db.client),
     wallet: async () => ({ guildId: "guild", field: "cash" }),
+    usesTickets: async () => w.tickets,
+    seedNews: async () => null,
     send: async (a) => {
       assert.ok(w.rows.some((r) => r.discord_user_id === a.discordId && r.status === "paying"), "the row is claimed before UnbelievaBoat is called");
       w.calls.push(a);

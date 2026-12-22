@@ -22,13 +22,20 @@ export type BonusView = {
   schedule: AdvanceSchedule | null;
   /** Why no payment can be sent at all ("" when one can): the database, who runs the teams, or Tickets aren't ready. */
   blocked: string;
+  /** False: who runs each team right now couldn't be read, so the weeks list nobody. */
+  current: boolean;
+  /** The congratulations post: the switch, whether the league uses Tickets (without them nothing is posted) and whether it has a
+   *  news channel (/notify). */
+  news: { on: boolean; tickets: boolean; channel: boolean };
   events: BonusEvent[];
 };
 
-export type BonusDeps = Pick<PayoutDeps, "viewer" | "isAdmin" | "adminName" | "league" | "members" | "wallet" | "send" | "saveMark" | "now"> & {
+export type BonusDeps = Pick<PayoutDeps, "viewer" | "isAdmin" | "adminName" | "league" | "members" | "wallet" | "usesTickets" | "send" | "saveMark" | "now"> & {
   db: BonusDb;
   /** Saves one of the leagues.settings keys (null takes it off). */
-  saveSetting(leagueId: string, key: "activityBonus" | "activityAdvanceSchedule", value: unknown): Promise<string | null>;
+  saveSetting(leagueId: string, key: "activityBonus" | "activityAdvanceSchedule" | "activityBonusNews", value: unknown): Promise<string | null>;
+  /** Passes over the weeks already payable, before the congratulations post is switched on. Says why it couldn't. */
+  seedNews(slug: string, leagueId: string): Promise<string | null>;
 };
 
 export const realBonusDeps: BonusDeps = {
@@ -38,6 +45,8 @@ export const realBonusDeps: BonusDeps = {
     const r = await updateLeagueSettings(leagueId, (s) => { if (value == null) delete s[key]; else s[key] = value; return s; });
     return r.ok ? null : r.error || "Couldn't save that.";
   },
+  // loaded when used: the post's code reads this file
+  seedNews: async (slug, leagueId) => (await import("@/lib/discord/bonusNews")).seedNews(slug, leagueId),
 };
 
 export const NOT_READY_BONUS = "The database isn't ready for weekly bonuses yet: migration 0029 hasn't been applied.";
@@ -55,14 +64,15 @@ type Loaded = { view: BonusView; users: PayUser[]; records: BonusRecord[]; walle
 async function load(slug: string, leagueId: string, asked: number | null, deps: BonusDeps): Promise<Loaded> {
   const { st, d, settings, confirmed } = await deps.league(slug);
   const amounts = bonusAmountsOf(settings), schedule = scheduleOf(settings);
+  const news = { on: settings.activityBonusNews === true, tickets: false, channel: Boolean((settings.discord as { channelId?: string | null } | undefined)?.channelId) };
   if (!st || !d) {
     const noData = Boolean(st);
-    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], amounts, schedule, blocked: noData ? NO_CURRENT : "", events: [] };
+    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], amounts, schedule, blocked: noData ? NO_CURRENT : "", current: false, news, events: [] };
     return { view, users: [], records: [], wallet: null, dbError: "", noData };
   }
   const seasons = seasonYears(st, d);
   const season = asked != null && seasons.includes(asked) ? asked : d.season.year;
-  const [members, stored, wallet] = await Promise.all([deps.members(leagueId), deps.db.list(leagueId, season), deps.wallet(slug).catch(() => null)]);
+  const [members, stored, wallet, tickets] = await Promise.all([deps.members(leagueId), deps.db.list(leagueId, season), deps.wallet(slug).catch(() => null), deps.usesTickets(slug).catch(() => false)]);
   // no user on any team is a bad read, not a league everyone left
   const accounts = confirmed ? currentAccounts(d.teams) : null;
   const current = accounts?.size ? accounts : null;
@@ -74,7 +84,7 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const events = bonusEvents({ weeks: weekResults(st, season), early: earlyWeeks(st, season), users, records, amounts, scheduleSet: Boolean(schedule), now: deps.now().getTime(), title: (week) => weekTitle(d, 1, week) })
     // recording a payment made by hand needs the table, not Tickets
     .map((e) => ({ ...e, rows: e.rows.map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canMark: r.canMark && !dbError })) }));
-  return { view: { setup: true, season, seasons, amounts, schedule, blocked, events }, users, records: records || [], wallet, dbError, noData: false };
+  return { view: { setup: true, season, seasons, amounts, schedule, blocked, current: Boolean(current), news: { ...news, tickets }, events }, users, records: records || [], wallet, dbError, noData: false };
 }
 
 const numberOf = (x: unknown) => { const n = Number(x); return x != null && x !== "" && Number.isInteger(n) ? n : null; };
@@ -173,14 +183,29 @@ async function answerEarly(slug: string, who: Who, input: Record<string, unknown
   return error ? refuse(409, error) : reply(200, { ok: true, text: decision === "confirmed" ? `${event.title}: early advance confirmed. It can be paid now.` : `${event.title}: early advance rejected.` });
 }
 
+/** The "Congratulate bonus weeks in the news channel" switch. */
+async function newsSwitch(slug: string, who: Who, on: unknown, deps: BonusDeps): Promise<PayoutReply> {
+  if (typeof on !== "boolean") return refuse(400, "That request wasn't understood.");
+  if (on) {
+    if (!(await deps.usesTickets(slug).catch(() => false))) return refuse(409, "Tickets aren't set up for this league, so bonuses can't be posted in Discord.");
+    // first, so no sync can announce old weeks in between
+    const error = await deps.seedNews(slug, who.leagueId);
+    if (error) return refuse(409, error);
+  }
+  const error = await deps.saveSetting(who.leagueId, "activityBonusNews", on);
+  return error ? refuse(500, error) : reply(200, { ok: true, text: on ? "Turned on. Bonus weeks from now on are posted in the news channel." : "Turned off. Bonuses are paid from this page only." });
+}
+
 /** POST { op: "pay" | "mark", season, week, kind, key, expect } | { op: "resolve", season, id, as }
- *  | { op: "early", season, week, decision } | { op: "rates", clean, canadian, early } | { op: "schedule", days, time }. */
+ *  | { op: "early", season, week, decision } | { op: "rates", clean, canadian, early } | { op: "schedule", days, time }
+ *  | { op: "news", on }. */
 export async function postBonuses(slug: string, input: Record<string, unknown> | null, deps: BonusDeps = realBonusDeps): Promise<PayoutReply> {
   try {
     const who = await commissioner(slug, deps);
     if ("status" in who) return who;
     if (input?.op === "pay" || input?.op === "mark") return await payOrMark(slug, who, input, deps);
     if (input?.op === "early") return await answerEarly(slug, who, input, deps);
+    if (input?.op === "news") return await newsSwitch(slug, who, input.on, deps);
     if (input?.op === "rates") {
       const amounts = parseAmounts(input.clean, input.canadian, input.early);
       if (!amounts) return refuse(400, "The amounts must be whole numbers from 0 to 10,000,000.");
