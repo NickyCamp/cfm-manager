@@ -1,7 +1,6 @@
-// "Import from Discord" (Admin → Rules): copies the text of the league's Discord rules category into
-// leagues.settings.rulesImport, a reference draft for setting up the rules. It isn't the source of truth, no audit
-// reads it and only the commissioner's screens show it. (settings is not a secret store: see lib/agent/keys.ts.)
-// Discord and the database come in as deps, so there's nothing to set up to test it.
+// "Import from Discord" (Admin → Rules): copies the text of the league's Discord rules category into a private table
+// (rulesImportDb.ts), a reference draft for setting up the rules. It isn't the source of truth, no audit reads it and
+// only the commissioner can see it. Discord and the database come in as deps, so there's nothing to set up to test it.
 
 export type ImportedMessage = { id: string; at: string; text: string };
 export type ImportedChannel = { channelId: string; channelName: string; messages: ImportedMessage[] };
@@ -19,7 +18,7 @@ export type ImportOutcome =
 /** A GET on Discord's REST API as the bot (rest.ts `dc`). */
 export type DiscordGet = (path: string) => Promise<{ ok: boolean; status: number; data: unknown }>;
 
-/** The most message text kept: settings is one JSON blob that the site and the sync read whole. */
+/** The most message text kept: the Rules tab downloads and shows all of it at once. */
 export const MAX_TEXT_BYTES = 300 * 1024;
 const MAX_PAGES = 100; // 100 messages a page
 const CATEGORY = 4, TEXT = 0, ANNOUNCEMENT = 5, FORUM = 15, MEDIA = 16;
@@ -168,8 +167,13 @@ export type RulesImportDeps = {
   isCommissioner(leagueId: string, userId: string): Promise<boolean>;
   league(slug: string): Promise<{ settings?: Record<string, unknown> | null } | null>;
   get: DiscordGet;
-  save(leagueId: string, rules: RulesImport): Promise<{ ok: boolean; error?: string }>;
+  store: RulesImportStore;
   now(): Date;
+};
+/** `error` is shown to the commissioner as it is. */
+export type RulesImportStore = {
+  load(leagueId: string): Promise<{ ok: true; rules: RulesImport | null } | { ok: false; error: string }>;
+  save(leagueId: string, rules: RulesImport): Promise<{ ok: true } | { ok: false; error: string }>;
 };
 export type RulesImportReply = { status: number; body: { error?: string; import?: RulesImport | null; pick?: RulesCategory[] } };
 
@@ -180,17 +184,20 @@ export async function rulesImportRequest(deps: RulesImportDeps, slug: string, re
     const v = await deps.viewer(slug);
     if (!v.userId) return reply(401, { error: "Sign in first." });
     if (!v.leagueId || !(await deps.isCommissioner(v.leagueId, v.userId))) return reply(403, { error: "Only the league's commissioner can do that." });
+    if (req.method === "GET") {
+      const got = await deps.store.load(v.leagueId);
+      return got.ok ? reply(200, { import: got.rules }) : reply(503, { error: got.error });
+    }
     const lg = await deps.league(slug);
     if (!lg) return reply(404, { error: "No such league." });
-    if (req.method === "GET") return reply(200, { import: (lg.settings?.rulesImport as RulesImport | undefined) ?? null });
 
     const b = req.body as { categoryId?: unknown } | null;
     if (!b || typeof b !== "object" || (b.categoryId !== undefined && typeof b.categoryId !== "string")) return reply(400, { error: "Bad request." });
     const out = await importRulesFromDiscord(deps.get, lg, { categoryId: (b.categoryId as string | undefined) || undefined, by: v.userId, now: deps.now() });
     if (out.kind === "error") return reply(400, { error: out.error });
     if (out.kind === "pick") return reply(200, { pick: out.categories });
-    const saved = await deps.save(v.leagueId, out.rules);
-    if (!saved.ok) return reply(500, { error: saved.error || "Couldn't save the import." });
+    const saved = await deps.store.save(v.leagueId, out.rules);
+    if (!saved.ok) return reply(503, { error: saved.error });
     return reply(200, { import: out.rules });
   } catch (e) {
     console.error("rules import failed", slug, (e as Error).message);

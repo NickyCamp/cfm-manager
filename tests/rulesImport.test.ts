@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { importRulesFromDiscord, MAX_TEXT_BYTES, plainMentions, rulesImportRequest, type DiscordGet, type RulesImport, type RulesImportDeps } from "../src/lib/discord/rulesImport";
+import { NOT_SET_UP, rulesImportDb } from "../src/lib/discord/rulesImportDb";
 
 const GUILD = "900000000000000001";
 const BOT = "900000000000000099";
@@ -135,17 +136,62 @@ test("a league with no Discord server is told to link one", async () => {
 
 function fakeDeps(who: { userId: string | null; commissioner?: boolean }, discord = fakeDiscord(ONE, { "11": messages(2) })) {
   const saved: RulesImport[] = [];
-  const settings: Record<string, unknown> = { ...LEAGUE.settings };
   const deps: RulesImportDeps = {
     viewer: async () => ({ leagueId: "league-a", userId: who.userId }),
     isCommissioner: async () => Boolean(who.commissioner),
-    league: async () => ({ settings }),
+    league: async () => LEAGUE,
     get: discord.get,
-    save: async (_id, rules) => { saved.push(rules); settings.rulesImport = rules; return { ok: true }; },
+    store: {
+      load: async () => ({ ok: true, rules: saved.at(-1) ?? null }),
+      save: async (_id, rules) => { saved.push(rules); return { ok: true }; },
+    },
     now: () => NOW,
   };
   return { deps, saved, calls: discord.calls };
 }
+
+/** The table behind the real store: one row per league, or every call answering with `error`. */
+function fakeTable(error?: { code: string; message: string }) {
+  const rows = new Map<string, Record<string, unknown>>();
+  const client = () => ({
+    from: (table: string) => {
+      assert.equal(table, "rules_imports");
+      return {
+        select: () => ({ eq: (_col: string, id: string) => ({ maybeSingle: async () => ({ data: error ? null : (rows.get(id) ?? null), error: error ?? null }) }) }),
+        upsert: async (row: Record<string, unknown>) => { if (!error) rows.set(row.league_id as string, row); return { error: error ?? null }; },
+      };
+    },
+  }) as unknown as ReturnType<Parameters<typeof rulesImportDb>[0]>;
+  return { store: rulesImportDb(client), rows };
+}
+const quietly = async <T>(run: () => Promise<T>) => {
+  const log = console.error;
+  console.error = () => {};
+  try { return await run(); } finally { console.error = log; }
+};
+
+test("the import is kept in its own table, one row per league", async () => {
+  const table = fakeTable();
+  const f = fakeDeps({ userId: "user-1", commissioner: true });
+  f.deps.store = table.store;
+  const posted = await rulesImportRequest(f.deps, "a", { method: "POST", body: {} });
+  const row = table.rows.get("league-a")!;
+  assert.deepEqual([row.import, row.imported_at, row.imported_by], [posted.body.import, NOW.toISOString(), "user-1"]);
+  assert.deepEqual((await rulesImportRequest(f.deps, "a", { method: "GET" })).body, { import: posted.body.import });
+});
+
+test("without the table the import says it isn't set up; other database errors don't", async () => {
+  const f = fakeDeps({ userId: "user-1", commissioner: true });
+  for (const code of ["42P01", "PGRST205"]) {
+    f.deps.store = fakeTable({ code, message: "no such table" }).store;
+    for (const req of [{ method: "GET" }, { method: "POST", body: {} }] as const) {
+      assert.deepEqual(await rulesImportRequest(f.deps, "a", req), { status: 503, body: { error: NOT_SET_UP } });
+    }
+  }
+  f.deps.store = fakeTable({ code: "42501", message: "permission denied" }).store;
+  const r = await quietly(() => rulesImportRequest(f.deps, "a", { method: "GET" }));
+  assert.match(r.body.error!, /Couldn't read the last import/);
+});
 
 test("only the commissioner can read or import", async () => {
   for (const [who, status] of [[{ userId: null }, 401], [{ userId: "member" }, 403]] as const) {
@@ -178,11 +224,7 @@ test("a failure changes nothing and answers in plain words", async () => {
   assert.deepEqual([r.status, refused.saved.length], [400, 0]);
 
   const broken = fakeDeps(commish, { get: async () => { throw new Error("timeout"); }, calls: [] });
-  const log = console.error;
-  console.error = () => {};
-  try {
-    const t = await rulesImportRequest(broken.deps, "a", { method: "POST", body: {} });
-    assert.deepEqual([t.status, broken.saved.length], [500, 0]);
-    assert.match(t.body.error!, /Nothing was changed/);
-  } finally { console.error = log; }
+  const t = await quietly(() => rulesImportRequest(broken.deps, "a", { method: "POST", body: {} }));
+  assert.deepEqual([t.status, broken.saved.length], [500, 0]);
+  assert.match(t.body.error!, /Nothing was changed/);
 });

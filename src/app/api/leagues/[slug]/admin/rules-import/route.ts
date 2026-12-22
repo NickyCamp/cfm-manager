@@ -2,8 +2,9 @@ import { NextResponse } from "next/server";
 import { leagueBySlug } from "@/lib/discord/links";
 import { dc } from "@/lib/discord/rest";
 import { rulesImportRequest, type RulesImportDeps } from "@/lib/discord/rulesImport";
-import { setLeagueSetting } from "@/lib/leagueSettings";
+import { rulesImportDb } from "@/lib/discord/rulesImportDb";
 import { isCommissioner, viewer } from "@/lib/marketStore";
+import { supabaseAdmin } from "@/lib/supabase/server";
 
 // Admin → Rules: GET the imported Discord rules, POST { categoryId? } to import them again. Commissioner only.
 export const maxDuration = 300; // a long rules category takes many Discord requests
@@ -13,7 +14,7 @@ const deps: RulesImportDeps = {
   isCommissioner,
   league: leagueBySlug,
   get: (path) => dc("GET", path, undefined, undefined, { maxWaitMs: 30_000 }),
-  save: (leagueId, rules) => setLeagueSetting(leagueId, "rulesImport", rules),
+  store: rulesImportDb(supabaseAdmin),
   now: () => new Date(),
 };
 
