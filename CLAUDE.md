@@ -26,6 +26,8 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   - Read: (files)
   - Gotchas: (lines from known-issues.md that touch this work)
   - Done when: (a check that can be run or seen)
+- When a rule of a new feature isn't settled (limits, caps, who can see it),
+  ask Nick in the same question round instead of briefing an assumption.
 - Run at most 3 workers at once, and fewer for image-heavy work (each video
   still costs a lot): 8 at once hit the 5-hour limit and stopped them all.
   A worker stopped by a limit doesn't restart: resume it with SendMessage.
@@ -44,9 +46,10 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 ## Finding things
 - Code: use the codebase-memory search tools first, if connected, before
   reading whole files.
-- Before saying a feature doesn't exist, also search commit messages
+- Before saying a feature or a piece of data doesn't exist (a code comment
+  saying so counts too: comments go stale), also search commit messages
   (`git log --oneline -i --grep=<word>`) and the code for the words a user
-  would use ("30 days", "remove"), not only guessed field names.
+  would use ("30 days", "remove", "weight"), not only guessed field names.
 - Live database: list a table's columns (information_schema.columns) before
   querying it; don't guess names.
 - League files (data, history) are public in Storage: league-data/<slug>/
@@ -83,6 +86,9 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 - Start every branch from a fresh fetch:
   `git fetch origin main && git switch -c <name> origin/main`.
 - Ask before applying a migration or changing live data.
+- A new feature's failure (an unreadable new table, a stuck lock, a Discord
+  error) may only stop that feature, never a live one (store, Markets,
+  sync). Say so in the brief when new code touches shared paths.
 - Public repo: no secrets, member names or gamertags.
 - Read DESIGN.md and PRODUCT.md before UI work.
 
