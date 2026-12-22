@@ -33,8 +33,14 @@ async function claimUnpaid(a: ClaimArgs, fields: Partial<Omit<NewPayout, "season
   if (a.records.some((x) => x.status !== "failed" || x.amount > 0)) return TAKEN;
   const account = a.user.account?.discordId;
   const rates = { base: a.rates.base, per_miss: a.rates.perMiss };
-  const again = a.records.find((x) => x.status === "failed");
+  const failed = a.records.filter((x) => x.status === "failed");
+  // the one already holding this Discord account: moving another onto it would be refused by the unique key every time
+  const again = failed.find((x) => x.discord_user_id === account) ?? failed[0];
   if (again) {
+    // the rest are stale: retired first, so they hold no key. Nothing was sent for them, so stopping after this loses nothing.
+    for (const r of failed) {
+      if (r !== again && !(await a.db.update(a.leagueId, r.id, { status: "failed", amount: 0 }, { status: "superseded" })).ok) return NOT_SAVED;
+    }
     const done = await a.db.update(a.leagueId, again.id, { status: "failed", amount: 0 },
       { ...fields, ...rates, error: null, discord_user_id: account ?? again.discord_user_id, user_name: a.user.name, aliases: aliasesOf(a.user, again.aliases) });
     if (!done.ok) return done.taken ? TAKEN : NOT_SAVED;

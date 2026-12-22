@@ -96,6 +96,8 @@ const BROKEN = "Something went wrong. Try again shortly.";
 
 const reply = (status: number, body: Record<string, unknown>): PayoutReply => ({ status, body });
 const refuse = (status: number, error: string) => reply(status, { ok: false, error });
+/** A refusal that is one user's own: Pay all and Mark all go on past it (oneAtATime). */
+const skip = (error: string) => reply(409, { ok: false, result: "skipped", error });
 
 type Admin = { leagueId: string; userId: string };
 async function admin(slug: string, deps: PayoutDeps): Promise<Admin | PayoutReply> {
@@ -156,11 +158,11 @@ async function pay(slug: string, who: Admin, input: Record<string, unknown>, dep
   if (l.view.blocked) return refuse(503, l.view.blocked);
   const row = l.view.rows.find((r) => r.key === key);
   const user = l.users.find((u) => u.key === key);
-  if (!row || !user) return refuse(409, "That user isn't on the season's list any more. Reload.");
   if (!l.view.payable) return refuse(409, l.view.why);
-  if (!(kind === "pay" ? row.canPay : row.canPayDifference) || !user.account || !l.wallet) return refuse(409, statusText(row));
+  if (!row || !user) return skip("That user isn't on the season's list any more. Reload.");
+  if (!(kind === "pay" ? row.canPay : row.canPayDifference) || !user.account || !l.wallet) return skip(statusText(row));
   const amount = kind === "pay" ? row.payout : row.difference;
-  if (amount !== input.expect) return refuse(409, `The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
+  if (amount !== input.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
   const by = await deps.adminName(who.userId);
   const cfg = l.wallet, account = user.account;
   const out = await sendPayout({
@@ -181,10 +183,10 @@ async function mark(slug: string, who: Admin, input: Record<string, unknown>, de
   if (l.dbError) return refuse(503, l.dbError);
   const row = l.view.rows.find((r) => r.key === key);
   const user = l.users.find((u) => u.key === key);
-  if (!row || !user) return refuse(409, "That user isn't on the season's list any more. Reload.");
   if (!l.view.payable) return refuse(409, l.view.why);
-  if (!row.canMark) return refuse(409, statusText(row));
-  if (row.payout !== input.expect) return refuse(409, `The figure changed to ${row.payout.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
+  if (!row || !user) return skip("That user isn't on the season's list any more. Reload.");
+  if (!row.canMark) return skip(statusText(row));
+  if (row.payout !== input.expect) return skip(`The figure changed to ${row.payout.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
   const out = await markByHand({
     db: deps.db, leagueId: who.leagueId, season, user, records: recordsOf(user, l.records), amount: row.payout, rates: l.view.rates, by: await deps.adminName(who.userId), now: deps.now,
   });

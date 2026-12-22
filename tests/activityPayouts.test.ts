@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import { getPayouts, NOT_READY, postPayouts, type PayoutDeps, type PayoutView } from "../src/lib/activityPayouts/api";
 import { payoutDb } from "../src/lib/activityPayouts/db";
 import type { Sent } from "../src/lib/activityPayouts/pay";
-import { DEFAULT_RATES, parseRates, payoutFor, payUsers, ratesOf, seasonState, STUCK_MS, type Member, type Rates } from "../src/lib/activityPayouts/rules";
-import { seasonUsers, seasonYears, unwrappedWeeks, type ActivityState } from "../src/lib/discord/activity";
+import { DEFAULT_RATES, oneAtATime, parseRates, payoutFor, payUsers, ratesOf, seasonState, STUCK_MS, type Member, type Rates } from "../src/lib/activityPayouts/rules";
+import { keepSeason, seasonUsers, seasonYears, unwrappedWeeks, type ActivityState } from "../src/lib/discord/activity";
 import type { LeagueData } from "../src/lib/league/types";
 
 const LEAGUE = "league-a", SLUG = "tst";
@@ -20,20 +20,24 @@ function fakeClient(o: { missing?: boolean; broken?: boolean } = {}) {
   const rows: Row[] = [];
   let ids = 0;
   const failure = o.missing ? { code: "PGRST205", message: "no table" } : o.broken ? { code: "57014", message: "timeout" } : null;
+  const clashes = (row: Row, others: Row[]) => row.status !== "superseded" && others.some((r) => r !== row && r.status !== "superseded" && r.league_id === row.league_id && r.season === row.season
+    && (r.user_key === row.user_key || (row.discord_user_id != null && r.discord_user_id === row.discord_user_id)));
   const from = () => {
     const tests: ((r: Row) => boolean)[] = [];
     let change: Row | null = null, added: Row | null = null;
     const run = () => {
       if (failure) return { data: null, error: failure };
       if (added) {
-        const clash = rows.some((r) => r.league_id === added!.league_id && r.season === added!.season && (r.user_key === added!.user_key || r.discord_user_id === added!.discord_user_id));
-        if (clash) return { data: null, error: { code: "23505", message: "duplicate" } };
+        if (clashes(added, rows)) return { data: null, error: { code: "23505", message: "duplicate" } };
         const row = { id: `p${++ids}`, move_id: null, error: null, paid_at: null, paid_by: null, ...structuredClone(added) };
         rows.push(row);
         return { data: [structuredClone(row)], error: null };
       }
       const hit = rows.filter((r) => tests.every((t) => t(r)));
-      if (change) hit.forEach((r) => Object.assign(r, structuredClone(change!)));
+      if (change) {
+        if (hit.some((r) => clashes({ ...r, ...change }, rows.filter((x) => x !== r)))) return { data: null, error: { code: "23505", message: "duplicate" } };
+        hit.forEach((r) => Object.assign(r, structuredClone(change!)));
+      }
       return { data: structuredClone(hit), error: null };
     };
     // answers on a later turn, as the network would, so two requests really overlap
@@ -443,4 +447,102 @@ test("what goes to the trade log and UnbelievaBoat never names the paying admin"
   assert.deepEqual(w.calls.map((c) => c.reason), ["CFM Manager activity payout, 2027 season", "CFM Manager activity payout, 2027 season"]);
   assert.ok(!JSON.stringify(w.calls).includes("Commish"));
   assert.equal((await row("Alpha")).paidBy, "Commish", "the private record still has it");
+});
+
+// ---------- who is paid for a named user ----------
+
+/** BBB's games count for "Lee" whatever EA account runs it (the seed's teamNames). */
+const named = (users: string[], season = 2027) => {
+  const st = state(users.map((u) => ({ 2: [u, "P"] as [string, "P"] })), season);
+  st.seed = { seasons: [], gamesPerSeason: 17, rows: [], teamNames: { BBB: "Lee" } };
+  return st;
+};
+const newOwner = (over: Partial<LeagueData["season"]> = {}) => league(over, [team(1, "AAA", "Alpha"), team(2, "BBB", "Newcomer")]);
+const leeMembers = [member(1, "oldlee"), member(2, "newcomer")];
+
+test("a team handed over in the offseason: the season is paid to who played it, not to who has the team now", async () => {
+  const { row, pay, w } = world({ st: named(["OldLee", "OldLee"]), d: newOwner(), members: leeMembers });
+  assert.equal((await row("Lee")).discordName, "disc1");
+  assert.equal((await pay("name:lee", 100_000)).status, 200);
+  assert.deepEqual(w.calls.map((c) => c.discordId), ["discord-1"]);
+});
+
+test("an earlier season never takes today's team owner: unknown is not linked, and can only be marked by hand", async () => {
+  const st = named(["Newcomer"], 2028);
+  st.history = { "2027": { "name:lee": [10, 1] } };
+  const { row, pay, mark, w } = world({ st, d: newOwner({ year: 2028, stage: 1 }), members: leeMembers });
+  const lee = await row("Lee", 2027);
+  assert.deepEqual([lee.status, lee.whoUnknown, lee.discordName, lee.canPay, lee.canMark], ["unlinked", true, null, false, true]);
+  assert.equal((await pay("name:lee", 85_000, "pay", 2027)).status, 409);
+  assert.equal(w.calls.length, 0);
+  assert.equal((await mark("name:lee", 85_000, 2027)).status, 200);
+});
+
+test("the rollover records who played as a named user, and that is who an earlier season pays", async () => {
+  const st = named(["OldLee", "OldLee"]);
+  assert.equal(keepSeason(st, newOwner({ year: 2028, stage: 0 })), true);
+  assert.deepEqual(st.historyTags?.["2027"], { "name:lee": ["oldlee"] });
+  assert.deepEqual(st.historyTeams?.["2027"], { "name:lee": ["BBB"] });
+  Object.assign(st, { season: 2028, games: {}, wrapped: [] });
+  const { row } = world({ st, d: newOwner({ year: 2028, stage: 0 }), members: leeMembers });
+  assert.equal((await row("Lee", 2027)).discordName, "disc1");
+});
+
+test("two accounts behind one team name can't be told apart; a user change's own account can", () => {
+  assert.deepEqual(seasonUsers(named(["OldLee", "Newcomer"]), newOwner(), 2027)[0].tags, []);
+  const st = state([{ 2: ["NewAcct", "P"] }]);
+  st.admin = { names: { newacct: "Sam" }, changes: [{ team: "BBB", year: 2027, week: 0, name: "Sam", before: "OldAcct", ea: "NewAcct", at: "a", by: "x" }] };
+  assert.deepEqual(seasonUsers(st, newOwner(), 2027)[0].tags, ["newacct"]);
+  // EA never showed the new user: the old user's account isn't taken for him
+  st.admin = { changes: [{ team: "BBB", year: 2027, week: 0, name: "Sam", before: "OldAcct", ea: null, at: "a", by: "x" }] };
+  st.games["100"].by["2"].u = "OldAcct";
+  const sam = seasonUsers(st, newOwner(), 2027)[0];
+  assert.deepEqual([sam.key, sam.tags], ["name:sam", []]);
+});
+
+// ---------- pay all ----------
+
+test("pay all goes on past a user's own refusal and stops on what would stop everyone", async () => {
+  const st = state([{ 1: ["Alpha", "P"], 2: ["Bravo", "M"], 3: ["Cara", "P"] }]);
+  const d = league({}, [team(1, "AAA", "Alpha"), team(2, "BBB", "Bravo"), team(3, "CCC", "Cara")]);
+  const members = [member(1, "alpha"), member(2, "bravo"), member(3, "cara")];
+  const { view, pay, w } = world({ st, d, members });
+  const due = (await view()).rows.filter((r) => r.canPay);
+  // after the list was loaded: another admin paid Alpha, and Bravo's miss was fixed
+  await pay("alpha", 100_000);
+  w.st.games["100"].by["2"].s = "P";
+  const results: (string | undefined)[] = [];
+  const one = async (r: (typeof due)[number]) => {
+    const a = await pay(r.key, r.payout);
+    results.push(a.body.result as string);
+    return a.body as { result?: string };
+  };
+  assert.equal(await oneAtATime(due, one), 0);
+  assert.deepEqual(results, ["skipped", "skipped", "paid"]);
+  assert.deepEqual(w.calls.map((c) => c.discordId), ["discord-1", "discord-3"]);
+  w.admin = false;
+  results.length = 0;
+  assert.equal(await oneAtATime(due, one), 2);
+  assert.deepEqual(results, [undefined]);
+});
+
+test("every refusal of one user's own payment says so", async () => {
+  const { pay, w } = world({ members: [member(1, "alpha"), member(2, "bravo", false)] });
+  for (const r of [await pay("nobody", 1), await pay("bravo", 100_000), await pay("alpha", 1)]) assert.equal(r.body.result, "skipped");
+  assert.equal(w.calls.length, 0);
+});
+
+// ---------- two failed rows ----------
+
+test("with two failed rows the one holding the current Discord account is retried and the other retired", async () => {
+  const { pay, row, w } = world();
+  const failed = (id: string, key: string, discord: string) => ({ id, league_id: LEAGUE, season: 2027, user_key: key, user_name: "Alpha", aliases: ["alpha"], discord_user_id: discord, status: "failed", source: "ub",
+    amount: 0, misses: 0, pending_amount: null, pending_misses: null, base: 100_000, per_miss: 15_000, claim: null, claimed_at: null, move_id: null, error: "Not sent", paid_at: null, paid_by: null });
+  w.rows.push(failed("p1", "alpha", "discord-9"), failed("p2", "name:al", "discord-1"));
+  const both = await Promise.all([pay("alpha", 55_000), pay("alpha", 55_000)]);
+  assert.deepEqual(both.map((x) => x.status).sort(), [200, 409]);
+  assert.deepEqual(w.rows.map((r) => [r.id, r.status, r.discord_user_id]), [["p1", "superseded", "discord-9"], ["p2", "paid", "discord-1"]]);
+  assert.equal(w.calls.length, 1);
+  const alpha = await row("Alpha");
+  assert.deepEqual([alpha.status, alpha.paid], ["paid", 55_000]);
 });

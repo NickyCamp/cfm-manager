@@ -23,7 +23,7 @@ create table if not exists public.activity_payouts (
   user_name text not null,
   aliases text[] not null default '{}',
   discord_user_id text,
-  status text not null check (status in ('paying', 'paid', 'failed')),
+  status text not null check (status in ('paying', 'paid', 'failed', 'superseded')),
   source text not null default 'ub' check (source in ('ub', 'manual')),
   amount bigint not null default 0 check (amount >= 0),
   misses integer not null default 0,
@@ -37,11 +37,13 @@ create table if not exists public.activity_payouts (
   error text,
   created_at timestamptz not null default now(),
   paid_at timestamptz,
-  paid_by text,
-  unique (league_id, season, user_key),
-  -- one payout per Discord account per season, whatever name the activity list has the user under
-  unique (league_id, season, discord_user_id)
+  paid_by text
 );
+
+-- one payout per user, and per Discord account whatever name the activity list has the user under, each season.
+-- 'superseded' (a second failed row, retired when the other was retried) holds neither.
+create unique index if not exists activity_payouts_user on public.activity_payouts (league_id, season, user_key) where status <> 'superseded';
+create unique index if not exists activity_payouts_discord on public.activity_payouts (league_id, season, discord_user_id) where status <> 'superseded';
 
 -- no policies: only the service role reads or writes these (and nothing deletes them)
 alter table public.activity_payouts enable row level security;

@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PayoutView } from "@/lib/activityPayouts/api";
-import type { PayoutRow } from "@/lib/activityPayouts/rules";
+import { oneAtATime, type PayoutRow } from "@/lib/activityPayouts/rules";
 
 type Answer = { ok?: boolean; result?: string; text?: string; error?: string };
 type Line = { ok: boolean; text: string };
@@ -17,7 +17,7 @@ function statusText(r: PayoutRow) {
     case "projected": return "Projected";
     case "unpaid": return "Unpaid";
     case "nothing": return "Nothing to pay";
-    case "unlinked": return "Not linked to Discord";
+    case "unlinked": return r.whoUnknown ? "Not linked (check who held the team)" : "Not linked to Discord";
     case "failed": return "Failed";
     case "unknown": return "Unknown";
     case "paying": return r.stuck ? "Stuck: check UnbelievaBoat before retrying" : "Paying";
@@ -83,16 +83,12 @@ export function ActivityPayouts({ slug }: { slug: string }) {
   const dueTotal = due.reduce((s, r) => s + r.payout, 0);
 
   const payAll = () => {
-    if (!confirm(`Send ${n0(dueTotal)} Tickets to ${due.length} user${due.length === 1 ? "" : "s"} for ${view?.season}?`)) return;
+    // who gets what, by the Discord account it goes to
+    const list = due.map((r) => `${r.name} (Discord: ${r.discordName || "name unknown"}): ${n0(r.payout)}`).join("\n");
+    if (!confirm(`Send ${n0(dueTotal)} Tickets to ${due.length} user${due.length === 1 ? "" : "s"} for ${view?.season}?\n\n${list}`)) return;
     void run(async () => {
-      for (const [i, r] of due.entries()) {
-        const a = await payOne(r, "pay");
-        // a refusal is that user's own; no clear answer, or anything else wrong, would hit the rest too
-        if (!a.ok && a.result !== "failed" && a.result !== "taken") {
-          if (i < due.length - 1) setLog((l) => [...l, { ok: false, text: `Stopped there: ${due.length - i - 1} not tried.` }]);
-          break;
-        }
-      }
+      const left = await oneAtATime(due, (r) => payOne(r, "pay"));
+      if (left) setLog((l) => [...l, { ok: false, text: `Stopped there: ${left} not tried.` }]);
     });
   };
 
@@ -106,13 +102,8 @@ export function ActivityPayouts({ slug }: { slug: string }) {
   const markAll = () => {
     if (!confirm(`Record all ${unmarked.length} unpaid payout${unmarked.length === 1 ? "" : "s"} for ${view?.season} (${n0(unmarkedTotal)} Tickets) as already paid outside the site? No Tickets are sent, and this can't be undone here.`)) return;
     void run(async () => {
-      for (const [i, r] of unmarked.entries()) {
-        const a = await markOne(r);
-        if (!a.ok && a.result !== "taken") {
-          if (i < unmarked.length - 1) setLog((l) => [...l, { ok: false, text: `Stopped there: ${unmarked.length - i - 1} not marked.` }]);
-          break;
-        }
-      }
+      const left = await oneAtATime(unmarked, markOne);
+      if (left) setLog((l) => [...l, { ok: false, text: `Stopped there: ${left} not marked.` }]);
     });
   };
 

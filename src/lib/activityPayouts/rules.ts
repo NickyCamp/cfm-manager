@@ -64,7 +64,7 @@ export function payUsers(users: SeasonUser[], members: Member[]): PayUser[] {
     }
     const p: PayUser = {
       key: u.key, keys: [u.key], tags: [...u.tags], name: u.name, teams: [...u.teams], played: u.played, misses: u.missed, account,
-      unlinked: account ? "" : ids.size > 1 ? "Two Discord accounts match this gamertag." : "No site account with this gamertag has linked Discord (/connect).",
+      unlinked: account ? "" : !u.tags.length ? "The tracker can't tell which account this was that season." : ids.size > 1 ? "Two Discord accounts match this gamertag." : "No site account with this gamertag has linked Discord (/connect).",
     };
     if (account) byDiscord.set(account.discordId, p);
     out.push(p);
@@ -72,10 +72,24 @@ export function payUsers(users: SeasonUser[], members: Member[]): PayUser[] {
   return out;
 }
 
+/** What can happen to one user's payment alone, so Pay all and Mark all go on to the next. Anything else (signed out, the database
+ *  not ready, no answer from the server or from UnbelievaBoat) would hit everyone. */
+const ONE_USERS = new Set(["paid", "failed", "taken", "skipped"]);
+
+/** Pay all and Mark all: one user at a time. Returns how many weren't tried. */
+export async function oneAtATime<T>(items: T[], one: (item: T) => Promise<{ result?: string }>): Promise<number> {
+  for (const [i, item] of items.entries()) {
+    const { result } = await one(item);
+    if (!result || !ONE_USERS.has(result)) return items.length - i - 1;
+  }
+  return 0;
+}
+
 /** A row of activity_payouts (migration 0028). */
 export type PayoutRecord = {
   id: string; user_key: string; user_name: string; aliases: string[]; discord_user_id: string | null;
-  status: "paying" | "paid" | "failed";
+  /** "superseded": a second failed row for the same user, retired when the other was retried (never listed). */
+  status: "paying" | "paid" | "failed" | "superseded";
   /** "manual": an admin recorded it as paid outside the site. */
   source: "ub" | "manual";
   amount: number; misses: number; pending_amount: number | null; pending_misses: number | null; base: number; per_miss: number;
@@ -95,6 +109,8 @@ export type PayoutRow = {
   payout: number;
   status: RowStatus;
   discordName: string | null;
+  /** Not linked because which account held the team that season can't be told. */
+  whoUnknown: boolean;
   /** Tickets confirmed sent, or recorded as paid by hand. */
   paid: number; paidAt: string | null; paidBy: string | null; byHand: boolean;
   /** payout - paid on a paid row (positive: still owed; negative: paid too much). */
@@ -139,7 +155,7 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     ];
     return {
       key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, payout, status,
-      discordName: u?.account?.discordName ?? null,
+      discordName: u?.account?.discordName ?? null, whoUnknown: status === "unlinked" && !u!.tags.length,
       paid, paidAt: first?.paid_at ?? null, paidBy: first?.paid_by ?? null, byHand: first?.source === "manual", difference,
       recordId: paying?.id ?? null, pending: paying?.pending_amount ?? null, stuck: Boolean(paying && isStuck(paying, o.now)),
       note: notes.filter(Boolean).join(" "),

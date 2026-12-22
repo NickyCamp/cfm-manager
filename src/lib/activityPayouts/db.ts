@@ -36,6 +36,7 @@ export function payoutDb(client: () => SupabaseClient = supabaseAdmin): PayoutDb
           return { ok: false, missing: noTable(error) };
         }
         for (const r of (data || []) as unknown as PayoutRecord[]) {
+          if (r.status === "superseded") continue; // a retired failed row: nothing was sent for it
           rows.push({ ...r, aliases: r.aliases || [], amount: Number(r.amount), base: Number(r.base), per_miss: Number(r.per_miss), pending_amount: num(r.pending_amount), move_id: num(r.move_id) });
         }
         if ((data || []).length < 1000) return { ok: true, rows };
