@@ -10,6 +10,9 @@
 --   aliases                         the activity names and EA accounts the user had, so a rename can't make them look unpaid
 --   move_id                         the market_ticket_moves row of the last UnbelievaBoat call
 --
+--   source                          'ub': sent by the site through UnbelievaBoat. 'manual': an admin recorded it as paid outside the site
+--                                   (no Tickets sent; discord_user_id is empty when the user had no linked account)
+--
 -- Read and written by the site's service role only. Needs 0001 (leagues). Run once in the Supabase SQL editor. Safe to re-run.
 
 create table if not exists public.activity_payouts (
@@ -19,8 +22,9 @@ create table if not exists public.activity_payouts (
   user_key text not null,
   user_name text not null,
   aliases text[] not null default '{}',
-  discord_user_id text not null,
+  discord_user_id text,
   status text not null check (status in ('paying', 'paid', 'failed')),
+  source text not null default 'ub' check (source in ('ub', 'manual')),
   amount bigint not null default 0 check (amount >= 0),
   misses integer not null default 0,
   pending_amount bigint,

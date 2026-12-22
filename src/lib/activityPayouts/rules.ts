@@ -74,8 +74,10 @@ export function payUsers(users: SeasonUser[], members: Member[]): PayUser[] {
 
 /** A row of activity_payouts (migration 0028). */
 export type PayoutRecord = {
-  id: string; user_key: string; user_name: string; aliases: string[]; discord_user_id: string;
+  id: string; user_key: string; user_name: string; aliases: string[]; discord_user_id: string | null;
   status: "paying" | "paid" | "failed";
+  /** "manual": an admin recorded it as paid outside the site. */
+  source: "ub" | "manual";
   amount: number; misses: number; pending_amount: number | null; pending_misses: number | null; base: number; per_miss: number;
   claim: string | null; claimed_at: string | null; move_id: number | null; error: string | null; paid_at: string | null; paid_by: string | null;
 };
@@ -93,20 +95,22 @@ export type PayoutRow = {
   payout: number;
   status: RowStatus;
   discordName: string | null;
-  /** Tickets confirmed sent. */
-  paid: number; paidAt: string | null; paidBy: string | null;
+  /** Tickets confirmed sent, or recorded as paid by hand. */
+  paid: number; paidAt: string | null; paidBy: string | null; byHand: boolean;
   /** payout - paid on a paid row (positive: still owed; negative: paid too much). */
   difference: number;
   /** The record an admin marks when `stuck`. */
   recordId: string | null; pending: number | null; stuck: boolean;
   note: string;
   canPay: boolean; canPayDifference: boolean;
+  /** Can be recorded as paid outside the site (no Tickets sent; needs no Discord link). */
+  canMark: boolean;
 };
 
 /** The records that belong to a user: by Discord account, or by any activity name or EA account they share. */
 export function recordsOf(u: PayUser, records: PayoutRecord[]): PayoutRecord[] {
   const mine = new Set([...u.keys, ...u.tags]);
-  return records.filter((r) => r.discord_user_id === u.account?.discordId || mine.has(r.user_key) || r.aliases.some((a) => mine.has(a)));
+  return records.filter((r) => (u.account && r.discord_user_id === u.account.discordId) || mine.has(r.user_key) || r.aliases.some((a) => mine.has(a)));
 }
 
 export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null; rates: Rates; payable: boolean; now: number }): PayoutRow[] {
@@ -124,23 +128,24 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     const status: RowStatus = !o.records ? "unknown" : paying ? "paying" : paid ? "paid" : !o.payable ? "projected"
       : !u?.account ? "unlinked" : payout === 0 ? "nothing" : failed ? "failed" : "unpaid";
     const difference = status === "paid" ? payout - paid : 0;
-    const sameAccount = Boolean(first && u?.account?.discordId === first.discord_user_id);
+    const sameAccount = Boolean(first && u?.account && u.account.discordId === first.discord_user_id);
     const notes = [
       !u ? "Not on this season's activity list any more." : "",
       u && u.keys.length > 1 ? `Counts ${u.keys.length} activity names as one user.` : "",
       u && records[0] && !u.keys.includes(records[0].user_key) ? `Paid under the name ${records[0].user_name}.` : "",
       status === "unlinked" ? u!.unlinked : "",
       paying?.error || (status === "failed" ? failed?.error : status === "paid" ? first?.error : "") || "",
-      difference > 0 && !sameAccount ? "The linked Discord account isn't the one that was paid: send any difference by hand." : "",
+      difference > 0 && !sameAccount ? (first.discord_user_id ? "The linked Discord account isn't the one that was paid: send any difference by hand." : "No Discord account was recorded with this payment: send any difference by hand.") : "",
     ];
     return {
       key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, payout, status,
       discordName: u?.account?.discordName ?? null,
-      paid, paidAt: first?.paid_at ?? null, paidBy: first?.paid_by ?? null, difference,
+      paid, paidAt: first?.paid_at ?? null, paidBy: first?.paid_by ?? null, byHand: first?.source === "manual", difference,
       recordId: paying?.id ?? null, pending: paying?.pending_amount ?? null, stuck: Boolean(paying && isStuck(paying, o.now)),
       note: notes.filter(Boolean).join(" "),
       canPay: o.payable && (status === "unpaid" || status === "failed"),
       canPayDifference: o.payable && difference > 0 && sameAccount,
+      canMark: o.payable && payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked"),
     };
   };
   const rows = o.users.map((u) => {

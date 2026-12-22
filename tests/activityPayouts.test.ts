@@ -1,5 +1,5 @@
-// Activity payouts (admin panel, Activity tab): the formula, the season totals per user, when a season can be paid, and that a payout is
-// sent once at most. The real database adapter runs against a small in-memory client with the table's unique keys; UnbelievaBoat is a fake.
+// Activity payouts (admin panel, Activity tab): the formula, the season totals per user, when a season can be paid, that a payout is
+// sent once at most, recording one paid by hand, and that the public reason never names the admin. The real database adapter runs against a small in-memory client with the table's unique keys; UnbelievaBoat is a fake.
 // No network, no database; every id and name is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -79,11 +79,11 @@ const season2027 = () => state([
 const member = (n: number, tag: string, linked = true): Member => ({ userId: `user-${n}`, tags: [tag], discordId: linked ? `discord-${n}` : null, discordName: linked ? `disc${n}` : "" });
 
 type Call = { userId: string; discordId: string; amount: number; season: number; reason: string };
-function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[]; missing?: boolean; broken?: boolean; settings?: Record<string, unknown> } = {}) {
+function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[]; missing?: boolean; broken?: boolean; noWallet?: boolean; settings?: Record<string, unknown> } = {}) {
   const db = fakeClient(o);
   const w = {
     st: o.st ?? season2027(), d: o.d ?? league(), settings: o.settings ?? {}, rows: db.rows, calls: [] as Call[], admin: true,
-    time: new Date("2027-03-01T12:00:00.000Z"),
+    time: new Date("2027-03-01T12:00:00.000Z"), noWallet: Boolean(o.noWallet),
     answer: (async () => ({ ok: true, id: 7 })) as () => Promise<Sent>,
   };
   const deps: PayoutDeps = {
@@ -93,7 +93,7 @@ function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[]; miss
     league: async () => ({ st: w.st, d: w.d, settings: w.settings }),
     members: async () => o.members ?? [member(1, "alpha"), member(2, "bravo")],
     db: payoutDb(db.client),
-    wallet: async () => ({ guildId: "guild", field: "cash" }),
+    wallet: async () => (w.noWallet ? null : { guildId: "guild", field: "cash" }),
     send: async (a) => {
       assert.equal(w.rows.find((r) => r.discord_user_id === a.discordId)?.status, "paying", "the row is claimed before UnbelievaBoat is called");
       w.calls.push(a);
@@ -109,7 +109,8 @@ function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[]; miss
   };
   const row = async (name: string, season?: number) => (await view(season)).rows.find((r) => r.name === name)!;
   const pay = async (key: string, expect: number, kind: "pay" | "difference" = "pay", season = 2027) => postPayouts(SLUG, { op: "pay", season, key, kind, expect }, deps);
-  return { w, deps, view, row, pay };
+  const mark = async (key: string, expect: number, season = 2027) => postPayouts(SLUG, { op: "mark", season, key, expect }, deps);
+  return { w, deps, view, row, pay, mark };
 }
 
 // ---------- the formula ----------
@@ -255,7 +256,7 @@ test("no clear answer leaves it on 'paying': no second send until an admin marks
 
 test("a payment still in flight can't be marked; an old claim with no answer can, and marked failed it can be sent again", async () => {
   const { row, deps, pay, w } = world();
-  w.rows.push({ id: "p9", league_id: LEAGUE, season: 2027, user_key: "alpha", user_name: "Alpha", aliases: ["alpha"], discord_user_id: "discord-1", status: "paying", amount: 0, misses: 0,
+  w.rows.push({ id: "p9", league_id: LEAGUE, season: 2027, user_key: "alpha", user_name: "Alpha", aliases: ["alpha"], discord_user_id: "discord-1", status: "paying", source: "ub", amount: 0, misses: 0,
     pending_amount: 55_000, pending_misses: 3, base: 100_000, per_miss: 15_000, claim: "t1", claimed_at: w.time.toISOString(), move_id: null, error: null, paid_at: null, paid_by: null });
   const fresh = await row("Alpha");
   assert.deepEqual([fresh.status, fresh.stuck], ["paying", false]);
@@ -362,4 +363,84 @@ test("records that can't be read are never shown as unpaid", async () => {
   assert.ok((await view()).rows.every((r) => r.status === "unknown" && !r.canPay));
   assert.equal((await pay("alpha", 55_000)).status, 503);
   assert.equal(w.calls.length, 0);
+});
+
+// ---------- paid by hand ----------
+
+test("marking paid by hand records the computed payout, sends nothing, and can't then be paid", async () => {
+  const { mark, pay, row, w } = world({ noWallet: true });
+  const before = await row("Alpha");
+  assert.deepEqual([before.canPay, before.canMark], [false, true], "no Tickets set up is no reason not to record it");
+  const r = await mark("alpha", 55_000);
+  assert.deepEqual([r.status, r.body.ok], [200, true]);
+  assert.deepEqual(w.rows.map((x) => [x.status, x.source, x.amount, x.misses, x.paid_by, x.discord_user_id, x.move_id]), [["paid", "manual", 55_000, 3, "Commish", "discord-1", null]]);
+  const after = await row("Alpha");
+  assert.deepEqual([after.status, after.byHand, after.paid, after.paidBy, after.canMark, after.canPay], ["paid", true, 55_000, "Commish", false, false]);
+  assert.equal((await mark("alpha", 55_000)).status, 409);
+  w.noWallet = false;
+  assert.equal((await pay("alpha", 55_000)).status, 409);
+  assert.equal(w.calls.length, 0);
+});
+
+test("a Pay and a mark at the same moment: only one happens", async () => {
+  for (const markFirst of [true, false]) {
+    const { mark, pay, w } = world();
+    const both = await Promise.all(markFirst ? [mark("alpha", 55_000), pay("alpha", 55_000)] : [pay("alpha", 55_000), mark("alpha", 55_000)]);
+    assert.deepEqual(both.map((x) => x.status).sort(), [200, 409]);
+    assert.equal(w.rows.length, 1);
+    assert.equal(w.calls.length, w.rows[0].source === "ub" ? 1 : 0);
+  }
+});
+
+test("a failed payment can be marked by hand; a waiting one, a projected season and a missing table can't", async () => {
+  const failed = world();
+  failed.w.answer = async () => ({ ok: false, id: 5, error: "UnbelievaBoat 404: Unknown user" });
+  await failed.pay("alpha", 55_000);
+  const raced = await Promise.all([failed.mark("alpha", 55_000), failed.pay("alpha", 55_000)]);
+  assert.deepEqual(raced.map((x) => x.status).sort(), [200, 409]);
+  assert.equal(failed.w.rows.length, 1);
+
+  const waiting = world();
+  waiting.w.answer = async () => ({ ok: false, id: 5, error: "fetch failed" });
+  await waiting.pay("alpha", 55_000);
+  assert.equal((await waiting.row("Alpha")).canMark, false);
+  assert.equal((await waiting.mark("alpha", 55_000)).status, 409);
+
+  const projected = world({ d: league({ stage: 1, week: 5 }) });
+  assert.equal((await projected.mark("alpha", 55_000)).status, 409);
+  assert.equal(projected.w.rows.length, 0);
+
+  const missing = world({ missing: true });
+  assert.equal((await missing.row("Alpha")).canMark, false);
+  assert.equal((await missing.mark("alpha", 55_000)).status, 503);
+
+  const stranger = world();
+  stranger.w.admin = false;
+  assert.equal((await stranger.mark("alpha", 55_000)).status, 403);
+  assert.equal(stranger.w.rows.length, 0);
+});
+
+test("a user with no Discord link can be marked, and stays paid once linked", async () => {
+  const members = [member(1, "alpha"), member(2, "bravo", false)];
+  const { mark, pay, row, w } = world({ members });
+  assert.deepEqual([(await row("Bravo")).status, (await row("Bravo")).canMark], ["unlinked", true]);
+  assert.equal((await mark("bravo", 100_000)).status, 200);
+  assert.equal(w.rows[0].discord_user_id, null);
+  members[1] = member(2, "bravo");
+  const linked = await row("Bravo");
+  assert.deepEqual([linked.status, linked.byHand, linked.canPay], ["paid", true, false]);
+  assert.equal((await pay("bravo", 100_000)).status, 409);
+  assert.equal(w.calls.length, 0);
+});
+
+// ---------- the public log ----------
+
+test("what goes to the trade log and UnbelievaBoat never names the paying admin", async () => {
+  const { pay, row, w } = world();
+  await pay("alpha", 55_000);
+  w.st.games["100"].by["1"].s = "P";
+  await pay("alpha", 15_000, "difference");
+  assert.deepEqual(w.calls.map((c) => c.reason), ["CFM Manager activity payout, 2027 season", "CFM Manager activity payout, 2027 season"]);
+  assert.ok(!JSON.stringify(w.calls).includes("Commish"));
+  assert.equal((await row("Alpha")).paidBy, "Commish", "the private record still has it");
 });

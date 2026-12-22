@@ -5,9 +5,9 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import type { PayoutRecord } from "./rules";
 
 const TABLE = "activity_payouts";
-const COLUMNS = "id, user_key, user_name, aliases, discord_user_id, status, amount, misses, pending_amount, pending_misses, base, per_miss, claim, claimed_at, move_id, error, paid_at, paid_by";
+const COLUMNS = "id, user_key, user_name, aliases, discord_user_id, status, source, amount, misses, pending_amount, pending_misses, base, per_miss, claim, claimed_at, move_id, error, paid_at, paid_by";
 
-export type NewPayout = Omit<PayoutRecord, "id" | "paid_at" | "paid_by" | "move_id" | "error"> & { season: number };
+export type NewPayout = Omit<PayoutRecord, "id" | "paid_at" | "paid_by" | "move_id" | "error"> & { season: number; paid_at?: string; paid_by?: string };
 /** A change applies only while the row still looks like this. */
 export type Match = { status: PayoutRecord["status"]; amount?: number; claim?: string | null };
 

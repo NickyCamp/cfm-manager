@@ -1,5 +1,5 @@
 // The admin panel's Activity tab (app/api/leagues/[slug]/admin/activity-payouts): the season's activity and payout per user, paying it,
-// marking a stuck payment, and the two amounts. The commissioner only. Every payment is worked out again here from the activity and the
+// recording one paid outside the site, marking a stuck payment, and the two amounts. The commissioner only. Every payment is worked out again here from the activity and the
 // payout records; the page only says which user, and the figure it showed. What this needs from outside is passed in, for the tests.
 // Nothing here writes the activity tracker's state: a failure costs this tab only.
 import { forgetLeagueData, getLeagueData } from "@/lib/league/load";
@@ -11,7 +11,7 @@ import { bookKey, discordOfUser, moveTickets, storeWalletConfig, type TicketsCon
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { payoutDb, type PayoutDb } from "./db";
-import { resolvePayout, sendPayout, type Sent } from "./pay";
+import { markByHand, resolvePayout, sendPayout, type Sent } from "./pay";
 import { parseRates, payoutRows, payUsers, ratesOf, recordsOf, seasonState, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates } from "./rules";
 
 export type PayoutView = {
@@ -105,13 +105,14 @@ async function admin(slug: string, deps: PayoutDeps): Promise<Admin | PayoutRepl
   return { leagueId: v.leagueId, userId: v.userId };
 }
 
-type Loaded = { view: PayoutView; users: PayUser[]; records: PayoutRecord[]; wallet: TicketsConfig | null };
+/** dbError: why the payout records can't be used ("" when they can). */
+type Loaded = { view: PayoutView; users: PayUser[]; records: PayoutRecord[]; wallet: TicketsConfig | null; dbError: string };
 async function load(slug: string, leagueId: string, asked: number | null, deps: PayoutDeps): Promise<Loaded> {
   const { st, d, settings } = await deps.league(slug);
   const rates = ratesOf(settings);
   if (!st || !d) {
     const view = { setup: false, season: d?.season.year ?? 0, seasons: [], rates, payable: false, why: "", blocked: "", rows: [] };
-    return { view, users: [], records: [], wallet: null };
+    return { view, users: [], records: [], wallet: null, dbError: "" };
   }
   const seasons = seasonYears(st, d);
   const season = asked != null && seasons.includes(asked) ? asked : d.season.year;
@@ -119,12 +120,14 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const [members, stored, wallet] = await Promise.all([deps.members(leagueId), deps.db.list(leagueId, season), deps.wallet(slug).catch(() => null)]);
   const users = payUsers(activity, members);
   const state = seasonState({ season, now: d.season, activitySeason: st.season, unwrapped: unwrappedWeeks(st, d).length });
-  const blocked = !stored.ok ? (stored.missing ? NOT_READY : UNREAD) : !wallet ? NO_WALLET : "";
+  const dbError = stored.ok ? "" : stored.missing ? NOT_READY : UNREAD;
+  const blocked = dbError || (wallet ? "" : NO_WALLET);
   // no table yet means nothing was ever paid; a failed read means nobody knows
   const records = stored.ok ? stored.rows : stored.missing ? [] : null;
   const rows = payoutRows({ users, records, rates, payable: state.payable, now: deps.now().getTime() })
-    .map((r) => (blocked ? { ...r, canPay: false, canPayDifference: false } : r));
-  return { view: { setup: true, season, seasons, rates, payable: state.payable, why: state.why, blocked, rows }, users, records: records || [], wallet };
+    // recording a payment made by hand needs the table, not Tickets
+    .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canMark: r.canMark && !dbError }));
+  return { view: { setup: true, season, seasons, rates, payable: state.payable, why: state.why, blocked, rows }, users, records: records || [], wallet, dbError };
 }
 
 const seasonOf = (x: unknown) => { const n = Number(x); return x != null && x !== "" && Number.isInteger(n) ? n : null; };
@@ -163,18 +166,39 @@ async function pay(slug: string, who: Admin, input: Record<string, unknown>, dep
   const out = await sendPayout({
     db: deps.db, leagueId: who.leagueId, season, user, records: recordsOf(user, l.records), kind, amount, rates: l.view.rates, by,
     token: crypto.randomUUID(), now: deps.now,
-    send: () => deps.send({ cfg, leagueId: who.leagueId, season, userId: account.userId, discordId: account.discordId, amount, reason: `CFM Manager activity payout, ${season} season · paid by ${by}` }),
+    // the reason shows in the public trade log and in UnbelievaBoat: it never names the admin (activity_payouts keeps that)
+    send: () => deps.send({ cfg, leagueId: who.leagueId, season, userId: account.userId, discordId: account.discordId, amount, reason: `CFM Manager activity payout, ${season} season` }),
   });
   const status = out.result === "taken" ? 409 : out.result === "error" ? 503 : 200;
   return reply(status, { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: out.text } : { error: out.text }) });
 }
 
-/** POST { op: "pay", season, key, kind, expect } | { op: "resolve", season, id, as } | { op: "rates", base, perMiss }. */
+async function mark(slug: string, who: Admin, input: Record<string, unknown>, deps: PayoutDeps): Promise<PayoutReply> {
+  const season = seasonOf(input.season), key = String(input.key || "");
+  if (season == null || !key || typeof input.expect !== "number") return refuse(400, "That request wasn't understood.");
+  const l = await load(slug, who.leagueId, season, deps);
+  if (l.view.season !== season) return refuse(400, "There's no activity for that season.");
+  if (l.dbError) return refuse(503, l.dbError);
+  const row = l.view.rows.find((r) => r.key === key);
+  const user = l.users.find((u) => u.key === key);
+  if (!row || !user) return refuse(409, "That user isn't on the season's list any more. Reload.");
+  if (!l.view.payable) return refuse(409, l.view.why);
+  if (!row.canMark) return refuse(409, statusText(row));
+  if (row.payout !== input.expect) return refuse(409, `The figure changed to ${row.payout.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
+  const out = await markByHand({
+    db: deps.db, leagueId: who.leagueId, season, user, records: recordsOf(user, l.records), amount: row.payout, rates: l.view.rates, by: await deps.adminName(who.userId), now: deps.now,
+  });
+  const status = out.result === "taken" ? 409 : out.result === "error" ? 503 : 200;
+  return reply(status, { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: out.text } : { error: out.text }) });
+}
+
+/** POST { op: "pay", season, key, kind, expect } | { op: "mark", season, key, expect } | { op: "resolve", season, id, as } | { op: "rates", base, perMiss }. */
 export async function postPayouts(slug: string, input: Record<string, unknown> | null, deps: PayoutDeps = realDeps): Promise<PayoutReply> {
   try {
     const who = await admin(slug, deps);
     if ("status" in who) return who;
     if (input?.op === "pay") return await pay(slug, who, input, deps);
+    if (input?.op === "mark") return await mark(slug, who, input, deps);
     if (input?.op === "rates") {
       const rates = parseRates(input.base, input.perMiss);
       if (!rates) return refuse(400, "Both amounts must be whole numbers from 0 to 10,000,000.");

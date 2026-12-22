@@ -1,5 +1,5 @@
 "use client";
-// The admin panel's Activity tab: each user's season activity and payout, the Pay buttons and the two amounts.
+// The admin panel's Activity tab: each user's season activity and payout, the Pay and "paid by hand" buttons and the two amounts.
 // Reads and writes /api/leagues/<slug>/admin/activity-payouts (src/lib/activityPayouts).
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -21,7 +21,9 @@ function statusText(r: PayoutRow) {
     case "failed": return "Failed";
     case "unknown": return "Unknown";
     case "paying": return r.stuck ? "Stuck: check UnbelievaBoat before retrying" : "Paying";
-    case "paid": return `Paid${r.paidAt ? ` ${when(r.paidAt)}` : ""}${r.paidBy ? ` by ${r.paidBy}` : ""}`;
+    case "paid": return r.byHand
+      ? `Paid by hand${r.paidAt ? ` · recorded ${when(r.paidAt)}` : ""}${r.paidBy ? ` by ${r.paidBy}` : ""}`
+      : `Paid${r.paidAt ? ` ${when(r.paidAt)}` : ""}${r.paidBy ? ` by ${r.paidBy}` : ""}`;
   }
 }
 
@@ -61,6 +63,12 @@ export function ActivityPayouts({ slug }: { slug: string }) {
     return a;
   };
 
+  const markOne = async (r: PayoutRow) => {
+    const a = await post({ op: "mark", season: view?.season, key: r.key, expect: r.payout });
+    setLog((l) => [...l, { ok: Boolean(a.ok), text: `${r.name}: ${a.text || a.error || "That didn't work."}` }]);
+    return a;
+  };
+
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true); setLog([]);
     try { await work(); await load(view?.season ?? season); } finally { setBusy(false); }
@@ -82,6 +90,26 @@ export function ActivityPayouts({ slug }: { slug: string }) {
         // a refusal is that user's own; no clear answer, or anything else wrong, would hit the rest too
         if (!a.ok && a.result !== "failed" && a.result !== "taken") {
           if (i < due.length - 1) setLog((l) => [...l, { ok: false, text: `Stopped there: ${due.length - i - 1} not tried.` }]);
+          break;
+        }
+      }
+    });
+  };
+
+  const confirmMark = (r: PayoutRow) => {
+    if (confirm(`Record ${n0(r.payout)} Tickets to ${r.name} for ${view?.season} as already paid outside the site? No Tickets are sent, and this can't be undone here.`)) void run(() => markOne(r));
+  };
+
+  const unmarked = view?.rows.filter((r) => r.canMark) ?? [];
+  const unmarkedTotal = unmarked.reduce((s, r) => s + r.payout, 0);
+
+  const markAll = () => {
+    if (!confirm(`Record all ${unmarked.length} unpaid payout${unmarked.length === 1 ? "" : "s"} for ${view?.season} (${n0(unmarkedTotal)} Tickets) as already paid outside the site? No Tickets are sent, and this can't be undone here.`)) return;
+    void run(async () => {
+      for (const [i, r] of unmarked.entries()) {
+        const a = await markOne(r);
+        if (!a.ok && a.result !== "taken") {
+          if (i < unmarked.length - 1) setLog((l) => [...l, { ok: false, text: `Stopped there: ${unmarked.length - i - 1} not marked.` }]);
           break;
         }
       }
@@ -159,6 +187,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                               <button type="button" className="btn ghost" disabled={busy} onClick={() => resolve(r, "failed")}>Mark failed</button>
                             </>
                           )) : r.status !== "paid" && <button type="button" className="btn ghost" disabled={busy || !r.canPay} onClick={() => confirmPay(r, "pay")}>Pay</button>}
+                        {r.canMark && <>{" "}<button type="button" className="btn ghost" disabled={busy} onClick={() => confirmMark(r)}>Mark paid by hand</button></>}
                       </td>
                     </tr>
                   ))}
@@ -177,6 +206,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
           ) : <p className="muted">No games counted for this season yet.</p>}
           <div className="admin-row">
             <button type="button" className="btn" disabled={busy || !due.length} onClick={payAll}>{busy ? "Working…" : `Pay all unpaid${due.length ? ` (${due.length} · ${n0(dueTotal)} Tickets)` : ""}`}</button>
+            <button type="button" className="btn ghost" disabled={busy || !unmarked.length} onClick={markAll}>Mark season paid by hand</button>
           </div>
           <div role="status">
             {log.map((l, i) => <p key={i} className={`mk-msg ${l.ok ? "ok" : "err"}`}>{l.text}</p>)}
