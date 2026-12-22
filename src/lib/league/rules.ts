@@ -230,7 +230,7 @@ export const DEFAULT_RULES: LeagueRules = {
   cuts: { on: false, offseason: { on: true, ovr: 85 }, season: { on: true, ovr: 80 }, late: { on: true }, lastWeek: 10, elite: true },
   trades: {
     on: false,
-    window: { on: true, lastWeek: 10 },
+    window: { on: false, lastWeek: 10 }, // an earlier deadline is a league's own choice; the NFL's is the game's
     seasonLimit: { on: true, max: 5 },
     firstRounders: { on: true, max: 3 },
     noFlip: { on: true },
@@ -274,8 +274,7 @@ const STANDARD: LeagueRules = {
     text: "",
   },
   cuts: { ...DEFAULT_RULES.cuts, on: true },
-  // no earlier trade deadline: the NFL's is the game's own, which it enforces itself
-  trades: { ...DEFAULT_RULES.trades, on: true, window: { on: false, lastWeek: 10 } },
+  trades: { ...DEFAULT_RULES.trades, on: true },
   signings: { ...DEFAULT_RULES.signings, on: true },
   names: { on: true },
   skillPoints: { ...DEFAULT_RULES.skillPoints, on: true },

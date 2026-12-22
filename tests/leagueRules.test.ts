@@ -134,8 +134,8 @@ test("Standard is the saved fixture's settings exactly, apart from its written s
   // the fixture's Week 10 trade window is the NFL's own deadline, which the game enforces: the templates don't add one
   const settings = (x: LeagueRules | typeof SAVED_DOC) => ({ ...x, preset: "", sections: [], trades: { ...x.trades, window: null } });
   assert.deepEqual(settings(RULE_PRESETS.standard), settings(SAVED_DOC));
-  assert.equal(RULE_PRESETS.standard.trades.window.on, false);
-  assert.equal(RULE_PRESETS.strict.trades.window.on, false);
+  // no template has an earlier deadline on: it is only an option
+  for (const r of [DEFAULT_RULES, ...Object.values(RULE_PRESETS)]) assert.equal(r.trades.window.on, false);
 });
 
 test("the templates: Blank has every check off, Strict all but an earlier trade deadline with tighter numbers", () => {
