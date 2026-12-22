@@ -1,7 +1,9 @@
 // The Store tab's changes to a catalog document, and where each of the parser's messages belongs (pure). The document's rules are in
 // lib/store/catalogDoc/parse.ts; nothing here decides what is allowed.
 import { OL_POSITIONS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
-import { orderedItems } from "@/lib/store/catalogDoc/lookup";
+import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
+import { isSiteKey, orderedItems, SITE_PREFIX } from "@/lib/store/catalogDoc/lookup";
+import { ITEM_KEY_MAX } from "@/lib/store/catalogDoc/parse";
 import type { Catalog, CatalogItem, CatalogLimit, EffectKind, FixedChoice, ItemEffect } from "@/lib/store/catalogDoc/types";
 import { easternMidnight } from "@/lib/store/time";
 
@@ -14,7 +16,7 @@ export function stable(x: unknown): string {
 
 /** A new key made from a name: lowercase letters, numbers and _, not one already taken. */
 export function newKey(name: string, taken: string[], max = 32): string {
-  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, max - 4) || "new";
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+/, "").slice(0, max - 4).replace(/_+$/, "") || "new";
   let key = base;
   for (let n = 2; taken.includes(key) || key in Object.prototype; n++) key = `${base}_${n}`;
   return key;
@@ -54,6 +56,60 @@ const last = (c: Catalog) => Math.max(0, ...c.items.map((i) => (Number.isFinite(
 /** Into another group, at its end. */
 export const regroup = (c: Catalog, key: string, group: string): Catalog => changeItem(c, key, { group, order: last(c) });
 export const restoreItem = (c: Catalog, key: string): Catalog => changeItem(c, key, { archived: false, order: last(c) });
+
+// ---------- items the league adds (held on the site) ----------
+
+/** A free key for a new item, made from its name. */
+export const newItemKey = (name: string, c: Catalog): string =>
+  SITE_PREFIX + newKey(name, c.items.filter((i) => isSiteKey(i.key)).map((i) => i.key.slice(SITE_PREFIX.length)), ITEM_KEY_MAX - SITE_PREFIX.length);
+
+/** Why a new item can't take `key`, or null: items in the draft have their keys, and so does every saved one, removed from the draft or
+ *  not (members' records of it would be read as the new item). Saving also refuses a key somebody bought (catalogDoc/db.ts). */
+export function keyTaken(key: string, draft: Catalog, saved: Catalog | null): string | null {
+  if (saved?.items.some((i) => i.key === key)) return `${key} was used before; pick another key.`;
+  return draft.items.some((i) => i.key === key) ? "Another item has that key." : null;
+}
+
+/** The added items the saved document doesn't have: what the save says is new. */
+export const addedKeys = (draft: Catalog, saved: Catalog | null): string[] =>
+  draft.items.filter((i) => isSiteKey(i.key) && !saved?.items.some((s) => s.key === i.key)).map((i) => i.key);
+
+export type NewItem = { key: string; label: string; group: string; price: number; kind: EffectKind };
+
+/** Adds an item at the end of its group. Its effect starts plain: the item's editor sets it up. */
+export function addItem(c: Catalog, n: NewItem): Catalog {
+  const base = { key: n.key, label: n.label.trim(), group: n.group, price: n.price, enabled: true, archived: false, order: last(c), holding: "site" as const, refundable: true };
+  return { ...c, items: [...c.items, { ...base, effect: effectOfKind(n.kind, { ...base, effect: { kind: "manual", text: "", note: true } }) }] };
+}
+
+/** Takes an added item out altogether, with its place in the limits (a limit left with no item goes too). Saving keeps one somebody
+ *  bought, as deleted (catalogDoc/db.ts). A built-in item stays. */
+export function removeItem(c: Catalog, key: string): Catalog {
+  if (!isSiteKey(key)) return c;
+  const limits = c.limits.flatMap((l) => {
+    if (!l.keys.includes(key)) return [l];
+    const keys = l.keys.filter((k) => k !== key);
+    return keys.length ? [{ ...l, keys }] : [];
+  });
+  return { ...c, items: c.items.filter((i) => i.key !== key), limits };
+}
+
+/**
+ * The built-in store again. Added items that were saved are deleted rather than dropped (members may hold them), with the limits they
+ * had; ones never saved just go.
+ */
+export function resetToBuiltIn(current: Catalog, saved: Catalog | null): Catalog {
+  const was = new Set((saved?.items ?? current.items).map((i) => i.key));
+  const mine = current.items.filter((i) => isSiteKey(i.key) && was.has(i.key));
+  if (!mine.length) return DEFAULT_CATALOG;
+  const keys = new Set(mine.map((i) => i.key)), groups = new Set(DEFAULT_CATALOG.groups.map((g) => g.key));
+  let order = Math.max(0, ...DEFAULT_CATALOG.items.map((i) => i.order));
+  const items = mine.map((i) => ({ ...i, archived: true, group: groups.has(i.group) ? i.group : DEFAULT_CATALOG.groups[0].key, order: ++order }));
+  const kept = (l: CatalogLimit | undefined) => (l?.keys ?? []).filter((k) => keys.has(k));
+  const builtIn = DEFAULT_CATALOG.limits.map((l) => ({ ...l, keys: [...l.keys, ...kept(current.limits.find((x) => x.id === l.id))] }));
+  const added = current.limits.flatMap((l) => (DEFAULT_CATALOG.limits.some((x) => x.id === l.id) || !kept(l).length ? [] : [{ ...l, keys: kept(l) }]));
+  return { ...DEFAULT_CATALOG, items: [...DEFAULT_CATALOG.items, ...items], limits: [...builtIn, ...added] };
+}
 
 // ---------- what an item does ----------
 

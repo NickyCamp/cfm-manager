@@ -2293,6 +2293,13 @@ h1, h2:not(.player-name), .league-title h1, .brand, .league-nav a, .league-tools
 .cat-price { font-variant-numeric: tabular-nums; margin-left: 8px; }
 .cat-off { margin-left: 8px; padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius-chip); font-size: 0.8rem; color: var(--ink-soft); }
 .cat-bad .cat-name strong { color: var(--danger); }
+.cat-added { white-space: nowrap; margin-left: 8px; padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius-chip); font-size: 0.8rem; color: var(--ink-soft); }
+.cat-entry { scroll-margin-top: 80px; }
+.cat-new { border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--night); padding: 14px; margin: 12px 0; }
+.cat-panel .cat-new h4 { margin-top: 0; }
+.cat-new > .cat-tools { margin-top: 14px; }
+.cat-key { display: flex; align-items: center; gap: 6px; }
+.admin-panel .cat .cat-key input { flex: 1; }
 .cat-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .cat-tools .rd-check { margin: 0 4px 0 0; }
 .cat-edit { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px 16px; align-items: start; margin-top: 12px; }
@@ -2330,6 +2337,7 @@ h1, h2:not(.player-name), .league-title h1, .brand, .league-nav a, .league-tools
 @media (max-width: 640px) {
   .cat .cat-panel { padding: 18px 14px 14px; }
   .cat-entry > .cat-edit { padding: 10px; }
+  .cat-new { padding: 10px; }
   .cat-row .cat-tools { gap: 6px; }
   .cat-row .cat-tools .rd-check { flex: 1 0 100%; }
   .cat .cat-row .btn:not(.cat-icon) { padding: 0 10px; }

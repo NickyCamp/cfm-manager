@@ -7,26 +7,28 @@ import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
 import { post } from "./StoreClient";
 
-export function ResolveButton({ slug, kind, requestId }: { slug: string; kind: "purchase" | "use" | "refund"; requestId: string }) {
+export function ResolveButton({ slug, kind, requestId, onSite = false }: { slug: string; kind: "purchase" | "use" | "refund"; requestId: string; /** A store item held on this site: nothing of it is in UnbelievaBoat. */ onSite?: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const go = async (outcome?: "finished" | "not_refunded") => {
+  const go = async (outcome?: "finished" | "not_refunded" | "removed") => {
     setBusy(true); setErr("");
     const r = await post(slug, "resolve", { kind, requestId, note, ...(outcome ? { outcome } : {}) });
     setBusy(false);
     if (!r.ok) { setErr(r.error); return; }
-    toast(outcome === "finished" ? "Refund marked finished" : outcome === "not_refunded" ? "Refund marked not refunded" : "Marked resolved");
+    toast(outcome === "finished" ? "Refund marked finished" : outcome === "not_refunded" ? "Refund marked not refunded" : outcome === "removed" ? "Purchase removed" : "Marked resolved");
     setOpen(false);
     router.refresh();
   };
   const refund = kind === "refund";
+  // a purchase of a site-held item is the item itself: the admin says whether the member keeps it
+  const held = kind === "purchase" && onSite;
   if (!open) return <button type="button" className="btn btn-quiet store-btn" onClick={() => setOpen(true)}>{refund ? "Settle refund" : "Mark resolved"}</button>;
   return (
     <div className="store-resolve">
-      <label className="small" htmlFor={`rs-${kind}-${requestId}`}>I checked the member&apos;s Tickets and items in UnbelievaBoat. Note (optional):</label>
+      <label className="small" htmlFor={`rs-${kind}-${requestId}`}>I checked the member&apos;s {onSite ? "Tickets" : "Tickets and items"} in UnbelievaBoat. Note (optional):</label>
       <input id={`rs-${kind}-${requestId}`} type="text" maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. refunded 15,000 by hand" />
       {err && <p className="small store-bad" role="alert" style={{ margin: 0 }}>{err}</p>}
       <div className="store-actions" style={{ marginTop: 6 }}>
@@ -34,6 +36,11 @@ export function ResolveButton({ slug, kind, requestId }: { slug: string; kind: "
           <>
             <button type="button" className="btn btn-primary store-btn" disabled={busy} title="The item is gone from the member and the Tickets were given" onClick={() => go("finished")}>{busy ? "Saving…" : "Refund finished"}</button>
             <button type="button" className="btn btn-primary store-btn" disabled={busy} title="The member still has the item and got no Tickets: they can refund it again" onClick={() => go("not_refunded")}>Not refunded</button>
+          </>
+        ) : held ? (
+          <>
+            <button type="button" className="btn btn-primary store-btn" disabled={busy} title="The member has the item" onClick={() => go()}>{busy ? "Saving…" : "Tickets taken: keep it"}</button>
+            <button type="button" className="btn btn-primary store-btn" disabled={busy} title="The member doesn't get the item" onClick={() => go("removed")}>No Tickets taken: remove it</button>
           </>
         ) : <button type="button" className="btn btn-primary store-btn" disabled={busy} onClick={() => go()}>{busy ? "Saving…" : "Mark resolved"}</button>}
         <button type="button" className="btn btn-quiet store-btn" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>

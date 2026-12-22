@@ -122,8 +122,8 @@ export function uncappedNote(ota: readonly { label: string; perRating: number | 
 /** Everything the guide's pictures show, for `season` (the current one; 0 before the first starts). */
 export function buildStoreInfo(season: number, catalog: Catalog = DEFAULT_CATALOG): StoreInfo {
   const s = Math.max(0, Math.floor(season) || 0);
-  // what a member can buy: hidden and deleted items aren't, nor yet the ones held on the site
-  const onSale = listedItems(catalog).filter((i) => forSale(i) && i.holding === "ub");
+  // what a member can buy: hidden and deleted items aren't
+  const onSale = listedItems(catalog).filter(forSale);
   const points = onSale.flatMap((i) => (i.effect.kind === "points" ? [{ item: i, e: i.effect }] : []));
   const allowed = catalog.otaAttributes.map((code) => ({ code, name: RATING_NAMES[code] ?? code }));
   const excluded = Object.entries(RATING_NAMES).filter(([code]) => !catalog.otaAttributes.includes(code)).map(([code, name]) => ({ code, name }));

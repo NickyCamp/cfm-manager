@@ -13,10 +13,11 @@ import type { Interaction } from "./handlers";
 import type { ComponentInteraction } from "./marketButtons";
 import { DEV_NAMES, eligiblePlayers, kindOfUse, NOTE_MAX, type PlayerInfo } from "@/lib/store/eligibility";
 import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
-import { andWords, attributesOf, byKey, CATALOG_UNREAD, choicePhrase, choiceShort, chosen, fixedEffect, forSale, listedItems, pointsEffect } from "@/lib/store/catalogDoc/lookup";
+import { andWords, attributesOf, byKey, CATALOG_UNREAD, choicePhrase, choiceShort, chosen, fixedEffect, forSale, isSiteKey, listedItems, pointsEffect } from "@/lib/store/catalogDoc/lookup";
+import { SITE_ITEMS_UNREAD, UB_ITEMS_UNREAD, ubUnread } from "@/lib/store/siteHeld";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { devWords } from "@/lib/store/queueText";
-import type { ActionReply, DiscordSnapshot, DiscordUse, DiscordWho, DiscordWhoReply, HeldView, RefundList } from "@/lib/store/site";
+import type { ActionReply, DiscordSnapshot, DiscordUse, DiscordWho, DiscordWhoReply, HeldList, RefundList } from "@/lib/store/site";
 import { isRequestId } from "@/lib/store/actions";
 import { RATINGS_EXAMPLE, formatRatings, parseRatings } from "@/lib/store/ratingsText";
 import { OTA_MAX_PLAYERS } from "@/lib/store/rules";
@@ -28,7 +29,7 @@ export type StorePort = {
   catalog?(slug: string): Promise<Catalog | null>;
   snapshot(who: DiscordWho): Promise<DiscordSnapshot>;
   /** What the member holds (null: couldn't be read). */
-  held(slug: string, discordId: string): Promise<HeldView[] | null>;
+  held(slug: string, discordId: string): Promise<HeldList | null>;
   /** The read-only checks of a use, before Confirm is shown: the reason it can't be done, null when it can, or (for an OTA) the players
    *  as they will be once waiting uses are applied, which is what "from -> to" starts from. */
   check(who: DiscordWho, u: Omit<DiscordUse, "requestId">): Promise<string | { players: PlayerInfo[] } | null>;
@@ -144,7 +145,6 @@ async function buyStart(slug: string, me: string, key: string, env: StoreEnv): P
   const item = byKey(catalog, key);
   if (!item) return say("Pick an item from the list as you type.");
   if (!forSale(item)) return say(`**${item.label}** is no longer sold.`);
-  if (item.holding !== "ub") return say(`**${item.label}** can't be bought yet.`);
   const w = await env.port.who(slug, me);
   if (!w.ok) return say(w.error);
   const s = await env.port.snapshot(w.who);
@@ -171,6 +171,7 @@ async function refundStart(slug: string, me: string, key: string, env: StoreEnv)
   const list = await env.port.refundables(slug, me);
   if (!list.ok) return say(list.error);
   const r = list.items.find((x) => x.key === key);
+  if (!r && list.ubError && !isSiteKey(key)) return say(list.ubError);
   if (!r) return say(`You can't refund **${item.label}**: only an unused item you bought on the site, in the archetype calculator or with \`/store buy\` can be refunded here. Items bought in UnbelievaBoat's own store: ask an admin.`);
   const rid = env.newId();
   return say(
@@ -227,8 +228,10 @@ async function startUse(slug: string, me: string, opts: Opt[], env: StoreEnv): P
   const p = Number.isInteger(pid) ? who.players.find((x) => x.id === pid) : undefined;
   if (!p) return say("Pick a player on your own team from the list as you type.");
   const held = await env.port.held(slug, me);
-  if (!held) return say("Couldn't read your items from UnbelievaBoat. Try again in a minute.");
-  if (!held.some((h) => h.key === key)) return say(`You don't hold **${item.label}**. Buy one with \`/store buy\`.`);
+  if (!held) return say(UB_ITEMS_UNREAD);
+  if (!held.items.some((h) => h.key === key) && ubUnread(key, Boolean(held.ubFailed))) return say(UB_ITEMS_UNREAD);
+  if (!held.items.some((h) => h.key === key) && held.siteFailed && isSiteKey(key)) return say(SITE_ITEMS_UNREAD);
+  if (!held.items.some((h) => h.key === key)) return say(`You don't hold **${item.label}**. Buy one with \`/store buy\`.`);
   const choice = optOf(opts, "choice") == null ? undefined : String(optOf(opts, "choice"));
   const note = (optOf(opts, "note") == null ? "" : String(optOf(opts, "note"))).trim();
   // an input the item doesn't use is refused, not quietly dropped: the member would think the admin reads it
@@ -311,14 +314,15 @@ type Choice = { name: string; value: string };
 
 /** What a member holds, for the item box only: it is asked for on every keystroke, so it is kept 20 s. Never used for a buy or a use (they read UnbelievaBoat themselves). */
 const HELD_TTL_MS = 20_000;
-const heldCache = new WeakMap<StorePort, Map<string, { at: number; held: HeldView[] }>>();
-async function heldForBox(port: StorePort, slug: string, me: string): Promise<HeldView[] | null> {
+const heldCache = new WeakMap<StorePort, Map<string, { at: number; held: HeldList }>>();
+async function heldForBox(port: StorePort, slug: string, me: string): Promise<HeldList | null> {
   let m = heldCache.get(port);
   if (!m) heldCache.set(port, (m = new Map()));
   const key = `${slug}|${me}`, hit = m.get(key);
   if (hit && Date.now() - hit.at < HELD_TTL_MS) return hit.held;
   const held = await port.held(slug, me);
-  if (held) { if (m.size > 200) m.clear(); m.set(key, { at: Date.now(), held }); }
+  // a partial list (one side unreadable) is shown but not kept: the next keystroke asks again
+  if (held && !held.ubFailed && !held.siteFailed) { if (m.size > 200) m.clear(); m.set(key, { at: Date.now(), held }); }
   return held;
 }
 
@@ -331,6 +335,7 @@ async function refundsForBox(port: StorePort, slug: string, me: string) {
   if (hit && Date.now() - hit.at < HELD_TTL_MS) return hit.items;
   const r = await port.refundables(slug, me);
   if (!r.ok) return [];
+  if (r.ubError) return r.items; // partial: not kept
   if (m.size > 200) m.clear();
   m.set(key, { at: Date.now(), items: r.items });
   return r.items;
@@ -349,14 +354,14 @@ export async function storeAutocomplete(i: Interaction, slug: string, env: Store
     // an unreadable catalog still fills the boxes from the built-in one: the command itself then says why nothing can be done
     const catalog = (await rulesOf(env, slug)) ?? DEFAULT_CATALOG;
     if (focused.name === "item" && sub === "buy") {
-      return listedItems(catalog).filter((it) => forSale(it) && it.holding === "ub" && (!q || norm(`${it.label} ${it.key}`).includes(q))).slice(0, 25)
+      return listedItems(catalog).filter((it) => forSale(it) && (!q || norm(`${it.label} ${it.key}`).includes(q))).slice(0, 25)
         .map((it) => ({ name: `${it.label} · ${num(it.price)} Tickets`.slice(0, 100), value: it.key }));
     }
     if (focused.name === "item" && sub === "use") {
       const held = me ? await heldForBox(env.port, slug, me) : null;
       if (!held) return [];
       const qty = new Map<string, { label: string; qty: number }>();
-      for (const h of held) {
+      for (const h of held.items) {
         if (!kindOfUse(h.key, catalog)) continue; // nothing to use it on
         const e = qty.get(h.key);
         if (e) e.qty += h.qty; else qty.set(h.key, { label: h.label, qty: h.qty });

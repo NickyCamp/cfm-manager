@@ -20,6 +20,8 @@ export const wasFlagged = (note: string | null): boolean => note != null && !not
 /** A purchase row made by the new store (message id "site:<request id>"), with its refund state. */
 export type SitePurchase = {
   messageId: string; itemKey: string; qty: number;
+  /** The name it was bought under. */
+  rawName?: string;
   /** The Tickets the purchase cost: what a refund gives back. */
   amount: number;
   boughtAt: string;

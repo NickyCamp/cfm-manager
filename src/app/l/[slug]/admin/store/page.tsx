@@ -3,6 +3,7 @@ import Link from "next/link";
 import { QueueButtons } from "@/components/league/store/QueueButtons";
 import { ResolveButton } from "@/components/league/store/ResolveButton";
 import { loadQueuePage } from "@/lib/store/queueSite";
+import { isSiteKey } from "@/lib/store/catalogDoc/lookup";
 import type { ReviewRow } from "@/lib/store/site";
 import type { QueueView } from "@/lib/store/queueText";
 import { verifyLine } from "@/lib/store/verify";
@@ -35,7 +36,7 @@ export default async function StoreQueuePage({ params }: Props) {
   return shell(
     <>
       <p className="muted" style={{ maxWidth: "70ch" }}>
-        Uses the members made in the store wait here. Do each one in Madden by hand, then tap Applied. Cancel gives the item back to the member in UnbelievaBoat.{" "}
+        Uses the members made in the store wait here. Do each one in Madden by hand, then tap Applied. Cancel gives the item back to the member.{" "}
         <Link href={`/l/${slug}/admin?tab=store`}>Back to Admin</Link> · <Link href={`/l/${slug}/store`}>Store</Link>
         {!page.channel && <> · The admins&apos; Discord channel isn&apos;t set up (run <code>/storetracker</code>), so uses aren&apos;t posted there.</>}
       </p>
@@ -55,7 +56,7 @@ export default async function StoreQueuePage({ params }: Props) {
                   <td>{u.member}{u.team ? <div className="muted small">{u.team}</div> : null}</td>
                   <td><Details u={u} /></td>
                   <td><code>{u.requestId}</code></td>
-                  <td><QueueButtons slug={slug} requestId={u.requestId} item={u.item} cancelReady={page.cancelReady} canCancel={u.cancellable} /></td>
+                  <td><QueueButtons slug={slug} requestId={u.requestId} item={u.item} cancelReady={page.cancelReady} canCancel={u.cancellable} onSite={isSiteKey(u.itemKey)} /></td>
                 </tr>
               ))}
             </tbody>
@@ -146,14 +147,14 @@ function ReviewList({ slug, rows }: { slug: string; rows: ReviewRow[] | null }) 
                   <td>
                     {r.own ? <span className="muted small">Your own request: another admin resolves it</span>
                       : r.inProgress ? <span className="muted small">In progress: check back in a few minutes</span>
-                        : <ResolveButton slug={slug} kind={r.kind} requestId={r.requestId} />}
+                        : <ResolveButton slug={slug} kind={r.kind} requestId={r.requestId} onSite={r.onSite} />}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
-      <p className="muted small store-note">Check the member&apos;s UnbelievaBoat balance and inventory, fix them by hand, then tap Mark resolved. Until you do, that member can&apos;t buy or use anything. Mark resolved only clears the flag. A use whose note says &quot;cancel&quot; is a cancel that wasn&apos;t confirmed: check whether the item is back in the member&apos;s inventory (give it back by hand if not), then Mark resolved; the use stays cancelled. Any other use that is marked and resolved goes on To apply (and into the Discord channel). A purchase or use still &quot;in progress&quot; two minutes after it was made was cut off (a cancel gets eleven minutes). A refund&apos;s note says whether the item was taken from the member and whether the Tickets were given back (its request id is the one the member was given). Check UnbelievaBoat, fix whichever is missing, then choose Refund finished (item gone, Tickets given) or Not refunded (the member still has the item and no Tickets; it becomes refundable again).</p>
+      <p className="muted small store-note">Check the member&apos;s UnbelievaBoat balance and inventory, fix them by hand, then tap Mark resolved. Until you do, that member can&apos;t buy or use anything. Mark resolved only clears the flag. A use whose note says &quot;cancel&quot; is a cancel that wasn&apos;t confirmed: check whether the item is back in the member&apos;s inventory (give it back by hand if not), then Mark resolved; the use stays cancelled. Any other use that is marked and resolved goes on To apply (and into the Discord channel). A purchase or use still &quot;in progress&quot; two minutes after it was made was cut off (a cancel gets eleven minutes). A refund&apos;s note says whether the item was taken from the member and whether the Tickets were given back (its request id is the one the member was given). Check UnbelievaBoat, fix whichever is missing, then choose Refund finished (item gone, Tickets given) or Not refunded (the member still has the item and no Tickets; it becomes refundable again). Items your league added are held on this site, not in UnbelievaBoat: only their Tickets are there to check. A flagged purchase of one is either kept (the Tickets were taken, so the member has the item) or removed (they weren&apos;t, or you gave them back).</p>
     </section>
   );
 }
