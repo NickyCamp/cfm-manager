@@ -62,3 +62,25 @@ test("the switches add lines only when they are on and the store is", async () =
 test("one option takes the full width; an emoji in a title doesn't stop the picture", async () => {
   await png(event([option("Option A", [[DEV_STEP_KEY, 1]])], { title: "Holiday \u{1F381} gifts" }));
 });
+
+/** Every piece of text in the picture's tree. */
+function words(node: unknown): string {
+  if (typeof node === "string") return node;
+  if (Array.isArray(node)) return node.map(words).join(" ");
+  return node && typeof node === "object" ? words((node as { props?: { children?: unknown } }).props?.children) : "";
+}
+
+test("after picking closes the pick line is gone, and after the use-by date the picture says the items expired", async () => {
+  const dated = { ...EXAMPLE, useBy: "2027-02-01T05:00:00.000Z" };
+  const said = async (o: { closed?: boolean; expired?: boolean }) => words((await redemptionInfoLayout(dated, { ...LEAGUE, ...o })).node);
+  const open = await said({});
+  assert.match(open, /Anything unused expires then/);
+  assert.match(open, /Pick one option/);
+  const closed = await said({ closed: true });
+  assert.match(closed, /Anything unused expires then/);
+  assert.doesNotMatch(closed, /Pick one option/);
+  const expired = await said({ closed: true, expired: true });
+  assert.match(expired, /Use-by passed Mon, Feb 1, 12:00 AM ET: unused items have expired\./);
+  assert.doesNotMatch(expired, /Anything unused expires then|Pick one option/);
+  await png(dated, { ...LEAGUE, closed: true, expired: true } as typeof LEAGUE);
+});

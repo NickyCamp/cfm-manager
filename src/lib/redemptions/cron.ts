@@ -1,0 +1,112 @@
+// Holiday redemptions' part of the 15-minute cron (discord/storeTracker.ts storeTrackerCron). It runs for every league, with or without the
+// store tracker, since any league can redeem. Two jobs:
+//  - applied uses still waiting to be seen in Madden are compared with the synced ratings, the store's way (store/verify.ts, verifyRun.ts
+//    verifyApplied) over redemption_uses; a use that never shows up is flagged and both of its posts are edited;
+//  - an event whose picking has closed, or whose use-by date has passed, gets its info and tracker posts redrawn, once for each date. Nothing
+//    about the event or its items changes: both are read from the dates wherever they are shown or used (holdings.ts).
+// With nothing to do it costs one small read for each job. Each league has its own try/catch, so one can't stop the next.
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { supabaseAdmin } from "@/lib/supabase/server";
+import { postDatePassed, postUseApplied, postVerifyFlag, realPostDeps, type PostDeps } from "@/lib/discord/redemptionTracker";
+import type { Player } from "@/lib/league/types";
+import { saveVerify } from "@/lib/store/queueDb";
+import type { QueueRow } from "@/lib/store/queueText";
+import { freshLeagueData, verifyApplied, type VerifyDeps } from "@/lib/store/verifyRun";
+import { loadPassedDates, loadStackableGrantUses, loadWaitingGrantVerify, redemptionPostDb } from "./db";
+
+/** How long after a date passed a post that won't go up is still tried again. */
+const RETRY_MS = 86_400_000;
+
+/** What the run needs from outside (the tests stand fakes in for it). */
+export type CronDeps = {
+  client(): SupabaseClient;
+  /** The league's synced data, read afresh. */
+  data(slug: string): Promise<{ players: Player[]; pulledAt?: string | null } | null>;
+  posts: PostDeps;
+  now(): Date;
+  log(message: string): void;
+};
+const realCronDeps = (): CronDeps => ({
+  client: supabaseAdmin, data: freshLeagueData, posts: realPostDeps(), now: () => new Date(), log: (m) => console.error(m),
+});
+
+type League = { id: string; slug: string; lastSyncedAt: string | null; seasonStarts: string[] };
+
+/** The leagues with waiting uses. The season starts are the store tracker's, read even when it is off: a capped use was made while it was on. */
+async function leaguesById(deps: CronDeps, ids: string[]): Promise<League[]> {
+  const out: League[] = [];
+  for (let from = 0; from < ids.length; from += 200) {
+    const { data, error } = await deps.client().from("leagues").select("id, slug, last_synced_at, starts:settings->storeTracker->seasonStarts").in("id", ids.slice(from, from + 200));
+    if (error) throw new Error(`couldn't read the leagues: ${error.message}`);
+    for (const l of (data || []) as unknown as { id: string; slug: string; last_synced_at: string | null; starts: unknown }[]) {
+      out.push({ id: l.id, slug: l.slug, lastSyncedAt: l.last_synced_at ?? null, seasonStarts: Array.isArray(l.starts) ? l.starts.map(String) : [] });
+    }
+  }
+  return out;
+}
+
+/** One league's waiting uses against its latest sync. Returns how many changed. */
+function verifyGrantUses(league: League, rows: QueueRow[], deadline: number | undefined, deps: CronDeps): Promise<number> {
+  let data: ReturnType<CronDeps["data"]> | undefined;
+  const fresh = () => (data ??= deps.data(league.slug));
+  // each member's other uses, read once and only when one of theirs is compared
+  const members = new Map<string, Promise<QueueRow[]>>();
+  const verify: VerifyDeps = {
+    what: `redemption verify ${league.slug}`,
+    waiting: async () => rows,
+    others: (discordId) => {
+      const held = members.get(discordId) ?? loadStackableGrantUses(league.id, discordId, deps.client);
+      members.set(discordId, held);
+      return held;
+    },
+    players: async () => (await fresh())?.players ?? null,
+    pulledAt: async () => (await fresh())?.pulledAt ?? null,
+    deadline,
+    starts: league.seasonStarts,
+    save: (messageId, expect, patch) => saveVerify(league.id, messageId, expect, patch, deps.client, "redemption_uses"),
+    refresh: (messageId) => postUseApplied(league.id, messageId, deps.posts),
+    flag: (n) => postVerifyFlag(league.id, n, deps.posts),
+    now: deps.now,
+    log: deps.log,
+  };
+  return verifyApplied(league.lastSyncedAt, verify);
+}
+
+async function checkUses(deadline: number | undefined, deps: CronDeps, out: Record<string, string>): Promise<void> {
+  const waiting = await loadWaitingGrantVerify(deps.client);
+  if (!waiting.length) return;
+  const byLeague = new Map<string, QueueRow[]>();
+  for (const w of waiting) byLeague.set(w.leagueId, [...(byLeague.get(w.leagueId) ?? []), w.row]);
+  for (const league of await leaguesById(deps, [...byLeague.keys()])) {
+    if (deps.now().getTime() >= (deadline ?? Infinity)) { deps.log("redemption verify: out of time; the other leagues are checked next run"); return; }
+    try {
+      const n = await verifyGrantUses(league, byLeague.get(league.id)!, deadline, deps);
+      if (n) out[`${league.slug} redemptions`] = `Checked ${n} applied redeemed use${n === 1 ? "" : "s"} against Madden.`;
+    } catch (e) { deps.log(`redemption verify ${league.slug} failed: ${(e as Error).message}`); }
+  }
+}
+
+async function redrawPassed(deadline: number | undefined, deps: CronDeps, out: Record<string, string>): Promise<void> {
+  let done = 0;
+  for (const e of await loadPassedDates(deps.now(), deps.client)) {
+    if (deps.now().getTime() >= (deadline ?? Infinity)) { deps.log("redemption dates: out of time; the rest is done next run"); break; }
+    try {
+      const posted = await postDatePassed(e.leagueId, e.eventId, deps.posts);
+      // not recorded while it can't be posted, so the next run tries again; a day after the latest of the dates it is left to /redemptionupdate
+      const passed = Date.parse(e.due.expiredFor ?? e.due.closedFor!);
+      if (!posted && deps.now().getTime() - passed < RETRY_MS) continue;
+      await redemptionPostDb(e.leagueId, deps.client).markPassed(e.eventId, e.due);
+      done++;
+    } catch (err) { deps.log(`redemption dates of event ${e.eventId} (league ${e.leagueId}) failed: ${(err as Error).message}`); }
+  }
+  if (done) out["redemption dates"] = `${done} event${done === 1 ? "" : "s"} past the close of picking or the use-by date.`;
+}
+
+/** One run. `deadline` (ms since epoch): nothing further is started after it. Never throws; says what it did, by league. */
+export async function redemptionCron(o: { deadline?: number } = {}, deps: CronDeps = realCronDeps()): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const [name, job] of [["verify", checkUses], ["dates", redrawPassed]] as const) {
+    try { await job(o.deadline, deps, out); } catch (e) { deps.log(`redemption ${name} failed: ${(e as Error).message}`); }
+  }
+  return out;
+}

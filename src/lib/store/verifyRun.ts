@@ -4,10 +4,10 @@
 // league's last sync time: a league with nothing waiting costs one small read and no Discord call; a check that changes nothing the posts say
 // makes no Discord call either.
 import type { Player } from "@/lib/league/types";
-import { otaSeasonCap } from "./rules";
+import { MAX_RATING, otaSeasonCap } from "./rules";
 import { seasonOf } from "./report";
 import type { QueueRow } from "./queueText";
-import { expireNote, nextStep, snapOf, verifyLine, verifyUse, windowOver, type PlayerSnap, type VerifyInfo } from "./verify";
+import { earlierRedeemed, expireNote, nextStep, snapOf, verifyLine, verifyUse, windowOver, type PlayerSnap, type VerifyInfo } from "./verify";
 import type { VerifyPatch } from "./queueDb";
 
 export type VerifyDeps = {
@@ -30,6 +30,10 @@ export type VerifyDeps = {
   flag(n: { kind: "verify"; discordId: string; requestId: string; note: string }): Promise<void>;
   now(): Date;
   log(message: string): void;
+  /** What log lines start with: redeemed items' uses have their own (redemptions/cron.ts). */
+  what?: string;
+  /** Redeemed items only: the member's uses that aren't cancelled, for stacking (verify.ts earlierRedeemed). A store use has none. */
+  others?(discordId: string): Promise<QueueRow[]>;
 };
 
 const infoOf = (r: QueueRow): VerifyInfo => ({ state: r.verifyState, checks: r.verifyChecks, syncAt: r.verifySyncAt, note: r.verifyNote });
@@ -38,28 +42,39 @@ const same = (iso: string) => iso; // only compared, never shown
 /** One league, after its sync at `syncedAt`. Returns how many uses changed. Never throws. */
 export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): Promise<number> {
   let changed = 0;
+  const what = deps.what ?? "store verify";
   try {
     const rows = (await deps.waiting()).filter((r) => r.verifyState === "waiting" && r.status === "applied");
     if (!rows.length) return 0;
     const now = deps.now();
     const due = rows.map((row) => ({ row, step: nextStep({ appliedAt: row.appliedAt, verifyChecks: row.verifyChecks, verifySyncAt: row.verifySyncAt }, syncedAt, now) })).filter((x) => x.step !== "skip");
     if (!due.length) return 0;
+    // redeemed uses are checked in the order they were made, so one flagged in this run no longer counts under the later ones (`others` was read before)
+    if (deps.others) due.sort((a, b) => Date.parse(a.row.usedAt) - Date.parse(b.row.usedAt) || a.row.messageId.localeCompare(b.row.messageId));
+    const settledOut = new Set<string>();
     let players: Player[] | null | undefined; // read once, and only when a comparison is needed
     let pulledAt: string | null = null;
     for (const { row, step } of due) {
-      if (deps.now().getTime() >= (deps.deadline ?? Infinity)) { deps.log("store verify: out of time; the rest is checked next run"); break; }
+      if (deps.now().getTime() >= (deps.deadline ?? Infinity)) { deps.log(`${what}: out of time; the rest is checked next run`); break; }
       let patch: VerifyPatch;
       if (step === "expire") {
         patch = { state: "not_matched", checks: row.verifyChecks, syncAt: row.verifySyncAt, verifiedAt: null, note: expireNote(row.verifyChecks) };
       } else {
         if (players === undefined) { players = await deps.players().catch(() => null); pulledAt = players ? await (deps.pulledAt?.() ?? Promise.resolve(null)).catch(() => null) : null; }
-        if (!players) { deps.log("store verify: the synced players couldn't be read; nothing checked this time"); continue; }
+        if (!players) { deps.log(`${what}: the synced players couldn't be read; nothing checked this time`); continue; }
         // data pulled before the use was applied can't show it (a stale copy): not a check, so no check is used up
-        if (pulledAt && row.appliedAt && Date.parse(pulledAt) < Date.parse(row.appliedAt)) { deps.log(`store verify: the synced data (pulled ${pulledAt}) is older than use ${row.requestId} (applied ${row.appliedAt}); not checked yet`); continue; }
+        if (pulledAt && row.appliedAt && Date.parse(pulledAt) < Date.parse(row.appliedAt)) { deps.log(`${what}: the synced data (pulled ${pulledAt}) is older than use ${row.requestId} (applied ${row.appliedAt}); not checked yet`); continue; }
         const now1: Record<string, PlayerSnap | null> = {};
         for (const p of row.details.players) { const x = players.find((y) => String(y.id) === p.id && !y.gone); now1[p.id] = x ? snapOf(x) : null; }
-        const cap = otaSeasonCap(seasonOf(row.usedAt, deps.starts));
-        const v = verifyUse(row.itemKey, row.details, row.before, cap, now1);
+        // a redeemed item from an event with rating caps off only stops at the highest rating there is
+        const capOf = (r: QueueRow) => (r.ratingCapped === false ? MAX_RATING : otaSeasonCap(seasonOf(r.usedAt, deps.starts)));
+        let mine: QueueRow[] = [];
+        if (deps.others) {
+          // without them a stacked use could pass on another's rise, so it isn't checked (and no check is used up)
+          try { mine = await deps.others(row.discordUserId); } catch { deps.log(`${what}: the member's other uses couldn't be read; use ${row.requestId} not checked this time`); continue; }
+        }
+        const earlier = earlierRedeemed(row, mine.filter((r) => !settledOut.has(r.messageId))).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r) }));
+        const v = verifyUse(row.itemKey, row.details, row.before, capOf(row), now1, earlier);
         const checks = row.verifyChecks + 1;
         if (v.state === "confirmed") patch = { state: "confirmed", checks, syncAt: syncedAt, verifiedAt: now.toISOString(), note: null };
         else if (v.state === "cant_check") patch = { state: "cant_check", checks, syncAt: syncedAt, verifiedAt: null, note: v.why };
@@ -67,15 +82,25 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
       }
       if (!(await deps.save(row.messageId, row.verifyChecks, patch).catch(() => false))) continue; // another run counted it
       changed++;
+      if (patch.state === "not_matched" || patch.state === "cant_check") settledOut.add(row.messageId);
       // only talk to Discord when what the posts say has changed
       const was = verifyLine(infoOf(row), same), nowLine = verifyLine({ state: patch.state, checks: patch.checks, syncAt: patch.syncAt, note: patch.note }, same);
       if (was !== nowLine) await deps.refresh(row.messageId).catch(() => undefined);
       if (patch.state === "not_matched") await deps.flag({ kind: "verify", discordId: row.discordUserId, requestId: row.requestId, note: patch.note || "it wasn't seen in the synced ratings" }).catch(() => undefined);
     }
   } catch (e) {
-    try { deps.log(`store verify: failed: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
+    try { deps.log(`${what}: failed: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
   }
   return changed;
+}
+
+/** The league's data read again from storage. It is memoized for a minute (in memory, and the storage file's own check): the tracker may have read it
+ *  just before, from before the sync this check is for, so both copies are dropped and a check isn't spent on stale ratings. */
+export async function freshLeagueData(slug: string) {
+  const [{ forgetLeagueData, getLeagueData }, { forgetStorageObject }] = await Promise.all([import("@/lib/league/load"), import("@/lib/storageCache")]);
+  forgetLeagueData(slug);
+  forgetStorageObject("league-data", `${slug}/data.json.gz`);
+  return getLeagueData(slug);
 }
 
 /** The cron's side for one league: the real database, league data and Discord. */
@@ -85,17 +110,10 @@ export async function verifyLeague(league: { id: string; slug: string; lastSynce
   // cheap exit: nothing waiting means no league data read and no Discord call
   const rows = await waiting();
   if (!rows.length) return 0;
-  let data: Promise<Awaited<ReturnType<typeof import("@/lib/league/load").getLeagueData>>> | undefined;
-  const freshData = () => (data ??= (async () => {
-    const [{ forgetLeagueData, getLeagueData }, { forgetStorageObject }] = await Promise.all([import("@/lib/league/load"), import("@/lib/storageCache")]);
-    forgetLeagueData(league.slug);
-    forgetStorageObject("league-data", `${league.slug}/data.json.gz`);
-    return getLeagueData(league.slug);
-  })());
+  let data: ReturnType<typeof freshLeagueData> | undefined;
+  const freshData = () => (data ??= freshLeagueData(league.slug));
   const deps: VerifyDeps = {
     waiting: async () => rows,
-    // the league data is memoized for a minute (in memory, and the storage file's own check): the tracker read it just before, possibly from before the
-    // sync this check is for. Drop both copies so a check isn't spent on stale ratings.
     players: async () => (await freshData())?.players ?? null,
     pulledAt: async () => (await freshData())?.pulledAt ?? null,
     deadline: league.deadline,

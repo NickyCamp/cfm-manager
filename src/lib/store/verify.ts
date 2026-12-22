@@ -8,14 +8,21 @@
 //    player, so two stacked OTAs each need their own total); the snapshot is the fallback. A use split across two players is checked per player.
 //    If an earlier stacked use is cancelled afterwards, the later one can read "not matched": an admin looks at it (a flag, not a loss).
 //  - Steroid: Throw Power +1, or Speed, Acceleration, Agility, Change of Direction and Jumping each +1 (capped at 99).
-//  - Bulking Diet: Strength +2 (capped at 99). Speed -1 and the weight aren't checked: progression can hide a 1-point drop, and the weight isn't in the synced data.
+//  - Bulking Diet: Strength +2 (capped at 99). Speed -1 and the weight aren't checked: progression can hide a 1-point drop (the weight is in the synced data, but the store never checked it).
 //  - Dev upgrade: the dev trait RISE to the upgrade's target or higher, from the trait in the snapshot (no snapshot, or a trait that was already at
 //    the target before: "can't check", since a rise can't be told).
+//  - A redemption's Mini Steroid / Special Bulk: Acceleration, Agility, Change of Direction and Jumping +1 per Mini, Strength +2 per Bulk (capped
+//    at 99), and the weight +10 per Bulk when the data had a weight both times.
 //  - Anything else (customization, amnesty): it can't be seen in the synced data, so it isn't checked ("can't be checked automatically").
 //  - A player who is gone or isn't in the synced data: "can't check".
+//  - Redeemed items stack: a use must show on top of the member's earlier redeemed uses on the same player that are still waiting or applied (two
+//    Mini Steroids on ACC 80: the second expects 82), so applying one of two doesn't confirm both. Each target starts from the use's own "before" or
+//    the earlier uses' running total, whichever is higher: a rise "before" already holds isn't counted twice. An earlier use already flagged "not
+//    matched", or one that can't be checked, isn't counted: it would flag every later use too. Store uses stack only their OTA points.
 // Only syncs that finished AFTER the use was applied count; it is checked at most MAX_CHECKS times, or for MAX_DAYS days, then flagged.
 import { RATING_KEYS } from "@/lib/league/ratings";
 import type { Player } from "@/lib/league/types";
+import { MINI_OR_BULK_KEY, MINI_STEROID, SPECIAL_BULK } from "@/lib/redemptions/specials";
 import { DEV_NAMES, DEV_RULES, OTA_RATING_KEY, kindOfUse, type UseDetails } from "./eligibility";
 
 /** Checked at most this many syncs after the use was applied, or for this many days (whichever ends first), then flagged "not matched". */
@@ -35,20 +42,21 @@ const PHYSICAL_RATING_KEY: Record<string, string> = {
 /** Every rating code the checks read, with the synced rating it comes from. */
 export const VERIFY_CODES: Record<string, string> = { ...OTA_RATING_KEY, ...PHYSICAL_RATING_KEY };
 
-/** What a player was like at one moment: the dev trait and the ratings the checks read (by code). */
-export type PlayerSnap = { dev: number; r: Record<string, number> };
+/** What a player was like at one moment: the dev trait, the ratings the checks read (by code) and the weight in lbs (absent when the data has none,
+ *  and in snapshots saved before it was recorded). */
+export type PlayerSnap = { dev: number; r: Record<string, number>; wt?: number };
 /** The players of a use before it was applied. `at`: when it was taken: "use" when the member used the item, "applied" when the use predates this check and
  *  the admin tapped Applied (the ratings are then the last synced ones at that moment). */
 export type Snapshot = { at: "use" | "applied"; players: Record<string, PlayerSnap> };
 
 /** A synced player as the checks read him: the dev trait and each rating by code. */
-export function snapOf(p: Pick<Player, "dev" | "ratings">): PlayerSnap {
+export function snapOf(p: Pick<Player, "dev" | "ratings"> & Partial<Pick<Player, "weight">>): PlayerSnap {
   const r: Record<string, number> = {};
   for (const [code, key] of Object.entries(VERIFY_CODES)) {
     const v = p.ratings?.[RATING_KEYS.indexOf(key as (typeof RATING_KEYS)[number])];
     if (typeof v === "number") r[code] = v;
   }
-  return { dev: p.dev, r };
+  return { dev: p.dev, r, ...(p.weight ? { wt: p.weight } : {}) };
 }
 
 /** The snapshot of these players (by id) from the synced league data. Players not in the data are left out. */
@@ -61,7 +69,7 @@ export function snapshotOf(players: Player[], ids: string[], at: Snapshot["at"])
 /** Can the synced data show this item at all? */
 export function isCheckable(itemKey: string): boolean {
   const kind = kindOfUse(itemKey);
-  return kind === "ota" || kind === "dev" || itemKey === "steroid" || itemKey === "bulking";
+  return kind === "ota" || kind === "dev" || itemKey === "steroid" || itemKey === "bulking" || itemKey === MINI_OR_BULK_KEY;
 }
 
 export type Verdict =
@@ -71,11 +79,61 @@ export type Verdict =
 
 const MAX_RATING = 99;
 
+/** What a Mini Steroid / Special Bulk use should have raised, by rating code. */
+function miniBulkRise(units: { mini: number; bulk: number }): Record<string, number> {
+  const want: Record<string, number> = {};
+  for (const [add, times] of [[MINI_STEROID.add, units.mini], [SPECIAL_BULK.add, units.bulk]] as const) {
+    for (const [code, n] of Object.entries(add)) if (times > 0) want[code] = (want[code] ?? 0) + n * times;
+  }
+  return want;
+}
+
+/** What a use should have raised for one player, by rating code. */
+function riseOf(itemKey: string, details: UseDetails, playerId: string): Record<string, number> {
+  if (kindOfUse(itemKey) === "ota") return details.add?.[playerId] ?? {};
+  if (itemKey === "steroid") return details.choice === "thp" ? { THP: 1 } : details.choice === "athletic" ? { SPD: 1, ACC: 1, AGI: 1, COD: 1, JMP: 1 } : {};
+  if (itemKey === "bulking") return { STR: 2 };
+  if (itemKey === MINI_OR_BULK_KEY && details.units) return miniBulkRise(details.units);
+  return {};
+}
+/** The weight a use should have added. Only a Special Bulk's is checked. */
+const weightRise = (itemKey: string, details: UseDetails): number => (itemKey === MINI_OR_BULK_KEY ? SPECIAL_BULK.weight * (details.units?.bulk ?? 0) : 0);
+
+/** An earlier redeemed use as stacking reads it. `cap`: the rating cap if it is an OTA. */
+export type EarlierUse = { itemKey: string; details: UseDetails; before: Snapshot | null; cap: number };
+
+/** The redeemed uses a later one stacks on: made before it, and waiting or applied (not cancelled). Left out: one flagged "not matched" (an
+ *  admin has it) or that can't be checked, and one already seen in Madden by a sync that finished before the later one was made (the later one's
+ *  "before" holds it). */
+export function earlierRedeemed<T extends { messageId: string; usedAt: string; status: string; verifyState: VerifyState | null; verifySyncAt: string | null }>(use: { messageId: string; usedAt: string }, others: readonly T[]): T[] {
+  const at = Date.parse(use.usedAt);
+  const order = (a: { messageId: string; usedAt: string }, b: { messageId: string; usedAt: string }) => Date.parse(a.usedAt) - Date.parse(b.usedAt) || a.messageId.localeCompare(b.messageId);
+  return others
+    .filter((o) => (o.status === "pending" || o.status === "applied") && order(o, use) < 0
+      && o.verifyState !== "not_matched" && o.verifyState !== "cant_check"
+      && !(o.verifyState === "confirmed" && o.verifySyncAt && Date.parse(o.verifySyncAt) <= at))
+    .sort(order);
+}
+
+/** Where a value must at least stand before a use, given the earlier uses on the player: each one goes on top of what it started from or of the
+ *  total so far, whichever is higher. `own`: the later use's own "before", which is also the answer when nothing came earlier. */
+function standing(earlier: readonly EarlierUse[], playerId: string, own: number, of: (e: EarlierUse) => { rise: number; from: number | undefined; cap: number }): number {
+  let total = -Infinity;
+  for (const e of earlier) {
+    if (!e.details.players?.some((x) => x.id === playerId)) continue;
+    const { rise, from, cap } = of(e);
+    if (!(rise > 0)) continue;
+    const start = Math.max(total, from ?? own);
+    total = Math.max(start, Math.min(start + rise, cap));
+  }
+  return Math.max(own, total);
+}
+
 /**
  * Compares what the use should have done with the players now. `before`: the snapshot (null: none). `cap`: the OTA rating cap of the season the use was
- * made in. `now`: each player of the use by id as the latest sync has him, or null when he is gone or missing.
+ * made in (99 for a redeemed item whose event had rating caps off). `earlier`: redeemed items only, the uses it stacks on (earlierRedeemed). `now`: each player of the use by id as the latest sync has him, or null when he is gone or missing.
  */
-export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot | null, cap: number, now: Record<string, PlayerSnap | null>): Verdict {
+export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot | null, cap: number, now: Record<string, PlayerSnap | null>, earlier: readonly EarlierUse[] = []): Verdict {
   if (!isCheckable(itemKey)) return { state: "cant_check", why: "This item can't be checked automatically (it isn't in the synced data)." };
   const players = details.players || [];
   if (!players.length) return { state: "cant_check", why: "The use has no players recorded." };
@@ -97,21 +155,28 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
       continue;
     }
     // what each rating should have risen by
-    let want: Record<string, number> = {};
-    if (kindOfUse(itemKey) === "ota") want = details.add?.[p.id] ?? {};
-    else if (itemKey === "steroid") want = details.choice === "thp" ? { THP: 1 } : details.choice === "athletic" ? { SPD: 1, ACC: 1, AGI: 1, COD: 1, JMP: 1 } : {};
-    else if (itemKey === "bulking") want = { STR: 2 };
-    const codes = Object.entries(want).filter(([, n]) => Number.isFinite(n) && n > 0);
+    const codes = Object.entries(riseOf(itemKey, details, p.id)).filter(([, n]) => Number.isFinite(n) && n > 0);
     if (!codes.length) { noBefore.push(`${name}: nothing to compare`); continue; }
     for (const [code, pts] of codes) {
       // an OTA's own "from" first (the rating when it was used, plus the points of earlier waiting OTAs on the player: stacked uses each get their own
       // target); the snapshot when there is none (steroids and Bulking Diet have no "from")
       const b = details.from?.[p.id]?.[code] ?? was?.r[code];
       if (typeof b !== "number") { noBefore.push(`${name}: no earlier ${code} rating`); continue; }
-      const target = Math.min(b + pts, kindOfUse(itemKey) === "ota" ? cap : MAX_RATING);
+      const floor = standing(earlier, p.id, b, (e) => ({
+        rise: riseOf(e.itemKey, e.details, p.id)[code] ?? 0,
+        from: e.details.from?.[p.id]?.[code] ?? e.before?.players[p.id]?.r[code],
+        cap: kindOfUse(e.itemKey) === "ota" ? e.cap : MAX_RATING,
+      }));
+      const target = Math.min(floor + pts, kindOfUse(itemKey) === "ota" ? cap : MAX_RATING);
       const a = after.r[code];
       if (typeof a !== "number") { noBefore.push(`${name}: ${code} isn't in the synced data`); continue; }
-      if (a < target) missed.push(`${name}: ${code} is ${a}, expected at least ${target} (was ${b}, +${pts})`);
+      if (a < target) missed.push(`${name}: ${code} is ${a}, expected at least ${target} (was ${b}, ${floor > b ? `+${floor - b} from earlier redeemed items, ` : ""}+${pts})`);
+    }
+    // only a Special Bulk's weight is checked (a store Bulking Diet's isn't), and only when both readings have one
+    const lbs = weightRise(itemKey, details);
+    if (lbs > 0 && was?.wt && after.wt) {
+      const floor = standing(earlier, p.id, was.wt, (e) => ({ rise: weightRise(e.itemKey, e.details), from: e.before?.players[p.id]?.wt, cap: Infinity }));
+      if (after.wt < floor + lbs) missed.push(`${name}: weight is ${after.wt} lbs, expected at least ${floor + lbs} (was ${was.wt}, ${floor > was.wt ? `+${floor - was.wt} from earlier redeemed items, ` : ""}+${lbs})`);
     }
   }
   if (missed.length) return { state: "not_matched", why: missed };

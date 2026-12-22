@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { HeldGrants } from "@/components/league/redemptions/HeldGrants";
 import { RedeemOptions } from "@/components/league/redemptions/RedeemOptions";
 import { PHASE_TEXT, when } from "@/components/league/redemptions/text";
-import type { MemberEvent } from "@/lib/redemptions/holdings";
+import { isExpired, type MemberEvent } from "@/lib/redemptions/holdings";
 import { loadRedeemPage, type UseData } from "@/lib/redemptions/site";
 import { storeEnabled } from "@/lib/store/site";
 
@@ -77,7 +77,7 @@ function Event({ slug, e, storeOn, use }: { slug: string; e: MemberEvent; /** Th
       <h3 id={`rd-${event.id}`} className="rd-h">{event.title} <span className="chip-note">{PHASE_TEXT[phase]}</span></h3>
       <p className="muted small">
         {phase === "open" ? `Pick by ${when(event.closesAt)}. ` : phase === "upcoming" ? `Picking opens ${when(event.opensAt)}. ` : ""}
-        {event.useBy ? `Use your items by ${when(event.useBy)}. ` : "Items don't expire. "}
+        {!event.useBy ? "Items don't expire. " : isExpired(event.useBy, new Date()) ? `Unused items expired ${when(event.useBy)}. ` : `Use your items by ${when(event.useBy)}. `}
         {!storeOn ? "" : event.countLimits ? "Items count toward your season's store limits. " : "Items don't count toward your season's store limits. "}
         {!storeOn ? "" : event.applyRatingCaps ? "Rating caps apply." : "Rating caps don't apply."}
       </p>
