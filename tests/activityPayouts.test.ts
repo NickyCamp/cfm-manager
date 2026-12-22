@@ -3,7 +3,7 @@
 // No network, no database; every id and name is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { getPayouts, HAS_LEFT, NO_CURRENT, NOT_READY, postPayouts } from "../src/lib/activityPayouts/api";
+import { getPayouts, HAS_LEFT, MARKED_LEFT, NO_CURRENT, NOT_READY, postPayouts } from "../src/lib/activityPayouts/api";
 import { confirmLeagueData } from "../src/lib/league/load";
 import { storageObject } from "../src/lib/storageCache";
 import { DEFAULT_RATES, oneAtATime, parseRates, payoutFor, payUsers, ratesOf, seasonState, STUCK_MS } from "../src/lib/activityPayouts/rules";
@@ -567,47 +567,126 @@ test("gamertags are compared whole, underscores and all, whatever the case", asy
   assert.equal((await gone.view()).rows[0].left, true);
 });
 
-// ---------- renamed ----------
+// ---------- the two marks ----------
 
-/** Bravo now plays as Bravo_New, connected on the site too, but his 2027 games were under the old name. */
-const renamed = () => {
-  const members = [member(1, "alpha"), { ...member(2, "bravo"), tags: ["bravo"] }];
-  return world({ d: league({}, [team(1, "AAA", "Alpha"), team(2, "BBB", "Bravo_New")]), members });
-};
-const hereOp = (x: ReturnType<typeof world>, key: string, on: boolean, season = 2027) => postPayouts(SLUG, { op: "here", season, key, on }, x.deps);
+/** Bravo now plays as Bravo_New. Connecting it overwrote his old gamertag, or (`kept`) it's still the only one connected. */
+const renamed = (o: { kept?: boolean } = {}) => world({
+  d: league({}, [team(1, "AAA", "Alpha"), team(2, "BBB", "Bravo_New")]),
+  members: [member(1, "alpha"), { ...member(2, "bravo"), tags: [o.kept ? "bravo" : "bravo_new"] }],
+});
+type World = ReturnType<typeof world>;
+const playsAs = (x: World, key: string, tag: string | null, season = 2027) => postPayouts(SLUG, { op: "here", season, key, on: tag != null, tag }, x.deps);
+const markLeft = (x: World, key: string, on: boolean, season = 2027) => postPayouts(SLUG, { op: "left", season, key, on }, x.deps);
 
-test("a renamed user shows as not on a team until a commissioner marks him, then is paid; the mark can be undone", async () => {
+test("a renamed user who reconnected is paid through the new gamertag once the commissioner says who he plays as", async () => {
   const x = renamed();
   const before = await x.row("Bravo");
-  assert.deepEqual([before.status, before.marked, before.canPay], ["left", false, false]);
+  assert.deepEqual([before.status, before.playsAs, before.canPay, before.discordName], ["left", null, false, null]);
   assert.match(String((await x.pay("bravo", 100_000)).body.error), /left, or renamed: check and mark/);
-  x.w.admin = false;
-  assert.equal((await hereOp(x, "bravo", true)).status, 403);
-  assert.equal(x.w.st.stillHere, undefined);
-  x.w.admin = true;
-  assert.equal((await hereOp(x, "bravo", true)).body.ok, true);
-  assert.deepEqual(x.w.st.stillHere, { "2027": ["bravo"] });
+  assert.deepEqual((await x.view()).teamUsers, [{ name: "Alpha", team: "AAA" }, { name: "Bravo_New", team: "BBB" }]);
+  assert.equal((await playsAs(x, "bravo", "Bravo_New")).body.ok, true);
+  assert.deepEqual(x.w.st.stillHere, { "2027": { bravo: "bravo_new" } });
   const marked = await x.row("Bravo");
-  assert.deepEqual([marked.status, marked.left, marked.marked, marked.canPay], ["unpaid", false, true, true]);
-  assert.equal((await hereOp(x, "bravo", false)).body.ok, true);
-  assert.deepEqual([(await x.row("Bravo")).status, x.w.st.stillHere], ["left", undefined]);
-  await hereOp(x, "bravo", true);
+  assert.deepEqual([marked.status, marked.left, marked.playsAs, marked.canPay, marked.discordName], ["unpaid", false, "bravo_new", true, "disc2"]);
+  assert.equal(x.w.rows.length, 0, "a mark records no payment");
   assert.equal((await x.pay("bravo", 100_000)).status, 200);
   assert.deepEqual(x.w.calls.map((c) => [c.discordId, c.amount]), [["discord-2", 100_000]]);
 });
 
-test("a mark is for one season, only goes on someone shown as gone, and never stands in for unreadable data", async () => {
+test("a marked user who leaves afterwards isn't paid, and the mark can be undone or pointed at another gamertag", async () => {
+  const x = renamed({ kept: true });
+  await playsAs(x, "bravo", "Bravo_New");
+  assert.equal((await x.row("Bravo")).canPay, true);
+  x.w.d = league({}, [team(1, "AAA", "Alpha"), team(2, "BBB", "Stranger")]);
+  const gone = await x.row("Bravo");
+  assert.deepEqual([gone.status, gone.playsAs, gone.canPay], ["left", "bravo_new", false]);
+  assert.equal((await x.pay("bravo", 100_000)).status, 409);
+  assert.equal(x.w.calls.length, 0);
+  assert.equal((await playsAs(x, "bravo", null)).body.ok, true);
+  assert.deepEqual([x.w.st.stillHere, (await x.row("Bravo")).playsAs], [undefined, null]);
+  assert.equal((await playsAs(x, "bravo", null)).status, 409, "nothing to undo");
+});
+
+test("only a commissioner marks, only with a gamertag on a team, for one season, and never in place of unreadable data", async () => {
   const x = renamed();
-  assert.equal((await hereOp(x, "alpha", true)).status, 409, "already on a team");
-  assert.equal((await hereOp(x, "nobody", true)).status, 409);
-  assert.equal((await hereOp(x, "bravo", false)).status, 409, "not marked");
+  x.w.admin = false;
+  assert.deepEqual([(await playsAs(x, "bravo", "Bravo_New")).status, (await markLeft(x, "alpha", true)).status], [403, 403]);
+  assert.deepEqual([x.w.st.stillHere, x.w.st.leftLeague], [undefined, undefined]);
+  x.w.admin = true;
+  assert.equal((await playsAs(x, "bravo", "Nobody")).status, 409);
+  assert.equal((await playsAs(x, "alpha", "Bravo_New")).status, 409, "already on a team");
+  assert.equal((await playsAs(x, "nobody", "Bravo_New")).status, 409);
   x.w.st.history = { "2026": { bravo: [3, 0] } };
-  await hereOp(x, "bravo", true);
-  assert.equal((await x.row("bravo", 2026)).status, "left");
+  await playsAs(x, "bravo", "Bravo_New");
+  assert.deepEqual([(await x.row("bravo", 2026)).status, (await x.row("bravo", 2026)).playsAs], ["left", null]);
   x.w.stale = true;
   const stale = await x.row("Bravo");
-  assert.deepEqual([stale.canPay, stale.marked], [false, true]);
+  assert.deepEqual([stale.canPay, stale.playsAs, (await x.view()).teamUsers], [false, "bravo_new", []]);
+  assert.equal((await playsAs(x, "alpha", "Bravo_New")).status, 503);
   assert.deepEqual([(await x.pay("bravo", 100_000)).status, x.w.calls.length], [503, 0]);
+});
+
+test("picking someone else's gamertag doesn't move the money while the old one is still linked", async () => {
+  const x = renamed({ kept: true });
+  await playsAs(x, "bravo", "Alpha");
+  const r = await x.row("Bravo");
+  assert.deepEqual([r.status, r.canPay], ["unlinked", false]);
+  assert.match(r.note, /different Discord accounts/);
+  assert.equal((await x.pay("bravo", 100_000)).status, 409);
+});
+
+test("a rename in the middle of a season: the two names become one user, paid once", async () => {
+  const st = state([{ 1: ["Alpha", "P"], 2: ["Bravo", "M"] }, { 1: ["Alpha", "P"], 2: ["Bravo_New", "P"] }, { 2: ["Bravo_New", "P"] }]);
+  const d = league({}, [team(1, "AAA", "Alpha"), team(2, "BBB", "Bravo_New")]);
+  const x = world({ st, d, members: [member(1, "alpha"), { ...member(2, "bravo"), tags: ["bravo_new"] }] });
+  assert.equal((await x.pay("bravo_new", 100_000)).status, 200);
+  assert.equal((await playsAs(x, "bravo", "Bravo_New")).body.ok, true);
+  const rows = (await x.view()).rows;
+  assert.deepEqual(rows.map((r) => [r.key, r.status, r.misses, r.difference]), [["alpha", "unpaid", 0, 0], ["bravo_new", "paid", 1, -15_000]]);
+  assert.equal(x.w.calls.length, 1);
+});
+
+test("Left the league stops a user EA still lists, records nothing, and can be undone", async () => {
+  const x = world();
+  assert.equal((await x.row("Bravo")).canPay, true);
+  assert.equal((await markLeft(x, "bravo", true)).body.ok, true);
+  assert.deepEqual([x.w.st.leftLeague, x.w.rows.length], [{ "2027": ["bravo"] }, 0]);
+  const gone = await x.row("Bravo");
+  assert.deepEqual([gone.status, gone.left, gone.markedLeft, gone.canPay, gone.canMark], ["left", true, true, false, true]);
+  const r = await x.pay("bravo", 100_000);
+  assert.deepEqual([r.body.result, r.body.error], ["skipped", MARKED_LEFT]);
+  assert.equal(x.w.calls.length, 0);
+  assert.equal((await markLeft(x, "bravo", true)).status, 409);
+  assert.equal((await playsAs(x, "bravo", "Bravo")).status, 409, "it wins: take it off first");
+  assert.equal((await markLeft(x, "bravo", false)).body.ok, true);
+  assert.deepEqual([x.w.st.leftLeague, (await x.row("Bravo")).canPay], [undefined, true]);
+  assert.equal((await markLeft(x, "bravo", false)).status, 409);
+});
+
+test("Left the league wins over a gamertag mark, and holds back a difference", async () => {
+  const x = renamed();
+  await playsAs(x, "bravo", "Bravo_New");
+  await markLeft(x, "bravo", true);
+  assert.deepEqual([(await x.row("Bravo")).status, (await x.pay("bravo", 100_000)).status], ["left", 409]);
+
+  const paid = world();
+  await paid.pay("alpha", 55_000);
+  paid.w.st.games["100"].by["1"].s = "P";
+  await markLeft(paid, "alpha", true);
+  const row = await paid.row("Alpha");
+  assert.deepEqual([row.status, row.left, row.difference, row.canPayDifference], ["paid", true, 15_000, false]);
+  assert.equal((await paid.pay("alpha", 15_000, "difference")).body.error, MARKED_LEFT);
+  assert.deepEqual(paid.w.calls.map((c) => c.amount), [55_000]);
+});
+
+test("a Left the league mark made while Pay all runs is obeyed, and the rest are still paid", async () => {
+  const st = state([{ 1: ["Alpha", "P"], 2: ["Bravo", "P"], 3: ["Cara", "P"] }]);
+  const d = league({}, [team(1, "AAA", "Alpha"), team(2, "BBB", "Bravo"), team(3, "CCC", "Cara")]);
+  const x = world({ st, d, members: [member(1, "alpha"), member(2, "bravo"), member(3, "cara")] });
+  const due = (await x.view()).rows.filter((r) => r.canPay);
+  x.w.answer = async () => { if (x.w.calls.length === 1) await markLeft(x, "bravo", true); return { ok: true, id: 7 }; };
+  assert.equal(await oneAtATime(due, async (r) => (await x.pay(r.key, r.payout)).body as { result?: string }), 0);
+  assert.deepEqual(x.w.calls.map((c) => c.discordId), ["discord-1", "discord-3"]);
 });
 
 test("when who runs the teams can't be read, nothing is paid and nobody is called gone", async () => {

@@ -639,13 +639,29 @@ test("an earlier season that can't be read keeps its post", async () => {
   assert.equal(x.s.messages[0].edits, 0);
 });
 
-test("marking a renamed user puts him back on the post with the button", async () => {
-  const x = server({ d: alphaOnly() });
+test("marking who a renamed user now plays as puts him back on the post with the button", async () => {
+  const x = server({ d: league({}, [team(1, "AAA", "Alpha"), team(2, "BBB", "Bravo_New")]) });
   await x.redraw();
+  assert.equal(x.statuses().Bravo, "Not on a team now");
   const old = buttons(x.s.messages[0])[0].custom_id;
-  assert.equal((await postPayouts(SLUG, { op: "here", season: 2027, key: "bravo", on: true }, x.deps)).body.ok, true);
+  assert.equal((await postPayouts(SLUG, { op: "here", season: 2027, key: "bravo", on: true, tag: "Bravo_New" }, x.deps)).body.ok, true);
   assert.equal((await x.press(old)).reply, FIGURES_CHANGED);
   await x.redraw();
   assert.deepEqual(x.statuses(), { Alpha: "Unpaid", Bravo: "Unpaid" });
   assert.match((await x.press()).reply, /paid 2 \(155,000 Tickets\)/);
+});
+
+test("the button doesn't pay a user marked Left the league, and the post doesn't stay open for him", async () => {
+  const x = server();
+  await x.redraw();
+  const old = buttons(x.s.messages[0])[0].custom_id;
+  assert.equal((await postPayouts(SLUG, { op: "left", season: 2027, key: "bravo", on: true }, x.deps)).body.ok, true);
+  assert.equal((await x.press(old)).reply, FIGURES_CHANGED);
+  await x.redraw();
+  assert.deepEqual(x.statuses(), { Alpha: "Unpaid", Bravo: "Left the league" });
+  assert.match((await x.press()).reply, /paid 1 \(55,000 Tickets\).* left or not on a team 1 \(not paid\)/);
+  assert.deepEqual(x.w.calls.map((c) => c.discordId), ["discord-1"]);
+  await x.redraw();
+  assert.deepEqual([x.statuses(), buttons(x.s.messages[0])], [{ Alpha: "Paid", Bravo: "Left the league" }, []]);
+  assert.match(x.s.messages[0].content, /still unpaid 0/);
 });

@@ -2,8 +2,8 @@
 // payout table as a picture. Only for a league that uses Tickets (tickets.ts usesTickets) and has switched it on in Admin → Activity (off by default):
 // otherwise nothing is made, posted or paid from here. Switching it off deletes the channel. Until the season can be paid it says "Projected" and has no button. After the Super Bowl, with the counts
 // final, it has an admin-only "Pay all unpaid" button that goes through the site's pay path (lib/activityPayouts) and each user's status.
-// Only users who run a team right now are paid: the rest show "Not on a team now" (left, or renamed: the site's tab can mark them) and
-// don't hold a finished season's post open.
+// Only users who run a team right now are paid: the rest show "Not on a team now" (left, or renamed: the site's tab can mark them), or
+// "Left the league" when an admin marked them so, and don't hold a finished season's post open.
 //  - Redrawn (edited in place) after every activity update: each sync and advance, /activitychannels, /set, site activity fixes, and
 //    after the button. This also makes the channel in leagues that ran /activitychannels before it existed.
 //  - When the league year moves on, the new season's post waits for its first counted game. Then it replaces the finished season's post
@@ -86,8 +86,8 @@ const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
 /** A user's status on the post; "" while the season is only projected. No admin's name: the channel is public. */
 export function statusLabel(r: PayoutRow): string {
   switch (r.status) {
-    case "paid": return `${r.byHand ? "Paid by hand" : "Paid"}${r.paid !== r.payout ? ` ${n0(r.paid)}` : ""}${r.difference > 0 ? (r.left ? " · not on a team" : ` · ${n0(r.difference)} owed`) : ""}`;
-    case "left": return "Not on a team now";
+    case "paid": return `${r.byHand ? "Paid by hand" : "Paid"}${r.paid !== r.payout ? ` ${n0(r.paid)}` : ""}${r.difference > 0 ? (r.left ? (r.markedLeft ? " · left the league" : " · not on a team") : ` · ${n0(r.difference)} owed`) : ""}`;
+    case "left": return r.markedLeft ? "Left the league" : "Not on a team now";
     case "unpaid": case "failed": return "Unpaid";
     case "unlinked": return "Not linked";
     case "paying": return "Waiting (check UnbelievaBoat)";
@@ -96,7 +96,7 @@ export function statusLabel(r: PayoutRow): string {
   }
 }
 
-/** A user on no team now, with money on their row that would otherwise be sent. */
+/** A user on no team now or marked as left, with money on their row that would otherwise be sent. */
 const notSent = (r: PayoutRow) => r.status === "left" || (r.status === "paid" && r.left && r.difference > 0);
 
 /** Nobody on a finished season's table can still be paid, a paid user whose season turned out to be worth more included. */
@@ -368,8 +368,8 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
     return {
       slug,
       reply: [
-        `**${season} payouts**: paid ${paid} (${n0(sent)} Tickets)${rest}${gone ? ` · not on a team ${gone} (not paid)` : ""}.`,
-        skipped ? `Skipped ${skipped}: already paid or being paid, the figure changed, or they're not on a team now.` : "",
+        `**${season} payouts**: paid ${paid} (${n0(sent)} Tickets)${rest}${gone ? ` · left or not on a team ${gone} (not paid)` : ""}.`,
+        skipped ? `Skipped ${skipped}: already paid or being paid, the figure changed, or they're no longer counted as in the league.` : "",
         stopped ? `${stopped}${left ? ` Stopped there: ${left} not tried.` : ""}` : "",
         !due.length ? "Nobody was left to pay." : "",
       ].filter(Boolean).join("\n"),

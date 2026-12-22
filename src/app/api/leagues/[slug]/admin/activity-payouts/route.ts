@@ -1,5 +1,5 @@
 // GET  /api/leagues/<slug>/admin/activity-payouts?season=  → the season's activity and payout per user
-// POST /api/leagues/<slug>/admin/activity-payouts          { op: "pay" | "mark" | "resolve" | "rates" | "channel" | "here", ... }
+// POST /api/leagues/<slug>/admin/activity-payouts          { op: "pay" | "mark" | "resolve" | "rates" | "channel" | "here" | "left", ... }
 // The admin panel's Activity tab, for the league's commissioner only (src/lib/activityPayouts/api.ts). The admin comes from the session
 // and the league from the URL, never the body.
 import { after, NextResponse } from "next/server";
