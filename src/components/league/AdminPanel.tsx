@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { ActivityBonuses } from "@/components/league/ActivityBonuses";
 import { ActivityPayouts } from "@/components/league/ActivityPayouts";
 import { TicketsSettingForm } from "@/components/league/markets/TicketsSettingForm";
 import { CatalogEditor } from "@/components/league/store/CatalogEditor";
@@ -259,7 +260,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
           </section>
         )}
 
-        {activityOpened && <div hidden={tab !== "activity"}><ActivityPayouts slug={data.slug} /></div>}
+        {activityOpened && <div hidden={tab !== "activity"}><ActivityPayouts slug={data.slug} /><ActivityBonuses slug={data.slug} /></div>}
 
         {storeOpened && <div hidden={tab !== "store"}><CatalogEditor slug={data.slug} onDirty={setStoreDirty} /></div>}
 

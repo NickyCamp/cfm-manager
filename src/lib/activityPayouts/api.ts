@@ -84,7 +84,7 @@ async function leagueMembers(leagueId: string): Promise<Member[]> {
   }));
 }
 
-const realDeps: PayoutDeps = {
+export const realDeps: PayoutDeps = {
   viewer,
   isAdmin: isCommissioner,
   adminName: async (userId) => (await memberNames([userId])).get(userId) || "Commissioner",
@@ -137,7 +137,8 @@ const refuse = (status: number, error: string) => reply(status, { ok: false, err
 const skip = (error: string) => reply(409, { ok: false, result: "skipped", error });
 
 type Admin = { leagueId: string; userId: string };
-async function admin(slug: string, deps: PayoutDeps): Promise<Admin | PayoutReply> {
+/** The signed-in commissioner of the league in the URL, or the reply that refuses them (the weekly bonuses ask the same). */
+export async function commissioner(slug: string, deps: Pick<PayoutDeps, "viewer" | "isAdmin">): Promise<Admin | PayoutReply> {
   const v = await deps.viewer(slug);
   if (!v.userId) return refuse(401, "Sign in first.");
   if (!v.leagueId || !(await deps.isAdmin(v.leagueId, v.userId).catch(() => false))) return refuse(403, "Only the league's commissioner can do that.");
@@ -204,7 +205,7 @@ export function redrawAfter(r: PayoutReply, schedule: (work: () => Promise<unkno
 
 export async function getPayouts(slug: string, season: string | null, deps: PayoutDeps = realDeps): Promise<PayoutReply> {
   try {
-    const who = await admin(slug, deps);
+    const who = await commissioner(slug, deps);
     if ("status" in who) return who;
     const l = await load(slug, who.leagueId, seasonOf(season), deps);
     return l.noData ? refuse(503, NO_CURRENT) : reply(200, { ok: true, ...l.view });
@@ -325,7 +326,7 @@ async function channelSwitch(slug: string, who: Admin, on: unknown, deps: Payout
  *  | { op: "here", season, key, on, tag? } | { op: "left", season, key, on }. */
 export async function postPayouts(slug: string, input: Record<string, unknown> | null, deps: PayoutDeps = realDeps): Promise<PayoutReply> {
   try {
-    const who = await admin(slug, deps);
+    const who = await commissioner(slug, deps);
     if ("status" in who) return who;
     if (input?.op === "pay") return await pay(slug, who, input, deps);
     if (input?.op === "mark") return await mark(slug, who, input, deps);
