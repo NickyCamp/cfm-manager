@@ -138,7 +138,7 @@ export function infoLines(event: RedemptionEvent, o: { storeOn: boolean; link: s
     "Each member picks one option, and the pick is final.",
     ...event.options.flatMap((opt) => ["", `**${plain(opt.label)}**`, ...opt.items.map((i) => `• ${i.qty} × ${plain(i.label)}${explain(i.grantKey)}`)]),
     "",
-    `Pick on the site: <${o.link}>`,
+    `Pick on the site: <${o.link}> or use /redeem pick in Discord`,
   ];
 }
 
@@ -323,7 +323,7 @@ async function syncInfo(deps: PostDeps, ctx: Ctx, leagueId: string, event: Redem
   const channel = ctx.cfg.infoChannelId, store = storeFor(ctx.db, event.id, "info");
   const picture = await deps.draw(event, { leagueName: ctx.name, storeOn }).catch(() => undefined);
   if (picture) {
-    const content = `🎁 **${plain(event.title)}**\nPick on the site: <${link}>`;
+    const content = `🎁 **${plain(event.title)}**\nPick on the site: <${link}> or use /redeem pick in Discord`;
     try {
       await upsertMessages(deps, channel, store, [{ content, files: [picture], arrived: () => findPost(deps, ctx, channel, content, picture.filename) }]);
       return;

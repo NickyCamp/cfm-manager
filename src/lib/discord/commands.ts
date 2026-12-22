@@ -406,6 +406,29 @@ export const COMMANDS = [
     ],
   },
   {
+    // /redeem (Nick, 2026-12-21, redemptions phase 4): the site's Redeem page from Discord. Replies are private; Confirm buttons do the work.
+    name: "redeem",
+    description: "Holiday redemptions: pick an option, use your items, see what you hold",
+    ...SERVER_ONLY,
+    options: [
+      { type: SUB_COMMAND, name: "pick", description: "Pick one option of an open event (you confirm first; the pick is final)", options: [
+        { type: STRING, name: "event", description: "An event that's open for picking", required: true, autocomplete: true },
+      ] },
+      { type: SUB_COMMAND, name: "use", description: "Use an item from your pick on a player of your team (you confirm first)", options: [
+        { type: STRING, name: "item", description: "An item you hold", required: true, autocomplete: true },
+        { type: STRING, name: "player", description: "A player on your team (a custom item may not need one)", required: false, autocomplete: true },
+        { type: STRING, name: "ratings", description: "OTAs: the ratings and points for this player, like AWR+4 MCV+3", required: false, max_length: 120 },
+        { type: STRING, name: "player2", description: "OTAs: a second player of your team to share the points with", required: false, autocomplete: true },
+        { type: STRING, name: "ratings2", description: "OTAs: the ratings and points for the second player, like ZCV+2", required: false, max_length: 120 },
+        { type: STRING, name: "choice", description: "Only for the Steroid: what it does", required: false, choices: [{ name: "+1 Throw Power", value: "thp" }, { name: "+1 Speed, Acceleration, Agility, COD, Jumping", value: "athletic" }] },
+        { type: INTEGER, name: "mini", description: "Mini Steroid / Special Bulk: how many Mini Steroids", required: false, min_value: 0, max_value: 99 },
+        { type: INTEGER, name: "bulk", description: "Mini Steroid / Special Bulk: how many Special Bulks", required: false, min_value: 0, max_value: 99 },
+        { type: STRING, name: "note", description: "Custom items (and Rookie Name, Throwing Motion, Long Snapper): what you want done", required: false, max_length: 300 },
+      ] },
+      { type: SUB_COMMAND, name: "mine", description: "What you picked, what's left, when it expires and what's waiting for an admin" },
+    ],
+  },
+  {
     // Holiday redemptions (Nick, 2026-12-21): the Discord channels, and pushing an event live. Nothing about a draft is ever posted.
     name: "redemptionchannels",
     description: "Admins: make the Redemption channels (info, log, tracker, completed). Posts no events",

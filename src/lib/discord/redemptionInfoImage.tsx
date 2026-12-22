@@ -130,7 +130,7 @@ export async function redemptionInfoLayout(event: RedemptionEvent, o: Redemption
       {column({ height: datesH, padding: `14px ${PAD}px 0` }, dates.map((d) => d.node))}
       {rules.length > 0 && column({ height: rulesH, padding: `10px ${PAD}px`, borderTop: `1px solid ${LINE}` }, rules.map((r) => r.node))}
       {column({ height: gridH, padding: `${GAP}px ${PAD}px 0`, gap: GAP, borderTop: `1px solid ${LINE}` }, rows.map((r) => r.node))}
-      <div style={{ display: "flex", height: FOOT, padding: `0 ${PAD}px`, alignItems: "center", fontSize: 24, fontWeight: 700, color: SOFT }}>Pick one option on the site. Your pick is final.</div>
+      <div style={{ display: "flex", height: FOOT, padding: `0 ${PAD}px`, alignItems: "center", fontSize: 24, fontWeight: 700, color: SOFT }}>Pick one option on the site or with /redeem pick. Your pick is final.</div>
     </div>
   );
   return { node, height };

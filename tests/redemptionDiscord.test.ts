@@ -287,7 +287,7 @@ test("publishing posts the picture with the link, and the tracker, once and with
   const w = world();
   assert.ok((await w.publish()).ok);
   const info = w.only("C-info"), tracker = w.only("C-track");
-  assert.equal(info.content, "🎁 **Holiday Redemption**\nPick on the site: <https://example.test/l/test/redeem>");
+  assert.equal(info.content, "🎁 **Holiday Redemption**\nPick on the site: <https://example.test/l/test/redeem> or use /redeem pick in Discord");
   assert.deepEqual(info.files, ["redemption.png"]);
   assert.deepEqual(w.drawn, [{ title: "Holiday Redemption", storeOn: true, leagueName: "Test League" }]);
   assert.match(tracker.content, /Nobody has picked yet/);
@@ -355,7 +355,7 @@ test("a picture that can't be drawn or isn't accepted goes out as text, and come
   assert.match(words.content, /2 × Steroid/);
   assert.match(words.content, /3 × Mini Steroid \/ Special Bulk: Each one is a Mini Steroid \(\+1 ACC, AGI, COD, JMP\) or a Special Bulk/);
   assert.match(words.content, /doesn't count toward the store's season limits/);
-  assert.match(words.content, /Pick on the site: <https:\/\/example\.test\/l\/test\/redeem>/);
+  assert.match(words.content, /Pick on the site: <https:\/\/example\.test\/l\/test\/redeem> or use \/redeem pick in Discord/);
 
   w.picture.broken = false;
   await afterEventChanged({ leagueId: LEAGUE, eventId: EVENT }, w.deps);

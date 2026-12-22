@@ -17,6 +17,7 @@ import { tradeVote } from "@/lib/discord/tradeChannels";
 import { findPlayerModal, pickSpotModal, tradeBuilderTap } from "@/lib/discord/tradeBuilder";
 import { helpAutocomplete, helpReply, webReply } from "@/lib/discord/help";
 import { realEnv as storeEnv, storeTap } from "@/lib/discord/storeCommands";
+import { isRedeemTap, realEnv as redeemEnv, redeemTap } from "@/lib/discord/redeemCommands";
 import { QUEUE_APPLY, QUEUE_CANCEL, QUEUE_MODAL, queueCancelGate, queueTap, realQueueEnv } from "@/lib/discord/storeQueue";
 import { grantQueueEnv } from "@/lib/discord/redemptionCommands";
 import { GRANT_QUEUE_IDS } from "@/lib/discord/redemptionTracker";
@@ -182,6 +183,21 @@ export async function POST(req: Request) {
     });
     return NextResponse.json({ type: 6 });
   }
+  // /redeem: the option buttons, Back, Confirm and Cancel (private). The same way: answer at once, then edit the message.
+  if (i.type === COMPONENT && isRedeemTap(cid)) {
+    const base = new URL(req.url).origin;
+    after(async () => {
+      try {
+        const r = await redeemTap(i as ComponentInteraction, redeemEnv(base));
+        if (r.message) await editOriginal(i.application_id, i.token, r.message);
+        if (r.reply) await followUpPrivate(i.application_id, i.token, r.reply);
+      } catch (e) {
+        console.error("discord redeem tap failed", e);
+        await followUpPrivate(i.application_id, i.token, "Something went wrong. Check `/redeem mine` before you try again: it may have gone through.");
+      }
+    });
+    return NextResponse.json({ type: 6 });
+  }
   // #trade-proposals: Approve / Reject (admins). Answer at once, then save the vote and edit the post.
   if (i.type === COMPONENT && cid.startsWith("tv|")) {
     after(async () => {
@@ -243,7 +259,7 @@ export async function POST(req: Request) {
       if (problem) return NextResponse.json({ type: 4, data: { content: problem, flags: 1 << 6 } });
     }
     // Settings changes reply only to the person who ran them; everything else is public.
-    const quiet = ["link", "unlink", "notify", "myleague", "alertvideo", "removealertvideo", "connect", "marketchannels", "gamechannels", "set", "activitychannels", "tradechannels", "transactionchannels", "auditchannels", "storetracker", "store", "redemptionchannels", "redemptionupdate", "packchannels", "trade", "balance", "bets", "payouts"].includes(i.data?.name || "")
+    const quiet = ["link", "unlink", "notify", "myleague", "alertvideo", "removealertvideo", "connect", "marketchannels", "gamechannels", "set", "activitychannels", "tradechannels", "transactionchannels", "auditchannels", "storetracker", "store", "redeem", "redemptionchannels", "redemptionupdate", "packchannels", "trade", "balance", "bets", "payouts"].includes(i.data?.name || "")
       // /audit: the results post in the Audits category; the runner gets a private pointer to them
       || i.data?.name === "audit";
     after(async () => {

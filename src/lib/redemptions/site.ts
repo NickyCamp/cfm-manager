@@ -5,6 +5,7 @@ import { currentUser, supabaseAdmin } from "@/lib/supabase/server";
 import { leagueBySlug } from "@/lib/discord/links";
 import { cachedSettingsWithRev } from "@/lib/leagueRowCache";
 import { getLeagueData } from "@/lib/league/load";
+import type { Player } from "@/lib/league/types";
 import { isCommissioner, isMember, memberNames, viewer } from "@/lib/marketStore";
 import { discordOfUser, userForDiscord } from "@/lib/tickets";
 import { isRequestId, StoreUnavailable } from "@/lib/store/actions";
@@ -16,13 +17,13 @@ import { memberStatus, type QueueView, type UseStatus } from "@/lib/store/queueT
 import type { StoredUse } from "@/lib/store/report";
 import { afterResponse, ownRoster, trackerStarts } from "@/lib/store/site";
 import { snapshotOf } from "@/lib/store/verify";
-import { cancelRedemption, createEvent, deleteEvent, httpStatus, isId, publishAndPost, redeem, RedemptionsUnavailable, unpublishEvent, updateEvent, type Fail } from "./actions";
+import { cancelRedemption, createEvent, deleteEvent, httpStatus, isId, publishAndPost, redeem, RedemptionsUnavailable, unpublishEvent, updateEvent, type Fail, type RedemptionDb } from "./actions";
 import { grantQueueDb, grantUseDb, loadEvents, loadMemberGrantUses, loadRedemptions, redemptionDb, redemptionPostDb } from "./db";
 import { eventPhase, isExpired, isLocked, isPublished, memberEvents, storeLink, type EventPhase, type MemberEvent } from "./holdings";
 import { afterEventChanged, afterEventDeleted, afterGrantApplied, afterGrantCancelled, afterGrantUse, afterPick, afterPickCancelled } from "./hooks";
 import { cancelGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type GrantQueueDeps } from "./queue";
 import type { RedemptionEvent } from "./types";
-import { GRANT_PREFIX, useGrant, type StoreState, type UseGrantInput } from "./use";
+import { GRANT_PREFIX, useGrant, type GrantUseDb, type StoreState, type UseGrantInput } from "./use";
 
 export type ActionReply = { status: number; body: Record<string, unknown> };
 const refuse = (status: number, error: string): ActionReply => ({ status, body: { ok: false, error } });
@@ -126,21 +127,88 @@ export async function whoMayRedeem(slug: string, deps: MemberDeps = realMemberDe
   return { ok: true, leagueId, userId, discordId };
 }
 
+/** The member behind a Discord interaction: whoMayRedeem with the interaction's user in place of the session. The /connect link gives the
+ *  site account, which has to be a member of the league. */
+export function whoMayRedeemInDiscord(
+  slug: string,
+  discordId: string,
+  deps: Pick<MemberDeps, "leagueId" | "isMember"> & { userFor(discordId: string): Promise<string | null> } = { leagueId: realMemberDeps.leagueId, isMember, userFor: userForDiscord },
+): Promise<Member> {
+  return whoMayRedeem(slug, {
+    leagueId: deps.leagueId,
+    isMember: deps.isMember,
+    userId: async () => (discordId ? deps.userFor(discordId).catch(() => null) : null),
+    discordId: async () => discordId,
+  });
+}
+
+// ---------- the work of a pick and a use, for the site and for /redeem ----------
+
+/** What a pick or a use needs from outside (the tests run them against fakes). */
+export type ActionDeps = {
+  db(leagueId: string): RedemptionDb;
+  useDb(leagueId: string): GrantUseDb;
+  storeState(leagueId: string): Promise<StoreState>;
+  leagueData(slug: string): Promise<{ players: Player[]; pulledAt: string } | null>;
+  now(): Date;
+  /** After the answer: the Discord posts (hooks.ts). */
+  picked(e: { leagueId: string; eventId: string; discordId: string }): void;
+  used(e: { leagueId: string; messageId: string }): void;
+};
+export const realActionDeps: ActionDeps = {
+  db: (leagueId) => redemptionDb(leagueId),
+  useDb: (leagueId) => grantUseDb(leagueId),
+  storeState: (leagueId) => storeState(leagueId),
+  leagueData: (slug) => getLeagueData(slug).catch(() => null),
+  now: () => new Date(),
+  picked: (e) => afterResponse(() => afterPick(e)),
+  used: (e) => afterResponse(() => afterGrantUse(e)),
+};
+
+/** Picks one option for a member the caller has checked. */
+export function pickFor(who: { leagueId: string; discordId: string }, input: { eventId?: unknown; optionId?: unknown }, deps: ActionDeps = realActionDeps): Promise<ActionReply> {
+  return answer(async () => {
+    const r = await redeem(deps.db(who.leagueId), deps.now(), { discordId: who.discordId, eventId: input.eventId, optionId: input.optionId });
+    if (r.ok) deps.picked({ leagueId: who.leagueId, eventId: String(input.eventId), discordId: who.discordId });
+    return r.ok ? { status: 200, body: { ok: true, title: r.title, option: r.option } } : failReply(r);
+  });
+}
+
 /** POST .../redemptions/redeem  { eventId, optionId }: the member and their Discord account come from the session, never from the body. */
 export function siteRedeem(slug: string, input: Record<string, unknown>): Promise<ActionReply> {
   return answer(async () => {
     const who = await whoMayRedeem(slug);
-    if (!who.ok) return refuse(who.status, who.error);
-    const r = await redeem(redemptionDb(who.leagueId), new Date(), { discordId: who.discordId, eventId: input.eventId, optionId: input.optionId });
-    if (r.ok) afterResponse(() => afterPick({ leagueId: who.leagueId, eventId: String(input.eventId), discordId: who.discordId }));
-    return r.ok ? { status: 200, body: { ok: true, title: r.title, option: r.option } } : failReply(r);
+    return who.ok ? pickFor(who, input) : refuse(who.status, who.error);
   });
 }
 
 // ---------- using an item ----------
 
+export const NO_TEAM_TEXT = "You don't run a team in this league, so there's no one to use an item on.";
+
+export type UseForm = Pick<UseGrantInput, "eventId" | "optionItemId" | "requestId" | "players" | "choice" | "note" | "units">;
+/** The member's own team and its players, never anyone else's. */
+export type MemberTeam = { team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[] };
+
+/** Uses a redeemed item for a member the caller has checked, on players of `team` (their own), under their store lock. */
+export function grantUseFor(who: { leagueId: string; discordId: string }, slug: string, form: UseForm, team: MemberTeam, deps: ActionDeps = realActionDeps): Promise<ActionReply> {
+  return answer(async () => {
+    if (!team.team) return refuse(403, NO_TEAM_TEXT);
+    const [league, store] = await Promise.all([deps.leagueData(slug), deps.storeState(who.leagueId)]);
+    const r = await useGrant(deps.useDb(who.leagueId), () => deps.now(), {
+      ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, store,
+      syncedAt: league?.pulledAt ?? null,
+      // the players' ratings as the last sync has them, for the check against Madden
+      before: league ? snapshotOf(league.players, form.players.map((p) => String(p.id)), "use") : null,
+    });
+    if (!r.ok) return failReply(r);
+    deps.used({ leagueId: who.leagueId, messageId: r.messageId });
+    return { status: 200, body: { ok: true, item: r.item, details: r.details } };
+  });
+}
+
 /** The use form's fields, checked and bounded, or null. */
-function parseGrantUse(input: Record<string, unknown>): Pick<UseGrantInput, "eventId" | "optionItemId" | "requestId" | "players" | "choice" | "note" | "units"> | null {
+function parseGrantUse(input: Record<string, unknown>): UseForm | null {
   const list = Array.isArray(input.players) ? input.players : null;
   if (!list || list.length > 4 || !isRequestId(input.requestId)) return null;
   const players: UseRequest["players"] = [];
@@ -172,17 +240,7 @@ export function siteGrantUse(slug: string, input: Record<string, unknown>): Prom
     if (!who.ok) return refuse(who.status, who.error);
     const form = parseGrantUse(input);
     if (!form) return refuse(400, "That request wasn't understood.");
-    const [team, league, store] = await Promise.all([ownRoster(slug, true), getLeagueData(slug).catch(() => null), storeState(who.leagueId)]);
-    if (!team.team) return refuse(403, "You don't run a team in this league, so there's no one to use an item on.");
-    const r = await useGrant(grantUseDb(who.leagueId), () => new Date(), {
-      ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, store,
-      syncedAt: league?.pulledAt ?? null,
-      // the players' ratings as the last sync has them, for the check against Madden
-      before: league ? snapshotOf(league.players, form.players.map((p) => String(p.id)), "use") : null,
-    });
-    if (!r.ok) return failReply(r);
-    afterResponse(() => afterGrantUse({ leagueId: who.leagueId, messageId: r.messageId }));
-    return { status: 200, body: { ok: true, item: r.item, details: r.details } };
+    return grantUseFor(who, slug, form, await ownRoster(slug, true));
   });
 }
 

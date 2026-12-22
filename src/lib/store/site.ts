@@ -533,10 +533,19 @@ export async function whoIsDiscord(slug: string, discordId: string, o: { team?: 
   if (!userId) return { ok: false, state: "nolink", error: LINK_HELP };
   if (!(await isMember(setup.lg.id, userId).catch(() => false))) return { ok: false, state: "notMember", error: "Only members of this league can use the store." };
   if (!o.team) return { ok: true, who: { setup, userId, discordId, team: null, players: [] } };
-  const [abbrs, d] = await Promise.all([teamsOfUser(setup.lg.id, userId).catch(() => [] as string[]), getLeagueData(slug).catch(() => null)]);
+  const mine = await rosterOfUser(slug, setup.lg.id, userId, Boolean(o.ratings));
+  if (!mine.team) return { ok: false, state: "noteam", error: NO_TEAM_FOR_DISCORD };
+  return { ok: true, who: { setup, userId, discordId, team: mine.team, players: mine.players } };
+}
+
+export const NO_TEAM_FOR_DISCORD = "I can't tell which team is yours: connect your EA account on the site (or ask an admin to set your team), then try again.";
+
+/** The team a site user runs in this league and its players (ownRoster for someone who isn't the signed-in visitor: /store, /redeem). */
+export async function rosterOfUser(slug: string, leagueId: string, userId: string, withRatings: boolean): Promise<{ team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[] }> {
+  const [abbrs, d] = await Promise.all([teamsOfUser(leagueId, userId).catch(() => [] as string[]), getLeagueData(slug).catch(() => null)]);
   const t = d ? abbrs.map((a) => d.teams.find((x) => x.abbr.toLowerCase() === a.toLowerCase())).find(Boolean) : undefined;
-  if (!d || !t) return { ok: false, state: "noteam", error: "I can't tell which team is yours: connect your EA account on the site (or ask an admin to set your team), then try again." };
-  return { ok: true, who: { setup, userId, discordId, team: { id: t.id, abbr: t.abbr, name: t.name }, players: rosterOf(d, t.id, Boolean(o.ratings)) } };
+  if (!d || !t) return { team: null, players: [] };
+  return { team: { id: t.id, abbr: t.abbr, name: t.name }, players: rosterOf(d, t.id, withRatings) };
 }
 
 /** What /store inventory and /store buy show. */
