@@ -214,7 +214,7 @@ new as (select $new$
     },
     {
       "title": "Special Teams",
-      "body": "- Onside kicks only when you're losing in the 4th quarter.\n- At most 1 fake per game, and none when you're up by 9 or more."
+      "body": "- Onside kicks only when you're losing in the 4th quarter.\n- 1 fake field goal, PAT or punt per game (1 fake in total).\n- A fake can ignore the 4th down rules, but you can't fake when winning by 9 or more."
     },
     {
       "title": "4th Down Rules",
@@ -222,7 +222,7 @@ new as (select $new$
     },
     {
       "title": "Mercy Rule",
-      "body": "- No passing touchdowns when you're up by 35 or more, or by 28 or more in the 4th quarter.\n- While the mercy rule applies, pass only on 3rd down.\n- Kneel out the end of the game.\n- No petty timeouts.\n- Quitting a game means a ban."
+      "body": "- When you're up by 35 or more at any time, or by 28 or more in the 4th quarter: pass only on 3rd down, and no passing touchdowns.\n- You may then score only by a rushing touchdown, a field goal, a defensive or special teams touchdown (or a returned PAT), or a safety.\n- If the game can be ended by kneeling, you must kneel. No running up stats or the score.\n- If the defense has enough timeouts, the offense may run one play on 1st down so the defense can't just call timeouts. It must be a run, unless it's a one-score game.\n- The defense must call timeout after that 1st down play if it's trying to get the ball back.\n- Petty timeouts: calling a timeout when the offense is forced to kneel is punished. Doing it clearly and deliberately to get the ball back and change the outcome gets that user removed.\n- Quitting a game is an automatic ban. If both sides agree to stop, tell the admins."
     },
     {
       "title": "Chew Clock",
@@ -234,27 +234,27 @@ new as (select $new$
     },
     {
       "title": "Playing the CPU",
-      "body": "- Playing your CPU game is optional.\n- Stream it if you play it.\n- Cheese is allowed.\n- The play-calling and stat padding rules still apply, and so do the stat limits against the CPU in this league's settings.\n- For a breakout, play the CPU or delay the game, with proof of the breakout."
+      "body": "- Playing the CPU is optional.\n- Stream it, post your stream and use the bot's CPU command to show the attempt.\n- You can play the CPU any number of times, unless you're holding up the advance.\n- You may cheese it (repeat play calls, Playmaker, custom playbooks).\n- The 80/20 play-calling rule and all stat padding rules still apply, plus the CPU stat limits in this league's settings.\n- Breakout with a force that week: play the CPU for the breakout, or delay it to the next week with a screenshot or clip of the exact breakout scenario and stats.\n- Only open breakout prompts while streaming."
     },
     {
       "title": "Roster and Salary Cap",
-      "body": "- Keep 53 players on your active roster. Players on injured reserve count toward the 53; the practice squad doesn't.\n- Cap space can't be negative from the first regular-season game until the offseason.\n- Preseason Week 1: at most 3 free agent signings. Signings the CPU makes for your team count.\n- You may take players from other teams' practice squads from Week 2.\n- The whole league skips the first stage of free agency."
+      "body": "- Field a full 53-man roster. You may be under 53 only because a player was put on injured reserve.\n- Cap space can't be negative from your first regular-season game until the offseason.\n- Preseason Week 1: at most 3 free agent signings, including signings the CPU makes for your team (you may cut CPU-signed players to free up your 3).\n- No signing limit from Preseason Week 2.\n- Practice squad stealing is turned on in Week 2.\n- If the league is full, free agency stage 1 is skipped to shorten the offseason."
     },
     {
       "title": "Cuts and Waivers",
-      "body": "- Offseason through the preseason: don't cut a player rated 85 OVR or higher, or a Superstar or X-Factor.\n- Weeks 1-10: don't cut a player rated 80 OVR or higher, or a Superstar or X-Factor.\n- Week 11 through the postseason: no cuts. A Superstar or X-Factor is never cut after Week 10.\n- Admins may allow exceptions.\n- To claim a player, react with your team logo on his post in the waivers channel.\n- Claims from the preseason through Week 3 are decided at random.\n- Claims from Week 4 through Week 10 are decided by record (the previous year's record, with activity as the tiebreak).\n- Players with the most bids are processed first.\n- If you win a claim: you must sign him, you can't trade him that season, and you can't win another claim that season (unless you're the only bidder). Backing out bans you from waivers for the cycle.\n- Admins may let a cut skip waivers if the player isn't worth one; admins won't pick these players up."
+      "body": "- Offseason through the preseason: you can't cut a player rated 85 OVR or higher, or a Superstar or X-Factor, without going through waivers (tell an admin).\n- Weeks 1-10: you can't cut a player rated 80 OVR or higher, or a Superstar or X-Factor, without going through waivers (tell an admin).\n- Week 11 through the postseason: no cuts. Exceptions: cutting to free cap space for a suspension replacement, or cutting a player signed when someone got hurt once that player returns. Only Normal or Star dev players can be cut then. A Superstar or X-Factor can never be cut after Week 10.\n- To claim a player, react with your team logo on his post in the waivers channel.\n- Claims from the preseason through Week 3 are decided at random.\n- Claims from Week 4 through Week 10 are decided by record (the previous year's record, with activity as the tiebreak).\n- Players with the most bids are processed first.\n- If you win a claim: you must sign him, you can't trade him that season, and you can't win another claim that season (unless you're the only bidder). Backing out bans you from waivers for the cycle.\n- Admins may let a cut skip waivers if the player isn't worth one; admins won't pick these players up."
     },
     {
       "title": "Cutting and Re-signing",
-      "body": "- You can't re-sign a player you cut that season, apart from the injury exception.\n- A player cut in the offseason can't be re-signed until the league has advanced to the next stage."
+      "body": "- A player you cut can't be re-signed by your team in the same season.\n- Exception: if he was signed and cut because of an in-season injury, you may repeat it if another injury happens.\n- A player cut mid-season is fair game once offseason free agency begins.\n- A player cut during the offseason can't be re-signed until the current stage advances."
     },
     {
       "title": "Trading",
-      "body": "- Trades are open from the offseason through Week 10.\n- At most 5 trades a season. Trades of picks only don't count.\n- No team may hold more than three 1st-round picks in a draft.\n- Don't trade or cut a player you traded for that season.\n- You can't get back a player you traded away until after that season's draft.\n- Submit trades on the MyMadden website. Make the trade on console only once it goes from ACCEPTED to APPROVED in the trades channel; making it early is punished.\n- It must be a trade transaction, not a sign-and-release. A trade isn't final until it's made on console.\n- New users may trade right away, but major trades can be denied until they're established.\n- Suspended players can't be traded.\n- Conditional trades: right after submitting, one partner must message or tag the committee with the conditions.\n- Conditions can be denied if they're too complicated or unrelated to the game. Approved conditions are posted for review every offseason, and following through is the traders' responsibility.\n- Examples: \"If Player X retires, Team A adds a 3rd\"; \"If Player Y is healthy for the postseason and Team B makes the playoffs, Team A gets a 2nd\"."
+      "body": "- Trades are allowed from the offseason through Week 10.\n- 5 trades per season (free agency through Week 10). Trades involving only draft picks don't count.\n- At most three 1st-round picks (in any one draft).\n- You can't trade away, or cut, a player you traded for that same season.\n- To get back a player you traded away: no trading for him until after that season's draft (or, if a future pick was in the deal, until after that future draft), and if he's cut mid-season you can't sign him until offseason free agency.\n- Submit trades on the MyMadden website. Make the trade on console only once it goes from ACCEPTED to APPROVED in the trades channel; making it early is punished.\n- It must be a trade transaction, not a sign-and-release. A trade isn't final until it's made on console.\n- New users may trade right away, but major trades can be denied until they're established.\n- Suspended players can't be traded.\n- Conditional trades: right after submitting, one partner must message or tag the committee with the conditions.\n- Conditions can be denied if they're too complicated or unrelated to the game. Approved conditions are posted for review every offseason, and following through is the traders' responsibility.\n- Examples: \"If Player X retires, Team A adds a 3rd\"; \"If Player Y is healthy for the postseason and Team B makes the playoffs, Team A gets a 2nd\"."
     },
     {
       "title": "Position Changes",
-      "body": "- Changes follow the allowed moves and timing in this league's position settings.\n- A coaching boost can't leave a player breaking a position rule.\n- A position change request needs evidence from the official team depth chart.\n- Moves from CB to S are tracked."
+      "body": "- Changes follow the allowed moves and timing in this league's position settings.\n- Coaching boosts can't be used to make a player illegal at his position (for example, an 86-speed RB used at FB who gets +2 speed and goes over the limit).\n- If your player is listed at a position he shouldn't be and the rules stop you fixing it, submit a position change request.\n- The only evidence accepted is the player listed at the wanted position on his team's official depth chart.\n- CB to S moves are tracked. Punishments for breaking the CB to S rule can include lowering speed, a fine, a suspension and a lock on cutting."
     },
     {
       "title": "Depth Chart/Formation Sub Rules",
@@ -262,7 +262,7 @@ new as (select $new$
     },
     {
       "title": "Abilities",
-      "body": "- Player traits may be changed freely.\n- Banned and limited abilities are listed in this league's ability settings.\n- Don't sneak a duplicate of a limited ability past the check by changing it back before a sync."
+      "body": "- Player traits can be changed to anything, with no cost or rules.\n- You pick your own abilities.\n- Banned and limited abilities are in this league's ability settings. Any ability not on the limited list can be duplicated, and banned abilities are always banned.\n- Anyone caught sneaking duplicate abilities on right before or after their game, before the sync picks it up, is banned."
     },
     {
       "title": "Editing Players",
@@ -270,11 +270,11 @@ new as (select $new$
     },
     {
       "title": "Scouts and Coordinators",
-      "body": "- Hire scouts and coordinators only from the preseason through Week 1.\n- Change your offensive coordinator and your defensive coordinator at most once each per season.\n- No manipulating staff points.\n- Coordinators with a +6 speed perk are banned.\n- No more than +2 speed stacked."
+      "body": "- Hire and fire scouts and coordinators only from the preseason through Week 1.\n- Change your offensive and defensive coordinators at most once each per season.\n- Firing or hiring coordinators to manipulate staff points is punished.\n- Coordinators with a +6 speed perk are banned (currently Scott Jackson and Michael Gray).\n- Anyone who can stack more than a +2 speed boost on any player is banned."
     },
     {
       "title": "Skill Points",
-      "body": "- From season 2, no player may go into Week 2 with 10 or more unspent skill points.\n- From season 3, no player may go into Week 3 with 5 or more unspent skill points."
+      "body": "- From season 2, no player may go into Week 2 with 10 or more unspent skill points.\n- From season 3, no player may go into Week 3 with 5 or more unspent skill points.\n- This stops sitting on upgrades while waiting to re-sign to a new contract first."
     },
     {
       "title": "Punishments",
@@ -282,7 +282,7 @@ new as (select $new$
     },
     {
       "title": "Tickets",
-      "body": "- 100,000 Tickets per season.\n- 15,000 Tickets come off for each miss.\n- Bonuses: Game of the Week; contests; a Canadian clean week (1,000); a clean week (2,500); an extreme early advance (10,000)."
+      "body": "- Every user gets 100,000 Tickets at the start of each season.\n- Each miss costs 15,000 Tickets.\n- In-season bonuses: Game of the Week; side contests and giveaways.\n- 1,000 for a \"Canadian clean week\" (a force win or sim in only 1 game).\n- 2,500 for a clean week (no force wins or sims).\n- 10,000 for an extreme early advance (games played soon enough to move the advance up a day; the last played game must start by 10 PM ET the day before)."
     },
     {
       "title": "Store Items (OTAs and more)",

@@ -398,7 +398,11 @@ test("the NCL preset holds a section for every topic, with no nicknames", () => 
     ["Communication and Scheduling", /before 24 hours remain/], ["Streaming", /game-streams channel/], ["Disconnections", /Never hit Concede/],
     ["Offense Gameplay", /At most 3 no-huddle plays/], ["Offensive Play Calling", /10-yard line/], ["Defense", /Rush at least 3/],
     ["4th Down Rules", /1 freebie per game/], ["Chew Clock", /below 0:10/], ["Stat Padding and Breakouts", /unsim behaviour/],
-    ["Cuts and Waivers", /team logo/], ["Trading", /Conditional trades/], ["Punishments", /play an admin/],
+    ["Cuts and Waivers", /without going through waivers[\s\S]*team logo/], ["Trading", /in any one draft[\s\S]*Conditional trades/], ["Punishments", /play an admin/],
+    ["Special Teams", /1 fake field goal, PAT or punt/], ["Mercy Rule", /you must kneel/], ["Playing the CPU", /CPU command/],
+    ["Roster and Salary Cap", /free agency stage 1 is skipped/], ["Cutting and Re-signing", /in-season injury/],
+    ["Position Changes", /official depth chart/], ["Abilities", /with no cost or rules/], ["Scouts and Coordinators", /\+6 speed perk/],
+    ["Skill Points", /sitting on upgrades/], ["Tickets", /Canadian clean week/],
   ] as const) assert.match(body(title), text, title);
 });
 
