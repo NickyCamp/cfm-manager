@@ -149,7 +149,7 @@ function transactionLines(r: LeagueRules): string[] {
     if (cuts.late.on) out.push(`After Week ${cuts.lastWeek}, every cut needs permission${cuts.elite ? ", and a Superstar or X-Factor can't be cut at all" : ""}.`);
   }
   if (trades.on) {
-    if (trades.window.on) out.push(`Trades are made from the start of free agency through Week ${trades.window.lastWeek}.`);
+    out.push(trades.window.on ? `Trades are made from the start of free agency through Week ${trades.window.lastWeek}.` : "Trades follow the game's NFL trade deadline.");
     if (trades.seasonLimit.on) out.push(`Trades: ${trades.seasonLimit.max} per season, picks-only trades don't count.`);
     if (trades.firstRounders.on) out.push(`A team may hold at most ${trades.firstRounders.max} 1st-round picks in one draft.`);
     if (trades.noFlip.on) out.push("A player you traded for can't be traded or cut in the same season.");

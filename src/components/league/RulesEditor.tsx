@@ -284,7 +284,7 @@ function Editor({ slug, initial, onDirty }: { slug: string; initial: RulesEditor
     ),
     trades: (
       <Rule label="Check trades" on={trades.on} onToggle={(on) => set((d) => { d.trades.on = on; })}>
-        <Check label="Trade window: from the start of free agency through a week" checked={trades.window.on} onChange={(on) => set((d) => { d.trades.window.on = on; })} />
+        <Check label="Earlier trade deadline (the game already blocks trades outside free agency through the NFL deadline)" checked={trades.window.on} onChange={(on) => set((d) => { d.trades.window.on = on; })} />
         <div className="admin-row"><label>Through Week <Num label="Last week for trades" value={trades.window.lastWeek} onChange={(v) => set((d) => { d.trades.window.lastWeek = v; })} /></label></div>
         <Check label="Trades per season (picks-only trades don't count)" checked={trades.seasonLimit.on} onChange={(on) => set((d) => { d.trades.seasonLimit.on = on; })} />
         <div className="admin-row"><label>At most <Num label="Trades per season" value={trades.seasonLimit.max} onChange={(v) => set((d) => { d.trades.seasonLimit.max = v; })} /> a team</label></div>

@@ -274,14 +274,16 @@ const STANDARD: LeagueRules = {
     text: "",
   },
   cuts: { ...DEFAULT_RULES.cuts, on: true },
-  trades: { ...DEFAULT_RULES.trades, on: true },
+  // no earlier trade deadline: the NFL's is the game's own, which it enforces itself
+  trades: { ...DEFAULT_RULES.trades, on: true, window: { on: false, lastWeek: 10 } },
   signings: { ...DEFAULT_RULES.signings, on: true },
   names: { on: true },
   skillPoints: { ...DEFAULT_RULES.skillPoints, on: true },
   sections: TEMPLATE_SECTIONS,
 };
 
-/** Strict: Standard with tighter numbers, the checks Standard leaves off turned on, and playoff games counted. */
+/** Strict: Standard with tighter numbers, playoff games counted, and the checks Standard leaves off turned on (not an
+ *  earlier trade deadline). */
 const STRICT: LeagueRules = {
   ...STANDARD,
   preset: "strict",
@@ -306,7 +308,7 @@ const STRICT: LeagueRules = {
     text: "",
   },
   cuts: { on: true, offseason: { on: true, ovr: 80 }, season: { on: true, ovr: 75 }, late: { on: true }, lastWeek: 8, elite: true },
-  trades: { on: true, window: { on: true, lastWeek: 8 }, seasonLimit: { on: true, max: 4 }, firstRounders: { on: true, max: 2 }, noFlip: { on: true }, reacquire: { on: true } },
+  trades: { on: true, window: { on: false, lastWeek: 8 }, seasonLimit: { on: true, max: 4 }, firstRounders: { on: true, max: 2 }, noFlip: { on: true }, reacquire: { on: true } },
   signings: { on: true, resignCut: { on: true }, preseason: { on: true, max: 2 } },
   skillPoints: { on: true, limits: [{ season: 2, week: 2, points: 8 }, { season: 3, week: 3, points: 4 }] },
 };

@@ -8,7 +8,7 @@ export const PRESET_HINT: Record<PresetKey, string> = {
   blank: "Nothing checked and nothing written.",
   basic: "The original checks: abilities, position changes, catches and the touchdown split.",
   standard: "Adds play calling, roster and cap, stat limits against the CPU and the transaction rules.",
-  strict: "Every check on, with tighter numbers.",
+  strict: "Every check on except an earlier trade deadline, with tighter numbers.",
 };
 
 /** The editor's groups, in order, and the parts of the document each holds. */

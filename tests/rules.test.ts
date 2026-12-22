@@ -44,7 +44,7 @@ const CHECKS: [string, (r: LeagueRules) => void, RegExp][] = [
   ["season cuts", (r) => { r.cuts.on = true; r.cuts.season.on = true; }, /Through Week 10, cutting a player rated 80 OVR/],
   ["late cuts", (r) => { r.cuts.on = true; r.cuts.late.on = true; }, /After Week 10, every cut needs permission/],
   ["trade window", (r) => { r.trades.on = true; r.trades.window.on = true; }, /from the start of free agency through Week 10/],
-  ["trade limit", (r) => { r.trades.on = true; r.trades.seasonLimit.on = true; }, /^Trades: 5 per season, picks-only trades don't count\.$/],
+  ["trade limit", (r) => { r.trades.on = true; r.trades.seasonLimit.on = true; }, /^Trades: 5 per season, picks-only trades don't count\.$/m],
   ["first-rounders", (r) => { r.trades.on = true; r.trades.firstRounders.on = true; }, /at most 3 1st-round picks/],
   ["no flip", (r) => { r.trades.on = true; r.trades.noFlip.on = true; }, /you traded for/],
   ["reacquire", (r) => { r.trades.on = true; r.trades.reacquire.on = true; }, /you traded away/],
@@ -71,8 +71,15 @@ test("a check that's off says nothing, whatever its numbers", () => {
   r.padding.blowout.on = r.padding.playerCaps.on = r.padding.lateLead.on = false;
   assert.deepEqual(linesOf(r), []);
   // a group with its switch on and nothing under it says nothing either
-  const empty = blankWith((b) => { b.cuts.on = b.trades.on = b.signings.on = b.skillPoints.on = b.padding.playerCaps.on = b.abilities.banned.on = b.abilities.teamCaps.on = true; });
+  const empty = blankWith((b) => { b.cuts.on = b.signings.on = b.skillPoints.on = b.padding.playerCaps.on = b.abilities.banned.on = b.abilities.teamCaps.on = true; });
   assert.deepEqual(linesOf(empty), []);
+});
+
+test("trades without an earlier deadline follow the game's", () => {
+  assert.deepEqual(linesOf(blankWith((r) => { r.trades.on = true; })), ["Trades follow the game's NFL trade deadline."]);
+  const standard = linesOf(presetRules("standard")).join("\n");
+  assert.match(standard, /^Trades follow the game's NFL trade deadline\.$/m);
+  assert.doesNotMatch(standard, /from the start of free agency through Week/);
 });
 
 test("Basic and Standard: the checked limits first, then the written sections in order", () => {
