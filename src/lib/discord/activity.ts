@@ -663,13 +663,18 @@ async function applyBackfill(lg: LinkedLeague, st: ActivityState, d: LeagueData)
   return Object.keys(forces).length > 0 || st.start !== startWas;
 }
 
-type PayoutRedraw = (slug: string, o: { repair?: boolean }) => Promise<{ channelId?: string; problem?: string }>;
+type PayoutRedraw = (slug: string, o: { repair?: boolean; ms?: number }) => Promise<{ channelId?: string; problem?: string }>;
+/** The most the redraw gets, and what a route keeps back of its own time to answer in. */
+const PAYOUT_MS = 20_000, ROUTE_SPARE_MS = 10_000;
 // loaded when used: the channel's code reads this file, and nothing in it may stop activity tracking
 const redrawPayouts: PayoutRedraw = async (slug, o) => (await import("./activityPayoutChannel")).redrawPayoutPost(slug, o);
 
-/** Redraws #activity-payouts after an activity update. Never throws: a problem there stays there. */
-export async function payoutPostStep(slug: string, o: { repair?: boolean } = {}, redraw: PayoutRedraw = redrawPayouts): Promise<{ channelId?: string; problem?: string }> {
-  try { return await redraw(slug, o); }
+/** Redraws #activity-payouts after an activity update, within 20 s or what's left of the caller's route (`endsAt`, when it's killed).
+ *  Never throws: a problem there stays there. */
+export async function payoutPostStep(slug: string, o: { repair?: boolean; endsAt?: number } = {}, redraw: PayoutRedraw = redrawPayouts): Promise<{ channelId?: string; problem?: string }> {
+  const ms = o.endsAt == null ? PAYOUT_MS : Math.min(PAYOUT_MS, o.endsAt - Date.now() - ROUTE_SPARE_MS);
+  if (ms <= 0) return { problem: "No time left; it's redrawn at the next update." };
+  try { return await redraw(slug, { repair: o.repair, ms }); }
   catch (e) {
     console.error("activity payouts post", slug, (e as Error).message);
     return { problem: (e as Error).message };
@@ -677,7 +682,7 @@ export async function payoutPostStep(slug: string, o: { repair?: boolean } = {},
 }
 
 /** After every sync (and from /activitychannels): only if /activitychannels has been run. */
-export async function syncActivity(slug: string): Promise<string> {
+export async function syncActivity(slug: string, o: { endsAt?: number } = {}): Promise<string> {
   const lg = await leagueBySlug(slug);
   if (!lg || !readActivity(lg)) return "Activity tracking isn't set up (/activitychannels).";
   const out = await withLeagueLock(lg.id, "activity", BUSY, async () => {
@@ -693,7 +698,7 @@ export async function syncActivity(slug: string): Promise<string> {
     // a league's sheet just loaded (or changed): redraw the all-seasons chart now, not at the next advance
     return runActivity(fresh, st, d2, back || st.seed?.version !== seedWas);
   }).catch((e) => `Activity failed: ${(e as Error).message}`);
-  const { problem } = await payoutPostStep(slug);
+  const { problem } = await payoutPostStep(slug, o);
   return problem ? `${out} #activity-payouts: ${problem}` : out;
 }
 

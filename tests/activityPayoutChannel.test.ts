@@ -3,9 +3,9 @@
 // and a Discord failure that stays in this channel. Discord and UnbelievaBoat are fakes; every id and name is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { depsForAdmin, NOT_READY, postPayouts, seasonView } from "../src/lib/activityPayouts/api";
+import { depsForAdmin, NOT_READY, postPayouts, redrawAfter, seasonView } from "../src/lib/activityPayouts/api";
 import { payoutPostStep } from "../src/lib/discord/activity";
-import { ONLY_ADMINS, payAllTap, redrawPayoutPost, removePayoutChannel, type ChannelDeps, type PayAllEnv, type PayAllTap, type PayoutChannel } from "../src/lib/discord/activityPayoutChannel";
+import { FIGURES_CHANGED, ONLY_ADMINS, payAllTap, realChannelDeps, redrawPayoutPost, removePayoutChannel, type ChannelDeps, type PayAllEnv, type PayAllTap, type PayoutChannel } from "../src/lib/discord/activityPayoutChannel";
 import type { PayoutPicture } from "../src/lib/discord/activityPayoutImage";
 import type { LinkedLeague } from "../src/lib/discord/links";
 import { LEAGUE, league, member, SLUG, state, team, world } from "./fixtures/payoutWorld";
@@ -20,17 +20,31 @@ function server(o: Parameters<typeof world>[0] = {}, slug = SLUG) {
     messages: [] as Msg[], saved: null as PayoutChannel | null, made: 0, ids: 0,
     /** Set to make every Discord call fail: "status" answers 500, "throw" throws. */
     down: null as "status" | "throw" | null,
+    /** A call Discord never answers: "lost" does nothing, "done" carries it out first. */
+    hang: null as null | ((method: string, path: string) => "lost" | "done" | null),
+    /** How long the channel list takes. */
+    slow: 0, held: false,
   };
+  const never = <T,>() => new Promise<T>(() => {});
   const lg = (): LinkedLeague => ({ id: LEAGUE, slug, name: "Test League", is_public: true, settings: { discord: { guildId: "guild" }, activity: { categoryId: "cat" }, ...(s.saved ? { activityPayoutPost: structuredClone(s.saved) } : {}) } });
   const drawn = new Map<Buffer, PayoutPicture>();
-  let held = false;
   const ok = (data: unknown = {}) => ({ ok: true, status: 200, data: data as Record<string, unknown> });
   const deps: ChannelDeps = {
     league: async () => lg(),
     view: (_slug, leagueId, season) => seasonView(SLUG, leagueId, season, w.deps),
     teams: async () => [],
     draw: async (picture) => { const data = Buffer.from("png"); drawn.set(data, picture); return { data, filename: "activity-payouts.png", contentType: "image/png" }; },
+    botId: async () => "bot",
     dc: async (method, path, body, files) => {
+      const hang = s.hang?.(method, path);
+      if (hang === "lost") return never();
+      if (method === "GET" && path.includes("/messages")) return ok([...s.messages].reverse().map((m) => ({ id: m.id, content: m.content, author: { id: "bot", bot: true } })));
+      if (method === "GET" && s.slow) await new Promise((r) => setTimeout(r, s.slow));
+      if (hang === "done" && method === "POST") {
+        const m = body as { content: string; components: Msg["components"] };
+        s.messages.push({ id: `msg-${++s.ids}`, content: m.content, components: m.components, picture: drawn.get(files![0].data)!, edits: 0 });
+        return never();
+      }
       if (s.down === "throw") throw new Error("Discord is down");
       if (s.down) return { ok: false, status: 500, data: {} };
       if (method === "GET") return ok(s.channels);
@@ -47,15 +61,15 @@ function server(o: Parameters<typeof world>[0] = {}, slug = SLUG) {
       Object.assign(old, { content: m.content, components: m.components, picture, edits: old.edits + 1 });
       return ok({ id: old.id });
     },
-    create: async (_g, body) => { const id = `chan-${++s.made}`; s.channels.push({ ...(body as { name: string; type: number; parent_id: string }), id }); return ok({ id }); },
+    create: async (_g, body) => {
+      if (s.hang?.("POST", "create")) return never(); const id = `chan-${++s.made}`; s.channels.push({ ...(body as { name: string; type: number; parent_id: string }), id }); return ok({ id }); },
     repair: async () => {},
     save: async (_l, saved) => { s.saved = saved; },
     lock: async (_l, busy, fn) => {
-      if (held) return busy;
-      held = true;
-      try { return await fn(); } finally { held = false; }
+      if (s.held) return busy;
+      s.held = true;
+      try { return await fn(); } finally { s.held = false; }
     },
-    wait: () => new Promise((r) => setImmediate(r)),
   };
   const env: PayAllEnv = {
     isAdmin: async (i) => Boolean(i.member?.roles?.includes("admin-role")),
@@ -89,7 +103,8 @@ test("once it's payable there's one Pay all button, its id within Discord's 100 
   const x = server({}, slug);
   await x.redraw();
   const [b, ...more] = buttons(x.s.messages[0]);
-  assert.deepEqual([more.length, b.label, b.custom_id], [0, "Pay all unpaid", `actpay|2027|${slug}`]);
+  assert.deepEqual([more.length, b.label], [0, "Pay all unpaid"]);
+  assert.match(b.custom_id, new RegExp(`^actpay\\|2027\\|${slug}\\|[0-9a-f]{12}$`));
   assert.ok(b.custom_id.length <= 100);
 });
 
@@ -105,6 +120,7 @@ test("only this server's admins can press it", async () => {
 test("a double press pays each user once; the post then shows them paid and the button goes", async () => {
   const x = server();
   await x.redraw();
+  const id = buttons(x.s.messages[0])[0].custom_id;
   const both = await Promise.all([x.press(), x.press()]);
   assert.deepEqual(x.w.calls.map((c) => c.discordId).sort(), ["discord-1", "discord-2"]);
   assert.equal(x.w.rows.length, 2);
@@ -114,7 +130,7 @@ test("a double press pays each user once; the post then shows them paid and the 
   assert.equal(paid[0] + paid[1], 2);
   await x.redraw();
   assert.deepEqual([x.statuses(), buttons(x.s.messages[0])], [{ Alpha: "Paid", Bravo: "Paid" }, []]);
-  assert.match((await x.press(`actpay|2027|${SLUG}`)).reply, /paid 0 [\s\S]*Nobody was left to pay/);
+  assert.match((await x.press(id)).reply, /paid 0 [\s\S]*Nobody was left to pay/);
   assert.equal(x.w.calls.length, 2);
 });
 
@@ -199,15 +215,16 @@ test("next season, someone unpaid: the finished post stays with its button and t
   const x = server();
   await x.redraw();
   await x.pay("alpha", 55_000);
+  const id = buttons(x.s.messages[0])[0].custom_id;
   nextSeason(x, true);
   await x.redraw();
   // earlier seasons show the tracker's saved keys as names, as the site's tab does
   const [old, now] = x.s.messages;
   assert.match(old.content, /^\*\*2027 activity payouts\*\*/);
-  assert.deepEqual([x.statuses(old), buttons(old).map((b) => b.custom_id)], [{ alpha: "Paid", bravo: "Unpaid" }, [`actpay|2027|${SLUG}`]]);
+  assert.deepEqual([x.statuses(old), buttons(old).map((b) => b.custom_id)], [{ alpha: "Paid", bravo: "Unpaid" }, [id]]);
   assert.match(now.content, /2028 activity payouts · Projected/);
   assert.deepEqual(buttons(now), []);
-  assert.match((await x.press(`actpay|2027|${SLUG}`)).reply, /paid 1 /);
+  assert.match((await x.press(id)).reply, /paid 1 /);
   await x.redraw();
   assert.deepEqual([x.statuses(old), buttons(old), x.s.messages.length], [{ alpha: "Paid", bravo: "Paid" }, [], 2]);
   assert.deepEqual(x.s.saved!.posts, [{ season: 2028, messageId: "msg-2" }], "a paid-up older post is left as it is");
@@ -241,4 +258,160 @@ test("a Discord failure comes back as a note and never throws into the sync", as
     assert.match(r.problem!, down === "throw" ? /Discord is down/ : /Discord said 500/);
   }
   assert.deepEqual(await payoutPostStep(SLUG, {}, async () => { throw new Error("the channel code broke"); }), { problem: "the channel code broke" });
+});
+
+// ---------- the time limit ----------
+
+test("a Discord call that never answers is given up on, and the lock is let go", async () => {
+  for (const stuck of [(m: string, p: string) => m === "GET" && p.endsWith("/channels"), (_m: string, p: string) => p === "create", (m: string, p: string) => m === "POST" && p.endsWith("/messages")]) {
+    const x = server();
+    x.s.hang = (m, p) => (stuck(m, p) ? "lost" : null);
+    const r = await redrawPayoutPost(SLUG, { ms: 40 }, x.chan);
+    assert.match(r.problem!, /time/);
+    assert.equal(x.s.held, false);
+    x.s.hang = null;
+    assert.equal((await x.redraw()).problem, undefined);
+    assert.equal(x.s.messages.length, 1);
+  }
+});
+
+test("nothing more is sent or saved once the time is up", async () => {
+  const x = server();
+  x.s.slow = 80;
+  assert.match((await redrawPayoutPost(SLUG, { ms: 20 }, x.chan)).problem!, /time/);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.deepEqual([x.s.made, x.s.messages.length, x.s.saved], [0, 0, null]);
+});
+
+test("a post Discord took but never answered is found again, not posted twice", async () => {
+  const x = server();
+  x.s.hang = (m, p) => (m === "POST" && p.endsWith("/messages") ? "done" : null);
+  assert.match((await redrawPayoutPost(SLUG, { ms: 40 }, x.chan)).problem!, /time/);
+  x.s.hang = null;
+  await x.redraw();
+  assert.deepEqual([x.s.messages.length, x.s.messages[0].edits, x.s.saved!.posts], [1, 1, [{ season: 2027, messageId: "msg-1" }]]);
+});
+
+test("a redraw doesn't wait for one already running", async () => {
+  const x = server();
+  x.s.held = true;
+  const r = await x.redraw();
+  assert.match(r.problem!, /already/);
+  assert.equal(x.s.messages.length, 0);
+});
+
+test("the sync's payout step gets 20 seconds, or what's left of the route's time", async () => {
+  const given: number[] = [];
+  const spy = async (_s: string, o: { ms?: number }) => { given.push(o.ms!); return {}; };
+  await payoutPostStep(SLUG, {}, spy);
+  await payoutPostStep(SLUG, { endsAt: Date.now() + 120_000 }, spy);
+  await payoutPostStep(SLUG, { endsAt: Date.now() + 18_000 }, spy);
+  await payoutPostStep(SLUG, { endsAt: Date.now() + 5_000 }, spy);
+  assert.deepEqual(given.slice(0, 2), [20_000, 20_000]);
+  assert.ok(given[2] > 5_000 && given[2] <= 8_000, String(given[2]));
+  assert.equal(given.length, 3, "no time left: skipped");
+});
+
+// ---------- bot-only ----------
+
+test("the channel is made with only the bot able to post", async () => {
+  const realFetch = globalThis.fetch, token = process.env.DISCORD_BOT_TOKEN;
+  process.env.DISCORD_BOT_TOKEN = "test";
+  const sent: { permission_overwrites: { id: string; allow: string; deny: string }[] }[] = [];
+  globalThis.fetch = (async (u: string | URL | Request, init?: RequestInit) => {
+    const url = String(u);
+    const json = (x: unknown) => new Response(JSON.stringify(x), { status: 200 });
+    if (url.endsWith("/users/@me")) return json({ id: "bot-1" });
+    if (url.endsWith("/members/bot-1")) return json({ roles: ["bot-role"] });
+    if (url.endsWith("/roles")) return json([{ id: "g-1", name: "@everyone", permissions: "0" }, { id: "bot-role", name: "CFM", permissions: "8" }, { id: "admin-role", name: "admin", permissions: "0" }]);
+    sent.push(JSON.parse(String(init?.body)));
+    return json({ id: "c-1" });
+  }) as typeof fetch;
+  try {
+    await realChannelDeps.create("g-1", { name: "activity-payouts", type: 0 });
+    await realChannelDeps.repair("g-1", "c-1", {});
+    assert.equal(sent.length, 2);
+    for (const b of sent) assert.deepEqual(b.permission_overwrites.map((o) => o.id), ["g-1", "bot-1"]);
+  } finally { globalThis.fetch = realFetch; process.env.DISCORD_BOT_TOKEN = token; }
+});
+
+// ---------- the figures pressed on are the figures paid ----------
+
+test("figures that changed since the post was drawn pay nothing and redraw it", async () => {
+  for (const change of [
+    (x: ReturnType<typeof server>) => { x.w.st.games["100"].by["1"].s = "P"; },
+    (x: ReturnType<typeof server>) => { x.w.settings = { activityPayout: { base: 200_000, perMiss: 15_000 } }; },
+  ]) {
+    const x = server();
+    await x.redraw();
+    change(x);
+    const r = await x.press();
+    assert.deepEqual(r, { reply: FIGURES_CHANGED, slug: SLUG });
+    assert.equal(FIGURES_CHANGED, "The figures changed; the table was refreshed, check it and press again");
+    assert.equal(x.w.calls.length, 0);
+    await x.redraw();
+    assert.match((await x.press()).reply, /paid 2 /);
+  }
+});
+
+test("a site Pay, mark or amount change redraws the post; a refusal doesn't, and a redraw's failure never reaches the site", async () => {
+  const run: Promise<unknown>[] = [];
+  let redraws = 0;
+  const later = (work: () => Promise<unknown>) => { run.push(work()); };
+  const redraw = async () => { redraws++; };
+  for (const body of [{ ok: true, result: "paid" }, { ok: true }, { ok: false, result: "unsure" }, { ok: false, result: "failed" }]) redrawAfter({ status: 200, body }, later, redraw);
+  for (const reply of [{ status: 403, body: { ok: false } }, { status: 409, body: { ok: false, result: "skipped" } }]) redrawAfter(reply, later, redraw);
+  assert.equal(redraws, 4);
+  const paid = { status: 200, body: { ok: true } };
+  assert.equal(redrawAfter(paid, () => { throw new Error("no request scope"); }, redraw), paid);
+  assert.equal(redrawAfter(paid, later, async () => { throw new Error("Discord is down"); }), paid);
+  await Promise.all(run);
+});
+
+// ---------- posts that go missing, and money still owed ----------
+
+test("a finished season's unpaid post comes back when it's deleted, or its channel is", async () => {
+  const x = server();
+  await x.redraw();
+  await x.pay("alpha", 55_000);
+  nextSeason(x, true);
+  await x.redraw();
+  x.s.messages = x.s.messages.filter((m) => m.content.startsWith("**2028"));
+  await x.redraw();
+  assert.deepEqual(x.s.messages.map((m) => m.content.slice(2, 6)), ["2028", "2027"]);
+  assert.equal(buttons(x.s.messages[1]).length, 1);
+  assert.deepEqual(x.s.saved!.posts.map((p) => p.season), [2027, 2028]);
+  x.s.channels = x.s.channels.filter((c) => c.id === "cat");
+  x.s.messages = [];
+  await x.redraw();
+  assert.deepEqual(x.s.messages.map((m) => m.content.slice(2, 6)), ["2027", "2028"]);
+  await x.redraw();
+  assert.equal(x.s.messages.length, 2);
+});
+
+test("a difference still owed keeps the post and its button, and the button pays it once", async () => {
+  const x = server();
+  await x.redraw();
+  await x.press();
+  x.w.st.games["100"].by["1"].s = "P"; // a miss is taken off after payment: 15,000 short
+  await x.redraw();
+  assert.equal(x.statuses().Alpha, "Paid 55,000 · 15,000 owed");
+  assert.match(x.s.messages[0].content, /still unpaid 15,000/);
+  assert.equal(buttons(x.s.messages[0]).length, 1);
+  const both = await Promise.all([x.press(), x.press()]);
+  assert.deepEqual(x.w.calls.map((c) => c.amount).sort((a, b) => a - b), [15_000, 55_000, 100_000]);
+  assert.equal(both.map((r) => Number(/paid (\d+)/.exec(r.reply)![1])).reduce((a, b) => a + b), 1);
+  await x.redraw();
+  assert.deepEqual([x.statuses().Alpha, buttons(x.s.messages[0])], ["Paid", []]);
+});
+
+test("a difference still owed at the next season keeps the old post", async () => {
+  const x = server();
+  await x.redraw();
+  await x.press();
+  nextSeason(x, true);
+  x.w.st.history!["2027"].alpha = [2, 2];
+  await x.redraw();
+  assert.equal(x.s.messages.length, 2);
+  assert.equal(buttons(x.s.messages[0]).length, 1);
 });

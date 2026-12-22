@@ -10,7 +10,7 @@ export type PayoutPicture = { title: string; subtitle: string; rows: PayoutPictu
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
 const ROW = 40;
 const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
-const tint = (status: string) => (status.startsWith("Paid") ? "#1f7a4d55" : status.startsWith("Waiting") ? "#9a8a1f55" : status === "Not linked" ? "#9a3a2455" : "transparent");
+const tint = (status: string) => (status.startsWith("Waiting") || status.endsWith("owed") ? "#9a8a1f55" : status.startsWith("Paid") ? "#1f7a4d55" : status === "Not linked" ? "#9a3a2455" : "transparent");
 
 export async function renderPayouts(o: PayoutPicture, teams: Team[]): Promise<Response> {
   const withStatus = o.rows.some((r) => r.status);

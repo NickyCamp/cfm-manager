@@ -4,10 +4,13 @@
 //  - Redrawn (edited in place) after every activity update: each sync and advance, /activitychannels, /set, site activity fixes, and
 //    after the button. This also makes the channel in leagues that ran /activitychannels before it existed.
 //  - When the league year moves on, the new season's post waits for its first counted game. Then it replaces the finished season's post
-//    if everyone there is paid; otherwise that one stays (with its button) and the new one goes below it. A kept post is left alone
-//    once everyone on it is paid.
+//    if everyone there is paid in full; otherwise that one stays (with its button) and the new one goes below it. While someone on it
+//    is owed, it's posted again if it goes missing. Once everyone is paid it's left alone.
+//  - A redraw has a time limit and never waits for another one: it's skipped and done at the next update. Before posting a new table it
+//    looks for one already in the channel, so a post Discord took but never answered isn't doubled.
 // State: leagues.settings.activityPayoutPost, its own key so an activity run's save can't overwrite it (settings are public: ids only).
 // Everything here is apart from activity tracking: a failure costs this channel only.
+import { createHash } from "node:crypto";
 import { depsForAdmin, postPayouts, seasonView, type PayoutDeps, type PayoutView } from "@/lib/activityPayouts/api";
 import { oneAtATime, type PayoutRow } from "@/lib/activityPayouts/rules";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
@@ -19,14 +22,16 @@ import { renderPayouts, type PayoutPicture } from "./activityPayoutImage";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
 import { withLeagueLock } from "./lock";
 import { drawPng } from "./pictures";
-import { dc, dcWithFiles, sleep, withMaxWait } from "./rest";
-import { botAndAdmins, makeChannel } from "./tradeChannels";
+import { dc, dcWithFiles, withMaxWait } from "./rest";
+import { botOnly, botUserId, makeChannel } from "./tradeChannels";
 
 export const PAYOUT_CHANNEL = "activity-payouts";
 const TOPIC = "Season activity payouts per user. Projected until the season is over; redrawn after each sync.";
 export const PAY_ALL_PREFIX = "actpay|";
 export const ONLY_ADMINS = "Only admins can pay.";
+export const FIGURES_CHANGED = "The figures changed; the table was refreshed, check it and press again";
 
+/** messageId "": this season should have a post and has none (it's posted at the next redraw). */
 export type PayoutPost = { season: number; messageId: string };
 export type PayoutChannel = { channelId: string; posts: PayoutPost[] };
 export const readPayoutChannel = (lg: Pick<LinkedLeague, "settings">) => (lg.settings?.activityPayoutPost as PayoutChannel | undefined) || null;
@@ -38,29 +43,30 @@ export type ChannelDeps = {
   teams(slug: string): Promise<Team[]>;
   draw(picture: PayoutPicture, teams: Team[]): Promise<FileUpload | undefined>;
   dc(method: string, path: string, body?: unknown, files?: FileUpload[]): Promise<Reply>;
-  /** Makes a channel with the Activity channels' permissions; `repair` sets them again on one that's there. */
+  /** Makes a channel only the bot posts in; `repair` sets that again on one that's there. */
   create(guildId: string, body: Record<string, unknown>): Promise<Reply>;
   repair(guildId: string, channelId: string, body: Record<string, unknown>): Promise<void>;
   save(leagueId: string, state: PayoutChannel | null): Promise<void>;
   lock<T>(leagueId: string, busy: T, fn: () => Promise<T>): Promise<T>;
-  wait(ms: number): Promise<unknown>;
+  /** The bot's own user id, to tell its posts apart; null when Discord won't say. */
+  botId(): Promise<string | null>;
 };
 
-const realDeps: ChannelDeps = {
+export const realChannelDeps: ChannelDeps = {
   league: leagueBySlug,
   view: (slug, leagueId, season) => seasonView(slug, leagueId, season),
   teams: async (slug) => (await getLeagueData(slug))?.teams ?? [],
   draw: (picture, teams) => drawPng(() => renderPayouts(picture, teams), "activity-payouts.png"),
   // a long rate limit is left for the next redraw rather than holding the sync's call
   dc: (method, path, body, files) => withMaxWait(10_000, () => (files?.length ? dcWithFiles(method, path, body as object, files, null) : dc(method, path, body))),
-  create: async (guildId, body) => makeChannel(guildId, body, (await botAndAdmins(guildId)).lock),
-  repair: async (guildId, channelId, body) => { await dc("PATCH", `/channels/${channelId}`, { ...body, permission_overwrites: (await botAndAdmins(guildId)).lock }); },
+  create: (guildId, body) => withMaxWait(10_000, async () => makeChannel(guildId, body, await botOnly(guildId))),
+  repair: (guildId, channelId, body) => withMaxWait(10_000, async () => { await dc("PATCH", `/channels/${channelId}`, { ...body, permission_overwrites: await botOnly(guildId) }); }),
   save: async (leagueId, state) => {
     const r = await updateLeagueSettings(leagueId, (s) => { if (state) s.activityPayoutPost = state; else delete s.activityPayoutPost; return s; });
     if (!r.ok) throw new Error(r.error || "Couldn't save the payout post.");
   },
   lock: (leagueId, busy, fn) => withLeagueLock(leagueId, "activityPayoutPost", busy, fn),
-  wait: sleep,
+  botId: () => withMaxWait(10_000, botUserId),
 };
 
 // ---------- the post ----------
@@ -70,7 +76,7 @@ const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
 /** A user's status on the post; "" while the season is only projected. No admin's name: the channel is public. */
 export function statusLabel(r: PayoutRow): string {
   switch (r.status) {
-    case "paid": return `${r.byHand ? "Paid by hand" : "Paid"}${r.paid !== r.payout ? ` ${n0(r.paid)}` : ""}`;
+    case "paid": return `${r.byHand ? "Paid by hand" : "Paid"}${r.paid !== r.payout ? ` ${n0(r.paid)}` : ""}${r.difference > 0 ? ` · ${n0(r.difference)} owed` : ""}`;
     case "unpaid": case "failed": return "Unpaid";
     case "unlinked": return "Not linked";
     case "paying": return "Waiting (check UnbelievaBoat)";
@@ -79,8 +85,12 @@ export function statusLabel(r: PayoutRow): string {
   }
 }
 
-/** Nobody on a finished season's table is still owed. */
-const settled = (v: PayoutView) => v.payable && v.rows.every((r) => r.status === "paid" || r.status === "nothing");
+/** Nobody on a finished season's table is still owed, a paid user whose season turned out to be worth more included. */
+const settled = (v: PayoutView) => v.payable && v.rows.every((r) => (r.status === "paid" && r.difference <= 0) || r.status === "nothing");
+
+/** A short fingerprint of the figures a table shows: each user's payout and the two amounts. It goes in the button's id. */
+const figures = (v: PayoutView) => createHash("sha256")
+  .update(JSON.stringify([v.rates.base, v.rates.perMiss, v.rows.map((r) => `${r.key || r.name}:${r.payout}`).sort()])).digest("hex").slice(0, 12);
 
 export type PostModel = { picture: PayoutPicture; content: string; components: unknown[] };
 
@@ -91,42 +101,78 @@ export function postModel(v: PayoutView, o: { slug: string; leagueName: string }
     .map((r) => ({ name: r.name, teams: r.teams, misses: r.misses, payout: r.payout, status: statusLabel(r) }));
   const total = v.rows.reduce((s, r) => s + r.payout, 0);
   const paid = v.rows.reduce((s, r) => s + r.paid, 0);
-  const owed = v.rows.filter((r) => r.status === "unpaid" || r.status === "failed" || r.status === "unlinked").reduce((s, r) => s + r.payout, 0);
+  const owed = v.rows.reduce((s, r) => s + (r.status === "unpaid" || r.status === "failed" || r.status === "unlinked" ? r.payout : Math.max(0, r.difference)), 0);
   const content = [
     `**${label}**`,
     `${rates}. Total: ${n0(total)} Tickets.`,
     v.payable ? `Paid ${n0(paid)} · still unpaid ${n0(owed)}.` : v.why,
     v.payable && v.blocked ? "Tickets can't be sent from here right now." : "",
   ].filter(Boolean).join("\n");
-  const button = v.payable && v.rows.some((r) => r.canPay);
+  const button = v.payable && v.rows.some((r) => r.canPay || r.canPayDifference);
   return {
     picture: { title: label, subtitle: `${o.leagueName} · ${rates}`, rows, total },
     content,
-    components: button ? [{ type: 1, components: [{ type: 2, style: 3, label: "Pay all unpaid", custom_id: `${PAY_ALL_PREFIX}${v.season}|${o.slug}` }] }] : [],
+    components: button ? [{ type: 1, components: [{ type: 2, style: 3, label: "Pay all unpaid", custom_id: `${PAY_ALL_PREFIX}${v.season}|${o.slug}|${figures(v)}` }] }] : [],
   };
 }
 
 // ---------- drawing it ----------
 
 export type RedrawResult = { channelId?: string; problem?: string };
-const BUSY: RedrawResult = { problem: "busy" };
+/** The most a redraw takes, and the little longer it may need to let its lock go. */
+export const PAYOUT_STEP_MS = 20_000;
+const RELEASE_MS = 3_000;
+const BUSY: RedrawResult = { problem: "It's already being redrawn; it updates again at the next sync." };
+const LATE: RedrawResult = { problem: "Ran out of time; it's redrawn at the next update." };
 
-/** Makes the channel if it's missing and brings its posts up to date. Never throws; `problem` says why it couldn't. */
-export async function redrawPayoutPost(slug: string, o: { repair?: boolean } = {}, deps: ChannelDeps = realDeps): Promise<RedrawResult> {
-  try {
-    const lg = await deps.league(slug);
+/** `deps` that start nothing once the time is up, so work left behind can't post or save after its lock is gone. */
+function untilLate(deps: ChannelDeps, over: () => boolean): ChannelDeps {
+  const stop = <A extends unknown[], R>(f: (...a: A) => Promise<R>) => (...a: A): Promise<R> => (over() ? Promise.reject(new Error("out of time")) : f(...a));
+  return {
+    ...deps, league: stop(deps.league), view: stop(deps.view), teams: stop(deps.teams), draw: stop(deps.draw), botId: stop(deps.botId),
+    dc: stop(deps.dc), create: stop(deps.create), repair: stop(deps.repair), save: stop(deps.save),
+  };
+}
+
+/**
+ * Makes the channel if it's missing and brings its posts up to date, within `ms`. Never throws; `problem` says why it couldn't.
+ * Another redraw already running isn't waited for.
+ */
+export async function redrawPayoutPost(slug: string, o: { repair?: boolean; ms?: number } = {}, deps: ChannelDeps = realChannelDeps): Promise<RedrawResult> {
+  const ms = o.ms ?? PAYOUT_STEP_MS;
+  let over = false;
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  const limit = new Promise<RedrawResult>((resolve) => { timers.push(setTimeout(() => { over = true; resolve(LATE); }, ms)); });
+  // for what `limit` can't cut short: reading the league or claiming the lock
+  const last = new Promise<RedrawResult>((resolve) => { timers.push(setTimeout(() => resolve(LATE), ms + RELEASE_MS)); });
+  const bounded = untilLate(deps, () => over);
+  const run = async () => {
+    const lg = await bounded.league(slug);
     if (!lg?.settings?.activity) return {};
-    // another redraw may have read the records before a payment just made: wait for it, then draw again
-    for (let attempt = 0; attempt < 10; attempt++) {
-      if (attempt) await deps.wait(3000);
-      const r = await deps.lock(lg.id, BUSY, () => redraw(slug, Boolean(o.repair), deps));
-      if (r !== BUSY) return r;
-    }
-    return { problem: "It's already being redrawn; it updates again at the next sync." };
+    // the limit is inside the lock, so the lock is let go when it's reached
+    return deps.lock(lg.id, BUSY, () => (over ? Promise.resolve(LATE) : Promise.race([redraw(slug, Boolean(o.repair), bounded), limit])));
+  };
+  try {
+    const r = await Promise.race([run(), last]);
+    if (r.problem) console.error("activity payouts post", slug, r.problem);
+    return r;
   } catch (e) {
     console.error("activity payouts post", slug, (e as Error).message);
-    return { problem: (e as Error).message };
+    return { problem: over ? LATE.problem : (e as Error).message };
+  } finally {
+    timers.forEach(clearTimeout);
   }
+}
+
+/** The season a post in the channel is for, from its first line. */
+const postSeason = (content: string) => Number(/^\*\*(\d{4}) activity payouts/.exec(content)?.[1] ?? NaN);
+
+/** The bot's post for a season already in the channel. null: there's none. undefined: it couldn't be checked. */
+async function findPost(deps: ChannelDeps, channelId: string, season: number): Promise<string | null | undefined> {
+  const [me, r] = await Promise.all([deps.botId(), deps.dc("GET", `/channels/${channelId}/messages?limit=50`)]);
+  if (!me || !r.ok || !Array.isArray(r.data)) return undefined;
+  const posts = r.data as unknown as { id: string; content?: string; author?: { id: string } }[];
+  return posts.find((m) => m.author?.id === me && postSeason(m.content || "") === season)?.id ?? null;
 }
 
 async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise<RedrawResult> {
@@ -151,26 +197,37 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
     channelId = String(r.data.id);
   }
 
-  const state: PayoutChannel = { channelId, posts: old?.channelId === channelId ? [...old.posts] : [] };
+  // in another channel the old messages are gone, but which seasons still need a post isn't
+  const sameChannel = old?.channelId === channelId;
+  const state: PayoutChannel = { channelId, posts: (old?.posts ?? []).map((p) => ({ season: p.season, messageId: sameChannel ? p.messageId : "" })) };
   const problems: string[] = [];
   const teams = await deps.teams(slug).catch(() => [] as Team[]);
-  /** Draws a table into `messageId`, or as a new message. "gone": that message isn't there any more. */
+  /** Draws a table into `messageId`, or with none into the season's post if the channel has one, else a new message.
+   *  "gone": `messageId` isn't there any more. */
   const put = async (v: PayoutView, messageId: string | null): Promise<{ id: string } | "gone" | "failed"> => {
     // a finished season whose records can't be read keeps the post it has: "unknown" would wipe the statuses and the button
     if (v.payable && v.rows.some((r) => r.status === "unknown")) { problems.push("couldn't read the payout records"); return "failed"; }
     const m = postModel(v, { slug, leagueName: lg.name });
     const file = await deps.draw(m.picture, teams);
     if (!file) { problems.push("couldn't draw the table"); return "failed"; }
-    const r = await deps.dc(messageId ? "PATCH" : "POST", `/channels/${channelId}/messages${messageId ? `/${messageId}` : ""}`,
+    const id = messageId || (await findPost(deps, channelId, v.season));
+    if (id === undefined) { problems.push("couldn't check the channel's posts"); return "failed"; }
+    const r = await deps.dc(id ? "PATCH" : "POST", `/channels/${channelId}/messages${id ? `/${id}` : ""}`,
       { content: m.content, components: m.components, allowed_mentions: { parse: [] } }, [file]);
-    if (r.ok) return { id: messageId ?? String(r.data.id) };
+    if (r.ok) return { id: id ?? String(r.data.id) };
     if (messageId && r.status === 404) return "gone";
-    problems.push(`Discord said ${r.status || "nothing"} ${messageId ? "editing" : "posting"} the table`);
+    problems.push(`Discord said ${r.status || "nothing"} ${id ? "editing" : "posting"} the table`);
     return "failed";
+  };
+  /** Edits the season's message, posting it again if it isn't there. */
+  const update = async (v: PayoutView, messageId: string | null) => {
+    const res = await put(v, messageId);
+    return res === "gone" ? put(v, null) : res;
   };
 
   try {
     state.posts = state.posts.filter((p) => p.season <= cur.season).sort((a, b) => a.season - b.season);
+    const drop = (p: PayoutPost) => { state.posts = state.posts.filter((x) => x !== p); };
     const current = state.posts.find((p) => p.season === cur.season);
     const older = state.posts.filter((p) => p.season < cur.season);
     const opening = !current && (!older.length || cur.rows.length > 0);
@@ -180,26 +237,30 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
       const there = v.season === p.season; // false: nothing was counted that season
       const done = !there || settled(v);
       if (done && opening && p === older[older.length - 1]) {
-        reuse = p.messageId;
-        state.posts = state.posts.filter((x) => x !== p);
+        reuse = p.messageId || null;
+        drop(p);
         continue;
       }
-      const res = there ? await put(v, p.messageId) : null;
+      // kept while someone on it is owed, or while there's no newer post below it
+      const keep = !done || !(current || opening);
+      if (!there) { if (!keep) drop(p); continue; }
+      let res = p.messageId ? await put(v, p.messageId) : "gone";
+      if (res === "gone") {
+        if (!keep) { drop(p); continue; }
+        p.messageId = "";
+        res = await put(v, null);
+      }
+      if (typeof res === "object") p.messageId = res.id;
       // once a newer post is below it, a paid-up one stays as it is
-      if (res === "gone" || (done && res !== "failed" && (current || opening))) state.posts = state.posts.filter((x) => x !== p);
+      if (!keep && res !== "failed") drop(p);
     }
     if (current) {
-      if ((await put(cur, current.messageId)) === "gone") {
-        const made = await put(cur, null);
-        if (typeof made === "object") current.messageId = made.id;
-        else state.posts = state.posts.filter((x) => x !== current);
-      }
+      const made = await update(cur, current.messageId || null);
+      if (typeof made === "object") current.messageId = made.id;
     } else if (opening) {
-      let made = await put(cur, reuse);
-      if (made === "gone") made = await put(cur, null);
-      // the replaced message is kept under the new season even if this edit failed: the next redraw edits it
-      const id = typeof made === "object" ? made.id : made === "failed" ? reuse : null;
-      if (id) state.posts.push({ season: cur.season, messageId: id });
+      const made = await update(cur, reuse);
+      // listed even if it failed, so it's tried again; a replaced message is kept under the new season to be edited then
+      state.posts.push({ season: cur.season, messageId: typeof made === "object" ? made.id : (reuse ?? "") });
     }
   } finally {
     await deps.save(lg.id, state);
@@ -208,7 +269,7 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
 }
 
 /** /activitychannels Remove: deletes the channel and forgets its posts. */
-export async function removePayoutChannel(slug: string, deps: ChannelDeps = realDeps): Promise<void> {
+export async function removePayoutChannel(slug: string, deps: ChannelDeps = realChannelDeps): Promise<void> {
   const lg = await deps.league(slug);
   const st = lg ? readPayoutChannel(lg) : null;
   if (!lg || !st) return;
@@ -228,11 +289,13 @@ export const realPayAllEnv = (): PayAllEnv => ({ isAdmin: isLeagueAdmin, league:
 export type PayAllTap = AdminCheckable & { data?: { custom_id?: string }; member?: { user?: { id: string; username: string; global_name?: string | null } } };
 
 /**
- * "Pay all unpaid": the site's Pay all, one user at a time through the same claim, so nobody is paid twice however it's pressed.
- * The custom_id is "actpay|<season>|<slug>". Returns the private reply, and `slug` when the post should be redrawn. Never throws.
+ * "Pay all unpaid": the site's Pay all, and any difference still owed to someone already paid, one user at a time through the same
+ * claim, so nobody is paid twice however it's pressed. Nothing is paid if the figures aren't the ones on the post any more.
+ * The custom_id is "actpay|<season>|<slug>|<figures>". Returns the private reply, and `slug` when the post should be redrawn.
+ * Never throws.
  */
 export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()): Promise<{ reply: string; slug?: string }> {
-  const [, seasonText, slug] = String(i.data?.custom_id || "").split("|");
+  const [, seasonText, slug, shown] = String(i.data?.custom_id || "").split("|");
   const season = Number(seasonText);
   let tried = false;
   try {
@@ -246,14 +309,16 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
     if (before.season !== season) return { reply: "There's no activity for that season.", slug };
     if (!before.payable) return { reply: before.why, slug };
     if (before.blocked) return { reply: before.blocked, slug };
-    const due = before.rows.filter((r) => r.canPay);
+    if (figures(before) !== shown) return { reply: FIGURES_CHANGED, slug };
+    const due = before.rows.filter((r) => r.canPay || r.canPayDifference);
 
     let paid = 0, sent = 0, skipped = 0;
     let stopped = "";
     tried = true;
     const left = await oneAtATime(due, async (r) => {
-      const a = (await postPayouts(slug, { op: "pay", season, key: r.key, kind: "pay", expect: r.payout }, deps)).body as { result?: string; error?: string };
-      if (a.result === "paid") { paid++; sent += r.payout; }
+      const kind = r.canPay ? "pay" : "difference", amount = r.canPay ? r.payout : r.difference;
+      const a = (await postPayouts(slug, { op: "pay", season, key: r.key, kind, expect: amount }, deps)).body as { result?: string; error?: string };
+      if (a.result === "paid") { paid++; sent += amount; }
       else if (a.result === "skipped" || a.result === "taken") skipped++;
       else if (a.result !== "failed") stopped = a.error || "No clear answer.";
       return a;

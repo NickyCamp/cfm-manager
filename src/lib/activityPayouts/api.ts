@@ -145,6 +145,19 @@ export function depsForAdmin(leagueId: string, discordUserId: string, by: string
   return { ...deps, viewer: async () => ({ userId: `discord:${discordUserId}`, leagueId }), isAdmin: async () => true, adminName: async () => by };
 }
 
+/**
+ * After a request from the site's Activity tab: redraws #activity-payouts when the request may have changed what it shows (a payment,
+ * a mark, a stuck one settled, new amounts). `schedule` runs the redraw after the answer is sent. Best effort: the site's answer is
+ * returned as it was, whatever happens to the redraw.
+ */
+export function redrawAfter(r: PayoutReply, schedule: (work: () => Promise<unknown>) => void, redraw: () => Promise<unknown>): PayoutReply {
+  if (r.body.ok !== true && r.body.result !== "failed" && r.body.result !== "unsure") return r;
+  const failed = (e: unknown) => console.error("activity payouts: the channel wasn't redrawn", (e as Error).message);
+  try { schedule(() => redraw().catch(failed)); }
+  catch (e) { failed(e); }
+  return r;
+}
+
 export async function getPayouts(slug: string, season: string | null, deps: PayoutDeps = realDeps): Promise<PayoutReply> {
   try {
     const who = await admin(slug, deps);
