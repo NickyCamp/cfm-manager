@@ -1,7 +1,7 @@
 // The Rules page's search: what's left of each section for the words typed. Pure and small: it runs in the browser.
 
 import type { RulesBlock } from "./rulesText";
-import type { Chip, ViewGroup, ViewSection } from "./rulesView";
+import type { CapTable, Chip, Move, ViewGroup, ViewSection } from "./rulesView";
 
 export const searchWords = (query: string) => query.toLowerCase().split(/\s+/).filter(Boolean);
 
@@ -25,20 +25,35 @@ function blocksWith(blocks: RulesBlock[], words: string[]): RulesBlock[] {
   return out;
 }
 
+// What's drawn instead of written is searched with its headings and the words the drawing left out, so that "abilities",
+// "position changes" or "tickets" still find the chips, the diagram and the store's rows.
+
+const chipsWith = (heading: string, chips: Chip[] | undefined, words: string[]) =>
+  some(chips?.filter((c) => has(`${heading} ${c.name} ${c.note ?? ""} ${c.words ?? ""}`, words)));
+
+const moveText = (m: Move) =>
+  `allowed moves, position changes: ${m.words} ${m.from ?? ""} ${m.to ?? ""} ${m.condition ?? ""} ${m.approval ?? ""} ${m.from && m.from === m.to ? `any ${m.from} position` : ""}`;
+
+function capsWith(caps: CapTable | undefined, words: string[]): CapTable | undefined {
+  if (!caps) return undefined;
+  const players = caps.players.filter((r) => has(`${caps.title}: each player may have at most, per player in one game. ${r.label} ${r.max}`, words));
+  const points = caps.points != null && has(`${caps.title}: points a user's team scores, a user may score at most in one game. ${caps.points}`, words)
+    ? caps.points : undefined;
+  return players.length || points !== undefined ? { title: caps.title, players, ...(points === undefined ? {} : { points }) } : undefined;
+}
+
 /** The section with only what matches, or null if nothing does. A matching title keeps the whole section. */
 export function searchSection(s: ViewSection, words: string[]): ViewSection | null {
   if (!words.length || has(s.title, words)) return s;
-  const chips = (label: string, xs?: Chip[]) => some(xs?.filter((c) => has(`${label} ${c.name} ${c.note ?? ""}`, words)));
   const out: ViewSection = {
     ...s,
     blocks: blocksWith(s.blocks, words),
-    banned: chips("banned", s.banned),
-    limited: chips("limited", s.limited),
-    moves: some(s.moves?.filter((m) => has(`${m.words} ${m.from ?? ""} ${m.to ?? ""} ${m.condition ?? ""} ${m.approval ?? ""}`, words))),
-    caps: s.caps && some(s.caps.rows.filter((r) => has(`${s.caps!.title} ${r.label} ${r.max}`, words)))
-      ? { title: s.caps.title, rows: s.caps.rows.filter((r) => has(`${s.caps!.title} ${r.label} ${r.max}`, words)) } : undefined,
-    manual: some(s.manual?.filter((l) => has(l, words))),
-    store: some(s.store?.filter((i) => has(`${i.name} ${i.effect} ${i.limit}`, words))),
+    banned: chipsWith("banned abilities", s.banned, words),
+    limited: chipsWith("limited abilities, one of each per team unless marked", s.limited, words),
+    moves: some(s.moves?.filter((m) => has(moveText(m), words))),
+    caps: capsWith(s.caps, words),
+    manual: some(s.manual?.filter((l) => has(`not checked by the site: ${l}`, words))),
+    store: some(s.store?.filter((i) => has(`store items: ${i.name} ${i.price} ${i.price.toLocaleString("en-US")} Tickets ${i.effect} ${i.limit}`, words))),
     storeNote: s.storeNote && has(s.storeNote, words) ? s.storeNote : undefined,
   };
   const left = out.blocks.length || out.banned || out.limited || out.moves || out.caps || out.manual || out.store || out.storeNote;

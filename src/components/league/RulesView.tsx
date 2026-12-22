@@ -82,11 +82,17 @@ function Timeline({ lanes }: { lanes: Lane[] }) {
           <h4>{lane.label}</h4>
           <ol className="tl-grid">
             {lane.segments.map((s) => (
-              <li key={s.from} className={`tl-seg tl-${s.state}`} style={columns(s)}>
-                <strong>{s.what}</strong> <span>{s.when}</span>
+              <li key={s.from} className={`tl-seg tl-${s.state}${s.narrow ? " tl-narrow" : ""}`} style={columns(s)} title={s.narrow ? `${s.when}: ${s.what}` : undefined}>
+                <span className="tl-words"><strong>{s.what}</strong> <span>{s.when}</span></span>
               </li>
             ))}
           </ol>
+          {/* the words of the narrow boxes, which a screen reader already has from the boxes themselves */}
+          {lane.segments.some((s) => s.narrow) && (
+            <ul className="tl-notes" aria-hidden="true">
+              {lane.segments.filter((s) => s.narrow).map((s) => <li key={s.from}><i className={`tl-${s.state}`} /><strong>{s.when}:</strong> {s.what}</li>)}
+            </ul>
+          )}
         </div>
       ))}
     </section>
@@ -148,8 +154,18 @@ function Section({ s }: { s: ViewSection }) {
       {s.caps && (
         <table className="tbl rules-caps">
           <caption>{s.caps.title}</caption>
-          <thead><tr><th scope="col">In one game</th><th scope="col" className="num">Most</th></tr></thead>
-          <tbody>{s.caps.rows.map((r) => <tr key={r.label}><th scope="row">{r.label}</th><td className="num">{r.max.toLocaleString("en-US")}</td></tr>)}</tbody>
+          {s.caps.players.length > 0 && (
+            <>
+              <thead><tr><th scope="col">Per player in one game</th><th scope="col" className="num">Most</th></tr></thead>
+              <tbody>{s.caps.players.map((r) => <tr key={r.label}><th scope="row">{r.label}</th><td className="num">{r.max.toLocaleString("en-US")}</td></tr>)}</tbody>
+            </>
+          )}
+          {s.caps.points !== undefined && (
+            <tbody>
+              <tr className="rules-caps-team"><th scope="rowgroup" colSpan={2}>For the whole team in one game</th></tr>
+              <tr><th scope="row">Points a user&apos;s team scores</th><td className="num">{s.caps.points}</td></tr>
+            </tbody>
+          )}
         </table>
       )}
       {s.blocks.length > 0 && (
@@ -257,7 +273,7 @@ export function RulesView({ view }: { view: View }) {
               {view.tiles.map((t) => (
                 <div className="tile" key={t.key}>
                   <div className="tile-label">{t.label}</div>
-                  <div className="tile-value">{t.value}</div>
+                  <div className={t.value.length > 8 ? "tile-value long" : "tile-value"}>{t.value}</div>
                   <div className="tile-sub">{t.sub}</div>
                 </div>
               ))}

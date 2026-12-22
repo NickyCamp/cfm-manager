@@ -144,13 +144,15 @@ test("the saved league's diagrams: moves, stat limits and ability lists", async 
 
   const caps = section(v, "Game limits").caps!;
   assert.equal(caps.title, "Limits when playing the CPU");
-  assert.deepEqual(caps.rows.map((r) => r.max), [405, 5, 205, 205, 4, 4, 4, 49]);
+  assert.deepEqual(caps.players.map((r) => r.max), [405, 5, 205, 205, 4, 4, 4]);
+  assert.equal(caps.points, 49); // the team's score isn't a player's limit
 
   const abilities = section(v, "Ability limits");
   assert.equal(abilities.banned!.length, 9);
-  assert.deepEqual(abilities.banned!.find((c) => c.name === "Bazooka"), { name: "Bazooka", note: "allowed if THP ≥ 96" });
-  assert.deepEqual(abilities.limited!.find((c) => c.name === "Acrobat"), { name: "Acrobat", note: "per side" });
-  assert.deepEqual(abilities.limited!.find((c) => c.name.startsWith("Edge Threat")), { name: "Edge Threat / Edge Threat Elite", note: "shared" });
+  const noteOf = (chips: { name: string; note?: string }[], name: string) => chips.find((c) => c.name === name)!.note;
+  assert.equal(noteOf(abilities.banned!, "Bazooka"), "allowed if THP ≥ 96");
+  assert.equal(noteOf(abilities.limited!, "Acrobat"), "per side");
+  assert.equal(noteOf(abilities.limited!, "Edge Threat / Edge Threat Elite"), "shared");
   // the lists' "#" notes aren't rules, and don't leave the server
   assert.doesNotMatch(JSON.stringify(v), /# (Offense|Defense|OL)/);
 });
@@ -213,8 +215,40 @@ test("search keeps the matching sections and lines", async () => {
   assert.match(depth.blocks[0].lines[0], /only exceptions.*:$/);
   assert.equal(depth.blocks.length, 2);
   // chips, moves, table rows and store items are searched too
-  assert.deepEqual(found("bazooka").find((s) => s.checked)!.banned, [{ name: "Bazooka", note: "allowed if THP ≥ 96" }]);
+  assert.deepEqual(found("bazooka").find((s) => s.checked)!.banned!.map((c) => c.name), ["Bazooka"]);
   assert.equal(found("WT ≥ 280")[0].moves!.length, 1);
-  assert.deepEqual(found("rushing yards").find((s) => s.title === "Game limits")!.caps!.rows, [{ label: "Rushing yards", max: 205 }]);
+  assert.deepEqual(found("rushing yards").find((s) => s.title === "Game limits")!.caps, { title: "Limits when playing the CPU", players: [{ label: "Rushing yards", max: 205 }] });
   assert.deepEqual(found("secret")[0].store, [ITEM]);
+});
+
+test("search finds what's drawn instead of written by its headings and the words the drawing left out", async () => {
+  const v = await viewOf({ ...storeSettings, rules: structuredClone(SAVED_DOC) }, true);
+  const found = (q: string) => searchGroups(v.groups, q).flatMap((g) => g.sections);
+  const all = sectionsOf(v);
+  const banned = all.flatMap((s) => s.banned ?? []), limited = all.flatMap((s) => s.limited ?? []), moves = all.flatMap((s) => s.moves ?? []);
+  assert.ok(banned.length && limited.length && moves.length);
+
+  const abilities = found("abilities");
+  assert.deepEqual(abilities.flatMap((s) => s.banned ?? []), banned);
+  assert.deepEqual(abilities.flatMap((s) => s.limited ?? []), limited);
+  for (const q of ["position changes", "allowed moves"]) assert.deepEqual(found(q).flatMap((s) => s.moves ?? []), moves, q);
+  for (const q of ["tickets", "Secret Item", "5,000 tickets", "5000"]) assert.deepEqual(found(q).flatMap((s) => s.store ?? []), [ITEM], q);
+  assert.deepEqual(found("throw power").flatMap((s) => s.banned ?? []).map((c) => c.name), ["Bazooka"]);
+  assert.equal(found("per player").flatMap((s) => (s.caps ? s.caps.players : [])).length, 7);
+  assert.equal(found("team scores").find((s) => s.caps)!.caps!.points, 49);
+});
+
+test("timeline: a segment too narrow for its words is marked, whatever week the rules end on", async () => {
+  const marked = async (mutate: (r: ReturnType<typeof presetRules>) => void) => {
+    const r = presetRules("strict");
+    mutate(r);
+    const lanes = (await viewOf({ rules: r })).timeline;
+    for (const s of lanes.flatMap((l) => l.segments)) assert.equal(Boolean(s.narrow), s.to - s.from < 4, `${s.what} ${s.from}-${s.to}`);
+    return Object.fromEntries(lanes.map((l) => [l.key, l.segments.filter((s) => s.narrow).map((s) => s.when)]));
+  };
+  // the playoffs alone, a single week, and the preseason's signing limit
+  const late = await marked((r) => { r.positions.lastWeek = r.cuts.lastWeek = 18; });
+  assert.deepEqual(late, { positions: ["Playoffs"], cuts: ["Playoffs"], trades: ["Playoffs"], signings: ["Preseason Week 1"] });
+  const early = await marked((r) => { r.cuts.lastWeek = 1; });
+  assert.deepEqual(early.cuts, ["Week 1"]);
 });

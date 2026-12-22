@@ -8,7 +8,7 @@ import { SECTION_GROUPS, type SectionGroup } from "./ruleGroups";
 import { TIMELINE } from "./ruleTimeline";
 import { CAP_STATS, type CapStat, type LeagueRules } from "./rules";
 import type { LeagueRulesPage, StoreRow } from "./rulesLoad";
-import { APPROVAL_DEFAULT, moveLine, moveTexts, readMove, rulesBlocks, sectionAnchor, STORE_SECTION, type Cond, type RulesBlock, type RulesSection } from "./rulesText";
+import { APPROVAL_DEFAULT, condWords, moveLine, moveTexts, readMove, rulesBlocks, sectionAnchor, STORE_SECTION, type Cond, type RulesBlock, type RulesSection } from "./rulesText";
 
 export { TIMELINE };
 
@@ -16,13 +16,16 @@ export type Tile = { key: string; label: string; value: string; sub: string };
 
 /** "deadline": open until a date the game sets, which the site doesn't know. */
 export type SegmentState = "open" | "permit" | "closed" | "deadline";
-export type Segment = { from: number; to: number; state: SegmentState; what: string; when: string };
+/** `narrow`: too few columns for its words, which the bar then lists under itself. */
+export type Segment = { from: number; to: number; state: SegmentState; what: string; when: string; narrow?: boolean };
 export type Lane = { key: "positions" | "cuts" | "trades" | "signings"; label: string; segments: Segment[] };
 
-export type Chip = { name: string; note?: string };
+/** `words`: the rule's longer wording, for the search. */
+export type Chip = { name: string; note?: string; words?: string };
 /** One allowed position move. `words`: the whole rule, as /rules says it; `from` is missing when the line can't be read. */
 export type Move = { words: string; from?: string; to?: string; both?: boolean; condition?: string; approval?: string };
-export type CapTable = { title: string; rows: { label: string; max: number }[] };
+/** `players`: the most each player may have in one game. `points`: the most a user's team may score in one. */
+export type CapTable = { title: string; players: { label: string; max: number }[]; points?: number };
 
 export type ViewSection = {
   id: string;
@@ -71,6 +74,9 @@ export function tilesOf(r: LeagueRules): Tile[] {
 }
 
 // ---------- the season timeline ----------
+
+/** A segment this many columns wide has room for its words. */
+const WIDE_COLUMNS = 4;
 
 const seg = (from: number, to: number, state: SegmentState, what: string, when: string): Segment => ({ from, to, state, what, when });
 const weeks = (a: number, b: number) => (a === b ? `Week ${a}` : `Weeks ${a} to ${b}`);
@@ -137,7 +143,7 @@ export function timelineOf(r: LeagueRules): Lane[] {
       segments: [seg(TIMELINE.preseason, TIMELINE.week(1), "permit", `Keep at most ${signings.preseason.max}`, "Preseason Week 1")],
     });
   }
-  return out;
+  return out.map((l) => ({ ...l, segments: l.segments.map((s) => (s.to - s.from < WIDE_COLUMNS ? { ...s, narrow: true } : s)) }));
 }
 
 // ---------- abilities, positions, stat limits ----------
@@ -162,21 +168,31 @@ export function abilityChips(r: LeagueRules): { banned: Chip[]; limited: Chip[] 
   const rules = parseAbilityRules({ banned: banned.on ? banned.text : "", limited: limited.on ? limited.text : "" });
   const star = (n: string) => (n.endsWith("*") ? n.slice(0, -1).trim() : n);
   const starNote = (names: string[]) => (names.some((n) => n.endsWith("*")) ? "any starting with this" : "");
-  const chip = (name: string, notes: string[]): Chip => ({ name, ...(notes.filter(Boolean).length ? { note: notes.filter(Boolean).join(", ") } : {}) });
+  const starWords = (names: string[]) => names.filter((n) => n.endsWith("*")).map((n) => `any ability starting with "${star(n)}"`);
+  const chip = (name: string, notes: string[], words: string[]): Chip => ({
+    name,
+    ...(notes.filter(Boolean).length ? { note: notes.filter(Boolean).join(", ") } : {}),
+    ...(words.filter(Boolean).length ? { words: words.filter(Boolean).join(", ") } : {}),
+  });
   return {
-    banned: rules.banned.map((b) => chip(star(b.name), [starNote([b.name]), b.unless ? `allowed if ${condShort(b.unless)}` : ""])),
-    limited: rules.limited.map((l) => chip(l.names.map(star).join(" / "), [
-      l.max > 1 ? `up to ${l.max}` : "", l.perSide ? "per side" : "", l.names.length > 1 ? "shared" : "", starNote(l.names),
-    ])),
+    banned: rules.banned.map((b) => chip(
+      star(b.name), [starNote([b.name]), b.unless ? `allowed if ${condShort(b.unless)}` : ""],
+      [...starWords([b.name]), b.unless ? `allowed only if he ${condWords(b.unless)}` : ""],
+    )),
+    limited: rules.limited.map((l) => chip(
+      l.names.map(star).join(" / "),
+      [l.max > 1 ? `up to ${l.max}` : "", l.perSide ? "per side" : "", l.names.length > 1 ? "shared" : "", starNote(l.names)],
+      [...starWords(l.names), l.names.length > 1 ? "counted together" : "", l.perSide ? "on offense and on defense" : ""],
+    )),
   };
 }
 
 export function capTableOf(r: LeagueRules): CapTable | undefined {
   const { on, scope, caps, teamPoints } = r.padding.playerCaps;
   if (!on) return undefined;
-  const rows = (Object.keys(CAP_STATS) as CapStat[]).filter((k) => caps[k] != null).map((k) => ({ label: capital(CAP_STATS[k].label), max: caps[k]! }));
-  if (teamPoints != null) rows.push({ label: "Points a user scores", max: teamPoints });
-  return rows.length ? { title: scope === "vsCpuPlayed" ? "Limits when playing the CPU" : "Limits in every game", rows } : undefined;
+  const players = (Object.keys(CAP_STATS) as CapStat[]).filter((k) => caps[k] != null).map((k) => ({ label: capital(CAP_STATS[k].label), max: caps[k]! }));
+  if (!players.length && teamPoints == null) return undefined;
+  return { title: scope === "vsCpuPlayed" ? "Limits when playing the CPU" : "Limits in every game", players, ...(teamPoints == null ? {} : { points: teamPoints }) };
 }
 
 // ---------- the page ----------
