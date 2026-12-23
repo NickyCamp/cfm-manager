@@ -45,7 +45,9 @@ export async function POST(req: Request) {
     const stored = decryptJson<EaToken>(conn.token_ciphertext as string);
     const tok = await refreshToken(stored);
     if (tok.accessToken !== stored.accessToken) {
-      await admin.from("ea_connections").update({ token_ciphertext: encryptJson(tok), updated_at: new Date().toISOString() }).eq("id", conn.id);
+      const { error: saveError } = await admin.from("ea_connections").update({ token_ciphertext: encryptJson(tok), updated_at: new Date().toISOString() }).eq("id", conn.id);
+      // the add still goes ahead on the token in hand; the next sync may have to sign in again
+      if (saveError) console.error("add league: refreshed EA token not saved", conn.id, saveError.message);
     }
     const mine = await listLeagues(tok);
     if (!mine.some((l) => l.leagueId === eaLeagueId)) {
@@ -59,22 +61,30 @@ export async function POST(req: Request) {
   // Already on CFM Manager? Join it. Matched on the EA league id alone, whatever the
   // console: cross-play leagues have one id on every platform, and keying on the
   // console too gave PC players their own copy of a PS5 league (2026-11-13).
-  const { data: existing } = await admin
+  const { data: existing, error: existingError } = await admin
     .from("leagues")
     .select("id, slug, owner_id, settings")
     .eq("ea_league_id", eaLeagueId)
     .order("created_at", { ascending: true })
     .limit(1)
     .maybeSingle();
+  const joinFailed = (what: string, why?: string) => {
+    console.error("add league:", what, why ?? "");
+    return NextResponse.json({ error: "Couldn't add you to that league just now. Try again in a minute." }, { status: 500 });
+  };
+  // unread isn't "not added yet": that would make a second copy of the league
+  if (existingError) return joinFailed("existing league read", existingError.message);
   if (existing) {
     // Everyone had removed it (30-day delete clock running): whoever adds it back owns it, syncs it with
     // their EA connection, and the clock stops.
     const orphaned = Boolean((existing.settings as Record<string, unknown> | null)?.orphanedAt);
     if (orphaned) {
-      await updateLeagueSettings(existing.id, (settings) => { delete settings.orphanedAt; return settings; }, { owner_id: user.id, ea_connection_id: conn.id });
+      const rescued = await updateLeagueSettings(existing.id, (settings) => { delete settings.orphanedAt; return settings; }, { owner_id: user.id, ea_connection_id: conn.id });
+      if (!rescued.ok) return joinFailed("orphaned league not taken over", rescued.error);
     }
     const owner = orphaned || existing.owner_id === user.id;
-    await admin.from("league_members").upsert({ league_id: existing.id, user_id: user.id, role: owner ? "commissioner" : "member" }, { onConflict: "league_id,user_id", ignoreDuplicates: true });
+    const { error: joinError } = await admin.from("league_members").upsert({ league_id: existing.id, user_id: user.id, role: owner ? "commissioner" : "member" }, { onConflict: "league_id,user_id", ignoreDuplicates: true });
+    if (joinError) return joinFailed("membership not saved", joinError.message);
     if (orphaned) await triggerSync(existing.slug).catch(() => false);
     return NextResponse.json({ slug: existing.slug, joined: true });
   }

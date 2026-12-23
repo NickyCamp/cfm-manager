@@ -11,6 +11,7 @@ import { markFromSite } from "@/lib/payoutLines";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshForMarket, refreshGame, syncMarketChannels } from "@/lib/discord/marketChannels";
 import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "@/lib/discord/gameChannels";
 import { activityAdminAction } from "@/lib/discord/activityAdmin";
+import { actionStatus } from "@/lib/discord/actionText";
 import { parseAbilityRules, parsePositionRules } from "@/lib/league/audit";
 import { APPROVAL_KEY, approvalsOf, saveRules, toAuditRules, type SaveRulesResult } from "@/lib/league/rules";
 
@@ -30,6 +31,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
   const ok = (text: string) => NextResponse.json({ ok: true, text });
   const fail = (error: string, status = 400) => NextResponse.json({ error }, { status });
   const num = (x: unknown) => (x === "" || x == null ? undefined : Number(x));
+  /** A Discord action's plain-text answer: "done", or why not. */
+  const answer = (text: string) => { const status = actionStatus(text); return status === 200 ? ok(text) : fail(text, status); };
+  const guideFailed = (e: Error) => console.error("market guide not refreshed", slug, e.message);
 
   const saveSetting = async (key: string, patch: Record<string, unknown>) => {
     const r = await updateLeagueSettings(v.leagueId!, (settings) => {
@@ -47,7 +51,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       if (perBet !== undefined) patch.perBet = perBet || null;
       if (perUser !== undefined) patch.perUserWeek = perUser || null;
       const e = await saveSetting("betCaps", patch);
-      if (!e) await refreshMarketGuide(slug).catch(() => {});
+      if (!e) await refreshMarketGuide(slug).catch(guideFailed);
       return e ? fail(e, 500) : ok("Bet caps saved.");
     }
     case "economy": {
@@ -58,7 +62,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       if (floor !== undefined) patch.floor = floor / 100;
       if (fee !== undefined) patch.cashoutFee = fee / 100;
       const e = await saveSetting("economy", patch);
-      if (!e) await refreshMarketGuide(slug).catch(() => {});
+      if (!e) await refreshMarketGuide(slug).catch(guideFailed);
       return e ? fail(e, 500) : ok("House rules saved.");
     }
     case "apply":
@@ -153,10 +157,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       const r = await activityAdminAction(slug, me, b);
       return r.ok ? ok(r.text) : fail(r.text);
     }
-    case "payouts": return ok(await postPayoutsNow(slug));
-    case "marketchannels": return ok(await rebuildMarketChannels(slug));
-    case "marketupdate": return ok(await syncMarketChannels(slug));
-    case "gamechannels": return ok(b.remove ? await removeGameChannels(slug, { week: num(b.week) }) : await syncGameChannels(slug, { week: num(b.week) }));
+    case "payouts": return answer(await postPayoutsNow(slug));
+    case "marketchannels": return answer(await rebuildMarketChannels(slug));
+    case "marketupdate": return answer(await syncMarketChannels(slug));
+    case "gamechannels": return answer(b.remove ? await removeGameChannels(slug, { week: num(b.week) }) : await syncGameChannels(slug, { week: num(b.week) }));
     case "kickoff":
     case "verify": {
       const d = await getLeagueData(slug);

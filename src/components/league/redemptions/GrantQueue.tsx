@@ -31,7 +31,9 @@ export function GrantQueue({ slug, queue }: { slug: string; queue: AdminQueue })
         )}
       </section>
 
-      {queue.notMatched.length > 0 && (
+      {!queue.notMatched && <p className="notice error" role="alert">Couldn&apos;t load the uses not seen in Madden just now. Reload to try again.</p>}
+
+      {queue.notMatched && queue.notMatched.length > 0 && (
         <section className="panel tbl-wrap" aria-labelledby="rq-miss">
           <h3 id="rq-miss" className="store-h">Applied but not seen in Madden ({queue.notMatched.length})</h3>
           <table className="tbl">

@@ -180,7 +180,7 @@ export function usePortfolio(slug: string, index: PriceIndex, shared?: SharedSta
   const value = wallet ? wallet.positions.reduce((a, p) => a + sellValue(index, p.m, p.o, p.side, p.qty, p, unit, Boolean(shared), shared?.economy?.cashoutFee ?? 0), 0) : 0;
   return {
     wallet, buy, sell, pick, reset, value: round2(value), total: wallet ? round2(wallet.cash + value) : START_CASH, shared: Boolean(shared), canTrade, why,
-    leaderboard: shared?.leaderboard ?? [], leaderboardFailed: Boolean(shared?.leaderboardFailed), holdingsFailed: Boolean(shared?.holdingsFailed), currency, unit, fmt, needsLink, balanceError: shared?.balanceError, breakdown: shared?.ticketsBreakdown, economy: shared?.economy, prize: shared?.prize,
+    leaderboard: shared?.leaderboard ?? [], leaderboardFailed: Boolean(shared?.leaderboardFailed), holdingsFailed: Boolean(shared?.holdingsFailed), currency, unit, fmt, needsLink, balanceError: shared?.balanceError, pricesError: shared?.pricesError, breakdown: shared?.ticketsBreakdown, economy: shared?.economy, prize: shared?.prize,
   };
 }
 

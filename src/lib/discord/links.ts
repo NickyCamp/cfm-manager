@@ -110,7 +110,8 @@ export async function leaguesForDiscordUser(discordId: string, guildId?: string)
     if (lg && lg.is_public && !out.has(lg.id)) out.set(lg.id, { ...lg, why });
   };
   if (guildId) add(await leagueForGuild(guildId), "server");
-  const userId = await userForDiscord(discordId).catch(() => null);
+  let unread = false;
+  const userId = await userForDiscord(discordId).catch((e: Error) => { console.error("league list: linked account", e.message); unread = true; return null; });
   if (userId) {
     const { data: m } = await db.from("league_members").select("league_id").eq("user_id", userId);
     const ids = (m || []).map((r) => r.league_id as string);
@@ -118,5 +119,5 @@ export async function leaguesForDiscordUser(discordId: string, guildId?: string)
     for (const lg of ((rows || []) as LinkedLeague[]).sort((a, b) => a.name.localeCompare(b.name))) add(lg, "member");
   }
   add(await leagueForUser(discordId), "myleague");
-  return { leagues: [...out.values()], connected: Boolean(userId) };
+  return { leagues: [...out.values()], connected: unread || Boolean(userId) }; // unread: don't say to run /connect
 }

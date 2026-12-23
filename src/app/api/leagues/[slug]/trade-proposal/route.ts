@@ -4,7 +4,7 @@
 // their connected EA names, like card art) or a commissioner can submit.
 import { NextResponse } from "next/server";
 import { currentUser, supabaseAdmin } from "@/lib/supabase/server";
-import { isCommissioner, teamsOfUser } from "@/lib/marketStore";
+import { isCommissioner, shownName, teamsOfUser } from "@/lib/marketStore";
 import { discordOfUser } from "@/lib/tickets";
 import { postTradeProposal } from "@/lib/discord/tradeChannels";
 
@@ -32,7 +32,7 @@ export async function POST(req: Request, ctx: Ctx) {
   }
 
   const discord = await discordOfUser(user.id).catch(() => null);
-  const name = String((user.user_metadata as Record<string, unknown> | undefined)?.name || user.email?.split("@")[0] || "a league member");
+  const name = await shownName(user);
   try {
     const message = await postTradeProposal(slug, query, { discordId: discord?.id, name });
     return NextResponse.json({ ok: true, message });

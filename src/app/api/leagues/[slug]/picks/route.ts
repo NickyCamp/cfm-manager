@@ -4,7 +4,7 @@
 // Kept in leagues.settings.pickMoves; the standing is rebuilt from them (lib/league/picks.ts).
 import { NextResponse } from "next/server";
 import { currentUser, supabaseAdmin } from "@/lib/supabase/server";
-import { isCommissioner } from "@/lib/marketStore";
+import { isCommissioner, shownName } from "@/lib/marketStore";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { getLeagueData, getLeagueHistory } from "@/lib/league/load";
 import { buildPickLedger, pickId, type PickMove } from "@/lib/league/picks";
@@ -49,12 +49,12 @@ export async function POST(req: Request, ctx: Ctx) {
   const from = l.picks.get(pickId(y, r, o))?.owner ?? o;
   if (from === to) return NextResponse.json({ error: "That team already has this pick." }, { status: 400 });
 
-  const meta = user.user_metadata as { name?: string; full_name?: string } | undefined;
+  const by = await shownName(user);
   const move: PickMove = {
     id: `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, at: new Date().toISOString(),
     y, r, o, from, to, src: "manual",
     note: typeof body.note === "string" && body.note.trim() ? body.note.trim().slice(0, 80) : undefined,
-    by: meta?.name || meta?.full_name || user.email?.split("@")[0] || undefined,
+    by,
   };
   const res = await updateLeagueSettings(lg.id, (s) => {
     const list = (s.pickMoves as PickMove[] | undefined) || [];

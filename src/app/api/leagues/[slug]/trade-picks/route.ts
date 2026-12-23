@@ -56,7 +56,10 @@ export async function POST(req: Request, ctx: Ctx) {
     await dc("POST", `/channels/${ch}/messages`, {
       allowed_mentions: { parse: [] },
       embeds: [{ title: `📝 Picks added: ${teamIds.map(abbr).join(" ⇄ ")} (${wk.year} ${wk.title})`, description: lines.join("\n"), color: 0x0f3d2e, footer: { text: "Added by a commissioner; EA's data doesn't list draft picks." } }],
-    }).catch(() => null);
+    }).then(
+      (sent) => { if (!sent.ok) console.error("trade picks note not posted", slug, sent.status, String(sent.data.message || "")); },
+      (e: Error) => console.error("trade picks note not posted", slug, e.message),
+    );
   }
   return NextResponse.json({ ok: true, picks });
 }

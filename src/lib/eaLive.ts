@@ -33,7 +33,9 @@ async function fetchLive(slug: string): Promise<LiveWeek | null> {
   const old = decryptJson<EaToken>(conn.token_ciphertext);
   const tok = await refreshToken(old);
   if (tok.accessToken !== old.accessToken) {
-    await admin.from("ea_connections").update({ token_ciphertext: encryptJson(tok), updated_at: new Date().toISOString() }).eq("id", conn.id);
+    const { error } = await admin.from("ea_connections").update({ token_ciphertext: encryptJson(tok), updated_at: new Date().toISOString() }).eq("id", conn.id);
+    // this look still runs on the token in hand; a lost one may mean connecting EA again
+    if (error) console.error("live week: refreshed EA token not saved", slug, error.message);
   }
   const s = await blazeLogin(tok);
   const hub = await leagueHub(tok, s, Number(lg.ea_league_id));

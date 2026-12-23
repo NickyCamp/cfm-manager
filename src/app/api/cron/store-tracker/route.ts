@@ -3,17 +3,15 @@
 // in #store-tracker when something new was counted (src/lib/discord/storeTracker.ts). The same run checks applied store
 // and redeemed uses against the synced ratings and redraws redemption posts once a close or use-by date passes (src/lib/redemptions/cron.ts).
 import { NextResponse } from "next/server";
+import { refuseCron } from "@/lib/cronAuth";
 import { storeTrackerCron } from "@/lib/discord/storeTracker";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
 export async function GET(req: Request) {
-  const secret = process.env.CRON_SECRET;
-  const ok = secret
-    ? req.headers.get("authorization") === `Bearer ${secret}`
-    : (req.headers.get("user-agent") || "").startsWith("vercel-cron/");
-  if (!ok) return NextResponse.json({ error: "Not allowed." }, { status: 401 });
+  const refused = refuseCron(req);
+  if (refused) return refused;
   // a crashed run is logged and answered 500, so Vercel shows it failed; the other crons are separate requests
   try {
     return NextResponse.json({ leagues: await storeTrackerCron() });

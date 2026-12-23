@@ -9,7 +9,7 @@ import { RATING_KEYS } from "@/lib/league/ratings";
 import { isCommissioner, isMember, teamsOfUser } from "@/lib/marketStore";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { leagueBySlug, type LinkedLeague } from "@/lib/discord/links";
-import { discordOfUser, storeWalletConfig, UB_AUTHORIZE_URL, userForDiscord, type TicketsConfig } from "@/lib/tickets";
+import { discordOfUser, LINK_UNREAD, storeWalletConfig, UB_AUTHORIZE_URL, userForDiscord, type TicketsConfig } from "@/lib/tickets";
 import type { LeagueData, Player } from "@/lib/league/types";
 import { announcePurchase, announceRefund, announceUse } from "./announce";
 import { buyItem, checkUseRequest, httpStatus, isRequestId, consumeItem, refundItem, NEEDS_ADMIN_TEXT, StoreUnavailable, type BuyDone, type Deps, type Fail, type RefundDone, type UseDone } from "./actions";
@@ -582,7 +582,7 @@ export const LINK_HELP = "Link your Discord to your CFM Manager account first: r
 
 /** A member asking from Discord. `players`: their own team's (empty without a team). */
 export type DiscordWho = { setup: Setup; userId: string; discordId: string; team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[] };
-export type DiscordWhoReply = { ok: true; who: DiscordWho } | { ok: false; state: "off" | "nolink" | "notMember" | "noteam"; error: string };
+export type DiscordWhoReply = { ok: true; who: DiscordWho } | { ok: false; state: "off" | "unread" | "nolink" | "notMember" | "noteam"; error: string };
 
 /**
  * The member behind a Discord user in this league's server: the league must have the store on, the Discord account must be linked to a
@@ -592,7 +592,8 @@ export type DiscordWhoReply = { ok: true; who: DiscordWho } | { ok: false; state
 export async function whoIsDiscord(slug: string, discordId: string, o: { team?: boolean; /** The players' OTA ratings too (for an OTA). */ ratings?: boolean } = {}): Promise<DiscordWhoReply> {
   const setup = await storeSetup(slug).catch(() => null);
   if (!setup) return { ok: false, state: "off", error: "This league doesn't have a store yet." };
-  const userId = discordId ? await userForDiscord(discordId).catch(() => null) : null;
+  const userId = discordId ? await userForDiscord(discordId).catch((e: Error) => { console.error("store: linked account", e.message); return undefined; }) : null;
+  if (userId === undefined) return { ok: false, state: "unread", error: LINK_UNREAD };
   if (!userId) return { ok: false, state: "nolink", error: LINK_HELP };
   if (!(await isMember(setup.lg.id, userId).catch(() => false))) return { ok: false, state: "notMember", error: "Only members of this league can use the store." };
   if (!o.team) return { ok: true, who: { setup, userId, discordId, team: null, players: [] } };

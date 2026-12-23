@@ -57,11 +57,11 @@ import { amnestyMoney, amnestyPlan, amnestyRecipe } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
 import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, clip, hexColor, postToChannel, type AlertEvent, type Embed, type FileUpload, type Message } from "./api";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { betCaps, cancelValue, closeTimes, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, kickoffRemoveProblem, marketsForDiscord, marketsShared, memberNames, clearCloseTime, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, verifiedRemoveProblem, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
+import { betCaps, cancelValue, closeTimes, closeTimeOf, closeTimesStrict, KICKOFF_UNREAD, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, kickoffRemoveProblem, marketsForDiscord, marketsShared, memberNames, clearCloseTime, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, verifiedRemoveProblem, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
 import { DEFAULT_PRIZE_RULES, gameIdOf, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeBook, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
 import { kickoffProblem, parseKickoff, parseKickoffDate, parseKickoffPast, parseKickoffPastDate, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
-import { bookKey, discordOfUser, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
+import { bookKey, discordOfUser, LINK_UNREAD, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels, marketGameOfChannel } from "./marketChannels";
 import { isLeagueAdmin, notAdmin } from "./admin";
 import { activeFloater, addFloater, isFloater, leagueFloaters, removeFloater } from "@/lib/floaters";
@@ -1137,7 +1137,8 @@ async function link(i: Interaction, base: string): Promise<Message> {
   // /verifykickoff, payouts) and which server's UnbelievaBoat balances its Tickets bets use, and it moves
   // the league away from any server it was linked to. So it takes a member of the league (matched through
   // /connect), not just Manage Server in whatever server the command was run in.
-  const linker = await userForDiscord(userId(i)).catch(() => null);
+  const linker = await linkedUser(i);
+  if (linker === undefined) return reply(LINK_UNREAD);
   if (!linker || !(await isMember(lg.id, linker).catch(() => false))) {
     return reply(`Only members of **${lg.name}** can link it to a Discord server. ${linker ? "Your CFM Manager account isn't in that league: add it from Connect EA on the site first." : "Run `/connect` first to link your Discord to your CFM Manager account, then run `/link` again."}`);
   }
@@ -1906,7 +1907,9 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
   const dateRaw = String(opt(i, "date") ?? "").trim();
   const remove = opt(i, "remove") === true;
   if (remove && (timeRaw || dateRaw)) return reply("Use either remove or a time, not both.");
-  const closes = await closeTimes(lg.id, d.season.year);
+  let closes: Awaited<ReturnType<typeof closeTimesStrict>>;
+  try { closes = await closeTimesStrict(lg.id, d.season.year); }
+  catch (e) { console.error("kickoff read", lg.id, (e as Error).message); return reply(KICKOFF_UNREAD); }
   const name = (t?: Team) => (t ? `${t.city} ${t.name}` : "TBD");
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   const line = (g: (typeof d.games)[number]) => {
@@ -1932,12 +1935,13 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
   if (problem) return reply(problem);
   if (dateRaw && !timeRaw) return reply("Add the time of day too, e.g. `/kickoff team:Bears date:12/14 time:8:30pm`.");
   if (!timeRaw && !remove) return reply(line(g!), false);
-  const caller = await userForDiscord(userId(i)).catch(() => null);
+  const found = await linkedUser(i), caller = found ?? null;
   const denied = kickoffPermission({
     admin: await isLeagueAdmin(i), userTeam: caller ? await teamsOfUser(lg.id, caller).catch(() => null) : null,
     homeAbbr: teams.get(g!.home)?.abbr || "", awayAbbr: teams.get(g!.away)?.abbr || "", current: closes.get(g!.id),
   });
-  if (denied) return reply(notAdmin(i, caller ? denied : `${denied} If you run one of these teams, link your Discord first with /connect.`));
+  // an admin passes without the link; anyone else is told it couldn't be checked, not that they aren't linked
+  if (denied) return reply(found === undefined ? LINK_UNREAD : notAdmin(i, caller ? denied : `${denied} If you run one of these teams, link your Discord first with /connect.`));
   if (remove) {
     // a postponed game: log a removal so the game is open until played or a new kickoff is set (permission is the same as changing it)
     const was = closes.get(g!.id);
@@ -1977,7 +1981,9 @@ async function verifyKickoffCmd(i: Interaction, lg: LinkedLeague, d: LeagueData,
   const timeRaw = String(opt(i, "time") ?? "").trim();
   if (remove && (timeRaw || String(opt(i, "date") ?? "").trim())) return reply("Use either remove or a time, not both.");
   if (remove) {
-    const current = (await closeTimes(lg.id, d.season.year)).get(g.id);
+    let current: Awaited<ReturnType<typeof closeTimeOf>>;
+    try { current = await closeTimeOf(lg.id, d.season.year, g.id); }
+    catch (e) { console.error("kickoff read", lg.id, (e as Error).message); return reply(KICKOFF_UNREAD); }
     const cant = verifiedRemoveProblem(current, Boolean(g.final));
     if (cant) return reply(cant);
     const by = i.member?.user || i.user;
@@ -2060,12 +2066,13 @@ async function tradeBlockCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, fo
   const t = teamOf(d, p.team);
   // Same lock as nicknames: the person running his team (EA account linked to their Discord with /connect).
   // Admins can do CPU teams' players, and can take anyone off (cleanup).
-  const caller = await userForDiscord(userId(i)).catch(() => null);
+  const found = await linkedUser(i), caller = found ?? null;
   const mine = caller ? await teamsOfUser(lg.id, caller).catch(() => [] as string[]) : [];
   const manager = Boolean(t && mine.some((a) => a.toLowerCase() === t.abbr.toLowerCase()));
   const admin = !manager && (await isLeagueAdmin(i));
   const allowed = manager || (admin && (!t?.user || action === "remove"));
   if (!allowed) {
+    if (found === undefined) return reply(LINK_UNREAD);
     return reply(notAdmin(i, caller
       ? `Only the person running the ${teamLabel(t)} can put their players on or off the trade block.`
       : `Only the person running the ${teamLabel(t)} can do that. If that's you, link your Discord first with /connect.`));
@@ -2075,9 +2082,9 @@ async function tradeBlockCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, fo
   return reply(r.ok ? r.text : r.error);
 }
 
-async function linkedUser(i: Interaction) {
-  const uid = await userForDiscord(userId(i)).catch(() => null);
-  return uid;
+/** The site account the caller linked; null: none; undefined: it couldn't be checked. */
+async function linkedUser(i: Interaction): Promise<string | null | undefined> {
+  return userForDiscord(userId(i)).catch((e: Error) => { console.error("linked account", e.message); return undefined; });
 }
 async function floaterCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
   const action = String(opt(i, "action") || "list");
@@ -2108,6 +2115,7 @@ async function balanceCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
   // the Ticket prize that corresponds to it).
   const mi = await marketModeOf(lg.slug);
   const uid = await linkedUser(i);
+  if (uid === undefined) return reply(LINK_UNREAD);
   if (!uid) return reply("Link your Discord to your CFM Manager account first: run /connect.");
   const d = await getLeagueData(lg.slug);
   if (!d) return reply("No league data yet.");
@@ -2180,6 +2188,7 @@ export async function myBets(i: Interaction, base: string): Promise<Message> {
 }
 async function betsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?: string) => string): Promise<Message> {
   const uid = await linkedUser(i);
+  if (uid === undefined) return reply(LINK_UNREAD);
   if (!uid) return reply("Link your Discord to your CFM Manager account first: run /connect.");
   // week: filters whichever list was asked for (Open bets is the default). A year with no show: means history.
   const show = opt(i, "show"), wq = opt(i, "week"), yq = opt(i, "year");
@@ -2446,10 +2455,10 @@ async function syncCmd(i: Interaction, lg: LinkedLeague, base: string): Promise<
 // /redzone            everyone in the league who's streaming right now.
 
 /** The caller's team, from the site account their Discord is linked to (/connect). */
-async function callerTeam(i: Interaction, lg: LinkedLeague, d: LeagueData): Promise<{ siteUser: string | null; team?: Team }> {
-  const siteUser = await userForDiscord(userId(i)).catch(() => null);
+async function callerTeam(i: Interaction, lg: LinkedLeague, d: LeagueData): Promise<{ siteUser: string | null; team?: Team; unread: boolean }> {
+  const found = await linkedUser(i), siteUser = found ?? null;
   const mine = siteUser ? await teamsOfUser(lg.id, siteUser).catch(() => [] as string[]) : [];
-  return { siteUser, team: d.teams.find((x) => x.user && mine.some((a) => a.toLowerCase() === x.abbr.toLowerCase())) };
+  return { siteUser, team: d.teams.find((x) => x.user && mine.some((a) => a.toLowerCase() === x.abbr.toLowerCase())), unread: found === undefined };
 }
 const discordName = (i: Interaction) => { const w = i.member?.user || i.user; return w?.global_name || w?.username || "Discord user"; };
 
@@ -2458,7 +2467,7 @@ async function streamLinkCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, ur
   const raw = String(opt(i, "link") ?? "").trim();
   const removing = /^(remove|none|clear|delete)$/i.test(raw);
   const tv = opt(i, "team");
-  const { siteUser, team: myTeam } = await callerTeam(i, lg, d);
+  const { siteUser, team: myTeam, unread } = await callerTeam(i, lg, d);
 
   // an admin setting a team's link
   if (tv != null && tv !== "") {
@@ -2467,7 +2476,7 @@ async function streamLinkCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, ur
     const current = activeLinks(lg.settings, d.teams).get(t.id);
     if (!raw) return reply(current ? `**${t.city} ${t.name}** stream: ${streamUrl(current)}` : `**${t.city} ${t.name}** has no stream link yet.`);
     const admin = (await isLeagueAdmin(i).catch(() => false)) || (siteUser ? await isCommissioner(lg.id, siteUser).catch(() => false) : false);
-    if (t.id !== myTeam?.id && !admin) return reply(notAdmin(i, "Only league admins can set another team's stream. To link your own, leave the team empty."));
+    if (t.id !== myTeam?.id && !admin) return reply(unread ? LINK_UNREAD : notAdmin(i, "Only league admins can set another team's stream. To link your own, leave the team empty."));
     const r = await writeStreamLink(lg.slug, d, t.id, removing ? "" : raw);
     if (r.error) return reply(r.error);
     return reply(r.link ? `✅ **${t.city} ${t.name}** streams at ${streamUrl(r.link)}.` : `Removed the stream link for **${t.city} ${t.name}**.`);
@@ -2476,6 +2485,7 @@ async function streamLinkCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, ur
   const id = userId(i);
   const current = discordStreams(lg.settings).get(id) ?? (myTeam ? activeLinks(lg.settings, d.teams).get(myTeam.id) : undefined);
   if (!raw) return reply(current ? `Your stream: ${streamUrl(current)}. Change it with \`/streamlink link:…\`, or \`/streamlink link:remove\`.` : "You haven't linked a stream yet. Use `/streamlink link:twitch.tv/yourname` (Kick and YouTube @handle links work too).");
+  if (unread) return reply(LINK_UNREAD); // saved now, it would be saved without their team
   if (removing) {
     const r = await writeDiscordStream(lg.slug, id, null);
     if (r.error) return reply(r.error);
@@ -2503,9 +2513,10 @@ const watchUrl = (l: StreamLink, info?: LiveInfo) => (l.platform === "youtube" &
 
 /** /live: posts the caller's own stream in the channel (plain link, so Discord shows its preview). */
 async function liveCmd(i: Interaction, lg: LinkedLeague, d: LeagueData): Promise<Message> {
-  const { team } = await callerTeam(i, lg, d);
+  const { team, unread } = await callerTeam(i, lg, d);
   const mine = discordStreams(lg.settings).get(userId(i));
   const l: StreamLink | undefined = mine ?? (team ? activeLinks(lg.settings, d.teams).get(team.id) : undefined);
+  if (!l && unread) return reply(LINK_UNREAD);
   if (!l) return reply("Link your stream first: `/streamlink link:twitch.tv/yourname` (Kick and YouTube @handle links work too).");
   const teamId = mine?.teamId ?? team?.id;
   const t = teamId ? d.teams.find((x) => x.id === teamId) : undefined;

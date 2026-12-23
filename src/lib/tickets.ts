@@ -164,36 +164,46 @@ export async function discordLinkOf(userId: string, db = supabaseAdmin()): Promi
   const m = data.user?.app_metadata as Record<string, unknown> | undefined;
   return m?.discord_id ? { id: String(m.discord_id), name: String(m.discord_name || "") } : null;
 }
-/** Every site user, a page at a time (small leagues: a few hundred users at most). */
-async function allUsers() {
-  const admin = supabaseAdmin();
-  const out: { id: string; app_metadata: Record<string, unknown> }[] = [];
-  for (let page = 1; page <= 20; page++) {
-    const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 200 });
-    if (error || !data.users.length) break;
-    out.push(...data.users.map((u) => ({ id: u.id, app_metadata: (u.app_metadata || {}) as Record<string, unknown> })));
-    if (data.users.length < 200) break;
+/** Every site user, a page at a time. Throws when a page can't be read: a short list would read as "not linked". */
+export async function allUsers(db = supabaseAdmin()) {
+  const out: { id: string; email?: string; app_metadata: Record<string, unknown> }[] = [];
+  const seen = new Set<string>();
+  for (let page = 1; ; page++) {
+    const { data, error } = await db.auth.admin.listUsers({ page, perPage: 200 });
+    if (error) throw new Error(`Couldn't list the site's accounts: ${error.message}`);
+    const fresh = data.users.filter((u) => !seen.has(u.id));
+    for (const u of fresh) { seen.add(u.id); out.push({ id: u.id, email: u.email, app_metadata: (u.app_metadata || {}) as Record<string, unknown> }); }
+    if (data.users.length < 200 || !fresh.length) return out;
   }
-  return out;
 }
-/** Links a Discord account to one site user; any other site user linked to it is unlinked. */
+/** What a command says when it can't check which account a Discord user linked (not the same as "not linked"). */
+export const LINK_UNREAD = "Couldn't check your account just now. Try again in a minute.";
+/** Links a Discord account to one site user; any other site user linked to it is unlinked first. Throws, linking
+ *  nothing, when that can't be done: one Discord account is never left on two site accounts. */
 export async function linkDiscord(userId: string, discordId: string, name: string) {
   byDiscord.clear();
   const admin = supabaseAdmin();
-  for (const u of await allUsers()) {
-    if (u.id !== userId && String(u.app_metadata.discord_id || "") === discordId) {
-      const { discord_id: _a, discord_name: _b, ...rest } = u.app_metadata; void _a; void _b;
-      await admin.auth.admin.updateUserById(u.id, { app_metadata: { ...rest, discord_id: null, discord_name: null } });
+  try {
+    for (const u of await allUsers()) {
+      if (u.id !== userId && String(u.app_metadata.discord_id || "") === discordId) {
+        const { discord_id: _a, discord_name: _b, ...rest } = u.app_metadata; void _a; void _b;
+        const { error } = await admin.auth.admin.updateUserById(u.id, { app_metadata: { ...rest, discord_id: null, discord_name: null } });
+        if (error) throw new Error(`Couldn't unlink the old account: ${error.message}`);
+      }
     }
+    const { data, error: readError } = await admin.auth.admin.getUserById(userId);
+    if (readError) throw new Error(readError.message);
+    const meta = { ...(data.user?.app_metadata || {}), discord_id: discordId, discord_name: name };
+    const { error } = await admin.auth.admin.updateUserById(userId, { app_metadata: meta });
+    if (error) throw new Error(error.message);
+  } finally {
+    byDiscord.clear(); // a lookup that ran alongside may have cached the old link
   }
-  const { data } = await admin.auth.admin.getUserById(userId);
-  const meta = { ...(data.user?.app_metadata || {}), discord_id: discordId, discord_name: name };
-  const { error } = await admin.auth.admin.updateUserById(userId, { app_metadata: meta });
-  if (error) throw new Error(error.message);
 }
 
 const byDiscord = new Map<string, { at: number; userId: string | null }>();
-/** The site user linked to a Discord account (via /connect), cached 5 minutes. */
+/** The site user linked to a Discord account (via /connect), cached 5 minutes. null: not linked. Throws when the
+ *  accounts can't be read. */
 export async function userForDiscord(discordId: string): Promise<string | null> {
   const hit = byDiscord.get(discordId);
   // "not linked" is only trusted for 30 seconds: someone who just ran /connect may be answered by another
