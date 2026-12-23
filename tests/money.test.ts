@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { capRows, cutDead, deadSplit, type TradePlayer, type TradeTeam } from "../src/lib/league/tradeMath";
-import { amnestyPlan, amnestyRecipe, amnestyTarget, normalCut } from "../src/lib/league/amnesty";
+import { amnestyPlan, amnestyRecipe, amnestyTarget } from "../src/lib/league/amnesty";
 import { prices } from "../src/lib/league/marketTypes";
 import { DEFAULT_PRIZE_RULES, nextPrize, prizeFor, prizeThreshold } from "../src/lib/marketMode";
 import { packRows, unpackRows } from "../src/lib/league/packRows";
@@ -58,11 +58,11 @@ test("amnesty: half the penalty, rounded to Madden's $10K steps (ties in the tea
   assert.equal(amnestyTarget(12_345_000), 6_170_000);
   assert.equal(amnestyTarget(10_010_000), 5_000_000); // exact $5K tie rounds down
   assert.ok(amnestyTarget(-5) === 0); // (-0 counts as 0)
-  assert.deepEqual(normalCut(9 * M, 3 * M), [3 * M, 6 * M]);
 });
 
 test("amnesty: plan charges the target this season and clears next season", () => {
-  const plan = amnestyPlan({ capHit: 10 * M, pen: 9 * M, bonus: [3 * M, 3 * M, 3 * M], hits: [10 * M, 12 * M, 14 * M], dead: [0, 0, 0], ps: false });
+  // saves 7M of the 10M hit, so a normal cut charges 3M now (this season's bonus share)
+  const plan = amnestyPlan({ capHit: 10 * M, saves: 7 * M, pen: 9 * M, bonus: [3 * M, 3 * M, 3 * M], hits: [10 * M, 12 * M, 14 * M], dead: [0, 0, 0], ps: false });
   assert.equal(plan.target, 4.5 * M);
   assert.equal(plan.savedVsCut, 4.5 * M);
   assert.deepEqual(plan.normal, [3 * M, 6 * M]);

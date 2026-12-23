@@ -10,6 +10,7 @@ import { decryptJson, encryptJson } from "@/lib/crypto";
 import { blazeLogin, leagueHub, refreshToken, type EaToken } from "@/lib/ea/client";
 import { eaPhase } from "@/lib/league/phase";
 import { mergeSimSeen } from "@/lib/league/simSeen";
+import { forgetLeagueData } from "@/lib/league/load";
 import { setLeagueSetting, updateLeagueSettings } from "@/lib/leagueSettings";
 import { requestSync } from "@/lib/sync";
 
@@ -52,13 +53,15 @@ async function fetchLive(slug: string): Promise<LiveWeek | null> {
   let newPlayed = 0;
   const ph = si ? eaPhase(si) : null;
   if (ph && !ph.offseason && simmed.size) {
-    await updateLeagueSettings(lg.id as string, (s) => {
+    const saved = await updateLeagueSettings(lg.id as string, (s) => {
       const m = mergeSimSeen(s.simSeen, simmed, ph.stage, ph.week);
       if (!m) return null;
       newPlayed = m.added;
       s.simSeen = m.next;
       return s;
-    }).catch((e) => console.error("simSeen save", slug, (e as Error).message));
+    }).catch((e) => { console.error("simSeen save", slug, (e as Error).message); return null; });
+    // pages must not show what was read before this write
+    if (saved?.changed) forgetLeagueData(slug, { changed: true });
   }
   return { at: Date.now(), played, week: si ? { type: Number(si.seasonWeekType), week: Number(si.seasonWeek) } : null, newPlayed };
 }

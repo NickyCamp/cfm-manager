@@ -193,7 +193,7 @@ async function saveForced(lg: LinkedLeague, year: number, gameId: number, f: For
     return settings;
   });
   if (!r.ok) { console.error("/set not saved", lg.slug, r.error); return false; }
-  forgetLeagueData(lg.slug);
+  forgetLeagueData(lg.slug, { changed: true });
   return true;
 }
 

@@ -25,9 +25,11 @@ function charge(d: Deal) {
   }
   const gtdOwed = d.salary.slice(d.el, Math.min(d.gtd, d.len)).reduce((a, x) => a + x, 0);
   const pen = r10(bonus.reduce((a, x) => a + x, 0) + dead.reduce((a, x) => a + x, 0) + gtdOwed);
-  return { bonus, hits, dead, pen, capHit: hits[0] };
+  // a cut saves the cap hit less this season's bonus share and any guaranteed salary
+  const gtdNow = d.el < Math.min(d.gtd, d.len) ? d.salary[d.el] : 0;
+  return { bonus, hits, dead, pen, capHit: hits[0], saves: hits[0] - bonus[0] - gtdNow };
 }
-const cutSplit = (c: ReturnType<typeof charge>) => { const now = Math.min(c.pen, c.bonus[0]); return [now, c.pen - now]; };
+const cutSplit = (c: ReturnType<typeof charge>) => { const now = Math.min(c.pen, c.capHit - c.saves); return [now, c.pen - now]; };
 
 let n = 0, fails = 0, maxRound = 0;
 const fail = (m: string) => { fails++; if (fails < 20) console.log("FAIL", m); };
@@ -41,7 +43,7 @@ for (let len = 1; len <= 7; len++)
               const salary = Array.from({ length: len }, (_, i) => r10(salAvg * (0.6 + (0.8 * i) / Math.max(1, len - 1))));
               const deal: Deal = { len, el, voids, salary, bonus, gtd, oldTail: tail };
               const c = charge(deal);
-              const plan = amnestyPlan({ capHit: c.capHit, pen: c.pen, bonus: c.bonus, hits: c.hits, dead: c.dead, ps: false }, { year: 2028 });
+              const plan = amnestyPlan({ capHit: c.capHit, saves: c.saves, pen: c.pen, bonus: c.bonus, hits: c.hits, dead: c.dead, ps: false }, { year: 2028 });
               n++;
               // target: half of Madden's number, on Madden's $10K grid, within $5K
               if (plan.target % U !== 0) fail(`grid ${plan.target}`);
@@ -76,7 +78,7 @@ for (let len = 1; len <= 7; len++)
               if (plan.amnestyDelta[0] !== c.capHit - plan.target) fail("delta0");
             }
 // Edge cases
-const z = amnestyPlan({ capHit: 870_000, pen: 0, bonus: [0], hits: [870_000], dead: [0], ps: false });
+const z = amnestyPlan({ capHit: 870_000, saves: 870_000, pen: 0, bonus: [0], hits: [870_000], dead: [0], ps: false });
 if (z.target !== 0 || z.flags[0]?.kind !== "none") fail("zero penalty");
 if (amnestyTarget(15_000) !== 10_000 || amnestyTarget(25_000) !== 10_000 || amnestyTarget(20_000) !== 10_000 || amnestyTarget(9_660_000) !== 4_830_000) fail("rounding");
 console.log(`${n} contracts checked, ${fails} failures, largest rounding $${maxRound.toLocaleString()}`);

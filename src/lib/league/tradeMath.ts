@@ -3,8 +3,8 @@
 //
 // Two parts:
 //  1. Cap impact: the team trading a player away takes this season's share of his bonus
-//     as dead money now and the rest of his release penalty next season (deadSplit); the
-//     team getting him pays only his salary (his bonus stays behind).
+//     as dead money now and the rest of his uncharged bonus next season (deadSplit); the
+//     team getting him pays only his salary, guarantees included (his bonus stays behind).
 //  2. Trade score (Nick, 2026-11-17): a value for every asset that weighs what wins in a
 //     user league, with physical traits (speed, acceleration, agility, height, strength)
 //     counting far more than Madden's OVR does; then each team's needs: a player who
@@ -18,6 +18,7 @@ export type TradePlayer = {
   bonus: number[];   // the bonus part of each season's cap hit (stays with the old team)
   dead: number[];    // void-year bonus still counting after his deal ends
   pen: number;       // dead money if he leaves now (Madden's own number)
+  ub?: number;       // bonus not yet charged; pen above it is guaranteed salary. Missing: a trade isn't capped
   len?: number;      // contract length
   sav?: number;      // Madden's cap saved this season if cut (releaseSavings); capHit - sav = dead now
   // Trade score (tradeData.ts gradePlayers):
@@ -86,25 +87,38 @@ export const ROUND = ["", "1st", "2nd", "3rd", "4th", "5th", "6th", "7th"];
 export type CapRow = { y: number; i: number; before: number; leaving: number; dead: number; arriving: number; change: number; after: number };
 
 /**
- * Dead money a player leaves behind, split the way Madden charges it (2026-11-19): this
- * season's bonus share now, everything else in his release penalty (later bonus shares,
- * void-year bonus) next season. Checked on NCL: BUF trading Sergio Hail + Ben VanSumeren
- * ($34.6M penalty) left BUF at +$410K in Madden, i.e. only $8.65M (a quarter, one year of
- * a 4-year bonus) charged in 2028. Before this the tool put the whole $34.6M in 2028.
+ * Dead money a player leaves behind when traded, split the way Madden charges it (2026-11-19):
+ * this season's bonus share now, the rest of his uncharged bonus (later shares, void-year
+ * bonus) next season. Guaranteed salary is part of the release penalty but moves with the
+ * player, so it isn't charged to the sender. Checked on NCL: BUF trading Sergio Hail + Ben
+ * VanSumeren ($34.6M penalty) left BUF at +$410K in Madden, i.e. only $8.65M (a quarter, one
+ * year of a 4-year bonus) charged in 2028. Before this the tool put the whole $34.6M in 2028.
  */
 export function deadSplit(p: TradePlayer): [number, number] {
-  const now = Math.min(p.pen, Math.max(0, p.bonus[0] || 0));
-  return [now, p.pen - now];
+  const [now, rest] = bonusSplit(p.pen, p.bonus[0]);
+  return [now, p.ub == null ? rest : Math.min(rest, Math.max(0, p.ub - now))];
 }
 
-/** Dead money from a cut (not a trade), as Madden charges it: this season = cap hit - Madden's savings (bonus share plus any guaranteed salary), the rest of the penalty next season. */
-export function cutDead(p: TradePlayer): [number, number] {
+/** A penalty split by this season's bonus share: that much now, all the rest next season. */
+function bonusSplit(pen: number, bonusNow: number): [number, number] {
+  const now = Math.min(pen, Math.max(0, bonusNow || 0));
+  return [now, pen - now];
+}
+
+/**
+ * Dead money from a cut (not a trade), as Madden charges it: this season = cap hit - Madden's savings
+ * (bonus share plus any guaranteed salary), the rest of the penalty next season. The one rule for the
+ * Cap planner and the amnesty views.
+ */
+export function cutSplit(pen: number, capHit: number, saves: number | undefined, bonusNow: number): [number, number] {
   // Madden's savings never leave more dead this season than the whole penalty; a figure that would is a
   // missing one (the export reads it as 0), so fall back to the bonus-share rule.
-  if (p.sav == null || p.hits[0] - p.sav > p.pen + 20_000) return deadSplit(p);
-  const now = Math.min(p.pen, Math.max(0, p.hits[0] - p.sav));
-  return [now, p.pen - now];
+  if (saves == null || capHit - saves > pen + 20_000) return bonusSplit(pen, bonusNow);
+  const now = Math.min(pen, Math.max(0, capHit - saves));
+  return [now, pen - now];
 }
+
+export const cutDead = (p: TradePlayer) => cutSplit(p.pen, p.hits[0], p.sav, p.bonus[0]);
 
 export function capRows(team: TradeTeam, out: TradePlayer[], inc: TradePlayer[], years: number[], opts: { cut?: boolean } = {}): CapRow[] {
   const split = opts.cut ? cutDead : deadSplit;

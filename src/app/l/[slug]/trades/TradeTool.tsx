@@ -299,7 +299,7 @@ function Impact({ team, other, sends, gets, playerById, years, capSet, slug }: {
           </div>
           <p className="hint">
             Cap space each player adds (+) or takes (−) for the {team.name}. For a player leaving, it&apos;s his cap hit coming off minus the dead money
-            going on ({years[0]}: this season&apos;s bonus share; {years[1]}: the rest). For a player arriving, it&apos;s his salary only; his bonus stays with {other.abbr}.
+            going on ({years[0]}: this season&apos;s bonus share; {years[1]}: the rest of his uncharged bonus). For a player arriving, it&apos;s his salary only; his bonus stays with {other.abbr}.
           </p>
         </details>
       )}

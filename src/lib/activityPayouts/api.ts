@@ -93,7 +93,9 @@ export const realDeps: PayoutDeps = {
     const lg = await leagueBySlug(slug);
     const confirmed = await confirmLeagueData(slug);
     forgetLeagueData(slug);
-    return { st: lg ? readActivity(lg) : null, d: await getLeagueData(slug), settings: lg?.settings || {}, confirmed };
+    const d = await getLeagueData(slug);
+    // without the forced and disconnected games, what's still to be counted can't be told: nothing is paid
+    return { st: lg ? readActivity(lg) : null, d, settings: lg?.settings || {}, confirmed: confirmed && !d?.overlaysUnread };
   },
   members: leagueMembers,
   db: payoutDb(),

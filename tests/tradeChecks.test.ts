@@ -18,11 +18,15 @@ const DATA = {
   builtAt: "made-up", season: { year: 2027, stage: 1, week: 2 }, teams: [], weeks: [],
   players: [{ id: 77, first: "Alex", last: "Example" }], games: [{ id: 5, stage: 1, week: 3, home: 1, away: 2 }],
 } as unknown as LeagueData;
-primeMarketBook(DATA, { markets: [market("game-5", [outcome("1"), outcome("2")]), market("props-5-pass", [outcome("77:pass:250", 77)])] } as unknown as MarketBook);
+const BOOK = { markets: [market("game-5", [outcome("1"), outcome("2")]), market("props-5-pass", [outcome("77:pass:250", 77)])] } as unknown as MarketBook;
+primeMarketBook(DATA, BOOK);
+// the same league when its forced and disconnected games couldn't be read
+const UNREAD = { ...DATA, overlaysUnread: true } as LeagueData;
+primeMarketBook(UNREAD, BOOK);
 
 type Fail = "suspensions" | "betCaps" | "market_game_close" | "market_trades" | "marketWeek" | "prizeWeekStart" | "league";
 
-function world(o: { prize?: boolean; close?: string; suspended?: boolean } = {}) {
+function world(o: { prize?: boolean; close?: string; suspended?: boolean; unread?: boolean } = {}) {
   const down = new Set<Fail>();
   const placed: Parameters<BetDeps["place"]>[0][] = [];
   let settings: Record<string, unknown> = {};
@@ -55,7 +59,7 @@ function world(o: { prize?: boolean; close?: string; suspended?: boolean } = {})
     ...checks,
     shared: async () => true,
     canBet: async () => ({ ok: true, floater: false }),
-    data: async () => DATA,
+    data: async () => (o.unread ? UNREAD : DATA),
     league: async () => (down.has("league") ? null : { id: "league-a", slug: "test", name: "Test", is_public: true, settings: o.prize ? { tickets: { mode: "prize" } } : {} }),
     liveForBet: async () => null,
     live: async () => null,
@@ -111,4 +115,12 @@ test("a failed read or write behind a check refuses the bet, says to try again, 
     assert.equal(w.placed.length, 0, label);
     assert.match(log, /trade refused, couldn't check .* league-a/, label);
   }
+});
+
+test("while the forced and disconnected games can't be read, nothing is bought or sold", async () => {
+  const w = world({ unread: true });
+  for (const over of [{}, PROP, { kind: "sell" as const, qty: 1 }]) {
+    assert.deepEqual((await w.trade(over)).result, { ok: false, status: 503, error: "Couldn't check this game's status. Try again in a minute." });
+  }
+  assert.equal(w.placed.length, 0);
 });

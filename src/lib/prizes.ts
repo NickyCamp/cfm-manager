@@ -59,6 +59,8 @@ export async function awardPrizes(leagueId: string, d: LeagueData, deps: AwardDe
   let written = 0;
   let failed: string | null = null;
   try {
+    // a forced or disconnected game doesn't count; without knowing which they are, no week is paid
+    if (d.overlaysUnread) throw new Error("couldn't read the league's forced results");
     const db = deps.db();
     const settings = await deps.settings(leagueId);
     if (!settings) throw new Error("couldn't read the league's settings");
