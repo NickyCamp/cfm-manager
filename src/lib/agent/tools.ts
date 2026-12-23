@@ -6,6 +6,7 @@
 // fields, so an agent can talk about the league without drowning in a 5 MB data file or inventing
 // numbers. Everything is read-only and comes from the same helpers the site pages use.
 
+import { capUnknown } from "@/lib/league/format";
 import { getLeagueData, getLeagueHistory } from "@/lib/league/load";
 import {
   LEADER_CATS, boxScore, capSeason, committedByTeam, capYears, defaultScoresWeek, gamesForWeek, indexes, inferredDeadCap,
@@ -306,7 +307,8 @@ export const TOOLS: ToolDef[] = [
         playoff_seed: seed ? { seed: seed.seed, how: seed.seed <= 7 ? seed.how : "outside the top 7", clinched: MARK[seed.mark] } : null,
         rankings: { offense_yds: t.ranks.offYds, defense_yds: t.ranks.defYds, pass_off: t.ranks.offPass, rush_off: t.ranks.offRush, pass_def: t.ranks.defPass, rush_def: t.ranks.defRush },
         cap: {
-          by_season: cap.totals.map((x) => ({ season: x.year, cap: $m(x.cap), committed: $m(x.committed), space: $m(x.space), players_signed: x.players, ...(x.capSet ? {} : { cap_is_projection: true }) })),
+          by_season: cap.totals.map((x) => ({ season: x.year, cap: capUnknown(t.cap) ? "unknown" : $m(x.cap), committed: $m(x.committed), space: capUnknown(t.cap) ? "unknown" : $m(x.space), players_signed: x.players, ...(x.capSet ? {} : { cap_is_projection: true }) })),
+          ...(t.cap.fromContracts ? { this_season_from_contracts: true } : {}),
           dead_money_now: $m(inferredDeadCap(t, roster.filter((p) => !p.ps))),
           biggest_cap_hits: cap.rows.slice(0, 8).map((r) => `${r.p.pos} ${pname(r.p)} ${$m(r.p.contract.capHit)} (${r.p.contract.yearsLeft} yr left)`),
           expiring_this_season: cap.rows.filter((r) => r.p.contract.yearsLeft <= 1).sort((x, y) => y.p.ovr - x.p.ovr).slice(0, 10).map((r) => `${r.p.pos} ${pname(r.p)} ${r.p.ovr} OVR, age ${r.p.age}`),
@@ -369,7 +371,8 @@ export const TOOLS: ToolDef[] = [
       const committed = committedByTeam(d, years);
       const teams = d.teams.map((t) => ({
         abbr: t.abbr, user: t.user || "CPU",
-        seasons: years.map((y, i) => { const c = committed.get(t.id)![i]; const cap = i === 0 ? t.cap.room : projectedLeagueCap(base, cy, y, d.knownCaps); return { season: y, space: $m(i === 0 ? t.cap.available : cap - c), committed: $m(c) }; }),
+        seasons: years.map((y, i) => { const c = committed.get(t.id)![i]; const cap = i === 0 ? t.cap.room : projectedLeagueCap(base, cy, y, d.knownCaps); return { season: y, space: t.cap.fromContracts && !t.cap.room ? "unknown" : $m(i === 0 ? t.cap.available : cap - c), committed: $m(c) }; }),
+        ...(t.cap.fromContracts ? { cap_from_contracts: true } : {}),
         _now: t.cap.available,
       })).sort((x, y) => x._now - y._now).map(({ _now, ...r }) => { void _now; return r; });
       const top = d.players.filter((p) => p.team && !p.gone).sort((x, y) => y.contract.capHit - x.contract.capHit).slice(0, int(a.limit, 15, 50));

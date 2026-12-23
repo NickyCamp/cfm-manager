@@ -41,7 +41,9 @@ export async function requestSync(slug: string, opts: { minGapMs: number; mode: 
   const conns = await requesterConnections(lg.id as string, opts.userId).catch(() => [] as string[]);
 
   // Claim the request: only one of a burst of visitors gets it.
-  if (await leagueSettingsRev()) {
+  const guarded = await leagueSettingsRev();
+  if (guarded === null) return { started: false, reason: "failed" }; // no unguarded write of the settings
+  if (guarded) {
     const lastRun = run?.started_at ? Date.parse(run.started_at) : 0;
     const r = await updateLeagueSettings(lg.id as string, (s) => {
       const asked = typeof s.syncRequestedAt === "string" ? Date.parse(s.syncRequestedAt) : 0;

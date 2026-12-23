@@ -3,7 +3,7 @@ import { CountUp } from "@/components/league/CountUp";
 import Link from "next/link";
 import { getLeagueData } from "@/lib/league/load";
 import { capSeason, capYears, inferredDeadCap, teamCapProjection, teamPlayers } from "@/lib/league/derive";
-import { money } from "@/lib/league/format";
+import { capUnknown, money } from "@/lib/league/format";
 import { NoData, TeamBadge } from "@/components/league/bits";
 
 export const metadata: Metadata = { title: "Cap space" };
@@ -46,10 +46,10 @@ export default async function LeagueCap({ params, searchParams }: Props) {
               {rows.map(({ t, dead, top, expiring, next }) => (
                 <tr key={t.id}>
                   <td><Link className="team-link" href={`/l/${slug}/teams/${t.abbr.toLowerCase()}?tab=cap`}><TeamBadge team={t} size={22} />{t.name}</Link></td>
-                  <td className={`num strong ${t.cap.available < 0 ? "neg" : ""}`}><CountUp value={t.cap.available} /></td>
+                  <td className={`num strong ${t.cap.available < 0 ? "neg" : ""}`}>{capUnknown(t.cap) ? "unknown" : <><CountUp value={t.cap.available} />{t.cap.fromContracts && <span className="proj">from contracts</span>}</>}</td>
                   <td className="bar-col"><span className={`bar ${t.cap.available < 0 ? "neg" : ""}`} style={{ width: `${Math.min(100, (Math.abs(t.cap.available) / max) * 100)}%` }} /></td>
                   <td className="num hide-sm">{money(t.cap.spent)}</td>
-                  <td className={`num ${next.space < 0 ? "neg" : ""}`}>{money(next.space)}</td>
+                  <td className={`num ${next.space < 0 ? "neg" : ""}`}>{capUnknown(t.cap) ? "unknown" : money(next.space)}</td>
                   <td className="num hide-sm">{money(dead)}</td>
                   <td className="num hide-sm">{money(expiring)}</td>
                   <td className="hide-sm">{top ? <Link href={`/l/${slug}/players/${top.id}`}>{top.first[0]}. {top.last}</Link> : "—"} <span className="muted">{top ? money(top.contract.capHit) : ""}</span></td>

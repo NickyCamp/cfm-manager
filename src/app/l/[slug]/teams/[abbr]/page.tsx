@@ -11,7 +11,7 @@ import {
   indexes, inferredDeadCap, passerRating, record, rosterGroups, seasonTotals, teamCapProjection, teamPlayers, teamSchedule, weekTitle,
 } from "@/lib/league/derive";
 import { CAP_GROWTH_PER_YEAR, leagueCap, projectedLeagueCap } from "@/lib/league/cap";
-import { avg, heightText, money, onColor, pct } from "@/lib/league/format";
+import { avg, capUnknown, heightText, money, onColor, pct } from "@/lib/league/format";
 import { DevTag, NoData, PlayerLink, TeamBadge } from "@/components/league/bits";
 import type { LeagueData, Player, Team } from "@/lib/league/types";
 import { CountUp } from "@/components/league/CountUp";
@@ -300,8 +300,8 @@ function CapTab({ d, team, roster, slug, view, base, sort: sortParam, dir: dirPa
   return (
     <>
       <div className="stat-tiles">
-        <Tile label="Cap space" value={<CountUp value={team.cap.available} />} neg={team.cap.available < 0} />
-        <Tile label="Spent" value={<CountUp value={team.cap.spent} />} sub={`of ${money(team.cap.room)}`} />
+        <Tile label="Cap space" value={capUnknown(team.cap) ? "unknown" : <CountUp value={team.cap.available} />} neg={team.cap.available < 0} sub={team.cap.fromContracts ? "from contracts: EA sent no standings" : undefined} />
+        <Tile label="Spent" value={<CountUp value={team.cap.spent} />} sub={capUnknown(team.cap) ? "league cap unknown" : `of ${money(team.cap.room)}`} />
         <Tile label="Dead money (est.)" value={<CountUp value={dead} />} sub="cap spent not on the roster" />
         <Link href={`${base}?tab=cap&view=expiring`} className="tile-link"><Tile label="Expiring deals" value={`${expiring.length}`} sub={money(expiring.reduce((a, p) => a + p.contract.capHit, 0))} /></Link>
       </div>
@@ -417,8 +417,8 @@ function CapByYear({ d, team, slug }: { d: LeagueData; team: Team; slug: string 
                 <td className="nw">{t.year}{i === 0 ? <span className="muted small"> now</span> : t.capSet ? null : <span className="proj">proj.</span>}</td>
                 <td className="num strong">{t.players}</td>
                 <td className="num">{money(t.committed)}</td>
-                <td className="num muted hide-sm">{money(t.cap)}</td>
-                <td className={`num strong ${t.space < 0 ? "neg" : "pos"}`}>{money(t.space)}</td>
+                <td className="num muted hide-sm">{capUnknown(team.cap) ? "unknown" : money(t.cap)}</td>
+                <td className={`num strong ${t.space < 0 ? "neg" : "pos"}`}>{capUnknown(team.cap) ? "unknown" : money(t.space)}</td>
               </tr>
             ))}
           </tbody>

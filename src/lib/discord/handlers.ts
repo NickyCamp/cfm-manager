@@ -14,7 +14,7 @@ import {
   capYears, fullName, gamesForWeek, inferredDeadCap, record, seasonTotals, streakText,
   teamCapProjection, teamPlayers, weekTitle, defaultScoresWeek,
 } from "@/lib/league/derive";
-import { money } from "@/lib/league/format";
+import { capSpace, capUnknown, money } from "@/lib/league/format";
 import { projectPlayer } from "@/lib/league/projection";
 import { leagueCap, projectedLeagueCap } from "@/lib/league/cap";
 import { playoffPicture, recText } from "@/lib/league/playoffs";
@@ -1489,7 +1489,7 @@ function leagueCapEmbed(d: LeagueData, url: Url, footer: Footer, year = capSeaso
     };
   }
   const rows = d.teams.map((t) => ({ t, next: teamCapProjection(d, t).totals[1] })).sort((a, b) => b.t.cap.available - a.t.cap.available);
-  const line = (r: (typeof rows)[number]) => `\`${r.t.abbr.padEnd(3)}\` ${money(r.t.cap.available)} now · ${money(r.next.space)} in ${r.next.year}`;
+  const line = (r: (typeof rows)[number]) => `\`${r.t.abbr.padEnd(3)}\` ${capSpace(r.t.cap)} now${r.t.cap.fromContracts ? " (from contracts)" : ""} · ${capUnknown(r.t.cap) ? "unknown" : money(r.next.space)} in ${r.next.year}`;
   const over = rows.filter((r) => r.t.cap.available < 0);
   return {
     title: "Cap space", url: url("/cap"), color: BRAND, footer,
@@ -1515,7 +1515,7 @@ function teamEmbed(d: LeagueData, t: Team, url: Url, footer: Footer): Embed {
     description: `${t.user ? `Run by **${t.user}**` : "CPU team"} · ${t.division} · ${t.ovr} OVR`,
     fields: [
       { name: "Record", value: `${record(t)} (${streakText(t.rec.streak)})\nDiv ${recText(t.rec.divW, t.rec.divL, t.rec.divT)} · PF ${t.rec.pf} PA ${t.rec.pa}`, inline: true },
-      { name: "Cap space", value: `${money(t.cap.available)}\n${roster.length} on the active roster`, inline: true },
+      { name: "Cap space", value: `${capSpace(t.cap)}${t.cap.fromContracts ? " (from contracts)" : ""}\n${roster.length} on the active roster`, inline: true },
       ...(next && opp ? [{ name: "Next game", value: `${weekTitle(d, next.stage, next.week)}: ${next.home === t.id ? "vs" : "@"} ${teamLabel(opp)}`, inline: true }] : []),
       { name: "Dev traits", value: devLine },
       { name: "Best players", value: best.join("\n") || "—" },

@@ -367,12 +367,20 @@ test("a league that can't be read is not 'no channel to remove'", async () => {
   const x = server();
   await x.redraw();
   const saved = x.s.saved, league = x.chan.league;
-  for (const good of [0, 1]) {
+  // never read: nobody knows there is a channel, so it isn't said to be there
+  for (const [good, says] of [[0, /Couldn't read the league, so #activity-payouts wasn't checked\. If that channel is there, delete it by hand\./], [1, /Couldn't read the league, so #activity-payouts wasn't deleted: delete it by hand\./]] as const) {
     let reads = 0;
     x.chan.league = async (slug) => (reads++ < good ? league(slug) : null);
-    assert.match((await removePayoutChannel(SLUG, x.chan)).problem!, /Couldn't read the league, so #activity-payouts wasn't deleted/, `read ${good + 1}`);
+    assert.match((await removePayoutChannel(SLUG, x.chan)).problem!, says, `read ${good + 1}`);
     assert.deepEqual(x.s.saved, saved);
   }
+});
+
+test("with no channel saved, an unchecked lock doesn't say to delete one by hand", async () => {
+  const x = server();
+  x.s.unread = true;
+  const { problem } = await removePayoutChannel(SLUG, x.chan);
+  assert.equal(problem, "Couldn't check the lock, so #activity-payouts wasn't checked. If that channel is there, delete it by hand.");
 });
 
 test("/activitychannels Remove keeps the category while #activity-payouts may still be there", async () => {

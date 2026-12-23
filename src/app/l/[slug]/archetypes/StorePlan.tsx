@@ -214,7 +214,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
           <button type="button" className="btn btn-primary" disabled={!canRun} onClick={open}>{buys.length ? "Buy and use" : "Use"}</button>
         </div>
       )}
-      {dlg && <RunDialog key={dlg.run.n} slug={slug} playerId={p.id} name={p.n} steps={dlg.steps} run={dlg.run} balance={mine.balance}
+      {dlg && <RunDialog key={dlg.run.n} slug={slug} viewer={store.viewer ?? ""} playerId={p.id} name={p.n} steps={dlg.steps} run={dlg.run} balance={mine.balance}
         onClose={() => setDlg(null)} onChanged={reload} onFinished={() => { if (runRef.current === dlg.run) runRef.current = null; }} />}
     </section>
   );
@@ -225,8 +225,8 @@ const BOUGHT_TEXT = "That request was already sent, so it wasn't done again. Che
 const LOST_TEXT = "No answer came back, so a purchase may or may not have gone through. Try again (you won't be charged twice), or close this to check your Tickets and items.";
 const UNSURE_TEXT = "That step was already sent once, so it may have gone through. Check your items and Tickets (they reload when you close this), then plan again. Nothing more is sent from this screen.";
 
-function RunDialog({ slug, playerId, name, steps, run, balance, onClose, onChanged, onFinished }: {
-  slug: string; playerId: number; name: string; steps: RunStep[]; run: Run; balance: number | null; onClose: () => void; onChanged: () => void; onFinished: () => void;
+function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose, onChanged, onFinished }: {
+  slug: string; viewer: string; playerId: number; name: string; steps: RunStep[]; run: Run; balance: number | null; onClose: () => void; onChanged: () => void; onFinished: () => void;
 }) {
   const [prog, setProg] = useState<Prog[]>(() => steps.map((_, i) => (run.done.has(i) ? "done" : "wait")));
   const [busy, setBusy] = useState(run.busy);
@@ -239,7 +239,7 @@ function RunDialog({ slug, playerId, name, steps, run, balance, onClose, onChang
   const sent = stopped?.reply.code === "duplicate";
   const stuck = stopped != null && (stopped.reply.needsAdmin || sent);
   // a buy of one of these that never got an answer, from here, the store page or before a reload
-  const unsure = !busy && !stuck && steps.some((s, i) => s.buy && !run.bought.has(i) && unansweredBuy(slug, s.key) !== undefined);
+  const unsure = !busy && !stuck && steps.some((s, i) => s.buy && !run.bought.has(i) && unansweredBuy(slug, s.key, viewer) !== undefined);
   // a price changed while this was open: the plan shows the old one, so it can only be closed (which loads the new one)
   const repriced = stopped?.reply.code === "price_changed";
 
@@ -251,7 +251,7 @@ function RunDialog({ slug, playerId, name, steps, run, balance, onClose, onChang
     if (run.busy) return;
     run.busy = true;
     setBusy(true); setStopped(null);
-    const stop = await sendRun(slug, playerId, steps, run, mark);
+    const stop = await sendRun(slug, playerId, steps, run, mark, viewer);
     if (stop) {
       mark(stop.at, "wait");
       setStopped(stop); setBusy(false); run.busy = false;

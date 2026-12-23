@@ -1,3 +1,5 @@
+import type { Team } from "./types";
+
 export function money(n: number, opts: { sign?: boolean } = {}) {
   const sign = n < 0 ? "−" : opts.sign && n > 0 ? "+" : "";
   const a = Math.abs(n);
@@ -28,3 +30,8 @@ export function teamInk(primary: string, secondary: string) {
   if (lum(secondary) < 200) return secondary;
   return "#12201a";
 }
+
+/** No standings row and no league cap to go by: the space isn't known, and is never shown as $0. */
+export const capUnknown = (cap: Team["cap"]) => Boolean(cap.fromContracts && !cap.room);
+/** A team's cap space this season, or "unknown". */
+export const capSpace = (cap: Team["cap"]) => (capUnknown(cap) ? "unknown" : money(cap.available));

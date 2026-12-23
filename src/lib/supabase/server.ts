@@ -22,8 +22,14 @@ export async function supabaseUser() {
   );
 }
 
+/** A client that reads and writes no cookies: a sign-in link can be checked (whose is it?) without signing the visitor in. */
+export async function supabaseNoCookies() {
+  if (userStandIn) return userStandIn as ReturnType<typeof createServerClient>;
+  return createServerClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { cookies: { getAll: () => [], setAll: () => {} } });
+}
+
 let userStandIn: unknown = null;
-/** Tests only: what supabaseUser() hands out (null: back to the cookie client), so a route can be run outside a request. */
+/** Tests only: what supabaseUser() and supabaseNoCookies() hand out (null: back to the cookie client), so a route can be run outside a request. */
 export function standInSupabaseUser(client: unknown) {
   userStandIn = client;
 }

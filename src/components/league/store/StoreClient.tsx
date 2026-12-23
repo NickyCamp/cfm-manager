@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
-import { post, sendBuy, unansweredBuy, type Reply } from "@/lib/store/post";
+import { post, sendBuy, sendRefund, sendUse, unansweredBuy, unansweredRefund, unansweredUse, type Reply } from "@/lib/store/post";
 import { checkUse, eligiblePlayers, DEV_NAMES, NOTE_MAX, kindOfUse, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
 import { MAX_RATING, OTA_MAX_PLAYERS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
 import { attributesOf, byKey, chosen, fixedEffect, isSiteKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";
@@ -20,7 +20,7 @@ export { post, type Reply };
 
 type Dlg = { mode: "buy"; item: CatalogRow } | { mode: "use"; held: HeldView } | { mode: "refund"; refund: RefundView };
 
-export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: StoreView; authorizeUrl: string }) {
+export function StoreClient({ slug, view, viewer, authorizeUrl }: { slug: string; view: StoreView; /** The signed-in user's id: unanswered requests are kept per person. */ viewer: string; authorizeUrl: string }) {
   const router = useRouter();
   const [dlg, setDlg] = useState<Dlg | null>(null);
   const done = (text: string) => { setDlg(null); toast(text); router.refresh(); };
@@ -132,9 +132,9 @@ export function StoreClient({ slug, view, authorizeUrl }: { slug: string; view: 
         );
       })}
 
-      {dlg?.mode === "buy" && <BuyDialog slug={slug} item={dlg.item} balance={view.balance} onClose={() => setDlg(null)} onStuckClose={stuckClose} onDone={done} />}
-      {dlg?.mode === "refund" && <RefundDialog slug={slug} refund={dlg.refund} balance={view.balance} onClose={() => setDlg(null)} onStuckClose={stuckClose} onDone={done} />}
-      {dlg?.mode === "use" && <UseDialog slug={slug} held={dlg.held} view={view} onClose={() => setDlg(null)} onStuckClose={stuckClose} onDone={done} />}
+      {dlg?.mode === "buy" && <BuyDialog slug={slug} viewer={viewer} item={dlg.item} balance={view.balance} onClose={() => setDlg(null)} onStuckClose={stuckClose} onDone={done} />}
+      {dlg?.mode === "refund" && <RefundDialog slug={slug} viewer={viewer} refund={dlg.refund} balance={view.balance} onClose={() => setDlg(null)} onStuckClose={stuckClose} onDone={done} />}
+      {dlg?.mode === "use" && <UseDialog slug={slug} viewer={viewer} held={dlg.held} view={view} onClose={() => setDlg(null)} onStuckClose={stuckClose} onDone={done} />}
     </>
   );
 }
@@ -159,16 +159,16 @@ export function Problems({ error, errors }: { error: string; errors: string[] })
   return <div className="notice error store-err" role="alert">{list.map((e) => <p key={e} style={{ margin: 0 }}>{e}</p>)}</div>;
 }
 
-function BuyDialog({ slug, item, balance, onClose, onStuckClose, onDone }: { slug: string; item: CatalogRow; balance: number | null; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
+function BuyDialog({ slug, viewer, item, balance, onClose, onStuckClose, onDone }: { slug: string; viewer: string; item: CatalogRow; balance: number | null; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
   const [requestId] = useState(newId); // sendBuy sends an earlier unanswered try's id instead, when there is one
   // it may or may not have gone through (this dialog, an earlier one or the calculator): closing reloads the page
-  const [unsure, setUnsure] = useState(() => unansweredBuy(slug, item.key) !== undefined);
+  const [unsure, setUnsure] = useState(() => unansweredBuy(slug, item.key, viewer) !== undefined);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [stuck, setStuck] = useState(false); // an admin must look at this one, or it's already bought: it can't be sent again
   const go = async () => {
     setBusy(true); setErr("");
-    const { reply: r, retry, unsure: still } = await sendBuy(slug, item, requestId);
+    const { reply: r, retry, unsure: still } = await sendBuy(slug, item, requestId, viewer);
     if (r.ok) return onDone(`Bought ${item.label} for ${fmt(item.price)} Tickets`);
     const sent = r.code === "duplicate";
     setBusy(false); setUnsure(still);
@@ -194,28 +194,35 @@ function BuyDialog({ slug, item, balance, onClose, onStuckClose, onDone }: { slu
   );
 }
 
-function RefundDialog({ slug, refund, balance, onClose, onStuckClose, onDone }: { slug: string; refund: RefundView; balance: number | null; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
-  const [requestId] = useState(newId);
+function RefundDialog({ slug, viewer, refund, balance, onClose, onStuckClose, onDone }: { slug: string; viewer: string; refund: RefundView; balance: number | null; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
+  const [requestId] = useState(newId); // sendRefund sends an earlier unanswered try's id instead, when there is one
+  // it may or may not have gone through (this dialog or an earlier one): closing reloads the page
+  const [unsure, setUnsure] = useState(() => unansweredRefund(slug, refund.key, viewer) !== undefined);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const [stuck, setStuck] = useState(false); // an admin must look at this one: it can't be sent again
+  const [stuck, setStuck] = useState(false); // an admin must look at this one, or it's already refunded: it can't be sent again
   const go = async () => {
     setBusy(true); setErr("");
-    const r = await post(slug, "refund", { itemKey: refund.key, requestId, amount: refund.price });
+    const { reply: r, retry, unsure: still } = await sendRefund(slug, refund, requestId, viewer);
     if (r.ok) return onDone(`Refunded ${refund.label}: ${fmt(refund.price)} Tickets back`);
-    setBusy(false); setErr(r.error); setStuck(r.needsAdmin);
+    const sent = r.code === "duplicate";
+    setBusy(false); setUnsure(still);
+    setErr(r.lost ? "" : sent && retry ? "That refund was already sent, so it wasn't done again. Close this to check your Tickets and items before refunding again." : r.error);
+    setStuck(r.needsAdmin || sent);
   };
+  const reload = stuck || unsure;
   return (
-    <Sheet title={`Refund ${refund.label}`} locked={busy} onClose={() => { if (stuck) onStuckClose(); else onClose(); }}>
+    <Sheet title={`Refund ${refund.label}`} locked={busy} onClose={() => { if (reload) onStuckClose(); else onClose(); }}>
       <dl className="store-sum">
         <div><dt>You get back</dt><dd>{fmt(refund.price)} Tickets</dd></div>
         {balance != null && <div><dt>Your Tickets</dt><dd>{fmt(balance)} → {fmt(balance + refund.price)}</dd></div>}
       </dl>
       <p className="muted small">One {refund.label} leaves your {isSiteKey(refund.key) ? "items" : "UnbelievaBoat inventory"} and the Tickets you paid for it go back to your balance. This can&apos;t be undone: buy it again if you change your mind.</p>
+      {unsure && !stuck && !busy && <div className="notice error store-err" role="alert"><p style={{ margin: 0 }}>No answer came back, so this refund may or may not have gone through. Try again (it won&apos;t be refunded twice), or close this to check your Tickets and items.</p></div>}
       <Problems error={err} errors={[]} />
       <div className="store-actions">
-        {!stuck && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Refunding…" : `Refund for ${fmt(refund.price)}`}</button>}
-        <button type="button" className={stuck ? "btn btn-primary" : "btn btn-quiet"} disabled={busy} onClick={stuck ? onStuckClose : onClose}>{stuck ? "Close" : "Cancel"}</button>
+        {!stuck && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Refunding…" : unsure ? "Try again" : `Refund for ${fmt(refund.price)}`}</button>}
+        <button type="button" className={stuck ? "btn btn-primary" : "btn btn-quiet"} disabled={busy} onClick={reload ? onStuckClose : onClose}>{reload ? "Close" : "Cancel"}</button>
       </div>
     </Sheet>
   );
@@ -224,8 +231,10 @@ function RefundDialog({ slug, refund, balance, onClose, onStuckClose, onDone }: 
 export type Row = { attr: string; pts: string };
 export type Pick = { id: string; rows: Row[] };
 
-function UseDialog({ slug, held, view, onClose, onStuckClose, onDone }: { slug: string; held: HeldView; view: StoreView; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
-  const [requestId] = useState(newId);
+function UseDialog({ slug, viewer, held, view, onClose, onStuckClose, onDone }: { slug: string; viewer: string; held: HeldView; view: StoreView; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
+  const [requestId] = useState(newId); // sendUse sends an earlier unanswered try's id instead, when there is one
+  // it may or may not have gone through (this dialog or an earlier one): closing reloads the page
+  const [unsure, setUnsure] = useState(() => unansweredUse(slug, held.itemId, viewer) !== undefined);
   const rules = view.rules;
   const kind = kindOfUse(held.key, rules);
   const ota = pointsEffect(rules, held.key);
@@ -245,7 +254,7 @@ function UseDialog({ slug, held, view, onClose, onStuckClose, onDone }: { slug: 
   const [stage, setStage] = useState<"form" | "review">("form");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState({ error: "", errors: [] as string[] });
-  const [stuck, setStuck] = useState(false); // an admin must look at this one: it can't be sent again
+  const [stuck, setStuck] = useState(false); // an admin must look at this one, or it's already used: it can't be sent again
 
   const request = {
     players: picks.filter((p) => p.id).map((p) => ({ id: Number(p.id), ...(ota ? { add: addOf(p.rows) } : {}) })),
@@ -258,13 +267,19 @@ function UseDialog({ slug, held, view, onClose, onStuckClose, onDone }: { slug: 
 
   const go = async () => {
     setBusy(true); setErr({ error: "", errors: [] });
-    const r = await post(slug, "use", { ubItemId: held.itemId, requestId, ...request });
+    const { reply: r, retry, unsure: still } = await sendUse(slug, held.itemId, request, requestId, viewer);
     if (r.ok) return onDone(`${held.label} used. An admin will apply it in Madden.`);
-    setBusy(false); setErr({ error: r.error, errors: r.errors }); setStuck(r.needsAdmin); setStage("form");
+    const sent = r.code === "duplicate";
+    setBusy(false); setUnsure(still);
+    setErr(r.lost ? { error: "", errors: [] } : sent && retry ? { error: "That use was already sent, so it wasn't done again. Close this to check \"Your uses\" before using another.", errors: [] } : { error: r.error, errors: r.errors });
+    setStuck(r.needsAdmin || sent);
+    if (!r.lost) setStage("form"); // no answer: stay on the review, to tap again
   };
+  const reload = stuck || unsure;
+  const lost = unsure && !busy && <div className="notice error store-err" role="alert"><p style={{ margin: 0 }}>No answer came back, so this use may or may not have gone through. Try again (it won&apos;t be used twice), or close this to check &quot;Your uses&quot;.</p></div>;
 
   return (
-    <Sheet title={`Use ${held.label}`} locked={busy} onClose={() => { if (stuck) onStuckClose(); else onClose(); }}>
+    <Sheet title={`Use ${held.label}`} locked={busy} onClose={() => { if (reload) onStuckClose(); else onClose(); }}>
       {stuck ? (
         <>
           <Problems error={err.error} errors={[]} />
@@ -301,10 +316,11 @@ function UseDialog({ slug, held, view, onClose, onStuckClose, onDone }: { slug: 
           )}
           {choices.length === 0 && <p className="muted small">None of your players can take this right now.</p>}
           {touched && !check.ok && <ul className="store-fix">{check.errors.map((e) => <li key={e}>{e}</li>)}</ul>}
+          {lost}
           <Problems error={err.error} errors={err.errors} />
           <div className="store-actions">
             <button type="button" className="btn btn-primary" disabled={!check.ok} onClick={() => setStage("review")}>Review</button>
-            <button type="button" className="btn btn-quiet" onClick={onClose}>Cancel</button>
+            <button type="button" className="btn btn-quiet" onClick={reload ? onStuckClose : onClose}>{reload ? "Close" : "Cancel"}</button>
           </div>
         </>
       ) : (
@@ -312,9 +328,10 @@ function UseDialog({ slug, held, view, onClose, onStuckClose, onDone }: { slug: 
           <p>You&apos;re about to use <strong>{held.label}</strong>. It leaves your {isSiteKey(held.key) ? "items" : "inventory"} now, and an admin applies it in Madden.</p>
           {check.ok && <Effect details={check.details} />}
           <p className="muted small">This can&apos;t be undone from the site.</p>
+          {lost}
           <Problems error={err.error} errors={err.errors} />
           <div className="store-actions">
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Using…" : "Confirm and use"}</button>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Using…" : unsure ? "Try again" : "Confirm and use"}</button>
             <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => setStage("form")}>Back</button>
           </div>
         </>
