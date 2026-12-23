@@ -10,6 +10,8 @@ import { discordLinkOf, moveTickets } from "../src/lib/tickets";
 const LEAGUE = "league-a", KEY = "2027-1-3.abc", USER = "user-a";
 const DISCORD = "111111111111111111", OTHER = "222222222222222222", ADMIN = "999999999999999999", ADMIN2 = "888888888888888888";
 const NOW = Date.parse("2027-01-10T12:00:00Z");
+/** applied_by for the lines the watcher let go. */
+const RELEASED = /^confirmed not sent · released [0-9a-z]+$/;
 const FLAG_NOTE = "Unused stake the bot couldn't send to UnbelievaBoat (move 7: check UnbelievaBoat first, it may have gone through)";
 const CFG = { guildId: "guild", field: "cash" as const };
 
@@ -778,7 +780,7 @@ test("a reply that mentions someone else, or has numbers but not this amount, do
   ]) {
     const { w, update } = await watched([reply(text)]);
     assert.equal(w.rows[0].applied_at, null, text);
-    assert.equal(w.rows[0].applied_by, null, text); // released when the wait ran out
+    assert.match(String(w.rows[0].applied_by), RELEASED, text); // released when the wait ran out
     assert.match((update!.embeds as Shown[])[0].footer.text, /Didn't see/, text);
   }
 });
@@ -1148,7 +1150,7 @@ test("a card's lines are all read, past 1,000, so debits beyond them aren't left
   const lines = [...Array.from({ length: 1000 }, () => line(1)), line(-900)];
   const w = world(lines);
   assert.match(said(await w.tap("mpp")), /1,001 unpaid lines, more than a button can mark at once\. Nothing was sent/);
-  assert.match(said(await w.tap("mpa")), /Nothing was changed/);
+  assert.match(said(await w.tap("mpa|free|100")), /Nothing was changed/);
   assert.deepEqual(w.sent, []);
   assert.ok(w.rows.every((r) => !r.applied_at && !r.applied_by));
 });
@@ -1214,13 +1216,13 @@ test("I ran it after its command was let go marks what's free; once that's marke
   const w = world([line(500)]);
   const pay = await w.tap("mpp", null);
   const update = await run(w, pay)();
-  assert.equal(w.rows[0].applied_by, null);
+  assert.equal(w.rows[0].applied_by, `confirmed not sent · released ${NOW.toString(36)}`);
   const ran = button(update!, "mpa");
   assert.equal(ran.custom_id, `mpa|${KEY}|${USER}|${NOW.toString(36)}`);
   await tapOn(w, ran);
   assert.ok(w.rows[0].applied_at);
   w.rows.push(line(80));
-  assert.match(said(await tapOn(w, ran)), /marked paid after that command was given, so nothing was changed/);
+  assert.match(said(await tapOn(w, ran)), /Nothing on this card is left from that command, so nothing was marked/);
   assert.equal(w.rows[1].applied_at, null);
 });
 
@@ -1381,4 +1383,109 @@ test("Undo of over 1,000 paid lines changes nothing", async () => {
   const w = world(Array.from({ length: 1001 }, () => line(1, { applied_at: new Date(NOW - OLD).toISOString(), applied_by: "Admin (by hand)" })));
   assert.match(said(await w.tap("mpu|undo")), /1,001 paid lines, more than a button can reopen at once\. Nothing was changed/);
   assert.equal(w.db.writes.length, 0);
+});
+
+// ---------- what a let-go command's "I ran it" marks ----------
+
+test("a line said not to be paid during the wait isn't marked by the command's I ran it", async () => {
+  const w = world([unsure(300), line(500)]);
+  const pay = await w.tap("mpp", null);
+  await w.tap("mpr"); // the earlier 300 never arrived: free again
+  const update = await run(w, pay)();
+  assert.match(buttons(update!)[0].label, /Pay 800 /);
+  await tapOn(w, button(update!, "mpa"));
+  assert.deepEqual(w.rows.map((r) => Boolean(r.applied_at)), [false, true]);
+  await w.tap("mpp");
+  assert.deepEqual(w.sent, [300]);
+});
+
+test("a line reopened during the wait isn't marked by the command's I ran it", async () => {
+  const w = world([line(300, { applied_at: new Date(NOW - 3_600_000).toISOString(), applied_by: "Admin (by hand)" }), line(500)]);
+  const pay = await w.tap("mpp", null);
+  await w.tap("mpu|undo");
+  const update = await run(w, pay)();
+  await tapOn(w, button(update!, "mpa"));
+  assert.deepEqual(w.rows.map((r) => Boolean(r.applied_at)), [false, true]);
+});
+
+test("an I ran it that names no command marks only what it was shown for", async () => {
+  // an older button after its command was let go, stamped or (before this) not
+  const w = world([line(500)]);
+  const pay = await w.tap("mpp", null);
+  await run(w, pay)();
+  for (const rows of [w, world([line(500)])]) {
+    const writes = rows.db.writes.length;
+    assert.match(said(await rows.tap("mpa")), /nothing was marked\. Post the report again/);
+    assert.equal(rows.db.writes.length, writes);
+  }
+  // a let-go line netting against another isn't "nothing to pay" for an older button
+  const netted = world([line(500, { applied_by: "confirmed not sent · released abc" }), line(-500)]);
+  assert.match(said(await netted.tap("mpa")), /nothing was marked/);
+  // one that really is nothing to pay still marks
+  const zero = world([line(500), line(-500)]);
+  await zero.tap("mpa");
+  assert.ok(zero.rows.every((r) => r.applied_at));
+});
+
+test("after a refused send, I ran it marks only the amount that was refused", async () => {
+  for (const freed of [false, true]) {
+    const w = world([line(500)], { move: { ok: false, id: 5, error: "UnbelievaBoat 403: no" } });
+    const card = await w.tap("mpp");
+    const ran = button(card.data, "mpa");
+    assert.equal(ran.custom_id, `mpa|${KEY}|${USER}|free|500`);
+    if (freed) w.rows.push(line(300));
+    const r = await tapOn(w, ran);
+    assert.deepEqual(w.rows.map((x) => Boolean(x.applied_at)), freed ? [false, false] : [true]);
+    if (freed) assert.match(said(r), /has changed since that button was posted/);
+  }
+});
+
+// ---------- every command keeps both its buttons ----------
+
+const pairOf = (ms: number) => [`mpa|${KEY}|${USER}|${ms.toString(36)}`, `mpu|${KEY}|${USER}|cancel|${ms.toString(36)}`];
+const idsOf = (r: Record<string, unknown>) => buttons(r).map((b) => b.custom_id);
+
+test("the watcher's cards keep the buttons of another command still out", async () => {
+  const paidStamp = (op: Op) => String(op.patch?.applied_by).includes("msg 1000");
+  const cases: { name: string; messages?: unknown[]; down?: boolean; fail?: (op: Op) => boolean; footer: RegExp }[] = [
+    { name: "paid", messages: [reply(`Added 500 to <@${DISCORD}>`)], footer: /Paid/ },
+    { name: "seen, not recorded", messages: [reply(`Added 500 to <@${DISCORD}>`)], fail: (op) => stamping(op), footer: /couldn't be recorded/ },
+    { name: "nothing can be written", messages: [reply(`Added 500 to <@${DISCORD}>`)], fail: (op) => op.kind === "update" && paidStamp(op), footer: /couldn't be recorded/ },
+    { name: "not sure", down: true, footer: /can't tell whether/ },
+    { name: "let go", footer: /Didn't see/ },
+    { name: "couldn't be let go", fail: (op) => op.kind === "update", footer: /couldn't be unlocked/ },
+  ];
+  for (const c of cases) {
+    const w = world([line(500)], { messages: c.messages });
+    const first = await w.tap("mpp", null);
+    w.rows.push(line(700));
+    w.later(1000);
+    await w.tap("mpp", null); // a second command, for the 700
+    if (c.down) w.deps.dc = (async () => ({ ok: false, status: 500, data: {} })) as PayDeps["dc"];
+    w.db.hooks.fail = c.fail;
+    const update = (await quiet(run(w, first)))!;
+    assert.match((update.embeds as Shown[])[0].footer.text, c.footer, c.name);
+    for (const id of pairOf(NOW + 1000)) assert.ok(idsOf(update).includes(id), `${c.name}: ${id}`);
+    assert.equal(new Set(idsOf(update)).size, idsOf(update).length, c.name);
+    // the first command's own: I ran it wherever it can still be answered
+    const own = pairOf(NOW)[0];
+    assert.equal(idsOf(update).includes(own), ["nothing can be written", "let go", "couldn't be let go"].includes(c.name), c.name);
+  }
+});
+
+test("with several commands out, each one shown has both its buttons, in rows of at most five", async () => {
+  const w = world([line(500, { applied_by: waitingFor(60_000) }), line(700, { applied_by: waitingFor(30_000) }), line(900, { applied_by: waitingFor(10_000) }), line(50)]);
+  const card = cardMoney(KEY, USER, w.rows.map((r) => ({ id: Number(r.id), amount: Number(r.amount), note: "prize", appliedBy: r.applied_by as string | null })), NOW);
+  const check = (rows: { custom_id: string }[][], commands: number[]) => {
+    assert.ok(rows.length <= 5 && rows.every((r) => r.length <= 5));
+    for (const ago of commands) {
+      const [ran, cancel] = pairOf(NOW - ago);
+      const row = rows.find((r) => r.some((b) => b.custom_id === ran));
+      assert.ok(row?.some((b) => b.custom_id === cancel), `${ago}: both, side by side`);
+    }
+  };
+  check(card.rows, [60_000, 30_000, 10_000]);
+  const marked = await w.tap(`mpa|${(NOW - 60_000).toString(36)}`);
+  check(rowsOf(marked.data), [30_000, 10_000]);
+  assert.ok(buttons(marked.data).some((b) => b.custom_id === `mpu|${KEY}|${USER}|undo`));
 });
