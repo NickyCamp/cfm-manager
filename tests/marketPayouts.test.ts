@@ -32,15 +32,18 @@ function ledger(rows: Row[], moves: Row[] = []) {
     const tests: ((r: Row) => boolean)[] = [];
     const op: Op = { table, kind: "select", patch: null, filters: [] };
     const add = (name: string, t: (r: Row) => boolean) => { op.filters.push(name); tests.push(t); return q; };
+    let columns: string[] | null = null;
     const run = () => {
       if (op.kind === "update") hooks.before?.(op);
       if (hooks.fail?.(op)) return { data: null, error: { message: "timeout" } };
       const hit = (table === "market_ticket_moves" ? moves : rows).filter((r) => tests.every((t) => t(r)));
       if (op.kind === "update") { writes.push(op); hit.forEach((r) => Object.assign(r, op.patch)); }
-      return { data: structuredClone(hit), error: null };
+      // only what was asked for, and at most 1,000 rows a request, like Supabase
+      const out = hit.slice(0, 1000).map((r) => (columns ? Object.fromEntries(columns.map((c) => [c, r[c]])) : r));
+      return { data: structuredClone(out), error: null };
     };
     const q = {
-      select: () => q,
+      select: (cols?: string) => { columns = cols ? cols.split(",").map((c) => c.trim()) : null; return q; },
       update: (p: Row) => { op.kind = "update"; op.patch = p; return q; },
       eq: (c: string, v: unknown) => add(`eq ${c}`, (r) => r[c] === v),
       in: (c: string, v: unknown[]) => add(`in ${c}`, (r) => v.includes(r[c])),
@@ -69,20 +72,20 @@ const waitingFor = (ago: number) => `waiting ${ADMIN} ${(NOW - ago).toString(36)
 type Move = { ok: boolean; id: number | null; error?: string; balance?: number };
 function world(rows: Row[], o: { move?: Move; link?: PayDeps["link"]; messages?: unknown[]; log?: Row[] } = {}) {
   const db = ledger(rows, o.log);
-  const sent: number[] = [];
+  const sent: number[] = [], paths: string[] = [];
   let clock = NOW;
   const deps: PayDeps = {
     db: db.client,
     link: o.link ?? (async () => ({ id: DISCORD, name: "Member" })),
     move: (async (a: { amount: number }) => { sent.push(a.amount); return o.move ?? { ok: true, id: 41, balance: 9000 }; }) as PayDeps["move"],
-    dc: (async () => ({ ok: true, status: 200, data: (o.messages ?? []) as never })) as PayDeps["dc"],
+    dc: (async (_method: string, path: string) => { paths.push(path); return { ok: true, status: 200, data: (o.messages ?? []) as never }; }) as PayDeps["dc"],
     sleep: async (ms: number) => { clock += ms; },
     now: () => clock,
   };
   /** A button as older cards posted it, or with a 4th part: `mpp|1000`, `mpu|cancel`. */
   const tap = (kind: string, cfg: typeof CFG | null = CFG, admin = ADMIN, embeds: object[] = [{ description: "card" }]) =>
     payoutButton(LEAGUE, [kind.split("|")[0], KEY, USER, ...kind.split("|").slice(1)].join("|"), "Admin", embeds, cfg, { adminId: admin, channelId: "ch" }, deps);
-  return { db, rows, sent, deps, tap, later: (ms: number) => { clock += ms; } };
+  return { db, rows, sent, paths, deps, tap, later: (ms: number) => { clock += ms; } };
 }
 
 type Reply = { type: number; data: Record<string, unknown> };
@@ -206,13 +209,15 @@ test("a claim worth nothing is let go and not sent", async () => {
 
 // ---------- posting the report ----------
 
-/** Posts the report against a stubbed network: the database refuses every write, and Discord answers cards with `cardStatus`. */
-async function report(cardStatus = 200) {
+/** Posts the report against a stubbed network: Discord answers cards with `cardStatus`; the database refuses every write
+ *  unless `accept`, and `writes` records them. */
+async function report({ cardStatus = 200, lines, accept = false }: { cardStatus?: number; lines?: Row[]; accept?: boolean } = {}) {
   const keys = ["NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "DISCORD_BOT_TOKEN"] as const;
   const before = keys.map((k) => process.env[k]), realFetch = globalThis.fetch, realError = console.error;
   process.env.NEXT_PUBLIC_SUPABASE_URL = "http://db.test";
   process.env.SUPABASE_SERVICE_ROLE_KEY = process.env.DISCORD_BOT_TOKEN = "test";
-  const ledgerLines = [
+  const writes: { query: URLSearchParams; body: Row }[] = [];
+  const ledgerLines = lines ?? [
     { id: 1, user_id: USER, kind: "credit", amount: 2000, note: "prize", applied_at: null, applied_by: null, created_at: "2027-01-09T00:00:00Z" },
     { id: 2, user_id: USER, kind: "credit", amount: 5000, note: "prize", applied_at: null, applied_by: "check UnbelievaBoat · move 12", created_at: "2027-01-09T00:00:00Z" },
   ];
@@ -227,13 +232,17 @@ async function report(cardStatus = 200) {
       if (url.endsWith("/messages")) posted.push(JSON.parse(String(init?.body)));
       return json({ id: "channel" }, url.endsWith("/messages") && posted.length > 1 ? cardStatus : 200);
     }
-    if (method === "PATCH") { keyWrites++; return json({ message: "database down" }, 400); }
+    if (method === "PATCH") {
+      keyWrites++;
+      writes.push({ query: new URL(url).searchParams, body: JSON.parse(String(init?.body)) });
+      return accept ? json([]) : json({ message: "database down" }, 400);
+    }
     return json(url.includes("/market_ledger") ? ledgerLines : []);
   }) as typeof fetch;
   try {
     const d = { season: { year: 2027, stage: 1, week: 4, title: "Week 4" }, teams: [], games: [] };
     const r = await postPayoutReport({ slug: "tst", leagueId: LEAGUE, guildId: "guild", categoryId: "cat", d: d as never, book: {} as never, tickets: CFG });
-    return { r, posted, logged, keyWrites };
+    return { r, posted, logged, keyWrites, writes };
   } finally {
     globalThis.fetch = realFetch;
     console.error = realError;
@@ -253,9 +262,21 @@ test("the report posts each send's buttons on its own row, and logs a report key
 });
 
 test("a card that fails to post is logged and counted", async () => {
-  const { r, logged } = await report(500);
+  const { r, logged } = await report({ cardStatus: 500 });
   assert.match(r.text, /1 card failed to post/);
   assert.ok(logged.some((l) => l.startsWith("payouts card post")), logged.join("\n"));
+});
+
+test("the net-zero write marks only the free lines, and only while they're still free", async () => {
+  const row = (id: number, amount: number, applied_by: string | null = null) => ({ id, user_id: USER, kind: "credit", amount, note: "prize", applied_at: null, applied_by, created_at: "2027-01-09T00:00:00Z" });
+  const expired = `waiting ${ADMIN} ${(Date.now() - 60 * 60_000).toString(36)}`;
+  const { writes } = await report({ accept: true, lines: [row(1, 500), row(2, -500, expired), row(3, 5000, "check UnbelievaBoat · move 12"), row(4, 100, `waiting ${ADMIN} ${Date.now().toString(36)}`)] });
+  const zero = writes.filter((w) => w.body.applied_at);
+  assert.equal(zero.length, 1);
+  assert.equal(zero[0].body.applied_by, "nothing to apply (net 0)");
+  assert.deepEqual(zero[0].query.get("id")!.match(/\d+/g)!.map(Number).sort(), [1, 2]);
+  assert.equal(zero[0].query.get("applied_at"), "is.null");
+  assert.equal(zero[0].query.get("or"), `(applied_by.is.null,applied_by.like.confirmed%,applied_by.eq.${expired})`);
 });
 
 // ---------- the Discord link and the manual fallback ----------
@@ -674,6 +695,7 @@ test("a 408 is logged as may have gone through, another 4xx as refused", async (
       }) as typeof fetch;
       const r = await moveTickets({ cfg: CFG, leagueId: LEAGUE, book: 20271, userId: USER, discordId: DISCORD, amount: 500, kind: "payout", reason: "test" });
       assert.equal(r.ok, false);
+      assert.match(r.error!, new RegExp(`^UnbelievaBoat ${status}`)); // what Pay's refusal rule reads
       assert.equal(logged.includes("may have gone through: check UnbelievaBoat"), unsureMove, `${status}: ${logged}`);
     }
   } finally {
@@ -760,4 +782,168 @@ test("the watcher keeps the warning and buttons for unsure lines", async () => {
   const { update } = await watched([reply(`Added 500 to <@${DISCORD}>`)], [unsure(5000), line(500)]);
   assert.match((update!.embeds as Shown[])[0].fields[0].value, /5,000 Tickets/);
   assert.deepEqual(buttons(update!).map((b) => b.custom_id.split("|")[0]), ["mpu", "mpx", "mpr"]);
+});
+
+// ---------- the last review's follow-ups ----------
+
+test("Undo while another command is out leaves those lines out of Pay and keeps their buttons", async () => {
+  const w = world([line(2000, { applied_at: new Date(NOW - 3_600_000).toISOString(), applied_by: "Admin (by hand)" }), line(700, { applied_by: waitingFor(60_000) })]);
+  const r = await w.tap("mpu|undo");
+  assert.equal(w.rows[0].applied_at, null);
+  assert.equal(w.rows[1].applied_by, waitingFor(60_000));
+  assert.deepEqual(buttons(r.data).map((b) => b.custom_id.split("|")[0]), ["mpp", "mpa", "mpu"]);
+  assert.match(buttons(r.data)[0].label, /Pay 2,000 /);
+});
+
+test("an older Cancel just after a site mark asks first", async () => {
+  const w = world([line(2000, { applied_at: new Date(NOW - 60_000).toISOString(), applied_by: "Commish (site)" })]);
+  assert.match(embedOf(await w.tap("mpu")).footer.text, /tap Undo/);
+  assert.equal(w.db.writes.length, 0);
+});
+
+test("a maybe-sent card loses the command even when its printed Net already matches", async () => {
+  const w = world([line(2000)], { move: { ok: false, id: 5, error: "timeout" } });
+  const card = embedOf(await w.tap("mpp", CFG, ADMIN, [{ description: "**Net: 0 Tickets**\n/add-money amount: 2000" }]));
+  assert.doesNotMatch(card.description!, /add-money/);
+});
+
+test("the unreadable-channel card drops the command and keeps the warning and buttons", async () => {
+  const w = world([unsure(5000), line(500)]);
+  w.deps.dc = (async () => ({ ok: false, status: 403, data: {} })) as PayDeps["dc"];
+  const pay = await w.tap("mpp", null, ADMIN, [{ description: `**Net: +500 Tickets**\n/add-money target: <@${DISCORD}> amount: 500` }]);
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    const update = (await watchForRun(pay.watch as RunWatch, pay.data.embeds as [], "Admin", w.deps))!;
+    const card = (update.embeds as Shown[])[0];
+    assert.doesNotMatch(card.description!, /add-money/);
+    assert.match(card.fields[0].value, /5,000 Tickets/);
+    assert.deepEqual(buttons(update).map((b) => b.custom_id.split("|")[0]), ["mpp", "mpa", "mpx", "mpr"]);
+  } finally { console.error = realError; }
+});
+
+test("a Take card or a member with no Discord link never sends", async () => {
+  const take = world([line(-500)]);
+  const r = await take.tap("mpp");
+  assert.deepEqual(take.sent, []);
+  assert.match(r.command!, new RegExp(`^/remove-money target: <@${DISCORD}> amount: 500`));
+  const unlinked = world([line(2000)], { link: async () => null });
+  const u = await unlinked.tap("mpp");
+  assert.deepEqual(unlinked.sent, []);
+  assert.match(u.command!, /Add 2,000 Tickets by hand/);
+});
+
+test("a command handed out between Pay's read and its write isn't taken over", async () => {
+  for (const cfg of [CFG, null]) {
+    for (const before of [null, waitingFor(60 * 60_000)]) {
+      const w = world([line(2000, { applied_by: before })]);
+      const theirs = `waiting ${ADMIN2} ${NOW.toString(36)}`;
+      w.db.hooks.before = () => { w.rows[0].applied_by = theirs; };
+      const r = await w.tap("mpp", cfg);
+      assert.match(said(r), /already paying/, `${cfg ? "send" : "fallback"} ${before}`);
+      assert.deepEqual(w.sent, []);
+      assert.equal(w.rows[0].applied_by, theirs);
+    }
+  }
+});
+
+test("a button doesn't overwrite a line that changed after it was read", async () => {
+  const cases: [string, () => Row][] = [
+    ["mpx", () => unsure(5000)], ["mpr", () => unsure(5000)],
+    ["mpa", () => line(2000, { applied_by: waitingFor(60_000) })], ["mpu|cancel", () => line(2000, { applied_by: waitingFor(60_000) })],
+  ];
+  for (const [kind, make] of cases) {
+    for (const change of [{ applied_by: "paying 1 zzz" }, { applied_at: "2027-01-10T11:59:00Z" }]) {
+      const w = world([make()]);
+      let now: Row = {};
+      w.db.hooks.before = () => { Object.assign(w.rows[0], change); now = { ...w.rows[0] }; };
+      assert.match(said(await w.tap(kind)), /That card changed/, `${kind} ${Object.keys(change)}`);
+      assert.deepEqual(w.rows[0], now, `${kind} ${Object.keys(change)}`);
+    }
+  }
+});
+
+test("the watcher ignores another admin's command, the wrong command and a person's message", async () => {
+  const good = reply(`Added 500 to <@${DISCORD}>`);
+  for (const [what, message] of [
+    ["another admin", { ...good, interaction_metadata: { name: "add-money", user: { id: ADMIN2 } } }],
+    ["remove-money", { ...good, interaction_metadata: { name: "remove-money", user: { id: ADMIN } } }],
+    ["a person", { ...good, author: { id: "someone", bot: false } }],
+  ] as const) {
+    const { w } = await watched([message]);
+    assert.equal(w.rows[0].applied_at, null, what);
+  }
+});
+
+test("a reply that already paid another card doesn't pay this one", async () => {
+  const other = line(500, { report_key: "other", applied_at: "2027-01-10T11:00:00Z", applied_by: "Admin · msg 1000" });
+  const { w } = await watched([reply(`Added 500 to <@${DISCORD}>`)], [line(500), other]);
+  assert.equal(w.rows[0].applied_at, null);
+});
+
+test("the watcher asks Discord for messages from just before the Pay tap", async () => {
+  const { w } = await watched([reply(`Added 500 to <@${DISCORD}>`)]);
+  const after = (BigInt(NOW - 5_000) - BigInt(1420070400000)) << BigInt(22);
+  assert.deepEqual(w.paths, [`/channels/ch/messages?after=${after}&limit=50`]);
+});
+
+test("the watch stops, writing nothing, once the card is cancelled or marked by hand", async () => {
+  for (const change of [{ applied_by: null }, { applied_at: "2027-01-10T12:00:05Z", applied_by: "Other (by hand)" }]) {
+    const w = world([line(500)]);
+    const pay = await w.tap("mpp", null);
+    let sleeps = 0;
+    const sleep = w.deps.sleep;
+    w.deps.sleep = async (ms) => { if (++sleeps === 2) Object.assign(w.rows[0], change); await sleep(ms); };
+    const writes = w.db.writes.length;
+    assert.equal(await watchForRun(pay.watch as RunWatch, pay.data.embeds as [], "Admin", w.deps), null);
+    assert.equal(sleeps, 2);
+    assert.equal(w.db.writes.length, writes);
+  }
+});
+
+test("a command is in progress to the last millisecond of 5 minutes, a claim in flight to that of 2", async () => {
+  const owed = (ago: number) => owedByMember([owedRow(1, 2000, waitingFor(ago))], NOW)[0].net;
+  assert.deepEqual([owed(5 * 60_000 - 1), owed(5 * 60_000)], [0, 2000]);
+  const claim = (ago: number) => world([line(2000, { applied_by: `paying ${ADMIN} ${(NOW - ago).toString(36)}` })]);
+  const young = claim(2 * 60_000 - 1);
+  assert.match(said(await young.tap("mpr")), /still be on its way/);
+  const old = claim(2 * 60_000);
+  await old.tap("mpr");
+  assert.equal(old.rows[0].applied_by, null);
+});
+
+test("the move log is searched from a minute before the claim to ten minutes after", async () => {
+  for (const [offset, blocks] of [[-59_000, true], [-61_000, false], [10 * 60_000, true], [10 * 60_000 + 1_000, false]] as const) {
+    const w = world([stale()], { log: [logged({ created_at: new Date(CLAIMED + offset).toISOString() })] });
+    await w.tap("mpr");
+    assert.equal(w.rows[0].applied_by === null, !blocks, String(offset));
+  }
+});
+
+test("a send that throws is unclear, and isn't tried again", async () => {
+  const w = world([line(2000)]);
+  let calls = 0;
+  w.deps.move = (async () => { calls++; throw new Error("socket hang up"); }) as PayDeps["move"];
+  await w.tap("mpp");
+  assert.equal(w.rows[0].applied_by, "check UnbelievaBoat · move ?");
+  await w.tap("mpp");
+  assert.equal(calls, 1);
+});
+
+test("the site marks more than 1,000 lines, and reports a failed read or write", async () => {
+  const make = () => Array.from({ length: 1050 }, () => line(1));
+  const rows = make(), db = ledger(rows);
+  const r = await markFromSite(db.client(), LEAGUE, "apply", rows.map((x) => Number(x.id)), "Commish");
+  assert.deepEqual(r, { ok: true, text: "Marked 1050 lines applied." });
+  assert.ok(rows.every((x) => x.applied_at));
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    for (const kind of ["select", "update"] as const) {
+      const some = make().slice(0, 3), broken = ledger(some);
+      broken.hooks.fail = (op) => op.kind === kind;
+      assert.deepEqual(await markFromSite(broken.client(), LEAGUE, "apply", some.map((x) => Number(x.id)), "Commish"), { ok: false, error: "timeout" }, kind);
+      assert.ok(some.every((x) => !x.applied_at));
+    }
+  } finally { console.error = realError; }
 });
