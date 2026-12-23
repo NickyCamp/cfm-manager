@@ -1,0 +1,9 @@
+{
+  "status": 400,
+  "body": {
+    "statusCode": "404",
+    "error": "not_found",
+    "message": "Object not found",
+    "code": "NoSuchKey"
+  }
+}

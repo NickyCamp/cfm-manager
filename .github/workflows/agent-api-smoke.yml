@@ -36,7 +36,7 @@ jobs:
           SLUG: ${{ inputs.league || 'ncl' }}
         run: |
           mkdir -p /tmp/arts/storage
-          base="$SUPABASE_URL/storage/v1/object/public/league-data/$SLUG"
+          base="${SUPABASE_URL%/}/storage/v1/object/public/league-data/$SLUG"
           curl -fsS -o "/tmp/arts/storage/$SLUG.json.gz" "$base/data.json.gz"
           curl -fsS -o "/tmp/arts/storage/$SLUG.history.json.gz" "$base/history.json.gz" || true
       - name: Run the tools

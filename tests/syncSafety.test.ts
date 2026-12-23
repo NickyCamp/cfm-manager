@@ -10,12 +10,13 @@ import { buildAndSave } from "../worker/save";
 import { fullPull } from "../worker/pull";
 import { boundedPost } from "../worker/post";
 import { postTransactionChannels, type TxDeps, type TxLeague } from "../worker/backlog";
-import { eachLeague, nothingNew, recordingCrashes } from "../worker/run";
+import { eachLeague, longestWaitingFirst, nothingNew, onlyReconnect, recordingCrashes, RUN_BUDGET_MS } from "../worker/run";
 import { exportCall } from "../src/lib/ea/client";
 import { buildLeagueData } from "../src/lib/league/build";
 import { appendEvents, type LeagueHistory, type TxEvent } from "../src/lib/league/history";
 import { resolvePortraits } from "../src/lib/league/portraits";
 import type { LeagueData } from "../src/lib/league/types";
+import liveMissing from "./fixtures/storageMissingObject.json";
 
 delete process.env.DISCORD_BOT_TOKEN; // nothing here may look Discord's emojis up
 
@@ -105,6 +106,8 @@ test("only a confirmed missing object reads as no file, with the errors supabase
     const client = new StorageClient("https://storage.example.test", {}, (async () => new Response(JSON.stringify(body), { status })) as typeof fetch);
     return readFile(client, "league-data", "tl/data.json.gz");
   };
+  // what live storage answers for a missing object (checked 2026-12-23)
+  assert.equal(await answer(liveMissing.status, liveMissing.body), null);
   assert.equal(await answer(400, { statusCode: "404", error: "not_found", message: "Object not found" }), null);
   assert.equal(await answer(404, { code: "NoSuchKey", message: "Object not found" }), null);
   await assert.rejects(answer(500, { statusCode: "500", message: "Internal Server Error" }), /Couldn't read tl\/data\.json\.gz \(storage status 500\)/);
@@ -171,7 +174,7 @@ test("a failed past-season read leaves those files alone but still syncs", async
 for (const [name, first, next, reason] of [
   ["an empty roster", {}, { empty: 7 }, "1 of 32 team rosters are empty or missing"],
   ["a missing team", {}, { teams: 31 }, "31 teams, expected 32"],
-  ["15% fewer players", {}, { freeAgents: 0, perTeam: 9 }, "288 players, down from 360"],
+  ["15% fewer rostered players", {}, { released: Array.from({ length: 48 }, (_, i) => (Math.floor(i / 2) + 1) * 100 + (i % 2)) }, "272 rostered players, down from 320"],
 ] as const) {
   test(`${name} is refused: nothing is uploaded`, async () => {
     const f = await synced(first);
@@ -188,7 +191,14 @@ test("a first sync needs 32 teams; a small drop in players is fine", async () =>
   assert.equal(first.built, null);
   assert.match(first.logs, /31 teams, expected 32/);
   const f = await synced();
-  assert.ok((await save(f, pull({ at: LATER, freeAgents: 30 }))).built);
+  const released = Array.from({ length: 32 }, (_, i) => (i + 1) * 100); // one a team: 10% exactly is still allowed
+  assert.ok((await save(f, pull({ at: LATER, released }))).built);
+});
+
+test("a free-agent purge never stops a sync", async () => {
+  const f = await synced({ freeAgents: 500 });
+  const r = await save(f, pull({ at: LATER, freeAgents: 0 }));
+  assert.ok(r.built, r.logs);
 });
 
 test("a log that can't be saved leaves the league data alone", async () => {
@@ -324,13 +334,53 @@ test("a failed sync is tried again even when the league hasn't moved", () => {
 test("the worker is wired to those guards", () => {
   const worker = fs.readFileSync("worker/sync-all.ts", "utf8");
   assert.doesNotMatch(worker, /\.storage\.from\([^)]*\)\.download/);
-  assert.match(worker, /return recordingCrashes\(\(\) => pullLeague\(lg, log, finish\), \(\) => finish\("failed"\), log\)/);
+  assert.match(worker, /return recordingCrashes<Outcome>\(\(\) => pullLeague\(lg, log, finish\), \(\) => finish\("failed"\), log\)/);
   assert.match(worker, /if \(failed\) process\.exitCode = 1/);
   assert.match(worker, /buildLeague\(lg, files, log, [^\n]*saveRaw\)/);
   assert.equal(worker.match(/upload\(`\$\{lg\.slug\}\/raw\.json\.gz`/g)?.length, 1);
   assert.match(worker, /const saveRaw = async \(\) => \{[\s\S]{0,200}raw\.json\.gz/);
   assert.match(worker, /last_sync_status, settings"\)/);
   assert.doesNotMatch(worker, /await postToChannel\(/);
+});
+
+test("only a sign-in someone has to reconnect stays out of the workflow's failures", () => {
+  assert.equal(onlyReconnect([]), true); // no account linked
+  assert.equal(onlyReconnect(["expired"]), true);
+  assert.equal(onlyReconnect(["removed", "noleague", "expired"]), true);
+  assert.equal(onlyReconnect(["refused"]), false);
+  assert.equal(onlyReconnect(["refresh"]), false);
+  assert.equal(onlyReconnect(["expired", "refused"]), false);
+});
+
+test("a league that needs EA reconnecting doesn't fail the run", async () => {
+  assert.equal((await eachLeague([{ slug: "a" }], async () => "needs EA reconnect")).failed, false);
+  const worker = fs.readFileSync("worker/sync-all.ts", "utf8").replace(/\r/g, "");
+  // the league's own report and status are still a failed sync
+  assert.match(worker, /connect EA again\."\);\n\s+await finish\("failed"\);\n\s+return "needs EA reconnect";/);
+  assert.match(worker, /if \(!used\) \{\n\s+await finish\("failed"\);\n\s+return onlyReconnect\(problems\.values\(\)\) \? "needs EA reconnect" : "failed";/);
+  assert.match(worker, /problems\.set\(ids\[n\], problem\);/);
+});
+
+test("no league is started once the run's time is up", async () => {
+  assert.ok(RUN_BUDGET_MS <= 100 * 60_000);
+  let clock = 0;
+  const ran: string[] = [], logged: string[] = [], log = console.log;
+  console.log = (s: string) => { logged.push(s); };
+  try {
+    const run = await eachLeague([{ slug: "a" }, { slug: "b" }, { slug: "c" }], async (lg) => { ran.push(lg.slug); clock += 50 * 60_000; return "synced"; }, { now: () => clock });
+    assert.deepEqual(ran, ["a", "b"]);
+    assert.equal(run.failed, false);
+    assert.match(run.results[2], /^c: skipped, .*syncs next run/);
+    assert.match(logged.join(), /\[c\] Skipped/);
+  } finally { console.log = log; }
+});
+
+test("the league that has waited longest goes first", async () => {
+  const last: Record<string, string | null> = { a: LATEST, b: LATER, c: null, d: LATER };
+  const order = await longestWaitingFirst(["a", "b", "c", "d"], async (s) => last[s]);
+  assert.deepEqual(order, ["c", "b", "d", "a"]);
+  assert.deepEqual(await longestWaitingFirst(["a", "b"], async () => { throw new Error("down"); }), ["a", "b"]);
+  assert.match(fs.readFileSync("worker/sync-all.ts", "utf8"), /await eachLeague\(ordered, /);
 });
 
 // ---------- the saved history backlog ----------

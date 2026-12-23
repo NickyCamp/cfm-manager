@@ -36,7 +36,7 @@ import { readFile, type WorkerStorage } from "./files";
 import { buildAndSave, type Built } from "./save";
 import { boundedPost } from "./post";
 import { postTransactionChannels } from "./backlog";
-import { eachLeague, nothingNew, recordingCrashes } from "./run";
+import { eachLeague, longestWaitingFirst, nothingNew, onlyReconnect, recordingCrashes, type Outcome } from "./run";
 import type { LeagueHistory, TradePicks } from "../src/lib/league/history";
 import { changeRows, missingByCode } from "../src/lib/league/playerChanges";
 import type { LeagueData } from "../src/lib/league/types";
@@ -247,7 +247,7 @@ async function refreshGameChannels(lg: League, log: (s: string) => void) {
 
 type Result = "synced" | "unchanged" | "failed";
 
-async function syncLeague(lg: League): Promise<Result> {
+async function syncLeague(lg: League): Promise<Outcome> {
   const report: string[] = [];
   const log = (s: string) => { console.log(`[${lg.slug}] ${s}`); report.push(s); };
   const { data: run } = await db.from("sync_runs").insert({ league_id: lg.id }).select("id").single();
@@ -261,10 +261,10 @@ async function syncLeague(lg: League): Promise<Result> {
     return result;
   };
 
-  return recordingCrashes(() => pullLeague(lg, log, finish), () => finish("failed"), log);
+  return recordingCrashes<Outcome>(() => pullLeague(lg, log, finish), () => finish("failed"), log);
 }
 
-async function pullLeague(lg: League, log: (s: string) => void, finish: (result: Result, syncKey?: string) => Promise<Result>): Promise<Result> {
+async function pullLeague(lg: League, log: (s: string) => void, finish: (result: Result, syncKey?: string) => Promise<Result>): Promise<Outcome> {
   log(`# ${lg.name} — ${new Date().toISOString()} (mode: ${MODE})`);
   // Whose EA account pulls the league: the member who pressed Sync (their own connection) first, then the
   // league's main one. A member who isn't in the EA league, or whose login Madden refuses, just falls through.
@@ -278,7 +278,11 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
     if (error) console.log(`[${lg.slug}] No backup accounts: ${error.message}`);
     return pickBackups((data || []) as BackupRow[], candidates, lg.console);
   };
-  if (!candidates.length) { log("- **No EA account is linked to this league.** Someone in the league needs to connect EA again."); return finish("failed"); }
+  if (!candidates.length) {
+    log("- **No EA account is linked to this league.** Someone in the league needs to connect EA again.");
+    await finish("failed");
+    return "needs EA reconnect";
+  }
 
   // The message is what the worker's log shows, which is public: build it with logError. The report says what syncReport.ts says.
   class ConnectFail extends Error { constructor(public problem: ConnectProblem, m: string, public detail?: string) { super(m); } }
@@ -334,6 +338,8 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
   };
   // Accounts that might work in a moment (Madden refused them, or they couldn't be renewed just now): one more try after a short wait.
   const retry: string[] = [];
+  // Why each account tried didn't work (its last try).
+  const problems = new Map<string, ConnectProblem>();
   const attempt = async (ids: string[]) => {
     for (let n = 0; n < ids.length; n++) {
       try {
@@ -342,6 +348,7 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
       } catch (e) {
         const f = e as ConnectFail;
         const problem = f.problem ?? "refused";
+        problems.set(ids[n], problem);
         if ((problem === "refused" || problem === "noleague" || problem === "refresh") && candidates.includes(ids[n])) retry.push(ids[n]);
         const leagueAccount = ids[n] === lg.ea_connection_id;
         log(connectFailLine({
@@ -369,7 +376,10 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
     await attempt([...retry]);
     if (used) log("- The second try worked.");
   }
-  if (!used) return finish("failed");
+  if (!used) {
+    await finish("failed");
+    return onlyReconnect(problems.values()) ? "needs EA reconnect" : "failed";
+  }
   const { conn, tok, s, hub } = used as Awaited<ReturnType<typeof connect>>;
   if (conn.id !== lg.ea_connection_id) {
     log(otherAccountLine(CONNECTIONS.includes(conn.id)));
@@ -583,7 +593,11 @@ async function handleOrphan(lg: League): Promise<string | null> {
   if (error) { console.error(error.message); process.exit(1); }
   if (!leagues?.length) { console.log(ONLY ? `No league "${ONLY}".` : "No leagues yet."); return; }
 
-  const { results, failed } = await eachLeague(leagues as League[], async (lg) => {
+  const ordered = await longestWaitingFirst(leagues as League[], async (lg) => {
+    const { data } = await db.from("sync_runs").select("started_at").eq("league_id", lg.id).order("started_at", { ascending: false }).limit(1).maybeSingle();
+    return (data?.started_at as string | undefined) ?? null;
+  });
+  const { results, failed } = await eachLeague(ordered, async (lg) => {
     const orphan = await handleOrphan(lg);
     await moveRawToPrivate(lg.slug, (s) => console.log(`[${lg.slug}] ${s}`)); // also for orphaned leagues: nothing raw stays public
     if (orphan) { console.log(`[${lg.slug}] ${orphan}`); return orphan; }
