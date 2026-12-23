@@ -23,14 +23,17 @@ export default async function MarketActivity({ params, searchParams }: Props) {
   const PAGE = 200;
   let rows: AuditRow[] = [];
   let err = "";
-  let closes: CloseRow[] = [];
-  if (leagueId) closes = await closeLog(leagueId, d.season.year).catch(() => []);
-  let ledger: LedgerRow[] = [];
+  // null: it couldn't be read (logged), which the page says rather than showing an empty list
+  const unread = (what: string) => (e: unknown) => { console.error(`trade log: ${what} unread`, slug, (e as Error).message); return null; };
+  let closes: CloseRow[] | null = [];
+  if (leagueId) closes = await closeLog(leagueId, d.season.year).catch(unread("kickoff times"));
+  let ledger: LedgerRow[] | null = [];
   const prize = mode === "prize";
-  const picks = leagueId && prize ? await pickLog(leagueId, d.season.year, sp.market).catch(() => []) : [];
-  if (leagueId && (tickets || prize) && !sp.market) ledger = await ledgerRows(leagueId, { user: sp.user, limit: 500 }).catch(() => []);
-  const house = leagueId && shared && !prize && !sp.market && !sp.user ? await houseLedger(leagueId, bookKey).catch(() => null) : null;
-  const moves: MoveRow[] = leagueId && tickets && !sp.market && !sp.user ? await ticketMoveRows(leagueId).catch(() => []) : [];
+  const picks = leagueId && prize ? await pickLog(leagueId, d.season.year, sp.market).catch(unread("picks")) : [];
+  if (leagueId && (tickets || prize) && !sp.market) ledger = await ledgerRows(leagueId, { user: sp.user, limit: 500 }).catch(unread("payouts"));
+  const houseWanted = Boolean(leagueId && shared && !prize && !sp.market && !sp.user);
+  const house = houseWanted ? await houseLedger(leagueId!, bookKey).catch(unread("house ledger")) : null;
+  const moves: MoveRow[] | null = leagueId && tickets && !sp.market && !sp.user ? await ticketMoveRows(leagueId).catch(unread("Ticket moves")) : [];
   const teamsById = new Map(d.teams.map((t) => [t.id, t]));
   const gameName = (id: number) => { const g = d.games.find((x) => x.id === id); return g ? `${teamsById.get(g.away)?.abbr ?? "?"} @ ${teamsById.get(g.home)?.abbr ?? "?"}` : `Game ${id}`; };
   if (leagueId) {
@@ -65,7 +68,7 @@ export default async function MarketActivity({ params, searchParams }: Props) {
           <div className="panel mk-audit-panel">
             <h3>Season-long picks</h3>
             <p className="muted small">Option B: every pick on a season-long market, with the odds when it was made. A member&apos;s latest pick per market is the live one; earlier picks stay listed.</p>
-            {picks.length ? (
+            {!picks ? <p className="mk-msg err">Couldn&apos;t load the picks just now. Reload to try again.</p> : picks.length ? (
               <div className="tbl-wrap"><table className="tbl mk-audit">
                 <thead><tr><th scope="col">#</th><th scope="col">When</th><th scope="col">Member</th><th scope="col">Market</th><th scope="col">Pick</th><th className="num">Odds then</th></tr></thead>
                 <tbody>{picks.map((x) => (
@@ -79,7 +82,7 @@ export default async function MarketActivity({ params, searchParams }: Props) {
           <div className="panel mk-audit-panel">
             <h3>Payouts</h3>
             <p className="muted small">The bot doesn&apos;t move Tickets. Every settled bet becomes a line here; after each advance the bot posts them in #previous-week-payouts for admins to add or remove in UnbelievaBoat and mark applied. Your balance on the site already counts them.</p>
-            {ledger.length ? (
+            {!ledger ? <p className="mk-msg err">Couldn&apos;t load the payouts just now. Reload to try again.</p> : ledger.length ? (
               <div className="tbl-wrap"><table className="tbl mk-audit">
                 <thead><tr><th scope="col">#</th><th scope="col">When</th><th scope="col">Member</th><th className="num">Tickets</th><th scope="col">What</th><th scope="col">Status</th></tr></thead>
                 <tbody>{ledger.map((x) => (
@@ -92,6 +95,12 @@ export default async function MarketActivity({ params, searchParams }: Props) {
                 ))}</tbody>
               </table></div>
             ) : <p className="muted">None yet.</p>}
+          </div>
+        )}
+        {houseWanted && !house && (
+          <div className="panel mk-audit-panel">
+            <h3>House ledger</h3>
+            <p className="mk-msg err">Couldn&apos;t load the house ledger just now. Reload to try again.</p>
           </div>
         )}
         {house && house.weeks.length > 0 && (
@@ -113,7 +122,13 @@ export default async function MarketActivity({ params, searchParams }: Props) {
             </table></div>
           </div>
         )}
-        {tickets && moves.length > 0 && (
+        {!moves && (
+          <div className="panel mk-audit-panel">
+            <h3>Ticket moves</h3>
+            <p className="mk-msg err">Couldn&apos;t load the Ticket moves just now. Reload to try again.</p>
+          </div>
+        )}
+        {tickets && moves && moves.length > 0 && (
           <div className="panel mk-audit-panel">
             <h3>Ticket moves</h3>
             <p className="muted small">Every change the bot made in UnbelievaBoat: stakes taken when bets are placed, and cancels, cash-outs and unused stakes given back. Winnings are added by admins from the payouts report.</p>
@@ -134,7 +149,7 @@ export default async function MarketActivity({ params, searchParams }: Props) {
           <div className="panel mk-audit-panel">
             <h3>Kickoff times set</h3>
             <p className="muted small">When betting closes on each game. Every change is kept, with who made it.</p>
-            {closes.length ? (
+            {!closes ? <p className="mk-msg err">Couldn&apos;t load the kickoff times just now. Reload to try again.</p> : closes.length ? (
               <div className="tbl-wrap"><table className="tbl mk-audit">
                 <thead><tr><th scope="col">#</th><th scope="col">Set at</th><th scope="col">By</th><th scope="col">Game</th><th scope="col">Betting closes</th></tr></thead>
                 <tbody>{closes.map((c) => <tr key={c.id}><td className="muted">{c.id}</td><td className="nw">{fmtET(c.at)}</td><td>{c.by} <span className="muted">({c.kind === "verified" ? "verified by an admin" : c.kind === "cleared" ? "removal" : c.kind === "discord" ? "Discord" : "site"})</span></td><td><Link href={`/l/${slug}/markets/game-${c.gameId}`}>{gameName(c.gameId)}</Link></td><td className="nw">{c.kind === "cleared" ? <span className="muted">Kickoff removed by {c.by}</span> : fmtET(c.closeAt)}</td></tr>)}</tbody>

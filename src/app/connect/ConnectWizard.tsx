@@ -109,6 +109,8 @@ export function ConnectWizard({ eaSignInUrl }: { eaSignInUrl: string }) {
           {warnings.map((w) => <div className="notice" key={w}>{w}</div>)}
           {leagues === null ? (
             <p className="hint">Your franchise leagues show up here.</p>
+          ) : leagues.length === 0 && warnings.length > 0 ? (
+            <div className="notice error" role="alert">Couldn&apos;t read your leagues from EA, so none are listed. Wait a minute, then sign in to EA again.</div>
           ) : leagues.length === 0 ? (
             <div className="notice">No Connected Franchise leagues were found on this EA account. Join the league in Madden first, then sign in to EA again.</div>
           ) : (

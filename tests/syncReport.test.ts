@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { EaError } from "../src/lib/ea/client";
-import { connectFailLine, EA_FAILED, EA_NO_LEAGUE, logError, otherAccountLine, stackFrames } from "../src/lib/ea/syncReport";
+import { connectFailLine, EA_FAILED, EA_NO_LEAGUE, logError, otherAccountLine, renewalFailLines, stackFrames } from "../src/lib/ea/syncReport";
 import { SafeError } from "../src/lib/safeError";
 import { clientSecret } from "../src/lib/ea/constants";
 import { decryptJson, encryptJson } from "../src/lib/crypto";
@@ -109,4 +109,16 @@ test("the one-off scrub writes the same wording", () => {
   const sql = fs.readFileSync("supabase/scripts/scrub_sync_report_ea_text.sql", "utf8");
   assert.ok(sql.includes("needs reconnecting. Connect EA again to keep syncing with it."));
   assert.ok(sql.includes(EA_FAILED));
+});
+
+test("a renewal EA refused partway through a pull says to reconnect, first", () => {
+  const who = { leagueAccount: true, otherAccount: false };
+  const refused = renewalFailLines(new EaError("EA sign-in expired.", '{"error":"invalid_grant"}', { status: 400, errorName: "invalid_grant" }), who);
+  assert.equal(refused[0], connectFailLine({ ...who, problem: "expired", trying: false }));
+  assert.match(refused[0], /Connect EA again/);
+  assert.match(refused[1], /wasn't saved: EA sign-in expired\./);
+  assert.doesNotMatch(refused[1], /\*\*/);
+  const trouble = renewalFailLines(new Error("someone@example.test"), who);
+  assert.equal(trouble.length, 1);
+  assert.doesNotMatch(trouble[0], /reconnect|Connect EA|someone/);
 });

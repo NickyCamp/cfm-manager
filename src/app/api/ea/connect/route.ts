@@ -4,7 +4,7 @@
 // and returns every franchise league those profiles belong to.
 
 import { NextResponse } from "next/server";
-import { EaError, listLeagues, signInWithCode } from "@/lib/ea/client";
+import { EaError, eaServerLog, listLeagues, signInWithCode } from "@/lib/ea/client";
 import { CONSOLE_LABEL } from "@/lib/ea/constants";
 import { encryptJson } from "@/lib/crypto";
 import { currentUser, supabaseAdmin } from "@/lib/supabase/server";
@@ -63,6 +63,7 @@ export async function POST(req: Request) {
       try {
         leagues = await listLeagues(token);
       } catch (e) {
+        console.error("ea/connect: leagues unread", ...eaServerLog(e));
         result.warnings.push(`Couldn't load leagues for ${persona.displayName} (${CONSOLE_LABEL[persona.console] || persona.console}): ${(e as Error).message}`);
         continue;
       }

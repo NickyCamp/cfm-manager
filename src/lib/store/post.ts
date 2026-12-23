@@ -1,0 +1,80 @@
+// The store's requests from the browser, and what happens when an answer never comes back. No server imports: the store's client
+// components and the tests use it.
+import type { Run, RunStep } from "./plan";
+
+export type Reply = { ok: boolean; status: number; /** The route's error code ("duplicate", "needs_admin", ...), when it sent one. */ code: string; error: string; errors: string[]; /** The outcome is unknown or needs an admin: the dialog locks so it can't be sent again. */ needsAdmin: boolean; /** The route's own answer never arrived (no network, a gateway's timeout page): it may or may not have happened. */ lost: boolean; body: Record<string, unknown> };
+
+export async function post(slug: string, path: "buy" | "use" | "refund" | "resolve" | "queue", body: unknown, area: "store" | "redemptions" = "store"): Promise<Reply> {
+  const res = await fetch(`/api/leagues/${slug}/${area}/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+  if (!res) return { ok: false, status: 0, code: "", error: "Couldn't reach the site. Check your connection and tap again: it won't be done twice.", errors: [], needsAdmin: false, lost: true, body: {} };
+  const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  // every answer of the routes says ok true or false
+  return { ok: res.ok && j.ok === true, status: res.status, code: typeof j.code === "string" ? j.code : "", error: String(j.error || (res.ok ? "" : "Something went wrong. Try again.")), errors: Array.isArray(j.errors) ? j.errors.map(String) : [], needsAdmin: j.needsAdmin === true, lost: typeof j.ok !== "boolean", body: j };
+}
+
+// ---------- a buy that got no answer ----------
+// Its request id is kept, by league and item, until the server says for certain what happened. The store page and the archetype
+// calculator both buy through sendBuy, so whichever tries again sends the same id, which the server never charges twice. It is kept
+// in sessionStorage: a reload (router.refresh() falls back to one when the site can't be reached) must not forget it.
+
+const memory = new Map<string, string>(); // for a browser that refuses storage
+const slot = (slug: string, itemKey: string) => `cfm-buy:${slug}:${itemKey}`;
+/** sessionStorage can be missing, full or refused: the page's own memory still holds the id then. */
+function storage<T>(act: (s: Storage) => T): T | undefined {
+  try { return act(globalThis.sessionStorage); } catch { return undefined; }
+}
+function keep(k: string, id: string) { memory.set(k, id); storage((s) => s.setItem(k, id)); }
+function forget(k: string) { memory.delete(k); storage((s) => s.removeItem(k)); }
+const kept = (k: string): string | undefined => storage((s) => s.getItem(k)) ?? memory.get(k);
+
+/** The request id of this item's buy that has had no certain answer, if there is one. */
+export const unansweredBuy = (slug: string, itemKey: string): string | undefined => kept(slot(slug, itemKey));
+
+// Refusals the server only gives after it has looked for the request id and found nothing (actions.ts buyItem). The others can
+// come before that look (the price changed, no longer sold, a request still going through, signed out), so after a lost try they
+// say nothing about it.
+const AFTER_THE_LOOK = ["funds", "not_in_store", "permission", "ub"];
+
+/**
+ * Sends one buy, with the id of an earlier unanswered try for this item when there is one, else `freshId`.
+ * `retry`: it was such a try. `unsure`: it still isn't known whether that id bought anything.
+ */
+export async function sendBuy(slug: string, item: { key: string; price: number }, freshId: string, send: typeof post = post): Promise<{ reply: Reply; retry: boolean; unsure: boolean }> {
+  const k = slot(slug, item.key);
+  const earlier = kept(k);
+  const requestId = earlier ?? freshId, retry = earlier !== undefined;
+  keep(k, requestId); // before sending: a page that goes away mid-request must find it
+  const reply = await send(slug, "buy", { itemKey: item.key, requestId, price: item.price });
+  // "needs an admin" is never certain: the charge or the item may be unconfirmed
+  const certain = reply.ok || reply.code === "duplicate" || (!reply.lost && !reply.needsAdmin && (!retry || AFTER_THE_LOOK.includes(reply.code)));
+  if (certain && kept(k) === requestId) forget(k);
+  return { reply, retry, unsure: kept(k) === requestId };
+}
+
+// ---------- the calculator's "Buy and use" ----------
+
+export type RunStopped = { at: number; reply: Reply; /** It stopped at a purchase, not a use. */ buying: boolean };
+
+/**
+ * Buys and uses a plan's steps in order for one player, from where `run` got to; the first refusal or lost answer stops it.
+ * null: every step is done.
+ */
+export async function sendRun(slug: string, playerId: number, steps: RunStep[], run: Run, mark: (i: number, at: "buying" | "using" | "done") => void, send: typeof post = post): Promise<RunStopped | null> {
+  for (let i = 0; i < steps.length; i++) {
+    if (run.done.has(i)) continue;
+    const s = steps[i], id = run.ids[i];
+    if (s.buy && !run.bought.has(i)) {
+      mark(i, "buying");
+      const { reply } = await sendBuy(slug, s, id.buy, send);
+      if (!reply.ok) return { at: i, reply, buying: true };
+      run.bought.add(i);
+    }
+    mark(i, "using");
+    // a shared OTA goes in one request with both players' points (the server checks them together)
+    const reply = await send(slug, "use", { ubItemId: s.ubItemId, requestId: id.use, players: [{ id: playerId, ...(s.add ? { add: s.add } : {}) }, ...(s.second ? [{ id: s.second.id, add: s.second.add }] : [])] });
+    if (!reply.ok) return { at: i, reply, buying: false };
+    run.done.add(i);
+    mark(i, "done");
+  }
+  return null;
+}

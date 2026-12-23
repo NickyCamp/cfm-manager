@@ -8,7 +8,7 @@ import { getMyTeam } from "@/lib/league/myTeam";
 import { RATING_KEYS } from "@/lib/league/ratings";
 import { isCommissioner, isMember, teamsOfUser } from "@/lib/marketStore";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { leagueBySlug, type LinkedLeague } from "@/lib/discord/links";
+import { leagueBySlug, leagueBySlugStrict, type LinkedLeague } from "@/lib/discord/links";
 import { discordOfUser, LINK_UNREAD, storeWalletConfig, UB_AUTHORIZE_URL, userForDiscord, type TicketsConfig } from "@/lib/tickets";
 import type { LeagueData, Player } from "@/lib/league/types";
 import { announcePurchase, announceRefund, announceUse } from "./announce";
@@ -58,6 +58,15 @@ export async function storeSetup(slug: string): Promise<Setup | null> {
   if (!lg) return null;
   const starts = trackerStarts(lg.settings);
   return starts ? { lg, cfg, starts } : null;
+}
+
+/** storeSetup that throws when the league can't be read: null only means the store isn't on. `league` is for tests. */
+export async function storeSetupStrict(slug: string, league: typeof leagueBySlug = leagueBySlugStrict): Promise<Setup | null> {
+  const lg = await league(slug);
+  if (!lg) return null;
+  const cfg = await storeWalletConfig(slug, async () => lg);
+  const starts = trackerStarts(lg.settings);
+  return cfg && starts ? { lg, cfg, starts } : null;
 }
 
 /** For the league nav: does this league have a store page? */

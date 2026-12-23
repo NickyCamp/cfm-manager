@@ -4,9 +4,9 @@
 import { currentUser } from "@/lib/supabase/server";
 import { getLeagueData } from "@/lib/league/load";
 import { isCommissioner } from "@/lib/marketStore";
-import { leagueForGuild } from "@/lib/discord/links";
+import { leagueForGuildStrict } from "@/lib/discord/links";
 import { discordOfUser } from "@/lib/tickets";
-import { afterResponse, loadReview, storeSetup, type ActionReply, type ReviewRow, type Setup } from "./site";
+import { afterResponse, loadReview, storeSetupStrict, type ActionReply, type ReviewRow, type Setup } from "./site";
 import { applyUse, cancelUse, CANCEL_OFF, queueStatus, type QueueDeps } from "./queue";
 import { loadQueueLists, loadUse, queueCancelReady, queueDb } from "./queueDb";
 import { viewOf, type QueueRow, type QueueView } from "./queueText";
@@ -61,16 +61,21 @@ export type SiteQueueDeps = {
   run(setup: Setup, by: string, action: "apply" | "cancel", requestId: string, reason?: unknown): Promise<ActionReply>;
 };
 const realSiteDeps: SiteQueueDeps = {
-  setup: (slug) => storeSetup(slug),
+  setup: (slug) => storeSetupStrict(slug),
   userId: async () => (await currentUser().catch(() => null))?.id ?? null,
   isAdmin: (leagueId, userId) => isCommissioner(leagueId, userId),
   discordId: async (userId) => (await discordOfUser(userId).catch(() => null))?.id ?? null,
   run: runQueueAction,
 };
 
+/** A setup read that failed is not "no store": it's logged and answered as such. */
+const SETUP_UNREAD = "Couldn't load this league's store just now. Try again in a minute.";
+const unread = (e: unknown): "unread" => { console.error("store queue: couldn't read the league's store setup", (e as Error).message); return "unread"; };
+
 /** POST .../store/queue  { action: "apply" | "cancel", requestId, reason? }: a league admin handles a waiting use. */
 export async function siteQueueAction(slug: string, input: Record<string, unknown>, deps: SiteQueueDeps = realSiteDeps): Promise<ActionReply> {
-  const setup = await deps.setup(slug);
+  const setup = await deps.setup(slug).catch(unread);
+  if (setup === "unread") return { status: 503, body: { ok: false, error: SETUP_UNREAD } };
   if (!setup) return { status: 404, body: { ok: false, error: "This league doesn't have a store yet." } };
   const userId = await deps.userId();
   if (!userId) return { status: 401, body: { ok: false, error: "Sign in first." } };
@@ -82,9 +87,10 @@ export async function siteQueueAction(slug: string, input: Record<string, unknow
 }
 
 /** Applied / Cancel from the Discord buttons: the tapper's admin role was checked by the caller (storeQueue.ts queueTap). The use must belong to the league linked to this server. */
-export async function discordQueueAction(guildId: string, by: string, action: "apply" | "cancel", requestId: string, reason?: unknown): Promise<ActionReply> {
-  const lg = await leagueForGuild(guildId).catch(() => null);
-  const setup = lg ? await storeSetup(lg.slug).catch(() => null) : null;
+export async function discordQueueAction(guildId: string, by: string, action: "apply" | "cancel", requestId: string, reason?: unknown,
+  read: { league: typeof leagueForGuildStrict; setup: typeof storeSetupStrict } = { league: leagueForGuildStrict, setup: storeSetupStrict }): Promise<ActionReply> {
+  const setup = await read.league(guildId).then((lg) => (lg ? read.setup(lg.slug) : null)).catch(unread);
+  if (setup === "unread") return { status: 503, body: { ok: false, error: SETUP_UNREAD } };
   if (!setup) return { status: 404, body: { ok: false, error: "This server's league doesn't have a store yet." } };
   if (!isRequestId(requestId)) return { status: 400, body: { ok: false, error: "That request wasn't understood." } };
   return runQueueAction(setup, by, action, requestId, reason);
@@ -94,6 +100,7 @@ export async function discordQueueAction(guildId: string, by: string, action: "a
 
 export type QueuePage =
   | { state: "off" }
+  | { state: "unread" }
   | { state: "signin" }
   | { state: "forbidden" }
   | {
@@ -111,8 +118,9 @@ export type QueuePage =
     channel: boolean;
   };
 
-export async function loadQueuePage(slug: string): Promise<QueuePage> {
-  const setup = await storeSetup(slug).catch(() => null);
+export async function loadQueuePage(slug: string, read: typeof storeSetupStrict = storeSetupStrict): Promise<QueuePage> {
+  const setup = await read(slug).catch(unread);
+  if (setup === "unread") return { state: "unread" };
   if (!setup) return { state: "off" };
   const user = await currentUser().catch(() => null);
   if (!user) return { state: "signin" };
