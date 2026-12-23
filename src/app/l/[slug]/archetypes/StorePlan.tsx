@@ -221,7 +221,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
 }
 
 type Prog = "wait" | "buying" | "using" | "done";
-const BOUGHT_TEXT = "That request was already sent, so it wasn't sent again. Check your items and Tickets (they reload when you close this), then plan again.";
+const BOUGHT_TEXT = "That request was already sent, so it wasn't done again. Check your items and Tickets (they reload when you close this), then plan again.";
 const LOST_TEXT = "No answer came back, so a purchase may or may not have gone through. Try again (you won't be charged twice), or close this to check your Tickets and items.";
 const UNSURE_TEXT = "That step was already sent once, so it may have gone through. Check your items and Tickets (they reload when you close this), then plan again. Nothing more is sent from this screen.";
 
