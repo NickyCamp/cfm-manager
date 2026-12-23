@@ -120,7 +120,7 @@ export async function payoutFromButton(i: ComponentInteraction) {
   if (!lg) return { type: 4, data: { content: "This server isn't linked to a league.", flags: 1 << 6 } };
   const who = i.member?.user;
   const cid = String(i.data?.custom_id || "");
-  const cfg = cid.startsWith("mpu|") ? null : (await marketModeOf(lg.slug)).payout;
+  const cfg = /^mp[uxr]\|/.test(cid) ? null : (await marketModeOf(lg.slug)).payout; // these never send
   return payoutButton(lg.id, cid, who?.global_name || who?.username || "Admin", i.message?.embeds || [], cfg, { adminId: who?.id, channelId: i.channel_id });
 }
 

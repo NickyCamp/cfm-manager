@@ -97,8 +97,7 @@ export async function ticketBalance(cfg: TicketsConfig, discordId: string): Prom
  *  A clear refusal marks the move failed; anything ambiguous (timeout, 5xx) is marked failed with
  *  "check UnbelievaBoat", never retried blindly. Returns true only if UnbelievaBoat confirmed it.
  *  balance = the member's balance after the move, as UnbelievaBoat reported it (when it did). */
-export async function moveTickets(a: { cfg: TicketsConfig; leagueId: string; book: number; userId: string; discordId: string; amount: number; kind: "bet" | "refund" | "payout"; reason: string }): Promise<{ ok: boolean; id: number | null; error?: string; balance?: number }> {
-  const db = supabaseAdmin();
+export async function moveTickets(a: { cfg: TicketsConfig; leagueId: string; book: number; userId: string; discordId: string; amount: number; kind: "bet" | "refund" | "payout"; reason: string }, db = supabaseAdmin()): Promise<{ ok: boolean; id: number | null; error?: string; balance?: number }> {
   const amount = Math.round(a.amount);
   if (!amount) return { ok: true, id: null };
   const { data: row, error: le } = await db.from("market_ticket_moves").insert({ league_id: a.leagueId, book: a.book, user_id: a.userId, amount, kind: a.kind, reason: a.reason.slice(0, 200), status: "sending" }).select("id").single();
@@ -106,12 +105,13 @@ export async function moveTickets(a: { cfg: TicketsConfig; leagueId: string; boo
   const id = Number(row.id);
   try {
     const j = await ub(`/guilds/${a.cfg.guildId}/users/${a.discordId}`, { method: "PATCH", body: JSON.stringify({ [a.cfg.field]: amount, reason: `${a.reason} [move ${id}]`.slice(0, 200) }) });
-    await db.from("market_ticket_moves").update({ status: "done", done_at: new Date().toISOString() }).eq("id", id);
+    const { error: se } = await db.from("market_ticket_moves").update({ status: "done", done_at: new Date().toISOString() }).eq("id", id);
+    if (se) console.error("ticket move done stamp", id, se.message); // it was sent; the row just still says sending
     const after = typeof j[a.cfg.field] === "number" ? (j[a.cfg.field] as number) : undefined;
     return { ok: true, id, balance: after };
   } catch (e) {
     const msg = (e as Error).message;
-    const clear = /UnbelievaBoat 4\d\d/.test(msg);
+    const clear = /^UnbelievaBoat (?!408)4\d\d/.test(msg); // a 408 may have gone through
     await db.from("market_ticket_moves").update({ status: "failed", error: (clear ? msg : `${msg} (may have gone through: check UnbelievaBoat)`).slice(0, 300) }).eq("id", id);
     return { ok: false, id, error: msg };
   }
@@ -147,6 +147,13 @@ export function readLinkToken(token: string): { discordId: string; name: string 
  *  (user_metadata can be changed by the user themselves with the public key). */
 export async function discordOfUser(userId: string): Promise<{ id: string; name: string } | null> {
   const { data } = await supabaseAdmin().auth.admin.getUserById(userId);
+  const m = data.user?.app_metadata as Record<string, unknown> | undefined;
+  return m?.discord_id ? { id: String(m.discord_id), name: String(m.discord_name || "") } : null;
+}
+/** discordOfUser for a payment: throws when the lookup fails, so a failure never reads as "not linked". */
+export async function discordLinkOf(userId: string, db = supabaseAdmin()): Promise<{ id: string; name: string } | null> {
+  const { data, error } = await db.auth.admin.getUserById(userId);
+  if (error) throw new Error(error.message);
   const m = data.user?.app_metadata as Record<string, unknown> | undefined;
   return m?.discord_id ? { id: String(m.discord_id), name: String(m.discord_name || "") } : null;
 }

@@ -13,12 +13,13 @@ import { BOT_INVITE_URL } from "@/lib/discord/invite";
 import type { BetCaps } from "@/lib/marketStore";
 import type { Economy } from "@/lib/league/marketTypes";
 import type { PrizeRules } from "@/lib/marketMode";
+import type { OwedMember } from "@/lib/payoutLines";
 import type { RedemptionSummary } from "@/lib/redemptions/site";
 import { PHASE_TEXT } from "./redemptions/text";
 
 export type AdminData = {
   slug: string; tickets: boolean; field: "cash" | "bank"; caps: BetCaps; eco: Economy;
-  owed: { userId: string; name: string; net: number; ids: number[]; lines: string[]; discord: string | null }[];
+  owed: (OwedMember & { discord: string | null })[];
   week: { id: number; name: string; kickoff: string | null; kickoffText: string | null; final: boolean }[];
   finals: { id: number; name: string; kickoffText: string }[];
   discord: { linked: boolean; markets: boolean; games: boolean; gameWeeks: string[] };
@@ -78,7 +79,8 @@ export function AdminPanel({ data }: { data: AdminData }) {
   const [vAt, setVAt] = useState("");
   const [gcWeek, setGcWeek] = useState("");
   const iso = (local: string) => (local ? new Date(local).toISOString() : "");
-  const owing = data.owed.filter((u) => u.net !== 0).length;
+  const owing = data.owed.filter((u) => u.net !== 0 || u.check).length;
+  const signedTickets = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n).toLocaleString("en-US")}`;
   const [storeDirty, setStoreDirty] = useState(false);
   const [itemsDirty, setItemsDirty] = useState(false);
   const [rulesDirty, setRulesDirty] = useState(false);
@@ -187,16 +189,24 @@ export function AdminPanel({ data }: { data: AdminData }) {
           <section className="panel mk-setup">
             <h3>Payouts <span className="muted small">(/payouts)</span></h3>
             <p className="muted small">Results not yet added or removed in UnbelievaBoat. Run the command in Discord, then mark it applied here (or tap Applied on the card in #previous-week-payouts).</p>
+            {data.owed.some((u) => u.check) && <p className="muted small">⚠️ Tickets that may already have been sent aren&apos;t in Net or the command. Check UnbelievaBoat, then tap <strong>I ran it</strong> or <strong>Not paid</strong> on the member&apos;s card in #previous-week-payouts (post the report again if there&apos;s no card).</p>}
             {data.owed.length ? (
               <div className="tbl-wrap"><table className="tbl mk-audit">
                 <thead><tr><th scope="col">Member</th><th className="num">Net</th><th scope="col">UnbelievaBoat command</th><th scope="col">What</th><th scope="col"></th></tr></thead>
                 <tbody>{data.owed.map((u) => (
                   <tr key={u.userId}>
                     <td>{u.name}</td>
-                    <td className={`num ${u.net > 0 ? "pos" : u.net < 0 ? "neg" : ""}`}>{u.net > 0 ? "+" : u.net < 0 ? "−" : ""}{Math.abs(u.net).toLocaleString("en-US")}</td>
-                    <td>{u.net === 0 ? <span className="muted">nothing to do</span> : u.discord ? <code>{`!${u.net > 0 ? "add" : "remove"}-money ${data.field} <@${u.discord}> ${Math.abs(u.net)}`}</code> : <span className="muted">no Discord linked</span>}</td>
-                    <td className="small">{u.lines.slice(0, 4).map((l, i) => <div key={i}>{l}</div>)}{u.lines.length > 4 && <div className="muted">+{u.lines.length - 4} more</div>}</td>
-                    <td><button type="button" className="btn ghost" disabled={busy === `a${u.userId}`} onClick={() => run(`a${u.userId}`, { action: "apply", ids: u.ids })}>Mark applied</button>{note(`a${u.userId}`)}</td>
+                    <td className={`num ${u.net > 0 ? "pos" : u.net < 0 ? "neg" : ""}`}>{signedTickets(u.net)}</td>
+                    <td>
+                      {u.ids.length > 0 && (u.net === 0 ? <span className="muted">nothing to do</span> : u.discord ? <code>{`!${u.net > 0 ? "add" : "remove"}-money ${data.field} <@${u.discord}> ${Math.abs(u.net)}`}</code> : <span className="muted">no Discord linked</span>)}
+                      {u.check && <div className="small" style={{ color: "var(--warn)" }}>⚠️ {signedTickets(u.check.amount)} may already have been sent: check UnbelievaBoat</div>}
+                      {u.busy !== null && <div className="small muted">⏳ {signedTickets(u.busy)} in progress in Discord</div>}
+                    </td>
+                    <td className="small">
+                      {u.lines.slice(0, 4).map((l, i) => <div key={i}>{l}</div>)}{u.lines.length > 4 && <div className="muted">+{u.lines.length - 4} more</div>}
+                      {u.check?.lines.slice(0, 4).map((l, i) => <div key={`c${i}`}>⚠️ {l}</div>)}{u.check && u.check.lines.length > 4 && <div className="muted">+{u.check.lines.length - 4} more to check</div>}
+                    </td>
+                    <td>{u.ids.length > 0 && <button type="button" className="btn ghost" disabled={busy === `a${u.userId}`} onClick={() => run(`a${u.userId}`, { action: "apply", ids: u.ids })}>Mark applied</button>}{note(`a${u.userId}`)}</td>
                   </tr>
                 ))}</tbody>
               </table></div>
