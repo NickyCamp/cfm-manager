@@ -69,7 +69,6 @@ export async function buildAndSave(slug: string, files: Record<string, unknown>,
     }
     // said once the data is saved: a save that then fails must show its own reason, not this
     const forced = deps.force ? `- **Forced save:** the completeness check was skipped for this run${missing ? ` (it would have refused: ${missing})` : ""}.` : null;
-    if (renum.size) log(`- EA renumbered ${renum.size} team ids; the last sync's data and the transaction log were moved onto the new ids.`);
     const data = mergeHistory(prev, fresh);
     // Who had a user in each game just played, for the stat limits against the CPU. Never costs the sync.
     try { recordGameUsers(prev, data); } catch (e) { log(`- Couldn't record who had a user in the games just played: ${logError(e)}`); }
@@ -85,6 +84,7 @@ export async function buildAndSave(slug: string, files: Record<string, unknown>,
     const up = await put(storage, `${slug}/data.json.gz`, dataGz);
     if (up.error) { log(`- **Couldn't save the league data:** ${up.error.message}`); return null; }
     if (forced) log(forced);
+    if (renum.size) log(`- EA renumbered ${renum.size} team ids; the last sync's data and the transaction log were moved onto the new ids.`);
     log(`- Built league data: ${data.teams.length} teams, ${data.players.length} players, ${data.games.length} games, ${data.lines.length} stat lines (${(dataGz.length / 1024).toFixed(0)} KB).${data.season.capYear ? ` Contracts are on ${data.season.capYear}.` : ""}`);
     built = { prev, data, fixed: { prev, data }, history, renum };
   } catch (e) {

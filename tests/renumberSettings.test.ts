@@ -38,3 +38,14 @@ test("pick ledger: a recorded pick move still moves the pick after the renumberi
   const stale = buildPickLedger({ d, events: [], moves: [move] });
   assert.equal(stale.picks.get(pickId(year, 1, b.id))?.owner, b.id, "without the move the pick looks unmoved");
 });
+
+test("settings: forced results and activity counts move onto the new ids", () => {
+  const forced = { "2027": { "55": { kind: "win", team: 1, activity: [1, 2], by: "admin", at: "t" }, "56": { kind: "sim", activity: 2, by: "admin", at: "t" }, "57": { kind: "dc", by: "admin", at: "t" } } };
+  const activity = { season: 2027, games: { "55": { wk: "1:0", how: "forced", by: { "1": { u: "a", s: "P" }, "3": { u: "c", s: "M" } } } }, owners: { "2": "b", "3": "c" } };
+  const s = { forcedGames: forced, activity };
+  const out = settingsOnNewTeamIds(s, m)!;
+  assert.deepEqual(out.forcedGames, { "2027": { "55": { kind: "win", team: 1001, activity: [1001, 1002], by: "admin", at: "t" }, "56": { kind: "sim", activity: 1002, by: "admin", at: "t" }, "57": { kind: "dc", by: "admin", at: "t" } } });
+  assert.deepEqual(out.activity, { season: 2027, games: { "55": { wk: "1:0", how: "forced", by: { "1001": { u: "a", s: "P" }, "3": { u: "c", s: "M" } } } }, owners: { "1002": "b", "3": "c" } });
+  assert.equal(settingsOnNewTeamIds(out, m), null, "already on the new ids");
+  assert.deepEqual(s.activity, activity, "the given settings aren't changed");
+});

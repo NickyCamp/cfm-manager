@@ -893,22 +893,33 @@ export async function syncActivity(slug: string, o: { endsAt?: number } = {}): P
  *  still be there: deleting it would leave that channel loose. Returns what the admin still has to do. */
 export async function removeActivityChannels(st: Pick<ActivityState, "channelId" | "seasonChannelId" | "cycleChannelId" | "categoryId">,
   deps: { dc: typeof dc; payouts: () => Promise<{ problem?: string }> }): Promise<string | undefined> {
-  for (const id of [st.channelId, st.seasonChannelId, st.cycleChannelId]) if (id) await deps.dc("DELETE", `/channels/${id}`);
+  const problems: string[] = [];
+  // 404: already gone. Anything else that isn't ok means it's still there.
+  const remove = async (id: string) => {
+    const r = await deps.dc("DELETE", `/channels/${id}`);
+    if (r.ok || r.status === 404) return true;
+    console.error("activity channel remove", id, r.status);
+    return false;
+  };
+  for (const id of [st.channelId, st.seasonChannelId, st.cycleChannelId]) {
+    if (id && !(await remove(id))) problems.push(`The bot couldn't delete <#${id}>: delete it by hand.`);
+  }
   const payouts = await deps.payouts().catch((e) => {
     console.error("activity payouts channel remove", (e as Error).message);
     return { problem: "#activity-payouts couldn't be deleted: delete it by hand." };
   });
-  if (payouts.problem) return `${payouts.problem} The category is left in place too: delete it once that channel is gone.`;
-  await deps.dc("DELETE", `/channels/${st.categoryId}`);
+  if (payouts.problem) problems.push(payouts.problem);
+  if (problems.length) return `${problems.join(" ")} The category is left in place too: delete it once ${problems.length > 1 ? "those channels are" : "that channel is"} gone.`;
+  if (!(await remove(st.categoryId))) return "The bot couldn't delete the activity category: delete it by hand.";
 }
 
-/** What /activitychannels Remove answers. `problem`: something wasn't removed (the payout channel, and so the category
- *  kept for it), so it never says the channels were deleted. `saved`: the counts were cleared. */
+/** What /activitychannels Remove answers. `problem`: something wasn't removed (a channel, and so the category
+ *  kept for it, or the category), so it never says the channels were deleted. `saved`: the counts were cleared. */
 export function removeReply(problem: string | undefined, saved: boolean): string {
   if (!saved) return problem
     ? `Activity tracking couldn't be fully removed: ${problem} That also couldn't be saved. Run Remove again.`
     : "The activity channels were deleted, but that couldn't be saved. Run Remove again.";
-  return ["Activity tracking removed (the channel and its counts). Run /activitychannels again to start over from the current week.", problem].filter(Boolean).join(" ");
+  return [`Activity tracking removed (${problem ? "its counts" : "the channel and its counts"}). Run /activitychannels again to start over from the current week.`, problem].filter(Boolean).join(" ");
 }
 
 /** /activitychannels: make or repair the channel and catch up; Remove deletes the channel and the counts. */

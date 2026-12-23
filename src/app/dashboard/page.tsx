@@ -27,7 +27,8 @@ export default async function Dashboard() {
   const rows = ((memberships || []) as unknown as Row[]).filter((m) => m.leagues);
 
   // Null until migration 0016 has run, or with no EA account connected: the setting is hidden.
-  const { data: conns } = await admin.from("ea_connections").select("backup_sync").eq("user_id", user.id);
+  const { data: conns, error: backupUnread } = await admin.from("ea_connections").select("backup_sync").eq("user_id", user.id);
+  if (backupUnread) console.error("dashboard backup setting", user.id, backupUnread.message);
 
   return (
     <main className="page">
@@ -60,7 +61,8 @@ export default async function Dashboard() {
                 </div>
               ))}
             </div>
-            {conns?.length ? <BackupSync initial={conns.every((c) => c.backup_sync)} /> : null}
+            {backupUnread ? <p className="notice error" role="alert">Couldn&apos;t load your backup sync setting just now. Reload to try again.</p>
+              : conns?.length ? <BackupSync initial={conns.every((c) => c.backup_sync)} /> : null}
             <Link className="btn btn-primary" href="/connect">Add another league</Link>
           </>
         )}

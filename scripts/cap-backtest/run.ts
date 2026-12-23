@@ -63,4 +63,4 @@ async function run(slug: string) {
     console.log(`  ${(r.err * 100).toFixed(1).padStart(6)}%  ${r.name} ${r.pos}  projected ${fmt(r.proj)} vs Madden ${fmt(r.actual)}  (${r.kind}, ${r.src}, from ${r.from})\n           ${r.c}`);
 }
 
-(async () => { for (const s of process.argv.slice(2).length ? process.argv.slice(2) : ["ncl", "eml27"]) await run(s).catch((e) => console.log(s, "failed:", (e as Error).message)); })();
+(async () => { for (const s of process.argv.slice(2).length ? process.argv.slice(2) : ["ncl", "eml27"]) await run(s).catch((e) => { process.exitCode = 1; console.log(s, "failed:", (e as Error).message); }); })();

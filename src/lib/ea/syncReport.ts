@@ -78,6 +78,14 @@ export function connectFailLine(f: {
   return `- **Couldn't reach the league${f.otherAccount ? ` with that EA account${whose}` : ""}:** ${what}${reason ? ` (EA returned ${reason}.)` : ""}${next}`;
 }
 
+/** The report's lines when the sign-in couldn't be renewed partway through a pull. One EA turned down has been marked
+ *  expired, so it says to reconnect, and that line comes first (the league page shows the report's first bold line). */
+export function renewalFailLines(e: unknown, who: { leagueAccount: boolean; asked?: boolean; otherAccount: boolean; team?: string | null }): string[] {
+  const what = `The EA sign-in couldn't be renewed partway through the pull, so it wasn't saved:`;
+  if (!refreshRejected(e)) return [`- **${what}** ${logError(e)}`];
+  return [connectFailLine({ ...who, problem: "expired", trying: false }), `- ${what} ${logError(e)}`];
+}
+
 const word = (v: unknown) => (typeof v === "string" && /^[A-Za-z0-9_]{1,60}$/.test(v) ? v : "");
 /** Messages Node writes that carry no data: a failed connection, and a saved sign-in the key doesn't open. */
 const PLAIN_MESSAGES = ["fetch failed", "Unsupported state or unable to authenticate data"];

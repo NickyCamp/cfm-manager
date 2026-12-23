@@ -49,9 +49,9 @@ export async function ticketsConfig(slug: string, opts: { strict?: boolean; leag
 
 /** The UnbelievaBoat wallet for the league's store, whatever its Markets use: the store always spends real Tickets, even when
  *  bets use the site's play balance (mode "prize"; NCL, 2026-12-16). Null without a token or a linked Discord server. */
-export async function storeWalletConfig(slug: string): Promise<TicketsConfig | null> {
+export async function storeWalletConfig(slug: string, league: typeof leagueBySlug = leagueBySlug): Promise<TicketsConfig | null> {
   if (!process.env.UNBELIEVABOAT_TOKEN) return null;
-  const lg = await leagueBySlug(slug);
+  const lg = await league(slug);
   if (!lg) return null;
   const guildId = discordOf(lg)?.guildId;
   if (!guildId) return null;

@@ -1172,7 +1172,7 @@ export async function pickLog(leagueId: string, season: number, market?: string)
   let q = supabaseAdmin().from("market_picks").select("id, user_id, market_key, outcome_id, label, price, created_at").eq("league_id", leagueId).eq("season", season).order("id", { ascending: false }).limit(500);
   if (market) q = q.eq("market_key", market);
   const { data, error } = await q;
-  if (error) return [];
+  if (error) throw new Error(error.message);
   const names = await memberNames([...new Set((data || []).map((r) => r.user_id))]);
   return (data || []).map((r) => ({ id: Number(r.id), user: names.get(r.user_id) || "Member", market: r.market_key, outcome: r.outcome_id, label: r.label as string, price: Number(r.price), at: r.created_at as string }));
 }
@@ -1369,7 +1369,8 @@ export async function houseLedger(leagueId: string, book: number, db: Db = supab
 export type MoveRow = { id: number; at: string; user: string; amount: number; kind: string; reason: string; status: string; error: string | null };
 /** Every Ticket movement the bot made in UnbelievaBoat (stakes taken, cancels / cash-outs / unused stakes returned), newest first. */
 export async function ticketMoveRows(leagueId: string, limit = 300): Promise<MoveRow[]> {
-  const { data } = await supabaseAdmin().from("market_ticket_moves").select("id, user_id, amount, kind, reason, status, error, created_at").eq("league_id", leagueId).order("id", { ascending: false }).limit(limit);
+  const { data, error } = await supabaseAdmin().from("market_ticket_moves").select("id, user_id, amount, kind, reason, status, error, created_at").eq("league_id", leagueId).order("id", { ascending: false }).limit(limit);
+  if (error) throw new Error(error.message);
   const names = await memberNames([...new Set((data || []).map((r) => r.user_id))]);
   return (data || []).map((r) => ({ id: Number(r.id), at: r.created_at, user: names.get(r.user_id) || "Member", amount: Number(r.amount), kind: r.kind, reason: r.reason, status: r.status, error: r.error }));
 }
@@ -1546,10 +1547,14 @@ export async function recordAfterTrade(leagueId: string, book: number, m: Market
 const PRICE_POINTS = 5000;
 /** One market's price history, oldest first (the newest PRICE_POINTS of it). */
 export async function priceHistory(leagueId: string, book: number, market: string, db: Db = supabaseAdmin()): Promise<PricePoint[]> {
+  return (await priceHistoryOrNull(leagueId, book, market, db)) ?? [];
+}
+/** priceHistory, but null when it can't be read (logged): a page then says so instead of showing no history. */
+export async function priceHistoryOrNull(leagueId: string, book: number, market: string, db: Db = supabaseAdmin()): Promise<PricePoint[] | null> {
   const rows = await allRows<{ prices: Record<string, number>; cause: PricePoint["cause"]; created_at: string }>((f, t) => db.from("market_price_points").select("prices, cause, created_at")
     .eq("league_id", leagueId).eq("book", book).eq("market_key", market).order("id", { ascending: false }).range(f, t), PRICE_POINTS)
-    .catch((e: Error) => { console.error("price history", leagueId, market, e.message); return []; });
-  return rows.reverse().map((r) => ({ at: r.created_at, prices: r.prices, cause: r.cause }));
+    .catch((e: Error) => { console.error("price history", leagueId, market, e.message); return null; });
+  return rows && rows.reverse().map((r) => ({ at: r.created_at, prices: r.prices, cause: r.cause }));
 }
 
 // ---------------------------------------------------------------- one team's bets (team page Markets tab)
