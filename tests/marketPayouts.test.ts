@@ -48,6 +48,8 @@ function ledger(rows: Row[], moves: Row[] = []) {
       not: (c: string, o: string, v: string | null) => add(`not ${c}`, (r) => (o === "is" ? r[c] != null : r[c] != null && !like(String(v)).test(String(r[c])))),
       like: (c: string, v: string) => add(`like ${c}`, (r) => test1(r, c, "like", v)),
       or: (s: string) => add(`or ${s}`, (r) => s.split(",").some((part) => { const [c, o, ...v] = part.split("."); return test1(r, c, o, v.join(".")); })),
+      gte: (c: string, v: string) => add(`gte ${c}`, (r) => String(r[c]) >= v),
+      lte: (c: string, v: string) => add(`lte ${c}`, (r) => String(r[c]) <= v),
       limit: () => q,
       // answers on a later turn, as the network would, so two taps really overlap
       then: (ok: (v: unknown) => unknown, no?: (e: unknown) => unknown) => new Promise((r) => setImmediate(r)).then(run).then(ok, no),
@@ -77,8 +79,9 @@ function world(rows: Row[], o: { move?: Move; link?: PayDeps["link"]; messages?:
     sleep: async (ms: number) => { clock += ms; },
     now: () => clock,
   };
+  /** A button as older cards posted it, or with a 4th part: `mpp|1000`, `mpu|cancel`. */
   const tap = (kind: string, cfg: typeof CFG | null = CFG, admin = ADMIN, embeds: object[] = [{ description: "card" }]) =>
-    payoutButton(LEAGUE, `${kind}|${KEY}|${USER}`, "Admin", embeds, cfg, { adminId: admin, channelId: "ch" }, deps);
+    payoutButton(LEAGUE, [kind.split("|")[0], KEY, USER, ...kind.split("|").slice(1)].join("|"), "Admin", embeds, cfg, { adminId: admin, channelId: "ch" }, deps);
   return { db, rows, sent, deps, tap, later: (ms: number) => { clock += ms; } };
 }
 
@@ -150,7 +153,7 @@ test("I ran it on the unsure lines marks only those, and undoing it doesn't make
   await w.tap("mpx");
   assert.ok(w.rows[0].applied_at);
   assert.equal(w.rows[1].applied_at, null);
-  await w.tap("mpu");
+  await w.tap("mpu|undo");
   assert.match(String(w.rows[0].applied_by), /^check UnbelievaBoat/);
   await w.tap("mpp");
   assert.deepEqual(w.sent, [2000]);
@@ -203,7 +206,8 @@ test("a claim worth nothing is let go and not sent", async () => {
 
 // ---------- posting the report ----------
 
-test("the report posts each send's buttons on its own row, and logs a report key it couldn't save", async () => {
+/** Posts the report against a stubbed network: the database refuses every write, and Discord answers cards with `cardStatus`. */
+async function report(cardStatus = 200) {
   const keys = ["NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "DISCORD_BOT_TOKEN"] as const;
   const before = keys.map((k) => process.env[k]), realFetch = globalThis.fetch, realError = console.error;
   process.env.NEXT_PUBLIC_SUPABASE_URL = "http://db.test";
@@ -221,7 +225,7 @@ test("the report posts each send's buttons on its own row, and logs a report key
     const url = String(input), method = init?.method ?? "GET";
     if (url.includes("discord.com")) {
       if (url.endsWith("/messages")) posted.push(JSON.parse(String(init?.body)));
-      return json({ id: "channel" });
+      return json({ id: "channel" }, url.endsWith("/messages") && posted.length > 1 ? cardStatus : 200);
     }
     if (method === "PATCH") { keyWrites++; return json({ message: "database down" }, 400); }
     return json(url.includes("/market_ledger") ? ledgerLines : []);
@@ -229,18 +233,29 @@ test("the report posts each send's buttons on its own row, and logs a report key
   try {
     const d = { season: { year: 2027, stage: 1, week: 4, title: "Week 4" }, teams: [], games: [] };
     const r = await postPayoutReport({ slug: "tst", leagueId: LEAGUE, guildId: "guild", categoryId: "cat", d: d as never, book: {} as never, tickets: CFG });
-    assert.match(r.text, /1 member, add 2,000/);
-    const card = posted[1];
-    assert.deepEqual(card.components!.map((row) => row.components.map((b) => b.label)), [["Pay 2,000 Tickets"], ["Earlier: I ran it ✓", "Earlier: Not paid (try again)"]]);
-    assert.match(card.embeds[0].title, /\+2,000 Tickets/);
-    assert.match(posted[0].embeds[0].description, /\*\*5,000\*\* Tickets from earlier sends aren't in that total/);
-    assert.equal(keyWrites, 3);
-    assert.ok(logged.some((l) => /payout ledger write report .*database down/.test(l)), logged.join("\n"));
+    return { r, posted, logged, keyWrites };
   } finally {
     globalThis.fetch = realFetch;
     console.error = realError;
     keys.forEach((k, i) => { if (before[i] === undefined) delete process.env[k]; else process.env[k] = before[i]; });
   }
+}
+
+test("the report posts each send's buttons on its own row, and logs a report key it couldn't save", async () => {
+  const { r, posted, logged, keyWrites } = await report();
+  assert.match(r.text, /1 member, add 2,000, remove 0 Tickets\.$/);
+  const card = posted[1];
+  assert.deepEqual(card.components!.map((row) => row.components.map((b) => b.label)), [["Pay 2,000 Tickets"], ["Earlier: I ran it ✓", "Earlier: Not paid (try again)"]]);
+  assert.match(card.embeds[0].title, /\+2,000 Tickets/);
+  assert.match(posted[0].embeds[0].description, /\*\*5,000\*\* Tickets from earlier sends aren't in that total/);
+  assert.equal(keyWrites, 3);
+  assert.ok(logged.some((l) => /payout ledger write report .*database down/.test(l)), logged.join("\n"));
+});
+
+test("a card that fails to post is logged and counted", async () => {
+  const { r, logged } = await report(500);
+  assert.match(r.text, /1 card failed to post/);
+  assert.ok(logged.some((l) => l.startsWith("payouts card post")), logged.join("\n"));
 });
 
 // ---------- the Discord link and the manual fallback ----------
@@ -474,10 +489,146 @@ test("the admin panel never reopens a sent line, or applies one that may have be
   assert.ok(rows[0].applied_at);
 });
 
+test("the admin panel leaves a command that was just given out, and applies an expired one", async () => {
+  const rows = [line(100, { applied_by: waitingFor(60_000) }), line(200, { applied_by: waitingFor(6 * 60_000) })];
+  const r = await markFromSite(ledger(rows).client(), LEAGUE, "apply", rows.map((x) => Number(x.id)), "Commish", new Date(NOW));
+  assert.match(r.ok ? r.text : "", /Skipped 1: being paid or waiting for a command/);
+  assert.deepEqual(rows.map((x) => Boolean(x.applied_at)), [false, true]);
+});
+
 test("undoing a checked-as-sent line on the site sends it back to check, not to payable", async () => {
   const rows = [line(500, { applied_at: "2027-01-10", applied_by: "checked sent · move 12 · Admin" })];
   await markFromSite(ledger(rows).client(), LEAGUE, "undo", [Number(rows[0].id)], "Commish");
   assert.deepEqual([rows[0].applied_at, rows[0].applied_by], [null, "check UnbelievaBoat · move 12"]);
+});
+
+// ---------- Cancel and Undo ----------
+
+test("Cancel only releases a waiting command: once paid it changes nothing", async () => {
+  const w = world([line(2000)]);
+  const waiting = await w.tap("mpp", null);
+  assert.deepEqual(buttons(waiting.data).map((b) => b.custom_id.split("|")[3] ?? ""), ["", "cancel"]);
+  await w.tap("mpa");
+  const writes = w.db.writes.length;
+  assert.match(said(await w.tap("mpu|cancel")), /Already marked paid/);
+  assert.equal(w.db.writes.length, writes);
+  assert.ok(w.rows[0].applied_at);
+  const released = world([line(2000, { applied_by: waitingFor(60_000) })]);
+  await released.tap("mpu|cancel");
+  assert.equal(released.rows[0].applied_by, null);
+  assert.match(said(await released.tap("mpu|cancel")), /nothing was changed/);
+});
+
+test("an older Cancel tapped just after the card was marked paid asks before reopening it", async () => {
+  for (const by of ["Admin (by hand)", "Admin · msg 1000", "checked sent · g1 · Admin"]) {
+    const w = world([line(2000, { applied_at: new Date(NOW - 9 * 60_000).toISOString(), applied_by: by })]);
+    const r = await w.tap("mpu");
+    assert.equal(w.db.writes.length, 0, by);
+    assert.match(embedOf(r).footer.text, /tap Undo/);
+    assert.equal(buttons(r.data)[0].custom_id, `mpu|${KEY}|${USER}|undo`);
+    await w.tap("mpu|undo");
+    assert.equal(w.rows[0].applied_at, null, by);
+  }
+  const later = world([line(2000, { applied_at: new Date(NOW - 11 * 60_000).toISOString(), applied_by: "Admin (by hand)" })]);
+  await later.tap("mpu");
+  assert.equal(later.rows[0].applied_at, null);
+  // while something is waiting, the old button is still a Cancel
+  const waiting = world([line(2000, { applied_by: waitingFor(60_000) }), line(50, { applied_at: new Date(NOW).toISOString(), applied_by: "Admin (by hand)" })]);
+  await waiting.tap("mpu");
+  assert.equal(waiting.rows[0].applied_by, null);
+  assert.ok(waiting.rows[1].applied_at);
+});
+
+// ---------- the amount on the button ----------
+
+test("Pay sends nothing when the amount isn't the one on the button", async () => {
+  const w = world([line(2000), line(500)]);
+  const r = await w.tap("mpp|2000");
+  assert.deepEqual(w.sent, []);
+  assert.equal(w.db.writes.length, 0);
+  assert.match(embedOf(r).footer.text, /amount changed to 2,500 Tickets, so nothing was sent/);
+  assert.equal(buttons(r.data)[0].custom_id, `mpp|${KEY}|${USER}|2500`);
+  assert.match(embedOf(await w.tap("mpp|9")).footer.text, /amount changed/);
+  assert.deepEqual(w.sent, []);
+  await w.tap("mpp|2500");
+  assert.deepEqual(w.sent, [2500]);
+});
+
+test("a claim that comes out different from the button is let go, not sent", async () => {
+  const w = world([line(2000), line(500)]);
+  w.db.hooks.before = (op) => { if (String(op.patch?.applied_by).startsWith("paying")) w.rows[1].applied_at = "2027-01-10"; };
+  const r = await w.tap("mpp|2500");
+  assert.deepEqual(w.sent, []);
+  assert.equal(w.rows[0].applied_by, null);
+  assert.equal(buttons(r.data)[0].custom_id, `mpp|${KEY}|${USER}|2000`);
+});
+
+// ---------- Not paid on a claim with no move id ----------
+
+const CLAIMED = NOW - 30 * 60_000;
+const stale = () => line(2000, { applied_by: `paying ${ADMIN} ${CLAIMED.toString(36)}` });
+const logged = (over: Row = {}) => ({ id: 77, league_id: LEAGUE, user_id: USER, kind: "payout", amount: 2000, status: "done", created_at: new Date(CLAIMED + 2000).toISOString(), ...over });
+
+test("Not paid is refused when the move log has a done or sending payout from that claim", async () => {
+  for (const status of ["done", "sending"]) {
+    const w = world([stale()], { log: [logged({ status })] });
+    assert.match(said(await w.tap("mpr")), /may have been sent \(move 77\)/, status);
+    assert.equal(w.db.writes.length, 0);
+  }
+});
+
+test("Not paid goes through when no payout in the log can be that claim's", async () => {
+  for (const other of [{ status: "failed" }, { amount: 900 }, { kind: "refund" }, { user_id: "user-b" },
+    { created_at: new Date(CLAIMED - 5 * 60_000).toISOString() }, { created_at: new Date(CLAIMED + 20 * 60_000).toISOString() }]) {
+    const w = world([stale()], { log: [logged(other)] });
+    await w.tap("mpr");
+    assert.equal(w.rows[0].applied_by, null, JSON.stringify(other));
+  }
+  const unread = world([stale()]);
+  unread.db.hooks.fail = (op) => op.table === "market_ticket_moves";
+  assert.match(said(await unread.tap("mpr")), /Couldn't check/);
+  assert.equal(unread.db.writes.length, 0);
+});
+
+// ---------- a card that may hold sent money ----------
+
+const COMMAND_CARD = [{ title: "Member · +2,000 Tickets", description: `<@${DISCORD}>\n**Net: +2,000 Tickets**\n\`\`\`\n/add-money target: <@${DISCORD}> amount: 2000\n\`\`\`` }];
+
+test("after an unclear or unrecorded send, the card shows no Net or command for those Tickets", async () => {
+  const cases: [Move, (op: Op) => boolean][] = [
+    [{ ok: false, id: 5, error: "timeout" }, () => false],
+    [{ ok: true, id: 41 }, (op) => String(op.patch?.applied_by).includes("paid move")],
+    [{ ok: false, id: 5, error: "UnbelievaBoat 403: no" }, (op) => op.kind === "update" && op.patch?.applied_by === null],
+  ];
+  for (const [move, fail] of cases) {
+    const w = world([line(2000)], { move });
+    w.db.hooks.fail = fail;
+    const card = embedOf(await w.tap("mpp", CFG, ADMIN, COMMAND_CARD));
+    assert.doesNotMatch(card.description!, /add-money|2,000/, card.footer.text);
+    assert.match(card.description!, /\*\*Net: 0 Tickets\*\*/);
+    assert.match(card.title!, /· 0 Tickets$/);
+  }
+});
+
+test("a seen command that couldn't be recorded takes the command off the card", async () => {
+  const w = world([line(500)], { messages: [reply(`Added 500 to <@${DISCORD}>`)] });
+  const pay = await w.tap("mpp", null, ADMIN, [{ description: `**Net: +500 Tickets**\n/add-money target: <@${DISCORD}> amount: 500` }]);
+  w.db.hooks.fail = stamping;
+  const update = await watchForRun(pay.watch as RunWatch, pay.data.embeds as [], "Admin", w.deps);
+  assert.doesNotMatch((update!.embeds as Shown[])[0].description!, /add-money/);
+});
+
+test("a watch that never read the channel says so", async () => {
+  const w = world([line(500)]);
+  w.deps.dc = (async () => ({ ok: false, status: 403, data: {} })) as PayDeps["dc"];
+  const pay = await w.tap("mpp", null);
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    const update = await watchForRun(pay.watch as RunWatch, pay.data.embeds as [], "Admin", w.deps);
+    assert.match((update!.embeds as Shown[])[0].footer.text, /couldn't read this channel.*Don't run it again without checking UnbelievaBoat/);
+    assert.equal(w.rows[0].applied_by, null);
+  } finally { console.error = realError; }
 });
 
 // ---------- the site's owed list ----------

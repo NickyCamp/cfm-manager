@@ -35,6 +35,11 @@ export function inFlight(appliedBy: string | null | undefined, now: number): boo
   const ms = age("paying", appliedBy, now);
   return ms != null && ms < STUCK_MS;
 }
+/** When the send holding this line was claimed, or null if it isn't a claim. */
+export function claimedAt(appliedBy: string | null | undefined): number | null {
+  const m = /^paying \S+ ([0-9a-z]+)$/.exec(appliedBy || "");
+  return m ? parseInt(m[1], 36) : null;
+}
 /** A command handed out recently enough that the admin may still be running it. */
 export function isAwaited(appliedBy: string | null | undefined, now: number): boolean {
   const ms = age("waiting", appliedBy, now);
@@ -147,7 +152,7 @@ export async function markFromSite(db: Db, leagueId: string, action: "apply" | "
   for (let i = 0; i < ids.length; i += 200) {
     const { data, error } = await db.from("market_ledger").select("id, amount, note, applied_at, applied_by").eq("league_id", leagueId).in("id", ids.slice(i, i + 200));
     if (error) return { ok: false, error: error.message };
-    const allowed = ((data || []) as Line[]).filter((r) => (apply ? !r.applied_at && !isUnclear(r.note, r.applied_by) : r.applied_at && !/paid move \d+/.test(r.applied_by || "")));
+    const allowed = ((data || []) as Line[]).filter((r) => (apply ? !r.applied_at && !isUnclear(r.note, r.applied_by) && !isAwaited(r.applied_by, now.getTime()) : r.applied_at && !/paid move \d+/.test(r.applied_by || "")));
     const res = await swap(db, allowed, (r) => (apply ? { applied_at: now.toISOString(), applied_by: `${by} (site)`.slice(0, 64) } : { applied_at: null, applied_by: reopenedAs(r.applied_by) }));
     if (res.error) return { ok: false, error: res.error };
     changed += res.ids.length;
@@ -157,6 +162,6 @@ export async function markFromSite(db: Db, leagueId: string, action: "apply" | "
   const skipped = ids.length - changed;
   if (!skipped) return { ok: true, text: done };
   return { ok: true, text: apply
-    ? `${done} Skipped ${skipped}: being paid, to be checked on the card in #previous-week-payouts, or changed since this page loaded.`
+    ? `${done} Skipped ${skipped}: being paid or waiting for a command, to be checked on the card in #previous-week-payouts, or changed since this page loaded.`
     : `${done} Skipped ${skipped}: sent through UnbelievaBoat (to take Tickets back, run /remove-money by hand) or changed since this page loaded.` };
 }

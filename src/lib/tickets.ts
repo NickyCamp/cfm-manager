@@ -106,7 +106,8 @@ export async function moveTickets(a: { cfg: TicketsConfig; leagueId: string; boo
   const id = Number(row.id);
   try {
     const j = await ub(`/guilds/${a.cfg.guildId}/users/${a.discordId}`, { method: "PATCH", body: JSON.stringify({ [a.cfg.field]: amount, reason: `${a.reason} [move ${id}]`.slice(0, 200) }) });
-    await db.from("market_ticket_moves").update({ status: "done", done_at: new Date().toISOString() }).eq("id", id);
+    const { error: se } = await db.from("market_ticket_moves").update({ status: "done", done_at: new Date().toISOString() }).eq("id", id);
+    if (se) console.error("ticket move done stamp", id, se.message); // it was sent; the row just still says sending
     const after = typeof j[a.cfg.field] === "number" ? (j[a.cfg.field] as number) : undefined;
     return { ok: true, id, balance: after };
   } catch (e) {
