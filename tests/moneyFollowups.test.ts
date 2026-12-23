@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { discordWorld } from "./fixtures/discordWorld";
+import { runCommand, type Interaction } from "../src/lib/discord/handlers";
 import { logged } from "./fakeLeagues";
 import { standInSupabaseUser } from "../src/lib/supabase/server";
 import { getLeagueData, getLeagueHistory } from "../src/lib/league/load";
@@ -44,10 +45,13 @@ async function commissioner(w: World) {
 test("a trade whose account lookup fails says it couldn't check, not to run /connect", async () => {
   const w = discordWorld();
   w.db.hooks.user = authDown;
+  const rpcs: string[] = [];
+  w.db.hooks.rpc = (name) => { rpcs.push(name); return { data: "ok", error: null }; };
   const priced = { key: "game-3", title: "Panthers at Steelers", gameId: 3, outcomes: [] } as unknown as Market;
   const r = await logged(() => placeTrade({ leagueId: w.id, book: 20271, userId: "u1", market: "game-3", outcome: "1", side: "yes", kind: "buy", priced, amount: 100, tickets: CFG }));
   assert.equal(r.result.ok, false);
   assert.match(r.result.ok ? "" : r.result.error, /Couldn't check your Discord link just now, so nothing was traded/);
+  assert.deepEqual([rpcs, w.db.tables.market_ticket_moves ?? []], [[], []]); // nothing traded, no Tickets moved
 });
 
 test("the admin page says it couldn't check a member's Discord link", async (t: TestContext) => {
@@ -161,4 +165,85 @@ test("voiding a game pages the positions in the order of their whole key", async
   w.db.hooks.rpc = () => ({ data: "ok", error: null });
   await voidGameBets({ leagueId: w.id, season: 2027, gameId: 1, by: { kind: "site", id: "a", name: "admin" } });
   assert.deepEqual(ordered, ["season", "user_id", "market_key", "outcome_id", "side"]);
+});
+
+const command = (w: World, name: string, options: { name: string; value: unknown }[] = [], channel = "c-none") =>
+  ({ type: 2, application_id: "app", token: "t", guild_id: w.guild, channel_id: channel, data: { name, options }, member: { roles: ["role-admin"], user: { id: `discord-${w.id}`, username: "admin" } } }) as unknown as Interaction;
+
+test("/verifykickoff: whenever the league read blips, an Option B league is never treated as play money", async () => {
+  let recorded = 0;
+  for (let failAt = 1; failAt <= 14; failAt++) {
+    const w = discordWorld({ settings: { tickets: { mode: "prize" } } });
+    w.db.tables.market_trades = [{ id: 7, league_id: w.id, season: prizeBook(2027, 0), user_id: "u1", market_key: "game-1", outcome_id: "1", side: "yes", kind: "buy", qty: 1, amount: 100, created_at: new Date().toISOString() }];
+    const voided: unknown[] = [];
+    w.db.hooks.rpc = (name, args) => { if (name === "market_void_trade") voided.push(args.p_trade); return { data: "ok", error: null }; };
+    const restore = await commissioner(w);
+    let reads = 0;
+    w.db.hooks.fail = (op) => (op.table === "leagues" && op.kind === "select" && (++reads === failAt || reads === failAt + 1) ? { message: "timeout" } : null);
+    await logged(() => runCommand(command(w, "verifykickoff", [{ name: "team", value: "CAR" }, { name: "week", value: 1 }, { name: "time", value: "1h ago" }]), "https://example.test").catch(() => null));
+    restore();
+    if (!w.db.tables.market_game_close?.length) continue; // refused: nothing was written
+    recorded++;
+    assert.deepEqual(voided, [7], `league read ${failAt} failing`);
+  }
+  assert.ok(recorded > 0, "no run got as far as recording the kickoff");
+});
+
+test("/voidbets stopping at the settled bets still announces the open refund, and a rerun reverses them once", async () => {
+  const w = discordWorld({ settings: { marketChannels: { txChannelId: "tx" } } });
+  const ch = w.discord.add({ name: "panthers-at-steelers" });
+  w.settings().gameChannels = { weeks: { "2027:1:1": { categoryId: "cat", name: "2027 - Week 2", games: { 3: { channelId: ch, messageId: "m" } } } } };
+  const at = { league_id: w.id, season: 2027, market_key: "game-3", outcome_id: "1", side: "yes" };
+  w.db.tables.market_positions = [{ ...at, user_id: "open-member", cost: 7 }];
+  w.db.tables.market_trades = [{ ...at, id: 1, user_id: "done-member", kind: "buy", qty: 10, amount: 5 }, { ...at, id: 2, user_id: "done-member", kind: "settle", qty: 10, amount: 10 }];
+  const reversed: unknown[] = [];
+  w.db.hooks.rpc = (name, args) => {
+    if (name === "market_settle2") { w.db.tables.market_positions = []; return { data: 1, error: null }; }
+    if (name !== "market_void_trade") return { data: null, error: null };
+    reversed.push(args.p_trade);
+    (w.db.tables.market_trade_voids ||= []).push({ trade_id: args.p_trade });
+    return { data: "ok", error: null };
+  };
+  const restore = await commissioner(w);
+  w.db.hooks.fail = (op) => (op.table === "market_trade_voids" ? { message: "timeout" } : null);
+  const posts = () => w.discord.sent("POST", /^\/channels\/tx\/messages$/);
+  const r = await logged(() => runCommand(command(w, "voidbets", [], ch), "https://example.test"));
+  restore();
+  assert.match(r.result.content!, /^Couldn't void all the bets on .*Some may already be refunded: run \/voidbets again to finish\.$/);
+  assert.doesNotMatch(r.result.content!, /\.\./);
+  assert.equal(posts().length, 1);
+  assert.match(String(posts()[0].body.content), /\+\$7\.00/);
+  assert.deepEqual(reversed, []);
+  w.db.hooks.fail = undefined;
+  const again = () => voidGameBets({ leagueId: w.id, season: 2027, gameId: 3, by: { kind: "site", id: "a", name: "admin" } });
+  assert.equal((await again()).settled, 1);
+  assert.equal((await again()).settled, 0);
+  assert.deepEqual(reversed, [1]);
+});
+
+test("voiding a game refunds every open bet, past 1,000", async () => {
+  const w = discordWorld();
+  w.db.tables.market_positions = Array.from({ length: 1001 }, (_, i) => ({ league_id: w.id, season: 2027, user_id: `u${String(i).padStart(4, "0")}`, market_key: "game-1", outcome_id: "1", side: "yes", cost: 2 }));
+  w.db.hooks.rpc = () => ({ data: 1001, error: null });
+  const r = await voidGameBets({ leagueId: w.id, season: 2027, gameId: 1, by: { kind: "site", id: "a", name: "admin" } });
+  assert.deepEqual([r.open, r.back.length], [1001, 1001]);
+});
+
+test("the ledger is paged by id: a line marked between two pages doesn't hide another", async () => {
+  const w = discordWorld();
+  w.db.tables.market_ledger = Array.from({ length: 1500 }, (_, i) => ({ id: i + 1, league_id: w.id, user_id: "u1", kind: "credit", amount: 1, note: "prize", applied_at: null as string | null }));
+  let pages = 0;
+  w.db.hooks.before = (op) => { if (op.table === "market_ledger" && ++pages === 2) w.db.tables.market_ledger[1499].applied_at = "2027-09-09T00:00:00Z"; };
+  const got = await ledgerRows(w.id, { unapplied: true });
+  assert.deepEqual([got.length, new Set(got.map((r) => r.id)).size], [1500, 1500]);
+});
+
+test("a member's applied uses whose second page can't be read are unavailable, not a short list", async () => {
+  const w = discordWorld();
+  w.db.tables.store_uses = Array.from({ length: 1001 }, (_, i) => ({ league_id: w.id, discord_user_id: "d1", message_id: `m${i}`, status: "applied", source: "site", verify_state: "confirmed", used_at: "2027-09-01T00:00:00Z", details: { players: [] } }));
+  let pages = 0;
+  w.db.hooks.fail = (op) => (op.table === "store_uses" && ++pages === 2 ? { message: "timeout" } : null);
+  await logged(() => assert.rejects(loadAppliedUses(w.id, "d1", "store_uses"), /couldn't read the database/));
+  w.db.hooks.fail = () => ({ message: "no table", code: "42P01" });
+  assert.deepEqual(await loadAppliedUses(w.id, "d1", "redemption_uses"), []);
 });

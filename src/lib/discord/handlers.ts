@@ -792,7 +792,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       const title = `${tn(g.away)} at ${tn(g.home)}`;
       let r: Awaited<ReturnType<typeof voidGameBets>>;
       try { r = await voidGameBets({ leagueId: lg.id, season: d.season.year, gameId: g.id, by: { kind: "discord", id: who?.id || "", name } }); }
-      catch (e) { return reply(`Couldn't void the bets on ${title}: ${(e as Error).message}. Nothing may have changed; try again.`); }
+      catch (e) { return reply(`Couldn't void all the bets on ${title}: ${(e as Error).message.replace(/\.$/, "")}. Some may already be refunded: run /voidbets again to finish.`); }
       after(() => refreshGame(lg.slug, g.id).catch((e) => console.error("voidbets refresh", (e as Error).message)));
       const n = r.open + r.settled;
       const unit = r.tickets ? "Tickets" : "chips";
@@ -856,7 +856,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       const weekGames = d.games.filter((x) => x.stage === 1 && x.week === wk).map((x) => x.id);
       let r: Awaited<ReturnType<typeof voidPlayerPropBets>>;
       try { r = await voidPlayerPropBets({ leagueId: lg.id, gameIds: weekGames, playerId: p.id, by: { name }, why: `${pName} was suspended for ${wkName}` }); }
-      catch (e) { refresh(); return reply(`${pName} is suspended for ${wkName} (his props are off the board), but voiding his bets failed: ${(e as Error).message}. Run /suspendbet again to finish.`); }
+      catch (e) { refresh(); return reply(`${pName} is suspended for ${wkName} (his props are off the board), but voiding his bets failed: ${(e as Error).message.replace(/\.$/, "")}. Run /suspendbet again to finish.`); }
       refresh();
       const n = r.open + r.settled;
       const unit = r.tickets ? "Tickets" : "chips";

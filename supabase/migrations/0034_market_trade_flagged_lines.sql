@@ -1,5 +1,9 @@
 -- market_trade2's Ticket balance check no longer counts credits that may already be in UnbelievaBoat (audit follow-up,
--- 2026-12-23). The site and bot have left these out of the balance since #204; the database still added them in.
+-- 2026-12-23). The site and bot have left unsure credits out of the balance since #204; the database still added them in.
+-- Credits whose command is out ('waiting', however new) are left out from the same change as this file, in the app too.
+--
+-- Running 0014, or an older migration with market_trade2 in it (0006, 0007, 0008, 0010), again puts the old function
+-- back and undoes this: run this file again afterwards.
 --
 --   not counted: an unapplied ledger line with a positive amount whose applied_by starts 'paying', 'waiting', 'check' or
 --                'sent move', or that has no applied_by and a note saying to check UnbelievaBoat first

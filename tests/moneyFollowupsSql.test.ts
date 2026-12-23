@@ -68,6 +68,9 @@ test("0035: replies already used are copied in once, and a reply can't be taken 
   await db.exec(sql("0035_market_used_replies"));
   await db.exec(sql("0035_market_used_replies")); // safe to re-run
   assert.deepEqual((await rows<{ message_id: string }>("select message_id from public.market_used_replies order by 1")).map((r) => r.message_id), ["111", "222"]);
+  // each claim says which wait took it (the copied ones none), and the league's rows can be found when it's deleted
+  assert.deepEqual((await rows<{ token: string }>("select distinct token from public.market_used_replies")).map((r) => r.token), [""]);
+  assert.equal((await rows("select 1 from pg_indexes where tablename = 'market_used_replies' and indexname = 'market_used_replies_league'")).length, 1);
   const take = (id: string) => rows("insert into public.market_used_replies (message_id, league_id, user_id, report_key) values ($1, $2, $3, 'r')", [id, LEAGUE, user(3)]);
   await take("333");
   await assert.rejects(take("333"), /duplicate key/);

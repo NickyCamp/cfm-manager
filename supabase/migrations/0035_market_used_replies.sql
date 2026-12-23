@@ -21,8 +21,10 @@ create table if not exists public.market_used_replies (
   league_id uuid not null references public.leagues (id) on delete cascade,
   user_id uuid not null,                   -- the card it marked: this member in this report
   report_key text not null default '',
+  token text not null default '',          -- the wait that took it ("waiting <admin> <time>"); '' for replies copied in below
   created_at timestamptz not null default now()
 );
+create index if not exists market_used_replies_league on public.market_used_replies (league_id);
 alter table public.market_used_replies enable row level security;
 revoke all on public.market_used_replies from anon, authenticated;
 grant select, insert, delete on public.market_used_replies to service_role;
