@@ -107,14 +107,16 @@ export function usePortfolio(slug: string, index: PriceIndex, shared?: SharedSta
   const why = shared && !shared.member ? (shared.signedIn ? "Only members of this league can trade." : "Sign in as a member of this league to trade.")
     : needsLink ? "Link your Discord to bet Tickets: run /connect in the league's Discord and open the link it gives you." : "";
 
-  const call = useCallback(async (body: Record<string, unknown>): Promise<{ ok: boolean; qty?: number; amount?: number; error?: string }> => {
+  const call = useCallback(async (body: Record<string, unknown>): Promise<{ ok: boolean; qty?: number; amount?: number; error?: string; warning?: string }> => {
     try {
       const res = await fetch(`/api/leagues/${encodeURIComponent(slug)}/markets`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       const j = await res.json().catch(() => ({}));
-      if (!res.ok) return { ok: false, error: j.error || "Trade failed." };
+      // refreshed after a refusal too: a trade with no clear answer may have gone through
       router.refresh();
-      return { ok: true, qty: j.qty, amount: j.amount };
+      if (!res.ok) return { ok: false, error: j.error || "Trade failed." };
+      return { ok: true, qty: j.qty, amount: j.amount, warning: j.warning };
     } catch {
+      router.refresh();
       return { ok: false, error: "Couldn't reach the server." };
     }
   }, [slug, router]);
@@ -125,7 +127,7 @@ export function usePortfolio(slug: string, index: PriceIndex, shared?: SharedSta
     const sideName = side === "yes" ? "Yes" : "No";
     if (shared) {
       const r = await call({ market: m, outcome: o, side, kind: "buy", amount: dollars });
-      return r.ok ? { ok: true, text: `Bought ${r.qty} ${sideName} on ${label} for ${fmtAmount(r.amount!, currency)}. Pays ${fmtAmount(r.qty! * unit, currency)} if right.` } : { ok: false, text: r.error! };
+      return r.ok ? { ok: true, text: `Bought ${r.qty} ${sideName} on ${label} for ${fmtAmount(r.amount!, currency)}. Pays ${fmtAmount(r.qty! * unit, currency)} if right.${r.warning ? ` ⚠️ ${r.warning}` : ""}` } : { ok: false, text: r.error! };
     }
     const cur = load(slug);
     const price = sidePrice(index, m, o, side);
@@ -146,7 +148,7 @@ export function usePortfolio(slug: string, index: PriceIndex, shared?: SharedSta
     const sideName = side === "yes" ? "Yes" : "No";
     if (shared) {
       const r = await call({ market: m, outcome: o, side, kind: "sell", qty });
-      return r.ok ? { ok: true, text: `${isFutures(m) ? "Cashed out" : "Cancelled"} ${r.qty} ${sideName}: ${fmtAmount(r.amount!, currency)} back.` } : { ok: false, text: r.error! };
+      return r.ok ? { ok: true, text: `${isFutures(m) ? "Cashed out" : "Cancelled"} ${r.qty} ${sideName}: ${fmtAmount(r.amount!, currency)} back.${r.warning ? ` ⚠️ ${r.warning}` : ""}` } : { ok: false, text: r.error! };
     }
     const cur = load(slug);
     const at = cur.positions.findIndex((p) => p.m === m && p.o === o && p.side === side);
@@ -178,7 +180,7 @@ export function usePortfolio(slug: string, index: PriceIndex, shared?: SharedSta
   const value = wallet ? wallet.positions.reduce((a, p) => a + sellValue(index, p.m, p.o, p.side, p.qty, p, unit, Boolean(shared), shared?.economy?.cashoutFee ?? 0), 0) : 0;
   return {
     wallet, buy, sell, pick, reset, value: round2(value), total: wallet ? round2(wallet.cash + value) : START_CASH, shared: Boolean(shared), canTrade, why,
-    leaderboard: shared?.leaderboard ?? [], currency, unit, fmt, needsLink, balanceError: shared?.balanceError, breakdown: shared?.ticketsBreakdown, economy: shared?.economy, prize: shared?.prize,
+    leaderboard: shared?.leaderboard ?? [], leaderboardFailed: Boolean(shared?.leaderboardFailed), currency, unit, fmt, needsLink, balanceError: shared?.balanceError, breakdown: shared?.ticketsBreakdown, economy: shared?.economy, prize: shared?.prize,
   };
 }
 

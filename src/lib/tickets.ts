@@ -27,11 +27,16 @@ export type TicketsSetting = { enabled?: boolean; field?: "cash" | "bank"; mode?
 
 /** Tickets settings for a league, or null if it bets play money. A commissioner turns Tickets on for
  *  their league on the Markets setup page (leagues.settings.tickets); TICKETS_LEAGUES is the older
- *  env switch and still works when the league has no setting of its own. */
-export async function ticketsConfig(slug: string): Promise<TicketsConfig | null> {
+ *  env switch and still works when the league has no setting of its own.
+ *  `strict`: throw when the league can't be read, for a caller that would move money on the answer (a failed read
+ *  otherwise looks like play money). `league` is for tests. */
+export async function ticketsConfig(slug: string, opts: { strict?: boolean; league?: typeof leagueBySlug } = {}): Promise<TicketsConfig | null> {
   if (!process.env.UNBELIEVABOAT_TOKEN) return null;
-  const lg = await leagueBySlug(slug);
-  if (!lg) return null;
+  const lg = await (opts.league ?? leagueBySlug)(slug);
+  if (!lg) {
+    if (opts.strict) throw new Error("couldn't read the league");
+    return null;
+  }
   const own = (lg.settings?.tickets || null) as TicketsSetting | null;
   if (own?.mode === "prize") return null; // Option B: bets use the site's play balance
   const envOn = (process.env.TICKETS_LEAGUES || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).includes(slug.toLowerCase());
@@ -91,6 +96,8 @@ export async function ticketBalance(cfg: TicketsConfig, discordId: string): Prom
   const j = await ub(`/guilds/${cfg.guildId}/users/${discordId}`);
   return Number(j[cfg.field] ?? 0);
 }
+/** moveTickets errors that mean nothing moved: UnbelievaBoat's 4xx, or the move was never logged. A 408 isn't one. */
+export const REFUSED = /^UnbelievaBoat (?!408)4\d\d|^Couldn't log/;
 /** Adds (or with a negative amount, takes) Tickets in UnbelievaBoat, logged in market_ticket_moves first.
  *  Used for bet stakes (taken when a bet is placed), cancels / cash-outs (given back straight away),
  *  and since 2026-12-11 the admin-only Pay button on #previous-week-payouts cards (kind "payout").

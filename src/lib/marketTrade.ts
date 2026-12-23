@@ -3,7 +3,7 @@
 import { after } from "next/server";
 import { getLeagueData } from "@/lib/league/load";
 import { awardWho, isAwardMarket, marketBook, withAwardPlayers } from "@/lib/league/markets";
-import { betCaps, closeTimes, economyOf, teamsOfUser, fmtET, isMember, marketsShared, memberNames, placeTrade, placePick, prizeStakes, recordAfterTrade, betThisWeek, userPicks, weekStartedAt, suspendedNow } from "@/lib/marketStore";
+import { betCaps, closeTimes, teamsOfUser, fmtET, isMember, marketsShared, memberNames, placeTrade, placePick, prizeStakes, recordAfterTrade, betThisWeek, userPicks, weekStartedAt, suspendedNow } from "@/lib/marketStore";
 import { postBet, postPick } from "@/lib/discord/marketChannels";
 import { bookKey } from "@/lib/tickets";
 import { bookForMarket, marketModeOf, PRIZE_UNIT, prizeBookWeek, prizeRulesOf } from "@/lib/marketMode";
@@ -27,7 +27,9 @@ export type TradeArgs = {
   side: "yes" | "no"; kind: "buy" | "sell"; amount?: number; qty?: number;
 };
 export type TradeResult =
-  | { ok: true; qty: number; amount: number; before: number; after: number; outcomeLabel: string; marketTitle: string; tickets: boolean; cashout: boolean; currency: "usd" | "tickets" | "chips"; unit: number; weekLabel?: string }
+  | { ok: true; qty: number; amount: number; before: number; after: number; outcomeLabel: string; marketTitle: string; tickets: boolean; cashout: boolean; currency: "usd" | "tickets" | "chips"; unit: number; weekLabel?: string;
+      /** The trade went in, but something the member is owed couldn't be sent or recorded: always show it. */
+      warning?: string }
   | { ok: false; status: number; error: string };
 
 export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
@@ -157,9 +159,8 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
     }
   }
   const extend = isAwardMarket(a.market) ? (ids: string[]) => withAwardPlayers(marketBook(d), d, ids.map((id) => [a.market, id] as [string, string])).markets.find((x) => x.key === a.market) : undefined;
-  const economy = await economyOf(a.leagueId).catch(() => undefined);
   const startCash = prize && a.kind === "buy" ? await lockWeekStart(a.leagueId, book) : undefined;
-  const r = await placeTrade({ leagueId: a.leagueId, book, userId: a.userId, market: a.market, outcome: a.outcome, side: a.side, kind: a.kind, priced: m, amount, qty, tickets, extend, economy, weekCap, limits,
+  const r = await placeTrade({ leagueId: a.leagueId, book, userId: a.userId, market: a.market, outcome: a.outcome, side: a.side, kind: a.kind, priced: m, amount, qty, tickets, extend, weekCap, limits,
     ...(prize ? { unit: PRIZE_UNIT, startCash, weekLabel } : {}) });
   if (!r.ok) return { ok: false, status: 409, error: r.error };
 
@@ -173,7 +174,7 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
       .catch((e) => console.error("discord bet post", (e as Error).message));
   });
   return { ok: true, qty: r.qty, amount: r.amount, before: r.before, after: r.after, outcomeLabel: o.label, marketTitle: m.title, tickets: Boolean(tickets), cashout: r.cashout,
-    currency: prize ? "chips" : tickets ? "tickets" : "usd", unit: prize || tickets ? 100 : 1, weekLabel };
+    currency: prize ? "chips" : tickets ? "tickets" : "usd", unit: prize || tickets ? 100 : 1, weekLabel, ...(r.warning ? { warning: r.warning } : {}) };
 }
 
 /** Option B: a pick on a season-long market (no stake). Recorded with the price at that moment and the time;

@@ -20,6 +20,19 @@ const FLAGGED = /check UnbelievaBoat first/i;
 /** A bit longer than the watcher waits for the command (4 minutes). */
 export const WAIT_FRESH_MS = 5 * 60_000;
 
+/** Lines marketStore.ts placeTrade flags because it got no clear answer. applied_by is "check UnbelievaBoat · <kind> <ref>":
+ *    stake    a stake was taken for a bet that may or may not be recorded
+ *    timeout  UnbelievaBoat didn't confirm taking a stake (no bet was placed)
+ *    sale     a cancel / cash-out that may or may not be recorded (the amount is an estimate)
+ *  The kind stays on the line through "nothing owed" and Undo. Never written as "move N": the stake's own Ticket move is
+ *  "done", which would block paying it back. */
+export type FlagKind = "stake" | "timeout" | "sale";
+export const flagMark = (kind: FlagKind, ref: string | number) => `check UnbelievaBoat · ${kind} ${ref}`;
+export function flagOf(appliedBy: string | null | undefined): { kind: FlagKind; ref: string } | null {
+  const m = /^check UnbelievaBoat · (stake|timeout|sale) (\S+)/.exec(appliedBy || "");
+  return m ? { kind: m[1] as FlagKind, ref: m[2] } : null;
+}
+
 /** May this unapplied line's Tickets already have been sent? Then it's never part of a Pay until an admin says. */
 export function isUnclear(note: string | null | undefined, appliedBy: string | null | undefined): boolean {
   const by = appliedBy || "";
@@ -51,6 +64,8 @@ export const resting = (note: string | null | undefined): string | null => (FLAG
 export function reopenedAs(appliedBy: string | null | undefined): string | null {
   const by = appliedBy || "";
   if (!by.startsWith("checked sent")) return null;
+  const flag = /^checked sent · (stake|timeout|sale) (\S+)/.exec(by);
+  if (flag) return flagMark(flag[1] as FlagKind, flag[2]);
   return `check UnbelievaBoat · ${/^checked sent · (move \d+|g\d+)/.exec(by)?.[1] ?? "undone"}`;
 }
 
@@ -120,8 +135,9 @@ export type OwedMember = {
   userId: string; name: string;
   /** What's owed, and the only lines behind the command and "Mark applied". */
   net: number; ids: number[]; lines: string[];
-  /** Lines that may already have been sent: shown apart, with no command. */
-  check: { amount: number; lines: string[] } | null;
+  /** Lines an admin has to check: shown apart, with no command. `sends` may already have been sent; `bets` are stakes or
+   *  sales that weren't confirmed. Each is null when there are none. */
+  check: { amount: number; lines: string[]; sends: number | null; bets: number | null } | null;
   /** Tickets being sent right now, or whose command an admin has been given. Null when there are none. */
   busy: number | null;
 };
@@ -137,10 +153,11 @@ export function owedByMember(rows: OwedRow[], now: number): OwedMember[] {
     members.set(r.userId, m);
   }
   const text = (r: OwedRow) => `${r.amount >= 0 ? "+" : "−"}${Math.round(Math.abs(r.amount)).toLocaleString("en-US")} · ${r.note || r.kind}`;
+  const sum = (rows: OwedRow[]) => (rows.length ? total(rows) : null);
   return [...members].map(([userId, m]) => ({
     userId, name: m.name, net: total(m.owed), ids: m.owed.map((r) => r.id), lines: m.owed.map(text),
-    check: m.check.length ? { amount: total(m.check), lines: m.check.map(text) } : null,
-    busy: m.busy.length ? total(m.busy) : null,
+    check: m.check.length ? { amount: total(m.check), lines: m.check.map(text), sends: sum(m.check.filter((r) => !flagOf(r.appliedBy))), bets: sum(m.check.filter((r) => flagOf(r.appliedBy))) } : null,
+    busy: sum(m.busy),
   }));
 }
 

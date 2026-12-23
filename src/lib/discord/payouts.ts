@@ -7,9 +7,9 @@
 // so it's right even before admins apply them.
 import { leagueSettingsById } from "@/lib/leagueSettings";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { allRows, closeTimes, fmtET, ledgerRows, memberNames, type LedgerRow } from "@/lib/marketStore";
-import { bookKey, discordLinkOf, discordOfUser, moveTickets, type TicketsConfig } from "@/lib/tickets";
-import { claimedAt, CONFIRMED, freeFilter, inFlight, isAwaited, isUnclear, moveOf, reopenedAs, resting, swap, total, unclearGroups, write, type Line } from "@/lib/payoutLines";
+import { allRows, closeTimes, fmtET, fmtETSec, ledgerRows, memberNames, type LedgerRow } from "@/lib/marketStore";
+import { bookKey, discordLinkOf, discordOfUser, moveTickets, REFUSED, type TicketsConfig } from "@/lib/tickets";
+import { claimedAt, CONFIRMED, flagOf, freeFilter, inFlight, isAwaited, isUnclear, moveOf, reopenedAs, resting, swap, total, unclearGroups, write, type FlagKind, type Line } from "@/lib/payoutLines";
 import { getWeekSettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { floatersOf } from "@/lib/floaters";
 import { prizeBook, prizeRulesOf, prizeThreshold, weekProtected, weekStartOf } from "@/lib/marketMode";
@@ -61,6 +61,8 @@ export async function postPayoutReport(a: {
   prizeMode?: boolean;
   /** Option B: the game week (index) the report is for; every member who bet in it gets a card with their bets. */
   week?: number | null;
+  /** Something the admins should know about this report (prizes that couldn't be awarded). */
+  warning?: string;
 }, deps: ReportDeps = { db: supabaseAdmin, ledger: ledgerRows, settings: leagueSettingsById, names: memberNames, closes: closeTimes, link: discordOfUser }): Promise<{ state: PayoutState; text: string }> {
   const db = deps.db();
   const now = new Date();
@@ -117,11 +119,12 @@ export async function postPayoutReport(a: {
   if (!ch.ok) return { state: a.prev || {}, text: ch.status === 403 ? "The bot needs Manage Channels to post the payouts report." : `Discord said ${ch.status} creating the payouts channel.` };
   const channelId = String(ch.data.id);
 
-  type Card = { userId: string; name: string; net: number; embed: Embed; ids: number[]; zero: { id: number; applied_by: string | null }[]; unclear: number; rows: Button[][] };
+  type Card = { userId: string; name: string; net: number; embed: Embed; ids: number[]; zero: { id: number; applied_by: string | null }[]; sends: number; bets: number; rows: Button[][] };
   const cards: Card[] = [];
   for (const uid of users) {
     const mine = rows.filter((r) => r.userId === uid);
-    const money = cardMoney(reportKey, uid, mine, now.getTime());
+    const later = await laterTrades(db, a.leagueId, uid, mine);
+    const money = cardMoney(reportKey, uid, mine, now.getTime(), { later });
     const { net } = money;
     const disc = await deps.link(uid).catch(() => null);
     const name = names.get(uid) || "Member";
@@ -134,7 +137,7 @@ export async function postPayoutReport(a: {
       desc = next;
     }
     if (!lines.length) desc = money.unclear.length || money.waiting.length ? "Nothing new to pay.\n" : "No bets settled since the last report.\n";
-    const fields: Embed["fields"] = [...money.fields];
+    const fields: NonNullable<Embed["fields"]> = [];
     const checks = [...new Set(mine.map((r) => gameOf(r.market)).filter((x): x is number => Boolean(x)))].map((g) => {
       const c = closes.get(g), lb = lastBet.get(`${uid}|${g}`);
       const late = c && lb && Date.parse(lb) >= Date.parse(c.closeAt);
@@ -147,22 +150,24 @@ export async function postPayoutReport(a: {
     const cmd = net === 0 ? "Nothing to add or remove." : disc
       ? payCommand(net, disc.id, a.tickets.field)
       : `${net > 0 ? "Add" : "Remove"} ${n0(Math.abs(net))} Tickets ${net > 0 ? "to" : "from"} ${name} by hand.`;
+    const embed: Embed = {
+      title: clip(`${name}${teamOf.get(uid) ? ` · ${teamOf.get(uid)}` : ""} · ${net !== 0 ? `${signed(net)} Tickets` : money.unclear.length ? (money.onlyFlags ? "needs a check" : "check UnbelievaBoat") : money.waiting.length ? "in progress" : "even"}`, 256),
+      color: net > 0 ? GREEN_C : net < 0 ? 0xc62828 : BRAND,
+      description: `${who}\n${desc}\n**Net: ${signed(net)} Tickets**\n${cmd}`,
+      footer: { text: money.footer },
+    };
+    // the warnings get what the rest of the card leaves
+    const sized = cardMoney(reportKey, uid, mine, now.getTime(), { later, space: CARD_MAX - size({ ...embed, fields }) });
     cards.push({
-      userId: uid, name, net, ids: mine.map((r) => r.id), zero: net === 0 ? money.payable.map((r) => ({ id: r.id, applied_by: r.appliedBy })) : [], unclear: money.unclearSum, rows: money.rows,
-      embed: {
-        title: clip(`${name}${teamOf.get(uid) ? ` · ${teamOf.get(uid)}` : ""} · ${net !== 0 ? `${signed(net)} Tickets` : money.unclear.length ? "check UnbelievaBoat" : money.waiting.length ? "in progress" : "even"}`, 256),
-        color: net > 0 ? GREEN_C : net < 0 ? 0xc62828 : BRAND,
-        description: `${who}\n${desc}\n**Net: ${signed(net)} Tickets**\n${cmd}`,
-        fields,
-        footer: { text: money.footer },
-      },
+      userId: uid, name, net, ids: mine.map((r) => r.id), zero: net === 0 ? money.payable.map((r) => ({ id: r.id, applied_by: r.appliedBy })) : [], sends: money.unclearSum - money.flaggedSum, bets: money.flaggedSum, rows: sized.rows,
+      embed: fitCard({ ...embed, fields: [...sized.fields, ...fields] }),
     });
   }
   cards.sort((x, y) => x.name.localeCompare(y.name));
 
   const add = cards.filter((c) => c.net > 0).reduce((s, c) => s + c.net, 0);
   const remove = cards.filter((c) => c.net < 0).reduce((s, c) => s - c.net, 0);
-  const toCheck = cards.reduce((s, c) => s + c.unclear, 0);
+  const toCheck = cards.reduce((s, c) => s + c.sends, 0), toSettle = cards.reduce((s, c) => s + c.bets, 0);
   await dc("POST", `/channels/${channelId}/messages`, {
     allowed_mentions: { parse: [] },
     embeds: [{
@@ -178,7 +183,9 @@ export async function postPayoutReport(a: {
       ]).concat([
         `**Kickoff check:** each card shows the kickoff on record and the member's last bet on that game. If a kickoff was wrong, run \`/verifykickoff team time\` with the real kickoff: bets placed after it are voided and the correction shows up in the next report.`,
         cards.length ? `**${cards.length}** member${cards.length === 1 ? "" : "s"} · add **${n0(add)}**${remove ? ` · remove **${n0(remove)}**` : ""} Tickets in total.` : a.prizeMode ? `Nobody bet that week.` : "Nobody bet since the last report.",
-      ]).concat(toCheck ? [`⚠️ **${n0(toCheck)}** Tickets from earlier sends aren't in that total: check UnbelievaBoat, then use the buttons on those cards.`] : []).join("\n\n"),
+      ]).concat(toCheck ? [`⚠️ **${n0(toCheck)}** Tickets from earlier sends aren't in that total: check UnbelievaBoat, then use the buttons on those cards.`] : [])
+        .concat(toSettle ? [`⚠️ **${n0(toSettle)}** Tickets from stakes or sales that weren't confirmed aren't in that total: check them as each card says, then use its buttons.`] : [])
+        .concat(a.warning ? [a.warning] : []).join("\n\n"),
       footer: { text: `Report ${reportKey} · posted ${fmtET(now)}` },
     }],
   });
@@ -203,7 +210,7 @@ export async function postPayoutReport(a: {
     await sleep(250);
   }
   const missed = failed ? ` ⚠️ ${failed} card${failed === 1 ? "" : "s"} failed to post: post the report again.` : "";
-  return { state: { channelId, reportKey, since: now.toISOString() }, text: `Payouts report posted: ${cards.length} member${cards.length === 1 ? "" : "s"}, add ${n0(add)}, remove ${n0(remove)} Tickets.${missed}` };
+  return { state: { channelId, reportKey, since: now.toISOString() }, text: `Payouts report posted: ${cards.length} member${cards.length === 1 ? "" : "s"}, add ${n0(add)}, remove ${n0(remove)} Tickets.${missed}${a.warning ? ` ${a.warning}` : ""}` };
 }
 
 /** Bet line on an Option B card: pick, where, stake and result in chips. */
@@ -241,18 +248,30 @@ function mainButtons(key: string, userId: string, free: { amount: number | strin
   return pay.length || !free.length ? pay : [markRunButton(key, userId)];
 }
 
-type Unsure = { id: number; amount: number | string; note: string | null; applied_by: string | null };
+/** For each kind of flagged line: the buttons (nothing is owed / it's owed) and why it's owed once freed. */
+const FLAGS: Record<FlagKind, { nothing: string; owed: string; freed: string }> = {
+  stake: { nothing: "Bet is there: owe nothing", owed: "No bet: pay it back", freed: "there's no bet, so the stake is owed" },
+  timeout: { nothing: "Not taken: owe nothing", owed: "Taken: pay it back", freed: "the stake was taken, so it's owed back" },
+  sale: { nothing: "Still open: owe nothing", owed: "Bet was sold: pay it", freed: "the bet was sold, so it's owed" },
+};
+type Unsure = { id: number; amount: number | string; note: string | null; applied_by: string | null; later?: string };
 const wasSent = (group: Unsure[]) => /^sent move/.test(group[0].applied_by || "");
 /** Discord allows 5 rows: each send to check gets its own, under the main row if there is one. */
 const groupRoom = (main: Button[]) => (main.length ? 4 : 5);
 /** For each send to check: mpx = it went through, mpr = it didn't (not offered when UnbelievaBoat confirmed it). */
-function unclearRows(key: string, userId: string, main: Button[], lines: Unsure[]): Button[][] {
+function unclearRows(key: string, userId: string, main: Button[], lines: Unsure[], hidden: Set<number>): Button[][] {
   const groups = unclearGroups(lines);
   return groups.slice(0, groupRoom(main)).map((g, i) => {
+    if (hidden.has(g[0].id)) return []; // the card has no room to say what it is
     const id = `${key}|${userId}|${g[0].id}`;
     const tag = groups.length > 1 ? ` · #${i + 1}, ${n0(total(g))}` : "";
     const also = main.length && groups.length === 1 ? "Earlier: " : "";
     if (wasSent(g)) return [{ type: 2, style: 2, label: `Mark sent ✓${tag}`, custom_id: `mpx|${id}` }];
+    const flag = flagOf(g[0].applied_by);
+    if (flag) return [
+      { type: 2, style: 2, label: `${FLAGS[flag.kind].nothing}${tag}`, custom_id: `mpx|${id}` },
+      { type: 2, style: 4, label: `${FLAGS[flag.kind].owed}${tag}`, custom_id: `mpr|${id}` },
+    ];
     return [
       { type: 2, style: 2, label: `${also}I ran it ✓${tag}`, custom_id: `mpx|${id}` },
       { type: 2, style: 4, label: `${also}Not paid (try again)${tag}`, custom_id: `mpr|${id}` },
@@ -261,42 +280,108 @@ function unclearRows(key: string, userId: string, main: Button[], lines: Unsure[
 }
 const actionRows = (rows: Button[][]) => rows.filter((r) => r.length).map((components) => ({ type: 1, components }));
 
-const WARN = "⚠️ Check UnbelievaBoat", BUSY = "⏳ In progress";
-function unclearField(lines: Unsure[], main: Button[]) {
-  const groups = unclearGroups(lines);
-  const moves = [...new Set(lines.map(moveOf).filter(Boolean))];
-  const about = (g: Unsure[]) => `${n0(total(g))} Tickets${moveOf(g[0]) ? ` · move ${moveOf(g[0])}` : ""}${wasSent(g) ? " · sent, but not recorded" : ""}`;
-  const text = [
-    `⚠️ ${n0(total(lines))} Tickets from an earlier Pay may already have been sent: check UnbelievaBoat${moves.length ? ` (move ${moves.join(", ")})` : ""}`,
-    ...(groups.length > 1 ? groups.map((g, i) => `#${i + 1}: ${about(g)}`) : wasSent(groups[0]) ? ["It was sent, but not recorded: tap Mark sent."] : []),
-    ...(groups.length > groupRoom(main) ? [`Buttons are shown for the first ${groupRoom(main)}: settle those and post the report again for the rest.`] : []),
-  ].join("\n");
-  return { name: WARN, value: clip(text, 1024) };
+const WARN = "⚠️ Check UnbelievaBoat", TO_CHECK = "⚠️ To check", BUSY = "⏳ In progress";
+/** Discord refuses a message whose embed text adds up to more than this. */
+const CARD_MAX = 6000;
+const size = (e: Embed) => (e.title?.length ?? 0) + (e.description?.length ?? 0) + (e.footer?.text.length ?? 0) + (e.author?.name.length ?? 0) + (e.fields ?? []).reduce((s, f) => s + f.name.length + f.value.length, 0);
+/** A card still over the limit loses bet lines from its description; the Net and command stay. */
+function fitCard(e: Embed): Embed {
+  const over = size(e) - CARD_MAX;
+  if (over <= 0 || !e.description) return e;
+  const at = e.description.lastIndexOf("\n**Net:");
+  const tail = at >= 0 ? e.description.slice(at) : "", more = "…\nMore on the site.\n";
+  return { ...e, description: `${e.description.slice(0, Math.max(0, e.description.length - over - tail.length - more.length))}${more}${tail}` };
 }
 
-/** The card's fields with the warnings brought up to date for the buttons and lines it now has. */
-const fieldsWith = (e: Embed, main: Button[], left: Unsure[]) => [
-  ...(e.fields || []).filter((f) => f.name !== WARN && (f.name !== BUSY || main.some((b) => b.label === "Cancel"))),
-  ...(left.length ? [unclearField(left, main)] : []),
-];
+/** One field for earlier sends, and one for each flagged stake or sale, which names its bet (the line's note), as many
+ *  as `space` characters hold (always one). `hidden`: the flagged lines left off, which get no buttons either. */
+function unclearFields(lines: Unsure[], main: Button[], space: number) {
+  const groups = unclearGroups(lines);
+  const room = groupRoom(main);
+  const sends = lines.filter((l) => !flagOf(l.applied_by));
+  const moves = [...new Set(sends.map(moveOf).filter(Boolean))];
+  const about = (g: Unsure[]) => `${n0(total(g))} Tickets${moveOf(g[0]) ? ` · move ${moveOf(g[0])}` : ""}${wasSent(g) ? " · sent, but not recorded" : ""}`;
+  const more = sends.length && groups.length > room ? `Buttons are shown for the first ${room}: settle those and post the report again for the rest.` : "";
+  const fields: { name: string; value: string }[] = [];
+  if (sends.length) {
+    fields.push({ name: WARN, value: clip([
+      `⚠️ ${n0(total(sends))} Tickets from an earlier Pay may already have been sent: check UnbelievaBoat${moves.length ? ` (move ${moves.join(", ")})` : ""}`,
+      ...(groups.length > 1 ? groups.flatMap((g, i) => (flagOf(g[0].applied_by) ? [] : [`#${i + 1}: ${about(g)}`])) : wasSent(groups[0]) ? ["It was sent, but not recorded: tap Mark sent."] : []),
+      ...(more ? [more] : []),
+    ].join("\n"), 1024) });
+  }
+  const flagged = groups.map((g, i) => ({ g, i })).filter((x) => flagOf(x.g[0].applied_by));
+  const rest = (n: number) => ({ name: TO_CHECK, value: `+${n} more, see the site's Payouts tab. Settle these and post the report again for the rest.` });
+  let used = fields.reduce((s, f) => s + f.name.length + f.value.length, 0), shown = 0;
+  for (const { g, i } of flagged) {
+    if (i >= room) break;
+    // what's needed to decide comes first, so a long name can't push it off the end
+    const value = clip([`${n0(total(g))} Tickets · ${g[0].note}`, ...(g[0].later ? [g[0].later] : [])].join("\n"), 1024);
+    const field = { name: `${TO_CHECK}${groups.length > 1 ? ` · #${i + 1}` : ""}`, value };
+    const left = flagged.length - shown - 1, spare = left ? rest(left).name.length + rest(left).value.length : 0;
+    if (shown && used + field.name.length + field.value.length + spare > space) break;
+    fields.push(field);
+    used += field.name.length + field.value.length;
+    shown++;
+  }
+  if (shown < flagged.length) fields.push(rest(flagged.length - shown));
+  return { fields, hidden: new Set(flagged.slice(shown).map((x) => x.g[0].id)) };
+}
+
+/** The card with its warnings brought up to date for the buttons and lines it now has, inside Discord's limit. */
+function cardWith(e: Embed, main: Button[], left: Unsure[]) {
+  const kept = (e.fields || []).filter((f) => f.name !== WARN && !f.name.startsWith(TO_CHECK) && (f.name !== BUSY || main.some((b) => b.label === "Cancel")));
+  const unsure = left.length ? unclearFields(left, main, CARD_MAX - size({ ...e, fields: kept })) : { fields: [], hidden: new Set<number>() };
+  return { embed: fitCard({ ...e, fields: [...kept, ...unsure.fields] }), hidden: unsure.hidden };
+}
+
+/** A flagged line, as far as looking for a retry needs it. */
+type Flagged = { id: number; appliedBy: string | null; market: string | null | undefined; outcome: string | null | undefined; at: string | null | undefined };
+/** A retry can go in while the first call is still hanging, so before the line saying so is written. */
+const AROUND_MS = 30_000;
+/** For each flagged line, the member's other Ticket buys and cancels on the same market and outcome, from shortly before
+ *  the line was written on: a retry is its own trade, and an admin should see it before deciding. Says so when it
+ *  couldn't look. */
+async function laterTrades(db: ReturnType<typeof supabaseAdmin>, leagueId: string, userId: string, lines: Flagged[]): Promise<Map<number, string>> {
+  const out = new Map<number, string>();
+  for (const l of lines) {
+    if (!(flagOf(l.appliedBy) || flagOf(reopenedAs(l.appliedBy))) || !l.market || !l.outcome || !l.at) continue;
+    const { data, error } = await db.from("market_trades").select("id, season, created_at").eq("league_id", leagueId).eq("user_id", userId)
+      .eq("market_key", l.market).eq("outcome_id", l.outcome).in("kind", ["buy", "sell"]).gt("created_at", new Date(Date.parse(l.at) - AROUND_MS).toISOString()).order("id").limit(50);
+    if (error) { console.error("payouts later trades", error.message); out.set(l.id, "Couldn't look for a later trade: check the trade log."); continue; }
+    const trades = (data || []).filter((t) => Number(t.season) % 10 === 1); // Tickets books
+    const after = (t: { created_at: string }) => Date.parse(t.created_at) > Date.parse(l.at!);
+    const name = (list: typeof trades) => `(#${list[0].id}, ${fmtETSec(list[0].created_at)})${list.length > 1 ? ` and ${list.length - 1} more` : ""}`;
+    const near = trades.filter((t) => !after(t)), later = trades.filter(after);
+    const said = [
+      ...(near.length ? [`There's another trade around then ${name(near)}: check whether it's this attempt or a retry.`] : []),
+      ...(later.length ? [`A later trade exists ${name(later)}.`] : []),
+    ];
+    if (said.length) out.set(l.id, said.join(" "));
+  }
+  return out;
+}
 
 /** What a new report card asks an admin to do. Lines that may already have been sent, or whose command an admin was
  *  just given, aren't part of the Pay total. */
-export function cardMoney<T extends { id: number; amount: number; note: string; appliedBy: string | null }>(key: string, userId: string, mine: T[], now = Date.now()) {
+export function cardMoney<T extends { id: number; amount: number; note: string; appliedBy: string | null }>(key: string, userId: string, mine: T[], now = Date.now(), opts: { space?: number; later?: Map<number, string> } = {}) {
   const unclear = mine.filter((r) => isUnclear(r.note, r.appliedBy));
   const waiting = mine.filter((r) => !unclear.includes(r) && isAwaited(r.appliedBy, now));
   const payable = mine.filter((r) => !unclear.includes(r) && !waiting.includes(r));
   const net = total(payable);
   const main = mainButtons(key, userId, net === 0 ? [] : payable, waiting);
-  const unsure = unclear.map((r) => ({ id: r.id, amount: r.amount, note: r.note, applied_by: r.appliedBy }));
+  const unsure = unclear.map((r) => ({ id: r.id, amount: r.amount, note: r.note, applied_by: r.appliedBy, later: opts.later?.get(r.id) }));
+  const view = unclear.length ? unclearFields(unsure, main, opts.space ?? CARD_MAX) : { fields: [], hidden: new Set<number>() };
+  const flagged = unclear.filter((r) => flagOf(r.appliedBy));
+  const onlyFlags = unclear.length > 0 && flagged.length === unclear.length;
   return {
-    payable, waiting, unclear, net, unclearSum: total(unclear),
+    payable, waiting, unclear, net, unclearSum: total(unclear), flaggedSum: total(flagged), onlyFlags,
     fields: [
       ...(waiting.length ? [{ name: BUSY, value: `${n0(total(waiting))} Tickets are waiting for a command an admin was just given: tap I ran it, or Cancel.` }] : []),
-      ...(unclear.length ? [unclearField(unsure, main)] : []),
+      ...view.fields,
     ],
-    rows: [main, ...unclearRows(key, userId, main, unsure)].filter((r) => r.length),
-    footer: unclear.length ? "Check UnbelievaBoat: see below" : waiting.length ? "Waiting for a command" : net === 0 ? "Nothing to pay" : "Not paid yet",
+    rows: [main, ...unclearRows(key, userId, main, unsure, view.hidden)].filter((r) => r.length),
+    footer: unclear.length ? (onlyFlags ? "Something to check: see below" : "Check UnbelievaBoat: see below") : waiting.length ? "Waiting for a command" : net === 0 ? "Nothing to pay" : "Not paid yet",
   };
 }
 
@@ -307,12 +392,15 @@ function withNet(e: Embed, net: number, scrub = false): Embed {
   return {
     ...e,
     description: e.description.replace(/\*\*Net: [\s\S]*$/, `**Net: ${signed(net)} Tickets**\nUse the buttons below.`),
-    title: e.title?.replace(/ · (?:even|in progress|check UnbelievaBoat|[+−]?[\d,]+ Tickets)$/, ` · ${signed(net)} Tickets`),
+    title: e.title?.replace(/ · (?:even|in progress|check UnbelievaBoat|needs a check|[+−]?[\d,]+ Tickets)$/, ` · ${signed(net)} Tickets`),
   };
 }
 
+/** A card's line: what paying it needs, and what looking for a retry needs. */
+type CardLine = Line & { market_key?: string | null; outcome_id?: string | null; created_at?: string | null };
 const linesOf = (db: ReturnType<typeof supabaseAdmin>, leagueId: string, userId: string, key: string) =>
-  db.from("market_ledger").select("id, amount, note, applied_at, applied_by").eq("league_id", leagueId).eq("user_id", userId).eq("report_key", key);
+  db.from("market_ledger").select("id, amount, note, applied_at, applied_by, market_key, outcome_id, created_at").eq("league_id", leagueId).eq("user_id", userId).eq("report_key", key);
+const flaggedOf = (lines: CardLine[]) => lines.map((r) => ({ id: r.id, appliedBy: r.applied_by, market: r.market_key, outcome: r.outcome_id, at: r.created_at }));
 
 /** What Pay and the watcher reach outside for; tests pass fakes. */
 export type PayDeps = {
@@ -327,9 +415,6 @@ const REAL: PayDeps = { db: supabaseAdmin, link: (u) => discordLinkOf(u), move: 
 
 /** "I ran it", the watcher or the site marked this line paid in the last 10 minutes. */
 const justMarked = (r: Line, now: number) => Boolean(r.applied_at && now - Date.parse(r.applied_at) < 10 * 60_000 && /\((?:by hand|site)\)$| · msg \d+$|^checked sent/.test(r.applied_by || ""));
-
-/** A clear refusal (UnbelievaBoat's 4xx, or the move was never logged) means nothing moved. A 408 isn't one. */
-const REFUSED = /^UnbelievaBoat (?!408)4\d\d|^Couldn't log/;
 
 export type RunWatch = { leagueId: string; key: string; userId: string; adminId: string; channelId: string; since: number; token: string; amount: number; discordId: string | null };
 
@@ -347,8 +432,9 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
   const reply = (content: string) => ({ type: 4, data: { content, flags: 1 << 6 } });
   const { data, error: le } = await linesOf(db, leagueId, userId, key);
   if (le) return reply(`Couldn't read that card: ${le.message}`);
-  const lines = (data || []) as Line[];
+  const lines = (data || []) as CardLine[];
   if (!lines.length) return reply("This card is out of date: post the report again.");
+  const later = await laterTrades(db, leagueId, userId, flaggedOf(lines));
   const open = lines.filter((r) => !r.applied_at);
   const unclear = open.filter((r) => isUnclear(r.note, r.applied_by));
   const awaited = open.filter((r) => isAwaited(r.applied_by, now.getTime()));
@@ -359,32 +445,34 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
 
   /** The updated card. `left`: lines still to be checked. `net`: what's to pay now, if the card may say otherwise. */
   const card = (footer: string, main: Button[], left: Line[] = unclear, net?: number, scrub = false) => {
-    const shown = net === undefined ? e : withNet(e, net, scrub);
-    return { type: 7, data: { embeds: [{ ...shown, fields: fieldsWith(e, main, left), footer: { text: footer } }], components: actionRows([main, ...unclearRows(key, userId, main, left)]), allowed_mentions: { parse: [] } } };
+    const unsure = left.map((r) => ({ ...r, later: later.get(r.id) }));
+    const view = cardWith({ ...(net === undefined ? e : withNet(e, net, scrub)), footer: { text: footer } }, main, unsure);
+    return { type: 7, data: { embeds: [view.embed], components: actionRows([main, ...unclearRows(key, userId, main, unsure, view.hidden)]), allowed_mentions: { parse: [] } } };
   };
   const main = (free: Line[], waiting: Line[] = awaited) => mainButtons(key, userId, free, waiting);
   const sentByMove = lines.some((r) => /paid move \d+/.test(r.applied_by || ""));
   /** Nothing free to pay, but something to check. */
   const onlyUnclear = () => unclear.some((r) => inFlight(r.applied_by, now.getTime()))
     ? reply("Someone is already paying this card.")
-    : card("⚠️ Check UnbelievaBoat before paying again", main(payable), unclear, amount);
+    : card(unclear.every((r) => flagOf(r.applied_by)) ? "⚠️ Check what's below first" : "⚠️ Check UnbelievaBoat before paying again", main(payable), unclear, amount);
 
   if (kind === "mpx" || kind === "mpr") {
     if (!unclear.length) return reply("Nothing left to check on this card.");
     const groups = unclearGroups(unclear);
     // an older button names no send: it only acts when there's just the one
     const one = extra ? groups.find((g) => g.some((r) => r.id === Number(extra))) : groups.length === 1 ? groups[0] : undefined;
-    if (!one) return card(extra ? "That one was already settled." : "More than one send to check here: use the buttons for each one.", main(payable));
+    if (!one) return card(extra ? "That one was already settled." : `More than one ${unclear.every((r) => flagOf(r.applied_by)) ? "thing" : "send"} to check here: use the buttons for each one.`, main(payable));
     if (one.some((r) => inFlight(r.applied_by, now.getTime()))) return reply("That payment may still be on its way. Give it a couple of minutes.");
-    const move = moveOf(one[0]);
+    const move = moveOf(one[0]), flag = flagOf(one[0].applied_by);
     const left = unclear.filter((r) => !one.includes(r));
     if (kind === "mpx") {
-      const stamp = `checked sent · ${move ? `move ${move}` : `g${one[0].id}`} · ${by}`.slice(0, 64);
+      // a flagged line keeps its kind, so an Undo brings its own buttons back (payoutLines.ts reopenedAs)
+      const stamp = `checked sent · ${flag ? `${flag.kind} ${flag.ref}` : move ? `move ${move}` : `g${one[0].id}`} · ${by}`.slice(0, 64);
       const res = await swap(db, one, () => ({ applied_at: now.toISOString(), applied_by: stamp }));
       if (res.error) return reply(`Couldn't save that: ${res.error}`);
       if (res.ids.length !== one.length) return reply("That card changed in the meantime. Try again.");
       const after = main(payable);
-      return card(`✅ Earlier send of ${n0(total(one))} marked paid by ${by} · ${fmtET(now)}`, after.length || sentByMove ? after : [undoButton(key, userId)], left);
+      return card(flag ? `✅ Checked, nothing owed for ${n0(total(one))} · ${by} · ${fmtET(now)}` : `✅ Earlier send of ${n0(total(one))} marked paid by ${by} · ${fmtET(now)}`, after.length || sentByMove ? after : [undoButton(key, userId)], left);
     }
     if (wasSent(one)) return reply(`UnbelievaBoat confirmed this was sent${move ? ` (move ${move})` : ""}, so it can't be paid again. Tap Mark sent.`);
     const claimed = claimedAt(one[0].applied_by);
@@ -409,7 +497,7 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
     if (res.error) return reply(`Couldn't save that: ${res.error}`);
     if (res.ids.length !== one.length) return reply("That card changed in the meantime. Try again.");
     const free = [...payable, ...one.map((r) => ({ ...r, applied_by: freed(r) }))];
-    return card(`Not paid yet · ${by} checked: the earlier send didn't go through${awaited.length ? ` · still waiting on the command for ${n0(Math.abs(total(awaited)))}` : ""}`, main(free), left, total(free));
+    return card(`Not paid yet · ${by} checked: ${flag ? FLAGS[flag.kind].freed : "the earlier send didn't go through"}${awaited.length ? ` · still waiting on the command for ${n0(Math.abs(total(awaited)))}` : ""}`, main(free), left, total(free));
   }
 
   if (kind === "mpu") {
@@ -560,12 +648,15 @@ export async function watchForRun(w: RunWatch, embeds: Embed[], by: string, deps
   const read = async () => {
     const { data, error } = await linesOf(db, w.leagueId, w.userId, w.key);
     if (error) console.error("payout watch read", error.message);
-    return error ? null : ((data || []) as Line[]);
+    return error ? null : ((data || []) as CardLine[]);
   };
   /** The card update, keeping the warning and buttons for any lines still to be checked. */
-  const update = (footer: string, main: Button[], lines: Line[], net?: number) => { // net: only for cards that may hold sent money
-    const left = lines.filter((r) => !r.applied_at && isUnclear(r.note, r.applied_by));
-    return { embeds: [{ ...(net === undefined ? e : withNet(e, net, true)), fields: fieldsWith(e, main, left), footer: { text: footer } }], components: actionRows([main, ...unclearRows(w.key, w.userId, main, left)]), allowed_mentions: { parse: [] } };
+  const update = async (footer: string, main: Button[], lines: CardLine[], net?: number) => { // net: only for cards that may hold sent money
+    const open = lines.filter((r) => !r.applied_at && isUnclear(r.note, r.applied_by));
+    const later = await laterTrades(db, w.leagueId, w.userId, flaggedOf(open));
+    const left = open.map((r) => ({ ...r, later: later.get(r.id) }));
+    const view = cardWith({ ...(net === undefined ? e : withNet(e, net, true)), footer: { text: footer } }, main, left);
+    return { embeds: [view.embed], components: actionRows([main, ...unclearRows(w.key, w.userId, main, left, view.hidden)]), allowed_mentions: { parse: [] } };
   };
   /** Free lines this wait doesn't cover (freed after the command was given). */
   const others = (lines: Line[]) => lines.filter((r) => !r.applied_at && r.applied_by !== w.token && !isUnclear(r.note, r.applied_by) && !isAwaited(r.applied_by, deps.now()));

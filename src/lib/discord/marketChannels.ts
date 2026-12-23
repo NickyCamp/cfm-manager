@@ -21,7 +21,7 @@ import { eaSaysOver, liveWeekCached } from "@/lib/eaLive";
 import { guideEntries, guideSig, type GuideEntry } from "./marketGuide";
 import { betWords } from "./betText";
 import { marketModeOf, prizeRulesOf, type MarketMode } from "@/lib/marketMode";
-import { settlePrizeBooksAndAward } from "@/lib/prizes";
+import { prizeWarning, settlePrizeBooksAndAward } from "@/lib/prizes";
 import { weekReady, weekRecap } from "@/lib/marketRecap";
 import { settleSnapshots, snapshotLines } from "@/lib/marketLines";
 import { bookKey } from "@/lib/tickets";
@@ -534,14 +534,14 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
     // Option A pays from the Tickets config; Option B's prizes go in the same report (guild + cash/bank)
     const cfg = mi.payout;
     // both options settle every time, so bets placed before a /marketmode switch still finish and pay the way they were placed
-    await settlePrizeBooksAndAward(lg.id, d, marketBook(d)).catch((e) => console.error("settle prize", (e as Error).message));
+    const prizeFailed = await settlePrizeBooksAndAward(lg.id, d, marketBook(d)).then((r) => r.failed, (e) => { console.error("settle prize", (e as Error).message); return (e as Error).message; });
     await settleFinished(lg.id, bookKey(d.season.year, true), d, marketBook(d), true).catch((e) => console.error("settle tickets", (e as Error).message));
     if (mode === "play") await settleFinished(lg.id, d.season.year, d, marketBook(d), false).catch((e) => console.error("settle", (e as Error).message));
 
     // after an advance: the payouts report for the week that just ended (Tickets and Option B leagues)
     let report = "";
     if (cfg && state.weekKey && state.weekKey !== key) {
-      const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book: marketBook(d), tickets: cfg, prev: state.payouts, title: titleOfWeek(d, state.weekKey), prizeMode: mode === "prize", week: weekOfKey(state.weekKey) })
+      const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book: marketBook(d), tickets: cfg, prev: state.payouts, title: titleOfWeek(d, state.weekKey), prizeMode: mode === "prize", week: weekOfKey(state.weekKey), warning: prizeFailed ? prizeWarning(prizeFailed) : undefined })
         .catch((e) => ({ state: state!.payouts || {}, text: `Payouts report failed: ${(e as Error).message}` }));
       state.payouts = r.state; report = ` ${r.text}`;
     }
@@ -750,9 +750,9 @@ export async function postPayoutsNow(slug: string): Promise<string> {
   const d = await getLeagueData(slug);
   if (!d) return "No league data yet.";
   const book = marketBook(d);
-  await settlePrizeBooksAndAward(lg.id, d, book);
+  const { failed } = await settlePrizeBooksAndAward(lg.id, d, book);
   await settleFinished(lg.id, bookKey(d.season.year, true), d, book, true);
-  const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book, tickets: cfg, prev: state.payouts, title: `${d.season.title} (so far)`, prizeMode: mi.mode === "prize", week: d.season.stage === 1 ? d.season.week : null });
+  const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book, tickets: cfg, prev: state.payouts, title: `${d.season.title} (so far)`, prizeMode: mi.mode === "prize", week: d.season.stage === 1 ? d.season.week : null, warning: failed ? prizeWarning(failed) : undefined });
   // lock the new channel first (Discord calls), then save in one short step
   const scratch: MarketChannels = { ...state, payouts: r.state };
   await lockMarketChannels(guildId, scratch, [r.state.channelId]).catch(() => "");
