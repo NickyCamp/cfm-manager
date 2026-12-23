@@ -31,7 +31,7 @@ import { buildReport, seasonOf, startDayEnd, type Member, type Report, type Stor
 import { parseUse, type Use, type UseMessage } from "@/lib/store/uses";
 import { gatherMembers, issueLines, listAllMembers, lookupsDegraded, MAX_DEGRADED_TRIES, nameMembers, resolveTeams, rosterHash, type MemberInfo } from "@/lib/store/roster";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
-import { withLeagueLock } from "./lock";
+import { LOCK_UNREAD, withLeagueLock } from "./lock";
 import { dc, dcWithFiles } from "./rest";
 import { managersByTeam, teamRolesChecked } from "./gameChannels";
 import { readActivity, teamUserName, userRunTeam } from "./activity";
@@ -654,7 +654,7 @@ export async function syncStoreTracker(slug: string, syncedAt?: string | null, o
       const st = activeTracker(fresh ? readStoreTracker(fresh) : null);
       if (!fresh || !st) return "The store tracker isn't set up (/storetracker).";
       return runTracker({ lg: fresh, st, data: () => getLeagueData(slug), syncedAt, now: new Date(), deadline: Math.min(o.deadline ?? Infinity, Date.now() + RUN_MS) });
-    });
+    }, { unread: LOCK_UNREAD });
   } catch (e) {
     console.error(`store tracker ${slug} failed`, e);
     return `Store tracker failed: ${(e as Error).message}`;
@@ -690,14 +690,14 @@ export async function refreshStoreGuide(slug: string): Promise<string> {
     const notes = await guideStep(st, fresh, await loadCatalog(fresh.id), now, save, Date.now() + REFRESH_MS);
     await save();
     return notes.join("; ") || "nothing to change";
-  });
+  }, { unread: LOCK_UNREAD });
 }
 
 /** Holiday redemptions' part of the cron (redemptions/cron.ts) goes first and takes at most this much of the run. */
 const REDEMPTION_MS = 60_000;
 
 /** The 15-minute cron: redeemed items for every league, then every league with the tracker on, inside one overall deadline. */
-export async function storeTrackerCron(): Promise<Record<string, string>> {
+export async function storeTrackerCron(db: typeof supabaseAdmin = supabaseAdmin): Promise<Record<string, string>> {
   const deadline = Date.now() + CRON_MS;
   const out: Record<string, string> = {};
   // redemptions: the check against Madden and the posts after the close and use-by dates, for any league, with or without the store tracker (src/lib/redemptions/cron.ts)
@@ -705,8 +705,8 @@ export async function storeTrackerCron(): Promise<Record<string, string>> {
     const { redemptionCron } = await import("@/lib/redemptions/cron");
     Object.assign(out, await redemptionCron({ deadline: Math.min(deadline, Date.now() + REDEMPTION_MS) }));
   } catch (e) { console.error("redemptions cron failed", e); }
-  const { data, error } = await supabaseAdmin().from("leagues").select("id, slug, last_synced_at, st:settings->storeTracker").not("settings->storeTracker", "is", null);
-  if (error) { console.error("store tracker cron: couldn't list leagues", error.message); return { ...out, error: error.message }; }
+  const { data, error } = await db().from("leagues").select("id, slug, last_synced_at, st:settings->storeTracker").not("settings->storeTracker", "is", null);
+  if (error) throw new Error(`store tracker cron: couldn't list leagues: ${error.message}`);
   for (const lg of (data || []) as unknown as { id: string; slug: string; last_synced_at: string | null; st: StoreTrackerState | null }[]) {
     if (!activeTracker(lg.st)) continue;
     if (Date.now() >= deadline) { out[lg.slug] = "skipped (out of time; next run)"; continue; }
@@ -1019,7 +1019,7 @@ export async function storeTrackerCmd(slug: string, opts: { channelId?: string; 
       `Seasons start ${st.seasonStarts.map((s, i) => `S${i + 1} ${s.slice(0, 10)}`).join(", ")} (midnight Eastern). It counts purchases ("buy item" lines) and updates the current season's chart every 15 minutes when something new comes in.`,
       res,
     ].filter(Boolean).join("\n");
-  }).catch((e) => { console.error("storetracker command failed", e); return `Store tracker failed: ${(e as Error).message}`; });
+  }, { unread: LOCK_UNREAD }).catch((e) => { console.error("storetracker command failed", e); return `Store tracker failed: ${(e as Error).message}`; });
 }
 
 /** For tests. */

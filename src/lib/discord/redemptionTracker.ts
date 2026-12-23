@@ -55,12 +55,15 @@ export type PostDeps = {
   log(message: string): void;
 };
 
-const BUSY = Symbol("busy");
-async function leagueSerial<T>(leagueId: string, work: () => Promise<T>): Promise<T> {
-  const { withLeagueLock } = await import("./lock");
+const BUSY = Symbol("busy"), UNREAD = Symbol("unread");
+/** Exported for tests, which pass their own database. */
+export async function leagueSerial<T>(leagueId: string, work: () => Promise<T>, db?: () => SupabaseClient): Promise<T> {
+  const { LOCK_UNREAD, withLeagueLock } = await import("./lock");
   return oneAtATime(`redemption-posts:${leagueId}`, async () => {
     for (let n = 0; n < 12; n++) {
-      const r = await withLeagueLock<T | typeof BUSY>(leagueId, "redemption", BUSY, work);
+      const r = await withLeagueLock<T | typeof BUSY | typeof UNREAD>(leagueId, "redemption", BUSY, work, { unread: UNREAD, db });
+      // a lock that couldn't be checked is not one left behind: nothing is posted without it (the caller logs this; /redemptionupdate repairs)
+      if (r === UNREAD) throw new Error(LOCK_UNREAD);
       if (r !== BUSY) return r as T;
       await sleep(1500);
     }

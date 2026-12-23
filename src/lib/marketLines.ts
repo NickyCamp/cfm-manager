@@ -46,15 +46,20 @@ export async function snapshotLines(leagueId: string, d: LeagueData, crowd: Mark
 }
 
 /** Records the result of every snapshotted line whose game is final; rebuilds the prop calibration when any changed. */
-export async function settleSnapshots(leagueId: string, d: LeagueData, mb: MarketBook = marketBook(d)): Promise<number> {
+export async function settleSnapshots(leagueId: string, d: LeagueData, mb: MarketBook = marketBook(d), db: ReturnType<typeof supabaseAdmin> = supabaseAdmin()): Promise<number> {
   if (missingTable) return 0;
-  const db = supabaseAdmin();
-  const { data, error } = await db.from("market_line_snapshots").select("league_id, season, week, game_id, market_key, outcome_id, kind, model_p, shown_p, hit")
-    .eq("league_id", leagueId).eq("season", d.season.year).is("hit", null).limit(5000);
-  if (error) { if (tableMissing(error)) missingTable = true; return 0; }
+  let data: Snap[];
+  try {
+    data = await allRows<Snap>((f, t) => db.from("market_line_snapshots").select("league_id, season, week, game_id, market_key, outcome_id, kind, model_p, shown_p, hit")
+      .eq("league_id", leagueId).eq("season", d.season.year).is("hit", null).order("market_key").order("outcome_id").range(f, t));
+  } catch (e) {
+    if (tableMissing({ message: (e as Error).message })) missingTable = true;
+    else console.error("settle snapshots: couldn't read them", leagueId, (e as Error).message);
+    return 0;
+  }
   const games = new Map(d.games.map((g) => [g.id, g]));
   const done: Snap[] = [], gone: Snap[] = [];
-  for (const r of (data || []) as Snap[]) {
+  for (const r of data) {
     const g = games.get(Number(r.game_id));
     if (!g || !(g.final || g.forced || g.disconnect)) continue;
     const res = outcomeResult(d, mb, r.market_key, r.outcome_id);

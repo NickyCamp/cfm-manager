@@ -54,7 +54,7 @@ export const realBonusDeps: BonusDeps = {
 
 export const NOT_READY_BONUS = "The database isn't ready for weekly bonuses yet: migration 0029 hasn't been applied.";
 const UNREAD = "The database isn't ready: the bonus records couldn't be read, so nothing can be paid or posted right now. Reload in a moment.";
-const EARLY_BUSY = "Another early advance payment or answer is being saved. Try again in a moment.";
+const EARLY_BUSY = "Nothing was saved: another early advance payment or answer may be saving, or the league couldn't be read. Try again in a moment.";
 const NO_WALLET = "Tickets aren't set up: the site needs UnbelievaBoat and the league's linked Discord server (/link).";
 const BROKEN = "Something went wrong. Try again shortly.";
 const GONE = "That bonus isn't on the list for them any more. Reload.";

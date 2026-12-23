@@ -48,7 +48,7 @@ async function answer(work: () => Promise<ActionReply>): Promise<ActionReply> {
  *  calendar; it counts whether or not the store is on. Empty: the league has none. Throws when the settings can't be read: a failed read
  *  must never look like "no calendar" and drop the caps. */
 export async function seasonStarts(leagueId: string): Promise<string[]> {
-  const held = await cachedSettingsWithRev(supabaseAdmin(), leagueId);
+  const held = await cachedSettingsWithRev(supabaseAdmin(), leagueId).catch((e: Error) => { console.error("redemptions: season calendar", leagueId, e.message); return null; });
   if (!held) throw new RedemptionsUnavailable("Couldn't read the league's season calendar. Try again in a minute.");
   const starts = (held.settings?.storeTracker as { seasonStarts?: unknown } | undefined)?.seasonStarts;
   return Array.isArray(starts) ? starts.filter((s): s is string => typeof s === "string") : [];

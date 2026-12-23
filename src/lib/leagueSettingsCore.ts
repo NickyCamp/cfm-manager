@@ -42,7 +42,7 @@ export async function updateSettings(db: SupabaseClient, leagueId: string, mutat
     // With settings_rev, the held copy is reused when current (leagueRowCache.ts): only a few bytes are read.
     let row: { settings: Settings | null; settings_rev?: number };
     if (withRev) {
-      const got = await cachedSettingsWithRev(db, leagueId).catch(() => undefined);
+      const got = await cachedSettingsWithRev(db, leagueId).catch((e: Error) => { console.error("league settings read", leagueId, e.message); return undefined; });
       if (got === undefined) return { ok: false, changed: false, settings: null, error: "Couldn't read the league's settings." };
       if (!got) return { ok: false, changed: false, settings: null, error: "No such league." };
       row = got;

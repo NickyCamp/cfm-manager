@@ -29,17 +29,21 @@ export async function weekReady(leagueId: string, d: LeagueData, mode: MarketMod
 const gameFilter = (ids: number[]) => ids.flatMap((id) => [`market_key.eq.game-${id}`, `market_key.like.props-${id}-*`]).join(",");
 
 /** The week's recap embed, or null when nobody bet on that week's games. */
-export async function weekRecap(leagueId: string, d: LeagueData, mb: MarketBook, mode: MarketMode, week: number, siteUrl: string): Promise<Embed | null> {
+export async function weekRecap(leagueId: string, d: LeagueData, mb: MarketBook, mode: MarketMode, week: number, siteUrl: string, db: ReturnType<typeof supabaseAdmin> = supabaseAdmin()): Promise<Embed | null> {
   const season = d.season.year;
   const gs = d.games.filter((g) => g.stage === 1 && g.week === week && g.home && g.away);
   if (!gs.length) return null;
   const book = bookOfWeek(mode, season, week);
-  const db = supabaseAdmin();
   const trades = await allRows<T>((f, t) => db.from("market_trades").select("id, user_id, market_key, outcome_id, side, kind, qty, amount, price_before")
     .eq("league_id", leagueId).eq("season", book).or(gameFilter(gs.map((g) => g.id))).order("id").range(f, t), 50_000);
   if (!trades.some((t) => t.kind === "buy")) return null;
-  const { data: vd } = await db.from("market_trade_voids").select("trade_id").in("trade_id", trades.map((t) => t.id).slice(0, 5000));
-  const voided = new Set((vd || []).map((v) => Number(v.trade_id)));
+  // 500 ids at a time: a longer list is too long for one request, and a failed read would count voided bets (the caller tries again next sync)
+  const voided = new Set<number>();
+  for (let i = 0; i < trades.length; i += 500) {
+    const { data: vd, error } = await db.from("market_trade_voids").select("trade_id").in("trade_id", trades.slice(i, i + 500).map((t) => t.id));
+    if (error) throw new Error(`recap voids: ${error.message}`);
+    for (const v of vd || []) voided.add(Number(v.trade_id));
+  }
   const unit = mode === "play" ? 1 : 100;
   const money = (n: number) => (mode === "prize" ? `${Math.round(n).toLocaleString("en-US")} chips` : mode === "tickets" ? `${Math.round(n).toLocaleString("en-US")} Tickets` : `$${n.toLocaleString("en-US", { maximumFractionDigits: 0 })}`);
   const pct = (p: number) => `${Math.round(p * 100)}%`;

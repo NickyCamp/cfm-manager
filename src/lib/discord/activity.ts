@@ -26,7 +26,7 @@ import type { Game, LeagueData, Team } from "@/lib/league/types";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { BRAND, type Embed } from "./api";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
-import { withLeagueLock } from "./lock";
+import { LOCK_UNREAD, withLeagueLock } from "./lock";
 import { dc, isGone, sleep } from "./rest";
 import { botAndAdmins, makeChannel } from "./tradeChannels";
 import { postToChannel } from "./api";
@@ -823,7 +823,7 @@ export async function syncActivity(slug: string, o: { endsAt?: number } = {}): P
     const d2 = back ? (forgetLeagueData(slug), await getLeagueData(slug)) || d : d;
     // a league's sheet just loaded (or changed): redraw the all-seasons chart now, not at the next advance
     return runActivity(fresh, st, d2, back || st.seed?.version !== seedWas);
-  }).catch((e) => `Activity failed: ${(e as Error).message}`);
+  }, { unread: LOCK_UNREAD }).catch((e) => `Activity failed: ${(e as Error).message}`);
   const { problem } = await payoutPostStep(slug, o);
   const news = await bonusNewsStep(slug, o);
   return [out, problem ? `#activity-payouts: ${problem}` : "", news.problem ? `Bonus post: ${news.problem}` : ""].filter(Boolean).join(" ");
@@ -860,7 +860,7 @@ export async function activityChannelsCmd(slug: string, remove: boolean): Promis
       "It updates after every sync: played games right away, and after each advance a wrap-up with admin forces (/set, with the `activity` team getting a game played) and every other game counted as played unless an admin sets Force Sim (a miss for both users).",
       res,
     ].filter(Boolean).join("\n");
-  }).catch((e) => `Activity failed: ${(e as Error).message}`);
+  }, { unread: LOCK_UNREAD }).catch((e) => `Activity failed: ${(e as Error).message}`);
   if (!ran) return out;
   const pay = await payoutPostStep(slug, { repair: true });
   await bonusNewsStep(slug);
@@ -894,7 +894,7 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
     if (st.wrapped.includes(w)) await postCharts(fresh, st, d).catch(() => {});
     await save(fresh, st);
     return " Activity tracker updated.";
-  }).catch(() => "");
+  }, { unread: " Activity tracking couldn't be checked just now; the change counts at the next sync's wrap-up if that week isn't wrapped up yet." }).catch(() => "");
   if (out === " Activity tracker updated.") { await payoutPostStep(slug); await bonusNewsStep(slug); }
   return out;
 }
@@ -1015,7 +1015,7 @@ export async function activityAdminRun(slug: string, by: string, edit: (st: Acti
     if (st.channelId) await post(st.channelId, { content: `🛠️ **${by}** (site admin): ${res}` }).catch(() => null);
     const out = await runActivity(lg, st, d, true);
     return { ok: true, text: `${res} ${out}` };
-  }).catch((e) => ({ ok: false, text: `Activity failed: ${(e as Error).message}` }));
+  }, { unread: { ok: false, text: LOCK_UNREAD } }).catch((e) => ({ ok: false, text: `Activity failed: ${(e as Error).message}` }));
   if (result.ok) { await payoutPostStep(slug); await bonusNewsStep(slug); }
   return result;
 }
