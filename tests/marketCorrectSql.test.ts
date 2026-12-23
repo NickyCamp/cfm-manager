@@ -39,8 +39,9 @@ async function bet(n: number, cash: number | null, o: { kind?: string; season?: 
   const [t] = await rows<{ id: number }>("insert into public.market_trades (league_id, season, user_id, market_key, outcome_id, side, kind, qty, amount) values ($1, $2, $3, 'award-mvp', '10', 'yes', $4, 6, 0) returning id", [LEAGUE, season, user(n), o.kind ?? "settle"]);
   return Number(t.id);
 }
-const correct = async (trade: number, delta: number, tickets: boolean) =>
-  (await rows<{ r: string }>("select public.market_correct_award($1, $2, 0, 0, $3, 'Admin (site)', 'MVP corrected') as r", [trade, delta, tickets]))[0].r;
+const answer = async (trade: number, delta: number, tickets: boolean) =>
+  (await rows<{ r: { r: string; moved?: number } }>("select public.market_correct_award($1, $2, 0, 0, $3, 'Admin (site)', 'MVP corrected') as r", [trade, delta, tickets]))[0].r;
+const correct = async (trade: number, delta: number, tickets: boolean) => (await answer(trade, delta, tickets)).r;
 /** Everything a correction of this member could have written. */
 async function state(n: number, trade: number) {
   const wallet = await rows<{ cash: string }>("select cash from public.market_wallets where user_id = $1", [user(n)]);
@@ -87,14 +88,14 @@ test("only a settle row can be corrected, by a real amount", async () => {
 
 test("a play wallet stops at 0: what moved and what was asked are both kept, and the reason says what was written off", async () => {
   const id = await bet(5, 200);
-  assert.equal(await correct(id, -1000, false), "ok");
+  assert.deepEqual(await answer(id, -1000, false), { r: "ok", moved: -200 });
   const s = await state(5, id);
   assert.deepEqual([s.cash, s.voids], [0, [[-200, -1000]]]);
   assert.equal(s.reason, "MVP corrected · $800.00 written off (a wallet stops at 0)");
   // the retry is judged by what was asked, so the rest is never taken later
   await rows("update public.market_wallets set cash = 900 where user_id = $1", [user(5)]);
-  assert.equal(await correct(id, -1000, false), "done");
-  assert.equal(await correct(id, -200, false), "other");
+  assert.deepEqual(await answer(id, -1000, false), { r: "done", moved: -200 });
+  assert.deepEqual(await answer(id, -200, false), { r: "other", moved: -200 });
   assert.equal((await state(5, id)).cash, 900);
 });
 
@@ -127,25 +128,49 @@ test("only the service role can call it", async () => {
   try { assert.equal(await correct(id, 5, false), "ok"); } finally { await db.exec("reset role"); }
 });
 
-test("the site calls it with exactly the function's parameter names", async () => {
-  const id = await bet(11, null, { season: 20271 });
+/** The site's correctAwardBets with its reads canned; the function call goes to Postgres by name, as PostgREST does it. */
+function site(reads: Record<string, unknown>) {
   const calls: Record<string, unknown>[] = [];
-  const reads: Record<string, unknown[]> = { market_trades: [{ id, user_id: user(11), outcome_id: "10", side: "yes", qty: 6, amount: 0 }] };
-  // reads are canned; the function call goes to Postgres by name, as PostgREST does it
   const client = {
     from: (table: string) => {
-      const q: unknown = new Proxy({}, { get: (_, k) => (k === "then" ? (ok: (v: unknown) => unknown) => Promise.resolve({ data: table === "leagues" ? null : (reads[table] ?? []), error: null }).then(ok) : () => q) });
+      const q: unknown = new Proxy({}, { get: (_, k) => (k === "then" ? (ok: (v: unknown) => unknown) => Promise.resolve({ data: reads[table] ?? (table === "leagues" ? null : []), error: null }).then(ok) : () => q) });
       return q;
     },
     rpc: async (name: string, args: Record<string, unknown>) => {
       calls.push(args);
       const keys = Object.keys(args);
-      const [r] = await rows<{ r: string }>(`select public.${name}(${keys.map((k, i) => `${k} => $${i + 1}`).join(", ")}) as r`, keys.map((k) => args[k]));
+      const [r] = await rows<{ r: unknown }>(`select public.${name}(${keys.map((k, i) => `${k} => $${i + 1}`).join(", ")}) as r`, keys.map((k) => args[k]));
       return { data: r.r, error: null };
     },
   };
-  const out = await correctAwardBets({ leagueId: LEAGUE, book: 20271, market: "award-mvp", winners: new Set(["10"]), tickets: true, title: "MVP", by: "Admin (site)" }, client as never);
-  assert.deepEqual([out.fixed, out.failed, out.stuck], [1, 0, 0]);
+  const run = (book: number, tickets: boolean) => correctAwardBets({ leagueId: LEAGUE, book, corrections: [{ market: "award-mvp", winners: new Set(["10"]), title: "MVP" }], tickets, by: "Admin (site)" }, client as never);
+  return { calls, run };
+}
+
+test("what's owed goes in before what's taken back, whichever settle row is older", async () => {
+  for (const [n, takenFirst] of [[20, true], [21, false]] as const) {
+    const first = await bet(n, 0);
+    const [second] = await rows<{ id: number }>("insert into public.market_trades (league_id, season, user_id, market_key, outcome_id, side, kind, qty, amount) values ($1, 2027, $2, 'award-mvp', '20', 'yes', 'settle', 6, 0) returning id", [LEAGUE, user(n)]);
+    const taken = takenFirst ? first : Number(second.id), owed = takenFirst ? Number(second.id) : first;
+    // paid $1,000 as the old winner, and owed $570 as Madden's
+    const w = site({
+      leagues: { economy: { cut: 0 } },
+      market_trades: [{ id: taken, user_id: user(n), outcome_id: "20", side: "yes", qty: 1000, amount: 1000 }, { id: owed, user_id: user(n), outcome_id: "10", side: "yes", qty: 570, amount: 0 }].sort((x, y) => x.id - y.id),
+    });
+    const out = await w.run(2027, false);
+    assert.deepEqual(w.calls.map((c) => c.p_trade), [owed, taken]);
+    assert.deepEqual([out.fixed, out.writtenOff], [2, 430]);
+    assert.equal((await state(n, taken)).cash, 0);
+    assert.deepEqual((await state(n, taken)).voids, [[-570, -1000]]);
+  }
+});
+
+test("the site calls it with exactly the function's parameter names", async () => {
+  const id = await bet(11, null, { season: 20271 });
+  const w = site({ market_trades: [{ id, user_id: user(11), outcome_id: "10", side: "yes", qty: 6, amount: 0 }] });
+  const out = await w.run(20271, true);
+  assert.deepEqual([out.fixed, out.failed, out.stuck.length], [1, 0, 0]);
+  const calls = w.calls;
   const [{ names }] = await rows<{ names: string[] }>("select proargnames as names from pg_proc where proname = 'market_correct_award'");
   assert.deepEqual(Object.keys(calls[0]).sort(), [...names].sort());
 });

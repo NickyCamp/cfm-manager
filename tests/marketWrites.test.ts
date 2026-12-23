@@ -5,9 +5,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { awardPrizes, prizeWarning, type AwardDeps } from "../src/lib/prizes";
-import { correctAwardBets, placeTrade, settleFinished, verifyKickoff, type TradeDeps } from "../src/lib/marketStore";
+import { correctAwardBets, houseLedger, placeTrade, settleBook, settleFinished, ticketsAvailable, verifyKickoff, voidDeltas, type TradeDeps } from "../src/lib/marketStore";
 import { weekTrades } from "../src/lib/prizeTrades";
-import { correctAndSettle } from "../src/lib/awardFix";
+import { correctAndSettle, type Corrected } from "../src/lib/awardFix";
 import { cardMoney, payoutButton, postPayoutReport, type PayDeps, type ReportDeps } from "../src/lib/discord/payouts";
 import { isUnclear, markFromSite, owedByMember } from "../src/lib/payoutLines";
 import { moveTickets, ticketsConfig } from "../src/lib/tickets";
@@ -51,7 +51,7 @@ function fakeDb(tables: Record<string, Row[]> = {}) {
       if (failed) return { data: null, count: null, error: failed };
       const rows = (tables[table] ||= []);
       if (op.kind === "insert") {
-        const added = payload.map((p) => ({ id: nextId++, applied_at: null, applied_by: null, ...p }));
+        const added = payload.map((p) => ({ id: nextId++, applied_at: null, applied_by: null, created_at: new Date().toISOString(), ...p }));
         rows.push(...added);
         writes.push({ ...op, rows: added });
         return { data: one ? added[0] : added, error: null };
@@ -79,6 +79,7 @@ function fakeDb(tables: Record<string, Row[]> = {}) {
       is: (c: string) => add((r) => r[c] == null),
       not: (c: string) => add((r) => r[c] != null),
       like: (c: string, v: string) => add((r) => match(r, c, "like", v)),
+      gt: (c: string, v: number | string) => add((r) => (typeof v === "number" ? Number(r[c]) > v : String(r[c]) > v)),
       gte: (c: string, v: number | string) => add((r) => (typeof v === "number" ? Number(r[c]) >= v : String(r[c]) >= v)),
       lte: (c: string, v: number | string) => add((r) => (typeof v === "number" ? Number(r[c]) <= v : String(r[c]) <= v)),
       or: (s: string) => add((r) => s.split(",").some((part) => { const [c, o, ...v] = part.split("."); return match(r, c, o, v.join(".")); })),
@@ -232,13 +233,13 @@ function awardWorld(tickets = true) {
     market_ledger: [{ id: 1, league_id: LEAGUE, book, market_key: AWARD, kind: "result", user_id: "user-b", outcome_id: "20", side: "yes", cost: 300 }],
   });
   const apply = (_name: string, a: Row): RpcAnswer => {
-    if (db.tables.market_trade_voids.some((v) => v.trade_id === a.p_trade)) return { data: "done", error: null };
+    if (db.tables.market_trade_voids.some((v) => v.trade_id === a.p_trade)) return { data: { r: "done", moved: a.p_delta }, error: null };
     db.tables.market_trade_voids.push({ trade_id: a.p_trade, delta: a.p_delta, requested: a.p_delta });
     db.tables.market_ledger.push({ league_id: LEAGUE, trade_id: a.p_trade, kind: "void", amount: a.p_delta });
-    return { data: "ok", error: null };
+    return { data: { r: "ok", moved: a.p_delta }, error: null };
   };
   db.hooks.rpc = apply;
-  const run = () => correctAwardBets({ leagueId: LEAGUE, book, market: AWARD, winners: new Set(["20"]), tickets, title: "MVP", by: "Admin (site)" }, db.client());
+  const run = (winners = ["20"], markets = [AWARD]) => correctAwardBets({ leagueId: LEAGUE, book, corrections: markets.map((market) => ({ market, winners: new Set(winners), title: "MVP" })), tickets, by: "Admin (site)" }, db.client());
   const asked = () => db.rpcs.map((r) => [r.args.p_trade, r.args.p_delta, r.args.p_pay, r.args.p_cost]);
   return { db, run, apply, asked };
 }
@@ -257,48 +258,86 @@ test("exact correction amounts, from what each bet cost and the league's own hou
   // Tickets: 6 contracts pay 600; 10% of the 300 profit over the ledger's cost stays with the house
   const t = awardWorld(true);
   await t.run();
-  assert.deepEqual(t.asked(), [[1, -1000, 0, 0], [2, 570, 570, 300]]);
+  assert.deepEqual(t.asked(), [[2, 570, 570, 300], [1, -1000, 0, 0]]);
   // play money: 6 contracts pay $6; the cost is buys less sells ($3)
   const p = awardWorld(false);
   await p.run();
-  assert.deepEqual(p.asked(), [[1, -1000, 0, 0], [2, 5.7, 5.7, 3]]);
+  assert.deepEqual(p.asked(), [[2, 5.7, 5.7, 3], [1, -1000, 0, 0]]);
 });
 
 test("retrying after a lost answer pays nothing twice", async () => {
   const w = awardWorld();
   // the database commits, but the answer never arrives
   w.db.hooks.rpc = (name, a) => { w.apply(name, a); return { data: null, error: { message: "fetch failed", code: "" }, status: 0 }; };
-  const first = await logged(w.run);
-  assert.deepEqual([first.result.fixed, first.result.failed, first.result.stuck], [0, 2, 0]);
+  const first = await logged(() => w.run());
+  assert.deepEqual([first.result.fixed, first.result.failed, first.result.stuck.length], [0, 2, 0]);
   w.db.hooks.rpc = w.apply;
   const again = await w.run();
-  assert.deepEqual([again.fixed, again.failed, again.stuck], [0, 0, 0]);
+  assert.deepEqual([again.fixed, again.failed, again.stuck.length], [0, 0, 0]);
   assert.equal(w.db.rpcs.length, 2);
 });
 
 test("a correction another run already made isn't counted as fixed or as stuck", async () => {
   const w = awardWorld(); // the earlier read saw no void, the function finds one
-  w.db.hooks.rpc = () => ({ data: "done", error: null });
+  w.db.hooks.rpc = (_n, a) => ({ data: { r: "done", moved: a.p_delta }, error: null });
   const out = await w.run();
-  assert.deepEqual([out.fixed, out.failed, out.stuck, out.users.size], [0, 0, 0, 0]);
+  assert.deepEqual([out.fixed, out.failed, out.stuck.length, out.users.size, out.writtenOff], [0, 0, 0, 0, 0]);
 });
 
-test("a bet already corrected by a different amount is counted as stuck", async () => {
+test("a bet already corrected by a different amount is stuck, with what's left to do from what actually moved", async () => {
   const w = awardWorld();
-  w.db.hooks.rpc = () => ({ data: "other", error: null });
-  assert.deepEqual([(await w.run()).stuck, w.db.rpcs.length], [2, 2]);
+  w.db.hooks.rpc = () => ({ data: { r: "other", moved: -40 }, error: null });
+  assert.deepEqual((await w.run()).stuck, [{ userId: "user-b", trade: 2, due: 610 }, { userId: "user-a", trade: 1, due: -960 }]);
   const known = awardWorld();
   known.db.tables.market_trade_voids.push({ trade_id: 1, delta: -40, requested: null });
   const out = await known.run();
-  assert.deepEqual([out.stuck, out.fixed, known.db.rpcs.length], [1, 1, 1]);
+  assert.deepEqual([out.stuck, out.fixed, known.db.rpcs.length], [[{ userId: "user-a", trade: 1, due: -960 }], 1, 1]);
+  // cut short (asked -1,000, moved -200), then the winner changed back: by what moved, $260 too much is still there
+  const back = awardWorld(false);
+  back.db.tables.market_trade_voids.push({ trade_id: 1, delta: -200, requested: -1000 });
+  back.db.tables.market_trades = back.db.tables.market_trades.slice(0, 1);
+  assert.deepEqual((await back.run(["10"])).stuck, [{ userId: "user-a", trade: 1, due: -794.6 }]);
 });
 
-test("a correction cut short at an empty wallet isn't asked again for the rest", async () => {
+test("a correction cut short at an empty wallet isn't asked again for the rest, and is said", async () => {
   const w = awardWorld(false);
   w.db.tables.market_trade_voids.push({ trade_id: 1, delta: -200, requested: -1000 });
   const out = await w.run();
-  assert.deepEqual([out.stuck, out.fixed], [0, 1]);
+  assert.deepEqual([out.stuck.length, out.fixed, out.writtenOff], [0, 1, 800]);
   assert.deepEqual(w.db.rpcs.map((r) => r.args.p_trade), [2]);
+});
+
+test("what the database couldn't take back is counted", async () => {
+  for (const r of ["ok", "done"]) {
+    const w = awardWorld(false);
+    w.db.hooks.rpc = (_n, a) => ({ data: { r, moved: Number(a.p_delta) < 0 ? -250 : a.p_delta }, error: null });
+    assert.equal((await w.run()).writtenOff, 750, r);
+  }
+});
+
+test("when a member's payment doesn't go through, nothing is taken from their play wallet that run", async () => {
+  const w = awardWorld(false);
+  w.db.tables.market_trades.forEach((t) => { t.user_id = "user-a"; });
+  w.db.hooks.rpc = () => ({ data: null, error: { code: "", message: "fetch failed" }, status: 0 });
+  const { result } = await logged(() => w.run());
+  assert.deepEqual([w.db.rpcs.length, result.failed, result.fixed], [1, 2, 0]);
+  assert.ok(Number(w.db.rpcs[0].args.p_delta) > 0);
+});
+
+test("payments go in first across every market of the save, and nothing moves unless every market could be read", async () => {
+  const two = () => {
+    const w = awardWorld(false);
+    w.db.tables.market_trades[1].market_key = "award-other";
+    return w;
+  };
+  const w = two();
+  await w.run(["20"], [AWARD, "award-other"]);
+  assert.deepEqual(w.db.rpcs.map((r) => Number(r.args.p_delta) > 0), [true, false]);
+  const broken = two();
+  let reads = 0;
+  broken.db.hooks.fail = (op) => (op.table === "market_trade_voids" && ++reads === 2 ? { message: "timeout" } : null);
+  await assert.rejects(broken.run(["20"], [AWARD, "award-other"]), /Couldn't read earlier corrections/);
+  assert.equal(broken.db.rpcs.length, 0);
 });
 
 test("over 1,000 settled bets: earlier corrections are asked for 500 at a time and every cost is read", async () => {
@@ -332,26 +371,38 @@ test("a failed read stops the correction before anything is paid", async () => {
 
 // ---------------------------------------------------------------- the admin panel's award save
 
+const NONE: Corrected = { fixed: 0, stuck: [], failed: 0, users: new Set(), writtenOff: 0 };
+const save = (over: Partial<Parameters<typeof correctAndSettle>[0]> = {}) => correctAndSettle({
+  title: "MVP", tickets: false, correct: async () => NONE, settle: async () => ({ n: 0, unsettled: [] }),
+  refresh: async () => {}, names: async () => new Map([[USER, "Member A"]]), ...over,
+});
+
 test("a correction that throws still lets open bets settle, and the reply says why", async () => {
   let settled = 0, refreshed = 0;
-  const { result, log } = await logged(() => correctAndSettle({
-    title: "MVP", tickets: true, corrections: [{ market: AWARD, winners: new Set(["20"]), title: "MVP" }],
+  const { result, log } = await logged(() => save({
     correct: async () => { throw new Error("Award corrections need migration 0031"); },
-    settle: async () => { settled++; return 2; },
+    settle: async () => { settled++; return { n: 2, unsettled: [] }; },
     refresh: async () => { refreshed++; },
   }));
   assert.deepEqual([settled, refreshed], [1, 1]);
   assert.match(result, /2 open bets settled\..*weren't all corrected\. Award corrections need migration 0031/);
+  assert.doesNotMatch(result, /weren't all settled/);
   assert.match(log, /award correction.*0031/);
 });
 
-test("the reply adds up every market's corrections", async () => {
-  const text = await correctAndSettle({
-    title: "MVP", tickets: false, corrections: [AWARD, "opoy"].map((market) => ({ market, winners: new Set(["20"]), title: market })),
-    correct: async () => ({ fixed: 1, stuck: 1, failed: 1, users: new Set([USER]) }),
-    settle: async () => 0, refresh: async () => {},
-  });
-  assert.match(text, /2 bets that had settled.*\(1 member\).*2 bets were already corrected.*2 corrections couldn't be confirmed/);
+test("the reply says what was corrected, written off, left to fix by hand, and not confirmed", async () => {
+  const text = await save({ correct: async () => ({ fixed: 2, failed: 2, users: new Set([USER]), writtenOff: 800, stuck: [{ userId: USER, trade: 12, due: -370 }, { userId: "user-b", trade: 13, due: 20.5 }] }) });
+  assert.match(text, /2 bets that had settled.*\(1 member\)/);
+  assert.match(text, /\$800\.00 couldn't be taken back because a wallet stops at 0, and was written off/);
+  assert.match(text, /2 bets were already corrected once and need fixing by hand: Member A \(trade #12\): take back \$370\.00; Member \(trade #13\): add \$20\.50\./);
+  assert.match(text, /2 corrections couldn't be confirmed/);
+});
+
+test("the reply warns when open bets weren't settled", async () => {
+  for (const unsettled of [null, ["game-5"]]) {
+    assert.match(await save({ settle: async () => ({ n: 0, unsettled }) }), /Open bets weren't all settled/);
+  }
+  assert.doesNotMatch(await save(), /⚠️/);
 });
 
 test("the Tickets setting can be required: an unreadable league is an error, not play money", async () => {
@@ -381,6 +432,15 @@ test("nothing settles on the default house cut when the settings can't be read",
   assert.equal(result, 0);
   assert.equal(down.rpcs.length, 0);
   assert.match(log, /settle skipped/);
+  const book = { markets: [] } as unknown as MarketBook;
+  const pass = (db: ReturnType<typeof world>) => logged(() => settleBook(LEAGUE, ABOOK, d, book, true, undefined, db.client())).then((r) => r.result);
+  assert.deepEqual(await pass(down), { n: 0, unsettled: null });
+  const blind = world();
+  blind.hooks.fail = (op) => (op.table === "market_positions" ? { message: "timeout" } : null);
+  assert.deepEqual(await pass(blind), { n: 0, unsettled: null });
+  const refused = world();
+  refused.hooks.rpc = () => ({ data: null, error: { message: "no" } });
+  assert.deepEqual(await pass(refused), { n: 0, unsettled: ["game-5"] });
   const up = world();
   assert.equal(await run(up), 1);
   assert.deepEqual([up.rpcs[0].name, up.rpcs[0].args.p_cut], ["market_settle2", 0.1]);
@@ -393,6 +453,45 @@ test("a verified kickoff voids nothing when the settings can't be read", async (
   const { result } = await logged(() => verifyKickoff({ leagueId: LEAGUE, season: 2027, d, book: { markets: [] } as unknown as MarketBook, gameId: 5, kickoff: new Date(), tickets: true, by: { kind: "site", id: USER, name: "Admin" } }, db.client()));
   assert.match(result.ok ? "" : result.error, /Couldn't read the league's settings, so nothing was voided/);
   assert.deepEqual([db.writes.length, db.rpcs.length], [0, 0]);
+});
+
+test("a verified kickoff voids nothing when the game's bets couldn't be settled, and reads the settings once", async () => {
+  const d = { games: [{ id: 5, week: 0, final: true, hs: 7, as: 3, home: 1, away: 2 }] } as unknown as LeagueData;
+  const run = async (rpcFails: boolean) => {
+    const db = fakeDb({ leagues: [{ id: LEAGUE, settings: {} }], market_positions: [{ league_id: LEAGUE, season: ABOOK, market_key: "game-5", outcome_id: "1" }], market_trades: [], market_game_close: [] });
+    if (rpcFails) db.hooks.rpc = () => ({ data: null, error: { message: "timeout" } });
+    let reads = 0;
+    db.hooks.fail = (op) => { if (op.table === "leagues") reads++; return null; };
+    const { result } = await logged(() => verifyKickoff({ leagueId: LEAGUE, season: 2027, d, book: { markets: [] } as unknown as MarketBook, gameId: 5, kickoff: new Date(), tickets: true, by: { kind: "site", id: USER, name: "Admin" } }, db.client()));
+    return { db, result, reads };
+  };
+  const failed = await run(true);
+  assert.match(failed.result.ok ? "" : failed.result.error, /Couldn't settle this game's bets just now, so nothing was voided/);
+  assert.equal(failed.db.writes.length, 0);
+  const fine = await run(false);
+  assert.ok(fine.result.ok);
+  assert.equal(fine.reads, 1);
+});
+
+test("lines that may already be in UnbelievaBoat, or wait to be checked, aren't money to bet with", async () => {
+  const line = (amount: number, applied_by: string | null, note = "") => ({ league_id: LEAGUE, user_id: USER, amount, applied_by, note, applied_at: null });
+  const db = fakeDb({ market_positions: [], market_ledger: [
+    line(100, null), line(-20, null),
+    line(900, "check UnbelievaBoat · stake 5"), line(800, "check UnbelievaBoat · move 3"), line(700, "sent move 4 · not recorded"), line(600, null, "check UnbelievaBoat first"),
+    line(-50, "check UnbelievaBoat · move 6"), // may still be owed back: it stays counted
+  ] });
+  const b = await ticketsAvailable(LEAGUE, USER, CFG, DISCORD, db.client(), async () => 1000);
+  assert.deepEqual([b.pending, b.available], [30, 1030]);
+});
+
+test("the leaderboard's and the house ledger's corrections are read past 1,000, and a failed read says so", async () => {
+  const world = () => fakeDb({ market_trades: [], market_ledger: [], market_trade_voids_live: Array.from({ length: 1001 }, (_, i) => ({ league_id: LEAGUE, trade_id: i + 1, delta: 1, created_at: "2027-01-05T12:00:00Z" })) });
+  assert.equal((await voidDeltas(LEAGUE, world().client())).size, 1001);
+  assert.equal((await houseLedger(LEAGUE, ABOOK, world().client())).total.voids, 1001);
+  const down = world();
+  down.hooks.fail = (op) => (op.table === "market_trade_voids_live" ? { message: "timeout" } : null);
+  await assert.rejects(voidDeltas(LEAGUE, down.client()), /timeout/);
+  await assert.rejects(houseLedger(LEAGUE, ABOOK, down.client()), /timeout/);
 });
 
 // ---------------------------------------------------------------- Ticket stakes
@@ -446,7 +545,8 @@ test("a stake with no clear answer says it may have gone through, and is flagged
     assert.equal(w.db.tables.market_ticket_moves.length, 1);
     const id = w.db.tables.market_ticket_moves[0].id;
     assert.deepEqual(unclearLines(w.lines()).map((l) => [l.amount, l.applied_by]), [[1000, `check UnbelievaBoat · timeout ${id}`]]);
-    assert.match(String(w.lines()[0].note), /no bet placed: Yes · Aces, Aces at Bolts \[game-5\], .+ \(stake log \d+\)/);
+    assert.match(String(w.lines()[0].note), /no bet placed: Yes · Aces, Aces at Bolts \[game-5\] at .+:\d\d:\d\d [AP]M ET \(stake log \d+\)/);
+    assert.match(String(w.lines()[0].note), ONLY);
   }
 });
 
@@ -467,6 +567,7 @@ test("when the Ticket move can't be logged, nothing is sent and no bet is placed
   assert.deepEqual([called, w.db.rpcs.length, w.lines().length], [0, 0, 0]);
 });
 
+const ONLY = /Only this attempt counts\. If the member retried and the bot paid\/charged the retry itself, that is a different trade\./;
 const UNCLEAR: [string, (name: string, a: Row) => RpcAnswer][] = [
   ["a network error", NET_DOWN],
   ["a timeout that throws", () => { throw new DOMException("aborted", "TimeoutError"); }],
@@ -490,7 +591,9 @@ test("a trade with no clear answer is not refunded or retried: the stake waits f
     assert.deepEqual(flagged.map((l) => l.applied_by), ["check UnbelievaBoat · stake 5"], what);
     // what the bet would have used waits; the unused rest of the 1,000 is an ordinary line
     assert.equal(Number(flagged[0].amount), Number(w.db.rpcs[0].args.p_amount), what);
-    assert.match(String(flagged[0].note), /Yes · Aces, Aces at Bolts \[game-5\], .+ \(stake log 5\)/, what);
+    assert.match(String(flagged[0].note), /Yes · Aces, Aces at Bolts \[game-5\] at .+:\d\d:\d\d [AP]M ET \(stake log 5\)/, what);
+    assert.match(String(flagged[0].note), ONLY, what);
+    assert.match(errorOf(result), /Check your open bets before trying again: if it's there, don't retry\./, what);
   }
 });
 
@@ -517,7 +620,7 @@ test("a database call that hangs is given up on and treated as unconfirmed", { t
 test("an unconfirmed play-money bet moves nothing and writes nothing", async () => {
   const w = tradeWorld({ rpc: NET_DOWN });
   const { result } = await logged(() => w.trade({ tickets: null }));
-  assert.match(errorOf(result), /may have gone through\. Check your open bets/);
+  assert.match(errorOf(result), /may have gone through\. Check your open bets before trying again: if it's there, don't retry\./);
   assert.deepEqual([w.sent.length, w.lines().length], [0, 0]);
 });
 
@@ -532,7 +635,11 @@ test("an unconfirmed Ticket cancel or cash-out is flagged with what it would be 
     assert.equal(w.lines().length, 1);
     assert.deepEqual([w.lines()[0].amount, isUnclear(String(w.lines()[0].note), String(w.lines()[0].applied_by))], [about, true]);
     assert.match(String(w.lines()[0].applied_by), /^check UnbelievaBoat · sale s\w+$/);
-    assert.match(String(w.lines()[0].note), new RegExp(`Yes · Aces, ${m.title} \\[${m.key}\\]`));
+    const note = String(w.lines()[0].note);
+    assert.match(note, new RegExp(`Yes · Aces, ${m.title} \\[${m.key}\\] at .+:\\d\\d:\\d\\d [AP]M ET \\(sale ref s\\w+, 5 contracts`));
+    assert.match(note, /Pay only if UnbelievaBoat doesn't already show these Tickets coming back\./);
+    assert.match(note, ONLY);
+    assert.match(errorOf(result), /if it's gone, don't retry\./);
   }
 });
 
@@ -782,11 +889,11 @@ test("a stake and an earlier send on one card are told apart", () => {
 // ---------------------------------------------------------------- the report
 
 /** Posts the report over `lines`, with Discord faked. */
-async function report(lines: Row[], warning?: string) {
+async function report(lines: Row[], warning?: string, trades: Row[] = []) {
   const before = process.env.DISCORD_BOT_TOKEN, realFetch = globalThis.fetch;
   process.env.DISCORD_BOT_TOKEN = "test";
-  const db = fakeDb({ market_trades: [], market_positions: [], league_members: [], market_ledger: [] });
-  const posted: { embeds: { title: string; description: string }[] }[] = [];
+  const db = fakeDb({ market_trades: trades, market_positions: [], league_members: [], market_ledger: [] });
+  const posted: { embeds: ({ title: string; description: string } & Shown)[]; components?: { components: { label: string }[] }[] }[] = [];
   const deps: ReportDeps = {
     db: db.client,
     ledger: (async () => lines) as never,
@@ -802,7 +909,7 @@ async function report(lines: Row[], warning?: string) {
   try {
     const d = { season: { year: 2027, stage: 1, week: 4, title: "Week 4" }, teams: [], games: [] };
     const r = await postPayoutReport({ slug: "tst", leagueId: LEAGUE, guildId: "guild", categoryId: "cat", d: d as never, book: {} as never, tickets: CFG, warning }, deps);
-    return { text: r.text, head: posted[0].embeds[0].description, card: posted[1]?.embeds[0] };
+    return { text: r.text, head: posted[0].embeds[0].description, card: posted[1]?.embeds[0], buttons: (posted[1]?.components ?? []).flatMap((x) => x.components.map((b) => b.label)) };
   } finally {
     globalThis.fetch = realFetch;
     if (before === undefined) delete process.env.DISCORD_BOT_TOKEN; else process.env.DISCORD_BOT_TOKEN = before;
@@ -822,4 +929,77 @@ test("the report doesn't call an unconfirmed stake a send", async () => {
   assert.match(r.head, /\*\*900\*\* Tickets from stakes or sales that weren't confirmed aren't in that total/);
   assert.doesNotMatch(r.head, /earlier sends/);
   assert.match(r.card.title, /needs a check/);
+});
+
+// ---------------------------------------------------------------- a retry is its own trade
+
+const trade = (id: number, season: number, created_at: string, outcome_id = "1") => ({ id, league_id: LEAGUE, user_id: USER, season, market_key: "game-5", outcome_id, kind: "buy", created_at });
+const FLAGGED_AT = "2027-01-05T17:00:00.000Z";
+/** A flagged stake as the report reads it. */
+const stakeLine = (id: number, over: Row = {}) => ({ id, userId: USER, kind: "credit", market: "game-5", outcome: "1", amount: 900, note: "Stake for an unconfirmed bet", appliedBy: `check UnbelievaBoat · stake ${id}`, at: FLAGGED_AT, ...over });
+
+test("a later trade on the same bet is shown on the report card; earlier, play-money and other outcomes aren't", async () => {
+  const none = [trade(1, ABOOK, "2027-01-05T16:59:00.000Z"), trade(2, 2027, "2027-01-05T17:01:00.000Z"), trade(3, ABOOK, "2027-01-05T17:01:00.000Z", "2")];
+  assert.doesNotMatch((await report([stakeLine(5)], undefined, none)).card.fields[0].value, /later trade/);
+  const r = await report([stakeLine(5)], undefined, [...none, trade(7, ABOOK, "2027-01-05T17:02:03.000Z"), trade(8, ABOOK, "2027-01-05T17:05:00.000Z")]);
+  assert.match(r.card.fields[0].value, /\nA later trade exists \(#7, Jan 5, 12:02:03 PM ET\) and 1 more\.$/);
+});
+
+test("a later trade is still shown after a button, and after Undo", async () => {
+  const f = await flagged("stake");
+  f.w.db.tables.market_trades = [trade(77, ABOOK, "2999-01-01T00:00:00.000Z")];
+  await f.press("mpx");
+  const again = await f.tap(`mpu|k|${USER}|undo`);
+  assert.match(embedOf(again).fields.find((x) => x.name === "⚠️ To check")!.value, /A later trade exists \(#77, /);
+});
+
+test("when later trades can't be looked for, the card says so", async () => {
+  const f = await flagged("stake");
+  await f.press("mpx");
+  f.w.db.hooks.fail = (op) => (op.table === "market_trades" ? { message: "timeout" } : null);
+  const { result } = await logged(() => f.tap(`mpu|k|${USER}|undo`));
+  assert.match(embedOf(result).fields.find((x) => x.name === "⚠️ To check")!.value, /Couldn't look for a later trade: check the trade log\./);
+});
+
+// ---------------------------------------------------------------- the card's size
+
+const size = (e: { title?: string; description?: string } & Shown) => (e.title?.length ?? 0) + (e.description?.length ?? 0) + e.footer.text.length + e.fields.reduce((s, x) => s + x.name.length + x.value.length, 0);
+const long = (what: string) => `${what} ${"x".repeat(900)}`;
+/** Enough long bet lines to fill the description. */
+const many = Array.from({ length: 60 }, (_, i) => ({ id: 100 + i, userId: USER, kind: "credit", market: null, amount: 10, note: `bet ${i} ${"y".repeat(90)}`, appliedBy: null }));
+
+test("five big flagged stakes and a full description stay inside Discord's limit, the rest pointed to the site", async () => {
+  const flaggedFive = [1, 2, 3, 4, 5].map((n) => stakeLine(n, { note: long(`stake ${n}`) }));
+  const r = await report([...many, ...flaggedFive]);
+  assert.ok(size(r.card) <= 6000, String(size(r.card)));
+  const fields = r.card.fields.filter((x) => x.name.startsWith("⚠️ To check"));
+  const shown = fields.length - 1;
+  assert.ok(shown >= 1 && shown < 5);
+  assert.equal(fields.at(-1)!.value, `+${5 - shown} more, see the site's Payouts tab. Settle these and post the report again for the rest.`);
+  // a button only for what the card says something about
+  assert.equal(r.buttons.filter((l) => /owe nothing|pay it back/.test(l)).length, shown * 2);
+  // the warnings are what's cut to fit: the bet lines the card was posted with stay
+  assert.doesNotMatch(r.card.description, /…\nMore on the site\./);
+  assert.match(r.card.description, /\*\*Net: \+600 Tickets\*\*\n```/);
+});
+
+test("when even one doesn't fit, bet lines give way, not the Net, the command or the warnings", async () => {
+  const sends = Array.from({ length: 40 }, (_, i) => ({ id: 200 + i, userId: USER, kind: "credit", market: null, amount: 1000, note: "", appliedBy: `check UnbelievaBoat · move ${5000 + i}` }));
+  // and a full kickoff check
+  const games = many.map((l, i) => ({ ...l, market: `game-${1000 + i}` }));
+  const r = await report([...games, ...sends, stakeLine(1, { note: long("stake 1") })]);
+  assert.ok(size(r.card) <= 6000, String(size(r.card)));
+  assert.match(r.card.description, /More on the site\.\n\n\*\*Net: \+600 Tickets\*\*\n```\n\/add-money/);
+});
+
+test("the card stays inside the limit after a button, and shows the next one", async () => {
+  const lines = [1, 2, 3, 4, 5].map((id) => ({ id, league_id: LEAGUE, user_id: USER, report_key: "k", amount: 900, note: long(`stake ${id}`), applied_at: null, applied_by: `check UnbelievaBoat · stake ${id}`, market_key: "game-5", outcome_id: "1", created_at: FLAGGED_AT }));
+  const w = tradeWorld();
+  w.db.tables.market_ledger = lines;
+  const deps: PayDeps = { db: w.db.client, link: async () => null, move: (async () => ({ ok: true, id: 9 })) as never, dc: (async () => ({ ok: true, status: 200, data: [] })) as never, sleep: async () => {}, now: () => Date.now() };
+  const r = await payoutButton(LEAGUE, `mpx|k|${USER}|1`, "Admin", [{ description: "d".repeat(3600) }], CFG, {}, deps);
+  const card = embedOf(r) as Shown & { description: string };
+  assert.ok(size(card) <= 6000, String(size(card)));
+  assert.match(card.fields[0].value, /stake 2 /);
+  assert.match(card.fields.at(-1)!.value, /^\+\d more, see the site's Payouts tab/);
 });

@@ -206,7 +206,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
                     </td>
                     <td className="small">
                       {u.lines.slice(0, 4).map((l, i) => <div key={i}>{l}</div>)}{u.lines.length > 4 && <div className="muted">+{u.lines.length - 4} more</div>}
-                      {u.check?.lines.slice(0, 4).map((l, i) => <div key={`c${i}`}>⚠️ {l}</div>)}{u.check && u.check.lines.length > 4 && <div className="muted">+{u.check.lines.length - 4} more to check</div>}
+                      {u.check?.lines.map((l, i) => <div key={`c${i}`}>⚠️ {l}</div>)}
                     </td>
                     <td>{u.ids.length > 0 && <button type="button" className="btn ghost" disabled={busy === `a${u.userId}`} onClick={() => run(`a${u.userId}`, { action: "apply", ids: u.ids })}>Mark applied</button>}{note(`a${u.userId}`)}</td>
                   </tr>

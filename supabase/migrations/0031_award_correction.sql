@@ -10,8 +10,9 @@
 --                       2026-12-22, as for voids in 0015). What couldn't be taken back is written off, and said in the
 --                       reason.
 -- All in one transaction: a play-money correction with no wallet to change raises and leaves nothing behind.
--- Returns 'ok'; 'done' (the same amount was already asked for: nothing written); 'other' (already corrected by a
--- different amount: fix by hand); 'bad' (not a settle row, or nothing to change).
+-- Returns {"r": ..., "moved": n}. r: 'ok'; 'done' (the same amount was already asked for: nothing written); 'other'
+-- (already corrected by a different amount: fix by hand); 'bad' (not a settle row, or nothing to change; no `moved`).
+-- moved: what the correction on record actually moved.
 -- Called by the site's service role only (correctAwardBets, src/lib/marketStore.ts). Until it's applied, award
 -- corrections are refused; everything else works.
 --
@@ -22,7 +23,7 @@ alter table public.market_trade_voids add column if not exists requested numeric
 
 create or replace function public.market_correct_award(
   p_trade bigint, p_delta numeric, p_pay numeric, p_cost numeric, p_tickets boolean, p_by text, p_reason text
-) returns text
+) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
   t public.market_trades%rowtype;
@@ -31,9 +32,10 @@ declare
   v_reason text := p_reason;
   v_cash numeric;
   v_old numeric;
+  v_moved numeric;
 begin
   select * into t from public.market_trades where id = p_trade;
-  if t.id is null or t.kind <> 'settle' or v_delta is null or v_delta = 0 or p_tickets is null then return 'bad'; end if;
+  if t.id is null or t.kind <> 'settle' or v_delta is null or v_delta = 0 or p_tickets is null then return jsonb_build_object('r', 'bad'); end if;
   -- the same member lock the trade functions take
   perform pg_advisory_xact_lock(hashtextextended('usr:' || t.league_id || ':' || t.user_id, 0));
   -- a play wallet never goes below 0: take back at most what it has
@@ -48,8 +50,8 @@ begin
     values (p_trade, t.league_id, v_applied, v_delta, v_reason, p_by)
     on conflict (trade_id) do nothing;
   if not found then
-    select coalesce(requested, delta) into v_old from public.market_trade_voids where trade_id = p_trade;
-    return case when v_old = v_delta then 'done' else 'other' end;
+    select coalesce(requested, delta), delta into v_old, v_moved from public.market_trade_voids where trade_id = p_trade;
+    return jsonb_build_object('r', case when v_old = v_delta then 'done' else 'other' end, 'moved', v_moved);
   end if;
   if p_tickets then
     insert into public.market_ledger (league_id, book, user_id, kind, market_key, outcome_id, side, qty, cost, payout, amount, note, trade_id)
@@ -58,7 +60,7 @@ begin
     update public.market_wallets set cash = cash + v_applied where league_id = t.league_id and season = t.season and user_id = t.user_id;
     if not found then raise exception 'no play-money wallet to correct for trade %', p_trade; end if;
   end if;
-  return 'ok';
+  return jsonb_build_object('r', 'ok', 'moved', v_applied);
 end;
 $$;
 

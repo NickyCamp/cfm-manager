@@ -1989,7 +1989,9 @@ async function verifyKickoffCmd(i: Interaction, lg: LinkedLeague, d: LeagueData,
   const dateRaw = String(opt(i, "date") ?? "").trim();
   const when = dateRaw ? parseKickoffPastDate(dateRaw, timeRaw, tz) : parseKickoffPast(timeRaw, tz);
   if (!when) return reply(dateRaw ? "I couldn't read that date and time (it has to have already happened, within the last 3 weeks). Try `date:12/9 time:9pm` or `date:dec 9 time:8:30pm`." : "I couldn't read that time. Try `9pm`, `sat 7pm`, `yesterday 8:30pm`, `2h ago`, or pick a `date` (the real kickoff, in the last 3 weeks).");
-  const tickets = Boolean(await ticketsConfig(lg.slug).catch(() => null));
+  let tickets: boolean;
+  try { tickets = Boolean(await ticketsConfig(lg.slug, { strict: true })); }
+  catch (e) { console.error("verify tickets setting", (e as Error).message); return reply("Couldn't read the league's Tickets setting, so nothing was changed. Try again in a minute."); }
   const who = i.member?.user || i.user;
   const r = await verifyKickoff({ leagueId: lg.id, season: d.season.year, d, book: marketBook(d), gameId: g.id, kickoff: when, tickets, prize: (await marketModeOf(lg.slug)).mode === "prize", by: { kind: "discord", id: who?.id || "", name: who?.global_name || who?.username || "Admin" } });
   if (!r.ok) return reply(r.error);

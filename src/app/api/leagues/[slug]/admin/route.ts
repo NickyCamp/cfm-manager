@@ -4,7 +4,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import { awardDef, LEGACY_AWARD_KEYS, legacyAwardWinners, marketBook } from "@/lib/league/markets";
-import { correctAwardBets, isCommissioner, memberNames, setCloseTime, settleFinished, verifyKickoff, viewer } from "@/lib/marketStore";
+import { correctAwardBets, isCommissioner, memberNames, setCloseTime, settleBook, verifyKickoff, viewer } from "@/lib/marketStore";
 import { bookKey, ticketsConfig } from "@/lib/tickets";
 import { correctAndSettle } from "@/lib/awardFix";
 import { markFromSite } from "@/lib/payoutLines";
@@ -109,10 +109,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
         if (w) corrections.push({ market: lk, winners: w, title: `${title.replace(/^[A-Z]+ /, "")} (league-wide bet)` });
       }
       return ok(await correctAndSettle({
-        title, tickets, corrections,
-        correct: (c) => correctAwardBets({ leagueId: v.leagueId!, book: bk, market: c.market, winners: c.winners, tickets, title: c.title, by }),
-        settle: () => settleFinished(v.leagueId!, bk, d, marketBook(d), tickets),
+        title, tickets,
+        correct: () => correctAwardBets({ leagueId: v.leagueId!, book: bk, corrections, tickets, by }),
+        settle: () => settleBook(v.leagueId!, bk, d, marketBook(d), tickets),
         refresh: () => refreshForMarket(slug, key),
+        names: memberNames,
       }));
     }
     case "rules": {
