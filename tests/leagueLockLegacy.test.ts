@@ -19,3 +19,15 @@ test("without settings_rev: a failed read or claim runs nothing", async () => {
     assert.deepEqual(await run(w), { result: LOCK_UNREAD, ran: 0 }, kind);
   }
 });
+
+test("without settings_rev: a lock that can't be let go is logged", async () => {
+  for (const kind of ["select", "update"]) {
+    const w = fakeLeagues("a", {}, false);
+    const { result, log } = await logged(() => withLeagueLock<string>("a", "job", "busy", async () => {
+      w.hooks.fail = (op) => op.kind === kind && op.filtered;
+      return "ran";
+    }, { db: w.client }));
+    assert.equal(result, "ran", kind);
+    assert.match(log, /league lock job not released, it expires on its own a timeout/, kind);
+  }
+});

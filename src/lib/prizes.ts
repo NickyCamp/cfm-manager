@@ -34,9 +34,10 @@ export async function settlePrizeBooksAndAward(leagueId: string, d: LeagueData, 
   return awardPrizes(leagueId, d);
 }
 
-/** The balance a weekly book starts with, recorded the first time anyone bets in it (see weekStartOf). */
-export async function lockWeekStart(leagueId: string, book: number): Promise<number> {
-  const r = await updateLeagueSettings(leagueId, (settings) => {
+/** The balance a weekly book starts with, recorded the first time anyone bets in it (see weekStartOf).
+ *  Throws when it can't be read or recorded, which must not mean the standard balance. */
+export async function lockWeekStart(leagueId: string, book: number, update: typeof updateLeagueSettings = updateLeagueSettings): Promise<number> {
+  const r = await update(leagueId, (settings) => {
     const m = { ...((settings.prizeWeekStart as Record<string, number>) || {}) };
     if (m[String(book)]) return null;
     m[String(book)] = prizeRulesOf(settings).start;
@@ -44,6 +45,7 @@ export async function lockWeekStart(leagueId: string, book: number): Promise<num
     settings.prizeWeekProtect = { ...((settings.prizeWeekProtect as Record<string, boolean>) || {}), [String(book)]: true };
     return settings;
   });
+  if (!r.ok) throw new Error(r.error || "Couldn't record the week's balance.");
   return weekStartOf(r.settings, book);
 }
 

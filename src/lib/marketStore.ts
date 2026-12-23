@@ -501,11 +501,19 @@ export async function ticketsAvailable(leagueId: string, userId: string, cfg: Ti
  *  member (Discord user / site account) can bet in one Madden week, all markets together (default none). */
 export type BetCaps = { perBet: number | null; perUserWeek: number | null };
 export async function betCaps(leagueId: string, tickets: boolean, db: Db = supabaseAdmin()): Promise<BetCaps> {
-  const { data } = await db.from("leagues").select("betCaps:settings->betCaps").eq("id", leagueId).maybeSingle();
+  return (await readBetCaps(leagueId, tickets, db)).caps;
+}
+/** The same, saying when the settings couldn't be read (the caps are then the defaults: fine to show, never to bet by). */
+export async function readBetCaps(leagueId: string, tickets: boolean, db: Db = supabaseAdmin()): Promise<{ caps: BetCaps; error: string | null }> {
+  const { data, error } = await db.from("leagues").select("betCaps:settings->betCaps").eq("id", leagueId).maybeSingle();
+  if (error) console.error("bet caps", leagueId, error.message);
   const c = ((data as { betCaps?: unknown } | null)?.betCaps || {}) as { perBet?: number | null; perUserWeek?: number | null };
   return {
-    perBet: c.perBet === undefined ? (tickets ? MAX_BET_TICKETS : MAX_BET_DOLLARS) : c.perBet || null,
-    perUserWeek: c.perUserWeek || null,
+    error: error?.message ?? null,
+    caps: {
+      perBet: c.perBet === undefined ? (tickets ? MAX_BET_TICKETS : MAX_BET_DOLLARS) : c.perBet || null,
+      perUserWeek: c.perUserWeek || null,
+    },
   };
 }
 
@@ -521,22 +529,24 @@ export async function readEconomy(leagueId: string, db: Db = supabaseAdmin()): P
 }
 
 /** When the league's current Madden week started, as first seen by the site (leagues.settings.marketWeek).
- *  The first look after an advance records it, so the week's count starts within minutes of the advance. */
-export async function weekStartedAt(leagueId: string, weekKey: string): Promise<string> {
+ *  The first look after an advance records it, so the week's count starts within minutes of the advance.
+ *  Throws when it can't be read or recorded: "now" would forget everything already bet this week. */
+export async function weekStartedAt(leagueId: string, weekKey: string, update: typeof updateLeagueSettings = updateLeagueSettings): Promise<string> {
   const startedAt = new Date().toISOString();
   // first one to look after an advance records the start; everyone else reads that same time
-  const r = await updateLeagueSettings(leagueId, (settings) => {
+  const r = await update(leagueId, (settings) => {
     const w = settings.marketWeek as { key?: string; startedAt?: string } | undefined;
     if (w?.key === weekKey && w.startedAt) return null;
     settings.marketWeek = { key: weekKey, startedAt };
     return settings;
   });
+  if (!r.ok) throw new Error(r.error || "Couldn't record when the week started.");
   const w = r.settings?.marketWeek as { key?: string; startedAt?: string } | undefined;
   return w?.key === weekKey && w.startedAt ? w.startedAt : startedAt;
 }
 /** What a member has bet since the week started: stakes placed minus what cancels / cash-outs gave back. */
-export async function betThisWeek(leagueId: string, userId: string, since: string) {
-  const rows = await allRows<{ kind: string; amount: number }>((f, t) => supabaseAdmin().from("market_trades").select("kind, amount")
+export async function betThisWeek(leagueId: string, userId: string, since: string, db: Db = supabaseAdmin()) {
+  const rows = await allRows<{ kind: string; amount: number }>((f, t) => db.from("market_trades").select("kind, amount")
     .eq("league_id", leagueId).eq("user_id", userId).in("kind", ["buy", "sell"]).gte("created_at", since).order("id").range(f, t));
   return Math.max(0, rows.reduce((a, r) => a + (r.kind === "buy" ? 1 : -1) * Number(r.amount), 0));
 }
@@ -966,7 +976,9 @@ export async function loadPoolsMany(leagueId: string, books: number[]) {
 export async function prizeState(leagueId: string, d: LeagueData, userId: string | null, member: boolean, index: PriceIndex, admin: Db = supabaseAdmin(), settingsOf: typeof leagueSettingsById = leagueSettingsById): Promise<SharedState> {
   const books = openPrizeBooks(d);
   const unit = PRIZE_UNIT;
-  const settings = (await settingsOf(leagueId)) || {};
+  const read = await settingsOf(leagueId);
+  if (!read) console.error("prize rules not read, showing the standard ones", leagueId);
+  const settings = read || {};
   const rules = prizeRulesOf(settings);
   const startOf = (b: number) => weekStartOf(settings, b, rules);
   // a read that fails drops the numbers it feeds, never the page (which would then show this league as play money)
@@ -1037,7 +1049,7 @@ export async function prizeState(leagueId: string, d: LeagueData, userId: string
   if (userId) {
     const [mine, pk, lp] = await Promise.all([
       books.length ? admin.from("market_trades").select("market_key, outcome_id, side, kind, qty, amount, created_at").eq("league_id", leagueId).in("season", books).eq("user_id", userId).order("created_at", { ascending: false }).limit(30) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
-      userPicks(leagueId, d.season.year, userId).catch(() => []),
+      userPicks(leagueId, d.season.year, userId, admin).catch(() => []),
       admin.from("market_ledger").select("market_key, note, amount, created_at").eq("league_id", leagueId).eq("user_id", userId).like("market_key", "prize-%").order("id", { ascending: false }).limit(3),
     ]);
     fills = ((mine.data || []) as { market_key: string; outcome_id: string; side: "yes" | "no"; kind: "buy" | "sell" | "settle"; qty: number; amount: number; created_at: string }[]).map((t) => ({
@@ -1054,7 +1066,8 @@ export async function prizeState(leagueId: string, d: LeagueData, userId: string
     caps: { perBet: null, perUserWeek: null },
     economy: await readEconomy(leagueId, admin).then((r) => r.economy, () => DEFAULT_ECONOMY),
     leaderboardFailed: boardFailed, holdingsFailed,
-    balanceError: holdingsFailed ? "Couldn't read your weekly balance just now. Reload to try again." : undefined,
+    balanceError: holdingsFailed ? "Couldn't read your weekly balance just now. Reload to try again."
+      : !read ? "Couldn't read the league's weekly rules just now, so the standard ones are shown. Reload to try again." : undefined,
     positions: viewerPos.map((r) => ({ m: r.market_key, o: r.outcome_id, side: r.side, qty: Number(r.qty), cost: Number(r.cost) })),
     fills, leaderboard,
     prize: { weeks, rules, bookOfGame, picks, lastPrizes },
@@ -1069,8 +1082,8 @@ export async function placePick(a: { leagueId: string; season: number; userId: s
   if (error) throw new Error(/relation .* does not exist/i.test(error.message) ? "Picks aren't set up yet (run supabase/migrations/0012_option_b.sql)." : error.message);
 }
 /** The member's live pick per market (their latest). */
-export async function userPicks(leagueId: string, season: number, userId: string) {
-  const { data, error } = await supabaseAdmin().from("market_picks").select("market_key, outcome_id, price, created_at").eq("league_id", leagueId).eq("season", season).eq("user_id", userId).order("id", { ascending: false }).limit(500);
+export async function userPicks(leagueId: string, season: number, userId: string, db: Db = supabaseAdmin()) {
+  const { data, error } = await db.from("market_picks").select("market_key, outcome_id, price, created_at").eq("league_id", leagueId).eq("season", season).eq("user_id", userId).order("id", { ascending: false }).limit(500);
   if (error) return [];
   const seen = new Set<string>();
   const out: { m: string; o: string; price: number; at: string }[] = [];
@@ -1094,8 +1107,8 @@ export { gameIdOf };
 export type CloseRow = { id: number; gameId: number; closeAt: string; by: string; kind: "site" | "discord" | "verified" | "cleared"; at: string };
 
 /** Every close time ever set this season, newest first (public log). Removals ("cleared") are in it too. */
-export async function closeLog(leagueId: string, season: number, gameId?: number): Promise<CloseRow[]> {
-  let q = supabaseAdmin().from("market_game_close").select("id, game_id, close_at, set_by_kind, set_by_name, created_at")
+export async function closeLog(leagueId: string, season: number, gameId?: number, db: Db = supabaseAdmin()): Promise<CloseRow[]> {
+  let q = db.from("market_game_close").select("id, game_id, close_at, set_by_kind, set_by_name, created_at")
     .eq("league_id", leagueId).eq("season", season).order("id", { ascending: false }).limit(500);
   if (gameId) q = q.eq("game_id", gameId);
   const { data, error } = await q;
@@ -1111,9 +1124,14 @@ export function closesInForce(rows: CloseRow[]) {
   for (const [id, r] of newest) if (r.kind !== "cleared") out.set(id, r);
   return out;
 }
-/** The close time in force for each game (latest row wins; removed kickoffs have none). */
+/** The close time in force for each game (latest row wins; removed kickoffs have none). For showing: none at all
+ *  when they can't be read. A bet asks closeTimeOf. */
 export async function closeTimes(leagueId: string, season: number) {
-  return closesInForce(await closeLog(leagueId, season).catch(() => []));
+  return closesInForce(await closeLog(leagueId, season).catch((e: Error) => { console.error("close times", leagueId, e.message); return []; }));
+}
+/** One game's close time in force. Throws when it can't be read, which is not the same as having none. */
+export async function closeTimeOf(leagueId: string, season: number, gameId: number, db: Db = supabaseAdmin()) {
+  return closesInForce(await closeLog(leagueId, season, gameId, db)).get(gameId);
 }
 export async function setCloseTime(leagueId: string, season: number, gameId: number, closeAt: Date, by: { kind: "site" | "discord"; id: string; name: string }) {
   const { error } = await supabaseAdmin().from("market_game_close").insert({
@@ -1510,9 +1528,11 @@ export async function voidPlayerPropBets(a: { leagueId: string; gameIds: number[
 }
 
 /** Is this player suspended for that week right now? Read straight from the database (not the cached league
- *  data, which can be up to a minute old on another server), so a bet can't slip in after /suspendbet. */
-export async function suspendedNow(leagueId: string, season: number, week: number, playerId: number): Promise<boolean> {
-  const { data } = await supabaseAdmin().from("leagues").select("suspensions:settings->suspensions").eq("id", leagueId).maybeSingle();
+ *  data, which can be up to a minute old on another server), so a bet can't slip in after /suspendbet.
+ *  Throws when it can't be read, which is not "not suspended". */
+export async function suspendedNow(leagueId: string, season: number, week: number, playerId: number, db: Db = supabaseAdmin()): Promise<boolean> {
+  const { data, error } = await db.from("leagues").select("suspensions:settings->suspensions").eq("id", leagueId).maybeSingle();
+  if (error) throw new Error(error.message);
   const s = (data as { suspensions?: Record<string, Record<string, Record<string, unknown>>> | null } | null)?.suspensions;
   return Boolean(s?.[String(season)]?.[String(week)]?.[String(playerId)]);
 }

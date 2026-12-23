@@ -74,7 +74,7 @@ export async function weekRecap(leagueId: string, d: LeagueData, mb: MarketBook,
   const net = (p: Pos) => p.paid + p.sold - p.buyAmt;
   const avg = (p: Pos) => p.buyAmt / (p.buyQty * unit);
   const winners = list.filter((p) => p.paid > 0 && p.settledQty > 0 && outcomeResult(d, mb, p.key, p.o) !== "void");
-  const names = await memberNames([...new Set(list.map((p) => p.user))]).catch(() => new Map<string, string>());
+  const names = await memberNames([...new Set(list.map((p) => p.user))], db).catch(() => new Map<string, string>());
   const who = (u: string) => names.get(u) || "Someone";
   const minStake = mode === "play" ? 1 : 100;
 
@@ -119,10 +119,10 @@ export async function weekRecap(leagueId: string, d: LeagueData, mb: MarketBook,
     const start = weekStartOf(settings, book, prizeRulesOf(settings));
     const prize = new Map<string, number>();
     for (const r of prizes || []) prize.set(r.user_id, (prize.get(r.user_id) || 0) + Number(r.amount));
-    const history = weekProtected(settings, book) ? await weekTrades(leagueId, book) : null;
+    const history = weekProtected(settings, book) ? await weekTrades(leagueId, book, db) : null;
     const top = (wallets || []).map((w) => ({ user: w.user_id, profit: history ? prizeProfit(history.trades.get(w.user_id) || [], history.voids, start) : Math.round(Number(w.cash) - start) })).filter((x) => x.profit > 0).sort((a, b) => b.profit - a.profit).slice(0, 3);
     if (top.length) {
-      const nm = await memberNames(top.map((x) => x.user)).catch(() => names);
+      const nm = await memberNames(top.map((x) => x.user), db).catch(() => names);
       fields.push({ name: "🏆 Top weeks", value: top.map((x, i) => `${["🥇", "🥈", "🥉"][i]} **${nm.get(x.user) || who(x.user)}** +${money(x.profit)} → **${(prize.get(x.user) || 0).toLocaleString("en-US")} Tickets**`).join("\n"), inline: false });
     }
   } else {

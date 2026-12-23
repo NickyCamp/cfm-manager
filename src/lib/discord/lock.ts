@@ -9,12 +9,19 @@
 // When the settings can't be read or the claim can't be written, the job does not run: it might already be running.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { settingsRevAvailable, updateSettings } from "@/lib/leagueSettingsCore";
+import { SETTINGS_BUSY, settingsRevAvailable, updateSettings } from "@/lib/leagueSettingsCore";
 
 const LOCK_MS = 6 * 60_000; // longer than the longest run (the routes allow 5 minutes)
 
 /** The reply when the lock couldn't be checked, so nothing ran. */
 export const LOCK_UNREAD = "Couldn't check the league's settings just now, so nothing was done. Try again in a minute.";
+/** The same, where it goes into a longer line. */
+export const LOCK_UNCHECKED = "Couldn't check the lock. Try again.";
+
+/** A deps' `lock` for one job, with its own answer for a lock that couldn't be checked: never the busy one, which callers may
+ *  count as done elsewhere, or give up waiting on. Tests pass their own database. */
+export const namedLock = (name: string, db?: () => SupabaseClient) => <T>(leagueId: string, busy: T, fn: () => Promise<T>, unread: T): Promise<T> =>
+  withLeagueLock(leagueId, name, busy, fn, { unread, db });
 
 /** `busy`: the answer while another run holds the lock. `unread`: the answer when the lock couldn't be checked (default:
  *  `busy`). `db` is for tests. */
@@ -25,6 +32,8 @@ export async function withLeagueLock<T>(leagueId: string, name: string, busy: T,
     console.error(`league lock ${name} not checked, nothing run`, leagueId, why ?? "");
     return o.unread === undefined ? busy : o.unread;
   };
+  /** The job ran; its lock is left until it expires, so the next run is told it's busy till then. */
+  const notReleased = (why?: string) => console.error(`league lock ${name} not released, it expires on its own`, leagueId, why ?? "");
   if (await settingsRevAvailable(db)) {
     // with migration 0011: claim and release without touching anyone else's settings change
     const mine = new Date().toISOString();
@@ -35,12 +44,15 @@ export async function withLeagueLock<T>(leagueId: string, name: string, busy: T,
       return s;
     });
     if (r.error === "No such league.") return fn();
-    if (!r.ok) return refuse(r.error);
+    // other writes kept getting in first: the settings were read, so this is a wait, not a lock that couldn't be checked
+    if (!r.ok) return r.error === SETTINGS_BUSY ? busy : refuse(r.error);
     if (!r.changed) return busy;
     try {
       return await fn();
     } finally {
-      await updateSettings(db, leagueId, (s) => { if (s[key] !== mine) return null; delete s[key]; return s; }).catch(() => {});
+      const why = await updateSettings(db, leagueId, (s) => { if (s[key] !== mine) return null; delete s[key]; return s; })
+        .then((u) => (u.ok ? "" : u.error), (e: Error) => e.message);
+      if (why) notReleased(why);
     }
   }
   const { data, error: re } = await db.from("leagues").select("settings").eq("id", leagueId).maybeSingle();
@@ -59,9 +71,14 @@ export async function withLeagueLock<T>(leagueId: string, name: string, busy: T,
     return await fn();
   } finally {
     try {
-      const { data: now } = await db.from("leagues").select("settings").eq("id", leagueId).maybeSingle();
+      const { data: now, error: nowError } = await db.from("leagues").select("settings").eq("id", leagueId).maybeSingle();
+      if (nowError) throw new Error(nowError.message);
       const s = { ...((now?.settings as Record<string, unknown>) || {}) };
-      if (now && s[key] === mine) { delete s[key]; await db.from("leagues").update({ settings: s }).eq("id", leagueId); }
-    } catch { /* it expires on its own */ }
+      if (now && s[key] === mine) {
+        delete s[key];
+        const { error: freeError } = await db.from("leagues").update({ settings: s }).eq("id", leagueId);
+        if (freeError) throw new Error(freeError.message);
+      }
+    } catch (e) { notReleased((e as Error).message); }
   }
 }

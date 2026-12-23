@@ -2,7 +2,7 @@
 // An in-memory leagues table; no network, no real Supabase client; every id is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LOCK_UNREAD, withLeagueLock } from "../src/lib/discord/lock";
+import { LOCK_UNREAD, namedLock, withLeagueLock } from "../src/lib/discord/lock";
 import { leagueSerial } from "../src/lib/discord/redemptionTracker";
 import { updateSettings } from "../src/lib/leagueSettingsCore";
 import { fakeLeagues, logged } from "./fakeLeagues";
@@ -45,7 +45,43 @@ test("a failed settings read is not 'No such league'", async () => {
 test("redemption posts are not written without a lock that could be checked", async () => {
   const w = fakeLeagues("posts");
   w.hooks.fail = (op) => op.kind === "select" && op.filtered;
+  let ran = 0, waits = 0;
+  await logged(() => assert.rejects(leagueSerial("posts", async () => { ran++; }, w.client, async () => { waits++; }), /Couldn't check the league's settings/));
+  assert.deepEqual([ran, waits], [0, 12], "tried twelve times, then nothing is run");
+});
+
+test("a lock that can be checked again a moment later is waited for", async () => {
+  const w = fakeLeagues("again");
+  let down = true, ran = 0;
+  w.hooks.fail = (op) => down && op.kind === "select" && op.filtered;
+  const { result } = await logged(() => leagueSerial("again", async () => { ran++; return "posted"; }, w.client, async () => { down = false; }));
+  assert.deepEqual([result, ran], ["posted", 1]);
+});
+
+test("a named lock answers 'couldn't check' apart from 'busy'", async () => {
+  const w = fakeLeagues("named");
+  w.hooks.fail = (op) => op.kind === "select" && op.filtered;
+  const { result } = await logged(() => namedLock("job", w.client)<string>("named", "busy", async () => "ran", "unread"));
+  assert.equal(result, "unread");
+});
+
+test("settings that keep changing are busy, not unreadable: the settings were read", async () => {
+  const w = fakeLeagues("churn");
+  // another writer gets in between every read and write
+  const moving = () => { const db = w.client() as unknown as { from(t: string): { update(p: unknown): unknown } }; return { from: (t: string) => { const q = db.from(t); const update = q.update.bind(q); q.update = (p) => { w.row.settings_rev++; return update(p); }; return q; } } as never; };
   let ran = 0;
-  await logged(() => assert.rejects(leagueSerial("posts", async () => { ran++; }, w.client), /Couldn't check the league's settings/));
-  assert.equal(ran, 0);
+  const { result } = await logged(() => withLeagueLock<string>("churn", "job", "busy", async () => { ran++; return "ran"; }, { unread: LOCK_UNREAD, db: moving }));
+  assert.deepEqual([result, ran], ["busy", 0]);
+});
+
+test("a lock that can't be let go is logged, and the job's answer still comes back", async () => {
+  for (const [id, down] of [["held-write", "update"], ["held-read", "select"]] as const) {
+    const w = fakeLeagues(id);
+    const { result, log } = await logged(() => withLeagueLock<string>(id, "job", "busy", async () => {
+      w.hooks.fail = (op) => op.kind === down && op.filtered;
+      return "ran";
+    }, { db: w.client }));
+    assert.equal(result, "ran", id);
+    assert.match(log, /league lock job not released, it expires on its own/, id);
+  }
 });

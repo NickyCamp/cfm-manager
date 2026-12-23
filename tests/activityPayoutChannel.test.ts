@@ -28,6 +28,8 @@ function server(o: Parameters<typeof world>[0] = {}, slug = SLUG) {
     hang: null as null | ((method: string, path: string) => "lost" | "done" | null),
     /** How long the channel list takes. */
     slow: 0, held: false,
+    /** Whether the lock is held can't be checked. */
+    unread: false,
     /** How many times the lock was asked for. */
     locks: 0,
   };
@@ -73,8 +75,9 @@ function server(o: Parameters<typeof world>[0] = {}, slug = SLUG) {
       if (s.hang?.("POST", "create")) return never(); const id = `chan-${++s.made}`; s.channels.push({ ...(body as { name: string; type: number; parent_id: string }), id }); return ok({ id }); },
     repair: async () => {},
     save: async (_l, saved) => { s.saved = saved; },
-    lock: async (_l, busy, fn) => {
+    lock: async (_l, busy, fn, unread) => {
       s.locks++;
+      if (s.unread) return unread;
       if (s.held) return busy;
       s.held = true;
       try { return await fn(); } finally { s.held = false; }
@@ -311,6 +314,17 @@ test("a redraw doesn't wait for one already running", async () => {
   const r = await x.redraw();
   assert.match(r.problem!, /already/);
   assert.equal(x.s.messages.length, 0);
+});
+
+test("a lock that can't be checked deletes nothing and draws nothing, however long that lasts", async () => {
+  const x = server();
+  await x.redraw();
+  const [saved, channels] = [x.s.saved, x.s.channels.length];
+  x.s.unread = true;
+  x.s.locks = 0;
+  assert.match((await removePayoutChannel(SLUG, x.chan)).problem!, /Couldn't check the lock, so #activity-payouts wasn't deleted/);
+  assert.deepEqual([x.s.saved, x.s.channels.length, x.s.locks], [saved, channels, 1]);
+  assert.equal((await x.redraw()).problem, "Couldn't check the lock. Try again.");
 });
 
 test("the sync's payout step gets 20 seconds, or what's left of the route's time", async () => {

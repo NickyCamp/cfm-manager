@@ -323,6 +323,19 @@ test("Reject is refused when the records can't be read", async () => {
   }
 });
 
+test("a lock that couldn't be checked is not 'already paid': nothing is claimed or rejected, and it says so", async () => {
+  const x = world({ st: flagged(), settings: scheduled });
+  await answer(x, "confirmed");
+  x.w.unchecked = true;
+  for (const op of ["pay", "mark"] as const) {
+    const r = await x.pay(0, "early", "alpha", 10_000, op);
+    assert.deepEqual([r.status, r.body.result, r.body.error], [503, "error", "Couldn't check the lock. Try again."], op);
+  }
+  const no = await answer(x, "rejected");
+  assert.deepEqual([no.status, no.body.error], [503, "Couldn't check the lock. Try again."]);
+  assert.deepEqual([x.w.calls.length, x.w.rows.length, x.w.st.earlyDecisions!["2027:0"]], [0, 0, "confirmed"]);
+});
+
 test("a Reject and an early payment at the same moment: only one goes through", async () => {
   for (const rejectFirst of [false, true]) {
     const x = world({ st: flagged(), settings: scheduled });

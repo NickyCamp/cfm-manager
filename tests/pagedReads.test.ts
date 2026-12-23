@@ -212,6 +212,27 @@ test("the week's recap leaves out every voided bet, however many, and isn't writ
   await assert.rejects(recap(), /recap voids: timeout/);
 });
 
+test("the recap's names and week trades come from the database it was given", async () => {
+  const d = { season: { year: 2027 }, games: [{ id: 5, stage: 1, week: 0, home: 1, away: 2, final: true, hs: 7, as: 3 }], teams: [], players: [], weeks: [] } as unknown as LeagueData;
+  const book = prizeBook(2027, 0);
+  const trade = (season: number) => ({ id: 1, league_id: LEAGUE, season, user_id: USER, market_key: "game-5", outcome_id: "1", side: "yes", kind: "buy", qty: 200, amount: 100, price_before: 0.5 });
+  for (const mode of ["play", "prize"] as const) {
+    const w = fakeDb({
+      leagues: [{ id: LEAGUE, prizeWeekProtect: { [book]: true } }], market_trade_voids: [], market_trade_voids_live: [],
+      // a bet, and what it paid: enough to make a top week
+      market_trades: [trade(mode === "play" ? 2027 : book), { ...trade(mode === "play" ? 2027 : book), id: 2, kind: "settle", amount: 20000 }],
+      market_wallets: [{ league_id: LEAGUE, season: book, user_id: USER, cash: 99999 }], market_ledger: [], market_line_snapshots: [], market_positions: [],
+      profiles: [], ea_connections: [{ user_id: USER, persona_name: "Made Up Name" }],
+    });
+    const read: string[] = [];
+    w.hooks.fail = (t) => { read.push(t); return false; };
+    const out = JSON.stringify(await weekRecap(LEAGUE, d, NO_BOOK, mode, 0, "https://example.invalid", w.db));
+    assert.match(out, /Made Up Name/, mode);
+    // Option B reads the names again for its top weeks, and works their profit out from the week's trades
+    if (mode === "prize") assert.deepEqual(["ea_connections", "market_trade_voids_live"].map((table) => read.filter((t) => t === table).length), [2, 1]);
+  }
+});
+
 // ---------------------------------------------------------------- Option B page state
 
 const BOOK = prizeBook(2027, 2);
@@ -223,10 +244,20 @@ function prize(bets = 1) {
     market_wallets: [{ league_id: LEAGUE, season: BOOK, user_id: USER, cash: 9000 }],
     market_positions: many(bets, (i) => position(i, BOOK, 1)),
     market_trades: [], market_trade_voids_live: [], market_ledger: [], league_members: [], profiles: [], ea_connections: [],
+    market_picks: [{ id: 1, league_id: LEAGUE, season: 2027, user_id: USER, market_key: "champion", outcome_id: "1", price: 0.25, created_at: "2027-01-01T00:00:00.000Z" }],
   });
   const read = () => prizeState(LEAGUE, OPEN, USER, true, {}, w.db, async () => ({ prizeWeekProtect: { [BOOK]: true } }));
   return { w, read };
 }
+
+test("Option B picks come from the database it was given; unread rules are said, with the standard ones shown", async () => {
+  const { w, read } = prize();
+  assert.deepEqual((await read()).prize!.picks.map((p) => [p.m, p.o, p.price]), [["champion", "1", 0.25]]);
+  assert.equal((await read()).balanceError, undefined);
+  const { result: s, log } = await logged(() => prizeState(LEAGUE, OPEN, USER, true, {}, w.db, async () => null));
+  assert.match(s.balanceError!, /Couldn't read the league's weekly rules/);
+  assert.match(log, /prize rules not read/);
+});
 
 test("Option B counts every open bet past 1,000", async () => {
   const { read } = prize(1500);

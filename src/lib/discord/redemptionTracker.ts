@@ -11,6 +11,7 @@
 // One league's info and tracker posts are written one run at a time, and every run reads the database again, so the last one to run shows
 // the latest state. Log lines and the admins' posts don't wait for that turn.
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Mutate, SettingsResult } from "@/lib/leagueSettingsCore";
 import { dc, dcWithFiles, sleep, withMaxWait } from "./rest";
 import { refreshCompletedMessage, refreshQueueMessage, type QueueIds, type QueueMsgDeps } from "./storeQueue";
 import { discordOf } from "./links";
@@ -49,6 +50,9 @@ export type PostDeps = {
   catalog?(leagueId: string): Promise<Catalog>;
   /** One run at a time per league. */
   serial<T>(leagueId: string, work: () => Promise<T>): Promise<T>;
+  /** The posts of deleted events that are still up (leagues.settings.redemptionLeftovers): once an event's row is gone, its post ids are
+   *  nowhere else. Returns the list, after `change` when there is one. Throws when it can't be read or saved. */
+  leftovers(leagueId: string, change?: (had: EventPosts) => EventPosts): Promise<EventPosts>;
   /** The site's address, for links. */
   base: string;
   now(): Date;
@@ -56,17 +60,19 @@ export type PostDeps = {
 };
 
 const BUSY = Symbol("busy"), UNREAD = Symbol("unread");
-/** Exported for tests, which pass their own database. */
-export async function leagueSerial<T>(leagueId: string, work: () => Promise<T>, db?: () => SupabaseClient): Promise<T> {
+/** Exported for tests, which pass their own database and don't wait. */
+export async function leagueSerial<T>(leagueId: string, work: () => Promise<T>, db?: () => SupabaseClient, wait: (ms: number) => Promise<unknown> = sleep): Promise<T> {
   const { LOCK_UNREAD, withLeagueLock } = await import("./lock");
   return oneAtATime(`redemption-posts:${leagueId}`, async () => {
+    let unread = false;
     for (let n = 0; n < 12; n++) {
       const r = await withLeagueLock<T | typeof BUSY | typeof UNREAD>(leagueId, "redemption", BUSY, work, { unread: UNREAD, db });
-      // a lock that couldn't be checked is not one left behind: nothing is posted without it (the caller logs this; /redemptionupdate repairs)
-      if (r === UNREAD) throw new Error(LOCK_UNREAD);
-      if (r !== BUSY) return r as T;
-      await sleep(1500);
+      if (r !== BUSY && r !== UNREAD) return r as T;
+      unread = r === UNREAD;
+      await wait(1500);
     }
+    // a lock that couldn't be checked is not one left behind: nothing is posted without it (the caller logs this; /redemptionupdate repairs)
+    if (unread) throw new Error(LOCK_UNREAD);
     // a run that was cut off leaves its lock behind for a few minutes: posting late or twice beats not posting
     console.error("redemptions: another run still holds the posting lock; going ahead");
     return work();
@@ -78,6 +84,24 @@ export function channelsOf(lg: { slug: string; name: string; settings: Record<st
   const cfg = lg.settings?.redemption as RedemptionChannels | undefined;
   if (!cfg?.guildId || !cfg.infoChannelId || discordOf(lg as never)?.guildId !== cfg.guildId) return null;
   return { slug: lg.slug, name: lg.name, cfg };
+}
+
+/** PostDeps.leftovers, over the league's settings. Tests pass their own `update`. */
+export async function leftoverPosts(leagueId: string, change: ((had: EventPosts) => EventPosts) | undefined,
+  update: (leagueId: string, mutate: Mutate) => Promise<SettingsResult>): Promise<EventPosts> {
+  let out: EventPosts = { info: [], tracker: [] };
+  const r = await update(leagueId, (s) => {
+    const had = (s.redemptionLeftovers ?? {}) as Partial<EventPosts>;
+    out = { info: had.info ?? [], tracker: had.tracker ?? [] };
+    if (!change) return null;
+    out = change(out);
+    if (out.info.length || out.tracker.length) s.redemptionLeftovers = out;
+    else if (s.redemptionLeftovers === undefined) return null;
+    else delete s.redemptionLeftovers;
+    return s;
+  });
+  if (!r.ok) throw new Error(r.error || "couldn't save the posts still to remove");
+  return out;
 }
 
 /** channelsOf for a league id. The row cache answers null both for a league that isn't there and for a read that failed, so a null is read
@@ -99,6 +123,7 @@ export const realPostDeps = (): PostDeps => ({
   dc: (method, path, body, files) => withMaxWait(10_000, () => (files?.length ? dcWithFiles(method, path, body as object, files, null) : dc(method, path, body))),
   draw: (event, o) => drawPng(() => renderRedemptionInfo(event, o), "redemption.png"),
   serial: leagueSerial,
+  leftovers: async (leagueId, change) => leftoverPosts(leagueId, change, (await import("@/lib/leagueSettings")).updateLeagueSettings),
   catalog: (leagueId) => inventoryOrDefault(leagueId),
   base: APP_URL,
   now: () => new Date(),
@@ -424,6 +449,7 @@ export async function refreshLiveEvents(leagueId: string, deps: PostDeps = realP
       queued = sent;
     }
     await inTurn(leagueId, deps, async (ctx) => {
+      await step(deps, "the posts of deleted events", found, () => takeDownLeftovers(deps, ctx, leagueId));
       for (const e of events) {
         const before = found.length;
         await step(deps, plain(e.title), found, () => syncEvent(deps, ctx, leagueId, e.id, found));
@@ -434,10 +460,36 @@ export async function refreshLiveEvents(leagueId: string, deps: PostDeps = realP
   return { channels: problems != null, posted, queued, problems: problems ?? [] };
 }
 
-/** After a draft was deleted: its row (and the post ids) are gone, so the caller read them first. */
+const NO_POSTS: EventPosts = { info: [], tracker: [] };
+const bothPosts = (a: EventPosts, b: EventPosts): EventPosts => ({ info: [...new Set([...a.info, ...b.info])], tracker: [...new Set([...a.tracker, ...b.tracker])] });
+
+/** Takes down the posts of deleted events: the ones written down, and `more`. Only the ones that came down are forgotten. */
+async function takeDownLeftovers(deps: PostDeps, ctx: Ctx, leagueId: string, more: EventPosts = NO_POSTS): Promise<void> {
+  // a list that can't be read still leaves the ids in hand to take down
+  const had = await deps.leftovers(leagueId).catch((e: Error) => { if (!more.info.length && !more.tracker.length) throw e; return NO_POSTS; });
+  const all = bothPosts(had, more);
+  if (!all.info.length && !all.tracker.length) return;
+  const left = await takeDown(deps, ctx.cfg, all);
+  const kept = (now: string[], tried: string[], still: string[]) => [...new Set([...now.filter((id) => !tried.includes(id)), ...still])];
+  await deps.leftovers(leagueId, (now) => ({ info: kept(now.info, all.info, left.info), tracker: kept(now.tracker, all.tracker, left.tracker) }));
+  const n = left.info.length + left.tracker.length;
+  if (n) throw new Error(`${n} post${n === 1 ? " is" : "s are"} still up; tried again later`);
+}
+
+/** After a draft was deleted: its row (and the post ids) are gone, so the caller read them first. They are written down before anything
+ *  else, so whatever can't be removed now is tried again by the cron and by /redemptionupdate. */
 export async function removeEventPosts(leagueId: string, posts: EventPosts, deps: PostDeps = realPostDeps()): Promise<void> {
   if (!posts.info.length && !posts.tracker.length) return;
-  await posting(leagueId, deps, "removing a deleted event's posts", () => inTurn(leagueId, deps, async (ctx) => { await takeDown(deps, ctx.cfg, posts); }));
+  const noted = await deps.leftovers(leagueId, (had) => bothPosts(had, posts)).then(() => true,
+    (e: Error) => { deps.log(`redemptions: couldn't write down a deleted event's posts: ${e.message}`); return false; });
+  const problems = await removeLeftoverPosts(leagueId, deps, posts);
+  // the last place they're known
+  if (!noted && problems?.length) deps.log(`redemptions: delete by hand what is left of these posts: info ${posts.info.join(" ") || "none"}, tracker ${posts.tracker.join(" ") || "none"}`);
+}
+
+/** The removal again (the cron). Returns what went wrong; null: no channels. */
+export async function removeLeftoverPosts(leagueId: string, deps: PostDeps = realPostDeps(), more?: EventPosts): Promise<string[] | null> {
+  return posting(leagueId, deps, "removing a deleted event's posts", () => inTurn(leagueId, deps, (ctx) => takeDownLeftovers(deps, ctx, leagueId, more)));
 }
 
 /** A line in #redemption-log. Returns the message's id. */

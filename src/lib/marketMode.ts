@@ -129,14 +129,14 @@ export function openPrizeBooks(d: LeagueData): number[] {
 }
 
 /** The league's mode. Option A needs UnbelievaBoat set up (else it falls back to play money, as before). */
-export async function marketModeOf(slug: string): Promise<ModeInfo> {
-  const lg = await leagueBySlug(slug);
+export async function marketModeOf(slug: string, league: typeof leagueBySlug = leagueBySlug): Promise<ModeInfo> {
+  const lg = await league(slug);
   const own = (lg?.settings?.tickets || null) as TicketsSetting | null;
   if (own?.mode === "prize") {
     const guildId = lg ? discordOf(lg)?.guildId : null;
     return { mode: "prize", tickets: null, payout: guildId ? { guildId, field: own.field === "bank" ? "bank" : "cash" } : null };
   }
-  const t = await ticketsConfig(slug).catch(() => null);
+  const t = await ticketsConfig(slug, { league }).catch(() => null);
   return t ? { mode: "tickets", tickets: t, payout: t } : { mode: "play", tickets: null, payout: null };
 }
 
