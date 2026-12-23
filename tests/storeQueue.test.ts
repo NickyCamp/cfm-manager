@@ -637,7 +637,7 @@ test("queueDb: the admin page's lists: pending oldest first and unflagged, histo
   const l = await loadQueueLists(LEAGUE, () => sb.client);
   assert.deepEqual(l.pending.map((r) => r.requestId), ["p1", "p2"]);
   assert.deepEqual(l.history.map((r) => r.requestId), ["h1", "h2"]);
-  assert.deepEqual(l.notMatched.map((r) => r.requestId), ["h1"]);
+  assert.deepEqual(l.notMatched!.map((r) => r.requestId), ["h1"]);
 });
 
 // ---------- the view ----------

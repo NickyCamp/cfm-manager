@@ -54,7 +54,10 @@ export function CardBuilder({ card, slug, playerId, canEdit }: { card: PlayerCar
       const r = await fetch(`/api/leagues/${slug}/card-art/${playerId}/frame`, { method: "POST", body }).catch(() => null);
       if (!r?.ok) return fail((await r?.json().catch(() => ({})))?.error || "Couldn't upload the border.");
     }
-    if ((dropFrame || reset) && card.frameArt) await fetch(`/api/leagues/${slug}/card-art/${playerId}/frame`, { method: "DELETE" }).catch(() => null);
+    if ((dropFrame || reset) && card.frameArt) {
+      const r = await fetch(`/api/leagues/${slug}/card-art/${playerId}/frame`, { method: "DELETE" }).catch(() => null);
+      if (!r?.ok) return fail((await r?.json().catch(() => ({})))?.error || "Couldn't remove the border.");
+    }
     const res = await fetch(`/api/leagues/${slug}/card-art/${playerId}/layout`, {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ layout: reset ? DEFAULT_LAYOUT : { ...next, customFrame: !!(frame || (card.frameArt && !dropFrame)) && next.customFrame } }),
     }).catch(() => null);

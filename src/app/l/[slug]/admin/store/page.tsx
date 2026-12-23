@@ -68,8 +68,8 @@ export default async function StoreQueuePage({ params }: Props) {
       <ReviewList slug={slug} rows={page.review} />
 
       <section className="panel tbl-wrap" aria-labelledby="sq-miss">
-        <h3 id="sq-miss" className="store-h">Applied but not seen in Madden ({page.notMatched.length})</h3>
-        {page.notMatched.length === 0 ? <p className="muted store-note">Nothing. After a use is applied, the next league syncs are compared with the player&apos;s ratings from before (OTA points, Steroid, Bulking Diet, dev upgrades); a use that never shows up lands here and in the admins&apos; Discord channel.</p> : (
+        <h3 id="sq-miss" className="store-h">Applied but not seen in Madden{page.notMatched ? ` (${page.notMatched.length})` : ""}</h3>
+        {!page.notMatched ? <p className="notice error" role="alert">Couldn&apos;t load this list just now. Reload to try again.</p> : page.notMatched.length === 0 ? <p className="muted store-note">Nothing. After a use is applied, the next league syncs are compared with the player&apos;s ratings from before (OTA points, Steroid, Bulking Diet, dev upgrades); a use that never shows up lands here and in the admins&apos; Discord channel.</p> : (
           <table className="tbl">
             <thead><tr><th>Applied</th><th>Member</th><th>Item and players</th><th>What was seen</th></tr></thead>
             <tbody>

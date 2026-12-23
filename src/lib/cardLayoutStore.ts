@@ -52,6 +52,13 @@ async function layoutsForSave(slug: string): Promise<Map<number, CardLayout>> {
   return out;
 }
 
+/** One card's saved layout, for a change that keeps its other settings: throws when it can't be read, where
+ *  cardLayout would say "none" and the change would be made on the default. */
+export async function cardLayoutStrict(slug: string, playerId: number): Promise<CardLayout | undefined> {
+  await ensureBucket();
+  return (await layoutsForSave(slug)).get(playerId);
+}
+
 /** Save one card's layout (null or all-on removes it). Read-modify-write of the league file. */
 export async function saveCardLayout(slug: string, playerId: number, layout: CardLayout | null) {
   await ensureBucket();

@@ -5,6 +5,7 @@ import { cache } from "react";
 
 /** Supabase client acting as the signed-in user (cookies). Respects row-level security. */
 export async function supabaseUser() {
+  if (userStandIn) return userStandIn as ReturnType<typeof createServerClient>;
   const store = await cookies();
   return createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -19,6 +20,12 @@ export async function supabaseUser() {
       },
     },
   );
+}
+
+let userStandIn: unknown = null;
+/** Tests only: what supabaseUser() hands out (null: back to the cookie client), so a route can be run outside a request. */
+export function standInSupabaseUser(client: unknown) {
+  userStandIn = client;
 }
 
 /** Service-role client. Bypasses row-level security — server routes only, and

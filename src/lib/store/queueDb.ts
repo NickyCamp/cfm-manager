@@ -136,8 +136,8 @@ export type QueueLists = {
   pending: QueueRow[];
   /** The last handled (applied or cancelled), newest first. */
   history: QueueRow[];
-  /** Applied in the last 30 days but never seen in Madden, newest first. */
-  notMatched: QueueRow[];
+  /** Applied in the last 30 days but never seen in Madden, newest first. null: that list couldn't be read. */
+  notMatched: QueueRow[] | null;
 };
 export const HISTORY_LIMIT = 50;
 export const PENDING_LIMIT = 200;
@@ -151,8 +151,13 @@ export async function loadQueueLists(leagueId: string, client: Client = supabase
     .order("applied_at", { ascending: false, nullsFirst: false }).limit(HISTORY_LIMIT), "the handled uses", table);
   // applied but not seen in Madden: needs the 0021 columns, so an older database just has none
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
-  const notMatched = await readRows((cols) => t().select(cols).eq("league_id", leagueId).eq("source", "site").eq("status", "applied").eq("verify_state", "not_matched")
-    .gte("applied_at", since).order("applied_at", { ascending: false }).limit(50), "the uses not seen in Madden", table).catch(() => []);
+  let older = false;
+  const notMatched = await readRows(async (cols) => {
+    const res = await t().select(cols).eq("league_id", leagueId).eq("source", "site").eq("status", "applied").eq("verify_state", "not_matched")
+      .gte("applied_at", since).order("applied_at", { ascending: false }).limit(50);
+    older = isMissingColumn(res.error);
+    return res;
+  }, "the uses not seen in Madden", table).catch(() => (older ? [] : null));
   return { pending, history, notMatched };
 }
 

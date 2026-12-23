@@ -3,15 +3,13 @@
 // own schedule skips. "auto" only pulls from EA for leagues that moved.
 import { NextResponse } from "next/server";
 import { triggerSync } from "@/lib/dispatch";
+import { refuseCron } from "@/lib/cronAuth";
 
 export const runtime = "nodejs";
 
 export async function GET(req: Request) {
-  const secret = process.env.CRON_SECRET;
-  const ok = secret
-    ? req.headers.get("authorization") === `Bearer ${secret}`
-    : (req.headers.get("user-agent") || "").startsWith("vercel-cron/");
-  if (!ok) return NextResponse.json({ error: "Not allowed." }, { status: 401 });
+  const refused = refuseCron(req);
+  if (refused) return refused;
   const started = await triggerSync("", "auto");
   return NextResponse.json({ started });
 }
