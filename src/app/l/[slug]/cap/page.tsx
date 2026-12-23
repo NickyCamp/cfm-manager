@@ -26,7 +26,7 @@ export default async function LeagueCap({ params, searchParams }: Props) {
       top: [...active].sort((a, b) => b.contract.capHit - a.contract.capHit)[0],
       expiring: active.filter((p) => p.contract.yearsLeft <= 1).reduce((a, p) => a + p.contract.capHit, 0),
     };
-  }).sort((a, b) => b.t.cap.available - a.t.cap.available);
+  }).sort((a, b) => Number(capUnknown(a.t.cap)) - Number(capUnknown(b.t.cap)) || b.t.cap.available - a.t.cap.available); // unknown space last
   // Scale bars to the league cap so one team with the cap switched off doesn't flatten the rest.
   const room = Math.max(...rows.map((r) => r.t.cap.room), 1);
   const max = Math.max(...rows.map((r) => Math.min(Math.abs(r.t.cap.available), room)), 1);
@@ -50,7 +50,7 @@ export default async function LeagueCap({ params, searchParams }: Props) {
                   <td className="bar-col"><span className={`bar ${t.cap.available < 0 ? "neg" : ""}`} style={{ width: `${Math.min(100, (Math.abs(t.cap.available) / max) * 100)}%` }} /></td>
                   <td className="num hide-sm">{money(t.cap.spent)}</td>
                   <td className={`num ${next.space < 0 ? "neg" : ""}`}>{capUnknown(t.cap) ? "unknown" : money(next.space)}</td>
-                  <td className="num hide-sm">{money(dead)}</td>
+                  <td className="num hide-sm">{t.cap.fromContracts ? "—" : money(dead)}</td>
                   <td className="num hide-sm">{money(expiring)}</td>
                   <td className="hide-sm">{top ? <Link href={`/l/${slug}/players/${top.id}`}>{top.first[0]}. {top.last}</Link> : "—"} <span className="muted">{top ? money(top.contract.capHit) : ""}</span></td>
                 </tr>
@@ -84,7 +84,7 @@ function FutureCap({ slug, d, years, pick }: { slug: string; d: NonNullable<Awai
     const proj = teamCapProjection(d, t);
     const top = proj.rows.filter((r) => r.hits[pick] != null).sort((a, b) => b.hits[pick] - a.hits[pick])[0];
     return { t, total: proj.totals[idx], top: top ? { p: top.p, hit: top.hits[pick] } : null };
-  }).sort((a, b) => b.total.space - a.total.space);
+  }).sort((a, b) => Number(capUnknown(a.t.cap)) - Number(capUnknown(b.t.cap)) || b.total.space - a.total.space); // unknown space last
   const cap = rows[0]?.total.cap || 0;
   const max = Math.max(...rows.map((r) => Math.min(Math.abs(r.total.space), cap)), 1);
   const avgPlayers = rows.reduce((a, r) => a + r.total.players, 0) / (rows.length || 1);
@@ -94,7 +94,7 @@ function FutureCap({ slug, d, years, pick }: { slug: string; d: NonNullable<Awai
         <h2>Cap space by team</h2>
         <YearSwitch slug={slug} years={years} pick={pick} />
         <p className="muted">
-          {pick} from contracts on file as of this sync, against {rows[0]?.total.capSet ? <>Madden&apos;s actual {pick} league cap of {money(cap)}</> : <>a projected league cap of {money(cap)}</>}. Most room first.
+          {pick} from contracts on file as of this sync, against {!cap ? <>a league cap that isn&apos;t known yet (EA sent no standings, so space isn&apos;t shown)</> : rows[0]?.total.capSet ? <>Madden&apos;s actual {pick} league cap of {money(cap)}</> : <>a projected league cap of {money(cap)}</>}. Most room first.
           Teams average {avgPlayers.toFixed(0)} players under contract for {pick}.
         </p>
         <div className="panel tbl-wrap">
@@ -108,7 +108,7 @@ function FutureCap({ slug, d, years, pick }: { slug: string; d: NonNullable<Awai
                   <td><Link className="team-link" href={`/l/${slug}/teams/${t.abbr.toLowerCase()}?tab=cap`}><TeamBadge team={t} size={22} />{t.name}</Link></td>
                   <td className="num">{total.players}</td>
                   <td className="num">{money(total.committed)}</td>
-                  <td className={`num strong ${total.space < 0 ? "neg" : ""}`}><CountUp value={total.space} /></td>
+                  <td className={`num strong ${total.space < 0 ? "neg" : ""}`}>{capUnknown(t.cap) ? "unknown" : <><CountUp value={total.space} />{t.cap.fromContracts && <span className="proj">from contracts</span>}</>}</td>
                   <td className="bar-col hide-sm"><span className={`bar ${total.space < 0 ? "neg" : ""}`} style={{ width: `${Math.min(100, (Math.abs(total.space) / max) * 100)}%` }} /></td>
                   <td className="hide-sm">{top ? <Link href={`/l/${slug}/players/${top.p.id}`}>{top.p.first[0]}. {top.p.last}</Link> : "—"} <span className="muted">{top ? money(top.hit) : ""}</span></td>
                 </tr>

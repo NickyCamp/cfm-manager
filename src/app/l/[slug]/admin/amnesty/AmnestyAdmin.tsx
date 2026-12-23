@@ -32,7 +32,7 @@ export function AmnestyAdmin({ slug, year, years, players, teams, initial, synce
   const team = p ? teamById.get(p.t) : undefined;
   const typed = Number(override.replace(/[^0-9.]/g, ""));
   const penOverride = override.trim() && typed > 0 ? Math.round((override.toLowerCase().includes("k") ? typed * 1e3 : typed < 1000 ? typed * 1e6 : typed)) : undefined;
-  const plan = p ? amnestyPlan(amnestyInput(p), { penalty: penOverride, space: team?.space, year }) : null;
+  const plan = p ? amnestyPlan(amnestyInput(p), { penalty: penOverride, space: team?.capUnknown ? undefined : team?.space, year }) : null;
   const recipe = plan ? amnestyRecipe(plan.target, yrs, year) : null;
   // Cap space change vs keeping him under the chosen option (2 years: half now, half next season).
   const spaceRows = plan && team ? teamSpaceRows(team, plan.keepCost, plan.normal, amnestyRecipe(plan.target, 1).split, amnestyRecipe(plan.target, 2).split) : [];
@@ -126,13 +126,13 @@ export function AmnestyAdmin({ slug, year, years, players, teams, initial, synce
                 {spaceRows.length > 0 && team && (
                   <div className="tbl-wrap">
                     <table className="tbl">
-                      <caption>{team.name} cap space <span className="muted">change vs keeping him underneath</span></caption>
+                      <caption>{team.name} cap space <span className="muted">change vs keeping him underneath{team.capUnknown ? "; the space itself isn't known (EA sent no standings)" : team.fromContracts ? "; from contracts" : ""}</span></caption>
                       <thead><tr><th></th>{[0, 1].map((i) => <th key={i} className="num">{year + i}{team.capSet[i] ? "" : " (proj.)"}</th>)}</tr></thead>
                       <tbody>
                         {spaceRows.map((r) => (
                           <tr key={r.key} className={(r.key === "opt1" && yrs === 1) || (r.key === "opt2" && yrs === 2) ? "strong" : undefined}>
                             <th scope="row">{r.label}</th>
-                            {r.v.map((v, i) => <td key={i} className={`num${v < 0 ? " neg" : ""}`}>{money(v)}{r.key !== "keep" && <div className="muted small">{signed(v - spaceRows[0].v[i])}</div>}</td>)}
+                            {r.v.map((v, i) => <td key={i} className={`num${!team.capUnknown && v < 0 ? " neg" : ""}`}>{team.capUnknown ? "unknown" : money(v)}{r.key !== "keep" && <div className="muted small">{signed(v - spaceRows[0].v[i])}</div>}</td>)}
                           </tr>
                         ))}
                       </tbody>

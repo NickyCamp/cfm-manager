@@ -1652,8 +1652,8 @@ export async function suspendedNow(leagueId: string, season: number, week: numbe
 }
 
 /** Saves (or lifts) a /suspendbet suspension: settings.suspensions[season][week][player] = { by, at }. */
-export async function saveSuspension(leagueId: string, season: number, week: number, playerId: number, by: string | null) {
-  await updateLeagueSettings(leagueId, (settings) => {
+export async function saveSuspension(leagueId: string, season: number, week: number, playerId: number, by: string | null, update: typeof updateLeagueSettings = updateLeagueSettings) {
+  const r = await update(leagueId, (settings) => {
     const all = { ...((settings.suspensions as Record<string, Record<string, Record<string, unknown>>> | undefined) || {}) };
     const yr = { ...(all[String(season)] || {}) };
     const wk = { ...(yr[String(week)] || {}) };
@@ -1663,6 +1663,8 @@ export async function saveSuspension(leagueId: string, season: number, week: num
     if (Object.keys(all).length) settings.suspensions = all; else delete settings.suspensions;
     return settings;
   });
+  // /suspendbet must not say suspended or lifted when nothing was saved
+  if (!r.ok) throw new Error("the league's settings couldn't be saved");
 }
 
 /** Shared by /voidbets and /suspendbet: voids the open bets and reverses the settled ones on the markets

@@ -235,3 +235,27 @@ test("the store page and the calculator send through the helpers, never post on 
   const page = readFileSync("src/components/league/store/StoreClient.tsx", "utf8");
   for (const call of [/sendBuy\(slug, item, requestId, viewer\)/, /sendUse\(slug, held\.itemId, request, requestId, viewer\)/, /sendRefund\(slug, refund, requestId, viewer\)/]) assert.match(page, call);
 });
+
+test("the calculator's use and the Use dialog share the kept id", async () => {
+  tab.clear();
+  // lost in the dialog, sent again by the calculator (the item is held, so there is nothing to buy)
+  const held = { ...step, buy: false } as RunStep;
+  const s = sent(lost, reply({ ok: true, status: 200 }));
+  await sendUse("cu", "ub-1", { players: [{ id: 7 }] }, "dialog-1", ME, s.send);
+  assert.equal(await sendRun("cu", 7, [held], run(), () => {}, ME, s.send), null);
+  assert.deepEqual(s.ids(), ["dialog-1", "dialog-1"]);
+  assert.deepEqual(s.all[1].body, { ubItemId: "ub-1", requestId: "dialog-1", players: [{ id: 7, add: { AWR: 1 } }] });
+  assert.equal(unansweredUse("cu", "ub-1", ME), undefined);
+  // and lost in the calculator, sent again by the dialog
+  const t = sent(lost, reply({ code: "duplicate" }));
+  assert.equal((await sendRun("cv", 7, [held], run(), () => {}, ME, t.send))?.buying, false);
+  await sendUse("cv", "ub-1", {}, "dialog-2", ME, t.send);
+  assert.deepEqual(t.ids(), ["run-2", "run-2"]);
+});
+
+test("a retry the server itself refused shows its answer, not \"No answer came back\"", () => {
+  const page = readFileSync("src/components/league/store/StoreClient.tsx", "utf8");
+  assert.equal(page.match(/setUnsure\(still\); setRefused\(!r\.lost\);/g)?.length, 3);
+  assert.equal(page.match(/unsure && !refused && /g)?.length, 3);
+  assert.match(readFileSync("src/app/l/[slug]/archetypes/StorePlan.tsx", "utf8"), /unsure && !\(stopped && !stopped\.reply\.lost\) && /);
+});

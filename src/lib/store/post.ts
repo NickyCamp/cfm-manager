@@ -14,7 +14,7 @@ export async function post(slug: string, path: "buy" | "use" | "refund" | "resol
 
 // ---------- a request that got no answer ----------
 // A buy, use or refund keeps its request id, by signed-in user, league and item, until the server says for certain what happened.
-// Whatever tries again (the same dialog, a reopened one, the calculator for a buy) sends the same id, which the server never acts on
+// Whatever tries again (the same dialog, a reopened one, the calculator for a buy or a use) sends the same id, which the server never acts on
 // twice. It is kept in sessionStorage: a reload (router.refresh() falls back to one when the site can't be reached) must not forget it.
 // `viewer`: the signed-in user's id, so another account in the same tab never picks up the id.
 
@@ -87,8 +87,9 @@ export async function sendRun(slug: string, playerId: number, steps: RunStep[], 
       run.bought.add(i);
     }
     mark(i, "using");
-    // a shared OTA goes in one request with both players' points (the server checks them together)
-    const reply = await send(slug, "use", { ubItemId: s.ubItemId, requestId: id.use, players: [{ id: playerId, ...(s.add ? { add: s.add } : {}) }, ...(s.second ? [{ id: s.second.id, add: s.second.add }] : [])] });
+    // a shared OTA goes in one request with both players' points (the server checks them together).
+    // Through sendUse, so it shares the kept id with the Use dialog: a use lost there isn't sent as a new one here, or the other way round.
+    const { reply } = await sendUse(slug, s.ubItemId ?? "", { players: [{ id: playerId, ...(s.add ? { add: s.add } : {}) }, ...(s.second ? [{ id: s.second.id, add: s.second.add }] : [])] }, id.use, viewer, send);
     if (!reply.ok) return { at: i, reply, buying: false };
     run.done.add(i);
     mark(i, "done");

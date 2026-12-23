@@ -1057,7 +1057,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
           for (const k of keys.slice(0, Math.max(0, keys.length - FUNFACT_SUBJECTS))) delete cur[k];
           s.funfactRecent = cur;
           return s;
-        }).catch(() => {});
+        }).then((r) => { if (!r.ok) console.error("fun fact memory not saved", lg.slug, r.error); }, () => {});
       }
       // Nick, 2026-11-18: every player fact has a small special chance of this instead.
       if (p && f && randomInt(100) < 4) f = { text: `${fullName(p)} had accident today. Number 2.`, weight: 0 };
@@ -1148,7 +1148,11 @@ async function link(i: Interaction, base: string): Promise<Message> {
   const prev = discordOf(lg);
   const keepChannel = prev && prev.guildId === i.guild_id ? prev.channelId ?? null : null;
   // Moving to another server: forget the old server's Markets channels so the next /marketchannels builds them here.
-  if (prev && prev.guildId !== i.guild_id) await clearMarketChannels(lg.id);
+  if (prev && prev.guildId !== i.guild_id) {
+    // stops here if it couldn't be saved: linking on would leave the old server's channel ids behind
+    const cleared = await clearMarketChannels(lg.id).then(() => true, (e: Error) => { console.error("link: old channels not cleared", lg.slug, e.message); return false; });
+    if (!cleared) return reply("Couldn't save, so nothing was linked. Run `/link` again.");
+  }
   await setDiscord(lg.id, { guildId: i.guild_id!, channelId: keepChannel, linkedBy: i.member?.user.id, linkedAt: new Date().toISOString() });
   return reply(`Linked to **${lg.name}** (${base}/l/${lg.slug}). Try \`/player\`, \`/cap\` or \`/playoffs\`. To get updates after each sync, run \`/notify channel:#your-channel\`.`, false);
 }
@@ -1436,9 +1440,10 @@ function teamCapEmbed(d: LeagueData, t: Team, url: Url, footer: Footer, year = c
   const roster = teamPlayers(d, t.id);
   const focus = pr.totals.find((y) => y.year === year) || pr.totals[0];
   const now = focus.year === capSeason(d);
-  const over = focus.space < 0;
+  const unknown = capUnknown(t.cap), borrowed = !unknown && Boolean(t.cap.fromContracts);
+  const over = !unknown && focus.space < 0;
   const years = pr.totals.map((y, i) => {
-    const row = `${y.year}${i && !y.capSet ? " proj." : ""}: **${money(y.space)}** space (${money(y.committed)} of ${money(y.cap)}, ${y.players} signed)`;
+    const row = `${y.year}${i && !y.capSet ? " proj." : ""}: ` + (unknown ? `space **unknown** (${money(y.committed)} committed, ${y.players} signed)` : `**${money(y.space)}** space (${money(y.committed)} of ${money(y.cap)}, ${y.players} signed)`);
     return y.year === focus.year ? `▶ ${row}` : row;
   });
   // The biggest cap hits in the season shown.
@@ -1452,14 +1457,17 @@ function teamCapEmbed(d: LeagueData, t: Team, url: Url, footer: Footer, year = c
   const label = `${focus.year}${focus.capSet ? "" : " (projected)"}`;
   const embed: Embed = {
     title: `${teamLabel(t)}: ${label} cap`, url: url(`/teams/${t.abbr.toLowerCase()}?tab=cap`), color: over ? 0xff4d63 : hexColor(t.primary), footer,
-    description: over
-      ? `🚨 **${money(focus.space)}** in ${label}. That's ${money(-focus.space)} over a ${money(focus.cap)} cap with ${focus.players} players signed.`
-      : `**${money(focus.space)}** in space for ${label} (${money(focus.committed)} of ${money(focus.cap)}, ${focus.players} players signed).`,
+    description: unknown
+      ? `Cap space for ${label} is **unknown**: EA sent no standings (${money(focus.committed)} committed, ${focus.players} players signed).`
+      : (over
+        ? `🚨 **${money(focus.space)}** in ${label}. That's ${money(-focus.space)} over a ${money(focus.cap)} cap with ${focus.players} players signed.`
+        : `**${money(focus.space)}** in space for ${label} (${money(focus.committed)} of ${money(focus.cap)}, ${focus.players} players signed).`)
+        + (borrowed ? "\n-# From contracts: EA sent no standings for this team." : ""),
     fields: [
-      { name: "Cap space by year", value: years.join("\n") + (now ? "" : `\n-# ${capNote(pr.totals)}`) },
+      { name: "Cap space by year", value: years.join("\n") + (now || unknown ? "" : `\n-# ${capNote(pr.totals)}`) },
       { name: `Biggest cap hits, ${focus.year}`, value: hits.join("\n") || "—", inline: true },
       { name: `Expiring after ${focus.year} (${expiring.length})`, value: expiring.slice(0, 5).map((p) => `${fullName(p)}${now ? ` ${money(p.contract.capHit)}` : ""}`).join("\n") || "None", inline: true },
-      ...(now ? [{ name: "Dead money", value: money(inferredDeadCap(t, roster)), inline: true }] : []),
+      ...(now && !t.cap.fromContracts ? [{ name: "Dead money", value: money(inferredDeadCap(t, roster)), inline: true }] : []),
     ],
   };
   return { embed, over };
@@ -1467,16 +1475,23 @@ function teamCapEmbed(d: LeagueData, t: Team, url: Url, footer: Footer, year = c
 
 /** Footnote on how future seasons' cap space is worked out. */
 function capNote(totals: { year: number; cap: number; capSet: boolean }[]): string {
-  const set = totals.slice(1).filter((t) => t.capSet);
+  const set = totals.slice(1).filter((t) => t.capSet && t.cap > 0);
   const known = set.map((t) => `${t.year} uses Madden's actual ${money(t.cap)} cap. `).join("");
   return `From current contracts. ${known}${set.length ? "Later seasons assume" : "Assumes"} the cap grows $15M a season.`;
 }
 
 function leagueCapEmbed(d: LeagueData, url: Url, footer: Footer, year = capSeason(d)): Embed {
+  // A team with no cap to go by is listed apart: it has no space to rank, and is never "over".
+  const unknown = d.teams.filter((t) => capUnknown(t.cap));
+  const known = d.teams.filter((t) => !capUnknown(t.cap));
+  if (!known.length) {
+    return { title: year === capSeason(d) ? "Cap space" : `${year} cap space`, url: url(year === capSeason(d) ? "/cap" : `/cap?year=${year}`), color: BRAND, footer, description: "Cap space is **unknown** right now: EA sent no standings for this league." };
+  }
+  const unknownField = unknown.length ? [{ name: "Unknown (EA sent no standings)", value: unknown.map((t) => t.abbr).join(", ") }] : [];
   if (year !== capSeason(d)) {
     // One future season: every team's projected space, most room first.
-    const rows = d.teams.map((t) => ({ t, y: teamCapProjection(d, t).totals.find((x) => x.year === year)! })).sort((a, b) => b.y.space - a.y.space);
-    const line = (r: (typeof rows)[number]) => `\`${r.t.abbr.padEnd(3)}\` ${money(r.y.space)} · ${r.y.players} signed`;
+    const rows = known.map((t) => ({ t, y: teamCapProjection(d, t).totals.find((x) => x.year === year)! })).sort((a, b) => b.y.space - a.y.space);
+    const line = (r: (typeof rows)[number]) => `\`${r.t.abbr.padEnd(3)}\` ${money(r.y.space)}${r.t.cap.fromContracts ? " (from contracts)" : ""} · ${r.y.players} signed`;
     const over = rows.filter((r) => r.y.space < 0);
     return {
       title: `${year} cap space${rows[0]?.y.capSet ? "" : " (projected)"}`, url: url(`/cap?year=${year}`), color: BRAND, footer,
@@ -1484,12 +1499,13 @@ function leagueCapEmbed(d: LeagueData, url: Url, footer: Footer, year = capSeaso
         { name: "Most room", value: rows.slice(0, 8).map(line).join("\n") },
         { name: "Least room", value: rows.slice(-8).map(line).join("\n") },
         ...(over.length ? [{ name: `Over the cap in ${year}`, value: over.map((r) => `${teamLabel(r.t)} (${money(r.y.space)})`).join("\n") }] : []),
-        { name: "\u200b", value: `-# ${capNote(teamCapProjection(d, d.teams[0]).totals)}` },
+        ...unknownField,
+        { name: "\u200b", value: `-# ${capNote(teamCapProjection(d, known[0]).totals)}` },
       ],
     };
   }
-  const rows = d.teams.map((t) => ({ t, next: teamCapProjection(d, t).totals[1] })).sort((a, b) => b.t.cap.available - a.t.cap.available);
-  const line = (r: (typeof rows)[number]) => `\`${r.t.abbr.padEnd(3)}\` ${capSpace(r.t.cap)} now${r.t.cap.fromContracts ? " (from contracts)" : ""} · ${capUnknown(r.t.cap) ? "unknown" : money(r.next.space)} in ${r.next.year}`;
+  const rows = known.map((t) => ({ t, next: teamCapProjection(d, t).totals[1] })).sort((a, b) => b.t.cap.available - a.t.cap.available);
+  const line = (r: (typeof rows)[number]) => `\`${r.t.abbr.padEnd(3)}\` ${capSpace(r.t.cap)} now${r.t.cap.fromContracts ? " (from contracts)" : ""} · ${money(r.next.space)} in ${r.next.year}`;
   const over = rows.filter((r) => r.t.cap.available < 0);
   return {
     title: "Cap space", url: url("/cap"), color: BRAND, footer,
@@ -1497,6 +1513,7 @@ function leagueCapEmbed(d: LeagueData, url: Url, footer: Footer, year = capSeaso
       { name: "Most room", value: rows.slice(0, 8).map(line).join("\n") },
       { name: "Least room", value: rows.slice(-8).map(line).join("\n") },
       ...(over.length ? [{ name: "Over the cap", value: over.map((r) => `${teamLabel(r.t)} (${money(r.t.cap.available)})`).join("\n") }] : []),
+      ...unknownField,
     ],
   };
 }

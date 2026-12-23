@@ -163,6 +163,7 @@ function BuyDialog({ slug, viewer, item, balance, onClose, onStuckClose, onDone 
   const [requestId] = useState(newId); // sendBuy sends an earlier unanswered try's id instead, when there is one
   // it may or may not have gone through (this dialog, an earlier one or the calculator): closing reloads the page
   const [unsure, setUnsure] = useState(() => unansweredBuy(slug, item.key, viewer) !== undefined);
+  const [refused, setRefused] = useState(false); // the last try got the server's own refusal: that is what to show
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [stuck, setStuck] = useState(false); // an admin must look at this one, or it's already bought: it can't be sent again
@@ -171,7 +172,7 @@ function BuyDialog({ slug, viewer, item, balance, onClose, onStuckClose, onDone 
     const { reply: r, retry, unsure: still } = await sendBuy(slug, item, requestId, viewer);
     if (r.ok) return onDone(`Bought ${item.label} for ${fmt(item.price)} Tickets`);
     const sent = r.code === "duplicate";
-    setBusy(false); setUnsure(still);
+    setBusy(false); setUnsure(still); setRefused(!r.lost);
     setErr(r.lost ? "" : sent && retry ? "That request was already sent, so it wasn't done again. Close this to check your Tickets, items and uses before buying again." : r.error);
     // after a price change this dialog shows the old price: only Close is left, which loads the new one
     setStuck(r.needsAdmin || sent || r.code === "price_changed");
@@ -184,7 +185,7 @@ function BuyDialog({ slug, viewer, item, balance, onClose, onStuckClose, onDone 
         {balance != null && <div><dt>Your Tickets</dt><dd>{fmt(balance)} → {fmt(balance - item.price)}</dd></div>}
       </dl>
       <p className="muted small">The Tickets come out of your UnbelievaBoat balance and {isSiteKey(item.key) ? "you hold the item here on the site" : "the item goes in your inventory"}. You can use it any time within the limits.</p>
-      {unsure && !stuck && !busy && <div className="notice error store-err" role="alert"><p style={{ margin: 0 }}>No answer came back, so this purchase may or may not have gone through. Try again (you won&apos;t be charged twice), or close this to check your Tickets and items.</p></div>}
+      {unsure && !refused && !stuck && !busy && <div className="notice error store-err" role="alert"><p style={{ margin: 0 }}>No answer came back, so this purchase may or may not have gone through. Try again (you won&apos;t be charged twice), or close this to check your Tickets and items.</p></div>}
       <Problems error={err} errors={[]} />
       <div className="store-actions">
         {!stuck && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Buying…" : unsure ? "Try again" : `Buy for ${fmt(item.price)}`}</button>}
@@ -198,6 +199,7 @@ function RefundDialog({ slug, viewer, refund, balance, onClose, onStuckClose, on
   const [requestId] = useState(newId); // sendRefund sends an earlier unanswered try's id instead, when there is one
   // it may or may not have gone through (this dialog or an earlier one): closing reloads the page
   const [unsure, setUnsure] = useState(() => unansweredRefund(slug, refund.key, viewer) !== undefined);
+  const [refused, setRefused] = useState(false); // the last try got the server's own refusal: that is what to show
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [stuck, setStuck] = useState(false); // an admin must look at this one, or it's already refunded: it can't be sent again
@@ -206,7 +208,7 @@ function RefundDialog({ slug, viewer, refund, balance, onClose, onStuckClose, on
     const { reply: r, retry, unsure: still } = await sendRefund(slug, refund, requestId, viewer);
     if (r.ok) return onDone(`Refunded ${refund.label}: ${fmt(refund.price)} Tickets back`);
     const sent = r.code === "duplicate";
-    setBusy(false); setUnsure(still);
+    setBusy(false); setUnsure(still); setRefused(!r.lost);
     setErr(r.lost ? "" : sent && retry ? "That refund was already sent, so it wasn't done again. Close this to check your Tickets and items before refunding again." : r.error);
     setStuck(r.needsAdmin || sent);
   };
@@ -218,7 +220,7 @@ function RefundDialog({ slug, viewer, refund, balance, onClose, onStuckClose, on
         {balance != null && <div><dt>Your Tickets</dt><dd>{fmt(balance)} → {fmt(balance + refund.price)}</dd></div>}
       </dl>
       <p className="muted small">One {refund.label} leaves your {isSiteKey(refund.key) ? "items" : "UnbelievaBoat inventory"} and the Tickets you paid for it go back to your balance. This can&apos;t be undone: buy it again if you change your mind.</p>
-      {unsure && !stuck && !busy && <div className="notice error store-err" role="alert"><p style={{ margin: 0 }}>No answer came back, so this refund may or may not have gone through. Try again (it won&apos;t be refunded twice), or close this to check your Tickets and items.</p></div>}
+      {unsure && !refused && !stuck && !busy && <div className="notice error store-err" role="alert"><p style={{ margin: 0 }}>No answer came back, so this refund may or may not have gone through. Try again (it won&apos;t be refunded twice), or close this to check your Tickets and items.</p></div>}
       <Problems error={err} errors={[]} />
       <div className="store-actions">
         {!stuck && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Refunding…" : unsure ? "Try again" : `Refund for ${fmt(refund.price)}`}</button>}
@@ -235,6 +237,7 @@ function UseDialog({ slug, viewer, held, view, onClose, onStuckClose, onDone }: 
   const [requestId] = useState(newId); // sendUse sends an earlier unanswered try's id instead, when there is one
   // it may or may not have gone through (this dialog or an earlier one): closing reloads the page
   const [unsure, setUnsure] = useState(() => unansweredUse(slug, held.itemId, viewer) !== undefined);
+  const [refused, setRefused] = useState(false); // the last try got the server's own refusal: that is what to show
   const rules = view.rules;
   const kind = kindOfUse(held.key, rules);
   const ota = pointsEffect(rules, held.key);
@@ -270,13 +273,13 @@ function UseDialog({ slug, viewer, held, view, onClose, onStuckClose, onDone }: 
     const { reply: r, retry, unsure: still } = await sendUse(slug, held.itemId, request, requestId, viewer);
     if (r.ok) return onDone(`${held.label} used. An admin will apply it in Madden.`);
     const sent = r.code === "duplicate";
-    setBusy(false); setUnsure(still);
+    setBusy(false); setUnsure(still); setRefused(!r.lost);
     setErr(r.lost ? { error: "", errors: [] } : sent && retry ? { error: "That use was already sent, so it wasn't done again. Close this to check \"Your uses\" before using another.", errors: [] } : { error: r.error, errors: r.errors });
     setStuck(r.needsAdmin || sent);
     if (!r.lost) setStage("form"); // no answer: stay on the review, to tap again
   };
   const reload = stuck || unsure;
-  const lost = unsure && !busy && <div className="notice error store-err" role="alert"><p style={{ margin: 0 }}>No answer came back, so this use may or may not have gone through. Try again (it won&apos;t be used twice), or close this to check &quot;Your uses&quot;.</p></div>;
+  const lost = unsure && !refused && !busy && <div className="notice error store-err" role="alert"><p style={{ margin: 0 }}>No answer came back, so this use may or may not have gone through. Try again (it won&apos;t be used twice), or close this to check &quot;Your uses&quot;.</p></div>;
 
   return (
     <Sheet title={`Use ${held.label}`} locked={busy} onClose={() => { if (reload) onStuckClose(); else onClose(); }}>

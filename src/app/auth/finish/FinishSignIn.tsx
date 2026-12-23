@@ -2,7 +2,7 @@
 // Sign-in links from Supabase's standard email land here with the session in
 // the URL fragment (#access_token=...). That works in any browser, including a
 // mail app's built-in one, unlike the PKCE "?code=" flow.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { safeNext } from "@/lib/safeNext";
@@ -27,7 +27,10 @@ export function FinishSignIn() {
     return () => clearTimeout(stop);
   }, [params]);
 
+  const read = useRef(false); // the fragment is taken out once read: a second run of the effect must not look for it again
   useEffect(() => {
+    if (read.current) return;
+    read.current = true;
     const hash = new URLSearchParams(window.location.hash.slice(1));
     const access_token = hash.get("access_token"), refresh_token = hash.get("refresh_token");
     if (!access_token || !refresh_token) {
@@ -35,7 +38,9 @@ export function FinishSignIn() {
       setError(why && /expired|invalid/i.test(why) ? "That sign-in link has expired or was already used." : why || "That sign-in link didn't work.");
       return;
     }
-    return signIn({ access_token, refresh_token });
+    // out of the address bar and this tab's history: after Cancel, Back can't use them again
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    signIn({ access_token, refresh_token });
   }, [params, signIn]);
 
   if (error) return <div className="notice error">{error} <Link href="/login">Send yourself a new one.</Link></div>;

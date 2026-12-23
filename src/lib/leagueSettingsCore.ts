@@ -34,7 +34,13 @@ const missingColumn = (e: { code?: string; message?: string } | null) => Boolean
  *  asked. That isn't remembered, and nothing may be written on it: an unguarded write can undo someone else's. */
 export async function settingsRevAvailable(db: SupabaseClient): Promise<boolean | null> {
   if (revColumn === true || (revColumn === false && Date.now() - revCheckedAt < 5 * 60_000)) return revColumn;
-  const { error } = await db.from("leagues").select("settings_rev").limit(1);
+  const check = async () => (await db.from("leagues").select("settings_rev").limit(1)).error;
+  let error = await check();
+  if (error && !missingColumn(error)) {
+    // one quick retry: most of these are a single dropped request, and a "no" here means nothing gets saved
+    await new Promise((r) => setTimeout(r, 200));
+    error = await check();
+  }
   if (error && !missingColumn(error)) {
     console.error("league settings: couldn't check settings_rev", error.message);
     return null;

@@ -3,6 +3,7 @@
 // Fakes only, no network.
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { standInSupabaseUser } from "../src/lib/supabase/server";
@@ -151,4 +152,11 @@ test("the sign-in page: switch is asked, expiry is put plainly, a lost connectio
   assert.doesNotMatch(out, /signed in as|Switch account/);
   assert.match(out, />Sign in<\/button>/);
   assert.match(out, />Cancel<\/a>/);
+});
+
+test("the page takes the link's tokens out of the address before it uses them", () => {
+  const page = fs.readFileSync("src/app/auth/finish/FinishSignIn.tsx", "utf8");
+  const out = page.indexOf("window.history.replaceState(null, \"\", window.location.pathname + window.location.search)");
+  assert.ok(out > 0 && out < page.indexOf("signIn({ access_token, refresh_token })"));
+  assert.match(page, /if \(read\.current\) return;/);
 });

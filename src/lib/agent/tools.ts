@@ -132,7 +132,7 @@ export const TOOLS: ToolDef[] = [
         season: d.season.year, phase: d.season.stage === 0 ? "preseason" : d.season.stage === 1 ? "regular season / playoffs" : "offseason",
         week: d.season.title, data_pulled_at: d.pulledAt,
         this_week: { games: thisWeek.length, final: thisWeek.filter((g) => g.final).length },
-        salary_cap: { this_season: $m(leagueCap(d.teams)), cap_season: capSeason(d), grows_per_year: $m(CAP_GROWTH_PER_YEAR) },
+        salary_cap: { this_season: leagueCap(d.teams) > 0 ? $m(leagueCap(d.teams)) : "unknown", cap_season: capSeason(d), grows_per_year: $m(CAP_GROWTH_PER_YEAR) },
         teams: [...d.teams].sort((a, b) => a.conference.localeCompare(b.conference) || a.division.localeCompare(b.division) || b.rec.pct - a.rec.pct)
           .map((t) => ({ abbr: t.abbr, team: teamName(t), division: t.division, user: t.user || "CPU", record: record(t), ovr: t.ovr })),
         notes: "Users are the league members (PSN/Xbox names). 'Simmed' games were auto-simulated by Madden; 'played' games were played by the users. Money is in Madden dollars.",
@@ -309,7 +309,7 @@ export const TOOLS: ToolDef[] = [
         cap: {
           by_season: cap.totals.map((x) => ({ season: x.year, cap: capUnknown(t.cap) ? "unknown" : $m(x.cap), committed: $m(x.committed), space: capUnknown(t.cap) ? "unknown" : $m(x.space), players_signed: x.players, ...(x.capSet ? {} : { cap_is_projection: true }) })),
           ...(t.cap.fromContracts ? { this_season_from_contracts: true } : {}),
-          dead_money_now: $m(inferredDeadCap(t, roster.filter((p) => !p.ps))),
+          ...(t.cap.fromContracts ? {} : { dead_money_now: $m(inferredDeadCap(t, roster.filter((p) => !p.ps))) }),
           biggest_cap_hits: cap.rows.slice(0, 8).map((r) => `${r.p.pos} ${pname(r.p)} ${$m(r.p.contract.capHit)} (${r.p.contract.yearsLeft} yr left)`),
           expiring_this_season: cap.rows.filter((r) => r.p.contract.yearsLeft <= 1).sort((x, y) => y.p.ovr - x.p.ovr).slice(0, 10).map((r) => `${r.p.pos} ${pname(r.p)} ${r.p.ovr} OVR, age ${r.p.age}`),
         },
@@ -373,11 +373,11 @@ export const TOOLS: ToolDef[] = [
         abbr: t.abbr, user: t.user || "CPU",
         seasons: years.map((y, i) => { const c = committed.get(t.id)![i]; const cap = i === 0 ? t.cap.room : projectedLeagueCap(base, cy, y, d.knownCaps); return { season: y, space: t.cap.fromContracts && !t.cap.room ? "unknown" : $m(i === 0 ? t.cap.available : cap - c), committed: $m(c) }; }),
         ...(t.cap.fromContracts ? { cap_from_contracts: true } : {}),
-        _now: t.cap.available,
+        _now: capUnknown(t.cap) ? Number.MAX_VALUE : t.cap.available, // unknown space isn't "tight"
       })).sort((x, y) => x._now - y._now).map(({ _now, ...r }) => { void _now; return r; });
       const top = d.players.filter((p) => p.team && !p.gone).sort((x, y) => y.contract.capHit - x.contract.capHit).slice(0, int(a.limit, 15, 50));
       return {
-        cap_season: cy, league_cap: Object.fromEntries(years.map((y) => [y, $m(projectedLeagueCap(base, cy, y, d.knownCaps))])),
+        cap_season: cy, league_cap: Object.fromEntries(years.map((y) => { const c = projectedLeagueCap(base, cy, y, d.knownCaps); return [y, c > 0 ? $m(c) : "unknown"]; })),
         teams_tightest_first: teams,
         over_the_cap: d.teams.filter((t) => t.cap.available < 0).map((t) => `${t.abbr} ${$m(t.cap.available)}`),
         biggest_cap_hits: top.map((p) => `${d.teams.find((t) => t.id === p.team)?.abbr} ${p.pos} ${pname(p)} ${$m(p.contract.capHit)}`),
