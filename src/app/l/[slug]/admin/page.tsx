@@ -4,7 +4,7 @@ import { weekTitle } from "@/lib/league/derive";
 import { awardChoices, awardDefs, marketBook } from "@/lib/league/markets";
 import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { leagueBySlug, discordOf } from "@/lib/discord/links";
-import { betCaps, closeTimes, economyOf, fmtET, isCommissioner, ledgerRows, viewer } from "@/lib/marketStore";
+import { closeTimes, fmtET, isCommissioner, ledgerRows, readBetCaps, readEconomy, viewer } from "@/lib/marketStore";
 import { owedByMember } from "@/lib/payoutLines";
 import { discordOfUser, ticketsConfig, type TicketsSetting } from "@/lib/tickets";
 import { AdminPanel, type AdminData } from "@/components/league/AdminPanel";
@@ -34,15 +34,17 @@ export default async function AdminPage({ params }: Props) {
       </div></main>
     );
   }
-  const cfg = await ticketsConfig(slug).catch(() => null);
+  let ticketsUnread = false;
+  const cfg = await ticketsConfig(slug, { strict: true }).catch((e: Error) => { console.error("admin page tickets setting", slug, e.message); ticketsUnread = true; return null; });
   const tickets = Boolean(cfg);
   const teams = new Map(d.teams.map((t) => [t.id, t.abbr]));
   const name = (g: (typeof d.games)[number]) => `${teams.get(g.away) ?? "?"} @ ${teams.get(g.home) ?? "?"}`;
   const [caps, eco, closes, unapplied, redemptions] = await Promise.all([
-    betCaps(v.leagueId, tickets), economyOf(v.leagueId), closeTimes(v.leagueId, d.season.year),
+    readBetCaps(v.leagueId, tickets), readEconomy(v.leagueId), closeTimes(v.leagueId, d.season.year),
     tickets ? ledgerRows(v.leagueId, { unapplied: true }) : Promise.resolve([]),
     redemptionSummary(v.leagueId),
   ]);
+  if (eco.error) console.error("admin page house rules", slug, eco.error);
   // members owed / owing; lines that may already have been sent are kept out of what's owed (payoutLines.ts)
   const owed = await Promise.all(owedByMember(unapplied, Date.now()).map(async (u) => ({ ...u, discord: (await discordOfUser(u.userId).catch(() => null))?.id ?? null })));
   const week = d.games.filter((g) => g.stage === d.season.stage && g.week === d.season.week && g.home && g.away);
@@ -72,7 +74,8 @@ export default async function AdminPage({ params }: Props) {
     awards, awardsOpen: d.games.some((g) => g.stage === 1 && g.week <= 17 && g.home && g.away && !g.final),
     slug, tickets, field: cfg?.field ?? own?.field ?? "cash",
     redemptions,
-    caps, eco,
+    caps: caps.caps, eco: eco.economy,
+    unread: { tickets: ticketsUnread, caps: Boolean(caps.error), eco: Boolean(eco.error) },
     owed: owed.sort((a, b) => a.name.localeCompare(b.name)),
     week: week.map((g) => ({ id: g.id, name: name(g), kickoff: closes.get(g.id)?.closeAt ?? null, kickoffText: closes.get(g.id) ? fmtET(closes.get(g.id)!.closeAt) : null, final: Boolean(g.final) })),
     finals: finals.map((g) => ({ id: g.id, name: `${name(g)} · ${weekTitle(d, g.stage, g.week)}${g.final ? "" : " · not final yet"}`, kickoffText: closes.get(g.id) ? `${closes.get(g.id)!.kind === "verified" ? "verified" : "listed"} ${fmtET(closes.get(g.id)!.closeAt)}` : "no kickoff on record" })),

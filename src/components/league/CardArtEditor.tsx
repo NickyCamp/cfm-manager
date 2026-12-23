@@ -55,8 +55,10 @@ export function CardArtEditor({ slug, playerId, hasArt }: { slug: string; player
 
   const remove = async () => {
     setBusy(true);
-    await fetch(`/api/leagues/${slug}/card-art/${playerId}`, { method: "DELETE" }).catch(() => null);
-    setBusy(false); setOpen(false);
+    const res = await fetch(`/api/leagues/${slug}/card-art/${playerId}`, { method: "DELETE" }).catch(() => null);
+    setBusy(false);
+    if (!res?.ok) { setMsg((await res?.json().catch(() => ({})))?.error || "Couldn't remove it. Try again."); return; }
+    setOpen(false);
     toast("Card art removed");
     router.refresh();
   };
