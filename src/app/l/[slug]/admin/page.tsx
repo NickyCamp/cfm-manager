@@ -6,7 +6,7 @@ import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { leagueBySlug, discordOf } from "@/lib/discord/links";
 import { closeTimes, fmtET, isCommissioner, ledgerRows, readBetCaps, readEconomy, viewer } from "@/lib/marketStore";
 import { owedByMember } from "@/lib/payoutLines";
-import { discordOfUser, ticketsConfig, type TicketsSetting } from "@/lib/tickets";
+import { discordLinkOf, ticketsConfig, type TicketsSetting } from "@/lib/tickets";
 import { AdminPanel, type AdminData } from "@/components/league/AdminPanel";
 import { prizeRulesOf } from "@/lib/marketMode";
 import { listGameWeeks, readGameChannels } from "@/lib/discord/gameChannels";
@@ -46,7 +46,11 @@ export default async function AdminPage({ params }: Props) {
   ]);
   if (eco.error) console.error("admin page house rules", slug, eco.error);
   // members owed / owing; lines that may already have been sent are kept out of what's owed (payoutLines.ts)
-  const owed = await Promise.all(owedByMember(unapplied, Date.now()).map(async (u) => ({ ...u, discord: (await discordOfUser(u.userId).catch(() => null))?.id ?? null })));
+  // a lookup that fails isn't "no Discord linked": the panel says it couldn't check
+  const owed = await Promise.all(owedByMember(unapplied, Date.now()).map(async (u) => {
+    try { return { ...u, discord: (await discordLinkOf(u.userId))?.id ?? null }; }
+    catch (e) { console.error("admin page discord link", slug, (e as Error).message); return { ...u, discord: null, discordUnread: true }; }
+  }));
   const week = d.games.filter((g) => g.stage === d.season.stage && g.week === d.season.week && g.home && g.away);
   const finals = d.games.filter((g) => g.home && g.away && (g.final || (g.stage === d.season.stage && g.week <= d.season.week))).sort((a, b) => b.week - a.week || b.id - a.id).slice(0, 24);
   const own = (lg.settings?.tickets || null) as TicketsSetting | null;

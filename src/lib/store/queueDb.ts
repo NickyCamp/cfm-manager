@@ -2,6 +2,7 @@
 // Applied needs migration 0019 (status, needs_review); Cancel and the Discord message ids need migration 0021 (the 'cancelling' and
 // 'cancelled' statuses, queue_message_id). A missing column or table is "unavailable", never a crash.
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { allRows } from "@/lib/marketStore";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { isMissingColumn, isMissingTable } from "./db";
 import type { UseDetails } from "./eligibility";
@@ -191,15 +192,21 @@ export async function saveVerify(leagueId: string, messageId: string, expectChec
   return (data?.length ?? 0) === 1;
 }
 
-/** A member's uses in one table already applied in Madden, with a check recorded: what a later use stacks on when it is checked. The
- *  newest 1,000. No redemption_uses table (migration 0024): none. */
+/** A member's uses in one table already applied in Madden, with a check recorded: what a later use stacks on when it is checked.
+ *  All of them, newest first. No redemption_uses table (migration 0024): none. */
 export async function loadAppliedUses(leagueId: string, discordId: string, table: UseTable, client: Client = supabaseAdmin): Promise<QueueRow[]> {
-  let q = client().from(table).select(`${COLS}, ${NEW_COLS}`).eq("league_id", leagueId).eq("discord_user_id", discordId).eq("status", "applied");
-  if (table === "store_uses") q = q.eq("source", "site");
-  const { data, error } = await q.order("used_at", { ascending: false }).limit(1000);
-  if (error) {
+  let failed: { code?: string; message: string } | null = null;
+  const data = await allRows<unknown>(async (from, to) => {
+    let q = client().from(table).select(`${COLS}, ${NEW_COLS}`).eq("league_id", leagueId).eq("discord_user_id", discordId).eq("status", "applied");
+    if (table === "store_uses") q = q.eq("source", "site");
+    const res = await q.order("used_at", { ascending: false }).order("message_id").range(from, to);
+    failed = res.error; // allRows keeps only the message, and the code says whether the table is there
+    return res;
+  }).catch((e: Error) => { failed ??= { message: e.message }; return null; });
+  if (!data) {
+    const error = failed as unknown as { code?: string; message: string };
     if (table === "redemption_uses" && (error.code === "42P01" || error.code === "PGRST205")) return [];
     return unavailable("the member's applied uses", error, table);
   }
-  return ((data || []) as unknown as Record<string, unknown>[]).map(rowOf).filter((r) => r.verifyState != null);
+  return (data as Record<string, unknown>[]).map(rowOf).filter((r) => r.verifyState != null);
 }

@@ -59,7 +59,7 @@ import { ALERT_EVENTS, BRAND, EPHEMERAL, MAX_VIDEO_BYTES, appOwnerIds, clip, hex
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { betCaps, cancelValue, closeTimes, closeTimeOf, closeTimesStrict, KICKOFF_UNREAD, economyOf, isCommissioner, isFutures, isMember, fmtET, kickoffPermission, kickoffRemoveProblem, marketsForDiscord, marketsShared, memberNames, clearCloseTime, setCloseTime, teamsOfUser, ticketsAvailable, verifyKickoff, verifiedRemoveProblem, prizeState, voidGameBets, voidPlayerPropBets, saveSuspension } from "@/lib/marketStore";
 import { marketBook, priceIndex, withAwardPlayers } from "@/lib/league/markets";
-import { DEFAULT_PRIZE_RULES, gameIdOf, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeBook, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
+import { booksOf, DEFAULT_PRIZE_RULES, gameIdOf, marketModeOf, openPrizeBooks, PRIZE_CURVES, PRIZE_STEP, PRIZE_UNIT, prizeBook, prizeFor, prizeRulesOf, prizeThreshold, type PrizeCurve } from "@/lib/marketMode";
 import { kickoffProblem, parseKickoff, parseKickoffDate, parseKickoffPast, parseKickoffPastDate, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
 import { bookKey, discordOfUser, LINK_UNREAD, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels, marketGameOfChannel } from "./marketChannels";
@@ -1998,11 +1998,11 @@ async function verifyKickoffCmd(i: Interaction, lg: LinkedLeague, d: LeagueData,
   const dateRaw = String(opt(i, "date") ?? "").trim();
   const when = dateRaw ? parseKickoffPastDate(dateRaw, timeRaw, tz) : parseKickoffPast(timeRaw, tz);
   if (!when) return reply(dateRaw ? "I couldn't read that date and time (it has to have already happened, within the last 3 weeks). Try `date:12/9 time:9pm` or `date:dec 9 time:8:30pm`." : "I couldn't read that time. Try `9pm`, `sat 7pm`, `yesterday 8:30pm`, `2h ago`, or pick a `date` (the real kickoff, in the last 3 weeks).");
-  let tickets: boolean;
-  try { tickets = Boolean(await ticketsConfig(lg.slug, { strict: true })); }
+  let books: Awaited<ReturnType<typeof booksOf>>;
+  try { books = await booksOf(lg.slug); }
   catch (e) { console.error("verify tickets setting", (e as Error).message); return reply("Couldn't read the league's Tickets setting, so nothing was changed. Try again in a minute."); }
   const who = i.member?.user || i.user;
-  const r = await verifyKickoff({ leagueId: lg.id, season: d.season.year, d, book: marketBook(d), gameId: g.id, kickoff: when, tickets, prize: (await marketModeOf(lg.slug)).mode === "prize", by: { kind: "discord", id: who?.id || "", name: who?.global_name || who?.username || "Admin" } });
+  const r = await verifyKickoff({ leagueId: lg.id, season: d.season.year, d, book: marketBook(d), gameId: g.id, kickoff: when, ...books, by: { kind: "discord", id: who?.id || "", name: who?.global_name || who?.username || "Admin" } });
   // the channel's kickoff line and the lines: also when something after the record went wrong
   const refresh = () => {
     const work = async () => { await refreshGameChannelMessage(lg.slug, g.id); await refreshGame(lg.slug, g.id).catch((e) => console.error("verifykickoff refresh", (e as Error).message)); };

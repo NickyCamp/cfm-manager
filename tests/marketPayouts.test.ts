@@ -14,12 +14,15 @@ const FLAG_NOTE = "Unused stake the bot couldn't send to UnbelievaBoat (move 7: 
 const CFG = { guildId: "guild", field: "cash" as const };
 
 type Row = Record<string, unknown>;
-type Op = { table: string; kind: "select" | "update" | "insert"; patch: Row | null; filters: string[] };
+type Op = { table: string; kind: "select" | "update" | "insert" | "delete"; patch: Row | null; filters: string[] };
 
 /** market_ledger, with the filters the payout code uses. `fail` answers an error instead; `before` runs just before a write. */
 function ledger(rows: Row[], moves: Row[] = []) {
-  const hooks: { fail?: (op: Op) => boolean; before?: (op: Op) => void } = {};
+  /** `noReplies`: migration 0035 hasn't been run. */
+  const hooks: { fail?: (op: Op) => boolean; before?: (op: Op) => void; noReplies?: boolean } = {};
   const writes: Op[] = [];
+  /** market_used_replies: message_id is its primary key. */
+  const replies: Row[] = [];
   const like = (pattern: string) => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/[%*]/g, ".*")}$`);
   const test1 = (r: Row, col: string, op: string, v: string): boolean => {
     if (op === "not") { const [o, ...rest] = v.split("."); return r[col] != null && !test1(r, col, o, rest.join(".")); }
@@ -32,24 +35,33 @@ function ledger(rows: Row[], moves: Row[] = []) {
     const tests: ((r: Row) => boolean)[] = [];
     const op: Op = { table, kind: "select", patch: null, filters: [] };
     const add = (name: string, t: (r: Row) => boolean) => { op.filters.push(name); tests.push(t); return q; };
-    let columns: string[] | null = null, one = false;
+    let columns: string[] | null = null, one = false, span = [0, 999];
     const run = () => {
       if (op.kind === "update") hooks.before?.(op);
       if (hooks.fail?.(op)) return { data: null, error: { message: "timeout" } };
-      const hit = (table === "market_ticket_moves" ? moves : table === "market_ledger" ? rows : []).filter((r) => tests.every((t) => t(r)));
+      if (table === "market_used_replies" && hooks.noReplies) return { data: null, error: { message: "no table", code: "PGRST205" } };
+      if (table === "market_used_replies" && op.kind === "insert") {
+        if (replies.some((r) => r.message_id === op.patch!.message_id)) return { data: null, error: { message: "duplicate key", code: "23505" } };
+        replies.push({ ...op.patch });
+        return { data: null, error: null };
+      }
+      const hit = (table === "market_ticket_moves" ? moves : table === "market_ledger" ? rows : table === "market_used_replies" ? replies : []).filter((r) => tests.every((t) => t(r)));
+      if (op.kind === "delete") { for (const r of hit) replies.splice(replies.indexOf(r), 1); return { data: null, error: null }; }
       if (op.kind === "update") { writes.push(op); hit.forEach((r) => Object.assign(r, op.patch)); }
       if (op.kind === "insert") { const row: Row = { id: moves.length + 1, ...op.patch }; moves.push(row); return { data: one ? { id: row.id } : [row], error: null }; }
       // only what was asked for, and at most 1,000 rows a request, like Supabase
-      const out = hit.slice(0, 1000).map((r) => (columns ? Object.fromEntries(columns.map((c) => [c, r[c]])) : r));
-      return { data: structuredClone(out), error: null };
+      const out = hit.slice(span[0], Math.min(span[1] + 1, span[0] + 1000)).map((r) => (columns ? Object.fromEntries(columns.map((c) => [c, r[c]])) : r));
+      return { data: structuredClone(one ? out[0] ?? null : out), error: null };
     };
     const q = {
       select: (cols?: string) => { columns = cols ? cols.split(",").map((c) => c.trim()) : null; return q; },
       update: (p: Row) => { op.kind = "update"; op.patch = p; return q; },
       insert: (p: Row) => { op.kind = "insert"; op.patch = p; return q; },
+      delete: () => { op.kind = "delete"; return q; },
       single: () => { one = true; return q; },
+      maybeSingle: () => { one = true; return q; },
       order: () => q,
-      range: () => q,
+      range: (f: number, t: number) => { span = [f, t]; return q; },
       eq: (c: string, v: unknown) => add(`eq ${c}`, (r) => r[c] === v),
       in: (c: string, v: unknown[]) => add(`in ${c} ${v.join()}`, (r) => v.includes(r[c])),
       is: (c: string) => add(`is ${c}`, (r) => r[c] == null),
@@ -64,7 +76,7 @@ function ledger(rows: Row[], moves: Row[] = []) {
     };
     return q;
   };
-  return { rows, moves, writes, hooks, client: () => ({ from }) as never };
+  return { rows, moves, replies, writes, hooks, client: () => ({ from }) as never };
 }
 
 let nextId = 0;
@@ -276,15 +288,19 @@ test("a card that fails to post is logged and counted", async () => {
 
 test("the net-zero write marks only the free lines, and only while they're still free", async () => {
   const row = (id: number, amount: number, applied_by: string | null = null) => ({ id, user_id: USER, kind: "credit", amount, note: "prize", applied_at: null, applied_by, created_at: "2027-01-09T00:00:00Z" });
-  const expired = `waiting ${ADMIN} ${(Date.now() - 60 * 60_000).toString(36)}`;
-  const { writes, rows } = await report({ accept: true, lines: [row(1, 500), row(2, -500, expired), row(3, 5000, "check UnbelievaBoat · move 12"), row(4, 100, `waiting ${ADMIN} ${Date.now().toString(36)}`)] });
+  const { writes, rows } = await report({ accept: true, lines: [row(1, 500), row(2, -500), row(3, 5000, "check UnbelievaBoat · move 12"), row(4, 100, `waiting ${ADMIN} ${Date.now().toString(36)}`)] });
   const zero = writes.filter((w) => w.patch!.applied_at);
   assert.equal(zero.length, 1);
   assert.equal(zero[0].patch!.applied_by, "nothing to apply (net 0)");
   assert.deepEqual(zero[0].filters.find((f) => f.startsWith("in id "))!.slice(6).split(",").sort(), ["1", "2"]);
   assert.ok(zero[0].filters.includes("is applied_at"));
-  assert.ok(zero[0].filters.includes(`or applied_by.is.null,applied_by.like.confirmed%,applied_by.eq.${expired}`));
+  assert.ok(zero[0].filters.includes("or applied_by.is.null,applied_by.like.confirmed%"));
   assert.deepEqual(rows.filter((r) => r.applied_at).map((r) => r.id), [1, 2]);
+
+  // a command nobody waited out may have been run, so it can't cancel anything out
+  const expired = `waiting ${ADMIN} ${(Date.now() - 60 * 60_000).toString(36)}`;
+  const held = await report({ accept: true, lines: [row(1, 500), row(2, -500, expired)] });
+  assert.equal(held.writes.filter((w) => w.patch!.applied_at).length, 0);
 });
 
 // ---------- the Discord link and the manual fallback ----------
@@ -479,13 +495,15 @@ test("I ran it is tried three times, and a failure says not to run the command a
   assert.ok(w.rows[0].applied_at);
 });
 
-test("a command given out under 5 minutes ago is in progress; after that it's payable again", async () => {
+test("a command given out under 5 minutes ago is in progress; after that it's to be checked, never payable by age", async () => {
   const card = (ago: number) => cardMoney(KEY, USER, [{ id: 1, amount: 2000, note: "prize", appliedBy: waitingFor(ago) }, { id: 2, amount: 50, note: "prize", appliedBy: null }], NOW);
   assert.deepEqual([card(60_000).net, card(60_000).rows.flat().map((b) => b.custom_id.split("|")[0])], [50, ["mpp", "mpa", "mpu"]]);
-  assert.equal(card(6 * 60_000).net, 2050);
+  for (const ago of [6 * 60_000, 30 * 86400_000]) {
+    assert.deepEqual([card(ago).net, card(ago).unclearSum, card(ago).rows.flat().map((b) => b.custom_id.split("|")[0])], [50, 2000, ["mpp", "mpx", "mpr"]]);
+  }
   const owed = (ago: number) => owedByMember([owedRow(1, 2000, waitingFor(ago))], NOW)[0];
   assert.deepEqual([owed(60_000).net, owed(60_000).busy], [0, 2000]);
-  assert.deepEqual([owed(6 * 60_000).net, owed(6 * 60_000).busy], [2000, null]);
+  assert.deepEqual([owed(6 * 60_000).net, owed(6 * 60_000).busy, owed(6 * 60_000).check!.amount], [0, null, 2000]);
 
   const fresh = world([line(2000, { applied_by: waitingFor(60_000) }), line(50)]);
   await fresh.tap("mpp");
@@ -493,7 +511,27 @@ test("a command given out under 5 minutes ago is in progress; after that it's pa
   assert.match(said(await fresh.tap("mpp")), /command is waiting/);
   const old = world([line(2000, { applied_by: waitingFor(6 * 60_000) }), line(50)]);
   await old.tap("mpp");
-  assert.deepEqual(old.sent, [2050]);
+  assert.deepEqual(old.sent, [50]);
+  assert.equal(old.rows[0].applied_at, null);
+  // only that line left: Pay offers the check buttons and sends nothing
+  const r = await old.tap("mpp");
+  assert.deepEqual(old.sent, [50]);
+  assert.match(embedOf(r).footer.text, /Check UnbelievaBoat before paying again/);
+  assert.deepEqual(ids(r), ["mpx", "mpr"]);
+});
+
+test("an admin answers for a command nobody waited out: I ran it, Not paid, or Cancel", async () => {
+  const expired = () => world([line(2000, { applied_by: waitingFor(60 * 60_000) })]);
+  const ran = expired();
+  const r = await ran.tap("mpa");
+  assert.ok(ran.rows[0].applied_at);
+  assert.deepEqual(ids(r), ["mpu"]); // no check buttons left for a line just marked
+  const not = expired();
+  await not.tap("mpr");
+  assert.deepEqual([not.rows[0].applied_at, not.rows[0].applied_by], [null, null]);
+  const cancel = expired();
+  await cancel.tap("mpu|cancel");
+  assert.equal(cancel.rows[0].applied_by, null);
 });
 
 test("a card sent through UnbelievaBoat can't be undone", async () => {
@@ -518,11 +556,11 @@ test("the admin panel never reopens a sent line, or applies one that may have be
   assert.ok(rows[0].applied_at);
 });
 
-test("the admin panel leaves a command that was just given out, and applies an expired one", async () => {
+test("the admin panel leaves a command that was just given out, and one nobody waited out", async () => {
   const rows = [line(100, { applied_by: waitingFor(60_000) }), line(200, { applied_by: waitingFor(6 * 60_000) })];
   const r = await markFromSite(ledger(rows).client(), LEAGUE, "apply", rows.map((x) => Number(x.id)), "Commish", new Date(NOW));
-  assert.match(r.ok ? r.text : "", /Skipped 1: being paid or waiting for a command/);
-  assert.deepEqual(rows.map((x) => Boolean(x.applied_at)), [false, true]);
+  assert.match(r.ok ? r.text : "", /Skipped 2: being paid or waiting for a command, to be checked on the card/);
+  assert.deepEqual(rows.map((x) => Boolean(x.applied_at)), [false, false]);
 });
 
 test("undoing a checked-as-sent line on the site sends it back to check, not to payable", async () => {
@@ -656,7 +694,10 @@ test("a watch that never read the channel says so", async () => {
   try {
     const update = await watchForRun(pay.watch as RunWatch, pay.data.embeds as [], "Admin", w.deps);
     assert.match((update!.embeds as Shown[])[0].footer.text, /couldn't read this channel.*Don't run it again without checking UnbelievaBoat/);
-    assert.equal(w.rows[0].applied_by, null);
+    assert.match(String(w.rows[0].applied_by), /^check UnbelievaBoat · unseen /);
+    w.later(60 * 60_000);
+    await w.tap("mpp");
+    assert.deepEqual(w.sent, []);
   } finally { console.error = realError; }
 });
 
@@ -838,7 +879,8 @@ test("the unreadable-channel card drops the command and keeps the warning and bu
     const card = (update.embeds as Shown[])[0];
     assert.doesNotMatch(card.description!, /add-money/);
     assert.match(card.fields[0].value, /5,000 Tickets/);
-    assert.deepEqual(buttons(update).map((b) => b.custom_id.split("|")[0]), ["mpp", "mpa", "mpx", "mpr"]);
+    // the unseen command's lines are to be checked like the earlier send: no Pay, two answers for each
+    assert.deepEqual(buttons(update).map((b) => b.custom_id.split("|")[0]), ["mpx", "mpr", "mpx", "mpr"]);
   } finally { console.error = realError; }
 });
 
@@ -855,7 +897,7 @@ test("a Take card or a member with no Discord link never sends", async () => {
 
 test("a command handed out between Pay's read and its write isn't taken over", async () => {
   for (const cfg of [CFG, null]) {
-    for (const before of [null, waitingFor(60 * 60_000)]) {
+    for (const before of [null, "confirmed not sent · Admin"]) {
       const w = world([line(2000, { applied_by: before })]);
       const theirs = `waiting ${ADMIN2} ${NOW.toString(36)}`;
       w.db.hooks.before = () => { w.rows[0].applied_by = theirs; };
@@ -922,8 +964,8 @@ test("the watch stops, writing nothing, once the card is cancelled or marked by 
 });
 
 test("a command is in progress to the last millisecond of 5 minutes, a claim in flight to that of 2", async () => {
-  const owed = (ago: number) => owedByMember([owedRow(1, 2000, waitingFor(ago))], NOW)[0].net;
-  assert.deepEqual([owed(5 * 60_000 - 1), owed(5 * 60_000)], [0, 2000]);
+  const owed = (ago: number) => { const m = owedByMember([owedRow(1, 2000, waitingFor(ago))], NOW)[0]; return [m.busy, m.check?.amount ?? null, m.net]; };
+  assert.deepEqual([owed(5 * 60_000 - 1), owed(5 * 60_000)], [[2000, null, 0], [null, 2000, 0]]);
   const claim = (ago: number) => world([line(2000, { applied_by: `paying ${ADMIN} ${(NOW - ago).toString(36)}` })]);
   const young = claim(2 * 60_000 - 1);
   assert.match(said(await young.tap("mpr")), /still be on its way/);
@@ -966,4 +1008,138 @@ test("the site marks more than 1,000 lines, and reports a failed read or write",
       assert.ok(some.every((x) => !x.applied_at));
     }
   } finally { console.error = realError; }
+});
+
+// ---------- a command nobody could confirm is never payable by age ----------
+
+/** Runs the watcher quietly, then taps Pay an hour later: what that sent. */
+async function payAfterAnHour(w: ReturnType<typeof world>, watch: () => Promise<unknown>) {
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    const update = await watch();
+    w.db.hooks.fail = undefined;
+    w.later(60 * 60_000);
+    await w.tap("mpp");
+    return update as Record<string, unknown> | null;
+  } finally { console.error = realError; }
+}
+const run = (w: ReturnType<typeof world>, pay: Awaited<ReturnType<ReturnType<typeof world>["tap"]>>) => () => watchForRun(pay.watch as RunWatch, pay.data.embeds as [], "Admin", w.deps);
+
+test("an outage that stops the card being written leaves its lines to check, not to pay", async () => {
+  // the reply is seen, and neither "paid" nor "check" can be saved
+  const w = world([line(500)], { messages: [reply(`Added 500 to <@${DISCORD}>`)] });
+  const pay = await w.tap("mpp", null);
+  w.db.hooks.fail = (op) => op.kind === "update";
+  await payAfterAnHour(w, run(w, pay));
+  assert.match(String(w.rows[0].applied_by), /^waiting/);
+  assert.deepEqual(w.sent, []);
+});
+
+test("a wait whose release can't be saved offers I ran it or Cancel, and never turns into a Pay", async () => {
+  const w = world([line(500)]);
+  const pay = await w.tap("mpp", null);
+  w.db.hooks.fail = (op) => op.kind === "update";
+  const update = await payAfterAnHour(w, run(w, pay));
+  assert.match((update!.embeds as Shown[])[0].footer.text, /couldn't be unlocked/);
+  assert.deepEqual(buttons(update!).map((b) => b.custom_id.split("|")[0]), ["mpa", "mpu"]);
+  assert.deepEqual(w.sent, []);
+});
+
+test("when the last look fails, or a reply can't be judged, the lines wait for an admin", async () => {
+  // the channel is read at first, then Discord stops answering
+  const gone = world([line(500)]);
+  let looks = 0;
+  gone.deps.dc = (async () => (++looks < 3 ? { ok: true, status: 200, data: [] } : { ok: false, status: 500, data: {} })) as PayDeps["dc"];
+  // the reply is there, but whether it already paid a card can't be read
+  const unjudged = world([line(500)], { messages: [reply(`Added 500 to <@${DISCORD}>`)] });
+  // or whether it can be taken
+  const untaken = world([line(500)], { messages: [reply(`Added 500 to <@${DISCORD}>`)] });
+  for (const [w, fail] of [[gone, undefined], [unjudged, (op: Op) => op.filters.includes("like applied_by")], [untaken, (op: Op) => op.table === "market_used_replies"]] as const) {
+    const pay = await w.tap("mpp", null);
+    w.db.hooks.fail = fail;
+    const update = await payAfterAnHour(w, run(w, pay));
+    assert.match(String(w.rows[0].applied_by), /^check UnbelievaBoat · unseen/);
+    assert.match((update!.embeds as Shown[])[0].footer.text, /can't tell whether \/add-money was run/);
+    assert.deepEqual(w.sent, []);
+    assert.equal(w.rows[0].applied_at, null);
+  }
+});
+
+// ---------- one reply, one card ----------
+
+/** Two cards for the same amount, both watching when one reply arrives: both pass the ledger check before either marks. */
+async function twoCards(noReplies = false) {
+  const w = world([line(500, { report_key: KEY }), line(500, { report_key: "other", user_id: USER })], { messages: [reply("Added 500 Tickets")] });
+  w.db.hooks.noReplies = noReplies;
+  const pay = (key: string) => payoutButton(LEAGUE, `mpp|${key}|${USER}`, "Admin", [{ description: "card" }], null, { adminId: ADMIN, channelId: "ch" }, w.deps);
+  const first = await pay(KEY), second = await pay("other");
+  let checks = 0;
+  let release!: () => void;
+  const both = new Promise<void>((ok) => { release = ok; });
+  const client = w.db.client() as unknown as { from: (t: string) => Record<string, unknown> };
+  const db: PayDeps["db"] = () => ({ from: (t: string) => {
+    const q = client.from(t) as { like: (...a: unknown[]) => unknown; then: (ok: (v: unknown) => unknown, no?: (e: unknown) => unknown) => Promise<unknown> };
+    const like = q.like.bind(q), then = q.then.bind(q);
+    q.like = (...a) => { like(...a); q.then = (ok, no) => then(async (v) => { if (++checks === 2) release(); await both; return ok(v); }, no); return q; };
+    return q;
+  } }) as never;
+  const deps = { ...w.deps, db };
+  await Promise.all([first, second].map((p) => watchForRun(p.watch as RunWatch, p.data.embeds as [], "Admin", deps)));
+  return w;
+}
+
+test("one UnbelievaBoat reply marks one card, even when two watch at once", async () => {
+  const w = await twoCards();
+  assert.deepEqual(w.rows.map((r) => Boolean(r.applied_at)).sort(), [false, true]);
+  assert.deepEqual(w.db.replies.map((r) => r.message_id), ["1000"]);
+});
+
+test("without migration 0035 the watcher works as before", async () => {
+  const { w } = await watched([reply(`Added 500 to <@${DISCORD}>`)]);
+  assert.ok(w.rows[0].applied_at);
+  const old = world([line(500)], { messages: [reply(`Added 500 to <@${DISCORD}>`)] });
+  old.db.hooks.noReplies = true;
+  const pay = await old.tap("mpp", null);
+  await run(old, pay)();
+  assert.ok(old.rows[0].applied_at);
+});
+
+test("a reply that marked nothing because the card changed is left for another card", async () => {
+  const w = world([line(500)], { messages: [reply(`Added 500 to <@${DISCORD}>`)] });
+  const pay = await w.tap("mpp", null);
+  w.db.hooks.before = (op) => { if (String(op.patch?.applied_by).includes("msg 1000")) w.rows[0].applied_by = null; };
+  assert.equal(await run(w, pay)(), null);
+  assert.equal(w.db.replies.length, 0);
+});
+
+// ---------- the report when a Discord link can't be looked up ----------
+
+test("a report says it couldn't check a link, not that there is none, and asks for nothing by hand", async (t) => {
+  const { discordWorld } = await import("./fixtures/discordWorld");
+  const { standInSupabaseAdmin } = await import("../src/lib/supabase/server");
+  const { marketBook } = await import("../src/lib/league/markets");
+  const w = discordWorld();
+  t.after(() => standInSupabaseAdmin(null));
+  w.db.tables.market_ledger = [{ id: 1, league_id: w.id, book: 20271, user_id: "u1", kind: "credit", amount: 500, note: "prize", applied_at: null, applied_by: null, created_at: "2027-09-09T00:00:00Z" }];
+  w.db.hooks.user = () => ({ data: { user: null }, error: { message: "auth is down" } });
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    await postPayoutReport({ slug: w.slug, leagueId: w.id, guildId: w.guild, categoryId: "cat", d: w.data, book: marketBook(w.data), tickets: CFG });
+  } finally { console.error = realError; }
+  const card = w.discord.sent("POST", /\/messages$/).map((c) => (c.body.embeds as Shown[])[0]).find((e) => e.description?.includes("Net:"))!;
+  assert.match(card.description!, /couldn't check their Discord link/);
+  assert.match(card.description!, /tap Pay, which checks again/);
+  assert.doesNotMatch(card.description!, /no Discord linked|by hand/);
+});
+
+test("a card's lines are all read, past 1,000, so debits beyond them aren't left out of a Pay", async () => {
+  // 1,000 credits, then debits that leave less owed than the first page says
+  const lines = [...Array.from({ length: 1000 }, () => line(1)), line(-900)];
+  const w = world(lines);
+  assert.match(said(await w.tap("mpp")), /1,001 unpaid lines, more than a button can mark at once\. Nothing was sent/);
+  assert.match(said(await w.tap("mpa")), /Nothing was sent/);
+  assert.deepEqual(w.sent, []);
+  assert.ok(w.rows.every((r) => !r.applied_at && !r.applied_by));
 });

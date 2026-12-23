@@ -9,7 +9,7 @@
 //   "play":             plain play money (no Tickets at all), the original mode.
 // The commissioner picks on the Markets setup page: leagues.settings.tickets = { enabled, field, mode }.
 import type { LeagueData } from "@/lib/league/types";
-import { discordOf, leagueBySlug } from "@/lib/discord/links";
+import { discordOf, leagueBySlug, leagueBySlugStrict } from "@/lib/discord/links";
 import { ticketsConfig, type TicketsConfig, type TicketsSetting } from "@/lib/tickets";
 
 export type MarketMode = "tickets" | "prize" | "play";
@@ -138,6 +138,15 @@ export async function marketModeOf(slug: string, league: typeof leagueBySlug = l
   }
   const t = await ticketsConfig(slug, { league }).catch(() => null);
   return t ? { mode: "tickets", tickets: t, payout: t } : { mode: "play", tickets: null, payout: null };
+}
+
+/** Which books a change that moves money works in (a verified kickoff voids bets). Read once, and it throws when the league
+ *  can't be read: marketModeOf alone takes that for play money. `league` is for tests. */
+export async function booksOf(slug: string, league: typeof leagueBySlug = leagueBySlugStrict): Promise<{ tickets: boolean; prize: boolean }> {
+  const lg = await league(slug);
+  if (!lg) throw new Error("couldn't read the league");
+  const read = async () => lg;
+  return { tickets: Boolean(await ticketsConfig(slug, { strict: true, league: read })), prize: (await marketModeOf(slug, read)).mode === "prize" };
 }
 
 /** What one winning contract pays, and the name of the money, per mode. */
