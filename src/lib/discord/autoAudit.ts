@@ -129,7 +129,10 @@ export async function postNewFindings(
     // rules that can't be read say nothing about the switch: post nothing and forget nothing
     if (unreadableRules(settings)) return;
     if (!rulesFrom(settings).rules.autoAudit.on) {
-      if (settings.auditPosted != null) await save((s) => { if (s.auditPosted == null) return null; delete s.auditPosted; return s; });
+      if (settings.auditPosted != null) {
+        const cleared = await save((s) => { if (s.auditPosted == null) return null; delete s.auditPosted; return s; });
+        if (!cleared.ok) console.error("auto audit: old record not cleared", lg.slug, cleared.error);
+      }
       return;
     }
     const season = data.season.year;

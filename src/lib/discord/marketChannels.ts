@@ -99,19 +99,22 @@ async function readState(lg: LinkedLeague | null | undefined): Promise<MarketCha
 async function moveLegacyGames(leagueId: string, games: Record<string, GameChannel>) {
   const now = new Date().toISOString();
   const rows = Object.entries(games).map(([game_id, data]) => ({ league_id: leagueId, game_id, data, updated_at: now }));
-  const { error } = await supabaseAdmin().from(GAMES_TABLE).upsert(rows);
+  // ignoreDuplicates: if the old copy couldn't be dropped last time, it must not overwrite the newer rows
+  const { error } = await supabaseAdmin().from(GAMES_TABLE).upsert(rows, { ignoreDuplicates: true });
   if (error) throw new Error(`Couldn't move the Markets game channels: ${error.message}`);
-  await updateLeagueSettings(leagueId, (settings) => {
+  const r = await updateLeagueSettings(leagueId, (settings) => {
     const mc = settings.marketChannels as StoredMarketChannels | undefined;
     if (!mc?.games) return null;
     delete mc.games;
     return settings;
   });
+  if (!r.ok) console.error("market game channels: old copy not dropped", leagueId, r.error);
 }
 
 /** Saves the whole state: the game channels to their table (rows for games no longer kept are deleted),
- *  everything else to settings.marketChannels. `state` must come from readState (games loaded). */
-async function saveState(leagueId: string, state: MarketChannels | null) {
+ *  everything else to settings.marketChannels. `state` must come from readState (games loaded).
+ *  false: the settings part couldn't be saved. */
+async function saveState(leagueId: string, state: MarketChannels | null): Promise<boolean> {
   const db = supabaseAdmin();
   const games = state?.games || {};
   const now = new Date().toISOString();
@@ -124,10 +127,12 @@ async function saveState(leagueId: string, state: MarketChannels | null) {
   if (rows.length) del = del.not("game_id", "in", `(${rows.map((r) => `"${r.game_id}"`).join(",")})`);
   const { error: de } = await del;
   if (de) console.error("market game channels cleanup", de.message);
-  await updateLeagueSettings(leagueId, (settings) => {
+  const r = await updateLeagueSettings(leagueId, (settings) => {
     if (state) { const rest: StoredMarketChannels = { ...state }; delete rest.games; settings.marketChannels = rest; } else delete settings.marketChannels;
     return settings;
   });
+  if (!r.ok) console.error("market channels not saved", leagueId, r.error);
+  return r.ok;
 }
 
 /** Forgets every saved game channel (the league moved servers): used by links.ts clearMarketChannels. */
@@ -679,8 +684,8 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
     const lockErr = await lockMarketChannels(guildId, state, [state.categoryId, state.guideChannelId, state.feedChannelId, state.futuresChannelId, state.payouts?.channelId, state.recapChannelId, state.txChannelId, ...Object.values(state.games).map((g) => g.channelId)], hardStop).catch(() => "");
     await orderMarketChannels(guildId, state, hardStop).catch(() => {});
     phase("save2");
-    await saveState(lg.id, state);
-    return `${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${[...new Set(games.map((g) => weekTitle(d, g.stage, g.week)))].join(" and ") || d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated${duplicates ? `, ${duplicates} duplicate line${duplicates === 1 ? "" : "s"} removed` : ""}, plus #how-it-works${guideEdits ? ` (${guideEdits} updated)` : ""}, #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""}, #market-recap${recaps ? ` (${recaps} week${recaps === 1 ? "" : "s"} posted)` : ""} and #transactions.${unfinished ? `\n⏳ ${unfinished} game channel${unfinished === 1 ? " is" : "s are"} still being filled in (Discord only takes so many messages at once). The next sync finishes them, or run /marketupdate again in a minute.` : ""}${dup.skipped ? `\n⚠️ ${dup.skipped} game channel${dup.skipped === 1 ? " has" : "s have"} more untracked bet lines than tracked ones, so the duplicate cleanup left ${dup.skipped === 1 ? "it" : "them"} alone (the bot may have lost its saved message ids). /marketchannels rebuilds the category if lines look doubled.` : ""}${report}`;
+    const kept = await saveState(lg.id, state);
+    return `${kept ? "" : "⚠️ Couldn't save the Markets channels; run /marketupdate again.\n"}${lockErr ? `⚠️ ${lockErr}\n` : ""}Markets category up to date: ${games.length} game channel${games.length === 1 ? "" : "s"} for ${[...new Set(games.map((g) => weekTitle(d, g.stage, g.week)))].join(" and ") || d.season.title}${created ? ` (${created} new)` : ""}${removed ? `, ${removed} old removed` : ""}, ${edits} bet line${edits === 1 ? "" : "s"} posted or updated${duplicates ? `, ${duplicates} duplicate line${duplicates === 1 ? "" : "s"} removed` : ""}, plus #how-it-works${guideEdits ? ` (${guideEdits} updated)` : ""}, #market-feed${charts ? ` (${charts} odds charts posted)` : ""}, #futures${futuresEdits ? ` (${futuresEdits} updated)` : ""}, #market-recap${recaps ? ` (${recaps} week${recaps === 1 ? "" : "s"} posted)` : ""} and #transactions.${unfinished ? `\n⏳ ${unfinished} game channel${unfinished === 1 ? " is" : "s are"} still being filled in (Discord only takes so many messages at once). The next sync finishes them, or run /marketupdate again in a minute.` : ""}${dup.skipped ? `\n⚠️ ${dup.skipped} game channel${dup.skipped === 1 ? " has" : "s have"} more untracked bet lines than tracked ones, so the duplicate cleanup left ${dup.skipped === 1 ? "it" : "them"} alone (the bot may have lost its saved message ids). /marketchannels rebuilds the category if lines look doubled.` : ""}${report}`;
   } catch (e) {
     await saveState(lg.id, state).catch(() => {});
     throw e;
@@ -723,7 +728,8 @@ async function rebuildMarketChannelsNow(slug: string): Promise<string> {
     await dc("DELETE", `/channels/${old.categoryId}`);
   }
   // keep only what must survive: the payouts report (and the week, so no report is posted early)
-  await saveState(lg.id, old ? { categoryId: "", weekKey: "", games: {}, payouts: old.payouts, recapChannelId: old.recapChannelId, recapDone: old.recapDone } : null);
+  const reset = await saveState(lg.id, old ? { categoryId: "", weekKey: "", games: {}, payouts: old.payouts, recapChannelId: old.recapChannelId, recapDone: old.recapDone } : null);
+  if (!reset) return "Deleted the old Markets channels, but couldn't save that. Run /marketchannels again.";
   const text = await withMaxWait(MARKETS_MAX_WAIT_MS, () => syncMarketChannelsNow(slug));
   return `${old?.categoryId ? `Deleted the old Markets category (${removed} channel${removed === 1 ? "" : "s"}${old.payouts?.channelId ? "; #previous-week-payouts kept" : ""}) and rebuilt it. ` : ""}${text}`;
 }
@@ -768,6 +774,7 @@ export async function postPayoutsNow(slug: string): Promise<string> {
     if (scratch.payoutsAdmins) st.payoutsAdmins = scratch.payoutsAdmins;
     return settings;
   });
+  if (!saved.ok) { console.error("payouts report not saved", lg.id, saved.error); return `${r.text}\n⚠️ Couldn't save that the report is up; run it again.`; }
   const st = saved.settings?.marketChannels as StoredMarketChannels | undefined;
   if (st) await orderMarketChannels(guildId, { ...st, games: state.games }).catch(() => {});
   return r.text;
@@ -1202,7 +1209,7 @@ export async function marketGameOfChannel(slug: string, channelId: string | unde
 export async function refreshGame(slug: string, gameId: number) {
   const lg = await leagueBySlug(slug);
   if (!lg?.settings?.marketChannels || !process.env.DISCORD_BOT_TOKEN) return;
-  const ran = await withLeagueLock<boolean>(lg.id, "marketChannels", false, async () => {
+  const ran = await withLeagueLock<boolean | null>(lg.id, "marketChannels", false, async () => {
     const st = await readState(lg); // read inside the lock: a sync may have just saved it
     const gc = st?.games[String(gameId)];
     if (!st || !gc) return true;
@@ -1210,7 +1217,9 @@ export async function refreshGame(slug: string, gameId: number) {
     // capped like the sync: this holds the same lock, so a long 429 wait (a rename) would keep /marketupdate out for minutes
     if (all) await withMaxWait(MARKETS_MAX_WAIT_MS, () => refreshGameSettled(slug, lg.id, gameId, gc, all, true, threadsReady(st, gc.channelId)));
     return true;
-  });
+  }, { unread: null });
+  // false: another run holds the lock and finishes the rest. null: it couldn't be checked, so nothing says one is running.
+  if (ran === null) console.error("market game channel only edited (lock not checked); the next sync posts the rest", slug, gameId);
   if (!ran) await refreshGameEdits(slug, gameId);
 }
 
@@ -1323,12 +1332,13 @@ async function saveGameRow(leagueId: string, gameId: number, gc: GameChannel) {
 
 /** Saves the #futures message ids/signatures without clobbering the rest of the state. */
 async function saveFutures(leagueId: string, st: MarketChannels) {
-  await updateLeagueSettings(leagueId, (settings) => {
+  const r = await updateLeagueSettings(leagueId, (settings) => {
     const cur = settings.marketChannels as MarketChannels | undefined;
     if (!cur || cur.futuresChannelId !== st.futuresChannelId) return null;
     cur.futures = st.futures;
     return settings;
   });
+  if (!r.ok) console.error("market futures not saved", leagueId, r.error); // the next refresh or sync saves them
 }
 
 /**

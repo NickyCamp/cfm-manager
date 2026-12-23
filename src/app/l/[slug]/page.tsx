@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getLeagueData, getLeagueRow } from "@/lib/league/load";
 import { gamesForWeek, indexes, leaders, record, streakText } from "@/lib/league/derive";
-import { money } from "@/lib/league/format";
+import { capUnknown, money } from "@/lib/league/format";
 import { GameCard, NoData, PlayerLink, TeamBadge } from "@/components/league/bits";
 import { getMyTeam } from "@/lib/league/myTeam";
 import { currentUser, supabaseUser } from "@/lib/supabase/server";
@@ -47,7 +47,7 @@ export default async function LeagueHome({ params, searchParams }: Props) {
   const thisWeek = gamesForWeek(d, d.season.stage, d.season.week).filter((g) => g.home || g.away)
     .sort((a, b) => Number(isMine(b)) - Number(isMine(a)));
   const best = [...d.teams].sort((a, b) => b.rec.pct - a.rec.pct || (b.rec.pf - b.rec.pa) - (a.rec.pf - a.rec.pa)).slice(0, 6);
-  const capRoom = [...d.teams].sort((a, b) => b.cap.available - a.cap.available);
+  const capRoom = d.teams.filter((t) => !capUnknown(t.cap)).sort((a, b) => b.cap.available - a.cap.available);
   const lead = leaders(d, 1).filter((c) => ["py", "ry", "rcy", "sk", "int"].includes(c.key));
 
   return (

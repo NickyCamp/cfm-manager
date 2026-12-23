@@ -56,7 +56,8 @@ async function ensurePackChannels(lg: LinkedLeague): Promise<PackChannelsState |
     chan = String(r.data.id);
   }
   const state: PackChannelsState = { categoryId: cat, channelId: chan };
-  await updateLeagueSettings(lg.id, (s) => { s.packChannels = state; return s; });
+  const saved = await updateLeagueSettings(lg.id, (s) => { s.packChannels = state; return s; });
+  if (!saved.ok) return "The channel is there, but I couldn't save it. Run /packchannels again.";
   return state;
 }
 
@@ -68,7 +69,8 @@ export async function packChannelsCmd(slug: string, remove: boolean): Promise<st
     const st = packStateOf(lg);
     if (!st) return "There's no Packs category to remove.";
     for (const id of [st.channelId, st.categoryId]) if (id) await dc("DELETE", `/channels/${id}`);
-    await updateLeagueSettings(lg.id, (s) => { delete s.packChannels; return s; });
+    const removed = await updateLeagueSettings(lg.id, (s) => { delete s.packChannels; return s; });
+    if (!removed.ok) return "The channels are deleted, but I couldn't save that. Run it again.";
     return "Packs category removed. /pack works in any channel again until you run /packchannels.";
   }
   const st = await ensurePackChannels(lg);

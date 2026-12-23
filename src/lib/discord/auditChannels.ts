@@ -54,7 +54,8 @@ export async function ensureAuditChannels(lg: LinkedLeague, repair = false): Pro
     if (!r.ok) return r.status === 403 ? `The bot couldn't make #${w.name}: it needs Manage Channels.` : `Discord said ${r.status} making #${w.name}.`;
     state.channels[w.key] = String(r.data.id);
   }
-  await updateLeagueSettings(lg.id, (s) => { s.auditChannels = state; return s; });
+  const saved = await updateLeagueSettings(lg.id, (s) => { s.auditChannels = state; return s; });
+  if (!saved.ok) return "The channels are there, but I couldn't save them. Run /auditchannels again.";
   return state;
 }
 
@@ -68,7 +69,8 @@ export async function postAudit(lg: LinkedLeague, kind: AuditKind, msg: Message,
   let err = await postToChannel(token, st.channels[kind]!, out);
   if (err && /no longer exists/.test(err)) {
     // Someone deleted the channel since: make it again and retry once.
-    await updateLeagueSettings(lg.id, (s) => { delete s.auditChannels; return s; });
+    const cleared = await updateLeagueSettings(lg.id, (s) => { delete s.auditChannels; return s; });
+    if (!cleared.ok) return { error: "Couldn't save the Audits channels. Run it again." };
     st = await ensureAuditChannels({ ...lg, settings: { ...(lg.settings || {}), auditChannels: undefined } });
     if (typeof st === "string") return { error: st };
     err = await postToChannel(token, st.channels[kind]!, out);
@@ -84,7 +86,8 @@ export async function auditChannelsCmd(slug: string, remove: boolean): Promise<s
     const st = lg.settings?.auditChannels as AuditChannelsState | undefined;
     if (!st) return "There's no Audits category to remove.";
     for (const id of [...Object.values(st.channels), st.categoryId]) if (id) await dc("DELETE", `/channels/${id}`);
-    await updateLeagueSettings(lg.id, (s) => { delete s.auditChannels; return s; });
+    const removed = await updateLeagueSettings(lg.id, (s) => { delete s.auditChannels; return s; });
+    if (!removed.ok) return "The channels are deleted, but I couldn't save that. Run it again.";
     return "Audits category removed. /audit makes it again the next time someone runs it (or run /auditchannels).";
   }
   const st = await ensureAuditChannels(lg, true);

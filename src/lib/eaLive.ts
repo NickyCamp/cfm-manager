@@ -60,6 +60,7 @@ async function fetchLive(slug: string): Promise<LiveWeek | null> {
       s.simSeen = m.next;
       return s;
     }).catch((e) => { console.error("simSeen save", slug, (e as Error).message); return null; });
+    if (saved && !saved.ok) console.error("simSeen save", slug, saved.error);
     // pages must not show what was read before this write
     if (saved?.changed) forgetLeagueData(slug, { changed: true });
   }
@@ -93,7 +94,9 @@ function remember(slug: string, v: LiveWeek) {
   savedAt.set(slug, Date.now());
   const save = async () => {
     const { data: lg } = await supabaseAdmin().from("leagues").select("id").eq("slug", slug).maybeSingle();
-    if (lg?.id) await setLeagueSetting(lg.id as string, "eaLiveLast", { at: v.at, played: [...v.played], week: v.week } satisfies SavedLive);
+    if (!lg?.id) return;
+    const r = await setLeagueSetting(lg.id as string, "eaLiveLast", { at: v.at, played: [...v.played], week: v.week } satisfies SavedLive);
+    if (!r.ok) console.error("ea live week save", slug, r.error);
   };
   try { after(() => save().catch(() => {})); } catch { void save().catch(() => {}); }
 }

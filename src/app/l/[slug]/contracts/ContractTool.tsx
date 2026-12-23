@@ -2,7 +2,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { calculateOffer, MAX_BONUS_PRORATION_YEARS } from "@/lib/league/cap";
-import { money, onColor } from "@/lib/league/format";
+import { capText, money, onColor, type CapFlags } from "@/lib/league/format";
 import { apyOf, groupLabel, recommend, type AskCalibration, type Recommendation } from "@/lib/league/recommend";
 
 export type ToolPlayer = {
@@ -16,7 +16,7 @@ export type ToolPlayer = {
   yp: number;      // years pro (spots rookie-scale deals)
   d: [length: number, salary: number, bonus: number] | null; // Madden's in-game ask
 };
-export type ToolTeam = { id: number; abbr: string; name: string; primary: string; committed: number[]; cap: number[] };
+export type ToolTeam = { id: number; abbr: string; name: string; primary: string; committed: number[]; cap: number[] } & CapFlags;
 
 const DEV = ["Normal", "Star", "Superstar", "X-Factor"];
 const contractOf = (p: ToolPlayer) => ({ length: p.c[0], yearsLeft: p.c[1], salary: p.c[2], bonus: p.c[3], capHit: p.c[4] });
@@ -200,8 +200,8 @@ function Detail({ slug, p, year, years, leagueCaps, capSet, players, teams, team
                         <td>{r.year}{i > 0 && !capSet[i] && <span className="proj">proj.</span>}</td>
                         <td className="num">{money(effTeam.committed[i])}</td>
                         <td className="num">+{money(r.capHit)}</td>
-                        <td className="num muted">{money(effTeam.cap[i])}</td>
-                        <td className={`num strong ${after < 0 ? "neg" : "pos"}`}>{money(after)}</td>
+                        <td className="num muted">{capText(effTeam.cap[i])}</td>
+                        <td className={`num strong ${effTeam.capUnknown ? "" : after < 0 ? "neg" : "pos"}`}>{effTeam.capUnknown ? "unknown" : money(after)}</td>
                       </tr>
                     );
                   })}
@@ -209,6 +209,8 @@ function Detail({ slug, p, year, years, leagueCaps, capSet, players, teams, team
               </table>
             </div>
           )}
+          {effTeam?.capUnknown && <p className="hint">EA sent no standings for the {effTeam.name}, so their cap space isn&apos;t known.</p>}
+          {effTeam?.fromContracts && <p className="hint">From contracts: EA sent no standings for the {effTeam.name}, so their cap is the league&apos;s usual one and their spend is added up from their deals.</p>}
           <p className="hint">{year} uses the team&apos;s real cap numbers. Later years add up current contracts against a league cap that grows $15M a year. Any leftover money from his old deal keeps counting on its own schedule; this deal adds on top.</p>
         </section>
       </div>

@@ -43,7 +43,8 @@ export async function ensureTxChannels(lg: LinkedLeague): Promise<TxChannelsStat
     // A channel added after the history already went out (e.g. #players-signed) gets its own history next sync.
     if (state.historyPostedAt) state.historyFor = [...new Set([...(state.historyFor || []), w.key])];
   }
-  await updateLeagueSettings(lg.id, (s) => { s.txChannels = state; return s; });
+  const saved = await updateLeagueSettings(lg.id, (s) => { s.txChannels = state; return s; });
+  if (!saved.ok) return "The channels are there, but I couldn't save them. Run /transactionchannels again.";
   return state;
 }
 
@@ -56,13 +57,15 @@ export async function txChannelsCmd(slug: string, action: "remove" | "history" |
     const st = stateOf(lg);
     if (!st) return "There's no Transactions category to remove.";
     for (const id of [...Object.values(st.channels), st.categoryId]) if (id) await dc("DELETE", `/channels/${id}`);
-    await updateLeagueSettings(lg.id, (s) => { delete s.txChannels; return s; });
+    const removed = await updateLeagueSettings(lg.id, (s) => { delete s.txChannels; return s; });
+    if (!removed.ok) return "The channels are deleted, but I couldn't save that. Run it again.";
     return "Transactions category removed. Run /transactionchannels again any time to bring it back.";
   }
   const st = await ensureTxChannels(lg);
   if (typeof st === "string") return st;
   if (action === "history" && st.historyPostedAt) {
-    await updateLeagueSettings(lg.id, (s) => { const t = s.txChannels as TxChannelsState | undefined; if (!t) return null; delete t.historyPostedAt; delete t.historyFor; return s; });
+    const cleared = await updateLeagueSettings(lg.id, (s) => { const t = s.txChannels as TxChannelsState | undefined; if (!t) return null; delete t.historyPostedAt; delete t.historyFor; return s; });
+    if (!cleared.ok) return "Couldn't save that, so the history won't be posted again. Run it again.";
     st.historyPostedAt = undefined; st.historyFor = undefined;
   }
   let when = "";

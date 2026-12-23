@@ -1,9 +1,7 @@
 // The public trade log table (server component).
 import Link from "next/link";
 import type { PriceIndex } from "@/lib/league/marketTypes";
-import type { AuditRow } from "@/lib/marketStore";
-
-const fmtTime = (iso: string) => new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
+import { fmtETSec, type AuditRow } from "@/lib/marketStore";
 const usd = (x: number) => `$${x.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const cents = (p: number | null) => (p == null ? "" : `${Math.round(p * 100)}%`);
 
@@ -28,7 +26,7 @@ export function AuditTable({ slug, rows, index, showMarket = true, currency = "u
             return (
               <tr key={r.id}>
                 <td className="muted">{r.id}</td>
-                <td className="nw">{fmtTime(r.at)}</td>
+                <td className="nw">{fmtETSec(r.at)}</td>
                 <td className="nw"><Link href={`/l/${slug}/markets/activity?user=${r.userId}`}>{r.user}</Link></td>
                 <td className="nw"><span className={`mk-side ${r.side}`}>{action}</span> {voided}</td>
                 {showMarket && <td><Link href={`/l/${slug}/markets/${r.market}`}>{mk?.t ?? r.market}</Link></td>}

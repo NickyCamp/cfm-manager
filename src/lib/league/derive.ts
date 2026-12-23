@@ -3,6 +3,7 @@
 
 import type { Game, LeagueData, Player, StatLine, Team, Week } from "./types";
 import { isCapSet, leagueCap, projectedLeagueCap } from "./cap";
+import { capUnknown } from "./format";
 import { projectPlayer } from "./projection";
 
 
@@ -203,6 +204,8 @@ export function teamPlayers(d: LeagueData, teamId: number) {
 
 /** Dead money not attached to anyone on the roster: cap spent minus the roster's cap hits. */
 export function inferredDeadCap(team: Team, roster: Player[]) {
+  // From contracts, "spent" is the roster's own cap hits (practice squad included): no dead money can be read from it.
+  if (team.cap.fromContracts) return 0;
   const sum = roster.reduce((a, p) => a + p.contract.capHit, 0);
   return Math.max(0, team.cap.spent - sum);
 }
@@ -274,11 +277,12 @@ export function teamCapProjection(d: LeagueData, team: Team) {
       return { p, hits: pr.hits, dead: pr.dead, est };
     })
     .sort((a, b) => b.p.contract.capHit - a.p.contract.capHit);
+  const unknown = capUnknown(team.cap); // no cap to take the spend from: space reads 0 and is shown as "unknown"
   const totals = years.map((y, i) => {
     if (i === 0) return { year: y, cap: team.cap.room, capSet: true, committed: team.cap.spent, space: team.cap.available, players: rows.filter((r) => r.hits[y] != null).length };
     const committed = rows.reduce((a, r) => a + (r.hits[y] || 0) + (r.dead[y] || 0), 0);
-    const cap = projectedLeagueCap(baseCap, capSeason(d), y, d.knownCaps);
-    return { year: y, cap, capSet: isCapSet(capSeason(d), y, d.knownCaps), committed, space: cap - committed, players: rows.filter((r) => r.hits[y] != null).length };
+    const cap = unknown ? 0 : projectedLeagueCap(baseCap, capSeason(d), y, d.knownCaps);
+    return { year: y, cap, capSet: isCapSet(capSeason(d), y, d.knownCaps), committed, space: unknown ? 0 : cap - committed, players: rows.filter((r) => r.hits[y] != null).length };
   });
   return { years, rows, totals, baseCap };
 }

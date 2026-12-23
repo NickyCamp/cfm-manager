@@ -102,7 +102,7 @@ export function weekDigest(d: LeagueData, hist: LeagueHistory | null, w: W) {
     streaks_now: streaks,
     playoff_picture_now: playoff,
     dev_upgrade_watch: dev,
-    cap_trouble_now: d.teams.filter((t) => t.cap.available < 5_000_000).sort((a, b) => a.cap.available - b.cap.available).map((t) => `${t.abbr} ${$m(t.cap.available)} space (${capSeason(d)})`),
+    cap_trouble_now: d.teams.filter((t) => t.cap.available < 5_000_000 && !(t.cap.fromContracts && !t.cap.room)).sort((a, b) => a.cap.available - b.cap.available).map((t) => `${t.abbr} ${$m(t.cap.available)} space (${capSeason(d)})`),
     next_up: nextGames.map((g) => {
       const h = teams.get(g.home)!, a = teams.get(g.away)!;
       return { game_id: g.id, week: weekTitle(d, g.stage, g.week), matchup: `${a.abbr} (${record(a)}, ${a.user || "CPU"}) at ${h.abbr} (${record(h)}, ${h.user || "CPU"})`, ...(g.gotw ? { game_of_the_week: true } : {}) };

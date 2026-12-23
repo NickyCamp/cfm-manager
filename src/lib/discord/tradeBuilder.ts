@@ -9,7 +9,7 @@
 import { getLeagueData } from "@/lib/league/load";
 import { buildTradeData, parseTrade, type TradeData } from "@/lib/league/tradeData";
 import { loadPickLedger, NO_PICK_TRADES, ownedPicks } from "@/lib/league/pickLedgerLoad";
-import { DEV, pickSpotText, ROUND, scoreTrade, type Pick } from "@/lib/league/tradeMath";
+import { DEV, overCap, pickSpotText, ROUND, scoreTrade, type Pick, type TeamScore } from "@/lib/league/tradeMath";
 import { money } from "@/lib/league/format";
 import { teamsOfUser } from "@/lib/marketStore";
 import { LINK_UNREAD, userForDiscord } from "@/lib/tickets";
@@ -93,13 +93,14 @@ function render(lg: LinkedLeague, td: BuilderData, s: St, note = ""): Message {
     const sc = scoreTrade({ players: td.players, teams: td.teams, years: td.years, firstDraft: td.firstDraft, a, b, orderFinal: td.orderFinal });
     if (sc) {
       color = hexColor(sc.favored?.primary || ta.primary);
-      const over = [sc.a, sc.b].filter((x) => x.capNow.after < 0).map((x) => `${x.team.abbr} (${money(x.capNow.after)})`);
+      const over = [sc.a, sc.b].filter((x) => overCap(x.capNow)).map((x) => `${x.team.abbr} (${money(x.capNow.after)})`);
+      const after = (x: TeamScore) => `${x.capNow.unknown ? "unknown" : money(x.capNow.after)}${x.team.fromContracts ? " (from contracts)" : ""}`;
       fields.push({
         name: "Trade score",
         value: [
           `**${sc.verdict}** · ${ta.abbr} ${sc.score} · ${100 - sc.score} ${tb.abbr}`,
           `Grades: ${ta.abbr} **${sc.a.grade}** · ${tb.abbr} **${sc.b.grade}**`,
-          `${sc.a.capNow.y} cap space after: ${ta.abbr} ${money(sc.a.capNow.after)} · ${tb.abbr} ${money(sc.b.capNow.after)}`,
+          `${sc.a.capNow.y} cap space after: ${ta.abbr} ${after(sc.a)} · ${tb.abbr} ${after(sc.b)}`,
           over.length ? `⚠️ Over the cap: ${over.join(", ")}. Madden won't accept it yet.` : "",
         ].filter(Boolean).join("\n"),
       });

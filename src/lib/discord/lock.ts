@@ -34,7 +34,9 @@ export async function withLeagueLock<T>(leagueId: string, name: string, busy: T,
   };
   /** The job ran; its lock is left until it expires, so the next run is told it's busy till then. */
   const notReleased = (why?: string) => console.error(`league lock ${name} not released, it expires on its own`, leagueId, why ?? "");
-  if (await settingsRevAvailable(db)) {
+  const guarded = await settingsRevAvailable(db);
+  if (guarded === null) return refuse("couldn't check settings_rev");
+  if (guarded) {
     // with migration 0011: claim and release without touching anyone else's settings change
     const mine = new Date().toISOString();
     const r = await updateSettings(db, leagueId, (s) => {

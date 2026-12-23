@@ -116,6 +116,18 @@ const who = (t: Team, ids: Map<string, string>) => {
   return id ? `<@${id}>` : t.user ? `**${t.user}**` : "CPU";
 };
 
+/** A new game channel's topic: a game that is already over has nothing left to schedule. */
+export const gameTopic = (title: string, a: Pick<Team, "abbr" | "user">, h: Pick<Team, "abbr" | "user">, final: boolean) =>
+  `${title}: ${a.abbr} (${a.user || "CPU"}) at ${h.abbr} (${h.user || "CPU"}) · ${final ? "final" : "schedule your game here"}`;
+
+/** What /gamechannels says about tags. `made` new channels, `finals` of them for games already over (those tag nobody). */
+export function tagNote(made: number, finals: number, roles: number, teams: number, missing: string[]): string {
+  const found = `(found ${roles} of ${teams} team roles${missing.length ? `; missing: ${missing.slice(0, 12).join(", ")}` : ""})`;
+  if (!finals) return `New channels tag both teams' roles ${found}.`;
+  if (finals >= made) return `No roles were tagged: ${made === 1 ? "the new channel's game is" : "the new channels' games are"} already final ${found}.`;
+  return `New channels tag both teams' roles, except ${finals === 1 ? "the one whose game is" : `the ${finals} whose games are`} already final ${found}.`;
+}
+
 /** image: the embed's picture, from gamePicture (attachment://matchup-<game>.png when the picture was drawn). */
 function gameEmbed(slug: string, d: LeagueData, g: Game, a: Team, h: Team, ids: Map<string, string>, image: string, kickoff?: string): Embed {
   const lines = g.final
@@ -200,7 +212,7 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
   const { gamePicture, sources } = await pictures();
   const riv = await sources.rivalries(slug).catch(() => null);
 
-  let created = 0, updated = 0;
+  let created = 0, createdFinal = 0, updated = 0;
   for (const g of games) {
     if (closed(g)) continue;
     const a = teams.get(g.away)!, h = teams.get(g.home)!;
@@ -216,7 +228,7 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
     if (!gc) {
       const ch = await dc("POST", `/guilds/${guildId}/channels`, {
         name: slugName(`${a.name}-at-${h.name}`), type: 0, parent_id: state.categoryId,
-        topic: `${title}: ${a.abbr} (${a.user || "CPU"}) at ${h.abbr} (${h.user || "CPU"}) · schedule your game here`,
+        topic: gameTopic(title, a, h, g.final),
       });
       if (!ch.ok) { await saveState(lg.id, all); return ch.status === 403 ? "The bot needs the Manage Channels permission in this server." : `Discord said ${ch.status} creating a game channel.`; }
       gc = { channelId: String(ch.data.id), messageId: null };
@@ -246,7 +258,7 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
         return "Stopped: couldn't save a game channel's opening post, so I took it back down. Run /gamechannels again.";
       }
       if (g.final) await postBoxScore(slug, d, g, channel, { leagueName: lg.name, riv, posted }).catch(() => null); // already played: box score now, closes in 12 hours
-      if (isNewChannel) created++;
+      if (isNewChannel) { created++; if (g.final) createdFinal++; }
       await sleep(300);
     } else if (channel.messageId) {
       // Keep it current (kickoff, records, final score, the picture). The new picture goes up again with the edit and replaces
@@ -260,7 +272,7 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
   }
   if (!(await saveState(lg.id, all))) return "Couldn't save the last changes. Run /gamechannels again.";
   const others = Object.keys(all.weeks).filter((k) => k !== key).length;
-  return `${isNew ? "Made" : "Refreshed"} **${catName}**: ${games.length} channel${games.length === 1 ? "" : "s"}${created ? ` (${created} new)` : ""}${updated ? `, ${updated} refreshed` : ""}. New channels tag both teams' roles (found ${roles.size} of ${d.teams.length} team roles${roles.size < d.teams.length ? `; missing: ${d.teams.filter((t) => !roles.has(t.id)).map((t) => t.name).slice(0, 12).join(", ")}` : ""}).${others ? ` ${others} other week${others === 1 ? "" : "s"} left as they are.` : ""} Use \`action:Remove\` with the week to delete a week's category.`;
+  return `${isNew ? "Made" : "Refreshed"} **${catName}**: ${games.length} channel${games.length === 1 ? "" : "s"}${created ? ` (${created} new)` : ""}${updated ? `, ${updated} refreshed` : ""}. ${tagNote(created, createdFinal, roles.size, d.teams.length, d.teams.filter((t) => !roles.has(t.id)).map((t) => t.name))}${others ? ` ${others} other week${others === 1 ? "" : "s"} left as they are.` : ""} Use \`action:Remove\` with the week to delete a week's category.`;
 }
 
 /** Updates just one game's opening message in its /gamechannels channel (the kickoff line, records, score), e.g. right

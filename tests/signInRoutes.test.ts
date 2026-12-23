@@ -1,7 +1,9 @@
 // Sign-in links can't be used to put a visitor into someone else's account: only the site's own pages may post to the
-// routes that start a session, and a link for another account waits for a tap. Fakes only, no network.
+// routes that start a session, and a link for an account that isn't already signed in waits for a tap that names it.
+// Fakes only, no network.
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { standInSupabaseUser } from "../src/lib/supabase/server";
@@ -18,7 +20,7 @@ type User = { id: string; email: string };
 const LINK: User = { id: "u-link", email: "link@example.test" };
 const MINE: User = { id: "u-mine", email: "mine@example.test" };
 
-function fakeAuth(o: { current?: User | null; link?: User | null; linkError?: { name?: string; status?: number; message: string }; currentError?: { name?: string; status?: number; message: string } } = {}) {
+function fakeAuth(o: { current?: User | null; link?: User | null; linkError?: { name?: string; status?: number; message: string }; currentError?: { name?: string; status?: number; message: string }; session?: null; otpError?: { message: string } } = {}) {
   const done: string[] = [];
   standInSupabaseUser({ auth: {
     getUser: async (jwt?: string) => {
@@ -27,7 +29,7 @@ function fakeAuth(o: { current?: User | null; link?: User | null; linkError?: { 
       return { data: { user: o.current ?? null }, error: o.current ? null : { name: "AuthSessionMissingError", status: 400, message: "Auth session missing!" } };
     },
     setSession: async () => { done.push("setSession"); return { error: null }; },
-    verifyOtp: async () => { done.push("verifyOtp"); return { error: null }; },
+    verifyOtp: async () => { done.push("verifyOtp"); return { data: { session: o.session === undefined ? { access_token: "at", refresh_token: "rt" } : o.session }, error: o.otpError ?? null }; },
   } });
   return done;
 }
@@ -60,12 +62,25 @@ test("finish/session: another site, or a body that isn't JSON, starts no session
   assert.deepEqual(done, []);
 });
 
-test("finish/session: signed out, or already this account, signs in without asking", async () => {
-  for (const current of [null, LINK]) {
-    const done = fakeAuth({ current });
-    assert.equal((await post(own)).status, 200);
-    assert.deepEqual(done, ["setSession"]);
-  }
+test("finish/session: already this account signs in without asking", async () => {
+  const done = fakeAuth({ current: LINK });
+  assert.equal((await post(own)).status, 200);
+  assert.deepEqual(done, ["setSession"]);
+});
+
+test("finish/session: a signed-out visitor is told the link's account, and nothing is saved before the tap", async () => {
+  const done = fakeAuth({ current: null });
+  const ask = await post(own);
+  assert.equal(ask.status, 409);
+  assert.deepEqual(await ask.json(), { confirm: LINK.id, email: LINK.email, current: null });
+  assert.deepEqual(done, []);
+  assert.equal((await post(own, { confirm: "u-someone" })).status, 409);
+  assert.deepEqual(done, []);
+  // a cross-site request is refused even with the right id
+  assert.equal((await post({ ...own, origin: "https://evil.test", "sec-fetch-site": "cross-site" }, { confirm: LINK.id })).status, 403);
+  assert.deepEqual(done, []);
+  assert.equal((await post(own, { confirm: LINK.id })).status, 200);
+  assert.deepEqual(done, ["setSession"]);
 });
 
 test("finish/session: a link for another account waits for a tap, then switches", async () => {
@@ -101,7 +116,20 @@ test("confirm/verify: another site's form uses no link; the site's own does", as
   assert.deepEqual(done, []);
   const ok = await send({ origin: SITE, "sec-fetch-site": "same-origin", host: "site.example.test" });
   assert.equal(ok.status, 303);
-  assert.equal(ok.headers.get("location"), `${SITE}/dashboard`);
+  // the link is used, but no session is saved here: the finish page names the account and asks
+  assert.equal(ok.headers.get("location"), `${SITE}/auth/finish?next=%2Fdashboard#access_token=at&refresh_token=rt`);
+  assert.equal(ok.headers.get("set-cookie"), null);
+  assert.deepEqual(done, ["verifyOtp"]);
+});
+
+test("confirm/verify: a used link goes to the error page; a step with no session goes on without signing in", async () => {
+  const send = () => verify(new Request(`${SITE}/auth/confirm/verify`, {
+    method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: SITE, "sec-fetch-site": "same-origin", host: "site.example.test" }, body: "token_hash=h&type=email_change&next=/dashboard",
+  }));
+  let done = fakeAuth({ otpError: { message: "Token has expired" }, session: null });
+  assert.equal((await send()).headers.get("location"), `${SITE}/login?error=link`);
+  done = fakeAuth({ session: null });
+  assert.equal((await send()).headers.get("location"), `${SITE}/dashboard`);
   assert.deepEqual(done, ["verifyOtp"]);
 });
 
@@ -118,4 +146,17 @@ test("the sign-in page: switch is asked, expiry is put plainly, a lost connectio
   assert.match(html, /signs you in to <strong>link@example\.test<\/strong>/);
   assert.match(html, /signed in as <strong>mine@example\.test<\/strong>/);
   assert.match(html, /Switch account/);
+  assert.deepEqual(await finishRequest(tokens, undefined, answer(409, { confirm: "u-link", email: LINK.email, current: null })), { state: "switch", confirm: "u-link", email: LINK.email, current: null });
+  const out = renderToStaticMarkup(React.createElement(SwitchAccount, { email: LINK.email, current: null, busy: false, onSwitch: () => {} }));
+  assert.match(out, /signs you in to <strong>link@example\.test<\/strong>/);
+  assert.doesNotMatch(out, /signed in as|Switch account/);
+  assert.match(out, />Sign in<\/button>/);
+  assert.match(out, />Cancel<\/a>/);
+});
+
+test("the page takes the link's tokens out of the address before it uses them", () => {
+  const page = fs.readFileSync("src/app/auth/finish/FinishSignIn.tsx", "utf8");
+  const out = page.indexOf("window.history.replaceState(null, \"\", window.location.pathname + window.location.search)");
+  assert.ok(out > 0 && out < page.indexOf("signIn({ access_token, refresh_token })"));
+  assert.match(page, /if \(read\.current\) return;/);
 });

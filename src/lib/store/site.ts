@@ -137,7 +137,7 @@ export type ReviewRow = {
   /** An item held on the site: nothing of it is in UnbelievaBoat. */
   onSite: boolean;
 };
-export type StorePage = { state: "off" | "signin" | "notMember" | "nolink" } | { state: "ready"; view: StoreView; /** For league admins only. null: the lists couldn't be read. */ review?: ReviewRow[] | null };
+export type StorePage = { state: "off" | "signin" | "notMember" | "nolink" } | { state: "ready"; /** The signed-in user's id (their own), for keying what the page keeps per person. */ viewer: string; view: StoreView; /** For league admins only. null: the lists couldn't be read. */ review?: ReviewRow[] | null };
 
 /** Rows marked needs_review, newest first (at most 100 of each kind). A read-only list until the admin queue exists. null: it couldn't be
  *  read (logged). */
@@ -323,6 +323,7 @@ export async function loadStorePage(slug: string): Promise<StorePage> {
   const review = await isCommissioner(setup.lg.id, who.userId).catch(() => false) ? await loadReview(setup, discordId).catch(() => null) : undefined;
   return {
     state: "ready",
+    viewer: who.userId,
     ...(review !== undefined ? { review } : {}),
     view: {
       season, field: setup.cfg.field, balance, team: roster.team ? { abbr: roster.team.abbr, name: roster.team.name } : null,

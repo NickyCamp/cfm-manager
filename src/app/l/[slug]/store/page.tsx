@@ -44,7 +44,7 @@ export default async function StorePage({ params }: Props) {
           <Link href={`/l/${slug}/redeem`}>{redeem === "open" ? "Pick yours" : "See what you hold"}</Link>
         </p>
       )}
-      <StoreClient slug={slug} view={page.view} authorizeUrl={UB_AUTHORIZE_URL} />
+      <StoreClient slug={slug} view={page.view} viewer={page.viewer} authorizeUrl={UB_AUTHORIZE_URL} />
       <MyUses uses={page.view.myUses} />
       {page.review !== undefined && <AdminLink slug={slug} review={page.review} />}
     </>,

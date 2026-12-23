@@ -1,9 +1,10 @@
-// A buy whose answer is lost keeps its request id, so trying again (the same dialog or a reopened one) can't charge twice.
+// A buy, use or refund whose answer is lost keeps its request id, so trying again (the same dialog or a reopened one) can't
+// act twice.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { post, sendBuy, sendRun, unansweredBuy, type Reply } from "../src/lib/store/post";
+import { post, sendBuy, sendRefund, sendRun, sendUse, unansweredBuy, unansweredRefund, unansweredUse, type Reply } from "../src/lib/store/post";
 import { openRun, type RunStep } from "../src/lib/store/plan";
 
 /** The tab's sessionStorage (CI's Node has none). It stays through a reload; the page's own memory doesn't. */
@@ -22,6 +23,8 @@ const item = { key: "ota", price: 100 };
 const reply = (over: Partial<Reply>): Reply => ({ ok: false, status: 409, code: "", error: "no", errors: [], needsAdmin: false, lost: false, body: {}, ...over });
 const bought = reply({ ok: true, status: 200, error: "" });
 const lost = reply({ status: 0, lost: true });
+
+const ME = "user-me";
 
 /** A `post` that answers with `answers` in turn and notes the request ids sent. */
 function server(...answers: Reply[]) {
@@ -54,9 +57,9 @@ test("post: no answer, a gateway's page and a cut-off body are lost; a route's r
 
 test("a lost buy keeps its id through closing and reopening, until the server says it was already sent", async () => {
   const s = server(lost, reply({ code: "duplicate" }));
-  const first = await sendBuy("a", item, open("a", "id-1"), s.send);
+  const first = await sendBuy("a", item, open("a", "id-1"), ME, s.send);
   assert.equal(first.unsure, true);
-  const again = await sendBuy("a", item, open("a", "id-2"), s.send);
+  const again = await sendBuy("a", item, open("a", "id-2"), ME, s.send);
   assert.deepEqual(s.ids, ["id-1", "id-1"]);
   assert.equal(again.retry, true);
   assert.equal(again.unsure, false);
@@ -65,37 +68,37 @@ test("a lost buy keeps its id through closing and reopening, until the server sa
 
 test("a refusal after a lost try keeps the id: some come before the server looks for the first one", async () => {
   const s = server(lost, reply({ code: "price_changed" }), reply({ code: "busy" }), bought);
-  await sendBuy("b", item, open("b", "id-1"), s.send);
-  for (let i = 0; i < 2; i++) assert.equal((await sendBuy("b", item, open("b", "new"), s.send)).unsure, true);
-  assert.equal((await sendBuy("b", item, open("b", "new"), s.send)).unsure, false);
+  await sendBuy("b", item, open("b", "id-1"), ME, s.send);
+  for (let i = 0; i < 2; i++) assert.equal((await sendBuy("b", item, open("b", "new"), ME, s.send)).unsure, true);
+  assert.equal((await sendBuy("b", item, open("b", "new"), ME, s.send)).unsure, false);
   assert.deepEqual(s.ids, ["id-1", "id-1", "id-1", "id-1"]);
 });
 
 test("an answered buy, bought or refused, leaves nothing behind", async () => {
   for (const answer of [bought, reply({ code: "funds" })]) {
     const s = server(answer);
-    const r = await sendBuy("c", item, "id-1", s.send);
+    const r = await sendBuy("c", item, "id-1", ME, s.send);
     assert.equal(r.unsure, false);
-    assert.equal(unansweredBuy("c", item.key), undefined);
+    assert.equal(unansweredBuy("c", item.key, ME), undefined);
   }
 });
 
 test("the id is kept while the request is still going, and apart for each league and item", async () => {
   let during: (string | undefined)[] = [];
-  await sendBuy("d", item, "id-1", async () => { during = [unansweredBuy("d", item.key), unansweredBuy("e", item.key), unansweredBuy("d", "dev")]; return bought; });
+  await sendBuy("d", item, "id-1", ME, async () => { during = [unansweredBuy("d", item.key, ME), unansweredBuy("e", item.key, ME), unansweredBuy("d", "dev", ME)]; return bought; });
   assert.deepEqual(during, ["id-1", undefined, undefined]);
 });
 
 test("a lost buy keeps its id through a reload of the page", async () => {
   const s = server(lost, bought);
-  await sendBuy("r", item, "id-1", s.send);
+  await sendBuy("r", item, "id-1", ME, s.send);
   const page = reloaded();
   assert.notEqual(page.sendBuy, sendBuy, "a new copy of the module");
-  assert.equal(page.unansweredBuy("r", item.key), "id-1");
-  const again = await page.sendBuy("r", item, "id-2", s.send);
+  assert.equal(page.unansweredBuy("r", item.key, ME), "id-1");
+  const again = await page.sendBuy("r", item, "id-2", ME, s.send);
   assert.deepEqual(s.ids, ["id-1", "id-1"]);
   assert.equal(again.unsure, false);
-  assert.equal(reloaded().unansweredBuy("r", item.key), undefined, "cleared in storage too");
+  assert.equal(reloaded().unansweredBuy("r", item.key, ME), undefined, "cleared in storage too");
 });
 
 test("only a certain answer clears a lost buy's id", async () => {
@@ -107,15 +110,15 @@ test("only a certain answer clears a lost buy's id", async () => {
     tab.clear();
     const s = server(lost, answer);
     const page = reloaded();
-    await page.sendBuy("s", item, "id-1", s.send);
-    await page.sendBuy("s", item, "id-2", s.send);
-    assert.equal(page.unansweredBuy("s", item.key), cleared ? undefined : "id-1", `${answer.code || answer.status}`);
+    await page.sendBuy("s", item, "id-1", ME, s.send);
+    await page.sendBuy("s", item, "id-2", ME, s.send);
+    assert.equal(page.unansweredBuy("s", item.key, ME), cleared ? undefined : "id-1", `${answer.code || answer.status}`);
   }
 });
 
 test("a first try that may have charged without saying so keeps its id", async () => {
   const s = server(reply({ code: "unconfirmed", needsAdmin: true }));
-  assert.equal((await sendBuy("t", item, "id-1", s.send)).unsure, true);
+  assert.equal((await sendBuy("t", item, "id-1", ME, s.send)).unsure, true);
 });
 
 test("storage the browser refuses falls back to the page's memory", async () => {
@@ -123,8 +126,8 @@ test("storage the browser refuses falls back to the page's memory", async () => 
   Object.defineProperty(globalThis, "sessionStorage", { configurable: true, get: () => { throw new Error("SecurityError"); } });
   try {
     const s = server(lost, bought);
-    await sendBuy("u", item, "id-1", s.send);
-    await sendBuy("u", item, "id-2", s.send);
+    await sendBuy("u", item, "id-1", ME, s.send);
+    await sendBuy("u", item, "id-2", ME, s.send);
     assert.deepEqual(s.ids, ["id-1", "id-1"]);
   } finally { Object.defineProperty(globalThis, "sessionStorage", { configurable: true, writable: true, value: real }); }
 });
@@ -137,8 +140,8 @@ const run = () => { let n = 0; return openRun(null, "plan", 1, () => `run-${++n}
 test("a buy lost on the store page is retried by the calculator with the same id, after a reload too", async () => {
   tab.clear();
   const s = server(lost, bought, bought);
-  await sendBuy("v", item, "store-id", s.send);
-  assert.equal(await reloaded().sendRun("v", 7, [step], run(), () => {}, s.send), null);
+  await sendBuy("v", item, "store-id", ME, s.send);
+  assert.equal(await reloaded().sendRun("v", 7, [step], run(), () => {}, ME, s.send), null);
   assert.deepEqual(s.ids, ["store-id", "store-id", "run-2"], "the buy, the same buy again, then the use");
 });
 
@@ -146,15 +149,113 @@ test("a buy lost in the calculator is retried by the store page with the same id
   tab.clear();
   const s = server(lost, reply({ code: "duplicate" }));
   const r = run();
-  const stop = await sendRun("w", 7, [step], r, () => {}, s.send);
+  const stop = await sendRun("w", 7, [step], r, () => {}, ME, s.send);
   assert.equal(stop?.buying, true);
   assert.equal(r.bought.size, 0);
-  await reloaded().sendBuy("w", item, "store-id", s.send);
+  await reloaded().sendBuy("w", item, "store-id", ME, s.send);
   assert.deepEqual(s.ids, ["run-1", "run-1"]);
 });
 
-test("both pages buy through sendBuy, never post on their own", () => {
-  for (const f of ["src/components/league/store/StoreClient.tsx", "src/app/l/[slug]/archetypes/StorePlan.tsx"]) {
-    assert.doesNotMatch(readFileSync(f, "utf8"), /post\([^)]*"buy"/, f);
+test("another account in the same tab never picks up the id", async () => {
+  tab.clear();
+  const s = server(lost, bought);
+  await sendBuy("x", item, "mine-1", ME, s.send);
+  assert.equal(unansweredBuy("x", item.key, "user-other"), undefined);
+  await reloaded().sendBuy("x", item, "theirs-1", "user-other", s.send);
+  assert.deepEqual(s.ids, ["mine-1", "theirs-1"]);
+  assert.equal(reloaded().unansweredBuy("x", item.key, ME), "mine-1");
+});
+
+// ---------- uses and refunds ----------
+
+/** A `post` that answers in turn and keeps what was sent. */
+function sent(...answers: Reply[]) {
+  const all: { path: string; body: Record<string, unknown> }[] = [];
+  const send: typeof post = async (_slug, path, body) => { all.push({ path, body: body as Record<string, unknown> }); return answers.shift()!; };
+  return { send, all, ids: () => all.map((x) => x.body.requestId) };
+}
+
+test("a lost use and a lost refund keep their ids through a reload, apart from each other, the buy and other accounts", async () => {
+  tab.clear();
+  const s = sent(lost, lost, reply({ code: "duplicate" }), reply({ code: "duplicate" }));
+  await sendUse("y", "ub-1", { players: [{ id: 7 }] }, "use-1", ME, s.send);
+  await sendRefund("y", { key: "ota", price: 100 }, "ref-1", ME, s.send);
+  assert.equal(unansweredBuy("y", "ota", ME), undefined);
+  assert.equal(unansweredUse("y", "ub-1", "user-other"), undefined);
+  assert.equal(unansweredRefund("y", "ota", "user-other"), undefined);
+  const page = reloaded();
+  assert.equal(page.unansweredUse("y", "ub-1", ME), "use-1");
+  assert.equal(page.unansweredRefund("y", "ota", ME), "ref-1");
+  const use = await page.sendUse("y", "ub-1", { players: [{ id: 8 }] }, "use-2", ME, s.send);
+  const refund = await page.sendRefund("y", { key: "ota", price: 100 }, "ref-2", ME, s.send);
+  assert.deepEqual(s.ids(), ["use-1", "ref-1", "use-1", "ref-1"]);
+  assert.deepEqual([use.retry, use.unsure, refund.retry, refund.unsure], [true, false, true, false]);
+  assert.equal(reloaded().unansweredUse("y", "ub-1", ME), undefined);
+  // what goes to the routes
+  assert.deepEqual(s.all.slice(2), [
+    { path: "use", body: { ubItemId: "ub-1", requestId: "use-1", players: [{ id: 8 }] } },
+    { path: "refund", body: { itemKey: "ota", requestId: "ref-1", amount: 100 } },
+  ]);
+});
+
+test("after a lost try only an answer given past the request-id check clears a use's or a refund's id", async () => {
+  const use = (send: typeof post, fresh: string) => sendUse("z", "ub-1", {}, fresh, ME, send);
+  const refund = (send: typeof post, fresh: string) => sendRefund("z", { key: "ota", price: 100 }, fresh, ME, send);
+  for (const [act, key, answer, cleared] of [
+    [use, "use", reply({ code: "not_held" }), true], [use, "use", reply({ code: "limit" }), true], [use, "use", reply({ code: "invalid" }), true], [use, "use", bought, true],
+    [use, "use", reply({ code: "busy" }), false], [use, "use", reply({ code: "unavailable" }), false], [use, "use", reply({ code: "needs_admin", needsAdmin: true }), false], [use, "use", lost, false],
+    [refund, "refund", reply({ code: "ub" }), true], [refund, "refund", bought, true],
+    // "can't be refunded here" comes before the look
+    [refund, "refund", reply({ code: "not_refundable" }), false], [refund, "refund", reply({ code: "busy" }), false], [refund, "refund", lost, false],
+  ] as const) {
+    tab.clear();
+    const s = sent(lost, answer);
+    await act(s.send, "first");
+    await act(s.send, "second");
+    const kept = [...tab.keys()].some((k) => k.startsWith(`cfm-${key}:`));
+    assert.equal(kept, !cleared, `${key} ${answer.code || answer.status}`);
+    // the page's memory too, for the next case
+    if (kept) await act(sent(bought).send, "done");
   }
+});
+
+test("a first answer, used or refused, leaves no use or refund id behind", async () => {
+  tab.clear();
+  for (const answer of [bought, reply({ code: "not_refundable" }), reply({ code: "invalid" })]) {
+    assert.equal((await sendUse("q", "ub-1", {}, "u", ME, sent(answer).send)).unsure, false);
+    assert.equal((await sendRefund("q", { key: "ota", price: 100 }, "r", ME, sent(answer).send)).unsure, false);
+  }
+  assert.equal(tab.size, 0);
+});
+
+test("the store page and the calculator send through the helpers, never post on their own", () => {
+  for (const f of ["src/components/league/store/StoreClient.tsx", "src/app/l/[slug]/archetypes/StorePlan.tsx"]) {
+    assert.doesNotMatch(readFileSync(f, "utf8"), /post\([^)]*"(buy|use|refund)"/, f);
+  }
+  const page = readFileSync("src/components/league/store/StoreClient.tsx", "utf8");
+  for (const call of [/sendBuy\(slug, item, requestId, viewer\)/, /sendUse\(slug, held\.itemId, request, requestId, viewer\)/, /sendRefund\(slug, refund, requestId, viewer\)/]) assert.match(page, call);
+});
+
+test("the calculator's use and the Use dialog share the kept id", async () => {
+  tab.clear();
+  // lost in the dialog, sent again by the calculator (the item is held, so there is nothing to buy)
+  const held = { ...step, buy: false } as RunStep;
+  const s = sent(lost, reply({ ok: true, status: 200 }));
+  await sendUse("cu", "ub-1", { players: [{ id: 7 }] }, "dialog-1", ME, s.send);
+  assert.equal(await sendRun("cu", 7, [held], run(), () => {}, ME, s.send), null);
+  assert.deepEqual(s.ids(), ["dialog-1", "dialog-1"]);
+  assert.deepEqual(s.all[1].body, { ubItemId: "ub-1", requestId: "dialog-1", players: [{ id: 7, add: { AWR: 1 } }] });
+  assert.equal(unansweredUse("cu", "ub-1", ME), undefined);
+  // and lost in the calculator, sent again by the dialog
+  const t = sent(lost, reply({ code: "duplicate" }));
+  assert.equal((await sendRun("cv", 7, [held], run(), () => {}, ME, t.send))?.buying, false);
+  await sendUse("cv", "ub-1", {}, "dialog-2", ME, t.send);
+  assert.deepEqual(t.ids(), ["run-2", "run-2"]);
+});
+
+test("a retry the server itself refused shows its answer, not \"No answer came back\"", () => {
+  const page = readFileSync("src/components/league/store/StoreClient.tsx", "utf8");
+  assert.equal(page.match(/setUnsure\(still\); setRefused\(!r\.lost\);/g)?.length, 3);
+  assert.equal(page.match(/unsure && !refused && /g)?.length, 3);
+  assert.match(readFileSync("src/app/l/[slug]/archetypes/StorePlan.tsx", "utf8"), /unsure && !\(stopped && !stopped\.reply\.lost\) && /);
 });

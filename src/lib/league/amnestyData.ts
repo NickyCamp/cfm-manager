@@ -3,13 +3,14 @@
 // penalty), plus the full contract totals for the admin page.
 import { buildTradeData } from "./tradeData";
 import type { LeagueData } from "./types";
+import type { CapFlags } from "./format";
 
 export type AmnestyPlayer = {
   id: number; n: string; pos: string; t: number; age: number; ovr: number; ps: boolean;
   c: { length: number; yearsLeft: number; salary: number; bonus: number; capHit: number; pen: number; saves: number };
   hits: number[]; bonus: number[]; dead: number[]; ub?: number;
 };
-export type AmnestyTeam = { id: number; abbr: string; name: string; space: number; spaces: number[]; capSet: boolean[] };
+export type AmnestyTeam = { id: number; abbr: string; name: string; space: number; spaces: number[]; capSet: boolean[] } & CapFlags;
 
 export function buildAmnestyData(d: LeagueData) {
   const td = buildTradeData(d);
@@ -22,7 +23,11 @@ export function buildAmnestyData(d: LeagueData) {
       hits: tp.hits, bonus: tp.bonus, dead: tp.dead, ub: tp.ub,
     };
   });
-  const teams: AmnestyTeam[] = td.teams.map((t) => ({ id: t.id, abbr: t.abbr, name: t.name, space: t.cap[0] - t.committed[0], spaces: t.cap.map((c, i) => c - t.committed[i]), capSet: td.capSet }));
+  // A team with no cap to go by has no space figure (0 here, shown as "unknown").
+  const teams: AmnestyTeam[] = td.teams.map((t) => {
+    const spaces = t.cap.map((c, i) => (t.capUnknown ? 0 : c - t.committed[i]));
+    return { id: t.id, abbr: t.abbr, name: t.name, space: spaces[0], spaces, capSet: td.capSet, ...(t.capUnknown ? { capUnknown: true } : t.fromContracts ? { fromContracts: true } : {}) };
+  });
   return { year: td.year, years: td.years, players, teams };
 }
 export type AmnestyData = ReturnType<typeof buildAmnestyData>;

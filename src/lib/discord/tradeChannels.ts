@@ -20,7 +20,7 @@ import { buildTradeData, parseTrade } from "@/lib/league/tradeData";
 import { loadPickLedger, ownedPicks } from "@/lib/league/pickLedgerLoad";
 import { planApprovalPicks, type PickMove } from "@/lib/league/picks";
 import type { TradePicks } from "@/lib/league/history";
-import { parsePickParam, pickSpotText, ROUND, scoreTrade, type Pick } from "@/lib/league/tradeMath";
+import { overCap, parsePickParam, pickSpotText, ROUND, scoreTrade, type Pick } from "@/lib/league/tradeMath";
 import { money } from "@/lib/league/format";
 import { discordOf, leagueBySlug, leagueForGuild, type LinkedLeague } from "./links";
 import { hexColor, type Embed } from "./api";
@@ -182,11 +182,12 @@ export async function ensureTradeChannels(lg: LinkedLeague): Promise<(TradeChann
     if (r.unlocked) unlocked.push(w.name);
     state[w.key] = String(r.data.id);
   }
-  await updateLeagueSettings(lg.id, (s) => {
+  const saved = await updateLeagueSettings(lg.id, (s) => {
     const cur = (s.tradeChannels as TradeChannels | undefined) || {};
     s.tradeChannels = moved ? state : { ...cur, ...state, recent: (cur as TradeChannels).recent, proposals: (cur as TradeChannels).proposals, adminChannelId: (cur as TradeChannels).adminChannelId };
     return s;
   });
+  if (!saved.ok) return "The channels are there, but I couldn't save them. Run /tradechannels again.";
   return unlocked.length ? { ...state, unlocked } : state;
 }
 
@@ -201,14 +202,16 @@ export async function tradeChannelsCmd(slug: string, remove: boolean, admin?: st
     const st = stateOf(lg);
     if (!st) return "There's no Trades category to remove.";
     for (const id of [st.channelId, st.approvalsId, st.transactionsId, st.blockId, st.categoryId]) if (id) await dc("DELETE", `/channels/${id}`);
-    await updateLeagueSettings(lg.id, (s) => { delete s.tradeChannels; return s; });
+    const removed = await updateLeagueSettings(lg.id, (s) => { delete s.tradeChannels; return s; });
+    if (!removed.ok) return "The channels are deleted, but I couldn't save that. Run it again.";
     return "Trades category removed. Run /tradechannels again any time to bring it back.";
   }
   const st = await ensureTradeChannels(lg);
   if (typeof st === "string") return st;
   let adminNote: string | null = null;
   if (admin === "off") {
-    await updateLeagueSettings(lg.id, (s) => { const t = s.tradeChannels as TradeChannels | undefined; if (t) delete t.adminChannelId; return s; });
+    const off = await updateLeagueSettings(lg.id, (s) => { const t = s.tradeChannels as TradeChannels | undefined; if (t) delete t.adminChannelId; return s; });
+    if (!off.ok) return "Couldn't save that, so admin copies are still on. Run it again.";
     st.adminChannelId = undefined;
     adminNote = "Admin copies turned off: proposals only post in #trade-proposals now.";
   } else if (admin) {
@@ -217,7 +220,8 @@ export async function tradeChannelsCmd(slug: string, remove: boolean, admin?: st
     else if (String(c.data.guild_id) !== discordOf(lg)?.guildId) adminNote = "⚠️ That channel isn't in this league's server.";
     else if (admin === st.channelId) adminNote = "⚠️ Pick a different channel than #trade-proposals for the admin copy.";
     else {
-      await updateLeagueSettings(lg.id, (s) => { const t = s.tradeChannels as TradeChannels | undefined; if (t) t.adminChannelId = admin; return s; });
+      const set = await updateLeagueSettings(lg.id, (s) => { const t = s.tradeChannels as TradeChannels | undefined; if (t) t.adminChannelId = admin; return s; });
+      if (!set.ok) return "Couldn't save that admin channel. Run it again.";
       st.adminChannelId = admin;
       const b = await backfillAdminCopies(slug).catch((e) => { console.error("trade admin backfill", e); return null; });
       if (b && (b.posted || b.failed)) adminNote = `Copied ${b.posted} open proposal${b.posted === 1 ? "" : "s"} still waiting on votes into <#${admin}>${b.failed ? ` (${b.failed} couldn't be copied; their #trade-proposals post may be deleted)` : ""}.`;
@@ -335,7 +339,7 @@ export async function postTradeProposal(slug: string, query: Record<string, stri
         voteField(proposal),
       ],
       image: { url: "attachment://trade.png" },
-      footer: { text: `${s.a.capNow.after < 0 || s.b.capNow.after < 0 ? "⚠ A team would be over the cap; Madden won't accept it yet. · " : ""}Proposal ${proposal.id}` },
+      footer: { text: `${overCap(s.a.capNow) || overCap(s.b.capNow) ? "⚠ A team would be over the cap; Madden won't accept it yet. · " : ""}Proposal ${proposal.id}` },
     };
     const payload = {
       content: `📨 Trade proposal: ${tag(ta)} ⇄ ${tag(tb)}, submitted by ${by.discordId ? `<@${by.discordId}>` : `**${by.name}**`}. Admins, vote below.`,
@@ -436,11 +440,12 @@ export async function backfillAdminCopies(slug: string): Promise<{ posted: numbe
     if (r.ok && r.id) made[p.id] = r.id; else failed++;
   }
   if (Object.keys(made).length) {
-    await updateLeagueSettings(lg.id, (s) => {
+    const kept = await updateLeagueSettings(lg.id, (s) => {
       const t = s.tradeChannels as TradeChannels | undefined;
       for (const [id, mid] of Object.entries(made)) if (t?.proposals?.[id]) t.proposals[id].adminMessageId = mid;
       return s;
     });
+    if (!kept.ok) console.error("trade admin copies not recorded", slug, kept.error);
   }
   return { posted: Object.keys(made).length, failed };
 }
@@ -515,12 +520,13 @@ export async function tradeVote(i: ComponentInteraction): Promise<VoteResult> {
     const url = await postApproval(lg, p, i, picks).catch((e) => { console.error("trade approval post", e); return null; });
     if (url) {
       p.approvalUrl = url;
-      await updateLeagueSettings(lg.id, (s) => {
+      const linked = await updateLeagueSettings(lg.id, (s) => {
         const pr = (s.tradeChannels as TradeChannels | undefined)?.proposals?.[id];
         if (!pr) return null;
         pr.approvalUrl = url;
         return s;
       });
+      if (!linked.ok) console.error("trade approval link not recorded", slug, linked.error);
     }
   }
   const old = i.message?.embeds?.[0] || {};

@@ -4,6 +4,7 @@
 import type { LeagueData, Player } from "./types";
 import { capSeason, committedByTeam, nextDraftYear, PROJECTION_YEARS } from "./derive";
 import { bonusLeft, bonusShare, contractInput, contractLayout, isCapSet, leagueCap, projectedLeagueCap } from "./cap";
+import { capFlags, capUnknown } from "./format";
 import { projectPlayer } from "./projection";
 import { screenBonusStart } from "./screenLine";
 import { RATING_KEYS } from "./ratings";
@@ -116,7 +117,8 @@ export function buildTradeData(d: LeagueData, owned?: Map<number, { y: number; r
   const teams: TradeTeam[] = [...d.teams].sort((a, b) => a.city.localeCompare(b.city)).map((t) => ({
     id: t.id, abbr: t.abbr, name: `${t.city} ${t.name}`, primary: t.primary, conf: t.conference, active: active.get(t.id) || 0,
     committed: committed.get(t.id)!, slot: draftSlots.get(t.id)?.[1] ?? 16, slots: draftSlots.get(t.id) ?? Array(8).fill(16),
-    cap: years.map((y, i) => (i === 0 ? t.cap.room : projectedLeagueCap(baseCap, year, y, d.knownCaps))),
+    cap: years.map((y, i) => (i === 0 ? t.cap.room : capUnknown(t.cap) ? 0 : projectedLeagueCap(baseCap, year, y, d.knownCaps))),
+    ...capFlags(t.cap),
     ...(owned ? { picks: (owned.get(t.id) || []).filter((k) => draftYears.includes(k.y)).map(({ y, r, o }) => ({ y, r, o })) } : {}),
   }));
 

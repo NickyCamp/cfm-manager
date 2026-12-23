@@ -43,7 +43,7 @@ export async function setDiscord(leagueId: string, discord: DiscordSettings | nu
 export async function clearMarketChannels(leagueId: string) {
   const { forgetMarketGameChannels } = await import("./marketChannels"); // its game channels have their own table
   await forgetMarketGameChannels(leagueId);
-  await updateLeagueSettings(leagueId, (settings) => {
+  const r = await updateLeagueSettings(leagueId, (settings) => {
     if (!settings.marketChannels && !settings.gameChannels && !settings.txChannels && !settings.tradeChannels && !settings.storeTracker) return null;
     delete settings.marketChannels;
     delete settings.gameChannels; // the weekly game channels belong to the old server too
@@ -56,6 +56,7 @@ export async function clearMarketChannels(leagueId: string) {
     }
     return settings;
   });
+  if (!r.ok) throw new Error(r.error);
 }
 
 export const discordOf = (lg: LinkedLeague) => (lg.settings?.discord || null) as DiscordSettings | null;
