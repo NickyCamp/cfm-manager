@@ -894,8 +894,13 @@ export async function liveQuote(leagueId: string, book: number, m: Market, outco
   };
 }
 
-/** Display names: the member's EA name, else their profile name. A read that fails leaves its names out (logged), which only
- *  costs how someone is shown; `strict` throws instead, for a caller that finds members by name. */
+/** A "name" that is only the front of the person's email address: what a new profile's display_name starts as
+ *  (handle_new_user, migration 0001). Never shown to others. */
+const fromEmail = (name: string, email: string | undefined) => Boolean(email) && name.trim().toLowerCase() === email!.split("@")[0].trim().toLowerCase();
+
+/** Display names: the member's EA name, else their profile name when it isn't just the front of their email address (which
+ *  takes their account's email; without it the name is left out, and callers say "Member"). A read that fails leaves its
+ *  names out (logged), which only costs how someone is shown; `strict` throws instead, for a caller that finds members by name. */
 export async function memberNames(ids: string[], admin: Db = supabaseAdmin(), strict = false) {
   const names = new Map<string, string>();
   if (!ids.length) return names;
@@ -908,9 +913,24 @@ export async function memberNames(ids: string[], admin: Db = supabaseAdmin(), st
     if (strict) throw new Error(`Couldn't read members' names: ${error.message}`);
     console.error("member names", error.message);
   }
-  for (const p of profs.data || []) if (p.display_name) names.set(p.id, p.display_name);
   for (const e of eas.data || []) names.set(e.user_id, e.persona_name);
+  await Promise.all((profs.data || []).filter((p) => p.display_name && !names.has(p.id)).map(async (p) => {
+    try {
+      const { data, error } = await admin.auth.admin.getUserById(p.id);
+      if (error) throw new Error(error.message);
+      if (data.user?.email && !fromEmail(p.display_name, data.user.email)) names.set(p.id, p.display_name);
+    } catch (e) {
+      if (strict) throw new Error(`Couldn't read members' names: ${(e as Error).message}`);
+      console.error("member names", (e as Error).message);
+    }
+  }));
   return names;
+}
+
+/** The signed-in person's name for others to see: the one their account gives, else memberNames', else "Member". */
+export async function shownName(user: { id: string; email?: string; user_metadata?: Record<string, unknown> }, admin: Db = supabaseAdmin()): Promise<string> {
+  const given = [user.user_metadata?.name, user.user_metadata?.full_name].find((n): n is string => typeof n === "string" && Boolean(n.trim()) && !fromEmail(n, user.email));
+  return given || (await memberNames([user.id], admin)).get(user.id) || "Member";
 }
 
 export type AuditRow = {
@@ -932,8 +952,10 @@ export async function auditTrades(leagueId: string, season: number, opts: { mark
   const ids = (data || []).map((r) => Number(r.id));
   const [names, vd] = await Promise.all([
     memberNames([...new Set((data || []).map((r) => r.user_id))]),
-    ids.length ? supabaseAdmin().from("market_trade_voids_live").select("trade_id, reason").in("trade_id", ids) : Promise.resolve({ data: [] as { trade_id: number; reason: string }[] }),
+    ids.length ? supabaseAdmin().from("market_trade_voids_live").select("trade_id, reason").in("trade_id", ids) : Promise.resolve({ data: [] as { trade_id: number; reason: string }[], error: null }),
   ]);
+  // a voided bet must never show as standing
+  if (vd.error) throw new Error(vd.error.message);
   const voided = new Map((vd.data || []).map((r) => [Number(r.trade_id), r.reason as string]));
   return (data || []).map((r): AuditRow => ({
     id: Number(r.id), at: r.created_at, user: names.get(r.user_id) || "Member", userId: r.user_id, market: r.market_key, outcome: r.outcome_id,
