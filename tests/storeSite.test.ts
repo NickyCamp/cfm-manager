@@ -304,7 +304,7 @@ class FakeDb implements StoreDb {
   async purchases() { this.check(); return this.history.purchases || []; }
   async uses() { this.check(); return this.history.uses || []; }
   async pending() { this.check(); return this.history.pending || []; }
-  async applied() { this.check(); return this.history.applied || []; }
+  async applied(): Promise<PendingUse[]> { this.check(); return this.history.applied || []; }
   async addPurchase(row: PurchaseRow) { this.check(); if (this.purchaseRows.some((r) => r.messageId === row.messageId)) return "duplicate" as const; this.purchaseRows.push(row); return "ok" as const; }
   async addUse(row: UseRow) { this.check(); if (this.useRows.some((r) => r.messageId === row.messageId)) return "duplicate" as const; this.useRows.push(row); return "ok" as const; }
   async exists(kind: "purchase" | "use", id: string) { return (kind === "purchase" ? this.purchaseRows : this.useRows).some((r) => r.messageId === id); }
@@ -669,17 +669,17 @@ test("use: a waiting OTA on the same attribute counts toward the season cap", as
 test("use: an OTA an admin applied that no sync shows yet counts toward the cap too", async () => {
   // +4 applied in Madden after the last sync: 85 with it is 89 in Madden, so +3 more is 92, over season 3's cap of 91
   const applied: PendingUse[] = [{ itemKey: "ota", details: { players: [{ id: "1", name: "Player 1", position: "WR" }], add: { "1": { AWR: 4 } } } }];
-  const ask = () => useReq({ roster: roster(player(1, "WR", 0, { AWR: 81 })), players: [{ id: 1, add: { AWR: 4 } }] });
-  const big = () => useReq({ roster: roster(player(1, "WR", 0, { AWR: 85 })), players: [{ id: 1, add: { AWR: 3 } }] });
-  const r = await consumeItem(deps(new FakeUb(0, STORE, OTA_HELD), new FakeDb({ applied: [{ itemKey: "ota", details: { players: [{ id: "1", name: "Player 1", position: "WR" }], add: { "1": { AWR: 4 } } } }] })), big());
+  const useSmall = () => useReq({ roster: roster(player(1, "WR", 0, { AWR: 81 })), players: [{ id: 1, add: { AWR: 4 } }] });
+  const useBig = () => useReq({ roster: roster(player(1, "WR", 0, { AWR: 85 })), players: [{ id: 1, add: { AWR: 3 } }] });
+  const r = await consumeItem(deps(new FakeUb(0, STORE, OTA_HELD), new FakeDb({ applied })), useBig());
   assert.ok(!r.ok && r.code === "invalid" && /89 \+ 3 = 92 is over season 3's cap of 91/.test(r.error), "an applied +4 the data doesn't show is counted");
-  assert.ok((await consumeItem(deps(new FakeUb(0, STORE, OTA_HELD), new FakeDb()), big())).ok, "without it, 85 + 3 is fine");
-  assert.ok((await consumeItem(deps(new FakeUb(0, STORE, OTA_HELD), new FakeDb({ applied })), ask())).ok, "81 + 4 applied + 4 = 89 is under the cap");
+  assert.ok((await consumeItem(deps(new FakeUb(0, STORE, OTA_HELD), new FakeDb()), useBig())).ok, "without it, 85 + 3 is fine");
+  assert.ok((await consumeItem(deps(new FakeUb(0, STORE, OTA_HELD), new FakeDb({ applied })), useSmall())).ok, "81 + 4 applied + 4 = 89 is under the cap");
 });
 
 test("use: the syncedAt of the roster reaches the applied-uses read", async () => {
   const db = new FakeDb(), seen: (string | null)[] = [];
-  db.applied = async (_id: string, at: string | null) => { seen.push(at); return []; };
+  db.applied = (async (...a: unknown[]) => { seen.push((a[1] as string | null) ?? null); return []; }) as FakeDb["applied"];
   assert.ok((await consumeItem(deps(new FakeUb(0, STORE, OTA_HELD), db), { ...useReq(), syncedAt: "2026-12-01T00:00:00.000Z" })).ok);
   assert.deepEqual(seen, ["2026-12-01T00:00:00.000Z"]);
 });

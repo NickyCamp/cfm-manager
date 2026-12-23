@@ -7,7 +7,7 @@ import { effectOfUse, type PendingUse, type PlayerInfo, type UseDetails } from "
 import { devWords } from "@/lib/store/queueText";
 import type { Snapshot } from "@/lib/store/verify";
 import { isId, NO_EVENT_TEXT, type ErrCode, type Fail, type RedemptionDb } from "./actions";
-import { checkGrantUse, grantKind, type GrantRequest } from "./grantCheck";
+import { checkGrantUse, type GrantRequest } from "./grantCheck";
 import { holdings, isPublished } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
 import type { RedeemedUse } from "./limitUses";
@@ -97,7 +97,6 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       if (line.left < 1) return fail("not_held", `You've used all of your ${line.label}.`);
 
       const catalog = input.catalog ?? DEFAULT_REDEMPTION_CATALOG;
-      const kind = grantKind(line.grantKey, catalog);
       const [pending, uses] = await Promise.all([db.pending(discordId), db.limitUses(discordId)]);
       const applied = await db.applied(discordId, input.syncedAt ?? null); // after pending: see StoreDb.applied
       const check = checkGrantUse(line.grantKey, line.label, line.left, { players: input.players, choice: input.choice, note: input.note, units: input.units },

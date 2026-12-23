@@ -4,7 +4,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { StoreUnavailable } from "@/lib/store/actions";
 import { NOT_A_USE } from "@/lib/store/db";
-import type { UseDetails } from "@/lib/store/eligibility";
 import { queueDb, rowOf } from "@/lib/store/queueDb";
 import type { QueueRow } from "@/lib/store/queueText";
 import { siteDb } from "@/lib/store/siteDb";
