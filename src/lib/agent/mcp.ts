@@ -6,6 +6,9 @@ import { NextResponse } from "next/server";
 import { TOOLS, ToolError, inputSchema, runTool } from "./tools";
 import { checkKey, keyFromRequest, overLimit } from "./keys";
 
+/** The most calls one JSON-RPC batch may carry: they all run at once. */
+export const MAX_BATCH = 20;
+
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 type Rpc = { jsonrpc: "2.0"; id?: string | number | null; method: string; params?: Record<string, unknown> };
@@ -32,12 +35,16 @@ export function mcpGet() {
 export async function mcpPost(req: Request, pathKey?: string) {
   const key = await checkKey(keyFromRequest(req, pathKey));
   if (!key.ok) return NextResponse.json(err(null, -32001, key.error), { status: key.status, headers: CORS });
-  if (overLimit(key.keyId)) return NextResponse.json(err(null, -32002, "Too many calls; slow down (limit 120 per minute)."), { status: 429, headers: { ...CORS, "retry-after": "30" } });
+  const tooMany = () => NextResponse.json(err(null, -32002, "Too many calls; slow down (limit 120 per minute)."), { status: 429, headers: { ...CORS, "retry-after": "30" } });
+  if (overLimit(key.keyId)) return tooMany();
 
   let body: unknown;
   try { body = await req.json(); } catch { return NextResponse.json(err(null, -32700, "Parse error"), { status: 400, headers: CORS }); }
   const batch = Array.isArray(body);
   const msgs = (batch ? body : [body]) as Rpc[];
+  if (msgs.length > MAX_BATCH) return NextResponse.json(err(null, -32600, `A batch can carry at most ${MAX_BATCH} calls.`), { status: 400, headers: CORS });
+  // every call counts toward the limit, not just the request (which counted the first)
+  for (let k = 1; k < msgs.length; k++) if (overLimit(key.keyId)) return tooMany();
   const out = (await Promise.all(msgs.map((m) => handle(m, key.slug, key.leagueName)))).filter((x): x is NonNullable<typeof x> => x !== null);
   if (!out.length) return new NextResponse(null, { status: 202, headers: CORS }); // only notifications
   return NextResponse.json(batch ? out : out[0], { headers: CORS });
