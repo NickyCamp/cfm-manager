@@ -174,13 +174,22 @@ export async function signInWithCode(pasted: string): Promise<{ persona: EaPerso
   return out;
 }
 
-/** Returns a token that's good for at least another minute. */
-export async function refreshToken(t: EaToken, force = false): Promise<EaToken> {
+/** Returns a token that's good for at least another minute. A dropped connection, a 429 and a 5xx are retried. */
+export async function refreshToken(
+  t: EaToken, force = false, opts: { tries?: number; sleep?: (ms: number) => Promise<unknown> } = {},
+): Promise<EaToken> {
   if (!force && Date.now() < t.expiry - 60_000) return t;
-  const tok = await eaForm(
-    `grant_type=refresh_token&client_id=${CLIENT_ID}&client_secret=${clientSecret()}&release_type=prod` +
-    `&refresh_token=${t.refreshToken}&authentication_source=${AUTH_SOURCE}&token_format=JWS`,
-  );
+  const body = `grant_type=refresh_token&client_id=${CLIENT_ID}&client_secret=${clientSecret()}&release_type=prod` +
+    `&refresh_token=${t.refreshToken}&authentication_source=${AUTH_SOURCE}&token_format=JWS`;
+  const tries = opts.tries ?? 4;
+  let tok: Awaited<ReturnType<typeof eaForm>>;
+  for (let i = 0; ; i++) {
+    try { tok = await eaForm(body); break; } catch (e) {
+      // EA's own "no" is final; no answer, or a server's trouble, is worth another try
+      if (i >= tries - 1 || (e instanceof EaError && e.status !== 429 && (e.status ?? 0) < 500)) throw e;
+      await (opts.sleep ?? sleep)(2000 * 2 ** i);
+    }
+  }
   return { ...t, accessToken: tok.access_token, refreshToken: tok.refresh_token || t.refreshToken, expiry: Date.now() + tok.expires_in * 1000 };
 }
 
@@ -251,25 +260,61 @@ export async function blaze(t: EaToken, s: BlazeSession, req: BlazeRequest): Pro
     throw new EaError("The Madden servers returned an error.", JSON.stringify(j.error).slice(0, 300),
       { status: res.status, errorName: typeof j.error.errorname === "string" ? j.error.errorname : undefined, errorCode: Number(j.error.errorcode) || undefined });
   }
+  // a failed HTTP reply is never data, whatever its body says
+  if (!res.ok) throw new EaError(`The Madden servers answered HTTP ${res.status}.`, text.slice(0, 300), { status: res.status });
   return j.responseInfo.value;
 }
 
-/** Export calls, with patient retries on EA's "high load" and timeout errors. */
+/**
+ * Export calls, with patient retries on EA's "high load" and timeout errors, on 429 and 5xx replies, and when the
+ * connection itself fails. No sleep after the last try, and none that would run past `opts.deadline` (ms since epoch).
+ */
 export async function exportCall(
   t: EaToken, s: BlazeSession, type: string, body: Record<string, unknown>, tries = 6,
+  opts: { deadline?: number; sleep?: (ms: number) => Promise<unknown> } = {},
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 ): Promise<{ ok: true; data: any; attempts: number } | { ok: false; error: string; attempts: number }> {
-  let last = "";
+  const pause = opts.sleep ?? sleep;
+  const left = () => (opts.deadline ?? Infinity) - Date.now();
+  let last = "out of time";
   for (let i = 0; i < tries; i++) {
-    const res = await blazeFetch(`${WAL}/mca/${type}/${s.sessionKey}`, {
-      dispatcher, method: "POST", headers: blazeHeaders(t), body: JSON.stringify(body),
-    });
-    const text = (await res.text()).replaceAll(/[\u0000-\u001F\u007F-\u009F]/g, "");
+    if (left() <= 0) return { ok: false, error: last, attempts: i };
+    /** Waits before the next try. False: there isn't one. */
+    const again = async () => {
+      const ms = 2000 * 2 ** i;
+      if (i >= tries - 1 || ms >= left()) return false;
+      await pause(ms);
+      return true;
+    };
+    let res: Response, text: string;
+    try {
+      res = await blazeFetch(`${WAL}/mca/${type}/${s.sessionKey}`, {
+        dispatcher, method: "POST", headers: blazeHeaders(t), body: JSON.stringify(body),
+        signal: opts.deadline ? AbortSignal.timeout(Math.ceil(left())) : undefined,
+      });
+      text = (await res.text()).replaceAll(/[\u0000-\u001F\u007F-\u009F]/g, "");
+    } catch (e) {
+      // only the code word (ECONNRESET and such): the message isn't ours, and this can reach a public log
+      const code = (e as { cause?: { code?: unknown } } | null)?.cause?.code;
+      last = `the connection failed${typeof code === "string" && /^[A-Z_]{1,40}$/.test(code) ? ` (${code})` : ""}`;
+      if (await again()) continue;
+      return { ok: false, error: last, attempts: i + 1 };
+    }
     let j;
-    try { j = JSON.parse(text); } catch { last = `unreadable response (HTTP ${res.status})`; await sleep(2000 * 2 ** i); continue; }
+    try { j = JSON.parse(text); } catch {
+      last = `unreadable response (HTTP ${res.status})`;
+      if (await again()) continue;
+      return { ok: false, error: last, attempts: i + 1 };
+    }
     if (j?.error) {
       last = j.error.errorcode === HIGH_LOAD ? "EA high-load error (1073807360)" : `${j.error.errorname || "error"} ${j.error.errorcode || ""}`.trim();
-      if (j.error.errorcode === HIGH_LOAD || j.error.errorname === "ERR_TIMEOUT") { await sleep(2000 * 2 ** i); continue; }
+      if ((j.error.errorcode === HIGH_LOAD || j.error.errorname === "ERR_TIMEOUT") && await again()) continue;
+      return { ok: false, error: last, attempts: i + 1 };
+    }
+    // a failed HTTP reply is never data, whatever its body says
+    if (!res.ok) {
+      last = `HTTP ${res.status}`;
+      if ((res.status === 429 || res.status >= 500) && await again()) continue;
       return { ok: false, error: last, attempts: i + 1 };
     }
     return { ok: true, data: j, attempts: i + 1 };

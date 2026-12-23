@@ -73,7 +73,7 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   <file>.json.gz. There is no local .env, so get the project URL from the
   Supabase connector. Scratch scripts with top-level await must be .mts.
 - EA's raw export fields are only in the private league-raw bucket
-  (worker-only; GitHub artifacts hold built files only). To learn a new EA
+  (worker-only; there are no GitHub artifacts, and the built files are in public storage). To learn a new EA
   field's name, have the worker log one sample row's keys in a sync, or mark
   the name unverified.
 - Past notes: docs/private/notes/INDEX.md, if present. Read the index, then

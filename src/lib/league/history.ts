@@ -187,7 +187,10 @@ export function appendEvents(h: LeagueHistory, events: TxEvent[]): LeagueHistory
   const idx = new Map<string, number>();
   merged.forEach((e, i) => { if (e.kind === "rating" || e.kind === "dev") idx.set(`${e.kind}:${e.p}:${weekKey(e.wk)}`, i); });
   const drop = new Set<number>();
+  const have = new Set(h.events.map((e) => e.id));
   for (const e of events) {
+    if (have.has(e.id)) continue; // already logged (the same pull, seen again)
+    have.add(e.id);
     if (e.kind === "rating" || e.kind === "dev") {
       const k = `${e.kind}:${e.p}:${weekKey(e.wk)}`;
       const i = idx.get(k);
@@ -202,6 +205,27 @@ export function appendEvents(h: LeagueHistory, events: TxEvent[]): LeagueHistory
     merged.push(e);
   }
   return { ...h, events: merged.filter((_, i) => !drop.has(i)) };
+}
+
+/**
+ * The worker saves the log before the league data. If the data then doesn't save, the next sync compares with the same
+ * old data and finds the same moves again, stamped with its own time (so their ids differ). Before those go in, this
+ * takes out the earlier copies: anything stamped later than the saved data (`savedAt`) that's among the new moves.
+ * Overall and dev changes are left alone: appendEvents keeps one per league week.
+ */
+export function dropRefound(h: LeagueHistory, savedAt: string | undefined, events: TxEvent[], renames: Rename[]): LeagueHistory {
+  const saved = Date.parse(savedAt || "");
+  if (!saved) return h;
+  const late = (at: string | null) => at != null && Date.parse(at) > saved;
+  const move = (e: TxEvent) => JSON.stringify([e.kind, e.p, e.from, e.to, e.move]);
+  const name = (r: Rename) => JSON.stringify([r.p, r.from, r.to]);
+  const found = new Set(events.filter((e) => e.kind !== "rating" && e.kind !== "dev").map(move));
+  const renamed = new Set(renames.map(name));
+  return {
+    ...h,
+    events: h.events.filter((e) => !(late(e.at) && found.has(move(e)))),
+    ...(h.renames ? { renames: h.renames.filter((r) => !(late(r.at) && renamed.has(name(r)))) } : {}),
+  };
 }
 
 /** Salary turned into bonus on the same deal: same length, years left and total, more bonus. */
