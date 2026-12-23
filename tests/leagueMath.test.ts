@@ -545,3 +545,21 @@ test("markets: forced and disconnected games change the book's cache key", () =>
   assert.equal(marketBook(d).markets.find((m) => m.key === "game-3")!.forced, undefined);
   assert.equal(marketBook(forced).markets.find((m) => m.key === "game-3")!.forced, true);
 });
+
+test("load: an old copy kept through a damaged or failed data-file read is marked unread, so nothing settles or pays on it", async () => {
+  const x = stored(FORCED, { slug: "outage-copy" });
+  const first = await reload(x, false);
+  assert.equal(first.overlaysUnread, undefined);
+  const now = Date.now;
+  const before = globalThis.fetch;
+  Date.now = () => now() + 61_000;
+  globalThis.fetch = (async () => new Response("{damaged", { status: 200, headers: { "last-modified": new Date(Date.now()).toUTCString() } })) as typeof fetch;
+  try {
+    const kept = (await logged(() => getLeagueData(x.slug))).result!;
+    assert.ok(kept, "pages still get the old copy");
+    assert.equal(kept.overlaysUnread, true);
+  } finally {
+    Date.now = now;
+    globalThis.fetch = before;
+  }
+});

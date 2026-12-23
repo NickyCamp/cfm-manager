@@ -176,7 +176,8 @@ export const getLeagueData = cache(async (slug: string): Promise<LeagueData | nu
     return data;
   } catch (e) {
     console.error("league data load failed", slug, e);
-    return hit?.data ?? null;
+    // an old copy through an outage: pages may show it, but nothing settles, grades or pays on it
+    return hit?.data ? { ...hit.data, overlaysUnread: true } : null;
   }
 });
 
