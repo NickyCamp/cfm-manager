@@ -22,10 +22,11 @@ delete process.env.DISCORD_BOT_TOKEN; // nothing here may look Discord's emojis 
 
 // ---------- fakes ----------
 
-type PullOptions = { at?: string; teams?: number; perTeam?: number; freeAgents?: number; empty?: number; released?: number[] };
+type PullOptions = { at?: string; teams?: number; perTeam?: number; freeAgents?: number; empty?: number; released?: number[]; vanished?: number[] };
 
-/** A raw pull: team ids 1..teams, player ids team * 100 + n, free agents from 9000. */
-function pull({ at = "2027-01-01T00:00:00.000Z", teams = 32, perTeam = 10, freeAgents = 40, empty, released = [] }: PullOptions = {}) {
+/** A raw pull: team ids 1..teams, player ids team * 100 + n, free agents from 9000. `released` players moved to free
+ *  agency; `vanished` ones are nowhere in the pull. */
+function pull({ at = "2027-01-01T00:00:00.000Z", teams = 32, perTeam = 10, freeAgents = 40, empty, released = [], vanished = [] }: PullOptions = {}) {
   const ids = Array.from({ length: teams }, (_, i) => i + 1);
   const player = (rosterId: number, teamId: number) => ({
     rosterId, teamId, isFreeAgent: teamId === 0, firstName: "Player", lastName: `N${rosterId}`, position: "WR", yearsPro: 3,
@@ -40,7 +41,7 @@ function pull({ at = "2027-01-01T00:00:00.000Z", teams = 32, perTeam = 10, freeA
   const free: unknown[] = [];
   for (const t of ids) {
     const roster = t === empty ? [] : Array.from({ length: perTeam }, (_, n) => player(t * 100 + n, t));
-    files[`rosters/${t}.json`] = { rosterInfoList: roster.filter((p) => !released.includes(p.rosterId)) };
+    files[`rosters/${t}.json`] = { rosterInfoList: roster.filter((p) => !released.includes(p.rosterId) && !vanished.includes(p.rosterId)) };
     free.push(...roster.filter((p) => released.includes(p.rosterId)).map((p) => player(p.rosterId, 0)));
   }
   files["rosters/freeagents.json"] = { rosterInfoList: [...free, ...Array.from({ length: freeAgents }, (_, n) => player(9000 + n, 0))] };
@@ -92,6 +93,8 @@ async function synced(o: PullOptions = {}) {
   return f;
 }
 const LATER = "2027-01-02T00:00:00.000Z", LATEST = "2027-01-03T00:00:00.000Z";
+/** The first `n` rostered player ids, taken evenly across the 32 teams. */
+const someRostered = (n: number) => Array.from({ length: n }, (_, i) => ((i % 32) + 1) * 100 + Math.floor(i / 32));
 
 async function withFetch<T>(fake: (url: string, init?: RequestInit) => Promise<Response>, run: () => Promise<T>): Promise<T> {
   const real = globalThis.fetch;
@@ -174,7 +177,7 @@ test("a failed past-season read leaves those files alone but still syncs", async
 for (const [name, first, next, reason] of [
   ["an empty roster", {}, { empty: 7 }, "1 of 32 team rosters are empty or missing"],
   ["a missing team", {}, { teams: 31 }, "31 teams, expected 32"],
-  ["15% fewer rostered players", {}, { released: Array.from({ length: 48 }, (_, i) => (Math.floor(i / 2) + 1) * 100 + (i % 2)) }, "272 rostered players, down from 320"],
+  ["15% of rostered players gone from the pull", {}, { vanished: someRostered(48) }, "48 of the last sync's 320 rostered players are missing from it"],
 ] as const) {
   test(`${name} is refused: nothing is uploaded`, async () => {
     const f = await synced(first);
@@ -186,13 +189,20 @@ for (const [name, first, next, reason] of [
   });
 }
 
-test("a first sync needs 32 teams; a small drop in players is fine", async () => {
+test("a first sync needs 32 teams; up to 10% of rostered players can be gone", async () => {
   const first = await save(fakeStorage(), pull({ teams: 31 }));
   assert.equal(first.built, null);
   assert.match(first.logs, /31 teams, expected 32/);
   const f = await synced();
-  const released = Array.from({ length: 32 }, (_, i) => (i + 1) * 100); // one a team: 10% exactly is still allowed
-  assert.ok((await save(f, pull({ at: LATER, released }))).built);
+  assert.ok((await save(f, pull({ at: LATER, vanished: someRostered(32) }))).built); // 10% exactly
+  const over = await save(await synced(), pull({ at: LATER, vanished: someRostered(33) }));
+  assert.equal(over.built, null);
+});
+
+test("a season-end wave of cuts and expired contracts doesn't stop a sync", async () => {
+  const f = await synced();
+  const r = await save(f, pull({ at: LATER, released: someRostered(64) })); // 20% of rostered players to free agency
+  assert.ok(r.built, r.logs);
 });
 
 test("a free-agent purge never stops a sync", async () => {
