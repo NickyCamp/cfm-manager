@@ -111,8 +111,8 @@ async function postDiscordUpdates(lg: League, prev: LeagueData | null, data: Lea
         if (data) file = { data, filename: v.filename, contentType: v.contentType };
         else log(`- Discord: the ${m.event} video is missing from storage (or couldn't be read); posted without it.`);
       }
-      const err = await post(clock, token, channel, m, file);
-      if (err) { log(`- Discord: ${err}`); return; }
+      const problem = await post(clock, token, channel, m, file);
+      if (problem) { log(`- Discord: ${problem}`); return; }
     }
     if (msgs.length) log(`- Posted ${msgs.length} update${msgs.length === 1 ? "" : "s"} to Discord.`);
   } catch (e) {
@@ -153,8 +153,8 @@ async function postTradeTransactions(lg: League, prev: LeagueData | null, data: 
     await loadDevEmojis();
     const msgs = tradeTransactionPosts(prev, data, st, lg.settings?.discord?.guildId, APP_URL, lg.slug);
     for (const m of msgs) {
-      const err = await post(clock, token, st.transactionsId, m);
-      if (err) { log(`- Discord #trade-transactions: ${err}`); return; }
+      const problem = await post(clock, token, st.transactionsId, m);
+      if (problem) { log(`- Discord #trade-transactions: ${problem}`); return; }
     }
     if (msgs.length) log(`- Posted ${msgs.length} trade${msgs.length === 1 ? "" : "s"} to #trade-transactions.`);
   } catch (e) {
@@ -172,8 +172,8 @@ async function postTradeBlock(lg: League, prev: LeagueData | null, data: LeagueD
     const { on, off } = maddenBlockChanges(prev, data, lg.settings?.tradeBlock);
     const msgs = maddenBlockPosts(data, lg.slug, on, off);
     for (const m of msgs) {
-      const err = await post(clock, token, st.blockId, m);
-      if (err) { log(`- Discord #trade-block: ${err}`); return; }
+      const problem = await post(clock, token, st.blockId, m);
+      if (problem) { log(`- Discord #trade-block: ${problem}`); return; }
     }
     if (msgs.length) log(`- #trade-block: ${on.length} on, ${off.length} off Madden's block (field ${data.blockKey}).`);
   } catch (e) {

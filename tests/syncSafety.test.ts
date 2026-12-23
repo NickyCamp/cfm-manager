@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import ts from "typescript";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { StorageClient } from "@supabase/storage-js";
 import { isMissing, readFile, readJsonGz, type WorkerStorage } from "../worker/files";
@@ -747,20 +748,53 @@ test("a forced run whose save fails shows the failure, not the forced note", asy
   assert.doesNotMatch(logs.join("\n"), /Forced save/);
 });
 
+/** The log and console calls in `src` that print a caught error as it came, however many lines each runs over. Printing it
+ *  through logError or stackFrames is fine, and so is ConnectFail's own message (built with logError). */
+function rawErrorLogs(src: string): string[] {
+  const file = ts.createSourceFile("w.ts", src, ts.ScriptTarget.Latest, true);
+  const unwrap = (n: ts.Node): ts.Node => (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n) ? unwrap(n.expression) : n);
+  const prints = (n: ts.Node, errors: Set<string>): boolean => {
+    if (ts.isIdentifier(n)) return errors.has(n.text);
+    // a callback's own parameter of the same name isn't the error
+    if (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) return prints(n.body, new Set([...errors].filter((x) => !n.parameters.some((p) => p.name.getText() === x))));
+    if (ts.isCallExpression(n) && /^(logError|stackFrames)$/.test(n.expression.getText())) return false;
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword) return false;
+    if (ts.isConditionalExpression(n) && / instanceof ConnectFail$/.test(n.condition.getText())) return prints(n.whenFalse, errors);
+    if (ts.isPropertyAccessExpression(n)) {
+      const of = unwrap(n.expression);
+      // e.name and e.code are words; the message, stack and EA's reply carry data
+      if (ts.isIdentifier(of)) return errors.has(of.text) && /^(message|stack|detail|cause)$/.test(n.name.text);
+      return prints(n.expression, errors);
+    }
+    if (ts.isPropertyAssignment(n)) return prints(n.initializer, errors);
+    return Boolean(ts.forEachChild(n, (c) => prints(c, errors) || undefined));
+  };
+  const found: string[] = [];
+  const walk = (n: ts.Node, errors: Set<string>) => {
+    let inner = errors;
+    if (ts.isCatchClause(n) && n.variableDeclaration) inner = new Set([...errors, n.variableDeclaration.name.getText()]);
+    if ((ts.isArrowFunction(n) || ts.isFunctionExpression(n)) && n.parameters.length && ts.isCallExpression(n.parent) && /\.catch$/.test(n.parent.expression.getText())) {
+      inner = new Set([...errors, n.parameters[0].name.getText()]);
+    }
+    if (ts.isCallExpression(n) && /^(log|console\.\w+|[\w.]+\.log)$/.test(n.expression.getText()) && n.arguments.some((a) => prints(a, inner))) found.push(n.getText());
+    ts.forEachChild(n, (c) => walk(c, inner));
+  };
+  walk(file, new Set(["e", "err"]));
+  return found;
+}
+
 test("the worker's public log never prints an error's own words", () => {
   for (const file of fs.readdirSync("worker").filter((f) => f.endsWith(".ts"))) {
     const src = fs.readFileSync(`worker/${file}`, "utf8");
     assert.doesNotMatch(src, /\(e(rr)? as Error\)\.message/, `worker/${file}: use logError (src/lib/ea/syncReport.ts)`);
-    for (const line of src.split("\n").filter((l) => /\b(log|console\.\w+)\(/.test(l))) {
-      assert.doesNotMatch(line, RAW_ERROR, `worker/${file}: use logError (src/lib/ea/syncReport.ts): ${line.trim()}`);
-    }
+    assert.deepEqual(rawErrorLogs(src), [], `worker/${file}: use logError (src/lib/ea/syncReport.ts)`);
   }
 });
 
-// an error put into a log line as it came. ConnectFail's own message is built with logError, so that one is fine.
-const RAW_ERROR = /\$\{e\}|(?<!instanceof ConnectFail \? )\be(rr)?\.message\b|String\(e(rr)?\)/;
-
 test("the public-log check sees an error printed as it came", () => {
-  for (const bad of ["log(`x ${e}`)", "console.log(e.message)", "console.error(String(e))"]) assert.match(bad, RAW_ERROR, bad);
-  for (const ok of ["log(`x ${logError(e)}`)", "console.log(e instanceof ConnectFail ? e.message : logError(e))", "log(`x ${up.error.message}`)"]) assert.doesNotMatch(ok, RAW_ERROR, ok);
+  for (const bad of ["log(`x ${e}`)", "log(`x ${err}`)", "console.error(e)", 'console.log("x", e)', "console.log(e.message)", "console.error(String(e))",
+    'log("x " + err)', "console.error({ cause: e })", "log(\n  `x`,\n  (err as Error).message,\n)", "deps.log(`a\n${\n  e\n}`)",
+    "try {} catch (oops) { log(`${oops}`); }", "p.catch((x) => console.error(x))"]) assert.equal(rawErrorLogs(bad).length, 1, bad);
+  for (const ok of ["log(`x ${logError(e)}`)", "console.error(stackFrames(e))", "console.log(e instanceof ConnectFail ? e.message : logError(e))",
+    "log(`x ${up.error.message}`)", "log(`x ${e.name}`)", "log(`x ${problem}`)", "throw new Error(e)", 'log(`${list.filter((e) => !e.p).length} left`)']) assert.deepEqual(rawErrorLogs(ok), [], ok);
 });

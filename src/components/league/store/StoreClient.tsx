@@ -160,10 +160,9 @@ export function Problems({ error, errors }: { error: string; errors: string[] })
 }
 
 function BuyDialog({ slug, item, balance, onClose, onStuckClose, onDone }: { slug: string; item: CatalogRow; balance: number | null; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
-  // an earlier try for this item that got no answer: this dialog sends the same id, so it can't charge a second time
-  const [kept] = useState(() => unansweredBuy(slug, item.key));
-  const [requestId] = useState(() => kept ?? newId());
-  const [unsure, setUnsure] = useState(Boolean(kept)); // it may or may not have gone through: closing reloads the page
+  const [requestId] = useState(newId); // sendBuy sends an earlier unanswered try's id instead, when there is one
+  // it may or may not have gone through (this dialog, an earlier one or the calculator): closing reloads the page
+  const [unsure, setUnsure] = useState(() => unansweredBuy(slug, item.key) !== undefined);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [stuck, setStuck] = useState(false); // an admin must look at this one, or it's already bought: it can't be sent again

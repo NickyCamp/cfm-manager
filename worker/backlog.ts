@@ -80,10 +80,10 @@ export async function postTransactionChannels(lg: TxLeague, prev: LeagueData | n
     for (const c of TX_CHANNELS) {
       const msgs = [...(backlog[c.key] || []), ...(byKey[c.key] || [])], channel = st.channels[c.key];
       if (!msgs.length || !channel) continue;
-      let err: string | null = null;
-      for (const m of msgs) if ((err = await deps.post(channel, m))) break;
-      if (err) {
-        log(`- Discord #${c.name}: ${err}`);
+      let problem: string | null = null;
+      for (const m of msgs) if ((problem = await deps.post(channel, m))) break;
+      if (problem) {
+        log(`- Discord #${c.name}: ${problem}`);
         if (backlog[c.key]?.length) short.push(`#${c.name}`);
       } else done.push(`#${c.name} ${msgs.length}`);
     }
