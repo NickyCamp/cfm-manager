@@ -292,7 +292,7 @@ test("two Mini uses on one player: applying only one in Madden confirms only one
   const was = athlete(80);
   const one = await stacked([mini(1, was), mini(2, was)], athlete(81));
   assert.deepEqual(states(one), ["confirmed", "waiting"]);
-  assert.match(String(one.uses()[1].verify_note), /ACC is 81, expected at least 82 \(was 80, \+1 from earlier redeemed items, \+1\)/);
+  assert.match(String(one.uses()[1].verify_note), /ACC is 81, expected at least 82 \(was 80, \+1 from earlier items, \+1\)/);
   // the next syncs still don't show it: the first one stays counted although it is settled
   for (const sync of ["2026-12-26T06:00:00.000Z", "2026-12-27T06:00:00.000Z"]) {
     one.tables.leagues[0].last_synced_at = sync;

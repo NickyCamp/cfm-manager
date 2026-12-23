@@ -139,6 +139,18 @@ async function claim(a: PayArgs): Promise<Claimed | PayResult> {
 /** Records a payout an admin made outside the site: paid, for what the season is worth now. */
 export const markByHand = (a: MarkArgs): Promise<PayResult> => markClaimed(a, columnsOf(a), { misses: a.user.misses });
 
+/** Records the difference a paid season is still short as sent outside the site. No Tickets are sent. One conditional update on the paid
+ *  row's amount, so it and a "Pay difference" can't both happen. */
+export async function markDifference(a: MarkArgs): Promise<PayResult> {
+  const r = a.records.find((x) => x.status === "paid" && x.amount > 0);
+  if (!r) return TAKEN;
+  const done = await a.db.update(a.leagueId, r.id, { status: "paid", amount: r.amount }, {
+    amount: r.amount + a.amount, misses: a.user.misses, aliases: aliasesOf(a.user, r.aliases), error: null, paid_at: a.now().toISOString(), paid_by: `${a.by} (difference by hand)`,
+  });
+  if (!done.ok) return done.taken ? TAKEN : { result: "error", text: "Couldn't save the payout record." };
+  return done.changed ? { result: "paid", text: `Marked the ${n0(a.amount)} difference as paid by hand. Nothing was sent.` } : TAKEN;
+}
+
 export async function sendPayout(a: PayArgs): Promise<PayResult> {
   const got = await claim(a);
   if ("result" in got) return got;

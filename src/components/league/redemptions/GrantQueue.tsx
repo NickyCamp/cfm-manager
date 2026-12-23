@@ -2,6 +2,7 @@
 // latest handled ones, each applied one with where its check against Madden stands (redemptions/cron.ts). Rendered on the server; only the
 // buttons run in the browser.
 import { QueueButtons } from "@/components/league/store/QueueButtons";
+import { ResolveButton } from "@/components/league/store/ResolveButton";
 import type { AdminQueue } from "@/lib/redemptions/site";
 import type { QueueView } from "@/lib/store/queueText";
 import { verifyLine } from "@/lib/store/verify";
@@ -43,7 +44,10 @@ export function GrantQueue({ slug, queue }: { slug: string; queue: AdminQueue })
                 <tr key={u.requestId}>
                   <td><Who u={u} /><div className="muted small">{u.at ? when(u.at) : ""}</div></td>
                   <td><Details u={u} /></td>
-                  <td>{u.verifyNote ?? "Not seen in the synced ratings."}<div className="muted small">by {u.by ?? "?"} · <code>{u.requestId}</code></div></td>
+                  <td>
+                    {u.verifyNote ?? "Not seen in the synced ratings."}<div className="muted small">by {u.by ?? "?"} · <code>{u.requestId}</code></div>
+                    {u.needsReview && <ResolveButton slug={slug} kind="use" requestId={u.requestId} grant />}
+                  </td>
                 </tr>
               ))}
             </tbody>

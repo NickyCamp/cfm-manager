@@ -25,7 +25,7 @@ import { DEFAULT_REDEMPTION_CATALOG, grantChoices, grantDescription, type GrantC
 import { inventoryOrDefault } from "./inventoryDb";
 import type { RedeemedUse } from "./limitUses";
 import { afterEventChanged, afterEventDeleted, afterGrantApplied, afterGrantCancelled, afterGrantUse, afterPick, afterPickCancelled } from "./hooks";
-import { cancelGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type GrantQueueDeps } from "./queue";
+import { cancelGrantUse, resolveGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type GrantQueueDeps } from "./queue";
 import type { EventPosts, RedemptionEvent } from "./types";
 import { GRANT_PREFIX, useGrant, type GrantUseDb, type UseGrantInput } from "./use";
 
@@ -195,7 +195,7 @@ export const NO_TEAM_TEXT = "You don't run a team in this league, so there's no 
 
 export type UseForm = Pick<UseGrantInput, "eventId" | "optionItemId" | "requestId" | "players" | "choice" | "note" | "units" | "expectItemKey">;
 /** The member's own team and its players, never anyone else's. */
-export type MemberTeam = { team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[] };
+export type MemberTeam = { team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[]; /** When the data the players come from was pulled. */ syncedAt?: string | null };
 
 /** Uses a redeemed item for a member the caller has checked, on players of `team` (their own), under their store lock. */
 export function grantUseFor(who: { leagueId: string; discordId: string }, slug: string, form: UseForm, team: MemberTeam, deps: ActionDeps = realActionDeps): Promise<ActionReply> {
@@ -204,7 +204,7 @@ export function grantUseFor(who: { leagueId: string; discordId: string }, slug: 
     const [league, starts, catalog] = await Promise.all([deps.leagueData(slug), deps.seasonStarts(who.leagueId), deps.catalog?.(who.leagueId)]);
     const r = await useGrant(deps.useDb(who.leagueId), () => deps.now(), {
       ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, starts, catalog,
-      syncedAt: league?.pulledAt ?? null,
+      syncedAt: team.syncedAt ?? league?.pulledAt ?? null,
       // the players' ratings as the last sync has them, for the check against Madden
       before: league ? snapshotOf(league.players, form.players.map((p) => String(p.id)), "use") : null,
     });
@@ -261,7 +261,7 @@ export type GrantQueueSiteDeps = {
   discordId(userId: string): Promise<string | null>;
   db(leagueId: string): GrantQueueDb;
   /** After the answer: the hook for what was done. */
-  done(what: "applied" | "cancelled", e: { leagueId: string; messageId: string }): void;
+  done(what: "applied" | "cancelled" | "resolved", e: { leagueId: string; messageId: string }): void;
 };
 const realQueueDeps: GrantQueueSiteDeps = {
   leagueId: realMemberDeps.leagueId,
@@ -269,10 +269,12 @@ const realQueueDeps: GrantQueueSiteDeps = {
   isAdmin: isCommissioner,
   discordId: realMemberDeps.discordId,
   db: (leagueId) => grantQueueDb(leagueId),
-  done: (what, e) => afterResponse(() => (what === "applied" ? afterGrantApplied(e) : afterGrantCancelled(e))),
+  // a resolved use's posts are redrawn as an applied one's are
+  done: (what, e) => afterResponse(() => (what === "cancelled" ? afterGrantCancelled(e) : afterGrantApplied(e))),
 };
 
-/** POST .../redemptions/queue  { action: "apply" | "cancel", requestId, reason? }: the commissioner handles a waiting use. The league is
+/** POST .../redemptions/queue  { action: "apply" | "cancel" | "resolve", requestId, reason?, note? }: the commissioner handles a waiting use,
+ *  or marks a flagged one resolved. The league is
  *  the URL's, never the body's, and the use is looked for in that league only. */
 export function siteGrantQueue(slug: string, input: Record<string, unknown>, deps: GrantQueueSiteDeps = realQueueDeps): Promise<ActionReply> {
   return answer(async () => {
@@ -281,9 +283,15 @@ export function siteGrantQueue(slug: string, input: Record<string, unknown>, dep
     const leagueId = await deps.leagueId(slug);
     if (!leagueId || !(await deps.isAdmin(leagueId, userId).catch(() => false))) return refuse(403, "Only the league's commissioner can do that.");
     const action = input.action, requestId = input.requestId;
-    if ((action !== "apply" && action !== "cancel") || !isRequestId(requestId)) return refuse(400, "That request wasn't understood.");
+    if ((action !== "apply" && action !== "cancel" && action !== "resolve") || !isRequestId(requestId)) return refuse(400, "That request wasn't understood.");
     const by = (await deps.discordId(userId)) ?? userId;
     const work: GrantQueueDeps = { db: deps.db(leagueId), now: () => new Date(), log: (m) => console.error(m) };
+    if (action === "resolve") {
+      const done = await resolveGrantUse(work, { requestId, by, note: input.note });
+      if (!done.ok) return { status: queueStatus(done.code), body: { ok: false, code: done.code, error: done.error } };
+      deps.done("resolved", { leagueId, messageId: `${GRANT_PREFIX}${requestId}` });
+      return { status: 200, body: { ok: true, outcome: "resolved" } };
+    }
     const r = action === "apply" ? await applyUse(grantApplyDeps(work), { requestId, by }) : await cancelGrantUse(work, { requestId, by, reason: input.reason });
     if (!r.ok) return { status: queueStatus(r.code), body: { ok: false, code: r.code, error: r.error } };
     deps.done(r.outcome, { leagueId, messageId: `${GRANT_PREFIX}${requestId}` });
@@ -300,7 +308,7 @@ export type UseData = {
   roster: PlayerInfo[];
   /** Waiting uses, store and redeemed. */
   pending: PendingUse[];
-  /** Redeemed dev steps applied since the league's last sync (grantCheck.ts). */
+  /** Uses applied since the league's last sync, store and redeemed (grantCheck.ts). */
   applied: PendingUse[];
   /** The member's redeemed uses: what the redemption limits count. */
   uses: RedeemedUse[];
@@ -321,9 +329,8 @@ async function loadUseData(slug: string, leagueId: string, discordId: string, st
   const db = grantUseDb(leagueId);
   const wantsRatings = events.some((e) => e.mine?.held.some((h) => h.left > 0 && !h.expired && pointsEffect(catalog, h.grantKey) != null));
   const league = await getLeagueData(slug).catch(() => null);
-  const [mine, pending, applied, uses] = await Promise.all([
-    ownRoster(slug, wantsRatings), db.pending(discordId), db.appliedDevSteps(discordId, league?.pulledAt ?? null), db.limitUses(discordId),
-  ]);
+  const [mine, pending, uses] = await Promise.all([ownRoster(slug, wantsRatings), db.pending(discordId), db.limitUses(discordId)]);
+  const applied = await db.applied(discordId, league?.pulledAt ?? null);
   return { team: mine.team ? { abbr: mine.team.abbr, name: mine.team.name } : null, roster: mine.players, pending, applied, uses, starts, now: new Date().toISOString(), catalog };
 }
 

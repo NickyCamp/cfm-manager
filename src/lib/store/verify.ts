@@ -15,10 +15,12 @@
 //    at 99), and the weight +10 per Bulk when the data had a weight both times.
 //  - Anything else (customization, amnesty): it can't be seen in the synced data, so it isn't checked ("can't be checked automatically").
 //  - A player who is gone or isn't in the synced data: "can't check".
-//  - Redeemed items stack: a use must show on top of the member's earlier redeemed uses on the same player that are still waiting or applied (two
-//    Mini Steroids on ACC 80: the second expects 82), so applying one of two doesn't confirm both. Each target starts from the use's own "before" or
-//    the earlier uses' running total, whichever is higher: a rise "before" already holds isn't counted twice. An earlier use already flagged "not
-//    matched", or one that can't be checked, isn't counted: it would flag every later use too. Store uses stack only their OTA points.
+//  - Uses stack, in the order they were made: a use must show on top of the member's earlier uses on the same player, store and redeemed (two
+//    Mini Steroids on ACC 80: the second expects 82), so one synced rise confirms only the uses it covers. Applied earlier uses count, and, for a
+//    redeemed use, earlier redeemed ones still waiting. Each target starts from the use's own "before" or the earlier uses' running total,
+//    whichever is higher: a rise "before" already holds isn't counted twice. An earlier use already flagged "not matched", or one that can't be
+//    checked, isn't counted: it would flag every later use too. When earlier uses alone have taken everything the use raises to the cap (or
+//    given its dev step), nothing shows it: not matched.
 // Only syncs that finished AFTER the use was applied count; it is checked at most MAX_CHECKS times, or for MAX_DAYS days, then flagged.
 import { RATING_KEYS } from "@/lib/league/ratings";
 import type { Player } from "@/lib/league/types";
@@ -101,10 +103,10 @@ function weightRise(itemKey: string, details: UseDetails, catalog: Catalog): num
   return choice?.checkWeight ? choice.weight ?? 0 : 0;
 }
 
-/** An earlier redeemed use as stacking reads it. `cap`: the rating cap if it is an OTA. */
+/** An earlier use as stacking reads it. `cap`: the rating cap if it is an OTA. */
 export type EarlierUse = { itemKey: string; details: UseDetails; before: Snapshot | null; cap: number };
 
-/** The redeemed uses a later one stacks on: made before it, and waiting or applied (not cancelled). Left out: one flagged "not matched" (an
+/** The uses a later one stacks on, out of `others`: made before it, and waiting or applied (not cancelled). Left out: one flagged "not matched" (an
  *  admin has it) or that can't be checked, and one already seen in Madden by a sync that finished before the later one was made (the later one's
  *  "before" holds it). */
 export function earlierRedeemed<T extends { messageId: string; usedAt: string; status: string; verifyState: VerifyState | null; verifySyncAt: string | null }>(use: { messageId: string; usedAt: string }, others: readonly T[]): T[] {
@@ -131,9 +133,22 @@ function standing(earlier: readonly EarlierUse[], playerId: string, own: number,
   return Math.max(own, total);
 }
 
+/** The dev trait the earlier uses on a player have taken him to; -1: none of them was a dev upgrade. `own`: the later use's "before". */
+function devStanding(earlier: readonly EarlierUse[], playerId: string, own: number, catalog: Catalog): number {
+  let at = -1;
+  for (const e of earlier) {
+    const rule = effectOfUse(e.itemKey, e.details, catalog);
+    if (rule?.kind !== "dev" || !e.details.players?.some((x) => x.id === playerId)) continue;
+    // one starting trait has one result; several go a step up from where he stood
+    const to = rule.from.length === 1 ? DEV_STEPS.indexOf(rule.from[0]) + 1 : Math.min(Math.max(at, e.before?.players[playerId]?.dev ?? own) + 1, TOP_DEV);
+    at = Math.max(at, to);
+  }
+  return at;
+}
+
 /**
  * Compares what the use should have done with the players now. `before`: the snapshot (null: none). `cap`: the OTA rating cap of the season the use was
- * made in (99 for a redeemed item used with no season calendar). `earlier`: redeemed items only, the uses it stacks on (earlierRedeemed). `now`: each player of the use by id as the latest sync has him, or null when he is gone or missing.
+ * made in (99 for a redeemed item used with no season calendar). `earlier`: the uses it stacks on (earlierRedeemed). `now`: each player of the use by id as the latest sync has him, or null when he is gone or missing.
  */
 export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot | null, cap: number, now: Record<string, PlayerSnap | null>, earlier: readonly EarlierUse[] = [], catalog: Catalog = DEFAULT_CATALOG): Verdict {
   if (!isCheckable(itemKey, catalog, details)) return { state: "cant_check", why: "This item can't be checked automatically (it isn't in the synced data)." };
@@ -156,7 +171,11 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
       // one starting trait: the upgrade's own target; several: one step up from where he was
       const to = rule.from.length === 1 ? DEV_STEPS.indexOf(rule.from[0]) + 1 : devTarget(rule, was.dev) ?? TOP_DEV;
       if (was.dev >= to) { noBefore.push(`${name}: was already ${DEV_NAMES[was.dev] ?? "at that trait"} before, so a rise can't be told`); continue; }
-      if (after.dev < to || after.dev <= was.dev) missed.push(`${name}: dev trait isn't up yet (${DEV_NAMES[after.dev] ?? "?"}, expected ${DEV_NAMES[to] ?? "higher"})`);
+      // the trait the earlier uses have taken him to: this one has to show on top of it
+      const held = devStanding(earlier, p.id, was.dev, catalog);
+      if (held >= (rule.from.length === 1 ? to : TOP_DEV)) { missed.push(`${name}: an earlier upgrade already accounts for ${DEV_NAMES[held] ?? "that trait"}, so nothing shows this one`); continue; }
+      const want = rule.from.length === 1 ? to : Math.max(to, held + 1);
+      if (after.dev < want || after.dev <= was.dev) missed.push(`${name}: dev trait isn't up yet (${DEV_NAMES[after.dev] ?? "?"}, expected ${DEV_NAMES[want] ?? "higher"})`);
       continue;
     }
     // what each rating should have risen by
@@ -164,6 +183,10 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
     // a boost can be weight alone, so that is looked at before giving up (a weight is only compared when both readings have one)
     const lbs = weightRise(itemKey, details, catalog);
     if (!codes.length && !(lbs > 0 && was?.wt && after.wt)) { noBefore.push(`${name}: ${lbs > 0 ? "no weight to compare" : "nothing to compare"}`); continue; }
+    // the ratings the earlier uses alone have taken to the cap: nothing of this use can show in them
+    const full: string[] = [];
+    let open = 0;
+    const missedBefore = missed.length;
     for (const [code, pts] of codes) {
       // an OTA's own "from" first (the rating when it was used, plus the points of earlier waiting OTAs on the player: stacked uses each get their own
       // target); the snapshot when there is none (steroids and Bulking Diet have no "from")
@@ -174,16 +197,21 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
         from: e.details.from?.[p.id]?.[code] ?? e.before?.players[p.id]?.r[code],
         cap: ceilingOf(effectOfUse(e.itemKey, e.details, catalog), e.cap),
       }));
-      const target = Math.min(floor + pts, ceilingOf(effect, cap));
+      const ceiling = ceilingOf(effect, cap);
+      if (b < ceiling && floor >= ceiling) full.push(`${code} to ${ceiling}`);
+      else open++;
+      const target = Math.min(floor + pts, ceiling);
       const a = after.r[code];
       if (typeof a !== "number") { noBefore.push(`${name}: ${code} isn't in the synced data`); continue; }
-      if (a < target) missed.push(`${name}: ${code} is ${a}, expected at least ${target} (was ${b}, ${floor > b ? `+${floor - b} from earlier redeemed items, ` : ""}+${pts})`);
+      if (a < target) missed.push(`${name}: ${code} is ${a}, expected at least ${target} (was ${b}, ${floor > b ? `+${floor - b} from earlier items, ` : ""}+${pts})`);
     }
     // a Special Bulk's weight is checked (a store Bulking Diet's isn't), and only when both readings have one
     if (lbs > 0 && was?.wt && after.wt) {
+      open++;
       const floor = standing(earlier, p.id, was.wt, (e) => ({ rise: weightRise(e.itemKey, e.details, catalog), from: e.before?.players[p.id]?.wt, cap: Infinity }));
-      if (after.wt < floor + lbs) missed.push(`${name}: weight is ${after.wt} lbs, expected at least ${floor + lbs} (was ${was.wt}, ${floor > was.wt ? `+${floor - was.wt} from earlier redeemed items, ` : ""}+${lbs})`);
+      if (after.wt < floor + lbs) missed.push(`${name}: weight is ${after.wt} lbs, expected at least ${floor + lbs} (was ${was.wt}, ${floor > was.wt ? `+${floor - was.wt} from earlier items, ` : ""}+${lbs})`);
     }
+    if (full.length && !open && missed.length === missedBefore) missed.push(`${name}: earlier uses already account for ${full.join(", ")} (the cap), so nothing shows this one`);
   }
   if (missed.length) return { state: "not_matched", why: missed };
   if (noBefore.length) return { state: "cant_check", why: noBefore.join("; ") };

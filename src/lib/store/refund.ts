@@ -14,6 +14,8 @@ import type { StoredUse } from "./report";
 
 /** What an admin's "Not refunded" leaves in a purchase's review note: the refund never happened, so the purchase is refundable again. */
 export const REFUND_NOT_DONE = "refund not completed";
+/** What an admin's "remove it" leaves in a purchase's review note (resolve.ts): it never happened, so nothing counts it, refunds included. */
+export const PURCHASE_REMOVED = "purchase removed";
 /** A purchase with any other review note was flagged at some point (a charge or item that wasn't confirmed, then resolved by an admin): it is the admin's to refund by hand. */
 export const wasFlagged = (note: string | null): boolean => note != null && !note.startsWith(REFUND_NOT_DONE);
 
@@ -45,7 +47,8 @@ const newest = (a: SitePurchase, b: SitePurchase) => Date.parse(b.boughtAt) - Da
 
 /**
  * How many `itemKey` can be refunded, and which purchase the next refund takes.
- * - purchases that count: the new store's, confirmed (a flagged one is never counted), including ones already refunded or being refunded;
+ * - purchases that count: the new store's, confirmed (a flagged one is never counted), including ones already refunded or being refunded, but
+ *   not one an admin removed (it never happened);
  * - gone: those refunded or claimed by a refund (an unfinished refund counts as gone: it may have taken the item);
  * - used: every use of the item at or after the first counted purchase (an old item may have been the one used, but new ones count first);
  * - held: what the member holds now of the item, not counting the old "Extra OTA" rows.
@@ -55,7 +58,7 @@ export function refundableOf(itemKey: string, held: HeldRow[], purchases: SitePu
   if (heldNow < 1) return { count: 0, purchase: null, why: "You don't hold one." };
   // a purchase waiting for review counts only once it is part of a refund (its flag then belongs to the refund); one that was ever flagged and
   // resolved (a charge that wasn't confirmed, say) is treated like an old-store item: the admin refunds it by hand, and it is not counted at all
-  const counted = purchases.filter((p) => p.itemKey === itemKey && (p.refundState != null || (!p.needsReview && !wasFlagged(p.reviewNote))));
+  const counted = purchases.filter((p) => p.itemKey === itemKey && !p.reviewNote?.startsWith(PURCHASE_REMOVED) && (p.refundState != null || (!p.needsReview && !wasFlagged(p.reviewNote))));
   if (!counted.length) return { count: 0, purchase: null, why: "None of the ones you hold were bought in the new store (the site, the archetype calculator or /store buy)." };
   const first = Math.min(...counted.map((p) => Date.parse(p.boughtAt)));
   const bought = sum(counted), gone = sum(counted.filter((p) => p.refundState != null));

@@ -130,10 +130,17 @@ export type ReviewRow = {
 };
 export type StorePage = { state: "off" | "signin" | "notMember" | "nolink" } | { state: "ready"; view: StoreView; /** For league admins only. null: the lists couldn't be read. */ review?: ReviewRow[] | null };
 
-/** Rows marked needs_review, newest first (at most 100 of each kind). A read-only list until the admin queue exists. */
-export async function loadReview(setup: Setup, viewerDiscordId: string | null): Promise<ReviewRow[] | null> {
-  const db = supabaseAdmin();
-  const catalog = await catalogOrDefault(setup.lg.id);
+/** Rows marked needs_review, newest first (at most 100 of each kind). A read-only list until the admin queue exists. null: it couldn't be
+ *  read (logged). */
+export async function loadReview(setup: Setup, viewerDiscordId: string | null, client: typeof supabaseAdmin = supabaseAdmin): Promise<ReviewRow[] | null> {
+  try { return await readReview(setup, viewerDiscordId, client); } catch (e) {
+    console.error(`store: couldn't read the requests that need an admin: ${(e as Error).message}`);
+    return null;
+  }
+}
+async function readReview(setup: Setup, viewerDiscordId: string | null, client: typeof supabaseAdmin): Promise<ReviewRow[]> {
+  const db = client();
+  const catalog = await catalogOrDefault(setup.lg.id, client);
   const names = (setup.lg.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
   const purchases = (cols: string) => db.from("store_purchases").select(cols).eq("league_id", setup.lg.id).eq("needs_review", true).order("bought_at", { ascending: false }).limit(100);
   const [p0, u] = await Promise.all([
@@ -142,7 +149,8 @@ export async function loadReview(setup: Setup, viewerDiscordId: string | null): 
   ]);
   // before migration 0020 there are no refund columns (and no refunds)
   const p = p0.error && isMissingColumn(p0.error) ? await purchases("message_id, discord_user_id, item_key, raw_name, bought_at, review_note") : p0;
-  if (p.error || u.error) return null;
+  const failed = p.error ?? u.error;
+  if (failed) throw new Error(failed.message || failed.code);
   const label = (key: string, raw: string) => itemLabel(catalog, key, raw);
   const who = (id: string) => names[id] || id;
   const request = (messageId: string) => messageId.replace(/^site:/, "");
@@ -174,11 +182,11 @@ function rosterOf(d: LeagueData, teamId: number, withRatings: boolean): PlayerIn
   return d.players.filter((p) => p.team === teamId && !p.gone).map((p) => playerInfo(p, withRatings)).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** The members' own team's players (never anyone else's). */
-export async function ownRoster(slug: string, withRatings: boolean): Promise<{ team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[] }> {
+/** The members' own team's players (never anyone else's). `syncedAt`: when the data they come from was pulled. */
+export async function ownRoster(slug: string, withRatings: boolean): Promise<{ team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[]; syncedAt?: string }> {
   const [team, d] = await Promise.all([getMyTeam(slug).catch(() => null), getLeagueData(slug).catch(() => null)]);
   if (!team || !d) return { team: null, players: [] };
-  return { team, players: rosterOf(d, team.id, withRatings) };
+  return { team, players: rosterOf(d, team.id, withRatings), syncedAt: d.pulledAt };
 }
 
 /** What the store knows about one member right now: Tickets, items, waiting uses and what is switched on. */
@@ -187,6 +195,7 @@ type MemberState = {
   /** UnbelievaBoat's store items; null when they couldn't be read. */
   items: UbItem[] | null;
   invOk: boolean;
+  /** Uses waiting for an admin, and applied ones the league data doesn't show yet. */
   pending: PendingUse[];
   purchases: StoredPurchase[];
   usesList: StoredUse[];
@@ -210,9 +219,12 @@ type MemberState = {
 
 async function readMember(setup: Setup, discordId: string): Promise<MemberState> {
   const ub = makeUbPort(setup.cfg), db = siteDb(setup.lg.id), now = new Date();
+  const synced = getLeagueData(setup.lg.slug).then((d) => d?.pulledAt ?? null, () => null);
   const [bal, inv, items, buys, uses, pend, usesCol, locksCol, stuck, sp, loaded] = await Promise.all([
     settle(ub.balance(discordId)), settle(ub.inventory(discordId)), settle(ub.storeItems()),
-    settle(db.purchases(discordId)), settle(db.uses(discordId)), settle(db.pending(discordId)), siteUsesReady(), siteLocksReady(),
+    settle(db.purchases(discordId)), settle(db.uses(discordId)),
+    // the applied ones after the waiting ones (StoreDb.applied)
+    settle(db.pending(discordId).then(async (waiting) => [...(await db.applied(discordId, await synced)), ...waiting])), siteUsesReady(), siteLocksReady(),
     settle(db.blocked(discordId)), // not readable: not shown as blocked here; buying and using refuse on their own when it can't be read
     // the new store's own purchases, only once migration 0020 is run (before it, no Refund button and no extra query)
     siteRefundsReady().then((on) => (on ? settle(db.sitePurchases(discordId)) : null), () => null),
@@ -516,7 +528,7 @@ function parseUse(input: Record<string, unknown>): { error: string } | { ubItemI
 }
 
 /** Uses one held item for the actor on players of `roster` (their own team's, never anyone else's), then announces it. The site's POST .../store/use and /store use both come here. */
-async function consumeFor(a: Actor, input: Record<string, unknown>, roster: { team: { abbr: string } | null; players: PlayerInfo[] }): Promise<ActionReply> {
+async function consumeFor(a: Actor, input: Record<string, unknown>, roster: { team: { abbr: string } | null; players: PlayerInfo[]; syncedAt?: string }): Promise<ActionReply> {
   const parsed = parseUse(input);
   if ("error" in parsed) return { status: 400, body: { ok: false, error: parsed.error } };
   if (!roster.team) return { status: 403, body: { ok: false, error: "You don't run a team in this league, so there's no one to use an item on." } };
@@ -527,7 +539,7 @@ async function consumeFor(a: Actor, input: Record<string, unknown>, roster: { te
   const r: UseDone | Fail = await consumeItem(depsFor(a.setup, catalog), {
     discordId: a.discordId, ubItemId: parsed.ubItemId, requestId: parsed.requestId, players: parsed.players, choice: parsed.choice, note: parsed.note,
     roster: new Map(roster.players.map((p) => [p.id, p] as const)),
-    team: roster.team.abbr, before,
+    team: roster.team.abbr, before, syncedAt: roster.syncedAt ?? league?.pulledAt ?? null,
   });
   if (!r.ok) return failReply(r);
   const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey: r.key, team: roster.team.abbr, details: r.details, at: new Date().toISOString(), ...(catalog ? { catalog } : {}) };
@@ -581,7 +593,7 @@ export async function siteUse(slug: string, input: Record<string, unknown>): Pro
 export const LINK_HELP = "Link your Discord to your CFM Manager account first: run /connect and open the link it gives you while signed in to the site.";
 
 /** A member asking from Discord. `players`: their own team's (empty without a team). */
-export type DiscordWho = { setup: Setup; userId: string; discordId: string; team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[] };
+export type DiscordWho = { setup: Setup; userId: string; discordId: string; team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[]; /** When the data the players come from was pulled. */ syncedAt?: string };
 export type DiscordWhoReply = { ok: true; who: DiscordWho } | { ok: false; state: "off" | "unread" | "nolink" | "notMember" | "noteam"; error: string };
 
 /**
@@ -599,17 +611,17 @@ export async function whoIsDiscord(slug: string, discordId: string, o: { team?: 
   if (!o.team) return { ok: true, who: { setup, userId, discordId, team: null, players: [] } };
   const mine = await rosterOfUser(slug, setup.lg.id, userId, Boolean(o.ratings));
   if (!mine.team) return { ok: false, state: "noteam", error: NO_TEAM_FOR_DISCORD };
-  return { ok: true, who: { setup, userId, discordId, team: mine.team, players: mine.players } };
+  return { ok: true, who: { setup, userId, discordId, team: mine.team, players: mine.players, syncedAt: mine.syncedAt } };
 }
 
 export const NO_TEAM_FOR_DISCORD = "I can't tell which team is yours: connect your EA account on the site (or ask an admin to set your team), then try again.";
 
 /** The team a site user runs in this league and its players (ownRoster for someone who isn't the signed-in visitor: /store, /redeem). */
-export async function rosterOfUser(slug: string, leagueId: string, userId: string, withRatings: boolean): Promise<{ team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[] }> {
+export async function rosterOfUser(slug: string, leagueId: string, userId: string, withRatings: boolean): Promise<{ team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[]; syncedAt?: string }> {
   const [abbrs, d] = await Promise.all([teamsOfUser(leagueId, userId).catch(() => [] as string[]), getLeagueData(slug).catch(() => null)]);
   const t = d ? abbrs.map((a) => d.teams.find((x) => x.abbr.toLowerCase() === a.toLowerCase())).find(Boolean) : undefined;
   if (!d || !t) return { team: null, players: [] };
-  return { team: { id: t.id, abbr: t.abbr, name: t.name }, players: rosterOf(d, t.id, withRatings) };
+  return { team: { id: t.id, abbr: t.abbr, name: t.name }, players: rosterOf(d, t.id, withRatings), syncedAt: d.pulledAt };
 }
 
 /** What /store inventory and /store buy show. */
@@ -737,7 +749,7 @@ export async function discordUse(who: DiscordWho, u: DiscordUse): Promise<Action
     if (held.siteFailed && isSiteKey(u.itemKey)) return { status: 503, body: { ok: false, code: "unavailable", error: SITE_ITEMS_UNREAD } };
     return { status: 409, body: { ok: false, code: "not_held", error: "You don't hold that item." } };
   }
-  return consumeFor(who, { ubItemId: row.itemId, requestId: u.requestId, players: playersOf(u), choice: u.choice, note: u.note }, { team: who.team, players: who.players });
+  return consumeFor(who, { ubItemId: row.itemId, requestId: u.requestId, players: playersOf(u), choice: u.choice, note: u.note }, { team: who.team, players: who.players, syncedAt: who.syncedAt });
 }
 
 /** POST .../store/resolve  { kind, requestId, note? }: a league admin clears a request marked for review (resolve.ts). */
@@ -757,10 +769,9 @@ export async function siteResolve(slug: string, input: Record<string, unknown>):
     const messageId = `site:${input.requestId}`;
     afterResponse(async () => { const { refreshQueueMessage } = await import("@/lib/discord/storeQueue"); await refreshQueueMessage(setup.lg.id, messageId); });
   }
-  // a cancel that wasn't confirmed and was settled by hand: the use no longer counts, so its season's chart is drawn again (as queueSite.ts does for a cancel)
-  if (r.status === 200 && r.body.cancelled === true && typeof r.body.usedAt === "string") {
-    const usedAt = r.body.usedAt;
-    afterResponse(async () => { const { markStoreDirty } = await import("@/lib/discord/storeTracker"); await markStoreDirty(setup.lg.id, usedAt); });
-  }
+  // a cancel that wasn't confirmed and was settled by hand, or a removed purchase: it no longer counts, so its season's chart is drawn again
+  // (as queueSite.ts does for a cancel)
+  const gone = r.status !== 200 ? undefined : r.body.cancelled === true ? r.body.usedAt : r.body.removed === true ? r.body.boughtAt : undefined;
+  if (typeof gone === "string") afterResponse(async () => { const { markStoreDirty } = await import("@/lib/discord/storeTracker"); await markStoreDirty(setup.lg.id, gone); });
   return r;
 }

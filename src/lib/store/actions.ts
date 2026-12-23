@@ -59,6 +59,10 @@ export type StoreDb = {
   uses(discordId: string): Promise<StoredUse[]>;
   /** The member's site uses still waiting for an admin, redeemed items' included. */
   pending(discordId: string): Promise<PendingUse[]>;
+  /** The member's uses, store and redeemed, that an admin applied after the league data was pulled (`syncedAt`) and that aren't confirmed in
+   *  Madden: the data doesn't show them yet. `syncedAt` unknown: the ones still being checked. Read after `pending`, so a use applied
+   *  between the two reads is counted twice rather than missed. */
+  applied(discordId: string, syncedAt: string | null): Promise<PendingUse[]>;
   /** "duplicate": a row with that message id exists already. */
   addPurchase(row: PurchaseRow): Promise<"ok" | "duplicate">;
   addUse(row: UseRow): Promise<"ok" | "duplicate">;
@@ -337,7 +341,7 @@ async function buySite(deps: Deps, catalog: Catalog, item: CatalogItem, discordI
 
 /**
  * The checks of a use that need no write: the item's rules on the member's own players (the roster as it will be once the waiting
- * uses are applied in Madden) and the season's limits. consumeItem runs it before anything is recorded; /store use runs it again
+ * uses are applied in Madden, `pending` holding the applied ones the data doesn't show yet too) and the season's limits. consumeItem runs it before anything is recorded; /store use runs it again
  * (read-only) before it shows Confirm, so an ineligible use is refused up front.
  */
 export function checkUseRequest(starts: string[], now: Date, key: string, season: number, uses: StoredUse[], pending: PendingUse[], roster: Map<number, PlayerInfo>, req: UseRequest, catalog: Catalog = DEFAULT_CATALOG): { ok: true; details: UseDetails } | Fail {
@@ -360,6 +364,8 @@ export type UseInput = UseRequest & {
   team?: string;
   /** The players' ratings just before, from the synced league data (verify.ts): kept with the use to check it against Madden after it is applied. */
   before?: Snapshot | null;
+  /** When the league data the roster comes from was pulled. */
+  syncedAt?: string | null;
 };
 
 /** Uses one held item on players of the member's own team. */
@@ -383,8 +389,9 @@ export async function consumeItem(deps0: Deps, req: UseInput): Promise<UseDone |
       if (season < 1) return fail("limit", "No season has started yet, so nothing can be used.");
       if (!kindOfUse(row.key, catalog)) return fail("invalid", `${itemLabel(catalog, row.key, row.name)} can't be used from the site.`);
       const [uses, pending] = await Promise.all([db.uses(req.discordId), db.pending(req.discordId)]);
+      const applied = await db.applied(req.discordId, req.syncedAt ?? null);
 
-      const check = checkUseRequest(deps.starts, now, row.key, season, uses, pending, req.roster, { players: req.players, choice: req.choice, note: req.note }, catalog);
+      const check = checkUseRequest(deps.starts, now, row.key, season, uses, [...applied, ...pending], req.roster, { players: req.players, choice: req.choice, note: req.note }, catalog);
       if (!check.ok) return check;
 
       const at = now.toISOString();
@@ -423,12 +430,13 @@ async function consumeSite(deps: Deps, catalog: Catalog, key: string, req: UseIn
   const { db } = deps, id = req.discordId, rid = req.requestId;
   const rows = await db.sitePurchases(id);
   const [uses, pending] = await Promise.all([db.uses(id), db.pending(id)]);
+  const applied = await db.applied(id, req.syncedAt ?? null);
   const row = siteHeld(rows, uses, catalog).find((h) => h.key === key);
   if (!row) return fail("not_held", "You don't hold that item.");
   const now = deps.now(), season = seasonOf(now, deps.starts);
   if (season < 1) return fail("limit", "No season has started yet, so nothing can be used.");
   if (!kindOfUse(key, catalog)) return fail("invalid", `${row.name} can't be used from the site.`);
-  const check = checkUseRequest(deps.starts, now, key, season, uses, pending, req.roster, { players: req.players, choice: req.choice, note: req.note }, catalog);
+  const check = checkUseRequest(deps.starts, now, key, season, uses, [...applied, ...pending], req.roster, { players: req.players, choice: req.choice, note: req.note }, catalog);
   if (!check.ok) return check;
 
   const at = now.toISOString();

@@ -73,6 +73,7 @@ function fakeDb(uses: { itemKey: string }[] = []) {
     purchases: async () => [],
     uses: async () => uses.map((u) => ({ discordUserId: ME, itemKey: u.itemKey, rawName: u.itemKey, qty: 1, carried: false, usedAt: "2026-11-20T00:00:00.000Z" })),
     pending: async () => [],
+    applied: async () => [],
     addPurchase: async (row) => { purchaseRows.push(row); return "ok"; },
     addUse: async (row) => { useRows.push(row); return "ok"; },
     exists: async () => false,

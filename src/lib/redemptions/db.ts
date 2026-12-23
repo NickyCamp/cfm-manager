@@ -4,7 +4,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { StoreUnavailable } from "@/lib/store/actions";
 import { NOT_A_USE } from "@/lib/store/db";
-import { effectOfUse, type UseDetails } from "@/lib/store/eligibility";
 import { queueDb, rowOf } from "@/lib/store/queueDb";
 import type { QueueRow } from "@/lib/store/queueText";
 import { siteDb } from "@/lib/store/siteDb";
@@ -210,18 +209,7 @@ export function grantUseDb(leagueId: string, client: Client = supabaseAdmin): Gr
       return count > 0;
     },
     pending: (discordId) => viaStore(() => store.pending(discordId)),
-    async appliedDevSteps(discordId, syncedAt) {
-      const rows = await allRows("the applied dev steps", (from, to) => {
-        let q = uses().select("item_key, details").eq("league_id", leagueId).eq("discord_user_id", discordId)
-          .eq("status", "applied").eq("verify_state", "waiting");
-        if (syncedAt) q = q.gt("applied_at", syncedAt);
-        return q.order("applied_at").order("message_id").range(from, to);
-      });
-      // no `grant` mark: these are done in Madden, so they raise the trait and block nothing. Dev upgrades only, by what the item did
-      // when it was used (effectOfUse)
-      return rows.map((r) => ({ itemKey: String(r.item_key), details: (r.details as UseDetails | null) ?? null }))
-        .filter((u) => effectOfUse(u.itemKey, u.details)?.kind === "dev");
-    },
+    applied: (discordId, syncedAt) => viaStore(() => store.applied(discordId, syncedAt)),
     async limitUses(discordId) {
       const rows = await allRows("your redeemed uses", (from, to) => uses().select("discord_user_id, grant_key, item_key, raw_name, qty, used_at, details")
         .eq("league_id", leagueId).eq("discord_user_id", discordId).not("status", "in", `(${NOT_A_USE.join(",")})`)
@@ -251,6 +239,12 @@ export function grantQueueDb(leagueId: string, client: Client = supabaseAdmin): 
       const { data, error } = await client().from("redemption_uses").update({ status: "cancelled", applied_by: by, applied_at: at, review_note: note.slice(0, 500) })
         .eq("league_id", leagueId).eq("message_id", messageId).eq("status", "pending").eq("needs_review", false).select("message_id");
       if (error) return unavailable("cancelling the use", error);
+      return (data?.length ?? 0) === 1;
+    },
+    async resolve(messageId, note) {
+      const { data, error } = await client().from("redemption_uses").update({ needs_review: false, review_note: note.slice(0, 500) })
+        .eq("league_id", leagueId).eq("message_id", messageId).eq("needs_review", true).select("message_id");
+      if (error) return unavailable("marking the use resolved", error);
       return (data?.length ?? 0) === 1;
     },
   };

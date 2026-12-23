@@ -7,7 +7,7 @@ import { effectOfUse, type PendingUse, type PlayerInfo, type UseDetails } from "
 import { devWords } from "@/lib/store/queueText";
 import type { Snapshot } from "@/lib/store/verify";
 import { isId, NO_EVENT_TEXT, type ErrCode, type Fail, type RedemptionDb } from "./actions";
-import { checkGrantUse, grantKind, type GrantRequest } from "./grantCheck";
+import { checkGrantUse, type GrantRequest } from "./grantCheck";
 import { holdings, isPublished } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
 import type { RedeemedUse } from "./limitUses";
@@ -38,8 +38,8 @@ export type GrantUseDb = Pick<RedemptionDb, "event" | "activeRedemption" | "uses
   exists(messageId: string): Promise<boolean>;
   /** The member's uses still waiting for an admin: store ones and redeemed ones. */
   pending(discordId: string): Promise<PendingUse[]>;
-  /** The member's redeemed dev steps applied since `syncedAt` and still waiting for the check against Madden (null: all still waiting). */
-  appliedDevSteps(discordId: string, syncedAt: string | null): Promise<PendingUse[]>;
+  /** The member's applied uses, store and redeemed, that the league data doesn't show yet (store/actions.ts StoreDb.applied). */
+  applied(discordId: string, syncedAt: string | null): Promise<PendingUse[]>;
   /** The member's redeemed uses that aren't cancelled: what the redemption limits count. */
   limitUses(discordId: string): Promise<RedeemedUse[]>;
   /** "changed": the pick or its item isn't there any more. */
@@ -97,12 +97,8 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       if (line.left < 1) return fail("not_held", `You've used all of your ${line.label}.`);
 
       const catalog = input.catalog ?? DEFAULT_REDEMPTION_CATALOG;
-      const kind = grantKind(line.grantKey, catalog);
-      const [pending, uses, applied] = await Promise.all([
-        db.pending(discordId),
-        db.limitUses(discordId),
-        kind === "dev" || kind === "dev_step" ? db.appliedDevSteps(discordId, input.syncedAt ?? null) : Promise.resolve([] as PendingUse[]),
-      ]);
+      const [pending, uses] = await Promise.all([db.pending(discordId), db.limitUses(discordId)]);
+      const applied = await db.applied(discordId, input.syncedAt ?? null); // after pending: see StoreDb.applied
       const check = checkGrantUse(line.grantKey, line.label, line.left, { players: input.players, choice: input.choice, note: input.note, units: input.units },
         { roster: input.roster, pending, applied, uses, starts: input.starts, now: at, catalog });
       if (!check.ok) return fail(check.code, check.errors[0], check.errors);

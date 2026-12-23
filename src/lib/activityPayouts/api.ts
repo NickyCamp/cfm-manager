@@ -12,8 +12,8 @@ import { bookKey, discordLinkOf, moveTickets, storeWalletConfig, usesTickets, ty
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { payoutDb, type PayoutDb } from "./db";
-import { markByHand, resolvePayout, sendPayout, type Sent } from "./pay";
-import { currentAccounts, parseRates, payoutRows, payUsers, postingOn, ratesOf, recordsOf, seasonState, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates } from "./rules";
+import { markByHand, markDifference, resolvePayout, sendPayout, type Sent } from "./pay";
+import { currentAccounts, parseRates, payoutRows, payUsers, postingOn, ratesOf, recordsOf, toMark, seasonState, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates } from "./rules";
 
 export type PayoutView = {
   /** False: /activitychannels hasn't been run, so there's nothing to show. */
@@ -265,9 +265,10 @@ async function mark(slug: string, who: Admin, input: Record<string, unknown>, de
   if (!l.view.payable) return refuse(409, l.view.why);
   if (!row || !user) return skip("That user isn't on the season's list any more. Reload.");
   if (!row.canMark) return skip(statusText(row));
-  if (row.payout !== input.expect) return skip(`The figure changed to ${row.payout.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
-  const out = await markByHand({
-    db: deps.db, leagueId: who.leagueId, season, user, records: recordsOf(user, l.records), amount: row.payout, rates: l.view.rates, by: await deps.adminName(who.userId), now: deps.now,
+  const amount = toMark(row);
+  if (amount !== input.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
+  const out = await (row.status === "paid" ? markDifference : markByHand)({
+    db: deps.db, leagueId: who.leagueId, season, user, records: recordsOf(user, l.records), amount, rates: l.view.rates, by: await deps.adminName(who.userId), now: deps.now,
   });
   const status = out.result === "taken" ? 409 : out.result === "error" ? 503 : 200;
   return reply(status, { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: out.text } : { error: out.text }) });
