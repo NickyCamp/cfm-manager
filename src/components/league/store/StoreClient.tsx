@@ -172,7 +172,7 @@ function BuyDialog({ slug, item, balance, onClose, onStuckClose, onDone }: { slu
     if (r.ok) return onDone(`Bought ${item.label} for ${fmt(item.price)} Tickets`);
     const sent = r.code === "duplicate";
     setBusy(false); setUnsure(still);
-    setErr(r.lost ? "" : sent && retry ? "Your earlier try went through, so you weren't charged again. Close this to see your Tickets and items." : r.error);
+    setErr(r.lost ? "" : sent && retry ? "That request was already sent, so it wasn't sent again. Close this to check your Tickets and items, then buy again if it isn't there." : r.error);
     // after a price change this dialog shows the old price: only Close is left, which loads the new one
     setStuck(r.needsAdmin || sent || r.code === "price_changed");
   };
