@@ -799,7 +799,9 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
       if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
       const { repostVoids } = await import("./voidPosts");
-      const n = await repostVoids(lg.id, Number(opt(i, "hours")) || 1, String(opt(i, "match") ?? "").trim() || undefined);
+      let n: number;
+      try { n = await repostVoids(lg.id, Number(opt(i, "hours")) || 1, String(opt(i, "match") ?? "").trim() || undefined); }
+      catch (e) { console.error("repost voids", lg.slug, (e as Error).message); return reply("Couldn't read the void log just now, so nothing was posted. Try again in a minute."); }
       return reply(n ? `Posted ${n} void/payout entr${n === 1 ? "y" : "ies"} in #transactions, tagging each member.` : "No matching entries in that time window.");
     }
     case "suspendbet": {
@@ -1225,9 +1227,10 @@ async function alertVideo(i: Interaction, lg: LinkedLeague): Promise<Message> {
   const type = (att.content_type || "").split(";")[0];
   if (!type.startsWith("video/")) return reply("That isn't a video file. Use an MP4, MOV or WebM.");
   if (att.size > MAX_VIDEO_BYTES) return reply(`That video is ${(att.size / 1048576).toFixed(1)} MB. Discord lets bots post up to 10 MB, so trim or compress it first.`);
-  const res = await fetch(att.url);
-  if (!res.ok) return reply("Couldn't download the video from Discord. Try again.");
-  const data = Buffer.from(await res.arrayBuffer());
+  const res = await fetch(att.url, { signal: AbortSignal.timeout(30_000) }).catch(() => null);
+  const bytes = res?.ok ? await res.arrayBuffer().catch(() => null) : null;
+  if (!bytes) return reply("Couldn't download the video from Discord. Try again.");
+  const data = Buffer.from(bytes);
   const ext = (att.filename.match(/\.([a-z0-9]{2,4})$/i)?.[1] || "mp4").toLowerCase();
   const path = `${lg.slug}/discord/${event}.${ext}`;
   const up = await db.upload(path, data, { contentType: type, upsert: true });
@@ -2111,7 +2114,8 @@ async function balanceCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
     if (!books.length) return reply("No game weeks are open for betting right now.");
     const st = await prizeState(lg.id, d, uid, true, priceIndex(marketBook(d)));
     const floater = await isFloater(lg.id, uid).catch(() => false); // bragging rights only: no prize lines
-    const { data: pos } = await admin2().from("market_positions").select("season, qty, cost").eq("league_id", lg.id).in("season", books).eq("user_id", uid);
+    const { data: pos, error } = await admin2().from("market_positions").select("season, qty, cost").eq("league_id", lg.id).in("season", books).eq("user_id", uid);
+    if (error) { console.error("balance", lg.id, error.message); return reply("Couldn't read your bets right now. Try again in a minute."); }
     const fields = (st.prize?.weeks || []).map((w) => {
       const mine = (pos || []).filter((p) => Number(p.season) === w.book);
       // every open bet winning adds its profit on top of the prize profit so far
@@ -2137,7 +2141,8 @@ async function balanceCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
   const disc = await discordOfUser(uid).catch(() => null);
   try {
     const b = await ticketsAvailable(lg.id, uid, cfg, disc?.id || userId(i));
-    const { data: pos } = await admin2().from("market_positions").select("qty, cost").eq("league_id", lg.id).eq("season", bookKey(d.season.year, true)).eq("user_id", uid);
+    const { data: pos, error } = await admin2().from("market_positions").select("qty, cost").eq("league_id", lg.id).eq("season", bookKey(d.season.year, true)).eq("user_id", uid);
+    if (error) throw new Error(error.message);
     const staked = (pos || []).reduce((a, p) => a + Number(p.cost), 0);
     const ifAll = (pos || []).reduce((a, p) => a + winPay(Number(p.qty), Number(p.cost), 100), 0);
     return {
@@ -2184,7 +2189,8 @@ async function betsCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
   const key = bookKey(d.season.year, tickets);
   // Option B keeps each game week in its own book, so a chosen week is that book (even one no longer open for betting)
   const books = !prize ? [key] : week != null ? [prizeBook(d.season.year, week)] : openPrizeBooks(d);
-  const { data } = await admin2().from("market_positions").select("season, market_key, outcome_id, side, qty, cost").eq("league_id", lg.id).in("season", books.length ? books : [key]).eq("user_id", uid);
+  const { data, error } = await admin2().from("market_positions").select("season, market_key, outcome_id, side, qty, cost").eq("league_id", lg.id).in("season", books.length ? books : [key]).eq("user_id", uid);
+  if (error) { console.error("bets", lg.id, error.message); return reply("Couldn't read your bets right now. Try again in a minute."); }
   // otherwise all bets share one book: a week keeps that week's game and prop bets (futures have no week)
   const inWeek = new Set(d.games.filter((g) => g.stage === 1 && g.week === week).map((g) => g.id));
   const pos = (data || []).filter((p) => { if (week == null || prize) return true; const gid = gameIdOf(p.market_key); return gid != null && inWeek.has(gid); });
@@ -2268,10 +2274,14 @@ async function prizeRulesCmd(i: Interaction, lg: LinkedLeague): Promise<string> 
   const changed = [weekly, cap, scale, top, minBet, perProp, perGame].some((x) => x != null);
   const n = (x: number) => Math.round(x).toLocaleString("en-US");
   if (changed) {
+    // without knowing which weeks are open and bet in, a new weekly amount would change balances already in play
+    const NOT_SAVED = "Couldn't save that. Try again.";
     const book = (await getLeagueData(lg.slug).catch(() => null));
-    const open = book ? openPrizeBooks(book) : [];
+    if (!book) return NOT_SAVED;
+    const open = openPrizeBooks(book);
     // weeks people have already bet in keep their balance; the new weekly amount starts with the next fresh week
-    const { data: used } = open.length ? await admin2().from("market_wallets").select("season").eq("league_id", lg.id).in("season", open) : { data: [] as { season: number }[] };
+    const { data: used, error } = open.length ? await admin2().from("market_wallets").select("season").eq("league_id", lg.id).in("season", open) : { data: [] as { season: number }[], error: null };
+    if (error) { console.error("prizerules", lg.slug, error.message); return NOT_SAVED; }
     const r = await updateLeagueSettings(lg.id, (settings) => {
       const before = prizeRulesOf(settings);
       const starts = { ...((settings.prizeWeekStart as Record<string, number>) || {}) };

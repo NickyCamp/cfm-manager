@@ -317,7 +317,11 @@ export type PayAllEnv = {
   league(slug: string): Promise<LinkedLeague | null>;
   usesTickets(slug: string): Promise<boolean>;
   pay(leagueId: string, discordUserId: string, by: string): PayoutDeps;
+  /** The clock (tests). */
+  now?(): number;
 };
+/** Left of the interaction's 10 minutes, the rest is for the reply and the post's redraw (as bonusNews.ts TAP_MS). */
+const TAP_MS = 8 * 60_000;
 export const realPayAllEnv = (): PayAllEnv => ({ isAdmin: isLeagueAdmin, league: leagueBySlug, usesTickets: (slug) => usesTickets(slug), pay: depsForAdmin });
 
 export type PayAllTap = AdminCheckable & { data?: { custom_id?: string }; member?: { user?: { id: string; username: string; global_name?: string | null } } };
@@ -332,6 +336,8 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
   const [, seasonText, slug, shown] = String(i.data?.custom_id || "").split("|");
   const season = Number(seasonText);
   let tried = false;
+  const now = env.now ?? Date.now;
+  const started = now();
   try {
     const user = i.member?.user;
     if (!user || !i.guild_id || !(await env.isAdmin(i))) return { reply: ONLY_ADMINS };
@@ -350,9 +356,10 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
     const due = before.rows.filter((r) => r.canPay || r.canPayDifference);
 
     let paid = 0, sent = 0, skipped = 0;
-    let stopped = "";
+    let stopped = "", outOfTime = false;
     tried = true;
     const left = await oneAtATime(due, async (r) => {
+      if (now() - started > TAP_MS) { outOfTime = true; return {}; }
       const kind = r.canPay ? "pay" : "difference", amount = r.canPay ? r.payout : r.difference;
       const a = (await postPayouts(slug, { op: "pay", season, key: r.key, kind, expect: amount }, deps)).body as { result?: string; error?: string };
       if (a.result === "paid") { paid++; sent += amount; }
@@ -371,6 +378,8 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
         `**${season} payouts**: paid ${paid} (${n0(sent)} Tickets)${rest}${gone ? ` · left or not on a team ${gone} (not paid)` : ""}.`,
         skipped ? `Skipped ${skipped}: already paid or being paid, the figure changed, or they're no longer counted as in the league.` : "",
         stopped ? `${stopped}${left ? ` Stopped there: ${left} not tried.` : ""}` : "",
+        // oneAtATime's count leaves out the one it stopped on
+        outOfTime ? `Out of time: ${left + 1} not tried. Tap Pay all unpaid again for the rest.` : "",
         !due.length ? "Nobody was left to pay." : "",
       ].filter(Boolean).join("\n"),
     };

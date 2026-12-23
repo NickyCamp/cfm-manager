@@ -180,8 +180,11 @@ async function settleNow(lg: LinkedLeague): Promise<void> {
   await settleFinished(lg.id, bookKey(d.season.year, Boolean(cfg)), d, marketBook(d), Boolean(cfg)).catch((e) => console.error("settle after /set", (e as Error).message));
 }
 
-async function saveForced(lg: LinkedLeague, year: number, gameId: number, f: ForcedGame | null) {
-  await updateLeagueSettings(lg.id, (settings) => {
+const NOT_SAVED = "Couldn't save that. Nothing was changed. Try again.";
+
+/** False: the save failed, so the caller renames, posts and settles nothing. */
+async function saveForced(lg: LinkedLeague, year: number, gameId: number, f: ForcedGame | null): Promise<boolean> {
+  const r = await updateLeagueSettings(lg.id, (settings) => {
     const all = { ...((settings.forcedGames as ForcedGames | undefined) || {}) };
     const yr = { ...(all[String(year)] || {}) };
     if (f) yr[String(gameId)] = f; else delete yr[String(gameId)];
@@ -189,7 +192,9 @@ async function saveForced(lg: LinkedLeague, year: number, gameId: number, f: For
     if (Object.keys(all).length) settings.forcedGames = all; else delete settings.forcedGames;
     return settings;
   });
+  if (!r.ok) { console.error("/set not saved", lg.slug, r.error); return false; }
   forgetLeagueData(lg.slug);
+  return true;
 }
 
 export async function setForce(lg: LinkedLeague, d: LeagueData, a: { game: unknown; kind: unknown; team: unknown; activity?: unknown; by: string }): Promise<string> {
@@ -226,7 +231,7 @@ export async function setForce(lg: LinkedLeague, d: LeagueData, a: { game: unkno
   const userTeams = [away, home].filter((t) => t.user);
   const missWho = userTeams.length ? userTeams.map((t) => `**${t.user}** (${t.abbr})`).join(" and ") : "both users";
   const missLine = kind === "sim" && !acts.length ? ` Activity: a miss for ${missWho.replace(/\*\*/g, "")}.` : "";
-  await saveForced(lg, d.season.year, g.id, f);
+  if (!(await saveForced(lg, d.season.year, g.id, f))) return NOT_SAVED;
 
   let note = " This game has no open channel (not made yet, or closed after its box score).";
   const ch = pick.channelId;
@@ -257,7 +262,7 @@ async function setDisconnect(lg: LinkedLeague, d: LeagueData, pick: Pick, by: st
   }
   const f: ForcedGame = { kind: "dc", ...(winner ? { team: winner.id } : {}), by, at: new Date().toISOString() };
   const prev = forcedFor(lg.settings, d.season.year)[String(g.id)];
-  await saveForced(lg, d.season.year, g.id, f);
+  if (!(await saveForced(lg, d.season.year, g.id, f))) return NOT_SAVED;
   const users = [away, home].filter((t) => t.user);
   const winLine = winner ? ` Winner set in game: **${winner.city} ${winner.name}** (for tracking; both users still get credit).` : "";
   let note = " This game has no open channel (not made yet, or closed after its box score).";
@@ -283,7 +288,7 @@ async function setPlayed(lg: LinkedLeague, d: LeagueData, pick: Pick, by: string
   const prev = forcedFor(lg.settings, d.season.year)[String(g.id)];
   if (prev?.kind === "played") return `${away.abbr} @ ${home.abbr} is already marked as played.${await activityAfterForce(lg.slug, g.id)}`;
   const f: ForcedGame = { kind: "played", by, at: new Date().toISOString() };
-  await saveForced(lg, d.season.year, g.id, f);
+  if (!(await saveForced(lg, d.season.year, g.id, f))) return NOT_SAVED;
   let note = "";
   if (pick.channelId) {
     if (prev) { const name = channelNameFor(away, home); note = renameNote(await rename(pick.channelId, name), pick.channelId, name); }
@@ -303,7 +308,7 @@ export async function removeForce(lg: LinkedLeague, d: LeagueData, a: { game: un
     return `That game doesn't have a force, disconnect or played mark.${list.length ? ` Forced this season: ${list.join(", ")}.` : ""}`;
   }
   const away = teamOf(d, g.away)!, home = teamOf(d, g.home)!;
-  await saveForced(lg, d.season.year, g.id, null);
+  if (!(await saveForced(lg, d.season.year, g.id, null))) return NOT_SAVED;
   let note = "";
   const ch = candidates(lg, d).find((x) => x.g.id === g.id)?.channelId || null;
   if (ch) {

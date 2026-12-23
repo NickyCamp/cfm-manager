@@ -1279,10 +1279,12 @@ export async function verifyKickoff(a: { leagueId: string; season: number; d: Le
       league_id: a.leagueId, season: a.season, game_id: a.gameId, close_at: a.kickoff.toISOString(), set_by_kind: "verified", set_by_id: a.by.id, set_by_name: a.by.name.slice(0, 64),
     });
     if (pe) return { ok: false as const, error: pe.message };
-    const { count } = await admin.from("market_trades").select("id", { count: "exact", head: true })
+    const { count, error: ne } = await admin.from("market_trades").select("id", { count: "exact", head: true })
       .eq("league_id", a.leagueId).eq("season", key).eq("kind", "buy").gte("created_at", a.kickoff.toISOString())
       .or(`market_key.eq.game-${a.gameId},market_key.like.props-${a.gameId}-*`);
-    return { ok: true as const, voided: [] as { id: number; user_id: string; market_key: string; outcome_id: string; side: string; kind: string; qty: number; amount: number; created_at: string }[], pending: count || 0 };
+    // a failed count isn't "no bets": the admin has to know to run it again
+    if (ne || count == null) return { ok: false as const, error: "The kickoff was recorded, but the bets placed after it couldn't be counted. Run this again once the game is final." };
+    return { ok: true as const, voided: [] as { id: number; user_id: string; market_key: string; outcome_id: string; side: string; kind: string; qty: number; amount: number; created_at: string }[], pending: count };
   }
   // the house cut decides what a reversal is: never the default because a read failed
   const { economy, error: ee } = await readEconomy(a.leagueId, admin);
@@ -1300,6 +1302,7 @@ export async function verifyKickoff(a: { leagueId: string; season: number; d: Le
       .or(`market_key.eq.game-${a.gameId},market_key.like.props-${a.gameId}-*`).order("id").range(f, t));
   const voided: typeof late = [];
   const cut = economy.cut;
+  let stopped = "";
   for (const t of late) {
     const res = outcomeResult(a.d, a.book, t.market_key, t.outcome_id);
     if (!res) continue;
@@ -1311,7 +1314,7 @@ export async function verifyKickoff(a: { leagueId: string; season: number; d: Le
       p_trade: t.id, p_result: mine, p_per_contract: Number(t.qty) > 0 ? (gross - fee) / Number(t.qty) : per, p_tickets: a.tickets,
       p_by: a.by.name.slice(0, 64), p_reason: `Placed after the verified kickoff (${fmtET(a.kickoff)})`,
     });
-    if (error) return { ok: false as const, error: error.message };
+    if (error) { stopped = error.message; break; } // the ones already voided are still announced below
     if (data === "ok") voided.push(t);
   }
   const per = a.tickets || a.prize ? TICKETS_PER_CONTRACT : 1;
@@ -1322,6 +1325,7 @@ export async function verifyKickoff(a: { leagueId: string; season: number; d: Le
     const amount = t.kind === "buy" ? Number(t.amount) - pay : pay - Number(t.amount);
     return { userId: t.user_id, book: key, market: t.market_key, outcome: t.outcome_id, side: t.side, amount, reason: `Voided: placed after the verified kickoff (${fmtET(a.kickoff)})` };
   }).filter((v) => Math.abs(v.amount) >= 0.5));
+  if (stopped) return { ok: false as const, error: `It stopped partway: ${voided.length} bet${voided.length === 1 ? " was" : "s were"} voided, then: ${stopped}. Run it again for the rest.` };
   return { ok: true as const, voided, pending: 0 };
 }
 

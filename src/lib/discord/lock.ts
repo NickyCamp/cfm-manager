@@ -9,7 +9,7 @@
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { leagueSettingsRev, updateLeagueSettings } from "@/lib/leagueSettings";
 
-const LOCK_MS = 6 * 60_000; // longer than the longest run (the routes allow 5 minutes)
+const LOCK_MS = 11 * 60_000; // longer than the longest run (the interactions route allows 10 minutes, its maxDuration)
 
 export async function withLeagueLock<T>(leagueId: string, name: string, busy: T, fn: () => Promise<T>): Promise<T> {
   const key = `lock_${name}`;

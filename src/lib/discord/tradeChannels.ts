@@ -62,6 +62,9 @@ export type TradeChannels = {
 };
 
 const stateOf = (lg: LinkedLeague) => (lg.settings?.tradeChannels as TradeChannels | undefined) || null;
+/** `recent` with this trade stamped last, keeping the newest 30. */
+const withRecent = (recent: Record<string, string> | undefined, key: string, at: string) =>
+  Object.fromEntries([...Object.entries(recent || {}).filter(([k]) => k !== key), [key, at]].slice(-30));
 
 // Permission bits
 const bit = (n: number) => BigInt(2) ** BigInt(n);
@@ -281,70 +284,105 @@ export async function postTradeProposal(slug: string, query: Record<string, stri
   const st = await ensureTradeChannels(lg);
   if (typeof st === "string") throw new Error(st);
 
-  const ta = d.teams.find((t) => t.id === a.team)!, tb = d.teams.find((t) => t.id === b.team)!;
-  const img = await renderTrade(d, s, td.players, lg.name || slug.toUpperCase());
-  const png = Buffer.from(await img.arrayBuffer());
-
-  const roles = await teamRoles(discordOf(lg)!.guildId, d.teams).catch(() => new Map<number, string>());
-  const tag = (t: typeof ta) => (roles.get(t.id) ? `<@&${roles.get(t.id)}>` : `**${t.name}**`);
-  const byId = new Map(td.players.map((p) => [p.id, p]));
-  const ownerOf = new Map(td.teams.map((t) => [t.id, t]));
-  const pickText = (k: Pick, from: number) => {
-    const via = k.o && k.o !== from ? ownerOf.get(k.o)?.abbr : undefined;
-    return `${k.y} ${ROUND[k.r]} round pick${via ? ` (via ${via})` : ""} · ${pickSpotText(k, ownerOf.get(k.o ?? from) || { slot: 16 }, td.firstDraft, td.orderFinal)}`;
-  };
-  const list = (ids: number[], picks: Pick[], from: number) =>
-    [...ids.map((id) => { const p = byId.get(id)!; return `${p.pos} ${p.n} (${p.ovr} OVR, ${p.ur} UR, ${money(p.hits[0])})`; }), ...picks.map((k) => pickText(k, from))].join("\n") || "Nothing";
-  const link = `${APP_URL}/l/${slug}/trades?${new URLSearchParams(Object.entries(query).filter(([, v]) => v)).toString()}`;
-  const proposal: TradeProposal = {
-    id: Date.now().toString(36), at: new Date().toISOString(), query, a: ta.abbr, b: tb.abbr, pa: a.players, pb: b.players,
-    by: by.discordId || by.name, picks: { a: a.picks.map((k) => pickText(k, a.team!)), b: b.picks.map((k) => pickText(k, b.team!)) }, messageId: null, yes: [], no: [], status: "open",
-  };
-  const embed: Embed = {
-    title: `${ta.abbr} ⇄ ${tb.abbr}: ${s.verdict} (${ta.abbr} ${s.score} · ${100 - s.score} ${tb.abbr})`,
-    url: link,
-    color: hexColor(s.favored?.primary || ta.primary),
-    fields: [
-      { name: `${ta.name} get (grade ${s.a.grade})`, value: list(b.players, b.picks, b.team).slice(0, 1024), inline: true },
-      { name: `${tb.name} get (grade ${s.b.grade})`, value: list(a.players, a.picks, a.team).slice(0, 1024), inline: true },
-      voteField(proposal),
-    ],
-    image: { url: "attachment://trade.png" },
-    footer: { text: `${s.a.capNow.after < 0 || s.b.capNow.after < 0 ? "⚠ A team would be over the cap; Madden won't accept it yet. · " : ""}Proposal ${proposal.id}` },
-  };
-  const payload = {
-    content: `📨 Trade proposal: ${tag(ta)} ⇄ ${tag(tb)}, submitted by ${by.discordId ? `<@${by.discordId}>` : `**${by.name}**`}. Admins, vote below.`,
-    embeds: [embed],
-    components: voteButtons(slug, proposal),
-    allowed_mentions: { roles: [roles.get(ta.id), roles.get(tb.id)].filter((r): r is string => Boolean(r)), users: by.discordId ? [by.discordId] : [] },
-    attachments: [{ id: 0, filename: "trade.png" }],
-  };
-  const res = await postWithImage(st.channelId, payload, png);
-  if (!res.ok) throw new Error(res.status === 403 ? "The bot can't post in #trade-proposals. Give it View Channel, Send Messages, Embed Links and Attach Files there." : `Discord said ${res.status}.`);
-  proposal.messageId = res.id;
-
-  // Admin copy: same picture, embed and buttons in the admins-only channel, no pings, link to the public post.
-  let adminFail = "";
-  if (st.adminChannelId) {
-    const publicUrl = res.id ? `https://discord.com/channels/${discordOf(lg)!.guildId}/${st.channelId}/${res.id}` : null;
-    const adminPayload = {
-      ...payload,
-      content: `🔒 Admin copy: **${ta.abbr} ⇄ ${tb.abbr}**, submitted by ${by.discordId ? `<@${by.discordId}>` : `**${by.name}**`}. Votes here and in ${publicUrl ? `[#trade-proposals](${publicUrl})` : "#trade-proposals"} are the same count.`,
-      allowed_mentions: { parse: [] as string[] },
-    };
-    const ar = await postWithImage(st.adminChannelId, adminPayload, png).catch(() => ({ ok: false, status: 0, id: null }));
-    if (ar.ok && ar.id) proposal.adminMessageId = ar.id;
-    else adminFail = ` (I couldn't post the admin copy: Discord said ${ar.status}. The CFM Manager role needs View Channel, Send Messages, Embed Links and Attach Files in the admin channel.)`;
-  }
-
-  await updateLeagueSettings(lg.id, (set) => {
+  // Claim the trade before drawing and posting it: two taps at once both pass the check above.
+  const claimed = new Date().toISOString();
+  let taken = false;
+  const claim = await updateLeagueSettings(lg.id, (set) => {
     const cur = (set.tradeChannels as TradeChannels | undefined) || st;
-    const recent = Object.fromEntries([...Object.entries(cur.recent || {}), [key, new Date().toISOString()]].slice(-30));
-    const proposals = Object.fromEntries([...Object.entries(cur.proposals || {}), [proposal.id, proposal]].slice(-KEEP_PROPOSALS));
-    set.tradeChannels = { ...cur, recent, proposals };
+    const last = cur.recent?.[key];
+    taken = Boolean(last && Date.now() - Date.parse(last) < 10 * 60_000);
+    if (taken) return null;
+    set.tradeChannels = { ...cur, recent: withRecent(cur.recent, key, claimed) };
     return set;
   });
-  return `Posted in #trade-proposals${proposal.adminMessageId ? " and the admin channel" : ""} for the admins to vote on (${VOTES_NEEDED} approvals passes it): ${s.verdict}.${adminFail}`;
+  if (taken) throw new Error("This exact trade was just posted.");
+  if (!claim.ok) throw new Error("Couldn't save that, so nothing was posted. Try again.");
+  const release = () => updateLeagueSettings(lg.id, (set) => {
+    const cur = set.tradeChannels as TradeChannels | undefined;
+    if (cur?.recent?.[key] !== claimed) return null;
+    delete cur.recent[key];
+    return set;
+  }).then((r) => { if (!r.ok) console.error("trade claim not released", slug, r.error); }, (e) => console.error("trade claim not released", slug, (e as Error).message));
+
+  let posted = false; // false at the end: nothing went up, so the trade can be submitted again at once
+  try {
+    const ta = d.teams.find((t) => t.id === a.team)!, tb = d.teams.find((t) => t.id === b.team)!;
+    const img = await renderTrade(d, s, td.players, lg.name || slug.toUpperCase());
+    const png = Buffer.from(await img.arrayBuffer());
+
+    const roles = await teamRoles(discordOf(lg)!.guildId, d.teams).catch(() => new Map<number, string>());
+    const tag = (t: typeof ta) => (roles.get(t.id) ? `<@&${roles.get(t.id)}>` : `**${t.name}**`);
+    const byId = new Map(td.players.map((p) => [p.id, p]));
+    const ownerOf = new Map(td.teams.map((t) => [t.id, t]));
+    const pickText = (k: Pick, from: number) => {
+      const via = k.o && k.o !== from ? ownerOf.get(k.o)?.abbr : undefined;
+      return `${k.y} ${ROUND[k.r]} round pick${via ? ` (via ${via})` : ""} · ${pickSpotText(k, ownerOf.get(k.o ?? from) || { slot: 16 }, td.firstDraft, td.orderFinal)}`;
+    };
+    const list = (ids: number[], picks: Pick[], from: number) =>
+      [...ids.map((id) => { const p = byId.get(id)!; return `${p.pos} ${p.n} (${p.ovr} OVR, ${p.ur} UR, ${money(p.hits[0])})`; }), ...picks.map((k) => pickText(k, from))].join("\n") || "Nothing";
+    const link = `${APP_URL}/l/${slug}/trades?${new URLSearchParams(Object.entries(query).filter(([, v]) => v)).toString()}`;
+    const proposal: TradeProposal = {
+      id: Date.now().toString(36), at: new Date().toISOString(), query, a: ta.abbr, b: tb.abbr, pa: a.players, pb: b.players,
+      by: by.discordId || by.name, picks: { a: a.picks.map((k) => pickText(k, a.team!)), b: b.picks.map((k) => pickText(k, b.team!)) }, messageId: null, yes: [], no: [], status: "open",
+    };
+    const embed: Embed = {
+      title: `${ta.abbr} ⇄ ${tb.abbr}: ${s.verdict} (${ta.abbr} ${s.score} · ${100 - s.score} ${tb.abbr})`,
+      url: link,
+      color: hexColor(s.favored?.primary || ta.primary),
+      fields: [
+        { name: `${ta.name} get (grade ${s.a.grade})`, value: list(b.players, b.picks, b.team).slice(0, 1024), inline: true },
+        { name: `${tb.name} get (grade ${s.b.grade})`, value: list(a.players, a.picks, a.team).slice(0, 1024), inline: true },
+        voteField(proposal),
+      ],
+      image: { url: "attachment://trade.png" },
+      footer: { text: `${s.a.capNow.after < 0 || s.b.capNow.after < 0 ? "⚠ A team would be over the cap; Madden won't accept it yet. · " : ""}Proposal ${proposal.id}` },
+    };
+    const payload = {
+      content: `📨 Trade proposal: ${tag(ta)} ⇄ ${tag(tb)}, submitted by ${by.discordId ? `<@${by.discordId}>` : `**${by.name}**`}. Admins, vote below.`,
+      embeds: [embed],
+      components: voteButtons(slug, proposal),
+      allowed_mentions: { roles: [roles.get(ta.id), roles.get(tb.id)].filter((r): r is string => Boolean(r)), users: by.discordId ? [by.discordId] : [] },
+      attachments: [{ id: 0, filename: "trade.png" }],
+    };
+    const res = await postWithImage(st.channelId, payload, png);
+    if (!res.ok) throw new Error(res.status === 403 ? "The bot can't post in #trade-proposals. Give it View Channel, Send Messages, Embed Links and Attach Files there." : `Discord said ${res.status}.`);
+    posted = true;
+    proposal.messageId = res.id;
+
+    // Admin copy: same picture, embed and buttons in the admins-only channel, no pings, link to the public post.
+    let adminFail = "";
+    if (st.adminChannelId) {
+      const publicUrl = res.id ? `https://discord.com/channels/${discordOf(lg)!.guildId}/${st.channelId}/${res.id}` : null;
+      const adminPayload = {
+        ...payload,
+        content: `🔒 Admin copy: **${ta.abbr} ⇄ ${tb.abbr}**, submitted by ${by.discordId ? `<@${by.discordId}>` : `**${by.name}**`}. Votes here and in ${publicUrl ? `[#trade-proposals](${publicUrl})` : "#trade-proposals"} are the same count.`,
+        allowed_mentions: { parse: [] as string[] },
+      };
+      const ar = await postWithImage(st.adminChannelId, adminPayload, png).catch(() => ({ ok: false, status: 0, id: null }));
+      if (ar.ok && ar.id) proposal.adminMessageId = ar.id;
+      else adminFail = ` (I couldn't post the admin copy: Discord said ${ar.status}. The CFM Manager role needs View Channel, Send Messages, Embed Links and Attach Files in the admin channel.)`;
+    }
+
+    const saved = await updateLeagueSettings(lg.id, (set) => {
+      const cur = (set.tradeChannels as TradeChannels | undefined) || st;
+      const recent = withRecent(cur.recent, key, new Date().toISOString());
+      const proposals = Object.fromEntries([...Object.entries(cur.proposals || {}), [proposal.id, proposal]].slice(-KEEP_PROPOSALS));
+      set.tradeChannels = { ...cur, recent, proposals };
+      return set;
+    });
+    if (!saved.ok) {
+      // vote buttons with no saved proposal behind them only say "I can't find this proposal": take the posts down
+      console.error("trade proposal not saved", slug, saved.error);
+      const copies = [[st.channelId, proposal.messageId], [st.adminChannelId, proposal.adminMessageId]].filter(([c, m]) => c && m);
+      const down = await Promise.all(copies.map(([c, m]) => dc("DELETE", `/channels/${c}/messages/${m}`).then((r) => r.ok || r.status === 404, () => false)));
+      await release();
+      throw new Error(down.every(Boolean) ? "Couldn't save the trade, so I took the post back down. Submit it again in a few minutes."
+        : "Couldn't save the trade, and I couldn't take its post back down: delete it by hand, then submit it again in a few minutes.");
+    }
+    return `Posted in #trade-proposals${proposal.adminMessageId ? " and the admin channel" : ""} for the admins to vote on (${VOTES_NEEDED} approvals passes it): ${s.verdict}.${adminFail}`;
+  } finally {
+    if (!posted) await release();
+  }
 }
 
 /**
@@ -365,7 +403,11 @@ export async function backfillAdminCopies(slug: string): Promise<{ posted: numbe
     const embeds = (m.data.embeds as Embed[] | undefined) || [];
     const old = embeds[0] || {};
     const att = ((m.data.attachments as { url: string; filename: string }[] | undefined) || []).find((x) => x.filename === "trade.png");
-    const png = att ? Buffer.from(await (await fetch(att.url)).arrayBuffer()) : null;
+    let png: Buffer | null = null;
+    if (att) {
+      try { png = Buffer.from(await (await fetch(att.url, { signal: AbortSignal.timeout(15_000) })).arrayBuffer()); }
+      catch (e) { console.error("trade picture download", p.id, (e as Error).message); failed++; continue; }
+    }
     const embed: Embed = { ...old, fields: [...(old.fields || []).filter((f) => f.name !== "Admin votes"), voteField(p)], ...(png ? { image: { url: "attachment://trade.png" } } : {}) };
     const publicUrl = `https://discord.com/channels/${guildId}/${st.channelId}/${p.messageId}`;
     const by = /^\d{15,}$/.test(p.by) ? `<@${p.by}>` : `**${p.by}**`;
@@ -374,7 +416,8 @@ export async function backfillAdminCopies(slug: string): Promise<{ posted: numbe
       embeds: [embed], components: voteButtons(slug, p), allowed_mentions: { parse: [] as string[] },
       ...(png ? { attachments: [{ id: 0, filename: "trade.png" }] } : {}),
     };
-    const r = png ? await postWithImage(st.adminChannelId, payload, png) : await (async () => {
+    // a timeout here mustn't stop the loop: the copies already made still have to be saved
+    const r = png ? await postWithImage(st.adminChannelId, payload, png).catch(() => ({ ok: false, status: 0, id: null })) : await (async () => {
       const x = await dc("POST", `/channels/${st.adminChannelId}/messages`, payload);
       return { ok: x.ok, status: x.status, id: x.ok ? String(x.data.id) : null };
     })();
@@ -394,7 +437,7 @@ async function postWithImage(channelId: string, payload: object, png: Buffer): P
   const form = new FormData();
   form.append("payload_json", JSON.stringify(payload));
   form.append("files[0]", new Blob([new Uint8Array(png)], { type: "image/png" }), "trade.png");
-  const res = await fetch(`${API}/channels/${channelId}/messages`, { method: "POST", headers: { authorization: `Bot ${process.env.DISCORD_BOT_TOKEN}` }, body: form });
+  const res = await fetch(`${API}/channels/${channelId}/messages`, { method: "POST", headers: { authorization: `Bot ${process.env.DISCORD_BOT_TOKEN}` }, body: form, signal: AbortSignal.timeout(15_000) });
   const j = (await res.json().catch(() => ({}))) as { id?: string };
   if (!res.ok) console.error("trade post", channelId, res.status, JSON.stringify(j).slice(0, 300));
   return { ok: res.ok, status: res.status, id: j.id ? String(j.id) : null };
@@ -415,6 +458,8 @@ export async function tradeVote(i: ComponentInteraction): Promise<VoteResult> {
 
   let after: TradeProposal | null = null, why = "", justDecided = false;
   const r = await updateLeagueSettings(lg.id, (s) => {
+    // runs again when someone else saved in between: a first try's answer mustn't carry over (a second approval post)
+    after = null; why = ""; justDecided = false;
     const st = s.tradeChannels as TradeChannels | undefined;
     const p = st?.proposals?.[id];
     if (!p) { why = "I can't find this proposal any more."; return null; }
@@ -429,7 +474,7 @@ export async function tradeVote(i: ComponentInteraction): Promise<VoteResult> {
     after = next;
     return s;
   });
-  if (!r.ok && !after) return { reply: "Couldn't save your vote. Try again." };
+  if (!r.ok) return { reply: "Couldn't save your vote. Try again." };
   const p = after as TradeProposal | null;
   if (!p) return { reply: why || "Couldn't save your vote." };
 

@@ -95,7 +95,7 @@ function server(o: Parameters<typeof world>[0] = {}, slug = SLUG) {
     return payAllTap(tap, env);
   };
   const statuses = (m = s.messages.at(-1)!) => Object.fromEntries(m.picture.rows.map((r) => [r.name, r.status]));
-  return { ...w, s, chan: deps, redraw, press, statuses, post };
+  return { ...w, s, chan: deps, env, redraw, press, statuses, post };
 }
 const buttons = (m: Msg) => m.components.flatMap((r) => r.components);
 
@@ -144,6 +144,19 @@ test("a double press pays each user once; the post then shows them paid and the 
   await x.redraw();
   assert.deepEqual([x.statuses(), buttons(x.s.messages[0])], [{ Alpha: "Paid", Bravo: "Paid" }, []]);
   assert.match((await x.press(id)).reply, /paid 0 [\s\S]*Nobody was left to pay/);
+  assert.equal(x.w.calls.length, 2);
+});
+
+test("Pay all stops at its time budget and says to tap again for the rest", async () => {
+  const x = server();
+  await x.redraw();
+  let clock = 0;
+  x.env.now = () => clock;
+  x.w.answer = async () => { clock += 9 * 60_000; return { ok: true, id: x.w.calls.length }; };
+  assert.match((await x.press()).reply, /paid 1 [\s\S]*Out of time: 1 not tried\. Tap Pay all unpaid again/);
+  assert.equal(x.w.calls.length, 1);
+  await x.redraw();
+  assert.match((await x.press()).reply, /paid 1 /);
   assert.equal(x.w.calls.length, 2);
 });
 

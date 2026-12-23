@@ -56,14 +56,17 @@ export async function announceVoids(leagueId: string, bets: VoidedBet[]) {
 }
 
 /** Re-posts entries from the void log (admin payouts or voids made straight in the database, whose posts never went
- *  out): the last `hours` hours, optionally only those whose reason or admin name contains `match`. Returns how many. */
+ *  out): the last `hours` hours, optionally only those whose reason or admin name contains `match`. Returns how many.
+ *  Throws when the log or the bets can't be read, so that never reads as "nothing to post". */
 export async function repostVoids(leagueId: string, hours: number, match?: string): Promise<number> {
   const admin = supabaseAdmin();
   const since = new Date(Date.now() - Math.max(1, Math.min(48, hours)) * 3600_000).toISOString();
-  const { data: voids } = await admin.from("market_trade_voids").select("trade_id, delta, reason, voided_by").eq("league_id", leagueId).gte("created_at", since);
+  const { data: voids, error: voidError } = await admin.from("market_trade_voids").select("trade_id, delta, reason, voided_by").eq("league_id", leagueId).gte("created_at", since);
+  if (voidError) throw new Error(voidError.message);
   const rows = (voids || []).filter((v) => !match || `${v.reason} ${v.voided_by}`.toLowerCase().includes(match.toLowerCase()));
   if (!rows.length) return 0;
-  const { data: trades } = await admin.from("market_trades").select("id, season, user_id, market_key, outcome_id, side").in("id", rows.map((v) => Number(v.trade_id)));
+  const { data: trades, error: tradeError } = await admin.from("market_trades").select("id, season, user_id, market_key, outcome_id, side").in("id", rows.map((v) => Number(v.trade_id)));
+  if (tradeError) throw new Error(tradeError.message);
   const byId = new Map((trades || []).map((t) => [Number(t.id), t]));
   const bets: VoidedBet[] = [];
   for (const v of rows) {

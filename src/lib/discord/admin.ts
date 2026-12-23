@@ -7,12 +7,16 @@ import { dc } from "./rest";
 
 const cache = new Map<string, { at: number; ids: string[] | null }>();
 
-/** Ids of the server's roles named "admin" (null = the server has none). Cached 5 minutes. */
+/** Ids of the server's roles named "admin" (null = the server has none). Cached 5 minutes. Throws when Discord can't
+ *  list the roles and there's no earlier answer: that isn't "no admin role". */
 export async function adminRoleIds(guildId: string): Promise<string[] | null> {
   const hit = cache.get(guildId);
   if (hit && Date.now() - hit.at < 5 * 60_000) return hit.ids;
   const r = await dc("GET", `/guilds/${guildId}/roles`);
-  if (!r.ok || !Array.isArray(r.data)) return hit?.ids ?? null;
+  if (!r.ok || !Array.isArray(r.data)) {
+    if (hit) return hit.ids;
+    throw new Error(`Discord couldn't list the server's roles (${r.status})`);
+  }
   const ids = (r.data as { id: string; name: string }[]).filter((x) => x.name.trim().toLowerCase() === "admin").map((x) => x.id);
   const out = ids.length ? ids : null;
   cache.set(guildId, { at: Date.now(), ids: out });
@@ -23,7 +27,10 @@ export type AdminCheckable = { guild_id?: string; member?: { roles?: string[]; p
 
 export async function isLeagueAdmin(i: AdminCheckable): Promise<boolean> {
   if (!i.guild_id || !i.member) return false;
-  const ids = await adminRoleIds(i.guild_id).catch(() => null);
+  let ids: string[] | null;
+  // unknown roles refuse: falling back to Administrator here would let in someone the "admin" role doesn't
+  try { ids = await adminRoleIds(i.guild_id); }
+  catch (e) { console.error("admin check refused, the role lookup failed", i.guild_id, (e as Error).message); return false; }
   if (ids) return (i.member.roles || []).some((r) => ids.includes(r));
   return (BigInt(i.member.permissions || "0") & BigInt(1 << 3)) !== BigInt(0);
 }
