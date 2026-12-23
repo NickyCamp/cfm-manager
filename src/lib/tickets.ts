@@ -97,8 +97,7 @@ export async function ticketBalance(cfg: TicketsConfig, discordId: string): Prom
  *  A clear refusal marks the move failed; anything ambiguous (timeout, 5xx) is marked failed with
  *  "check UnbelievaBoat", never retried blindly. Returns true only if UnbelievaBoat confirmed it.
  *  balance = the member's balance after the move, as UnbelievaBoat reported it (when it did). */
-export async function moveTickets(a: { cfg: TicketsConfig; leagueId: string; book: number; userId: string; discordId: string; amount: number; kind: "bet" | "refund" | "payout"; reason: string }): Promise<{ ok: boolean; id: number | null; error?: string; balance?: number }> {
-  const db = supabaseAdmin();
+export async function moveTickets(a: { cfg: TicketsConfig; leagueId: string; book: number; userId: string; discordId: string; amount: number; kind: "bet" | "refund" | "payout"; reason: string }, db = supabaseAdmin()): Promise<{ ok: boolean; id: number | null; error?: string; balance?: number }> {
   const amount = Math.round(a.amount);
   if (!amount) return { ok: true, id: null };
   const { data: row, error: le } = await db.from("market_ticket_moves").insert({ league_id: a.leagueId, book: a.book, user_id: a.userId, amount, kind: a.kind, reason: a.reason.slice(0, 200), status: "sending" }).select("id").single();

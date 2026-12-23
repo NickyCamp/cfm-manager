@@ -3,7 +3,7 @@
 // A small in-memory market_ledger; UnbelievaBoat and Discord are fakes. No network, no database; every id and name is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cardMoney, payoutButton, postPayoutReport, watchForRun, type PayDeps, type RunWatch } from "../src/lib/discord/payouts";
+import { cardMoney, payoutButton, postPayoutReport, watchForRun, type PayDeps, type ReportDeps, type RunWatch } from "../src/lib/discord/payouts";
 import { markFromSite, owedByMember } from "../src/lib/payoutLines";
 import { discordLinkOf, moveTickets } from "../src/lib/tickets";
 
@@ -14,7 +14,7 @@ const FLAG_NOTE = "Unused stake the bot couldn't send to UnbelievaBoat (move 7: 
 const CFG = { guildId: "guild", field: "cash" as const };
 
 type Row = Record<string, unknown>;
-type Op = { table: string; kind: "select" | "update"; patch: Row | null; filters: string[] };
+type Op = { table: string; kind: "select" | "update" | "insert"; patch: Row | null; filters: string[] };
 
 /** market_ledger, with the filters the payout code uses. `fail` answers an error instead; `before` runs just before a write. */
 function ledger(rows: Row[], moves: Row[] = []) {
@@ -32,12 +32,13 @@ function ledger(rows: Row[], moves: Row[] = []) {
     const tests: ((r: Row) => boolean)[] = [];
     const op: Op = { table, kind: "select", patch: null, filters: [] };
     const add = (name: string, t: (r: Row) => boolean) => { op.filters.push(name); tests.push(t); return q; };
-    let columns: string[] | null = null;
+    let columns: string[] | null = null, one = false;
     const run = () => {
       if (op.kind === "update") hooks.before?.(op);
       if (hooks.fail?.(op)) return { data: null, error: { message: "timeout" } };
-      const hit = (table === "market_ticket_moves" ? moves : rows).filter((r) => tests.every((t) => t(r)));
+      const hit = (table === "market_ticket_moves" ? moves : table === "market_ledger" ? rows : []).filter((r) => tests.every((t) => t(r)));
       if (op.kind === "update") { writes.push(op); hit.forEach((r) => Object.assign(r, op.patch)); }
+      if (op.kind === "insert") { const row: Row = { id: moves.length + 1, ...op.patch }; moves.push(row); return { data: one ? { id: row.id } : [row], error: null }; }
       // only what was asked for, and at most 1,000 rows a request, like Supabase
       const out = hit.slice(0, 1000).map((r) => (columns ? Object.fromEntries(columns.map((c) => [c, r[c]])) : r));
       return { data: structuredClone(out), error: null };
@@ -45,8 +46,12 @@ function ledger(rows: Row[], moves: Row[] = []) {
     const q = {
       select: (cols?: string) => { columns = cols ? cols.split(",").map((c) => c.trim()) : null; return q; },
       update: (p: Row) => { op.kind = "update"; op.patch = p; return q; },
+      insert: (p: Row) => { op.kind = "insert"; op.patch = p; return q; },
+      single: () => { one = true; return q; },
+      order: () => q,
+      range: () => q,
       eq: (c: string, v: unknown) => add(`eq ${c}`, (r) => r[c] === v),
-      in: (c: string, v: unknown[]) => add(`in ${c}`, (r) => v.includes(r[c])),
+      in: (c: string, v: unknown[]) => add(`in ${c} ${v.join()}`, (r) => v.includes(r[c])),
       is: (c: string) => add(`is ${c}`, (r) => r[c] == null),
       not: (c: string, o: string, v: string | null) => add(`not ${c}`, (r) => (o === "is" ? r[c] != null : r[c] != null && !like(String(v)).test(String(r[c])))),
       like: (c: string, v: string) => add(`like ${c}`, (r) => test1(r, c, "like", v)),
@@ -59,7 +64,7 @@ function ledger(rows: Row[], moves: Row[] = []) {
     };
     return q;
   };
-  return { rows, writes, hooks, client: () => ({ from }) as never };
+  return { rows, moves, writes, hooks, client: () => ({ from }) as never };
 }
 
 let nextId = 0;
@@ -209,44 +214,46 @@ test("a claim worth nothing is let go and not sent", async () => {
 
 // ---------- posting the report ----------
 
-/** Posts the report against a stubbed network: Discord answers cards with `cardStatus`; the database refuses every write
- *  unless `accept`, and `writes` records them. */
+/** Posts the report with the fake database and a stubbed Discord that answers cards with `cardStatus`; the database
+ *  refuses every write unless `accept`, and `writes` records them. */
 async function report({ cardStatus = 200, lines, accept = false }: { cardStatus?: number; lines?: Row[]; accept?: boolean } = {}) {
-  const keys = ["NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "DISCORD_BOT_TOKEN"] as const;
-  const before = keys.map((k) => process.env[k]), realFetch = globalThis.fetch, realError = console.error;
-  process.env.NEXT_PUBLIC_SUPABASE_URL = "http://db.test";
-  process.env.SUPABASE_SERVICE_ROLE_KEY = process.env.DISCORD_BOT_TOKEN = "test";
-  const writes: { query: URLSearchParams; body: Row }[] = [];
-  const ledgerLines = lines ?? [
-    { id: 1, user_id: USER, kind: "credit", amount: 2000, note: "prize", applied_at: null, applied_by: null, created_at: "2027-01-09T00:00:00Z" },
-    { id: 2, user_id: USER, kind: "credit", amount: 5000, note: "prize", applied_at: null, applied_by: "check UnbelievaBoat · move 12", created_at: "2027-01-09T00:00:00Z" },
-  ];
+  const before = process.env.DISCORD_BOT_TOKEN, realFetch = globalThis.fetch, realError = console.error;
+  process.env.DISCORD_BOT_TOKEN = "test";
+  const db = ledger(lines ?? [
+    { id: 1, user_id: USER, kind: "credit", amount: 2000, note: "prize", applied_at: null, applied_by: null },
+    { id: 2, user_id: USER, kind: "credit", amount: 5000, note: "prize", applied_at: null, applied_by: "check UnbelievaBoat · move 12" },
+  ]);
   const posted: { components?: { components: { label: string }[] }[]; embeds: { title: string; description: string }[] }[] = [];
   const logged: string[] = [];
   let keyWrites = 0;
-  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  db.hooks.fail = (op) => {
+    if (op.kind !== "update") return false;
+    keyWrites++;
+    return !accept;
+  };
+  const deps: ReportDeps = {
+    db: db.client,
+    ledger: (async () => db.rows.map((r) => ({ id: r.id, userId: r.user_id, kind: r.kind, market: null, amount: r.amount, note: r.note, appliedBy: r.applied_by }))) as never,
+    settings: async () => null,
+    names: async () => new Map([[USER, "Member"]]),
+    closes: (async () => new Map()) as ReportDeps["closes"],
+    link: async () => ({ id: DISCORD, name: "Member" }),
+  };
   console.error = (...a: unknown[]) => { logged.push(a.map(String).join(" ")); };
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input), method = init?.method ?? "GET";
-    if (url.includes("discord.com")) {
-      if (url.endsWith("/messages")) posted.push(JSON.parse(String(init?.body)));
-      return json({ id: "channel" }, url.endsWith("/messages") && posted.length > 1 ? cardStatus : 200);
-    }
-    if (method === "PATCH") {
-      keyWrites++;
-      writes.push({ query: new URL(url).searchParams, body: JSON.parse(String(init?.body)) });
-      return accept ? json([]) : json({ message: "database down" }, 400);
-    }
-    return json(url.includes("/market_ledger") ? ledgerLines : []);
+    const url = String(input);
+    assert.match(url, /^https:\/\/discord\.com\//);
+    if (url.endsWith("/messages")) posted.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ id: "channel" }), { status: url.endsWith("/messages") && posted.length > 1 ? cardStatus : 200, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   try {
     const d = { season: { year: 2027, stage: 1, week: 4, title: "Week 4" }, teams: [], games: [] };
-    const r = await postPayoutReport({ slug: "tst", leagueId: LEAGUE, guildId: "guild", categoryId: "cat", d: d as never, book: {} as never, tickets: CFG });
-    return { r, posted, logged, keyWrites, writes };
+    const r = await postPayoutReport({ slug: "tst", leagueId: LEAGUE, guildId: "guild", categoryId: "cat", d: d as never, book: {} as never, tickets: CFG }, deps);
+    return { r, posted, logged, keyWrites, writes: db.writes, rows: db.rows };
   } finally {
     globalThis.fetch = realFetch;
     console.error = realError;
-    keys.forEach((k, i) => { if (before[i] === undefined) delete process.env[k]; else process.env[k] = before[i]; });
+    if (before === undefined) delete process.env.DISCORD_BOT_TOKEN; else process.env.DISCORD_BOT_TOKEN = before;
   }
 }
 
@@ -258,7 +265,7 @@ test("the report posts each send's buttons on its own row, and logs a report key
   assert.match(card.embeds[0].title, /\+2,000 Tickets/);
   assert.match(posted[0].embeds[0].description, /\*\*5,000\*\* Tickets from earlier sends aren't in that total/);
   assert.equal(keyWrites, 3);
-  assert.ok(logged.some((l) => /payout ledger write report .*database down/.test(l)), logged.join("\n"));
+  assert.ok(logged.some((l) => /payout ledger write report .*timeout/.test(l)), logged.join("\n"));
 });
 
 test("a card that fails to post is logged and counted", async () => {
@@ -270,13 +277,14 @@ test("a card that fails to post is logged and counted", async () => {
 test("the net-zero write marks only the free lines, and only while they're still free", async () => {
   const row = (id: number, amount: number, applied_by: string | null = null) => ({ id, user_id: USER, kind: "credit", amount, note: "prize", applied_at: null, applied_by, created_at: "2027-01-09T00:00:00Z" });
   const expired = `waiting ${ADMIN} ${(Date.now() - 60 * 60_000).toString(36)}`;
-  const { writes } = await report({ accept: true, lines: [row(1, 500), row(2, -500, expired), row(3, 5000, "check UnbelievaBoat · move 12"), row(4, 100, `waiting ${ADMIN} ${Date.now().toString(36)}`)] });
-  const zero = writes.filter((w) => w.body.applied_at);
+  const { writes, rows } = await report({ accept: true, lines: [row(1, 500), row(2, -500, expired), row(3, 5000, "check UnbelievaBoat · move 12"), row(4, 100, `waiting ${ADMIN} ${Date.now().toString(36)}`)] });
+  const zero = writes.filter((w) => w.patch!.applied_at);
   assert.equal(zero.length, 1);
-  assert.equal(zero[0].body.applied_by, "nothing to apply (net 0)");
-  assert.deepEqual(zero[0].query.get("id")!.match(/\d+/g)!.map(Number).sort(), [1, 2]);
-  assert.equal(zero[0].query.get("applied_at"), "is.null");
-  assert.equal(zero[0].query.get("or"), `(applied_by.is.null,applied_by.like.confirmed%,applied_by.eq.${expired})`);
+  assert.equal(zero[0].patch!.applied_by, "nothing to apply (net 0)");
+  assert.deepEqual(zero[0].filters.find((f) => f.startsWith("in id "))!.slice(6).split(",").sort(), ["1", "2"]);
+  assert.ok(zero[0].filters.includes("is applied_at"));
+  assert.ok(zero[0].filters.includes(`or applied_by.is.null,applied_by.like.confirmed%,applied_by.eq.${expired}`));
+  assert.deepEqual(rows.filter((r) => r.applied_at).map((r) => r.id), [1, 2]);
 });
 
 // ---------- the Discord link and the manual fallback ----------
@@ -680,27 +688,22 @@ test("a member with nothing free gets no amount and no lines to mark", () => {
 // ---------- the Ticket move log ----------
 
 test("a 408 is logged as may have gone through, another 4xx as refused", async () => {
-  const keys = ["NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "UNBELIEVABOAT_TOKEN"] as const;
-  const before = keys.map((k) => process.env[k]), realFetch = globalThis.fetch;
-  process.env.NEXT_PUBLIC_SUPABASE_URL = "http://db.test";
-  process.env.SUPABASE_SERVICE_ROLE_KEY = process.env.UNBELIEVABOAT_TOKEN = "test";
+  const before = process.env.UNBELIEVABOAT_TOKEN, realFetch = globalThis.fetch;
+  process.env.UNBELIEVABOAT_TOKEN = "test";
   try {
     for (const [status, unsureMove] of [[408, true], [403, false]] as const) {
-      let logged = "";
-      globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-        if (String(url).includes("unbelievaboat.com")) return new Response(JSON.stringify({ message: "no" }), { status });
-        if (init?.method === "POST") return new Response(JSON.stringify({ id: 5 }), { status: 201, headers: { "content-type": "application/json" } });
-        logged = String(JSON.parse(String(init?.body)).error);
-        return new Response(null, { status: 204 });
-      }) as typeof fetch;
-      const r = await moveTickets({ cfg: CFG, leagueId: LEAGUE, book: 20271, userId: USER, discordId: DISCORD, amount: 500, kind: "payout", reason: "test" });
+      const db = ledger([]);
+      globalThis.fetch = (async () => new Response(JSON.stringify({ message: "no" }), { status })) as typeof fetch;
+      const r = await moveTickets({ cfg: CFG, leagueId: LEAGUE, book: 20271, userId: USER, discordId: DISCORD, amount: 500, kind: "payout", reason: "test" }, db.client());
+      const logged = String(db.moves[0].error);
       assert.equal(r.ok, false);
       assert.match(r.error!, new RegExp(`^UnbelievaBoat ${status}`)); // what Pay's refusal rule reads
+      assert.equal(db.moves[0].status, "failed");
       assert.equal(logged.includes("may have gone through: check UnbelievaBoat"), unsureMove, `${status}: ${logged}`);
     }
   } finally {
     globalThis.fetch = realFetch;
-    keys.forEach((k, i) => { if (before[i] === undefined) delete process.env[k]; else process.env[k] = before[i]; });
+    if (before === undefined) delete process.env.UNBELIEVABOAT_TOKEN; else process.env.UNBELIEVABOAT_TOKEN = before;
   }
 });
 
@@ -805,6 +808,23 @@ test("a maybe-sent card loses the command even when its printed Net already matc
   const w = world([line(2000)], { move: { ok: false, id: 5, error: "timeout" } });
   const card = embedOf(await w.tap("mpp", CFG, ADMIN, [{ description: "**Net: 0 Tickets**\n/add-money amount: 2000" }]));
   assert.doesNotMatch(card.description!, /add-money/);
+});
+
+test("a sent-but-not-recorded or still-locked card loses the command even when its printed Net already matches", async () => {
+  const embeds = [{ description: "**Net: 0 Tickets**\n/add-money amount: 2000" }];
+  const unrecorded = world([line(2000)]);
+  unrecorded.db.hooks.fail = (op) => String(op.patch?.applied_by).includes("paid move");
+  const stuck = world([line(2000)], { move: { ok: false, id: 5, error: "UnbelievaBoat 403: no" } });
+  stuck.db.hooks.fail = (op) => op.kind === "update" && op.patch?.applied_by === null;
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    for (const [w, said] of [[unrecorded, /couldn't record it/], [stuck, /couldn't be unlocked/]] as const) {
+      const card = embedOf(await w.tap("mpp", CFG, ADMIN, embeds));
+      assert.match(card.footer.text, said);
+      assert.doesNotMatch(card.description!, /add-money/);
+    }
+  } finally { console.error = realError; }
 });
 
 test("the unreadable-channel card drops the command and keeps the warning and buttons", async () => {

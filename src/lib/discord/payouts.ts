@@ -44,6 +44,16 @@ function lineFor(r: LedgerRow): string {
 
 const gameOf = (k: string | null) => Number(/^(?:game|props)-(\d+)/.exec(k || "")?.[1] || 0) || null;
 
+/** What the report reads from the database and accounts; tests pass their own. */
+export type ReportDeps = {
+  db: () => ReturnType<typeof supabaseAdmin>;
+  ledger: typeof ledgerRows;
+  settings: typeof leagueSettingsById;
+  names: typeof memberNames;
+  closes: typeof closeTimes;
+  link: typeof discordOfUser;
+};
+
 /** Builds and posts the report. Returns the new state (channel, report key) and a summary line. */
 export async function postPayoutReport(a: {
   slug: string; leagueId: string; guildId: string; categoryId: string; d: LeagueData; book: MarketBook; tickets: TicketsConfig; prev?: PayoutState; title?: string;
@@ -51,12 +61,12 @@ export async function postPayoutReport(a: {
   prizeMode?: boolean;
   /** Option B: the game week (index) the report is for; every member who bet in it gets a card with their bets. */
   week?: number | null;
-}): Promise<{ state: PayoutState; text: string }> {
-  const db = supabaseAdmin();
+}, deps: ReportDeps = { db: supabaseAdmin, ledger: ledgerRows, settings: leagueSettingsById, names: memberNames, closes: closeTimes, link: discordOfUser }): Promise<{ state: PayoutState; text: string }> {
+  const db = deps.db();
   const now = new Date();
   const reportKey = `${a.d.season.year}-${a.d.season.stage}-${a.d.season.week}.${now.getTime().toString(36)}`;
   const since = a.prev?.since || new Date(now.getTime() - 8 * 86400_000).toISOString();
-  const rows = (await ledgerRows(a.leagueId, { unapplied: true })).reverse();
+  const rows = (await deps.ledger(a.leagueId, { unapplied: true })).reverse();
 
   // who bet since the last report, and everyone's open bets (shown, not counted yet)
   const [recent, open] = await Promise.all([
@@ -73,22 +83,22 @@ export async function postPayoutReport(a: {
   const weekBets = a.prizeMode && a.week != null
     ? await getWeekSettledBets({ leagueId: a.leagueId, slug: a.slug, d: a.d, season: a.d.season.year, week: a.week }).catch((e) => { console.error("payouts week bets", (e as Error).message); return new Map<string, MySettled[]>(); })
     : new Map<string, MySettled[]>();
-  const lgSettings = a.prizeMode ? await leagueSettingsById(a.leagueId) : null;
+  const lgSettings = a.prizeMode ? await deps.settings(a.leagueId) : null;
   const firstTier = a.prizeMode ? prizeThreshold(1, prizeRulesOf(lgSettings || {})) : 0;
   const book = a.week != null ? prizeBook(a.d.season.year, a.week) : null;
   const history = a.prizeMode && book != null && weekProtected(lgSettings, book) ? await weekTrades(a.leagueId, book) : null;
   const protectedProfit = (user: string) => (history ? prizeProfit(history.trades.get(user) || [], history.voids, weekStartOf(lgSettings, book!)) : null);
   // floaters (Nick, 2026-12-09) get no card: nothing to pay them. Only a line to pay (none for floater weeks) brings one back.
-  const floaters = floatersOf(lgSettings ?? (await leagueSettingsById(a.leagueId)));
+  const floaters = floatersOf(lgSettings ?? (await deps.settings(a.leagueId)));
   const users = [...new Set([...rows.map((r) => r.userId), ...(a.prizeMode ? [...weekBets.keys()] : recent.map((r) => r.user_id))])]
     .filter((u) => !floaters[u] || rows.some((r) => r.userId === u));
-  const names = await memberNames(users);
+  const names = await deps.names(users);
   const { data: mem } = await db.from("league_members").select("user_id, team_abbr").eq("league_id", a.leagueId);
   const teamOf = new Map((mem || []).map((r) => [r.user_id, r.team_abbr || ""]));
 
   // kickoff check: listed kickoff vs. each member's last bet on that game
   const gameIds = [...new Set(rows.map((r) => gameOf(r.market)).filter((x): x is number => Boolean(x)))];
-  const closes = await closeTimes(a.leagueId, a.d.season.year);
+  const closes = await deps.closes(a.leagueId, a.d.season.year);
   const lastBet = new Map<string, string>(); // `${user}|${game}` -> iso
   if (gameIds.length) {
     const tr = await allRows<{ user_id: string; market_key: string; created_at: string }>((f, t) => db.from("market_trades").select("user_id, market_key, created_at")
@@ -113,7 +123,7 @@ export async function postPayoutReport(a: {
     const mine = rows.filter((r) => r.userId === uid);
     const money = cardMoney(reportKey, uid, mine, now.getTime());
     const { net } = money;
-    const disc = await discordOfUser(uid).catch(() => null);
+    const disc = await deps.link(uid).catch(() => null);
     const name = names.get(uid) || "Member";
     const bets = weekBets.get(uid) ?? [];
     const lines = [...bets.map(betLine), ...(bets.length ? [weekNetLine(bets, firstTier, mine.length > 0, protectedProfit(uid))] : []), ...money.payable.map(lineFor)];
