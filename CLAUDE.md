@@ -41,8 +41,8 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   before briefing: who receives it (and joiners, leavers, renames), the
   defaults (on/off, limits), which leagues it applies to, whether bonuses
   stack, what counts, and when it becomes payable.
-- Run at most 3 workers at once, and fewer for image-heavy work (each video
-  still costs a lot): 8 at once hit the 5-hour limit and stopped them all.
+- Run at most 3 workers at once, counting engineers still working on fixes,
+  and fewer for image-heavy work (each video still costs a lot): 8 at once hit the 5-hour limit and stopped them all.
   A worker stopped by a limit doesn't restart: resume it with SendMessage.
 - Before accepting any output, run its check yourself. If it fails, send it
   back with the failure. If a Haiku worker fails the same check twice, give
@@ -92,6 +92,7 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 - `npx eslint src scripts tests` (warnings exist; add no errors). Scratch
   scripts go in `.tmp/` (excluded in .git/info/exclude); plain `npm run lint`
   also lints them.
+- Before changing a user-visible string, grep tests/ for it.
 
 ## Project rules
 - Never push to main. Branch, open a PR, and merge only when Nick says
@@ -103,6 +104,8 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 - Start every branch from a fresh fetch:
   `git fetch origin main && git switch -c <name> origin/main`.
 - Ask before applying a migration or changing live data.
+- Apply migrations one call at a time and check each (to_regclass / pg_proc)
+  before the next: two in the same second collide on schema_migrations.
 - A new feature's failure (an unreadable new table, a stuck lock, a Discord
   error) may only stop that feature, never a live one (store, Markets,
   sync). Say so in the brief when new code touches shared paths.
