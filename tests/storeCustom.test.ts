@@ -77,6 +77,7 @@ function fakeDb(o: { siteBroken?: boolean } = {}) {
     purchases: async () => P.filter((p) => p.refundState == null).map((p) => ({ discordUserId: p.discordUserId, itemKey: p.itemKey, rawName: p.rawName, qty: p.qty, amount: p.amount, priceMismatch: false, boughtAt: p.boughtAt })),
     uses: async () => U.filter((u) => u.status !== "cancelled" && u.status !== "cancelling"),
     pending: async () => [],
+    applied: async () => [],
     addPurchase: async (row) => { if (P.some((p) => p.messageId === row.messageId)) return "duplicate"; P.push({ ...row, refundState: null, refundRequestId: null }); return "ok"; },
     addUse: async (row) => { if (U.some((u) => u.messageId === row.messageId)) return "duplicate"; U.push({ ...row }); return "ok"; },
     exists: async (kind, id) => (kind === "purchase" ? P : U).some((r) => r.messageId === id),
@@ -152,7 +153,7 @@ test("a charge that isn't confirmed gives no item until an admin says so; the ad
 
   const removed: string[] = [], resolved: string[] = [];
   const db: ResolveDb = {
-    find: async () => ({ discordUserId: ME, at: "2026-11-01T00:00:00.000Z", note: f.P[0].reviewNote, itemKey: f.P[0].itemKey }),
+    find: async () => ({ discordUserId: ME, at: "2026-11-01T00:00:00.000Z", note: f.P[0].reviewNote }),
     resolve: async (_k, id) => { resolved.push(id); await f.db.clearFlag("purchase", id); return "ok"; },
     resolveRefund: async () => "not_found",
     removePurchase: async (id) => { removed.push(id); Object.assign(f.P[0], { refundState: "refunded", needsReview: false }); return "ok"; },
@@ -160,9 +161,13 @@ test("a charge that isn't confirmed gives no item until an admin says so; the ad
   const d = { userId: "admin", isAdmin: async () => true, discordId: async () => null, whoLabel: async () => "admin", db, now: () => NOW };
   assert.equal((await resolveReview(d, { kind: "purchase", requestId: rid(1), outcome: "removed" })).status, 200);
   assert.deepEqual([removed, resolved, await held(f)], [[`site:${rid(1)}`], [], []]);
-  // a built-in item's purchase has no such button: its item is fixed in UnbelievaBoat
-  db.find = async () => ({ discordUserId: ME, at: "2026-11-01T00:00:00.000Z", note: null, itemKey: "ota" });
-  assert.equal((await resolveReview(d, { kind: "purchase", requestId: rid(1), outcome: "removed" })).status, 400);
+  // an UnbelievaBoat item's purchase that never happened can be removed too, so it counts in no limit or total
+  db.find = async () => ({ discordUserId: ME, at: "2026-11-01T00:00:00.000Z", note: null });
+  assert.equal((await resolveReview(d, { kind: "purchase", requestId: rid(2), outcome: "removed" })).status, 200);
+  assert.deepEqual(removed, [`site:${rid(1)}`, `site:${rid(2)}`]);
+  // without the removal the database offers, it isn't understood
+  delete db.removePurchase;
+  assert.equal((await resolveReview(d, { kind: "purchase", requestId: rid(2), outcome: "removed" })).status, 400);
   assert.equal((await resolveReview(d, { kind: "use", requestId: rid(1), outcome: "removed" })).status, 400);
 });
 

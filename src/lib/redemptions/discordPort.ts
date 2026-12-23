@@ -39,11 +39,8 @@ export function redeemPort(d: PortDeps = realDeps): RedeemPort {
     async useContext(slug, who) {
       const [starts, league] = await Promise.all([d.seasonStarts(who.leagueId), d.leagueData(slug)]);
       const db = d.useDb(who.leagueId);
-      const [pending, applied, uses] = await Promise.all([
-        db.pending(who.discordId),
-        db.appliedDevSteps(who.discordId, league?.pulledAt ?? null),
-        db.limitUses(who.discordId),
-      ]);
+      const [pending, uses] = await Promise.all([db.pending(who.discordId), db.limitUses(who.discordId)]);
+      const applied = await db.applied(who.discordId, league?.pulledAt ?? null);
       return { starts, pending, applied, uses };
     },
     waiting: (who) => loadMemberPendingUses(who.leagueId, who.discordId, d.client),

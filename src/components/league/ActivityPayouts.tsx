@@ -5,7 +5,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PayoutView } from "@/lib/activityPayouts/api";
-import { oneAtATime, type PayoutRow } from "@/lib/activityPayouts/rules";
+import { oneAtATime, toMark, type PayoutRow } from "@/lib/activityPayouts/rules";
 
 type Answer = { ok?: boolean; result?: string; text?: string; error?: string };
 type Line = { ok: boolean; text: string };
@@ -66,7 +66,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
   };
 
   const markOne = async (r: PayoutRow) => {
-    const a = await post({ op: "mark", season: view?.season, key: r.key, expect: r.payout });
+    const a = await post({ op: "mark", season: view?.season, key: r.key, expect: toMark(r) });
     setLog((l) => [...l, { ok: Boolean(a.ok), text: `${r.name}: ${a.text || a.error || "That didn't work."}` }]);
     return a;
   };
@@ -95,11 +95,11 @@ export function ActivityPayouts({ slug }: { slug: string }) {
   };
 
   const confirmMark = (r: PayoutRow) => {
-    if (confirm(`Record ${n0(r.payout)} Tickets to ${r.name} for ${view?.season} as already paid outside the site? No Tickets are sent, and this can't be undone here.`)) void run(() => markOne(r));
+    if (confirm(`Record ${n0(toMark(r))} Tickets to ${r.name} for ${view?.season} as already paid outside the site? No Tickets are sent, and this can't be undone here.`)) void run(() => markOne(r));
   };
 
   const unmarked = view?.rows.filter((r) => r.canMark) ?? [];
-  const unmarkedTotal = unmarked.reduce((s, r) => s + r.payout, 0);
+  const unmarkedTotal = unmarked.reduce((s, r) => s + toMark(r), 0);
 
   const markAll = () => {
     const gone = unmarked.filter((r) => r.status === "left").length;

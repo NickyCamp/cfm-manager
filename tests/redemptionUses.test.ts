@@ -393,7 +393,7 @@ test("a redeemed dev step applied since the last sync counts: the next one is th
   row.applied_at = "2026-12-01T13:00:00.000Z";
 
   // the data still says Normal: the admin has done N->S, so this one is S->SS
-  const applied = await w.db.appliedDevSteps(ME, synced);
+  const applied = await w.db.applied(ME, synced);
   assert.deepEqual(grantPlayers(DEV_STEP_KEY, ROSTER, [], applied).find((p) => p.id === 1)!.dev, 1);
   const next = await w.use(DEV, { ...on(1), syncedAt: synced });
   assert.ok(next.ok);
@@ -408,11 +408,11 @@ test("a redeemed dev step applied since the last sync counts: the next one is th
   assert.equal(later.itemKey, "ns");
   w.uses().pop();
   row.verify_state = "confirmed";
-  assert.deepEqual(await w.db.appliedDevSteps(ME, synced), []);
+  assert.deepEqual(await w.db.applied(ME, synced), []);
   row.verify_state = "waiting";
 
-  // the store's own checks don't look at it
-  assert.ok((await w.storeUse("ns", 1)).ok);
+  // the store's own checks count it too: he is a Star already, so the store's Normal -> Star is refused
+  assert.ok(!(await w.storeUse("ns", 1)).ok);
 });
 
 // ---------- the check the page runs ----------
@@ -421,4 +421,47 @@ test("the page's check is the server's: an item with nothing left is refused", (
   const ctx = { roster: roster(), pending: [], uses: [], starts: STARTS, now: NOW };
   const r = checkGrantUse("steroid", "Steroid", 0, { players: [{ id: 1 }], choice: "thp" }, ctx);
   assert.ok(!r.ok && /used all/.test(r.errors[0]));
+});
+
+test("applied uses: both tables, applied after the sync and not confirmed (any other check state), oldest first; a UB store use isn't the site's", async () => {
+  const w = world();
+  const row = (table: string, id: string, appliedAt: string, verify: string | null, extra: Row = {}) => w.tables[table].push({
+    league_id: LEAGUE, message_id: id, discord_user_id: ME, item_key: table === "store_uses" ? "ota" : "ns", status: "applied", applied_at: appliedAt,
+    verify_state: verify, source: "site", details: { players: [{ id: "1", name: "Player 1", position: "WR" }], tag: id }, ...extra,
+  });
+  const synced = "2026-12-01T00:00:00.000Z";
+  row("store_uses", "site:a", "2026-12-01T05:00:00.000Z", "waiting");
+  row("redemption_uses", "grant:b", "2026-12-01T03:00:00.000Z", "cant_check");
+  row("store_uses", "site:c", "2026-12-01T06:00:00.000Z", "confirmed");
+  row("store_uses", "site:d", "2026-11-30T23:00:00.000Z", "waiting"); // before the sync: the data shows it
+  row("store_uses", "ub:e", "2026-12-01T07:00:00.000Z", "waiting", { source: "ub" });
+  const tags = (l: { details: unknown }[]) => l.map((u) => (u.details as { tag: string }).tag);
+  assert.deepEqual(tags(await w.store.applied(ME, synced)), ["grant:b", "site:a"]);
+  // data of unknown age: only the ones still being checked
+  assert.deepEqual(tags(await w.store.applied(ME, null)).sort(), ["site:a", "site:d"]);
+  // a table that can't be read stops the check, never reads as none
+  w.down.add("redemption_uses");
+  await assert.rejects(w.store.applied(ME, synced));
+});
+
+test("a redeemed use flagged for an admin (never seen in Madden) can be marked resolved, once, by another admin", async () => {
+  const w = world();
+  const requestId = uuid(700), done: string[] = [];
+  assert.ok((await w.use(STEROID, { ...on(1), requestId, choice: "thp" })).ok);
+  assert.equal((await siteGrantQueue(LEAGUE, { action: "apply", requestId }, queueDeps(w, done))).status, 200);
+  const resolve = () => siteGrantQueue(LEAGUE, { action: "resolve", requestId, note: "checked in Madden" }, queueDeps(w, done));
+  // not flagged: nothing to resolve
+  assert.equal((await resolve()).status, 409);
+  const [row] = w.uses();
+  Object.assign(row, { needs_review: true, verify_state: "not_matched" });
+  const both = await Promise.all([resolve(), resolve()]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
+  assert.equal(row.needs_review, false);
+  assert.match(String(row.review_note), /resolved by .*: checked in Madden/);
+  assert.equal(row.status, "applied", "the use itself stays as it is");
+  assert.ok(done.includes("resolved"));
+  // the member can't resolve their own
+  Object.assign(row, { needs_review: true });
+  const own = { ...queueDeps(w, done), discordId: async () => ME };
+  assert.equal((await siteGrantQueue(LEAGUE, { action: "resolve", requestId }, own)).status, 400);
 });

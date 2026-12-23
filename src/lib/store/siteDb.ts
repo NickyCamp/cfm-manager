@@ -113,6 +113,32 @@ export function siteDb(leagueId: string, client: () => SupabaseClient = supabase
       const rows = (list: Record<string, unknown>[] | null) => (list || []).map((r) => ({ itemKey: r.item_key as string, details: (r.details as UseDetails | null) ?? null }));
       return [...rows(data), ...rows(g.data).map((u) => ({ ...u, grant: true }))];
     },
+    async applied(discordId, syncedAt): Promise<PendingUse[]> {
+      // no `grant` mark: these are done in Madden, so they count toward ratings and dev and block nothing
+      const read = async (table: "store_uses" | "redemption_uses") => {
+        const go = (cols: string) => {
+          let q = db().from(table).select(cols).eq("league_id", leagueId).eq("discord_user_id", discordId).eq("status", "applied");
+          // a store use made in UnbelievaBoat itself isn't the site's; every redeemed use is (its column only defaults to "site")
+          if (table === "store_uses") q = q.eq("source", "site");
+          // data of an unknown age: only the ones still being checked against Madden, so old ones don't pile up
+          q = syncedAt ? q.gt("applied_at", syncedAt) : q.eq("verify_state", "waiting");
+          return q.order("applied_at").order("message_id");
+        };
+        let res = await go("item_key, details, applied_at, verify_state");
+        // before migration 0021 there is no check against Madden, so nothing is confirmed
+        if (res.error && syncedAt && isMissingColumn(res.error)) res = await go("item_key, details, applied_at");
+        if (res.error) {
+          if (table === "redemption_uses" && noGrantTable(res.error)) return [];
+          if (table === "store_uses" && !syncedAt && isMissingColumn(res.error)) return [];
+          return unavailable(table === "store_uses" ? "applied uses" : "applied redeemed items", res.error);
+        }
+        return (res.data || []) as unknown as Record<string, unknown>[];
+      };
+      const [store, grants] = await Promise.all([read("store_uses"), read("redemption_uses")]);
+      return [...store, ...grants].filter((r) => r.verify_state !== "confirmed")
+        .sort((a, b) => String(a.applied_at).localeCompare(String(b.applied_at)))
+        .map((r) => ({ itemKey: r.item_key as string, details: (r.details as UseDetails | null) ?? null }));
+    },
     async addPurchase(row: PurchaseRow) {
       const { error } = await db().from("store_purchases").insert({
         league_id: leagueId, message_id: row.messageId, discord_user_id: row.discordUserId, item_key: row.itemKey, raw_name: row.rawName,
@@ -227,7 +253,7 @@ export function resolveDb(leagueId: string, client: () => SupabaseClient = supab
         return q.maybeSingle();
       };
       // the refund columns exist only after migration 0020: without them there are no refunds to find, and a purchase is read as before
-      let res = await base(kind === "use" ? `discord_user_id, review_note, ${at}` : `discord_user_id, review_note, ${at}, amount, refund_state, item_key`);
+      let res = await base(kind === "use" ? `discord_user_id, review_note, ${at}` : `discord_user_id, review_note, ${at}, amount, refund_state`);
       if (res.error && kind !== "use" && isMissingColumn(res.error)) {
         if (kind === "refund") return null;
         res = await base(`discord_user_id, review_note, ${at}`);
@@ -236,7 +262,7 @@ export function resolveDb(leagueId: string, client: () => SupabaseClient = supab
       if (!res.data) return null;
       const r = res.data as unknown as Record<string, string | number | null>;
       const state = r.refund_state === "refunding" || r.refund_state === "refunded" ? r.refund_state : null;
-      return { discordUserId: String(r.discord_user_id), at: String(r[at]), note: r.review_note == null ? null : String(r.review_note), ...(kind === "use" ? {} : { refundState: state, amount: Number(r.amount), ...(r.item_key == null ? {} : { itemKey: String(r.item_key) }) }) };
+      return { discordUserId: String(r.discord_user_id), at: String(r[at]), note: r.review_note == null ? null : String(r.review_note), ...(kind === "use" ? {} : { refundState: state, amount: Number(r.amount) }) };
     },
     async resolve(kind, messageId, note, by, at) {
       // a use whose cancel wasn't confirmed ('cancelling', admin queue): the admin checked the member's inventory and fixed it by hand, so the use is

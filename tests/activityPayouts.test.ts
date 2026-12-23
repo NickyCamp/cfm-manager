@@ -200,6 +200,21 @@ test("a failed or unanswered difference keeps what was already paid", async () =
   assert.deepEqual([r.status, r.paid, r.difference], ["paid", 55_000, 15_000]);
 });
 
+test("a difference Pay can't send (paid to another Discord account) can be marked paid by hand, once, and then shows nothing owed", async () => {
+  const { pay, mark, row, w } = world();
+  await pay("alpha", 55_000);
+  w.st.games["100"].by["1"].s = "P";
+  w.rows[0].discord_user_id = "discord-9"; // the season was paid to an account that isn't theirs now
+  const r = await row("Alpha");
+  assert.deepEqual([r.difference, r.canPayDifference, r.canMark], [15_000, false, true]);
+  assert.equal((await mark("alpha", 55_000)).status, 409, "the figure to mark is the difference, not the season");
+  const both = await Promise.all([mark("alpha", 15_000), mark("alpha", 15_000)]);
+  assert.deepEqual(both.map((x) => x.status).sort(), [200, 409]);
+  const after = await row("Alpha");
+  assert.deepEqual([after.paid, after.difference, after.canMark], [70_000, 0, false]);
+  assert.equal(w.calls.length, 1, "nothing more is sent");
+});
+
 test("fewer than paid is shown, never taken back; new amounts don't reopen a paid season", async () => {
   const { pay, row, deps, w } = world();
   await pay("alpha", 55_000);

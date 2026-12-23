@@ -81,7 +81,7 @@ function MyUses({ uses }: { uses: MyUse[] }) {
 function AdminLink({ slug, review }: { slug: string; review: { length: number } | null }) {
   return (
     <p className="muted store-note">
-      Admins: <Link href={`/l/${slug}/admin/store`}>Store queue</Link> (uses to apply in Madden){review == null ? "" : review.length > 0 ? ` · ${review.length} request${review.length === 1 ? "" : "s"} need an admin` : ""}.
+      Admins: <Link href={`/l/${slug}/admin/store`}>Store queue</Link> (uses to apply in Madden){review == null ? " · Couldn't load the requests that need an admin" : review.length > 0 ? ` · ${review.length} request${review.length === 1 ? "" : "s"} need an admin` : ""}.
     </p>
   );
 }

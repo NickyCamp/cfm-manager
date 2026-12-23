@@ -18,8 +18,8 @@ export type GrantContext = {
   roster: Map<number, PlayerInfo>;
   /** The member's uses still waiting for an admin, store and redeemed. */
   pending: PendingUse[];
-  /** Redeemed dev steps an admin applied that the league data doesn't show yet (applied since its last sync): the player already
-   *  has the step, so it raises his dev trait here, and the next one is the step after it. */
+  /** Uses an admin applied that the league data doesn't show yet (applied since its last sync), store and redeemed: the player already
+   *  has them, so they count toward his ratings and dev trait here, and block nothing. */
   applied?: PendingUse[];
   /** The member's redeemed uses (never store ones): what the redemption limits count. */
   uses: RedeemedUse[];
@@ -52,7 +52,7 @@ export const devStepKey = (p: PlayerInfo, catalog: Catalog = DEFAULT_REDEMPTION_
 export const devWaiting = (pending: readonly PendingUse[], playerId: number, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): boolean =>
   pending.some((u) => effectOfUse(u.itemKey, u.details, catalog)?.kind === "dev" && u.details?.players?.some((p) => p.id === String(playerId)));
 
-/** The player as he stands for a redeemed item: the applied dev steps the data doesn't show yet, then the waiting uses. */
+/** The player as he stands for a redeemed item: the applied uses the data doesn't show yet, then the waiting uses. */
 export const grantPlayer = (p: PlayerInfo, pending: readonly PendingUse[], applied: readonly PendingUse[] = [], catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): PlayerInfo =>
   applyPending(p, [...applied, ...pending], catalog);
 

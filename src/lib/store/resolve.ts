@@ -2,8 +2,7 @@
 // purchase or use by hand after checking UnbelievaBoat, which also lets that member buy and use again (actions.ts refuses while any of
 // their rows is marked). Pure: the signed-in user, the admin check and the database are passed in, so the tests run it against fakes.
 import { IN_PROGRESS_NOTE, isRequestId } from "./actions";
-import { isSiteKey } from "./catalogDoc/lookup";
-import { REFUND_NOT_DONE } from "./refund";
+import { PURCHASE_REMOVED, REFUND_NOT_DONE } from "./refund";
 
 /** A request marked "in progress" younger than this may just be slow: it can't be resolved yet. */
 export const IN_PROGRESS_MS = 2 * 60_000;
@@ -18,8 +17,6 @@ export type ReviewFound = {
   refundState?: "refunding" | "refunded" | null;
   /** A purchase row's price: what "Refund finished" records as the amount refunded. */
   amount?: number;
-  /** A purchase row's item: one held on the site exists only through this row, so the admin can also remove it. */
-  itemKey?: string;
 };
 /** What an admin found when they checked a stuck refund: "finished" (the item is gone and the Tickets were given) or "not_refunded" (the member still has the item and no Tickets). */
 export type RefundOutcome = "finished" | "not_refunded";
@@ -44,8 +41,8 @@ export type ResolveDb = {
   /** Settles a stuck refund (the purchase row claimed by this refund request id), only while it is still 'refunding' and flagged: "finished" marks it
    *  refunded (time, `amount`); "not_refunded" gives the claim back (state and request id cleared) so it can be refunded again. Both clear the flag. */
   resolveRefund(refundRequestId: string, outcome: RefundOutcome, note: string, amount: number, at: string): Promise<"ok" | "not_found">;
-  /** A flagged purchase of an item held on the site whose Tickets weren't taken (or were given back by hand): the row is kept, marked
-   *  refunded with 0 Tickets, so the member doesn't hold the item. Only while it is flagged and unclaimed. */
+  /** A flagged purchase that never happened (no Tickets taken, or given back by hand, and no item given): the row is kept, marked refunded
+   *  with 0 Tickets, so it counts in no limit or total and a site-held item isn't held. Only while it is flagged and unclaimed. */
   removePurchase?(messageId: string, note: string, at: string): Promise<"ok" | "not_found">;
 };
 export type ResolveDeps = {
@@ -65,7 +62,7 @@ export const RESOLVE_NOTE_MAX = 200;
 const bad = (status: number, error: string): ResolveReply => ({ status, body: { ok: false, error } });
 
 /** POST .../store/resolve  { kind: "purchase" | "use" | "refund", requestId, outcome?, note? }. A refund's outcome is "finished" or
- *  "not_refunded" (required). A purchase of a site-held item may be "removed" (else the member gets the item). */
+ *  "not_refunded" (required). A purchase may be "removed": it never happened (else it stands). */
 export async function resolveReview(deps: ResolveDeps, input: { kind?: unknown; requestId?: unknown; outcome?: unknown; note?: unknown }): Promise<ResolveReply> {
   if (!deps.userId) return bad(401, "Sign in first.");
   if (!(await deps.isAdmin(deps.userId).catch(() => false))) return bad(403, "Only league admins can mark a request resolved.");
@@ -82,8 +79,7 @@ export async function resolveReview(deps: ResolveDeps, input: { kind?: unknown; 
   if (kind === "purchase" && row.refundState === "refunding") return bad(409, "A refund of that purchase is waiting for an admin: settle it from the refund's own entry (Refund finished or Not refunded).");
   const mine = await deps.discordId(deps.userId).catch(() => null);
   if (mine && mine === row.discordUserId) return bad(403, "That's your own request, so another admin has to resolve it.");
-  // only an item held on the site can be removed here: an UnbelievaBoat one is fixed in the member's inventory
-  if (removing && !(row.itemKey && isSiteKey(row.itemKey) && deps.db.removePurchase)) return bad(400, "That request wasn't understood.");
+  if (removing && !deps.db.removePurchase) return bad(400, "That request wasn't understood.");
   if (stillInProgress(row, deps.now())) return bad(409, "That request is still in progress (it may just be slow). Wait a few minutes (a cancel can take up to 11), then check it again.");
   const extra = typeof input.note === "string" ? input.note.replace(/\s+/g, " ").trim().slice(0, RESOLVE_NOTE_MAX) : "";
   const by = await deps.whoLabel(deps.userId).catch(() => deps.userId as string);
@@ -99,8 +95,9 @@ export async function resolveReview(deps: ResolveDeps, input: { kind?: unknown; 
       return r === "ok" ? { status: 200, body: { ok: true } } : bad(404, "That refund isn't waiting for an admin any more. Reload the page.");
     }
     if (removing) {
-      const gone = await deps.db.removePurchase!(ref, `purchase removed, ${tail}`, at);
-      return gone === "ok" ? { status: 200, body: { ok: true } } : bad(404, "That request isn't waiting for an admin any more. Reload the page.");
+      const gone = await deps.db.removePurchase!(ref, `${PURCHASE_REMOVED}, ${tail}`, at);
+      // the caller redraws the tracker's chart for when it was bought: it counted there
+      return gone === "ok" ? { status: 200, body: { ok: true, removed: true, boughtAt: row.at } } : bad(404, "That request isn't waiting for an admin any more. Reload the page.");
     }
     const r = await deps.db.resolve(kind, ref, tail, by, at);
     // "cancelled": it was a cancel that wasn't confirmed and is now settled as cancelled (the use no longer counts: the caller redraws the tracker's charts)

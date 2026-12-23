@@ -185,3 +185,16 @@ export async function saveVerify(leagueId: string, messageId: string, expectChec
   if (error) { sayOnce(`${table === "store_uses" ? "store" : "redemption"} queue: couldn't save a check against Madden: ${error.message}`); return false; }
   return (data?.length ?? 0) === 1;
 }
+
+/** A member's uses in one table already applied in Madden, with a check recorded: what a later use stacks on when it is checked. The
+ *  newest 1,000. No redemption_uses table (migration 0024): none. */
+export async function loadAppliedUses(leagueId: string, discordId: string, table: UseTable, client: Client = supabaseAdmin): Promise<QueueRow[]> {
+  let q = client().from(table).select(`${COLS}, ${NEW_COLS}`).eq("league_id", leagueId).eq("discord_user_id", discordId).eq("status", "applied");
+  if (table === "store_uses") q = q.eq("source", "site");
+  const { data, error } = await q.order("used_at", { ascending: false }).limit(1000);
+  if (error) {
+    if (table === "redemption_uses" && (error.code === "42P01" || error.code === "PGRST205")) return [];
+    return unavailable("the member's applied uses", error, table);
+  }
+  return ((data || []) as unknown as Record<string, unknown>[]).map(rowOf).filter((r) => r.verifyState != null);
+}

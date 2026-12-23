@@ -11,7 +11,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { postDatePassed, postUseApplied, postVerifyFlag, realPostDeps, removeLeftoverPosts, type PostDeps } from "@/lib/discord/redemptionTracker";
 import type { Player } from "@/lib/league/types";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
-import { saveVerify } from "@/lib/store/queueDb";
+import { loadAppliedUses, saveVerify } from "@/lib/store/queueDb";
 import { seasonOf } from "@/lib/store/report";
 import type { QueueRow } from "@/lib/store/queueText";
 import { freshLeagueData, verifyApplied, type VerifyDeps } from "@/lib/store/verifyRun";
@@ -61,7 +61,8 @@ function verifyGrantUses(league: League, rows: QueueRow[], deadline: number | un
     what: `redemption verify ${league.slug}`,
     waiting: async () => capped(rows),
     others: (discordId) => {
-      const held = members.get(discordId) ?? loadStackableGrantUses(league.id, discordId, deps.client).then(capped);
+      // the redeemed uses waiting or applied, and the store's applied ones
+      const held = members.get(discordId) ?? Promise.all([loadStackableGrantUses(league.id, discordId, deps.client).then(capped), loadAppliedUses(league.id, discordId, "store_uses", deps.client)]).then((l) => l.flat());
       members.set(discordId, held);
       return held;
     },

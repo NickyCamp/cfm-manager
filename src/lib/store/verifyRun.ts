@@ -3,6 +3,7 @@
 // admins when a use never showed up. Hooked into the store tracker's 15-minute cron (storeTracker.ts storeTrackerCron), which already knows each
 // league's last sync time: a league with nothing waiting costs one small read and no Discord call; a check that changes nothing the posts say
 // makes no Discord call either.
+import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Player } from "@/lib/league/types";
 import { MAX_RATING, otaSeasonCap } from "./rules";
 import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
@@ -36,7 +37,7 @@ export type VerifyDeps = {
   log(message: string): void;
   /** What log lines start with: redeemed items' uses have their own (redemptions/cron.ts). */
   what?: string;
-  /** Redeemed items only: the member's uses that aren't cancelled, for stacking (verify.ts earlierRedeemed). A store use has none. */
+  /** The member's uses this check's ones stack on, store and redeemed (verify.ts earlierRedeemed). */
   others?(discordId: string): Promise<QueueRow[]>;
 };
 
@@ -53,7 +54,7 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
     const now = deps.now();
     const due = rows.map((row) => ({ row, step: nextStep({ appliedAt: row.appliedAt, verifyChecks: row.verifyChecks, verifySyncAt: row.verifySyncAt }, syncedAt, now) })).filter((x) => x.step !== "skip");
     if (!due.length) return 0;
-    // redeemed uses are checked in the order they were made, so one flagged in this run no longer counts under the later ones (`others` was read before)
+    // stacked uses are checked in the order they were made, so one flagged in this run no longer counts under the later ones (`others` was read before)
     if (deps.others) due.sort((a, b) => Date.parse(a.row.usedAt) - Date.parse(b.row.usedAt) || a.row.messageId.localeCompare(b.row.messageId));
     const settledOut = new Set<string>();
     let players: Player[] | null | undefined; // read once, and only when a comparison is needed
@@ -98,6 +99,14 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
   return changed;
 }
 
+/** What a member's store uses stack on: the applied uses of both tables (a waiting one has raised nothing yet; an OTA's own "from" holds
+ *  those made before it anyway). A redeemed use made with no season calendar had no season cap. */
+export async function storeOthers(leagueId: string, discordId: string, starts: string[], client?: () => SupabaseClient): Promise<QueueRow[]> {
+  const { loadAppliedUses } = await import("./queueDb");
+  const [store, grants] = await Promise.all([loadAppliedUses(leagueId, discordId, "store_uses", client), loadAppliedUses(leagueId, discordId, "redemption_uses", client)]);
+  return [...store, ...grants.map((r) => ({ ...r, ratingCapped: seasonOf(r.usedAt, starts) >= 1 }))];
+}
+
 /** The league's data read again from storage. It is memoized for a minute (in memory, and the storage file's own check): the tracker may have read it
  *  just before, from before the sync this check is for, so both copies are dropped and a check isn't spent on stale ratings. */
 export async function freshLeagueData(slug: string) {
@@ -118,7 +127,14 @@ export async function verifyLeague(league: { id: string; slug: string; lastSynce
   const freshData = () => (data ??= freshLeagueData(league.slug));
   // a catalog that can't be read is the built-in one here: the check goes on
   const { catalogOrDefault } = await import("./catalogDoc/db");
+  // each member's applied uses, read once
+  const members = new Map<string, Promise<QueueRow[]>>();
   const deps: VerifyDeps = {
+    others: (discordId) => {
+      const held = members.get(discordId) ?? storeOthers(league.id, discordId, league.seasonStarts);
+      members.set(discordId, held);
+      return held;
+    },
     catalog: await catalogOrDefault(league.id),
     waiting: async () => rows,
     players: async () => (await freshData())?.players ?? null,

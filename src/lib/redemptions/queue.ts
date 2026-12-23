@@ -13,6 +13,8 @@ import { GRANT_PREFIX } from "./use";
 export type GrantQueueDb = Pick<QueueDb, "get" | "markApplied"> & {
   /** pending -> cancelled, one conditional update, with who, when and the note. True when this call changed it. */
   cancel(messageId: string, by: string, at: string, note: string): Promise<boolean>;
+  /** Takes the needs_review flag off (the check against Madden sets it), one conditional update, with the note. True when this call changed it. */
+  resolve(messageId: string, note: string): Promise<boolean>;
 };
 export type GrantQueueDeps = Omit<ApplyDeps, "db" | "prefix" | "label"> & { db: GrantQueueDb };
 
@@ -34,6 +36,24 @@ export async function cancelGrantUse(deps: GrantQueueDeps, req: { requestId: str
     }
     const now = await deps.db.get(messageId).catch(() => null);
     return notActionable(now) ?? { ok: false, code: "handled", error: "That use was just handled. Reload the page." };
+  } catch (e) {
+    return { ok: false, code: "unavailable", error: (e as Error).message || "The queue couldn't read the database. Try again in a minute." };
+  }
+}
+
+/** "Mark resolved" on a use flagged for an admin (it never showed up in Madden): the flag comes off; the use stays as it is. */
+export async function resolveGrantUse(deps: GrantQueueDeps, req: { requestId: string; by: string; note?: unknown }): Promise<{ ok: true } | QueueFail> {
+  if (!isRequestId(req.requestId) || !req.by) return { ok: false, code: "bad", error: "That request wasn't understood." };
+  const messageId = `${GRANT_PREFIX}${req.requestId}`;
+  const gone = { ok: false as const, code: "handled" as const, error: "That use isn't waiting for an admin any more. Reload the page." };
+  try {
+    const row = await deps.db.get(messageId);
+    if (!row?.needsReview) return gone;
+    if (row.discordUserId === req.by) return { ok: false, code: "bad", error: "That's your own request, so another admin has to resolve it." };
+    const extra = cleanReason(req.note), note = `resolved by ${req.by} at ${deps.now().toISOString()}${extra ? `: ${extra}` : ""}`;
+    if (!(await deps.db.resolve(messageId, note))) return gone;
+    deps.log?.(`redemption queue: use ${req.requestId} marked resolved by ${req.by}`);
+    return { ok: true };
   } catch (e) {
     return { ok: false, code: "unavailable", error: (e as Error).message || "The queue couldn't read the database. Try again in a minute." };
   }

@@ -684,3 +684,18 @@ test("buying something that isn't sold is refused, whoever asks", () => {
   const off = changed((c) => { byKey(c, "ota")!.enabled = false; });
   assert.equal(buyBlock("ota", [], [], 0, off, { starts: STARTS, now: NOW }), "OTA is no longer sold.");
 });
+
+test("two store OTAs of +4 on AWR 81 with a cap of 85: a synced 85 confirms the first only, in the order they were made", () => {
+  const details = (from: number) => ({ players: [{ id: "1", name: "Player 1", position: "WR" }], add: { "1": { AWR: 4 } }, from: { "1": { AWR: from } } });
+  const before = { at: "use" as const, players: { "1": { dev: 0, r: { AWR: 81 } } } };
+  const now: Record<string, PlayerSnap> = { "1": { dev: 0, r: { AWR: 85 } } };
+  // the first, on its own
+  assert.deepEqual(verifyUse("ota", details(81), before, 85, now), { state: "confirmed" });
+  // the second, made on top of the first (the data still said 81), stacks on it: the cap already holds the first's rise, so 85 doesn't show it
+  const earlier = [{ itemKey: "ota", details: details(81), before, cap: 85 }];
+  const second = verifyUse("ota", details(81), before, 85, now, earlier);
+  assert.equal(second.state, "not_matched");
+  assert.match(String((second as { why: string[] }).why), /earlier uses already account for AWR to 85/);
+  // without the stacking it would have been confirmed by the same rise
+  assert.deepEqual(verifyUse("ota", details(81), before, 85, now, []), { state: "confirmed" });
+});

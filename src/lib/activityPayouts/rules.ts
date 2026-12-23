@@ -160,6 +160,9 @@ export type PayoutRow = {
   canMark: boolean;
 };
 
+/** What "paid by hand" records: a paid row's difference, else the season's payout. */
+export const toMark = (r: Pick<PayoutRow, "status" | "payout" | "difference">) => (r.status === "paid" ? r.difference : r.payout);
+
 /** The records that belong to a user: by Discord account, or by any activity name or EA account they share. */
 export function recordsOf<R extends Pick<PayoutRecord, "discord_user_id" | "user_key" | "aliases">>(u: PayUser, records: R[]): R[] {
   const mine = new Set([...u.keys, ...u.tags]);
@@ -202,7 +205,8 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
       canPay: o.payable && here && (status === "unpaid" || status === "failed"),
       canPayDifference: o.payable && here && difference > 0 && sameAccount,
       // recording a payment sends nothing, so it's open for someone who has left
-      canMark: o.payable && payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left"),
+      // and for a difference Pay can't send (another Discord account or none on record, or they've left), so it doesn't show owed forever
+      canMark: o.payable && payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left" || (difference > 0 && !(here && sameAccount))),
     };
   };
   const rows = o.users.map((u) => {
