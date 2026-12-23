@@ -16,8 +16,8 @@
 //    no guaranteed years (2 years: same, half the bonus each season). Madden's rules (cap.ts,
 //    tradeMath.ts deadSplit): bonus spreads over min(length + void, 5) seasons = 1, so
 //    all of T is charged THIS season; dead-if-cut = bonus not yet charged (this
-//    season's share included) + guaranteed salary = T + 0 = T; and a cut charges this
-//    season's bonus share now and the rest next season = T now, 0 next.
+//    season's share included) + guaranteed salary = T + 0 = T; and a cut charges cap hit
+//    minus Madden's savings now and the rest next season = T now, 0 next.
 //  - So the post-edit contract card proves itself before anyone cuts: cap hit = T
 //    (if lower, void years are still spreading the bonus), PENALTY = T (if higher,
 //    guaranteed salary or old-deal money survived the edit).
@@ -26,14 +26,18 @@
 // edit screen offers and their names, the smallest bonus step, and whether an edit
 // clears an older deal's leftover bonus. The checks above catch every one of these.
 
+import { cutSplit } from "./tradeMath";
+
 export const MONEY_STEP = 10_000; // EA stores contract money in $10K units
 
 export type AmnestyInput = {
   capHit: number;    // this season
+  saves: number;     // Madden's cap saved this season if cut (EA capReleaseNetSavings)
   pen: number;       // Madden's dead money if cut today (EA capReleasePenalty)
   bonus: number[];   // bonus part of each season's cap hit, index 0 = this season (tradeData)
   hits: number[];    // cap hit by season while under contract
   dead: number[];    // void-year bonus still counting after the deal ends
+  ub?: number;       // all bonus not yet charged, including seasons past the ones listed (tradeData)
   ps: boolean;
 };
 
@@ -59,23 +63,19 @@ export function amnestyTarget(pen: number) {
   return Math.ceil(half / MONEY_STEP - 0.5) * MONEY_STEP;
 }
 
-/** A normal cut, the way Madden charges it: this season's bonus share now, the rest next season. */
-export function normalCut(pen: number, bonusNow: number): [number, number] {
-  const now = Math.min(pen, Math.max(0, bonusNow || 0));
-  return [now, pen - now];
-}
-
 export function amnestyPlan(p: AmnestyInput, opts: { penalty?: number; space?: number; year?: number } = {}): AmnestyPlan {
   const pen = Math.max(0, opts.penalty ?? p.pen);
   const target = amnestyTarget(pen);
-  const normal = normalCut(pen, p.bonus[0]);
+  // a normal cut: the same rule as the Cap planner's
+  const normal = cutSplit(pen, p.capHit, p.saves, p.bonus[0]);
   const n = Math.max(p.hits.length, p.dead.length, 2);
   const keepCost = Array.from({ length: n }, (_, i) => (i === 0 ? p.capHit : p.ps ? 0 : (p.hits[i] || 0) + (p.dead[i] || 0)));
   const cutDelta = keepCost.map((c, i) => c - (i <= 1 ? normal[i] : 0));
   const amnestyDelta = keepCost.map((c, i) => c - (i === 0 ? target : 0));
 
-  const bonusLeft = Math.min(pen, p.bonus.reduce((a, b) => a + b, 0));
-  const voidBonus = Math.min(pen - bonusLeft, p.dead.reduce((a, b) => a + b, 0));
+  const voidAll = p.dead.reduce((a, b) => a + b, 0);
+  const bonusLeft = Math.min(pen, Math.max(p.bonus.reduce((a, b) => a + b, 0), (p.ub ?? 0) - voidAll));
+  const voidBonus = Math.min(pen - bonusLeft, voidAll);
   // Under one $10K step is rounding in EA's totals, not real money: keep it with the bonus.
   const rest = Math.max(0, pen - bonusLeft - voidBonus);
   const other = rest >= MONEY_STEP ? rest : 0;

@@ -4,7 +4,7 @@ import { getLeagueData } from "@/lib/league/load";
 import { DRAFT_GROUP, draftOrder, recText, roundOrder } from "@/lib/league/playoffs";
 import { NoData, TeamBadge } from "@/components/league/bits";
 import { DecryptText } from "@/components/league/DecryptText";
-import { loadPickLedger } from "@/lib/league/pickLedgerLoad";
+import { loadPickLedger, NO_PICK_TRADES } from "@/lib/league/pickLedgerLoad";
 import { roundHolders } from "@/lib/league/picks";
 import { nextDraftYear } from "@/lib/league/derive";
 
@@ -36,6 +36,7 @@ export default async function Draft({ params, searchParams }: Props) {
           {realPlayoffs ? "Playoff results applied. " : pic.throughWeek ? `If the season ended today, through Week ${pic.throughWeek}. ` : ""}
           Worst record picks first, then lowest strength of schedule, then the division and conference tiebreakers, following the NFL&apos;s draft rules.
         </p>
+        {!ledger && <p className="hint" role="status">{NO_PICK_TRADES}: traded picks aren&apos;t shown.</p>}
         <nav className="week-chips" aria-label="Round">
           {[1, 2, 3, 4, 5, 6, 7].map((x) => <Link key={x} href={`/l/${slug}/draft${x > 1 ? `?round=${x}` : ""}`} aria-current={x === r ? "page" : undefined}>Round {x}</Link>)}
         </nav>
@@ -63,7 +64,7 @@ export default async function Draft({ params, searchParams }: Props) {
           </table>
         </section>
         <p className="hint">
-          Each pick is listed by the team it belongs to; &quot;Held by&quot; shows a traded pick&apos;s current owner from the league&apos;s <Link href={`/l/${slug}/picks`}>pick tracker</Link> (EA&apos;s export doesn&apos;t include pick trades). Compensatory picks aren&apos;t included.{!ledger && " Pick tracker unavailable: traded picks not shown."}
+          Each pick is listed by the team it belongs to; &quot;Held by&quot; shows a traded pick&apos;s current owner from the league&apos;s <Link href={`/l/${slug}/picks`}>pick tracker</Link> (EA&apos;s export doesn&apos;t include pick trades). Compensatory picks aren&apos;t included.
           Strength of schedule uses every opponent on the regular-season schedule at their current record.
         </p>
       </div>

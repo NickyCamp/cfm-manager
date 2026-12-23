@@ -93,7 +93,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
         return settings;
       });
       if (!saved.ok) return fail(saved.error || "Couldn't save that.", 500);
-      forgetLeagueData(slug);
+      forgetLeagueData(slug, { changed: true });
       if (!winner) return ok(`${title}: winner cleared. Bets that already settled stay as they were; pick the right winner to correct them.`);
 
       const d = await getLeagueData(slug);

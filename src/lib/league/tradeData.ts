@@ -3,7 +3,7 @@
 // page and by the Discord trade proposal, so both show the same numbers.
 import type { LeagueData, Player } from "./types";
 import { capSeason, committedByTeam, nextDraftYear, PROJECTION_YEARS } from "./derive";
-import { isCapSet, leagueCap, MAX_BONUS_PRORATION_YEARS, projectedLeagueCap } from "./cap";
+import { bonusLeft, bonusShare, contractInput, contractLayout, isCapSet, leagueCap, projectedLeagueCap } from "./cap";
 import { projectPlayer } from "./projection";
 import { RATING_KEYS } from "./ratings";
 import { draftOrder, roundOrder } from "./playoffs";
@@ -76,25 +76,33 @@ export function buildTradeData(d: LeagueData, owned?: Map<number, { y: number; r
     const pr = proj.get(p.id)!;
     const c = p.contract;
     if (!p.ps) active.set(p.team, (active.get(p.team) || 0) + 1);
-    // His bonus share in each season he's signed for: the deal's bonus spread
-    // over up to 5 seasons, never more than what's left to charge (the penalty
-    // also covers void-year bonus after the deal ends).
-    const L = Math.floor(c.length), el = L - c.yearsLeft, P = Math.min(L, MAX_BONUS_PRORATION_YEARS);
-    const B = P ? c.bonus / P : 0;
+    // His bonus share in each season he's signed for: the deal's bonus spread over up to 5 seasons from
+    // where cap.ts says it starts (an extension: the first new year, rule 4), never more than what's left
+    // to charge (the penalty also covers void-year bonus after the deal ends). A restructured deal mixes
+    // the restructure's money into EA's bonus, which that layout doesn't describe: spread from the start.
+    const L = Math.floor(c.length), el = L - c.yearsLeft;
+    const ci = contractInput(p, baseCap);
+    const k = p.restructure ? 0 : contractLayout(ci, year).k;
     const voidLeft = years.reduce((a, y) => a + (pr.dead[y] || 0), 0);
     let left = Math.max(0, c.releasePenalty - voidLeft);
     const hits = years.map((y) => Math.round(pr.hits[y] || 0));
-    const bonus = years.map((y, k) => {
-      if (!pr.hits[y] || el + k >= P) return 0;
-      const s = Math.min(B, hits[k], left);
+    const bonus = years.map((y, i) => {
+      const share = bonusShare(ci, L, k, el + i);
+      if (!pr.hits[y] || share <= 0) return 0;
+      const s = Math.min(share, hits[i], left);
       left -= s;
       return Math.round(s);
     });
+    // All the bonus still to be charged: a trade leaves no more than this with the sender (the rest of the
+    // penalty is guaranteed salary, which moves with the player). Counted past the seasons shown here, and
+    // left open for a restructured deal (its penalty is taken as it was).
+    const dead = years.map((y) => Math.round(pr.dead[y] || 0));
+    const ub = p.restructure ? undefined : Math.round(Math.max(bonusLeft(ci, L, k, el), bonus.reduce((a, b) => a + b, 0) + voidLeft));
     const gr = grades.get(p.id)!;
     const base = { g: gr.g, ur: gr.ur, age: p.age, dev: p.dev, yl: c.yearsLeft, ps: p.ps };
     players.push({
       id: p.id, n: `${p.first} ${p.last}`, pos: p.pos, t: p.team, age: p.age, ovr: p.ovr, dev: p.dev, ps: p.ps,
-      yl: c.yearsLeft, hits, bonus, dead: years.map((y) => Math.round(pr.dead[y] || 0)), pen: c.releasePenalty, len: c.length, sav: c.releaseSavings,
+      yl: c.yearsLeft, hits, bonus, dead, pen: c.releasePenalty, ub, len: c.length, sav: c.releaseSavings,
       g: gr.g, ur: gr.ur, v: Math.round(playerValue(base, hits[0] / baseCap) * 10) / 10,
       spd: p.ratings?.[RATING("speedRating")] ?? 0, acc: p.ratings?.[RATING("accelRating")] ?? 0, h: p.height, w: p.weight,
     });

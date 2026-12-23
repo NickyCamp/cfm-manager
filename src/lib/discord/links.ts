@@ -19,6 +19,11 @@ export async function leagueBySlug(slug: string): Promise<LinkedLeague | null> {
   return cachedLeagueRow(supabaseAdmin(), "slug", slug);
 }
 
+/** leagueBySlug that throws when the row can't be read: null only means there's no such league. */
+export async function leagueBySlugStrict(slug: string): Promise<LinkedLeague | null> {
+  return cachedLeagueRow(supabaseAdmin(), "slug", slug, { strict: true });
+}
+
 /** Writes (or with null, removes) a league's Discord settings, keeping every other setting. */
 export async function setDiscord(leagueId: string, discord: DiscordSettings | null) {
   const r = await updateLeagueSettings(leagueId, (settings) => {

@@ -47,7 +47,8 @@ export async function snapshotLines(leagueId: string, d: LeagueData, crowd: Mark
 
 /** Records the result of every snapshotted line whose game is final; rebuilds the prop calibration when any changed. */
 export async function settleSnapshots(leagueId: string, d: LeagueData, mb: MarketBook = marketBook(d), db: ReturnType<typeof supabaseAdmin> = supabaseAdmin()): Promise<number> {
-  if (missingTable) return 0;
+  // a forced or disconnected game would be graded as a real result
+  if (missingTable || d.overlaysUnread) return 0;
   let data: Snap[];
   try {
     data = await allRows<Snap>((f, t) => db.from("market_line_snapshots").select("league_id, season, week, game_id, market_key, outcome_id, kind, model_p, shown_p, hit")

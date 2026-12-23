@@ -347,6 +347,9 @@ export function bonusLeft(c: ContractLike, L: number, k: number, el: number) {
   return P > 0 ? (c.bonus / P) * Math.max(0, P - Math.max(0, el - k)) : 0;
 }
 
+/** The bonus charged in the deal's season `e` (0 = its first), for a bonus spread that starts at season `k`. */
+export const bonusShare = (c: ContractLike, L: number, k: number, e: number) => bonusLeft(c, L, k, e) - bonusLeft(c, L, k, e + 1);
+
 const GUARANTEE_SLACK = 0.12;
 /** Least an old season can have cost, as a share of the deal's salary total. */
 const MIN_OLD_SHARE = 0.02;

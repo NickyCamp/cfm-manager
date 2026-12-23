@@ -1,23 +1,38 @@
 // Server side: a league's pick ownership (picks.ts) from its data, transaction log and settings.
 import { getLeagueData, getLeagueHistory } from "./load";
-import { leagueBySlug } from "@/lib/discord/links";
+import { leagueBySlugStrict } from "@/lib/discord/links";
 import { buildPickLedger, type PickLedger, type PickMove } from "./picks";
 import type { TradePicks } from "./history";
 import type { LeagueData } from "./types";
 
+/** What the Draft and Trade pages and the trade builder say when there's no ledger. */
+export const NO_PICK_TRADES = "Couldn't load pick trades";
+
 /**
- * A league's pick ledger, or null when it can't be trusted: no league data, or no transaction log. The log load swallows
- * storage errors and answers null, so a missing log can't be told from a failed load; either way "no trades" would look
- * like a valid ledger, so callers get null and fall back to their untracked / couldn't-load path.
+ * The league's settings for the ledger (where hand-recorded and approved pick moves are). Throws when they can't be read;
+ * null only when there's no such league (or local development, which has no database).
+ */
+export async function pickSettings(slug: string): Promise<Record<string, unknown> | null> {
+  if (process.env.LOCAL_LEAGUE_DATA) return null;
+  return (await leagueBySlugStrict(slug))?.settings ?? null;
+}
+
+/**
+ * A league's pick ledger, or null when it can't be trusted: no league data, no transaction log, or its settings couldn't
+ * be read. The log load swallows storage errors and answers null, so a missing log can't be told from a failed load;
+ * either way "no trades" would look like a valid ledger, so callers get null and fall back to their untracked /
+ * couldn't-load path.
  */
 export async function loadPickLedger(slug: string, d?: LeagueData | null, settings?: Record<string, unknown> | null): Promise<PickLedger | null> {
-  const [data, hist, lg] = await Promise.all([
+  const [data, hist, read] = await Promise.all([
     d === undefined ? getLeagueData(slug) : Promise.resolve(d),
     getLeagueHistory(slug).catch(() => null),
-    settings === undefined ? leagueBySlug(slug).catch(() => null) : Promise.resolve(null),
+    settings === undefined
+      ? pickSettings(slug).then((s) => ({ s }), (e) => { console.error("pick ledger settings", slug, (e as Error).message); return null; })
+      : Promise.resolve({ s: settings }),
   ]);
-  if (!data || !hist || !Array.isArray(hist.events)) return null;
-  const s = settings ?? lg?.settings ?? {};
+  if (!data || !hist || !Array.isArray(hist.events) || !read) return null;
+  const s = read.s ?? {};
   return buildPickLedger({
     d: data,
     events: hist.events,

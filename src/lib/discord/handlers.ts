@@ -845,13 +845,13 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
         if (!was) return reply(`${pName} isn't suspended for ${wkName}.`);
         try { await saveSuspension(lg.id, d.season.year, wk, p.id, null); }
         catch (e) { return reply(`Couldn't lift the suspension: ${(e as Error).message}. Try again.`); }
-        forgetLeagueData(lg.slug);
+        forgetLeagueData(lg.slug, { changed: true });
         refresh();
         return reply(`✅ **${name}** lifted **${pName}**'s ${wkName} suspension. His props for **${where}** are back and the odds go back to normal. Bets voided by the suspension stay void.${await lineMove()}`, false);
       }
       try { await saveSuspension(lg.id, d.season.year, wk, p.id, `${name} (discord ${who?.id || "?"})`); }
       catch (e) { return reply(`Couldn't save the suspension: ${(e as Error).message}. Nothing changed; try again.`); }
-      forgetLeagueData(lg.slug);
+      forgetLeagueData(lg.slug, { changed: true });
       // every game that week, in case he changed teams after bets were placed
       const weekGames = d.games.filter((x) => x.stage === 1 && x.week === wk).map((x) => x.id);
       let r: Awaited<ReturnType<typeof voidPlayerPropBets>>;

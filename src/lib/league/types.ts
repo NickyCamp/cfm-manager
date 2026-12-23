@@ -171,6 +171,9 @@ export type LeagueData = {
   /** Madden's award winners for this season, entered by a commissioner (Admin page): market key →
    *  player id (team id for award-coy). Added on load from leagues.settings.awards[year]. */
   awardResults?: Record<string, string>;
+  /** Set on load when the settings couldn't be read and none were kept: which games were forced or disconnected isn't
+   *  known. Pages still show the data; nothing may settle or pay on it (load.ts leagueOverlays). */
+  overlaysUnread?: boolean;
   /** EA's player trait fields (clutchTrait, qBStyleTrait, …) in the order Player.traits stores them. */
   traitKeys?: string[];
   /** The EA roster field that says a player is on the trade block, when EA sends one (added 2026-11-18). */

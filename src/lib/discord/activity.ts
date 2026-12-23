@@ -143,6 +143,7 @@ const SEASON_TOPIC = "Every team's user: games played and missed this season (re
 const CYCLE_TOPIC = "Every user's games played and missed over every season. Redrawn after each advance.";
 const wkOf = (stage: number, week: number) => `${stage}:${week}`;
 const rankOf = (wk: string) => { const [s, w] = wk.split(":").map(Number); return (s || 0) * 100 + (w || 0); };
+const FLAGS_UNREAD = "Couldn't read the league's forced and disconnected games, so nothing was counted. The next update tries again.";
 const BUSY = "Activity tracking is already updating (a sync or another command). Try again in a minute.";
 
 export const readActivity = (lg: LinkedLeague) => (lg.settings?.activity as ActivityState | undefined) || null;
@@ -686,6 +687,8 @@ const wrapUpBody = (title: string, text: string) => ({ embeds: [{ title, color: 
 
 /** The work for one run: new played games, wrap-ups for finished weeks, the totals. */
 async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, redraw = false, sync = false): Promise<string> {
+  // a forced or disconnected game would count as a miss or a real game, and weeks are wrapped up once
+  if (d.overlaysUnread) throw new Error(FLAGS_UNREAD);
   const notes: string[] = [];
   noteOwners(st, d);
   // for the early advance bonus only: never in the way of the tracker
@@ -877,7 +880,7 @@ export async function syncActivity(slug: string, o: { endsAt?: number } = {}): P
     const st = await ensureChannel(fresh, d, false);
     if (typeof st === "string") return st;
     const back = await applyBackfill(fresh, st, d);
-    const d2 = back ? (forgetLeagueData(slug), await getLeagueData(slug)) || d : d;
+    const d2 = back ? (forgetLeagueData(slug, { changed: true }), await getLeagueData(slug)) || d : d;
     // a league's sheet just loaded (or changed): redraw the all-seasons chart now, not at the next advance
     return runActivity(fresh, st, d2, back || st.seed?.version !== seedWas, true);
   }, { unread: LOCK_UNREAD }).catch((e) => `Activity failed: ${(e as Error).message}`);
@@ -949,6 +952,7 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
     const d = await getLeagueData(slug);
     const g = d?.games.find((x) => x.id === gameId);
     if (!fresh || !st || !d || !g || st.season !== d.season.year) return "";
+    if (d.overlaysUnread) return " Activity tracking couldn't be checked just now; the change counts at the next sync's wrap-up if that week isn't wrapped up yet.";
     const w = wkOf(g.stage, g.week);
     const prev = st.games[String(g.id)];
     if (!prev && !st.wrapped.includes(w)) return " Activity counts it in that week's wrap-up after the advance.";

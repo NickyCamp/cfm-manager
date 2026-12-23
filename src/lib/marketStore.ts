@@ -170,6 +170,8 @@ export async function settleFinished(leagueId: string, book: number, d: LeagueDa
 
 /** settleFinished for a caller that has to know what was left. `economy`: one the caller has just read. */
 export async function settleBook(leagueId: string, book: number, d: LeagueData, mb: MarketBook, tickets = false, unit?: number, admin: Db = supabaseAdmin(), economy?: Economy): Promise<Settled> {
+  // nor as a real result because it couldn't be read which games were forced or disconnected
+  if (d.overlaysUnread) { console.error("settle skipped, couldn't read the league's forced results", leagueId, book); return { n: 0, unsettled: null }; }
   // a settled bet can't be settled again, so the house cut is never the default because a read failed
   const read = economy ? { economy, error: null } : await readEconomy(leagueId, admin);
   if (read.error) { console.error("settle skipped, couldn't read the league's economy", leagueId, book, read.error); return { n: 0, unsettled: null }; }
