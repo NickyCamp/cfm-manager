@@ -48,8 +48,8 @@ export function MarketTrade({ slug, mkey, title, settled, closed, status, outcom
   const price = pr ? (side === "yes" ? pr.yes : pr.no) : 0;
   const dollars = Math.max(0, Number(amount) || 0);
   const cash = B ? (week?.cash ?? 0) : port.wallet?.cash ?? 0;
-  // play money: a wallet that couldn't be read arrives as the starting balance, which isn't theirs
-  const noCash = !T && !B && port.holdingsFailed;
+  // a balance that couldn't be read arrives as 0, which isn't theirs
+  const noCash = !B && (T ? Boolean(port.balanceError) : port.holdingsFailed);
   // what the quote can spend: with no balance to hold it to, the amount typed (the bet itself checks)
   const afford = (T && port.needsLink) || noCash ? dollars : Math.min(dollars, cash);
   // shared mode: the price slides as you buy, so quote the whole order
@@ -170,7 +170,7 @@ export function MarketTrade({ slug, mkey, title, settled, closed, status, outcom
             )}
             {held && port.canTrade && <button type="button" className="mk-link-btn mk-sell" disabled={busy} onClick={doSell}>{port.shared && isFutures(mkey) ? `Cash out your ${held.qty} ${side === "yes" ? "Yes" : "No"} for about ${fmt(heldValue)}` : `Cancel your ${held.qty} ${side === "yes" ? "Yes" : "No"} for a ${fmt(heldValue)} refund`}</button>}
             {msg && <p className={`mk-msg ${msg.ok ? "ok" : "err"}`} role="status">{msg.text}</p>}
-            <p className="hint small">{B ? (week?.unknown === "balance" ? "Couldn't read your weekly balance just now. Reload to try again. " : `You have ${fmt(cash)} left in your ${week?.title ?? "weekly"} balance (profit turns into a Ticket prize). `) : T ? (port.needsLink ? "" : `You have ${fmt(cash)} free to bet. `) : noCash ? "Cash: —. Couldn't read it just now; reload to try again. " : `Cash: ${money(cash)}. `}Each contract pays {T ? "100 Tickets" : B ? "100 chips" : "$1"} if {side === "yes" ? `${o.label} hits` : `${o.label} misses`}.{port.shared ? (isFutures(mkey) ? " Buying moves the price for everyone, so big orders cost more per contract. Until it settles you can cash out at what the bet is worth then: more than you paid if the odds moved your way, less if not." : " Buying moves the price for everyone, so big orders cost more per contract. Until kickoff you can cancel for what you paid, or what the bet is worth then if that's less.") : ""}</p>
+            <p className="hint small">{B ? (week?.unknown === "balance" ? "Couldn't read your weekly balance just now. Reload to try again. " : `You have ${fmt(cash)} left in your ${week?.title ?? "weekly"} balance (profit turns into a Ticket prize). `) : T ? (port.needsLink ? "" : noCash ? "Couldn't check your Tickets balance just now; reload to try again. " : `You have ${fmt(cash)} free to bet. `) : noCash ? "Cash: —. Couldn't read it just now; reload to try again. " : `Cash: ${money(cash)}. `}Each contract pays {T ? "100 Tickets" : B ? "100 chips" : "$1"} if {side === "yes" ? `${o.label} hits` : `${o.label} misses`}.{port.shared ? (isFutures(mkey) ? " Buying moves the price for everyone, so big orders cost more per contract. Until it settles you can cash out at what the bet is worth then: more than you paid if the odds moved your way, less if not." : " Buying moves the price for everyone, so big orders cost more per contract. Until kickoff you can cancel for what you paid, or what the bet is worth then if that's less.") : ""}</p>
             {port.shared && o.model != null && Math.abs(o.model - o.p) >= 0.005 && <p className="hint small">Simulation says {Math.round(o.model * 100)}%; league bets have moved it to {Math.round(o.p * 100)}%.</p>}
           </div>
         )}
