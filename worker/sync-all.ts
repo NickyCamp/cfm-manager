@@ -26,6 +26,7 @@ import { pickBackups, type BackupRow } from "../src/lib/ea/backups";
 import { LOGIN_RETRY_MS } from "../src/lib/ea/loginRetry";
 import { connectFailLine, logError, otherAccountLine, stackFrames, type ConnectProblem } from "../src/lib/ea/syncReport";
 import { decryptJson, encryptJson } from "../src/lib/crypto";
+import { SafeError } from "../src/lib/safeError";
 import { signWorkerCall } from "../src/lib/workerSig";
 import { updateSettings } from "../src/lib/leagueSettingsCore";
 import { ORPHAN_DAYS, orphanStep } from "../src/lib/league/orphan";
@@ -322,6 +323,7 @@ async function syncLeague(lg: League): Promise<string> {
     } catch (e) {
       throw await expired(e as Error);
     }
+    let loggedIn = false;
     try {
       let s;
       try {
@@ -337,16 +339,17 @@ async function syncLeague(lg: League): Promise<string> {
         await db.from("ea_connections").update({ token_ciphertext: encryptJson(tok), status: "ok", updated_at: new Date().toISOString() }).eq("id", conn.id);
         s = await blazeLogin(tok);
       }
+      loggedIn = true;
       const hub = await getHub(tok, s, lg.ea_league_id);
       return { conn, tok, s, hub };
     } catch (e) {
       if (e instanceof ConnectFail) throw e;
-      throw new ConnectFail("refused", logError(e), (e as EaError).detail);
+      throw new ConnectFail(loggedIn ? "noleague" : "refused", logError(e), (e as EaError).detail);
     }
   };
 
   let used: Awaited<ReturnType<typeof connect>> | null = null;
-  // Accounts whose sign-in still works but Madden refused: worth one more try after a short wait.
+  // Accounts whose sign-in still works but Madden refused (the login or the league): worth one more try after a short wait.
   const retry: string[] = [];
   const attempt = async (ids: string[]) => {
     for (let n = 0; n < ids.length; n++) {
@@ -356,10 +359,11 @@ async function syncLeague(lg: League): Promise<string> {
       } catch (e) {
         const f = e as ConnectFail;
         const problem = f.problem ?? "refused";
-        if (problem === "refused" && candidates.includes(ids[n])) retry.push(ids[n]);
+        if ((problem === "refused" || problem === "noleague") && candidates.includes(ids[n])) retry.push(ids[n]);
         log(connectFailLine({
           problem, detail: f.detail,
           leagueAccount: ids[n] === lg.ea_connection_id,
+          asked: CONNECTIONS.includes(ids[n]),
           otherAccount: ids.length > 1 || !candidates.includes(ids[n]),
           trying: n < ids.length - 1,
         }));
@@ -450,7 +454,7 @@ async function ensureRawBucket() {
     if (data.public) await db.storage.updateBucket(RAW_BUCKET, { public: false });
   } else {
     const { error } = await db.storage.createBucket(RAW_BUCKET, { public: false });
-    if (error && !/already exists/i.test(error.message)) throw new Error(`Couldn't create the private ${RAW_BUCKET} bucket: ${error.message}`);
+    if (error && !/already exists/i.test(error.message)) throw new SafeError(`Couldn't create the private ${RAW_BUCKET} bucket: ${error.message}`);
   }
   rawBucketReady = true;
 }

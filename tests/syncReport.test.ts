@@ -2,13 +2,27 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { EaError } from "../src/lib/ea/client";
-import { connectFailLine, EA_EXPIRED, EA_FAILED, logError, otherAccountLine, stackFrames } from "../src/lib/ea/syncReport";
+import { connectFailLine, EA_FAILED, EA_NO_LEAGUE, logError, otherAccountLine, stackFrames } from "../src/lib/ea/syncReport";
+import { SafeError } from "../src/lib/safeError";
+import { clientSecret } from "../src/lib/ea/constants";
+import { decryptJson, encryptJson } from "../src/lib/crypto";
 
 const base = { leagueAccount: true, otherAccount: false, trying: false };
 
 test("an expired sign-in says so without naming the account or quoting the error", () => {
-  assert.equal(connectFailLine({ ...base, problem: "expired", detail: "someone@example.test" }), `- **${EA_EXPIRED}**`);
-  assert.equal(connectFailLine({ ...base, problem: "expired", trying: true }), `- **${EA_EXPIRED}** Trying another account.`);
+  const again = "needs reconnecting. Connect EA again to keep syncing with it.";
+  assert.equal(connectFailLine({ ...base, problem: "expired", detail: "someone@example.test" }), `- **The league's main EA account ${again}**`);
+  const other = { ...base, problem: "expired" as const, leagueAccount: false, otherAccount: true };
+  assert.equal(connectFailLine({ ...other, trying: true }), `- **A backup EA account ${again}** Trying another account.`);
+  assert.equal(connectFailLine({ ...other, asked: true }), `- **The EA account of the member who asked ${again}**`);
+});
+
+test("a league that can't be opened after a good login isn't called a failed sign-in", () => {
+  const detail = '{"error":{"errorcode":5,"errorname":"ERR_NOT_FOUND"}}';
+  assert.equal(connectFailLine({ ...base, problem: "noleague", detail }), `- **Couldn't reach the league:** ${EA_NO_LEAGUE} (EA returned ERR_NOT_FOUND 5.)`);
+  const worker = fs.readFileSync("worker/sync-all.ts", "utf8");
+  assert.match(worker, /loggedIn = true;\s+const hub = await getHub/);
+  assert.match(worker, /new ConnectFail\(loggedIn \? "noleague" : "refused"/);
 });
 
 test("a refused login keeps only EA's error name and code", () => {
@@ -44,10 +58,31 @@ test("any other error is logged by kind only: its message may quote what EA sent
   try { JSON.parse("TestAccount fake-token"); } catch (e) { parse = e; }
   assert.match((parse as Error).message, /TestAccoun/); // the parser does quote it
   assert.equal(logError(parse), "SyntaxError");
-  assert.equal(logError(new TypeError("fetch failed", { cause: Object.assign(new Error("TestAccount"), { code: "ECONNRESET" }) })), "TypeError ECONNRESET");
+  assert.equal(logError(new TypeError("fetch failed", { cause: Object.assign(new Error("TestAccount"), { code: "ECONNRESET" }) })), "TypeError: fetch failed (ECONNRESET)");
   assert.equal(logError(new Error("TestAccount")), "Error");
   assert.equal(logError("TestAccount"), "unknown error");
   assert.equal(logError(undefined), "unknown error");
+});
+
+test("our own errors stay readable", () => {
+  assert.equal(logError(new SafeError("Couldn't create the private bucket: no")), "Couldn't create the private bucket: no");
+  assert.equal(logError(new SafeError("x".repeat(500))).length, 200);
+  const before = { secret: process.env.EA_CLIENT_SECRET, key: process.env.EA_TOKEN_KEY };
+  const thrown = (run: () => unknown) => { try { run(); } catch (e) { return logError(e); } return "nothing thrown"; };
+  try {
+    delete process.env.EA_CLIENT_SECRET;
+    delete process.env.EA_TOKEN_KEY;
+    assert.equal(thrown(clientSecret), "EA_CLIENT_SECRET is not set.");
+    assert.equal(thrown(() => encryptJson({})), "EA_TOKEN_KEY is not set.");
+    process.env.EA_TOKEN_KEY = "a".repeat(40);
+    const blob = encryptJson({ a: 1 });
+    process.env.EA_TOKEN_KEY = "b".repeat(40);
+    assert.equal(thrown(() => decryptJson(blob)), "Error: Unsupported state or unable to authenticate data");
+  } finally {
+    for (const [name, value] of [["EA_CLIENT_SECRET", before.secret], ["EA_TOKEN_KEY", before.key]] as const) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  }
 });
 
 test("a crash's stack keeps where, not what", () => {
@@ -72,6 +107,6 @@ test("the worker doesn't read account names at all", () => {
 
 test("the one-off scrub writes the same wording", () => {
   const sql = fs.readFileSync("supabase/scripts/scrub_sync_report_ea_text.sql", "utf8");
-  assert.ok(sql.includes(EA_EXPIRED));
+  assert.ok(sql.includes("needs reconnecting. Connect EA again to keep syncing with it."));
   assert.ok(sql.includes(EA_FAILED));
 });

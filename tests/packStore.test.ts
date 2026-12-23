@@ -159,7 +159,22 @@ test("moving the old file: anything that fails leaves it where it is", async () 
     assert.equal(await movePackStats(f.db, () => {}, T3), false, key);
     assert.ok(f.files[PATH], key);
   }
-  const bad = fakeDb({ [PATH]: "not json", "gone/discord/packs.json": OLD });
+  const bad = fakeDb({ [PATH]: "not json" });
   assert.equal(await movePackStats(bad.db, () => {}, T3), false);
-  assert.deepEqual(Object.keys(bad.files), [PATH, "gone/discord/packs.json"]);
+  assert.deepEqual(Object.keys(bad.files), [PATH]);
+});
+
+test("a file no league owns is listed and left, without failing the run", async () => {
+  const f = fakeDb({ [PATH]: OLD, "gone/discord/packs.json": OLD, "older/discord/packs.json": "not json" });
+  const log: string[] = [];
+  assert.equal(await movePackStats(f.db, (s) => log.push(s), T3), true);
+  assert.deepEqual(Object.keys(f.files), ["gone/discord/packs.json", "older/discord/packs.json"]);
+  assert.match(log.at(-1)!, /^::warning::.*: gone, older$/);
+});
+
+test("two board entries for one user at one time: the higher one is kept", async () => {
+  const entry = (points: number) => ({ uid: "u1", name: "A", points, hits: `hits ${points}`, at: T1 });
+  const f = fakeDb({ [PATH]: JSON.stringify({ users: {}, top: [entry(5), entry(40), entry(12)] }) });
+  assert.equal(await movePackStats(f.db, () => {}, T3), true);
+  assert.deepEqual((await loadPackStats("L1", "u1", f.db)).top, [entry(40)]);
 });
