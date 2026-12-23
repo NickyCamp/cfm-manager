@@ -245,29 +245,42 @@ const commandOf = (appliedBy: string | null | undefined): string | null => /^wai
 /** applied_by for a command's lines once the watcher lets them go: free to pay, and still known to be that command's.
  *  Anything else freed meanwhile (Not paid, Undo) doesn't carry it. */
 const releasedBy = (command: string) => `${CONFIRMED} · released ${command}`;
-const isReleased = (r: { applied_by: string | null }) => (r.applied_by || "").startsWith(`${CONFIRMED} · released `);
+/** The command that let a line go, when its stamp says. */
+const letGoBy = (appliedBy: string | null | undefined): string | null => (appliedBy?.startsWith(releasedBy("")) ? appliedBy.slice(releasedBy("").length) : null);
+const isReleased = (r: { applied_by: string | null }) => letGoBy(r.applied_by) != null;
 /** `command`, or "free|<amount shown>": no command to answer for, only that much that's free. */
 const markRunButton = (key: string, userId: string, command: string, tag = ""): Button => ({ type: 2, style: 2, label: `I ran it ✓${tag}`, custom_id: `mpa|${key}|${userId}|${command}` });
 const undoButton = (key: string, userId: string): Button => ({ type: 2, style: 2, label: "Undo (marks it unpaid)", custom_id: `mpu|${key}|${userId}|undo` });
 const cancelButton = (key: string, userId: string, command: string, tag = ""): Button => ({ type: 2, style: 2, label: `Cancel${tag}`, custom_id: `mpu|${key}|${userId}|cancel|${command}` });
-/** A line a command is out for, as a card or the ledger has it. */
+/** A line as a card or the ledger has it. */
 type Out = { amount: number | string; applied_by?: string | null; appliedBy?: string | null };
-/** A card's own buttons: Pay for what's free, and I ran it / Cancel for every command that's out, newest first
- *  (mainRows lays them out). */
-function mainButtons(key: string, userId: string, free: { amount: number | string }[], awaited: Out[]): Button[] {
+/** Lines grouped by the command their applied_by names, newest command first. */
+function byCommand(lines: Out[], of: (appliedBy: string | null | undefined) => string | null): [string, Out[]][] {
+  const groups = new Map<string, Out[]>();
+  for (const l of lines) {
+    const c = of(l.applied_by ?? l.appliedBy);
+    if (c) groups.set(c, [...(groups.get(c) || []), l]);
+  }
+  return [...groups].sort((x, y) => parseInt(y[0], 36) - parseInt(x[0], 36));
+}
+/** I ran it for each command that was let go and still has lines free: it marks those lines only ("r": its 5th part). */
+const letGoButtons = (key: string, userId: string, free: Out[]): Button[] =>
+  byCommand(free, letGoBy).map(([c, lines]) => markRunButton(key, userId, `${c}|r`, ` · ${n0(total(lines))}`));
+const isLetGoButton = (b: Button) => { const [kind, , , , fifth] = b.custom_id.split("|"); return kind === "mpa" && fifth === "r"; };
+/** Said on a card that has one, so a command run somewhere else isn't paid again. */
+const LET_GO = { name: "⚠️ Released without a reply", value: "UnbelievaBoat's reply was never seen for a command, so its lines are free again. If that command was run somewhere else, tap its I ran it button (it shows the amount), not Pay." };
+/** A card's own buttons: Pay for what's free, I ran it for each command that was let go, and I ran it / Cancel for
+ *  every command that's out, newest first (mainRows lays them out). */
+function mainButtons(key: string, userId: string, free: Out[], awaited: Out[]): Button[] {
   const net = total(free);
   const pay = net === 0 ? [] : payButtons(key, userId, net);
-  const commands = new Map<string, Out[]>();
-  for (const l of awaited) {
-    const c = commandOf(l.applied_by ?? l.appliedBy);
-    if (c) commands.set(c, [...(commands.get(c) || []), l]);
-  }
-  const newest = [...commands].sort((x, y) => parseInt(y[0], 36) - parseInt(x[0], 36));
-  if (newest.length) return [...pay, ...newest.flatMap(([c, lines]) => {
+  const letGo = letGoButtons(key, userId, free);
+  const newest = byCommand(awaited, commandOf);
+  if (newest.length) return [...pay, ...letGo, ...newest.flatMap(([c, lines]) => {
     const tag = newest.length > 1 ? ` · ${n0(total(lines))}` : "";
     return [markRunButton(key, userId, c, tag), cancelButton(key, userId, c, tag)];
   })];
-  return pay.length || !free.length ? pay : [markRunButton(key, userId, `free|${net}`)];
+  return pay.length || !free.length ? [...pay, ...letGo] : [markRunButton(key, userId, `free|${net}`), ...letGo];
 }
 /** Those buttons in rows of at most 5, a command's I ran it and Cancel never split. */
 function mainRows(main: Button[]): Button[][] {
@@ -362,7 +375,8 @@ function unclearFields(lines: Unsure[], main: Button[], space: number) {
 
 /** The card with its warnings brought up to date for the buttons and lines it now has, inside Discord's limit. */
 function cardWith(e: Embed, main: Button[], left: Unsure[]) {
-  const kept = (e.fields || []).filter((f) => f.name !== WARN && !f.name.startsWith(TO_CHECK) && (f.name !== BUSY || main.some((b) => b.label.startsWith("Cancel"))));
+  const kept = [...(e.fields || []).filter((f) => f.name !== WARN && !f.name.startsWith(TO_CHECK) && f.name !== LET_GO.name && (f.name !== BUSY || main.some((b) => b.label.startsWith("Cancel")))),
+    ...(main.some(isLetGoButton) ? [LET_GO] : [])];
   const unsure = left.length ? unclearFields(left, main, CARD_MAX - size({ ...e, fields: kept })) : { fields: [], hidden: new Set<number>() };
   return { embed: fitCard({ ...e, fields: [...kept, ...unsure.fields] }), hidden: unsure.hidden };
 }
@@ -410,6 +424,7 @@ export function cardMoney<T extends { id: number; amount: number; note: string; 
     payable, waiting, unclear, net, unclearSum: total(unclear), flaggedSum: total(flagged), onlyFlags,
     fields: [
       ...(waiting.length ? [{ name: BUSY, value: `${n0(total(waiting))} Tickets are waiting for a command an admin was just given: tap I ran it, or Cancel.` }] : []),
+      ...(main.some(isLetGoButton) ? [LET_GO] : []),
       ...view.fields,
     ],
     rows: [...mainRows(main), ...unclearRows(key, userId, main, unsure, view.hidden)].filter((r) => r.length),
@@ -635,8 +650,10 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
     const stampClaim = (what: string, patch: Record<string, unknown>, only = ids) => write(what, () => db.from("market_ledger").update(patch).in("id", only).eq("applied_by", claim).select("id"));
     const release = async () => {
       let ok = true;
-      for (const to of [null, CONFIRMED]) {
-        const part = claimed.filter((r) => resting(r.note) === to).map((r) => r.id);
+      // a let-go line gets its stamp back: its command may still have been run somewhere else
+      const before = (r: Line) => (isReleased(r) ? r.applied_by : resting(r.note));
+      for (const to of new Set(claimed.map(before))) {
+        const part = claimed.filter((r) => before(r) === to).map((r) => r.id);
         if (part.length && !(await stampClaim("release", { applied_by: to }, part)).rows) ok = false;
       }
       return ok;
@@ -761,6 +778,8 @@ export async function watchForRun(w: RunWatch, embeds: Embed[], by: string, deps
   /** Lines other commands are still out for: their buttons stay on this card. */
   const stillOut = (lines: Line[]) => lines.filter((r) => !r.applied_at && r.applied_by !== w.token && isAwaited(r.applied_by, deps.now()));
   const commandButtons = (awaited: Line[]) => mainButtons(w.key, w.userId, [], awaited);
+  /** I ran it for commands let go earlier, on the cards that offer no mainButtons for their free lines. */
+  const earlier = (lines: Line[]) => letGoButtons(w.key, w.userId, others(lines));
   let channelRead = false;
   /** The last look worked: the card and the channel were read, and every reply in it could be judged. */
   let sure = false;
@@ -802,7 +821,7 @@ export async function watchForRun(w: RunWatch, embeds: Embed[], by: string, deps
         // not marked: they're still waiting, so this command keeps I ran it (not Cancel: it was run)
         const left = commandButtons([...(marked.rows ? [] : mine), ...stillOut(lines)]).filter((b) => b.custom_id !== cancelButton(w.key, w.userId, command).custom_id);
         return update(`⚠️ /${name} was seen but couldn't be recorded: tap I ran it, don't run it again.`,
-          left, lines.map((x) => (marked.rows && mine.includes(x) ? { ...x, applied_by: check } : x)), total(others(lines)));
+          [...earlier(lines), ...left], lines.map((x) => (marked.rows && mine.includes(x) ? { ...x, applied_by: check } : x)), total(others(lines)));
       }
       if (!done.rows.length) {
         // no row changed: the card changed just now, or an earlier try did land and only its answer was lost
@@ -819,7 +838,7 @@ export async function watchForRun(w: RunWatch, embeds: Embed[], by: string, deps
       }
       const still = others(lines);
       const paid = lines.map((x) => (mine.includes(x) ? { ...x, applied_at: now.toISOString() } : x));
-      return update(`✅ Paid · ${by} ran /${name} · ${fmtET(now)}`, [...(total(still) ? payButtons(w.key, w.userId, total(still)) : []), ...commandButtons(stillOut(lines)), undoButton(w.key, w.userId)], paid);
+      return update(`✅ Paid · ${by} ran /${name} · ${fmtET(now)}`, [...(total(still) ? payButtons(w.key, w.userId, total(still)) : []), ...earlier(lines), ...commandButtons(stillOut(lines)), undoButton(w.key, w.userId)], paid);
     }
     sure = !doubt;
   }
@@ -836,18 +855,16 @@ export async function watchForRun(w: RunWatch, embeds: Embed[], by: string, deps
     const free = others(last);
     const why = channelRead ? "I couldn't finish checking this channel" : "I couldn't read this channel";
     return update(`⚠️ ${why}, so I can't tell whether /${name} was run. Don't run it again without checking UnbelievaBoat; if it's there, tap I ran it.`,
-      res.error ? commandButtons([...waiting, ...stillOut(last)]) : [...(total(free) ? payButtons(w.key, w.userId, total(free)) : []), ...commandButtons(stillOut(last))],
+      res.error ? [...earlier(last), ...commandButtons([...waiting, ...stillOut(last)])] : [...(total(free) ? payButtons(w.key, w.userId, total(free)) : []), ...earlier(last), ...commandButtons(stillOut(last))],
       res.error ? last : last.map((r) => (res.ids.includes(r.id) ? { ...r, applied_by: unseen } : r)), total(free));
   }
   const res = await swap(db, waiting, () => ({ applied_by: releasedBy(command) }));
   if (res.error) {
     console.error("payout watch release", res.error);
     return update(`Didn't see /${name} run here, but the card couldn't be unlocked. Ran it somewhere else? Tap I ran it. Otherwise tap Cancel.`,
-      commandButtons([...waiting, ...stillOut(last)]), last);
+      [...earlier(last), ...commandButtons([...waiting, ...stillOut(last)])], last);
   }
-  const free = total([...waiting, ...others(last)]);
-  const out = stillOut(last);
+  const now = last.map((r) => (res.ids.includes(r.id) ? { ...r, applied_by: releasedBy(command) } : r));
   return update(`Didn't see /${name} run here within 4 minutes. Ran it somewhere else? Tap I ran it. Otherwise tap Pay again.`,
-    [...payButtons(w.key, w.userId, free || w.amount || 1), ...commandButtons(out), markRunButton(w.key, w.userId, command, out.length ? ` · ${n0(total(waiting))}` : "")],
-    last.map((r) => (res.ids.includes(r.id) ? { ...r, applied_by: releasedBy(command) } : r)));
+    mainButtons(w.key, w.userId, others(now), stillOut(now)), now);
 }

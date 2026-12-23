@@ -1218,7 +1218,7 @@ test("I ran it after its command was let go marks what's free; once that's marke
   const update = await run(w, pay)();
   assert.equal(w.rows[0].applied_by, `confirmed not sent · released ${NOW.toString(36)}`);
   const ran = button(update!, "mpa");
-  assert.equal(ran.custom_id, `mpa|${KEY}|${USER}|${NOW.toString(36)}`);
+  assert.equal(ran.custom_id, `mpa|${KEY}|${USER}|${NOW.toString(36)}|r`);
   await tapOn(w, ran);
   assert.ok(w.rows[0].applied_at);
   w.rows.push(line(80));
@@ -1468,7 +1468,7 @@ test("the watcher's cards keep the buttons of another command still out", async 
     for (const id of pairOf(NOW + 1000)) assert.ok(idsOf(update).includes(id), `${c.name}: ${id}`);
     assert.equal(new Set(idsOf(update)).size, idsOf(update).length, c.name);
     // the first command's own: I ran it wherever it can still be answered
-    const own = pairOf(NOW)[0];
+    const own = c.name === "let go" ? `${pairOf(NOW)[0]}|r` : pairOf(NOW)[0];
     assert.equal(idsOf(update).includes(own), ["nothing can be written", "let go", "couldn't be let go"].includes(c.name), c.name);
   }
 });
@@ -1488,4 +1488,65 @@ test("with several commands out, each one shown has both its buttons, in rows of
   const marked = await w.tap(`mpa|${(NOW - 60_000).toString(36)}`);
   check(rowsOf(marked.data), [30_000, 10_000]);
   assert.ok(buttons(marked.data).some((b) => b.custom_id === `mpu|${KEY}|${USER}|undo`));
+});
+
+// ---------- a rebuilt card keeps the let-go command's I ran it ----------
+
+const LET_GO = /Released without a reply/;
+const fieldNames = (r: Record<string, unknown>) => ((r.embeds as Shown[])[0].fields || []).map((f) => f.name);
+const letGoButton = (r: Record<string, unknown>) => buttons(r).find((b) => b.custom_id === `mpa|${KEY}|${USER}|${NOW.toString(36)}|r`);
+/** 500's command was given and the watcher let it go; an earlier 300 is still to be checked, and 200 was already paid. */
+async function letGo() {
+  const w = world([unsure(300), line(500), line(200, { applied_at: new Date(NOW - 3_600_000).toISOString(), applied_by: "Admin (by hand)" })]);
+  const pay = await w.tap("mpp", null);
+  const update = (await run(w, pay)())!;
+  const onlyC = async (card: Record<string, unknown>) => {
+    const ran = letGoButton(card);
+    assert.ok(ran, "the command's I ran it");
+    assert.equal(ran.label, "I ran it ✓ · 500");
+    assert.ok(fieldNames(card).some((n) => LET_GO.test(n)));
+    const other = structuredClone(w.rows[0]);
+    const done = await tapOn(w, ran);
+    assert.deepEqual(w.rows[0], other); // only c's line
+    assert.ok(w.rows[1].applied_at);
+    assert.ok(!letGoButton(done.data));
+    assert.ok(!fieldNames(done.data).some((n) => LET_GO.test(n)));
+  };
+  return { w, update, onlyC };
+}
+
+test("the watcher's card says the lines were released without a reply, and its I ran it marks them", async () => {
+  const { update, onlyC } = await letGo();
+  await onlyC(update);
+});
+
+test("Not paid on another line after a release keeps the released command's I ran it", async () => {
+  const { w, onlyC } = await letGo();
+  const rebuilt = await w.tap("mpr");
+  assert.match(buttons(rebuilt.data)[0].label, /Pay 800 /);
+  await onlyC(rebuilt.data);
+});
+
+test("so do Mark sent on another line, an Undo, a repriced Pay and a new report", async () => {
+  const sent = await letGo();
+  await sent.onlyC((await sent.w.tap("mpx")).data);
+  const undone = await letGo();
+  await undone.onlyC((await undone.w.tap("mpu|undo")).data);
+  const repriced = await letGo();
+  await repriced.onlyC((await repriced.w.tap("mpp|9")).data);
+  const report = await letGo();
+  const card = cardMoney(KEY, USER, report.w.rows.slice(0, 2).map((r) => ({ id: Number(r.id), amount: Number(r.amount), note: "prize", appliedBy: r.applied_by as string | null })), NOW);
+  assert.ok(card.rows.flat().some((b) => b.custom_id === `mpa|${KEY}|${USER}|${NOW.toString(36)}|r`));
+  assert.ok(card.fields.some((f) => LET_GO.test(f.name)));
+});
+
+test("a refused Pay of released lines gives them back to the command that let them go", async () => {
+  const w = world([line(500)], { move: { ok: false, id: 5, error: "UnbelievaBoat 403: no" } });
+  const pay = await w.tap("mpp", null);
+  await run(w, pay)();
+  const card = await w.tap("mpp");
+  assert.equal(w.rows[0].applied_by, `confirmed not sent · released ${NOW.toString(36)}`);
+  assert.ok(letGoButton(card.data));
+  await tapOn(w, letGoButton(card.data)!);
+  assert.ok(w.rows[0].applied_at);
 });
