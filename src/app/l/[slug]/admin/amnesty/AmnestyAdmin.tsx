@@ -3,9 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { money } from "@/lib/league/format";
 import { amnestyMoney, amnestyPlan, amnestyRecipe } from "@/lib/league/amnesty";
-import { teamSpaceRows, type AmnestyPlayer, type AmnestyTeam } from "@/lib/league/amnestyData";
-
-const input = (p: AmnestyPlayer) => ({ capHit: p.c.capHit, pen: p.c.pen, bonus: p.bonus, hits: p.hits, dead: p.dead, ps: p.ps });
+import { amnestyInput, teamSpaceRows, type AmnestyPlayer, type AmnestyTeam } from "@/lib/league/amnestyData";
 
 export function AmnestyAdmin({ slug, year, years, players, teams, initial, syncedAt }: {
   slug: string; year: number; years: number[]; players: AmnestyPlayer[]; teams: AmnestyTeam[]; initial: number | null; syncedAt: string;
@@ -34,7 +32,7 @@ export function AmnestyAdmin({ slug, year, years, players, teams, initial, synce
   const team = p ? teamById.get(p.t) : undefined;
   const typed = Number(override.replace(/[^0-9.]/g, ""));
   const penOverride = override.trim() && typed > 0 ? Math.round((override.toLowerCase().includes("k") ? typed * 1e3 : typed < 1000 ? typed * 1e6 : typed)) : undefined;
-  const plan = p ? amnestyPlan(input(p), { penalty: penOverride, space: team?.space, year }) : null;
+  const plan = p ? amnestyPlan(amnestyInput(p), { penalty: penOverride, space: team?.space, year }) : null;
   const recipe = plan ? amnestyRecipe(plan.target, yrs, year) : null;
   // Cap space change vs keeping him under the chosen option (2 years: half now, half next season).
   const spaceRows = plan && team ? teamSpaceRows(team, plan.keepCost, plan.normal, amnestyRecipe(plan.target, 1).split, amnestyRecipe(plan.target, 2).split) : [];

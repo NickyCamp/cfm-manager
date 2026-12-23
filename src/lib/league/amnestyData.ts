@@ -7,7 +7,7 @@ import type { LeagueData } from "./types";
 export type AmnestyPlayer = {
   id: number; n: string; pos: string; t: number; age: number; ovr: number; ps: boolean;
   c: { length: number; yearsLeft: number; salary: number; bonus: number; capHit: number; pen: number; saves: number };
-  hits: number[]; bonus: number[]; dead: number[];
+  hits: number[]; bonus: number[]; dead: number[]; ub?: number;
 };
 export type AmnestyTeam = { id: number; abbr: string; name: string; space: number; spaces: number[]; capSet: boolean[] };
 
@@ -19,7 +19,7 @@ export function buildAmnestyData(d: LeagueData) {
     return {
       id: tp.id, n: tp.n, pos: tp.pos, t: tp.t, age: tp.age, ovr: tp.ovr, ps: tp.ps,
       c: { length: c.length, yearsLeft: c.yearsLeft, salary: c.salary, bonus: c.bonus, capHit: c.capHit, pen: c.releasePenalty, saves: c.releaseSavings },
-      hits: tp.hits, bonus: tp.bonus, dead: tp.dead,
+      hits: tp.hits, bonus: tp.bonus, dead: tp.dead, ub: tp.ub,
     };
   });
   const teams: AmnestyTeam[] = td.teams.map((t) => ({ id: t.id, abbr: t.abbr, name: t.name, space: t.cap[0] - t.committed[0], spaces: t.cap.map((c, i) => c - t.committed[i]), capSet: td.capSet }));
@@ -28,7 +28,7 @@ export function buildAmnestyData(d: LeagueData) {
 export type AmnestyData = ReturnType<typeof buildAmnestyData>;
 
 /** Plan inputs for a player (hits/bonus/dead are already by season from this season on). */
-export const amnestyInput = (p: AmnestyPlayer) => ({ capHit: p.c.capHit, pen: p.c.pen, bonus: p.bonus, hits: p.hits, dead: p.dead, ps: p.ps });
+export const amnestyInput = (p: AmnestyPlayer) => ({ capHit: p.c.capHit, saves: p.c.saves, pen: p.c.pen, bonus: p.bonus, hits: p.hits, dead: p.dead, ub: p.ub, ps: p.ps });
 
 /**
  * The team's cap space this season and next for each way of moving on (Nick, 2026-11-20):

@@ -540,7 +540,8 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
 
     // after an advance: the payouts report for the week that just ended (Tickets and Option B leagues)
     let report = "";
-    if (cfg && state.weekKey && state.weekKey !== key) {
+    // nothing was settled above while the flags couldn't be read: the report waits for a run that can
+    if (cfg && !d.overlaysUnread && state.weekKey && state.weekKey !== key) {
       const r = await postPayoutReport({ slug, leagueId: lg.id, guildId, categoryId: state.categoryId, d, book: marketBook(d), tickets: cfg, prev: state.payouts, title: titleOfWeek(d, state.weekKey), prizeMode: mode === "prize", week: weekOfKey(state.weekKey), warning: prizeFailed ? prizeWarning(prizeFailed) : undefined })
         .catch((e) => ({ state: state!.payouts || {}, text: `Payouts report failed: ${(e as Error).message}` }));
       state.payouts = r.state; report = ` ${r.text}`;
@@ -562,7 +563,8 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
     if (state.recapChannelId && (await surelyGone(state.recapChannelId))) state.recapChannelId = undefined;
     const finished = [...new Set(d.games.filter((g) => g.stage === 1 && g.home && g.away).map((g) => g.week))].sort((a, b) => a - b)
       .filter((w) => d.games.filter((g) => g.stage === 1 && g.week === w && g.home && g.away).every((g) => g.final || g.forced || g.disconnect));
-    if (!state.recapChannelId) {
+    // no recap (or a channel seeded with "already done" weeks) without knowing which games were forced
+    if (!state.recapChannelId && !d.overlaysUnread) {
       const ch = await dc("POST", `/guilds/${guildId}/channels`, { name: "market-recap", type: 0, parent_id: state.categoryId, topic: `Each week's betting: longest shots, biggest wins, upsets and who cashed them · ${APP_URL}/l/${slug}/markets/activity` });
       if (ch.ok) {
         state.recapChannelId = String(ch.data.id);
@@ -573,7 +575,7 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
       }
     }
     let recaps = 0;
-    if (state.recapChannelId) {
+    if (state.recapChannelId && !d.overlaysUnread) {
       const done = new Set(state.recapDone || []);
       for (const w of finished) {
         const k = `${d.season.year}:${w}`;
@@ -587,7 +589,7 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
     }
     // prop hit rates and calibration: snapshot open lines, record results of finished ones (marketLines.ts)
     await snapshotLines(lg.id, d, markets).catch((e) => console.error("line snapshots", (e as Error).message));
-    await settleSnapshots(lg.id, d).catch((e) => console.error("settle snapshots", (e as Error).message));
+    await settleSnapshots(lg.id, d, undefined, undefined, slug).catch((e) => console.error("settle snapshots", (e as Error).message));
 
     phase("channels");
     const closes = await closeTimes(lg.id, d.season.year).catch(() => new Map<number, CloseRow>());
@@ -602,7 +604,8 @@ async function syncMarketChannelsBody(slug: string, phase: (name: string) => voi
         const r = await dc("DELETE", `/channels/${gc.channelId}`); if (r.ok) removed++; await sleep(250);
         delete state.games[id];
       }
-      state.weekKey = key;
+      // the key stays on the ended week while its payouts report is still owed
+      if (!(cfg && state.weekKey && d.overlaysUnread)) state.weekKey = key;
     }
     const teams = new Map(d.teams.map((t) => [t.id, t]));
     // create missing channels one at a time (Discord limits channel creation), then fill them in parallel

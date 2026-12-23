@@ -8,7 +8,7 @@
 // nothing is saved until it's submitted. Every tap answers "deferred update" and then edits the message.
 import { getLeagueData } from "@/lib/league/load";
 import { buildTradeData, parseTrade, type TradeData } from "@/lib/league/tradeData";
-import { loadPickLedger, ownedPicks } from "@/lib/league/pickLedgerLoad";
+import { loadPickLedger, NO_PICK_TRADES, ownedPicks } from "@/lib/league/pickLedgerLoad";
 import { DEV, pickSpotText, ROUND, scoreTrade, type Pick } from "@/lib/league/tradeMath";
 import { money } from "@/lib/league/format";
 import { teamsOfUser } from "@/lib/marketStore";
@@ -60,7 +60,10 @@ const sideOf = (s: St): "a" | "b" => (s.st === "b" || s.st === "B" ? "b" : "a");
 
 // ---------------------------------------------------------------- rendering
 
-function render(lg: LinkedLeague, td: TradeData, s: St, note = ""): Message {
+/** noPicks: the pick ledger couldn't be read, so the pick menus don't know who holds what. */
+type BuilderData = TradeData & { noPicks?: boolean };
+
+function render(lg: LinkedLeague, td: BuilderData, s: St, note = ""): Message {
   const team = (abbr: string) => td.teams.find((t) => t.abbr === abbr);
   const byId = new Map(td.players.map((p) => [p.id, p]));
   const assets = (abbr: string, ids: number[], picks: string[]) => {
@@ -105,7 +108,7 @@ function render(lg: LinkedLeague, td: TradeData, s: St, note = ""): Message {
   const embed: Embed = {
     title: s.st === "done" ? "Trade submitted ✅" : "Build a trade",
     color,
-    description: [note, prompt[s.st]].filter(Boolean).join("\n\n"),
+    description: [td.noPicks && s.st !== "done" ? `⚠️ ${NO_PICK_TRADES}: the pick menus don't show who holds what.` : "", note, prompt[s.st]].filter(Boolean).join("\n\n"),
     fields,
     footer: { text: encode(s) },
   };
@@ -188,9 +191,11 @@ function components(td: TradeData, s: St, slug: string): unknown[] {
 
 // ---------------------------------------------------------------- entry points
 
-async function loadTd(slug: string) {
+async function loadTd(slug: string): Promise<BuilderData | null> {
   const d = await getLeagueData(slug);
-  return d ? buildTradeData(d, ownedPicks(await loadPickLedger(slug, d).catch(() => null))) : null;
+  if (!d) return null;
+  const ledger = await loadPickLedger(slug, d).catch(() => null);
+  return { ...buildTradeData(d, ownedPicks(ledger)), noPicks: !ledger };
 }
 
 /** /trade (server only). */

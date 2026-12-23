@@ -23,10 +23,18 @@ type Filter = { col: string; val: string };
 
 const give = (h: Held): LeagueRow => ({ id: h.id, slug: h.slug, name: h.name, is_public: h.is_public, settings: structuredClone(h.settings || {}) });
 
-async function readFull(db: SupabaseClient, f: Filter): Promise<LeagueRow | null> {
+/** `strict`: a read that fails throws, for a caller that mustn't take it for "no such league". Either way it's logged. */
+type ReadOpts = { strict?: boolean };
+
+async function readFull(db: SupabaseClient, f: Filter, o: ReadOpts = {}): Promise<LeagueRow | null> {
   const sel = revWorks ? FULL : "id, slug, name, is_public, settings";
   const { data, error } = await db.from("leagues").select(sel).eq(f.col, f.val).limit(1).maybeSingle();
-  if (error && revWorks && /settings_rev/.test(error.message || "")) { revWorks = false; return readFull(db, f); }
+  if (error && revWorks && /settings_rev/.test(error.message || "")) { revWorks = false; return readFull(db, f, o); }
+  if (error) {
+    // the column only: the sync worker's logs are public
+    console.error(`league row read failed (by ${f.col}): ${error.message}`);
+    if (o.strict) throw new Error(error.message);
+  }
   if (!data) return null;
   const h = data as unknown as Held;
   if (revWorks) byId.set(h.id, h);
@@ -34,17 +42,17 @@ async function readFull(db: SupabaseClient, f: Filter): Promise<LeagueRow | null
 }
 
 /** One league row looked up by a column (id, slug, or a settings path such as settings->discord->>guildId). */
-export async function cachedLeagueRow(db: SupabaseClient, col: string, val: string): Promise<LeagueRow | null> {
-  if (!revWorks) return readFull(db, { col, val });
+export async function cachedLeagueRow(db: SupabaseClient, col: string, val: string, o: ReadOpts = {}): Promise<LeagueRow | null> {
+  if (!revWorks) return readFull(db, { col, val }, o);
   const { data, error } = await db.from("leagues").select("id, settings_rev").eq(col, val).limit(1).maybeSingle();
   if (error) {
     if (/settings_rev/.test(error.message || "")) revWorks = false;
-    return readFull(db, { col, val });
+    return readFull(db, { col, val }, o);
   }
   if (!data) return null;
   const held = byId.get(data.id as string);
   if (held && held.settings_rev === (data.settings_rev as number)) return give(held);
-  return readFull(db, { col: "id", val: data.id as string });
+  return readFull(db, { col: "id", val: data.id as string }, o);
 }
 
 /**

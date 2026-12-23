@@ -584,7 +584,7 @@ function AmnestyView({ d, team, slug }: { d: LeagueData; team: Team; slug: strin
       </div>
       <p className="hint">
         Amnesty = the team takes half of Madden&apos;s cut penalty, all in {y0}, and owes nothing after. &quot;Normal cut&quot; is Madden&apos;s full penalty, split the way Madden charges it
-        ({y0} gets this season&apos;s bonus share, {y1} the rest). &quot;Space&quot; columns are the change in cap space versus keeping him; a normal cut is shown underneath.
+        ({y0} gets this season&apos;s bonus share plus any guaranteed salary, {y1} the rest). &quot;Space&quot; columns are the change in cap space versus keeping him; a normal cut is shown underneath.
         &quot;More in {y0}&quot; marks players where the amnesty costs more this season than a normal cut (it clears {y1} instead). Hover a note for details.
         &quot;How to&quot; opens the contract edit the commissioner makes before the cut (commissioner only).
       </p>

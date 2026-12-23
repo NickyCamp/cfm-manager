@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getLeagueData, getLeagueHistory } from "@/lib/league/load";
-import { leagueBySlug } from "@/lib/discord/links";
 import { isCommissioner, viewer } from "@/lib/marketStore";
 import { buildPickLedger, picksGone, PICK_ROUNDS, teamPicks, type LedgerPick, type PickMove, type PickStep } from "@/lib/league/picks";
 import type { TradePicks } from "@/lib/league/history";
+import { NO_PICK_TRADES, pickSettings } from "@/lib/league/pickLedgerLoad";
 import type { Team } from "@/lib/league/types";
 import { NoData, TeamBadge } from "@/components/league/bits";
 import { PickMovesEditor } from "@/components/league/PickMovesEditor";
@@ -19,19 +19,20 @@ const SRC: Record<PickStep["src"], string> = { mymadden: "MyMadden log", trade: 
 export default async function DraftPicks({ params, searchParams }: Props) {
   const { slug } = await params;
   const sp = await searchParams;
-  const [d, hist, lg, v] = await Promise.all([getLeagueData(slug), getLeagueHistory(slug).catch(() => null), leagueBySlug(slug).catch(() => null), viewer(slug).catch(() => null)]);
+  const [d, hist, read, v] = await Promise.all([getLeagueData(slug), getLeagueHistory(slug).catch(() => null),
+    pickSettings(slug).then((s) => ({ s }), (e) => { console.error("picks page settings", slug, (e as Error).message); return null; }), viewer(slug).catch(() => null)]);
   if (!d) return <NoData />;
-  if (!hist || !Array.isArray(hist.events)) {
+  if (!hist || !Array.isArray(hist.events) || !read) {
     // No transaction log (or it didn't load): "no trades" would look like a real standing, so show nothing instead.
     return (
       <main className="page league-page"><div className="wrap">
         <h2>Draft picks</h2>
-        <p className="muted">The pick tracker is unavailable right now (the league&apos;s trade log didn&apos;t load). Try again in a minute.</p>
+        <p className="muted">{NO_PICK_TRADES} right now. Try again in a minute.</p>
       </div></main>
     );
   }
   const commish = Boolean(v?.leagueId && v.userId && (await isCommissioner(v.leagueId, v.userId).catch(() => false)));
-  const s = lg?.settings || {};
+  const s = read.s || {};
   const moves = (s.pickMoves as PickMove[] | undefined) || [];
   const l = buildPickLedger({ d, events: hist.events, tradePicks: (s.tradePicks as TradePicks | undefined) || {}, moves });
   const byId = new Map(d.teams.map((t) => [t.id, t]));

@@ -46,6 +46,8 @@ export const getLeagueRow = cache(async (slug: string): Promise<LeagueRow | null
 });
 
 const memo = new Map<string, { at: number; data: LeagueData | null }>();
+/** The last overlays read for each league season ("slug:year"), for when the next read fails (leagueOverlays). */
+const lastOverlays = new Map<string, Overlays>();
 const TTL_MS = 60_000;
 
 async function fetchJson<T>(slug: string, file: string): Promise<T | null> {
@@ -134,6 +136,7 @@ export const getLeagueData = cache(async (slug: string): Promise<LeagueData | nu
   const hit = memo.get(slug);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.data;
   try {
+    let readFailed = false;
     const [data, hist] = await Promise.all([fetchJson<LeagueData>(slug, "data"), getLeagueHistory(slug)]);
     if (data) {
       correctAbilityTiers(data.players);
@@ -156,7 +159,10 @@ export const getLeagueData = cache(async (slug: string): Promise<LeagueData | nu
         const capAt = (y: number) => (y >= cy ? projectedLeagueCap(base, cy, y, data.knownCaps) : base - CAP_GROWTH_PER_YEAR * (cy - y));
         data.askCal = askCalibration(loggedExtensions(hist?.events), capAt);
       } catch (e) { console.error("ask calibration failed", slug, e); }
-      const { awards, forced, simSeen, suspended, propCal } = await leagueOverlays(slug, data.season.year);
+      const { awards, forced, simSeen, suspended, propCal, failed } = await leagueOverlays(slug, data.season.year);
+      readFailed = Boolean(failed);
+      // after any failed read pages may show the last flags read, but nothing that pays or grants goes by them
+      if (failed) data.overlaysUnread = true;
       if (awards) data.awardResults = awards;
       if (propCal) data.propCal = propCal;
       if (suspended) data.suspended = suspended;
@@ -165,11 +171,13 @@ export const getLeagueData = cache(async (slug: string): Promise<LeagueData | nu
       // /set (Nick, 2026-11-19): a forced result counts as simmed everywhere (site, audits, bets).
       applyForced(data.games, forced);
     }
-    memo.set(slug, { at: Date.now(), data });
+    // flags that couldn't be read this time aren't kept for the minute: the next load asks again
+    if (!readFailed) memo.set(slug, { at: Date.now(), data });
     return data;
   } catch (e) {
     console.error("league data load failed", slug, e);
-    return hit?.data ?? null;
+    // an old copy through an outage: pages may show it, but nothing settles, grades or pays on it
+    return hit?.data ? { ...hit.data, overlaysUnread: true } : null;
   }
 });
 
@@ -197,18 +205,19 @@ export async function leagueHasNoData(slug: string): Promise<boolean> {
   }
 }
 
-/** Drops the cached data file so the next load picks up a change (e.g. an award winner entered). */
-export function forgetLeagueData(slug: string) {
+/** Drops the cached data file so the next load picks up a change (e.g. an award winner entered).
+ *  `changed`: something in the league's settings was just written, so the last flags read (leagueOverlays) are out of date too. */
+export function forgetLeagueData(slug: string, o: { changed?: boolean } = {}) {
   memo.delete(slug);
+  if (o.changed) for (const k of lastOverlays.keys()) if (k.startsWith(`${slug}:`)) lastOverlays.delete(k);
 }
 
-/** From leagues.settings for this season: Madden's award winners a commissioner entered (awards[year])
- *  and the results admins forced with /set (forcedGames[year]). */
 /** The league's rules in the ability recommender's shape (rules.ts: settings.rules, else settings.audit, else the default). */
 export const leagueAuditRules = cache(async (slug: string): Promise<AuditRules> => {
   if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return auditRulesOf(null);
   try {
-    const { data } = await supabaseAdmin().from("leagues").select("rules:settings->rules,audit:settings->audit").eq("slug", slug).maybeSingle();
+    const { data, error } = await supabaseAdmin().from("leagues").select("rules:settings->rules,audit:settings->audit").eq("slug", slug).maybeSingle();
+    if (error) console.error("league audit rules load failed", slug, error.message);
     return auditRulesOf(data as Record<string, unknown> | null);
   } catch (e) {
     console.error("league audit rules load failed", slug, (e as Error).message);
@@ -221,7 +230,8 @@ export const leagueAwardsByYear = cache(async (slug: string): Promise<Record<str
   if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return {};
   try {
     // just the one key: the whole settings blob is large and this runs on every page (egress, 2026-12-07)
-    const { data } = await supabaseAdmin().from("leagues").select("awards:settings->awards").eq("slug", slug).maybeSingle();
+    const { data, error } = await supabaseAdmin().from("leagues").select("awards:settings->awards").eq("slug", slug).maybeSingle();
+    if (error) console.error("league awards load failed", slug, error.message);
     return ((data as { awards?: Record<string, Record<string, string>> | null } | null)?.awards) ?? {};
   } catch (e) {
     console.error("league awards load failed", slug, (e as Error).message);
@@ -231,19 +241,29 @@ export const leagueAwardsByYear = cache(async (slug: string): Promise<Record<str
 
 /** settings.suspensions (/suspendbet): season → stage-1 week index → player id → who and when. */
 export type Suspensions = Record<string, Record<string, Record<string, { by: string; at: string }>>>;
-async function leagueOverlays(slug: string, year: number): Promise<{ awards: Record<string, string> | null; forced: ForcedGames | null; simSeen?: unknown; suspended?: Record<string, number[]>; propCal?: PropCalibration | null }> {
+/** From leagues.settings for this season: Madden's award winners a commissioner entered (awards[year]),
+ *  the results admins forced with /set (forcedGames[year]) and the rest a load lays over the data file. */
+type Overlays = { awards: Record<string, string> | null; forced: ForcedGames | null; simSeen?: unknown; suspended?: Record<string, number[]>; propCal?: PropCalibration | null };
+/** `failed`: the read didn't work. "stale": these are the last ones read, for pages only. "unread": there are none. Either way
+ *  the data is marked LeagueData.overlaysUnread. */
+async function leagueOverlays(slug: string, year: number): Promise<Overlays & { failed?: "stale" | "unread" }> {
   if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return { awards: null, forced: null };
+  const key = `${slug}:${year}`;
   try {
     // only the keys used here, not the whole settings blob (egress, 2026-12-07)
-    const { data } = await supabaseAdmin().from("leagues").select("awards:settings->awards, forcedGames:settings->forcedGames, simSeen:settings->simSeen, suspensions:settings->suspensions, propCal:settings->propCalibration").eq("slug", slug).maybeSingle();
+    const { data, error } = await supabaseAdmin().from("leagues").select("awards:settings->awards, forcedGames:settings->forcedGames, simSeen:settings->simSeen, suspensions:settings->suspensions, propCal:settings->propCalibration").eq("slug", slug).maybeSingle();
+    if (error) throw new Error(error.message);
     const s = data as { awards?: Record<string, Record<string, string>> | null; forcedGames?: Record<string, ForcedGames> | null; simSeen?: unknown; suspensions?: Suspensions | null; propCal?: PropCalibration | null } | null;
     const r = s?.awards?.[String(year)];
     const f = s?.forcedGames?.[String(year)];
     const sus = Object.fromEntries(Object.entries(s?.suspensions?.[String(year)] || {}).map(([w, ps]) => [w, Object.keys(ps).map(Number)]).filter(([, ps]) => (ps as number[]).length));
-    return { awards: r && Object.keys(r).length ? r : null, forced: f && Object.keys(f).length ? f : null, simSeen: s?.simSeen, suspended: Object.keys(sus).length ? sus : undefined, propCal: s?.propCal ?? null };
+    const out: Overlays = { awards: r && Object.keys(r).length ? r : null, forced: f && Object.keys(f).length ? f : null, simSeen: s?.simSeen, suspended: Object.keys(sus).length ? sus : undefined, propCal: s?.propCal ?? null };
+    lastOverlays.set(key, out);
+    return out;
   } catch (e) {
     console.error("league overlays load failed", slug, (e as Error).message);
-    return { awards: null, forced: null };
+    const last = lastOverlays.get(key);
+    return last ? { ...last, failed: "stale" } : { awards: null, forced: null, failed: "unread" };
   }
 }
 

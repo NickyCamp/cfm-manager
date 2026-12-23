@@ -132,6 +132,8 @@ export type Result = "won" | "lost" | "void";
  *  straight from the schedule and box scores, so they settle even after the league has
  *  advanced past their week (when they're no longer in the book). A tied game is void. */
 export function outcomeResult(d: LeagueData, book: MarketBook, marketKey: string, outcomeId: string): Result | null {
+  // no result until it's known which games were forced or disconnected
+  if (d.overlaysUnread) return null;
   const gm = /^game-(\d+)$/.exec(marketKey);
   if (gm) {
     const g = d.games.find((x) => x.id === Number(gm[1]));
@@ -170,6 +172,8 @@ export async function settleFinished(leagueId: string, book: number, d: LeagueDa
 
 /** settleFinished for a caller that has to know what was left. `economy`: one the caller has just read. */
 export async function settleBook(leagueId: string, book: number, d: LeagueData, mb: MarketBook, tickets = false, unit?: number, admin: Db = supabaseAdmin(), economy?: Economy): Promise<Settled> {
+  // nor as a real result because it couldn't be read which games were forced or disconnected
+  if (d.overlaysUnread) { console.error("settle skipped, couldn't read the league's forced results", leagueId, book); return { n: 0, unsettled: null }; }
   // a settled bet can't be settled again, so the house cut is never the default because a read failed
   const read = economy ? { economy, error: null } : await readEconomy(leagueId, admin);
   if (read.error) { console.error("settle skipped, couldn't read the league's economy", leagueId, book, read.error); return { n: 0, unsettled: null }; }
@@ -1401,6 +1405,8 @@ export async function ledgerRows(leagueId: string, opts: { unapplied?: boolean; 
 export async function verifyKickoff(a: { leagueId: string; season: number; d: LeagueData; book: MarketBook; gameId: number; kickoff: Date; tickets: boolean; by: { kind: "site" | "discord"; id: string; name: string }; prize?: boolean }, db?: Db) {
   const g = a.d.games.find((x) => x.id === a.gameId);
   if (!g) return { ok: false as const, error: "That game isn't on the schedule." };
+  // a forced or disconnected game would be judged as a real result
+  if (a.d.overlaysUnread) return { ok: false as const, error: "Couldn't check this game's status. Try again in a minute." };
   const admin = db ?? supabaseAdmin();
   const key = a.prize ? prizeBook(a.season, g.week) : bookKey(a.season, a.tickets);
   if (!g.final) {
