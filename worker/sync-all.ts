@@ -24,7 +24,7 @@ import { createClient } from "@supabase/supabase-js";
 import { blazeLogin, refreshToken, EaError, type EaToken } from "../src/lib/ea/client";
 import { pickBackups, type BackupRow } from "../src/lib/ea/backups";
 import { LOGIN_RETRY_MS } from "../src/lib/ea/loginRetry";
-import { connectFailLine, logError, otherAccountLine, stackFrames, type ConnectProblem } from "../src/lib/ea/syncReport";
+import { connectFailLine, leagueProblem, logError, otherAccountLine, refreshRejected, stackFrames, type ConnectProblem } from "../src/lib/ea/syncReport";
 import { decryptJson, encryptJson } from "../src/lib/crypto";
 import { SafeError } from "../src/lib/safeError";
 import { signWorkerCall } from "../src/lib/workerSig";
@@ -310,9 +310,12 @@ async function syncLeague(lg: League): Promise<string> {
   // The message is what the worker's log shows, which is public: build it with logError. The report says what syncReport.ts says.
   class ConnectFail extends Error { constructor(public problem: ConnectProblem, m: string, public detail?: string) { super(m); } }
   const connect = async (connId: string) => {
-    const { data: conn } = await db.from("ea_connections").select("id, token_ciphertext").eq("id", connId).single();
+    const { data: conn, error: readError } = await db.from("ea_connections").select("id, token_ciphertext").eq("id", connId).maybeSingle();
+    if (readError) throw new ConnectFail("refresh", `Couldn't read the EA connection: ${readError.message}`); // not "removed"
     if (!conn) throw new ConnectFail("removed", "The connection is gone.");
-    const expired = async (e: Error) => {
+    // Marked expired only when EA turned the sign-in down: a wrong key or secret of ours, or EA being down, isn't that.
+    const refreshFailed = async (e: unknown) => {
+      if (!refreshRejected(e)) return new ConnectFail("refresh", `Couldn't refresh the EA sign-in: ${logError(e)}`);
       await db.from("ea_connections").update({ status: "expired" }).eq("id", conn.id);
       return new ConnectFail("expired", `EA sign-in expired: ${logError(e)}`);
     };
@@ -321,7 +324,7 @@ async function syncLeague(lg: League): Promise<string> {
       tok = await refreshToken(decryptJson<EaToken>(conn.token_ciphertext));
       await db.from("ea_connections").update({ token_ciphertext: encryptJson(tok), status: "ok", updated_at: new Date().toISOString() }).eq("id", conn.id);
     } catch (e) {
-      throw await expired(e as Error);
+      throw await refreshFailed(e);
     }
     let loggedIn = false;
     try {
@@ -334,7 +337,7 @@ async function syncLeague(lg: League): Promise<string> {
         try {
           tok = await refreshToken(tok, true);
         } catch (re) {
-          throw await expired(re as Error);
+          throw await refreshFailed(re);
         }
         await db.from("ea_connections").update({ token_ciphertext: encryptJson(tok), status: "ok", updated_at: new Date().toISOString() }).eq("id", conn.id);
         s = await blazeLogin(tok);
@@ -344,12 +347,19 @@ async function syncLeague(lg: League): Promise<string> {
       return { conn, tok, s, hub };
     } catch (e) {
       if (e instanceof ConnectFail) throw e;
-      throw new ConnectFail(loggedIn ? "noleague" : "refused", logError(e), (e as EaError).detail);
+      throw new ConnectFail(loggedIn ? leagueProblem(e) : "refused", logError(e), (e as EaError).detail);
     }
   };
 
   let used: Awaited<ReturnType<typeof connect>> | null = null;
-  // Accounts whose sign-in still works but Madden refused (the login or the league): worth one more try after a short wait.
+  // The team of a connection's member, to say whose account needs looking at. Null when it isn't set (or can't be read).
+  const teamOf = async (connId: string): Promise<string | null> => {
+    const { data: conn } = await db.from("ea_connections").select("user_id").eq("id", connId).maybeSingle();
+    if (!conn) return null;
+    const { data } = await db.from("league_members").select("team_abbr").eq("league_id", lg.id).eq("user_id", conn.user_id).maybeSingle();
+    return (data?.team_abbr as string | null) || null;
+  };
+  // Accounts that might work in a moment (Madden refused them, or they couldn't be renewed just now): one more try after a short wait.
   const retry: string[] = [];
   const attempt = async (ids: string[]) => {
     for (let n = 0; n < ids.length; n++) {
@@ -359,10 +369,11 @@ async function syncLeague(lg: League): Promise<string> {
       } catch (e) {
         const f = e as ConnectFail;
         const problem = f.problem ?? "refused";
-        if ((problem === "refused" || problem === "noleague") && candidates.includes(ids[n])) retry.push(ids[n]);
+        if ((problem === "refused" || problem === "noleague" || problem === "refresh") && candidates.includes(ids[n])) retry.push(ids[n]);
+        const leagueAccount = ids[n] === lg.ea_connection_id;
         log(connectFailLine({
-          problem, detail: f.detail,
-          leagueAccount: ids[n] === lg.ea_connection_id,
+          problem, detail: f.detail, leagueAccount,
+          team: leagueAccount ? null : await teamOf(ids[n]),
           asked: CONNECTIONS.includes(ids[n]),
           otherAccount: ids.length > 1 || !candidates.includes(ids[n]),
           trying: n < ids.length - 1,

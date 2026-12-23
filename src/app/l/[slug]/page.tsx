@@ -27,7 +27,7 @@ export default async function LeagueHome({ params, searchParams }: Props) {
     <>
       {isNew && <div className="notice ok">League added. The first sync pulls every roster and week from EA; pages fill in when it finishes.</div>}
       {joined && <div className="notice ok">You joined this league.</div>}
-      {row?.last_sync_status === "failed" && <FailedNotice leagueId={row.id} />}
+      {row?.last_sync_status === "failed" && <FailedNotice leagueId={row.id} slug={slug} />}
     </>
   );
   if (!d) return (<>{notices && <div className="wrap" style={{ paddingTop: 20 }}>{notices}</div>}<NoData syncing={Boolean(isNew) || row?.last_sync_status === "pending"} /></>);
@@ -132,9 +132,10 @@ export default async function LeagueHome({ params, searchParams }: Props) {
   );
 }
 
-async function FailedNotice({ leagueId }: { leagueId: string }) {
+async function FailedNotice({ leagueId, slug }: { leagueId: string; slug: string }) {
   const sb = await supabaseUser();
-  const { data } = await sb.from("sync_runs").select("report").eq("league_id", leagueId).order("started_at", { ascending: false }).limit(1);
+  const { data, error } = await sb.from("sync_runs").select("report").eq("league_id", leagueId).order("started_at", { ascending: false }).limit(1);
+  if (error) console.error(`sync report ${slug}: ${error.message}`);
   const line = data?.[0]?.report?.split("\n").find((l: string) => l.includes("**"));
   return <div className="notice error">The last sync didn&apos;t finish. {line ? line.replace(/^[-\s]*/, "").replaceAll("**", "") : ""}</div>;
 }

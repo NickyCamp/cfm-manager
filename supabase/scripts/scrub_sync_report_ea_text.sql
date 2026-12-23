@@ -31,10 +31,12 @@ clean as (
     case
       when line like '- **EA sign-in expired for %' then
         '- **An EA sign-in for this league needs reconnecting. Connect EA again to keep syncing with it.**' || trying
-      -- the new worker's "signed in but couldn't open" line is already clean: leave it
-      when line like '- **Couldn''t reach the league%' and line not like '%signed in but couldn''t open this league%' then
+      -- lines already in the new wording (this script's or the new worker's) are left alone
+      when line like '- **Couldn''t reach the league%'
+           and line not like '%:** EA sign-in failed.%'
+           and line not like '%signed in but couldn''t open this league%' then
         regexp_replace(line, '^(- \*\*Couldn''t reach the league(?: with that EA account)?:\*\*).*$', '\1')
-          || ' EA sign-in failed. EA may be down; try again in a few minutes, or connect EA again if it keeps happening.'
+          || ' EA sign-in failed. EA may be down; try again in a few minutes before reconnecting.'
           -- EA's error name and code were already safe to keep
           || coalesce(substring(line from ' \(EA returned (?:[A-Z0-9_]+(?: [0-9]+)?|a web page instead of a login reply|an unrecognized reply)\.\)'), '')
           || trying

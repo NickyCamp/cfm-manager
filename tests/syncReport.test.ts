@@ -22,7 +22,7 @@ test("a league that can't be opened after a good login isn't called a failed sig
   assert.equal(connectFailLine({ ...base, problem: "noleague", detail }), `- **Couldn't reach the league:** ${EA_NO_LEAGUE} (EA returned ERR_NOT_FOUND 5.)`);
   const worker = fs.readFileSync("worker/sync-all.ts", "utf8");
   assert.match(worker, /loggedIn = true;\s+const hub = await getHub/);
-  assert.match(worker, /new ConnectFail\(loggedIn \? "noleague" : "refused"/);
+  assert.match(worker, /new ConnectFail\(loggedIn \? leagueProblem\(e\) : "refused"/);
 });
 
 test("a refused login keeps only EA's error name and code", () => {

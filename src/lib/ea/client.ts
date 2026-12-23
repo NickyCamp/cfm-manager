@@ -54,17 +54,35 @@ async function eaForm(body: string) {
     body,
   });
   const text = await res.text();
-  let json: { access_token?: string; refresh_token?: string; expires_in?: number } | null;
+  let json: { access_token?: string; refresh_token?: string; expires_in?: number; error?: unknown } | null;
   try { json = JSON.parse(text); } catch { json = null; }
   if (!res.ok || !json?.access_token) {
-    throw new EaError(`EA sign-in didn't work (HTTP ${res.status}). The code may have expired or already been used.`, text.slice(0, 300));
+    throw new EaError(`EA sign-in didn't work (HTTP ${res.status}). The code may have expired or already been used.`, text.slice(0, 300),
+      { status: res.status, errorName: typeof json?.error === "string" ? json.error : undefined });
   }
   return json as { access_token: string; refresh_token: string; expires_in: number };
 }
 
+export type EaReply = {
+  /** The reply's HTTP status. */
+  status?: number;
+  /** EA's own error name and code: the Madden servers' errorname and errorcode, or the sign-in server's "error". */
+  errorName?: string;
+  errorCode?: number;
+};
+
 export class EaError extends Error {
   detail?: string;
-  constructor(message: string, detail?: string) { super(message); this.detail = detail; }
+  status?: number;
+  errorName?: string;
+  errorCode?: number;
+  constructor(message: string, detail?: string, reply: EaReply = {}) {
+    super(message);
+    this.detail = detail;
+    this.status = reply.status;
+    this.errorName = reply.errorName;
+    this.errorCode = reply.errorCode;
+  }
 }
 
 /** Pulls the code out of whatever the user pasted: the full
@@ -179,7 +197,7 @@ export async function blazeLogin(t: EaToken): Promise<BlazeSession> {
     const j = JSON.parse(text);
     return { sessionKey: j.userLoginInfo.sessionKey, blazeId: j.userLoginInfo.personaDetails.personaId, requestId: 1 };
   } catch {
-    throw new EaError("Couldn't log in to the Madden servers. EA may be down; try again in a few minutes.", text.slice(0, 300));
+    throw new EaError("Couldn't log in to the Madden servers. EA may be down; try again in a few minutes.", text.slice(0, 300), { status: res.status });
   }
 }
 
@@ -216,8 +234,14 @@ export async function blaze(t: EaToken, s: BlazeSession, req: BlazeRequest): Pro
   const res = await blazeFetch(`${WAL}/mca/Process/${s.sessionKey}`, {
     dispatcher, method: "POST", headers: blazeHeaders(t), body: JSON.stringify(body),
   });
-  const j = JSON.parse(await res.text());
-  if (j.error) throw new EaError("The Madden servers returned an error.", JSON.stringify(j.error).slice(0, 300));
+  const text = await res.text();
+  let j;
+  // a parser's error would quote the reply
+  try { j = JSON.parse(text); } catch { throw new EaError(`The Madden servers sent an unreadable reply (HTTP ${res.status}).`, text.slice(0, 300), { status: res.status }); }
+  if (j.error) {
+    throw new EaError("The Madden servers returned an error.", JSON.stringify(j.error).slice(0, 300),
+      { status: res.status, errorName: typeof j.error.errorname === "string" ? j.error.errorname : undefined, errorCode: Number(j.error.errorcode) || undefined });
+  }
   return j.responseInfo.value;
 }
 

@@ -35,11 +35,13 @@ export const getLeagueRow = cache(async (slug: string): Promise<LeagueRow | null
     return { id: "local", slug, name: slug.toUpperCase(), console: "ps5", last_sync_status: "synced", last_synced_at: mtime };
   }
   const sb = await supabaseUser();
-  const { data } = await sb
+  const { data, error } = await sb
     .from("leagues")
     .select("id, slug, name, console, last_sync_status, last_synced_at")
     .eq("slug", slug)
     .maybeSingle();
+  // the page reads as "no such league" either way: say in the log which it was (a column the visitor may not read, an outage)
+  if (error) console.error(`league row ${slug}: ${error.message}`);
   return data;
 });
 
