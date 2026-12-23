@@ -34,7 +34,7 @@ import type { PickMove } from "./picks";
 import { logFindings, describeLogRules } from "./auditLog";
 import { cycleOf, firstSignings, RESIGN_TITLE, stageOf } from "./txStage";
 import { money } from "./format";
-import { ABILITY_TIERS, approvalKey, CAP_STATS, fromAuditRules, toAuditRules, type AuditRules, type CapStat, type DuplicateScope, type LeagueRules, type RuleApprovals } from "./rules";
+import { ABILITY_TIERS, approvalKey, CAP_STATS, fromAuditRules, playGrace, toAuditRules, type AuditRules, type CapStat, type DuplicateScope, type LeagueRules, type RuleApprovals } from "./rules";
 
 export { DEFAULT_AUDIT_RULES, auditRulesOf, type AuditRules, type LeagueRules } from "./rules";
 export { firstSignings } from "./txStage";
@@ -75,20 +75,20 @@ const test = (c: Cond, v: number | undefined) =>
 
 const lines = (text: string) => text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
 
-/** unless: allowed when every one holds. */
-export type BannedRule = { name: string; unless?: Cond[] };
+/** unless: allowed when every one holds. unread: it had an "unless" that couldn't be read, so it's a plain ban. */
+export type BannedRule = { name: string; unless?: Cond[]; unread?: true };
 export type LimitRule = { names: string[]; max: number; perSide: boolean; label: string };
 
 export function parseAbilityRules(r: AuditRules["abilities"]) {
   const errors: string[] = [];
-  const banned = lines(r.banned).flatMap((l): BannedRule[] => {
+  const banned: BannedRule[] = lines(r.banned).map((l) => {
     const m = l.match(/^(.*?)\s+unless\s+(.+)$/i);
-    if (!m) return [{ name: l }];
+    if (!m) return { name: l };
     const before = errors.length;
     const unless = parseConds(m[2], errors, l);
     if (!unless.length && errors.length === before) errors.push(`"${l}": nothing to read after "unless"`);
-    // a condition that can't be read: the line is left out and reported, never read as a plain ban or a looser one
-    return errors.length > before ? [] : [{ name: m[1].trim(), unless }];
+    // a condition that can't be read: the ban stands without it (never a looser exception) and the line is reported
+    return errors.length > before ? { name: m[1].trim(), unread: true } : { name: m[1].trim(), unless };
   });
   const limited: LimitRule[] = lines(r.limited).map((l) => {
     let s = l;
@@ -559,8 +559,8 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
       const x = gameById.get(gid)!;
       // how much this team lost by (negative: won by). A tie, a missing score or a team that isn't in the game: none
       const behind = tid === x.home ? x.as - x.hs : tid === x.away ? x.hs - x.as : 0;
-      const grace = g.playCall.blowoutMargin > 0 && Math.abs(behind) >= g.playCall.blowoutMargin && (passing ? behind > 0 : behind < 0);
-      const limit = grace ? Math.max(g.playCall.share, g.playCall.blowoutShare) : g.playCall.share;
+      const grace = playGrace(g.playCall) && Math.abs(behind) >= g.playCall.blowoutMargin && (passing ? behind > 0 : behind < 0);
+      const limit = grace ? g.playCall.blowoutShare : g.playCall.share;
       if (share <= limit) continue;
       findings.push({ team: tid, severity: "violation", rule: "Play-calling split", text: `${pct(share)} ${passing ? "passing" : "running"} (${a.pass} pass plays, ${a.run} runs) in ${label(gid)}${grace ? ` (${behind > 0 ? "lost" : "won"} by ${Math.abs(behind)}: limit ${pct(limit)})` : `; limit ${pct(limit)} either way`}` });
     }
@@ -642,7 +642,7 @@ export function describeRules(r: LeagueRules, kind: AuditResult["kind"]): string
   if (kind === "abilities") {
     const { banned, limited, teamCaps, duplicates } = r.abilities;
     const rules = parseAbilityRules(toAuditRules(r).abilities);
-    if (banned.on && rules.banned.length) out.push(clipped(`Banned: ${rules.banned.map((b) => `${b.name}${b.unless ? ` (unless ${condsText(b.unless)})` : ""}`).join(", ")}.`, 300));
+    if (banned.on && rules.banned.length) out.push(clipped(`Banned: ${rules.banned.map((b) => `${b.name}${b.unless ? ` (unless ${condsText(b.unless)})` : b.unread ? ` (its "unless" couldn't be read)` : ""}`).join(", ")}.`, 300));
     if (limited.on && rules.limited.length) out.push(`Limited abilities: ${rules.limited.length} roster limits from the league's list.`);
     if (teamCaps.on) {
       const caps = [
@@ -658,7 +658,7 @@ export function describeRules(r: LeagueRules, kind: AuditResult["kind"]): string
     if (g.catchGame.on) out.push(`In a game, a player with ${g.catchGame.catches}+ catches has at most ${pct(g.catchGame.share)} of his team's.`);
     if (g.seasonCatch.on) out.push(`Season: no player over ${pct(g.seasonCatch.share)} of his team's catches.`);
     if (g.tdSplit.on) out.push(`Season: passing TDs at most ${pct(g.tdSplit.passShare)} of passing + rushing TDs.`);
-    if (g.playCall.on) out.push(`In a game, neither pass plays (attempts + sacks) nor runs over ${pct(g.playCall.share)}${g.playCall.blowoutMargin > 0 && g.playCall.blowoutShare > g.playCall.share ? ` (decided by ${g.playCall.blowoutMargin}+: the loser may pass, and the winner run, up to ${pct(g.playCall.blowoutShare)})` : ""}.`);
+    if (g.playCall.on) out.push(`In a game, neither pass plays (attempts + sacks) nor runs over ${pct(g.playCall.share)}${playGrace(g.playCall) ? ` (decided by ${g.playCall.blowoutMargin}+: the loser may pass, and the winner run, up to ${pct(g.playCall.blowoutShare)})` : ""}.`);
     if (pad.blowout.on) out.push(`A user wins by at most ${pad.blowout.margin}.`);
     const caps = (Object.entries(pad.playerCaps.caps) as [CapStat, number][]).map(([k, v]) => `${v} ${CAP_STATS[k].label}`);
     const where = pad.playerCaps.scope === "vsCpuPlayed" ? "a user playing the CPU (played games only)" : "a game";

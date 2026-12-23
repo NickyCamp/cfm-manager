@@ -569,9 +569,11 @@ function buildBook(d: LeagueData): MarketBook {
   // playoff losers so far = out of the postseason markets
   const poLosers = new Set<number>();
   for (const g of games) if (g.stage === 1 && g.week > REG_LAST && g.final && hasTeams(g)) poLosers.add(g.hs > g.as ? g.away : g.home);
-  const seeded = regDone ? new Set(Object.values(playoffPicture(d).conf).flatMap((s) => s.slice(0, 7).map((x) => x.c.id))) : null;
-  // our tiebreakers can differ from Madden's seeding: a team it has put in a playoff matchup is in
-  if (seeded) for (const g of games) if (g.stage === 1 && g.week > REG_LAST && hasTeams(g)) seeded.add(g.home).add(g.away);
+  // our tiebreakers can differ from Madden's seeding: nobody is out on seeding until its playoff matchups are in the data,
+  // and a team it has put in one is in
+  const inPlayoffs = games.filter((g) => g.stage === 1 && g.week > REG_LAST && hasTeams(g)).flatMap((g) => [g.home, g.away]);
+  const seeded = regDone && inPlayoffs.length
+    ? new Set([...inPlayoffs, ...Object.values(playoffPicture(d).conf).flatMap((s) => s.slice(0, 7).map((x) => x.c.id))]) : null;
 
   const series = (get: (s: Snap) => number | undefined) => snaps.map((s) => { const v = get(s); return v == null ? null : v; });
   const mk = (id: string, label: string, hist: (number | null)[], extra: Partial<Outcome> = {}): Outcome => {
@@ -772,7 +774,9 @@ function buildBook(d: LeagueData): MarketBook {
     if (m.outcomes.length) markets.push(m);
   }
   // a final game's stats can arrive after its score: no leader until every one is in (a forced game has none)
-  const statsIn = regGames.every((g) => g.forced || hasBoxScore(d, g.id));
+  const noStats = regGames.filter((g) => !g.forced && !hasBoxScore(d, g.id));
+  const abbr = (id: number) => teamsById.get(id)?.abbr ?? "?";
+  const waiting = `Closed: waiting for the box score${noStats.length === 1 ? "" : "s"} of ${noStats.slice(0, 3).map((g) => `Week ${g.week + 1} ${abbr(g.away)} @ ${abbr(g.home)}`).join(", ")}${noStats.length > 3 ? ` and ${noStats.length - 3} more` : ""}`;
   for (const l of LEADS) {
     const m: Market = {
       key: `lead-${l.key}`, cat: "leaders", title: l.title, subtitle: "Regular-season total", kind: "exclusive",
@@ -780,7 +784,7 @@ function buildBook(d: LeagueData): MarketBook {
       rules: `Settles on the league leader in regular-season ${l.unit} (same numbers as the Leaders page), once every game's box score is in. Ties: the first listed wins. ${modelRule}`,
       outcomes: playerOutcomes((s) => s.leads[l.key], (p) => subFor(p, [[l.key, l.unit]])),
     };
-    if (regDone && !statsIn) { m.closed = true; m.status = "Closed: waiting for every game's box score"; }
+    if (regDone && noStats.length) { m.closed = true; m.status = waiting; }
     else if (regDone) {
       let best: Outcome | null = null, bv = -1;
       for (const o of m.outcomes) { const v = totalsNow.get(Number(o.id))?.[l.key] || 0; if (v > bv) { bv = v; best = o; } }

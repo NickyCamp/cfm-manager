@@ -151,6 +151,9 @@ export type LeagueRules = {
 /** `group`: the Rules page's group for it (ruleGroups.ts). Left out: the page goes by the title. */
 export type WrittenSection = { title: string; body: string; group?: SectionGroup };
 
+/** Whether a lopsided game loosens the play-calling limit at all (margin 0: never). */
+export const playGrace = (p: LeagueRules["games"]["playCall"]) => p.blowoutMargin > 0 && p.blowoutShare > p.share;
+
 // ---------- templates ----------
 
 const BANNED = [

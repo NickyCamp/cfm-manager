@@ -10,7 +10,10 @@ import { discordWorld, smallLeague } from "./fixtures/discordWorld";
 import { makePlayer, makeTeam } from "./fixtures/auditLeague";
 import { buildAndSave } from "../worker/save";
 import type { WorkerStorage } from "../worker/files";
-import { marketBook, marketBookKey } from "../src/lib/league/markets";
+import { freezeWinLines, marketBook, marketBookKey } from "../src/lib/league/markets";
+import { executePick, executeTrade, type BetDeps } from "../src/lib/marketTrade";
+import { abilityChips, tilesOf } from "../src/lib/league/rulesView";
+import { rulesToText } from "../src/lib/league/rulesText";
 import { propMarkets } from "../src/lib/league/props";
 import { playoffPicture } from "../src/lib/league/playoffs";
 import { auditAbilities, auditGames, bannedReasonForPlayer, describeRules, parseAbilityRules } from "../src/lib/league/audit";
@@ -82,6 +85,53 @@ test("win totals: with no saved line nothing settles and nobody can bet", () => 
   }
 });
 
+test("win totals: a line needs the team's 17 games and every overall, and a later sync only fills the gaps", () => {
+  const short = season(0);
+  short.games = short.games.filter((g) => g.week < 16);
+  assert.equal(freezeWinLines(short), undefined);
+  const unrated = season(0);
+  unrated.teams[3].ovr = 0;
+  assert.equal(freezeWinLines(unrated), undefined);
+  const lines = freezeWinLines(season(0), { "2026": { "1": 3.5 }, "2027": { "1": 99.5 } })!;
+  assert.deepEqual(lines["2026"], { "1": 3.5 });
+  assert.equal(lines["2027"]["1"], 99.5);
+  assert.deepEqual(Object.keys(lines["2027"]).sort(), ["1", "2", "3", "4"]);
+});
+
+test("win totals: a team without a line keeps its market closed while the other's result stands", () => {
+  const wm = marketOf(season(17, { winLines: { "2027": { "1": 9.5 } } }), "wins-afc-east");
+  assert.equal(wm.outcomes.find((o) => o.id === "1")!.state, "won");
+  assert.equal(wm.outcomes.find((o) => o.id === "2")!.state, "open");
+  assert.equal(wm.settled, false);
+  assert.equal(wm.closed, true);
+  assert.match(wm.status, /no line was saved/);
+});
+
+test("win totals: with no line a bet and a pick are refused, and nothing is written", async () => {
+  const data = fresh(season(10));
+  let placed = 0;
+  const deps = {
+    shared: async () => true, canBet: async () => ({ ok: true, floater: false }), data: async () => data,
+    place: async () => { placed++; return { ok: true }; },
+  } as unknown as BetDeps;
+  const bet = await executeTrade({ slug: "test", leagueId: "l", userId: "u", market: "wins-afc-east", outcome: "1", side: "yes", kind: "buy", amount: 25 }, deps);
+  assert.deepEqual([bet.ok, !bet.ok && bet.status, !bet.ok && bet.error], [false, 409, "That market has closed."]);
+  assert.equal(placed, 0);
+
+  // Option B's picks go their own way to the same answer
+  const w = discordWorld({ slug: "wave-pick", data, settings: { tickets: { mode: "prize" } } });
+  w.db.tables.league_members = [{ league_id: w.id, user_id: "u" }];
+  await getLeagueData(w.slug);
+  const before = { ...process.env };
+  process.env = { ...before, NEXT_PUBLIC_SUPABASE_URL: "http://stand-in.invalid", NEXT_PUBLIC_SUPABASE_ANON_KEY: "stand-in", SUPABASE_SERVICE_ROLE_KEY: "stand-in" };
+  delete process.env.LOCAL_LEAGUE_DATA;
+  try {
+    const pick = await executePick({ slug: w.slug, leagueId: w.id, userId: "u", market: "wins-afc-east", outcome: "1" });
+    assert.deepEqual([pick.ok, !pick.ok && pick.status, !pick.ok && pick.error], [false, 409, "That market has closed."]);
+    assert.deepEqual(w.db.tables.market_picks ?? [], []);
+  } finally { process.env = before; }
+});
+
 // ---------- 2. sack props ----------
 
 test("sack props: the matchup is what the opponent's line gives up", () => {
@@ -130,6 +180,8 @@ test("stat leaders settle only once every game that isn't forced has its box sco
   assert.equal(waiting.settled, false);
   assert.equal(waiting.closed, true);
   assert.equal(waiting.outcomes[0].state, "open");
+  assert.equal(waiting.status, "Closed: waiting for the box score of Week 17 T4 @ T2"); // the one left out
+  assert.match(marketOf({ ...d, lines: lines.slice(-1) }, "lead-py").status, /box scores of Week 1 T2 @ T1, Week 1 T4 @ T3, .* and 30 more$/);
   assert.equal(marketOf({ ...d, lines }, "lead-py").outcomes[0].state, "won");
   const forced = d.games.map((g) => (g.id === lines[lines.length - 1].g ? { ...g, forced: { kind: "win" as const }, simmed: true } : g));
   assert.equal(marketOf({ ...d, games: forced }, "lead-py").outcomes[0].state, "won");
@@ -147,17 +199,19 @@ test("a player traded and then hurt adds nothing more", () => {
 
 // ---------- 7. Super Bowl and conference elimination ----------
 
-test("a team in a Wild Card matchup is never eliminated by our own seeding", () => {
+test("nobody is out on seeding until Madden's matchups are in, and a team in one never is", () => {
   const DIVS = ["East", "North", "South", "West"];
   const teams = ["AFC", "NFC"].flatMap((c, k) => Array.from({ length: 8 }, (_, i) => team(k * 100 + i + 1, c, DIVS[Math.floor(i / 2)])));
-  // team i of each conference wins 17 - i of its games with the other's: we seed 1-7 and leave 8 out
+  // AFC team i wins 17 - i of its games with NFC team 100 + i: we leave out AFC 8 and NFC 101
   let id = 0;
   const games = Array.from({ length: 8 }, (_, i) => Array.from({ length: 17 }, (_, w) =>
     game(++id, w, i + 1, i + 101, w < 16 - i ? won : { hs: 7, as: 14, final: true, simmed: false }))).flat();
   const d: LeagueData = { ...smallLeague(), season: { year: 2027, stage: 1, week: 18, title: "Wild Card", secsSinceAdvance: null }, teams, games, players: [], lines: [] };
-  assert.equal(outcome(d, "sb", 8).state, "lost");
-  // Madden's matchups have 8 in and 6 out
-  const wc = { ...d, games: [...games, game(901, 18, 2, 8), game(902, 18, 3, 7), game(903, 18, 4, 5)] };
+  for (const [key, out] of [["sb", 8], ["sb", 101], ["conf-afc", 8]] as const) assert.equal(outcome(d, key, out).state, "open", `${key} ${out}`);
+  // Madden's matchups have AFC 8 in and 6 out
+  const wc = { ...d, games: [...games, game(901, 18, 2, 8), game(902, 18, 3, 7), game(903, 18, 4, 5), game(904, 18, 102, 107), game(905, 18, 103, 106), game(906, 18, 104, 105)] };
+  assert.equal(outcome(wc, "sb", 101).state, "lost");
+  assert.equal(outcome(wc, "conf-nfc", 101).state, "lost");
   for (const key of ["sb", "conf-afc"]) {
     const o = outcome(wc, key, 8);
     assert.equal(o.state, "open", key);
@@ -173,7 +227,10 @@ function pull(o: { at?: string; ovr?: (n: number) => number; shift?: number; pla
   const files: Record<string, unknown> = {
     "meta.json": { pulledAt: at, seasonInfo: { calendarYear: 2027, seasonWeekType: 1, seasonWeek: played }, weeks: [] },
     "league-hub.json": {},
-    "teams.json": { leagueTeamInfoList: ids.map((n) => ({ teamId: n + shift, abbrName: `T${n}`, displayName: `Team ${n}`, ovrRating: ovr(n) })) },
+    "teams.json": { leagueTeamInfoList: ids.map((n) => ({
+      teamId: n + shift, abbrName: `T${n}`, displayName: `Team ${n}`, ovrRating: ovr(n),
+      divName: `${n <= 16 ? "AFC" : "NFC"} ${["East", "North", "South", "West"][Math.floor(((n - 1) % 16) / 4)]}`,
+    })) },
     "standings.json": { teamStandingInfoList: [] },
     "rosters/freeagents.json": { rosterInfoList: [] },
   };
@@ -230,15 +287,32 @@ test("sync: no line is set once the regular season is over", async () => {
   assert.equal(Object.keys(f.data().winLines!["2027"]).length, 32);
 });
 
+test("sync: the saved lines follow the season to its end and settle there", async () => {
+  const f = fakeStorage();
+  const save = async (raw: Record<string, unknown>) => assert.ok(await buildAndSave("tl", raw, { storage: f.storage, log: () => {} }));
+  await save(pull());
+  const first = f.data().winLines!["2027"];
+  await save(pull({ at: "2027-03-01T00:00:00.000Z", played: 17, ovr: () => 60 }));
+  const d = f.data();
+  assert.deepEqual(d.winLines!["2027"], first);
+  const wins = marketBook(fresh(d)).markets.filter((m) => m.cat === "wins");
+  assert.equal(wins.flatMap((m) => m.outcomes).length, 32);
+  assert.ok(wins.every((m) => m.settled));
+  // the home side won every game: 17 wins beats any line, none beats no line
+  for (const o of wins.flatMap((m) => m.outcomes)) assert.equal(o.state, Number(o.id) % 2 ? "won" : "lost", o.id);
+});
+
 // ---------- 5 and 7. power rankings and rivalry ----------
 
 /** A league with a 2026 season saved, read once from local files, then left with only its database row. */
 async function archived(slug: string) {
-  const w = discordWorld({ slug, settings: { forcedGames: { "2026": { "5": { kind: "sim" } } } } });
+  const w = discordWorld({ slug, settings: { forcedGames: { "2026": { "5": { kind: "sim" } }, "2027": { "99": { kind: "sim" } } } } });
   const dir = process.env.LOCAL_LEAGUE_DATA!;
   const teams = w.data.teams.map((t) => ({ id: t.id, abbr: t.abbr, city: t.city, name: t.name, primary: t.primary, user: t.user }));
-  const games = [game(5, 0, 1, 2, won)];
-  fs.writeFileSync(path.join(dir, `${slug}.seasons.json`), JSON.stringify({ version: 1, seasons: { "2026": { year: 2026, savedAt: "", teams, weeks: [], games } } }));
+  const saved = (year: number, id: number, t = teams) => ({ year, savedAt: "", teams: t, weeks: [], games: [game(id, 0, 1, 2, won)] });
+  // team 1 had another user in 2026; game 99 is only in this season's saved copy
+  const seasons = { "2026": saved(2026, 5, teams.map((t) => (t.id === 1 ? { ...t, user: "before" } : t))), "2027": saved(2027, 99) };
+  fs.writeFileSync(path.join(dir, `${slug}.seasons.json`), JSON.stringify({ version: 1, seasons }));
   const d = (await getLeagueData(slug))!;
   await getLeagueHistory(slug);
   await getLeagueSeasons(slug);
@@ -257,6 +331,8 @@ test("power rankings: /set results count on past seasons too", async () => {
   const { d } = await archived("wave-power");
   const { result } = await live(() => powerInputs("wave-power", d));
   assert.equal(result.past[0].games[0].simmed, true);
+  assert.equal(result.current.games.find((g) => g.id === 99)!.simmed, true); // and on this season's saved games
+  assert.ok(result.owners.size > 0);
 });
 
 test("power rankings and rivalry: unreadable settings leave past seasons out, and say so", async () => {
@@ -264,6 +340,7 @@ test("power rankings and rivalry: unreadable settings leave past seasons out, an
   w.db.hooks.fail = (op) => (op.table === "leagues" ? { message: "timeout" } : null);
   const power = await live(() => powerInputs("wave-unread", d));
   assert.deepEqual(power.result.past, []);
+  assert.equal(power.result.owners.size, 0);
   assert.match(power.log, /power: couldn't read the league's settings.*timeout/);
   const rival = await live(() => getRivalries("wave-unread"));
   assert.ok(!rival.result!.years.includes(2026), String(rival.result!.years));
@@ -287,7 +364,7 @@ test("item uses: a failed read of either table is null; a missing table just has
 
 // ---------- 6. "unless" conditions ----------
 
-test("banned unless: every condition has to hold, and one that can't be read is an error, not a ban", () => {
+test("banned unless: every condition has to hold, and one that can't be read leaves a plain ban and says so", () => {
   const rules = presetRules("basic");
   rules.abilities.banned.text = "Bazooka unless THP 96 and OVR 90";
   // every rating the same number, so THP is it
@@ -303,7 +380,16 @@ test("banned unless: every condition has to hold, and one that can't be read is 
   for (const bad of ["Bazooka unless THP 96 or OVR 90", "Bazooka unless THP 96 and grit 5", "Bazooka unless ,"]) {
     const r = parseAbilityRules({ banned: bad, limited: "" });
     assert.ok(r.errors.length, bad);
-    assert.deepEqual(r.banned, [], bad);
+    assert.deepEqual(r.banned, [{ name: "Bazooka", unread: true }], bad);
+    // the recommender's answer
+    assert.equal(bannedReasonForPlayer(qb(99, 99), "Bazooka", r.banned), "Banned (Bazooka)", bad);
+    rules.abilities.banned.text = bad;
+    const a = auditAbilities({ ...season(0), players: [qb(99, 99)] }, rules);
+    assert.equal(a.findings.filter((f) => f.rule === "Banned ability").length, 1, bad);
+    assert.match(a.notes.join(" "), /couldn't be read/, bad);
+    // and the Rules page
+    assert.match(abilityChips(rules).banned[0].note!, /couldn't be read/, bad);
+    assert.match(rulesToText(rules).flatMap((s) => s.lines).join("\n"), /Bazooka \(banned: its exception couldn't be read\)/, bad);
   }
 });
 
@@ -333,6 +419,14 @@ test("play calling: in a lopsided game the loser may pass and the winner may run
   assert.equal(flagged(calls(21, 85, 50)).length, 1);
 });
 
+test("play calling: exactly 90% is allowed, and a normal share above the grace one keeps its own", () => {
+  assert.deepEqual(flagged(calls(14, 50, 90)), []);
+  assert.deepEqual(flagged(calls(14, 10, 50)), []);
+  const high = playRules({ share: 0.95 });
+  assert.deepEqual(flagged(calls(21, 50, 93), high), []);
+  assert.match(flagged(calls(21, 50, 96), high)[0].text, /; limit 95% either way$/);
+});
+
 test("play calling: no grace under the margin, in a tie, without a score or with the setting off", () => {
   assert.equal(flagged(calls(13, 50, 88)).length, 1);
   assert.equal(flagged(calls(0, 50, 88)).length, 1);
@@ -352,4 +446,11 @@ test("play calling: the grace is a league setting, on by default, and goes throu
   assert.ok(saved.ok);
   assert.deepEqual(saved.rules.games.playCall, { on: true, share: 0.8, blowoutMargin: 17, blowoutShare: 0.85 });
   assert.match(describeRules(saved.rules, "games").join(" "), /decided by 17\+.*85%/);
+  const tile = (r: LeagueRules) => tilesOf(r).find((t) => t.key === "playCall")!.sub;
+  assert.equal(tile(playRules()), "most pass or run in a game; 90/10 if decided by 14+");
+  assert.equal(tile(playRules({ blowoutMargin: 0 })), "most pass or run in a game");
+  for (const [bad, what] of [[{ blowoutMargin: -1 }, /points/], [{ blowoutMargin: 14.5 }, /points/], [{ blowoutShare: 0.4 }, /share/]] as const) {
+    const r = parseRules({ games: { playCall: bad } });
+    assert.match(r.ok ? "" : r.errors.join(" "), what, JSON.stringify(bad));
+  }
 });
