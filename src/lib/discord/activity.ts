@@ -46,8 +46,10 @@ export type ActivityState = {
   /** First week tracked ("stage:week"); earlier weeks of the season aren't counted. */
   start: string;
   games: Record<string, Rec>;
-  /** Weeks whose wrap-up has been posted ("stage:week"). */
+  /** Weeks that are wrapped up: their misses are counted ("stage:week"). */
   wrapped: string[];
+  /** Wrap-up posts Discord didn't take. The week counts already; only the post is tried again. */
+  unsent?: { week: string; title: string; text: string; tries: number }[];
   /** Earlier seasons' totals: year → user → [played, missed]. */
   history?: Record<string, Record<string, [number, number]>>;
   /** The teams each user played for in an earlier season: year → user → team abbrs. Seasons finished before 2026-12-22 have none. */
@@ -678,6 +680,10 @@ function recountNote(d: LeagueData, g: Game): string {
   return `recounted ${abbr(g.away)} @ ${abbr(g.home)}`;
 }
 
+/** How many later runs try a wrap-up again before it's dropped. */
+const WRAP_RETRIES = 5;
+const wrapUpBody = (title: string, text: string) => ({ embeds: [{ title, color: BRAND, description: text }] });
+
 /** The work for one run: new played games, wrap-ups for finished weeks, the totals. */
 async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, redraw = false): Promise<string> {
   const notes: string[] = [];
@@ -731,18 +737,24 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
 
   // weeks that are over (the league advanced past them): wrap-up of forces and misses
   const weeks = [...new Set(tracked.map((g) => wkOf(g.stage, g.week)))].filter((w) => rankOf(w) < cur && !st.wrapped.includes(w)).sort((a, b) => rankOf(a) - rankOf(b));
+  // wrap-up posts Discord didn't take earlier, oldest first
+  const unsent: NonNullable<ActivityState["unsent"]> = [];
+  for (const u of st.unsent || []) {
+    if (await say(st.channelId, wrapUpBody(u.title, u.text), `the ${u.week} wrap-up`)) continue;
+    if (u.tries + 1 < WRAP_RETRIES) unsent.push({ ...u, tries: u.tries + 1 });
+    else notes.push(`${u.week} wrap-up couldn't be posted after ${WRAP_RETRIES} retries, so it was dropped (its games still count)`);
+  }
+
   let wrappedNow = 0;
   for (const w of weeks) {
     const games = tracked.filter((g) => wkOf(g.stage, g.week) === w);
-    // kept only once the wrap-up is up, so a failed post is judged and listed the same way next time
-    const judged: ActivityState["games"] = {};
     const forced: string[] = [], missed: string[] = [], unknown: string[] = [], assumed: string[] = [];
     let nPlayed = 0;
     for (const g of games) {
       const prev = st.games[String(g.id)];
       if ((prev?.how === "played" && !g.forced && !g.disconnect) || (prev?.how === "disconnect" && g.disconnect)) { if (prev.how === "played") nPlayed++; else forced.push(line(d, g, prev)); continue; }
       const r = judge(d, g, st);
-      judged[String(g.id)] = r;
+      st.games[String(g.id)] = r;
       if (r.how === "played") { nPlayed++; assumed.push(`${label(d.teams.find((t) => t.id === g.away))} ${g.as} @ ${label(d.teams.find((t) => t.id === g.home))} ${g.hs}${g.simmed === true ? " · EA says simmed" : g.simmed == null ? " · EA didn't say" : ""}`); }
       else if (r.how === "forced" || r.how === "disconnect") forced.push(line(d, g, r));
       else if (r.how === "unknown") unknown.push(line(d, g, r));
@@ -756,16 +768,19 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
       assumed.length ? `**Counted as played (no /set)**: if any of these weren't played, an admin runs \`/set force\` Force Sim on it and both users get a miss\n${assumed.join("\n")}` : "",
       `${nPlayed} user game${nPlayed === 1 ? "" : "s"} played this week${forced.some((x) => x.includes("missed")) || missed.length ? "" : ", no misses"}.`,
     ].filter(Boolean);
-    if (!(await say(st.channelId, { embeds: [{ title: `📋 ${d.season.year} ${weekTitle(d, s, wk)}: activity wrap-up`, color: BRAND, description: parts.join("\n\n").slice(0, 4000) }] }, `the ${weekTitle(d, s, wk)} wrap-up`))) {
-      notes.push(`${weekTitle(d, s, wk)} wrap-up couldn't be posted (it's tried again at the next update)`);
-      continue;
-    }
-    Object.assign(st.games, judged);
+    // the week counts whether or not Discord takes the post: bonuses, payouts and the season totals all read it
     st.wrapped.push(w);
+    const title = `📋 ${d.season.year} ${weekTitle(d, s, wk)}: activity wrap-up`, text = parts.join("\n\n").slice(0, 4000);
+    if (!(await say(st.channelId, wrapUpBody(title, text), `the ${weekTitle(d, s, wk)} wrap-up`))) {
+      unsent.push({ week: weekTitle(d, s, wk), title, text, tries: 0 });
+      notes.push(`${weekTitle(d, s, wk)} wrap-up couldn't be posted (it's tried again at the next update)`);
+    }
     wrappedNow++;
     changed = true;
     notes.push(`${weekTitle(d, s, wk)} wrapped up (${forced.length} forced, ${missed.length} missed${unknown.length ? `, ${unknown.length} unknown` : ""})`);
   }
+
+  if (unsent.length) st.unsent = unsent; else delete st.unsent;
 
   // a totals message that can't be updated mustn't lose the save below
   if (changed || !st.totalsMessageId) await refreshTotals(st, d).catch((e) => console.error("activity totals", (e as Error).message));
@@ -929,8 +944,9 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
     if (!st.wrapped.includes(w) && next.how !== "played" && !(next.how === "disconnect" && g.final)) { delete st.games[String(g.id)]; }
     else st.games[String(g.id)] = next;
     if (sameRec(prev, st.games[String(g.id)])) return "";
-    await post(st.channelId, { content: `✏️ **Updated after /set** · ${weekTitle(d, g.stage, g.week)} · ${st.games[String(g.id)] ? line(d, g, next) : `${label(d.teams.find((t) => t.id === g.away))} @ ${label(d.teams.find((t) => t.id === g.home))}: counted again in this week's wrap-up after the advance`}` });
-    await refreshTotals(st, d);
+    // neither post may lose the save below
+    await say(st.channelId, { content: `✏️ **Updated after /set** · ${weekTitle(d, g.stage, g.week)} · ${st.games[String(g.id)] ? line(d, g, next) : `${label(d.teams.find((t) => t.id === g.away))} @ ${label(d.teams.find((t) => t.id === g.home))}: counted again in this week's wrap-up after the advance`}` }, "the /set update");
+    await refreshTotals(st, d).catch((e) => console.error("activity totals", (e as Error).message));
     if (st.wrapped.includes(w)) await postCharts(fresh, st, d).catch((e) => console.error("activity charts", (e as Error).message));
     await save(fresh, st);
     return " Activity tracker updated.";

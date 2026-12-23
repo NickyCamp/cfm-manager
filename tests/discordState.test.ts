@@ -2,16 +2,18 @@
 // admin checks, /prizerules and the "couldn't read it" replies. Fakes only (tests/fixtures/discordWorld.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { discordWorld, json, smallLeague, type Row } from "./fixtures/discordWorld";
-import { getLeagueData } from "../src/lib/league/load";
+import { forgetLeagueData, getLeagueData } from "../src/lib/league/load";
 import { sources } from "../src/lib/discord/pictures";
 import { postTradeProposal, tradeVote, type TradeChannels, type TradeProposal } from "../src/lib/discord/tradeChannels";
 import { removeForce, setForce } from "../src/lib/discord/forceResult";
-import { _test, activityAdminRun, syncActivity, type ActivityState } from "../src/lib/discord/activity";
+import { _test, activityAdminRun, activityAfterForce, syncActivity, unwrappedWeeks, type ActivityState } from "../src/lib/discord/activity";
 import { gameChannelFinals } from "../src/lib/discord/gameFinals";
 import { removeGameChannels, syncGameChannels, type GameChannels } from "../src/lib/discord/gameChannels";
-import { isLeagueAdmin } from "../src/lib/discord/admin";
+import { isLeagueAdmin, notAdmin, NOT_ADMIN, ROLES_UNREADABLE } from "../src/lib/discord/admin";
 import { withLeagueLock } from "../src/lib/discord/lock";
 import { runCommand, type Interaction } from "../src/lib/discord/handlers";
 import { repostVoids } from "../src/lib/discord/voidPosts";
@@ -55,6 +57,42 @@ test("trade: a post that fails lets go of the claim, so it can be submitted agai
   assert.match(await x.submit(), /^Posted/);
 });
 
+/** The post's answer never comes; `look` is what reading the channel then gives. */
+function noAnswer(x: ReturnType<typeof tradeLeague>, look: (footer: string) => Response) {
+  let footer = "";
+  x.discord.on = (m, p, body) => {
+    if (p !== `/channels/${x.channelId}/messages`) return undefined;
+    if (m === "GET") return look(footer);
+    footer = (body.embeds as { footer: { text: string } }[])[0].footer.text;
+    return "throw";
+  };
+}
+
+test("trade: an unanswered post that did go up is found and saved", async () => {
+  const x = tradeLeague();
+  noAnswer(x, (text) => json([{ id: "other", author: { id: "bot" }, embeds: [{ footer: { text: "Proposal zzz" } }] }, { id: "made", author: { id: "bot" }, embeds: [{ footer: { text } }] }]));
+  assert.match(await x.submit(), /^Posted/);
+  assert.deepEqual(Object.values(x.trades().proposals!).map((p) => p.messageId), ["made"]);
+  await assert.rejects(x.submit(), /just posted/);
+});
+
+test("trade: an unanswered post that isn't in the channel can be submitted again", async () => {
+  const x = tradeLeague();
+  // someone else's message with the same footer isn't the bot's post
+  noAnswer(x, (text) => json([{ id: "copy", author: { id: "a-member" }, embeds: [{ footer: { text } }] }]));
+  await assert.rejects(x.submit(), /isn't in #trade-proposals/);
+  x.discord.on = undefined;
+  assert.match(await x.submit(), /^Posted/);
+});
+
+test("trade: an unanswered post stays claimed when the channel can't be read", async () => {
+  const x = tradeLeague();
+  noAnswer(x, () => json({}, 500));
+  await assert.rejects(x.submit(), /couldn't check #trade-proposals/);
+  x.discord.on = undefined;
+  await assert.rejects(x.submit(), /just posted/);
+});
+
 test("trade: nothing is posted when the claim can't be saved, and a post that can't be recorded is taken down", async () => {
   const x = tradeLeague();
   x.failSave(x.changes("tradeChannels"));
@@ -71,8 +109,8 @@ function voting(yes: string[]) {
   const x = tradeLeague();
   const p: TradeProposal = { id: "p1", at: new Date().toISOString(), query: {}, a: "CAR", b: "LA", pa: [101], pb: [102], by: "a manager", messageId: "m0", yes, no: [], status: "open" };
   x.trades().proposals = { p1: p };
-  const tap = () => tradeVote({
-    guild_id: x.guild, data: { custom_id: `tv|${x.slug}|p1|y` }, member: { roles: ["role-admin"], user: { id: "voter", username: "voter" } }, message: { id: "m0", embeds: [{}] },
+  const tap = (message: Row = {}) => tradeVote({
+    guild_id: x.guild, data: { custom_id: `tv|${x.slug}|p1|y` }, member: { roles: ["role-admin"], user: { id: "voter", username: "voter" } }, message: { id: "m0", embeds: [{}], ...message },
   } as unknown as ComponentInteraction);
   const approvals = () => x.discord.sent("POST", new RegExp(`^/channels/${x.approvalsId}/messages$`));
   return { ...x, tap, approvals };
@@ -100,6 +138,20 @@ test("trade vote: a save that fails says so and posts nothing", async () => {
   assert.deepEqual(r, { reply: "Couldn't save your vote. Try again." });
   assert.equal(x.approvals().length, 0);
   assert.equal(x.discord.sent("PATCH", /messages/).length, 0);
+});
+
+test("trade vote: a picture that can't be downloaded in time doesn't stop the approval post", async () => {
+  const x = voting(["a", "b"]);
+  let signal: unknown;
+  const discord = globalThis.fetch;
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
+    if (!String(input).startsWith("https://cdn.example/")) return discord(input, init);
+    signal = init?.signal;
+    throw new DOMException("The operation timed out.", "TimeoutError");
+  }) as typeof fetch;
+  await x.tap({ attachments: [{ url: "https://cdn.example/trade.png", filename: "trade.png" }] });
+  assert.ok(signal instanceof AbortSignal);
+  assert.equal(x.approvals().length, 1);
 });
 
 // ---------- /set ----------
@@ -141,18 +193,52 @@ function tracked() {
 }
 const wrapUp = (body: Row) => JSON.stringify(body).includes("activity wrap-up");
 
-test("activity: a wrap-up Discord refuses (or never answers) isn't marked posted, and goes up next time", async () => {
+const wrapPosts = (x: ReturnType<typeof tracked>) => x.discord.sent("POST", /messages$/).filter((c) => wrapUp(c.body)).length;
+const writeData = (slug: string, data: unknown) => fs.writeFileSync(path.join(process.env.LOCAL_LEAGUE_DATA!, `${slug}.json`), JSON.stringify(data));
+
+test("activity: a refused (or unanswered) wrap-up still counts the week, and only the post is tried again", async () => {
   for (const how of ["refused", "timeout"]) {
     const x = tracked();
-    x.discord.on = (m, _p, body) => (m === "POST" && wrapUp(body) ? (how === "timeout" ? "throw" : json({}, 500)) : undefined);
+    x.discord.on = (m, _p, body) => (m === "POST" && wrapUp(body) ? (how === "timeout" ? "throw" : json({}, 403)) : undefined);
     assert.match(await syncActivity(x.slug), /couldn't be posted/, how);
-    assert.deepEqual(x.st().wrapped, [], how);
-    assert.equal(x.st().games["2"], undefined, "the miss counts once the wrap-up is up");
-    x.discord.on = undefined;
-    assert.match(await syncActivity(x.slug), /wrapped up \(0 forced, 1 missed\)/, how);
     assert.deepEqual(x.st().wrapped, ["1:0"], how);
     assert.equal(x.st().games["2"].how, "missed", how);
+    assert.ok(!unwrappedWeeks(x.st(), x.data).includes("1:0"), "a payout doesn't wait for the post");
+    assert.equal(x.st().unsent!.length, 1, how);
+    x.discord.on = undefined;
+    const before = wrapPosts(x);
+    await syncActivity(x.slug);
+    assert.equal(wrapPosts(x), before + 1, how);
+    assert.equal(x.st().unsent, undefined, how);
+    assert.deepEqual(x.st().wrapped, ["1:0"], how);
+    await syncActivity(x.slug);
+    assert.equal(wrapPosts(x), before + 1, "it isn't posted twice");
   }
+});
+
+test("activity: a wrap-up that's always refused keeps its misses into the season's totals, and is dropped after 5 retries", async () => {
+  const x = tracked();
+  x.discord.on = (m, _p, body) => (m === "POST" && wrapUp(body) ? json({}, 403) : undefined);
+  const said: string[] = [];
+  for (let k = 0; k < 7; k++) said.push(await syncActivity(x.slug));
+  assert.equal(wrapPosts(x), 6, "the first try and 5 retries");
+  assert.equal(said.findIndex((s) => /was dropped/.test(s)), 5);
+  assert.equal(x.st().unsent, undefined);
+  writeData(x.slug, { ...x.data, season: { ...x.data.season, year: 2028, week: 0 } });
+  forgetLeagueData(x.slug);
+  await syncActivity(x.slug);
+  assert.equal(x.st().season, 2028);
+  assert.ok(Object.values(x.st().history!["2027"]).some(([, missed]) => missed === 1), "the miss is in the season's totals");
+});
+
+test("/set: a post that times out doesn't lose the recount of a wrapped week", async () => {
+  const x = tracked();
+  await syncActivity(x.slug);
+  assert.equal(x.st().games["2"].how, "missed");
+  writeData(x.slug, { ...x.data, games: x.data.games.map((g) => (g.id === 2 ? { ...g, final: true, simmed: false, as: 3, hs: 7 } : g)) });
+  x.discord.on = (m) => (m === "POST" || m === "PATCH" ? "throw" : undefined);
+  assert.equal(await activityAfterForce(x.slug, 2), " Activity tracker updated.");
+  assert.equal(x.st().games["2"].how, "played");
 });
 
 test("activity: a save that fails is reported, and a site admin's edit posts nothing", async () => {
@@ -265,6 +351,28 @@ test("gamechannels: a run stopped before the opening message posts it on the rer
   assert.equal(w.discord.sent("POST", new RegExp(`^/channels/${ch}/messages$`)).length, 1);
 });
 
+test("gamechannels: a recorded channel whose game is over gets the box score, not a schedule-it ping", async () => {
+  const data = smallLeague();
+  data.games = data.games.map((g) => (g.week === 1 ? { ...g, final: true, as: 10, hs: 13 } : g));
+  const w = discordWorld({ data });
+  const cat = w.discord.add({ name: "2027 - Week 2", type: 4 });
+  const [one, two] = ["a", "b"].map((name) => w.discord.add({ name, parent_id: cat }));
+  w.settings().gameChannels = { weeks: { "2027:1:1": { categoryId: cat, name: "2027 - Week 2", games: { 3: { channelId: one, messageId: null }, 4: { channelId: two, messageId: null } } } } } satisfies GameChannels;
+  await syncGameChannels(w.slug);
+  const posts = w.discord.sent("POST", /messages$/);
+  assert.equal(posts.filter((c) => JSON.stringify(c.body).includes("Schedule it here")).length, 0);
+  assert.equal(posts.length, 2);
+  assert.ok(Object.values((w.settings().gameChannels as GameChannels).weeks["2027:1:1"].games).every((g) => g.finalPostedAt));
+});
+
+test("gamechannels: an opening post that can't be recorded is taken back down, and the run stops", async () => {
+  const w = discordWorld();
+  w.failSave((next) => Object.values((next.gameChannels as GameChannels | undefined)?.weeks["2027:1:1"]?.games ?? {}).some((g) => g.messageId));
+  assert.match(await syncGameChannels(w.slug), /couldn't save a game channel's opening post/);
+  assert.equal(w.discord.sent("DELETE", /\/messages\//).length, 1);
+  assert.equal(w.discord.sent("POST", /messages$/).length, 1);
+});
+
 test("gamechannels: a channel that can't be recorded is taken back down, and the run stops", async () => {
   const w = discordWorld();
   w.failSave((next) => Object.keys((next.gameChannels as GameChannels | undefined)?.weeks["2027:1:1"]?.games ?? {}).length > 0);
@@ -299,6 +407,23 @@ test("admin check: roles that can't be listed refuse, even a Discord Administrat
   assert.equal(await isLeagueAdmin(who), true);
 });
 
+test("admin check: a timeout uses the last role list; with none it says the roles couldn't be checked", async (t) => {
+  const w = discordWorld();
+  const who = { guild_id: w.guild, member: { roles: ["role-admin"], permissions: "0" } };
+  const down = (_m: string, p: string) => (p.endsWith("/roles") ? ("throw" as const) : undefined);
+  w.discord.on = down;
+  assert.equal(await isLeagueAdmin(who), false);
+  assert.equal(notAdmin(who), ROLES_UNREADABLE);
+  assert.equal((await runCommand(command(w, "prizerules"), "https://example.test")).content, ROLES_UNREADABLE);
+  w.discord.on = undefined;
+  assert.equal(await isLeagueAdmin(who), true);
+  assert.equal(notAdmin(who), NOT_ADMIN);
+  const real = Date.now;
+  t.mock.method(Date, "now", () => real() + 10 * 60_000); // past the cache's 5 minutes
+  w.discord.on = down;
+  assert.equal(await isLeagueAdmin(who), true);
+});
+
 test("the league lock outlasts the interactions route", async () => {
   const w = discordWorld();
   w.settings().lock_gameChannels = new Date(Date.now() - 10.5 * 60_000).toISOString();
@@ -318,6 +443,18 @@ test("/prizerules: a wallet read that fails saves nothing", async () => {
   assert.equal(r.content, "Couldn't save that. Try again.");
   assert.equal(w.settings().prizeRules, undefined);
   assert.equal(w.settings().prizeWeekStart, undefined);
+});
+
+test("/prizerules: a league with nothing synced can set rules; data that can't be read refuses", async () => {
+  const set = (w: ReturnType<typeof discordWorld>) => runCommand(command(w, "prizerules", [{ name: "weekly", value: 2000 }]), "https://example.test");
+  const fresh = discordWorld({ settings: { tickets: { mode: "prize" } } });
+  fs.rmSync(path.join(process.env.LOCAL_LEAGUE_DATA!, `${fresh.slug}.json`));
+  assert.match((await set(fresh)).content!, /changed the Option B prize rules/);
+  assert.equal((fresh.settings().prizeRules as { start: number }).start, 2000);
+  const broken = discordWorld({ settings: { tickets: { mode: "prize" } } });
+  fs.writeFileSync(path.join(process.env.LOCAL_LEAGUE_DATA!, `${broken.slug}.json`), "{");
+  assert.equal((await set(broken)).content, "Couldn't save that. Try again.");
+  assert.equal(broken.settings().prizeRules, undefined);
 });
 
 test("/bets and /balance: a failed read isn't 'no open bets'", async () => {
@@ -352,6 +489,25 @@ test("verifykickoff: a failed count isn't 'no bets'", async () => {
   const r = await verifyKickoff({ leagueId: w.id, season: 2027, d, book: marketBook(d), gameId: 3, kickoff: new Date(), tickets: false, by: { kind: "site", id: "a", name: "admin" } });
   assert.equal(r.ok, false);
   assert.match(r.ok ? "" : r.error, /couldn't be counted/);
+  assert.equal(!r.ok && r.recorded, true);
+});
+
+test("/verifykickoff: a kickoff recorded with a warning still refreshes the game's post", async (t) => {
+  const w = discordWorld();
+  const ch = w.discord.add({ name: "panthers-at-steelers" });
+  w.settings().gameChannels = { weeks: { "2027:1:1": { categoryId: "cat", name: "2027 - Week 2", games: { 3: { channelId: ch, messageId: "m" } } } } } satisfies GameChannels;
+  await getLeagueData(w.slug); // cached before local mode is switched off
+  failRead(w, "market_trades");
+  // /verifykickoff needs betting switched on, which local mode never is
+  const before = { ...process.env };
+  t.after(() => { process.env = before; });
+  process.env = { ...before, NEXT_PUBLIC_SUPABASE_URL: "http://stand-in.invalid", NEXT_PUBLIC_SUPABASE_ANON_KEY: "stand-in", SUPABASE_SERVICE_ROLE_KEY: "stand-in" };
+  delete process.env.LOCAL_LEAGUE_DATA;
+  const r = await runCommand(command(w, "verifykickoff", [{ name: "team", value: "PIT" }, { name: "time", value: "1h ago" }]), "https://example.test");
+  assert.match(r.content!, /couldn't be counted/);
+  const edits = () => w.discord.sent("PATCH", new RegExp(`^/channels/${ch}/messages/m$`)).length;
+  for (let k = 0; k < 100 && !edits(); k++) await new Promise((ok) => setTimeout(ok, 50));
+  assert.equal(edits(), 1);
 });
 
 test("verifykickoff: an error partway still announces what was voided", async () => {

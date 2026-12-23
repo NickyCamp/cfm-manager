@@ -1,7 +1,7 @@
 // What each slash command answers. Everything reads the same league data file
 // and helpers the website uses, so the bot and the site always agree.
 import { getLeagueDataWithNicknames as getLeagueData } from "@/lib/nicknameStore";
-import { forgetLeagueData, getLeagueHistory, pastYears } from "@/lib/league/load";
+import { forgetLeagueData, getLeagueHistory, leagueHasNoData, pastYears } from "@/lib/league/load";
 import { leagueShort, playerSeasons, seasonKey, seasonLabel, seasonLog, seasonRow, seasonsWithGames, totalsText, type SeasonRow } from "@/lib/league/playerSeasons";
 import { realSeasonList } from "@/lib/league/realStats";
 import type { Game, LeagueData, Player, Team } from "@/lib/league/types";
@@ -63,7 +63,7 @@ import { DEFAULT_PRIZE_RULES, gameIdOf, marketModeOf, openPrizeBooks, PRIZE_CURV
 import { kickoffProblem, parseKickoff, parseKickoffDate, parseKickoffPast, parseKickoffPastDate, teamGameThisWeek, TIMEZONES } from "@/lib/kickoff";
 import { bookKey, discordOfUser, makeLinkToken, ticketsConfig, userForDiscord } from "@/lib/tickets";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshGame, syncMarketChannels, marketGameOfChannel } from "./marketChannels";
-import { isLeagueAdmin, NOT_ADMIN } from "./admin";
+import { isLeagueAdmin, notAdmin } from "./admin";
 import { activeFloater, addFloater, isFloater, leagueFloaters, removeFloater } from "@/lib/floaters";
 import { discordStreams, parseLink, writeDiscordStream, writeStreamLink } from "@/lib/streamStore";
 import { activeLinks, liveStatus, PLATFORM_NAME, streamUrl, type LiveInfo, type StreamLink } from "@/lib/streams";
@@ -662,6 +662,13 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
 
   if (name === "sync") return syncCmd(i, lg, base);
   if (name === "rules") return rulesCmd(lg, String(opt(i, "section") ?? ""), { base, seesStore: via === "server" }); // no league data needed
+  if (name === "prizerules") { // no league data needed: the rules can be set before the first sync
+    if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+    if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
+    const r = await prizeRulesCmd(i, lg);
+    await refreshMarketGuide(lg.slug).catch(() => {});
+    return reply(r, false);
+  }
 
   const d = await getLeagueData(lg.slug);
   if (!d) return reply(`${lg.name} hasn't finished its first sync yet. Try again in a few minutes.`);
@@ -762,12 +769,12 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     }
     case "marketchannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       return reply(await rebuildMarketChannels(lg.slug));
     }
     case "marketupdate": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const st = lg.settings?.marketChannels as { categoryId?: string } | undefined;
       if (!st?.categoryId) return reply("Set up the Markets category first with /marketchannels.");
       return reply(await syncMarketChannels(lg.slug));
@@ -775,7 +782,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "voidbets": {
       // Nick, 2026-12-08: an admin runs it in a game's channel when the game sims; everyone gets their chips back
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const gid = gameOfChannel(lg, d, i.channel_id)?.id ?? (await marketGameOfChannel(lg.slug, i.channel_id));
       const g = gid != null ? d.games.find((x) => x.id === gid) : undefined;
       if (!g) return reply("Run /voidbets inside the game's channel: one of your /gamechannels game channels, or the game's channel in the Markets category.");
@@ -797,7 +804,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "repostvoids": {
       // 2026-12-09: an admin payout was written straight to the database, so nothing was posted in #transactions
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const { repostVoids } = await import("./voidPosts");
       let n: number;
       try { n = await repostVoids(lg.id, Number(opt(i, "hours")) || 1, String(opt(i, "match") ?? "").trim() || undefined); }
@@ -807,7 +814,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "suspendbet": {
       // Nick, 2026-12-08: a suspended player's prop bets for that week are voided and he's pulled from that week's props
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const p = findPlayer(d, opt(i, "player"));
       if (!p) return reply("Pick a player from the list.");
       const wn = Number(opt(i, "week")) || 0;
@@ -860,7 +867,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     }
     case "set": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const f = flattenSub(i);
       const who = i.member?.user || i.user;
       const by = who ? `${who.global_name || who.username} (discord ${who.id})` : "discord";
@@ -874,7 +881,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     }
     case "gamechannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const pick = { year: Number(opt(i, "year")) || undefined, week: Number(opt(i, "week")) || undefined };
       if (opt(i, "action") === "remove") return reply(await removeGameChannels(lg.slug, pick));
       return reply(await syncGameChannels(lg.slug, pick));
@@ -894,7 +901,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     }
     case "activitychannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       return reply(await activityChannelsCmd(lg.slug, opt(i, "action") === "remove"));
     }
     case "store": {
@@ -907,24 +914,24 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     }
     case "storetracker": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const ch = opt(i, "channel");
       return reply(await storeTrackerCmd(lg.slug, { channelId: ch ? String(ch) : undefined, remove: opt(i, "action") === "remove" }));
     }
     case "redemptionchannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       return reply(await redemptionChannelsCmd(lg.slug));
     }
     case "redemptionupdate": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const ev = opt(i, "event");
       return reply(await redemptionUpdateCmd(lg.id, { eventId: ev ? String(ev) : undefined, by: userId(i) }));
     }
     case "auditchannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       return reply(await auditChannelsCmd(lg.slug, opt(i, "action") === "remove"));
     }
     case "audit": {
@@ -954,14 +961,14 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     }
     case "tradechannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const act = opt(i, "action");
       const adminCh = act === "adminoff" ? "off" : (opt(i, "admin_channel") as string | undefined);
       return reply(await tradeChannelsCmd(lg.slug, act === "remove", adminCh ? String(adminCh) : undefined));
     }
     case "transactionchannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const act = opt(i, "action");
       return reply(await txChannelsCmd(lg.slug, act === "remove" ? "remove" : act === "history" ? "history" : null, `discord:${i.member?.user?.id || i.user?.id || "?"}`));
     }
@@ -971,49 +978,42 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     }
     case "verifykickoff": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       return verifyKickoffCmd(i, lg, d, url);
     }
     case "economy": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       { const r = await economyCmd(i, lg); await refreshMarketGuide(lg.slug).catch(() => {}); return reply(r, false); }
     }
     case "marketmode": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const r = await marketModeCmd(i, lg);
-      await refreshMarketGuide(lg.slug).catch(() => {});
-      return reply(r, false);
-    }
-    case "prizerules": {
-      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
-      const r = await prizeRulesCmd(i, lg);
       await refreshMarketGuide(lg.slug).catch(() => {});
       return reply(r, false);
     }
     case "betcap": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       { const r = await betCapCmd(i, lg); await refreshMarketGuide(lg.slug).catch(() => {}); return reply(r, false); }
     }
     case "payouts": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       return reply(await postPayoutsNow(lg.slug));
     }
     case "floater": {
       // Nick, 2026-12-09: people with no team who bet for bragging rights: same rules, on the leaderboard, no payouts
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       return floaterCmd(i, lg);
     }
     case "balance": return balanceCmd(i, lg);
     case "bets": return betsCmd(i, lg, d, url);
     case "packchannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-      if (!(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       return reply(await packChannelsCmd(lg.slug, opt(i, "action") === "remove"));
     }
     case "pack":
@@ -1109,7 +1109,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "info":
     case "league": {
       // From /league: one of your own leagues, open to anyone (the old admin-only /league info is folded in here).
-      if (!i.forced && i.guild_id && !(await isLeagueAdmin(i))) return reply(NOT_ADMIN);
+      if (!i.forced && i.guild_id && !(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const ch = via === "server" ? discordOf(lg)?.channelId : null;
       return {
         embeds: [{
@@ -1937,7 +1937,7 @@ async function kickoff(i: Interaction, lg: LinkedLeague, d: LeagueData, url: (p?
     admin: await isLeagueAdmin(i), userTeam: caller ? await teamsOfUser(lg.id, caller).catch(() => null) : null,
     homeAbbr: teams.get(g!.home)?.abbr || "", awayAbbr: teams.get(g!.away)?.abbr || "", current: closes.get(g!.id),
   });
-  if (denied) return reply(caller ? denied : `${denied} If you run one of these teams, link your Discord first with /connect.`);
+  if (denied) return reply(notAdmin(i, caller ? denied : `${denied} If you run one of these teams, link your Discord first with /connect.`));
   if (remove) {
     // a postponed game: log a removal so the game is open until played or a new kickoff is set (permission is the same as changing it)
     const was = closes.get(g!.id);
@@ -1997,11 +1997,16 @@ async function verifyKickoffCmd(i: Interaction, lg: LinkedLeague, d: LeagueData,
   catch (e) { console.error("verify tickets setting", (e as Error).message); return reply("Couldn't read the league's Tickets setting, so nothing was changed. Try again in a minute."); }
   const who = i.member?.user || i.user;
   const r = await verifyKickoff({ leagueId: lg.id, season: d.season.year, d, book: marketBook(d), gameId: g.id, kickoff: when, tickets, prize: (await marketModeOf(lg.slug)).mode === "prize", by: { kind: "discord", id: who?.id || "", name: who?.global_name || who?.username || "Admin" } });
-  if (!r.ok) return reply(r.error);
+  // the channel's kickoff line and the lines: also when something after the record went wrong
+  const refresh = () => {
+    const work = async () => { await refreshGameChannelMessage(lg.slug, g.id); await refreshGame(lg.slug, g.id).catch((e) => console.error("verifykickoff refresh", (e as Error).message)); };
+    try { after(work); } catch { void work(); } // no request to wait for (tests)
+  };
+  if (!r.ok) { if (r.recorded) refresh(); return reply(r.error); }
   const teams = new Map(d.teams.map((x) => [x.id, x]));
   const game = `${teams.get(g.away)?.abbr} @ ${teams.get(g.home)?.abbr}`;
   if (!g.final) {
-    after(async () => { await refreshGameChannelMessage(lg.slug, g.id); await refreshGame(lg.slug, g.id).catch((e) => console.error("verifykickoff refresh", (e as Error).message)); });
+    refresh();
     return reply(`✅ Kickoff for **${game}** set to **${fmtET(when)}** (verified). The game isn't final yet, so ${r.pending ? `**${r.pending} bet${r.pending === 1 ? " was" : "s were"} placed after it**; run \`/verifykickoff\` again once the game is final and synced to void ${r.pending === 1 ? "it" : "them"}` : "no bets were placed after it so far; run `/verifykickoff` again once it's final if any show up"}.`, false);
   }
   if (!r.voided.length) return reply(`✅ Kickoff for **${game}** verified as **${fmtET(when)}**. No bets were placed after it.`, false);
@@ -2061,9 +2066,9 @@ async function tradeBlockCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, fo
   const admin = !manager && (await isLeagueAdmin(i));
   const allowed = manager || (admin && (!t?.user || action === "remove"));
   if (!allowed) {
-    return reply(caller
+    return reply(notAdmin(i, caller
       ? `Only the person running the ${teamLabel(t)} can put their players on or off the trade block.`
-      : `Only the person running the ${teamLabel(t)} can do that. If that's you, link your Discord first with /connect.`);
+      : `Only the person running the ${teamLabel(t)} can do that. If that's you, link your Discord first with /connect.`));
   }
   const who = `<@${userId(i)}>`;
   const r = await setManualBlock(lg, d, p, action === "add", { by: `discord:${userId(i)}`, who, note: String(opt(i, "note") ?? "") });
@@ -2277,8 +2282,9 @@ async function prizeRulesCmd(i: Interaction, lg: LinkedLeague): Promise<string> 
     // without knowing which weeks are open and bet in, a new weekly amount would change balances already in play
     const NOT_SAVED = "Couldn't save that. Try again.";
     const book = (await getLeagueData(lg.slug).catch(() => null));
-    if (!book) return NOT_SAVED;
-    const open = openPrizeBooks(book);
+    // null is also what a failed read gives: only storage saying there's no file yet means no week is open
+    if (!book && !(await leagueHasNoData(lg.slug))) return NOT_SAVED;
+    const open = book ? openPrizeBooks(book) : [];
     // weeks people have already bet in keep their balance; the new weekly amount starts with the next fresh week
     const { data: used, error } = open.length ? await admin2().from("market_wallets").select("season").eq("league_id", lg.id).in("season", open) : { data: [] as { season: number }[], error: null };
     if (error) { console.error("prizerules", lg.slug, error.message); return NOT_SAVED; }
@@ -2461,7 +2467,7 @@ async function streamLinkCmd(i: Interaction, lg: LinkedLeague, d: LeagueData, ur
     const current = activeLinks(lg.settings, d.teams).get(t.id);
     if (!raw) return reply(current ? `**${t.city} ${t.name}** stream: ${streamUrl(current)}` : `**${t.city} ${t.name}** has no stream link yet.`);
     const admin = (await isLeagueAdmin(i).catch(() => false)) || (siteUser ? await isCommissioner(lg.id, siteUser).catch(() => false) : false);
-    if (t.id !== myTeam?.id && !admin) return reply("Only league admins can set another team's stream. To link your own, leave the team empty.");
+    if (t.id !== myTeam?.id && !admin) return reply(notAdmin(i, "Only league admins can set another team's stream. To link your own, leave the team empty."));
     const r = await writeStreamLink(lg.slug, d, t.id, removing ? "" : raw);
     if (r.error) return reply(r.error);
     return reply(r.link ? `✅ **${t.city} ${t.name}** streams at ${streamUrl(r.link)}.` : `Removed the stream link for **${t.city} ${t.name}**.`);

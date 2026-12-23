@@ -228,8 +228,9 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
     }
     const channel = gc;
     const posted = () => saveState(lg.id, all);
-    // a new channel, or one whose run stopped before its opening message went up
-    if (!channel.messageId && !channel.finalPostedAt) {
+    // a new channel, or one whose run stopped before its opening message went up (not once the game is over: there's
+    // nothing left to schedule, so no ping)
+    if (!channel.messageId && !channel.finalPostedAt && (isNewChannel || !g.final)) {
       // The opening message tags both teams' server roles (@Eagles @Saints; Nick, 2026-11-14), falling
       // back to the manager's linked Discord account for a team with no role. Only this once; edits don't ping.
       const tag = [a, h].map((t) => roles.get(t.id) ? { role: roles.get(t.id)! } : ids.get(t.abbr.toLowerCase()) ? { user: ids.get(t.abbr.toLowerCase())! } : null);
@@ -240,7 +241,10 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
       });
       const m = await dcWithFiles("POST", `/channels/${channel.channelId}/messages`, opening(embed), pic.files, () => opening(linkEmbed()));
       channel.messageId = m.ok ? String(m.data.id) : null;
-      if (channel.messageId) await saveState(lg.id, all);
+      if (channel.messageId && !(await saveState(lg.id, all))) {
+        await dc("DELETE", `/channels/${channel.channelId}/messages/${channel.messageId}`).catch(() => null); // unrecorded, a rerun would post it again
+        return "Stopped: couldn't save a game channel's opening post, so I took it back down. Run /gamechannels again.";
+      }
       if (g.final) await postBoxScore(slug, d, g, channel, { leagueName: lg.name, riv, posted }).catch(() => null); // already played: box score now, closes in 12 hours
       if (isNewChannel) created++;
       await sleep(300);
@@ -250,6 +254,8 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
       const r = await dcWithFiles("PATCH", `/channels/${channel.channelId}/messages/${channel.messageId}`, { embeds: [embed], allowed_mentions: { parse: [] }, ...(pic.files.length ? {} : { attachments: [] }) }, pic.files, () => ({ embeds: [linkEmbed()], allowed_mentions: { parse: [] } }));
       if (r.ok) updated++;
       if (g.final && !channel.finalPostedAt) await postBoxScore(slug, d, g, channel, { leagueName: lg.name, riv, posted }).catch(() => null);
+    } else if (g.final && !channel.finalPostedAt) {
+      await postBoxScore(slug, d, g, channel, { leagueName: lg.name, riv, posted }).catch(() => null);
     }
   }
   if (!(await saveState(lg.id, all))) return "Couldn't save the last changes. Run /gamechannels again.";

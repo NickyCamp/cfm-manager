@@ -1283,7 +1283,8 @@ export async function verifyKickoff(a: { leagueId: string; season: number; d: Le
       .eq("league_id", a.leagueId).eq("season", key).eq("kind", "buy").gte("created_at", a.kickoff.toISOString())
       .or(`market_key.eq.game-${a.gameId},market_key.like.props-${a.gameId}-*`);
     // a failed count isn't "no bets": the admin has to know to run it again
-    if (ne || count == null) return { ok: false as const, error: "The kickoff was recorded, but the bets placed after it couldn't be counted. Run this again once the game is final." };
+    // `recorded`: the kickoff is on file whatever else went wrong, so the caller still refreshes the game's posts
+    if (ne || count == null) return { ok: false as const, recorded: true, error: "The kickoff was recorded, but the bets placed after it couldn't be counted. Run this again once the game is final." };
     return { ok: true as const, voided: [] as { id: number; user_id: string; market_key: string; outcome_id: string; side: string; kind: string; qty: number; amount: number; created_at: string }[], pending: count };
   }
   // the house cut decides what a reversal is: never the default because a read failed
@@ -1325,7 +1326,7 @@ export async function verifyKickoff(a: { leagueId: string; season: number; d: Le
     const amount = t.kind === "buy" ? Number(t.amount) - pay : pay - Number(t.amount);
     return { userId: t.user_id, book: key, market: t.market_key, outcome: t.outcome_id, side: t.side, amount, reason: `Voided: placed after the verified kickoff (${fmtET(a.kickoff)})` };
   }).filter((v) => Math.abs(v.amount) >= 0.5));
-  if (stopped) return { ok: false as const, error: `It stopped partway: ${voided.length} bet${voided.length === 1 ? " was" : "s were"} voided, then: ${stopped}. Run it again for the rest.` };
+  if (stopped) return { ok: false as const, recorded: true, error: `It stopped partway: ${voided.length} bet${voided.length === 1 ? " was" : "s were"} voided, then: ${stopped}. Run it again for the rest.` };
   return { ok: true as const, voided, pending: 0 };
 }
 

@@ -26,7 +26,7 @@ test("a run's returned notes are built from counts, week names and that note", (
   const source = fs.readFileSync("src/lib/discord/activity.ts", "utf8");
   const run = source.slice(source.indexOf("async function runActivity("), source.indexOf("async function applyBackfill("));
   const notes = run.split("\n").filter((l) => l.includes("notes.push("));
-  assert.equal(notes.length, 4); // the fourth: a wrap-up Discord wouldn't take (week name only)
+  assert.equal(notes.length, 5); // two of them: a wrap-up Discord wouldn't take, and one dropped (week names only)
   assert.ok(notes.some((l) => l.includes("notes.push(recountNote(d, g))")));
   for (const l of notes) assert.doesNotMatch(l, /label\(|\.user\b|\.name\b/);
 });

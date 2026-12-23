@@ -28,7 +28,7 @@ import { channelGone, dc } from "./rest";
 import { adminRoleIds } from "./admin";
 import { renderTrade } from "./tradeImage";
 import { teamRoles } from "./gameChannels";
-import { isLeagueAdmin } from "./admin";
+import { isLeagueAdmin, notAdmin } from "./admin";
 import type { ComponentInteraction } from "./marketButtons";
 
 const API = "https://discord.com/api/v10";
@@ -344,7 +344,19 @@ export async function postTradeProposal(slug: string, query: Record<string, stri
       allowed_mentions: { roles: [roles.get(ta.id), roles.get(tb.id)].filter((r): r is string => Boolean(r)), users: by.discordId ? [by.discordId] : [] },
       attachments: [{ id: 0, filename: "trade.png" }],
     };
-    const res = await postWithImage(st.channelId, payload, png);
+    let res: Awaited<ReturnType<typeof postWithImage>>;
+    try { res = await postWithImage(st.channelId, payload, png); }
+    catch (e) {
+      // no answer isn't "not posted": letting go of the claim then could put the same trade up twice
+      console.error("trade post: no answer", slug, (e as Error).message);
+      const found = await findProposalPost(st.channelId, proposal.id);
+      if (found === undefined) {
+        posted = true; // it may be up: keep the claim
+        throw new Error("Discord didn't answer, and I couldn't check #trade-proposals. Look there before submitting this trade again (it's locked for 10 minutes).");
+      }
+      if (!found) throw new Error("Discord didn't answer, and the trade isn't in #trade-proposals. Submit it again.");
+      res = { ok: true, status: 200, id: found };
+    }
     if (!res.ok) throw new Error(res.status === 403 ? "The bot can't post in #trade-proposals. Give it View Channel, Send Messages, Embed Links and Attach Files there." : `Discord said ${res.status}.`);
     posted = true;
     proposal.messageId = res.id;
@@ -433,6 +445,23 @@ export async function backfillAdminCopies(slug: string): Promise<{ posted: numbe
   return { posted: Object.keys(made).length, failed };
 }
 
+/** A proposal whose post got no answer may be up anyway: looks for it in the channel's recent posts by the bot. Its message id,
+ *  null when it isn't there, undefined when the channel couldn't be read. */
+async function findProposalPost(channelId: string, proposalId: string): Promise<string | null | undefined> {
+  try {
+    const me = await botUserId();
+    if (!me) return undefined;
+    const r = await dc("GET", `/channels/${channelId}/messages?limit=25`);
+    if (!r.ok || !Array.isArray(r.data)) return undefined;
+    const hit = (r.data as unknown as { id: string; author?: { id: string }; embeds?: Embed[] }[])
+      .find((m) => m.author?.id === me && m.embeds?.[0]?.footer?.text?.endsWith(`Proposal ${proposalId}`));
+    return hit ? String(hit.id) : null;
+  } catch (e) {
+    console.error("trade post lookup", channelId, (e as Error).message);
+    return undefined;
+  }
+}
+
 async function postWithImage(channelId: string, payload: object, png: Buffer): Promise<{ ok: boolean; status: number; id: string | null }> {
   const form = new FormData();
   form.append("payload_json", JSON.stringify(payload));
@@ -454,7 +483,7 @@ export async function tradeVote(i: ComponentInteraction): Promise<VoteResult> {
   if (!voter || !i.guild_id) return { reply: "Vote in the league's server." };
   const lg = await leagueForGuild(i.guild_id).catch(() => null);
   if (!lg || lg.slug !== slug) return { reply: "This trade belongs to a league that isn't linked to this server any more." };
-  if (!(await isLeagueAdmin(i))) return { reply: "Only league admins (the server's **admin** role) can vote on trades." };
+  if (!(await isLeagueAdmin(i))) return { reply: notAdmin(i, "Only league admins (the server's **admin** role) can vote on trades.") };
 
   let after: TradeProposal | null = null, why = "", justDecided = false;
   const r = await updateLeagueSettings(lg.id, (s) => {
@@ -559,7 +588,10 @@ async function postApproval(lg: LinkedLeague, p: TradeProposal, i: ComponentInte
   const guildId = discordOf(lg)!.guildId;
   const msg = i.message as (ComponentInteraction["message"] & { attachments?: { url: string; filename: string }[] }) | undefined;
   const att = msg?.attachments?.find((x) => x.filename === "trade.png") || msg?.attachments?.[0];
-  const png = att ? Buffer.from(await (await fetch(att.url)).arrayBuffer()) : null;
+  // a picture that can't be had in time mustn't cost the approval post
+  const png = att ? await fetch(att.url, { signal: AbortSignal.timeout(15_000) })
+    .then(async (r) => (r.ok ? Buffer.from(await r.arrayBuffer()) : null))
+    .catch((e) => { console.error("trade picture download", p.id, (e as Error).message); return null; }) : null;
   const d = await getLeagueData(lg.slug).catch(() => null);
   const teams = d?.teams || [];
   const ta = teams.find((t) => t.abbr === p.a), tb = teams.find((t) => t.abbr === p.b);
