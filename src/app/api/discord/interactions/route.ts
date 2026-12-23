@@ -236,7 +236,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ type: 5, data: { flags: 1 << 6 } });
   }
   // #previous-week-payouts: Pay / Paid by hand / Undo (admins)
-  if (i.type === COMPONENT && (cid.startsWith("mpa|") || cid.startsWith("mpu|") || cid.startsWith("mpp|"))) {
+  if (i.type === COMPONENT && /^mp[apuxr]\|/.test(cid)) {
     // Answer at once and do the work after: the admin-role lookup and the save can take longer than the
     // 3 seconds Discord allows, which showed "This interaction failed" even though the save went through.
     after(async () => {

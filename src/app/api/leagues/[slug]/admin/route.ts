@@ -6,6 +6,7 @@ import { forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import { awardDef, LEGACY_AWARD_KEYS, legacyAwardWinners, marketBook } from "@/lib/league/markets";
 import { correctAwardBets, isCommissioner, memberNames, setCloseTime, settleFinished, verifyKickoff, viewer } from "@/lib/marketStore";
 import { bookKey, ticketsConfig } from "@/lib/tickets";
+import { markFromSite } from "@/lib/payoutLines";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshForMarket, refreshGame, syncMarketChannels } from "@/lib/discord/marketChannels";
 import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "@/lib/discord/gameChannels";
 import { activityAdminAction } from "@/lib/discord/activityAdmin";
@@ -63,11 +64,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
     case "undo": {
       const ids = Array.isArray(b.ids) ? (b.ids as unknown[]).map(Number).filter((x) => x > 0) : [];
       if (!ids.length) return fail("Nothing to change.");
-      let q = db.from("market_ledger").update(b.action === "apply" ? { applied_at: new Date().toISOString(), applied_by: `${me} (site)`.slice(0, 64) } : { applied_at: null, applied_by: null })
-        .eq("league_id", v.leagueId).in("id", ids);
-      q = b.action === "apply" ? q.is("applied_at", null) : q.not("applied_at", "is", null);
-      const { error } = await q;
-      return error ? fail(error.message, 500) : ok(b.action === "apply" ? "Marked applied." : "Marked not applied.");
+      const r = await markFromSite(db, v.leagueId, b.action, ids, me);
+      return r.ok ? ok(r.text) : fail(r.error, 500);
     }
     case "award": {
       // Madden's award winner (Nick, 2026-11-16: the formula's winners didn't match the game's)

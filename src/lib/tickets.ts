@@ -150,6 +150,13 @@ export async function discordOfUser(userId: string): Promise<{ id: string; name:
   const m = data.user?.app_metadata as Record<string, unknown> | undefined;
   return m?.discord_id ? { id: String(m.discord_id), name: String(m.discord_name || "") } : null;
 }
+/** discordOfUser for a payment: throws when the lookup fails, so a failure never reads as "not linked". */
+export async function discordLinkOf(userId: string, db = supabaseAdmin()): Promise<{ id: string; name: string } | null> {
+  const { data, error } = await db.auth.admin.getUserById(userId);
+  if (error) throw new Error(error.message);
+  const m = data.user?.app_metadata as Record<string, unknown> | undefined;
+  return m?.discord_id ? { id: String(m.discord_id), name: String(m.discord_name || "") } : null;
+}
 /** Every site user, a page at a time (small leagues: a few hundred users at most). */
 async function allUsers() {
   const admin = supabaseAdmin();
