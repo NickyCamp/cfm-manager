@@ -3,9 +3,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { discordWorld } from "./fixtures/discordWorld";
 import { logged } from "./fakeLeagues";
-import { memberNames, shownName } from "../src/lib/marketStore";
+import { forgetNameChecks, memberNames, shownName } from "../src/lib/marketStore";
 
 function world() {
+  forgetNameChecks();
   const w = discordWorld({ tables: {
     ea_connections: [{ user_id: "ea", persona_name: "Made Up Tag" }],
     profiles: [
@@ -37,4 +38,24 @@ test("shownName: never the email's front", async () => {
   assert.equal(await shownName({ id: "new", email: "j.doe99@example.test", user_metadata: { name: "j.doe99" } }), "Member");
   assert.equal(await shownName({ id: "ea", email: "jdoe@example.test" }), "Made Up Tag");
   assert.equal(await shownName({ id: "new", email: "j.doe99@example.test", user_metadata: { full_name: "Real Name" } }), "Real Name");
+});
+
+test("memberNames: keeps the auth answer, so a page load doesn't call auth once per member", async () => {
+  const w = world();
+  let calls = 0;
+  w.db.hooks.user = (id: string) => { calls++; return { data: { user: w.db.users.find((u) => u.id === id) ?? null }, error: null }; };
+  await memberNames(["new", "named"]);
+  const first = calls;
+  assert.ok(first >= 2);
+  const again = await memberNames(["new", "named"]);
+  assert.equal(calls, first);
+  assert.deepEqual([...again], [["named", "Chosen Name"]]);
+});
+
+test("memberNames: a failed auth answer isn't kept", async () => {
+  const w = world();
+  w.db.hooks.user = () => ({ data: { user: null }, error: { message: "auth is down" } });
+  await logged(() => memberNames(["named"]));
+  w.db.hooks.user = undefined;
+  assert.deepEqual([...(await memberNames(["named"]))], [["named", "Chosen Name"]]);
 });

@@ -901,6 +901,13 @@ const fromEmail = (name: string, email: string | undefined) => Boolean(email) &&
 /** Display names: the member's EA name, else their profile name when it isn't just the front of their email address (which
  *  takes their account's email; without it the name is left out, and callers say "Member"). A read that fails leaves its
  *  names out (logged), which only costs how someone is shown; `strict` throws instead, for a caller that finds members by name. */
+/** Whether a profile name is safe to show (not the email's local part), per user id + name, so pages
+ *  don't make one auth call per member on every load. Only answers the auth API gave are kept. */
+const nameShowable = new Map<string, { at: number; ok: boolean }>();
+const NAME_CHECK_MS = 60 * 60_000;
+/** For tests: forget the kept answers. */
+export function forgetNameChecks() { nameShowable.clear(); }
+
 export async function memberNames(ids: string[], admin: Db = supabaseAdmin(), strict = false) {
   const names = new Map<string, string>();
   if (!ids.length) return names;
@@ -915,10 +922,18 @@ export async function memberNames(ids: string[], admin: Db = supabaseAdmin(), st
   }
   for (const e of eas.data || []) names.set(e.user_id, e.persona_name);
   await Promise.all((profs.data || []).filter((p) => p.display_name && !names.has(p.id)).map(async (p) => {
+    const key = `${p.id}\n${p.display_name}`;
+    const hit = nameShowable.get(key);
+    if (hit && Date.now() - hit.at < NAME_CHECK_MS) {
+      if (hit.ok) names.set(p.id, p.display_name);
+      return;
+    }
     try {
       const { data, error } = await admin.auth.admin.getUserById(p.id);
       if (error) throw new Error(error.message);
-      if (data.user?.email && !fromEmail(p.display_name, data.user.email)) names.set(p.id, p.display_name);
+      const ok = Boolean(data.user?.email) && !fromEmail(p.display_name, data.user!.email!);
+      nameShowable.set(key, { at: Date.now(), ok });
+      if (ok) names.set(p.id, p.display_name);
     } catch (e) {
       if (strict) throw new Error(`Couldn't read members' names: ${(e as Error).message}`);
       console.error("member names", (e as Error).message);
