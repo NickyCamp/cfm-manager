@@ -1,0 +1,25 @@
+name: Move pack stats
+
+# One-off, started by hand: moves /pack stats out of the public league-data bucket into the database
+# (scripts/discord/move-pack-stats.ts). Run after migration 0030 is applied and the site deploy is live.
+# Safe to re-run. Delete this file once it has run.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  move:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Move
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: npx tsx scripts/discord/move-pack-stats.ts

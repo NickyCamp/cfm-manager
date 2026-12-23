@@ -43,8 +43,8 @@ import { fmtAmt, losers, unitName, type BetBoard, type BoardSort } from "@/lib/l
 import { findPerson, getRivalries } from "../league/rivalry-load";
 import { headToHead, recText as rRec, simText, vsEveryone, type RivalPerson } from "../league/rivalry";
 import { renderRivalry, weekText } from "./rivalryImage";
-import { ODDS, PACK_SIZE, RARITY, cardPoints, luckLabel, openPack, packHits, recordTopPack } from "./packs";
-import { loadPackStats, savePackStats } from "./packStore";
+import { ODDS, PACK_SIZE, RARITY, cardPoints, luckLabel, openPack, packHits, type PackUser, type TopPack } from "./packs";
+import { loadPackStats, recordPack } from "./packStore";
 import { DISCORD_POS_GROUPS, findSortRating, sortRankWord, sortRatingChoices, type DiscordPosGroup, type PlayerSort } from "./posGroups";
 import { playersKey, playersView, type PlayersQuery, type PlayersView } from "./playersView";
 import { comparePlayers, seasonKeyFor, type CompareBy, type CompareView } from "./compare";
@@ -1257,25 +1257,25 @@ const displayName = (i: Interaction) => {
 async function openPackReply(i: Interaction, lg: LinkedLeague, d: LeagueData, base: string, url: Url, footer: Footer): Promise<Message> {
   const uid = userId(i);
   if (!uid) return reply("Couldn't tell who you are.");
-  const stats = await loadPackStats(lg.slug);
   const cards = openPack(d);
   if (!cards.length) return reply("This league has no players to pull yet.");
   const pts = cards.map(cardPoints);
   const total = pts.reduce((a, b) => a + b, 0);
   const top = cards[cards.length - 1];
   const name = displayName(i);
-  const u = stats.users[uid] || { name, points: 0, packs: 0, best: 0, legendaries: 0, last: "" };
-  u.name = name;
-  u.points += total;
-  u.packs += 1;
-  u.legendaries += cards.filter((c) => c.dev === 3).length;
-  if (total > u.best) { u.best = total; u.bestPull = `${fullName(top)} (${RARITY[top.dev].name}, ${top.ovr})`; }
-  u.last = new Date().toISOString();
-  stats.users[uid] = u;
-  const place = recordTopPack(stats, { uid, name, points: total, hits: packHits(cards), at: u.last });
-  await savePackStats(lg.slug, stats);
+  // Stats are extra: if they can't be saved, the pack still opens.
+  let u: PackUser | null = null, place = 0;
+  try {
+    ({ user: u, place } = await recordPack(lg.id, uid, {
+      name, points: total, legendaries: cards.filter((c) => c.dev === 3).length,
+      bestPull: `${fullName(top)} (${RARITY[top.dev].name}, ${top.ovr})`, hits: packHits(cards), at: new Date().toISOString(),
+    }));
+  } catch (e) {
+    console.error(`pack stats ${lg.slug}: ${(e as Error).message}`);
+  }
   const league = footer.text.split(" · ")[0];
-  const placeText = place === 1 ? `🏆 The craziest pack ever pulled in ${league}!`
+  const placeText = !u ? "Couldn't save your stats for this one."
+    : place === 1 ? `🏆 The craziest pack ever pulled in ${league}!`
     : place && place <= 10 ? `Pack #${place} all-time in ${league}.`
     : `Your best pack: ${u.best} pts.`;
 
@@ -1291,19 +1291,22 @@ async function openPackReply(i: Interaction, lg: LinkedLeague, d: LeagueData, ba
       color: RARITY_COLOR[top.dev] ?? BRAND,
       description: `${lines.join("\n")}\n\nPack total: **${total} pts** · ${placeText}`,
       image: { url: attached(file, () => packImageUrl(base, lg.slug, cards.map((c) => c.id))) },
-      footer: { text: `${name}: ${u.packs} pack${u.packs === 1 ? "" : "s"} opened · /packs for the leaderboard` },
+      footer: { text: u ? `${name}: ${u.packs} pack${u.packs === 1 ? "" : "s"} opened · /packs for the leaderboard` : "/packs for the leaderboard" },
     }],
   };
 }
 
 async function packsLeaderboard(i: Interaction, lg: LinkedLeague, d: LeagueData, footer: Footer): Promise<Embed> {
-  const stats = await loadPackStats(lg.slug);
-  if (!stats.top) recordTopPack(stats, { uid: "", name: "", points: -1, hits: "", at: "" }); // seeds older files; the dummy falls off below
-  const top = (stats.top || []).filter((t) => t.points >= 0);
+  const uid = userId(i);
+  let top: TopPack[], me: PackUser | null;
+  try {
+    ({ top, me } = await loadPackStats(lg.id, uid || ""));
+  } catch (e) {
+    console.error(`pack stats ${lg.slug}: ${(e as Error).message}`);
+    return { title: "Craziest packs pulled", color: BRAND, footer, description: "Pack stats aren't available right now. Try again in a bit." };
+  }
   const medal = ["🥇", "🥈", "🥉"];
   const board = top.slice(0, 10).map((t, k) => `${medal[k] || `**${k + 1}.**`} **${t.points} pts** · ${t.name} · ${luckLabel(t.points)}${t.hits ? `\n-# ${t.hits}` : ""}`);
-  const uid = userId(i);
-  const me = stats.users[uid];
   const myPlace = top.findIndex((t) => t.uid === uid) + 1;
   const counts = [0, 1, 2, 3].map((dev) => d.players.filter((p) => !p.gone && p.team && !p.ps && p.dev === dev).length);
   const odds = RARITY.map((r, k) => `${r.emoji} ${r.name} (${devName(k)}): ${(ODDS[k] / 10).toFixed(0)}% per card · ${r.points} pts · ${counts[k]} in the set`).join("\n");

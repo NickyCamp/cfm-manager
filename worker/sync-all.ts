@@ -23,7 +23,8 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { createClient } from "@supabase/supabase-js";
 import { blazeLogin, refreshToken, EaError, type EaToken } from "../src/lib/ea/client";
 import { pickBackups, type BackupRow } from "../src/lib/ea/backups";
-import { eaReason, LOGIN_RETRY_MS } from "../src/lib/ea/loginRetry";
+import { LOGIN_RETRY_MS } from "../src/lib/ea/loginRetry";
+import { connectFailLine, otherAccountLine, type ConnectProblem } from "../src/lib/ea/syncReport";
 import { decryptJson, encryptJson } from "../src/lib/crypto";
 import { signWorkerCall } from "../src/lib/workerSig";
 import { updateSettings } from "../src/lib/leagueSettingsCore";
@@ -305,13 +306,14 @@ async function syncLeague(lg: League): Promise<string> {
   };
   if (!candidates.length) { log("- **No EA account is linked to this league.** Someone in the league needs to connect EA again."); return finish("failed"); }
 
-  class ConnectFail extends Error { constructor(m: string, public detail?: string) { super(m); } }
+  // The message is for the worker's log only: the report says what syncReport.ts says.
+  class ConnectFail extends Error { constructor(public problem: ConnectProblem, m: string, public detail?: string) { super(m); } }
   const connect = async (connId: string) => {
-    const { data: conn } = await db.from("ea_connections").select("id, token_ciphertext, persona_name").eq("id", connId).single();
-    if (!conn) throw new ConnectFail(connId === lg.ea_connection_id ? "The EA account for this league was removed. Connect EA again." : "That EA account was removed.");
+    const { data: conn } = await db.from("ea_connections").select("id, token_ciphertext").eq("id", connId).single();
+    if (!conn) throw new ConnectFail("removed", "The connection is gone.");
     const expired = async (e: Error) => {
       await db.from("ea_connections").update({ status: "expired" }).eq("id", conn.id);
-      return new ConnectFail(`EA sign-in expired for ${conn.persona_name}. Connect EA again to keep syncing with it. (${e.message})`);
+      return new ConnectFail("expired", `EA sign-in expired. (${e.message})`);
     };
     let tok: EaToken;
     try {
@@ -326,7 +328,7 @@ async function syncLeague(lg: League): Promise<string> {
         s = await blazeLogin(tok);
       } catch (e) {
         // EA can drop an access token before its expiry time. Get a brand-new one and try once more.
-        console.log(`[${lg.slug}] Madden login refused for ${conn.persona_name} (${(e as EaError).detail || (e as Error).message}); refreshing the EA token and retrying.`);
+        console.log(`[${lg.slug}] Madden login refused for EA connection ${conn.id} (${(e as EaError).detail || (e as Error).message}); refreshing the EA token and retrying.`);
         try {
           tok = await refreshToken(tok, true);
         } catch (re) {
@@ -339,7 +341,7 @@ async function syncLeague(lg: League): Promise<string> {
       return { conn, tok, s, hub };
     } catch (e) {
       if (e instanceof ConnectFail) throw e;
-      throw new ConnectFail((e as Error).message, (e as EaError).detail);
+      throw new ConnectFail("refused", (e as Error).message, (e as EaError).detail);
     }
   };
 
@@ -353,13 +355,15 @@ async function syncLeague(lg: League): Promise<string> {
         return;
       } catch (e) {
         const f = e as ConnectFail;
-        const next = n < ids.length - 1 ? " Trying another account." : "";
-        const signedOut = f.message.startsWith("EA sign-in expired") || f.message.includes("was removed");
-        if (!signedOut && candidates.includes(ids[n])) retry.push(ids[n]);
-        const reason = eaReason(f.detail);
-        log(signedOut
-          ? `- **${f.message}**${next}`
-          : `- **Couldn't reach the league${ids.length > 1 || !candidates.includes(ids[n]) ? " with that EA account" : ""}:** ${f.message}${reason ? ` (EA returned ${reason}.)` : ""}${next}`);
+        const problem = f.problem ?? "refused";
+        if (problem === "refused" && candidates.includes(ids[n])) retry.push(ids[n]);
+        log(connectFailLine({
+          problem, detail: f.detail,
+          leagueAccount: ids[n] === lg.ea_connection_id,
+          otherAccount: ids.length > 1 || !candidates.includes(ids[n]),
+          trying: n < ids.length - 1,
+        }));
+        console.log(`[${lg.slug}] EA connection ${ids[n]}: ${f.message}`);
         if (f.detail) console.log(`[${lg.slug}] EA said: ${f.detail}`);
       }
     }
@@ -380,7 +384,10 @@ async function syncLeague(lg: League): Promise<string> {
   }
   if (!used) return finish("failed");
   const { conn, tok, s, hub } = used as Awaited<ReturnType<typeof connect>>;
-  if (conn.id !== lg.ea_connection_id) log(`- Synced with ${conn.persona_name}'s EA account (${CONNECTIONS.includes(conn.id) ? "the member who asked" : "backup"}).`);
+  if (conn.id !== lg.ea_connection_id) {
+    log(otherAccountLine(CONNECTIONS.includes(conn.id)));
+    console.log(`[${lg.slug}] Synced with EA connection ${conn.id}.`);
+  }
 
   const { key: syncKey, label } = leagueKey(hub);
   log(`- League: ${label}.`);
