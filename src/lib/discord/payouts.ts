@@ -8,8 +8,8 @@
 import { leagueSettingsById } from "@/lib/leagueSettings";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { allRows, closeTimes, fmtET, ledgerRows, memberNames, type LedgerRow } from "@/lib/marketStore";
-import { bookKey, discordLinkOf, discordOfUser, moveTickets, type TicketsConfig } from "@/lib/tickets";
-import { claimedAt, CONFIRMED, freeFilter, inFlight, isAwaited, isUnclear, moveOf, reopenedAs, resting, swap, total, unclearGroups, write, type Line } from "@/lib/payoutLines";
+import { bookKey, discordLinkOf, discordOfUser, moveTickets, REFUSED, type TicketsConfig } from "@/lib/tickets";
+import { claimedAt, CONFIRMED, freeFilter, inFlight, isAwaited, isUnclear, isUnconfirmedStake, moveOf, reopenedAs, resting, swap, total, unclearGroups, write, type Line } from "@/lib/payoutLines";
 import { getWeekSettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { floatersOf } from "@/lib/floaters";
 import { prizeBook, prizeRulesOf, prizeThreshold, weekProtected, weekStartOf } from "@/lib/marketMode";
@@ -253,6 +253,10 @@ function unclearRows(key: string, userId: string, main: Button[], lines: Unsure[
     const tag = groups.length > 1 ? ` · #${i + 1}, ${n0(total(g))}` : "";
     const also = main.length && groups.length === 1 ? "Earlier: " : "";
     if (wasSent(g)) return [{ type: 2, style: 2, label: `Mark sent ✓${tag}`, custom_id: `mpx|${id}` }];
+    if (isUnconfirmedStake(g[0].applied_by)) return [
+      { type: 2, style: 2, label: `Bet is there: owe nothing${tag}`, custom_id: `mpx|${id}` },
+      { type: 2, style: 4, label: `No bet: pay it back${tag}`, custom_id: `mpr|${id}` },
+    ];
     return [
       { type: 2, style: 2, label: `${also}I ran it ✓${tag}`, custom_id: `mpx|${id}` },
       { type: 2, style: 4, label: `${also}Not paid (try again)${tag}`, custom_id: `mpr|${id}` },
@@ -264,10 +268,13 @@ const actionRows = (rows: Button[][]) => rows.filter((r) => r.length).map((compo
 const WARN = "⚠️ Check UnbelievaBoat", BUSY = "⏳ In progress";
 function unclearField(lines: Unsure[], main: Button[]) {
   const groups = unclearGroups(lines);
-  const moves = [...new Set(lines.map(moveOf).filter(Boolean))];
-  const about = (g: Unsure[]) => `${n0(total(g))} Tickets${moveOf(g[0]) ? ` · move ${moveOf(g[0])}` : ""}${wasSent(g) ? " · sent, but not recorded" : ""}`;
+  const sends = lines.filter((l) => !isUnconfirmedStake(l.applied_by));
+  const stakes = lines.filter((l) => isUnconfirmedStake(l.applied_by));
+  const moves = [...new Set(sends.map(moveOf).filter(Boolean))];
+  const about = (g: Unsure[]) => `${n0(total(g))} Tickets${moveOf(g[0]) ? ` · move ${moveOf(g[0])}` : ""}${wasSent(g) ? " · sent, but not recorded" : ""}${isUnconfirmedStake(g[0].applied_by) ? " · unconfirmed bet" : ""}`;
   const text = [
-    `⚠️ ${n0(total(lines))} Tickets from an earlier Pay may already have been sent: check UnbelievaBoat${moves.length ? ` (move ${moves.join(", ")})` : ""}`,
+    ...(sends.length ? [`⚠️ ${n0(total(sends))} Tickets from an earlier Pay may already have been sent: check UnbelievaBoat${moves.length ? ` (move ${moves.join(", ")})` : ""}`] : []),
+    ...(stakes.length ? [`⚠️ ${n0(total(stakes))} Tickets were staked on a bet the bot couldn't confirm: check the trade log. If the bet is there, nothing is owed; if it isn't, pay it back.`] : []),
     ...(groups.length > 1 ? groups.map((g, i) => `#${i + 1}: ${about(g)}`) : wasSent(groups[0]) ? ["It was sent, but not recorded: tap Mark sent."] : []),
     ...(groups.length > groupRoom(main) ? [`Buttons are shown for the first ${groupRoom(main)}: settle those and post the report again for the rest.`] : []),
   ].join("\n");
@@ -328,9 +335,6 @@ const REAL: PayDeps = { db: supabaseAdmin, link: (u) => discordLinkOf(u), move: 
 /** "I ran it", the watcher or the site marked this line paid in the last 10 minutes. */
 const justMarked = (r: Line, now: number) => Boolean(r.applied_at && now - Date.parse(r.applied_at) < 10 * 60_000 && /\((?:by hand|site)\)$| · msg \d+$|^checked sent/.test(r.applied_by || ""));
 
-/** A clear refusal (UnbelievaBoat's 4xx, or the move was never logged) means nothing moved. A 408 isn't one. */
-const REFUSED = /^UnbelievaBoat (?!408)4\d\d|^Couldn't log/;
-
 export type RunWatch = { leagueId: string; key: string; userId: string; adminId: string; channelId: string; since: number; token: string; amount: number; discordId: string | null };
 
 /** Pay (mpp): the card waits for the command and the admin gets it privately (`command`, alone in its message so
@@ -384,7 +388,7 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
       if (res.error) return reply(`Couldn't save that: ${res.error}`);
       if (res.ids.length !== one.length) return reply("That card changed in the meantime. Try again.");
       const after = main(payable);
-      return card(`✅ Earlier send of ${n0(total(one))} marked paid by ${by} · ${fmtET(now)}`, after.length || sentByMove ? after : [undoButton(key, userId)], left);
+      return card(isUnconfirmedStake(one[0].applied_by) ? `✅ Bet is there, nothing owed for its ${n0(total(one))} · ${by} · ${fmtET(now)}` : `✅ Earlier send of ${n0(total(one))} marked paid by ${by} · ${fmtET(now)}`, after.length || sentByMove ? after : [undoButton(key, userId)], left);
     }
     if (wasSent(one)) return reply(`UnbelievaBoat confirmed this was sent${move ? ` (move ${move})` : ""}, so it can't be paid again. Tap Mark sent.`);
     const claimed = claimedAt(one[0].applied_by);
@@ -409,7 +413,7 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
     if (res.error) return reply(`Couldn't save that: ${res.error}`);
     if (res.ids.length !== one.length) return reply("That card changed in the meantime. Try again.");
     const free = [...payable, ...one.map((r) => ({ ...r, applied_by: freed(r) }))];
-    return card(`Not paid yet · ${by} checked: the earlier send didn't go through${awaited.length ? ` · still waiting on the command for ${n0(Math.abs(total(awaited)))}` : ""}`, main(free), left, total(free));
+    return card(`Not paid yet · ${by} checked: ${isUnconfirmedStake(one[0].applied_by) ? "there's no bet, so the stake is owed" : "the earlier send didn't go through"}${awaited.length ? ` · still waiting on the command for ${n0(Math.abs(total(awaited)))}` : ""}`, main(free), left, total(free));
   }
 
   if (kind === "mpu") {

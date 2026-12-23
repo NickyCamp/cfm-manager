@@ -27,7 +27,9 @@ export type TradeArgs = {
   side: "yes" | "no"; kind: "buy" | "sell"; amount?: number; qty?: number;
 };
 export type TradeResult =
-  | { ok: true; qty: number; amount: number; before: number; after: number; outcomeLabel: string; marketTitle: string; tickets: boolean; cashout: boolean; currency: "usd" | "tickets" | "chips"; unit: number; weekLabel?: string }
+  | { ok: true; qty: number; amount: number; before: number; after: number; outcomeLabel: string; marketTitle: string; tickets: boolean; cashout: boolean; currency: "usd" | "tickets" | "chips"; unit: number; weekLabel?: string;
+      /** The trade went in, but something the member is owed couldn't be sent or recorded: always show it. */
+      warning?: string }
   | { ok: false; status: number; error: string };
 
 export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
@@ -173,7 +175,7 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
       .catch((e) => console.error("discord bet post", (e as Error).message));
   });
   return { ok: true, qty: r.qty, amount: r.amount, before: r.before, after: r.after, outcomeLabel: o.label, marketTitle: m.title, tickets: Boolean(tickets), cashout: r.cashout,
-    currency: prize ? "chips" : tickets ? "tickets" : "usd", unit: prize || tickets ? 100 : 1, weekLabel };
+    currency: prize ? "chips" : tickets ? "tickets" : "usd", unit: prize || tickets ? 100 : 1, weekLabel, ...(r.warning ? { warning: r.warning } : {}) };
 }
 
 /** Option B: a pick on a season-long market (no stake). Recorded with the price at that moment and the time;

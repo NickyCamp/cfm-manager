@@ -39,10 +39,11 @@ function placed(text: string, market: string, outcome: string, side: string, qty
 type OkTrade = Extract<TradeResult, { ok: true }>;
 /** An amount in the trade's own money: Tickets (Option A), chips (Option B) or dollars (play money). */
 const fmtR = (r: OkTrade, n: number) => (r.currency === "tickets" ? `${Math.round(n).toLocaleString("en-US")} Tickets` : r.currency === "chips" ? `${Math.round(n).toLocaleString("en-US")} chips` : `$${n.toFixed(2)}`);
+const warned = (r: OkTrade) => (r.warning ? `\n⚠️ ${r.warning}` : "");
 /** The "Bet placed" text, the same for every way of betting from Discord. */
 function placedText(r: OkTrade, side: "yes" | "no", asked?: number) {
   const week = r.weekLabel ? ` from your ${r.weekLabel} balance` : "";
-  return `✅ Bet placed: ${r.qty} **${side === "yes" ? "Yes" : "No"}** · ${r.outcomeLabel} for **${fmtR(r, r.amount)}**${week} (avg ${Math.round((r.amount / r.qty / r.unit) * 100)}%). Pays **${fmtR(r, r.qty * r.unit)}** if right, locked in (the house keeps a cut of the profit). The price moved ${Math.round(r.before * 100)}% → ${Math.round(r.after * 100)}%.${asked != null && asked - r.amount >= 1 ? `\n-# Bets buy whole contracts, so ${Math.round(asked - r.amount).toLocaleString("en-US")} of the ${Math.round(asked).toLocaleString("en-US")} wasn't needed and wasn't spent.` : ""}`;
+  return `✅ Bet placed: ${r.qty} **${side === "yes" ? "Yes" : "No"}** · ${r.outcomeLabel} for **${fmtR(r, r.amount)}**${week} (avg ${Math.round((r.amount / r.qty / r.unit) * 100)}%). Pays **${fmtR(r, r.qty * r.unit)}** if right, locked in (the house keeps a cut of the profit). The price moved ${Math.round(r.before * 100)}% → ${Math.round(r.after * 100)}%.${asked != null && asked - r.amount >= 1 ? `\n-# Bets buy whole contracts, so ${Math.round(asked - r.amount).toLocaleString("en-US")} of the ${Math.round(asked).toLocaleString("en-US")} wasn't needed and wasn't spent.` : ""}${warned(r)}`;
 }
 
 /** "1000", "1,000", "1k", "2.5k", "1m" → Tickets; anything else (negative, words) → NaN. */
@@ -110,7 +111,7 @@ export async function cancelFromButton(i: ComponentInteraction): Promise<string>
   const held = Math.floor(Number(data.qty));
   const r = await executeTrade({ slug: lg.slug, leagueId: lg.id, userId, market, outcome, side, kind: "sell", qty: only ? Math.min(only, held) : held });
   if (!r.ok) return r.error;
-  return `${r.cashout ? "💵 Cashed out" : "↩️ Cancelled"} ${r.qty} **${side === "yes" ? "Yes" : "No"}** · ${r.outcomeLabel}: **${fmtR(r, r.amount)}** back${r.weekLabel ? ` to your ${r.weekLabel} balance` : ""}.`;
+  return `${r.cashout ? "💵 Cashed out" : "↩️ Cancelled"} ${r.qty} **${side === "yes" ? "Yes" : "No"}** · ${r.outcomeLabel}: **${fmtR(r, r.amount)}** back${r.weekLabel ? ` to your ${r.weekLabel} balance` : ""}.${warned(r)}`;
 }
 
 /** Applied / Undo on a #previous-week-payouts card: the server's admin role only. */
@@ -178,7 +179,7 @@ export async function placeAnyPlayer(i: ComponentInteraction): Promise<string | 
   }
   const r = await executeTrade({ slug: lg.slug, leagueId: lg.id, userId, market, outcome: String(pick.id), side: "yes", kind: "buy", amount });
   if (!r.ok) return r.error;
-  return placed(`✅ Bet placed: ${r.qty} **Yes** · ${r.outcomeLabel} for **${fmtR(r, r.amount)}**. Pays **${fmtR(r, r.qty * r.unit)}** if he wins it. The price moved ${Math.round(r.before * 100)}% → ${Math.round(r.after * 100)}%.`, market, String(pick.id), "yes", r.qty);
+  return placed(`✅ Bet placed: ${r.qty} **Yes** · ${r.outcomeLabel} for **${fmtR(r, r.amount)}**. Pays **${fmtR(r, r.qty * r.unit)}** if he wins it. The price moved ${Math.round(r.before * 100)}% → ${Math.round(r.after * 100)}%.${warned(r)}`, market, String(pick.id), "yes", r.qty);
 }
 
 // ---------------------------------------------------------------- live quote step (Nick, 2026-11-14)

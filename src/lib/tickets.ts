@@ -91,6 +91,8 @@ export async function ticketBalance(cfg: TicketsConfig, discordId: string): Prom
   const j = await ub(`/guilds/${cfg.guildId}/users/${discordId}`);
   return Number(j[cfg.field] ?? 0);
 }
+/** moveTickets errors that mean nothing moved: UnbelievaBoat's 4xx, or the move was never logged. A 408 isn't one. */
+export const REFUSED = /^UnbelievaBoat (?!408)4\d\d|^Couldn't log/;
 /** Adds (or with a negative amount, takes) Tickets in UnbelievaBoat, logged in market_ticket_moves first.
  *  Used for bet stakes (taken when a bet is placed), cancels / cash-outs (given back straight away),
  *  and since 2026-12-11 the admin-only Pay button on #previous-week-payouts cards (kind "payout").

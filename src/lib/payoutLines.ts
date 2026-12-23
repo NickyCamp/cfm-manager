@@ -20,6 +20,11 @@ const FLAGGED = /check UnbelievaBoat first/i;
 /** A bit longer than the watcher waits for the command (4 minutes). */
 export const WAIT_FRESH_MS = 5 * 60_000;
 
+/** applied_by on the stake of a bet the bot couldn't confirm (marketStore.ts placeTrade), followed by its Ticket move
+ *  log id. Deliberately not "move N": that move is done (the stake was taken), which would block paying it back. */
+export const UNCONFIRMED_STAKE = "check UnbelievaBoat · stake ";
+export const isUnconfirmedStake = (appliedBy: string | null | undefined) => Boolean(appliedBy?.startsWith(UNCONFIRMED_STAKE));
+
 /** May this unapplied line's Tickets already have been sent? Then it's never part of a Pay until an admin says. */
 export function isUnclear(note: string | null | undefined, appliedBy: string | null | undefined): boolean {
   const by = appliedBy || "";

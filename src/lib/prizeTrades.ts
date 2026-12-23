@@ -5,8 +5,7 @@ import type { ProfitTrade } from "@/lib/prizeProfit";
 export type WeekTrades = { trades: Map<string, ProfitTrade[]>; voids: Map<number, number> };
 
 /** A weekly book's trades by member (in id order) and the league's live void corrections by trade id. */
-export async function weekTrades(leagueId: string, book: number): Promise<WeekTrades> {
-  const db = supabaseAdmin();
+export async function weekTrades(leagueId: string, book: number, db = supabaseAdmin()): Promise<WeekTrades> {
   const trades = new Map<string, ProfitTrade[]>();
   for (let from = 0; ; from += 1000) {
     const { data, error } = await db.from("market_trades").select("id, user_id, market_key, outcome_id, side, kind, qty, amount").eq("league_id", leagueId).eq("season", book).order("id").range(from, from + 999);
