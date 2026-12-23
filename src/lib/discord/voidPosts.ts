@@ -57,7 +57,8 @@ export async function announceVoids(leagueId: string, bets: VoidedBet[]) {
 }
 
 /** Re-posts entries from the void log (admin payouts or voids made straight in the database, whose posts never went
- *  out): the last `hours` hours, optionally only those whose reason or admin name contains `match`. Returns how many. */
+ *  out): the last `hours` hours, optionally only those whose reason or admin name contains `match`. Returns how many.
+ *  Throws when the log or the bets can't be read, so that never reads as "nothing to post". */
 export async function repostVoids(leagueId: string, hours: number, match?: string, admin: ReturnType<typeof supabaseAdmin> = supabaseAdmin(), announce: typeof announceVoids = announceVoids): Promise<number> {
   const since = new Date(Date.now() - Math.max(1, Math.min(48, hours)) * 3600_000).toISOString();
   const voids = await allRows<{ trade_id: number; delta: number; reason: string; voided_by: string }>((f, t) => admin.from("market_trade_voids").select("trade_id, delta, reason, voided_by")

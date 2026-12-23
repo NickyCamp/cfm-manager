@@ -185,6 +185,18 @@ export async function confirmLeagueData(slug: string): Promise<boolean> {
   }
 }
 
+/** True only when storage says there's no data file for this league (nothing synced yet). False: there is one, or it couldn't be asked. */
+export async function leagueHasNoData(slug: string): Promise<boolean> {
+  const local = process.env.LOCAL_LEAGUE_DATA;
+  if (local) return !fs.existsSync(`${local}/${slug}.json`);
+  try {
+    return !(await storageObject("league-data", `${slug}/data.json.gz`, { public: true, now: true }));
+  } catch (e) {
+    console.error("league data couldn't be looked up", slug, (e as Error).message);
+    return false;
+  }
+}
+
 /** Drops the cached data file so the next load picks up a change (e.g. an award winner entered). */
 export function forgetLeagueData(slug: string) {
   memo.delete(slug);

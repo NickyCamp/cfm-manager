@@ -20,7 +20,7 @@ import { discordOfUser } from "@/lib/tickets";
 import { bookKey } from "@/lib/tickets";
 import { payoutButton } from "./payouts";
 import { dataBehind, liveWeek } from "@/lib/eaLive";
-import { isLeagueAdmin, NOT_ADMIN } from "./admin";
+import { isLeagueAdmin, notAdmin } from "./admin";
 
 export type ComponentInteraction = Interaction & {
   data?: { custom_id?: string; values?: string[]; components?: { components?: { custom_id: string; value: string }[] }[] };
@@ -116,7 +116,7 @@ export async function cancelFromButton(i: ComponentInteraction): Promise<string>
 
 /** Applied / Undo on a #previous-week-payouts card: the server's admin role only. */
 export async function payoutFromButton(i: ComponentInteraction) {
-  if (!(await isLeagueAdmin(i))) return { type: 4, data: { content: NOT_ADMIN, flags: 1 << 6 } };
+  if (!(await isLeagueAdmin(i))) return { type: 4, data: { content: notAdmin(i), flags: 1 << 6 } };
   const lg = i.guild_id ? await leagueForGuild(i.guild_id) : null;
   if (!lg) return { type: 4, data: { content: "This server isn't linked to a league.", flags: 1 << 6 } };
   const who = i.member?.user;

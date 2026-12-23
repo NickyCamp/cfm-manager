@@ -46,8 +46,10 @@ export type ActivityState = {
   /** First week tracked ("stage:week"); earlier weeks of the season aren't counted. */
   start: string;
   games: Record<string, Rec>;
-  /** Weeks whose wrap-up has been posted ("stage:week"). */
+  /** Weeks that are wrapped up: their misses are counted ("stage:week"). */
   wrapped: string[];
+  /** Wrap-up posts Discord didn't take. The week counts already; only the post is tried again. */
+  unsent?: { week: string; title: string; text: string; tries: number }[];
   /** Earlier seasons' totals: year → user → [played, missed]. */
   history?: Record<string, Record<string, [number, number]>>;
   /** The teams each user played for in an earlier season: year → user → team abbrs. Seasons finished before 2026-12-22 have none. */
@@ -145,8 +147,10 @@ const BUSY = "Activity tracking is already updating (a sync or another command).
 
 export const readActivity = (lg: LinkedLeague) => (lg.settings?.activity as ActivityState | undefined) || null;
 
+/** Throws when it didn't save: nothing may report success then. */
 async function save(lg: LinkedLeague, st: ActivityState | null) {
-  await updateLeagueSettings(lg.id, (s) => { if (st) s.activity = st; else delete s.activity; return s; });
+  const r = await updateLeagueSettings(lg.id, (s) => { if (st) s.activity = st; else delete s.activity; return s; });
+  if (!r.ok) throw new Error(`couldn't save the activity tracker (${r.error})`);
 }
 
 /** Team ids an admin credited with activity on a forced game (a number from before "Both teams", or a list). */
@@ -364,6 +368,17 @@ function totalsEmbed(d: LeagueData, st: ActivityState): Embed {
 async function post(channelId: string, body: Record<string, unknown>) {
   return dc("POST", `/channels/${channelId}/messages`, { allowed_mentions: { parse: [] }, ...body });
 }
+/** post() that logs instead of throwing. False: Discord didn't take it. */
+async function say(channelId: string, body: Record<string, unknown>, what: string): Promise<boolean> {
+  try {
+    const r = await post(channelId, body);
+    if (!r.ok) console.error(`activity: ${what} wasn't posted (Discord ${r.status})`);
+    return r.ok;
+  } catch (e) {
+    console.error(`activity: ${what} wasn't posted`, (e as Error).message);
+    return false;
+  }
+}
 
 /** Finds or makes the Activity category and #activity-tracker-week (bot-only). Keeps the counts if they exist. */
 async function ensureChannel(lg: LinkedLeague, d: LeagueData, repair: boolean): Promise<ActivityState | string> {
@@ -544,20 +559,32 @@ function cycleRows(d: LeagueData, st: ActivityState): { rows: ActivityRow[]; lab
   return { rows, labels: [...labels].reverse() };
 }
 
+/** Draws first, so a chart that can't be drawn leaves the old one up; then clears the channel and posts it. Logs, never throws. */
+async function redrawChart(token: string, channelId: string, filename: string, content: string, draw: () => ReturnType<typeof renderActivity>): Promise<void> {
+  try {
+    const png = await draw();
+    if ((await clearChannel(channelId)) < 0) console.error("activity chart: couldn't clear the old one", channelId);
+    const problem = await postToChannel(token, channelId, { content, allowed_mentions: { parse: [] } }, { data: png, filename, contentType: "image/png" });
+    if (problem) console.error("activity chart not posted", channelId, problem);
+  } catch (e) {
+    console.error("activity chart failed", filename, (e as Error).message);
+  }
+}
+
 /** Clears #activity-tracker-season and #activity-tracker-cycle and posts fresh charts. */
 async function postCharts(lg: LinkedLeague, st: ActivityState, d: LeagueData): Promise<void> {
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!token) return;
   if (st.seasonChannelId) {
-    await clearChannel(st.seasonChannelId).catch(() => -1);
-    const png = await renderActivity({ title: `${d.season.year} season activity`, subtitle: `${lg.name} · games played and missed · through ${d.season.title}`, rows: seasonRows(d, st) });
-    await postToChannel(token, st.seasonChannelId, { content: `**${d.season.year} season activity** (regular season and playoffs; preseason doesn't count). Redrawn after each advance.`, allowed_mentions: { parse: [] } }, { data: png, filename: "activity-season.png", contentType: "image/png" });
+    await redrawChart(token, st.seasonChannelId, "activity-season.png", `**${d.season.year} season activity** (regular season and playoffs; preseason doesn't count). Redrawn after each advance.`,
+      () => renderActivity({ title: `${d.season.year} season activity`, subtitle: `${lg.name} · games played and missed · through ${d.season.title}`, rows: seasonRows(d, st) }));
   }
   if (st.cycleChannelId) {
-    await clearChannel(st.cycleChannelId).catch(() => -1);
-    const { rows, labels } = cycleRows(d, st);
-    const png = await renderActivity({ title: "Activity: all seasons", subtitle: `${lg.name} · total games played and missed · misses per season`, rows, seasonLabels: labels });
-    await postToChannel(token, st.cycleChannelId, { content: `**Activity over every season**${sheetOf(st)?.seasons.length ? ` (${sheetOf(st)!.seasons.join(" and ")} from the league's sheet)` : ""}. Redrawn after each advance.`, allowed_mentions: { parse: [] } }, { data: png, filename: "activity-cycle.png", contentType: "image/png" });
+    await redrawChart(token, st.cycleChannelId, "activity-cycle.png", `**Activity over every season**${sheetOf(st)?.seasons.length ? ` (${sheetOf(st)!.seasons.join(" and ")} from the league's sheet)` : ""}. Redrawn after each advance.`,
+      () => {
+        const { rows, labels } = cycleRows(d, st);
+        return renderActivity({ title: "Activity: all seasons", subtitle: `${lg.name} · total games played and missed · misses per season`, rows, seasonLabels: labels });
+      });
   }
 }
 
@@ -653,8 +680,12 @@ function recountNote(d: LeagueData, g: Game): string {
   return `recounted ${abbr(g.away)} @ ${abbr(g.home)}`;
 }
 
+/** How many later syncs try a wrap-up again before it's dropped. */
+const WRAP_RETRIES = 5;
+const wrapUpBody = (title: string, text: string) => ({ embeds: [{ title, color: BRAND, description: text }] });
+
 /** The work for one run: new played games, wrap-ups for finished weeks, the totals. */
-async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, redraw = false): Promise<string> {
+async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, redraw = false, sync = false): Promise<string> {
   const notes: string[] = [];
   noteOwners(st, d);
   // for the early advance bonus only: never in the way of the tracker
@@ -663,7 +694,7 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   // a new season: keep last season's totals, start over
   if (st.season !== d.season.year) {
     if (keepSeason(st, d)) {
-      await post(st.channelId, { content: `**${st.season} season done.** Final activity totals are kept; counting starts over for ${d.season.year}.` });
+      await say(st.channelId, { content: `**${st.season} season done.** Final activity totals are kept; counting starts over for ${d.season.year}.` }, "the season-done note");
     }
     Object.assign(st, { season: d.season.year, start: wkOf(d.season.stage, d.season.week), games: {}, wrapped: [], totalsMessageId: null });
     redraw = true;
@@ -680,7 +711,7 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
     st.games[String(g.id)] = r;
     played.push(`**${weekTitle(d, g.stage, g.week)}** · ${line(d, g, r)}`);
   }
-  for (let k = 0; k < played.length; k += 15) { await post(st.channelId, { content: played.slice(k, k + 15).join("\n") }); await sleep(250); }
+  for (let k = 0; k < played.length; k += 15) { await say(st.channelId, { content: played.slice(k, k + 15).join("\n") }, "the played games"); await sleep(250); }
   if (played.length) { changed = true; notes.push(`${played.length} game${played.length === 1 ? "" : "s"} played`); }
 
   // forced games in weeks already wrapped up: recount if how they count changed (e.g. the default credit
@@ -697,7 +728,7 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
     const next = judge(d, g, st);
     if (prev && sameRec(prev, next)) continue;
     st.games[String(g.id)] = next;
-    await post(st.channelId, { content: `✏️ **Recounted** · ${weekTitle(d, g.stage, g.week)} · ${line(d, g, next)}` });
+    await say(st.channelId, { content: `✏️ **Recounted** · ${weekTitle(d, g.stage, g.week)} · ${line(d, g, next)}` }, "a recount");
     changed = true; redraw = true;
     notes.push(recountNote(d, g));
   }
@@ -706,6 +737,21 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
 
   // weeks that are over (the league advanced past them): wrap-up of forces and misses
   const weeks = [...new Set(tracked.map((g) => wkOf(g.stage, g.week)))].filter((w) => rankOf(w) < cur && !st.wrapped.includes(w)).sort((a, b) => rankOf(a) - rankOf(b));
+  // wrap-up posts Discord didn't take earlier, oldest first
+  const unsent: NonNullable<ActivityState["unsent"]> = [];
+  for (const u of st.unsent || []) {
+    // the text is as first written: a /set or an admin edit since then isn't in it
+    if (await say(st.channelId, wrapUpBody(u.title, `${u.text}\n\nResults may have changed since; see the totals.`), `the ${u.week} wrap-up`)) continue;
+    // only syncs use up the retries: a few site edits in a row mustn't drop it
+    const tries = u.tries + (sync ? 1 : 0);
+    if (tries < WRAP_RETRIES) unsent.push({ ...u, tries });
+    else {
+      console.error(`activity: the ${u.week} wrap-up was dropped after ${WRAP_RETRIES} retries`, lg.slug);
+      notes.push(`${u.week} wrap-up couldn't be posted after ${WRAP_RETRIES} retries, so it was dropped (its games still count)`);
+    }
+  }
+
+  let wrappedNow = 0;
   for (const w of weeks) {
     const games = tracked.filter((g) => wkOf(g.stage, g.week) === w);
     const forced: string[] = [], missed: string[] = [], unknown: string[] = [], assumed: string[] = [];
@@ -728,15 +774,24 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
       assumed.length ? `**Counted as played (no /set)**: if any of these weren't played, an admin runs \`/set force\` Force Sim on it and both users get a miss\n${assumed.join("\n")}` : "",
       `${nPlayed} user game${nPlayed === 1 ? "" : "s"} played this week${forced.some((x) => x.includes("missed")) || missed.length ? "" : ", no misses"}.`,
     ].filter(Boolean);
-    await post(st.channelId, { embeds: [{ title: `📋 ${d.season.year} ${weekTitle(d, s, wk)}: activity wrap-up`, color: BRAND, description: parts.join("\n\n").slice(0, 4000) }] });
+    // the week counts whether or not Discord takes the post: bonuses, payouts and the season totals all read it
     st.wrapped.push(w);
+    const title = `📋 ${d.season.year} ${weekTitle(d, s, wk)}: activity wrap-up`, text = parts.join("\n\n").slice(0, 4000);
+    if (!(await say(st.channelId, wrapUpBody(title, text), `the ${weekTitle(d, s, wk)} wrap-up`))) {
+      unsent.push({ week: weekTitle(d, s, wk), title, text, tries: 0 });
+      notes.push(`${weekTitle(d, s, wk)} wrap-up couldn't be posted (it's tried again at the next update)`);
+    }
+    wrappedNow++;
     changed = true;
     notes.push(`${weekTitle(d, s, wk)} wrapped up (${forced.length} forced, ${missed.length} missed${unknown.length ? `, ${unknown.length} unknown` : ""})`);
   }
 
-  if (changed || !st.totalsMessageId) await refreshTotals(st, d);
+  if (unsent.length) st.unsent = unsent; else delete st.unsent;
+
+  // a totals message that can't be updated mustn't lose the save below
+  if (changed || !st.totalsMessageId) await refreshTotals(st, d).catch((e) => console.error("activity totals", (e as Error).message));
   // the season and cycle charts: after each advance (a wrap-up), and when asked
-  if (weeks.length || redraw) await postCharts(lg, st, d).catch((e) => console.error("activity charts", (e as Error).message));
+  if (wrappedNow || redraw) await postCharts(lg, st, d).catch((e) => console.error("activity charts", (e as Error).message));
   await save(lg, st);
   return notes.length ? `Activity: ${notes.join("; ")}.` : "Activity: nothing new.";
 }
@@ -758,12 +813,14 @@ async function applyBackfill(lg: LinkedLeague, st: ActivityState, d: LeagueData)
     forces[String(g.id)] = { kind: b.kind, ...(win ? { team: win.id, activity: win.id } : {}), by: "league sheet (backfill)", at: new Date().toISOString() };
     earliest = Math.min(earliest, rankOf(wkOf(1, b.week - 1)));
   }
-  await updateLeagueSettings(lg.id, (s) => {
+  const forced = await updateLeagueSettings(lg.id, (s) => {
     const all = { ...((s.forcedGames as Record<string, Record<string, unknown>> | undefined) || {}) };
     all[String(d.season.year)] = { ...(all[String(d.season.year)] || {}), ...forces };
     s.forcedGames = all;
     return s;
   });
+  // counting on without them would wrap those weeks up as played
+  if (!forced.ok) throw new Error(`couldn't save the backfilled results (${forced.error})`);
   // count from that week again: it isn't wrapped yet, so the next run posts its wrap-up (everyone else played)
   const startWas = st.start;
   if (earliest < rankOf(st.start)) st.start = wkOf(Math.floor(earliest / 100), earliest % 100);
@@ -822,7 +879,7 @@ export async function syncActivity(slug: string, o: { endsAt?: number } = {}): P
     const back = await applyBackfill(fresh, st, d);
     const d2 = back ? (forgetLeagueData(slug), await getLeagueData(slug)) || d : d;
     // a league's sheet just loaded (or changed): redraw the all-seasons chart now, not at the next advance
-    return runActivity(fresh, st, d2, back || st.seed?.version !== seedWas);
+    return runActivity(fresh, st, d2, back || st.seed?.version !== seedWas, true);
   }, { unread: LOCK_UNREAD }).catch((e) => `Activity failed: ${(e as Error).message}`);
   const { problem } = await payoutPostStep(slug, o);
   const news = await bonusNewsStep(slug, o);
@@ -850,7 +907,11 @@ export async function activityChannelsCmd(slug: string, remove: boolean): Promis
     const st = readActivity(lg);
     if (!st) return "Activity tracking isn't set up.";
     const problem = await removeActivityChannels(st, { dc, payouts: async () => (await import("./activityPayoutChannel")).removePayoutChannel(slug) });
-    await save(lg, null);
+    try { await save(lg, null); }
+    catch (e) {
+      console.error("activity remove", slug, (e as Error).message);
+      return "The activity channels were deleted, but that couldn't be saved. Run Remove again.";
+    }
     return ["Activity tracking removed (the channel and its counts). Run /activitychannels again to start over from the current week.", problem].filter(Boolean).join(" ");
   }
   let ran = false;
@@ -897,12 +958,16 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
     if (!st.wrapped.includes(w) && next.how !== "played" && !(next.how === "disconnect" && g.final)) { delete st.games[String(g.id)]; }
     else st.games[String(g.id)] = next;
     if (sameRec(prev, st.games[String(g.id)])) return "";
-    await post(st.channelId, { content: `✏️ **Updated after /set** · ${weekTitle(d, g.stage, g.week)} · ${st.games[String(g.id)] ? line(d, g, next) : `${label(d.teams.find((t) => t.id === g.away))} @ ${label(d.teams.find((t) => t.id === g.home))}: counted again in this week's wrap-up after the advance`}` });
-    await refreshTotals(st, d);
-    if (st.wrapped.includes(w)) await postCharts(fresh, st, d).catch(() => {});
+    // neither post may lose the save below
+    await say(st.channelId, { content: `✏️ **Updated after /set** · ${weekTitle(d, g.stage, g.week)} · ${st.games[String(g.id)] ? line(d, g, next) : `${label(d.teams.find((t) => t.id === g.away))} @ ${label(d.teams.find((t) => t.id === g.home))}: counted again in this week's wrap-up after the advance`}` }, "the /set update");
+    await refreshTotals(st, d).catch((e) => console.error("activity totals", (e as Error).message));
+    if (st.wrapped.includes(w)) await postCharts(fresh, st, d).catch((e) => console.error("activity charts", (e as Error).message));
     await save(fresh, st);
     return " Activity tracker updated.";
-  }, { unread: " Activity tracking couldn't be checked just now; the change counts at the next sync's wrap-up if that week isn't wrapped up yet." }).catch(() => "");
+  }, { unread: " Activity tracking couldn't be checked just now; the change counts at the next sync's wrap-up if that week isn't wrapped up yet." }).catch((e) => {
+    console.error("activity after /set", slug, (e as Error).message);
+    return " The activity tracker couldn't be updated just now.";
+  });
   if (out === " Activity tracker updated.") { await payoutPostStep(slug); await bonusNewsStep(slug); }
   return out;
 }
@@ -1003,7 +1068,7 @@ export function unwrappedWeeks(st: ActivityState, d: LeagueData): string[] {
 }
 
 /** For tests. */
-export const _test = { judge, line, countedTeams, totalsEmbed, seasonRows, cycleRows, totals, personOf, noteOwners, recountNote };
+export const _test = { judge, line, countedTeams, totalsEmbed, seasonRows, cycleRows, totals, personOf, noteOwners, recountNote, applyBackfill };
 
 /** A commissioner's edit from the site (Admin → Activity, activityAdmin.ts): under the activity lock, applies
  *  `edit` to the saved state, logs it, posts a note in #activity-tracker-week, then recounts and redraws. */
@@ -1020,9 +1085,15 @@ export async function activityAdminRun(slug: string, by: string, edit: (st: Acti
     const res = edit(st, d);
     if (typeof res !== "string") return { ok: false, text: res.error };
     st.admin.log = [{ at: new Date().toISOString(), by, text: res }, ...(st.admin.log || [])].slice(0, 100);
-    if (st.channelId) await post(st.channelId, { content: `🛠️ **${by}** (site admin): ${res}` }).catch(() => null);
-    const out = await runActivity(lg, st, d, true);
-    return { ok: true, text: `${res} ${out}` };
+    // saved before anything is posted: the note and the recount only follow an edit that's really in
+    try { await save(lg, st); }
+    catch (e) {
+      console.error("activity admin edit", slug, (e as Error).message);
+      return { ok: false, text: "Couldn't save that. Nothing was changed. Try again." };
+    }
+    if (st.channelId) await say(st.channelId, { content: `🛠️ **${by}** (site admin): ${res}` }, "the site admin note");
+    try { return { ok: true, text: `${res} ${await runActivity(lg, st, d, true)}` }; }
+    catch (e) { return { ok: false, text: `${res} That edit is saved, but the tracker couldn't be updated: ${(e as Error).message}` }; }
   }, { unread: { ok: false, text: LOCK_UNREAD } }).catch((e) => ({ ok: false, text: `Activity failed: ${(e as Error).message}` }));
   if (result.ok) { await payoutPostStep(slug); await bonusNewsStep(slug); }
   return result;

@@ -11,7 +11,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { SETTINGS_BUSY, settingsRevAvailable, updateSettings } from "@/lib/leagueSettingsCore";
 
-const LOCK_MS = 6 * 60_000; // longer than the longest run (the routes allow 5 minutes)
+const LOCK_MS = 11 * 60_000; // longer than the longest run (the interactions route allows 10 minutes, its maxDuration)
 
 /** The reply when the lock couldn't be checked, so nothing ran. */
 export const LOCK_UNREAD = "Couldn't check the league's settings just now, so nothing was done. Try again in a minute.";

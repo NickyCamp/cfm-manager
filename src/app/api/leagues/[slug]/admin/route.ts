@@ -175,8 +175,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       try { tickets = Boolean(await ticketsConfig(slug, { strict: true })); }
       catch (e) { console.error("verify tickets setting", (e as Error).message); return fail("Couldn't read the league's Tickets setting, so nothing was changed. Try again in a minute.", 503); }
       const r = await verifyKickoff({ leagueId: v.leagueId, season: d.season.year, d, book: marketBook(d), gameId, kickoff: when, tickets, prize: (await marketModeOf(slug)).mode === "prize", by: { kind: "site", id: v.userId, name: me } });
+      if (r.ok || r.recorded) after(async () => { await refreshGameChannelMessage(slug, gameId); await refreshGame(slug, gameId).catch(() => {}); });
       if (!r.ok) return fail(r.error);
-      after(async () => { await refreshGameChannelMessage(slug, gameId); await refreshGame(slug, gameId).catch(() => {}); });
       if (r.pending) return ok(`Kickoff saved. The game isn't final yet, so ${r.pending} bet${r.pending === 1 ? "" : "s"} placed after it can only be voided once it is: verify again after the game is final.`);
       return ok(r.voided.length ? `Kickoff verified. Voided ${r.voided.length} bet${r.voided.length === 1 ? "" : "s"} placed after it; the corrections go in the next payouts report.` : "Kickoff verified. No bets were placed after it.");
     }

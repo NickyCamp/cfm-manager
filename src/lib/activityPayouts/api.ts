@@ -8,7 +8,7 @@ import { markLeftLeague, markPlaysAs, readActivity, seasonUsers, seasonYears, un
 import { leagueBySlug } from "@/lib/discord/links";
 import { LOCK_UNREAD, withLeagueLock } from "@/lib/discord/lock";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
-import { bookKey, discordOfUser, moveTickets, storeWalletConfig, usesTickets, type TicketsConfig } from "@/lib/tickets";
+import { bookKey, discordLinkOf, moveTickets, storeWalletConfig, usesTickets, type TicketsConfig } from "@/lib/tickets";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { payoutDb, type PayoutDb } from "./db";
@@ -79,7 +79,8 @@ async function leagueMembers(leagueId: string): Promise<Member[]> {
     }
   }
   return Promise.all([...tags].map(async ([userId, t]) => {
-    const d = await discordOfUser(userId).catch(() => null);
+    // throws when the lookup fails, so a failure never reads as "not linked" (this decides who is paid)
+    const d = await discordLinkOf(userId);
     return { userId, tags: t, discordId: d?.id ?? null, discordName: d?.name ?? "" };
   }));
 }

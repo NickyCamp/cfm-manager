@@ -24,6 +24,17 @@ export async function supabaseUser() {
 /** Service-role client. Bypasses row-level security — server routes only, and
  *  only after checking who the user is. */
 export function supabaseAdmin() {
+  return standIn ?? serviceClient();
+}
+
+let standIn: ReturnType<typeof serviceClient> | null = null;
+/** Tests only: what supabaseAdmin() hands out instead of a real client (null: back to real). CI's Node has no
+ *  WebSocket, so a test can't build a real one. */
+export function standInSupabaseAdmin(client: unknown) {
+  standIn = client as ReturnType<typeof serviceClient> | null;
+}
+
+function serviceClient() {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!key) throw new Error("SUPABASE_SERVICE_ROLE_KEY is not set.");
   return createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, key, { auth: { persistSession: false } });
