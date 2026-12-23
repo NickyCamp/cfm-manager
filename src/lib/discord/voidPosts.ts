@@ -6,6 +6,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { getLeagueData } from "@/lib/league/load";
 import { discordOfUser } from "@/lib/tickets";
 import { describeBet } from "@/lib/betBoardLoad";
+import { allRows } from "@/lib/marketStore";
 import { isPrizeBook, isTicketsBook } from "@/lib/marketMode";
 import { clip } from "./api";
 import { dc, sleep } from "./rest";
@@ -58,21 +59,23 @@ export async function announceVoids(leagueId: string, bets: VoidedBet[]) {
 /** Re-posts entries from the void log (admin payouts or voids made straight in the database, whose posts never went
  *  out): the last `hours` hours, optionally only those whose reason or admin name contains `match`. Returns how many.
  *  Throws when the log or the bets can't be read, so that never reads as "nothing to post". */
-export async function repostVoids(leagueId: string, hours: number, match?: string): Promise<number> {
-  const admin = supabaseAdmin();
+export async function repostVoids(leagueId: string, hours: number, match?: string, admin: ReturnType<typeof supabaseAdmin> = supabaseAdmin(), announce: typeof announceVoids = announceVoids): Promise<number> {
   const since = new Date(Date.now() - Math.max(1, Math.min(48, hours)) * 3600_000).toISOString();
-  const { data: voids, error: voidError } = await admin.from("market_trade_voids").select("trade_id, delta, reason, voided_by").eq("league_id", leagueId).gte("created_at", since);
-  if (voidError) throw new Error(voidError.message);
-  const rows = (voids || []).filter((v) => !match || `${v.reason} ${v.voided_by}`.toLowerCase().includes(match.toLowerCase()));
+  const voids = await allRows<{ trade_id: number; delta: number; reason: string; voided_by: string }>((f, t) => admin.from("market_trade_voids").select("trade_id, delta, reason, voided_by")
+    .eq("league_id", leagueId).gte("created_at", since).order("trade_id").range(f, t));
+  const rows = voids.filter((v) => !match || `${v.reason} ${v.voided_by}`.toLowerCase().includes(match.toLowerCase()));
   if (!rows.length) return 0;
-  const { data: trades, error: tradeError } = await admin.from("market_trades").select("id, season, user_id, market_key, outcome_id, side").in("id", rows.map((v) => Number(v.trade_id)));
-  if (tradeError) throw new Error(tradeError.message);
-  const byId = new Map((trades || []).map((t) => [Number(t.id), t]));
+  const byId = new Map<number, { season: number; user_id: string; market_key: string; outcome_id: string; side: string }>();
+  for (let i = 0; i < rows.length; i += 500) {
+    const { data: trades, error } = await admin.from("market_trades").select("id, season, user_id, market_key, outcome_id, side").in("id", rows.slice(i, i + 500).map((v) => Number(v.trade_id)));
+    if (error) throw new Error(error.message);
+    for (const t of trades || []) byId.set(Number(t.id), t);
+  }
   const bets: VoidedBet[] = [];
   for (const v of rows) {
     const t = byId.get(Number(v.trade_id));
     if (t) bets.push({ userId: t.user_id, book: Number(t.season), market: t.market_key, outcome: t.outcome_id, side: t.side, amount: Number(v.delta), reason: String(v.reason) });
   }
-  await announceVoids(leagueId, bets);
+  await announce(leagueId, bets);
   return bets.length;
 }

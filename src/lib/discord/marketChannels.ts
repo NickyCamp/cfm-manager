@@ -32,7 +32,7 @@ import { attached, drawPng } from "./pictures";
 import { renderGuideChartLink } from "./guideImage";
 import { chartable, drawOddsCharts, oddsChartImageUrl, within, type OddsChartContext } from "./oddsChartData";
 import { channelGone, dc, dcWithFiles, isGone, MARKETS_MAX_WAIT_MS, sleep, withMaxWait } from "./rest";
-import { withLeagueLock } from "./lock";
+import { LOCK_UNREAD, withLeagueLock } from "./lock";
 import { botAndAdmins, botOnly, botUserId, minimalLock } from "./tradeChannels";
 
 /** True only when Discord says the channel is gone. If Discord can't say (rate limit, outage), assume it's
@@ -412,7 +412,7 @@ export async function syncMarketChannels(slug: string): Promise<string> {
   const lg = await leagueBySlug(slug);
   if (!lg) return "This league isn't linked to a Discord server (/link).";
   // withMaxWait: a 429 that asks for more than a few seconds (channel renames) is answered at once instead of slept through, so the run keeps its deadline
-  return withLeagueLock(lg.id, "marketChannels", BUSY, () => withMaxWait(MARKETS_MAX_WAIT_MS, () => syncMarketChannelsNow(slug)).catch((e) => `Stopped: ${(e as Error).message}`));
+  return withLeagueLock(lg.id, "marketChannels", BUSY, () => withMaxWait(MARKETS_MAX_WAIT_MS, () => syncMarketChannelsNow(slug)).catch((e) => `Stopped: ${(e as Error).message}`), { unread: LOCK_UNREAD });
 }
 const BUSY = "The Markets channels are already being updated (a sync, or someone else's command). Give it a minute, then try again.";
 
@@ -691,7 +691,7 @@ export async function rebuildMarketChannels(slug: string): Promise<string> {
   const lg = await leagueBySlug(slug);
   if (!lg) return "This league isn't linked to a Discord server (/link).";
   // not capped here: the delete phase must wait out a 429, or an old channel is left behind once the saved state is reset (the cap is applied around the rebuilt sync)
-  return withLeagueLock(lg.id, "marketChannels", BUSY, () => rebuildMarketChannelsNow(slug).catch((e) => `Stopped: ${(e as Error).message}`));
+  return withLeagueLock(lg.id, "marketChannels", BUSY, () => rebuildMarketChannelsNow(slug).catch((e) => `Stopped: ${(e as Error).message}`), { unread: LOCK_UNREAD });
 }
 
 const REBUILD_BUSY = "Couldn't delete every old Markets channel (Discord busy); nothing was rebuilt. Try again in a minute.";

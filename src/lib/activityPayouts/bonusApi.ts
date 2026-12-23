@@ -5,7 +5,7 @@
 // Nothing here writes the activity tracker's counts: a failure costs the bonuses only.
 import { weekTitle } from "@/lib/league/derive";
 import { decideEarly, earlyWeeks, seasonUsers, seasonYears, teamUsersNow, weekResults, type ActivityState } from "@/lib/discord/activity";
-import { withLeagueLock } from "@/lib/discord/lock";
+import { LOCK_UNCHECKED, namedLock } from "@/lib/discord/lock";
 import type { LeagueData } from "@/lib/league/types";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import type { TicketsConfig } from "@/lib/tickets";
@@ -38,8 +38,8 @@ export type BonusDeps = Pick<PayoutDeps, "viewer" | "isAdmin" | "adminName" | "l
   db: BonusDb;
   /** Saves one of the leagues.settings keys (null takes it off). */
   saveSetting(leagueId: string, key: "activityBonus" | "activityAdvanceSchedule" | "activityBonusNews", value: unknown): Promise<string | null>;
-  /** Runs `fn` while no other early advance claim or rejection can: `busy` if one is under way. */
-  earlyLock<T>(leagueId: string, busy: T, fn: () => Promise<T>): Promise<T>;
+  /** Runs `fn` while no other early advance claim or rejection can: `busy` if one is under way, `unread` if that couldn't be checked. */
+  earlyLock<T>(leagueId: string, busy: T, fn: () => Promise<T>, unread: T): Promise<T>;
 };
 
 export const realBonusDeps: BonusDeps = {
@@ -49,15 +49,20 @@ export const realBonusDeps: BonusDeps = {
     const r = await updateLeagueSettings(leagueId, (s) => { if (value == null) delete s[key]; else s[key] = value; return s; });
     return r.ok ? null : r.error || "Couldn't save that.";
   },
-  earlyLock: (leagueId, busy, fn) => withLeagueLock(leagueId, "bonusclaim", busy, fn),
+  earlyLock: namedLock("bonusclaim"),
 };
 
 export const NOT_READY_BONUS = "The database isn't ready for weekly bonuses yet: migration 0029 hasn't been applied.";
 const UNREAD = "The database isn't ready: the bonus records couldn't be read, so nothing can be paid or posted right now. Reload in a moment.";
-const EARLY_BUSY = "Another early advance payment or answer is being saved. Try again in a moment.";
+const EARLY_BUSY = "Busy: another early advance payment or answer is being saved. Try again in a moment.";
+const EARLY_UNREAD = "Couldn't check that early advance just now, so nothing was saved. Try again in a moment.";
 const NO_WALLET = "Tickets aren't set up: the site needs UnbelievaBoat and the league's linked Discord server (/link).";
 const BROKEN = "Something went wrong. Try again shortly.";
 const GONE = "That bonus isn't on the list for them any more. Reload.";
+
+/** A payment's result, or "busy": the early advance lock is someone else's for a moment. Neither paid nor anyone's own refusal, so Pay all
+ *  stops on it (rules.ts oneAtATime). */
+type Outcome = PayResult | { result: "busy"; text: string };
 
 const reply = (status: number, body: Record<string, unknown>): PayoutReply => ({ status, body });
 const refuse = (status: number, error: string) => reply(status, { ok: false, error });
@@ -168,11 +173,14 @@ async function payOrMark(slug: string, who: Who, input: Record<string, unknown>,
   const columns: Columns = { row: { season, week }, claim: { kind } };
   const at = { db: deps.db, leagueId: who.leagueId, user, records, amount, by, now: deps.now };
   // an early bonus is claimed under the lock a Reject takes, reading the answer again: neither can go through after the other
-  const claiming = <T,>(claim: () => Promise<T>): Promise<T | PayResult> => (kind !== "early" ? claim() : deps.earlyLock<T | PayResult>(who.leagueId, { result: "taken", text: EARLY_BUSY }, async () => {
-    const { st } = await deps.league(slug);
-    return st?.earlyDecisions?.[`${season}:${week}`] === "confirmed" ? claim() : { result: "taken", text: "That early advance isn't confirmed any more. Reload." };
-  }));
-  let out: PayResult;
+  const claiming = <T,>(claim: () => Promise<T>): Promise<T | Outcome> => (kind !== "early" ? claim() : deps.earlyLock<T | Outcome>(who.leagueId, { result: "busy", text: EARLY_BUSY }, async () => {
+    const read = await deps.league(slug).catch((e: Error) => { console.error("activity bonuses: the early advance wasn't read", e.message); return null; });
+    // the page loaded the tracker a moment ago: none now is a league that couldn't be read
+    if (!read?.st) return { result: "error", text: EARLY_UNREAD };
+    return read.st.earlyDecisions?.[`${season}:${week}`] === "confirmed" ? claim() : { result: "taken", text: "That early advance isn't confirmed any more. Reload." };
+    // busy and unread are never "taken": Pay all counts that as already paid
+  }, { result: "error", text: LOCK_UNCHECKED }));
+  let out: Outcome;
   if (marking && paid) {
     const got = await claiming(() => claimDifference(deps, who.leagueId, user, paid, { amount: paid.amount + amount, kind, paid_at: deps.now().toISOString(), paid_by: `${by} (difference by hand)` }));
     out = "result" in got ? got : { result: "paid", text: `Marked the ${amount.toLocaleString("en-US")} difference as paid by hand. Nothing was sent.` };
@@ -189,7 +197,7 @@ async function payOrMark(slug: string, who: Who, input: Record<string, unknown>,
       send: () => deps.send({ cfg, leagueId: who.leagueId, season, userId: account.userId, discordId: account.discordId, amount, reason }),
     }, got);
   }
-  const status = out.result === "taken" ? 409 : out.result === "error" ? 503 : 200;
+  const status = out.result === "taken" || out.result === "busy" ? 409 : out.result === "error" ? 503 : 200;
   return reply(status, { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: out.text } : { error: out.text }) });
 }
 
@@ -212,7 +220,7 @@ async function answerEarly(slug: string, who: Who, input: Record<string, unknown
     if (!stored.ok) return refuse(503, stored.missing ? NOT_READY_BONUS : UNREAD);
     const claimed = stored.rows.some((r) => r.week === week && (r.kind === "early" || r.pending_kind === "early"));
     return claimed ? refuse(409, "There's an early advance payment on record for that week, so it can't be rejected now.") : save();
-  });
+  }, refuse(503, LOCK_UNCHECKED));
 }
 
 /** The "Congratulate bonus weeks in the news channel" switch. */

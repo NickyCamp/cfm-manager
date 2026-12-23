@@ -21,7 +21,7 @@ import { usesTickets } from "@/lib/tickets";
 import type { ActivityState } from "./activity";
 import { isLeagueAdmin, notAdmin, type AdminCheckable } from "./admin";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
-import { withLeagueLock } from "./lock";
+import { LOCK_UNCHECKED, namedLock, withLeagueLock } from "./lock";
 import { dc, withMaxWait } from "./rest";
 import { botUserId } from "./tradeChannels";
 
@@ -47,8 +47,8 @@ export type NewsDeps = {
   dc(method: string, path: string, body?: unknown): Promise<Reply>;
   botId(): Promise<string | null>;
   wait(ms: number): Promise<unknown>;
-  /** Runs `fn` as the only run working on the league's bonus posts: `busy` if another is. */
-  lock<T>(leagueId: string, busy: T, fn: () => Promise<T>): Promise<T>;
+  /** Runs `fn` as the only run working on the league's bonus posts: `busy` if another is, `unread` if that couldn't be checked. */
+  lock<T>(leagueId: string, busy: T, fn: () => Promise<T>, unread: T): Promise<T>;
   /** Changes the announced weeks in the activity state, under the activity lock. `edit` returns false to change nothing.
    *  True: a change was saved. False: there was nothing to change. Null: it couldn't be saved (the lock was held, say). */
   posts(leagueId: string, edit: (posts: BonusPosts) => boolean): Promise<boolean | null>;
@@ -62,7 +62,7 @@ export const realNewsDeps: NewsDeps = {
   dc: (method, path, body) => withMaxWait(5_000, () => dc(method, path, body)),
   botId: () => withMaxWait(5_000, botUserId),
   wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  lock: (leagueId, busy, fn) => withLeagueLock(leagueId, "bonuspost", busy, fn),
+  lock: namedLock("bonuspost"),
   posts: (leagueId, edit) => withLeagueLock<boolean | null>(leagueId, "activity", null, async () => {
     const r = await updateLeagueSettings(leagueId, (s) => {
       const st = s.activity as (ActivityState & { bonusPosts?: BonusPosts }) | undefined;
@@ -263,7 +263,7 @@ export async function announceBonuses(slug: string, o: { ms?: number; only?: Onl
       // looked at before taking the lock: most leagues have this off
       const lg = await deps.league(slug);
       if (!lg?.settings?.activity || !newsOn(lg.settings) || !(await deps.usesTickets(slug))) return {};
-      const r = await deps.lock<{ problem?: string }>(lg.id, { problem: "The bonus posts are already being updated." }, () => update(slug, timed, () => over, o.only));
+      const r = await deps.lock<{ problem?: string }>(lg.id, { problem: "The bonus posts are already being updated." }, () => update(slug, timed, () => over, o.only), { problem: LOCK_UNCHECKED });
       return over ? { problem: OUT_OF_TIME } : r;
     };
     const r = await Promise.race([run(), after(ms + GRACE_MS, () => ({ problem: OUT_OF_TIME }))]);

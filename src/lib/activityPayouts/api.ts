@@ -6,7 +6,7 @@ import { confirmLeagueData, forgetLeagueData, getLeagueData } from "@/lib/league
 import type { LeagueData } from "@/lib/league/types";
 import { markLeftLeague, markPlaysAs, readActivity, seasonUsers, seasonYears, unwrappedWeeks, type ActivityState } from "@/lib/discord/activity";
 import { leagueBySlug } from "@/lib/discord/links";
-import { withLeagueLock } from "@/lib/discord/lock";
+import { LOCK_UNREAD, withLeagueLock } from "@/lib/discord/lock";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { bookKey, discordLinkOf, moveTickets, storeWalletConfig, usesTickets, type TicketsConfig } from "@/lib/tickets";
 import { supabaseAdmin } from "@/lib/supabase/server";
@@ -113,7 +113,7 @@ export const realDeps: PayoutDeps = {
       return s;
     });
     return r.ok ? null : r.error || "Couldn't save that.";
-  }),
+  }, { unread: LOCK_UNREAD }),
   saveChannel: async (leagueId, on) => {
     const r = await updateLeagueSettings(leagueId, (s) => { s.activityPayoutPosting = on; return s; });
     return r.ok ? null : r.error || "Couldn't save that.";

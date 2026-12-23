@@ -11,6 +11,7 @@ import type { Player } from "../src/lib/league/types";
 import { redemptionCron, type CronDeps } from "../src/lib/redemptions/cron";
 import { grantQueueDb, redemptionPostDb } from "../src/lib/redemptions/db";
 import { afterGrantUse } from "../src/lib/redemptions/hooks";
+import type { Leftovers } from "../src/lib/redemptions/types";
 import { grantApplyDeps, type GrantQueueDeps } from "../src/lib/redemptions/queue";
 import { DEFAULT_SEASON_STARTS } from "../src/lib/store/items";
 import { applyUse } from "../src/lib/store/queue";
@@ -125,6 +126,7 @@ function world(o: { uses?: Row[]; events?: Row[]; players?: Player[]; starts?: s
   /** What each info picture drawn was told. */
   const drawn: RedemptionPictureOptions[] = [];
   const posts: PostDeps = {
+    leftovers: async () => ({ info: [], tracker: [] }),
     channels: async (leagueId) => ({ slug: leagueId === LEAGUE ? "test" : "other", name: "Test League", cfg: { guildId: "g", infoChannelId: "C-info", logChannelId: "C-log", trackerChannelId: "C-track", completedChannelId: "C-done", queueChannelId: "C-queue" } }),
     draw: async (_event, o) => { drawn.push(o); return { data: Buffer.alloc(10), filename: "redemption.png", contentType: "image/png" }; },
     db: (leagueId) => redemptionPostDb(leagueId, client),
@@ -145,6 +147,17 @@ function world(o: { uses?: Row[]; events?: Row[]; players?: Player[]; starts?: s
   const uses = () => tables.redemption_uses;
   return { tables, client, discord, posts, deps, run, uses, writes, logs, dataReads, clock, players, drawn };
 }
+
+test("the cron tries a deleted event's posts again, in the leagues that have some written down", async () => {
+  const x = world();
+  const post = (id: string) => ({ id, since: new Date(x.deps.now()).toISOString(), tries: 0 });
+  const held: Record<string, Leftovers> = { [LEAGUE]: { info: [post("9001")], tracker: [post("9002")] } };
+  x.tables.leagues[0]["settings->redemptionLeftovers"] = held[LEAGUE];
+  x.posts.leftovers = async (leagueId, change) => (change ? (held[leagueId] = change(held[leagueId])) : held[leagueId]);
+  await x.run();
+  assert.deepEqual(x.discord.calls.filter((c) => c.method === "DELETE").map((c) => c.path), ["/channels/C-info/messages/9001", "/channels/C-track/messages/9002"]);
+  assert.deepEqual(held, { [LEAGUE]: { info: [], tracker: [] } });
+});
 
 // ---------- the check against Madden ----------
 

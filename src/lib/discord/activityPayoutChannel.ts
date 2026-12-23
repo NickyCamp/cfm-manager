@@ -24,7 +24,7 @@ import { isLeagueAdmin, notAdmin, type AdminCheckable } from "./admin";
 import type { FileUpload } from "./api";
 import { renderPayouts, type PayoutPicture } from "./activityPayoutImage";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
-import { withLeagueLock } from "./lock";
+import { LOCK_UNCHECKED, namedLock } from "./lock";
 import { drawPng } from "./pictures";
 import { dc, dcWithFiles, sleep, withMaxWait } from "./rest";
 import { botOnly, botUserId, makeChannel } from "./tradeChannels";
@@ -52,7 +52,8 @@ export type ChannelDeps = {
   create(guildId: string, body: Record<string, unknown>): Promise<Reply>;
   repair(guildId: string, channelId: string, body: Record<string, unknown>): Promise<void>;
   save(leagueId: string, state: PayoutChannel | null): Promise<void>;
-  lock<T>(leagueId: string, busy: T, fn: () => Promise<T>): Promise<T>;
+  /** One redraw or removal at a time: `busy` while another holds it, `unread` when that couldn't be checked. */
+  lock<T>(leagueId: string, busy: T, fn: () => Promise<T>, unread: T): Promise<T>;
   /** The bot's own user id, to tell its posts apart; null when Discord won't say. */
   botId(): Promise<string | null>;
   /** Whether the league uses Tickets. */
@@ -73,7 +74,7 @@ export const realChannelDeps: ChannelDeps = {
     const r = await updateLeagueSettings(leagueId, (s) => { if (state) s.activityPayoutPost = state; else delete s.activityPayoutPost; return s; });
     if (!r.ok) throw new Error(r.error || "Couldn't save the payout post.");
   },
-  lock: (leagueId, busy, fn) => withLeagueLock(leagueId, "activityPayoutPost", busy, fn),
+  lock: namedLock("activityPayoutPost"),
   botId: () => withMaxWait(10_000, botUserId),
   usesTickets: (slug) => usesTickets(slug),
   wait: sleep,
@@ -139,6 +140,9 @@ export const PAYOUT_STEP_MS = 20_000;
 const RELEASE_MS = 3_000;
 const BUSY: RedrawResult = { problem: "It's already being redrawn; it updates again at the next sync." };
 const LATE: RedrawResult = { problem: "Ran out of time; it's redrawn at the next update." };
+const UNCHECKED: RedrawResult = { problem: LOCK_UNCHECKED };
+/** removePayoutChannel's answer for a lock that couldn't be checked: never taken for one that's held. */
+const UNREAD = Symbol("unread");
 
 /** `deps` that start nothing once the time is up, so work left behind can't post or save after its lock is gone. */
 function untilLate(deps: ChannelDeps, over: () => boolean): ChannelDeps {
@@ -166,7 +170,7 @@ export async function redrawPayoutPost(slug: string, o: { repair?: boolean; ms?:
     // off: not even the lock is written
     if (!lg?.settings?.activity || !postingOn(lg.settings)) return {};
     // the limit is inside the lock, so the lock is let go when it's reached
-    return deps.lock(lg.id, BUSY, () => (over ? Promise.resolve(LATE) : Promise.race([redraw(slug, Boolean(o.repair), bounded), limit])));
+    return deps.lock(lg.id, BUSY, () => (over ? Promise.resolve(LATE) : Promise.race([redraw(slug, Boolean(o.repair), bounded), limit])), UNCHECKED);
   };
   try {
     const r = await Promise.race([run(), last]);
@@ -291,22 +295,29 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
 
 /** Deletes the channel and forgets its posts: the switch turned off, or /activitychannels Remove. */
 export async function removePayoutChannel(slug: string, deps: ChannelDeps = realChannelDeps): Promise<{ problem?: string }> {
+  /** Nothing was deleted, and the caller must not take it for removed. */
+  const kept = (why: string) => ({ problem: `${why}, so #${PAYOUT_CHANNEL} wasn't deleted: delete it by hand.` });
   const lg = await deps.league(slug);
-  if (!lg) return {};
+  if (!lg) return kept("Couldn't read the league");
   const remove = async (): Promise<{ problem?: string }> => {
     const now = await deps.league(slug);
-    const st = now ? readPayoutChannel(now) : null;
+    if (!now) return kept("Couldn't read the league");
+    const st = readPayoutChannel(now);
     if (!st) return {};
     const r = await deps.dc("DELETE", `/channels/${st.channelId}`).catch(() => ({ ok: false, status: 0 }));
     await deps.save(lg.id, null);
     return r.ok || r.status === 404 ? {} : { problem: `The bot couldn't delete #${PAYOUT_CHANNEL} (Discord said ${r.status || "nothing"}): delete it by hand.` };
   };
   // a redraw that's running could make the channel again, so it finishes first (it takes PAYOUT_STEP_MS and RELEASE_MS at most)
+  let unread = false;
   for (let attempt = 0; attempt < 9; attempt++) {
     if (attempt) await deps.wait(3000);
-    const done = await deps.lock<{ problem?: string } | null>(lg.id, null, remove);
-    if (done) return done;
+    const done = await deps.lock<{ problem?: string } | null | typeof UNREAD>(lg.id, null, remove, UNREAD);
+    if (done === UNREAD) unread = true;
+    else if (done) return done;
   }
+  // a redraw could be running: once the lock couldn't be checked, nothing is deleted without it
+  if (unread) return kept("Couldn't check the lock");
   return remove(); // the lock was never let go: a run that was cut off
 }
 

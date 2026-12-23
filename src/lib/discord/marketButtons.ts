@@ -15,7 +15,7 @@ import type { Embed } from "./api";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { getLeagueData } from "@/lib/league/load";
 import { awardWho, marketBook, searchAwardPlayers, withAwardPlayers } from "@/lib/league/markets";
-import { betCaps, betThisWeek, closeTimes, economyOf, fmtET, liveQuote, prizeStakes, ticketsAvailable, weekStartedAt } from "@/lib/marketStore";
+import { betThisWeek, closeTimes, economyOf, fmtET, liveQuote, prizeStakes, readBetCaps, ticketsAvailable, weekStartedAt } from "@/lib/marketStore";
 import { discordOfUser } from "@/lib/tickets";
 import { bookKey } from "@/lib/tickets";
 import { payoutButton } from "./payouts";
@@ -239,7 +239,8 @@ export async function quoteReply(i: ComponentInteraction): Promise<{ content: st
       components: [{ type: 1, components: [{ type: 2, style: 3, label: `Pick ${clip(t.team || o.label, 60)} (${pct0}%)`, custom_id: `mkpk|${t.market}|${t.outcome}`.slice(0, 100) }] }],
     };
   }
-  const caps = prize ? { perBet: null, perUserWeek: null } : await betCaps(lg.id, tickets);
+  const capsRead = prize ? null : await readBetCaps(lg.id, tickets);
+  const caps = capsRead?.caps ?? { perBet: null, perUserWeek: null };
   // Option B limits (/prizerules): min per bet, max per player prop and per game, counting what's already on it
   const pr = prize ? prizeRulesOf(lg.settings) : null;
   let room: number | null = null, roomWhy = "";
@@ -256,9 +257,13 @@ export async function quoteReply(i: ComponentInteraction): Promise<{ content: st
   }
   const cap = caps.perBet ?? (pr ? (t.market.startsWith("props-") ? pr.perProp || 1000 : pr.perGame || 2500) : tickets ? 5000 : 100);
   const amounts = [...new Set((pr ? (cap <= 1000 ? [100, 250, 500, 1000] : [250, 500, 1000, 2500]) : tickets ? [500, 1000, 2500, 5000] : [5, 10, 25, 50]).filter((n) => n < cap && (!pr?.minBet || n >= pr.minBet)).concat(cap))].slice(-4);
-  const weekLeft = !prize && caps.perUserWeek != null
-    ? Math.max(0, caps.perUserWeek - await betThisWeek(lg.id, userId, await weekStartedAt(lg.id, `${d.season.year}:${d.season.stage}:${d.season.week}`)))
-    : null;
+  // only a quote: what can't be read here is said, and the bet itself checks again
+  let weekLeft: number | null = null, weekUnread = false;
+  if (!prize && caps.perUserWeek != null) {
+    try {
+      weekLeft = Math.max(0, caps.perUserWeek - await betThisWeek(lg.id, userId, await weekStartedAt(lg.id, `${d.season.year}:${d.season.stage}:${d.season.week}`)));
+    } catch (e) { console.error("quote: bet this week", lg.id, (e as Error).message); weekUnread = true; }
+  }
   const extend = (ids: string[]) => withAwardPlayers(marketBook(d), d, ids.map((id) => [t.market, id] as [string, string])).markets.find((x) => x.key === t.market);
   const eco = await economyOf(lg.id);
   const book = bookForMarket(mi.mode, d, t.market) ?? bookKey(d.season.year, tickets);
@@ -281,6 +286,8 @@ export async function quoteReply(i: ComponentInteraction): Promise<{ content: st
     q.price < eco.floor ? `-# Long shot: bets here are priced at the ${Math.round(eco.floor * 100)}% minimum.` : "",
     free != null ? (prize ? `You have **${money(free)}** left in your **${weekName}** balance (everyone gets ${money(weekStartOf(lg.settings, book))} this game week; profit turns into a Ticket prize).` : `You have **${money(free)}** free to bet.`) : "",
     weekLeft != null ? `You can bet **${money(weekLeft)}** more this week (cap ${money(caps.perUserWeek!)} per week).` : "",
+    weekUnread ? "⚠️ Couldn't check what you've bet this week just now." : "",
+    capsRead?.error ? "⚠️ Couldn't read the league's bet limits just now: the ones shown are the standard ones." : "",
     room != null ? `You can bet **${money(room)}** more on this (${roomWhy}${pr?.minBet ? `; min ${short(pr.minBet)} a bet` : ""}).` : "",
     `-# Prices move with every bet: you get the price at the moment you tap.${caps.perBet != null ? ` Max ${money(caps.perBet)} per bet.` : ""}`,
   ].filter(Boolean);
