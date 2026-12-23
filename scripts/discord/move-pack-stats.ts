@@ -2,7 +2,7 @@
 // files (src/lib/discord/packImport.ts). Run after migration 0030 is applied and the new code is live. Safe to re-run.
 //
 // Env: NEXT_PUBLIC_SUPABASE_URL (or SUPABASE_URL), SUPABASE_SERVICE_ROLE_KEY.
-// Run: npx tsx scripts/discord/move-pack-stats.ts, or the "Move pack stats" workflow (which has the secrets).
+// Run: npx tsx scripts/discord/move-pack-stats.ts (needs the service key). Already run on 2026-12-23; safe to re-run.
 import { createClient } from "@supabase/supabase-js";
 import { movePackStats } from "../../src/lib/discord/packImport";
 
