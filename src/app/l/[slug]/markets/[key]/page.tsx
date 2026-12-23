@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { getLeagueData } from "@/lib/league/load";
 import { CATS, isAwardMarket, marketBook, priceIndex, searchAwardPlayers } from "@/lib/league/markets";
 import { warmMarketBook } from "@/lib/league/marketBookCache";
-import { auditTrades, closeLog, fmtET, marketsForPage, priceHistory, type AuditRow, type CloseRow, type PricePoint } from "@/lib/marketStore";
+import { auditTrades, closeLog, fmtET, marketsForPage, priceHistoryOrNull, type AuditRow, type CloseRow, type PricePoint } from "@/lib/marketStore";
 import { KickoffForm } from "@/components/league/markets/KickoffForm";
 import { AuditTable } from "@/components/league/markets/AuditTable";
 import { NoData } from "@/components/league/bits";
@@ -33,14 +33,19 @@ export default async function MarketPage({ params, searchParams }: Props) {
   if (!m) notFound();
   const bookKey = bookFor ? bookFor(m.key) : bk0; // Option B: the game's own weekly book
   let trades: AuditRow[] | null = []; // null: couldn't be read
-  let closes: CloseRow[] = [];
-  let points: PricePoint[] = [];
+  let closes: CloseRow[] | null = []; // null: couldn't be read, which isn't "no kickoff set"
+  let points: PricePoint[] | null = [];
   if (leagueId) [trades, closes, points] = await Promise.all([
     auditTrades(leagueId, bookKey, { market: m.key, limit: 50 }).catch((e: Error) => { console.error("market trades", slug, m.key, e.message); return null; }),
-    m.gameId ? closeLog(leagueId, d.season.year, m.gameId).catch(() => []) : Promise.resolve([]),
-    m.gameId ? Promise.resolve([]) : priceHistory(leagueId, bookKey, m.key).catch(() => []),
+    m.gameId ? closeLog(leagueId, d.season.year, m.gameId).catch((e: Error) => { console.error("market kickoff", slug, m.key, e.message); return null; }) : Promise.resolve([]),
+    m.gameId ? Promise.resolve([]) : priceHistoryOrNull(leagueId, bookKey, m.key),
   ]);
-  const kickoff = shared && m.gameId && !m.settled ? (
+  const kickoff = shared && m.gameId && !m.settled ? (!closes ? (
+    <div className="panel mk-ticket">
+      <h3>Kickoff</h3>
+      <p className="mk-msg err">Couldn&apos;t load the kickoff time just now. Reload to try again.</p>
+    </div>
+  ) : (
     <div className="panel mk-ticket">
       <h3>Kickoff</h3>
       <KickoffForm slug={slug} gameId={m.gameId} current={closes[0] && closes[0].kind !== "cleared" ? fmtET(closes[0].closeAt) : null} canRemove={Boolean(closes[0] && closes[0].kind !== "cleared" && closes[0].kind !== "verified")} canSet={shared.member} why={shared.signedIn ? "Only league members can set the kickoff." : "Sign in as a league member to set the kickoff."} />
@@ -53,7 +58,7 @@ export default async function MarketPage({ params, searchParams }: Props) {
         </details>
       )}
     </div>
-  ) : null;
+  )) : null;
 
   // Hide long shots that never reached 1% (still listed in independent markets, where every line matters).
   const peak = (h: (number | null)[]) => Math.max(0, ...h.map((x) => x ?? 0));
@@ -68,10 +73,10 @@ export default async function MarketPage({ params, searchParams }: Props) {
   const hasWeekly = charted.some((o) => o.history.filter((x) => x != null).length >= 2);
   // Market price over time (season-long markets): every recorded move, then the price right now.
   const now = Date.now();
-  const times = [...points.map((p) => Date.parse(p.at)), now];
-  const hasLive = points.length >= 2;
-  const liveSeries = (o: (typeof charted)[number]) => [...points.map((p) => p.prices[o.id] ?? null), o.state === "won" ? 1 : o.state === "lost" ? 0 : o.p];
-  const bets = points.filter((p) => p.cause === "bet").length;
+  const times = [...(points ?? []).map((p) => Date.parse(p.at)), now];
+  const hasLive = (points?.length ?? 0) >= 2;
+  const liveSeries = (o: (typeof charted)[number]) => [...(points ?? []).map((p) => p.prices[o.id] ?? null), o.state === "won" ? 1 : o.state === "lost" ? 0 : o.p];
+  const bets = (points ?? []).filter((p) => p.cause === "bet").length;
   const hasChart = hasWeekly || hasLive;
   const colorOf = new Map(hasChart ? charted.map((o, i) => [o.id, CHART_COLORS[i]]) : []);
   const outcomes: TradeOutcome[] = shown.map((o) => ({ id: o.id, label: o.label, sub: o.sub, team: o.team, player: o.player, p: o.p, prev: o.prev, state: o.state, color: colorOf.get(o.id), model: o.model, net: o.net, liq: o.liq }));
@@ -92,6 +97,8 @@ export default async function MarketPage({ params, searchParams }: Props) {
           </div>
           <span className={m.settled || m.closed ? "mk-status settled" : "mk-status"}>{m.status}</span>
         </div>
+
+        {!points && <p className="mk-msg err">Couldn&apos;t load the price history just now. Reload to try again.</p>}
 
         {hasChart && <div className="panel mk-chart-panel">
           <div className="mk-legend">

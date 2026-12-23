@@ -24,7 +24,8 @@ export function PickMovesEditor({ slug, years, teams, owners, moves }: {
 
   const send = async (body: Record<string, unknown>) => {
     setBusy(true); setMsg("");
-    const res = await fetch(`/api/leagues/${slug}/picks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const res = await fetch(`/api/leagues/${slug}/picks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+    if (!res) { setBusy(false); setMsg("Couldn't reach the site. Reload to see whether it saved before trying again."); return false; }
     const j = (await res.json().catch(() => ({}))) as { error?: string };
     setBusy(false);
     if (!res.ok) { setMsg(j.error || "Couldn't save."); return false; }

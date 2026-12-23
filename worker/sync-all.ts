@@ -29,7 +29,7 @@ import { createClient } from "@supabase/supabase-js";
 import { blazeLogin, refreshToken, EaError, type EaToken } from "../src/lib/ea/client";
 import { pickBackups, type BackupRow } from "../src/lib/ea/backups";
 import { LOGIN_RETRY_MS } from "../src/lib/ea/loginRetry";
-import { connectFailLine, leagueProblem, logError, otherAccountLine, ourFault, refreshRejected, type ConnectProblem } from "../src/lib/ea/syncReport";
+import { connectFailLine, leagueProblem, logError, otherAccountLine, ourFault, refreshRejected, renewalFailLines, type ConnectProblem } from "../src/lib/ea/syncReport";
 import { decryptJson, encryptJson } from "../src/lib/crypto";
 import { SafeError } from "../src/lib/safeError";
 import { signWorkerCall } from "../src/lib/workerSig";
@@ -416,7 +416,8 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
     // Like a sign-in that failed: EA turning it down marks it expired, and neither that nor EA's trouble turns the
     // run red (signInOutcome); only a failure on our side does.
     if (refreshRejected(renewal)) await db.from("ea_connections").update({ status: "expired" }).eq("id", conn.id);
-    log(`- **The EA sign-in couldn't be renewed partway through the pull, so it wasn't saved:** ${logError(renewal)}`);
+    const leagueAccount = conn.id === lg.ea_connection_id;
+    for (const line of renewalFailLines(renewal, { leagueAccount, asked: CONNECTIONS.includes(conn.id), otherAccount: !leagueAccount, team: leagueAccount ? null : await teamOf(conn.id) })) log(line);
     await finish("failed");
     return signInOutcome([ourFault(renewal)]);
   }
@@ -507,17 +508,17 @@ async function buildLeague(lg: League, files: Record<string, unknown>, log: (s: 
   return built;
 }
 
-/** After an EA team-id renumbering, before the league's files are replaced: the pick tracker's settings (tradePicks,
- *  pickMoves) onto the new ids (renumber.ts). False when that fails: nothing is saved, and the next sync sees the same
+/** After an EA team-id renumbering, before the league's files are replaced: the settings kept under team ids (the pick
+ *  tracker's, forced results, activity) onto the new ids (renumber.ts). False when that fails: nothing is saved, and the next sync sees the same
  *  renumbering and tries again (moving ids already on the new ones changes nothing). */
 async function moveSettingsTeams(lg: League, renum: Map<number, number>, log: (s: string) => void): Promise<boolean> {
   try {
     const r = await updateSettings(db, lg.id, (s) => settingsOnNewTeamIds(s, renum));
-    if (!r.ok) { log(`- **EA renumbered the teams, but recorded pick trades couldn't be moved onto the new ids (${r.error ?? "unknown"}); nothing was replaced. The next sync tries again.**`); return false; }
-    if (r.changed && r.settings) { lg.settings = r.settings as League["settings"]; log("- Pick tracker: recorded pick trades moved onto EA's new team ids."); }
+    if (!r.ok) { log(`- **EA renumbered the teams, but the league's settings couldn't be moved onto the new ids (${r.error ?? "unknown"}); nothing was replaced. The next sync tries again.**`); return false; }
+    if (r.changed && r.settings) { lg.settings = r.settings as League["settings"]; log("- Recorded pick trades, forced results and activity counts moved onto EA's new team ids."); }
     return true;
   } catch (e) {
-    log(`- **EA renumbered the teams, but recorded pick trades couldn't be moved onto the new ids (${logError(e)}); nothing was replaced. The next sync tries again.**`);
+    log(`- **EA renumbered the teams, but the league's settings couldn't be moved onto the new ids (${logError(e)}); nothing was replaced. The next sync tries again.**`);
     return false;
   }
 }

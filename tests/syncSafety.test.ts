@@ -693,6 +693,18 @@ test("renumbering: when the settings can't be moved, nothing is replaced and the
   assert.equal(again, 1);
 });
 
+test("renumbering: said once the data is saved, not before a save that fails", async () => {
+  const f = await synced();
+  f.failWrite.add(DATA);
+  const logs: string[] = [];
+  const run = () => buildAndSave("tl", pull({ at: LATER, shift: 1000 }), { storage: f.storage, log: (s) => logs.push(s), onRenumber: async () => true });
+  assert.equal(await run(), null);
+  assert.doesNotMatch(logs.join("\n"), /were moved onto the new ids/);
+  f.failWrite.delete(DATA);
+  assert.ok(await run());
+  assert.match(logs.join("\n"), /were moved onto the new ids/);
+});
+
 test("renumbering: no renumbering, no settings move", async () => {
   const f = await synced();
   let calls = 0;
@@ -739,5 +751,16 @@ test("the worker's public log never prints an error's own words", () => {
   for (const file of fs.readdirSync("worker").filter((f) => f.endsWith(".ts"))) {
     const src = fs.readFileSync(`worker/${file}`, "utf8");
     assert.doesNotMatch(src, /\(e(rr)? as Error\)\.message/, `worker/${file}: use logError (src/lib/ea/syncReport.ts)`);
+    for (const line of src.split("\n").filter((l) => /\b(log|console\.\w+)\(/.test(l))) {
+      assert.doesNotMatch(line, RAW_ERROR, `worker/${file}: use logError (src/lib/ea/syncReport.ts): ${line.trim()}`);
+    }
   }
+});
+
+// an error put into a log line as it came. ConnectFail's own message is built with logError, so that one is fine.
+const RAW_ERROR = /\$\{e\}|(?<!instanceof ConnectFail \? )\be(rr)?\.message\b|String\(e(rr)?\)/;
+
+test("the public-log check sees an error printed as it came", () => {
+  for (const bad of ["log(`x ${e}`)", "console.log(e.message)", "console.error(String(e))"]) assert.match(bad, RAW_ERROR, bad);
+  for (const ok of ["log(`x ${logError(e)}`)", "console.log(e instanceof ConnectFail ? e.message : logError(e))", "log(`x ${up.error.message}`)"]) assert.doesNotMatch(ok, RAW_ERROR, ok);
 });

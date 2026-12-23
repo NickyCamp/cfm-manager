@@ -30,6 +30,7 @@ export default async function StoreQueuePage({ params }: Props) {
     </main>
   );
   if (page.state === "off") return shell(<p className="muted">This league doesn&apos;t have the store turned on yet.</p>);
+  if (page.state === "unread") return shell(<p className="notice error" role="alert">Couldn&apos;t load the store queue just now. Reload to try again.</p>);
   if (page.state === "signin") return shell(<p>Sign in to see this page. <Link href={`/login?next=/l/${slug}/admin/store`}>Sign in</Link></p>);
   if (page.state === "forbidden") return shell(<p className="muted">Only the league&apos;s admins can use the store queue.</p>);
 

@@ -29,7 +29,8 @@ export function TradePicksEditor({ slug, tradeKey, teams, initial, firstYear, al
   };
   const save = async () => {
     setBusy(true); setMsg("");
-    const res = await fetch(`/api/leagues/${slug}/trade-picks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: tradeKey, picks }) });
+    const res = await fetch(`/api/leagues/${slug}/trade-picks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: tradeKey, picks }) }).catch(() => null);
+    if (!res) { setBusy(false); setMsg("Couldn't reach the site. Check your connection and save again."); return; }
     const j = (await res.json().catch(() => ({}))) as { error?: string };
     setBusy(false);
     if (!res.ok) { setMsg(j.error || "Couldn't save."); return; }

@@ -385,7 +385,7 @@ test("/activitychannels Remove keeps the category while #activity-payouts may st
     const gone: string[] = [];
     const { error } = console;
     console.error = () => {};
-    const said = await removeActivityChannels(st, { dc: (async (_m: string, path: string) => { gone.push(path.split("/").at(-1)!); }) as never, payouts }).finally(() => { console.error = error; });
+    const said = await removeActivityChannels(st, { dc: (async (_m: string, path: string) => { gone.push(path.split("/").at(-1)!); return { ok: true, status: 200, data: {} }; }) as never, payouts }).finally(() => { console.error = error; });
     assert.deepEqual(gone, ["a", "b", "c", ...(category ? ["cat"] : [])]);
     assert.match(said ?? "", says);
   }

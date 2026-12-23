@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
+import { post, sendBuy, unansweredBuy, type Reply } from "@/lib/store/post";
 import { checkUse, eligiblePlayers, DEV_NAMES, NOTE_MAX, kindOfUse, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
 import { MAX_RATING, OTA_MAX_PLAYERS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
 import { attributesOf, byKey, chosen, fixedEffect, isSiteKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";
@@ -15,13 +16,7 @@ import type { RefundView } from "@/lib/store/refund";
 export const fmt = (n: number) => n.toLocaleString("en-US");
 export const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-0000`);
 
-export type Reply = { ok: boolean; status: number; /** The route's error code ("duplicate", "needs_admin", ...), when it sent one. */ code: string; error: string; errors: string[]; /** The outcome is unknown or needs an admin: the dialog locks so it can't be sent again. */ needsAdmin: boolean; body: Record<string, unknown> };
-export async function post(slug: string, path: "buy" | "use" | "refund" | "resolve" | "queue", body: unknown, area: "store" | "redemptions" = "store"): Promise<Reply> {
-  const res = await fetch(`/api/leagues/${slug}/${area}/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
-  if (!res) return { ok: false, status: 0, code: "", error: "Couldn't reach the site. Check your connection and tap again: it won't be done twice.", errors: [], needsAdmin: false, body: {} };
-  const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  return { ok: res.ok && j.ok === true, status: res.status, code: typeof j.code === "string" ? j.code : "", error: String(j.error || (res.ok ? "" : "Something went wrong. Try again.")), errors: Array.isArray(j.errors) ? j.errors.map(String) : [], needsAdmin: j.needsAdmin === true, body: j };
-}
+export { post, type Reply };
 
 type Dlg = { mode: "buy"; item: CatalogRow } | { mode: "use"; held: HeldView } | { mode: "refund"; refund: RefundView };
 
@@ -165,28 +160,36 @@ export function Problems({ error, errors }: { error: string; errors: string[] })
 }
 
 function BuyDialog({ slug, item, balance, onClose, onStuckClose, onDone }: { slug: string; item: CatalogRow; balance: number | null; onClose: () => void; onStuckClose: () => void; onDone: (t: string) => void }) {
-  const [requestId] = useState(newId);
+  // an earlier try for this item that got no answer: this dialog sends the same id, so it can't charge a second time
+  const [kept] = useState(() => unansweredBuy(slug, item.key));
+  const [requestId] = useState(() => kept ?? newId());
+  const [unsure, setUnsure] = useState(Boolean(kept)); // it may or may not have gone through: closing reloads the page
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const [stuck, setStuck] = useState(false); // an admin must look at this one: it can't be sent again
+  const [stuck, setStuck] = useState(false); // an admin must look at this one, or it's already bought: it can't be sent again
   const go = async () => {
     setBusy(true); setErr("");
-    const r = await post(slug, "buy", { itemKey: item.key, requestId, price: item.price });
+    const { reply: r, retry, unsure: still } = await sendBuy(slug, item, requestId);
     if (r.ok) return onDone(`Bought ${item.label} for ${fmt(item.price)} Tickets`);
+    const sent = r.code === "duplicate";
+    setBusy(false); setUnsure(still);
+    setErr(r.lost ? "" : sent && retry ? "Your earlier try went through, so you weren't charged again. Close this to see your Tickets and items." : r.error);
     // after a price change this dialog shows the old price: only Close is left, which loads the new one
-    setBusy(false); setErr(r.error); setStuck(r.needsAdmin || r.code === "price_changed");
+    setStuck(r.needsAdmin || sent || r.code === "price_changed");
   };
+  const reload = stuck || unsure;
   return (
-    <Sheet title={`Buy ${item.label}`} locked={busy} onClose={() => { if (stuck) onStuckClose(); else onClose(); }}>
+    <Sheet title={`Buy ${item.label}`} locked={busy} onClose={() => { if (reload) onStuckClose(); else onClose(); }}>
       <dl className="store-sum">
         <div><dt>Price</dt><dd>{fmt(item.price)} Tickets</dd></div>
         {balance != null && <div><dt>Your Tickets</dt><dd>{fmt(balance)} → {fmt(balance - item.price)}</dd></div>}
       </dl>
       <p className="muted small">The Tickets come out of your UnbelievaBoat balance and {isSiteKey(item.key) ? "you hold the item here on the site" : "the item goes in your inventory"}. You can use it any time within the limits.</p>
+      {unsure && !stuck && !busy && <div className="notice error store-err" role="alert"><p style={{ margin: 0 }}>No answer came back, so this purchase may or may not have gone through. Try again (you won&apos;t be charged twice), or close this to check your Tickets and items.</p></div>}
       <Problems error={err} errors={[]} />
       <div className="store-actions">
-        {!stuck && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Buying…" : `Buy for ${fmt(item.price)}`}</button>}
-        <button type="button" className={stuck ? "btn btn-primary" : "btn btn-quiet"} disabled={busy} onClick={stuck ? onStuckClose : onClose}>{stuck ? "Close" : "Cancel"}</button>
+        {!stuck && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Buying…" : unsure ? "Try again" : `Buy for ${fmt(item.price)}`}</button>}
+        <button type="button" className={stuck ? "btn btn-primary" : "btn btn-quiet"} disabled={busy} onClick={reload ? onStuckClose : onClose}>{reload ? "Close" : "Cancel"}</button>
       </div>
     </Sheet>
   );

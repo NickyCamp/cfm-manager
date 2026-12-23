@@ -15,6 +15,11 @@ export async function leagueForGuild(guildId: string): Promise<LinkedLeague | nu
   return cachedLeagueRow(supabaseAdmin(), "settings->discord->>guildId", guildId);
 }
 
+/** leagueForGuild that throws when the row can't be read: null only means no league is linked to the server. */
+export async function leagueForGuildStrict(guildId: string): Promise<LinkedLeague | null> {
+  return cachedLeagueRow(supabaseAdmin(), "settings->discord->>guildId", guildId, { strict: true });
+}
+
 export async function leagueBySlug(slug: string): Promise<LinkedLeague | null> {
   return cachedLeagueRow(supabaseAdmin(), "slug", slug);
 }
