@@ -9,6 +9,7 @@
 //        league-raw/<slug>/status.json    carries members' EA account details; only this worker reads it)
 //   4. Build the data file the league pages read, carrying over past stat lines:
 //        league-data/<slug>/data.json.gz
+//      Nothing is replaced when a saved file can't be read or the pull is incomplete (save.ts).
 //   5. Record the run in sync_runs and update the league row.
 //
 // MODE=rebuild skips EA entirely and rebuilds data.json.gz from the saved raw
@@ -24,29 +25,27 @@ import { createClient } from "@supabase/supabase-js";
 import { blazeLogin, refreshToken, EaError, type EaToken } from "../src/lib/ea/client";
 import { pickBackups, type BackupRow } from "../src/lib/ea/backups";
 import { LOGIN_RETRY_MS } from "../src/lib/ea/loginRetry";
-import { connectFailLine, leagueProblem, logError, otherAccountLine, refreshRejected, stackFrames, type ConnectProblem } from "../src/lib/ea/syncReport";
+import { connectFailLine, leagueProblem, logError, otherAccountLine, refreshRejected, type ConnectProblem } from "../src/lib/ea/syncReport";
 import { decryptJson, encryptJson } from "../src/lib/crypto";
 import { SafeError } from "../src/lib/safeError";
 import { signWorkerCall } from "../src/lib/workerSig";
 import { updateSettings } from "../src/lib/leagueSettingsCore";
 import { ORPHAN_DAYS, orphanStep } from "../src/lib/league/orphan";
 import { fullPull, getHub, leagueKey } from "./pull";
-import { buildLeagueData, mergeHistory, recordGameUsers } from "../src/lib/league/build";
-import { healRenumberedLog, remapLeagueTeams, teamIdMap } from "../src/lib/league/teamIds";
-import { appendEvents, diffLeague, diffNames, seedHistory, type LeagueHistory, type TradePicks } from "../src/lib/league/history";
+import { readFile, type WorkerStorage } from "./files";
+import { buildAndSave, type Built } from "./save";
+import { boundedPost } from "./post";
+import { postTransactionChannels } from "./backlog";
+import { eachLeague, nothingNew, recordingCrashes } from "./run";
+import type { LeagueHistory, TradePicks } from "../src/lib/league/history";
 import { changeRows, missingByCode } from "../src/lib/league/playerChanges";
-import { withCorrectedAbilityTiers } from "../src/lib/league/abilityTiers";
-import { archiveSeason, mergeArchived, type SeasonArchive } from "../src/lib/league/seasons";
-import { mergeSeasonStats, mergeStatsFiles, seedSeason, type SeasonSeed, type SeasonStats } from "../src/lib/league/seasonStats";
-import fs from "node:fs";
-import { resolvePortraits } from "../src/lib/league/portraits";
 import type { LeagueData } from "../src/lib/league/types";
 import { leagueChanges, leagueMemberRoleOf } from "../src/lib/discord/changes";
 import { approvedTradePlayers, syncedTrades, tradeTransactionPosts } from "../src/lib/discord/tradeTransactions";
 import { loadDevEmojis } from "../src/lib/discord/devEmoji";
 import { proposalTradePicks } from "../src/lib/league/picks";
 import type { TradeChannels } from "../src/lib/discord/tradeChannels";
-import { TX_CHANNELS, backlogPosts, transactionPosts, type TxChannelsState, type TxKey } from "../src/lib/discord/txPosts";
+import type { TxChannelsState } from "../src/lib/discord/txPosts";
 import { maddenBlockChanges, type TradeBlockState } from "../src/lib/league/tradeBlock";
 import { maddenBlockPosts } from "../src/lib/discord/tradeBlock";
 import { postToChannel, type AlertEvent, type AlertVideo } from "../src/lib/discord/api";
@@ -58,16 +57,16 @@ const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
 if (!url || !key) { console.error("Supabase URL and service-role key are required."); process.exit(1); }
 const db = createClient(url, key, { auth: { persistSession: false } });
+const storage: WorkerStorage = db.storage;
 
 const MODE = process.env.MODE === "full" ? "full" : process.env.MODE === "rebuild" ? "rebuild" : "auto";
 const ONLY = (process.env.LEAGUE || "").trim();
 // EA connections of the member who asked for this sync (site button or Discord /sync), tried before the league's own.
 const CONNECTIONS = (process.env.CONNECTIONS || "").split(",").map((x) => x.trim()).filter(Boolean);
-const STALE_HOURS = 20;
 
 type League = {
   id: string; slug: string; name: string; ea_league_id: number; console: string;
-  ea_connection_id: string | null; last_sync_key: string | null; last_synced_at: string | null;
+  ea_connection_id: string | null; last_sync_key: string | null; last_synced_at: string | null; last_sync_status: string | null;
   settings: { discord?: { guildId?: string; channelId?: string | null; videos?: Partial<Record<AlertEvent, AlertVideo>> }; marketChannels?: unknown; gameChannels?: unknown; activity?: unknown; tradeChannels?: TradeChannels; tradeBlock?: TradeBlockState; txChannels?: TxChannelsState; tradePicks?: TradePicks } | null;
 };
 
@@ -94,12 +93,12 @@ async function postDiscordUpdates(lg: League, prev: LeagueData | null, data: Lea
       const v = m.event ? videos[m.event] : undefined;
       let file;
       if (v) {
-        if (!files.has(v.path)) files.set(v.path, await download(v.path));
+        if (!files.has(v.path)) files.set(v.path, await download(v.path).catch(() => null));
         const data = files.get(v.path);
         if (data) file = { data, filename: v.filename, contentType: v.contentType };
-        else log(`- Discord: the ${m.event} video is missing from storage; posted without it.`);
+        else log(`- Discord: the ${m.event} video is missing from storage (or couldn't be read); posted without it.`);
       }
-      const err = await postToChannel(token, channel, m, file);
+      const err = await boundedPost(token, channel, m, file);
       if (err) { log(`- Discord: ${err}`); return; }
     }
     if (msgs.length) log(`- Posted ${msgs.length} update${msgs.length === 1 ? "" : "s"} to Discord.`);
@@ -141,7 +140,7 @@ async function postTradeTransactions(lg: League, prev: LeagueData | null, data: 
     await loadDevEmojis();
     const msgs = tradeTransactionPosts(prev, data, st, lg.settings?.discord?.guildId, APP_URL, lg.slug);
     for (const m of msgs) {
-      const err = await postToChannel(token, st.transactionsId, m);
+      const err = await boundedPost(token, st.transactionsId, m);
       if (err) { log(`- Discord #trade-transactions: ${err}`); return; }
     }
     if (msgs.length) log(`- Posted ${msgs.length} trade${msgs.length === 1 ? "" : "s"} to #trade-transactions.`);
@@ -160,7 +159,7 @@ async function postTradeBlock(lg: League, prev: LeagueData | null, data: LeagueD
     const { on, off } = maddenBlockChanges(prev, data, lg.settings?.tradeBlock);
     const msgs = maddenBlockPosts(data, lg.slug, on, off);
     for (const m of msgs) {
-      const err = await postToChannel(token, st.blockId, m);
+      const err = await boundedPost(token, st.blockId, m);
       if (err) { log(`- Discord #trade-block: ${err}`); return; }
     }
     if (msgs.length) log(`- #trade-block: ${on.length} on, ${off.length} off Madden's block (field ${data.blockKey}).`);
@@ -169,47 +168,15 @@ async function postTradeBlock(lg: League, prev: LeagueData | null, data: LeagueD
   }
 }
 
-/** Transactions category (/transactionchannels): what this sync newly recorded, one bot-only channel per kind. Never fails the sync. */
-async function postTransactionChannels(lg: League, prev: LeagueData | null, data: LeagueData, log: (s: string) => void) {
-  const st = lg.settings?.txChannels;
+/** Transactions category (backlog.ts), if it was set up. Never fails the sync. */
+async function postTxChannels(lg: League, prev: LeagueData | null, data: LeagueData, log: (s: string) => void) {
   const token = process.env.DISCORD_BOT_TOKEN;
-  if (!st?.channels || !token) return;
-  try {
-    await loadDevEmojis();
-    const opts = { appUrl: APP_URL, slug: lg.slug, leagueName: lg.name, trade: lg.settings?.tradeChannels || null, guildId: lg.settings?.discord?.guildId, tradePicks: lg.settings?.tradePicks };
-    const byKey = transactionPosts(prev, data, opts);
-    // New channels (or "Repost history"): everything the site already saved goes first, oldest first.
-    let backlog: ReturnType<typeof backlogPosts> = {};
-    const only = st.historyPostedAt ? st.historyFor || [] : null; // null: the whole history, every channel
-    if (!st.historyPostedAt || only?.length) {
-      const buf = await download(`${lg.slug}/history.json.gz`);
-      let hist: LeagueHistory | null = null;
-      try { hist = buf ? JSON.parse(gunzipSync(buf).toString("utf8")) : null; } catch { hist = null; }
-      backlog = backlogPosts(hist, prev, data, opts);
-      if (only) backlog = Object.fromEntries(Object.entries(backlog).filter(([k]) => only.includes(k as TxKey)));
-    }
-    const done: string[] = [];
-    for (const c of TX_CHANNELS) {
-      const msgs = [...(backlog[c.key] || []), ...(byKey[c.key] || [])], channel = st.channels[c.key];
-      if (!msgs?.length || !channel) continue;
-      let err: string | null = null;
-      for (const m of msgs) if ((err = await postToChannel(token, channel, m))) break;
-      if (err) log(`- Discord #${c.name}: ${err}`);
-      else done.push(`#${c.name} ${msgs.length}`);
-    }
-    if (done.length) log(`- Transactions channels: ${done.join(", ")}.`);
-    if (!st.historyPostedAt) {
-      // Marked even if a channel failed, so a later sync never posts the whole history twice
-      // (an admin can run /transactionchannels action: Repost history after fixing permissions).
-      await updateSettings(db, lg.id, (s) => { const t = s.txChannels as TxChannelsState | undefined; if (!t) return null; t.historyPostedAt = new Date().toISOString(); return s; });
-      log(`- Transactions channels: saved history posted (${Object.values(backlog).reduce((n, m) => n + (m?.length || 0), 0)} messages).`);
-    } else if (only?.length) {
-      await updateSettings(db, lg.id, (s) => { const t = s.txChannels as TxChannelsState | undefined; if (!t) return null; delete t.historyFor; return s; });
-      log(`- Transactions channels: saved history posted in ${only.join(", ")} (${Object.values(backlog).reduce((n, m) => n + (m?.length || 0), 0)} messages).`);
-    }
-  } catch (e) {
-    log(`- Discord Transactions channels failed: ${(e as Error).message}`);
-  }
+  if (!token) return;
+  await postTransactionChannels(lg, prev, data, log, {
+    storage, appUrl: APP_URL,
+    post: (channel, msg) => boundedPost(token, channel, msg),
+    update: (mutate) => updateSettings(db, lg.id, mutate),
+  });
 }
 
 /** Automatic audit posts (autoAudit.ts): what the audits newly find, in the Audits channels, for a league whose
@@ -278,12 +245,14 @@ async function refreshGameChannels(lg: League, log: (s: string) => void) {
   }
 }
 
-async function syncLeague(lg: League): Promise<string> {
+type Result = "synced" | "unchanged" | "failed";
+
+async function syncLeague(lg: League): Promise<Result> {
   const report: string[] = [];
   const log = (s: string) => { console.log(`[${lg.slug}] ${s}`); report.push(s); };
   const { data: run } = await db.from("sync_runs").insert({ league_id: lg.id }).select("id").single();
 
-  const finish = async (result: "synced" | "unchanged" | "failed", syncKey?: string) => {
+  const finish = async (result: Result, syncKey?: string): Promise<Result> => {
     const now = new Date().toISOString();
     await db.from("sync_runs").update({ finished_at: now, result, sync_key: syncKey, report: report.join("\n") }).eq("id", run?.id);
     const patch: Record<string, unknown> = { last_sync_status: result === "unchanged" ? "synced" : result };
@@ -292,6 +261,10 @@ async function syncLeague(lg: League): Promise<string> {
     return result;
   };
 
+  return recordingCrashes(() => pullLeague(lg, log, finish), () => finish("failed"), log);
+}
+
+async function pullLeague(lg: League, log: (s: string) => void, finish: (result: Result, syncKey?: string) => Promise<Result>): Promise<Result> {
   log(`# ${lg.name} — ${new Date().toISOString()} (mode: ${MODE})`);
   // Whose EA account pulls the league: the member who pressed Sync (their own connection) first, then the
   // league's main one. A member who isn't in the EA league, or whose login Madden refuses, just falls through.
@@ -405,8 +378,7 @@ async function syncLeague(lg: League): Promise<string> {
 
   const { key: syncKey, label } = leagueKey(hub);
   log(`- League: ${label}.`);
-  const staleHours = lg.last_synced_at ? (Date.now() - Date.parse(lg.last_synced_at)) / 3.6e6 : Infinity;
-  if (MODE === "auto" && lg.last_sync_key === syncKey && staleHours < STALE_HOURS) {
+  if (MODE === "auto" && nothingNew(lg, syncKey)) {
     log("- No change since the last sync.");
     await refreshGameChannels(lg, log); // box scores still owed from an earlier sync (a manual /sync should always post them)
     return finish("unchanged", syncKey);
@@ -420,23 +392,27 @@ async function syncLeague(lg: League): Promise<string> {
   }
 
   const bundle = gzipSync(Buffer.from(JSON.stringify(files)));
-  await ensureRawBucket();
-  const up = await db.storage.from(RAW_BUCKET).upload(`${lg.slug}/raw.json.gz`, bundle, { contentType: "application/gzip", upsert: true });
-  if (up.error) { log(`- **Couldn't save the pull:** ${up.error.message}`); return finish("failed"); }
-  await dropPublicRaw(lg.slug, log);
-  const meta = files["meta.json"] as { seasonInfo: unknown; currentWeekTitle: string; pulledAt: string };
-  await db.storage.from(RAW_BUCKET).upload(
-    `${lg.slug}/status.json`,
-    Buffer.from(JSON.stringify({ key: syncKey, label, pulledAt: meta.pulledAt, seasonInfo: meta.seasonInfo, files: Object.keys(files).length })),
-    { contentType: "application/json", upsert: true },
-  );
-  log(`- Saved ${Object.keys(files).length} files (${(bundle.length / 1024).toFixed(0)} KB compressed).`);
-  const built = await buildAndSave(lg.slug, files, log, approvedTradePlayers(lg.settings?.tradeChannels), lg.id);
+  // The raw pull is kept only once it has passed the checks (buildAndSave).
+  const saveRaw = async () => {
+    await ensureRawBucket();
+    const up = await db.storage.from(RAW_BUCKET).upload(`${lg.slug}/raw.json.gz`, bundle, { contentType: "application/gzip", upsert: true });
+    if (up.error) { log(`- **Couldn't save the pull:** ${up.error.message}`); return false; }
+    await dropPublicRaw(lg.slug, log);
+    const meta = files["meta.json"] as { seasonInfo: unknown; currentWeekTitle: string; pulledAt: string };
+    await db.storage.from(RAW_BUCKET).upload(
+      `${lg.slug}/status.json`,
+      Buffer.from(JSON.stringify({ key: syncKey, label, pulledAt: meta.pulledAt, seasonInfo: meta.seasonInfo, files: Object.keys(files).length })),
+      { contentType: "application/json", upsert: true },
+    );
+    log(`- Saved ${Object.keys(files).length} files (${(bundle.length / 1024).toFixed(0)} KB compressed).`);
+    return true;
+  };
+  const built = await buildLeague(lg, files, log, approvedTradePlayers(lg.settings?.tradeChannels), saveRaw);
   if (built) await postDiscordUpdates(lg, built.prev, built.data, log);
   if (built) await recordTradePicks(lg, built.prev, built.data, log);
   if (built) await postTradeTransactions(lg, built.prev, built.data, log);
   if (built) await postTradeBlock(lg, built.prev, built.data, log);
-  if (built) await postTransactionChannels(lg, built.fixed.prev, built.fixed.data, log); // corrected ability tiers, like the site shows
+  if (built) await postTxChannels(lg, built.fixed.prev, built.fixed.data, log); // corrected ability tiers, like the site shows
   if (built) await refreshMarketChannels(lg, log);
   if (built) await refreshActivity(lg, log);
   if (built) await refreshGameChannels(lg, log);
@@ -444,11 +420,8 @@ async function syncLeague(lg: League): Promise<string> {
   return finish(built ? "synced" : "failed", built ? syncKey : undefined);
 }
 
-async function download(path: string, bucket = "league-data"): Promise<Buffer | null> {
-  const { data, error } = await db.storage.from(bucket).download(path);
-  if (error || !data) return null;
-  return Buffer.from(await data.arrayBuffer());
-}
+/** A file's bytes, or null when there's no such file. Throws when it can't be read (files.ts). */
+const download = (path: string, bucket = "league-data") => readFile(storage, bucket, path);
 
 // ---------- the raw EA pull lives in a private bucket (Fable review, 2026-11-16) ----------
 // It used to sit next to the public data file (league-data/<slug>/raw.json.gz), where anyone who knew
@@ -493,94 +466,11 @@ async function moveRawToPrivate(slug: string, log: (s: string) => void) {
   }
 }
 
-async function buildAndSave(slug: string, files: Record<string, unknown>, log: (s: string) => void, approved?: Set<number>, leagueId?: string): Promise<{ prev: LeagueData | null; data: LeagueData; fixed: { prev: LeagueData | null; data: LeagueData }; history: LeagueHistory | null } | null> {
-  try {
-    const prevBuf = await download(`${slug}/data.json.gz`);
-    let prev: LeagueData | null = null;
-    try { prev = prevBuf ? JSON.parse(gunzipSync(prevBuf).toString("utf8")) : null; } catch { prev = null; }
-    const fresh = buildLeagueData(files);
-    // EA can renumber every team id (NCL, 2027 offseason). Move the last sync onto the new ids first, or every
-    // player looks traded and old games/posts can't find their teams.
-    const renum = teamIdMap(prev, fresh);
-    if (prev && renum.size) { prev = remapLeagueTeams(prev, renum); log(`- EA renumbered ${renum.size} team ids; the last sync's data was moved onto the new ids.`); }
-    const data = mergeHistory(prev, fresh);
-    // Who had a user in each game just played, for the stat limits against the CPU. Never costs the sync.
-    try { recordGameUsers(prev, data); } catch (e) { log(`- Couldn't record who had a user in the games just played: ${(e as Error).message}`); }
-    await resolvePortraits(prev, data, log);
-    const gz = gzipSync(Buffer.from(JSON.stringify(data)));
-    keepCopy(`${slug}.json.gz`, gz);
-    const up = await db.storage.from("league-data").upload(`${slug}/data.json.gz`, gz, { contentType: "application/gzip", upsert: true, cacheControl: "60" });
-    if (up.error) { log(`- **Couldn't save the league data:** ${up.error.message}`); return null; }
-    log(`- Built league data: ${data.teams.length} teams, ${data.players.length} players, ${data.games.length} games, ${data.lines.length} stat lines (${(gz.length / 1024).toFixed(0)} KB).${data.season.capYear ? ` Contracts are on ${data.season.capYear}.` : ""}`);
-    {
-      const rk = data.players.filter((p) => !p.gone && p.yearsPro === 0);
-      const cls = [...new Set(rk.map((p) => `${p.draft.year} (EA ${p.draft.ea ?? "?"})`))].slice(0, 4).join(", ");
-      log(`- Draft classes: season ${JSON.stringify(data.season.year)}, ${rk.length} at 0 years pro → ${cls || "none"}.`);
-    }
-    const history = await updateHistory(slug, prev, data, log, approved);
-    // The saved file keeps EA's ability tiers (the site corrects them on read, load.ts). Ability changes are judged on the
-    // corrected tiers the Abilities tab shows, so they're compared on copies of the last two builds: nothing above is touched.
-    // A throw here must not cost the sync its posts (buildAndSave returning null skips them all): fall back to EA's tiers.
-    let fixed: { prev: LeagueData | null; data: LeagueData } = { prev, data };
-    if (prev && prev.pulledAt !== data.pulledAt) {
-      try { fixed = { prev: withCorrectedAbilityTiers(prev), data: withCorrectedAbilityTiers(data) }; }
-      catch (e) { log(`- Ability tier correction failed, comparing EA's tiers: ${(e as Error).message}`); }
-    }
-    if (leagueId) await recordPlayerChanges(leagueId, fixed.prev, fixed.data, log);
-    await updateSeasons(slug, data, log);
-    return { prev, data, fixed, history };
-  } catch (e) {
-    log(`- **Couldn't build the league data:** ${(e as Error).message}`);
-    return null;
-  }
-}
-
-/** Copies of what was published, for the run's artifact (checking builds without storage access). */
-function keepCopy(name: string, buf: Buffer) {
-  try { fs.mkdirSync("out", { recursive: true }); fs.writeFileSync(`out/${name}`, buf); } catch { /* best effort */ }
-}
-
-/**
- * Keeps every season: scores in league-data/<slug>/seasons.json.gz and player stats in
- * stats-<year>.json.gz (EA only returns this season's). Also applies a league's one-time seeds
- * (scripts/season-seeds/<slug>-<year>.json.gz: seasons played before CFM Manager kept them).
- */
-async function updateSeasons(slug: string, data: LeagueData, log: (s: string) => void) {
-  const readGz = async <T,>(file: string): Promise<T | null> => {
-    const buf = await download(`${slug}/${file}`);
-    try { return buf ? (JSON.parse(gunzipSync(buf).toString("utf8")) as T) : null; } catch { return null; }
-  };
-  const save = async (file: string, value: unknown) => {
-    const gz = gzipSync(Buffer.from(JSON.stringify(value)));
-    const up = await db.storage.from("league-data").upload(`${slug}/${file}`, gz, { contentType: "application/gzip", upsert: true, cacheControl: "60" });
-    if (up.error) throw new Error(`${file}: ${up.error.message}`);
-  };
-  try {
-    let arc = await readGz<SeasonArchive>("seasons.json.gz");
-    arc = arc ?? { version: 1, seasons: {} };
-    // One-time seeds for seasons played before this kept them.
-    const seedDir = "scripts/season-seeds";
-    const seeds = fs.existsSync(seedDir) ? fs.readdirSync(seedDir).filter((f) => f.startsWith(`${slug}-`) && f.endsWith(".json.gz")) : [];
-    for (const f of seeds) {
-      const year = Number(f.slice(slug.length + 1, -".json.gz".length));
-      if (!year || year === data.season.year || arc.seeded?.includes(year)) continue;
-      const seed = JSON.parse(gunzipSync(fs.readFileSync(`${seedDir}/${f}`)).toString("utf8")) as SeasonSeed;
-      const { season, stats, matched, total } = seedSeason(seed, data, data.pulledAt);
-      // The seed is the whole season, checked against the old site: it goes on top of what was saved.
-      arc.seasons[String(year)] = mergeArchived(arc.seasons[String(year)], season);
-      await save(`stats-${year}.json.gz`, mergeStatsFiles(stats, await readGz<SeasonStats>(`stats-${year}.json.gz`)));
-      arc.seeded = [...(arc.seeded ?? []), year];
-      log(`- Past season ${year} loaded from ${f}: ${season.games.length} games, ${stats.lines.length} player lines; ${matched} of ${total} players matched to this league's rosters.`);
-    }
-    arc = archiveSeason(arc, data);
-    await save("seasons.json.gz", arc);
-    if (data.lines.length) {
-      const file = `stats-${data.season.year}.json.gz`;
-      await save(file, mergeSeasonStats(await readGz<SeasonStats>(file), data));
-    }
-  } catch (e) {
-    log(`- Past seasons update failed: ${(e as Error).message}`);
-  }
+/** Builds and saves the league's files (save.ts), then the players' rating changes. Null: nothing was saved. */
+async function buildLeague(lg: League, files: Record<string, unknown>, log: (s: string) => void, approved?: Set<number>, beforeSave?: () => Promise<boolean>): Promise<Built | null> {
+  const built = await buildAndSave(lg.slug, files, { storage, log, approved, beforeSave });
+  if (built) await recordPlayerChanges(lg.id, built.fixed.prev, built.fixed.data, log);
+  return built;
 }
 
 let playerChangesWarned = false;
@@ -612,56 +502,11 @@ async function recordPlayerChanges(leagueId: string, prev: LeagueData | null, da
   }
 }
 
-/** Appends this sync's moves to league-data/<slug>/history.json.gz (the Transactions tab). Returns the log with
- *  them, or null if it couldn't be updated. Never fails the sync. */
-async function updateHistory(slug: string, prev: LeagueData | null, data: LeagueData, log: (s: string) => void, approved?: Set<number>): Promise<LeagueHistory | null> {
-  try {
-    const buf = await download(`${slug}/history.json.gz`);
-    let hist: LeagueHistory | null = null;
-    try { hist = buf ? JSON.parse(gunzipSync(buf).toString("utf8")) : null; } catch { hist = null; }
-    if (!hist) {
-      // A league with an imported log (NCL: the old NCL site's) starts from it.
-      const seedFile = `scripts/history/seed-${slug}.json`;
-      if (fs.existsSync(seedFile)) {
-        hist = seedHistory(JSON.parse(fs.readFileSync(seedFile, "utf8")), data);
-        log(`- Transaction log started from ${seedFile}: ${hist.events.length} moves, ${hist.events.filter((e) => !e.p && e.kind !== "trade").length} players not matched.`);
-      } else hist = { version: 1, trackedSince: new Date().toISOString(), events: [] };
-    }
-    const healed = healRenumberedLog(hist, data);
-    if (healed.dropped) { hist = healed.hist; log(`- Transaction log: dropped ${healed.dropped} fake trades from a team-id renumbering and moved ${healed.fixed} older moves onto the new team ids.`); }
-    const events = diffLeague(prev, data, data.pulledAt || new Date().toISOString(), { approved });
-    hist = appendEvents(hist, events);
-    // name changes, for the rule audits: a failure here mustn't cost the sync its transaction log
-    try {
-      const renames = diffNames(prev, data, data.pulledAt || new Date().toISOString());
-      if (renames.length) {
-        hist = { ...hist, renames: [...(hist.renames || []), ...renames] };
-        log(`- Name changes: ${renames.length}.`);
-      }
-    } catch (e) {
-      log(`- Name changes not recorded: ${(e as Error).message}`);
-    }
-    if (events.length) {
-      const n: Record<string, number> = {};
-      for (const e of events) n[e.kind] = (n[e.kind] || 0) + 1;
-      log(`- Transactions: ${Object.entries(n).map(([k, v]) => `${v} ${k}`).join(", ")}.`);
-    }
-    const gz = gzipSync(Buffer.from(JSON.stringify(hist)));
-    keepCopy(`${slug}.history.json.gz`, gz);
-    const up = await db.storage.from("league-data").upload(`${slug}/history.json.gz`, gz, { contentType: "application/gzip", upsert: true, cacheControl: "60" });
-    if (up.error) log(`- Couldn't save the transaction log: ${up.error.message}`);
-    return hist;
-  } catch (e) {
-    log(`- Transaction log update failed: ${(e as Error).message}`);
-    return null;
-  }
-}
-
 async function rebuildLeague(lg: League): Promise<string> {
   const log = (s: string) => console.log(`[${lg.slug}] ${s}`);
   const raw = await download(`${lg.slug}/raw.json.gz`, RAW_BUCKET);
   if (!raw) { log("- No saved pull yet."); return "skipped"; }
-  const ok = await buildAndSave(lg.slug, JSON.parse(gunzipSync(raw).toString("utf8")), log, undefined, lg.id);
+  const ok = await buildLeague(lg, JSON.parse(gunzipSync(raw).toString("utf8")), log);
   return ok ? "rebuilt" : "failed";
 }
 
@@ -732,22 +577,18 @@ async function handleOrphan(lg: League): Promise<string | null> {
 }
 
 (async () => {
-  let q = db.from("leagues").select("id, slug, name, ea_league_id, console, ea_connection_id, last_sync_key, last_synced_at, settings").order("created_at");
+  let q = db.from("leagues").select("id, slug, name, ea_league_id, console, ea_connection_id, last_sync_key, last_synced_at, last_sync_status, settings").order("created_at");
   if (ONLY) q = q.eq("slug", ONLY);
   const { data: leagues, error } = await q;
   if (error) { console.error(error.message); process.exit(1); }
   if (!leagues?.length) { console.log(ONLY ? `No league "${ONLY}".` : "No leagues yet."); return; }
 
-  const results: string[] = [];
-  for (const lg of leagues as League[]) {
-    try {
-      const orphan = await handleOrphan(lg);
-      await moveRawToPrivate(lg.slug, (s) => console.log(`[${lg.slug}] ${s}`)); // also for orphaned leagues: nothing raw stays public
-      if (orphan) { console.log(`[${lg.slug}] ${orphan}`); results.push(`${lg.slug}: ${orphan}`); continue; }
-      results.push(`${lg.slug}: ${MODE === "rebuild" ? await rebuildLeague(lg) : await syncLeague(lg)}`);
-    }
-    // never the error itself: a crash while pulling can carry EA's reply, and this log is public
-    catch (e) { results.push(`${lg.slug}: crashed (${logError(e)})`); console.error(`[${lg.slug}] ${logError(e)}\n${stackFrames(e)}`); }
-  }
+  const { results, failed } = await eachLeague(leagues as League[], async (lg) => {
+    const orphan = await handleOrphan(lg);
+    await moveRawToPrivate(lg.slug, (s) => console.log(`[${lg.slug}] ${s}`)); // also for orphaned leagues: nothing raw stays public
+    if (orphan) { console.log(`[${lg.slug}] ${orphan}`); return orphan; }
+    return MODE === "rebuild" ? rebuildLeague(lg) : syncLeague(lg);
+  });
+  if (failed) process.exitCode = 1; // the workflow goes red; every league still ran
   console.log("\nSummary\n" + results.join("\n"));
 })();

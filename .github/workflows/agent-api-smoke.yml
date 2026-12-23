@@ -1,7 +1,7 @@
 name: Agent API check
 
 # Runs every agent-API tool (src/lib/agent) on the newest saved sync files and prints the answers.
-# Only uses this repo's own token: no league secrets.
+# The files are the public ones in storage; the only secret used is the project's web address.
 
 on:
   workflow_dispatch:
@@ -18,7 +18,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   check:
@@ -33,15 +32,13 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Download saved league data
         env:
-          GH_TOKEN: ${{ github.token }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SLUG: ${{ inputs.league || 'ncl' }}
         run: |
-          mkdir -p /tmp/arts
-          gh api "repos/${{ github.repository }}/actions/artifacts?per_page=100&name=league-data" \
-            -q '.artifacts[] | select(.expired == false) | .id' | head -30 > /tmp/ids.txt
-          while read -r id; do
-            gh api "repos/${{ github.repository }}/actions/artifacts/$id/zip" > "/tmp/$id.zip" || continue
-            mkdir -p "/tmp/arts/$id" && unzip -q -o "/tmp/$id.zip" -d "/tmp/arts/$id" || true
-          done < /tmp/ids.txt
+          mkdir -p /tmp/arts/storage
+          base="$SUPABASE_URL/storage/v1/object/public/league-data/$SLUG"
+          curl -fsS -o "/tmp/arts/storage/$SLUG.json.gz" "$base/data.json.gz"
+          curl -fsS -o "/tmp/arts/storage/$SLUG.history.json.gz" "$base/history.json.gz" || true
       - name: Run the tools
         env:
           FULL: ${{ inputs.full || 'week_digest' }}

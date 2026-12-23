@@ -45,11 +45,3 @@ jobs:
           MODE: ${{ inputs.mode || 'auto' }}
           CONNECTIONS: ${{ inputs.connections }}
         run: npx tsx worker/sync-all.ts
-      - name: Keep the built files for 3 days
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: league-data
-          path: out/
-          retention-days: 3
-          if-no-files-found: ignore

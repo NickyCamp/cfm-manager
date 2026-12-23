@@ -1,5 +1,5 @@
 // Runs every agent-API tool on a league's newest saved sync files and prints what an agent would get.
-//   npx tsx scripts/agent-api/smoke.ts <slug> <dir with unzipped league-data artifacts>
+//   npx tsx scripts/agent-api/smoke.ts <slug> <dir of folders holding <slug>.json.gz and <slug>.history.json.gz>
 import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -19,7 +19,7 @@ const newest = (file: string, key: (x: { pulledAt?: string; events?: { at: strin
 const local = "/tmp/agent-local";
 fs.mkdirSync(local, { recursive: true });
 const data = newest(`${slug}.json.gz`, (x) => x.pulledAt || "");
-if (!data) throw new Error("no data file in the artifacts");
+if (!data) throw new Error("no data file in that folder");
 fs.writeFileSync(`${local}/${slug}.json`, data);
 const hist = newest(`${slug}.history.json.gz`, (x) => String(x.events?.length ?? 0).padStart(8, "0"));
 if (hist) fs.writeFileSync(`${local}/${slug}.history.json`, hist);

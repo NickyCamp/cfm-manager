@@ -17,6 +17,9 @@ const STATS: [string, string][] = [
 ];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** The longest one league's pull may take. The job has 120 minutes for every league, so a league EA keeps failing
+ *  must give up and let the others run. */
+export const LEAGUE_BUDGET_MS = 20 * 60_000;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Hub = any;
@@ -39,27 +42,35 @@ export async function getHub(tok: EaToken, s: BlazeSession, leagueId: number): P
   return leagueHub(tok, s, leagueId);
 }
 
+/** Stops at the first call that fails for good (or when the league's time is up): the pull would be thrown away anyway. */
 export async function fullPull(
-  tokIn: EaToken, s: BlazeSession, leagueId: number, hub: Hub, log: (s: string) => void,
+  tokIn: EaToken, s: BlazeSession, leagueId: number, hub: Hub, log: (s: string) => void, budgetMs = LEAGUE_BUDGET_MS,
 ): Promise<{ files: Record<string, unknown>; fails: string[]; token: EaToken }> {
   let tok = tokIn;
   const files: Record<string, unknown> = { "league-hub.json": hub };
   const fails: string[] = [];
+  const deadline = Date.now() + budgetMs;
+  const failed = () => ({ files, fails, token: tok });
+  /** One export into files[file]. False: it failed, and why is in `fails`. */
+  const get = async (what: string, file: string, type: string, body: Record<string, unknown>, tries?: number) => {
+    if (Date.now() >= deadline) { fails.push(`${what}: this league's ${budgetMs / 60_000} minutes were up`); return false; }
+    const r = await exportCall(tok, s, type, body, tries, { deadline });
+    if (r.ok) files[file] = r.data; else fails.push(`${what}: ${r.error}`);
+    return r.ok;
+  };
 
   for (const [name, type] of [["teams", "CareerMode_GetLeagueTeamsExport"], ["standings", "CareerMode_GetStandingsExport"]]) {
-    const r = await exportCall(tok, s, type, { leagueId });
-    if (r.ok) files[`${name}.json`] = r.data; else fails.push(`${name}: ${r.error}`);
+    if (!await get(name, `${name}.json`, type, { leagueId })) return failed();
   }
 
   const teams = hub.teamIdInfoList || [];
   for (let idx = 0; idx < teams.length; idx++) {
     tok = await refreshToken(tok);
-    const r = await exportCall(tok, s, "CareerMode_GetTeamRostersExport", { leagueId, listIndex: idx, returnFreeAgents: false, teamId: teams[idx].teamId }, 8);
-    if (r.ok) files[`rosters/${teams[idx].teamId}.json`] = r.data; else fails.push(`roster ${teams[idx].teamId}: ${r.error}`);
+    if (!await get(`roster ${teams[idx].teamId}`, `rosters/${teams[idx].teamId}.json`, "CareerMode_GetTeamRostersExport",
+      { leagueId, listIndex: idx, returnFreeAgents: false, teamId: teams[idx].teamId }, 8)) return failed();
     await sleep(400);
   }
-  const fa = await exportCall(tok, s, "CareerMode_GetTeamRostersExport", { leagueId, listIndex: -1, returnFreeAgents: true, teamId: 0 }, 8);
-  if (fa.ok) files["rosters/freeagents.json"] = fa.data; else fails.push(`free agents: ${fa.error}`);
+  if (!await get("free agents", "rosters/freeagents.json", "CareerMode_GetTeamRostersExport", { leagueId, listIndex: -1, returnFreeAgents: true, teamId: 0 }, 8)) return failed();
 
   let weekCalls = 0;
   for (const w of hub.availableWeekInfoList || []) {
@@ -67,13 +78,11 @@ export async function fullPull(
     const body = { leagueId, stageIndex: w.stageIndex, weekIndex: w.weekIndex };
     const tag = `s${w.stageIndex}w${w.weekIndex}`;
     tok = await refreshToken(tok);
-    const sch = await exportCall(tok, s, "CareerMode_GetWeeklySchedulesExport", body);
-    if (sch.ok) files[`weeks/${tag}/schedule.json`] = sch.data; else fails.push(`${w.weekTitle} schedule: ${sch.error}`);
+    if (!await get(`${w.weekTitle} schedule`, `weeks/${tag}/schedule.json`, "CareerMode_GetWeeklySchedulesExport", body)) return failed();
     weekCalls++;
     if (!w.gamesPlayedCount) continue;
     for (const [name, type] of STATS) {
-      const r = await exportCall(tok, s, type, body);
-      if (r.ok) files[`weeks/${tag}/${name}.json`] = r.data; else fails.push(`${w.weekTitle} ${name}: ${r.error}`);
+      if (!await get(`${w.weekTitle} ${name}`, `weeks/${tag}/${name}.json`, type, body)) return failed();
       weekCalls++;
       await sleep(200);
     }
