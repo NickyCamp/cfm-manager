@@ -543,8 +543,13 @@ async function watched(messages: unknown[], rows = [line(500)], fail?: (op: Op) 
   return { w, update };
 }
 
-test("a reply that mentions someone else, or nobody and the wrong amount, doesn't mark a waiting card", async () => {
-  for (const text of [`Added 500 to <@${OTHER}>'s balance`, `<@${DISCORD}> and <@!${OTHER}>: added 500`, "Added 5,000 Tickets", "Added 50 Tickets", "Something went wrong"]) {
+test("a reply that mentions someone else, or has numbers but not this amount, doesn't mark a waiting card", async () => {
+  for (const text of [
+    `Added 500 to <@${OTHER}>'s balance`, `<@${DISCORD}> and <@!${OTHER}>: added 500`, // another member, whatever the amount
+    `Added 5,000 to <@${DISCORD}>'s balance`, `<@${DISCORD}> you have 20 Tickets`, `Added 50 to ${DISCORD}`, // this member, wrong amount
+    "Added 5,000 Tickets", "Added 50 Tickets", // nobody, wrong amount
+    "Something went wrong", `<@${ADMIN}>, something went wrong`, // no numbers, and the member isn't named
+  ]) {
     const { w, update } = await watched([reply(text)]);
     assert.equal(w.rows[0].applied_at, null, text);
     assert.equal(w.rows[0].applied_by, null, text); // released when the wait ran out
@@ -552,8 +557,12 @@ test("a reply that mentions someone else, or nobody and the wrong amount, doesn'
   }
 });
 
-test("a reply that mentions this member, or nobody and the exact amount, marks it", async () => {
-  for (const text of [`✅ Added <:ticket:500500500500500500>500 to <@${DISCORD}>'s cash balance`, `Added to <@!${DISCORD}>.`, "Added **500** Tickets", "Added 500 to the balance"]) {
+test("a reply with this exact amount, or naming this member with no numbers at all, marks it", async () => {
+  for (const text of [
+    `✅ Added <:ticket:500500500500500500>500 to <@${DISCORD}>'s cash balance`, `<@${ADMIN}> added 500 to <@${DISCORD}>`, `Added 500 to ${DISCORD}`,
+    `Added <:coin:123456789012345678> to <@!${DISCORD}> <#123456789012345678>.`, `Added to ${DISCORD}.`, // no numbers
+    "Added **500** Tickets", "Added 500 to the balance",
+  ]) {
     const { w } = await watched([reply(text)]);
     assert.ok(w.rows[0].applied_at, text);
     assert.match(String(w.rows[0].applied_by), /msg 1000/);

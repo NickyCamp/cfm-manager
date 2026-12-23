@@ -485,14 +485,19 @@ const snowflakeAt = (ms: number) => ((BigInt(ms) - DISCORD_EPOCH) << BigInt(22))
 type Msg = { id: string; author?: { id: string; bot?: boolean }; content?: string; embeds?: { title?: string; description?: string; fields?: { value: string }[] }[];
   interaction?: { name?: string; user?: { id: string } }; interaction_metadata?: { name?: string; user?: { id: string } } };
 
-/** Is a reply's text about this member's payment? One that mentions someone else never is, one that mentions them is,
- *  and one that mentions nobody has to name exactly this many Tickets (5,000 isn't 500, and ids aren't amounts). */
-function replyMatches(text: string, discordId: string | null, amount: number): boolean {
+/** Is a reply's text about this member's payment? One that mentions anyone else never is (the admin who ran the command
+ *  doesn't count: UnbelievaBoat may name them). If it has any numbers, one must be exactly this many Tickets (5,000
+ *  isn't 500; ids and emoji aren't amounts), and with none it has to name the member. */
+function replyMatches(text: string, discordId: string | null, adminId: string, amount: number): boolean {
   const mentioned = [...text.matchAll(/<@!?(\d+)>/g)].map((m) => m[1]);
-  if (mentioned.some((id) => id !== discordId)) return false;
-  if (mentioned.length || (discordId && new RegExp(`(?<!\\d)${discordId}(?!\\d)`).test(text))) return true;
-  const words = text.replace(/<(?:a?:\w+:|@&|#)\d+>/g, " ");
-  return (words.match(/\d+(?:[.,]\d+)*/g) || []).some((n) => Number(n.replace(/,/g, "")) === amount);
+  if (mentioned.some((id) => id !== discordId && id !== adminId)) return false;
+  const rawId = (id: string) => new RegExp(`(?<!\\d)${id}(?!\\d)`, "g");
+  let words = text.replace(/<(?:a?:\w+:|@[!&]?|#)\d+>/g, " ");
+  const namedById = Boolean(discordId && rawId(discordId).test(words));
+  for (const id of [discordId, adminId]) if (id) words = words.replace(rawId(id), " ");
+  const numbers = words.match(/\d+(?:[.,]\d+)*/g);
+  if (numbers) return numbers.some((n) => Number(n.replace(/,/g, "")) === amount);
+  return namedById || Boolean(discordId && mentioned.includes(discordId));
 }
 
 /** After Pay: watch the payouts channel for UnbelievaBoat's reply to the admin's /add-money (or /remove-money),
@@ -534,7 +539,7 @@ export async function watchForRun(w: RunWatch, embeds: Embed[], by: string, deps
       const cmd = m.interaction?.name || m.interaction_metadata?.name || "";
       if (!m.author?.bot || meta?.user?.id !== w.adminId || !cmd.split(" ")[0].endsWith(name)) continue;
       const text = [m.content, ...(m.embeds || []).flatMap((x) => [x.title, x.description, ...(x.fields || []).map((f) => f.value)])].filter(Boolean).join(" ");
-      if (text && !replyMatches(text, w.discordId, amt)) continue; // readable, but about someone or something else
+      if (text && !replyMatches(text, w.discordId, w.adminId, amt)) continue; // readable, but about someone or something else
       const { data: used, error: ue } = await db.from("market_ledger").select("id").eq("league_id", w.leagueId).like("applied_by", `%msg ${m.id}%`).limit(1);
       if (ue) console.error("payout watch used reply", ue.message);
       if (ue || used?.length) continue; // can't tell, or that reply already paid another card
