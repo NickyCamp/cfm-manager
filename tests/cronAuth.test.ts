@@ -27,7 +27,8 @@ test("no secret set: refused with 500 and logged, even for Vercel's user agent",
 test("a wrong or missing Bearer token is refused", async () => {
   process.env.CRON_SECRET = "right";
   for (const [name, get] of Object.entries(routes)) {
-    for (const headers of [{ "user-agent": "vercel-cron/1.0" }, { authorization: "Bearer wrong" }, { authorization: "right" }]) {
+    const others: Record<string, string>[] = [{ "user-agent": "vercel-cron/1.0" }, { authorization: "Bearer wrong" }, { authorization: "right" }];
+    for (const headers of others) {
       assert.equal((await get(req(headers))).status, 401, `${name} ${JSON.stringify(headers)}`);
     }
   }

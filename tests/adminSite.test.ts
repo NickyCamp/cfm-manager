@@ -12,7 +12,7 @@ import { discordWorld, json } from "./fixtures/discordWorld";
 import { logged } from "./fakeLeagues";
 import { standInSupabaseUser } from "../src/lib/supabase/server";
 import { getLeagueData, getLeagueHistory } from "../src/lib/league/load";
-import { tradeKey, type HistoryEvent } from "../src/lib/league/history";
+import { tradeKey, type TxEvent } from "../src/lib/league/history";
 import { LOCK_UNREAD } from "../src/lib/discord/lock";
 import { actionStatus } from "../src/lib/discord/actionText";
 import { loadQueueLists, resetQueueReady } from "../src/lib/store/queueDb";
@@ -70,7 +70,7 @@ test("admin: a market guide that couldn't be refreshed is logged, and the save s
 });
 
 test("trade picks: a Discord note that didn't post is logged", async (t) => {
-  const trade = { kind: "trade", wk: { year: 2027, stage: 1, week: 0, title: "Week 1" }, from: 1, to: 2, name: "Pat Player1", pos: "WR" } as unknown as HistoryEvent;
+  const trade = { kind: "trade", wk: { year: 2027, stage: 1, week: 0, title: "Week 1" }, from: 1, to: 2, name: "Pat Player1", pos: "WR" } as unknown as TxEvent;
   const w = discordWorld({ settings: { txChannels: { channels: { trades: "trades" } } } });
   fs.writeFileSync(path.join(process.env.LOCAL_LEAGUE_DATA!, `${w.slug}.history.json`), JSON.stringify({ events: [trade] }));
   await commissioner(t, w);

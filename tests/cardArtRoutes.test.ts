@@ -43,10 +43,10 @@ test("border upload: an unread settings file changes nothing", async () => {
   const w = await world();
   w.down.read = true;
   const r = await logged(w.upload);
-  assert.equal(r.result.status, 502);
+  assert.equal(r.result!.status, 502);
   assert.equal(w.files.has(w.frame), false);
   w.down.read = false;
-  assert.equal((await w.upload()).status, 200);
+  assert.equal((await w.upload())!.status, 200);
   // the card keeps its other settings
   assert.equal(w.layouts()["101"].ovr, false);
   assert.equal(w.layouts()["101"].customFrame, true);
@@ -58,12 +58,12 @@ test("border removal: an unread file or a refused removal is an error", async ()
   for (const what of ["read", "remove"] as const) {
     w.down[what] = true;
     const r = await logged(() => removeFrame(w.del(), w.ctx));
-    assert.equal(r.result.status, 502, what);
+    assert.equal(r.result!.status, 502, what);
     assert.equal(w.files.has(w.frame), true, what);
     assert.equal(w.layouts()["101"].customFrame, true, what);
     w.down[what] = false;
   }
-  assert.equal((await removeFrame(w.del(), w.ctx)).status, 200);
+  assert.equal((await removeFrame(w.del(), w.ctx))!.status, 200);
   assert.equal(w.files.has(w.frame), false);
   assert.equal(w.layouts()["101"].customFrame, undefined);
 });
@@ -72,8 +72,8 @@ test("card art removal: a refused removal is an error", async () => {
   const w = await world();
   w.down.remove = true;
   const r = await logged(() => removeArt(w.del(), w.ctx));
-  assert.equal(r.result.status, 502);
+  assert.equal(r.result!.status, 502);
   assert.match(r.log, /storage is down/);
   w.down.remove = false;
-  assert.equal((await removeArt(w.del(), w.ctx)).status, 200);
+  assert.equal((await removeArt(w.del(), w.ctx))!.status, 200);
 });
