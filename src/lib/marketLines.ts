@@ -102,6 +102,7 @@ async function rebuildCalibration(leagueId: string, db: ReturnType<typeof supaba
   const rows = await settledLines(leagueId, "prop", db);
   const cal = buildCalibration(rows.map((r) => ({ p: Number(r.model_p), hit: Boolean(r.hit) })));
   const r = await updateLeagueSettings(leagueId, (settings) => { settings.propCalibration = cal; return settings; });
+  if (!r.ok) console.error("prop calibration not saved", leagueId, r.error);
   // pages must not show what was read before this write
   if (slug && r.changed) forgetLeagueData(slug, { changed: true });
 }

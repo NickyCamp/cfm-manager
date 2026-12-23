@@ -11,7 +11,7 @@ import {
   indexes, inferredDeadCap, passerRating, record, rosterGroups, seasonTotals, teamCapProjection, teamPlayers, teamSchedule, weekTitle,
 } from "@/lib/league/derive";
 import { CAP_GROWTH_PER_YEAR, leagueCap, projectedLeagueCap } from "@/lib/league/cap";
-import { avg, heightText, money, onColor, pct } from "@/lib/league/format";
+import { avg, capText, capUnknown, heightText, money, onColor, pct } from "@/lib/league/format";
 import { DevTag, NoData, PlayerLink, TeamBadge } from "@/components/league/bits";
 import type { LeagueData, Player, Team } from "@/lib/league/types";
 import { CountUp } from "@/components/league/CountUp";
@@ -113,6 +113,7 @@ async function MarketsTab({ d, team, slug }: { d: LeagueData; team: Team; slug: 
 
 function CapOutlook({ d, team, base }: { d: LeagueData; team: Team; base: string }) {
   const { totals } = teamCapProjection(d, team);
+  const unknown = capUnknown(team.cap);
   return (
     <section className="outlook-strip" aria-labelledby="outlook-h">
       <div className="section-head">
@@ -123,8 +124,8 @@ function CapOutlook({ d, team, base }: { d: LeagueData; team: Team; base: string
         {totals.map((t, i) => (
           <div className="outlook-card" key={t.year}>
             <div className="oc-year">{t.year}{i === 0 ? <span className="muted"> now</span> : t.capSet ? null : <span className="proj-inline">proj.</span>}</div>
-            <div className={`oc-space ${t.space < 0 ? "neg" : ""}`}><CountUp value={t.space} /></div>
-            <div className="oc-label">cap space</div>
+            <div className={`oc-space ${t.space < 0 ? "neg" : ""}`}>{unknown ? "unknown" : <CountUp value={t.space} />}</div>
+            <div className="oc-label">cap space{team.cap.fromContracts && !unknown ? " (from contracts)" : ""}</div>
             <div className="oc-row"><span>{t.players}</span> signed</div>
             <div className="oc-row"><span>{money(t.committed)}</span> committed</div>
           </div>
@@ -300,12 +301,12 @@ function CapTab({ d, team, roster, slug, view, base, sort: sortParam, dir: dirPa
   return (
     <>
       <div className="stat-tiles">
-        <Tile label="Cap space" value={<CountUp value={team.cap.available} />} neg={team.cap.available < 0} />
-        <Tile label="Spent" value={<CountUp value={team.cap.spent} />} sub={`of ${money(team.cap.room)}`} />
-        <Tile label="Dead money (est.)" value={<CountUp value={dead} />} sub="cap spent not on the roster" />
+        <Tile label="Cap space" value={capUnknown(team.cap) ? "unknown" : <CountUp value={team.cap.available} />} neg={team.cap.available < 0} sub={team.cap.fromContracts ? "from contracts: EA sent no standings" : undefined} />
+        <Tile label="Spent" value={<CountUp value={team.cap.spent} />} sub={capUnknown(team.cap) ? "league cap unknown" : `of ${money(team.cap.room)}`} />
+        <Tile label="Dead money (est.)" value={team.cap.fromContracts ? "unknown" : <CountUp value={dead} />} sub={team.cap.fromContracts ? "from contracts: EA sent no standings" : "cap spent not on the roster"} />
         <Link href={`${base}?tab=cap&view=expiring`} className="tile-link"><Tile label="Expiring deals" value={`${expiring.length}`} sub={money(expiring.reduce((a, p) => a + p.contract.capHit, 0))} /></Link>
       </div>
-      <CapGauge used={team.cap.room ? (team.cap.spent / team.cap.room) * 100 : 0} color={team.primary} />
+      {!capUnknown(team.cap) && <CapGauge used={team.cap.room ? (team.cap.spent / team.cap.room) * 100 : 0} color={team.primary} />}
       <div className="seg" role="tablist" aria-label="Cap view">
         <Link href={`${base}?tab=cap`} aria-current={view === "years" ? "page" : undefined}>Cap by year</Link>
         <Link href={`${base}?tab=cap&view=details`} aria-current={view === "details" ? "page" : undefined}>Contract details</Link>
@@ -409,7 +410,7 @@ function CapByYear({ d, team, slug }: { d: LeagueData; team: Team; slug: string 
     <>
       <div className="panel tbl-wrap">
         <table className="tbl summary-tbl">
-          <caption>Next {years.length - 1} seasons <span className="muted">from contracts as of this sync</span></caption>
+          <caption>Next {years.length - 1} seasons <span className="muted">from contracts as of this sync{team.cap.fromContracts && !capUnknown(team.cap) ? "; EA sent no standings, so this season's cap is from contracts too" : ""}</span></caption>
           <thead><tr><th>Season</th><th className="num" title="Players under contract">Signed</th><th className="num">Committed</th><th className="num hide-sm">League cap</th><th className="num">Space</th></tr></thead>
           <tbody>
             {totals.map((t, i) => (
@@ -417,8 +418,8 @@ function CapByYear({ d, team, slug }: { d: LeagueData; team: Team; slug: string 
                 <td className="nw">{t.year}{i === 0 ? <span className="muted small"> now</span> : t.capSet ? null : <span className="proj">proj.</span>}</td>
                 <td className="num strong">{t.players}</td>
                 <td className="num">{money(t.committed)}</td>
-                <td className="num muted hide-sm">{money(t.cap)}</td>
-                <td className={`num strong ${t.space < 0 ? "neg" : "pos"}`}>{money(t.space)}</td>
+                <td className="num muted hide-sm">{capUnknown(team.cap) ? "unknown" : money(t.cap)}</td>
+                <td className={`num strong ${capUnknown(team.cap) ? "" : t.space < 0 ? "neg" : "pos"}`}>{capUnknown(team.cap) ? "unknown" : money(t.space)}</td>
               </tr>
             ))}
           </tbody>
@@ -448,8 +449,8 @@ function CapByYear({ d, team, slug }: { d: LeagueData; team: Team; slug: string 
           </tbody>
           <tfoot>
             <tr><th scope="row">Committed</th>{totals.map((t) => <td key={t.year} className="num">{money(t.committed)}</td>)}</tr>
-            <tr><th scope="row">League cap</th>{totals.map((t) => <td key={t.year} className="num muted">{money(t.cap)}</td>)}</tr>
-            <tr className="space-row"><th scope="row">Cap space</th>{totals.map((t) => <td key={t.year} className={`num strong ${t.space < 0 ? "neg" : "pos"}`}>{money(t.space)}</td>)}</tr>
+            <tr><th scope="row">League cap</th>{totals.map((t) => <td key={t.year} className="num muted">{capText(t.cap)}</td>)}</tr>
+            <tr className="space-row"><th scope="row">Cap space{team.cap.fromContracts && !capUnknown(team.cap) ? " (from contracts)" : ""}</th>{totals.map((t) => <td key={t.year} className={`num strong ${capUnknown(team.cap) ? "" : t.space < 0 ? "neg" : "pos"}`}>{capUnknown(team.cap) ? "unknown" : money(t.space)}</td>)}</tr>
             <tr><th scope="row">Players signed</th>{totals.map((t) => <td key={t.year} className="num muted">{t.players}</td>)}</tr>
           </tfoot>
         </table>
@@ -458,7 +459,7 @@ function CapByYear({ d, team, slug }: { d: LeagueData; team: Team; slug: string 
         {years[0]} uses Madden&apos;s own numbers, dead money included. Later years project each current contract year by year
         the way Madden does: where the league has recorded Madden&apos;s cap screens, players still on that deal use those numbers exactly; players still on the real NFL contract the franchise started with follow that contract year by year
         (OverTheCap data via nflverse), and other deals rise by an even amount each year with the bonus spread over up to 5 years (an extension keeps its old deal&apos;s years at their old hits first).
-        Checked against how last season&apos;s projections turned out in Madden: real NFL contracts and plain deals mostly land within about 5%; extensions (marked est.) can miss by 10% or more, so treat those as rough. {totals.filter((t, i) => i > 0 && t.capSet).map((t) => `The ${t.year} league cap is Madden's actual ${money(t.cap)}. `).join("")}After that the league cap is assumed to grow {money(CAP_GROWTH_PER_YEAR)} a year.
+        Checked against how last season&apos;s projections turned out in Madden: real NFL contracts and plain deals mostly land within about 5%; extensions (marked est.) can miss by 10% or more, so treat those as rough. {totals.filter((t, i) => i > 0 && t.capSet && t.cap > 0).map((t) => `The ${t.year} league cap is Madden's actual ${money(t.cap)}. `).join("")}After that the league cap is assumed to grow {money(CAP_GROWTH_PER_YEAR)} a year.
         Void years (leftover bonus from real contracts that still counts after the deal ends) are included and marked; other
         future dead money, new signings and re-signings aren&apos;t. Practice squad deals are left out.
       </p>
@@ -538,8 +539,9 @@ function Tile({ label, value, sub, neg }: { label: string; value: React.ReactNod
 function AmnestyView({ d, team, slug }: { d: LeagueData; team: Team; slug: string }) {
   const ad = buildAmnestyData(d);
   const space = ad.teams.find((t) => t.id === team.id)?.space ?? team.cap.available;
+  const unknown = capUnknown(team.cap);
   const [y0, y1] = ad.years;
-  const rows = ad.players.filter((p) => p.t === team.id).map((p) => ({ p, plan: amnestyPlan(amnestyInput(p), { space, year: y0 }) }));
+  const rows = ad.players.filter((p) => p.t === team.id).map((p) => ({ p, plan: amnestyPlan(amnestyInput(p), { space: unknown ? undefined : space, year: y0 }) }));
   const live = rows.filter((r) => r.plan.pen > 0).sort((a, b) => b.plan.savedVsCut - a.plan.savedVsCut);
   const none = rows.length - live.length;
   const best = live[0];
@@ -551,7 +553,7 @@ function AmnestyView({ d, team, slug }: { d: LeagueData; team: Team; slug: strin
       <div className="stat-tiles">
         <Tile label="Biggest saving" value={money(best.plan.savedVsCut)} sub={`${best.p.n} (${best.p.pos})`} />
         <Tile label="Players with dead money" value={`${live.length}`} sub={none ? `${none} would cost nothing to cut` : "whole roster"} />
-        <Tile label={`Cap space ${y0}`} value={money(space)} neg={space < 0} sub="before any move" />
+        <Tile label={`Cap space ${y0}`} value={unknown ? "unknown" : money(space)} neg={!unknown && space < 0} sub={team.cap.fromContracts && !unknown ? "before any move, from contracts" : "before any move"} />
       </div>
       <div className="panel tbl-wrap">
         <table className="tbl">

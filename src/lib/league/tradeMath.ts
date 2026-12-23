@@ -31,6 +31,10 @@ export type TradeTeam = {
   id: number; abbr: string; name: string; primary: string; conf?: string; active: number; committed: number[]; cap: number[];
   slot: number;      // 1st-round spot in the next draft (1 = first pick)
   slots: number[];   // spot in each round (index = round 1-7): teams tied on record rotate between rounds
+  /** No league cap to go by: space isn't known (capRows reads 0 and says so). */
+  capUnknown?: boolean;
+  /** EA sent no standings row, so the cap was borrowed from the other teams and the spend added up from contracts. */
+  fromContracts?: boolean;
   /** Picks this team holds per the pick tracker (picks.ts), its own and ones it got; missing = not tracked. */
   picks?: { y: number; r: number; o: number }[];
 };
@@ -84,7 +88,10 @@ export const ROUND = ["", "1st", "2nd", "3rd", "4th", "5th", "6th", "7th"];
 
 // ---------------------------------------------------------------- cap
 
-export type CapRow = { y: number; i: number; before: number; leaving: number; dead: number; arriving: number; change: number; after: number };
+export type CapRow = { y: number; i: number; before: number; leaving: number; dead: number; arriving: number; change: number; after: number; unknown?: boolean };
+
+/** Over the cap, as far as we know: a team whose space isn't known is never called over. */
+export const overCap = (r: CapRow) => !r.unknown && r.after < 0;
 
 /**
  * Dead money a player leaves behind when traded, split the way Madden charges it (2026-11-19):
@@ -128,8 +135,9 @@ export function capRows(team: TradeTeam, out: TradePlayer[], inc: TradePlayer[],
     const leaving = out.reduce((s, p) => s + (i === 0 ? p.hits[0] : p.ps ? 0 : p.hits[i] + p.dead[i]), 0);
     const dead = i <= 1 ? out.reduce((s, p) => s + split(p)[i], 0) : 0;
     const arriving = inc.reduce((s, p) => s + Math.max(0, p.hits[i] - p.bonus[i]), 0);
+    const change = leaving - dead - arriving; // what the move does to the space is known either way
+    if (team.capUnknown) return { y, i, before: 0, leaving, dead, arriving, change, after: 0, unknown: true };
     const before = team.cap[i] - team.committed[i];
-    const change = leaving - dead - arriving;
     return { y, i, before, leaving, dead, arriving, change, after: before + change };
   });
 }
@@ -198,7 +206,7 @@ export function playerValue(p: { g: string; ur: number; age: number; dev: number
   const control = p.yl >= 2 ? 1 : p.yl === 1 ? 0.95 : 0.85;
   // Contract: a fair cap share for this value is ~0.12% of the cap per point (100 points ≈ 12%).
   const fair = 0.0012 * base;
-  const contract = 1 + Math.max(-0.35, Math.min(0.2, (fair - capShare) * 4));
+  const contract = Number.isFinite(capShare) ? 1 + Math.max(-0.35, Math.min(0.2, (fair - capShare) * 4)) : 1; // no league cap known: neutral
   return base * age * dev * control * contract;
 }
 

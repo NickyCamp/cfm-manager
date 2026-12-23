@@ -295,9 +295,12 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
 
 /** Deletes the channel and forgets its posts: the switch turned off, or /activitychannels Remove. */
 export async function removePayoutChannel(slug: string, deps: ChannelDeps = realChannelDeps): Promise<{ problem?: string }> {
-  /** Nothing was deleted, and the caller must not take it for removed. */
-  const kept = (why: string) => ({ problem: `${why}, so #${PAYOUT_CHANNEL} wasn't deleted: delete it by hand.` });
   const lg = await deps.league(slug);
+  /** Nothing was deleted, and the caller must not take it for removed. With no channel known (none saved, or the league
+   *  unread) it doesn't say there is one to delete. */
+  const kept = (why: string) => ({ problem: lg && readPayoutChannel(lg)
+    ? `${why}, so #${PAYOUT_CHANNEL} wasn't deleted: delete it by hand.`
+    : `${why}, so #${PAYOUT_CHANNEL} wasn't checked. If that channel is there, delete it by hand.` });
   if (!lg) return kept("Couldn't read the league");
   const remove = async (): Promise<{ problem?: string }> => {
     const now = await deps.league(slug);

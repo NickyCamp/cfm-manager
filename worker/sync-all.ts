@@ -41,14 +41,14 @@ import { buildAndSave, type Built } from "./save";
 import { settingsOnNewTeamIds } from "./renumber";
 import { boundedPost, POST_TIMEOUT_MS } from "./post";
 import { postTransactionChannels } from "./backlog";
+import { recordTradePicks } from "./tradePicks";
 import { eachLeague, leagueClock, longestWaitingFirst, nothingNew, recordingCrashes, runMode, signInOutcome, withinTime, type Clock, type Mode, type Outcome } from "./run";
 import type { LeagueHistory, TradePicks } from "../src/lib/league/history";
 import { changeRows, missingByCode } from "../src/lib/league/playerChanges";
 import type { LeagueData } from "../src/lib/league/types";
 import { leagueChanges, leagueMemberRoleOf } from "../src/lib/discord/changes";
-import { approvedTradePlayers, syncedTrades, tradeTransactionPosts } from "../src/lib/discord/tradeTransactions";
+import { approvedTradePlayers, tradeTransactionPosts } from "../src/lib/discord/tradeTransactions";
 import { loadDevEmojis } from "../src/lib/discord/devEmoji";
-import { proposalTradePicks } from "../src/lib/league/picks";
 import type { TradeChannels } from "../src/lib/discord/tradeChannels";
 import type { TxChannelsState } from "../src/lib/discord/txPosts";
 import { maddenBlockChanges, type TradeBlockState } from "../src/lib/league/tradeBlock";
@@ -117,30 +117,6 @@ async function postDiscordUpdates(lg: League, prev: LeagueData | null, data: Lea
     if (msgs.length) log(`- Posted ${msgs.length} update${msgs.length === 1 ? "" : "s"} to Discord.`);
   } catch (e) {
     log(`- Discord post failed: ${logError(e)}`);
-  }
-}
-
-/** Pick tracker (picks.ts): a trade this sync found that matches an approved proposal gets that proposal's
- *  picks in settings.tradePicks (unless a commissioner already set them). Never fails the sync. */
-async function recordTradePicks(lg: League, prev: LeagueData | null, data: LeagueData, log: (s: string) => void) {
-  try {
-    const found = syncedTrades(prev, data, lg.settings?.tradeChannels?.proposals)
-      .map((g) => ({ key: g.key, got: g.match ? proposalTradePicks(g.match, data.teams) : {} }))
-      .filter((x) => Object.keys(x.got).length);
-    if (!found.length) return;
-    let n = 0;
-    const r = await updateSettings(db, lg.id, (s) => {
-      const all = { ...((s.tradePicks as TradePicks | undefined) || {}) };
-      n = 0;
-      for (const x of found) if (!all[x.key]) { all[x.key] = x.got; n++; }
-      if (!n) return null;
-      s.tradePicks = all;
-      return s;
-    });
-    if (r.ok && r.settings) lg.settings = r.settings as League["settings"];
-    if (n) log(`- Pick tracker: picks from ${n} approved trade${n === 1 ? "" : "s"} recorded.`);
-  } catch (e) {
-    log(`- Pick tracker update failed: ${logError(e)}`);
   }
 }
 
@@ -444,7 +420,10 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
   };
   const built = await buildLeague(lg, files, log, approvedTradePlayers(lg.settings?.tradeChannels), saveRaw, MODE === "force");
   if (built) await postDiscordUpdates(lg, built.prev, built.data, log, clock);
-  if (built) await recordTradePicks(lg, built.prev, built.data, log);
+  if (built) {
+    const picked = await recordTradePicks(lg.settings?.tradeChannels?.proposals, built.prev, built.data, log, (mutate) => updateSettings(db, lg.id, mutate));
+    if (picked) lg.settings = picked as League["settings"];
+  }
   if (built) await postTradeTransactions(lg, built.prev, built.data, log, clock);
   if (built) await postTradeBlock(lg, built.prev, built.data, log, clock);
   if (built) await postTxChannels(lg, built.fixed.prev, built.fixed.data, log, clock); // corrected ability tiers, like the site shows
@@ -590,6 +569,7 @@ async function handleOrphan(lg: League): Promise<string | null> {
   if (step.kind === "clear") {
     // Someone is a member again: the clock stops.
     const r = await updateSettings(db, lg.id, (s) => { if (!s.orphanedAt) return null; delete s.orphanedAt; return s; });
+    if (!r.ok) console.error("delete clock not stopped", lg.id, r.error); // tried again next run; nothing is deleted while it has members
     if (r.settings) lg.settings = r.settings as League["settings"];
     return null;
   }

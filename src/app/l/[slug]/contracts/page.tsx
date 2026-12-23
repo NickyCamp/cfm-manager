@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { getLeagueData } from "@/lib/league/load";
 import { capSeason, committedByTeam } from "@/lib/league/derive";
 import { isCapSet, leagueCap, projectedLeagueCap } from "@/lib/league/cap";
+import { capFlags, capUnknown } from "@/lib/league/format";
 import { projectPlayer } from "@/lib/league/projection";
 import { NoData } from "@/components/league/bits";
 import { ContractTool, type ToolPlayer, type ToolTeam } from "./ContractTool";
@@ -39,7 +40,8 @@ export default async function ContractsPage({ params, searchParams }: Props) {
     const row = committed.get(t.id)!;
     return {
       id: t.id, abbr: t.abbr, name: `${t.city} ${t.name}`, primary: t.primary,
-      committed: row, cap: years.map((y, i) => (i === 0 ? t.cap.room : projectedLeagueCap(baseCap, year, y, d.knownCaps))),
+      committed: row, cap: years.map((y, i) => (i === 0 ? t.cap.room : capUnknown(t.cap) ? 0 : projectedLeagueCap(baseCap, year, y, d.knownCaps))),
+      ...capFlags(t.cap),
     };
   });
 

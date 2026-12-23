@@ -1,3 +1,5 @@
+import type { Team } from "./types";
+
 export function money(n: number, opts: { sign?: boolean } = {}) {
   const sign = n < 0 ? "−" : opts.sign && n > 0 ? "+" : "";
   const a = Math.abs(n);
@@ -28,3 +30,14 @@ export function teamInk(primary: string, secondary: string) {
   if (lum(secondary) < 200) return secondary;
   return "#12201a";
 }
+
+/** No standings row and no league cap to go by: the space isn't known, and is never shown as $0. */
+export const capUnknown = (cap: Team["cap"]) => Boolean(cap.fromContracts && !cap.room);
+/** A team's cap space this season, or "unknown". */
+export const capSpace = (cap: Team["cap"]) => (capUnknown(cap) ? "unknown" : money(cap.available));
+/** A league cap for a season, or "unknown" when there's none to go by. */
+export const capText = (n: number) => (n > 0 ? money(n) : "unknown");
+/** Carried with a team's cap numbers into the trade, contract and amnesty tools: the space isn't known,
+ *  or its cap was borrowed from the other teams (the spend is added up from its contracts). */
+export type CapFlags = { capUnknown?: boolean; fromContracts?: boolean };
+export const capFlags = (cap: Team["cap"]): CapFlags => (capUnknown(cap) ? { capUnknown: true } : cap.fromContracts ? { fromContracts: true } : {});

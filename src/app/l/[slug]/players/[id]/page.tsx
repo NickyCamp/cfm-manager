@@ -256,7 +256,7 @@ function ContractTab({ d, p, slug }: { d: LeagueData; p: Player; slug: string })
                   <tr key={y}>
                     <td className="nw">{y}{i > 0 && !isCapSet(capSeason(d), y, d.knownCaps) && <span className="muted small"> proj.</span>}</td>
                     <td className={`num ${i === 0 ? "strong" : ""}`}>{money(pr.hits[y])}</td>
-                    <td className="num muted">{pct(pr.hits[y], cap)}%</td>
+                    <td className="num muted">{cap > 0 ? `${pct(pr.hits[y], cap)}%` : "unknown"}</td>
                   </tr>
                 );
               })}

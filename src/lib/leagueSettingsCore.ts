@@ -23,23 +23,36 @@ export type Mutate = (current: Settings) => Settings | null;
 export type SettingsResult = { ok: boolean; changed: boolean; settings: Settings | null; error?: string };
 /** The error when other writes kept getting in first: nothing failed to read. */
 export const SETTINGS_BUSY = "The league's settings kept changing; try again.";
+/** The error when it couldn't be told whether writes can be guarded: nothing was written. */
+export const SETTINGS_UNCHECKED = "Couldn't check the league's settings just now, so nothing was saved. Try again in a minute.";
 
 let revColumn: boolean | null = null; // null = not checked yet on this server instance
 let revCheckedAt = 0;
 const missingColumn = (e: { code?: string; message?: string } | null) => Boolean(e && (e.code === "42703" || /settings_rev/.test(e.message || "")));
 
-/** Has the settings_rev migration run? (Rechecked every few minutes while the answer is no.) */
-export async function settingsRevAvailable(db: SupabaseClient): Promise<boolean> {
+/** Has the settings_rev migration run? (Rechecked every few minutes while the answer is no.) null: it couldn't be
+ *  asked. That isn't remembered, and nothing may be written on it: an unguarded write can undo someone else's. */
+export async function settingsRevAvailable(db: SupabaseClient): Promise<boolean | null> {
   if (revColumn === true || (revColumn === false && Date.now() - revCheckedAt < 5 * 60_000)) return revColumn;
-  const { error } = await db.from("leagues").select("settings_rev").limit(1);
+  const check = async () => (await db.from("leagues").select("settings_rev").limit(1)).error;
+  let error = await check();
+  if (error && !missingColumn(error)) {
+    // one quick retry: most of these are a single dropped request, and a "no" here means nothing gets saved
+    await new Promise((r) => setTimeout(r, 200));
+    error = await check();
+  }
+  if (error && !missingColumn(error)) {
+    console.error("league settings: couldn't check settings_rev", error.message);
+    return null;
+  }
   revColumn = !error;
   revCheckedAt = Date.now();
-  if (error && !missingColumn(error)) revColumn = false; // some other failure: treat as unavailable for now
   return revColumn;
 }
 
 export async function updateSettings(db: SupabaseClient, leagueId: string, mutate: Mutate, extra: Record<string, unknown> = {}): Promise<SettingsResult> {
   const withRev = await settingsRevAvailable(db);
+  if (withRev === null) return { ok: false, changed: false, settings: null, error: SETTINGS_UNCHECKED };
   for (let attempt = 0; attempt < 8; attempt++) {
     // With settings_rev, the held copy is reused when current (leagueRowCache.ts): only a few bytes are read.
     let row: { settings: Settings | null; settings_rev?: number };

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getLeagueData } from "@/lib/league/load";
 import { record } from "@/lib/league/derive";
-import { money } from "@/lib/league/format";
+import { capSpace } from "@/lib/league/format";
 import { NoData, TeamBadge } from "@/components/league/bits";
 
 export const metadata: Metadata = { title: "Teams" };
@@ -36,7 +36,7 @@ export default async function Teams({ params }: Props) {
                       </span>
                       <span className="tt-side">
                         <span className="strong">{record(t)}</span>
-                        <span className={`small ${t.cap.available < 0 ? "neg" : "muted"}`}>{money(t.cap.available)} room</span>
+                        <span className={`small ${t.cap.available < 0 ? "neg" : "muted"}`}>{capSpace(t.cap)} {t.cap.fromContracts ? "room (from contracts)" : "room"}</span>
                       </span>
                     </Link>
                   </li>

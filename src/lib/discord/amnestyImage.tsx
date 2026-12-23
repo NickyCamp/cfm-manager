@@ -20,7 +20,8 @@ export async function renderAmnesty(d: LeagueData, p: Player, leagueName: string
   const t: Team | undefined = d.teams.find((x) => x.id === p.team);
   const logo = t ? await logoOf(t) : undefined;
   const y0 = ad.year, c = p.contract;
-  const plan = ap ? amnestyPlan(amnestyInput(ap), { space: ad.teams.find((x) => x.id === p.team)?.space, year: y0 }) : null;
+  const own = ad.teams.find((x) => x.id === p.team);
+  const plan = ap ? amnestyPlan(amnestyInput(ap), { space: own?.capUnknown ? undefined : own?.space, year: y0 }) : null;
   const r1 = plan ? amnestyRecipe(plan.target, 1, y0) : null, r2 = plan ? amnestyRecipe(plan.target, 2, y0) : null;
 
   // Cap hit by season (void-year bonus in grey).
@@ -139,7 +140,7 @@ export async function renderAmnesty(d: LeagueData, p: Player, leagueName: string
             {warn && <span style={{ display: "flex", fontSize: 19, fontWeight: 700, color: "#ffb547", marginTop: 8 }}>{`${warn.kind === "moreNow" ? `Option 1 costs ${am(plan.target - plan.normal[0])} more in ${y0} than a normal cut, but ${y0 + 1} is clear.` : warn.text}`}</span>}
             {spaceRows.length > 0 && at && (
               <div style={{ display: "flex", flexDirection: "column" }}>
-                {section(`${t ? t.name : "Team"} cap space`)}
+                {section(`${t ? t.name : "Team"} cap space${at.fromContracts ? " (from contracts)" : ""}`)}
                 <div style={{ display: "flex", padding: "0 0 4px" }}>
                   <span style={{ width: LAB, flexShrink: 0 }} />
                   {[0, 1].map((i) => <span key={i} style={{ width: COL, flexShrink: 0, fontSize: 20, fontWeight: 800, color: SOFT }}>{`${y0 + i}${at.capSet[i] ? "" : " (proj.)"}`}</span>)}
@@ -149,7 +150,7 @@ export async function renderAmnesty(d: LeagueData, p: Player, leagueName: string
                     <span style={{ width: LAB, flexShrink: 0, fontSize: 24, fontWeight: 800, color: SPACE_COLOR[r.key] }}>{r.label}</span>
                     {[0, 1].map((i) => (
                       <div key={i} style={{ width: COL, flexShrink: 0, display: "flex", alignItems: "baseline", gap: 10 }}>
-                        <span style={{ fontSize: 30, fontWeight: 800, color: r.v[i] < 0 ? "#ff4d63" : INK }}>{(r.v[i] < 0 ? "−" : "") + money(Math.abs(r.v[i]))}</span>
+                        <span style={{ fontSize: 30, fontWeight: 800, color: at.capUnknown ? SOFT : r.v[i] < 0 ? "#ff4d63" : INK }}>{at.capUnknown ? "unknown" : (r.v[i] < 0 ? "−" : "") + money(Math.abs(r.v[i]))}</span>
                         {r.key !== "keep" && <span style={{ fontSize: 19, fontWeight: 700, color: SOFT }}>{signed(r.v[i] - spaceRows[0].v[i])}</span>}
                       </div>
                     ))}

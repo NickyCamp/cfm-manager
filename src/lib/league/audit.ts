@@ -459,9 +459,10 @@ export function auditPlayers(d: LeagueData, h: LeagueHistory | null, input: Leag
   if (rules.cap.on && rules.cap.window.from === "regular" && d.season.stage !== 1) {
     notes.push("Cap space is only checked from the first regular-season game until the offseason.");
   } else if (rules.cap.on) {
-    const missing = teams.filter((t) => !t.cap.room);
+    // a cap worked out from contracts has no dead money in it: not enough to call a violation on
+    const missing = teams.filter((t) => !t.cap.room || t.cap.fromContracts);
     for (const t of teams) {
-      if (t.cap.room && t.cap.available < rules.cap.min) {
+      if (!missing.includes(t) && t.cap.available < rules.cap.min) {
         findings.push({ team: t.id, severity: "violation", rule: "Cap space", text: `${money(t.cap.available)} cap space (minimum ${money(rules.cap.min)})` });
       }
     }

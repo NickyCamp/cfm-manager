@@ -54,8 +54,9 @@ export function CapPlanner({ team, players, years, capSet }: { team: TradeTeam; 
     }
     return years.map((y, i) => {
       const before = base[i].before;
+      if (base[i].unknown) return { y, i, before, change: cut[i].change + extra[i], after: 0, unknown: true };
       const after = cut[i].after + extra[i];
-      return { y, i, before, change: after - before, after };
+      return { y, i, before, change: after - before, after, unknown: false };
     });
   }, [moves, team, years, byId]);
 
@@ -72,6 +73,8 @@ export function CapPlanner({ team, players, years, capSet }: { team: TradeTeam; 
     <section className="panel planner" aria-labelledby="planner-h">
       <h3 id="planner-h">What if</h3>
       <p className="muted small">Try moves and watch each season&apos;s cap space. Nothing here changes your team; do the moves in Madden.</p>
+      {team.capUnknown && <p className="muted small">EA sent no standings for this team, so its cap space isn&apos;t known. &quot;Your moves&quot; still shows what each one changes.</p>}
+      {team.fromContracts && <p className="muted small">From contracts: EA sent no standings for this team, so its cap is the league&apos;s usual one and its spend is added up from its deals.</p>}
 
       <div className="planner-controls">
         <label className="planner-field">
@@ -120,9 +123,9 @@ export function CapPlanner({ team, players, years, capSet }: { team: TradeTeam; 
             {rows.map((r) => (
               <tr key={r.y}>
                 <td>{r.y}{r.i > 0 && !capSet[r.i] && <span className="proj">proj.</span>}</td>
-                <td className={`num ${r.before < 0 ? "neg" : ""}`}>{money(r.before)}</td>
+                <td className={`num ${r.before < 0 ? "neg" : ""}`}>{r.unknown ? "unknown" : money(r.before)}</td>
                 <td className={`num ${r.change > 0 ? "pos" : r.change < 0 ? "neg" : "muted"}`}>{signed(r.change)}</td>
-                <td className={`num strong ${r.after < 0 ? "neg" : "pos"}`}>{money(r.after)}</td>
+                <td className={`num strong ${r.unknown ? "" : r.after < 0 ? "neg" : "pos"}`}>{r.unknown ? "unknown" : money(r.after)}</td>
               </tr>
             ))}
           </tbody>

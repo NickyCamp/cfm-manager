@@ -13,6 +13,7 @@ import { RATING_KEYS } from "./ratings";
 import { summarizeSeason } from "./prevSeason";
 import { DATA_VERSION, type Game, type LeagueData, type Player, type StatLine, type Team, type TeamGame, type Week } from "./types";
 import { dropCopiedLines } from "./lineTeams";
+import { leagueCap } from "./cap";
 
 // EA's injuryType 98 = healthy. EA doesn't clear injuryLength when a player heals,
 // so a healthy player can still carry his old injury's length (NCL 2026-11-13:
@@ -226,6 +227,8 @@ export function buildLeagueData(files: Raw): LeagueData {
     });
   }
 
+  fillMissingCaps(teams, players, new Set(teams.filter((t) => !standings.has(t.id)).map((t) => t.id)));
+
   return {
     version: DATA_VERSION,
     builtAt: new Date().toISOString(),
@@ -245,6 +248,18 @@ export function buildLeagueData(files: Raw): LeagueData {
     traitKeys: traitKeys.length ? traitKeys : undefined,
     blockKey,
   };
+}
+
+/** A team EA sent no standings row for would read as a $0 cap: it gets its contracts' cap hits against the cap the
+ *  other teams have (0 when none has one: unknown). */
+function fillMissingCaps(teams: Team[], players: Player[], missing: Set<number>) {
+  if (!missing.size) return;
+  const room = leagueCap(teams.filter((t) => !missing.has(t.id) && t.cap.room > 0));
+  for (const t of teams) {
+    if (!missing.has(t.id)) continue;
+    const spent = players.reduce((a, p) => (p.team === t.id ? a + p.contract.capHit : a), 0);
+    t.cap = { room, spent, available: room ? room - spent : 0, fromContracts: true };
+  }
 }
 
 /**

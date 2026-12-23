@@ -4,7 +4,7 @@
 import { ImageResponse } from "next/og";
 import type { LeagueData, Team } from "../league/types";
 import { heightText, money } from "../league/format";
-import { GROUP_NAME, type AssetScore, type TeamScore, type TradePlayer, type TradeScore } from "../league/tradeMath";
+import { GROUP_NAME, overCap, type AssetScore, type CapRow, type TeamScore, type TradePlayer, type TradeScore } from "../league/tradeMath";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
 
@@ -44,14 +44,16 @@ function Asset({ x, p }: { x: AssetScore; p?: TradePlayer }) {
 }
 
 function Column({ t, team, logo, byId }: { t: TeamScore; team: Team; logo?: string; byId: Map<number, TradePlayer> }) {
-  const cap = (label: string, before: number, after: number) => (
+  const cap = (label: string, r: CapRow) => (
     <div style={{ display: "flex", justifyContent: "space-between", fontSize: 19, fontWeight: 700, padding: "3px 0" }}>
-      <span style={{ color: SOFT }}>{label}</span>
-      <span style={{ display: "flex" }}>
-        <span style={{ color: SOFT }}>{money(before)}</span>
-        <Arrow />
-        <span style={{ color: after < 0 ? BAD : INK }}>{money(after)}</span>
-      </span>
+      <span style={{ color: SOFT }}>{`${label}${t.team.fromContracts ? " · from contracts" : ""}`}</span>
+      {r.unknown ? <span style={{ color: SOFT }}>unknown</span> : (
+        <span style={{ display: "flex" }}>
+          <span style={{ color: SOFT }}>{money(r.before)}</span>
+          <Arrow />
+          <span style={{ color: r.after < 0 ? BAD : INK }}>{money(r.after)}</span>
+        </span>
+      )}
     </div>
   );
   return (
@@ -79,8 +81,8 @@ function Column({ t, team, logo, byId }: { t: TeamScore; team: Team; logo?: stri
             <span style={{ display: "flex" }}>{t.gives.map((x) => `${x.label} (${x.worth.toFixed(0)})`).join(", ")}</span>
           </div>
         )}
-        {cap(`${t.capNow.y} cap space`, t.capNow.before, t.capNow.after)}
-        {t.capNext && cap(`${t.capNext.y} (proj.)`, t.capNext.before, t.capNext.after)}
+        {cap(`${t.capNow.y} cap space`, t.capNow)}
+        {t.capNext && cap(`${t.capNext.y} (proj.)`, t.capNext)}
         {t.capNow.dead + (t.capNext?.dead || 0) > 0 && (
           <div style={{ display: "flex", justifyContent: "space-between", fontSize: 19, fontWeight: 700, padding: "3px 0" }}>
             <span style={{ color: SOFT }}>New dead money</span>
@@ -112,7 +114,7 @@ export async function renderTrade(d: LeagueData, s: TradeScore, players: TradePl
   const byId = new Map(players.map((p) => [p.id, p]));
   const rows = Math.max(s.a.gets.length, s.b.gets.length, 1);
   const impact = Math.max(s.a.needs.length, s.b.needs.length) + 4;
-  const over = [s.a, s.b].filter((t) => t.capNow.after < 0).map((t) => t.team.abbr);
+  const over = [s.a, s.b].filter((t) => overCap(t.capNow)).map((t) => t.team.abbr);
   const height = 250 + rows * 118 + impact * 31 + (Math.max(s.a.gives.length, s.b.gives.length) > 2 ? 60 : 30) + (over.length ? 150 : 100);
 
   const node = (

@@ -1,8 +1,9 @@
 // Saves the session from an emailed link (tokens read from the URL fragment by
 // /auth/finish) into the sign-in cookies. Done on the server: the browser
 // Supabase client could hang here because it also tries to read the fragment.
-// Only the site's own page may post here (else another site could sign a visitor into its own account), and a
-// link for another account than the one signed in waits for a tap: POST again with confirm = that account's id.
+// Only the site's own page may post here (else another site could sign a visitor into its own account), and a link
+// waits for a tap that names its account, unless that account is already signed in (a signed-out visitor could have
+// been sent someone else's link): POST again with confirm = that account's id. `current` null: nobody is signed in.
 import { NextResponse } from "next/server";
 import { supabaseUser } from "@/lib/supabase/server";
 import { isSameOrigin } from "@/lib/store/csrf";
@@ -26,8 +27,8 @@ export async function POST(request: Request) {
     const now = await sb.auth.getUser();
     if (unreachable(now.error)) return NextResponse.json({ error: UNREAD }, { status: 503 });
     const current = now.data.user;
-    if (current && current.id !== link.data.user.id) {
-      return NextResponse.json({ confirm: link.data.user.id, email: link.data.user.email ?? "", current: current.email ?? "" }, { status: 409 });
+    if (current?.id !== link.data.user.id) {
+      return NextResponse.json({ confirm: link.data.user.id, email: link.data.user.email ?? "", current: current ? current.email ?? "" : null }, { status: 409 });
     }
   }
   const { error } = await sb.auth.setSession({ access_token, refresh_token });

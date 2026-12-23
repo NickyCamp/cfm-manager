@@ -20,7 +20,9 @@ export type Team = {
   conference: string;    // "NFC"
   user: string;          // PSN/Xbox name of the person running the team, "" for CPU
   ovr: number;
-  cap: { room: number; spent: number; available: number };
+  /** `fromContracts`: EA sent no standings row, so these are worked out from the roster's contracts (no dead money);
+   *  room 0 then means the league's cap isn't known either (format.ts capUnknown). */
+  cap: { room: number; spent: number; available: number; fromContracts?: boolean };
   rec: {
     w: number; l: number; t: number; pct: number;
     divW: number; divL: number; divT: number;

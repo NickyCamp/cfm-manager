@@ -75,7 +75,7 @@ export function projectedLeagueCap(currentCap: number, currentYear: number, year
     const ky = Number(y);
     if (ky > fromYear && ky < year) { fromYear = ky; fromCap = cap; }
   }
-  return fromCap + CAP_GROWTH_PER_YEAR * (year - fromYear);
+  return fromCap > 0 ? fromCap + CAP_GROWTH_PER_YEAR * (year - fromYear) : 0; // no cap to grow from: unknown
 }
 
 /** True when a season's league cap is a real number rather than a projection. */

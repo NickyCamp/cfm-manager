@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { money, onColor } from "@/lib/league/format";
-import { capRows, deadSplit, DEV, GROUP_NAME, pickKey, pickParam as pickParamOf, pickSlot, pickSpotText, ROUND, scoreTrade, type AssetScore, type Pick, type Side, type TeamScore, type TradePlayer, type TradeTeam } from "@/lib/league/tradeMath";
+import { capRows, overCap, deadSplit, DEV, GROUP_NAME, pickKey, pickParam as pickParamOf, pickSlot, pickSpotText, ROUND, scoreTrade, type AssetScore, type Pick, type Side, type TeamScore, type TradePlayer, type TradeTeam } from "@/lib/league/tradeMath";
 
 export type { TradePlayer, TradeTeam };
 
@@ -202,7 +202,7 @@ function Impact({ team, other, sends, gets, playerById, years, capSet, slug }: {
   const now = rows[0];
   const activeOut = out.filter((p) => !p.ps).length;
   const rosterAfter = team.active - activeOut + inc.length;
-  const over = now.after < 0;
+  const over = overCap(now);
   const deadTotal = now.dead + (rows[1]?.dead || 0);
 
   return (
@@ -220,8 +220,8 @@ function Impact({ team, other, sends, gets, playerById, years, capSet, slug }: {
       <div className="stat-tiles">
         <div className="tile">
           <div className="tile-label">{now.y} cap space after</div>
-          <div className={`tile-value ${over ? "neg" : ""}`}>{money(now.after)}</div>
-          <div className="tile-sub">{money(now.change, { sign: true })} from {money(now.before)}</div>
+          <div className={`tile-value ${over ? "neg" : ""}`}>{now.unknown ? "unknown" : money(now.after)}</div>
+          <div className="tile-sub">{money(now.change, { sign: true })}{now.unknown ? " change" : ` from ${money(now.before)}`}{team.fromContracts ? " (from contracts)" : ""}</div>
         </div>
         <div className="tile">
           <div className="tile-label">New dead money</div>
@@ -230,7 +230,7 @@ function Impact({ team, other, sends, gets, playerById, years, capSet, slug }: {
         </div>
         <div className="tile">
           <div className="tile-label">{rows[1]?.y ?? now.y} space after</div>
-          <div className={`tile-value ${rows[1] && rows[1].after < 0 ? "neg" : ""}`}>{rows[1] ? money(rows[1].after) : "—"}</div>
+          <div className={`tile-value ${rows[1] && overCap(rows[1]) ? "neg" : ""}`}>{rows[1] ? (rows[1].unknown ? "unknown" : money(rows[1].after)) : "—"}</div>
           <div className="tile-sub">{rows[1] ? `${money(rows[1].change, { sign: true })}, proj.` : ""}</div>
         </div>
         <div className="tile">
@@ -253,11 +253,11 @@ function Impact({ team, other, sends, gets, playerById, years, capSet, slug }: {
             {rows.map((r) => (
               <tr key={r.y}>
                 <td>{r.y}{r.i > 0 && !capSet[r.i] && <span className="proj">proj.</span>}</td>
-                <td className="num muted">{money(r.before)}</td>
+                <td className="num muted">{r.unknown ? "unknown" : money(r.before)}</td>
                 <td className="num">{r.leaving ? `−${money(r.leaving)}` : "—"}</td>
                 <td className="num">{r.dead ? `+${money(r.dead)}` : "—"}</td>
                 <td className="num">{r.arriving ? `+${money(r.arriving)}` : "—"}</td>
-                <td className={`num strong ${r.after < 0 ? "neg" : ""}`}>{money(r.after)}</td>
+                <td className={`num strong ${overCap(r) ? "neg" : ""}`}>{r.unknown ? "unknown" : money(r.after)}</td>
                 <td className={`num ${r.change > 0 ? "pos" : r.change < 0 ? "neg" : "muted"}`}>{r.change ? money(r.change, { sign: true }) : "—"}</td>
               </tr>
             ))}
@@ -321,7 +321,7 @@ function ScorePanel({ s, slug, a, b, teamById }: { s: NonNullable<ReturnType<typ
   const key = JSON.stringify([a, b]);
   useEffect(() => setState({ busy: false }), [key]); // a changed trade can be submitted again
   const ta = teamById.get(a.team!)!, tb = teamById.get(b.team!)!;
-  const over = [s.a, s.b].filter((t) => t.capNow.after < 0);
+  const over = [s.a, s.b].filter((t) => overCap(t.capNow));
 
   const submit = async () => {
     setState({ busy: true });
