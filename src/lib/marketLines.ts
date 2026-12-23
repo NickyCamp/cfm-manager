@@ -11,6 +11,7 @@ import type { LeagueData } from "@/lib/league/types";
 import { buildCalibration } from "@/lib/league/propCal";
 import { allRows, outcomeResult } from "@/lib/marketStore";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
+import { forgetLeagueData } from "@/lib/league/load";
 
 type Snap = { league_id: string; season: number; week: number; game_id: number; market_key: string; outcome_id: string; kind: "game" | "prop"; model_p: number; shown_p: number; hit: boolean | null; updated_at?: string };
 const r4 = (x: number) => Math.round(Math.min(0.9999, Math.max(0.0001, x)) * 10000) / 10000;
@@ -45,8 +46,9 @@ export async function snapshotLines(leagueId: string, d: LeagueData, crowd: Mark
   return rows.length;
 }
 
-/** Records the result of every snapshotted line whose game is final; rebuilds the prop calibration when any changed. */
-export async function settleSnapshots(leagueId: string, d: LeagueData, mb: MarketBook = marketBook(d), db: ReturnType<typeof supabaseAdmin> = supabaseAdmin()): Promise<number> {
+/** Records the result of every snapshotted line whose game is final; rebuilds the prop calibration when any changed.
+ *  `slug`: the league's, so this instance drops what it holds of the old calibration. */
+export async function settleSnapshots(leagueId: string, d: LeagueData, mb: MarketBook = marketBook(d), db: ReturnType<typeof supabaseAdmin> = supabaseAdmin(), slug?: string): Promise<number> {
   // a forced or disconnected game would be graded as a real result
   if (missingTable || d.overlaysUnread) return 0;
   let data: Snap[];
@@ -85,7 +87,7 @@ export async function settleSnapshots(leagueId: string, d: LeagueData, mb: Marke
       if (error) console.error("settle snapshots: couldn't delete void lines", leagueId, error.message);
     }
   }
-  if (saved) await rebuildCalibration(leagueId, db).catch((e) => console.error("prop calibration", (e as Error).message));
+  if (saved) await rebuildCalibration(leagueId, db, slug).catch((e) => console.error("prop calibration", (e as Error).message));
   return saved;
 }
 
@@ -96,8 +98,10 @@ export async function settledLines(leagueId: string, kind: "game" | "prop", db: 
       .order("season").order("week").order("market_key").order("outcome_id").range(f, t), 50_000);
 }
 
-async function rebuildCalibration(leagueId: string, db: ReturnType<typeof supabaseAdmin>) {
+async function rebuildCalibration(leagueId: string, db: ReturnType<typeof supabaseAdmin>, slug?: string) {
   const rows = await settledLines(leagueId, "prop", db);
   const cal = buildCalibration(rows.map((r) => ({ p: Number(r.model_p), hit: Boolean(r.hit) })));
-  await updateLeagueSettings(leagueId, (settings) => { settings.propCalibration = cal; return settings; });
+  const r = await updateLeagueSettings(leagueId, (settings) => { settings.propCalibration = cal; return settings; });
+  // pages must not show what was read before this write
+  if (slug && r.changed) forgetLeagueData(slug, { changed: true });
 }

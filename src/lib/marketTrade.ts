@@ -94,6 +94,8 @@ async function trade(a: TradeArgs, deps: BetDeps): Promise<TradeResult> {
 
   const d = await deps.data(a.slug);
   if (!d) return { ok: false, status: 404, error: "No league data yet." };
+  // forced and disconnected games close betting: unless they were just read, nothing is traded
+  if (d.overlaysUnread) return { ok: false, status: 503, error: "Couldn't check this game's status. Try again in a minute." };
   // award markets: any eligible player can be bet on, listed or not
   const m = withAwardPlayers(marketBook(d), d, [[a.market, a.outcome]]).markets.find((x) => x.key === a.market);
   const o = m?.outcomes.find((x) => x.id === a.outcome);

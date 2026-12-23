@@ -952,7 +952,12 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
     const d = await getLeagueData(slug);
     const g = d?.games.find((x) => x.id === gameId);
     if (!fresh || !st || !d || !g || st.season !== d.season.year) return "";
-    if (d.overlaysUnread) return " Activity tracking couldn't be checked just now; the change counts at the next sync's wrap-up if that week isn't wrapped up yet.";
+    // the flags couldn't be read: the game is marked, so the next run that can read them recounts it (touched), wrapped week or not
+    if (d.overlaysUnread) {
+      (st.admin ||= {}).dirty = [...new Set([...(st.admin.dirty || []), String(g.id)])];
+      await save(fresh, st);
+      return " Activity tracking couldn't be checked just now; this game is recounted at the next sync.";
+    }
     const w = wkOf(g.stage, g.week);
     const prev = st.games[String(g.id)];
     if (!prev && !st.wrapped.includes(w)) return " Activity counts it in that week's wrap-up after the advance.";

@@ -161,7 +161,8 @@ export const getLeagueData = cache(async (slug: string): Promise<LeagueData | nu
       } catch (e) { console.error("ask calibration failed", slug, e); }
       const { awards, forced, simSeen, suspended, propCal, failed } = await leagueOverlays(slug, data.season.year);
       readFailed = Boolean(failed);
-      if (failed === "unread") data.overlaysUnread = true;
+      // after any failed read pages may show the last flags read, but nothing that pays or grants goes by them
+      if (failed) data.overlaysUnread = true;
       if (awards) data.awardResults = awards;
       if (propCal) data.propCal = propCal;
       if (suspended) data.suspended = suspended;
@@ -242,8 +243,8 @@ export type Suspensions = Record<string, Record<string, Record<string, { by: str
 /** From leagues.settings for this season: Madden's award winners a commissioner entered (awards[year]),
  *  the results admins forced with /set (forcedGames[year]) and the rest a load lays over the data file. */
 type Overlays = { awards: Record<string, string> | null; forced: ForcedGames | null; simSeen?: unknown; suspended?: Record<string, number[]>; propCal?: PropCalibration | null };
-/** `failed`: the read didn't work. "stale": these are the last ones read. "unread": there are none, so which games were forced
- *  or disconnected isn't known (LeagueData.overlaysUnread). */
+/** `failed`: the read didn't work. "stale": these are the last ones read, for pages only. "unread": there are none. Either way
+ *  the data is marked LeagueData.overlaysUnread. */
 async function leagueOverlays(slug: string, year: number): Promise<Overlays & { failed?: "stale" | "unread" }> {
   if (process.env.LOCAL_LEAGUE_DATA || !process.env.SUPABASE_SERVICE_ROLE_KEY) return { awards: null, forced: null };
   const key = `${slug}:${year}`;

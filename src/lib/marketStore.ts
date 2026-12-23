@@ -132,6 +132,8 @@ export type Result = "won" | "lost" | "void";
  *  straight from the schedule and box scores, so they settle even after the league has
  *  advanced past their week (when they're no longer in the book). A tied game is void. */
 export function outcomeResult(d: LeagueData, book: MarketBook, marketKey: string, outcomeId: string): Result | null {
+  // no result until it's known which games were forced or disconnected
+  if (d.overlaysUnread) return null;
   const gm = /^game-(\d+)$/.exec(marketKey);
   if (gm) {
     const g = d.games.find((x) => x.id === Number(gm[1]));
@@ -1340,6 +1342,8 @@ export async function ledgerRows(leagueId: string, opts: { unapplied?: boolean; 
 export async function verifyKickoff(a: { leagueId: string; season: number; d: LeagueData; book: MarketBook; gameId: number; kickoff: Date; tickets: boolean; by: { kind: "site" | "discord"; id: string; name: string }; prize?: boolean }, db?: Db) {
   const g = a.d.games.find((x) => x.id === a.gameId);
   if (!g) return { ok: false as const, error: "That game isn't on the schedule." };
+  // a forced or disconnected game would be judged as a real result
+  if (a.d.overlaysUnread) return { ok: false as const, error: "Couldn't check this game's status. Try again in a minute." };
   const admin = db ?? supabaseAdmin();
   const key = a.prize ? prizeBook(a.season, g.week) : bookKey(a.season, a.tickets);
   if (!g.final) {
