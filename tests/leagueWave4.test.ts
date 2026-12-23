@@ -199,7 +199,7 @@ test("a player traded and then hurt adds nothing more", () => {
 
 // ---------- 7. Super Bowl and conference elimination ----------
 
-test("nobody is out on seeding until Madden's matchups are in, and a team in one never is", () => {
+test("nobody is out on seeding until Madden's matchups are in, and a team in one never is", async () => {
   const DIVS = ["East", "North", "South", "West"];
   const teams = ["AFC", "NFC"].flatMap((c, k) => Array.from({ length: 8 }, (_, i) => team(k * 100 + i + 1, c, DIVS[Math.floor(i / 2)])));
   // AFC team i wins 17 - i of its games with NFC team 100 + i: we leave out AFC 8 and NFC 101
@@ -208,11 +208,28 @@ test("nobody is out on seeding until Madden's matchups are in, and a team in one
     game(++id, w, i + 1, i + 101, w < 16 - i ? won : { hs: 7, as: 14, final: true, simmed: false }))).flat();
   const d: LeagueData = { ...smallLeague(), season: { year: 2027, stage: 1, week: 18, title: "Wild Card", secsSinceAdvance: null }, teams, games, players: [], lines: [] };
   for (const [key, out] of [["sb", 8], ["sb", 101], ["conf-afc", 8]] as const) assert.equal(outcome(d, key, out).state, "open", `${key} ${out}`);
+  // and nobody trades while they're awaited: no buy, no cash-out
+  const waiting = fresh(d);
+  let placed = 0;
+  const deps = {
+    shared: async () => true, canBet: async () => ({ ok: true, floater: false }), data: async () => waiting,
+    place: async () => { placed++; return { ok: true }; },
+  } as unknown as BetDeps;
+  for (const key of ["sb", "conf-afc", "conf-nfc"]) {
+    const m = marketOf(d, key);
+    assert.deepEqual([m.closed, m.status], [true, "Paused until the playoff matchups are in"], key);
+    for (const order of [{ kind: "buy", amount: 25 }, { kind: "sell", qty: 1 }] as const) {
+      const r = await executeTrade({ slug: "test", leagueId: "l", userId: "u", market: key, outcome: m.outcomes[0].id, side: "yes", ...order }, deps);
+      assert.deepEqual([r.ok, !r.ok && r.status, !r.ok && r.error], [false, 409, "That market has closed."], `${key} ${order.kind}`);
+    }
+  }
+  assert.equal(placed, 0);
   // Madden's matchups have AFC 8 in and 6 out
   const wc = { ...d, games: [...games, game(901, 18, 2, 8), game(902, 18, 3, 7), game(903, 18, 4, 5), game(904, 18, 102, 107), game(905, 18, 103, 106), game(906, 18, 104, 105)] };
   assert.equal(outcome(wc, "sb", 101).state, "lost");
   assert.equal(outcome(wc, "conf-nfc", 101).state, "lost");
   for (const key of ["sb", "conf-afc"]) {
+    assert.deepEqual([marketOf(wc, key).closed, marketOf(wc, key).status], [undefined, "Open"], key);
     const o = outcome(wc, key, 8);
     assert.equal(o.state, "open", key);
     assert.ok(o.p > 0, `${key}: priced at ${o.p}`);

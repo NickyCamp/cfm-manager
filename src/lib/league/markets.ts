@@ -574,6 +574,8 @@ function buildBook(d: LeagueData): MarketBook {
   const inPlayoffs = games.filter((g) => g.stage === 1 && g.week > REG_LAST && hasTeams(g)).flatMap((g) => [g.home, g.away]);
   const seeded = regDone && inPlayoffs.length
     ? new Set([...inPlayoffs, ...Object.values(playoffPicture(d).conf).flatMap((s) => s.slice(0, 7).map((x) => x.c.id))]) : null;
+  // until then a team we don't seed is priced as out though Madden may have it in: no trading on the champion markets
+  const pauseForMatchups = (m: Market) => { if (regDone && !inPlayoffs.length) { m.closed = true; m.status = "Paused until the playoff matchups are in"; } };
 
   const series = (get: (s: Snap) => number | undefined) => snaps.map((s) => { const v = get(s); return v == null ? null : v; });
   const mk = (id: string, label: string, hist: (number | null)[], extra: Partial<Outcome> = {}): Outcome => {
@@ -644,6 +646,7 @@ function buildBook(d: LeagueData): MarketBook {
     const w = winnerOf(sbG);
     if (w) settle(m, new Set([String(w)]));
     else for (const o of m.outcomes) if (poLosers.has(o.team!) || (seeded && !seeded.has(o.team!))) { o.state = "lost"; o.p = 0; }
+    pauseForMatchups(m);
     markets.push(m);
   }
 
@@ -658,6 +661,7 @@ function buildBook(d: LeagueData): MarketBook {
     const w = winnerOf(g);
     if (w) settle(m, new Set([String(w)]));
     else for (const o of m.outcomes) if (poLosers.has(o.team!) || (seeded && !seeded.has(o.team!))) { o.state = "lost"; o.p = 0; }
+    pauseForMatchups(m);
     markets.push(m);
   }
 
