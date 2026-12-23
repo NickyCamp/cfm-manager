@@ -8,7 +8,7 @@ import { parseAbilityRules } from "./audit";
 import { heightText } from "./format";
 import { SECTION_GROUPS, type SectionGroup } from "./ruleGroups";
 import { TIMELINE } from "./ruleTimeline";
-import { CAP_STATS, type CapStat, type LeagueRules } from "./rules";
+import { CAP_STATS, playGrace, type CapStat, type LeagueRules } from "./rules";
 import type { LeagueRulesPage, StoreRow } from "./rulesLoad";
 import { APPROVAL_DEFAULT, condWords, moveLine, moveTexts, readMove, rulesBlocks, sectionAnchor, STORE_SECTION, type Cond, type LinePart, type LineTopic, type RulesBlock } from "./rulesText";
 
@@ -66,7 +66,11 @@ export function tilesOf(r: LeagueRules): Tile[] {
   const out: Tile[] = [];
   const { games: g, positions: pos, padding: pad } = r;
   if (r.roster.on) out.push({ key: "roster", label: "Active roster", value: `${r.roster.size}`, sub: "players, exactly" });
-  if (g.playCall.on) out.push({ key: "playCall", label: "Play calling", value: `${pct(g.playCall.share)}/${pct(1 - g.playCall.share)}`, sub: "most pass or run in a game" });
+  if (g.playCall.on) {
+    const split = (x: number) => `${pct(x)}/${pct(1 - x)}`;
+    const grace = playGrace(g.playCall) ? `; ${split(g.playCall.blowoutShare)} if decided by ${g.playCall.blowoutMargin}+` : "";
+    out.push({ key: "playCall", label: "Play calling", value: split(g.playCall.share), sub: `most pass or run in a game${grace}` });
+  }
   if (r.trades.on && r.trades.seasonLimit.on) out.push({ key: "trades", label: "Trades per season", value: `${r.trades.seasonLimit.max}`, sub: "picks-only don't count" });
   if (pos.on) {
     const last = Math.floor(pos.lastWeek);
@@ -188,8 +192,8 @@ export function abilityChips(r: LeagueRules): { banned: Chip[]; limited: Chip[] 
   });
   return {
     banned: rules.banned.map((b) => chip(
-      star(b.name), [starNote([b.name]), b.unless ? `allowed if ${condShort(b.unless)}` : ""],
-      [...starWords([b.name]), b.unless ? `allowed only if he ${condWords(b.unless)}` : ""],
+      star(b.name), [starNote([b.name]), b.unless ? `allowed if ${b.unless.map(condShort).join(" and ")}` : b.unread ? "exception couldn't be read" : ""],
+      [...starWords([b.name]), b.unless ? `allowed only if he ${b.unless.map(condWords).join(" and ")}` : b.unread ? "banned: its exception couldn't be read" : ""],
     )),
     limited: rules.limited.map((l) => chip(
       l.names.map(star).join(" / "),

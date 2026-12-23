@@ -33,7 +33,7 @@ export type RulesForm = {
     catchGame: { on: boolean; catches: string; share: string };
     seasonCatch: { on: boolean; share: string };
     tdSplit: { on: boolean; passShare: string };
-    playCall: { on: boolean; share: string };
+    playCall: { on: boolean; share: string; blowoutMargin: string; blowoutShare: string };
     includeUnknown: boolean;
     includePlayoffs: boolean;
   };
@@ -86,7 +86,7 @@ export function toForm(rules: LeagueRules): RulesForm {
       catchGame: { on: g.catchGame.on, catches: s(g.catchGame.catches), share: pc(g.catchGame.share) },
       seasonCatch: { on: g.seasonCatch.on, share: pc(g.seasonCatch.share) },
       tdSplit: { on: g.tdSplit.on, passShare: pc(g.tdSplit.passShare) },
-      playCall: { on: g.playCall.on, share: pc(g.playCall.share) },
+      playCall: { on: g.playCall.on, share: pc(g.playCall.share), blowoutMargin: s(g.playCall.blowoutMargin), blowoutShare: pc(g.playCall.blowoutShare) },
       includeUnknown: g.includeUnknown,
       includePlayoffs: g.includePlayoffs,
     },
@@ -147,7 +147,7 @@ export function fromForm(f: RulesForm): unknown {
       catchGame: { on: g.catchGame.on, catches: n(g.catchGame.catches), share: share(g.catchGame.share) },
       seasonCatch: { on: g.seasonCatch.on, share: share(g.seasonCatch.share) },
       tdSplit: { on: g.tdSplit.on, passShare: share(g.tdSplit.passShare) },
-      playCall: { on: g.playCall.on, share: share(g.playCall.share) },
+      playCall: { on: g.playCall.on, share: share(g.playCall.share), blowoutMargin: n(g.playCall.blowoutMargin), blowoutShare: share(g.playCall.blowoutShare) },
       includeUnknown: g.includeUnknown,
       includePlayoffs: g.includePlayoffs,
     },

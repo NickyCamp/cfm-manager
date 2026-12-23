@@ -158,11 +158,8 @@ export function propMarkets(d: LeagueData, games: Game[], label: string, opts?: 
       const x = gameById.get(l.g)!; const opp = l.t === x.home ? x.away : x.home;
       if (!allowed.has(opp)) allowed.set(opp, new Map());
       const m = allowed.get(opp)!;
-      for (const k of ["py", "pa", "pc", "ptd", "pint", "ry", "ra", "rcy", "rc", "td"] as Key[]) m.set(k, (m.get(k) || 0) + val(l, k));
-      // sacks a team allows = sacks its opponents' defenders made
-      const own = l.t;
-      if (!allowed.has(own)) allowed.set(own, new Map());
-      allowed.get(own)!.set("sk", (allowed.get(own)!.get("sk") || 0) + (l.sk || 0));
+      // "sk" too: a defender's sack is one the other side allowed
+      for (const k of ["py", "pa", "pc", "ptd", "pint", "ry", "ra", "rcy", "rc", "td", "sk"] as Key[]) m.set(k, (m.get(k) || 0) + val(l, k));
     }
     const perGame = (team: number, k: Key) => (allowed.get(team)?.get(k) || 0) / Math.max(1, gamesFor.get(team) || 0);
     const leagueAvg = (k: Key) => { const ids = [...gamesFor.keys()]; return ids.reduce((s, t) => s + perGame(t, k), 0) / Math.max(1, ids.length); };

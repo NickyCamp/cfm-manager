@@ -31,6 +31,7 @@ export function remapLeagueTeams(d: LeagueData, m: Map<number, number>): LeagueD
     games: d.games.map((g) => ({ ...g, home: r(g.home), away: r(g.away) })),
     lines: d.lines.map((l) => ({ ...l, t: r(l.t) })),
     teamGames: d.teamGames.map((t) => ({ ...t, t: r(t.t) })),
+    ...(d.winLines ? { winLines: Object.fromEntries(Object.entries(d.winLines).map(([y, lines]) => [y, Object.fromEntries(Object.entries(lines).map(([id, x]) => [String(r(Number(id))), x]))])) } : {}),
   };
 }
 

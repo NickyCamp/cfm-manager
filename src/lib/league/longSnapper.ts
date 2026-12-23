@@ -4,6 +4,7 @@
 // Only uses made on the site or with /store name the player (details.players).
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { LeagueHistory } from "./history";
+import { missingByCode } from "./playerChanges";
 
 /** Worth a read: has anyone been moved to LS? */
 export const hasLongSnapperMoves = (h: LeagueHistory | null) => Boolean(h?.events.some((e) => e.kind === "position" && e.move?.[1] === "LS"));
@@ -21,6 +22,7 @@ async function usedOn(db: SupabaseClient, leagueId: string, itemKey: "long_snapp
     for (let from = 0; ; from += 1000) {
       const { data, error } = await db.from(table).select("details, status").eq("league_id", leagueId).eq("item_key", itemKey)
         .order("used_at", { ascending: true }).order("message_id", { ascending: true }).range(from, from + 999);
+      if (error && missingByCode(error)) return; // a league or database without this table has no uses
       if (error) throw new Error(`${table}: ${error.message}`);
       for (const r of (data || []) as Row[]) {
         if (r.status === "cancelled" || r.status === "cancelling") continue;
@@ -31,11 +33,10 @@ async function usedOn(db: SupabaseClient, leagueId: string, itemKey: "long_snapp
   };
   try {
     await read("store_uses");
+    await read("redemption_uses"); // redemption grants count too
   } catch (e) {
     console.error(`audit: couldn't read ${itemKey} uses`, (e as Error).message);
     return null;
   }
-  // redemption grants count too; a league or database without redemptions just has none
-  await read("redemption_uses").catch((e) => console.error("audit: couldn't read redemption uses", (e as Error).message));
   return out;
 }

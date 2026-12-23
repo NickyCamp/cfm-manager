@@ -42,7 +42,7 @@ export function HowItWorks({ slug, shared }: { slug: string; shared: SharedState
           <h4>Changing your mind</h4>
           <ul>
             <li><strong>Game and player-prop bets</strong> can be cancelled until kickoff. You get back what you paid, or what the bet is worth then if the price has dropped.</li>
-            <li><strong>Season-long bets</strong> (Super Bowl, divisions, awards, playoffs, win totals) can&apos;t be cancelled. You can <strong>cash out</strong> any time before they settle at what they&apos;re worth then: more than you paid if the odds moved your way, less if not{eco.cashoutFee > 0 ? <>, less a {pct(eco.cashoutFee)} cash-out fee</> : null}.</li>
+            <li><strong>Season-long bets</strong> (Super Bowl, divisions, awards, playoffs, win totals) can&apos;t be cancelled. You can <strong>cash out</strong> while the market is open (it pauses between the last regular-season game and the playoff matchups for the Super Bowl and conference bets) at what they&apos;re worth then: more than you paid if the odds moved your way, less if not{eco.cashoutFee > 0 ? <>, less a {pct(eco.cashoutFee)} cash-out fee</> : null}.</li>
             <li>You can&apos;t hold both sides of the same bet. Cancel one first.</li>
           </ul>
         </section>

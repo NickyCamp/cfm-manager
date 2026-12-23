@@ -184,6 +184,8 @@ export type LeagueData = {
   /** Last season's per-game numbers per player (prevSeason.ts): kept by the worker when the year changes,
    *  or attached at load time from prev-seasons/ for leagues that rolled over before that. Early-season props use it. */
   prevSeason?: PrevSeason;
+  /** Season win-total lines (markets.ts): season year → team id → line. Set once by the sync and carried over. */
+  winLines?: Record<string, Record<string, number>>;
   /** /suspendbet (Nick, 2026-12-08): stage-1 week index → player ids suspended that week (overlaid at load
    *  from leagues.settings.suspensions[year]). They're left out of that week's player props. */
   suspended?: Record<string, number[]>;

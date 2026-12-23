@@ -81,8 +81,9 @@ export type LeagueRules = {
     seasonCatch: { on: boolean; share: number };
     /** Passing TDs can't be more than this share of passing + rushing TDs for the season. */
     tdSplit: { on: boolean; passShare: number };
-    /** In a game, neither pass plays (attempts + sacks) nor runs can be more than this share. */
-    playCall: { on: boolean; share: number };
+    /** In a game, neither pass plays (attempts + sacks) nor runs can be more than this share. In a game decided by
+     *  blowoutMargin points or more (0: never) the loser may pass, and the winner run, up to blowoutShare. */
+    playCall: { on: boolean; share: number; blowoutMargin: number; blowoutShare: number };
     /** Count games whose sim status the site never saw (null) as user games. */
     includeUnknown: boolean;
     includePlayoffs: boolean;
@@ -149,6 +150,9 @@ export type LeagueRules = {
 
 /** `group`: the Rules page's group for it (ruleGroups.ts). Left out: the page goes by the title. */
 export type WrittenSection = { title: string; body: string; group?: SectionGroup };
+
+/** Whether a lopsided game loosens the play-calling limit at all (margin 0: never). */
+export const playGrace = (p: LeagueRules["games"]["playCall"]) => p.blowoutMargin > 0 && p.blowoutShare > p.share;
 
 // ---------- templates ----------
 
@@ -222,7 +226,7 @@ export const DEFAULT_RULES: LeagueRules = {
     catchGame: { on: true, catches: 10, share: 0.5 },
     seasonCatch: { on: true, share: 0.4 },
     tdSplit: { on: true, passShare: 0.8 },
-    playCall: { on: false, share: 0.8 },
+    playCall: { on: false, share: 0.8, blowoutMargin: 14, blowoutShare: 0.9 },
     includeUnknown: true,
     includePlayoffs: false,
   },
@@ -272,7 +276,7 @@ const STANDARD: LeagueRules = {
     moveBack: { on: true, requireRules: true, newArrivalException: true },
     longSnapper: { on: true },
   },
-  games: { ...DEFAULT_RULES.games, playCall: { on: true, share: 0.8 } },
+  games: { ...DEFAULT_RULES.games, playCall: { ...DEFAULT_RULES.games.playCall, on: true } },
   roster: { on: true, size: 53 },
   cap: { on: true, min: 0, window: { from: "regular", until: "offseason" } },
   padding: {
@@ -305,7 +309,7 @@ const STRICT: LeagueRules = {
     catchGame: { on: true, catches: 8, share: 0.45 },
     seasonCatch: { on: true, share: 0.35 },
     tdSplit: { on: true, passShare: 0.75 },
-    playCall: { on: true, share: 0.75 },
+    playCall: { on: true, share: 0.75, blowoutMargin: 14, blowoutShare: 0.9 },
     includeUnknown: true,
     includePlayoffs: true,
   },
@@ -343,7 +347,7 @@ const BLANK: LeagueRules = {
     catchGame: { on: false, catches: 10, share: 0.5 },
     seasonCatch: { on: false, share: 0.4 },
     tdSplit: { on: false, passShare: 0.8 },
-    playCall: { on: false, share: 0.8 },
+    playCall: { on: false, share: 0.8, blowoutMargin: 14, blowoutShare: 0.9 },
     includeUnknown: true,
     includePlayoffs: false,
   },
@@ -501,7 +505,11 @@ export function parseRules(input: unknown): { ok: true; rules: LeagueRules; note
   const td = group(ga, "tdSplit", "Pass/rush TD split");
   g.tdSplit = { on: bool(td, "on", g.tdSplit.on, "Pass/rush TD split: on"), passShare: num(td, "passShare", g.tdSplit.passShare, 0.01, 1, "Pass/rush TD split: passing share") };
   const pc = group(ga, "playCall", "Play-calling split");
-  g.playCall = { on: bool(pc, "on", g.playCall.on, "Play-calling split: on"), share: num(pc, "share", g.playCall.share, 0.5, 1, "Play-calling split: share") };
+  g.playCall = {
+    on: bool(pc, "on", g.playCall.on, "Play-calling split: on"), share: num(pc, "share", g.playCall.share, 0.5, 1, "Play-calling split: share"),
+    blowoutMargin: num(pc, "blowoutMargin", g.playCall.blowoutMargin, 0, 200, "Play-calling split: lopsided game points", true),
+    blowoutShare: num(pc, "blowoutShare", g.playCall.blowoutShare, 0.5, 1, "Play-calling split: lopsided game share"),
+  };
   g.includeUnknown = bool(ga, "includeUnknown", g.includeUnknown, "Game rules: count unknown sim status");
   g.includePlayoffs = bool(ga, "includePlayoffs", g.includePlayoffs, "Game rules: include the playoffs");
 
