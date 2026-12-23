@@ -13,7 +13,7 @@ import type { Game, LeagueData, Team } from "@/lib/league/types";
 import { BRAND, hexColor, tidy, type Embed } from "./api";
 import { leagueBySlug } from "./links";
 import type { gamePicture } from "./pictures";
-import { dc, dcWithFiles, isGone, sleep } from "./rest";
+import { dc, dcWithFiles, isGone, sleep, withMaxWait } from "./rest";
 import { LOCK_UNREAD, withLeagueLock } from "./lock";
 import type { GameChannel, GameChannels } from "./gameChannels";
 import { readGameChannels } from "./gameChannels";
@@ -24,6 +24,8 @@ const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").
 // The drawing code is loaded only when a picture is drawn (gameChannels.ts is imported by the admin page for its state helpers).
 const pictures = () => import("./pictures");
 const BUSY = "busy (someone is running /gamechannels); will try again on the next run";
+/** The longest one pass sleeps on a Discord rate limit: a longer ask fails that call, and the next run tries again (the route has a time limit). */
+const WAIT_CAP_MS = 10_000;
 
 // ---------- the box score post ----------
 
@@ -54,15 +56,18 @@ export function scoreChannelName(g: Game, a: Team, h: Team): string {
 }
 
 /** Puts the final score in the channel name. Discord allows 2 renames per channel every 10 minutes, so a blocked
- *  rename stays pending (scoreName set, renamed unset) and the 15-minute cron tries again. */
+ *  rename stays pending (scoreName set, renamed unset) and the 15-minute cron tries again. Never throws. */
 async function renameToScore(gc: GameChannel): Promise<void> {
   if (!gc.scoreName || gc.renamed || gc.closedAt) return;
-  const r = await rename(gc.channelId, gc.scoreName, "final score");
-  if (r === "ok" || r === "same" || r === "gone") gc.renamed = true;
+  try {
+    const r = await rename(gc.channelId, gc.scoreName, "final score");
+    if (r === "ok" || r === "same" || r === "gone") gc.renamed = true;
+  } catch (e) { console.error("final score rename", gc.channelId, (e as Error).message); }
 }
 
-/** Posts the box score in a game channel and starts its 12-hour clock. Returns null, or why Discord refused. */
-export async function postBoxScore(slug: string, d: LeagueData, g: Game, gc: GameChannel, o: { leagueName?: string; riv?: Parameters<typeof gamePicture>[3]["riv"] } = {}): Promise<string | null> {
+/** Posts the box score in a game channel and starts its 12-hour clock. Returns null, or why Discord refused.
+ *  `posted`: called once the post is up and marked on `gc` (before the rename), to save that at once. */
+export async function postBoxScore(slug: string, d: LeagueData, g: Game, gc: GameChannel, o: { leagueName?: string; riv?: Parameters<typeof gamePicture>[3]["riv"]; posted?: () => Promise<unknown> } = {}): Promise<string | null> {
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   const a = teams.get(g.away), h = teams.get(g.home);
   if (!a || !h) return "teams not found";
@@ -79,14 +84,23 @@ export async function postBoxScore(slug: string, d: LeagueData, g: Game, gc: Gam
   gc.final = true;
   gc.finalPostedAt = new Date().toISOString();
   gc.scoreName = scoreChannelName(g, a, h);
+  await o.posted?.();
   await renameToScore(gc);
   return null;
 }
 
 // ---------- after a sync, and the 15-minute cron ----------
 
-async function saveState(leagueId: string, state: GameChannels) {
-  await updateLeagueSettings(leagueId, (s) => { s.gameChannels = state; return s; });
+/** False: it didn't save. Never throws. */
+async function saveState(leagueId: string, state: GameChannels): Promise<boolean> {
+  try {
+    const r = await updateLeagueSettings(leagueId, (s) => { s.gameChannels = state; return s; });
+    if (!r.ok) console.error("game channels not saved", leagueId, r.error);
+    return r.ok;
+  } catch (e) {
+    console.error("game channels not saved", leagueId, (e as Error).message);
+    return false;
+  }
 }
 
 /** Deletes channels whose box score is 12+ hours old, then any week whose channels are all closed. */
@@ -95,18 +109,25 @@ async function closeDue(state: GameChannels, log: string[]): Promise<boolean> {
   for (const wk of Object.values(state.weeks)) {
     for (const gc of Object.values(wk.games)) {
       if (gc.closedAt || !gc.finalPostedAt || Date.now() - Date.parse(gc.finalPostedAt) < CLOSE_AFTER_MS) continue;
-      const ch = await dc("GET", `/channels/${gc.channelId}`);
-      if (ch.ok) gc.closedName = String(ch.data.name || "");
-      const r = ch.ok ? await dc("DELETE", `/channels/${gc.channelId}`) : ch;
-      if (!r.ok && !isGone(r)) { log.push(`couldn't delete a game channel (Discord ${r.status}); will retry`); continue; }
-      gc.closedAt = new Date().toISOString();
-      changed = true;
-      await sleep(250);
+      try {
+        const ch = await dc("GET", `/channels/${gc.channelId}`);
+        if (ch.ok) gc.closedName = String(ch.data.name || "");
+        const r = ch.ok ? await dc("DELETE", `/channels/${gc.channelId}`) : ch;
+        if (!r.ok && !isGone(r)) { log.push(`couldn't delete a game channel (Discord ${r.status}); will retry`); continue; }
+        gc.closedAt = new Date().toISOString();
+        changed = true;
+        await sleep(250);
+      } catch (e) {
+        console.error("game channel close", gc.channelId, (e as Error).message);
+        log.push("couldn't delete a game channel; will retry");
+      }
     }
     const games = Object.values(wk.games);
     if (!wk.closedAt && games.length && games.every((gc) => gc.closedAt)) {
-      const r = await dc("DELETE", `/channels/${wk.categoryId}`);
-      if (r.ok || isGone(r)) { wk.closedAt = new Date().toISOString(); changed = true; log.push(`closed ${wk.name || "a week"} (every game final)`); }
+      try {
+        const r = await dc("DELETE", `/channels/${wk.categoryId}`);
+        if (r.ok || isGone(r)) { wk.closedAt = new Date().toISOString(); changed = true; log.push(`closed ${wk.name || "a week"} (every game final)`); }
+      } catch (e) { console.error("game week close", wk.categoryId, (e as Error).message); }
     }
   }
   return changed;
@@ -118,16 +139,20 @@ async function closeWeek(wk: GameChannels["weeks"][string]): Promise<boolean> {
   let ok = true;
   for (const gc of Object.values(wk.games)) {
     if (gc.closedAt) continue;
-    const ch = await dc("GET", `/channels/${gc.channelId}`);
-    if (ch.ok) gc.closedName = String(ch.data.name || "");
-    const r = ch.ok ? await dc("DELETE", `/channels/${gc.channelId}`) : ch;
-    if (!r.ok && !isGone(r)) { ok = false; continue; }
-    gc.closedAt = new Date().toISOString();
-    await sleep(250);
+    try {
+      const ch = await dc("GET", `/channels/${gc.channelId}`);
+      if (ch.ok) gc.closedName = String(ch.data.name || "");
+      const r = ch.ok ? await dc("DELETE", `/channels/${gc.channelId}`) : ch;
+      if (!r.ok && !isGone(r)) { ok = false; continue; }
+      gc.closedAt = new Date().toISOString();
+      await sleep(250);
+    } catch (e) { ok = false; console.error("game channel close", gc.channelId, (e as Error).message); }
   }
   if (!ok) return false;
-  const r = await dc("DELETE", `/channels/${wk.categoryId}`);
-  if (!r.ok && !isGone(r)) return false;
+  try {
+    const r = await dc("DELETE", `/channels/${wk.categoryId}`);
+    if (!r.ok && !isGone(r)) return false;
+  } catch (e) { console.error("game week close", wk.categoryId, (e as Error).message); return false; }
   wk.closedAt = new Date().toISOString();
   return true;
 }
@@ -136,7 +161,7 @@ async function closeWeek(wk: GameChannels["weeks"][string]): Promise<boolean> {
 export async function gameChannelFinals(slug: string, withData = true): Promise<string> {
   const lg = await leagueBySlug(slug);
   if (!lg?.settings?.gameChannels) return "No game channels.";
-  return withLeagueLock(lg.id, "gameChannels", BUSY, async () => {
+  return withMaxWait(WAIT_CAP_MS, () => withLeagueLock(lg.id, "gameChannels", BUSY, async () => {
     const fresh = await leagueBySlug(slug);
     const state = readGameChannels(fresh?.settings?.gameChannels);
     const log: string[] = [];
@@ -148,7 +173,8 @@ export async function gameChannelFinals(slug: string, withData = true): Promise<
         const byId = new Map(d.games.map((g) => [String(g.id), g]));
         // the rivalry strip's data, loaded once (and only if a box score is posted) for every picture in this pass
         let riv: Parameters<typeof gamePicture>[3]["riv"] | undefined;
-        for (const wk of Object.values(state.weeks)) {
+        let allPosted = true;
+        games: for (const wk of Object.values(state.weeks)) {
           for (const [id, gc] of Object.entries(wk.games)) {
             const g = byId.get(id);
             if (gc.closedAt) continue;
@@ -161,20 +187,31 @@ export async function gameChannelFinals(slug: string, withData = true): Promise<
               if (!gc.scoreName && a && h) { gc.scoreName = scoreChannelName(g, a, h); changed = true; }
               continue;
             }
-            if (riv === undefined) riv = await (await pictures()).sources.rivalries(slug).catch(() => null); // null (no data) is remembered too
-            const err = await postBoxScore(slug, d, g, gc, { leagueName: fresh?.name, riv });
-            if (!err) { posted++; changed = true; }
-            else {
-              // channel deleted by hand: nothing to post in, so treat it as closed
-              const c = await dc("GET", `/channels/${gc.channelId}`);
-              if (isGone(c)) { gc.closedAt = new Date().toISOString(); changed = true; log.push(`game ${id}'s channel is gone`); }
-              else log.push(`couldn't post game ${id}'s box score: ${err}`);
+            try {
+              if (riv === undefined) riv = await (await pictures()).sources.rivalries(slug).catch(() => null); // null (no data) is remembered too
+              let saved = true;
+              // saved after every post: a run cut off later doesn't post this one again
+              const err = await postBoxScore(slug, d, g, gc, { leagueName: fresh?.name, riv, posted: async () => { saved = await saveState(lg.id, state); } });
+              if (!err) {
+                posted++; changed = true;
+                // unsaved posts repeat on the next run: stop at one
+                if (!saved) { allPosted = false; log.push("couldn't save after a box score, so no more are posted this run"); break games; }
+              } else {
+                // channel deleted by hand: nothing to post in, so treat it as closed
+                const c = await dc("GET", `/channels/${gc.channelId}`);
+                if (isGone(c)) { gc.closedAt = new Date().toISOString(); changed = true; log.push(`game ${id}'s channel is gone`); }
+                else { allPosted = false; log.push(`couldn't post game ${id}'s box score: ${err}`); }
+              }
+            } catch (e) {
+              allPosted = false;
+              log.push(`couldn't post game ${id}'s box score: ${(e as Error).message}`);
             }
             await sleep(300);
           }
         }
-        state.finalsAt = new Date().toISOString();
-        changed = true;
+        // finalsAt stops the cron looking again until the next sync, so only when nothing is left to post
+        if (allPosted) { state.finalsAt = new Date().toISOString(); changed = true; }
+        else console.error("game channel finals incomplete", slug, log.join("; "));
         // After an advance (Nick, 2026-11-22: "delete the previous week/s category when we advance"): every week
         // category before the league's current week goes, open channels and all.
         const now = d.season.year * 1000 + d.season.stage * 100 + d.season.week;
@@ -183,6 +220,7 @@ export async function gameChannelFinals(slug: string, withData = true): Promise<
           const [y, st, w] = key.split(":").map(Number);
           if ((y || 0) * 1000 + (st || 0) * 100 + (w || 0) >= now) continue;
           log.push(await closeWeek(wk) ? `deleted ${wk.name || key} (league advanced)` : `couldn't fully delete ${wk.name || key}; will retry`);
+          changed = true;
         }
       }
     }
@@ -190,16 +228,20 @@ export async function gameChannelFinals(slug: string, withData = true): Promise<
       if (gc.scoreName && !gc.renamed && !gc.closedAt) { await renameToScore(gc); if (gc.renamed) changed = true; }
     }
     if (await closeDue(state, log)) changed = true;
-    if (changed) await saveState(lg.id, state);
+    if (changed && !(await saveState(lg.id, state))) log.push("couldn't save the game channels; will try again");
     const counts = withData ? `${channels} open channel${channels === 1 ? "" : "s"}: ${posted} box score${posted === 1 ? "" : "s"} posted, ${already} posted before, ${open} not played yet` : "";
     return [counts, ...log].filter(Boolean).join("; ") || "nothing to do";
-  }, { unread: LOCK_UNREAD }).catch((e) => `failed: ${(e as Error).message}`);
+  }, { unread: LOCK_UNREAD })).catch((e) => {
+    console.error("game channel finals failed", slug, (e as Error).message);
+    return `failed: ${(e as Error).message}`;
+  });
 }
 
 /** The cron: every league with game channels. Box scores too when a sync landed since the last pass. */
 export async function gameChannelsCron(): Promise<Record<string, string>> {
   const db = supabaseAdmin();
-  const { data } = await db.from("leagues").select("slug, last_synced_at, settings").not("settings->gameChannels", "is", null);
+  const { data, error } = await db.from("leagues").select("slug, last_synced_at, settings").not("settings->gameChannels", "is", null);
+  if (error) console.error("game channels cron: couldn't list the leagues", error.message);
   const out: Record<string, string> = {};
   for (const lg of data || []) {
     const st = readGameChannels((lg.settings as Record<string, unknown> | null)?.gameChannels);
@@ -208,7 +250,11 @@ export async function gameChannelsCron(): Promise<Record<string, string>> {
     const due = Object.values(st.weeks).some((wk) => !wk.closedAt && Object.values(wk.games).some((gc) => !gc.closedAt && gc.finalPostedAt
       && (Date.now() - Date.parse(gc.finalPostedAt) >= CLOSE_AFTER_MS || (gc.scoreName && !gc.renamed))));
     if (!needFinals && !due) continue;
-    out[lg.slug as string] = await gameChannelFinals(lg.slug as string, needFinals);
+    // one league's failure doesn't skip the rest
+    out[lg.slug as string] = await gameChannelFinals(lg.slug as string, needFinals).catch((e) => {
+      console.error("game channel finals failed", lg.slug, (e as Error).message);
+      return `failed: ${(e as Error).message}`;
+    });
   }
   return out;
 }

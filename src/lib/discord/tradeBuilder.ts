@@ -15,7 +15,7 @@ import { teamsOfUser } from "@/lib/marketStore";
 import { userForDiscord } from "@/lib/tickets";
 import { BRAND, hexColor, type Embed, type Message } from "./api";
 import { leagueForGuild, type LinkedLeague } from "./links";
-import { isLeagueAdmin } from "./admin";
+import { isLeagueAdmin, notAdmin } from "./admin";
 import { teamRoles } from "./gameChannels";
 import { postTradeProposal } from "./tradeChannels";
 import type { ComponentInteraction } from "./marketButtons";
@@ -308,5 +308,5 @@ async function canSubmit(i: ComponentInteraction, lg: LinkedLeague, td: TradeDat
     const runs = (await teamsOfUser(lg.id, user).catch(() => [] as string[])).map((x) => x.toLowerCase());
     if (runs.includes(s.a.toLowerCase()) || runs.includes(s.b.toLowerCase())) return null;
   }
-  return `Only the ${s.a} or ${s.b} managers (their team role) or a league admin can submit this trade.`;
+  return notAdmin(i, `Only the ${s.a} or ${s.b} managers (their team role) or a league admin can submit this trade.`);
 }

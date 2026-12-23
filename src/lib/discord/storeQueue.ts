@@ -10,7 +10,7 @@
 // The post's Discord message id is saved on the use (store_uses.queue_message_id, migration 0021); without that column the post can't be
 // found again, so a use handled on the site leaves its buttons up until someone taps them ("already handled" then edits the post).
 import type { Message } from "./api";
-import { isLeagueAdmin, NOT_ADMIN, type AdminCheckable } from "./admin";
+import { isLeagueAdmin, notAdmin, type AdminCheckable } from "./admin";
 import type { ComponentInteraction } from "./marketButtons";
 import { isRequestId } from "@/lib/store/actions";
 import { noUnfurl } from "@/lib/store/announce";
@@ -266,7 +266,7 @@ export async function queueCancelGate(i: ComponentInteraction, isAdmin: (i: Admi
     new Promise<"unknown">((r) => { timer = setTimeout(() => r("unknown"), ms); }),
   ]).finally(() => clearTimeout(timer));
   const reply = (content: string) => ({ type: 4, data: { content, flags: 1 << 6 } });
-  if (answer === "no") return reply(NOT_ADMIN);
+  if (answer === "no") return reply(notAdmin(i));
   if (answer === "unknown") return reply(ROLE_CHECK_FAILED);
   return queueCancelModal(i, ids) as { type: number; data: Record<string, unknown> };
 }
@@ -300,7 +300,7 @@ export async function queueTap(i: ComponentInteraction, env: QueueEnv): Promise<
   const cancel = id.startsWith(ids.modal);
   const rid = cancel ? ridOf(id, ids.modal) : ridOf(id, ids.apply);
   if (!rid || !by) return { reply: "That button isn't valid any more." };
-  if (!i.guild_id || !(await env.isAdmin(i))) return { reply: NOT_ADMIN };
+  if (!i.guild_id || !(await env.isAdmin(i))) return { reply: notAdmin(i) };
   const reason = cancel ? String(i.data?.components?.flatMap((r) => r.components || []).find((c) => c.custom_id === "reason")?.value ?? "") : undefined;
   const r = await env.port.act(i.guild_id, cancel ? "cancel" : "apply", rid, by, reason);
   const b = r.body;

@@ -55,11 +55,14 @@ const pictures = () => import("./pictures");
 const slugName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 90);
 const record = (t: Team) => `${t.rec.w}-${t.rec.l}${t.rec.t ? `-${t.rec.t}` : ""}`;
 
-async function saveState(leagueId: string, state: GameChannels) {
-  await updateLeagueSettings(leagueId, (settings) => {
+/** False: it didn't save. */
+async function saveState(leagueId: string, state: GameChannels): Promise<boolean> {
+  const r = await updateLeagueSettings(leagueId, (settings) => {
     if (Object.keys(state.weeks).length) settings.gameChannels = state; else delete settings.gameChannels;
     return settings;
   });
+  if (!r.ok) console.error("game channels not saved", leagueId, r.error);
+  return r.ok;
 }
 
 /** Which week the command means: the picked one, or the current week. */
@@ -184,6 +187,11 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
   }
   state.name = catName;
   all.weeks[key] = state;
+  // saved after the category and after every channel, so a run cut off partway continues instead of making a second set
+  if (isNew && !(await saveState(lg.id, all))) {
+    await dc("DELETE", `/channels/${state.categoryId}`).catch(() => null); // unrecorded, a rerun would make it again
+    return "Couldn't save that. Nothing was changed. Try again.";
+  }
 
   const ids = await managersByTeam(lg.id, d.teams);
   const roles = await teamRoles(guildId, d.teams);
@@ -204,6 +212,7 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
     const pic = await gamePicture(slug, d, g, { appUrl: APP_URL, leagueName: lg.name, riv });
     const embed = gameEmbed(slug, d, g, a, h, ids, pic.image, c ? fmtET(c.closeAt) : undefined);
     const linkEmbed = () => gameEmbed(slug, d, g, a, h, ids, pic.link(), c ? fmtET(c.closeAt) : undefined); // when Discord refuses the upload
+    const isNewChannel = !gc;
     if (!gc) {
       const ch = await dc("POST", `/guilds/${guildId}/channels`, {
         name: slugName(`${a.name}-at-${h.name}`), type: 0, parent_id: state.categoryId,
@@ -212,28 +221,44 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
       if (!ch.ok) { await saveState(lg.id, all); return ch.status === 403 ? "The bot needs the Manage Channels permission in this server." : `Discord said ${ch.status} creating a game channel.`; }
       gc = { channelId: String(ch.data.id), messageId: null };
       state.games[String(g.id)] = gc;
+      if (!(await saveState(lg.id, all))) {
+        await dc("DELETE", `/channels/${gc.channelId}`).catch(() => null); // unrecorded, a rerun would make it again
+        return "Stopped: couldn't save a new game channel, so I took it back down. The ones saved before it are kept; run /gamechannels again.";
+      }
+    }
+    const channel = gc;
+    const posted = () => saveState(lg.id, all);
+    // a new channel, or one whose run stopped before its opening message went up (a recorded one only until the game is over)
+    if (!channel.messageId && !channel.finalPostedAt && (isNewChannel || !g.final)) {
       // The opening message tags both teams' server roles (@Eagles @Saints; Nick, 2026-11-14), falling
       // back to the manager's linked Discord account for a team with no role. Only this once; edits don't ping.
-      const tag = [a, h].map((t) => roles.get(t.id) ? { role: roles.get(t.id)! } : ids.get(t.abbr.toLowerCase()) ? { user: ids.get(t.abbr.toLowerCase())! } : null);
+      // A game that's already over has nothing left to schedule: names only, no ping.
+      const tag = [a, h].map((t) => g.final ? null : roles.get(t.id) ? { role: roles.get(t.id)! } : ids.get(t.abbr.toLowerCase()) ? { user: ids.get(t.abbr.toLowerCase())! } : null);
       const text = tag.map((x, k) => x?.role ? `<@&${x.role}>` : x?.user ? `<@${x.user}>` : `**${[a, h][k].name}**`);
       const opening = (e: Embed) => ({
-        content: `${text[0]} @ ${text[1]}: your ${title} game. Schedule it here.`,
+        content: `${text[0]} @ ${text[1]}: your ${title} game.${g.final ? "" : " Schedule it here."}`,
         embeds: [e], allowed_mentions: { roles: tag.flatMap((x) => (x?.role ? [x.role] : [])), users: tag.flatMap((x) => (x?.user ? [x.user] : [])) },
       });
-      const m = await dcWithFiles("POST", `/channels/${gc.channelId}/messages`, opening(embed), pic.files, () => opening(linkEmbed()));
-      gc.messageId = m.ok ? String(m.data.id) : null;
-      if (g.final) await postBoxScore(slug, d, g, gc, { leagueName: lg.name, riv }).catch(() => null); // already played: box score now, closes in 12 hours
-      created++;
+      const m = await dcWithFiles("POST", `/channels/${channel.channelId}/messages`, opening(embed), pic.files, () => opening(linkEmbed()));
+      channel.messageId = m.ok ? String(m.data.id) : null;
+      if (channel.messageId && !(await saveState(lg.id, all))) {
+        await dc("DELETE", `/channels/${channel.channelId}/messages/${channel.messageId}`).catch(() => null); // unrecorded, a rerun would post it again
+        return "Stopped: couldn't save a game channel's opening post, so I took it back down. Run /gamechannels again.";
+      }
+      if (g.final) await postBoxScore(slug, d, g, channel, { leagueName: lg.name, riv, posted }).catch(() => null); // already played: box score now, closes in 12 hours
+      if (isNewChannel) created++;
       await sleep(300);
-    } else if (gc.messageId) {
+    } else if (channel.messageId) {
       // Keep it current (kickoff, records, final score, the picture). The new picture goes up again with the edit and replaces
       // the old attachment; with no picture (drawing failed) the edit clears the attachments and the embed links the image.
-      const r = await dcWithFiles("PATCH", `/channels/${gc.channelId}/messages/${gc.messageId}`, { embeds: [embed], allowed_mentions: { parse: [] }, ...(pic.files.length ? {} : { attachments: [] }) }, pic.files, () => ({ embeds: [linkEmbed()], allowed_mentions: { parse: [] } }));
+      const r = await dcWithFiles("PATCH", `/channels/${channel.channelId}/messages/${channel.messageId}`, { embeds: [embed], allowed_mentions: { parse: [] }, ...(pic.files.length ? {} : { attachments: [] }) }, pic.files, () => ({ embeds: [linkEmbed()], allowed_mentions: { parse: [] } }));
       if (r.ok) updated++;
-      if (g.final && !gc.finalPostedAt) await postBoxScore(slug, d, g, gc, { leagueName: lg.name, riv }).catch(() => null);
+      if (g.final && !channel.finalPostedAt) await postBoxScore(slug, d, g, channel, { leagueName: lg.name, riv, posted }).catch(() => null);
+    } else if (g.final && !channel.finalPostedAt) {
+      await postBoxScore(slug, d, g, channel, { leagueName: lg.name, riv, posted }).catch(() => null);
     }
   }
-  await saveState(lg.id, all);
+  if (!(await saveState(lg.id, all))) return "Couldn't save the last changes. Run /gamechannels again.";
   const others = Object.keys(all.weeks).filter((k) => k !== key).length;
   return `${isNew ? "Made" : "Refreshed"} **${catName}**: ${games.length} channel${games.length === 1 ? "" : "s"}${created ? ` (${created} new)` : ""}${updated ? `, ${updated} refreshed` : ""}. New channels tag both teams' roles (found ${roles.size} of ${d.teams.length} team roles${roles.size < d.teams.length ? `; missing: ${d.teams.filter((t) => !roles.has(t.id)).map((t) => t.name).slice(0, 12).join(", ")}` : ""}).${others ? ` ${others} other week${others === 1 ? "" : "s"} left as they are.` : ""} Use \`action:Remove\` with the week to delete a week's category.`;
 }
@@ -286,11 +311,22 @@ async function removeGameChannelsNow(slug: string, pick?: { year?: number; week?
     const have = listGameWeeks(all);
     return `There's no game channel category for **${catName}**.${have.length ? ` Weeks with one: ${have.join(", ")}.` : ""}`;
   }
-  let removed = 0;
-  for (const g of Object.values(state.games)) { if (g.closedAt) continue; const r = await dc("DELETE", `/channels/${g.channelId}`); if (r.ok) removed++; await sleep(250); }
-  await dc("DELETE", `/channels/${state.categoryId}`);
+  // The record is only dropped once everything is gone (deleted now, or already: 404), so Remove can be run again.
+  const drop = (id: string) => dc("DELETE", `/channels/${id}`).catch(() => ({ ok: false, status: 0 }));
+  let removed = 0, stuck = 0;
+  for (const g of Object.values(state.games)) {
+    if (g.closedAt) continue;
+    const r = await drop(g.channelId);
+    if (r.ok) removed++;
+    else if (r.status !== 404) stuck++;
+    await sleep(250);
+  }
+  const cat = stuck ? null : await drop(state.categoryId); // the category waits for its channels
+  if (!cat || (!cat.ok && cat.status !== 404)) {
+    return `Couldn't delete all of **${state.name || catName}** (${stuck ? `${stuck} channel${stuck === 1 ? "" : "s"}` : "the category"} left). Check the bot has Manage Channels, then run \`action:Remove\` again.`;
+  }
   delete all.weeks[w.key];
-  await saveState(lg.id, all);
+  if (!(await saveState(lg.id, all))) return "Deleted the channels, but couldn't save that. Run `action:Remove` again.";
   return `Deleted **${state.name || catName}** and its ${removed} game channel${removed === 1 ? "" : "s"}. Other weeks are untouched.`;
 }
 

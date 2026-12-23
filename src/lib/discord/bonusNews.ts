@@ -19,7 +19,7 @@ import { oneAtATime } from "@/lib/activityPayouts/rules";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { usesTickets } from "@/lib/tickets";
 import type { ActivityState } from "./activity";
-import { isLeagueAdmin, type AdminCheckable } from "./admin";
+import { isLeagueAdmin, notAdmin, type AdminCheckable } from "./admin";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
 import { LOCK_UNCHECKED, namedLock, withLeagueLock } from "./lock";
 import { dc, withMaxWait } from "./rest";
@@ -309,7 +309,7 @@ export async function bonusTap(i: BonusTap, env: BonusTapEnv = realBonusTapEnv()
   let tried = false;
   try {
     const user = i.member?.user;
-    if (!user || !i.guild_id || !(await env.isAdmin(i))) return { reply: ONLY_ADMINS };
+    if (!user || !i.guild_id || !(await env.isAdmin(i))) return { reply: notAdmin(i, ONLY_ADMINS) };
     const lg = slug && Number.isInteger(season) && Number.isInteger(week) ? await env.league(slug) : null;
     // the admin role checked is this server's, so the league has to be this server's too
     if (!lg || discordOf(lg)?.guildId !== i.guild_id) return { reply: "That button isn't valid any more." };
