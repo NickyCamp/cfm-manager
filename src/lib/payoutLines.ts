@@ -1,7 +1,8 @@
 // What state a market_ledger line is in for paying it: used by the #previous-week-payouts report and its buttons
 // (discord/payouts.ts) and by the site's admin panel. No migration: the state lives in applied_at / applied_by / note.
 //   unapplied, applied_by null      free to pay
-//   "waiting <admin> <time36>"      an admin was given the command (manual fallback): in progress for 5 minutes, then free
+//   "waiting <admin> <time36>"      an admin was given the command (manual fallback): in progress for 5 minutes. Still there
+//                                   after that: nobody knows whether it was run, so an admin has to say. Age never frees it.
 //   "paying <admin> <time36>"       claimed for a send that's in flight, or was never recorded
 //   "check UnbelievaBoat · …"       may have been sent: a send with no clear answer, or a command that couldn't be recorded
 //   "sent move n · not recorded"    UnbelievaBoat confirmed the send, saving "paid" failed: it can only be marked sent
@@ -33,12 +34,19 @@ export function flagOf(appliedBy: string | null | undefined): { kind: FlagKind; 
   return m ? { kind: m[1] as FlagKind, ref: m[2] } : null;
 }
 
-/** May this unapplied line's Tickets already have been sent? Then it's never part of a Pay until an admin says. */
-export function isUnclear(note: string | null | undefined, appliedBy: string | null | undefined): boolean {
+/** May this unapplied line's Tickets already have been sent? Then it's never part of a Pay until an admin says.
+ *  A command still being waited for (isAwaited) isn't unclear yet: it's in progress. */
+export function isUnclear(note: string | null | undefined, appliedBy: string | null | undefined, now = Date.now()): boolean {
   const by = appliedBy || "";
   if (/^(paying|check|sent move)/.test(by)) return true;
+  // only the watcher, having looked, or an admin lets a command's lines go: one nobody let go (the database or the
+  // function failed partway) may have been run
+  if (/^waiting/.test(by)) return !isAwaited(by, now);
   return !by && FLAGGED.test(note || "");
 }
+/** May this line's Tickets already be in UnbelievaBoat, any command that's out included? Such a credit isn't money to
+ *  bet with (marketStore.ts ticketsAvailable; market_trade2, migration 0034, says the same in SQL). */
+export const maybeSent = (note: string | null | undefined, appliedBy: string | null | undefined) => /^waiting/.test(appliedBy || "") || isUnclear(note, appliedBy);
 const age = (state: "paying" | "waiting", appliedBy: string | null | undefined, now: number) => {
   const m = new RegExp(`^${state} \\S+ ([0-9a-z]+)$`).exec(appliedBy || "");
   return m ? now - parseInt(m[1], 36) : null;
@@ -70,11 +78,8 @@ export function reopenedAs(appliedBy: string | null | undefined): string | null 
 }
 
 /** An `or` filter (on top of applied_at being null) for claiming lines that were free when read. A command handed out
- *  since then isn't taken over: only the old, expired ones that were read. */
-export function freeFilter(lines: { applied_by: string | null }[]): string {
-  const expired = [...new Set(lines.map((l) => l.applied_by || "").filter((b) => b.startsWith("waiting")))];
-  return ["applied_by.is.null", "applied_by.like.confirmed%", ...expired.map((t) => `applied_by.eq.${t}`)].join(",");
-}
+ *  since then isn't taken over. */
+export const FREE_FILTER = "applied_by.is.null,applied_by.like.confirmed%";
 
 export const total = (lines: { amount: number | string }[]) => Math.round(lines.reduce((s, r) => s + Number(r.amount), 0));
 
@@ -149,7 +154,7 @@ export function owedByMember(rows: OwedRow[], now: number): OwedMember[] {
   for (const r of rows) {
     const m = members.get(r.userId) || { name: r.user, owed: [], check: [], busy: [] };
     const busy = inFlight(r.appliedBy, now) || isAwaited(r.appliedBy, now);
-    (busy ? m.busy : isUnclear(r.note, r.appliedBy) ? m.check : m.owed).push(r);
+    (busy ? m.busy : isUnclear(r.note, r.appliedBy, now) ? m.check : m.owed).push(r);
     members.set(r.userId, m);
   }
   const text = (r: OwedRow) => `${r.amount >= 0 ? "+" : "−"}${Math.round(Math.abs(r.amount)).toLocaleString("en-US")} · ${r.note || r.kind}`;
@@ -169,7 +174,7 @@ export async function markFromSite(db: Db, leagueId: string, action: "apply" | "
   for (let i = 0; i < ids.length; i += 200) {
     const { data, error } = await db.from("market_ledger").select("id, amount, note, applied_at, applied_by").eq("league_id", leagueId).in("id", ids.slice(i, i + 200));
     if (error) return { ok: false, error: error.message };
-    const allowed = ((data || []) as Line[]).filter((r) => (apply ? !r.applied_at && !isUnclear(r.note, r.applied_by) && !isAwaited(r.applied_by, now.getTime()) : r.applied_at && !/paid move \d+/.test(r.applied_by || "")));
+    const allowed = ((data || []) as Line[]).filter((r) => (apply ? !r.applied_at && !isUnclear(r.note, r.applied_by, now.getTime()) && !isAwaited(r.applied_by, now.getTime()) : r.applied_at && !/paid move \d+/.test(r.applied_by || "")));
     const res = await swap(db, allowed, (r) => (apply ? { applied_at: now.toISOString(), applied_by: `${by} (site)`.slice(0, 64) } : { applied_at: null, applied_by: reopenedAs(r.applied_by) }));
     if (res.error) return { ok: false, error: res.error };
     changed += res.ids.length;

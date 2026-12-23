@@ -30,6 +30,7 @@ export function fakeSupabase(tables: Record<string, Row[]>) {
     const tests: ((r: Row) => boolean)[] = [];
     const op: Op = { table, kind: "select" };
     let payload: Row[] = [], one = false, head = false, cols = "", span: [number, number] | null = null;
+    const sorts: [string, boolean][] = [];
     const add = (t: (r: Row) => boolean) => { tests.push(t); return q; };
     const shape = (r: Row) => (!cols.includes("->") ? r : Object.fromEntries(cols.split(",").map((c) => {
       const [alias, p] = c.includes(":") ? c.trim().split(":") : [c.trim(), c.trim()];
@@ -55,6 +56,13 @@ export function fakeSupabase(tables: Record<string, Row[]>) {
         }
       }
       if (head) return { data: null, count: hit.length, error: null };
+      if (sorts.length) hit = [...hit].sort((x, y) => {
+        for (const [c, asc] of sorts) {
+          const a = get(x, c) as number | string, b = get(y, c) as number | string;
+          if (a !== b) return (a < b ? -1 : 1) * (asc ? 1 : -1);
+        }
+        return 0;
+      });
       if (span) hit = hit.slice(span[0], span[1] + 1);
       const out = hit.slice(0, 1000).map(shape);
       return { data: structuredClone(one ? (out[0] ?? null) : out), error: null };
@@ -67,7 +75,8 @@ export function fakeSupabase(tables: Record<string, Row[]>) {
       delete: () => { op.kind = "delete"; return q; },
       single: () => { one = true; return q; },
       maybeSingle: () => { one = true; return q; },
-      order: () => q, limit: () => q, abortSignal: () => q,
+      order: (c: string, o?: { ascending?: boolean }) => { sorts.push([c, o?.ascending !== false]); return q; },
+      limit: () => q, abortSignal: () => q,
       range: (f: number, t: number) => { span = [f, t]; return q; },
       eq: (c: string, v: unknown) => add((r) => get(r, c) === v),
       neq: (c: string, v: unknown) => add((r) => get(r, c) !== v),
@@ -76,6 +85,7 @@ export function fakeSupabase(tables: Record<string, Row[]>) {
       not: (c: string) => add((r) => get(r, c) != null),
       contains: () => add(() => false),
       like: (c: string, v: string) => add((r) => like(v).test(String(get(r, c)))),
+      lt: (c: string, v: number | string) => add((r) => (get(r, c) as number | string) < v),
       gt: (c: string, v: number | string) => add((r) => (get(r, c) as number | string) > v),
       gte: (c: string, v: number | string) => add((r) => (get(r, c) as number | string) >= v),
       lte: (c: string, v: number | string) => add((r) => (get(r, c) as number | string) <= v),

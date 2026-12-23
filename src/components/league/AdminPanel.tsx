@@ -21,7 +21,7 @@ export type AdminData = {
   slug: string; tickets: boolean; field: "cash" | "bank"; caps: BetCaps; eco: Economy;
   /** Settings that couldn't be read: the standard ones are shown, and can't be saved over the league's own. */
   unread?: { tickets?: boolean; caps?: boolean; eco?: boolean };
-  owed: (OwedMember & { discord: string | null })[];
+  owed: (OwedMember & { discord: string | null; discordUnread?: boolean })[];
   week: { id: number; name: string; kickoff: string | null; kickoffText: string | null; final: boolean }[];
   finals: { id: number; name: string; kickoffText: string }[];
   discord: { linked: boolean; markets: boolean; games: boolean; gameWeeks: string[] };
@@ -204,7 +204,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
                     <td>{u.name}</td>
                     <td className={`num ${u.net > 0 ? "pos" : u.net < 0 ? "neg" : ""}`}>{signedTickets(u.net)}</td>
                     <td>
-                      {u.ids.length > 0 && (u.net === 0 ? <span className="muted">nothing to do</span> : u.discord ? <code>{`!${u.net > 0 ? "add" : "remove"}-money ${data.field} <@${u.discord}> ${Math.abs(u.net)}`}</code> : <span className="muted">no Discord linked</span>)}
+                      {u.ids.length > 0 && (u.net === 0 ? <span className="muted">nothing to do</span> : u.discord ? <code>{`!${u.net > 0 ? "add" : "remove"}-money ${data.field} <@${u.discord}> ${Math.abs(u.net)}`}</code> : <span className="muted">{u.discordUnread ? "couldn't check their Discord link: reload" : "no Discord linked"}</span>)}
                       {u.check?.sends != null && <div className="small" style={{ color: "var(--warn)" }}>⚠️ {signedTickets(u.check.sends)} may already have been sent: check UnbelievaBoat</div>}
                       {u.check?.bets != null && <div className="small" style={{ color: "var(--warn)" }}>⚠️ {signedTickets(u.check.bets)} to check: a stake or sale that wasn&apos;t confirmed</div>}
                       {u.busy !== null && <div className="small muted">⏳ {signedTickets(u.busy)} in progress in Discord</div>}

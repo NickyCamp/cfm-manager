@@ -8,8 +8,8 @@
 import { leagueSettingsById } from "@/lib/leagueSettings";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { allRows, closeTimes, fmtET, fmtETSec, ledgerRows, memberNames, type LedgerRow } from "@/lib/marketStore";
-import { bookKey, discordLinkOf, discordOfUser, moveTickets, REFUSED, type TicketsConfig } from "@/lib/tickets";
-import { claimedAt, CONFIRMED, flagOf, freeFilter, inFlight, isAwaited, isUnclear, moveOf, reopenedAs, resting, swap, total, unclearGroups, write, type FlagKind, type Line } from "@/lib/payoutLines";
+import { bookKey, discordLinkOf, moveTickets, REFUSED, type TicketsConfig } from "@/lib/tickets";
+import { claimedAt, CONFIRMED, flagOf, FREE_FILTER, inFlight, isAwaited, isUnclear, moveOf, reopenedAs, resting, swap, total, unclearGroups, write, type FlagKind, type Line } from "@/lib/payoutLines";
 import { getWeekSettledBets, type MySettled } from "@/lib/betBoardLoad";
 import { floatersOf } from "@/lib/floaters";
 import { prizeBook, prizeRulesOf, prizeThreshold, weekProtected, weekStartOf } from "@/lib/marketMode";
@@ -51,7 +51,7 @@ export type ReportDeps = {
   settings: typeof leagueSettingsById;
   names: typeof memberNames;
   closes: typeof closeTimes;
-  link: typeof discordOfUser;
+  link: PayDeps["link"];
 };
 
 /** Builds and posts the report. Returns the new state (channel, report key) and a summary line. */
@@ -63,7 +63,7 @@ export async function postPayoutReport(a: {
   week?: number | null;
   /** Something the admins should know about this report (prizes that couldn't be awarded). */
   warning?: string;
-}, deps: ReportDeps = { db: supabaseAdmin, ledger: ledgerRows, settings: leagueSettingsById, names: memberNames, closes: closeTimes, link: discordOfUser }): Promise<{ state: PayoutState; text: string }> {
+}, deps: ReportDeps = { db: supabaseAdmin, ledger: ledgerRows, settings: leagueSettingsById, names: memberNames, closes: closeTimes, link: (u) => discordLinkOf(u) }): Promise<{ state: PayoutState; text: string }> {
   const db = deps.db();
   const now = new Date();
   const reportKey = `${a.d.season.year}-${a.d.season.stage}-${a.d.season.week}.${now.getTime().toString(36)}`;
@@ -126,7 +126,8 @@ export async function postPayoutReport(a: {
     const later = await laterTrades(db, a.leagueId, uid, mine);
     const money = cardMoney(reportKey, uid, mine, now.getTime(), { later });
     const { net } = money;
-    const disc = await deps.link(uid).catch(() => null);
+    // undefined: couldn't look it up, which isn't "not linked" (no "by hand" for that)
+    const disc = await deps.link(uid).catch((e: Error) => { console.error("payouts discord link", e.message); return undefined; });
     const name = names.get(uid) || "Member";
     const bets = weekBets.get(uid) ?? [];
     const lines = [...bets.map(betLine), ...(bets.length ? [weekNetLine(bets, firstTier, mine.length > 0, protectedProfit(uid))] : []), ...money.payable.map(lineFor)];
@@ -146,9 +147,10 @@ export async function postPayoutReport(a: {
     if (checks.length) fields.push({ name: "Kickoff check", value: clip(checks.join("\n"), 1024) });
     const ob = openBy.get(uid);
     if (ob) fields.push({ name: "Still open (not counted yet)", value: `${ob.n} bet${ob.n === 1 ? "" : "s"}, ${n0(ob.cost)} Tickets staked` });
-    const who = disc ? `<@${disc.id}>` : `${name} (no Discord linked)`;
+    const who = disc ? `<@${disc.id}>` : `${name} (${disc === undefined ? "couldn't check their Discord link" : "no Discord linked"})`;
     const cmd = net === 0 ? "Nothing to add or remove." : disc
       ? payCommand(net, disc.id, a.tickets.field)
+      : disc === undefined ? `Couldn't check whether they've linked Discord: tap ${net > 0 ? "Pay" : "Take"}, which checks again.`
       : `${net > 0 ? "Add" : "Remove"} ${n0(Math.abs(net))} Tickets ${net > 0 ? "to" : "from"} ${name} by hand.`;
     const embed: Embed = {
       title: clip(`${name}${teamOf.get(uid) ? ` · ${teamOf.get(uid)}` : ""} · ${net !== 0 ? `${signed(net)} Tickets` : money.unclear.length ? (money.onlyFlags ? "needs a check" : "check UnbelievaBoat") : money.waiting.length ? "in progress" : "even"}`, 256),
@@ -197,7 +199,7 @@ export async function postPayoutReport(a: {
   const zero = cards.flatMap((c) => c.zero);
   for (let i = 0; i < zero.length; i += 200) {
     const part = zero.slice(i, i + 200);
-    await write(`net zero ${reportKey}`, () => db.from("market_ledger").update({ applied_at: now.toISOString(), applied_by: "nothing to apply (net 0)" }).in("id", part.map((r) => r.id)).is("applied_at", null).or(freeFilter(part)).select("id"));
+    await write(`net zero ${reportKey}`, () => db.from("market_ledger").update({ applied_at: now.toISOString(), applied_by: "nothing to apply (net 0)" }).in("id", part.map((r) => r.id)).is("applied_at", null).or(FREE_FILTER).select("id"));
   }
 
   let failed = 0; // (their lines are unpaid, so the next report has them again)
@@ -237,15 +239,58 @@ type Button = { type: number; style: number; label: string; custom_id: string; e
 const payButtons = (key: string, userId: string, net: number): Button[] => [
   { type: 2, style: 3, label: `${net > 0 ? "Pay" : "Take"} ${n0(Math.abs(net))} Tickets`, emoji: { name: "🎟️" }, custom_id: `mpp|${key}|${userId}|${net}` }, // the amount shown, so Pay never sends another
 ];
-const markRunButton = (key: string, userId: string): Button => ({ type: 2, style: 2, label: "I ran it ✓", custom_id: `mpa|${key}|${userId}` });
+/** The command holding a line: the time part of "waiting <admin> <time36>". I ran it and Cancel name theirs, so they
+ *  never answer for another one. */
+const commandOf = (appliedBy: string | null | undefined): string | null => /^waiting \S+ ([0-9a-z]+)$/.exec(appliedBy || "")?.[1] ?? null;
+/** applied_by for a command's lines once the watcher lets them go: free to pay, and still known to be that command's.
+ *  Anything else freed meanwhile (Not paid, Undo) doesn't carry it. */
+const releasedBy = (command: string) => `${CONFIRMED}, released ${command}`;
+/** The command that let a line go, when its stamp says. */
+const letGoBy = (appliedBy: string | null | undefined): string | null => (appliedBy?.startsWith(releasedBy("")) ? appliedBy.slice(releasedBy("").length) : null);
+const isReleased = (r: { applied_by: string | null }) => letGoBy(r.applied_by) != null;
+/** `command`, or "free|<amount shown>": no command to answer for, only that much that's free. */
+const markRunButton = (key: string, userId: string, command: string, tag = ""): Button => ({ type: 2, style: 2, label: `I ran it ✓${tag}`, custom_id: `mpa|${key}|${userId}|${command}` });
 const undoButton = (key: string, userId: string): Button => ({ type: 2, style: 2, label: "Undo (marks it unpaid)", custom_id: `mpu|${key}|${userId}|undo` });
-const cancelButton = (key: string, userId: string): Button => ({ type: 2, style: 2, label: "Cancel", custom_id: `mpu|${key}|${userId}|cancel` });
-/** The card's first row: Pay for what's free, and I ran it / Cancel while a command is out. */
-function mainButtons(key: string, userId: string, free: { amount: number | string }[], awaited: unknown[]): Button[] {
+const cancelButton = (key: string, userId: string, command: string, tag = ""): Button => ({ type: 2, style: 2, label: `Cancel${tag}`, custom_id: `mpu|${key}|${userId}|cancel|${command}` });
+/** A line as a card or the ledger has it. */
+type Out = { amount: number | string; applied_by?: string | null; appliedBy?: string | null };
+/** Lines grouped by the command their applied_by names, newest command first. */
+function byCommand(lines: Out[], of: (appliedBy: string | null | undefined) => string | null): [string, Out[]][] {
+  const groups = new Map<string, Out[]>();
+  for (const l of lines) {
+    const c = of(l.applied_by ?? l.appliedBy);
+    if (c) groups.set(c, [...(groups.get(c) || []), l]);
+  }
+  return [...groups].sort((x, y) => parseInt(y[0], 36) - parseInt(x[0], 36));
+}
+/** I ran it for each command that was let go and still has lines free: it marks those lines only ("r": its 5th part). */
+const letGoButtons = (key: string, userId: string, free: Out[]): Button[] =>
+  byCommand(free, letGoBy).map(([c, lines]) => markRunButton(key, userId, `${c}|r`, ` · ${n0(total(lines))}`));
+const isLetGoButton = (b: Button) => { const [kind, , , , fifth] = b.custom_id.split("|"); return kind === "mpa" && fifth === "r"; };
+/** Said on a card that has one, so a command run somewhere else isn't paid again. */
+const LET_GO = { name: "⚠️ Released without a reply", value: "UnbelievaBoat's reply was never seen for a command, so its lines are free again. If that command was run somewhere else, tap its I ran it button (it shows the amount), not Pay." };
+/** A card's own buttons: Pay for what's free, I ran it for each command that was let go, and I ran it / Cancel for
+ *  every command that's out, newest first (mainRows lays them out). */
+function mainButtons(key: string, userId: string, free: Out[], awaited: Out[]): Button[] {
   const net = total(free);
   const pay = net === 0 ? [] : payButtons(key, userId, net);
-  if (awaited.length) return [...pay, markRunButton(key, userId), cancelButton(key, userId)];
-  return pay.length || !free.length ? pay : [markRunButton(key, userId)];
+  const letGo = letGoButtons(key, userId, free);
+  const newest = byCommand(awaited, commandOf);
+  if (newest.length) return [...pay, ...letGo, ...newest.flatMap(([c, lines]) => {
+    const tag = newest.length > 1 ? ` · ${n0(total(lines))}` : "";
+    return [markRunButton(key, userId, c, tag), cancelButton(key, userId, c, tag)];
+  })];
+  return pay.length || !free.length ? [...pay, ...letGo] : [markRunButton(key, userId, `free|${net}`), ...letGo];
+}
+/** Those buttons in rows of at most 5, a command's I ran it and Cancel never split. */
+function mainRows(main: Button[]): Button[][] {
+  const rows: Button[][] = [];
+  for (let i = 0; i < main.length; i++) {
+    const unit = main[i].custom_id.startsWith("mpa|") && main[i + 1]?.custom_id.includes("|cancel|") ? [main[i], main[++i]] : [main[i]];
+    const row = rows[rows.length - 1];
+    if (row && row.length + unit.length <= 5) row.push(...unit); else rows.push(unit);
+  }
+  return rows;
 }
 
 /** For each kind of flagged line: the buttons (nothing is owed / it's owed) and why it's owed once freed. */
@@ -256,8 +301,8 @@ const FLAGS: Record<FlagKind, { nothing: string; owed: string; freed: string }> 
 };
 type Unsure = { id: number; amount: number | string; note: string | null; applied_by: string | null; later?: string };
 const wasSent = (group: Unsure[]) => /^sent move/.test(group[0].applied_by || "");
-/** Discord allows 5 rows: each send to check gets its own, under the main row if there is one. */
-const groupRoom = (main: Button[]) => (main.length ? 4 : 5);
+/** Discord allows 5 rows: each send to check gets its own, under the card's own buttons. */
+const groupRoom = (main: Button[]) => Math.max(0, 5 - mainRows(main).length);
 /** For each send to check: mpx = it went through, mpr = it didn't (not offered when UnbelievaBoat confirmed it). */
 function unclearRows(key: string, userId: string, main: Button[], lines: Unsure[], hidden: Set<number>): Button[][] {
   const groups = unclearGroups(lines);
@@ -278,7 +323,7 @@ function unclearRows(key: string, userId: string, main: Button[], lines: Unsure[
     ];
   });
 }
-const actionRows = (rows: Button[][]) => rows.filter((r) => r.length).map((components) => ({ type: 1, components }));
+const actionRows = (rows: Button[][]) => rows.filter((r) => r.length).slice(0, 5).map((components) => ({ type: 1, components }));
 
 const WARN = "⚠️ Check UnbelievaBoat", TO_CHECK = "⚠️ To check", BUSY = "⏳ In progress";
 /** Discord refuses a message whose embed text adds up to more than this. */
@@ -330,7 +375,8 @@ function unclearFields(lines: Unsure[], main: Button[], space: number) {
 
 /** The card with its warnings brought up to date for the buttons and lines it now has, inside Discord's limit. */
 function cardWith(e: Embed, main: Button[], left: Unsure[]) {
-  const kept = (e.fields || []).filter((f) => f.name !== WARN && !f.name.startsWith(TO_CHECK) && (f.name !== BUSY || main.some((b) => b.label === "Cancel")));
+  const kept = [...(e.fields || []).filter((f) => f.name !== WARN && !f.name.startsWith(TO_CHECK) && f.name !== LET_GO.name && (f.name !== BUSY || main.some((b) => b.label.startsWith("Cancel")))),
+    ...(main.some(isLetGoButton) ? [LET_GO] : [])];
   const unsure = left.length ? unclearFields(left, main, CARD_MAX - size({ ...e, fields: kept })) : { fields: [], hidden: new Set<number>() };
   return { embed: fitCard({ ...e, fields: [...kept, ...unsure.fields] }), hidden: unsure.hidden };
 }
@@ -365,7 +411,7 @@ async function laterTrades(db: ReturnType<typeof supabaseAdmin>, leagueId: strin
 /** What a new report card asks an admin to do. Lines that may already have been sent, or whose command an admin was
  *  just given, aren't part of the Pay total. */
 export function cardMoney<T extends { id: number; amount: number; note: string; appliedBy: string | null }>(key: string, userId: string, mine: T[], now = Date.now(), opts: { space?: number; later?: Map<number, string> } = {}) {
-  const unclear = mine.filter((r) => isUnclear(r.note, r.appliedBy));
+  const unclear = mine.filter((r) => isUnclear(r.note, r.appliedBy, now));
   const waiting = mine.filter((r) => !unclear.includes(r) && isAwaited(r.appliedBy, now));
   const payable = mine.filter((r) => !unclear.includes(r) && !waiting.includes(r));
   const net = total(payable);
@@ -378,9 +424,10 @@ export function cardMoney<T extends { id: number; amount: number; note: string; 
     payable, waiting, unclear, net, unclearSum: total(unclear), flaggedSum: total(flagged), onlyFlags,
     fields: [
       ...(waiting.length ? [{ name: BUSY, value: `${n0(total(waiting))} Tickets are waiting for a command an admin was just given: tap I ran it, or Cancel.` }] : []),
+      ...(main.some(isLetGoButton) ? [LET_GO] : []),
       ...view.fields,
     ],
-    rows: [main, ...unclearRows(key, userId, main, unsure, view.hidden)].filter((r) => r.length),
+    rows: [...mainRows(main), ...unclearRows(key, userId, main, unsure, view.hidden)].filter((r) => r.length),
     footer: unclear.length ? (onlyFlags ? "Something to check: see below" : "Check UnbelievaBoat: see below") : waiting.length ? "Waiting for a command" : net === 0 ? "Nothing to pay" : "Not paid yet",
   };
 }
@@ -398,8 +445,15 @@ function withNet(e: Embed, net: number, scrub = false): Embed {
 
 /** A card's line: what paying it needs, and what looking for a retry needs. */
 type CardLine = Line & { market_key?: string | null; outcome_id?: string | null; created_at?: string | null };
-const linesOf = (db: ReturnType<typeof supabaseAdmin>, leagueId: string, userId: string, key: string) =>
-  db.from("market_ledger").select("id, amount, note, applied_at, applied_by, market_key, outcome_id, created_at").eq("league_id", leagueId).eq("user_id", userId).eq("report_key", key);
+/** Every line on one card. All of them: a total over only the first 1,000 can be more than what's owed. */
+async function linesOf(db: ReturnType<typeof supabaseAdmin>, leagueId: string, userId: string, key: string): Promise<{ data: CardLine[] | null; error: { message: string } | null }> {
+  try {
+    return { data: await allRows<CardLine>((from, to) => db.from("market_ledger").select("id, amount, note, applied_at, applied_by, market_key, outcome_id, created_at")
+      .eq("league_id", leagueId).eq("user_id", userId).eq("report_key", key).order("id").range(from, to)), error: null };
+  } catch (e) { return { data: null, error: { message: (e as Error).message } }; }
+}
+/** The most lines one tap can mark: a write only answers for 1,000 of them. */
+const PAY_MAX = 1000;
 const flaggedOf = (lines: CardLine[]) => lines.map((r) => ({ id: r.id, appliedBy: r.applied_by, market: r.market_key, outcome: r.outcome_id, at: r.created_at }));
 
 /** What Pay and the watcher reach outside for; tests pass fakes. */
@@ -420,37 +474,49 @@ export type RunWatch = { leagueId: string; key: string; userId: string; adminId:
 
 /** Pay (mpp): the card waits for the command and the admin gets it privately (`command`, alone in its message so
  *  Copy Text copies exactly it); `watch` tells the route to look for UnbelievaBoat's reply (watchForRun).
- *  I ran it (mpa): marks it paid by hand. Undo / Cancel (mpu): back to unpaid. For a send that may already have gone
+ *  I ran it (mpa): marks it paid by hand. Undo / Cancel (mpu): back to unpaid. I ran it and Cancel act on their own
+ *  command's lines while it's waited for, or on the ones it left behind once it was let go (releasedBy); an older one is
+ *  answered by mpx / mpr. A button that names no command marks only what it was shown for. For a send that may already have gone
  *  through (the 4th part of the id is one of its lines): mpx marks it paid, mpr frees it to be paid again.
  *  Returns the card update (type 7). */
 export async function payoutButton(leagueId: string, customId: string, by: string, embeds: Embed[], cfg?: TicketsConfig | null, ctx?: { adminId?: string; channelId?: string }, deps: PayDeps = REAL): Promise<{ type: number; data: Record<string, unknown>; command?: string; watch?: RunWatch }> {
-  // the 4th part: the amount shown (mpp), cancel or undo (mpu), or a line of the send being answered for (mpx, mpr)
-  const [kind, key, userId, extra] = customId.split("|");
+  // the 4th part: the amount shown (mpp), the command or "free" (mpa), cancel or undo (mpu), or a line of the send
+  // being answered for (mpx, mpr). The 5th: the command a Cancel is for, or the amount a "free" I ran it was shown for.
+  const [kind, key, userId, extra, fifth] = customId.split("|");
   const db = deps.db();
   const e = { ...(embeds[0] || {}) };
   const now = new Date(deps.now());
   const reply = (content: string) => ({ type: 4, data: { content, flags: 1 << 6 } });
   const { data, error: le } = await linesOf(db, leagueId, userId, key);
   if (le) return reply(`Couldn't read that card: ${le.message}`);
-  const lines = (data || []) as CardLine[];
+  const lines = data || [];
   if (!lines.length) return reply("This card is out of date: post the report again.");
   const later = await laterTrades(db, leagueId, userId, flaggedOf(lines));
   const open = lines.filter((r) => !r.applied_at);
-  const unclear = open.filter((r) => isUnclear(r.note, r.applied_by));
+  const unclear = open.filter((r) => isUnclear(r.note, r.applied_by, now.getTime()));
   const awaited = open.filter((r) => isAwaited(r.applied_by, now.getTime()));
   const payable = open.filter((r) => !unclear.includes(r) && !awaited.includes(r));
   /** Lines whose command was given out, however long ago. */
   const commanded = open.filter((r) => /^waiting/.test(r.applied_by || ""));
+  /** The commands still waited for. A button posted before buttons named theirs means the only one. */
+  const out = [...new Set(awaited.map((r) => commandOf(r.applied_by)!))];
+  const twoOut = "Two commands are out on this card: post the report again and use the buttons there.";
+  const linesFor = (command: string | undefined) => (command ? awaited.filter((r) => commandOf(r.applied_by) === command) : []);
+  /** Are command `c`'s lines still to be checked: too old, or the watcher couldn't tell? */
+  const held = (c: string) => unclear.some((r) => commandOf(r.applied_by) === c || /seen msg/.test(r.applied_by || "") || (r.applied_by || "").endsWith(`unseen ${c}`));
   const amount = total(payable);
 
   /** The updated card. `left`: lines still to be checked. `net`: what's to pay now, if the card may say otherwise. */
   const card = (footer: string, main: Button[], left: Line[] = unclear, net?: number, scrub = false) => {
     const unsure = left.map((r) => ({ ...r, later: later.get(r.id) }));
     const view = cardWith({ ...(net === undefined ? e : withNet(e, net, scrub)), footer: { text: footer } }, main, unsure);
-    return { type: 7, data: { embeds: [view.embed], components: actionRows([main, ...unclearRows(key, userId, main, unsure, view.hidden)]), allowed_mentions: { parse: [] } } };
+    return { type: 7, data: { embeds: [view.embed], components: actionRows([...mainRows(main), ...unclearRows(key, userId, main, unsure, view.hidden)]), allowed_mentions: { parse: [] } } };
   };
   const main = (free: Line[], waiting: Line[] = awaited) => mainButtons(key, userId, free, waiting);
+  /** A button whose command can't be answered here any more: nothing changes, and the card shows what's to check. */
+  const tooOld = () => card("⚠️ That command can't be answered with that button any more: check UnbelievaBoat, then use the buttons for it below", main(payable), unclear, amount);
   const sentByMove = lines.some((r) => /paid move \d+/.test(r.applied_by || ""));
+  if (kind === "mpp" && payable.length > PAY_MAX) return reply(`This card has ${n0(payable.length)} unpaid lines, more than a button can mark at once. Nothing was sent: run the command from the site's Payouts tab and mark it there.`);
   /** Nothing free to pay, but something to check. */
   const onlyUnclear = () => unclear.some((r) => inFlight(r.applied_by, now.getTime()))
     ? reply("Someone is already paying this card.")
@@ -509,29 +575,56 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
     if (!cancel && sentByMove) return reply("That was sent through UnbelievaBoat, so it can't be undone here. To take it back, run /remove-money by hand.");
     // that older button may have been a Cancel tapped just too late: ask before reopening what was only just paid
     if (!cancel && !extra && lines.some((r) => justMarked(r, now.getTime()))) return card("Marked paid a few minutes ago, so nothing was changed. To reopen it, tap Undo.", [...main(payable), undoButton(key, userId)]);
-    const back = cancel ? commanded : lines.filter((r) => r.applied_at);
-    // (an older card's "Not paid (try again)" is also mpu: it gets the buttons that act on those lines)
-    if (!back.length && !payable.length && unclear.length) return onlyUnclear();
+    let back: CardLine[];
+    if (cancel) {
+      if (!fifth && out.length > 1) return reply(twoOut);
+      const c = fifth || out[0];
+      back = linesFor(c);
+      if (!back.length) {
+        if (c ? held(c) : commanded.length) return tooOld();
+        return reply(open.length ? "Nothing on this card is waiting for that command any more, so nothing was changed." : "Already marked paid.");
+      }
+    } else {
+      back = lines.filter((r) => r.applied_at);
+      if (back.length > PAY_MAX) return reply(`This card has ${n0(back.length)} paid lines, more than a button can reopen at once. Nothing was changed: settle any difference in UnbelievaBoat by hand.`);
+      // (an older card's "Not paid (try again)" is also mpu: it gets the buttons that act on those lines)
+      if (!back.length && !payable.length && unclear.length) return onlyUnclear();
+    }
     const reopened = (r: Line): Line => ({ ...r, applied_at: null, applied_by: r.applied_at ? reopenedAs(r.applied_by) : resting(r.note) });
     const res = await swap(db, back, (r) => (r.applied_at ? { applied_at: null, applied_by: reopened(r).applied_by } : { applied_by: reopened(r).applied_by }));
     if (res.error) return reply(`Couldn't save that: ${res.error}`);
     if (res.ids.length !== back.length) return reply("That card changed in the meantime. Try again.");
     const still = awaited.filter((r) => !back.includes(r)); // another command is still out: not free, and keeps its buttons
     const unpaid = lines.map((r) => (back.includes(r) ? reopened(r) : r)).filter((r) => !r.applied_at && !still.includes(r));
-    const left = unpaid.filter((r) => isUnclear(r.note, r.applied_by));
+    const left = unpaid.filter((r) => isUnclear(r.note, r.applied_by, now.getTime()));
     const free = unpaid.filter((r) => !left.includes(r));
     return card("Not paid yet", main(free, still), left, total(free));
   }
   if (!open.length) return reply("Already marked paid.");
   if (kind === "mpa") {
     // on a card waiting for its command, "it" is that command: lines freed since then aren't in it
-    const ran = commanded.length ? commanded : payable;
+    if (!extra && out.length > 1) return reply(twoOut);
+    const c = extra === "free" ? undefined : extra || out[0];
+    let ran: CardLine[];
+    if (c) {
+      ran = linesFor(c);
+      // let go: only the lines it left behind, not whatever else has been freed since
+      if (!ran.length) ran = payable.filter((r) => r.applied_by === releasedBy(c));
+      if (!ran.length) return held(c) ? tooOld() : reply("Nothing on this card is left from that command, so nothing was marked. If you already ran it or paid by hand, use Mark applied on the site's Payouts tab.");
+    } else {
+      if (!extra && commanded.length) return tooOld();
+      // it names no command, so it marks only what it was shown for: its amount, or (an older button) nothing to pay
+      ran = payable;
+      const moved = total(ran) !== Number(fifth ?? 0) || (!extra && ran.some(isReleased));
+      if (ran.length && moved) return reply("What's free on this card has changed since that button was posted, so nothing was marked. If you already ran it or paid by hand, use Mark applied on the site's Payouts tab; otherwise post the report again and use the buttons there.");
+    }
     if (!ran.length) return onlyUnclear();
+    if (ran.length > PAY_MAX) return reply(`This card has ${n0(ran.length)} unpaid lines, more than a button can mark at once. Nothing was changed: mark them on the site's Payouts tab.`);
     const res = await swap(db, ran, () => ({ applied_at: now.toISOString(), applied_by: `${by} (by hand)`.slice(0, 64) }));
     if (res.error) return reply(`Couldn't save that: ${res.error}. Tap I ran it again in a minute; don't run the command again.`);
     if (res.ids.length !== ran.length) return reply("That card changed in the meantime. Try again.");
     const still = payable.filter((r) => !ran.includes(r));
-    return card(`✅ Paid · marked by ${by} · ${fmtET(now)}`, [...main(still, []), undoButton(key, userId)], unclear, still.length ? total(still) : undefined);
+    return card(`✅ Paid · marked by ${by} · ${fmtET(now)}`, [...main(still, awaited.filter((r) => !ran.includes(r))), undoButton(key, userId)], unclear, still.length ? total(still) : undefined);
   }
   if (kind !== "mpp") return reply("Unknown button.");
   if (!payable.length) return awaited.length ? reply("Someone is already paying this card: a command is waiting. Tap I ran it or Cancel, or try again in a few minutes.") : onlyUnclear();
@@ -547,7 +640,7 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
     // claim first (one admin tap wins, a double tap or a second admin finds nothing to claim), then send once
     const claim = `paying ${ctx?.adminId || "?"} ${now.getTime().toString(36)}`.slice(0, 64);
     const { data: got, error: ce } = await db.from("market_ledger").update({ applied_by: claim }).in("id", payable.map((r) => r.id))
-      .is("applied_at", null).or(freeFilter(payable)).select("id, amount");
+      .is("applied_at", null).or(FREE_FILTER).select("id, amount");
     if (ce) return reply(`Couldn't save that: ${ce.message}`);
     if (!got?.length) return reply("Someone is already paying this card.");
     const ids = got.map((r) => Number(r.id));
@@ -557,8 +650,10 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
     const stampClaim = (what: string, patch: Record<string, unknown>, only = ids) => write(what, () => db.from("market_ledger").update(patch).in("id", only).eq("applied_by", claim).select("id"));
     const release = async () => {
       let ok = true;
-      for (const to of [null, CONFIRMED]) {
-        const part = claimed.filter((r) => resting(r.note) === to).map((r) => r.id);
+      // a let-go line gets its stamp back: its command may still have been run somewhere else
+      const before = (r: Line) => (isReleased(r) ? r.applied_by : resting(r.note));
+      for (const to of new Set(claimed.map(before))) {
+        const part = claimed.filter((r) => before(r) === to).map((r) => r.id);
         if (part.length && !(await stampClaim("release", { applied_by: to }, part)).rows) ok = false;
       }
       return ok;
@@ -589,7 +684,7 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
       const why = /404/.test(error) ? "UnbelievaBoat doesn't know this member in the server (or the CFM Manager app isn't authorized there)." : /40[13]/.test(error) ? "UnbelievaBoat refused: the CFM Manager app isn't authorized for this server." : error.slice(0, 160);
       if (!(await release())) return card(`❌ Not paid: ${why} The card couldn't be unlocked: in a couple of minutes tap Not paid (try again).`, main([]), as(claim), unclaimed, true);
       const again = main(claimed);
-      return card(`❌ Not paid: ${why} Try again${awaited.length ? "." : ", or pay by hand and tap I ran it."}`, awaited.length ? again : [...again, markRunButton(key, userId)], unclear, sending);
+      return card(`❌ Not paid: ${why} Try again${awaited.length ? "." : ", or pay by hand and tap I ran it."}`, awaited.length ? again : [...again, markRunButton(key, userId, `free|${sending}`)], unclear, sending);
     }
     // timeout / server error: it may have gone through. Keep it claimed so nobody pays it twice.
     const check = `check UnbelievaBoat · move ${mv.id ?? "?"}`.slice(0, 64);
@@ -599,16 +694,17 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
   // fallback: wait for the command to be run
   const token = `waiting ${ctx?.adminId || "?"} ${now.getTime().toString(36)}`.slice(0, 64);
   const { data: got, error } = await db.from("market_ledger").update({ applied_by: token }).in("id", payable.map((r) => r.id))
-    .is("applied_at", null).or(freeFilter(payable)).select("id, amount");
+    .is("applied_at", null).or(FREE_FILTER).select("id, amount");
   if (error) return reply(`Couldn't save that: ${error.message}`);
   if (!got?.length) return reply("Someone is already paying this card.");
   const owed = total(got);
+  const mine = payable.filter((r) => got.some((g) => Number(g.id) === r.id)).map((r) => ({ ...r, applied_by: token }));
   const verb = owed > 0 ? "add" : "remove";
   const command = disc
     ? `/${verb}-money target: <@${disc.id}> amount: ${Math.abs(owed)}${cfg?.field === "bank" ? "\n-# Tickets go in bank in this league." : ""}\n-# Run it in this channel within 4 minutes and the card marks itself paid.`
     : `${owed > 0 ? "Add" : "Remove"} ${n0(Math.abs(owed))} Tickets by hand (this member hasn't linked Discord with /connect), then tap **I ran it** on the card.`;
   return {
-    ...card(`⏳ Waiting for /${verb}-money from ${by} in this channel · ${fmtET(now)}`, [markRunButton(key, userId), cancelButton(key, userId)], unclear, owed),
+    ...card(`⏳ Waiting for /${verb}-money from ${by} in this channel · ${fmtET(now)}`, main([], [...mine, ...awaited]), unclear, owed),
     command,
     watch: disc && ctx?.adminId && ctx.channelId ? { leagueId, key, userId, adminId: ctx.adminId, channelId: ctx.channelId, since: now.getTime(), token, amount: owed, discordId: disc.id } : undefined,
   };
@@ -634,13 +730,32 @@ function replyMatches(text: string, discordId: string | null, adminId: string, a
   return namedById || Boolean(discordId && mentioned.includes(discordId));
 }
 
+/** Takes an UnbelievaBoat reply for this card. market_used_replies (migration 0035) holds each reply's message id once, so
+ *  two cards watching at the same moment can't both be marked by one reply. "used": another card has it. "unknown":
+ *  couldn't tell. "untracked": the table isn't there yet, and the ledger check before this is all there is.
+ *  The claim is this wait's (its token): the same card's next command can't take it over. */
+async function takeReply(db: ReturnType<typeof supabaseAdmin>, w: RunWatch, messageId: string): Promise<"mine" | "used" | "unknown" | "untracked"> {
+  const { error } = await db.from("market_used_replies").insert({ message_id: messageId, league_id: w.leagueId, user_id: w.userId, report_key: w.key, token: w.token });
+  if (!error) return "mine";
+  if (error.code === "42P01" || error.code === "PGRST205") return "untracked";
+  if (error.code !== "23505") { console.error("payout watch reply", error.message); return "unknown"; }
+  // already there: by this wait when an earlier answer to the insert was lost
+  const { data, error: re } = await db.from("market_used_replies").select("user_id, report_key, token").eq("message_id", messageId).maybeSingle();
+  if (re || !data) { console.error("payout watch reply", re?.message ?? "no row"); return "unknown"; }
+  // the token alone is only the admin and the millisecond: the card has to match too
+  return data.token === w.token && data.user_id === w.userId && data.report_key === w.key ? "mine" : "used";
+}
+
 /** After Pay: watch the payouts channel for UnbelievaBoat's reply to the admin's /add-money (or /remove-money),
  *  for up to ~4 minutes. A reply counts when it answers that admin's command of the right name; if the bot can
  *  read the reply's text, it must fit this card too (replyMatches). Each reply pays one card only.
- *  Stops when the card is marked or cancelled some other way. Returns the card update, or null if nothing to change. */
+ *  Stops when the card is marked or cancelled some other way. Returns the card update, or null if nothing to change.
+ *  The lines are only let go when the last look at the channel worked and showed nothing that could be the command:
+ *  otherwise they're left for an admin to check. */
 export async function watchForRun(w: RunWatch, embeds: Embed[], by: string, deps: PayDeps = REAL): Promise<Record<string, unknown> | null> {
   const db = deps.db();
   const name = `${w.amount > 0 ? "add" : "remove"}-money`;
+  const command = commandOf(w.token) ?? "free";
   const after = snowflakeAt(w.since - 5_000);
   const e = { ...(embeds[0] || {}) };
   const amt = Math.abs(w.amount);
@@ -648,31 +763,40 @@ export async function watchForRun(w: RunWatch, embeds: Embed[], by: string, deps
   const read = async () => {
     const { data, error } = await linesOf(db, w.leagueId, w.userId, w.key);
     if (error) console.error("payout watch read", error.message);
-    return error ? null : ((data || []) as CardLine[]);
+    return error ? null : (data || []);
   };
   /** The card update, keeping the warning and buttons for any lines still to be checked. */
   const update = async (footer: string, main: Button[], lines: CardLine[], net?: number) => { // net: only for cards that may hold sent money
-    const open = lines.filter((r) => !r.applied_at && isUnclear(r.note, r.applied_by));
+    const open = lines.filter((r) => !r.applied_at && isUnclear(r.note, r.applied_by, deps.now()));
     const later = await laterTrades(db, w.leagueId, w.userId, flaggedOf(open));
     const left = open.map((r) => ({ ...r, later: later.get(r.id) }));
     const view = cardWith({ ...(net === undefined ? e : withNet(e, net, true)), footer: { text: footer } }, main, left);
-    return { embeds: [view.embed], components: actionRows([main, ...unclearRows(w.key, w.userId, main, left, view.hidden)]), allowed_mentions: { parse: [] } };
+    return { embeds: [view.embed], components: actionRows([...mainRows(main), ...unclearRows(w.key, w.userId, main, left, view.hidden)]), allowed_mentions: { parse: [] } };
   };
   /** Free lines this wait doesn't cover (freed after the command was given). */
-  const others = (lines: Line[]) => lines.filter((r) => !r.applied_at && r.applied_by !== w.token && !isUnclear(r.note, r.applied_by) && !isAwaited(r.applied_by, deps.now()));
+  const others = (lines: Line[]) => lines.filter((r) => !r.applied_at && r.applied_by !== w.token && !isUnclear(r.note, r.applied_by, deps.now()) && !isAwaited(r.applied_by, deps.now()));
+  /** Lines other commands are still out for: their buttons stay on this card. */
+  const stillOut = (lines: Line[]) => lines.filter((r) => !r.applied_at && r.applied_by !== w.token && isAwaited(r.applied_by, deps.now()));
+  const commandButtons = (awaited: Line[]) => mainButtons(w.key, w.userId, [], awaited);
+  /** I ran it for commands let go earlier, on the cards that offer no mainButtons for their free lines. */
+  const earlier = (lines: Line[]) => letGoButtons(w.key, w.userId, others(lines));
   let channelRead = false;
+  /** The last look worked: the card and the channel were read, and every reply in it could be judged. */
+  let sure = false;
   while (deps.now() < deadline) {
     await deps.sleep(10_000); // was 5 s: fewer Discord calls (global rate limit, 2026-12-11)
     const lines = await read();
-    if (!lines) continue;
+    if (!lines) { sure = false; continue; }
     const mine = lines.filter((r) => !r.applied_at && r.applied_by === w.token);
     if (!mine.length) return null; // marked by hand, cancelled, or another Pay tap took over
     let r: Awaited<ReturnType<typeof dc>>;
     try { r = await deps.dc("GET", `/channels/${w.channelId}/messages?after=${after}&limit=50`); }
-    catch (err) { console.error("payout watch messages", (err as Error).message); continue; }
-    if (!r.ok) { console.error("payout watch messages", r.status); continue; }
+    catch (err) { sure = false; console.error("payout watch messages", (err as Error).message); continue; }
+    if (!r.ok) { sure = false; console.error("payout watch messages", r.status); continue; }
+    if (!Array.isArray(r.data)) { sure = false; console.error("payout watch messages: not a list", r.status); continue; }
     channelRead = true;
-    const msgs = (Array.isArray(r.data) ? (r.data as unknown as Msg[]) : []).sort((x, y) => (BigInt(x.id) < BigInt(y.id) ? -1 : 1));
+    let doubt = r.data.length >= 50; // a full page: there may be more than this look saw
+    const msgs = (r.data as unknown as Msg[]).sort((x, y) => (BigInt(x.id) < BigInt(y.id) ? -1 : 1));
     for (const m of msgs) {
       const meta = m.interaction_metadata || m.interaction;
       const cmd = m.interaction?.name || m.interaction_metadata?.name || "";
@@ -681,7 +805,11 @@ export async function watchForRun(w: RunWatch, embeds: Embed[], by: string, deps
       if (text && !replyMatches(text, w.discordId, w.adminId, amt)) continue; // readable, but about someone or something else
       const { data: used, error: ue } = await db.from("market_ledger").select("id").eq("league_id", w.leagueId).like("applied_by", `%msg ${m.id}%`).limit(1);
       if (ue) console.error("payout watch used reply", ue.message);
-      if (ue || used?.length) continue; // can't tell, or that reply already paid another card
+      if (ue) { doubt = true; continue; } // can't tell whether it already paid another card
+      if (used?.length) continue;
+      const claim = await takeReply(db, w, m.id);
+      if (claim === "unknown") { doubt = true; continue; }
+      if (claim === "used") continue;
       const now = new Date(deps.now());
       const stamp = (patch: Record<string, unknown>) => () => db.from("market_ledger").update(patch).in("id", mine.map((x) => x.id)).is("applied_at", null).eq("applied_by", w.token).select("id");
       const done = await write(`command seen, msg ${m.id}`, stamp({ applied_at: now.toISOString(), applied_by: `${by} · msg ${m.id}`.slice(0, 64) }));
@@ -690,23 +818,53 @@ export async function watchForRun(w: RunWatch, embeds: Embed[], by: string, deps
         // take the lines out of what a Pay can claim; if even that fails they're still waiting, and I ran it marks them
         const check = `check UnbelievaBoat · seen msg ${m.id}`;
         const marked = await write(check, stamp({ applied_by: check }));
+        // not marked: they're still waiting, so this command keeps I ran it (not Cancel: it was run)
+        const left = commandButtons([...(marked.rows ? [] : mine), ...stillOut(lines)]).filter((b) => b.custom_id !== cancelButton(w.key, w.userId, command).custom_id);
         return update(`⚠️ /${name} was seen but couldn't be recorded: tap I ran it, don't run it again.`,
-          marked.rows ? [] : [markRunButton(w.key, w.userId)], lines.map((x) => (marked.rows && mine.includes(x) ? { ...x, applied_by: check } : x)), total(others(lines)));
+          [...earlier(lines), ...left], lines.map((x) => (marked.rows && mine.includes(x) ? { ...x, applied_by: check } : x)), total(others(lines)));
       }
-      if (!done.rows.length) return null;
+      if (!done.rows.length) {
+        // no row changed: the card changed just now, or an earlier try did land and only its answer was lost
+        const { data: has, error: he } = await db.from("market_ledger").select("id").eq("league_id", w.leagueId).like("applied_by", `%msg ${m.id}%`).limit(1);
+        if (he) console.error("payout watch used reply", he.message);
+        if (!has?.some((x) => mine.some((l) => l.id === Number(x.id)))) {
+          // nothing of this card's carries the reply, so another card may be its own. Kept when that couldn't be read.
+          if (claim === "mine" && !he && !has?.length) {
+            const { error } = await db.from("market_used_replies").delete().eq("message_id", m.id);
+            if (error) console.error("payout watch reply release", error.message);
+          }
+          return null;
+        }
+      }
       const still = others(lines);
-      return update(`✅ Paid · ${by} ran /${name} · ${fmtET(now)}`, [...(total(still) ? payButtons(w.key, w.userId, total(still)) : []), undoButton(w.key, w.userId)], lines);
+      const paid = lines.map((x) => (mine.includes(x) ? { ...x, applied_at: now.toISOString() } : x));
+      return update(`✅ Paid · ${by} ran /${name} · ${fmtET(now)}`, [...(total(still) ? payButtons(w.key, w.userId, total(still)) : []), ...earlier(lines), ...commandButtons(stillOut(lines)), undoButton(w.key, w.userId)], paid);
     }
+    sure = !doubt;
   }
   // not seen: put the card back so it can be marked by hand or paid again
   const last = await read();
   if (!last) return null;
   const waiting = last.filter((r) => !r.applied_at && r.applied_by === w.token);
   if (!waiting.length) return null;
-  const res = await swap(db, waiting, (r) => ({ applied_by: resting(r.note) }));
-  if (res.error) console.error("payout watch release", res.error);
-  const free = total([...waiting, ...others(last)]);
-  return update(channelRead ? `Didn't see /${name} run here within 4 minutes. Ran it somewhere else? Tap I ran it. Otherwise tap Pay again.`
-    : `⚠️ I couldn't read this channel, so I can't tell whether /${name} was run. Don't run it again without checking UnbelievaBoat; if it's there, tap I ran it.`,
-    [...payButtons(w.key, w.userId, free || w.amount || 1), markRunButton(w.key, w.userId)], last, channelRead ? undefined : free);
+  if (!sure) {
+    // nobody knows whether it was run: these wait for an admin's answer, however long that takes
+    const unseen = `check UnbelievaBoat · unseen ${w.since.toString(36)}`;
+    const res = await swap(db, waiting, () => ({ applied_by: unseen }));
+    if (res.error) console.error("payout watch hold", res.error); // still "waiting", which is checked too once it's old
+    const free = others(last);
+    const why = channelRead ? "I couldn't finish checking this channel" : "I couldn't read this channel";
+    return update(`⚠️ ${why}, so I can't tell whether /${name} was run. Don't run it again without checking UnbelievaBoat; if it's there, tap I ran it.`,
+      res.error ? [...earlier(last), ...commandButtons([...waiting, ...stillOut(last)])] : [...(total(free) ? payButtons(w.key, w.userId, total(free)) : []), ...earlier(last), ...commandButtons(stillOut(last))],
+      res.error ? last : last.map((r) => (res.ids.includes(r.id) ? { ...r, applied_by: unseen } : r)), total(free));
+  }
+  const res = await swap(db, waiting, () => ({ applied_by: releasedBy(command) }));
+  if (res.error) {
+    console.error("payout watch release", res.error);
+    return update(`Didn't see /${name} run here, but the card couldn't be unlocked. Ran it somewhere else? Tap I ran it. Otherwise tap Cancel.`,
+      [...earlier(last), ...commandButtons([...waiting, ...stillOut(last)])], last);
+  }
+  const now = last.map((r) => (res.ids.includes(r.id) ? { ...r, applied_by: releasedBy(command) } : r));
+  return update(`Didn't see /${name} run here within 4 minutes. Ran it somewhere else? Tap I ran it. Otherwise tap Pay again.`,
+    mainButtons(w.key, w.userId, others(now), stillOut(now)), now);
 }
