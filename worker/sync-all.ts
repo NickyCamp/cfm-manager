@@ -24,7 +24,7 @@ import { createClient } from "@supabase/supabase-js";
 import { blazeLogin, refreshToken, EaError, type EaToken } from "../src/lib/ea/client";
 import { pickBackups, type BackupRow } from "../src/lib/ea/backups";
 import { LOGIN_RETRY_MS } from "../src/lib/ea/loginRetry";
-import { connectFailLine, otherAccountLine, type ConnectProblem } from "../src/lib/ea/syncReport";
+import { connectFailLine, logError, otherAccountLine, stackFrames, type ConnectProblem } from "../src/lib/ea/syncReport";
 import { decryptJson, encryptJson } from "../src/lib/crypto";
 import { signWorkerCall } from "../src/lib/workerSig";
 import { updateSettings } from "../src/lib/leagueSettingsCore";
@@ -306,14 +306,14 @@ async function syncLeague(lg: League): Promise<string> {
   };
   if (!candidates.length) { log("- **No EA account is linked to this league.** Someone in the league needs to connect EA again."); return finish("failed"); }
 
-  // The message is for the worker's log only: the report says what syncReport.ts says.
+  // The message is what the worker's log shows, which is public: build it with logError. The report says what syncReport.ts says.
   class ConnectFail extends Error { constructor(public problem: ConnectProblem, m: string, public detail?: string) { super(m); } }
   const connect = async (connId: string) => {
     const { data: conn } = await db.from("ea_connections").select("id, token_ciphertext").eq("id", connId).single();
     if (!conn) throw new ConnectFail("removed", "The connection is gone.");
     const expired = async (e: Error) => {
       await db.from("ea_connections").update({ status: "expired" }).eq("id", conn.id);
-      return new ConnectFail("expired", `EA sign-in expired. (${e.message})`);
+      return new ConnectFail("expired", `EA sign-in expired: ${logError(e)}`);
     };
     let tok: EaToken;
     try {
@@ -328,7 +328,7 @@ async function syncLeague(lg: League): Promise<string> {
         s = await blazeLogin(tok);
       } catch (e) {
         // EA can drop an access token before its expiry time. Get a brand-new one and try once more.
-        console.log(`[${lg.slug}] Madden login refused for EA connection ${conn.id} (${(e as EaError).detail || (e as Error).message}); refreshing the EA token and retrying.`);
+        console.log(`[${lg.slug}] Madden login refused for EA connection ${conn.id} (${logError(e)}); refreshing the EA token and retrying.`);
         try {
           tok = await refreshToken(tok, true);
         } catch (re) {
@@ -341,7 +341,7 @@ async function syncLeague(lg: League): Promise<string> {
       return { conn, tok, s, hub };
     } catch (e) {
       if (e instanceof ConnectFail) throw e;
-      throw new ConnectFail("refused", (e as Error).message, (e as EaError).detail);
+      throw new ConnectFail("refused", logError(e), (e as EaError).detail);
     }
   };
 
@@ -363,8 +363,7 @@ async function syncLeague(lg: League): Promise<string> {
           otherAccount: ids.length > 1 || !candidates.includes(ids[n]),
           trying: n < ids.length - 1,
         }));
-        console.log(`[${lg.slug}] EA connection ${ids[n]}: ${f.message}`);
-        if (f.detail) console.log(`[${lg.slug}] EA said: ${f.detail}`);
+        console.log(`[${lg.slug}] EA connection ${ids[n]}: ${e instanceof ConnectFail ? e.message : logError(e)}`);
       }
     }
   };
@@ -732,7 +731,8 @@ async function handleOrphan(lg: League): Promise<string | null> {
       if (orphan) { console.log(`[${lg.slug}] ${orphan}`); results.push(`${lg.slug}: ${orphan}`); continue; }
       results.push(`${lg.slug}: ${MODE === "rebuild" ? await rebuildLeague(lg) : await syncLeague(lg)}`);
     }
-    catch (e) { results.push(`${lg.slug}: crashed (${(e as Error).message})`); console.error(e); }
+    // never the error itself: a crash while pulling can carry EA's reply, and this log is public
+    catch (e) { results.push(`${lg.slug}: crashed (${logError(e)})`); console.error(`[${lg.slug}] ${logError(e)}\n${stackFrames(e)}`); }
   }
   console.log("\nSummary\n" + results.join("\n"));
 })();
