@@ -55,7 +55,7 @@ export function PortfolioPanel({ slug, index, port, onlyMarket }: { slug: string
         <div><span>{T ? "Free to bet" : "Cash"}</span><strong>{T && port.needsLink ? "—" : fmt(wallet.cash)}</strong></div>
         <div><span>{T ? "In open bets" : "Positions"}</span><strong>{fmt(T ? wallet.positions.reduce((a, p) => a + p.cost, 0) : value)}</strong></div>
         {!T && <div><span>Total</span><strong>{fmt(total)}</strong></div>}
-        <div><span>{T ? "Market profit" : "Profit / loss"}</span><strong className={pl > 0.004 ? "pos" : pl < -0.004 ? "neg" : ""}>{pl >= 0 ? "+" : ""}{fmt(pl)}</strong></div>
+        <div><span>{T ? "Market profit" : "Profit / loss"}</span>{T && port.leaderboardFailed ? <strong>—</strong> : <strong className={pl > 0.004 ? "pos" : pl < -0.004 ? "neg" : ""}>{pl >= 0 ? "+" : ""}{fmt(pl)}</strong>}</div>
       </div>}
 
       {positions.length > 0 ? (

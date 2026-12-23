@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { awardPrizes, prizeWarning, type AwardDeps } from "../src/lib/prizes";
-import { correctAwardBets, houseLedger, placeTrade, settleBook, settleFinished, ticketsAvailable, verifyKickoff, voidDeltas, type TradeDeps } from "../src/lib/marketStore";
+import { correctAwardBets, houseLedger, placeTrade, settleBook, settleFinished, sharedState, ticketsAvailable, verifyKickoff, voidDeltas, type TradeDeps } from "../src/lib/marketStore";
 import { weekTrades } from "../src/lib/prizeTrades";
 import { correctAndSettle, type Corrected } from "../src/lib/awardFix";
 import { cardMoney, payoutButton, postPayoutReport, type PayDeps, type ReportDeps } from "../src/lib/discord/payouts";
@@ -444,6 +444,43 @@ test("nothing settles on the default house cut when the settings can't be read",
   const up = world();
   assert.equal(await run(up), 1);
   assert.deepEqual([up.rpcs[0].name, up.rpcs[0].args.p_cut], ["market_settle2", 0.1]);
+});
+
+test("more than 1,000 open bets are all read before settling, and a failed page settles nothing", async () => {
+  const d = { games: [5, 6].map((id) => ({ id, final: true, hs: 7, as: 3, home: 1, away: 2 })) } as unknown as LeagueData;
+  const at = (n: number, market_key: string) => ({ league_id: LEAGUE, season: ABOOK, user_id: `user-${n}`, market_key, outcome_id: "1", side: "yes" });
+  // the 1,001st is on a market the first page doesn't have
+  const world = () => fakeDb({ leagues: [{ id: LEAGUE, settings: {} }], market_positions: [...Array.from({ length: 1000 }, (_, i) => at(i, "game-5")), at(1000, "game-6")] });
+  const pass = (db: ReturnType<typeof world>) => logged(() => settleBook(LEAGUE, ABOOK, d, { markets: [] } as unknown as MarketBook, true, undefined, db.client())).then((r) => r.result);
+  const all = world();
+  assert.deepEqual(await pass(all), { n: 2, unsettled: [] });
+  assert.deepEqual(all.rpcs.map((r) => r.args.p_market), ["game-5", "game-6"]);
+  const broken = world();
+  let pages = 0;
+  broken.hooks.fail = (op) => (op.table === "market_positions" && ++pages === 2 ? { message: "timeout" } : null);
+  assert.deepEqual(await pass(broken), { n: 0, unsettled: null });
+  assert.equal(broken.rpcs.length, 0);
+});
+
+test("a failed leaderboard read drops only the leaderboard: the page stays on Tickets", async () => {
+  for (const table of ["market_trade_voids_live", "market_trades"]) {
+    const db = fakeDb({
+      leagues: [{ id: LEAGUE, settings: {} }],
+      market_positions: [{ league_id: LEAGUE, season: ABOOK, user_id: USER, market_key: "game-5", outcome_id: "1", side: "yes", qty: 10, cost: 500 }],
+      market_trades: [{ id: 1, league_id: LEAGUE, season: ABOOK, user_id: USER, market_key: "game-5", outcome_id: "1", side: "yes", kind: "buy", qty: 10, amount: 500, created_at: "2027-01-05T12:00:00Z" }],
+      market_trade_voids_live: [], league_members: [], profiles: [], ea_connections: [],
+    });
+    const read = () => sharedState(LEAGUE, ABOOK, USER, true, {}, CFG, db.client(), async () => null);
+    const fine = await read();
+    assert.deepEqual([fine.leaderboard.length, fine.leaderboardFailed], [1, false]);
+    // the leaderboard's trade read is the first one; the viewer's own recent activity is a later one
+    let reads = 0;
+    db.hooks.fail = (op) => (op.table === table && ++reads === 1 ? { message: "timeout" } : null);
+    const { result, log } = await logged(read);
+    assert.deepEqual([result.currency, result.unit, result.leaderboard, result.leaderboardFailed], ["tickets", 100, [], true], table);
+    assert.deepEqual([result.positions.length, result.fills.length, result.linked], [1, 1, false], table);
+    assert.match(log, /leaderboard.*timeout/);
+  }
 });
 
 test("a verified kickoff voids nothing when the settings can't be read", async () => {
@@ -943,6 +980,14 @@ test("a later trade on the same bet is shown on the report card; earlier, play-m
   assert.doesNotMatch((await report([stakeLine(5)], undefined, none)).card.fields[0].value, /later trade/);
   const r = await report([stakeLine(5)], undefined, [...none, trade(7, ABOOK, "2027-01-05T17:02:03.000Z"), trade(8, ABOOK, "2027-01-05T17:05:00.000Z")]);
   assert.match(r.card.fields[0].value, /\nA later trade exists \(#7, Jan 5, 12:02:03 PM ET\) and 1 more\.$/);
+});
+
+test("a trade from just before the line was written is shown as one around then", async () => {
+  const just = trade(4, ABOOK, "2027-01-05T16:59:40.000Z");
+  const value = async (trades: Row[]) => (await report([stakeLine(5)], undefined, trades)).card.fields[0].value;
+  assert.match(await value([just]), /\nThere's another trade around then \(#4, Jan 5, 11:59:40 AM ET\): check whether it's this attempt or a retry\.$/);
+  assert.doesNotMatch(await value([just]), /later trade/);
+  assert.match(await value([just, trade(7, ABOOK, "2027-01-05T17:02:03.000Z")]), /another trade around then \(#4, .*A later trade exists \(#7, Jan 5, 12:02:03 PM ET\)\.$/);
 });
 
 test("a later trade is still shown after a button, and after Undo", async () => {

@@ -337,17 +337,27 @@ function cardWith(e: Embed, main: Button[], left: Unsure[]) {
 
 /** A flagged line, as far as looking for a retry needs it. */
 type Flagged = { id: number; appliedBy: string | null; market: string | null | undefined; outcome: string | null | undefined; at: string | null | undefined };
-/** For each flagged line, the member's later Ticket buys and cancels on the same market and outcome: a retry is its own
- *  trade, and an admin should see it before deciding. Says so when it couldn't look. */
+/** A retry can go in while the first call is still hanging, so before the line saying so is written. */
+const AROUND_MS = 30_000;
+/** For each flagged line, the member's other Ticket buys and cancels on the same market and outcome, from shortly before
+ *  the line was written on: a retry is its own trade, and an admin should see it before deciding. Says so when it
+ *  couldn't look. */
 async function laterTrades(db: ReturnType<typeof supabaseAdmin>, leagueId: string, userId: string, lines: Flagged[]): Promise<Map<number, string>> {
   const out = new Map<number, string>();
   for (const l of lines) {
     if (!(flagOf(l.appliedBy) || flagOf(reopenedAs(l.appliedBy))) || !l.market || !l.outcome || !l.at) continue;
     const { data, error } = await db.from("market_trades").select("id, season, created_at").eq("league_id", leagueId).eq("user_id", userId)
-      .eq("market_key", l.market).eq("outcome_id", l.outcome).in("kind", ["buy", "sell"]).gt("created_at", l.at).order("id").limit(50);
+      .eq("market_key", l.market).eq("outcome_id", l.outcome).in("kind", ["buy", "sell"]).gt("created_at", new Date(Date.parse(l.at) - AROUND_MS).toISOString()).order("id").limit(50);
     if (error) { console.error("payouts later trades", error.message); out.set(l.id, "Couldn't look for a later trade: check the trade log."); continue; }
-    const later = (data || []).filter((t) => Number(t.season) % 10 === 1); // Tickets books
-    if (later.length) out.set(l.id, `A later trade exists (#${later[0].id}, ${fmtETSec(later[0].created_at)})${later.length > 1 ? ` and ${later.length - 1} more` : ""}.`);
+    const trades = (data || []).filter((t) => Number(t.season) % 10 === 1); // Tickets books
+    const after = (t: { created_at: string }) => Date.parse(t.created_at) > Date.parse(l.at!);
+    const name = (list: typeof trades) => `(#${list[0].id}, ${fmtETSec(list[0].created_at)})${list.length > 1 ? ` and ${list.length - 1} more` : ""}`;
+    const near = trades.filter((t) => !after(t)), later = trades.filter(after);
+    const said = [
+      ...(near.length ? [`There's another trade around then ${name(near)}: check whether it's this attempt or a retry.`] : []),
+      ...(later.length ? [`A later trade exists ${name(later)}.`] : []),
+    ];
+    if (said.length) out.set(l.id, said.join(" "));
   }
   return out;
 }

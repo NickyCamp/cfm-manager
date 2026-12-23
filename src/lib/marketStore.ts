@@ -161,11 +161,14 @@ export async function settleBook(leagueId: string, book: number, d: LeagueData, 
   const read = economy ? { economy, error: null } : await readEconomy(leagueId, admin);
   if (read.error) { console.error("settle skipped, couldn't read the league's economy", leagueId, book, read.error); return { n: 0, unsettled: null }; }
   const eco = read.economy;
-  const { data, error: pe } = await admin.from("market_positions").select("market_key, outcome_id").eq("league_id", leagueId).eq("season", book);
-  if (pe) { console.error("settle skipped, couldn't read open bets", leagueId, book, pe.message); return { n: 0, unsettled: null }; }
+  let positions: { market_key: string; outcome_id: string }[];
+  try {
+    positions = await allRows<{ market_key: string; outcome_id: string }>((f, t) => admin.from("market_positions").select("market_key, outcome_id").eq("league_id", leagueId).eq("season", book)
+      .order("user_id").order("market_key").order("outcome_id").order("side").range(f, t));
+  } catch (e) { console.error("settle skipped, couldn't read open bets", leagueId, book, (e as Error).message); return { n: 0, unsettled: null }; }
   const unsettled: string[] = [];
   const open = new Map<string, { m: string; o: string }>();
-  for (const r of data || []) open.set(poolKey(r.market_key, r.outcome_id), { m: r.market_key, o: r.outcome_id });
+  for (const r of positions) open.set(poolKey(r.market_key, r.outcome_id), { m: r.market_key, o: r.outcome_id });
   let n = 0;
   const voids: VoidedBetRow[] = [];
   for (const { m, o } of open.values()) {
@@ -337,6 +340,7 @@ export type SharedState = {
   unit: number;                 // what one winning contract pays: $1, or 100 Tickets
   linked?: boolean;             // Tickets: the viewer's Discord account is linked (/connect)
   balanceError?: string;        // Tickets: UnbelievaBoat couldn't be read
+  leaderboardFailed?: boolean;  // the leaderboard couldn't be read (so it's empty, and Tickets market profit is unknown)
   cash: number;                 // what the viewer can bet now (Tickets: UnbelievaBoat - open stakes + results not applied yet)
   ticketsBreakdown?: { ub: number; open: number; pending: number };
   caps?: BetCaps;
@@ -357,28 +361,34 @@ export type SharedState = {
 /** Viewer's wallet and positions plus the league leaderboard.
  *  Play money: cash + open positions at cost. Tickets: net Tickets won or lost in the markets
  *  (the real balance lives in UnbelievaBoat; the viewer's own balance is read from there). */
-export async function sharedState(leagueId: string, season: number, userId: string | null, member: boolean, index: PriceIndex, tickets?: TicketsConfig | null): Promise<SharedState> {
-  const admin = supabaseAdmin();
+export async function sharedState(leagueId: string, season: number, userId: string | null, member: boolean, index: PriceIndex, tickets?: TicketsConfig | null, admin: Db = supabaseAdmin(), link: typeof discordOfUser = discordOfUser): Promise<SharedState> {
   const unit = tickets ? TICKETS_PER_CONTRACT : 1;
-  const [w, pos, mem, tr] = await Promise.all([
+  // Only the Tickets leaderboard needs these. A failed read drops the leaderboard, never the page (which would then
+  // show a Tickets league as play money).
+  const history = (tickets
+    ? Promise.all([
+        allRows<{ id: number; user_id: string; kind: string; amount: number }>((f, t) => admin.from("market_trades").select("id, user_id, kind, amount").eq("league_id", leagueId).eq("season", season).order("id").range(f, t)),
+        voidDeltas(leagueId, admin),
+      ])
+    : Promise.resolve([[], new Map()] as [{ id: number; user_id: string; kind: string; amount: number }[], Map<number, number>])
+  ).catch((e: Error) => { console.error("leaderboard", leagueId, e.message); return null; });
+  const [w, pos, mem, read] = await Promise.all([
     tickets ? Promise.resolve({ data: [] as { user_id: string; cash: number }[] }) : admin.from("market_wallets").select("user_id, cash").eq("league_id", leagueId).eq("season", season),
     admin.from("market_positions").select("user_id, market_key, outcome_id, side, qty, cost").eq("league_id", leagueId).eq("season", season),
     admin.from("league_members").select("user_id, team_abbr").eq("league_id", leagueId),
-    tickets
-      ? allRows<{ id: number; user_id: string; kind: string; amount: number }>((f, t) => admin.from("market_trades").select("id, user_id, kind, amount").eq("league_id", leagueId).eq("season", season).order("id").range(f, t)).then((data) => ({ data }))
-      : Promise.resolve({ data: [] as { id: number; user_id: string; kind: string; amount: number }[] }),
+    history,
   ]);
-  const voids = tickets ? await voidDeltas(leagueId) : new Map<number, number>();
+  const [tr, voids] = read ?? [[], new Map<number, number>()];
   const price = (m: string, o: string, side: string) => {
     const x = index[m]?.o[o];
     if (!x) return 0;
     const yes = x[1] === "won" ? 1 : x[1] === "lost" ? 0 : x[0];
     return side === "yes" ? yes : 1 - yes;
   };
-  const users = new Set<string>([...(w.data || []).map((r) => r.user_id), ...(tr.data || []).map((r) => r.user_id)]);
+  const users = new Set<string>([...(w.data || []).map((r) => r.user_id), ...tr.map((r) => r.user_id)]);
   const cash = new Map((w.data || []).map((r) => [r.user_id, Number(r.cash)]));
   const flow = new Map<string, number>();   // Tickets: paid back minus paid in
-  for (const r of tr.data || []) flow.set(r.user_id, (flow.get(r.user_id) || 0) + (r.kind === "buy" ? -1 : 1) * Number(r.amount) + (voids.get(Number(r.id)) || 0));
+  for (const r of tr) flow.set(r.user_id, (flow.get(r.user_id) || 0) + (r.kind === "buy" ? -1 : 1) * Number(r.amount) + (voids.get(Number(r.id)) || 0));
   const held = new Map<string, number>();
   // Open bets count at what they cost (they can be cancelled for exactly that until kickoff/settlement),
   // so a big bet that moves the price can't show a paper profit. Finished outcomes count at their payout.
@@ -387,8 +397,8 @@ export async function sharedState(leagueId: string, season: number, userId: stri
     const v = !x || x[1] === "open" ? Number(r.cost) : Number(r.qty) * price(r.market_key, r.outcome_id, r.side) * unit;
     held.set(r.user_id, (held.get(r.user_id) || 0) + v);
   }
-  const ids = [...users];
-  const names = await memberNames(ids);
+  const ids = read ? [...users] : [];
+  const names = await memberNames(ids, admin);
   const team = new Map((mem.data || []).map((r) => [r.user_id, r.team_abbr || ""]));
   const leaderboard = ids
     .map((id) => ({
@@ -414,11 +424,11 @@ export async function sharedState(leagueId: string, season: number, userId: stri
   if (tickets) {
     viewerCash = 0;
     if (userId) {
-      const d = await discordOfUser(userId).catch(() => null);
+      const d = await link(userId).catch(() => null);
       linked = Boolean(d);
       if (d) {
         try {
-          const b = await ticketsAvailable(leagueId, userId, tickets, d.id);
+          const b = await ticketsAvailable(leagueId, userId, tickets, d.id, admin);
           viewerCash = b.available; ticketsBreakdown = { ub: b.ub, open: b.open, pending: b.pending };
         } catch (e) { balanceError = "Couldn't check your Tickets balance right now."; console.error("ticket balance", (e as Error).message); }
       }
@@ -433,11 +443,12 @@ export async function sharedState(leagueId: string, season: number, userId: stri
     balanceError,
     cash: viewerCash,
     ticketsBreakdown,
-    caps: await betCaps(leagueId, Boolean(tickets)),
-    economy: await economyOf(leagueId).catch(() => DEFAULT_ECONOMY),
+    caps: await betCaps(leagueId, Boolean(tickets), admin),
+    economy: await readEconomy(leagueId, admin).then((r) => r.economy, () => DEFAULT_ECONOMY),
     positions: (pos.data || []).filter((r) => r.user_id === userId).map((r) => ({ m: r.market_key, o: r.outcome_id, side: r.side, qty: Number(r.qty), cost: Number(r.cost) })),
     fills,
     leaderboard,
+    leaderboardFailed: !read,
   };
 }
 
@@ -469,8 +480,8 @@ export async function ticketsAvailable(leagueId: string, userId: string, cfg: Ti
  *  by /betcap. perBet = the most one bet can stake (default 5,000 Tickets / $50); perUserWeek = the most one
  *  member (Discord user / site account) can bet in one Madden week, all markets together (default none). */
 export type BetCaps = { perBet: number | null; perUserWeek: number | null };
-export async function betCaps(leagueId: string, tickets: boolean): Promise<BetCaps> {
-  const { data } = await supabaseAdmin().from("leagues").select("betCaps:settings->betCaps").eq("id", leagueId).maybeSingle();
+export async function betCaps(leagueId: string, tickets: boolean, db: Db = supabaseAdmin()): Promise<BetCaps> {
+  const { data } = await db.from("leagues").select("betCaps:settings->betCaps").eq("id", leagueId).maybeSingle();
   const c = ((data as { betCaps?: unknown } | null)?.betCaps || {}) as { perBet?: number | null; perUserWeek?: number | null };
   return {
     perBet: c.perBet === undefined ? (tickets ? MAX_BET_TICKETS : MAX_BET_DOLLARS) : c.perBet || null,
@@ -838,10 +849,9 @@ export async function liveQuote(leagueId: string, book: number, m: Market, outco
 }
 
 /** Display names: the member's EA name, else their profile name. */
-export async function memberNames(ids: string[]) {
+export async function memberNames(ids: string[], admin: Db = supabaseAdmin()) {
   const names = new Map<string, string>();
   if (!ids.length) return names;
-  const admin = supabaseAdmin();
   const [eas, profs] = await Promise.all([
     admin.from("ea_connections").select("user_id, persona_name").in("user_id", ids),
     admin.from("profiles").select("id, display_name").in("id", ids),
