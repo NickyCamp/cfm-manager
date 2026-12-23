@@ -244,7 +244,7 @@ const payButtons = (key: string, userId: string, net: number): Button[] => [
 const commandOf = (appliedBy: string | null | undefined): string | null => /^waiting \S+ ([0-9a-z]+)$/.exec(appliedBy || "")?.[1] ?? null;
 /** applied_by for a command's lines once the watcher lets them go: free to pay, and still known to be that command's.
  *  Anything else freed meanwhile (Not paid, Undo) doesn't carry it. */
-const releasedBy = (command: string) => `${CONFIRMED} · released ${command}`;
+const releasedBy = (command: string) => `${CONFIRMED}, released ${command}`;
 /** The command that let a line go, when its stamp says. */
 const letGoBy = (appliedBy: string | null | undefined): string | null => (appliedBy?.startsWith(releasedBy("")) ? appliedBy.slice(releasedBy("").length) : null);
 const isReleased = (r: { applied_by: string | null }) => letGoBy(r.applied_by) != null;
@@ -610,13 +610,13 @@ export async function payoutButton(leagueId: string, customId: string, by: strin
       ran = linesFor(c);
       // let go: only the lines it left behind, not whatever else has been freed since
       if (!ran.length) ran = payable.filter((r) => r.applied_by === releasedBy(c));
-      if (!ran.length) return held(c) ? tooOld() : reply("Nothing on this card is left from that command, so nothing was marked. If something still needs marking, post the report again.");
+      if (!ran.length) return held(c) ? tooOld() : reply("Nothing on this card is left from that command, so nothing was marked. If you already ran it or paid by hand, use Mark applied on the site's Payouts tab.");
     } else {
       if (!extra && commanded.length) return tooOld();
       // it names no command, so it marks only what it was shown for: its amount, or (an older button) nothing to pay
       ran = payable;
       const moved = total(ran) !== Number(fifth ?? 0) || (!extra && ran.some(isReleased));
-      if (ran.length && moved) return reply("What's free on this card has changed since that button was posted, so nothing was marked. Post the report again and use the buttons there.");
+      if (ran.length && moved) return reply("What's free on this card has changed since that button was posted, so nothing was marked. If you already ran it or paid by hand, use Mark applied on the site's Payouts tab; otherwise post the report again and use the buttons there.");
     }
     if (!ran.length) return onlyUnclear();
     if (ran.length > PAY_MAX) return reply(`This card has ${n0(ran.length)} unpaid lines, more than a button can mark at once. Nothing was changed: mark them on the site's Payouts tab.`);

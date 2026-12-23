@@ -11,7 +11,7 @@ const LEAGUE = "league-a", KEY = "2027-1-3.abc", USER = "user-a";
 const DISCORD = "111111111111111111", OTHER = "222222222222222222", ADMIN = "999999999999999999", ADMIN2 = "888888888888888888";
 const NOW = Date.parse("2027-01-10T12:00:00Z");
 /** applied_by for the lines the watcher let go. */
-const RELEASED = /^confirmed not sent · released [0-9a-z]+$/;
+const RELEASED = /^confirmed not sent, released [0-9a-z]+$/;
 const FLAG_NOTE = "Unused stake the bot couldn't send to UnbelievaBoat (move 7: check UnbelievaBoat first, it may have gone through)";
 const CFG = { guildId: "guild", field: "cash" as const };
 
@@ -1216,7 +1216,7 @@ test("I ran it after its command was let go marks what's free; once that's marke
   const w = world([line(500)]);
   const pay = await w.tap("mpp", null);
   const update = await run(w, pay)();
-  assert.equal(w.rows[0].applied_by, `confirmed not sent · released ${NOW.toString(36)}`);
+  assert.equal(w.rows[0].applied_by, `confirmed not sent, released ${NOW.toString(36)}`);
   const ran = button(update!, "mpa");
   assert.equal(ran.custom_id, `mpa|${KEY}|${USER}|${NOW.toString(36)}|r`);
   await tapOn(w, ran);
@@ -1415,11 +1415,11 @@ test("an I ran it that names no command marks only what it was shown for", async
   await run(w, pay)();
   for (const rows of [w, world([line(500)])]) {
     const writes = rows.db.writes.length;
-    assert.match(said(await rows.tap("mpa")), /nothing was marked\. Post the report again/);
+    assert.match(said(await rows.tap("mpa")), /nothing was marked\. If you already ran it or paid by hand, use Mark applied/);
     assert.equal(rows.db.writes.length, writes);
   }
   // a let-go line netting against another isn't "nothing to pay" for an older button
-  const netted = world([line(500, { applied_by: "confirmed not sent · released abc" }), line(-500)]);
+  const netted = world([line(500, { applied_by: "confirmed not sent, released abc" }), line(-500)]);
   assert.match(said(await netted.tap("mpa")), /nothing was marked/);
   // one that really is nothing to pay still marks
   const zero = world([line(500), line(-500)]);
@@ -1545,7 +1545,7 @@ test("a refused Pay of released lines gives them back to the command that let th
   const pay = await w.tap("mpp", null);
   await run(w, pay)();
   const card = await w.tap("mpp");
-  assert.equal(w.rows[0].applied_by, `confirmed not sent · released ${NOW.toString(36)}`);
+  assert.equal(w.rows[0].applied_by, `confirmed not sent, released ${NOW.toString(36)}`);
   assert.ok(letGoButton(card.data));
   await tapOn(w, letGoButton(card.data)!);
   assert.ok(w.rows[0].applied_at);
