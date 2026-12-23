@@ -2152,8 +2152,9 @@ async function balanceCmd(i: Interaction, lg: LinkedLeague): Promise<Message> {
       }],
       flags: EPHEMERAL,
     };
-  } catch {
-    return reply("Couldn't read your Tickets from UnbelievaBoat right now. Try again in a minute.");
+  } catch (e) {
+    console.error("ticket balance", lg.id, (e as Error).message);
+    return reply("Couldn't check your Tickets balance right now. Try again in a minute.");
   }
 }
 /** The "🎟️ My bets" button on game channels, #futures and #market-feed ("mkmy"): the same private list as /bets.

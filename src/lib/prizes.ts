@@ -22,9 +22,14 @@ export function weekDone(d: LeagueData, week: number) {
   return gs.length > 0 && gs.every((g) => g.final || g.forced || g.disconnect);
 }
 
+/** What a run awarded: how many prize lines, and why it stopped early (null when it didn't). */
+export type Awarded = { written: number; failed: string | null };
+/** The line for the payouts report when prizes couldn't be awarded. */
+export const prizeWarning = (reason: string) => `⚠️ Weekly prizes weren't all awarded this run (${reason.slice(0, 200)}). Post the report again with /payouts to retry.`;
+
 /** Settles every Option B book, then writes the prize lines for every finished week not paid yet.
- *  Returns how many prize lines were written. Safe to call often (does nothing once a week is paid). */
-export async function settlePrizeBooksAndAward(leagueId: string, d: LeagueData, mb: MarketBook): Promise<number> {
+ *  Safe to call often (does nothing once a week is paid). */
+export async function settlePrizeBooksAndAward(leagueId: string, d: LeagueData, mb: MarketBook): Promise<Awarded> {
   await settlePrizeBooks(leagueId, d, mb);
   return awardPrizes(leagueId, d);
 }
@@ -47,9 +52,10 @@ export type AwardDeps = { db: () => ReturnType<typeof supabaseAdmin>; settings: 
 
 /** Writes the prize lines. When the open-bets count or the league's settings can't be read, nothing is awarded this run
  *  (a failed read never means "no open bets" or "default rules"); the next run tries again. Never throws, so a failure
- *  here stops only the prizes. */
-export async function awardPrizes(leagueId: string, d: LeagueData, deps: AwardDeps = { db: supabaseAdmin, settings: leagueSettingsById }): Promise<number> {
+ *  here stops only the prizes; the reason comes back for the report. */
+export async function awardPrizes(leagueId: string, d: LeagueData, deps: AwardDeps = { db: supabaseAdmin, settings: leagueSettingsById }): Promise<Awarded> {
   let written = 0;
+  let failed: string | null = null;
   try {
     const db = deps.db();
     const settings = await deps.settings(leagueId);
@@ -106,7 +112,8 @@ export async function awardPrizes(leagueId: string, d: LeagueData, deps: AwardDe
       }
     }
   } catch (e) {
-    console.error("prizes not awarded this run", leagueId, (e as Error).message);
+    failed = (e as Error).message;
+    console.error("prizes not awarded this run", leagueId, failed);
   }
-  return written;
+  return { written, failed };
 }

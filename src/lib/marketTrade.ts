@@ -3,7 +3,7 @@
 import { after } from "next/server";
 import { getLeagueData } from "@/lib/league/load";
 import { awardWho, isAwardMarket, marketBook, withAwardPlayers } from "@/lib/league/markets";
-import { betCaps, closeTimes, economyOf, teamsOfUser, fmtET, isMember, marketsShared, memberNames, placeTrade, placePick, prizeStakes, recordAfterTrade, betThisWeek, userPicks, weekStartedAt, suspendedNow } from "@/lib/marketStore";
+import { betCaps, closeTimes, teamsOfUser, fmtET, isMember, marketsShared, memberNames, placeTrade, placePick, prizeStakes, recordAfterTrade, betThisWeek, userPicks, weekStartedAt, suspendedNow } from "@/lib/marketStore";
 import { postBet, postPick } from "@/lib/discord/marketChannels";
 import { bookKey } from "@/lib/tickets";
 import { bookForMarket, marketModeOf, PRIZE_UNIT, prizeBookWeek, prizeRulesOf } from "@/lib/marketMode";
@@ -159,9 +159,8 @@ export async function executeTrade(a: TradeArgs): Promise<TradeResult> {
     }
   }
   const extend = isAwardMarket(a.market) ? (ids: string[]) => withAwardPlayers(marketBook(d), d, ids.map((id) => [a.market, id] as [string, string])).markets.find((x) => x.key === a.market) : undefined;
-  const economy = await economyOf(a.leagueId).catch(() => undefined);
   const startCash = prize && a.kind === "buy" ? await lockWeekStart(a.leagueId, book) : undefined;
-  const r = await placeTrade({ leagueId: a.leagueId, book, userId: a.userId, market: a.market, outcome: a.outcome, side: a.side, kind: a.kind, priced: m, amount, qty, tickets, extend, economy, weekCap, limits,
+  const r = await placeTrade({ leagueId: a.leagueId, book, userId: a.userId, market: a.market, outcome: a.outcome, side: a.side, kind: a.kind, priced: m, amount, qty, tickets, extend, weekCap, limits,
     ...(prize ? { unit: PRIZE_UNIT, startCash, weekLabel } : {}) });
   if (!r.ok) return { ok: false, status: 409, error: r.error };
 

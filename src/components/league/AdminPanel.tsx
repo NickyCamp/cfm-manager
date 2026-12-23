@@ -189,7 +189,8 @@ export function AdminPanel({ data }: { data: AdminData }) {
           <section className="panel mk-setup">
             <h3>Payouts <span className="muted small">(/payouts)</span></h3>
             <p className="muted small">Results not yet added or removed in UnbelievaBoat. Run the command in Discord, then mark it applied here (or tap Applied on the card in #previous-week-payouts).</p>
-            {data.owed.some((u) => u.check) && <p className="muted small">⚠️ Tickets that may already have been sent aren&apos;t in Net or the command. Check UnbelievaBoat, then tap <strong>I ran it</strong> or <strong>Not paid</strong> on the member&apos;s card in #previous-week-payouts (post the report again if there&apos;s no card).</p>}
+            {data.owed.some((u) => u.check?.sends != null) && <p className="muted small">⚠️ Tickets that may already have been sent aren&apos;t in Net or the command. Check UnbelievaBoat, then tap <strong>I ran it</strong> or <strong>Not paid</strong> on the member&apos;s card in #previous-week-payouts (post the report again if there&apos;s no card).</p>}
+            {data.owed.some((u) => u.check?.bets != null) && <p className="muted small">⚠️ Stakes and sales that weren&apos;t confirmed aren&apos;t in Net or the command either. Check what each line says, then use its buttons on the member&apos;s card in #previous-week-payouts (post the report again if there&apos;s no card).</p>}
             {data.owed.length ? (
               <div className="tbl-wrap"><table className="tbl mk-audit">
                 <thead><tr><th scope="col">Member</th><th className="num">Net</th><th scope="col">UnbelievaBoat command</th><th scope="col">What</th><th scope="col"></th></tr></thead>
@@ -199,7 +200,8 @@ export function AdminPanel({ data }: { data: AdminData }) {
                     <td className={`num ${u.net > 0 ? "pos" : u.net < 0 ? "neg" : ""}`}>{signedTickets(u.net)}</td>
                     <td>
                       {u.ids.length > 0 && (u.net === 0 ? <span className="muted">nothing to do</span> : u.discord ? <code>{`!${u.net > 0 ? "add" : "remove"}-money ${data.field} <@${u.discord}> ${Math.abs(u.net)}`}</code> : <span className="muted">no Discord linked</span>)}
-                      {u.check && <div className="small" style={{ color: "var(--warn)" }}>⚠️ {signedTickets(u.check.amount)} may already have been sent: check UnbelievaBoat</div>}
+                      {u.check?.sends != null && <div className="small" style={{ color: "var(--warn)" }}>⚠️ {signedTickets(u.check.sends)} may already have been sent: check UnbelievaBoat</div>}
+                      {u.check?.bets != null && <div className="small" style={{ color: "var(--warn)" }}>⚠️ {signedTickets(u.check.bets)} to check: a stake or sale that wasn&apos;t confirmed</div>}
                       {u.busy !== null && <div className="small muted">⏳ {signedTickets(u.busy)} in progress in Discord</div>}
                     </td>
                     <td className="small">

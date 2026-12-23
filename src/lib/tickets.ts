@@ -27,11 +27,16 @@ export type TicketsSetting = { enabled?: boolean; field?: "cash" | "bank"; mode?
 
 /** Tickets settings for a league, or null if it bets play money. A commissioner turns Tickets on for
  *  their league on the Markets setup page (leagues.settings.tickets); TICKETS_LEAGUES is the older
- *  env switch and still works when the league has no setting of its own. */
-export async function ticketsConfig(slug: string): Promise<TicketsConfig | null> {
+ *  env switch and still works when the league has no setting of its own.
+ *  `strict`: throw when the league can't be read, for a caller that would move money on the answer (a failed read
+ *  otherwise looks like play money). `league` is for tests. */
+export async function ticketsConfig(slug: string, opts: { strict?: boolean; league?: typeof leagueBySlug } = {}): Promise<TicketsConfig | null> {
   if (!process.env.UNBELIEVABOAT_TOKEN) return null;
-  const lg = await leagueBySlug(slug);
-  if (!lg) return null;
+  const lg = await (opts.league ?? leagueBySlug)(slug);
+  if (!lg) {
+    if (opts.strict) throw new Error("couldn't read the league");
+    return null;
+  }
   const own = (lg.settings?.tickets || null) as TicketsSetting | null;
   if (own?.mode === "prize") return null; // Option B: bets use the site's play balance
   const envOn = (process.env.TICKETS_LEAGUES || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).includes(slug.toLowerCase());

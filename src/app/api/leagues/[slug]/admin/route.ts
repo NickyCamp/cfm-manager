@@ -6,6 +6,7 @@ import { forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import { awardDef, LEGACY_AWARD_KEYS, legacyAwardWinners, marketBook } from "@/lib/league/markets";
 import { correctAwardBets, isCommissioner, memberNames, setCloseTime, settleFinished, verifyKickoff, viewer } from "@/lib/marketStore";
 import { bookKey, ticketsConfig } from "@/lib/tickets";
+import { correctAndSettle } from "@/lib/awardFix";
 import { markFromSite } from "@/lib/payoutLines";
 import { refreshMarketGuide, postPayoutsNow, rebuildMarketChannels, refreshForMarket, refreshGame, syncMarketChannels } from "@/lib/discord/marketChannels";
 import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "@/lib/discord/gameChannels";
@@ -76,6 +77,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       const title = key === "award-coy" ? "Coach of the Year" : awardDef(d0, key)?.fullTitle;
       if (!title) return fail("Pick an award.");
       if (winner && (key === "award-coy" ? !d0.teams.some((t) => String(t.id) === winner) : !d0.players.some((p) => String(p.id) === winner))) return fail(`Pick the ${key === "award-coy" ? "team" : "player"} who won it.`);
+      // read before anything is saved: a failed read must not pay or settle the Tickets book as play money
+      let tickets = false;
+      if (winner) {
+        try { tickets = Boolean(await ticketsConfig(slug, { strict: true })); }
+        catch (e) { console.error("award tickets setting", (e as Error).message); return fail("Couldn't read the league's Tickets setting, so nothing was changed. Try again in a minute.", 503); }
+      }
       const year = String(d0.season.year);
       const saved = await updateLeagueSettings(v.leagueId, (settings) => {
         const awards = { ...((settings.awards as Record<string, Record<string, string>>) || {}) };
@@ -91,38 +98,22 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
 
       const d = await getLeagueData(slug);
       if (!d) return ok(`${title} saved.`);
-      const tickets = Boolean(await ticketsConfig(slug).catch(() => null));
       const bk = bookKey(d.season.year, tickets);
       const by = `${me} (site)`;
-      // bets that already settled on a different winner (the old formula, or an earlier pick). If they can't be
-      // corrected (migration 0031 not run, a failed read), open bets still settle below.
-      const fix = { fixed: 0, stuck: 0, failed: 0, users: new Set<string>() };
-      const correct = async (market: string, winners: Set<string>, label: string) => {
-        const f = await correctAwardBets({ leagueId: v.leagueId!, book: bk, market, winners, tickets, title: label, by });
-        fix.fixed += f.fixed; fix.stuck += f.stuck; fix.failed += f.failed; f.users.forEach((u) => fix.users.add(u));
-      };
-      let notCorrected = "";
-      try {
-        await correct(key, new Set([winner]), title);
-        // league-wide OPOY/DPOY/OROY/DROY bets from before the conference split
-        for (const lk of LEGACY_AWARD_KEYS) {
-          if (!key.startsWith(`${lk}-`)) continue;
-          const w = legacyAwardWinners(d, lk);
-          if (w) await correct(lk, w, `${title.replace(/^[A-Z]+ /, "")} (league-wide bet)`);
-        }
-      } catch (e) {
-        notCorrected = (e as Error).message;
-        console.error("award correction", notCorrected);
+      // bets that already settled on a different winner (the old formula, or an earlier pick)
+      const corrections = [{ market: key, winners: new Set([winner]), title }];
+      // league-wide OPOY/DPOY/OROY/DROY bets from before the conference split
+      for (const lk of LEGACY_AWARD_KEYS) {
+        if (!key.startsWith(`${lk}-`)) continue;
+        const w = legacyAwardWinners(d, lk);
+        if (w) corrections.push({ market: lk, winners: w, title: `${title.replace(/^[A-Z]+ /, "")} (league-wide bet)` });
       }
-      const settled = await settleFinished(v.leagueId, bk, d, marketBook(d), tickets);
-      await refreshForMarket(slug, key).catch(() => {});
-      const parts = [`${title} saved: the market settles on Madden's winner.`];
-      if (settled) parts.push(`${settled} open bet${settled === 1 ? "" : "s"} settled.`);
-      if (fix.fixed) parts.push(`${fix.fixed} bet${fix.fixed === 1 ? "" : "s"} that had settled on a different winner ${fix.fixed === 1 ? "was" : "were"} corrected (${fix.users.size} member${fix.users.size === 1 ? "" : "s"})${tickets ? "; the corrections go in the next payouts report" : ""}.`);
-      if (fix.stuck) parts.push(`⚠️ ${fix.stuck} bet${fix.stuck === 1 ? " was" : "s were"} already corrected once and need${fix.stuck === 1 ? "s" : ""} fixing by hand.`);
-      if (fix.failed) parts.push(`⚠️ ${fix.failed} correction${fix.failed === 1 ? "" : "s"} couldn't be confirmed: save the winner again to retry (none is ever paid twice).`);
-      if (notCorrected) parts.push(`⚠️ Bets that had already settled weren't all corrected. ${notCorrected}`);
-      return ok(parts.join(" "));
+      return ok(await correctAndSettle({
+        title, tickets, corrections,
+        correct: (c) => correctAwardBets({ leagueId: v.leagueId!, book: bk, market: c.market, winners: c.winners, tickets, title: c.title, by }),
+        settle: () => settleFinished(v.leagueId!, bk, d, marketBook(d), tickets),
+        refresh: () => refreshForMarket(slug, key),
+      }));
     }
     case "rules": {
       // Admin -> Rules (rules.ts, RulesEditor.tsx): the league's rules document. A save from an editor opened on rules that
@@ -179,7 +170,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
         return ok("Kickoff saved; the game channel updates in a moment.");
       }
       if (when.getTime() > Date.now()) return fail("A verified kickoff has to be in the past.");
-      const tickets = Boolean(await ticketsConfig(slug).catch(() => null));
+      let tickets: boolean;
+      try { tickets = Boolean(await ticketsConfig(slug, { strict: true })); }
+      catch (e) { console.error("verify tickets setting", (e as Error).message); return fail("Couldn't read the league's Tickets setting, so nothing was changed. Try again in a minute.", 503); }
       const r = await verifyKickoff({ leagueId: v.leagueId, season: d.season.year, d, book: marketBook(d), gameId, kickoff: when, tickets, prize: (await marketModeOf(slug)).mode === "prize", by: { kind: "site", id: v.userId, name: me } });
       if (!r.ok) return fail(r.error);
       after(async () => { await refreshGameChannelMessage(slug, gameId); await refreshGame(slug, gameId).catch(() => {}); });

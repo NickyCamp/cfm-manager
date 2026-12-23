@@ -9,7 +9,7 @@ import { requestSync } from "@/lib/sync";
 import { DEFAULT_ECONOMY, ladderGroup, liquidityFor, MAX_BET_DOLLARS, MAX_BET_TICKETS, pricedP, pricerFor, quoteBuyFloored, quoteBuyP, quoteSellP, type Economy, type Market, type MarketBook, type PriceIndex } from "@/lib/league/marketTypes";
 import { after } from "next/server";
 import { bookKey, discordOfUser, moveTickets, REFUSED, ticketBalance, TICKETS_PER_CONTRACT, type TicketsConfig } from "@/lib/tickets";
-import { UNCONFIRMED_STAKE } from "@/lib/payoutLines";
+import { flagMark } from "@/lib/payoutLines";
 import { propResult } from "@/lib/league/props";
 import { isAwardMarket, legacyAwardResult, withAwardPlayers } from "@/lib/league/markets";
 import type { LeagueData } from "@/lib/league/types";
@@ -147,9 +147,10 @@ async function announce(leagueId: string, bets: VoidedBetRow[]) {
   await m?.announceVoids(leagueId, bets);
 }
 
-export async function settleFinished(leagueId: string, book: number, d: LeagueData, mb: MarketBook, tickets = false, unit?: number) {
-  const admin = supabaseAdmin();
-  const eco = await economyOf(leagueId).catch(() => DEFAULT_ECONOMY);
+export async function settleFinished(leagueId: string, book: number, d: LeagueData, mb: MarketBook, tickets = false, unit?: number, admin: Db = supabaseAdmin()) {
+  // a settled bet can't be settled again, so the house cut is never the default because a read failed
+  const { economy: eco, error: ee } = await readEconomy(leagueId, admin);
+  if (ee) { console.error("settle skipped, couldn't read the league's economy", leagueId, book, ee); return 0; }
   const { data } = await admin.from("market_positions").select("market_key, outcome_id").eq("league_id", leagueId).eq("season", book);
   const open = new Map<string, { m: string; o: string }>();
   for (const r of data || []) open.set(poolKey(r.market_key, r.outcome_id), { m: r.market_key, o: r.outcome_id });
@@ -177,7 +178,7 @@ export async function settleFinished(leagueId: string, book: number, d: LeagueDa
     }
   }
   await announce(leagueId, voids);
-  n += await voidPastSeasons(leagueId, book, tickets).catch((e) => { console.error("void past seasons", (e as Error).message); return 0; });
+  n += await voidPastSeasons(leagueId, book, tickets, admin).catch((e) => { console.error("void past seasons", (e as Error).message); return 0; });
   return n;
 }
 
@@ -186,8 +187,7 @@ export async function settleFinished(leagueId: string, book: number, d: LeagueDa
  *  award whose winner was never entered, a market nobody opened after the last sync) could never settle and
  *  its stake stayed locked. The old season's results aren't in the data any more, so those bets are voided:
  *  every stake comes back (Tickets: as a line in the next payouts report; play money: to the wallet). */
-async function voidPastSeasons(leagueId: string, book: number, tickets: boolean) {
-  const admin = supabaseAdmin();
+async function voidPastSeasons(leagueId: string, book: number, tickets: boolean, admin: Db = supabaseAdmin()) {
   // book kinds (marketMode.ts): play money, Tickets, Option B weekly books; Option B picks have no stakes
   const kindOf = (b: number) => (isPrizeBook(b) ? "prize" : isTicketsBook(b) ? "tickets" : b > 9999 ? "other" : "play");
   const mine = kindOf(book);
@@ -231,7 +231,9 @@ export async function settlePrizeBooks(leagueId: string, d: LeagueData, mb: Mark
  *
  *  Each correction is one database transaction (market_correct_award, migration 0031), at most once per settle row, so
  *  running it again can't pay twice. One that didn't answer "ok" is counted in `failed`: run it again. Without the
- *  migration it throws and changes nothing. It also throws when anything the amounts come from can't be read. */
+ *  migration it throws and changes nothing. It also throws when anything the amounts come from can't be read.
+ *  A play wallet stops at 0: the database keeps both what was asked (`requested`) and what moved (`delta`), and the
+ *  rest is written off, not asked for again. */
 export async function correctAwardBets(a: { leagueId: string; book: number; market: string; winners: Set<string>; tickets: boolean; title: string; by: string }, admin: Db = supabaseAdmin()) {
   const unit = a.tickets ? TICKETS_PER_CONTRACT : 1;
   const settles = await allRows<{ id: number; user_id: string; outcome_id: string; side: string; qty: number; amount: number }>((f, t) =>
@@ -242,19 +244,25 @@ export async function correctAwardBets(a: { leagueId: string; book: number; mark
   const { economy: eco, error: ee } = await readEconomy(a.leagueId, admin);
   if (ee) throw new Error(`Couldn't read the league's house cut: ${ee}`);
   const ids = settles.map((t) => Number(t.id));
-  const { data: vs, error: ve } = await admin.from("market_trade_voids").select("trade_id, delta").in("trade_id", ids);
-  if (ve) throw new Error(`Couldn't read earlier corrections: ${ve.message}`);
-  const done = new Map((vs || []).map((v) => [Number(v.trade_id), Number(v.delta)]));
+  // "*": `requested` only exists once migration 0031 has run
+  const vs: { trade_id: number; delta: number; requested?: number | null }[] = [];
+  for (let i = 0; i < ids.length; i += 500) {
+    const { data, error } = await admin.from("market_trade_voids").select("*").in("trade_id", ids.slice(i, i + 500));
+    if (error) throw new Error(`Couldn't read earlier corrections: ${error.message}`);
+    vs.push(...(data || []));
+  }
+  const done = new Map(vs.map((v) => [Number(v.trade_id), Number(v.requested ?? v.delta)]));
   // what each position cost (for the house cut on a corrected win)
   const cost = new Map<string, number>();
   const ck = (u: string, o: string, side: string) => `${u}|${o}|${side}`;
+  const unreadCost = (e: Error): never => { throw new Error(`Couldn't read what those bets cost: ${e.message}`); };
   if (a.tickets) {
-    const { data: led, error: le } = await admin.from("market_ledger").select("user_id, outcome_id, side, cost").eq("league_id", a.leagueId).eq("book", a.book).eq("market_key", a.market).eq("kind", "result");
-    if (le) throw new Error(`Couldn't read what those bets cost: ${le.message}`);
-    for (const r of led || []) cost.set(ck(r.user_id, r.outcome_id, r.side), Number(r.cost) || 0);
+    const led = await allRows<{ user_id: string; outcome_id: string; side: string; cost: number }>((f, t) =>
+      admin.from("market_ledger").select("user_id, outcome_id, side, cost").eq("league_id", a.leagueId).eq("book", a.book).eq("market_key", a.market).eq("kind", "result").order("id").range(f, t)).catch(unreadCost);
+    for (const r of led) cost.set(ck(r.user_id, r.outcome_id, r.side), Number(r.cost) || 0);
   } else {
     const trades = await allRows<{ user_id: string; outcome_id: string; side: string; kind: string; amount: number }>((f, t) =>
-      admin.from("market_trades").select("user_id, outcome_id, side, kind, amount").eq("league_id", a.leagueId).eq("season", a.book).eq("market_key", a.market).in("kind", ["buy", "sell"]).order("id").range(f, t));
+      admin.from("market_trades").select("user_id, outcome_id, side, kind, amount").eq("league_id", a.leagueId).eq("season", a.book).eq("market_key", a.market).in("kind", ["buy", "sell"]).order("id").range(f, t)).catch(unreadCost);
     for (const r of trades) { const k = ck(r.user_id, r.outcome_id, r.side); cost.set(k, Math.max(0, (cost.get(k) || 0) + (r.kind === "buy" ? 1 : -1) * Number(r.amount))); }
   }
   const cut = Math.max(0, Math.min(eco.cut, 0.5));
@@ -370,7 +378,7 @@ export async function sharedState(leagueId: string, season: number, userId: stri
         try {
           const b = await ticketsAvailable(leagueId, userId, tickets, d.id);
           viewerCash = b.available; ticketsBreakdown = { ub: b.ub, open: b.open, pending: b.pending };
-        } catch (e) { balanceError = "Couldn't read your Tickets from UnbelievaBoat right now."; console.error("ub balance", (e as Error).message); }
+        } catch (e) { balanceError = "Couldn't check your Tickets balance right now."; console.error("ticket balance", (e as Error).message); }
       }
     }
   }
@@ -404,6 +412,8 @@ export async function ticketsAvailable(leagueId: string, userId: string, cfg: Ti
     admin.from("market_positions").select("season, cost, prepaid").eq("league_id", leagueId).eq("user_id", userId),
     admin.from("market_ledger").select("amount").eq("league_id", leagueId).eq("user_id", userId).is("applied_at", null),
   ]);
+  // a failed read must not pass as "nothing open" or "nothing pending"
+  if (pos.error || led.error) throw new Error(`Couldn't read open bets and results: ${(pos.error || led.error)!.message}`);
   // open stakes not yet taken from UnbelievaBoat (bets since 2026-11-14 are taken when placed: prepaid)
   const open = (pos.data || []).filter((r) => Number(r.season) % 10 === 1).reduce((a, r) => a + Number(r.cost) - Number(r.prepaid ?? 0), 0);
   const pending = (led.data || []).reduce((a, r) => a + Number(r.amount), 0);
@@ -429,7 +439,7 @@ export async function economyOf(leagueId: string): Promise<Economy> {
   return (await readEconomy(leagueId, supabaseAdmin())).economy;
 }
 /** The same, saying when the settings couldn't be read (the economy is then the defaults). */
-async function readEconomy(leagueId: string, db: Db): Promise<{ economy: Economy; error: string | null }> {
+export async function readEconomy(leagueId: string, db: Db = supabaseAdmin()): Promise<{ economy: Economy; error: string | null }> {
   const { data, error } = await db.from("leagues").select("economy:settings->economy").eq("id", leagueId).maybeSingle();
   const e = ((data as { economy?: unknown } | null)?.economy || {}) as Partial<Economy>;
   return { error: error?.message ?? null, economy: { cut: e.cut ?? DEFAULT_ECONOMY.cut, floor: e.floor ?? DEFAULT_ECONOMY.floor, cashoutFee: e.cashoutFee ?? DEFAULT_ECONOMY.cashoutFee } };
@@ -462,7 +472,12 @@ export type TradeDeps = {
   link: typeof discordOfUser;
   balance: typeof ticketBalance;
   move: typeof moveTickets;
+  /** How long after a trade starts its database call is given up on (RPC_LIMIT_MS). */
+  rpcMs?: number;
 };
+/** The site's trade route is cut off at 30 s: a database call that hangs is given up on before that, so it still ends
+ *  as "unconfirmed" (flagged and said) instead of the function being killed. */
+const RPC_LIMIT_MS = 20_000;
 const TRADE: TradeDeps = { db: supabaseAdmin, link: discordOfUser, balance: ticketBalance, move: moveTickets };
 
 /** Does market_trade2 take the weekly cap (migration 0010)? null = not known yet on this server instance. */
@@ -510,15 +525,32 @@ export async function placeTrade(args: {
 }, deps: TradeDeps = TRADE): Promise<{ ok: true; qty: number; amount: number; before: number; after: number; cashout: boolean; warning?: string } | { ok: false; error: string }> {
   const cashout = args.kind === "sell" && isFutures(args.market);
   const admin = deps.db();
+  const started = Date.now(), limit = deps.rpcMs ?? RPC_LIMIT_MS;
   const T = Boolean(args.tickets);
   const unit = args.unit ?? (T ? TICKETS_PER_CONTRACT : 1);
   const whole = unit > 1; // Tickets and Option B chips are whole numbers
+  // the house cut, price floor and cash-out fee: never the defaults because a read failed
+  let economy = args.economy;
+  if (!economy) {
+    const read = await readEconomy(args.leagueId, admin);
+    if (read.error) {
+      console.error("trade refused, couldn't read the league's economy", args.leagueId, read.error);
+      return { ok: false, error: "Couldn't read the league's settings just now, so nothing was traded. Try again in a minute." };
+    }
+    economy = read.economy;
+  }
   // Option B: a member's weekly book starts at 10,000 (the table's default is the old 1,000)
   if (args.startCash && !T && args.kind === "buy") {
-    await admin.from("market_wallets").upsert({ league_id: args.leagueId, season: args.book, user_id: args.userId, cash: args.startCash }, { onConflict: "league_id,season,user_id", ignoreDuplicates: true });
+    const { error } = await admin.from("market_wallets").upsert({ league_id: args.leagueId, season: args.book, user_id: args.userId, cash: args.startCash }, { onConflict: "league_id,season,user_id", ignoreDuplicates: true });
+    if (error) {
+      console.error("weekly wallet", args.leagueId, args.userId, args.book, error.message);
+      return { ok: false, error: "Couldn't set up your weekly balance just now, so no bet was placed. Try again in a minute." };
+    }
   }
-  // unconfirmed: the database gave no clear answer about a trade for this amount, which it may have recorded
-  type Out = { ok: true; qty: number; amount: number; before: number; after: number; cashout: boolean; credit: number } | { ok: false; error: string; unconfirmed?: number };
+  // unconfirmed: the database gave no clear answer about a trade of this size, which it may have recorded
+  type Out = { ok: true; qty: number; amount: number; before: number; after: number; cashout: boolean; credit: number } | { ok: false; error: string; unconfirmed?: { amount: number; qty: number } };
+  /** The bet in words, for the lines an admin has to check. */
+  const what = () => `${args.side === "yes" ? "Yes" : "No"} · ${args.priced.outcomes.find((o) => o.id === args.outcome)?.label || args.outcome}, ${args.priced.title} [${args.market}], ${fmtET(new Date())}`;
   /** Lines for the payouts report when Tickets couldn't be sent. False when they couldn't be written: the caller says so. */
   const owe = async (lines: { amount: number; note: string; applied_by?: string }[]) => {
     const { error } = await admin.from("market_ledger").insert(lines.map((l) => ({ league_id: args.leagueId, book: args.book, user_id: args.userId, kind: "credit", market_key: args.market, outcome_id: args.outcome, side: args.side, applied_by: null, ...l })));
@@ -538,13 +570,16 @@ export async function placeTrade(args: {
   if (T && args.kind === "buy") {
     const want = Math.floor(args.amount || 0);
     let b;
-    try { b = await ticketsAvailable(args.leagueId, args.userId, args.tickets!, disc!.id, admin, deps.balance); } catch { return { ok: false, error: "Couldn't read your Tickets from UnbelievaBoat. Try again in a minute." }; }
+    try { b = await ticketsAvailable(args.leagueId, args.userId, args.tickets!, disc!.id, admin, deps.balance); }
+    catch (e) { console.error("ticket balance", args.leagueId, args.userId, (e as Error).message); return { ok: false, error: "Couldn't check your Tickets balance just now, so no bet was placed. Try again in a minute." }; }
     const room = Math.floor(Math.min(b.ub, b.available));
     if (want > room) return { ok: false, error: `You have ${Math.max(0, room).toLocaleString("en-US")} Tickets free to bet; that bet is ${want.toLocaleString("en-US")}.` };
     const mv = await deps.move({ cfg: args.tickets!, leagueId: args.leagueId, book: args.book, userId: args.userId, discordId: disc!.id, amount: -want, kind: "bet", reason: `CFM Markets: stake on ${args.market}` }, admin);
     if (!mv.ok) {
       if (REFUSED.test(mv.error ?? "")) return { ok: false, error: `Couldn't take the stake from UnbelievaBoat, so no bet was placed (${mv.error}).` };
-      return { ok: false, error: `UnbelievaBoat didn't give a clear answer, so no bet was placed, but your stake of ${want.toLocaleString("en-US")} Tickets may have gone through. Check your UnbelievaBoat balance before trying again. If it went down, ask an admin to return it (stake log ${mv.id ?? "?"}).` };
+      const ref = mv.id ?? `t${Date.now().toString(36)}`;
+      const flagged = await owe([{ amount: want, applied_by: flagMark("timeout", ref), note: `Stake UnbelievaBoat didn't confirm, no bet placed: ${what()} (stake log ${ref}). Check their UnbelievaBoat balance history: if it was taken, pay it back; if not, nothing is owed` }]);
+      return { ok: false, error: `UnbelievaBoat didn't give a clear answer, so no bet was placed, but your stake of ${want.toLocaleString("en-US")} Tickets may have gone through. Check your UnbelievaBoat balance before trying again. ${flagged ? "It's flagged for an admin to check." : `It couldn't be flagged, so if your balance went down, tell an admin (stake log ${ref}).`}` };
     }
     // The balance was read before the stake was taken, so two bets sent at the same moment (or Tickets spent
     // in Discord in between) could both pass the check above. UnbelievaBoat reports the balance after the
@@ -552,13 +587,27 @@ export async function placeTrade(args: {
     if (mv.balance != null && mv.balance < 0) {
       const undo = await deps.move({ cfg: args.tickets!, leagueId: args.leagueId, book: args.book, userId: args.userId, discordId: disc!.id, amount: want, kind: "refund", reason: `CFM Markets: stake returned, not enough Tickets for ${args.market}` }, admin);
       let lost = "";
-      if (!undo.ok && !(await owe([{ amount: want, note: `Stake for a refused bet the bot couldn't send back to UnbelievaBoat (move ${undo.id ?? "?"}: check UnbelievaBoat first, it may have gone through)` }]))) {
-        lost = ` Your stake of ${want.toLocaleString("en-US")} Tickets couldn't be sent back or recorded: tell an admin (stake log ${mv.id ?? "?"}).`;
+      if (!undo.ok) {
+        lost = (await owe([{ amount: want, note: `Stake for a refused bet the bot couldn't send back to UnbelievaBoat (move ${undo.id ?? "?"}: check UnbelievaBoat first, it may have gone through)` }]))
+          ? ` Your stake of ${want.toLocaleString("en-US")} Tickets couldn't be sent straight back: it's on the payouts report for an admin to check and pay.`
+          : ` Your stake of ${want.toLocaleString("en-US")} Tickets couldn't be sent back or recorded: tell an admin (stake log ${mv.id ?? "?"}).`;
       }
       return { ok: false, error: `You don't have enough Tickets free for that bet (another bet or purchase used them a moment ago). No bet was placed.${lost}` };
     }
     debited = want;
     stakeMove = mv.id;
+  }
+
+  // a Ticket cancel / cash-out reads the position first: if the database's answer is lost, this is what it was owed from
+  let held: { qty: number; cost: number; prepaid: number } | null = null;
+  if (T && args.kind === "sell") {
+    const { data, error } = await admin.from("market_positions").select("qty, cost, prepaid").eq("league_id", args.leagueId).eq("season", args.book)
+      .eq("user_id", args.userId).eq("market_key", args.market).eq("outcome_id", args.outcome).eq("side", args.side).maybeSingle();
+    if (error) {
+      console.error("position read", args.leagueId, args.userId, args.market, error.message);
+      return { ok: false, error: "Couldn't read your bet just now, so nothing was changed. Try again in a minute." };
+    }
+    held = data ? { qty: Number(data.qty), cost: Number(data.cost), prepaid: Number(data.prepaid ?? 0) } : null;
   }
 
   const attempt = async (): Promise<Out> => {
@@ -567,7 +616,7 @@ export async function placeTrade(args: {
       const net = nets.get(args.outcome) || 0;
       const priced = (args.extend && args.extend([...nets.keys(), args.outcome])) || args.priced;
       const pr = pricerFor(priced, args.outcome, nets, liquidityFor(args.market, isPrizeBook(args.book)));
-      const eco = args.economy ?? DEFAULT_ECONOMY;
+      const eco = economy;
       const q = args.kind === "buy"
         ? quoteBuyFloored(pr, net, args.side, (args.amount || 0) / unit, eco.floor)
         : quoteSellP(pr, net, args.side, Math.floor(args.qty || 0));
@@ -595,7 +644,8 @@ export async function placeTrade(args: {
         ? { p_game_id: String(args.limits.gameId), p_game_cap: args.limits.gameCap, p_prop_group: args.limits.propGroup, p_prop_cap: args.limits.propCap } : null;
       const missingFn = (e: { code?: string; message: string } | null) => Boolean(e && (e.code === "PGRST202" || /could not find the function/i.test(e.message)));
       const trade = async (p: Record<string, unknown>) => {
-        try { return await admin.rpc("market_trade2", p); }
+        const wait = Math.max(Math.min(3000, limit), started + limit - Date.now());
+        try { return await admin.rpc("market_trade2", p).abortSignal(AbortSignal.timeout(wait)); }
         catch (e) { return { data: null, error: { code: "", message: (e as Error).message }, status: 0 }; }
       };
       let res = await trade({ ...params, ...(week || {}), ...(L || {}) });
@@ -618,7 +668,7 @@ export async function placeTrade(args: {
       const r = data as { r: string; amount?: number; credit?: number } | null;
       if (error || !r?.r) {
         console.error("market trade unconfirmed", args.leagueId, args.userId, args.market, args.kind, amount, status, error?.message ?? "no answer");
-        return { ok: false, error: "unconfirmed", unconfirmed: amount };
+        return { ok: false, error: "unconfirmed", unconfirmed: { amount, qty: q.qty } };
       }
       if (r.r === "ok") return { ok: true, qty: q.qty, amount: Number(r.amount ?? amount), before: q.before, after: q.after, cashout, credit: Number(r.credit ?? 0) };
       if (r.r === "cash") return { ok: false, error: T ? `You have ${Math.max(0, Number(r.amount || 0)).toLocaleString("en-US")} Tickets free to bet; that bet costs ${amount.toLocaleString("en-US")}.`
@@ -643,19 +693,29 @@ export async function placeTrade(args: {
   const res = await attempt();
 
   // No clear answer about the trade: nothing is sent either way, because the stake may be riding on a recorded bet.
-  if (!res.ok && res.unconfirmed !== undefined) {
+  if (!res.ok && res.unconfirmed) {
+    const { amount, qty: sold } = res.unconfirmed;
     if (args.kind === "sell") {
-      return { ok: false, error: `Couldn't confirm that ${cashout ? "cash-out" : "cancel"}: it may have gone through. Check your open bets before trying again.${T ? " If the bet is gone and no Tickets came back, tell an admin." : ""}` };
+      const said = `Couldn't confirm that ${cashout ? "cash-out" : "cancel"}: it may have gone through. Check your open bets before trying again.`;
+      if (!T) return { ok: false, error: said };
+      // what market_trade2 would owe for it (its own sum), flagged for an admin and never paid by itself
+      const share = (x: number) => (held && sold < held.qty - 0.0001 ? Math.round((x * sold * 100) / held.qty) / 100 : x);
+      const about = held ? Math.floor(Math.max(0, (cashout ? amount : Math.min(share(held.cost), amount)) - share(held.cost) + share(held.prepaid))) : 0;
+      const ref = `s${Date.now().toString(36)}`;
+      if (about > 0 && (await owe([{ amount: about, applied_by: flagMark("sale", ref), note: `Unconfirmed ${cashout ? "cash-out" : "cancel"} of ${what()} (sale ref ${ref}, amount estimated). Check the trade log: if the sale is there, pay it; if the bet is still open, nothing is owed` }]))) {
+        return { ok: false, error: `${said} About ${about.toLocaleString("en-US")} Tickets are flagged for an admin to check.` };
+      }
+      return { ok: false, error: `${said} If the bet is gone and no Tickets came back, tell an admin.` };
     }
     if (!debited) return { ok: false, error: "Couldn't confirm that bet: it may have gone through. Check your open bets before trying again." };
     // what the bet would have used waits for an admin to check; the rest is owed either way
-    const stake = Math.min(debited, Math.ceil(res.unconfirmed)), rest = debited - stake;
-    const ref = `stake log ${stakeMove ?? "?"}`;
+    const stake = Math.min(debited, Math.ceil(amount)), rest = debited - stake;
+    const ref = stakeMove ?? `t${Date.now().toString(36)}`;
     const flagged = await owe([
-      { amount: stake, applied_by: `${UNCONFIRMED_STAKE}${stakeMove ?? "?"}`, note: `Stake for a bet the bot couldn't confirm (${ref}). Check the trade log: if the bet is there, nothing is owed; if it isn't, pay this back` },
-      ...(rest > 0 ? [{ amount: rest, note: `Unused stake from a bet the bot couldn't confirm (${ref})` }] : []),
+      { amount: stake, applied_by: flagMark("stake", ref), note: `Stake for an unconfirmed bet: ${what()} (stake log ${ref}). Check the trade log: if the bet is there, nothing is owed; if it isn't, pay this back` },
+      ...(rest > 0 ? [{ amount: rest, note: `Unused stake from an unconfirmed bet: ${what()} (stake log ${ref})` }] : []),
     ]);
-    return { ok: false, error: `Couldn't confirm that bet: it may have gone through. Your stake of ${debited.toLocaleString("en-US")} Tickets hasn't been sent back. ${flagged ? "It's flagged for an admin to check." : `It couldn't be flagged either, so tell an admin (${ref}).`} Check your open bets before trying again.` };
+    return { ok: false, error: `Couldn't confirm that bet: it may have gone through. Your stake of ${debited.toLocaleString("en-US")} Tickets hasn't been sent back. ${flagged ? "It's flagged for an admin to check." : `It couldn't be flagged either, so tell an admin (stake log ${ref}).`} Check your open bets before trying again.` };
   }
 
   let warning: string | undefined;
@@ -668,8 +728,10 @@ export async function placeTrade(args: {
       const why = credit ? `CFM Markets: ${cashout ? "cash out" : "cancel"} on ${args.market}` : `CFM Markets: unused stake on ${args.market}`;
       const mv = await deps.move({ cfg: args.tickets!, leagueId: args.leagueId, book: args.book, userId: args.userId, discordId: disc!.id, amount: total, kind: "refund", reason: why }, admin);
       // couldn't send it: put it on the payouts report so an admin pays it
-      if (!mv.ok && !(await owe([{ amount: total, note: `${credit ? (cashout ? "Cash-out" : "Cancel refund") : "Unused stake"} the bot couldn't send to UnbelievaBoat (move ${mv.id ?? "?"}: check UnbelievaBoat first, it may have gone through)` }]))) {
-        warning = `${total.toLocaleString("en-US")} Tickets you're owed couldn't be sent or recorded: tell an admin (refund log ${mv.id ?? "?"}).`;
+      if (!mv.ok) {
+        warning = (await owe([{ amount: total, note: `${credit ? (cashout ? "Cash-out" : "Cancel refund") : "Unused stake"} the bot couldn't send to UnbelievaBoat (move ${mv.id ?? "?"}: check UnbelievaBoat first, it may have gone through)` }]))
+          ? `${total.toLocaleString("en-US")} Tickets couldn't be sent back to UnbelievaBoat just now: they're on the payouts report for an admin to check and pay.`
+          : `${total.toLocaleString("en-US")} Tickets you're owed couldn't be sent or recorded: tell an admin (refund log ${mv.id ?? "?"}).`;
       }
     }
   }
@@ -1144,10 +1206,10 @@ export async function ledgerRows(leagueId: string, opts: { unapplied?: boolean; 
 
 /** An admin's verified kickoff for a finished game: records it, then voids every bet and cancel on the
  *  game's markets placed at or after it. The game must be final (its markets settle first). */
-export async function verifyKickoff(a: { leagueId: string; season: number; d: LeagueData; book: MarketBook; gameId: number; kickoff: Date; tickets: boolean; by: { kind: "site" | "discord"; id: string; name: string }; prize?: boolean }) {
+export async function verifyKickoff(a: { leagueId: string; season: number; d: LeagueData; book: MarketBook; gameId: number; kickoff: Date; tickets: boolean; by: { kind: "site" | "discord"; id: string; name: string }; prize?: boolean }, db?: Db) {
   const g = a.d.games.find((x) => x.id === a.gameId);
   if (!g) return { ok: false as const, error: "That game isn't on the schedule." };
-  const admin = supabaseAdmin();
+  const admin = db ?? supabaseAdmin();
   const key = a.prize ? prizeBook(a.season, g.week) : bookKey(a.season, a.tickets);
   if (!g.final) {
     // Not played (or not synced) yet: record the verified kickoff so betting is closed from then on. Bets placed after it
@@ -1161,7 +1223,10 @@ export async function verifyKickoff(a: { leagueId: string; season: number; d: Le
       .or(`market_key.eq.game-${a.gameId},market_key.like.props-${a.gameId}-*`);
     return { ok: true as const, voided: [] as { id: number; user_id: string; market_key: string; outcome_id: string; side: string; kind: string; qty: number; amount: number; created_at: string }[], pending: count || 0 };
   }
-  await settleFinished(a.leagueId, key, a.d, a.book, a.tickets, a.prize ? PRIZE_UNIT : undefined);
+  // the house cut decides what a reversal is: never the default because a read failed
+  const { economy, error: ee } = await readEconomy(a.leagueId, admin);
+  if (ee) return { ok: false as const, error: "Couldn't read the league's settings, so nothing was voided. Try again in a minute." };
+  await settleFinished(a.leagueId, key, a.d, a.book, a.tickets, a.prize ? PRIZE_UNIT : undefined, admin);
   const { error: ce } = await admin.from("market_game_close").insert({
     league_id: a.leagueId, season: a.season, game_id: a.gameId, close_at: a.kickoff.toISOString(), set_by_kind: "verified", set_by_id: a.by.id, set_by_name: a.by.name.slice(0, 64),
   });
@@ -1171,7 +1236,7 @@ export async function verifyKickoff(a: { leagueId: string; season: number; d: Le
       .eq("league_id", a.leagueId).eq("season", key).eq("kind", "buy").gte("created_at", a.kickoff.toISOString())
       .or(`market_key.eq.game-${a.gameId},market_key.like.props-${a.gameId}-*`).order("id").range(f, t));
   const voided: typeof late = [];
-  const cut = (await economyOf(a.leagueId).catch(() => DEFAULT_ECONOMY)).cut;
+  const cut = economy.cut;
   for (const t of late) {
     const res = outcomeResult(a.d, a.book, t.market_key, t.outcome_id);
     if (!res) continue;

@@ -111,10 +111,12 @@ export function usePortfolio(slug: string, index: PriceIndex, shared?: SharedSta
     try {
       const res = await fetch(`/api/leagues/${encodeURIComponent(slug)}/markets`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       const j = await res.json().catch(() => ({}));
-      if (!res.ok) return { ok: false, error: j.error || "Trade failed." };
+      // refreshed after a refusal too: a trade with no clear answer may have gone through
       router.refresh();
+      if (!res.ok) return { ok: false, error: j.error || "Trade failed." };
       return { ok: true, qty: j.qty, amount: j.amount, warning: j.warning };
     } catch {
+      router.refresh();
       return { ok: false, error: "Couldn't reach the server." };
     }
   }, [slug, router]);
