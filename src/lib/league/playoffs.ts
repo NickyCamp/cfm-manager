@@ -239,7 +239,9 @@ export function playoffPicture(d: LeagueData): Picture {
       const rivals = cl.filter((o) => o.div === c.div && o !== c), others = cl.filter((o) => o !== c);
       if (others.every((o) => o.maxPts < c.pts)) s.mark = "*";
       else if (rivals.every((o) => o.maxPts < c.pts)) s.mark = "z";
-      else if (others.filter((o) => o.maxPts >= c.pts).length <= 6) s.mark = "x";
+      // a division with nobody who can reach him still sends its winner, who takes a seed ahead of him
+      else if (others.filter((o) => o.maxPts >= c.pts).length + new Set(cl.filter((o) => o.div !== c.div).map((o) => o.div)).size
+        - new Set(others.filter((o) => o.div !== c.div && o.maxPts >= c.pts).map((o) => o.div)).size <= 6) s.mark = "x";
       else if (rivals.some((o) => o.pts > c.maxPts) && others.filter((o) => o.pts > c.maxPts).length >= 7) s.mark = "e";
     }
     conf[cf] = seeds;

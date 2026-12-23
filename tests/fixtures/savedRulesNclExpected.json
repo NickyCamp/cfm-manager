@@ -224,7 +224,7 @@
         "In a game, a player with 10+ catches has at most 50% of his team's.",
         "Season: no player over 40% of his team's catches.",
         "Season: passing TDs at most 80% of passing + rushing TDs.",
-        "In a game, neither pass plays (attempts + sacks) nor runs over 80%.",
+        "In a game, neither pass plays (attempts + sacks) nor runs over 80% (decided by 14+: the loser may pass, and the winner run, up to 90%).",
         "Per player in a user playing the CPU (played games only), at most: 405 passing yards, 205 receiving yards, 205 rushing yards, 4 sacks, 4 interceptions, 5 passing TDs, 4 total TDs (RB/WR/TE).",
         "A team in a user playing the CPU (played games only) scores at most 49."
       ]
@@ -238,7 +238,7 @@
           "fields": [
             {
               "name": "Rules checked",
-              "value": "-# • In a game, a player with 10+ catches has at most 50% of his team's.\n-# • Season: no player over 40% of his team's catches.\n-# • Season: passing TDs at most 80% of passing + rushing TDs.\n-# • In a game, neither pass plays (attempts + sacks) nor runs over 80%.\n-# • Per player in a user playing the CPU (played games only), at most: 405 passing yards, 205 receiving yards, 205 rushing yards, 4 sacks, 4 interceptions, 5 passing TDs, 4 total TDs (RB/WR/TE).\n-# • A team in a user playing the CPU (played games only) scores at most 49."
+              "value": "-# • In a game, a player with 10+ catches has at most 50% of his team's.\n-# • Season: no player over 40% of his team's catches.\n-# • Season: passing TDs at most 80% of passing + rushing TDs.\n-# • In a game, neither pass plays (attempts + sacks) nor runs over 80% (decided by 14+: the loser may pass, and the winner run, up to 90%).\n-# • Per player in a user playing the CPU (played games only), at most: 405 passing yards, 205 receiving yards, 205 rushing yards, 4 sacks, 4 interceptions, 5 passing TDs, 4 total TDs (RB/WR/TE).\n-# • A team in a user playing the CPU (played games only) scores at most 49."
             }
           ],
           "color": 14042437,
@@ -307,7 +307,7 @@
         "In a game, a player with 10+ catches has at most 50% of his team's.",
         "Season: no player over 40% of his team's catches.",
         "Season: passing TDs at most 80% of passing + rushing TDs.",
-        "In a game, neither pass plays (attempts + sacks) nor runs over 80%.",
+        "In a game, neither pass plays (attempts + sacks) nor runs over 80% (decided by 14+: the loser may pass, and the winner run, up to 90%).",
         "Per player in a user playing the CPU (played games only), at most: 405 passing yards, 205 receiving yards, 205 rushing yards, 4 sacks, 4 interceptions, 5 passing TDs, 4 total TDs (RB/WR/TE).",
         "A team in a user playing the CPU (played games only) scores at most 49."
       ]
@@ -321,7 +321,7 @@
           "fields": [
             {
               "name": "Rules checked",
-              "value": "-# • In a game, a player with 10+ catches has at most 50% of his team's.\n-# • Season: no player over 40% of his team's catches.\n-# • Season: passing TDs at most 80% of passing + rushing TDs.\n-# • In a game, neither pass plays (attempts + sacks) nor runs over 80%.\n-# • Per player in a user playing the CPU (played games only), at most: 405 passing yards, 205 receiving yards, 205 rushing yards, 4 sacks, 4 interceptions, 5 passing TDs, 4 total TDs (RB/WR/TE).\n-# • A team in a user playing the CPU (played games only) scores at most 49."
+              "value": "-# • In a game, a player with 10+ catches has at most 50% of his team's.\n-# • Season: no player over 40% of his team's catches.\n-# • Season: passing TDs at most 80% of passing + rushing TDs.\n-# • In a game, neither pass plays (attempts + sacks) nor runs over 80% (decided by 14+: the loser may pass, and the winner run, up to 90%).\n-# • Per player in a user playing the CPU (played games only), at most: 405 passing yards, 205 receiving yards, 205 rushing yards, 4 sacks, 4 interceptions, 5 passing TDs, 4 total TDs (RB/WR/TE).\n-# • A team in a user playing the CPU (played games only) scores at most 49."
             }
           ],
           "color": 14042437,
@@ -339,7 +339,7 @@
     "In a game, a player with 10+ catches has at most 50% of his team's.",
     "Season: no player over 40% of his team's catches.",
     "Season: passing TDs at most 80% of passing + rushing TDs.",
-    "In a game, neither pass plays (attempts + sacks) nor runs over 80%.",
+    "In a game, neither pass plays (attempts + sacks) nor runs over 80% (decided by 14+: the loser may pass, and the winner run, up to 90%).",
     "Per player in a user playing the CPU (played games only), at most: 405 passing yards, 205 receiving yards, 205 rushing yards, 4 sacks, 4 interceptions, 5 passing TDs, 4 total TDs (RB/WR/TE).",
     "A team in a user playing the CPU (played games only) scores at most 49."
   ],

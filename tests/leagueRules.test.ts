@@ -107,11 +107,14 @@ test("every preset reads back as itself", () => {
   }
 });
 
+/** The saved document with what's filled in for the lopsided-game grace, which is newer than it. */
+const WITH_GRACE = { ...SAVED_DOC, games: { ...SAVED_DOC.games, playCall: { ...SAVED_DOC.games.playCall, blowoutMargin: 14, blowoutShare: 0.9 } } };
+
 test("a saved document from before templates reads and audits exactly as it did", () => {
   const n = savedRules();
   assert.equal(n.preset, "custom");
   // the document predates the automatic posts switch, which is filled in off
-  assert.deepEqual({ ...n, preset: "ncl" }, { ...SAVED_DOC, autoAudit: { on: false } });
+  assert.deepEqual({ ...n, preset: "ncl" }, { ...WITH_GRACE, autoAudit: { on: false } });
   assert.deepEqual(rulesOf({ rules: structuredClone(SAVED_DOC) }), n);
   assert.equal(rulesFrom({ rules: SAVED_DOC }).note, undefined);
   const settings = { rules: structuredClone(SAVED_DOC) };
@@ -134,7 +137,7 @@ test("a saved document from before templates reads and audits exactly as it did"
 test("Standard is the saved fixture's settings exactly, apart from its written sections and trade deadline", () => {
   // the fixture's Week 10 trade window is the NFL's own deadline, which the game enforces: the templates don't add one
   const settings = (x: LeagueRules | typeof SAVED_DOC) => ({ ...x, preset: "", sections: [], autoAudit: null, trades: { ...x.trades, window: null } });
-  assert.deepEqual(settings(RULE_PRESETS.standard), settings(SAVED_DOC));
+  assert.deepEqual(settings(RULE_PRESETS.standard), settings(WITH_GRACE));
   // no template has an earlier deadline on: it is only an option
   for (const r of [DEFAULT_RULES, ...Object.values(RULE_PRESETS)]) assert.equal(r.trades.window.on, false);
 });
@@ -176,8 +179,8 @@ test("the saved fixture has every setting, so nothing in it is filled in", () =>
     ? Object.entries(x).flatMap(([k, v]) => paths(v, `${at}.${k}`)) : [at]);
   const have = new Set(paths(SAVED_DOC));
   // the stat limits are read as a whole list, so one left out is never filled
-  // the automatic posts switch is newer than the document: it is filled in off
-  assert.deepEqual(paths(DEFAULT_RULES).filter((k) => !have.has(k) && !/perTier|perSide|playerCaps\.caps\.|autoAudit/.test(k)), []);
+  // the automatic posts switch and the lopsided-game grace are newer than the document: they are filled in
+  assert.deepEqual(paths(DEFAULT_RULES).filter((k) => !have.has(k) && !/perTier|perSide|playerCaps\.caps\.|autoAudit|playCall\.blowout/.test(k)), []);
 });
 
 test("the templates' written sections are generic, with their own titles", () => {
@@ -750,7 +753,7 @@ test("Long Snapper School: a rookie TE or OL to LS is allowed, or left for an ad
   assert.ok(!hasLongSnapperMoves(log(move(1, "CB", "FS", FA))));
 });
 
-function fakeDb(tables: Record<string, { data?: unknown[]; error?: { message: string } }>): SupabaseClient {
+function fakeDb(tables: Record<string, { data?: unknown[]; error?: { message: string; code?: string } }>): SupabaseClient {
   return {
     from(table: string) {
       const q = { select: () => q, eq: () => q, order: () => q, range: async () => ({ data: null, error: null, ...tables[table] }) };
@@ -767,7 +770,7 @@ test("reading Long Snapper uses: cancelled ones don't count, a failed read is nu
   console.error = () => {};
   try {
     assert.equal(await longSnapperPlayers(fakeDb({ store_uses: { error: { message: "nope" } } }), "lg"), null);
-    assert.deepEqual([...(await longSnapperPlayers(fakeDb({ store_uses: { data: [use("7", "applied")] }, redemption_uses: { error: { message: "no table" } } }), "lg"))!], [7]);
+    assert.deepEqual([...(await longSnapperPlayers(fakeDb({ store_uses: { data: [use("7", "applied")] }, redemption_uses: { error: { code: "PGRST205", message: "no table" } } }), "lg"))!], [7]);
   } finally {
     console.error = log_;
   }

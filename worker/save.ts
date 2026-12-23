@@ -16,6 +16,7 @@ import { withCorrectedAbilityTiers } from "../src/lib/league/abilityTiers";
 import { archiveSeason, mergeArchived, type SeasonArchive } from "../src/lib/league/seasons";
 import { mergeSeasonStats, mergeStatsFiles, seedSeason, type SeasonSeed, type SeasonStats } from "../src/lib/league/seasonStats";
 import { resolvePortraits } from "../src/lib/league/portraits";
+import { freezeWinLines } from "../src/lib/league/markets";
 import { logError, stackFrames } from "../src/lib/ea/syncReport";
 import { SafeError } from "../src/lib/safeError";
 import type { LeagueData } from "../src/lib/league/types";
@@ -73,6 +74,9 @@ export async function buildAndSave(slug: string, files: Record<string, unknown>,
     const data = mergeHistory(prev, fresh);
     // Who had a user in each game just played, for the stat limits against the CPU. Never costs the sync.
     try { recordGameUsers(prev, data); } catch (e) { log(`- Couldn't record who had a user in the games just played: ${logError(e)}`); }
+    // Markets' win-total lines: the saved ones carried over, plus any this sync can set for the first time.
+    if (prev?.winLines) data.winLines = prev.winLines;
+    try { data.winLines = freezeWinLines(data); } catch (e) { log(`- Couldn't set the win-total lines: ${logError(e)}`); }
     seasons = await readSeasons(storage, slug, data.season.year, log);
     await resolvePortraits(prev, data, log);
     const history = updateHistory(slug, renum.size && savedHistory ? remapHistoryTeams(savedHistory, renum) : savedHistory, prev, data, log, deps.approved);

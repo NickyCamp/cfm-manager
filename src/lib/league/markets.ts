@@ -24,8 +24,9 @@
 
 import { playoffPicture } from "./playoffs";
 import { seasonTotals, weekTitle, type Totals } from "./derive";
-import { propMarkets } from "./props";
+import { hasBoxScore, propMarkets } from "./props";
 import { suspensionPoints } from "./suspensions";
+import { OFFSEASON_STAGE } from "./phase";
 import type { Game, LeagueData, Player, Team } from "./types";
 
 export const REG_LAST = 17;               // last regular-season week (0-based)
@@ -157,6 +158,27 @@ function preseasonWins(d: LeagueData) {
   return e;
 }
 
+const half = (x: number) => Math.floor(x) + 0.5;
+/** Regular-season games on a team's full schedule. */
+const SCHEDULE_GAMES = 17;
+
+/** d.winLines with this season's win-total lines added for every team that has none yet. A line is set once and
+ *  never replaced (`saved`: the last sync's), since team overalls, and so the computed line, keep moving. None is set
+ *  before a team's whole schedule is known, or once the regular season is over (it would be hindsight). */
+export function freezeWinLines(d: LeagueData, saved: LeagueData["winLines"] = d.winLines): LeagueData["winLines"] {
+  const year = String(d.season.year);
+  const lines = { ...saved?.[year] };
+  const reg = d.games.filter((g) => isReg(g) && hasTeams(g));
+  if (d.season.stage < OFFSEASON_STAGE && reg.some((g) => !g.final) && d.teams.every((t) => t.ovr > 0)) {
+    const exp = preseasonWins(d);
+    for (const t of d.teams) {
+      if (lines[String(t.id)] != null || reg.filter((g) => g.home === t.id || g.away === t.id).length < SCHEDULE_GAMES) continue;
+      lines[String(t.id)] = half(exp.get(t.id)!);
+    }
+  }
+  return Object.keys(lines).length ? { ...saved, [year]: lines } : saved;
+}
+
 // ---------------------------------------------------------------- players
 
 type LeadKey = "py" | "ry" | "rcy" | "sk" | "int";
@@ -285,6 +307,12 @@ function snapshot(d: LeagueData, c: number, sims: number, lines: Map<number, num
     const dc = c >= CP_NOW ? d : { ...d, games: d.games.map((g) => (g.stage === 1 && g.week >= c ? { ...g, final: false } : g)) };
     const pic = playoffPicture(dc);
     fixedSeeds = new Map(Object.entries(pic.conf).map(([cf, seeds]) => [cf, seeds.slice(0, 7).map((s) => s.c.id)]));
+    // Madden's Wild Card field wins over ours: a team it has in takes the lowest seed it left out, so it's priced
+    const wc = new Set(d.games.filter((g) => g.stage === 1 && g.week === REG_LAST + 1 && hasTeams(g)).flatMap((g) => [g.home, g.away]));
+    for (const [cf, seeds] of fixedSeeds) {
+      const missing = teams.filter((t) => t.conference === cf && wc.has(t.id) && !seeds.includes(t.id)).map((t) => t.id);
+      for (let k = seeds.length - 1; k > 0 && missing.length; k--) if (!wc.has(seeds[k])) seeds[k] = missing.pop()!;
+    }
   }
   // real playoff results (as of c)
   const realPO = new Map<string, number>();
@@ -312,9 +340,9 @@ function snapshot(d: LeagueData, c: number, sims: number, lines: Map<number, num
     const tp = ti == null ? 0 : played[ti];
     let left = ti == null ? 0 : remaining[ti];
     if (now) {
+      if (p.team !== t.team) left = p.team && idx.has(p.team) ? remaining[idx.get(p.team)!] : 0;
       if (p.gone || p.team === 0 || p.ir) left = 0;
       else if (p.injury > 0) left = Math.max(0, left - p.injury);
-      if (p.team !== t.team) left = p.team && idx.has(p.team) ? remaining[idx.get(p.team)!] : 0;
       // suspended for some of his team's remaining games (/suspendbet): he won't add stats in those
       if (left > 0 && d.suspended) left = Math.max(0, left - rest.filter((g) => (g.home === p.team || g.away === p.team) && d.suspended![String(g.week)]?.includes(p.id)).length);
     }
@@ -486,7 +514,7 @@ export const FORCED_STATUS = "Forced result (admin): void, every stake comes bac
 export function marketBookKey(d: LeagueData): string {
   // /set changes these without a new data file (and a load can miss them), and the book closes those games
   const off = d.games.filter((g) => g.forced || g.disconnect).map((g) => `${g.id}${g.disconnect ? "d" : "f"}`).join(",");
-  return `${off}|${d.builtAt}|${d.pulledAt}|${d.players.length}|${d.games.length}|${d.teams.map((t) => t.id).join(",")}|${JSON.stringify(d.awardResults || {})}|${JSON.stringify(d.suspended || {})}|${d.propCal?.updatedAt || ""}`;
+  return `${off}|${JSON.stringify(d.winLines?.[String(d.season.year)] || {})}|${d.builtAt}|${d.pulledAt}|${d.players.length}|${d.games.length}|${d.teams.map((t) => t.id).join(",")}|${JSON.stringify(d.awardResults || {})}|${JSON.stringify(d.suspended || {})}|${d.propCal?.updatedAt || ""}`;
 }
 
 function remember(key: string, book: MarketBook) {
@@ -509,14 +537,15 @@ export const hasMarketBook = (d: LeagueData) => cache.has(marketBookKey(d));
 export function primeMarketBook(d: LeagueData, book: MarketBook) { remember(marketBookKey(d), book); }
 
 
-const half = (x: number) => Math.floor(x) + 0.5;
 const tname = (t: Team) => `${t.city} ${t.name}`;
 const pname = (p: Player | undefined) => (p ? `${p.first} ${p.last}` : "Unknown player");
 
 function buildBook(d: LeagueData): MarketBook {
   const cps = checkpoints(d);
   const exp0 = preseasonWins(d);
-  const lines = new Map([...exp0].map(([id, w]) => [id, half(w)]));
+  // the saved lines (freezeWinLines); a team without one shows today's figure, which nothing trades or settles on
+  const saved = d.winLines?.[String(d.season.year)] ?? {};
+  const lines = new Map([...exp0].map(([id, w]) => [id, saved[String(id)] ?? half(w)]));
   const snaps = cps.map((cp, i) => snapshot(d, cp.c, i === cps.length - 1 ? SIMS_NOW : SIMS_HISTORY, lines, exp0, cp.c === CP_NOW || i === cps.length - 1));
   const prevIdx = snaps.length - 2;
   const teamsById = new Map(d.teams.map((t) => [t.id, t]));
@@ -541,6 +570,8 @@ function buildBook(d: LeagueData): MarketBook {
   const poLosers = new Set<number>();
   for (const g of games) if (g.stage === 1 && g.week > REG_LAST && g.final && hasTeams(g)) poLosers.add(g.hs > g.as ? g.away : g.home);
   const seeded = regDone ? new Set(Object.values(playoffPicture(d).conf).flatMap((s) => s.slice(0, 7).map((x) => x.c.id))) : null;
+  // our tiebreakers can differ from Madden's seeding: a team it has put in a playoff matchup is in
+  if (seeded) for (const g of games) if (g.stage === 1 && g.week > REG_LAST && hasTeams(g)) seeded.add(g.home).add(g.away);
 
   const series = (get: (s: Snap) => number | undefined) => snaps.map((s) => { const v = get(s); return v == null ? null : v; });
   const mk = (id: string, label: string, hist: (number | null)[], extra: Partial<Outcome> = {}): Outcome => {
@@ -646,16 +677,21 @@ function buildBook(d: LeagueData): MarketBook {
 
     const wm: Market = {
       key: `wins-${dv.toLowerCase().replace(/\s+/g, "-")}`, cat: "wins", title: `${dv} win totals`, subtitle: "Over the preseason line? Each team is its own yes/no", kind: "independent",
-      settled: false, status: regDone ? "Settled" : "Open", rules: `Each line was set before the season from team overall and schedule, and never moves. Yes wins if the team finishes the regular season with more wins than the line (ties count half). Each team settles when its last regular-season game is final. ${modelRule}`,
+      settled: false, status: regDone ? "Settled" : "Open", rules: `Each line is set once a season from team overall and schedule, saved, and never moves. Yes wins if the team finishes the regular season with more wins than the line (ties count half). Each team settles when its last regular-season game is final. ${modelRule}`,
       outcomes: ts.map((t) => { const r = regRecord(t.id); return teamOutcome(t, (s) => s.team.get(t.id)?.over, `Over ${lines.get(t.id)} wins · ${r.w}-${r.l}${r.t ? `-${r.t}` : ""} now`); }),
     };
     for (const o of wm.outcomes) {
       const r = regRecord(o.team!);
       const wins = r.w + r.t / 2, left = r.left;
-      const line = lines.get(o.team!)!;
+      const line = saved[String(o.team)];
+      if (line == null) continue;
       if (left === 0 || wins > line || wins + left < line) { o.state = wins > line ? "won" : "lost"; o.p = o.state === "won" ? 1 : 0; }
     }
     if (wm.outcomes.every((o) => o.state !== "open")) { wm.settled = true; wm.status = "Settled"; }
+    else if (ts.some((t) => saved[String(t.id)] == null)) {
+      wm.closed = true;
+      wm.status = regDone ? "Closed: no line was saved for this season, so it doesn't settle" : "Closed until the next league sync saves the lines";
+    }
     markets.push(wm);
   }
   for (const cf of confs) {
@@ -735,14 +771,17 @@ function buildBook(d: LeagueData): MarketBook {
     finishAward(m, results["award-coy"], (id, len) => { const t = teamsById.get(Number(id)); return t ? { id, label: t.user || tname(t), sub: tname(t), team: t.id, p: 0, prev: null, history: Array(len).fill(null), state: "open" } : null; });
     if (m.outcomes.length) markets.push(m);
   }
+  // a final game's stats can arrive after its score: no leader until every one is in (a forced game has none)
+  const statsIn = regGames.every((g) => g.forced || hasBoxScore(d, g.id));
   for (const l of LEADS) {
     const m: Market = {
       key: `lead-${l.key}`, cat: "leaders", title: l.title, subtitle: "Regular-season total", kind: "exclusive",
       settled: false, status: regDone ? "Settled" : "Closes after Week 18",
-      rules: `Settles on the league leader in regular-season ${l.unit} (same numbers as the Leaders page). Ties: the first listed wins. ${modelRule}`,
+      rules: `Settles on the league leader in regular-season ${l.unit} (same numbers as the Leaders page), once every game's box score is in. Ties: the first listed wins. ${modelRule}`,
       outcomes: playerOutcomes((s) => s.leads[l.key], (p) => subFor(p, [[l.key, l.unit]])),
     };
-    if (regDone) {
+    if (regDone && !statsIn) { m.closed = true; m.status = "Closed: waiting for every game's box score"; }
+    else if (regDone) {
       let best: Outcome | null = null, bv = -1;
       for (const o of m.outcomes) { const v = totalsNow.get(Number(o.id))?.[l.key] || 0; if (v > bv) { bv = v; best = o; } }
       settle(m, new Set(best ? [best.id] : []));

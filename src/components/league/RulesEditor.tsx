@@ -217,6 +217,7 @@ function Editor({ slug, initial, onDirty }: { slug: string; initial: RulesEditor
         </Rule>
         <Rule label="Play-calling split (each game)" on={g.playCall.on} onToggle={(on) => set((d) => { d.games.playCall.on = on; })}>
           <div className="admin-row"><label>Neither passing nor running over <Num label="Play-calling share, percent" value={g.playCall.share} onChange={(v) => set((d) => { d.games.playCall.share = v; })} /> % of plays</label></div>
+          <div className="admin-row"><label>In a game decided by <Num label="Lopsided game margin (0 turns this off)" value={g.playCall.blowoutMargin} onChange={(v) => set((d) => { d.games.playCall.blowoutMargin = v; })} /> points or more (0: never), the loser may pass and the winner may run up to <Num label="Lopsided game share, percent" value={g.playCall.blowoutShare} onChange={(v) => set((d) => { d.games.playCall.blowoutShare = v; })} /> %</label></div>
         </Rule>
         <div className="rules-rule">
           <Check label="Count games whose sim status the site never saw as user games" checked={g.includeUnknown} onChange={(on) => set((d) => { d.games.includeUnknown = on; })} />

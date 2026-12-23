@@ -15,7 +15,7 @@ import { cache } from "react";
 import { getLeagueData, getLeagueSeasons, getSeasonStats } from "./load";
 import { historyOwners, type ActivityLike } from "./power-users";
 import { gameResult, isSim, simHow, type RivalGame, type RivalPerson } from "./rivalry";
-import { leagueBySlug } from "@/lib/discord/links";
+import { leagueBySlugStrict } from "@/lib/discord/links";
 import type { ActivityState } from "@/lib/discord/activity";
 import type { Game, LeagueData, Team, TeamGame } from "./types";
 
@@ -52,11 +52,13 @@ export const getRivalries = cache(async (slug: string): Promise<Rivalries | null
   if (!d) return null;
   const arc = await getLeagueSeasons(slug);
   const year = d.season.year;
-  const years = [...new Set([...Object.keys(arc?.seasons ?? {}).map(Number).filter((y) => y && y <= year), year])].sort((a, b) => a - b);
-  const [lg, ...stats] = await Promise.all([
-    process.env.LOCAL_LEAGUE_DATA ? null : leagueBySlug(slug).catch(() => null),
-    ...years.map((y) => getSeasonStats(slug, y).catch(() => null)),
-  ]);
+  let years = [...new Set([...Object.keys(arc?.seasons ?? {}).map(Number).filter((y) => y && y <= year), year])].sort((a, b) => a - b);
+  let unread = false;
+  const lg = process.env.LOCAL_LEAGUE_DATA ? null
+    : await leagueBySlugStrict(slug).catch((e: Error) => { console.error("rivalry: couldn't read the league's settings", slug, e.message); unread = true; return null; });
+  // without the settings nobody knows who ran a team or which games were forced: past seasons are left out
+  if (unread) years = [year];
+  const stats = await Promise.all(years.map((y) => getSeasonStats(slug, y).catch(() => null)));
   const act = (lg?.settings?.activity as ActivityState | undefined) ?? null;
   const forcedAll = (lg?.settings?.forcedGames as Record<string, Forced> | undefined) ?? {};
   return buildRivalries(d, years.map((y, i) => {

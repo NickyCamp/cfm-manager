@@ -59,7 +59,7 @@ function abilityLines(r: LeagueRules): Draft {
   const rules = parseAbilityRules({ banned: banned.on ? banned.text : "", limited: limited.on ? limited.text : "" });
   const ability = (n: string) => (n.endsWith("*") ? `any ability starting with "${n.slice(0, -1).trim()}"` : n);
   if (rules.banned.length) {
-    out.add(`Banned abilities: ${rules.banned.map((b) => `${ability(b.name)}${b.unless ? ` (allowed only if he ${condWords(b.unless)})` : ""}`).join(", ")}.`, "banned");
+    out.add(`Banned abilities: ${rules.banned.map((b) => `${ability(b.name)}${b.unless ? ` (allowed only if he ${b.unless.map(condWords).join(" and ")})` : ""}`).join(", ")}.`, "banned");
   }
   // one line per kind of limit
   const kinds = new Map<string, { max: number; perSide: boolean; names: string[] }>();
@@ -154,7 +154,11 @@ function gameLines(r: LeagueRules): Draft {
   if (g.seasonCatch.on) out.add(`No player may have more than ${pct(g.seasonCatch.share)} of his team's catches over the season.`);
   if (g.tdSplit.on) out.add(`Passing touchdowns may be at most ${pct(g.tdSplit.passShare)} of a team's passing and rushing touchdowns for the season.`);
   out.about("playCall");
-  if (g.playCall.on) out.add(`In a game, neither pass plays (attempts and sacks) nor runs may be more than ${pct(g.playCall.share)} of a team's plays.`);
+  if (g.playCall.on) {
+    const grace = g.playCall.blowoutMargin > 0 && g.playCall.blowoutShare > g.playCall.share
+      ? ` In a game decided by ${g.playCall.blowoutMargin} points or more, the loser may pass, and the winner may run, up to ${pct(g.playCall.blowoutShare)}.` : "";
+    out.add(`In a game, neither pass plays (attempts and sacks) nor runs may be more than ${pct(g.playCall.share)} of a team's plays.${grace}`);
+  }
   out.about("padding");
   if (pad.blowout.on) out.add(`No user may win a game by more than ${pad.blowout.margin} points.`);
   if (pad.playerCaps.on) {

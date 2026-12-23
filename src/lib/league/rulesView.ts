@@ -188,8 +188,8 @@ export function abilityChips(r: LeagueRules): { banned: Chip[]; limited: Chip[] 
   });
   return {
     banned: rules.banned.map((b) => chip(
-      star(b.name), [starNote([b.name]), b.unless ? `allowed if ${condShort(b.unless)}` : ""],
-      [...starWords([b.name]), b.unless ? `allowed only if he ${condWords(b.unless)}` : ""],
+      star(b.name), [starNote([b.name]), b.unless ? `allowed if ${b.unless.map(condShort).join(" and ")}` : ""],
+      [...starWords([b.name]), b.unless ? `allowed only if he ${b.unless.map(condWords).join(" and ")}` : ""],
     )),
     limited: rules.limited.map((l) => chip(
       l.names.map(star).join(" / "),
