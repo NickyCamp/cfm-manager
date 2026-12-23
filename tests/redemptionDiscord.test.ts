@@ -7,13 +7,16 @@ import { isDeepStrictEqual } from "node:util";
 import { NOT_ADMIN } from "../src/lib/discord/admin";
 import { redemptionChannelsCmd, type SetupDeps } from "../src/lib/discord/redemptionChannels";
 import { grantQueueEnv, redemptionEventChoices, redemptionUpdateCmd, type TapDeps, type UpdateDeps } from "../src/lib/discord/redemptionCommands";
-import { channelsOf, GRANT_QUEUE_IDS, postEvent, realPostDeps, refreshLiveEvents, splitMessages, type PostDeps } from "../src/lib/discord/redemptionTracker";
+import { channelsOf, GRANT_QUEUE_IDS, leftoverPosts, removeLeftoverPosts, postEvent, realPostDeps, refreshLiveEvents, splitMessages, type PostDeps } from "../src/lib/discord/redemptionTracker";
 import { queueCancelGate, queueTap } from "../src/lib/discord/storeQueue";
 import { COMMANDS } from "../src/lib/discord/commands";
 import type { LinkedLeague } from "../src/lib/discord/links";
 import type { ComponentInteraction } from "../src/lib/discord/marketButtons";
 import { publishAndPost, redeem, unpublishEvent } from "../src/lib/redemptions/actions";
 import { grantQueueDb, redemptionDb, redemptionPostDb } from "../src/lib/redemptions/db";
+import { LOCK_UNREAD } from "../src/lib/discord/lock";
+import type { Leftovers } from "../src/lib/redemptions/types";
+import { deleteAndUnpost } from "../src/lib/redemptions/site";
 import { afterEventChanged, afterEventDeleted, afterGrantApplied, afterGrantCancelled, afterGrantUse, afterPick, afterPickCancelled } from "../src/lib/redemptions/hooks";
 import { siteGrantQueue, type GrantQueueSiteDeps } from "../src/lib/redemptions/site";
 import type { RedemptionChannels } from "../src/lib/redemptions/types";
@@ -109,7 +112,7 @@ function fakeDiscord(start: Chan[] = []) {
   const calls: Call[] = [];
   let next = 7000000000000;
   /** uploads: refused. unanswered: a new picture gets no answer, having arrived or not. edits: the status an edit of a picture gets. */
-  const down = { on: false, uploads: false, unanswered: null as "arrived" | "lost" | null, edits: 0, reading: false };
+  const down = { on: false, uploads: false, unanswered: null as "arrived" | "lost" | null, edits: 0, deletes: 0, reading: false };
   const reply = (status: number, data: unknown = {}) => ({ ok: status >= 200 && status < 300, status, data: data as Row });
   const dc = async (method: string, path: string, body?: unknown, files?: { filename: string }[]) => {
     const b = body as Row | undefined;
@@ -142,6 +145,7 @@ function fakeDiscord(start: Chan[] = []) {
       }
       if (messages.get(id)?.channel !== channel) return reply(404);
       if (method === "PATCH" && sent && down.edits) return reply(down.edits);
+      if (method === "DELETE" && down.deletes) return reply(down.deletes);
       if (method === "DELETE") messages.delete(id);
       else messages.set(id, { ...messages.get(id)!, ...(b as Partial<Msg>), ...(sent ? { files: sent } : b && "attachments" in b ? { files: [] } : {}) });
       return reply(200);
@@ -165,7 +169,15 @@ function world(o: { events?: Row[]; cfg?: RedemptionChannels | null } = {}) {
   const drawn: { title: string; leagueName: string }[] = [];
   const picture = { broken: false };
   const cfg = o.cfg === undefined ? CFG : o.cfg;
+  /** The league's settings, for the posts of deleted events still to remove. `down`: they can't be read or saved. */
+  const held = { settings: {} as Record<string, unknown>, down: false };
   const deps: PostDeps = {
+    leftovers: (leagueId, change) => leftoverPosts(leagueId, change, async (_l, mutate) => {
+      if (held.down) return { ok: false, changed: false, settings: null, error: "Couldn't read the league's settings." };
+      const next = mutate(structuredClone(held.settings));
+      if (next) held.settings = next;
+      return { ok: true, changed: Boolean(next), settings: held.settings };
+    }),
     channels: async () => (cfg ? { slug: "test", name: "Test League", cfg } : null),
     draw: async (event, opts) => {
       if (picture.broken) return undefined;
@@ -199,7 +211,7 @@ function world(o: { events?: Row[]; cfg?: RedemptionChannels | null } = {}) {
     now: () => NOW,
   };
   const only = (channel: string) => { const all = discord.inChannel(channel); assert.equal(all.length, 1, `one message in ${channel}`); return all[0]; };
-  return { tables, client, discord, deps, db, logs, drawn, picture, update, publish, pick, use, tapDeps, only };
+  return { tables, client, discord, deps, db, logs, drawn, picture, held, update, publish, pick, use, tapDeps, only };
 }
 
 const tap = (custom_id: string, over: Row = {}) => ({ type: 3, guild_id: GUILD, member: { user: { id: ADMIN, username: "a" }, roles: [] }, data: { custom_id, ...over } }) as unknown as ComponentInteraction;
@@ -483,6 +495,133 @@ test("unpublishing removes the info and tracker posts; so does deleting, from th
   w.tables.redemption_events.length = 0;
   await afterEventDeleted({ leagueId: LEAGUE, posts }, w.deps);
   assert.equal(w.discord.messages.size, 0);
+});
+
+/** A published event's post ids, its row then deleted: what the site has in hand for afterEventDeleted. */
+async function deleted(w: ReturnType<typeof world>) {
+  await w.publish();
+  const posts = await redemptionPostDb(LEAGUE, w.client).posts(EVENT);
+  assert.ok(posts.info.length && posts.tracker.length);
+  w.tables.redemption_events.length = 0;
+  return posts;
+}
+
+/** The ids written down as still to remove. */
+const kept = (w: ReturnType<typeof world>) => {
+  const l = w.held.settings.redemptionLeftovers as Leftovers | undefined;
+  return l && { info: l.info.map((p) => p.id), tracker: l.tracker.map((p) => p.id) };
+};
+const gaveUp = (w: ReturnType<typeof world>) => w.logs.filter((l) => /gave up on a deleted event's posts, delete by hand/.test(l));
+const deletes = (w: ReturnType<typeof world>) => w.discord.calls.filter((c) => c.method === "DELETE").length;
+
+test("a post Discord won't let the bot delete is given up on at once, and said once", async () => {
+  const w = world();
+  const posts = await deleted(w);
+  w.discord.down.deletes = 403;
+  await afterEventDeleted({ leagueId: LEAGUE, posts }, w.deps);
+  assert.equal(w.held.settings.redemptionLeftovers, undefined);
+  assert.equal(gaveUp(w).length, 1);
+  assert.match(gaveUp(w)[0], new RegExp(`info ${posts.info[0]}, tracker ${posts.tracker[0]}`));
+  const tried = deletes(w);
+  await removeLeftoverPosts(LEAGUE, w.deps);
+  assert.deepEqual([deletes(w), gaveUp(w).length], [tried, 1], "not tried or said again");
+});
+
+test("one already gone is just forgotten", async () => {
+  const w = world();
+  const posts = await deleted(w);
+  w.discord.down.deletes = 404;
+  await afterEventDeleted({ leagueId: LEAGUE, posts }, w.deps);
+  assert.deepEqual([w.held.settings.redemptionLeftovers, gaveUp(w)], [undefined, []]);
+});
+
+test("a post that keeps failing is given up on after 20 tries", async () => {
+  const w = world();
+  const posts = await deleted(w);
+  w.discord.down.deletes = 500;
+  await afterEventDeleted({ leagueId: LEAGUE, posts }, w.deps);
+  for (let n = 2; n < 20; n++) await removeLeftoverPosts(LEAGUE, w.deps);
+  assert.deepEqual([kept(w), gaveUp(w)], [posts, []], "19 tries");
+  await removeLeftoverPosts(LEAGUE, w.deps);
+  assert.deepEqual([kept(w), gaveUp(w).length], [undefined, 1]);
+});
+
+test("a post that still fails three days after it was first written down is given up on", async () => {
+  const w = world();
+  const posts = await deleted(w);
+  let now = NOW.getTime();
+  w.deps.now = () => new Date(now);
+  w.discord.down.deletes = 500;
+  await afterEventDeleted({ leagueId: LEAGUE, posts }, w.deps);
+  now += 3 * 86_400_000 - 60_000;
+  await removeLeftoverPosts(LEAGUE, w.deps);
+  assert.deepEqual([kept(w), gaveUp(w)], [posts, []]);
+  now += 60_000;
+  await removeLeftoverPosts(LEAGUE, w.deps);
+  assert.deepEqual([kept(w), gaveUp(w).length], [undefined, 1]);
+});
+
+test("a league with no redemption channels any more keeps the list three days, then leaves it to the admins", async () => {
+  const w = world();
+  const posts = await deleted(w);
+  let now = NOW.getTime();
+  w.deps.now = () => new Date(now);
+  w.deps.channels = async () => null;
+  await afterEventDeleted({ leagueId: LEAGUE, posts }, w.deps);
+  now += 3 * 86_400_000 - 60_000;
+  await removeLeftoverPosts(LEAGUE, w.deps);
+  assert.deepEqual([kept(w), gaveUp(w)], [posts, []]);
+  now += 60_000;
+  await removeLeftoverPosts(LEAGUE, w.deps);
+  await removeLeftoverPosts(LEAGUE, w.deps);
+  assert.deepEqual([kept(w), gaveUp(w).length], [undefined, 1]);
+});
+
+test("a deleted event's posts that can't be removed are written down, and /redemptionupdate takes them down later", async () => {
+  const w = world();
+  const posts = await deleted(w);
+  w.discord.down.on = true;
+  await afterEventDeleted({ leagueId: LEAGUE, posts }, w.deps);
+  assert.deepEqual(kept(w), posts);
+  assert.match((await refreshLiveEvents(LEAGUE, w.deps)).problems.join(), /posts of deleted events: 2 posts are still up/);
+  assert.deepEqual(kept(w), posts, "kept until they come down");
+  w.discord.down.on = false;
+  assert.deepEqual((await refreshLiveEvents(LEAGUE, w.deps)).problems, []);
+  assert.deepEqual([w.discord.messages.size, w.held.settings.redemptionLeftovers], [0, undefined]);
+});
+
+test("a posting lock that can't be checked leaves the deleted event's posts written down", async () => {
+  const w = world();
+  const posts = await deleted(w);
+  await afterEventDeleted({ leagueId: LEAGUE, posts }, { ...w.deps, serial: async () => { throw new Error(LOCK_UNREAD); } });
+  assert.deepEqual([w.discord.messages.size, kept(w)], [2, posts]);
+  await removeLeftoverPosts(LEAGUE, w.deps);
+  assert.deepEqual([w.discord.messages.size, w.held.settings.redemptionLeftovers], [0, undefined]);
+});
+
+test("posts that can be neither removed nor written down are logged by id", async () => {
+  const w = world();
+  const posts = await deleted(w);
+  w.held.down = true;
+  w.discord.down.on = true;
+  await afterEventDeleted({ leagueId: LEAGUE, posts }, w.deps);
+  assert.match(w.logs.join("\n"), new RegExp(`delete by hand what is left of these posts: info ${posts.info[0]}, tracker ${posts.tracker[0]}`));
+  // and with only the list unreadable, the ids in hand are still taken down
+  w.discord.down.on = false;
+  await afterEventDeleted({ leagueId: LEAGUE, posts }, w.deps);
+  assert.equal(w.discord.messages.size, 0);
+});
+
+test("a draft isn't deleted when the ids of its posts can't be read", async () => {
+  const w = world();
+  await w.publish();
+  assert.ok((await unpublishEvent(w.db, { eventId: EVENT })).ok);
+  const unposted: unknown[] = [];
+  const saved = await redemptionPostDb(LEAGUE, w.client).posts(EVENT);
+  await assert.rejects(deleteAndUnpost(w.db, { posts: async () => { throw new Error("timeout"); } }, EVENT, (p) => unposted.push(p)), /timeout/);
+  assert.deepEqual([w.tables.redemption_events.length, unposted], [1, []]);
+  assert.ok((await deleteAndUnpost(w.db, redemptionPostDb(LEAGUE, w.client), EVENT, (p) => unposted.push(p))).ok);
+  assert.deepEqual([w.tables.redemption_events.length, unposted], [0, [saved]]);
 });
 
 // ---------- long trackers ----------

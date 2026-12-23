@@ -29,17 +29,21 @@ export async function weekReady(leagueId: string, d: LeagueData, mode: MarketMod
 const gameFilter = (ids: number[]) => ids.flatMap((id) => [`market_key.eq.game-${id}`, `market_key.like.props-${id}-*`]).join(",");
 
 /** The week's recap embed, or null when nobody bet on that week's games. */
-export async function weekRecap(leagueId: string, d: LeagueData, mb: MarketBook, mode: MarketMode, week: number, siteUrl: string): Promise<Embed | null> {
+export async function weekRecap(leagueId: string, d: LeagueData, mb: MarketBook, mode: MarketMode, week: number, siteUrl: string, db: ReturnType<typeof supabaseAdmin> = supabaseAdmin()): Promise<Embed | null> {
   const season = d.season.year;
   const gs = d.games.filter((g) => g.stage === 1 && g.week === week && g.home && g.away);
   if (!gs.length) return null;
   const book = bookOfWeek(mode, season, week);
-  const db = supabaseAdmin();
   const trades = await allRows<T>((f, t) => db.from("market_trades").select("id, user_id, market_key, outcome_id, side, kind, qty, amount, price_before")
     .eq("league_id", leagueId).eq("season", book).or(gameFilter(gs.map((g) => g.id))).order("id").range(f, t), 50_000);
   if (!trades.some((t) => t.kind === "buy")) return null;
-  const { data: vd } = await db.from("market_trade_voids").select("trade_id").in("trade_id", trades.map((t) => t.id).slice(0, 5000));
-  const voided = new Set((vd || []).map((v) => Number(v.trade_id)));
+  // 500 ids at a time: a longer list is too long for one request, and a failed read would count voided bets (the caller tries again next sync)
+  const voided = new Set<number>();
+  for (let i = 0; i < trades.length; i += 500) {
+    const { data: vd, error } = await db.from("market_trade_voids").select("trade_id").in("trade_id", trades.slice(i, i + 500).map((t) => t.id));
+    if (error) throw new Error(`recap voids: ${error.message}`);
+    for (const v of vd || []) voided.add(Number(v.trade_id));
+  }
   const unit = mode === "play" ? 1 : 100;
   const money = (n: number) => (mode === "prize" ? `${Math.round(n).toLocaleString("en-US")} chips` : mode === "tickets" ? `${Math.round(n).toLocaleString("en-US")} Tickets` : `$${n.toLocaleString("en-US", { maximumFractionDigits: 0 })}`);
   const pct = (p: number) => `${Math.round(p * 100)}%`;
@@ -70,7 +74,7 @@ export async function weekRecap(leagueId: string, d: LeagueData, mb: MarketBook,
   const net = (p: Pos) => p.paid + p.sold - p.buyAmt;
   const avg = (p: Pos) => p.buyAmt / (p.buyQty * unit);
   const winners = list.filter((p) => p.paid > 0 && p.settledQty > 0 && outcomeResult(d, mb, p.key, p.o) !== "void");
-  const names = await memberNames([...new Set(list.map((p) => p.user))]).catch(() => new Map<string, string>());
+  const names = await memberNames([...new Set(list.map((p) => p.user))], db).catch(() => new Map<string, string>());
   const who = (u: string) => names.get(u) || "Someone";
   const minStake = mode === "play" ? 1 : 100;
 
@@ -115,10 +119,10 @@ export async function weekRecap(leagueId: string, d: LeagueData, mb: MarketBook,
     const start = weekStartOf(settings, book, prizeRulesOf(settings));
     const prize = new Map<string, number>();
     for (const r of prizes || []) prize.set(r.user_id, (prize.get(r.user_id) || 0) + Number(r.amount));
-    const history = weekProtected(settings, book) ? await weekTrades(leagueId, book) : null;
+    const history = weekProtected(settings, book) ? await weekTrades(leagueId, book, db) : null;
     const top = (wallets || []).map((w) => ({ user: w.user_id, profit: history ? prizeProfit(history.trades.get(w.user_id) || [], history.voids, start) : Math.round(Number(w.cash) - start) })).filter((x) => x.profit > 0).sort((a, b) => b.profit - a.profit).slice(0, 3);
     if (top.length) {
-      const nm = await memberNames(top.map((x) => x.user)).catch(() => names);
+      const nm = await memberNames(top.map((x) => x.user), db).catch(() => names);
       fields.push({ name: "🏆 Top weeks", value: top.map((x, i) => `${["🥇", "🥈", "🥉"][i]} **${nm.get(x.user) || who(x.user)}** +${money(x.profit)} → **${(prize.get(x.user) || 0).toLocaleString("en-US")} Tickets**`).join("\n"), inline: false });
     }
   } else {

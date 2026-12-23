@@ -34,13 +34,15 @@ export function PortfolioPanel({ slug, index, port, onlyMarket }: { slug: string
         <div className="mk-weeks">
           {port.prize.weeks.map((w) => (
             <div key={w.book} className="mk-week">
-              <div className="mk-week-head"><strong>{w.title}</strong><span className="muted small">{n0(w.cash)} chips to bet{w.inBets ? ` · ${n0(w.inBets)} in bets` : ""}</span></div>
-              <div className="mk-week-prize">
-                <span>Prize profit {w.profit >= 0 ? "+" : "−"}{n0(Math.abs(w.profit))}</span>
-                <strong className={w.prize > 0 ? "pos" : ""}>🏆 {n0(w.prize)} Tickets</strong>
-              </div>
-              <div className="mk-meter" aria-hidden><span style={{ width: `${Math.min(100, (w.prize / (port.prize?.rules.cap ?? 15000)) * 100)}%` }} /></div>
-              <span className="muted small">{w.next ? `Next: ${n0(w.next.tickets)} Tickets at +${n0(w.next.need)} more profit` : `At the ${n0(port.prize?.rules.cap ?? 15000)}-Ticket weekly cap`}</span>
+              <div className="mk-week-head"><strong>{w.title}</strong><span className="muted small">{w.unknown === "balance" ? "Balance unavailable" : `${n0(w.cash)} chips to bet${w.inBets ? ` · ${n0(w.inBets)} in bets` : ""}`}</span></div>
+              {w.unknown ? <span className="muted small">Prize profit — · couldn&apos;t work it out just now. Reload to try again.</span> : <>
+                <div className="mk-week-prize">
+                  <span>Prize profit {w.profit >= 0 ? "+" : "−"}{n0(Math.abs(w.profit))}</span>
+                  <strong className={w.prize > 0 ? "pos" : ""}>🏆 {n0(w.prize)} Tickets</strong>
+                </div>
+                <div className="mk-meter" aria-hidden><span style={{ width: `${Math.min(100, (w.prize / (port.prize?.rules.cap ?? 15000)) * 100)}%` }} /></div>
+                <span className="muted small">{w.next ? `Next: ${n0(w.next.tickets)} Tickets at +${n0(w.next.need)} more profit` : `At the ${n0(port.prize?.rules.cap ?? 15000)}-Ticket weekly cap`}</span>
+              </>}
             </div>
           ))}
           {!port.prize.weeks.length && <p className="muted small">No game weeks are open for betting right now.</p>}
@@ -52,10 +54,10 @@ export function PortfolioPanel({ slug, index, port, onlyMarket }: { slug: string
         </div>
       )}
       {!B && <div className="mk-port-stats">
-        <div><span>{T ? "Free to bet" : "Cash"}</span><strong>{T && port.needsLink ? "—" : fmt(wallet.cash)}</strong></div>
-        <div><span>{T ? "In open bets" : "Positions"}</span><strong>{fmt(T ? wallet.positions.reduce((a, p) => a + p.cost, 0) : value)}</strong></div>
-        {!T && <div><span>Total</span><strong>{fmt(total)}</strong></div>}
-        <div><span>{T ? "Market profit" : "Profit / loss"}</span>{T && port.leaderboardFailed ? <strong>—</strong> : <strong className={pl > 0.004 ? "pos" : pl < -0.004 ? "neg" : ""}>{pl >= 0 ? "+" : ""}{fmt(pl)}</strong>}</div>
+        <div><span>{T ? "Free to bet" : "Cash"}</span><strong>{(T && port.needsLink) || (!T && port.holdingsFailed) ? "—" : fmt(wallet.cash)}</strong></div>
+        <div><span>{T ? "In open bets" : "Positions"}</span><strong>{port.holdingsFailed ? "—" : fmt(T ? wallet.positions.reduce((a, p) => a + p.cost, 0) : value)}</strong></div>
+        {!T && <div><span>Total</span><strong>{port.holdingsFailed ? "—" : fmt(total)}</strong></div>}
+        <div><span>{T ? "Market profit" : "Profit / loss"}</span>{port.leaderboardFailed ? <strong>—</strong> : <strong className={pl > 0.004 ? "pos" : pl < -0.004 ? "neg" : ""}>{pl >= 0 ? "+" : ""}{fmt(pl)}</strong>}</div>
       </div>}
 
       {positions.length > 0 ? (
@@ -85,7 +87,7 @@ export function PortfolioPanel({ slug, index, port, onlyMarket }: { slug: string
           })}
         </ul>
       ) : (
-        <p className="muted small mk-empty">{onlyMarket ? "You don't hold anything in this market yet." : "No positions yet. Tap a Yes or No price to open a ticket."}</p>
+        <p className="muted small mk-empty">{port.holdingsFailed ? "Couldn't read your open bets just now. Reload to try again." : onlyMarket ? "You don't hold anything in this market yet." : "No positions yet. Tap a Yes or No price to open a ticket."}</p>
       )}
 
       {note && <p className={`mk-msg ${note.ok ? "ok" : "err"}`} role="status">{note.text}</p>}

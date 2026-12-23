@@ -124,6 +124,7 @@ function world(o: { useBy?: string | null; starts?: string[]; picked?: boolean; 
   const messages: { channel: string; id: string; content: string }[] = [];
   let next = 7000000000000;
   const postDeps: PostDeps = {
+    leftovers: async () => ({ info: [], tracker: [] }),
     channels: async () => ({ slug: SLUG, name: "Test League", cfg: { guildId: GUILD, infoChannelId: "C-info", logChannelId: "C-log", trackerChannelId: "C-track", completedChannelId: "C-done", queueChannelId: "C-queue" } }),
     db: () => redemptionPostDb(LEAGUE, client),
     dc: async (method, path, body) => {

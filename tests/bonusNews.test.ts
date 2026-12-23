@@ -27,6 +27,8 @@ function server(o: Parameters<typeof bonusWorld>[0] = {}, slug = SLUG) {
     busy: 0,
     /** The bonus post lock is held by another run. */
     locked: false, inLock: false,
+    /** Whether it is held can't be checked. */
+    unread: false,
     calls: [] as string[],
     /** Reads of the league's bonuses made outside the bonus post lock. */
     outside: 0,
@@ -39,7 +41,8 @@ function server(o: Parameters<typeof bonusWorld>[0] = {}, slug = SLUG) {
     usesTickets: async () => x.w.tickets,
     botId: async () => "bot",
     wait: async () => {},
-    lock: async (_l, busy, fn) => {
+    lock: async (_l, busy, fn, unread) => {
+      if (s.unread) return unread;
       if (s.locked || s.inLock) return busy;
       s.inLock = true;
       try { return await fn(); } finally { s.inLock = false; }
@@ -282,6 +285,29 @@ test("one redraw at a time, from data read under its lock", async () => {
   x.s.locked = false;
   await x.update();
   assert.deepEqual([x.patched(), x.s.outside], [["msg-1"], 0]);
+});
+
+test("a lock that couldn't be checked is said, not called another run, and Pay doesn't count it as paid", async () => {
+  const x = server({ st: flagged(), settings: scheduled });
+  await x.post({ op: "early", season: 2027, week: 0, decision: "confirmed" });
+  await x.update();
+  x.s.unread = true;
+  assert.equal((await x.update()).problem, "Couldn't check the lock. Try again.");
+  x.w.unchecked = true;
+  const { reply } = await x.press();
+  assert.match(reply, /Couldn't check the lock\. Try again\. Stopped there: 1 not tried/);
+  assert.doesNotMatch(reply, /Skipped/);
+  assert.equal(x.w.calls.length, 0);
+});
+
+test("Pay doesn't count a busy early lock as paid", async () => {
+  const x = server({ st: flagged(), settings: scheduled });
+  await x.post({ op: "early", season: 2027, week: 0, decision: "confirmed" });
+  await x.update();
+  x.w.held = true;
+  const { reply } = await x.press();
+  assert.match(reply, /Busy: [^\n]*Try again in a moment\. Stopped there: 1 not tried/);
+  assert.doesNotMatch(reply, /Skipped/);
 });
 
 test("a redraw stops at its time budget and lets the lock go", async () => {

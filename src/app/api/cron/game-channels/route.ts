@@ -15,6 +15,9 @@ export async function GET(req: Request) {
     ? req.headers.get("authorization") === `Bearer ${secret}`
     : (req.headers.get("user-agent") || "").startsWith("vercel-cron/");
   if (!ok) return NextResponse.json({ error: "Not allowed." }, { status: 401 });
-  const live = await liveCheckCron().catch((e) => ({ error: (e as Error).message }));
+  const live = await liveCheckCron().catch((e) => {
+    console.error("game channels cron: the live check failed", (e as Error).message);
+    return { error: (e as Error).message };
+  });
   return NextResponse.json({ leagues: await gameChannelsCron(), live });
 }

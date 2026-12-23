@@ -14,7 +14,7 @@ import { BRAND, hexColor, tidy, type Embed } from "./api";
 import { leagueBySlug } from "./links";
 import type { gamePicture } from "./pictures";
 import { dc, dcWithFiles, isGone, sleep } from "./rest";
-import { withLeagueLock } from "./lock";
+import { LOCK_UNREAD, withLeagueLock } from "./lock";
 import type { GameChannel, GameChannels } from "./gameChannels";
 import { readGameChannels } from "./gameChannels";
 import { rename } from "./forceResult";
@@ -193,7 +193,7 @@ export async function gameChannelFinals(slug: string, withData = true): Promise<
     if (changed) await saveState(lg.id, state);
     const counts = withData ? `${channels} open channel${channels === 1 ? "" : "s"}: ${posted} box score${posted === 1 ? "" : "s"} posted, ${already} posted before, ${open} not played yet` : "";
     return [counts, ...log].filter(Boolean).join("; ") || "nothing to do";
-  }).catch((e) => `failed: ${(e as Error).message}`);
+  }, { unread: LOCK_UNREAD }).catch((e) => `failed: ${(e as Error).message}`);
 }
 
 /** The cron: every league with game channels. Box scores too when a sync landed since the last pass. */
