@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { blaze, EaError, eaServerLog, refreshToken, type BlazeSession, type EaToken } from "../src/lib/ea/client";
-import { connectFailLine, EA_FAILED, EA_NO_LEAGUE, EA_REFRESH_FAILED, leagueProblem, logError, refreshRejected } from "../src/lib/ea/syncReport";
+import { connectFailLine, EA_FAILED, EA_NO_LEAGUE, EA_REFRESH_FAILED, leagueProblem, logError, ourFault, refreshRejected } from "../src/lib/ea/syncReport";
 import { SafeError } from "../src/lib/safeError";
 
 const token: EaToken = { accessToken: "fake-access", refreshToken: "fake-refresh", expiry: 0, console: "ps5" };
@@ -20,7 +20,8 @@ async function failure(status: number, body: string, run: () => Promise<unknown>
   }
   assert.fail("nothing was thrown");
 }
-const refresh = (status: number, body: string) => failure(status, body, () => refreshToken(token));
+// no real waits between its retries (EA trouble is retried 4 times: 2 + 4 + 8 s otherwise)
+const refresh = (status: number, body: string) => failure(status, body, () => refreshToken(token, false, { sleep: async () => {} }));
 const openLeague = (status: number, body: string) => failure(status, body, () => blaze(token, session, request));
 const line = (problem: "expired" | "refresh" | "noleague" | "refused") => connectFailLine({ problem, leagueAccount: true, otherAccount: false, trying: false });
 
@@ -96,7 +97,18 @@ test("an account that isn't the league's is told apart by team, when the team is
 
 test("the worker marks a sign-in expired only through that check", () => {
   const worker = fs.readFileSync("worker/sync-all.ts", "utf8");
-  assert.equal(worker.match(/status: "expired"/g)?.length, 1);
+  // at sign-in, and when the renewal fails partway through the pull: both only after that check
+  assert.equal(worker.match(/status: "expired"/g)?.length, 2);
   assert.match(worker, /if \(!refreshRejected\(e\)\) return new ConnectFail\("refresh"[^\n]*\n\s+await db\.from\("ea_connections"\)\.update\(\{ status: "expired" \}\)/);
+  assert.match(worker, /if \(refreshRejected\(renewal\)\) await db\.from\("ea_connections"\)\.update\(\{ status: "expired" \}\)/);
   assert.match(worker, /if \(readError\) throw new ConnectFail\("refresh"/);
+});
+
+test("an odd 200 reply from the Madden servers is EA's error, not ours", async () => {
+  for (const body of ["{}", "null", '{"responseInfo":null}', "[]"]) {
+    const e = await openLeague(200, body);
+    assert.ok(e instanceof EaError, body);
+    assert.match((e as EaError).message, /unreadable reply \(HTTP 200\)/);
+    assert.equal(ourFault(e), false, body);
+  }
 });

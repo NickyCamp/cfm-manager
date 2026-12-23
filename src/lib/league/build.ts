@@ -100,14 +100,7 @@ export function buildLeagueData(files: Raw): LeagueData {
 
   // ---------- teams ----------
   const standings = new Map(list(files, "standings.json").map((s: Any) => [s.teamId, s]));
-  const pts = new Map<number, { pf: number; pa: number }>();
-  for (const g of games) {
-    if (g.stage !== 1 || g.week > 17 || !g.final) continue;
-    for (const [t, f, a] of [[g.home, g.hs, g.as], [g.away, g.as, g.hs]]) {
-      const e = pts.get(t) || { pf: 0, pa: 0 };
-      e.pf += f; e.pa += a; pts.set(t, e);
-    }
-  }
+  const pts = pointsByTeam(games);
   const teams: Team[] = list(files, "teams.json").map((t: Any) => {
     const s: Any = standings.get(t.teamId) || {};
     const p = pts.get(t.teamId) || { pf: 0, pa: 0 };
@@ -280,6 +273,19 @@ function maddenAdmins(hub: Any, teams: Team[]): NonNullable<LeagueData["admins"]
  * returns preseason player stats after the preseason. Carry over everything the
  * previous build had for the same season, with this pull winning on conflicts.
  */
+/** Each team's regular-season points for and against, from the finished games. */
+export function pointsByTeam(games: Game[]): Map<number, { pf: number; pa: number }> {
+  const pts = new Map<number, { pf: number; pa: number }>();
+  for (const g of games) {
+    if (g.stage !== 1 || g.week > 17 || !g.final) continue;
+    for (const [t, f, a] of [[g.home, g.hs, g.as], [g.away, g.as, g.hs]]) {
+      const e = pts.get(t) || { pf: 0, pa: 0 };
+      e.pf += f; e.pa += a; pts.set(t, e);
+    }
+  }
+  return pts;
+}
+
 export function mergeHistory(prev: LeagueData | null, next: LeagueData): LeagueData {
   const capYear = detectCapYear(prev, next);
   if (capYear !== next.season.year) next = { ...next, season: { ...next.season, capYear } };
@@ -303,8 +309,14 @@ export function mergeHistory(prev: LeagueData | null, next: LeagueData): LeagueD
   const games = new Map(prev.games.map((g) => [g.id, g]));
   for (const g of next.games) {
     const old = games.get(g.id);
+    // A later pull can still list a finished game as unplayed (EA's offseason leftovers): keep the final, as
+    // mergeArchived does (seasons.ts).
+    if (old?.final && !g.final) continue;
     games.set(g.id, { ...g, simmed: g.simmed ?? old?.simmed ?? null, ...(old?.hadUser ? { hadUser: old.hadUser } : {}) });
   }
+  const merged = [...games.values()].sort((a, b) => a.stage - b.stage || a.week - b.week || a.id - b.id);
+  // Points for and against from every game kept, not only this pull's (an offseason pull can return part of the season).
+  const pts = pointsByTeam(merged);
   // A traded player's earlier weeks come back under his new team's games (lineTeams.ts).
   const kept = dropCopiedLines([...lines.values()], [...games.values()]);
   const ids = new Set(next.players.map((p) => p.id));
@@ -313,8 +325,9 @@ export function mergeHistory(prev: LeagueData | null, next: LeagueData): LeagueD
   return {
     ...next,
     ...(prev.prevSeason ? { prevSeason: prev.prevSeason } : {}),
+    teams: next.teams.map((t) => { const p = pts.get(t.id) || { pf: 0, pa: 0 }; return { ...t, rec: { ...t.rec, pf: p.pf, pa: p.pa } }; }),
     players: [...next.players, ...gone],
-    games: [...games.values()].sort((a, b) => a.stage - b.stage || a.week - b.week || a.id - b.id),
+    games: merged,
     lines: kept,
     teamGames: [...teamGames.values()],
   };

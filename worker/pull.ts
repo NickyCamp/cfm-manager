@@ -40,15 +40,27 @@ export async function getHub(tok: EaToken, s: BlazeSession, leagueId: number): P
   return leagueHub(tok, s, leagueId);
 }
 
-/** Stops at the first call that fails for good (or when the league's time is up): the pull would be thrown away anyway. */
+/** Stops at the first call that fails for good (or when the league's time is up): the pull would be thrown away anyway.
+ *  `renewal`: the sign-in's renewal failed partway (EA's answer or ours, after refreshToken's own retries), so the caller
+ *  can treat it like a failed sign-in rather than a crash. */
 export async function fullPull(
   tokIn: EaToken, s: BlazeSession, leagueId: number, hub: Hub, log: (s: string) => void, budgetMs = LEAGUE_BUDGET_MS,
-): Promise<{ files: Record<string, unknown>; fails: string[]; token: EaToken }> {
+  renew: (t: EaToken) => Promise<EaToken> = refreshToken,
+): Promise<{ files: Record<string, unknown>; fails: string[]; token: EaToken; renewal?: unknown }> {
   let tok = tokIn;
   const files: Record<string, unknown> = { "league-hub.json": hub };
   const fails: string[] = [];
   const deadline = Date.now() + budgetMs;
-  const failed = () => ({ files, fails, token: tok });
+  let renewal: unknown;
+  const failed = () => ({ files, fails, token: tok, ...(renewal !== undefined ? { renewal } : {}) });
+  /** The sign-in kept fresh between calls. False: its renewal failed (in `renewal` and `fails`). */
+  const fresh = async () => {
+    try { tok = await renew(tok); return true; } catch (e) {
+      renewal = e;
+      fails.push("the EA sign-in couldn't be renewed");
+      return false;
+    }
+  };
   /** One export into files[file]. False: it failed, and why is in `fails`. */
   const get = async (what: string, file: string, type: string, body: Record<string, unknown>, tries?: number) => {
     if (Date.now() >= deadline) { fails.push(`${what}: this league's time was up`); return false; }
@@ -63,7 +75,7 @@ export async function fullPull(
 
   const teams = hub.teamIdInfoList || [];
   for (let idx = 0; idx < teams.length; idx++) {
-    tok = await refreshToken(tok);
+    if (!await fresh()) return failed();
     if (!await get(`roster ${teams[idx].teamId}`, `rosters/${teams[idx].teamId}.json`, "CareerMode_GetTeamRostersExport",
       { leagueId, listIndex: idx, returnFreeAgents: false, teamId: teams[idx].teamId }, 8)) return failed();
     await sleep(400);
@@ -75,7 +87,7 @@ export async function fullPull(
     if (w.stageIndex > 1 || !w.gameTotalCount) continue;
     const body = { leagueId, stageIndex: w.stageIndex, weekIndex: w.weekIndex };
     const tag = `s${w.stageIndex}w${w.weekIndex}`;
-    tok = await refreshToken(tok);
+    if (!await fresh()) return failed();
     if (!await get(`${w.weekTitle} schedule`, `weeks/${tag}/schedule.json`, "CareerMode_GetWeeklySchedulesExport", body)) return failed();
     weekCalls++;
     if (!w.gamesPlayedCount) continue;
