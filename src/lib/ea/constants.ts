@@ -8,6 +8,7 @@
 //
 // The client secret is read from the EA_CLIENT_SECRET env var rather than kept
 // in the repo.
+import { SafeError } from "../safeError";
 
 export const AUTH_SOURCE = 317239;
 export const REDIRECT_URL = "http://127.0.0.1/success";
@@ -19,7 +20,7 @@ export const HIGH_LOAD = 1073807360;
 
 export function clientSecret(): string {
   const s = process.env.EA_CLIENT_SECRET;
-  if (!s) throw new Error("EA_CLIENT_SECRET is not set.");
+  if (!s) throw new SafeError("EA_CLIENT_SECRET is not set.");
   return s;
 }
 

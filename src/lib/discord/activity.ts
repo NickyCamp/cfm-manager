@@ -646,6 +646,13 @@ export function teamUsersNow(st: ActivityState, d: LeagueData): { ea: string; te
   });
 }
 
+/** What a run returns about a recounted game. Team abbreviations only: the sync worker puts the run's result in the
+ *  league's sync report and the workflow log, both public (the Discord posts, league-internal, name the users). */
+function recountNote(d: LeagueData, g: Game): string {
+  const abbr = (id: number) => d.teams.find((t) => t.id === id)?.abbr ?? "?";
+  return `recounted ${abbr(g.away)} @ ${abbr(g.home)}`;
+}
+
 /** The work for one run: new played games, wrap-ups for finished weeks, the totals. */
 async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, redraw = false): Promise<string> {
   const notes: string[] = [];
@@ -692,7 +699,7 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
     st.games[String(g.id)] = next;
     await post(st.channelId, { content: `✏️ **Recounted** · ${weekTitle(d, g.stage, g.week)} · ${line(d, g, next)}` });
     changed = true; redraw = true;
-    notes.push(`recounted ${label(d.teams.find((t) => t.id === g.away))} @ ${label(d.teams.find((t) => t.id === g.home))}`);
+    notes.push(recountNote(d, g));
   }
 
   if (st.admin?.dirty) delete st.admin.dirty;
@@ -988,7 +995,7 @@ export function unwrappedWeeks(st: ActivityState, d: LeagueData): string[] {
 }
 
 /** For tests. */
-export const _test = { judge, line, countedTeams, totalsEmbed, seasonRows, cycleRows, totals, personOf, noteOwners };
+export const _test = { judge, line, countedTeams, totalsEmbed, seasonRows, cycleRows, totals, personOf, noteOwners, recountNote };
 
 /** A commissioner's edit from the site (Admin → Activity, activityAdmin.ts): under the activity lock, applies
  *  `edit` to the saved state, logs it, posts a note in #activity-tracker-week, then recounts and redraws. */

@@ -5,12 +5,13 @@
 // Format: base64(iv[12] | tag[16] | ciphertext). The sync worker uses the same code.
 
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { SafeError } from "./safeError";
 
 function key(): Buffer {
   const k = process.env.EA_TOKEN_KEY?.trim();
-  if (!k) throw new Error("EA_TOKEN_KEY is not set.");
+  if (!k) throw new SafeError("EA_TOKEN_KEY is not set.");
   if (/^[A-Za-z0-9+/]{43}=$/.test(k)) return Buffer.from(k, "base64");
-  if (k.length < 32) throw new Error("EA_TOKEN_KEY must be at least 32 characters.");
+  if (k.length < 32) throw new SafeError("EA_TOKEN_KEY must be at least 32 characters.");
   return createHash("sha256").update(k, "utf8").digest();
 }
 

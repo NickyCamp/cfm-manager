@@ -8,7 +8,7 @@ import { RESERVED_SLUGS, SLUG_RE } from "@/lib/slug";
 import { triggerSync } from "@/lib/dispatch";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { decryptJson, encryptJson } from "@/lib/crypto";
-import { EaError, listLeagues, refreshToken, type EaToken } from "@/lib/ea/client";
+import { eaServerLog, listLeagues, refreshToken, type EaToken } from "@/lib/ea/client";
 
 export const runtime = "nodejs";
 export const maxDuration = 60; // one sign-in to the Madden servers to confirm the league
@@ -52,7 +52,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "EA doesn't list that league for this EA profile. Connect EA again and pick it from the list." }, { status: 403 });
     }
   } catch (e) {
-    console.error("add league: EA check failed", e instanceof EaError ? e.detail : e);
+    console.error("add league: EA check failed", ...eaServerLog(e));
     return NextResponse.json({ error: "Couldn't check with EA that you're in that league. Connect EA again, or try in a minute." }, { status: 502 });
   }
 
