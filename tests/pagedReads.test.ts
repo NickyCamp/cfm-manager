@@ -2,8 +2,8 @@
 // A small in-memory database; no network, no real Supabase client; every id and name is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadPools, priceHistory, prizeState, settleBook, settlePrizeBooks, sharedState, teamBets, ticketsAvailable } from "../src/lib/marketStore";
-import { settleSnapshots } from "../src/lib/marketLines";
+import { bookPools, loadPools, memberNames, priceHistory, recordAfterTrade, prizeState, settleBook, settlePrizeBooks, sharedState, teamBets, ticketsAvailable } from "../src/lib/marketStore";
+import { settledLines, settleSnapshots } from "../src/lib/marketLines";
 import { weekRecap } from "../src/lib/marketRecap";
 import { repostVoids } from "../src/lib/discord/voidPosts";
 import { prizeBook } from "../src/lib/marketMode";
@@ -18,15 +18,17 @@ type Row = Record<string, unknown>;
 /** Tables as arrays, answering at most 1,000 rows a select, like Supabase. A paged read has to be ordered by columns that
  *  no two of its rows share (else pages can repeat or skip rows). `fail` answers an error instead. */
 function fakeDb(tables: Record<string, Row[]>) {
-  const hooks: { fail?: (table: string) => boolean } = {};
-  const ins: number[] = [], rpcs: Row[] = [], deletes: Row[] = [];
+  const hooks: { fail?: (table: string, op: string) => boolean } = {};
+  const ins: number[] = [], rpcs: Row[] = [], deletes: Row[] = [], inserts: Row[] = [];
+  const asked = { deletes: 0 };
   const like = (pattern: string) => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/[%*]/g, ".*")}$`);
   const from = (table: string) => {
     const tests: ((r: Row) => boolean)[] = [], sort: { col: string; up: boolean }[] = [];
-    let span: [number, number] | null = null, cap = Infinity, one = false, head = false, del = false;
+    let span: [number, number] | null = null, cap = Infinity, one = false, head = false, del = false, up = false;
     const add = (t: (r: Row) => boolean) => { tests.push(t); return q; };
     const run = () => {
-      if (hooks.fail?.(table)) return { data: null, count: null, error: { message: "timeout" } };
+      if (del) asked.deletes++;
+      if (hooks.fail?.(table, del ? "delete" : up ? "upsert" : "select")) return { data: null, count: null, error: { message: "timeout" } };
       const rows = tables[table] || [];
       const hit = rows.filter((r) => tests.every((t) => t(r)));
       if (del) { deletes.push(...hit); return { data: null, error: null }; }
@@ -50,7 +52,8 @@ function fakeDb(tables: Record<string, Row[]>) {
       range: (f: number, t: number) => { span = [f, t]; return q; },
       maybeSingle: () => { one = true; return q; },
       delete: () => { del = true; return q; },
-      upsert: () => q,
+      upsert: () => { up = true; return q; },
+      insert: (rows: Row[]) => { inserts.push(...rows); return q; },
       eq: (c: string, v: unknown) => add((r) => r[c] === v),
       neq: (c: string, v: unknown) => add((r) => r[c] !== v),
       in: (c: string, v: unknown[]) => { ins.push(v.length); const set = new Set(v); return add((r) => set.has(r[c])); },
@@ -65,7 +68,7 @@ function fakeDb(tables: Record<string, Row[]>) {
     return q;
   };
   const rpc = async (_name: string, args: Row) => { rpcs.push(args); return { data: null, error: null }; };
-  return { tables, hooks, ins, rpcs, deletes, db: { from, rpc } as never };
+  return { tables, hooks, ins, rpcs, deletes, inserts, asked, db: { from, rpc } as never };
 }
 
 /** Runs `fn` with console.error / warn collected instead of printed. */
@@ -172,12 +175,57 @@ test("every snapshotted line waiting for a result is graded, past 1,000", async 
   const d = { season: { year: 2027 }, games: [{ id: 5, final: true, forced: true }], players: [], teams: [] } as unknown as LeagueData;
   const w = fakeDb({ market_line_snapshots: many(1500, (i) => ({ league_id: LEAGUE, season: 2027, game_id: 5, market_key: "game-5", outcome_id: pad(i), kind: "game", hit: null })) });
   await settleSnapshots(LEAGUE, d, NO_BOOK, w.db);
-  // one delete per void line
-  assert.equal(w.deletes.length, 1500);
+  // the void lines go 500 to a request
+  assert.deepEqual([w.deletes.length, w.asked.deletes, w.ins], [1500, 3, [500, 500, 500]]);
+  w.hooks.fail = (_t, op) => op === "delete";
+  assert.match((await logged(() => settleSnapshots(LEAGUE, d, NO_BOOK, w.db))).log, /couldn't delete void lines league-a timeout/);
   w.hooks.fail = () => true;
   const { result, log } = await logged(() => settleSnapshots(LEAGUE, d, NO_BOOK, w.db));
   assert.equal(result, 0);
   assert.match(log, /settle snapshots.*timeout/);
+});
+
+test("results that can't be saved are logged and not counted", async () => {
+  const d = { season: { year: 2027 }, games: [{ id: 5, stage: 1, week: 0, home: 1, away: 2, final: true, hs: 7, as: 3 }], players: [], teams: [] } as unknown as LeagueData;
+  const mb = { markets: [{ key: "game-5", gameId: 5, outcomes: [{ id: "1" }, { id: "2" }] }] } as unknown as MarketBook;
+  const w = fakeDb({ market_line_snapshots: [{ league_id: LEAGUE, season: 2027, game_id: 5, market_key: "game-5", outcome_id: "1", kind: "game", hit: null }] });
+  w.hooks.fail = (_t, op) => op === "upsert";
+  const { result, log } = await logged(() => settleSnapshots(LEAGUE, d, mb, w.db));
+  assert.equal(result, 0);
+  assert.match(log, /couldn't save results league-a timeout/);
+});
+
+test("settled lines are paged in a unique order, and a failed read isn't no results", async () => {
+  const w = fakeDb({ market_line_snapshots: many(1500, (i) => ({ league_id: LEAGUE, season: 2027, week: 1, market_key: `props-${i % 3}`, outcome_id: pad(i), kind: "prop", hit: true })) });
+  assert.equal((await settledLines(LEAGUE, "prop", w.db)).length, 1500);
+  w.hooks.fail = () => true;
+  await assert.rejects(settledLines(LEAGUE, "prop", w.db), /timeout/);
+});
+
+const BOARD = { markets: [{ key: "champion", outcomes: [{ id: "1", p: 0.5, state: "open" }, { id: "2", p: 0.5, state: "open" }], kind: "exclusive" }] } as unknown as MarketBook;
+
+test("prices made without the pools never go into the price history", async () => {
+  const w = fakeDb({ market_pools: [], market_price_points: [] });
+  w.hooks.fail = (t) => t === "market_pools";
+  const { result: unread } = await logged(() => bookPools("league-b", 2027, w.db));
+  assert.deepEqual([unread.pools.size, unread.record], [0, null]);
+  await logged(() => recordAfterTrade("league-b", 2027, BOARD.markets[0], w.db));
+  assert.equal(w.inserts.length, 0);
+  w.hooks.fail = undefined;
+  await (await bookPools("league-b", 2027, w.db)).record!(BOARD);
+  await recordAfterTrade("league-b", 2027, BOARD.markets[0], w.db);
+  assert.deepEqual(w.inserts.map((r) => r.cause), ["sync", "bet"]);
+});
+
+test("names that can't be read empty a team's tab, not the member off it; elsewhere they are only left out", async () => {
+  for (const table of ["ea_connections", "profiles"]) {
+    const w = fakeDb({ league_members: [{ league_id: LEAGUE, user_id: USER, team_abbr: null }], market_trades: [], profiles: [], ea_connections: [{ user_id: USER, persona_name: "Made Up Name" }] });
+    w.hooks.fail = (t) => t === table;
+    await assert.rejects(teamBets(LEAGUE, 2027, "AAA", "Made Up Name", w.db), /Couldn't read members' names: timeout/, table);
+    const { result, log } = await logged(() => memberNames([USER], w.db));
+    assert.equal(result.get(USER), table === "profiles" ? "Made Up Name" : undefined, table);
+    assert.match(log, /member names timeout/, table);
+  }
 });
 
 test("reposting voids reads all of them, and fails rather than posting part", async () => {

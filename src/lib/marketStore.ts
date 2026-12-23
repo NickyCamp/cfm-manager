@@ -61,10 +61,15 @@ export async function isMember(leagueId: string, userId: string) {
 }
 
 export async function loadPools(leagueId: string, season: number, db: Db = supabaseAdmin()) {
+  return (await readPools(leagueId, season, db)) ?? new Map<string, { net: number; volume: number }>();
+}
+/** The same; null when they can't be read. */
+async function readPools(leagueId: string, season: number, db: Db) {
   // a season's book can pass 1,000 pools; a failed read leaves the model's prices (logged), never half of them
   const data = await allRows<{ market_key: string; outcome_id: string; net: number; volume: number }>((f, t) => db.from("market_pools").select("market_key, outcome_id, net, volume")
     .eq("league_id", leagueId).eq("season", season).order("market_key").order("outcome_id").range(f, t))
-    .catch((e: Error) => { console.error("market pools", leagueId, season, e.message); return []; });
+    .catch((e: Error) => { console.error("market pools", leagueId, season, e.message); return null; });
+  if (!data) return null;
   const pools = new Map<string, { net: number; volume: number }>();
   for (const r of data) pools.set(poolKey(r.market_key, r.outcome_id), { net: Number(r.net), volume: Number(r.volume) });
   return pools;
@@ -99,7 +104,12 @@ type Db = ReturnType<typeof supabaseAdmin>;
 
 /** Everyone's nets in one market (for linked pricing). */
 async function marketNets(leagueId: string, book: number, market: string, db: Db = supabaseAdmin()) {
-  const { data } = await db.from("market_pools").select("outcome_id, net").eq("league_id", leagueId).eq("season", book).eq("market_key", market);
+  return (await readNets(leagueId, book, market, db)) ?? new Map<string, number>();
+}
+/** The same; null (logged) when they can't be read, which is not the same as nobody having bet. */
+async function readNets(leagueId: string, book: number, market: string, db: Db) {
+  const { data, error } = await db.from("market_pools").select("outcome_id, net").eq("league_id", leagueId).eq("season", book).eq("market_key", market);
+  if (error) { console.error("market pools", leagueId, book, market, error.message); return null; }
   const nets = new Map<string, number>();
   for (const r of data || []) nets.set(r.outcome_id, Number(r.net));
   return nets;
@@ -878,14 +888,20 @@ export async function liveQuote(leagueId: string, book: number, m: Market, outco
   };
 }
 
-/** Display names: the member's EA name, else their profile name. */
-export async function memberNames(ids: string[], admin: Db = supabaseAdmin()) {
+/** Display names: the member's EA name, else their profile name. A read that fails leaves its names out (logged), which only
+ *  costs how someone is shown; `strict` throws instead, for a caller that finds members by name. */
+export async function memberNames(ids: string[], admin: Db = supabaseAdmin(), strict = false) {
   const names = new Map<string, string>();
   if (!ids.length) return names;
   const [eas, profs] = await Promise.all([
     admin.from("ea_connections").select("user_id, persona_name").in("user_id", ids),
     admin.from("profiles").select("id, display_name").in("id", ids),
   ]);
+  const error = eas.error || profs.error;
+  if (error) {
+    if (strict) throw new Error(`Couldn't read members' names: ${error.message}`);
+    console.error("member names", error.message);
+  }
   for (const p of profs.data || []) if (p.display_name) names.set(p.id, p.display_name);
   for (const e of eas.data || []) names.set(e.user_id, e.persona_name);
   return names;
@@ -944,16 +960,17 @@ export async function marketsForPage(slug: string, book: MarketBook, season: num
     const live = liveWeekCached(slug);
     refreshLiveWeek(slug);
     // kickoff times and the open pools are both plain reads after settling: fetch them together
-    const [closes, pools] = await Promise.all([
+    const [closes, read] = await Promise.all([
       closeTimes(v.leagueId, season),
-      prize && d ? loadPoolsMany(v.leagueId, openPrizeBooks(d)) : loadPools(v.leagueId, key),
+      prize && d ? loadPoolsMany(v.leagueId, openPrizeBooks(d)).then((pools) => ({ pools, record: null })) : bookPools(v.leagueId, key),
     ]);
+    const { pools, record } = read;
     const behind = Boolean(live && d && dataBehind(slug, live, d));
     if (behind) after(() => requestSync(slug, { minGapMs: 10 * 60_000, mode: "auto", by: "market-pause" }).then(() => {}, () => {}));
     const closed = applyCloses(book, closes, live, d ? gameRefs(d.games) : null, Date.now(), behind);
     const crowd = withCrowd(d ? withAwardPlayers(closed, d, [...poolPairs(pools), ...want]) : closed, pools, prize);
     const shared = prize && d ? await prizeState(v.leagueId, d, v.userId, v.member, index(crowd)) : await sharedState(v.leagueId, key, v.userId, v.member, index(crowd), tickets);
-    if (!prize) { const lid = v.leagueId; after(() => recordPrices(lid, key, crowd).then(() => {}, () => {})); }
+    if (!prize && record) after(() => record(crowd).then(() => {}, () => {}));
     return { book: crowd, shared, leagueId: v.leagueId, bookKey: key, tickets, mode: mi.mode, bookFor };
   } catch (e) {
     console.error("markets shared state", slug, e);
@@ -1388,9 +1405,9 @@ export async function marketsForDiscord(slug: string, book: MarketBook, season: 
   const closes = await closeTimes(row.id, season);
   refreshLiveWeek(slug); // keep EA's live view warm for the Discord posts too
   const closed = applyCloses(book, closes, live, d ? gameRefs(d.games) : null, Date.now(), Boolean(live && d && dataBehind(slug, live, d)));
-  const pools = prize ? await loadPoolsMany(row.id, openPrizeBooks(d!)) : await loadPools(row.id, key);
+  const { pools, record } = prize ? { pools: await loadPoolsMany(row.id, openPrizeBooks(d!)), record: null } : await bookPools(row.id, key);
   const crowd = withCrowd(d ? withAwardPlayers(closed, d, poolPairs(pools)) : closed, pools, prize);
-  if (!prize) await recordPrices(row.id, key, crowd).catch(() => {});
+  if (record) await record(crowd).catch(() => {});
   return { book: crowd, leagueId: row.id, tickets: Boolean(mi.tickets), mode: mi.mode };
 }
 
@@ -1410,11 +1427,10 @@ const lastRecorded = new Map<string, number>();
 
 /** Writes the current price of every season-long market that moved since its last row.
  *  Throttled per server instance; called from page loads, so the weekly model moves get caught. */
-export async function recordPrices(leagueId: string, book: number, crowd: MarketBook, cause: "sync" | "bet" = "sync", only?: string) {
+export async function recordPrices(leagueId: string, book: number, crowd: MarketBook, cause: "sync" | "bet" = "sync", only?: string, admin: Db = supabaseAdmin()) {
   const tk = `${leagueId}:${book}`;
   if (!only && Date.now() - (lastRecorded.get(tk) || 0) < 5 * 60_000) return;
   if (!only) lastRecorded.set(tk, Date.now());
-  const admin = supabaseAdmin();
   const { data, error } = await admin.rpc("market_price_latest", { p_league: leagueId, p_book: book });
   if (error) return; // table not created yet
   const last = new Map<string, Record<string, number>>((data || []).map((r: { market_key: string; prices: Record<string, number> }) => [r.market_key, r.prices]));
@@ -1424,13 +1440,25 @@ export async function recordPrices(leagueId: string, book: number, crowd: Market
   if (rows.length) await admin.from("market_price_points").insert(rows);
 }
 
+/** A book's pools, and how to record the prices made from them: `record` is null when they couldn't be read. The price history is
+ *  append-only, so the model's own prices, shown in their place, must never go into it. */
+export async function bookPools(leagueId: string, book: number, db: Db = supabaseAdmin()) {
+  const read = await readPools(leagueId, book, db);
+  return {
+    pools: read ?? new Map<string, { net: number; volume: number }>(),
+    record: read ? (crowd: MarketBook) => recordPrices(leagueId, book, crowd, "sync", undefined, db) : null,
+  };
+}
+
 /** After a bet: record that market's new prices. */
-export async function recordAfterTrade(leagueId: string, book: number, m: Market) {
+export async function recordAfterTrade(leagueId: string, book: number, m: Market, db: Db = supabaseAdmin()) {
   if (!charted(m)) return;
+  const nets = await readNets(leagueId, book, m.key, db);
+  if (!nets) return;
   const pools = new Map<string, { net: number; volume: number }>();
-  for (const [id, net] of await marketNets(leagueId, book, m.key)) pools.set(poolKey(m.key, id), { net, volume: 0 });
+  for (const [id, net] of nets) pools.set(poolKey(m.key, id), { net, volume: 0 });
   const crowd = withCrowd({ markets: [m] } as unknown as MarketBook, pools);
-  await recordPrices(leagueId, book, crowd, "bet", m.key);
+  await recordPrices(leagueId, book, crowd, "bet", m.key, db);
 }
 
 /** The most points one chart draws. */
@@ -1462,7 +1490,7 @@ export async function teamBets(leagueId: string, book: number, teamAbbr: string,
   ]);
   if (me) throw new Error(me.message);
   const all = [...new Set([...(mem || []).map((r) => r.user_id), ...traders.map((r) => r.user_id)])];
-  const allNames = await memberNames(all, admin);
+  const allNames = await memberNames(all, admin, true);
   const who = (teamUser || "").trim().toLowerCase();
   const ids = all.filter((id) => (mem || []).some((r) => r.user_id === id && (r.team_abbr || "").toLowerCase() === teamAbbr.toLowerCase())
     || (who && (allNames.get(id) || "").trim().toLowerCase() === who));

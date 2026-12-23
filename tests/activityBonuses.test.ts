@@ -336,6 +336,32 @@ test("a lock that couldn't be checked is not 'already paid': nothing is claimed 
   assert.deepEqual([x.w.calls.length, x.w.rows.length, x.w.st.earlyDecisions!["2027:0"]], [0, 0, "confirmed"]);
 });
 
+test("a busy lock is not 'already paid' either", async () => {
+  const x = world({ st: flagged(), settings: scheduled });
+  await answer(x, "confirmed");
+  x.w.held = true;
+  const paid = await x.pay(0, "early", "alpha", 10_000);
+  assert.deepEqual([paid.status, paid.body.result], [409, "busy"]);
+  assert.match(paid.body.error as string, /^Busy: /);
+  assert.match((await answer(x, "rejected")).body.error as string, /^Busy: /);
+  assert.deepEqual([x.w.calls.length, x.w.rows.length], [0, 0]);
+});
+
+test("a league that can't be read under the lock is an error, not an advance that isn't confirmed", async () => {
+  for (const how of ["empty", "throws"] as const) {
+    const x = world({ st: flagged(), settings: scheduled });
+    await answer(x, "confirmed");
+    x.deps.earlyLock = async (_l, _busy, fn) => {
+      x.deps.league = async () => { if (how === "throws") throw new Error("timeout"); return { st: null, d: null, settings: {}, confirmed: false }; };
+      return fn();
+    };
+    const paid = await x.pay(0, "early", "alpha", 10_000);
+    assert.deepEqual([paid.status, paid.body.result], [503, "error"], how);
+    assert.match(paid.body.error as string, /Couldn't check that early advance/, how);
+    assert.deepEqual([x.w.calls.length, x.w.rows.length], [0, 0], how);
+  }
+});
+
 test("a Reject and an early payment at the same moment: only one goes through", async () => {
   for (const rejectFirst of [false, true]) {
     const x = world({ st: flagged(), settings: scheduled });

@@ -300,6 +300,16 @@ test("a lock that couldn't be checked is said, not called another run, and Pay d
   assert.equal(x.w.calls.length, 0);
 });
 
+test("Pay doesn't count a busy early lock as paid", async () => {
+  const x = server({ st: flagged(), settings: scheduled });
+  await x.post({ op: "early", season: 2027, week: 0, decision: "confirmed" });
+  await x.update();
+  x.w.held = true;
+  const { reply } = await x.press();
+  assert.match(reply, /Busy: [^\n]*Try again in a moment\. Stopped there: 1 not tried/);
+  assert.doesNotMatch(reply, /Skipped/);
+});
+
 test("a redraw stops at its time budget and lets the lock go", async () => {
   const x = await twoWeeks();
   await x.post({ op: "rates", clean: "3000", canadian: "1000", early: "10000" });

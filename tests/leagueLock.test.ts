@@ -50,6 +50,22 @@ test("redemption posts are not written without a lock that could be checked", as
   assert.deepEqual([ran, waits], [0, 12], "tried twelve times, then nothing is run");
 });
 
+test("once the lock couldn't be checked, posting never goes ahead unlocked, however busy it is after", async () => {
+  const w = fakeLeagues("mixed", { lock_redemption: new Date().toISOString() });
+  let down = true, ran = 0;
+  w.hooks.fail = (op) => down && op.kind === "select" && op.filtered;
+  await logged(() => assert.rejects(leagueSerial("mixed", async () => { ran++; }, w.client, async () => { down = false; }), /Couldn't check the league's settings/));
+  assert.equal(ran, 0);
+});
+
+test("a lock that is only ever busy was left behind: posting goes ahead after 12 tries", async () => {
+  const w = fakeLeagues("stuck", { lock_redemption: new Date().toISOString() });
+  let waits = 0;
+  const { result, log } = await logged(() => leagueSerial("stuck", async () => "posted", w.client, async () => { waits++; }));
+  assert.deepEqual([result, waits], ["posted", 12]);
+  assert.match(log, /still holds the posting lock; going ahead/);
+});
+
 test("a lock that can be checked again a moment later is waited for", async () => {
   const w = fakeLeagues("again");
   let down = true, ran = 0;

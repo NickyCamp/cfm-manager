@@ -43,6 +43,8 @@ export function bonusWorld(o: { st?: ActivityState; d?: LeagueData; members?: Me
     time: new Date("2027-10-01T12:00:00.000Z"), stale: false, tickets: true,
     /** Whether an early advance lock is held can't be checked. */
     unchecked: false,
+    /** Someone else holds it. */
+    held: false,
     answer: (async () => ({ ok: true, id: 7 })) as () => Promise<Sent>,
   };
   let answering = false;
@@ -58,7 +60,7 @@ export function bonusWorld(o: { st?: ActivityState; d?: LeagueData; members?: Me
     // try once: whoever holds it, the other is told it's busy
     earlyLock: async (_l, busy, fn, unread) => {
       if (w.unchecked) return unread;
-      if (answering) return busy;
+      if (w.held || answering) return busy;
       answering = true;
       try { return await fn(); } finally { answering = false; }
     },

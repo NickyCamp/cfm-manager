@@ -11,7 +11,7 @@ import type { Player } from "../src/lib/league/types";
 import { redemptionCron, type CronDeps } from "../src/lib/redemptions/cron";
 import { grantQueueDb, redemptionPostDb } from "../src/lib/redemptions/db";
 import { afterGrantUse } from "../src/lib/redemptions/hooks";
-import type { EventPosts } from "../src/lib/redemptions/types";
+import type { Leftovers } from "../src/lib/redemptions/types";
 import { grantApplyDeps, type GrantQueueDeps } from "../src/lib/redemptions/queue";
 import { DEFAULT_SEASON_STARTS } from "../src/lib/store/items";
 import { applyUse } from "../src/lib/store/queue";
@@ -150,7 +150,8 @@ function world(o: { uses?: Row[]; events?: Row[]; players?: Player[]; starts?: s
 
 test("the cron tries a deleted event's posts again, in the leagues that have some written down", async () => {
   const x = world();
-  const held: Record<string, EventPosts> = { [LEAGUE]: { info: ["9001"], tracker: ["9002"] } };
+  const post = (id: string) => ({ id, since: new Date(x.deps.now()).toISOString(), tries: 0 });
+  const held: Record<string, Leftovers> = { [LEAGUE]: { info: [post("9001")], tracker: [post("9002")] } };
   x.tables.leagues[0]["settings->redemptionLeftovers"] = held[LEAGUE];
   x.posts.leftovers = async (leagueId, change) => (change ? (held[leagueId] = change(held[leagueId])) : held[leagueId]);
   await x.run();

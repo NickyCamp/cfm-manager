@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { depsForAdmin, getPayouts, NO_CURRENT, NO_TICKETS, NOT_READY, postPayouts, redrawAfter, seasonView, type PayoutView } from "../src/lib/activityPayouts/api";
 import { payoutPostStep } from "../src/lib/discord/activity";
 import { FIGURES_CHANGED, ONLY_ADMINS, POSTING_OFF, payAllTap, realChannelDeps, redrawPayoutPost, removePayoutChannel, type ChannelDeps, type PayAllEnv, type PayAllTap, type PayoutChannel } from "../src/lib/discord/activityPayoutChannel";
+import { removeActivityChannels } from "../src/lib/discord/activity";
 import type { PayoutPicture } from "../src/lib/discord/activityPayoutImage";
 import type { LinkedLeague } from "../src/lib/discord/links";
 import { usesTickets } from "../src/lib/tickets";
@@ -323,8 +324,58 @@ test("a lock that can't be checked deletes nothing and draws nothing, however lo
   x.s.unread = true;
   x.s.locks = 0;
   assert.match((await removePayoutChannel(SLUG, x.chan)).problem!, /Couldn't check the lock, so #activity-payouts wasn't deleted/);
-  assert.deepEqual([x.s.saved, x.s.channels.length, x.s.locks], [saved, channels, 1]);
+  assert.deepEqual([x.s.saved, x.s.channels.length, x.s.locks], [saved, channels, 9]);
   assert.equal((await x.redraw()).problem, "Couldn't check the lock. Try again.");
+});
+
+test("removing the channel waits out a lock that couldn't be checked, but never goes ahead without it", async () => {
+  // checked on the second try: removed as usual
+  const x = server();
+  await x.redraw();
+  x.s.locks = 0;
+  const lock = x.chan.lock;
+  x.chan.lock = (l, busy, fn, unread) => { x.s.unread = !x.s.locks; return lock(l, busy, fn, unread); };
+  assert.deepEqual(await removePayoutChannel(SLUG, x.chan), {});
+  assert.deepEqual([x.s.saved, x.s.locks], [null, 2]);
+
+  // unread once, then only busy: still not deleted unlocked
+  const y = server();
+  await y.redraw();
+  const saved = y.s.saved;
+  y.s.locks = 0;
+  y.s.held = true;
+  const held = y.chan.lock;
+  y.chan.lock = (l, busy, fn, unread) => { y.s.unread = !y.s.locks; return held(l, busy, fn, unread); };
+  assert.match((await removePayoutChannel(SLUG, y.chan)).problem!, /Couldn't check the lock/);
+  assert.deepEqual([y.s.saved, y.s.locks], [saved, 9]);
+});
+
+test("a league that can't be read is not 'no channel to remove'", async () => {
+  const x = server();
+  await x.redraw();
+  const saved = x.s.saved, league = x.chan.league;
+  for (const good of [0, 1]) {
+    let reads = 0;
+    x.chan.league = async (slug) => (reads++ < good ? league(slug) : null);
+    assert.match((await removePayoutChannel(SLUG, x.chan)).problem!, /Couldn't read the league, so #activity-payouts wasn't deleted/, `read ${good + 1}`);
+    assert.deepEqual(x.s.saved, saved);
+  }
+});
+
+test("/activitychannels Remove keeps the category while #activity-payouts may still be there", async () => {
+  const st = { channelId: "a", seasonChannelId: "b", cycleChannelId: "c", categoryId: "cat" };
+  for (const [payouts, category, says] of [
+    [async () => ({}), true, /^$/],
+    [async () => ({ problem: "Not deleted." }), false, /^Not deleted\. The category is left in place too/],
+    [async () => { throw new Error("timeout"); }, false, /couldn't be deleted: delete it by hand\. The category is left in place too/],
+  ] as const) {
+    const gone: string[] = [];
+    const { error } = console;
+    console.error = () => {};
+    const said = await removeActivityChannels(st, { dc: (async (_m: string, path: string) => { gone.push(path.split("/").at(-1)!); }) as never, payouts }).finally(() => { console.error = error; });
+    assert.deepEqual(gone, ["a", "b", "c", ...(category ? ["cat"] : [])]);
+    assert.match(said ?? "", says);
+  }
 });
 
 test("the sync's payout step gets 20 seconds, or what's left of the route's time", async () => {

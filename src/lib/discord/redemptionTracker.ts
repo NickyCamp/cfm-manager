@@ -27,7 +27,7 @@ import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { DEFAULT_REDEMPTION_CATALOG, grantDescription, isManualGrant } from "@/lib/redemptions/inventory";
 import { inventoryOrDefault } from "@/lib/redemptions/inventoryDb";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "@/lib/redemptions/specials";
-import type { EventPosts, GrantUse, Redemption, RedemptionChannels, RedemptionEvent } from "@/lib/redemptions/types";
+import type { EventPosts, GrantUse, Leftover, Leftovers, Redemption, RedemptionChannels, RedemptionEvent } from "@/lib/redemptions/types";
 
 /** The redemption queue's buttons and reason box (the store's are sqa| sqc| sqm|). */
 export const GRANT_QUEUE_IDS: QueueIds = { apply: "rqa|", cancel: "rqc|", modal: "rqm|" };
@@ -52,7 +52,7 @@ export type PostDeps = {
   serial<T>(leagueId: string, work: () => Promise<T>): Promise<T>;
   /** The posts of deleted events that are still up (leagues.settings.redemptionLeftovers): once an event's row is gone, its post ids are
    *  nowhere else. Returns the list, after `change` when there is one. Throws when it can't be read or saved. */
-  leftovers(leagueId: string, change?: (had: EventPosts) => EventPosts): Promise<EventPosts>;
+  leftovers(leagueId: string, change?: (had: Leftovers) => Leftovers): Promise<Leftovers>;
   /** The site's address, for links. */
   base: string;
   now(): Date;
@@ -68,7 +68,7 @@ export async function leagueSerial<T>(leagueId: string, work: () => Promise<T>, 
     for (let n = 0; n < 12; n++) {
       const r = await withLeagueLock<T | typeof BUSY | typeof UNREAD>(leagueId, "redemption", BUSY, work, { unread: UNREAD, db });
       if (r !== BUSY && r !== UNREAD) return r as T;
-      unread = r === UNREAD;
+      unread ||= r === UNREAD;
       await wait(1500);
     }
     // a lock that couldn't be checked is not one left behind: nothing is posted without it (the caller logs this; /redemptionupdate repairs)
@@ -87,11 +87,11 @@ export function channelsOf(lg: { slug: string; name: string; settings: Record<st
 }
 
 /** PostDeps.leftovers, over the league's settings. Tests pass their own `update`. */
-export async function leftoverPosts(leagueId: string, change: ((had: EventPosts) => EventPosts) | undefined,
-  update: (leagueId: string, mutate: Mutate) => Promise<SettingsResult>): Promise<EventPosts> {
-  let out: EventPosts = { info: [], tracker: [] };
+export async function leftoverPosts(leagueId: string, change: ((had: Leftovers) => Leftovers) | undefined,
+  update: (leagueId: string, mutate: Mutate) => Promise<SettingsResult>): Promise<Leftovers> {
+  let out: Leftovers = { info: [], tracker: [] };
   const r = await update(leagueId, (s) => {
-    const had = (s.redemptionLeftovers ?? {}) as Partial<EventPosts>;
+    const had = (s.redemptionLeftovers ?? {}) as Partial<Leftovers>;
     out = { info: had.info ?? [], tracker: had.tracker ?? [] };
     if (!change) return null;
     out = change(out);
@@ -204,11 +204,11 @@ const NO_PINGS = { parse: [] as string[] };
 // ---------- posting and editing ----------
 
 /** Deletes the bot's posts. Returns the ids that couldn't be deleted (kept, so a later run tries again). */
-async function removeMessages(deps: PostDeps, channel: string, ids: readonly string[]): Promise<string[]> {
+async function removeMessages(deps: PostDeps, channel: string, ids: readonly string[], failed?: (id: string, status: number) => void): Promise<string[]> {
   const left: string[] = [];
   for (const id of ids) {
     const r = await deps.dc("DELETE", `/channels/${channel}/messages/${id}`).catch(() => ({ ok: false, status: 0 }));
-    if (!r.ok && r.status !== 404) { left.push(id); deps.log(`redemptions: couldn't delete a post (Discord said ${r.status})`); }
+    if (!r.ok && r.status !== 404) { left.push(id); failed?.(id, r.status); deps.log(`redemptions: couldn't delete a post (Discord said ${r.status})`); }
   }
   return left;
 }
@@ -461,26 +461,62 @@ export async function refreshLiveEvents(leagueId: string, deps: PostDeps = realP
 }
 
 const NO_POSTS: EventPosts = { info: [], tracker: [] };
-const bothPosts = (a: EventPosts, b: EventPosts): EventPosts => ({ info: [...new Set([...a.info, ...b.info])], tracker: [...new Set([...a.tracker, ...b.tracker])] });
+const NO_LEFTOVERS: Leftovers = { info: [], tracker: [] };
+/** A leftover post is given up on after this long, or after this many failed tries: the cron would try it for ever. */
+const GIVE_UP_MS = 3 * 86_400_000, GIVE_UP_TRIES = 20;
+const tooOld = (p: Leftover, now: Date) => now.getTime() - Date.parse(p.since) >= GIVE_UP_MS;
+const idsOf = (l: Leftovers): EventPosts => ({ info: l.info.map((p) => p.id), tracker: l.tracker.map((p) => p.id) });
+const count = (l: { info: unknown[]; tracker: unknown[] }) => l.info.length + l.tracker.length;
 
-/** Takes down the posts of deleted events: the ones written down, and `more`. Only the ones that came down are forgotten. */
+/** `posts` added to the list; one already there keeps when it was first seen and how often it failed. */
+function noteLeftovers(had: Leftovers, posts: EventPosts, now: Date): Leftovers {
+  const add = (list: Leftover[], ids: string[]) => [...list, ...[...new Set(ids)].filter((id) => !list.some((p) => p.id === id)).map((id) => ({ id, since: now.toISOString(), tries: 0 }))];
+  return { info: add(had.info, posts.info), tracker: add(had.tracker, posts.tracker) };
+}
+
+/** Saves the list: the `tried` ids come off it, and the ones `still` to remove go back on. Then says which were given up on: once, since
+ *  they are on the list no more. */
+async function keepLeftovers(deps: PostDeps, leagueId: string, tried: EventPosts, still: Leftovers, gaveUp: EventPosts): Promise<void> {
+  const next = (now: Leftover[], done: string[], again: Leftover[]) => [...now.filter((p) => !done.includes(p.id)), ...again];
+  await deps.leftovers(leagueId, (now) => ({ info: next(now.info, tried.info, still.info), tracker: next(now.tracker, tried.tracker, still.tracker) }));
+  if (count(gaveUp)) deps.log(`redemptions: gave up on a deleted event's posts, delete by hand: info ${gaveUp.info.join(" ") || "none"}, tracker ${gaveUp.tracker.join(" ") || "none"}`);
+}
+
+/** Takes down the posts of deleted events: the ones written down, and `more`. One Discord won't let the bot delete (403), or that has
+ *  failed too often or too long, is given up on; one that is already gone (404) counts as down. */
 async function takeDownLeftovers(deps: PostDeps, ctx: Ctx, leagueId: string, more: EventPosts = NO_POSTS): Promise<void> {
   // a list that can't be read still leaves the ids in hand to take down
-  const had = await deps.leftovers(leagueId).catch((e: Error) => { if (!more.info.length && !more.tracker.length) throw e; return NO_POSTS; });
-  const all = bothPosts(had, more);
-  if (!all.info.length && !all.tracker.length) return;
-  const left = await takeDown(deps, ctx.cfg, all);
-  const kept = (now: string[], tried: string[], still: string[]) => [...new Set([...now.filter((id) => !tried.includes(id)), ...still])];
-  await deps.leftovers(leagueId, (now) => ({ info: kept(now.info, all.info, left.info), tracker: kept(now.tracker, all.tracker, left.tracker) }));
-  const n = left.info.length + left.tracker.length;
+  const had = await deps.leftovers(leagueId).catch((e: Error) => { if (!count(more)) throw e; return NO_LEFTOVERS; });
+  const now = deps.now();
+  const all = noteLeftovers(had, more, now);
+  if (!count(all)) return;
+  const still: Leftovers = { info: [], tracker: [] }, gaveUp: EventPosts = { info: [], tracker: [] };
+  for (const [kind, channel] of [["info", ctx.cfg.infoChannelId], ["tracker", ctx.cfg.trackerChannelId]] as const) {
+    const refused = new Set<string>();
+    const left = new Set(await removeMessages(deps, channel, idsOf(all)[kind], (id, status) => { if (status === 403) refused.add(id); }));
+    for (const p of all[kind].filter((x) => left.has(x.id))) {
+      const tries = p.tries + 1;
+      if (refused.has(p.id) || tries >= GIVE_UP_TRIES || tooOld(p, now)) gaveUp[kind].push(p.id);
+      else still[kind].push({ ...p, tries });
+    }
+  }
+  await keepLeftovers(deps, leagueId, idsOf(all), still, gaveUp);
+  const n = count(still);
   if (n) throw new Error(`${n} post${n === 1 ? " is" : "s are"} still up; tried again later`);
+}
+
+/** A league with no redemption channels any more can't have its posts removed: after three days they are left to the admins. */
+async function expireLeftovers(deps: PostDeps, leagueId: string): Promise<void> {
+  const had = await deps.leftovers(leagueId), now = deps.now();
+  const old = idsOf({ info: had.info.filter((p) => tooOld(p, now)), tracker: had.tracker.filter((p) => tooOld(p, now)) });
+  if (count(old)) await keepLeftovers(deps, leagueId, old, NO_LEFTOVERS, old);
 }
 
 /** After a draft was deleted: its row (and the post ids) are gone, so the caller read them first. They are written down before anything
  *  else, so whatever can't be removed now is tried again by the cron and by /redemptionupdate. */
 export async function removeEventPosts(leagueId: string, posts: EventPosts, deps: PostDeps = realPostDeps()): Promise<void> {
   if (!posts.info.length && !posts.tracker.length) return;
-  const noted = await deps.leftovers(leagueId, (had) => bothPosts(had, posts)).then(() => true,
+  const noted = await deps.leftovers(leagueId, (had) => noteLeftovers(had, posts, deps.now())).then(() => true,
     (e: Error) => { deps.log(`redemptions: couldn't write down a deleted event's posts: ${e.message}`); return false; });
   const problems = await removeLeftoverPosts(leagueId, deps, posts);
   // the last place they're known
@@ -489,7 +525,9 @@ export async function removeEventPosts(leagueId: string, posts: EventPosts, deps
 
 /** The removal again (the cron). Returns what went wrong; null: no channels. */
 export async function removeLeftoverPosts(leagueId: string, deps: PostDeps = realPostDeps(), more?: EventPosts): Promise<string[] | null> {
-  return posting(leagueId, deps, "removing a deleted event's posts", () => inTurn(leagueId, deps, (ctx) => takeDownLeftovers(deps, ctx, leagueId, more)));
+  const problems = await posting(leagueId, deps, "removing a deleted event's posts", () => inTurn(leagueId, deps, (ctx) => takeDownLeftovers(deps, ctx, leagueId, more)));
+  if (problems === null) await expireLeftovers(deps, leagueId).catch((e: Error) => deps.log(`redemptions: ${e.message}`));
+  return problems;
 }
 
 /** A line in #redemption-log. Returns the message's id. */

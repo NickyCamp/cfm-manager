@@ -13,6 +13,7 @@
 --
 -- Needs 0012_option_b.sql (the table and the trigger, which already calls this function). Changes no data.
 -- Nothing in the site's code depends on it, so it can be run before or after the deploy. Safe to re-run.
+-- Re-running 0012_option_b.sql puts back its function, which refuses the league's delete again: run this file again after it.
 
 create or replace function public.market_picks_no_change() returns trigger
 language plpgsql security definer set search_path = public as $$

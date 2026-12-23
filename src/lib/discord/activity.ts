@@ -829,6 +829,19 @@ export async function syncActivity(slug: string, o: { endsAt?: number } = {}): P
   return [out, problem ? `#activity-payouts: ${problem}` : "", news.problem ? `Bonus post: ${news.problem}` : ""].filter(Boolean).join(" ");
 }
 
+/** /activitychannels Remove, in Discord: the boards, #activity-payouts, then the category. The category stays while #activity-payouts may
+ *  still be there: deleting it would leave that channel loose. Returns what the admin still has to do. */
+export async function removeActivityChannels(st: Pick<ActivityState, "channelId" | "seasonChannelId" | "cycleChannelId" | "categoryId">,
+  deps: { dc: typeof dc; payouts: () => Promise<{ problem?: string }> }): Promise<string | undefined> {
+  for (const id of [st.channelId, st.seasonChannelId, st.cycleChannelId]) if (id) await deps.dc("DELETE", `/channels/${id}`);
+  const payouts = await deps.payouts().catch((e) => {
+    console.error("activity payouts channel remove", (e as Error).message);
+    return { problem: "#activity-payouts couldn't be deleted: delete it by hand." };
+  });
+  if (payouts.problem) return `${payouts.problem} The category is left in place too: delete it once that channel is gone.`;
+  await deps.dc("DELETE", `/channels/${st.categoryId}`);
+}
+
 /** /activitychannels: make or repair the channel and catch up; Remove deletes the channel and the counts. */
 export async function activityChannelsCmd(slug: string, remove: boolean): Promise<string> {
   const lg = await leagueBySlug(slug);
@@ -836,14 +849,9 @@ export async function activityChannelsCmd(slug: string, remove: boolean): Promis
   if (remove) {
     const st = readActivity(lg);
     if (!st) return "Activity tracking isn't set up.";
-    for (const id of [st.channelId, st.seasonChannelId, st.cycleChannelId]) if (id) await dc("DELETE", `/channels/${id}`);
-    const payouts = await (await import("./activityPayoutChannel")).removePayoutChannel(slug).catch((e) => {
-      console.error("activity payouts channel remove", slug, (e as Error).message);
-      return { problem: "#activity-payouts couldn't be deleted: delete it by hand." };
-    });
-    await dc("DELETE", `/channels/${st.categoryId}`);
+    const problem = await removeActivityChannels(st, { dc, payouts: async () => (await import("./activityPayoutChannel")).removePayoutChannel(slug) });
     await save(lg, null);
-    return ["Activity tracking removed (the channel and its counts). Run /activitychannels again to start over from the current week.", payouts.problem].filter(Boolean).join(" ");
+    return ["Activity tracking removed (the channel and its counts). Run /activitychannels again to start over from the current week.", problem].filter(Boolean).join(" ");
   }
   let ran = false;
   const out = await withLeagueLock(lg.id, "activity", BUSY, async () => {

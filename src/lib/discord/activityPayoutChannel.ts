@@ -295,24 +295,29 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
 
 /** Deletes the channel and forgets its posts: the switch turned off, or /activitychannels Remove. */
 export async function removePayoutChannel(slug: string, deps: ChannelDeps = realChannelDeps): Promise<{ problem?: string }> {
+  /** Nothing was deleted, and the caller must not take it for removed. */
+  const kept = (why: string) => ({ problem: `${why}, so #${PAYOUT_CHANNEL} wasn't deleted: delete it by hand.` });
   const lg = await deps.league(slug);
-  if (!lg) return {};
+  if (!lg) return kept("Couldn't read the league");
   const remove = async (): Promise<{ problem?: string }> => {
     const now = await deps.league(slug);
-    const st = now ? readPayoutChannel(now) : null;
+    if (!now) return kept("Couldn't read the league");
+    const st = readPayoutChannel(now);
     if (!st) return {};
     const r = await deps.dc("DELETE", `/channels/${st.channelId}`).catch(() => ({ ok: false, status: 0 }));
     await deps.save(lg.id, null);
     return r.ok || r.status === 404 ? {} : { problem: `The bot couldn't delete #${PAYOUT_CHANNEL} (Discord said ${r.status || "nothing"}): delete it by hand.` };
   };
   // a redraw that's running could make the channel again, so it finishes first (it takes PAYOUT_STEP_MS and RELEASE_MS at most)
+  let unread = false;
   for (let attempt = 0; attempt < 9; attempt++) {
     if (attempt) await deps.wait(3000);
     const done = await deps.lock<{ problem?: string } | null | typeof UNREAD>(lg.id, null, remove, UNREAD);
-    // a redraw could be running: nothing is deleted without the lock
-    if (done === UNREAD) return { problem: `Couldn't check the lock, so #${PAYOUT_CHANNEL} wasn't deleted: delete it by hand.` };
-    if (done) return done;
+    if (done === UNREAD) unread = true;
+    else if (done) return done;
   }
+  // a redraw could be running: once the lock couldn't be checked, nothing is deleted without it
+  if (unread) return kept("Couldn't check the lock");
   return remove(); // the lock was never let go: a run that was cut off
 }
 
