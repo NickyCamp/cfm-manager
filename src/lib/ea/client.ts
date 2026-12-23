@@ -169,13 +169,22 @@ export async function signInWithCode(pasted: string): Promise<{ persona: EaPerso
   return out;
 }
 
-/** Returns a token that's good for at least another minute. */
-export async function refreshToken(t: EaToken, force = false): Promise<EaToken> {
+/** Returns a token that's good for at least another minute. A dropped connection, a 429 and a 5xx are retried. */
+export async function refreshToken(
+  t: EaToken, force = false, opts: { tries?: number; sleep?: (ms: number) => Promise<unknown> } = {},
+): Promise<EaToken> {
   if (!force && Date.now() < t.expiry - 60_000) return t;
-  const tok = await eaForm(
-    `grant_type=refresh_token&client_id=${CLIENT_ID}&client_secret=${clientSecret()}&release_type=prod` +
-    `&refresh_token=${t.refreshToken}&authentication_source=${AUTH_SOURCE}&token_format=JWS`,
-  );
+  const body = `grant_type=refresh_token&client_id=${CLIENT_ID}&client_secret=${clientSecret()}&release_type=prod` +
+    `&refresh_token=${t.refreshToken}&authentication_source=${AUTH_SOURCE}&token_format=JWS`;
+  const tries = opts.tries ?? 4;
+  let tok: Awaited<ReturnType<typeof eaForm>>;
+  for (let i = 0; ; i++) {
+    try { tok = await eaForm(body); break; } catch (e) {
+      // EA's own "no" is final; no answer, or a server's trouble, is worth another try
+      if (i >= tries - 1 || (e instanceof EaError && e.status !== 429 && (e.status ?? 0) < 500)) throw e;
+      await (opts.sleep ?? sleep)(2000 * 2 ** i);
+    }
+  }
   return { ...t, accessToken: tok.access_token, refreshToken: tok.refresh_token || t.refreshToken, expiry: Date.now() + tok.expires_in * 1000 };
 }
 
@@ -246,6 +255,8 @@ export async function blaze(t: EaToken, s: BlazeSession, req: BlazeRequest): Pro
     throw new EaError("The Madden servers returned an error.", JSON.stringify(j.error).slice(0, 300),
       { status: res.status, errorName: typeof j.error.errorname === "string" ? j.error.errorname : undefined, errorCode: Number(j.error.errorcode) || undefined });
   }
+  // a failed HTTP reply is never data, whatever its body says
+  if (!res.ok) throw new EaError(`The Madden servers answered HTTP ${res.status}.`, text.slice(0, 300), { status: res.status });
   return j.responseInfo.value;
 }
 

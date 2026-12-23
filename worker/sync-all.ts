@@ -13,19 +13,23 @@
 //   5. Record the run in sync_runs and update the league row.
 //
 // MODE=rebuild skips EA entirely and rebuilds data.json.gz from the saved raw
-// pull (after a change to the data format).
+// pull (after a change to the data format). MODE=force pulls one LEAGUE and saves
+// it even if the pull looks incomplete (check.ts).
+//
+// Each league has 20 minutes for sign-in, pull and posts, and no league is started
+// after 90 minutes of a run (run.ts).
 //
 // Leagues run one at a time so we stay gentle with EA's servers.
 //
 // Env: NEXT_PUBLIC_SUPABASE_URL (or SUPABASE_URL), SUPABASE_SERVICE_ROLE_KEY,
-//      EA_CLIENT_SECRET, EA_TOKEN_KEY, optional LEAGUE, MODE (auto|full).
+//      EA_CLIENT_SECRET, EA_TOKEN_KEY, optional LEAGUE, MODE (auto|full|rebuild|force).
 
 import { gunzipSync, gzipSync } from "node:zlib";
 import { createClient } from "@supabase/supabase-js";
 import { blazeLogin, refreshToken, EaError, type EaToken } from "../src/lib/ea/client";
 import { pickBackups, type BackupRow } from "../src/lib/ea/backups";
 import { LOGIN_RETRY_MS } from "../src/lib/ea/loginRetry";
-import { connectFailLine, leagueProblem, logError, otherAccountLine, refreshRejected, type ConnectProblem } from "../src/lib/ea/syncReport";
+import { connectFailLine, leagueProblem, logError, otherAccountLine, ourFault, refreshRejected, type ConnectProblem } from "../src/lib/ea/syncReport";
 import { decryptJson, encryptJson } from "../src/lib/crypto";
 import { SafeError } from "../src/lib/safeError";
 import { signWorkerCall } from "../src/lib/workerSig";
@@ -34,9 +38,9 @@ import { ORPHAN_DAYS, orphanStep } from "../src/lib/league/orphan";
 import { fullPull, getHub, leagueKey } from "./pull";
 import { readFile, type WorkerStorage } from "./files";
 import { buildAndSave, type Built } from "./save";
-import { boundedPost } from "./post";
+import { boundedPost, POST_TIMEOUT_MS } from "./post";
 import { postTransactionChannels } from "./backlog";
-import { eachLeague, longestWaitingFirst, nothingNew, onlyReconnect, recordingCrashes, type Outcome } from "./run";
+import { eachLeague, leagueClock, longestWaitingFirst, nothingNew, recordingCrashes, runMode, signInOutcome, withinTime, type Clock, type Mode, type Outcome } from "./run";
 import type { LeagueHistory, TradePicks } from "../src/lib/league/history";
 import { changeRows, missingByCode } from "../src/lib/league/playerChanges";
 import type { LeagueData } from "../src/lib/league/types";
@@ -49,7 +53,7 @@ import type { TxChannelsState } from "../src/lib/discord/txPosts";
 import { maddenBlockChanges, type TradeBlockState } from "../src/lib/league/tradeBlock";
 import { maddenBlockPosts } from "../src/lib/discord/tradeBlock";
 import { postToChannel, type AlertEvent, type AlertVideo } from "../src/lib/discord/api";
-import { postNewFindings } from "../src/lib/discord/autoAudit";
+import { postNewFindings, STEP_BUDGET_MS } from "../src/lib/discord/autoAudit";
 import { dc, isGone } from "../src/lib/discord/rest";
 import { longSnapperPlayers, rookieNamePlayers } from "../src/lib/league/longSnapper";
 
@@ -59,8 +63,10 @@ if (!url || !key) { console.error("Supabase URL and service-role key are require
 const db = createClient(url, key, { auth: { persistSession: false } });
 const storage: WorkerStorage = db.storage;
 
-const MODE = process.env.MODE === "full" ? "full" : process.env.MODE === "rebuild" ? "rebuild" : "auto";
 const ONLY = (process.env.LEAGUE || "").trim();
+let mode: Mode;
+try { mode = runMode(process.env.MODE, ONLY); } catch (e) { console.error(logError(e)); process.exit(1); }
+const MODE: Mode = mode;
 // EA connections of the member who asked for this sync (site button or Discord /sync), tried before the league's own.
 const CONNECTIONS = (process.env.CONNECTIONS || "").split(",").map((x) => x.trim()).filter(Boolean);
 
@@ -72,8 +78,14 @@ type League = {
 
 const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").replace(/\/$/, "");
 
+/** One channel post, inside both a post's own limit and what's left of the league's time. */
+const post = (clock: Clock, token: string, channel: string, msg: Parameters<typeof boundedPost>[2], file?: Parameters<typeof boundedPost>[3]) =>
+  boundedPost(token, channel, msg, file, Math.min(POST_TIMEOUT_MS, clock.left()));
+/** How long to wait for the site to take a request: what's left of the league's time, and never nothing. */
+const siteWait = (clock: Clock) => AbortSignal.timeout(Math.max(10_000, Math.ceil(clock.left())));
+
 /** Posts what changed to the league's Discord update channel (/notify), if it has one. Never fails the sync. */
-async function postDiscordUpdates(lg: League, prev: LeagueData | null, data: LeagueData, log: (s: string) => void) {
+async function postDiscordUpdates(lg: League, prev: LeagueData | null, data: LeagueData, log: (s: string) => void, clock: Clock) {
   const channel = lg.settings?.discord?.channelId;
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!channel || !token) return;
@@ -98,7 +110,7 @@ async function postDiscordUpdates(lg: League, prev: LeagueData | null, data: Lea
         if (data) file = { data, filename: v.filename, contentType: v.contentType };
         else log(`- Discord: the ${m.event} video is missing from storage (or couldn't be read); posted without it.`);
       }
-      const err = await boundedPost(token, channel, m, file);
+      const err = await post(clock, token, channel, m, file);
       if (err) { log(`- Discord: ${err}`); return; }
     }
     if (msgs.length) log(`- Posted ${msgs.length} update${msgs.length === 1 ? "" : "s"} to Discord.`);
@@ -132,7 +144,7 @@ async function recordTradePicks(lg: League, prev: LeagueData | null, data: Leagu
 }
 
 /** #trade-transactions: each trade seen in this sync, linked to the approved proposal it matches. Never fails the sync. */
-async function postTradeTransactions(lg: League, prev: LeagueData | null, data: LeagueData, log: (s: string) => void) {
+async function postTradeTransactions(lg: League, prev: LeagueData | null, data: LeagueData, log: (s: string) => void, clock: Clock) {
   const st = lg.settings?.tradeChannels;
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!st?.transactionsId || !token) return;
@@ -140,7 +152,7 @@ async function postTradeTransactions(lg: League, prev: LeagueData | null, data: 
     await loadDevEmojis();
     const msgs = tradeTransactionPosts(prev, data, st, lg.settings?.discord?.guildId, APP_URL, lg.slug);
     for (const m of msgs) {
-      const err = await boundedPost(token, st.transactionsId, m);
+      const err = await post(clock, token, st.transactionsId, m);
       if (err) { log(`- Discord #trade-transactions: ${err}`); return; }
     }
     if (msgs.length) log(`- Posted ${msgs.length} trade${msgs.length === 1 ? "" : "s"} to #trade-transactions.`);
@@ -150,7 +162,7 @@ async function postTradeTransactions(lg: League, prev: LeagueData | null, data: 
 }
 
 /** #trade-block: players Madden newly lists on (or drops from) its trade block this sync. Never fails the sync. */
-async function postTradeBlock(lg: League, prev: LeagueData | null, data: LeagueData, log: (s: string) => void) {
+async function postTradeBlock(lg: League, prev: LeagueData | null, data: LeagueData, log: (s: string) => void, clock: Clock) {
   const st = lg.settings?.tradeChannels;
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!data.blockKey) { if (st?.blockId) log("- Trade block: EA's roster data has no trade block field, so only players added by hand show."); return; }
@@ -159,7 +171,7 @@ async function postTradeBlock(lg: League, prev: LeagueData | null, data: LeagueD
     const { on, off } = maddenBlockChanges(prev, data, lg.settings?.tradeBlock);
     const msgs = maddenBlockPosts(data, lg.slug, on, off);
     for (const m of msgs) {
-      const err = await boundedPost(token, st.blockId, m);
+      const err = await post(clock, token, st.blockId, m);
       if (err) { log(`- Discord #trade-block: ${err}`); return; }
     }
     if (msgs.length) log(`- #trade-block: ${on.length} on, ${off.length} off Madden's block (field ${data.blockKey}).`);
@@ -169,19 +181,20 @@ async function postTradeBlock(lg: League, prev: LeagueData | null, data: LeagueD
 }
 
 /** Transactions category (backlog.ts), if it was set up. Never fails the sync. */
-async function postTxChannels(lg: League, prev: LeagueData | null, data: LeagueData, log: (s: string) => void) {
+async function postTxChannels(lg: League, prev: LeagueData | null, data: LeagueData, log: (s: string) => void, clock: Clock) {
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!token) return;
   await postTransactionChannels(lg, prev, data, log, {
     storage, appUrl: APP_URL,
-    post: (channel, msg) => boundedPost(token, channel, msg),
+    post: (channel, msg) => post(clock, token, channel, msg),
     update: (mutate) => updateSettings(db, lg.id, mutate),
+    timeLeft: clock.left,
   });
 }
 
 /** Automatic audit posts (autoAudit.ts): what the audits newly find, in the Audits channels, for a league whose
  *  rules turn it on. Never fails the sync. */
-async function postAuditFindings(lg: League, data: LeagueData, history: LeagueHistory | null, log: (s: string) => void) {
+async function postAuditFindings(lg: League, data: LeagueData, history: LeagueHistory | null, log: (s: string) => void, clock: Clock) {
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!token) return;
   try {
@@ -200,18 +213,18 @@ async function postAuditFindings(lg: League, data: LeagueData, history: LeagueHi
       },
       post: (channel, msg, signal) => postToChannel(token, channel, msg, undefined, signal),
       storeUses: (item) => (item === "long_snapper" ? longSnapperPlayers(db, lg.id) : rookieNamePlayers(db, lg.id)),
-    }, log);
+    }, log, { budgetMs: Math.max(0, Math.min(STEP_BUDGET_MS, clock.left())) });
   } catch (e) {
     log(`- Audit posts failed: ${(e as Error).message}`);
   }
 }
 
 /** Asks the site to roll/refresh the league's Discord Markets channels (only if they've been set up). */
-async function refreshMarketChannels(lg: League, log: (s: string) => void) {
+async function refreshMarketChannels(lg: League, log: (s: string) => void, clock: Clock) {
   if (!lg.settings?.marketChannels || !process.env.EA_TOKEN_KEY) return;
   try {
     const { ts, sig } = signWorkerCall(lg.slug);
-    const res = await fetch(`${APP_URL}/api/leagues/${lg.slug}/markets/discord`, { method: "POST", headers: { "x-cfm-ts": ts, "x-cfm-sig": sig } });
+    const res = await fetch(`${APP_URL}/api/leagues/${lg.slug}/markets/discord`, { method: "POST", headers: { "x-cfm-ts": ts, "x-cfm-sig": sig }, signal: siteWait(clock) });
     const j = (await res.json().catch(() => ({}))) as { result?: string; error?: string };
     log(`- Discord Markets: ${j.result || j.error || `HTTP ${res.status}`}`);
   } catch (e) {
@@ -220,11 +233,11 @@ async function refreshMarketChannels(lg: League, log: (s: string) => void) {
 }
 
 /** Asks the site to update #activity-tracker-week (only if /activitychannels was run). */
-async function refreshActivity(lg: League, log: (s: string) => void) {
+async function refreshActivity(lg: League, log: (s: string) => void, clock: Clock) {
   if (!lg.settings?.activity || !process.env.EA_TOKEN_KEY) return;
   try {
     const { ts, sig } = signWorkerCall(lg.slug);
-    const res = await fetch(`${APP_URL}/api/leagues/${lg.slug}/discord/activity`, { method: "POST", headers: { "x-cfm-ts": ts, "x-cfm-sig": sig } });
+    const res = await fetch(`${APP_URL}/api/leagues/${lg.slug}/discord/activity`, { method: "POST", headers: { "x-cfm-ts": ts, "x-cfm-sig": sig }, signal: siteWait(clock) });
     const j = (await res.json().catch(() => ({}))) as { result?: string; error?: string };
     log(`- Discord activity: ${j.result || j.error || `HTTP ${res.status}`}`);
   } catch (e) {
@@ -233,11 +246,11 @@ async function refreshActivity(lg: League, log: (s: string) => void) {
 }
 
 /** Asks the site to post box scores in the game channels of games that just went final (only if /gamechannels was run). */
-async function refreshGameChannels(lg: League, log: (s: string) => void) {
+async function refreshGameChannels(lg: League, log: (s: string) => void, clock: Clock) {
   if (!lg.settings?.gameChannels || !process.env.EA_TOKEN_KEY) return;
   try {
     const { ts, sig } = signWorkerCall(lg.slug);
-    const res = await fetch(`${APP_URL}/api/leagues/${lg.slug}/discord/games`, { method: "POST", headers: { "x-cfm-ts": ts, "x-cfm-sig": sig } });
+    const res = await fetch(`${APP_URL}/api/leagues/${lg.slug}/discord/games`, { method: "POST", headers: { "x-cfm-ts": ts, "x-cfm-sig": sig }, signal: siteWait(clock) });
     const j = (await res.json().catch(() => ({}))) as { result?: string; error?: string };
     log(`- Discord game channels: ${j.result || j.error || `HTTP ${res.status}`}`);
   } catch (e) {
@@ -261,10 +274,11 @@ async function syncLeague(lg: League): Promise<Outcome> {
     return result;
   };
 
-  return recordingCrashes<Outcome>(() => pullLeague(lg, log, finish), () => finish("failed"), log);
+  const clock = leagueClock();
+  return recordingCrashes<Outcome>(() => pullLeague(lg, log, finish, clock), () => finish("failed"), log);
 }
 
-async function pullLeague(lg: League, log: (s: string) => void, finish: (result: Result, syncKey?: string) => Promise<Result>): Promise<Outcome> {
+async function pullLeague(lg: League, log: (s: string) => void, finish: (result: Result, syncKey?: string) => Promise<Result>, clock: Clock): Promise<Outcome> {
   log(`# ${lg.name} — ${new Date().toISOString()} (mode: ${MODE})`);
   // Whose EA account pulls the league: the member who pressed Sync (their own connection) first, then the
   // league's main one. A member who isn't in the EA league, or whose login Madden refuses, just falls through.
@@ -281,20 +295,20 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
   if (!candidates.length) {
     log("- **No EA account is linked to this league.** Someone in the league needs to connect EA again.");
     await finish("failed");
-    return "needs EA reconnect";
+    return "no EA sign-in";
   }
 
   // The message is what the worker's log shows, which is public: build it with logError. The report says what syncReport.ts says.
-  class ConnectFail extends Error { constructor(public problem: ConnectProblem, m: string, public detail?: string) { super(m); } }
+  class ConnectFail extends Error { constructor(public problem: ConnectProblem, m: string, public ours: boolean, public detail?: string) { super(m); } }
   const connect = async (connId: string) => {
     const { data: conn, error: readError } = await db.from("ea_connections").select("id, token_ciphertext").eq("id", connId).maybeSingle();
-    if (readError) throw new ConnectFail("refresh", `Couldn't read the EA connection: ${readError.message}`); // not "removed"
-    if (!conn) throw new ConnectFail("removed", "The connection is gone.");
+    if (readError) throw new ConnectFail("refresh", `Couldn't read the EA connection: ${readError.message}`, true); // not "removed"
+    if (!conn) throw new ConnectFail("removed", "The connection is gone.", false);
     // Marked expired only when EA turned the sign-in down: a wrong key or secret of ours, or EA being down, isn't that.
     const refreshFailed = async (e: unknown) => {
-      if (!refreshRejected(e)) return new ConnectFail("refresh", `Couldn't refresh the EA sign-in: ${logError(e)}`);
+      if (!refreshRejected(e)) return new ConnectFail("refresh", `Couldn't refresh the EA sign-in: ${logError(e)}`, ourFault(e));
       await db.from("ea_connections").update({ status: "expired" }).eq("id", conn.id);
-      return new ConnectFail("expired", `EA sign-in expired: ${logError(e)}`);
+      return new ConnectFail("expired", `EA sign-in expired: ${logError(e)}`, false);
     };
     let tok: EaToken;
     try {
@@ -324,7 +338,7 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
       return { conn, tok, s, hub };
     } catch (e) {
       if (e instanceof ConnectFail) throw e;
-      throw new ConnectFail(loggedIn ? leagueProblem(e) : "refused", logError(e), (e as EaError).detail);
+      throw new ConnectFail(loggedIn ? leagueProblem(e) : "refused", logError(e), ourFault(e), (e as EaError).detail);
     }
   };
 
@@ -338,17 +352,18 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
   };
   // Accounts that might work in a moment (Madden refused them, or they couldn't be renewed just now): one more try after a short wait.
   const retry: string[] = [];
-  // Why each account tried didn't work (its last try).
-  const problems = new Map<string, ConnectProblem>();
+  // Whether each account tried failed on our side (its last try).
+  const ourFaults = new Map<string, boolean>();
   const attempt = async (ids: string[]) => {
     for (let n = 0; n < ids.length; n++) {
+      if (clock.pullLeft() <= 0) { log("- This league's time was up before every account could be tried."); return; }
       try {
-        used = await connect(ids[n]);
+        used = await withinTime(clock.pullLeft(), () => connect(ids[n]));
         return;
       } catch (e) {
         const f = e as ConnectFail;
         const problem = f.problem ?? "refused";
-        problems.set(ids[n], problem);
+        ourFaults.set(ids[n], e instanceof ConnectFail ? e.ours : ourFault(e));
         if ((problem === "refused" || problem === "noleague" || problem === "refresh") && candidates.includes(ids[n])) retry.push(ids[n]);
         const leagueAccount = ids[n] === lg.ea_connection_id;
         log(connectFailLine({
@@ -370,7 +385,7 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
       await attempt(others);
     }
   }
-  if (!used && retry.length) {
+  if (!used && retry.length && clock.pullLeft() > LOGIN_RETRY_MS) {
     log(`- Waiting ${LOGIN_RETRY_MS / 1000} seconds, then trying once more.`);
     await new Promise((res) => setTimeout(res, LOGIN_RETRY_MS));
     await attempt([...retry]);
@@ -378,7 +393,7 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
   }
   if (!used) {
     await finish("failed");
-    return onlyReconnect(problems.values()) ? "needs EA reconnect" : "failed";
+    return signInOutcome(ourFaults.values());
   }
   const { conn, tok, s, hub } = used as Awaited<ReturnType<typeof connect>>;
   if (conn.id !== lg.ea_connection_id) {
@@ -390,11 +405,11 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
   log(`- League: ${label}.`);
   if (MODE === "auto" && nothingNew(lg, syncKey)) {
     log("- No change since the last sync.");
-    await refreshGameChannels(lg, log); // box scores still owed from an earlier sync (a manual /sync should always post them)
+    await refreshGameChannels(lg, log, clock); // box scores still owed from an earlier sync (a manual /sync should always post them)
     return finish("unchanged", syncKey);
   }
 
-  const { files, fails, token } = await fullPull(tok, s, lg.ea_league_id, hub, log);
+  const { files, fails, token } = await fullPull(tok, s, lg.ea_league_id, hub, log, clock.pullLeft());
   await db.from("ea_connections").update({ token_ciphertext: encryptJson(token), updated_at: new Date().toISOString() }).eq("id", conn.id);
   if (fails.length) {
     log(`- **Some pieces failed after retries, so this pull wasn't saved:** ${fails.slice(0, 12).join("; ")}${fails.length > 12 ? ` (+${fails.length - 12} more)` : ""}`);
@@ -417,16 +432,16 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
     log(`- Saved ${Object.keys(files).length} files (${(bundle.length / 1024).toFixed(0)} KB compressed).`);
     return true;
   };
-  const built = await buildLeague(lg, files, log, approvedTradePlayers(lg.settings?.tradeChannels), saveRaw);
-  if (built) await postDiscordUpdates(lg, built.prev, built.data, log);
+  const built = await buildLeague(lg, files, log, approvedTradePlayers(lg.settings?.tradeChannels), saveRaw, MODE === "force");
+  if (built) await postDiscordUpdates(lg, built.prev, built.data, log, clock);
   if (built) await recordTradePicks(lg, built.prev, built.data, log);
-  if (built) await postTradeTransactions(lg, built.prev, built.data, log);
-  if (built) await postTradeBlock(lg, built.prev, built.data, log);
-  if (built) await postTxChannels(lg, built.fixed.prev, built.fixed.data, log); // corrected ability tiers, like the site shows
-  if (built) await refreshMarketChannels(lg, log);
-  if (built) await refreshActivity(lg, log);
-  if (built) await refreshGameChannels(lg, log);
-  if (built) await postAuditFindings(lg, built.data, built.history, log); // last, so it holds nothing else up
+  if (built) await postTradeTransactions(lg, built.prev, built.data, log, clock);
+  if (built) await postTradeBlock(lg, built.prev, built.data, log, clock);
+  if (built) await postTxChannels(lg, built.fixed.prev, built.fixed.data, log, clock); // corrected ability tiers, like the site shows
+  if (built) await refreshMarketChannels(lg, log, clock);
+  if (built) await refreshActivity(lg, log, clock);
+  if (built) await refreshGameChannels(lg, log, clock);
+  if (built) await postAuditFindings(lg, built.data, built.history, log, clock); // last, so it holds nothing else up
   return finish(built ? "synced" : "failed", built ? syncKey : undefined);
 }
 
@@ -477,8 +492,8 @@ async function moveRawToPrivate(slug: string, log: (s: string) => void) {
 }
 
 /** Builds and saves the league's files (save.ts), then the players' rating changes. Null: nothing was saved. */
-async function buildLeague(lg: League, files: Record<string, unknown>, log: (s: string) => void, approved?: Set<number>, beforeSave?: () => Promise<boolean>): Promise<Built | null> {
-  const built = await buildAndSave(lg.slug, files, { storage, log, approved, beforeSave });
+async function buildLeague(lg: League, files: Record<string, unknown>, log: (s: string) => void, approved?: Set<number>, beforeSave?: () => Promise<boolean>, force = false): Promise<Built | null> {
+  const built = await buildAndSave(lg.slug, files, { storage, log, approved, beforeSave, force });
   if (built) await recordPlayerChanges(lg.id, built.fixed.prev, built.fixed.data, log);
   return built;
 }

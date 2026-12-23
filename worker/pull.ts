@@ -5,6 +5,7 @@ import {
   type BlazeSession, type EaToken, exportCall, leagueHub, refreshToken,
 } from "../src/lib/ea/client";
 import { eaPhase } from "../src/lib/league/phase";
+import { LEAGUE_BUDGET_MS } from "./run";
 
 const STATS: [string, string][] = [
   ["passing", "CareerMode_GetWeeklyPassingStatsExport"],
@@ -17,9 +18,6 @@ const STATS: [string, string][] = [
 ];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-/** The longest one league's pull may take. The job has 120 minutes for every league, so a league EA keeps failing
- *  must give up and let the others run. */
-export const LEAGUE_BUDGET_MS = 20 * 60_000;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Hub = any;
@@ -53,7 +51,7 @@ export async function fullPull(
   const failed = () => ({ files, fails, token: tok });
   /** One export into files[file]. False: it failed, and why is in `fails`. */
   const get = async (what: string, file: string, type: string, body: Record<string, unknown>, tries?: number) => {
-    if (Date.now() >= deadline) { fails.push(`${what}: this league's ${budgetMs / 60_000} minutes were up`); return false; }
+    if (Date.now() >= deadline) { fails.push(`${what}: this league's time was up`); return false; }
     const r = await exportCall(tok, s, type, body, tries, { deadline });
     if (r.ok) files[file] = r.data; else fails.push(`${what}: ${r.error}`);
     return r.ok;

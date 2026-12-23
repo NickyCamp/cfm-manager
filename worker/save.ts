@@ -16,7 +16,8 @@ import { withCorrectedAbilityTiers } from "../src/lib/league/abilityTiers";
 import { archiveSeason, mergeArchived, type SeasonArchive } from "../src/lib/league/seasons";
 import { mergeSeasonStats, mergeStatsFiles, seedSeason, type SeasonSeed, type SeasonStats } from "../src/lib/league/seasonStats";
 import { resolvePortraits } from "../src/lib/league/portraits";
-import { logError } from "../src/lib/ea/syncReport";
+import { logError, stackFrames } from "../src/lib/ea/syncReport";
+import { SafeError } from "../src/lib/safeError";
 import type { LeagueData } from "../src/lib/league/types";
 
 export type SaveDeps = {
@@ -24,6 +25,8 @@ export type SaveDeps = {
   log: (s: string) => void;
   /** Trade proposals an admin approved: their players' moves are trades. */
   approved?: Set<number>;
+  /** Save even if the pull looks incomplete (MODE=force). */
+  force?: boolean;
   /** Runs once the pull has passed every check, before anything of the league's is replaced. False: stop there. */
   beforeSave?: () => Promise<boolean>;
 };
@@ -49,18 +52,20 @@ export async function buildAndSave(slug: string, files: Record<string, unknown>,
     let prev = await readJsonGz<LeagueData>(storage, `${slug}/data.json.gz`);
     const savedHistory = await readJsonGz<LeagueHistory>(storage, `${slug}/history.json.gz`);
     const fresh = buildLeagueData(files);
+    // EA can renumber every team id (NCL, 2027 offseason). Move the last sync onto the new ids first, or every
+    // player looks traded and old games/posts can't find their teams. (Before the check: it compares rosters by team.)
+    const renum = teamIdMap(prev, fresh);
+    if (prev && renum.size) prev = remapLeagueTeams(prev, renum);
     const missing = incompletePull(prev, fresh);
-    if (missing) {
+    if (missing && !deps.force) {
       log(`- **EA's reply was incomplete (${missing}); nothing was replaced. The next sync tries again.**`);
       return null;
     }
-    // EA can renumber every team id (NCL, 2027 offseason). Move the last sync onto the new ids first, or every
-    // player looks traded and old games/posts can't find their teams.
-    const renum = teamIdMap(prev, fresh);
-    if (prev && renum.size) { prev = remapLeagueTeams(prev, renum); log(`- EA renumbered ${renum.size} team ids; the last sync's data was moved onto the new ids.`); }
+    if (deps.force) log(`- **Forced save:** the completeness check was skipped for this run${missing ? ` (it would have refused: ${missing})` : ""}.`);
+    if (renum.size) log(`- EA renumbered ${renum.size} team ids; the last sync's data was moved onto the new ids.`);
     const data = mergeHistory(prev, fresh);
     // Who had a user in each game just played, for the stat limits against the CPU. Never costs the sync.
-    try { recordGameUsers(prev, data); } catch (e) { log(`- Couldn't record who had a user in the games just played: ${(e as Error).message}`); }
+    try { recordGameUsers(prev, data); } catch (e) { log(`- Couldn't record who had a user in the games just played: ${logError(e)}`); }
     seasons = await readSeasons(storage, slug, data.season.year, log);
     await resolvePortraits(prev, data, log);
     const history = updateHistory(slug, savedHistory, prev, data, log, deps.approved);
@@ -74,7 +79,9 @@ export async function buildAndSave(slug: string, files: Record<string, unknown>,
     log(`- Built league data: ${data.teams.length} teams, ${data.players.length} players, ${data.games.length} games, ${data.lines.length} stat lines (${(dataGz.length / 1024).toFixed(0)} KB).${data.season.capYear ? ` Contracts are on ${data.season.capYear}.` : ""}`);
     built = { prev, data, fixed: { prev, data }, history };
   } catch (e) {
-    log(`- **Couldn't build the league data:** ${(e as Error).message}`);
+    // never the error as it came: the report and log are public
+    log(`- **Couldn't build the league data:** ${logError(e)}`);
+    console.error(stackFrames(e));
     return null;
   }
 
@@ -84,12 +91,12 @@ export async function buildAndSave(slug: string, files: Record<string, unknown>,
     const rk = data.players.filter((p) => !p.gone && p.yearsPro === 0);
     const cls = [...new Set(rk.map((p) => `${p.draft.year} (EA ${p.draft.ea ?? "?"})`))].slice(0, 4).join(", ");
     log(`- Draft classes: season ${JSON.stringify(data.season.year)}, ${rk.length} at 0 years pro → ${cls || "none"}.`);
-  } catch (e) { log(`- Couldn't list the draft classes: ${(e as Error).message}`); }
+  } catch (e) { log(`- Couldn't list the draft classes: ${logError(e)}`); }
   // The saved file keeps EA's ability tiers (the site corrects them on read, load.ts). Ability changes are judged on the
   // corrected tiers the Abilities tab shows, so they're compared on copies of the last two builds: nothing above is touched.
   if (prev && prev.pulledAt !== data.pulledAt) {
     try { built.fixed = { prev: withCorrectedAbilityTiers(prev), data: withCorrectedAbilityTiers(data) }; }
-    catch (e) { log(`- Ability tier correction failed, comparing EA's tiers: ${(e as Error).message}`); }
+    catch (e) { log(`- Ability tier correction failed, comparing EA's tiers: ${logError(e)}`); }
   }
   if (seasons) await writeSeasons(storage, slug, data, seasons, log);
   return built;
@@ -113,7 +120,7 @@ function updateHistory(slug: string, saved: LeagueHistory | null, prev: LeagueDa
   const events = diffLeague(prev, data, at, { approved });
   // name changes, for the rule audits: a failure here mustn't cost the sync its transaction log
   let renames: Rename[] = [];
-  try { renames = diffNames(prev, data, at); } catch (e) { log(`- Name changes not recorded: ${(e as Error).message}`); }
+  try { renames = diffNames(prev, data, at); } catch (e) { log(`- Name changes not recorded: ${logError(e)}`); }
   hist = appendEvents(dropRefound(hist, prev?.pulledAt, events, renames), events);
   const known = new Set((hist.renames || []).map((r) => r.id));
   const added = renames.filter((r) => !known.has(r.id));
@@ -158,7 +165,7 @@ async function readSeasons(storage: WorkerStorage, slug: string, year: number, l
 async function writeSeasons(storage: WorkerStorage, slug: string, data: LeagueData, saved: SavedSeasons, log: (s: string) => void) {
   const save = async (file: string, value: unknown) => {
     const up = await put(storage, `${slug}/${file}`, gz(value));
-    if (up.error) throw new Error(`${file}: ${up.error.message}`);
+    if (up.error) throw new SafeError(`${file}: ${up.error.message}`);
   };
   try {
     let { arc } = saved;
@@ -175,6 +182,6 @@ async function writeSeasons(storage: WorkerStorage, slug: string, data: LeagueDa
     await save("seasons.json.gz", arc);
     if (data.lines.length) await save(`stats-${data.season.year}.json.gz`, mergeSeasonStats(saved.stats.get(data.season.year) ?? null, data));
   } catch (e) {
-    log(`- Past seasons update failed: ${(e as Error).message}`);
+    log(`- Past seasons update failed: ${logError(e)}`);
   }
 }

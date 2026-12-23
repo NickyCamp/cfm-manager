@@ -23,7 +23,12 @@ export type TxDeps = {
   post: (channel: string, msg: Message) => Promise<string | null>;
   /** Changes this league's settings (leagueSettingsCore.updateSettings). */
   update: (mutate: Mutate) => Promise<SettingsResult>;
+  /** What's left of the league's time, ms. */
+  timeLeft?: () => number;
 };
+
+/** The saved history isn't claimed with less time than this left: posts cut off after the claim aren't retried. */
+export const BACKLOG_MIN_MS = 2 * 60_000;
 
 /** Marks the saved history as posted (all of it, or in the channels `only`). Null when another run already has. */
 const claim = (only: TxKey[] | null): Mutate => (s) => {
@@ -52,7 +57,9 @@ export async function postTransactionChannels(lg: TxLeague, prev: LeagueData | n
     let backlog: ReturnType<typeof backlogPosts> = {};
     let claimed = false;
     const only = st.historyPostedAt ? st.historyFor || [] : null; // null: the whole history, every channel
-    if (!only || only.length) {
+    if ((!only || only.length) && (deps.timeLeft?.() ?? Infinity) < BACKLOG_MIN_MS) {
+      log("- Transactions channels: the saved history waits for the next sync (this league's time is nearly up).");
+    } else if (!only || only.length) {
       try {
         const hist = await readJsonGz<LeagueHistory>(deps.storage, `${lg.slug}/history.json.gz`);
         let all = backlogPosts(hist, prev, data, opts);
@@ -86,6 +93,6 @@ export async function postTransactionChannels(lg: TxLeague, prev: LeagueData | n
     if (short.length) log(`- Transactions channels: the saved history didn't all post in ${short.join(", ")}. After fixing it, an admin runs /transactionchannels action: Repost history.`);
     else log(`- Transactions channels: saved history posted${only ? ` in ${only.join(", ")}` : ""} (${Object.values(backlog).reduce((n, m) => n + (m?.length || 0), 0)} messages).`);
   } catch (e) {
-    log(`- Discord Transactions channels failed: ${(e as Error).message}`);
+    log(`- Discord Transactions channels failed: ${logError(e)}`);
   }
 }

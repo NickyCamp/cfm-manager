@@ -10,8 +10,13 @@ import { buildAndSave } from "../worker/save";
 import { fullPull } from "../worker/pull";
 import { boundedPost } from "../worker/post";
 import { postTransactionChannels, type TxDeps, type TxLeague } from "../worker/backlog";
-import { eachLeague, longestWaitingFirst, nothingNew, onlyReconnect, recordingCrashes, RUN_BUDGET_MS } from "../worker/run";
-import { exportCall } from "../src/lib/ea/client";
+import {
+  eachLeague, leagueClock, LEAGUE_BUDGET_MS, longestWaitingFirst, nothingNew, POSTS_RESERVE_MS, recordingCrashes,
+  RUN_BUDGET_MS, runMode, signInOutcome, withinTime,
+} from "../worker/run";
+import { blaze, EaError, exportCall, refreshToken } from "../src/lib/ea/client";
+import { ourFault } from "../src/lib/ea/syncReport";
+import { countsOnly } from "../scripts/agent-api/summary";
 import { buildLeagueData } from "../src/lib/league/build";
 import { appendEvents, type LeagueHistory, type TxEvent } from "../src/lib/league/history";
 import { resolvePortraits } from "../src/lib/league/portraits";
@@ -22,11 +27,11 @@ delete process.env.DISCORD_BOT_TOKEN; // nothing here may look Discord's emojis 
 
 // ---------- fakes ----------
 
-type PullOptions = { at?: string; teams?: number; perTeam?: number; freeAgents?: number; empty?: number; released?: number[]; vanished?: number[] };
+type PullOptions = { at?: string; teams?: number; perTeam?: number; freeAgents?: number; empty?: number; released?: number[]; vanished?: number[]; shift?: number };
 
 /** A raw pull: team ids 1..teams, player ids team * 100 + n, free agents from 9000. `released` players moved to free
- *  agency; `vanished` ones are nowhere in the pull. */
-function pull({ at = "2027-01-01T00:00:00.000Z", teams = 32, perTeam = 10, freeAgents = 40, empty, released = [], vanished = [] }: PullOptions = {}) {
+ *  agency; `vanished` ones are nowhere in the pull. `shift` renumbers the team ids, as EA sometimes does. */
+function pull({ at = "2027-01-01T00:00:00.000Z", teams = 32, perTeam = 10, freeAgents = 40, empty, released = [], vanished = [], shift = 0 }: PullOptions = {}) {
   const ids = Array.from({ length: teams }, (_, i) => i + 1);
   const player = (rosterId: number, teamId: number) => ({
     rosterId, teamId, isFreeAgent: teamId === 0, firstName: "Player", lastName: `N${rosterId}`, position: "WR", yearsPro: 3,
@@ -35,13 +40,13 @@ function pull({ at = "2027-01-01T00:00:00.000Z", teams = 32, perTeam = 10, freeA
   const files: Record<string, unknown> = {
     "meta.json": { pulledAt: at, seasonInfo: { calendarYear: 2027, seasonWeekType: 1, seasonWeek: 3 }, weeks: [] },
     "league-hub.json": {},
-    "teams.json": { leagueTeamInfoList: ids.map((teamId) => ({ teamId, abbrName: `T${teamId}`, displayName: `Team ${teamId}` })) },
+    "teams.json": { leagueTeamInfoList: ids.map((n) => ({ teamId: n + shift, abbrName: `T${n}`, displayName: `Team ${n}` })) },
     "standings.json": { teamStandingInfoList: [] },
   };
   const free: unknown[] = [];
   for (const t of ids) {
-    const roster = t === empty ? [] : Array.from({ length: perTeam }, (_, n) => player(t * 100 + n, t));
-    files[`rosters/${t}.json`] = { rosterInfoList: roster.filter((p) => !released.includes(p.rosterId) && !vanished.includes(p.rosterId)) };
+    const roster = t === empty ? [] : Array.from({ length: perTeam }, (_, n) => player(t * 100 + n, t + shift));
+    files[`rosters/${t + shift}.json`] = { rosterInfoList: roster.filter((p) => !released.includes(p.rosterId) && !vanished.includes(p.rosterId)) };
     free.push(...roster.filter((p) => released.includes(p.rosterId)).map((p) => player(p.rosterId, 0)));
   }
   files["rosters/freeagents.json"] = { rosterInfoList: [...free, ...Array.from({ length: freeAgents }, (_, n) => player(9000 + n, 0))] };
@@ -116,6 +121,12 @@ test("only a confirmed missing object reads as no file, with the errors supabase
   await assert.rejects(answer(500, { statusCode: "500", message: "Internal Server Error" }), /Couldn't read tl\/data\.json\.gz \(storage status 500\)/);
   await assert.rejects(answer(400, { statusCode: "403", error: "Unauthorized", message: "Invalid Compact JWS" }), /storage status 400/);
   await assert.rejects(answer(404, { statusCode: "404", error: "Bucket not found", message: "Bucket not found" }), /storage status 404/);
+  assert.equal(await answer(400, { statusCode: "404", code: "NoSuchKey", message: "gone" }), null);
+  // a 404 that isn't storage saying so: supabase-js fills statusCode with the HTTP status then
+  const page = new StorageClient("https://storage.example.test", {}, (async () => new Response("<html>404 Not Found</html>", { status: 404 })) as typeof fetch);
+  await assert.rejects(readFile(page, "league-data", "x"), /storage status 404/);
+  await assert.rejects(answer(404, { message: "Not Found" }), /storage status 404/);
+  await assert.rejects(answer(404, { statusCode: "404", error: "not_found", message: "requested path is invalid" }), /storage status 404/);
   const down = new StorageClient("https://storage.example.test", {}, (async () => { throw new TypeError("fetch failed"); }) as typeof fetch);
   await assert.rejects(readFile(down, "league-data", "x"), /storage status none/);
   assert.equal(isMissing({ status: 503, statusCode: "404" }), false);
@@ -294,7 +305,7 @@ test("a league out of time calls EA no more", async () => {
   let calls = 0;
   const r = await withFetch(async () => { calls++; return json({}); }, () => fullPull(token, session, 1, hub, () => {}, 0));
   assert.equal(calls, 0);
-  assert.deepEqual(r.fails, ["teams: this league's 0 minutes were up"]);
+  assert.deepEqual(r.fails, ["teams: this league's time was up"]);
 });
 
 test("the pull's own waits end with the league's time", async () => {
@@ -344,35 +355,45 @@ test("a failed sync is tried again even when the league hasn't moved", () => {
 test("the worker is wired to those guards", () => {
   const worker = fs.readFileSync("worker/sync-all.ts", "utf8");
   assert.doesNotMatch(worker, /\.storage\.from\([^)]*\)\.download/);
-  assert.match(worker, /return recordingCrashes<Outcome>\(\(\) => pullLeague\(lg, log, finish\), \(\) => finish\("failed"\), log\)/);
+  assert.match(worker, /return recordingCrashes<Outcome>\(\(\) => pullLeague\(lg, log, finish, clock\), \(\) => finish\("failed"\), log\)/);
   assert.match(worker, /if \(failed\) process\.exitCode = 1/);
-  assert.match(worker, /buildLeague\(lg, files, log, [^\n]*saveRaw\)/);
+  assert.match(worker, /buildLeague\(lg, files, log, [^\n]*saveRaw, MODE === "force"\)/);
+  assert.match(worker, /const MODE: Mode = mode;/);
+  assert.match(worker, /mode = runMode\(process\.env\.MODE, ONLY\)/);
   assert.equal(worker.match(/upload\(`\$\{lg\.slug\}\/raw\.json\.gz`/g)?.length, 1);
   assert.match(worker, /const saveRaw = async \(\) => \{[\s\S]{0,200}raw\.json\.gz/);
   assert.match(worker, /last_sync_status, settings"\)/);
   assert.doesNotMatch(worker, /await postToChannel\(/);
 });
 
-test("only a sign-in someone has to reconnect stays out of the workflow's failures", () => {
-  assert.equal(onlyReconnect([]), true); // no account linked
-  assert.equal(onlyReconnect(["expired"]), true);
-  assert.equal(onlyReconnect(["removed", "noleague", "expired"]), true);
-  assert.equal(onlyReconnect(["refused"]), false);
-  assert.equal(onlyReconnect(["refresh"]), false);
-  assert.equal(onlyReconnect(["expired", "refused"]), false);
+test("a sign-in EA refused or couldn't renew leaves the run green; a failure on our side doesn't", () => {
+  assert.equal(signInOutcome([]), "no EA sign-in"); // no account linked
+  assert.equal(signInOutcome([false, false]), "no EA sign-in");
+  assert.equal(signInOutcome([false, true]), "failed");
+  // EA's answers and the way to EA aren't ours
+  assert.equal(ourFault(new EaError("Couldn't log in to the Madden servers.", "<html>", { status: 503 })), false);
+  assert.equal(ourFault(new EaError("EA sign-in didn't work.", "{}", { status: 400, errorName: "invalid_grant" })), false);
+  assert.equal(ourFault(new TypeError("fetch failed")), false);
+  assert.equal(ourFault(new TypeError("terminated")), false);
+  assert.equal(ourFault(Object.assign(new Error("x"), { name: "TimeoutError" })), false);
+  // our keys, secret or code are
+  assert.equal(ourFault(new Error("Unsupported state or unable to authenticate data")), true);
+  assert.equal(ourFault(new EaError("EA sign-in didn't work.", "{}", { status: 400, errorName: "invalid_client" })), true);
+  assert.equal(ourFault(new TypeError("Cannot read properties of undefined")), true);
 });
 
-test("a league that needs EA reconnecting doesn't fail the run", async () => {
-  assert.equal((await eachLeague([{ slug: "a" }], async () => "needs EA reconnect")).failed, false);
+test("a league that couldn't sign in doesn't fail the run", async () => {
+  assert.equal((await eachLeague([{ slug: "a" }], async () => "no EA sign-in")).failed, false);
   const worker = fs.readFileSync("worker/sync-all.ts", "utf8").replace(/\r/g, "");
   // the league's own report and status are still a failed sync
-  assert.match(worker, /connect EA again\."\);\n\s+await finish\("failed"\);\n\s+return "needs EA reconnect";/);
-  assert.match(worker, /if \(!used\) \{\n\s+await finish\("failed"\);\n\s+return onlyReconnect\(problems\.values\(\)\) \? "needs EA reconnect" : "failed";/);
-  assert.match(worker, /problems\.set\(ids\[n\], problem\);/);
+  assert.match(worker, /connect EA again\."\);\n\s+await finish\("failed"\);\n\s+return "no EA sign-in";/);
+  assert.match(worker, /if \(!used\) \{\n\s+await finish\("failed"\);\n\s+return signInOutcome\(ourFaults\.values\(\)\);/);
+  assert.match(worker, /ourFaults\.set\(ids\[n\], e instanceof ConnectFail \? e\.ours : ourFault\(e\)\);/);
+  assert.match(worker, /Couldn't read the EA connection: \$\{readError\.message\}`, true\)/);
 });
 
 test("no league is started once the run's time is up", async () => {
-  assert.ok(RUN_BUDGET_MS <= 100 * 60_000);
+  assert.equal(RUN_BUDGET_MS, 90 * 60_000);
   let clock = 0;
   const ran: string[] = [], logged: string[] = [], log = console.log;
   console.log = (s: string) => { logged.push(s); };
@@ -393,11 +414,160 @@ test("the league that has waited longest goes first", async () => {
   assert.match(fs.readFileSync("worker/sync-all.ts", "utf8"), /await eachLeague\(ordered, /);
 });
 
+// ---------- one league's 20 minutes ----------
+
+test("a league's time covers sign-in and pull, and keeps some back for posts", () => {
+  assert.equal(LEAGUE_BUDGET_MS, 20 * 60_000);
+  let now = 1000;
+  const clock = leagueClock(() => now);
+  assert.equal(clock.left(), LEAGUE_BUDGET_MS);
+  assert.equal(clock.pullLeft(), LEAGUE_BUDGET_MS - POSTS_RESERVE_MS);
+  now += 16 * 60_000;
+  assert.ok(clock.pullLeft() < 0);
+  assert.equal(clock.left(), 4 * 60_000);
+});
+
+test("a sign-in that hangs is given up on", async () => {
+  const keep = setInterval(() => {}, 1000);
+  try {
+    await assert.rejects(withinTime(20, () => new Promise(() => {})), { name: "TimeoutError" });
+    assert.equal(await withinTime(1000, async () => 7), 7);
+  } finally { clearInterval(keep); }
+  const worker = fs.readFileSync("worker/sync-all.ts", "utf8");
+  assert.match(worker, /used = await withinTime\(clock\.pullLeft\(\), \(\) => connect\(ids\[n\]\)\)/);
+  assert.match(worker, /if \(clock\.pullLeft\(\) <= 0\) \{/);
+  assert.match(worker, /retry\.length && clock\.pullLeft\(\) > LOGIN_RETRY_MS/);
+  assert.match(worker, /fullPull\(tok, s, lg\.ea_league_id, hub, log, clock\.pullLeft\(\)\)/);
+  // every channel post and every request to the site is inside the league's time
+  assert.equal(worker.match(/boundedPost\(token,/g)?.length, 1);
+  assert.match(worker, /Math\.min\(POST_TIMEOUT_MS, clock\.left\(\)\)/);
+  assert.equal(worker.match(/signal: siteWait\(clock\) \}/g)?.length, 3);
+  assert.match(worker, /timeLeft: clock\.left,/);
+  assert.match(worker, /budgetMs: Math\.max\(0, Math\.min\(STEP_BUDGET_MS, clock\.left\(\)\)\)/);
+});
+
+test("nothing is posted once the league's time is up", async () => {
+  let calls = 0;
+  const err = await withFetch(async () => { calls++; return json({}); }, () => boundedPost("t", "c", { content: "hi" }, undefined, -5));
+  assert.equal(calls, 0);
+  assert.match(err || "", /time was up/);
+});
+
+// ---------- what a failed reply or renewal does ----------
+
+test("a failed HTTP reply from the Madden servers is never data", async () => {
+  const req = { commandName: "c", componentId: 1, commandId: 1, componentName: "n", requestPayload: {} };
+  await withFetch(async () => json({ responseInfo: { value: { leagues: [] } } }, 502),
+    () => assert.rejects(blaze(token, { ...session }, req), (e: EaError) => e.status === 502 && /HTTP 502/.test(e.message)));
+});
+
+test("a token renewal that drops or hits a server error is retried; EA's own no isn't", async () => {
+  process.env.EA_CLIENT_SECRET ||= "test";
+  const old = { ...token, expiry: 0 };
+  const good = { access_token: "n", refresh_token: "r2", expires_in: 3600 };
+  const sleep = async () => {};
+  let calls = 0;
+  const renewed = await withFetch(async () => {
+    calls++;
+    if (calls === 1) throw new TypeError("fetch failed");
+    return calls === 2 ? json({}, 503) : json(good);
+  }, () => refreshToken(old, false, { sleep }));
+  assert.equal(renewed.accessToken, "n");
+  assert.equal(calls, 3);
+  calls = 0;
+  await withFetch(async () => { calls++; return json({ error: "invalid_grant" }, 400); }, () => assert.rejects(refreshToken(old, false, { sleep }), EaError));
+  assert.equal(calls, 1);
+  calls = 0;
+  await withFetch(async () => { calls++; throw new TypeError("fetch failed"); }, () => assert.rejects(refreshToken(old, false, { sleep }), /fetch failed/));
+  assert.equal(calls, 4);
+});
+
+// ---------- what reaches the public log ----------
+
+test("a save that goes wrong names the kind of error, never its words", async () => {
+  const error = console.error, seen: unknown[] = [];
+  console.error = (...a: unknown[]) => { seen.push(...a); };
+  try {
+    const f = fakeStorage();
+    const broken: WorkerStorage = { from: () => ({ download: async () => { throw new Error("SECRET from somewhere"); }, upload: async () => ({ error: null }) }) };
+    const r = await save({ ...f, storage: broken }, pull());
+    assert.equal(r.built, null);
+    assert.match(r.logs, /Couldn't build the league data:\*\* Error/);
+    assert.doesNotMatch(r.logs + seen.join(), /SECRET/);
+    // and after the save, in the past-season step
+    const g = fakeStorage();
+    const bucket = g.storage.from("league-data");
+    const flaky: WorkerStorage = { from: () => ({ download: bucket.download, upload: async (path, body, o) => { if (path.includes("seasons")) throw new Error("SECRET"); return bucket.upload(path, body, o); } }) };
+    const s = await save({ ...g, storage: flaky }, pull());
+    assert.ok(s.built);
+    assert.match(s.logs, /Past seasons update failed: Error/);
+    assert.doesNotMatch(s.logs, /SECRET/);
+  } finally { console.error = error; }
+  for (const file of ["worker/save.ts", "worker/backlog.ts"]) assert.doesNotMatch(fs.readFileSync(file, "utf8"), /as Error\)\.message/);
+});
+
+test("the agent API check prints counts, not who runs the teams", () => {
+  const out = countsOnly({ season: { year: 2027 }, teams: [{ user: "SomeUser" }, { user: "Other" }], notes: "SomeUser" });
+  assert.equal(out, "3 fields (teams: 2)");
+  assert.equal(countsOnly([{ user: "SomeUser" }]), "1 items");
+  assert.equal(countsOnly("SomeUser"), "string");
+  const smoke = fs.readFileSync("scripts/agent-api/smoke.ts", "utf8");
+  assert.doesNotMatch(smoke, /\$\{(full \?|out\b|JSON\.stringify\(out\)\}|\(e as Error\)\.(message|stack))/);
+  assert.doesNotMatch(fs.readFileSync(".github/workflows/agent-api-smoke.yml", "utf8"), /FULL/);
+});
+
+test("no workflow still waits for the artifact the sync no longer uploads", () => {
+  for (const f of fs.readdirSync(".github/workflows")) {
+    assert.doesNotMatch(fs.readFileSync(`.github/workflows/${f}`, "utf8"), /actions\/artifacts|download-artifact|upload-artifact/, f);
+  }
+});
+
+// ---------- which pulls are whole, and forcing one ----------
+
+test("more teams than last time is fine", async () => {
+  const f = await synced();
+  assert.ok((await save(f, pull({ at: LATER, teams: 33 }))).built);
+});
+
+test("a roster that was already empty may stay empty", async () => {
+  const first = await save(fakeStorage(), pull({ perTeam: 0 })); // a fantasy draft not held yet
+  assert.ok(first.built, first.logs);
+  const f = await synced({ empty: 7 });
+  const r = await save(f, pull({ at: LATER, empty: 7 }));
+  assert.ok(r.built, r.logs);
+  // a team that had players and now has none is still refused, renumbered team ids or not
+  const g = await synced();
+  const refused = await save(g, pull({ at: LATER, empty: 7, shift: 1000 }));
+  assert.equal(refused.built, null);
+  assert.match(refused.logs, /1 of 32 team rosters are empty or missing/);
+});
+
+test("a forced run saves a pull that looks incomplete, and says so", async () => {
+  const f = await synced();
+  const logs: string[] = [];
+  const built = await buildAndSave("tl", pull({ at: LATER, teams: 31 }), { storage: f.storage, log: (s) => logs.push(s), force: true });
+  assert.ok(built);
+  assert.ok(f.uploads.includes(DATA));
+  assert.match(logs.join("\n"), /Forced save:\*\* the completeness check was skipped for this run \(it would have refused: 31 teams, expected 32\)/);
+  // a failed read still stops it
+  f.failRead.add(DATA);
+  assert.equal(await buildAndSave("tl", pull({ at: LATEST }), { storage: f.storage, log: () => {}, force: true }), null);
+});
+
+test("force is for one named league", () => {
+  assert.equal(runMode("force", "tl"), "force");
+  assert.throws(() => runMode("force", ""), /needs a league/);
+  assert.equal(runMode("full", ""), "full");
+  assert.equal(runMode("rebuild", ""), "rebuild");
+  assert.equal(runMode(undefined, ""), "auto");
+  assert.match(fs.readFileSync(".github/workflows/sync-leagues.yml", "utf8"), /force = full pull, saved even if it looks incomplete/);
+});
+
 // ---------- the saved history backlog ----------
 
 const event = { id: "x:released:100", kind: "released", at: "2026-12-01T00:00:00.000Z", wk: { year: 2027, stage: 1, week: 1, title: "Week 1" }, p: 100, name: "Player N100", pos: "WR", age: 25, ovr: 70, dev: 0, from: 1, to: 0 } as TxEvent;
 
-function backlog(o: { posted?: string; historyFor?: ["cuts"]; readFails?: boolean; updateFails?: boolean; claimedElsewhere?: boolean; postError?: string } = {}) {
+function backlog(o: { posted?: string; historyFor?: ["cuts"]; readFails?: boolean; updateFails?: boolean; claimedElsewhere?: boolean; postError?: string; timeLeft?: number } = {}) {
   const f = fakeStorage();
   f.files.set(`league-data/${HIST}`, gzJson({ version: 1, trackedSince: LATER, events: [event] }));
   if (o.readFails) f.failRead.add(HIST);
@@ -409,6 +579,7 @@ function backlog(o: { posted?: string; historyFor?: ["cuts"]; readFails?: boolea
   const logs: string[] = [];
   const deps: TxDeps = {
     storage: f.storage, appUrl: "https://app.example.test",
+    timeLeft: () => o.timeLeft ?? Infinity,
     post: async (channel) => {
       const t = row.txChannels as { historyPostedAt?: string; historyFor?: string[] };
       posts.push({ channel, claimed: Boolean(t.historyPostedAt) && !t.historyFor?.length });
@@ -440,6 +611,14 @@ test("a claim another run holds, or one that can't be written, posts no history"
     await t.run();
     assert.deepEqual(t.posts, []);
   }
+});
+
+test("the saved history isn't claimed when the league's time is nearly up", async () => {
+  const t = backlog({ timeLeft: 30_000 });
+  await t.run();
+  assert.deepEqual(t.posts, []);
+  assert.equal(t.row().historyPostedAt, undefined);
+  assert.match(t.logs.join("\n"), /waits for the next sync/);
 });
 
 test("an unreadable history isn't stamped as posted", async () => {

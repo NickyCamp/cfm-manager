@@ -13,6 +13,8 @@ const GAMES = [27, 26];
 const folder = (game: number) => `madden-nfl-${game}`;
 /** The longest one sync spends looking portraits up. What's left is looked up by a later sync. */
 export const PORTRAIT_BUDGET_MS = 60_000;
+/** A timer can fire a moment before the clock reads the deadline: this close counts as past it. */
+const NEARLY = 20;
 
 /** The portrait as a card-sized cut-out (512 px square, transparent), or undefined. */
 export function eaPortraitUrl(p: Player): string | undefined {
@@ -25,7 +27,7 @@ export const isEaPortraitUrl = (u: string | undefined) => Boolean(u?.startsWith(
 
 /** False once `deadline` is past: a check the budget cut off isn't "not there", so no older game is tried then. */
 async function exists(url: string, deadline: number) {
-  for (let i = 0; i < 2 && Date.now() < deadline; i++) {
+  for (let i = 0; i < 2 && Date.now() < deadline - NEARLY; i++) {
     try {
       const r = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(Math.min(8000, Math.max(1, deadline - Date.now()))) });
       if (r.ok) return true;

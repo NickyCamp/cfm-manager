@@ -1,19 +1,47 @@
 // How a run treats its leagues: a crash is recorded as that league's failed sync, the other leagues still run,
 // and the workflow goes red.
 
-import { logError, stackFrames, type ConnectProblem } from "../src/lib/ea/syncReport";
+import { logError, stackFrames } from "../src/lib/ea/syncReport";
+import { SafeError } from "../src/lib/safeError";
 
-/** No league is started once a run has gone this long. The job stops at 120 minutes, and the last league started
- *  still needs time for its pull (20 minutes at most, pull.ts) and posts. */
-export const RUN_BUDGET_MS = 95 * 60_000;
+/** No league is started once a run has gone this long: the job stops at 120 minutes. */
+export const RUN_BUDGET_MS = 90 * 60_000;
+/** The longest one league may take: sign-in, pull and posts together. */
+export const LEAGUE_BUDGET_MS = 20 * 60_000;
+/** Of that, kept back from sign-in and the pull, so a slow pull still leaves time to post what it saved. */
+export const POSTS_RESERVE_MS = 5 * 60_000;
 
-/** A league's sync result. "needs EA reconnect" is a failed sync for the league, but nothing is wrong with the run. */
-export type Outcome = "synced" | "unchanged" | "failed" | "needs EA reconnect";
+/** One league's time, counted from now. `pullLeft`: for signing in and pulling; `left`: for everything. */
+export function leagueClock(now = Date.now, budgetMs = LEAGUE_BUDGET_MS, reserveMs = POSTS_RESERVE_MS) {
+  const end = now() + budgetMs;
+  return { pullLeft: () => end - reserveMs - now(), left: () => end - now() };
+}
+export type Clock = ReturnType<typeof leagueClock>;
 
-/** True when every account tried can only be fixed by someone connecting EA again (or there's none to try).
- *  A refused login or a sign-in that couldn't be renewed may be our fault or EA's, so those are real errors. */
-export const onlyReconnect = (problems: Iterable<ConnectProblem>): boolean =>
-  [...problems].every((p) => p === "expired" || p === "removed" || p === "noleague");
+/** `work`, or a TimeoutError once `ms` has passed. The work itself isn't stopped, only waited for no longer. */
+export async function withinTime<T>(ms: number, work: () => Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error("Out of time."), { name: "TimeoutError" })), Math.max(0, ms));
+  });
+  try { return await Promise.race([work(), late]); } finally { clearTimeout(timer); }
+}
+
+/** auto: only leagues that moved; full: always pull; rebuild: from the saved pull, no EA; force: a full pull that's
+ *  saved even if it looks incomplete. Force is for one league at a time: it throws without one. */
+export type Mode = "auto" | "full" | "rebuild" | "force";
+export function runMode(mode: string | undefined, league: string): Mode {
+  if (mode === "force" && !league) throw new SafeError("MODE=force needs a league: give its web address (slug).");
+  return mode === "full" || mode === "rebuild" || mode === "force" ? mode : "auto";
+}
+
+/** A league's sync result. "no EA sign-in" is a failed sync for the league, but nothing is wrong with the run. */
+export type Outcome = "synced" | "unchanged" | "failed" | "no EA sign-in";
+
+/** What it means for the run that no account could sign in; `ours` says, per account tried, whether it failed on our
+ *  side (syncReport.ourFault). EA turning a sign-in down or failing to renew it isn't ours (its login fails now and
+ *  then, and an expired one waits for its owner), so the run stays green. */
+export const signInOutcome = (ours: Iterable<boolean>): Outcome => ([...ours].some(Boolean) ? "failed" : "no EA sign-in");
 
 /** Least recently attempted first (never attempted before all), so a league a run had no time for goes first next
  *  time. `lastRun` gives when its newest sync started; one that can't be read keeps its place at the front. */

@@ -13,7 +13,7 @@ on:
         description: "League web address (slug). Empty = all leagues."
         default: ""
       mode:
-        description: "auto = only leagues that changed; full = always pull; rebuild = rebuild pages from the last pull, no EA"
+        description: "auto = only leagues that changed; full = always pull; rebuild = rebuild pages from the last pull, no EA; force = full pull, saved even if it looks incomplete (needs the league above; only after checking in Madden that the league really has lost those teams or players)"
         default: "auto"
       connections:
         description: "EA connection ids (comma-separated) to try before the league's own: the member who asked for this sync"

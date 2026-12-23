@@ -4,7 +4,7 @@
 import { gunzipSync } from "node:zlib";
 import { SafeError } from "../src/lib/safeError";
 
-type StorageError = { message?: string; status?: number; statusCode?: string };
+type StorageError = { message?: string; status?: number; statusCode?: string; code?: string };
 /** The part of db.storage the worker uses, so tests can hand in their own. */
 export type WorkerStorage = {
   from(bucket: string): {
@@ -13,13 +13,13 @@ export type WorkerStorage = {
   };
 };
 
-/** Storage's answer for an object that isn't there: HTTP 400 or 404 with its "not found" body
- *  ({ statusCode: "404", error: "not_found", message: "Object not found" }, or the code NoSuchKey).
+/** Storage's answer for an object that isn't there: HTTP 400 or 404 whose body says so itself
+ *  ({ statusCode: "404", error: "not_found", message: "Object not found", code: "NoSuchKey" }). The status alone
+ *  proves nothing: supabase-js fills statusCode with it when the body isn't storage's (a proxy's 404 page).
  *  Anything else (a refused key, a server error, no answer, a missing bucket) isn't "no file". */
 export function isMissing(error: StorageError): boolean {
   if (error.status !== 400 && error.status !== 404) return false;
-  if (/bucket/i.test(error.message || "")) return false;
-  return error.statusCode === "404" || error.statusCode === "NoSuchKey" || error.statusCode === "not_found" || /object not found/i.test(error.message || "");
+  return error.code === "NoSuchKey" || error.statusCode === "NoSuchKey" || /object not found/i.test(error.message || "");
 }
 
 /** The file's bytes, or null only when storage confirms there is no such file. Throws otherwise. */
