@@ -1297,10 +1297,16 @@ export async function verifyKickoff(a: { leagueId: string; season: number; d: Le
     league_id: a.leagueId, season: a.season, game_id: a.gameId, close_at: a.kickoff.toISOString(), set_by_kind: "verified", set_by_id: a.by.id, set_by_name: a.by.name.slice(0, 64),
   });
   if (ce) return { ok: false as const, error: ce.message };
-  const late = await allRows<{ id: number; user_id: string; market_key: string; outcome_id: string; side: string; kind: string; qty: number; amount: number; created_at: string }>((f, t) =>
-    admin.from("market_trades").select("id, user_id, market_key, outcome_id, side, kind, qty, amount, created_at")
-      .eq("league_id", a.leagueId).eq("season", key).eq("kind", "buy").gte("created_at", a.kickoff.toISOString())
-      .or(`market_key.eq.game-${a.gameId},market_key.like.props-${a.gameId}-*`).order("id").range(f, t));
+  let late: { id: number; user_id: string; market_key: string; outcome_id: string; side: string; kind: string; qty: number; amount: number; created_at: string }[];
+  try {
+    late = await allRows<(typeof late)[number]>((f, t) =>
+      admin.from("market_trades").select("id, user_id, market_key, outcome_id, side, kind, qty, amount, created_at")
+        .eq("league_id", a.leagueId).eq("season", key).eq("kind", "buy").gte("created_at", a.kickoff.toISOString())
+        .or(`market_key.eq.game-${a.gameId},market_key.like.props-${a.gameId}-*`).order("id").range(f, t));
+  } catch (e) {
+    console.error("verified kickoff: late bets unreadable", a.gameId, (e as Error).message);
+    return { ok: false as const, recorded: true, error: "The kickoff was recorded, but the bets placed after it couldn't be read, so none were voided. Run this again." };
+  }
   const voided: typeof late = [];
   const cut = economy.cut;
   let stopped = "";

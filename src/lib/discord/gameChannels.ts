@@ -228,15 +228,15 @@ async function syncGameChannelsNow(slug: string, pick?: { year?: number; week?: 
     }
     const channel = gc;
     const posted = () => saveState(lg.id, all);
-    // a new channel, or one whose run stopped before its opening message went up (not once the game is over: there's
-    // nothing left to schedule, so no ping)
+    // a new channel, or one whose run stopped before its opening message went up (a recorded one only until the game is over)
     if (!channel.messageId && !channel.finalPostedAt && (isNewChannel || !g.final)) {
       // The opening message tags both teams' server roles (@Eagles @Saints; Nick, 2026-11-14), falling
       // back to the manager's linked Discord account for a team with no role. Only this once; edits don't ping.
-      const tag = [a, h].map((t) => roles.get(t.id) ? { role: roles.get(t.id)! } : ids.get(t.abbr.toLowerCase()) ? { user: ids.get(t.abbr.toLowerCase())! } : null);
+      // A game that's already over has nothing left to schedule: names only, no ping.
+      const tag = [a, h].map((t) => g.final ? null : roles.get(t.id) ? { role: roles.get(t.id)! } : ids.get(t.abbr.toLowerCase()) ? { user: ids.get(t.abbr.toLowerCase())! } : null);
       const text = tag.map((x, k) => x?.role ? `<@&${x.role}>` : x?.user ? `<@${x.user}>` : `**${[a, h][k].name}**`);
       const opening = (e: Embed) => ({
-        content: `${text[0]} @ ${text[1]}: your ${title} game. Schedule it here.`,
+        content: `${text[0]} @ ${text[1]}: your ${title} game.${g.final ? "" : " Schedule it here."}`,
         embeds: [e], allowed_mentions: { roles: tag.flatMap((x) => (x?.role ? [x.role] : [])), users: tag.flatMap((x) => (x?.user ? [x.user] : [])) },
       });
       const m = await dcWithFiles("POST", `/channels/${channel.channelId}/messages`, opening(embed), pic.files, () => opening(linkEmbed()));

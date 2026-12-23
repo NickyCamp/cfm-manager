@@ -680,12 +680,12 @@ function recountNote(d: LeagueData, g: Game): string {
   return `recounted ${abbr(g.away)} @ ${abbr(g.home)}`;
 }
 
-/** How many later runs try a wrap-up again before it's dropped. */
+/** How many later syncs try a wrap-up again before it's dropped. */
 const WRAP_RETRIES = 5;
 const wrapUpBody = (title: string, text: string) => ({ embeds: [{ title, color: BRAND, description: text }] });
 
 /** The work for one run: new played games, wrap-ups for finished weeks, the totals. */
-async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, redraw = false): Promise<string> {
+async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, redraw = false, sync = false): Promise<string> {
   const notes: string[] = [];
   noteOwners(st, d);
   // for the early advance bonus only: never in the way of the tracker
@@ -740,9 +740,15 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   // wrap-up posts Discord didn't take earlier, oldest first
   const unsent: NonNullable<ActivityState["unsent"]> = [];
   for (const u of st.unsent || []) {
-    if (await say(st.channelId, wrapUpBody(u.title, u.text), `the ${u.week} wrap-up`)) continue;
-    if (u.tries + 1 < WRAP_RETRIES) unsent.push({ ...u, tries: u.tries + 1 });
-    else notes.push(`${u.week} wrap-up couldn't be posted after ${WRAP_RETRIES} retries, so it was dropped (its games still count)`);
+    // the text is as first written: a /set or an admin edit since then isn't in it
+    if (await say(st.channelId, wrapUpBody(u.title, `${u.text}\n\nResults may have changed since; see the totals.`), `the ${u.week} wrap-up`)) continue;
+    // only syncs use up the retries: a few site edits in a row mustn't drop it
+    const tries = u.tries + (sync ? 1 : 0);
+    if (tries < WRAP_RETRIES) unsent.push({ ...u, tries });
+    else {
+      console.error(`activity: the ${u.week} wrap-up was dropped after ${WRAP_RETRIES} retries`, lg.slug);
+      notes.push(`${u.week} wrap-up couldn't be posted after ${WRAP_RETRIES} retries, so it was dropped (its games still count)`);
+    }
   }
 
   let wrappedNow = 0;
@@ -873,7 +879,7 @@ export async function syncActivity(slug: string, o: { endsAt?: number } = {}): P
     const back = await applyBackfill(fresh, st, d);
     const d2 = back ? (forgetLeagueData(slug), await getLeagueData(slug)) || d : d;
     // a league's sheet just loaded (or changed): redraw the all-seasons chart now, not at the next advance
-    return runActivity(fresh, st, d2, back || st.seed?.version !== seedWas);
+    return runActivity(fresh, st, d2, back || st.seed?.version !== seedWas, true);
   }).catch((e) => `Activity failed: ${(e as Error).message}`);
   const { problem } = await payoutPostStep(slug, o);
   const news = await bonusNewsStep(slug, o);

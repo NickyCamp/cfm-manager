@@ -17,7 +17,8 @@ export async function adminRoleIds(guildId: string): Promise<string[] | null> {
   // dc throws when Discord doesn't answer: an earlier answer still counts then
   const r = await dc("GET", `/guilds/${guildId}/roles`).catch((e: Error) => ({ ok: false, status: e.name, data: null }));
   if (!r.ok || !Array.isArray(r.data)) {
-    if (hit) return hit.ids;
+    const known = cache.get(guildId); // another lookup may have answered while this one was waiting
+    if (known) return known.ids;
     unreadable.add(guildId);
     throw new Error(`Discord couldn't list the server's roles (${r.status})`);
   }

@@ -10,7 +10,7 @@ import { forgetLeagueData, getLeagueData } from "../src/lib/league/load";
 import { sources } from "../src/lib/discord/pictures";
 import { postTradeProposal, tradeVote, type TradeChannels, type TradeProposal } from "../src/lib/discord/tradeChannels";
 import { removeForce, setForce } from "../src/lib/discord/forceResult";
-import { _test, activityAdminRun, activityAfterForce, syncActivity, unwrappedWeeks, type ActivityState } from "../src/lib/discord/activity";
+import { _test, activityAdminRun, activityAfterForce, activityChannelsCmd, syncActivity, unwrappedWeeks, type ActivityState } from "../src/lib/discord/activity";
 import { gameChannelFinals } from "../src/lib/discord/gameFinals";
 import { removeGameChannels, syncGameChannels, type GameChannels } from "../src/lib/discord/gameChannels";
 import { isLeagueAdmin, notAdmin, NOT_ADMIN, ROLES_UNREADABLE } from "../src/lib/discord/admin";
@@ -209,6 +209,7 @@ test("activity: a refused (or unanswered) wrap-up still counts the week, and onl
     const before = wrapPosts(x);
     await syncActivity(x.slug);
     assert.equal(wrapPosts(x), before + 1, how);
+    assert.match(JSON.stringify(x.discord.sent("POST", /messages$/).filter((c) => wrapUp(c.body)).at(-1)!.body), /Results may have changed since; see the totals/);
     assert.equal(x.st().unsent, undefined, how);
     assert.deepEqual(x.st().wrapped, ["1:0"], how);
     await syncActivity(x.slug);
@@ -216,7 +217,8 @@ test("activity: a refused (or unanswered) wrap-up still counts the week, and onl
   }
 });
 
-test("activity: a wrap-up that's always refused keeps its misses into the season's totals, and is dropped after 5 retries", async () => {
+test("activity: a wrap-up that's always refused keeps its misses into the season's totals, and is dropped after 5 retries", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
   const x = tracked();
   x.discord.on = (m, _p, body) => (m === "POST" && wrapUp(body) ? json({}, 403) : undefined);
   const said: string[] = [];
@@ -224,11 +226,22 @@ test("activity: a wrap-up that's always refused keeps its misses into the season
   assert.equal(wrapPosts(x), 6, "the first try and 5 retries");
   assert.equal(said.findIndex((s) => /was dropped/.test(s)), 5);
   assert.equal(x.st().unsent, undefined);
+  assert.equal(logged.mock.calls.filter((c) => /was dropped/.test(String(c.arguments[0]))).length, 1);
   writeData(x.slug, { ...x.data, season: { ...x.data.season, year: 2028, week: 0 } });
   forgetLeagueData(x.slug);
   await syncActivity(x.slug);
   assert.equal(x.st().season, 2028);
   assert.ok(Object.values(x.st().history!["2027"]).some(([, missed]) => missed === 1), "the miss is in the season's totals");
+});
+
+test("activity: site edits and /activitychannels retry a wrap-up without using up its retries", async () => {
+  const x = tracked();
+  x.discord.on = (m, _p, body) => (m === "POST" && wrapUp(body) ? json({}, 403) : undefined);
+  await syncActivity(x.slug);
+  for (let k = 0; k < 6; k++) assert.equal((await activityAdminRun(x.slug, "an admin", () => "Changed something.")).ok, true);
+  await activityChannelsCmd(x.slug, false);
+  assert.equal(wrapPosts(x), 8, "each run still tries the post");
+  assert.equal(x.st().unsent?.[0].tries, 0);
 });
 
 test("/set: a post that times out doesn't lose the recount of a wrapped week", async () => {
@@ -365,6 +378,20 @@ test("gamechannels: a recorded channel whose game is over gets the box score, no
   assert.ok(Object.values((w.settings().gameChannels as GameChannels).weeks["2027:1:1"].games).every((g) => g.finalPostedAt));
 });
 
+test("gamechannels: a new channel for a game that's already over opens without a ping or 'Schedule it here'", async () => {
+  const data = smallLeague();
+  data.games = data.games.map((g) => (g.week === 1 ? { ...g, final: true, as: 10, hs: 13 } : g));
+  const w = discordWorld({ data });
+  w.discord.roles.push({ id: "role-pit", name: "Steelers", permissions: "0" });
+  await syncGameChannels(w.slug);
+  const posts = w.discord.sent("POST", /messages$/);
+  const openings = posts.filter((c) => String(c.body.content).includes(" game."));
+  assert.equal(openings.length, 2);
+  assert.doesNotMatch(JSON.stringify(posts.map((c) => c.body)), /Schedule it here|<@/);
+  assert.ok(openings.every((c) => JSON.stringify(c.body.allowed_mentions) === JSON.stringify({ roles: [], users: [] })));
+  assert.equal(posts.length, 4, "the box scores follow");
+});
+
 test("gamechannels: an opening post that can't be recorded is taken back down, and the run stops", async () => {
   const w = discordWorld();
   w.failSave((next) => Object.values((next.gameChannels as GameChannels | undefined)?.weeks["2027:1:1"]?.games ?? {}).some((g) => g.messageId));
@@ -422,6 +449,22 @@ test("admin check: a timeout uses the last role list; with none it says the role
   t.mock.method(Date, "now", () => real() + 10 * 60_000); // past the cache's 5 minutes
   w.discord.on = down;
   assert.equal(await isLeagueAdmin(who), true);
+});
+
+test("admin check: a lookup that fails after another answered doesn't say the roles couldn't be checked", async () => {
+  const w = discordWorld();
+  const who = { guild_id: w.guild, member: { roles: ["role-admin"], permissions: "0" } };
+  const discord = globalThis.fetch;
+  let fail!: () => void, calls = 0;
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
+    if (!String(input).endsWith("/roles") || ++calls > 1) return discord(input, init);
+    return new Promise<Response>((_ok, no) => { fail = () => no(new DOMException("The operation timed out.", "TimeoutError")); });
+  }) as typeof fetch;
+  const slow = isLeagueAdmin(who);
+  assert.equal(await isLeagueAdmin(who), true);
+  fail();
+  assert.equal(await slow, true);
+  assert.equal(notAdmin(who), NOT_ADMIN);
 });
 
 test("the league lock outlasts the interactions route", async () => {
@@ -490,6 +533,19 @@ test("verifykickoff: a failed count isn't 'no bets'", async () => {
   assert.equal(r.ok, false);
   assert.match(r.ok ? "" : r.error, /couldn't be counted/);
   assert.equal(!r.ok && r.recorded, true);
+});
+
+test("verifykickoff: late bets that can't be read after the kickoff is recorded are a warning, not a throw", async () => {
+  const w = discordWorld();
+  const d = (await getLeagueData(w.slug))!;
+  const book = marketBook(d);
+  w.db.hooks.fail = (op) => {
+    // only once the kickoff is on file: the reads before it (settling) still work
+    return op.table === "market_trades" && op.kind === "select" && w.db.tables.market_game_close?.length ? { message: "read failed" } : null;
+  };
+  const r = await verifyKickoff({ leagueId: w.id, season: 2027, d, book, gameId: 1, kickoff: new Date(Date.now() - DAY), tickets: false, by: { kind: "site", id: "a", name: "admin" } });
+  assert.equal(!r.ok && r.recorded, true);
+  assert.match(r.ok ? "" : r.error, /couldn't be read, so none were voided/);
 });
 
 test("/verifykickoff: a kickoff recorded with a warning still refreshes the game's post", async (t) => {
