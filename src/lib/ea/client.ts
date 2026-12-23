@@ -43,6 +43,9 @@ const blazeFetch = (url: string, init: FetchInit) => fetch(url, init as RequestI
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// a sign-in request EA never answers would hold a page (or a sync) open to the platform's limit
+const signInLimit = () => AbortSignal.timeout(15_000);
+
 async function eaForm(body: string) {
   const res = await fetch("https://accounts.ea.com/connect/token", {
     method: "POST",
@@ -52,6 +55,7 @@ async function eaForm(body: string) {
       "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
     },
     body,
+    signal: signInLimit(),
   });
   const text = await res.text();
   let json: { access_token?: string; refresh_token?: string; expires_in?: number; error?: unknown } | null;
@@ -112,10 +116,10 @@ export async function signInWithCode(pasted: string): Promise<{ persona: EaPerso
   const at = first.access_token;
 
   const info = await (await fetch(`https://accounts.ea.com/connect/tokeninfo?access_token=${at}`, {
-    headers: { "User-Agent": UA, "X-Include-Deviceid": "true" },
+    headers: { "User-Agent": UA, "X-Include-Deviceid": "true" }, signal: signInLimit(),
   })).json();
   const ents = await (await fetch(`https://gateway.ea.com/proxy/identity/pids/${info.pid_id}/entitlements/?status=ACTIVE`, {
-    headers: { "User-Agent": UA, "X-Expand-Results": "true", Authorization: `Bearer ${at}` },
+    headers: { "User-Agent": UA, "X-Expand-Results": "true", Authorization: `Bearer ${at}` }, signal: signInLimit(),
   })).json();
   type Ent = { entitlementTag: string; groupName: string; pidUri: string };
   const valid: Ent[] = (ents?.entitlements?.entitlement || []).filter(
@@ -130,7 +134,7 @@ export async function signInWithCode(pasted: string): Promise<{ persona: EaPerso
   for (const e of valid) {
     const r = await (await fetch(
       `https://gateway.ea.com/proxy/identity${e.pidUri}/personas?status=ACTIVE&access_token=${at}`,
-      { headers: { "User-Agent": UA, "X-Expand-Results": "true" } },
+      { headers: { "User-Agent": UA, "X-Expand-Results": "true" }, signal: signInLimit() },
     )).json();
     for (const p of r?.personas?.persona || []) {
       if (p.namespaceName === CONSOLES[e.groupName].ns) personas.push({ ...p, ent: e.groupName });
@@ -147,6 +151,7 @@ export async function signInWithCode(pasted: string): Promise<{ persona: EaPerso
       `&persona_id=${p.personaId}&persona_namespace=${p.namespaceName}`,
       {
         redirect: "manual",
+        signal: signInLimit(),
         headers: {
           "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/103.0 Mobile Safari/537.36",
           "X-Requested-With": "com.ea.gp.madden19companionapp",

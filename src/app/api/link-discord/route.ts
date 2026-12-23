@@ -11,6 +11,11 @@ export async function POST(req: Request) {
   if (!tok) return NextResponse.redirect(back, 303);
   const user = await currentUser().catch(() => null);
   if (!user) return NextResponse.redirect(back, 303);
-  await linkDiscord(user.id, tok.discordId, tok.name);
+  try { await linkDiscord(user.id, tok.discordId, tok.name); }
+  catch (e) {
+    console.error("link discord", user.id, (e as Error).message);
+    back.searchParams.set("error", "1");
+    return NextResponse.redirect(back, 303);
+  }
   return NextResponse.redirect(new URL("/link-discord?done=1", req.url), 303);
 }

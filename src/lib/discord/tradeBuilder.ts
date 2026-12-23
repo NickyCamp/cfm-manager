@@ -12,7 +12,7 @@ import { loadPickLedger, ownedPicks } from "@/lib/league/pickLedgerLoad";
 import { DEV, pickSpotText, ROUND, scoreTrade, type Pick } from "@/lib/league/tradeMath";
 import { money } from "@/lib/league/format";
 import { teamsOfUser } from "@/lib/marketStore";
-import { userForDiscord } from "@/lib/tickets";
+import { LINK_UNREAD, userForDiscord } from "@/lib/tickets";
 import { BRAND, hexColor, type Embed, type Message } from "./api";
 import { leagueForGuild, type LinkedLeague } from "./links";
 import { isLeagueAdmin, notAdmin } from "./admin";
@@ -303,7 +303,8 @@ async function canSubmit(i: ComponentInteraction, lg: LinkedLeague, td: TradeDat
     const mine = new Set(i.member?.roles || []);
     if (ids.some((id) => roles.get(id) && mine.has(roles.get(id)!))) return null;
   }
-  const user = i.member?.user.id ? await userForDiscord(i.member.user.id).catch(() => null) : null;
+  const user = i.member?.user.id ? await userForDiscord(i.member.user.id).catch((e: Error) => { console.error("trade submit: linked account", e.message); return undefined; }) : null;
+  if (user === undefined) return LINK_UNREAD;
   if (user) {
     const runs = (await teamsOfUser(lg.id, user).catch(() => [] as string[])).map((x) => x.toLowerCase());
     if (runs.includes(s.a.toLowerCase()) || runs.includes(s.b.toLowerCase())) return null;

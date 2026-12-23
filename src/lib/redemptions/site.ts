@@ -140,7 +140,8 @@ export function whoMayRedeemInDiscord(
   return whoMayRedeem(slug, {
     leagueId: deps.leagueId,
     isMember: deps.isMember,
-    userId: async () => (discordId ? deps.userFor(discordId).catch(() => null) : null),
+    // throws when the link can't be checked (/redeem then says something went wrong, not "run /connect")
+    userId: async () => (discordId ? deps.userFor(discordId) : null),
     discordId: async () => discordId,
   });
 }

@@ -32,6 +32,7 @@ export default async function LinkDiscord({ searchParams }: Props) {
             <p>Link Discord account <strong>{tok.name}</strong> to your CFM Manager account <strong>{user.email}</strong>?</p>
             <p className="muted small">Market bets in league Tickets will be taken from, and paid into, this Discord account&apos;s UnbelievaBoat balance. Only confirm if this Discord account is yours.</p>
             {current && current.id !== tok.discordId && <p className="small">This replaces the Discord account linked now ({current.name || current.id}).</p>}
+            {sp.error && <p className="notice error" role="alert">Couldn&apos;t link it just now. Try again in a minute.</p>}
             <form method="post" action="/api/link-discord">
               <input type="hidden" name="t" value={t} />
               <button className="btn btn-primary" type="submit">Yes, link it</button>

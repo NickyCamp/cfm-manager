@@ -1142,10 +1142,17 @@ export function closesInForce(rows: CloseRow[]) {
   return out;
 }
 /** The close time in force for each game (latest row wins; removed kickoffs have none). For showing: none at all
- *  when they can't be read. A bet asks closeTimeOf. */
+ *  when they can't be read. A bet asks closeTimeOf, a kickoff setter closeTimesStrict. */
 export async function closeTimes(leagueId: string, season: number) {
   return closesInForce(await closeLog(leagueId, season).catch((e: Error) => { console.error("close times", leagueId, e.message); return []; }));
 }
+/** closeTimes, but throwing when they can't be read: whoever sets or shows kickoffs to be changed must not take
+ *  "unread" for "not set" (a passed kickoff could be set again and betting reopened). */
+export async function closeTimesStrict(leagueId: string, season: number, db: Db = supabaseAdmin()) {
+  return closesInForce(await closeLog(leagueId, season, undefined, db));
+}
+/** What a kickoff setter or a bet button says when the kickoff can't be read. */
+export const KICKOFF_UNREAD = "Couldn't check the kickoff time. Try again.";
 /** One game's close time in force. Throws when it can't be read, which is not the same as having none. */
 export async function closeTimeOf(leagueId: string, season: number, gameId: number, db: Db = supabaseAdmin()) {
   return closesInForce(await closeLog(leagueId, season, gameId, db)).get(gameId);

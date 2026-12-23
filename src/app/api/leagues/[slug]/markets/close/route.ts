@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getLeagueData } from "@/lib/league/load";
-import { clearCloseTime, closeTimes, fmtET, isCommissioner, kickoffPermission, kickoffRemoveProblem, marketsShared, memberNames, setCloseTime, teamsOfUser, viewer } from "@/lib/marketStore";
+import { clearCloseTime, closeTimeOf, fmtET, isCommissioner, kickoffPermission, kickoffRemoveProblem, KICKOFF_UNREAD, marketsShared, memberNames, setCloseTime, teamsOfUser, viewer } from "@/lib/marketStore";
 import { kickoffProblem } from "@/lib/kickoff";
 import { refreshGame } from "@/lib/discord/marketChannels";
 import { refreshGameChannelMessage } from "@/lib/discord/gameChannels";
@@ -23,7 +23,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
   const check = kickoffProblem(d, g);
   if (check) return NextResponse.json({ error: check }, { status: 409 });
   const teams = new Map(d.teams.map((t) => [t.id, t.abbr]));
-  const [admin, userTeam, current] = await Promise.all([isCommissioner(v.leagueId, v.userId), teamsOfUser(v.leagueId, v.userId).catch(() => [] as string[]), closeTimes(v.leagueId, d.season.year).then((m) => m.get(g!.id))]);
+  // the kickoff in force decides who may change it, so an unread one refuses (it isn't the same as none)
+  let current: Awaited<ReturnType<typeof closeTimeOf>>;
+  try { current = await closeTimeOf(v.leagueId, d.season.year, g!.id); }
+  catch (e) { console.error("kickoff read", v.leagueId, (e as Error).message); return NextResponse.json({ error: KICKOFF_UNREAD }, { status: 503 }); }
+  const [admin, userTeam] = await Promise.all([isCommissioner(v.leagueId, v.userId), teamsOfUser(v.leagueId, v.userId).catch(() => [] as string[])]);
   const denied = kickoffPermission({ admin, userTeam, homeAbbr: teams.get(g!.home) || "", awayAbbr: teams.get(g!.away) || "", current });
   if (denied) return NextResponse.json({ error: denied }, { status: 403 });
   const name = (await memberNames([v.userId])).get(v.userId) || "Member";
