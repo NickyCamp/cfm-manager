@@ -31,6 +31,15 @@ export function refreshRejected(e: unknown): boolean {
   return !OUR_MISTAKES.includes(e.errorName ?? "") && (/^\s*\{/.test(detail) || /\binvalid_grant\b/.test(detail));
 }
 
+/** Whether a sign-in failed on our side (our keys or secret, our database, a bug) rather than at EA or on the way
+ *  to it. The workflow goes red for these only. */
+export function ourFault(e: unknown): boolean {
+  if (e instanceof EaError) return OUR_MISTAKES.includes(e.errorName ?? "");
+  const err = e as { name?: unknown; message?: unknown } | null | undefined;
+  // undici's two network errors, and our own time limits
+  return !(err?.name === "TimeoutError" || err?.name === "AbortError" || err?.message === "fetch failed" || err?.message === "terminated");
+}
+
 /** Error names that say EA's servers are in trouble, whatever account asks. */
 const EA_TROUBLE = /SYSTEM|TIMEOUT|UNAVAILABLE|OVERLOAD|DATABASE|^ERR_DB|SERVER|INTERNAL|CONNECT/;
 

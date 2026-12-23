@@ -1,8 +1,11 @@
-// Runs every agent-API tool on a league's newest saved sync files and prints what an agent would get.
-//   npx tsx scripts/agent-api/smoke.ts <slug> <dir with unzipped league-data artifacts>
+// Runs every agent-API tool on a league's newest saved sync files and prints how much each answered. Never the
+// answers themselves: they name the people who run teams, and the Actions log is public.
+//   npx tsx scripts/agent-api/smoke.ts <slug> <dir of folders holding <slug>.json.gz and <slug>.history.json.gz>
 import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
+import { countsOnly } from "./summary";
+import { stackFrames } from "../../src/lib/ea/syncReport";
 
 const [slug, dir] = process.argv.slice(2);
 const newest = (file: string, key: (x: { pulledAt?: string; events?: { at: string | null }[] }) => string) => {
@@ -19,7 +22,7 @@ const newest = (file: string, key: (x: { pulledAt?: string; events?: { at: strin
 const local = "/tmp/agent-local";
 fs.mkdirSync(local, { recursive: true });
 const data = newest(`${slug}.json.gz`, (x) => x.pulledAt || "");
-if (!data) throw new Error("no data file in the artifacts");
+if (!data) throw new Error("no data file in that folder");
 fs.writeFileSync(`${local}/${slug}.json`, data);
 const hist = newest(`${slug}.history.json.gz`, (x) => String(x.events?.length ?? 0).padStart(8, "0"));
 if (hist) fs.writeFileSync(`${local}/${slug}.history.json`, hist);
@@ -56,13 +59,13 @@ const cases: [string, Record<string, unknown>][] = [
   for (const [name, args] of cases) {
     const t0 = Date.now();
     try {
-      const out = JSON.stringify(await runTool(slug, name, args));
-      const full = process.env.FULL === name;
-      console.log(`\n### ${name} ${JSON.stringify(args)}: ${out.length} chars, ${Date.now() - t0} ms\n${full ? out : out.slice(0, 1800)}${!full && out.length > 1800 ? " …" : ""}`);
+      const out = await runTool(slug, name, args);
+      console.log(`\n### ${name} ${JSON.stringify(args)}: ${JSON.stringify(out).length} chars, ${countsOnly(out)}, ${Date.now() - t0} ms`);
     } catch (e) {
       const expected = e instanceof ToolError;
       if (!expected) fails++;
-      console.log(`\n### ${name} ${JSON.stringify(args)}: ${expected ? "tool error (expected for bad input)" : "CRASH"}: ${(e as Error).stack || e}`);
+      // where it crashed, not the message: it can quote the data
+      console.log(`\n### ${name} ${JSON.stringify(args)}: ${expected ? "tool error (expected for bad input)" : `CRASH: ${(e as Error).name}\n${stackFrames(e)}`}`);
     }
   }
   if (fails) { console.log(`\n${fails} crash(es)`); process.exit(1); }
