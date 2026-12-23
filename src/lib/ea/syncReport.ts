@@ -26,8 +26,9 @@ export function refreshRejected(e: unknown): boolean {
   if (e.errorName === "invalid_grant") return true;
   const status = e.status ?? 0;
   if (status < 400 || status >= 500 || status === 408 || status === 429) return false;
-  // a web page is something in front of EA turning the request away
-  return !OUR_MISTAKES.includes(e.errorName ?? "") && !/^\s*</.test(e.detail ?? "");
+  // Only an answer from the sign-in server itself: an empty, plain-text or web-page refusal is something in front of it.
+  const detail = e.detail ?? "";
+  return !OUR_MISTAKES.includes(e.errorName ?? "") && (/^\s*\{/.test(detail) || /\binvalid_grant\b/.test(detail));
 }
 
 /** Error names that say EA's servers are in trouble, whatever account asks. */
@@ -79,7 +80,9 @@ const PLAIN_MESSAGES = ["fetch failed", "Unsupported state or unable to authenti
  */
 export function logError(e: unknown): string {
   if (e instanceof EaError) {
-    const reason = eaReason(e.detail);
+    // the sign-in server names its error in "error", which eaReason doesn't read: the code word only (lower case, no spaces)
+    const signIn = /^[a-z_]{1,40}$/.test(e.errorName ?? "") ? e.errorName : "";
+    const reason = signIn || eaReason(e.detail);
     return reason ? `${e.message} (EA returned ${reason}.)` : e.message;
   }
   if (e instanceof SafeError) return e.message.slice(0, 200);

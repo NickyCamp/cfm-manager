@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { blaze, EaError, refreshToken, type BlazeSession, type EaToken } from "../src/lib/ea/client";
+import { blaze, EaError, eaServerLog, refreshToken, type BlazeSession, type EaToken } from "../src/lib/ea/client";
 import { connectFailLine, EA_FAILED, EA_NO_LEAGUE, EA_REFRESH_FAILED, leagueProblem, logError, refreshRejected } from "../src/lib/ea/syncReport";
 import { SafeError } from "../src/lib/safeError";
 
@@ -39,6 +39,31 @@ test("our config, a busy or broken EA and the network don't", async () => {
   assert.equal(refreshRejected(new Error("Unsupported state or unable to authenticate data")), false);
   assert.equal(line("refresh"), `- **${EA_REFRESH_FAILED}**`);
   assert.doesNotMatch(line("refresh"), /needs reconnecting|Connect EA/);
+});
+
+test("a refusal that isn't the sign-in server's own answer doesn't expire the sign-in", async () => {
+  for (const [status, body] of [[403, "Access Denied"], [401, ""], [400, "Bad Request"]] as const) {
+    assert.equal(refreshRejected(await refresh(status, body)), false, `${status} ${body}`);
+  }
+  assert.equal(refreshRejected(await refresh(400, "error=invalid_grant")), true);
+});
+
+test("the public log says which sign-in error EA named, without its reply", async () => {
+  for (const code of ["invalid_grant", "invalid_request"]) {
+    const e = await refresh(400, JSON.stringify({ error: code, error_description: "TestAccount fake-refresh" }));
+    assert.equal(logError(e), `EA sign-in didn't work (HTTP 400). The code may have expired or already been used. (EA returned ${code}.)`);
+  }
+  // anything but a code word stays out
+  const odd = await refresh(400, '{"error":"TestAccount was refused"}');
+  assert.doesNotMatch(logError(odd), /TestAccount/);
+});
+
+test("the site's own log gets our message and the status with EA's reply", async () => {
+  const e = await openLeague(503, "<html>down</html>");
+  assert.deepEqual(eaServerLog(e), ["The Madden servers sent an unreadable reply (HTTP 503).", "HTTP 503", "<html>down</html>"]);
+  const other = new TypeError("fetch failed");
+  assert.deepEqual(eaServerLog(other), [other]);
+  assert.match(fs.readFileSync("src/app/api/leagues/route.ts", "utf8"), /"add league: EA check failed", \.\.\.eaServerLog\(e\)/);
 });
 
 test("after a good login, only an error EA names about the account blames the account", async () => {

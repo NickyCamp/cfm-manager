@@ -85,6 +85,10 @@ export class EaError extends Error {
   }
 }
 
+/** What a server-only log (Vercel) prints for a failed EA call: our message, the status and EA's reply. Not for the
+ *  sync worker, whose log is public (logError, syncReport.ts). */
+export const eaServerLog = (e: unknown): unknown[] => (e instanceof EaError ? [e.message, `HTTP ${e.status ?? "none"}`, e.detail] : [e]);
+
 /** Pulls the code out of whatever the user pasted: the full
  *  http://127.0.0.1/success?code=... address, or just the code. */
 export function extractCode(pasted: string): string {
