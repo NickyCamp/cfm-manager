@@ -50,13 +50,17 @@ export async function cachedLeagueRow(db: SupabaseClient, col: string, val: stri
 /**
  * Settings plus their revision for a write (leagueSettingsCore.updateSettings). Uses the held copy
  * when its revision is current; the write itself is still conditional on the revision.
+ * null: there's no such league. Throws when the read fails, which must never look like that (the league lock
+ * runs a job for a league that isn't there).
  */
 export async function cachedSettingsWithRev(db: SupabaseClient, leagueId: string): Promise<{ settings: Record<string, unknown>; settings_rev: number } | null> {
-  const { data } = await db.from("leagues").select("settings_rev").eq("id", leagueId).maybeSingle();
+  const { data, error } = await db.from("leagues").select("settings_rev").eq("id", leagueId).maybeSingle();
+  if (error) throw new Error(error.message);
   if (!data) return null;
   const held = byId.get(leagueId);
   if (held && held.settings_rev === (data.settings_rev as number)) return { settings: structuredClone(held.settings || {}), settings_rev: held.settings_rev };
-  const { data: full } = await db.from("leagues").select(FULL).eq("id", leagueId).maybeSingle();
+  const { data: full, error: fe } = await db.from("leagues").select(FULL).eq("id", leagueId).maybeSingle();
+  if (fe) throw new Error(fe.message);
   if (!full) return null;
   const h = full as unknown as Held;
   byId.set(h.id, h);

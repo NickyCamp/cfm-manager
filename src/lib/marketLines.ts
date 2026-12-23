@@ -46,15 +46,20 @@ export async function snapshotLines(leagueId: string, d: LeagueData, crowd: Mark
 }
 
 /** Records the result of every snapshotted line whose game is final; rebuilds the prop calibration when any changed. */
-export async function settleSnapshots(leagueId: string, d: LeagueData, mb: MarketBook = marketBook(d)): Promise<number> {
+export async function settleSnapshots(leagueId: string, d: LeagueData, mb: MarketBook = marketBook(d), db: ReturnType<typeof supabaseAdmin> = supabaseAdmin()): Promise<number> {
   if (missingTable) return 0;
-  const db = supabaseAdmin();
-  const { data, error } = await db.from("market_line_snapshots").select("league_id, season, week, game_id, market_key, outcome_id, kind, model_p, shown_p, hit")
-    .eq("league_id", leagueId).eq("season", d.season.year).is("hit", null).limit(5000);
-  if (error) { if (tableMissing(error)) missingTable = true; return 0; }
+  let data: Snap[];
+  try {
+    data = await allRows<Snap>((f, t) => db.from("market_line_snapshots").select("league_id, season, week, game_id, market_key, outcome_id, kind, model_p, shown_p, hit")
+      .eq("league_id", leagueId).eq("season", d.season.year).is("hit", null).order("market_key").order("outcome_id").range(f, t));
+  } catch (e) {
+    if (tableMissing({ message: (e as Error).message })) missingTable = true;
+    else console.error("settle snapshots: couldn't read them", leagueId, (e as Error).message);
+    return 0;
+  }
   const games = new Map(d.games.map((g) => [g.id, g]));
   const done: Snap[] = [], gone: Snap[] = [];
-  for (const r of (data || []) as Snap[]) {
+  for (const r of data) {
     const g = games.get(Number(r.game_id));
     if (!g || !(g.final || g.forced || g.disconnect)) continue;
     const res = outcomeResult(d, mb, r.market_key, r.outcome_id);
@@ -62,22 +67,36 @@ export async function settleSnapshots(leagueId: string, d: LeagueData, mb: Marke
     if (res === "void") gone.push(r);
     else done.push({ ...r, hit: res === "won", updated_at: new Date().toISOString() });
   }
-  for (let i = 0; i < done.length; i += 500) await db.from("market_line_snapshots").upsert(done.slice(i, i + 500), { onConflict: "league_id,season,market_key,outcome_id" });
-  // void lines (ties, forced or disconnected games) say nothing about the prices
-  for (const r of gone) await db.from("market_line_snapshots").delete().eq("league_id", leagueId).eq("season", r.season).eq("market_key", r.market_key).eq("outcome_id", r.outcome_id);
-  if (done.length) await rebuildCalibration(leagueId).catch((e) => console.error("prop calibration", (e as Error).message));
-  return done.length;
+  // a write that fails is logged, and its lines are graded at the next sync
+  let saved = 0;
+  for (let i = 0; i < done.length; i += 500) {
+    const batch = done.slice(i, i + 500);
+    const { error } = await db.from("market_line_snapshots").upsert(batch, { onConflict: "league_id,season,market_key,outcome_id" });
+    if (error) console.error("settle snapshots: couldn't save results", leagueId, error.message);
+    else saved += batch.length;
+  }
+  // void lines (ties, forced or disconnected games) say nothing about the prices. The key has two columns, so a request is one market's.
+  const voided = new Map<string, string[]>();
+  for (const r of gone) voided.set(r.market_key, [...(voided.get(r.market_key) || []), r.outcome_id]);
+  for (const [market, outcomes] of voided) {
+    for (let i = 0; i < outcomes.length; i += 500) {
+      const { error } = await db.from("market_line_snapshots").delete().eq("league_id", leagueId).eq("season", d.season.year).eq("market_key", market).in("outcome_id", outcomes.slice(i, i + 500));
+      if (error) console.error("settle snapshots: couldn't delete void lines", leagueId, error.message);
+    }
+  }
+  if (saved) await rebuildCalibration(leagueId, db).catch((e) => console.error("prop calibration", (e as Error).message));
+  return saved;
 }
 
-/** Settled lines of one kind, every season. */
-export async function settledLines(leagueId: string, kind: "game" | "prop") {
+/** Settled lines of one kind, every season. Throws when they can't all be read: none must not pass for no results. */
+export async function settledLines(leagueId: string, kind: "game" | "prop", db: ReturnType<typeof supabaseAdmin> = supabaseAdmin()) {
   return allRows<{ model_p: number; shown_p: number; hit: boolean; season: number; week: number }>((f, t) =>
-    supabaseAdmin().from("market_line_snapshots").select("model_p, shown_p, hit, season, week").eq("league_id", leagueId).eq("kind", kind).not("hit", "is", null).order("season").order("week").range(f, t), 50_000)
-    .catch(() => []);
+    db.from("market_line_snapshots").select("model_p, shown_p, hit, season, week").eq("league_id", leagueId).eq("kind", kind).not("hit", "is", null)
+      .order("season").order("week").order("market_key").order("outcome_id").range(f, t), 50_000);
 }
 
-async function rebuildCalibration(leagueId: string) {
-  const rows = await settledLines(leagueId, "prop");
+async function rebuildCalibration(leagueId: string, db: ReturnType<typeof supabaseAdmin>) {
+  const rows = await settledLines(leagueId, "prop", db);
   const cal = buildCalibration(rows.map((r) => ({ p: Number(r.model_p), hit: Boolean(r.hit) })));
   await updateLeagueSettings(leagueId, (settings) => { settings.propCalibration = cal; return settings; });
 }

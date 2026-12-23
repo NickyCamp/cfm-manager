@@ -21,6 +21,8 @@ export type Settings = Record<string, unknown>;
 /** Return the new settings, or null to leave them alone (nothing to change, or a claim someone else holds). */
 export type Mutate = (current: Settings) => Settings | null;
 export type SettingsResult = { ok: boolean; changed: boolean; settings: Settings | null; error?: string };
+/** The error when other writes kept getting in first: nothing failed to read. */
+export const SETTINGS_BUSY = "The league's settings kept changing; try again.";
 
 let revColumn: boolean | null = null; // null = not checked yet on this server instance
 let revCheckedAt = 0;
@@ -42,7 +44,7 @@ export async function updateSettings(db: SupabaseClient, leagueId: string, mutat
     // With settings_rev, the held copy is reused when current (leagueRowCache.ts): only a few bytes are read.
     let row: { settings: Settings | null; settings_rev?: number };
     if (withRev) {
-      const got = await cachedSettingsWithRev(db, leagueId).catch(() => undefined);
+      const got = await cachedSettingsWithRev(db, leagueId).catch((e: Error) => { console.error("league settings read", leagueId, e.message); return undefined; });
       if (got === undefined) return { ok: false, changed: false, settings: null, error: "Couldn't read the league's settings." };
       if (!got) return { ok: false, changed: false, settings: null, error: "No such league." };
       row = got;
@@ -66,7 +68,7 @@ export async function updateSettings(db: SupabaseClient, leagueId: string, mutat
     // someone else changed the settings in between: read again and redo the change
     await new Promise((r) => setTimeout(r, 20 + Math.random() * 60 * (attempt + 1)));
   }
-  return { ok: false, changed: false, settings: null, error: "The league's settings kept changing; try again." };
+  return { ok: false, changed: false, settings: null, error: SETTINGS_BUSY };
 }
 
 /** Sets (or with undefined, removes) one top-level key. */

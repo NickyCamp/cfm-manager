@@ -60,10 +60,18 @@ export async function isMember(leagueId: string, userId: string) {
   return Boolean(data);
 }
 
-export async function loadPools(leagueId: string, season: number) {
-  const { data } = await supabaseAdmin().from("market_pools").select("market_key, outcome_id, net, volume").eq("league_id", leagueId).eq("season", season);
+export async function loadPools(leagueId: string, season: number, db: Db = supabaseAdmin()) {
+  return (await readPools(leagueId, season, db)) ?? new Map<string, { net: number; volume: number }>();
+}
+/** The same; null when they can't be read. */
+async function readPools(leagueId: string, season: number, db: Db) {
+  // a season's book can pass 1,000 pools; a failed read leaves the model's prices (logged), never half of them
+  const data = await allRows<{ market_key: string; outcome_id: string; net: number; volume: number }>((f, t) => db.from("market_pools").select("market_key, outcome_id, net, volume")
+    .eq("league_id", leagueId).eq("season", season).order("market_key").order("outcome_id").range(f, t))
+    .catch((e: Error) => { console.error("market pools", leagueId, season, e.message); return null; });
+  if (!data) return null;
   const pools = new Map<string, { net: number; volume: number }>();
-  for (const r of data || []) pools.set(poolKey(r.market_key, r.outcome_id), { net: Number(r.net), volume: Number(r.volume) });
+  for (const r of data) pools.set(poolKey(r.market_key, r.outcome_id), { net: Number(r.net), volume: Number(r.volume) });
   return pools;
 }
 
@@ -96,7 +104,12 @@ type Db = ReturnType<typeof supabaseAdmin>;
 
 /** Everyone's nets in one market (for linked pricing). */
 async function marketNets(leagueId: string, book: number, market: string, db: Db = supabaseAdmin()) {
-  const { data } = await db.from("market_pools").select("outcome_id, net").eq("league_id", leagueId).eq("season", book).eq("market_key", market);
+  return (await readNets(leagueId, book, market, db)) ?? new Map<string, number>();
+}
+/** The same; null (logged) when they can't be read, which is not the same as nobody having bet. */
+async function readNets(leagueId: string, book: number, market: string, db: Db) {
+  const { data, error } = await db.from("market_pools").select("outcome_id, net").eq("league_id", leagueId).eq("season", book).eq("market_key", market);
+  if (error) { console.error("market pools", leagueId, book, market, error.message); return null; }
   const nets = new Map<string, number>();
   for (const r of data || []) nets.set(r.outcome_id, Number(r.net));
   return nets;
@@ -206,8 +219,9 @@ async function voidPastSeasons(leagueId: string, book: number, tickets: boolean,
   // book kinds (marketMode.ts): play money, Tickets, Option B weekly books; Option B picks have no stakes
   const kindOf = (b: number) => (isPrizeBook(b) ? "prize" : isTicketsBook(b) ? "tickets" : b > 9999 ? "other" : "play");
   const mine = kindOf(book);
-  const { data, error } = await admin.from("market_positions").select("season, market_key, outcome_id").eq("league_id", leagueId).neq("season", book);
-  if (error || !data?.length) return 0;
+  // every page or none: a failed read throws (the callers log it) and the next pass tries again
+  const data = await allRows<{ season: number; market_key: string; outcome_id: string }>((f, t) => admin.from("market_positions").select("season, market_key, outcome_id")
+    .eq("league_id", leagueId).neq("season", book).order("season").order("user_id").order("market_key").order("outcome_id").order("side").range(f, t));
   const old = new Map<string, { b: number; m: string; o: string }>();
   for (const r of data) {
     const b = Number(r.season);
@@ -227,13 +241,18 @@ async function voidPastSeasons(leagueId: string, book: number, tickets: boolean,
 
 /** Option B: settles every weekly book of this season that still has open bets (a week's games can finish
  *  after the league has moved on, and bets on next week's games sit in next week's book). */
-export async function settlePrizeBooks(leagueId: string, d: LeagueData, mb: MarketBook) {
-  const { data } = await supabaseAdmin().from("market_positions").select("season").eq("league_id", leagueId).gte("season", prizeBook(d.season.year, 0)).lte("season", prizeBook(d.season.year, 99));
-  const books = new Set((data || []).map((r) => Number(r.season)).filter(isPrizeBook));
+export async function settlePrizeBooks(leagueId: string, d: LeagueData, mb: MarketBook, admin: Db = supabaseAdmin()) {
+  // never throws: the Markets page calls this first, and would lose its whole shared state
+  let data: { season: number }[];
+  try {
+    data = await allRows<{ season: number }>((f, t) => admin.from("market_positions").select("season").eq("league_id", leagueId).gte("season", prizeBook(d.season.year, 0)).lte("season", prizeBook(d.season.year, 99))
+      .order("season").order("user_id").order("market_key").order("outcome_id").order("side").range(f, t));
+  } catch (e) { console.error("settle prize books skipped, couldn't read open bets", leagueId, (e as Error).message); return 0; }
+  const books = new Set(data.map((r) => Number(r.season)).filter(isPrizeBook));
   let n = 0;
-  for (const b of books) n += await settleFinished(leagueId, b, d, mb, false, PRIZE_UNIT).catch((e) => { console.error("settle prize book", b, (e as Error).message); return 0; });
+  for (const b of books) n += await settleFinished(leagueId, b, d, mb, false, PRIZE_UNIT, admin).catch((e) => { console.error("settle prize book", b, (e as Error).message); return 0; });
   // earlier seasons' weekly books: voided by settleFinished's past-season pass from any current one
-  if (!books.size) n += await voidPastSeasons(leagueId, prizeBook(d.season.year, 0), false).catch(() => 0);
+  if (!books.size) n += await voidPastSeasons(leagueId, prizeBook(d.season.year, 0), false, admin).catch((e) => { console.error("void past seasons", (e as Error).message); return 0; });
   return n;
 }
 
@@ -340,7 +359,8 @@ export type SharedState = {
   unit: number;                 // what one winning contract pays: $1, or 100 Tickets
   linked?: boolean;             // Tickets: the viewer's Discord account is linked (/connect)
   balanceError?: string;        // Tickets: UnbelievaBoat couldn't be read
-  leaderboardFailed?: boolean;  // the leaderboard couldn't be read (so it's empty, and Tickets market profit is unknown)
+  leaderboardFailed?: boolean;  // the leaderboard couldn't be read (so it's empty, and market profit is unknown)
+  holdingsFailed?: boolean;     // the viewer's wallet or open bets couldn't be read: what's shown of them isn't the whole story
   cash: number;                 // what the viewer can bet now (Tickets: UnbelievaBoat - open stakes + results not applied yet)
   ticketsBreakdown?: { ub: number; open: number; pending: number };
   caps?: BetCaps;
@@ -350,7 +370,8 @@ export type SharedState = {
   leaderboard: { name: string; team: string; total: number; you: boolean }[];
   /** Option B: one balance per open game week, the game → book map, and the viewer's season-long picks. */
   prize?: {
-    weeks: { book: number; title: string; start: number; cash: number; inBets: number; profit: number; prize: number; next: { tickets: number; need: number } | null }[];
+    /** unknown "profit": that week's profit and prize couldn't be worked out; "balance": nor could its cash and bets. */
+    weeks: { book: number; title: string; start: number; cash: number; inBets: number; profit: number; prize: number; next: { tickets: number; need: number } | null; unknown?: "profit" | "balance" }[];
     rules: PrizeRules;
     bookOfGame: Record<number, number>;
     picks: { m: string; o: string; price: number; at: string }[];
@@ -372,12 +393,18 @@ export async function sharedState(leagueId: string, season: number, userId: stri
       ])
     : Promise.resolve([[], new Map()] as [{ id: number; user_id: string; kind: string; amount: number }[], Map<number, number>])
   ).catch((e: Error) => { console.error("leaderboard", leagueId, e.message); return null; });
-  const [w, pos, mem, read] = await Promise.all([
-    tickets ? Promise.resolve({ data: [] as { user_id: string; cash: number }[] }) : admin.from("market_wallets").select("user_id, cash").eq("league_id", leagueId).eq("season", season),
-    admin.from("market_positions").select("user_id, market_key, outcome_id, side, qty, cost").eq("league_id", leagueId).eq("season", season),
+  const unread = (what: string) => (e: Error) => { console.error(what, leagueId, e.message); return null; };
+  const [wallets, open, mem, read] = await Promise.all([
+    tickets ? Promise.resolve([] as { user_id: string; cash: number }[]) : allRows<{ user_id: string; cash: number }>((f, t) => admin.from("market_wallets").select("user_id, cash")
+      .eq("league_id", leagueId).eq("season", season).order("user_id").range(f, t)).catch(unread("market wallets")),
+    allRows<{ user_id: string; market_key: string; outcome_id: string; side: "yes" | "no"; qty: number; cost: number }>((f, t) => admin.from("market_positions").select("user_id, market_key, outcome_id, side, qty, cost")
+      .eq("league_id", leagueId).eq("season", season).order("user_id").order("market_key").order("outcome_id").order("side").range(f, t)).catch(unread("open bets")),
     admin.from("league_members").select("user_id, team_abbr").eq("league_id", leagueId),
     history,
   ]);
+  const holdingsFailed = !wallets || !open;
+  const positions = open ?? [];
+  const boardFailed = !read || holdingsFailed; // a total without everyone's wallet and open bets would be wrong
   const [tr, voids] = read ?? [[], new Map<number, number>()];
   const price = (m: string, o: string, side: string) => {
     const x = index[m]?.o[o];
@@ -385,19 +412,19 @@ export async function sharedState(leagueId: string, season: number, userId: stri
     const yes = x[1] === "won" ? 1 : x[1] === "lost" ? 0 : x[0];
     return side === "yes" ? yes : 1 - yes;
   };
-  const users = new Set<string>([...(w.data || []).map((r) => r.user_id), ...tr.map((r) => r.user_id)]);
-  const cash = new Map((w.data || []).map((r) => [r.user_id, Number(r.cash)]));
+  const users = new Set<string>([...(wallets ?? []).map((r) => r.user_id), ...tr.map((r) => r.user_id)]);
+  const cash = new Map((wallets ?? []).map((r) => [r.user_id, Number(r.cash)]));
   const flow = new Map<string, number>();   // Tickets: paid back minus paid in
   for (const r of tr) flow.set(r.user_id, (flow.get(r.user_id) || 0) + (r.kind === "buy" ? -1 : 1) * Number(r.amount) + (voids.get(Number(r.id)) || 0));
   const held = new Map<string, number>();
   // Open bets count at what they cost (they can be cancelled for exactly that until kickoff/settlement),
   // so a big bet that moves the price can't show a paper profit. Finished outcomes count at their payout.
-  for (const r of pos.data || []) {
+  for (const r of positions) {
     const x = index[r.market_key]?.o[r.outcome_id];
     const v = !x || x[1] === "open" ? Number(r.cost) : Number(r.qty) * price(r.market_key, r.outcome_id, r.side) * unit;
     held.set(r.user_id, (held.get(r.user_id) || 0) + v);
   }
-  const ids = read ? [...users] : [];
+  const ids = boardFailed ? [] : [...users];
   const names = await memberNames(ids, admin);
   const team = new Map((mem.data || []).map((r) => [r.user_id, r.team_abbr || ""]));
   const leaderboard = ids
@@ -445,10 +472,11 @@ export async function sharedState(leagueId: string, season: number, userId: stri
     ticketsBreakdown,
     caps: await betCaps(leagueId, Boolean(tickets), admin),
     economy: await readEconomy(leagueId, admin).then((r) => r.economy, () => DEFAULT_ECONOMY),
-    positions: (pos.data || []).filter((r) => r.user_id === userId).map((r) => ({ m: r.market_key, o: r.outcome_id, side: r.side, qty: Number(r.qty), cost: Number(r.cost) })),
+    positions: positions.filter((r) => r.user_id === userId).map((r) => ({ m: r.market_key, o: r.outcome_id, side: r.side, qty: Number(r.qty), cost: Number(r.cost) })),
     fills,
     leaderboard,
-    leaderboardFailed: !read,
+    leaderboardFailed: boardFailed,
+    holdingsFailed,
   };
 }
 
@@ -460,18 +488,20 @@ export async function voidDeltas(leagueId: string, db: Db = supabaseAdmin()) {
 
 /** What a member can bet in Tickets: UnbelievaBoat balance - open stakes + results admins haven't applied yet. */
 export async function ticketsAvailable(leagueId: string, userId: string, cfg: TicketsConfig, discordId: string, admin: Db = supabaseAdmin(), balance: typeof ticketBalance = ticketBalance) {
+  // a failed read must not pass as "nothing open" or "nothing pending"
+  const unread = (e: Error): never => { throw new Error(`Couldn't read open bets and results: ${e.message}`); };
   const [ub, pos, led] = await Promise.all([
     balance(cfg, discordId),
-    admin.from("market_positions").select("season, cost, prepaid").eq("league_id", leagueId).eq("user_id", userId),
-    admin.from("market_ledger").select("amount, note, applied_by").eq("league_id", leagueId).eq("user_id", userId).is("applied_at", null),
+    allRows<{ season: number; cost: number; prepaid: number | null }>((f, t) => admin.from("market_positions").select("season, cost, prepaid").eq("league_id", leagueId).eq("user_id", userId)
+      .order("season").order("market_key").order("outcome_id").order("side").range(f, t)).catch(unread),
+    allRows<{ amount: number; note: string | null; applied_by: string | null }>((f, t) => admin.from("market_ledger").select("amount, note, applied_by").eq("league_id", leagueId).eq("user_id", userId).is("applied_at", null)
+      .order("id").range(f, t)).catch(unread),
   ]);
-  // a failed read must not pass as "nothing open" or "nothing pending"
-  if (pos.error || led.error) throw new Error(`Couldn't read open bets and results: ${(pos.error || led.error)!.message}`);
   // open stakes not yet taken from UnbelievaBoat (bets since 2026-11-14 are taken when placed: prepaid)
-  const open = (pos.data || []).filter((r) => Number(r.season) % 10 === 1).reduce((a, r) => a + Number(r.cost) - Number(r.prepaid ?? 0), 0);
+  const open = pos.filter((r) => Number(r.season) % 10 === 1).reduce((a, r) => a + Number(r.cost) - Number(r.prepaid ?? 0), 0);
   // Tickets owed to the member that may already be in UnbelievaBoat, or wait for an admin to check, aren't counted.
   // (market_trade2's own balance check still counts them: changing that needs a migration.)
-  const pending = (led.data || []).filter((r) => !(Number(r.amount) > 0 && isUnclear(r.note, r.applied_by))).reduce((a, r) => a + Number(r.amount), 0);
+  const pending = led.filter((r) => !(Number(r.amount) > 0 && isUnclear(r.note, r.applied_by))).reduce((a, r) => a + Number(r.amount), 0);
   return { ub, open, pending, available: Math.floor(ub - open + pending) };
 }
 
@@ -481,11 +511,19 @@ export async function ticketsAvailable(leagueId: string, userId: string, cfg: Ti
  *  member (Discord user / site account) can bet in one Madden week, all markets together (default none). */
 export type BetCaps = { perBet: number | null; perUserWeek: number | null };
 export async function betCaps(leagueId: string, tickets: boolean, db: Db = supabaseAdmin()): Promise<BetCaps> {
-  const { data } = await db.from("leagues").select("betCaps:settings->betCaps").eq("id", leagueId).maybeSingle();
+  return (await readBetCaps(leagueId, tickets, db)).caps;
+}
+/** The same, saying when the settings couldn't be read (the caps are then the defaults: fine to show, never to bet by). */
+export async function readBetCaps(leagueId: string, tickets: boolean, db: Db = supabaseAdmin()): Promise<{ caps: BetCaps; error: string | null }> {
+  const { data, error } = await db.from("leagues").select("betCaps:settings->betCaps").eq("id", leagueId).maybeSingle();
+  if (error) console.error("bet caps", leagueId, error.message);
   const c = ((data as { betCaps?: unknown } | null)?.betCaps || {}) as { perBet?: number | null; perUserWeek?: number | null };
   return {
-    perBet: c.perBet === undefined ? (tickets ? MAX_BET_TICKETS : MAX_BET_DOLLARS) : c.perBet || null,
-    perUserWeek: c.perUserWeek || null,
+    error: error?.message ?? null,
+    caps: {
+      perBet: c.perBet === undefined ? (tickets ? MAX_BET_TICKETS : MAX_BET_DOLLARS) : c.perBet || null,
+      perUserWeek: c.perUserWeek || null,
+    },
   };
 }
 
@@ -501,22 +539,24 @@ export async function readEconomy(leagueId: string, db: Db = supabaseAdmin()): P
 }
 
 /** When the league's current Madden week started, as first seen by the site (leagues.settings.marketWeek).
- *  The first look after an advance records it, so the week's count starts within minutes of the advance. */
-export async function weekStartedAt(leagueId: string, weekKey: string): Promise<string> {
+ *  The first look after an advance records it, so the week's count starts within minutes of the advance.
+ *  Throws when it can't be read or recorded: "now" would forget everything already bet this week. */
+export async function weekStartedAt(leagueId: string, weekKey: string, update: typeof updateLeagueSettings = updateLeagueSettings): Promise<string> {
   const startedAt = new Date().toISOString();
   // first one to look after an advance records the start; everyone else reads that same time
-  const r = await updateLeagueSettings(leagueId, (settings) => {
+  const r = await update(leagueId, (settings) => {
     const w = settings.marketWeek as { key?: string; startedAt?: string } | undefined;
     if (w?.key === weekKey && w.startedAt) return null;
     settings.marketWeek = { key: weekKey, startedAt };
     return settings;
   });
+  if (!r.ok) throw new Error(r.error || "Couldn't record when the week started.");
   const w = r.settings?.marketWeek as { key?: string; startedAt?: string } | undefined;
   return w?.key === weekKey && w.startedAt ? w.startedAt : startedAt;
 }
 /** What a member has bet since the week started: stakes placed minus what cancels / cash-outs gave back. */
-export async function betThisWeek(leagueId: string, userId: string, since: string) {
-  const rows = await allRows<{ kind: string; amount: number }>((f, t) => supabaseAdmin().from("market_trades").select("kind, amount")
+export async function betThisWeek(leagueId: string, userId: string, since: string, db: Db = supabaseAdmin()) {
+  const rows = await allRows<{ kind: string; amount: number }>((f, t) => db.from("market_trades").select("kind, amount")
     .eq("league_id", leagueId).eq("user_id", userId).in("kind", ["buy", "sell"]).gte("created_at", since).order("id").range(f, t));
   return Math.max(0, rows.reduce((a, r) => a + (r.kind === "buy" ? 1 : -1) * Number(r.amount), 0));
 }
@@ -848,14 +888,20 @@ export async function liveQuote(leagueId: string, book: number, m: Market, outco
   };
 }
 
-/** Display names: the member's EA name, else their profile name. */
-export async function memberNames(ids: string[], admin: Db = supabaseAdmin()) {
+/** Display names: the member's EA name, else their profile name. A read that fails leaves its names out (logged), which only
+ *  costs how someone is shown; `strict` throws instead, for a caller that finds members by name. */
+export async function memberNames(ids: string[], admin: Db = supabaseAdmin(), strict = false) {
   const names = new Map<string, string>();
   if (!ids.length) return names;
   const [eas, profs] = await Promise.all([
     admin.from("ea_connections").select("user_id, persona_name").in("user_id", ids),
     admin.from("profiles").select("id, display_name").in("id", ids),
   ]);
+  const error = eas.error || profs.error;
+  if (error) {
+    if (strict) throw new Error(`Couldn't read members' names: ${error.message}`);
+    console.error("member names", error.message);
+  }
   for (const p of profs.data || []) if (p.display_name) names.set(p.id, p.display_name);
   for (const e of eas.data || []) names.set(e.user_id, e.persona_name);
   return names;
@@ -914,16 +960,17 @@ export async function marketsForPage(slug: string, book: MarketBook, season: num
     const live = liveWeekCached(slug);
     refreshLiveWeek(slug);
     // kickoff times and the open pools are both plain reads after settling: fetch them together
-    const [closes, pools] = await Promise.all([
+    const [closes, read] = await Promise.all([
       closeTimes(v.leagueId, season),
-      prize && d ? loadPoolsMany(v.leagueId, openPrizeBooks(d)) : loadPools(v.leagueId, key),
+      prize && d ? loadPoolsMany(v.leagueId, openPrizeBooks(d)).then((pools) => ({ pools, record: null })) : bookPools(v.leagueId, key),
     ]);
+    const { pools, record } = read;
     const behind = Boolean(live && d && dataBehind(slug, live, d));
     if (behind) after(() => requestSync(slug, { minGapMs: 10 * 60_000, mode: "auto", by: "market-pause" }).then(() => {}, () => {}));
     const closed = applyCloses(book, closes, live, d ? gameRefs(d.games) : null, Date.now(), behind);
     const crowd = withCrowd(d ? withAwardPlayers(closed, d, [...poolPairs(pools), ...want]) : closed, pools, prize);
     const shared = prize && d ? await prizeState(v.leagueId, d, v.userId, v.member, index(crowd)) : await sharedState(v.leagueId, key, v.userId, v.member, index(crowd), tickets);
-    if (!prize) { const lid = v.leagueId; after(() => recordPrices(lid, key, crowd).then(() => {}, () => {})); }
+    if (!prize && record) after(() => record(crowd).then(() => {}, () => {}));
     return { book: crowd, shared, leagueId: v.leagueId, bookKey: key, tickets, mode: mi.mode, bookFor };
   } catch (e) {
     console.error("markets shared state", slug, e);
@@ -943,18 +990,27 @@ export async function loadPoolsMany(leagueId: string, books: number[]) {
 /** The viewer's Option B balances: one per open game week (fresh 10,000 each), what's in bets, the profit so
  *  far and the Ticket prize it's worth right now; positions and recent activity across those weeks; picks on
  *  season-long markets; the leaderboard of this week's profit. */
-export async function prizeState(leagueId: string, d: LeagueData, userId: string | null, member: boolean, index: PriceIndex): Promise<SharedState> {
-  const admin = supabaseAdmin();
+export async function prizeState(leagueId: string, d: LeagueData, userId: string | null, member: boolean, index: PriceIndex, admin: Db = supabaseAdmin(), settingsOf: typeof leagueSettingsById = leagueSettingsById): Promise<SharedState> {
   const books = openPrizeBooks(d);
   const unit = PRIZE_UNIT;
-  const settings = (await leagueSettingsById(leagueId)) || {};
+  const read = await settingsOf(leagueId);
+  if (!read) console.error("prize rules not read, showing the standard ones", leagueId);
+  const settings = read || {};
   const rules = prizeRulesOf(settings);
   const startOf = (b: number) => weekStartOf(settings, b, rules);
-  const [w, pos, mem] = await Promise.all([
-    books.length ? admin.from("market_wallets").select("season, user_id, cash").eq("league_id", leagueId).in("season", books) : Promise.resolve({ data: [] as { season: number; user_id: string; cash: number }[] }),
-    books.length ? admin.from("market_positions").select("season, user_id, market_key, outcome_id, side, qty, cost").eq("league_id", leagueId).in("season", books) : Promise.resolve({ data: [] as { season: number; user_id: string; market_key: string; outcome_id: string; side: "yes" | "no"; qty: number; cost: number }[] }),
+  // a read that fails drops the numbers it feeds, never the page (which would then show this league as play money)
+  const unread = (what: string) => (e: Error) => { console.error(`prize ${what}`, leagueId, e.message); return null; };
+  type Wallet = { season: number; user_id: string; cash: number };
+  type Held = { season: number; user_id: string; market_key: string; outcome_id: string; side: "yes" | "no"; qty: number; cost: number };
+  const [wallets, open, mem] = await Promise.all([
+    !books.length ? Promise.resolve([] as Wallet[]) : allRows<Wallet>((f, t) => admin.from("market_wallets").select("season, user_id, cash").eq("league_id", leagueId).in("season", books)
+      .order("season").order("user_id").range(f, t)).catch(unread("wallets")),
+    !books.length ? Promise.resolve([] as Held[]) : allRows<Held>((f, t) => admin.from("market_positions").select("season, user_id, market_key, outcome_id, side, qty, cost").eq("league_id", leagueId).in("season", books)
+      .order("season").order("user_id").order("market_key").order("outcome_id").order("side").range(f, t)).catch(unread("open bets")),
     admin.from("league_members").select("user_id, team_abbr").eq("league_id", leagueId),
   ]);
+  const holdingsFailed = !wallets || !open;
+  const positions = open ?? [];
   const price = (m: string, o: string, side: string) => {
     const x = index[m]?.o[o];
     if (!x) return 0;
@@ -968,33 +1024,37 @@ export async function prizeState(leagueId: string, d: LeagueData, userId: string
   };
   const cash = new Map<string, number>(), held = new Map<string, number>(), inBets = new Map<string, number>();
   const k2 = (b: number, u: string) => `${b}|${u}`;
-  for (const r of w.data || []) cash.set(k2(Number(r.season), r.user_id), Number(r.cash));
-  for (const r of pos.data || []) {
+  for (const r of wallets ?? []) cash.set(k2(Number(r.season), r.user_id), Number(r.cash));
+  for (const r of positions) {
     const k = k2(Number(r.season), r.user_id);
     held.set(k, (held.get(k) || 0) + valueOf(r));
     inBets.set(k, (inBets.get(k) || 0) + Number(r.cost));
   }
-  const history = new Map(await Promise.all(books.filter((b) => weekProtected(settings, b)).map(async (b) => [b, await weekTrades(leagueId, b)] as const)));
+  const history = new Map(await Promise.all(books.filter((b) => weekProtected(settings, b)).map(async (b) => [b, await weekTrades(leagueId, b, admin).catch(unread("week trades"))] as const)));
+  const unknown = (b: number) => (holdingsFailed ? "balance" : history.get(b) === null ? "profit" : undefined);
   const profitOf = (b: number, u: string) => {
     const h = history.get(b);
     if (!h) return (cash.get(k2(b, u)) ?? startOf(b)) + (held.get(k2(b, u)) || 0) - startOf(b);
-    return prizeProfit(h.trades.get(u) || [], h.voids, startOf(b), (pos.data || []).filter((r) => Number(r.season) === b && r.user_id === u), valueOf);
+    return prizeProfit(h.trades.get(u) || [], h.voids, startOf(b), positions.filter((r) => Number(r.season) === b && r.user_id === u), valueOf);
   };
-  const users = [...new Set([...(w.data || []).map((r) => r.user_id)])];
-  const names = await memberNames(users);
-  const team = new Map((mem.data || []).map((r) => [r.user_id, r.team_abbr || ""]));
   const cur = books[0];
+  const boardFailed = holdingsFailed || Boolean(cur && unknown(cur));
+  const users = boardFailed ? [] : [...new Set((wallets ?? []).map((r) => r.user_id))];
+  const names = await memberNames(users, admin);
+  const team = new Map((mem.data || []).map((r) => [r.user_id, r.team_abbr || ""]));
   const leaderboard = users
     .map((id) => ({ name: names.get(id) || "Member", team: team.get(id) || "", you: id === userId, total: cur ? Math.round(profitOf(cur, id)) : 0 }))
     .sort((a, b) => b.total - a.total);
 
   const weeks = books.map((b) => {
-    const profit = userId ? Math.round(profitOf(b, userId)) : 0;
+    const why = unknown(b);
+    const profit = userId && !why ? Math.round(profitOf(b, userId)) : 0;
     return {
       book: b, title: weekTitle(d, 1, prizeBookWeek(b)), start: startOf(b),
-      cash: userId ? Math.floor(cash.get(k2(b, userId)) ?? startOf(b)) : startOf(b),
+      cash: holdingsFailed ? 0 : userId ? Math.floor(cash.get(k2(b, userId)) ?? startOf(b)) : startOf(b),
       inBets: userId ? Math.round(inBets.get(k2(b, userId)) || 0) : 0,
-      profit, prize: prizeFor(profit, rules), next: nextPrize(profit, rules),
+      profit, prize: why ? 0 : prizeFor(profit, rules), next: why ? null : nextPrize(profit, rules),
+      ...(why ? { unknown: why as "profit" | "balance" } : {}),
     };
   });
   const bookOfGame: Record<number, number> = {};
@@ -1006,7 +1066,7 @@ export async function prizeState(leagueId: string, d: LeagueData, userId: string
   if (userId) {
     const [mine, pk, lp] = await Promise.all([
       books.length ? admin.from("market_trades").select("market_key, outcome_id, side, kind, qty, amount, created_at").eq("league_id", leagueId).in("season", books).eq("user_id", userId).order("created_at", { ascending: false }).limit(30) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
-      userPicks(leagueId, d.season.year, userId).catch(() => []),
+      userPicks(leagueId, d.season.year, userId, admin).catch(() => []),
       admin.from("market_ledger").select("market_key, note, amount, created_at").eq("league_id", leagueId).eq("user_id", userId).like("market_key", "prize-%").order("id", { ascending: false }).limit(3),
     ]);
     fills = ((mine.data || []) as { market_key: string; outcome_id: string; side: "yes" | "no"; kind: "buy" | "sell" | "settle"; qty: number; amount: number; created_at: string }[]).map((t) => ({
@@ -1016,12 +1076,15 @@ export async function prizeState(leagueId: string, d: LeagueData, userId: string
     picks = pk;
     lastPrizes = (lp.data || []).map((r) => ({ title: String(r.note || "").split(":")[0], profit: 0, prize: Number(r.amount) }));
   }
-  const viewerPos = (pos.data || []).filter((r) => r.user_id === userId);
+  const viewerPos = positions.filter((r) => r.user_id === userId);
   return {
     member, signedIn: Boolean(userId), currency: "chips", unit,
     cash: weeks[0]?.cash ?? rules.start,
     caps: { perBet: null, perUserWeek: null },
-    economy: await economyOf(leagueId).catch(() => DEFAULT_ECONOMY),
+    economy: await readEconomy(leagueId, admin).then((r) => r.economy, () => DEFAULT_ECONOMY),
+    leaderboardFailed: boardFailed, holdingsFailed,
+    balanceError: holdingsFailed ? "Couldn't read your weekly balance just now. Reload to try again."
+      : !read ? "Couldn't read the league's weekly rules just now, so the standard ones are shown. Reload to try again." : undefined,
     positions: viewerPos.map((r) => ({ m: r.market_key, o: r.outcome_id, side: r.side, qty: Number(r.qty), cost: Number(r.cost) })),
     fills, leaderboard,
     prize: { weeks, rules, bookOfGame, picks, lastPrizes },
@@ -1036,8 +1099,8 @@ export async function placePick(a: { leagueId: string; season: number; userId: s
   if (error) throw new Error(/relation .* does not exist/i.test(error.message) ? "Picks aren't set up yet (run supabase/migrations/0012_option_b.sql)." : error.message);
 }
 /** The member's live pick per market (their latest). */
-export async function userPicks(leagueId: string, season: number, userId: string) {
-  const { data, error } = await supabaseAdmin().from("market_picks").select("market_key, outcome_id, price, created_at").eq("league_id", leagueId).eq("season", season).eq("user_id", userId).order("id", { ascending: false }).limit(500);
+export async function userPicks(leagueId: string, season: number, userId: string, db: Db = supabaseAdmin()) {
+  const { data, error } = await db.from("market_picks").select("market_key, outcome_id, price, created_at").eq("league_id", leagueId).eq("season", season).eq("user_id", userId).order("id", { ascending: false }).limit(500);
   if (error) return [];
   const seen = new Set<string>();
   const out: { m: string; o: string; price: number; at: string }[] = [];
@@ -1061,8 +1124,8 @@ export { gameIdOf };
 export type CloseRow = { id: number; gameId: number; closeAt: string; by: string; kind: "site" | "discord" | "verified" | "cleared"; at: string };
 
 /** Every close time ever set this season, newest first (public log). Removals ("cleared") are in it too. */
-export async function closeLog(leagueId: string, season: number, gameId?: number): Promise<CloseRow[]> {
-  let q = supabaseAdmin().from("market_game_close").select("id, game_id, close_at, set_by_kind, set_by_name, created_at")
+export async function closeLog(leagueId: string, season: number, gameId?: number, db: Db = supabaseAdmin()): Promise<CloseRow[]> {
+  let q = db.from("market_game_close").select("id, game_id, close_at, set_by_kind, set_by_name, created_at")
     .eq("league_id", leagueId).eq("season", season).order("id", { ascending: false }).limit(500);
   if (gameId) q = q.eq("game_id", gameId);
   const { data, error } = await q;
@@ -1078,9 +1141,14 @@ export function closesInForce(rows: CloseRow[]) {
   for (const [id, r] of newest) if (r.kind !== "cleared") out.set(id, r);
   return out;
 }
-/** The close time in force for each game (latest row wins; removed kickoffs have none). */
+/** The close time in force for each game (latest row wins; removed kickoffs have none). For showing: none at all
+ *  when they can't be read. A bet asks closeTimeOf. */
 export async function closeTimes(leagueId: string, season: number) {
-  return closesInForce(await closeLog(leagueId, season).catch(() => []));
+  return closesInForce(await closeLog(leagueId, season).catch((e: Error) => { console.error("close times", leagueId, e.message); return []; }));
+}
+/** One game's close time in force. Throws when it can't be read, which is not the same as having none. */
+export async function closeTimeOf(leagueId: string, season: number, gameId: number, db: Db = supabaseAdmin()) {
+  return closesInForce(await closeLog(leagueId, season, gameId, db)).get(gameId);
 }
 export async function setCloseTime(leagueId: string, season: number, gameId: number, closeAt: Date, by: { kind: "site" | "discord"; id: string; name: string }) {
   const { error } = await supabaseAdmin().from("market_game_close").insert({
@@ -1337,9 +1405,9 @@ export async function marketsForDiscord(slug: string, book: MarketBook, season: 
   const closes = await closeTimes(row.id, season);
   refreshLiveWeek(slug); // keep EA's live view warm for the Discord posts too
   const closed = applyCloses(book, closes, live, d ? gameRefs(d.games) : null, Date.now(), Boolean(live && d && dataBehind(slug, live, d)));
-  const pools = prize ? await loadPoolsMany(row.id, openPrizeBooks(d!)) : await loadPools(row.id, key);
+  const { pools, record } = prize ? { pools: await loadPoolsMany(row.id, openPrizeBooks(d!)), record: null } : await bookPools(row.id, key);
   const crowd = withCrowd(d ? withAwardPlayers(closed, d, poolPairs(pools)) : closed, pools, prize);
-  if (!prize) await recordPrices(row.id, key, crowd).catch(() => {});
+  if (record) await record(crowd).catch(() => {});
   return { book: crowd, leagueId: row.id, tickets: Boolean(mi.tickets), mode: mi.mode };
 }
 
@@ -1359,11 +1427,10 @@ const lastRecorded = new Map<string, number>();
 
 /** Writes the current price of every season-long market that moved since its last row.
  *  Throttled per server instance; called from page loads, so the weekly model moves get caught. */
-export async function recordPrices(leagueId: string, book: number, crowd: MarketBook, cause: "sync" | "bet" = "sync", only?: string) {
+export async function recordPrices(leagueId: string, book: number, crowd: MarketBook, cause: "sync" | "bet" = "sync", only?: string, admin: Db = supabaseAdmin()) {
   const tk = `${leagueId}:${book}`;
   if (!only && Date.now() - (lastRecorded.get(tk) || 0) < 5 * 60_000) return;
   if (!only) lastRecorded.set(tk, Date.now());
-  const admin = supabaseAdmin();
   const { data, error } = await admin.rpc("market_price_latest", { p_league: leagueId, p_book: book });
   if (error) return; // table not created yet
   const last = new Map<string, Record<string, number>>((data || []).map((r: { market_key: string; prices: Record<string, number> }) => [r.market_key, r.prices]));
@@ -1373,21 +1440,35 @@ export async function recordPrices(leagueId: string, book: number, crowd: Market
   if (rows.length) await admin.from("market_price_points").insert(rows);
 }
 
-/** After a bet: record that market's new prices. */
-export async function recordAfterTrade(leagueId: string, book: number, m: Market) {
-  if (!charted(m)) return;
-  const pools = new Map<string, { net: number; volume: number }>();
-  for (const [id, net] of await marketNets(leagueId, book, m.key)) pools.set(poolKey(m.key, id), { net, volume: 0 });
-  const crowd = withCrowd({ markets: [m] } as unknown as MarketBook, pools);
-  await recordPrices(leagueId, book, crowd, "bet", m.key);
+/** A book's pools, and how to record the prices made from them: `record` is null when they couldn't be read. The price history is
+ *  append-only, so the model's own prices, shown in their place, must never go into it. */
+export async function bookPools(leagueId: string, book: number, db: Db = supabaseAdmin()) {
+  const read = await readPools(leagueId, book, db);
+  return {
+    pools: read ?? new Map<string, { net: number; volume: number }>(),
+    record: read ? (crowd: MarketBook) => recordPrices(leagueId, book, crowd, "sync", undefined, db) : null,
+  };
 }
 
-/** One market's price history, oldest first. */
-export async function priceHistory(leagueId: string, book: number, market: string): Promise<PricePoint[]> {
-  const { data, error } = await supabaseAdmin().from("market_price_points").select("prices, cause, created_at")
-    .eq("league_id", leagueId).eq("book", book).eq("market_key", market).order("id", { ascending: true }).limit(5000);
-  if (error) return [];
-  return (data || []).map((r) => ({ at: r.created_at, prices: r.prices as Record<string, number>, cause: r.cause }));
+/** After a bet: record that market's new prices. */
+export async function recordAfterTrade(leagueId: string, book: number, m: Market, db: Db = supabaseAdmin()) {
+  if (!charted(m)) return;
+  const nets = await readNets(leagueId, book, m.key, db);
+  if (!nets) return;
+  const pools = new Map<string, { net: number; volume: number }>();
+  for (const [id, net] of nets) pools.set(poolKey(m.key, id), { net, volume: 0 });
+  const crowd = withCrowd({ markets: [m] } as unknown as MarketBook, pools);
+  await recordPrices(leagueId, book, crowd, "bet", m.key, db);
+}
+
+/** The most points one chart draws. */
+const PRICE_POINTS = 5000;
+/** One market's price history, oldest first (the newest PRICE_POINTS of it). */
+export async function priceHistory(leagueId: string, book: number, market: string, db: Db = supabaseAdmin()): Promise<PricePoint[]> {
+  const rows = await allRows<{ prices: Record<string, number>; cause: PricePoint["cause"]; created_at: string }>((f, t) => db.from("market_price_points").select("prices, cause, created_at")
+    .eq("league_id", leagueId).eq("book", book).eq("market_key", market).order("id", { ascending: false }).range(f, t), PRICE_POINTS)
+    .catch((e: Error) => { console.error("price history", leagueId, market, e.message); return []; });
+  return rows.reverse().map((r) => ({ at: r.created_at, prices: r.prices, cause: r.cause }));
 }
 
 // ---------------------------------------------------------------- one team's bets (team page Markets tab)
@@ -1400,26 +1481,27 @@ export type TeamBet = {
 
 /** Every bet by the member(s) running this team, rebuilt from the public trade log:
  *  open positions, and finished ones (settled, or fully cancelled) with their result. */
-export async function teamBets(leagueId: string, book: number, teamAbbr: string, teamUser?: string): Promise<{ open: TeamBet[]; done: TeamBet[]; members: string[] }> {
-  const admin = supabaseAdmin();
+export async function teamBets(leagueId: string, book: number, teamAbbr: string, teamUser?: string, admin: Db = supabaseAdmin()): Promise<{ open: TeamBet[]; done: TeamBet[]; members: string[] }> {
+  // Throws when something can't be read (the team page then leaves the tab out).
   // The team's member: set on the site (team_abbr), or whose EA name is the team's in-game user.
-  const [{ data: mem }, { data: traders }] = await Promise.all([
+  const [{ data: mem, error: me }, traders] = await Promise.all([
     admin.from("league_members").select("user_id, team_abbr").eq("league_id", leagueId),
-    admin.from("market_trades").select("user_id").eq("league_id", leagueId).eq("season", book).limit(20000),
+    allRows<{ user_id: string }>((f, t) => admin.from("market_trades").select("user_id").eq("league_id", leagueId).eq("season", book).order("id").range(f, t)),
   ]);
-  const all = [...new Set([...(mem || []).map((r) => r.user_id), ...(traders || []).map((r) => r.user_id)])];
-  const allNames = await memberNames(all);
+  if (me) throw new Error(me.message);
+  const all = [...new Set([...(mem || []).map((r) => r.user_id), ...traders.map((r) => r.user_id)])];
+  const allNames = await memberNames(all, admin, true);
   const who = (teamUser || "").trim().toLowerCase();
   const ids = all.filter((id) => (mem || []).some((r) => r.user_id === id && (r.team_abbr || "").toLowerCase() === teamAbbr.toLowerCase())
     || (who && (allNames.get(id) || "").trim().toLowerCase() === who));
   if (!ids.length) return { open: [], done: [], members: [] };
   const names = allNames;
-  const { data, error } = await admin.from("market_trades").select("user_id, market_key, outcome_id, side, kind, qty, amount, created_at")
-    .eq("league_id", leagueId).eq("season", book).in("user_id", ids).order("id", { ascending: true }).limit(10000);
-  if (error) throw new Error(error.message);
+  const data = await allRows<{ user_id: string; market_key: string; outcome_id: string; side: "yes" | "no"; kind: string; qty: number; amount: number; created_at: string }>((f, t) =>
+    admin.from("market_trades").select("user_id, market_key, outcome_id, side, kind, qty, amount, created_at")
+      .eq("league_id", leagueId).eq("season", book).in("user_id", ids).order("id", { ascending: true }).range(f, t));
   const live = new Map<string, TeamBet>();
   const done: TeamBet[] = [];
-  for (const r of data || []) {
+  for (const r of data) {
     const k = `${r.user_id}|${r.market_key}|${r.outcome_id}|${r.side}`;
     const qty = Number(r.qty), amount = Number(r.amount);
     let b = live.get(k);
@@ -1474,9 +1556,11 @@ export async function voidPlayerPropBets(a: { leagueId: string; gameIds: number[
 }
 
 /** Is this player suspended for that week right now? Read straight from the database (not the cached league
- *  data, which can be up to a minute old on another server), so a bet can't slip in after /suspendbet. */
-export async function suspendedNow(leagueId: string, season: number, week: number, playerId: number): Promise<boolean> {
-  const { data } = await supabaseAdmin().from("leagues").select("suspensions:settings->suspensions").eq("id", leagueId).maybeSingle();
+ *  data, which can be up to a minute old on another server), so a bet can't slip in after /suspendbet.
+ *  Throws when it can't be read, which is not "not suspended". */
+export async function suspendedNow(leagueId: string, season: number, week: number, playerId: number, db: Db = supabaseAdmin()): Promise<boolean> {
+  const { data, error } = await db.from("leagues").select("suspensions:settings->suspensions").eq("id", leagueId).maybeSingle();
+  if (error) throw new Error(error.message);
   const s = (data as { suspensions?: Record<string, Record<string, Record<string, unknown>>> | null } | null)?.suspensions;
   return Boolean(s?.[String(season)]?.[String(week)]?.[String(playerId)]);
 }

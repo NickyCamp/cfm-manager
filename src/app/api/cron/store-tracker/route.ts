@@ -14,5 +14,11 @@ export async function GET(req: Request) {
     ? req.headers.get("authorization") === `Bearer ${secret}`
     : (req.headers.get("user-agent") || "").startsWith("vercel-cron/");
   if (!ok) return NextResponse.json({ error: "Not allowed." }, { status: 401 });
-  return NextResponse.json({ leagues: await storeTrackerCron().catch((e) => ({ error: (e as Error).message })) });
+  // a crashed run is logged and answered 500, so Vercel shows it failed; the other crons are separate requests
+  try {
+    return NextResponse.json({ leagues: await storeTrackerCron() });
+  } catch (e) {
+    console.error("store tracker cron failed", e);
+    return NextResponse.json({ error: "The store tracker run failed; see the logs." }, { status: 500 });
+  }
 }

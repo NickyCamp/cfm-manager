@@ -4,7 +4,7 @@
 // Running it again finds everything and makes nothing. The ids are kept in leagues.settings.redemption.
 import { findQueueChannel, lockTracker, publicReadOnly, realChannelDeps, type Chan, type StoreChannelDeps } from "./storeTracker";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
-import { withLeagueLock } from "./lock";
+import { LOCK_UNREAD, withLeagueLock } from "./lock";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import type { RedemptionChannels } from "@/lib/redemptions/types";
 
@@ -29,7 +29,7 @@ const realSetupDeps = (): SetupDeps => ({
   ...realChannelDeps,
   league: leagueBySlug,
   save: (leagueId, cfg) => updateLeagueSettings(leagueId, (s) => { s.redemption = cfg; return s; }),
-  serial: (leagueId, busy, work) => withLeagueLock(leagueId, "redemption", busy, work),
+  serial: (leagueId, busy, work) => withLeagueLock(leagueId, "redemption", busy, work, { unread: LOCK_UNREAD as typeof busy }),
 });
 
 const BUSY = "The Redemption channels are busy (another command, or something is being posted). Try again in a minute.";

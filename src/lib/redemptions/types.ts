@@ -64,3 +64,8 @@ export type RedemptionChannels = {
 
 /** An event's posts in #redemption-info and #redemption-tracker (redemption_events.info_message_ids). */
 export type EventPosts = { info: string[]; tracker: string[] };
+
+/** A deleted event's post that is still to be removed: when it was first written down, and how often removing it has failed. */
+export type Leftover = { id: string; since: string; tries: number };
+/** leagues.settings.redemptionLeftovers. */
+export type Leftovers = { info: Leftover[]; tracker: Leftover[] };

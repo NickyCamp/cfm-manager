@@ -19,14 +19,14 @@ import { memberStatus, type QueueView, type UseStatus } from "@/lib/store/queueT
 import { afterResponse, ownRoster } from "@/lib/store/site";
 import { snapshotOf } from "@/lib/store/verify";
 import { cancelRedemption, createEvent, deleteEvent, httpStatus, isId, publishAndPost, redeem, RedemptionsUnavailable, unpublishEvent, updateEvent, type Fail, type RedemptionDb } from "./actions";
-import { grantQueueDb, grantUseDb, loadEvents, loadMemberGrantUses, loadRedemptions, redemptionDb, redemptionPostDb } from "./db";
+import { grantQueueDb, grantUseDb, loadEvents, loadMemberGrantUses, loadRedemptions, redemptionDb, redemptionPostDb, type PostDb } from "./db";
 import { eventPhase, isExpired, isLocked, isPublished, memberEvents, storeLink, type EventPhase, type MemberEvent } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG, grantChoices, grantDescription, type GrantChoice } from "./inventory";
 import { inventoryOrDefault } from "./inventoryDb";
 import type { RedeemedUse } from "./limitUses";
 import { afterEventChanged, afterEventDeleted, afterGrantApplied, afterGrantCancelled, afterGrantUse, afterPick, afterPickCancelled } from "./hooks";
 import { cancelGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type GrantQueueDeps } from "./queue";
-import type { RedemptionEvent } from "./types";
+import type { EventPosts, RedemptionEvent } from "./types";
 import { GRANT_PREFIX, useGrant, type GrantUseDb, type UseGrantInput } from "./use";
 
 export type ActionReply = { status: number; body: Record<string, unknown> };
@@ -48,10 +48,19 @@ async function answer(work: () => Promise<ActionReply>): Promise<ActionReply> {
  *  calendar; it counts whether or not the store is on. Empty: the league has none. Throws when the settings can't be read: a failed read
  *  must never look like "no calendar" and drop the caps. */
 export async function seasonStarts(leagueId: string): Promise<string[]> {
-  const held = await cachedSettingsWithRev(supabaseAdmin(), leagueId);
+  const held = await cachedSettingsWithRev(supabaseAdmin(), leagueId).catch((e: Error) => { console.error("redemptions: season calendar", leagueId, e.message); return null; });
   if (!held) throw new RedemptionsUnavailable("Couldn't read the league's season calendar. Try again in a minute.");
   const starts = (held.settings?.storeTracker as { seasonStarts?: unknown } | undefined)?.seasonStarts;
   return Array.isArray(starts) ? starts.filter((s): s is string => typeof s === "string") : [];
+}
+
+/** Deletes a draft, then takes down what it had posted (`unpost`). The post ids go with the row, so they are read first (a draft
+ *  normally has none), and nothing is deleted when they can't be: the posts would be left with nothing that knows them. */
+export async function deleteAndUnpost(db: Parameters<typeof deleteEvent>[0], postDb: Pick<PostDb, "posts">, eventId: unknown, unpost: (posts: EventPosts) => void) {
+  const posts = isId(eventId) ? await postDb.posts(eventId) : null;
+  const r = await deleteEvent(db, { eventId });
+  if (r.ok && posts) unpost(posts);
+  return r;
 }
 
 // ---------- the routes ----------
@@ -76,13 +85,8 @@ export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>
       case "update": return changed(await updateEvent(db, input.eventId, input.event, by, await inventoryOrDefault(leagueId)));
       case "publish": return done(await publishAndPost(db, new Date(), { eventId: input.eventId, by }, follow));
       case "unpublish": return changed(await unpublishEvent(db, { eventId: input.eventId }));
-      case "delete": {
-        // the post ids go with the row, so they are read first (a draft normally has none)
-        const posts = isId(input.eventId) ? await redemptionPostDb(leagueId).posts(input.eventId).catch(() => null) : null;
-        const r = await deleteEvent(db, { eventId: input.eventId });
-        if (r.ok && posts) afterResponse(() => afterEventDeleted({ leagueId, posts }));
-        return done(r);
-      }
+      case "delete":
+        return done(await deleteAndUnpost(db, redemptionPostDb(leagueId), input.eventId, (posts) => afterResponse(() => afterEventDeleted({ leagueId, posts }))));
       case "cancel": {
         const r = await cancelRedemption(db, new Date(), { redemptionId: input.redemptionId, by, requestId: crypto.randomUUID() });
         if (r.ok) afterResponse(() => afterPickCancelled({ leagueId, redemptionId: String(input.redemptionId), by }));

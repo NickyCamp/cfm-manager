@@ -19,7 +19,7 @@ import { discordOf, leagueBySlug } from "./links";
 import { BRAND, hexColor, type Embed } from "./api";
 import { weekIndex } from "./matchup";
 import { channelGone, dc, dcWithFiles, sleep } from "./rest";
-import { withLeagueLock } from "./lock";
+import { LOCK_UNREAD, withLeagueLock } from "./lock";
 import { postBoxScore } from "./gameFinals";
 
 /** True only when Discord says the channel is gone. If Discord can't say (rate limit, outage), assume it's
@@ -141,7 +141,7 @@ function gameEmbed(slug: string, d: LeagueData, g: Game, a: Team, h: Team, ids: 
 export async function syncGameChannels(slug: string, pick?: { year?: number; week?: number }): Promise<string> {
   const lg = await leagueBySlug(slug);
   if (!lg) return "This league isn't linked to a Discord server (/link).";
-  return withLeagueLock(lg.id, "gameChannels", BUSY, () => syncGameChannelsNow(slug, pick).catch((e) => `Stopped: ${(e as Error).message}`));
+  return withLeagueLock(lg.id, "gameChannels", BUSY, () => syncGameChannelsNow(slug, pick).catch((e) => `Stopped: ${(e as Error).message}`), { unread: LOCK_UNREAD });
 }
 const BUSY = "The game channels are already being updated (someone else's command). Give it a minute, then try again.";
 
@@ -269,7 +269,7 @@ export async function refreshGameChannelMessage(slug: string, gameId: number): P
 export async function removeGameChannels(slug: string, pick?: { year?: number; week?: number }): Promise<string> {
   const lg = await leagueBySlug(slug);
   if (!lg) return "Game channels aren't set up here.";
-  return withLeagueLock(lg.id, "gameChannels", BUSY, () => removeGameChannelsNow(slug, pick).catch((e) => `Stopped: ${(e as Error).message}`));
+  return withLeagueLock(lg.id, "gameChannels", BUSY, () => removeGameChannelsNow(slug, pick).catch((e) => `Stopped: ${(e as Error).message}`), { unread: LOCK_UNREAD });
 }
 
 async function removeGameChannelsNow(slug: string, pick?: { year?: number; week?: number }): Promise<string> {

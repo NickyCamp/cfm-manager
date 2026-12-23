@@ -1,13 +1,14 @@
 // Holiday redemptions' part of the 15-minute cron (discord/storeTracker.ts storeTrackerCron). It runs for every league, with or without the
-// store tracker, since any league can redeem. Two jobs:
+// store tracker, since any league can redeem. Three jobs:
 //  - applied uses still waiting to be seen in Madden are compared with the synced ratings, the store's way (store/verify.ts, verifyRun.ts
 //    verifyApplied) over redemption_uses; a use that never shows up is flagged and both of its posts are edited;
 //  - an event whose picking has closed, or whose use-by date has passed, gets its info and tracker posts redrawn, once for each date. Nothing
-//    about the event or its items changes: both are read from the dates wherever they are shown or used (holdings.ts).
+//    about the event or its items changes: both are read from the dates wherever they are shown or used (holdings.ts);
+//  - a deleted event's posts that couldn't be removed at the time are tried again.
 // With nothing to do it costs one small read for each job. Each league has its own try/catch, so one can't stop the next.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { postDatePassed, postUseApplied, postVerifyFlag, realPostDeps, type PostDeps } from "@/lib/discord/redemptionTracker";
+import { postDatePassed, postUseApplied, postVerifyFlag, realPostDeps, removeLeftoverPosts, type PostDeps } from "@/lib/discord/redemptionTracker";
 import type { Player } from "@/lib/league/types";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { saveVerify } from "@/lib/store/queueDb";
@@ -109,10 +110,19 @@ async function redrawPassed(deadline: number | undefined, deps: CronDeps, out: R
   if (done) out["redemption dates"] = `${done} event${done === 1 ? "" : "s"} past the close of picking or the use-by date.`;
 }
 
+async function removeDeleted(deadline: number | undefined, deps: CronDeps): Promise<void> {
+  const { data, error } = await deps.client().from("leagues").select("id").not("settings->redemptionLeftovers", "is", null);
+  if (error) throw new Error(`couldn't read the leagues: ${error.message}`);
+  for (const { id } of (data || []) as { id: string }[]) {
+    if (deps.now().getTime() >= (deadline ?? Infinity)) { deps.log("redemption posts: out of time; the rest is done next run"); return; }
+    await removeLeftoverPosts(id, deps.posts); // logs its own failures
+  }
+}
+
 /** One run. `deadline` (ms since epoch): nothing further is started after it. Never throws; says what it did, by league. */
 export async function redemptionCron(o: { deadline?: number } = {}, deps: CronDeps = realCronDeps()): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  for (const [name, job] of [["verify", checkUses], ["dates", redrawPassed]] as const) {
+  for (const [name, job] of [["verify", checkUses], ["dates", redrawPassed], ["deleted posts", removeDeleted]] as const) {
     try { await job(o.deadline, deps, out); } catch (e) { deps.log(`redemption ${name} failed: ${(e as Error).message}`); }
   }
   return out;
