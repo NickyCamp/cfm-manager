@@ -4,8 +4,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cardMoney, payoutButton, watchForRun, type PayDeps, type RunWatch } from "../src/lib/discord/payouts";
-import { markFromSite } from "../src/lib/payoutLines";
-import { discordLinkOf } from "../src/lib/tickets";
+import { markFromSite, owedByMember } from "../src/lib/payoutLines";
+import { discordLinkOf, moveTickets } from "../src/lib/tickets";
 
 const LEAGUE = "league-a", KEY = "2027-1-3.abc", USER = "user-a";
 const DISCORD = "111111111111111111", OTHER = "222222222222222222", ADMIN = "999999999999999999", ADMIN2 = "888888888888888888";
@@ -322,6 +322,57 @@ test("the admin panel never reopens a sent line, or applies one being paid", asy
   assert.equal(rows[2].applied_at, null);
   assert.ok(rows[1].applied_at && rows[3].applied_at);
   assert.equal(rows[0].applied_by, "Admin · paid move 41");
+});
+
+// ---------- the site's owed list ----------
+
+const owedRow = (id: number, amount: number, appliedBy: string | null = null, note = "prize", userId = USER) => ({ id, userId, user: "Member", amount, kind: "credit", note, appliedBy });
+
+test("the site's list owes only free lines, and shows unsure and in-progress ones apart", () => {
+  const [m] = owedByMember([
+    owedRow(1, 2000),
+    owedRow(2, 5000, "check UnbelievaBoat · move 12"),
+    owedRow(3, 300, null, FLAG_NOTE),
+    owedRow(4, 700, `paying ${ADMIN} ${(NOW - 10 * 60_000).toString(36)}`), // never recorded
+    owedRow(5, 100, `paying ${ADMIN} ${NOW.toString(36)}`), // in flight
+    owedRow(6, 40, `waiting ${ADMIN} abc`),
+    owedRow(7, 50, "confirmed not sent · Admin", FLAG_NOTE),
+  ], NOW);
+  assert.deepEqual([m.net, m.ids], [2050, [1, 7]]);
+  assert.equal(m.lines.length, 2);
+  assert.deepEqual([m.check!.amount, m.check!.lines.length, m.busy], [6000, 3, 140]);
+});
+
+test("a member with nothing free gets no amount and no lines to mark", () => {
+  const [a, b] = owedByMember([owedRow(1, 5000, "check x"), owedRow(2, 80, "waiting 1 abc", "prize", "user-b")], NOW);
+  assert.deepEqual([a.net, a.ids, a.check!.amount, a.busy], [0, [], 5000, null]);
+  assert.deepEqual([b.net, b.ids, b.check, b.busy], [0, [], null, 80]);
+});
+
+// ---------- the Ticket move log ----------
+
+test("a 408 is logged as may have gone through, another 4xx as refused", async () => {
+  const keys = ["NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "UNBELIEVABOAT_TOKEN"] as const;
+  const before = keys.map((k) => process.env[k]), realFetch = globalThis.fetch;
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "http://db.test";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = process.env.UNBELIEVABOAT_TOKEN = "test";
+  try {
+    for (const [status, unsureMove] of [[408, true], [403, false]] as const) {
+      let logged = "";
+      globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).includes("unbelievaboat.com")) return new Response(JSON.stringify({ message: "no" }), { status });
+        if (init?.method === "POST") return new Response(JSON.stringify({ id: 5 }), { status: 201, headers: { "content-type": "application/json" } });
+        logged = String(JSON.parse(String(init?.body)).error);
+        return new Response(null, { status: 204 });
+      }) as typeof fetch;
+      const r = await moveTickets({ cfg: CFG, leagueId: LEAGUE, book: 20271, userId: USER, discordId: DISCORD, amount: 500, kind: "payout", reason: "test" });
+      assert.equal(r.ok, false);
+      assert.equal(logged.includes("may have gone through: check UnbelievaBoat"), unsureMove, `${status}: ${logged}`);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    keys.forEach((k, i) => { if (before[i] === undefined) delete process.env[k]; else process.env[k] = before[i]; });
+  }
 });
 
 // ---------- watching for the command ----------

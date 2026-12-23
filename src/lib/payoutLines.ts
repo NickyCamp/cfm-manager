@@ -57,6 +57,35 @@ export async function swap(db: Db, lines: Line[], patch: (l: Line) => Record<str
   return { error: null, ids };
 }
 
+/** One member on the site admin panel's payouts list. */
+export type OwedMember = {
+  userId: string; name: string;
+  /** What's owed, and the only lines behind the command and "Mark applied". */
+  net: number; ids: number[]; lines: string[];
+  /** Lines that may already have been sent: shown apart, with no command. */
+  check: { amount: number; lines: string[] } | null;
+  /** Tickets being sent right now, or whose command an admin has been given. Null when there are none. */
+  busy: number | null;
+};
+type OwedRow = { id: number; userId: string; user: string; amount: number; kind: string; note: string; appliedBy: string | null };
+
+/** Unapplied ledger lines, member by member, for the site admin panel. */
+export function owedByMember(rows: OwedRow[], now: number): OwedMember[] {
+  const members = new Map<string, { name: string; owed: OwedRow[]; check: OwedRow[]; busy: OwedRow[] }>();
+  for (const r of rows) {
+    const m = members.get(r.userId) || { name: r.user, owed: [], check: [], busy: [] };
+    const busy = inFlight(r.appliedBy, now) || /^waiting/.test(r.appliedBy || "");
+    (busy ? m.busy : isUnclear(r.note, r.appliedBy) ? m.check : m.owed).push(r);
+    members.set(r.userId, m);
+  }
+  const text = (r: OwedRow) => `${r.amount >= 0 ? "+" : "−"}${Math.round(Math.abs(r.amount)).toLocaleString("en-US")} · ${r.note || r.kind}`;
+  return [...members].map(([userId, m]) => ({
+    userId, name: m.name, net: total(m.owed), ids: m.owed.map((r) => r.id), lines: m.owed.map(text),
+    check: m.check.length ? { amount: total(m.check), lines: m.check.map(text) } : null,
+    busy: m.busy.length ? total(m.busy) : null,
+  }));
+}
+
 /** The site admin panel's "Mark applied" / "not applied". A line being paid right now is left alone, and one the bot
  *  sent through UnbelievaBoat is never reopened (it could be paid twice). */
 export async function markFromSite(db: Db, leagueId: string, action: "apply" | "undo", ids: number[], by: string, now = new Date()): Promise<{ ok: true; text: string } | { ok: false; error: string }> {

@@ -111,7 +111,7 @@ export async function moveTickets(a: { cfg: TicketsConfig; leagueId: string; boo
     return { ok: true, id, balance: after };
   } catch (e) {
     const msg = (e as Error).message;
-    const clear = /UnbelievaBoat 4\d\d/.test(msg);
+    const clear = /^UnbelievaBoat (?!408)4\d\d/.test(msg); // a 408 may have gone through
     await db.from("market_ticket_moves").update({ status: "failed", error: (clear ? msg : `${msg} (may have gone through: check UnbelievaBoat)`).slice(0, 300) }).eq("id", id);
     return { ok: false, id, error: msg };
   }
