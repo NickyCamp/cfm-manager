@@ -255,13 +255,17 @@ export async function blaze(t: EaToken, s: BlazeSession, req: BlazeRequest): Pro
   const text = await res.text();
   let j;
   // a parser's error would quote the reply
-  try { j = JSON.parse(text); } catch { throw new EaError(`The Madden servers sent an unreadable reply (HTTP ${res.status}).`, text.slice(0, 300), { status: res.status }); }
+  const unreadable = () => new EaError(`The Madden servers sent an unreadable reply (HTTP ${res.status}).`, text.slice(0, 300), { status: res.status });
+  try { j = JSON.parse(text); } catch { throw unreadable(); }
+  if (!j || typeof j !== "object") throw unreadable();
   if (j.error) {
     throw new EaError("The Madden servers returned an error.", JSON.stringify(j.error).slice(0, 300),
       { status: res.status, errorName: typeof j.error.errorname === "string" ? j.error.errorname : undefined, errorCode: Number(j.error.errorcode) || undefined });
   }
   // a failed HTTP reply is never data, whatever its body says
   if (!res.ok) throw new EaError(`The Madden servers answered HTTP ${res.status}.`, text.slice(0, 300), { status: res.status });
+  // an odd reply is EA's, not a bug of ours (ourFault): never a TypeError from reading into it
+  if (!j.responseInfo || typeof j.responseInfo !== "object") throw unreadable();
   return j.responseInfo.value;
 }
 

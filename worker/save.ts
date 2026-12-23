@@ -10,7 +10,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { readJsonGz, type WorkerStorage } from "./files";
 import { incompletePull } from "./check";
 import { buildLeagueData, mergeHistory, recordGameUsers } from "../src/lib/league/build";
-import { healRenumberedLog, remapLeagueTeams, teamIdMap } from "../src/lib/league/teamIds";
+import { healRenumberedLog, remapHistoryTeams, remapLeagueTeams, teamIdMap } from "../src/lib/league/teamIds";
 import { appendEvents, diffLeague, diffNames, dropRefound, seedHistory, type LeagueHistory, type Rename } from "../src/lib/league/history";
 import { withCorrectedAbilityTiers } from "../src/lib/league/abilityTiers";
 import { archiveSeason, mergeArchived, type SeasonArchive } from "../src/lib/league/seasons";
@@ -29,6 +29,10 @@ export type SaveDeps = {
   force?: boolean;
   /** Runs once the pull has passed every check, before anything of the league's is replaced. False: stop there. */
   beforeSave?: () => Promise<boolean>;
+  /** After an EA team-id renumbering, runs before anything of the league's is replaced, to move what the league keeps
+   *  elsewhere under team ids onto the new ones. False: stop there (the next sync sees the same renumbering and tries
+   *  again; it must be safe to run twice). */
+  onRenumber?: (m: Map<number, number>) => Promise<boolean>;
 };
 
 export type Built = {
@@ -37,6 +41,8 @@ export type Built = {
   /** prev and data with corrected ability tiers, for comparing them the way the site shows them. */
   fixed: { prev: LeagueData | null; data: LeagueData };
   history: LeagueHistory;
+  /** EA's team-id renumbering this sync found (old id → new id); empty when none. */
+  renum: Map<number, number>;
 };
 
 const gz = (value: unknown) => gzipSync(Buffer.from(JSON.stringify(value)));
@@ -61,23 +67,26 @@ export async function buildAndSave(slug: string, files: Record<string, unknown>,
       log(`- **EA's reply was incomplete (${missing}); nothing was replaced. The next sync tries again.**`);
       return null;
     }
-    if (deps.force) log(`- **Forced save:** the completeness check was skipped for this run${missing ? ` (it would have refused: ${missing})` : ""}.`);
-    if (renum.size) log(`- EA renumbered ${renum.size} team ids; the last sync's data was moved onto the new ids.`);
+    // said once the data is saved: a save that then fails must show its own reason, not this
+    const forced = deps.force ? `- **Forced save:** the completeness check was skipped for this run${missing ? ` (it would have refused: ${missing})` : ""}.` : null;
+    if (renum.size) log(`- EA renumbered ${renum.size} team ids; the last sync's data and the transaction log were moved onto the new ids.`);
     const data = mergeHistory(prev, fresh);
     // Who had a user in each game just played, for the stat limits against the CPU. Never costs the sync.
     try { recordGameUsers(prev, data); } catch (e) { log(`- Couldn't record who had a user in the games just played: ${logError(e)}`); }
     seasons = await readSeasons(storage, slug, data.season.year, log);
     await resolvePortraits(prev, data, log);
-    const history = updateHistory(slug, savedHistory, prev, data, log, deps.approved);
+    const history = updateHistory(slug, renum.size && savedHistory ? remapHistoryTeams(savedHistory, renum) : savedHistory, prev, data, log, deps.approved);
     const historyGz = gz(history), dataGz = gz(data);
 
     if (deps.beforeSave && !(await deps.beforeSave())) return null;
+    if (renum.size && deps.onRenumber && !(await deps.onRenumber(renum))) return null;
     const hup = await put(storage, `${slug}/history.json.gz`, historyGz);
     if (hup.error) { log(`- **Couldn't save the transaction log:** ${hup.error.message}. The league data wasn't replaced, so the next sync records these moves.`); return null; }
     const up = await put(storage, `${slug}/data.json.gz`, dataGz);
     if (up.error) { log(`- **Couldn't save the league data:** ${up.error.message}`); return null; }
+    if (forced) log(forced);
     log(`- Built league data: ${data.teams.length} teams, ${data.players.length} players, ${data.games.length} games, ${data.lines.length} stat lines (${(dataGz.length / 1024).toFixed(0)} KB).${data.season.capYear ? ` Contracts are on ${data.season.capYear}.` : ""}`);
-    built = { prev, data, fixed: { prev, data }, history };
+    built = { prev, data, fixed: { prev, data }, history, renum };
   } catch (e) {
     // never the error as it came: the report and log are public
     log(`- **Couldn't build the league data:** ${logError(e)}`);

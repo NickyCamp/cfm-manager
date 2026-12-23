@@ -902,6 +902,15 @@ export async function removeActivityChannels(st: Pick<ActivityState, "channelId"
   await deps.dc("DELETE", `/channels/${st.categoryId}`);
 }
 
+/** What /activitychannels Remove answers. `problem`: something wasn't removed (the payout channel, and so the category
+ *  kept for it), so it never says the channels were deleted. `saved`: the counts were cleared. */
+export function removeReply(problem: string | undefined, saved: boolean): string {
+  if (!saved) return problem
+    ? `Activity tracking couldn't be fully removed: ${problem} That also couldn't be saved. Run Remove again.`
+    : "The activity channels were deleted, but that couldn't be saved. Run Remove again.";
+  return ["Activity tracking removed (the channel and its counts). Run /activitychannels again to start over from the current week.", problem].filter(Boolean).join(" ");
+}
+
 /** /activitychannels: make or repair the channel and catch up; Remove deletes the channel and the counts. */
 export async function activityChannelsCmd(slug: string, remove: boolean): Promise<string> {
   const lg = await leagueBySlug(slug);
@@ -910,12 +919,10 @@ export async function activityChannelsCmd(slug: string, remove: boolean): Promis
     const st = readActivity(lg);
     if (!st) return "Activity tracking isn't set up.";
     const problem = await removeActivityChannels(st, { dc, payouts: async () => (await import("./activityPayoutChannel")).removePayoutChannel(slug) });
+    let saved = true;
     try { await save(lg, null); }
-    catch (e) {
-      console.error("activity remove", slug, (e as Error).message);
-      return "The activity channels were deleted, but that couldn't be saved. Run Remove again.";
-    }
-    return ["Activity tracking removed (the channel and its counts). Run /activitychannels again to start over from the current week.", problem].filter(Boolean).join(" ");
+    catch (e) { saved = false; console.error("activity remove", slug, (e as Error).message); }
+    return removeReply(problem, saved);
   }
   let ran = false;
   const out = await withLeagueLock(lg.id, "activity", BUSY, async () => {

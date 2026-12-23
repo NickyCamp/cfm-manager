@@ -662,3 +662,82 @@ test("portrait checks stop at their time budget, and don't settle for the older 
   assert.ok(urls.every((u) => u.includes("madden-nfl-27")));
   assert.match(logs.join(), /24 are left for a later sync/);
 });
+
+// ---------- EA team-id renumbering ----------
+
+test("renumbering: the saved transaction log is moved onto the new team ids, with no fake trades", async () => {
+  const f = await synced();
+  assert.ok((await save(f, pull({ at: LATER, released: [100] }))).built);
+  const before = f.read<LeagueHistory>(HIST).events.filter((e) => e.p === 100);
+  assert.equal(before[0]?.from, 1);
+  const moved: Map<number, number>[] = [];
+  const built = await buildAndSave("tl", pull({ at: LATEST, released: [100], shift: 1000 }), {
+    storage: f.storage, log: () => {}, onRenumber: async (m) => { moved.push(m); return true; },
+  });
+  assert.ok(built);
+  assert.equal(built.renum.get(1), 1001);
+  assert.equal(moved.length, 1);
+  const events = f.read<LeagueHistory>(HIST).events;
+  assert.equal(events.find((e) => e.p === 100)?.from, 1001, "the old release now names the team's new id");
+  assert.equal(events.filter((e) => e.kind === "trade").length, 0, "no player looks traded");
+});
+
+test("renumbering: when the settings can't be moved, nothing is replaced and the next sync tries again", async () => {
+  const f = await synced();
+  const refused = await buildAndSave("tl", pull({ at: LATER, shift: 1000 }), { storage: f.storage, log: () => {}, onRenumber: async () => false });
+  assert.equal(refused, null);
+  assert.deepEqual(f.uploads, []);
+  let again = 0;
+  const built = await buildAndSave("tl", pull({ at: LATER, shift: 1000 }), { storage: f.storage, log: () => {}, onRenumber: async () => { again++; return true; } });
+  assert.ok(built);
+  assert.equal(again, 1);
+});
+
+test("renumbering: no renumbering, no settings move", async () => {
+  const f = await synced();
+  let calls = 0;
+  assert.ok(await buildAndSave("tl", pull({ at: LATER }), { storage: f.storage, log: () => {}, onRenumber: async () => { calls++; return true; } }));
+  assert.equal(calls, 0);
+});
+
+// ---------- the sign-in's renewal partway through a pull ----------
+
+test("a renewal EA refuses partway through the pull stops it as a sign-in problem, not a crash", async () => {
+  const refused = new EaError("EA sign-in expired.", '{"error":"invalid_grant"}', { status: 400, errorName: "invalid_grant" });
+  let calls = 0;
+  const r = await withFetch(async () => { calls++; return json({}); },
+    () => fullPull(token, session, 1, hub, () => {}, LEAGUE_BUDGET_MS, async () => { throw refused; }));
+  assert.equal(calls, 2, "teams and standings, then no more");
+  assert.equal(r.renewal, refused);
+  assert.deepEqual(r.fails, ["the EA sign-in couldn't be renewed"]);
+  // run.ts: EA's refusal or trouble keeps the run green; our own failure doesn't
+  assert.equal(signInOutcome([ourFault(r.renewal)]), "no EA sign-in");
+  const dropped = Object.assign(new Error("fetch failed"), { name: "TypeError" });
+  assert.equal(signInOutcome([ourFault(dropped)]), "no EA sign-in");
+  assert.equal(signInOutcome([ourFault(new EaError("bad secret", "{}", { status: 400, errorName: "invalid_client" }))]), "failed");
+});
+
+test("a renewal that works keeps the pull going with the new token", async () => {
+  let renewed = 0;
+  const r = await withFetch(async () => json({}),
+    () => fullPull(token, session, 1, hub, () => {}, LEAGUE_BUDGET_MS, async (t) => { renewed++; return { ...t, accessToken: `a${renewed}` }; }));
+  assert.equal(r.renewal, undefined);
+  assert.ok(renewed >= 2);
+  assert.equal(r.token.accessToken, `a${renewed}`);
+});
+
+test("a forced run whose save fails shows the failure, not the forced note", async () => {
+  const f = await synced();
+  f.failWrite.add(DATA);
+  const logs: string[] = [];
+  assert.equal(await buildAndSave("tl", pull({ at: LATER, teams: 31 }), { storage: f.storage, log: (s) => logs.push(s), force: true }), null);
+  assert.match(logs.join("\n"), /Couldn't save the league data/);
+  assert.doesNotMatch(logs.join("\n"), /Forced save/);
+});
+
+test("the worker's public log never prints an error's own words", () => {
+  for (const file of fs.readdirSync("worker").filter((f) => f.endsWith(".ts"))) {
+    const src = fs.readFileSync(`worker/${file}`, "utf8");
+    assert.doesNotMatch(src, /\(e(rr)? as Error\)\.message/, `worker/${file}: use logError (src/lib/ea/syncReport.ts)`);
+  }
+});

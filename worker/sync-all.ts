@@ -38,6 +38,7 @@ import { ORPHAN_DAYS, orphanStep } from "../src/lib/league/orphan";
 import { fullPull, getHub, leagueKey } from "./pull";
 import { readFile, type WorkerStorage } from "./files";
 import { buildAndSave, type Built } from "./save";
+import { settingsOnNewTeamIds } from "./renumber";
 import { boundedPost, POST_TIMEOUT_MS } from "./post";
 import { postTransactionChannels } from "./backlog";
 import { eachLeague, leagueClock, longestWaitingFirst, nothingNew, recordingCrashes, runMode, signInOutcome, withinTime, type Clock, type Mode, type Outcome } from "./run";
@@ -115,7 +116,7 @@ async function postDiscordUpdates(lg: League, prev: LeagueData | null, data: Lea
     }
     if (msgs.length) log(`- Posted ${msgs.length} update${msgs.length === 1 ? "" : "s"} to Discord.`);
   } catch (e) {
-    log(`- Discord post failed: ${(e as Error).message}`);
+    log(`- Discord post failed: ${logError(e)}`);
   }
 }
 
@@ -139,7 +140,7 @@ async function recordTradePicks(lg: League, prev: LeagueData | null, data: Leagu
     if (r.ok && r.settings) lg.settings = r.settings as League["settings"];
     if (n) log(`- Pick tracker: picks from ${n} approved trade${n === 1 ? "" : "s"} recorded.`);
   } catch (e) {
-    log(`- Pick tracker update failed: ${(e as Error).message}`);
+    log(`- Pick tracker update failed: ${logError(e)}`);
   }
 }
 
@@ -157,7 +158,7 @@ async function postTradeTransactions(lg: League, prev: LeagueData | null, data: 
     }
     if (msgs.length) log(`- Posted ${msgs.length} trade${msgs.length === 1 ? "" : "s"} to #trade-transactions.`);
   } catch (e) {
-    log(`- Discord #trade-transactions failed: ${(e as Error).message}`);
+    log(`- Discord #trade-transactions failed: ${logError(e)}`);
   }
 }
 
@@ -176,7 +177,7 @@ async function postTradeBlock(lg: League, prev: LeagueData | null, data: LeagueD
     }
     if (msgs.length) log(`- #trade-block: ${on.length} on, ${off.length} off Madden's block (field ${data.blockKey}).`);
   } catch (e) {
-    log(`- Discord #trade-block failed: ${(e as Error).message}`);
+    log(`- Discord #trade-block failed: ${logError(e)}`);
   }
 }
 
@@ -215,7 +216,7 @@ async function postAuditFindings(lg: League, data: LeagueData, history: LeagueHi
       storeUses: (item) => (item === "long_snapper" ? longSnapperPlayers(db, lg.id) : rookieNamePlayers(db, lg.id)),
     }, log, { budgetMs: Math.max(0, Math.min(STEP_BUDGET_MS, clock.left())) });
   } catch (e) {
-    log(`- Audit posts failed: ${(e as Error).message}`);
+    log(`- Audit posts failed: ${logError(e)}`);
   }
 }
 
@@ -228,7 +229,7 @@ async function refreshMarketChannels(lg: League, log: (s: string) => void, clock
     const j = (await res.json().catch(() => ({}))) as { result?: string; error?: string };
     log(`- Discord Markets: ${j.result || j.error || `HTTP ${res.status}`}`);
   } catch (e) {
-    log(`- Discord Markets refresh failed: ${(e as Error).message}`);
+    log(`- Discord Markets refresh failed: ${logError(e)}`);
   }
 }
 
@@ -241,7 +242,7 @@ async function refreshActivity(lg: League, log: (s: string) => void, clock: Cloc
     const j = (await res.json().catch(() => ({}))) as { result?: string; error?: string };
     log(`- Discord activity: ${j.result || j.error || `HTTP ${res.status}`}`);
   } catch (e) {
-    log(`- Discord activity refresh failed: ${(e as Error).message}`);
+    log(`- Discord activity refresh failed: ${logError(e)}`);
   }
 }
 
@@ -254,7 +255,7 @@ async function refreshGameChannels(lg: League, log: (s: string) => void, clock: 
     const j = (await res.json().catch(() => ({}))) as { result?: string; error?: string };
     log(`- Discord game channels: ${j.result || j.error || `HTTP ${res.status}`}`);
   } catch (e) {
-    log(`- Discord game channels refresh failed: ${(e as Error).message}`);
+    log(`- Discord game channels refresh failed: ${logError(e)}`);
   }
 }
 
@@ -409,8 +410,16 @@ async function pullLeague(lg: League, log: (s: string) => void, finish: (result:
     return finish("unchanged", syncKey);
   }
 
-  const { files, fails, token } = await fullPull(tok, s, lg.ea_league_id, hub, log, clock.pullLeft());
+  const { files, fails, token, renewal } = await fullPull(tok, s, lg.ea_league_id, hub, log, clock.pullLeft());
   await db.from("ea_connections").update({ token_ciphertext: encryptJson(token), updated_at: new Date().toISOString() }).eq("id", conn.id);
+  if (renewal !== undefined) {
+    // Like a sign-in that failed: EA turning it down marks it expired, and neither that nor EA's trouble turns the
+    // run red (signInOutcome); only a failure on our side does.
+    if (refreshRejected(renewal)) await db.from("ea_connections").update({ status: "expired" }).eq("id", conn.id);
+    log(`- **The EA sign-in couldn't be renewed partway through the pull, so it wasn't saved:** ${logError(renewal)}`);
+    await finish("failed");
+    return signInOutcome([ourFault(renewal)]);
+  }
   if (fails.length) {
     log(`- **Some pieces failed after retries, so this pull wasn't saved:** ${fails.slice(0, 12).join("; ")}${fails.length > 12 ? ` (+${fails.length - 12} more)` : ""}`);
     return finish("failed");
@@ -487,15 +496,30 @@ async function moveRawToPrivate(slug: string, log: (s: string) => void) {
     }
     await dropPublicRaw(slug, log);
   } catch (e) {
-    log(`- Moving the raw pull to private storage failed: ${(e as Error).message}`);
+    log(`- Moving the raw pull to private storage failed: ${logError(e)}`);
   }
 }
 
 /** Builds and saves the league's files (save.ts), then the players' rating changes. Null: nothing was saved. */
 async function buildLeague(lg: League, files: Record<string, unknown>, log: (s: string) => void, approved?: Set<number>, beforeSave?: () => Promise<boolean>, force = false): Promise<Built | null> {
-  const built = await buildAndSave(lg.slug, files, { storage, log, approved, beforeSave, force });
+  const built = await buildAndSave(lg.slug, files, { storage, log, approved, beforeSave, force, onRenumber: (m) => moveSettingsTeams(lg, m, log) });
   if (built) await recordPlayerChanges(lg.id, built.fixed.prev, built.fixed.data, log);
   return built;
+}
+
+/** After an EA team-id renumbering, before the league's files are replaced: the pick tracker's settings (tradePicks,
+ *  pickMoves) onto the new ids (renumber.ts). False when that fails: nothing is saved, and the next sync sees the same
+ *  renumbering and tries again (moving ids already on the new ones changes nothing). */
+async function moveSettingsTeams(lg: League, renum: Map<number, number>, log: (s: string) => void): Promise<boolean> {
+  try {
+    const r = await updateSettings(db, lg.id, (s) => settingsOnNewTeamIds(s, renum));
+    if (!r.ok) { log(`- **EA renumbered the teams, but recorded pick trades couldn't be moved onto the new ids (${r.error ?? "unknown"}); nothing was replaced. The next sync tries again.**`); return false; }
+    if (r.changed && r.settings) { lg.settings = r.settings as League["settings"]; log("- Pick tracker: recorded pick trades moved onto EA's new team ids."); }
+    return true;
+  } catch (e) {
+    log(`- **EA renumbered the teams, but recorded pick trades couldn't be moved onto the new ids (${logError(e)}); nothing was replaced. The next sync tries again.**`);
+    return false;
+  }
 }
 
 let playerChangesWarned = false;
@@ -523,7 +547,7 @@ async function recordPlayerChanges(leagueId: string, prev: LeagueData | null, da
     }
     log(`- Player changes: ${rows.length} player${rows.length === 1 ? "" : "s"} with rating, trait or ability changes saved.`);
   } catch (e) {
-    log(`- Player changes update failed: ${(e as Error).message}`);
+    log(`- Player changes update failed: ${logError(e)}`);
   }
 }
 

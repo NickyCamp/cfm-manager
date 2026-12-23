@@ -1,5 +1,6 @@
 import type { LeagueData } from "./types";
-import type { LeagueHistory, TxEvent } from "./history";
+import type { LeagueHistory, TradePicks, TxEvent } from "./history";
+import type { PickMove } from "./picks";
 
 /** EA sometimes renumbers every team id (NCL, 2027 offseason: 776994850 → 776732706, a shift of 2^18).
  *  Old id → new id, matched by abbreviation (then nickname), only for teams whose id changed. */
@@ -75,4 +76,32 @@ export function healRenumberedLog(h: LeagueHistory, d: LeagueData): { hist: Leag
     return n;
   });
   return { hist: { ...h, events }, fixed, dropped: fake.size };
+}
+
+/** The transaction log with every event moved onto the new team ids (the sync that saw the renumbering). */
+export function remapHistoryTeams(h: LeagueHistory, m: Map<number, number>): LeagueHistory {
+  if (!m.size) return h;
+  return { ...h, events: h.events.map((e) => remapEvent(e, m)) };
+}
+
+/** settings.tradePicks moved onto the new team ids: the trade keys (`at:idA-idB`) and the receiving team ids. */
+export function remapTradePicks(tp: TradePicks | undefined, m: Map<number, number>): TradePicks | undefined {
+  if (!tp || !m.size) return tp;
+  const r = re(m);
+  const out: TradePicks = {};
+  for (const [key, got] of Object.entries(tp)) {
+    const cut = key.lastIndexOf(":");
+    const ids = key.slice(cut + 1).split("-").map(Number);
+    const k = cut >= 0 && ids.length === 2 && ids.every(Number.isFinite)
+      ? `${key.slice(0, cut)}:${ids.map(r).sort((a, b) => a - b).join("-")}` : key;
+    out[k] = Object.fromEntries(Object.entries(got).map(([team, picks]) => [String(r(Number(team))), picks]));
+  }
+  return out;
+}
+
+/** settings.pickMoves moved onto the new team ids. */
+export function remapPickMoves(moves: PickMove[] | undefined, m: Map<number, number>): PickMove[] | undefined {
+  if (!moves || !m.size) return moves;
+  const r = re(m);
+  return moves.map((x) => ({ ...x, from: r(x.from), to: r(x.to), ...(x.o ? { o: r(x.o) } : {}) }));
 }
