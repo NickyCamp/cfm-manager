@@ -140,7 +140,8 @@ export function whoMayRedeemInDiscord(
   return whoMayRedeem(slug, {
     leagueId: deps.leagueId,
     isMember: deps.isMember,
-    userId: async () => (discordId ? deps.userFor(discordId).catch(() => null) : null),
+    // throws when the link can't be checked (/redeem then says something went wrong, not "run /connect")
+    userId: async () => (discordId ? deps.userFor(discordId) : null),
     discordId: async () => discordId,
   });
 }
@@ -391,7 +392,7 @@ export type AdminRedemptions =
   | { state: "ready"; events: AdminEvent[]; /** What an option can grant, from the redemption inventory. */ items: (GrantChoice & { description?: string })[]; queue: AdminQueue };
 
 /** Redeemed items' uses: waiting (oldest first) and the latest handled; `error`: couldn't be read. */
-export type AdminQueue = { pending: QueueView[]; history: QueueView[]; /** Applied in the last 30 days but never seen in Madden. */ notMatched: QueueView[] } | { error: string };
+export type AdminQueue = { pending: QueueView[]; history: QueueView[]; /** Applied in the last 30 days but never seen in Madden (null: couldn't be read). */ notMatched: QueueView[] | null } | { error: string };
 
 /** The names the store tracker knows, else the linked site account's. */
 async function namesFor(ids: string[], cached: Record<string, string>): Promise<Map<string, string>> {
@@ -422,7 +423,7 @@ export async function loadAdminRedemptions(slug: string): Promise<AdminRedemptio
         (e) => ({ ok: false as const, error: e instanceof StoreUnavailable ? e.message : "Couldn't read the queue. Try again in a minute." })),
     ]);
     const cached = (lg?.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
-    const used = lists.ok ? [...lists.pending, ...lists.history, ...lists.notMatched] : [];
+    const used = lists.ok ? [...lists.pending, ...lists.history, ...(lists.notMatched ?? [])] : [];
     const names = await namesFor([...new Set([...picks, ...used].map((p) => p.discordUserId))], cached);
     const catalog = await inventoryOrDefault(leagueId);
     const views = { names: Object.fromEntries(names), catalog };
@@ -430,7 +431,7 @@ export async function loadAdminRedemptions(slug: string): Promise<AdminRedemptio
     return {
       state: "ready",
       items: grantChoices(catalog).map((c) => ({ ...c, description: grantDescription(c.key, catalog) })),
-      queue: lists.ok ? { pending: lists.pending.map((r) => grantViewOf(r, views)), history: lists.history.map((r) => grantViewOf(r, views)), notMatched: lists.notMatched.map((r) => grantViewOf(r, views)) } : { error: lists.error },
+      queue: lists.ok ? { pending: lists.pending.map((r) => grantViewOf(r, views)), history: lists.history.map((r) => grantViewOf(r, views)), notMatched: lists.notMatched?.map((r) => grantViewOf(r, views)) ?? null } : { error: lists.error },
       events: events.map((event) => {
         const own = picks.filter((p) => p.eventId === event.id);
         return {

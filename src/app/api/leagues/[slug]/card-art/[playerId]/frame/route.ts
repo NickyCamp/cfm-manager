@@ -7,8 +7,8 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { forgetStorageObject } from "@/lib/storageCache";
 import { CARD_ART_BUCKET, cardArtAccess, cardFramePath, ensureCardArtBucket } from "@/lib/cardArtStore";
-import { cardLayout, saveCardLayout } from "@/lib/cardLayoutStore";
-import { DEFAULT_LAYOUT } from "@/lib/league/cardLayout";
+import { cardLayoutStrict, saveCardLayout } from "@/lib/cardLayoutStore";
+import { DEFAULT_LAYOUT, type CardLayout } from "@/lib/league/cardLayout";
 import { getLeagueData } from "@/lib/league/load";
 
 export const runtime = "nodejs";
@@ -27,6 +27,13 @@ async function guard(ctx: Ctx) {
   return { slug, id };
 }
 
+/** The card's settings before a change to them; null (logged) when they can't be read, so nothing is changed. */
+async function settingsNow(slug: string, id: number): Promise<{ layout?: CardLayout } | null> {
+  try { return { layout: await cardLayoutStrict(slug, id) }; }
+  catch (e) { console.error("read card layout", slug, id, (e as Error).message); return null; }
+}
+const unread = () => NextResponse.json({ error: "Couldn't read the card's settings, so nothing was changed. Try again." }, { status: 502 });
+
 export async function POST(req: Request, ctx: Ctx) {
   const g = await guard(ctx);
   if ("error" in g) return g.error;
@@ -35,11 +42,13 @@ export async function POST(req: Request, ctx: Ctx) {
   if (!(file instanceof File)) return NextResponse.json({ error: "No image was sent." }, { status: 400 });
   if (file.type !== "image/png") return NextResponse.json({ error: "Borders need to be a PNG (so the middle can be see-through)." }, { status: 400 });
   if (file.size > MAX_BYTES) return NextResponse.json({ error: "That image is too large (3 MB max)." }, { status: 413 });
+  const now = await settingsNow(g.slug, g.id);
+  if (!now) return unread();
   const { error } = await supabaseAdmin().storage.from(CARD_ART_BUCKET)
     .upload(cardFramePath(g.slug, g.id), await file.arrayBuffer(), { contentType: "image/png", upsert: true, cacheControl: "60" });
   if (error) return NextResponse.json({ error: "Couldn't save the border. Try again." }, { status: 502 });
   const inset = Number(form?.get("inset"));
-  const cur = (await cardLayout(g.slug, g.id)) ?? DEFAULT_LAYOUT;
+  const cur = now.layout ?? DEFAULT_LAYOUT;
   try {
     await saveCardLayout(g.slug, g.id, { ...cur, customFrame: true, frame: true, frameInset: Number.isFinite(inset) ? inset : cur.frameInset });
   } catch (e) {
@@ -53,8 +62,14 @@ export async function POST(req: Request, ctx: Ctx) {
 export async function DELETE(_req: Request, ctx: Ctx) {
   const g = await guard(ctx);
   if ("error" in g) return g.error;
-  await supabaseAdmin().storage.from(CARD_ART_BUCKET).remove([cardFramePath(g.slug, g.id)]);
-  const cur = await cardLayout(g.slug, g.id);
+  const now = await settingsNow(g.slug, g.id);
+  if (!now) return unread();
+  const { error } = await supabaseAdmin().storage.from(CARD_ART_BUCKET).remove([cardFramePath(g.slug, g.id)]);
+  if (error) {
+    console.error("remove card border", g.slug, g.id, error.message);
+    return NextResponse.json({ error: "Couldn't remove the border. Try again." }, { status: 502 });
+  }
+  const cur = now.layout;
   try {
     if (cur) await saveCardLayout(g.slug, g.id, { ...cur, customFrame: false });
   } catch (e) {

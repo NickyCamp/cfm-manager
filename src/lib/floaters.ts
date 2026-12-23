@@ -10,7 +10,7 @@
 // Removing a floater closes their stint (kept, so the weeks they played as a floater still never pay a prize).
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { leagueSettingsById, updateLeagueSettings } from "@/lib/leagueSettings";
-import { linkDiscord, userForDiscord } from "@/lib/tickets";
+import { allUsers, linkDiscord, userForDiscord } from "@/lib/tickets";
 
 export type Stint = { since: string; until?: string };
 export type Floater = { discord: string; name: string; stints: Stint[]; by?: string };
@@ -50,12 +50,7 @@ async function accountFor(discordId: string, name: string): Promise<{ userId: st
   let id = data?.user?.id;
   if (error || !id) {
     // made before (added, removed, added again) but its Discord link was moved off it: reuse it
-    for (let page = 1; page <= 20 && !id; page++) {
-      const { data: l } = await admin.auth.admin.listUsers({ page, perPage: 200 });
-      if (!l?.users.length) break;
-      id = l.users.find((u) => u.email === email)?.id;
-      if (l.users.length < 200) break;
-    }
+    id = (await allUsers()).find((u) => u.email === email)?.id;
     if (!id) throw new Error(error?.message || "couldn't make an account");
   }
   await linkDiscord(id, discordId, name);

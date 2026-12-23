@@ -3,6 +3,7 @@
 // Once an hour it also asks EA about the current week (liveCheckCron in src/lib/eaLive.ts): records played vs simmed while EA
 // still says it, and starts a sync when a game has been played.
 import { NextResponse } from "next/server";
+import { refuseCron } from "@/lib/cronAuth";
 import { gameChannelsCron } from "@/lib/discord/gameFinals";
 import { liveCheckCron } from "@/lib/eaLive";
 
@@ -10,11 +11,8 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 export async function GET(req: Request) {
-  const secret = process.env.CRON_SECRET;
-  const ok = secret
-    ? req.headers.get("authorization") === `Bearer ${secret}`
-    : (req.headers.get("user-agent") || "").startsWith("vercel-cron/");
-  if (!ok) return NextResponse.json({ error: "Not allowed." }, { status: 401 });
+  const refused = refuseCron(req);
+  if (refused) return refused;
   const live = await liveCheckCron().catch((e) => {
     console.error("game channels cron: the live check failed", (e as Error).message);
     return { error: (e as Error).message };

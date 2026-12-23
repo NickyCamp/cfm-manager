@@ -32,11 +32,11 @@ export default async function MarketPage({ params, searchParams }: Props) {
   const m = book.markets.find((x) => x.key === key);
   if (!m) notFound();
   const bookKey = bookFor ? bookFor(m.key) : bk0; // Option B: the game's own weekly book
-  let trades: AuditRow[] = [];
+  let trades: AuditRow[] | null = []; // null: couldn't be read
   let closes: CloseRow[] = [];
   let points: PricePoint[] = [];
   if (leagueId) [trades, closes, points] = await Promise.all([
-    auditTrades(leagueId, bookKey, { market: m.key, limit: 50 }).catch(() => []),
+    auditTrades(leagueId, bookKey, { market: m.key, limit: 50 }).catch((e: Error) => { console.error("market trades", slug, m.key, e.message); return null; }),
     m.gameId ? closeLog(leagueId, d.season.year, m.gameId).catch(() => []) : Promise.resolve([]),
     m.gameId ? Promise.resolve([]) : priceHistory(leagueId, bookKey, m.key).catch(() => []),
   ]);
@@ -134,7 +134,7 @@ export default async function MarketPage({ params, searchParams }: Props) {
         {shared && (
           <section className="panel mk-audit-panel">
             <div className="mk-section-head"><h3>Trades in this market</h3><Link href={`/l/${slug}/markets/activity?market=${encodeURIComponent(m.key)}`}>Full log →</Link></div>
-            {trades.length ? <AuditTable slug={slug} rows={trades} index={priceIndex(book)} showMarket={false} currency={shared.currency} /> : <p className="muted">No trades yet. Every trade shows here, publicly.</p>}
+            {!trades ? <p className="mk-msg err">Couldn&apos;t load the trades just now. Reload to try again.</p> : trades.length ? <AuditTable slug={slug} rows={trades} index={priceIndex(book)} showMarket={false} currency={shared.currency} /> : <p className="muted">No trades yet. Every trade shows here, publicly.</p>}
           </section>
         )}
 

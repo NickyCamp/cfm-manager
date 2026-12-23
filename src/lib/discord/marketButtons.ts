@@ -15,7 +15,7 @@ import type { Embed } from "./api";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { getLeagueData } from "@/lib/league/load";
 import { awardWho, marketBook, searchAwardPlayers, withAwardPlayers } from "@/lib/league/markets";
-import { betThisWeek, closeTimes, economyOf, fmtET, liveQuote, prizeStakes, readBetCaps, ticketsAvailable, weekStartedAt } from "@/lib/marketStore";
+import { betThisWeek, closeTimeOf, economyOf, fmtET, KICKOFF_UNREAD, liveQuote, prizeStakes, readBetCaps, ticketsAvailable, weekStartedAt } from "@/lib/marketStore";
 import { discordOfUser } from "@/lib/tickets";
 import { bookKey } from "@/lib/tickets";
 import { payoutButton } from "./payouts";
@@ -223,8 +223,10 @@ export async function quoteReply(i: ComponentInteraction): Promise<{ content: st
   if (m.settled || m.closed || o.state !== "open") return { content: "Betting on this has closed. The channel has been refreshed." };
   if (m.gameId) {
     const g = d.games.find((x) => x.id === m.gameId);
-    const close = (await closeTimes(lg.id, d.season.year)).get(m.gameId);
     if (g?.final) return { content: "That game has been played, so betting is closed. The channel has been refreshed." };
+    let close: Awaited<ReturnType<typeof closeTimeOf>>;
+    try { close = await closeTimeOf(lg.id, d.season.year, m.gameId); }
+    catch (e) { console.error("kickoff read", lg.id, (e as Error).message); return { content: KICKOFF_UNREAD }; }
     if (close && Date.parse(close.closeAt) <= Date.now()) return { content: `Betting on this game closed at kickoff (${fmtET(close.closeAt)}). The channel has been refreshed.` };
   } else {
     // season-long markets pause while EA has a result the last sync doesn't (the bet itself checks again, fresh)

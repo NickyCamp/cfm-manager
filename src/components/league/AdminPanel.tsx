@@ -19,6 +19,8 @@ import { PHASE_TEXT } from "./redemptions/text";
 
 export type AdminData = {
   slug: string; tickets: boolean; field: "cash" | "bank"; caps: BetCaps; eco: Economy;
+  /** Settings that couldn't be read: the standard ones are shown, and can't be saved over the league's own. */
+  unread?: { tickets?: boolean; caps?: boolean; eco?: boolean };
   owed: (OwedMember & { discord: string | null })[];
   week: { id: number; name: string; kickoff: string | null; kickoffText: string | null; final: boolean }[];
   finals: { id: number; name: string; kickoffText: string }[];
@@ -70,6 +72,8 @@ const localInput = (iso: string | null) => {
 export function AdminPanel({ data }: { data: AdminData }) {
   const { run, busy, note } = useAction(data.slug);
   const T = data.tickets;
+  const { tickets: ticketsUnread = false, caps: capsUnread = false, eco: ecoUnread = false } = data.unread ?? {};
+  const unreadWhat = [ticketsUnread && "Tickets setting", capsUnread && "bet caps", ecoUnread && "house rules"].filter(Boolean).join(", ");
   const money = (n: number) => (T ? `${Math.round(n).toLocaleString("en-US")} Tickets` : `$${n.toLocaleString("en-US")}`);
   const [perBet, setPerBet] = useState(data.caps.perBet == null ? "0" : String(data.caps.perBet));
   const [perUser, setPerUser] = useState(data.caps.perUserWeek == null ? "0" : String(data.caps.perUserWeek));
@@ -152,6 +156,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
           <button key={k} type="button" role="tab" id={`admin-tab-${k}`} aria-controls="admin-tabpanel" aria-selected={tab === k} tabIndex={tab === k ? 0 : -1} onClick={() => pickTab(k)} onKeyDown={onTabKey}>{label}</button>
         ))}
       </nav>
+      {unreadWhat && <p className="notice error" role="alert">Couldn&apos;t read the league&apos;s {unreadWhat} just now, so what&apos;s shown for {unreadWhat.includes(",") ? "them" : "it"} may not be the league&apos;s own. Reload before changing anything.</p>}
 
       <div role="tabpanel" id="admin-tabpanel" aria-labelledby={`admin-tab-${tab}`}>
         {tab === "games" && (
@@ -236,7 +241,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
                 <label>Most one bet can be <input inputMode="numeric" value={perBet} onChange={(e) => setPerBet(e.target.value.replace(/\D/g, ""))} /> {T ? "Tickets" : "$"}</label>
                 <label>Most one person can bet per Madden week <input inputMode="numeric" value={perUser} onChange={(e) => setPerUser(e.target.value.replace(/\D/g, ""))} /> {T ? "Tickets" : "$"}</label>
                 <p className="hint small">0 = no cap. The weekly total resets when the league advances; cancels and cash-outs give room back.</p>
-                <button className="btn" disabled={busy === "caps"}>Save caps</button>
+                <button className="btn" disabled={busy === "caps" || capsUnread || ticketsUnread}>Save caps</button>
               </form>
               {note("caps")}
             </section>
@@ -248,15 +253,17 @@ export function AdminPanel({ data }: { data: AdminData }) {
                 <label>Lowest price <input inputMode="decimal" value={floor} onChange={(e) => setFloor(e.target.value.replace(/[^\d.]/g, ""))} /> %{Number(floor) > 0 ? ` (long shots pay at most ${Math.floor(100 / Number(floor))}x)` : ""}</label>
                 <label>Futures cash-out fee <input inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value.replace(/[^\d.]/g, ""))} /> %</label>
                 <p className="hint small">Always on: nobody can bet on their own game (either team or its props), or against their own team.</p>
-                <button className="btn" disabled={busy === "eco"}>Save house rules</button>
+                <button className="btn" disabled={busy === "eco" || ecoUnread}>Save house rules</button>
               </form>
               {note("eco")}
             </section>
 
-            <section className="panel mk-setup">
-              <h3>Currency</h3>
-              <TicketsSettingForm slug={data.slug} enabled={T} field={data.field} mode={data.prize ? "prize" : T ? "tickets" : "play"} />
-            </section>
+            {!ticketsUnread && (
+              <section className="panel mk-setup">
+                <h3>Currency</h3>
+                <TicketsSettingForm slug={data.slug} enabled={T} field={data.field} mode={data.prize ? "prize" : T ? "tickets" : "play"} />
+              </section>
+            )}
           </>
         )}
 
@@ -334,7 +341,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
           </section>
         )}
       </div>
-      <p className="muted small">{data.seasonTitle}{T ? ` · Tickets in members' UnbelievaBoat ${data.field} balance` : " · play money"} · per bet {data.caps.perBet == null ? "no cap" : money(data.caps.perBet)}</p>
+      <p className="muted small">{data.seasonTitle}{T ? ` · Tickets in members' UnbelievaBoat ${data.field} balance` : " · play money"}{capsUnread || ticketsUnread ? "" : ` · per bet ${data.caps.perBet == null ? "no cap" : money(data.caps.perBet)}`}</p>
     </div>
   );
 }

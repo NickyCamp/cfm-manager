@@ -15,11 +15,13 @@ export default async function Dashboard() {
   if (!user) redirect("/login?next=/dashboard");
 
   const admin = supabaseAdmin();
-  const { data: memberships } = await admin
+  const { data: memberships, error: unread } = await admin
     .from("league_members")
     .select("role, leagues (slug, name, console, last_sync_status, last_synced_at)")
     .eq("user_id", user.id)
     .order("joined_at", { ascending: true });
+
+  if (unread) console.error("dashboard leagues", user.id, unread.message);
 
   type Row = { role: string; leagues: { slug: string; name: string; console: string; last_sync_status: string | null; last_synced_at: string | null } };
   const rows = ((memberships || []) as unknown as Row[]).filter((m) => m.leagues);
@@ -31,7 +33,9 @@ export default async function Dashboard() {
     <main className="page">
       <div className="wrap narrow">
         <h1>My leagues</h1>
-        {rows.length === 0 ? (
+        {unread ? (
+          <p className="notice error" role="alert">Couldn&apos;t load your leagues just now. Reload to try again.</p>
+        ) : rows.length === 0 ? (
           <div className="panel">
             <h2>Add your first league</h2>
             <p>Connect your EA account and pick a Connected Franchise league you&apos;re in. Anyone in the league can add it; if it&apos;s already here, you&apos;ll join it.</p>

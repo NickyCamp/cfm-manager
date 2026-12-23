@@ -54,7 +54,7 @@ export function PortfolioPanel({ slug, index, port, onlyMarket }: { slug: string
         </div>
       )}
       {!B && <div className="mk-port-stats">
-        <div><span>{T ? "Free to bet" : "Cash"}</span><strong>{(T && port.needsLink) || (!T && port.holdingsFailed) ? "—" : fmt(wallet.cash)}</strong></div>
+        <div><span>{T ? "Free to bet" : "Cash"}</span><strong>{(T && (port.needsLink || port.balanceError)) || (!T && port.holdingsFailed) ? "—" : fmt(wallet.cash)}</strong></div>
         <div><span>{T ? "In open bets" : "Positions"}</span><strong>{port.holdingsFailed ? "—" : fmt(T ? wallet.positions.reduce((a, p) => a + p.cost, 0) : value)}</strong></div>
         {!T && <div><span>Total</span><strong>{port.holdingsFailed ? "—" : fmt(total)}</strong></div>}
         <div><span>{T ? "Market profit" : "Profit / loss"}</span>{port.leaderboardFailed ? <strong>—</strong> : <strong className={pl > 0.004 ? "pos" : pl < -0.004 ? "neg" : ""}>{pl >= 0 ? "+" : ""}{fmt(pl)}</strong>}</div>
@@ -139,6 +139,7 @@ export function PortfolioPanel({ slug, index, port, onlyMarket }: { slug: string
       )}
       {!port.canTrade && <p className="mk-msg err">{port.why}</p>}
       {port.balanceError && <p className="mk-msg err">{port.balanceError}</p>}
+      {port.pricesError && <p className="mk-msg err">{port.pricesError}</p>}
       {T && port.breakdown && (
         <p className="muted small">UnbelievaBoat {fmt(port.breakdown.ub)}{port.breakdown.open > 0.5 ? ` − older bets not yet taken from it ${fmt(port.breakdown.open)}` : ""} {port.breakdown.pending >= 0 ? "+" : "−"} results not added there yet {fmt(Math.abs(port.breakdown.pending))}. Admins add results after each advance.</p>
       )}

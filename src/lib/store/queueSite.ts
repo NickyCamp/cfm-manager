@@ -100,8 +100,8 @@ export type QueuePage =
     state: "ready";
     pending: QueueView[];
     history: QueueView[];
-    /** Applied in the last 30 days but never seen in Madden. */
-    notMatched: QueueView[];
+    /** Applied in the last 30 days but never seen in Madden. null: couldn't be read. */
+    notMatched: QueueView[] | null;
     review: ReviewRow[] | null;
     /** Cancel is switched on (migration 0021). */
     cancelReady: boolean;
@@ -136,6 +136,6 @@ export async function loadQueuePage(slug: string): Promise<QueuePage> {
     state: "ready", problems, review, cancelReady, channel: Boolean(st?.queueChannelId),
     pending: (lists?.pending ?? []).map((r) => viewOf(r, { names, teamOfPlayer, catalog })),
     history: (lists?.history ?? []).map((r) => viewOf(r, { names, teamOfPlayer, catalog })),
-    notMatched: (lists?.notMatched ?? []).map((r) => viewOf(r, { names, teamOfPlayer, catalog })),
+    notMatched: lists?.notMatched?.map((r) => viewOf(r, { names, teamOfPlayer, catalog })) ?? null,
   };
 }
