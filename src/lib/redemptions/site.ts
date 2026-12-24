@@ -22,7 +22,7 @@ import { cancelRedemption, createEvent, deleteEvent, httpStatus, isId, publishAn
 import { grantQueueDb, grantUseDb, loadEvents, loadMemberGrantUses, loadRedemptions, redemptionDb, redemptionPostDb, type PostDb } from "./db";
 import { eventPhase, isExpired, isLocked, isPublished, memberEvents, storeLink, type EventPhase, type MemberEvent } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG, grantChoices, grantDescription, type GrantChoice } from "./inventory";
-import { inventoryOrDefault } from "./inventoryDb";
+import { inventoryOrDefault, inventoryOrNull } from "./inventoryDb";
 import type { RedeemedUse } from "./limitUses";
 import { afterEventChanged, afterEventDeleted, afterGrantApplied, afterGrantCancelled, afterGrantUse, afterPick, afterPickCancelled } from "./hooks";
 import { cancelGrantUse, resolveGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type GrantQueueDeps } from "./queue";
@@ -153,8 +153,9 @@ export type ActionDeps = {
   db(leagueId: string): RedemptionDb;
   useDb(leagueId: string): GrantUseDb;
   seasonStarts(leagueId: string): Promise<string[]>;
-  /** The league's redemption inventory; the built-in one when it can't be read (never throws). Left out (tests): the built-in one. */
-  catalog?(leagueId: string): Promise<Catalog>;
+  /** The league's redemption inventory; null when it can't be read (never throws): redeeming then goes by the built-in one. Left out
+   *  (tests): the built-in one. */
+  catalog?(leagueId: string): Promise<Catalog | null>;
   leagueData(slug: string): Promise<{ players: Player[]; pulledAt: string } | null>;
   now(): Date;
   /** After the answer: the Discord posts (hooks.ts). */
@@ -165,7 +166,7 @@ export const realActionDeps: ActionDeps = {
   db: (leagueId) => redemptionDb(leagueId),
   useDb: (leagueId) => grantUseDb(leagueId),
   seasonStarts: (leagueId) => seasonStarts(leagueId),
-  catalog: (leagueId) => inventoryOrDefault(leagueId),
+  catalog: (leagueId) => inventoryOrNull(leagueId),
   leagueData: (slug) => getLeagueData(slug).catch(() => null),
   now: () => new Date(),
   picked: (e) => afterResponse(() => afterPick(e)),
@@ -193,7 +194,7 @@ export function siteRedeem(slug: string, input: Record<string, unknown>): Promis
 
 export const NO_TEAM_TEXT = "You don't run a team in this league, so there's no one to use an item on.";
 
-export type UseForm = Pick<UseGrantInput, "eventId" | "optionItemId" | "requestId" | "players" | "choice" | "note" | "units" | "expectItemKey">;
+export type UseForm = Pick<UseGrantInput, "eventId" | "optionItemId" | "requestId" | "players" | "choice" | "note" | "units" | "as" | "expectItemKey">;
 /** The member's own team and its players, never anyone else's. */
 export type MemberTeam = { team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[]; /** When the data the players come from was pulled. */ syncedAt?: string | null };
 
@@ -201,9 +202,9 @@ export type MemberTeam = { team: { id: number; abbr: string; name: string } | nu
 export function grantUseFor(who: { leagueId: string; discordId: string }, slug: string, form: UseForm, team: MemberTeam, deps: ActionDeps = realActionDeps): Promise<ActionReply> {
   return answer(async () => {
     if (!team.team) return refuse(403, NO_TEAM_TEXT);
-    const [league, starts, catalog] = await Promise.all([deps.leagueData(slug), deps.seasonStarts(who.leagueId), deps.catalog?.(who.leagueId)]);
+    const [league, starts, own] = await Promise.all([deps.leagueData(slug), deps.seasonStarts(who.leagueId), deps.catalog?.(who.leagueId)]);
     const r = await useGrant(deps.useDb(who.leagueId), () => deps.now(), {
-      ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, starts, catalog,
+      ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, starts, catalog: own ?? undefined, catalogUnread: own === null,
       syncedAt: team.syncedAt ?? league?.pulledAt ?? null,
       // the players' ratings as the last sync has them, for the check against Madden
       before: league ? snapshotOf(league.players, form.players.map((p) => String(p.id)), "use") : null,
@@ -215,7 +216,7 @@ export function grantUseFor(who: { leagueId: string; discordId: string }, slug: 
 }
 
 /** The use form's fields, checked and bounded, or null. */
-function parseGrantUse(input: Record<string, unknown>): UseForm | null {
+export function parseGrantUse(input: Record<string, unknown>): UseForm | null {
   const list = Array.isArray(input.players) ? input.players : null;
   if (!list || list.length > PLAYERS_MAX || !isRequestId(input.requestId)) return null;
   const players: UseRequest["players"] = [];
@@ -235,11 +236,12 @@ function parseGrantUse(input: Record<string, unknown>): UseForm | null {
     eventId: input.eventId, optionItemId: input.optionItemId, requestId: input.requestId, players,
     choice: typeof input.choice === "string" ? input.choice.slice(0, 20) : undefined,
     note: typeof input.note === "string" ? input.note.slice(0, 1000) : undefined,
+    ...(typeof input.as === "string" ? { as: input.as.slice(0, 40) } : {}),
     ...(units ? { units: { mini: Number(units.mini ?? 0), bulk: Number(units.bulk ?? 0) } } : {}),
   };
 }
 
-/** POST .../redemptions/use  { eventId, optionItemId, requestId, players: [{id, add?}], choice?, note?, units? }: the member and their
+/** POST .../redemptions/use  { eventId, optionItemId, requestId, players: [{id, add?}], choice?, note?, units?, as? }: the member and their
  *  team come from the session; only their own team's players can be picked. */
 export function siteGrantUse(slug: string, input: Record<string, unknown>): Promise<ActionReply> {
   return answer(async () => {

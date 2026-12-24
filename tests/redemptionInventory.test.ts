@@ -13,7 +13,7 @@ import { checkGrantUse, grantKind } from "../src/lib/redemptions/grantCheck";
 import {
   DEFAULT_REDEMPTION_CATALOG, grantChoices, grantDescription, isManualGrant, MANUAL_GRANT_TEXT, parseInventory, REDEMPTION_PREFIX,
 } from "../src/lib/redemptions/inventory";
-import { inventoryOrDefault, loadInventory, saveInventory } from "../src/lib/redemptions/inventoryDb";
+import { inventoryOrDefault, inventoryOrNull, loadInventory, saveInventory } from "../src/lib/redemptions/inventoryDb";
 import { redemptionLimitErrors } from "../src/lib/redemptions/limitUses";
 import { redeemPageCatalog } from "../src/lib/redemptions/site";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "../src/lib/redemptions/specials";
@@ -266,6 +266,8 @@ test("an inventory that can't be read falls back to the built-in one; redeeming 
     for (const { editor, ...error } of cases) {
       const { client, read } = fakeClient({}, { redemption_catalogs: error });
       assert.equal(await inventoryOrDefault("league-a", client), DEFAULT_REDEMPTION_CATALOG, error.code);
+      // a use is told the difference: no table is a league with nothing saved, a failed read is not known
+      assert.equal(await inventoryOrNull("league-a", client), editor ? DEFAULT_REDEMPTION_CATALOG : null, error.code);
       // a failed read is never offered to the editor as "nothing saved"
       assert.equal((await loadInventory("league-a", client)).ok, editor, error.code);
       assert.ok(read.every((t) => t === "redemption_catalogs"));
@@ -274,6 +276,7 @@ test("an inventory that can't be read falls back to the built-in one; redeeming 
     assert.equal(await inventoryOrDefault("league-a", down), DEFAULT_REDEMPTION_CATALOG);
     const broken = fakeClient({ redemption_catalogs: { catalog: { items: "?" }, version: 2 } }).client;
     assert.equal(await inventoryOrDefault("league-a", broken), DEFAULT_REDEMPTION_CATALOG);
+    for (const unread of [down, broken]) assert.equal(await inventoryOrNull("league-a", unread), null);
     const told = await loadInventory("league-a", broken);
     assert.ok(!told.ok && told.version === 2 && told.errors!.length > 0);
     const unmigrated = fakeClient({}, { redemption_catalogs: { code: "42P01", message: "no such table" } }).client;

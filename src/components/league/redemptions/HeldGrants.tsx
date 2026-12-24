@@ -5,14 +5,14 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
 import { addOf, choiceLine, newId, PlayerBlock, Problems, Sheet, type Pick } from "../store/StoreClient";
-import { checkGrantUse, devStepKey, grantKind, grantPlayer, grantPlayers, type GrantRequest } from "@/lib/redemptions/grantCheck";
+import { checkGrantUse, devStepKey, grantKind, grantPlayer, grantPlayers, grantUseKeys, type GrantRequest } from "@/lib/redemptions/grantCheck";
 import type { HeldGrant } from "@/lib/redemptions/holdings";
 import { redemptionLimitErrors } from "@/lib/redemptions/limitUses";
 import { unitsText } from "@/lib/redemptions/specials";
 import type { UseData } from "@/lib/redemptions/site";
 import { NOTE_MAX, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
 import { MAX_RATING, OTA_MAX_PLAYERS } from "@/lib/store/catalogDoc/codes";
-import { attributesOf, byKey, choiceShort, devEffect, fixedEffect, pointsEffect } from "@/lib/store/catalogDoc/lookup";
+import { attributesOf, byKey, choiceShort, devEffect, fixedEffect, isLineOnly, itemLabel, pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import { devWords } from "@/lib/store/queueText";
 import { otaSeasonCap } from "@/lib/store/rules";
 import { seasonOf } from "@/lib/store/report";
@@ -26,7 +26,10 @@ function limitReached(h: HeldGrant, use: UseData): string | null {
   const error = (keys: string[]) => redemptionLimitErrors(use.starts, use.now, use.uses, [{ keys, qty: 1 }], use.catalog)[0] ?? null;
   // a Mini Steroid / Special Bulk counts against these two items' limits
   if (grantKind(h.grantKey, use.catalog) === "mini_or_bulk") return error([h.grantKey, "steroid"]) && error([h.grantKey, "bulking"]);
-  return byKey(use.catalog, h.grantKey) ? error([h.grantKey]) : null;
+  if (!byKey(use.catalog, h.grantKey)) return null;
+  // one that can be used as another item too is stopped only when both are
+  const errors = grantUseKeys(h.grantKey, use.catalog).map((k) => error(k === h.grantKey ? [k] : [k, h.grantKey]));
+  return errors.every(Boolean) ? errors[0] : null;
 }
 
 export function HeldGrants({ slug, eventId, held, use }: Props) {
@@ -41,9 +44,13 @@ export function HeldGrants({ slug, eventId, held, use }: Props) {
         <tbody>
           {held.map((h) => {
             const full = use && h.left > 0 && !h.expired ? limitReached(h, use) : null;
+            const other = use && h.left > 0 && !h.expired ? grantUseKeys(h.grantKey, use.catalog)[1] : undefined;
             return (
               <tr key={h.optionItemId}>
-                <td>{h.label}<div className="muted small">{!h.useBy ? "No use-by date" : h.expired ? `Expired ${when(h.useBy)}` : `Use by ${when(h.useBy)}`}</div></td>
+                <td>
+                  {h.label}<div className="muted small">{!h.useBy ? "No use-by date" : h.expired ? `Expired ${when(h.useBy)}` : `Use by ${when(h.useBy)}`}</div>
+                  {other && <div className="muted small">Each one can be used as an {itemLabel(use!.catalog, other)} instead.</div>}
+                </td>
                 <td className="num">{h.left} of {h.granted}{h.expired && h.left > 0 ? " expired" : ""}</td>
                 <td className="num">
                   {h.left > 0 && !h.expired && use?.team && (
@@ -72,7 +79,13 @@ function UseGrantDialog({ slug, eventId, line, use, onClose, onDone }: {
   const [requestId] = useState(newId);
   const catalog = use.catalog;
   const kind = grantKind(line.grantKey, catalog);
-  const ota = pointsEffect(catalog, line.grantKey);
+  // an OTA-XL can be used as an OL-OTA-XL: the points, the players and the rules follow the choice
+  const useKeys = grantUseKeys(line.grantKey, catalog);
+  const [useAs, setUseAs] = useState(line.grantKey);
+  // a choice that stops being offered while the form is open stays shown, so the member is the one who switches back
+  const radios = useKeys.includes(useAs) ? useKeys : [...useKeys, useAs];
+  const usedAs = useAs === line.grantKey ? null : itemLabel(catalog, useAs);
+  const ota = pointsEffect(catalog, useAs);
   const fixed = fixedEffect(catalog, line.grantKey), pickOne = fixed && fixed.choices.length > 1 && kind !== "mini_or_bulk" ? fixed.choices : null;
   const unit = (key: "mini" | "bulk") => fixed?.choices.find((c) => c.key === key);
   const item = byKey(catalog, line.grantKey);
@@ -86,7 +99,8 @@ function UseGrantDialog({ slug, eventId, line, use, onClose, onDone }: {
   const cap = seasonCapped ? otaSeasonCap(season, catalog) : MAX_RATING;
   // ratings and dev traits as they will be once the waiting uses are applied (and with applied dev steps the data doesn't show yet)
   const shown = useMemo(() => new Map(use.roster.map((p) => [p.id, grantPlayer(p, use.pending, use.applied, use.catalog)] as const)), [use]);
-  const choices: PlayerInfo[] = useMemo(() => grantPlayers(line.grantKey, use.roster, use.pending, use.applied, use.catalog), [line.grantKey, use]);
+  const playersFor = (key: string) => grantPlayers(line.grantKey, use.roster, use.pending, use.applied, use.catalog, key);
+  const choices: PlayerInfo[] = useMemo(() => grantPlayers(line.grantKey, use.roster, use.pending, use.applied, use.catalog, useAs), [line.grantKey, use, useAs]);
   const [picks, setPicks] = useState<Pick[]>([{ id: "", rows: [] }]);
   const [choice, setChoice] = useState("");
   const [note, setNote] = useState("");
@@ -102,6 +116,7 @@ function UseGrantDialog({ slug, eventId, line, use, onClose, onDone }: {
     ...(pickOne ? { choice } : {}),
     ...(kind === "custom" || kind === "custom_grant" ? { note } : {}),
     ...(kind === "mini_or_bulk" ? { units: { mini: Number(mini || 0), bulk: Number(bulk || 0) } } : {}),
+    ...(usedAs ? { as: useAs } : {}),
   };
   const check = checkGrantUse(line.grantKey, line.label, line.left, request,
     { roster: new Map(use.roster.map((p) => [p.id, p] as const)), pending: use.pending, applied: use.applied, uses: use.uses, starts: use.starts, now: new Date(use.now), catalog });
@@ -111,11 +126,18 @@ function UseGrantDialog({ slug, eventId, line, use, onClose, onDone }: {
   const stepKey = kind === "dev_step" && picked ? devStepKey(picked, catalog) : null;
   const step = stepKey ? devEffect(catalog, stepKey) : null;
 
+  /** A player the new choice can't take is cleared, with his points. */
+  const changeAs = (key: string) => set(() => {
+    const ok = new Set(playersFor(key).map((p) => String(p.id)));
+    setUseAs(key);
+    setPicks(picks.map((p) => (!p.id || ok.has(p.id) ? p : { id: "", rows: [] })));
+  });
+
   const go = async () => {
     setBusy(true); setErr({ error: "", errors: [] });
     const r = await postRedemption(slug, "use", { eventId, optionItemId: line.optionItemId, requestId, ...request });
     setBusy(false);
-    if (r.ok) return onDone(`${line.label} used. An admin will apply it in Madden.`);
+    if (r.ok) return onDone(`${line.label} used${usedAs ? ` as ${usedAs}` : ""}. An admin will apply it in Madden.`);
     setErr({ error: r.error, errors: r.errors }); setStage("form");
     router.refresh(); // used elsewhere, expired or over a limit: show the page as it is now
   };
@@ -124,6 +146,20 @@ function UseGrantDialog({ slug, eventId, line, use, onClose, onDone }: {
     <Sheet title={`Use ${line.label}`} locked={busy} onClose={onClose}>
       {stage === "form" ? (
         <>
+          {radios.length > 1 && (
+            <fieldset className="store-choice">
+              <legend>Use it as</legend>
+              {radios.map((k) => {
+                const rule = pointsEffect(catalog, k), nobody = playersFor(k).length === 0;
+                return (
+                  <label key={k}>
+                    <input type="radio" name="rd-as" checked={useAs === k} disabled={nobody && k !== line.grantKey} onChange={() => changeAs(k)} />{" "}
+                    <span>{itemLabel(catalog, k)} <span className="muted small">{rule ? `${rule.points} points` : ""}{rule && isLineOnly(rule.positions) ? ", offensive linemen only" : ""}{nobody ? " (none of your players can take it)" : ""}</span></span>
+                  </label>
+                );
+              })}
+            </fieldset>
+          )}
           {ota && (
             <p className="muted small">
               {ota.points} points to spend on {maxPlayers === 2 ? "one or two players" : "one player"}{perAttribute ? `, at most +${perAttribute} on one attribute` : ", as many as you like on one attribute"}.
@@ -170,7 +206,7 @@ function UseGrantDialog({ slug, eventId, line, use, onClose, onDone }: {
         </>
       ) : (
         <>
-          <p>You&apos;re about to use <strong>{line.label}</strong>. An admin applies it in Madden.</p>
+          <p>You&apos;re about to use <strong>{line.label}</strong>{usedAs && <> as an <strong>{usedAs}</strong></>}. An admin applies it in Madden.</p>
           {check.ok && <Effect details={check.details} />}
           <p className="muted small">You can&apos;t undo this yourself.</p>
           <Problems error={err.error} errors={err.errors} />

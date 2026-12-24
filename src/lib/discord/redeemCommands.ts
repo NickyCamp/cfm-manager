@@ -16,18 +16,18 @@ import { RedemptionsUnavailable } from "@/lib/redemptions/actions";
 import { isRequestId } from "@/lib/store/actions";
 import { noUnfurl } from "@/lib/store/announce";
 import { DEV_NAMES, effectOfUse, NOTE_MAX, type PendingUse, type PlayerInfo } from "@/lib/store/eligibility";
-import { andWords, attributesOf, choiceShort, chosen, fixedEffect, itemLabel, listedItems, pointsEffect } from "@/lib/store/catalogDoc/lookup";
+import { andWords, attributesOf, choiceShort, chosen, fixedEffect, isLineOnly, itemLabel, listedItems, pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import { CHOICE_KEY_MAX } from "@/lib/store/catalogDoc/parse";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { devWords } from "@/lib/store/queueText";
 import { formatRatings, parseRatings, RATINGS_EXAMPLE } from "@/lib/store/ratingsText";
 import { OTA_MAX_PLAYERS } from "@/lib/store/rules";
 import type { QueueRow } from "@/lib/store/queueText";
-import { checkGrantUse, grantKind, grantPlayers, type GrantCheck, type GrantKind } from "@/lib/redemptions/grantCheck";
+import { checkGrantUse, grantKind, grantPlayers, grantUseKeys, type GrantCheck, type GrantKind } from "@/lib/redemptions/grantCheck";
 import { eventPhase, memberEvents, type HeldGrant } from "@/lib/redemptions/holdings";
 import { grantViewOf } from "@/lib/redemptions/queue";
 import { DEFAULT_REDEMPTION_CATALOG, grantDescription } from "@/lib/redemptions/inventory";
-import { DEV_STEP_KEY, MINI_OR_BULK_KEY, unitsText } from "@/lib/redemptions/specials";
+import { alternativesOf, DEV_STEP_KEY, MINI_OR_BULK_KEY, unitsText } from "@/lib/redemptions/specials";
 import type { GrantUse, Redemption, RedemptionEvent, RedemptionOption } from "@/lib/redemptions/types";
 import type { ActionReply, MemberTeam, UseForm } from "@/lib/redemptions/site";
 import type { RedeemedUse } from "@/lib/redemptions/limitUses";
@@ -42,8 +42,9 @@ export type RedeemPort = {
   who(slug: string, discordId: string): Promise<{ ok: true; who: RedeemMember } | { ok: false; error: string }>;
   data(who: RedeemMember): Promise<RedeemData>;
   team(slug: string, who: RedeemMember, withRatings: boolean): Promise<MemberTeam>;
-  /** The league's redemption inventory (the built-in one when it can't be read: redeeming goes on). Left out (tests): the built-in one. */
-  catalog?(who: RedeemMember): Promise<Catalog>;
+  /** The league's redemption inventory; null when it can't be read (redeeming goes on, by the built-in one). Left out (tests): the
+   *  built-in one. */
+  catalog?(who: RedeemMember): Promise<Catalog | null>;
   /** What the check before Confirm needs besides the roster. */
   useContext(slug: string, who: RedeemMember): Promise<UseContext>;
   /** The member's uses still waiting for an admin. */
@@ -58,7 +59,7 @@ export const realPort: RedeemPort = {
   who: async (slug, id) => (await real()).who(slug, id),
   data: async (who) => (await real()).data(who),
   team: async (slug, who, ratings) => (await real()).team(slug, who, ratings),
-  catalog: async (who) => (await (await real()).catalog?.(who)) ?? DEFAULT_REDEMPTION_CATALOG,
+  catalog: async (who) => { const port = await real(); return port.catalog ? port.catalog(who) : DEFAULT_REDEMPTION_CATALOG; },
   useContext: async (slug, who) => (await real()).useContext(slug, who),
   waiting: async (who) => (await real()).waiting(who),
   pick: async (who, eventId, optionId) => (await real()).pick(who, eventId, optionId),
@@ -132,10 +133,10 @@ const row = (...components: unknown[]) => ({ type: 1, components });
 const bare = (uuid: string) => uuid.replace(/-/g, "");
 const dashed = (hex: string) => `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 
-type Form = Pick<UseForm, "players" | "choice" | "note" | "units" | "expectItemKey">;
+type Form = Pick<UseForm, "players" | "choice" | "note" | "units" | "as" | "expectItemKey">;
 
 /** The confirmation's embed: the points (one line per player) or the note as its text, and in its footer the ids, the counts and the item
- *  key the check resolved to (which step a Dev Increase was shown as). */
+ *  key the check resolved to (which step a Dev Increase was shown as, or what an OTA-XL was to be used as). */
 function packForm(f: Form, itemKey: string): Embed {
   const [a, b] = f.players;
   const description = a?.add ? f.players.map((p) => formatRatings(p.add!)).join("\n") : f.note;
@@ -149,19 +150,21 @@ function packForm(f: Form, itemKey: string): Embed {
 /** A choice is any key a catalog allows (catalogDoc/parse.ts), or "-". */
 const FOOTER = new RegExp(`^ref (\\d{1,15}|-) (\\d{1,15}|-) ([a-z0-9_]{1,${CHOICE_KEY_MAX}}|-) (\\d{1,2})\\.(\\d{1,2}) ([a-z0-9_:]{1,40})$`);
 
-/** packForm read back, or null. Never trusted: the shared path checks all of it again. `allowed`: the ratings a points item can raise. */
-function readForm(embed: Embed | undefined, kind: GrantKind, allowed?: readonly string[]): Form | null {
+/** packForm read back, or null. Never trusted: the shared path checks all of it again. `grantKey`: the held item's. */
+function readForm(embed: Embed | undefined, kind: GrantKind, catalog: Catalog, grantKey: string): Form | null {
   const m = FOOTER.exec(String(embed?.footer?.text ?? ""));
   if (!m) return null;
   const ids = [m[1], m[2]].filter((x) => x !== "-").map(Number);
   const text = String(embed?.description ?? "").slice(0, 1000);
   const choice = m[3] === "-" ? undefined : m[3], expectItemKey = m[6];
   if (kind === "ota") {
+    const as = alternativesOf(grantKey).includes(expectItemKey) ? expectItemKey : undefined;
+    const allowed = raisable(catalog, as ?? grantKey);
     const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
     if (!ids.length || lines.length !== ids.length) return null;
     const players: Form["players"] = [];
     for (const [n, l] of lines.entries()) { const r = parseRatings(l, allowed); if (!r.ok) return null; players.push({ id: ids[n], add: r.add }); }
-    return { players, expectItemKey };
+    return { players, expectItemKey, ...(as ? { as } : {}) };
   }
   return {
     expectItemKey,
@@ -265,6 +268,17 @@ const findOption = (data: RedeemData, optionId: string) => {
 
 // ---------- use ----------
 
+/** " as **OL-OTA-XL**" when a held item is used as one of its alternatives, else nothing. */
+const asWords = (catalog: Catalog, grantKey: string, itemKey: string | undefined): string =>
+  (itemKey && alternativesOf(grantKey).includes(itemKey) ? ` as **${plain(itemLabel(catalog, itemKey))}**` : "");
+/** How to get the other choice, said while the held item is used as itself; nothing for an item with no other choice. */
+function asHint(catalog: Catalog, grantKey: string, useAs: string): string {
+  const other = useAs === grantKey ? grantUseKeys(grantKey, catalog)[1] : undefined;
+  if (!other) return "";
+  const rule = pointsEffect(catalog, other);
+  return `For an ${plain(itemLabel(catalog, other))} instead${rule ? ` (${rule.points} points${isLineOnly(rule.positions) ? ", offensive linemen only" : ""})` : ""}, run /redeem use again with \`as:\`.`;
+}
+
 const changeLine = (from: Record<string, number> | undefined, add: Record<string, number>): string =>
   Object.entries(add).map(([code, n]) => { const now = from?.[code]; return `${code} ${typeof now === "number" ? `${now} → ${now + n}` : "?"} (+${n})`; }).join(", ");
 
@@ -281,11 +295,13 @@ function summary(line: Line, check: Extract<GrantCheck, { ok: true }>, team: str
     if (pick) what.push(`It will: ${effect.choices.length > 1 ? pick.label : choiceShort(pick)}.`);
   } else if (effect?.kind === "manual" && !effect.note) what.push(`It will: ${itemLabel(catalog, check.itemKey, line.held.label).toLowerCase()} for ${d.players[0]?.name}.`);
   const event = line.event;
+  const hint = asHint(catalog, line.held.grantKey, check.itemKey);
   return [
-    `Use **${plain(line.held.label)}**${people ? ` on ${people}` : ""}?`,
+    `Use **${plain(line.held.label)}**${asWords(catalog, line.held.grantKey, check.itemKey)}${people ? ` on ${people}` : ""}?`,
     ...what,
     `From **${plain(event.title)}** (${plain(line.option)}): ${line.held.left - check.qty} of ${line.held.granted} would be left.`,
     ...(line.held.useBy ? [`Your items from this event expire ${at(line.held.useBy)}.`] : []),
+    ...(hint ? [hint] : []),
     `It's recorded for an admin, who applies it in Madden.${d.note ? "\nYour note is below." : ""}`,
   ].join("\n");
 }
@@ -294,7 +310,7 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
   const itemId = strOpt(opts, "item");
   const line = linesOf(data, env.now()).find((l) => l.held.optionItemId === itemId);
   if (!line) return say("Pick an item you hold from the list as you type. `/redeem mine` shows what you hold.");
-  const catalog = await rulesOf(env, who);
+  const own = await env.port.catalog?.(who), catalog = own ?? DEFAULT_REDEMPTION_CATALOG;
   const { held } = line, label = `**${plain(held.label)}**`, kind = grantKind(held.grantKey, catalog);
   if (held.expired) return say(expiredText(plain(line.event.title)));
   if (held.left < 1) return say(`You've used all of your ${label}.`);
@@ -302,6 +318,10 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
 
   // an input the item doesn't use is refused, not quietly dropped: the member would think the admin reads it
   const ota = kind === "ota";
+  const useAs = strOpt(opts, "as") || held.grantKey;
+  if (!grantUseKeys(held.grantKey, catalog).includes(useAs)) {
+    return say(`${label} can't be used as ${plain(itemLabel(catalog, useAs))}.${alternativesOf(held.grantKey).length ? "" : " Run it again without `as:`."}`);
+  }
   const note = strOpt(opts, "note"), choice = strOpt(opts, "choice"), mini = numOpt(opts, "mini"), bulk = numOpt(opts, "bulk");
   if (note && kind !== "custom" && kind !== "custom_grant") return say(`${label} doesn't take a note. Run it again without \`note:\`.`);
   if (choice && (kind === "mini_or_bulk" || !((fixedEffect(catalog, held.grantKey)?.choices.length ?? 0) > 1))) {
@@ -321,6 +341,7 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
 
   const form: Form = {
     players: p ? [{ id: p.id }] : [],
+    ...(useAs !== held.grantKey ? { as: useAs } : {}),
     ...(choice ? { choice } : {}), ...(note ? { note } : {}),
     ...(kind === "mini_or_bulk" ? { units: { mini: mini ?? 0, bulk: bulk ?? 0 } } : {}),
   };
@@ -329,7 +350,7 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
     if (!p) return say(`Pick the player for ${label} with \`player:\`.`);
     const text = strOpt(opts, "ratings");
     if (!text) return say(`${label} needs the ratings to raise: run it again with \`ratings:\` like \`${RATINGS_EXAMPLE}\`. Easier on the site: <${env.base}/l/${slug}/redeem>`);
-    const rule = pointsEffect(catalog, held.grantKey)!, allowed = attributesOf(rule, catalog);
+    const rule = pointsEffect(catalog, useAs)!, allowed = attributesOf(rule, catalog);
     const r = parseRatings(text, allowed);
     if (!r.ok) return say(`❌ \`ratings:\` ${r.error}`);
     form.players = [{ id: p.id, add: r.add }];
@@ -350,8 +371,8 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
   // the checks the server makes under the lock on Confirm, read-only here, so an ineligible use is refused up front
   const ctx = await env.port.useContext(slug, who);
   const check = checkGrantUse(held.grantKey, held.label, held.left, form,
-    { roster: new Map(team.players.map((x) => [x.id, x] as const)), pending: ctx.pending, applied: ctx.applied, uses: ctx.uses, starts: ctx.starts, now: env.now(), catalog });
-  if (!check.ok) return say(clip(`❌ ${check.errors.join(" ")}`, 1900));
+    { roster: new Map(team.players.map((x) => [x.id, x] as const)), pending: ctx.pending, applied: ctx.applied, uses: ctx.uses, starts: ctx.starts, now: env.now(), catalog, catalogUnread: own === null });
+  if (!check.ok) return say(clip([`❌ ${check.errors.join(" ")}`, asHint(catalog, held.grantKey, useAs)].filter(Boolean).join("\n"), 1900));
 
   const rid = env.newId();
   return say(
@@ -448,7 +469,7 @@ export async function redeemAutocomplete(i: Interaction, slug: string, env: Rede
         const catalog = await rulesOf(env, box.who);
         const kind = grantKind(key, catalog);
         const ctx = kind === "dev" || kind === "dev_step" ? await env.port.useContext(slug, box.who) : null;
-        pool = grantPlayers(key, team.players, ctx?.pending ?? [], ctx?.applied ?? [], catalog);
+        pool = grantPlayers(key, team.players, ctx?.pending ?? [], ctx?.applied ?? [], catalog, strOpt(opts, "as") || undefined);
       }
       const first = focused.name === "player2" ? strOpt(opts, "player") : ""; // the second player isn't the first
       return pool.filter((p) => String(p.id) !== first && (!q || norm(`${p.name} ${p.pos}`).includes(q))).slice(0, 25)
@@ -540,7 +561,7 @@ export async function redeemTap(i: ComponentInteraction, env: RedeemEnv): Promis
       if (!line) return notSent(done("You don't hold that item any more. `/redeem mine` shows what you hold."));
       const catalog = await rulesOf(env, w.who);
       const itemKind = grantKind(line.held.grantKey, catalog);
-      const form = readForm(i.message?.embeds?.[0], itemKind, raisable(catalog, line.held.grantKey));
+      const form = readForm(i.message?.embeds?.[0], itemKind, catalog, line.held.grantKey);
       if (!form) return notSent(done("I couldn't read that confirmation. Run /redeem use again."));
       const team = await env.port.team(slug, w.who, itemKind === "ota");
       sent = true;
@@ -552,11 +573,11 @@ export async function redeemTap(i: ComponentInteraction, env: RedeemEnv): Promis
         // a dev step is the one the confirmation showed: any other was refused
         const rule = effectOfUse(form.expectItemKey!, null, catalog);
         const step = rule?.kind === "dev" ? `: Dev: ${devWords(rule.from)}` : "";
-        return done(`✅ Used **${plain(String(b.item))}**${players ? ` on ${players}` : ""}${step}. It's recorded for an admin to apply in Madden.`);
+        return done(`✅ Used **${plain(String(b.item))}**${asWords(catalog, line.held.grantKey, form.expectItemKey)}${players ? ` on ${players}` : ""}${step}. It's recorded for an admin to apply in Madden.`);
       }
       if (b.code === "duplicate") return { reply: ALREADY };
       // nothing was written, and the confirmation stays
-      if (b.code === "busy") return notSent({ reply: discordWords(String(b.error)) });
+      if (b.code === "busy" || b.code === "unavailable") return notSent({ reply: discordWords(String(b.error)) });
       return done(failText(b));
     }
     return invalid();

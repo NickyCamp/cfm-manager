@@ -4,16 +4,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { grantQueueDb, grantUseDb } from "../src/lib/redemptions/db";
-import { checkGrantUse, devStepKey, grantPlayers } from "../src/lib/redemptions/grantCheck";
+import { checkGrantUse, devStepKey, grantPlayers, grantUseKeys } from "../src/lib/redemptions/grantCheck";
 import { holdings } from "../src/lib/redemptions/holdings";
 import { grantViewOf } from "../src/lib/redemptions/queue";
-import { siteGrantQueue, type GrantQueueSiteDeps } from "../src/lib/redemptions/site";
+import { parseGrantUse, siteGrantQueue, type GrantQueueSiteDeps } from "../src/lib/redemptions/site";
+import { redeemedUses } from "../src/lib/redemptions/limitUses";
+import { loadMemberUses, loadQueueLists } from "../src/lib/store/queueDb";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "../src/lib/redemptions/specials";
 import { DEFAULT_REDEMPTION_CATALOG } from "../src/lib/redemptions/inventory";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
 import { useGrant, type GrantUseDb, type UseGrantInput } from "../src/lib/redemptions/use";
 import { buyItem, consumeItem, type Deps, type StoreDb } from "../src/lib/store/actions";
-import type { PlayerInfo } from "../src/lib/store/eligibility";
+import { applyPending, checkUse, type PlayerInfo } from "../src/lib/store/eligibility";
+import { verifyUse } from "../src/lib/store/verify";
 import { DEFAULT_SEASON_STARTS, ITEM_BY_KEY } from "../src/lib/store/items";
 import { planDev } from "../src/lib/store/plan";
 import { siteDb } from "../src/lib/store/siteDb";
@@ -44,6 +47,9 @@ function fakeClient(tables: Record<string, Row[]>, down: Set<string> = new Set()
     const tests: ((r: Row) => boolean)[] = [];
     let change: Row | null = null, added: Row | null = null, window: [number, number] | null = null;
     const sorts: { col: string; asc: boolean }[] = [];
+    let cols: string[] | null = null;
+    /** Only the columns asked for, so one a read forgets is missed here too (nested selects are handed back whole). */
+    const picked = (r: Row): Row => (cols ? Object.fromEntries(cols.filter((c) => c in r).map((c) => [c, r[c]])) : r);
     const run = () => {
       if (down.has(table) && !added && !change) return { data: null, count: null, error: { code: "57014", message: "canceling statement due to statement timeout" } };
       if (added) {
@@ -55,10 +61,10 @@ function fakeClient(tables: Record<string, Row[]>, down: Set<string> = new Set()
       if (change) hit.forEach((r) => Object.assign(r, change));
       for (const s of [...sorts].reverse()) hit = [...hit].sort((a, b) => String(a[s.col] ?? "").localeCompare(String(b[s.col] ?? "")) * (s.asc ? 1 : -1));
       if (window) hit = hit.slice(window[0], window[1] + 1);
-      return { data: structuredClone(hit), count: hit.length, error: null };
+      return { data: structuredClone(hit.map(picked)), count: hit.length, error: null };
     };
     const q = {
-      select: () => q,
+      select: (list?: string) => { if (list && !list.includes("(")) cols = list.split(",").map((c) => c.trim()); return q; },
       insert: (row: Row) => { added = row; return q; },
       update: (patch: Row) => { change = patch; return q; },
       delete: () => q,
@@ -101,13 +107,13 @@ const ROSTER = [
 const roster = () => new Map(ROSTER.map((p) => [p.id, p] as const));
 
 /** `limited`: the league's admin has added limits and caps (LIMITED). */
-function world(o: { useBy?: string | null; limited?: boolean } = {}) {
+function world(o: { useBy?: string | null; limited?: boolean; otaXl?: number } = {}) {
   const tables: Record<string, Row[]> = {
     redemption_events: [{
       id: EVENT, league_id: LEAGUE, title: "Holiday", opens_at: "2026-11-20T00:00:00.000Z", closes_at: "2026-11-25T00:00:00.000Z",
       use_by: o.useBy === undefined ? "2026-12-31T00:00:00.000Z" : o.useBy,
       published_at: "2026-11-19T00:00:00.000Z",
-      redemption_options: [{ id: OPTION, position: 1, label: "Option A", redemption_option_items: ITEMS_HELD.map((i, n) => ({ ...i, position: n + 1, special: null })) }],
+      redemption_options: [{ id: OPTION, position: 1, label: "Option A", redemption_option_items: ITEMS_HELD.map((i, n) => ({ ...i, ...(i.id === OTA_XL && o.otaXl ? { qty: o.otaXl } : {}), position: n + 1, special: null })) }],
     }],
     redemptions: [{ id: PICK, league_id: LEAGUE, event_id: EVENT, discord_user_id: ME, option_id: OPTION, status: "active", redeemed_at: "2026-11-21T00:00:00.000Z" }],
     redemption_uses: [], store_uses: [],
@@ -464,4 +470,175 @@ test("a redeemed use flagged for an admin (never seen in Madden) can be marked r
   Object.assign(row, { needs_review: true });
   const own = { ...queueDeps(w, done), discordId: async () => ME };
   assert.equal((await siteGrantQueue(LEAGUE, { action: "resolve", requestId }, own)).status, 400);
+});
+
+// ---------- an OTA-XL used as an OL-OTA-XL ----------
+
+/** The roster with ratings on a receiver and two linemen. */
+const rated = () => new Map([...roster(), [1, player(1, "WR", 0, { AWR: 60, CAT: 60 })], [2, player(2, "LT", 0, { AWR: 60, PBK: 70 })], [5, player(5, "RG", 1, { AWR: 60, RBK: 70 })]]);
+const points = (id: number, add: Record<string, number>) => ({ id, add });
+const asOl = (...players: { id: number; add: Record<string, number> }[]) => ({ roster: rated(), as: "ol_ota_xl", players });
+const without = (change: { enabled: boolean } | { archived: boolean }) => ({ ...DEFAULT_REDEMPTION_CATALOG, items: DEFAULT_REDEMPTION_CATALOG.items.map((i) => (i.key === "ol_ota_xl" ? { ...i, ...change } : i)) });
+
+test("an OTA-XL used as an OL-OTA-XL: 12 points on linemen, split over two, off the OTA-XL pool", async () => {
+  const w = world();
+  const requestId = uuid(800);
+  const r = await w.use(OTA_XL, { ...asOl(points(2, { PBK: 9 }), points(5, { RBK: 3 })), requestId });
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  assert.equal(r.itemKey, "ol_ota_xl");
+  const [row] = w.uses();
+  assert.deepEqual([row.grant_key, row.item_key, row.raw_name, row.qty], ["ota_xl", "ol_ota_xl", "OTA-XL", 1]);
+  assert.deepEqual((row.details as { add: unknown }).add, { "2": { PBK: 9 }, "5": { RBK: 3 } });
+  const view = grantViewOf((await grantQueueDb(LEAGUE, w.client).get(r.messageId))!);
+  assert.equal(view.item, "OL-OTA-XL (from OTA-XL)");
+  assert.deepEqual(view.players.map((p) => p.todo), ["PBK +9 (70 → 79)", "RBK +3 (70 → 73)"]);
+  bad(await w.use(OTA_XL, asOl(points(2, { PBK: 13 }))), /OL-OTA-XL gives 12 points; 13 were added/);
+});
+
+test("an OL-OTA-XL from an OTA-XL goes only on offensive linemen", async () => {
+  const w = world();
+  bad(await w.use(OTA_XL, asOl(points(1, { AWR: 5 }))), /plays WR: OL-OTA-XL is only for offensive linemen/);
+  bad(await w.use(OTA_XL, asOl(points(2, { PBK: 5 }), points(1, { AWR: 5 }))), /only for offensive linemen/);
+  assert.equal(w.uses().length, 0);
+});
+
+test("one pool: 6 OTA-XL can be 5 regular and 1 OL-OTA-XL, and a 7th of either is refused", async () => {
+  const w = world({ otaXl: 6 });
+  for (let i = 0; i < 5; i++) assert.ok((await w.use(OTA_XL, { roster: rated(), players: [points(1, { AWR: 1 })] })).ok);
+  assert.ok((await w.use(OTA_XL, asOl(points(2, { PBK: 12 })))).ok);
+  bad(await w.use(OTA_XL, { roster: rated(), players: [points(1, { AWR: 1 })] }), /used all of your OTA-XL/);
+  bad(await w.use(OTA_XL, asOl(points(2, { PBK: 1 }))), /used all of your OTA-XL/);
+  assert.deepEqual(w.uses().map((u) => u.item_key), ["ota_xl", "ota_xl", "ota_xl", "ota_xl", "ota_xl", "ol_ota_xl"]);
+});
+
+test("`as` left out or not a known choice is a plain OTA-XL: 7 points, any position", async () => {
+  for (const as of [undefined, "", "ota_xl", "ol_ota", "nonsense", "__proto__"]) {
+    const w = world();
+    const r = await w.use(OTA_XL, { roster: rated(), players: [points(1, { AWR: 7 })], as });
+    assert.ok(r.ok, `${as}: ${r.ok ? "" : r.error}`);
+    assert.equal(r.itemKey, "ota_xl");
+    bad(await w.use(OTA_XL, { roster: rated(), players: [points(2, { PBK: 12 })], as }), /OTA-XL gives 7 points; 12 were added/);
+    const view = grantViewOf((await grantQueueDb(LEAGUE, w.client).get(r.messageId))!);
+    assert.equal(view.item, "OTA-XL");
+  }
+});
+
+test("no OL-OTA-XL when the redemption inventory has it off or deleted, or for another item", async () => {
+  for (const catalog of [without({ enabled: false }), without({ archived: true })]) {
+    const w = world();
+    assert.deepEqual(grantUseKeys("ota_xl", catalog), ["ota_xl"]);
+    bad(await w.use(OTA_XL, { ...asOl(points(2, { PBK: 12 })), catalog }), /OTA-XL can't be used as OL-OTA-XL/);
+    assert.ok((await w.use(OTA_XL, { roster: rated(), players: [points(2, { PBK: 7 })], catalog })).ok, "plain still works");
+  }
+  assert.deepEqual(grantUseKeys("ota_xl"), ["ota_xl", "ol_ota_xl"]);
+  assert.deepEqual(grantUseKeys("ota"), ["ota"]);
+  const w = world();
+  bad(await w.use(STEROID, { ...on(1), choice: "thp", as: "ol_ota_xl" }), /Steroid can't be used as OL-OTA-XL/);
+  bad(await w.use(DEV, { ...on(1), as: "ol_ota_xl" }), /can't be used as/);
+});
+
+test("a limit on OL-OTA-XL counts the uses made as one, from either grant", async () => {
+  const limited = { ...DEFAULT_REDEMPTION_CATALOG, limits: [{ id: "l-ol", keys: ["ol_ota_xl"], limit: 1, label: "OL-OTA-XL", scope: "season" as const, counts: "uses" as const }] };
+  const w = world();
+  assert.ok((await w.use(OTA_XL, { ...asOl(points(2, { PBK: 5 })), catalog: limited })).ok);
+  const r = await w.use(OTA_XL, { ...asOl(points(5, { RBK: 5 })), catalog: limited });
+  assert.ok(!r.ok && r.code === "limit");
+  assert.ok((await w.use(OTA_XL, { roster: rated(), players: [points(1, { AWR: 5 })], catalog: limited })).ok, "a plain one is under no limit");
+});
+
+const limitOn = (keys: string[], limit: number) => ({ ...DEFAULT_REDEMPTION_CATALOG, limits: [{ id: "l-xl", keys, limit, label: "OTA-XL", scope: "season" as const, counts: "uses" as const }] });
+const plainXl = () => ({ roster: rated(), players: [points(1, { AWR: 1 })] });
+
+test("a limit on OTA-XL is the whole pool's: it counts uses made as OL-OTA-XL and stops the next one of either kind", async () => {
+  for (const keys of [["ota_xl"], ["ota", "ota_xl"]]) {
+    const catalog = limitOn(keys, 1), w = world();
+    assert.ok((await w.use(OTA_XL, { ...asOl(points(2, { PBK: 5 })), catalog })).ok);
+    for (const next of [plainXl(), asOl(points(5, { RBK: 5 }))]) {
+      const r = await w.use(OTA_XL, { ...next, catalog });
+      assert.ok(!r.ok && r.code === "limit", `${keys}: ${r.ok ? "used" : r.error}`);
+      assert.match(r.error, /1 of 1 OTA-XL/i);
+    }
+    assert.equal(w.uses().length, 1);
+  }
+  // a group naming both counts an OL-OTA-XL use once
+  const two = limitOn(["ota_xl", "ol_ota_xl"], 2), w = world();
+  assert.ok((await w.use(OTA_XL, { ...asOl(points(2, { PBK: 5 })), catalog: two })).ok);
+  assert.ok((await w.use(OTA_XL, { ...plainXl(), catalog: two })).ok);
+  bad(await w.use(OTA_XL, { ...plainXl(), catalog: two }), /2 of 2 OTA-XL/i);
+  const rows = [{ discord_user_id: ME, grant_key: "ota_xl", item_key: "ol_ota_xl", raw_name: "OTA-XL", qty: 1, used_at: NOW.toISOString(), details: null }];
+  assert.deepEqual(redeemedUses(rows).map((u) => [u.itemKey, u.aka]), [["ol_ota_xl", "ota_xl"]]);
+});
+
+test("an inventory that couldn't be read offers no choice: a use as OL-OTA-XL waits, a plain one goes on", async () => {
+  const w = world();
+  const r = await w.use(OTA_XL, { ...asOl(points(2, { PBK: 12 })), catalogUnread: true });
+  assert.ok(!r.ok && r.code === "unavailable");
+  assert.equal(r.error, "Couldn't read this league's redemption items; try again in a minute.");
+  assert.equal(w.uses().length, 0);
+  assert.ok((await w.use(OTA_XL, { roster: rated(), players: [points(2, { PBK: 7 })], catalogUnread: true })).ok);
+  assert.ok((await w.use(OTA_XL, { roster: rated(), players: [points(2, { PBK: 7 })], as: "ota_xl", catalogUnread: true })).ok);
+  assert.ok((await w.use(STEROID, { ...on(1), choice: "thp", catalogUnread: true })).ok);
+});
+
+test("the queue's label goes by the grant the use came off, whatever the items are called now, on every read", async () => {
+  const w = world();
+  const requestId = uuid(830);
+  assert.ok((await w.use(OTA_XL, { ...asOl(points(2, { PBK: 12 })), requestId })).ok);
+  const renamed = { ...DEFAULT_REDEMPTION_CATALOG, items: DEFAULT_REDEMPTION_CATALOG.items.map((i) => (i.key === "ota_xl" ? { ...i, label: "Holiday Boost" } : i)) };
+  const rows = [
+    (await grantQueueDb(LEAGUE, w.client).get(`grant:${requestId}`))!,
+    (await loadQueueLists(LEAGUE, w.client, "redemption_uses")).pending[0],
+    (await loadMemberUses(LEAGUE, ME, 5, w.client, "redemption_uses"))[0],
+  ];
+  for (const row of rows) {
+    assert.equal(row.grantKey, "ota_xl");
+    assert.equal(grantViewOf(row, { catalog: renamed }).item, "OL-OTA-XL (from OTA-XL)");
+  }
+});
+
+test("the picker offers whoever either choice takes, then only the chosen one's", () => {
+  const all = ROSTER.map((p) => p.id), line = [2, 5, 8];
+  const ids = (l: PlayerInfo[]) => l.map((p) => p.id);
+  const pick = (as?: string, catalog = DEFAULT_REDEMPTION_CATALOG) => ids(grantPlayers("ota_xl", ROSTER, [], [], catalog, as));
+  assert.deepEqual(pick(), all);
+  assert.deepEqual(pick("ota_xl"), all);
+  assert.deepEqual(pick("ol_ota_xl"), line);
+  assert.deepEqual(pick("ol_ota_xl", without({ enabled: false })), all, "a choice that isn't offered changes nothing");
+  // an admin who keeps linemen off the plain one still sees them offered for the OL one
+  const noLine = { ...DEFAULT_REDEMPTION_CATALOG, items: DEFAULT_REDEMPTION_CATALOG.items.map((i) => (i.key === "ota_xl" && i.effect.kind === "points" ? { ...i, effect: { ...i.effect, positions: ["WR"] } } : i)) };
+  assert.deepEqual(pick(undefined, noLine), [1, 2, 4, 5, 8]);
+  assert.deepEqual(pick("ota_xl", noLine), [1, 4]);
+});
+
+test("a waiting or applied OL-OTA-XL redemption use counts on the player and is checked against Madden", async () => {
+  const w = world();
+  const requestId = uuid(810);
+  const before = { at: "use" as const, players: { "2": { dev: 0, r: { PBK: 70 } } } };
+  assert.ok((await w.use(OTA_XL, { ...asOl(points(2, { PBK: 12 })), requestId, before })).ok);
+  const pending = await w.store.pending(ME);
+  assert.deepEqual(pending.map((u) => [u.itemKey, u.grant]), [["ol_ota_xl", true]]);
+  assert.equal(applyPending(rated().get(2)!, pending).ratings.PBK, 82);
+  // the next one stacks on it
+  const next = await w.use(OTA_XL, asOl(points(2, { PBK: 12 })));
+  assert.ok(next.ok);
+  assert.deepEqual(next.details.from, { "2": { PBK: 82 } });
+  // and the two waiting count toward 99: 94 + 6 is one over, well inside the 12 points
+  bad(await w.use(OTA_XL, asOl(points(2, { PBK: 6 }))), /^PBK \(Player 2 \(LT\)\): 94 \+ 6 = 100 is over the highest rating there is \(99\)\.$/);
+  const row = (await grantQueueDb(LEAGUE, w.client).get(`grant:${requestId}`))!;
+  const seen = (PBK: number) => verifyUse(row.itemKey, row.details, row.before, 99, { "2": { dev: 0, r: { PBK } } }, [], DEFAULT_REDEMPTION_CATALOG).state;
+  assert.equal(seen(82), "confirmed");
+  assert.equal(seen(77), "not_matched");
+});
+
+test("the store's OTAs are as they were: an OTA-XL gives 7, and only the store's own OL-OTA-XL gives 12", () => {
+  const req = { players: [points(2, { PBK: 12 })] };
+  const xl = checkUse("ota_xl", 3, req, rated(), {}, DEFAULT_CATALOG);
+  assert.ok(!xl.ok && /OTA-XL gives 7 points; 12 were added/.test(xl.errors.join(" ")));
+  assert.ok(checkUse("ol_ota_xl", 3, req, rated(), {}, DEFAULT_CATALOG).ok);
+});
+
+test("the site's route keeps `as`, and drops one that isn't text", () => {
+  const form = (as: unknown) => parseGrantUse({ eventId: EVENT, optionItemId: OTA_XL, requestId: uuid(820), players: [points(2, { PBK: 12 })], as });
+  assert.equal(form("ol_ota_xl")?.as, "ol_ota_xl");
+  for (const as of [undefined, null, 7, ["ol_ota_xl"]]) assert.equal(form(as)?.as, undefined);
 });

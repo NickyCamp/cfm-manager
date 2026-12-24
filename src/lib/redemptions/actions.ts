@@ -46,10 +46,11 @@ export type RedemptionDb = {
 };
 export class RedemptionsUnavailable extends Error {}
 
-export type ErrCode = "bad" | "invalid" | "not_found" | "locked" | "not_open" | "already" | "changed" | "has_uses" | "busy" | "limit" | "expired" | "not_held" | "duplicate";
+export type ErrCode = "bad" | "invalid" | "not_found" | "locked" | "not_open" | "already" | "changed" | "has_uses" | "busy" | "limit" | "expired" | "not_held" | "duplicate" | "unavailable";
 export type Fail = { ok: false; code: ErrCode; error: string; errors?: string[] };
 export function httpStatus(code: ErrCode): number {
   if (code === "bad" || code === "invalid") return 400;
+  if (code === "unavailable") return 503;
   return code === "not_found" ? 404 : 409;
 }
 const fail = (code: ErrCode, error: string, errors?: string[]): Fail => ({ ok: false, code, error, ...(errors ? { errors } : {}) });

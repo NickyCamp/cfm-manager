@@ -41,10 +41,15 @@ export async function loadInventory(leagueId: string, client: () => SupabaseClie
   }
 }
 
+/** The league's inventory (the built-in one when it has saved none), or null when it can't be read. Never throws. */
+export async function inventoryOrNull(leagueId: string, client: () => SupabaseClient = supabaseAdmin): Promise<Catalog | null> {
+  const r = await loadInventory(leagueId, client);
+  return r.ok ? r.catalog : null;
+}
+
 /** What redeeming goes by: the league's inventory, or the built-in one when it can't be read. Never throws. */
 export async function inventoryOrDefault(leagueId: string, client: () => SupabaseClient = supabaseAdmin): Promise<Catalog> {
-  const r = await loadInventory(leagueId, client);
-  return r.ok ? r.catalog : DEFAULT_REDEMPTION_CATALOG;
+  return (await inventoryOrNull(leagueId, client)) ?? DEFAULT_REDEMPTION_CATALOG;
 }
 
 // ---------- an added item stays in the document ----------

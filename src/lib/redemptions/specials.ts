@@ -10,6 +10,12 @@ export const DEV_STEP_KEY = "dev_step";
 export const MINI_OR_BULK_KEY = "special:mini_or_bulk";
 export const CUSTOM_KEY = "special:custom";
 
+/** What a granted item can also be used as, by its grant key: one pool, and the member chooses at each use (Nick, 2026-12-24: any redeemed
+ *  OTA-XL can be an OL-OTA-XL instead). The use keeps the grant's key, so it comes off that pool; its item key is what it was used as.
+ *  Redemptions only: the store never reads this. */
+export const GRANT_ALTERNATIVES: Readonly<Record<string, readonly string[]>> = { ota_xl: ["ol_ota_xl"] };
+export const alternativesOf = (grantKey: string): readonly string[] => (Object.hasOwn(GRANT_ALTERNATIVES, grantKey) ? GRANT_ALTERNATIVES[grantKey] : []);
+
 /** A Steroid without the Speed, by rating code. */
 export const MINI_STEROID = { key: "mini_steroid", label: "Mini Steroid", add: { ACC: 1, AGI: 1, COD: 1, JMP: 1 }, effect: "+1 ACC, AGI, COD, JMP" } as const;
 /** A Bulking Diet without the Speed loss. */

@@ -7,11 +7,16 @@ import { byKey } from "@/lib/store/catalogDoc/lookup";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { applyPending, checkUse, devWaitingText, effectOfUse, effectSnapshot, eligiblePlayers, kindOfUse, NOTE_MAX, type PendingUse, type PlayerInfo, type UseDetails, type UseKind, type UseRequest } from "@/lib/store/eligibility";
 import { seasonOf } from "@/lib/store/report";
-import { builtInFirst, DEFAULT_REDEMPTION_CATALOG, isManualGrant } from "./inventory";
+import { builtInFirst, DEFAULT_REDEMPTION_CATALOG, grantLabel, isManualGrant } from "./inventory";
 import { redemptionLimitErrors, type RedeemedUse, type Wanted } from "./limitUses";
-import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "./specials";
+import { alternativesOf, DEV_STEP_KEY, GRANT_ALTERNATIVES, MINI_OR_BULK_KEY } from "./specials";
 
-export type GrantRequest = UseRequest & { /** Mini Steroid / Special Bulk: how many of each, on the one player. */ units?: { mini: number; bulk: number } };
+export type GrantRequest = UseRequest & {
+  /** Mini Steroid / Special Bulk: how many of each, on the one player. */
+  units?: { mini: number; bulk: number };
+  /** Use the grant as this other item (specials.ts GRANT_ALTERNATIVES: an OTA-XL as an OL-OTA-XL). Left out: the grant's own item. */
+  as?: string;
+};
 
 export type GrantContext = {
   /** The member's own team's players by id, as the league data has them (waiting uses are added here). */
@@ -28,11 +33,15 @@ export type GrantContext = {
   now: Date;
   /** The league's redemption inventory (the built-in one when left out, or when it can't be read: redeeming goes on). */
   catalog?: Catalog;
+  /** The league's own couldn't be read and `catalog` is the built-in stand-in, which can't say what else an item may be used as: nothing is. */
+  catalogUnread?: boolean;
 };
 
 export type GrantCheck =
   | { ok: true; /** The store key it resolved to, or the special's own key. */ itemKey: string; qty: number; details: UseDetails }
-  | { ok: false; code: "invalid" | "limit"; errors: string[] };
+  | { ok: false; code: "invalid" | "limit" | "unavailable"; errors: string[] };
+
+export const UNREAD_CHOICE_TEXT = "Couldn't read this league's redemption items; try again in a minute.";
 
 export type GrantKind = "dev_step" | "mini_or_bulk" | "custom_grant" | UseKind;
 /** The form an item takes. A custom grant, or a key the inventory doesn't know, is one an admin does as written. */
@@ -42,6 +51,17 @@ export const grantKind = (grantKey: string, catalog: Catalog = DEFAULT_REDEMPTIO
   if (grantKey === DEV_STEP_KEY && effect.kind === "dev") return "dev_step";
   return grantKey === MINI_OR_BULK_KEY && effect.kind === "fixed" ? "mini_or_bulk" : kindOfUse(grantKey, catalog);
 };
+
+/** The items a use of `grantKey` can be used as: its own first, then each alternative the inventory has, turned on, that is spent the same
+ *  way (on points). Only an alternative turned off or deleted is dropped: a held item can still be used as itself. */
+export function grantUseKeys(grantKey: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): string[] {
+  if (grantKind(grantKey, catalog) !== "ota") return [grantKey];
+  return [grantKey, ...alternativesOf(grantKey).filter((k) => { const i = byKey(catalog, k); return i != null && i.enabled && !i.archived && i.effect.kind === "points"; })];
+}
+
+/** What a request asks to use the grant as. Only an item that is some grant's alternative is a choice; anything else (left out, or a value
+ *  nothing here offers) is the grant's own item. */
+const askedAs = (grantKey: string, as: unknown): string => (typeof as === "string" && Object.values(GRANT_ALTERNATIVES).some((l) => l.includes(as)) ? as : grantKey);
 
 /** The dev upgrade that takes this player one step up (N->S, S->SS or SS->XF, OL and QB versions included); null: none. The built-in
  *  items are looked at first; hidden and deleted ones count. */
@@ -56,28 +76,35 @@ export const devWaiting = (pending: readonly PendingUse[], playerId: number, cat
 export const grantPlayer = (p: PlayerInfo, pending: readonly PendingUse[], applied: readonly PendingUse[] = [], catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): PlayerInfo =>
   applyPending(p, [...applied, ...pending], catalog);
 
-/** Who the item can go on at all (for the picker). `roster`: as the league data has it. */
-export function grantPlayers(grantKey: string, roster: readonly PlayerInfo[], pending: readonly PendingUse[], applied: readonly PendingUse[] = [], catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): PlayerInfo[] {
+/** Who the item can go on at all (for the picker). `roster`: as the league data has it. `as`: what the member chose to use it as; left out,
+ *  everyone any of its choices takes. */
+export function grantPlayers(grantKey: string, roster: readonly PlayerInfo[], pending: readonly PendingUse[], applied: readonly PendingUse[] = [], catalog: Catalog = DEFAULT_REDEMPTION_CATALOG, as?: string): PlayerInfo[] {
   const adjusted = roster.map((p) => grantPlayer(p, pending, applied, catalog));
   const kind = grantKind(grantKey, catalog);
   if (kind === "dev_step") return eligiblePlayers(grantKey, adjusted, catalog).filter((p) => !devWaiting(pending, p.id, catalog));
   if (kind === "dev") return eligiblePlayers(grantKey, adjusted, catalog).filter((p) => !devWaiting(pending, p.id, catalog));
   if (kind === "mini_or_bulk" || kind === "custom_grant") return adjusted;
-  return eligiblePlayers(grantKey, adjusted, catalog);
+  const keys = grantUseKeys(grantKey, catalog);
+  const ids = new Set((as && keys.includes(as) ? [as] : keys).flatMap((k) => eligiblePlayers(k, adjusted, catalog).map((p) => p.id)));
+  return adjusted.filter((p) => ids.has(p.id));
 }
 
-const no = (errors: string[], code: "invalid" | "limit" = "invalid"): GrantCheck => ({ ok: false, code, errors });
+const no = (errors: string[], code: "invalid" | "limit" | "unavailable" = "invalid"): GrantCheck => ({ ok: false, code, errors });
 const count = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0;
 
 /**
  * One use of `grantKey` (named `label`) with `left` still held. A custom grant takes a note (and a player, if it is about one); the
  * Mini Steroid / Special Bulk takes one player and how many of each; everything else is the store item's own form, one at a time.
+ * A grant used as an alternative (`req.as`) goes by that item's form, rules and limits, and `itemKey` is that item.
  */
 export function checkGrantUse(grantKey: string, label: string, left: number, req: GrantRequest, ctx: GrantContext): GrantCheck {
   const catalog = ctx.catalog ?? DEFAULT_REDEMPTION_CATALOG;
   const kind = grantKind(grantKey, catalog);
   if (!kind) return no([`${label} can't be used from the site.`]);
   if (left < 1) return no([`You've used all of your ${label}.`]);
+  const asked = askedAs(grantKey, req.as);
+  if (asked !== grantKey && ctx.catalogUnread) return no([UNREAD_CHOICE_TEXT], "unavailable");
+  if (!grantUseKeys(grantKey, catalog).includes(asked)) return no([`${label} can't be used as ${grantLabel(asked, catalog)}.`]);
   const adjusted = new Map([...ctx.roster].map(([id, p]) => [id, grantPlayer(p, ctx.pending, ctx.applied, catalog)] as const));
   const people: PlayerInfo[] = [];
   for (const w of req.players || []) {
@@ -110,8 +137,8 @@ export function checkGrantUse(grantKey: string, label: string, left: number, req
     return { ok: true, itemKey: grantKey, qty: mini + bulk, details: { players: listed, units: { mini, bulk }, effect: effectSnapshot(grantKey, catalog) } };
   }
 
-  // the other items, and the Dev Increase once its step is worked out
-  let key = grantKey;
+  // the other items (as what the member chose), and the Dev Increase once its step is worked out
+  let key = asked;
   if (kind === "dev_step" || kind === "dev") {
     const wrong = oneOnly();
     if (wrong) return wrong;
@@ -127,7 +154,8 @@ export function checkGrantUse(grantKey: string, label: string, left: number, req
   const season = seasonOf(ctx.now, ctx.starts); // only the season cap reads it
   const checked = checkUse(key, Math.max(1, season), { players: req.players, choice: req.choice, note: req.note }, adjusted, { seasonCap: season >= 1 }, catalog);
   if (!checked.ok) return no(checked.errors);
-  const over = limits([{ keys: kind === "dev_step" ? [key, grantKey] : [key], qty: 1 }]);
+  // a use that isn't the grant's own item (a Dev Increase's step, an OTA-XL used as an OL-OTA-XL) counts under both
+  const over = limits([{ keys: key === grantKey ? [key] : [key, grantKey], qty: 1 }]);
   if (over.length) return no(over, "limit");
   // a Dev Increase with no item for this step keeps the one step it gives him
   const effect = checked.details.effect;

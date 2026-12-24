@@ -37,6 +37,7 @@ export function rowOf(r: Record<string, unknown>): QueueRow {
   const str = (v: unknown) => (v == null ? null : String(v));
   return {
     messageId: String(r.message_id), requestId: requestIdOf(String(r.message_id)), discordUserId: String(r.discord_user_id), itemKey: String(r.item_key), rawName: String(r.raw_name),
+    ...(r.grant_key ? { grantKey: String(r.grant_key) } : {}),
     carried: Boolean(r.carried), usedAt: String(r.used_at), details: { ...d, players: Array.isArray(d.players) ? d.players : [] }, status,
     needsReview: Boolean(r.needs_review), reviewNote: str(r.review_note), appliedBy: str(r.applied_by), appliedAt: str(r.applied_at), queueMessageId: str(r.queue_message_id),
     completedMessageId: str(r.completed_message_id), before: r.before_snapshot && typeof r.before_snapshot === "object" ? (r.before_snapshot as Snapshot) : null,
@@ -61,8 +62,10 @@ export const resetQueueReady = () => { cancelReadyAt = 0; cancelReady = false; }
 
 /** Reads rows; before migration 0021 the queue_message_id column isn't there, so the same read is made without it. */
 async function readRows(build: (cols: string) => PromiseLike<{ data: unknown; error: { code?: string; message?: string } | null }>, what: string, table: UseTable = "store_uses"): Promise<QueueRow[]> {
-  let res = await build(`${COLS}, ${NEW_COLS}`);
-  if (res.error && isMissingColumn(res.error)) res = await build(COLS);
+  // only redeemed uses have a grant key (0024, with the table)
+  const own = table === "redemption_uses" ? `grant_key, ${COLS}` : COLS;
+  let res = await build(`${own}, ${NEW_COLS}`);
+  if (res.error && isMissingColumn(res.error)) res = await build(own);
   if (res.error) return unavailable(what, res.error, table);
   return ((res.data || []) as Record<string, unknown>[]).map(rowOf);
 }

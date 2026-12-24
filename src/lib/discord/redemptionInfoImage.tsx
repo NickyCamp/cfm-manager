@@ -6,11 +6,12 @@ import type { ReactElement, ReactNode } from "react";
 import { ImageResponse } from "next/og";
 import { cardFonts } from "./cardImage";
 import { woffMetrics, wrapCount, type FontMetrics } from "./fontMetrics";
+import { grantUseKeys } from "@/lib/redemptions/grantCheck";
 import { DEFAULT_REDEMPTION_CATALOG, MANUAL_GRANT_TEXT } from "@/lib/redemptions/inventory";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "@/lib/redemptions/specials";
 import type { RedemptionEvent, RedemptionOption } from "@/lib/redemptions/types";
 import { effectOf } from "@/lib/store/info";
-import { byKey, choiceShort } from "@/lib/store/catalogDoc/lookup";
+import { byKey, choiceShort, isLineOnly, pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", GREEN = "#1f7a4d";
@@ -31,18 +32,28 @@ export type RedemptionPictureOptions = {
 /** "Thu, Dec 24, 12:00 AM ET". */
 const et = (iso: string) => `${new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).replace(/\s+/g, " ")} ET`;
 
-/** What one of an item does, in a few words. */
-export function itemEffect(grantKey: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): string {
+/** What one of an item does, in a few words; then, apart, what else it can be used as (the picture starts that on a new line). */
+function effectParts(grantKey: string, catalog: Catalog): string[] {
   const item = byKey(catalog, grantKey);
-  if (!item) return MANUAL_GRANT_TEXT.slice(0, -1);
+  if (!item) return [MANUAL_GRANT_TEXT.slice(0, -1)];
   const e = item.effect;
-  if (grantKey === DEV_STEP_KEY && e.kind === "dev" && e.from.length > 1 && !e.positions && !e.excludePositions) return "One dev step on any player";
+  if (grantKey === DEV_STEP_KEY && e.kind === "dev" && e.from.length > 1 && !e.positions && !e.excludePositions) return ["One dev step on any player"];
   if (grantKey === MINI_OR_BULK_KEY && e.kind === "fixed") {
-    return `${e.choices.map(choiceShort).join(" or ")}, pick at use`;
+    return [`${e.choices.map(choiceShort).join(" or ")}, pick at use`];
   }
   // the store guide's own words for items of these kinds
-  return effectOf(item);
+  const own = effectOf(item);
+  const others = grantUseKeys(grantKey, catalog).slice(1).map((k) => {
+    const other = byKey(catalog, k)!, line = isLineOnly(pointsEffect(catalog, k)!.positions);
+    // what the item's own words already said isn't said twice; the points always are
+    const [points, ...rest] = effectOf(other).split(", ");
+    const words = [points, ...rest.filter((w) => !own.split(", ").includes(w)), ...(line ? ["OL only"] : [])];
+    return `or ${/^[aeio]/i.test(other.label) ? "an" : "a"} ${other.label} (${words.join(", ")})`;
+  });
+  return others.length ? [`${own},`, `${others.join(", ")}, pick at use`] : [own];
 }
+
+export const itemEffect = (grantKey: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): string => effectParts(grantKey, catalog).join(" ");
 
 type Measure = { bold: FontMetrics; heavy: FontMetrics };
 let measure: Promise<Measure> | null = null;
@@ -72,14 +83,14 @@ function card(m: Measure, option: RedemptionOption, width: number, catalog?: Cat
   const head: Block = { height: name.height + 20, node: <div style={{ display: "flex", height: name.height + 20, padding: `10px ${CARD_PAD}px`, backgroundColor: GREEN }}>{name.node}</div> };
   const items = option.items.map((it, n): Block => {
     const title = para(m, it.label, text - QTY_W, { size: 30, line: 34, weight: 800 }, "t");
-    const effect = para(m, itemEffect(it.grantKey, catalog), text - QTY_W, { size: 22, line: 27, weight: 700, color: SOFT }, "e");
-    const height = 20 + title.height + effect.height + 1;
+    const effect = effectParts(it.grantKey, catalog ?? DEFAULT_REDEMPTION_CATALOG).map((part, i) => para(m, part, text - QTY_W, { size: 22, line: 27, weight: 700, color: SOFT }, `e${i}`));
+    const height = 20 + title.height + effect.reduce((n, p) => n + p.height, 0) + 1;
     return {
       height,
       node: (
         <div key={it.id} style={{ display: "flex", height, padding: `10px ${CARD_PAD}px`, borderTop: `1px solid ${n ? LINE : "transparent"}` }}>
           <div style={{ display: "flex", width: QTY_W, fontSize: 34, fontWeight: 800, lineHeight: 1 }}>{`${it.qty}×`}</div>
-          {column({ width: text - QTY_W }, [title.node, effect.node])}
+          {column({ width: text - QTY_W }, [title.node, ...effect.map((p) => p.node)])}
         </div>
       ),
     };

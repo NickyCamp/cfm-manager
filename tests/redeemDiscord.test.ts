@@ -40,6 +40,9 @@ function fakeClient(tables: Record<string, Row[]>) {
     const tests: ((r: Row) => boolean)[] = [];
     let change: Row | null = null, added: Row | null = null, window: [number, number] | null = null;
     const sorts: { col: string; asc: boolean }[] = [];
+    let cols: string[] | null = null;
+    /** Only the columns asked for, so one a read forgets is missed here too (nested selects are handed back whole). */
+    const picked = (r: Row): Row => (cols ? Object.fromEntries(cols.filter((c) => c in r).map((c) => [c, r[c]])) : r);
     const run = () => {
       if (added) {
         const clash = table === "redemptions"
@@ -56,10 +59,10 @@ function fakeClient(tables: Record<string, Row[]>) {
       if (change) hit.forEach((r) => Object.assign(r, structuredClone(change!)));
       for (const s of [...sorts].reverse()) hit = [...hit].sort((a, b) => String(a[s.col] ?? "").localeCompare(String(b[s.col] ?? "")) * (s.asc ? 1 : -1));
       if (window) hit = hit.slice(window[0], window[1] + 1);
-      return { data: structuredClone(hit), count: hit.length, error: null };
+      return { data: structuredClone(hit.map(picked)), count: hit.length, error: null };
     };
     const q = {
-      select: () => q,
+      select: (list?: string) => { if (list && !list.includes("(")) cols = list.split(",").map((c) => c.trim()); return q; },
       insert: (row: Row) => { added = row; return q; },
       update: (patch: Row) => { change = patch; return q; },
       eq: (col: string, v: unknown) => { tests.push((r) => (r[col] && typeof r[col] === "object" ? isDeepStrictEqual(r[col], JSON.parse(String(v))) : r[col] === v)); return q; },
@@ -143,7 +146,7 @@ function world(o: { useBy?: string | null; starts?: string[]; picked?: boolean; 
 
   const locks = new Set<string>();
   /** Makes the next writes go wrong the ways the site's own messages cover. */
-  const fails = { lock: false, addUse: false, addPick: false };
+  const fails = { lock: false, addUse: false, addPick: false, inventory: false };
   const roster = structuredClone(ROSTER);
   const lock = async (id: string) => {
     if (fails.lock) throw new Error("the database is down");
@@ -169,7 +172,7 @@ function world(o: { useBy?: string | null; starts?: string[]; picked?: boolean; 
       return { ...db, lock, unlock, addUse: async (r) => (fails.addUse ? "changed" : db.addUse(r)) };
     },
     seasonStarts: async () => o.starts ?? [],
-    ...(o.limited ? { catalog: async () => LIMITED } : {}),
+    catalog: async () => (fails.inventory ? null : o.limited ? LIMITED : DEFAULT_REDEMPTION_CATALOG),
     leagueData: async () => null,
     now: () => now,
     picked: (e) => { hooks.picks++; posts.push(afterPick(e, postDeps)); },
@@ -541,4 +544,72 @@ test("/redeem is registered within Discord's limits and /help lists it for membe
   const overview = helpReply({}).embeds![0];
   assert.match(overview.fields!.find((f) => f.name.includes("redemptions"))!.value, /\/redeem/);
   for (const id of ["sb|1", "su|1", "rqa|x", "rqc|x", "rqm|x"]) assert.ok(!isRedeemTap(id), id);
+});
+
+// ---------- an OTA-XL used as an OL-OTA-XL ----------
+
+const withLine = (w: ReturnType<typeof world>) => w.roster.push(player(4, "Big Guy", "LT", 1, { PBK: 70 }), player(5, "Other Guard", "RG", 0, { RBK: 60 }));
+const olArgs: O[] = [{ name: "as", value: "ol_ota_xl" }, { name: "player", value: "4" }, { name: "ratings", value: "PBK+9" }, { name: "player2", value: "5" }, { name: "ratings2", value: "RBK+3" }];
+
+test("/redeem use as OL-OTA-XL: 12 points over two linemen, one off the OTA-XL pool, shown as such everywhere", async () => {
+  const w = world({ picked: true });
+  withLine(w);
+  const sure = await askUse(w, OTA_XL, olArgs);
+  assert.match(sure.content!, /Use \*\*OTA-XL\*\* as \*\*OL-OTA-XL\*\* on \*\*Big Guy\*\* \(LT, TST\) and \*\*Other Guard\*\*/);
+  assert.match(sure.content!, /PBK 70 → 79 \(\+9\)/);
+  assert.match(sure.content!, /2 of 3 would be left/);
+  assert.doesNotMatch(sure.content!, /instead/);
+  const done = (await press(w, sure, "Confirm")).message!;
+  assert.match(done.content!, /✅ Used \*\*OTA-XL\*\* as \*\*OL-OTA-XL\*\* on \*\*Big Guy\*\* \(LT\)/);
+  await w.settle();
+  const [u] = w.uses();
+  assert.deepEqual([u.grant_key, u.item_key, u.raw_name], ["ota_xl", "ol_ota_xl", "OTA-XL"]);
+  assert.match(w.inChannel("C-queue")[0], /\*\*OL-OTA-XL \(from OTA-XL\)\*\*/);
+  assert.match(w.inChannel("C-log")[0], /used \*\*OL-OTA-XL \(from OTA-XL\)\*\*/);
+  assert.match(w.inChannel("C-track")[0], /OTA-XL: 1 used, 2 left/);
+  assert.match((await run(w, "mine")).content!, /Waiting for an admin: OL-OTA-XL \(from OTA-XL\) on Big Guy/);
+});
+
+test("/redeem use: a non-lineman is refused as OL-OTA-XL, a plain OTA-XL says how to get the other, and other items take no `as`", async () => {
+  const w = world({ picked: true });
+  withLine(w);
+  refused(await askUse(w, OTA_XL, [{ name: "as", value: "ol_ota_xl" }, { name: "player", value: "2" }, { name: "ratings", value: "AWR+4" }]), /OL-OTA-XL is only for offensive linemen/);
+  const plainUse = await askUse(w, OTA_XL, [{ name: "player", value: "4" }, { name: "ratings", value: "PBK+7" }]);
+  assert.match(plainUse.content!, /Use \*\*OTA-XL\*\* on \*\*Big Guy\*\*/);
+  assert.match(plainUse.content!, /For an OL-OTA-XL instead \(12 points, offensive linemen only\), run \/redeem use again with `as:`\./);
+  refused(await askUse(w, OTA_XL, [{ name: "player", value: "4" }, { name: "ratings", value: "PBK+12" }]), /OTA-XL gives 7 points[\s\S]*with `as:`/);
+  refused(await askUse(w, STEROID, [{ name: "as", value: "ol_ota_xl" }, { name: "player", value: "1" }, { name: "choice", value: "thp" }]), /\*\*Steroid\*\* can't be used as OL-OTA-XL\. Run it again without `as:`\./);
+  assert.equal(w.uses().length, 0);
+});
+
+test("/redeem use while the inventory can't be read: no OL-OTA-XL, at the question or at Confirm; a plain OTA-XL goes on", async () => {
+  const w = world({ picked: true });
+  withLine(w);
+  const sure = await askUse(w, OTA_XL, olArgs);
+  w.fails.inventory = true;
+  const unread = "Couldn't read this league's redemption items; try again in a minute.";
+  refused(await askUse(w, OTA_XL, olArgs), /Couldn't read this league's redemption items/);
+  const tapped = await press(w, sure, "Confirm");
+  assert.equal(tapped.reply, unread);
+  assert.equal(tapped.message, undefined, "the confirmation stays");
+  assert.equal(w.uses().length, 0);
+  await press(w, await askUse(w, OTA_XL, [{ name: "player", value: "2" }, { name: "ratings", value: "AWR+4" }]), "Confirm");
+  assert.deepEqual(w.uses().map((u) => u.item_key), ["ota_xl"]);
+  // readable again: the same button goes through
+  w.fails.inventory = false;
+  assert.match((await press(w, sure, "Confirm")).message!.content!, /✅ Used/);
+  assert.deepEqual(w.uses().map((u) => u.item_key), ["ota_xl", "ol_ota_xl"]);
+});
+
+test("/redeem use's player boxes follow `as`, and the option is registered", async () => {
+  const w = world({ picked: true });
+  withLine(w);
+  const who = async (extra: O[], name = "player") => (await box(w, "use", [{ name: "item", value: OTA_XL }, ...extra, { name, value: "", focused: true }])).map((c) => c.value);
+  assert.deepEqual(await who([]), ["1", "2", "3", "4", "5"]);
+  assert.deepEqual(await who([{ name: "as", value: "ota_xl" }]), ["1", "2", "3", "4", "5"]);
+  assert.deepEqual(await who([{ name: "as", value: "ol_ota_xl" }]), ["4", "5"]);
+  assert.deepEqual(await who([{ name: "as", value: "ol_ota_xl" }, { name: "player", value: "4" }], "player2"), ["5"]);
+  type C = { name: string; options?: C[]; choices?: { value: string }[] };
+  const use = (COMMANDS as unknown as C[]).find((c) => c.name === "redeem")!.options!.find((o) => o.name === "use")!;
+  assert.deepEqual(use.options!.find((o) => o.name === "as")!.choices!.map((c) => c.value), ["ota_xl", "ol_ota_xl"]);
 });
