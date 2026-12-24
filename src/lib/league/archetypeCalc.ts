@@ -46,12 +46,21 @@ export function numberSlots(slots: number[], ovr: number) {
 }
 
 export type CalcShortfall = { label: string; key: string; min: number; have: number | null };
-export type CalcEligibility = { ability: CalcAbility; tier: CalcTierName; borderline: boolean; next: { tier: CalcTierName; missing: CalcShortfall[] } | null };
+export type CalcEligibility = {
+  ability: CalcAbility; tier: CalcTierName; borderline: boolean; next: { tier: CalcTierName; missing: CalcShortfall[] } | null;
+  /** Listed at the tier he holds, which the requirements don't go up to. above: the highest one they do (null: none at his position). */
+  unpublished?: { above: CalcTierName | null };
+};
 export type CalcNear = { ability: CalcAbility; tier: CalcTierName; missing: CalcShortfall[] };
 
 const TIER_ORDER: CalcTierName[] = ["Bronze", "Silver", "Gold"];
 
 type Input = { pos: string; ovr: number; dev: number; ratings: number[]; scores: Record<string, number> | null; slots: number[]; labels: Record<string, string> };
+
+/** An ability he holds. slot: the unlock overall of the slot it's in (0: the X-Factor slot). */
+export type CalcHeld = { key: string; title: string; tier: string; slot: number };
+/** What he holds, the player as he is (before any edits), and whether the position shown shares his archetype formulas. */
+export type CalcHolding = { held: CalcHeld[]; own: Input; sameGroup: boolean };
 
 function check(t: CalcTier, p: Input, slotOk: (s: number[] | null) => boolean) {
   const missing: CalcShortfall[] = [];
@@ -72,12 +81,41 @@ function check(t: CalcTier, p: Input, slotOk: (s: number[] | null) => boolean) {
   return { ok: missing.length === 0, missing, borderline };
 }
 
+/**
+ * The abilities he holds at a tier the requirements don't reach (abilityTiers.ts keeps EA's there). They can't be
+ * worked out, so each is listed as he has it until an edit takes it away: a dev trait or overall that leaves no
+ * slot for it, a rating under a published requirement he met, or a position where the requirements read differently.
+ */
+function keptAbilities(abilities: CalcAbility[], p: Input, { held, own, sameGroup }: CalcHolding): CalcEligibility[] {
+  const out = new Map<string, CalcEligibility>();
+  for (const h of held) {
+    const a = abilities.find((x) => x.key === h.key) ?? { key: h.key, title: h.title, kind: h.tier === "X-Factor" ? "X-Factor" : "Superstar", tiers: [] };
+    const tier = (h.tier === "X-Factor" ? "Single" : h.tier) as CalcTierName;
+    const at = (pos: string) => a.tiers.filter((t) => t.pos.includes(pos));
+    const published = at(own.pos);
+    const top = published.reduce<CalcTierName | null>((best, t) => (tierRank(t.tier) > tierRank(best) ? t.tier : best), null);
+    if (tierRank(tier) <= tierRank(top)) continue;
+    const reqs = (list: CalcTier[]) => JSON.stringify(list.map((t) => [t.tier, t.slots, t.reqs]));
+    if (p.pos !== own.pos && !(sameGroup && reqs(at(p.pos)) === reqs(published))) continue;
+    if (p.dev < 2 || (a.kind === "X-Factor" && p.dev !== 3)) continue;
+    const first = [...published].sort((x, y) => tierRank(x.tier) - tierRank(y.tier))[0];
+    const meets = (q: Input) => !first || check(first, q, () => true).ok;
+    const hasSlot = (q: Input) => {
+      const { xf, numbered } = numberSlots(q.slots, q.ovr);
+      return h.slot === 0 ? xf : q.ovr >= h.slot || numbered.some((s) => s.open && published.some((t) => t.slots?.includes(s.n)));
+    };
+    if ((!meets(p) && meets(own)) || (!hasSlot(p) && hasSlot(own))) continue;
+    out.set(a.key, { ability: a, tier, borderline: false, next: null, unpublished: { above: top } });
+  }
+  return [...out.values()];
+}
+
 /** What the player qualifies for, plus abilities he's close to (Bronze/X-Factor missing at most `nearMax` requirements). */
-export function abilityEligibility(abilities: CalcAbility[], p: Input, nearMax = 2): { eligible: CalcEligibility[]; near: CalcNear[] } {
+export function abilityEligibility(abilities: CalcAbility[], p: Input, nearMax = 2, holding?: CalcHolding): { eligible: CalcEligibility[]; near: CalcNear[] } {
   const { xf, numbered } = numberSlots(p.slots, p.ovr);
   const open = new Set(numbered.filter((s) => s.open).map((s) => s.n));
-  const eligible: CalcEligibility[] = [];
-  const near: CalcNear[] = [];
+  let eligible: CalcEligibility[] = [];
+  let near: CalcNear[] = [];
   for (const a of abilities) {
     const tiers = a.tiers.filter((t) => t.pos.includes(p.pos));
     if (!tiers.length) continue;
@@ -96,6 +134,10 @@ export function abilityEligibility(abilities: CalcAbility[], p: Input, nearMax =
     }
     if (best) eligible.push({ ability: a, tier: best, borderline, next });
   }
+  const kept = holding ? keptAbilities(abilities, p, holding) : [];
+  const keptKeys = new Set(kept.map((e) => e.ability.key));
+  eligible = [...eligible.filter((e) => !keptKeys.has(e.ability.key)), ...kept];
+  near = near.filter((n) => !keptKeys.has(n.ability.key));
   const rank = (t: CalcTierName) => (t === "Single" ? 4 : TIER_ORDER.indexOf(t) + 1);
   eligible.sort((x, y) => rank(y.tier) - rank(x.tier) || x.ability.title.localeCompare(y.ability.title));
   near.sort((x, y) => x.missing.length - y.missing.length || x.ability.title.localeCompare(y.ability.title));
@@ -219,7 +261,8 @@ export function fastestPath(target: PathTarget, p: PathInput, rules: PathRules):
     // A tier only counts once every tier below it is met, so take the requirements of the whole ladder.
     const ladder = xfactor ? tiers : (TIER_ORDER.map((n) => tiers.find((t) => t.tier === n)).filter(Boolean) as CalcTier[]);
     const upto = ladder.findIndex((t) => t.tier === target.tier);
-    if (upto < 0) return { ok: false, reason: `no ${target.tier} tier at ${p.pos}` };
+    // some abilities only publish Bronze: never claim a path to a tier there are no requirements for
+    if (upto < 0) return { ok: false, reason: `${target.tier === "Single" ? "X-Factor" : target.tier} requirements aren't published for ${p.pos}s` };
     const { xf, numbered } = numberSlots(p.slots, 0);
     for (const t of ladder.slice(0, upto + 1)) {
       for (const [type, key, min] of t.reqs) {

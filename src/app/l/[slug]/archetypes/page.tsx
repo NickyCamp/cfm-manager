@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { getLeagueData } from "@/lib/league/load";
 import { NoData } from "@/components/league/bits";
+import { abilityKey, findAbility } from "@/lib/league/abilities";
 import abilityData from "@/lib/league/abilities-data.json";
 import arch from "@/lib/league/archetypes.json";
 import { RATING_LABEL } from "@/lib/league/ratings";
@@ -42,7 +43,7 @@ export default async function ArchetypesPage({ params, searchParams }: Props) {
     selected = {
       id: p.id, n: `${p.first} ${p.last}`, pos: p.pos, t: abbr.get(p.team) || "FA", age: p.age, ovr: p.ovr, dev: p.dev,
       ratings: p.ratings!, slots: (p.slots || []).map((s) => s.ovr),
-      held: (p.slots || []).filter((s) => s.title).map((s) => ({ title: s.title, tier: s.tier })),
+      held: (p.slots || []).filter((s) => s.title).map((s) => ({ key: abilityKey(s.title), title: s.title, tier: s.tier, slot: s.ovr, known: Boolean(findAbility(s.title)) })),
     };
   }
 
