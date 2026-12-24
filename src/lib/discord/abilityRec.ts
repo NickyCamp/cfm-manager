@@ -284,7 +284,7 @@ function upgradeOf(p: Player, rec: TeamRecommendation, pr: PlayerRecommendation)
       madden: up.maddenBuckets.slice(0, 2).map((b) => ({ name: b.name, covers: b.covers, helps: b.helpsAbilities.slice(0, 2) })),
       store: up.storeTargets.slice(0, 3).map((st) => {
         const u = st.unlocks[0];
-        return { label: st.label || st.short, delta: st.minDelta, have: st.have, need: st.minNeeded, unlock: `${u.abilityTitle} ${u.targetTier}` };
+        return { label: st.label || st.short, delta: st.minDelta, have: st.have, need: st.minNeeded, unlock: `${u.abilityTitle} ${u.targetTier}${u.estimated ? " (estimated)" : ""}` };
       }),
       nextSlot: up.nextSlotMilestone ? { ovrNeeded: up.nextSlotMilestone.ovrNeeded, unlockOvr: up.nextSlotMilestone.unlockOvr, ovr: p.ovr } : null,
     };

@@ -27,8 +27,8 @@ const topPublished = (title: string, pos: string) => Math.max(0, ...(findAbility
  *  don't list a position that holds them. EA sends real Silver and Gold for those, so a tier above the highest
  *  one the data has at his position is EA's to say, and stays (Nick).
  *
- *  Some of those missing tiers now have estimated requirements. An estimate can raise a tier EA sends, but
- *  never shows a held ability below it. */
+ *  Some of those missing tiers now have estimated requirements. They're for planning only: nothing here reads
+ *  them, so an estimate never changes what a held ability shows, up or down. */
 export function correctAbilityTiers(players: Player[]) {
   for (const p of players) {
     const isXF = (title: string, inXFSlot: boolean) => {
@@ -46,12 +46,11 @@ export function correctAbilityTiers(players: Player[]) {
       else if (s.tier === "X-Factor") s.tier = "Bronze";
     }
     if (p.ratings && p.slots?.length && p.abilities.some((a) => a.tier !== "X-Factor")) {
-      const best = new Map(eligibleAbilities(p).filter((e) => e.tier !== "Single").map((e) => [e.ability.key, e.tier as string]));
+      const best = new Map(eligibleAbilities(p, true).filter((e) => e.tier !== "Single").map((e) => [e.ability.key, e.tier as string]));
       /** The tier to show for a held ability that isn't X-Factor. */
       const shown = (title: string, ea: string) => {
         const t = best.get(abilityKey(title));
-        // below EA's tier only when published requirements say so
-        return t && (rank(t) >= rank(ea) || rank(ea) <= topPublished(title, p.pos)) ? t : ea;
+        return t && rank(ea) <= topPublished(title, p.pos) ? t : ea;
       };
       for (const a of p.abilities) if (a.tier !== "X-Factor") a.tier = shown(a.title, a.tier);
       for (const s of p.slots) if (s.title && s.tier !== "X-Factor") s.tier = shown(s.title, s.tier);

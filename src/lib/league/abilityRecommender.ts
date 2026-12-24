@@ -56,6 +56,8 @@ export type RatingGap = {
 export type NextTierReq = {
   tier: TierName;
   missing: RatingGap[];
+  /** Those requirements are estimated from league data. */
+  estimated?: boolean;
 };
 
 export type CandidateAbility = {
@@ -64,7 +66,7 @@ export type CandidateAbility = {
   kind: "X-Factor" | "Superstar";
   ctUrl: string | null;
   /** Valid slot numbers -> best tier qualified in that slot (usually uniform across slots). */
-  slotTiers: Record<number, { tier: TierName; borderline: boolean }>;
+  slotTiers: Record<number, { tier: TierName; borderline: boolean; estimated?: boolean }>;
   /** Short hint for the next tier if not yet Gold (e.g. "Gold needs Speed 92 (has 90)"). */
   nextHint: string | null;
   /** Structured rating gaps for the next tier (used for live Madden XP & Store upgrade recommendations). */
@@ -155,6 +157,7 @@ export type SlotRecommendation = {
     title: string;
     tier: TierName;
     borderline: boolean;
+    estimated?: boolean;
     limitRuleId: string | null;
     limitLabel: string | null;
     ctUrl: string | null;
@@ -2340,6 +2343,7 @@ export function recommendTeamAbilities(
           title: c.title,
           tier: st.tier,
           borderline: st.borderline,
+          estimated: st.estimated,
           limitRuleId: c.limitRuleId,
           limitLabel: rule?.label ?? null,
           ctUrl: c.ctUrl,

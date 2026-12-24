@@ -552,6 +552,7 @@ function UpgradesPanel({
                             <TierBadge tier={ab.currentTier} />
                             <span className="muted small"> → </span>
                             <TierBadge tier={ab.targetTier} />
+                            {ab.estimated && <span className="tag est">estimated</span>}
                             {ab.isLimited && <span className="tag abrec-tag-lim" style={{ marginLeft: 4 }}>limited</span>}
                             <div className="small muted">
                               Needs{" "}
@@ -772,6 +773,7 @@ function PlayerStackCard({
                       {s.recommended ? (
                         <span className="abrec-cell-ab">
                           <TierBadge tier={s.recommended.tier} />
+                          {s.recommended.estimated && <span className="tag est">estimated</span>}
                           <Link href={`/l/${slug}/abilities/${s.recommended.key}`} className="strong">{s.recommended.title}</Link>
                           {s.recommended.limitLabel && (
                             <span className="tag abrec-tag-lim" title={`Limited rule: ${s.recommended.limitLabel}`}>limited</span>
@@ -799,7 +801,7 @@ function PlayerStackCard({
                           const tLabel = st.tier === "Single" ? "XF" : st.tier;
                           return (
                             <option key={c.key} value={c.key}>
-                              {c.title} ({tLabel}){c.limitRuleId ? " · Limited" : ""}
+                              {c.title} ({tLabel}{st.estimated ? ", estimated" : ""}){c.limitRuleId ? " · Limited" : ""}
                             </option>
                           );
                         })}

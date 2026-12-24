@@ -93,8 +93,8 @@ function checkTier(t: Tier, p: Player, scores: Record<string, number> | null, sl
  *  (0 = X-Factor slot, 1..5 = numbered Superstar slots) accept it and at what best tier. */
 export type SlotEligibility = {
   ability: Ability;
-  slotTiers: Record<number, { tier: TierName; borderline: boolean }>;
-  next: { tier: TierName; missing: Shortfall[] } | null;
+  slotTiers: Record<number, { tier: TierName; borderline: boolean; estimated?: boolean }>;
+  next: { tier: TierName; missing: Shortfall[]; estimated?: boolean } | null;
 };
 
 export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
@@ -119,7 +119,7 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
     if (!tiers.length) continue;
     const xfactor = a.kind === "X-Factor";
     if (xfactor && (p.dev !== 3 || !xf || xf.locked)) continue;
-    const slotTiers: Record<number, { tier: TierName; borderline: boolean }> = {};
+    const slotTiers: SlotEligibility["slotTiers"] = {};
     let bestNext: SlotEligibility["next"] = null;
 
     if (xfactor) {
@@ -135,6 +135,7 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
       for (const sn of openNums) {
         let bestTier: TierName | null = null;
         let bestBorderline = false;
+        let bestEstimated = false;
         let nextForSlot: SlotEligibility["next"] = null;
         for (const tierName of TIER_ORDER) {
           const matching = tiers.filter((t) => t.tier === tierName);
@@ -149,18 +150,27 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
               bestMissing = r.missing;
             }
           }
+          const estimated = matching.every((t) => t.estimated);
           if (passed) {
             bestTier = tierName;
+            bestEstimated = estimated;
             bestBorderline = bestBorderline || passed.borderline;
           } else {
-            if (bestTier && bestMissing) nextForSlot = { tier: tierName, missing: bestMissing };
+            if (bestTier && bestMissing) nextForSlot = { tier: tierName, missing: bestMissing, ...(estimated ? { estimated } : {}) };
             break;
           }
+        }
+        // What he holds is EA's to say: an estimate never shows it any higher.
+        if (held && bestTier && bestEstimated && tierRank(bestTier) > tierRank(held)) {
+          bestTier = held;
+          bestBorderline = false;
+          bestEstimated = false;
         }
         // Respect currently equipped tier if the slot itself is valid for this ability
         const slotAllowed = tiers.some((t) => (t.slots || []).includes(sn));
         if (held && slotAllowed && (!bestTier || tierRank(held) > tierRank(bestTier))) {
           bestTier = held;
+          bestEstimated = false;
           bestBorderline = false;
           nextForSlot = null;
         }
@@ -168,11 +178,12 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
         // (seen in real leagues: Edge Threat, Linchpin and others equipped in slots 1 and 2).
         if (held && homeSlots.has(`${sn}:${a.key}`) && (!bestTier || tierRank(held) > tierRank(bestTier))) {
           bestTier = held;
+          bestEstimated = false;
           bestBorderline = false;
           nextForSlot = null;
         }
         if (bestTier) {
-          slotTiers[sn] = { tier: bestTier, borderline: bestBorderline };
+          slotTiers[sn] = { tier: bestTier, borderline: bestBorderline, ...(bestEstimated ? { estimated: true } : {}) };
           if (!bestNext && nextForSlot) bestNext = nextForSlot;
         }
       }
@@ -184,8 +195,9 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
   return out;
 }
 
-/** Every ability the player meets the requirements for (and the ones he already has). */
-export function eligibleAbilities(p: Player): Eligibility[] {
+/** Every ability the player meets the requirements for (and the ones he already has).
+ *  publishedOnly: leave the estimated tiers out, for anything that says what a held ability is. */
+export function eligibleAbilities(p: Player, publishedOnly = false): Eligibility[] {
   if (!p.ratings || !p.slots) return [];
   const scores = archetypeScores(p);
   const { xf, numbered } = slotInfo(p);
@@ -193,7 +205,7 @@ export function eligibleAbilities(p: Player): Eligibility[] {
   const held = new Map((p.slots || []).filter((s) => s.title).map((s) => [abilityKey(s.title), s.tier]));
   const out: Eligibility[] = [];
   for (const a of Object.values(ABILITIES)) {
-    const tiers = a.tiers.filter((t) => t.pos.includes(p.pos));
+    const tiers = a.tiers.filter((t) => t.pos.includes(p.pos) && !(publishedOnly && t.estimated));
     if (!tiers.length) continue;
     const xfactor = a.kind === "X-Factor";
     if (xfactor && (p.dev !== 3 || !xf)) continue;

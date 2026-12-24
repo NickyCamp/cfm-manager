@@ -9,7 +9,7 @@ import { RATING_KEY } from "@/lib/store/eligibility";
 import type { CalcStore } from "@/lib/store/site";
 import { StorePlan } from "./StorePlan";
 import {
-  abilityEligibility, archetypeScores, bestOf, fastestPath, numberSlots, pickerTiers, slotLayout, STORE_LOCKED, tierRank, upgradeLocked,
+  abilityEligibility, archetypeScores, bestOf, fastestPath, heldStill, numberSlots, pickerTiers, slotLayout, STORE_LOCKED, tierRank, upgradeLocked,
   type CalcAbility, type CalcArch, type CalcEligibility, type CalcHeld, type CalcShortfall, type CalcTierName, type PathTarget,
 } from "@/lib/league/archetypeCalc";
 
@@ -111,6 +111,7 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
   const lost = before.eligible.filter((e) => !nowKeys.has(e.ability.key));
   const held = new Map(p.held.map((h) => [h.key, h.tier]));
   const noPage = new Set(p.held.filter((h) => !h.known).map((h) => h.key));
+  const holds = new Map(p.held.map((h) => [h.key, heldStill(h.tier, result.eligible.find((e) => e.ability.key === h.key)?.tier, beforeTier.get(h.key), pos === p.pos)]));
 
   // Ratings that feed this position's archetypes: the best archetype's key ratings (what an
   // in-game archetype upgrade raises) first, then the rest, each by weight in the best archetype.
@@ -227,7 +228,7 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
       </div>
 
       <FastestPath arch={arch} pos={pos} dev={dev} ratings={ratings} offset={sameGroup ? offset : 0} slots={layout.slots}
-        abilities={abilities} labels={labels} ovr={ovr} scores={scores} onApply={setRatings}
+        abilities={abilities} holds={holds} labels={labels} ovr={ovr} scores={scores} onApply={setRatings}
         storeOn={storeOn} setStoreOn={setStoreOn} cap={store?.cap ?? FALLBACK_CAP} season={store?.season ?? 0} storeLocked={store?.locked} />
       {storeOn && store && <StorePlan slug={slug} store={store} p={p} ratings={ratings} pos={pos} dev={dev} labels={labels} />}
 
@@ -285,8 +286,10 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
   );
 }
 
-function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, cap, season, storeLocked }: {
+function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, cap, season, storeLocked }: {
   arch: CalcArch; pos: string; dev: number; ratings: number[]; offset: number; slots: number[]; abilities: CalcAbility[];
+  /** The tier he still holds each of his abilities at. */
+  holds: Map<string, CalcTierName | null>;
   labels: Record<string, string>; ovr: number; scores: Record<string, number>; onApply: (r: number[]) => void;
   /** Store rules on or off (kept by the calculator: the store panel under this one needs it), the highest an OTA takes a rating (the season's), and the season (0: not known). */
   storeOn: boolean; setStoreOn: (on: boolean) => void; cap: number; season: number;
@@ -321,9 +324,10 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels
   const target: PathTarget | null = kind === "ovr" ? { kind, min: ovrGoal }
     : kind === "arch" ? { kind, name, min: archGoal }
     : ability && tierPick ? { kind, key: ability.key, tier: tierPick } : null;
-  const res = useMemo(() => target && fastestPath(target, { arch, pos, dev, ratings, offset, slots, abilities, labels }, rules),
+  const has = target?.kind === "ability" ? holds.get(target.key) ?? null : null;
+  const res = useMemo(() => target && fastestPath(target, { arch, pos, dev, ratings, offset, slots, abilities, labels, has }, rules),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [JSON.stringify(target), arch, pos, dev, ratings, offset, slots, abilities, labels, rules]);
+    [JSON.stringify(target), arch, pos, dev, ratings, offset, slots, abilities, labels, rules, has]);
   const after = res?.ok ? archetypeScores(arch, pos, res.ratings) : null;
   const afterOvr = after ? clamp(Math.round(bestOf(after)[1]) + offset) : null;
   const num = (v: number, set: (n: number) => void) => (
@@ -364,7 +368,8 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels
       </div>
       {res?.estimated && <p className="muted small">{tierPick} requirements are estimated from league data.</p>}
       {res && (!res.ok ? <p className="ac-path-msg">Can&apos;t get there: {res.reason}.</p>
-        : res.points === 0 ? <p className="ac-path-msg">Already there.</p>
+        : res.already ? <p className="ac-path-msg">He already has it at {has === "Single" ? "X-Factor" : has}.</p>
+        : res.points === 0 ? <p className="ac-path-msg">{res.estimated && has ? `He meets the estimated numbers but has it at ${has}, so the real ones are likely higher.` : "Already there."}</p>
         : <div className="ac-path-out">
           <div className="ac-path-sum">
             <strong>+{res.points} rating point{res.points === 1 ? "" : "s"}</strong>
@@ -409,8 +414,7 @@ function AbilityRow({ slug, pos, e, before, held, noPage }: { slug: string; pos:
       {held && <span className="tag">has it ({held})</span>}
       {e.borderline && <span className="tag" title="Depends on an estimated archetype rating within a point of the cutoff">close call</span>}
       {e.next && <div className="small muted">{e.next.tier}{e.next.estimated ? " (estimated)" : ""} needs {e.next.missing.map(fmtMiss).join(", ")}</div>}
-      {e.unpublished && <div className="small muted">{e.unpublished.underEstimate ? `He's under the estimated numbers for ${e.tier}.`
-        : e.unpublished.above ? `Requirements above ${e.unpublished.above} aren't published.` : `Requirements aren't published for ${pos}s.`}</div>}
+      {e.unpublished && <div className="small muted">{e.unpublished.above ? `Requirements above ${e.unpublished.above} aren't published.` : `Requirements aren't published for ${pos}s.`}</div>}
     </li>
   );
 }
