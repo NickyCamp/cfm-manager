@@ -6,7 +6,7 @@ import { test } from "node:test";
 import estimates from "../scripts/abilities/input/estimates.json";
 import abilityData from "../src/lib/league/abilities-data.json";
 import arch from "../src/lib/league/archetypes.json";
-import { eligibleAbilitySlots } from "../src/lib/league/abilities";
+import { eligibleAbilitySlots, findAbility, nextAboveHeld } from "../src/lib/league/abilities";
 import { correctAbilityTiers, withCorrectedAbilityTiers } from "../src/lib/league/abilityTiers";
 import { abilityEligibility, archetypeScores, fastestPath, heldStill, pickerTiers, type CalcAbility, type CalcArch, type CalcHeld } from "../src/lib/league/archetypeCalc";
 import { auditAbilities } from "../src/lib/league/audit";
@@ -58,12 +58,14 @@ test("X-Factor abilities are still X-Factor whatever EA says", () => {
   assert.deepEqual(tiers(p), both("X-Factor"));
 });
 
-test("two identical builds have no tier differences, gap abilities included", () => {
-  const build = (): LeagueData => ({ ...TIERS_NEXT, players: [holding("WR", [["Grab-N-Go", "Gold"], ["Deep Elite", "Silver"]], { ratings: silverDeep() }), holding("LEDG", [["Out My Way", "Gold"]], { id: 2 })] });
-  const prev = withCorrectedAbilityTiers(build()), next = withCorrectedAbilityTiers(build());
-  assert.deepEqual(prev.players, next.players);
-  assert.deepEqual(changeRows(prev, next), []);
-  assert.deepEqual(next.players[0].abilities.map((a) => a.tier), ["Gold", "Silver"]);
+test("a gap ability's tier changes only when EA's does", () => {
+  const build = (ea: string, ratings = silverDeep()): LeagueData => ({ ...TIERS_NEXT, players: [holding("WR", [["Grab-N-Go", ea]], { ratings })] });
+  // a later sync: changeRows compares nothing when both carry the same time
+  const changes = (a: LeagueData, b: LeagueData) => changeRows(withCorrectedAbilityTiers(a), withCorrectedAbilityTiers({ ...b, pulledAt: "2027-12-29T01:30:00.000Z" })).flatMap((r) => r.abilities);
+  assert.deepEqual(changes(build("Silver"), build("Gold")), [{ title: "Grab-N-Go", from: "Silver", to: "Gold" }]);
+  // the ratings cross both estimated lines, EA's tier stays
+  assert.deepEqual(changes(build("Silver", great().map((v) => v - 10)), build("Silver", great())), []);
+  assert.deepEqual(changes(build("Silver"), build("Silver")), []);
 });
 
 // ---------- estimated requirements ----------
@@ -96,8 +98,16 @@ test("the recommender doesn't raise a held ability on an estimate, and still pla
   const midElite = (p: Player) => Object.values(eligibleAbilitySlots(p).find((e) => e.ability.key === "midelite")!.slotTiers).at(-1)!;
   const held = midElite(receiver("Bronze", 92, 92));
   assert.deepEqual([held.tier, held.estimated], ["Bronze", undefined]);
+  // held at the very tier our estimate gives him: still not an estimate
+  const same = midElite(receiver("Silver", 88, 88));
+  assert.deepEqual([same.tier, same.estimated], ["Silver", undefined]);
   const open = midElite(holding("WR", []));
   assert.deepEqual([open.tier, open.estimated], ["Gold", true]);
+});
+
+test("every estimated tier in the data comes from an unconfirmed line in estimates.json", () => {
+  const unconfirmed = (estimates as unknown as { confirmed?: boolean }[]).filter((x) => !x.confirmed).length;
+  assert.equal(abilities.flatMap((a) => a.tiers).filter((t) => t.estimated).length, 2 * unconfirmed);
 });
 
 test("the data carries the estimates in estimates.json, marked (run scripts/abilities/estimates.py after editing it)", () => {
@@ -109,6 +119,18 @@ test("the data carries the estimates in estimates.json, marked (run scripts/abil
       assert.deepEqual([t.pos, t.slots, t.reqs, Boolean(t.estimated)],
         [[x.pos], bronze.slots, [...bronze.reqs, ...Object.entries(mins).map(([k, v]) => ["rating", k, v])], !x.confirmed], `${x.ability} ${x.pos} ${tier}`);
     }
+  }
+});
+
+test("the next tier shown for a held ability is the one above his", () => {
+  const next = (p: Player, key = "midelite") => eligibleAbilitySlots(p).find((e) => e.ability.key === key)!.next;
+  const line = (p: Player) => { const n = nextAboveHeld(p, findAbility("Mid Elite")!, p.abilities[0].tier); return n && [n.tier, n.estimated]; };
+  // held Silver, only Bronze on our numbers: Gold is still the next one
+  for (const [ea, n, want] of [["Silver", 70, ["Gold", true]], ["Bronze", 70, ["Silver", true]], ["Bronze", 88, ["Gold", true]], ["Silver", 92, null], ["Gold", 70, null]] as const) {
+    const p = receiver(ea, n, n);
+    assert.deepEqual(line(p), want, `EA ${ea}, ratings at ${n}`);
+    const rec = next(p);
+    assert.deepEqual(rec && [rec.tier, rec.estimated], want, `recommender: EA ${ea}, ratings at ${n}`);
   }
 });
 
@@ -163,6 +185,28 @@ test("the calculator lists a held ability at a position the data doesn't list", 
   assert.equal(listed(input("REDG"), h, own, true).get("outmyway")!.tier, "Gold");
 });
 
+test("a published-only held ability he doesn't meet the requirements for isn't listed", () => {
+  const h = [held("3rd Down Threat", "Gold", 75)];
+  assert.equal(listed(input("TE", 75), h).has("3rddownthreat"), false);
+  assert.equal(listed(input("TE", 90, ratings()), h).get("3rddownthreat")!.tier, "Bronze");
+});
+
+test("the same formulas with different requirements are read at the new position", () => {
+  const own = input("LEDG", 97, ratings()), h = [held("B.O.G.O.", "Gold", 75)];
+  assert.equal(listed(own, h).get("bogo")!.tier, "Gold");
+  const other = listed(input("REDG", 97, ratings()), h, own, true).get("bogo")!;
+  assert.deepEqual([other.tier, other.unpublished], ["Bronze", undefined]);
+});
+
+test("a held ability goes with its slot", () => {
+  const xf = [held("YAC 'Em Up", "X-Factor", 0)];
+  const own = input("LEDG", 97, great(), 3, [0, ...SLOTS]);
+  assert.equal(listed(own, xf).get("yacemup")!.tier, "Single");
+  assert.equal(listed(input("LEDG", 97, great(), 2, SLOTS), xf, own).has("yacemup"), false);
+  const end = input("LEDG");
+  assert.equal(listed(input("LEDG", 90), [held("Out My Way", "Gold", 95)], end).has("outmyway"), false);
+});
+
 test("edits can still take a held gap ability away, or down to what he still meets", () => {
   const own = input("WR"), h = [held("Grab-N-Go", "Gold", 75)];
   assert.equal(listed(input("WR", 97, ratings()), h, own).has("grabngo"), false, "under the Bronze requirement he met");
@@ -191,6 +235,10 @@ test("fastest path to a tier he already holds says he has it", () => {
   assert.deepEqual(res.ok && [res.already, res.points, res.steps.length], [true, 0, 0]);
   assert.equal(to("Gold", "Silver").ok && (to("Gold", "Silver") as { points: number }).points > 0, true);
   assert.equal((to("Silver", null) as { points: number }).points > 0, true);
+  // and one with no requirements at his position
+  const bogo = fastestPath({ kind: "ability", key: "bogo", tier: "Gold" },
+    { arch: A, pos: "REDG", dev: 2, ratings: ratings(), offset: 0, slots: SLOTS, abilities, labels: {}, has: "Gold" }, { cap: 99, locked: [] });
+  assert.equal(bogo.ok && bogo.already, true);
 });
 
 test("he still holds a tier until an edit takes it away or down", () => {

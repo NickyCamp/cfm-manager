@@ -160,8 +160,8 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
             break;
           }
         }
-        // What he holds is EA's to say: an estimate never shows it any higher.
-        if (held && bestTier && bestEstimated && tierRank(bestTier) > tierRank(held)) {
+        // What he holds is EA's to say: an estimate never shows it any higher, or calls the tier he has estimated.
+        if (held && bestTier && bestEstimated && tierRank(bestTier) >= tierRank(held)) {
           bestTier = held;
           bestBorderline = false;
           bestEstimated = false;
@@ -190,9 +190,25 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
     }
 
     if (!Object.keys(slotTiers).length) continue;
-    out.push({ ability: a, slotTiers, next: bestNext });
+    const has = xfactor ? undefined : heldTier.get(a.key);
+    out.push({ ability: a, slotTiers, next: has ? nextAboveHeld(p, a, has) : bestNext });
   }
   return out;
+}
+
+/** For an ability he holds: the first tier above his whose requirements he doesn't meet, as the archetype calculator
+ *  shows it. He has it in a slot, so slots don't come into it. */
+export function nextAboveHeld(p: Player, ability: Ability, held: string): Eligibility["next"] {
+  if (!p.ratings) return null;
+  const scores = archetypeScores(p);
+  for (const tierName of TIER_ORDER.slice(Math.max(0, TIER_ORDER.indexOf(held as TierName)) + 1)) {
+    const matching = ability.tiers.filter((t) => t.tier === tierName && t.pos.includes(p.pos));
+    const checks = matching.map((t) => checkTier(t, p, scores, () => true));
+    if (!checks.length || checks.some((r) => r.ok)) continue;
+    const { missing } = checks.sort((a, b) => a.missing.length - b.missing.length)[0];
+    return { tier: tierName, missing, ...(matching.every((t) => t.estimated) ? { estimated: true } : {}) };
+  }
+  return null;
 }
 
 /** Every ability the player meets the requirements for (and the ones he already has).

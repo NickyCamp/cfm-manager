@@ -254,6 +254,7 @@ function slotRow(c: Ctx, r: AbilityRecRow): Blk {
     const titleW = c.m[800].width(titleT, 34) * 1.005;
     const parts: Blk[] = [];
     const items: { w: number; h: number; node: ReactNode }[] = [tierChip(c, r.rec.tier)];
+    if (r.rec.estimated) items.push(chip(c, "Estimated", outline(AMBER)));
     if (r.rec.limited) items.push(chip(c, "Limited", outline(AMBER)));
     if (r.rec.borderline) items.push(chip(c, "Borderline", outline(SOFT)));
     // title and chips share a line when they fit; otherwise the chips go under the title

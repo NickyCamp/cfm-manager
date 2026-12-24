@@ -98,7 +98,7 @@ export type AbilityRecRow = {
   /** What is equipped now; null for an empty slot. tier is "" when unknown. */
   now: { title: string; tier: string; banned: boolean } | null;
   /** What to equip; null when no legal ability is eligible. tier is Bronze, Silver, Gold, Single or X-Factor. */
-  rec: { title: string; tier: string; limited: boolean; limitLabel: string | null; borderline: boolean; reason: string } | null;
+  rec: { title: string; tier: string; estimated?: boolean; limited: boolean; limitLabel: string | null; borderline: boolean; reason: string } | null;
 };
 
 export type AbilityRecBoost = {
@@ -260,6 +260,7 @@ function rowOf(s: SlotRecommendation): AbilityRecRow {
     rec: r ? {
       title: r.title,
       tier: s.slotN === 0 ? "X-Factor" : r.tier,
+      ...(r.estimated && s.slotN !== 0 ? { estimated: true } : {}),
       limited: Boolean(r.limitRuleId),
       limitLabel: r.limitLabel,
       borderline: r.borderline,
@@ -291,8 +292,9 @@ function upgradeOf(p: Player, rec: TeamRecommendation, pr: PlayerRecommendation)
     return view.madden.length || view.store.length || view.nextSlot ? view : null;
   }
   // No upgrade listed can also mean the next tier is unknown, so only say "top tier" when the tiers shown are the top ones.
+  // an estimated Gold isn't a confirmed top tier
   const picks = pr.slots.filter((s) => s.recommended && s.slotN > 0);
-  if (picks.length && picks.every((s) => s.recommended!.tier === "Gold" || s.recommended!.tier === "Single")) return { allTop: true, madden: [], store: [], nextSlot: null };
+  if (picks.length && picks.every((s) => (s.recommended!.tier === "Gold" && !s.recommended!.estimated) || s.recommended!.tier === "Single")) return { allTop: true, madden: [], store: [], nextSlot: null };
   return null;
 }
 

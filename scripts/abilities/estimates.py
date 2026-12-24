@@ -5,6 +5,10 @@ position's Bronze requirements (its overall / archetype minimum and slots carry 
 abilities-data.json marked "estimated", which the site shows as such. Once a line's numbers are checked in game,
 change them and add "confirmed": true to it.
 
+"confirmed": true makes those tiers count as published. They then decide what a held ability shows, so the next
+sync can change held tiers (and audit tier caps) and post the changes to #ability-changes. Only set it for numbers
+tested in game.
+
 After editing the file, run this (it only replaces the tiers it wrote); build.py applies it too.
     python scripts/abilities/estimates.py
 """

@@ -384,6 +384,7 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
                             <span className="muted small">{first.pos} {first.ovr}</span>
                             {" "}
                             <TierBadge tier={first.tier} />
+                            {first.estimated && <span className="tag est">estimated</span>}
                             {first.locked && <span className="tag" style={{ marginLeft: 4 }}>pinned</span>}
                           </span>
                         ) : (
@@ -397,12 +398,12 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
                           value={currentVal}
                           onChange={(e) => assignLimitedRule(lim, e.target.value)}
                         >
-                          <option value="">Auto ({first ? `${first.playerName} · ${first.tier}` : "none"})</option>
+                          <option value="">Auto ({first ? `${first.playerName} · ${first.tier}${first.estimated ? ", estimated" : ""}` : "none"})</option>
                           {lim.eligiblePlayers.map((ep) => {
                             const val = `${ep.playerId}:${ep.bestSlotN}:${ep.abilityKey}`;
                             return (
                               <option key={val} value={val}>
-                                {ep.playerName} ({ep.pos} {ep.ovr}) — {ep.abilityTitle} ({ep.tier})
+                                {ep.playerName} ({ep.pos} {ep.ovr}) — {ep.abilityTitle} ({ep.tier}{ep.estimated ? ", estimated" : ""})
                               </option>
                             );
                           })}
@@ -838,7 +839,7 @@ function PlayerStackCard({
               const r = s.recommended!;
               return (
                 <li key={s.slotN}>
-                  <strong>{r.title}</strong> ({r.tier === "Single" ? "X-Factor" : r.tier}):{" "}
+                  <strong>{r.title}</strong> ({r.tier === "Single" ? "X-Factor" : r.tier}{r.estimated ? ", estimated" : ""}):{" "}
                   <span className="muted">{r.reasons.join(" · ")}</span>
                   {r.topLeaders.length > 0 && (
                     <div className="small muted">Top {p.cohort} leaders using it: {r.topLeaders.join(", ")}</div>

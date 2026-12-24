@@ -54,6 +54,7 @@ export function LineupPanel({ rec, show, onJump }: {
                     <li key={s.slotN} className={`abrec-lc abrec-lc-${change}`}>
                       <span className={`tier tier-${tier.toLowerCase()}`}>{tier}</span>
                       <span className="abrec-lc-t">{s.recommended!.title}</span>
+                      {s.recommended!.estimated && <span className="tag est">estimated</span>}
                       {change === "keep"
                         ? <span className="sr-only"> (kept)</span>
                         : <span className={`abrec-lc-w abrec-lc-w-${change}`}>{CHANGE_WORD[change]}</span>}

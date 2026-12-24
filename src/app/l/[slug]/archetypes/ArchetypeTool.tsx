@@ -228,7 +228,7 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
       </div>
 
       <FastestPath arch={arch} pos={pos} dev={dev} ratings={ratings} offset={sameGroup ? offset : 0} slots={layout.slots}
-        abilities={abilities} holds={holds} labels={labels} ovr={ovr} scores={scores} onApply={setRatings}
+        abilities={abilities} holds={holds} edited={changed} labels={labels} ovr={ovr} scores={scores} onApply={setRatings}
         storeOn={storeOn} setStoreOn={setStoreOn} cap={store?.cap ?? FALLBACK_CAP} season={store?.season ?? 0} storeLocked={store?.locked} />
       {storeOn && store && <StorePlan slug={slug} store={store} p={p} ratings={ratings} pos={pos} dev={dev} labels={labels} />}
 
@@ -286,10 +286,12 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
   );
 }
 
-function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, cap, season, storeLocked }: {
+function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds, edited, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, cap, season, storeLocked }: {
   arch: CalcArch; pos: string; dev: number; ratings: number[]; offset: number; slots: number[]; abilities: CalcAbility[];
   /** The tier he still holds each of his abilities at. */
   holds: Map<string, CalcTierName | null>;
+  /** The ratings, position or dev trait are no longer his own. */
+  edited: boolean;
   labels: Record<string, string>; ovr: number; scores: Record<string, number>; onApply: (r: number[]) => void;
   /** Store rules on or off (kept by the calculator: the store panel under this one needs it), the highest an OTA takes a rating (the season's), and the season (0: not known). */
   storeOn: boolean; setStoreOn: (on: boolean) => void; cap: number; season: number;
@@ -369,7 +371,9 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds,
       {res?.estimated && <p className="muted small">{tierPick} requirements are estimated from league data.</p>}
       {res && (!res.ok ? <p className="ac-path-msg">Can&apos;t get there: {res.reason}.</p>
         : res.already ? <p className="ac-path-msg">He already has it at {has === "Single" ? "X-Factor" : has}.</p>
-        : res.points === 0 ? <p className="ac-path-msg">{res.estimated && has ? `He meets the estimated numbers but has it at ${has}, so the real ones are likely higher.` : "Already there."}</p>
+        : res.points === 0 ? <p className="ac-path-msg">{!res.estimated || !has ? "Already there."
+          // only his own ratings say anything about the real numbers
+          : edited ? "He meets the estimated numbers." : `He meets the estimated numbers but has it at ${has}, so the real ones are likely higher.`}</p>
         : <div className="ac-path-out">
           <div className="ac-path-sum">
             <strong>+{res.points} rating point{res.points === 1 ? "" : "s"}</strong>
