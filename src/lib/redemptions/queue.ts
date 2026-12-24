@@ -7,7 +7,7 @@ import { effectOfUse } from "@/lib/store/eligibility";
 import { cleanReason, notActionable, type ApplyDeps, type QueueDb, type QueueFail, type QueueOk } from "@/lib/store/queue";
 import { devWords, viewOf, type QueueRow, type QueueView, type ViewOpts } from "@/lib/store/queueText";
 import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
-import { unitsText } from "./specials";
+import { alternativesOf, GRANT_ALTERNATIVES, unitsText } from "./specials";
 import { GRANT_PREFIX } from "./use";
 
 export type GrantQueueDb = Pick<QueueDb, "get" | "markApplied"> & {
@@ -64,8 +64,10 @@ export function grantViewOf(row: QueueRow, o: ViewOpts = {}): QueueView {
   const catalog = o.catalog ?? DEFAULT_REDEMPTION_CATALOG;
   const v = viewOf(row, { ...o, catalog });
   const effect = effectOfUse(row.itemKey, row.details, catalog), rule = effect?.kind === "dev" ? effect : null, known = byKey(catalog, row.itemKey)?.label;
-  // the name the event gave it, with the item it resolved to when that says more ("Dev Increase (S->SS)")
-  const item = known && known !== row.rawName ? `${row.rawName} (${known})` : row.rawName;
+  // the name the event gave it, with the item it resolved to when that says more ("Dev Increase (S->SS)"). A grant used as another item
+  // is that item first, since that is what the admin applies ("OL-OTA-XL (from OTA-XL)")
+  const swapped = Object.keys(GRANT_ALTERNATIVES).some((g) => alternativesOf(g).includes(row.itemKey) && byKey(catalog, g)?.label === row.rawName);
+  const item = !known || known === row.rawName ? row.rawName : swapped ? `${known} (from ${row.rawName})` : `${row.rawName} (${known})`;
   const units = row.details.units;
   // a custom grant's text is already the item's name
   const named = effect?.kind === "manual" && effect.text === row.rawName;

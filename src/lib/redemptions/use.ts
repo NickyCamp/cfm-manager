@@ -22,7 +22,7 @@ export type GrantUseRow = {
   optionItemId: string;
   discordUserId: string;
   grantKey: string;
-  /** What it resolved to (a Dev Increase becomes 'ns', 'sss', ...). */
+  /** What it resolved to (a Dev Increase becomes 'ns', 'sss', ...; an OTA-XL used as an OL-OTA-XL is 'ol_ota_xl'). */
   itemKey: string;
   /** The item's name in the event ("Dev Increase", a custom item's text). */
   rawName: string;
@@ -99,7 +99,7 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       const catalog = input.catalog ?? DEFAULT_REDEMPTION_CATALOG;
       const [pending, uses] = await Promise.all([db.pending(discordId), db.limitUses(discordId)]);
       const applied = await db.applied(discordId, input.syncedAt ?? null); // after pending: see StoreDb.applied
-      const check = checkGrantUse(line.grantKey, line.label, line.left, { players: input.players, choice: input.choice, note: input.note, units: input.units },
+      const check = checkGrantUse(line.grantKey, line.label, line.left, { players: input.players, choice: input.choice, note: input.note, units: input.units, as: input.as },
         { roster: input.roster, pending, applied, uses, starts: input.starts, now: at, catalog });
       if (!check.ok) return fail(check.code, check.errors[0], check.errors);
       if (input.expectItemKey && check.itemKey !== input.expectItemKey) return fail("changed", stepChanged(check.itemKey, check.details.players[0]?.name, catalog));

@@ -542,3 +542,52 @@ test("/redeem is registered within Discord's limits and /help lists it for membe
   assert.match(overview.fields!.find((f) => f.name.includes("redemptions"))!.value, /\/redeem/);
   for (const id of ["sb|1", "su|1", "rqa|x", "rqc|x", "rqm|x"]) assert.ok(!isRedeemTap(id), id);
 });
+
+// ---------- an OTA-XL used as an OL-OTA-XL ----------
+
+const withLine = (w: ReturnType<typeof world>) => w.roster.push(player(4, "Big Guy", "LT", 1, { PBK: 70 }), player(5, "Other Guard", "RG", 0, { RBK: 60 }));
+const olArgs: O[] = [{ name: "as", value: "ol_ota_xl" }, { name: "player", value: "4" }, { name: "ratings", value: "PBK+9" }, { name: "player2", value: "5" }, { name: "ratings2", value: "RBK+3" }];
+
+test("/redeem use as OL-OTA-XL: 12 points over two linemen, one off the OTA-XL pool, shown as such everywhere", async () => {
+  const w = world({ picked: true });
+  withLine(w);
+  const sure = await askUse(w, OTA_XL, olArgs);
+  assert.match(sure.content!, /Use \*\*OTA-XL\*\* as \*\*OL-OTA-XL\*\* on \*\*Big Guy\*\* \(LT, TST\) and \*\*Other Guard\*\*/);
+  assert.match(sure.content!, /PBK 70 → 79 \(\+9\)/);
+  assert.match(sure.content!, /2 of 3 would be left/);
+  assert.doesNotMatch(sure.content!, /instead/);
+  const done = (await press(w, sure, "Confirm")).message!;
+  assert.match(done.content!, /✅ Used \*\*OTA-XL\*\* as \*\*OL-OTA-XL\*\* on \*\*Big Guy\*\* \(LT\)/);
+  await w.settle();
+  const [u] = w.uses();
+  assert.deepEqual([u.grant_key, u.item_key, u.raw_name], ["ota_xl", "ol_ota_xl", "OTA-XL"]);
+  assert.match(w.inChannel("C-queue")[0], /\*\*OL-OTA-XL \(from OTA-XL\)\*\*/);
+  assert.match(w.inChannel("C-log")[0], /used \*\*OL-OTA-XL \(from OTA-XL\)\*\*/);
+  assert.match(w.inChannel("C-track")[0], /OTA-XL: 1 used, 2 left/);
+  assert.match((await run(w, "mine")).content!, /Waiting for an admin: OL-OTA-XL \(from OTA-XL\) on Big Guy/);
+});
+
+test("/redeem use: a non-lineman is refused as OL-OTA-XL, a plain OTA-XL says how to get the other, and other items take no `as`", async () => {
+  const w = world({ picked: true });
+  withLine(w);
+  refused(await askUse(w, OTA_XL, [{ name: "as", value: "ol_ota_xl" }, { name: "player", value: "2" }, { name: "ratings", value: "AWR+4" }]), /OL-OTA-XL is only for offensive linemen/);
+  const plainUse = await askUse(w, OTA_XL, [{ name: "player", value: "4" }, { name: "ratings", value: "PBK+7" }]);
+  assert.match(plainUse.content!, /Use \*\*OTA-XL\*\* on \*\*Big Guy\*\*/);
+  assert.match(plainUse.content!, /For an OL-OTA-XL instead \(12 points, offensive linemen only\), run \/redeem use again with `as:`\./);
+  refused(await askUse(w, OTA_XL, [{ name: "player", value: "4" }, { name: "ratings", value: "PBK+12" }]), /OTA-XL gives 7 points[\s\S]*with `as:`/);
+  refused(await askUse(w, STEROID, [{ name: "as", value: "ol_ota_xl" }, { name: "player", value: "1" }, { name: "choice", value: "thp" }]), /\*\*Steroid\*\* can't be used as OL-OTA-XL\. Run it again without `as:`\./);
+  assert.equal(w.uses().length, 0);
+});
+
+test("/redeem use's player boxes follow `as`, and the option is registered", async () => {
+  const w = world({ picked: true });
+  withLine(w);
+  const who = async (extra: O[], name = "player") => (await box(w, "use", [{ name: "item", value: OTA_XL }, ...extra, { name, value: "", focused: true }])).map((c) => c.value);
+  assert.deepEqual(await who([]), ["1", "2", "3", "4", "5"]);
+  assert.deepEqual(await who([{ name: "as", value: "ota_xl" }]), ["1", "2", "3", "4", "5"]);
+  assert.deepEqual(await who([{ name: "as", value: "ol_ota_xl" }]), ["4", "5"]);
+  assert.deepEqual(await who([{ name: "as", value: "ol_ota_xl" }, { name: "player", value: "4" }], "player2"), ["5"]);
+  type C = { name: string; options?: C[]; choices?: { value: string }[] };
+  const use = (COMMANDS as unknown as C[]).find((c) => c.name === "redeem")!.options!.find((o) => o.name === "use")!;
+  assert.deepEqual(use.options!.find((o) => o.name === "as")!.choices!.map((c) => c.value), ["ota_xl", "ol_ota_xl"]);
+});

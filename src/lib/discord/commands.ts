@@ -424,6 +424,7 @@ export const COMMANDS = [
       ] },
       { type: SUB_COMMAND, name: "use", description: "Use an item from your pick on a player of your team (you confirm first)", options: [
         { type: STRING, name: "item", description: "An item you hold", required: true, autocomplete: true },
+        { type: STRING, name: "as", description: "OTA-XL only: use it as a regular OTA-XL (if left out) or as an OL-OTA-XL", required: false, choices: [{ name: "OTA-XL", value: "ota_xl" }, { name: "OL-OTA-XL (12 points, offensive linemen)", value: "ol_ota_xl" }] },
         { type: STRING, name: "player", description: "A player on your team (a custom item may not need one)", required: false, autocomplete: true },
         { type: STRING, name: "ratings", description: "OTAs: the ratings and points for this player, like AWR+4 MCV+3", required: false, max_length: 120 },
         { type: STRING, name: "player2", description: "OTAs: a second player of your team to share the points with", required: false, autocomplete: true },
