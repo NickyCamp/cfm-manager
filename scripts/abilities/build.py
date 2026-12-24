@@ -10,6 +10,8 @@ Inputs in scripts/abilities/input/, captured 2026-10-28 from public pages:
 - mt_attrs.json: each archetype's key ratings (madden.tools), used to label the
   archetype formulas.
 - archetypes.json: archetype score formulas fit to EA's ratings (see below).
+- estimates.json: our own estimated Silver and Gold minimums where Madden
+  School stops at Bronze (added by estimates.py).
 
 Only facts are kept (identifiers, positions, numbers). Descriptions stay on the
 source sites; the app links to them.
@@ -21,9 +23,11 @@ non-negative weighted sum of ratings. Reproduces overall exactly for 90-98% of
 players at most positions; 93% of current ability holders clear their
 archetype minimum. Treat calls within a point of a cutoff as borderline.
 """
-import json, re, collections, os
+import json, re, collections, os, sys
 
 HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.abspath(HERE))
+import estimates
 IN = os.path.join(HERE, "input")
 OUT = os.path.join(HERE, "..", "..", "src", "lib", "league")
 
@@ -139,6 +143,8 @@ for key, s in mk.items():
             if d != o and abilities[d]['side'] != abilities[o]['side']:
                 if o not in abilities[d]['matchups']: abilities[d]['matchups'].append(o)
                 if d not in abilities[o]['matchups']: abilities[o]['matchups'].append(d)
+
+estimates.apply(abilities)
 
 out = {
     'sources': {'requirements': 'madden-school.com/abilities', 'mechanics': 'abilities.clutchtrait.com', 'captured': '2026-10-28'},

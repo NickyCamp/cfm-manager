@@ -54,10 +54,11 @@ export function EligibleRow({ e, slug }: { e: Eligibility; slug: string }) {
       <summary>
         <TierPill tier={e.tier} />
         <Link href={`/l/${slug}/abilities/${e.ability.key}`} className="ab-name">{e.ability.title}</Link>
+        {e.estimated && <span className="tag est">estimated from league data</span>}
         {e.borderline && <span className="tag" title="Depends on an estimated archetype rating within a point of the cutoff">close call</span>}
         {e.next && (
           <span className="ab-next small muted">
-            {e.next.tier} needs {e.next.missing.map((m) => `${m.label} ${m.min ? `${m.min}` : ""}${m.have != null ? ` (has ${m.have})` : ""}`.trim()).join(", ")}
+            {e.next.tier}{e.next.estimated ? " (estimated)" : ""} needs {e.next.missing.map((m) => `${m.label} ${m.min ? `${m.min}` : ""}${m.have != null ? ` (has ${m.have})` : ""}`.trim()).join(", ")}
           </span>
         )}
       </summary>

@@ -20,7 +20,8 @@ import type { Player } from "./types";
 
 export type TierName = "Bronze" | "Silver" | "Gold" | "Single";
 type Req = [type: "arch" | "rating" | "ovr", key: string, min: number];
-type Tier = { tier: TierName; pos: string[]; slots: number[] | null; reqs: Req[] };
+/** estimated: our own numbers from league data, not Madden School's (scripts/abilities/input/estimates.json). */
+type Tier = { tier: TierName; pos: string[]; slots: number[] | null; reqs: Req[]; estimated?: boolean };
 export type Ability = {
   key: string; title: string; kind: string; ms: string | null; ct?: string; side: "offense" | "defense";
   triggers?: string[]; effects?: string[]; stops?: string[]; tiers: Tier[]; overlaps: string[]; matchups: string[];
@@ -64,7 +65,8 @@ export type Eligibility = {
   ability: Ability;
   tier: TierName;               // best tier he qualifies for
   borderline: boolean;          // an estimated archetype rating is within a point of a cutoff
-  next: { tier: TierName; missing: Shortfall[] } | null;
+  estimated?: boolean;          // that tier's requirements are estimated from league data
+  next: { tier: TierName; missing: Shortfall[]; estimated?: boolean } | null;
   has: string | null;           // tier he has it at now, if he has it
 };
 
@@ -197,14 +199,14 @@ export function eligibleAbilities(p: Player): Eligibility[] {
     if (xfactor && (p.dev !== 3 || !xf)) continue;
     const slotOk = (s: number[] | null) => (xfactor ? Boolean(xf) : (s || []).some((n) => open.has(n)));
     const ladder = xfactor ? tiers : TIER_ORDER.map((n) => tiers.find((t) => t.tier === n)).filter(Boolean) as Tier[];
-    let best: TierName | null = null, borderline = false, next: Eligibility["next"] = null;
+    let best: TierName | null = null, borderline = false, estimated = false, next: Eligibility["next"] = null;
     for (const t of ladder) {
       const r = checkTier(t, p, scores, slotOk);
-      if (r.ok) { best = t.tier; borderline = borderline || r.borderline; }
-      else { if (best) next = { tier: t.tier, missing: r.missing }; break; }
+      if (r.ok) { best = t.tier; estimated = Boolean(t.estimated); borderline = borderline || r.borderline; }
+      else { if (best) next = { tier: t.tier, missing: r.missing, estimated: t.estimated }; break; }
     }
     if (!best) continue;
-    out.push({ ability: a, tier: best, borderline, next, has: held.get(a.key) ?? null });
+    out.push({ ability: a, tier: best, borderline, estimated, next, has: held.get(a.key) ?? null });
   }
   const rank = (t: TierName) => (t === "Single" ? 4 : TIER_ORDER.indexOf(t) + 1);
   return out.sort((x, y) => rank(y.tier) - rank(x.tier) || x.ability.title.localeCompare(y.ability.title));

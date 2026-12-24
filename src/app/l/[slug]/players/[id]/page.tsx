@@ -16,6 +16,7 @@ import { ratingGroups } from "@/lib/league/ratingGroups";
 import { isCapSet, leagueCap, projectedLeagueCap } from "@/lib/league/cap";
 import { projectPlayer } from "@/lib/league/projection";
 import { eligibleAbilities, findAbility } from "@/lib/league/abilities";
+import { tierRank, type CalcTierName } from "@/lib/league/archetypeCalc";
 import { AbilityMechanics, EligibleRow, TierPill } from "@/components/league/AbilityInfo";
 import { CardBuilder } from "@/components/league/CardBuilder";
 import { cardLayout } from "@/lib/cardLayoutStore";
@@ -150,8 +151,8 @@ function AbilitiesPanel({ slug, p }: { slug: string; p: import("@/lib/league/typ
                 <summary>
                   <TierPill tier={h.tier} />
                   {a ? <Link href={`/l/${slug}/abilities/${a.key}`} className="ab-name">{h.title}</Link> : <span className="ab-name">{h.title}</span>}
-                  {el?.next && el.tier !== "Single" && (
-                    <span className="ab-next small muted">{el.next.tier} needs {el.next.missing.map((m) => `${m.label}${m.min ? ` ${m.min}` : ""}${m.have != null ? ` (has ${m.have})` : ""}`).join(", ")}</span>
+                  {el?.next && el.tier !== "Single" && tierRank(el.next.tier) > tierRank(h.tier as CalcTierName) && (
+                    <span className="ab-next small muted">{el.next.tier}{el.next.estimated ? " (estimated)" : ""} needs {el.next.missing.map((m) => `${m.label}${m.min ? ` ${m.min}` : ""}${m.have != null ? ` (has ${m.have})` : ""}`).join(", ")}</span>
                   )}
                 </summary>
                 {a ? <AbilityMechanics a={a} slug={slug} /> : <p className="muted small">No mechanics on file for this one.</p>}
@@ -175,6 +176,7 @@ function AbilitiesPanel({ slug, p }: { slug: string; p: import("@/lib/league/typ
             Requirements are Madden 27 franchise rules (position, open ability slot, ratings) from Madden School. Some abilities also need an
             archetype rating such as Speed Rusher, which EA doesn&apos;t send; those are estimated from his ratings, and &quot;close call&quot; marks
             ones within a point of the cutoff. What each ability does comes from Madden&apos;s own trigger and effect names (via ClutchTrait).
+            Tiers marked estimated are our own numbers from league data, not published requirements.
           </p>
         </>
       )}

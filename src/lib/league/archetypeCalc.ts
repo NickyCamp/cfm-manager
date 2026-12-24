@@ -9,7 +9,8 @@ export type CalcFormula = { w: Record<string, number>; b: number; k?: string[] }
 export type CalcArch = { positions: Record<string, string>; groups: Record<string, Record<string, CalcFormula>> };
 export type CalcTierName = "Bronze" | "Silver" | "Gold" | "Single";
 export type CalcReq = [type: "arch" | "rating" | "ovr", key: string, min: number];
-export type CalcTier = { tier: CalcTierName; pos: string[]; slots: number[] | null; reqs: CalcReq[] };
+/** estimated: our own numbers from league data, not published ones. */
+export type CalcTier = { tier: CalcTierName; pos: string[]; slots: number[] | null; reqs: CalcReq[]; estimated?: boolean };
 export type CalcAbility = { key: string; title: string; kind: string; tiers: CalcTier[] };
 export type CalcSlot = { ovr: number; locked: boolean };
 
@@ -47,9 +48,12 @@ export function numberSlots(slots: number[], ovr: number) {
 
 export type CalcShortfall = { label: string; key: string; min: number; have: number | null };
 export type CalcEligibility = {
-  ability: CalcAbility; tier: CalcTierName; borderline: boolean; next: { tier: CalcTierName; missing: CalcShortfall[] } | null;
-  /** Listed at the tier he holds, which the requirements don't go up to. above: the highest one they do (null: none at his position). */
-  unpublished?: { above: CalcTierName | null };
+  ability: CalcAbility; tier: CalcTierName; borderline: boolean; next: { tier: CalcTierName; missing: CalcShortfall[]; estimated?: boolean } | null;
+  /** The tier's requirements are estimated. */
+  estimated?: boolean;
+  /** Listed at the tier he holds, which the requirements don't get him to. above: the highest published one (null: none at
+   *  his position). underEstimate: the tier he holds has estimated requirements and he's short of them. */
+  unpublished?: { above: CalcTierName | null; underEstimate: boolean };
 };
 export type CalcNear = { ability: CalcAbility; tier: CalcTierName; missing: CalcShortfall[] };
 
@@ -82,30 +86,38 @@ function check(t: CalcTier, p: Input, slotOk: (s: number[] | null) => boolean) {
 }
 
 /**
- * The abilities he holds at a tier the requirements don't reach (abilityTiers.ts keeps EA's there). They can't be
- * worked out, so each is listed as he has it until an edit takes it away: a dev trait or overall that leaves no
- * slot for it, a rating under a published requirement he met, or a position where the requirements read differently.
+ * The abilities he holds at a tier the published requirements don't reach (abilityTiers.ts keeps EA's there) and
+ * that `computed` (published and estimated requirements) doesn't get him to. Each is listed as he has it until an
+ * edit takes it away: a dev trait or overall that leaves no slot for it, a rating under a requirement he met, or a
+ * position where the requirements read differently.
  */
-function keptAbilities(abilities: CalcAbility[], p: Input, { held, own, sameGroup }: CalcHolding): CalcEligibility[] {
+function keptAbilities(abilities: CalcAbility[], p: Input, { held, own, sameGroup }: CalcHolding, computed: CalcEligibility[]): CalcEligibility[] {
   const out = new Map<string, CalcEligibility>();
   for (const h of held) {
     const a = abilities.find((x) => x.key === h.key) ?? { key: h.key, title: h.title, kind: h.tier === "X-Factor" ? "X-Factor" : "Superstar", tiers: [] };
     const tier = (h.tier === "X-Factor" ? "Single" : h.tier) as CalcTierName;
     const at = (pos: string) => a.tiers.filter((t) => t.pos.includes(pos));
-    const published = at(own.pos);
-    const top = published.reduce<CalcTierName | null>((best, t) => (tierRank(t.tier) > tierRank(best) ? t.tier : best), null);
+    const listed = at(own.pos);
+    const top = listed.reduce<CalcTierName | null>((best, t) => (!t.estimated && tierRank(t.tier) > tierRank(best) ? t.tier : best), null);
     if (tierRank(tier) <= tierRank(top)) continue;
     const reqs = (list: CalcTier[]) => JSON.stringify(list.map((t) => [t.tier, t.slots, t.reqs]));
-    if (p.pos !== own.pos && !(sameGroup && reqs(at(p.pos)) === reqs(published))) continue;
+    if (p.pos !== own.pos && !(sameGroup && reqs(at(p.pos)) === reqs(listed))) continue;
     if (p.dev < 2 || (a.kind === "X-Factor" && p.dev !== 3)) continue;
-    const first = [...published].sort((x, y) => tierRank(x.tier) - tierRank(y.tier))[0];
-    const meets = (q: Input) => !first || check(first, q, () => true).ok;
+    const meets = (t: CalcTier, q: Input) => check(t, q, () => true).ok;
     const hasSlot = (q: Input) => {
       const { xf, numbered } = numberSlots(q.slots, q.ovr);
-      return h.slot === 0 ? xf : q.ovr >= h.slot || numbered.some((s) => s.open && published.some((t) => t.slots?.includes(s.n)));
+      return h.slot === 0 ? xf : q.ovr >= h.slot || numbered.some((s) => s.open && listed.some((t) => t.slots?.includes(s.n)));
     };
-    if ((!meets(p) && meets(own)) || (!hasSlot(p) && hasSlot(own))) continue;
-    out.set(a.key, { ability: a, tier, borderline: false, next: null, unpublished: { above: top } });
+    const fellUnder = listed.some((t) => tierRank(t.tier) <= tierRank(tier) && meets(t, own) && !meets(t, p));
+    if (fellUnder || (!hasSlot(p) && hasSlot(own))) continue;
+    if (tierRank(computed.find((e) => e.ability.key === a.key)?.tier) >= tierRank(tier)) continue;
+    const up = at(p.pos).filter((t) => tierRank(t.tier) > tierRank(tier)).sort((x, y) => tierRank(x.tier) - tierRank(y.tier))[0];
+    const short = up ? check(up, p, () => true) : null;
+    out.set(a.key, {
+      ability: a, tier, borderline: false,
+      next: up && short && !short.ok ? { tier: up.tier, missing: short.missing, estimated: up.estimated } : null,
+      unpublished: { above: top, underEstimate: listed.some((t) => t.tier === tier && Boolean(t.estimated)) },
+    });
   }
   return [...out.values()];
 }
@@ -124,17 +136,17 @@ export function abilityEligibility(abilities: CalcAbility[], p: Input, nearMax =
     if (!p.slots.length) continue;
     const slotOk = (s: number[] | null) => (xfactor ? xf : (s || []).some((n) => open.has(n)));
     const ladder = xfactor ? tiers : (TIER_ORDER.map((n) => tiers.find((t) => t.tier === n)).filter(Boolean) as CalcTier[]);
-    let best: CalcTierName | null = null, borderline = false, next: CalcEligibility["next"] = null;
+    let best: CalcTierName | null = null, borderline = false, estimated = false, next: CalcEligibility["next"] = null;
     for (const t of ladder) {
       const r = check(t, p, slotOk);
-      if (r.ok) { best = t.tier; borderline = borderline || r.borderline; continue; }
-      if (best) next = { tier: t.tier, missing: r.missing };
+      if (r.ok) { best = t.tier; estimated = Boolean(t.estimated); borderline = borderline || r.borderline; continue; }
+      if (best) next = { tier: t.tier, missing: r.missing, estimated: t.estimated };
       else if (r.missing.length <= nearMax) near.push({ ability: a, tier: t.tier, missing: r.missing });
       break;
     }
-    if (best) eligible.push({ ability: a, tier: best, borderline, next });
+    if (best) eligible.push({ ability: a, tier: best, borderline, estimated, next });
   }
-  const kept = holding ? keptAbilities(abilities, p, holding) : [];
+  const kept = holding ? keptAbilities(abilities, p, holding, eligible) : [];
   const keptKeys = new Set(kept.map((e) => e.ability.key));
   eligible = [...eligible.filter((e) => !keptKeys.has(e.ability.key)), ...kept];
   near = near.filter((n) => !keptKeys.has(n.ability.key));
@@ -145,6 +157,14 @@ export function abilityEligibility(abilities: CalcAbility[], p: Input, nearMax =
 }
 
 export const tierRank = (t: CalcTierName | null | undefined) => (!t ? 0 : t === "Single" ? 4 : TIER_ORDER.indexOf(t) + 1);
+
+/** The tiers the target picker lists for an ability at a position: every one, `listed` false (disabled) where there are
+ *  no requirements, published or estimated. */
+export function pickerTiers(a: CalcAbility | undefined, pos: string): { tier: CalcTierName; listed: boolean; estimated: boolean }[] {
+  const at = a?.tiers.filter((t) => t.pos.includes(pos)) || [];
+  const all: CalcTierName[] = at.some((t) => t.tier === "Single") ? ["Single"] : TIER_ORDER;
+  return all.map((tier) => ({ tier, listed: at.some((t) => t.tier === tier), estimated: at.some((t) => t.tier === tier && t.estimated) }));
+}
 
 // ---- Fastest path -----------------------------------------------------------
 // Fewest rating points to reach an overall, an archetype rating or an ability tier.
@@ -185,9 +205,10 @@ export type PathTarget =
   | { kind: "arch"; name: string; min: number }
   | { kind: "ability"; key: string; tier: CalcTierName };
 export type PathStep = { key: string; from: number; to: number };
-export type PathResult =
+/** estimated: the ability tier asked for rests on estimated requirements. */
+export type PathResult = { estimated?: boolean } & (
   | { ok: true; ratings: number[]; steps: PathStep[]; points: number; via: string | null; capped: string[] }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string });
 type PathInput = { arch: CalcArch; pos: string; dev: number; ratings: number[]; offset: number; slots: number[]; abilities: CalcAbility[]; labels: Record<string, string> };
 
 const EPS = 1e-9;
@@ -246,6 +267,7 @@ export function fastestPath(target: PathTarget, p: PathInput, rules: PathRules):
   const mins = new Map<number, number>();
   const archMins = new Map<string, number>();
   let ovrMin = 0;
+  const flag: { estimated?: boolean } = {};
 
   if (target.kind === "ovr") ovrMin = target.min;
   else if (target.kind === "arch") {
@@ -264,15 +286,16 @@ export function fastestPath(target: PathTarget, p: PathInput, rules: PathRules):
     // some abilities only publish Bronze: never claim a path to a tier there are no requirements for
     if (upto < 0) return { ok: false, reason: `${target.tier === "Single" ? "X-Factor" : target.tier} requirements aren't published for ${p.pos}s` };
     const { xf, numbered } = numberSlots(p.slots, 0);
+    if (ladder.slice(0, upto + 1).some((t) => t.estimated)) flag.estimated = true;
     for (const t of ladder.slice(0, upto + 1)) {
       for (const [type, key, min] of t.reqs) {
         if (type === "ovr") ovrMin = Math.max(ovrMin, min);
         else if (type === "rating") { const i = idx(key); if (i >= 0) mins.set(i, Math.max(mins.get(i) ?? 0, min)); }
-        else { if (!formulas[key]) return { ok: false, reason: `needs the ${key} archetype, which ${p.pos}s don't have` }; archMins.set(key, Math.max(archMins.get(key) ?? 0, min)); }
+        else { if (!formulas[key]) return { ok: false, reason: `needs the ${key} archetype, which ${p.pos}s don't have`, ...flag }; archMins.set(key, Math.max(archMins.get(key) ?? 0, min)); }
       }
-      if (xfactor) { if (!xf) return { ok: false, reason: "no X-Factor slot" }; continue; }
+      if (xfactor) { if (!xf) return { ok: false, reason: "no X-Factor slot", ...flag }; continue; }
       const unlocks = numbered.filter((s) => (t.slots || []).includes(s.n)).map((s) => s.unlock);
-      if (!unlocks.length) return { ok: false, reason: `needs ability slot ${(t.slots || []).join(" or ")}, which he doesn't have` };
+      if (!unlocks.length) return { ok: false, reason: `needs ability slot ${(t.slots || []).join(" or ")}, which he doesn't have`, ...flag };
       ovrMin = Math.max(ovrMin, Math.min(...unlocks));
     }
   }
@@ -289,9 +312,9 @@ export function fastestPath(target: PathTarget, p: PathInput, rules: PathRules):
     const points = s.r.reduce((a, v, i) => a + v - p.ratings[i], 0);
     if (!best || points < best.points) best = { r: s.r, points, via, capped: s.capped };
   }
-  if (!best) return { ok: false, reason };
+  if (!best) return { ok: false, reason, ...flag };
   const steps = best.r.map((v, i) => ({ key: RATING_KEYS[i], from: p.ratings[i], to: v })).filter((s) => s.to !== s.from).sort((a, b) => b.to - b.from - (a.to - a.from));
   // If the overall was already there, don't credit an archetype for it.
   const startBest = Math.round(bestOf(Object.fromEntries(Object.entries(formulas).map(([n, f]) => [n, score(f, p.ratings)])))[1]) + p.offset;
-  return { ok: true, ratings: best.r, steps, points: best.points, via: ovrMin > startBest ? best.via : null, capped: best.capped.map((i) => RATING_KEYS[i]) };
+  return { ok: true, ratings: best.r, steps, points: best.points, via: ovrMin > startBest ? best.via : null, capped: best.capped.map((i) => RATING_KEYS[i]), ...flag };
 }

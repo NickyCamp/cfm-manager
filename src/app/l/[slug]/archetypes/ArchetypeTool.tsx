@@ -9,7 +9,7 @@ import { RATING_KEY } from "@/lib/store/eligibility";
 import type { CalcStore } from "@/lib/store/site";
 import { StorePlan } from "./StorePlan";
 import {
-  abilityEligibility, archetypeScores, bestOf, fastestPath, numberSlots, slotLayout, STORE_LOCKED, tierRank, upgradeLocked,
+  abilityEligibility, archetypeScores, bestOf, fastestPath, numberSlots, pickerTiers, slotLayout, STORE_LOCKED, tierRank, upgradeLocked,
   type CalcAbility, type CalcArch, type CalcEligibility, type CalcHeld, type CalcShortfall, type CalcTierName, type PathTarget,
 } from "@/lib/league/archetypeCalc";
 
@@ -263,7 +263,7 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
             {lost.length > 0 && <>
               <h4 className="ac-sub">No longer eligible</h4>
               <ul className="ac-abils">
-                {lost.map((e) => <li key={e.ability.key} className="ac-lost"><AbilityName slug={slug} a={e.ability} noPage={noPage.has(e.ability.key)} /> <Chip t={e.tier} kind={e.ability.kind} /></li>)}
+                {lost.map((e) => <li key={e.ability.key} className="ac-lost"><AbilityName slug={slug} a={e.ability} noPage={noPage.has(e.ability.key)} /> <Chip t={e.tier} kind={e.ability.kind} />{e.estimated && <Est />}</li>)}
               </ul>
             </>}
             {result.near.length > 0 && <details className="ac-near">
@@ -302,11 +302,9 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels
     .sort((a, b) => a.title.localeCompare(b.title)), [abilities, pos, dev]);
   const [abilKey, setAbilKey] = useState("");
   const ability = options.find((a) => a.key === abilKey) || options[0];
-  const published = new Set(ability?.tiers.filter((t) => t.pos.includes(pos)).map((t) => t.tier));
-  // every tier is listed; the ones with no published requirements can't be picked
-  const tiers: CalcTierName[] = published.has("Single") ? ["Single"] : ["Bronze", "Silver", "Gold"];
+  const tiers = pickerTiers(ability, pos);
   const [tier, setTier] = useState<CalcTierName>("Bronze");
-  const tierPick = published.has(tier) ? tier : tiers.find((t) => published.has(t));
+  const tierPick = (tiers.find((t) => t.listed && t.tier === tier) ?? tiers.find((t) => t.listed))?.tier;
   const [upgrades, setUpgrades] = useState(true);
   const name = archNames.includes(archName) ? archName : archNames[0];
   // An archetype goal only gets that archetype's upgrades (e.g. Throw Power only through Strong Arm).
@@ -357,13 +355,14 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels
           </label>
           <label>Tier
             <select value={tierPick} onChange={(e) => setTier(e.target.value as CalcTierName)}>
-              {tiers.map((t) => <option key={t} value={t} disabled={!published.has(t)}>{t === "Single" ? (ability?.kind === "X-Factor" ? "X-Factor" : "Superstar") : t}{published.has(t) ? "" : " (requirements not published)"}</option>)}
+              {tiers.map(({ tier: t, listed, estimated }) => <option key={t} value={t} disabled={!listed}>{t === "Single" ? (ability?.kind === "X-Factor" ? "X-Factor" : "Superstar") : t}{!listed ? " (requirements not published)" : estimated ? " (estimated)" : ""}</option>)}
             </select>
           </label>
         </> : <span className="muted small">No abilities for {pos}s.</span>)}
         <label className="ac-path-check" title="Leaves out ratings Madden's archetype upgrades rarely raise"><input type="checkbox" checked={upgrades} onChange={(e) => setUpgrades(e.target.checked)} /> In-game upgrades (no {upLocked.map((k) => SHORT[k] || labels[k] || k).join(", ")})</label>
         <label className="ac-path-check"><input type="checkbox" checked={store} onChange={(e) => setStore(e.target.checked)} /> Store rules: {season >= 1 ? `S${season} cap ${cap}` : `max ${cap}`}, {codes.length === 0 ? "any rating" : codes.length > 10 ? `${codes.length} ratings left out` : `no ${codes.join(", ")}`}</label>
       </div>
+      {res?.estimated && <p className="muted small">{tierPick} requirements are estimated from league data.</p>}
       {res && (!res.ok ? <p className="ac-path-msg">Can&apos;t get there: {res.reason}.</p>
         : res.points === 0 ? <p className="ac-path-msg">Already there.</p>
         : <div className="ac-path-out">
@@ -395,6 +394,8 @@ function Chip({ t, kind }: { t: CalcTierName; kind: string }) {
   return <span className={`tier tier-${label.toLowerCase()}`}>{label}</span>;
 }
 
+const Est = () => <span className="tag est">estimated</span>;
+
 function AbilityName({ slug, a, noPage }: { slug: string; a: CalcAbility; noPage: boolean }) {
   return noPage ? <strong>{a.title}</strong> : <Link href={`/l/${slug}/abilities/${a.key}`}>{a.title}</Link>;
 }
@@ -403,12 +404,13 @@ function AbilityRow({ slug, pos, e, before, held, noPage }: { slug: string; pos:
   const up = tierRank(e.tier) > tierRank(before);
   return (
     <li>
-      <AbilityName slug={slug} a={e.ability} noPage={noPage} /> <Chip t={e.tier} kind={e.ability.kind} />
+      <AbilityName slug={slug} a={e.ability} noPage={noPage} /> <Chip t={e.tier} kind={e.ability.kind} />{e.estimated && <Est />}
       {up && <span className="tag ac-new">{before ? `up from ${before}` : "new"}</span>}
       {held && <span className="tag">has it ({held})</span>}
       {e.borderline && <span className="tag" title="Depends on an estimated archetype rating within a point of the cutoff">close call</span>}
-      {e.next && <div className="small muted">{e.next.tier} needs {e.next.missing.map(fmtMiss).join(", ")}</div>}
-      {e.unpublished && <div className="small muted">{e.unpublished.above ? `Requirements above ${e.unpublished.above} aren't published.` : `Requirements aren't published for ${pos}s.`}</div>}
+      {e.next && <div className="small muted">{e.next.tier}{e.next.estimated ? " (estimated)" : ""} needs {e.next.missing.map(fmtMiss).join(", ")}</div>}
+      {e.unpublished && <div className="small muted">{e.unpublished.underEstimate ? `He's under the estimated numbers for ${e.tier}.`
+        : e.unpublished.above ? `Requirements above ${e.unpublished.above} aren't published.` : `Requirements aren't published for ${pos}s.`}</div>}
     </li>
   );
 }
