@@ -56,6 +56,8 @@ export type RatingGap = {
 export type NextTierReq = {
   tier: TierName;
   missing: RatingGap[];
+  /** Those requirements are estimated from league data. */
+  estimated?: boolean;
 };
 
 export type CandidateAbility = {
@@ -64,7 +66,7 @@ export type CandidateAbility = {
   kind: "X-Factor" | "Superstar";
   ctUrl: string | null;
   /** Valid slot numbers -> best tier qualified in that slot (usually uniform across slots). */
-  slotTiers: Record<number, { tier: TierName; borderline: boolean }>;
+  slotTiers: Record<number, { tier: TierName; borderline: boolean; estimated?: boolean }>;
   /** Short hint for the next tier if not yet Gold (e.g. "Gold needs Speed 92 (has 90)"). */
   nextHint: string | null;
   /** Structured rating gaps for the next tier (used for live Madden XP & Store upgrade recommendations). */
@@ -155,6 +157,7 @@ export type SlotRecommendation = {
     title: string;
     tier: TierName;
     borderline: boolean;
+    estimated?: boolean;
     limitRuleId: string | null;
     limitLabel: string | null;
     ctUrl: string | null;
@@ -189,8 +192,8 @@ export type LimitedAllocation = {
   /** "offense" | "defense" | "roster" */
   scope: "offense" | "defense" | "roster";
   scopeKey: string;
-  assigned: { playerId: number; playerName: string; pos: string; ovr: number; abilityKey: string; abilityTitle: string; tier: TierName; slotN: number; locked: boolean }[];
-  eligiblePlayers: { playerId: number; playerName: string; pos: string; ovr: number; abilityKey: string; abilityTitle: string; tier: TierName; bestSlotN: number; score: number }[];
+  assigned: { playerId: number; playerName: string; pos: string; ovr: number; abilityKey: string; abilityTitle: string; tier: TierName; estimated?: boolean; slotN: number; locked: boolean }[];
+  eligiblePlayers: { playerId: number; playerName: string; pos: string; ovr: number; abilityKey: string; abilityTitle: string; tier: TierName; estimated?: boolean; bestSlotN: number; score: number }[];
   /** Non-null when unassigned despite having eligible players (e.g. every eligible slot is held by another limited ability). */
   blockedReason: string | null;
 };
@@ -1775,7 +1778,7 @@ export function recommendTeamAbilities(
   //     limited ability on the same player. When that happens, drop the Silver/Bronze limited
   //     ability off `p` in favor of the Gold ability and reassign the limited rule to another
   //     eligible teammate with a weaker slot (if one exists without hurting a Gold/Human Joystick slot).
-  const outscoredByGold = new Map<string, { playerName: string; abilityTitle: string; tier: TierName; replacementTitle: string }>();
+  const outscoredByGold = new Map<string, { playerName: string; abilityTitle: string; tier: TierName; estimated?: boolean; replacementTitle: string; replacementEstimated?: boolean }>();
   for (let iter = 0; iter < 30; iter++) {
     type GoldBump = {
       p: RecommenderPlayer;
@@ -1783,6 +1786,8 @@ export function recommendTeamAbilities(
       rule: LimitRuleInput;
       kTier: TierName;
       withoutK: PlayerAssignment;
+      kEstimated?: boolean;
+      repEstimated?: boolean;
       gain: number;
       repTitle: string;
     };
@@ -1817,13 +1822,13 @@ export function recommendTeamAbilities(
         if (gain <= 0) continue;
 
         const curKeys = new Set(curAssign.bySlot.values());
-        const added: { slotN: number; key: string; tier: TierName }[] = [];
+        const added: { slotN: number; key: string; tier: TierName; estimated?: boolean }[] = [];
         for (const [addSlot, addKey] of withoutK.bySlot) {
           if (curKeys.has(addKey)) continue;
           const addCand = cMap.get(addKey);
           const addTier = addCand?.slotTiers[addSlot]?.tier;
           if (!addTier) continue;
-          added.push({ slotN: addSlot, key: addKey, tier: addTier });
+          added.push({ slotN: addSlot, key: addKey, tier: addTier, estimated: addCand?.slotTiers[addSlot]?.estimated });
         }
         if (added.length === 0) continue;
         const repEntry = added.find((a) => a.tier === "Gold" || a.key === "humanjoystick");
@@ -1831,13 +1836,13 @@ export function recommendTeamAbilities(
 
         const repTitle = cMap.get(repEntry.key)?.title || repEntry.key;
         if (!bestBump || gain > bestBump.gain) {
-          bestBump = { p, k, rule, kTier, withoutK, gain, repTitle };
+          bestBump = { p, k, rule, kTier, withoutK, gain, repTitle, kEstimated: ck.slotTiers[sn]?.estimated, repEstimated: repEntry.estimated };
         }
       }
     }
 
     if (!bestBump) break;
-    const { p, k, rule, kTier, withoutK, repTitle } = bestBump;
+    const { p, k, rule, kTier, withoutK, repTitle, kEstimated, repEstimated } = bestBump;
     assignedLimited.get(p.id)!.delete(k);
     currentAssign.set(p.id, withoutK);
 
@@ -1928,7 +1933,9 @@ export function recommendTeamAbilities(
           playerName: p.name,
           abilityTitle: playerByCandKey.get(p.id)?.get(k)?.title || k,
           tier: kTier,
+          estimated: kEstimated,
           replacementTitle: repTitle,
+          replacementEstimated: repEstimated,
         });
       }
     }
@@ -2340,6 +2347,7 @@ export function recommendTeamAbilities(
           title: c.title,
           tier: st.tier,
           borderline: st.borderline,
+          estimated: st.estimated,
           limitRuleId: c.limitRuleId,
           limitLabel: rule?.label ?? null,
           ctUrl: c.ctUrl,
@@ -2426,12 +2434,12 @@ export function recommendTeamAbilities(
             assigned.push({
               playerId: p.id, playerName: p.name, pos: p.pos, ovr: p.ovr,
               abilityKey: s.recommended.key, abilityTitle: s.recommended.title,
-              tier: s.recommended.tier, slotN: s.slotN, locked: s.locked,
+              tier: s.recommended.tier, estimated: s.recommended.estimated, slotN: s.slotN, locked: s.locked,
             });
           }
         }
         // Check best eligible slot on this player for this limited rule
-        let bestCand: { c: CandidateAbility; slotN: number; tier: TierName; score: number; pref: number } | null = null;
+        let bestCand: { c: CandidateAbility; slotN: number; tier: TierName; estimated?: boolean; score: number; pref: number } | null = null;
         for (const c of p.candidates) {
           if (c.limitRuleId !== rule.id) continue;
           if (!isRecommendedPositionAllowed(c.key, p.pos, c.triggers, p.slotCb)) continue;
@@ -2450,7 +2458,7 @@ export function recommendTeamAbilities(
               || sc > bestCand.score
               || (sc === bestCand.score && pref > bestCand.pref)
             ) {
-              bestCand = { c, slotN: sn, tier: st.tier, score: sc, pref };
+              bestCand = { c, slotN: sn, tier: st.tier, estimated: st.estimated, score: sc, pref };
             }
           }
         }
@@ -2458,7 +2466,7 @@ export function recommendTeamAbilities(
           eligiblePlayers.push({
             playerId: p.id, playerName: p.name, pos: p.pos, ovr: p.ovr,
             abilityKey: bestCand.c.key, abilityTitle: bestCand.c.title,
-            tier: bestCand.tier, bestSlotN: bestCand.slotN, score: Math.round(bestCand.score * 10) / 10,
+            tier: bestCand.tier, estimated: bestCand.estimated, bestSlotN: bestCand.slotN, score: Math.round(bestCand.score * 10) / 10,
           });
         }
       }
@@ -2482,7 +2490,7 @@ export function recommendTeamAbilities(
             blockedReason = `Redundant — ${info.playerName} already holds ${info.supersetTitle}`;
           } else if (outscoredByGold.has(sk)) {
             const info = outscoredByGold.get(sk)!;
-            blockedReason = `Outscored by Gold — ${info.playerName} prefers ${info.replacementTitle} over ${info.tier} ${info.abilityTitle} (pin to force)`;
+            blockedReason = `Outscored by ${info.replacementEstimated ? "an estimated Gold" : "Gold"} — ${info.playerName} prefers ${info.replacementTitle} over ${info.tier}${info.estimated ? " (estimated)" : ""} ${info.abilityTitle} (pin to force)`;
           } else {
             const parts: string[] = [];
             for (const ep of activeElig.slice(0, 2)) {

@@ -9,7 +9,7 @@
 // middle, his number of changes on the right. A chip has a colored square with the tier's letter (B Bronze,
 // S Silver, G Gold, X X-Factor, 1 Single) so tier never rests on color alone, and a word when the ability
 // changes: NEW (swap or fill), UP (same ability, higher tier), MOVE (same ability, another slot), FIX (a rule
-// fix). Abilities he already has in place are dimmed. Below the players: how the abilities help each other,
+// fix). EST marks a tier whose requirements are estimated. Abilities he already has in place are dimmed. Below the players: how the abilities help each other,
 // gaps the team could fill, and the starters with no slots.
 import type { ReactNode } from "react";
 import { ImageResponse } from "next/og";
@@ -59,7 +59,8 @@ function abilityChip(c: Ctx, ch: LineupChip, density: Density): Blk & { w: numbe
   const st = ch.state === "keep" ? null : STATE_STYLE[ch.state];
   const titleW = Math.ceil(c.m[800].width(title, A_SIZE) * 1.01);
   const wordW = word ? Math.ceil(c.m[800].width(word, WORD_SIZE) * 1.01) + 12 : 0;
-  const w = A_BORDER * 2 + A_PADL + A_SQ + A_GAP + titleW + (word ? A_GAP + wordW : 0) + A_PADR;
+  const estW = ch.estimated ? Math.ceil(c.m[800].width("EST", WORD_SIZE) * 1.01) + 12 + A_BORDER * 2 : 0;
+  const w = A_BORDER * 2 + A_PADL + A_SQ + A_GAP + titleW + (estW ? A_GAP + estW : 0) + (word ? A_GAP + wordW : 0) + A_PADR;
   const dim = ch.state === "keep";
   return {
     w, h: A_H,
@@ -69,6 +70,9 @@ function abilityChip(c: Ctx, ch: LineupChip, density: Density): Blk & { w: numbe
         <div style={{ display: "flex", alignItems: "center", justifyContent: "center", width: A_SQ, height: A_SQ, borderRadius: 6, backgroundColor: tierStyle.bg,
           color: tierStyle.ink, fontSize: A_SIZE, fontWeight: 800, lineHeight: 1 }}>{letter}</div>
         <div style={{ display: "flex", marginLeft: A_GAP, fontSize: A_SIZE, fontWeight: 800, lineHeight: A_LH, color: dim ? SUB : INK, whiteSpace: "nowrap" }}>{title}</div>
+        {estW ? (
+          <div style={{ display: "flex", justifyContent: "center", width: estW, marginLeft: A_GAP, borderRadius: 5, border: `${A_BORDER}px solid ${AMBER}`, color: AMBER, fontSize: WORD_SIZE, fontWeight: 800, lineHeight: 1.2, whiteSpace: "nowrap" }}>EST</div>
+        ) : null}
         {word && st ? (
           <div style={{ display: "flex", marginLeft: A_GAP, padding: "0 6px", borderRadius: 5, backgroundColor: st.tag, color: st.tagInk, fontSize: WORD_SIZE, fontWeight: 800, lineHeight: 1.2, whiteSpace: "nowrap" }}>{word}</div>
         ) : null}
@@ -150,6 +154,7 @@ function header(c: Ctx, m: LineupRecModel, part: LineupPart, partNote: string | 
 function footnotes(c: Ctx, part: LineupPart): Blk {
   const lines: string[] = [];
   lines.push("B Bronze, S Silver, G Gold, X X-Factor. NEW is a swap or a fill, UP is a higher tier, MOVE is another slot, FIX is a rule fix. Dim abilities stay as they are.");
+  if (part.rows.some((r) => r.chips.some((ch) => ch.estimated))) lines.push("EST is a tier whose requirements we estimated from league data.");
   lines.push("The pairing bonuses are our estimates. EA does not publish them, so they only break close calls.");
   if (part.moreLinks > 0) lines.push(`${part.moreLinks} smaller link${part.moreLinks === 1 ? "" : "s"} not shown. The team planner on the site lists every one.`);
   return stack(lines.map((t) => para(c, t, { size: MIN_TEXT, color: SOFT, width: INNER, lh: 1.25 })), 4);

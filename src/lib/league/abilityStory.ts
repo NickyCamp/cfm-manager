@@ -24,6 +24,8 @@ import {
 export type BoostAbility = {
   title: string;
   tier: TierName;
+  /** Reaching that tier rests on estimated requirements. */
+  estimated?: boolean;
   /** True when the ability is not in the recommended stack today and would enter it. */
   isNew: boolean;
   /** Titles of recommended abilities it would push out (only when isNew). */
@@ -326,11 +328,12 @@ function ratingsFrom(gaps: RatingGap[]): { stamina?: number; awareness?: number 
 export const gapText = (g: RatingGap) => `+${g.delta} ${g.label} (to ${g.min})`;
 
 function abilityText(a: BoostAbility): string {
-  if (!a.isNew) return `${a.title} ${a.tier}`;
+  const tier = a.estimated ? `${a.tier} (estimated)` : a.tier;
+  if (!a.isNew) return `${a.title} ${tier}`;
   const bits = ["new"];
   if (a.alsoAdds?.length) bits.push(`also adds ${a.alsoAdds.join(" and ")}`);
   if (a.replaces?.length) bits.push(`replaces ${a.replaces.join(" and ")}`);
-  return `${a.title} ${a.tier} (${bits.join(", ")})`;
+  return `${a.title} ${tier} (${bits.join(", ")})`;
 }
 
 function tipText(gaps: RatingGap[], abilities: BoostAbility[]): string {
@@ -361,11 +364,12 @@ function allTips(rec: PlayerRecommendation, team: TeamRecommendation, controls: 
   const abilityFor = (bc: BoostCandidate, sim: SimResult, members: Set<string>, withChange: boolean): BoostAbility | null => {
     const after = sim.tierOf(bc.cand.key);
     if (!after || rank(after) < rank(bc.nextTier)) return null;
-    if (bc.stackTier) return { title: bc.cand.title, tier: after, isNew: false };
+    const estimated = bc.cand.nextUpgrade?.estimated ? { estimated: true } : {};
+    if (bc.stackTier) return { title: bc.cand.title, tier: after, isNew: false, ...estimated };
     if (ctx.baselineKeys.has(bc.cand.key)) return null; // already in the solved stack, so the boost is not what adds it
     const { replaces, alsoAdds } = stackChange(ctx, sim, members);
     return {
-      title: bc.cand.title, tier: after, isNew: true,
+      title: bc.cand.title, tier: after, isNew: true, ...estimated,
       ...(withChange && alsoAdds.length ? { alsoAdds } : {}),
       ...(withChange && replaces.length ? { replaces } : {}),
     };

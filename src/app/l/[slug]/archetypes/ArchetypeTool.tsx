@@ -9,15 +9,17 @@ import { RATING_KEY } from "@/lib/store/eligibility";
 import type { CalcStore } from "@/lib/store/site";
 import { StorePlan } from "./StorePlan";
 import {
-  abilityEligibility, archetypeScores, bestOf, fastestPath, numberSlots, slotLayout, STORE_LOCKED, tierRank, upgradeLocked,
-  type CalcAbility, type CalcArch, type CalcEligibility, type CalcShortfall, type CalcTierName, type PathTarget,
+  abilityEligibility, archetypeScores, bestOf, fastestPath, heldStill, numberSlots, pickerTiers, slotLayout, STORE_LOCKED, tierRank, upgradeLocked,
+  type CalcAbility, type CalcArch, type CalcEligibility, type CalcHeld, type CalcShortfall, type CalcTierName, type PathTarget,
 } from "@/lib/league/archetypeCalc";
 
 export type CalcListPlayer = { id: number; n: string; pos: string; t: string; ovr: number };
-export type CalcPlayer = CalcListPlayer & { age: number; dev: number; ratings: number[]; slots: number[]; held: { title: string; tier: string }[] };
+export type CalcPlayer = CalcListPlayer & { age: number; dev: number; ratings: number[]; slots: number[];
+  /** known: the reference data has it, so it has an ability page. */
+  held: (CalcHeld & { known: boolean })[];
+};
 
 const DEV = ["Normal", "Star", "Superstar", "X-Factor"];
-const keyOf = (title: string) => title.toLowerCase().replace(/[^a-z0-9]/g, "");
 const clamp = (n: number) => Math.max(0, Math.min(99, Math.round(n)));
 const signed = (n: number, digits = 0) => (n > 0 ? "+" : n < 0 ? "−" : "±") + Math.abs(n).toFixed(digits);
 
@@ -99,14 +101,17 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
   const slots = numberSlots(layout.slots, ovr);
   const origLayout = slotLayout(p.dev, p.pos, p.slots, p.dev);
 
-  const result = useMemo(() => abilityEligibility(abilities, { pos, ovr, dev, ratings, scores, slots: layout.slots, labels }),
-    [abilities, pos, ovr, dev, ratings, scores, layout.slots, labels]);
-  const before = useMemo(() => abilityEligibility(abilities, { pos: p.pos, ovr: p.ovr, dev: p.dev, ratings: p.ratings, scores: origScores, slots: origLayout.slots, labels }, 0),
-    [abilities, p, origScores, origLayout.slots, labels]);
+  const own = useMemo(() => ({ pos: p.pos, ovr: p.ovr, dev: p.dev, ratings: p.ratings, scores: origScores, slots: origLayout.slots, labels }),
+    [p, origScores, origLayout.slots, labels]);
+  const result = useMemo(() => abilityEligibility(abilities, { pos, ovr, dev, ratings, scores, slots: layout.slots, labels }, 2, { held: p.held, own, sameGroup }),
+    [abilities, pos, ovr, dev, ratings, scores, layout.slots, labels, p.held, own, sameGroup]);
+  const before = useMemo(() => abilityEligibility(abilities, own, 0, { held: p.held, own, sameGroup: true }), [abilities, own, p.held]);
   const beforeTier = new Map(before.eligible.map((e) => [e.ability.key, e.tier]));
   const nowKeys = new Set(result.eligible.map((e) => e.ability.key));
   const lost = before.eligible.filter((e) => !nowKeys.has(e.ability.key));
-  const held = new Map(p.held.map((h) => [keyOf(h.title), h.tier]));
+  const held = new Map(p.held.map((h) => [h.key, h.tier]));
+  const noPage = new Set(p.held.filter((h) => !h.known).map((h) => h.key));
+  const holds = new Map(p.held.map((h) => [h.key, heldStill(h.tier, result.eligible.find((e) => e.ability.key === h.key)?.tier, beforeTier.get(h.key), pos === p.pos)]));
 
   // Ratings that feed this position's archetypes: the best archetype's key ratings (what an
   // in-game archetype upgrade raises) first, then the rest, each by weight in the best archetype.
@@ -223,7 +228,7 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
       </div>
 
       <FastestPath arch={arch} pos={pos} dev={dev} ratings={ratings} offset={sameGroup ? offset : 0} slots={layout.slots}
-        abilities={abilities} labels={labels} ovr={ovr} scores={scores} onApply={setRatings}
+        abilities={abilities} holds={holds} edited={changed} labels={labels} ovr={ovr} scores={scores} onApply={setRatings}
         storeOn={storeOn} setStoreOn={setStoreOn} cap={store?.cap ?? FALLBACK_CAP} season={store?.season ?? 0} storeLocked={store?.locked} />
       {storeOn && store && <StorePlan slug={slug} store={store} p={p} ratings={ratings} pos={pos} dev={dev} labels={labels} />}
 
@@ -254,12 +259,12 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
           {dev < 2 ? <p className="muted">Only Superstar and X-Factor players get ability slots. Switch the dev trait to see what he&apos;d qualify for.</p> : <>
             {result.eligible.length === 0 && <p className="muted">Nothing yet.</p>}
             <ul className="ac-abils">
-              {result.eligible.map((e) => <AbilityRow key={e.ability.key} slug={slug} e={e} before={beforeTier.get(e.ability.key)} held={held.get(e.ability.key)} />)}
+              {result.eligible.map((e) => <AbilityRow key={e.ability.key} slug={slug} pos={pos} e={e} before={beforeTier.get(e.ability.key)} held={held.get(e.ability.key)} noPage={noPage.has(e.ability.key)} />)}
             </ul>
             {lost.length > 0 && <>
               <h4 className="ac-sub">No longer eligible</h4>
               <ul className="ac-abils">
-                {lost.map((e) => <li key={e.ability.key} className="ac-lost"><Link href={`/l/${slug}/abilities/${e.ability.key}`}>{e.ability.title}</Link> <Chip t={e.tier} kind={e.ability.kind} /></li>)}
+                {lost.map((e) => <li key={e.ability.key} className="ac-lost"><AbilityName slug={slug} a={e.ability} noPage={noPage.has(e.ability.key)} /> <Chip t={e.tier} kind={e.ability.kind} />{e.estimated && <Est />}</li>)}
               </ul>
             </>}
             {result.near.length > 0 && <details className="ac-near">
@@ -281,8 +286,12 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
   );
 }
 
-function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, cap, season, storeLocked }: {
+function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds, edited, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, cap, season, storeLocked }: {
   arch: CalcArch; pos: string; dev: number; ratings: number[]; offset: number; slots: number[]; abilities: CalcAbility[];
+  /** The tier he still holds each of his abilities at. */
+  holds: Map<string, CalcTierName | null>;
+  /** The ratings, position or dev trait are no longer his own. */
+  edited: boolean;
   labels: Record<string, string>; ovr: number; scores: Record<string, number>; onApply: (r: number[]) => void;
   /** Store rules on or off (kept by the calculator: the store panel under this one needs it), the highest an OTA takes a rating (the season's), and the season (0: not known). */
   storeOn: boolean; setStoreOn: (on: boolean) => void; cap: number; season: number;
@@ -298,9 +307,9 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels
     .sort((a, b) => a.title.localeCompare(b.title)), [abilities, pos, dev]);
   const [abilKey, setAbilKey] = useState("");
   const ability = options.find((a) => a.key === abilKey) || options[0];
-  const tiers = ability ? ability.tiers.filter((t) => t.pos.includes(pos)).map((t) => t.tier) : [];
+  const tiers = pickerTiers(ability, pos);
   const [tier, setTier] = useState<CalcTierName>("Bronze");
-  const tierPick = tiers.includes(tier) ? tier : tiers[0];
+  const tierPick = (tiers.find((t) => t.listed && t.tier === tier) ?? tiers.find((t) => t.listed))?.tier;
   const [upgrades, setUpgrades] = useState(true);
   const name = archNames.includes(archName) ? archName : archNames[0];
   // An archetype goal only gets that archetype's upgrades (e.g. Throw Power only through Strong Arm).
@@ -317,9 +326,10 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels
   const target: PathTarget | null = kind === "ovr" ? { kind, min: ovrGoal }
     : kind === "arch" ? { kind, name, min: archGoal }
     : ability && tierPick ? { kind, key: ability.key, tier: tierPick } : null;
-  const res = useMemo(() => target && fastestPath(target, { arch, pos, dev, ratings, offset, slots, abilities, labels }, rules),
+  const has = target?.kind === "ability" ? holds.get(target.key) ?? null : null;
+  const res = useMemo(() => target && fastestPath(target, { arch, pos, dev, ratings, offset, slots, abilities, labels, has }, rules),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [JSON.stringify(target), arch, pos, dev, ratings, offset, slots, abilities, labels, rules]);
+    [JSON.stringify(target), arch, pos, dev, ratings, offset, slots, abilities, labels, rules, has]);
   const after = res?.ok ? archetypeScores(arch, pos, res.ratings) : null;
   const afterOvr = after ? clamp(Math.round(bestOf(after)[1]) + offset) : null;
   const num = (v: number, set: (n: number) => void) => (
@@ -351,15 +361,19 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, labels
           </label>
           <label>Tier
             <select value={tierPick} onChange={(e) => setTier(e.target.value as CalcTierName)}>
-              {tiers.map((t) => <option key={t} value={t}>{t === "Single" ? (ability?.kind === "X-Factor" ? "X-Factor" : "Superstar") : t}</option>)}
+              {tiers.map(({ tier: t, listed, estimated }) => <option key={t} value={t} disabled={!listed}>{t === "Single" ? (ability?.kind === "X-Factor" ? "X-Factor" : "Superstar") : t}{!listed ? " (requirements not published)" : estimated ? " (estimated)" : ""}</option>)}
             </select>
           </label>
         </> : <span className="muted small">No abilities for {pos}s.</span>)}
         <label className="ac-path-check" title="Leaves out ratings Madden's archetype upgrades rarely raise"><input type="checkbox" checked={upgrades} onChange={(e) => setUpgrades(e.target.checked)} /> In-game upgrades (no {upLocked.map((k) => SHORT[k] || labels[k] || k).join(", ")})</label>
         <label className="ac-path-check"><input type="checkbox" checked={store} onChange={(e) => setStore(e.target.checked)} /> Store rules: {season >= 1 ? `S${season} cap ${cap}` : `max ${cap}`}, {codes.length === 0 ? "any rating" : codes.length > 10 ? `${codes.length} ratings left out` : `no ${codes.join(", ")}`}</label>
       </div>
+      {res?.estimated && <p className="muted small">{tierPick} requirements are estimated from league data.</p>}
       {res && (!res.ok ? <p className="ac-path-msg">Can&apos;t get there: {res.reason}.</p>
-        : res.points === 0 ? <p className="ac-path-msg">Already there.</p>
+        : res.already ? <p className="ac-path-msg">He already has it at {has === "Single" ? "X-Factor" : has}.</p>
+        : res.points === 0 ? <p className="ac-path-msg">{!res.estimated || !has ? "Already there."
+          // only his own ratings say anything about the real numbers
+          : edited ? "He meets the estimated numbers." : `He meets the estimated numbers but has it at ${has}, so the real ones are likely higher.`}</p>
         : <div className="ac-path-out">
           <div className="ac-path-sum">
             <strong>+{res.points} rating point{res.points === 1 ? "" : "s"}</strong>
@@ -389,15 +403,22 @@ function Chip({ t, kind }: { t: CalcTierName; kind: string }) {
   return <span className={`tier tier-${label.toLowerCase()}`}>{label}</span>;
 }
 
-function AbilityRow({ slug, e, before, held }: { slug: string; e: CalcEligibility; before?: CalcTierName; held?: string }) {
+const Est = () => <span className="tag est">estimated</span>;
+
+function AbilityName({ slug, a, noPage }: { slug: string; a: CalcAbility; noPage: boolean }) {
+  return noPage ? <strong>{a.title}</strong> : <Link href={`/l/${slug}/abilities/${a.key}`}>{a.title}</Link>;
+}
+
+function AbilityRow({ slug, pos, e, before, held, noPage }: { slug: string; pos: string; e: CalcEligibility; before?: CalcTierName; held?: string; noPage: boolean }) {
   const up = tierRank(e.tier) > tierRank(before);
   return (
     <li>
-      <Link href={`/l/${slug}/abilities/${e.ability.key}`}>{e.ability.title}</Link> <Chip t={e.tier} kind={e.ability.kind} />
+      <AbilityName slug={slug} a={e.ability} noPage={noPage} /> <Chip t={e.tier} kind={e.ability.kind} />{e.estimated && <Est />}
       {up && <span className="tag ac-new">{before ? `up from ${before}` : "new"}</span>}
       {held && <span className="tag">has it ({held})</span>}
       {e.borderline && <span className="tag" title="Depends on an estimated archetype rating within a point of the cutoff">close call</span>}
-      {e.next && <div className="small muted">{e.next.tier} needs {e.next.missing.map(fmtMiss).join(", ")}</div>}
+      {e.next && <div className="small muted">{e.next.tier}{e.next.estimated ? " (estimated)" : ""} needs {e.next.missing.map(fmtMiss).join(", ")}</div>}
+      {e.unpublished && <div className="small muted">{e.unpublished.above ? `Requirements above ${e.unpublished.above} aren't published.` : `Requirements aren't published for ${pos}s.`}</div>}
     </li>
   );
 }

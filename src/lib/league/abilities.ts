@@ -20,7 +20,8 @@ import type { Player } from "./types";
 
 export type TierName = "Bronze" | "Silver" | "Gold" | "Single";
 type Req = [type: "arch" | "rating" | "ovr", key: string, min: number];
-type Tier = { tier: TierName; pos: string[]; slots: number[] | null; reqs: Req[] };
+/** estimated: our own numbers from league data, not Madden School's (scripts/abilities/input/estimates.json). */
+type Tier = { tier: TierName; pos: string[]; slots: number[] | null; reqs: Req[]; estimated?: boolean };
 export type Ability = {
   key: string; title: string; kind: string; ms: string | null; ct?: string; side: "offense" | "defense";
   triggers?: string[]; effects?: string[]; stops?: string[]; tiers: Tier[]; overlaps: string[]; matchups: string[];
@@ -64,7 +65,8 @@ export type Eligibility = {
   ability: Ability;
   tier: TierName;               // best tier he qualifies for
   borderline: boolean;          // an estimated archetype rating is within a point of a cutoff
-  next: { tier: TierName; missing: Shortfall[] } | null;
+  estimated?: boolean;          // that tier's requirements are estimated from league data
+  next: { tier: TierName; missing: Shortfall[]; estimated?: boolean } | null;
   has: string | null;           // tier he has it at now, if he has it
 };
 
@@ -91,8 +93,8 @@ function checkTier(t: Tier, p: Player, scores: Record<string, number> | null, sl
  *  (0 = X-Factor slot, 1..5 = numbered Superstar slots) accept it and at what best tier. */
 export type SlotEligibility = {
   ability: Ability;
-  slotTiers: Record<number, { tier: TierName; borderline: boolean }>;
-  next: { tier: TierName; missing: Shortfall[] } | null;
+  slotTiers: Record<number, { tier: TierName; borderline: boolean; estimated?: boolean }>;
+  next: { tier: TierName; missing: Shortfall[]; estimated?: boolean } | null;
 };
 
 export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
@@ -117,7 +119,7 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
     if (!tiers.length) continue;
     const xfactor = a.kind === "X-Factor";
     if (xfactor && (p.dev !== 3 || !xf || xf.locked)) continue;
-    const slotTiers: Record<number, { tier: TierName; borderline: boolean }> = {};
+    const slotTiers: SlotEligibility["slotTiers"] = {};
     let bestNext: SlotEligibility["next"] = null;
 
     if (xfactor) {
@@ -133,6 +135,7 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
       for (const sn of openNums) {
         let bestTier: TierName | null = null;
         let bestBorderline = false;
+        let bestEstimated = false;
         let nextForSlot: SlotEligibility["next"] = null;
         for (const tierName of TIER_ORDER) {
           const matching = tiers.filter((t) => t.tier === tierName);
@@ -147,18 +150,27 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
               bestMissing = r.missing;
             }
           }
+          const estimated = matching.every((t) => t.estimated);
           if (passed) {
             bestTier = tierName;
+            bestEstimated = estimated;
             bestBorderline = bestBorderline || passed.borderline;
           } else {
-            if (bestTier && bestMissing) nextForSlot = { tier: tierName, missing: bestMissing };
+            if (bestTier && bestMissing) nextForSlot = { tier: tierName, missing: bestMissing, ...(estimated ? { estimated } : {}) };
             break;
           }
+        }
+        // What he holds is EA's to say: an estimate never shows it any higher, or calls the tier he has estimated.
+        if (held && bestTier && bestEstimated && tierRank(bestTier) >= tierRank(held)) {
+          bestTier = held;
+          bestBorderline = false;
+          bestEstimated = false;
         }
         // Respect currently equipped tier if the slot itself is valid for this ability
         const slotAllowed = tiers.some((t) => (t.slots || []).includes(sn));
         if (held && slotAllowed && (!bestTier || tierRank(held) > tierRank(bestTier))) {
           bestTier = held;
+          bestEstimated = false;
           bestBorderline = false;
           nextForSlot = null;
         }
@@ -166,24 +178,42 @@ export function eligibleAbilitySlots(p: Player): SlotEligibility[] {
         // (seen in real leagues: Edge Threat, Linchpin and others equipped in slots 1 and 2).
         if (held && homeSlots.has(`${sn}:${a.key}`) && (!bestTier || tierRank(held) > tierRank(bestTier))) {
           bestTier = held;
+          bestEstimated = false;
           bestBorderline = false;
           nextForSlot = null;
         }
         if (bestTier) {
-          slotTiers[sn] = { tier: bestTier, borderline: bestBorderline };
+          slotTiers[sn] = { tier: bestTier, borderline: bestBorderline, ...(bestEstimated ? { estimated: true } : {}) };
           if (!bestNext && nextForSlot) bestNext = nextForSlot;
         }
       }
     }
 
     if (!Object.keys(slotTiers).length) continue;
-    out.push({ ability: a, slotTiers, next: bestNext });
+    const has = xfactor ? undefined : heldTier.get(a.key);
+    out.push({ ability: a, slotTiers, next: has ? nextAboveHeld(p, a, has) : bestNext });
   }
   return out;
 }
 
-/** Every ability the player meets the requirements for (and the ones he already has). */
-export function eligibleAbilities(p: Player): Eligibility[] {
+/** For an ability he holds: the first tier above his whose requirements he doesn't meet, as the archetype calculator
+ *  shows it. He has it in a slot, so slots don't come into it. */
+export function nextAboveHeld(p: Player, ability: Ability, held: string): Eligibility["next"] {
+  if (!p.ratings) return null;
+  const scores = archetypeScores(p);
+  for (const tierName of TIER_ORDER.slice(Math.max(0, TIER_ORDER.indexOf(held as TierName)) + 1)) {
+    const matching = ability.tiers.filter((t) => t.tier === tierName && t.pos.includes(p.pos));
+    const checks = matching.map((t) => checkTier(t, p, scores, () => true));
+    if (!checks.length || checks.some((r) => r.ok)) continue;
+    const { missing } = checks.sort((a, b) => a.missing.length - b.missing.length)[0];
+    return { tier: tierName, missing, ...(matching.every((t) => t.estimated) ? { estimated: true } : {}) };
+  }
+  return null;
+}
+
+/** Every ability the player meets the requirements for (and the ones he already has).
+ *  publishedOnly: leave the estimated tiers out, for anything that says what a held ability is. */
+export function eligibleAbilities(p: Player, publishedOnly = false): Eligibility[] {
   if (!p.ratings || !p.slots) return [];
   const scores = archetypeScores(p);
   const { xf, numbered } = slotInfo(p);
@@ -191,20 +221,20 @@ export function eligibleAbilities(p: Player): Eligibility[] {
   const held = new Map((p.slots || []).filter((s) => s.title).map((s) => [abilityKey(s.title), s.tier]));
   const out: Eligibility[] = [];
   for (const a of Object.values(ABILITIES)) {
-    const tiers = a.tiers.filter((t) => t.pos.includes(p.pos));
+    const tiers = a.tiers.filter((t) => t.pos.includes(p.pos) && !(publishedOnly && t.estimated));
     if (!tiers.length) continue;
     const xfactor = a.kind === "X-Factor";
     if (xfactor && (p.dev !== 3 || !xf)) continue;
     const slotOk = (s: number[] | null) => (xfactor ? Boolean(xf) : (s || []).some((n) => open.has(n)));
     const ladder = xfactor ? tiers : TIER_ORDER.map((n) => tiers.find((t) => t.tier === n)).filter(Boolean) as Tier[];
-    let best: TierName | null = null, borderline = false, next: Eligibility["next"] = null;
+    let best: TierName | null = null, borderline = false, estimated = false, next: Eligibility["next"] = null;
     for (const t of ladder) {
       const r = checkTier(t, p, scores, slotOk);
-      if (r.ok) { best = t.tier; borderline = borderline || r.borderline; }
-      else { if (best) next = { tier: t.tier, missing: r.missing }; break; }
+      if (r.ok) { best = t.tier; estimated = Boolean(t.estimated); borderline = borderline || r.borderline; }
+      else { if (best) next = { tier: t.tier, missing: r.missing, estimated: t.estimated }; break; }
     }
     if (!best) continue;
-    out.push({ ability: a, tier: best, borderline, next, has: held.get(a.key) ?? null });
+    out.push({ ability: a, tier: best, borderline, estimated, next, has: held.get(a.key) ?? null });
   }
   const rank = (t: TierName) => (t === "Single" ? 4 : TIER_ORDER.indexOf(t) + 1);
   return out.sort((x, y) => rank(y.tier) - rank(x.tier) || x.ability.title.localeCompare(y.ability.title));

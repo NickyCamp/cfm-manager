@@ -509,11 +509,12 @@ export function buildTeamAbilityPlanInput(
       const sm = cohortStats?.get(a.key);
       const ct = rawCounter.get(a.key);
       const nextHint = se.next
-        ? `${se.next.tier} needs ${se.next.missing.map((m) => `${m.label}${m.min ? ` ${m.min}` : ""}${m.have != null ? ` (has ${m.have})` : ""}`).join(", ")}`
+        ? `${se.next.tier}${se.next.estimated ? " (estimated)" : ""} needs ${se.next.missing.map((m) => `${m.label}${m.min ? ` ${m.min}` : ""}${m.have != null ? ` (has ${m.have})` : ""}`).join(", ")}`
         : null;
       const nextUpgrade = se.next
         ? {
             tier: se.next.tier,
+            estimated: se.next.estimated,
             missing: se.next.missing
               .filter((m) => m.key && m.key !== "slot" && m.min > 0)
               .map((m) => ({

@@ -1718,7 +1718,7 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .tag.ac-rtag { font-size: 0.68rem; font-weight: 600; padding: 0 6px; vertical-align: 1px; }
 .tag.ac-rare { opacity: .7; }
 .tag.ac-new { color: var(--ok); border-color: currentColor; background: transparent; }
-.ac-lost a { color: var(--danger); text-decoration: line-through; }
+.ac-lost a, .ac-lost strong { color: var(--danger); text-decoration: line-through; }
 .ac-near { margin: 12px 0; }
 .ac-path-form { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin: 8px 0 12px; }
 .ac-path-form label { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; }

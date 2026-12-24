@@ -27,12 +27,22 @@ export default async function AbilityPage({ params, searchParams }: Props) {
   const { teams, players } = indexes(d);
   const elig = leagueEligibility(d);
 
-  // Requirements, grouped by the positions that share them.
-  const byPos = new Map<string, typeof a.tiers>();
-  for (const t of a.tiers) {
-    const label = [...new Set(t.pos.map((p) => POS_NAME[p] || p))].join(", ");
-    byPos.set(label, [...(byPos.get(label) || []), t]);
+  // Requirements, grouped by the positions that share them: each position's whole ladder, so a tier that's only
+  // for one of a pair (estimated for LEDG, say) isn't shown as the other's too.
+  const byTiers = new Map<string, { pos: string[]; tiers: typeof a.tiers }>();
+  for (const pos of new Set(a.tiers.flatMap((t) => t.pos))) {
+    const tiers = a.tiers.filter((t) => t.pos.includes(pos));
+    const id = tiers.map((t) => a.tiers.indexOf(t)).join();
+    const group = byTiers.get(id) ?? { pos: [], tiers };
+    group.pos.push(pos);
+    byTiers.set(id, group);
   }
+  const byPos = [...byTiers.values()].map(({ pos, tiers }) => {
+    // a pair's shared name (Edge, OT) only when both are in the group
+    const name = (p: string) => (POS_NAME[p] && Object.keys(POS_NAME).every((x) => POS_NAME[x] !== POS_NAME[p] || pos.includes(x)) ? POS_NAME[p] : p);
+    return [[...new Set(pos.map(name))].join(", "), tiers] as const;
+  });
+  const estimated = a.tiers.some((t) => t.estimated);
   const reqText = (t: (typeof a.tiers)[number]) => [
     ...t.reqs.map(([type, k, min]) => type === "arch" ? `${k} rating ${min}+ (estimated)` : type === "ovr" ? `Overall ${min}+` : `${RATING_LABEL[k] || k} ${min}+`),
     t.slots ? `ability slot ${t.slots.length > 2 ? `${t.slots[0]}–${t.slots[t.slots.length - 1]}` : t.slots.join(" or ")}` : a.kind === "X-Factor" ? "X-Factor slot (X-Factor dev)" : "",
@@ -64,16 +74,17 @@ export default async function AbilityPage({ params, searchParams }: Props) {
         <section className="panel">
           <h3>What each tier needs</h3>
           {a.tiers.length === 0 ? <p className="muted">No franchise requirements on file for this ability.</p> : (
-            [...byPos.entries()].map(([label, tiers]) => (
+            byPos.map(([label, tiers]) => (
               <div className="tbl-wrap" key={label}>
                 <table className="tbl">
                   <caption>{label}</caption>
-                  <tbody>{tiers.map((t, i) => <tr key={i}><th scope="row" style={{ width: 90 }}><TierPill tier={t.tier} /></th><td>{reqText(t).join(" · ")}</td></tr>)}</tbody>
+                  <tbody>{tiers.map((t, i) => <tr key={i}><th scope="row" style={{ width: 90 }}><TierPill tier={t.tier} /></th><td>{reqText(t).join(" · ")}{t.estimated && <span className="tag est">estimated from league data</span>}</td></tr>)}</tbody>
                 </table>
               </div>
             ))
           )}
           {a.tiers.length > 0 && <p className="hint">Each tier includes the one before it. Archetype ratings aren&apos;t in EA&apos;s data, so the site estimates them from a player&apos;s ratings.</p>}
+          {estimated && <p className="hint">Tiers marked estimated from league data aren&apos;t published requirements. They&apos;re our best guess until they&apos;re tested in game.</p>}
         </section>
 
         <section className="panel tbl-wrap">
@@ -100,8 +111,8 @@ export default async function AbilityPage({ params, searchParams }: Props) {
                     <td><Link href={`/l/${slug}/players/${p.id}`}>{p.first} {p.last}</Link> <span className="muted small">{p.pos}</span></td>
                     <td>{teamCell(p.team)}</td>
                     <td className="num">{p.ovr}</td>
-                    <td><TierPill tier={e.tier} />{e.borderline && <span className="tag">close call</span>}</td>
-                    <td className="hide-sm small muted">{e.next ? `${e.next.tier}: ${e.next.missing.map((m) => `${m.label}${m.min ? ` ${m.min}` : ""}${m.have != null ? ` (has ${m.have})` : ""}`).join(", ")}` : "—"}</td>
+                    <td><TierPill tier={e.tier} />{e.estimated && <span className="tag est">estimated from league data</span>}{e.borderline && <span className="tag">close call</span>}</td>
+                    <td className="hide-sm small muted">{e.next ? `${e.next.tier}${e.next.estimated ? " (estimated)" : ""}: ${e.next.missing.map((m) => `${m.label}${m.min ? ` ${m.min}` : ""}${m.have != null ? ` (has ${m.have})` : ""}`).join(", ")}` : "—"}</td>
                   </tr>
                 ))}
             </tbody>

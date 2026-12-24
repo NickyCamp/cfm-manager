@@ -58,6 +58,8 @@ export type LineupChip = {
   tier: string;
   state: ChipState;
   limited: boolean;
+  /** The tier's requirements are estimated. */
+  estimated?: boolean;
 };
 
 export type LineupRow = {
@@ -120,7 +122,7 @@ export type LineupRecModel = {
 function chipOf(s: SlotRecommendation): LineupChip | null {
   const r = s.recommended;
   if (!r) return null;
-  return { slotN: s.slotN, title: r.title, tier: s.slotN === 0 ? "X-Factor" : r.tier, state: slotChange(s), limited: Boolean(r.limitRuleId) };
+  return { slotN: s.slotN, title: r.title, tier: s.slotN === 0 ? "X-Factor" : r.tier, state: slotChange(s), limited: Boolean(r.limitRuleId), ...(r.estimated ? { estimated: true } : {}) };
 }
 
 function rowOf(r: PlayerRecommendation): LineupRow {

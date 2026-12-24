@@ -1,0 +1,15 @@
+[
+  {"ability": "Mid Out Elite", "pos": "WR", "silver": {"cITRating": 87, "routeRunMedRating": 87}, "gold": {"cITRating": 91, "routeRunMedRating": 90}},
+  {"ability": "Mid Out Elite", "pos": "TE", "silver": {"accelRating": 84, "cITRating": 89}, "gold": {"accelRating": 88, "cITRating": 92}},
+  {"ability": "Deep In Elite", "pos": "WR", "silver": {"agilityRating": 91, "carryRating": 84}, "gold": {"agilityRating": 92, "carryRating": 89}},
+  {"ability": "Short Elite", "pos": "WR", "silver": {"changeOfDirectionRating": 90, "routeRunShortRating": 88}, "gold": {"changeOfDirectionRating": 94, "routeRunShortRating": 92}},
+  {"ability": "Human Joystick", "pos": "HB", "silver": {"agilityRating": 91, "speedRating": 90}, "gold": {"agilityRating": 93, "speedRating": 95}},
+  {"ability": "Deep Elite", "pos": "WR", "silver": {"routeRunDeepRating": 90, "specCatchRating": 91}, "gold": {"routeRunDeepRating": 92, "specCatchRating": 94}},
+  {"ability": "Grab-N-Go", "pos": "WR", "silver": {"agilityRating": 90, "cITRating": 91}, "gold": {"agilityRating": 92, "cITRating": 94}},
+  {"ability": "B.O.G.O.", "pos": "LEDG", "silver": {"finesseMovesRating": 84, "staminaRating": 86}, "gold": {"finesseMovesRating": 89, "staminaRating": 90}},
+  {"ability": "Secure Protector", "pos": "LT", "silver": {"awareRating": 86, "passBlockRating": 86, "runBlockRating": 87}, "gold": {"awareRating": 92, "passBlockRating": 90, "runBlockRating": 90}},
+  {"ability": "Steamroller", "pos": "HB", "silver": {"carryRating": 88, "strengthRating": 80, "truckRating": 87}, "gold": {"carryRating": 91, "strengthRating": 85, "truckRating": 90}},
+  {"ability": "Matchup Nightmare", "pos": "WR", "silver": {"catchRating": 91, "routeRunShortRating": 85}, "gold": {"catchRating": 91, "routeRunShortRating": 89}},
+  {"ability": "Matchup Nightmare", "pos": "TE", "silver": {"catchRating": 93, "staminaRating": 85}, "gold": {"catchRating": 93, "staminaRating": 92}},
+  {"ability": "Mid Elite", "pos": "WR", "silver": {"cITRating": 87, "routeRunMedRating": 87}, "gold": {"cITRating": 91, "routeRunMedRating": 90}}
+]

@@ -5,6 +5,10 @@
 import { abilityKey, eligibleAbilities, findAbility } from "./abilities";
 import type { LeagueData, Player } from "./types";
 
+const rank = (tier: string) => (tier === "Gold" ? 3 : tier === "Silver" ? 2 : tier === "Bronze" ? 1 : 0);
+/** The highest tier with published (not estimated) requirements for an ability at a position (0: none). */
+const topPublished = (title: string, pos: string) => Math.max(0, ...(findAbility(title)?.tiers.filter((t) => !t.estimated && t.pos.includes(pos)).map((t) => rank(t.tier)) ?? []));
+
 /** EA's rank on an X-Factor ability isn't reliable (Escape Artist came through as
  *  Bronze), so an ability counts as X-Factor when it is an X-Factor ability by
  *  definition (the reference data's kind).
@@ -14,10 +18,17 @@ import type { LeagueData, Player } from "./types";
  *  with an overall of 0). It only counts for a title the reference data doesn't know, and only for
  *  an X-Factor dev player, the only kind with an X-Factor slot.
  *
- *  Bronze/Silver/Gold: EA doesn't export a usable tier (Nick, 2026-12-10: every non-X-Factor ability showed
- *  as bronze, Jalen Milroe's included), and Madden sets an ability's tier from the player's ratings anyway.
+ *  Bronze/Silver/Gold: EA's tier wasn't usable (Nick, 2026-12-10: every non-X-Factor ability showed as
+ *  bronze, Jalen Milroe's included), and Madden sets an ability's tier from the player's ratings anyway.
  *  So a held ability's tier is the best tier he meets the requirements for, the same check the Abilities
- *  pages use (eligibleAbilities). Where that can't say (no ratings, no slot data), EA's value or Bronze stays. */
+ *  pages use (eligibleAbilities). Where that can't say (no ratings, no slot data), EA's value or Bronze stays.
+ *
+ *  The requirements don't cover everything (2026-12-24): some abilities list only Bronze at a position, some
+ *  don't list a position that holds them. EA sends real Silver and Gold for those, so a tier above the highest
+ *  one the data has at his position is EA's to say, and stays (Nick).
+ *
+ *  Some of those missing tiers now have estimated requirements. They're for planning only: nothing here reads
+ *  them, so an estimate never changes what a held ability shows, up or down. */
 export function correctAbilityTiers(players: Player[]) {
   for (const p of players) {
     const isXF = (title: string, inXFSlot: boolean) => {
@@ -35,9 +46,14 @@ export function correctAbilityTiers(players: Player[]) {
       else if (s.tier === "X-Factor") s.tier = "Bronze";
     }
     if (p.ratings && p.slots?.length && p.abilities.some((a) => a.tier !== "X-Factor")) {
-      const best = new Map(eligibleAbilities(p).filter((e) => e.tier !== "Single").map((e) => [e.ability.key, e.tier as string]));
-      for (const a of p.abilities) { const t = a.tier !== "X-Factor" && best.get(abilityKey(a.title)); if (t) a.tier = t; }
-      for (const s of p.slots) { const t = s.title && s.tier !== "X-Factor" && best.get(abilityKey(s.title)); if (t) s.tier = t; }
+      const best = new Map(eligibleAbilities(p, true).filter((e) => e.tier !== "Single").map((e) => [e.ability.key, e.tier as string]));
+      /** The tier to show for a held ability that isn't X-Factor. */
+      const shown = (title: string, ea: string) => {
+        const t = best.get(abilityKey(title));
+        return t && rank(ea) <= topPublished(title, p.pos) ? t : ea;
+      };
+      for (const a of p.abilities) if (a.tier !== "X-Factor") a.tier = shown(a.title, a.tier);
+      for (const s of p.slots) if (s.title && s.tier !== "X-Factor") s.tier = shown(s.title, s.tier);
     }
   }
 }

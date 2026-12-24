@@ -30,6 +30,8 @@ export type AbilityUpgradeItem = {
   abilityTitle: string;
   currentTier: TierName;
   targetTier: TierName;
+  /** The target tier's requirements are estimated. */
+  estimated?: boolean;
   isLimited: boolean;
   route: UpgradeRoute;
   gaps: ClassifiedGap[];
@@ -70,7 +72,7 @@ export type StoreTarget = {
   minDelta: number;
   maxDelta: number;
   rareBuckets: string[];
-  unlocks: { abilityTitle: string; targetTier: TierName; delta: number; min: number; isLimited: boolean }[];
+  unlocks: { abilityTitle: string; targetTier: TierName; estimated?: boolean; delta: number; min: number; isLimited: boolean }[];
 };
 
 export type PlayerUpgradePlan = {
@@ -335,6 +337,7 @@ function buildPlayerUpgradePlan(rec: PlayerRecommendation, quickWinsOnly: boolea
       abilityTitle: r.title,
       currentTier: r.tier,
       targetTier: r.nextUpgrade.tier,
+      estimated: r.nextUpgrade.estimated,
       isLimited,
       route,
       gaps,
@@ -372,7 +375,7 @@ function buildPlayerUpgradePlan(rec: PlayerRecommendation, quickWinsOnly: boolea
   for (const ab of focus) {
     for (const g of ab.storeGaps) {
       const existing = storeMap.get(g.key);
-      const unlock = { abilityTitle: ab.abilityTitle, targetTier: ab.targetTier, delta: g.delta, min: g.min, isLimited: ab.isLimited };
+      const unlock = { abilityTitle: ab.abilityTitle, targetTier: ab.targetTier, estimated: ab.estimated, delta: g.delta, min: g.min, isLimited: ab.isLimited };
       if (!existing) {
         storeMap.set(g.key, {
           key: g.key,
