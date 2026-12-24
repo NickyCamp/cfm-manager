@@ -17,6 +17,8 @@ export type QueueRow = {
   discordUserId: string;
   itemKey: string;
   rawName: string;
+  /** A redeemed item's use: the grant it came off (redemption_uses.grant_key). Absent on store rows. */
+  grantKey?: string;
   carried: boolean;
   usedAt: string;
   details: UseDetails;

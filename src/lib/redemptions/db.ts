@@ -253,7 +253,7 @@ export function grantQueueDb(leagueId: string, client: Client = supabaseAdmin): 
 // ---------- what the Discord posts read and save (discord/redemptionTracker.ts) ----------
 
 /** The columns the queue reads (store/queueDb.ts), plus which event the use is of and its line in the log. */
-const POST_USE_COLS = "message_id, discord_user_id, item_key, raw_name, carried, used_at, details, status, needs_review, review_note, applied_by, applied_at, queue_message_id, completed_message_id, verify_state, verify_checks, verify_sync_at, verified_at, verify_note, before_snapshot, event_id, log_message_id";
+const POST_USE_COLS = "message_id, discord_user_id, grant_key, item_key, raw_name, carried, used_at, details, status, needs_review, review_note, applied_by, applied_at, queue_message_id, completed_message_id, verify_state, verify_checks, verify_sync_at, verified_at, verify_note, before_snapshot, event_id, log_message_id";
 const USE_ID_COLUMN = { queue: "queue_message_id", completed: "completed_message_id", log: "log_message_id" } as const;
 
 // ---------- what the cron reads (cron.ts): every league at once, one query when there is nothing to do ----------

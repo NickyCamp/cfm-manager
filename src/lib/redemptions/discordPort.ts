@@ -34,8 +34,8 @@ export function redeemPort(d: PortDeps = realDeps): RedeemPort {
       return { events, picks, uses };
     },
     team: (slug, who, withRatings) => d.team(slug, who.leagueId, who.userId, withRatings),
-    // never fails: the built-in redemption inventory when the league's can't be read
-    catalog: async (who) => (await d.catalog?.(who.leagueId)) ?? DEFAULT_REDEMPTION_CATALOG,
+    // never fails: null when the league's can't be read
+    catalog: async (who) => (d.catalog ? d.catalog(who.leagueId) : DEFAULT_REDEMPTION_CATALOG),
     async useContext(slug, who) {
       const [starts, league] = await Promise.all([d.seasonStarts(who.leagueId), d.leagueData(slug)]);
       const db = d.useDb(who.leagueId);

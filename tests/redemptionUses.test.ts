@@ -8,6 +8,8 @@ import { checkGrantUse, devStepKey, grantPlayers, grantUseKeys } from "../src/li
 import { holdings } from "../src/lib/redemptions/holdings";
 import { grantViewOf } from "../src/lib/redemptions/queue";
 import { parseGrantUse, siteGrantQueue, type GrantQueueSiteDeps } from "../src/lib/redemptions/site";
+import { redeemedUses } from "../src/lib/redemptions/limitUses";
+import { loadMemberUses, loadQueueLists } from "../src/lib/store/queueDb";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "../src/lib/redemptions/specials";
 import { DEFAULT_REDEMPTION_CATALOG } from "../src/lib/redemptions/inventory";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
@@ -45,6 +47,9 @@ function fakeClient(tables: Record<string, Row[]>, down: Set<string> = new Set()
     const tests: ((r: Row) => boolean)[] = [];
     let change: Row | null = null, added: Row | null = null, window: [number, number] | null = null;
     const sorts: { col: string; asc: boolean }[] = [];
+    let cols: string[] | null = null;
+    /** Only the columns asked for, so one a read forgets is missed here too (nested selects are handed back whole). */
+    const picked = (r: Row): Row => (cols ? Object.fromEntries(cols.filter((c) => c in r).map((c) => [c, r[c]])) : r);
     const run = () => {
       if (down.has(table) && !added && !change) return { data: null, count: null, error: { code: "57014", message: "canceling statement due to statement timeout" } };
       if (added) {
@@ -56,10 +61,10 @@ function fakeClient(tables: Record<string, Row[]>, down: Set<string> = new Set()
       if (change) hit.forEach((r) => Object.assign(r, change));
       for (const s of [...sorts].reverse()) hit = [...hit].sort((a, b) => String(a[s.col] ?? "").localeCompare(String(b[s.col] ?? "")) * (s.asc ? 1 : -1));
       if (window) hit = hit.slice(window[0], window[1] + 1);
-      return { data: structuredClone(hit), count: hit.length, error: null };
+      return { data: structuredClone(hit.map(picked)), count: hit.length, error: null };
     };
     const q = {
-      select: () => q,
+      select: (list?: string) => { if (list && !list.includes("(")) cols = list.split(",").map((c) => c.trim()); return q; },
       insert: (row: Row) => { added = row; return q; },
       update: (patch: Row) => { change = patch; return q; },
       delete: () => q,
@@ -541,6 +546,56 @@ test("a limit on OL-OTA-XL counts the uses made as one, from either grant", asyn
   assert.ok((await w.use(OTA_XL, { roster: rated(), players: [points(1, { AWR: 5 })], catalog: limited })).ok, "a plain one is under no limit");
 });
 
+const limitOn = (keys: string[], limit: number) => ({ ...DEFAULT_REDEMPTION_CATALOG, limits: [{ id: "l-xl", keys, limit, label: "OTA-XL", scope: "season" as const, counts: "uses" as const }] });
+const plainXl = () => ({ roster: rated(), players: [points(1, { AWR: 1 })] });
+
+test("a limit on OTA-XL is the whole pool's: it counts uses made as OL-OTA-XL and stops the next one of either kind", async () => {
+  for (const keys of [["ota_xl"], ["ota", "ota_xl"]]) {
+    const catalog = limitOn(keys, 1), w = world();
+    assert.ok((await w.use(OTA_XL, { ...asOl(points(2, { PBK: 5 })), catalog })).ok);
+    for (const next of [plainXl(), asOl(points(5, { RBK: 5 }))]) {
+      const r = await w.use(OTA_XL, { ...next, catalog });
+      assert.ok(!r.ok && r.code === "limit", `${keys}: ${r.ok ? "used" : r.error}`);
+      assert.match(r.error, /1 of 1 OTA-XL/i);
+    }
+    assert.equal(w.uses().length, 1);
+  }
+  // a group naming both counts an OL-OTA-XL use once
+  const two = limitOn(["ota_xl", "ol_ota_xl"], 2), w = world();
+  assert.ok((await w.use(OTA_XL, { ...asOl(points(2, { PBK: 5 })), catalog: two })).ok);
+  assert.ok((await w.use(OTA_XL, { ...plainXl(), catalog: two })).ok);
+  bad(await w.use(OTA_XL, { ...plainXl(), catalog: two }), /2 of 2 OTA-XL/i);
+  const rows = [{ discord_user_id: ME, grant_key: "ota_xl", item_key: "ol_ota_xl", raw_name: "OTA-XL", qty: 1, used_at: NOW.toISOString(), details: null }];
+  assert.deepEqual(redeemedUses(rows).map((u) => [u.itemKey, u.aka]), [["ol_ota_xl", "ota_xl"]]);
+});
+
+test("an inventory that couldn't be read offers no choice: a use as OL-OTA-XL waits, a plain one goes on", async () => {
+  const w = world();
+  const r = await w.use(OTA_XL, { ...asOl(points(2, { PBK: 12 })), catalogUnread: true });
+  assert.ok(!r.ok && r.code === "unavailable");
+  assert.equal(r.error, "Couldn't read this league's redemption items; try again in a minute.");
+  assert.equal(w.uses().length, 0);
+  assert.ok((await w.use(OTA_XL, { roster: rated(), players: [points(2, { PBK: 7 })], catalogUnread: true })).ok);
+  assert.ok((await w.use(OTA_XL, { roster: rated(), players: [points(2, { PBK: 7 })], as: "ota_xl", catalogUnread: true })).ok);
+  assert.ok((await w.use(STEROID, { ...on(1), choice: "thp", catalogUnread: true })).ok);
+});
+
+test("the queue's label goes by the grant the use came off, whatever the items are called now, on every read", async () => {
+  const w = world();
+  const requestId = uuid(830);
+  assert.ok((await w.use(OTA_XL, { ...asOl(points(2, { PBK: 12 })), requestId })).ok);
+  const renamed = { ...DEFAULT_REDEMPTION_CATALOG, items: DEFAULT_REDEMPTION_CATALOG.items.map((i) => (i.key === "ota_xl" ? { ...i, label: "Holiday Boost" } : i)) };
+  const rows = [
+    (await grantQueueDb(LEAGUE, w.client).get(`grant:${requestId}`))!,
+    (await loadQueueLists(LEAGUE, w.client, "redemption_uses")).pending[0],
+    (await loadMemberUses(LEAGUE, ME, 5, w.client, "redemption_uses"))[0],
+  ];
+  for (const row of rows) {
+    assert.equal(row.grantKey, "ota_xl");
+    assert.equal(grantViewOf(row, { catalog: renamed }).item, "OL-OTA-XL (from OTA-XL)");
+  }
+});
+
 test("the picker offers whoever either choice takes, then only the chosen one's", () => {
   const all = ROSTER.map((p) => p.id), line = [2, 5, 8];
   const ids = (l: PlayerInfo[]) => l.map((p) => p.id);
@@ -563,11 +618,12 @@ test("a waiting or applied OL-OTA-XL redemption use counts on the player and is 
   const pending = await w.store.pending(ME);
   assert.deepEqual(pending.map((u) => [u.itemKey, u.grant]), [["ol_ota_xl", true]]);
   assert.equal(applyPending(rated().get(2)!, pending).ratings.PBK, 82);
-  // the next one stacks on it, up to 99
-  bad(await w.use(OTA_XL, asOl(points(2, { PBK: 12 }), points(5, { RBK: 1 }))), /OL-OTA-XL gives 12 points|highest rating|were added/);
+  // the next one stacks on it
   const next = await w.use(OTA_XL, asOl(points(2, { PBK: 12 })));
   assert.ok(next.ok);
   assert.deepEqual(next.details.from, { "2": { PBK: 82 } });
+  // and the two waiting count toward 99: 94 + 6 is one over, well inside the 12 points
+  bad(await w.use(OTA_XL, asOl(points(2, { PBK: 6 }))), /^PBK \(Player 2 \(LT\)\): 94 \+ 6 = 100 is over the highest rating there is \(99\)\.$/);
   const row = (await grantQueueDb(LEAGUE, w.client).get(`grant:${requestId}`))!;
   const seen = (PBK: number) => verifyUse(row.itemKey, row.details, row.before, 99, { "2": { dev: 0, r: { PBK } } }, [], DEFAULT_REDEMPTION_CATALOG).state;
   assert.equal(seen(82), "confirmed");

@@ -42,8 +42,9 @@ export type RedeemPort = {
   who(slug: string, discordId: string): Promise<{ ok: true; who: RedeemMember } | { ok: false; error: string }>;
   data(who: RedeemMember): Promise<RedeemData>;
   team(slug: string, who: RedeemMember, withRatings: boolean): Promise<MemberTeam>;
-  /** The league's redemption inventory (the built-in one when it can't be read: redeeming goes on). Left out (tests): the built-in one. */
-  catalog?(who: RedeemMember): Promise<Catalog>;
+  /** The league's redemption inventory; null when it can't be read (redeeming goes on, by the built-in one). Left out (tests): the
+   *  built-in one. */
+  catalog?(who: RedeemMember): Promise<Catalog | null>;
   /** What the check before Confirm needs besides the roster. */
   useContext(slug: string, who: RedeemMember): Promise<UseContext>;
   /** The member's uses still waiting for an admin. */
@@ -58,7 +59,7 @@ export const realPort: RedeemPort = {
   who: async (slug, id) => (await real()).who(slug, id),
   data: async (who) => (await real()).data(who),
   team: async (slug, who, ratings) => (await real()).team(slug, who, ratings),
-  catalog: async (who) => (await (await real()).catalog?.(who)) ?? DEFAULT_REDEMPTION_CATALOG,
+  catalog: async (who) => { const port = await real(); return port.catalog ? port.catalog(who) : DEFAULT_REDEMPTION_CATALOG; },
   useContext: async (slug, who) => (await real()).useContext(slug, who),
   waiting: async (who) => (await real()).waiting(who),
   pick: async (who, eventId, optionId) => (await real()).pick(who, eventId, optionId),
@@ -309,7 +310,7 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
   const itemId = strOpt(opts, "item");
   const line = linesOf(data, env.now()).find((l) => l.held.optionItemId === itemId);
   if (!line) return say("Pick an item you hold from the list as you type. `/redeem mine` shows what you hold.");
-  const catalog = await rulesOf(env, who);
+  const own = await env.port.catalog?.(who), catalog = own ?? DEFAULT_REDEMPTION_CATALOG;
   const { held } = line, label = `**${plain(held.label)}**`, kind = grantKind(held.grantKey, catalog);
   if (held.expired) return say(expiredText(plain(line.event.title)));
   if (held.left < 1) return say(`You've used all of your ${label}.`);
@@ -370,7 +371,7 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
   // the checks the server makes under the lock on Confirm, read-only here, so an ineligible use is refused up front
   const ctx = await env.port.useContext(slug, who);
   const check = checkGrantUse(held.grantKey, held.label, held.left, form,
-    { roster: new Map(team.players.map((x) => [x.id, x] as const)), pending: ctx.pending, applied: ctx.applied, uses: ctx.uses, starts: ctx.starts, now: env.now(), catalog });
+    { roster: new Map(team.players.map((x) => [x.id, x] as const)), pending: ctx.pending, applied: ctx.applied, uses: ctx.uses, starts: ctx.starts, now: env.now(), catalog, catalogUnread: own === null });
   if (!check.ok) return say(clip([`❌ ${check.errors.join(" ")}`, asHint(catalog, held.grantKey, useAs)].filter(Boolean).join("\n"), 1900));
 
   const rid = env.newId();
@@ -576,7 +577,7 @@ export async function redeemTap(i: ComponentInteraction, env: RedeemEnv): Promis
       }
       if (b.code === "duplicate") return { reply: ALREADY };
       // nothing was written, and the confirmation stays
-      if (b.code === "busy") return notSent({ reply: discordWords(String(b.error)) });
+      if (b.code === "busy" || b.code === "unavailable") return notSent({ reply: discordWords(String(b.error)) });
       return done(failText(b));
     }
     return invalid();

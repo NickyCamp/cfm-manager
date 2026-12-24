@@ -16,7 +16,7 @@ import { dc, dcWithFiles, sleep, withMaxWait } from "./rest";
 import { refreshCompletedMessage, refreshQueueMessage, type QueueIds, type QueueMsgDeps } from "./storeQueue";
 import { discordOf } from "./links";
 import { drawPng } from "./pictures";
-import { renderRedemptionInfo, type RedemptionPictureOptions } from "./redemptionInfoImage";
+import { itemEffect, renderRedemptionInfo, type RedemptionPictureOptions } from "./redemptionInfoImage";
 import type { FileUpload } from "./api";
 import { oneAtATime } from "@/lib/store/actions";
 import { noUnfurl } from "@/lib/store/announce";
@@ -26,6 +26,7 @@ import { grantViewOf } from "@/lib/redemptions/queue";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { DEFAULT_REDEMPTION_CATALOG, grantDescription, isManualGrant } from "@/lib/redemptions/inventory";
 import { inventoryOrDefault } from "@/lib/redemptions/inventoryDb";
+import { grantUseKeys } from "@/lib/redemptions/grantCheck";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "@/lib/redemptions/specials";
 import type { EventPosts, GrantUse, Leftover, Leftovers, Redemption, RedemptionChannels, RedemptionEvent } from "@/lib/redemptions/types";
 
@@ -167,7 +168,9 @@ export function splitMessages(lines: readonly string[], max = MESSAGE_MAX): stri
 export function infoLines(event: RedemptionEvent, o: { link: string; /** Picking has closed. */ closed?: boolean; /** The use-by date has passed. */ expired?: boolean; /** The redemption inventory (the built-in one when left out). */ catalog?: Catalog }): string[] {
   const catalog = o.catalog ?? DEFAULT_REDEMPTION_CATALOG;
   const explain = (key: string) => (isManualGrant(key, catalog) ? " (an admin does this one as written)"
-    : (key === DEV_STEP_KEY || key === MINI_OR_BULK_KEY) && grantDescription(key, catalog) ? `: ${grantDescription(key, catalog)}` : "");
+    : (key === DEV_STEP_KEY || key === MINI_OR_BULK_KEY) && grantDescription(key, catalog) ? `: ${grantDescription(key, catalog)}`
+    // one that can be used as another item too says so, in the picture's words
+    : grantUseKeys(key, catalog).length > 1 ? `: ${itemEffect(key, catalog)}` : "");
   return [
     `🎁 **${plain(event.title)}**`,
     `Picking: ${at(event.opensAt)} to ${at(event.closesAt)}.`,

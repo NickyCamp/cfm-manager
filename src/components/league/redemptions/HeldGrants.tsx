@@ -28,7 +28,7 @@ function limitReached(h: HeldGrant, use: UseData): string | null {
   if (grantKind(h.grantKey, use.catalog) === "mini_or_bulk") return error([h.grantKey, "steroid"]) && error([h.grantKey, "bulking"]);
   if (!byKey(use.catalog, h.grantKey)) return null;
   // one that can be used as another item too is stopped only when both are
-  const errors = grantUseKeys(h.grantKey, use.catalog).map((k) => error([k]));
+  const errors = grantUseKeys(h.grantKey, use.catalog).map((k) => error(k === h.grantKey ? [k] : [k, h.grantKey]));
   return errors.every(Boolean) ? errors[0] : null;
 }
 
@@ -82,6 +82,8 @@ function UseGrantDialog({ slug, eventId, line, use, onClose, onDone }: {
   // an OTA-XL can be used as an OL-OTA-XL: the points, the players and the rules follow the choice
   const useKeys = grantUseKeys(line.grantKey, catalog);
   const [useAs, setUseAs] = useState(line.grantKey);
+  // a choice that stops being offered while the form is open stays shown, so the member is the one who switches back
+  const radios = useKeys.includes(useAs) ? useKeys : [...useKeys, useAs];
   const usedAs = useAs === line.grantKey ? null : itemLabel(catalog, useAs);
   const ota = pointsEffect(catalog, useAs);
   const fixed = fixedEffect(catalog, line.grantKey), pickOne = fixed && fixed.choices.length > 1 && kind !== "mini_or_bulk" ? fixed.choices : null;
@@ -144,15 +146,15 @@ function UseGrantDialog({ slug, eventId, line, use, onClose, onDone }: {
     <Sheet title={`Use ${line.label}`} locked={busy} onClose={onClose}>
       {stage === "form" ? (
         <>
-          {useKeys.length > 1 && (
+          {radios.length > 1 && (
             <fieldset className="store-choice">
               <legend>Use it as</legend>
-              {useKeys.map((k) => {
-                const rule = pointsEffect(catalog, k)!, nobody = playersFor(k).length === 0;
+              {radios.map((k) => {
+                const rule = pointsEffect(catalog, k), nobody = playersFor(k).length === 0;
                 return (
                   <label key={k}>
                     <input type="radio" name="rd-as" checked={useAs === k} disabled={nobody && k !== line.grantKey} onChange={() => changeAs(k)} />{" "}
-                    <span>{itemLabel(catalog, k)} <span className="muted small">{rule.points} points{isLineOnly(rule.positions) ? ", offensive linemen only" : ""}{nobody ? " (none of your players can take it)" : ""}</span></span>
+                    <span>{itemLabel(catalog, k)} <span className="muted small">{rule ? `${rule.points} points` : ""}{rule && isLineOnly(rule.positions) ? ", offensive linemen only" : ""}{nobody ? " (none of your players can take it)" : ""}</span></span>
                   </label>
                 );
               })}

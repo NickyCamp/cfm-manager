@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { itemEffect, REDEMPTION_W, redemptionInfoLayout, renderRedemptionInfo } from "../src/lib/discord/redemptionInfoImage";
+import { infoLines } from "../src/lib/discord/redemptionTracker";
 import { DEFAULT_REDEMPTION_CATALOG, grantLabel } from "../src/lib/redemptions/inventory";
 import { CUSTOM_KEY, DEV_STEP_KEY, MINI_OR_BULK_KEY, specialOf } from "../src/lib/redemptions/specials";
 import type { RedemptionEvent, RedemptionOption } from "../src/lib/redemptions/types";
@@ -77,4 +78,31 @@ test("after picking closes the pick line is gone, and after the use-by date the 
   assert.match(expired, /Use-by passed Mon, Feb 1, 12:00 AM ET: unused items have expired\./);
   assert.doesNotMatch(expired, /Anything unused expires then|Pick one option/);
   await png(dated, { ...LEAGUE, closed: true, expired: true } as typeof LEAGUE);
+});
+
+const OR_OL = "7 rating points, no cap per rating, or an OL-OTA-XL (12 rating points, OL only), pick at use";
+const olOff = { ...DEFAULT_REDEMPTION_CATALOG, items: DEFAULT_REDEMPTION_CATALOG.items.map((i) => (i.key === "ol_ota_xl" ? { ...i, enabled: false } : i)) };
+
+test("an OTA-XL says it can be an OL-OTA-XL, in the picture and in words, while the inventory has that on", async () => {
+  const text = (catalog = DEFAULT_REDEMPTION_CATALOG) => infoLines(EXAMPLE, { link: "https://site.test", catalog }).join("\n");
+  const picture = async (catalog = DEFAULT_REDEMPTION_CATALOG) => words((await redemptionInfoLayout(EXAMPLE, { ...LEAGUE, catalog })).node);
+
+  assert.equal(itemEffect("ota_xl"), OR_OL);
+  assert.ok((await picture()).includes(OR_OL));
+  assert.ok(text().includes(`• 3 × OTA-XL: ${OR_OL}\n`) && text().includes(`• 5 × OTA-XL: ${OR_OL}\n`));
+
+  // off: both as they were
+  assert.equal(itemEffect("ota_xl", olOff), "7 rating points, no cap per rating");
+  assert.doesNotMatch(await picture(olOff), /OL-OTA-XL|pick at use, |or an/);
+  assert.ok(text(olOff).includes("• 3 × OTA-XL\n"));
+  assert.doesNotMatch(text(olOff), /OL-OTA-XL/);
+
+  // a limit the OL one has and the plain one doesn't is still said
+  const capped = { ...DEFAULT_REDEMPTION_CATALOG, items: DEFAULT_REDEMPTION_CATALOG.items.map((i) => (i.key === "ol_ota_xl" && i.effect.kind === "points" ? { ...i, effect: { ...i.effect, perAttribute: 6 } } : i)) };
+  assert.match(itemEffect("ota_xl", capped), /or an OL-OTA-XL \(12 rating points, up to \+6 each, OL only\), pick at use$/);
+
+  // the other items are as they were
+  assert.equal(itemEffect("ol_ota_xl"), "12 rating points, no cap per rating");
+  assert.equal(itemEffect("ota"), itemEffect("ota", olOff));
+  assert.ok(text().includes("• 2 × Steroid\n"));
 });
