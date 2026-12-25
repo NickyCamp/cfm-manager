@@ -90,13 +90,29 @@ test("a first use already applied: added on top while the second's value doesn't
   const early = applied(first, after(first));
   const synced = { ...second, before: speed(95) };
   assert.match(todo(synced, [early, synced]), FROM_95);
-  // confirmed by a sync before the second was made: held, and not counted again
-  const confirmed = applied(first, after(first, 0.1), "confirmed", after(first, 0.2));
-  assert.match(todo(synced, [confirmed, synced]), FROM_95);
   // confirmed by a later sync: it wasn't in the second's value
   assert.match(todo(second, [applied(first, after(first), "confirmed", after(second)), second]), FROM_95);
-  // seen in Madden before, but the second's value is below what that left: something else happened
-  assert.equal(todo(second, [confirmed, second]), PLAIN_ATHLETIC);
+});
+
+/** The same use, made `days` later. */
+const daysLater = (r: QueueRow, days: number): QueueRow => ({ ...r, usedAt: new Date(Date.parse(r.usedAt) + days * 86_400_000).toISOString() });
+
+test("a use confirmed by a sync before this one's snapshot is already in it, whatever the value is now", () => {
+  const first = athletic();
+  const confirmed = applied(first, after(first), "confirmed", after(first, 60));
+  const second = daysLater(athletic(), 7);
+  const from = (value: number) => todo({ ...second, before: speed(value) }, [confirmed, second]);
+  assert.match(from(95), FROM_95);
+  // regressed since: not plain for good
+  assert.match(from(92), /^SPD \+1 \(92 → 93\), ACC \+1 \(93 → 94\)/);
+  // back to exactly what it was before the first: still not added again
+  assert.equal(from(94), ATHLETIC);
+  // a sync only moments before the use may not be in its snapshot: then the value decides
+  const soon = athletic();
+  const justSeen = applied(first, after(first), "confirmed", new Date(Date.parse(soon.usedAt) - 1000).toISOString());
+  assert.match(todo(soon, [justSeen, soon]), FROM_95);
+  assert.match(todo({ ...soon, before: speed(95) }, [justSeen, soon]), FROM_95);
+  assert.equal(todo({ ...soon, before: speed(92) }, [justSeen, soon]), PLAIN_ATHLETIC);
 });
 
 test("an OTA seen in Madden between two waiting Steroids: the later one is never worded from the old value", () => {
@@ -105,7 +121,7 @@ test("an OTA seen in Madden between two waiting Steroids: the later one is never
   const a = athletic();
   const b = athletic();
   const seen = applied(ota, after(a), "confirmed", after(a, 0.7));
-  const later = { ...b, before: speed(95) };
+  const later = daysLater({ ...b, before: speed(95) }, 1);
   // the waiting Steroid was made on 94, this one on 95: Madden will show 96 before it, which can't be told from either
   assert.equal(todo(later, [seen, a, later]), PLAIN_ATHLETIC);
 });

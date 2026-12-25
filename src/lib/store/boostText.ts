@@ -46,6 +46,8 @@ function snapshotValue(use: QueueRow, playerId: string, key: string): number | u
   return key === WEIGHT ? snap?.wt : snap?.r[key];
 }
 
+/** A snapshot can be read from league data this much older than the use: the site keeps it in memory (a minute, twice over). */
+const SNAPSHOT_LAG_MS = 5 * 60_000;
 const time = (iso: string | null) => (iso ? Date.parse(iso) : NaN);
 const inOrder = (a: QueueRow, b: QueueRow) => time(a.usedAt) - time(b.usedAt) || a.messageId.localeCompare(b.messageId);
 const bounded = (key: string, v: number) => (key === WEIGHT ? v : Math.min(MAX_RATING, Math.max(0, v)));
@@ -70,11 +72,9 @@ function startOf(use: QueueRow, playerId: string, key: string, own: number, othe
     const base = snapshotValue(o, playerId, key);
     if (base === undefined) return null;
     const result = bounded(key, ((key === WEIGHT ? undefined : o.details.from?.[playerId]?.[key]) ?? base) + rise);
-    if (o.status === "applied" && o.verifyState === "confirmed" && time(o.verifySyncAt) <= time(use.usedAt)) {
-      // seen in Madden by a sync before this use was made: `own` holds it
-      if (rise > 0 ? result > own : result < own) return null;
-      continue;
-    }
+    // seen in Madden by a sync before this use's snapshot: `own` holds it, whatever has moved it since (progression, regression). A sync
+    // only moments before the use may not be in the snapshot yet, so then the values below decide
+    if (o.status === "applied" && o.verifyState === "confirmed" && time(o.verifySyncAt) + SNAPSHOT_LAG_MS <= time(use.usedAt)) continue;
     if (base === own) {
       // made on the same synced value, so not in `own`: it goes on top. An applied use's record needs it to have been applied first
       if (use.status === "applied" && !appliedBy(o, use.appliedAt)) return null;
