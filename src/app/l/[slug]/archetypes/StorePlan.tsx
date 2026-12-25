@@ -19,7 +19,7 @@ import type { CalcMine, CalcMineReply, CalcStore } from "@/lib/store/site";
 import type { CalcPlayer } from "./ArchetypeTool";
 
 type Store = NonNullable<CalcStore>;
-type Props = { slug: string; store: Store; p: CalcPlayer; ratings: number[]; pos: string; dev: number; labels: Record<string, string> };
+type Props = { slug: string; store: Store; p: CalcPlayer; ratings: number[]; pos: string; dev: number; labels: Record<string, string>; christmasOn?: boolean };
 
 /** Shown only with Store rules ticked. For a player who isn't the member's own there is no panel, at most a line saying why. */
 export function StorePlan(props: Props) {
@@ -73,7 +73,7 @@ function Loader(props: Props) {
   return <PlanBody {...props} mine={mine} stale={stale} failed={failed} reload={reload} />;
 }
 
-function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, dev, labels }: Props & { mine: CalcMine; stale: boolean; failed: React.ReactNode; reload: () => void }) {
+function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, dev, labels, christmasOn = false }: Props & { mine: CalcMine; stale: boolean; failed: React.ReactNode; reload: () => void }) {
   const [dlg, setDlg] = useState<{ run: Run; steps: RunStep[] } | null>(null);
   const runRef = useRef<Run | null>(null); // the run of the last tap, until it finishes
   const runCount = useRef(0);
@@ -84,17 +84,17 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
     const catalog = mine.catalog;
     const { increases, lowered, covered } = increasesFromRatings({ keys: RATING_KEYS, target: ratings, original: p.ratings, current: mine.player.ratings, labels, catalog });
     const held = heldCounts(mine.held);
-    const base = planOtas({ position: p.pos, ratings: mine.player.ratings, increases, season: store.season, held, limits: mine.limits, catalog });
+    const base = planOtas({ position: p.pos, ratings: mine.player.ratings, increases, season: store.season, held, limits: mine.limits, catalog, noSeasonCap: christmasOn });
     // the second player (a teammate with ratings), and what the leftover does with them; with no leftover the option isn't offered
     const second = other && other.id && base.leftover > 0 ? mine.teammates.find((t) => String(t.id) === other.id) : undefined;
-    const ota = second ? splitLeftover(base, mine.player, second, addOf(other!.rows), store.season, catalog) : base;
+    const ota = second ? splitLeftover(base, mine.player, second, addOf(other!.rows), store.season, catalog, christmasOn) : base;
     // the dev upgrades are judged against every limit holding them; on a season's first day the server may count one in the season before,
     // so planDev leaves the season limits to it
     const wantDev = dev > p.dev ? Math.max(dev, mine.player.dev) : null;
     const devPlan = wantDev != null ? planDev({ player: mine.player, to: wantDev, held, limits: mine.limits, startDay: mine.startDay, catalog }) : null;
     const run = runSteps(ota.items, devPlan?.steps || [], mine.held, mine.ubIds);
     return { base, second, ota, devPlan, run, lowered, covered, devCovered: dev > p.dev && dev <= mine.player.dev };
-  }, [ratings, p, mine, store.season, dev, labels, other]);
+  }, [ratings, p, mine, store.season, dev, labels, other, christmasOn]);
 
   const { base, second, ota, devPlan, run } = calc;
   const cost = ota.cost + (devPlan?.cost ?? 0);
@@ -114,6 +114,9 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   if (buys.length && mine.balance == null) blockers.push("Couldn't read your Tickets, so a purchase can't be checked.");
 
   const empty = run.steps.length === 0;
+  // Local-only Christmas Bonus plan: shown uncapped, but buying/using still enforces the season cap server-side.
+  if (christmasOn && !empty) blockers.push(`Christmas Bonus rules are local only on this page: this plan ignores season ${store.season}'s cap of ${store.cap}, but buying and using still enforce it, so it can't be run from here.`);
+  const effectiveCap = christmasOn ? 99 : store.cap;
   const canRun = !empty && blockers.length === 0 && !stale; // not while the items and Tickets shown are out of date
 
   // each OTA's points, with the rating going from where it was to where it ends up (OTAs run in this order)
@@ -156,7 +159,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
     <section className="panel ac-store" aria-labelledby="ac-store-h">
       <h3 id="ac-store-h" className="ac-h">Do this with the store</h3>
       <p className="muted small" style={{ margin: "0 0 8px" }}>
-        {p.n} is on your team. Season {store.season}&apos;s cap is {store.cap}; OTAs can&apos;t take a rating above it. What this plan needs, using what you already hold first:
+        {p.n} is on your team. {christmasOn ? <>Christmas Bonus rules: no cap (ratings stop at 99, instead of season {store.season}&apos;s cap of {store.cap}).</> : <>Season {store.season}&apos;s cap is {store.cap}; OTAs can&apos;t take a rating above it.</>} What this plan needs, using what you already hold first:
       </p>
       {empty && <p className="ac-path-msg">{calc.covered > 0 || calc.devCovered ? "Nothing more to buy: what the plan needs is already used." : "Nothing to buy yet. Apply a path above or change some ratings, and the store items it takes show up here."}</p>}
       {!empty && (
@@ -188,11 +191,11 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
           ) : (
             <>
               <p className="muted small" style={{ margin: 0 }}>
-                {base.leftover} point{base.leftover === 1 ? "" : "s"} would be wasted. Give them to another player on your team: {limitText}, and nothing goes above season {store.season}&apos;s cap of {store.cap}.
+                {base.leftover} point{base.leftover === 1 ? "" : "s"} would be wasted. Give them to another player on your team: {limitText}, and nothing goes above {christmasOn ? "99 (Christmas Bonus rules: no cap)" : `season ${store.season}&apos;s cap of ${store.cap}`}.
                 {second && usable < base.leftover ? ` ${base.leftover - usable} of them are on an OL-OTA, which only offensive linemen can use.` : ""}{" "}
                 <strong className={given > usable ? "store-bad" : undefined}>{usable - given} left for {second ? second.name : "them"}.</strong>
               </p>
-              <PlayerBlock index={1} pick={other} choices={mine.teammates} player={second} ota cap={store.cap} attributes={shareCodes} max={sharePoints}
+              <PlayerBlock index={1} pick={other} choices={mine.teammates} player={second} ota cap={effectiveCap} attributes={shareCodes} max={sharePoints}
                 onChange={setOther} onRemove={() => setOther(null)} />
             </>
           )}

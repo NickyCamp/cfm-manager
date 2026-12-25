@@ -154,6 +154,18 @@ test("the season's cap is respected", () => {
   assert.deepEqual(keys(s4), ["ota_xl"]);
 });
 
+test("Christmas Bonus rules (local only): no season cap, per-attribute limits still apply", () => {
+  const r = { ...ratings(), AWR: 88 };
+  const over = planOtas({ position: "WR", ratings: r, increases: { AWR: 5 }, season: 3 }); // 88 + 5 = 93, over S3's 91
+  assert.match(over.blockers[0], /cap of 91/);
+  const bonus = planOtas({ position: "WR", ratings: r, increases: { AWR: 5 }, season: 3, noSeasonCap: true });
+  assert.equal(bonus.blockers.length, 0);
+  assert.deepEqual(sumAdd(bonus), { AWR: 5 });
+  // still stops at 99, not above it
+  const at99 = planOtas({ position: "WR", ratings: { ...r, AWR: 98 }, increases: { AWR: 2 }, season: 3, noSeasonCap: true });
+  assert.ok(at99.blockers.some((b) => /cap of 99/.test(b) && /most \+1/.test(b)), at99.blockers.join("|"));
+});
+
 test("a rating missing from the league data is a blocker", () => {
   const p = planOtas({ position: "WR", ratings: {}, increases: { AWR: 3 }, season: 3 });
   assert.equal(p.items.length, 0);
@@ -380,6 +392,13 @@ test("the season's cap holds for the second player too, counting uses waiting fo
   const two = planOtas({ position: "WR", ratings: ratings(), increases: { AWR: 8 }, season: 3 });
   assert.ok(splitLeftover(two, A(), B("CB", ratings(88)), { AWR: 4 }, 3).blockers.some((x) => /AWR/.test(x) && /cap of 91/.test(x)));
   assert.deepEqual(splitLeftover(two, A(), B("CB", ratings(88)), { AWR: 3 }, 3).blockers, []);
+});
+
+test("Christmas Bonus rules for the second player: no season cap, still stops at 99", () => {
+  const base = planOtas({ position: "WR", ratings: ratings(), increases: { AWR: 4 }, season: 3 });
+  const near = B("CB", ratings(90)); // 90 + 2 = 92, over S3's 91
+  assert.deepEqual(splitLeftover(base, A(), near, { AWR: 2 }, 3, undefined, true).blockers, []);
+  assert.ok(splitLeftover(base, A(), B("CB", ratings(98)), { AWR: 2 }, 3, undefined, true).blockers.length > 0, "still stops at 99");
 });
 
 test("a second player: not the same player, only ratings an OTA can raise, whole points, a rating that exists", () => {
