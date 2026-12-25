@@ -18,10 +18,12 @@ async function read(leagueId: string, discordId: string, o: { playerId: number; 
   const none: CalcRedeemed = { ok: true, items: [], catalog: DEFAULT_REDEMPTION_CATALOG, uses: [], starts: o.starts, now: o.now.toISOString(), devWaiting: false };
   const events = await loadEvents(leagueId, { publishedOnly: true }, client);
   if (!events.length) return none;
-  const picks = await loadRedemptions(leagueId, discordId, client);
+  // a failed read of the unlocks would hide items: they are not read as "none unlocked" here
+  const picks = await loadRedemptions(leagueId, discordId, client, { strictUnlocks: true });
   if (!picks.length) return none;
-  const [made, own] = await Promise.all([loadMemberGrantUses(leagueId, discordId, client), inventoryOrNull(leagueId, client)]);
-  const catalog = own ?? DEFAULT_REDEMPTION_CATALOG;
+  const [made, catalog] = await Promise.all([loadMemberGrantUses(leagueId, discordId, client), inventoryOrNull(leagueId, client)]);
+  // the built-in inventory has other points and rules than the league's own may have: better nothing than a plan by the wrong ones
+  if (!catalog) throw new Error("couldn't read the redemption inventory");
   // held, and not expired (an unlocked or returned one isn't): only what a rating or dev plan can use
   const items: CalcGrant[] = memberEvents(events, picks, made, o.now).flatMap(({ event, mine }) => (mine?.held ?? []).flatMap((h) => {
     if (h.left < 1 || h.expired || !["ota", "dev", "dev_step"].includes(grantKind(h.grantKey, catalog) ?? "")) return [];
@@ -32,7 +34,7 @@ async function read(leagueId: string, discordId: string, o: { playerId: number; 
   }));
   if (!items.length) return none;
   const [uses, pending] = await Promise.all([grantUseDb(leagueId, client).limitUses(discordId), siteDb(leagueId, client).pending(discordId)]);
-  return { ...none, items, catalog, ...(own ? {} : { catalogUnread: true }), uses, devWaiting: devWaiting(pending, o.playerId, catalog) };
+  return { ...none, items, catalog, uses, devWaiting: devWaiting(pending, o.playerId, catalog) };
 }
 
 export async function loadCalcRedeemed(

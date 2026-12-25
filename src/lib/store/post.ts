@@ -83,7 +83,21 @@ export const sendGrantUse = (slug: string, grant: NonNullable<RunStep["grant"]>,
 
 // ---------- the calculator's "Buy and use" ----------
 
-export type RunStopped = { at: number; reply: Reply; /** It stopped at a purchase, not a use. */ buying: boolean };
+export type RunStopped = { at: number; reply: Reply; /** It stopped at a purchase, not a use. */ buying: boolean; /** It still isn't known whether that request did anything. */ unsure: boolean };
+
+/**
+ * What the summary of a stopped run says of its steps: done, bought and not used, the one that may have gone through (no certain answer,
+ * a server error, or already sent), and the ones that were not done.
+ */
+export function stopSummary(steps: RunStep[], run: Run, stop: RunStopped): { done: string[]; boughtOnly: string[]; maybe: string | null; notDone: string[] } {
+  const maybe = stop.unsure || stop.reply.needsAdmin || stop.reply.status >= 500 || stop.reply.code === "duplicate" ? stop.at : -1;
+  return {
+    done: steps.filter((_, i) => run.done.has(i)).map((s) => s.label),
+    boughtOnly: steps.filter((_, i) => run.bought.has(i) && !run.done.has(i) && i !== maybe).map((s) => s.label),
+    maybe: maybe < 0 ? null : steps[maybe].label,
+    notDone: steps.filter((_, i) => !run.done.has(i) && i !== maybe).map((s) => s.label),
+  };
+}
 
 /**
  * Buys and uses a plan's steps in order for one player, from where `run` got to; the first refusal or lost answer stops it. A redeemed
@@ -96,16 +110,19 @@ export async function sendRun(slug: string, playerId: number, steps: RunStep[], 
     const s = steps[i], id = run.ids[i];
     if (s.buy && !run.bought.has(i)) {
       mark(i, "buying");
-      const { reply } = await sendBuy(slug, s, id.buy, viewer, send);
-      if (!reply.ok) return { at: i, reply, buying: true };
+      const { reply, unsure } = await sendBuy(slug, s, id.buy, viewer, send);
+      if (!reply.ok) return { at: i, reply, buying: true, unsure };
       run.bought.add(i);
     }
     mark(i, "using");
     // a shared OTA goes in one request with both players' points (the server checks them together).
     // Through sendUse, so it shares the kept id with the Use dialog: a use lost there isn't sent as a new one here, or the other way round.
     const request = { players: [{ id: playerId, ...(s.add ? { add: s.add } : {}) }, ...(s.second ? [{ id: s.second.id, add: s.second.add }] : [])] };
-    const { reply } = s.grant ? await sendGrantUse(slug, s.grant, request, id.use, viewer, send) : await sendUse(slug, s.ubItemId ?? "", request, id.use, viewer, send);
-    if (!reply.ok) return { at: i, reply, buying: false };
+    // a redeemed dev upgrade says which step it was planned as: the server refuses it if the player's dev trait has moved since
+    const { reply, unsure } = s.grant
+      ? await sendGrantUse(slug, s.grant, s.kind === "dev" ? { ...request, expectItemKey: s.key } : request, id.use, viewer, send)
+      : await sendUse(slug, s.ubItemId ?? "", request, id.use, viewer, send);
+    if (!reply.ok) return { at: i, reply, buying: false, unsure };
     run.done.add(i);
     mark(i, "done");
   }

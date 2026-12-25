@@ -45,7 +45,7 @@ export default async function RedeemPage({ params }: Props) {
     <>
       {page.useError && <div className="notice error" role="alert">Using items isn&apos;t available right now: {page.useError}</div>}
       {page.events.length === 0 && <p className="muted">Nothing to redeem right now.</p>}
-      {page.events.map((e) => <Event key={e.event.id} slug={slug} e={e} catalog={page.catalog} use={page.use} />)}
+      {page.events.map((e) => <Event key={e.event.id} slug={slug} viewer={page.viewer} e={e} catalog={page.catalog} use={page.use} />)}
       {page.myUses.length > 0 && (
         <section className="panel tbl-wrap" aria-labelledby="rd-mine">
           <h3 id="rd-mine" className="store-h">Your uses</h3>
@@ -72,7 +72,7 @@ export default async function RedeemPage({ params }: Props) {
   );
 }
 
-function Event({ slug, e, catalog, use }: { slug: string; e: MemberEvent; catalog: Catalog; use: UseData | null }) {
+function Event({ slug, viewer, e, catalog, use }: { slug: string; viewer: string; e: MemberEvent; catalog: Catalog; use: UseData | null }) {
   const { event, phase, mine } = e;
   return (
     <section className="panel" aria-labelledby={`rd-${event.id}`}>
@@ -84,7 +84,7 @@ function Event({ slug, e, catalog, use }: { slug: string; e: MemberEvent; catalo
       {!mine ? <RedeemOptions slug={slug} eventId={event.id} title={event.title} options={event.options} catalog={catalog} open={phase === "open"} /> : (
         <>
           <p><strong>You picked {mine.option}</strong> <span className="muted small">on {when(mine.redeemedAt)}</span></p>
-          <HeldGrants slug={slug} eventId={event.id} held={mine.held} use={use} superBowl={Boolean(event.useBySuperBowl)} />
+          <HeldGrants slug={slug} viewer={viewer} eventId={event.id} held={mine.held} use={use} superBowl={Boolean(event.useBySuperBowl)} />
         </>
       )}
     </section>

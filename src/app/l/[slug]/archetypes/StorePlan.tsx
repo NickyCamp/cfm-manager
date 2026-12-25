@@ -4,20 +4,21 @@
 // buys and uses them in order for a player on the member's own team. Money only moves through the store's own buy and use routes
 // (src/app/api/leagues/[slug]/store/...), one request at a time; this page never talks to UnbelievaBoat. The planning is pure
 // (src/lib/store/plan.ts, tested); the server checks every use again and has the last word.
-// A member who holds redeemed items that fit a step picks where that step comes from (src/lib/redemptions/calcPlan.ts, tested): a held
-// store item, buying one, or a redeemed item, each by its own rules. Redeemed steps go through the redemption use route.
+// A member who holds redeemed items that fit any step picks where every step comes from (src/lib/redemptions/calcPlan.ts, tested): a held
+// store item, buying one, or a redeemed item, each by its own rules. Redeemed steps go through the redemption use route. What the panel
+// shows and whether it can be run is worked out in src/lib/redemptions/calcPanel.ts (tested).
 // An OTA's leftover points can go to a second player of the member's own team (the rules let one OTA be spread over two players, each
 // with the OTA's own limit per rating): the member picks the player and the ratings, plan.ts splitLeftover places them on the OTAs.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RATING_KEYS } from "@/lib/league/ratings";
 import { toast } from "@/components/league/Toaster";
 import { PlayerBlock, Problems, Sheet, addOf, fmt, newId, type Pick } from "@/components/league/store/StoreClient";
-import { sendRun, unansweredBuy, unansweredGrant, unansweredUse, type RunStopped } from "@/lib/store/post";
-import { devShape, otaShape, shapeOf, sourcePlan, type ShapeStep, type SourceContext, type SourceStep } from "@/lib/redemptions/calcPlan";
+import { sendRun, stopSummary, unansweredBuy, unansweredGrant, unansweredUse, type RunStopped } from "@/lib/store/post";
+import { calcPanel } from "@/lib/redemptions/calcPanel";
+import type { SourceStep } from "@/lib/redemptions/calcPlan";
 import { DEV_NAMES } from "@/lib/store/eligibility";
-import { heldCounts, increasesFromRatings, openRun, perRatingText, planDev, planOtas, runSignature, runSteps, splitLeftover, usableLeftover, type OtaPlan, type Run, type RunStep } from "@/lib/store/plan";
+import { openRun, perRatingText, runSignature, usableLeftover, type Run, type RunStep } from "@/lib/store/plan";
 import { OTA_MAX_PLAYERS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
-import { attributesOf, byKey, isSiteKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";
+import { attributesOf, byKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import type { CalcMine, CalcMineReply, CalcStore } from "@/lib/store/site";
 import type { CalcPlayer } from "./ArchetypeTool";
 
@@ -87,67 +88,14 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   const [picks, setPicks] = useState<Record<string, string>>({});
   const [storeOnly, setStoreOnly] = useState(false);
 
-  const calc = useMemo(() => {
-    const catalog = mine.catalog;
-    const { increases, lowered, covered } = increasesFromRatings({ keys: RATING_KEYS, target: ratings, original: p.ratings, current: mine.player.ratings, labels, catalog });
-    const held = heldCounts(mine.held);
-    const input = { position: p.pos, ratings: mine.player.ratings, increases, season: store.season, held, limits: mine.limits, catalog, noSeasonCap: christmasOn };
-    // the second player (a teammate with ratings), and what the leftover does with them; with no leftover the option isn't offered
-    const share = (plan: OtaPlan, from: typeof catalog) => {
-      const second = other && other.id && plan.leftover > 0 ? mine.teammates.find((t) => String(t.id) === other.id) : undefined;
-      return { base: plan, catalog: from, second, ota: second ? splitLeftover(plan, mine.player, second, addOf(other!.rows), store.season, from, christmasOn) : plan };
-    };
-    // the dev upgrades are judged against every limit holding them; on a season's first day the server may count one in the season before,
-    // so planDev leaves the season limits to it
-    const wantDev = dev > p.dev ? Math.max(dev, mine.player.dev) : null;
-    const devPlan = wantDev != null ? planDev({ player: mine.player, to: wantDev, held, limits: mine.limits, startDay: mine.startDay, catalog }) : null;
-    const rest = { devPlan, lowered, covered, devCovered: dev > p.dev && dev <= mine.player.dev };
-    // with redeemed items: the steps, and where each can come from. A fault here leaves the store's own plan.
-    let redeemedFailed = false;
-    if (mine.redeemed?.ok && !storeOnly) try {
-      const ctx: SourceContext = { season: store.season, noSeasonCap: christmasOn, player: mine.player, teammates: mine.teammates, catalog, held: mine.held, ubIds: mine.ubIds, limits: mine.limits, startDay: mine.startDay, redeemed: mine.redeemed };
-      const shape = otaShape(input, ctx);
-      const shared = share(shape.plan, shape.catalog);
-      const devs = devShape(devPlan, wantDev, ctx);
-      const steps = shapeOf(shared.ota.items, devs.steps);
-      const sigs = steps.map(stepSig);
-      const mixed = sourcePlan(steps, ctx, Object.fromEntries(sigs.map((sig, i) => [i, picks[sig]])));
-      if (mixed) return { ...rest, ...shared, run: { steps: mixed.run, missing: mixed.missing }, mixed, sigs, swapped: shape.swapped, devBlockers: devs.blockers, redeemedFailed };
-    } catch (e) {
-      console.error("archetypes: couldn't plan with the redeemed items", e);
-      redeemedFailed = true;
-    }
-    // no redeemed item fits any step: the store's own plan
-    const shared = share(planOtas(input), catalog);
-    return { ...rest, ...shared, run: runSteps(shared.ota.items, devPlan?.steps || [], mine.held, mine.ubIds), mixed: null, sigs: [] as string[], swapped: false, devBlockers: devPlan?.blockers ?? [], redeemedFailed };
-  }, [ratings, p, mine, store.season, dev, labels, other, christmasOn, picks, storeOnly]);
+  const calc = useMemo(
+    () => calcPanel({ mine, p, ratings, dev, labels, season: store.season, cap: store.cap, christmasOn, other: other ? { id: other.id, add: addOf(other.rows) } : null, picks, storeShape: storeOnly, stale }),
+    [mine, p, ratings, dev, labels, store.season, store.cap, christmasOn, other, picks, storeOnly, stale],
+  );
 
-  const { base, second, ota, devPlan, run, mixed } = calc;
-  const cost = mixed ? mixed.cost : ota.cost + (devPlan?.cost ?? 0);
+  const { base, second, ota, devPlan, run, mixed, catalog, cost, blockers, empty, unpicked, canRun, effectiveCap } = calc;
   const buys = run.steps.filter((s) => s.buy);
-  // what the store has to be ready for: a redeemed item's step needs none of it
   const storeSteps = run.steps.filter((s) => !s.grant);
-  const blockers: string[] = [];
-  if (mine.catalogError) blockers.push(mine.catalogError);
-  if (mine.blocked && (!mixed || storeSteps.length)) blockers.push("A previous store request of yours needs an admin before you can buy or use again. Ask an admin to check the \"Needs an admin\" list on the admin Store page.");
-  blockers.push(...ota.blockers, ...calc.devBlockers, ...(mixed?.blockers ?? []));
-  for (const n of ota.notFromStore) blockers.push(`${n.attr} +${n.points}: ${n.reason}. Take it out of the plan to buy the rest.`);
-  // an item held on the site has no id only when it can't be bought just now; an UnbelievaBoat one when its store doesn't have it
-  const missingUb = run.missing.filter((label) => !run.steps.some((s) => s.label === label && isSiteKey(s.key)));
-  if (missingUb.length) blockers.push(`${missingUb.join(", ")} ${missingUb.length === 1 ? "isn't" : "aren't"} in UnbelievaBoat's store yet. Ask an admin to add ${missingUb.length === 1 ? "it" : "them"}.`);
-  if (missingUb.length < run.missing.length) blockers.push("Buying the items your league added isn't available right now.");
-  if (!mine.blocked && !mine.catalogError && storeSteps.length && !mine.useReady) blockers.push("Using items from the site isn't switched on yet.");
-  if (!mine.blocked && !mine.catalogError && buys.some((s) => !(isSiteKey(s.key) ? mine.siteBuyReady : mine.buyReady))) blockers.push(mine.needsAccess ? "UnbelievaBoat hasn't given the app access to inventories yet, so nothing can be bought from here." : "Buying isn't available right now.");
-  if (buys.length && mine.balance != null && mine.balance < cost) blockers.push(`You need ${fmt(cost - mine.balance)} more Tickets (this costs ${fmt(cost)}, you have ${fmt(mine.balance)}).`);
-  if (buys.length && mine.balance == null) blockers.push("Couldn't read your Tickets, so a purchase can't be checked.");
-
-  const empty = mixed ? false : run.steps.length === 0;
-  // Local-only Christmas Bonus plan: shown uncapped, but buying/using still enforces the season cap server-side.
-  if (christmasOn && !empty) blockers.push(`Christmas Bonus rules are local only on this page: this plan ignores season ${store.season}'s cap of ${store.cap}, but buying and using still enforce it, so it can't be run from here.`);
-  // the second player's points may pass the season cap only on a redeemed item that has none
-  const effectiveCap = christmasOn || (calc.swapped && base.items.some((it) => !pointsEffect(calc.catalog, it.key)?.seasonCap)) ? 99 : store.cap;
-  const unpicked = Boolean(mixed && !mixed.complete);
-  const canRun = !empty && !unpicked && blockers.length === 0 && !stale; // not while the items and Tickets shown are out of date
 
   // each OTA's points, with the rating going from where it was to where it ends up (OTAs run in this order)
   const running: Record<string, number> = { ...mine.player.ratings };
@@ -160,7 +108,6 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
     : { s, text: `Dev trait ${DEV_NAMES[s.shape.from]} → ${DEV_NAMES[s.shape.to]}`, textSecond: "" }));
 
   // the leftover on another player: how many of the points that player can take (an OL-OTA's only go to linemen), and how many are still free
-  const catalog = calc.catalog;
   const usable = second ? usableLeftover(base, second.pos, catalog) : base.leftover;
   const given = other ? other.rows.reduce((a, r) => a + (Number(r.pts) || 0), 0) : 0;
   const spare = base.items.filter((it) => it.leftover > 0).flatMap((it) => { const rule = pointsEffect(catalog, it.key); return rule && Math.min(OTA_MAX_PLAYERS, rule.maxPlayers) > 1 ? [{ it, rule }] : []; });
@@ -168,7 +115,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   const sharePoints = spare.length ? Math.max(...spare.map((x) => x.rule.points)) : undefined;
   const limitText = perRatingText(spare.map((x) => ({ label: byKey(catalog, x.it.key)?.label ?? "", perAttribute: x.rule.perAttribute })));
 
-  const canShare = spare.length > 0 && mine.teammates.length > 0 && !mine.blocked;
+  const canShare = spare.length > 0 && mine.teammates.length > 0 && !(mine.blocked && storeSteps.length);
 
   const open = () => {
     // the same plan again after a finished run is a new run with new request ids; after an unfinished one it is the same run (a retry)
@@ -206,7 +153,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
         </ul>
       )}
       {(calc.swapped || storeOnly) && (
-        <p style={{ margin: "0 0 12px" }}><button type="button" className="btn-link" onClick={() => setStoreOnly(!storeOnly)}>{storeOnly ? "Show my redeemed items" : "Plan with store items only"}</button></p>
+        <p style={{ margin: "0 0 12px" }}><button type="button" className="btn-link" onClick={() => setStoreOnly(!storeOnly)}>{storeOnly ? "Plan around my redeemed items" : "Plan the store's own OTAs"}</button></p>
       )}
       {!empty && !mixed && (
         <ul className="sp-list">
@@ -237,7 +184,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
           ) : (
             <>
               <p className="muted small" style={{ margin: 0 }}>
-                {base.leftover} point{base.leftover === 1 ? "" : "s"} would be wasted. Give them to another player on your team: {limitText}, and nothing goes above {christmasOn ? "99 (Christmas Bonus rules: no cap)" : calc.swapped && effectiveCap === 99 ? "the cap of the item each step comes from" : `season ${store.season}&apos;s cap of ${store.cap}`}.
+                {base.leftover} point{base.leftover === 1 ? "" : "s"} would be wasted. Give them to another player on your team: {limitText}, and nothing goes above {christmasOn ? "99 (Christmas Bonus rules: no cap)" : mixed && effectiveCap === 99 ? "the cap of the item each step comes from" : `season ${store.season}'s cap of ${store.cap}`}.
                 {second && usable < base.leftover ? ` ${base.leftover - usable} of them are on an OL-OTA, which only offensive linemen can use.` : ""}{" "}
                 <strong className={given > usable ? "store-bad" : undefined}>{usable - given} left for {second ? second.name : "them"}.</strong>
               </p>
@@ -270,9 +217,6 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   );
 }
 
-/** A step as far as the member's pick for it goes: the same step keeps its pick. */
-const stepSig = (s: ShapeStep, i: number) => JSON.stringify([i, s.kind, s.kind === "ota" ? [s.add, s.second?.id, s.second?.add] : [s.from, s.to]]);
-
 /** One step of a plan with redeemed items in it: what it does, where it comes from and which rules that follows. */
 function MixedStep({ step: s, index, name, text, textSecond, onPick }: { step: SourceStep; index: number; name: string; text: string; textSecond: string; onPick: (id: string) => void }) {
   const { shape, chosen } = s;
@@ -292,7 +236,7 @@ function MixedStep({ step: s, index, name, text, textSecond, onPick }: { step: S
       ) : <div className="small">{text}</div>}
       {chosen && shape.kind === "ota" && <div className="small muted">{used} of {chosen.points} points used{chosen.points > used ? `, ${chosen.points - used} wasted` : ""}</div>}
       {s.deferred && <div className="small muted">Not now: he can&apos;t take another dev upgrade until the redeemed one is applied.</div>}
-      {s.picker ? (
+      {!s.deferred && s.options.length > 0 && (
         <fieldset className="store-choice sp-source">
           <legend className="small">Where it comes from</legend>
           {s.options.map((o) => (
@@ -302,7 +246,7 @@ function MixedStep({ step: s, index, name, text, textSecond, onPick }: { step: S
             </label>
           ))}
         </fieldset>
-      ) : chosen && <div className="small muted">{chosen.rules}</div>}
+      )}
     </li>
   );
 }
@@ -330,6 +274,8 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
   // a price changed while this was open: the plan shows the old one, so it can only be closed (which loads the new one)
   const repriced = stopped?.reply.code === "price_changed";
 
+  // the server found the player's dev trait moved: the same request would only be refused again
+  const moved = stopped?.reply.code === "changed";
   // Tickets or items may have changed: ask for them again. (Closing is refused while a request is going through: Sheet's `locked`.)
   // a redeemed item refused may be used up, expired or over a limit by now
   const refusedGrant = stopped != null && !stopped.reply.lost && Boolean(steps[stopped.at]?.grant);
@@ -354,9 +300,7 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
     toast("Done. An admin will apply it in Madden.");
   };
 
-  const doneNames = steps.filter((_, i) => run.done.has(i)).map((s) => s.label);
-  const boughtOnly = steps.filter((s, i) => run.bought.has(i) && !run.done.has(i)).map((s) => s.label);
-  const todo = steps.filter((_, i) => !run.done.has(i)).map((s) => s.label);
+  const summary = stopped ? stopSummary(steps, run, stopped) : null;
   const started = run.bought.size > 0 || run.done.size > 0;
   const secondNames = [...new Set(steps.flatMap((s) => (s.second ? [s.second.name] : [])))];
 
@@ -385,19 +329,21 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
         </dl>
       )}
       {unsure && !(stopped && !stopped.reply.lost) && <div className="notice error store-err" role="alert"><p style={{ margin: 0 }}>{LOST_TEXT}</p></div>}
-      {stopped && (
+      {stopped && summary && (
         <>
           <Problems error={sent ? (stopped.buying ? BOUGHT_TEXT : UNSURE_TEXT) : stopped.reply.lost ? "" : stopped.reply.error} errors={sent ? [] : stopped.reply.errors} />
           <p className="small">
-            Done so far: {doneNames.length ? doneNames.join(", ") : "nothing"}.{boughtOnly.length ? ` Bought but not used yet: ${boughtOnly.join(", ")} (it's in your items).` : ""} Not done: {todo.join(", ")}.
-            {stuck ? (sent ? "" : " Stop here and give an admin the request id above.") : repriced ? " Close this to see the new price." : " Nothing is charged twice if you tap again."}
+            Done so far: {summary.done.length ? summary.done.join(", ") : "nothing"}.{summary.boughtOnly.length ? ` Bought but not used yet: ${summary.boughtOnly.join(", ")} (it's in your items).` : ""}
+            {summary.maybe ? ` ${summary.maybe} may have gone through: check ${stopped.buying ? "your items and Tickets" : "Your uses"}.` : ""}
+            {summary.notDone.length ? ` Not done: ${summary.notDone.join(", ")}.` : ""}
+            {stuck ? (sent ? "" : " Stop here and give an admin the request id above.") : repriced ? " Close this to see the new price." : moved ? " Close this to see the plan as it is now." : " Nothing is charged twice if you tap again."}
           </p>
         </>
       )}
       <p className="muted small">This can&apos;t be undone from the site.</p>
       <div className="store-actions">
-        {!finished && !stuck && !repriced && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Working…" : stopped ? "Try the rest again" : unsure ? "Try again" : toPay ? `Buy and use (${fmt(toPay)} Tickets)` : "Use"}</button>}
-        <button type="button" className={finished || stuck || repriced ? "btn btn-primary" : "btn btn-quiet"} disabled={busy} onClick={close}>{finished || reloads ? "Close" : "Cancel"}</button>
+        {!finished && !stuck && !repriced && !moved && <button type="button" className="btn btn-primary" disabled={busy} onClick={go}>{busy ? "Working…" : stopped ? "Try the rest again" : unsure ? "Try again" : toPay ? `Buy and use (${fmt(toPay)} Tickets)` : "Use"}</button>}
+        <button type="button" className={finished || stuck || repriced || moved ? "btn btn-primary" : "btn btn-quiet"} disabled={busy} onClick={close}>{finished || reloads ? "Close" : "Cancel"}</button>
       </div>
     </Sheet>
   );

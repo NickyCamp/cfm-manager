@@ -3,6 +3,7 @@
 // browser, and the server checks every use again (store/actions.ts, redemptions/use.ts).
 // Each source goes by its own rules: a store item by the store's caps and limits, a redeemed one by the redemption inventory's (checked
 // with grantCheck.ts, the server's own check). Neither counts toward the other's limits.
+// Once a redeemed item fits any step, the member picks where every step comes from, and nothing is picked for them (Nick's rule).
 // With no redeemed item that fits any step, sourcePlan gives null and the calculator does what it did before.
 import { when } from "@/components/league/redemptions/text";
 import type { HeldRow } from "@/lib/store/catalog";
@@ -10,7 +11,7 @@ import { attributesOf, byKey, isSiteKey, listedItems, forSale, pointsEffect, dev
 import type { Catalog, CatalogItem } from "@/lib/store/catalogDoc/types";
 import { devTarget, eligiblePlayers, type PlayerInfo } from "@/lib/store/eligibility";
 import type { LimitRow } from "@/lib/store/limits";
-import { heldCounts, noRoom, planOtas, runSteps, shortOf, type DevPlan, type DevStep, type OtaPlan, type OtaPlanInput, type PlanItem, type RunStep, type SecondShare } from "@/lib/store/plan";
+import { heldCounts, noRoom, planOtas, runSteps, shortOf, splitLeftover, type DevPlan, type DevStep, type OtaPlan, type OtaPlanInput, type PlanItem, type RunStep, type SecondShare } from "@/lib/store/plan";
 import { checkOtaUse, otaSeasonCap, type OtaKey } from "@/lib/store/rules";
 import { checkGrantUse, grantKind, grantUseKeys } from "./grantCheck";
 import { redemptionLimitErrors, type RedeemedUse } from "./limitUses";
@@ -26,9 +27,8 @@ export type CalcGrant = {
 export type Redeemed = {
   ok: true;
   items: CalcGrant[];
-  /** The league's redemption inventory (the built-in one when `catalogUnread`). */
+  /** The league's redemption inventory. */
   catalog: Catalog;
-  catalogUnread?: boolean;
   /** The member's redeemed uses: what the redemption limits count. */
   uses: RedeemedUse[];
   starts: string[];
@@ -66,8 +66,7 @@ export type Source = {
 
 export type SourceStep = {
   shape: ShapeStep;
-  /** A redeemed item fits: the member picks. Else the source is the store's, held first. */
-  picker: boolean;
+  /** What the member can pick from: held store items, each item to buy and redeemed items that do the step. */
   options: Source[];
   chosen: Source | null;
   /** A redeemed dev upgrade goes first: nothing more can go on his dev trait until it is applied. */
@@ -86,7 +85,11 @@ export type SourcePlan = {
   /** OTA points nobody uses, on the sources chosen so far. */
   wasted: number;
   blockers: string[];
+  /** The OTAs picked so far, before any leftover is shared, and the catalog their keys are read from. */
+  picked: { plan: OtaPlan; catalog: Catalog };
 };
+/** A teammate to give the picked items' leftover to, and the points per rating. */
+export type SourceShare = { player: PlayerInfo; add: Record<string, number> };
 
 export type SourceContext = {
   season: number;
@@ -182,12 +185,10 @@ function storeSources(step: ShapeStep, players: Map<number, PlayerInfo>, ctx: So
     const item = byKey(ctx.catalog, key);
     if (item && held[key] > 0 && storeFits(step, key, players, ctx)) out.push(source("held", item));
   }
-  // one to buy: the planned item, else the cheapest on sale that does the step (one the store has first)
+  // every item on sale that does the step, the ones the store has first, cheapest first
   const fits = listedItems(ctx.catalog).filter((i) => forSale(i) && storeFits(step, i.key, players, ctx))
     .sort((a, b) => Number(!ctx.ubIds[a.key]) - Number(!ctx.ubIds[b.key]) || a.price - b.price);
-  const buy: CatalogItem | undefined = fits.find((i) => i.key === step.key) ?? fits[0];
-  if (buy) out.push(source("buy", buy));
-  return out;
+  return [...out, ...fits.map((i) => source("buy", i))];
 }
 
 /** The redeemed line's source for a step, or why it can't do it with `uses` already counted. */
@@ -197,7 +198,7 @@ function redeemedSource(step: ShapeStep, g: CalcGrant, players: Map<number, Play
   const p = players.get(ctx.player.id)!;
   // the server takes no redeemed upgrade while one waits on him, so it can only be the plan's first dev step
   if (step.kind === "dev" && (step.from !== ctx.player.dev || r.devWaiting || p.grantDevWaiting)) return { error: "" };
-  const check = { roster: players, pending: [], uses, starts: r.starts, now: new Date(r.now), catalog, catalogUnread: r.catalogUnread };
+  const check = { roster: players, pending: [], uses, starts: r.starts, now: new Date(r.now), catalog };
   let error = "";
   // its own item first, then what it can also be used as (an OTA-XL as an OL-OTA-XL)
   for (const key of step.kind === "ota" ? grantUseKeys(g.grantKey, catalog) : [g.grantKey]) {
@@ -211,22 +212,28 @@ function redeemedSource(step: ShapeStep, g: CalcGrant, players: Map<number, Play
     const asText = as ? ` as ${itemLabel(catalog, as)}` : "";
     return {
       id: `redeemed:${g.optionItemId}`, type: "redeemed", key: c.itemKey, label: `${g.label}${asText}`, price: 0, points: pointsEffect(catalog, key)?.points ?? 0,
-      name: `${g.label}${asText} · ${g.event} · ${deadlineText(g)}`, rules: redeemedRules(g, key, ctx),
+      // the key it resolves to (a Dev Increase's step), so the limit it counts toward is named
+      name: `${g.label}${asText} · ${g.event} · ${deadlineText(g)}`, rules: redeemedRules(g, c.itemKey, ctx),
       grant: { eventId: g.eventId, optionItemId: g.optionItemId, event: g.event, ...(as ? { as } : {}) },
     };
   }
   return { error };
 }
 
-const redeemedSources = (step: ShapeStep, players: Map<number, PlayerInfo>, ctx: SourceContext): Source[] =>
-  ctx.redeemed.items.flatMap((g) => { const s = redeemedSource(step, g, players, ctx.redeemed.uses, ctx); return "error" in s ? [] : [s]; });
+const redeemedSources = (step: ShapeStep, players: Map<number, PlayerInfo>, ctx: SourceContext, uses: RedeemedUse[] = ctx.redeemed.uses): Source[] =>
+  ctx.redeemed.items.flatMap((g) => { const s = redeemedSource(step, g, players, uses, ctx); return "error" in s ? [] : [s]; });
+
+/** A redeemed use as the limits will count it once made. */
+const asUse = (key: string, label: string, grantKey: string, qty: number, now: string): RedeemedUse =>
+  ({ discordUserId: "", itemKey: key, rawName: label, qty, carried: false, usedAt: now, ...(key !== grantKey ? { aka: grantKey } : {}) });
+const grantOf = (s: Source, r: Redeemed): CalcGrant => r.items.find((x) => x.optionItemId === s.grant!.optionItemId)!;
 
 // ---------- the shape of the plan ----------
 
-/** How many more of this line the redemption limits allow now. */
-function allowed(g: CalcGrant, key: string, r: Redeemed): number {
+/** How many more of this line the redemption limits allow now, with `uses` already counted. */
+function allowed(g: CalcGrant, key: string, r: Redeemed, uses: RedeemedUse[]): number {
   let n = g.left;
-  while (n > 0 && redemptionLimitErrors(r.starts, r.now, r.uses, [{ keys: [key, g.grantKey], qty: n }], r.catalog).length) n--;
+  while (n > 0 && redemptionLimitErrors(r.starts, r.now, uses, [{ keys: [key, g.grantKey], qty: n }], r.catalog).length) n--;
   return n;
 }
 
@@ -234,16 +241,21 @@ function allowed(g: CalcGrant, key: string, r: Redeemed): number {
  * The redeemed OTAs as items the planner can use like held ones: added to the store's catalog under keys of their own, never for sale,
  * each with its own points, limit per rating and season cap. Lines that do the same are one kind. Null: none for this player.
  */
-function redeemedKinds(r: Redeemed, position: string, store: Catalog): { catalog: Catalog; held: Record<string, number> } | null {
+export function redeemedKinds(r: Redeemed, position: string, store: Catalog): { catalog: Catalog; held: Record<string, number> } | null {
   const kinds = new Map<string, { item: CatalogItem; units: number }>();
-  for (const g of r.items) {
-    if (grantKind(g.grantKey, r.catalog) !== "ota") continue;
-    const best = grantUseKeys(g.grantKey, r.catalog).filter((k) => !r.catalogUnread || k === g.grantKey)
+  const lines = r.items.flatMap((g) => {
+    if (grantKind(g.grantKey, r.catalog) !== "ota") return [];
+    const best = grantUseKeys(g.grantKey, r.catalog)
       .flatMap((key) => { const e = pointsEffect(r.catalog, key); return e && positionAllows(position, e.positions) ? [{ key, e }] : []; })
       .sort((a, b) => b.e.points - a.e.points)[0];
-    if (!best) continue;
-    const units = allowed(g, best.key, r);
+    return best ? [{ g, best }] : [];
+  });
+  // lines under one limit share it, so the units are counted over all of them together: the ones with the most points first
+  const uses = [...r.uses];
+  for (const { g, best } of lines.sort((a, b) => b.best.e.points - a.best.e.points || Number(a.best.e.seasonCap) - Number(b.best.e.seasonCap))) {
+    const units = allowed(g, best.key, r, uses);
     if (!units) continue;
+    uses.push(asUse(best.key, g.label, g.grantKey, units, r.now));
     const effect = { ...best.e, attributes: attributesOf(best.e, r.catalog) };
     const sig = JSON.stringify(effect), has = kinds.get(sig);
     if (has) { has.units += units; continue; }
@@ -274,11 +286,12 @@ export function otaShape(input: OtaPlanInput & { catalog: Catalog }, ctx: Source
   if (bad(mixed) === bad(store)) {
     // what the store's own plan would cost with redeemed items put on its purchases, dearest first
     const shape = shapeOf(store.items, []), players = before(shape, ctx), left = new Map<string, number>(ctx.redeemed.items.map((g) => [`redeemed:${g.optionItemId}`, g.left]));
+    const uses = [...ctx.redeemed.uses];
     let saved = 0;
     for (const { i, price } of store.items.map((it, i) => ({ i, price: it.fromHeld ? 0 : it.price })).sort((a, b) => b.price - a.price)) {
       if (!price) continue;
-      const s = redeemedSources(shape[i], players[i], ctx).find((x) => (left.get(x.id) ?? 0) > 0);
-      if (s) { left.set(s.id, left.get(s.id)! - 1); saved += price; }
+      const s = redeemedSources(shape[i], players[i], ctx, uses).find((x) => (left.get(x.id) ?? 0) > 0);
+      if (s) { left.set(s.id, left.get(s.id)! - 1); uses.push(asUse(s.key, s.label, grantOf(s, ctx.redeemed).grantKey, 1, ctx.redeemed.now)); saved += price; }
     }
     if (mixed.cost >= store.cost - saved) return keep;
   }
@@ -324,74 +337,108 @@ function overLimit(picked: { source: Source; step: ShapeStep }[], ctx: SourceCon
 }
 
 /** Why the source can't be picked for step `i`, given what the other steps take; undefined: it can. */
-function taken(i: number, s: Source, steps: ShapeStep[], players: Map<number, PlayerInfo>[], picks: Chosen, all: Chosen, ctx: SourceContext): string | undefined {
-  const others = picks.filter((x, j): x is Source => j !== i && x != null);
+function taken(i: number, s: Source, steps: ShapeStep[], players: Map<number, PlayerInfo>[], picked: Chosen, ctx: SourceContext): string | undefined {
+  const others = picked.filter((x, j): x is Source => j !== i && x != null);
   if (s.type === "redeemed") {
-    const g = ctx.redeemed.items.find((x) => x.optionItemId === s.grant!.optionItemId)!;
+    const g = grantOf(s, ctx.redeemed);
     if (others.filter((x) => x.id === s.id).length >= g.left) return "Another step uses it.";
-    const uses = [...ctx.redeemed.uses, ...others.filter((x) => x.type === "redeemed").map((x): RedeemedUse => {
-      const own = ctx.redeemed.items.find((y) => y.optionItemId === x.grant!.optionItemId)!;
-      return { discordUserId: "", itemKey: x.key, rawName: x.label, qty: 1, carried: false, usedAt: ctx.redeemed.now, ...(x.key !== own.grantKey ? { aka: own.grantKey } : {}) };
-    })];
+    const uses = [...ctx.redeemed.uses, ...others.filter((x) => x.type === "redeemed").map((x) => asUse(x.key, x.label, grantOf(x, ctx.redeemed).grantKey, 1, ctx.redeemed.now))];
     const again = redeemedSource(steps[i], g, players[i], uses, ctx);
     return "error" in again ? again.error : undefined;
   }
   if (s.type === "held" && others.filter((x) => x.id === s.id).length >= (heldCounts(ctx.held)[s.key] ?? 0)) return "Another step uses it.";
   if (s.type === "buy" && !ctx.ubIds[s.key]) return isSiteKey(s.key) ? "Buying it isn't available right now." : "Not in UnbelievaBoat's store yet.";
-  const picked = all.flatMap((x, j) => (j !== i && storeKeyed(x) ? [{ source: x, step: steps[j] }] : []));
-  return overLimit([...picked, { source: s, step: steps[i] }], ctx, s.key) ?? undefined;
+  const bought = picked.flatMap((x, j) => (j !== i && storeKeyed(x) ? [{ source: x, step: steps[j] }] : []));
+  return overLimit([...bought, { source: s, step: steps[i] }], ctx, s.key) ?? undefined;
 }
 
 /**
- * Where each step comes from, with the member's `picks` (source id by step index). Steps a redeemed item fits are picked by the member,
- * with nothing picked for them; the others take a held store item, else buy one. Null: no redeemed item fits any step, so the calculator
- * does what it does without them.
+ * The OTAs picked so far as a plan of their own, for the leftover: each under a key of its own with the rules of what was picked (a step
+ * not picked yet has nothing to give).
  */
-export function sourcePlan(steps: ShapeStep[], ctx: SourceContext, picks: Readonly<Record<number, string>> = {}): SourcePlan | null {
+function pickedPlan(steps: ShapeStep[], chosen: Chosen, ctx: SourceContext): { plan: OtaPlan; catalog: Catalog } {
+  const own: CatalogItem[] = [], items: PlanItem[] = [];
+  steps.forEach((s, i) => {
+    if (s.kind !== "ota") return;
+    const c = chosen[i], key = `pick~${i}`, used = pointsUsed(s);
+    if (c) {
+      const from = c.type === "redeemed" ? ctx.redeemed.catalog : ctx.catalog, effect = pointsEffect(from, c.key)!;
+      const uncapped = c.type === "redeemed" && !ctx.redeemed.starts.length; // no season calendar, no season cap
+      own.push({ ...byKey(from, c.key)!, key, effect: { ...effect, attributes: attributesOf(effect, from), ...(uncapped ? { seasonCap: false } : {}) } });
+    }
+    items.push({ key: key as OtaKey, label: c?.label ?? s.label, price: 0, fromHeld: true, add: s.add, points: c?.points ?? used, leftover: c ? c.points - used : 0 });
+  });
+  return {
+    catalog: { ...ctx.catalog, items: [...ctx.catalog.items, ...own] },
+    plan: { items, buy: [], cost: 0, value: 0, leftover: items.reduce((a, x) => a + x.leftover, 0), planned: {}, notFromStore: [], blockers: [] },
+  };
+}
+
+/** Does the chosen source still do the step as it now is (with a second player on it)? */
+function stillFits(step: ShapeStep, c: Source, players: Map<number, PlayerInfo>, ctx: SourceContext): boolean {
+  if (c.type !== "redeemed") return storeFits(step, c.key, players, ctx);
+  const s = redeemedSource(step, grantOf(c, ctx.redeemed), players, ctx.redeemed.uses, ctx);
+  return !("error" in s) && s.key === c.key;
+}
+
+/**
+ * Where each step comes from, with the member's `picks` (source id by step index). Once a redeemed item fits any step, the member picks
+ * every step, and nothing is picked for them. `share`: a teammate who takes leftover points of the OTAs picked. Null: no redeemed item
+ * fits any step, so the calculator does what it does without them.
+ */
+export function sourcePlan(steps: ShapeStep[], ctx: SourceContext, picks: Readonly<Record<number, string>> = {}, share?: SourceShare): SourcePlan | null {
   const players = before(steps, ctx);
+  let redeemedFit = false;
   const all = steps.map((s, i) => {
     const red = redeemedSources(s, players[i], ctx);
-    return { picker: red.length > 0, options: [...storeSources(s, players[i], ctx), ...red] };
+    if (red.length) redeemedFit = true;
+    return [...storeSources(s, players[i], ctx), ...red];
   });
-  if (!all.some((x) => x.picker)) return null;
+  if (!redeemedFit) return null;
 
-  const picked: Chosen = steps.map(() => null);
+  const chosen: Chosen = steps.map(() => null);
   steps.forEach((_, i) => {
-    const want = all[i].picker ? all[i].options.find((o) => o.id === picks[i]) : undefined;
-    if (want && !taken(i, want, steps, players, picked, picked, ctx)) picked[i] = want;
+    const want = all[i].find((o) => o.id === picks[i]);
+    if (want && !taken(i, want, steps, players, chosen, ctx)) chosen[i] = want;
   });
   // a redeemed dev upgrade blocks every other one on him until an admin applies it: the later dev steps wait
   const firstDev = steps.findIndex((s) => s.kind === "dev");
-  const deferred = steps.map((s, i) => s.kind === "dev" && i !== firstDev && picked[firstDev]?.type === "redeemed");
-
-  // the steps with no choice: a held item that is still free, else one to buy
-  const chosen: Chosen = [...picked];
-  const heldLeft = heldCounts(ctx.held);
-  for (const s of picked) if (s?.type === "held") heldLeft[s.key]--;
-  steps.forEach((step, i) => {
-    if (all[i].picker || deferred[i]) return;
-    const held = all[i].options.filter((o) => o.type === "held" && heldLeft[o.key] > 0);
-    const own = held.find((o) => o.key === step.key) ?? held[0];
-    if (own) heldLeft[own.key]--;
-    chosen[i] = own ?? all[i].options.find((o) => o.type === "buy") ?? null;
-  });
+  const deferred = steps.map((s, i) => s.kind === "dev" && i !== firstDev && chosen[firstDev]?.type === "redeemed");
+  deferred.forEach((d, i) => { if (d) chosen[i] = null; });
 
   const blockers: string[] = [];
-  const storeChosen = chosen.flatMap((x, j) => (storeKeyed(x) ? [{ source: x, step: steps[j] }] : []));
-  const over = overLimit(storeChosen, ctx);
-  if (over) blockers.push(over);
-  steps.forEach((step, i) => { if (!all[i].picker && !deferred[i] && !chosen[i]) blockers.push(`Nothing you can buy or use does ${step.label} right now.`); });
+  steps.forEach((step, i) => { if (!deferred[i] && !all[i].length) blockers.push(`Nothing you can buy or use does ${step.label} right now.`); });
 
-  const out: SourceStep[] = steps.map((shape, i) => ({
-    shape, picker: all[i].picker, chosen: chosen[i], ...(deferred[i] ? { deferred: true } : {}),
-    options: all[i].options.map((o) => { const why = all[i].picker && picked[i]?.id !== o.id ? taken(i, o, steps, players, picked, chosen, ctx) : undefined; return why ? { ...o, disabled: why } : o; }),
+  // the leftover of what was picked, on a second player
+  const picked = pickedPlan(steps, chosen, ctx);
+  let shaped = steps;
+  if (share && picked.plan.leftover > 0) {
+    const split = splitLeftover(picked.plan, ctx.player, share.player, share.add, ctx.season, picked.catalog, ctx.noSeasonCap);
+    blockers.push(...split.blockers);
+    let n = 0;
+    shaped = steps.map((s) => {
+      if (s.kind !== "ota") return s;
+      const second = split.items[n++].second;
+      return second ? { ...s, second } : s;
+    });
+    // together with the earlier steps the second player's points must still pass each item's own rules
+    const after = before(shaped, ctx);
+    shaped.forEach((s, i) => {
+      const c = chosen[i];
+      if (c && s.kind === "ota" && s.second && !stillFits(s, c, after[i], ctx)) blockers.push(`${share.player.name}'s points don't fit ${c.label} in this order. Change them.`);
+    });
+  }
+
+  const out: SourceStep[] = shaped.map((shape, i) => ({
+    shape, chosen: chosen[i], ...(deferred[i] ? { deferred: true } : {}),
+    options: all[i].map((o) => { const why = chosen[i]?.id !== o.id ? taken(i, o, steps, players, chosen, ctx) : undefined; return why ? { ...o, disabled: why } : o; }),
   }));
-  const run = runOf(steps, chosen, ctx);
+  const run = runOf(shaped, chosen, ctx);
   return {
-    steps: out, run: run.steps, missing: run.missing, blockers,
+    steps: out, run: run.steps, missing: run.missing, blockers, picked,
     complete: steps.every((_, i) => deferred[i] || chosen[i] != null),
     cost: run.steps.reduce((a, s) => a + (s.buy ? s.price : 0), 0),
-    wasted: steps.reduce((a, s, i) => a + (s.kind === "ota" && chosen[i] ? chosen[i]!.points - pointsUsed(s) : 0), 0),
+    wasted: shaped.reduce((a, s, i) => a + (s.kind === "ota" && chosen[i] ? chosen[i]!.points - pointsUsed(s) : 0), 0),
   };
 }
 

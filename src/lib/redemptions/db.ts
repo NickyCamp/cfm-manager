@@ -99,19 +99,25 @@ async function eventRead<T>(client: Client, what: string, read: (cols: string) =
   return r.data;
 }
 
-/** The league's admin unlocks: redemption id -> option item ids. */
-export async function loadUnlocks(leagueId: string, client: Client = supabaseAdmin): Promise<Map<string, string[]>> {
+/** The league's admin unlocks: redemption id -> option item ids. `strict`: a failed read throws instead of counting as no unlocks. */
+export async function loadUnlocks(leagueId: string, client: Client = supabaseAdmin, strict = false): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>();
   try {
     for (let from = 0; ; from += 1000) {
       const { data, error } = await client().from("redemption_unlocks").select("redemption_id, option_item_id").eq("league_id", leagueId)
         .order("redemption_id").order("option_item_id").range(from, from + 999);
       // not there (migration 0036 not run): nothing is unlocked, and nothing to log
-      if (error) { if (!isMissing(error)) console.error(`redemptions: couldn't read the unlocked items: ${error.message}`); return out; }
+      if (error) {
+        if (isMissing(error)) return out;
+        if (strict) throw new Error(`couldn't read the unlocked items: ${error.message}`);
+        console.error(`redemptions: couldn't read the unlocked items: ${error.message}`);
+        return out;
+      }
       for (const r of (data || []) as Row[]) out.set(String(r.redemption_id), [...(out.get(String(r.redemption_id)) ?? []), String(r.option_item_id)]);
       if ((data || []).length < 1000) return out;
     }
   } catch (e) {
+    if (strict) throw e;
     console.error(`redemptions: couldn't read the unlocked items: ${(e as Error).message}`);
     return out;
   }
@@ -134,14 +140,14 @@ export async function loadEvents(leagueId: string, o: { publishedOnly?: boolean 
 }
 
 /** The league's picks, oldest first; `discordId`: one member's only. */
-export async function loadRedemptions(leagueId: string, discordId?: string, client: Client = supabaseAdmin): Promise<Redemption[]> {
+export async function loadRedemptions(leagueId: string, discordId?: string, client: Client = supabaseAdmin, o: { strictUnlocks?: boolean } = {}): Promise<Redemption[]> {
   const rows = await allRows("the picks", (from, to) => {
     let q = client().from("redemptions").select(REDEMPTION_COLS).eq("league_id", leagueId);
     if (discordId) q = q.eq("discord_user_id", discordId);
     return q.order("redeemed_at").order("id").range(from, to);
   });
   if (!rows.length) return [];
-  const unlocks = await loadUnlocks(leagueId, client);
+  const unlocks = await loadUnlocks(leagueId, client, o.strictUnlocks);
   return rows.map((r) => withUnlocks(redemptionOf(r), unlocks));
 }
 

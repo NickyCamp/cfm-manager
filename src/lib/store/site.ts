@@ -217,6 +217,10 @@ type MemberState = {
   now: Date;
   buyReady: boolean;
   useReady: boolean;
+  /** The uses waiting for an admin could be read. */
+  pendingRead: boolean;
+  /** useReady without what UnbelievaBoat has to answer: what a redeemed item's use needs. */
+  grantReady: boolean;
   blocked: boolean;
   needsAccess: boolean;
   problems: string[];
@@ -276,6 +280,8 @@ async function readMember(setup: Setup, discordId: string): Promise<MemberState>
     now,
     buyReady: buys.ok && uses.ok && locksCol && !needsAccess && loaded.ok, // buying and using both need the lock table (migration 0019)
     useReady: uses.ok && pend.ok && usesCol && locksCol && (inv.ok || onSite.length > 0) && loaded.ok,
+    pendingRead: pend.ok,
+    grantReady: uses.ok && pend.ok && usesCol && locksCol && loaded.ok,
     siteReady: Boolean(sp?.ok) && buys.ok && uses.ok && locksCol && loaded.ok,
     blocked: stuck.ok && stuck.v,
     needsAccess, problems,
@@ -367,6 +373,10 @@ export type CalcMine = {
   /** buyReady for the items held on the site (they need no UnbelievaBoat inventory). */
   siteBuyReady?: boolean;
   useReady: boolean;
+  /** The uses waiting for an admin could be read; without them nothing can be used from the calculator. */
+  pendingRead: boolean;
+  /** A redeemed item can be used: useReady without what UnbelievaBoat has to answer. */
+  grantReady: boolean;
   /** An earlier request of the member's needs an admin: nothing can be bought or used. */
   blocked: boolean;
   needsAccess: boolean;
@@ -423,19 +433,26 @@ export async function loadCalcStore(slug: string, p: Player): Promise<CalcStore>
   }
 }
 
+/** What loadCalcMine reads through; a test stands in for it. */
+export type CalcMineDeps = {
+  setup: typeof storeSetup; league: typeof getLeagueData; catalog: typeof catalogOrDefault; gate: typeof calcGate;
+  member: typeof readMember; roster: typeof ownRoster; redeemed: typeof loadCalcRedeemed;
+};
+const calcMineDeps: CalcMineDeps = { setup: storeSetup, league: getLeagueData, catalog: catalogOrDefault, gate: calcGate, member: readMember, roster: ownRoster, redeemed: loadCalcRedeemed };
+
 /** GET .../store/calc?player=<id>: the member's own items, Tickets and limits for a player on their team (the calculator asks once Store rules is ticked). */
-export async function loadCalcMine(slug: string, playerId: number): Promise<CalcMineReply & { status: number }> {
+export async function loadCalcMine(slug: string, playerId: number, deps: CalcMineDeps = calcMineDeps): Promise<CalcMineReply & { status: number }> {
   const fail = (status: number, error: string) => ({ ok: false as const, status, error });
   try {
-    const setup = await storeSetup(slug);
+    const setup = await deps.setup(slug);
     if (!setup) return fail(404, "This league doesn't have a store yet.");
-    const d = await getLeagueData(slug);
+    const d = await deps.league(slug);
     const p = d?.players.find((x) => x.id === playerId);
     if (!p) return fail(404, "That player isn't in the league data.");
-    const g = await calcGate(slug, setup, p, await catalogOrDefault(setup.lg.id));
+    const g = await deps.gate(slug, setup, p, await deps.catalog(setup.lg.id));
     if (!g.ok) return fail(403, g.note);
     // loadCalcRedeemed never throws: a failure there is only said
-    const [m, roster, redeemed] = await Promise.all([readMember(setup, g.who.discordId), ownRoster(slug, true), loadCalcRedeemed(setup.lg.id, g.who.discordId, { playerId: p.id, starts: setup.starts })]);
+    const [m, roster, redeemed] = await Promise.all([deps.member(setup, g.who.discordId), deps.roster(slug, true), deps.redeemed(setup.lg.id, g.who.discordId, { playerId: p.id, starts: setup.starts })]);
     const relevant = (k: string) => kindOfUse(k, m.catalog) === "ota" || kindOfUse(k, m.catalog) === "dev";
     const ubIds: Record<string, string> = {};
     // only what is on sale has a store id: the planner can't buy a hidden or deleted item
@@ -456,7 +473,7 @@ export async function loadCalcMine(slug: string, playerId: number): Promise<Calc
         teammates: roster.players.filter((x) => x.id !== p.id && Object.keys(x.ratings).length > 0).map((x) => applyPending(x, m.pending, m.catalog)),
         limits: limitRows(setup.starts, m.now, m.usesList, m.catalog, m.purchases).rows,
         startDay: m.season >= 2 && m.now.getTime() < startDayEnd(setup.starts[m.season - 1]),
-        buyReady: m.buyReady && !m.blocked, siteBuyReady: m.siteReady && !m.blocked, useReady: m.useReady && !m.blocked, blocked: m.blocked, needsAccess: m.needsAccess, problems: m.problems, redeemed,
+        buyReady: m.buyReady && !m.blocked, siteBuyReady: m.siteReady && !m.blocked, useReady: m.useReady && !m.blocked, pendingRead: m.pendingRead, grantReady: m.grantReady, blocked: m.blocked, needsAccess: m.needsAccess, problems: m.problems, redeemed,
       },
     };
   } catch (e) {

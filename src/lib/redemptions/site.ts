@@ -195,7 +195,7 @@ export function siteRedeem(slug: string, input: Record<string, unknown>): Promis
 
 export const NO_TEAM_TEXT = "You don't run a team in this league, so there's no one to use an item on.";
 
-export type UseForm = Pick<UseGrantInput, "eventId" | "optionItemId" | "requestId" | "players" | "choice" | "note" | "units" | "as" | "expectItemKey">;
+export type UseForm = Pick<UseGrantInput, "eventId" | "optionItemId" | "requestId" | "players" | "choice" | "note" | "units" | "as" | "expectItemKey" | "fromSite">;
 /** The member's own team and its players, never anyone else's. */
 export type MemberTeam = { team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[]; /** When the data the players come from was pulled. */ syncedAt?: string | null };
 
@@ -238,11 +238,12 @@ export function parseGrantUse(input: Record<string, unknown>): UseForm | null {
     choice: typeof input.choice === "string" ? input.choice.slice(0, 20) : undefined,
     note: typeof input.note === "string" ? input.note.slice(0, 1000) : undefined,
     ...(typeof input.as === "string" ? { as: input.as.slice(0, 40) } : {}),
+    ...(typeof input.expectItemKey === "string" ? { expectItemKey: input.expectItemKey.slice(0, 40) } : {}),
     ...(units ? { units: { mini: Number(units.mini ?? 0), bulk: Number(units.bulk ?? 0) } } : {}),
   };
 }
 
-/** POST .../redemptions/use  { eventId, optionItemId, requestId, players: [{id, add?}], choice?, note?, units?, as? }: the member and their
+/** POST .../redemptions/use  { eventId, optionItemId, requestId, players: [{id, add?}], choice?, note?, units?, as?, expectItemKey? }: the member and their
  *  team come from the session; only their own team's players can be picked. */
 export function siteGrantUse(slug: string, input: Record<string, unknown>): Promise<ActionReply> {
   return answer(async () => {
@@ -250,7 +251,7 @@ export function siteGrantUse(slug: string, input: Record<string, unknown>): Prom
     if (!who.ok) return refuse(who.status, who.error);
     const form = parseGrantUse(input);
     if (!form) return refuse(400, "That request wasn't understood.");
-    return grantUseFor(who, slug, form, await ownRoster(slug, true));
+    return grantUseFor(who, slug, { ...form, fromSite: true }, await ownRoster(slug, true));
   });
 }
 
@@ -326,7 +327,7 @@ export type MyGrantUse = { requestId: string; item: string; /** "Alex Example (Q
 export type RedeemPage =
   | { state: "missing" | "signin" | "notMember" | "nolink" }
   | { state: "unavailable"; error: string }
-  | { state: "ready"; events: MemberEvent[]; /** The league's redemption inventory, for what each item does. */ catalog: Catalog; /** null: nothing left to use, or it couldn't be read (`useError`). */ use: UseData | null; useError?: string; myUses: MyGrantUse[] };
+  | { state: "ready"; /** The signed-in user's id (their own), for keying what the page keeps per person. */ viewer: string; events: MemberEvent[]; /** The league's redemption inventory, for what each item does. */ catalog: Catalog; /** null: nothing left to use, or it couldn't be read (`useError`). */ use: UseData | null; useError?: string; myUses: MyGrantUse[] };
 
 async function loadUseData(slug: string, leagueId: string, discordId: string, starts: string[], events: MemberEvent[], catalog: Catalog): Promise<UseData> {
   const db = grantUseDb(leagueId);
@@ -345,7 +346,7 @@ export const redeemPageCatalog = (events: readonly unknown[], uses: readonly unk
 export async function loadRedeemPage(slug: string): Promise<RedeemPage> {
   const who = await whoMayRedeem(slug);
   if (!who.ok) return { state: who.state };
-  const { leagueId, discordId } = who;
+  const { leagueId, discordId, userId } = who;
   try {
     const all = await loadEvents(leagueId, { publishedOnly: true });
     const [picks, uses] = all.length
@@ -365,7 +366,7 @@ export async function loadRedeemPage(slug: string): Promise<RedeemPage> {
       const v = grantViewOf(r, { catalog });
       return { requestId: v.requestId, item: v.item, players: v.players.map((p) => `${p.name} (${p.position})${p.todo ? `: ${p.todo}` : ""}`), note: v.note, usedAt: v.usedAt, status: v.status, text: memberStatus(v) };
     }) : [];
-    return { state: "ready", events, catalog, use, ...(useError ? { useError } : {}), myUses };
+    return { state: "ready", viewer: userId, events, catalog, use, ...(useError ? { useError } : {}), myUses };
   } catch (e) {
     if (e instanceof RedemptionsUnavailable) return { state: "unavailable", error: e.message };
     throw e;
