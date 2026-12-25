@@ -122,7 +122,7 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
         const mine = (all ?? []).filter((r) => r.discordUserId === row.discordUserId && !(r.status === "pending" && r.needsReview) && !(r.status === "applied" && r.verifyState == null));
         const earlier: EarlierUse[] = [
           ...earlierRedeemed(row, mine).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r), applied: r.status === "applied" })),
-          ...refundedUnder(row, mine).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r), undone: undoneHow(row, r) })),
+          ...refundedUnder(row, mine).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r), undone: undoneHow(row, r), undoneAt: r.appliedAt })),
         ];
         // what the posts told the admin to type, where that is certain
         const certain = Object.fromEntries(row.details.players.flatMap((p) => {

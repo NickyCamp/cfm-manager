@@ -114,7 +114,7 @@ async function superBowlDates(deadline: number | undefined, deps: CronDeps, out:
           continue;
         }
         if (plan.step === "season" && plan.guessed) deps.log(`redemption Super Bowl dates: event ${e.eventId} of ${league.slug} opened in an offseason with no regular-season pull seen just before; it runs to the ${plan.season} season's offseason. An admin should check that.`);
-        await saveSuperBowlStep(e.leagueId, e.eventId, plan.step === "stamp" ? "stamp" : plan.step === "seen" ? { seen: plan.seen } : { season: plan.season }, deps.now(), deps.client, e.closesAt);
+        await saveSuperBowlStep(e.leagueId, e.eventId, plan.step === "stamp" ? { stamp: plan.season } : plan.step === "seen" ? { seen: plan.seen } : { season: plan.season }, deps.now(), deps.client, e.closesAt);
         if (plan.step === "stamp") done++;
       }
     } catch (e) { deps.log(`redemption Super Bowl dates of ${league.slug} failed: ${(e as Error).message}`); }

@@ -81,16 +81,18 @@ const noColumn = (e: DbError | null | undefined) => isMissing(e) || e?.code === 
 // is read with the old columns and the setting is off. Any other failed read throws, so the setting is never read as "off" by mistake (an
 // editor saved then would switch it off and drop a stamped date), and there is no second query that could fail the whole list.
 const SUPER_BOWL_COLS = ", use_by_super_bowl";
-// per client, so one without the columns (a test's, or before the migration) is asked once and the others aren't affected
-const superBowlColsMissing = new WeakMap<Client, true>();
+// per client, so one without the columns (a test's, or before the migration) is asked once and the others aren't affected; remembered for
+// 30 s (as store/db.ts does), so the columns are used soon after the migration is run
+const superBowlColsMissing = new WeakMap<Client, number>();
+const COLS_MISSING_MS = 30_000;
 
 /** Runs `read` with the new columns, then (once they're known to be missing for this client) with the old ones. */
 async function eventRead<T>(client: Client, what: string, read: (cols: string) => PromiseLike<{ data: T; error: DbError | null }>): Promise<T> {
-  if (!superBowlColsMissing.has(client)) {
+  if (!((superBowlColsMissing.get(client) ?? 0) > Date.now())) {
     const r = await read(EVENT_COLS + SUPER_BOWL_COLS);
     if (!r.error) return r.data;
     if (!noColumn(r.error) || isMissing(r.error)) return unavailable(what, r.error);
-    superBowlColsMissing.set(client, true);
+    superBowlColsMissing.set(client, Date.now() + COLS_MISSING_MS);
   }
   const r = await read(EVENT_COLS);
   if (r.error) return unavailable(what, r.error);
@@ -237,14 +239,15 @@ export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): 
       return unavailable("unlocking the item", error);
     },
     async superBowlReady() {
-      const { error } = await db().from("redemption_events").select("use_by_super_bowl, use_by_season", { head: true, count: "exact" }).limit(1);
+      // not a head read: that one comes back with no error message
+      const { error } = await db().from("redemption_events").select("use_by_super_bowl, use_by_season, use_by_seen").limit(1);
       if (error) console.error(`redemptions: the Super Bowl setting can't be saved: ${noColumn(error) ? "migration 0036 hasn't been run" : error.message}`);
       return !error;
     },
     async setSuperBowl(eventId, on) {
       // the season that closes it is worked out afresh by the cron (superBowl.ts)
       // turning it on clears the date in the same write: the cron stamps it at the advance after the Super Bowl
-      const { error } = await db().from("redemption_events").update({ use_by_super_bowl: on, use_by_season: null, ...(on ? { use_by: null } : {}) }).eq("league_id", leagueId).eq("id", eventId);
+      const { error } = await db().from("redemption_events").update({ use_by_super_bowl: on, use_by_season: null, use_by_seen: null, ...(on ? { use_by: null } : {}) }).eq("league_id", leagueId).eq("id", eventId);
       if (error) return unavailable("saving the Super Bowl setting", error);
     },
     async usesOf(redemptionId) {
@@ -348,14 +351,18 @@ export async function loadStackableUses(leagueId: string, client: Client = supab
  *  redrawn again when the new date passes. */
 export type PassedDates = { closedFor?: string; expiredFor?: string };
 
-/** Every league's published events waiting for their Super Bowl use-by. None without migration 0036. */
+let toldSuperBowlMissing = false;
+/** Every league's published events waiting for their Super Bowl use-by. None without migration 0036 (logged once per process). */
 export async function loadSuperBowlEvents(client: Client = supabaseAdmin): Promise<(SuperBowlEvent & { leagueId: string; eventId: string; closesAt: string })[]> {
   const out: (SuperBowlEvent & { leagueId: string; eventId: string; closesAt: string })[] = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await client().from("redemption_events").select("id, league_id, opens_at, closes_at, published_at, use_by_season, use_by_seen")
       .eq("use_by_super_bowl", true).is("use_by", null).not("published_at", "is", null).order("id").range(from, from + 999);
     if (error) {
-      if (isMissing(error) || error.code === "42703" || error.code === "PGRST204") return out;
+      if (noColumn(error)) {
+        if (!toldSuperBowlMissing) { toldSuperBowlMissing = true; console.error(`redemptions: no Super Bowl use-by is stamped until migration 0036 is run (${error.code}: ${error.message})`); }
+        return out;
+      }
       return unavailable("the Super Bowl events", error);
     }
     for (const r of (data || []) as Row[]) {
@@ -372,17 +379,18 @@ export async function loadSuperBowlEvents(client: Client = supabaseAdmin): Promi
 
 /** Saves the season that closes an event, or stamps its use-by; each only once. A stamp while picking is still open closes picking at the same
  *  moment (`closesAt`: the event's), so no one picks items that are already expired and the use-by is never before the close (cleanHeader). */
-export async function saveSuperBowlStep(leagueId: string, eventId: string, step: { season: number } | { seen: SeenPull } | "stamp", now: Date, client: Client = supabaseAdmin, closesAt?: string): Promise<void> {
+export async function saveSuperBowlStep(leagueId: string, eventId: string, step: { season: number } | { seen: SeenPull | null } | { stamp: number }, now: Date, client: Client = supabaseAdmin, closesAt?: string): Promise<void> {
   const at = now.toISOString();
-  const closeNow = step === "stamp" && closesAt != null && Date.parse(closesAt) > now.getTime();
-  if (step !== "stamp" && "seen" in step) {
+  const closeNow = "stamp" in step && closesAt != null && Date.parse(closesAt) > now.getTime();
+  if ("seen" in step) {
     const { error } = await client().from("redemption_events").update({ use_by_seen: step.seen }).eq("league_id", leagueId).eq("id", eventId).eq("use_by_super_bowl", true).is("use_by_season", null);
     if (error) unavailable("saving the last pull before the event opened", error);
     return;
   }
-  const q = client().from("redemption_events").update(step === "stamp" ? { use_by: at, ...(closeNow ? { closes_at: at } : {}) } : { use_by_season: step.season })
+  const q = client().from("redemption_events").update("stamp" in step ? { use_by: at, ...(closeNow ? { closes_at: at } : {}) } : { use_by_season: step.season })
     .eq("league_id", leagueId).eq("id", eventId).eq("use_by_super_bowl", true).is("use_by", null);
-  const { error } = await (step === "stamp" ? q : q.is("use_by_season", null));
+  // a stamp only for the season it was planned for: an editor who switched the setting off and on since has cleared it
+  const { error } = await ("stamp" in step ? q.eq("use_by_season", step.stamp) : q.is("use_by_season", null));
   if (error) unavailable("saving the Super Bowl use-by", error);
 }
 

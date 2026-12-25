@@ -22,8 +22,8 @@ export const SEEN_MS = 7 * 86_400_000;
  *  before it opened. "stamp": that offseason has come. "none": nothing to do, with `why` (the cron logs it). */
 export type SuperBowlPlan =
   | { step: "season"; season: number; guessed?: true }
-  | { step: "seen"; seen: SeenPull }
-  | { step: "stamp" }
+  | { step: "seen"; seen: SeenPull | null }
+  | { step: "stamp"; season: number }
   | { step: "none"; why: string };
 
 export function superBowlPlan(e: SuperBowlEvent, season: { year: number; stage: number } | null | undefined, now: Date, pulledAt: string | null = null): SuperBowlPlan {
@@ -32,8 +32,10 @@ export function superBowlPlan(e: SuperBowlEvent, season: { year: number; stage: 
   const { year, stage } = season;
   const pulled = pulledAt ? Date.parse(pulledAt) : NaN, opens = Date.parse(e.opensAt);
   if (now.getTime() < opens) {
-    // before it opens: remember the latest regular-season pull, in case the advance comes around the open
-    if (stage === OFFSEASON_STAGE || Number.isNaN(pulled)) return { step: "none", why: "not open yet" };
+    // before it opens: remember the latest regular-season pull, in case the advance comes around the open. An offseason pull newer than
+    // it clears it: the league has moved into the offseason before the open, so the event runs to the next one
+    if (Number.isNaN(pulled)) return { step: "none", why: "not open yet" };
+    if (stage === OFFSEASON_STAGE) return e.seen && Date.parse(e.seen.pulledAt) < pulled ? { step: "seen", seen: null } : { step: "none", why: "not open yet" };
     if (e.seen && Date.parse(e.seen.pulledAt) >= pulled) return { step: "none", why: "not open yet" };
     return { step: "seen", seen: { year, pulledAt: pulledAt! } };
   }
@@ -48,7 +50,7 @@ export function superBowlPlan(e: SuperBowlEvent, season: { year: number; stage: 
     return { step: "season", season: year + 1, guessed: true };
   }
   // a later year: the whole offseason passed between two syncs
-  return year > e.useBySeason || (year === e.useBySeason && stage === OFFSEASON_STAGE) ? { step: "stamp" } : { step: "none", why: "its offseason hasn't come yet" };
+  return year > e.useBySeason || (year === e.useBySeason && stage === OFFSEASON_STAGE) ? { step: "stamp", season: e.useBySeason } : { step: "none", why: "its offseason hasn't come yet" };
 }
 
 /** The older shape (tests and callers that only need the step). */

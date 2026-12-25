@@ -117,7 +117,10 @@ export type EarlierUse = { itemKey: string; details: UseDetails; before: Snapsho
   /** A refunded earlier use whose rise the later use's snapshot can still hold, though it has been taken back off in Madden: "certain" (a
    *  sync saw it before the later use was made), "maybe" (it can't be told). Its rise comes off the floor; only a certain one also lowers
    *  what the rating reads without the later use (so a maybe can't make the check confirm). */
-  undone?: "certain" | "maybe" };
+  undone?: "certain" | "maybe";
+  /** With `undone`: when the refund was applied in Madden. A fall it put back counts only when that was after the later use's snapshot was
+   *  pulled (before it, the snapshot already holds the restore); unknown: it may or may not, so it only stops a confirm. */
+  undoneAt?: string | null };
 
 /** The uses a later one stacks on, out of `others`: made before it, and waiting or applied (not cancelled). Left out: one flagged "not matched" (an
  *  admin has it) or that can't be checked, and one already seen in Madden by a sync that finished before the later one was made (the later one's
@@ -154,13 +157,19 @@ function standing(earlier: readonly EarlierUse[], playerId: string, own: number,
 /** What the refunded earlier uses (EarlierUse.undone) changed back on one value, split by how sure that is: a rise taken back off (`certain`,
  *  `maybe`) and a fall put back (`restored`, `restoredMaybe`: a Bulking Diet's SPD -1 refunded raises SPD again, which must not pass for a
  *  later boost). */
-function undoneOf(earlier: readonly EarlierUse[], playerId: string, riseIn: (e: EarlierUse) => number): { certain: number; maybe: number; restored: number; restoredMaybe: number } {
+function undoneOf(earlier: readonly EarlierUse[], playerId: string, riseIn: (e: EarlierUse) => number, pulledAt: string | null | undefined): { certain: number; maybe: number; restored: number; restoredMaybe: number } {
   const out = { certain: 0, maybe: 0, restored: 0, restoredMaybe: 0 };
+  const pulled = pulledAt ? Date.parse(pulledAt) : NaN;
   for (const e of earlier) {
     if (!e.undone || !e.details.players?.some((x) => x.id === playerId)) continue;
     const rise = riseIn(e);
     if (rise > 0) out[e.undone] += rise;
-    else if (rise < 0) out[e.undone === "certain" ? "restored" : "restoredMaybe"] -= rise;
+    else if (rise < 0) {
+      const at = e.undoneAt ? Date.parse(e.undoneAt) : NaN;
+      // put back before the snapshot was pulled: the snapshot holds it already
+      if (!Number.isNaN(at) && !Number.isNaN(pulled) && at <= pulled) continue;
+      out[e.undone === "certain" && !Number.isNaN(at) && !Number.isNaN(pulled) ? "restored" : "restoredMaybe"] -= rise;
+    }
   }
   return out;
 }
@@ -185,6 +194,8 @@ function devStanding(earlier: readonly EarlierUse[], playerId: string, own: numb
  * startsOf); it replaces the floor worked out from `earlier`. `known.promised`: player id -> rating code -> the rating saved with the use, where
  * it can be trusted: the floor is never below it.
  */
+const pulledOf = (s: Snapshot | null): string | null => (s && "pulledAt" in s ? (s as { pulledAt?: string | null }).pulledAt ?? null : null);
+
 export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot | null, cap: number, now: Record<string, PlayerSnap | null>, earlier: readonly EarlierUse[] = [], catalog: Catalog = DEFAULT_CATALOG, known: { certain?: PlayerRatings; promised?: PlayerRatings } = {}): Verdict {
   if (!isCheckable(itemKey, catalog, details)) return { state: "cant_check", why: "This item can't be checked automatically (it isn't in the synced data)." };
   const players = details.players || [];
@@ -228,7 +239,7 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
       // the snapshot; without one only the rating saved with an OTA, which may count a use cancelled since (so it never flags, below)
       const b = was?.r[code] ?? details.from?.[p.id]?.[code];
       if (typeof b !== "number") { noBefore.push(`${name}: no earlier ${code} rating`); continue; }
-      const off = undoneOf(earlier, p.id, (e) => riseOf(e.itemKey, e.details, p.id, catalog)[code] ?? 0);
+      const off = undoneOf(earlier, p.id, (e) => riseOf(e.itemKey, e.details, p.id, catalog)[code] ?? 0, pulledOf(before));
       const certainStart = known.certain?.[p.id]?.[code];
       const floor = certainStart ?? Math.max(known.promised?.[p.id]?.[code] ?? -Infinity, standing(earlier, p.id, b, (e) => ({
         rise: riseOf(e.itemKey, e.details, p.id, catalog)[code] ?? 0,
@@ -251,7 +262,7 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
     // a Special Bulk's weight is checked (a store Bulking Diet's isn't), and only when both readings have one
     if (lbs > 0 && was?.wt && after.wt) {
       open++;
-      const off = undoneOf(earlier, p.id, (e) => weightRise(e.itemKey, e.details, catalog));
+      const off = undoneOf(earlier, p.id, (e) => weightRise(e.itemKey, e.details, catalog), pulledOf(before));
       const certainWt = known.certain?.[p.id]?.wt;
       const floor = certainWt ?? standing(earlier, p.id, was.wt, (e) => ({ rise: weightRise(e.itemKey, e.details, catalog), from: e.before?.players[p.id]?.wt, cap: Infinity })) - off.certain - off.maybe + off.restored;
       if (after.wt < floor + lbs) missed.push(`${name}: weight is ${after.wt} lbs, expected at least ${floor + lbs} (was ${was.wt}, ${fromEarlier(floor - was.wt)}+${lbs})`);

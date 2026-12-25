@@ -757,7 +757,7 @@ test("a redeemed use refunded after the use-by comes back usable, with no deadli
 
 test("a stamp while picking is open closes picking; no pick once the use-by has passed", async () => {
   const tables: Record<string, Row[]> = { redemption_events: [eventRow({ use_by_season: 2027 })], redemptions: [], redemption_uses: [] };
-  await saveSuperBowlStep(LEAGUE, EVENT, "stamp", NOW, fakeClient(tables) as never, "2027-06-01T00:00:00.000Z");
+  await saveSuperBowlStep(LEAGUE, EVENT, { stamp: 2027 }, NOW, fakeClient(tables) as never, "2027-06-01T00:00:00.000Z");
   assert.deepEqual([tables.redemption_events[0].use_by, tables.redemption_events[0].closes_at], [NOW.toISOString(), NOW.toISOString()]);
   const db = { event: async () => ({ id: EVENT, title: "Holiday", opensAt: "2026-11-20T00:00:00.000Z", closesAt: "2027-06-01T00:00:00.000Z", useBy: "2026-12-09T00:00:00.000Z", publishedAt: "2026-11-19T00:00:00.000Z", options: [{ id: OPTION, label: "Option A", items: [] }] }), activeRedemption: async () => null, addRedemption: async () => "ok" } as unknown as RedemptionDb;
   const r = await redeem(db, NOW, { discordId: ME, eventId: EVENT, optionId: OPTION });
@@ -837,14 +837,29 @@ test("the Madden check never confirms a value that reads the same without the us
 test("the Madden check: a refunded use's fall put back can't pass for a later boost", () => {
   const p = [{ id: "1", name: "Player 1", position: "WR" }];
   // the snapshot was taken after a Bulking Diet (SPD 80 -> 79); the diet was then refunded (SPD back to 80); an SPD +1 OTA is waiting
-  const before = { at: "use" as const, players: { "1": { dev: 0, r: { SPD: 79, STR: 62 }, wt: 210 } } };
-  const diet = { itemKey: "bulking", details: { players: p }, before: { at: "use" as const, players: { "1": { dev: 0, r: { SPD: 80, STR: 60 }, wt: 200 } } }, cap: 99, undone: "certain" as const };
+  const before = { at: "use" as const, pulledAt: "2026-12-05T06:00:00.000Z", players: { "1": { dev: 0, r: { SPD: 79, STR: 62 }, wt: 210 } } };
+  const diet = { itemKey: "bulking", details: { players: p }, before: { at: "use" as const, players: { "1": { dev: 0, r: { SPD: 80, STR: 60 }, wt: 200 } } }, cap: 99, undone: "certain" as const, undoneAt: "2026-12-06T00:00:00.000Z" };
   const ota = { players: p, add: { "1": { SPD: 1 } }, from: { "1": { SPD: 79 } } };
   const at80 = { "1": { dev: 0, r: { SPD: 80, STR: 60 }, wt: 200 } }, at81 = { "1": { dev: 0, r: { SPD: 81, STR: 60 }, wt: 200 } };
   assert.equal(verifyUse("ota", ota, before, 99, at80, [diet]).state, "not_matched", "80 is the restore alone");
   assert.equal(verifyUse("ota", ota, before, 99, at81, [diet]).state, "confirmed");
   // not sure the restore was in: 80 isn't flagged, and never confirms
   assert.equal(verifyUse("ota", ota, before, 99, at80, [{ ...diet, undone: "maybe" }]).state, "cant_check");
+  assert.equal(verifyUse("ota", ota, before, 99, at80, [{ ...diet, undoneAt: null }]).state, "cant_check", "when it was put back isn't known");
+});
+
+test("the Madden check: a restore put back before the new use's snapshot was pulled is already in it", () => {
+  const p = [{ id: "1", name: "Player 1", position: "WR" }];
+  // the diet was refunded (SPD 79 -> 80) on 12-02 and synced; the OTA's snapshot, pulled 12-03, reads 80
+  const before = { at: "use" as const, pulledAt: "2026-12-03T06:00:00.000Z", players: { "1": { dev: 0, r: { SPD: 80, STR: 60 }, wt: 200 } } };
+  const diet = { itemKey: "bulking", details: { players: p }, before: { at: "use" as const, players: { "1": { dev: 0, r: { SPD: 80, STR: 60 }, wt: 200 } } }, cap: 99, undone: "certain" as const, undoneAt: "2026-12-02T00:00:00.000Z" };
+  const ota = { players: p, add: { "1": { SPD: 1 } }, from: { "1": { SPD: 80 } } };
+  const read = (spd: number) => ({ "1": { dev: 0, r: { SPD: spd, STR: 60 }, wt: 200 } });
+  const right = verifyUse("ota", ota, before, 99, read(81), [diet]).state;
+  assert.ok(right === "confirmed" || right === "cant_check", right);
+  assert.equal(right, "confirmed");
+  assert.equal(verifyUse("ota", ota, before, 99, read(81), [{ ...diet, undone: "maybe" }]).state, "confirmed", "a maybe restore before the pull: the same");
+  assert.equal(verifyUse("ota", ota, before, 99, read(80), [diet]).state, "not_matched", "and not entered is still told");
 });
 
 test("the Super Bowl season: a regular-season pull just before the open says which season; else the next, logged", async () => {
@@ -854,6 +869,9 @@ test("the Super Bowl season: a regular-season pull just before the open says whi
   assert.deepEqual(superBowlPlan(e, { year: 2027, stage: 1 }, early, "2026-12-19T06:00:00.000Z"), { step: "seen", seen: { year: 2027, pulledAt: "2026-12-19T06:00:00.000Z" } });
   assert.deepEqual(superBowlPlan({ ...e, seen: { year: 2027, pulledAt: "2026-12-19T06:00:00.000Z" } }, { year: 2027, stage: 1 }, early, "2026-12-19T06:00:00.000Z").step, "none", "the same pull: nothing new");
   assert.deepEqual(superBowlPlan(e, { year: 2027, stage: 2 }, early, "2026-12-19T06:00:00.000Z").step, "none", "an offseason pull isn't kept");
+  // an offseason pull newer than the kept one clears it: the league reached the offseason before the open
+  assert.deepEqual(superBowlPlan({ ...e, seen: { year: 2027, pulledAt: "2026-12-19T06:00:00.000Z" } }, { year: 2027, stage: 2 }, early, "2026-12-19T09:00:00.000Z"), { step: "seen", seen: null });
+  assert.deepEqual(superBowlPlan({ ...e, seen: { year: 2027, pulledAt: "2026-12-19T06:00:00.000Z" } }, { year: 2027, stage: 2 }, early, "2026-12-19T05:00:00.000Z").step, "none", "an older offseason copy doesn't");
   // the first pull after the open is already in the offseason
   const seen = { year: 2027, pulledAt: "2026-12-19T06:00:00.000Z" };
   assert.deepEqual(superBowlPlan({ ...e, seen }, { year: 2027, stage: 2 }, open, "2026-12-20T06:00:00.000Z"), { step: "season", season: 2027 }, "it opened in 2027's season");
@@ -916,6 +934,13 @@ test("events read the Super Bowl setting in the same query, falling back to the 
     assert.deepEqual([events.length, events[0].useBySuperBowl], [1, undefined], "missing column = off");
     assert.ok((await redemptionDb(LEAGUE, client as never).event(EVENT))!.id === EVENT);
     assert.equal(asked.filter((c) => c.includes("use_by_super_bowl")).length, 1, "asked once per client, then the old columns");
+    // 30 s later it is asked again (the migration may have been run)
+    const realNow = Date.now;
+    try {
+      Date.now = () => realNow() + 31_000;
+      await loadEvents(LEAGUE, {}, client as never);
+    } finally { Date.now = realNow; }
+    assert.equal(asked.filter((c) => c.includes("use_by_super_bowl")).length, 2);
   }
   const on = await loadEvents(LEAGUE, {}, fakeClient({ redemption_events: [eventRow()] }) as never);
   assert.equal(on[0].useBySuperBowl, true);
@@ -1235,4 +1260,42 @@ test("the request and Applied: a traded player is refused, a catalog that can't 
   assert.deepEqual([w.ub.state.paid, w.refund().status], [[], "pending"]);
   assert.equal((await discordRefundAction("guild-a", ADMIN, "apply", rid, undefined, env)).status, 200);
   assert.deepEqual(w.ub.state.paid, [15000]);
+});
+
+test("the league reaches the offseason before the event opens: it isn't stamped then, and waits for the next offseason", async () => {
+  const opensAt = "2026-12-20T00:00:00.000Z";
+  const tables: Record<string, Row[]> = { redemption_events: [eventRow({ opens_at: opensAt, published_at: "2026-12-18T00:00:00.000Z" })], leagues: [{ id: LEAGUE, slug: "test" }], redemption_uses: [] };
+  let pull = { season: { year: 2027, stage: 1 }, pulledAt: "2026-12-18T06:00:00.000Z" };
+  const logs: string[] = [];
+  const deps = (now: string): CronDeps => ({ client: fakeClient(tables) as CronDeps["client"], data: async () => ({ players: [], ...pull }), now: () => at(now), log: (m) => logs.push(m), posts: {} as CronDeps["posts"] });
+  await redemptionCron({}, deps("2026-12-18T12:00:00.000Z"));
+  assert.deepEqual(tables.redemption_events[0].use_by_seen, { year: 2027, pulledAt: "2026-12-18T06:00:00.000Z" });
+  // the Super Bowl is played and the league advances before the open
+  pull = { season: { year: 2027, stage: 2 }, pulledAt: "2026-12-19T06:00:00.000Z" };
+  await redemptionCron({}, deps("2026-12-19T12:00:00.000Z"));
+  assert.equal(tables.redemption_events[0].use_by_seen, null);
+  pull = { season: { year: 2027, stage: 2 }, pulledAt: "2026-12-20T06:00:00.000Z" };
+  await redemptionCron({}, deps("2026-12-20T12:00:00.000Z"));
+  assert.deepEqual([tables.redemption_events[0].use_by_season, tables.redemption_events[0].use_by], [2028, null], "not stamped: the next offseason");
+  pull = { season: { year: 2028, stage: 1 }, pulledAt: "2027-01-10T06:00:00.000Z" };
+  await redemptionCron({}, deps("2027-01-10T12:00:00.000Z"));
+  assert.equal(tables.redemption_events[0].use_by, null);
+  pull = { season: { year: 2028, stage: 2 }, pulledAt: "2027-03-01T06:00:00.000Z" };
+  await redemptionCron({}, deps("2027-03-01T12:00:00.000Z"));
+  assert.equal(tables.redemption_events[0].use_by, "2027-03-01T12:00:00.000Z");
+  // a stamp only for the season it was planned for
+  tables.redemption_events[0].use_by = null; tables.redemption_events[0].use_by_season = 2029;
+  await saveSuperBowlStep(LEAGUE, EVENT, { stamp: 2028 }, NOW, fakeClient(tables) as never);
+  assert.equal(tables.redemption_events[0].use_by, null);
+});
+
+test("setting the Super Bowl use-by clears what the cron worked out; the ready check reads every column", async () => {
+  const tables: Record<string, Row[]> = { redemption_events: [eventRow({ use_by_season: 2027, use_by_seen: { year: 2027, pulledAt: "2026-12-01T00:00:00.000Z" } })] };
+  const db = redemptionDb(LEAGUE, fakeClient(tables) as never);
+  await db.setSuperBowl!(EVENT, true);
+  assert.deepEqual([tables.redemption_events[0].use_by_season, tables.redemption_events[0].use_by_seen], [null, null]);
+  const cols: string[] = [];
+  const ready = redemptionDb(LEAGUE, fakeClient(tables, new Set(), (t, c) => { cols.push(c); return c.includes("use_by_seen") ? { code: "42703", message: "column use_by_seen does not exist" } : null; }) as never);
+  assert.equal(await ready.superBowlReady!(), false);
+  assert.ok(cols.some((c) => c.includes("use_by_seen")));
 });

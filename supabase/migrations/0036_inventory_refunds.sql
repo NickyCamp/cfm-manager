@@ -25,7 +25,8 @@
 --
 -- Needs migrations 0019, 0020, 0021 and 0024 to have been run first.
 -- Run once in the Supabase SQL editor (one script, one transaction). Safe to re-run. It briefly locks store_uses, redemption_uses and
--- redemption_events: if it waits more than 5 seconds behind a long query it stops (nothing is changed) and can simply be run again.
+-- redemption_events (the constraints, indexes and columns), and leagues, redemptions and redemption_option_items (the new tables' foreign
+-- keys): if it waits more than 5 seconds behind a long query it stops (nothing is changed) and can simply be run again.
 
 set lock_timeout = '5s';
 
