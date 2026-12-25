@@ -213,3 +213,10 @@ export async function loadAppliedUses(leagueId: string, discordId: string, table
   }
   return (data as Record<string, unknown>[]).map(rowOf).filter((r) => r.verifyState != null);
 }
+
+/** These members' site uses waiting or applied: what a fixed boost's exact numbers stack on (boostText.ts). Every one of them. */
+export async function loadStackableStoreUses(leagueId: string, discordIds: readonly string[], client: Client = supabaseAdmin): Promise<QueueRow[]> {
+  const data = await allRows<unknown>((from, to) => client().from("store_uses").select(`${COLS}, ${NEW_COLS}`).eq("league_id", leagueId).eq("source", "site")
+    .in("discord_user_id", [...discordIds]).in("status", ["pending", "applied"]).order("used_at").order("message_id").range(from, to));
+  return (data as Record<string, unknown>[]).map(rowOf);
+}

@@ -2,6 +2,7 @@
 // difference: nothing lives in UnbelievaBoat, so Cancel is a single conditional update that gives the item back to the member (holdings
 // are derived from the uses that aren't cancelled). Pure of I/O.
 import { isRequestId } from "@/lib/store/actions";
+import { boostText } from "@/lib/store/boostText";
 import { byKey } from "@/lib/store/catalogDoc/lookup";
 import { effectOfUse } from "@/lib/store/eligibility";
 import { cleanReason, notActionable, type ApplyDeps, type QueueDb, type QueueFail, type QueueOk } from "@/lib/store/queue";
@@ -73,6 +74,6 @@ export function grantViewOf(row: QueueRow, o: ViewOpts = {}): QueueView {
   const named = effect?.kind === "manual" && effect.text === row.rawName;
   return {
     ...v, item,
-    players: v.players.map((p) => ({ ...p, todo: units ? unitsText(units, effect) : rule ? `Dev: ${devWords(rule.from)}` : named ? "" : p.todo })),
+    players: v.players.map((p, i) => ({ ...p, todo: units ? boostText(row, row.details.players[i].id, o.others, catalog) ?? unitsText(units, effect) : rule ? `Dev: ${devWords(rule.from)}` : named ? "" : p.todo })),
   };
 }

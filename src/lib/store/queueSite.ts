@@ -7,6 +7,8 @@ import { isCommissioner } from "@/lib/marketStore";
 import { leagueForGuildStrict } from "@/lib/discord/links";
 import { discordOfUser } from "@/lib/tickets";
 import { afterResponse, loadReview, storeSetupStrict, type ActionReply, type ReviewRow, type Setup } from "./site";
+import { loadStackableUses } from "@/lib/redemptions/db";
+import { othersFor } from "./boostText";
 import { applyUse, cancelUse, CANCEL_OFF, queueStatus, type QueueDeps } from "./queue";
 import { loadQueueLists, loadUse, queueCancelReady, queueDb } from "./queueDb";
 import { viewOf, type QueueRow, type QueueView } from "./queueText";
@@ -37,7 +39,8 @@ export async function runQueueAction(setup: Setup, by: string, action: "apply" |
   const r = action === "apply" ? await applyUse(deps, { requestId, by }) : await cancelUse(deps, { requestId, by, reason });
   let row: QueueRow | undefined = r.row;
   if (!r.ok && r.code === "unconfirmed" && !row) row = (await loadUse(leagueId, messageId)) ?? undefined;
-  const view: QueueView | undefined = row ? viewOf(row, { names: namesOf(setup), catalog }) : undefined;
+  const others = row ? await othersFor([row], catalog, (ids) => loadStackableUses(leagueId, ids)) : undefined;
+  const view: QueueView | undefined = row ? viewOf(row, { names: namesOf(setup), catalog, others }) : undefined;
   if (r.ok || r.code === "handled" || r.code === "unconfirmed") {
     afterResponse(async () => { const { refreshQueueMessage } = await import("@/lib/discord/storeQueue"); await refreshQueueMessage(leagueId, messageId); });
   }
@@ -139,11 +142,12 @@ export async function loadQueuePage(slug: string, read: typeof storeSetupStrict 
   const owner = new Map(d?.players.map((p) => [String(p.id), p.team] as const));
   const teamOfPlayer = (id: string) => { const t = owner.get(id); return t == null ? undefined : teams.get(t); };
   const names = namesOf(setup);
+  const others = await othersFor([...(lists?.pending ?? []), ...(lists?.history ?? []), ...(lists?.notMatched ?? [])], catalog, (ids) => loadStackableUses(setup.lg.id, ids));
   const st = setup.lg.settings?.storeTracker as { queueChannelId?: string } | undefined;
   return {
     state: "ready", problems, review, cancelReady, channel: Boolean(st?.queueChannelId),
-    pending: (lists?.pending ?? []).map((r) => viewOf(r, { names, teamOfPlayer, catalog })),
-    history: (lists?.history ?? []).map((r) => viewOf(r, { names, teamOfPlayer, catalog })),
-    notMatched: lists?.notMatched?.map((r) => viewOf(r, { names, teamOfPlayer, catalog })) ?? null,
+    pending: (lists?.pending ?? []).map((r) => viewOf(r, { names, teamOfPlayer, catalog, others })),
+    history: (lists?.history ?? []).map((r) => viewOf(r, { names, teamOfPlayer, catalog, others })),
+    notMatched: lists?.notMatched?.map((r) => viewOf(r, { names, teamOfPlayer, catalog, others })) ?? null,
   };
 }

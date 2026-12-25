@@ -9,6 +9,7 @@ import type { Player } from "@/lib/league/types";
 import { isCommissioner, isMember, memberNames, viewer } from "@/lib/marketStore";
 import { discordOfUser, userForDiscord } from "@/lib/tickets";
 import { isRequestId, StoreUnavailable } from "@/lib/store/actions";
+import { othersFor } from "@/lib/store/boostText";
 import { cleanAdd, type PendingUse, type PlayerInfo, type UseRequest } from "@/lib/store/eligibility";
 import { pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import { PLAYERS_MAX } from "@/lib/store/catalogDoc/parse";
@@ -19,7 +20,7 @@ import { memberStatus, type QueueView, type UseStatus } from "@/lib/store/queueT
 import { afterResponse, ownRoster } from "@/lib/store/site";
 import { snapshotOf } from "@/lib/store/verify";
 import { cancelRedemption, createEvent, deleteEvent, httpStatus, isId, publishAndPost, redeem, RedemptionsUnavailable, unpublishEvent, updateEvent, type Fail, type RedemptionDb } from "./actions";
-import { grantQueueDb, grantUseDb, loadEvents, loadMemberGrantUses, loadRedemptions, redemptionDb, redemptionPostDb, type PostDb } from "./db";
+import { grantQueueDb, grantUseDb, loadEvents, loadMemberGrantUses, loadRedemptions, loadStackableUses, redemptionDb, redemptionPostDb, type PostDb } from "./db";
 import { eventPhase, isExpired, isLocked, isPublished, memberEvents, storeLink, type EventPhase, type MemberEvent } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG, grantChoices, grantDescription, type GrantChoice } from "./inventory";
 import { inventoryOrDefault, inventoryOrNull } from "./inventoryDb";
@@ -435,7 +436,7 @@ export async function loadAdminRedemptions(slug: string): Promise<AdminRedemptio
     const used = lists.ok ? [...lists.pending, ...lists.history, ...(lists.notMatched ?? [])] : [];
     const names = await namesFor([...new Set([...picks, ...used].map((p) => p.discordUserId))], cached);
     const catalog = await inventoryOrDefault(leagueId);
-    const views = { names: Object.fromEntries(names), catalog };
+    const views = { names: Object.fromEntries(names), catalog, others: await othersFor(used, catalog, (ids) => loadStackableUses(leagueId, ids)) };
     const now = new Date();
     return {
       state: "ready",

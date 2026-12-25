@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { NOT_ADMIN } from "../src/lib/discord/admin";
 import { redemptionChannelsCmd, type SetupDeps } from "../src/lib/discord/redemptionChannels";
 import { grantQueueEnv, redemptionEventChoices, redemptionUpdateCmd, type TapDeps, type UpdateDeps } from "../src/lib/discord/redemptionCommands";
-import { channelsOf, GRANT_QUEUE_IDS, leftoverPosts, removeLeftoverPosts, postEvent, realPostDeps, refreshLiveEvents, splitMessages, type PostDeps } from "../src/lib/discord/redemptionTracker";
+import { channelsOf, GRANT_QUEUE_IDS, leftoverPosts, removeLeftoverPosts, postEvent, realPostDeps, redrawUsePosts, refreshLiveEvents, splitMessages, type PostDeps } from "../src/lib/discord/redemptionTracker";
 import { queueCancelGate, queueTap } from "../src/lib/discord/storeQueue";
 import { COMMANDS } from "../src/lib/discord/commands";
 import type { LinkedLeague } from "../src/lib/discord/links";
@@ -276,9 +276,9 @@ test("/redemptionchannels without #admin-redemptions says so and sets up the res
 
 test("the two commands are registered with short descriptions", () => {
   for (const name of ["redemptionchannels", "redemptionupdate"]) {
-    const c = COMMANDS.find((x) => x.name === name) as { description: string; options?: { description: string; autocomplete?: boolean }[] };
+    const c = COMMANDS.find((x) => x.name === name) as { description: string; options?: { name: string; description: string; autocomplete?: boolean }[] };
     assert.ok(c.description.startsWith("Admins:") && c.description.length <= 100, c.description);
-    for (const o of c.options ?? []) assert.ok(o.description.length <= 100 && o.autocomplete, o.description);
+    for (const o of c.options ?? []) assert.ok(o.description.length <= 100 && (o.autocomplete || o.name === "redraw"), o.description);
   }
 });
 
@@ -805,4 +805,95 @@ test("pictures are sent through dcWithFiles: no answer is status 0, with no rese
     if (token === undefined) delete process.env.DISCORD_BOT_TOKEN;
     else process.env.DISCORD_BOT_TOKEN = token;
   }
+});
+
+// ---------- exact numbers, and redrawing the posts of uses already made ----------
+
+const boost = (over: Row = {}): Row => ({
+  details: { players: [{ id: "77", name: "Alex Example", position: "HB" }], choice: "athletic" },
+  before_snapshot: { at: "use", players: { "77": { dev: 1, r: { SPD: 94, ACC: 95, AGI: 86, COD: 89, JMP: 91 }, wt: 223 } } }, ...over,
+});
+const FIRST = "SPD +1 (94 → 95), ACC +1 (95 → 96)", SECOND = "SPD +1 (95 → 96), ACC +1 (96 → 97)", PLAIN = "Steroid: +1 SPD, ACC, AGI, COD, JMP";
+const at = (s: number) => new Date(NOW.getTime() + s * 1000).toISOString();
+
+async function twoSteroids() {
+  const w = world();
+  await w.publish();
+  const pickId = await w.pick();
+  const first = await w.use(1, pickId, boost({ used_at: at(1) }));
+  const second = await w.use(2, pickId, boost({ used_at: at(2) }));
+  const post = (id: unknown) => w.discord.messages.get(String(id))!;
+  return { w, pickId, first, second, post, deps: { ...w.deps, pause: async () => {} } };
+}
+
+test("the queue, log and completed posts give the exact edits, the second Steroid on top of the first", async () => {
+  const { w, first, second, post } = await twoSteroids();
+  assert.ok(post(first.queue_message_id).content.includes(FIRST));
+  assert.ok(post(second.queue_message_id).content.includes(SECOND));
+  const log = w.discord.inChannel("C-log");
+  assert.ok(log.at(-1)!.content.includes(SECOND));
+  Object.assign(second, { status: "applied", applied_by: ADMIN, applied_at: at(10), verify_state: "waiting" });
+  await afterGrantApplied({ leagueId: LEAGUE, messageId: String(second.message_id) }, w.deps);
+  assert.ok(w.only("C-done").content.includes(SECOND));
+  // the Applied button's redraw of the tapped post keeps the numbers too
+  const tapDeps: TapDeps = { ...w.tapDeps, done: () => {}, others: (_l, ids) => redemptionPostDb(LEAGUE, w.client).others(ids) };
+  const tapped = await queueTap(tap(`rqa|${rid(1)}`), grantQueueEnv(tapDeps, async () => true));
+  assert.ok(String(tapped.message?.content).includes(FIRST));
+});
+
+test("cancelling an earlier use redraws the later waiting one without it", async () => {
+  const { w, first, second, post } = await twoSteroids();
+  Object.assign(first, { status: "cancelled", applied_by: ADMIN, applied_at: at(10), review_note: "cancelled" });
+  await afterGrantCancelled({ leagueId: LEAGUE, messageId: String(first.message_id) }, w.deps);
+  assert.ok(post(second.queue_message_id).content.includes(FIRST));
+});
+
+test("/redemptionupdate redraw edits the posts already there, goes on past one that fails and posts nothing new", async () => {
+  const { w, first, second, post, deps } = await twoSteroids();
+  Object.assign(first, { status: "applied", applied_by: ADMIN, applied_at: at(10), verify_state: "waiting" });
+  await afterGrantApplied({ leagueId: LEAGUE, messageId: String(first.message_id) }, w.deps);
+  // as the posts were before this change
+  const completed = String(first.completed_message_id);
+  for (const id of [first.queue_message_id, second.queue_message_id, completed]) post(id).content = `old ${PLAIN}`;
+  const logBefore = w.discord.inChannel("C-log").map((m) => m.content);
+
+  const broken = `/channels/C-queue/messages/${first.queue_message_id}`;
+  const dc: PostDeps["dc"] = async (method, path, body, files) => (method === "PATCH" && path === broken ? { ok: false, status: 500, data: {} } : deps.dc(method, path, body, files));
+  const update: UpdateDeps = { ...w.update, redraw: (l, o) => redrawUsePosts(l, o, { ...deps, dc }) };
+  const mark = w.discord.mark();
+  const answer = await redemptionUpdateCmd(LEAGUE, { by: ADMIN, redraw: true }, update);
+  assert.match(answer, /redrew 2, 0 already up to date\. Left to run again: 1 \(1 failed\)\./);
+  assert.ok(post(second.queue_message_id).content.includes(SECOND));
+  assert.ok(post(completed).content.includes(FIRST));
+  assert.equal(post(first.queue_message_id).content, `old ${PLAIN}`);
+  assert.ok(!w.discord.calls.slice(mark).some((c) => c.method === "POST" || c.path.startsWith("/channels/C-log")));
+  assert.deepEqual(w.discord.inChannel("C-log").map((m) => m.content), logBefore);
+  assert.ok(w.logs.some((l) => l.includes("Discord said 500")));
+});
+
+test("a redraw skips posts that already say it, stops a channel Discord limits and starts nothing after its time", async () => {
+  const { w, first, second, post, deps } = await twoSteroids();
+  // Discord gives the post back as it is, so it isn't edited again
+  const dc: PostDeps["dc"] = async (method, path, body, files) => {
+    const m = w.discord.messages.get(path.split("/").at(-1)!);
+    if (method === "GET" && m) return { ok: true, status: 200, data: { content: m.content, components: m.components } };
+    return deps.dc(method, path, body, files);
+  };
+  const run = (o: Partial<PostDeps> = {}, deadline = NOW.getTime() + 1000) => redrawUsePosts(LEAGUE, { deadline }, { ...deps, dc, ...o });
+  assert.deepEqual(await run(), { edited: 0, same: 2, gone: 0, left: 0, failed: 0, limited: false, problems: [] });
+
+  post(first.queue_message_id).content = "old";
+  post(second.queue_message_id).content = "old";
+  const limited: PostDeps["dc"] = async (method, path, body, files) => (method === "PATCH" ? { ok: false, status: 400, data: { code: 30046 } } : dc(method, path, body, files));
+  assert.deepEqual(await run({ dc: limited }), { edited: 0, same: 0, gone: 0, left: 2, failed: 0, limited: true, problems: [] });
+  assert.deepEqual(await run({}, NOW.getTime()), { edited: 0, same: 0, gone: 0, left: 2, failed: 0, limited: false, problems: [] });
+  assert.equal(post(first.queue_message_id).content, "old");
+
+  // the earlier uses can't be read: the post is left as it is, never worded without them
+  const unread = await run({ db: () => ({ ...deps.db(LEAGUE), others: async () => { throw new Error("database down"); } }) });
+  assert.deepEqual([unread!.edited, unread!.failed], [0, 2]);
+  assert.equal(post(first.queue_message_id).content, "old");
+
+  assert.deepEqual([(await run())!.edited, post(second.queue_message_id).content.includes(SECOND)], [2, true]);
+  assert.equal(await run({ channels: async () => null }), null);
 });

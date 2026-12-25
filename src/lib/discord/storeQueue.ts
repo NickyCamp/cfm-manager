@@ -118,7 +118,10 @@ const realDeps = (): QueueMsgDeps => ({
     const { viewOf } = await import("@/lib/store/queueText");
     const { catalogOrDefault } = await import("@/lib/store/catalogDoc/db");
     const names = ((await leagueSettingsById(leagueId))?.storeTracker as { names?: Record<string, string> } | undefined)?.names;
-    return viewOf(row, { names, catalog: await catalogOrDefault(leagueId) });
+    const catalog = await catalogOrDefault(leagueId);
+    const { othersFor } = await import("@/lib/store/boostText");
+    const others = await othersFor([row], catalog, async (ids) => (await import("@/lib/redemptions/db")).loadStackableUses(leagueId, ids));
+    return viewOf(row, { names, catalog, others });
   },
   cancelReady: async () => (await import("@/lib/store/queueDb")).queueCancelReady(),
   post: async (channelId, body) => {

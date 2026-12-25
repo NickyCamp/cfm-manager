@@ -20,6 +20,8 @@ import { itemEffect, renderRedemptionInfo, type RedemptionPictureOptions } from 
 import type { FileUpload } from "./api";
 import { oneAtATime } from "@/lib/store/actions";
 import { noUnfurl } from "@/lib/store/announce";
+import { isBoost, othersFor } from "@/lib/store/boostText";
+import type { QueueRow } from "@/lib/store/queueText";
 import { redemptionPostDb, type PostDb } from "@/lib/redemptions/db";
 import { eventPhase, holdings, isExpired, isPublished } from "@/lib/redemptions/holdings";
 import { grantViewOf } from "@/lib/redemptions/queue";
@@ -28,6 +30,7 @@ import { DEFAULT_REDEMPTION_CATALOG, grantDescription, isManualGrant } from "@/l
 import { inventoryOrDefault } from "@/lib/redemptions/inventoryDb";
 import { grantUseKeys } from "@/lib/redemptions/grantCheck";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "@/lib/redemptions/specials";
+import { GRANT_PREFIX } from "@/lib/redemptions/use";
 import type { EventPosts, GrantUse, Leftover, Leftovers, Redemption, RedemptionChannels, RedemptionEvent } from "@/lib/redemptions/types";
 
 /** The redemption queue's buttons and reason box (the store's are sqa| sqc| sqm|). */
@@ -58,6 +61,8 @@ export type PostDeps = {
   base: string;
   now(): Date;
   log(message: string): void;
+  /** The wait between a redraw's Discord calls. Left out: a real one. */
+  pause?(ms: number): Promise<unknown>;
 };
 
 const BUSY = Symbol("busy"), UNREAD = Symbol("unread");
@@ -578,12 +583,18 @@ export async function postVerifyFlag(leagueId: string, n: { discordId: string; r
   });
 }
 
+/** A use as its posts show it, a fixed boost with the exact numbers (the plain effect when the earlier uses can't be read). */
+async function exactView(deps: PostDeps, ctx: Ctx, leagueId: string, row: QueueRow): Promise<ReturnType<typeof grantViewOf>> {
+  const catalog = await deps.catalog?.(leagueId);
+  return grantViewOf(row, { catalog, others: await othersFor([row], catalog ?? DEFAULT_REDEMPTION_CATALOG, (ids) => ctx.db.others(ids)) });
+}
+
 /** The store queue's posting (storeQueue.ts) over redemption_uses, in the redemption channels. */
 function queueDeps(deps: PostDeps, ctx: Ctx): QueueMsgDeps {
   return {
     channelId: async (_l, which = "queue") => (which === "completed" ? ctx.cfg.completedChannelId : ctx.cfg.queueChannelId) || null,
     row: async (_l, messageId) => (await ctx.db.use(messageId))?.row ?? null,
-    view: async (leagueId, row) => grantViewOf(row, { catalog: await deps.catalog?.(leagueId) }),
+    view: (leagueId, row) => exactView(deps, ctx, leagueId, row),
     cancelReady: async () => true,
     post: async (channel, body) => {
       const r = await deps.dc("POST", `/channels/${channel}/messages`, body);
@@ -625,7 +636,7 @@ export async function postUse(leagueId: string, messageId: string, deps: PostDep
     if (!use) return;
     await step(deps, "#redemption-log", problems, async () => {
       if (use.logMessageId) return;
-      const v = grantViewOf(use.row, { catalog: await deps.catalog?.(leagueId) });
+      const v = await exactView(deps, ctx, leagueId, use.row);
       const note = v.note ? `\n> ${plain(v.note)}` : "";
       const line = await logLine(deps, ctx, `🧾 <@${v.discordUserId}> used ${useWords(v, true)}${note}`);
       // the use already has a line (two runs at once): one is enough
@@ -654,6 +665,93 @@ export async function postUseCancelled(leagueId: string, messageId: string, deps
       const v = grantViewOf(use.row, { catalog: await deps.catalog?.(leagueId) });
       await logLine(deps, ctx, `↩️ ${byWhom(v.by)} cancelled <@${v.discordUserId}>'s use of ${useWords(v, false)}${v.reason ? `: ${plain(v.reason)}` : ""}. The item is theirs again.`);
     });
+    // later waiting boosts on the same player counted the cancelled one in their numbers
+    await step(deps, "the later uses' posts", problems, async () => {
+      const catalog = (await deps.catalog?.(leagueId)) ?? DEFAULT_REDEMPTION_CATALOG;
+      if (!isBoost(use.row, catalog)) return;
+      const players = new Set(use.row.details.players.map((p) => p.id));
+      const later = (await ctx.db.others([use.row.discordUserId])).filter((r) => r.messageId.startsWith(GRANT_PREFIX) && r.status === "pending" && r.queueMessageId
+        && Date.parse(r.usedAt) >= Date.parse(use.row.usedAt) && isBoost(r, catalog) && r.details.players.some((p) => players.has(p.id)));
+      for (const r of later) await refreshQueueMessage(leagueId, r.messageId, queueDeps(deps, ctx));
+    });
     await refreshTracker(deps, leagueId, use.eventId, problems);
   });
+}
+
+// ---------- redrawing the posts of uses already made ----------
+
+export type RedrawResult = {
+  /** Posts changed, already saying what they should, and deleted by hand. */
+  edited: number; same: number; gone: number;
+  /** Still to do, for another run: not reached (out of time, or Discord's edit limit), and ones that failed. */
+  left: number; failed: number;
+  /** Discord stopped the edits in a channel. */
+  limited: boolean;
+  problems: string[];
+};
+
+/** Discord's "too many edits to messages older than an hour". */
+const OLD_EDIT_LIMIT = 30046;
+/** A post as Discord holds it says what `body` would. */
+function sameAsPosted(had: Record<string, unknown>, body: { content: string; components: unknown[] }): boolean {
+  const ids = (rows: unknown) => (Array.isArray(rows) ? rows as { components?: { custom_id?: string }[] }[] : []).flatMap((r) => (r.components ?? []).map((c) => c.custom_id)).join();
+  return had.content === body.content && ids(had.components) === ids(body.components);
+}
+
+/**
+ * /redemptionupdate redraw: edits the admins' post and the completed post of every use of the live events (`eventId`: of that one), so they say
+ * what the posts would say today. It only edits: nothing is posted, and log lines are left alone. A post that already says it is skipped, so
+ * running it again carries on where it stopped. Nothing further is started after `deadline`. null: no channels. Never throws.
+ */
+export async function redrawUsePosts(leagueId: string, o: { eventId?: string; deadline: number }, deps: PostDeps = realPostDeps()): Promise<RedrawResult | null> {
+  const out: RedrawResult = { edited: 0, same: 0, gone: 0, left: 0, failed: 0, limited: false, problems: [] };
+  const pause = deps.pause ?? sleep;
+  const problems = await posting(leagueId, deps, "redrawing the posts", async (ctx, found) => {
+    const events = (await ctx.db.events()).filter((e) => isPublished(e) && (!o.eventId || e.id === o.eventId)).reverse();
+    const stopped = new Set<string>();
+    for (const e of events) {
+      await step(deps, `redrawing ${plain(e.title)}`, found, async () => {
+        for (const messageId of await ctx.db.posted(e.id)) {
+          await step(deps, `redrawing use ${messageId}`, found, async () => {
+            const row = (await ctx.db.use(messageId))?.row;
+            if (!row) return;
+            const posts = [
+              { id: row.queueMessageId, channel: ctx.cfg.queueChannelId, draw: refreshQueueMessage },
+              { id: row.status === "applied" ? row.completedMessageId : null, channel: ctx.cfg.completedChannelId, draw: refreshCompletedMessage },
+            ];
+            for (const { id, channel, draw } of posts) {
+              if (!id || !channel) continue;
+              if (stopped.has(channel) || deps.now().getTime() >= o.deadline) { out.left++; continue; }
+              let did: "edited" | "same" | "gone" | "left" | "failed" = "failed";
+              const q: QueueMsgDeps = {
+                ...queueDeps(deps, ctx),
+                // strict: unreadable earlier uses leave the post as it is, never worded without them
+                view: async (l, r) => {
+                  const catalog = (await deps.catalog?.(l)) ?? DEFAULT_REDEMPTION_CATALOG;
+                  return grantViewOf(r, { catalog, others: isBoost(r, catalog) ? await ctx.db.others([r.discordUserId]) : undefined });
+                },
+                post: async () => ({ ok: false, status: 0 }),
+                edit: async (ch, post, body) => {
+                  const path = `/channels/${ch}/messages/${post}`;
+                  await pause(200);
+                  const had = await deps.dc("GET", path);
+                  if (had.ok && sameAsPosted(had.data, body)) { did = "same"; return had; }
+                  if (had.status !== 404 && had.status !== 429) await pause(1000);
+                  const r = had.status === 404 || had.status === 429 ? had : await deps.dc("PATCH", path, body);
+                  const limited = r.status === 429 || r.data?.code === OLD_EDIT_LIMIT;
+                  if (limited) { stopped.add(ch); out.limited = true; }
+                  did = r.ok ? "edited" : limited ? "left" : r.status === 404 ? "gone" : "failed";
+                  return r;
+                },
+              };
+              await draw(leagueId, messageId, q);
+              out[did as "edited" | "same" | "gone" | "left" | "failed"]++;
+            }
+          });
+        }
+      });
+    }
+  });
+  if (problems === null) return null;
+  return { ...out, problems };
 }
