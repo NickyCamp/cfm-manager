@@ -7,6 +7,11 @@ import { checkUse, isSteroidChoice } from "../src/lib/store/eligibility";
 import { checkUseRequest } from "../src/lib/store/actions";
 import { DEFAULT_SEASON_STARTS } from "../src/lib/store/items";
 import { announcePurchase, announceUse, purchaseText, useText, type AnnounceDeps } from "../src/lib/store/announce";
+import type { QueueRow } from "../src/lib/store/queueText";
+import { MINI_OR_BULK_KEY } from "../src/lib/redemptions/specials";
+import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
+import type { Catalog } from "../src/lib/store/catalogDoc/types";
+import type { UseDetails } from "../src/lib/store/eligibility";
 import { realEnv, storeAutocomplete, storeCmd, storeTap, type StoreEnv, type StorePort } from "../src/lib/discord/storeCommands";
 import type { Interaction } from "../src/lib/discord/handlers";
 import type { ComponentInteraction } from "../src/lib/discord/marketButtons";
@@ -163,9 +168,20 @@ const notice = { leagueId: "L1", discordId: "100000000000000001", at: "2026-12-1
 
 test("a purchase announcement names the member, the item, the quantity and the price, and not the balance", () => {
   const t = purchaseText({ ...notice, itemKey: "steroid", price: 40_000, balance: 123_456 });
-  assert.equal(t, "🛒 <@100000000000000001> bought **Steroid** for 40,000 Tickets.");
+  assert.equal(t, "🛒 <@100000000000000001> bought **Steroid** for 40,000 Tickets.\n-# +1 THP or +1 SPD, ACC, AGI, COD, JMP");
   assert.ok(!/123/.test(t), "the new balance isn't shown");
   assert.match(purchaseText({ ...notice, itemKey: "ota", qty: 2, price: 30_000 }), /bought 2 x \*\*OTA\*\* for 30,000 Tickets/);
+});
+
+test("a purchase's second line says what the item gives, in the store guide's words", () => {
+  const second = (itemKey: string, catalog?: Catalog) => purchaseText({ ...notice, itemKey, price: 1_000, ...(catalog ? { catalog } : {}) }).split("\n")[1];
+  assert.equal(second("ota"), "-# 7 rating points, up to +4 each");
+  assert.equal(second("bulking"), "-# +10 lbs, -1 SPD, +2 STR");
+  assert.equal(second("ns"), "-# Normal to Star");
+  const own: Catalog = { ...DEFAULT_CATALOG, items: [...DEFAULT_CATALOG.items, { ...DEFAULT_CATALOG.items[0], key: "c_own", label: "Own", builtin: false, effect: { kind: "manual", text: "Do it.", note: false }, description: "A new\nlook: https://example.test/x" }] };
+  assert.equal(second("c_own", own), "-# A new look: <https://example.test/x>");
+  // an item the catalog doesn't have: the first line alone
+  assert.equal(second("c_gone"), undefined);
 });
 
 test("a use announcement: the players with position and team, and what it does", () => {
@@ -216,6 +232,58 @@ test("a failing post never throws: it is only logged", async () => {
     assert.equal(await announceUse({ ...notice, itemKey: "ota", details: { players: [] } }, f.deps), false);
     assert.ok(f.logs.length >= 2, "each failure is logged");
   }
+});
+
+/** A saved, waiting store use of Alex (player 7), with the ratings he had when it was made. */
+const savedUse = (n: number, itemKey: string, details: Partial<UseDetails> = {}, over: Partial<QueueRow> = {}): QueueRow => ({
+  messageId: `site:${rid20(n)}`, requestId: rid20(n), discordUserId: notice.discordId, itemKey, rawName: itemKey, carried: false, usedAt: `2026-12-16T12:00:0${n}.000Z`,
+  details: { players: [{ id: "7", name: "Alex Example", position: "HB" }], ...details }, status: "pending", needsReview: false, reviewNote: null, appliedBy: null,
+  appliedAt: null, queueMessageId: null, completedMessageId: null, before: { at: "use", players: { "7": { dev: 1, r: { THP: 93, SPD: 94, ACC: 95, AGI: 86, COD: 89, JMP: 91, STR: 80, AWR: 78 }, wt: 223 } } },
+  verifyState: null, verifyChecks: 0, verifySyncAt: null, verifiedAt: null, verifyNote: null, ...over,
+});
+const rid20 = (n: number) => String(n).padStart(20, "0");
+
+/** What #store-purchases says for `use`, the saved rows read the way the bot reads them. */
+async function announced(use: QueueRow, over: Partial<AnnounceDeps> = {}, rows: QueueRow[] = [use]) {
+  const f = fakeAnnounce({ row: async (_l, id) => rows.find((r) => r.messageId === id) ?? null, others: async () => rows, ...over });
+  assert.equal(await announceUse({ ...notice, itemKey: use.itemKey, team: "TST", details: use.details, messageId: use.messageId }, f.deps), true);
+  return { line: f.posts[0].body.content.split("\n")[1], text: f.posts[0].body.content, logs: f.logs };
+}
+const ALEX = "• **Alex Example** (HB, TST): ";
+
+test("a use announcement gives the queue post's exact numbers: OTA, Steroid, Bulking Diet, dev upgrade and Mini Steroid / Special Bulk", async () => {
+  const ota = savedUse(1, "ota", { add: { "7": { AWR: 4 } }, from: { "7": { AWR: 78 } } });
+  assert.equal((await announced(ota)).line, `${ALEX}AWR +4 (78 → 82)`);
+  assert.equal((await announced(savedUse(1, "steroid", { choice: "athletic" }))).line, `${ALEX}SPD +1 (94 → 95), ACC +1 (95 → 96), AGI +1 (86 → 87), COD +1 (89 → 90), JMP +1 (91 → 92)`);
+  assert.equal((await announced(savedUse(1, "bulking"))).line, `${ALEX}Weight +10 lbs (223 → 233), SPD -1 (94 → 93), STR +2 (80 → 82)`);
+  assert.equal((await announced(savedUse(1, "ns"))).line, `${ALEX}Normal → Star`);
+  const units = savedUse(1, MINI_OR_BULK_KEY, { units: { mini: 2, bulk: 1 } });
+  assert.equal((await announced(units)).line, `${ALEX}2× Mini Steroid, 1× Special Bulk: Weight +10 lbs (223 → 233), ACC +2 (95 → 97), AGI +2 (86 → 88), COD +2 (89 → 91), STR +2 (80 → 82), JMP +2 (91 → 93)`);
+  // on top of a waiting one; the admins' "apply that one first" note stays in their queue
+  const second = savedUse(2, "ota", { add: { "7": { AWR: 3 } } });
+  const stacked = await announced(second, {}, [ota, second]);
+  assert.equal(stacked.line, `${ALEX}AWR +3 (82 → 85)`);
+  assert.ok(!stacked.text.includes("Includes"));
+});
+
+test("a use announcement says the plain effect when the numbers can't be told or read, and still posts", async () => {
+  const ota = savedUse(1, "ota", { add: { "7": { AWR: 4 } }, from: { "7": { AWR: 78 } } }), shot = savedUse(2, "steroid", { choice: "thp" });
+  assert.equal((await announced({ ...ota, before: null })).line, `${ALEX}+4 AWR`);
+  assert.equal((await announced({ ...shot, before: null })).line, `${ALEX}+1 Throw Power`);
+  assert.equal((await announced(savedUse(1, MINI_OR_BULK_KEY, { units: { mini: 1, bulk: 0 } }, { before: null }))).line, `${ALEX}1 × Mini Steroid: +1 ACC, +1 AGI, +1 COD, +1 JMP`);
+  const cases: Partial<AnnounceDeps>[] = [
+    { row: async () => null },
+    { row: async () => { throw new Error("database down"); } },
+    { others: async () => { throw new Error("database down"); } },
+    { row: () => new Promise(() => undefined), exactMs: 20 }, // never answers
+  ];
+  const said: string[] = [], real = console.error;
+  console.error = (m: string) => { said.push(m); };
+  try { for (const c of cases) assert.equal((await announced(ota, c)).line, `${ALEX}+4 AWR`); } finally { console.error = real; }
+  // a use with no saved id to read
+  const f = fakeAnnounce({ row: async () => assert.fail("nothing to read"), others: async () => assert.fail("nothing to read") });
+  assert.equal(await announceUse({ ...notice, itemKey: "ota", team: "TST", details: ota.details }, f.deps), true);
+  assert.equal(f.posts[0].body.content.split("\n")[1], `${ALEX}+4 AWR`);
 });
 
 // ---------- /store ----------

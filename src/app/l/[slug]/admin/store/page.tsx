@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { QueueButtons } from "@/components/league/store/QueueButtons";
 import { ResolveButton } from "@/components/league/store/ResolveButton";
+import { UsePlayers } from "@/components/league/store/UsePlayers";
 import { loadQueuePage } from "@/lib/store/queueSite";
 import { isSiteKey } from "@/lib/store/catalogDoc/lookup";
 import type { ReviewRow } from "@/lib/store/site";
@@ -120,9 +121,7 @@ function Details({ u }: { u: QueueView }) {
   return (
     <>
       <strong>{u.item}</strong>
-      <ul className="store-effect" style={{ margin: "4px 0 0" }}>
-        {u.players.map((p) => <li key={`${p.name}-${p.position}`}><strong>{p.name}</strong> ({p.position}){p.todo ? `: ${p.todo}` : ""}</li>)}
-      </ul>
+      <UsePlayers players={u.players} />
       {u.note && <p className="small" style={{ margin: "4px 0 0" }}>Note: {u.note}</p>}
     </>
   );

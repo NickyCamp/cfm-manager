@@ -46,18 +46,15 @@ export type QueueRow = {
 
 const plus = (n: number) => (n > 0 ? `+${n}` : String(n));
 
-/** What to do for one player, e.g. "AWR +4 (78 → 82), MCV +3", "Star → Superstar", "+1 THP". */
+/** What to do for one player in the item's plain effect, e.g. "AWR +4, MCV +3", "Star → Superstar", "+1 THP". "Before → after" numbers
+ *  are boostText's alone: the rating saved with an OTA (details.from) still counts a use cancelled since, so it isn't shown. */
 export function todoFor(itemKey: string, d: UseDetails, playerId: string, catalog: Catalog = DEFAULT_CATALOG): string {
   // what the item did when it was used, not what it does now
   const effect = effectOfUse(itemKey, d, catalog);
   if (effect?.kind === "dev") return `Dev: ${devWords(effect.from)}`;
   const add = d.add?.[playerId];
   if (add) {
-    const from = d.from?.[playerId];
-    const parts = Object.entries(add).filter(([, v]) => Number.isFinite(v) && v !== 0).map(([k, v]) => {
-      const before = from?.[k];
-      return typeof before === "number" ? `${k} ${plus(v)} (${before} → ${before + v})` : `${k} ${plus(v)}`;
-    });
+    const parts = Object.entries(add).filter(([, v]) => Number.isFinite(v) && v !== 0).map(([k, v]) => `${k} ${plus(v)}`);
     return parts.length ? parts.join(", ") : "no points";
   }
   if (effect?.kind === "fixed") {
@@ -84,7 +81,7 @@ export type QueueView = {
   itemKey: string;
   item: string;
   carried: boolean;
-  /** `note`: the earlier uses a fixed boost's numbers count on (boostText.ts), one sentence per line. */
+  /** `note`: the earlier uses the exact numbers count on (boostText.ts), one sentence per line. */
   players: { name: string; position: string; todo: string; note?: string }[];
   note: string | null;
   usedAt: string;
@@ -130,7 +127,7 @@ export type ViewOpts = {
   teamOfPlayer?: (playerId: string) => string | undefined;
   /** The league's catalog, for item names (and what a use with nothing stored does). */
   catalog?: Catalog;
-  /** The league's uses that aren't cancelled, store and redeemed: what a fixed boost's exact numbers depend on (boostText.ts). Left out:
+  /** The league's uses that aren't cancelled, store and redeemed: what the exact numbers depend on (boostText.ts). Left out:
    *  its plain effect is shown. */
   others?: readonly QueueRow[];
 };

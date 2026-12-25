@@ -552,7 +552,8 @@ async function consumeFor(a: Actor, input: Record<string, unknown>, roster: { te
     team: roster.team.abbr, before, syncedAt: roster.syncedAt ?? league?.pulledAt ?? null,
   });
   if (!r.ok) return failReply(r);
-  const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey: r.key, team: roster.team.abbr, details: r.details, at: new Date().toISOString(), ...(catalog ? { catalog } : {}) };
+  const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey: r.key, team: roster.team.abbr, details: r.details, at: new Date().toISOString(), messageId: `site:${parsed.requestId}`, ...(catalog ? { catalog } : {}) };
+  // the use is saved by now, so the exact numbers can be read from it
   afterResponse(() => announceUse(notice));
   // the admins' queue: the use is posted with Applied / Cancel buttons (after the response: it can't fail or delay the use)
   afterResponse(async () => { const { postQueueUse } = await import("@/lib/discord/storeQueue"); await postQueueUse(a.setup.lg.id, `site:${parsed.requestId}`); });

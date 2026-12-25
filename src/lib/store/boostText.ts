@@ -1,7 +1,7 @@
-// The exact edits a fixed boost (Steroid, Bulking Diet, Mini Steroid / Special Bulk, a custom one) asks an admin to make, before → after:
-// "SPD +1 (94 → 95)". Pure. An admin types these into Madden, so they are given only when certain: the use's own snapshot (taken when it was
+// The exact edits a use that changes numbers asks an admin to make, before → after: OTA points and the fixed boosts (Steroid, Bulking
+// Diet, Mini Steroid / Special Bulk, a custom one): "SPD +1 (94 → 95)". Pure. An admin types these into Madden, so they are given only when certain: the use's own snapshot (taken when it was
 // used), plus the other uses on the player that are certainly not in it yet. Anything that can't be told gives null, and the post keeps the
-// item's plain effect. The check against Madden's "at least" floor (verify.ts) is not a total and isn't used here.
+// item's plain effect (an OTA: "AWR +4"). The check against Madden's "at least" floor (verify.ts) is not a total and isn't used here.
 import { MINI_STEROID, SPECIAL_BULK } from "../redemptions/specials";
 import { MAX_RATING, RATING_NAMES } from "./catalogDoc/codes";
 import { andWords, chosen, itemLabel } from "./catalogDoc/lookup";
@@ -13,6 +13,11 @@ import { riseOf } from "./verify";
 /** Is this use a fixed boost (so its numbers need the other uses)? */
 export function isBoost(row: Pick<QueueRow, "itemKey" | "details">, catalog: Catalog): boolean {
   return Boolean(row.details.units) || effectOfUse(row.itemKey, row.details, catalog)?.kind === "fixed";
+}
+
+/** Does this use change numbers that stack (OTA points or a fixed boost), so its "before → after" needs the other uses? */
+export function isStacked(row: Pick<QueueRow, "itemKey" | "details">, catalog: Catalog): boolean {
+  return isBoost(row, catalog) || effectOfUse(row.itemKey, row.details, catalog)?.kind === "points";
 }
 
 /** A Mini Steroid / Special Bulk's two parts, as the item was when used. */
@@ -94,14 +99,14 @@ function noteOf(row: QueueRow, onTop: readonly { o: QueueRow }[], catalog: Catal
 }
 
 /**
- * "SPD +1 (94 → 95), ACC +1 (95 → 96)" for one player of a fixed boost's use (`todo`; a Mini Steroid / Special Bulk says how many of each
- * first), and `note`: the earlier uses those numbers count on. null: the plain effect is to be shown.
+ * "SPD +1 (94 → 95), ACC +1 (95 → 96)" for one player of an OTA's or a fixed boost's use (`todo`; a Mini Steroid / Special Bulk says how
+ * many of each first), and `note`: the earlier uses those numbers count on. null: the plain effect is to be shown.
  * `others`: the league's uses that aren't cancelled, store and redeemed (undefined: couldn't be read). Never throws.
  */
 export function boostText(row: QueueRow, playerId: string, others: readonly QueueRow[] | undefined, catalog: Catalog): { todo: string; note?: string } | null {
   try {
     // nothing is typed in for a cancelled use (or one whose cancel isn't confirmed)
-    if (!others || !isBoost(row, catalog) || (row.status !== "pending" && row.status !== "applied")) return null;
+    if (!others || !isStacked(row, catalog) || (row.status !== "pending" && row.status !== "applied")) return null;
     // never seen in Madden: the numbers from when it was used may be long out of date
     if (row.verifyState === "not_matched") return null;
     const change = changesOf(row, playerId, catalog);
@@ -113,6 +118,8 @@ export function boostText(row: QueueRow, playerId: string, others: readonly Queu
     // an earlier boost that doesn't say what it did leaves every number after it unknown
     if (rest.some((x) => !x.change && inOrder(x.o, row) < 0)) return null;
     const keys = [WEIGHT, ...Object.keys(RATING_NAMES)].filter((k) => change[k]);
+    // a change with no rating behind its code, or no number, would be left out of the line
+    if (Object.keys(change).some((k) => !keys.includes(k))) return null;
     /** What goes on top of the snapshot, in the order made. */
     const onTop: { o: QueueRow; change: Record<string, number> }[] = [];
     for (const x of rest) {
@@ -148,10 +155,10 @@ export function boostText(row: QueueRow, playerId: string, others: readonly Queu
   }
 }
 
-/** The other uses the rows' numbers depend on: read only when there is a fixed boost among them. Undefined (nothing to read, or the read
+/** The other uses the rows' numbers depend on: read only when there is an OTA or a fixed boost among them. Undefined (nothing to read, or the read
  *  failed, which is logged): the posts keep the plain effect. */
 export async function othersFor(rows: readonly QueueRow[], catalog: Catalog, load: () => Promise<QueueRow[]>): Promise<QueueRow[] | undefined> {
-  if (!rows.some((r) => isBoost(r, catalog))) return undefined;
+  if (!rows.some((r) => isStacked(r, catalog))) return undefined;
   try { return await load(); } catch (e) {
     console.error(`queue text: couldn't read the other uses, so the plain effect is shown: ${(e as Error).message}`);
     return undefined;

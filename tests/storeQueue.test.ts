@@ -644,7 +644,7 @@ test("queueDb: the admin page's lists: pending oldest first and unflagged, histo
 
 test("what to do is spelled out for every player", () => {
   const two: UseDetails = { players: [{ id: "1", name: "A", position: "WR" }, { id: "2", name: "B", position: "CB" }], add: { "1": { AWR: 4, MCV: 3 }, "2": { AWR: 1 } }, from: { "1": { AWR: 78, MCV: 60 } } };
-  assert.equal(todoFor("ota", two, "1"), "AWR +4 (78 → 82), MCV +3 (60 → 63)");
+  assert.equal(todoFor("ota", two, "1"), "AWR +4, MCV +3");
   assert.equal(todoFor("ota", two, "2"), "AWR +1");
   assert.equal(todoFor("sss", { players: [] }, "1"), "Dev: Star → Superstar");
   assert.equal(todoFor("steroid", { players: [], choice: "thp" }, "1"), "Steroid: +1 THP");

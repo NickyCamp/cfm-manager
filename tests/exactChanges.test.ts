@@ -2,15 +2,21 @@
 // plain effect whenever that can't be told. Every name and id is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { UsePlayers } from "../src/components/league/store/UsePlayers";
+import { redrawStoreOthers } from "../src/lib/store/queueSite";
 import { othersFor } from "../src/lib/store/boostText";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
 import type { Catalog, ItemEffect } from "../src/lib/store/catalogDoc/types";
 import { effectSnapshot, type UseDetails } from "../src/lib/store/eligibility";
 import { viewOf, type QueueRow } from "../src/lib/store/queueText";
-import { completedMessage, queueMessage } from "../src/lib/discord/storeQueue";
+import { completedMessage, queueMessage, redrawQueuePost, type QueueMsgDeps } from "../src/lib/discord/storeQueue";
 import { DEFAULT_REDEMPTION_CATALOG } from "../src/lib/redemptions/inventory";
 import { grantViewOf } from "../src/lib/redemptions/queue";
 import { MINI_OR_BULK_KEY } from "../src/lib/redemptions/specials";
+
+(globalThis as { React?: unknown }).React = React;
 
 const RATINGS = { SPD: 94, ACC: 95, AGI: 86, COD: 89, JMP: 91, THP: 93, STR: 80, AWR: 78 };
 const snap = (r: Record<string, number> = RATINGS, wt: number | undefined = 223): QueueRow["before"] => ({ at: "use", players: { "77": { dev: 1, r, ...(wt ? { wt } : {}) } } });
@@ -262,14 +268,85 @@ test("without a use-time snapshot, a needed number or the earlier uses, the plai
     const r = athletic();
     assert.equal(await othersFor([r], DEFAULT_CATALOG, async () => { throw new Error("database down"); }), undefined);
     assert.match(said[0], /database down/);
-    // nothing but a fixed boost needs them, so nothing is read
-    assert.equal(await othersFor([row("ota", { add: { "77": { AWR: 4 } } })], DEFAULT_CATALOG, async () => { throw new Error("read"); }), undefined);
+    // a dev upgrade changes no numbers, so nothing is read for it
+    assert.equal(await othersFor([row("ns")], DEFAULT_CATALOG, async () => { throw new Error("read"); }), undefined);
     assert.equal(said.length, 1);
   } finally { console.error = real; }
 });
 
-test("an OTA reads as it did", () => {
-  const r = row("ota", { add: { "77": { AWR: 4 } }, from: { "77": { AWR: 78 } } });
-  assert.equal(todo(r), "AWR +4 (78 → 82)");
-  assert.equal(viewOf(r).players[0].todo, "AWR +4 (78 → 82)");
+/** A waiting OTA on Alex: the points, and the ratings saved with it (which count the uses waiting when it was made). */
+const ota = (add: Record<string, number>, from: Record<string, number> = {}, over: Partial<QueueRow> = {}) => row("ota", { add: { "77": add }, from: { "77": from } }, over);
+const content = (r: QueueRow, others: QueueRow[]) => queueMessage(viewOf(r, { others }), { cancelReady: true }).content;
+
+test("an OTA says each rating before and after, and two waiting ones chain, store and redeemed alike", () => {
+  const first = ota({ AWR: 4, STR: 2 }, { AWR: 78, STR: 80 }), second = ota({ AWR: 3 }, { AWR: 82 });
+  const uses = [second, first];
+  assert.equal(todo(first, uses), "STR +2 (80 → 82), AWR +4 (78 → 82)");
+  assert.equal(todo(second, uses), "AWR +3 (82 → 85)");
+  assert.equal(todo(second, [{ ...first, messageId: "grant:x" }, second]), "AWR +3 (82 → 85)");
+  assert.match(content(second, uses), /\n-# Includes OTA \(request id 00000000…\) waiting before it: apply that one first\./);
+  const done = applied(first, after(second));
+  assert.match(content(second, [done, second]), /AWR \+3 \(82 → 85\)\n-# Includes OTA .* applied before it, not in a sync yet\./);
+  assert.ok(completedMessage(viewOf(done, { others: [done, second] })).content.includes("AWR +4 (78 → 82)"));
+});
+
+test("an earlier OTA cancelled since is not counted, whatever was saved with the later one", () => {
+  const first = ota({ AWR: 4 }, { AWR: 78 }), second = ota({ AWR: 3 }, { AWR: 82 });
+  assert.equal(todo(second, [{ ...first, status: "cancelled" }, second]), "AWR +3 (78 → 81)");
+  // nor when the other uses no longer list it at all
+  assert.equal(todo(second), "AWR +3 (78 → 81)");
+});
+
+test("an OTA over progression or any other uncertain base says the points alone", () => {
+  const first = ota({ AWR: 4 }, { AWR: 78 }), second = ota({ AWR: 3 }, { AWR: 82 });
+  const moved = { ...second, before: snap({ ...RATINGS, AWR: 79 }) };
+  assert.equal(todo(moved, [first, moved]), "AWR +3");
+  assert.equal(todo(second, [applied(first, after(first), "not_matched", after(first, 60)), second]), "AWR +3");
+  assert.equal(todo(second, [{ ...first, needsReview: true }, second]), "AWR +3");
+  assert.equal(todo(second, [{ ...first, status: "cancelling" }, second]), "AWR +3");
+  assert.equal(todo({ ...second, before: null }), "AWR +3");
+  assert.equal(todo({ ...second, before: { at: "applied", players: snap()!.players } }), "AWR +3");
+  // the other uses couldn't be read: the rating saved with the use is not shown
+  assert.equal(viewOf(second).players[0].todo, "AWR +3");
+  // a code with no rating behind it can't be left out of the line
+  assert.equal(todo(ota({ AWR: 1, XYZ: 2 })), "AWR +1, XYZ +2");
+});
+
+test("an OTA and a Steroid on the same rating stack in the order they were used", () => {
+  const speedUp = ota({ SPD: 2 }, { SPD: 94 }), shot = athletic();
+  assert.match(todo(shot, [speedUp, shot]), /^SPD \+1 \(96 → 97\)/);
+  const shot2 = athletic(), after2 = ota({ SPD: 2 }, { SPD: 95 });
+  assert.equal(todo(after2, [shot2, after2]), "SPD +2 (95 → 97)");
+});
+
+test("an OTA split over two players is worked out for each", () => {
+  const two = [who, { id: "78", name: "Sam Sample", position: "WR" }];
+  const r = row("ota", { players: two, add: { "77": { AWR: 4 }, "78": { AWR: 2 } } }, { before: { at: "use", players: { "77": { dev: 1, r: RATINGS }, "78": { dev: 0, r: { AWR: 60 } } } } });
+  assert.deepEqual(viewOf(r, { others: [r] }).players.map((p) => p.todo), ["AWR +4 (78 → 82)", "AWR +2 (60 → 62)"]);
+});
+
+test("cancelling an OTA draws the later OTA's post again, without it", async () => {
+  const first = ota({ AWR: 4 }, { AWR: 78 }, { queueMessageId: "p1" }), second = ota({ AWR: 3 }, { AWR: 82 }, { queueMessageId: "p2" });
+  const rows = [first, second], drawn = new Map<string, string>();
+  const deps: QueueMsgDeps = {
+    channelId: async () => "queue", row: async (_l, id) => rows.find((r) => r.messageId === id) ?? null, view: async (_l, r) => viewOf(r, { others: rows }),
+    cancelReady: async () => true, post: async () => ({ ok: false, status: 0 }), remove: async () => {}, saveId: async () => "saved", log: () => {},
+    edit: async (_c, id, body) => { drawn.set(id, body.content); return { ok: true, status: 200 }; },
+  };
+  await redrawQueuePost("L1", second.messageId, deps);
+  assert.ok(drawn.get("p2")!.includes("AWR +3 (82 → 85)"));
+  first.status = "cancelled";
+  await redrawStoreOthers("L1", first, { uses: async () => rows, store: (id) => redrawQueuePost("L1", id, deps), grant: async () => assert.fail("no redeemed use"), log: () => {} });
+  assert.ok(drawn.get("p2")!.includes("AWR +3 (78 → 81)"));
+  assert.ok(!drawn.get("p2")!.includes("Includes"));
+});
+
+test("the site's admin queues say which earlier uses the numbers count on, under the player", () => {
+  const first = athletic(), shot = row("bulking"), second = athletic();
+  const html = (r: QueueRow, others: QueueRow[]) => renderToStaticMarkup(React.createElement(UsePlayers, { players: viewOf(r, { others }).players }));
+  const out = html(second, [applied(first, after(first)), shot, second]);
+  assert.match(out, /<strong>Alex Example<\/strong> \(HB\): SPD \+1 \(94 → 95\)/);
+  assert.match(out, />Includes Bulking Diet \(request id 00000000…\) waiting before it: apply that one first\.<\/div>/);
+  assert.match(out, />Includes Steroid \(request id 00000000…\) applied before it, not in a sync yet\.<\/div>/);
+  assert.ok(!html(first, [first]).includes("Includes"));
 });
