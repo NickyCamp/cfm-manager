@@ -90,15 +90,19 @@ test("a first use applied and not yet looked for by a sync: added on top of the 
   const early = applied(first, after(first));
   const synced = { ...second, before: speed(95) };
   assert.equal(todo(synced, [early, synced]), PLAIN_ATHLETIC);
-  // confirmed by a sync after the second was made: whether its value holds the first can't be told
-  assert.equal(todo(second, [applied(first, after(first), "confirmed", after(second)), second]), PLAIN_ATHLETIC);
+  // confirmed by a sync after the second was made, on the same values: it isn't in them yet, so the second stays exact
+  const confirmed = applied(first, after(first), "confirmed", after(second, 86_400));
+  assert.match(todo(second, [confirmed, second]), FROM_95);
+  assert.match(todo(applied(second, after(second, 90_000)), [confirmed]), FROM_95);
+  // on other values than the first's: nothing certain
+  assert.equal(todo(synced, [confirmed, synced]), PLAIN_ATHLETIC);
 });
 
 test("another use's rise is never taken for an earlier use's: two waiting on 94, one synced, then a third", () => {
   const a = athletic(), b = athletic();
   const c = { ...daysLater(athletic(), 1), before: speed(95) };
   const bDone = applied(b, after(b, 2));
-  const aSynced = [applied(a, after(a)), applied(a, after(a), "confirmed", after(b, 60))];
+  const aSynced = [applied(a, after(a)), applied(a, after(a), "confirmed", after(b, 60)), applied(a, after(a), "confirmed", after(c, 3600))];
   // tapped Applied and not looked for yet, or looked for and not seen
   for (const bNow of [bDone, { ...bDone, verifyChecks: 1, verifySyncAt: after(b, 60) }]) {
     for (const aNow of aSynced) assert.equal(todo(c, [aNow, bNow, c]), PLAIN_ATHLETIC);

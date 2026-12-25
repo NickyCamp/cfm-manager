@@ -60,11 +60,14 @@ const appliedBy = (a: QueueRow, b: string | null) => a.status === "applied" && t
  */
 function standsAs(use: QueueRow, o: QueueRow, playerId: string, change: Record<string, number>): "held" | "add" | null {
   if (o.status === "pending" ? o.needsReview : o.status !== "applied" || (o.verifyState !== "waiting" && o.verifyState !== "confirmed")) return null;
-  // held only when a sync before this use's snapshot saw it in Madden (whatever has moved since: progression, regression). Values never
-  // show it: another use's rise reads the same
-  if (o.status === "applied" && o.verifyState === "confirmed" && time(o.verifySyncAt) + SNAPSHOT_LAG_MS <= time(use.usedAt)) return "held";
-  // otherwise it goes on top, or nothing can be said: no sync has looked for it yet, and both were made on the same synced values
-  if (o.status === "applied" && o.verifyChecks > 0) return null;
+  if (o.status === "applied" && o.verifyState === "confirmed") {
+    // held only when a sync before this use's snapshot saw it in Madden (whatever has moved since: progression, regression). Values never
+    // show it: another use's rise reads the same
+    if (time(o.verifySyncAt) + SNAPSHOT_LAG_MS <= time(use.usedAt)) return "held";
+    // a sync only moments before the use may or may not be in the snapshot
+    if (!(time(o.verifySyncAt) > time(use.usedAt))) return null;
+  } else if (o.status === "applied" && o.verifyChecks > 0) return null; // a sync looked for it and didn't show it
+  // it goes on top when both were made on the same synced values: waiting, not looked for yet, or first seen by a sync after this use
   const moved = Object.keys(change).some((key) => {
     const base = snapshotValue(o, playerId, key);
     return base === undefined || base !== snapshotValue(use, playerId, key);
