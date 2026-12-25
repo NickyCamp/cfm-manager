@@ -84,7 +84,8 @@ export type QueueView = {
   itemKey: string;
   item: string;
   carried: boolean;
-  players: { name: string; position: string; todo: string }[];
+  /** `note`: the earlier uses a fixed boost's numbers count on (boostText.ts), one sentence per line. */
+  players: { name: string; position: string; todo: string; note?: string }[];
   note: string | null;
   usedAt: string;
   status: UseStatus;
@@ -136,7 +137,7 @@ export type ViewOpts = {
 
 export function viewOf(row: QueueRow, o: ViewOpts = {}): QueueView {
   const d = row.details || { players: [] };
-  const players = (d.players || []).map((p) => ({ name: p.name, position: p.position, todo: boostText(row, p.id, o.others, o.catalog ?? DEFAULT_CATALOG) ?? todoFor(row.itemKey, d, p.id, o.catalog) }));
+  const players = (d.players || []).map((p) => ({ name: p.name, position: p.position, ...(boostText(row, p.id, o.others, o.catalog ?? DEFAULT_CATALOG) ?? { todo: todoFor(row.itemKey, d, p.id, o.catalog) }) }));
   const team = d.team || (d.players || []).map((p) => o.teamOfPlayer?.(p.id)).find(Boolean) || null;
   return {
     requestId: row.requestId, discordUserId: row.discordUserId, member: o.names?.[row.discordUserId] || row.discordUserId,

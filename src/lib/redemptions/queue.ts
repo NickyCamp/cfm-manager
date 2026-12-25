@@ -74,6 +74,6 @@ export function grantViewOf(row: QueueRow, o: ViewOpts = {}): QueueView {
   const named = effect?.kind === "manual" && effect.text === row.rawName;
   return {
     ...v, item,
-    players: v.players.map((p, i) => ({ ...p, todo: units ? boostText(row, row.details.players[i].id, o.others, catalog) ?? unitsText(units, effect) : rule ? `Dev: ${devWords(rule.from)}` : named ? "" : p.todo })),
+    players: v.players.map((p, i) => ({ ...p, todo: units ? boostText(row, row.details.players[i].id, o.others, catalog)?.todo ?? unitsText(units, effect) : rule ? `Dev: ${devWords(rule.from)}` : named ? "" : p.todo })),
   };
 }

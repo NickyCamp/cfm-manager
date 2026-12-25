@@ -62,7 +62,7 @@ test("a custom fixed item is worded the same way, with the choice the member mad
 });
 
 const applied = (r: QueueRow, at: string, state: QueueRow["verifyState"] = "waiting", syncAt: string | null = null): QueueRow =>
-  ({ ...r, status: "applied", appliedAt: at, verifyState: state, verifySyncAt: syncAt, verifyChecks: syncAt ? 1 : 0 });
+  ({ ...r, status: "applied", appliedAt: at, verifyState: state, verifySyncAt: syncAt, verifyChecks: syncAt ? 1 : 0, verifiedAt: state === "confirmed" ? syncAt : null });
 /** `s` seconds after a use was made. */
 const after = (r: QueueRow, s = 0.5) => new Date(Date.parse(r.usedAt) + s * 1000).toISOString();
 const speed = (v: number) => snap({ ...RATINGS, SPD: v, ACC: v + 1, AGI: v - 8, COD: v - 5, JMP: v - 3 });
@@ -96,6 +96,41 @@ test("a first use applied and not yet looked for by a sync: added on top of the 
   assert.match(todo(applied(second, after(second, 90_000)), [confirmed]), FROM_95);
   // on other values than the first's: nothing certain
   assert.equal(todo(synced, [confirmed, synced]), PLAIN_ATHLETIC);
+});
+
+test("held goes by when the check read the data, not by the sync's stamp, which can be older than it", () => {
+  const day = (hhmm: string) => `2026-12-24T${hhmm}:00.000Z`;
+  const a = { ...athletic(), usedAt: day("09:00") }, b = { ...athletic(), usedAt: day("14:00") };
+  const confirmed = { ...applied(a, day("09:30"), "confirmed", day("09:58")), verifiedAt: day("18:00") };
+  assert.equal(todo(b, [confirmed, b]), PLAIN_ATHLETIC);
+  // read well before the second use: it is in its value
+  assert.equal(todo(b, [{ ...confirmed, verifiedAt: day("10:00") }, b]), ATHLETIC);
+  // no record of when it was read
+  assert.equal(todo(b, [{ ...confirmed, verifiedAt: null }, b]), PLAIN_ATHLETIC);
+});
+
+test("a use never seen in Madden shows the plain effect: its numbers may be stale", () => {
+  const a = athletic();
+  assert.equal(todo(applied(a, after(a), "not_matched", after(a, 86_400))), PLAIN_ATHLETIC);
+  assert.equal(todo(applied(a, after(a))), ATHLETIC);
+});
+
+test("a waiting use whose numbers count on an earlier one says which, under the player", () => {
+  const first = { ...athletic(), requestId: "aaaaaaaa11112222" }, shot = { ...row("bulking"), requestId: "bbbbbbbb11112222" }, second = athletic();
+  const post = (r: QueueRow, others: QueueRow[]) => queueMessage(viewOf(r, { others }), { cancelReady: true }).content;
+  assert.ok(post(second, [first, second]).includes("\n-# Includes Steroid (request id aaaaaaaa…) waiting before it: apply that one first.\n"));
+  assert.ok(post(second, [first, shot, second]).includes("-# Includes Steroid (request id aaaaaaaa…) and Bulking Diet (request id bbbbbbbb…) waiting before it: apply those first."));
+  // one already applied is never asked for again
+  const mixed = post(second, [applied(first, after(first)), shot, second]);
+  assert.ok(mixed.includes("-# Includes Bulking Diet (request id bbbbbbbb…) waiting before it: apply that one first.\n-# Includes Steroid (request id aaaaaaaa…) applied before it, not in a sync yet."));
+  // redeemed posts too
+  const units = row(MINI_OR_BULK_KEY, { units: { mini: 1, bulk: 0 } }, { messageId: "grant:u", rawName: "Mini Steroid / Special Bulk" });
+  assert.match(grantViewOf(units, { others: [first, units] }).players[0].note!, /^Includes Steroid \(request id aaaaaaaa…\)/);
+  // nothing earlier, nothing counted on, or nothing left to apply: no line
+  assert.ok(!post(first, [first, second]).includes("Includes"));
+  assert.ok(!post(second, [applied(first, after(first), "confirmed", after(second, 86_400)), second]).includes("Includes"));
+  assert.ok(!post(applied(second, after(second, 1)), [applied(first, after(first))]).includes("Includes"));
+  assert.ok(!post({ ...second, before: speed(92) }, [first, second]).includes("Includes"));
 });
 
 test("another use's rise is never taken for an earlier use's: two waiting on 94, one synced, then a third", () => {

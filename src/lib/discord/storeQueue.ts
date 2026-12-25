@@ -46,7 +46,7 @@ export function queueMessage(v: QueueView, o: { cancelReady: boolean; ids?: Queu
   const lines = [
     head,
     `<@${v.discordUserId}>${v.team ? ` · ${v.team}` : ""} · **${v.item}** · <t:${secs(v.usedAt)}:R>`,
-    ...v.players.map((p) => `• **${p.name}** (${p.position})${p.todo ? `: ${p.todo}` : ""}`),
+    ...v.players.flatMap((p) => [`• **${p.name}** (${p.position})${p.todo ? `: ${p.todo}` : ""}`, ...(p.note ? p.note.split("\n").map((line) => `-# ${line}`) : [])]),
     ...(v.note ? [`> ${noUnfurl(v.note.replace(/\r?\n+/g, " "))}`] : []),
     ...(v.status === "applied" && verifyLine(v.verify, discordDate) ? [verifyLine(v.verify, discordDate)!] : []),
     `-# request id ${v.requestId}`,

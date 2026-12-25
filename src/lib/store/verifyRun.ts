@@ -83,7 +83,7 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
         const earlier = earlierRedeemed(row, mine.filter((r) => !settledOut.has(r.messageId))).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r) }));
         const v = verifyUse(row.itemKey, row.details, row.before, capOf(row), now1, earlier, deps.catalog);
         const checks = row.verifyChecks + 1;
-        if (v.state === "confirmed") patch = { state: "confirmed", checks, syncAt: syncedAt, verifiedAt: now.toISOString(), note: null };
+        if (v.state === "confirmed") patch = { state: "confirmed", checks, syncAt: syncedAt, verifiedAt: deps.now().toISOString(), note: null }; // after the data was read
         else if (v.state === "cant_check") patch = { state: "cant_check", checks, syncAt: syncedAt, verifiedAt: null, note: v.why };
         else patch = { state: windowOver({ appliedAt: row.appliedAt, verifyChecks: row.verifyChecks, verifySyncAt: row.verifySyncAt }, now) ? "not_matched" : "waiting", checks, syncAt: syncedAt, verifiedAt: null, note: v.why.join("; ") };
       }
