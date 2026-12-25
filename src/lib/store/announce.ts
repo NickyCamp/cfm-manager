@@ -79,7 +79,7 @@ function effect(n: UseNotice, playerId: string): string {
   if (d.units) return unitsText(d.units, does);
   const add = d.add?.[playerId];
   if (add) {
-    const parts = Object.entries(add).filter(([, v]) => Number.isFinite(v) && v !== 0).map(([k, v]) => `${plus(v)} ${k}`);
+    const parts = Object.entries(add).filter(([, v]) => Number.isFinite(v) && v !== 0).map(([k, v]) => `${k} ${plus(v)}`);
     return parts.length ? parts.join(", ") : "no points";
   }
   if (does?.kind === "fixed") {

@@ -6,6 +6,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Player } from "@/lib/league/types";
 import { MAX_RATING, otaSeasonCap } from "./rules";
+import { startsOf } from "./boostText";
 import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
 import type { Catalog } from "./catalogDoc/types";
 import { seasonOf } from "./report";
@@ -39,8 +40,9 @@ export type VerifyDeps = {
   log(message: string): void;
   /** What log lines start with: redeemed items' uses have their own (redemptions/cron.ts). */
   what?: string;
-  /** The member's uses this check's ones stack on, store and redeemed (verify.ts earlierRedeemed). */
-  others?(discordId: string): Promise<QueueRow[]>;
+  /** The league's uses that aren't cancelled, store and redeemed, every member's: what this check's ones stack on (verify.ts
+   *  earlierRedeemed) and what their exact numbers count on (boostText.ts). */
+  others?(): Promise<QueueRow[]>;
 };
 
 const infoOf = (r: QueueRow): VerifyInfo => ({ state: r.verifyState, checks: r.verifyChecks, syncAt: r.verifySyncAt, note: r.verifyNote });
@@ -75,13 +77,21 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
         for (const p of row.details.players) { const x = players.find((y) => String(y.id) === p.id && !y.gone); now1[p.id] = x ? snapOf(x) : null; }
         // a redeemed item with no season cap (redemptions/cron.ts) only stops at the highest rating there is
         const capOf = (r: QueueRow) => (r.ratingCapped === false ? MAX_RATING : otaSeasonCap(seasonOf(r.usedAt, deps.starts), deps.catalog ?? DEFAULT_CATALOG));
-        let mine: QueueRow[] = [];
+        let all: QueueRow[] | undefined;
         if (deps.others) {
           // without them a stacked use could pass on another's rise, so it isn't checked (and no check is used up)
-          try { mine = await deps.others(row.discordUserId); } catch { deps.log(`${what}: the member's other uses couldn't be read; use ${row.requestId} not checked this time`); continue; }
+          try { all = await deps.others(); } catch { deps.log(`${what}: the other uses couldn't be read; use ${row.requestId} not checked this time`); continue; }
         }
-        const earlier = earlierRedeemed(row, mine.filter((r) => !settledOut.has(r.messageId))).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r) }));
-        const v = verifyUse(row.itemKey, row.details, row.before, capOf(row), now1, earlier, deps.catalog);
+        // the member's own; a waiting one still flagged for an admin may never be applied, so nothing has to show on top of it
+        const mine = (all ?? []).filter((r) => r.discordUserId === row.discordUserId && !settledOut.has(r.messageId) && !(r.status === "pending" && r.needsReview));
+        const earlier = earlierRedeemed(row, mine).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r) }));
+        // what the posts told the admin to type, where that is certain (one flagged earlier in this run is uncertain now: `all` was read before)
+        const uses = all?.map((r) => (settledOut.has(r.messageId) ? { ...r, verifyState: "not_matched" as const } : r));
+        const certain = Object.fromEntries(row.details.players.flatMap((p) => {
+          const starts = startsOf(row, p.id, uses, deps.catalog ?? DEFAULT_CATALOG);
+          return starts ? [[p.id, starts]] : [];
+        }));
+        const v = verifyUse(row.itemKey, row.details, row.before, capOf(row), now1, earlier, deps.catalog, certain);
         const checks = row.verifyChecks + 1;
         if (v.state === "confirmed") patch = { state: "confirmed", checks, syncAt: syncedAt, verifiedAt: deps.now().toISOString(), note: null }; // after the data was read
         else if (v.state === "cant_check") patch = { state: "cant_check", checks, syncAt: syncedAt, verifiedAt: null, note: v.why };
@@ -103,12 +113,12 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
   return changed;
 }
 
-/** What a member's store uses stack on: the applied uses of both tables (a waiting one has raised nothing yet; an OTA's own "from" holds
- *  those made before it anyway). A redeemed use made with no season calendar had no season cap. */
-export async function storeOthers(leagueId: string, discordId: string, starts: string[], client?: () => SupabaseClient): Promise<QueueRow[]> {
-  const { loadAppliedUses } = await import("./queueDb");
-  const [store, grants] = await Promise.all([loadAppliedUses(leagueId, discordId, "store_uses", client), loadAppliedUses(leagueId, discordId, "redemption_uses", client)]);
-  return [...store, ...grants.map((r) => ({ ...r, ratingCapped: seasonOf(r.usedAt, starts) >= 1 }))];
+/** What the league's uses stack on: the waiting and applied ones of both tables. A redeemed use made with no season calendar had no season
+ *  cap. */
+export async function stackedUses(leagueId: string, starts: string[], client?: () => SupabaseClient): Promise<QueueRow[]> {
+  const { loadStackableUses } = await import("@/lib/redemptions/db");
+  const all = await loadStackableUses(leagueId, client);
+  return all.map((r) => (r.messageId.startsWith("grant:") ? { ...r, ratingCapped: seasonOf(r.usedAt, starts) >= 1 } : r));
 }
 
 /** The league's data read again from storage. It is memoized for a minute (in memory, and the storage file's own check): the tracker may have read it
@@ -131,14 +141,10 @@ export async function verifyLeague(league: { id: string; slug: string; lastSynce
   const freshData = () => (data ??= freshLeagueData(league.slug));
   // a catalog that can't be read is the built-in one here: the check goes on
   const { catalogOrDefault } = await import("./catalogDoc/db");
-  // each member's applied uses, read once
-  const members = new Map<string, Promise<QueueRow[]>>();
+  // the league's uses, read once and only when one is compared
+  let uses: Promise<QueueRow[]> | undefined;
   const deps: VerifyDeps = {
-    others: (discordId) => {
-      const held = members.get(discordId) ?? storeOthers(league.id, discordId, league.seasonStarts);
-      members.set(discordId, held);
-      return held;
-    },
+    others: () => (uses ??= stackedUses(league.id, league.seasonStarts)),
     catalog: await catalogOrDefault(league.id),
     waiting: async () => rows,
     players: async () => (await freshData())?.players ?? null,

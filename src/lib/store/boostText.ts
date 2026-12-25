@@ -1,7 +1,8 @@
 // The exact edits a use that changes numbers asks an admin to make, before → after: OTA points and the fixed boosts (Steroid, Bulking
 // Diet, Mini Steroid / Special Bulk, a custom one): "SPD +1 (94 → 95)". Pure. An admin types these into Madden, so they are given only when certain: the use's own snapshot (taken when it was
 // used), plus the other uses on the player that are certainly not in it yet. Anything that can't be told gives null, and the post keeps the
-// item's plain effect (an OTA: "AWR +4"). The check against Madden's "at least" floor (verify.ts) is not a total and isn't used here.
+// item's plain effect (an OTA: "AWR +4"). The check against Madden takes the same starting values when they are certain (startsOf); its own
+// "at least" floor for the rest (verify.ts) is not a total and isn't used here.
 import { MINI_STEROID, SPECIAL_BULK } from "../redemptions/specials";
 import { MAX_RATING, RATING_NAMES } from "./catalogDoc/codes";
 import { andWords, chosen, itemLabel } from "./catalogDoc/lookup";
@@ -84,6 +85,9 @@ function standsAs(use: QueueRow, o: QueueRow, playerId: string, change: Record<s
 
 const signed = (n: number) => (n < 0 ? String(n) : `+${n}`);
 
+/** One rating (or the weight) a use changes for a player: by how much, from what and to what. */
+type Step = { key: string; n: number; start: number; after: number };
+
 /** What a waiting use's numbers count on that the synced data doesn't show yet, so the admin does things in order. Nothing: undefined. */
 function noteOf(row: QueueRow, onTop: readonly { o: QueueRow }[], catalog: Catalog): string | undefined {
   if (row.status !== "pending") return undefined;
@@ -98,6 +102,60 @@ function noteOf(row: QueueRow, onTop: readonly { o: QueueRow }[], catalog: Catal
   return lines.join("\n") || undefined;
 }
 
+/** The certain numbers of one player of a use, and the earlier uses they count on. null: they can't be told. Throws on a row it can't read. */
+function stackOf(row: QueueRow, playerId: string, others: readonly QueueRow[] | undefined, catalog: Catalog): { steps: Step[]; onTop: { o: QueueRow }[] } | null {
+  // nothing is typed in for a cancelled use (or one whose cancel isn't confirmed)
+  if (!others || !isStacked(row, catalog) || (row.status !== "pending" && row.status !== "applied")) return null;
+  // never seen in Madden: the numbers from when it was used may be long out of date
+  if (row.verifyState === "not_matched") return null;
+  const change = changesOf(row, playerId, catalog);
+  if (!change) return null;
+  const rest = others
+    .filter((o) => o.messageId !== row.messageId && o.status !== "cancelled" && o.details.players?.some((p) => p.id === playerId))
+    .sort(inOrder)
+    .map((o) => ({ o, change: changesOf(o, playerId, catalog) }));
+  // an earlier boost that doesn't say what it did leaves every number after it unknown
+  if (rest.some((x) => !x.change && inOrder(x.o, row) < 0)) return null;
+  const keys = [WEIGHT, ...Object.keys(RATING_NAMES)].filter((k) => change[k]);
+  // a change with no rating behind its code, or no number, would be left out of the line
+  if (Object.keys(change).some((k) => !keys.includes(k))) return null;
+  /** What goes on top of the snapshot, in the order made. */
+  const onTop: { o: QueueRow; change: Record<string, number> }[] = [];
+  for (const x of rest) {
+    const theirs = x.change ?? {};
+    if (!keys.some((k) => theirs[k])) continue;
+    if (inOrder(x.o, row) > 0) {
+      // a later one done in Madden ahead of this one: the player no longer stands where this use's numbers say
+      if (x.o.status === "applied" && (row.status === "pending" || !(time(x.o.appliedAt) >= time(row.appliedAt)))) return null;
+      continue;
+    }
+    const how = standsAs(row, x.o, playerId, theirs);
+    if (!how) return null;
+    if (how === "add") onTop.push({ o: x.o, change: theirs });
+  }
+
+  const steps: Step[] = [];
+  for (const key of keys) {
+    const own = snapshotValue(row, playerId, key);
+    if (own === undefined) return null;
+    const start = onTop.reduce((v, x) => bounded(key, v + (x.change[key] ?? 0)), own);
+    steps.push({ key, n: change[key], start, after: bounded(key, start + change[key]) });
+  }
+  return steps.length ? { steps, onTop } : null;
+}
+
+/** Where each rating a use changes (and the weight, "wt") stands before it, when certain: what boostText's numbers start from, for the check
+ *  against Madden. null: can't be told. Never throws. */
+export function startsOf(row: QueueRow, playerId: string, others: readonly QueueRow[] | undefined, catalog: Catalog): Record<string, number> | null {
+  try {
+    const stack = stackOf(row, playerId, others, catalog);
+    return stack && Object.fromEntries(stack.steps.map((s) => [s.key, s.start]));
+  } catch (e) {
+    console.error(`store verify: couldn't work out use ${row.requestId}'s starting ratings: ${(e as Error).message}`);
+    return null;
+  }
+}
+
 /**
  * "SPD +1 (94 → 95), ACC +1 (95 → 96)" for one player of an OTA's or a fixed boost's use (`todo`; a Mini Steroid / Special Bulk says how
  * many of each first), and `note`: the earlier uses those numbers count on. null: the plain effect is to be shown.
@@ -105,46 +163,14 @@ function noteOf(row: QueueRow, onTop: readonly { o: QueueRow }[], catalog: Catal
  */
 export function boostText(row: QueueRow, playerId: string, others: readonly QueueRow[] | undefined, catalog: Catalog): { todo: string; note?: string } | null {
   try {
-    // nothing is typed in for a cancelled use (or one whose cancel isn't confirmed)
-    if (!others || !isStacked(row, catalog) || (row.status !== "pending" && row.status !== "applied")) return null;
-    // never seen in Madden: the numbers from when it was used may be long out of date
-    if (row.verifyState === "not_matched") return null;
-    const change = changesOf(row, playerId, catalog);
-    if (!change) return null;
-    const rest = others
-      .filter((o) => o.messageId !== row.messageId && o.status !== "cancelled" && o.details.players?.some((p) => p.id === playerId))
-      .sort(inOrder)
-      .map((o) => ({ o, change: changesOf(o, playerId, catalog) }));
-    // an earlier boost that doesn't say what it did leaves every number after it unknown
-    if (rest.some((x) => !x.change && inOrder(x.o, row) < 0)) return null;
-    const keys = [WEIGHT, ...Object.keys(RATING_NAMES)].filter((k) => change[k]);
-    // a change with no rating behind its code, or no number, would be left out of the line
-    if (Object.keys(change).some((k) => !keys.includes(k))) return null;
-    /** What goes on top of the snapshot, in the order made. */
-    const onTop: { o: QueueRow; change: Record<string, number> }[] = [];
-    for (const x of rest) {
-      const theirs = x.change ?? {};
-      if (!keys.some((k) => theirs[k])) continue;
-      if (inOrder(x.o, row) > 0) {
-        // a later one done in Madden ahead of this one: the player no longer stands where this use's numbers say
-        if (x.o.status === "applied" && (row.status === "pending" || !(time(x.o.appliedAt) >= time(row.appliedAt)))) return null;
-        continue;
-      }
-      const how = standsAs(row, x.o, playerId, theirs);
-      if (!how) return null;
-      if (how === "add") onTop.push({ o: x.o, change: theirs });
-    }
-
-    const out: string[] = [];
-    for (const key of keys) {
-      const n = change[key], own = snapshotValue(row, playerId, key);
-      if (own === undefined) return null;
-      const start = onTop.reduce((v, x) => bounded(key, v + (x.change[key] ?? 0)), own);
-      const after = bounded(key, start + n), landed = after - start;
-      if (key === WEIGHT) out.push(`Weight ${signed(n)} lbs (${start} → ${after})`);
-      else out.push(`${key} ${n > 0 ? signed(landed) : landed} (${start} → ${after})${n > 0 && landed < n ? ` (capped at ${MAX_RATING})` : ""}`);
-    }
-    if (!out.length) return null;
+    const stack = stackOf(row, playerId, others, catalog);
+    if (!stack) return null;
+    const { steps, onTop } = stack;
+    const out = steps.map(({ key, n, start, after }) => {
+      const landed = after - start;
+      if (key === WEIGHT) return `Weight ${signed(n)} lbs (${start} → ${after})`;
+      return `${key} ${n > 0 ? signed(landed) : landed} (${start} → ${after})${n > 0 && landed < n ? ` (capped at ${MAX_RATING})` : ""}`;
+    });
     const { units } = row.details;
     const many = units ? partsOf(row.itemKey, row.details, catalog).flatMap((p) => { const n = units[p.key as keyof typeof units] ?? 0; return n > 0 ? [`${n}× ${p.label}`] : []; }) : [];
     const note = noteOf(row, onTop, catalog);

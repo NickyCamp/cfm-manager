@@ -191,8 +191,8 @@ test("a use announcement: the players with position and team, and what it does",
   assert.match(useText({ ...notice, itemKey: "ssxf_qb", team: "TST", details: { players } }), /Superstar → X-Factor/);
   assert.match(useText({ ...notice, itemKey: "ns", team: "TST", details: { players } }), /Normal → Star/);
   const two = useText({ ...notice, itemKey: "ota", team: "TST", details: { players: [...players, { id: "8", name: "Sam Sample", position: "WR" }], add: { "7": { AWR: 3, TUP: 4 }, "8": { CAT: 2 } } } });
-  assert.match(two, /\*\*Alex Example\*\* \(QB, TST\): \+3 AWR, \+4 TUP/);
-  assert.match(two, /\*\*Sam Sample\*\* \(WR, TST\): \+2 CAT/);
+  assert.match(two, /\*\*Alex Example\*\* \(QB, TST\): AWR \+3, TUP \+4/);
+  assert.match(two, /\*\*Sam Sample\*\* \(WR, TST\): CAT \+2/);
   const note = useText({ ...notice, itemKey: "rookie_name", team: "TST", details: { players, note: "Call him Al\nExample @everyone" } });
   assert.match(note, /> Call him Al Example @everyone/, "the note is quoted on one line");
   assert.match(useText({ ...notice, itemKey: "amnesty", team: "TST", details: { players } }), /\*\*Amnesty\*\*\n• \*\*Alex Example\*\* \(QB, TST\)$/);
@@ -268,7 +268,7 @@ test("a use announcement gives the queue post's exact numbers: OTA, Steroid, Bul
 
 test("a use announcement says the plain effect when the numbers can't be told or read, and still posts", async () => {
   const ota = savedUse(1, "ota", { add: { "7": { AWR: 4 } }, from: { "7": { AWR: 78 } } }), shot = savedUse(2, "steroid", { choice: "thp" });
-  assert.equal((await announced({ ...ota, before: null })).line, `${ALEX}+4 AWR`);
+  assert.equal((await announced({ ...ota, before: null })).line, `${ALEX}AWR +4`);
   assert.equal((await announced({ ...shot, before: null })).line, `${ALEX}+1 Throw Power`);
   assert.equal((await announced(savedUse(1, MINI_OR_BULK_KEY, { units: { mini: 1, bulk: 0 } }, { before: null }))).line, `${ALEX}1 × Mini Steroid: +1 ACC, +1 AGI, +1 COD, +1 JMP`);
   const cases: Partial<AnnounceDeps>[] = [
@@ -279,11 +279,11 @@ test("a use announcement says the plain effect when the numbers can't be told or
   ];
   const said: string[] = [], real = console.error;
   console.error = (m: string) => { said.push(m); };
-  try { for (const c of cases) assert.equal((await announced(ota, c)).line, `${ALEX}+4 AWR`); } finally { console.error = real; }
+  try { for (const c of cases) assert.equal((await announced(ota, c)).line, `${ALEX}AWR +4`); } finally { console.error = real; }
   // a use with no saved id to read
   const f = fakeAnnounce({ row: async () => assert.fail("nothing to read"), others: async () => assert.fail("nothing to read") });
   assert.equal(await announceUse({ ...notice, itemKey: "ota", team: "TST", details: ota.details }, f.deps), true);
-  assert.equal(f.posts[0].body.content.split("\n")[1], `${ALEX}+4 AWR`);
+  assert.equal(f.posts[0].body.content.split("\n")[1], `${ALEX}AWR +4`);
 });
 
 // ---------- /store ----------

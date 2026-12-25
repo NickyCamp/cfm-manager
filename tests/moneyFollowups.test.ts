@@ -14,7 +14,7 @@ import { standInSupabaseUser } from "../src/lib/supabase/server";
 import { getLeagueData, getLeagueHistory } from "../src/lib/league/load";
 import { ledgerRows, placeTrade, ticketsAvailable, voidGameBets } from "../src/lib/marketStore";
 import { booksOf, prizeBook } from "../src/lib/marketMode";
-import { loadAppliedUses } from "../src/lib/store/queueDb";
+import { stackedUses } from "../src/lib/store/verifyRun";
 import { POST as admin } from "../src/app/api/leagues/[slug]/admin/route";
 import AdminPage from "../src/app/l/[slug]/admin/page";
 import { AdminPanel, type AdminData } from "../src/components/league/AdminPanel";
@@ -110,16 +110,11 @@ test("admin verify: whenever the league read blips, an Option B league is never 
 
 // ---------------------------------------------------------------- reads past 1,000 rows
 
-test("every applied use of a member is read, past 1,000", async () => {
+test("every use a check stacks on is read, past 1,000", async () => {
   const w = discordWorld();
   const use = (table: string, i: number) => ({ league_id: w.id, discord_user_id: "d1", message_id: `${table}:${i}`, item_key: "ota", raw_name: "OTA", used_at: "2027-09-01T00:00:00Z", status: "applied", source: "site", verify_state: "confirmed", details: { players: [] } });
-  for (const table of ["store_uses", "redemption_uses"] as const) {
-    w.db.tables[table] = Array.from({ length: 1001 }, (_, i) => use(table, i));
-    assert.equal((await loadAppliedUses(w.id, "d1", table)).length, 1001, table);
-  }
-  w.db.hooks.fail = () => ({ message: "no table", code: "PGRST205" });
-  assert.deepEqual(await loadAppliedUses(w.id, "d1", "redemption_uses"), []);
-  await logged(() => assert.rejects(loadAppliedUses(w.id, "d1", "store_uses"), /isn't ready yet/));
+  for (const table of ["store_uses", "redemption_uses"] as const) w.db.tables[table] = Array.from({ length: 1001 }, (_, i) => use(table === "store_uses" ? "site" : "grant", i));
+  assert.equal((await stackedUses(w.id, [], () => w.db.client as never)).length, 2002);
 });
 
 test("every unapplied ledger line is read for the payouts report, past 5,000", async () => {
@@ -238,12 +233,10 @@ test("the ledger is paged by id: a line marked between two pages doesn't hide an
   assert.deepEqual([got.length, new Set(got.map((r) => r.id)).size], [1500, 1500]);
 });
 
-test("a member's applied uses whose second page can't be read are unavailable, not a short list", async () => {
+test("uses whose second page can't be read are a failed read, not a short list", async () => {
   const w = discordWorld();
-  w.db.tables.store_uses = Array.from({ length: 1001 }, (_, i) => ({ league_id: w.id, discord_user_id: "d1", message_id: `m${i}`, status: "applied", source: "site", verify_state: "confirmed", used_at: "2027-09-01T00:00:00Z", details: { players: [] } }));
+  w.db.tables.store_uses = Array.from({ length: 1001 }, (_, i) => ({ league_id: w.id, discord_user_id: "d1", message_id: `site:${i}`, status: "applied", source: "site", verify_state: "confirmed", used_at: "2027-09-01T00:00:00Z", details: { players: [] } }));
   let pages = 0;
   w.db.hooks.fail = (op) => (op.table === "store_uses" && ++pages === 2 ? { message: "timeout" } : null);
-  await logged(() => assert.rejects(loadAppliedUses(w.id, "d1", "store_uses"), /couldn't read the database/));
-  w.db.hooks.fail = () => ({ message: "no table", code: "42P01" });
-  assert.deepEqual(await loadAppliedUses(w.id, "d1", "redemption_uses"), []);
+  await logged(() => assert.rejects(stackedUses(w.id, [], () => w.db.client as never)));
 });

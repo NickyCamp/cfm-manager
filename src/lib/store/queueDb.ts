@@ -195,25 +195,6 @@ export async function saveVerify(leagueId: string, messageId: string, expectChec
   return (data?.length ?? 0) === 1;
 }
 
-/** A member's uses in one table already applied in Madden, with a check recorded: what a later use stacks on when it is checked.
- *  All of them, newest first. No redemption_uses table (migration 0024): none. */
-export async function loadAppliedUses(leagueId: string, discordId: string, table: UseTable, client: Client = supabaseAdmin): Promise<QueueRow[]> {
-  let failed: { code?: string; message: string } | null = null;
-  const data = await allRows<unknown>(async (from, to) => {
-    let q = client().from(table).select(`${COLS}, ${NEW_COLS}`).eq("league_id", leagueId).eq("discord_user_id", discordId).eq("status", "applied");
-    if (table === "store_uses") q = q.eq("source", "site");
-    const res = await q.order("used_at", { ascending: false }).order("message_id").range(from, to);
-    failed = res.error; // allRows keeps only the message, and the code says whether the table is there
-    return res;
-  }).catch((e: Error) => { failed ??= { message: e.message }; return null; });
-  if (!data) {
-    const error = failed as unknown as { code?: string; message: string };
-    if (table === "redemption_uses" && (error.code === "42P01" || error.code === "PGRST205")) return [];
-    return unavailable("the member's applied uses", error, table);
-  }
-  return (data as Record<string, unknown>[]).map(rowOf).filter((r) => r.verifyState != null);
-}
-
 /** The league's site uses that aren't cancelled: what a fixed boost's exact numbers depend on (boostText.ts). Every one of them. */
 export async function loadStackableStoreUses(leagueId: string, client: Client = supabaseAdmin): Promise<QueueRow[]> {
   const data = await allRows<unknown>((from, to) => client().from("store_uses").select(`${COLS}, ${NEW_COLS}`).eq("league_id", leagueId).eq("source", "site")
