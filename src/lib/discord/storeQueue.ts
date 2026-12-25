@@ -46,7 +46,7 @@ export function queueMessage(v: QueueView, o: { cancelReady: boolean; ids?: Queu
   const lines = [
     head,
     `<@${v.discordUserId}>${v.team ? ` · ${v.team}` : ""} · **${v.item}** · <t:${secs(v.usedAt)}:R>`,
-    ...v.players.map((p) => `• **${p.name}** (${p.position})${p.todo ? `: ${p.todo}` : ""}`),
+    ...v.players.flatMap((p) => [`• **${p.name}** (${p.position})${p.todo ? `: ${p.todo}` : ""}`, ...(p.note ? p.note.split("\n").map((line) => `-# ${line}`) : [])]),
     ...(v.note ? [`> ${noUnfurl(v.note.replace(/\r?\n+/g, " "))}`] : []),
     ...(v.status === "applied" && verifyLine(v.verify, discordDate) ? [verifyLine(v.verify, discordDate)!] : []),
     `-# request id ${v.requestId}`,
@@ -118,7 +118,10 @@ const realDeps = (): QueueMsgDeps => ({
     const { viewOf } = await import("@/lib/store/queueText");
     const { catalogOrDefault } = await import("@/lib/store/catalogDoc/db");
     const names = ((await leagueSettingsById(leagueId))?.storeTracker as { names?: Record<string, string> } | undefined)?.names;
-    return viewOf(row, { names, catalog: await catalogOrDefault(leagueId) });
+    const catalog = await catalogOrDefault(leagueId);
+    const { othersFor } = await import("@/lib/store/boostText");
+    const others = await othersFor([row], catalog, async () => (await import("@/lib/redemptions/db")).loadStackableUses(leagueId));
+    return viewOf(row, { names, catalog, others });
   },
   cancelReady: async () => (await import("@/lib/store/queueDb")).queueCancelReady(),
   post: async (channelId, body) => {
@@ -211,6 +214,37 @@ export async function refreshCompletedMessage(leagueId: string, messageId: strin
     try { deps.log(`${deps.what ?? "store queue"}: couldn't post or edit use ${messageId} in ${deps.completedName ?? "#store-completed"}: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
     return false;
   }
+}
+
+/** Draws a use's post for the admins again, and once more when the use changed while the edit was going out. Never posts a new one. */
+export async function redrawQueuePost(leagueId: string, messageId: string, deps: QueueMsgDeps = realDeps()): Promise<void> {
+  for (let n = 0; n < 3; n++) {
+    const was = await deps.row(leagueId, messageId);
+    if (!was?.queueMessageId) return;
+    await refreshQueueMessage(leagueId, messageId, deps);
+    const now = await deps.row(leagueId, messageId);
+    if (!now || (now.status === was.status && now.needsReview === was.needsReview)) return;
+  }
+}
+
+/**
+ * After a use was applied or cancelled (or its cancel wasn't confirmed): every other waiting post on its players is drawn again, earlier and
+ * later ones, since what they can say may have changed (one applied out of order has no certain numbers left). Store and redeemed uses
+ * alike, each through its own queue (`store`, `grant`). Never throws: a failure is logged and the rest go on.
+ */
+export async function redrawOtherPosts(changed: QueueRow, o: { uses(): Promise<QueueRow[]>; store(messageId: string): Promise<unknown>; grant(messageId: string): Promise<unknown>; log(message: string): void }): Promise<void> {
+  const failed = (what: string, e: unknown) => { try { o.log(`queue: after use ${changed.requestId} changed, ${what}: ${(e as Error).message}`); } catch { /* logging must not throw either */ } };
+  try {
+    const players = new Set(changed.details.players.map((p) => p.id));
+    if (!players.size) return;
+    const others = (await o.uses()).filter((r) => r.status === "pending" && r.queueMessageId && r.messageId !== changed.messageId && r.details.players.some((p) => players.has(p.id)));
+    if (!others.length) return;
+    const { withMaxWait } = await import("./rest");
+    for (const r of others) {
+      // a long rate limit isn't waited out: these are extra edits, after the work that was asked for
+      try { await withMaxWait(10_000, () => (r.messageId.startsWith("grant:") ? o.grant : o.store)(r.messageId)); } catch (e) { failed(`couldn't redraw the post of use ${r.requestId}`, e); }
+    }
+  } catch (e) { failed("couldn't find the other posts to redraw", e); }
 }
 
 /** Posts the "needs an admin" line for a flagged request. Never throws; false when nothing was posted. */

@@ -782,6 +782,15 @@ export async function siteResolve(slug: string, input: Record<string, unknown>):
   // a cancel that wasn't confirmed and was settled by hand, or a removed purchase: it no longer counts, so its season's chart is drawn again
   // (as queueSite.ts does for a cancel)
   const gone = r.status !== 200 ? undefined : r.body.cancelled === true ? r.body.usedAt : r.body.removed === true ? r.body.boughtAt : undefined;
-  if (typeof gone === "string") afterResponse(async () => { const { markStoreDirty } = await import("@/lib/discord/storeTracker"); await markStoreDirty(setup.lg.id, gone); });
+  if (typeof gone === "string") afterResponse(async () => {
+    try { const { markStoreDirty } = await import("@/lib/discord/storeTracker"); await markStoreDirty(setup.lg.id, gone); } finally {
+      // a use settled as cancelled: the other posts on its players no longer go on top of it
+      if (input.kind === "use" && typeof input.requestId === "string") {
+        const [{ loadUse }, { redrawStoreOthers }] = await Promise.all([import("./queueDb"), import("./queueSite")]);
+        const row = await loadUse(setup.lg.id, `site:${input.requestId}`);
+        if (row) await redrawStoreOthers(setup.lg.id, row);
+      }
+    }
+  });
   return r;
 }

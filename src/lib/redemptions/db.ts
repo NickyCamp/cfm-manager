@@ -4,7 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { StoreUnavailable } from "@/lib/store/actions";
 import { NOT_A_USE } from "@/lib/store/db";
-import { queueDb, rowOf } from "@/lib/store/queueDb";
+import { loadStackableStoreUses, queueDb, rowOf } from "@/lib/store/queueDb";
 import type { QueueRow } from "@/lib/store/queueText";
 import { siteDb } from "@/lib/store/siteDb";
 import { RedemptionsUnavailable, type RedemptionDb } from "./actions";
@@ -272,6 +272,14 @@ export async function loadStackableGrantUses(leagueId: string, discordId: string
   return rows.map(rowOf);
 }
 
+/** The league's uses that aren't cancelled, store and redeemed, every member's (a player can change hands): what a post's exact numbers
+ *  depend on (store/boostText.ts). */
+export async function loadStackableUses(leagueId: string, client: Client = supabaseAdmin): Promise<QueueRow[]> {
+  const [store, grants] = await Promise.all([loadStackableStoreUses(leagueId, client), allRows("the league's other uses", (from, to) => client().from("redemption_uses")
+    .select(POST_USE_COLS).eq("league_id", leagueId).in("status", ["pending", "applied"]).order("used_at").order("message_id").range(from, to))]);
+  return [...store, ...grants.map(rowOf)];
+}
+
 /** The dates an event's posts have been redrawn for (kept in info_message_ids beside the post ids): an admin who moves one gets the posts
  *  redrawn again when the new date passes. */
 export type PassedDates = { closedFor?: string; expiredFor?: string };
@@ -312,6 +320,10 @@ export type PostDb = {
   activePick(eventId: string, discordId: string): Promise<PostPick | null>;
   savePickLog(redemptionId: string, messageId: string): Promise<void>;
   use(messageId: string): Promise<PostUse | null>;
+  /** The league's uses that aren't cancelled, store and redeemed (loadStackableUses). */
+  others(): Promise<QueueRow[]>;
+  /** The event's uses that have a post for the admins or a completed one, any status, oldest first. */
+  posted(eventId: string): Promise<string[]>;
   /** The event's waiting uses (flagged ones too) with no post for the admins yet, oldest first. */
   unqueued(eventId: string): Promise<string[]>;
   /** Saved once, never over another message ("taken": a second post, which the caller deletes). */
@@ -390,6 +402,12 @@ export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmi
       if (!data) return null;
       const r = data as unknown as Row;
       return { row: rowOf(r), eventId: String(r.event_id), logMessageId: r.log_message_id == null ? null : String(r.log_message_id) };
+    },
+    others: () => loadStackableUses(leagueId, client),
+    async posted(eventId) {
+      const rows = await allRows("the posted uses", (from, to) => client().from("redemption_uses").select("message_id, queue_message_id, completed_message_id")
+        .eq("league_id", leagueId).eq("event_id", eventId).order("used_at").order("message_id").range(from, to));
+      return rows.filter((r) => r.queue_message_id != null || r.completed_message_id != null).map((r) => String(r.message_id));
     },
     async unqueued(eventId) {
       const rows = await allRows("the uses waiting to be posted", (from, to) => client().from("redemption_uses").select("message_id")

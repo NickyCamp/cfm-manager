@@ -447,7 +447,10 @@ export const COMMANDS = [
     name: "redemptionupdate",
     description: "Admins: refresh the redemption posts, or publish a draft event and post it",
     ...SERVER_ONLY,
-    options: [{ type: STRING, name: "event", description: "A draft to publish now (or a live event). Empty: only refresh the live ones", required: false, autocomplete: true }],
+    options: [
+      { type: STRING, name: "event", description: "A draft to publish now (or a live event). Empty: only refresh the live ones", required: false, autocomplete: true },
+      { type: BOOLEAN, name: "redraw", description: "Also edit the admins' and completed posts of uses already made", required: false },
+    ],
   },
   {
     // /storetracker (Nick, 2026-12-16): #store-tracker, each member's store purchases per season from the store audit log.

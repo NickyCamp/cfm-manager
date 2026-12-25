@@ -84,7 +84,7 @@ export type Verdict =
 const MAX_RATING = 99;
 
 /** What a use should have raised for one player, by rating code. */
-function riseOf(itemKey: string, details: UseDetails, playerId: string, catalog: Catalog): Record<string, number> {
+export function riseOf(itemKey: string, details: UseDetails, playerId: string, catalog: Catalog): Record<string, number> {
   const effect = effectOfUse(itemKey, details, catalog);
   if (effect?.kind === "points") return details.add?.[playerId] ?? {};
   // a loss (the Bulking Diet's speed) is in here too; only the rises are compared

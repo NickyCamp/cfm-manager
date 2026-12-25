@@ -475,3 +475,16 @@ test("an info post redrawn after picking closed, before the use-by date, asks fo
   assert.match(w.discord.inChannel("C-info")[0], /Picking has closed\.\nSee your items on the site/);
   assert.doesNotMatch(w.discord.inChannel("C-info")[0], /redeem pick/);
 });
+
+test("a check that leaves the use's own line as it was still draws the other waiting posts on the player again", async () => {
+  const w = world({
+    uses: [
+      grantRow(8, { verify_checks: 1, verify_sync_at: "2026-12-24T18:00:00.000Z" }),
+      grantRow(9, { status: "pending", applied_by: null, applied_at: null, verify_state: null, queue_message_id: "7000000000001" }),
+    ],
+    players: [player(1, { THP: 80 })],
+  });
+  await w.run();
+  assert.deepEqual([w.uses()[0].verify_state, w.uses()[0].verify_checks], ["waiting", 2]);
+  assert.deepEqual(w.discord.calls.filter((c) => c.method === "PATCH").map((c) => c.path), ["/channels/C-queue/messages/7000000000001"]);
+});

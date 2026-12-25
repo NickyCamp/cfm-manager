@@ -927,7 +927,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
       if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
       const ev = opt(i, "event");
-      return reply(await redemptionUpdateCmd(lg.id, { eventId: ev ? String(ev) : undefined, by: userId(i) }));
+      return reply(await redemptionUpdateCmd(lg.id, { eventId: ev ? String(ev) : undefined, by: userId(i), redraw: opt(i, "redraw") === true }));
     }
     case "auditchannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");

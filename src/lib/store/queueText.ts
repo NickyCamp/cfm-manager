@@ -1,5 +1,6 @@
 // What an admin has to do for a use waiting in the store queue (Nick, 2026-12-16, store rebuild phase 5): one plain view of a store_uses
 // row that the admin page, the member's "Your uses" list and the #store-queue post all read, so they can't disagree. Pure.
+import { boostText } from "./boostText";
 import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
 import { byKey, choiceShort, chosen, itemLabel } from "./catalogDoc/lookup";
 import { DEV_STEPS } from "./catalogDoc/codes";
@@ -83,7 +84,8 @@ export type QueueView = {
   itemKey: string;
   item: string;
   carried: boolean;
-  players: { name: string; position: string; todo: string }[];
+  /** `note`: the earlier uses a fixed boost's numbers count on (boostText.ts), one sentence per line. */
+  players: { name: string; position: string; todo: string; note?: string }[];
   note: string | null;
   usedAt: string;
   status: UseStatus;
@@ -128,11 +130,14 @@ export type ViewOpts = {
   teamOfPlayer?: (playerId: string) => string | undefined;
   /** The league's catalog, for item names (and what a use with nothing stored does). */
   catalog?: Catalog;
+  /** The league's uses that aren't cancelled, store and redeemed: what a fixed boost's exact numbers depend on (boostText.ts). Left out:
+   *  its plain effect is shown. */
+  others?: readonly QueueRow[];
 };
 
 export function viewOf(row: QueueRow, o: ViewOpts = {}): QueueView {
   const d = row.details || { players: [] };
-  const players = (d.players || []).map((p) => ({ name: p.name, position: p.position, todo: todoFor(row.itemKey, d, p.id, o.catalog) }));
+  const players = (d.players || []).map((p) => ({ name: p.name, position: p.position, ...(boostText(row, p.id, o.others, o.catalog ?? DEFAULT_CATALOG) ?? { todo: todoFor(row.itemKey, d, p.id, o.catalog) }) }));
   const team = d.team || (d.players || []).map((p) => o.teamOfPlayer?.(p.id)).find(Boolean) || null;
   return {
     requestId: row.requestId, discordUserId: row.discordUserId, member: o.names?.[row.discordUserId] || row.discordUserId,
