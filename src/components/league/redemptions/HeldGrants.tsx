@@ -140,7 +140,7 @@ function UseGrantDialog({ slug, viewer, eventId, line, use, onClose, onDone }: {
     setBusy(false);
     if (r.ok) return onDone(`${line.label} used${usedAs ? ` as ${usedAs}` : ""}. An admin will apply it in Madden.`);
     // the earlier try had gone through: close, so another tap can't use a second one
-    if (r.code === "duplicate") return onDone("That use had already gone through. Check Your uses.");
+    if (r.code === "duplicate") return onDone("An earlier try had already gone through, so nothing new was used. Check Your uses.");
     setErr({ error: r.error, errors: r.errors }); setStage("form");
     router.refresh(); // used elsewhere, expired or over a limit: show the page as it is now
   };
