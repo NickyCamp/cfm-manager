@@ -28,7 +28,7 @@ type Client = () => SupabaseClient;
 const COLS = "message_id, discord_user_id, item_key, raw_name, carried, used_at, details, status, needs_review, review_note, applied_by, applied_at";
 /** The columns migration 0021 adds (the Discord posts, the check against Madden); older databases don't have them. */
 const NEW_COLS = "queue_message_id, completed_message_id, verify_state, verify_checks, verify_sync_at, verified_at, verify_note, before_snapshot";
-const STATUSES: UseStatus[] = ["pending", "applied", "cancelling", "cancelled"];
+const STATUSES: UseStatus[] = ["pending", "applied", "cancelling", "cancelled", "refunded"];
 
 /** A store_uses row as the queue reads it. `queue_message_id` is absent before migration 0021. */
 export function rowOf(r: Record<string, unknown>): QueueRow {
@@ -151,7 +151,7 @@ export async function loadQueueLists(leagueId: string, client: Client = supabase
   const t = () => client().from(table);
   const pending = await readRows((cols) => t().select(cols).eq("league_id", leagueId).eq("source", "site").eq("status", "pending").eq("needs_review", false)
     .order("used_at", { ascending: true }).limit(PENDING_LIMIT), "the waiting uses", table);
-  const history = await readRows((cols) => t().select(cols).eq("league_id", leagueId).eq("source", "site").in("status", ["applied", "cancelled"])
+  const history = await readRows((cols) => t().select(cols).eq("league_id", leagueId).eq("source", "site").in("status", ["applied", "cancelled", "refunded"])
     .order("applied_at", { ascending: false, nullsFirst: false }).limit(HISTORY_LIMIT), "the handled uses", table);
   // applied but not seen in Madden: needs the 0021 columns, so an older database just has none
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
@@ -190,7 +190,8 @@ export async function saveVerify(leagueId: string, messageId: string, expectChec
   const flag = table === "redemption_uses" && patch.state === "not_matched" ? { needs_review: true, review_note: note } : {};
   const { data, error } = await client().from(table)
     .update({ verify_state: patch.state, verify_checks: patch.checks, verify_sync_at: patch.syncAt, verified_at: patch.verifiedAt, verify_note: note, ...flag })
-    .eq("league_id", leagueId).eq("message_id", messageId).eq("verify_state", "waiting").eq("verify_checks", expectChecks).select("message_id");
+    // only while it is still applied: a use refunded (or cancelled) since the check read it keeps no outcome or flag
+    .eq("league_id", leagueId).eq("message_id", messageId).eq("status", "applied").eq("verify_state", "waiting").eq("verify_checks", expectChecks).select("message_id");
   if (error) { sayOnce(`${table === "store_uses" ? "store" : "redemption"} queue: couldn't save a check against Madden: ${error.message}`); return false; }
   return (data?.length ?? 0) === 1;
 }
@@ -217,9 +218,10 @@ export async function loadCheckUses(leagueId: string, table: UseTable, client: C
   return (data as Record<string, unknown>[]).map(rowOf);
 }
 
-/** The league's site uses that aren't cancelled: what a fixed boost's exact numbers depend on (boostText.ts). Every one of them. */
+/** The league's site uses that aren't cancelled: what a fixed boost's exact numbers depend on (boostText.ts). Every one of them. Refunded
+ *  ones are among them: the synced data may still hold what was taken back off. */
 export async function loadStackableStoreUses(leagueId: string, client: Client = supabaseAdmin): Promise<QueueRow[]> {
   const data = await allRows<unknown>((from, to) => client().from("store_uses").select(`${COLS}, ${NEW_COLS}`).eq("league_id", leagueId).eq("source", "site")
-    .in("status", ["pending", "applied", "cancelling"]).order("used_at").order("message_id").range(from, to));
+    .in("status", ["pending", "applied", "cancelling", "refunded"]).order("used_at").order("message_id").range(from, to));
   return (data as Record<string, unknown>[]).map(rowOf);
 }

@@ -64,6 +64,8 @@ export type PostDeps = {
   storePost?(leagueId: string, messageId: string): Promise<unknown>;
   /** The wait between a redraw's Discord calls. Left out: a real one. */
   pause?(ms: number): Promise<unknown>;
+  /** Draws the waiting refund posts on these players again. Left out (tests): none are. */
+  refundPosts?(leagueId: string, playerIds: string[]): Promise<unknown>;
 };
 
 const BUSY = Symbol("busy"), UNREAD = Symbol("unread");
@@ -135,6 +137,7 @@ export const realPostDeps = (): PostDeps => ({
   base: APP_URL,
   now: () => new Date(),
   log: (m) => console.error(m),
+  refundPosts: async (leagueId, players) => (await import("./refundQueue")).redrawRefundPosts(leagueId, players),
 });
 
 // ---------- the words ----------
@@ -180,7 +183,8 @@ export function infoLines(event: RedemptionEvent, o: { link: string; /** Picking
   return [
     `🎁 **${plain(event.title)}**`,
     `Picking: ${at(event.opensAt)} to ${at(event.closesAt)}.`,
-    !event.useBy ? "There is no use-by date: your items don't expire." : o.expired ? expiredNote(event.useBy) : `Use your items by ${at(event.useBy)}. Anything unused expires then.`,
+    !event.useBy && event.useBySuperBowl ? "Use your items before the advance after the Super Bowl. Anything unused expires then."
+      : !event.useBy ? "There is no use-by date: your items don't expire." : o.expired ? expiredNote(event.useBy) : `Use your items by ${at(event.useBy)}. Anything unused expires then.`,
     o.closed ? "Picking has closed." : "Each member picks one option, and the pick is final.",
     ...event.options.flatMap((opt) => ["", `**${plain(opt.label)}**`, ...opt.items.map((i) => `• ${i.qty} × ${plain(i.label)}${explain(i.grantKey)}`)]),
     "",
@@ -203,7 +207,7 @@ export function trackerLines(event: RedemptionEvent, picks: readonly Redemption[
   });
   return [
     `📋 **${plain(event.title)}** · who has redeemed (${rows.length})`,
-    ...(isExpired(event.useBy, now) ? ["The use-by date has passed: what's left can't be used any more."] : []),
+    ...(isExpired(event.useBy, now) ? ["The use-by date has passed: what's left can't be used any more, except items an admin unlocked or a refund brought back."] : []),
     ...(rows.length ? rows : ["Nobody has picked yet."]),
   ];
 }
@@ -684,16 +688,30 @@ export async function redrawOthersOf(leagueId: string, messageId: string, deps: 
   try {
     const db = deps.db(leagueId);
     const use = await db.use(messageId);
-    if (!use || (use.row.status !== "applied" && use.row.status !== "cancelled")) return;
+    if (!use || (use.row.status !== "applied" && use.row.status !== "cancelled" && use.row.status !== "refunded")) return;
     await redrawOtherPosts(use.row, {
       uses: () => db.others(),
       store: (id) => (deps.storePost ?? redrawQueuePost)(leagueId, id),
       grant: (id) => refreshGrantPost(leagueId, id, deps),
       log: deps.log,
+      refunds: deps.refundPosts && ((players) => deps.refundPosts!(leagueId, players)),
     });
   } catch (e) {
     try { deps.log(`redemptions: couldn't redraw the other posts after use ${messageId}: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
   }
+}
+
+/** An admin unlocked an expired item: a log line, and the tracker shows it as left again. Never throws. */
+export async function postUnlock(leagueId: string, u: { eventId: string; event: string; discordId: string; by: string; item: string; left: number }, deps: PostDeps = realPostDeps()): Promise<void> {
+  await posting(leagueId, deps, "posting an unlocked item", async (ctx, problems) => {
+    await step(deps, "#redemption-log", problems, () => logLine(deps, ctx, `🔓 ${byWhom(u.by)} unlocked <@${u.discordId}>'s **${plain(u.item)}** from **${plain(u.event)}** (${u.left} left). It can be used again.`));
+    await refreshTracker(deps, leagueId, u.eventId, problems);
+  });
+}
+
+/** The event's tracker post on its own (a refunded use gives the item back). Never throws. */
+export async function refreshEventTracker(leagueId: string, eventId: string, deps: PostDeps = realPostDeps()): Promise<void> {
+  await posting(leagueId, deps, "redrawing the tracker", (_ctx, problems) => refreshTracker(deps, leagueId, eventId, problems));
 }
 
 /** Draws one redeemed use's post for the admins again (after another use on the player changed). Never throws. */

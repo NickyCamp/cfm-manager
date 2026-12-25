@@ -11,7 +11,7 @@ import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
 import type { Catalog } from "./catalogDoc/types";
 import { seasonOf } from "./report";
 import type { QueueRow } from "./queueText";
-import { earlierRedeemed, expireNote, MAX_DAYS, nextStep, riseOf, snapOf, verifyLine, verifyUse, windowOver, type PlayerRatings, type PlayerSnap, type VerifyInfo, type VerifyState } from "./verify";
+import { earlierRedeemed, expireNote, MAX_DAYS, nextStep, riseOf, snapOf, verifyLine, verifyUse, windowOver, type EarlierUse, type PlayerRatings, type PlayerSnap, type VerifyInfo, type VerifyState } from "./verify";
 import type { VerifyPatch } from "./queueDb";
 
 export type VerifyDeps = {
@@ -54,7 +54,7 @@ const same = (iso: string) => iso; // only compared, never shown
 function promisedOf(row: QueueRow, all: readonly QueueRow[], catalog: Catalog): PlayerRatings {
   const at = Date.parse(row.usedAt);
   const fellAway = all.filter((o) => o.discordUserId === row.discordUserId && o.messageId !== row.messageId && !(Date.parse(o.usedAt) > at)
-    && (o.verifyState === "not_matched" || o.status === "cancelling" || (o.status === "pending" && o.needsReview)
+    && (o.verifyState === "not_matched" || o.status === "cancelling" || o.status === "refunded" || (o.status === "pending" && o.needsReview)
       || (o.status === "cancelled" && !(o.appliedAt && Date.parse(o.appliedAt) <= at))));
   return Object.fromEntries(row.details.players.map((p) => {
     const raised = new Set(fellAway.filter((o) => o.details.players?.some((x) => x.id === p.id))
@@ -62,6 +62,20 @@ function promisedOf(row: QueueRow, all: readonly QueueRow[], catalog: Catalog): 
     return [p.id, Object.fromEntries(Object.entries(row.details.from?.[p.id] ?? {}).filter(([code]) => !raised.has(code)))];
   }));
 }
+
+/** The member's refunded uses made before `row` whose rise its snapshot may still hold: taken back off in Madden after the data the snapshot
+ *  came from was pulled (or when that isn't known). One refunded before that pull is already out of the snapshot. */
+function refundedUnder(row: QueueRow, mine: readonly QueueRow[]): QueueRow[] {
+  const at = Date.parse(row.usedAt), pulled = row.before?.pulledAt ? Date.parse(row.before.pulledAt) : NaN;
+  return mine.filter((r) => r.status === "refunded" && r.messageId !== row.messageId
+    && (Date.parse(r.usedAt) < at || (Date.parse(r.usedAt) === at && r.messageId < row.messageId))
+    // a refunded row's appliedAt is when the refund was applied
+    && !(r.appliedAt && !Number.isNaN(pulled) && Date.parse(r.appliedAt) <= pulled));
+}
+
+/** "certain": a sync had seen the refunded use before `row` was made, so its snapshot holds the rise. Else it can't be told. */
+const undoneHow = (row: QueueRow, r: QueueRow): "certain" | "maybe" =>
+  r.verifyState === "confirmed" && r.verifySyncAt && Date.parse(r.verifySyncAt) <= Date.parse(row.usedAt) ? "certain" : "maybe";
 
 /** One league, after its sync at `syncedAt`. Returns how many uses changed. Never throws. */
 export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): Promise<number> {
@@ -106,7 +120,10 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
         // the member's own; a waiting one still flagged for an admin may never be applied, so nothing has to show on top of it, and an applied one
         // with no check recorded was applied before there were checks: it is long in the data
         const mine = (all ?? []).filter((r) => r.discordUserId === row.discordUserId && !(r.status === "pending" && r.needsReview) && !(r.status === "applied" && r.verifyState == null));
-        const earlier = earlierRedeemed(row, mine).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r), applied: r.status === "applied" }));
+        const earlier: EarlierUse[] = [
+          ...earlierRedeemed(row, mine).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r), applied: r.status === "applied" })),
+          ...refundedUnder(row, mine).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r), undone: undoneHow(row, r), undoneAt: r.appliedAt })),
+        ];
         // what the posts told the admin to type, where that is certain
         const certain = Object.fromEntries(row.details.players.flatMap((p) => {
           const starts = startsOf(row, p.id, all, deps.catalog ?? DEFAULT_CATALOG);

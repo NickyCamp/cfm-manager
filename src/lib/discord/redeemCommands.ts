@@ -24,7 +24,7 @@ import { formatRatings, parseRatings, RATINGS_EXAMPLE } from "@/lib/store/rating
 import { OTA_MAX_PLAYERS } from "@/lib/store/rules";
 import type { QueueRow } from "@/lib/store/queueText";
 import { checkGrantUse, grantKind, grantPlayers, grantUseKeys, type GrantCheck, type GrantKind } from "@/lib/redemptions/grantCheck";
-import { eventPhase, memberEvents, type HeldGrant } from "@/lib/redemptions/holdings";
+import { eventPhase, isExpired, memberEvents, type HeldGrant } from "@/lib/redemptions/holdings";
 import { grantViewOf } from "@/lib/redemptions/queue";
 import { DEFAULT_REDEMPTION_CATALOG, grantDescription } from "@/lib/redemptions/inventory";
 import { alternativesOf, DEV_STEP_KEY, MINI_OR_BULK_KEY, unitsText } from "@/lib/redemptions/specials";
@@ -244,7 +244,7 @@ function optionsScreen(event: RedemptionEvent, me: string, slug: string, env: Re
   });
   const content = [
     `🎁 **${plain(event.title)}**: pick one option. The pick is final.`,
-    `Picking closes ${at(event.closesAt)}.${event.useBy ? ` Use your items by ${at(event.useBy)}.` : ""}`,
+    `Picking closes ${at(event.closesAt)}.${event.useBy ? ` Use your items by ${at(event.useBy)}.` : event.useBySuperBowl ? " Use your items by the advance after the Super Bowl." : ""}`,
     ...(cut ? [`The full lists are on the site: <${env.base}/l/${slug}/redeem>`] : []),
   ].join("\n");
   const rows = [];
@@ -300,7 +300,8 @@ function summary(line: Line, check: Extract<GrantCheck, { ok: true }>, team: str
     `Use **${plain(line.held.label)}**${asWords(catalog, line.held.grantKey, check.itemKey)}${people ? ` on ${people}` : ""}?`,
     ...what,
     `From **${plain(event.title)}** (${plain(line.option)}): ${line.held.left - check.qty} of ${line.held.granted} would be left.`,
-    ...(line.held.useBy ? [`Your items from this event expire ${at(line.held.useBy)}.`] : []),
+    ...(line.held.unlocked ? ["An admin unlocked this item past its use-by date."] : line.held.useBy ? [`Your items from this event expire ${at(line.held.useBy)}.`]
+      : event.useBySuperBowl ? ["Your items from this event expire at the advance after the Super Bowl."] : []),
     ...(hint ? [hint] : []),
     `It's recorded for an admin, who applies it in Madden.${d.note ? "\nYour note is below." : ""}`,
   ].join("\n");
@@ -398,8 +399,10 @@ async function mine(slug: string, who: RedeemMember, data: RedeemData, env: Rede
       continue;
     }
     lines.push(`${title} · you picked **${plain(e.mine.option)}**`);
-    for (const h of e.mine.held) lines.push(`• ${plain(h.label)}: ${h.used} used, ${h.left} ${h.expired && h.left ? "expired" : "left"}`);
-    lines.push(!e.event.useBy ? "No use-by date." : e.mine.held.some((h) => h.expired) ? `Expired ${at(e.event.useBy)}: what's left can't be used.` : `Use by ${at(e.event.useBy)}.`);
+    for (const h of e.mine.held) lines.push(`• ${plain(h.label)}: ${h.used} used, ${h.left} ${h.expired && h.left ? "expired" : h.returned ? "left (refunded after the use-by, no deadline)" : "left"}`);
+    // past the use-by with nothing expired: what's left was unlocked by an admin or came back with a refund, and has no date
+    lines.push(!e.event.useBy ? (e.event.useBySuperBowl ? "Use by the advance after the Super Bowl." : "No use-by date.") : e.mine.held.some((h) => h.expired && h.left > 0) ? `Expired ${at(e.event.useBy)}: what's left can't be used.`
+      : isExpired(e.event.useBy, new Date()) ? `The use-by passed ${at(e.event.useBy)}; what's left can still be used (unlocked by an admin, or brought back by a refund).` : `Use by ${at(e.event.useBy)}.`);
     for (const u of waiting.filter((x) => x.eventId === e.event.id)) {
       const v = grantViewOf(u.row, { catalog });
       const on = v.players.map((p) => `${p.name} (${p.position})${p.todo ? `: ${p.todo}` : ""}`).join("; ");

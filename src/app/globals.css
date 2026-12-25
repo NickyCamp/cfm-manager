@@ -2405,6 +2405,7 @@ h1, h2:not(.player-name), .league-title h1, .brand, .league-nav a, .league-tools
 .rd-item-row .rd-custom, .rd-desc { grid-column: 1 / -1; }
 .admin-panel .rd-wide { flex: 1 1 100%; }
 .admin-panel .rd-wide input { flex: 1; min-width: 0; max-width: 420px; }
+.admin-panel .rd-wide.rd-check input { flex: 0 0 auto; }
 .rd-confirm { text-align: left; min-width: 220px; white-space: normal; }
 .rd-confirm p { margin: 0 0 6px; }
 

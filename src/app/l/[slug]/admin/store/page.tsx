@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { AdminRefunds } from "@/components/league/refunds/AdminRefunds";
+import { FormerUses } from "@/components/league/refunds/FormerUses";
 import { QueueButtons } from "@/components/league/store/QueueButtons";
 import { ResolveButton } from "@/components/league/store/ResolveButton";
 import { UsePlayers } from "@/components/league/store/UsePlayers";
@@ -67,6 +69,9 @@ export default async function StoreQueuePage({ params }: Props) {
         {!page.cancelReady && <p className="muted small store-note">Cancel is off until migration 0021 is run in Supabase. Applied works now.</p>}
       </section>
 
+      <AdminRefunds slug={slug} kind="store" />
+      <FormerUses slug={slug} kind="store" />
+
       <ReviewList slug={slug} rows={page.review} />
 
       <section className="panel tbl-wrap" aria-labelledby="sq-miss">
@@ -101,7 +106,7 @@ export default async function StoreQueuePage({ params }: Props) {
                   <td>{u.member}{u.team ? <div className="muted small">{u.team}</div> : null}</td>
                   <td><Details u={u} /></td>
                   <td>
-                    {u.status === "applied" ? "Applied" : u.byHand ? "Cancelled (an admin settled it by hand)" : u.reason ? `Cancelled: ${u.reason}` : "Cancelled"}
+                    {u.status === "applied" ? "Applied" : u.status === "refunded" ? "Refunded" : u.byHand ? "Cancelled (an admin settled it by hand)" : u.reason ? `Cancelled: ${u.reason}` : "Cancelled"}
                     <div className="muted small">by {u.by ?? "?"}</div>
                     {u.status === "applied" && verifyLine(u.verify, day) && <div className="small">{verifyLine(u.verify, day)}</div>}
                     {u.status === "applied" && u.verifyNote && <div className="muted small">{u.verifyNote}</div>}

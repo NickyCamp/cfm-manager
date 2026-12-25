@@ -97,6 +97,7 @@ export const handledText = (row: QueueRow): string => {
   const who = row.appliedBy ? (/^\d{15,22}$/.test(row.appliedBy) ? `<@${row.appliedBy}>` : "an admin") : "an admin";
   if (row.status === "applied") return `That use was already applied by ${who}.`;
   if (row.status === "cancelled") return `That use was already cancelled by ${who}.`;
+  if (row.status === "refunded") return "That use was refunded.";
   if (row.status === "cancelling") return "That use is being cancelled, or its cancel needs an admin to check it (see the Needs an admin list).";
   return "That use is still waiting.";
 };

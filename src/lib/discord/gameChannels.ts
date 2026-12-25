@@ -14,7 +14,7 @@ import { weekTitle } from "@/lib/league/derive";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { closeTimes, fmtET } from "@/lib/marketStore";
-import { discordOfUser } from "@/lib/tickets";
+import { discordLinkOf, discordOfUser } from "@/lib/tickets";
 import { discordOf, leagueBySlug } from "./links";
 import { BRAND, hexColor, type Embed } from "./api";
 import { weekIndex } from "./matchup";
@@ -92,20 +92,23 @@ export async function teamRolesChecked(guildId: string, teams: Team[]): Promise<
 }
 
 /** Team abbr (lowercase) → the Discord id of the member who runs it (linked with /connect). */
-export async function managersByTeam(leagueId: string, teams: Team[]): Promise<Map<string, string>> {
+/** `strict`: a failed read throws instead of leaving the team out (a missing manager then reads as a CPU team). Off for the live callers. */
+export async function managersByTeam(leagueId: string, teams: Team[], o: { strict?: boolean } = {}): Promise<Map<string, string>> {
   const db = supabaseAdmin();
-  const { data } = await db.from("league_members").select("user_id, team_abbr").eq("league_id", leagueId);
+  const { data, error } = await db.from("league_members").select("user_id, team_abbr").eq("league_id", leagueId);
+  if (error && o.strict) throw new Error(`couldn't read the league's members: ${error.message}`);
   const members = (data || []).map((r) => ({ user: r.user_id as string, abbr: (r.team_abbr as string | null) || "" }));
   // Nothing in the app sets team_abbr, so the team usually comes from EA: the team whose in-game user
   // is one of the member's connected EA names (the same match as card art and the own-game betting rule).
-  const { data: conns } = members.length ? await db.from("ea_connections").select("user_id, persona_name").in("user_id", members.map((m) => m.user)) : { data: [] };
+  const { data: conns, error: connError } = members.length ? await db.from("ea_connections").select("user_id, persona_name").in("user_id", members.map((m) => m.user)) : { data: [], error: null };
+  if (connError && o.strict) throw new Error(`couldn't read the members' EA names: ${connError.message}`);
   const byName = new Map((conns || []).map((c) => [String(c.persona_name || "").trim().toLowerCase(), c.user_id as string]));
   const userOfTeam = new Map<string, string>();
   for (const t of teams) { const u = t.user ? byName.get(t.user.trim().toLowerCase()) : undefined; if (u) userOfTeam.set(t.abbr.toLowerCase(), u); }
   for (const m of members) if (m.abbr) userOfTeam.set(m.abbr.toLowerCase(), m.user);
   const out = new Map<string, string>();
   await Promise.all([...userOfTeam].map(async ([abbr, user]) => {
-    const dsc = await discordOfUser(user).catch(() => null);
+    const dsc = o.strict ? await discordLinkOf(user) : await discordOfUser(user).catch(() => null);
     if (dsc) out.set(abbr, dsc.id);
   }));
   return out;

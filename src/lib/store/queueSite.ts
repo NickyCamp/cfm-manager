@@ -74,6 +74,7 @@ const realRedraw = (leagueId: string): RedrawDeps => ({
   store: async (messageId) => (await import("@/lib/discord/storeQueue")).redrawQueuePost(leagueId, messageId),
   grant: async (messageId) => (await import("@/lib/discord/redemptionTracker")).refreshGrantPost(leagueId, messageId),
   log: (m) => console.error(m),
+  refunds: async (players) => (await import("@/lib/discord/refundQueue")).redrawRefundPosts(leagueId, players),
 });
 
 /** After a store use was applied, cancelled, left 'cancelling' or settled by hand (or its check against Madden moved): the other waiting posts

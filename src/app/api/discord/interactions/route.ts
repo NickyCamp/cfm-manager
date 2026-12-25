@@ -24,6 +24,8 @@ import { isRedeemTap, realEnv as redeemEnv, redeemTap } from "@/lib/discord/rede
 import { QUEUE_APPLY, QUEUE_CANCEL, QUEUE_MODAL, queueCancelGate, queueTap, realQueueEnv } from "@/lib/discord/storeQueue";
 import { grantQueueEnv } from "@/lib/discord/redemptionCommands";
 import { GRANT_QUEUE_IDS } from "@/lib/discord/redemptionTracker";
+import { realRefundEnv, refundCancelModal, refundTap } from "@/lib/discord/refundQueue";
+import { REFUND_IDS } from "@/lib/refunds/text";
 import { isLeagueAdmin } from "@/lib/discord/admin";
 
 export const runtime = "nodejs";
@@ -167,6 +169,21 @@ export async function POST(req: Request) {
       } catch (e) {
         console.error("discord redemption queue tap failed", e);
         await followUpPrivate(i.application_id, i.token, "Something went wrong. Check the Redemptions admin page on the site before you try again: it may have gone through.");
+      }
+    });
+    return NextResponse.json({ type: 6 });
+  }
+  // Refunds of applied uses, in either admins' queue: the same again.
+  if (i.type === COMPONENT && cid.startsWith(REFUND_IDS.cancel)) return NextResponse.json(await queueCancelGate(i as ComponentInteraction, isLeagueAdmin, 2000, REFUND_IDS, refundCancelModal));
+  if ((i.type === COMPONENT && cid.startsWith(REFUND_IDS.apply)) || (i.type === MODAL_SUBMIT && cid.startsWith(REFUND_IDS.modal))) {
+    after(async () => {
+      try {
+        const r = await refundTap(i as ComponentInteraction, realRefundEnv());
+        if (r.message) await editOriginal(i.application_id, i.token, r.message);
+        if (r.reply) await followUpPrivate(i.application_id, i.token, r.reply);
+      } catch (e) {
+        console.error("discord refund tap failed", e);
+        await followUpPrivate(i.application_id, i.token, "Something went wrong. Check the refund queue on the site before you try again: it may have gone through.");
       }
     });
     return NextResponse.json({ type: 6 });

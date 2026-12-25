@@ -107,7 +107,8 @@ export async function redemptionInfoLayout(event: RedemptionEvent, o: Redemption
   const headH = 24 + league.height + title.height + 22;
 
   const value = INNER - LABEL_W;
-  const useBy: readonly [string, string] = !event.useBy ? ["Use by", "No use-by date: your items don't expire."]
+  const useBy: readonly [string, string] = !event.useBy && event.useBySuperBowl ? ["Use by", "The advance after the Super Bowl. Anything unused expires then."]
+    : !event.useBy ? ["Use by", "No use-by date: your items don't expire."]
     : o.expired ? ["Expired", `Use-by passed ${et(event.useBy)}: unused items have expired.`]
     : ["Use by", `${et(event.useBy)}. Anything unused expires then.`];
   const dates = [["Picking", `${et(event.opensAt)} to ${et(event.closesAt)}`] as const, useBy].map(([label, words]) => {

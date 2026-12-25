@@ -1,5 +1,7 @@
 // Holiday redemptions' part of the 15-minute cron (discord/storeTracker.ts storeTrackerCron). It runs for every league, with or without the
-// store tracker, since any league can redeem. Three jobs:
+// store tracker, since any league can redeem. Four jobs:
+//  - an event with "use by the advance after the Super Bowl" gets its use-by stamped once the league moves into that offseason
+//    (superBowl.ts). This is here and not in the sync worker, which knows nothing of redemptions;
 //  - applied uses still waiting to be seen in Madden are compared with the synced ratings, the store's way (store/verify.ts, verifyRun.ts
 //    verifyApplied) over redemption_uses; a use that never shows up is flagged and both of its posts are edited;
 //  - an event whose picking has closed, or whose use-by date has passed, gets its info and tracker posts redrawn, once for each date. Nothing
@@ -16,7 +18,8 @@ import { seasonOf } from "@/lib/store/report";
 import type { QueueRow } from "@/lib/store/queueText";
 import { freshLeagueData, stackedUses, verifyApplied, type VerifyDeps } from "@/lib/store/verifyRun";
 import { inventoryOrDefault } from "./inventoryDb";
-import { loadPassedDates, loadWaitingGrantVerify, redemptionPostDb } from "./db";
+import { loadPassedDates, loadSuperBowlEvents, loadWaitingGrantVerify, redemptionPostDb, saveSuperBowlStep } from "./db";
+import { superBowlPlan } from "./superBowl";
 
 /** How long after a date passed a post that won't go up is still tried again. */
 const RETRY_MS = 86_400_000;
@@ -25,7 +28,7 @@ const RETRY_MS = 86_400_000;
 export type CronDeps = {
   client(): SupabaseClient;
   /** The league's synced data, read afresh. */
-  data(slug: string): Promise<{ players: Player[]; pulledAt?: string | null } | null>;
+  data(slug: string): Promise<{ players: Player[]; pulledAt?: string | null; season?: { year: number; stage: number } } | null>;
   posts: PostDeps;
   now(): Date;
   log(message: string): void;
@@ -91,6 +94,34 @@ async function checkUses(deadline: number | undefined, deps: CronDeps, out: Reco
   }
 }
 
+async function superBowlDates(deadline: number | undefined, deps: CronDeps, out: Record<string, string>): Promise<void> {
+  const events = await loadSuperBowlEvents(deps.client);
+  if (!events.length) return;
+  let done = 0;
+  const byLeague = new Map<string, typeof events>();
+  for (const e of events) byLeague.set(e.leagueId, [...(byLeague.get(e.leagueId) ?? []), e]);
+  for (const league of await leaguesById(deps, [...byLeague.keys()])) {
+    if (deps.now().getTime() >= (deadline ?? Infinity)) { deps.log("redemption Super Bowl dates: out of time; the rest is done next run"); break; }
+    try {
+      const data = await deps.data(league.slug);
+      // logged every run: an event that is never stamped never expires
+      if (!data) { deps.log(`redemption Super Bowl dates: ${league.slug}'s league data couldn't be read; its events are checked next run`); continue; }
+      for (const e of byLeague.get(league.id)!) {
+        const plan = superBowlPlan(e, data.season, deps.now(), data.pulledAt ?? null);
+        if (plan.step === "none") {
+          // the usual waits aren't worth a line every 15 minutes; a stale or broken data file is
+          if (plan.why !== "not open yet" && plan.why !== "its offseason hasn't come yet") deps.log(`redemption Super Bowl dates: event ${e.eventId} of ${league.slug} not worked out: ${plan.why}`);
+          continue;
+        }
+        if (plan.step === "season" && plan.guessed) deps.log(`redemption Super Bowl dates: event ${e.eventId} of ${league.slug} opened in an offseason with no regular-season pull seen just before; it runs to the ${plan.season} season's offseason. An admin should check that.`);
+        await saveSuperBowlStep(e.leagueId, e.eventId, plan.step === "stamp" ? { stamp: plan.season } : plan.step === "seen" ? { seen: plan.seen } : { season: plan.season }, deps.now(), deps.client, e.closesAt);
+        if (plan.step === "stamp") done++;
+      }
+    } catch (e) { deps.log(`redemption Super Bowl dates of ${league.slug} failed: ${(e as Error).message}`); }
+  }
+  if (done) out["redemption Super Bowl"] = `${done} event${done === 1 ? "" : "s"} reached the use-by (the advance after the Super Bowl).`;
+}
+
 async function redrawPassed(deadline: number | undefined, deps: CronDeps, out: Record<string, string>): Promise<void> {
   let done = 0;
   for (const e of await loadPassedDates(deps.now(), deps.client)) {
@@ -119,7 +150,8 @@ async function removeDeleted(deadline: number | undefined, deps: CronDeps): Prom
 /** One run. `deadline` (ms since epoch): nothing further is started after it. Never throws; says what it did, by league. */
 export async function redemptionCron(o: { deadline?: number } = {}, deps: CronDeps = realCronDeps()): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  for (const [name, job] of [["verify", checkUses], ["dates", redrawPassed], ["deleted posts", removeDeleted]] as const) {
+  // the Super Bowl stamp comes before "dates", which redraws the posts of an event whose use-by has passed
+  for (const [name, job] of [["verify", checkUses], ["Super Bowl", superBowlDates], ["dates", redrawPassed], ["deleted posts", removeDeleted]] as const) {
     try { await job(o.deadline, deps, out); } catch (e) { deps.log(`redemption ${name} failed: ${(e as Error).message}`); }
   }
   return out;

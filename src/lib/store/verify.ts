@@ -53,7 +53,7 @@ export const VERIFY_CODES: Record<string, string> = RATING_KEY;
 export type PlayerSnap = { dev: number; r: Record<string, number>; wt?: number };
 /** The players of a use before it was applied. `at`: when it was taken: "use" when the member used the item, "applied" when the use predates this check and
  *  the admin tapped Applied (the ratings are then the last synced ones at that moment). */
-export type Snapshot = { at: "use" | "applied"; players: Record<string, PlayerSnap> };
+export type Snapshot = { at: "use" | "applied"; players: Record<string, PlayerSnap>; /** When the data it was read from was pulled from EA (missing on older ones). */ pulledAt?: string };
 
 /** A synced player as the checks read him: the dev trait and each rating by code. */
 export function snapOf(p: Pick<Player, "dev" | "ratings"> & Partial<Pick<Player, "weight">>): PlayerSnap {
@@ -66,10 +66,10 @@ export function snapOf(p: Pick<Player, "dev" | "ratings"> & Partial<Pick<Player,
 }
 
 /** The snapshot of these players (by id) from the synced league data. Players not in the data are left out. */
-export function snapshotOf(players: Player[], ids: string[], at: Snapshot["at"]): Snapshot {
+export function snapshotOf(players: Player[], ids: string[], at: Snapshot["at"], pulledAt?: string | null): Snapshot {
   const out: Record<string, PlayerSnap> = {};
   for (const id of ids) { const p = players.find((x) => String(x.id) === id && !x.gone); if (p) out[id] = snapOf(p); }
-  return { at, players: out };
+  return { at, players: out, ...(pulledAt ? { pulledAt } : {}) };
 }
 
 /** Can the synced data show this item at all? Everything but the ones an admin does as written. `details`: the use's, for the effect it
@@ -113,7 +113,14 @@ function weightRise(itemKey: string, details: UseDetails, catalog: Catalog): num
 
 /** An earlier use as stacking reads it. `cap`: the rating cap if it is an OTA. `applied`: an admin has tapped Applied, so what it takes off
  *  can have happened. */
-export type EarlierUse = { itemKey: string; details: UseDetails; before: Snapshot | null; cap: number; applied?: boolean };
+export type EarlierUse = { itemKey: string; details: UseDetails; before: Snapshot | null; cap: number; applied?: boolean;
+  /** A refunded earlier use whose rise the later use's snapshot can still hold, though it has been taken back off in Madden: "certain" (a
+   *  sync saw it before the later use was made), "maybe" (it can't be told). Its rise comes off the floor; only a certain one also lowers
+   *  what the rating reads without the later use (so a maybe can't make the check confirm). */
+  undone?: "certain" | "maybe";
+  /** With `undone`: when the refund was applied in Madden. A fall it put back counts only when that was after the later use's snapshot was
+   *  pulled (before it, the snapshot already holds the restore); unknown: it may or may not, so it only stops a confirm. */
+  undoneAt?: string | null };
 
 /** The uses a later one stacks on, out of `others`: made before it, and waiting or applied (not cancelled). Left out: one flagged "not matched" (an
  *  admin has it) or that can't be checked, and one already seen in Madden by a sync that finished before the later one was made (the later one's
@@ -135,7 +142,7 @@ export function earlierRedeemed<T extends { messageId: string; usedAt: string; s
 function standing(earlier: readonly EarlierUse[], playerId: string, own: number, of: (e: EarlierUse) => { rise: number; from: number | undefined; cap: number }): number {
   let total = -Infinity, rises = 0, losses = 0, low = Infinity;
   for (const e of earlier) {
-    if (!e.details.players?.some((x) => x.id === playerId)) continue;
+    if (e.undone || !e.details.players?.some((x) => x.id === playerId)) continue;
     const { rise, from, cap } = of(e);
     // `low`: where the losses leave the value, going by what each one started from
     if (rise < 0 && e.applied) { losses += rise; low = Math.min(low, from ?? own) + rise; }
@@ -145,6 +152,26 @@ function standing(earlier: readonly EarlierUse[], playerId: string, own: number,
     total = Math.max(start, Math.min(start + rise, cap));
   }
   return Math.max(own, Math.min(total, own + rises)) + Math.max(losses, Math.min(0, low - own));
+}
+
+/** What the refunded earlier uses (EarlierUse.undone) changed back on one value, split by how sure that is: a rise taken back off (`certain`,
+ *  `maybe`) and a fall put back (`restored`, `restoredMaybe`: a Bulking Diet's SPD -1 refunded raises SPD again, which must not pass for a
+ *  later boost). */
+function undoneOf(earlier: readonly EarlierUse[], playerId: string, riseIn: (e: EarlierUse) => number, pulledAt: string | null | undefined): { certain: number; maybe: number; restored: number; restoredMaybe: number } {
+  const out = { certain: 0, maybe: 0, restored: 0, restoredMaybe: 0 };
+  const pulled = pulledAt ? Date.parse(pulledAt) : NaN;
+  for (const e of earlier) {
+    if (!e.undone || !e.details.players?.some((x) => x.id === playerId)) continue;
+    const rise = riseIn(e);
+    if (rise > 0) out[e.undone] += rise;
+    else if (rise < 0) {
+      const at = e.undoneAt ? Date.parse(e.undoneAt) : NaN;
+      // put back before the snapshot was pulled: the snapshot holds it already
+      if (!Number.isNaN(at) && !Number.isNaN(pulled) && at <= pulled) continue;
+      out[e.undone === "certain" && !Number.isNaN(at) && !Number.isNaN(pulled) ? "restored" : "restoredMaybe"] -= rise;
+    }
+  }
+  return out;
 }
 
 /** The dev trait the earlier uses on a player have taken him to; -1: none of them was a dev upgrade. `own`: the later use's "before". */
@@ -167,6 +194,8 @@ function devStanding(earlier: readonly EarlierUse[], playerId: string, own: numb
  * startsOf); it replaces the floor worked out from `earlier`. `known.promised`: player id -> rating code -> the rating saved with the use, where
  * it can be trusted: the floor is never below it.
  */
+const pulledOf = (s: Snapshot | null): string | null => (s && "pulledAt" in s ? (s as { pulledAt?: string | null }).pulledAt ?? null : null);
+
 export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot | null, cap: number, now: Record<string, PlayerSnap | null>, earlier: readonly EarlierUse[] = [], catalog: Catalog = DEFAULT_CATALOG, known: { certain?: PlayerRatings; promised?: PlayerRatings } = {}): Verdict {
   if (!isCheckable(itemKey, catalog, details)) return { state: "cant_check", why: "This item can't be checked automatically (it isn't in the synced data)." };
   const players = details.players || [];
@@ -210,27 +239,34 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
       // the snapshot; without one only the rating saved with an OTA, which may count a use cancelled since (so it never flags, below)
       const b = was?.r[code] ?? details.from?.[p.id]?.[code];
       if (typeof b !== "number") { noBefore.push(`${name}: no earlier ${code} rating`); continue; }
-      const floor = known.certain?.[p.id]?.[code] ?? Math.max(known.promised?.[p.id]?.[code] ?? -Infinity, standing(earlier, p.id, b, (e) => ({
+      const off = undoneOf(earlier, p.id, (e) => riseOf(e.itemKey, e.details, p.id, catalog)[code] ?? 0, pulledOf(before));
+      const certainStart = known.certain?.[p.id]?.[code];
+      const floor = certainStart ?? Math.max(known.promised?.[p.id]?.[code] ?? -Infinity, standing(earlier, p.id, b, (e) => ({
         rise: riseOf(e.itemKey, e.details, p.id, catalog)[code] ?? 0,
         from: e.before?.players[p.id]?.r[code],
         cap: ceilingOf(effectOfUse(e.itemKey, e.details, catalog), e.cap),
-      })));
+      }))) - off.certain - off.maybe + off.restored;
+      // what the rating reads without this use: the snapshot less what was certainly taken back off, plus every fall put back (sure or not),
+      // and never below the posts' certain start. A value that reads the same without the use never confirms it
+      const without = Math.max(b - off.certain + off.restored + off.restoredMaybe, certainStart ?? -Infinity);
       const ceiling = ceilingOf(effect, cap);
       if (b < ceiling && floor >= ceiling) full.push(`${code} to ${ceiling}`);
       else open++;
       const target = Math.min(floor + pts, ceiling);
       const a = after.r[code];
       if (typeof a !== "number") { noBefore.push(`${name}: ${code} isn't in the synced data`); continue; }
-      if (a >= target) { shows ||= target > b; continue; }
+      if (a >= target) { shows ||= target > without; continue; }
       if (typeof was?.r[code] !== "number") noBefore.push(`${name}: no ${code} rating from before to compare`);
       else missed.push(`${name}: ${code} is ${a}, expected at least ${target} (was ${b}, ${fromEarlier(floor - b)}+${pts})`);
     }
     // a Special Bulk's weight is checked (a store Bulking Diet's isn't), and only when both readings have one
     if (lbs > 0 && was?.wt && after.wt) {
       open++;
-      const floor = known.certain?.[p.id]?.wt ?? standing(earlier, p.id, was.wt, (e) => ({ rise: weightRise(e.itemKey, e.details, catalog), from: e.before?.players[p.id]?.wt, cap: Infinity }));
+      const off = undoneOf(earlier, p.id, (e) => weightRise(e.itemKey, e.details, catalog), pulledOf(before));
+      const certainWt = known.certain?.[p.id]?.wt;
+      const floor = certainWt ?? standing(earlier, p.id, was.wt, (e) => ({ rise: weightRise(e.itemKey, e.details, catalog), from: e.before?.players[p.id]?.wt, cap: Infinity })) - off.certain - off.maybe + off.restored;
       if (after.wt < floor + lbs) missed.push(`${name}: weight is ${after.wt} lbs, expected at least ${floor + lbs} (was ${was.wt}, ${fromEarlier(floor - was.wt)}+${lbs})`);
-      else shows ||= floor + lbs > was.wt;
+      else shows ||= floor + lbs > Math.max(was.wt - off.certain + off.restored + off.restoredMaybe, certainWt ?? -Infinity);
     }
     if (full.length && !open && missed.length === missedBefore) missed.push(`${name}: earlier uses already account for ${full.join(", ")} (the cap), so nothing shows this one`);
     else if (!shows && missed.length === missedBefore && noBefore.length === unsureBefore) noBefore.push(`${name}: nothing in the synced ratings could show this use (already at the cap, or it only makes up what an earlier item took off)`);

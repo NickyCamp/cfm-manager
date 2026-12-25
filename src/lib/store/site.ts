@@ -544,7 +544,7 @@ async function consumeFor(a: Actor, input: Record<string, unknown>, roster: { te
   if (!roster.team) return { status: 403, body: { ok: false, error: "You don't run a team in this league, so there's no one to use an item on." } };
   // the players' ratings as the last sync has them, kept with the use: after an admin applies it, the next sync is compared with this (verify.ts)
   const league = await getLeagueData(a.setup.lg.slug).catch(() => null);
-  const before = league ? snapshotOf(league.players, parsed.players.map((p) => String(p.id)), "use") : null;
+  const before = league ? snapshotOf(league.players, parsed.players.map((p) => String(p.id)), "use", league.pulledAt) : null;
   const loaded = await loadCatalog(a.setup.lg.id), catalog = loaded.ok ? loaded.catalog : null;
   const r: UseDone | Fail = await consumeItem(depsFor(a.setup, catalog), {
     discordId: a.discordId, ubItemId: parsed.ubItemId, requestId: parsed.requestId, players: parsed.players, choice: parsed.choice, note: parsed.note,
