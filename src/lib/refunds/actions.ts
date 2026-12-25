@@ -137,7 +137,7 @@ export async function applyRefund(deps: RefundDeps, req: { requestId: string; by
     if (!use) return fail("not_found", "The use this refund is of doesn't exist any more.", row);
     if (use.status !== "applied" && use.status !== "refunded") return fail("handled", "That use isn't applied any more, so there is nothing to refund. Cancel this request.", row);
     // read before anything changes: once the use is refunded its own numbers can't be worked out
-    const undo = row.undo ?? (await req.undo?.(use).catch(() => null)) ?? null;
+    const undo = row.undo ?? (await req.undo?.(use).catch((e) => { logError(deps, `working out the undo of ${row.requestId}`, e); return null; })) ?? null;
     if (!(await deps.db.update(row.requestId, ["pending", "applying"], { status: "applying", handledBy: req.by, undo }))) return fail("handled", "That refund was just handled. Reload the page.", row);
 
     const paid = await payBack(deps, row, use);
@@ -291,8 +291,8 @@ async function giveItem(deps: RefundDeps, row: Refund, use: QueueRow): Promise<P
     itemId = item.id; name = item.name; had = qtyIn(inv, item.id);
   } catch (e) { return unpaid(deps, row, ubMessage(e), "ub"); }
   // claimed on its own (no give state yet): two taps that both got here can't both add the item
-  if (!(await db.claimGive(rid).catch(() => false))) {
-    const now = await db.get(rid).catch(() => null);
+  if (!(await db.claimGive(rid).catch((e) => { logError(deps, `claiming the item's return for ${rid}`, e); return false; }))) {
+    const now = await db.get(rid).catch((e) => { logError(deps, `reading ${rid} after a lost claim`, e); return null; });
     if (now?.giveState) return stuck(deps, row, `Another tap is giving back ${name} (or it was). Check the inventory, then choose "Item was given back" or "Not given back" on the site's Store queue page.`);
     return unpaid(deps, row, "The refund couldn't be saved.", "unavailable");
   }

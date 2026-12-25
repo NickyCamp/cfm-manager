@@ -19,9 +19,9 @@
 --    purchase's refund_request_id (0020), which already makes the payout exactly once.
 --  - redemption_unlocks: an admin's unlock of an expired redeemed item, who and when (src/lib/redemptions/db.ts addUnlock writes it; the
 --    holdings, the inventory tab and /redeem read it).
---  - redemption_events.use_by_super_bowl and use_by_season: the "use by the advance after the Super Bowl" setting and the season whose
---    offseason closes it (the event editor writes the setting; the 15-minute cron, src/lib/redemptions/cron.ts, writes the season and stamps
---    use_by).
+--  - redemption_events.use_by_super_bowl, use_by_season and use_by_seen: the "use by the advance after the Super Bowl" setting, the season
+--    whose offseason closes it, and the last regular-season pull of the league data seen before the event opened (the event editor writes
+--    the setting; the 15-minute cron, src/lib/redemptions/cron.ts, writes the other two and stamps use_by).
 --
 -- Needs migrations 0019, 0020, 0021 and 0024 to have been run first.
 -- Run once in the Supabase SQL editor (one script, one transaction). Safe to re-run. It briefly locks store_uses, redemption_uses and
@@ -89,5 +89,6 @@ grant select, insert, update, delete on public.redemption_unlocks to service_rol
 
 alter table public.redemption_events add column if not exists use_by_super_bowl boolean not null default false;
 alter table public.redemption_events add column if not exists use_by_season integer;
+alter table public.redemption_events add column if not exists use_by_seen jsonb; -- the last regular-season pull seen before it opened: {year, pulledAt}
 
 notify pgrst, 'reload schema';

@@ -57,7 +57,7 @@ function Buttons({ slug, r }: { slug: string; r: RefundView }) {
   // once it was seen back in the inventory ("given") there is nothing to settle: "not given back" would let Applied add it again
   const settle = r.pay === "item" && r.giveState !== "given" && (r.giveState === "giving" || r.note != null);
   // an Applied that stopped before anything was given back: the boost is already off in Madden
-  const undone = r.undo != null;
+  const undone = r.undo != null || r.handledBy != null;
   if (mode === "none") {
     return (
       <div className="store-resolve">

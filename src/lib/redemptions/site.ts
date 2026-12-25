@@ -375,8 +375,9 @@ export async function loadRedeemPage(slug: string): Promise<RedeemPage> {
 /** Was anything of the league's reopened past a use-by: an admin's unlock, or a redeemed use refunded (which can come back after it)? A read
  *  that fails says no (the nav link is only a pointer). */
 async function anyReopened(leagueId: string): Promise<boolean> {
-  if ((await loadUnlocks(leagueId).catch(() => new Map())).size) return true;
+  if ((await loadUnlocks(leagueId).catch((e) => { console.error(`redemptions: the nav link couldn't read the unlocks: ${(e as Error).message}`); return new Map(); })).size) return true;
   const { count, error } = await supabaseAdmin().from("redemption_uses").select("message_id", { head: true, count: "exact" }).eq("league_id", leagueId).eq("status", "refunded");
+  if (error) console.error(`redemptions: the nav link couldn't count the refunded uses: ${error.message}`);
   return !error && (count ?? 0) > 0;
 }
 

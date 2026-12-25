@@ -2,24 +2,59 @@
 // offseason after it opened; its use_by is then stamped with that moment (cron.ts), and everything else reads use_by as always. Pure.
 import { OFFSEASON_STAGE } from "@/lib/league/phase";
 
-/** An event with the setting on and no use-by stamped yet. */
-export type SuperBowlEvent = { opensAt: string; publishedAt: string | null; /** The season whose offseason closes it; null: not worked out yet. */ useBySeason: number | null };
+/** The last pull of the league data the cron saw before the event opened, while the league wasn't in an offseason. */
+export type SeenPull = { year: number; pulledAt: string };
 
-/** What to save for it, going by the synced data's season. "season": record which season's offseason closes it (worked out the first time
- *  it is seen open: an event opened in an offseason runs to the next one). "stamp": that offseason has come. null: nothing to do. */
-export function superBowlStep(e: SuperBowlEvent, season: { year: number; stage: number }, now: Date, pulledAt: string | null = null): { season: number } | "stamp" | null {
-  if (!e.publishedAt || now.getTime() < Date.parse(e.opensAt)) return null;
+/** An event with the setting on and no use-by stamped yet. */
+export type SuperBowlEvent = {
+  opensAt: string; publishedAt: string | null;
+  /** The season whose offseason closes it; null: not worked out yet. */
+  useBySeason: number | null;
+  /** SeenPull, recorded before it opened (null: none). */
+  seen?: SeenPull | null;
+};
+
+/** How long before the open a regular-season pull still says which season the event opened in. */
+export const SEEN_MS = 7 * 86_400_000;
+
+/** What to save, going by the synced data. "season": record which season's offseason closes it (`guessed`: it opened in an offseason with no
+ *  regular-season pull seen just before, so it runs to the next one: the cron logs that for an admin to check). "seen": a regular-season pull
+ *  before it opened. "stamp": that offseason has come. "none": nothing to do, with `why` (the cron logs it). */
+export type SuperBowlPlan =
+  | { step: "season"; season: number; guessed?: true }
+  | { step: "seen"; seen: SeenPull }
+  | { step: "stamp" }
+  | { step: "none"; why: string };
+
+export function superBowlPlan(e: SuperBowlEvent, season: { year: number; stage: number } | null | undefined, now: Date, pulledAt: string | null = null): SuperBowlPlan {
+  if (!e.publishedAt) return { step: "none", why: "not published" };
+  if (!season || !Number.isInteger(season.year) || season.year <= 0 || !Number.isInteger(season.stage)) return { step: "none", why: "the league data has no valid season" };
   const { year, stage } = season;
-  if (!Number.isInteger(year) || year <= 0 || !Number.isInteger(stage)) return null;
+  const pulled = pulledAt ? Date.parse(pulledAt) : NaN, opens = Date.parse(e.opensAt);
+  if (now.getTime() < opens) {
+    // before it opens: remember the latest regular-season pull, in case the advance comes around the open
+    if (stage === OFFSEASON_STAGE || Number.isNaN(pulled)) return { step: "none", why: "not open yet" };
+    if (e.seen && Date.parse(e.seen.pulledAt) >= pulled) return { step: "none", why: "not open yet" };
+    return { step: "seen", seen: { year, pulledAt: pulledAt! } };
+  }
   if (e.useBySeason == null) {
     // only data pulled from EA after the event opened (and was published) says where the league stood then: a late sync's older copy could
     // record a season whose offseason has already begun, and the event would close at the next sync
-    const pulled = pulledAt ? Date.parse(pulledAt) : NaN;
-    if (Number.isNaN(pulled) || pulled < Date.parse(e.opensAt) || pulled < Date.parse(e.publishedAt)) return null;
-    return { season: stage === OFFSEASON_STAGE ? year + 1 : year };
+    if (Number.isNaN(pulled)) return { step: "none", why: "the league data has no pull time" };
+    if (pulled < opens || pulled < Date.parse(e.publishedAt)) return { step: "none", why: `the league data was pulled ${pulledAt}, before the event opened or was published` };
+    if (stage !== OFFSEASON_STAGE) return { step: "season", season: year };
+    // already in an offseason: it opened around the advance. A regular-season pull just before the open says it was that season's
+    if (e.seen && Number.isInteger(e.seen.year) && opens - Date.parse(e.seen.pulledAt) <= SEEN_MS && Date.parse(e.seen.pulledAt) <= opens) return { step: "season", season: e.seen.year };
+    return { step: "season", season: year + 1, guessed: true };
   }
   // a later year: the whole offseason passed between two syncs
-  return year > e.useBySeason || (year === e.useBySeason && stage === OFFSEASON_STAGE) ? "stamp" : null;
+  return year > e.useBySeason || (year === e.useBySeason && stage === OFFSEASON_STAGE) ? { step: "stamp" } : { step: "none", why: "its offseason hasn't come yet" };
+}
+
+/** The older shape (tests and callers that only need the step). */
+export function superBowlStep(e: SuperBowlEvent, season: { year: number; stage: number }, now: Date, pulledAt: string | null = null): { season: number } | "stamp" | null {
+  const plan = superBowlPlan(e, season, now, pulledAt);
+  return plan.step === "stamp" ? "stamp" : plan.step === "season" ? { season: plan.season } : null;
 }
 
 /** What members are told while there is no date yet. */

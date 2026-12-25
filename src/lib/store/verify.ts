@@ -151,13 +151,16 @@ function standing(earlier: readonly EarlierUse[], playerId: string, own: number,
   return Math.max(own, Math.min(total, own + rises)) + Math.max(losses, Math.min(0, low - own));
 }
 
-/** What the refunded earlier uses (EarlierUse.undone) took back off one value, split by how sure that is. */
-function undoneOf(earlier: readonly EarlierUse[], playerId: string, riseIn: (e: EarlierUse) => number): { certain: number; maybe: number } {
-  const out = { certain: 0, maybe: 0 };
+/** What the refunded earlier uses (EarlierUse.undone) changed back on one value, split by how sure that is: a rise taken back off (`certain`,
+ *  `maybe`) and a fall put back (`restored`, `restoredMaybe`: a Bulking Diet's SPD -1 refunded raises SPD again, which must not pass for a
+ *  later boost). */
+function undoneOf(earlier: readonly EarlierUse[], playerId: string, riseIn: (e: EarlierUse) => number): { certain: number; maybe: number; restored: number; restoredMaybe: number } {
+  const out = { certain: 0, maybe: 0, restored: 0, restoredMaybe: 0 };
   for (const e of earlier) {
     if (!e.undone || !e.details.players?.some((x) => x.id === playerId)) continue;
     const rise = riseIn(e);
     if (rise > 0) out[e.undone] += rise;
+    else if (rise < 0) out[e.undone === "certain" ? "restored" : "restoredMaybe"] -= rise;
   }
   return out;
 }
@@ -231,9 +234,10 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
         rise: riseOf(e.itemKey, e.details, p.id, catalog)[code] ?? 0,
         from: e.before?.players[p.id]?.r[code],
         cap: ceilingOf(effectOfUse(e.itemKey, e.details, catalog), e.cap),
-      }))) - off.certain - off.maybe;
-      // what the rating reads without this use: the posts' start when certain, else the snapshot less what was certainly taken back off
-      const without = certainStart ?? b - off.certain;
+      }))) - off.certain - off.maybe + off.restored;
+      // what the rating reads without this use: the snapshot less what was certainly taken back off, plus every fall put back (sure or not),
+      // and never below the posts' certain start. A value that reads the same without the use never confirms it
+      const without = Math.max(b - off.certain + off.restored + off.restoredMaybe, certainStart ?? -Infinity);
       const ceiling = ceilingOf(effect, cap);
       if (b < ceiling && floor >= ceiling) full.push(`${code} to ${ceiling}`);
       else open++;
@@ -249,9 +253,9 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
       open++;
       const off = undoneOf(earlier, p.id, (e) => weightRise(e.itemKey, e.details, catalog));
       const certainWt = known.certain?.[p.id]?.wt;
-      const floor = certainWt ?? standing(earlier, p.id, was.wt, (e) => ({ rise: weightRise(e.itemKey, e.details, catalog), from: e.before?.players[p.id]?.wt, cap: Infinity })) - off.certain - off.maybe;
+      const floor = certainWt ?? standing(earlier, p.id, was.wt, (e) => ({ rise: weightRise(e.itemKey, e.details, catalog), from: e.before?.players[p.id]?.wt, cap: Infinity })) - off.certain - off.maybe + off.restored;
       if (after.wt < floor + lbs) missed.push(`${name}: weight is ${after.wt} lbs, expected at least ${floor + lbs} (was ${was.wt}, ${fromEarlier(floor - was.wt)}+${lbs})`);
-      else shows ||= floor + lbs > (certainWt ?? was.wt - off.certain);
+      else shows ||= floor + lbs > Math.max(was.wt - off.certain + off.restored + off.restoredMaybe, certainWt ?? -Infinity);
     }
     if (full.length && !open && missed.length === missedBefore) missed.push(`${name}: earlier uses already account for ${full.join(", ")} (the cap), so nothing shows this one`);
     else if (!shows && missed.length === missedBefore && noBefore.length === unsureBefore) noBefore.push(`${name}: nothing in the synced ratings could show this use (already at the cap, or it only makes up what an earlier item took off)`);

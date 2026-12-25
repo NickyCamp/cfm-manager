@@ -21,7 +21,7 @@ import { inventoryOrDefault } from "@/lib/redemptions/inventoryDb";
 import { unlockItem } from "@/lib/redemptions/unlock";
 import { applyRefund, cancelRefund, refundStatusCode, requestRefund, settleRefund, type Applied, type RefundDeps, type RefundFail } from "./actions";
 import { NOT_READY, loadAppliedUses, loadRefunds, loadUsesByIds, refundDb, tableOf } from "./db";
-import type { Refund, RefundKind } from "./rules";
+import type { Refund, RefundKind, UndoLine } from "./rules";
 import { refundViewOf, type RefundView } from "./text";
 import { undoLines, type UndoData } from "./undo";
 
@@ -171,40 +171,53 @@ async function afterApplied(league: League, r: Applied): Promise<void> {
 export type RefundAction = "apply" | "cancel" | "settle";
 
 /** Applied, Cancel or settle of one refund of this league, by an admin the caller has checked (`by`: their Discord id, else user id). */
-export async function runRefundAction(league: League, by: string, action: RefundAction, requestId: string, extra: { reason?: unknown; outcome?: unknown } = {}): Promise<ActionReply> {
+export async function runRefundAction(league: League, by: string, action: RefundAction, requestId: string, extra: { reason?: unknown; outcome?: unknown } = {}, env: RefundEnv = realEnv): Promise<ActionReply> {
   let deps: RefundDeps, row: Refund | null;
   try {
-    row = await refundDb(league.id).get(requestId);
+    row = await env.refund(league.id, requestId);
     if (!row) return reply(404, "That refund isn't in the queue (or it belongs to another league). Reload the page.");
-    deps = await depsFor(league, row.kind);
+    deps = await env.depsFor(league, row.kind);
   } catch (e) {
     console.error(`refunds: couldn't start ${action} of ${requestId}: ${(e as Error).message}`);
     return reply(503, (e as Error).message || "Couldn't read the refund. Try again in a minute.");
   }
-  const view = () => loadRefundView(league.id, requestId).catch(() => null);
+  const view = () => env.view(league.id, requestId).catch((e) => { console.error(`refunds: couldn't read ${requestId} for the reply: ${(e as Error).message}`); return null; });
   if (action === "apply") {
     const catalog = deps.catalog;
-    const r = await applyRefund(deps, { requestId, by, undo: (use) => undoFor(league, use, catalog) });
+    const r = await applyRefund(deps, { requestId, by, undo: (use) => env.undo(league, use, catalog) });
     if (!r.ok) {
-      afterResponse(() => postRefund(league.id, requestId, "redraw"));
+      env.after(() => postRefund(league.id, requestId, "redraw"));
       return failed(r, await view());
     }
-    afterResponse(() => afterApplied(league, r));
+    env.after(() => afterApplied(league, r));
     return { status: 200, body: { ok: true, outcome: "applied", view: await view() } };
   }
   const r = action === "cancel" ? await cancelRefund(deps, { requestId, by, reason: extra.reason }) : await settleRefund(deps, { requestId, by, outcome: extra.outcome });
   if (!r.ok) return failed(r, await view());
-  afterResponse(() => postRefund(league.id, requestId, action === "cancel" ? "cancelled" : "redraw"));
+  env.after(() => postRefund(league.id, requestId, action === "cancel" ? "cancelled" : "redraw"));
   return { status: 200, body: { ok: true, outcome: action, view: await view() } };
 }
 
 /** Applied / Cancel from the Discord buttons: the tapper's admin role was checked by the caller. */
-export async function discordRefundAction(guildId: string, by: string, action: "apply" | "cancel", requestId: string, reason?: unknown): Promise<ActionReply> {
+export async function discordRefundAction(guildId: string, by: string, action: "apply" | "cancel", requestId: string, reason?: unknown, env: RefundEnv = realEnv): Promise<ActionReply> {
   if (!isRequestId(requestId)) return reply(400, "That request wasn't understood.");
-  const league = await leagueForGuildStrict(guildId).catch(() => null);
+  const league = await env.leagueForGuild(guildId).catch((e) => { console.error(`refunds: couldn't find the league of server ${guildId}: ${(e as Error).message}`); return null; });
   if (!league) return reply(404, "Couldn't find this server's league. Try again in a minute.");
-  return runRefundAction({ id: league.id, slug: league.slug }, by, action, requestId, { reason });
+  // the request is read in this server's own league: another league's request is "not in the queue"
+  return runRefundAction(league, by, action, requestId, { reason }, env);
 }
+
+const realEnv: RefundEnv = {
+  depsFor, teamPlayers, eventUseBy,
+  refund: (leagueId, requestId) => refundDb(leagueId).get(requestId),
+  leagueForGuild: async (guildId) => { const lg = await leagueForGuildStrict(guildId); return lg ? { id: lg.id, slug: lg.slug } : null; },
+  undo: undoFor,
+  view: loadRefundView,
+  after: afterResponse,
+};
+
+/** For the tests: the request with its reads and posts passed in. */
+export const askForRefundWith = askForRefund;
 
 // ---------- the site's route ----------
 
@@ -244,13 +257,27 @@ async function eventUseBy(leagueId: string, messageId: string): Promise<string |
   return event.useBy;
 }
 
-async function askForRefund(league: League, who: Requester, input: { kind: RefundKind; useId: string }): Promise<ActionReply> {
+/** What the request, Applied and the Discord buttons read and start, so the tests can run them over fakes (realEnv in production). */
+export type RefundEnv = {
+  depsFor(league: League, kind: RefundKind): Promise<RefundDeps>;
+  /** The players on the member's teams; null when that can't be read. */
+  teamPlayers(league: League, userId: string): Promise<Set<string> | null>;
+  eventUseBy(leagueId: string, messageId: string): Promise<string | null>;
+  refund(leagueId: string, requestId: string): Promise<Refund | null>;
+  leagueForGuild(guildId: string): Promise<League | null>;
+  undo(league: League, use: QueueRow, catalog: Catalog): Promise<UndoLine[] | null>;
+  view(leagueId: string, requestId: string): Promise<RefundView | null>;
+  /** Work after the reply (posts): never changes the reply. */
+  after(work: () => Promise<unknown> | unknown): void;
+};
+
+async function askForRefund(league: League, who: Requester, input: { kind: RefundKind; useId: string }, env: RefundEnv = realEnv): Promise<ActionReply> {
   const messageId = `${input.kind === "store" ? "site" : "grant"}:${input.useId}`;
   let deps: RefundDeps, useBy: string | null = null, team: Set<string> | null = null;
   try {
-    deps = await depsFor(league, input.kind);
-    if (input.kind === "grant") useBy = await eventUseBy(league.id, messageId);
-    if (!who.admin) team = await teamPlayers(league, who.userId);
+    deps = await env.depsFor(league, input.kind);
+    if (input.kind === "grant") useBy = await env.eventUseBy(league.id, messageId);
+    if (!who.admin) team = await env.teamPlayers(league, who.userId);
   } catch (e) {
     console.error(`refunds: couldn't start a request: ${(e as Error).message}`);
     return reply(503, "Couldn't check that just now. Try again in a minute.");
@@ -260,7 +287,7 @@ async function askForRefund(league: League, who: Requester, input: { kind: Refun
     asker: { discordId: who.discordId, admin: who.admin, team }, useBy,
   });
   if (!r.ok) return failed(r);
-  afterResponse(() => postRefund(league.id, r.refund.requestId, "asked"));
+  env.after(() => postRefund(league.id, r.refund.requestId, "asked"));
   return { status: 200, body: { ok: true, requestId: r.refund.requestId } };
 }
 
@@ -268,11 +295,12 @@ async function unlockFor(league: League, by: string, input: { redemptionId: unkn
   try {
     const db = redemptionDb(league.id);
     const r = await unlockItem({ redemption: db.redemption, event: db.event, usesOf: db.usesOf, addUnlock: db.addUnlock! }, new Date(), { ...input, by });
-    if (!r.ok) return reply(r.code === "bad" ? 400 : r.code === "not_found" ? 404 : 409, r.error);
+    if (!r.ok) { console.error(`redemptions: ${by} couldn't unlock ${String(input.optionItemId)} of pick ${String(input.redemptionId)}: ${r.error}`); return reply(r.code === "bad" ? 400 : r.code === "not_found" ? 404 : 409, r.error); }
     console.error(`redemptions: ${by} unlocked ${String(input.optionItemId)} of pick ${String(input.redemptionId)}`);
     afterResponse(async () => { const { postUnlock } = await import("@/lib/discord/redemptionTracker"); await postUnlock(league.id, { eventId: r.eventId, event: r.event, discordId: r.discordId, by, item: r.item, left: r.left }); });
     return { status: 200, body: { ok: true } };
   } catch (e) {
+    console.error(`redemptions: unlocking ${String(input.optionItemId)} of pick ${String(input.redemptionId)} failed: ${(e as Error).message}`);
     return reply(503, (e as Error).message || "Couldn't unlock that. Try again in a minute.");
   }
 }

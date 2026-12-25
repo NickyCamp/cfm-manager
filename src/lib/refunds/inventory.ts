@@ -105,7 +105,8 @@ export function grantLines(event: RedemptionEvent, pick: Redemption, uses: reado
   }));
   const items = holdings(pick, option.items, spent, event.useBy, now).map((h: HeldGrant): GrantItemLine => ({
     redemptionId: pick.id, optionItemId: h.optionItemId, label: h.label, granted: h.granted, used: h.used, left: h.left, useBy: h.useBy,
-    expired: h.expired, unlocked: Boolean(h.unlocked), returned: Boolean(h.returned), canUnlock: unlockOn && admin && h.expired && h.left > 0,
+    expired: h.expired, unlocked: Boolean(h.unlocked), returned: Boolean(h.returned),
+    canUnlock: unlockOn && admin && ((h.expired && h.left > 0) || (Boolean(h.returned) && (h.expiredLeft ?? 0) > 0)),
   }));
   return { option: option.label, items };
 }

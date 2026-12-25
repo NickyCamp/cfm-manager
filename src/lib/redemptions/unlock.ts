@@ -26,8 +26,13 @@ export async function unlockItem(db: UnlockDb, now: Date, input: { redemptionId:
   if (!pick || !event || !option || pick.status !== "active") return fail("not_found", "That item doesn't exist any more. Reload the page.");
   const line = holdings(pick, option.items, await db.usesOf(pick.id), event.useBy, now).find((h) => h.optionItemId === optionItemId);
   if (!line) return fail("not_found", "That item doesn't exist any more. Reload the page.");
-  if (line.left < 1) return fail("not_held", "All of that item has been used.");
-  if (!line.expired) return fail("changed", isExpired(event.useBy, now) ? "That item is unlocked already." : "That item hasn't expired, so there is nothing to unlock.");
+  // a line partly brought back by a late refund still carries the units that expired unused
+  const expiredLeft = line.expired ? line.left : line.returned ? line.expiredLeft ?? 0 : 0;
+  if (line.left < 1 && expiredLeft < 1) return fail("not_held", "All of that item has been used.");
+  if (expiredLeft < 1) {
+    if (!isExpired(event.useBy, now)) return fail("changed", "That item hasn't expired, so there is nothing to unlock.");
+    return fail("changed", line.unlocked ? "That item is unlocked already." : "None of that item expired unused, so there is nothing to unlock.");
+  }
   if ((await db.addUnlock({ redemptionId: pick.id, optionItemId, by, at: now.toISOString() })) === "already") return fail("changed", "That item is unlocked already.");
-  return { ok: true, discordId: pick.discordUserId, eventId: event.id, event: event.title, item: line.label, left: line.left };
+  return { ok: true, discordId: pick.discordUserId, eventId: event.id, event: event.title, item: line.label, left: line.left + (line.returned ? expiredLeft : 0) };
 }

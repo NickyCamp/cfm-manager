@@ -70,8 +70,9 @@ export function refundQueueMessage(v: RefundView): Body {
       : v.needsReview ? `⚠️ **Refund needs an admin**: ${noUnfurl(v.note || "check it")}`
         : `↩️ **Refund to undo in Madden**${v.note ? `\n⚠️ ${noUnfurl(v.note)}` : ""}`;
   const open = v.status === "pending" || v.status === "applying";
-  // an Applied that stopped before anything was given back: the boost is already off in Madden (its undo was saved with that tap)
-  const undone = open && v.undo != null;
+  // an Applied that stopped before anything was given back: the boost is already off in Madden. That tap saved who made it (and the undo,
+  // when it could be worked out), so either says so
+  const undone = open && (v.undo != null || v.handledBy != null);
   const cancellable = v.status === "pending" && !v.giveState;
   const lines = [
     head,

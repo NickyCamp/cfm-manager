@@ -1,6 +1,6 @@
 // The admin pages' list of applied uses made by members who manage no team now (Nick, 2026-12-25): no team's inventory tab shows them, so
 // an admin refunds them from here. Read on its own, so the page is as before when it can't be (migration 0036 not run, say).
-import { leagueBySlug } from "@/lib/discord/links";
+import { leagueBySlugStrict } from "@/lib/discord/links";
 import { loadFormerUses } from "@/lib/refunds/site";
 import type { RefundKind } from "@/lib/refunds/rules";
 import { RefundButton } from "./InventoryButtons";
@@ -9,7 +9,9 @@ const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: 
 
 /** Only for a page that has already checked the viewer is a league admin. */
 export async function FormerUses({ slug, kind }: { slug: string; kind: RefundKind }) {
-  const row = await leagueBySlug(slug).catch(() => null);
+  const row = await leagueBySlugStrict(slug).catch((e) => { console.error(`refunds: couldn't read the league ${slug}: ${(e as Error).message}`); return undefined; });
+  // the league couldn't be read: say so rather than show nothing
+  if (row === undefined) return <CouldntLoad title="Applied uses of former managers" />;
   const uses = row ? await loadFormerUses(row.id, slug, kind) : null;
   if (!row || uses === null) return null;
   const names = (row.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names;
@@ -32,6 +34,15 @@ export async function FormerUses({ slug, kind }: { slug: string; kind: RefundKin
             </tbody>
           </table>
         )}
+    </section>
+  );
+}
+
+function CouldntLoad({ title }: { title: string }) {
+  return (
+    <section className="panel tbl-wrap" aria-label={title}>
+      <h3 className="store-h">{title}</h3>
+      <p className="notice error" role="alert">Couldn&apos;t load this list just now. Reload to try again.</p>
     </section>
   );
 }

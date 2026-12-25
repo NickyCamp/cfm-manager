@@ -19,7 +19,7 @@ import type { QueueRow } from "@/lib/store/queueText";
 import { freshLeagueData, stackedUses, verifyApplied, type VerifyDeps } from "@/lib/store/verifyRun";
 import { inventoryOrDefault } from "./inventoryDb";
 import { loadPassedDates, loadSuperBowlEvents, loadWaitingGrantVerify, redemptionPostDb, saveSuperBowlStep } from "./db";
-import { superBowlStep } from "./superBowl";
+import { superBowlPlan } from "./superBowl";
 
 /** How long after a date passed a post that won't go up is still tried again. */
 const RETRY_MS = 86_400_000;
@@ -105,12 +105,17 @@ async function superBowlDates(deadline: number | undefined, deps: CronDeps, out:
     try {
       const data = await deps.data(league.slug);
       // logged every run: an event that is never stamped never expires
-      if (!data?.season) { deps.log(`redemption Super Bowl dates: ${league.slug}'s league data ${data ? "has no season" : "couldn't be read"}; its events are checked next run`); continue; }
+      if (!data) { deps.log(`redemption Super Bowl dates: ${league.slug}'s league data couldn't be read; its events are checked next run`); continue; }
       for (const e of byLeague.get(league.id)!) {
-        const step = superBowlStep(e, data.season, deps.now(), data.pulledAt ?? null);
-        if (!step) continue;
-        await saveSuperBowlStep(e.leagueId, e.eventId, step, deps.now(), deps.client, e.closesAt);
-        if (step === "stamp") done++;
+        const plan = superBowlPlan(e, data.season, deps.now(), data.pulledAt ?? null);
+        if (plan.step === "none") {
+          // the usual waits aren't worth a line every 15 minutes; a stale or broken data file is
+          if (plan.why !== "not open yet" && plan.why !== "its offseason hasn't come yet") deps.log(`redemption Super Bowl dates: event ${e.eventId} of ${league.slug} not worked out: ${plan.why}`);
+          continue;
+        }
+        if (plan.step === "season" && plan.guessed) deps.log(`redemption Super Bowl dates: event ${e.eventId} of ${league.slug} opened in an offseason with no regular-season pull seen just before; it runs to the ${plan.season} season's offseason. An admin should check that.`);
+        await saveSuperBowlStep(e.leagueId, e.eventId, plan.step === "stamp" ? "stamp" : plan.step === "seen" ? { seen: plan.seen } : { season: plan.season }, deps.now(), deps.client, e.closesAt);
+        if (plan.step === "stamp") done++;
       }
     } catch (e) { deps.log(`redemption Super Bowl dates of ${league.slug} failed: ${(e as Error).message}`); }
   }

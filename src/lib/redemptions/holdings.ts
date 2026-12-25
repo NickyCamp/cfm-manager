@@ -39,15 +39,20 @@ export type HeldGrant = {
   unlocked?: boolean;
   /** Past the use-by, but a use refunded after it came back (Nick, 2026-12-25): `left` is then only those units. Only set then. */
   returned?: boolean;
+  /** With `returned`: the units left that expired unused (an admin can unlock them). */
+  expiredLeft?: number;
 };
 
-/** Units of one item refunded after the use-by (`at`), less the uses made after it (they could only have come from those). */
+/** Units of one item that came back after the use-by (`at`): uses made in time and refunded after it, less the uses made after it (they
+ *  could only have come from those). A use made after it and refunded counts neither way: its unit is free again, so use and refund cycles
+ *  never grow what comes back. */
 function lateBack(redemptionId: string, optionItemId: string, uses: readonly GrantUse[], at: number): number {
   let back = 0;
   for (const u of uses) {
-    if (u.redemptionId !== redemptionId || u.optionItemId !== optionItemId) continue;
-    if (u.status === "refunded" && u.refundedAt && Date.parse(u.refundedAt) >= at) back += u.qty;
-    else if (countsAsGrantUse(u.status) && u.usedAt && Date.parse(u.usedAt) >= at) back -= u.qty;
+    if (u.redemptionId !== redemptionId || u.optionItemId !== optionItemId || !u.usedAt) continue;
+    const late = Date.parse(u.usedAt) >= at;
+    if (u.status === "refunded") { if (!late && u.refundedAt && Date.parse(u.refundedAt) >= at) back += u.qty; }
+    else if (countsAsGrantUse(u.status) && late) back -= u.qty;
   }
   return back;
 }
@@ -68,7 +73,10 @@ export function holdings(redemption: Pick<Redemption, "id" | "status" | "unlocke
     if (!expired || lifted) return { ...line, expired: false, ...(lifted ? { unlocked: true } : {}) };
     // a use refunded after the use-by comes back usable, with no new date, unit by unit: those refunded late, less what was used since
     const back = lateBack(redemption.id, i.id, uses, Date.parse(useBy!));
-    if (back > 0 && left > 0) return { ...line, left: Math.min(left, back), expired: false, returned: true };
+    if (back > 0 && left > 0) {
+      const usable = Math.min(left, back);
+      return { ...line, left: usable, expired: false, returned: true, ...(left > usable ? { expiredLeft: left - usable } : {}) };
+    }
     return { ...line, expired: true };
   });
 }

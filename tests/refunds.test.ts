@@ -6,30 +6,35 @@ import assert from "node:assert/strict";
 import { postRefund, redrawRefundPosts, refundTap, type RefundPostDeps } from "../src/lib/discord/refundQueue";
 import type { ComponentInteraction } from "../src/lib/discord/marketButtons";
 import { applyRefund, cancelRefund, requestRefund, settleRefund, type RefundDeps } from "../src/lib/refunds/actions";
-import { loadRefunds, refundDb, RefundsUnavailable } from "../src/lib/refunds/db";
+import { loadAllMemberUses, loadRefunds, refundDb, RefundsUnavailable } from "../src/lib/refunds/db";
 import { grantLines, inventoryLine } from "../src/lib/refunds/inventory";
 import { askProblem, purchaseForUse, refundWindow, type Asker } from "../src/lib/refunds/rules";
-import { siteRefunds, type RefundSiteDeps } from "../src/lib/refunds/site";
+import { askForRefundWith, discordRefundAction, runRefundAction, siteRefunds, type RefundEnv, type RefundSiteDeps } from "../src/lib/refunds/site";
 import { refundAskedText, refundCancelledText, refundCompletedMessage, refundQueueMessage, refundViewOf } from "../src/lib/refunds/text";
 import { undoLines, type UndoData } from "../src/lib/refunds/undo";
 import { createEvent, redeem, updateEvent, type RedemptionDb } from "../src/lib/redemptions/actions";
 import { verifyApplied, type VerifyDeps } from "../src/lib/store/verifyRun";
 import { redemptionCron, type CronDeps } from "../src/lib/redemptions/cron";
-import { loadEvents, loadSuperBowlEvents, redemptionDb, saveSuperBowlStep } from "../src/lib/redemptions/db";
+import { grantUseDb, loadEvents, loadRedemptions, loadSuperBowlEvents, redemptionDb, saveSuperBowlStep } from "../src/lib/redemptions/db";
 import { countsAsGrantUse, holdings } from "../src/lib/redemptions/holdings";
 import { DEFAULT_REDEMPTION_CATALOG } from "../src/lib/redemptions/inventory";
-import { superBowlStep } from "../src/lib/redemptions/superBowl";
+import { SEEN_MS, superBowlPlan, superBowlStep } from "../src/lib/redemptions/superBowl";
+import { useGrant } from "../src/lib/redemptions/use";
+import { redrawOtherPosts } from "../src/lib/discord/storeQueue";
+import { longSnapperPlayers } from "../src/lib/league/longSnapper";
+import { refundItem } from "../src/lib/store/actions";
+import { siteHeld } from "../src/lib/store/siteHeld";
 import { unlockItem } from "../src/lib/redemptions/unlock";
 import type { RedemptionEvent, Redemption } from "../src/lib/redemptions/types";
 import type { Player } from "../src/lib/league/types";
 import type { UbHeld, UbItem } from "../src/lib/store/catalog";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
 import { countsAsUse, loadUses } from "../src/lib/store/db";
-import { VERIFY_CODES } from "../src/lib/store/verify";
+import { VERIFY_CODES, verifyUse } from "../src/lib/store/verify";
 import { RATING_KEYS } from "../src/lib/league/ratings";
 import { memberStatus, viewOf, type QueueRow } from "../src/lib/store/queueText";
-import { siteDb } from "../src/lib/store/siteDb";
-import { REFUND_NOT_DONE, type SitePurchase } from "../src/lib/store/refund";
+import { resolveDb, siteDb } from "../src/lib/store/siteDb";
+import { PURCHASE_REMOVED, REFUND_NOT_DONE, type SitePurchase } from "../src/lib/store/refund";
 import { UbError, type UbPort } from "../src/lib/store/ub";
 
 const LEAGUE = "league-a";
@@ -44,8 +49,10 @@ const at = (iso: string) => new Date(iso);
 
 type Row = Record<string, unknown>;
 
-/** Supabase's query builder, as far as these reads and writes use it, over rows in memory. A table in `missing` isn't there. */
-function fakeClient(tables: Record<string, Row[]>, missing: Set<string> = new Set()) {
+type DbErr = { code: string; message: string };
+/** Supabase's query builder, as far as these reads and writes use it, over rows in memory. A table in `missing` isn't there; `refuse`: an
+ *  error for a read of these columns (a column the database hasn't got, a timeout). */
+function fakeClient(tables: Record<string, Row[]>, missing: Set<string> = new Set(), refuse?: (table: string, cols: string) => DbErr | null) {
   const clash = (table: string, rows: Row[], row: Row) => rows.some((r) => {
     if (table === "use_refunds") return r.league_id === row.league_id && (r.request_id === row.request_id || (r.status !== "cancelled" && r.use_message_id === row.use_message_id));
     if (table === "redemption_unlocks") return r.redemption_id === row.redemption_id && r.option_item_id === row.option_item_id;
@@ -54,10 +61,12 @@ function fakeClient(tables: Record<string, Row[]>, missing: Set<string> = new Se
   const from = (table: string) => {
     const rows = (tables[table] ??= []);
     const tests: ((r: Row) => boolean)[] = [];
-    let change: Row | null = null, added: Row | null = null, window: [number, number] | null = null;
+    let change: Row | null = null, added: Row | null = null, window: [number, number] | null = null, cols = "";
     const sorts: { col: string; asc: boolean }[] = [];
     const run = () => {
       if (missing.has(table)) return { data: null, count: null, error: { code: "42P01", message: `relation "${table}" does not exist` } };
+      const refused = !added && !change ? refuse?.(table, cols) : null;
+      if (refused) return { data: null, count: null, error: refused };
       if (added) {
         if (clash(table, rows, added)) return { data: null, count: null, error: { code: "23505", message: "duplicate" } };
         rows.push(structuredClone(added));
@@ -70,7 +79,7 @@ function fakeClient(tables: Record<string, Row[]>, missing: Set<string> = new Se
       return { data: structuredClone(hit), count: hit.length, error: null };
     };
     const q = {
-      select: () => q,
+      select: (c?: string) => { if (typeof c === "string") cols = c; return q; },
       insert: (row: Row) => { added = row; return q; },
       update: (patch: Row) => { change = patch; return q; },
       eq: (col: string, v: unknown) => { tests.push((r) => r[col] === v); return q; },
@@ -139,9 +148,9 @@ function fakeUb() {
   return { state, port };
 }
 
-function world(o: { use?: Row; purchases?: Row[]; grant?: boolean; missing?: string[] } = {}) {
+function world(o: { use?: Row; uses?: Row[]; purchases?: Row[]; grant?: boolean; missing?: string[] } = {}) {
   const tables: Record<string, Row[]> = {
-    store_uses: o.grant ? [] : [appliedRow(o.use)],
+    store_uses: o.grant ? [] : o.uses ?? [appliedRow(o.use)],
     redemption_uses: o.grant ? [appliedRow({ item_key: "ota", grant_key: "ota", event_id: EVENT, redemption_id: PICK, option_item_id: ITEM, ...o.use })] : [],
     store_purchases: o.purchases ?? [], use_refunds: [], redemption_unlocks: [],
   };
@@ -155,9 +164,9 @@ function world(o: { use?: Row; purchases?: Row[]; grant?: boolean; missing?: str
   };
   const kind = o.grant ? "grant" as const : "store" as const;
   const owner: Asker = { discordId: ME, admin: false, team: new Set(["1"]) };
-  const ask = (over: { requestId?: string; asker?: Asker; useBy?: string | null } = {}) =>
-    requestRefund(deps, { kind, useMessageId: `site:${USE}`, requestId: over.requestId ?? REFUND, by: ME, asker: over.asker ?? owner, useBy: over.useBy ?? null });
-  const apply = (by = ADMIN) => applyRefund(deps, { requestId: REFUND, by });
+  const ask = (over: { requestId?: string; asker?: Asker; useBy?: string | null; use?: string } = {}) =>
+    requestRefund(deps, { kind, useMessageId: over.use ?? `site:${USE}`, requestId: over.requestId ?? REFUND, by: ME, asker: over.asker ?? owner, useBy: over.useBy ?? null });
+  const apply = (by = ADMIN, requestId = REFUND) => applyRefund(deps, { requestId, by });
   const use = () => (o.grant ? tables.redemption_uses : tables.store_uses)[0];
   const refund = () => tables.use_refunds[0];
   return { tables, client, ub, deps, ask, apply, use, refund, flags, owner };
@@ -575,8 +584,8 @@ test("without the migration: refunds say so, and the store and redemptions read 
   const old = eventRow({ use_by: "2026-12-31T00:00:00.000Z" });
   delete old.use_by_super_bowl; delete old.use_by_season;
   const tables: Record<string, Row[]> = { redemption_events: [old] };
-  const base = fakeClient(tables, new Set(["redemption_unlocks"]));
-  // the database refuses a query that names a column it hasn't got
+  const base = fakeClient(tables, new Set(["redemption_unlocks"]), (t, c) => (t === "redemption_events" && /use_by_(super_bowl|season|seen)/.test(c) ? { code: "42703", message: "column does not exist" } : null));
+  // the database refuses a query that names a column it hasn't got (a read of it, and a filter on it)
   const client = () => {
     const real = base() as unknown as { from(t: string): Record<string, unknown> };
     return { from: (t: string) => {
@@ -709,10 +718,11 @@ test("the check against Madden: a use refunded before a new one on the same rati
       now: () => at("2026-12-08T07:00:00.000Z"), log: () => undefined, others: async () => [a, b],
     };
     await verifyApplied("2026-12-08T06:00:00.000Z", deps);
+    assert.equal(saved.length, 1);
     return saved[0];
   };
   assert.equal(await run(82), "confirmed", "A off, B on: 82");
-  assert.notEqual(await run(78), "confirmed", "B never entered: still 78");
+  assert.equal(await run(78), "waiting", "B never entered: still 78 (not matched yet, more checks to come)");
   // when it can't be told whether A was in B's snapshot, it never confirms on that alone
   const unsure = { ...a, verifyState: "waiting" as const, verifySyncAt: null };
   const deps = (awr: number): VerifyDeps => ({
@@ -722,9 +732,10 @@ test("the check against Madden: a use refunded before a new one on the same rati
   });
   const seen: string[] = [];
   await verifyApplied("2026-12-08T06:00:00.000Z", deps(82));
-  assert.notEqual(seen[0], "confirmed", "82 may be B's snapshot without B");
+  assert.deepEqual(seen, ["cant_check"], "82 may be B's snapshot without B");
   await verifyApplied("2026-12-08T06:00:00.000Z", deps(78));
-  assert.notEqual(seen[1], "not_matched", "and 78 isn't flagged either: A may have been in it");
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1], "waiting", "and 78 isn't flagged yet: it waits for the next sync");
 });
 
 test("a redeemed use refunded after the use-by comes back usable, with no deadline (R1)", () => {
@@ -755,19 +766,473 @@ test("a stamp while picking is open closes picking; no pick once the use-by has 
 
 test("a failed read of the Super Bowl setting is never read as off", async () => {
   const tables: Record<string, Row[]> = { redemption_events: [eventRow({ use_by: "2026-12-05T00:00:00.000Z" })], redemptions: [], redemption_uses: [] };
-  const base = fakeClient(tables);
-  // the setting's own read fails (not a missing column); the event's read works
-  const client = () => {
-    const c = base() as unknown as { from: (t: string) => Record<string, unknown> };
-    return { from: (t: string) => {
-      const q = c.from(t) as Record<string, (...a: unknown[]) => unknown>;
-      const eq = q.eq;
-      q.eq = (col: unknown, v: unknown) => (col === "use_by_super_bowl" ? { order: () => ({ range: async () => ({ data: null, error: { code: "57014", message: "timeout" } }) }) } : eq(col, v));
-      return q;
-    } } as never;
-  };
-  const db = redemptionDb(LEAGUE, client);
+  // the event's read names the setting, and fails (a timeout, not a missing column)
+  const client = fakeClient(tables, new Set(), (t, c) => (t === "redemption_events" && c.includes("use_by_super_bowl") ? { code: "57014", message: "timeout" } : null));
+  const db = redemptionDb(LEAGUE, client as never);
   await assert.rejects(() => db.event(EVENT), /Couldn't read the database/);
+  await assert.rejects(() => loadEvents(LEAGUE, {}, client as never), /Couldn't read the database/);
   await assert.rejects(() => updateEvent(db, EVENT, { title: "Holiday" }, ADMIN));
   assert.equal(tables.redemption_events[0].use_by, "2026-12-05T00:00:00.000Z", "the stamped date stays");
+});
+
+// ---------- final review (2026-12-25) ----------
+
+const grantItems3 = (qty: number) => [{ id: ITEM, grantKey: "ota", label: "OTA", qty, special: null }] as never;
+const gUse = (status: "applied" | "refunded" | "pending", usedAt: string, refundedAt?: string) => ({ redemptionId: PICK, optionItemId: ITEM, qty: 1, status, usedAt, ...(refundedAt ? { refundedAt } : {}) });
+const LATE_USE_BY = "2026-12-01T00:00:00.000Z";
+
+test("R1: a use made after the use-by and refunded counts neither way, so use and refund cycles never grow what comes back", () => {
+  const pick = { id: PICK, status: "active" } as Redemption;
+  // 3 granted; A used in time and refunded late; B uses the returned unit and is refunded too
+  const a = gUse("refunded", "2026-11-20T00:00:00.000Z", "2026-12-05T00:00:00.000Z");
+  const b = gUse("refunded", "2026-12-06T00:00:00.000Z", "2026-12-07T00:00:00.000Z");
+  const line = (uses: ReturnType<typeof gUse>[]) => holdings(pick, grantItems3(3), uses, LATE_USE_BY, NOW)[0];
+  assert.deepEqual([line([a, b]).left, line([a, b]).returned, line([a, b]).expiredLeft], [1, true, 2]);
+  // C and D do the same: still 1
+  const more = [a, b, gUse("refunded", "2026-12-08T00:00:00.000Z", "2026-12-08T01:00:00.000Z"), gUse("refunded", "2026-12-08T02:00:00.000Z", "2026-12-08T03:00:00.000Z")];
+  assert.deepEqual([line(more).left, line(more).returned], [1, true]);
+  // and a use of the returned unit takes it
+  assert.deepEqual([line([...more, gUse("pending", "2026-12-09T00:00:00.000Z")]).left, line([...more, gUse("pending", "2026-12-09T00:00:00.000Z")]).expired], [2, true]);
+});
+
+test("the unlock works on a line partly brought back by a late refund", async () => {
+  // 2 granted: one used in time and refunded late, one never used
+  const tables: Record<string, Row[]> = {
+    redemption_events: [eventRow({ use_by: LATE_USE_BY, use_by_super_bowl: false })],
+    redemptions: [{ id: PICK, league_id: LEAGUE, event_id: EVENT, discord_user_id: ME, option_id: OPTION, status: "active", redeemed_at: "2026-11-21T00:00:00.000Z" }],
+    redemption_uses: [{ ...appliedRow({ message_id: `grant:${USE}`, item_key: "ota", grant_key: "ota", event_id: EVENT }), redemption_id: PICK, option_item_id: ITEM, status: "refunded", used_at: "2026-11-25T00:00:00.000Z", applied_at: "2026-12-05T00:00:00.000Z" }],
+    redemption_unlocks: [],
+  };
+  const client = fakeClient(tables);
+  const db = redemptionDb(LEAGUE, client as never);
+  const line = async () => grantLines((await db.event(EVENT))!, (await db.redemption(PICK))!, await loadAllMemberUses(LEAGUE, ME, "redemption_uses", client as never), true, NOW)!.items[0];
+  const before = await line();
+  assert.deepEqual([before.left, before.returned, before.expired, before.canUnlock], [1, true, false, true], "the returned unit is usable, the unused one can be unlocked");
+  const r = await unlockItem({ redemption: db.redemption, event: db.event, usesOf: db.usesOf, addUnlock: db.addUnlock! }, NOW, { redemptionId: PICK, optionItemId: ITEM, by: ADMIN });
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  assert.equal(r.left, 2);
+  const after = await line();
+  assert.deepEqual([after.left, after.unlocked, after.expired, after.canUnlock], [2, true, false, false], "both usable now");
+  // nothing expired unused: no unlock, and no "unlocked already" when it wasn't
+  tables.redemption_unlocks.length = 0;
+  tables.redemption_uses.push({ ...tables.redemption_uses[0], message_id: "grant:x", status: "applied", used_at: "2026-11-26T00:00:00.000Z", applied_at: "2026-11-27T00:00:00.000Z" });
+  const none = await unlockItem({ redemption: db.redemption, event: db.event, usesOf: db.usesOf, addUnlock: db.addUnlock! }, NOW, { redemptionId: PICK, optionItemId: ITEM, by: ADMIN });
+  assert.ok(!none.ok && /None of that item expired unused/.test(none.error), none.ok ? "" : none.error);
+});
+
+test("the Madden check never confirms a value that reads the same without the use", () => {
+  const details = (add: Record<string, number>) => ({ players: [{ id: "1", name: "Player 1", position: "WR" }], add: { "1": add }, from: { "1": { SPD: 80 } } });
+  const before = { at: "use" as const, players: { "1": { dev: 0, r: { SPD: 80, STR: 60 }, wt: 200 } } };
+  const now = (spd: number) => ({ "1": { dev: 0, r: { SPD: spd, STR: 60 }, wt: 200 } });
+  // a Bulking Diet (SPD -1) applied before an SPD +1 OTA; neither entered yet. The posts start the OTA at 79 (after the diet)
+  const diet = { itemKey: "bulking", details: { players: [{ id: "1", name: "Player 1", position: "WR" }] }, before, cap: 99, applied: true };
+  assert.deepEqual(verifyUse("ota", details({ SPD: 1 }), before, 99, now(80), [diet], DEFAULT_CATALOG, { certain: { "1": { SPD: 79 } } }).state, "cant_check", "80 reads the same without the OTA");
+  assert.deepEqual(verifyUse("ota", details({ SPD: 1 }), before, 99, now(80), [diet], DEFAULT_CATALOG).state, "cant_check");
+  // 81 is only left to an admin (conservative): the target the posts give (80) is what it reads without the OTA, so it never confirms alone
+  assert.deepEqual(verifyUse("ota", details({ SPD: 1 }), before, 99, now(81), [diet], DEFAULT_CATALOG, { certain: { "1": { SPD: 79 } } }).state, "cant_check");
+  // with no diet before it, 81 shows it
+  assert.deepEqual(verifyUse("ota", details({ SPD: 1 }), before, 99, now(81), [], DEFAULT_CATALOG).state, "confirmed");
+});
+
+test("the Madden check: a refunded use's fall put back can't pass for a later boost", () => {
+  const p = [{ id: "1", name: "Player 1", position: "WR" }];
+  // the snapshot was taken after a Bulking Diet (SPD 80 -> 79); the diet was then refunded (SPD back to 80); an SPD +1 OTA is waiting
+  const before = { at: "use" as const, players: { "1": { dev: 0, r: { SPD: 79, STR: 62 }, wt: 210 } } };
+  const diet = { itemKey: "bulking", details: { players: p }, before: { at: "use" as const, players: { "1": { dev: 0, r: { SPD: 80, STR: 60 }, wt: 200 } } }, cap: 99, undone: "certain" as const };
+  const ota = { players: p, add: { "1": { SPD: 1 } }, from: { "1": { SPD: 79 } } };
+  const at80 = { "1": { dev: 0, r: { SPD: 80, STR: 60 }, wt: 200 } }, at81 = { "1": { dev: 0, r: { SPD: 81, STR: 60 }, wt: 200 } };
+  assert.equal(verifyUse("ota", ota, before, 99, at80, [diet]).state, "not_matched", "80 is the restore alone");
+  assert.equal(verifyUse("ota", ota, before, 99, at81, [diet]).state, "confirmed");
+  // not sure the restore was in: 80 isn't flagged, and never confirms
+  assert.equal(verifyUse("ota", ota, before, 99, at80, [{ ...diet, undone: "maybe" }]).state, "cant_check");
+});
+
+test("the Super Bowl season: a regular-season pull just before the open says which season; else the next, logged", async () => {
+  const e = { opensAt: "2026-12-20T00:00:00.000Z", publishedAt: "2026-12-19T00:00:00.000Z", useBySeason: null as number | null, seen: null as null | { year: number; pulledAt: string } };
+  const early = at("2026-12-19T12:00:00.000Z"), open = at("2026-12-21T00:00:00.000Z");
+  // before it opens, the latest regular-season pull is kept
+  assert.deepEqual(superBowlPlan(e, { year: 2027, stage: 1 }, early, "2026-12-19T06:00:00.000Z"), { step: "seen", seen: { year: 2027, pulledAt: "2026-12-19T06:00:00.000Z" } });
+  assert.deepEqual(superBowlPlan({ ...e, seen: { year: 2027, pulledAt: "2026-12-19T06:00:00.000Z" } }, { year: 2027, stage: 1 }, early, "2026-12-19T06:00:00.000Z").step, "none", "the same pull: nothing new");
+  assert.deepEqual(superBowlPlan(e, { year: 2027, stage: 2 }, early, "2026-12-19T06:00:00.000Z").step, "none", "an offseason pull isn't kept");
+  // the first pull after the open is already in the offseason
+  const seen = { year: 2027, pulledAt: "2026-12-19T06:00:00.000Z" };
+  assert.deepEqual(superBowlPlan({ ...e, seen }, { year: 2027, stage: 2 }, open, "2026-12-20T06:00:00.000Z"), { step: "season", season: 2027 }, "it opened in 2027's season");
+  const old = { year: 2027, pulledAt: new Date(Date.parse(e.opensAt) - SEEN_MS - 1).toISOString() };
+  assert.deepEqual(superBowlPlan({ ...e, seen: old }, { year: 2027, stage: 2 }, open, "2026-12-20T06:00:00.000Z"), { step: "season", season: 2028, guessed: true }, "too long before the open");
+  assert.deepEqual(superBowlPlan(e, { year: 2027, stage: 2 }, open, "2026-12-20T06:00:00.000Z"), { step: "season", season: 2028, guessed: true });
+  // every case with nothing to do says why
+  assert.match((superBowlPlan(e, { year: 2027, stage: 1 }, open, "2026-12-19T23:00:00.000Z") as { why: string }).why, /before the event opened/);
+  assert.match((superBowlPlan(e, { year: 0, stage: 1 }, open, "2026-12-20T06:00:00.000Z") as { why: string }).why, /no valid season/);
+  assert.match((superBowlPlan(e, undefined, open, "2026-12-20T06:00:00.000Z") as { why: string }).why, /no valid season/);
+
+  // through the cron: the guess and the stale pull are logged
+  const tables: Record<string, Row[]> = { redemption_events: [eventRow({ opens_at: e.opensAt, published_at: e.publishedAt })], leagues: [{ id: LEAGUE, slug: "test" }], redemption_uses: [] };
+  const logs: string[] = [];
+  let pull = { season: { year: 2027, stage: 1 }, pulledAt: "2026-12-19T06:00:00.000Z" };
+  const deps = (now: Date): CronDeps => ({ client: fakeClient(tables) as CronDeps["client"], data: async () => ({ players: [], ...pull }), now: () => now, log: (m) => logs.push(m), posts: {} as CronDeps["posts"] });
+  await redemptionCron({}, deps(early));
+  assert.deepEqual(tables.redemption_events[0].use_by_seen, seen);
+  assert.deepEqual(logs, [], "waiting for the open isn't logged");
+  pull = { season: { year: 2027, stage: 1 }, pulledAt: "2026-12-19T23:00:00.000Z" };
+  await redemptionCron({}, deps(open));
+  assert.equal(tables.redemption_events[0].use_by_season, null);
+  assert.match(logs.join("\n"), /not worked out: the league data was pulled 2026-12-19T23:00:00.000Z, before the event opened/);
+  pull = { season: { year: 2027, stage: 2 }, pulledAt: "2026-12-20T06:00:00.000Z" };
+  await redemptionCron({}, deps(open));
+  assert.equal(tables.redemption_events[0].use_by_season, 2027, "the pull seen before the open");
+  // no seen pull: the next season, and an admin is told
+  tables.redemption_events[0].use_by_season = null; tables.redemption_events[0].use_by_seen = null; logs.length = 0;
+  await redemptionCron({}, deps(open));
+  assert.equal(tables.redemption_events[0].use_by_season, 2028);
+  assert.match(logs.join("\n"), /opened in an offseason with no regular-season pull seen just before; it runs to the 2028 season's offseason/);
+  // a data file with no season is logged
+  logs.length = 0; tables.redemption_events[0].use_by_season = null;
+  const noSeason: CronDeps = { ...deps(open), data: async () => ({ players: [], pulledAt: "2026-12-20T06:00:00.000Z" }) };
+  await redemptionCron({}, noSeason);
+  assert.match(logs.join("\n"), /no valid season/);
+});
+
+test("the post after a failed payout says already undone even when the undo couldn't be worked out", () => {
+  const use = viewRow();
+  const refund = {
+    requestId: REFUND, kind: "store" as const, useMessageId: use.messageId, discordUserId: ME, requestedBy: ME, requestedAt: NOW.toISOString(), useAppliedAt: APPLIED, status: "pending" as const,
+    pay: "tickets" as const, giveState: null, amount: 15000, handledBy: ADMIN, handledAt: null, reason: null, needsReview: false, note: "Not given back yet: UnbelievaBoat refused. Tap Applied to try again.",
+    undo: null, queueMessageId: null, completedMessageId: null, logMessageId: null,
+  };
+  const post = refundQueueMessage(refundViewOf(refund, use, { catalog: DEFAULT_CATALOG }));
+  assert.match(post.content, /Already undone in Madden: don't remove it again/);
+  const fresh = refundQueueMessage(refundViewOf({ ...refund, handledBy: null, note: null }, use, { catalog: DEFAULT_CATALOG }));
+  assert.doesNotMatch(fresh.content, /Already undone/, "never tapped: not undone");
+});
+
+test("events read the Super Bowl setting in the same query, falling back to the old columns when 0036 isn't run", async () => {
+  for (const code of ["42703", "PGRST204"]) {
+    const old = eventRow({ use_by: "2026-12-31T00:00:00.000Z" });
+    delete old.use_by_super_bowl; delete old.use_by_season;
+    const tables: Record<string, Row[]> = { redemption_events: [old], redemptions: [], redemption_uses: [] };
+    const asked: string[] = [];
+    const client = fakeClient(tables, new Set(), (t, c) => { if (t === "redemption_events") asked.push(c); return t === "redemption_events" && c.includes("use_by_super_bowl") ? { code, message: "no column" } : null; });
+    const events = await loadEvents(LEAGUE, {}, client as never);
+    assert.deepEqual([events.length, events[0].useBySuperBowl], [1, undefined], "missing column = off");
+    assert.ok((await redemptionDb(LEAGUE, client as never).event(EVENT))!.id === EVENT);
+    assert.equal(asked.filter((c) => c.includes("use_by_super_bowl")).length, 1, "asked once per client, then the old columns");
+  }
+  const on = await loadEvents(LEAGUE, {}, fakeClient({ redemption_events: [eventRow()] }) as never);
+  assert.equal(on[0].useBySuperBowl, true);
+});
+
+test("/redeem and the site: a returned unit shows no past date", async () => {
+  const pick = { id: PICK, status: "active" } as Redemption;
+  const h = holdings(pick, grantItems3(1), [gUse("refunded", "2026-11-20T00:00:00.000Z", "2026-12-05T00:00:00.000Z")], LATE_USE_BY, NOW)[0];
+  assert.deepEqual([h.expired, h.returned, h.left], [false, true, 1]);
+  const { readFileSync } = await import("node:fs");
+  assert.match(readFileSync("src/components/league/redemptions/HeldGrants.tsx", "utf8"), /h\.returned \? "Refunded after the use-by: no deadline"/);
+  assert.match(readFileSync("src/lib/discord/redeemCommands.ts", "utf8"), /h\.expired && h\.left > 0\) \? `Expired/);
+});
+
+// ---------- payouts ----------
+
+test("payout: Tickets given back, then the use or the refund can't be marked: Applied again finishes it, paying once", async () => {
+  // the use can't be marked refunded, once
+  const w = world({ purchases: [bought(1)] });
+  assert.ok((await w.ask()).ok);
+  const mark = w.deps.db.markRefunded;
+  let marks = 0;
+  w.deps.db = { ...w.deps.db, markRefunded: async (k, m, b, t) => (marks++ === 0 ? Promise.reject(new Error("timeout")) : mark(k, m, b, t)) };
+  const first = await w.apply();
+  assert.ok(!first.ok && first.needsAdmin);
+  assert.deepEqual([w.use().status, w.refund().status, w.tables.store_purchases[0].refund_state], ["applied", "applying", "refunded"]);
+  assert.ok((await w.apply()).ok);
+  assert.deepEqual(w.ub.state.paid, [15000]);
+  assert.deepEqual([w.use().status, w.refund().status], ["refunded", "applied"]);
+
+  // the refund can't be marked applied, once
+  const v = world({ purchases: [bought(1)] });
+  assert.ok((await v.ask()).ok);
+  const update = v.deps.db.update;
+  let finals = 0;
+  v.deps.db = { ...v.deps.db, update: async (id, from, patch) => (patch.status === "applied" && finals++ === 0 ? false : update(id, from, patch)) };
+  const once = await v.apply();
+  assert.ok(!once.ok && once.needsAdmin);
+  assert.deepEqual([v.use().status, v.refund().status], ["refunded", "applying"]);
+  assert.ok((await v.apply()).ok);
+  assert.deepEqual(v.ub.state.paid, [15000]);
+  assert.deepEqual([v.use().status, v.refund().status], ["refunded", "applied"]);
+});
+
+test("payout: the purchase can't be marked refunded: flagged, never paid again, finished by Refund finished", async () => {
+  const w = world({ purchases: [bought(1)] });
+  assert.ok((await w.ask()).ok);
+  const finish = w.deps.store.finishRefund;
+  let n = 0;
+  w.deps.store = { ...w.deps.store, finishRefund: async (...a: Parameters<typeof finish>) => (n++ === 0 ? false : finish(...a)) };
+  const first = await w.apply();
+  assert.ok(!first.ok && first.needsAdmin);
+  assert.deepEqual(w.ub.state.paid, [15000]);
+  assert.deepEqual([w.tables.store_purchases[0].refund_state, w.tables.store_purchases[0].needs_review], ["refunding", true]);
+  const second = await w.apply();
+  assert.ok(!second.ok && second.needsAdmin, "unknown: an admin settles it");
+  assert.deepEqual(w.ub.state.paid, [15000], "no second payment");
+  // the admin's "Refund finished" on the Store page
+  assert.equal(await resolveDb(LEAGUE, w.client).resolveRefund(`site:${REFUND}`, "finished", "Refund finished by an admin", 15000, NOW.toISOString()), "ok");
+  assert.ok((await w.apply()).ok);
+  assert.deepEqual(w.ub.state.paid, [15000]);
+  assert.deepEqual([w.use().status, w.refund().status], ["refunded", "applied"]);
+});
+
+test("Cancel: not after a payout that may have landed; a use already refunded is said so", async () => {
+  const w = world({ purchases: [bought(1)] });
+  assert.ok((await w.ask()).ok);
+  w.ub.state.fail = { kind: "unclear" };
+  assert.ok(!(await w.apply()).ok);
+  const c = await cancelRefund(w.deps, { requestId: REFUND, by: ADMIN });
+  assert.ok(!c.ok && c.code === "flagged");
+  assert.equal(w.refund().status, "applying");
+
+  const v = world({ purchases: [bought(1)] });
+  assert.ok((await v.ask()).ok);
+  v.use().status = "refunded";
+  const d = await cancelRefund(v.deps, { requestId: REFUND, by: ADMIN });
+  assert.ok(!d.ok && d.code === "handled" && /already refunded/.test(d.error));
+  assert.equal(v.refund().status, "pending");
+});
+
+test("across instances: a lock held elsewhere, a claim lost, an item claimed by another tap: nothing is paid twice", async () => {
+  const busy = world({ purchases: [bought(1)] });
+  assert.ok((await busy.ask()).ok);
+  busy.deps.store = { ...busy.deps.store, lock: async () => "busy" };
+  const b = await busy.apply();
+  assert.ok(!b.ok && b.code === "busy");
+  assert.deepEqual([busy.ub.state.paid, busy.refund().status], [[], "pending"]);
+
+  // the lock ran out under a slow request (it always says ok), and the other instance claimed the purchase first
+  const lost = world({ purchases: [bought(1)] });
+  assert.ok((await lost.ask()).ok);
+  lost.deps.store = { ...lost.deps.store, lock: async () => "ok", claimRefund: async () => false };
+  const l = await lost.apply();
+  assert.ok(!l.ok && l.code === "unpaid");
+  assert.deepEqual(lost.ub.state.paid, []);
+
+  // an item: another instance claims the give between this tap's checks and its own claim
+  const item = world();
+  assert.ok((await item.ask()).ok);
+  const claim = item.deps.db.claimGive;
+  item.deps.db = { ...item.deps.db, claimGive: async (rid) => { assert.equal(await claim(rid), true, "the other tap"); item.ub.state.added++; return claim(rid); } };
+  const i = await item.apply();
+  assert.ok(!i.ok && i.needsAdmin);
+  assert.equal(item.ub.state.added, 1, "only the other tap's add");
+});
+
+test("the item back: unclear but landed, refused, unreadable after, or not in UnbelievaBoat's store", async () => {
+  const landed = world();
+  assert.ok((await landed.ask()).ok);
+  landed.ub.state.fail = { kind: "unclear", lands: true };
+  assert.ok((await landed.apply()).ok);
+  assert.deepEqual([landed.ub.state.added, landed.refund().give_state, landed.refund().status], [1, "given", "applied"]);
+  assert.ok(!(await landed.apply()).ok);
+  assert.equal(landed.ub.state.added, 1);
+
+  const refused = world();
+  assert.ok((await refused.ask()).ok);
+  refused.ub.state.fail = { kind: "refused" };
+  const r = await refused.apply();
+  assert.ok(!r.ok && r.code === "ub");
+  assert.deepEqual([refused.refund().give_state ?? null, refused.refund().status, refused.ub.state.added], [null, "pending", 0]);
+  assert.ok((await refused.apply()).ok);
+  assert.equal(refused.ub.state.added, 1);
+
+  const blind = world();
+  assert.ok((await blind.ask()).ok);
+  let reads = 0;
+  const inv = blind.ub.port.inventory;
+  blind.deps.ub = { ...blind.ub.port, inventory: async (u) => { if (reads++ > 0) throw new UbError(0, "network", "timed out"); return inv(u); } };
+  const x = await blind.apply();
+  assert.ok(!x.ok && x.needsAdmin);
+  assert.deepEqual([blind.ub.state.added, blind.refund().give_state], [1, "giving"]);
+  assert.ok(!(await blind.apply()).ok);
+  assert.equal(blind.ub.state.added, 1, "never added again");
+
+  const absent = world();
+  assert.ok((await absent.ask()).ok);
+  absent.deps.ub = { ...absent.ub.port, storeItems: async () => [] };
+  const y = await absent.apply();
+  assert.ok(!y.ok && y.code === "ub");
+  assert.deepEqual([absent.refund().status, absent.refund().pay], ["pending", "item"]);
+  assert.ok((await settleRefund(absent.deps, { requestId: REFUND, by: ADMIN, outcome: "given" })).ok, "given back by hand");
+  assert.ok((await absent.apply()).ok);
+  assert.deepEqual([absent.ub.state.added, absent.use().status, absent.refund().status], [0, "refunded", "applied"]);
+});
+
+test("an item held on the site: with a price the Tickets go back and it isn't held; without, it is held again and UnbelievaBoat isn't called", async () => {
+  const camp = { key: "c_camp", label: "Camp Day", group: "training", price: 1_000, enabled: true, archived: false, order: 100, holding: "site", refundable: true, effect: { kind: "manual", text: "Camp", note: false } };
+  const catalog = { ...DEFAULT_CATALOG, items: [...DEFAULT_CATALOG.items, camp] } as typeof DEFAULT_CATALOG;
+  const held = async (w: ReturnType<typeof world>) => {
+    const [bought, used] = await Promise.all([w.deps.store.sitePurchases(ME), w.deps.store.uses(ME)]);
+    return siteHeld(bought, used.filter((u) => u.itemKey === "c_camp"), catalog).find((h) => h.key === "c_camp")?.qty ?? 0;
+  };
+  const use = { item_key: "c_camp", raw_name: "Camp Day", details: { players: OTA.players } };
+  const paid = world({ use, purchases: [bought(1, { item_key: "c_camp", raw_name: "Camp Day", amount: 1000 })] });
+  paid.deps.catalog = catalog;
+  assert.ok((await paid.ask()).ok);
+  assert.ok((await paid.apply()).ok);
+  assert.deepEqual([paid.ub.state.paid, paid.refund().pay, await held(paid)], [[1000], "tickets", 0]);
+
+  // given free (no price): nothing to pay, the item is held again
+  const free = world({ use, purchases: [bought(1, { item_key: "c_camp", raw_name: "Camp Day", amount: 0 })] });
+  free.deps.catalog = catalog;
+  free.deps.ub = { balance: async () => assert.fail("no UnbelievaBoat call"), adjust: async () => assert.fail("no adjust"), storeItems: async () => assert.fail("no store read"), inventory: async () => assert.fail("no inventory read"), addItem: async () => assert.fail("no add"), removeItem: async () => assert.fail("no remove") };
+  assert.equal(await held(free), 0);
+  assert.ok((await free.ask()).ok);
+  assert.ok((await free.apply()).ok);
+  assert.deepEqual([free.refund().pay, await held(free)], ["held", 1]);
+});
+
+test("the purchase a use came from: only a paid, unflagged, unclaimed one; two prices, either order, each once", async () => {
+  const p = (n: number, over: Partial<SitePurchase> = {}): SitePurchase => ({
+    messageId: `site:${n}`, itemKey: "ota", qty: 1, amount: 1000 * n, boughtAt: `2026-12-0${n}T00:00:00.000Z`, needsReview: false, refundState: null, refundRequestId: null, reviewNote: null, ...over,
+  });
+  const use = { itemKey: "ota", usedAt: "2026-12-08T00:00:00.000Z", qty: 1 };
+  assert.equal(purchaseForUse(use, [use], [p(1, { amount: 0 })]), null, "free");
+  assert.equal(purchaseForUse(use, [use], [p(1, { reviewNote: "flagged: unclear" })]), null, "flagged");
+  assert.equal(purchaseForUse(use, [use], [p(1, { reviewNote: `${PURCHASE_REMOVED} by an admin` })]), null, "removed");
+  assert.equal(purchaseForUse(use, [use], [p(1, { refundState: "refunding" })]), null, "being refunded");
+  assert.equal(purchaseForUse(use, [use], [p(1, { reviewNote: `${REFUND_NOT_DONE}, resolved by an admin` })])!.amount, 1000, "a refund that didn't happen: still its purchase");
+
+  for (const order of [[0, 1], [1, 0]]) {
+    const ids = [uuid(70), uuid(71)];
+    const uses = ids.map((id, i) => appliedRow({ message_id: `site:${id}`, used_at: `2026-12-0${3 + i}T00:00:00.000Z` }));
+    const w = world({ uses, purchases: [bought(1, { amount: 10000 }), bought(2, { amount: 20000 })] });
+    for (const i of order) {
+      const rid = uuid(80 + i);
+      assert.ok((await w.ask({ requestId: rid, use: `site:${ids[i]}` })).ok);
+      assert.ok((await w.apply(ADMIN, rid)).ok);
+    }
+    assert.equal(w.ub.state.paid.reduce((a, b) => a + b, 0), 30000, `order ${order}`);
+    assert.deepEqual(w.tables.store_purchases.map((r) => r.refund_state), ["refunded", "refunded"]);
+  }
+});
+
+test("a use refund, then an unused item refund of the same item: each purchase is paid back once", async () => {
+  // two OTAs bought, one used (it took the older purchase), one still held in UnbelievaBoat
+  const w = world({ use: { used_at: "2026-12-05T00:00:00.000Z" }, purchases: [bought(1, { amount: 10000 }), bought(2, { amount: 20000 })] });
+  w.ub.state.held = [{ itemId: "u-ota", name: "OTA", quantity: 1 }];
+  assert.ok((await w.ask()).ok);
+  assert.ok((await w.apply()).ok);
+  assert.deepEqual(w.ub.state.paid, [10000]);
+  const store = { ...siteDb(LEAGUE, w.client), lock: async () => "ok" as const, unlock: async () => undefined };
+  const ub = { ...w.ub.port, removeItem: async () => { w.ub.state.held[0].quantity--; } };
+  const r = await refundItem({ ub, db: store, starts: [], now: () => NOW, catalog: DEFAULT_CATALOG }, { discordId: ME, itemKey: "ota", requestId: uuid(90), expectAmount: 20000 });
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  assert.deepEqual(w.ub.state.paid, [10000, 20000], "the other purchase");
+  const again = await refundItem({ ub, db: store, starts: [], now: () => NOW, catalog: DEFAULT_CATALOG }, { discordId: ME, itemKey: "ota", requestId: uuid(91), expectAmount: 10000 });
+  assert.ok(!again.ok);
+  assert.deepEqual(w.ub.state.paid, [10000, 20000]);
+});
+
+// ---------- end to end through the database adapters ----------
+
+const grantWorld = (uses: Row[], o: { refuse?: (t: string, c: string) => DbErr | null; missing?: string[] } = {}) => {
+  const tables: Record<string, Row[]> = {
+    redemption_events: [eventRow({ use_by: LATE_USE_BY, use_by_super_bowl: false, redemption_options: [{ id: OPTION, position: 1, label: "Option A", redemption_option_items: [{ id: ITEM, position: 1, grant_key: "steroid", label: "Steroid", qty: 2, special: null }] }] })],
+    redemptions: [{ id: PICK, league_id: LEAGUE, event_id: EVENT, discord_user_id: ME, option_id: OPTION, status: "active", redeemed_at: "2026-11-21T00:00:00.000Z" }],
+    redemption_uses: uses, store_uses: [], store_purchases: [], redemption_unlocks: [],
+  };
+  const client = fakeClient(tables, new Set(o.missing), o.refuse);
+  const db = { ...grantUseDb(LEAGUE, client as never), lock: async () => "ok" as const, unlock: async () => undefined };
+  let n = 200;
+  const use = () => useGrant(db, () => NOW, {
+    discordId: ME, eventId: EVENT, optionItemId: ITEM, requestId: uuid(++n), roster: new Map([[1, { id: 1, name: "Player 1", pos: "WR", dev: 0, ratings: { THP: 60 } }]]), team: "AAA",
+    starts: [], players: [{ id: 1 }], choice: "thp",
+  });
+  return { tables, client, db, use };
+};
+const grantRow = (over: Row): Row => ({ league_id: LEAGUE, message_id: `grant:${uuid(300 + Math.floor(Math.random() * 1e6))}`, event_id: EVENT, redemption_id: PICK, option_item_id: ITEM, discord_user_id: ME,
+  grant_key: "steroid", item_key: "steroid", raw_name: "Steroid", qty: 1, carried: false, source: "site", details: { players: [{ id: "1", name: "Player 1", position: "WR" }], choice: "thp" }, ...over });
+
+test("R1 end to end: the returned unit is used once through the real reads, then the item is expired", async () => {
+  const w = grantWorld([grantRow({ status: "refunded", used_at: "2026-11-25T00:00:00.000Z", applied_at: "2026-12-05T00:00:00.000Z" })]);
+  const line = holdings((await w.db.activeRedemption(EVENT, ME))!, (await w.db.event(EVENT))!.options[0].items, await w.db.usesOf(PICK), LATE_USE_BY, NOW)[0];
+  assert.deepEqual([line.left, line.returned, line.expiredLeft], [1, true, 1]);
+  const first = await w.use();
+  assert.ok(first.ok, first.ok ? "" : first.error);
+  const second = await w.use();
+  assert.ok(!second.ok && second.code === "expired", second.ok ? "" : second.error);
+});
+
+test("without migration 0036 (42P01 or PGRST205): picks, a grant use, the cron and the other posts' redraw still work", async () => {
+  for (const code of ["42P01", "PGRST205"]) {
+    const refuse = (t: string, c: string) => (t === "redemption_unlocks" || t === "use_refunds" ? { code, message: "not there" } : t === "redemption_events" && /use_by_(super_bowl|season|seen)/.test(c) ? { code: "42703", message: "no column" } : null);
+    const w = grantWorld([], { refuse });
+    w.tables.redemption_events[0].use_by = "2027-01-31T00:00:00.000Z";
+    assert.equal((await loadRedemptions(LEAGUE, ME, w.client as never)).length, 1, code);
+    const used = await w.use();
+    assert.ok(used.ok, used.ok ? "" : used.error);
+    const logs: string[] = [];
+    const out = await redemptionCron({}, { client: w.client as CronDeps["client"], data: async () => null, now: () => NOW, log: (m) => logs.push(m), posts: {} as CronDeps["posts"] });
+    assert.doesNotMatch(logs.join("\n"), /failed/, `${code}: ${logs.join(" | ")}`);
+    assert.ok(out);
+  }
+  // the refund posts' redraw throws: the queue posts are still redrawn, and it is only logged
+  const redrawn: string[] = [], logs: string[] = [];
+  const changed = { ...viewRow(), messageId: "site:a", requestId: uuid(95) };
+  const other = { ...viewRow(), messageId: "grant:b", requestId: uuid(96), status: "pending" as const, queueMessageId: "q1" };
+  await redrawOtherPosts(changed, { uses: async () => [changed, other], store: async (m) => redrawn.push(m), grant: async (m) => redrawn.push(m), log: (m) => logs.push(m), refunds: async () => { throw new Error("use_refunds does not exist"); } });
+  assert.deepEqual(redrawn, ["grant:b"]);
+  assert.match(logs.join("\n"), /couldn't redraw the refund posts: use_refunds does not exist/);
+});
+
+test("the exact numbers: a use refunded after the snapshot's pull on the same rating makes them plain", () => {
+  const b: QueueRow = { ...viewRow(), messageId: "site:b", requestId: uuid(62), usedAt: "2026-12-09T11:00:00.000Z", status: "pending", appliedAt: null };
+  const a = (appliedAt: string, add: Record<string, number> = { AWR: 2 }): QueueRow => ({ ...viewRow(), messageId: "site:a", requestId: uuid(63), usedAt: "2026-12-08T00:00:00.000Z", status: "refunded", appliedAt, details: { ...OTA, add: { "1": add } } });
+  const todoOf = (others: QueueRow[]) => viewOf(b, { catalog: DEFAULT_CATALOG, others }).players[0].todo;
+  assert.equal(todoOf([b, a("2026-12-09T08:00:00.000Z")]), "AWR +4", "refunded after the pull (06:00): the snapshot may hold it");
+  assert.equal(todoOf([b, a("2026-12-09T05:00:00.000Z")]), "AWR +4 (78 → 82)", "refunded before the pull");
+  assert.equal(todoOf([b, a("2026-12-09T08:00:00.000Z", { SPD: 1 })]), "AWR +4 (78 → 82)", "another rating");
+});
+
+test("a refunded use counts toward no redeemed limit, and no Long Snapper School move", async () => {
+  const w = grantWorld([
+    grantRow({ status: "refunded", used_at: "2026-11-25T00:00:00.000Z", applied_at: "2026-11-26T00:00:00.000Z" }),
+    grantRow({ status: "applied", used_at: "2026-11-27T00:00:00.000Z", applied_at: "2026-11-28T00:00:00.000Z" }),
+  ]);
+  assert.equal((await w.db.limitUses(ME)).length, 1);
+  w.tables.redemption_uses.push(grantRow({ item_key: "long_snapper", status: "refunded", used_at: "2026-11-29T00:00:00.000Z", details: { players: [{ id: "7" }] } }));
+  w.tables.redemption_uses.push(grantRow({ item_key: "long_snapper", status: "applied", used_at: "2026-11-30T00:00:00.000Z", details: { players: [{ id: "8" }] } }));
+  const ls = await longSnapperPlayers((w.client as () => never)(), LEAGUE);
+  assert.deepEqual([...(ls ?? [])], [8]);
+});
+
+// ---------- the route's work, over fakes ----------
+
+test("the request and Applied: a traded player is refused, a catalog that can't be read stops it, another league's server can't apply it", async () => {
+  const w = world({ purchases: [bought(1)] });
+  const league = { id: LEAGUE, slug: "a" };
+  let team = new Set(["2"]), catalogOk = true;
+  const env: RefundEnv = {
+    depsFor: async () => { if (!catalogOk) throw new Error("Couldn't read the store's items."); return w.deps; },
+    teamPlayers: async () => team, eventUseBy: async () => null,
+    refund: (leagueId, id) => refundDb(leagueId, w.client).get(id),
+    leagueForGuild: async (g) => (g === "guild-b" ? { id: "league-b", slug: "b" } : league),
+    undo: async () => null, view: async () => null, after: () => undefined,
+  };
+  const who = { userId: "user-1", discordId: ME, admin: false };
+  const traded = await askForRefundWith(league, who, { kind: "store", useId: USE }, env);
+  assert.equal(traded.status, 403);
+  assert.match(String((traded.body as { error?: string }).error), /isn't on your team any more/);
+  assert.equal(w.tables.use_refunds.length, 0);
+
+  catalogOk = false; team = new Set(["1"]);
+  assert.equal((await askForRefundWith(league, who, { kind: "store", useId: USE }, env)).status, 503);
+  catalogOk = true;
+  assert.equal((await askForRefundWith(league, who, { kind: "store", useId: USE }, env)).status, 200);
+  const rid = String(w.tables.use_refunds[0].request_id);
+
+  catalogOk = false;
+  assert.equal((await runRefundAction(league, ADMIN, "apply", rid, {}, env)).status, 503);
+  catalogOk = true;
+  const other = await discordRefundAction("guild-b", ADMIN, "apply", rid, undefined, env);
+  assert.equal(other.status, 404, "league B's server: not in its queue");
+  assert.deepEqual([w.ub.state.paid, w.refund().status], [[], "pending"]);
+  assert.equal((await discordRefundAction("guild-a", ADMIN, "apply", rid, undefined, env)).status, 200);
+  assert.deepEqual(w.ub.state.paid, [15000]);
 });

@@ -48,7 +48,7 @@ export function HeldGrants({ slug, eventId, held, use, superBowl = false }: Prop
             return (
               <tr key={h.optionItemId}>
                 <td>
-                  {h.label}<div className="muted small">{h.unlocked ? "Unlocked by an admin" : !h.useBy ? (superBowl ? "Use by the advance after the Super Bowl" : "No use-by date") : h.expired ? `Expired ${when(h.useBy)}` : `Use by ${when(h.useBy)}`}</div>
+                  {h.label}<div className="muted small">{h.unlocked ? "Unlocked by an admin" : h.returned ? "Refunded after the use-by: no deadline" : !h.useBy ? (superBowl ? "Use by the advance after the Super Bowl" : "No use-by date") : h.expired ? `Expired ${when(h.useBy)}` : `Use by ${when(h.useBy)}`}</div>
                   {other && <div className="muted small">Each one can be used as an {itemLabel(use!.catalog, other)} instead.</div>}
                 </td>
                 <td className="num">{h.left} of {h.granted}{h.expired && h.left > 0 ? " expired" : ""}</td>
