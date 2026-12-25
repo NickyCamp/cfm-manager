@@ -62,7 +62,7 @@ test("a custom fixed item is worded the same way, with the choice the member mad
 });
 
 const applied = (r: QueueRow, at: string, state: QueueRow["verifyState"] = "waiting", syncAt: string | null = null): QueueRow =>
-  ({ ...r, status: "applied", appliedAt: at, verifyState: state, verifySyncAt: syncAt });
+  ({ ...r, status: "applied", appliedAt: at, verifyState: state, verifySyncAt: syncAt, verifyChecks: syncAt ? 1 : 0 });
 /** `s` seconds after a use was made. */
 const after = (r: QueueRow, s = 0.5) => new Date(Date.parse(r.usedAt) + s * 1000).toISOString();
 const speed = (v: number) => snap({ ...RATINGS, SPD: v, ACC: v + 1, AGI: v - 8, COD: v - 5, JMP: v - 3 });
@@ -80,18 +80,29 @@ test("two Steroids on one player stack: the second starts where the first ends, 
   for (const other of [{ ...first, status: "cancelled" as const }, { ...first, details: { ...first.details, players: [{ ...who, id: "78" }] } }]) assert.equal(todo(second, [other, second]), ATHLETIC);
 });
 
-test("a first use already applied: added on top while the second's value doesn't hold it, never twice once it does", () => {
+test("a first use applied and not yet looked for by a sync: added on top of the same values, plain over any others", () => {
   const first = athletic(), second = athletic();
   // applied after the second was made: the second's value can't hold it
   const late = applied(first, after(second));
   assert.match(todo(second, [late, second]), FROM_95);
   assert.match(todo(applied(second, after(second, 1)), [late]), FROM_95);
-  // applied and synced before the second was made, not checked yet: its value is exactly what the first leaves
+  // the value reads as if the first is in it, but no sync has said so
   const early = applied(first, after(first));
   const synced = { ...second, before: speed(95) };
-  assert.match(todo(synced, [early, synced]), FROM_95);
-  // confirmed by a later sync: it wasn't in the second's value
-  assert.match(todo(second, [applied(first, after(first), "confirmed", after(second)), second]), FROM_95);
+  assert.equal(todo(synced, [early, synced]), PLAIN_ATHLETIC);
+  // confirmed by a sync after the second was made: whether its value holds the first can't be told
+  assert.equal(todo(second, [applied(first, after(first), "confirmed", after(second)), second]), PLAIN_ATHLETIC);
+});
+
+test("another use's rise is never taken for an earlier use's: two waiting on 94, one synced, then a third", () => {
+  const a = athletic(), b = athletic();
+  const c = { ...daysLater(athletic(), 1), before: speed(95) };
+  const bDone = applied(b, after(b, 2));
+  const aSynced = [applied(a, after(a)), applied(a, after(a), "confirmed", after(b, 60))];
+  // tapped Applied and not looked for yet, or looked for and not seen
+  for (const bNow of [bDone, { ...bDone, verifyChecks: 1, verifySyncAt: after(b, 60) }]) {
+    for (const aNow of aSynced) assert.equal(todo(c, [aNow, bNow, c]), PLAIN_ATHLETIC);
+  }
 });
 
 /** The same use, made `days` later. */
@@ -107,12 +118,10 @@ test("a use confirmed by a sync before this one's snapshot is already in it, wha
   assert.match(from(92), /^SPD \+1 \(92 → 93\), ACC \+1 \(93 → 94\)/);
   // back to exactly what it was before the first: still not added again
   assert.equal(from(94), ATHLETIC);
-  // a sync only moments before the use may not be in its snapshot: then the value decides
+  // a sync only moments before the use may not be in its snapshot, whatever the value reads
   const soon = athletic();
   const justSeen = applied(first, after(first), "confirmed", new Date(Date.parse(soon.usedAt) - 1000).toISOString());
-  assert.match(todo(soon, [justSeen, soon]), FROM_95);
-  assert.match(todo({ ...soon, before: speed(95) }, [justSeen, soon]), FROM_95);
-  assert.equal(todo({ ...soon, before: speed(92) }, [justSeen, soon]), PLAIN_ATHLETIC);
+  for (const value of [94, 95, 92]) assert.equal(todo({ ...soon, before: speed(value) }, [justSeen, soon]), PLAIN_ATHLETIC);
 });
 
 test("an OTA seen in Madden between two waiting Steroids: the later one is never worded from the old value", () => {
@@ -126,23 +135,18 @@ test("an OTA seen in Madden between two waiting Steroids: the later one is never
   assert.equal(todo(later, [seen, a, later]), PLAIN_ATHLETIC);
 });
 
-test("a sync before this use that didn't show an applied one: whether it was done can't be told", () => {
-  const first = athletic();
-  const second = daysLater(athletic(), 7);
-  const missed = (syncAt: string, checks = 1) => ({ ...applied(first, after(first), "waiting", syncAt), verifyChecks: checks });
-  assert.equal(todo(second, [missed(after(first, 3600)), second]), PLAIN_ATHLETIC);
-  // the failed check was of a sync after this use was made, so it says nothing about this snapshot
-  const soon = athletic();
-  const early = { ...applied(first, after(first), "waiting", after(soon, 3600)), verifyChecks: 1 };
-  assert.match(todo(soon, [early, soon]), FROM_95);
-  // checked more than once: the first may have been before
-  assert.equal(todo(soon, [{ ...early, verifyChecks: 2 }, soon]), PLAIN_ATHLETIC);
+test("an applied one a sync looked for and didn't show: whether it was done can't be told", () => {
+  const first = athletic(), second = athletic();
+  const missed = { ...applied(first, after(first), "waiting", after(second, 3600)), verifyChecks: 1 };
+  assert.equal(todo(second, [missed, second]), PLAIN_ATHLETIC);
+  const later = daysLater(second, 7);
+  assert.equal(todo(later, [missed, later]), PLAIN_ATHLETIC);
 });
 
-test("an earlier use was done or it wasn't: values that say both, on any of its ratings, give no numbers", () => {
+test("any rating of an unconfirmed earlier use on another value gives no numbers", () => {
   const first = athletic(), second = athletic();
   const early = applied(first, after(first));
-  // speed reads as done, acceleration as not
+  // speed has moved, acceleration hasn't
   const mixed = { ...second, before: snap({ ...RATINGS, SPD: 95 }) };
   assert.equal(todo(mixed, [early, mixed]), PLAIN_ATHLETIC);
   // the same when this use only raises the speed

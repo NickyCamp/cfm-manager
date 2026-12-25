@@ -1055,6 +1055,14 @@ test("a redraw never edits blind: no history, a gone channel and a hand-deleted 
   assert.deepEqual([deleted.gone, deleted.left, deleted.failed], [2, 0, 0]);
   const unknown = await run(answers(404));
   assert.deepEqual([unknown.gone, unknown.failed], [0, 2]);
+  // reading works and editing doesn't: the channel stops there too, after one try
+  let edits = 0;
+  const noEdit = (await redraw(deps, async (method, path, body, files) => {
+    if (method === "PATCH" && path.startsWith("/channels/C-queue/")) { edits++; return { ok: false, status: 403, data: { code: 50013 } }; }
+    return deps.dc(method, path, body, files);
+  }))!;
+  assert.deepEqual([edits, noEdit.left, noEdit.failed], [1, 2, 0]);
+  assert.deepEqual(noEdit.stops, noHistory.stops);
 });
 
 test("a use that changes while its post is edited is drawn again", async () => {

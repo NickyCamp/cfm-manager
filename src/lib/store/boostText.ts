@@ -56,29 +56,21 @@ const appliedBy = (a: QueueRow, b: string | null) => a.status === "applied" && t
 
 /**
  * How an earlier use stands to `use`'s snapshot: "held" (already in it), "add" (goes on top of it), null (can't be told). One answer for all the
- * earlier use changes, ratings and weight: it was done or it wasn't, so values that say both say nothing.
+ * earlier use changes, ratings and weight.
  */
 function standsAs(use: QueueRow, o: QueueRow, playerId: string, change: Record<string, number>): "held" | "add" | null {
   if (o.status === "pending" ? o.needsReview : o.status !== "applied" || (o.verifyState !== "waiting" && o.verifyState !== "confirmed")) return null;
-  // seen in Madden by a sync before this use's snapshot: it holds it, whatever has moved since (progression, regression). A sync only
-  // moments before the use may not be in the snapshot yet, so then the values below decide
+  // held only when a sync before this use's snapshot saw it in Madden (whatever has moved since: progression, regression). Values never
+  // show it: another use's rise reads the same
   if (o.status === "applied" && o.verifyState === "confirmed" && time(o.verifySyncAt) + SNAPSHOT_LAG_MS <= time(use.usedAt)) return "held";
-  let same = true, done = true;
-  for (const [key, rise] of Object.entries(change)) {
-    const base = snapshotValue(o, playerId, key), now = snapshotValue(use, playerId, key);
-    if (base === undefined || now === undefined) return null;
-    same &&= base === now;
-    done &&= bounded(key, ((key === WEIGHT ? undefined : o.details.from?.[playerId]?.[key]) ?? base) + rise) === now;
-  }
-  if (same) {
-    // made on the same synced values, so not in this snapshot: it goes on top. Not when a sync before the snapshot already failed to show it
-    // (after more than one check, when the first was can't be told)
-    if (o.status === "applied" && o.verifyState === "waiting" && o.verifyChecks > 0 && (o.verifyChecks > 1 || time(o.verifySyncAt) + SNAPSHOT_LAG_MS <= time(use.usedAt))) return null;
-    // an applied use's record needs the earlier one to have been applied first
-    return use.status === "applied" && !appliedBy(o, use.appliedAt) ? null : "add";
-  }
-  // applied before this use was made, and the snapshot is exactly what it leaves: synced, not yet checked
-  return done && appliedBy(o, use.usedAt) ? "held" : null;
+  // otherwise it goes on top, or nothing can be said: no sync has looked for it yet, and both were made on the same synced values
+  if (o.status === "applied" && o.verifyChecks > 0) return null;
+  const moved = Object.keys(change).some((key) => {
+    const base = snapshotValue(o, playerId, key);
+    return base === undefined || base !== snapshotValue(use, playerId, key);
+  });
+  // an applied use's record needs the earlier one to have been applied first
+  return moved || (use.status === "applied" && !appliedBy(o, use.appliedAt)) ? null : "add";
 }
 
 const signed = (n: number) => (n < 0 ? String(n) : `+${n}`);

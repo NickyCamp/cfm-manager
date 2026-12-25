@@ -649,12 +649,17 @@ export async function postUse(leagueId: string, messageId: string, deps: PostDep
 
 /** After an admin marked a use applied: the queue post shows it, and #redemption-completed tags the member. */
 export async function postUseApplied(leagueId: string, messageId: string, deps: PostDeps = realPostDeps()): Promise<void> {
+  await refreshAppliedPosts(leagueId, messageId, deps);
+  await redrawOthersOf(leagueId, messageId, deps);
+}
+
+/** An applied use's own two posts, drawn again (also after its check against Madden). */
+export async function refreshAppliedPosts(leagueId: string, messageId: string, deps: PostDeps = realPostDeps()): Promise<void> {
   await posting(leagueId, deps, "posting an applied use", async (ctx) => {
     const q = queueDeps(deps, ctx);
     await refreshQueueMessage(leagueId, messageId, q);
     await refreshCompletedMessage(leagueId, messageId, q);
   });
-  await redrawOthersOf(leagueId, messageId, deps);
 }
 
 /** After an admin cancelled a use: the queue post shows it, a log line, and the tracker gives the item back. */
@@ -673,9 +678,9 @@ export async function postUseCancelled(leagueId: string, messageId: string, deps
   await redrawOthersOf(leagueId, messageId, deps);
 }
 
-/** After a redeemed use was applied or cancelled: the other waiting posts on its players, store and redeemed. Outside posting(), so the store's
+/** After a redeemed use was applied or cancelled, or its check moved: the other waiting posts on its players, store and redeemed. Outside posting(), so the store's
  *  are drawn where the redemption channels aren't there or can't be read too. Never throws. */
-async function redrawOthersOf(leagueId: string, messageId: string, deps: PostDeps): Promise<void> {
+export async function redrawOthersOf(leagueId: string, messageId: string, deps: PostDeps): Promise<void> {
   try {
     const db = deps.db(leagueId);
     const use = await db.use(messageId);
@@ -742,6 +747,7 @@ export async function redrawUsePosts(leagueId: string, o: { eventId?: string; de
     /** A call Discord refused. */
     const refused = (channel: string, r: Reply): Drawn => {
       if (r.status === 429 || r.data?.code === OLD_EDIT_LIMIT) { out.limited = true; stop(channel); return "left"; }
+      if (r.status === 403) { stop(channel, `The bot can't read <#${channel}> history (it needs Read Message History there), so its posts weren't redrawn.`); return "left"; }
       if (r.data?.code === UNKNOWN_CHANNEL) { stop(channel, `<#${channel}> is gone, so its posts weren't redrawn: run /redemptionchannels.`); return "left"; }
       return r.data?.code === UNKNOWN_MESSAGE ? "gone" : "failed";
     };
@@ -760,11 +766,7 @@ export async function redrawUsePosts(leagueId: string, o: { eventId?: string; de
           const path = `/channels/${channel}/messages/${post}`;
           await pause(200);
           const had = await deps.dc("GET", path);
-          if (!had.ok) {
-            if (had.status === 403) { stop(channel, `The bot can't read <#${channel}> history (it needs Read Message History there), so its posts weren't redrawn.`); did = "left"; }
-            else did = refused(channel, had);
-            return had;
-          }
+          if (!had.ok) { did = refused(channel, had); return had; }
           if (sameAsPosted(had.data, body)) { did = "same"; return had; }
           await pause(1000);
           const r = await deps.dc("PATCH", path, body);

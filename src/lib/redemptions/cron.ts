@@ -8,7 +8,7 @@
 // With nothing to do it costs one small read for each job. Each league has its own try/catch, so one can't stop the next.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { postDatePassed, postUseApplied, postVerifyFlag, realPostDeps, removeLeftoverPosts, type PostDeps } from "@/lib/discord/redemptionTracker";
+import { postDatePassed, postVerifyFlag, realPostDeps, redrawOthersOf, refreshAppliedPosts, removeLeftoverPosts, type PostDeps } from "@/lib/discord/redemptionTracker";
 import type { Player } from "@/lib/league/types";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { loadAppliedUses, saveVerify } from "@/lib/store/queueDb";
@@ -72,7 +72,8 @@ function verifyGrantUses(league: League, rows: QueueRow[], deadline: number | un
     starts: league.seasonStarts,
     catalog,
     save: (messageId, expect, patch) => saveVerify(league.id, messageId, expect, patch, deps.client, "redemption_uses"),
-    refresh: (messageId) => postUseApplied(league.id, messageId, deps.posts),
+    refresh: (messageId) => refreshAppliedPosts(league.id, messageId, deps.posts),
+    redrawOthers: (row) => redrawOthersOf(league.id, row.messageId, deps.posts),
     flag: (n) => postVerifyFlag(league.id, n, deps.posts),
     now: deps.now,
     log: deps.log,

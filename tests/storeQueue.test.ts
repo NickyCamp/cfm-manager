@@ -1084,6 +1084,16 @@ function verifyDeps(rows: QueueRow[], players: Player[] | null, over: Partial<Ve
 }
 const SYNC = "2026-12-11T06:00:00.000Z";
 
+test("the other posts are drawn again whenever the check moves, also when the use's own line stays as it was", async () => {
+  const redrawn: string[] = [];
+  const v = verifyDeps([waitingRow({ verifyChecks: 1, verifySyncAt: "2026-12-10T20:00:00.000Z" })], [pl(1, { AWR: 78, MCV: 60 })], { redrawOthers: async (r) => { redrawn.push(r.messageId); } });
+  await verifyApplied(SYNC, v.deps);
+  assert.deepEqual([v.saved[0].patch.checks, v.refreshed, redrawn], [2, [], [`site:${RID}`]]);
+  // nothing counted, nothing drawn
+  const lost = verifyDeps([waitingRow()], [pl(1, { AWR: 78, MCV: 60 })], { save: async () => false, redrawOthers: async () => assert.fail("not saved") });
+  await verifyApplied(SYNC, lost.deps);
+});
+
 test("after a sync that shows the ratings: confirmed, saved once, both posts edited, nothing flagged", async () => {
   const v = verifyDeps([waitingRow()], [pl(1, { AWR: 82, MCV: 63 })]);
   assert.equal(await verifyApplied(SYNC, v.deps), 1);

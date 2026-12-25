@@ -31,6 +31,8 @@ export type VerifyDeps = {
   save(messageId: string, expectChecks: number, patch: VerifyPatch): Promise<boolean>;
   /** Edits the use's posts (#store-completed and the admins' channel). Never throws. */
   refresh(messageId: string): Promise<void>;
+  /** Draws the other waiting posts on the use's players again: what they can say goes by its check. Never throws. */
+  redrawOthers?(row: QueueRow): Promise<void>;
   /** A short line in the admins' channel: the use never showed up. Never throws. */
   flag(n: { kind: "verify"; discordId: string; requestId: string; note: string }): Promise<void>;
   now(): Date;
@@ -91,6 +93,8 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
       // only talk to Discord when what the posts say has changed
       const was = verifyLine(infoOf(row), same), nowLine = verifyLine({ state: patch.state, checks: patch.checks, syncAt: patch.syncAt, note: patch.note }, same);
       if (was !== nowLine) await deps.refresh(row.messageId).catch(() => undefined);
+      // the other posts go by the check itself, which can move while the line stays as it was
+      if (patch.state !== row.verifyState || patch.checks !== row.verifyChecks) await deps.redrawOthers?.(row).catch(() => undefined);
       if (patch.state === "not_matched") await deps.flag({ kind: "verify", discordId: row.discordUserId, requestId: row.requestId, note: patch.note || "it wasn't seen in the synced ratings" }).catch(() => undefined);
     }
   } catch (e) {
@@ -146,10 +150,8 @@ export async function verifyLeague(league: { id: string; slug: string; lastSynce
       const q = await import("@/lib/discord/storeQueue");
       await q.refreshQueueMessage(league.id, messageId);
       await q.refreshCompletedMessage(league.id, messageId);
-      // what the check found changes what the other waiting posts on these players can say
-      const row = await db.loadUse(league.id, messageId);
-      if (row) await (await import("./queueSite")).redrawStoreOthers(league.id, row);
     },
+    redrawOthers: async (row) => (await import("./queueSite")).redrawStoreOthers(league.id, row),
     flag: async (n) => { const q = await import("@/lib/discord/storeQueue"); await q.postFlagNotice(league.id, n); },
     now: () => new Date(),
     log: (m) => console.error(m),
