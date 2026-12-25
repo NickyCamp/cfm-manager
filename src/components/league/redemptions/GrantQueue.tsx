@@ -3,6 +3,7 @@
 // buttons run in the browser.
 import { QueueButtons } from "@/components/league/store/QueueButtons";
 import { ResolveButton } from "@/components/league/store/ResolveButton";
+import { UsePlayers } from "@/components/league/store/UsePlayers";
 import type { AdminQueue } from "@/lib/redemptions/site";
 import type { QueueView } from "@/lib/store/queueText";
 import { verifyLine } from "@/lib/store/verify";
@@ -90,11 +91,7 @@ function Details({ u }: { u: QueueView }) {
   return (
     <>
       <strong>{u.item}</strong>
-      {u.players.length > 0 && (
-        <ul className="store-effect" style={{ margin: "4px 0 0" }}>
-          {u.players.map((p) => <li key={`${p.name}-${p.position}`}><strong>{p.name}</strong> ({p.position}){p.todo ? `: ${p.todo}` : ""}</li>)}
-        </ul>
-      )}
+      {u.players.length > 0 && <UsePlayers players={u.players} />}
       {u.note && <p className="small" style={{ margin: "4px 0 0" }}>Note: {u.note}</p>}
     </>
   );

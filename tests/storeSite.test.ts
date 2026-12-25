@@ -1304,7 +1304,7 @@ test("a refund that started less than two minutes ago is still in progress, what
 });
 
 test("the refund announcement says who got what back, and pings nobody", () => {
-  assert.equal(refundText({ leagueId: "l", discordId: ME, itemKey: "ota", price: 15000, at: NOW.toISOString() }), `↩️ <@${ME}> refunded **OTA** for 15,000 Tickets.`);
+  assert.equal(refundText({ leagueId: "l", discordId: ME, itemKey: "ota", price: 15000, at: NOW.toISOString() }), `↩️ <@${ME}> refunded **OTA** for 15,000 Tickets.\n-# 7 rating points, up to +4 each`);
 });
 
 // ---------- review fixes: stale confirm, flagged purchases, the lock, notes ----------

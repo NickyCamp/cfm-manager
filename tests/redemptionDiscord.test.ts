@@ -1090,3 +1090,29 @@ test("a redraw that couldn't look at everything says so, and the counts come bef
   assert.ok(answer.length <= 1990);
   assert.match(answer, /Use posts: redrew 0[^]*The redraw was incomplete: run \/redemptionupdate redraw:True again\.[^]*⚠️ problem 0/);
 });
+
+/** An OTA of Alex's awareness: saved with the rating it saw, which counts an earlier one still waiting. */
+const otaUse = (points: number, from: number, s: number): Row => boost({
+  used_at: at(s), option_item_id: ITEM_OTA, grant_key: "ota_xl", item_key: "ota_xl", raw_name: "OTA-XL",
+  details: { players: [{ id: "77", name: "Alex Example", position: "HB" }], add: { "77": { AWR: points } }, from: { "77": { AWR: from } }, effect: { kind: "points", points: 7, perAttribute: null, maxPlayers: 2, attributes: ["AWR"], positions: null, seasonCap: false } },
+  before_snapshot: { at: "use", players: { "77": { dev: 1, r: { AWR: 78 } } } },
+});
+
+test("/redemptionupdate redraw and a cancel draw OTA posts again with exact numbers", async () => {
+  const w = world();
+  await w.publish();
+  const pickId = await w.pick(ME, OPTION_B);
+  const first = await w.use(1, pickId, otaUse(4, 78, 1));
+  const second = await w.use(2, pickId, otaUse(3, 82, 2));
+  const post = (r: Row) => w.discord.messages.get(String(r.queue_message_id))!;
+  assert.ok(post(first).content.includes("AWR +4 (78 → 82)"));
+  assert.ok(post(second).content.includes("AWR +3 (82 → 85)"));
+  post(first).content = "old";
+  post(second).content = "old";
+  await redraw({ ...w.deps, pause: async () => {} });
+  assert.ok(post(first).content.includes("AWR +4 (78 → 82)"));
+  assert.ok(post(second).content.includes("AWR +3 (82 → 85)"));
+  cancelRow(first);
+  await afterGrantCancelled({ leagueId: LEAGUE, messageId: String(first.message_id) }, w.deps);
+  assert.ok(post(second).content.includes("AWR +3 (78 → 81)"));
+});

@@ -491,7 +491,7 @@ test("an OTA-XL used as an OL-OTA-XL: 12 points on linemen, split over two, off 
   assert.deepEqual((row.details as { add: unknown }).add, { "2": { PBK: 9 }, "5": { RBK: 3 } });
   const view = grantViewOf((await grantQueueDb(LEAGUE, w.client).get(r.messageId))!);
   assert.equal(view.item, "OL-OTA-XL (from OTA-XL)");
-  assert.deepEqual(view.players.map((p) => p.todo), ["PBK +9 (70 → 79)", "RBK +3 (70 → 73)"]);
+  assert.deepEqual(view.players.map((p) => p.todo), ["PBK +9", "RBK +3"]);
   bad(await w.use(OTA_XL, asOl(points(2, { PBK: 13 }))), /OL-OTA-XL gives 12 points; 13 were added/);
 });
 

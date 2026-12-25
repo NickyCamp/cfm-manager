@@ -11,12 +11,12 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { postDatePassed, postVerifyFlag, realPostDeps, redrawOthersOf, refreshAppliedPosts, removeLeftoverPosts, type PostDeps } from "@/lib/discord/redemptionTracker";
 import type { Player } from "@/lib/league/types";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
-import { loadAppliedUses, saveVerify } from "@/lib/store/queueDb";
+import { saveVerify } from "@/lib/store/queueDb";
 import { seasonOf } from "@/lib/store/report";
 import type { QueueRow } from "@/lib/store/queueText";
-import { freshLeagueData, verifyApplied, type VerifyDeps } from "@/lib/store/verifyRun";
+import { freshLeagueData, stackedUses, verifyApplied, type VerifyDeps } from "@/lib/store/verifyRun";
 import { inventoryOrDefault } from "./inventoryDb";
-import { loadPassedDates, loadStackableGrantUses, loadWaitingGrantVerify, redemptionPostDb } from "./db";
+import { loadPassedDates, loadWaitingGrantVerify, redemptionPostDb } from "./db";
 
 /** How long after a date passed a post that won't go up is still tried again. */
 const RETRY_MS = 86_400_000;
@@ -53,19 +53,14 @@ async function leaguesById(deps: CronDeps, ids: string[]): Promise<League[]> {
 function verifyGrantUses(league: League, rows: QueueRow[], deadline: number | undefined, deps: CronDeps, catalog: Catalog): Promise<number> {
   let data: ReturnType<CronDeps["data"]> | undefined;
   const fresh = () => (data ??= deps.data(league.slug));
-  // each member's other uses, read once and only when one of theirs is compared
-  const members = new Map<string, Promise<QueueRow[]>>();
+  // the league's uses, read once and only when one is compared
+  let uses: Promise<QueueRow[]> | undefined;
   // a use made with no season calendar had no season cap (grantCheck.ts)
   const capped = (list: QueueRow[]) => list.map((r) => ({ ...r, ratingCapped: seasonOf(r.usedAt, league.seasonStarts) >= 1 }));
   const verify: VerifyDeps = {
     what: `redemption verify ${league.slug}`,
     waiting: async () => capped(rows),
-    others: (discordId) => {
-      // the redeemed uses waiting or applied, and the store's applied ones
-      const held = members.get(discordId) ?? Promise.all([loadStackableGrantUses(league.id, discordId, deps.client).then(capped), loadAppliedUses(league.id, discordId, "store_uses", deps.client)]).then((l) => l.flat());
-      members.set(discordId, held);
-      return held;
-    },
+    others: () => (uses ??= stackedUses(league.id, league.seasonStarts, deps.client)),
     players: async () => (await fresh())?.players ?? null,
     pulledAt: async () => (await fresh())?.pulledAt ?? null,
     deadline,

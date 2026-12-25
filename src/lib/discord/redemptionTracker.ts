@@ -20,7 +20,7 @@ import { itemEffect, renderRedemptionInfo, type RedemptionPictureOptions } from 
 import type { FileUpload } from "./api";
 import { oneAtATime } from "@/lib/store/actions";
 import { noUnfurl } from "@/lib/store/announce";
-import { isBoost, othersFor } from "@/lib/store/boostText";
+import { isStacked, othersFor } from "@/lib/store/boostText";
 import type { QueueRow } from "@/lib/store/queueText";
 import { redemptionPostDb, type PostDb } from "@/lib/redemptions/db";
 import { eventPhase, holdings, isExpired, isPublished } from "@/lib/redemptions/holdings";
@@ -584,7 +584,7 @@ export async function postVerifyFlag(leagueId: string, n: { discordId: string; r
   });
 }
 
-/** A use as its posts show it, a fixed boost with the exact numbers (the plain effect when the earlier uses can't be read). */
+/** A use as its posts show it, an OTA or a fixed boost with the exact numbers (the plain effect when the earlier uses can't be read). */
 async function exactView(deps: PostDeps, ctx: Ctx, leagueId: string, row: QueueRow): Promise<ReturnType<typeof grantViewOf>> {
   const catalog = await deps.catalog?.(leagueId);
   return grantViewOf(row, { catalog, others: await othersFor([row], catalog ?? DEFAULT_REDEMPTION_CATALOG, () => ctx.db.others()) });
@@ -759,7 +759,7 @@ export async function redrawUsePosts(leagueId: string, o: { eventId?: string; de
         // strict: unreadable other uses leave the post as it is, never worded without them
         view: async (l, r) => {
           const catalog = (await deps.catalog?.(l)) ?? DEFAULT_REDEMPTION_CATALOG;
-          return grantViewOf(r, { catalog, others: isBoost(r, catalog) ? await ctx.db.others() : undefined });
+          return grantViewOf(r, { catalog, others: isStacked(r, catalog) ? await ctx.db.others() : undefined });
         },
         post: async () => ({ ok: false, status: 0 }),
         edit: async (channel, post, body) => {
