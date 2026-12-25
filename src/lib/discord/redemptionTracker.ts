@@ -207,7 +207,7 @@ export function trackerLines(event: RedemptionEvent, picks: readonly Redemption[
   });
   return [
     `📋 **${plain(event.title)}** · who has redeemed (${rows.length})`,
-    ...(isExpired(event.useBy, now) ? ["The use-by date has passed: what's left can't be used any more."] : []),
+    ...(isExpired(event.useBy, now) ? ["The use-by date has passed: what's left can't be used any more, except items an admin unlocked or a refund brought back."] : []),
     ...(rows.length ? rows : ["Nobody has picked yet."]),
   ];
 }

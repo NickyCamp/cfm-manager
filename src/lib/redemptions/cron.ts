@@ -103,12 +103,13 @@ async function superBowlDates(deadline: number | undefined, deps: CronDeps, out:
   for (const league of await leaguesById(deps, [...byLeague.keys()])) {
     if (deps.now().getTime() >= (deadline ?? Infinity)) { deps.log("redemption Super Bowl dates: out of time; the rest is done next run"); break; }
     try {
-      const season = (await deps.data(league.slug))?.season;
-      if (!season) continue;
+      const data = await deps.data(league.slug);
+      // logged every run: an event that is never stamped never expires
+      if (!data?.season) { deps.log(`redemption Super Bowl dates: ${league.slug}'s league data ${data ? "has no season" : "couldn't be read"}; its events are checked next run`); continue; }
       for (const e of byLeague.get(league.id)!) {
-        const step = superBowlStep(e, season, deps.now());
+        const step = superBowlStep(e, data.season, deps.now(), data.pulledAt ?? null);
         if (!step) continue;
-        await saveSuperBowlStep(e.leagueId, e.eventId, step, deps.now(), deps.client);
+        await saveSuperBowlStep(e.leagueId, e.eventId, step, deps.now(), deps.client, e.closesAt);
         if (step === "stamp") done++;
       }
     } catch (e) { deps.log(`redemption Super Bowl dates of ${league.slug} failed: ${(e as Error).message}`); }

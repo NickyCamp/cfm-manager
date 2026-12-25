@@ -238,15 +238,17 @@ export async function redrawOtherPosts(changed: QueueRow, o: { uses(): Promise<Q
   try {
     const players = new Set(changed.details.players.map((p) => p.id));
     if (!players.size) return;
-    if (o.refunds) await o.refunds([...players]).catch((e) => failed("couldn't redraw the refund posts", e));
-    const others = (await o.uses()).filter((r) => r.status === "pending" && r.queueMessageId && r.messageId !== changed.messageId && r.details.players.some((p) => players.has(p.id)));
-    if (!others.length) return;
     const { withMaxWait } = await import("./rest");
-    for (const r of others) {
-      // a long rate limit isn't waited out: these are extra edits, after the work that was asked for
-      try { await withMaxWait(10_000, () => (r.messageId.startsWith("grant:") ? o.grant : o.store)(r.messageId)); } catch (e) { failed(`couldn't redraw the post of use ${r.requestId}`, e); }
-    }
-  } catch (e) { failed("couldn't find the other posts to redraw", e); }
+    try {
+      const others = (await o.uses()).filter((r) => r.status === "pending" && r.queueMessageId && r.messageId !== changed.messageId && r.details.players.some((p) => players.has(p.id)));
+      for (const r of others) {
+        // a long rate limit isn't waited out: these are extra edits, after the work that was asked for
+        try { await withMaxWait(10_000, () => (r.messageId.startsWith("grant:") ? o.grant : o.store)(r.messageId)); } catch (e) { failed(`couldn't redraw the post of use ${r.requestId}`, e); }
+      }
+    } catch (e) { failed("couldn't find the other posts to redraw", e); }
+    // the refund posts last, and with the same cap: the posts admins type uses from come first
+    if (o.refunds) await withMaxWait(10_000, () => o.refunds!([...players])).catch((e) => failed("couldn't redraw the refund posts", e));
+  } catch (e) { failed("couldn't redraw the other posts", e); }
 }
 
 /** Posts the "needs an admin" line for a flagged request. Never throws; false when nothing was posted. */

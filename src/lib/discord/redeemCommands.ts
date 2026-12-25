@@ -24,7 +24,7 @@ import { formatRatings, parseRatings, RATINGS_EXAMPLE } from "@/lib/store/rating
 import { OTA_MAX_PLAYERS } from "@/lib/store/rules";
 import type { QueueRow } from "@/lib/store/queueText";
 import { checkGrantUse, grantKind, grantPlayers, grantUseKeys, type GrantCheck, type GrantKind } from "@/lib/redemptions/grantCheck";
-import { eventPhase, memberEvents, type HeldGrant } from "@/lib/redemptions/holdings";
+import { eventPhase, isExpired, memberEvents, type HeldGrant } from "@/lib/redemptions/holdings";
 import { grantViewOf } from "@/lib/redemptions/queue";
 import { DEFAULT_REDEMPTION_CATALOG, grantDescription } from "@/lib/redemptions/inventory";
 import { alternativesOf, DEV_STEP_KEY, MINI_OR_BULK_KEY, unitsText } from "@/lib/redemptions/specials";
@@ -400,7 +400,9 @@ async function mine(slug: string, who: RedeemMember, data: RedeemData, env: Rede
     }
     lines.push(`${title} · you picked **${plain(e.mine.option)}**`);
     for (const h of e.mine.held) lines.push(`• ${plain(h.label)}: ${h.used} used, ${h.left} ${h.expired && h.left ? "expired" : "left"}`);
-    lines.push(!e.event.useBy ? (e.event.useBySuperBowl ? "Use by the advance after the Super Bowl." : "No use-by date.") : e.mine.held.some((h) => h.expired) ? `Expired ${at(e.event.useBy)}: what's left can't be used.` : `Use by ${at(e.event.useBy)}.`);
+    // past the use-by with nothing expired: what's left was unlocked by an admin or came back with a refund, and has no date
+    lines.push(!e.event.useBy ? (e.event.useBySuperBowl ? "Use by the advance after the Super Bowl." : "No use-by date.") : e.mine.held.some((h) => h.expired) ? `Expired ${at(e.event.useBy)}: what's left can't be used.`
+      : isExpired(e.event.useBy, new Date()) ? `The use-by passed ${at(e.event.useBy)}; what's left can still be used (unlocked by an admin, or brought back by a refund).` : `Use by ${at(e.event.useBy)}.`);
     for (const u of waiting.filter((x) => x.eventId === e.event.id)) {
       const v = grantViewOf(u.row, { catalog });
       const on = v.players.map((p) => `${p.name} (${p.position})${p.todo ? `: ${p.todo}` : ""}`).join("; ");

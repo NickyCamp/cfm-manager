@@ -12,9 +12,10 @@ import { askProblem, purchaseForUse, refundWindow, type Asker } from "../src/lib
 import { siteRefunds, type RefundSiteDeps } from "../src/lib/refunds/site";
 import { refundAskedText, refundCancelledText, refundCompletedMessage, refundQueueMessage, refundViewOf } from "../src/lib/refunds/text";
 import { undoLines, type UndoData } from "../src/lib/refunds/undo";
-import { createEvent, updateEvent, type RedemptionDb } from "../src/lib/redemptions/actions";
+import { createEvent, redeem, updateEvent, type RedemptionDb } from "../src/lib/redemptions/actions";
+import { verifyApplied, type VerifyDeps } from "../src/lib/store/verifyRun";
 import { redemptionCron, type CronDeps } from "../src/lib/redemptions/cron";
-import { loadEvents, loadSuperBowlEvents, redemptionDb } from "../src/lib/redemptions/db";
+import { loadEvents, loadSuperBowlEvents, redemptionDb, saveSuperBowlStep } from "../src/lib/redemptions/db";
 import { countsAsGrantUse, holdings } from "../src/lib/redemptions/holdings";
 import { DEFAULT_REDEMPTION_CATALOG } from "../src/lib/redemptions/inventory";
 import { superBowlStep } from "../src/lib/redemptions/superBowl";
@@ -186,7 +187,19 @@ test("only the member who made the use, with the player still on their team; an 
   assert.match(ask({ discordId: ME, admin: true, team: null }, { ...row, status: "pending" }), /still waiting/);
   assert.match(ask({ discordId: ME, admin: true, team: null }, { ...row, status: "refunded" }), /already refunded/);
   assert.match(ask({ discordId: ME, admin: true, team: null }, { ...row, needsReview: true }), /flagged/);
-  assert.match(ask({ discordId: ME, admin: true, team: null }, row, at("2026-12-11T00:00:00.000Z")), /24 hours/);
+  // R2 (Nick, 2026-12-25): an admin can refund any applied use at any time, past the window and a "not refundable" item too
+  assert.equal(ask({ discordId: OTHER, admin: true, team: null }, row, at("2026-12-11T00:00:00.000Z")), "", "an admin, past the 24 hours");
+  assert.match(ask({ discordId: ME, admin: false, team: new Set(["1"]) }, row, at("2026-12-11T00:00:00.000Z")), /24 hours/, "a member keeps the window");
+  const locked = { ...DEFAULT_CATALOG, items: DEFAULT_CATALOG.items.map((i) => (i.key === "ota" ? { ...i, refundable: false } : i)) } as typeof DEFAULT_CATALOG;
+  assert.match(askProblem("store", row, { discordId: ME, admin: false, team: new Set(["1"]) }, null, NOW, locked), /can't be refunded here/);
+  assert.equal(askProblem("store", row, { discordId: OTHER, admin: true, team: null }, null, NOW, locked), "", "an admin, a not-refundable item");
+});
+
+test("a redeemed use made from an item unlocked after the use-by: only an admin can refund it (R4)", () => {
+  const useBy = "2026-12-01T00:00:00.000Z";
+  const row: QueueRow = { ...viewRow(), messageId: `grant:${USE}`, status: "applied", appliedAt: APPLIED };
+  assert.match(askProblem("grant", row, { discordId: ME, admin: false, team: new Set(["1"]) }, useBy, NOW, DEFAULT_CATALOG), /use-by date of that event has passed/);
+  assert.equal(askProblem("grant", row, { discordId: OTHER, admin: true, team: null }, useBy, NOW, DEFAULT_CATALOG), "");
 });
 
 function viewRow(): QueueRow {
@@ -464,11 +477,16 @@ test("the route: signed in only; only an admin applies, cancels, settles or unlo
 
 test("the first advance into the offseason after the event opens closes it", () => {
   const e = { opensAt: "2026-12-20T00:00:00.000Z", publishedAt: "2026-12-19T00:00:00.000Z", useBySeason: null as number | null };
-  assert.equal(superBowlStep({ ...e, publishedAt: null }, { year: 2027, stage: 1 }, NOW), null);
-  assert.equal(superBowlStep(e, { year: 2027, stage: 1 }, NOW), null, "not open yet");
+  const fresh = "2026-12-20T06:00:00.000Z"; // pulled from EA after the event opened
+  assert.equal(superBowlStep({ ...e, publishedAt: null }, { year: 2027, stage: 1 }, NOW, fresh), null);
+  assert.equal(superBowlStep(e, { year: 2027, stage: 1 }, NOW, fresh), null, "not open yet");
   const open = at("2026-12-21T00:00:00.000Z");
-  assert.deepEqual(superBowlStep(e, { year: 2027, stage: 1 }, open), { season: 2027 });
-  assert.deepEqual(superBowlStep(e, { year: 2027, stage: 2 }, open), { season: 2028 }, "opened in an offseason: the next one");
+  assert.deepEqual(superBowlStep(e, { year: 2027, stage: 1 }, open, fresh), { season: 2027 });
+  assert.deepEqual(superBowlStep(e, { year: 2027, stage: 2 }, open, fresh), { season: 2028 }, "opened in an offseason: the next one");
+  // a late sync: data pulled before the event opened can't say which season it opened in, so nothing is recorded yet
+  assert.equal(superBowlStep(e, { year: 2027, stage: 1 }, open, "2026-12-19T23:00:00.000Z"), null, "pulled before it opened");
+  assert.equal(superBowlStep({ ...e, publishedAt: "2026-12-20T12:00:00.000Z" }, { year: 2027, stage: 1 }, open, fresh), null, "pulled before it was published");
+  assert.equal(superBowlStep(e, { year: 2027, stage: 1 }, open, null), null, "no pull time");
   const set = { ...e, useBySeason: 2027 };
   assert.equal(superBowlStep(set, { year: 2027, stage: 1 }, open), null);
   assert.equal(superBowlStep(set, { year: 2027, stage: 2 }, open), "stamp");
@@ -484,7 +502,7 @@ test("the cron records the season, then stamps the use-by when that offseason co
   const tables: Record<string, Row[]> = { redemption_events: [eventRow()], leagues: [{ id: LEAGUE, slug: "test" }], redemption_uses: [] };
   const season = { year: 2027, stage: 1 };
   const deps: CronDeps = {
-    client: fakeClient(tables) as CronDeps["client"], data: async () => ({ players: [], season }), now: () => NOW, log: (m) => assert.fail(m),
+    client: fakeClient(tables) as CronDeps["client"], data: async () => ({ players: [], season, pulledAt: "2026-12-09T06:00:00.000Z" }), now: () => NOW, log: (m) => assert.fail(m),
     posts: {} as CronDeps["posts"],
   };
   await redemptionCron({}, deps);
@@ -591,4 +609,165 @@ test("without the migration: refunds say so, and the store and redemptions read 
   assert.ok((await updateEvent(db, EVENT, input, ADMIN, DEFAULT_REDEMPTION_CATALOG)).ok);
   const refused = await createEvent(db, { ...input, useBySuperBowl: true }, ADMIN, DEFAULT_REDEMPTION_CATALOG);
   assert.ok(!refused.ok && /isn't switched on yet/.test(refused.error));
+});
+
+// ---------- review round (2026-12-25) ----------
+
+
+test("an admin's own refund needs another admin to tap Applied (R5)", async () => {
+  const w = world({ purchases: [bought(1)] });
+  assert.ok((await w.ask()).ok);
+  const own = await w.apply(ME);
+  assert.ok(!own.ok && own.code === "forbidden" && /another admin/.test(own.error));
+  assert.deepEqual(w.ub.state.paid, [], "nothing paid to themselves");
+  assert.equal(w.refund().status, "pending", "left waiting");
+  assert.ok((await w.apply(ADMIN)).ok);
+  assert.deepEqual(w.ub.state.paid, [15000]);
+});
+
+test("the route: a Discord lookup that fails stops Applied and asking, never reads as not linked", async () => {
+  let ran = 0;
+  const deps: RefundSiteDeps = {
+    league: async () => ({ id: LEAGUE, slug: "test" }), userId: async () => "user-1", isAdmin: async () => true, isMember: async () => true,
+    discordId: async () => { throw new Error("auth is down"); },
+    run: async () => { ran++; return { status: 200, body: { ok: true } }; }, ask: async () => { ran++; return { status: 200, body: { ok: true } }; }, unlock: async () => ({ status: 200, body: { ok: true } }),
+  };
+  const apply = await siteRefunds("test", { action: "apply", requestId: REFUND }, deps);
+  const ask = await siteRefunds("test", { action: "request", kind: "store", useId: USE }, deps);
+  assert.deepEqual([apply.status, ask.status, ran], [503, 503, 0]);
+});
+
+test("an item seen back can't be marked not given back; the give claim is taken once", async () => {
+  const w = world();
+  assert.ok((await w.ask()).ok);
+  // the item went back, but the refund couldn't be finished: "given" stays
+  w.refund().status = "applying"; w.refund().pay = "item"; w.refund().give_state = "given"; w.refund().note = "couldn't be saved";
+  const no = await settleRefund(w.deps, { requestId: REFUND, by: ADMIN, outcome: "not_given" });
+  assert.ok(!no.ok && /can't be marked not given back/.test(no.error));
+  assert.equal(w.refund().give_state, "given");
+  assert.ok((await w.apply()).ok, "Applied finishes it");
+  assert.equal(w.ub.state.added, 0, "and adds nothing");
+  // two claims of the same return: only the first gets it
+  const v = world();
+  assert.ok((await v.ask()).ok);
+  v.refund().status = "applying";
+  assert.equal(await v.deps.db.claimGive(REFUND), true);
+  assert.equal(await v.deps.db.claimGive(REFUND), false);
+});
+
+test("a carried (UnbelievaBoat) use is never paid in Tickets: the item goes back", async () => {
+  assert.equal(purchaseForUse({ itemKey: "ota", usedAt: "2026-12-05T00:00:00.000Z", carried: true }, [], [{ messageId: "site:p", itemKey: "ota", qty: 1, amount: 15000, boughtAt: "2026-12-01T00:00:00.000Z", needsReview: false, reviewNote: null, refundState: null, refundRequestId: null } as never]), null);
+  const w = world({ use: { carried: true }, purchases: [bought(1)] });
+  assert.ok((await w.ask()).ok);
+  assert.ok((await w.apply()).ok);
+  assert.deepEqual([w.ub.state.paid, w.ub.state.added], [[], 1]);
+});
+
+test("after a payout that didn't go through, the post says it is already undone in Madden", () => {
+  const use = viewRow();
+  const refund = {
+    requestId: REFUND, kind: "store" as const, useMessageId: use.messageId, discordUserId: ME, requestedBy: ME, requestedAt: NOW.toISOString(), useAppliedAt: APPLIED, status: "pending" as const,
+    pay: "tickets" as const, giveState: null, amount: 15000, handledBy: ADMIN, handledAt: null, reason: null, needsReview: false, note: "Not given back yet: UnbelievaBoat refused. Tap Applied to try again.",
+    undo: [{ name: "Alex Example", position: "QB", todo: "AWR -4 (82 → 78)" }], queueMessageId: null, completedMessageId: null, logMessageId: null,
+  };
+  const post = refundQueueMessage(refundViewOf(refund, use, { catalog: DEFAULT_CATALOG }));
+  assert.match(post.content, /Already undone in Madden: don't remove it again\. Tap Applied to retry: they get 15,000 Tickets back\./);
+  assert.match(post.content, /Re-apply the boost in Madden first: the use stays applied/);
+  assert.doesNotMatch(post.content, /Take only that off/);
+});
+
+test("the undo's numbers: none once a sync may have moved the rating; a cap note; a warning when Madden never showed it", () => {
+  const use = viewRow();
+  // a later pull, and progression since the snapshot (78 then, 80 now): the snapshot's numbers would wipe it
+  assert.deepEqual(todo(use, data(player({ awr: 80 }), "2026-12-09T09:00:00.000Z")), ["AWR -4"]);
+  // a later pull that still reads what the snapshot did: still exact
+  assert.deepEqual(todo(use, data(player({ awr: 78 }), "2026-12-09T09:00:00.000Z")), ["AWR -4 (82 → 78)"]);
+  // stacked near the cap: AWR 93, an earlier +4 waiting, this +4: the plain -4 may be more than landed
+  const high: QueueRow = { ...use, verifyChecks: 2, before: { ...SNAP, players: { "1": { r: { AWR: 93 }, dev: 1, wt: 220 } } } as QueueRow["before"] };
+  const earlier: QueueRow = { ...high, messageId: "site:earlier", requestId: uuid(50), usedAt: "2026-12-09T10:00:00.000Z", status: "pending", verifyState: null };
+  const [line] = undoLines(high, [high, earlier], data(player({ awr: 99 }), "2026-12-10T06:00:00.000Z"), DEFAULT_CATALOG);
+  assert.equal(line.todo, "AWR -4");
+  assert.match(line.note ?? "", /AWR may have landed less than \+4 \(the 99 cap\): check the rating before removing it/);
+  assert.equal(undoLines(high, [high], data(player({ awr: 97 }), "2026-12-10T06:00:00.000Z"), DEFAULT_CATALOG)[0].note, undefined, "93 + 4 alone stays under the cap");
+  const unseen = undoLines({ ...use, verifyState: "not_matched", verifyChecks: 3 }, [use], data(player()), DEFAULT_CATALOG)[0];
+  assert.match(unseen.note ?? "", /Madden never showed this use: check it was added before removing anything/);
+});
+
+test("the check against Madden: a use refunded before a new one on the same rating doesn't flag the new one", async () => {
+  const snapAt = (awr: number, pulledAt: string) => ({ at: "use", takenAt: pulledAt, pulledAt, players: { "1": { r: { AWR: awr }, dev: 1, wt: 220 } } }) as QueueRow["before"];
+  // A: +4 (78 → 82), seen in Madden, then refunded (taken back off) after the data B's snapshot came from was pulled
+  const a: QueueRow = { ...viewRow(), messageId: "site:a", requestId: uuid(60), usedAt: "2026-12-01T00:00:00.000Z", before: snapAt(78, "2026-11-30T06:00:00.000Z"),
+    status: "refunded", appliedAt: "2026-12-05T00:00:00.000Z", verifyState: "confirmed", verifyChecks: 1, verifySyncAt: "2026-12-02T06:00:00.000Z", ratingCapped: false };
+  // B: +4 made after, its snapshot still holds A's rise (82)
+  const b: QueueRow = { ...viewRow(), messageId: "site:b", requestId: uuid(61), usedAt: "2026-12-06T00:00:00.000Z", before: snapAt(82, "2026-12-04T06:00:00.000Z"),
+    details: { ...OTA, from: { "1": { AWR: 82 } } }, status: "applied", appliedAt: "2026-12-07T00:00:00.000Z", verifyState: "waiting", verifyChecks: 0, verifySyncAt: null, ratingCapped: false };
+  const run = async (awr: number) => {
+    const saved: string[] = [];
+    const deps: VerifyDeps = {
+      waiting: async () => [b], players: async () => [player({ awr })], pulledAt: async () => "2026-12-08T06:00:00.000Z", starts: [], catalog: DEFAULT_CATALOG,
+      save: async (_m, _c, patch) => { saved.push(patch.state); return true; }, refresh: async () => undefined, flag: async () => undefined,
+      now: () => at("2026-12-08T07:00:00.000Z"), log: () => undefined, others: async () => [a, b],
+    };
+    await verifyApplied("2026-12-08T06:00:00.000Z", deps);
+    return saved[0];
+  };
+  assert.equal(await run(82), "confirmed", "A off, B on: 82");
+  assert.notEqual(await run(78), "confirmed", "B never entered: still 78");
+  // when it can't be told whether A was in B's snapshot, it never confirms on that alone
+  const unsure = { ...a, verifyState: "waiting" as const, verifySyncAt: null };
+  const deps = (awr: number): VerifyDeps => ({
+    waiting: async () => [b], players: async () => [player({ awr })], pulledAt: async () => "2026-12-08T06:00:00.000Z", starts: [], catalog: DEFAULT_CATALOG,
+    save: async (_m, _c, patch) => { seen.push(patch.state); return true; }, refresh: async () => undefined, flag: async () => undefined,
+    now: () => at("2026-12-08T07:00:00.000Z"), log: () => undefined, others: async () => [unsure, b],
+  });
+  const seen: string[] = [];
+  await verifyApplied("2026-12-08T06:00:00.000Z", deps(82));
+  assert.notEqual(seen[0], "confirmed", "82 may be B's snapshot without B");
+  await verifyApplied("2026-12-08T06:00:00.000Z", deps(78));
+  assert.notEqual(seen[1], "not_matched", "and 78 isn't flagged either: A may have been in it");
+});
+
+test("a redeemed use refunded after the use-by comes back usable, with no deadline (R1)", () => {
+  const useBy = "2026-12-01T00:00:00.000Z";
+  const pick = { id: PICK, status: "active" } as Redemption;
+  const items = [{ id: ITEM, grantKey: "ota", label: "OTA", qty: 3, special: null }] as never;
+  const use = (status: "applied" | "refunded" | "pending", usedAt: string, refundedAt?: string) => ({ redemptionId: PICK, optionItemId: ITEM, qty: 1, status, usedAt, ...(refundedAt ? { refundedAt } : {}) });
+  // 3 granted, 1 used before the use-by, 2 left expired
+  const before = [use("applied", "2026-11-20T00:00:00.000Z")];
+  assert.deepEqual(holdings(pick, items, before, useBy, NOW).map((h) => [h.left, h.expired]), [[2, true]]);
+  // that one refunded after the use-by: only it comes back, the 2 left stay expired
+  const late = [use("refunded", "2026-11-20T00:00:00.000Z", "2026-12-05T00:00:00.000Z")];
+  assert.deepEqual(holdings(pick, items, late, useBy, NOW).map((h) => [h.left, h.expired, h.returned]), [[1, false, true]]);
+  // used again: nothing is left that can be used
+  assert.deepEqual(holdings(pick, items, [...late, use("pending", "2026-12-06T00:00:00.000Z")], useBy, NOW).map((h) => [h.left, h.expired]), [[2, true]]);
+  // refunded before the use-by: it expired with the rest
+  assert.deepEqual(holdings(pick, items, [use("refunded", "2026-11-20T00:00:00.000Z", "2026-11-25T00:00:00.000Z")], useBy, NOW).map((h) => [h.left, h.expired]), [[3, true]]);
+});
+
+test("a stamp while picking is open closes picking; no pick once the use-by has passed", async () => {
+  const tables: Record<string, Row[]> = { redemption_events: [eventRow({ use_by_season: 2027 })], redemptions: [], redemption_uses: [] };
+  await saveSuperBowlStep(LEAGUE, EVENT, "stamp", NOW, fakeClient(tables) as never, "2027-06-01T00:00:00.000Z");
+  assert.deepEqual([tables.redemption_events[0].use_by, tables.redemption_events[0].closes_at], [NOW.toISOString(), NOW.toISOString()]);
+  const db = { event: async () => ({ id: EVENT, title: "Holiday", opensAt: "2026-11-20T00:00:00.000Z", closesAt: "2027-06-01T00:00:00.000Z", useBy: "2026-12-09T00:00:00.000Z", publishedAt: "2026-11-19T00:00:00.000Z", options: [{ id: OPTION, label: "Option A", items: [] }] }), activeRedemption: async () => null, addRedemption: async () => "ok" } as unknown as RedemptionDb;
+  const r = await redeem(db, NOW, { discordId: ME, eventId: EVENT, optionId: OPTION });
+  assert.ok(!r.ok && /use-by has passed/.test(r.error));
+});
+
+test("a failed read of the Super Bowl setting is never read as off", async () => {
+  const tables: Record<string, Row[]> = { redemption_events: [eventRow({ use_by: "2026-12-05T00:00:00.000Z" })], redemptions: [], redemption_uses: [] };
+  const base = fakeClient(tables);
+  // the setting's own read fails (not a missing column); the event's read works
+  const client = () => {
+    const c = base() as unknown as { from: (t: string) => Record<string, unknown> };
+    return { from: (t: string) => {
+      const q = c.from(t) as Record<string, (...a: unknown[]) => unknown>;
+      const eq = q.eq;
+      q.eq = (col: unknown, v: unknown) => (col === "use_by_super_bowl" ? { order: () => ({ range: async () => ({ data: null, error: { code: "57014", message: "timeout" } }) }) } : eq(col, v));
+      return q;
+    } } as never;
+  };
+  const db = redemptionDb(LEAGUE, client);
+  await assert.rejects(() => db.event(EVENT), /Couldn't read the database/);
+  await assert.rejects(() => updateEvent(db, EVENT, { title: "Holiday" }, ADMIN));
+  assert.equal(tables.redemption_events[0].use_by, "2026-12-05T00:00:00.000Z", "the stamped date stays");
 });

@@ -34,7 +34,10 @@ export type Redemption = {
 
 export type GrantUseStatus = "pending" | "applied" | "cancelling" | "cancelled" | "refunded";
 /** A granted item used on a player, as far as holdings need it. */
-export type GrantUse = { redemptionId: string; optionItemId: string; qty: number; status: GrantUseStatus };
+export type GrantUse = { redemptionId: string; optionItemId: string; qty: number; status: GrantUseStatus;
+  /** When it was made, and for a refunded one when the refund was applied (its applied_at): a unit refunded after the use-by comes back
+   *  usable (holdings.ts). Left out by older readers: then nothing comes back late. */
+  usedAt?: string; refundedAt?: string | null };
 
 // ---------- what the editor sends ----------
 

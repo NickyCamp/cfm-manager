@@ -323,6 +323,9 @@ function fakeClient(tables: Record<string, Record<string, unknown>[]>) {
       delete: () => { removing = true; return q; },
       eq: (col: string, value: unknown) => { tests.push((r) => r[col] === value); return q; },
       is: (col: string, value: unknown) => { tests.push((r) => (r[col] ?? null) === value); return q; },
+      // the Super Bowl setting's read (migration 0036) pages through the events
+      order: () => q,
+      range: () => q,
       maybeSingle: async () => ({ data: hits()[0] ?? null, error: null }),
       then: (done: (x: ReturnType<typeof run>) => unknown) => Promise.resolve(run()).then(done),
     };

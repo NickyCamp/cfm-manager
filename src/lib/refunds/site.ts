@@ -4,13 +4,15 @@
 import { currentUser, supabaseAdmin } from "@/lib/supabase/server";
 import { getLeagueData } from "@/lib/league/load";
 import { isCommissioner, isMember, teamsOfUser } from "@/lib/marketStore";
-import { discordOfUser } from "@/lib/tickets";
+import { discordLinkOf } from "@/lib/tickets";
 import { leagueForGuildStrict } from "@/lib/discord/links";
 import { postRefund, postRefundFlag } from "@/lib/discord/refundQueue";
 import { isRequestId } from "@/lib/store/actions";
 import { catalogOrDefault, loadCatalog } from "@/lib/store/catalogDoc/db";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
-import type { QueueRow } from "@/lib/store/queueText";
+import { viewOf, type QueueRow } from "@/lib/store/queueText";
+import { managersByTeam } from "@/lib/discord/gameChannels";
+import { grantViewOf } from "@/lib/redemptions/queue";
 import { afterResponse, storeSetupStrict, type ActionReply } from "@/lib/store/site";
 import { siteDb } from "@/lib/store/siteDb";
 import { makeUbPort } from "@/lib/store/ub";
@@ -18,13 +20,14 @@ import { loadStackableUses, redemptionDb, redemptionPostDb } from "@/lib/redempt
 import { inventoryOrDefault } from "@/lib/redemptions/inventoryDb";
 import { unlockItem } from "@/lib/redemptions/unlock";
 import { applyRefund, cancelRefund, refundStatusCode, requestRefund, settleRefund, type Applied, type RefundDeps, type RefundFail } from "./actions";
-import { loadRefunds, refundDb } from "./db";
+import { NOT_READY, loadAppliedUses, loadRefunds, loadUsesByIds, refundDb, tableOf } from "./db";
 import type { Refund, RefundKind } from "./rules";
 import { refundViewOf, type RefundView } from "./text";
 import { undoLines, type UndoData } from "./undo";
 
 type League = { id: string; slug: string };
 
+const LOOKUP_FAILED = "Couldn't check your Discord link just now. Try again in a minute.";
 const reply = (status: number, error: string): ActionReply => ({ status, body: { ok: false, error } });
 
 async function slugOf(leagueId: string): Promise<string> {
@@ -41,11 +44,24 @@ async function undoData(slug: string): Promise<UndoData> {
 }
 
 /** The refund's view, its undo worked out against the league as it stands. */
+async function usesOf(leagueId: string, refunds: readonly Refund[]): Promise<Map<string, QueueRow>> {
+  const out = new Map<string, QueueRow>();
+  for (const kind of ["store", "grant"] as const) {
+    const ids = refunds.filter((r) => r.kind === kind).map((r) => r.useMessageId);
+    if (ids.length) for (const [id, row] of await loadUsesByIds(leagueId, tableOf(kind), ids)) out.set(id, row);
+  }
+  return out;
+}
+
 async function viewsOf(league: League, refunds: Refund[]): Promise<RefundView[]> {
   if (!refunds.length) return [];
-  const db = refundDb(league.id);
-  const rows = await Promise.all(refunds.map(async (r) => ({ r, use: await db.use(r.kind, r.useMessageId).catch(() => null) })));
-  const found = rows.filter((x): x is { r: Refund; use: QueueRow } => Boolean(x.use));
+  // one read per table; a failed one throws, so a waiting refund never silently drops out of the list
+  const uses = await usesOf(league.id, refunds);
+  const found = refunds.flatMap((r) => {
+    const use = uses.get(r.useMessageId);
+    if (!use) console.error(`refunds: the use of ${r.requestId} (${r.useMessageId}) isn't there any more`);
+    return use ? [{ r, use }] : [];
+  });
   const catalogs = new Map<RefundKind, Catalog>();
   for (const kind of new Set(found.map((x) => x.r.kind))) catalogs.set(kind, await catalogFor(league.id, kind));
   const [data, others] = await Promise.all([
@@ -63,18 +79,43 @@ export async function loadRefundView(leagueId: string, requestId: string): Promi
 
 /** The waiting refunds and their players: which posts a change to a player's uses redraws. */
 export async function openRefundPlayers(leagueId: string): Promise<{ requestId: string; queueMessageId: string | null; players: string[] }[]> {
-  const db = refundDb(leagueId);
   const open = await loadRefunds(leagueId, { open: true });
-  return Promise.all(open.map(async (r) => ({ requestId: r.requestId, queueMessageId: r.queueMessageId, players: (await db.use(r.kind, r.useMessageId))?.details.players.map((p) => p.id) ?? [] })));
+  const uses = await usesOf(leagueId, open);
+  return open.map((r) => ({ requestId: r.requestId, queueMessageId: r.queueMessageId, players: uses.get(r.useMessageId)?.details.players.map((p) => p.id) ?? [] }));
 }
 
-/** The admin pages' list of refunds waiting. null: they can't be read (migration 0036 not run, say), and the page shows none. */
-export async function loadAdminRefunds(leagueId: string, slug: string, kind: RefundKind): Promise<RefundView[] | null> {
+/** The admin pages' list of refunds waiting. null: refunds aren't switched on (migration 0036 not run), and the page shows nothing of them.
+ *  "error": they couldn't be read just now, which the page says. */
+export async function loadAdminRefunds(leagueId: string, slug: string, kind: RefundKind): Promise<RefundView[] | null | "error"> {
   try {
     return await viewsOf({ id: leagueId, slug }, (await loadRefunds(leagueId, { open: true })).filter((r) => r.kind === kind));
   } catch (e) {
     console.error(`refunds: couldn't read the waiting refunds: ${(e as Error).message}`);
-    return null;
+    return (e as Error).message === NOT_READY ? null : "error";
+  }
+}
+
+/** One applied use of a member who manages no team now (Nick, 2026-12-25): no team's inventory tab lists it, so the admin pages do. */
+export type FormerUse = { useId: string; discordId: string; item: string; players: string[]; usedAt: string; appliedAt: string | null };
+
+/** The applied uses of members who no longer manage a team, with no refund going on. null: refunds aren't switched on. "error": couldn't
+ *  be read just now. */
+export async function loadFormerUses(leagueId: string, slug: string, kind: RefundKind): Promise<FormerUse[] | null | "error"> {
+  try {
+    const [refunds, d] = await Promise.all([loadRefunds(leagueId), getLeagueData(slug)]);
+    if (!d) throw new Error("the league data couldn't be read");
+    const managers = new Set((await managersByTeam(leagueId, d.teams, { strict: true })).values());
+    const live = new Set(refunds.filter((r) => r.status !== "cancelled").map((r) => r.useMessageId));
+    const rows = (await loadAppliedUses(leagueId, tableOf(kind))).filter((r) => !managers.has(r.discordUserId) && !live.has(r.messageId));
+    if (!rows.length) return [];
+    const catalog = await catalogFor(leagueId, kind);
+    return rows.map((r) => {
+      const v = kind === "store" ? viewOf(r, { catalog }) : grantViewOf(r, { catalog });
+      return { useId: v.requestId, discordId: r.discordUserId, item: v.item, players: v.players.map((p) => `${p.name} (${p.position})${p.todo ? `: ${p.todo}` : ""}`), usedAt: r.usedAt, appliedAt: r.appliedAt };
+    });
+  } catch (e) {
+    console.error(`refunds: couldn't read the former managers' uses: ${(e as Error).message}`);
+    return (e as Error).message === NOT_READY ? null : "error";
   }
 }
 
@@ -173,6 +214,7 @@ export type RefundSiteDeps = {
   userId(): Promise<string | null>;
   isAdmin(leagueId: string, userId: string): Promise<boolean>;
   isMember(leagueId: string, userId: string): Promise<boolean>;
+  /** The user's linked Discord id, null when they have none. Throws when it can't be looked up. */
   discordId(userId: string): Promise<string | null>;
   run: typeof runRefundAction;
   ask(league: League, who: Requester, input: { kind: RefundKind; useId: string }): Promise<ActionReply>;
@@ -244,7 +286,7 @@ const realSiteDeps: RefundSiteDeps = {
   userId: async () => (await currentUser().catch(() => null))?.id ?? null,
   isAdmin: isCommissioner,
   isMember,
-  discordId: async (userId) => (await discordOfUser(userId).catch(() => null))?.id ?? null,
+  discordId: async (userId) => (await discordLinkOf(userId))?.id ?? null,
   run: runRefundAction,
   ask: askForRefund,
   unlock: unlockFor,
@@ -258,18 +300,23 @@ export async function siteRefunds(slug: string, input: Record<string, unknown>, 
   const userId = await deps.userId();
   if (!userId) return reply(401, "Sign in first.");
   const admin = await deps.isAdmin(league.id, userId).catch(() => false);
+  const lookUp = () => deps.discordId(userId).catch((e) => { console.error(`refunds: couldn't look up ${userId}'s Discord: ${(e as Error).message}`); return undefined; });
   const action = input.action;
   if (action === "request") {
     const kind = input.kind, useId = input.useId;
     if ((kind !== "store" && kind !== "grant") || !isRequestId(useId)) return reply(400, "That request wasn't understood.");
     if (!admin && !(await deps.isMember(league.id, userId).catch(() => false))) return reply(403, "Only members of this league can ask for a refund.");
-    const discordId = await deps.discordId(userId);
+    const discordId = await lookUp();
+    if (discordId === undefined) return reply(503, LOOKUP_FAILED);
     if (!admin && !discordId) return reply(403, "Link your Discord account first (/connect in the league's server).");
     return deps.ask(league, { userId, discordId, admin }, { kind, useId });
   }
   if (action !== "apply" && action !== "cancel" && action !== "settle" && action !== "unlock") return reply(400, "That request wasn't understood.");
   if (!admin) return reply(403, "Only league admins can do that.");
-  const by = (await deps.discordId(userId)) ?? userId;
+  // a lookup that fails is never read as "not linked": the own-refund checks go by this id
+  const linked = await lookUp();
+  if (linked === undefined) return reply(503, LOOKUP_FAILED);
+  const by = linked ?? userId;
   if (action === "unlock") return deps.unlock(league, by, { redemptionId: input.redemptionId, optionItemId: input.optionItemId });
   if (!isRequestId(input.requestId)) return reply(400, "That request wasn't understood.");
   return deps.run(league, by, action, input.requestId, { reason: input.reason, outcome: input.outcome });

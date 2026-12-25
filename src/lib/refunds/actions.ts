@@ -27,7 +27,10 @@ export type RefundDb = {
   /** One conditional update, only while the refund's status is one of `from`. True when this call changed it. */
   update(requestId: string, from: readonly Refund["status"][], patch: Partial<Refund>): Promise<boolean>;
   use(kind: RefundKind, messageId: string): Promise<QueueRow | null>;
-  /** applied -> refunded, one conditional update, recording who and when. True when this call changed it. */
+  /** The item going back through UnbelievaBoat is claimed: applying with no give state -> "giving", one conditional update. True when this
+   *  call claimed it (false: another tap has, or it isn't applying). */
+  claimGive(requestId: string): Promise<boolean>;
+  /** applied -> refunded, one conditional update, recording who and when (a redeemed one's "needs review" is cleared). True when this call changed it. */
   markRefunded(kind: RefundKind, messageId: string, by: string, at: string): Promise<boolean>;
 };
 
@@ -59,6 +62,10 @@ export function refundStatusCode(code: RefundCode): number {
 
 const fail = (code: RefundCode, error: string, refund?: Refund): RefundFail => ({ ok: false, code, error, ...(refund ? { refund } : {}) });
 const unavailable = (e: unknown): RefundFail => fail("unavailable", e instanceof StoreUnavailable || (e as Error)?.name === "RefundsUnavailable" ? (e as Error).message : "Couldn't read or save the refund. Try again in a minute.");
+/** Every error that ends in "couldn't read or save" is logged with what it was. */
+function logError(deps: Pick<RefundDeps, "log">, what: string, e: unknown): void {
+  try { (deps.log ?? console.error)(`refunds: ${what} failed: ${(e as Error)?.message ?? String(e)}`); } catch { /* logging must not throw */ }
+}
 const unclear = (e: unknown): boolean => !(e instanceof UbError) || e.ambiguous;
 const qtyIn = (inv: { itemId: string; quantity: number }[], itemId: string) => inv.filter((i) => i.itemId === itemId).reduce((a, i) => a + i.quantity, 0);
 const tickets = (n: number) => n.toLocaleString("en-US");
@@ -97,6 +104,7 @@ export async function requestRefund(deps: Pick<RefundDeps, "db" | "store" | "cat
     deps.log?.(`refunds: ${input.by} asked for ${input.requestId} (use ${use.requestId})`);
     return { ok: true, refund, use };
   } catch (e) {
+    logError(deps, `asking for ${input.requestId}`, e);
     return unavailable(e);
   }
 }
@@ -123,6 +131,8 @@ type Paid = { ok: true; pay: RefundPay; amount: number | null; boughtAt?: string
 /** An admin has undone it in Madden. `undo`: what they were asked to take off, kept with the refund. */
 export async function applyRefund(deps: RefundDeps, req: { requestId: string; by: string; undo?: (use: QueueRow) => Promise<UndoLine[] | null> }): Promise<Applied | RefundFail> {
   return underLock(deps, req, async (row): Promise<Applied | RefundFail> => {
+    // no one gives themselves something back (Nick, 2026-12-25): an admin's own refund is applied by another admin
+    if (row.discordUserId === req.by) return fail("forbidden", "That's a refund of your own use, so another admin has to tap Applied.", row);
     const use = await deps.db.use(row.kind, row.useMessageId);
     if (!use) return fail("not_found", "The use this refund is of doesn't exist any more.", row);
     if (use.status !== "applied" && use.status !== "refunded") return fail("handled", "That use isn't applied any more, so there is nothing to refund. Cancel this request.", row);
@@ -168,6 +178,7 @@ async function underLock<T>(deps: Pick<RefundDeps, "db" | "store" | "log">, req:
       }
     });
   } catch (e) {
+    logError(deps, `handling ${req.requestId}`, e);
     return unavailable(e);
   }
 }
@@ -279,7 +290,12 @@ async function giveItem(deps: RefundDeps, row: Refund, use: QueueRow): Promise<P
     }
     itemId = item.id; name = item.name; had = qtyIn(inv, item.id);
   } catch (e) { return unpaid(deps, row, ubMessage(e), "ub"); }
-  if (!(await db.update(rid, ["applying"], { pay: "item", giveState: "giving" }).catch(() => false))) return unpaid(deps, row, "The refund couldn't be saved.", "unavailable");
+  // claimed on its own (no give state yet): two taps that both got here can't both add the item
+  if (!(await db.claimGive(rid).catch(() => false))) {
+    const now = await db.get(rid).catch(() => null);
+    if (now?.giveState) return stuck(deps, row, `Another tap is giving back ${name} (or it was). Check the inventory, then choose "Item was given back" or "Not given back" on the site's Store queue page.`);
+    return unpaid(deps, row, "The refund couldn't be saved.", "unavailable");
+  }
   const clear = () => db.update(rid, ["applying"], { giveState: null }).catch(() => false);
   let addErr: unknown = null;
   try {
@@ -328,6 +344,8 @@ export async function settleRefund(deps: Pick<RefundDeps, "db" | "store" | "log"
   return underLock(deps, req, async (row): Promise<Changed | RefundFail> => {
     if (row.pay !== "item") return fail("handled", "There is no item to settle on that refund.", row);
     if (row.discordUserId === req.by) return fail("forbidden", "That's your own request, so another admin has to settle it.", row);
+    // it was seen in the inventory: "not given back" would let Applied add it a second time
+    if (!given && row.giveState === "given") return fail("handled", "The item was seen back in the member's inventory, so it can't be marked not given back. Tap Applied to finish.", row);
     const patch: Partial<Refund> = { giveState: given ? "given" : null, needsReview: false, status: "pending", note: given ? "The item was given back. Tap Applied to finish." : "Not given back yet. Tap Applied to try again." };
     if (!(await deps.db.update(row.requestId, ["pending", "applying"], patch))) return fail("handled", "That refund was just handled. Reload the page.", row);
     deps.log?.(`refunds: ${row.requestId} settled by ${req.by}: ${req.outcome}`);

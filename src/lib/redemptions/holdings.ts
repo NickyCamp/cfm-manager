@@ -37,7 +37,20 @@ export type HeldGrant = {
   expired: boolean;
   /** Past the use-by, but an admin unlocked it. Only set then. */
   unlocked?: boolean;
+  /** Past the use-by, but a use refunded after it came back (Nick, 2026-12-25): `left` is then only those units. Only set then. */
+  returned?: boolean;
 };
+
+/** Units of one item refunded after the use-by (`at`), less the uses made after it (they could only have come from those). */
+function lateBack(redemptionId: string, optionItemId: string, uses: readonly GrantUse[], at: number): number {
+  let back = 0;
+  for (const u of uses) {
+    if (u.redemptionId !== redemptionId || u.optionItemId !== optionItemId) continue;
+    if (u.status === "refunded" && u.refundedAt && Date.parse(u.refundedAt) >= at) back += u.qty;
+    else if (countsAsGrantUse(u.status) && u.usedAt && Date.parse(u.usedAt) >= at) back -= u.qty;
+  }
+  return back;
+}
 
 /** One line per item of the picked option (`items`), used-up lines included (`left` 0). A cancelled pick holds nothing. */
 export function holdings(redemption: Pick<Redemption, "id" | "status" | "unlocked">, items: readonly OptionItem[], uses: readonly GrantUse[], useBy: string | null, now: Date): HeldGrant[] {
@@ -48,10 +61,15 @@ export function holdings(redemption: Pick<Redemption, "id" | "status" | "unlocke
   }
   const expired = isExpired(useBy, now);
   return items.map((i) => {
-    const n = used.get(i.id) ?? 0;
+    const n = used.get(i.id) ?? 0, left = Math.max(0, i.qty - n);
+    const line = { optionItemId: i.id, grantKey: i.grantKey, label: i.label, special: i.special, granted: i.qty, used: n, left, useBy };
     // an admin's unlock makes an expired item usable again, with no new date
     const lifted = expired && Boolean(redemption.unlocked?.includes(i.id));
-    return { optionItemId: i.id, grantKey: i.grantKey, label: i.label, special: i.special, granted: i.qty, used: n, left: Math.max(0, i.qty - n), useBy, expired: expired && !lifted, ...(lifted ? { unlocked: true } : {}) };
+    if (!expired || lifted) return { ...line, expired: false, ...(lifted ? { unlocked: true } : {}) };
+    // a use refunded after the use-by comes back usable, with no new date, unit by unit: those refunded late, less what was used since
+    const back = lateBack(redemption.id, i.id, uses, Date.parse(useBy!));
+    if (back > 0 && left > 0) return { ...line, left: Math.min(left, back), expired: false, returned: true };
+    return { ...line, expired: true };
   });
 }
 

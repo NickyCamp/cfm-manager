@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { AdminRefunds } from "@/components/league/refunds/AdminRefunds";
+import { FormerUses } from "@/components/league/refunds/FormerUses";
 import { AdminEvents } from "@/components/league/redemptions/AdminEvents";
 import { GrantQueue } from "@/components/league/redemptions/GrantQueue";
 import { loadAdminRedemptions } from "@/lib/redemptions/site";
@@ -35,6 +36,7 @@ export default async function AdminRedemptionsPage({ params }: Props) {
       </p>
       <GrantQueue slug={slug} queue={page.queue} />
       <AdminRefunds slug={slug} kind="grant" />
+      <FormerUses slug={slug} kind="grant" />
       <AdminEvents slug={slug} events={page.events} items={page.items} />
     </>,
   );

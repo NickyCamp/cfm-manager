@@ -1,7 +1,7 @@
 // Making, editing and publishing redemption events, picking an option, and cancelling a pick. Pure of I/O: the database (RedemptionDb) and
 // the clock are passed in, so the tests run it against a fake. The real ones are wired in site.ts and db.ts.
 import type { Catalog } from "@/lib/store/catalogDoc/types";
-import { countsAsGrantUse, eventPhase, isPublished } from "./holdings";
+import { countsAsGrantUse, eventPhase, isExpired, isPublished } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG, grantChoices, grantLabel } from "./inventory";
 import { CUSTOM_KEY, CUSTOM_TEXT_MAX, specialOf } from "./specials";
 import type { GrantUse, Redemption, RedemptionEvent, RedemptionOption, SpecialDef } from "./types";
@@ -171,7 +171,13 @@ export async function createEvent(db: RedemptionDb, raw: unknown, by: string, ca
   if (superBowl && !(await db.superBowlReady?.())) return superBowlOff();
   const saved = await db.saveEvent(null, head.value, options.value, by);
   if (saved.status !== "ok") return fail("bad", "The event couldn't be saved.");
-  if (superBowl) await db.setSuperBowl!(saved.id, true);
+  if (superBowl) {
+    // a new event is a draft, so one saved without the setting is seen by no one: the admin opens it and ticks the box again
+    try { await db.setSuperBowl!(saved.id, true); } catch (e) {
+      console.error(`redemptions: event ${saved.id} was saved, but its Super Bowl setting wasn't: ${(e as Error).message}`);
+      return fail("unavailable", "The event was saved as a draft, but the Super Bowl setting couldn't be. Open it, tick the box again and save.");
+    }
+  }
   return { ok: true, id: saved.id };
 }
 
@@ -187,7 +193,9 @@ export async function updateEvent(db: RedemptionDb, eventId: unknown, raw: unkno
   const was = Boolean(current.useBySuperBowl), superBowl = r.useBySuperBowl === undefined ? was : r.useBySuperBowl === true;
   // while it is on, the date is the cron's: kept once stamped, none until then
   const head = cleanHeader(superBowl ? { ...r, useBy: null } : r);
-  if (head.ok && superBowl && was) head.value.useBy = current.useBy;
+  // kept as it is until the setting is saved too: turning it on clears the date in the same write (setSuperBowl), so a failed second write
+  // never leaves the event with neither a date nor the setting
+  if (head.ok && superBowl) head.value.useBy = current.useBy;
   const options = r.options === undefined ? null : cleanOptions(r.options, catalog, current.options);
   if (!head.ok || (options && !options.ok)) return invalid([...(head.ok ? [] : head.errors), ...(options && !options.ok ? options.errors : [])]);
   // unchanged options aren't rewritten: their ids stay, so a member who is about to confirm isn't turned away
@@ -197,7 +205,12 @@ export async function updateEvent(db: RedemptionDb, eventId: unknown, raw: unkno
   const saved = await db.saveEvent(eventId, head.value, changed, by);
   if (saved.status === "locked") return fail("locked", LOCKED_TEXT);
   if (saved.status === "not_found") return noEvent();
-  if (superBowl !== was) await db.setSuperBowl!(saved.id, superBowl);
+  if (superBowl !== was) {
+    try { await db.setSuperBowl!(saved.id, superBowl); } catch (e) {
+      console.error(`redemptions: event ${saved.id} was saved, but its Super Bowl setting wasn't changed: ${(e as Error).message}`);
+      return fail("unavailable", `The event was saved, but the Super Bowl setting couldn't be ${superBowl ? "turned on" : "turned off"}. Save it again.`);
+    }
+  }
   return { ok: true, id: saved.id };
 }
 
@@ -262,6 +275,8 @@ export async function redeem(db: RedemptionDb, now: Date, input: { discordId: st
   if (mine) return already(event.options.find((o) => o.id === mine.optionId)?.label);
   const phase = eventPhase(event, now);
   if (phase !== "open") return fail("not_open", phase === "upcoming" ? "Picking hasn't opened yet." : "Picking has closed.");
+  // the use-by can be stamped while picking is still open (the advance after the Super Bowl): what is picked then could never be used
+  if (isExpired(event.useBy, now)) return fail("not_open", "This event's use-by has passed, so picking has closed.");
   const option = event.options.find((o) => o.id === optionId);
   const gone = () => fail("changed", "The options changed. Reload the page and pick again.");
   if (!option) return gone();

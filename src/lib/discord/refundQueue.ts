@@ -9,6 +9,7 @@ import { noUnfurl } from "@/lib/store/announce";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { REFUND_IDS, refundAskedText, refundCancelledText, refundCompletedMessage, refundQueueMessage, type RefundView } from "@/lib/refunds/text";
 import type { RefundKind } from "@/lib/refunds/rules";
+import { NOT_READY as REFUNDS_NOT_READY } from "@/lib/refunds/db";
 
 export type RefundChannels = { queue?: string | null; log?: string | null; completed?: string | null };
 type Reply = { ok: boolean; status: number; data?: unknown };
@@ -101,11 +102,16 @@ export async function redrawRefundPosts(leagueId: string, playerIds: string[], d
       post: (requestId: string) => postRefund(leagueId, requestId, "redraw"),
     };
     const changed = new Set(playerIds);
-    for (const r of await d.open()) if (r.queueMessageId && r.players.some((p) => changed.has(p))) await d.post(r.requestId);
+    // one whose queue post never went up (Discord failed when it was asked for) is posted now
+    for (const r of await d.open()) if (!r.queueMessageId || r.players.some((p) => changed.has(p))) await d.post(r.requestId);
   } catch (e) {
-    console.error(`refunds: couldn't redraw the waiting refunds' posts: ${(e as Error).message}`);
+    const message = (e as Error).message;
+    // before migration 0036 there are no refunds: said once, not after every use
+    if (message === REFUNDS_NOT_READY) { if (!toldNotReady) { toldNotReady = true; console.error(`refunds: no refund posts to redraw: ${message}`); } return; }
+    console.error(`refunds: couldn't redraw the waiting refunds' posts: ${message}`);
   }
 }
+let toldNotReady = false;
 
 /** A short line in the admins' channel: a refund couldn't be paid, or needs a look. Never throws. */
 export async function postRefundFlag(leagueId: string, kind: RefundKind, n: { discordId: string; requestId: string; note: string }, deps: RefundPostDeps = realRefundPostDeps()): Promise<void> {

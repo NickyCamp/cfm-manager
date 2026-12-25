@@ -190,7 +190,8 @@ export async function saveVerify(leagueId: string, messageId: string, expectChec
   const flag = table === "redemption_uses" && patch.state === "not_matched" ? { needs_review: true, review_note: note } : {};
   const { data, error } = await client().from(table)
     .update({ verify_state: patch.state, verify_checks: patch.checks, verify_sync_at: patch.syncAt, verified_at: patch.verifiedAt, verify_note: note, ...flag })
-    .eq("league_id", leagueId).eq("message_id", messageId).eq("verify_state", "waiting").eq("verify_checks", expectChecks).select("message_id");
+    // only while it is still applied: a use refunded (or cancelled) since the check read it keeps no outcome or flag
+    .eq("league_id", leagueId).eq("message_id", messageId).eq("status", "applied").eq("verify_state", "waiting").eq("verify_checks", expectChecks).select("message_id");
   if (error) { sayOnce(`${table === "store_uses" ? "store" : "redemption"} queue: couldn't save a check against Madden: ${error.message}`); return false; }
   return (data?.length ?? 0) === 1;
 }

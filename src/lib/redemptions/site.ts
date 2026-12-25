@@ -20,7 +20,7 @@ import { memberStatus, type QueueView, type UseStatus } from "@/lib/store/queueT
 import { afterResponse, ownRoster } from "@/lib/store/site";
 import { snapshotOf } from "@/lib/store/verify";
 import { cancelRedemption, createEvent, deleteEvent, httpStatus, isId, publishAndPost, redeem, RedemptionsUnavailable, unpublishEvent, updateEvent, type Fail, type RedemptionDb } from "./actions";
-import { grantQueueDb, grantUseDb, loadEvents, loadMemberGrantUses, loadRedemptions, loadStackableUses, redemptionDb, redemptionPostDb, type PostDb } from "./db";
+import { grantQueueDb, grantUseDb, loadEvents, loadMemberGrantUses, loadRedemptions, loadStackableUses, loadUnlocks, redemptionDb, redemptionPostDb, type PostDb } from "./db";
 import { eventPhase, isExpired, isLocked, isPublished, memberEvents, storeLink, type EventPhase, type MemberEvent } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG, grantChoices, grantDescription, type GrantChoice } from "./inventory";
 import { inventoryOrDefault, inventoryOrNull } from "./inventoryDb";
@@ -372,6 +372,14 @@ export async function loadRedeemPage(slug: string): Promise<RedeemPage> {
   }
 }
 
+/** Was anything of the league's reopened past a use-by: an admin's unlock, or a redeemed use refunded (which can come back after it)? A read
+ *  that fails says no (the nav link is only a pointer). */
+async function anyReopened(leagueId: string): Promise<boolean> {
+  if ((await loadUnlocks(leagueId).catch(() => new Map())).size) return true;
+  const { count, error } = await supabaseAdmin().from("redemption_uses").select("message_id", { head: true, count: "exact" }).eq("league_id", leagueId).eq("status", "refunded");
+  return !error && (count ?? 0) > 0;
+}
+
 /** For the league nav and the store page: should they point this member at /redeem (holdings.ts storeLink)? Drafts never count. null too
  *  when redemptions aren't switched on. Once per request. Never throws. */
 export const redeemLink = cache(async (slug: string): Promise<"open" | "held" | null> => {
@@ -379,9 +387,12 @@ export const redeemLink = cache(async (slug: string): Promise<"open" | "held" | 
     const lg = await leagueBySlug(slug);
     if (!lg) return null;
     const now = new Date();
-    // only events whose items haven't expired can matter (an upcoming one too: its window may have been moved after members picked);
-    // usually none, and then nothing is asked about the member
-    const events = (await loadEvents(lg.id, { publishedOnly: true })).filter((e) => !isExpired(e.useBy, now));
+    // only events whose items haven't expired can matter (an upcoming one too: its window may have been moved after members picked), and
+    // expired ones only when something was reopened in the league (an admin's unlock, a refund after the use-by); usually none, and then
+    // nothing is asked about the member
+    const published = await loadEvents(lg.id, { publishedOnly: true });
+    let events = published.filter((e) => !isExpired(e.useBy, now));
+    if (events.length < published.length && (await anyReopened(lg.id))) events = published;
     if (!events.length) return null;
     const who = await whoMayRedeem(slug);
     if (!who.ok) return null;

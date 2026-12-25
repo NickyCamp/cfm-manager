@@ -3,7 +3,7 @@
 //
 //  - A store use: for 24 hours from when it was marked Applied. A redeemed item's use: until its event's use-by (none yet: still open).
 //  - Only an applied use. A waiting one is cancelled as before.
-//  - The member who made it, while every player on it is still on their team; a league admin for any use.
+//  - The member who made it, while every player on it is still on their team; a league admin for any use, at any time.
 //  - The member gets something back only when an admin has undone it in Madden and tapped Applied (actions.ts).
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { byKey, itemLabel } from "@/lib/store/catalogDoc/lookup";
@@ -81,10 +81,12 @@ export function askProblem(kind: RefundKind, use: QueueRow, asker: Asker, useBy:
   if (use.status === "refunded") return "That use was already refunded.";
   if (use.status !== "applied") return "Only an applied use can be refunded.";
   if (use.needsReview) return "That use is flagged for an admin to check. It can be refunded once that is settled.";
-  const window = refundWindow(kind, use, useBy, now);
-  if (!window.open) return window.why;
-  if (kind === "store" && byKey(catalog, use.itemKey)?.refundable === false) return `${itemLabel(catalog, use.itemKey, use.rawName)} can't be refunded here. Ask an admin.`;
+  // admins can refund any applied use at any time (Nick, 2026-12-25): the windows and the catalog's "not refundable" are the members' rules.
+  // A use made from an item unlocked after the use-by is therefore an admin's to refund only: a member's window has closed by then.
   if (!asker.admin) {
+    const window = refundWindow(kind, use, useBy, now);
+    if (!window.open) return window.why;
+    if (kind === "store" && byKey(catalog, use.itemKey)?.refundable === false) return `${itemLabel(catalog, use.itemKey, use.rawName)} can't be refunded here. Ask an admin.`;
     if (!asker.team) return "Couldn't check your team just now. Try again in a minute.";
     const gone = use.details.players.find((p) => !asker.team!.has(String(p.id)));
     if (gone) return `${gone.name} isn't on your team any more, so you can't ask for this refund. Ask an admin.`;
@@ -92,7 +94,7 @@ export function askProblem(kind: RefundKind, use: QueueRow, asker: Asker, useBy:
   return "";
 }
 
-type Spent = { itemKey: string; usedAt: string; qty: number };
+type Spent = { itemKey: string; usedAt: string; qty: number; /** An old "Extra OTA" row of UnbelievaBoat's: never paid for by a site purchase. */ carried?: boolean };
 
 /**
  * The store purchase that paid for a use: what a refund of it gives back. null: none has a recorded price (bought in UnbelievaBoat's own
@@ -101,12 +103,14 @@ type Spent = { itemKey: string; usedAt: string; qty: number };
  * used up first, the oldest by the oldest use made after it (an unused refund takes the newest). `uses`: the member's uses that count,
  * this one included or not.
  */
-export function purchaseForUse(use: { itemKey: string; usedAt: string }, uses: readonly Spent[], purchases: readonly SitePurchase[]): SitePurchase | null {
+export function purchaseForUse(use: { itemKey: string; usedAt: string; carried?: boolean }, uses: readonly Spent[], purchases: readonly SitePurchase[]): SitePurchase | null {
+  // an old UnbelievaBoat item: the item itself goes back
+  if (use.carried) return null;
   const pool = purchases
     .filter((p) => p.itemKey === use.itemKey && p.refundState == null && !p.needsReview && !wasFlagged(p.reviewNote) && !p.reviewNote?.startsWith(PURCHASE_REMOVED) && p.qty === 1 && Number.isInteger(p.amount) && p.amount > 0)
     .sort((a, b) => Date.parse(a.boughtAt) - Date.parse(b.boughtAt) || a.messageId.localeCompare(b.messageId));
   const at = Date.parse(use.usedAt);
-  const earlier = uses.filter((u) => u.itemKey === use.itemKey && Date.parse(u.usedAt) < at).sort((a, b) => Date.parse(a.usedAt) - Date.parse(b.usedAt));
+  const earlier = uses.filter((u) => u.itemKey === use.itemKey && !u.carried && Date.parse(u.usedAt) < at).sort((a, b) => Date.parse(a.usedAt) - Date.parse(b.usedAt));
   const take = (when: number) => {
     const i = pool.findIndex((p) => Date.parse(p.boughtAt) <= when);
     return i < 0 ? null : pool.splice(i, 1)[0];

@@ -54,7 +54,10 @@ function Buttons({ slug, r }: { slug: string; r: RefundView }) {
     router.refresh();
   };
   // an item going back that nobody can be sure of, or one to give by hand
-  const settle = r.pay === "item" && (r.giveState === "giving" || r.note != null);
+  // once it was seen back in the inventory ("given") there is nothing to settle: "not given back" would let Applied add it again
+  const settle = r.pay === "item" && r.giveState !== "given" && (r.giveState === "giving" || r.note != null);
+  // an Applied that stopped before anything was given back: the boost is already off in Madden
+  const undone = r.undo != null;
   if (mode === "none") {
     return (
       <div className="store-resolve">
@@ -75,10 +78,10 @@ function Buttons({ slug, r }: { slug: string; r: RefundView }) {
   return (
     <div className="store-resolve">
       {mode === "apply"
-        ? <p className="small" style={{ margin: 0 }}>Is the {r.item} undone in Madden?</p>
+        ? <p className="small" style={{ margin: 0 }}>{undone ? `The ${r.item} was already undone in Madden (don't remove it again). Try giving it back now?` : `Is the ${r.item} undone in Madden?`}</p>
         : (
           <>
-            <label className="small" htmlFor={`rf-${r.requestId}`}>Cancel the refund: the use stays applied. Reason (optional):</label>
+            <label className="small" htmlFor={`rf-${r.requestId}`}>{undone ? "It was already undone in Madden: re-apply the boost there first. " : ""}Cancel the refund: the use stays applied. Reason (optional):</label>
             <input id={`rf-${r.requestId}`} type="text" maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. already played with it" />
           </>
         )}

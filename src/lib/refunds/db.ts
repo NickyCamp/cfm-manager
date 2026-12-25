@@ -79,9 +79,17 @@ export function refundDb(leagueId: string, client: Client = supabaseAdmin): Refu
       if (error) return unavailable("saving the refund", error);
       return (data?.length ?? 0) === 1;
     },
+    async claimGive(requestId) {
+      const { data, error } = await t().update({ pay: "item", give_state: "giving" }).eq("league_id", leagueId).eq("request_id", requestId)
+        .eq("status", "applying").is("give_state", null).select("request_id");
+      if (error) return unavailable("claiming the item's return", error);
+      return (data?.length ?? 0) === 1;
+    },
     use: (kind, messageId) => queueDb(leagueId, client, tableOf(kind)).get(messageId),
     async markRefunded(kind, messageId, by, at) {
-      const { data, error } = await client().from(tableOf(kind)).update({ status: "refunded", applied_by: by, applied_at: at })
+      // a redeemed use flagged by the check against Madden is settled by the refund: it is no longer in Madden by design
+      const patch: Row = { status: "refunded", applied_by: by, applied_at: at, ...(kind === "grant" ? { needs_review: false } : {}) };
+      const { data, error } = await client().from(tableOf(kind)).update(patch)
         .eq("league_id", leagueId).eq("message_id", messageId).eq("status", "applied").select("message_id");
       if (error) return unavailable("marking the use refunded", error);
       return (data?.length ?? 0) === 1;
@@ -118,4 +126,27 @@ export async function loadAllMemberUses(leagueId: string, discordId: string, tab
   return rows.map((r) => ({
     row: rowOf(r), site: r.source == null || r.source === "site", redemptionId: str(r.redemption_id), optionItemId: str(r.option_item_id), eventId: str(r.event_id), qty: Number(r.qty ?? 1) || 1,
   }));
+}
+
+/** Uses of one table by message id, a batch at a time (refunds' list reads). Throws when a batch can't be read: a missing use is never
+ *  mistaken for one that isn't there. */
+export async function loadUsesByIds(leagueId: string, table: UseTable, ids: readonly string[], client: Client = supabaseAdmin): Promise<Map<string, QueueRow>> {
+  const out = new Map<string, QueueRow>();
+  const unique = [...new Set(ids)];
+  for (let i = 0; i < unique.length; i += 200) {
+    const { data, error } = await client().from(table).select("*").eq("league_id", leagueId).in("message_id", unique.slice(i, i + 200));
+    if (error) return unavailable(`the refunds' uses (${table})`, error);
+    for (const r of (data || []) as Row[]) out.set(String(r.message_id), rowOf(r));
+  }
+  return out;
+}
+
+/** Every applied use of one table (the store's made on the site), newest applied first: the admin pages' list of former managers' uses. */
+export async function loadAppliedUses(leagueId: string, table: UseTable, client: Client = supabaseAdmin): Promise<QueueRow[]> {
+  const rows = await paged("the applied uses", (from, to) => {
+    let q = client().from(table).select("*").eq("league_id", leagueId).eq("status", "applied");
+    if (table === "store_uses") q = q.eq("source", "site");
+    return q.order("applied_at", { ascending: false }).order("message_id").range(from, to);
+  });
+  return rows.map(rowOf);
 }

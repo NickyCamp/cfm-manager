@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { AdminRefunds } from "@/components/league/refunds/AdminRefunds";
+import { FormerUses } from "@/components/league/refunds/FormerUses";
 import { QueueButtons } from "@/components/league/store/QueueButtons";
 import { ResolveButton } from "@/components/league/store/ResolveButton";
 import { UsePlayers } from "@/components/league/store/UsePlayers";
@@ -69,6 +70,7 @@ export default async function StoreQueuePage({ params }: Props) {
       </section>
 
       <AdminRefunds slug={slug} kind="store" />
+      <FormerUses slug={slug} kind="store" />
 
       <ReviewList slug={slug} rows={page.review} />
 

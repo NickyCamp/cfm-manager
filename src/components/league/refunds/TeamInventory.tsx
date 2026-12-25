@@ -59,7 +59,7 @@ function Event({ slug, event }: { slug: string; event: GrantEventLines }) {
               <td>{i.label}</td>
               <td className="num">{i.left}<span className="muted">/{i.granted}</span></td>
               <td className="num">{i.used}</td>
-              <td>{i.unlocked ? "Unlocked by an admin" : i.expired ? "Expired" : i.useBy ? day(i.useBy) : event.superBowl ? "Super Bowl advance" : "No date"}</td>
+              <td>{i.unlocked ? "Unlocked by an admin" : i.returned ? "Refunded after the use-by: still usable" : i.expired ? "Expired" : i.useBy ? day(i.useBy) : event.superBowl ? "Super Bowl advance" : "No date"}</td>
               <td>{i.canUnlock && <UnlockButton slug={slug} redemptionId={i.redemptionId} optionItemId={i.optionItemId} item={i.label} />}</td>
             </tr>
           ))}

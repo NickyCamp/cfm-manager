@@ -70,17 +70,22 @@ export function refundQueueMessage(v: RefundView): Body {
       : v.needsReview ? `⚠️ **Refund needs an admin**: ${noUnfurl(v.note || "check it")}`
         : `↩️ **Refund to undo in Madden**${v.note ? `\n⚠️ ${noUnfurl(v.note)}` : ""}`;
   const open = v.status === "pending" || v.status === "applying";
+  // an Applied that stopped before anything was given back: the boost is already off in Madden (its undo was saved with that tap)
+  const undone = open && v.undo != null;
+  const cancellable = v.status === "pending" && !v.giveState;
   const lines = [
     head,
     `<@${v.discordUserId}>${v.team ? ` · ${v.team}` : ""} · **${v.item}** · used <t:${secs(v.usedAt)}:R>`,
     ...v.players.flatMap((p) => [`• **${p.name}** (${p.position}): ${p.todo}`, ...(p.note ? [`-# ${p.note}`] : [])]),
     ...(v.requestedBy !== v.discordUserId ? [`-# Asked for by ${who(v.requestedBy)}`] : []),
-    ...(open ? [`-# Take only that off in Madden, then tap Applied: they get ${willGive(v)}.`] : []),
+    ...(open && !undone ? [`-# Take only that off in Madden, then tap Applied: they get ${willGive(v)}.`] : []),
+    ...(undone ? [`-# Already undone in Madden: don't remove it again. Tap Applied to retry: they get ${willGive(v)}.`] : []),
+    ...(undone && cancellable ? ["-# Cancelling instead? Re-apply the boost in Madden first: the use stays applied."] : []),
     `-# request id ${v.requestId}`,
   ];
   const components = open ? [{ type: 1, components: [
     { type: 2, style: 3, label: "Applied", custom_id: `${REFUND_IDS.apply}${v.requestId}` },
-    ...(v.status === "pending" && !v.giveState ? [{ type: 2, style: 4, label: "Cancel", custom_id: `${REFUND_IDS.cancel}${v.requestId}` }] : []),
+    ...(cancellable ? [{ type: 2, style: 4, label: "Cancel", custom_id: `${REFUND_IDS.cancel}${v.requestId}` }] : []),
   ] }] : [];
   return { content: clip(lines.join("\n")), components, allowed_mentions: { parse: [] } };
 }

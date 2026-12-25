@@ -11,8 +11,23 @@
 -- Until this has been run, the store, redemptions, Markets and the sync work as before: the inventory tab shows no refund or unlock, and
 -- asking for a refund says refunds aren't switched on (src/lib/refunds/db.ts).
 --
+-- What it adds, and who reads and writes it (all of it through the service role only: RLS on, no policies, nothing for anon or authenticated):
+--  - store_uses.status and redemption_uses.status: 'refunded' (written by src/lib/refunds/db.ts markRefunded; read by every count of uses,
+--    the queues, the check against Madden and the inventory tab). The *_uses_handled indexes are rebuilt to take refunded rows in.
+--  - use_refunds: one row per refund request (src/lib/refunds/db.ts writes and reads it; the admin pages, the inventory tab and the Discord
+--    refund posts read it). One live (not cancelled) refund per use (use_refunds_one_per_use). The Tickets claim itself is the store
+--    purchase's refund_request_id (0020), which already makes the payout exactly once.
+--  - redemption_unlocks: an admin's unlock of an expired redeemed item, who and when (src/lib/redemptions/db.ts addUnlock writes it; the
+--    holdings, the inventory tab and /redeem read it).
+--  - redemption_events.use_by_super_bowl and use_by_season: the "use by the advance after the Super Bowl" setting and the season whose
+--    offseason closes it (the event editor writes the setting; the 15-minute cron, src/lib/redemptions/cron.ts, writes the season and stamps
+--    use_by).
+--
 -- Needs migrations 0019, 0020, 0021 and 0024 to have been run first.
--- Run once in the Supabase SQL editor. Safe to re-run.
+-- Run once in the Supabase SQL editor (one script, one transaction). Safe to re-run. It briefly locks store_uses, redemption_uses and
+-- redemption_events: if it waits more than 5 seconds behind a long query it stops (nothing is changed) and can simply be run again.
+
+set lock_timeout = '5s';
 
 alter table public.store_uses drop constraint if exists store_uses_status_check;
 alter table public.store_uses add constraint store_uses_status_check check (status in ('pending', 'applied', 'cancelling', 'cancelled', 'refunded'));
@@ -67,6 +82,7 @@ create table if not exists public.redemption_unlocks (
   primary key (redemption_id, option_item_id)
 );
 create index if not exists redemption_unlocks_league on public.redemption_unlocks (league_id);
+create index if not exists redemption_unlocks_item on public.redemption_unlocks (option_item_id); -- the cascading foreign key
 alter table public.redemption_unlocks enable row level security; -- no policies: only the service role reads/writes it
 revoke all on public.redemption_unlocks from anon, authenticated;
 grant select, insert, update, delete on public.redemption_unlocks to service_role;

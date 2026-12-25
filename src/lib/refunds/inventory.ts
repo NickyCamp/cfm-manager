@@ -39,6 +39,8 @@ export type UseLine = {
 export type GrantItemLine = {
   redemptionId: string; optionItemId: string; label: string; granted: number; used: number; left: number;
   useBy: string | null; expired: boolean; unlocked: boolean;
+  /** Refunded after the use-by, so usable again (`left` is those units). */
+  returned: boolean;
   /** The viewer is an admin and this is expired with some left. */
   canUnlock: boolean;
 };
@@ -87,18 +89,23 @@ export function inventoryLine(o: LineInput): UseLine {
     useId: view.requestId, item: view.item,
     players: view.players.map((p) => `${p.name} (${p.position})${p.todo ? `: ${p.todo}` : ""}`),
     usedAt: view.usedAt, state,
-    refund: window?.open ? { until: window.until } : null,
+    // an admin can refund past the windows: then there is no end to show
+    refund: can ? { until: window?.open ? window.until : null } : null,
   };
 }
 
 /** The items of one member's picks, with whether each can be unlocked (pure). */
-export function grantLines(event: RedemptionEvent, pick: Redemption, uses: readonly MemberUse[], admin: boolean, now: Date): { option: string; items: GrantItemLine[] } | null {
+export function grantLines(event: RedemptionEvent, pick: Redemption, uses: readonly MemberUse[], admin: boolean, now: Date, unlockOn = true): { option: string; items: GrantItemLine[] } | null {
   const option = event.options.find((o) => o.id === pick.optionId);
   if (!option || pick.status !== "active") return null;
-  const spent = uses.map((u) => ({ redemptionId: u.redemptionId ?? "", optionItemId: u.optionItemId ?? "", qty: u.qty, status: u.row.status }));
+  const spent = uses.map((u) => ({
+    redemptionId: u.redemptionId ?? "", optionItemId: u.optionItemId ?? "", qty: u.qty, status: u.row.status, usedAt: u.row.usedAt,
+    // a refunded use's appliedAt is when the refund was applied
+    ...(u.row.status === "refunded" ? { refundedAt: u.row.appliedAt } : {}),
+  }));
   const items = holdings(pick, option.items, spent, event.useBy, now).map((h: HeldGrant): GrantItemLine => ({
     redemptionId: pick.id, optionItemId: h.optionItemId, label: h.label, granted: h.granted, used: h.used, left: h.left, useBy: h.useBy,
-    expired: h.expired, unlocked: Boolean(h.unlocked), canUnlock: admin && h.expired && h.left > 0,
+    expired: h.expired, unlocked: Boolean(h.unlocked), returned: Boolean(h.returned), canUnlock: unlockOn && admin && h.expired && h.left > 0,
   }));
   return { option: option.label, items };
 }
@@ -118,7 +125,7 @@ const message = (e: unknown) => (e as Error).message || "no answer";
 
 export async function loadInventory(slug: string, leagueId: string, d: LeagueData, team: Team, now = new Date()): Promise<Inventory> {
   let discordId: string | undefined;
-  try { discordId = (await managersByTeam(leagueId, [team])).get(team.abbr.toLowerCase()); } catch (e) {
+  try { discordId = (await managersByTeam(leagueId, [team], { strict: true })).get(team.abbr.toLowerCase()); } catch (e) {
     console.error(`inventory: couldn't find the team's member: ${message(e)}`);
     return { state: "unread" };
   }
@@ -144,7 +151,8 @@ export async function loadInventory(slug: string, leagueId: string, d: LeagueDat
     const catalog = picks.length ? await inventoryOrDefault(leagueId) : null;
     events = all.flatMap((event) => {
       const pick = picks.find((p) => p.eventId === event.id && p.status === "active");
-      const held = pick && grantLines(event, pick, uses, asker.admin, now);
+      // the unlock is migration 0036's, as refunds are: no Unlock button while they can't be read
+      const held = pick && grantLines(event, pick, uses, asker.admin, now, refundsOn);
       if (!pick || !held) return [];
       return [{
         id: event.id, title: event.title, useBy: event.useBy, superBowl: Boolean(event.useBySuperBowl), ...held,
