@@ -1,5 +1,5 @@
 // GET /api/leagues/<slug>/store/calc?player=<id>
-// The signed-in member's own store data for the archetype calculator: items they hold, Tickets, limits and the player's ratings, for a
+// The signed-in member's own store data for the archetype calculator: items they hold (redeemed ones too), Tickets, limits and the player's ratings, for a
 // player on their own team (src/lib/store/site.ts loadCalcMine). Read-only; nothing moves. The member comes from the session.
 import { NextResponse } from "next/server";
 import { loadCalcMine } from "@/lib/store/site";

@@ -15,6 +15,8 @@ import { announcePurchase, announceRefund, announceUse } from "./announce";
 import { buyItem, checkUseRequest, httpStatus, isRequestId, consumeItem, refundItem, NEEDS_ADMIN_TEXT, StoreUnavailable, type BuyDone, type Deps, type Fail, type RefundDone, type UseDone } from "./actions";
 import { refundViews, type RefundView } from "./refund";
 import { buyBlock, limitRows, type LimitRow } from "./limits";
+import { loadCalcRedeemed } from "@/lib/redemptions/calcLoad";
+import type { CalcRedeemed } from "@/lib/redemptions/calcPlan";
 import { heldRows, storeItemFor, type HeldRow, type UbItem } from "./catalog";
 import { applyPending, cleanAdd, RATING_KEY, kindOfUse, type PendingUse, type PlayerInfo, type UseKind, type UseRequest } from "./eligibility";
 import { heldCounts } from "./plan";
@@ -369,6 +371,8 @@ export type CalcMine = {
   blocked: boolean;
   needsAccess: boolean;
   problems: string[];
+  /** The member's redeemed items that a plan can use (redemptions/calcPlan.ts); `ok: false`: they couldn't be read, and only that. */
+  redeemed?: CalcRedeemed;
 };
 /**
  * null: this league has no store. Otherwise the season's OTA cap (no UnbelievaBoat call: it comes from the store tracker's season
@@ -430,7 +434,8 @@ export async function loadCalcMine(slug: string, playerId: number): Promise<Calc
     if (!p) return fail(404, "That player isn't in the league data.");
     const g = await calcGate(slug, setup, p, await catalogOrDefault(setup.lg.id));
     if (!g.ok) return fail(403, g.note);
-    const [m, roster] = await Promise.all([readMember(setup, g.who.discordId), ownRoster(slug, true)]);
+    // loadCalcRedeemed never throws: a failure there is only said
+    const [m, roster, redeemed] = await Promise.all([readMember(setup, g.who.discordId), ownRoster(slug, true), loadCalcRedeemed(setup.lg.id, g.who.discordId, { playerId: p.id, starts: setup.starts })]);
     const relevant = (k: string) => kindOfUse(k, m.catalog) === "ota" || kindOfUse(k, m.catalog) === "dev";
     const ubIds: Record<string, string> = {};
     // only what is on sale has a store id: the planner can't buy a hidden or deleted item
@@ -451,7 +456,7 @@ export async function loadCalcMine(slug: string, playerId: number): Promise<Calc
         teammates: roster.players.filter((x) => x.id !== p.id && Object.keys(x.ratings).length > 0).map((x) => applyPending(x, m.pending, m.catalog)),
         limits: limitRows(setup.starts, m.now, m.usesList, m.catalog, m.purchases).rows,
         startDay: m.season >= 2 && m.now.getTime() < startDayEnd(setup.starts[m.season - 1]),
-        buyReady: m.buyReady && !m.blocked, siteBuyReady: m.siteReady && !m.blocked, useReady: m.useReady && !m.blocked, blocked: m.blocked, needsAccess: m.needsAccess, problems: m.problems,
+        buyReady: m.buyReady && !m.blocked, siteBuyReady: m.siteReady && !m.blocked, useReady: m.useReady && !m.blocked, blocked: m.blocked, needsAccess: m.needsAccess, problems: m.problems, redeemed,
       },
     };
   } catch (e) {

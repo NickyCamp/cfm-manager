@@ -301,7 +301,7 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
  * by key; `bought`: those of them that have to be bought (all a purchases-only limit counts). A limit counting both also refuses a
  * purchase while what was used and is held already fills it, as buyBlock does.
  */
-function shortOf(row: LimitRow, used: Record<string, number>, bought: Record<string, number>, held: Partial<Record<string, number>> | undefined, catalog: Catalog): { left: number; needed: number } | null {
+export function shortOf(row: LimitRow, used: Record<string, number>, bought: Record<string, number>, held: Partial<Record<string, number>> | undefined, catalog: Catalog): { left: number; needed: number } | null {
   const sum = (by: Partial<Record<string, number>>) => row.keys.reduce((a, k) => a + Math.max(0, Math.floor(by[k] ?? 0)), 0);
   const needed = sum(row.counts === "purchases" ? bought : used), left = Math.max(0, row.limit - row.used);
   if (needed > left) return { left, needed };
@@ -473,7 +473,7 @@ export function planDev(input: { player: PlayerInfo; to: number; held?: Record<s
 }
 
 /** "Only 1 SS/XF dev upgrade is left this season, and this needs 2." `of`: a limit or its row (whose name says the period too). */
-function noRoom(of: { label: string; scope: LimitRow["scope"] }, left: number, needed: number): string {
+export function noRoom(of: { label: string; scope: LimitRow["scope"] }, left: number, needed: number): string {
   const scope = of.scope, label = of.label.replace(/ \((per Madden cycle|ever)\)$/, "");
   const when = scope === "season" ? "this season" : scope === "cycle" ? "this Madden cycle" : "ever";
   const plural = label.endsWith("s");
@@ -500,6 +500,8 @@ export type RunStep = {
   second?: { id: number; name: string; add: Record<string, number> };
   /** OTA: the third player on, for one more than two can share. */
   more?: { id: number; name: string; add: Record<string, number> }[];
+  /** A redeemed item (redemptions/calcPlan.ts): used through the redemption route, not bought and not the store's. */
+  grant?: { eventId: string; optionItemId: string; /** What it is used as, when not as itself. */ as?: string };
 };
 
 /** What the leftover points line says about the limit per rating, for the OTAs with points left. "XL" at the end of a name is how the
@@ -553,7 +555,7 @@ export function heldCounts(held: HeldRow[]): Record<string, number> {
 export type Run = { sig: string; /** Which run this is: the dialog remounts for each new one. */ n: number; ids: { buy: string; use: string }[]; bought: Set<number>; done: Set<number>; /** A tap is working through the steps. */ busy: boolean };
 
 /** Same plan for the same player: the same run. */
-export const runSignature = (playerId: number, steps: RunStep[]): string => JSON.stringify([playerId, steps.map((s) => [s.kind, s.key, s.buy, s.ubItemId, s.add, s.second ? [s.second.id, s.second.add] : null, ...(s.more ? [s.more.map((m) => [m.id, m.add])] : [])])]);
+export const runSignature = (playerId: number, steps: RunStep[]): string => JSON.stringify([playerId, steps.map((s) => [s.kind, s.key, s.buy, s.ubItemId, s.add, s.second ? [s.second.id, s.second.add] : null, ...(s.more ? [s.more.map((m) => [m.id, m.add])] : []), ...(s.grant ? [[s.grant.eventId, s.grant.optionItemId, s.grant.as ?? null]] : [])])]);
 
 /** Every step is done: the run is over and can't be reused. */
 export const runFinished = (run: Run, stepCount: number): boolean => stepCount > 0 && run.done.size >= stepCount;
