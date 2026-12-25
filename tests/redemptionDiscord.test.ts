@@ -7,8 +7,11 @@ import { isDeepStrictEqual } from "node:util";
 import { NOT_ADMIN } from "../src/lib/discord/admin";
 import { redemptionChannelsCmd, type SetupDeps } from "../src/lib/discord/redemptionChannels";
 import { grantQueueEnv, redemptionEventChoices, redemptionUpdateCmd, type TapDeps, type UpdateDeps } from "../src/lib/discord/redemptionCommands";
-import { channelsOf, GRANT_QUEUE_IDS, leftoverPosts, removeLeftoverPosts, postEvent, realPostDeps, redrawUsePosts, refreshLiveEvents, splitMessages, type PostDeps } from "../src/lib/discord/redemptionTracker";
-import { queueCancelGate, queueTap } from "../src/lib/discord/storeQueue";
+import { channelsOf, GRANT_QUEUE_IDS, leftoverPosts, removeLeftoverPosts, postEvent, realPostDeps, redrawUsePosts, refreshGrantPost, refreshLiveEvents, splitMessages, type PostDeps } from "../src/lib/discord/redemptionTracker";
+import { queueCancelGate, queueTap, refreshQueueMessage, type QueueMsgDeps } from "../src/lib/discord/storeQueue";
+import { rowOf } from "../src/lib/store/queueDb";
+import { afterStoreCancel } from "../src/lib/store/queueSite";
+import { viewOf } from "../src/lib/store/queueText";
 import { COMMANDS } from "../src/lib/discord/commands";
 import type { LinkedLeague } from "../src/lib/discord/links";
 import type { ComponentInteraction } from "../src/lib/discord/marketButtons";
@@ -825,44 +828,111 @@ async function twoSteroids() {
   const post = (id: unknown) => w.discord.messages.get(String(id))!;
   return { w, pickId, first, second, post, deps: { ...w.deps, pause: async () => {} } };
 }
+const applyRow = (r: Row, s = 10) => Object.assign(r, { status: "applied", applied_by: ADMIN, applied_at: at(s), verify_state: "waiting" });
+const cancelRow = (r: Row, s = 10) => Object.assign(r, { status: "cancelled", applied_by: ADMIN, applied_at: at(s), review_note: "cancelled" });
 
 test("the queue, log and completed posts give the exact edits, the second Steroid on top of the first", async () => {
   const { w, first, second, post } = await twoSteroids();
   assert.ok(post(first.queue_message_id).content.includes(FIRST));
   assert.ok(post(second.queue_message_id).content.includes(SECOND));
-  const log = w.discord.inChannel("C-log");
-  assert.ok(log.at(-1)!.content.includes(SECOND));
-  Object.assign(second, { status: "applied", applied_by: ADMIN, applied_at: at(10), verify_state: "waiting" });
-  await afterGrantApplied({ leagueId: LEAGUE, messageId: String(second.message_id) }, w.deps);
-  assert.ok(w.only("C-done").content.includes(SECOND));
+  assert.ok(w.discord.inChannel("C-log").at(-1)!.content.includes(SECOND));
   // the Applied button's redraw of the tapped post keeps the numbers too
-  const tapDeps: TapDeps = { ...w.tapDeps, done: () => {}, others: (_l, ids) => redemptionPostDb(LEAGUE, w.client).others(ids) };
+  const tapDeps: TapDeps = { ...w.tapDeps, done: () => {}, others: () => redemptionPostDb(LEAGUE, w.client).others() };
   const tapped = await queueTap(tap(`rqa|${rid(1)}`), grantQueueEnv(tapDeps, async () => true));
   assert.ok(String(tapped.message?.content).includes(FIRST));
+  Object.assign(first, { verify_state: "waiting" });
+  applyRow(second);
+  await afterGrantApplied({ leagueId: LEAGUE, messageId: String(second.message_id) }, w.deps);
+  assert.ok(w.only("C-done").content.includes(SECOND));
 });
 
-test("cancelling an earlier use redraws the later waiting one without it", async () => {
+// a store use of the same player, with its post in the store's queue channel
+const STORE_ID = `site:${rid(50)}`;
+const storeUse = (over: Row = {}): Row => ({
+  league_id: LEAGUE, message_id: STORE_ID, discord_user_id: ME, item_key: "steroid", raw_name: "Steroid", carried: false, source: "site", status: "pending",
+  needs_review: false, review_note: null, queue_message_id: "store-post", completed_message_id: null, used_at: at(0), verify_state: null, ...boost(), ...over,
+});
+function storeSide(w: ReturnType<typeof world>) {
+  const drawn: string[] = [];
+  const deps: QueueMsgDeps = {
+    channelId: async () => "C-store", cancelReady: async () => true, post: async () => ({ ok: false, status: 0 }), remove: async () => {}, saveId: async () => "saved", log: () => {},
+    row: async (_l, id) => { const r = w.tables.store_uses.find((x) => x.message_id === id); return r ? rowOf(r) : null; },
+    view: async (_l, row) => viewOf(row, { others: await redemptionPostDb(LEAGUE, w.client).others() }),
+    edit: async (_c, _id, body) => { drawn.push(body.content); return { ok: true, status: 200 }; },
+  };
+  return { drawn, draw: (id: string) => refreshQueueMessage(LEAGUE, id, deps) };
+}
+
+test("a redeemed cancel redraws the later waiting posts on the player, redeemed and store, after the tracker", async () => {
   const { w, first, second, post } = await twoSteroids();
-  Object.assign(first, { status: "cancelled", applied_by: ADMIN, applied_at: at(10), review_note: "cancelled" });
-  await afterGrantCancelled({ leagueId: LEAGUE, messageId: String(first.message_id) }, w.deps);
+  const store = storeSide(w);
+  w.tables.store_uses.push(storeUse({ used_at: at(3) }));
+  await store.draw(STORE_ID);
+  assert.match(store.drawn.at(-1)!, /SPD \+1 \(96 → 97\)/);
+  const mark = w.discord.mark();
+  cancelRow(first);
+  await afterGrantCancelled({ leagueId: LEAGUE, messageId: String(first.message_id) }, { ...w.deps, storePost: (_l, id) => store.draw(id) });
   assert.ok(post(second.queue_message_id).content.includes(FIRST));
+  assert.match(store.drawn.at(-1)!, /SPD \+1 \(95 → 96\)/);
+  const edits = w.discord.calls.slice(mark).filter((c) => c.method === "PATCH").map((c) => c.path);
+  assert.ok(edits.findIndex((p) => p.startsWith("/channels/C-track")) < edits.findIndex((p) => p.endsWith(String(second.queue_message_id))), edits.join());
 });
 
-test("/redemptionupdate redraw edits the posts already there, goes on past one that fails and posts nothing new", async () => {
-  const { w, first, second, post, deps } = await twoSteroids();
-  Object.assign(first, { status: "applied", applied_by: ADMIN, applied_at: at(10), verify_state: "waiting" });
+test("cancelling an OTA redraws later boosts too, and a redraw that fails doesn't stop the cancel", async () => {
+  const w = world();
+  await w.publish();
+  const pickId = await w.pick(ME, OPTION_B);
+  const speedOta = { kind: "points", points: 7, perAttribute: null, maxPlayers: 2, attributes: ["SPD"], positions: null, seasonCap: false };
+  const ota = await w.use(1, pickId, boost({ used_at: at(1), option_item_id: ITEM_OTA, grant_key: "ota_xl", item_key: "ota_xl", raw_name: "OTA-XL",
+    details: { players: [{ id: "77", name: "Alex Example", position: "HB" }], add: { "77": { SPD: 2 } }, effect: speedOta } }));
+  const steroid = await w.use(2, pickId, boost({ used_at: at(2) }));
+  const post = () => w.discord.messages.get(String(steroid.queue_message_id))!.content;
+  assert.match(post(), /SPD \+1 \(96 → 97\)/);
+  w.tables.store_uses.push(storeUse({ used_at: at(3) }));
+  cancelRow(ota);
+  await afterGrantCancelled({ leagueId: LEAGUE, messageId: String(ota.message_id) }, { ...w.deps, storePost: async () => { throw new Error("store is down"); } });
+  assert.ok(post().includes(FIRST));
+  assert.match(w.discord.inChannel("C-log").at(-1)!.content, /cancelled/);
+  assert.ok(w.logs.some((l) => l.includes("store is down")));
+});
+
+test("a store cancel redraws the later redeemed post", async () => {
+  const w = world();
+  await w.publish();
+  const pickId = await w.pick();
+  w.tables.store_uses.push(storeUse());
+  const use = await w.use(1, pickId, boost({ used_at: at(1) }));
+  const post = () => w.discord.messages.get(String(use.queue_message_id))!.content;
+  assert.ok(post().includes(SECOND));
+  cancelRow(w.tables.store_uses[0]);
+  await afterStoreCancel(LEAGUE, rowOf(w.tables.store_uses[0]), {
+    uses: () => redemptionPostDb(LEAGUE, w.client).others(), grant: (id) => refreshGrantPost(LEAGUE, id, w.deps), store: async () => assert.fail("no later store use"), log: (m) => w.logs.push(m),
+  });
+  assert.ok(post().includes(FIRST));
+});
+
+/** Both posts of an applied use and the second's queue post, worded as before this change. */
+async function oldPosts() {
+  const all = await twoSteroids();
+  const { w, first, second, post } = all;
+  applyRow(first);
   await afterGrantApplied({ leagueId: LEAGUE, messageId: String(first.message_id) }, w.deps);
-  // as the posts were before this change
   const completed = String(first.completed_message_id);
   for (const id of [first.queue_message_id, second.queue_message_id, completed]) post(id).content = `old ${PLAIN}`;
-  const logBefore = w.discord.inChannel("C-log").map((m) => m.content);
+  return { ...all, completed };
+}
+const redraw = (deps: PostDeps, dc?: PostDeps["dc"], deadline = NOW.getTime() + 1000) => redrawUsePosts(LEAGUE, { deadline }, dc ? { ...deps, dc } : deps);
+const none = { edited: 0, same: 0, gone: 0, left: 0, failed: 0, limited: false, stops: [], incomplete: false, problems: [] };
 
+test("/redemptionupdate redraw edits the posts already there, goes on past one that fails and posts nothing new", async () => {
+  const { w, first, second, post, deps, completed } = await oldPosts();
+  const logBefore = w.discord.inChannel("C-log").map((m) => m.content);
   const broken = `/channels/C-queue/messages/${first.queue_message_id}`;
   const dc: PostDeps["dc"] = async (method, path, body, files) => (method === "PATCH" && path === broken ? { ok: false, status: 500, data: {} } : deps.dc(method, path, body, files));
   const update: UpdateDeps = { ...w.update, redraw: (l, o) => redrawUsePosts(l, o, { ...deps, dc }) };
   const mark = w.discord.mark();
   const answer = await redemptionUpdateCmd(LEAGUE, { by: ADMIN, redraw: true }, update);
-  assert.match(answer, /redrew 2, 0 already up to date\. Left to run again: 1 \(1 failed\)\./);
+  assert.match(answer, /redrew 2, 0 already up to date\. Left to run again: 1 \(1 failed\)\.\nRun \/redemptionupdate redraw:True again/);
   assert.ok(post(second.queue_message_id).content.includes(SECOND));
   assert.ok(post(completed).content.includes(FIRST));
   assert.equal(post(first.queue_message_id).content, `old ${PLAIN}`);
@@ -879,21 +949,68 @@ test("a redraw skips posts that already say it, stops a channel Discord limits a
     if (method === "GET" && m) return { ok: true, status: 200, data: { content: m.content, components: m.components } };
     return deps.dc(method, path, body, files);
   };
-  const run = (o: Partial<PostDeps> = {}, deadline = NOW.getTime() + 1000) => redrawUsePosts(LEAGUE, { deadline }, { ...deps, dc, ...o });
-  assert.deepEqual(await run(), { edited: 0, same: 2, gone: 0, left: 0, failed: 0, limited: false, problems: [] });
+  assert.deepEqual(await redraw(deps, dc), { ...none, same: 2 });
 
   post(first.queue_message_id).content = "old";
   post(second.queue_message_id).content = "old";
   const limited: PostDeps["dc"] = async (method, path, body, files) => (method === "PATCH" ? { ok: false, status: 400, data: { code: 30046 } } : dc(method, path, body, files));
-  assert.deepEqual(await run({ dc: limited }), { edited: 0, same: 0, gone: 0, left: 2, failed: 0, limited: true, problems: [] });
-  assert.deepEqual(await run({}, NOW.getTime()), { edited: 0, same: 0, gone: 0, left: 2, failed: 0, limited: false, problems: [] });
+  assert.deepEqual(await redraw(deps, limited), { ...none, left: 2, limited: true });
+  assert.deepEqual(await redraw(deps, dc, NOW.getTime()), { ...none, left: 2 });
   assert.equal(post(first.queue_message_id).content, "old");
 
-  // the earlier uses can't be read: the post is left as it is, never worded without them
-  const unread = await run({ db: () => ({ ...deps.db(LEAGUE), others: async () => { throw new Error("database down"); } }) });
+  // the other uses can't be read: the post is left as it is, never worded without them
+  const unread = await redraw({ ...deps, db: () => ({ ...deps.db(LEAGUE), others: async () => { throw new Error("database down"); } }) }, dc);
   assert.deepEqual([unread!.edited, unread!.failed], [0, 2]);
   assert.equal(post(first.queue_message_id).content, "old");
 
-  assert.deepEqual([(await run())!.edited, post(second.queue_message_id).content.includes(SECOND)], [2, true]);
-  assert.equal(await run({ channels: async () => null }), null);
+  assert.deepEqual([(await redraw(deps, dc))!.edited, post(second.queue_message_id).content.includes(SECOND)], [2, true]);
+  assert.equal(await redraw({ ...deps, channels: async () => null }), null);
+});
+
+test("a redraw never edits blind: no history, a gone channel and a hand-deleted post are each said", async () => {
+  const { w, deps } = await oldPosts();
+  const answers = (status: number, code?: number): PostDeps["dc"] => async (method, path, body, files) =>
+    (method === "GET" && path.startsWith("/channels/C-queue/messages/") ? { ok: false, status, data: code ? { code } : {} } : deps.dc(method, path, body, files));
+  const run = async (dc: PostDeps["dc"]) => {
+    const mark = w.discord.mark();
+    const r = (await redraw(deps, dc))!;
+    assert.ok(!w.discord.calls.slice(mark).some((c) => c.method === "PATCH" && c.path.startsWith("/channels/C-queue")), "no blind edit");
+    return r;
+  };
+  const noHistory = await run(answers(403, 50013));
+  assert.deepEqual([noHistory.left, noHistory.edited, noHistory.failed], [2, 1, 0]);
+  assert.deepEqual(noHistory.stops, ["The bot can't read <#C-queue> history (it needs Read Message History there), so its posts weren't redrawn."]);
+  const goneChannel = await run(answers(404, 10003));
+  assert.deepEqual([goneChannel.left, goneChannel.gone], [2, 0]);
+  assert.match(goneChannel.stops.join(), /<#C-queue> is gone.*redemptionchannels/);
+  const deleted = await run(answers(404, 10008));
+  assert.deepEqual([deleted.gone, deleted.left, deleted.failed], [2, 0, 0]);
+  const unknown = await run(answers(404));
+  assert.deepEqual([unknown.gone, unknown.failed], [0, 2]);
+});
+
+test("a use that changes while its post is edited is drawn again", async () => {
+  const { second, post, deps } = await twoSteroids();
+  let applied = false;
+  const dc: PostDeps["dc"] = async (method, path, body, files) => {
+    const r = await deps.dc(method, path, body, files);
+    if (method === "PATCH" && path.endsWith(String(second.queue_message_id)) && !applied) { applied = true; cancelRow(second); }
+    return r;
+  };
+  assert.equal((await redraw(deps, dc))!.edited, 2);
+  assert.match(post(second.queue_message_id).content, /Cancelled/);
+});
+
+test("a redraw that couldn't look at everything says so, and the counts come before the warnings", async () => {
+  const { w, deps } = await oldPosts();
+  const broken = (over: Partial<ReturnType<PostDeps["db"]>>): PostDeps => ({ ...deps, db: () => ({ ...deps.db(LEAGUE), ...over }) });
+  const down = async (): Promise<never> => { throw new Error("database down"); };
+  for (const part of [{ events: down }, { posted: down }]) assert.equal((await redraw(broken(part)))!.incomplete, true);
+  const use = await redraw(broken({ use: down }));
+  assert.deepEqual([use!.failed, use!.incomplete], [2, true]);
+
+  const live = { channels: true, posted: [], queued: 0, problems: Array.from({ length: 10 }, (_, i) => `problem ${i} ${"x".repeat(300)}`) };
+  const answer = await redemptionUpdateCmd(LEAGUE, { by: ADMIN, redraw: true }, { ...w.update, live: async () => live, redraw: (l, o) => redrawUsePosts(l, o, broken({ posted: down })) });
+  assert.ok(answer.length <= 1990);
+  assert.match(answer, /Use posts: redrew 0[^]*The redraw was incomplete: run \/redemptionupdate redraw:True again\.[^]*⚠️ problem 0/);
 });

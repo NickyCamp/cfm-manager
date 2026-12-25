@@ -120,7 +120,7 @@ const realDeps = (): QueueMsgDeps => ({
     const names = ((await leagueSettingsById(leagueId))?.storeTracker as { names?: Record<string, string> } | undefined)?.names;
     const catalog = await catalogOrDefault(leagueId);
     const { othersFor } = await import("@/lib/store/boostText");
-    const others = await othersFor([row], catalog, async (ids) => (await import("@/lib/redemptions/db")).loadStackableUses(leagueId, ids));
+    const others = await othersFor([row], catalog, async () => (await import("@/lib/redemptions/db")).loadStackableUses(leagueId));
     return viewOf(row, { names, catalog, others });
   },
   cancelReady: async () => (await import("@/lib/store/queueDb")).queueCancelReady(),
@@ -214,6 +214,23 @@ export async function refreshCompletedMessage(leagueId: string, messageId: strin
     try { deps.log(`${deps.what ?? "store queue"}: couldn't post or edit use ${messageId} in ${deps.completedName ?? "#store-completed"}: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
     return false;
   }
+}
+
+/**
+ * After a use was cancelled: the waiting posts made after it on the same players are drawn again, since their numbers may have counted it.
+ * Store and redeemed uses alike, each through its own queue (`store`, `grant`). Never throws: a failure is logged and the rest go on.
+ */
+export async function redrawLaterPosts(cancelled: QueueRow, o: { uses(): Promise<QueueRow[]>; store(messageId: string): Promise<unknown>; grant(messageId: string): Promise<unknown>; log(message: string): void }): Promise<void> {
+  const failed = (what: string, e: unknown) => { try { o.log(`queue: after cancelling use ${cancelled.requestId}, ${what}: ${(e as Error).message}`); } catch { /* logging must not throw either */ } };
+  try {
+    const players = new Set(cancelled.details.players.map((p) => p.id));
+    if (!players.size) return;
+    const later = (await o.uses()).filter((r) => r.status === "pending" && r.queueMessageId && r.messageId !== cancelled.messageId
+      && Date.parse(r.usedAt) >= Date.parse(cancelled.usedAt) && r.details.players.some((p) => players.has(p.id)));
+    for (const r of later) {
+      try { await (r.messageId.startsWith("grant:") ? o.grant : o.store)(r.messageId); } catch (e) { failed(`couldn't redraw the post of use ${r.requestId}`, e); }
+    }
+  } catch (e) { failed("couldn't find the later posts to redraw", e); }
 }
 
 /** Posts the "needs an admin" line for a flagged request. Never throws; false when nothing was posted. */

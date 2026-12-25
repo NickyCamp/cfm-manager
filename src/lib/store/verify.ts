@@ -121,7 +121,7 @@ export function earlierRedeemed<T extends { messageId: string; usedAt: string; s
 
 /** Where a value must at least stand before a use, given the earlier uses on the player: each one goes on top of what it started from or of the
  *  total so far, whichever is higher. `own`: the later use's own "before", which is also the answer when nothing came earlier. */
-export function standing(earlier: readonly EarlierUse[], playerId: string, own: number, of: (e: EarlierUse) => { rise: number; from: number | undefined; cap: number }): number {
+function standing(earlier: readonly EarlierUse[], playerId: string, own: number, of: (e: EarlierUse) => { rise: number; from: number | undefined; cap: number }): number {
   let total = -Infinity;
   for (const e of earlier) {
     if (!e.details.players?.some((x) => x.id === playerId)) continue;

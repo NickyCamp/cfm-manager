@@ -129,8 +129,8 @@ export type ViewOpts = {
   teamOfPlayer?: (playerId: string) => string | undefined;
   /** The league's catalog, for item names (and what a use with nothing stored does). */
   catalog?: Catalog;
-  /** The members' waiting and applied uses, store and redeemed: what a fixed boost's exact numbers stack on (boostText.ts). Left out: its
-   *  plain effect is shown. */
+  /** The league's uses that aren't cancelled, store and redeemed: what a fixed boost's exact numbers depend on (boostText.ts). Left out:
+   *  its plain effect is shown. */
   others?: readonly QueueRow[];
 };
 

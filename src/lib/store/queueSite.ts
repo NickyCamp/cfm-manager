@@ -9,6 +9,7 @@ import { discordOfUser } from "@/lib/tickets";
 import { afterResponse, loadReview, storeSetupStrict, type ActionReply, type ReviewRow, type Setup } from "./site";
 import { loadStackableUses } from "@/lib/redemptions/db";
 import { othersFor } from "./boostText";
+import type { redrawLaterPosts as RedrawLater } from "@/lib/discord/storeQueue";
 import { applyUse, cancelUse, CANCEL_OFF, queueStatus, type QueueDeps } from "./queue";
 import { loadQueueLists, loadUse, queueCancelReady, queueDb } from "./queueDb";
 import { viewOf, type QueueRow, type QueueView } from "./queueText";
@@ -39,7 +40,7 @@ export async function runQueueAction(setup: Setup, by: string, action: "apply" |
   const r = action === "apply" ? await applyUse(deps, { requestId, by }) : await cancelUse(deps, { requestId, by, reason });
   let row: QueueRow | undefined = r.row;
   if (!r.ok && r.code === "unconfirmed" && !row) row = (await loadUse(leagueId, messageId)) ?? undefined;
-  const others = row ? await othersFor([row], catalog, (ids) => loadStackableUses(leagueId, ids)) : undefined;
+  const others = row ? await othersFor([row], catalog, () => loadStackableUses(leagueId)) : undefined;
   const view: QueueView | undefined = row ? viewOf(row, { names: namesOf(setup), catalog, others }) : undefined;
   if (r.ok || r.code === "handled" || r.code === "unconfirmed") {
     afterResponse(async () => { const { refreshQueueMessage } = await import("@/lib/discord/storeQueue"); await refreshQueueMessage(leagueId, messageId); });
@@ -49,10 +50,28 @@ export async function runQueueAction(setup: Setup, by: string, action: "apply" |
     afterResponse(async () => { const { refreshCompletedMessage } = await import("@/lib/discord/storeQueue"); await refreshCompletedMessage(leagueId, messageId); });
   }
   if (r.ok && r.outcome === "cancelled") {
-    afterResponse(async () => { const { markStoreDirty } = await import("@/lib/discord/storeTracker"); await markStoreDirty(leagueId, r.row.usedAt); });
+    // the tracker first: the later posts take what's left of the route's time
+    afterResponse(async () => {
+      try { const { markStoreDirty } = await import("@/lib/discord/storeTracker"); await markStoreDirty(leagueId, r.row.usedAt); } finally { await afterStoreCancel(leagueId, r.row); }
+    });
   }
   if (r.ok) return { status: 200, body: { ok: true, outcome: r.outcome, ...(view ? { view } : {}) } };
   return { status: queueStatus(r.code), body: { ok: false, code: r.code, error: r.error, ...(r.needsAdmin ? { needsAdmin: true } : {}), ...(view ? { view } : {}) } };
+}
+
+/** What redrawing the later posts after a store cancel needs from outside (the tests stand fakes in for it). */
+export type AfterCancelDeps = Parameters<typeof RedrawLater>[1];
+const realAfterCancel = (leagueId: string): AfterCancelDeps => ({
+  uses: () => loadStackableUses(leagueId),
+  store: async (messageId) => (await import("@/lib/discord/storeQueue")).refreshQueueMessage(leagueId, messageId),
+  grant: async (messageId) => (await import("@/lib/discord/redemptionTracker")).refreshGrantPost(leagueId, messageId),
+  log: (m) => console.error(m),
+});
+
+/** After a store use was cancelled, from the site's page or the Discord button: the later waiting posts on its players, store and redeemed. */
+export async function afterStoreCancel(leagueId: string, cancelled: QueueRow, deps: AfterCancelDeps = realAfterCancel(leagueId)): Promise<void> {
+  const { redrawLaterPosts } = await import("@/lib/discord/storeQueue");
+  await redrawLaterPosts(cancelled, deps);
 }
 
 /** What the site's route needs from outside (a fake stands in for it in the tests). */
@@ -142,7 +161,7 @@ export async function loadQueuePage(slug: string, read: typeof storeSetupStrict 
   const owner = new Map(d?.players.map((p) => [String(p.id), p.team] as const));
   const teamOfPlayer = (id: string) => { const t = owner.get(id); return t == null ? undefined : teams.get(t); };
   const names = namesOf(setup);
-  const others = await othersFor([...(lists?.pending ?? []), ...(lists?.history ?? []), ...(lists?.notMatched ?? [])], catalog, (ids) => loadStackableUses(setup.lg.id, ids));
+  const others = await othersFor([...(lists?.pending ?? []), ...(lists?.history ?? []), ...(lists?.notMatched ?? [])], catalog, () => loadStackableUses(setup.lg.id));
   const st = setup.lg.settings?.storeTracker as { queueChannelId?: string } | undefined;
   return {
     state: "ready", problems, review, cancelReady, channel: Boolean(st?.queueChannelId),

@@ -61,19 +61,71 @@ test("a custom fixed item is worded the same way, with the choice the member mad
   assert.equal(todo(row("c_boost", { effect, choice: "a" })), "AWR +3 (78 → 81)");
 });
 
+const applied = (r: QueueRow, at: string, state: QueueRow["verifyState"] = "waiting", syncAt: string | null = null): QueueRow =>
+  ({ ...r, status: "applied", appliedAt: at, verifyState: state, verifySyncAt: syncAt });
+/** `s` seconds after a use was made. */
+const after = (r: QueueRow, s = 0.5) => new Date(Date.parse(r.usedAt) + s * 1000).toISOString();
+const speed = (v: number) => snap({ ...RATINGS, SPD: v, ACC: v + 1, AGI: v - 8, COD: v - 5, JMP: v - 3 });
+const FROM_95 = /^SPD \+1 \(95 → 96\), ACC \+1 \(96 → 97\)/;
+
 test("two Steroids on one player stack: the second starts where the first ends, store and redeemed alike", () => {
   const first = athletic(), second = athletic();
   const uses = [second, first];
   assert.equal(todo(first, uses), ATHLETIC);
-  assert.match(todo(second, uses), /^SPD \+1 \(95 → 96\), ACC \+1 \(96 → 97\)/);
-  assert.match(todo(second, [{ ...first, messageId: "grant:x" }, second]), /^SPD \+1 \(95 → 96\)/);
-  // applied but not yet seen in Madden still counts; the data holding it already isn't counted twice
-  const applied = { ...first, status: "applied" as const, verifyState: "waiting" as const };
-  assert.match(todo(second, [applied, second]), /^SPD \+1 \(95 → 96\)/);
-  assert.match(todo({ ...second, before: snap({ ...RATINGS, SPD: 95 }) }, [applied, second]), /^SPD \+1 \(95 → 96\)/);
-  // a cancelled one, another player's and another member's don't count
-  for (const other of [{ ...first, status: "cancelled" as const }, { ...first, discordUserId: "100000000000000002" },
-    { ...first, details: { ...first.details, players: [{ ...who, id: "78" }] } }]) assert.equal(todo(second, [other, second]), ATHLETIC);
+  assert.match(todo(second, uses), FROM_95);
+  assert.match(todo(second, [{ ...first, messageId: "grant:x" }, second]), FROM_95);
+  // the player changed hands: the other member's waiting use still goes first
+  assert.match(todo(second, [{ ...first, discordUserId: "100000000000000002" }, second]), FROM_95);
+  // a cancelled one and another player's don't count
+  for (const other of [{ ...first, status: "cancelled" as const }, { ...first, details: { ...first.details, players: [{ ...who, id: "78" }] } }]) assert.equal(todo(second, [other, second]), ATHLETIC);
+});
+
+test("a first use already applied: added on top while the second's value doesn't hold it, never twice once it does", () => {
+  const first = athletic(), second = athletic();
+  // applied after the second was made: the second's value can't hold it
+  const late = applied(first, after(second));
+  assert.match(todo(second, [late, second]), FROM_95);
+  assert.match(todo(applied(second, after(second, 1)), [late]), FROM_95);
+  // applied and synced before the second was made, not checked yet: its value is exactly what the first leaves
+  const early = applied(first, after(first));
+  const synced = { ...second, before: speed(95) };
+  assert.match(todo(synced, [early, synced]), FROM_95);
+  // confirmed by a sync before the second was made: held, and not counted again
+  const confirmed = applied(first, after(first, 0.1), "confirmed", after(first, 0.2));
+  assert.match(todo(synced, [confirmed, synced]), FROM_95);
+  // confirmed by a later sync: it wasn't in the second's value
+  assert.match(todo(second, [applied(first, after(first), "confirmed", after(second)), second]), FROM_95);
+  // seen in Madden before, but the second's value is below what that left: something else happened
+  assert.equal(todo(second, [confirmed, second]), PLAIN_ATHLETIC);
+});
+
+test("an OTA seen in Madden between two waiting Steroids: the later one is never worded from the old value", () => {
+  const speedOta: ItemEffect = { kind: "points", points: 7, perAttribute: null, maxPlayers: 2, attributes: ["SPD"], positions: null, seasonCap: true };
+  const ota = row("ota", { effect: speedOta, add: { "77": { SPD: 1 } }, from: { "77": { SPD: 94 } } });
+  const a = athletic();
+  const b = athletic();
+  const seen = applied(ota, after(a), "confirmed", after(a, 0.7));
+  const later = { ...b, before: speed(95) };
+  // the waiting Steroid was made on 94, this one on 95: Madden will show 96 before it, which can't be told from either
+  assert.equal(todo(later, [seen, a, later]), PLAIN_ATHLETIC);
+});
+
+test("anything that can't be told gives the plain effect for the whole line", () => {
+  const first = athletic(), second = athletic();
+  const plainWith = (other: QueueRow, mine: QueueRow = second) => assert.equal(todo(mine, [other, mine]), PLAIN_ATHLETIC);
+  // weekly progression between two waiting uses
+  plainWith(first, { ...second, before: speed(95) });
+  // applied, but the check couldn't or didn't see it, or there's no check on record
+  for (const state of ["cant_check", "not_matched", null] as const) plainWith(applied(first, after(first), state));
+  plainWith({ ...first, needsReview: true });
+  plainWith({ ...first, status: "cancelling" });
+  plainWith({ ...first, before: null });
+  plainWith({ ...first, before: { at: "applied", players: snap()!.players } });
+  // done out of order: the later use applied first, or this one applied while an earlier one still waited
+  plainWith(applied(second, after(second)), first);
+  plainWith(first, applied(second, after(second)));
+  plainWith(applied(first, after(second, 2)), applied(second, after(second, 1)));
+  plainWith(applied(second, after(second)), applied(first, after(second, 1)));
 });
 
 test("a Bulking Diet and a Steroid on one player: the loss counts, in the order they were used", () => {
@@ -83,9 +135,20 @@ test("a Bulking Diet and a Steroid on one player: the loss counts, in the order 
   assert.equal(todo(bulk2, [shot2, bulk2]), "Weight +10 lbs (223 → 233), SPD -1 (95 → 94), STR +2 (80 → 82)");
   const a = row("bulking"), b = row("bulking");
   assert.equal(todo(b, [a, b]), "Weight +10 lbs (233 → 243), SPD -1 (93 → 92), STR +2 (82 → 84)");
-  // the synced speed has moved since the loss was used: what it holds can't be told, so no numbers
+  // the synced speed has moved since the loss was used
   const later = athletic();
-  assert.equal(todo({ ...later, before: snap({ ...RATINGS, SPD: 93 }) }, [a, later]), PLAIN_ATHLETIC);
+  assert.equal(todo({ ...later, before: speed(93) }, [a, later]), PLAIN_ATHLETIC);
+});
+
+test("a cancelled use has nothing to type in, and a use that can't be worded is logged with its id", () => {
+  const a = athletic();
+  assert.equal(todo({ ...a, status: "cancelled" }), PLAIN_ATHLETIC);
+  const said: string[] = [], real = console.error;
+  console.error = (m: string) => { said.push(m); };
+  try {
+    assert.equal(todo(a, [a, { ...athletic(), details: { ...a.details, players: [who] }, get usedAt(): string { throw new Error("bad row"); } }]), PLAIN_ATHLETIC);
+    assert.match(said[0], new RegExp(`${a.requestId}.*bad row`));
+  } finally { console.error = real; }
 });
 
 test("ratings stop at 99 and say so", () => {

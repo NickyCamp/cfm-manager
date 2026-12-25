@@ -436,7 +436,7 @@ export async function loadAdminRedemptions(slug: string): Promise<AdminRedemptio
     const used = lists.ok ? [...lists.pending, ...lists.history, ...(lists.notMatched ?? [])] : [];
     const names = await namesFor([...new Set([...picks, ...used].map((p) => p.discordUserId))], cached);
     const catalog = await inventoryOrDefault(leagueId);
-    const views = { names: Object.fromEntries(names), catalog, others: await othersFor(used, catalog, (ids) => loadStackableUses(leagueId, ids)) };
+    const views = { names: Object.fromEntries(names), catalog, others: await othersFor(used, catalog, () => loadStackableUses(leagueId)) };
     const now = new Date();
     return {
       state: "ready",
