@@ -63,6 +63,8 @@ export type UseGrantInput = GrantRequest & {
   /** /redeem only: the item key its confirmation showed. A Dev Increase is worked out from the player again here, and when that now gives
    *  another step, nothing is queued. */
   expectItemKey?: string;
+  /** The request is from the site (the calculator sends `expectItemKey` too): its refusals are worded for the page. */
+  fromSite?: boolean;
   /** The league's redemption inventory (the built-in one when left out). */
   catalog?: Catalog;
   /** It couldn't be read (grantCheck.ts). */
@@ -73,10 +75,11 @@ export type UseGrantDone = { ok: true; messageId: string; item: string; itemKey:
 const fail = (code: ErrCode, error: string, errors?: string[]): Fail => ({ ok: false, code, error, ...(errors ? { errors } : {}) });
 const SENT = "That use was already sent. Reload the page to see where it stands.";
 
-/** Only /redeem sends `expectItemKey`, so this is said in Discord's words. */
-function stepChanged(itemKey: string, name = "That player", catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): string {
+/** /redeem and the site's calculator send `expectItemKey`: each is answered in its own words. */
+function stepChanged(itemKey: string, name = "That player", catalog: Catalog = DEFAULT_REDEMPTION_CATALOG, fromSite = false): string {
   const rule = effectOfUse(itemKey, null, catalog);
-  return `${name}'s dev changed since you checked${rule?.kind === "dev" ? `: it would now be ${devWords(rule.from)}` : ""}. Run /redeem use again.`;
+  const now = rule?.kind === "dev" ? `: it would now be ${devWords(rule.from)}` : "";
+  return fromSite ? `${name}'s dev trait changed since this plan was made${now}. Nothing was used.` : `${name}'s dev changed since you checked${now}. Run /redeem use again.`;
 }
 
 export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantInput): Promise<UseGrantDone | Fail> {
@@ -104,7 +107,7 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       const check = checkGrantUse(line.grantKey, line.label, line.left, { players: input.players, choice: input.choice, note: input.note, units: input.units, as: input.as },
         { roster: input.roster, pending, applied, uses, starts: input.starts, now: at, catalog, catalogUnread: input.catalogUnread });
       if (!check.ok) return fail(check.code, check.errors[0], check.errors);
-      if (input.expectItemKey && check.itemKey !== input.expectItemKey) return fail("changed", stepChanged(check.itemKey, check.details.players[0]?.name, catalog));
+      if (input.expectItemKey && check.itemKey !== input.expectItemKey) return fail("changed", stepChanged(check.itemKey, check.details.players[0]?.name, catalog, input.fromSite));
 
       const details: UseDetails = { ...check.details, ...(input.team ? { team: input.team } : {}) };
       const added = await db.addUse({

@@ -16,10 +16,10 @@ import { attributesOf, byKey, choiceShort, devEffect, fixedEffect, isLineOnly, i
 import { devWords } from "@/lib/store/queueText";
 import { otaSeasonCap } from "@/lib/store/rules";
 import { seasonOf } from "@/lib/store/report";
-import { postRedemption } from "./post";
+import { sendGrantUse } from "@/lib/store/post";
 import { when } from "./text";
 
-type Props = { slug: string; eventId: string; held: HeldGrant[]; use: UseData | null; /** The event has no date yet: the Super Bowl advance sets it. */ superBowl?: boolean };
+type Props = { slug: string; /** The signed-in user's id. */ viewer: string; eventId: string; held: HeldGrant[]; use: UseData | null; /** The event has no date yet: the Super Bowl advance sets it. */ superBowl?: boolean };
 
 /** Why the redemption limits leave nothing to do with this item now, or null. A Dev Increase depends on the player: the form says. */
 function limitReached(h: HeldGrant, use: UseData): string | null {
@@ -32,7 +32,7 @@ function limitReached(h: HeldGrant, use: UseData): string | null {
   return errors.every(Boolean) ? errors[0] : null;
 }
 
-export function HeldGrants({ slug, eventId, held, use, superBowl = false }: Props) {
+export function HeldGrants({ slug, viewer, eventId, held, use, superBowl = false }: Props) {
   const router = useRouter();
   const [open, setOpen] = useState<string | null>(null);
   const line = held.find((h) => h.optionItemId === open);
@@ -66,14 +66,14 @@ export function HeldGrants({ slug, eventId, held, use, superBowl = false }: Prop
         </tbody>
       </table></div>
       {usable && use && !use.team && <p className="muted small store-note">You don&apos;t run a team in this league, so there&apos;s no one to use these on.</p>}
-      {line && use && <UseGrantDialog slug={slug} eventId={eventId} line={line} use={use}
+      {line && use && <UseGrantDialog slug={slug} viewer={viewer} eventId={eventId} line={line} use={use}
         onClose={() => setOpen(null)} onDone={(t) => { setOpen(null); toast(t); router.refresh(); }} />}
     </>
   );
 }
 
-function UseGrantDialog({ slug, eventId, line, use, onClose, onDone }: {
-  slug: string; eventId: string; line: HeldGrant; use: UseData; onClose: () => void; onDone: (text: string) => void;
+function UseGrantDialog({ slug, viewer, eventId, line, use, onClose, onDone }: {
+  slug: string; viewer: string; eventId: string; line: HeldGrant; use: UseData; onClose: () => void; onDone: (text: string) => void;
 }) {
   const router = useRouter();
   const [requestId] = useState(newId);
@@ -135,9 +135,12 @@ function UseGrantDialog({ slug, eventId, line, use, onClose, onDone }: {
 
   const go = async () => {
     setBusy(true); setErr({ error: "", errors: [] });
-    const r = await postRedemption(slug, "use", { eventId, optionItemId: line.optionItemId, requestId, ...request });
+    // shares the kept id with the calculator: a use that got no answer there (or here) is never sent as a second one
+    const { reply: r } = await sendGrantUse(slug, { eventId, optionItemId: line.optionItemId, ...(usedAs ? { as: useAs } : {}) }, request, requestId, viewer);
     setBusy(false);
     if (r.ok) return onDone(`${line.label} used${usedAs ? ` as ${usedAs}` : ""}. An admin will apply it in Madden.`);
+    // the earlier try had gone through: close, so another tap can't use a second one
+    if (r.code === "duplicate") return onDone("An earlier try had already gone through, so nothing new was used. Check Your uses.");
     setErr({ error: r.error, errors: r.errors }); setStage("form");
     router.refresh(); // used elsewhere, expired or over a limit: show the page as it is now
   };

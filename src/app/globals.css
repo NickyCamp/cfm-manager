@@ -1736,6 +1736,8 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .sp-notes { margin: 8px 0 0; padding-left: 1.2em; }
 .sp-split { margin: 0 0 12px; padding: 10px 0 0; border-top: 1px solid var(--line); }
 .sp-split .store-player { margin: 8px 0; }
+.sp-source { margin: 6px 0 0; }
+.sp-rules { display: block; }
 .ac-store .store-actions { margin-top: 12px; }
 @media (max-width: 640px) { .ac-store .store-actions .btn { width: 100%; } }
 .ac-near summary { cursor: pointer; font-weight: 700; }

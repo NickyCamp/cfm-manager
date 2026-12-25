@@ -18,7 +18,7 @@ export async function post(slug: string, path: "buy" | "use" | "refund" | "resol
 // twice. It is kept in sessionStorage: a reload (router.refresh() falls back to one when the site can't be reached) must not forget it.
 // `viewer`: the signed-in user's id, so another account in the same tab never picks up the id.
 
-type Kind = "buy" | "use" | "refund";
+type Kind = "buy" | "use" | "refund" | "grant";
 
 const memory = new Map<string, string>(); // for a browser that refuses storage
 const slot = (kind: Kind, slug: string, item: string, viewer: string) => `cfm-${kind}:${viewer}:${slug}:${item}`;
@@ -42,6 +42,8 @@ const AFTER_THE_LOOK: Record<Kind, readonly string[]> = {
   buy: ["funds", "not_in_store", "permission", "ub"],
   use: ["not_held", "limit", "invalid", "permission", "ub"],
   refund: ["permission", "ub"],
+  // a redeemed item's use (redemptions/use.ts looks for the request id right after it takes the member's lock)
+  grant: ["not_found", "not_held", "expired", "limit", "invalid", "changed"],
 };
 
 export type Sent = { reply: Reply; /** It was a retry of an unanswered try. */ retry: boolean; /** It still isn't known whether that id did anything. */ unsure: boolean };
@@ -53,7 +55,10 @@ async function sendKept(kind: Kind, k: string, freshId: string, send: (requestId
   keep(k, requestId); // before sending: a page that goes away mid-request must find it
   const reply = await send(requestId);
   // "needs an admin" is never certain: the charge or the item may be unconfirmed
-  const certain = reply.ok || reply.code === "duplicate" || (!reply.lost && !reply.needsAdmin && (!retry || AFTER_THE_LOOK[kind].includes(reply.code)));
+  // A redeemed use that got a server error isn't certain either: the use may be saved before the failure (a timeout on the write, or
+  // letting go of the lock).
+  const failed = kind === "grant" && reply.status >= 500;
+  const certain = reply.ok || reply.code === "duplicate" || (!reply.lost && !reply.needsAdmin && !failed && (!retry || AFTER_THE_LOOK[kind].includes(reply.code)));
   if (certain && kept(k) === requestId) forget(k);
   return { reply, retry, unsure: kept(k) === requestId };
 }
@@ -68,12 +73,35 @@ export const sendUse = (slug: string, ubItemId: string, request: Record<string, 
 export const sendRefund = (slug: string, refund: { key: string; price: number }, freshId: string, viewer: string, send: typeof post = post): Promise<Sent> =>
   sendKept("refund", slot("refund", slug, refund.key, viewer), freshId, (requestId) => send(slug, "refund", { itemKey: refund.key, requestId, amount: refund.price }));
 
+/** A redeemed item's use is kept by its event's line, apart from every store item's id. */
+const grantSlot = (slug: string, grant: { eventId: string; optionItemId: string }, viewer: string) => slot("use", slug, `grant:${grant.eventId}:${grant.optionItemId}`, viewer);
+export const unansweredGrant = (slug: string, grant: { eventId: string; optionItemId: string }, viewer: string): string | undefined => kept(grantSlot(slug, grant, viewer));
+
+/** Uses a redeemed item through the redemption route, with the id of an earlier unanswered try of it when there is one. */
+export const sendGrantUse = (slug: string, grant: NonNullable<RunStep["grant"]>, request: Record<string, unknown>, freshId: string, viewer: string, send: typeof post = post): Promise<Sent> =>
+  sendKept("grant", grantSlot(slug, grant, viewer), freshId, (requestId) => send(slug, "use", { eventId: grant.eventId, optionItemId: grant.optionItemId, requestId, ...request, ...(grant.as ? { as: grant.as } : {}) }, "redemptions"));
+
 // ---------- the calculator's "Buy and use" ----------
 
-export type RunStopped = { at: number; reply: Reply; /** It stopped at a purchase, not a use. */ buying: boolean };
+export type RunStopped = { at: number; reply: Reply; /** It stopped at a purchase, not a use. */ buying: boolean; /** It still isn't known whether that request did anything. */ unsure: boolean };
 
 /**
- * Buys and uses a plan's steps in order for one player, from where `run` got to; the first refusal or lost answer stops it.
+ * What the summary of a stopped run says of its steps: done, bought and not used, the one that may have gone through (no certain answer,
+ * a server error, or already sent), and the ones that were not done.
+ */
+export function stopSummary(steps: RunStep[], run: Run, stop: RunStopped): { done: string[]; boughtOnly: string[]; maybe: string | null; notDone: string[] } {
+  const maybe = stop.unsure || stop.reply.needsAdmin || stop.reply.status >= 500 || stop.reply.code === "duplicate" ? stop.at : -1;
+  return {
+    done: steps.filter((_, i) => run.done.has(i)).map((s) => s.label),
+    boughtOnly: steps.filter((_, i) => run.bought.has(i) && !run.done.has(i) && i !== maybe).map((s) => s.label),
+    maybe: maybe < 0 ? null : steps[maybe].label,
+    notDone: steps.filter((_, i) => !run.done.has(i) && i !== maybe).map((s) => s.label),
+  };
+}
+
+/**
+ * Buys and uses a plan's steps in order for one player, from where `run` got to; the first refusal or lost answer stops it. A redeemed
+ * item's step goes to the redemption route, the others to the store's.
  * null: every step is done.
  */
 export async function sendRun(slug: string, playerId: number, steps: RunStep[], run: Run, mark: (i: number, at: "buying" | "using" | "done") => void, viewer: string, send: typeof post = post): Promise<RunStopped | null> {
@@ -82,15 +110,19 @@ export async function sendRun(slug: string, playerId: number, steps: RunStep[], 
     const s = steps[i], id = run.ids[i];
     if (s.buy && !run.bought.has(i)) {
       mark(i, "buying");
-      const { reply } = await sendBuy(slug, s, id.buy, viewer, send);
-      if (!reply.ok) return { at: i, reply, buying: true };
+      const { reply, unsure } = await sendBuy(slug, s, id.buy, viewer, send);
+      if (!reply.ok) return { at: i, reply, buying: true, unsure };
       run.bought.add(i);
     }
     mark(i, "using");
     // a shared OTA goes in one request with both players' points (the server checks them together).
     // Through sendUse, so it shares the kept id with the Use dialog: a use lost there isn't sent as a new one here, or the other way round.
-    const { reply } = await sendUse(slug, s.ubItemId ?? "", { players: [{ id: playerId, ...(s.add ? { add: s.add } : {}) }, ...(s.second ? [{ id: s.second.id, add: s.second.add }] : [])] }, id.use, viewer, send);
-    if (!reply.ok) return { at: i, reply, buying: false };
+    const request = { players: [{ id: playerId, ...(s.add ? { add: s.add } : {}) }, ...(s.second ? [{ id: s.second.id, add: s.second.add }] : [])] };
+    // a redeemed dev upgrade says which step it was planned as: the server refuses it if the player's dev trait has moved since
+    const { reply, unsure } = s.grant
+      ? await sendGrantUse(slug, s.grant, s.kind === "dev" ? { ...request, expectItemKey: s.key } : request, id.use, viewer, send)
+      : await sendUse(slug, s.ubItemId ?? "", request, id.use, viewer, send);
+    if (!reply.ok) return { at: i, reply, buying: false, unsure };
     run.done.add(i);
     mark(i, "done");
   }
