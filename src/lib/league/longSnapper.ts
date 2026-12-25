@@ -25,7 +25,7 @@ async function usedOn(db: SupabaseClient, leagueId: string, itemKey: "long_snapp
       if (error && missingByCode(error)) return; // a league or database without this table has no uses
       if (error) throw new Error(`${table}: ${error.message}`);
       for (const r of (data || []) as Row[]) {
-        if (r.status === "cancelled" || r.status === "cancelling") continue;
+        if (r.status === "cancelled" || r.status === "cancelling" || r.status === "refunded") continue;
         for (const p of Array.isArray(r.details?.players) ? r.details.players : []) if (Number(p?.id)) out.add(Number(p.id));
       }
       if ((data || []).length < 1000) return;

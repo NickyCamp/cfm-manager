@@ -54,7 +54,7 @@ const same = (iso: string) => iso; // only compared, never shown
 function promisedOf(row: QueueRow, all: readonly QueueRow[], catalog: Catalog): PlayerRatings {
   const at = Date.parse(row.usedAt);
   const fellAway = all.filter((o) => o.discordUserId === row.discordUserId && o.messageId !== row.messageId && !(Date.parse(o.usedAt) > at)
-    && (o.verifyState === "not_matched" || o.status === "cancelling" || (o.status === "pending" && o.needsReview)
+    && (o.verifyState === "not_matched" || o.status === "cancelling" || o.status === "refunded" || (o.status === "pending" && o.needsReview)
       || (o.status === "cancelled" && !(o.appliedAt && Date.parse(o.appliedAt) <= at))));
   return Object.fromEntries(row.details.players.map((p) => {
     const raised = new Set(fellAway.filter((o) => o.details.players?.some((x) => x.id === p.id))

@@ -5,6 +5,7 @@ import { HeldGrants } from "@/components/league/redemptions/HeldGrants";
 import { RedeemOptions } from "@/components/league/redemptions/RedeemOptions";
 import { PHASE_TEXT, when } from "@/components/league/redemptions/text";
 import { isExpired, type MemberEvent } from "@/lib/redemptions/holdings";
+import { SUPER_BOWL_USE_BY } from "@/lib/redemptions/superBowl";
 import { loadRedeemPage, type UseData } from "@/lib/redemptions/site";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { storeEnabled } from "@/lib/store/site";
@@ -78,12 +79,12 @@ function Event({ slug, e, catalog, use }: { slug: string; e: MemberEvent; catalo
       <h3 id={`rd-${event.id}`} className="rd-h">{event.title} <span className="chip-note">{PHASE_TEXT[phase]}</span></h3>
       <p className="muted small">
         {phase === "open" ? `Pick by ${when(event.closesAt)}. ` : phase === "upcoming" ? `Picking opens ${when(event.opensAt)}. ` : ""}
-        {!event.useBy ? "Items don't expire. " : isExpired(event.useBy, new Date()) ? `Unused items expired ${when(event.useBy)}. ` : `Use your items by ${when(event.useBy)}. `}
+        {!event.useBy ? (event.useBySuperBowl ? `${SUPER_BOWL_USE_BY}. ` : "Items don't expire. ") : isExpired(event.useBy, new Date()) ? `Unused items expired ${when(event.useBy)}. ` : `Use your items by ${when(event.useBy)}. `}
       </p>
       {!mine ? <RedeemOptions slug={slug} eventId={event.id} title={event.title} options={event.options} catalog={catalog} open={phase === "open"} /> : (
         <>
           <p><strong>You picked {mine.option}</strong> <span className="muted small">on {when(mine.redeemedAt)}</span></p>
-          <HeldGrants slug={slug} eventId={event.id} held={mine.held} use={use} />
+          <HeldGrants slug={slug} eventId={event.id} held={mine.held} use={use} superBowl={Boolean(event.useBySuperBowl)} />
         </>
       )}
     </section>

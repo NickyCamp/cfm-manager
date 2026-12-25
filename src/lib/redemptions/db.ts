@@ -11,6 +11,7 @@ import { RedemptionsUnavailable, type RedemptionDb } from "./actions";
 import { redeemedUses, type GrantLimitRow } from "./limitUses";
 import type { GrantQueueDb } from "./queue";
 import type { EventPosts, GrantUse, GrantUseStatus, Redemption, RedemptionEvent, SpecialDef } from "./types";
+import type { SuperBowlEvent } from "./superBowl";
 import type { GrantUseDb } from "./use";
 
 export const NOT_READY = "Redemptions aren't switched on yet (a database update hasn't been applied). Tell the site's owner.";
@@ -68,6 +69,36 @@ const redemptionOf = (r: Row): Redemption => ({
 const USE_COLS = "redemption_id, option_item_id, qty, status";
 const useOf = (r: Row): GrantUse => ({ redemptionId: String(r.redemption_id), optionItemId: String(r.option_item_id), qty: Number(r.qty), status: r.status as GrantUseStatus });
 
+// What migration 0036 adds is read on its own, and a failed read counts as "none": events, picks and uses are read as before without it.
+
+/** The ids of the league's events with "use by the advance after the Super Bowl" on. */
+async function superBowlEvents(leagueId: string, client: Client): Promise<Set<string>> {
+  try {
+    const rows = await allRows("the Super Bowl events", (from, to) => client().from("redemption_events").select("id").eq("league_id", leagueId).eq("use_by_super_bowl", true).order("id").range(from, to));
+    return new Set(rows.map((r) => String(r.id)));
+  } catch { return new Set(); }
+}
+const withSuperBowl = (e: RedemptionEvent, on: Set<string>): RedemptionEvent => (on.has(e.id) ? { ...e, useBySuperBowl: true } : e);
+
+/** The league's admin unlocks: redemption id -> option item ids. */
+export async function loadUnlocks(leagueId: string, client: Client = supabaseAdmin): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  try {
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await client().from("redemption_unlocks").select("redemption_id, option_item_id").eq("league_id", leagueId)
+        .order("redemption_id").order("option_item_id").range(from, from + 999);
+      // not there (migration 0036 not run): nothing is unlocked, and nothing to log
+      if (error) { if (!isMissing(error)) console.error(`redemptions: couldn't read the unlocked items: ${error.message}`); return out; }
+      for (const r of (data || []) as Row[]) out.set(String(r.redemption_id), [...(out.get(String(r.redemption_id)) ?? []), String(r.option_item_id)]);
+      if ((data || []).length < 1000) return out;
+    }
+  } catch (e) {
+    console.error(`redemptions: couldn't read the unlocked items: ${(e as Error).message}`);
+    return out;
+  }
+}
+const withUnlocks = (r: Redemption, unlocks: Map<string, string[]>): Redemption => (unlocks.has(r.id) ? { ...r, unlocked: unlocks.get(r.id) } : r);
+
 /** A league's events with their options and items, the latest to open first. `publishedOnly`: what members may see (no drafts). */
 export async function loadEvents(leagueId: string, o: { publishedOnly?: boolean } = {}, client: Client = supabaseAdmin): Promise<RedemptionEvent[]> {
   const rows = await allRows("the events", (from, to) => {
@@ -75,7 +106,9 @@ export async function loadEvents(leagueId: string, o: { publishedOnly?: boolean 
     if (o.publishedOnly) q = q.not("published_at", "is", null);
     return q.order("opens_at", { ascending: false }).order("id").range(from, to);
   });
-  return rows.map(eventOf);
+  if (!rows.length) return [];
+  const superBowl = await superBowlEvents(leagueId, client);
+  return rows.map((r) => withSuperBowl(eventOf(r), superBowl));
 }
 
 /** The league's picks, oldest first; `discordId`: one member's only. */
@@ -85,7 +118,9 @@ export async function loadRedemptions(leagueId: string, discordId?: string, clie
     if (discordId) q = q.eq("discord_user_id", discordId);
     return q.order("redeemed_at").order("id").range(from, to);
   });
-  return rows.map(redemptionOf);
+  if (!rows.length) return [];
+  const unlocks = await loadUnlocks(leagueId, client);
+  return rows.map((r) => withUnlocks(redemptionOf(r), unlocks));
 }
 
 /** One member's uses of granted items. */
@@ -112,7 +147,7 @@ export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): 
     async event(eventId) {
       const { data, error } = await db().from("redemption_events").select(EVENT_COLS).eq("league_id", leagueId).eq("id", eventId).maybeSingle();
       if (error) return unavailable("the event", error);
-      return data ? eventOf(data as unknown as Row) : null;
+      return data ? withSuperBowl(eventOf(data as unknown as Row), await superBowlEvents(leagueId, db)) : null;
     },
     async hasRedemption(eventId) {
       const { count, error } = await db().from("redemptions").select("id", { head: true, count: "exact" }).eq("league_id", leagueId).eq("event_id", eventId);
@@ -161,7 +196,7 @@ export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): 
       const { data, error } = await db().from("redemptions").select(REDEMPTION_COLS)
         .eq("league_id", leagueId).eq("event_id", eventId).eq("discord_user_id", discordId).eq("status", "active").maybeSingle();
       if (error) return unavailable("your pick", error);
-      return data ? redemptionOf(data as Row) : null;
+      return data ? withUnlocks(redemptionOf(data as Row), await loadUnlocks(leagueId, db)) : null;
     },
     async addRedemption({ eventId, discordId, optionId }) {
       const { error } = await db().from("redemptions").insert({ league_id: leagueId, event_id: eventId, discord_user_id: discordId, option_id: optionId });
@@ -174,7 +209,22 @@ export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): 
     async redemption(id) {
       const { data, error } = await db().from("redemptions").select(REDEMPTION_COLS).eq("league_id", leagueId).eq("id", id).maybeSingle();
       if (error) return unavailable("the pick", error);
-      return data ? redemptionOf(data as Row) : null;
+      return data ? withUnlocks(redemptionOf(data as Row), await loadUnlocks(leagueId, db)) : null;
+    },
+    async addUnlock({ redemptionId, optionItemId, by, at }) {
+      const { error } = await db().from("redemption_unlocks").insert({ league_id: leagueId, redemption_id: redemptionId, option_item_id: optionItemId, unlocked_by: by, unlocked_at: at });
+      if (!error) return "ok";
+      if (error.code === "23505") return "already";
+      return unavailable("unlocking the item", error);
+    },
+    async superBowlReady() {
+      const { error } = await db().from("redemption_events").select("use_by_super_bowl, use_by_season", { head: true, count: "exact" }).limit(1);
+      return !error;
+    },
+    async setSuperBowl(eventId, on) {
+      // the season that closes it is worked out afresh by the cron (superBowl.ts)
+      const { error } = await db().from("redemption_events").update({ use_by_super_bowl: on, use_by_season: null }).eq("league_id", leagueId).eq("id", eventId);
+      if (error) return unavailable("saving the Super Bowl setting", error);
     },
     async usesOf(redemptionId) {
       const rows = await allRows("the pick's uses", (from, to) => db().from("redemption_uses").select(USE_COLS)
@@ -269,13 +319,38 @@ export async function loadWaitingGrantVerify(client: Client = supabaseAdmin): Pr
  *  depend on (store/boostText.ts). */
 export async function loadStackableUses(leagueId: string, client: Client = supabaseAdmin): Promise<QueueRow[]> {
   const [store, grants] = await Promise.all([loadStackableStoreUses(leagueId, client), allRows("the league's other uses", (from, to) => client().from("redemption_uses")
-    .select(POST_USE_COLS).eq("league_id", leagueId).in("status", ["pending", "applied"]).order("used_at").order("message_id").range(from, to))]);
+    .select(POST_USE_COLS).eq("league_id", leagueId).in("status", ["pending", "applied", "refunded"]).order("used_at").order("message_id").range(from, to))]);
   return [...store, ...grants.map(rowOf)];
 }
 
 /** The dates an event's posts have been redrawn for (kept in info_message_ids beside the post ids): an admin who moves one gets the posts
  *  redrawn again when the new date passes. */
 export type PassedDates = { closedFor?: string; expiredFor?: string };
+
+/** Every league's published events waiting for their Super Bowl use-by. None without migration 0036. */
+export async function loadSuperBowlEvents(client: Client = supabaseAdmin): Promise<(SuperBowlEvent & { leagueId: string; eventId: string })[]> {
+  const out: (SuperBowlEvent & { leagueId: string; eventId: string })[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await client().from("redemption_events").select("id, league_id, opens_at, published_at, use_by_season")
+      .eq("use_by_super_bowl", true).is("use_by", null).not("published_at", "is", null).order("id").range(from, from + 999);
+    if (error) {
+      if (isMissing(error) || error.code === "42703" || error.code === "PGRST204") return out;
+      return unavailable("the Super Bowl events", error);
+    }
+    for (const r of (data || []) as Row[]) {
+      out.push({ leagueId: String(r.league_id), eventId: String(r.id), opensAt: iso(r.opens_at), publishedAt: isoOrNull(r.published_at), useBySeason: r.use_by_season == null ? null : Number(r.use_by_season) });
+    }
+    if ((data || []).length < 1000) return out;
+  }
+}
+
+/** Saves the season that closes an event, or stamps its use-by; each only once. */
+export async function saveSuperBowlStep(leagueId: string, eventId: string, step: { season: number } | "stamp", now: Date, client: Client = supabaseAdmin): Promise<void> {
+  const q = client().from("redemption_events").update(step === "stamp" ? { use_by: now.toISOString() } : { use_by_season: step.season })
+    .eq("league_id", leagueId).eq("id", eventId).eq("use_by_super_bowl", true).is("use_by", null);
+  const { error } = await (step === "stamp" ? q : q.is("use_by_season", null));
+  if (error) unavailable("saving the Super Bowl use-by", error);
+}
 
 /** Published events with a date that has passed and isn't recorded yet: the close of picking, the use-by date or both. One query: the use-by
  *  date is never before the close (actions.ts cleanHeader), so every event with either has closed. */
@@ -367,7 +442,8 @@ export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmi
     async picks(eventId) {
       const rows = await allRows("the event's picks", (from, to) => client().from("redemptions").select(REDEMPTION_COLS)
         .eq("league_id", leagueId).eq("event_id", eventId).order("redeemed_at").order("id").range(from, to));
-      return rows.map(redemptionOf);
+      const unlocks = await loadUnlocks(leagueId, client);
+      return rows.map((r) => withUnlocks(redemptionOf(r), unlocks));
     },
     async uses(eventId) {
       const rows = await allRows("the event's uses", (from, to) => client().from("redemption_uses").select(USE_COLS)

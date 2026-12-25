@@ -8,7 +8,8 @@ import type { Catalog } from "./catalogDoc/types";
 import type { Snapshot, VerifyInfo, VerifyState } from "./verify";
 import { DEV_NAMES, effectOfUse, type UseDetails } from "./eligibility";
 
-export type UseStatus = "pending" | "applied" | "cancelling" | "cancelled";
+/** "refunded": it was applied, then undone in Madden at the member's request (lib/refunds). It counts as no use anywhere. */
+export type UseStatus = "pending" | "applied" | "cancelling" | "cancelled" | "refunded";
 
 /** The part of a store_uses row the queue shows (camelCased). */
 export type QueueRow = {
@@ -150,6 +151,7 @@ export function viewOf(row: QueueRow, o: ViewOpts = {}): QueueView {
 export function memberStatus(v: Pick<QueueView, "status" | "needsReview" | "reason"> & { verify?: { state: string | null } }): string {
   if (v.status === "applied") return v.verify?.state === "confirmed" ? "Applied, confirmed in Madden" : "Applied";
   if (v.status === "cancelled") return v.reason ? `Cancelled: ${v.reason}` : "Cancelled";
+  if (v.status === "refunded") return "Refunded";
   if (v.status === "cancelling" || v.needsReview) return "Needs an admin to check it";
   return "Waiting for an admin";
 }

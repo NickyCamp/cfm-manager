@@ -28,13 +28,16 @@ import { marketBook } from "@/lib/league/markets";
 import { warmMarketBook } from "@/lib/league/marketBookCache";
 import { priceIndex } from "@/lib/league/marketTypes";
 import { marketsForPage, teamBets } from "@/lib/marketStore";
+import { leagueBySlug } from "@/lib/discord/links";
+import { loadInventory } from "@/lib/refunds/inventory";
+import { TeamInventory } from "@/components/league/refunds/TeamInventory";
 import { TeamBets } from "@/components/league/markets/TeamBets";
 import { askCapHits, recommend, type MarketPlayer } from "@/lib/league/recommend";
 import { amnestyPlan } from "@/lib/league/amnesty";
 import { amnestyInput, buildAmnestyData } from "@/lib/league/amnestyData";
 
 type Props = { params: Promise<{ slug: string; abbr: string }>; searchParams: Promise<{ tab?: string; view?: string; unit?: string; sort?: string; dir?: string; show?: string | string[] }> };
-const TABS = [["roster", "Roster"], ["cap", "Cap"], ["schedule", "Schedule"], ["stats", "Stats"], ["abilities", "Abilities"], ["markets", "Markets"]] as const;
+const TABS = [["roster", "Roster"], ["cap", "Cap"], ["schedule", "Schedule"], ["stats", "Stats"], ["abilities", "Abilities"], ["markets", "Markets"], ["inventory", "Inventory"]] as const;
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug, abbr } = await params;
@@ -83,6 +86,7 @@ export default async function TeamPage({ params, searchParams }: Props) {
           : tab === "stats" ? <StatsTab d={d} team={team} slug={slug} />
           : tab === "abilities" ? <AbilitiesTab d={d} team={team} slug={slug} show={show} />
           : tab === "markets" ? <MarketsTab d={d} team={team} slug={slug} />
+          : tab === "inventory" ? <InventoryTab d={d} team={team} slug={slug} />
           : <RosterTab d={d} team={team} roster={roster} slug={slug} list={view === "list"} unit={unit} base={base} />}
       </div>
     </main>
@@ -109,6 +113,13 @@ async function MarketsTab({ d, team, slug }: { d: LeagueData; team: Team; slug: 
   if (!bets) return <p className="muted">Couldn&apos;t load bets right now.</p>;
   if (!bets.members.length) return <p className="muted">{team.user ? `${team.user} hasn\u2019t linked a site account to this league yet, so there are no bets to show.` : `The ${team.name} are a CPU team, so there are no bets to show.`}</p>;
   return <TeamBets slug={slug} open={bets.open} done={bets.done} markets={book.markets} tickets={Boolean(tickets)} members={bets.members} />;
+}
+
+async function InventoryTab({ d, team, slug }: { d: LeagueData; team: Team; slug: string }) {
+  const row = await leagueBySlug(slug).catch(() => null);
+  if (!row) return <p className="muted">Couldn&apos;t load the inventory right now.</p>;
+  const inventory = await loadInventory(slug, row.id, d, team).catch((e) => { console.error(`inventory: ${(e as Error).message}`); return { state: "unread" as const }; });
+  return <TeamInventory slug={slug} team={team} inventory={inventory} />;
 }
 
 function CapOutlook({ d, team, base }: { d: LeagueData; team: Team; base: string }) {

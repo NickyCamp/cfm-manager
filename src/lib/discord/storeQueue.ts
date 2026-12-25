@@ -37,6 +37,7 @@ export function queueMessage(v: QueueView, o: { cancelReady: boolean; ids?: Queu
   const when = v.at ? ` · <t:${secs(v.at)}:f>` : "";
   const head =
     v.status === "applied" ? `✅ **Applied** by ${who}${when}`
+      : v.status === "refunded" ? `↩️ **Refunded**${when}. The boost was taken back off in Madden.`
       : v.status === "cancelled" && v.byHand ? `❌ **Cancelled**, settled by an admin by hand (${who}${when}). The cancel wasn't confirmed, so the admin checked the member's inventory themselves.`
         : v.status === "cancelled" ? `❌ **Cancelled** by ${who}${when}${v.reason ? `: ${clip(v.reason, 200)}` : ""}. The item was given back to the member.`
           : v.status === "cancelling" ? `⚠️ **Cancel not confirmed.** It needs an admin: ${isSiteKey(v.itemKey) ? "" : "check the member's UnbelievaBoat inventory, then "}settle it on the site's admin Store page (Needs an admin list).`
@@ -232,11 +233,12 @@ export async function redrawQueuePost(leagueId: string, messageId: string, deps:
  * later ones, since what they can say may have changed (one applied out of order has no certain numbers left). Store and redeemed uses
  * alike, each through its own queue (`store`, `grant`). Never throws: a failure is logged and the rest go on.
  */
-export async function redrawOtherPosts(changed: QueueRow, o: { uses(): Promise<QueueRow[]>; store(messageId: string): Promise<unknown>; grant(messageId: string): Promise<unknown>; log(message: string): void }): Promise<void> {
+export async function redrawOtherPosts(changed: QueueRow, o: { uses(): Promise<QueueRow[]>; store(messageId: string): Promise<unknown>; grant(messageId: string): Promise<unknown>; log(message: string): void; /** The waiting refund posts on these players (their numbers go by the same uses). */ refunds?(playerIds: string[]): Promise<unknown> }): Promise<void> {
   const failed = (what: string, e: unknown) => { try { o.log(`queue: after use ${changed.requestId} changed, ${what}: ${(e as Error).message}`); } catch { /* logging must not throw either */ } };
   try {
     const players = new Set(changed.details.players.map((p) => p.id));
     if (!players.size) return;
+    if (o.refunds) await o.refunds([...players]).catch((e) => failed("couldn't redraw the refund posts", e));
     const others = (await o.uses()).filter((r) => r.status === "pending" && r.queueMessageId && r.messageId !== changed.messageId && r.details.players.some((p) => players.has(p.id)));
     if (!others.length) return;
     const { withMaxWait } = await import("./rest");
@@ -293,7 +295,7 @@ export const ROLE_CHECK_FAILED = "I couldn't check your role just now, so Cancel
  * 3 seconds, so the role lookup gets `ms` (2 seconds); a lookup that fails or runs out of time FAILS CLOSED (refused, no box). The box's own submit
  * checks the role again (queueTap), so this is a courtesy, not the only guard.
  */
-export async function queueCancelGate(i: ComponentInteraction, isAdmin: (i: AdminCheckable) => Promise<boolean> = isLeagueAdmin, ms = 2000, ids: QueueIds = STORE_QUEUE_IDS): Promise<{ type: number; data: Record<string, unknown> }> {
+export async function queueCancelGate(i: ComponentInteraction, isAdmin: (i: AdminCheckable) => Promise<boolean> = isLeagueAdmin, ms = 2000, ids: QueueIds = STORE_QUEUE_IDS, modal: (i: ComponentInteraction, ids: QueueIds) => unknown = queueCancelModal): Promise<{ type: number; data: Record<string, unknown> }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const answer = await Promise.race([
     Promise.resolve().then(() => isAdmin(i)).then((a): "yes" | "no" => (a ? "yes" : "no"), (): "unknown" => "unknown"),
@@ -302,7 +304,7 @@ export async function queueCancelGate(i: ComponentInteraction, isAdmin: (i: Admi
   const reply = (content: string) => ({ type: 4, data: { content, flags: 1 << 6 } });
   if (answer === "no") return reply(notAdmin(i));
   if (answer === "unknown") return reply(ROLE_CHECK_FAILED);
-  return queueCancelModal(i, ids) as { type: number; data: Record<string, unknown> };
+  return modal(i, ids) as { type: number; data: Record<string, unknown> };
 }
 
 /** The request id on a queue button or box: "<prefix><request id>". null when it isn't one of ours. */

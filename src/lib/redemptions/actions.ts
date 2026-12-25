@@ -37,6 +37,11 @@ export type RedemptionDb = {
    *  draft (again). */
   addRedemption(row: { eventId: string; discordId: string; optionId: string }): Promise<"ok" | "already" | "changed" | "hidden">;
   redemption(id: string): Promise<Redemption | null>;
+  /** "Use by the advance after the Super Bowl" (migration 0036). Left out, or false: the setting can't be turned on. */
+  superBowlReady?(): Promise<boolean>;
+  setSuperBowl?(eventId: string, on: boolean): Promise<void>;
+  /** The admin unlock (unlock.ts). */
+  addUnlock?(row: { redemptionId: string; optionItemId: string; by: string; at: string }): Promise<"ok" | "already">;
   usesOf(redemptionId: string): Promise<GrantUse[]>;
   /** One conditional update, active -> cancelled. False when it wasn't active. */
   cancelRedemption(id: string, by: string, at: string): Promise<boolean>;
@@ -161,26 +166,38 @@ export type EventDone = { ok: true; id: string };
 
 /** A new event is a draft: members don't see it until publishEvent. */
 export async function createEvent(db: RedemptionDb, raw: unknown, by: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): Promise<EventDone | Fail> {
-  const r = record(raw), head = cleanHeader(r), options = cleanOptions(r.options, catalog);
+  const r = record(raw), superBowl = r.useBySuperBowl === true, head = cleanHeader(superBowl ? { ...r, useBy: null } : r), options = cleanOptions(r.options, catalog);
   if (!head.ok || !options.ok) return invalid([...(head.ok ? [] : head.errors), ...(options.ok ? [] : options.errors)]);
+  if (superBowl && !(await db.superBowlReady?.())) return superBowlOff();
   const saved = await db.saveEvent(null, head.value, options.value, by);
-  return saved.status === "ok" ? { ok: true, id: saved.id } : fail("bad", "The event couldn't be saved.");
+  if (saved.status !== "ok") return fail("bad", "The event couldn't be saved.");
+  if (superBowl) await db.setSuperBowl!(saved.id, true);
+  return { ok: true, id: saved.id };
 }
+
+const superBowlOff = () => fail("unavailable", "The Super Bowl setting isn't switched on yet (a database update hasn't been applied). Nothing was saved.");
 
 /** The title and dates can always change. `options` may be left out (kept as they are); once anyone has picked they can't change at all. */
 export async function updateEvent(db: RedemptionDb, eventId: unknown, raw: unknown, by: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): Promise<EventDone | Fail> {
   if (!isId(eventId)) return badRequest();
   const current = await db.event(eventId);
   if (!current) return noEvent();
-  const r = record(raw), head = cleanHeader(r);
+  const r = record(raw);
+  // left out: the setting stays as it is
+  const was = Boolean(current.useBySuperBowl), superBowl = r.useBySuperBowl === undefined ? was : r.useBySuperBowl === true;
+  // while it is on, the date is the cron's: kept once stamped, none until then
+  const head = cleanHeader(superBowl ? { ...r, useBy: null } : r);
+  if (head.ok && superBowl && was) head.value.useBy = current.useBy;
   const options = r.options === undefined ? null : cleanOptions(r.options, catalog, current.options);
   if (!head.ok || (options && !options.ok)) return invalid([...(head.ok ? [] : head.errors), ...(options && !options.ok ? options.errors : [])]);
   // unchanged options aren't rewritten: their ids stay, so a member who is about to confirm isn't turned away
   const changed = options?.ok && !sameOptions(current.options, options.value) ? options.value : null;
   if (changed && (await db.hasRedemption(eventId))) return fail("locked", LOCKED_TEXT);
+  if (superBowl !== was && !(await db.superBowlReady?.())) return superBowlOff();
   const saved = await db.saveEvent(eventId, head.value, changed, by);
   if (saved.status === "locked") return fail("locked", LOCKED_TEXT);
   if (saved.status === "not_found") return noEvent();
+  if (superBowl !== was) await db.setSuperBowl!(saved.id, superBowl);
   return { ok: true, id: saved.id };
 }
 

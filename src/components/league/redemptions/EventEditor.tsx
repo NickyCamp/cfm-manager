@@ -36,6 +36,7 @@ export function EventEditor({ slug, items, event, locked = false, onClose, onLoc
   const [opens, setOpens] = useState(localInput(event?.opensAt ?? null));
   const [closes, setCloses] = useState(localInput(event?.closesAt ?? null));
   const [useBy, setUseBy] = useState(localInput(event?.useBy ?? null));
+  const [superBowl, setSuperBowl] = useState(Boolean(event?.useBySuperBowl));
   const [options, setOptions] = useState<OptionRow[]>(() => event
     ? event.options.map((o) => ({ id: ++nextId, label: o.label, items: o.items.map((i) => ({ id: ++nextId, grantKey: i.grantKey, qty: String(i.qty), text: i.special?.kind === "custom" ? i.special.text : "" })) }))
     : [0, 1].map((n) => ({ id: ++nextId, label: optionLetter(n), items: [blankItem()] })));
@@ -51,7 +52,8 @@ export function EventEditor({ slug, items, event, locked = false, onClose, onLoc
 
   const save = async () => {
     setBusy(true); setErr({ error: "", errors: [] });
-    const head = { title, opensAt: toIso(opens), closesAt: toIso(closes), useBy: useBy ? toIso(useBy) : null };
+    // with the Super Bowl setting on, the date is stamped by the site when that advance comes
+    const head = { title, opensAt: toIso(opens), closesAt: toIso(closes), useBy: !superBowl && useBy ? toIso(useBy) : null, useBySuperBowl: superBowl };
     const rest: Pick<EventInput, "options"> = {
       options: options.map((o) => ({ label: o.label, items: o.items.map((i) => ({ grantKey: i.grantKey, qty: Number(i.qty), ...(i.grantKey === CUSTOM_KEY ? { text: i.text } : {}) })) })),
     };
@@ -78,7 +80,8 @@ export function EventEditor({ slug, items, event, locked = false, onClose, onLoc
       <div className="admin-row">
         <label>Picking opens <input type="datetime-local" required value={opens} onChange={(e) => setOpens(e.target.value)} /></label>
         <label>Picking closes <input type="datetime-local" required value={closes} onChange={(e) => setCloses(e.target.value)} /></label>
-        <label>Use items by (optional) <input type="datetime-local" value={useBy} onChange={(e) => setUseBy(e.target.value)} /></label>
+        <label>Use items by (optional) <input type="datetime-local" value={useBy} disabled={superBowl} onChange={(e) => setUseBy(e.target.value)} /></label>
+        <label className="rd-wide rd-check"><input type="checkbox" checked={superBowl} onChange={(e) => setSuperBowl(e.target.checked)} /> Use by the advance after the Super Bowl (replaces the date above)</label>
       </div>
       <p className="hint small">Times are in your time zone. No use-by date means items never expire.</p>
 

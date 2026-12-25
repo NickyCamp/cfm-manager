@@ -68,7 +68,7 @@ export function GrantQueue({ slug, queue }: { slug: string; queue: AdminQueue })
                   <td><Who u={u} /><div className="muted small">{u.at ? when(u.at) : ""}</div></td>
                   <td><Details u={u} /></td>
                   <td>
-                    {u.status === "applied" ? "Applied" : u.reason ? `Cancelled: ${u.reason}` : "Cancelled"}<div className="muted small">by {u.by ?? "?"}</div>
+                    {u.status === "applied" ? "Applied" : u.status === "refunded" ? "Refunded" : u.reason ? `Cancelled: ${u.reason}` : "Cancelled"}<div className="muted small">by {u.by ?? "?"}</div>
                     {u.status === "applied" && verifyLine(u.verify, day) && <div className="small">{verifyLine(u.verify, day)}</div>}
                     {u.status === "applied" && u.verifyNote && <div className="muted small">{u.verifyNote}</div>}
                   </td>

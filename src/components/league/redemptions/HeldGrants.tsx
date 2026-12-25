@@ -19,7 +19,7 @@ import { seasonOf } from "@/lib/store/report";
 import { postRedemption } from "./post";
 import { when } from "./text";
 
-type Props = { slug: string; eventId: string; held: HeldGrant[]; use: UseData | null };
+type Props = { slug: string; eventId: string; held: HeldGrant[]; use: UseData | null; /** The event has no date yet: the Super Bowl advance sets it. */ superBowl?: boolean };
 
 /** Why the redemption limits leave nothing to do with this item now, or null. A Dev Increase depends on the player: the form says. */
 function limitReached(h: HeldGrant, use: UseData): string | null {
@@ -32,7 +32,7 @@ function limitReached(h: HeldGrant, use: UseData): string | null {
   return errors.every(Boolean) ? errors[0] : null;
 }
 
-export function HeldGrants({ slug, eventId, held, use }: Props) {
+export function HeldGrants({ slug, eventId, held, use, superBowl = false }: Props) {
   const router = useRouter();
   const [open, setOpen] = useState<string | null>(null);
   const line = held.find((h) => h.optionItemId === open);
@@ -48,7 +48,7 @@ export function HeldGrants({ slug, eventId, held, use }: Props) {
             return (
               <tr key={h.optionItemId}>
                 <td>
-                  {h.label}<div className="muted small">{!h.useBy ? "No use-by date" : h.expired ? `Expired ${when(h.useBy)}` : `Use by ${when(h.useBy)}`}</div>
+                  {h.label}<div className="muted small">{h.unlocked ? "Unlocked by an admin" : !h.useBy ? (superBowl ? "Use by the advance after the Super Bowl" : "No use-by date") : h.expired ? `Expired ${when(h.useBy)}` : `Use by ${when(h.useBy)}`}</div>
                   {other && <div className="muted small">Each one can be used as an {itemLabel(use!.catalog, other)} instead.</div>}
                 </td>
                 <td className="num">{h.left} of {h.granted}{h.expired && h.left > 0 ? " expired" : ""}</td>

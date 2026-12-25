@@ -53,7 +53,7 @@ export const VERIFY_CODES: Record<string, string> = RATING_KEY;
 export type PlayerSnap = { dev: number; r: Record<string, number>; wt?: number };
 /** The players of a use before it was applied. `at`: when it was taken: "use" when the member used the item, "applied" when the use predates this check and
  *  the admin tapped Applied (the ratings are then the last synced ones at that moment). */
-export type Snapshot = { at: "use" | "applied"; players: Record<string, PlayerSnap> };
+export type Snapshot = { at: "use" | "applied"; players: Record<string, PlayerSnap>; /** When the data it was read from was pulled from EA (missing on older ones). */ pulledAt?: string };
 
 /** A synced player as the checks read him: the dev trait and each rating by code. */
 export function snapOf(p: Pick<Player, "dev" | "ratings"> & Partial<Pick<Player, "weight">>): PlayerSnap {
@@ -66,10 +66,10 @@ export function snapOf(p: Pick<Player, "dev" | "ratings"> & Partial<Pick<Player,
 }
 
 /** The snapshot of these players (by id) from the synced league data. Players not in the data are left out. */
-export function snapshotOf(players: Player[], ids: string[], at: Snapshot["at"]): Snapshot {
+export function snapshotOf(players: Player[], ids: string[], at: Snapshot["at"], pulledAt?: string | null): Snapshot {
   const out: Record<string, PlayerSnap> = {};
   for (const id of ids) { const p = players.find((x) => String(x.id) === id && !x.gone); if (p) out[id] = snapOf(p); }
-  return { at, players: out };
+  return { at, players: out, ...(pulledAt ? { pulledAt } : {}) };
 }
 
 /** Can the synced data show this item at all? Everything but the ones an admin does as written. `details`: the use's, for the effect it

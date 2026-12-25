@@ -19,8 +19,8 @@ export const isOpen = (e: Pick<RedemptionEvent, "opensAt" | "closesAt" | "publis
  *  keeps what was offered. */
 export const isLocked = (redemptions: readonly unknown[]): boolean => redemptions.length > 0;
 
-/** A cancelled use gives the item back; one whose cancel isn't finished ('cancelling') still counts until it is. */
-export const countsAsGrantUse = (status: GrantUseStatus): boolean => status !== "cancelled";
+/** A cancelled or refunded use gives the item back; one whose cancel isn't finished ('cancelling') still counts until it is. */
+export const countsAsGrantUse = (status: GrantUseStatus): boolean => status !== "cancelled" && status !== "refunded";
 
 /** Past the use-by time nothing new can be used (uses already waiting are still applied). */
 export const isExpired = (useBy: string | null, now: Date): boolean => useBy != null && now.getTime() >= Date.parse(useBy);
@@ -35,10 +35,12 @@ export type HeldGrant = {
   left: number;
   useBy: string | null;
   expired: boolean;
+  /** Past the use-by, but an admin unlocked it. Only set then. */
+  unlocked?: boolean;
 };
 
 /** One line per item of the picked option (`items`), used-up lines included (`left` 0). A cancelled pick holds nothing. */
-export function holdings(redemption: Pick<Redemption, "id" | "status">, items: readonly OptionItem[], uses: readonly GrantUse[], useBy: string | null, now: Date): HeldGrant[] {
+export function holdings(redemption: Pick<Redemption, "id" | "status" | "unlocked">, items: readonly OptionItem[], uses: readonly GrantUse[], useBy: string | null, now: Date): HeldGrant[] {
   if (redemption.status !== "active") return [];
   const used = new Map<string, number>();
   for (const u of uses) {
@@ -47,7 +49,9 @@ export function holdings(redemption: Pick<Redemption, "id" | "status">, items: r
   const expired = isExpired(useBy, now);
   return items.map((i) => {
     const n = used.get(i.id) ?? 0;
-    return { optionItemId: i.id, grantKey: i.grantKey, label: i.label, special: i.special, granted: i.qty, used: n, left: Math.max(0, i.qty - n), useBy, expired };
+    // an admin's unlock makes an expired item usable again, with no new date
+    const lifted = expired && Boolean(redemption.unlocked?.includes(i.id));
+    return { optionItemId: i.id, grantKey: i.grantKey, label: i.label, special: i.special, granted: i.qty, used: n, left: Math.max(0, i.qty - n), useBy, expired: expired && !lifted, ...(lifted ? { unlocked: true } : {}) };
   });
 }
 

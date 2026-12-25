@@ -208,7 +208,7 @@ export function grantUseFor(who: { leagueId: string; discordId: string }, slug: 
       ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, starts, catalog: own ?? undefined, catalogUnread: own === null,
       syncedAt: team.syncedAt ?? league?.pulledAt ?? null,
       // the players' ratings as the last sync has them, for the check against Madden
-      before: league ? snapshotOf(league.players, form.players.map((p) => String(p.id)), "use") : null,
+      before: league ? snapshotOf(league.players, form.players.map((p) => String(p.id)), "use", league.pulledAt) : null,
     });
     if (!r.ok) return failReply(r);
     deps.used({ leagueId: who.leagueId, messageId: r.messageId });

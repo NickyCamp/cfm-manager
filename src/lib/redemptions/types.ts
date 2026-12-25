@@ -17,6 +17,8 @@ export type RedemptionEvent = {
   /** null: a draft, which members never see. */
   publishedAt: string | null;
   options: RedemptionOption[];
+  /** "Use by the advance after the Super Bowl": `useBy` is stamped when that comes (superBowl.ts). Only set when on. */
+  useBySuperBowl?: boolean;
 };
 
 export type Redemption = {
@@ -26,9 +28,11 @@ export type Redemption = {
   optionId: string;
   status: "active" | "cancelled";
   redeemedAt: string;
+  /** The option items an admin unlocked past the use-by (unlock.ts). Only set when there are any. */
+  unlocked?: string[];
 };
 
-export type GrantUseStatus = "pending" | "applied" | "cancelling" | "cancelled";
+export type GrantUseStatus = "pending" | "applied" | "cancelling" | "cancelled" | "refunded";
 /** A granted item used on a player, as far as holdings need it. */
 export type GrantUse = { redemptionId: string; optionItemId: string; qty: number; status: GrantUseStatus };
 

@@ -125,9 +125,9 @@ export async function storeTableExists(): Promise<boolean> {
   return true;
 }
 
-/** Statuses of a use that no longer count as a use (admin queue, migration 0021): a cancelled use gave its item back, and a cancel that is
- *  claimed but not finished (outcome unknown, flagged for an admin) is not counted either. */
-export const NOT_A_USE = ["cancelling", "cancelled"] as const;
+/** Statuses of a use that no longer count as a use (admin queue, migration 0021): a cancelled use gave its item back, a cancel that is
+ *  claimed but not finished (outcome unknown, flagged for an admin) is not counted either, and nor is a refunded one (migration 0036). */
+export const NOT_A_USE = ["cancelling", "cancelled", "refunded"] as const;
 export const countsAsUse = (status: unknown): boolean => !NOT_A_USE.includes(String(status ?? "") as (typeof NOT_A_USE)[number]);
 
 /** Until migration 0019 is run the status column isn't there: remembered for 30 s so a read doesn't ask twice. */

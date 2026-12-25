@@ -39,7 +39,7 @@ function poundsOf(itemKey: string, details: UseDetails, catalog: Catalog): numbe
 const WEIGHT = "wt";
 
 /** What a use changes for one player: each rating by code, and the weight. null: a boost that doesn't say (no choice recorded). */
-function changesOf(use: QueueRow, playerId: string, catalog: Catalog): Record<string, number> | null {
+export function changesOf(use: QueueRow, playerId: string, catalog: Catalog): Record<string, number> | null {
   const out = cleanAdd(riseOf(use.itemKey, use.details, playerId, catalog));
   const lbs = poundsOf(use.itemKey, use.details, catalog);
   if (lbs) out[WEIGHT] = lbs;
@@ -110,10 +110,15 @@ function stackOf(row: QueueRow, playerId: string, others: readonly QueueRow[] | 
   if (row.verifyState === "not_matched") return null;
   const change = changesOf(row, playerId, catalog);
   if (!change) return null;
-  const rest = others
-    .filter((o) => o.messageId !== row.messageId && o.status !== "cancelled" && o.details.players?.some((p) => p.id === playerId))
-    .sort(inOrder)
-    .map((o) => ({ o, change: changesOf(o, playerId, catalog) }));
+  const theirsOf = others.filter((o) => o.messageId !== row.messageId && o.status !== "cancelled" && o.details.players?.some((p) => p.id === playerId));
+  // a refunded one was taken back off in Madden (when: its appliedAt). Unless this use's values were synced after that, they may still hold it
+  const pulled = time(row.before?.at === "use" ? row.before.pulledAt ?? null : null);
+  for (const o of theirsOf) {
+    if (o.status !== "refunded" || pulled > time(o.appliedAt)) continue;
+    const gone = changesOf(o, playerId, catalog);
+    if (!gone || Object.keys(gone).some((k) => change[k])) return null;
+  }
+  const rest = theirsOf.filter((o) => o.status !== "refunded").sort(inOrder).map((o) => ({ o, change: changesOf(o, playerId, catalog) }));
   // an earlier boost that doesn't say what it did leaves every number after it unknown
   if (rest.some((x) => !x.change && inOrder(x.o, row) < 0)) return null;
   const keys = [WEIGHT, ...Object.keys(RATING_NAMES)].filter((k) => change[k]);

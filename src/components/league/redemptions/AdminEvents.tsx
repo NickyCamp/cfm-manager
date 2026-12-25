@@ -28,7 +28,7 @@ export function AdminEvents({ slug, events, items }: { slug: string; events: Adm
           <section key={event.id} className="panel" aria-labelledby={`rd-${event.id}`}>
             <h3 id={`rd-${event.id}`} className="rd-h">{event.title} <span className={`status${live ? " synced" : ""}`}>{live ? "Live" : "Draft"}</span> <span className="chip-note">{PHASE_TEXT[phase]}</span></h3>
             <p className="muted small">
-              Picking {when(event.opensAt)} to {when(event.closesAt)} · {event.useBy ? `use by ${when(event.useBy)}` : "no use-by date"}
+              Picking {when(event.opensAt)} to {when(event.closesAt)} · {event.useBy ? `use by ${when(event.useBy)}${event.useBySuperBowl ? " (the Super Bowl advance)" : ""}` : event.useBySuperBowl ? "use by the advance after the Super Bowl" : "no use-by date"}
               {!live && " · members can't see this yet"}
             </p>
             {refused === event.id && <p className="notice error" role="alert">Your changes weren&apos;t saved: someone redeemed while you were editing, so the options are now locked. You can still change the title and dates.</p>}
