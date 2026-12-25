@@ -84,6 +84,8 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
   const [dev, setDev] = useState(p.dev);
   const [showAll, setShowAll] = useState(false);
   const [storeOn, setStoreOn] = useState(false);
+  // Local-only: planning display only, no server change. Caps at 99 (no season cap) while keeping the store's locked ratings.
+  const [christmasOn, setChristmasOn] = useState(false);
 
   const group = arch.positions[pos];
   const formulas = useMemo(() => arch.groups[group] || {}, [arch, group]);
@@ -229,8 +231,8 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
 
       <FastestPath arch={arch} pos={pos} dev={dev} ratings={ratings} offset={sameGroup ? offset : 0} slots={layout.slots}
         abilities={abilities} holds={holds} edited={changed} labels={labels} ovr={ovr} scores={scores} onApply={setRatings}
-        storeOn={storeOn} setStoreOn={setStoreOn} cap={store?.cap ?? FALLBACK_CAP} season={store?.season ?? 0} storeLocked={store?.locked} />
-      {storeOn && store && <StorePlan slug={slug} store={store} p={p} ratings={ratings} pos={pos} dev={dev} labels={labels} />}
+        storeOn={storeOn} setStoreOn={setStoreOn} christmasOn={christmasOn} setChristmasOn={setChristmasOn} cap={store?.cap ?? FALLBACK_CAP} season={store?.season ?? 0} storeLocked={store?.locked} />
+      {(storeOn || christmasOn) && store && <StorePlan slug={slug} store={store} p={p} ratings={ratings} pos={pos} dev={dev} labels={labels} christmasOn={christmasOn} />}
 
       <div className="ac-grid">
         <section className="panel">
@@ -286,7 +288,7 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store }: {
   );
 }
 
-function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds, edited, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, cap, season, storeLocked }: {
+function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds, edited, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, christmasOn, setChristmasOn, cap, season, storeLocked }: {
   arch: CalcArch; pos: string; dev: number; ratings: number[]; offset: number; slots: number[]; abilities: CalcAbility[];
   /** The tier he still holds each of his abilities at. */
   holds: Map<string, CalcTierName | null>;
@@ -294,7 +296,9 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds,
   edited: boolean;
   labels: Record<string, string>; ovr: number; scores: Record<string, number>; onApply: (r: number[]) => void;
   /** Store rules on or off (kept by the calculator: the store panel under this one needs it), the highest an OTA takes a rating (the season's), and the season (0: not known). */
-  storeOn: boolean; setStoreOn: (on: boolean) => void; cap: number; season: number;
+  storeOn: boolean; setStoreOn: (on: boolean) => void;
+  /** Local-only Christmas Bonus: no season cap (99), store locked ratings kept. */
+  christmasOn: boolean; setChristmasOn: (on: boolean) => void; cap: number; season: number;
   /** The rating codes this league's store can't raise (left out: the usual ones). */
   storeLocked?: string[];
 }) {
@@ -316,12 +320,13 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds,
   const upLocked = useMemo(() => upgradeLocked(arch, pos, kind === "arch" ? name : undefined), [arch, pos, kind, name]);
   const locked = useMemo(() => (storeLocked ? storeLocked.flatMap((c) => (RATING_KEY[c] ? [RATING_KEY[c]] : [])) : STORE_LOCKED), [storeLocked]);
   const codes = storeLocked ?? Object.keys(OTA_EXCLUDED);
+  const effectiveCap = christmasOn ? 99 : (store ? cap : 99);
   const rules = useMemo(() => {
     const why: Record<string, string> = {};
     if (upgrades) for (const k of upLocked) why[k] = "in-game upgrades rarely raise";
-    if (store) for (const k of locked) why[k] = "the store can't raise";
-    return { cap: store ? cap : 99, locked: Object.keys(why), why };
-  }, [upgrades, upLocked, store, cap, locked]);
+    if (store || christmasOn) for (const k of locked) why[k] = "the store can't raise";
+    return { cap: effectiveCap, locked: Object.keys(why), why };
+  }, [upgrades, upLocked, store, christmasOn, effectiveCap, locked]);
 
   const target: PathTarget | null = kind === "ovr" ? { kind, min: ovrGoal }
     : kind === "arch" ? { kind, name, min: archGoal }
@@ -367,6 +372,7 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds,
         </> : <span className="muted small">No abilities for {pos}s.</span>)}
         <label className="ac-path-check" title="Leaves out ratings Madden's archetype upgrades rarely raise"><input type="checkbox" checked={upgrades} onChange={(e) => setUpgrades(e.target.checked)} /> In-game upgrades (no {upLocked.map((k) => SHORT[k] || labels[k] || k).join(", ")})</label>
         <label className="ac-path-check"><input type="checkbox" checked={store} onChange={(e) => setStore(e.target.checked)} /> Store rules: {season >= 1 ? `S${season} cap ${cap}` : `max ${cap}`}, {codes.length === 0 ? "any rating" : codes.length > 10 ? `${codes.length} ratings left out` : `no ${codes.join(", ")}`}</label>
+        <label className="ac-path-check"><input type="checkbox" checked={christmasOn} onChange={(e) => setChristmasOn(e.target.checked)} /> Christmas Bonus rules: No cap</label>
       </div>
       {res?.estimated && <p className="muted small">{tierPick} requirements are estimated from league data.</p>}
       {res && (!res.ok ? <p className="ac-path-msg">Can&apos;t get there: {res.reason}.</p>
@@ -380,7 +386,7 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds,
             <span className="muted small">{afterOvr} OVR after ({signed(afterOvr! - ovr)}){res.via ? `, overall through ${res.via}` : ""}</span>
             <button type="button" className="btn ac-btn-sm" onClick={() => onApply(res.ratings)}>Apply to ratings</button>
           </div>
-          {res.capped.length > 0 && <p className="muted small">{res.capped.map((k) => labels[k] || k).join(", ")} at the {cap} cap, so the rest goes into Awareness (it raises every archetype).</p>}
+          {res.capped.length > 0 && <p className="muted small">{res.capped.map((k) => labels[k] || k).join(", ")} at the {effectiveCap} cap, so the rest goes into Awareness (it raises every archetype).</p>}
           <ul className="ac-path-steps">
             {res.steps.map((s) => <li key={s.key}><span>{labels[s.key] || s.key}</span><span className="muted">{s.from} → {s.to}</span><span className="ac-delta up">+{s.to - s.from}</span></li>)}
           </ul>
