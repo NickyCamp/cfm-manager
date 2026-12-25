@@ -9,7 +9,7 @@ import { discordOfUser } from "@/lib/tickets";
 import { afterResponse, loadReview, storeSetupStrict, type ActionReply, type ReviewRow, type Setup } from "./site";
 import { loadStackableUses } from "@/lib/redemptions/db";
 import { othersFor } from "./boostText";
-import type { redrawLaterPosts as RedrawLater } from "@/lib/discord/storeQueue";
+import type { redrawOtherPosts as RedrawOthers } from "@/lib/discord/storeQueue";
 import { applyUse, cancelUse, CANCEL_OFF, queueStatus, type QueueDeps } from "./queue";
 import { loadQueueLists, loadUse, queueCancelReady, queueDb } from "./queueDb";
 import { viewOf, type QueueRow, type QueueView } from "./queueText";
@@ -47,31 +47,40 @@ export async function runQueueAction(setup: Setup, by: string, action: "apply" |
   }
   if (r.ok && r.outcome === "applied") {
     // tell #store-completed (tagging the member); the check against Madden edits that post later. After the answer: it can't change or delay Applied.
-    afterResponse(async () => { const { refreshCompletedMessage } = await import("@/lib/discord/storeQueue"); await refreshCompletedMessage(leagueId, messageId); });
+    afterResponse(async () => {
+      const { refreshCompletedMessage } = await import("@/lib/discord/storeQueue");
+      await refreshCompletedMessage(leagueId, messageId);
+      await redrawStoreOthers(leagueId, r.row);
+    });
   }
   if (r.ok && r.outcome === "cancelled") {
-    // the tracker first: the later posts take what's left of the route's time
+    // the tracker first: the other posts take what's left of the route's time
     afterResponse(async () => {
-      try { const { markStoreDirty } = await import("@/lib/discord/storeTracker"); await markStoreDirty(leagueId, r.row.usedAt); } finally { await afterStoreCancel(leagueId, r.row); }
+      try { const { markStoreDirty } = await import("@/lib/discord/storeTracker"); await markStoreDirty(leagueId, r.row.usedAt); } finally { await redrawStoreOthers(leagueId, r.row); }
     });
+  }
+  // a cancel that wasn't confirmed leaves the use 'cancelling': nothing certain can be said on top of it
+  if (action === "cancel" && !r.ok && (r.code === "unconfirmed" || r.code === "unavailable")) {
+    afterResponse(async () => { const now = await loadUse(leagueId, messageId); if (now?.status === "cancelling") await redrawStoreOthers(leagueId, now); });
   }
   if (r.ok) return { status: 200, body: { ok: true, outcome: r.outcome, ...(view ? { view } : {}) } };
   return { status: queueStatus(r.code), body: { ok: false, code: r.code, error: r.error, ...(r.needsAdmin ? { needsAdmin: true } : {}), ...(view ? { view } : {}) } };
 }
 
-/** What redrawing the later posts after a store cancel needs from outside (the tests stand fakes in for it). */
-export type AfterCancelDeps = Parameters<typeof RedrawLater>[1];
-const realAfterCancel = (leagueId: string): AfterCancelDeps => ({
+/** What redrawing the other posts after a store use changed needs from outside (the tests stand fakes in for it). */
+export type RedrawDeps = Parameters<typeof RedrawOthers>[1];
+const realRedraw = (leagueId: string): RedrawDeps => ({
   uses: () => loadStackableUses(leagueId),
-  store: async (messageId) => (await import("@/lib/discord/storeQueue")).refreshQueueMessage(leagueId, messageId),
+  store: async (messageId) => (await import("@/lib/discord/storeQueue")).redrawQueuePost(leagueId, messageId),
   grant: async (messageId) => (await import("@/lib/discord/redemptionTracker")).refreshGrantPost(leagueId, messageId),
   log: (m) => console.error(m),
 });
 
-/** After a store use was cancelled, from the site's page or the Discord button: the later waiting posts on its players, store and redeemed. */
-export async function afterStoreCancel(leagueId: string, cancelled: QueueRow, deps: AfterCancelDeps = realAfterCancel(leagueId)): Promise<void> {
-  const { redrawLaterPosts } = await import("@/lib/discord/storeQueue");
-  await redrawLaterPosts(cancelled, deps);
+/** After a store use was applied, cancelled, left 'cancelling' or settled by hand (or its check against Madden moved): the other waiting posts
+ *  on its players, store and redeemed. Never throws. */
+export async function redrawStoreOthers(leagueId: string, changed: QueueRow, deps: RedrawDeps = realRedraw(leagueId)): Promise<void> {
+  const { redrawOtherPosts } = await import("@/lib/discord/storeQueue");
+  await redrawOtherPosts(changed, deps);
 }
 
 /** What the site's route needs from outside (a fake stands in for it in the tests). */

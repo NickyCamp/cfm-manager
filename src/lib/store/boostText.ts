@@ -55,37 +55,30 @@ const bounded = (key: string, v: number) => (key === WEIGHT ? v : Math.min(MAX_R
 const appliedBy = (a: QueueRow, b: string | null) => a.status === "applied" && time(a.appliedAt) <= time(b);
 
 /**
- * Where `key` stands when `use` is applied: its own snapshot value, plus every other use on the player that goes before it and is certainly not
- * in that value. null: not certain. `others`: the other uses on the player that aren't cancelled, in the order made, with what each changes.
+ * How an earlier use stands to `use`'s snapshot: "held" (already in it), "add" (goes on top of it), null (can't be told). One answer for all the
+ * earlier use changes, ratings and weight: it was done or it wasn't, so values that say both say nothing.
  */
-function startOf(use: QueueRow, playerId: string, key: string, own: number, others: readonly { o: QueueRow; change: Record<string, number> }[]): number | null {
-  let value = own;
-  for (const { o, change } of others) {
-    const rise = change[key];
-    if (!rise) continue;
-    if (inOrder(o, use) > 0) {
-      // a later one done in Madden ahead of this one: the player no longer stands where this use's numbers say
-      if (o.status === "applied" && (use.status === "pending" || !(time(o.appliedAt) >= time(use.appliedAt)))) return null;
-      continue;
-    }
-    if (o.status === "pending" ? o.needsReview : o.status !== "applied" || (o.verifyState !== "waiting" && o.verifyState !== "confirmed")) return null;
-    const base = snapshotValue(o, playerId, key);
-    if (base === undefined) return null;
-    const result = bounded(key, ((key === WEIGHT ? undefined : o.details.from?.[playerId]?.[key]) ?? base) + rise);
-    // seen in Madden by a sync before this use's snapshot: `own` holds it, whatever has moved it since (progression, regression). A sync
-    // only moments before the use may not be in the snapshot yet, so then the values below decide
-    if (o.status === "applied" && o.verifyState === "confirmed" && time(o.verifySyncAt) + SNAPSHOT_LAG_MS <= time(use.usedAt)) continue;
-    if (base === own) {
-      // made on the same synced value, so not in `own`: it goes on top. An applied use's record needs it to have been applied first
-      if (use.status === "applied" && !appliedBy(o, use.appliedAt)) return null;
-      value = bounded(key, value + rise);
-      continue;
-    }
-    // applied before this use was made, and `own` is exactly what it leaves: synced, not yet checked
-    if (appliedBy(o, use.usedAt) && result === own) continue;
-    return null;
+function standsAs(use: QueueRow, o: QueueRow, playerId: string, change: Record<string, number>): "held" | "add" | null {
+  if (o.status === "pending" ? o.needsReview : o.status !== "applied" || (o.verifyState !== "waiting" && o.verifyState !== "confirmed")) return null;
+  // seen in Madden by a sync before this use's snapshot: it holds it, whatever has moved since (progression, regression). A sync only
+  // moments before the use may not be in the snapshot yet, so then the values below decide
+  if (o.status === "applied" && o.verifyState === "confirmed" && time(o.verifySyncAt) + SNAPSHOT_LAG_MS <= time(use.usedAt)) return "held";
+  let same = true, done = true;
+  for (const [key, rise] of Object.entries(change)) {
+    const base = snapshotValue(o, playerId, key), now = snapshotValue(use, playerId, key);
+    if (base === undefined || now === undefined) return null;
+    same &&= base === now;
+    done &&= bounded(key, ((key === WEIGHT ? undefined : o.details.from?.[playerId]?.[key]) ?? base) + rise) === now;
   }
-  return value;
+  if (same) {
+    // made on the same synced values, so not in this snapshot: it goes on top. Not when a sync before the snapshot already failed to show it
+    // (after more than one check, when the first was can't be told)
+    if (o.status === "applied" && o.verifyState === "waiting" && o.verifyChecks > 0 && (o.verifyChecks > 1 || time(o.verifySyncAt) + SNAPSHOT_LAG_MS <= time(use.usedAt))) return null;
+    // an applied use's record needs the earlier one to have been applied first
+    return use.status === "applied" && !appliedBy(o, use.appliedAt) ? null : "add";
+  }
+  // applied before this use was made, and the snapshot is exactly what it leaves: synced, not yet checked
+  return done && appliedBy(o, use.usedAt) ? "held" : null;
 }
 
 const signed = (n: number) => (n < 0 ? String(n) : `+${n}`);
@@ -106,16 +99,27 @@ export function boostText(row: QueueRow, playerId: string, others: readonly Queu
       .map((o) => ({ o, change: changesOf(o, playerId, catalog) }));
     // an earlier boost that doesn't say what it did leaves every number after it unknown
     if (rest.some((x) => !x.change && inOrder(x.o, row) < 0)) return null;
-    const known = rest.map((x) => ({ o: x.o, change: x.change ?? {} }));
+    const keys = [WEIGHT, ...Object.keys(RATING_NAMES)].filter((k) => change[k]);
+    /** What goes on top of the snapshot, in the order made. */
+    const onTop: Record<string, number>[] = [];
+    for (const x of rest) {
+      const theirs = x.change ?? {};
+      if (!keys.some((k) => theirs[k])) continue;
+      if (inOrder(x.o, row) > 0) {
+        // a later one done in Madden ahead of this one: the player no longer stands where this use's numbers say
+        if (x.o.status === "applied" && (row.status === "pending" || !(time(x.o.appliedAt) >= time(row.appliedAt)))) return null;
+        continue;
+      }
+      const how = standsAs(row, x.o, playerId, theirs);
+      if (!how) return null;
+      if (how === "add") onTop.push(theirs);
+    }
 
     const out: string[] = [];
-    for (const key of [WEIGHT, ...Object.keys(RATING_NAMES)]) {
-      const n = change[key];
-      if (!n) continue;
-      const own = snapshotValue(row, playerId, key);
+    for (const key of keys) {
+      const n = change[key], own = snapshotValue(row, playerId, key);
       if (own === undefined) return null;
-      const start = startOf(row, playerId, key, own, known);
-      if (start === null) return null;
+      const start = onTop.reduce((v, c) => bounded(key, v + (c[key] ?? 0)), own);
       const after = bounded(key, start + n), landed = after - start;
       if (key === WEIGHT) out.push(`Weight ${signed(n)} lbs (${start} → ${after})`);
       else out.push(`${key} ${n > 0 ? signed(landed) : landed} (${start} → ${after})${n > 0 && landed < n ? ` (capped at ${MAX_RATING})` : ""}`);

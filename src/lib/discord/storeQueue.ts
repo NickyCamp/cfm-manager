@@ -216,21 +216,35 @@ export async function refreshCompletedMessage(leagueId: string, messageId: strin
   }
 }
 
+/** Draws a use's post for the admins again, and once more when the use changed while the edit was going out. Never posts a new one. */
+export async function redrawQueuePost(leagueId: string, messageId: string, deps: QueueMsgDeps = realDeps()): Promise<void> {
+  for (let n = 0; n < 3; n++) {
+    const was = await deps.row(leagueId, messageId);
+    if (!was?.queueMessageId) return;
+    await refreshQueueMessage(leagueId, messageId, deps);
+    const now = await deps.row(leagueId, messageId);
+    if (!now || (now.status === was.status && now.needsReview === was.needsReview)) return;
+  }
+}
+
 /**
- * After a use was cancelled: the waiting posts made after it on the same players are drawn again, since their numbers may have counted it.
- * Store and redeemed uses alike, each through its own queue (`store`, `grant`). Never throws: a failure is logged and the rest go on.
+ * After a use was applied or cancelled (or its cancel wasn't confirmed): every other waiting post on its players is drawn again, earlier and
+ * later ones, since what they can say may have changed (one applied out of order has no certain numbers left). Store and redeemed uses
+ * alike, each through its own queue (`store`, `grant`). Never throws: a failure is logged and the rest go on.
  */
-export async function redrawLaterPosts(cancelled: QueueRow, o: { uses(): Promise<QueueRow[]>; store(messageId: string): Promise<unknown>; grant(messageId: string): Promise<unknown>; log(message: string): void }): Promise<void> {
-  const failed = (what: string, e: unknown) => { try { o.log(`queue: after cancelling use ${cancelled.requestId}, ${what}: ${(e as Error).message}`); } catch { /* logging must not throw either */ } };
+export async function redrawOtherPosts(changed: QueueRow, o: { uses(): Promise<QueueRow[]>; store(messageId: string): Promise<unknown>; grant(messageId: string): Promise<unknown>; log(message: string): void }): Promise<void> {
+  const failed = (what: string, e: unknown) => { try { o.log(`queue: after use ${changed.requestId} changed, ${what}: ${(e as Error).message}`); } catch { /* logging must not throw either */ } };
   try {
-    const players = new Set(cancelled.details.players.map((p) => p.id));
+    const players = new Set(changed.details.players.map((p) => p.id));
     if (!players.size) return;
-    const later = (await o.uses()).filter((r) => r.status === "pending" && r.queueMessageId && r.messageId !== cancelled.messageId
-      && Date.parse(r.usedAt) >= Date.parse(cancelled.usedAt) && r.details.players.some((p) => players.has(p.id)));
-    for (const r of later) {
-      try { await (r.messageId.startsWith("grant:") ? o.grant : o.store)(r.messageId); } catch (e) { failed(`couldn't redraw the post of use ${r.requestId}`, e); }
+    const others = (await o.uses()).filter((r) => r.status === "pending" && r.queueMessageId && r.messageId !== changed.messageId && r.details.players.some((p) => players.has(p.id)));
+    if (!others.length) return;
+    const { withMaxWait } = await import("./rest");
+    for (const r of others) {
+      // a long rate limit isn't waited out: these are extra edits, after the work that was asked for
+      try { await withMaxWait(10_000, () => (r.messageId.startsWith("grant:") ? o.grant : o.store)(r.messageId)); } catch (e) { failed(`couldn't redraw the post of use ${r.requestId}`, e); }
     }
-  } catch (e) { failed("couldn't find the later posts to redraw", e); }
+  } catch (e) { failed("couldn't find the other posts to redraw", e); }
 }
 
 /** Posts the "needs an admin" line for a flagged request. Never throws; false when nothing was posted. */

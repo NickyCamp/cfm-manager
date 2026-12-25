@@ -13,7 +13,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Mutate, SettingsResult } from "@/lib/leagueSettingsCore";
 import { dc, dcWithFiles, sleep, withMaxWait } from "./rest";
-import { redrawLaterPosts, refreshCompletedMessage, refreshQueueMessage, type QueueIds, type QueueMsgDeps } from "./storeQueue";
+import { redrawOtherPosts, redrawQueuePost, refreshCompletedMessage, refreshQueueMessage, type QueueIds, type QueueMsgDeps } from "./storeQueue";
 import { discordOf } from "./links";
 import { drawPng } from "./pictures";
 import { itemEffect, renderRedemptionInfo, type RedemptionPictureOptions } from "./redemptionInfoImage";
@@ -60,7 +60,7 @@ export type PostDeps = {
   base: string;
   now(): Date;
   log(message: string): void;
-  /** Draws a store use's post for the admins again (after a cancel here). Left out: the store's own. */
+  /** Draws a store use's post for the admins again (after a redeemed use was applied or cancelled). Left out: the store's own. */
   storePost?(leagueId: string, messageId: string): Promise<unknown>;
   /** The wait between a redraw's Discord calls. Left out: a real one. */
   pause?(ms: number): Promise<unknown>;
@@ -654,6 +654,7 @@ export async function postUseApplied(leagueId: string, messageId: string, deps: 
     await refreshQueueMessage(leagueId, messageId, q);
     await refreshCompletedMessage(leagueId, messageId, q);
   });
+  await redrawOthersOf(leagueId, messageId, deps);
 }
 
 /** After an admin cancelled a use: the queue post shows it, a log line, and the tracker gives the item back. */
@@ -667,19 +668,32 @@ export async function postUseCancelled(leagueId: string, messageId: string, deps
       await logLine(deps, ctx, `↩️ ${byWhom(v.by)} cancelled <@${v.discordUserId}>'s use of ${useWords(v, false)}${v.reason ? `: ${plain(v.reason)}` : ""}. The item is theirs again.`);
     });
     await refreshTracker(deps, leagueId, use.eventId, problems);
-    // after the tracker, so it comes first within the route's time
-    await redrawLaterPosts(use.row, {
-      uses: () => ctx.db.others(),
-      store: (id) => (deps.storePost ?? refreshQueueMessage)(leagueId, id),
-      grant: (id) => refreshQueueMessage(leagueId, id, queueDeps(deps, ctx)),
-      log: deps.log,
-    });
   });
+  // after the tracker, so it comes first within the route's time
+  await redrawOthersOf(leagueId, messageId, deps);
 }
 
-/** Draws one redeemed use's post for the admins again (after a store use was cancelled). Never throws. */
+/** After a redeemed use was applied or cancelled: the other waiting posts on its players, store and redeemed. Outside posting(), so the store's
+ *  are drawn where the redemption channels aren't there or can't be read too. Never throws. */
+async function redrawOthersOf(leagueId: string, messageId: string, deps: PostDeps): Promise<void> {
+  try {
+    const db = deps.db(leagueId);
+    const use = await db.use(messageId);
+    if (!use || (use.row.status !== "applied" && use.row.status !== "cancelled")) return;
+    await redrawOtherPosts(use.row, {
+      uses: () => db.others(),
+      store: (id) => (deps.storePost ?? redrawQueuePost)(leagueId, id),
+      grant: (id) => refreshGrantPost(leagueId, id, deps),
+      log: deps.log,
+    });
+  } catch (e) {
+    try { deps.log(`redemptions: couldn't redraw the other posts after use ${messageId}: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
+  }
+}
+
+/** Draws one redeemed use's post for the admins again (after another use on the player changed). Never throws. */
 export async function refreshGrantPost(leagueId: string, messageId: string, deps: PostDeps = realPostDeps()): Promise<void> {
-  await posting(leagueId, deps, "redrawing a later use's post", async (ctx) => { await refreshQueueMessage(leagueId, messageId, queueDeps(deps, ctx)); });
+  await posting(leagueId, deps, "redrawing another use's post", async (ctx) => { await redrawQueuePost(leagueId, messageId, queueDeps(deps, ctx)); });
 }
 
 // ---------- redrawing the posts of uses already made ----------

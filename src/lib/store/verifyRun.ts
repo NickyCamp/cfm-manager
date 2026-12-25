@@ -146,6 +146,9 @@ export async function verifyLeague(league: { id: string; slug: string; lastSynce
       const q = await import("@/lib/discord/storeQueue");
       await q.refreshQueueMessage(league.id, messageId);
       await q.refreshCompletedMessage(league.id, messageId);
+      // what the check found changes what the other waiting posts on these players can say
+      const row = await db.loadUse(league.id, messageId);
+      if (row) await (await import("./queueSite")).redrawStoreOthers(league.id, row);
     },
     flag: async (n) => { const q = await import("@/lib/discord/storeQueue"); await q.postFlagNotice(league.id, n); },
     now: () => new Date(),

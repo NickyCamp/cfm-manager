@@ -10,7 +10,7 @@ import { grantQueueEnv, redemptionEventChoices, redemptionUpdateCmd, type TapDep
 import { channelsOf, GRANT_QUEUE_IDS, leftoverPosts, removeLeftoverPosts, postEvent, realPostDeps, redrawUsePosts, refreshGrantPost, refreshLiveEvents, splitMessages, type PostDeps } from "../src/lib/discord/redemptionTracker";
 import { queueCancelGate, queueTap, refreshQueueMessage, type QueueMsgDeps } from "../src/lib/discord/storeQueue";
 import { rowOf } from "../src/lib/store/queueDb";
-import { afterStoreCancel } from "../src/lib/store/queueSite";
+import { redrawStoreOthers } from "../src/lib/store/queueSite";
 import { viewOf } from "../src/lib/store/queueText";
 import { COMMANDS } from "../src/lib/discord/commands";
 import type { LinkedLeague } from "../src/lib/discord/links";
@@ -896,19 +896,87 @@ test("cancelling an OTA redraws later boosts too, and a redraw that fails doesn'
   assert.ok(w.logs.some((l) => l.includes("store is down")));
 });
 
-test("a store cancel redraws the later redeemed post", async () => {
+/** The redraw after a store use changed, over the fake world. */
+const storeChanged = (w: ReturnType<typeof world>, row: Row) => redrawStoreOthers(LEAGUE, rowOf(row), {
+  uses: () => redemptionPostDb(LEAGUE, w.client).others(), grant: (id) => refreshGrantPost(LEAGUE, id, w.deps), store: async () => assert.fail("no other store use"), log: (m) => w.logs.push(m),
+});
+
+test("a store use applied, left cancelling or cancelled redraws the redeemed posts on the player", async () => {
   const w = world();
   await w.publish();
   const pickId = await w.pick();
   w.tables.store_uses.push(storeUse());
   const use = await w.use(1, pickId, boost({ used_at: at(1) }));
   const post = () => w.discord.messages.get(String(use.queue_message_id))!.content;
+  const store = w.tables.store_uses[0];
   assert.ok(post().includes(SECOND));
-  cancelRow(w.tables.store_uses[0]);
-  await afterStoreCancel(LEAGUE, rowOf(w.tables.store_uses[0]), {
-    uses: () => redemptionPostDb(LEAGUE, w.client).others(), grant: (id) => refreshGrantPost(LEAGUE, id, w.deps), store: async () => assert.fail("no later store use"), log: (m) => w.logs.push(m),
-  });
+  // its cancel wasn't confirmed: nothing certain goes on top of it until an admin settles it
+  Object.assign(store, { status: "cancelling", needs_review: true });
+  await storeChanged(w, store);
+  assert.ok(post().includes(PLAIN));
+  // settled by hand as cancelled
+  cancelRow(store);
+  await storeChanged(w, store);
   assert.ok(post().includes(FIRST));
+});
+
+test("applying a later use first leaves the earlier one's post without numbers, store posts too", async () => {
+  const { w, first, second, post } = await twoSteroids();
+  const store = storeSide(w);
+  w.tables.store_uses.push(storeUse({ used_at: at(0) }));
+  await store.draw(STORE_ID);
+  assert.match(store.drawn.at(-1)!, /SPD \+1 \(94 → 95\)/);
+  applyRow(second);
+  await afterGrantApplied({ leagueId: LEAGUE, messageId: String(second.message_id) }, { ...w.deps, storePost: (_l, id) => store.draw(id) });
+  assert.ok(post(first.queue_message_id).content.includes(PLAIN));
+  assert.ok(store.drawn.at(-1)!.includes(PLAIN));
+});
+
+test("a store use applied first leaves an earlier redeemed post without numbers", async () => {
+  const w = world();
+  await w.publish();
+  const pickId = await w.pick();
+  const use = await w.use(1, pickId, boost({ used_at: at(1) }));
+  w.tables.store_uses.push(storeUse({ used_at: at(2) }));
+  applyRow(w.tables.store_uses[0]);
+  await storeChanged(w, w.tables.store_uses[0]);
+  assert.ok(w.discord.messages.get(String(use.queue_message_id))!.content.includes(PLAIN));
+});
+
+test("store posts are redrawn after a redeemed use changes even when the redemption channels can't be read, and a failure is only logged", async () => {
+  for (const channels of [async () => null, async (): Promise<never> => { throw new Error("settings unreadable"); }]) {
+    const w = world();
+    await w.publish();
+    const pickId = await w.pick();
+    const use = await w.use(1, pickId, boost({ used_at: at(1) }));
+    const store = storeSide(w);
+    w.tables.store_uses.push(storeUse({ used_at: at(2) }));
+    await store.draw(STORE_ID);
+    assert.match(store.drawn.at(-1)!, /SPD \+1 \(95 → 96\)/);
+    cancelRow(use);
+    await afterGrantCancelled({ leagueId: LEAGUE, messageId: String(use.message_id) }, { ...w.deps, channels, storePost: (_l, id) => store.draw(id) });
+    assert.match(store.drawn.at(-1)!, /SPD \+1 \(94 → 95\)/);
+    await afterGrantCancelled({ leagueId: LEAGUE, messageId: String(use.message_id) }, { ...w.deps, channels, storePost: async () => { throw new Error("store is down"); } });
+    assert.ok(w.logs.some((l) => l.includes("store is down")));
+  }
+});
+
+test("another use's post is drawn again when its use is applied while the edit goes out, and no new post is made", async () => {
+  const { w, first, second, post } = await twoSteroids();
+  const third = await w.use(3, String(first.redemption_id), boost({ used_at: at(3) }));
+  cancelRow(third);
+  let tapped = false;
+  const dc: PostDeps["dc"] = async (method, path, body, files) => {
+    const r = await w.deps.dc(method, path, body, files);
+    if (method === "PATCH" && path.endsWith(String(second.queue_message_id)) && !tapped) { tapped = true; applyRow(second, 11); }
+    return r;
+  };
+  const mark = w.discord.mark();
+  await refreshGrantPost(LEAGUE, String(second.message_id), { ...w.deps, dc });
+  assert.match(post(second.queue_message_id).content, /Applied/);
+  second.queue_message_id = null;
+  await refreshGrantPost(LEAGUE, String(second.message_id), w.deps);
+  assert.ok(!w.discord.calls.slice(mark).some((c) => c.method === "POST"));
 });
 
 /** Both posts of an applied use and the second's queue post, worded as before this change. */

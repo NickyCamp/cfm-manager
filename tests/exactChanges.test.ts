@@ -126,6 +126,34 @@ test("an OTA seen in Madden between two waiting Steroids: the later one is never
   assert.equal(todo(later, [seen, a, later]), PLAIN_ATHLETIC);
 });
 
+test("a sync before this use that didn't show an applied one: whether it was done can't be told", () => {
+  const first = athletic();
+  const second = daysLater(athletic(), 7);
+  const missed = (syncAt: string, checks = 1) => ({ ...applied(first, after(first), "waiting", syncAt), verifyChecks: checks });
+  assert.equal(todo(second, [missed(after(first, 3600)), second]), PLAIN_ATHLETIC);
+  // the failed check was of a sync after this use was made, so it says nothing about this snapshot
+  const soon = athletic();
+  const early = { ...applied(first, after(first), "waiting", after(soon, 3600)), verifyChecks: 1 };
+  assert.match(todo(soon, [early, soon]), FROM_95);
+  // checked more than once: the first may have been before
+  assert.equal(todo(soon, [{ ...early, verifyChecks: 2 }, soon]), PLAIN_ATHLETIC);
+});
+
+test("an earlier use was done or it wasn't: values that say both, on any of its ratings, give no numbers", () => {
+  const first = athletic(), second = athletic();
+  const early = applied(first, after(first));
+  // speed reads as done, acceleration as not
+  const mixed = { ...second, before: snap({ ...RATINGS, SPD: 95 }) };
+  assert.equal(todo(mixed, [early, mixed]), PLAIN_ATHLETIC);
+  // the same when this use only raises the speed
+  const speedOnly: ItemEffect = { kind: "fixed", choices: [{ key: "s", label: "S", add: { SPD: 1 } }] };
+  const one = row("c_speed", { effect: speedOnly }, { before: snap({ ...RATINGS, SPD: 95 }) });
+  assert.equal(todo(one, [early, one]), "c_speed: +1 SPD");
+  // a waiting one whose other rating has moved since
+  const moved = { ...row("c_speed", { effect: speedOnly }), before: snap({ ...RATINGS, ACC: 97 }) };
+  assert.equal(todo(moved, [first, moved]), "c_speed: +1 SPD");
+});
+
 test("anything that can't be told gives the plain effect for the whole line", () => {
   const first = athletic(), second = athletic();
   const plainWith = (other: QueueRow, mine: QueueRow = second) => assert.equal(todo(mine, [other, mine]), PLAIN_ATHLETIC);
