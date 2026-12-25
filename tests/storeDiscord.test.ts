@@ -280,6 +280,7 @@ test("a use announcement says the plain effect when the numbers can't be told or
   const said: string[] = [], real = console.error;
   console.error = (m: string) => { said.push(m); };
   try { for (const c of cases) assert.equal((await announced(ota, c)).line, `${ALEX}AWR +4`); } finally { console.error = real; }
+  assert.match((await announced(ota, { row: async () => null })).logs.join("\n"), /couldn't read the saved use site:0+1,/);
   // a use with no saved id to read
   const f = fakeAnnounce({ row: async () => assert.fail("nothing to read"), others: async () => assert.fail("nothing to read") });
   assert.equal(await announceUse({ ...notice, itemKey: "ota", team: "TST", details: ota.details }, f.deps), true);

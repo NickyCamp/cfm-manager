@@ -926,8 +926,13 @@ test("verify: a rating at the season's cap counts as matched", () => {
   const b = before({ "1": snap({ AWR: 87 }) });
   assert.equal(verifyUse("ota", d, b, 88, { "1": snap({ AWR: 88 }) }).state, "confirmed", "87 + 4 hits the season 2 cap of 88");
   assert.equal(verifyUse("ota", d, b, 88, { "1": snap({ AWR: 87 }) }).state, "not_matched");
-  // a rating already over the cap needs nothing more
-  assert.equal(verifyUse("ota", det({ "1": { AWR: 2 } }), before({ "1": snap({ AWR: 90 }) }), 88, { "1": snap({ AWR: 90 }) }).state, "confirmed");
+  // a rating already over the cap needs nothing more, and can't show the use either: not flagged, not confirmed
+  const over = verifyUse("ota", det({ "1": { AWR: 2 } }), before({ "1": snap({ AWR: 90 }) }), 88, { "1": snap({ AWR: 90 }) });
+  assert.equal(over.state, "cant_check");
+  assert.match((over as { why: string }).why, /nothing in the synced ratings could show this use/);
+  // one rating that can show it is enough
+  const b2 = before({ "1": snap({ AWR: 90, MCV: 60 }) });
+  assert.equal(verifyUse("ota", det({ "1": { AWR: 2, MCV: 3 } }), b2, 88, { "1": snap({ AWR: 90, MCV: 63 }) }).state, "confirmed");
 });
 
 test("verify: an OTA split across two players is checked player by player", () => {
@@ -953,7 +958,7 @@ test("verify: Steroid (Throw Power, or the five athletic ratings) and Bulking Di
   const thp: UseDetails = { players: p, choice: "thp" };
   assert.equal(verifyUse("steroid", thp, before({ "1": snap({ THP: 90 }) }), 91, { "1": snap({ THP: 91 }) }).state, "confirmed");
   assert.equal(verifyUse("steroid", thp, before({ "1": snap({ THP: 90 }) }), 91, { "1": snap({ THP: 90 }) }).state, "not_matched");
-  assert.equal(verifyUse("steroid", thp, before({ "1": snap({ THP: 99 }) }), 91, { "1": snap({ THP: 99 }) }).state, "confirmed", "already at 99");
+  assert.equal(verifyUse("steroid", thp, before({ "1": snap({ THP: 99 }) }), 91, { "1": snap({ THP: 99 }) }).state, "cant_check", "already at 99: nothing can show it");
   const ath: UseDetails = { players: p, choice: "athletic" };
   const b = before({ "1": snap({ SPD: 80, ACC: 81, AGI: 82, COD: 83, JMP: 84 }) });
   assert.equal(verifyUse("steroid", ath, b, 91, { "1": snap({ SPD: 81, ACC: 82, AGI: 83, COD: 84, JMP: 85 }) }).state, "confirmed");
@@ -1277,10 +1282,10 @@ test("queueDb: saving a message id reports a database error as 'error', only a m
 
 // ---------- the check and the posts' exact numbers ----------
 
-/** A use of player 1 by the admin's member, made `hour` o'clock on the 9th, with AWR 78 and SPD 90 synced then. */
+/** A use of player 1 by the admin's member, made `hour` o'clock on the 9th, with AWR 78 and SPD 80 synced then. */
 const stacked = (n: number, hour: number, over: Partial<QueueRow> = {}): QueueRow => waitingRow({
   messageId: `site:${String(n).padStart(20, "0")}`, requestId: String(n).padStart(20, "0"), usedAt: `2026-12-09T${String(hour).padStart(2, "0")}:00:00.000Z`,
-  itemKey: "ota", details: det({ "1": { AWR: 4 } }), before: before({ "1": snap({ AWR: 78, SPD: 90, STR: 70, ACC: 80, AGI: 80, COD: 80, JMP: 80 }) }), ...over,
+  itemKey: "ota", details: det({ "1": { AWR: 4 } }), before: before({ "1": snap({ AWR: 78, SPD: 80, STR: 70, ACC: 80, AGI: 80, COD: 80, JMP: 80 }) }), ...over,
 });
 const secondOta = (over: Partial<QueueRow> = {}) => stacked(2, 10, { details: det({ "1": { AWR: 3 } }, { from: { "1": { AWR: 82 } } }), ...over });
 const waitingStill: Partial<QueueRow> = { status: "pending", appliedBy: null, appliedAt: null, verifyState: null };
@@ -1316,18 +1321,71 @@ test("two stacked OTAs still confirm at their totals, and one that is missing st
   // one still flagged for an admin may never be applied
   assert.equal((await checkOf(second, [{ ...waiting, needsReview: true }, second], { AWR: 81 })).state, "confirmed");
   // another member's waiting use isn't part of the plain floor
-  assert.equal((await checkOf(second, [{ ...waiting, discordUserId: "100000000000000007" }, second], { AWR: 81 })).state, "confirmed");
+  const own = secondOta({ details: det({ "1": { AWR: 3 } }) });
+  assert.equal((await checkOf(own, [{ ...waiting, discordUserId: "100000000000000007" }, own], { AWR: 81 })).state, "confirmed");
 });
 
 test("a certain number is what the check expects: a Bulking Diet's speed loss before a Steroid", async () => {
   const bulk = stacked(1, 9, { itemKey: "bulking", details: { players: det({ "1": {} }).players } });
   const shot = stacked(2, 10, { itemKey: "steroid", details: { players: det({ "1": {} }).players, choice: "athletic" } });
-  // the post said SPD 89 -> 90: that is enough, though the snapshot alone would ask for 91
-  const took = { SPD: 90, STR: 72, ACC: 81, AGI: 81, COD: 81, JMP: 81 };
+  // the post said SPD 79 -> 80: that is enough, though the snapshot alone would ask for 81
+  const took = { SPD: 80, STR: 72, ACC: 81, AGI: 81, COD: 81, JMP: 81 };
   assert.equal((await checkOf(shot, [bulk, shot], took)).state, "confirmed");
-  assert.match((await checkOf(shot, [bulk, shot], { ...took, SPD: 89 })).note!, /SPD is 89, expected at least 90 \(was 90, -1 from earlier items, \+1\)/);
-  // and when it isn't certain (the Bulking Diet still waiting), the loss is still allowed for
-  assert.equal((await checkOf(shot, [{ ...bulk, ...waitingStill }, shot], took)).state, "confirmed");
+  assert.match((await checkOf(shot, [bulk, shot], { ...took, SPD: 79 })).note!, /SPD is 79, expected at least 80 \(was 80, -1 from earlier items, \+1\)/);
+  // and when it isn't certain (a sync looked for the Bulking Diet and didn't show it), an applied loss is still allowed for
+  assert.equal((await checkOf(shot, [{ ...bulk, verifyChecks: 1 }, shot], took)).state, "confirmed");
+  // a waiting one can't have taken anything off yet
+  const pending = await checkOf(shot, [{ ...bulk, ...waitingStill }, shot], took);
+  assert.equal(pending.state, "waiting");
+  assert.match(pending.note!, /SPD is 80, expected at least 81/);
+});
+
+/** A waiting Bulking Diet (SPD -1) made before the use. */
+const diet = (n: number, over: Partial<QueueRow> = {}) => stacked(n, 8, { itemKey: "bulking", details: { players: det({ "1": {} }).players }, ...waitingStill, ...over });
+
+test("a speed OTA behind waiting Bulking Diets is not confirmed while the speed reads as before", async () => {
+  const one = stacked(3, 10, { details: det({ "1": { SPD: 1 } }) });
+  assert.equal((await checkOf(one, [diet(1), one], { SPD: 80 })).state, "waiting");
+  assert.equal((await checkOf(one, [diet(1), one], { SPD: 81 })).state, "confirmed");
+  const two = stacked(3, 10, { details: det({ "1": { SPD: 2 } }) });
+  assert.equal((await checkOf(two, [diet(1), diet(2), two], { SPD: 80 })).state, "waiting");
+  // applied, the diet's loss leaves the OTA only making it up: 80 reads the same without either, so it never confirms
+  const behind = await checkOf(one, [diet(1, { status: "applied", appliedAt: APPLIED_AT, verifyState: "waiting", verifyChecks: 1 }), one], { SPD: 80 });
+  assert.equal(behind.state, "cant_check");
+  // and speed below even that is a miss
+  assert.equal((await checkOf(one, [diet(1, { status: "applied", appliedAt: APPLIED_AT, verifyState: "waiting", verifyChecks: 1 }), one], { SPD: 79 })).state, "waiting");
+});
+
+test("a loss the use's own snapshot already shows is not taken off again", async () => {
+  // the diet was made at 80 and is in this use's 79 already
+  const use = stacked(3, 10, { details: det({ "1": { SPD: 2 } }), before: before({ "1": snap({ SPD: 79 }) }) });
+  const applied = diet(1, { status: "applied", appliedAt: "2026-12-09T09:00:00.000Z", verifyState: "waiting", verifyChecks: 1 });
+  assert.equal((await checkOf(use, [applied, use], { SPD: 81 })).state, "confirmed");
+  assert.match((await checkOf(use, [applied, use], { SPD: 80 })).note!, /expected at least 81/);
+});
+
+test("a stale snapshot doesn't lower what was promised when the use was made", async () => {
+  // the use was told 82 -> 85; its snapshot (taken at Applied, so the posts' numbers aren't certain) read 78
+  const late = secondOta({ before: { at: "applied", players: { "1": snap({ AWR: 78 }) } } });
+  assert.match((await checkOf(late, [late], { AWR: 81 })).note!, /expected at least 85/);
+  assert.equal((await checkOf(late, [late], { AWR: 85 })).state, "confirmed");
+  // one that counted and has since been cancelled, is being cancelled or was flagged: the new floor wins
+  const gone = (over: Partial<QueueRow>) => stacked(1, 9, { ...waitingStill, ...over });
+  for (const first of [gone({ status: "cancelled", appliedAt: "2026-12-09T11:00:00.000Z" }), gone({ status: "cancelled" }), gone({ status: "cancelling" }), gone({ needsReview: true }),
+    stacked(1, 9, { verifyState: "not_matched" })]) {
+    assert.equal((await checkOf(late, [first, late], { AWR: 81 })).state, "confirmed");
+  }
+  // cancelled before this use was made: it never counted, so the promise stands
+  assert.equal((await checkOf(late, [gone({ status: "cancelled", appliedAt: "2026-12-09T09:30:00.000Z" }), late], { AWR: 81 })).state, "waiting");
+  // rating by rating: a cancelled one on another rating takes nothing from this one
+  const speed = gone({ status: "cancelled", details: det({ "1": { SPD: 2 } }) });
+  assert.equal((await checkOf(late, [speed, late], { AWR: 81 })).state, "waiting");
+});
+
+test("a use applied before there were checks is not counted again", async () => {
+  const old = stacked(1, 9, { verifyState: null });
+  const use = secondOta({ details: det({ "1": { AWR: 3 } }) });
+  assert.equal((await checkOf(use, [old, use], { AWR: 81 })).state, "confirmed");
 });
 
 test("a rating that dropped between two uses is not expected on top of the old one", async () => {
@@ -1342,5 +1400,14 @@ test("the other uses can't be read: the use isn't checked and no check is used u
   const v = verifyDeps([secondOta()], [pl(1, { AWR: 85 })], { others: async () => { throw new Error("database down"); } });
   assert.equal(await verifyApplied(SYNC, v.deps), 0);
   assert.equal(v.saved.length, 0);
-  assert.match(v.logs.join("\n"), /other uses couldn't be read/);
+  assert.match(v.logs.join("\n"), /other uses couldn't be read \(database down\)/);
+  assert.doesNotMatch(v.logs.join("\n"), /NEEDS AN ADMIN/);
+});
+
+test("uses left unchecked for more than a week by failed reads are said loudly, once a run, with the table", async () => {
+  const broken = Object.assign(new Error("The queue couldn't read the database."), { detail: "redemption_uses: timeout" });
+  const v = verifyDeps([waitingRow(), { ...waitingRow(), messageId: "site:other" }], [pl(1, { AWR: 82 })], { others: async () => { throw broken; }, now: () => new Date("2026-12-18T12:00:00.000Z") });
+  assert.equal(await verifyApplied("2026-12-18T06:00:00.000Z", v.deps), 0);
+  assert.equal(v.saved.length, 0);
+  assert.deepEqual(v.logs.filter((l) => l.includes("NEEDS AN ADMIN")), ["store verify: NEEDS AN ADMIN: 2 applied uses have gone unchecked for more than 7 days because the other uses can't be read (redemption_uses: timeout)"]);
 });

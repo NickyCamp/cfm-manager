@@ -195,6 +195,28 @@ export async function saveVerify(leagueId: string, messageId: string, expectChec
   return (data?.length ?? 0) === 1;
 }
 
+/** Every use of the league in one table, cancelled ones included: what the check against Madden stacks on, and what tells it which uses fell
+ *  away. A failed read is logged and thrown (unavailable), with the table and the database's words as `detail`. No redemption_uses table
+ *  (migration 0024): none. */
+export async function loadCheckUses(leagueId: string, table: UseTable, client: Client = supabaseAdmin): Promise<QueueRow[]> {
+  let failed: { code?: string; message: string } | null = null;
+  const data = await allRows<unknown>(async (from, to) => {
+    let q = client().from(table).select(`${COLS}, ${NEW_COLS}`).eq("league_id", leagueId);
+    if (table === "store_uses") q = q.eq("source", "site");
+    const res = await q.order("used_at").order("message_id").range(from, to);
+    failed = res.error; // allRows keeps only the message, and the code says whether the table is there
+    return res;
+  }).catch((e: Error) => { failed ??= { message: e.message }; return null; });
+  if (!data) {
+    const error = failed as unknown as { code?: string; message: string };
+    if (table === "redemption_uses" && (error.code === "42P01" || error.code === "PGRST205")) return [];
+    try { return unavailable("the uses a check stacks on", error, table); } catch (e) {
+      throw Object.assign(e as Error, { detail: `${table}: ${error.message || error.code}` });
+    }
+  }
+  return (data as Record<string, unknown>[]).map(rowOf);
+}
+
 /** The league's site uses that aren't cancelled: what a fixed boost's exact numbers depend on (boostText.ts). Every one of them. */
 export async function loadStackableStoreUses(leagueId: string, client: Client = supabaseAdmin): Promise<QueueRow[]> {
   const data = await allRows<unknown>((from, to) => client().from("store_uses").select(`${COLS}, ${NEW_COLS}`).eq("league_id", leagueId).eq("source", "site")

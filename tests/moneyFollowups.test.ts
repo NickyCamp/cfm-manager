@@ -114,7 +114,13 @@ test("every use a check stacks on is read, past 1,000", async () => {
   const w = discordWorld();
   const use = (table: string, i: number) => ({ league_id: w.id, discord_user_id: "d1", message_id: `${table}:${i}`, item_key: "ota", raw_name: "OTA", used_at: "2027-09-01T00:00:00Z", status: "applied", source: "site", verify_state: "confirmed", details: { players: [] } });
   for (const table of ["store_uses", "redemption_uses"] as const) w.db.tables[table] = Array.from({ length: 1001 }, (_, i) => use(table === "store_uses" ? "site" : "grant", i));
-  assert.equal((await stackedUses(w.id, [], () => w.db.client as never)).length, 2002);
+  const read = () => stackedUses(w.id, [], () => w.db.client as never);
+  assert.equal((await read()).length, 2002);
+  // no redemption_uses table yet: the store's alone; the store's own missing is a failed read
+  w.db.hooks.fail = (op) => (op.table === "redemption_uses" ? { message: "no table", code: "PGRST205" } : null);
+  assert.equal((await read()).length, 1001);
+  w.db.hooks.fail = (op) => (op.table === "store_uses" ? { message: "no table", code: "PGRST205" } : null);
+  await logged(() => assert.rejects(read(), (e: Error & { detail?: string }) => /isn't ready yet/.test(e.message) && e.detail === "store_uses: no table"));
 });
 
 test("every unapplied ledger line is read for the payouts report, past 5,000", async () => {

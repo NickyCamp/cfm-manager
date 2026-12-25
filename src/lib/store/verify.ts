@@ -3,8 +3,10 @@
 // Madden" or "Not seen in Madden yet". Pure: no Discord, no database; the cron wires it in verifyRun.ts.
 //
 // What counts as matched (ratings can also move on their own, from progression, so every check is "at least"):
-//  - OTA: each rating the use raised is now at least min(before + points, the season's rating cap). A rating at the cap counts as matched.
-//    A use split across two players is checked per player.
+//  - OTA: each rating the use raised is now at least min(before + points, the season's rating cap). A use split across two players is checked
+//    per player.
+//  - A rating whose target isn't above the snapshot's value (already at the cap, or the use only makes up what an earlier one took off) would read
+//    the same without the use: it never confirms. A player with no rating or weight that can show the use is "can't check".
 //  - Steroid: Throw Power +1, or Speed, Acceleration, Agility, Change of Direction and Jumping each +1 (capped at 99).
 //  - Bulking Diet: Strength +2 (capped at 99). Speed -1 and the weight aren't checked: progression can hide a 1-point drop (the weight is in the synced data, but the store never checked it).
 //  - Dev upgrade: the dev trait RISE to the upgrade's target or higher, from the trait in the snapshot (no snapshot, or a trait that was already at
@@ -17,11 +19,12 @@
 //    Mini Steroids on ACC 80: the second expects 82), so one synced rise confirms only the uses it covers.
 //    When the posts' exact numbers are certain (boostText.ts startsOf), each target is their after-value: what the admin was told to type.
 //    Otherwise the floor is worked out from the use's snapshot and the earlier uses, applied or still waiting: the snapshot or their running
-//    total, whichever is higher (a rise the snapshot already holds isn't counted twice), never more than the snapshot plus what they add, less
-//    what they take off. Where that can't be told it takes the lower reading, so a use isn't flagged by mistake. A cancelled earlier use is never
-//    counted (so the rating saved with an OTA, details.from, which may hold one, is not a floor), nor is one already flagged "not matched" or that
-//    can't be checked: it would flag every later use too. When earlier uses alone have taken everything the use raises to the cap (or given its
-//    dev step), nothing shows it: not matched.
+//    total, whichever is higher (a rise the snapshot already holds isn't counted twice), never more than the snapshot plus what they add. What
+//    they take off comes off only for applied ones (a waiting one can't have happened in Madden yet), and not again when the snapshot already
+//    shows it. The rating saved with an OTA (details.from: what was promised when it was used) holds the floor up where the snapshot is behind,
+//    unless a use it counted has since been cancelled or flagged (verifyRun.ts). A cancelled earlier use is never counted, nor is one already
+//    flagged "not matched" or that can't be checked: it would flag every later use too. When earlier uses alone have taken everything the use
+//    raises to the cap (or given its dev step), nothing shows it: not matched.
 // Only syncs that finished AFTER the use was applied count; it is checked at most MAX_CHECKS times, or for MAX_DAYS days, then flagged.
 import { RATING_KEYS } from "@/lib/league/ratings";
 import type { Player } from "@/lib/league/types";
@@ -83,6 +86,8 @@ export type Verdict =
   | { state: "cant_check"; why: string };
 
 const MAX_RATING = 99;
+/** A number per player id and rating code. */
+export type PlayerRatings = Record<string, Record<string, number>>;
 /** What the earlier uses changed, as a "not seen" note says it. */
 const fromEarlier = (n: number) => (n ? `${n > 0 ? "+" : ""}${n} from earlier items, ` : "");
 
@@ -106,8 +111,9 @@ function weightRise(itemKey: string, details: UseDetails, catalog: Catalog): num
   return choice?.checkWeight ? choice.weight ?? 0 : 0;
 }
 
-/** An earlier use as stacking reads it. `cap`: the rating cap if it is an OTA. */
-export type EarlierUse = { itemKey: string; details: UseDetails; before: Snapshot | null; cap: number };
+/** An earlier use as stacking reads it. `cap`: the rating cap if it is an OTA. `applied`: an admin has tapped Applied, so what it takes off
+ *  can have happened. */
+export type EarlierUse = { itemKey: string; details: UseDetails; before: Snapshot | null; cap: number; applied?: boolean };
 
 /** The uses a later one stacks on, out of `others`: made before it, and waiting or applied (not cancelled). Left out: one flagged "not matched" (an
  *  admin has it) or that can't be checked, and one already seen in Madden by a sync that finished before the later one was made (the later one's
@@ -124,19 +130,21 @@ export function earlierRedeemed<T extends { messageId: string; usedAt: string; s
 
 /** Where a value must at least stand before a use, given the earlier uses on the player: each rise goes on top of what it started from or of the
  *  total so far, whichever is higher, but the whole is never more than `own` plus the rises (a rating that has dropped since an earlier use was
- *  made), and what they take off comes off. `own`: the later use's own "before", which is also the answer when nothing came earlier. */
+ *  made). What applied ones take off comes off, as far as `own` doesn't show it already. `own`: the later use's own "before", which is also the
+ *  answer when nothing came earlier. */
 function standing(earlier: readonly EarlierUse[], playerId: string, own: number, of: (e: EarlierUse) => { rise: number; from: number | undefined; cap: number }): number {
-  let total = -Infinity, rises = 0, losses = 0;
+  let total = -Infinity, rises = 0, losses = 0, low = Infinity;
   for (const e of earlier) {
     if (!e.details.players?.some((x) => x.id === playerId)) continue;
     const { rise, from, cap } = of(e);
-    if (rise < 0) losses += rise;
+    // `low`: where the losses leave the value, going by what each one started from
+    if (rise < 0 && e.applied) { losses += rise; low = Math.min(low, from ?? own) + rise; }
     if (!(rise > 0)) continue;
     rises += rise;
     const start = Math.max(total, from ?? own);
     total = Math.max(start, Math.min(start + rise, cap));
   }
-  return Math.max(own, Math.min(total, own + rises)) + losses;
+  return Math.max(own, Math.min(total, own + rises)) + Math.max(losses, Math.min(0, low - own));
 }
 
 /** The dev trait the earlier uses on a player have taken him to; -1: none of them was a dev upgrade. `own`: the later use's "before". */
@@ -155,10 +163,11 @@ function devStanding(earlier: readonly EarlierUse[], playerId: string, own: numb
 /**
  * Compares what the use should have done with the players now. `before`: the snapshot (null: none). `cap`: the OTA rating cap of the season the use was
  * made in (99 for a redeemed item used with no season calendar). `earlier`: the uses it stacks on (earlierRedeemed). `now`: each player of the use by id as the latest sync has him, or null when he is gone or missing.
- * `certain`: player id -> rating code (or "wt") -> where it stands before this use, when the posts' exact numbers are certain (boostText.ts
- * startsOf); it replaces the floor worked out from `earlier`.
+ * `known.certain`: player id -> rating code (or "wt") -> where it stands before this use, when the posts' exact numbers are certain (boostText.ts
+ * startsOf); it replaces the floor worked out from `earlier`. `known.promised`: player id -> rating code -> the rating saved with the use, where
+ * it can be trusted: the floor is never below it.
  */
-export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot | null, cap: number, now: Record<string, PlayerSnap | null>, earlier: readonly EarlierUse[] = [], catalog: Catalog = DEFAULT_CATALOG, certain: Record<string, Record<string, number>> = {}): Verdict {
+export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot | null, cap: number, now: Record<string, PlayerSnap | null>, earlier: readonly EarlierUse[] = [], catalog: Catalog = DEFAULT_CATALOG, known: { certain?: PlayerRatings; promised?: PlayerRatings } = {}): Verdict {
   if (!isCheckable(itemKey, catalog, details)) return { state: "cant_check", why: "This item can't be checked automatically (it isn't in the synced data)." };
   const players = details.players || [];
   if (!players.length) return { state: "cant_check", why: "The use has no players recorded." };
@@ -194,33 +203,37 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
     // the ratings the earlier uses alone have taken to the cap: nothing of this use can show in them
     const full: string[] = [];
     let open = 0;
-    const missedBefore = missed.length;
+    /** Is some rating, or the weight, up to a value it wouldn't read without this use? */
+    let shows = false;
+    const missedBefore = missed.length, unsureBefore = noBefore.length;
     for (const [code, pts] of codes) {
       // the snapshot; without one only the rating saved with an OTA, which may count a use cancelled since (so it never flags, below)
       const b = was?.r[code] ?? details.from?.[p.id]?.[code];
       if (typeof b !== "number") { noBefore.push(`${name}: no earlier ${code} rating`); continue; }
-      const floor = certain[p.id]?.[code] ?? standing(earlier, p.id, b, (e) => ({
+      const floor = known.certain?.[p.id]?.[code] ?? Math.max(known.promised?.[p.id]?.[code] ?? -Infinity, standing(earlier, p.id, b, (e) => ({
         rise: riseOf(e.itemKey, e.details, p.id, catalog)[code] ?? 0,
         from: e.before?.players[p.id]?.r[code],
         cap: ceilingOf(effectOfUse(e.itemKey, e.details, catalog), e.cap),
-      }));
+      })));
       const ceiling = ceilingOf(effect, cap);
       if (b < ceiling && floor >= ceiling) full.push(`${code} to ${ceiling}`);
       else open++;
       const target = Math.min(floor + pts, ceiling);
       const a = after.r[code];
       if (typeof a !== "number") { noBefore.push(`${name}: ${code} isn't in the synced data`); continue; }
-      if (a >= target) continue;
+      if (a >= target) { shows ||= target > b; continue; }
       if (typeof was?.r[code] !== "number") noBefore.push(`${name}: no ${code} rating from before to compare`);
       else missed.push(`${name}: ${code} is ${a}, expected at least ${target} (was ${b}, ${fromEarlier(floor - b)}+${pts})`);
     }
     // a Special Bulk's weight is checked (a store Bulking Diet's isn't), and only when both readings have one
     if (lbs > 0 && was?.wt && after.wt) {
       open++;
-      const floor = certain[p.id]?.wt ?? standing(earlier, p.id, was.wt, (e) => ({ rise: weightRise(e.itemKey, e.details, catalog), from: e.before?.players[p.id]?.wt, cap: Infinity }));
+      const floor = known.certain?.[p.id]?.wt ?? standing(earlier, p.id, was.wt, (e) => ({ rise: weightRise(e.itemKey, e.details, catalog), from: e.before?.players[p.id]?.wt, cap: Infinity }));
       if (after.wt < floor + lbs) missed.push(`${name}: weight is ${after.wt} lbs, expected at least ${floor + lbs} (was ${was.wt}, ${fromEarlier(floor - was.wt)}+${lbs})`);
+      else shows ||= floor + lbs > was.wt;
     }
     if (full.length && !open && missed.length === missedBefore) missed.push(`${name}: earlier uses already account for ${full.join(", ")} (the cap), so nothing shows this one`);
+    else if (!shows && missed.length === missedBefore && noBefore.length === unsureBefore) noBefore.push(`${name}: nothing in the synced ratings could show this use (already at the cap, or it only makes up what an earlier item took off)`);
   }
   if (missed.length) return { state: "not_matched", why: missed };
   if (noBefore.length) return { state: "cant_check", why: noBefore.join("; ") };

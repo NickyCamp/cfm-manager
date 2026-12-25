@@ -11,7 +11,7 @@ import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
 import type { Catalog } from "./catalogDoc/types";
 import { seasonOf } from "./report";
 import type { QueueRow } from "./queueText";
-import { earlierRedeemed, expireNote, nextStep, snapOf, verifyLine, verifyUse, windowOver, type PlayerSnap, type VerifyInfo } from "./verify";
+import { earlierRedeemed, expireNote, MAX_DAYS, nextStep, riseOf, snapOf, verifyLine, verifyUse, windowOver, type PlayerRatings, type PlayerSnap, type VerifyInfo, type VerifyState } from "./verify";
 import type { VerifyPatch } from "./queueDb";
 
 export type VerifyDeps = {
@@ -40,13 +40,28 @@ export type VerifyDeps = {
   log(message: string): void;
   /** What log lines start with: redeemed items' uses have their own (redemptions/cron.ts). */
   what?: string;
-  /** The league's uses that aren't cancelled, store and redeemed, every member's: what this check's ones stack on (verify.ts
-   *  earlierRedeemed) and what their exact numbers count on (boostText.ts). */
+  /** The league's uses, store and redeemed, every member's, cancelled ones included: what this check's ones stack on (verify.ts
+   *  earlierRedeemed), what their exact numbers count on (boostText.ts) and which saved ratings still count a use that fell away. */
   others?(): Promise<QueueRow[]>;
 };
 
 const infoOf = (r: QueueRow): VerifyInfo => ({ state: r.verifyState, checks: r.verifyChecks, syncAt: r.verifySyncAt, note: r.verifyNote });
 const same = (iso: string) => iso; // only compared, never shown
+
+/** The ratings saved with a use (details.from: the synced ones plus the member's uses still to show then), where none of the uses it could have
+ *  counted has fallen away since: cancelled after this one was made (a cancelled row's appliedAt is when), or flagged. One that has leaves the
+ *  ratings it raised out. */
+function promisedOf(row: QueueRow, all: readonly QueueRow[], catalog: Catalog): PlayerRatings {
+  const at = Date.parse(row.usedAt);
+  const fellAway = all.filter((o) => o.discordUserId === row.discordUserId && o.messageId !== row.messageId && !(Date.parse(o.usedAt) > at)
+    && (o.verifyState === "not_matched" || o.status === "cancelling" || (o.status === "pending" && o.needsReview)
+      || (o.status === "cancelled" && !(o.appliedAt && Date.parse(o.appliedAt) <= at))));
+  return Object.fromEntries(row.details.players.map((p) => {
+    const raised = new Set(fellAway.filter((o) => o.details.players?.some((x) => x.id === p.id))
+      .flatMap((o) => Object.entries(riseOf(o.itemKey, o.details, p.id, catalog)).filter(([, n]) => n > 0).map(([code]) => code)));
+    return [p.id, Object.fromEntries(Object.entries(row.details.from?.[p.id] ?? {}).filter(([code]) => !raised.has(code)))];
+  }));
+}
 
 /** One league, after its sync at `syncedAt`. Returns how many uses changed. Never throws. */
 export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): Promise<number> {
@@ -60,7 +75,8 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
     if (!due.length) return 0;
     // stacked uses are checked in the order they were made, so one flagged in this run no longer counts under the later ones (`others` was read before)
     if (deps.others) due.sort((a, b) => Date.parse(a.row.usedAt) - Date.parse(b.row.usedAt) || a.row.messageId.localeCompare(b.row.messageId));
-    const settledOut = new Set<string>();
+    const settledOut = new Map<string, VerifyState>();
+    let stuck = 0, stuckWhy = ""; // uses left unchecked too long because the other uses can't be read
     let players: Player[] | null | undefined; // read once, and only when a comparison is needed
     let pulledAt: string | null = null;
     for (const { row, step } of due) {
@@ -80,18 +96,25 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
         let all: QueueRow[] | undefined;
         if (deps.others) {
           // without them a stacked use could pass on another's rise, so it isn't checked (and no check is used up)
-          try { all = await deps.others(); } catch { deps.log(`${what}: the other uses couldn't be read; use ${row.requestId} not checked this time`); continue; }
+          try { all = (await deps.others()).map((r) => { const state = settledOut.get(r.messageId); return state ? { ...r, verifyState: state } : r; }); } catch (e) {
+            const why = (e as { detail?: string }).detail ?? (e as Error).message;
+            deps.log(`${what}: the other uses couldn't be read (${why}); use ${row.requestId} not checked this time`);
+            if (row.appliedAt && now.getTime() - Date.parse(row.appliedAt) > MAX_DAYS * 86_400_000) { stuck++; stuckWhy = why; }
+            continue;
+          }
         }
-        // the member's own; a waiting one still flagged for an admin may never be applied, so nothing has to show on top of it
-        const mine = (all ?? []).filter((r) => r.discordUserId === row.discordUserId && !settledOut.has(r.messageId) && !(r.status === "pending" && r.needsReview));
-        const earlier = earlierRedeemed(row, mine).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r) }));
-        // what the posts told the admin to type, where that is certain (one flagged earlier in this run is uncertain now: `all` was read before)
-        const uses = all?.map((r) => (settledOut.has(r.messageId) ? { ...r, verifyState: "not_matched" as const } : r));
+        // the member's own; a waiting one still flagged for an admin may never be applied, so nothing has to show on top of it, and an applied one
+        // with no check recorded was applied before there were checks: it is long in the data
+        const mine = (all ?? []).filter((r) => r.discordUserId === row.discordUserId && !(r.status === "pending" && r.needsReview) && !(r.status === "applied" && r.verifyState == null));
+        const earlier = earlierRedeemed(row, mine).map((r) => ({ itemKey: r.itemKey, details: r.details, before: r.before, cap: capOf(r), applied: r.status === "applied" }));
+        // what the posts told the admin to type, where that is certain
         const certain = Object.fromEntries(row.details.players.flatMap((p) => {
-          const starts = startsOf(row, p.id, uses, deps.catalog ?? DEFAULT_CATALOG);
+          const starts = startsOf(row, p.id, all, deps.catalog ?? DEFAULT_CATALOG);
           return starts ? [[p.id, starts]] : [];
         }));
-        const v = verifyUse(row.itemKey, row.details, row.before, capOf(row), now1, earlier, deps.catalog, certain);
+        // without the other uses nothing says whether a saved rating still counts one that fell away
+        const promised = all ? promisedOf(row, all, deps.catalog ?? DEFAULT_CATALOG) : {};
+        const v = verifyUse(row.itemKey, row.details, row.before, capOf(row), now1, earlier, deps.catalog, { certain, promised });
         const checks = row.verifyChecks + 1;
         if (v.state === "confirmed") patch = { state: "confirmed", checks, syncAt: syncedAt, verifiedAt: deps.now().toISOString(), note: null }; // after the data was read
         else if (v.state === "cant_check") patch = { state: "cant_check", checks, syncAt: syncedAt, verifiedAt: null, note: v.why };
@@ -99,7 +122,7 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
       }
       if (!(await deps.save(row.messageId, row.verifyChecks, patch).catch(() => false))) continue; // another run counted it
       changed++;
-      if (patch.state === "not_matched" || patch.state === "cant_check") settledOut.add(row.messageId);
+      if (patch.state === "not_matched" || patch.state === "cant_check") settledOut.set(row.messageId, patch.state);
       // only talk to Discord when what the posts say has changed
       const was = verifyLine(infoOf(row), same), nowLine = verifyLine({ state: patch.state, checks: patch.checks, syncAt: patch.syncAt, note: patch.note }, same);
       if (was !== nowLine) await deps.refresh(row.messageId).catch(() => undefined);
@@ -107,18 +130,19 @@ export async function verifyApplied(syncedAt: string | null, deps: VerifyDeps): 
       if (patch.state !== row.verifyState || patch.checks !== row.verifyChecks) await deps.redrawOthers?.(row).catch(() => undefined);
       if (patch.state === "not_matched") await deps.flag({ kind: "verify", discordId: row.discordUserId, requestId: row.requestId, note: patch.note || "it wasn't seen in the synced ratings" }).catch(() => undefined);
     }
+    if (stuck) deps.log(`${what}: NEEDS AN ADMIN: ${stuck} applied use${stuck === 1 ? " has" : "s have"} gone unchecked for more than ${MAX_DAYS} days because the other uses can't be read (${stuckWhy})`);
   } catch (e) {
     try { deps.log(`${what}: failed: ${(e as Error).message}`); } catch { /* logging must not throw either */ }
   }
   return changed;
 }
 
-/** What the league's uses stack on: the waiting and applied ones of both tables. A redeemed use made with no season calendar had no season
- *  cap. */
+/** What the league's uses stack on: every use of both tables (cancelled ones too, which the stacking leaves out itself). A redeemed use made
+ *  with no season calendar had no season cap. */
 export async function stackedUses(leagueId: string, starts: string[], client?: () => SupabaseClient): Promise<QueueRow[]> {
-  const { loadStackableUses } = await import("@/lib/redemptions/db");
-  const all = await loadStackableUses(leagueId, client);
-  return all.map((r) => (r.messageId.startsWith("grant:") ? { ...r, ratingCapped: seasonOf(r.usedAt, starts) >= 1 } : r));
+  const { loadCheckUses } = await import("./queueDb");
+  const [store, grants] = await Promise.all([loadCheckUses(leagueId, "store_uses", client), loadCheckUses(leagueId, "redemption_uses", client)]);
+  return [...store, ...grants.map((r) => ({ ...r, ratingCapped: seasonOf(r.usedAt, starts) >= 1 }))];
 }
 
 /** The league's data read again from storage. It is memoized for a minute (in memory, and the storage file's own check): the tracker may have read it

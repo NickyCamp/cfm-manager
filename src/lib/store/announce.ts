@@ -132,7 +132,7 @@ async function exactLines(n: UseNotice, deps: AnnounceDeps): Promise<Record<stri
   try {
     const work = (async (): Promise<Record<string, string>> => {
       const row = await loadRow(n.leagueId, messageId);
-      if (!row) return {};
+      if (!row) { deps.log(`store: couldn't read the saved use ${messageId}, so the plain effect is announced`); return {}; }
       const catalog = n.catalog ?? DEFAULT_CATALOG;
       const others = await othersFor([row], catalog, () => loadOthers(n.leagueId));
       return Object.fromEntries(row.details.players.flatMap((p) => {
