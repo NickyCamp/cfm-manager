@@ -531,6 +531,53 @@ test("a use made after the data was pulled isn't counted as typed into it", asyn
   assert.equal(second.players[0].todo, "THP +1 (83 → 84)");
 });
 
+/** A waiting use, then a sync that reads it already typed in (not tapped), then a second use made on that value. */
+async function typedThenAnother() {
+  const x = world({ grants: [grant(1)] });
+  const synced = x.sync(player({ THP: 81 }));
+  await x.run();
+  const later = (min: number) => new Date(Date.parse(synced) + min * 60_000).toISOString();
+  x.grants.push(grant(2, { used_at: later(1), before_snapshot: { ...before(player({ THP: 81 })), pulledAt: x.data.pulledAt } }));
+  return { x, later };
+}
+
+test("Applied tapped late, on a use the next one's value already holds: it doesn't explain that one's boost away", async () => {
+  const { x, later } = await typedThenAnother();
+  await x.apply(1, later(2));
+  // the second is typed in too
+  x.sync(player({ THP: 82 }));
+  await x.check("2026-12-26T12:00:00.000Z");
+  assert.equal(x.grants[0].verify_state, "confirmed");
+  await x.run();
+  assert.match((await x.siteView(2)).players[0].warning!, /THP 82/);
+  assert.equal(x.snap(x.grants[1]).players["1"].r.THP, 81);
+});
+
+test("a flag already up stays when the earlier use is tapped Applied afterwards", async () => {
+  const { x } = await typedThenAnother();
+  x.sync(player({ THP: 82 }));
+  await x.run();
+  assert.match((await x.siteView(2)).players[0].warning!, /THP 82/);
+  await x.apply(1, "2026-12-26T12:00:00.000Z");
+  x.sync(player({ THP: 82 }));
+  await x.check("2026-12-27T12:00:00.000Z");
+  assert.equal(x.grants[0].verify_state, "confirmed");
+  await x.run();
+  assert.match((await x.siteView(2)).players[0].warning!, /THP 82/);
+  assert.equal(x.snap(x.grants[1]).players["1"].r.THP, 81);
+});
+
+test("a use made after the data was pulled isn't flagged for reading like its own boost", async () => {
+  const x = world({ grants: [] });
+  const synced = x.sync(player({ THP: 81 }));
+  // made before the site had the new data, so on the old value
+  x.grants.push(grant(1, { used_at: new Date(Date.parse(synced) - 60_000).toISOString() }));
+  await x.run();
+  const [p] = (await x.siteView(1)).players;
+  assert.equal(p.warning, undefined);
+  assert.equal(p.todo, "THP +1 (81 → 82)");
+});
+
 // ---------- copies of the data ----------
 
 test("a copy from before the latest sync is compared, but the sync isn't marked as seen", async () => {

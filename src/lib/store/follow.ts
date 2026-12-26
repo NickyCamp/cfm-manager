@@ -7,7 +7,8 @@
 //  - "looks already applied": a rating (or the weight) a use changes reads something other than it did, and it is exactly where this use would
 //    take it from where its numbers start, or where this one and the waiting uses after it (made before the data was pulled) would. Any one rating
 //    is enough. A use applied or refunded between the two pulls that accounts for the value isn't taken for it, unless no check has seen that use
-//    in Madden and this one would give the same value. The flag stays until the rating reads the old value again.
+//    in Madden and this one would give the same value; an applied one only if it was made on the same value. The flag stays until the rating reads
+//    the old value again.
 //  - nothing flagged on the player and a rating moved some other way (progression, regression): every waiting use on him is read again.
 import type { Player } from "@/lib/league/types";
 import { bounded, changesOf, inOrder, isStacked, startsOf } from "./boostText";
@@ -23,15 +24,19 @@ export const followable = (rows: readonly QueueRow[], catalogOf: (row: QueueRow)
   rows.filter((r) => r.status === "pending" && r.before?.at === "use" && isStacked(r, catalogOf(r))).sort(inOrder);
 
 /** What the uses applied or taken back off between the pull of a snapshot's data (`since`) and of the new data (`until`) moved one of a player's
- *  values by. One put in before `since` is in the snapshot or never will be, however long it has gone unseen. `unseen`: some of it is a use no
- *  check has seen in Madden. */
-function movedByOthers(all: readonly QueueRow[], playerId: string, key: string, since: number, until: number, catalogOf: (row: QueueRow) => Catalog): { by: number; unseen: boolean } {
+ *  values by, from `base`. One put in before `since` is in the snapshot or never will be, however long it has gone unseen. So may one tapped
+ *  Applied later, if the admin typed it first: an applied use counts only if it was itself made on `base` (made on another value, the snapshot
+ *  may hold it). `unseen`: some of it is a use no check has seen in Madden. */
+function movedByOthers(all: readonly QueueRow[], playerId: string, key: string, base: number, since: number, until: number, catalogOf: (row: QueueRow) => Catalog): { by: number; unseen: boolean } {
   const out = { by: 0, unseen: false };
   for (const o of all) {
     if ((o.status !== "applied" && o.status !== "refunded") || !o.details.players?.some((p) => p.id === playerId)) continue;
     // a refunded row's appliedAt is when it was taken back off
     const at = time(o.appliedAt);
     if (!(at > since && at < until)) continue;
+    // not asked of a refunded one: its snapshot is from before its own boost
+    const was = o.before?.at === "use" ? o.before.players[playerId] : undefined;
+    if (o.status === "applied" && (!was || valueOf(was, key) !== base)) continue;
     const n = changesOf(o, playerId, catalogOf(o))?.[key];
     if (!n) continue;
     out.by += o.status === "refunded" ? -n : n;
@@ -87,14 +92,16 @@ export function followRatings(all: readonly QueueRow[], players: readonly Player
           }
           return false;
         };
-        const own = reached(start) || reached(base);
-        const theirs = movedByOthers(all, playerId, key, since, pulled, catalogOf);
+        // a use made after the data was pulled can't have been typed into it
+        const typed = time(row.usedAt) < pulled;
+        const own = typed && (reached(start) || reached(base));
+        const theirs = movedByOthers(all, playerId, key, base, since, pulled, catalogOf);
         // a use no check has seen can't account for a value this one would give too: this one may be what was typed in
         const explained = theirs.by !== 0 && is === base + theirs.by && !(theirs.unseen && own);
         // once it has read as boosted, a later value can't say that it wasn't
         if (had?.[key] !== undefined && !explained) { found[key] = had[key]; continue; }
         if (is === start) continue; // what the post already starts from
-        if (!explained && (own || reached(base + theirs.by))) found[key] = is;
+        if (!explained && typed && (own || reached(base + theirs.by))) found[key] = is;
         else moved = true;
       }
       if (Object.keys(found).length) looks.set(row.messageId, found);
