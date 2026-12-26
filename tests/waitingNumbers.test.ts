@@ -580,6 +580,16 @@ test("the earlier use typed and tapped after the next was made on progression: b
   assert.equal(x.snap(x.grants[1]).players["1"].r.THP, 81);
 });
 
+test("both typed in before one pull, the earlier one tapped after it: the next is still flagged", async () => {
+  const { x } = await typedThenAnother();
+  // the first is typed in (82) and the second (83), then the data is pulled, then the first is tapped
+  const synced = x.sync(player({ THP: 83 }));
+  await x.apply(1, new Date(Date.parse(synced) + 60_000).toISOString());
+  await x.run();
+  assert.match((await x.siteView(2)).players[0].warning!, /THP 83/);
+  assert.equal(x.snap(x.grants[1]).players["1"].r.THP, 81);
+});
+
 test("two earlier uses, one already in the next one's value and one not: the next typed on top is flagged", async () => {
   const x = world({ grants: [grant(1), grant(2)] });
   // the first is typed in before this pull

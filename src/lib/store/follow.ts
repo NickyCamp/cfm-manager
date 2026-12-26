@@ -27,7 +27,8 @@ export const followable = (rows: readonly QueueRow[], catalogOf: (row: QueueRow)
  *  values by, from `base`. One put in before `since` is in the snapshot or never will be, however long it has gone unseen. So may one tapped
  *  Applied later, if the admin typed it first: an applied use counts only if it was itself made on `base` (made on another value, the snapshot
  *  may hold it). `unseen`: some of it is a use no check has seen in Madden. `sums`: what any of them, those left out of `by` too, may add up
- *  to (0 included): for seeing whether this use was typed on top, where leaving one out would miss a flag. */
+ *  to (0 included): for seeing whether this use was typed on top, where leaving one out would miss a flag. It takes those tapped after `until`
+ *  as well: one typed before the new data's pull can be tapped after it. */
 function movedByOthers(all: readonly QueueRow[], playerId: string, key: string, base: number, since: number, until: number, catalogOf: (row: QueueRow) => Catalog): { by: number; unseen: boolean; sums: number[] } {
   const out = { by: 0, unseen: false };
   const sums = new Set([0]);
@@ -35,11 +36,12 @@ function movedByOthers(all: readonly QueueRow[], playerId: string, key: string, 
     if ((o.status !== "applied" && o.status !== "refunded") || !o.details.players?.some((p) => p.id === playerId)) continue;
     // a refunded row's appliedAt is when it was taken back off
     const at = time(o.appliedAt);
-    if (!(at > since && at < until)) continue;
+    if (!(at > since)) continue;
     const n = changesOf(o, playerId, catalogOf(o))?.[key];
     if (!n) continue;
     const moved = o.status === "refunded" ? -n : n;
     for (const sum of [...sums]) sums.add(sum + moved);
+    if (!(at < until)) continue;
     // not asked of a refunded one: its snapshot is from before its own boost
     const was = o.before?.at === "use" ? o.before.players[playerId] : undefined;
     if (o.status === "applied" && (!was || valueOf(was, key) !== base)) continue;
