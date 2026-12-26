@@ -567,6 +567,36 @@ test("a flag already up stays when the earlier use is tapped Applied afterwards"
   assert.equal(x.snap(x.grants[1]).players["1"].r.THP, 81);
 });
 
+test("the earlier use typed and tapped after the next was made on progression: both typed in still flags the next", async () => {
+  // progression to 81 reads like the first one's boost, so it is flagged and keeps 80
+  const { x, later } = await typedThenAnother();
+  // it is typed in for real (82) and tapped, then the second (83)
+  await x.apply(1, later(2));
+  x.sync(player({ THP: 83 }));
+  await x.check("2026-12-26T12:00:00.000Z");
+  assert.equal(x.grants[0].verify_state, "confirmed");
+  await x.run();
+  assert.match((await x.siteView(2)).players[0].warning!, /THP 83/);
+  assert.equal(x.snap(x.grants[1]).players["1"].r.THP, 81);
+});
+
+test("two earlier uses, one already in the next one's value and one not: the next typed on top is flagged", async () => {
+  const x = world({ grants: [grant(1), grant(2)] });
+  // the first is typed in before this pull
+  const synced = x.sync(player({ THP: 81 }));
+  await x.run();
+  const later = (min: number) => new Date(Date.parse(synced) + min * 60_000).toISOString();
+  x.grants.push(grant(3, { used_at: later(1), before_snapshot: { ...before(player({ THP: 81 })), pulledAt: x.data.pulledAt } }));
+  // the second is typed in after it (82), both are tapped, and the third is typed in (83)
+  await x.apply(1, later(2));
+  await x.apply(2, later(3));
+  x.sync(player({ THP: 83 }));
+  await x.check("2026-12-26T12:00:00.000Z");
+  await x.run();
+  assert.match((await x.siteView(3)).players[0].warning!, /THP 83/);
+  assert.equal(x.snap(x.grants[2]).players["1"].r.THP, 81);
+});
+
 test("a use made after the data was pulled isn't flagged for reading like its own boost", async () => {
   const x = world({ grants: [] });
   const synced = x.sync(player({ THP: 81 }));

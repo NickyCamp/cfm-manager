@@ -7,8 +7,8 @@
 //  - "looks already applied": a rating (or the weight) a use changes reads something other than it did, and it is exactly where this use would
 //    take it from where its numbers start, or where this one and the waiting uses after it (made before the data was pulled) would. Any one rating
 //    is enough. A use applied or refunded between the two pulls that accounts for the value isn't taken for it, unless no check has seen that use
-//    in Madden and this one would give the same value; an applied one only if it was made on the same value. The flag stays until the rating reads
-//    the old value again.
+//    in Madden and this one would give the same value; an applied one only if it was made on the same value. Any of them may or may not be in the
+//    old value, so this use typed on top of any of them flags too. The flag stays until the rating reads the old value again.
 //  - nothing flagged on the player and a rating moved some other way (progression, regression): every waiting use on him is read again.
 import type { Player } from "@/lib/league/types";
 import { bounded, changesOf, inOrder, isStacked, startsOf } from "./boostText";
@@ -26,23 +26,27 @@ export const followable = (rows: readonly QueueRow[], catalogOf: (row: QueueRow)
 /** What the uses applied or taken back off between the pull of a snapshot's data (`since`) and of the new data (`until`) moved one of a player's
  *  values by, from `base`. One put in before `since` is in the snapshot or never will be, however long it has gone unseen. So may one tapped
  *  Applied later, if the admin typed it first: an applied use counts only if it was itself made on `base` (made on another value, the snapshot
- *  may hold it). `unseen`: some of it is a use no check has seen in Madden. */
-function movedByOthers(all: readonly QueueRow[], playerId: string, key: string, base: number, since: number, until: number, catalogOf: (row: QueueRow) => Catalog): { by: number; unseen: boolean } {
+ *  may hold it). `unseen`: some of it is a use no check has seen in Madden. `sums`: what any of them, those left out of `by` too, may add up
+ *  to (0 included): for seeing whether this use was typed on top, where leaving one out would miss a flag. */
+function movedByOthers(all: readonly QueueRow[], playerId: string, key: string, base: number, since: number, until: number, catalogOf: (row: QueueRow) => Catalog): { by: number; unseen: boolean; sums: number[] } {
   const out = { by: 0, unseen: false };
+  const sums = new Set([0]);
   for (const o of all) {
     if ((o.status !== "applied" && o.status !== "refunded") || !o.details.players?.some((p) => p.id === playerId)) continue;
     // a refunded row's appliedAt is when it was taken back off
     const at = time(o.appliedAt);
     if (!(at > since && at < until)) continue;
+    const n = changesOf(o, playerId, catalogOf(o))?.[key];
+    if (!n) continue;
+    const moved = o.status === "refunded" ? -n : n;
+    for (const sum of [...sums]) sums.add(sum + moved);
     // not asked of a refunded one: its snapshot is from before its own boost
     const was = o.before?.at === "use" ? o.before.players[playerId] : undefined;
     if (o.status === "applied" && (!was || valueOf(was, key) !== base)) continue;
-    const n = changesOf(o, playerId, catalogOf(o))?.[key];
-    if (!n) continue;
-    out.by += o.status === "refunded" ? -n : n;
+    out.by += moved;
     out.unseen ||= o.status === "applied" && o.verifyState !== "confirmed";
   }
-  return out;
+  return { ...out, sums: [...sums] };
 }
 
 export type Followed = {
@@ -94,14 +98,15 @@ export function followRatings(all: readonly QueueRow[], players: readonly Player
         };
         // a use made after the data was pulled can't have been typed into it
         const typed = time(row.usedAt) < pulled;
-        const own = typed && (reached(start) || reached(base));
         const theirs = movedByOthers(all, playerId, key, base, since, pulled, catalogOf);
+        /** Would this use, typed in, give this value? */
+        const own = typed && (reached(start) || theirs.sums.some((sum) => reached(base + sum)));
         // a use no check has seen can't account for a value this one would give too: this one may be what was typed in
         const explained = theirs.by !== 0 && is === base + theirs.by && !(theirs.unseen && own);
         // once it has read as boosted, a later value can't say that it wasn't
         if (had?.[key] !== undefined && !explained) { found[key] = had[key]; continue; }
         if (is === start) continue; // what the post already starts from
-        if (!explained && typed && (own || reached(base + theirs.by))) found[key] = is;
+        if (!explained && own) found[key] = is;
         else moved = true;
       }
       if (Object.keys(found).length) looks.set(row.messageId, found);
