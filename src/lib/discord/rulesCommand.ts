@@ -1,10 +1,13 @@
 // /rules [section]: the league's rules in Discord, from the same text as the site's Rules page (league/rulesText.ts).
-// No section: the list of sections and the link. With one: that section, in as many embeds as Discord's limits allow.
+// No section: an overview picture of the sections. With one: that section as pictures (rulesImage.tsx). When a picture can't be
+// drawn or sent, the reply is the text one: the list of sections, or the section in as many embeds as Discord's limits allow.
 
 import { rulesFrom } from "@/lib/league/rules";
 import { leagueRulesText, type LeagueRulesText, type RulesLeague } from "@/lib/league/rulesLoad";
 import { rulesToText, sectionAnchor, type RulesSection } from "@/lib/league/rulesText";
-import { BRAND, clip, type Embed, type Message } from "./api";
+import { BRAND, clip, type Embed, type FileUpload, type Message } from "./api";
+import { drawPng } from "./pictures";
+import { renderRulesPicture, rulesOverviewPictures, rulesSectionPictures, type RulesPicture } from "./rulesImage";
 
 /** Discord's limits: one embed's description, and everything in one message's embeds together. */
 const DESCRIPTION_MAX = 4096, TOTAL_MAX = 6000;
@@ -15,6 +18,7 @@ export type RulesEnv = {
   seesStore?: boolean;
   store?: (lg: RulesLeague) => Promise<string[] | null>;
   load?: (lg: RulesLeague) => Promise<LeagueRulesText>;
+  draw?: typeof drawPng;
 };
 
 const say = (content: string): Message => ({ content, allowed_mentions: { parse: [] } });
@@ -77,6 +81,33 @@ export function sectionEmbeds(league: string, s: RulesSection, url: string, note
   }));
 }
 
+/** `text` (today's reply) as pictures: one embed each, the title and link on the first and the footer on the last (embeds that
+ *  share a link would be merged into a thumbnail grid). The text reply when any picture can't be drawn, and again when Discord
+ *  refuses the upload (fileFallback). Never throws. */
+async function pictured(text: Message, layout: () => Promise<RulesPicture[]>, env: RulesEnv): Promise<Message> {
+  let files: FileUpload[];
+  try {
+    const drawn = await Promise.all((await layout()).map((p, i) => (env.draw ?? drawPng)(() => renderRulesPicture(p), `rules-${i + 1}.png`)));
+    files = drawn.filter((f): f is FileUpload => Boolean(f));
+    if (!files.length || files.length < drawn.length) return text;
+  } catch (e) {
+    console.error("/rules picture failed", (e as Error).message);
+    return text;
+  }
+  const { title, url } = text.embeds![0], footer = text.embeds![text.embeds!.length - 1].footer;
+  return {
+    embeds: files.map((f, i) => ({
+      color: BRAND,
+      ...(i === 0 ? { title, url } : {}),
+      image: { url: `attachment://${f.filename}` },
+      ...(i === files.length - 1 ? { footer } : {}),
+    })),
+    files,
+    fileFallback: () => text,
+    allowed_mentions: { parse: [] },
+  };
+}
+
 export async function rulesCmd(lg: RulesLeague, asked: string, env: RulesEnv): Promise<Message> {
   const url = `${env.base}/l/${lg.slug}/rules`;
   try {
@@ -85,14 +116,16 @@ export async function rulesCmd(lg: RulesLeague, asked: string, env: RulesEnv): P
     if (!asked.trim()) {
       const list = [note ? `*${note}*\n` : "", ...sections.map((s) => `• ${s.title}`)].filter(Boolean).join("\n");
       const link = `\n\n[Read them all on the site](${url})`;
-      return {
+      const text: Message = {
         embeds: [{ color: BRAND, title: clip(`${lg.name}: league rules`, 256), url, description: clip(list, DESCRIPTION_MAX - link.length) + link, footer: { text: "/rules section: shows one here" } }],
         allowed_mentions: { parse: [] },
       };
+      return await pictured(text, () => rulesOverviewPictures(lg.name, sections, note), env);
     }
     const i = find(sections, asked);
     if (i < 0) return say(`There's no section called **${clip(asked.replace(/[*`_~|]/g, ""), 100)}**. Pick one from the list as you type, or read them all: ${url}`);
-    return { embeds: sectionEmbeds(lg.name, sections[i], `${url}#${sectionAnchor(sections[i].title, i)}`, note), allowed_mentions: { parse: [] } };
+    const text: Message = { embeds: sectionEmbeds(lg.name, sections[i], `${url}#${sectionAnchor(sections[i].title, i)}`, note), allowed_mentions: { parse: [] } };
+    return await pictured(text, () => rulesSectionPictures(lg.name, sections[i], note), env);
   } catch (e) {
     console.error(`/rules failed for ${lg.slug}`, (e as Error).message);
     return say(`Couldn't read the rules just now. They're on the site: ${url}`);
