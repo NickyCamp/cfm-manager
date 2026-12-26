@@ -31,28 +31,33 @@ const metrics = () => (measure ||= cardFonts().then((all) => {
 
 // ---------- the words ----------
 
-/** Symbols the font doesn't have that mean something in a rule, spelled out. */
-const SPELLED: Record<string, string> = { "✅": "(yes)", "✔": "(yes)", "✓": "(yes)", "❌": "(no)", "✖": "(no)", "✗": "(no)", "🚫": "(no)", "⛔": "(no)", "→": "->", "←": "<-", "↔": "<->", "≥": ">=", "≤": "<=" };
+/** Symbols the font doesn't have that mean something in a rule, and how each is spelled out. */
+const SPELLED = new Map(([
+  ["(yes)", "✅✔✓☑"], ["(no)", "❌❎✖✗✘🚫⛔"], ["->", "→➡➔➜➝➞⇒⟶⟹"], ["<-", "←⬅⇐⟵⟸"], ["<->", "↔⇔⟷⟺"], [">=", "≥"], ["<=", "≤"], ["!=", "≠"],
+] as const).flatMap(([words, symbols]) => [...symbols].map((ch) => [ch, words] as const)));
+/** Characters that only change how the one before them looks: variation selectors, joiners and skin tones. */
+const DECORATION = /[\p{Variation_Selector}\p{Emoji_Modifier}\u200b-\u200f\u2060]/u;
 
 /** A line as the picture writes it: Discord's markdown marks taken off (strikethrough stays, so a struck rule doesn't read as a
- *  live one) and characters the font doesn't have (emoji) left out. Throws when that would lose words (a mention Discord would
- *  have named, letters of another alphabet): the reply is then the text one. */
+ *  live one) and symbols the font doesn't have spelled out. Throws when anything else would be lost (a mention or server emoji
+ *  only Discord can show, a symbol or letter the font lacks): the reply is then the text one. */
 function plain(font: FontMetrics, line: string): string {
-  if (/<(?:@[!&]?|#|t:|\/[^<>:]+:)-?\d+/.test(line)) throw new Error("the rules mention something only Discord can show");
+  if (/<(?:@[!&]?|#|t:|a?:\w+:|\/[^<>:]+:)-?\d+/.test(line)) throw new Error("the rules use something only Discord can show");
   const bare = line
-    .replace(/<a?:\w+:\d+>/g, "")
     .replace(/\[([^\]]+)\]\(<?(https?:\/\/[^)\s>]+)>?\)/g, "$1 ($2)")
     .replace(/^\s*(?:-#|>)\s+/, "")
     .replace(/\*\*(.+?)\*\*/g, "$1")
     .replace(/__(.+?)__/g, "$1")
     .replace(/(?<![\w*])\*(?![\s*])([^*]+?)(?<![\s*])\*(?![\w*])/g, "$1")
-    .replace(/`/g, "");
+    .replace(/`/g, "")
+    .replace(/[\u2010-\u2012]/g, "-");
   return [...bare].map((ch) => {
     if (/\s/.test(ch)) return " ";
     if (font.has(ch)) return ch;
-    if (SPELLED[ch]) return `${SPELLED[ch]} `;
-    if (/[\p{L}\p{N}]/u.test(ch)) throw new Error("the font can't write these rules");
-    return "";
+    const words = SPELLED.get(ch);
+    if (words) return ` ${words} `;
+    if (DECORATION.test(ch)) return "";
+    throw new Error(`the font can't write U+${ch.codePointAt(0)!.toString(16).toUpperCase()}`);
   }).join("").replace(/\s+/g, " ").trim();
 }
 
@@ -161,7 +166,8 @@ function pictures(m: Measure, o: { leagueName: string; title: string; badge?: st
   const title = plain(m.heavy, o.title).toUpperCase() || "RULES";
   const titleH = lineCount(m.heavy, title, 46, titleW) * 50;
   const head = 16 + 28 + titleH + 16 + 2;
-  const league = clip(plain(m.bold, o.leagueName), 44);
+  // an emoji in the league's name is only left off here (the embed's title has it): it mustn't cost the league its pictures
+  const league = clip(plain(m.bold, o.leagueName.replace(/[\p{Extended_Pictographic}\p{Regional_Indicator}]/gu, "")), 44);
   const pages = paginate(o.blocks, RULES_MAX_H - head - 2 * BODY_PAD);
   return pages.map((page, k) => {
     const height = head + 2 * BODY_PAD + page.reduce((n, b) => n + b.height, 0);
@@ -184,6 +190,11 @@ function pictures(m: Measure, o: { leagueName: string; title: string; badge?: st
   });
 }
 
+/** Whether nothing checks line `i`: words typed under a checked section, and settings' lines that say so. */
+const unchecked = (s: RulesSection, i: number) => s.parts?.[i] === "manual" || s.parts?.[i] === "unchecked";
+/** Whether a section's tile and header say CHECKED: the site checks at least one of its lines. */
+const badged = (s: RulesSection) => Boolean(s.checked) && s.lines.some((_, i) => !unchecked(s, i));
+
 /** One tile per section, two to a row, in the order given: its title, how much is in it, and whether the site checks it. */
 export async function rulesOverviewPictures(leagueName: string, sections: RulesSection[], note?: string): Promise<RulesPicture[]> {
   const m = await metrics();
@@ -193,7 +204,7 @@ export async function rulesOverviewPictures(leagueName: string, sections: RulesS
     const n = rulesBlocks(s).reduce((sum, b) => sum + b.lines.length, 0);
     const word = s.checked ? "rule" : "line";
     const count = n ? `${n} ${word}${n === 1 ? "" : "s"}` : "Nothing written yet";
-    return { title, count, checked: s.checked, height: 4 + 16 + lineCount(m.heavy, title, 30, textW) * 34 + 4 + 28 };
+    return { title, count, checked: badged(s), height: 4 + 16 + lineCount(m.heavy, title, 30, textW) * 34 + 4 + 28 };
   });
   const rows: Block[] = [];
   for (let i = 0; i < tiles.length; i += 2) {
@@ -222,13 +233,11 @@ export async function rulesOverviewPictures(leagueName: string, sections: RulesS
 /** One section: its paragraphs and bullets. A checked section's lines that nothing checks are set apart, as the site's Rules page does. */
 export async function rulesSectionPictures(leagueName: string, s: RulesSection, note?: string): Promise<RulesPicture[]> {
   const m = await metrics();
-  const unchecked = (i: number) => Boolean(s.checked) && (s.parts?.[i] === "manual" || s.parts?.[i] === "unchecked");
-  const checked = bodyBlocks(m, { ...s, lines: s.lines.filter((_, i) => !unchecked(i)) });
-  const rest = bodyBlocks(m, { ...s, lines: s.lines.filter((_, i) => unchecked(i)).map((l) => l.replace(" (not checked by the site)", "")) });
+  const checked = bodyBlocks(m, { ...s, lines: s.lines.filter((_, i) => !unchecked(s, i)) });
+  const rest = bodyBlocks(m, { ...s, lines: s.lines.filter((_, i) => unchecked(s, i)).map((l) => l.replace(" (not checked by the site)", "")) });
   const body = [...checked, ...(rest.length ? [together(label("Not checked by the site"), rest[0]), ...rest.slice(1)] : [])];
   const blocks = [...(note ? [noteBlock(m, note)] : []), ...(body.length ? body : textBlocks(m, "Nothing written here yet.", false, 0))];
-  // no badge when nothing in it is checked
-  return pictures(m, { leagueName, title: s.title, badge: s.checked && checked.length ? "Checked" : undefined, blocks });
+  return pictures(m, { leagueName, title: s.title, badge: badged(s) ? "Checked" : undefined, blocks });
 }
 
 export async function renderRulesPicture({ node, height }: RulesPicture): Promise<ImageResponse> {

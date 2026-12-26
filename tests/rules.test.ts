@@ -409,8 +409,8 @@ test("a picture that can't be drawn leaves the text reply, also when it's only o
   assert.deepEqual(half.embeds, sectionEmbeds("Demo League", rulesToText(presetRules("blank")).concat({ title: "Long", lines: bullets(120).split("\n") })[0], `${BASE}/l/demo/rules#r1-long`));
 });
 
-test("words a picture would lose (a channel mention, another alphabet) leave the text reply", async () => {
-  for (const body of ["Post clips in <#123456789012345678>.", "Ask <@123456789012345678> first.", "Правила"]) {
+test("anything a picture would lose (a mention, a server emoji, a symbol or alphabet the font lacks) leaves the text reply", async () => {
+  for (const body of ["Post clips in <#123456789012345678>.", "Ask <@123456789012345678> first.", "<:yes:123456789012345678> picks", "Правила", "🟢 trading is open", "HB 🔴 WR"]) {
     const reply = await rulesCmd(written(body), "Long", { base: BASE, draw: fakeDraw });
     assert.equal(reply.files, undefined, body);
     assert.equal(reply.embeds![0].description, body);
@@ -454,10 +454,33 @@ test("the pictures show the note, mark what's checked, and drop Discord's markdo
   assert.ok(moves.includes("Checked") && moves.indexOf("Not checked by the site") < moves.indexOf("unspent skill points"));
   assert.ok(!moves.includes("(not checked by the site)"));
 
-  const marked = wordsOf(await rulesSectionPictures("Demo", sectionOf("**No** `custom` books 🏈\n- ✅ speed ≥ 90\n- ~~gone~~"), RULES_DEFAULT_NOTE));
+  const marked = wordsOf(await rulesSectionPictures("Demo", sectionOf("**No** `custom` books\n- ✅ speed ≥ 90\n- ~~gone~~"), RULES_DEFAULT_NOTE));
   for (const words of ["No custom books", "(yes) speed >= 90", "~~gone~~", RULES_DEFAULT_NOTE.slice(0, 30)]) assert.ok(marked.includes(words), words);
-  assert.ok(!marked.includes("🏈") && !marked.includes("**") && !marked.includes("Checked"));
+  assert.ok(!marked.includes("**") && !marked.includes("Checked"));
   assert.ok(wordsOf(await rulesSectionPictures("Demo", { title: "Empty", lines: [] })).includes("Nothing written here yet."));
+});
+
+test("arrows, comparisons and check marks are spelled out, so no word or meaning is lost", async () => {
+  const cases: [string, string][] = [
+    ["HB ➡️ WR", "HB -> WR"], ["HB⇒WR", "HB -> WR"], ["HB ➔ WR", "HB -> WR"], ["WR ⬅️ HB", "WR <- HB"], ["CB ⇔ FS", "CB <-> FS"],
+    ["OVR ≠ 99", "OVR != 99"], ["WT ≤ 250", "WT <= 250"], ["☑️ trades", "(yes) trades"], ["✔️ cuts", "(yes) cuts"], ["❎ edits", "(no) edits"], ["✖ names", "(no) names"],
+    ["re\u2011sign", "re-sign"],
+  ];
+  for (const [typed, drawn] of cases) assert.ok(wordsOf(await rulesSectionPictures("Demo", sectionOf(typed))).includes(`"${drawn}"`), `${typed} -> ${drawn}`);
+  // an emoji in the league's name only drops from the picture's header
+  assert.ok(wordsOf(await rulesSectionPictures("🏈 Demo", sectionOf("one"))).includes('"Demo · Rules"'));
+});
+
+test("a checked section nothing checks has no CHECKED badge, on its tile or its picture", async () => {
+  const sections = rulesToText(blankWith((r) => { r.padding.text = "- No onside kicks when ahead."; }));
+  assert.deepEqual(sections.map((s) => [s.title, s.checked]), [["Game limits", true]]);
+  assert.ok(!wordsOf(await rulesOverviewPictures("Demo", sections)).includes('"CHECKED"'));
+  const page = wordsOf(await rulesSectionPictures("Demo", sections[0]));
+  assert.ok(!page.includes('"Checked"') && page.includes("Not checked by the site"));
+  // one checked line among them brings both back
+  const mixed = rulesToText(blankWith((r) => { r.padding.text = "- No onside kicks when ahead."; r.padding.blowout.on = true; }));
+  assert.ok(wordsOf(await rulesOverviewPictures("Demo", mixed)).includes('"CHECKED"'));
+  assert.ok(wordsOf(await rulesSectionPictures("Demo", mixed[0])).includes('"Checked"'));
 });
 
 test("a small section really draws to a PNG, 1000 px wide and as tall as its layout says", async () => {
