@@ -82,8 +82,8 @@ export type QueueView = {
   itemKey: string;
   item: string;
   carried: boolean;
-  /** `note`: the earlier uses the exact numbers count on (boostText.ts), one sentence per line. */
-  players: { name: string; position: string; todo: string; note?: string }[];
+  /** `note`: the earlier uses the exact numbers count on (boostText.ts), one sentence per line. `warning`: check Madden before applying. */
+  players: { name: string; position: string; todo: string; note?: string; warning?: string }[];
   note: string | null;
   usedAt: string;
   status: UseStatus;
@@ -133,9 +133,20 @@ export type ViewOpts = {
   others?: readonly QueueRow[];
 };
 
+/** A waiting use whose synced rating already reads as boosted (follow.ts): its numbers were left as they were. Undefined: nothing to warn of. */
+function looksWarning(row: QueueRow, playerId: string): string | undefined {
+  if (row.status !== "pending") return undefined;
+  // sorted: the database doesn't keep the order they were saved in, and the same warning must read the same
+  const seen = Object.entries(row.before?.looks?.[playerId] ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, v]) => (key === "wt" ? `weight ${v} lbs` : `${key} ${v}`));
+  return seen.length ? `Check Madden before applying: a sync read ${seen.join(", ")}, which looks already boosted. These numbers were not updated.` : undefined;
+}
+
 export function viewOf(row: QueueRow, o: ViewOpts = {}): QueueView {
   const d = row.details || { players: [] };
-  const players = (d.players || []).map((p) => ({ name: p.name, position: p.position, ...(boostText(row, p.id, o.others, o.catalog ?? DEFAULT_CATALOG) ?? { todo: todoFor(row.itemKey, d, p.id, o.catalog) }) }));
+  const players = (d.players || []).map((p) => {
+    const warning = looksWarning(row, p.id);
+    return { name: p.name, position: p.position, ...(boostText(row, p.id, o.others, o.catalog ?? DEFAULT_CATALOG) ?? { todo: todoFor(row.itemKey, d, p.id, o.catalog) }), ...(warning ? { warning } : {}) };
+  });
   const team = d.team || (d.players || []).map((p) => o.teamOfPlayer?.(p.id)).find(Boolean) || null;
   return {
     requestId: row.requestId, discordUserId: row.discordUserId, member: o.names?.[row.discordUserId] || row.discordUserId,

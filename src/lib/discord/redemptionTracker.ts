@@ -714,9 +714,12 @@ export async function refreshEventTracker(leagueId: string, eventId: string, dep
   await posting(leagueId, deps, "redrawing the tracker", (_ctx, problems) => refreshTracker(deps, leagueId, eventId, problems));
 }
 
-/** Draws one redeemed use's post for the admins again (after another use on the player changed). Never throws. */
-export async function refreshGrantPost(leagueId: string, messageId: string, deps: PostDeps = realPostDeps()): Promise<void> {
-  await posting(leagueId, deps, "redrawing another use's post", async (ctx) => { await redrawQueuePost(leagueId, messageId, queueDeps(deps, ctx)); });
+/** Draws one redeemed use's post for the admins again (after another use on the player, or his ratings, changed). False: it couldn't be
+ *  drawn (true where there are no redemption channels: there is no post). Never throws. */
+export async function refreshGrantPost(leagueId: string, messageId: string, deps: PostDeps = realPostDeps()): Promise<boolean> {
+  let drawn = true;
+  const problems = await posting(leagueId, deps, "redrawing another use's post", async (ctx) => { drawn = await redrawQueuePost(leagueId, messageId, queueDeps(deps, ctx)); });
+  return problems === null || (!problems.length && drawn);
 }
 
 // ---------- redrawing the posts of uses already made ----------

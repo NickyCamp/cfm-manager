@@ -345,6 +345,13 @@ export async function loadWaitingGrantVerify(client: Client = supabaseAdmin): Pr
   return rows.map((r) => ({ leagueId: String(r.league_id), row: rowOf(r) }));
 }
 
+/** Waiting redeemed uses of every league that have a snapshot from when they were made (store/follow.ts). */
+export async function loadPendingGrantUses(client: Client = supabaseAdmin): Promise<{ leagueId: string; row: QueueRow }[]> {
+  const rows = await allRows("the waiting uses", (from, to) => client().from("redemption_uses").select(`league_id, ${POST_USE_COLS}`)
+    .eq("source", "site").eq("status", "pending").not("before_snapshot", "is", null).order("used_at").order("league_id").order("message_id").range(from, to));
+  return rows.map((r) => ({ leagueId: String(r.league_id), row: rowOf(r) }));
+}
+
 /** The league's uses that aren't cancelled, store and redeemed, every member's (a player can change hands): what a post's exact numbers
  *  depend on (store/boostText.ts). */
 export async function loadStackableUses(leagueId: string, client: Client = supabaseAdmin): Promise<QueueRow[]> {

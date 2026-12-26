@@ -47,7 +47,7 @@ export function queueMessage(v: QueueView, o: { cancelReady: boolean; ids?: Queu
   const lines = [
     head,
     `<@${v.discordUserId}>${v.team ? ` · ${v.team}` : ""} · **${v.item}** · <t:${secs(v.usedAt)}:R>`,
-    ...v.players.flatMap((p) => [`• **${p.name}** (${p.position})${p.todo ? `: ${p.todo}` : ""}`, ...(p.note ? p.note.split("\n").map((line) => `-# ${line}`) : [])]),
+    ...v.players.flatMap((p) => [`• **${p.name}** (${p.position})${p.todo ? `: ${p.todo}` : ""}`, ...(p.warning ? [`⚠️ ${p.warning}`] : []), ...(p.note ? p.note.split("\n").map((line) => `-# ${line}`) : [])]),
     ...(v.note ? [`> ${noUnfurl(v.note.replace(/\r?\n+/g, " "))}`] : []),
     ...(v.status === "applied" && verifyLine(v.verify, discordDate) ? [verifyLine(v.verify, discordDate)!] : []),
     `-# request id ${v.requestId}`,
@@ -217,15 +217,19 @@ export async function refreshCompletedMessage(leagueId: string, messageId: strin
   }
 }
 
-/** Draws a use's post for the admins again, and once more when the use changed while the edit was going out. Never posts a new one. */
-export async function redrawQueuePost(leagueId: string, messageId: string, deps: QueueMsgDeps = realDeps()): Promise<void> {
+/** Draws a use's post for the admins again, and once more when the use changed while the edit was going out. Never posts a new one. False:
+ *  the use couldn't be read, or its post couldn't be edited. */
+export async function redrawQueuePost(leagueId: string, messageId: string, deps: QueueMsgDeps = realDeps()): Promise<boolean> {
+  let ok = false;
   for (let n = 0; n < 3; n++) {
     const was = await deps.row(leagueId, messageId);
-    if (!was?.queueMessageId) return;
-    await refreshQueueMessage(leagueId, messageId, deps);
+    if (!was) return false;
+    if (!was.queueMessageId) return true;
+    ok = await refreshQueueMessage(leagueId, messageId, deps);
     const now = await deps.row(leagueId, messageId);
-    if (!now || (now.status === was.status && now.needsReview === was.needsReview)) return;
+    if (!now || (now.status === was.status && now.needsReview === was.needsReview)) break;
   }
+  return ok;
 }
 
 /**

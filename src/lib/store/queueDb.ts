@@ -181,6 +181,21 @@ export async function loadWaitingVerify(leagueId: string, client: Client = supab
     .order("applied_at", { ascending: true }).limit(200), "the uses waiting to be checked");
 }
 
+/** Waiting uses of every league that have a snapshot from when they were made (follow.ts). Throws before migration 0021. */
+export async function loadPendingStoreUses(client: Client = supabaseAdmin): Promise<{ leagueId: string; row: QueueRow }[]> {
+  const data = await allRows<unknown>((from, to) => client().from("store_uses").select(`league_id, ${COLS}, ${NEW_COLS}`).eq("source", "site").eq("status", "pending")
+    .not("before_snapshot", "is", null).order("used_at").order("league_id").order("message_id").range(from, to));
+  return (data as Record<string, unknown>[]).map((r) => ({ leagueId: String(r.league_id), row: rowOf(r) }));
+}
+
+/** Saves a waiting use's snapshot, only while it is still waiting: one applied or cancelled meanwhile keeps what it had. True when saved. */
+export async function saveSnapshot(leagueId: string, messageId: string, before: Snapshot, client: Client = supabaseAdmin, table: UseTable = "store_uses"): Promise<boolean> {
+  const { data, error } = await client().from(table).update({ before_snapshot: before })
+    .eq("league_id", leagueId).eq("message_id", messageId).eq("status", "pending").select("message_id");
+  if (error) throw new Error(`couldn't save the ratings of use ${messageId}: ${error.message}`);
+  return (data?.length ?? 0) === 1;
+}
+
 export type VerifyPatch = { state: VerifyState; checks: number; syncAt: string | null; verifiedAt: string | null; note: string | null };
 /** Saves one check's outcome, only while the row is still 'waiting' with the check count we read (two overlapping runs can't both count one sync). True when saved.
  *  A redeemed item's use that never showed up is also flagged for an admin on the row (needs_review and the note). Store uses aren't: needs_review there

@@ -9,7 +9,7 @@ import { andWords, chosen, itemLabel } from "./catalogDoc/lookup";
 import type { Catalog } from "./catalogDoc/types";
 import { cleanAdd, effectOfUse, type UseDetails } from "./eligibility";
 import type { QueueRow } from "./queueText";
-import { riseOf } from "./verify";
+import { readAt, riseOf } from "./verify";
 
 /** Is this use a fixed boost (so its numbers need the other uses)? */
 export function isBoost(row: Pick<QueueRow, "itemKey" | "details">, catalog: Catalog): boolean {
@@ -55,8 +55,10 @@ function snapshotValue(use: QueueRow, playerId: string, key: string): number | u
 /** A snapshot can be read from league data this much older than the use: the site keeps it in memory (a minute, twice over). */
 const SNAPSHOT_LAG_MS = 5 * 60_000;
 const time = (iso: string | null) => (iso ? Date.parse(iso) : NaN);
-const inOrder = (a: QueueRow, b: QueueRow) => time(a.usedAt) - time(b.usedAt) || a.messageId.localeCompare(b.messageId);
-const bounded = (key: string, v: number) => (key === WEIGHT ? v : Math.min(MAX_RATING, Math.max(0, v)));
+/** The order uses were made in. */
+export const inOrder = (a: QueueRow, b: QueueRow) => time(a.usedAt) - time(b.usedAt) || a.messageId.localeCompare(b.messageId);
+/** A rating kept within 0 to the highest there is (the weight isn't). */
+export const bounded = (key: string, v: number) => (key === WEIGHT ? v : Math.min(MAX_RATING, Math.max(0, v)));
 /** Is `a` known to have been applied no later than `b`? */
 const appliedBy = (a: QueueRow, b: string | null) => a.status === "applied" && time(a.appliedAt) <= time(b);
 
@@ -112,7 +114,7 @@ function stackOf(row: QueueRow, playerId: string, others: readonly QueueRow[] | 
   if (!change) return null;
   const theirsOf = others.filter((o) => o.messageId !== row.messageId && o.status !== "cancelled" && o.details.players?.some((p) => p.id === playerId));
   // a refunded one was taken back off in Madden (when: its appliedAt). Unless this use's values were synced after that, they may still hold it
-  const pulled = time(row.before?.at === "use" ? row.before.pulledAt ?? null : null);
+  const pulled = time(row.before?.at === "use" ? readAt(row.before, playerId) ?? null : null);
   for (const o of theirsOf) {
     if (o.status !== "refunded" || pulled > time(o.appliedAt)) continue;
     const gone = changesOf(o, playerId, catalog);
@@ -129,6 +131,9 @@ function stackOf(row: QueueRow, playerId: string, others: readonly QueueRow[] | 
   for (const x of rest) {
     const theirs = x.change ?? {};
     if (!keys.some((k) => theirs[k])) continue;
+    // this one's values were read again (follow.ts) after that one was applied, and a check has seen it: it is in them, whichever came first
+    const read = row.before?.players[playerId]?.read;
+    if (read && x.o.status === "applied" && x.o.verifyState === "confirmed" && time(x.o.appliedAt) < time(read)) continue;
     if (inOrder(x.o, row) > 0) {
       // a later one done in Madden ahead of this one: the player no longer stands where this use's numbers say
       if (x.o.status === "applied" && (row.status === "pending" || !(time(x.o.appliedAt) >= time(row.appliedAt)))) return null;

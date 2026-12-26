@@ -8,6 +8,7 @@ export function UsePlayers({ players }: { players: QueueView["players"] }) {
       {players.map((p) => (
         <li key={`${p.name}-${p.position}`}>
           <strong>{p.name}</strong> ({p.position}){p.todo ? `: ${p.todo}` : ""}
+          {p.warning ? <div className="small store-bad">{p.warning}</div> : null}
           {p.note?.split("\n").map((line) => <div key={line} className="muted small">{line}</div>)}
         </li>
       ))}

@@ -720,6 +720,12 @@ export async function storeTrackerCron(db: typeof supabaseAdmin = supabaseAdmin)
       } catch (e) { console.error(`store verify ${lg.slug} failed`, e); }
     }
   }
+  // waiting uses follow the players' ratings after a sync (src/lib/waitingUses.ts), in every league. After the checks above: what
+  // one has just confirmed decides where a waiting use's numbers start
+  try {
+    const { followCron } = await import("@/lib/waitingUses");
+    Object.assign(out, await followCron({ deadline, client: db }));
+  } catch (e) { console.error("waiting uses: following the ratings failed", e); }
   return out;
 }
 
