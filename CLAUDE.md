@@ -32,9 +32,11 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   fallback. Do not try another named Claude worker first.
 - Every brief states:
   - Goal:
+  - Rules: Nick's answers from the question round, quoted word for word
   - Read: (files)
   - Gotchas: (lines from known-issues.md that touch this work)
-  - Done when: (a check that can be run or seen)
+  - Done when: (a check that can be run or seen). Commit after each fix
+    round, so a worker stopped by a limit or a session end loses nothing.
 - When a rule of a new feature isn't settled (limits, caps, who can see it),
   ask Nick in the same question round instead of briefing an assumption.
   For anything that pays or grants (Tickets, items), settle all of these
@@ -86,6 +88,9 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
    docs/private/known-issues.md.
 3. Run the reflect skill. It proposes edits; apply none until Nick approves.
 
+Write a PR's known-issues.md and decisions.md lines when the PR opens, not
+at session end, so a cut-off session doesn't lose them.
+
 ## Checks
 - `npm test`
 - `npx tsc --noEmit`
@@ -99,8 +104,10 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   "merge it". Merging to main deploys to production. The owner bypass
   (--admin) needs Nick to say "merge and bypass": main's branch policy
   refuses every merge without --admin, so when a PR is ready, ask only for
-  "merge and bypass". Before merging, run `gh pr checks <n> --watch` and
-  merge only if every check passes.
+  "merge and bypass". Before merging, run `gh pr checks <n> --watch`
+  in the background and merge only if every check passes. If a test listed as
+  flaky in known-issues.md fails, rerun the failed job once
+  (`gh run rerun <id> --failed`) before looking into it.
 - Start every branch from a fresh fetch:
   `git fetch origin main && git switch -c <name> origin/main`.
 - Ask before applying a migration or changing live data.
