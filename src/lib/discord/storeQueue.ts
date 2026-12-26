@@ -15,6 +15,7 @@ import type { ComponentInteraction } from "./marketButtons";
 import { isRequestId } from "@/lib/store/actions";
 import { noUnfurl } from "@/lib/store/announce";
 import { isSiteKey } from "@/lib/store/catalogDoc/lookup";
+import type { Catalog } from "@/lib/store/catalogDoc/types";
 import type { QueueRow, QueueView } from "@/lib/store/queueText";
 import { verifyLine } from "@/lib/store/verify";
 
@@ -106,7 +107,16 @@ export type QueueMsgDeps = {
   postFlagged?: boolean;
 };
 
-const realDeps = (): QueueMsgDeps => ({
+/** A use as its queue post words it. `strict`: a use whose numbers stack and whose other uses can't be read throws, so its post is left as it
+ *  is; otherwise it shows the item's plain effect. */
+export async function queueView(row: QueueRow, o: { names?: Record<string, string>; catalog: Catalog; others(): Promise<QueueRow[]>; strict?: boolean }): Promise<QueueView> {
+  const { viewOf } = await import("@/lib/store/queueText");
+  const { isStacked, othersFor } = await import("@/lib/store/boostText");
+  const others = o.strict ? (isStacked(row, o.catalog) ? await o.others() : undefined) : await othersFor([row], o.catalog, o.others);
+  return viewOf(row, { names: o.names, catalog: o.catalog, others });
+}
+
+export const realDeps = (o: { strict?: boolean } = {}): QueueMsgDeps => ({
   channelId: async (leagueId, which = "queue") => {
     const { leagueSettingsById } = await import("@/lib/leagueSettings");
     const st = (await leagueSettingsById(leagueId))?.storeTracker as { off?: boolean; queueChannelId?: string; completedChannelId?: string } | undefined;
@@ -116,13 +126,10 @@ const realDeps = (): QueueMsgDeps => ({
   row: async (leagueId, messageId) => (await import("@/lib/store/queueDb")).loadUse(leagueId, messageId),
   view: async (leagueId, row) => {
     const { leagueSettingsById } = await import("@/lib/leagueSettings");
-    const { viewOf } = await import("@/lib/store/queueText");
     const { catalogOrDefault } = await import("@/lib/store/catalogDoc/db");
     const names = ((await leagueSettingsById(leagueId))?.storeTracker as { names?: Record<string, string> } | undefined)?.names;
     const catalog = await catalogOrDefault(leagueId);
-    const { othersFor } = await import("@/lib/store/boostText");
-    const others = await othersFor([row], catalog, async () => (await import("@/lib/redemptions/db")).loadStackableUses(leagueId));
-    return viewOf(row, { names, catalog, others });
+    return queueView(row, { names, catalog, strict: o.strict, others: async () => (await import("@/lib/redemptions/db")).loadStackableUses(leagueId) });
   },
   cancelReady: async () => (await import("@/lib/store/queueDb")).queueCancelReady(),
   post: async (channelId, body) => {

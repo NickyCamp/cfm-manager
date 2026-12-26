@@ -35,6 +35,13 @@ export type FollowDeps = {
 const REDRAW_TRIES = 3;
 /** A use made this soon after a sync may have read the data from before it (the site keeps it in memory). */
 const SNAPSHOT_LAG_MS = 5 * 60_000;
+/** A sync's data is pulled at most this long before leagues.last_synced_at is stamped: the worker saves it and posts to Discord in between
+ *  (worker/run.ts gives a league 20 minutes). */
+const SYNC_SPAN_MS = 30 * 60_000;
+
+/** Can this data be the latest sync's? A copy from an earlier one is compared, but the sync isn't marked as seen. `seen`: the sync last compared. */
+const fromSync = (pulledAt: string, synced: string, seen: string | undefined): boolean =>
+  Date.parse(pulledAt) >= Date.parse(synced) - SYNC_SPAN_MS && (!seen || seen === synced || Date.parse(pulledAt) > Date.parse(seen));
 
 const realDeps = (): FollowDeps => ({
   client: supabaseAdmin,
@@ -43,9 +50,12 @@ const realDeps = (): FollowDeps => ({
   redraw: async (leagueId, messageId) => {
     const { withMaxWait } = await import("@/lib/discord/rest");
     // a long rate limit isn't waited out: the next run tries again
-    return withMaxWait(10_000, async () => (messageId.startsWith("grant:")
-      ? (await import("@/lib/discord/redemptionTracker")).refreshGrantPost(leagueId, messageId)
-      : (await import("@/lib/discord/storeQueue")).redrawQueuePost(leagueId, messageId)));
+    // strict: a post whose numbers can't be worked out just now is left as it is, and stays owed
+    return withMaxWait(10_000, async () => {
+      if (messageId.startsWith("grant:")) return (await import("@/lib/discord/redemptionTracker")).refreshGrantPost(leagueId, messageId, undefined, { strict: true });
+      const q = await import("@/lib/discord/storeQueue");
+      return q.redrawQueuePost(leagueId, messageId, q.realDeps({ strict: true }));
+    });
   },
   log: (m) => console.error(m),
 });
@@ -75,18 +85,22 @@ async function followLeague(league: League, pending: QueueRow[], deps: FollowDep
     else {
       const { snapshots, stale } = followRatings(all, data.players, data.pulledAt, catalogOf);
       if (stale.size) deps.log(`waiting uses ${league.slug}: the synced data (pulled ${data.pulledAt}) is older than some uses' ratings; compared next run`);
+      let behind = false;
       const next = all.map((r) => (snapshots.has(r.messageId) ? { ...r, before: snapshots.get(r.messageId)! } : r));
       for (const [i, row] of all.entries()) {
         const snapshot = snapshots.get(row.messageId);
         if (!snapshot) continue;
         try {
           const changed = Boolean(row.queueMessageId) && linesOf(row, all, catalogOf(row)) !== linesOf(next[i], next, catalogOf(row));
-          const save: Snapshot = { ...snapshot, ...(stale.has(row.messageId) ? {} : { sync: synced! }), ...(changed ? { redraw: REDRAW_TRIES } : {}) };
+          const latest = fromSync(data.pulledAt, synced!, row.before?.sync);
+          behind ||= !latest;
+          const save: Snapshot = { ...snapshot, ...(latest && !stale.has(row.messageId) ? { sync: synced! } : {}), ...(changed ? { redraw: REDRAW_TRIES } : {}) };
           if (JSON.stringify(save) === JSON.stringify(row.before)) continue;
           if (!(await saveSnapshot(league.id, row.messageId, save, deps.client, tableOf(row.messageId)))) continue; // applied or cancelled meanwhile
           if (save.redraw) draw.set(row.messageId, save);
         } catch (e) { deps.log(`waiting uses ${league.slug}: use ${row.requestId}: ${(e as Error).message}`); }
       }
+      if (behind) deps.log(`waiting uses ${league.slug}: the synced data (pulled ${data.pulledAt}) is from before the latest sync (${synced}); compared again next run`);
     }
   }
   let drawn = 0;

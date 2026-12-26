@@ -5,8 +5,9 @@
 //
 // Worked out per player, over every waiting use on him, so stacked uses keep starting from the same values:
 //  - "looks already applied": a rating (or the weight) a use changes reads something other than it did, and it is exactly where this use would
-//    take it from where its numbers start, or where this one and the waiting uses after it would. Any one rating is enough. A use already applied
-//    or refunded that accounts for the value isn't taken for it. The flag stays until the rating reads the old value again.
+//    take it from where its numbers start, or where this one and the waiting uses after it (made before the data was pulled) would. Any one rating
+//    is enough. A use applied or refunded between the two pulls that accounts for the value isn't taken for it, unless no check has seen that use
+//    in Madden and this one would give the same value. The flag stays until the rating reads the old value again.
 //  - nothing flagged on the player and a rating moved some other way (progression, regression): every waiting use on him is read again.
 import type { Player } from "@/lib/league/types";
 import { bounded, changesOf, inOrder, isStacked, startsOf } from "./boostText";
@@ -21,17 +22,22 @@ const time = (iso: string | null | undefined) => (iso ? Date.parse(iso) : NaN);
 export const followable = (rows: readonly QueueRow[], catalogOf: (row: QueueRow) => Catalog): QueueRow[] =>
   rows.filter((r) => r.status === "pending" && r.before?.at === "use" && isStacked(r, catalogOf(r))).sort(inOrder);
 
-/** What the applied and refunded uses on a player may have moved one of his values by since a snapshot was taken. */
-function movedByOthers(all: readonly QueueRow[], playerId: string, key: string, since: number, catalogOf: (row: QueueRow) => Catalog): number {
-  let sum = 0;
+/** What the uses applied or taken back off between the pull of a snapshot's data (`since`) and of the new data (`until`) moved one of a player's
+ *  values by. One put in before `since` is in the snapshot or never will be, however long it has gone unseen. `unseen`: some of it is a use no
+ *  check has seen in Madden. */
+function movedByOthers(all: readonly QueueRow[], playerId: string, key: string, since: number, until: number, catalogOf: (row: QueueRow) => Catalog): { by: number; unseen: boolean } {
+  const out = { by: 0, unseen: false };
   for (const o of all) {
     if ((o.status !== "applied" && o.status !== "refunded") || !o.details.players?.some((p) => p.id === playerId)) continue;
-    // a refunded row's appliedAt is when it was taken back off; an applied one not seen in Madden yet may show at any time
-    const unseen = o.status === "applied" && (o.verifyState === "waiting" || o.verifyState === "not_matched");
-    if (!unseen && !(time(o.appliedAt) > since)) continue;
-    sum += (o.status === "refunded" ? -1 : 1) * (changesOf(o, playerId, catalogOf(o))?.[key] ?? 0);
+    // a refunded row's appliedAt is when it was taken back off
+    const at = time(o.appliedAt);
+    if (!(at > since && at < until)) continue;
+    const n = changesOf(o, playerId, catalogOf(o))?.[key];
+    if (!n) continue;
+    out.by += o.status === "refunded" ? -n : n;
+    out.unseen ||= o.status === "applied" && o.verifyState !== "confirmed";
   }
-  return sum;
+  return out;
 }
 
 export type Followed = {
@@ -68,23 +74,27 @@ export function followRatings(all: readonly QueueRow[], players: readonly Player
       for (const [key, n] of Object.entries(change)) {
         const base = valueOf(snap, key), is = valueOf(now, key);
         if (base === undefined || is === undefined || is === base) continue;
-        const theirs = movedByOthers(all, playerId, key, since, catalogOf);
-        const explained = theirs !== 0 && is === base + theirs;
-        // once it has read as boosted, a later value can't say that it wasn't
-        if (had?.[key] !== undefined && !explained) { found[key] = had[key]; continue; }
         const start = starts?.[key] ?? base;
-        if (is === start) continue; // what the post already starts from
         const reached = (from: number) => {
           let v = bounded(key, from + n);
           if (v !== from && v === is) return true;
           for (const later of group.slice(at + 1)) {
+            // one made after the data was pulled can't have been typed into it
+            if (!(time(later.usedAt) < pulled)) continue;
             const next = bounded(key, v + (changesOf(later, playerId, catalogOf(later))?.[key] ?? 0));
             if (next !== v && next === is) return true;
             v = next;
           }
           return false;
         };
-        if (!explained && (reached(start) || reached(base + theirs))) found[key] = is;
+        const own = reached(start) || reached(base);
+        const theirs = movedByOthers(all, playerId, key, since, pulled, catalogOf);
+        // a use no check has seen can't account for a value this one would give too: this one may be what was typed in
+        const explained = theirs.by !== 0 && is === base + theirs.by && !(theirs.unseen && own);
+        // once it has read as boosted, a later value can't say that it wasn't
+        if (had?.[key] !== undefined && !explained) { found[key] = had[key]; continue; }
+        if (is === start) continue; // what the post already starts from
+        if (!explained && (own || reached(base + theirs.by))) found[key] = is;
         else moved = true;
       }
       if (Object.keys(found).length) looks.set(row.messageId, found);

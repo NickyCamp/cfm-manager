@@ -569,14 +569,15 @@ test("a cancelled use is not 'used' for a refund: the item that came back can be
 
 test("queueDb: Applied and Cancel are conditional updates with row counts", async () => {
   resetQueueReady();
-  const sb = fakeSb({ rows: [dbRow({ queue_message_id: null })] });
+  const onRow: Snapshot = { at: "use", players: { "1": { dev: 0, r: { AWR: 80 } } } };
+  const sb = fakeSb({ rows: [dbRow({ queue_message_id: null, before_snapshot: onRow })] });
   const db = queueDb(LEAGUE, () => sb.client);
   const snap: Snapshot = { at: "use", players: { "1": { dev: 0, r: { AWR: 78 } } } };
   assert.equal(await db.markApplied(`site:${RID}`, ADMIN, NOW.toISOString(), { state: "waiting", note: null, before: snap }), true);
   assert.equal(await db.markApplied(`site:${RID}`, ADMIN, NOW.toISOString(), { state: "waiting", note: null, before: snap }), false, "the second is refused");
   assert.equal(sb.rows[0].status, "applied");
   assert.equal(sb.rows[0].verify_state, "waiting");
-  assert.deepEqual(sb.rows[0].before_snapshot, snap);
+  assert.deepEqual(sb.rows[0].before_snapshot, onRow, "Applied leaves the row's snapshot: the one passed in was read earlier");
   const sb2 = fakeSb({ rows: [dbRow({ queue_message_id: null })] });
   const db2 = queueDb(LEAGUE, () => sb2.client);
   assert.equal(await db2.claimCancel(`site:${RID}`, "cancel in progress (x), cancel started t"), "ok");

@@ -83,7 +83,8 @@ export function queueDb(leagueId: string, client: Client = supabaseAdmin, table:
         .eq("league_id", leagueId).eq("message_id", messageId).eq("source", "site").eq("status", "pending").eq("needs_review", false).select("message_id");
       const plain = { status: "applied", applied_by: by, applied_at: at };
       // the check against Madden (migration 0021) is recorded with it when the columns are there; Applied itself never needs them
-      const rich = { ...plain, verify_state: verify.state, verify_note: verify.note, verify_checks: 0, ...(verify.before ? { before_snapshot: verify.before } : {}) };
+      // the snapshot is already on the row and isn't written back: the copy read before this can be older than the row's (follow.ts)
+      const rich = { ...plain, verify_state: verify.state, verify_note: verify.note, verify_checks: 0 };
       let res = await go(await queueCancelReady(client).catch(() => false) ? rich : plain);
       if (res.error && isMissingColumn(res.error)) res = await go(plain);
       if (res.error) return unavailable("marking the use applied", res.error, table);
