@@ -1,11 +1,14 @@
-// The league's rules in words (rulesText.ts), the Rules editor's form (rulesForm.ts) and /rules in Discord.
+// The league's rules in words (rulesText.ts), the Rules editor's form (rulesForm.ts) and /rules in Discord with its pictures
+// (rulesImage.tsx).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { COMMANDS } from "../src/lib/discord/commands";
 import { autocomplete, runCommand, type Interaction } from "../src/lib/discord/handlers";
 import { helpReply } from "../src/lib/discord/help";
-import { rulesChoices, rulesCmd, sectionEmbeds } from "../src/lib/discord/rulesCommand";
+import { rulesChoices, rulesCmd, sectionEmbeds, type RulesEnv } from "../src/lib/discord/rulesCommand";
+import { renderRulesPicture, RULES_MAX_H, RULES_MAX_PAGES, RULES_REST, rulesOverviewPictures, rulesSectionPictures } from "../src/lib/discord/rulesImage";
+import type { Message } from "../src/lib/discord/api";
 import { checkRules, presetRules, RULE_PRESETS, rulesVersion, saveRules, type LeagueRules, type PresetKey } from "../src/lib/league/rules";
 import { basePreset, formErrors, fromForm, groupState, resetGroup, RULE_GROUPS, templateOf, toForm } from "../src/lib/league/rulesForm";
 import { leagueRulesText, RULES_AUDIT_NOTE, RULES_DEFAULT_NOTE, RULES_UNREAD_NOTE, rulesPageBySlug, STORE_SIGN_IN, storeLines, storeVisible, type RulesLeague } from "../src/lib/league/rulesLoad";
@@ -170,9 +173,9 @@ test("only the league's members are shown the store's items", async () => {
 test("/rules lists the store's items in the league's own server only", async () => {
   const lg = league({ ...storeSettings, rules: structuredClone(SAVED_DOC) });
   const env = { base: BASE, store: async () => ["Secret Item (5 Tickets): x. No limit."] };
-  const inServer = await rulesCmd(lg, "Store Items", { ...env, seesStore: true });
+  const inServer = textOf(await rulesCmd(lg, "Store Items", { ...env, seesStore: true }));
   assert.match(inServer.embeds!.map((e) => e.description).join("\n"), /Secret Item/);
-  for (const reply of [await rulesCmd(lg, "Store Items", env), await ask(lg, "Store Items")]) {
+  for (const reply of [await rulesCmd(lg, "Store Items", env), await ask(lg, "Store Items")].map(textOf)) {
     const text = reply.embeds!.map((e) => e.description).join("\n");
     assert.ok(text.includes(STORE_SIGN_IN) && !text.includes("Tickets): "));
   }
@@ -265,6 +268,8 @@ test("reset puts one group back to the template the rules started from, else Sta
 // ---------- /rules ----------
 
 const BASE = "https://x.test";
+/** The text reply: what's sent when a picture can't be drawn or Discord refuses it. */
+const textOf = (m: Message): Message => (m.fileFallback ? m.fileFallback() : m);
 const ask = (lg: RulesLeague, section?: string) => runCommand({
   application_id: "a", data: { name: "rules", options: section === undefined ? [] : [{ name: "section", value: section, type: 3 }] },
   forced: { ...lg, is_public: true },
@@ -278,7 +283,7 @@ test("/rules is registered with a section box, and /help lists it", () => {
 });
 
 test("/rules alone: the sections and the link, for everyone to see", async () => {
-  const reply = await ask(league({ rules: structuredClone(SAVED_DOC) }));
+  const reply = textOf(await ask(league({ rules: structuredClone(SAVED_DOC) })));
   assert.equal(reply.flags, undefined);
   const e = reply.embeds![0];
   assert.equal(e.url, `${BASE}/l/demo/rules`);
@@ -290,7 +295,7 @@ test("/rules alone: the sections and the link, for everyone to see", async () =>
 test("/rules section: that section, by name whatever the capitals or by part of it", async () => {
   const lg = league({ rules: structuredClone(SAVED_DOC) });
   for (const asked of ["Transaction limits", "transaction LIMITS", "transaction"]) {
-    const reply = await ask(lg, asked);
+    const reply = textOf(await ask(lg, asked));
     assert.equal(reply.flags, undefined);
     assert.equal(reply.embeds!.length, 1, asked);
     assert.equal(reply.embeds![0].title, "Transaction limits");
@@ -335,7 +340,7 @@ test("a long section is split within Discord's limits", () => {
 
 test("a long saved section reaches Discord in two embeds", async () => {
   const body = Array.from({ length: 120 }, (_, i) => `- point ${i} of a long list that goes on and on`).join("\n");
-  const reply = await ask(league({ rules: { ...presetRules("blank"), sections: [{ title: "Long", body }] } }), "Long");
+  const reply = textOf(await ask(league({ rules: { ...presetRules("blank"), sections: [{ title: "Long", body }] } }), "Long"));
   assert.equal(reply.embeds!.length, 2);
   assert.ok(total(reply.embeds!) <= 6000);
 });
@@ -351,6 +356,144 @@ test("the section box offers at most 25 titles, filtered by what's typed", async
 test("a failure reading the rules only costs this reply", async () => {
   const reply = await rulesCmd(league({}), "", { base: BASE, load: async () => { throw new Error("down"); } });
   assert.match(reply.content!, /Couldn't read the rules/);
+});
+
+// ---------- /rules as pictures ----------
+
+/** Stands in for Satori: a file for each picture, without drawing it. */
+const fakeDraw: NonNullable<RulesEnv["draw"]> = async (_draw, filename) => ({ data: Buffer.from("png"), filename, contentType: "image/png" });
+const noDraw: NonNullable<RulesEnv["draw"]> = async () => undefined;
+const written = (body: string, title = "Long") => league({ rules: { ...presetRules("blank"), sections: [{ title, body }] } });
+const bullets = (n: number) => Array.from({ length: n }, (_, i) => `- point ${i} of a long list that goes on and on`).join("\n");
+
+function assertPictures(reply: Message, count: number) {
+  const names = Array.from({ length: count }, (_, i) => `rules-${i + 1}.png`);
+  assert.deepEqual(reply.files!.map((f) => f.filename), names);
+  assert.deepEqual(reply.embeds!.map((e) => e.image!.url), names.map((n) => `attachment://${n}`));
+  assert.ok(reply.embeds!.every((e) => e.description === undefined));
+  // one title and link, on the first: embeds sharing a link would be merged into a grid of thumbnails
+  assert.deepEqual(reply.embeds!.map((e) => Boolean(e.url)), names.map((_, i) => i === 0));
+  assert.deepEqual(reply.embeds!.map((e) => Boolean(e.footer)), names.map((_, i) => i === count - 1));
+  assert.deepEqual(reply.allowed_mentions, { parse: [] });
+}
+
+test("/rules alone and /rules section reply with pictures, the text reply kept for a refused upload", async () => {
+  const lg = league({ rules: structuredClone(SAVED_DOC) });
+  const overview = await rulesCmd(lg, "", { base: BASE, draw: fakeDraw });
+  assertPictures(overview, overview.files!.length);
+  assert.equal(overview.embeds![0].title, "Demo League: league rules");
+  assert.equal(overview.embeds![0].url, `${BASE}/l/demo/rules`);
+  assert.equal(overview.embeds!.at(-1)!.footer!.text, "/rules section: shows one here");
+  assert.match(overview.fileFallback!().embeds![0].description!, /• Game limits/);
+
+  const one = await rulesCmd(lg, "transaction", { base: BASE, draw: fakeDraw });
+  assertPictures(one, 1);
+  assert.equal(one.embeds![0].title, "Transaction limits");
+  assert.match(one.embeds![0].url!, /\/l\/demo\/rules#r\d+-transaction-limits$/);
+  assert.equal(one.embeds![0].footer!.text, "Demo League rules");
+  assert.match(one.fileFallback!().embeds![0].description!, /^• In the offseason/);
+});
+
+test("a picture that can't be drawn leaves the text reply, also when it's only one of several", async () => {
+  const lg = written(bullets(120));
+  for (const asked of ["", "Long"]) {
+    const reply = await rulesCmd(lg, asked, { base: BASE, draw: noDraw });
+    assert.equal(reply.files, undefined);
+    assert.ok(reply.embeds!.every((e) => e.description && !e.image));
+  }
+  let n = 0;
+  const second: NonNullable<RulesEnv["draw"]> = async (d, f) => (++n === 2 ? undefined : fakeDraw(d, f));
+  const half = await rulesCmd(lg, "Long", { base: BASE, draw: second });
+  assert.ok(n > 1);
+  assert.equal(half.files, undefined);
+  assert.deepEqual(half.embeds, sectionEmbeds("Demo League", rulesToText(presetRules("blank")).concat({ title: "Long", lines: bullets(120).split("\n") })[0], `${BASE}/l/demo/rules#r1-long`));
+});
+
+test("anything a picture would lose (a mention, a server emoji, a symbol or alphabet the font lacks) leaves the text reply", async () => {
+  for (const body of ["Post clips in <#123456789012345678>.", "Ask <@123456789012345678> first.", "<:yes:123456789012345678> picks", "Правила", "🟢 trading is open", "HB 🔴 WR"]) {
+    const reply = await rulesCmd(written(body), "Long", { base: BASE, draw: fakeDraw });
+    assert.equal(reply.files, undefined, body);
+    assert.equal(reply.embeds![0].description, body);
+  }
+});
+
+/** Everything a picture writes. */
+const wordsOf = (pages: { node: unknown }[]) => JSON.stringify(pages.map((p) => p.node));
+const sectionOf = (body: string, title = "Long") => ({ title, lines: body.split("\n") });
+
+test("a long section is split into several pictures, four at most, then says the rest is on the site", async () => {
+  const two = await rulesSectionPictures("Demo", sectionOf(bullets(60)));
+  assert.equal(two.length, 2);
+  assert.ok(two.every((p) => p.height <= RULES_MAX_H));
+  assert.ok(!wordsOf(two).includes(RULES_REST));
+  for (let i = 0; i < 60; i++) assert.ok(wordsOf(two).includes(`point ${i} of`), `point ${i}`);
+
+  const cut = await rulesSectionPictures("Demo", sectionOf(bullets(400)));
+  assert.equal(cut.length, RULES_MAX_PAGES);
+  assert.ok(cut.every((p) => p.height <= RULES_MAX_H));
+  assert.ok(wordsOf(cut.slice(-1)).includes(RULES_REST));
+  assert.ok(!wordsOf(cut.slice(0, -1)).includes(RULES_REST));
+  assertPictures(await rulesCmd(written(bullets(150)), "Long", { base: BASE, draw: fakeDraw }), RULES_MAX_PAGES);
+
+  // one enormous paragraph, and one unbroken run of text, are split too
+  for (const body of ["A long paragraph. ".repeat(440), "y".repeat(8000)]) {
+    const pages = await rulesSectionPictures("Demo", sectionOf(body));
+    assert.ok(pages.length > 1 && pages.length <= RULES_MAX_PAGES && pages.every((p) => p.height <= RULES_MAX_H));
+  }
+});
+
+test("the pictures show the note, mark what's checked, and drop Discord's markdown", async () => {
+  const sections = rulesToText(presetRules("standard"));
+  const overview = wordsOf(await rulesOverviewPictures("Demo", sections, RULES_DEFAULT_NOTE));
+  assert.ok(overview.includes(RULES_DEFAULT_NOTE.slice(0, 30)));
+  for (const s of sections) assert.ok(overview.includes(s.title), s.title);
+  assert.equal(overview.split('"CHECKED"').length - 1, sections.filter((s) => s.checked).length);
+
+  // a checked section's lines that nothing checks are set apart, as on the site
+  const moves = wordsOf(await rulesSectionPictures("Demo", sections.find((s) => s.title === "Transaction limits")!));
+  assert.ok(moves.includes("Checked") && moves.indexOf("Not checked by the site") < moves.indexOf("unspent skill points"));
+  assert.ok(!moves.includes("(not checked by the site)"));
+
+  const marked = wordsOf(await rulesSectionPictures("Demo", sectionOf("**No** `custom` books\n- ✅ speed ≥ 90\n- ~~gone~~"), RULES_DEFAULT_NOTE));
+  for (const words of ["No custom books", "(yes) speed >= 90", "~~gone~~", RULES_DEFAULT_NOTE.slice(0, 30)]) assert.ok(marked.includes(words), words);
+  assert.ok(!marked.includes("**") && !marked.includes("Checked"));
+  assert.ok(wordsOf(await rulesSectionPictures("Demo", { title: "Empty", lines: [] })).includes("Nothing written here yet."));
+});
+
+test("arrows, comparisons and check marks are spelled out, so no word or meaning is lost", async () => {
+  const cases: [string, string][] = [
+    ["HB ➡️ WR", "HB -> WR"], ["HB⇒WR", "HB -> WR"], ["HB ➔ WR", "HB -> WR"], ["WR ⬅️ HB", "WR <- HB"], ["CB ⇔ FS", "CB <-> FS"],
+    ["OVR ≠ 99", "OVR != 99"], ["WT ≤ 250", "WT <= 250"], ["☑️ trades", "(yes) trades"], ["✔️ cuts", "(yes) cuts"], ["❎ edits", "(no) edits"], ["✖ names", "(no) names"],
+    ["re\u2011sign", "re-sign"],
+  ];
+  for (const [typed, drawn] of cases) assert.ok(wordsOf(await rulesSectionPictures("Demo", sectionOf(typed))).includes(`"${drawn}"`), `${typed} -> ${drawn}`);
+  // an emoji in the league's name only drops from the picture's header
+  assert.ok(wordsOf(await rulesSectionPictures("🏈 Demo", sectionOf("one"))).includes('"Demo · Rules"'));
+});
+
+test("a checked section nothing checks has no CHECKED badge, on its tile or its picture", async () => {
+  const sections = rulesToText(blankWith((r) => { r.padding.text = "- No onside kicks when ahead."; }));
+  assert.deepEqual(sections.map((s) => [s.title, s.checked]), [["Game limits", true]]);
+  assert.ok(!wordsOf(await rulesOverviewPictures("Demo", sections)).includes('"CHECKED"'));
+  const page = wordsOf(await rulesSectionPictures("Demo", sections[0]));
+  assert.ok(!page.includes('"Checked"') && page.includes("Not checked by the site"));
+  // one checked line among them brings both back
+  const mixed = rulesToText(blankWith((r) => { r.padding.text = "- No onside kicks when ahead."; r.padding.blowout.on = true; }));
+  assert.ok(wordsOf(await rulesOverviewPictures("Demo", mixed)).includes('"CHECKED"'));
+  assert.ok(wordsOf(await rulesSectionPictures("Demo", mixed[0])).includes('"Checked"'));
+});
+
+test("a small section really draws to a PNG, 1000 px wide and as tall as its layout says", async () => {
+  const reply = await rulesCmd(written("Intro\n- one\n- two", "Short"), "Short", { base: BASE });
+  assertPictures(reply, 1);
+  const [page] = await rulesSectionPictures("Demo League", sectionOf("Intro\n- one\n- two", "Short"));
+  const png = Buffer.from(await (await renderRulesPicture(page)).arrayBuffer());
+  for (const data of [png, reply.files![0].data]) {
+    assert.equal(data.subarray(1, 4).toString("latin1"), "PNG");
+    assert.ok(data.length > 1000);
+    assert.equal(data.readUInt32BE(16), 1000);
+    assert.equal(data.readUInt32BE(20), page.height);
+  }
 });
 
 // ---------- the Discord import is gone ----------
