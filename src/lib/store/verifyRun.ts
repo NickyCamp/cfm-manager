@@ -11,7 +11,7 @@ import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
 import type { Catalog } from "./catalogDoc/types";
 import { seasonOf } from "./report";
 import type { QueueRow } from "./queueText";
-import { earlierRedeemed, expireNote, MAX_DAYS, nextStep, riseOf, snapOf, verifyLine, verifyUse, windowOver, type EarlierUse, type PlayerRatings, type PlayerSnap, type VerifyInfo, type VerifyState } from "./verify";
+import { earlierRedeemed, expireNote, MAX_DAYS, nextStep, readAt, riseOf, snapOf, verifyLine, verifyUse, windowOver, type EarlierUse, type PlayerRatings, type PlayerSnap, type VerifyInfo, type VerifyState } from "./verify";
 import type { VerifyPatch } from "./queueDb";
 
 export type VerifyDeps = {
@@ -66,11 +66,12 @@ function promisedOf(row: QueueRow, all: readonly QueueRow[], catalog: Catalog): 
 /** The member's refunded uses made before `row` whose rise its snapshot may still hold: taken back off in Madden after the data the snapshot
  *  came from was pulled (or when that isn't known). One refunded before that pull is already out of the snapshot. */
 function refundedUnder(row: QueueRow, mine: readonly QueueRow[]): QueueRow[] {
-  const at = Date.parse(row.usedAt), pulled = row.before?.pulledAt ? Date.parse(row.before.pulledAt) : NaN;
+  // the oldest of its players' values (one not read again is from the use)
+  const at = Date.parse(row.usedAt), pulled = Math.min(...(row.details.players ?? []).map((p) => Date.parse(readAt(row.before, p.id) ?? "")));
   return mine.filter((r) => r.status === "refunded" && r.messageId !== row.messageId
     && (Date.parse(r.usedAt) < at || (Date.parse(r.usedAt) === at && r.messageId < row.messageId))
     // a refunded row's appliedAt is when the refund was applied
-    && !(r.appliedAt && !Number.isNaN(pulled) && Date.parse(r.appliedAt) <= pulled));
+    && !(r.appliedAt && Number.isFinite(pulled) && Date.parse(r.appliedAt) <= pulled));
 }
 
 /** "certain": a sync had seen the refunded use before `row` was made, so its snapshot holds the rise. Else it can't be told. */

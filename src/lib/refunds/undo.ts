@@ -11,7 +11,7 @@ import { itemLabel } from "@/lib/store/catalogDoc/lookup";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { DEV_NAMES, effectOfUse } from "@/lib/store/eligibility";
 import type { QueueRow } from "@/lib/store/queueText";
-import { snapOf } from "@/lib/store/verify";
+import { readAt, snapOf } from "@/lib/store/verify";
 import type { UndoLine } from "./rules";
 
 /** The synced league data the undo is worked out against. null: couldn't be read (the plain change is shown). */
@@ -59,7 +59,7 @@ function exact(use: QueueRow, playerId: string, change: Record<string, number>, 
   const starts = where === "as-applied" ? startsOf(use, playerId, others, catalog) : null;
   // the numbers from the use's own snapshot hold only while nothing has moved the player since: the same pull of the data, or synced values
   // that still read what the snapshot did (a sync in between can have brought progression, which the boost then sits on)
-  const samePull = Boolean(data.pulledAt && use.before?.pulledAt && use.before.pulledAt === data.pulledAt);
+  const samePull = Boolean(data.pulledAt && readAt(use.before, playerId) === data.pulledAt);
   const out: Record<string, [number, number]> = {};
   for (const key of keys) {
     const n = change[key], rating = key !== WEIGHT;
@@ -113,7 +113,7 @@ function devUndo(use: QueueRow, playerId: string, from: readonly (typeof DEV_STE
   const dev = data.players.find((p) => String(p.id) === playerId && !p.gone)?.dev;
   if (where === "synced" && dev !== was + 1) return plain;
   // as applied: only while the data is the snapshot's own pull, or still reads the trait the snapshot did
-  if (where === "as-applied" && !(data.pulledAt && use.before?.pulledAt === data.pulledAt) && !(snap && dev === snap.dev)) return plain;
+  if (where === "as-applied" && !(data.pulledAt && readAt(use.before, playerId) === data.pulledAt) && !(snap && dev === snap.dev)) return plain;
   return DEV_NAMES[was] && DEV_NAMES[was + 1] ? `${DEV_NAMES[was + 1]} → ${DEV_NAMES[was]}` : plain;
 }
 

@@ -49,11 +49,24 @@ export const expireNote = (checks: number): string => checks > 0
 export const VERIFY_CODES: Record<string, string> = RATING_KEY;
 
 /** What a player was like at one moment: the dev trait, the ratings the checks read (by code) and the weight in lbs (absent when the data has none,
- *  and in snapshots saved before it was recorded). */
-export type PlayerSnap = { dev: number; r: Record<string, number>; wt?: number };
+ *  and in snapshots saved before it was recorded). `read`: the ratings and weight were read again while the use waited (follow.ts), from the data
+ *  pulled then. */
+export type PlayerSnap = { dev: number; r: Record<string, number>; wt?: number; read?: string };
 /** The players of a use before it was applied. `at`: when it was taken: "use" when the member used the item, "applied" when the use predates this check and
  *  the admin tapped Applied (the ratings are then the last synced ones at that moment). */
-export type Snapshot = { at: "use" | "applied"; players: Record<string, PlayerSnap>; /** When the data it was read from was pulled from EA (missing on older ones). */ pulledAt?: string };
+export type Snapshot = {
+  at: "use" | "applied"; players: Record<string, PlayerSnap>; /** When the data it was read from was pulled from EA (missing on older ones). */ pulledAt?: string;
+  // the rest is follow.ts's, for a use still waiting
+  /** Ratings that read as already boosted after a sync, by player and code (or "wt"): the value seen. The numbers aren't updated; the post warns. */
+  looks?: Record<string, Record<string, number>>;
+  /** The sync (leagues.last_synced_at) these were last compared with. */
+  sync?: string;
+  /** The queue post still has to be drawn again: tries left. */
+  redraw?: number;
+};
+
+/** When the data holding a player's snapshot values was pulled (undefined: not recorded). */
+export const readAt = (s: Snapshot | null | undefined, playerId: string): string | undefined => s?.players[playerId]?.read ?? s?.pulledAt;
 
 /** A synced player as the checks read him: the dev trait and each rating by code. */
 export function snapOf(p: Pick<Player, "dev" | "ratings"> & Partial<Pick<Player, "weight">>): PlayerSnap {
@@ -194,8 +207,6 @@ function devStanding(earlier: readonly EarlierUse[], playerId: string, own: numb
  * startsOf); it replaces the floor worked out from `earlier`. `known.promised`: player id -> rating code -> the rating saved with the use, where
  * it can be trusted: the floor is never below it.
  */
-const pulledOf = (s: Snapshot | null): string | null => (s && "pulledAt" in s ? (s as { pulledAt?: string | null }).pulledAt ?? null : null);
-
 export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot | null, cap: number, now: Record<string, PlayerSnap | null>, earlier: readonly EarlierUse[] = [], catalog: Catalog = DEFAULT_CATALOG, known: { certain?: PlayerRatings; promised?: PlayerRatings } = {}): Verdict {
   if (!isCheckable(itemKey, catalog, details)) return { state: "cant_check", why: "This item can't be checked automatically (it isn't in the synced data)." };
   const players = details.players || [];
@@ -239,9 +250,10 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
       // the snapshot; without one only the rating saved with an OTA, which may count a use cancelled since (so it never flags, below)
       const b = was?.r[code] ?? details.from?.[p.id]?.[code];
       if (typeof b !== "number") { noBefore.push(`${name}: no earlier ${code} rating`); continue; }
-      const off = undoneOf(earlier, p.id, (e) => riseOf(e.itemKey, e.details, p.id, catalog)[code] ?? 0, pulledOf(before));
+      const off = undoneOf(earlier, p.id, (e) => riseOf(e.itemKey, e.details, p.id, catalog)[code] ?? 0, readAt(before, p.id));
       const certainStart = known.certain?.[p.id]?.[code];
-      const floor = certainStart ?? Math.max(known.promised?.[p.id]?.[code] ?? -Infinity, standing(earlier, p.id, b, (e) => ({
+      // a rating saved with the use is out of date once the snapshot has been read again
+      const floor = certainStart ?? Math.max((was?.read ? undefined : known.promised?.[p.id]?.[code]) ?? -Infinity, standing(earlier, p.id, b, (e) => ({
         rise: riseOf(e.itemKey, e.details, p.id, catalog)[code] ?? 0,
         from: e.before?.players[p.id]?.r[code],
         cap: ceilingOf(effectOfUse(e.itemKey, e.details, catalog), e.cap),
@@ -262,7 +274,7 @@ export function verifyUse(itemKey: string, details: UseDetails, before: Snapshot
     // a Special Bulk's weight is checked (a store Bulking Diet's isn't), and only when both readings have one
     if (lbs > 0 && was?.wt && after.wt) {
       open++;
-      const off = undoneOf(earlier, p.id, (e) => weightRise(e.itemKey, e.details, catalog), pulledOf(before));
+      const off = undoneOf(earlier, p.id, (e) => weightRise(e.itemKey, e.details, catalog), readAt(before, p.id));
       const certainWt = known.certain?.[p.id]?.wt;
       const floor = certainWt ?? standing(earlier, p.id, was.wt, (e) => ({ rise: weightRise(e.itemKey, e.details, catalog), from: e.before?.players[p.id]?.wt, cap: Infinity })) - off.certain - off.maybe + off.restored;
       if (after.wt < floor + lbs) missed.push(`${name}: weight is ${after.wt} lbs, expected at least ${floor + lbs} (was ${was.wt}, ${fromEarlier(floor - was.wt)}+${lbs})`);

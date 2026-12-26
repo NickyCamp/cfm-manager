@@ -697,7 +697,8 @@ export async function refreshStoreGuide(slug: string): Promise<string> {
 const REDEMPTION_MS = 60_000;
 
 /** The 15-minute cron: redeemed items for every league, then every league with the tracker on, inside one overall deadline. */
-export async function storeTrackerCron(db: typeof supabaseAdmin = supabaseAdmin): Promise<Record<string, string>> {
+export async function storeTrackerCron(db: typeof supabaseAdmin = supabaseAdmin,
+  follow?: (o: { deadline: number; client: typeof supabaseAdmin }) => Promise<Record<string, string>>): Promise<Record<string, string>> {
   const deadline = Date.now() + CRON_MS;
   const out: Record<string, string> = {};
   // redemptions: the check against Madden and the posts after the close and use-by dates, for any league, with or without the store tracker (src/lib/redemptions/cron.ts)
@@ -720,6 +721,11 @@ export async function storeTrackerCron(db: typeof supabaseAdmin = supabaseAdmin)
       } catch (e) { console.error(`store verify ${lg.slug} failed`, e); }
     }
   }
+  // waiting uses follow the players' ratings after a sync (src/lib/waitingUses.ts), in every league. After the checks above: what
+  // one has just confirmed decides where a waiting use's numbers start
+  try {
+    Object.assign(out, await (follow ?? (await import("@/lib/waitingUses")).followCron)({ deadline, client: db }));
+  } catch (e) { console.error("waiting uses: following the ratings failed", e); }
   return out;
 }
 

@@ -37,10 +37,10 @@ const realCronDeps = (): CronDeps => ({
   client: supabaseAdmin, data: freshLeagueData, posts: realPostDeps(), now: () => new Date(), log: (m) => console.error(m),
 });
 
-type League = { id: string; slug: string; lastSyncedAt: string | null; seasonStarts: string[] };
+export type League = { id: string; slug: string; lastSyncedAt: string | null; seasonStarts: string[] };
 
 /** The leagues with waiting uses. The season starts are the store tracker's, read even when it is off (site.ts seasonStarts). */
-async function leaguesById(deps: CronDeps, ids: string[]): Promise<League[]> {
+export async function leaguesById(deps: Pick<CronDeps, "client">, ids: string[]): Promise<League[]> {
   const out: League[] = [];
   for (let from = 0; from < ids.length; from += 200) {
     const { data, error } = await deps.client().from("leagues").select("id, slug, last_synced_at, starts:settings->storeTracker->seasonStarts").in("id", ids.slice(from, from + 200));

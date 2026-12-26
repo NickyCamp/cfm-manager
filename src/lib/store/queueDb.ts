@@ -83,7 +83,8 @@ export function queueDb(leagueId: string, client: Client = supabaseAdmin, table:
         .eq("league_id", leagueId).eq("message_id", messageId).eq("source", "site").eq("status", "pending").eq("needs_review", false).select("message_id");
       const plain = { status: "applied", applied_by: by, applied_at: at };
       // the check against Madden (migration 0021) is recorded with it when the columns are there; Applied itself never needs them
-      const rich = { ...plain, verify_state: verify.state, verify_note: verify.note, verify_checks: 0, ...(verify.before ? { before_snapshot: verify.before } : {}) };
+      // the snapshot is already on the row and isn't written back: the copy read before this can be older than the row's (follow.ts)
+      const rich = { ...plain, verify_state: verify.state, verify_note: verify.note, verify_checks: 0 };
       let res = await go(await queueCancelReady(client).catch(() => false) ? rich : plain);
       if (res.error && isMissingColumn(res.error)) res = await go(plain);
       if (res.error) return unavailable("marking the use applied", res.error, table);
@@ -179,6 +180,21 @@ export async function loadMemberUses(leagueId: string, discordId: string, limit 
 export async function loadWaitingVerify(leagueId: string, client: Client = supabaseAdmin): Promise<QueueRow[]> {
   return readRows((cols) => client().from("store_uses").select(cols).eq("league_id", leagueId).eq("source", "site").eq("status", "applied").eq("verify_state", "waiting")
     .order("applied_at", { ascending: true }).limit(200), "the uses waiting to be checked");
+}
+
+/** Waiting uses of every league that have a snapshot from when they were made (follow.ts). Throws before migration 0021. */
+export async function loadPendingStoreUses(client: Client = supabaseAdmin): Promise<{ leagueId: string; row: QueueRow }[]> {
+  const data = await allRows<unknown>((from, to) => client().from("store_uses").select(`league_id, ${COLS}, ${NEW_COLS}`).eq("source", "site").eq("status", "pending")
+    .not("before_snapshot", "is", null).order("used_at").order("league_id").order("message_id").range(from, to));
+  return (data as Record<string, unknown>[]).map((r) => ({ leagueId: String(r.league_id), row: rowOf(r) }));
+}
+
+/** Saves a waiting use's snapshot, only while it is still waiting: one applied or cancelled meanwhile keeps what it had. True when saved. */
+export async function saveSnapshot(leagueId: string, messageId: string, before: Snapshot, client: Client = supabaseAdmin, table: UseTable = "store_uses"): Promise<boolean> {
+  const { data, error } = await client().from(table).update({ before_snapshot: before })
+    .eq("league_id", leagueId).eq("message_id", messageId).eq("status", "pending").select("message_id");
+  if (error) throw new Error(`couldn't save the ratings of use ${messageId}: ${error.message}`);
+  return (data?.length ?? 0) === 1;
 }
 
 export type VerifyPatch = { state: VerifyState; checks: number; syncAt: string | null; verifiedAt: string | null; note: string | null };

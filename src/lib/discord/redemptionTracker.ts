@@ -594,6 +594,14 @@ async function exactView(deps: PostDeps, ctx: Ctx, leagueId: string, row: QueueR
   return grantViewOf(row, { catalog, others: await othersFor([row], catalog ?? DEFAULT_REDEMPTION_CATALOG, () => ctx.db.others()) });
 }
 
+/** exactView, but a stacked use whose other uses can't be read throws: its post is left as it is, never worded without them. */
+function strictView(deps: PostDeps, ctx: Ctx): QueueMsgDeps["view"] {
+  return async (l, r) => {
+    const catalog = (await deps.catalog?.(l)) ?? DEFAULT_REDEMPTION_CATALOG;
+    return grantViewOf(r, { catalog, others: isStacked(r, catalog) ? await ctx.db.others() : undefined });
+  };
+}
+
 /** The store queue's posting (storeQueue.ts) over redemption_uses, in the redemption channels. */
 function queueDeps(deps: PostDeps, ctx: Ctx): QueueMsgDeps {
   return {
@@ -714,9 +722,15 @@ export async function refreshEventTracker(leagueId: string, eventId: string, dep
   await posting(leagueId, deps, "redrawing the tracker", (_ctx, problems) => refreshTracker(deps, leagueId, eventId, problems));
 }
 
-/** Draws one redeemed use's post for the admins again (after another use on the player changed). Never throws. */
-export async function refreshGrantPost(leagueId: string, messageId: string, deps: PostDeps = realPostDeps()): Promise<void> {
-  await posting(leagueId, deps, "redrawing another use's post", async (ctx) => { await redrawQueuePost(leagueId, messageId, queueDeps(deps, ctx)); });
+/** Draws one redeemed use's post for the admins again (after another use on the player, or his ratings, changed). False: it couldn't be
+ *  drawn (true where there are no redemption channels: there is no post). `strict`: nor when the uses its numbers depend on can't be read
+ *  (otherwise it shows the plain effect). Never throws. */
+export async function refreshGrantPost(leagueId: string, messageId: string, deps: PostDeps = realPostDeps(), o: { strict?: boolean } = {}): Promise<boolean> {
+  let drawn = true;
+  const problems = await posting(leagueId, deps, "redrawing another use's post", async (ctx) => {
+    drawn = await redrawQueuePost(leagueId, messageId, { ...queueDeps(deps, ctx), ...(o.strict ? { view: strictView(deps, ctx) } : {}) });
+  });
+  return problems === null || (!problems.length && drawn);
 }
 
 // ---------- redrawing the posts of uses already made ----------
@@ -774,11 +788,7 @@ export async function redrawUsePosts(leagueId: string, o: { eventId?: string; de
       let did: Drawn = "failed";
       const q: QueueMsgDeps = {
         ...queueDeps(deps, ctx),
-        // strict: unreadable other uses leave the post as it is, never worded without them
-        view: async (l, r) => {
-          const catalog = (await deps.catalog?.(l)) ?? DEFAULT_REDEMPTION_CATALOG;
-          return grantViewOf(r, { catalog, others: isStacked(r, catalog) ? await ctx.db.others() : undefined });
-        },
+        view: strictView(deps, ctx),
         post: async () => ({ ok: false, status: 0 }),
         edit: async (channel, post, body) => {
           const path = `/channels/${channel}/messages/${post}`;
