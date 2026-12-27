@@ -7,7 +7,9 @@ import { COMMANDS } from "../src/lib/discord/commands";
 import { autocomplete, runCommand, type Interaction } from "../src/lib/discord/handlers";
 import { helpReply } from "../src/lib/discord/help";
 import { rulesChoices, rulesCmd, sectionEmbeds, type RulesEnv } from "../src/lib/discord/rulesCommand";
-import { renderRulesPicture, RULES_MAX_H, RULES_MAX_PAGES, RULES_REST, rulesOverviewPictures, rulesSectionPictures } from "../src/lib/discord/rulesImage";
+import { cardFonts } from "../src/lib/discord/cardImage";
+import { woffMetrics, wrapCount } from "../src/lib/discord/fontMetrics";
+import { noOrphan, renderRulesPicture, RULES_MAX_H, RULES_MAX_PAGES, RULES_REST, rulesOverviewPictures, rulesSectionPictures } from "../src/lib/discord/rulesImage";
 import type { Message } from "../src/lib/discord/api";
 import { checkRules, presetRules, RULE_PRESETS, rulesFrom, rulesVersion, saveRules, type LeagueRules, type PresetKey } from "../src/lib/league/rules";
 import { basePreset, formErrors, fromForm, groupState, indentLines, resetGroup, RULE_GROUPS, templateOf, toForm } from "../src/lib/league/rulesForm";
@@ -634,6 +636,38 @@ test("Indent and Outdent in the editor", () => {
   assert.equal(some.text.slice(some.start, some.end), "  - one\n  - two\n"); // the selection still covers the lines
   // both lines sit under the paragraph, so the first is their line
   assert.deepEqual(rulesBlocks({ title: "", lines: some.text.split("\n") })[1], { list: true, lines: ["one"], subs: { 0: ["two"] } });
+});
+
+test("a wrapped line doesn't end on a single word", async () => {
+  const font = woffMetrics((await cardFonts()).find((f) => f.name === "Barlow Condensed" && f.weight === 700)!.data);
+  const words = "The defense must call timeout after that first down play if it wants the ball back before the game ends tonight".split(" ");
+  let fixed = 0;
+  for (let n = 4; n <= words.length; n++) {
+    const text = words.slice(0, n).join(" "), head = words.slice(0, n - 1).join(" ");
+    const full = wrapCount(font, text, 28, 700);
+    const width = noOrphan(font, text, 28, 700);
+    assert.equal(wrapCount(font, text, 28, width), full, text); // the height the layout counted still holds
+    if (full < 2) assert.equal(width, 700);
+    else {
+      assert.equal(wrapCount(font, head, 28, width), full, `"${words[n - 1]}" is alone: ${text}`);
+      if (width < 700) fixed++;
+    }
+  }
+  assert.ok(fixed > 0);
+});
+
+test("a merge that fails leaves the sections as they are", () => {
+  const sections = rulesToText(presetRules("standard"));
+  const broken = { get padding(): never { throw new Error("broken"); } } as unknown as LeagueRules;
+  const log = console.error;
+  console.error = () => {};
+  try {
+    const cards = cardsOrPlain(sections, broken);
+    assert.deepEqual(cards.map((c) => [c.title, c.lines]), sections.map((s) => [s.title, s.lines]));
+    assert.deepEqual(cards.map((c) => c.anchor), sections.map((s, i) => sectionAnchor(s.title, i)));
+  } finally {
+    console.error = log;
+  }
 });
 
 // ---------- the kneel chart ----------

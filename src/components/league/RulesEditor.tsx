@@ -181,7 +181,7 @@ function Editor({ slug, initial, onDirty }: { slug: string; initial: RulesEditor
         Type minutes and seconds (1:20), or <code>can&apos;t</code>.
         {mercy < 0 && ` No section has “Mercy” in its title, so the chart shows as a section of its own, “${KNEEL_TITLE}”.`}
       </p>
-      <div className="rules-grid">
+      <div className="rules-grid rules-kneel-times">
         {KNEEL_TIMES.map((_, n) => (
           <label key={n}>
             {timeoutWords(n)}
