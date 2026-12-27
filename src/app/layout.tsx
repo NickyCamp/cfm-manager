@@ -10,11 +10,13 @@ import "@fontsource/josefin-sans/700";
 import "@fontsource/barlow-condensed/600.css";
 import "@fontsource/barlow-condensed/700.css";
 import "@fontsource/barlow-condensed/800.css";
-import "@fontsource/berkshire-swash/400.css";
+import "@fontsource/limelight/400.css";
 import "./globals.css";
 import { currentUser, supabaseConfigured } from "@/lib/supabase/server";
-import { HolidayTrim } from "@/components/HolidayTrim";
+import { NewYearTrim } from "@/components/NewYearTrim";
 import { RegisterServiceWorker } from "@/components/RegisterServiceWorker";
+import { SeasonWatch } from "@/components/SeasonWatch";
+import { DEFAULT_COLOR, themeScript } from "@/lib/theme";
 
 export const metadata: Metadata = {
   title: { default: "CFM Manager", template: "%s · CFM Manager" },
@@ -25,7 +27,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#0b2218",
+  themeColor: DEFAULT_COLOR,
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
@@ -34,7 +36,11 @@ export const viewport: Viewport = {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const user = supabaseConfigured() ? await currentUser() : null;
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        {/* sets data-theme (the seasonal look) before the first paint; the reason for suppressHydrationWarning above */}
+        <script dangerouslySetInnerHTML={{ __html: themeScript() }} />
+      </head>
       <body>
         <header className="site-head">
           <div className="wrap">
@@ -59,7 +65,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           </div>
         </header>
         {children}
-        <HolidayTrim />
+        <NewYearTrim />
+        <SeasonWatch />
         <RegisterServiceWorker />
       </body>
     </html>
