@@ -35,7 +35,7 @@ const STATS_BY = { type: STRING, name: "by", description: "Players (top 10, defa
 // /league's "more" box: the commands that don't have a box of their own (they read the player/team/week/year boxes).
 export const LEAGUE_MORE: [string, string][] = [
   ["standings", "Standings"], ["playoffs", "Playoff picture"], ["draftorder", "Round 1 draft order (traded picks marked)"], ["power", "Power rankings (team box for one team)"], ["scores", "Scores (week box)"], ["schedule", "Schedule (team or week box)"], ["cap", "League cap space (year box)"],
-  ["playabilityrec", "Ability stack (player box) or team lineup (team box, group box)"], ["gamelog", "Game log (player box, year box)"], ["yearlog", "Stats by year (player box)"], ["rookie", "Top rookies (team, group, year boxes)"], ["expiring", "Expiring contracts (team box)"], ["funfact", "Fun fact (player or team box)"], ["pack", "Open a pack"],
+  ["playabilityrec", "Ability stack (player box) or team lineup (team box, group box)"], ["gamelog", "Game log (player box, year box)"], ["yearlog", "Stats by year (player box)"], ["rookie", "Top rookies (team, group, year boxes)"], ["expiring", "Expiring contracts (team box for one team)"], ["funfact", "Fun fact (player or team box)"], ["pack", "Open a pack"],
   ["packs", "Pack leaderboard"], ["sync", "Sync now (pull from EA)"], ["info", "League info and links"],
 ];
 
@@ -149,7 +149,7 @@ const PLAIN = [
     ...ANYWHERE,
     options: [{ ...team(false), description: "Start typing a team; leave empty for the whole league" }, group(false), dev, rating, order],
   },
-  { name: "expiring", description: "A team's top 10 expiring contracts by overall, with each player's projected ask", ...ANYWHERE, options: [team(true)] },
+  { name: "expiring", description: "Top 25 expiring contracts league-wide, or a team's top 10 with the team box", ...ANYWHERE, options: [{ ...team(false), description: "Start typing a team; leave empty for the league's top 25" }] },
   { name: "rookie", description: "Top 10 rookies by overall, or a team's whole class; filter by position group and/or draft year", ...ANYWHERE, options: [team(false), { ...group(false), description: "Only rookies in one position group (QB, WR, OL, DL…)" }, { type: INTEGER, name: "year", description: "Draft class year, e.g. 2027 (default: the newest class)", required: false, min_value: 2000, max_value: 2100 }] },
   {
     name: "tws",

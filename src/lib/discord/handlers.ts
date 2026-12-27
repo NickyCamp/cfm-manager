@@ -16,11 +16,12 @@ import {
 } from "@/lib/league/derive";
 import { capSpace, capUnknown, money } from "@/lib/league/format";
 import { projectPlayer } from "@/lib/league/projection";
-import { leagueCap, projectedLeagueCap } from "@/lib/league/cap";
+import { leagueCap } from "@/lib/league/cap";
 import { playoffPicture, recText } from "@/lib/league/playoffs";
-import { askCapHits, recommend, type MarketPlayer } from "@/lib/league/recommend";
+import { askCapHits, recommend } from "@/lib/league/recommend";
+import { askCapFor, expiringAsks, expiringPlayers, expiringView, marketOf } from "./expiringView";
 import { standInArt } from "@/lib/league/headshots";
-import { abilityRecImageUrl, abilityRecLineupImageUrl, amnestyImageUrl, cardImageUrl, compareImageUrl, draftOrderImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, playoffsImageUrl, powerImageUrl, standingsImageUrl, statsImageUrl } from "./cardLink";
+import { abilityRecImageUrl, abilityRecLineupImageUrl, amnestyImageUrl, cardImageUrl, compareImageUrl, draftOrderImageUrl, expiringImageUrl, logImageUrl, matchupImageUrl, packImageUrl, playersImageUrl, playoffsImageUrl, powerImageUrl, standingsImageUrl, statsImageUrl } from "./cardLink";
 import { getPowerRankings } from "../league/power-load";
 import { renderPower, renderPowerTeam } from "./powerImage";
 import { attached, abilityRecInputs, cardPicture, draftOrderOwners, draftOrderPicture, drawPng, matchupPicture, packPicture } from "./pictures";
@@ -28,7 +29,7 @@ import { renderGameLog, renderYearLog } from "./logImage";
 import { renderCompare } from "./compareImage";
 import { renderStats, renderTeamStats } from "./statsImage";
 import { renderAmnesty } from "./amnestyImage";
-import { renderPlayers } from "./playersImage";
+import { renderExpiring, renderPlayers } from "./playersImage";
 import { abilityRecMetrics, renderAbilityRec } from "./abilityRecImage";
 import { lineupPictures, renderLineupRec } from "./lineupRecImage";
 import { PLAYOFF_LEGEND, playoffsTitle, renderPlayoffs, renderStandings } from "./standingsImage";
@@ -757,7 +758,8 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     }
     case "expiring": {
       const v = opt(i, "team");
-      if (v == null || v === "") return reply("Pick a team: /expiring team:Eagles (or /league … more:Expiring contracts with the team box).");
+      // No team: the league's top 25 as a picture (Nick, 2026-12-27).
+      if (v == null || v === "") return expiringLeagueCmd(lg, d, url, footer, base);
       const t = findTeam(d, v);
       if (!t) return reply("No team by that name.");
       return { embeds: [expiringEmbed(d, t, url, footer)] };
@@ -1581,23 +1583,14 @@ function playersEmbed(v: PlayersView, url: Url, footer: Footer, image?: string):
   };
 }
 
-/** League cap for the season a new deal starts (contract asks scale with it). */
-const askCapFor = (d: LeagueData, year: number) => projectedLeagueCap(leagueCap(d.teams), capSeason(d), year, d.knownCaps);
-
-const marketOf = (d: LeagueData): MarketPlayer[] => d.players.filter((x) => !x.gone).map((x) => ({
-  id: x.id, n: fullName(x), pos: x.pos, t: x.team, age: x.age, ovr: x.ovr, ps: x.ps, yp: x.yearsPro, dev: x.dev,
-  c: [x.contract.length, x.contract.yearsLeft, x.contract.salary, x.contract.bonus, x.contract.capHit],
-}));
-
 /** /expiring team: the team's 10 best players (by OVR) in the last year of their deal, with the projected ask
  *  (same extension-based recommendation as /contract and the Contract tool) and Madden's in-game ask when exported. */
 function expiringEmbed(d: LeagueData, t: Team, url: Url, footer: Footer): Embed {
-  const all = d.players.filter((p) => p.team === t.id && !p.gone && !p.ps && p.contract.yearsLeft <= 1);
-  const top = [...all].sort((a, b) => b.ovr - a.ovr || b.contract.capHit - a.contract.capHit).slice(0, 10);
-  const market = marketOf(d);
-  const byId = new Map(market.map((m) => [m.id, m]));
+  const all = expiringPlayers(d, t.id);
+  const top = all.slice(0, 10);
+  const askFor = expiringAsks(d);
   const lines = top.map((p, k) => {
-    const r = recommend(byId.get(p.id)!, market, d.askCal, askCapFor(d, capSeason(d) + p.contract.yearsLeft));
+    const r = askFor(p);
     const head = `**${k + 1}.** ${p.pos} [${fullName(p)}](${url(`/players/${p.id}`)}) · **${p.ovr}** · age ${p.age}${devMark(p.dev)} · now ${money(p.contract.capHit)}`;
     const ds = p.desired && p.desired.length > 0 && p.desired.salary + p.desired.bonus > 0
       ? ` · Madden: ${money((p.desired.salary + p.desired.bonus) / p.desired.length)}/yr, ${p.desired.length} yrs` : "";
@@ -1781,6 +1774,22 @@ async function playersPictureCmd(lg: LinkedLeague, d: LeagueData, q: PlayersQuer
   return { file, embeds: [playersEmbed(v, url, footer, attached(file, () => playersImageUrl(base, lg.slug, playersKey(q), d.pulledAt)))] };
 }
 
+/** /expiring with no team: the league's top 25 expiring contracts as a picture. If it can't be drawn (or Discord
+ *  refuses the upload) the list goes as text, with the signed image link. Nobody expiring: a text reply, no picture. */
+async function expiringLeagueCmd(lg: LinkedLeague, d: LeagueData, url: Url, footer: Footer, base: string): Promise<Message> {
+  const v = expiringView(d);
+  const embed: Embed = { title: "League: expiring contracts", url: url("/players?exp=1"), color: BRAND, footer };
+  if (!v.total) return { embeds: [{ ...embed, description: "Nobody on a team is in the last year of his deal." }] };
+  const file = await drawPng(() => renderExpiring(v, lg.name), "expiring.png");
+  const link = () => expiringImageUrl(base, lg.slug, d.pulledAt);
+  const caption = `Top ${v.rows.length} of ${v.total} player${v.total === 1 ? "" : "s"} in the last year of their deal, by overall. Add \`team:\` for one team.`;
+  // The list in words, for when there's no attached picture.
+  const list = () => v.rows.map(({ p, ask }, k) =>
+    `${k + 1}. ${p.pos} ${fullName(p)} **${p.ovr}**${devMark(p.dev)} · ${teamOf(d, p.team)!.abbr} · age ${p.age} · now ${money(p.contract.capHit)} · ${ask ? `ask ${money(ask.apy)}/yr` : "no ask"}`).join("\n");
+  const asText = (): Message => ({ embeds: [{ ...embed, description: clip(`${caption}\n\n${list()}`, 4096), image: { url: attached(undefined, link) } }] });
+  return file ? { file, embeds: [{ ...embed, description: caption, image: { url: attached(file, link) } }], fileFallback: asText } : asText();
+}
+
 /** /amnesty: the contract chart (not for a free agent, who has nothing to amnesty). */
 async function amnestyCmd(lg: LinkedLeague, d: LeagueData, p: Player, url: Url, footer: Footer, base: string): Promise<Message> {
   const file = p.team ? await drawPng(() => renderAmnesty(d, p, lg.name), "amnesty.png") : undefined;
@@ -1919,7 +1928,7 @@ function teamScheduleEmbed(d: LeagueData, t: Team, kick: Kickoffs, url: Url, foo
 }
 
 /** For scripts/discord/preview.ts: the embeds without Discord or the database. */
-export const _preview = { playersPictureCmd, compareCmd, twsCmd, playerCmd, statsPictureCmd, abilityRecCmd, amnestyCmd, gameLogCmd, yearLogCmd, openPackReply, playersEmbed, playersView, statsEmbed, twsEmbed, playerEmbed, playerAbilityRecEmbed, contractEmbed, teamCapEmbed, leagueCapEmbed, teamEmbed, standingsEmbed, playoffsEmbed, scoresEmbed, weekScheduleEmbed, teamScheduleEmbed, amnestyEmbed, autocompletePlayers: searchPlayers };
+export const _preview = { expiringLeagueCmd, expiringEmbed, playersPictureCmd, compareCmd, twsCmd, playerCmd, statsPictureCmd, abilityRecCmd, amnestyCmd, gameLogCmd, yearLogCmd, openPackReply, playersEmbed, playersView, statsEmbed, twsEmbed, playerEmbed, playerAbilityRecEmbed, contractEmbed, teamCapEmbed, leagueCapEmbed, teamEmbed, standingsEmbed, playoffsEmbed, scoresEmbed, weekScheduleEmbed, teamScheduleEmbed, amnestyEmbed, autocompletePlayers: searchPlayers };
 
 // ---------- /kickoff: when betting closes on a game (Nick, 2026-11-13) ----------
 // The two teams' managers (linked with /connect) or an admin can set it; once it has
