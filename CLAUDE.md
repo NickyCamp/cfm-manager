@@ -41,6 +41,10 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   (applied, paid, typed in), the brief asks the engineer to list first every
   order of the steps involved (admin actions, taps, syncs, new uses,
   progression) and turn each into a test. The reviewer gets the same list.
+  For code that posts to Discord and records that it posted, the list also
+  covers each step failing or timing out (403, 404, a failed read or save, a
+  post that sent but wasn't recorded), and the brief gives the work a time
+  limit when it runs inside a shared route.
 - When a rule of a new feature isn't settled (limits, caps, who can see it),
   ask Nick in the same question round instead of briefing an assumption.
   For anything that pays or grants (Tickets, items), settle all of these
@@ -105,7 +109,10 @@ at session end, so a cut-off session doesn't lose them.
 - `npx eslint src scripts tests` (warnings exist; add no errors). Scratch
   scripts go in `.tmp/` (excluded in .git/info/exclude); plain `npm run lint`
   also lints them.
-- Before changing a user-visible string, grep tests/ for it.
+- Before changing a user-visible string, grep -i tests/ for it and for its
+  key words (a test may hold a lowercase or partial copy).
+- Rerun all four checks after your own edits too, not only a worker's,
+  before pushing.
 
 ## Project rules
 - Never push to main. Branch, open a PR, and merge only when Nick says
