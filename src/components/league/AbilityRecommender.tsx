@@ -493,6 +493,8 @@ function IncentivePathLine({ figures, slug, playerId }: { figures: PlayerIncenti
   const plan = figures?.abilities;
   if (!plan) return null;
   const notes = incentiveNotes(plan);
+  const ratingsOnly = figures.ratingsOnly.length > 0;
+  if (ratingsOnly) notes.push(`Also need an overall or archetype rating: ${figures.ratingsOnly.join(", ")}`);
   if (plan.rows.length && figures.leftOut.length) notes.push(`Not in this price: ${figures.leftOut.join(", ")}`);
   if (!plan.rows.length && !notes.length && !plan.calculator) return null;
   return (
@@ -502,7 +504,7 @@ function IncentivePathLine({ figures, slug, playerId }: { figures: PlayerIncenti
         {plan.rows.length > 0 ? (
           <>
             <strong>{describeRows(plan)}</strong>{" "}
-            <span className="small muted">· {formatPoints(plan.totalCost)}</span>
+            <span className="small muted">· {formatPoints(plan.totalCost)}{ratingsOnly && " for rating gaps only"}</span>
           </>
         ) : (
           !plan.calculator && <span className="small muted">can&apos;t close these</span>

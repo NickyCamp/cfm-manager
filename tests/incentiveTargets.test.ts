@@ -168,6 +168,28 @@ test("an overall or archetype gap doesn't leave the rest of its ability unpriced
   assert.equal(f.abilities!.calculator, true);
 });
 
+test("a price that leaves an overall or archetype rating to get says which abilities still need one", () => {
+  const both = figures(ability([gap("awareRating", 80, 82), gap("arch:Power Rusher", 85, 86)], "Edge Threat"));
+  assert.deepEqual(priced(both), [[["mind", 2]], 1, []]);
+  assert.deepEqual(both.ratingsOnly, ["Edge Threat"]);
+
+  const ratings = ability([gap("catchRating", 80, 81)], "Deep Out");
+  assert.deepEqual(figures(ratings).ratingsOnly, []);
+
+  // Across abilities: only those with such a gap are named, one with no rating gap among them.
+  const mixed = figures(
+    ratings,
+    ability([gap("awareRating", 80, 82), gap("OVR", 89, 90)], "Secure Tackler"),
+    ability([gap("OVR", 89, 91)], "Strip Specialist"),
+    ability([gap("catchRating", 80, 87), gap("OVR", 89, 90)], "Out Of Reach"),
+  );
+  assert.deepEqual(mixed.ratingsOnly, ["Secure Tackler", "Strip Specialist"]);
+  assert.deepEqual(mixed.leftOut, ["Out Of Reach"]);
+
+  // No priced ability has such a gap: nothing to add, whatever the unpriced ones need.
+  assert.deepEqual(figures(ratings, ability([gap("OVR", 89, 90)])).ratingsOnly, []);
+});
+
 test("a stack addition is priced only when every rating it needs can be bought", () => {
   const say = (gaps: RatingGap[]) => describeAddition(planIncentives(gaps))?.replace(/\u00a0/g, " ") ?? null;
   assert.equal(say([gap("awareRating", 80, 81), gap("speedRating", 90, 92)]), "Incentives can't get this: SPD +2 is past the +1 one player can buy");
@@ -283,4 +305,27 @@ test("the tab: figures that fail say so, and the rest of his advice still render
   const out = html("eml27", true);
   assert.match(out, />Incentives:<\/span> <span class="small muted">couldn&#x27;t work these out<\/span>/);
   assert.match(out, />Madden XP:<\/span>/);
+});
+
+/** One player with an open slot per ability, each ability short of its next tier by the given gaps. */
+function twoAbilityHtml(first: RatingGap[], second: RatingGap[]) {
+  const base = input("eml27", first);
+  const one = base.players[0].candidates[0];
+  base.players[0].slots = [{ n: 1, ovr: 75, title: "", key: "", tier: "" }, { n: 2, ovr: 80, title: "", key: "", tier: "" }];
+  const other: CandidateAbility = { ...one, key: "secure", title: "Secure Tackler", effects: ["fx2"], nextUpgrade: { tier: "Gold", missing: second } };
+  base.players[0].candidates = [one, other]
+    .map((c) => ({ ...c, slotTiers: { 1: { tier: "Silver" as const, borderline: false }, 2: { tier: "Silver" as const, borderline: false } } }));
+  const out = renderToStaticMarkup(React.createElement(AbilityRecommender, { input: base, eml: true }));
+  return out.match(/>Incentives:<\/span>.*?<\/div>(<div class="small muted">.*?<\/div>)?/)![0].replace(/\u00a0/g, " ");
+}
+
+test("the tab: a part price reads as rating gaps only and names the abilities that need more", () => {
+  const tackle = [gap("tackleRating", 80, 81)];
+  const part = twoAbilityHtml([gap("finesseMovesRating", 88, 90), gap("arch:Power Rusher", 85, 86)], tackle);
+  assert.match(part, /· 2 points for rating gaps only<\/span>/);
+  assert.match(part, /Also need an overall or archetype rating: Edge Threat</);
+
+  const whole = twoAbilityHtml([gap("finesseMovesRating", 88, 90)], tackle);
+  assert.match(whole, /· 2 points<\/span>/);
+  assert.doesNotMatch(whole, /rating gaps only|Also need/);
 });
