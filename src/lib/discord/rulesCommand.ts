@@ -8,7 +8,7 @@ import { SECTION_GROUP_LABEL, SECTION_GROUPS } from "@/lib/league/ruleGroups";
 import { rulesFrom } from "@/lib/league/rules";
 import { cardsOrPlain, limitsOf, unchecked, type CardContent, type RulesCard } from "@/lib/league/rulesCards";
 import { leagueRulesText, type LeagueRulesText, type RulesLeague } from "@/lib/league/rulesLoad";
-import { rulesToText, subPoint } from "@/lib/league/rulesText";
+import { nestLines, rulesToText } from "@/lib/league/rulesText";
 import { BRAND, clip, type Embed, type FileUpload, type Message } from "./api";
 import { drawPng } from "./pictures";
 import { renderRulesPicture, rulesOverviewPictures, rulesSectionPictures, type RulesPicture } from "./rulesImage";
@@ -56,7 +56,7 @@ function pieces(text: string, max: number): string[] {
     if (cut < max / 2) cut = head.lastIndexOf(" ");
     if (cut < max / 2) cut = max;
     out.push(rest.slice(0, cut).trimEnd());
-    rest = rest.slice(cut).replace(/^\n+|^ +/, ""); // only at the start: a later sub-point keeps its indent
+    rest = rest.slice(cut).replace(/^\n+|^ +/, ""); // only at the start
   }
   if (rest.trim()) out.push(rest);
   return out;
@@ -73,8 +73,8 @@ function textLines(s: CardContent): string[] {
 function ruleLines(s: CardContent): string[] {
   const limits = limitsOf(s);
   if (s.checked) return limits.map((l) => `• ${l.text}`);
-  // sub-points as Discord nests them, however they were indented
-  const own = s.lines.map((l) => { const sub = subPoint(l); return sub === undefined ? l : `  - ${sub}`; });
+  // sub-points as Discord nests them, however they were indented; the same ones the pictures nest
+  const own = nestLines(s.lines);
   if (!limits.length) return own;
   if (!s.lines.some((l) => l.trim())) return limits.map((l) => `• ${l.text}`);
   const checked = limits.filter((l) => !unchecked(l.part)), rest = limits.filter((l) => unchecked(l.part));
@@ -101,8 +101,15 @@ export function sectionEmbeds(league: string, s: CardContent, url: string, note?
   for (let rest = body; rest;) {
     const max = Math.min(DESCRIPTION_MAX, room);
     if (rest.length <= max) { out.push(rest); break; }
-    const [first] = pieces(rest, max);
-    const left = rest.slice(first.length).replace(/^\s*\n/, "").replace(/^ +/, "");
+    let [first] = pieces(rest, max);
+    // Discord trims the start of a description, so the next one mustn't open on a sub-point: it takes the line it's under
+    if (/^\s*\n {2}- /.test(rest.slice(first.length))) {
+      const line = first.search(/\n(?! {2}- )[^\n]*(?:\n {2}- [^\n]*)*$/);
+      if (line > max / 2) first = first.slice(0, line).trimEnd();
+    }
+    // past a line break the indent is the line's own; a cut inside a line leaves only the space between its words
+    const after = rest.slice(first.length);
+    const left = /^\s*\n/.test(after) ? after.replace(/^\s*\n/, "") : after.replace(/^ +/, "");
     // room for another embed, or this is the last one and it says where the rest is
     if (room - first.length > 200) { out.push(first); room -= first.length; rest = left; }
     else { out.push(pieces(rest, max - more.length)[0] + more); break; }

@@ -3,6 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { RulesView } from "../src/components/league/RulesView";
 import { COMMANDS } from "../src/lib/discord/commands";
 import { autocomplete, runCommand, type Interaction } from "../src/lib/discord/handlers";
 import { helpReply } from "../src/lib/discord/help";
@@ -11,16 +14,18 @@ import { cardFonts } from "../src/lib/discord/cardImage";
 import { woffMetrics, wrapCount } from "../src/lib/discord/fontMetrics";
 import { noOrphan, renderRulesPicture, RULES_MAX_H, RULES_MAX_PAGES, RULES_REST, rulesOverviewPictures, rulesSectionPictures } from "../src/lib/discord/rulesImage";
 import type { Message } from "../src/lib/discord/api";
-import { checkRules, presetRules, RULE_PRESETS, rulesFrom, rulesVersion, saveRules, type LeagueRules, type PresetKey } from "../src/lib/league/rules";
+import { checkRules, parseRules, presetRules, RULE_PRESETS, rulesFrom, rulesVersion, saveRules, toAuditRules, type LeagueRules, type PresetKey } from "../src/lib/league/rules";
 import { basePreset, formErrors, fromForm, groupState, indentLines, resetGroup, RULE_GROUPS, templateOf, toForm } from "../src/lib/league/rulesForm";
 import { leagueRulesPage, leagueRulesText, RULES_AUDIT_NOTE, RULES_DEFAULT_NOTE, RULES_UNREAD_NOTE, rulesPageBySlug, STORE_SIGN_IN, storeLines, storeVisible, type RulesLeague } from "../src/lib/league/rulesLoad";
-import { rulesBlocks, rulesToText, sectionAnchor } from "../src/lib/league/rulesText";
+import { nestLines, rulesBlocks, rulesToText, sectionAnchor } from "../src/lib/league/rulesText";
 import { cardsOrPlain } from "../src/lib/league/rulesCards";
 import { rulesView } from "../src/lib/league/rulesView";
 import { searchGroups } from "../src/lib/league/rulesSearch";
 import { defaultKneelChart, kneelTime } from "../src/lib/league/kneelChart";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc";
 import { SAVED_DOC, savedRules } from "./fixtures/savedRules";
+
+(globalThis as { React?: unknown }).React = React; // the page's component is compiled for a global one here
 
 const linesOf = (r: LeagueRules) => rulesToText(r).filter((s) => s.checked).flatMap((s) => s.lines);
 const blankWith = (mutate: (r: LeagueRules) => void) => { const r = presetRules("blank"); mutate(r); return r; };
@@ -569,17 +574,40 @@ test("the section box is answered from the settings alone", () => {
 
 const NESTED = "Lead\n- one\n  - under one\n\t- also under one\n- two\n    - under two\n\n  - after a gap\n - one space";
 
-test("an indented bullet is a sub-point of the bullet above; with none above it's a bullet", () => {
+test("an indented bullet is a sub-point of the un-indented bullet above; with none above it's a bullet", () => {
   const s = { title: "T", lines: NESTED.split("\n") };
   assert.deepEqual(rulesBlocks(s), [
     { list: false, lines: ["Lead"] },
     { list: true, lines: ["one", "two"], subs: { 0: ["under one", "also under one"], 1: ["under two"] } },
     { list: true, lines: ["after a gap", "one space"] },
   ]);
-  // under a paragraph there's nothing to go under
-  assert.deepEqual(rulesBlocks({ title: "T", lines: ["Chew when:", "  - a", "  - b"] }), [{ list: false, lines: ["Chew when:"] }, { list: true, lines: ["a"], subs: { 0: ["b"] } }]);
   // a checked section's lines are never nested
   assert.deepEqual(rulesBlocks({ title: "T", checked: true, lines: ["a", "  - b"] }), [{ list: true, lines: ["a", "  - b"] }]);
+});
+
+const blocksOf = (...lines: string[]) => rulesBlocks({ title: "T", lines });
+
+test("indented bullets with no un-indented bullet above them are a plain list, never nested in each other", () => {
+  const plain = { list: true, lines: ["a", "b", "c"] };
+  // under a lead-in paragraph, at the start of a section, and after a blank line
+  assert.deepEqual(blocksOf("Chew when:", "  - a", "  - b", "  - c"), [{ list: false, lines: ["Chew when:"] }, plain]);
+  assert.deepEqual(blocksOf("  - a", "  - b", "  - c"), [plain]);
+  assert.deepEqual(blocksOf("\t- a", "    - b", "      - c"), [plain]);
+  assert.deepEqual(blocksOf("- top", "  - under", "", "  - a", "  - b", "  - c"), [{ list: true, lines: ["top"], subs: { 0: ["under"] } }, plain]);
+  // mixed: the plain ones first, then a bullet with its own, then a paragraph ends it
+  assert.deepEqual(blocksOf("  - a", "  - b", "- c", "  - under c", "  - also under c", "- d", "Then:", "  - e", "- f", "  - under f"), [
+    { list: true, lines: ["a", "b", "c", "d"], subs: { 2: ["under c", "also under c"] } },
+    { list: false, lines: ["Then:"] },
+    { list: true, lines: ["e", "f"], subs: { 1: ["under f"] } },
+  ]);
+  assert.deepEqual(nestLines(["Chew when:", "  - a", "- b", "\t• c", "", "    - d"]), ["Chew when:", "- a", "- b", "  - c", "", "- d"]);
+});
+
+test("the text reply nests what the pictures nest, and no more", async () => {
+  const lg = written("Chew when:\n  - a\n  - b\n- c\n    - d", "Lead");
+  assert.equal(textOf(await rulesCmd(lg, "Lead", { base: BASE, draw: fakeDraw })).embeds![0].description, "Chew when:\n- a\n- b\n- c\n  - d");
+  const [page] = await rulesSectionPictures("Demo", { title: "Lead", lines: ["Chew when:", "  - a", "  - b"] });
+  assert.ok(!wordsOf([page]).includes('"paddingLeft":30'));
 });
 
 test("a body with no indentation reads as it did before sub-points", () => {
@@ -594,7 +622,7 @@ test("a body with no indentation reads as it did before sub-points", () => {
 test("sub-points are indented in the text reply and in the picture, and counted on the tile", async () => {
   const lg = written(NESTED, "Nest");
   const text = textOf(await rulesCmd(lg, "Nest", { base: BASE, draw: fakeDraw })).embeds![0].description!;
-  assert.equal(text, "Lead\n- one\n  - under one\n  - also under one\n- two\n  - under two\n\n  - after a gap\n - one space");
+  assert.equal(text, "Lead\n- one\n  - under one\n  - also under one\n- two\n  - under two\n\n- after a gap\n - one space");
   const [page] = await rulesSectionPictures("Demo", { title: "Nest", lines: NESTED.split("\n") });
   const drawn = wordsOf([page]);
   for (const words of ["under one", "also under one", "under two"]) assert.ok(drawn.includes(`"children":"${words}"`), words);
@@ -610,8 +638,69 @@ test("a long list with sub-points still splits within the picture limits, losing
   const pages = await rulesSectionPictures("Demo", { title: "Long", lines });
   assert.ok(pages.length > 1 && pages.every((p) => p.height <= RULES_MAX_H));
   for (let i = 0; i < 40; i++) assert.ok(wordsOf(pages).includes(`second under ${i}"`), `${i}`);
-  // a line is never on one picture and its first sub-point on the next
-  for (const p of pages.slice(0, -1)) assert.doesNotMatch(wordsOf([p]), /point (\d+) of a long list(?![\s\S]*first under \1")/);
+  // a line is never on one picture and its first sub-point on the next, wherever the break falls
+  for (let lead = 0; lead <= 5; lead++) {
+    const moved = await rulesSectionPictures("Demo", { title: "Long", lines: [...Array.from({ length: lead }, (_, i) => `Lead ${i}.`), ...lines] });
+    for (const p of moved.slice(0, -1)) assert.doesNotMatch(wordsOf([p]), /point (\d+) of a long list(?![\s\S]*first under \1")/, `${lead}`);
+  }
+});
+
+test("an embed never opens on a sub-point: the line it's under goes with it", () => {
+  const url = `${BASE}/l/demo/rules#x`;
+  const filler = (i: number) => `- point ${String(i).padStart(3, "0")} ${"of a long list that goes on ".repeat(3).trim()}`;
+  // 4096 characters end inside this: some of the lead-ins put the break right before a sub-point, whatever the lines' lengths
+  for (let lead = 0; lead < 120; lead++) {
+    const lines = ["x".repeat(lead + 1), ...Array.from({ length: 22 }, (_, i) => [filler(i), `  - first under ${i} ${"and more ".repeat(5).trim()}`, `  - second under ${i} ${"and more ".repeat(5).trim()}`]).flat()];
+    const embeds = sectionEmbeds("Demo", { title: "Long", lines }, url);
+    assert.equal(embeds.length, 2);
+    assert.match(embeds[1].description!, /^- point /, `${lead}`);
+    assert.equal(embeds.map((e) => e.description).join("\n"), lines.join("\n"), `${lead}`);
+  }
+  // under one line too long to come along, the indent is at least left on
+  const under = Array.from({ length: 90 }, (_, i) => `  - sub ${i} ${"of the one line ".repeat(4).trim()}`);
+  const [first, second] = sectionEmbeds("Demo", { title: "One", lines: ["- the one line", ...under] }, url);
+  assert.ok(first.description!.startsWith("- the one line\n  - sub 0 "));
+  assert.match(second.description!, /^ {2}- sub \d+ /);
+});
+
+test("the text reply marks what isn't checked once, and labels the written part only when there is one", () => {
+  const url = `${BASE}/l/demo/rules#x`;
+  const text = (s: Parameters<typeof sectionEmbeds>[1]) => sectionEmbeds("Demo", s, url)[0].description!;
+  const limits = [
+    { text: "No user may win by more than 35 points.", from: "Game limits" },
+    { text: "No late-lead aggression (not checked by the site).", part: "unchecked" as const, from: "Game limits" },
+    { text: "No onside kicks when ahead.", part: "manual" as const, from: "Game limits" },
+  ];
+  assert.equal(text({ title: "Stats", lines: ["- Play fair."], limits }), [
+    "**Checked by the site**", "• No user may win by more than 35 points.",
+    "**Not checked by the site**", "• No late-lead aggression.", "• No onside kicks when ahead.",
+    "**Written rules**", "- Play fair.",
+  ].join("\n"));
+  assert.equal(text({ title: "Stats", lines: ["- Play fair."], limits: limits.slice(1) }).split("Not checked by the site").length, 2);
+  // nothing written: the lines from the settings by themselves
+  for (const lines of [[], [""]]) assert.equal(text({ title: "Stats", lines, limits: limits.slice(0, 1) }), "• No user may win by more than 35 points.");
+});
+
+test("the picture lists the allowed moves once each, under one line", async () => {
+  const card = cardsFor(savedRules()).find((s) => s.title === "Position Changes")!;
+  const moves = card.limits!.filter((l) => l.part === "move").map((l) => l.text.replace(/^Allowed: /, ""));
+  assert.equal(moves.length, 9);
+  const page = wordsOf(await rulesSectionPictures("Demo", card));
+  const count = (words: string) => page.split(`"children":"${words}"`).length - 1;
+  assert.equal(count("Allowed moves:"), 1);
+  for (const move of moves) assert.equal(count(move), 1, move);
+  assert.ok(!page.includes("Allowed: "));
+});
+
+test("the page draws sub-points inside their line, and a chart with no mercy section", async () => {
+  const rules = { ...presetRules("blank"), sections: [{ title: "Quidditch", body: "- one\n  - under one" }], kneelChart: defaultKneelChart(true) };
+  const view = rulesView(await leagueRulesPage(league({ rules })));
+  const html = renderToStaticMarkup(React.createElement(RulesView, { view }));
+  assert.match(html, /<li>one<ul><li>under one<\/li><\/ul><\/li>/);
+  const chart = /<caption>Kneel-out chart<\/caption>[\s\S]*?<tbody>([\s\S]*?)<\/tbody>/.exec(html)![1];
+  assert.equal(chart.split("<tr>").length - 1, 4);
+  assert.ok(html.includes("Kneeling out the game"));
+  assert.doesNotMatch(html, /Nothing written/);
 });
 
 test("Indent and Outdent in the editor", () => {
@@ -634,8 +723,8 @@ test("Indent and Outdent in the editor", () => {
   const some = indentLines(text, text.indexOf("- one"), plain, 1)!;
   assert.equal(some.text, "Intro\n  - one\n  - two\nplain\n\n- three");
   assert.equal(some.text.slice(some.start, some.end), "  - one\n  - two\n"); // the selection still covers the lines
-  // both lines sit under the paragraph, so the first is their line
-  assert.deepEqual(rulesBlocks({ title: "", lines: some.text.split("\n") })[1], { list: true, lines: ["one"], subs: { 0: ["two"] } });
+  // both lines sit under the paragraph, with no bullet to go under: a plain list still
+  assert.deepEqual(rulesBlocks({ title: "", lines: some.text.split("\n") })[1], { list: true, lines: ["one", "two"] });
 });
 
 test("a wrapped line doesn't end on a single word", async () => {
@@ -758,6 +847,37 @@ test("with no mercy section the chart is a section of its own; off, it's nowhere
     assert.ok(cards.every((s) => !s.kneel));
     assert.doesNotMatch(textOf(await ask(off, sections[0].title)).embeds![0].description!, /Defense timeouts/);
   }
+});
+
+test("a chart keeps the usual time for a row it isn't given; repeated rows and a switch that isn't one are refused", () => {
+  const read = parseRules({ kneelChart: { on: true, rows: [{ timeouts: 2, time: "0:30" }] } });
+  assert.ok(read.ok);
+  assert.deepEqual(read.rules.kneelChart.on, true);
+  assert.deepEqual(timesOf(read.rules), ["2:00", "1:20", "0:30", null]);
+  for (const kneelChart of [{ on: true, rows: [{ timeouts: 1, time: "1:00" }, { timeouts: 1, time: "1:10" }] }, { on: "yes" }]) {
+    assert.ok(!checkRules({ kneelChart }).ok);
+    const lenient = parseRules({ kneelChart });
+    assert.ok(lenient.ok && !lenient.rules.kneelChart.on);
+  }
+});
+
+test("the chart's own section takes another title if one has it, and two mercy sections share one chart", () => {
+  const titled = cardsFor(withKneel([{ title: "Kneeling out the game", body: "- x" }]));
+  assert.deepEqual(titled.map((c) => [c.title, Boolean(c.kneel)]), [["Kneeling out the game (2)", true], ["Kneeling out the game", false]]); // in the game group, ahead of the written one
+  assert.equal(new Set(titled.map((c) => c.anchor)).size, 2);
+  const two = cardsFor(withKneel([MERCY, { title: "Mercy Rule, playoffs", body: "- y" }]));
+  assert.deepEqual(two.map((c) => [c.title, Boolean(c.kneel)]), [["Mercy Rule", true], ["Mercy Rule, playoffs", false]]);
+});
+
+test("the chart and sub-points change nothing the audits read", () => {
+  const plain = presetRules("standard");
+  plain.autoAudit.on = true;
+  const nested = { ...plain, kneelChart: defaultKneelChart(true), sections: [{ title: "Mercy Rule", body: "- a\n  - b" }] };
+  const posted = { players: ["x"] };
+  const settings: Record<string, unknown> = { auditPosted: structuredClone(posted) };
+  assert.ok(saveRules(settings, nested, rulesVersion(settings), false).ok);
+  assert.deepEqual(settings.audit, toAuditRules(plain));
+  assert.deepEqual(settings.auditPosted, posted);
 });
 
 test("search keeps the kneel chart only when it matches", async () => {
