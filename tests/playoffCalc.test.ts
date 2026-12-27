@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { playoffPicture, tieNote, type Picture } from "../src/lib/league/playoffs";
 import { decodeScenario, encodeScenario, openGames, regularDone, scenarioPicture, seasonOver, type Picks, type ScData, type ScGame, type ScTeam } from "../src/lib/league/scenario";
+import { appliedPicks, bracket, type BracketPicks } from "../src/lib/league/scenarioBracket";
 import { scenarioData } from "../src/lib/league/scenarioData";
 import { standingsLeague } from "./fixtures/standingsLeague";
 
@@ -105,7 +106,7 @@ test("the link reads back, keeps only what is picked and never ends in a dash", 
   const code = encodeScenario(data, picks);
   assert.match(code, /^1\.2028\.15\.[0-9a-z]+\.[aht-]+$/);
   assert.ok(!/[-.]$/.test(code));
-  assert.deepEqual(decodeScenario(data, code), { ok: true, picks, played: 0 });
+  assert.deepEqual(decodeScenario(data, code), { ok: true, picks, bracket: {}, played: 0 });
   assert.equal(encodeScenario(data, {}), "");
 });
 
@@ -113,7 +114,7 @@ test("a link made before games were played still applies; their real results cou
   const then = scenarioData(standingsLeague(15)), now = scenarioData(standingsLeague(16));
   const first = openGames(then)[0], last = openGames(then).at(-1)!;
   const code = encodeScenario(then, { [first.id]: "a", [last.id]: "h" });
-  assert.deepEqual(decodeScenario(now, code), { ok: true, picks: { [last.id]: "h" }, played: 1 });
+  assert.deepEqual(decodeScenario(now, code), { ok: true, picks: { [last.id]: "h" }, bracket: {}, played: 1 });
   // and a new link made from it starts at the new first week
   assert.match(encodeScenario(now, { [last.id]: "h" }), /^1\.2028\.16\./);
 });
@@ -135,4 +136,75 @@ test("when the calculator has nothing left to pick", () => {
   const d = standingsLeague(17);
   d.games.push({ id: 900, stage: 1, week: 22, home: 1, away: 17, hs: 30, as: 20, final: true, simmed: false, gotw: false });
   assert.equal(seasonOver(scenarioData(d)), true);
+});
+
+// ---------- the bracket ----------
+
+/** Picks the home side (or the first team) of every open slot, round by round. */
+function playThrough(data: ScData, pic: Picture, side: "home" | "away" = "home") {
+  const picks: BracketPicks = {};
+  for (let i = 0; i < 4; i++) for (const s of bracket(data, pic, picks)!.slots) if (!s.real?.f && s[side]) picks[s.key] = s[side]!;
+  return { picks, tree: bracket(data, pic, picks)! };
+}
+
+test("bracket from the seeds: Wild Card pairs, re-seeding, and picks through to the Super Bowl", () => {
+  const d = standingsLeague(16), data = scenarioData(d), pic = scenarioPicture(data);
+  const empty = bracket(data, pic)!;
+  const [afc] = Object.values(pic.conf);
+  const id = (seed: number) => afc[seed - 1].c.id;
+  assert.deepEqual(empty.slots.slice(0, 3).map((s) => [s.home, s.away]), [[id(2), id(7)], [id(3), id(6)], [id(4), id(5)]]);
+  assert.deepEqual([empty.slots[6].home, empty.slots[6].away], [id(1), undefined], "the bye waits for its opponent");
+  assert.equal(empty.slots[12].home, undefined);
+
+  // upsets by 7 and 6: the #1 seed plays the worst seed left, the other two meet
+  const upsets = bracket(data, pic, { 0: id(7), 1: id(6), 2: id(4) })!;
+  assert.deepEqual([upsets.slots[6].home, upsets.slots[6].away], [id(1), id(7)]);
+  assert.deepEqual([upsets.slots[7].home, upsets.slots[7].away], [id(4), id(6)]);
+
+  const { tree, picks } = playThrough(data, pic);
+  assert.equal(tree.slots.filter((s) => s.winner).length, 13);
+  assert.equal(tree.slots[12].winner, picks[12]);
+  assert.deepEqual(appliedPicks(tree), picks);
+});
+
+test("bracket picks follow the team: one that leaves the matchup stops counting", () => {
+  const data = scenarioData(standingsLeague(16)), pic = scenarioPicture(data);
+  const seventh = Object.values(pic.conf)[0][6].c.id, tenth = Object.values(pic.conf)[0][9].c.id;
+  const tree = bracket(data, pic, { 0: tenth, 1: seventh, 12: tenth })!;
+  assert.deepEqual(appliedPicks(tree), {}, "neither is in that game");
+});
+
+test("bracket after the season: Madden's games, real results over picks, and our seeds where it has none yet", () => {
+  const d = standingsLeague(17);
+  const real = playoffPicture(d);
+  const [afc, nfc] = Object.values(real.conf).map((s) => s.map((x) => x.c.id));
+  // Madden has the #8 seed in instead of the #7, and one Wild Card game is played
+  const po = (id: number, week: number, home: number, away: number, final = false, hs = 0, as = 0) => d.games.push({ id, stage: 1, week, home, away, hs, as, final, simmed: false, gotw: false });
+  po(901, 18, afc[1], afc[7], true, 10, 24);
+  po(902, 18, afc[2], afc[5]);
+  po(903, 18, afc[3], afc[4]);
+  const data = scenarioData(d), pic = scenarioPicture(data);
+  const tree = bracket(data, pic, { 0: afc[1], 1: afc[2], 2: afc[3], 3: nfc[1] })!;
+  assert.deepEqual([tree.slots[0].home, tree.slots[0].away, tree.slots[0].winner], [afc[1], afc[7], afc[7]], "the played game's winner, not the pick");
+  assert.equal(tree.seedOf.get(afc[7]), 7);
+  assert.equal(tree.byes[0].team, afc[0]);
+  assert.deepEqual(appliedPicks(tree), { 1: afc[2], 2: afc[3], 3: nfc[1] });
+  assert.deepEqual([tree.slots[3].home, tree.slots[3].away], [nfc[1], nfc[6]], "no NFC games yet: from the seeds");
+  assert.deepEqual([tree.slots[6].home, tree.slots[6].away], [afc[0], afc[7]]);
+
+  // the next round's matchups, as Madden sets them
+  po(910, 19, afc[0], afc[3]);
+  const later = scenarioData(d), next = bracket(later, scenarioPicture(later), { 6: afc[3] })!;
+  assert.deepEqual([next.slots[6].home, next.slots[6].away, next.slots[6].winner], [afc[0], afc[3], afc[3]]);
+});
+
+test("bracket picks travel in the link, during the season and after it", () => {
+  for (const played of [16, 17]) {
+    const data = scenarioData(standingsLeague(played)), pic = scenarioPicture(data);
+    const { picks } = playThrough(data, pic, "away");
+    const code = encodeScenario(data, {}, picks);
+    assert.match(code, played === 17 ? /^1\.2028\.18\.[0-9a-z]+\.-\.[0-9a-v]{13}$/ : /^1\.2028\.16\.[0-9a-z]+\.-\.[0-9a-v]{13}$/);
+    assert.deepEqual(decodeScenario(data, code), { ok: true, picks: {}, bracket: picks, played: 0 });
+    assert.deepEqual(decodeScenario(data, `${code}00`), { ok: false }, "too many slots");
+  }
 });

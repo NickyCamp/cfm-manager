@@ -588,6 +588,19 @@ details.panel[open] summary { margin-bottom: 8px; }
 .pc-rec { margin-left: auto; font-weight: 500; font-size: 0.8rem; color: var(--ink-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pc-side[aria-pressed="true"], .pc-tie[aria-pressed="true"] { background: var(--field); border-color: var(--field); color: var(--on-accent); }
 .pc-side[aria-pressed="true"] .pc-rec { color: var(--on-accent); }
+.pc-bracket { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.pc-bracket .panel { padding: 14px 10px; }
+.pc-conf { margin: 8px 0 4px; }
+.pc-match { display: grid; gap: 4px; padding: 6px 0; border-top: 1px solid var(--line); }
+.pc-match .pc-side { gap: 6px; width: 100%; text-align: left; }
+.pc-seed { width: 22px; flex: none; font-size: 0.75rem; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.pc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-side:disabled { cursor: default; }
+.pc-side:disabled[aria-pressed="false"] { color: var(--ink-soft); }
+.pc-side[aria-pressed="true"] .pc-seed { color: var(--on-accent); }
+.pc-champ { font: 700 1.2rem var(--display); }
+@media (max-width: 960px) { .pc-bracket { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .pc-bracket { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 860px) { .pc-cols { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 480px) {
   .pc-count { flex: 1 1 100%; }

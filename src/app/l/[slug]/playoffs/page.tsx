@@ -8,6 +8,7 @@ import { MARK_LEGEND, PoTeam, SeedTable } from "@/components/league/playoffs/See
 import { PlayoffTabs } from "@/components/league/playoffs/PlayoffTabs";
 import { Calculator } from "@/components/league/playoffs/Calculator";
 import { scenarioData } from "@/lib/league/scenarioData";
+import { bracket } from "@/lib/league/scenarioBracket";
 import { regularDone, seasonOver, type ScData } from "@/lib/league/scenario";
 
 export const metadata: Metadata = { title: "Playoff picture" };
@@ -27,7 +28,8 @@ export default async function Playoffs({ params, searchParams }: Props) {
   let calc: ScData | null = null;
   try {
     const data = scenarioData(d);
-    if (data.games.length && !regularDone(data) && !seasonOver(data)) calc = data;
+    // gone once the Super Bowl is played; after the regular season it's only the bracket, so it needs one
+    if (data.games.length && !seasonOver(data) && (!regularDone(data) || bracket(data, pic))) calc = data;
   } catch (e) {
     console.error("playoff calculator data", slug, e);
   }
@@ -105,7 +107,7 @@ export default async function Playoffs({ params, searchParams }: Props) {
       <div className="wrap">
         <h2>Playoff picture</h2>
         {calc
-          ? <PlayoffTabs startOn={code ? "calc" : "picture"} label="Calculator" picture={picture}><Calculator slug={slug} data={calc} code={code} /></PlayoffTabs>
+          ? <PlayoffTabs startOn={code ? "calc" : "picture"} label={regularDone(calc) ? "Pick the bracket" : "Calculator"} picture={picture}><Calculator slug={slug} data={calc} code={code} /></PlayoffTabs>
           : picture}
       </div>
     </main>

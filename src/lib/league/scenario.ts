@@ -3,6 +3,7 @@
 // logic. Nothing is stored: a scenario is its link.
 
 import { playoffPicture, REG_WEEKS, type PickedGame, type Picture, type PictureInput } from "./playoffs";
+import { BRACKET_SLOTS, type BracketPicks } from "./scenarioBracket";
 import type { StatLine, Team } from "./types";
 
 export type ScTeam = Pick<Team, "id" | "abbr" | "city" | "name" | "conference" | "division" | "primary" | "secondary">;
@@ -52,10 +53,11 @@ export const seasonOver = (data: ScData) => data.playoff.some((g) => g.w === 22 
 
 // ---------------------------------------------------------------- the link
 //
-// s=1.<year>.<from>.<check>.<picks>
-// from: the first week that still had a game to play when the link was made. picks: one character for every
+// s=1.<year>.<from>.<check>.<picks>[.<bracket>]
+// from: the first week that still had a game to play when the link was made (18: none). picks: one character for every
 // regular-season game from that week on ("a", "h", "t" or "-"), so games played since then keep their places.
 // check: a short hash of those games' matchups, so a changed schedule or another league's link is ignored.
+// bracket: one character per bracket slot (scenarioBracket.ts), the winner's place among the league's team ids.
 
 export function hashText(text: string) {
   let h = 0x811c9dc5;
@@ -69,27 +71,40 @@ export const scheduleCheck = (data: ScData, from: number) =>
 
 const firstOpenWeek = (data: ScData) => Math.min(REG_WEEKS, ...openGames(data).map((g) => g.w));
 const trimmed = (s: string) => s.replace(/-+$/, "");
+const TEAM_CHARS = "0123456789abcdefghijklmnopqrstuv";
+const teamOrder = (data: ScData) => data.teams.map((t) => t.id).sort((a, b) => a - b).slice(0, TEAM_CHARS.length);
 
 /** The scenario's code for the URL; "" when nothing is picked. */
-export function encodeScenario(data: ScData, picks: Picks): string {
+export function encodeScenario(data: ScData, picks: Picks, bracketPicks: BracketPicks = {}): string {
   const from = firstOpenWeek(data);
   const games = trimmed(gamesFrom(data, from).map((g) => (!g.f && picks[g.id]) || "-").join(""));
-  if (!games) return "";
-  return `1.${data.year}.${from}.${scheduleCheck(data, from)}.${games}`;
+  const ids = teamOrder(data);
+  const rounds = trimmed(Array.from({ length: BRACKET_SLOTS }, (_, i) => TEAM_CHARS[ids.indexOf(bracketPicks[i])] ?? "-").join(""));
+  if (!games && !rounds) return "";
+  return `1.${data.year}.${from}.${scheduleCheck(data, from)}.${games || "-"}${rounds ? `.${rounds}` : ""}`;
 }
 
 export type Decoded =
   | { ok: false }
-  | { ok: true; picks: Picks; played: number }; // played: picked games that have been played since (their real result counts)
+  // played: picked games that have been played since (their real result counts)
+  | { ok: true; picks: Picks; bracket: BracketPicks; played: number };
 
 export function decodeScenario(data: ScData, code: string): Decoded {
   if (code.length > 400) return { ok: false };
-  const [ver, year, fromText, check, games, ...extra] = code.split(".");
+  const [ver, year, fromText, check, games, rounds, ...extra] = code.split(".");
   const from = Number(fromText);
   if (ver !== "1" || extra.length || Number(year) !== data.year || !/^\d{1,2}$/.test(fromText ?? "") || from > REG_WEEKS) return { ok: false };
   if (check !== scheduleCheck(data, from)) return { ok: false };
   const list = gamesFrom(data, from);
   if (!games || !/^[aht-]+$/.test(games) || games.length > Math.max(1, list.length)) return { ok: false };
+  if (rounds !== undefined && (!/^[0-9a-v-]+$/.test(rounds) || rounds.length > BRACKET_SLOTS)) return { ok: false };
+  const ids = teamOrder(data), bracketPicks: BracketPicks = {};
+  for (let i = 0; i < (rounds ?? "").length; i++) {
+    if (rounds[i] === "-") continue;
+    const id = ids[TEAM_CHARS.indexOf(rounds[i])];
+    if (!id) return { ok: false };
+    bracketPicks[i] = id;
+  }
   const picks: Picks = {};
   let played = 0;
   for (let i = 0; i < games.length && i < list.length; i++) {
@@ -97,5 +112,5 @@ export function decodeScenario(data: ScData, code: string): Decoded {
     if (list[i].f) played++;
     else picks[list[i].id] = games[i] as Pick3;
   }
-  return { ok: true, picks, played };
+  return { ok: true, picks, bracket: bracketPicks, played };
 }

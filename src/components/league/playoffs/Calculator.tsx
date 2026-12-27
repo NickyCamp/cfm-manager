@@ -1,12 +1,15 @@
 "use client";
 
-// The playoff calculator (Nick, 2026-12-26): pick the games left and watch the seeds follow. Everything is worked out
-// in the browser from what the page was sent; the picks live in the URL and nowhere else.
+// The playoff calculator (Nick, 2026-12-26): pick the games left and watch the seeds follow, then pick the bracket from
+// those seeds. After the regular season only the bracket is left. Everything is worked out in the browser from what the
+// page was sent; the picks live in the URL and nowhere else.
 
 import { useEffect, useMemo, useState } from "react";
 import { recText, type Picture } from "@/lib/league/playoffs";
-import { decodeScenario, encodeScenario, openGames, scenarioPicture, type Pick3, type Picks, type ScData, type ScGame, type ScTeam } from "@/lib/league/scenario";
+import { decodeScenario, encodeScenario, openGames, regularDone, scenarioPicture, type Pick3, type Picks, type ScData, type ScGame, type ScTeam } from "@/lib/league/scenario";
+import { appliedPicks, bracket, type BracketPicks } from "@/lib/league/scenarioBracket";
 import { TeamBadge } from "@/components/league/TeamBadge";
+import { BracketPicker } from "./BracketPicker";
 import { MARK_LEGEND, SeedTable } from "./SeedTable";
 
 const STALE = "This scenario link doesn't match the current schedule, so its picks aren't applied.";
@@ -14,23 +17,30 @@ const STALE = "This scenario link doesn't match the current schedule, so its pic
 export function Calculator({ slug, data, code }: { slug: string; data: ScData; code: string }) {
   const [start] = useState(() => (code ? decodeScenario(data, code) : null));
   const [picks, setPicks] = useState<Picks>(() => (start?.ok ? start.picks : {}));
+  const [rounds, setRounds] = useState<BracketPicks>(() => (start?.ok ? start.bracket : {}));
   const [touched, setTouched] = useState(false); // until then the URL (and any note about it) is left as it came
 
   const pic = useMemo(() => scenarioPicture(data, picks), [data, picks]);
   const teams = useMemo(() => new Map(data.teams.map((t) => [t.id, t])), [data]);
-  const share = useMemo(() => encodeScenario(data, picks), [data, picks]);
+  const tree = useMemo(() => bracket(data, pic, rounds), [data, pic, rounds]);
+  const applied = appliedPicks(tree);
+  const share = encodeScenario(data, picks, applied);
+  const done = regularDone(data); // then the seeds are the real ones and only the bracket is left
   const open = openGames(data);
   const weeks = [...new Set(open.map((g) => g.w))];
   const picked = open.filter((g) => picks[g.id]).length;
+  const playoffLeft = tree ? tree.slots.filter((s) => !s.real?.f).length : 0;
   const confs = Object.keys(pic.conf);
 
   useEffect(() => {
     if (touched) window.history.replaceState(null, "", share ? `?s=${share}` : window.location.pathname);
   }, [touched, share]);
 
+  // games the link picked that have been played since (bracket ones too)
+  const played = start?.ok ? start.played + Object.keys(start.bracket).filter((k) => tree?.slots[Number(k)]?.real?.f).length : 0;
   const note = touched || !start ? ""
     : !start.ok ? STALE
-    : start.played ? `${start.played} of the games picked in this link ${start.played === 1 ? "has" : "have"} been played since, so the real ${start.played === 1 ? "result counts" : "results count"}.` : "";
+    : played ? `${played} of the games picked in this link ${played === 1 ? "has" : "have"} been played since, so the real ${played === 1 ? "result counts" : "results count"}.` : "";
 
   const pickGame = (id: number, v: Pick3) => {
     setTouched(true);
@@ -40,21 +50,33 @@ export function Calculator({ slug, data, code }: { slug: string; data: ScData; c
       return next;
     });
   };
-  const reset = () => { setTouched(true); setPicks({}); };
+  const pickRound = (slot: number, team: number) => {
+    setTouched(true);
+    setRounds((p) => {
+      const next = { ...p };
+      if (next[slot] === team) delete next[slot]; else next[slot] = team;
+      return next;
+    });
+  };
+  const reset = () => { setTouched(true); setPicks({}); setRounds({}); };
 
   return (
     <div className="pc">
       <div className="pc-bar">
-        <p className="pc-count" aria-live="polite"><strong>{picked}</strong> of {open.length} games picked</p>
+        <p className="pc-count" aria-live="polite">
+          {done ? <><strong>{Object.keys(applied).length}</strong> of {playoffLeft} playoff games picked</> : <><strong>{picked}</strong> of {open.length} games picked</>}
+        </p>
         <button type="button" className="btn btn-quiet pc-btn" onClick={reset} disabled={!share}>Reset</button>
         <CopyLink code={share} />
       </div>
       {note && <p className="notice" role="status">{note}</p>}
-      <p className="muted pc-intro">Tap a winner (or Tie) for the games left and the seeds follow. Tap a pick again to clear it. Your picks are saved only in the link.</p>
+      <p className="muted pc-intro">
+        {done ? "Tap the winner of each playoff game still to be played." : "Tap a winner (or Tie) for the games left and the seeds follow."} Tap a pick again to clear it. Your picks are saved only in the link.
+      </p>
 
-      <SeedStrip pic={pic} />
+      {!done && <SeedStrip pic={pic} />}
 
-      <div className="pc-cols">
+      {!done && <div className="pc-cols">
         <section aria-labelledby="pc-games-h">
           <h3 className="po-h" id="pc-games-h">Games left</h3>
           {weeks.map((w, i) => (
@@ -68,7 +90,14 @@ export function Calculator({ slug, data, code }: { slug: string; data: ScData; c
           </div>
           <p className="hint">{MARK_LEGEND} A picked game has no score, so the tiebreakers that use points count only games already played.</p>
         </section>
-      </div>
+      </div>}
+
+      {tree && (
+        <section aria-labelledby="pc-bracket-h" id="pc-bracket">
+          <h3 className="po-h" id="pc-bracket-h">{done ? "Bracket" : picked ? "Bracket from your seeds" : "Bracket from today's seeds"}</h3>
+          <BracketPicker bracket={tree} teams={teams} onPick={pickRound} />
+        </section>
+      )}
     </div>
   );
 }
