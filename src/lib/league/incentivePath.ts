@@ -14,6 +14,7 @@
 import { RATING_KEYS, RATING_LABEL } from "./ratings";
 import { bestOf, pathNeeds, score, type CalcFormula, type PathInput, type PathTarget } from "./archetypeCalc";
 import { EML_INCENTIVES, INCENTIVE_RATINGS, incentiveCap, rowsRaising } from "./emlIncentives";
+import { appliedText, hasApplied, type AppliedIncentives } from "./incentiveApplied";
 
 export type IncentiveChange = { key: string; from: number; to: number };
 /** cost: incentive points for all `count` purchases of the row. changes: only the ratings it moved. */
@@ -21,7 +22,7 @@ export type IncentivePurchase = { row: string; label: string; count: number; cos
 /**
  * purchases are in the order to make them (Bulk first: at a ceiling, its −1 Speed makes room for the Speed row's +1),
  * and each one's from → to carries on from the one before. ratings: all of his ratings after, in RATING_KEYS order.
- * via: the archetype an overall goal is reached through. capped: ratings the plan raises that sit at their ceiling.
+ * via: the archetype an overall goal is reached through. capped: ratings where a ceiling swallowed points of the plan.
  * already: "held" he has the ability at that tier, "met" his ratings are there with nothing bought.
  */
 export type IncentivePlan = { estimated?: boolean } & (
@@ -62,16 +63,37 @@ function apply(start: number[], counts: number[]): number[] {
   return r;
 }
 
+/**
+ * The ratings where a ceiling swallowed points of `counts` that cost him something: he wasn't already past it, or Bulk
+ * took him down and it won't let him back. A rating already above its ceiling and left alone isn't one.
+ */
+function clipped(start: number[], counts: number[]): string[] {
+  const after = apply(start, counts);
+  const moved = new Map<string, { up: number; down: number }>();
+  counts.forEach((n, ri) => {
+    if (!n) return;
+    for (const [k, d] of Object.entries(ROWS[ri].add)) {
+      const m = moved.get(k) ?? { up: 0, down: 0 };
+      if (d > 0) m.up += n * d; else m.down -= n * d;
+      moved.set(k, m);
+    }
+  });
+  return [...moved].filter(([k, { up, down }]) => {
+    const i = idx(k);
+    return up > 0 && after[i] < start[i] - down + up && (start[i] <= incentiveCap(k) || after[i] < start[i]);
+  }).map(([k]) => k);
+}
+
 /** An archetype score he has to reach (t), for an archetype goal or as the route to an overall. */
 type Con = { name: string; f: CalcFormula; t: number; min: number; overall: boolean };
 type Best = { rank: number; counts: number[] } | null;
 
 /**
  * The cheapest way to finish from `preset` (the once-only rows, on or off) that beats `best`, else `best`. The caller has
- * checked that buying everything reaches the goal. Exact: every count of every row that can help is either tried or ruled
- * out by bound().
+ * checked that buying everything reaches the goal. left: how many of each row he can still take. Exact: every count of
+ * every row that can help is either tried or ruled out by bound().
  */
-function cheapest(start: number[], preset: number[], cons: Con[], mins: Map<number, number>, best: Best): Best {
+function cheapest(start: number[], preset: number[], left: number[], cons: Con[], mins: Map<number, number>, best: Best): Best {
   const counts = [...preset];
   const r = apply(start, preset);
   // only positive weights can bring a score up
@@ -85,10 +107,10 @@ function cheapest(start: number[], preset: number[], cons: Con[], mins: Map<numb
   const value = (ri: number) => addsOf(ri).reduce((a, [i, d]) => a
     + weights.reduce((w, c) => w + (c.find(([j]) => j === i)?.[1] ?? 0), 0) * Math.max(0, Math.min(top(i), r[i] + d) - r[i])
     + (r[i] < (mins.get(i) ?? 0) ? 1 : 0), 0) / PRICE[ri];
-  const rows = MANY.map((ri) => ({ ri, v: value(ri) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v).map((x) => x.ri);
+  const rows = MANY.map((ri) => ({ ri, v: value(ri) })).filter((x) => x.v > 0 && left[x.ri] > 0).sort((a, b) => b.v - a.v).map((x) => x.ri);
   const adds = rows.map(addsOf);
   const price = rows.map((ri) => PRICE[ri]);
-  const max = rows.map((ri) => ROWS[ri].playerMax);
+  const max = rows.map((ri) => left[ri]);
 
   // a minimum only one row can raise forces that many of it; one that two rows share (Impact Blocking) is bounded apart
   const forced = rows.map(() => 0);
@@ -170,8 +192,9 @@ function cheapest(start: number[], preset: number[], cons: Con[], mins: Map<numb
   return best;
 }
 
-/** Cheapest incentive purchases found that reach the target from `p.ratings`, or why it can't be done. */
-export function incentivePath(target: PathTarget, p: PathInput): IncentivePlan {
+/** Cheapest incentive purchases that reach the target from `p.ratings`, or why it can't be done. applied: purchases the
+ *  calculator has already applied to those ratings, which come off each row's player max. */
+export function incentivePath(target: PathTarget, p: PathInput, applied: AppliedIncentives = {}): IncentivePlan {
   const need = pathNeeds(target, p);
   if (!need.ok) return need;
   const flag = need.estimated ? { estimated: true } : {};
@@ -180,29 +203,39 @@ export function incentivePath(target: PathTarget, p: PathInput): IncentivePlan {
   const { formulas, mins, archMins, ovrMin } = need;
   const ovrAt = ovrMin - p.offset - 0.5;
 
+  const left = ROWS.map((r) => Math.max(0, r.playerMax - (applied[r.key] || 0)));
   const base: Con[] = [...archMins].map(([name, min]) => ({ name, f: formulas[name], t: min - 0.5, min, overall: false }));
   const routes: (Con | null)[] = ovrMin > 0 ? Object.entries(formulas).map(([name, f]) => ({ name, f, t: ovrAt, min: ovrMin, overall: true })) : [null];
 
   let best: Best = null;
   // the nearest miss, to say what's short
-  let miss: { short: number; off: number; r: number[]; cons: Con[] } | null = null;
+  let miss: { short: number; off: number; all: number[]; cons: Con[] } | null = null;
   for (const route of routes) {
     const cons = route ? [...base, route] : base;
     for (let mask = 0; mask < 1 << ONCE.length; mask++) {
       const preset = ROWS.map(() => 0);
       ONCE.forEach((ri, b) => { if (mask & (1 << b)) preset[ri] = 1; });
-      // with everything bought: if that falls short, nothing less will do
-      const all = apply(p.ratings, preset.map((n, ri) => (ROWS[ri].playerMax > 1 ? ROWS[ri].playerMax : n)));
-      const short = [...mins].reduce((a, [i, m]) => a + Math.max(0, m - all[i]), 0);
-      const off = cons.reduce((a, c) => Math.max(a, c.t - score(c.f, all)), 0);
+      if (preset.some((n, ri) => n > left[ri])) continue; // already applied
+      // with everything he has left bought: if that falls short, nothing less will do
+      const all = preset.map((n, ri) => (ROWS[ri].playerMax > 1 ? left[ri] : n));
+      const r = apply(p.ratings, all);
+      const short = [...mins].reduce((a, [i, m]) => a + Math.max(0, m - r[i]), 0);
+      const off = cons.reduce((a, c) => Math.max(a, c.t - score(c.f, r)), 0);
       if (short > 0 || off > EPS) {
-        if (!miss || short < miss.short || (short === miss.short && off < miss.off - EPS)) miss = { short, off, r: all, cons };
+        // of two equally short of a minimum, the later one (more of the once-only rows bought) explains it: it shows
+        // what Bulk would take away
+        if (!miss || short < miss.short || (short === miss.short && (short > 0 ? off <= miss.off + EPS : off < miss.off - EPS))) miss = { short, off, all, cons };
         continue;
       }
-      best = cheapest(p.ratings, preset, cons, mins, best);
+      best = cheapest(p.ratings, preset, left, cons, mins, best);
     }
   }
-  if (!best) return { ok: false, reason: miss ? why(miss.r, miss.cons, mins, p) : "can't get there", ...flag };
+  if (!best) {
+    let reason = miss ? why(miss.all, miss.cons, mins, p, left) : "can't get there";
+    // say so when it's only what was applied here that stands in the way
+    if (hasApplied(applied) && incentivePath(target, p).ok) reason += `; only the purchases already applied here (${appliedText(applied)}) put it out of reach`;
+    return { ok: false, reason, ...flag };
+  }
   const n = best.counts.reduce((a, c) => a + c, 0);
   if (!n) return { ...nothing, already: "met", ...flag };
   const cost = best.counts.reduce((a, c, ri) => a + c * PRICE[ri], 0);
@@ -221,12 +254,15 @@ export function incentivePath(target: PathTarget, p: PathInput): IncentivePlan {
     r = next;
   }
 
-  const capped = [...new Set(purchases.flatMap((x) => Object.entries(ROWS.find((row) => row.key === x.row)!.add).filter(([, d]) => d > 0).map(([k]) => k)))]
-    .filter((k) => r[idx(k)] >= incentiveCap(k));
+  const capped = clipped(p.ratings, best.counts);
   const notes: string[] = [];
+  // Bulk is listed first: its −1 makes room under Speed's ceiling for the Speed row's +1
+  if (purchases.some((x) => x.row === "bulk") && purchases.some((x) => x.row === "speed")) {
+    notes.push("Buy these in the order listed, Bulk before Speed: the other way round, the Speed ceiling can cost him a point.");
+  }
   for (const cap of [...new Set(capped.map(incentiveCap))].sort((a, b) => a - b)) {
     const names = capped.filter((k) => incentiveCap(k) === cap).map((k) => label(p, k));
-    notes.push(`${names.join(", ")} at the ${cap} ceiling.`);
+    notes.push(`${names.join(", ")} can't go past the ${cap} ceiling, so not every point bought counts.`);
   }
   for (const x of purchases) {
     const row = ROWS.find((row) => row.key === x.row)!;
@@ -241,21 +277,29 @@ export function incentivePath(target: PathTarget, p: PathInput): IncentivePlan {
 
 const label = (p: PathInput, key: string) => p.labels[key] || RATING_LABEL[key] || key;
 
-/** Why the nearest miss falls short: a hard minimum first, else the archetype score it couldn't reach. */
-function why(r: number[], cons: Con[], mins: Map<number, number>, p: PathInput): string {
+/** Why the nearest miss (`all`: everything he has left, bought) falls short: a hard minimum first, else the archetype
+ *  score it couldn't reach. */
+function why(all: number[], cons: Con[], mins: Map<number, number>, p: PathInput, left: number[]): string {
+  const r = apply(p.ratings, all);
   const short = [...mins].find(([i, m]) => r[i] < m);
   if (short) {
     const [i, min] = short;
     const key = RATING_KEYS[i], name = label(p, key), cap = incentiveCap(key);
+    // he has it and buying takes it away: only Bulk lowers anything, and the Speed row can't always put it back (already
+    // applied, or a Speed above its ceiling)
+    if (p.ratings[i] >= min) return `Bulk's −1 would drop ${name} below the ${min} he needs`;
     if (min > cap) return `needs ${name} ${min}, above its ${cap} ceiling`;
     if (!INCENTIVE_RATINGS.has(key)) return `needs ${name} ${min}, which no incentive raises`;
-    if (p.ratings[i] >= min) return `Bulk's −1 would drop ${name} below the ${min} he needs`;
-    const rows = rowsRaising(key).map((x) => `${x.label} at its player max of ${x.playerMax}`).join(" and ");
+    const rows = rowsRaising(key).map((x) => {
+      const n = left[ROWS.indexOf(x)];
+      return n < x.playerMax ? `${x.label} with ${n || "none"} of its ${x.playerMax} left` : `${x.label} at its player max of ${x.playerMax}`;
+    }).join(" and ");
     return `even ${rows} leaves ${name} ${min - r[i]} short`;
   }
   const worst = [...cons].sort((a, b) => b.t - score(b.f, r) - (a.t - score(a.f, r)))[0];
   const n = Math.max(1, Math.ceil(worst.t - score(worst.f, r) - EPS));
-  const stuck = Object.keys(worst.f.w).filter((k) => worst.f.w[k] > 0 && INCENTIVE_RATINGS.has(k) && r[idx(k)] >= incentiveCap(k));
+  const stuck = clipped(p.ratings, all).filter((k) => (worst.f.w[k] ?? 0) > 0);
   const ceilings = stuck.length ? `; ${stuck.map((k) => `${label(p, k)} is at its ${incentiveCap(k)} ceiling`).join(", ")}` : "";
-  return `even every incentive at its player max leaves ${worst.name} ${n} short of ${worst.min}${worst.overall ? " overall" : ""}${ceilings}`;
+  const every = left.some((n, ri) => n < ROWS[ri].playerMax) ? "every incentive he has left" : "every incentive at its player max";
+  return `even ${every} leaves ${worst.name} ${n} short of ${worst.min}${worst.overall ? " overall" : ""}${ceilings}`;
 }

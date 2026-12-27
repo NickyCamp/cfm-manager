@@ -16,6 +16,7 @@ import { sendRun, stopSummary, unansweredBuy, unansweredGrant, unansweredUse, ty
 import { calcPanel } from "@/lib/redemptions/calcPanel";
 import type { SourceStep } from "@/lib/redemptions/calcPlan";
 import { DEV_NAMES } from "@/lib/store/eligibility";
+import { appliedText, hasApplied, type AppliedIncentives } from "@/lib/league/incentiveApplied";
 import { openRun, perRatingText, runSignature, usableLeftover, type Run, type RunStep } from "@/lib/store/plan";
 import { OTA_MAX_PLAYERS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
 import { attributesOf, byKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";
@@ -23,11 +24,19 @@ import type { CalcMine, CalcMineReply, CalcStore } from "@/lib/store/site";
 import type { CalcPlayer } from "./ArchetypeTool";
 
 type Store = NonNullable<CalcStore>;
-type Props = { slug: string; store: Store; p: CalcPlayer; ratings: number[]; pos: string; dev: number; labels: Record<string, string>; christmasOn?: boolean };
+type Props = { slug: string; store: Store; p: CalcPlayer; ratings: number[]; pos: string; dev: number; labels: Record<string, string>; christmasOn?: boolean;
+  /** Incentive purchases applied to `ratings` in this visit (EML): the store would charge for those points too. */
+  applied?: AppliedIncentives };
+
+/** The ratings on screen include an incentive plan's points: said wherever the store is about to price them. */
+function IncentiveWarning({ applied }: { applied?: AppliedIncentives }) {
+  if (!applied || !hasApplied(applied)) return null;
+  return <p className="notice ac-applied-warn" role="note">These ratings include points applied from an incentive plan ({appliedText(applied)}). The store would charge Tickets for them again.</p>;
+}
 
 /** Shown only with Store rules ticked. For a player who isn't the member's own there is no panel, at most a line saying why. */
 export function StorePlan(props: Props) {
-  if (!props.store.canAct) return props.store.note ? <p className="muted small ac-store-note">{props.store.note}</p> : null;
+  if (!props.store.canAct) return props.store.note ? <><IncentiveWarning applied={props.applied} /><p className="muted small ac-store-note">{props.store.note}</p></> : null;
   return <Loader {...props} />;
 }
 
@@ -70,6 +79,7 @@ function Loader(props: Props) {
     return (
       <section className="panel ac-store" aria-busy={!error}>
         <h3 className="ac-h">Do this with the store</h3>
+        <IncentiveWarning applied={props.applied} />
         {failed ?? <p className="muted small" style={{ margin: 0 }}>Loading your items and Tickets…</p>}
       </section>
     );
@@ -77,7 +87,7 @@ function Loader(props: Props) {
   return <PlanBody {...props} mine={mine} stale={stale} failed={failed} reload={reload} />;
 }
 
-function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, dev, labels, christmasOn = false }: Props & { mine: CalcMine; stale: boolean; failed: React.ReactNode; reload: () => void }) {
+function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, dev, labels, christmasOn = false, applied }: Props & { mine: CalcMine; stale: boolean; failed: React.ReactNode; reload: () => void }) {
   const [dlg, setDlg] = useState<{ run: Run; steps: RunStep[] } | null>(null);
   const runRef = useRef<Run | null>(null); // the run of the last tap, until it finishes
   const runCount = useRef(0);
@@ -140,6 +150,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   return (
     <section className="panel ac-store" aria-labelledby="ac-store-h">
       <h3 id="ac-store-h" className="ac-h">Do this with the store</h3>
+      <IncentiveWarning applied={applied} />
       <p className="muted small" style={{ margin: "0 0 8px" }}>
         {p.n} is on your team. {christmasOn ? <>Christmas Bonus rules: no cap (ratings stop at 99, instead of season {store.season}&apos;s cap of {store.cap}).</> : <>Season {store.season}&apos;s cap is {store.cap}; {mixed ? "store OTAs" : "OTAs"} can&apos;t take a rating above it.</>}{" "}
         {mixed ? "Redeemed items go by the redemption rules instead. Pick where each step comes from:" : "What this plan needs, using what you already hold first:"}
@@ -211,7 +222,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
           <button type="button" className="btn btn-primary" disabled={!canRun} onClick={open}>{buys.length ? "Buy and use" : "Use"}</button>
         </div>
       )}
-      {dlg && <RunDialog key={dlg.run.n} slug={slug} viewer={store.viewer ?? ""} playerId={p.id} name={p.n} steps={dlg.steps} run={dlg.run} balance={mine.balance}
+      {dlg && <RunDialog key={dlg.run.n} applied={applied} slug={slug} viewer={store.viewer ?? ""} playerId={p.id} name={p.n} steps={dlg.steps} run={dlg.run} balance={mine.balance}
         onClose={() => setDlg(null)} onChanged={() => { setPicks({}); reload(); }} onFinished={() => { if (runRef.current === dlg.run) runRef.current = null; }} />}
     </section>
   );
@@ -256,8 +267,8 @@ const BOUGHT_TEXT = "That request was already sent, so it wasn't done again. Che
 const LOST_TEXT = "No answer came back, so a step may or may not have gone through. Try again (nothing is charged or used twice), or close this to check your Tickets, items and \"Your uses\".";
 const UNSURE_TEXT = "That step was already sent once, so it may have gone through. Check your items and Tickets (they reload when you close this), then plan again. Nothing more is sent from this screen.";
 
-function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose, onChanged, onFinished }: {
-  slug: string; viewer: string; playerId: number; name: string; steps: RunStep[]; run: Run; balance: number | null; onClose: () => void; onChanged: () => void; onFinished: () => void;
+function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose, onChanged, onFinished, applied }: {
+  applied?: AppliedIncentives; slug: string; viewer: string; playerId: number; name: string; steps: RunStep[]; run: Run; balance: number | null; onClose: () => void; onChanged: () => void; onFinished: () => void;
 }) {
   const [prog, setProg] = useState<Prog[]>(() => steps.map((_, i) => (run.done.has(i) ? "done" : "wait")));
   const [busy, setBusy] = useState(run.busy);
@@ -306,6 +317,7 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
 
   return (
     <Sheet title="Buy and use" locked={busy} onClose={close}>
+      <IncentiveWarning applied={applied} />
       <p>
         {finished ? <>All done for <strong>{name}</strong>. An admin applies it in Madden.</>
           : <>These go on <strong>{name}</strong>{secondNames.length ? <> and <strong>{secondNames.join(", ")}</strong></> : null}, one at a time, in this order. Bought items are used right away. If one step fails, the rest are not done.</>}

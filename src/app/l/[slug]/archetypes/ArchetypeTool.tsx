@@ -2,7 +2,7 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Component, useMemo, useState, type ReactNode } from "react";
+import { Component, useMemo, useReducer, useState, type ReactNode } from "react";
 import { RATING_KEYS } from "@/lib/league/ratings";
 import { RATING_GROUPS } from "@/lib/league/ratingGroups";
 import { OTA_EXCLUDED } from "@/lib/store/catalogDoc/codes";
@@ -14,6 +14,9 @@ import {
   type CalcAbility, type CalcArch, type CalcEligibility, type CalcHeld, type CalcShortfall, type CalcTierName, type PathTarget,
 } from "@/lib/league/archetypeCalc";
 import { isEmlSlug } from "@/lib/league/emlIncentives";
+import { calcSession, hasApplied, newSession, type AppliedIncentives } from "@/lib/league/incentiveApplied";
+import type { IncentivePurchase } from "@/lib/league/incentivePath";
+import { clamp, signed } from "./calcFormat";
 
 // EML only, and only once ticked: nothing else loads the incentive planner. Never drawn on the server, where the guard
 // below couldn't catch it.
@@ -37,9 +40,6 @@ export type CalcPlayer = CalcListPlayer & { age: number; dev: number; ratings: n
 };
 
 const DEV = ["Normal", "Star", "Superstar", "X-Factor"];
-const clamp = (n: number) => Math.max(0, Math.min(99, Math.round(n)));
-const signed = (n: number, digits = 0) => (n > 0 ? "+" : n < 0 ? "−" : "±") + Math.abs(n).toFixed(digits);
-
 const FALLBACK_CAP = 91; // the store's OTA cap when the league's store isn't set up (store rules before the store existed)
 
 export function ArchetypeTool({ slug, list, player, arch, abilities, positions, labels, store, incentives }: {
@@ -88,7 +88,7 @@ export function ArchetypeTool({ slug, list, player, arch, abilities, positions, 
         </div>
       </div>
       {player ? (arch.positions[player.pos]
-        ? <Calculator slug={slug} p={player} arch={arch} abilities={abilities} positions={positions} labels={labels} store={store} incentives={incentives} />
+        ? <Calculator key={player.id} slug={slug} p={player} arch={arch} abilities={abilities} positions={positions} labels={labels} store={store} incentives={incentives} />
         : <p className="muted">There are no archetype formulas for {player.pos}s (kickers and punters have a single rating set), so this calculator can&apos;t project him.</p>)
         : <p className="muted">Search for anyone in the league, including free agents.</p>}
     </>
@@ -98,7 +98,10 @@ export function ArchetypeTool({ slug, list, player, arch, abilities, positions, 
 function Calculator({ slug, p, arch, abilities, positions, labels, store, incentives }: {
   slug: string; p: CalcPlayer; arch: CalcArch; abilities: CalcAbility[]; positions: string[]; labels: Record<string, string>; store: CalcStore; incentives?: string;
 }) {
-  const [ratings, setRatings] = useState<number[]>(p.ratings);
+  // the ratings shown, with the incentive purchases applied to them in this visit (only Reset, or another player, clears those)
+  const [{ ratings, applied }, dispatch] = useReducer(calcSession, p.ratings, newSession);
+  const setRatings = (next: number[] | ((now: number[]) => number[])) => dispatch({ type: "edit", ratings: next });
+  const applyIncentives = (next: number[], purchases: IncentivePurchase[]) => dispatch({ type: "incentives", ratings: next, purchases });
   const [pos, setPos] = useState(p.pos);
   const [dev, setDev] = useState(p.dev);
   const [showAll, setShowAll] = useState(false);
@@ -161,7 +164,7 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store, incent
   const set = (i: number, v: number) => setRatings((r) => r.map((x, j) => (j === i ? clamp(v) : x)));
   const bump = (n: number) => setRatings((r) => r.map((x, i) => (keySet.has(RATING_KEYS[i]) ? clamp(x + n) : x)));
   const changed = ratings.some((r, i) => r !== p.ratings[i]) || pos !== p.pos || dev !== p.dev;
-  const reset = () => { setRatings(p.ratings); setPos(p.pos); setDev(p.dev); };
+  const reset = () => { dispatch({ type: "reset", ratings: p.ratings }); setPos(p.pos); setDev(p.dev); };
 
   const sortedArch = Object.entries(scores).sort((a, b) => b[1] - a[1]);
   const newCount = result.eligible.filter((e) => tierRank(e.tier) > tierRank(beforeTier.get(e.ability.key))).length;
@@ -205,7 +208,7 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store, incent
               {DEV.map((x, i) => <option key={x} value={i}>{x}{i === p.dev ? " (current)" : ""}</option>)}
             </select>
           </label>
-          <button type="button" className="btn btn-quiet" onClick={reset} disabled={!changed}>Reset</button>
+          <button type="button" className="btn btn-quiet" onClick={reset} disabled={!changed && !hasApplied(applied)}>Reset</button>
         </div>
       </div>
 
@@ -253,8 +256,8 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store, incent
       <FastestPath arch={arch} pos={pos} dev={dev} ratings={ratings} offset={sameGroup ? offset : 0} slots={layout.slots}
         abilities={abilities} holds={holds} edited={changed} labels={labels} ovr={ovr} scores={scores} onApply={setRatings}
         storeOn={storeOn} setStoreOn={setStoreOn} christmasOn={christmasOn} setChristmasOn={setChristmasOn}
-        eml={eml} incentivesOn={incentivesOn} setIncentivesOn={setIncentivesOn} cap={store?.cap ?? FALLBACK_CAP} season={store?.season ?? 0} storeLocked={store?.locked} />
-      {(storeOn || christmasOn) && store && <StorePlan slug={slug} store={store} p={p} ratings={ratings} pos={pos} dev={dev} labels={labels} christmasOn={christmasOn} />}
+        eml={eml} incentivesOn={incentivesOn} setIncentivesOn={setIncentivesOn} applied={applied} onApplyIncentives={applyIncentives} cap={store?.cap ?? FALLBACK_CAP} season={store?.season ?? 0} storeLocked={store?.locked} />
+      {(storeOn || christmasOn) && store && <StorePlan slug={slug} store={store} p={p} ratings={ratings} pos={pos} dev={dev} labels={labels} christmasOn={christmasOn} applied={applied} />}
 
       <div className="ac-grid">
         <section className="panel">
@@ -310,7 +313,7 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store, incent
   );
 }
 
-function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds, edited, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, christmasOn, setChristmasOn, eml, incentivesOn, setIncentivesOn, cap, season, storeLocked }: {
+function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds, edited, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, christmasOn, setChristmasOn, eml, incentivesOn, setIncentivesOn, applied, onApplyIncentives, cap, season, storeLocked }: {
   arch: CalcArch; pos: string; dev: number; ratings: number[]; offset: number; slots: number[]; abilities: CalcAbility[];
   /** The tier he still holds each of his abilities at. */
   holds: Map<string, CalcTierName | null>;
@@ -324,6 +327,8 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds,
   /** An EML league: offer "EML Incentives". Ticked, the path is incentive purchases alone, so it unticks the store's two
    *  (and they untick it). */
   eml: boolean; incentivesOn: boolean; setIncentivesOn: (on: boolean) => void;
+  /** The incentive purchases already applied here, and the incentive path's Apply. */
+  applied: AppliedIncentives; onApplyIncentives: (r: number[], purchases: IncentivePurchase[]) => void;
   /** The rating codes this league's store can't raise (left out: the usual ones). */
   storeLocked?: string[];
 }) {
@@ -402,7 +407,7 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds,
         {eml && <label className="ac-path-check" title="Plans the goal with the league's incentives alone: no store cap, ratings go to 99 (Speed and Throw Power to 95)"><input type="checkbox" checked={incentivesOn} onChange={(e) => { setIncentivesOn(e.target.checked); if (e.target.checked) { setStore(false); setChristmasOn(false); } }} /> EML Incentives</label>}
       </div>
       {incentives && target && <IncentiveGuard>
-        <IncentiveOutput target={target} arch={arch} pos={pos} dev={dev} ratings={ratings} offset={offset} slots={slots} abilities={abilities} labels={labels} has={has} ovr={ovr} edited={edited} onApply={onApply} />
+        <IncentiveOutput target={target} arch={arch} pos={pos} dev={dev} ratings={ratings} offset={offset} slots={slots} abilities={abilities} labels={labels} has={has} ovr={ovr} edited={edited} applied={applied} onApply={onApplyIncentives} />
       </IncentiveGuard>}
       {res?.estimated && <p className="muted small">{tierPick} requirements are estimated from league data.</p>}
       {res && (!res.ok ? <p className="ac-path-msg">Can&apos;t get there: {res.reason}.</p>
