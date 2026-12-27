@@ -822,9 +822,9 @@ test("the chart goes under the mercy rule, on the page and in /rules", async () 
   const site = await siteCards(lg);
   assert.deepEqual(site.map((s) => [s.title, Boolean(s.kneel)]), [["Chew Clock", false], ["Mercy Rule", true]]);
   const text = textOf(await ask(lg, "Mercy Rule")).embeds![0].description!;
-  assert.equal(text, "- No passing touchdowns.\n\n**Defense timeouts → kneel it out from 1st down at**\n• 0 timeouts: 2:00 or less\n• 1 timeout: 1:20 or less\n• 2 timeouts: 0:40 or less\n• 3 timeouts: can't");
+  assert.equal(text, "- No passing touchdowns.\n\n**Defense timeouts → must kneel out from 1st down at**\n• 0 timeouts: 2:00 or less\n• 1 timeout: 1:20 or less\n• 2 timeouts: 0:40 or less\n• 3 timeouts: can't");
   const page = wordsOf(await rulesSectionPictures("Demo", cardsFor(rules)[1]));
-  for (const words of ["Kneel-out chart", "Defense timeouts", "Kneel it out from 1st down at", "2:00 or less", "1:20 or less", "0:40 or less", "Can't"]) assert.ok(page.includes(words), words);
+  for (const words of ["Kneel-out chart", "Defense timeouts", "Must kneel out from 1st down at", "2:00 or less", "1:20 or less", "0:40 or less", "Can't"]) assert.ok(page.includes(words), words);
   assert.ok(page.indexOf("No passing touchdowns.") < page.indexOf("Kneel-out chart"));
   assert.ok(!page.includes('"Checked"'));
 });

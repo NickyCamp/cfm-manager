@@ -12,7 +12,7 @@ export const defaultKneelChart = (on: boolean): KneelChart => ({ on, rows: KNEEL
 /** The section a league has no mercy rule written for. */
 export const KNEEL_TITLE = "Kneeling out the game";
 export const KNEEL_CAPTION = "Kneel-out chart";
-export const KNEEL_HEAD: [string, string] = ["Defense timeouts", "Kneel it out from 1st down at"];
+export const KNEEL_HEAD: [string, string] = ["Defense timeouts", "Must kneel out from 1st down at"];
 export const kneelValue = (r: KneelRow) => (r.time === null ? "Can't" : `${r.time} or less`);
 export const timeoutWords = (n: number) => `${n} timeout${n === 1 ? "" : "s"}`;
 
