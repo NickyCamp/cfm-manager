@@ -486,7 +486,7 @@ export function auditPlayers(d: LeagueData, h: LeagueHistory | null, input: Leag
 
 /** `cpuMarks` (/cpugame, cpuGames.ts): game id → the team whose user played it against the CPU. Such a game is checked
  *  for that side only, under the rules for playing the CPU, and only when EA reports it played (a /set force shows it
- *  simmed on the site). Season-long rules count it like any other game. */
+ *  simmed on the site), in the playoffs too. Season-long rules count it like any other game. */
 export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamId?: number, cpuMarks?: ReadonlyMap<number, number>): AuditResult {
   const rules = full(input);
   const g = rules.games, pad = rules.padding;
@@ -497,10 +497,13 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   const players = new Map(d.players.map((p) => [p.id, p]));
   // Season-long rules (catch share, pass/rush TD split) count every finished game, simmed or not (Nick, 2026-12-10);
   // only the per-game rules (catches in a game, play calling, padding) skip sims.
-  const inScope = d.games.filter((x) => x.stage === 1 && x.final && x.home && x.away && (g.includePlayoffs || x.week < 18));
+  const finals = d.games.filter((x) => x.stage === 1 && x.final && x.home && x.away);
+  const counted = (x: (typeof finals)[number]) => g.includePlayoffs || x.week < 18;
+  const inScope = finals.filter(counted);
+  // a /cpugame game is checked in the playoffs too, whatever the league's other games do (Nick)
   const marked = new Map<number, number>();
-  for (const x of inScope) { const t = cpuMarks?.get(x.id); if (t === x.home || t === x.away) marked.set(x.id, t); }
-  const games = inScope.filter((x) => (marked.has(x.id) ? eaSimmedOf(x) === false : x.simmed === false || (x.simmed == null && g.includeUnknown)));
+  for (const x of finals) { const t = cpuMarks?.get(x.id); if (t === x.home || t === x.away) marked.set(x.id, t); }
+  const games = finals.filter((x) => (marked.has(x.id) ? eaSimmedOf(x) === false : counted(x) && (x.simmed === false || (x.simmed == null && g.includeUnknown))));
   const gameById = new Map(games.map((x) => [x.id, x]));
   const seasonById = new Map(inScope.map((x) => [x.id, x]));
   const human = (t: Team | undefined) => Boolean(t?.user);
@@ -517,9 +520,9 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   const perGame = new Map<string, Agg>(), season = new Map<number, Agg>();
   const agg = (m: Map<string | number, Agg>, k: string | number) => m.get(k) || m.set(k, { rc: 0, ptd: 0, rtd: 0, pass: 0, run: 0, byP: new Map() }).get(k)!;
   for (const l of d.lines) {
-    if (!seasonById.has(l.g) || (teamId && l.t !== teamId)) continue;
+    if ((!seasonById.has(l.g) && !gameById.has(l.g)) || (teamId && l.t !== teamId)) continue;
     const user = human(teams.get(l.t)), only = marked.get(l.g);
-    const targets = user ? [agg(season as Map<string | number, Agg>, l.t)] : [];
+    const targets = user && seasonById.has(l.g) ? [agg(season as Map<string | number, Agg>, l.t)] : [];
     if (gameById.has(l.g) && (only == null ? user : l.t === only)) targets.push(agg(perGame as Map<string | number, Agg>, `${l.g}:${l.t}`));
     for (const a of targets) {
       a.rc += l.rc || 0; a.ptd += l.ptd || 0; a.rtd += l.rtd || 0;

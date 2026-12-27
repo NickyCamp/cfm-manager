@@ -884,7 +884,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "cpugame": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
       if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
-      return reply(await cpuGameCmd(lg, d, { user: opt(i, "user"), game: opt(i, "game"), channelId: i.channel_id, by: userId(i) }, { base }));
+      return reply(await cpuGameCmd(lg, d, { user: opt(i, "user"), game: opt(i, "game"), action: opt(i, "action"), channelId: i.channel_id, by: userId(i) }, { base }));
     }
     case "gamechannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");

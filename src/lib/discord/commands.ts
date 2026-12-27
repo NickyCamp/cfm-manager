@@ -347,8 +347,9 @@ export const COMMANDS = [
     description: "Admins: mark who's playing the CPU in a game, post the vs-CPU rules and audit them",
     ...SERVER_ONLY,
     options: [
-      { type: USER, name: "user", description: "The user playing the CPU (they run one of the two teams)", required: true },
+      { type: USER, name: "user", description: "The user playing the CPU (they run one of the two teams)", required: false },
       { type: STRING, name: "game", description: "Leave empty in the game's channel; else pick the game (start typing a team)", required: false, autocomplete: true },
+      { type: STRING, name: "action", description: "Leave empty to mark the game; Remove takes the mark off (posts stay)", required: false, choices: [{ name: "Remove", value: "remove" }] },
     ],
   },
   {

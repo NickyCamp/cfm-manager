@@ -1,10 +1,10 @@
-// /cpugame user [game] (Nick): a user with a force plays the opponent's team (on auto) as a CPU game. An admin runs it
-// in that game's channel: it marks who is playing, posts the rules for playing the CPU there (the same picture as
-// /rules), and the game is checked against them when it syncs (cpuChecks.ts). It changes nothing about who got credit
-// for playing or a miss (/set and the activity tracker).
+// /cpugame user [game] [action:Remove] (Nick): a user with a force plays the opponent's team (on auto) as a CPU game.
+// An admin runs it in that game's channel: it marks who is playing, posts the rules for playing the CPU there (the same
+// picture as /rules), and the game is checked against them when it syncs (cpuChecks.ts). It changes nothing about who got
+// credit for playing or a miss (/set and the activity tracker). Marking again changes who's checked, final game or not;
+// what was already posted stays posted.
 import { weekTitle } from "@/lib/league/derive";
-import { cpuGamesFor, type CpuGame, type CpuGames } from "@/lib/league/cpuGames";
-import { rulesFrom } from "@/lib/league/rules";
+import { cpuEntry, putCpuEntry, removeCpuMark, type CpuGame } from "@/lib/league/cpuGames";
 import { cardsOrPlain, type RulesCard } from "@/lib/league/rulesCards";
 import { leagueRulesText } from "@/lib/league/rulesLoad";
 import type { LeagueData, Team } from "@/lib/league/types";
@@ -16,7 +16,7 @@ import type { AuditChannelsState } from "./auditChannels";
 import { cpuGameChecks, recordCpuPosts } from "./cpuChecks";
 import { candidates } from "./forceResult";
 import { readGameChannels } from "./gameChannels";
-import { leagueBySlug, type LinkedLeague } from "./links";
+import { leagueBySlugStrict, type LinkedLeague } from "./links";
 import { rulesCmd, type RulesEnv } from "./rulesCommand";
 import { dcWithFiles } from "./rest";
 
@@ -45,7 +45,7 @@ export async function cpuRulesPost(lg: LinkedLeague, user: string, team: Team, e
 
 const NOTHING = "Nothing was changed.";
 
-export async function cpuGameCmd(lg: LinkedLeague, d: LeagueData, a: { user: unknown; game: unknown; channelId?: string; by: string }, env: { base: string; draw?: RulesEnv["draw"] }): Promise<string> {
+export async function cpuGameCmd(lg: LinkedLeague, d: LeagueData, a: { user: unknown; game: unknown; action?: unknown; channelId?: string; by: string }, env: { base: string; draw?: RulesEnv["draw"] }): Promise<string> {
   const list = candidates(lg, d);
   const asked = String(a.game ?? "");
   const pick = asked ? list.find((x) => String(x.g.id) === asked) : list.find((x) => a.channelId && x.channelId === a.channelId);
@@ -53,10 +53,19 @@ export async function cpuGameCmd(lg: LinkedLeague, d: LeagueData, a: { user: unk
   const g = pick.g;
   const away = d.teams.find((t) => t.id === g.away)!, home = d.teams.find((t) => t.id === g.home)!;
   const match = `${d.season.year} ${weekTitle(d, g.stage, g.week)}: ${away.abbr} @ ${home.abbr}`;
+  const year = d.season.year;
+
+  if (a.action === "remove") {
+    let had = false;
+    const r = await updateLeagueSettings(lg.id, (s) => { had = removeCpuMark(s, year, g.id); return had ? s : null; });
+    if (!r.ok) { console.error("/cpugame remove not saved", lg.slug, r.error); return `Couldn't save that. ${NOTHING} Try again.`; }
+    return had ? `Removed the /cpugame mark from ${match}: it's no longer checked as a vs-CPU game. Anything already posted stays posted.`
+      : `${match} has no /cpugame mark. ${NOTHING}`;
+  }
   if (g.stage !== 1) return `Only regular season and playoff games are audited, not ${match}. ${NOTHING}`;
 
   const user = String(a.user ?? "");
-  if (!/^\w+$/.test(user)) return `Pick the user who's playing the CPU. ${NOTHING}`;
+  if (!/^\w+$/.test(user)) return `Pick the user who's playing the CPU in the \`user\` box (or \`action:Remove\` to take the mark off). ${NOTHING}`;
   let site: string | null, abbrs: string[];
   try {
     site = await userForDiscord(user);
@@ -70,23 +79,20 @@ export async function cpuGameCmd(lg: LinkedLeague, d: LeagueData, a: { user: unk
   if (theirs.length !== 1) return `<@${user}> ${theirs.length ? "is linked to both teams" : "doesn't run either team"} in ${match}. ${NOTHING}`;
   const team = theirs[0];
 
-  const year = d.season.year, id = String(g.id);
-  let mark: CpuGame | undefined, locked: CpuGame | undefined;
+  let mark: CpuGame | undefined;
   const saved = await updateLeagueSettings(lg.id, (s) => {
-    mark = locked = undefined; // a retried save starts again
-    const cur = cpuGamesFor(s, year)[id];
-    // results already posted for the other side stay theirs
-    if (cur && cur.team !== team.id && g.final && (cur.posted?.note || cur.posted?.channel?.length || cur.posted?.audit?.length)) { locked = cur; return null; }
-    mark = cur && cur.team === team.id
-      ? { ...cur, user, by: a.by, card: cur.user === user ? cur.card : false }
-      : { team: team.id, user, by: a.by, at: new Date().toISOString() };
-    const all = { ...((s.cpuGames as CpuGames | undefined) || {}) };
-    all[String(year)] = { ...(all[String(year)] || {}), [id]: mark };
-    s.cpuGames = all;
-    return s;
+    const cur = cpuEntry(s, year, g.id);
+    const same = cur?.team === team.id && cur.user === user;
+    // what was posted is kept whoever it was about (its keys name a team); the channel is told again about a new user
+    const note = same ? cur.posted?.note : undefined;
+    mark = {
+      team: team.id, user, by: a.by, at: same && !cur.removed ? cur.at : new Date().toISOString(),
+      ...(same && cur.card ? { card: true } : {}),
+      posted: { channel: cur?.posted?.channel ?? [], audit: cur?.posted?.audit ?? [], ...(note ? { note } : {}) },
+    };
+    return putCpuEntry(s, year, g.id, mark);
   });
   if (!saved.ok) { console.error("/cpugame not saved", lg.slug, saved.error); return `Couldn't save that. ${NOTHING} Try again.`; }
-  if (locked) return `${match} is already final and its vs-CPU check is posted for <@${locked.user}>, so the mark stays. ${NOTHING}`;
 
   const out = [`<@${user}> is marked as playing the CPU as **${team.abbr}** in ${match}.`];
   const ch = pick.channelId;
@@ -95,18 +101,24 @@ export async function cpuGameCmd(lg: LinkedLeague, d: LeagueData, a: { user: unk
   else {
     const post = await cpuRulesPost(lg, user, team, env);
     const r = await dcWithFiles("POST", `/channels/${ch}/messages`, post.message, post.files, post.fallback);
-    if (r.ok) {
-      await recordCpuPosts(lg.id, year, g.id, team.id, { card: true });
+    // what actually went out: the links version when the upload was refused
+    const sent = r.linked && post.fallback ? post.fallback() : post.message;
+    if (!r.ok) out.push(`I couldn't post in <#${ch}> (Discord ${r.status}). The mark is saved; run \`/cpugame\` again to post the rules.`);
+    else if (!sent.embeds?.length) out.push(`Only the link to the league's rules went out in <#${ch}>, not the rules themselves; run \`/cpugame\` again to retry.`);
+    else {
+      await recordCpuPosts(lg.id, year, g.id, { team: team.id, user }, { card: true });
       out.push(`Posted the rules for playing the CPU in <#${ch}>.`);
-    } else out.push(`I couldn't post in <#${ch}> (Discord ${r.status}). The mark is saved; run \`/cpugame\` again to post the rules.`);
+    }
   }
-  const fresh = await leagueBySlug(lg.slug);
-  if (!(fresh?.settings?.auditChannels as AuditChannelsState | undefined)?.channels?.games) out.push("There's no #game-audits channel yet: run `/auditchannels` so violations post there too.");
-  if (g.week >= 18 && !rulesFrom(fresh?.settings).rules.games.includePlayoffs) out.push("This league's game audit leaves playoff games out, so this one won't be checked.");
-  else if (!g.final) out.push("Their side is checked when the game syncs.");
+  // a read that fails says nothing about the Audits channel
+  let fresh: LinkedLeague | null = null;
+  try { fresh = await leagueBySlugStrict(lg.slug); }
+  catch (e) { console.error("/cpugame: couldn't read the league again", lg.slug, (e as Error).message); }
+  if (fresh && !(fresh.settings?.auditChannels as AuditChannelsState | undefined)?.channels?.games) out.push("There's no #game-audits channel yet: run `/auditchannels` so violations post there too.");
+  if (!g.final) out.push("Their side is checked when the game syncs.");
   else {
-    const r = await cpuGameChecks(lg.slug, d, readGameChannels(fresh?.settings?.gameChannels), g.id);
-    out.push(r.log.length ? `It's already final, so it was checked now:\n${r.log.map((l) => `• ${l}`).join("\n")}` : "It's already final, so it was checked now.");
+    const r = await cpuGameChecks(lg.slug, d, readGameChannels((fresh ?? lg).settings?.gameChannels), { only: g.id });
+    out.push(`It's already final. ${r.said}`);
     if (!r.ok) out.push("Anything not posted goes out at the next sync, or run `/cpugame` again.");
   }
   return out.join(" ");

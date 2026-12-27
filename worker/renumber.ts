@@ -8,7 +8,6 @@ import type { TradePicks } from "../src/lib/league/history";
 import type { PickMove } from "../src/lib/league/picks";
 import type { ForcedGames } from "../src/lib/discord/forceResult";
 import type { ActivityState } from "../src/lib/discord/activity";
-import type { CpuGames } from "../src/lib/league/cpuGames";
 
 /** An object keyed by team id, on the new ids. */
 const rekey = <T,>(o: Record<string, T>, m: Map<number, number>) => Object.fromEntries(Object.entries(o).map(([id, v]) => [String(m.get(Number(id)) ?? id), v]));
@@ -23,9 +22,15 @@ function movedForces(all: ForcedGames, m: Map<number, number>): ForcedGames {
   }]))]));
 }
 
-/** settings.cpuGames (season → game → mark): the marked team. */
-const movedCpuGames = (all: CpuGames, m: Map<number, number>): CpuGames => Object.fromEntries(Object.entries(all).map(([year, games]) =>
-  [year, Object.fromEntries(Object.entries(games).map(([game, c]) => [game, { ...c, team: m.get(c.team) ?? c.team }]))]));
+/** `o` with each value changed by `f`; anything that isn't an object is left as it is. */
+const each = (o: unknown, f: (v: unknown) => unknown): unknown =>
+  (o && typeof o === "object" && !Array.isArray(o) ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, f(v)])) : o);
+
+/** settings.cpuGames (season → game → mark): the marked team. An unreadable entry mustn't stop the sync's save. */
+const movedCpuGames = (all: unknown, m: Map<number, number>) => each(all, (games) => each(games, (c) => {
+  const team = (c as { team?: unknown } | null)?.team;
+  return typeof team === "number" ? { ...(c as object), team: m.get(team) ?? team } : c;
+}));
 
 /** settings.activity: who played each game counted so far, and each team's last seen user, both keyed by team id. */
 function movedActivity(a: ActivityState, m: Map<number, number>): ActivityState {
@@ -43,7 +48,7 @@ export function settingsOnNewTeamIds(s: Record<string, unknown>, m: Map<number, 
   const moves = s.pickMoves as PickMove[] | undefined;
   const forced = s.forcedGames as ForcedGames | undefined;
   const activity = s.activity as ActivityState | undefined;
-  const cpu = s.cpuGames as CpuGames | undefined;
+  const cpu = s.cpuGames;
   if (!tp && !moves?.length && !forced && !activity && !cpu) return null;
   const out = { ...s };
   if (tp) out.tradePicks = remapTradePicks(tp, m);

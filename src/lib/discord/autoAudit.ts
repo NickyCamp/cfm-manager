@@ -21,7 +21,7 @@ import type { Mutate } from "../leagueSettingsCore";
 import { withCorrectedAbilityTiers } from "../league/abilityTiers";
 import { findingGames, type Finding } from "../league/audit";
 import { findingKey, isMoveFinding, isStateKey } from "../league/auditKeys";
-import { cpuMarks } from "../league/cpuGames";
+import { cpuAuditKeys, cpuMarks } from "../league/cpuGames";
 import type { LeagueHistory } from "../league/history";
 import { dropCopiedLines, fixLineTeams } from "../league/lineTeams";
 import { hasLongSnapperMoves, hasRenames } from "../league/longSnapper";
@@ -188,7 +188,9 @@ export async function postNewFindings(
         // a new season, or a breach that's over: written down even if nothing new gets posted
         const changed = had.season !== season || base.length !== had.keys.length;
         const seen = new Set(base);
-        const fresh = findings.map((_, i) => i).filter((i) => !seen.has(keys[i]));
+        // nor what a /cpugame check put there, if its mark has since been taken off or moved
+        const theirs = kind === "games" ? cpuAuditKeys(settings, season) : new Set<string>();
+        const fresh = findings.map((_, i) => i).filter((i) => !seen.has(keys[i]) && !theirs.has(keys[i]));
         if (changed) await keep(base, []);
         if (!fresh.length) continue;
         const channel = channels[kind];
