@@ -17,6 +17,7 @@ const nextConfig: NextConfig = {
     "/api/discord/pack": [FONTS, ...CARD_ART],
     "/api/discord/stats": [FONTS, ...CARD_ART],
     "/api/discord/players": [FONTS, DEV_ART],
+    "/api/discord/expiring": [FONTS, DEV_ART],
     "/api/discord/power": [FONTS],
     "/api/discord/standings": [FONTS],
     "/api/discord/playoffs": [FONTS],

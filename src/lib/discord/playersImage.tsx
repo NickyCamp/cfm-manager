@@ -3,6 +3,7 @@
 // (offense left, defense and specialists right), practice squad at the bottom.
 // Team + group: the group's players on the left, all 32 teams ranked in that group on the right.
 // No team: the league's top (or bottom) 25. Satori (next/og): flexbox and inline styles only.
+// Also /expiring with no team (renderExpiring): the same rows, with each player's projected ask.
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { ImageResponse } from "next/og";
@@ -13,8 +14,9 @@ import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
 import { BACKUP_WEIGHT, sortMissingWord, sortOrderWords, sortValue } from "./posGroups";
 import type { PlayersView } from "./playersView";
+import type { ExpiringView } from "./expiringView";
 
-const W = 1000, PAD = 32, ROW = 34, SEC = 40;
+const W = 1000, PAD = 32, ROW = 34, SEC = 40, ASK = 108;
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", GOLD = "#ffd54a";
 
 // Dev trait art (public/dev, the same icons as the bot's emojis), loaded once.
@@ -40,7 +42,9 @@ const shortName = (p: Player, max: number) => {
   return full.length <= max ? full : `${p.first[0]}. ${p.last}`;
 };
 
-type RowOpts = { width: number; num?: number; teamAbbr?: string; logo?: { t: Team; src?: string }; rating?: { short: string; key: string }; dev: (string | undefined)[]; nameMax: number; compact?: boolean };
+type RowOpts = { width: number; num?: number; teamAbbr?: string; logo?: { t: Team; src?: string }; rating?: { short: string; key: string }; dev: (string | undefined)[]; nameMax: number; compact?: boolean;
+  /** Projected ask per year (null: can't be priced). Given, it takes the years-left column's place. */
+  ask?: number | null };
 
 function PlayerRow({ p, o }: { p: Player; o: RowOpts }) {
   const yl = p.contract.yearsLeft;
@@ -73,12 +77,13 @@ function PlayerRow({ p, o }: { p: Player; o: RowOpts }) {
       </div>
       <span style={{ width: 34, textAlign: "right", color: SOFT, fontSize: 18 }}>{p.age}</span>
       {!o.compact && <span style={{ width: 74, textAlign: "right", fontSize: 18 }}>{money(p.contract.capHit)}</span>}
-      {!o.compact && <span style={{ width: 34, textAlign: "right", color: SOFT, fontSize: 18 }}>{`${yl}y`}</span>}
+      {!o.compact && o.ask === undefined && <span style={{ width: 34, textAlign: "right", color: SOFT, fontSize: 18 }}>{`${yl}y`}</span>}
+      {o.ask !== undefined && <span style={{ width: ASK, justifyContent: "flex-end", display: "flex", color: o.ask == null ? SOFT : GOLD, fontSize: o.ask == null ? 18 : 21 }}>{o.ask == null ? "No ask" : `${money(o.ask)}/yr`}</span>}
     </div>
   );
 }
 
-function HeadRow({ width, num, logo, team, rating, compact }: { width: number; num?: boolean; logo?: boolean; team?: boolean; rating?: boolean; compact?: boolean }) {
+function HeadRow({ width, num, logo, team, rating, compact, ask }: { width: number; num?: boolean; logo?: boolean; team?: boolean; rating?: boolean; compact?: boolean; ask?: boolean }) {
   const c = { fontSize: 14, color: SOFT, letterSpacing: 1 } as const;
   return (
     <div style={{ display: "flex", alignItems: "center", width, height: 22, fontWeight: 700, textTransform: "uppercase" }}>
@@ -92,7 +97,8 @@ function HeadRow({ width, num, logo, team, rating, compact }: { width: number; n
       <span style={{ ...c, width: 28, textAlign: "center" }}>Dev</span>
       <span style={{ ...c, width: 34, textAlign: "right" }}>Age</span>
       {!compact && <span style={{ ...c, width: 74, textAlign: "right" }}>Cap hit</span>}
-      {!compact && <span style={{ ...c, width: 34, textAlign: "right" }}>Yrs</span>}
+      {!compact && !ask && <span style={{ ...c, width: 34, textAlign: "right" }}>Yrs</span>}
+      {ask && <span style={{ ...c, width: ASK, display: "flex", justifyContent: "flex-end" }}>Ask</span>}
     </div>
   );
 }
@@ -288,6 +294,37 @@ export async function renderPlayers(v: PlayersView, leagueName: string) {
       {body}
       <div style={{ display: "flex", marginTop: "auto", height: FOOT, alignItems: "center", padding: `0 ${PAD}px`, fontSize: 17, fontWeight: 700, color: SOFT }}>
         {`${leagueName} · ${v.d.season.year}${t && !v.board ? " · roster rank: every group's starters (backups count ¼), weighted by starters" : ""}${v.sort && t ? ` · sorted by ${v.sort.label}, ${sortOrderWords(v.sort)}` : ""}`}
+      </div>
+    </div>
+  );
+  return new ImageResponse(node, { width: W, height, fonts: await cardFonts(), headers: { "cache-control": "public, max-age=600, s-maxage=3600" } });
+}
+
+/** /expiring with no team: the league's top 25 expiring contracts, each with his projected ask. */
+export async function renderExpiring(v: ExpiringView, leagueName: string) {
+  const dev = await devIcons();
+  const teams = new Map(v.d.teams.map((x) => [x.id, x]));
+  const used = [...new Set(v.rows.map(({ p }) => p.team))].map((id) => teams.get(id)!);
+  const logos = new Map(await Promise.all(used.map(async (x) => [x.id, await logoOf(x)] as const)));
+  const width = W - PAD * 2;
+  const HEAD = 128, FOOT = 52;
+  const height = HEAD + 10 + 22 + v.rows.length * ROW + FOOT;
+  const node = (
+    <div style={{ width: W, height, display: "flex", flexDirection: "column", backgroundColor: BG, color: INK, fontFamily: "Barlow Condensed" }}>
+      <div style={{ display: "flex", flexDirection: "column", justifyContent: "center", height: HEAD, padding: `0 ${PAD}px`, borderBottom: `2px solid ${LINE}`, backgroundImage: `linear-gradient(90deg, #6d4dff33, ${PANEL} 55%)` }}>
+        <span style={{ fontSize: 22, fontWeight: 700, color: SOFT, textTransform: "uppercase", letterSpacing: 1 }}>{leagueName}</span>
+        <span style={{ fontSize: 48, fontWeight: 800, lineHeight: 1, textTransform: "uppercase" }}>Expiring contracts</span>
+        <span style={{ fontSize: 19, fontWeight: 700, color: SOFT, marginTop: 4 }}>{`Top ${v.rows.length} by overall · ${v.total} player${v.total === 1 ? "" : "s"} in the last year of their deal`}</span>
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", padding: `10px ${PAD}px 0` }}>
+        <HeadRow width={width} num logo team ask />
+        {v.rows.map(({ p, ask }, k) => {
+          const t = teams.get(p.team)!;
+          return <PlayerRow key={p.id} p={p} o={{ width, num: k + 1, teamAbbr: t.abbr, logo: { t, src: logos.get(t.id) }, dev, nameMax: 26, ask: ask?.apy ?? null }} />;
+        })}
+      </div>
+      <div style={{ display: "flex", marginTop: "auto", height: FOOT, alignItems: "center", padding: `0 ${PAD}px`, fontSize: 17, fontWeight: 700, color: SOFT }}>
+        {`${leagueName} · ${v.d.season.year} · Ask: projected per year on a new deal, the same estimate as /contract`}
       </div>
     </div>
   );
