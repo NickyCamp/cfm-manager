@@ -4,6 +4,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { discordWorld, smallLeague } from "./fixtures/discordWorld";
+import { expiringTeamLeague } from "./fixtures/expiringTeam";
+import { playersView } from "../src/lib/discord/playersView";
+import { renderExpiring, renderPlayers } from "../src/lib/discord/playersImage";
 import { _preview, runCommand, type Interaction } from "../src/lib/discord/handlers";
 import { expiringPlayers, expiringView, LEAGUE_EXPIRING } from "../src/lib/discord/expiringView";
 import { messageFiles, type Message } from "../src/lib/discord/api";
@@ -102,13 +105,57 @@ test("/expiring and /league more:Expiring with no team: the top 25 picture, atta
   }
 });
 
-test("/expiring with a team, and /league with the team box: that team's text list, no picture", async () => {
-  const w = world(many(30));
+// The team reply, word for word, as origin/main's expiringEmbed (6d0ea57, before the filter and ask were shared)
+// wrote it for tests/fixtures/expiringTeam.ts: 13 expiring, so a top-10 cut and a "+3 more" line.
+const TEAM_DESCRIPTION = [
+  "13 players in the last year of his deal, $92.3M of cap this season. Top 10 by overall:",
+  "",
+  "**1.** QB [Made Up2](https://example.test/l/pinned/players/2) · **95** · age 29 · X-Factor · now $30.0M",
+  "-# Ask: **$63.9M/yr** · 3 yrs, $192M ($90.0M bonus) · Madden: $35.0M/yr, 4 yrs",
+  "-# Cap hit: 2027 $43.8M · 2028 $63.9M · 2029 $83.9M",
+  "**2.** LEDG [Made Up5](https://example.test/l/pinned/players/5) · **91** · age 25 · X-Factor · now $14.0M",
+  "-# Ask: **$33.0M/yr** · 5 yrs, $165M ($77.5M bonus)",
+  "-# Cap hit: 2028 $23.1M · 2029 $28.0M · 2030 $33.0M · 2031 $38.0M · 2032 $42.9M",
+  "**3.** LT [Made Up4](https://example.test/l/pinned/players/4) · **88** · age 31 · now $12.0M",
+  "-# Ask: **$25.9M/yr** · 2 yrs, $51.7M ($24.3M bonus)",
+  "-# Cap hit: 2028 $22.1M · 2029 $29.6M",
+  "**4.** CB [Made Up3](https://example.test/l/pinned/players/3) · **88** · age 26 · Superstar · now $9.0M",
+  "-# Ask: **$17.7M/yr** · 4 yrs, $70.8M ($33.3M bonus)",
+  "-# Cap hit: 2028 $13.2M · 2029 $16.2M · 2030 $19.2M · 2031 $22.2M",
+  "**5.**  [Made Up7](https://example.test/l/pinned/players/7) · **86** · age 28 · Star · now $7.5M",
+  "-# Ask: not enough similar signed players to price a deal · Madden: $8.0M/yr, 3 yrs",
+  "**6.** WR [Made Up1](https://example.test/l/pinned/players/1) · **84** · age 27 · Star · now $6.0M",
+  "-# Ask: **$17.9M/yr** · 3 yrs, $53.5M ($25.1M bonus)",
+  "-# Cap hit: 2028 $12.7M · 2029 $17.9M · 2030 $23.0M",
+  "**7.** MIKE [Made Up8](https://example.test/l/pinned/players/8) · **82** · age 30 · now $4.0M",
+  "-# Ask: **$10.4M/yr** · 3 yrs, $31.2M ($14.7M bonus)",
+  "-# Cap hit: 2028 $7.7M · 2029 $10.4M · 2030 $13.1M",
+  "**8.** K [Made Up9](https://example.test/l/pinned/players/9) · **80** · age 33 · now $3.0M",
+  "-# Ask: **$6.0M/yr** · 1 yr, $6.0M ($2.8M bonus)",
+  "-# Cap hit: 2028 $6.0M",
+  "**9.** HB [Made Up6](https://example.test/l/pinned/players/6) · **79** · age 24 · now $2.5M",
+  "-# Ask: **$5.0M/yr** · 5 yrs, $25.0M ($11.8M bonus)",
+  "-# Cap hit: 2027 $4.2M · 2028 $4.6M · 2029 $5.0M · 2030 $5.4M · 2031 $5.8M",
+  "**10.** TE [Made Up10](https://example.test/l/pinned/players/10) · **77** · age 23 · Star · now $1.5M",
+  "-# Ask: **$7.0M/yr** · 5 yrs, $35.3M ($16.6M bonus)",
+  "-# Cap hit: 2028 $5.5M · 2029 $6.3M · 2030 $7.0M · 2031 $7.8M · 2032 $8.6M",
+  "",
+  "+3 more on the [team page](https://example.test/l/pinned/teams/car?tab=cap&view=expiring).",
+].join("\n");
+
+test("/expiring with a team, and /league with the team box: that team's text list, exactly as before", async () => {
+  // the slug is fixed because the reply's links carry it
+  const w = discordWorld({ data: expiringTeamLeague(), slug: "pinned" });
   for (const i of [interaction(w.guild, "expiring", { team: "CAR" }), interaction(w.guild, "league", { league: w.slug, more: "expiring", team: "CAR" })]) {
     const m = await runCommand(i, BASE);
     assert.equal(messageFiles(m).length, 0);
-    assert.equal(m.embeds![0].title, "Carolina Panthers: expiring contracts");
-    assert.equal(m.embeds![0].image, undefined);
+    assert.deepEqual(m.embeds, [{
+      title: "Carolina Panthers: expiring contracts",
+      url: "https://example.test/l/pinned/teams/car?tab=cap&view=expiring",
+      color: 2111281,
+      footer: { text: "Test League · 2027 Week 2" },
+      description: TEAM_DESCRIPTION,
+    }]);
   }
 });
 
@@ -140,4 +187,34 @@ test("/expiring image route: a signed link draws the picture, anything else is n
   assert.equal(ok.status, 200);
   assert.equal(Buffer.from(await ok.arrayBuffer()).subarray(1, 4).toString("latin1"), "PNG");
   assert.equal((await GET(new Request(link.replace(/&s=[^&]+/, "&s=nope")))).status, 404);
+});
+
+/** Every text and every row's \`ask\` option that a picture builds while it is drawn (its elements, not its pixels). */
+async function drawn(t: import("node:test").TestContext, draw: () => Promise<Response>) {
+  const texts: string[] = [], asks: unknown[] = [];
+  const create = React.createElement;
+  const spy = t.mock.method(React, "createElement", (...args: unknown[]) => {
+    const [, props, ...children] = args as [unknown, { o?: { ask?: unknown } } | null, ...unknown[]];
+    for (const c of children.flat()) if (typeof c === "string") texts.push(c);
+    if (props?.o) asks.push(props.o.ask);
+    return (create as (...a: unknown[]) => unknown)(...args);
+  });
+  await (await draw()).arrayBuffer();
+  spy.mock.restore();
+  return { texts, asks };
+}
+
+test("/players keeps its years-left column and gets no ask column; only the expiring picture swaps them", async (t) => {
+  const d = expiringTeamLeague();
+  for (const q of [{}, { teamId: 1 }]) {
+    const { texts, asks } = await drawn(t, () => renderPlayers(playersView(d, q)!, "Test League"));
+    assert.ok(asks.length > 10 && asks.every((a) => a === undefined), "no row is given an ask");
+    assert.ok(texts.includes("Yrs"), "years-left heading");
+    assert.ok(texts.includes("1y") && texts.includes("2y"), "years left on the rows");
+    assert.ok(!texts.some((x) => x === "Ask" || x === "No ask" || x.endsWith("/yr")), "no ask column");
+  }
+  const { texts, asks } = await drawn(t, () => renderExpiring(expiringView(d), "Test League"));
+  assert.ok(asks.length > 10 && asks.every((a) => a !== undefined), "every row is given an ask");
+  assert.ok(texts.includes("Ask") && texts.includes("No ask") && texts.some((x) => x.endsWith("/yr")), "ask column");
+  assert.ok(!texts.includes("Yrs") && !texts.some((x) => /^\dy$/.test(x)), "no years-left column");
 });

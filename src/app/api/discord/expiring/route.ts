@@ -17,6 +17,6 @@ export async function GET(req: Request) {
   if (!d) return new Response("Not found", { status: 404 });
   const v = expiringView(d);
   if (!v.total) return new Response("Not found", { status: 404 });
-  const lg = await leagueBySlug(slug).catch(() => null);
+  const lg = await leagueBySlug(slug).catch((e) => { console.error("expiring league name read failed", slug, e); return null; });
   return renderExpiring(v, lg?.name || slug.toUpperCase());
 }
