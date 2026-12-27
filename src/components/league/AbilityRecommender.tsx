@@ -15,7 +15,7 @@ import {
 import { playerStory, storyMayHaveBoosts, storyWatch, storyWorks } from "@/lib/league/abilityStory";
 import { planTeamUpgrades, type PlayerUpgradePlan, type UpgradeRoute } from "@/lib/league/upgradePaths";
 import {
-  describeRows, formatPoints, incentiveEffects, incentiveNotes, incentivesHelp, playerIncentives, teamLimitsText,
+  describeAddition, describeRows, formatPoints, incentiveNotes, incentivesHelp, playerIncentives, teamLimitsText,
   type PlayerIncentives,
 } from "@/lib/league/incentiveTargets";
 import {
@@ -483,9 +483,17 @@ function RouteBadge({ route }: { route: UpgradeRoute }) {
 
 /** The "Incentives:" line of a player's "How to upgrade" cell (EML only). */
 function IncentivePathLine({ figures, slug, playerId }: { figures: PlayerIncentives | null | undefined; slug: string; playerId: number }) {
+  if (figures === null) {
+    return (
+      <div className="abrec-up-path">
+        <div><span className="abrec-up-k">Incentives:</span>{" "}<span className="small muted">couldn&apos;t work these out</span></div>
+      </div>
+    );
+  }
   const plan = figures?.abilities;
   if (!plan) return null;
   const notes = incentiveNotes(plan);
+  if (plan.rows.length && figures.leftOut.length) notes.push(`Not in this price: ${figures.leftOut.join(", ")}`);
   if (!plan.rows.length && !notes.length && !plan.calculator) return null;
   return (
     <div className="abrec-up-path">
@@ -628,23 +636,20 @@ function UpgradesPanel({
                       <div className="abrec-up-adds">
                         <div className="abrec-up-k">Would add to the stack</div>
                         <ul className="abrec-up-list">
-                          {u.additions.map((a, ai) => (
-                            <li key={ai}>
-                              {a.text}
-                              {a.maddenBuckets.length > 0 && (
-                                <span className="small muted"> · Madden XP: {a.maddenBuckets.join(" / ")}</span>
-                              )}
-                              {a.route !== "madden" && <span className="small muted"> · Store</span>}
-                              {incentives?.get(u.playerId)?.additions[ai]?.rows.length ? (
-                                <span className="small muted">
-                                  {[
-                                    ` · Incentives: ${describeRows(incentives.get(u.playerId)!.additions[ai])} (${formatPoints(incentives.get(u.playerId)!.additions[ai].totalCost)})`,
-                                    ...incentiveEffects(incentives.get(u.playerId)!.additions[ai]),
-                                  ].join(" · ")}
-                                </span>
-                              ) : null}
-                            </li>
-                          ))}
+                          {u.additions.map((a, ai) => {
+                            const figure = incentives?.get(u.playerId)?.additions[ai];
+                            const incentive = figure ? describeAddition(figure) : null;
+                            return (
+                              <li key={ai}>
+                                {a.text}
+                                {a.maddenBuckets.length > 0 && (
+                                  <span className="small muted"> · Madden XP: {a.maddenBuckets.join(" / ")}</span>
+                                )}
+                                {a.route !== "madden" && <span className="small muted"> · Store</span>}
+                                {incentive && <span className="small muted">{` · ${incentive}`}</span>}
+                              </li>
+                            );
+                          })}
                         </ul>
                       </div>
                     )}

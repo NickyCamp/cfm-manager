@@ -6,9 +6,9 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AbilityRecommender } from "../src/components/league/AbilityRecommender";
 import type { CandidateAbility, RatingGap, TeamAbilityPlanInput } from "../src/lib/league/abilityRecommender";
-import { isEmlSlug } from "../src/lib/league/emlIncentives";
+import { EML_INCENTIVES, isEmlSlug } from "../src/lib/league/emlIncentives";
 import {
-  describeMiss, describeRows, formatPoints, incentiveNotes, incentivesHelp, planIncentives, playerIncentives,
+  describeAddition, describeMiss, describeRows, formatPoints, incentiveNotes, incentivesHelp, planIncentives, playerIncentives,
 } from "../src/lib/league/incentiveTargets";
 import { RATING_SHORT } from "../src/lib/league/ratings";
 import type { PlayerUpgradePlan } from "../src/lib/league/upgradePaths";
@@ -132,9 +132,54 @@ test("isEmlSlug keeps NCL out", () => {
   assert.equal(isEmlSlug("ncl-eml"), false);
 });
 
-const ability = (gaps: RatingGap[]) => ({ totalDelta: gaps.reduce((a, g) => a + g.delta, 0), gaps });
+const ability = (gaps: RatingGap[], abilityTitle = "Ability") => ({ abilityTitle, totalDelta: gaps.reduce((a, g) => a + g.delta, 0), gaps });
 const upgrade = (abilities: unknown, additions: unknown = []) =>
   ({ playerId: 7, abilities, additions }) as unknown as PlayerUpgradePlan;
+
+const figures = (...abilities: ReturnType<typeof ability>[]) => playerIncentives(upgrade(abilities))!;
+const priced = (f: ReturnType<typeof figures>) => [f.abilities!.rows.map((r) => [r.key, r.count]), f.abilities!.totalCost, f.leftOut];
+
+test("an ability with a rating incentives can't deliver adds nothing to the price; the others are still priced", () => {
+  const blocked = ability([gap("catchRating", 80, 87), gap("speedRating", 90, 91)], "Deep Out");
+  const alone = figures(blocked);
+  assert.deepEqual(priced(alone), [[], 0, ["Deep Out"]]);
+  assert.deepEqual(incentiveNotes(alone.abilities!), ["CTH +7 is past the +6 one player can buy"]);
+  assert.equal(incentivesHelp(alone), false);
+
+  const both = figures(ability([gap("awareRating", 80, 82)], "Secure Tackler"), blocked);
+  assert.deepEqual(priced(both), [[["mind", 2]], 1, ["Deep Out"]]);
+  assert.deepEqual(both.abilities!.outOfReach.map((m) => m.key), ["catchRating"]);
+});
+
+test("two abilities that can't both be bought: the first is priced, the second is named with what clashes", () => {
+  const strong = ability([gap("strengthRating", 80, 82)], "First"), fast = ability([gap("speedRating", 90, 91), gap("awareRating", 80, 82)], "Second");
+  const f = figures(strong, fast);
+  assert.deepEqual(priced(f), [[["bulk", 1]], 3, ["Second"]]);
+  assert.deepEqual(f.abilities!.outOfReach.map(describeMiss), ["SPD +1 doesn't fit with his other gaps"]);
+  // The other way round the Speed row is bought, and it is Strength that clashes.
+  const g = figures(fast, strong);
+  assert.deepEqual(priced(g), [[["speed", 1], ["mind", 2]], 6, ["First"]]);
+  assert.deepEqual(g.abilities!.outOfReach.map(describeMiss), ["STR +2 doesn't fit with his other gaps"]);
+});
+
+test("an overall or archetype gap doesn't leave the rest of its ability unpriced", () => {
+  const f = figures(ability([gap("OVR", 89, 90), gap("awareRating", 80, 82)]));
+  assert.deepEqual(priced(f), [[["mind", 2]], 1, []]);
+  assert.equal(f.abilities!.calculator, true);
+});
+
+test("a stack addition is priced only when every rating it needs can be bought", () => {
+  const say = (gaps: RatingGap[]) => describeAddition(planIncentives(gaps))?.replace(/\u00a0/g, " ") ?? null;
+  assert.equal(say([gap("awareRating", 80, 81), gap("speedRating", 90, 92)]), "Incentives can't get this: SPD +2 is past the +1 one player can buy");
+  assert.equal(say([gap("speedRating", 90, 92)]), "Incentives can't get this: SPD +2 is past the +1 one player can buy");
+  assert.equal(say([gap("speedRating", 95, 96)]), "Incentives can't get this: SPD 96 is above the 95 ceiling");
+  assert.equal(say([gap("awareRating", 80, 81)]), "Incentives: Mind × 1 (0.5 points)");
+  assert.equal(say([slotGap]), null);
+  // ...and only a deliverable one puts him in the Incentives filter.
+  const only = (gaps: RatingGap[]) => incentivesHelp(playerIncentives(upgrade([], [{ gaps }])));
+  assert.equal(only([gap("awareRating", 80, 81), gap("speedRating", 90, 92)]), false);
+  assert.equal(only([gap("awareRating", 80, 81)]), true);
+});
 
 test("a player's figures cover the Store line's abilities, and price each stack addition on its own", () => {
   const far = ability([gap("catchRating", 70, 85)]), near = ability([gap("awareRating", 80, 82)]);
@@ -149,7 +194,8 @@ test("a player's figures cover the Store line's abilities, and price each stack 
 test("figures that cannot be worked out give null instead of throwing", (t) => {
   t.mock.method(console, "error", () => {});
   assert.equal(playerIncentives(upgrade([{ totalDelta: 1 }, null])), null);
-  assert.equal(incentivesHelp(null), false);
+  assert.equal(incentivesHelp(null), true, "kept in the filter, where his line says it failed");
+  assert.equal(incentivesHelp(undefined), false);
 });
 
 // ---------------- the Abilities tab ----------------
@@ -202,4 +248,39 @@ test("the tab: a slot gap adds no incentive line, a Long Snap gap is unreachable
 test("NCL gets no calculator link for overall or archetype gaps", () => {
   const out = html("ncl", false, [gap("OVR", 90, 92), gap("arch:Power Rusher", 85, 86)]);
   assert.doesNotMatch(out, /incentive|\/archetypes/i);
+});
+
+/** Alpha and Bravo fill his two slots; Xray would replace one of them if he had these ratings. */
+function additionHtml(missing: RatingGap[]) {
+  const ab = (key: string, title: string, statScore: number, tier: "Bronze" | "Silver" | "Gold", nextUpgrade?: CandidateAbility["nextUpgrade"]): CandidateAbility => ({
+    key, title, kind: "Superstar", ctUrl: null, slotTiers: { 1: { tier, borderline: false }, 2: { tier, borderline: false } },
+    nextHint: null, triggers: [], effects: [`fx_${key}`], schemeTags: [], limitRuleId: null, statScore, topLeaders: [],
+    counterScore: 0, counters: [], leagueCount: 8, nextUpgrade,
+  });
+  const base = input("eml27");
+  base.players[0].slots = [{ n: 1, ovr: 75, title: "", key: "", tier: "" }, { n: 2, ovr: 80, title: "", key: "", tier: "" }];
+  base.players[0].candidates = [
+    ab("alpha", "Alpha", 40, "Gold"), ab("bravo", "Bravo", 40, "Silver"), ab("xray", "Xray", 60, "Bronze", { tier: "Silver", missing }),
+  ];
+  return renderToStaticMarkup(React.createElement(AbilityRecommender, { input: base, eml: true }));
+}
+const additionItem = (out: string) => out.match(/abrec-up-adds.*?<li>(.*?)<\/li>/)![1].replace(/\u00a0/g, " ");
+
+test("the tab: a stack addition he can't get shows why and no price", () => {
+  for (const missing of [[gap("awareRating", 80, 81), gap("speedRating", 80, 82)], [gap("speedRating", 80, 82)]]) {
+    const item = additionItem(additionHtml(missing));
+    assert.match(item, /Incentives can&#x27;t get this: SPD \+2 is past the \+1 one player can buy/);
+    assert.doesNotMatch(item, /points?\)|Mind/);
+  }
+  assert.match(additionItem(additionHtml([gap("awareRating", 80, 81)])), /Incentives: Mind × 1 \(0\.5 points\)/);
+});
+
+test("the tab: figures that fail say so, and the rest of his advice still renders", (t) => {
+  t.mock.method(console, "error", () => {});
+  const row = EML_INCENTIVES[0], add = row.add;
+  row.add = null as unknown as typeof add; // a broken table: every player's figures throw
+  t.after(() => { row.add = add; });
+  const out = html("eml27", true);
+  assert.match(out, />Incentives:<\/span> <span class="small muted">couldn&#x27;t work these out<\/span>/);
+  assert.match(out, />Madden XP:<\/span>/);
 });

@@ -15,12 +15,8 @@ export type IncentivePurchase = {
   key: string;
   label: string;
   count: number;
-  unitCost: number;
-  /** count × unitCost, in incentive points. */
+  /** For the whole count, in incentive points. */
   cost: number;
-  playerMax: number;
-  /** Season limit for the whole team. A note only: nothing tracks or enforces it. */
-  teamMax: number;
   /** For a row that also lowers a rating (Bulk): what that costs him, in a sentence. */
   effect?: string;
 };
@@ -126,8 +122,7 @@ function purchase(row: IncentiveRow, count: number, net: (key: string) => number
   const effect = sideEffect(row, count, net);
   return {
     key: row.key, label: row.label, count,
-    unitCost: row.cost, cost: (Math.round(row.cost * 2) * count) / 2,
-    playerMax: row.playerMax, teamMax: row.teamMax,
+    cost: (Math.round(row.cost * 2) * count) / 2,
     ...(effect ? { effect } : {}),
   };
 }
@@ -218,19 +213,76 @@ export const incentiveNotes = (plan: IncentivePlan): string[] => [
   ...incentiveEffects(plan),
 ];
 
+/** True when some rating he needs can't be bought. */
+const missed = (p: IncentivePlan) => p.unreachable.length > 0 || p.outOfReach.length > 0;
+
+/**
+ * For an ability he could get alone but not on top of the ones already priced: the gaps they fight over. Only the
+ * ratings of a row that also lowers one (Bulk: Speed and Strength) can clash; every other purchase just adds.
+ */
+function clashes(gaps: readonly IncentiveGap[], priced: IncentivePlan): IncentiveMiss[] {
+  const contested = new Set(EML_INCENTIVES.filter((r) => Object.values(r.add).some((n) => n < 0)).flatMap((r) => Object.keys(r.add)));
+  const adds = new Map(EML_INCENTIVES.map((r) => [r.key, r.add]));
+  const has = (key: string) => priced.rows.reduce((a, r) => a + (adds.get(r.key)![key] ?? 0) * r.count, 0);
+  return gaps
+    .filter((g) => contested.has(g.key) && has(g.key) < g.delta)
+    .map((g) => ({ key: g.key, short: g.short, min: g.min, delta: g.delta, reason: "conflict" as const }));
+}
+
+/**
+ * One price for several abilities, counting only those he can actually get: an ability with any rating incentives
+ * can't deliver is left out whole, so no point is spent toward it. Abilities are taken in the order given (the
+ * page's: quick wins and limited first), each only if it still fits with those before it. Overall and archetype
+ * gaps don't leave an ability out.
+ */
+function planAbilities(abilities: readonly { abilityTitle: string; gaps: readonly IncentiveGap[] }[]) {
+  const kept: IncentiveGap[] = [];
+  const unreachable: IncentiveMiss[] = [];
+  const outOfReach: IncentiveMiss[] = [];
+  const leftOut: string[] = [];
+  let priced = planIncentives([]);
+  let calculator = false;
+  for (const a of abilities) {
+    const alone = planIncentives(a.gaps);
+    calculator ||= alone.calculator;
+    const together = missed(alone) ? null : planIncentives([...kept, ...a.gaps]);
+    if (together && !missed(together)) {
+      kept.push(...a.gaps);
+      priced = together;
+      continue;
+    }
+    leftOut.push(a.abilityTitle);
+    unreachable.push(...alone.unreachable);
+    outOfReach.push(...(together ? clashes(a.gaps, priced) : alone.outOfReach));
+  }
+  const plan: IncentivePlan = { ...priced, unreachable: perRating(unreachable), outOfReach: perRating(outOfReach), calculator };
+  return { plan, leftOut };
+}
+
+/** What a "Would add to the stack" item says: a price only when incentives deliver every rating it needs. */
+export function describeAddition(plan: IncentivePlan): string | null {
+  if (missed(plan)) return `Incentives can't get this: ${[...plan.unreachable, ...plan.outOfReach].map(describeMiss).join(", ")}`;
+  if (!plan.rows.length) return null;
+  return [`Incentives: ${describeRows(plan)} (${formatPoints(plan.totalCost)})`, ...incentiveEffects(plan)].join(" · ");
+}
+
 export type PlayerIncentives = {
   /** For his next-tier unlocks (the same abilities the Store line covers). Null when there are none. */
   abilities: IncentivePlan | null;
+  /** Titles of those abilities that the price does not cover. */
+  leftOut: string[];
   /** One per entry of the plan's `additions`, each priced on its own. */
   additions: IncentivePlan[];
 };
 
-/** Incentive figures for one player's upgrade plan. Null if they can't be worked out: his other advice stands. */
+/** Incentive figures for one player's upgrade plan. Null if working them out failed: his other advice stands. */
 export function playerIncentives(u: Pick<PlayerUpgradePlan, "playerId" | "abilities" | "additions">): PlayerIncentives | null {
   try {
     const focus = focusAbilities(u.abilities);
+    const priced = focus.length ? planAbilities(focus) : null;
     return {
-      abilities: focus.length ? planIncentives(focus.flatMap((a) => a.gaps)) : null,
+      abilities: priced?.plan ?? null,
+      leftOut: priced?.leftOut ?? [],
       additions: u.additions.map((a) => planIncentives(a.gaps)),
     };
   } catch (e) {
@@ -239,9 +291,12 @@ export function playerIncentives(u: Pick<PlayerUpgradePlan, "playerId" | "abilit
   }
 }
 
-/** True when incentives can do something for him: a row to buy, or a goal to plan in the calculator. */
+/**
+ * Whether the Incentives filter lists him: a row to buy, a goal to plan in the calculator, or (null) figures that
+ * failed, so that the page says so instead of reading as if there were nothing to find.
+ */
 export const incentivesHelp = (p: PlayerIncentives | null | undefined): boolean =>
-  Boolean(p && (p.abilities?.rows.length || p.abilities?.calculator || p.additions.some((a) => a.rows.length)));
+  p === null || Boolean(p && (p.abilities?.rows.length || p.abilities?.calculator || p.additions.some((a) => a.rows.length && !missed(a))));
 
 /** The season's team limits, for the footnote (never enforced). */
 export const teamLimitsText = (): string => EML_INCENTIVES.map((r) => `${r.label} ${r.teamMax}`).join(", ");
