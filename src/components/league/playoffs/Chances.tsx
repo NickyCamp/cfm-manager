@@ -1,12 +1,14 @@
 "use client";
 
-// The scenario's odds: the unpicked games simulated in the browser, a slice at a time so tapping stays quick.
+// The scenario's odds (and, from the same simulated seasons, what a team needs): the unpicked games simulated in the
+// browser, a slice at a time so tapping stays quick.
 
 import { useEffect, useState } from "react";
 import type { Picture, Seed } from "@/lib/league/playoffs";
 import type { Picks, ScData } from "@/lib/league/scenario";
 import { oddsText, simulation, type Odds, type Sim } from "@/lib/league/scenarioOdds";
 import { TeamBadge } from "@/components/league/TeamBadge";
+import { Needs } from "./Needs";
 
 /** Runs the scenario's seasons, restarting when the picks change. failed: the section says so and nothing else breaks. */
 function useSimulation(data: ScData, picks: Picks) {
@@ -47,6 +49,7 @@ export function Chances({ data, picks, pic }: { data: ScData; picks: Picks; pic:
   const running = !sim || done < sim.sims;
   const odds = sim?.odds();
   return (
+    <>
     <section aria-labelledby="pc-odds-h" id="pc-odds">
       <h3 className="po-h" id="pc-odds-h">Playoff odds</h3>
       {failed ? <p className="notice">The odds couldn&apos;t be worked out here. The seeds and bracket above aren&apos;t affected.</p> : (
@@ -86,5 +89,7 @@ export function Chances({ data, picks, pic }: { data: ScData; picks: Picks; pic:
         </>
       )}
     </section>
+    <Needs data={data} picks={picks} sim={running ? null : sim} />
+    </>
   );
 }

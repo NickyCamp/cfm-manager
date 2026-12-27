@@ -7,6 +7,7 @@ import { playoffPicture, tieNote, type Picture } from "../src/lib/league/playoff
 import { decodeScenario, encodeScenario, openGames, regularDone, scenarioPicture, seasonOver, type Picks, type ScData, type ScGame, type ScTeam } from "../src/lib/league/scenario";
 import { appliedPicks, bracket, type BracketPicks } from "../src/lib/league/scenarioBracket";
 import { scenarioData } from "../src/lib/league/scenarioData";
+import { canCheckAll, everyOutcome, exactNeed, ownText, promises, resultText, simNeed, unpickedGames } from "../src/lib/league/scenarioNeeds";
 import { IN_PLAYOFFS, oddsText, simulation, TOP_SEED, WON_DIVISION } from "../src/lib/league/scenarioOdds";
 import { homeWinChances, marketBook } from "../src/lib/league/markets";
 import { standingsLeague } from "./fixtures/standingsLeague";
@@ -280,4 +281,76 @@ test("the calculator's chances are the ones Markets prices the games at, and Mar
   const book = marketBook(standingsLeague(14, 11));
   const prices = book.markets.map((m) => [m.key, m.outcomes.map((o) => [o.id, o.p, o.history])]);
   assert.equal(createHash("sha256").update(JSON.stringify(prices)).digest("hex").slice(0, 16), "e82b6e111df210f0");
+});
+
+// ---------- what my team needs ----------
+
+/** The flags the real standings code gives a team in one combination of the unpicked games. */
+function fromPicture(data: ScData, picks: Picks, team: number, mask: number) {
+  const all: Picks = { ...picks };
+  unpickedGames(data, picks).forEach((g, i) => { all[g.id] = (mask >> i) & 1 ? "h" : "a"; });
+  const s = Object.values(scenarioPicture(data, all).conf).flat().find((x) => x.c.id === team)!;
+  return (s.seed <= 7 ? IN_PLAYOFFS : 0) | (s.seed <= 4 ? WON_DIVISION : 0) | (s.seed === 1 ? TOP_SEED : 0);
+}
+
+test("needs: every combination matches the standings code, whether records or tiebreakers settle it", () => {
+  for (const [played, seed, left] of [[16, 7, 9], [16, 3, 9], [15, 5, 8]]) {
+    const data = scenarioData(standingsLeague(played, seed)), open = openGames(data);
+    const picks: Picks = Object.fromEntries(open.slice(left).map((g, i) => [g.id, i % 2 ? "h" : "a"]));
+    // the clubs around the top seed and the cut line, where the tiebreakers have work to do
+    const [afc, nfc] = Object.values(scenarioPicture(data, picks).conf);
+    for (const t of [afc[0], afc[3], afc[6], afc[7], nfc[8]].map((s) => s.c.team)) {
+      assert.ok(canCheckAll(data, picks, t.id));
+      const check = everyOutcome(data, picks, t.id);
+      assert.equal(check.total, 2 ** left);
+      while (check.step(100) < check.total);
+      for (let m = 0; m < check.total; m++) assert.equal(check.table[m], fromPicture(data, picks, t.id, m), `${played}/${seed} ${t.abbr} mask ${m}`);
+    }
+  }
+});
+
+/** Team 1 and team 2 fight for a division; the only other games left are theirs and two that don't matter. */
+test("needs on the small league: the shortest way in", () => {
+  // AFC East: both 1-1, team 1 has the head-to-head. Left: T1 v T4, T2 v T3 (and two NFC games).
+  const picks: Picks = {};
+  assert.ok(canCheckAll(small, picks, 2));
+  const check = everyOutcome(small, picks, 2);
+  check.step(check.total);
+  const need = exactNeed(check, 2, WON_DIVISION);
+  assert.equal(need.status, "open");
+  assert.equal(need.ownGames, 1);
+  const rows = need.rows.map((r) => [ownText(small, 2, r, 1), Array.isArray(r.help) ? r.help.map((set) => set.map((x) => resultText(small, x, false)).join(" + ")).join(" | ") : r.help]);
+  // team 2 takes the division only by winning while team 1 loses
+  assert.deepEqual(rows, [["Beat the Team3", "Team4 beat Team1"], ["Lose to the Team3", "no help is enough"]]);
+  // a four-club conference: everyone is in the playoffs
+  assert.equal(exactNeed(check, 2, IN_PLAYOFFS).status, "clinched");
+});
+
+test("needs words: wins are counted when every way of getting them is the same", () => {
+  const game = (id: number, h: number, a: number): ScGame => ({ id, w: id, h, a });
+  const g1 = game(1, 1, 2), g2 = game(2, 3, 1);
+  const res = (w1: boolean, w2: boolean) => [{ game: g1, home: w1 }, { game: g2, home: !w2 }];
+  const row = (...own: ReturnType<typeof res>[]) => ({ own, wins: own.map((r) => Number(r[0].home) + Number(!r[1].home)), help: "none needed" as const, more: false });
+  assert.equal(ownText(small, 1, row(res(true, true)), 2), "Win out");
+  assert.equal(ownText(small, 1, row(res(false, false)), 2), "Lose out");
+  assert.equal(ownText(small, 1, row(res(true, false), res(false, true)), 2), "Win 1 of 2");
+  assert.equal(ownText(small, 1, row(res(true, true), res(true, false), res(false, true)), 2), "Win 1 or more of 2");
+  assert.equal(ownText(small, 1, row(res(true, false)), 2), "Beat the Team2 and lose to the Team3");
+});
+
+test("needs from the simulation: wins needed, help that matters, and only certain things called certain", () => {
+  const data = scenarioData(standingsLeague(14));
+  assert.equal(canCheckAll(data, {}, 1), false, "three weeks of games are too many to check outright");
+  const sim = run(data, {}, 400);
+  const seeds = Object.values(scenarioPicture(data).conf)[0];
+  const bubble = seeds[7].c.id; // the first team out
+  const likely = simNeed(sim, bubble, IN_PLAYOFFS);
+  assert.equal(likely.ownGames, 3);
+  assert.equal(likely.byWins.reduce((a, r) => a + r.seasons, 0), 400);
+  assert.ok(likely.byWins[0].wins === 3 && likely.byWins[0].rate > likely.byWins.at(-1)!.rate);
+  assert.ok(likely.help.length > 0 && likely.help.every((h) => h.with > h.without && !(h.result.game.h === bubble || h.result.game.a === bubble)));
+  const eliminated = seeds.find((s) => s.mark === "e");
+  if (eliminated) assert.equal(promises(data, {}, eliminated.c.id).current, "e");
+  const best = seeds[0].c.id;
+  assert.ok(["*", "z", "x"].includes(promises(data, {}, best).winOut));
 });

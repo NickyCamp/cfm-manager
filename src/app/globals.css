@@ -600,6 +600,14 @@ details.panel[open] summary { margin-bottom: 8px; }
 .pc-side[aria-pressed="true"] .pc-seed { color: var(--on-accent); }
 .pc-champ { font: 700 1.2rem var(--display); }
 .pc-odds td, .pc-odds th { white-space: nowrap; }
+.pc-team { display: flex; flex-direction: column; gap: 4px; max-width: 320px; margin-bottom: 10px; }
+.pc-team select { font: 600 1rem var(--text); color: var(--ink); background: var(--paper); border: 1.5px solid var(--line); border-radius: var(--radius-control); padding: 9px 10px; min-height: 48px; width: 100%; }
+.pc-goals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; }
+.pc-goals .panel { margin: 0; padding: 14px 16px; }
+.pc-goals h4 { margin: 0 0 8px; }
+.pc-goals p { margin: 0 0 6px; }
+.pc-goals ul { margin: 0 0 8px; padding-left: 18px; }
+.pc-goals li { margin-bottom: 4px; }
 @media (max-width: 960px) { .pc-bracket { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .pc-bracket { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 860px) { .pc-cols { grid-template-columns: minmax(0, 1fr); } }
