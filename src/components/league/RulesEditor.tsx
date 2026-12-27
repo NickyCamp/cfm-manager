@@ -68,7 +68,7 @@ function SectionText({ value, onChange }: { value: string; onChange: (v: string)
       <div className="admin-row">
         <button type="button" className="btn btn-quiet" onClick={() => indent(1, false)}>Indent line</button>
         <button type="button" className="btn btn-quiet" onClick={() => indent(-1, false)}>Outdent line</button>
-        <span className="muted small">An indented line shows under the one above it. Tab and Shift+Tab do the same on a bullet.</span>
+        <span className="muted small">An indented bullet shows under the bullet above it (the line above must start with "- "). Tab and Shift+Tab do the same on a bullet.</span>
       </div>
     </>
   );
