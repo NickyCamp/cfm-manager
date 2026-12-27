@@ -47,6 +47,9 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   before briefing: who receives it (and joiners, leavers, renames), the
   defaults (on/off, limits), which leagues it applies to, whether bonuses
   stack, what counts, and when it becomes payable.
+- Before offering an option in a question round, check it can be built as
+  described (sizes, run time), and that no two options in the round
+  contradict each other; if they can, ask how they combine in the same round.
 - Run at most 3 workers at once, counting engineers still working on fixes,
   and fewer for image-heavy work (each video still costs a lot): 8 at once hit the 5-hour limit and stopped them all.
   A worker stopped by a limit doesn't restart: resume it with SendMessage.
@@ -62,6 +65,7 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   Builds take about 8 minutes: check every 3 minutes, not one long sleep,
   so a session end doesn't leave the state unknown.
   Vercel once skipped a merge; if it's missing, start one with create_deployment.
+  For a live check of a new route, read its parameters first; don't guess them.
 - For a review, run `git fetch origin main`, `git add -N .`, then
   `git diff --output=.git/review.diff origin/main`, and give reviewer that
   path and the brief.
@@ -115,6 +119,9 @@ at session end, so a cut-off session doesn't lose them.
 - Run gh/git commands whose text starts with "/" (a PR title like
   "/rules …") with MSYS_NO_PATHCONV=1, or Git Bash rewrites it as a
   Windows path.
+- Squash-merge with --body: a one-line summary ending in the session's
+  Co-Authored-By line. Workers' commit trailers may name their own model,
+  and only the squash message lands on main.
 - Start every branch from a fresh fetch:
   `git fetch origin main && git switch -c <name> origin/main`.
 - Ask before applying a migration or changing live data.
