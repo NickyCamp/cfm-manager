@@ -7,6 +7,8 @@ import { playoffPicture, tieNote, type Picture } from "../src/lib/league/playoff
 import { decodeScenario, encodeScenario, openGames, regularDone, scenarioPicture, seasonOver, type Picks, type ScData, type ScGame, type ScTeam } from "../src/lib/league/scenario";
 import { appliedPicks, bracket, type BracketPicks } from "../src/lib/league/scenarioBracket";
 import { scenarioData } from "../src/lib/league/scenarioData";
+import { IN_PLAYOFFS, oddsText, simulation, TOP_SEED, WON_DIVISION } from "../src/lib/league/scenarioOdds";
+import { homeWinChances, marketBook } from "../src/lib/league/markets";
 import { standingsLeague } from "./fixtures/standingsLeague";
 
 const rows = (pic: Picture) => Object.values(pic.conf).flat().map((s) => [s.c.id, s.seed, s.mark, s.how, s.story.map((x) => [x.label, x.detail ?? "", (x.out || []).map((c) => c.id)]), s.c.w, s.c.l, s.c.t, s.c.leagueRank, s.c.confRank]);
@@ -207,4 +209,75 @@ test("bracket picks travel in the link, during the season and after it", () => {
     assert.deepEqual(decodeScenario(data, code), { ok: true, picks: {}, bracket: picks, played: 0 });
     assert.deepEqual(decodeScenario(data, `${code}00`), { ok: false }, "too many slots");
   }
+});
+
+// ---------- the odds ----------
+
+const run = (data: ScData, picks: Picks = {}, sims = 200) => { const s = simulation(data, picks, sims); s.step(sims); return s; };
+const conferences = (data: ScData) => [...new Set(data.teams.map((t) => t.conference))].map((cf) => data.teams.filter((t) => t.conference === cf).map((t) => t.id));
+
+test("odds: the same scenario gives the same numbers, in one go or in slices", () => {
+  const data = scenarioData(standingsLeague(15));
+  const whole = run(data), sliced = simulation(data, {}, 200);
+  while (sliced.step(7) < sliced.sims);
+  assert.deepEqual([...sliced.odds()], [...whole.odds()]);
+  assert.deepEqual([...run(data).odds()], [...whole.odds()]);
+});
+
+test("odds add up: seven playoff clubs, four division winners and one #1 seed in each conference", () => {
+  const data = scenarioData(standingsLeague(14));
+  const odds = run(data).odds();
+  for (const ids of conferences(data)) {
+    const sum = (k: "playoffs" | "division" | "top") => ids.reduce((a, id) => a + odds.get(id)![k], 0);
+    assert.ok(Math.abs(sum("playoffs") - 7) < 1e-9);
+    assert.ok(Math.abs(sum("division") - 4) < 1e-9);
+    assert.ok(Math.abs(sum("top") - 1) < 1e-9);
+  }
+  for (const o of odds.values()) assert.ok(o.top <= o.division && o.division <= o.playoffs);
+});
+
+test("odds follow the picks: with every game picked they match the seeds", () => {
+  const data = scenarioData(standingsLeague(16));
+  const picks: Picks = Object.fromEntries(openGames(data).map((g, i) => [g.id, (["h", "a", "t"] as const)[i % 3]]));
+  const sim = run(data, picks, 5);
+  assert.equal(sim.games.length, 0);
+  for (const seeds of Object.values(scenarioPicture(data, picks).conf)) {
+    for (const s of seeds) {
+      const want = (s.seed <= 7 ? IN_PLAYOFFS : 0) | (s.seed <= 4 ? WON_DIVISION : 0) | (s.seed === 1 ? TOP_SEED : 0);
+      assert.equal(sim.flags(0, s.c.id), want, `seed ${s.seed}`);
+    }
+  }
+});
+
+test("odds follow the picks: a pick is played out every time, and the other games keep their draws", () => {
+  const data = scenarioData(standingsLeague(16)), [g] = openGames(data);
+  const free = run(data), picked = run(data, { [g.id]: "h" });
+  assert.equal(picked.games.length, free.games.length - 1);
+  assert.ok(!picked.games.some((x) => x.id === g.id));
+  for (let s = 0; s < 50; s++) for (let i = 0; i < picked.games.length; i++) assert.equal(picked.homeWon(s, i), free.homeWon(s, i + 1));
+});
+
+test("a chance reads 100% or 0% only when it's certain", () => {
+  assert.equal(oddsText(1, null), ">99%");
+  assert.equal(oddsText(0, null), "<1%");
+  assert.equal(oddsText(0.4, "in"), "100%");
+  assert.equal(oddsText(0.4, "out"), "0%");
+  assert.equal(oddsText(0.505, null), "51%");
+});
+
+test("the calculator's chances are the ones Markets prices the games at, and Markets' prices are what they were", () => {
+  const d = standingsLeague(14);
+  d.players = [{ id: 1, team: 1, pos: "QB", ovr: 90, first: "A", last: "B", abilities: [], yearsPro: 3 } as never];
+  d.suspended = { "14": [1] };
+  const chances = homeWinChances(d);
+  const games = marketBook(d).markets.filter((m) => m.key.startsWith("game-"));
+  assert.ok(games.length >= 16);
+  for (const m of games) {
+    const g = d.games.find((x) => x.id === m.gameId)!;
+    assert.equal(m.outcomes.find((o) => o.id === String(g.home))!.p, chances.get(g.id), m.key);
+  }
+  // every price of a whole book, worked out before the per-game model was factored out of the simulation
+  const book = marketBook(standingsLeague(14, 11));
+  const prices = book.markets.map((m) => [m.key, m.outcomes.map((o) => [o.id, o.p, o.history])]);
+  assert.equal(createHash("sha256").update(JSON.stringify(prices)).digest("hex").slice(0, 16), "e82b6e111df210f0");
 });

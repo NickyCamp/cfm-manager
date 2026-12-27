@@ -599,6 +599,7 @@ details.panel[open] summary { margin-bottom: 8px; }
 .pc-side:disabled[aria-pressed="false"] { color: var(--ink-soft); }
 .pc-side[aria-pressed="true"] .pc-seed { color: var(--on-accent); }
 .pc-champ { font: 700 1.2rem var(--display); }
+.pc-odds td, .pc-odds th { white-space: nowrap; }
 @media (max-width: 960px) { .pc-bracket { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .pc-bracket { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 860px) { .pc-cols { grid-template-columns: minmax(0, 1fr); } }

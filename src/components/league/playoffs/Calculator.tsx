@@ -10,6 +10,7 @@ import { decodeScenario, encodeScenario, openGames, regularDone, scenarioPicture
 import { appliedPicks, bracket, type BracketPicks } from "@/lib/league/scenarioBracket";
 import { TeamBadge } from "@/components/league/TeamBadge";
 import { BracketPicker } from "./BracketPicker";
+import { Chances } from "./Chances";
 import { MARK_LEGEND, SeedTable } from "./SeedTable";
 
 const STALE = "This scenario link doesn't match the current schedule, so its picks aren't applied.";
@@ -98,6 +99,9 @@ export function Calculator({ slug, data, code }: { slug: string; data: ScData; c
           <BracketPicker bracket={tree} teams={teams} onPick={pickRound} />
         </section>
       )}
+
+      {/* the odds need the model's chance for every game left */}
+      {!done && open.every((g) => g.p != null) && <Chances data={data} picks={picks} pic={pic} />}
     </div>
   );
 }
