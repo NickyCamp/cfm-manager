@@ -113,8 +113,9 @@ const WITH_GRACE = { ...SAVED_DOC, games: { ...SAVED_DOC.games, playCall: { ...S
 test("a saved document from before templates reads and audits exactly as it did", () => {
   const n = savedRules();
   assert.equal(n.preset, "custom");
-  // the document predates the automatic posts switch, which is filled in off
-  assert.deepEqual({ ...n, preset: "ncl" }, { ...WITH_GRACE, autoAudit: { on: false } });
+  // the document predates the automatic posts switch and the kneel chart, which are filled in off
+  assert.deepEqual({ ...n, preset: "ncl" }, { ...WITH_GRACE, autoAudit: { on: false }, kneelChart: DEFAULT_RULES.kneelChart });
+  assert.equal(DEFAULT_RULES.kneelChart.on, false);
   assert.deepEqual(rulesOf({ rules: structuredClone(SAVED_DOC) }), n);
   assert.equal(rulesFrom({ rules: SAVED_DOC }).note, undefined);
   const settings = { rules: structuredClone(SAVED_DOC) };
@@ -136,7 +137,7 @@ test("a saved document from before templates reads and audits exactly as it did"
 
 test("Standard is the saved fixture's settings exactly, apart from its written sections and trade deadline", () => {
   // the fixture's Week 10 trade window is the NFL's own deadline, which the game enforces: the templates don't add one
-  const settings = (x: LeagueRules | typeof SAVED_DOC) => ({ ...x, preset: "", sections: [], autoAudit: null, trades: { ...x.trades, window: null } });
+  const settings = (x: LeagueRules | typeof SAVED_DOC) => ({ ...x, preset: "", sections: [], autoAudit: null, kneelChart: null, trades: { ...x.trades, window: null } });
   assert.deepEqual(settings(RULE_PRESETS.standard), settings(WITH_GRACE));
   // no template has an earlier deadline on: it is only an option
   for (const r of [DEFAULT_RULES, ...Object.values(RULE_PRESETS)]) assert.equal(r.trades.window.on, false);
@@ -157,7 +158,9 @@ test("the templates: Blank has every check off, Strict all but an earlier trade 
   assert.deepEqual(switches(strict).filter(([, on]) => !on).map(([at]) => at), ["trades.window.on"]);
   assert.deepEqual(switches(standard).filter(([, on]) => !on).map(([at]) => at),
     ["abilities.teamCaps.on", "abilities.duplicates.on", "positions.eliteOnce", "padding.blowout.on", "padding.lateLead.on", "trades.window.on"]);
-  assert.deepEqual({ ...basic, sections: [] }, DEFAULT_RULES);
+  // the templates with a mercy rule written show the kneel chart under it
+  assert.deepEqual([blank, basic, standard, strict].map((r) => r.kneelChart.on), [false, true, true, true]);
+  assert.deepEqual({ ...basic, sections: [], kneelChart: DEFAULT_RULES.kneelChart }, DEFAULT_RULES);
   assert.deepEqual(basic.sections, standard.sections);
   assert.deepEqual(basic.sections, strict.sections);
   assert.ok(strict.games.playCall.share < standard.games.playCall.share && strict.games.catchGame.catches < standard.games.catchGame.catches);
@@ -179,8 +182,8 @@ test("the saved fixture has every setting, so nothing in it is filled in", () =>
     ? Object.entries(x).flatMap(([k, v]) => paths(v, `${at}.${k}`)) : [at]);
   const have = new Set(paths(SAVED_DOC));
   // the stat limits are read as a whole list, so one left out is never filled
-  // the automatic posts switch and the lopsided-game grace are newer than the document: they are filled in
-  assert.deepEqual(paths(DEFAULT_RULES).filter((k) => !have.has(k) && !/perTier|perSide|playerCaps\.caps\.|autoAudit|playCall\.blowout/.test(k)), []);
+  // the automatic posts switch, the lopsided-game grace and the kneel chart are newer than the document: they are filled in
+  assert.deepEqual(paths(DEFAULT_RULES).filter((k) => !have.has(k) && !/perTier|perSide|playerCaps\.caps\.|autoAudit|kneelChart|playCall\.blowout/.test(k)), []);
 });
 
 test("the templates' written sections are generic, with their own titles", () => {

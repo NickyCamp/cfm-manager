@@ -6,6 +6,7 @@
 
 import { parseAbilityRules } from "./audit";
 import { heightText } from "./format";
+import type { KneelRow } from "./kneelChart";
 import { SECTION_GROUPS, type SectionGroup } from "./ruleGroups";
 import { capTableOf, cardsOrPlain, unchecked, type CapTable, type CheckedLine } from "./rulesCards";
 import { TIMELINE } from "./ruleTimeline";
@@ -50,6 +51,8 @@ export type ViewSection = {
   checks?: Checks;
   /** The written rules. */
   blocks: RulesBlock[];
+  /** The kneel-out chart, under them. */
+  kneel?: KneelRow[];
   store?: StoreRow[];
   storeNote?: string;
 };
@@ -233,6 +236,7 @@ function cardsOf(page: LeagueRulesPage): { group: SectionGroup; view: ViewSectio
     const view: ViewSection = { id: c.anchor, title: c.title, checked: false, blocks: rulesBlocks(c) };
     if (c.aliases) view.aliases = c.aliases;
     if (c.limits) view.checks = checksOf(c.limits, page.rules);
+    if (c.kneel) view.kneel = c.kneel;
     if (STORE_SECTION.test(c.title)) {
       if (page.store?.length) view.store = page.store;
       else if (page.storeNote) view.storeNote = page.storeNote;

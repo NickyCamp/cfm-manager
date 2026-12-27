@@ -1,5 +1,6 @@
 // The Rules page's search: what's left of each section for the words typed. Pure and small: it runs in the browser.
 
+import { KNEEL_CAPTION, KNEEL_HEAD, KNEEL_TITLE, kneelValue, timeoutWords } from "./kneelChart";
 import type { RulesBlock } from "./rulesText";
 import type { CapTable, Checks, Chip, Move, ViewGroup, ViewSection } from "./rulesView";
 
@@ -85,10 +86,12 @@ export function searchSection(s: ViewSection, words: string[]): ViewSection | nu
     ...s,
     checks: checksWith(s.checks, words),
     blocks: blocksWith(s.blocks, words),
+    // the chart is one thing: all of it or none
+    kneel: s.kneel && has(`${KNEEL_TITLE} ${KNEEL_CAPTION} ${KNEEL_HEAD.join(" ")} ${s.kneel.map((r) => `${timeoutWords(r.timeouts)} ${kneelValue(r)}`).join(" ")}`, words) ? s.kneel : undefined,
     store: some(s.store?.filter((i) => has(`store items: ${i.name} ${i.price} ${i.price.toLocaleString("en-US")} Tickets ${i.effect} ${i.limit}`, words))),
     storeNote: s.storeNote && has(s.storeNote, words) ? s.storeNote : undefined,
   };
-  return out.checks || out.blocks.length || out.store || out.storeNote ? out : null;
+  return out.checks || out.blocks.length || out.kneel || out.store || out.storeNote ? out : null;
 }
 
 export function searchGroups(groups: ViewGroup[], query: string): ViewGroup[] {

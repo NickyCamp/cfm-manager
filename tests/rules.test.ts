@@ -9,12 +9,14 @@ import { helpReply } from "../src/lib/discord/help";
 import { rulesChoices, rulesCmd, sectionEmbeds, type RulesEnv } from "../src/lib/discord/rulesCommand";
 import { renderRulesPicture, RULES_MAX_H, RULES_MAX_PAGES, RULES_REST, rulesOverviewPictures, rulesSectionPictures } from "../src/lib/discord/rulesImage";
 import type { Message } from "../src/lib/discord/api";
-import { checkRules, presetRules, RULE_PRESETS, rulesVersion, saveRules, type LeagueRules, type PresetKey } from "../src/lib/league/rules";
+import { checkRules, presetRules, RULE_PRESETS, rulesFrom, rulesVersion, saveRules, type LeagueRules, type PresetKey } from "../src/lib/league/rules";
 import { basePreset, formErrors, fromForm, groupState, indentLines, resetGroup, RULE_GROUPS, templateOf, toForm } from "../src/lib/league/rulesForm";
 import { leagueRulesPage, leagueRulesText, RULES_AUDIT_NOTE, RULES_DEFAULT_NOTE, RULES_UNREAD_NOTE, rulesPageBySlug, STORE_SIGN_IN, storeLines, storeVisible, type RulesLeague } from "../src/lib/league/rulesLoad";
 import { rulesBlocks, rulesToText, sectionAnchor } from "../src/lib/league/rulesText";
 import { cardsOrPlain } from "../src/lib/league/rulesCards";
 import { rulesView } from "../src/lib/league/rulesView";
+import { searchGroups } from "../src/lib/league/rulesSearch";
+import { defaultKneelChart, kneelTime } from "../src/lib/league/kneelChart";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc";
 import { SAVED_DOC, savedRules } from "./fixtures/savedRules";
 
@@ -265,6 +267,17 @@ test("reset puts one group back to the template the rules started from, else Sta
   assert.equal(groupState(f, "abilities"), "On");
   assert.equal(groupState(toForm(presetRules("basic")), "abilities"), "2 of 4 on");
   assert.equal(groupState(toForm(presetRules("blank")), "roster"), "Off");
+});
+
+test("the chart's switch doesn't make a template custom, its times do; resetting the sections resets it", () => {
+  const f = toForm(presetRules("standard"));
+  f.kneelChart.on = false; // as a league saved from Standard before the chart reads
+  assert.equal(templateOf(f), "standard");
+  f.kneelChart.times[0] = "1:55";
+  assert.equal(templateOf(f), null);
+  f.preset = "standard";
+  assert.deepEqual(resetGroup(f, "sections").kneelChart, toForm(presetRules("standard")).kneelChart);
+  assert.equal(resetGroup(f, "games").kneelChart.times[0], "1:55");
 });
 
 // ---------- /rules ----------
@@ -621,6 +634,105 @@ test("Indent and Outdent in the editor", () => {
   assert.equal(some.text.slice(some.start, some.end), "  - one\n  - two\n"); // the selection still covers the lines
   // both lines sit under the paragraph, so the first is their line
   assert.deepEqual(rulesBlocks({ title: "", lines: some.text.split("\n") })[1], { list: true, lines: ["one"], subs: { 0: ["two"] } });
+});
+
+// ---------- the kneel chart ----------
+
+const TIMES = ["2:00", "1:20", "0:40", null];
+const timesOf = (r: LeagueRules) => r.kneelChart.rows.map((x) => x.time);
+const withKneel = (sections: { title: string; body: string }[], on = true) => ({ ...presetRules("blank"), sections, kneelChart: defaultKneelChart(on) });
+const MERCY = { title: "Mercy Rule", body: "- No passing touchdowns." };
+
+test("the kneel chart: its usual times, on in the templates with a mercy rule, off for a document without one", () => {
+  for (const r of Object.values(RULE_PRESETS)) assert.deepEqual(timesOf(r), TIMES);
+  const old = checkRules({ sections: [MERCY] });
+  assert.ok(old.ok);
+  assert.deepEqual(old.rules.kneelChart, { on: false, rows: TIMES.map((time, timeouts) => ({ timeouts, time })) });
+  assert.equal(savedRules().kneelChart.on, false);
+  assert.equal(toForm(savedRules()).kneelChart.times[3], "can't");
+});
+
+test("kneel times are m:ss or can't; a bad one is refused on save and only drops the chart on read", () => {
+  for (const [typed, want] of [["2:00", "2:00"], [" 01:20 ", "1:20"], ["0:40", "0:40"], ["can't", null], ["Can’t", null], ["cant", null]] as const) assert.equal(kneelTime(typed), want, typed);
+  const f = toForm(presetRules("standard"));
+  f.kneelChart.times = ["1:50", "1:10", "can't", "can't"];
+  const settings: Record<string, unknown> = {};
+  const saved = saveRules(settings, fromForm(f), rulesVersion(settings), false);
+  assert.ok(saved.ok);
+  assert.deepEqual(timesOf(saved.rules), ["1:50", "1:10", null, null]);
+  assert.deepEqual(toForm(saved.rules).kneelChart, f.kneelChart);
+
+  for (const bad of ["", "2", "1:75", "90", "never", "1:2"]) {
+    f.kneelChart.times[1] = bad;
+    const r = saveRules(settings, fromForm(f), rulesVersion(settings), false);
+    assert.ok(!r.ok && r.code === "invalid", bad);
+    assert.equal(r.errors.length, 1);
+    assert.match(formErrors(r.errors)[0], /^Kneel chart: with 1 timeout, the time should be minutes and seconds like 1:20, or can't/);
+  }
+  assert.deepEqual(timesOf(saved.rules), ["1:50", "1:10", null, null]); // nothing was changed
+  // a hand-made bad chart costs only the chart
+  for (const kneelChart of ["x", { on: true, rows: "x" }, { on: true, rows: [{ timeouts: 9, time: "1:00" }] }, { on: true, rows: [{ timeouts: 0, time: 5 }] }]) {
+    const read = rulesFrom({ rules: { ...presetRules("standard"), kneelChart } });
+    assert.equal(read.note, undefined);
+    assert.equal(read.rules.kneelChart.on, false);
+    assert.equal(read.rules.roster.on, true);
+    assert.ok(!checkRules({ kneelChart }).ok);
+  }
+});
+
+test("rules save and version with and without a kneel chart", () => {
+  const without: Partial<LeagueRules> = presetRules("standard");
+  delete without.kneelChart;
+  const settings: Record<string, unknown> = { rules: structuredClone(without) };
+  const version = rulesVersion(settings);
+  const saved = saveRules(settings, without, version, false);
+  assert.ok(saved.ok && saved.version === rulesVersion(settings) && !saved.rules.kneelChart.on);
+  const on = saveRules(settings, { ...without, kneelChart: defaultKneelChart(true) }, saved.version, false);
+  assert.ok(on.ok && on.rules.kneelChart.on && on.version !== saved.version);
+  // jsonb gives keys back in any order
+  assert.equal(rulesVersion({ ...settings, rules: Object.fromEntries(Object.entries(settings.rules as object).reverse()) }), on.version);
+});
+
+test("the chart goes under the mercy rule, on the page and in /rules", async () => {
+  const rules = withKneel([{ title: "Chew Clock", body: "- x" }, MERCY]);
+  const lg = league({ rules });
+  const site = await siteCards(lg);
+  assert.deepEqual(site.map((s) => [s.title, Boolean(s.kneel)]), [["Chew Clock", false], ["Mercy Rule", true]]);
+  const text = textOf(await ask(lg, "Mercy Rule")).embeds![0].description!;
+  assert.equal(text, "- No passing touchdowns.\n\n**Defense timeouts → kneel it out from 1st down at**\n• 0 timeouts: 2:00 or less\n• 1 timeout: 1:20 or less\n• 2 timeouts: 0:40 or less\n• 3 timeouts: can't");
+  const page = wordsOf(await rulesSectionPictures("Demo", cardsFor(rules)[1]));
+  for (const words of ["Kneel-out chart", "Defense timeouts", "Kneel it out from 1st down at", "2:00 or less", "1:20 or less", "0:40 or less", "Can't"]) assert.ok(page.includes(words), words);
+  assert.ok(page.indexOf("No passing touchdowns.") < page.indexOf("Kneel-out chart"));
+  assert.ok(!page.includes('"Checked"'));
+});
+
+test("with no mercy section the chart is a section of its own; off, it's nowhere", async () => {
+  const lg = league({ rules: withKneel([{ title: "Chew Clock", body: "- x" }, { title: "Trading", body: "- y" }]) });
+  const site = await siteCards(lg);
+  assert.deepEqual(site.map((s) => s.title), ["Chew Clock", "Kneeling out the game", "Trading"]);
+  assert.deepEqual(rulesChoices(lg, "").map((c) => c.value), site.map((s) => s.title));
+  const own = textOf(await ask(lg, "kneeling")).embeds![0];
+  assert.equal(own.url, `${BASE}/l/demo/rules#${site[1].id}`);
+  assert.match(own.description!, /^\*\*Defense timeouts/);
+  const overview = wordsOf(await rulesOverviewPictures("Demo", cardsFor(withKneel([]))));
+  assert.ok(overview.includes("Kneeling out the game") && overview.includes('"Chart"'));
+
+  for (const sections of [[MERCY], [{ title: "Chew Clock", body: "- x" }]]) {
+    const off = league({ rules: withKneel(sections, false) });
+    const cards = await siteCards(off);
+    assert.deepEqual(cards.map((s) => s.title), sections.map((s) => s.title));
+    assert.ok(cards.every((s) => !s.kneel));
+    assert.doesNotMatch(textOf(await ask(off, sections[0].title)).embeds![0].description!, /Defense timeouts/);
+  }
+});
+
+test("search keeps the kneel chart only when it matches", async () => {
+  const v = rulesView(await leagueRulesPage(league({ rules: withKneel([MERCY]) })));
+  const found = (q: string) => searchGroups(v.groups, q).flatMap((g) => g.sections);
+  assert.ok(found("kneel")[0].kneel && !found("kneel")[0].blocks.length);
+  assert.ok(found("mercy")[0].kneel);
+  assert.equal(found("passing touchdowns")[0].kneel, undefined);
+  assert.deepEqual(found("quidditch"), []);
 });
 
 // ---------- the Discord import is gone ----------

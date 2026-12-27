@@ -3,6 +3,7 @@
 // No section: an overview picture of the sections. With one: that section as pictures (rulesImage.tsx). When a picture can't be
 // drawn or sent, the reply is the text one: the list of sections, or the section in as many embeds as Discord's limits allow.
 
+import { KNEEL_HEAD, kneelValue, timeoutWords } from "@/lib/league/kneelChart";
 import { SECTION_GROUP_LABEL, SECTION_GROUPS } from "@/lib/league/ruleGroups";
 import { rulesFrom } from "@/lib/league/rules";
 import { cardsOrPlain, limitsOf, unchecked, type CardContent, type RulesCard } from "@/lib/league/rulesCards";
@@ -61,8 +62,15 @@ function pieces(text: string, max: number): string[] {
   return out;
 }
 
-/** A card's lines as the text reply writes them: its limits from the settings, then the league's own words. */
+/** A card as the text reply writes it: its limits from the settings, then the league's own words, then the kneel chart. */
 function textLines(s: CardContent): string[] {
+  const lines = ruleLines(s);
+  if (!s.kneel) return lines;
+  const chart = [`**${KNEEL_HEAD[0]} → ${KNEEL_HEAD[1].toLowerCase()}**`, ...s.kneel.map((r) => `• ${timeoutWords(r.timeouts)}: ${kneelValue(r).toLowerCase()}`)];
+  return lines.length ? [...lines, "", ...chart] : chart;
+}
+
+function ruleLines(s: CardContent): string[] {
   const limits = limitsOf(s);
   if (s.checked) return limits.map((l) => `• ${l.text}`);
   // sub-points as Discord nests them, however they were indented

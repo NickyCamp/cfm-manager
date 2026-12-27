@@ -4,6 +4,7 @@
 // height up front, so every text is measured from the fonts (fontMetrics.ts), and a long one is split over several pictures.
 import type { ReactElement } from "react";
 import { ImageResponse } from "next/og";
+import { KNEEL_CAPTION, KNEEL_HEAD, kneelValue, type KneelRow } from "../league/kneelChart";
 import { SECTION_GROUPS } from "../league/ruleGroups";
 import { limitsOf, unchecked, type CapTable, type CardContent, type CheckedLine } from "../league/rulesCards";
 import { rulesBlocks, type RulesSection } from "../league/rulesText";
@@ -197,6 +198,12 @@ const capsTable = (c: CapTable): Table => ({
   ],
 });
 
+const kneelTable = (rows: KneelRow[]): Table => ({
+  title: KNEEL_CAPTION,
+  head: KNEEL_HEAD,
+  groups: [{ rows: rows.map((r): [string, string] => [`${r.timeouts}`, kneelValue(r)]) }],
+});
+
 /** Lines from the settings. The stat limits are one table where their sentences would be. */
 function limitBlocks(m: Measure, lines: CheckedLine[], caps?: CapTable): Block[] {
   const out: Block[] = [];
@@ -316,7 +323,7 @@ export async function rulesOverviewPictures(leagueName: string, sections: CardCo
     const limits = s.checked ? 0 : limitsOf(s).length;
     const n = lines(s) + limits;
     const word = s.checked || limits ? "rule" : "line";
-    const count = n ? `${n} ${word}${n === 1 ? "" : "s"}` : "Nothing written yet";
+    const count = n ? `${n} ${word}${n === 1 ? "" : "s"}` : s.kneel ? "Chart" : "Nothing written yet";
     return { title, count, checked: badged(s), height: 4 + 16 + lineCount(m.heavy, title, 30, textW) * 34 + 4 + 28 };
   };
   const tileRows = (list: CardContent[]): Block[] => {
@@ -363,6 +370,7 @@ export async function rulesSectionPictures(leagueName: string, s: CardContent, n
     ...(both ? labelled("Checked by the site", checked) : checked),
     ...labelled("Not checked by the site", rest),
     ...(both ? labelled("Written rules", own) : own),
+    ...(s.kneel ? [tableBlock(m, kneelTable(s.kneel))] : []),
   ];
   const blocks = [...(note ? [noteBlock(m, note)] : []), ...(body.length ? body : textBlocks(m, "Nothing written here yet.", undefined, 0))];
   return pictures(m, { leagueName, title: s.title, badge: badged(s) ? "Checked" : undefined, blocks });

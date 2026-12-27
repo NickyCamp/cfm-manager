@@ -1,7 +1,8 @@
 // One card a topic, for the public Rules page (rulesView.ts) and /rules in Discord (discord/rulesCommand.ts) alike: a rule
 // from the settings is shown at the top of the written section about it, and only where the league has none does it keep a
-// card of its own. Pure.
+// card of its own. The kneel chart goes with the mercy rule. Pure.
 
+import { KNEEL_TITLE, type KneelRow } from "./kneelChart";
 import { SECTION_GROUPS, type SectionGroup } from "./ruleGroups";
 import { CAP_STATS, type CapStat, type LeagueRules } from "./rules";
 import { sectionAnchor, type LinePart, type LineTopic, type RulesSection } from "./rulesText";
@@ -48,6 +49,8 @@ export type CardContent = RulesSection & {
   limits?: CheckedLine[];
   /** The stat limits as numbers, on the card that has their lines: drawn instead of the sentences. */
   caps?: CapTable;
+  /** The kneel-out chart, on the mercy rule's card or a card of its own. */
+  kneel?: KneelRow[];
 };
 export type RulesCard = CardContent & {
   /** Its id on the Rules page (/rules links there). */
@@ -91,7 +94,11 @@ export function rulesCards(sections: RulesSection[], rules?: LeagueRules): Rules
   const table = rules && capTableOf(rules);
   const capsFor = (limits: CheckedLine[]) => (table && limits.some((l) => l.part === "caps") ? { caps: table } : {});
 
-  return all.flatMap(({ s, anchor, group }): RulesCard[] => {
+  // under the first written section about the mercy rule, else a section of its own at the end of the game day rules
+  const chart = rules?.kneelChart?.on ? rules.kneelChart.rows : undefined;
+  const mercy = chart && written.find((w) => /mercy/i.test(w.s.title))?.anchor;
+
+  const cards = all.flatMap(({ s, anchor, group }): RulesCard[] => {
     const limits = (s.checked ? kept : moved).get(anchor);
     if (s.checked) {
       if (!limits) return [];
@@ -102,8 +109,14 @@ export function rulesCards(sections: RulesSection[], rules?: LeagueRules): Rules
       title: s.title, lines: s.lines, group, anchor,
       ...(aliases.has(anchor) ? { aliases: aliases.get(anchor) } : {}),
       ...(limits ? { limits, ...capsFor(limits) } : {}),
+      ...(anchor === mercy ? { kneel: chart } : {}),
     }];
-  }).sort((a, b) => GROUP_ORDER.get(a.group)! - GROUP_ORDER.get(b.group)!);
+  });
+  if (chart && !mercy) {
+    const title = sections.some((s) => s.title.toLowerCase() === KNEEL_TITLE.toLowerCase()) ? `${KNEEL_TITLE} (2)` : KNEEL_TITLE;
+    cards.push({ title, lines: [], group: "game", anchor: sectionAnchor(title, sections.length), kneel: chart });
+  }
+  return cards.sort((a, b) => GROUP_ORDER.get(a.group)! - GROUP_ORDER.get(b.group)!);
 }
 
 /** rulesCards, or if that fails, the sections as they are: a fault here mustn't cost a league its rules. */
