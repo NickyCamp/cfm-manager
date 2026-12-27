@@ -16,12 +16,9 @@
 // 95 on Speed itself ("capped @ 95 speed") and on Throw Power, so those two ratings stop at 95 and the rest at 99.
 import { RATING_KEYS } from "./ratings";
 
-/** A league using EML's incentives: eml27 today, eml28 and later by the same rule. NCL never matches. */
-export const isEmlSlug = (slug: string): boolean => /^eml/i.test(slug);
-
 /** The highest an incentive can take a rating. Everything not listed stops at MAX_INCENTIVE_RATING. */
-export const INCENTIVE_CAPS: Record<string, number> = { speedRating: 95, throwPowerRating: 95 };
-export const MAX_INCENTIVE_RATING = 99;
+const INCENTIVE_CAPS: Record<string, number> = { speedRating: 95, throwPowerRating: 95 };
+const MAX_INCENTIVE_RATING = 99;
 
 /** The ceiling an incentive may raise one rating to. */
 export const incentiveCap = (key: string): number => INCENTIVE_CAPS[key] ?? MAX_INCENTIVE_RATING;
@@ -99,13 +96,37 @@ export const INCENTIVE_RATINGS: ReadonlySet<string> = new Set(
 /** The rows that raise a rating (Impact Blocking: Blocking and Contact; Strength: Speed and Bulk). */
 export const rowsRaising = (key: string): IncentiveRow[] => EML_INCENTIVES.filter((r) => (r.add[key] ?? 0) > 0);
 
-/** The row by its key. */
-export const incentiveRow = (key: string): IncentiveRow | undefined => EML_INCENTIVES.find((r) => r.key === key);
-
-/** Guard for the data above: every rating named is one EA exports. Throws at import if a key is wrong. */
-const KNOWN = new Set<string>(RATING_KEYS);
-for (const row of EML_INCENTIVES) {
-  for (const key of Object.keys(row.add)) {
-    if (!KNOWN.has(key)) throw new Error(`EML incentives: ${row.label} names an unknown rating "${key}"`);
+/**
+ * What is wrong with an incentive table, if anything: an unknown rating in a row or a ceiling, a cost that isn't a
+ * multiple of 0.5 (the planners count in halves and would round it away), a max that isn't a whole number above zero,
+ * or two rows sharing a key. Takes its data so a test can feed it a broken table.
+ */
+export function incentiveTableProblems(rows: readonly IncentiveRow[] = EML_INCENTIVES, caps: Record<string, number> = INCENTIVE_CAPS): string[] {
+  const known = new Set<string>(RATING_KEYS);
+  const bad: string[] = [];
+  const seen = new Set<string>();
+  for (const key of Object.keys(caps)) if (!known.has(key)) bad.push(`a ceiling names an unknown rating "${key}"`);
+  for (const row of rows) {
+    if (seen.has(row.key)) bad.push(`two rows share the key "${row.key}"`);
+    seen.add(row.key);
+    for (const [key, n] of Object.entries(row.add)) {
+      if (!known.has(key)) bad.push(`${row.label} names an unknown rating "${key}"`);
+      if (!Number.isInteger(n) || n === 0) bad.push(`${row.label} moves ${key} by ${n}, which isn't a whole number of points`);
+    }
+    if (!Object.keys(row.add).length) bad.push(`${row.label} raises nothing`);
+    if (!(row.cost > 0) || Math.abs(row.cost * 2 - Math.round(row.cost * 2)) > 1e-9) bad.push(`${row.label} costs ${row.cost}, which isn't a multiple of 0.5`);
+    for (const [what, max] of [["player", row.playerMax], ["team", row.teamMax]] as const) {
+      if (!Number.isInteger(max) || max < 1) bad.push(`${row.label}'s ${what} max is ${max}, which isn't a whole number above zero`);
+    }
   }
+  return bad;
 }
+
+// Checked once, here, rather than thrown at import: a mistake in a later edit of the table must switch the incentives
+// off, never take a page down with it. isEmlSlug is what every caller gates on, so a bad table leaves the archetype
+// calculator and both leagues' team pages working with no incentive tick, line or figure on them.
+const TABLE_PROBLEMS = incentiveTableProblems();
+if (TABLE_PROBLEMS.length) console.error(`EML incentives are off, the table is wrong: ${TABLE_PROBLEMS.join("; ")}`);
+
+/** A league whose incentives this is: eml27 today, eml28 and later by the same rule. NCL never matches, nor does any league while the table above is wrong. */
+export const isEmlSlug = (slug: string): boolean => TABLE_PROBLEMS.length === 0 && /^eml/i.test(slug);
