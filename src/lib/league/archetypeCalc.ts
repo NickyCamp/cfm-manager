@@ -231,10 +231,10 @@ export type PathResult = { estimated?: boolean } & (
   | { ok: true; ratings: number[]; steps: PathStep[]; points: number; via: string | null; capped: string[]; already?: boolean }
   | { ok: false; reason: string });
 /** has: the tier he holds the target ability at (heldStill). */
-type PathInput = { arch: CalcArch; pos: string; dev: number; ratings: number[]; offset: number; slots: number[]; abilities: CalcAbility[]; labels: Record<string, string>; has?: CalcTierName | null };
+export type PathInput = { arch: CalcArch; pos: string; dev: number; ratings: number[]; offset: number; slots: number[]; abilities: CalcAbility[]; labels: Record<string, string>; has?: CalcTierName | null };
 
 const EPS = 1e-9;
-const score = (f: CalcFormula, r: number[]) => Object.entries(f.w).reduce((a, [k, w]) => a + w * (r[idx(k)] ?? 0), f.b);
+export const score = (f: CalcFormula, r: number[]) => Object.entries(f.w).reduce((a, [k, w]) => a + w * (r[idx(k)] ?? 0), f.b);
 
 const AWR = idx("awareRating");
 /** Awareness takes over from a capped rating only when it's at least this share as useful per point (keeps it out of e.g. TE Blocking, where it barely counts). */
@@ -281,8 +281,14 @@ function solve(start: number[], mins: Map<number, number>, cons: { f: CalcFormul
   return { r, capped: r[AWR] > start[AWR] ? [...capped] : [] };
 }
 
-/** Cheapest ratings to hit the target from `p.ratings`, or why it can't be done. */
-export function fastestPath(target: PathTarget, p: PathInput, rules: PathRules): PathResult {
+/** What a target asks of him: the least each rating, archetype and the overall must be. Shared by fastestPath and the
+ *  EML incentive planner (incentivePath.ts). already: he holds the ability at that tier. mins is keyed by RATING_KEYS
+ *  index; ovrMin 0: no overall needed. estimated: the ability tier asked for rests on estimated requirements. */
+export type PathNeeds = { estimated?: boolean } & (
+  | { ok: true; already?: boolean; formulas: Record<string, CalcFormula>; mins: Map<number, number>; archMins: Map<string, number>; ovrMin: number }
+  | { ok: false; reason: string });
+
+export function pathNeeds(target: PathTarget, p: PathInput): PathNeeds {
   const group = p.arch.positions[p.pos];
   const formulas = group ? p.arch.groups[group] : null;
   if (!formulas) return { ok: false, reason: `no archetype formulas for ${p.pos}` };
@@ -302,7 +308,7 @@ export function fastestPath(target: PathTarget, p: PathInput, rules: PathRules):
     const xfactor = a.kind === "X-Factor";
     if (xfactor && p.dev !== 3) return { ok: false, reason: "X-Factor abilities need X-Factor dev" };
     if (p.dev < 2) return { ok: false, reason: "only Superstar and X-Factor players get ability slots" };
-    if (tierRank(p.has) >= tierRank(target.tier)) return { ok: true, already: true, ratings: p.ratings, steps: [], points: 0, via: null, capped: [] };
+    if (tierRank(p.has) >= tierRank(target.tier)) return { ok: true, already: true, formulas, mins, archMins, ovrMin };
     // A tier only counts once every tier below it is met, so take the requirements of the whole ladder.
     const ladder = xfactor ? tiers : (TIER_ORDER.map((n) => tiers.find((t) => t.tier === n)).filter(Boolean) as CalcTier[]);
     const upto = ladder.findIndex((t) => t.tier === target.tier);
@@ -322,6 +328,16 @@ export function fastestPath(target: PathTarget, p: PathInput, rules: PathRules):
       ovrMin = Math.max(ovrMin, Math.min(...unlocks));
     }
   }
+  return { ok: true, formulas, mins, archMins, ovrMin, ...flag };
+}
+
+/** Cheapest ratings to hit the target from `p.ratings`, or why it can't be done. */
+export function fastestPath(target: PathTarget, p: PathInput, rules: PathRules): PathResult {
+  const need = pathNeeds(target, p);
+  if (!need.ok) return need;
+  if (need.already) return { ok: true, already: true, ratings: p.ratings, steps: [], points: 0, via: null, capped: [] };
+  const { formulas, mins, archMins, ovrMin } = need;
+  const flag = need.estimated ? { estimated: true } : {};
 
   const base = [...archMins].map(([name, min]) => ({ f: formulas[name], t: min - 0.5 }));
   // Overall is the best archetype (plus calibration), so try reaching it through each one and keep the cheapest.
