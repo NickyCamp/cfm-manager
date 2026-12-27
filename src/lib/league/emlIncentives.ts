@@ -114,6 +114,10 @@ export function incentiveTableProblems(rows: readonly IncentiveRow[] = EML_INCEN
       if (!Number.isInteger(n) || n === 0) bad.push(`${row.label} moves ${key} by ${n}, which isn't a whole number of points`);
     }
     if (!Object.keys(row.add).length) bad.push(`${row.label} raises nothing`);
+    // The planners treat a row that may be bought more than once as pure gain, so a repeatable row that lowers a
+    // rating would make them quote a wrong plan or a wrong refusal rather than fail. Bulk is the only row that
+    // lowers anything, and it is bought at most once.
+    if (row.playerMax > 1 && Object.values(row.add).some((n) => n < 0)) bad.push(`${row.label} lowers a rating and may be bought ${row.playerMax} times; only a once-only row may lower one`);
     if (!(row.cost > 0) || Math.abs(row.cost * 2 - Math.round(row.cost * 2)) > 1e-9) bad.push(`${row.label} costs ${row.cost}, which isn't a multiple of 0.5`);
     for (const [what, max] of [["player", row.playerMax], ["team", row.teamMax]] as const) {
       if (!Number.isInteger(max) || max < 1) bad.push(`${row.label}'s ${what} max is ${max}, which isn't a whole number above zero`);
