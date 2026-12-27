@@ -315,9 +315,10 @@ test("the goal's own refusals come through, and estimated tiers are marked", () 
   assert.equal(good(incentivePath(TARGET, input({ abilities: a }))).estimated, true);
 });
 
-// The planner promises the fewest incentive points, so it is checked against a search that shares none of its code: every
-// count of every row the goal reads, with its own rating arithmetic, pruned only by what has been spent. Ranked as the
-// planner ranks: tenths of a point, then purchases.
+// The planner promises the fewest incentive points, so it is checked against a plain search of its own: every
+// count of every row the goal reads, with its own rating arithmetic, pruned only by what has been spent. It does share the
+// goal reader (pathNeeds), the score formula, the ceilings and the table. Ranked as the planner ranks: tenths of a point,
+// then purchases.
 const rankOf = (tenths: number, purchases: number) => tenths * 1000 + purchases;
 const ratingAt = (k: string) => RATING_KEYS.indexOf(k as never);
 
