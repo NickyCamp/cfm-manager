@@ -1,7 +1,9 @@
 // The Rules editor's form (Admin -> Rules): the rules document with numbers as typed text (shares as percents), so a box can be
 // emptied and retyped. fromForm gives back a document for checkRules, which says what's wrong; nothing is judged here. Pure.
 
+import { KNEEL_TIMES } from "./kneelChart";
 import { sectionGroup } from "./ruleGroups";
+import { subPoint } from "./rulesText";
 import { ABILITY_TIERS, CAP_STATS, isPreset, presetRules, RULE_PRESETS, type AbilityTier, type CapScope, type CapStat, type DuplicateScope, type LeagueRules, type PresetKey, type WrittenSection } from "./rules";
 
 export const PRESET_LABEL: Record<PresetKey, string> = { blank: "Blank", basic: "Basic", standard: "Standard", strict: "Strict" };
@@ -58,6 +60,8 @@ export type RulesForm = {
   names: { on: boolean };
   skillPoints: { on: boolean; limits: { season: string; week: string; points: string }[] };
   autoAudit: { on: boolean };
+  /** `times`: as typed, by the defense's timeouts (0 to 3). */
+  kneelChart: { on: boolean; times: string[] };
   sections: WrittenSection[];
 };
 
@@ -113,6 +117,7 @@ export function toForm(rules: LeagueRules): RulesForm {
     names: r.names,
     skillPoints: { on: r.skillPoints.on, limits: r.skillPoints.limits.map((l) => ({ season: s(l.season), week: s(l.week), points: s(l.points) })) },
     autoAudit: r.autoAudit,
+    kneelChart: { on: r.kneelChart.on, times: KNEEL_TIMES.map((_, n) => r.kneelChart.rows.find((x) => x.timeouts === n)?.time ?? "can't") },
     sections: r.sections,
   };
 }
@@ -178,15 +183,16 @@ export function fromForm(f: RulesForm): unknown {
     names: f.names,
     skillPoints: { on: f.skillPoints.on, limits: f.skillPoints.limits.map((l) => ({ season: n(l.season), week: n(l.week), points: n(l.points) })) },
     autoAudit: f.autoAudit,
+    kneelChart: { on: f.kneelChart.on, rows: f.kneelChart.times.map((time, timeouts) => ({ timeouts, time })) },
     sections: f.sections,
   };
 }
 
 /** The template the form is exactly, whatever it says it started from; null: the league's own ("Custom").
- *  The automatic posts switch isn't a rule, so it doesn't count. */
+ *  The automatic posts and kneel chart switches aren't rules, so they don't count (the chart's times do). */
 export function templateOf(form: RulesForm): PresetKey | null {
   // a section's group counts by where it lands: a template saved before sections had one is still that template
-  const same = (f: RulesForm) => JSON.stringify({ ...f, preset: "", autoAudit: null, sections: f.sections.map((s) => [s.title, s.body, sectionGroup(s)]) });
+  const same = (f: RulesForm) => JSON.stringify({ ...f, preset: "", autoAudit: null, kneelChart: f.kneelChart.times, sections: f.sections.map((s) => [s.title, s.body, sectionGroup(s)]) });
   const mine = same(form);
   return (Object.keys(RULE_PRESETS) as PresetKey[]).find((k) => same(toForm(RULE_PRESETS[k])) === mine) ?? null;
 }
@@ -194,9 +200,10 @@ export function templateOf(form: RulesForm): PresetKey | null {
 /** The template a group is put back to: the one the rules started from, else Standard. */
 export const basePreset = (preset: string): PresetKey => (isPreset(preset) ? preset : "standard");
 
-/** `form` with one group put back to its template's. */
+/** `form` with one group put back to its template's. The kneel chart is edited among the written sections, so goes with them. */
 export function resetGroup(form: RulesForm, group: GroupKey): RulesForm {
-  return { ...form, [group]: toForm(presetRules(basePreset(form.preset)))[group] };
+  const base = toForm(presetRules(basePreset(form.preset)));
+  return { ...form, [group]: base[group], ...(group === "sections" ? { kneelChart: base.kneelChart } : {}) };
 }
 
 /** A group's rules that have their own switch, on or off (for the group's heading). */
@@ -212,6 +219,34 @@ export function groupState(f: RulesForm, group: GroupKey): string {
     case "sections": return `${f.sections.length}`;
     default: return f[group].on ? "On" : "Off";
   }
+}
+
+/**
+ * The written section editor's Indent and Outdent: the lines the selection (`start` to `end`) touches, made sub-points of the
+ * line above (`by` 1: two spaces before the dash, which is added if the line has none) or brought back out (-1).
+ * `bulletsOnly`: lines without a dash are left alone (the Tab key, which must still leave the box from them). Gives the new
+ * text and selection; null when there's nothing to change.
+ */
+export function indentLines(text: string, start: number, end: number, by: 1 | -1, bulletsOnly = false): { text: string; start: number; end: number } | null {
+  let at = 0, from = start, to = end, changed = false;
+  const out = text.split("\n").map((line) => {
+    const head = at, tail = at + line.length;
+    at = tail + 1;
+    // a selection ending at the very start of a line doesn't take that line in
+    if (tail < start || head > end || (head === end && end > start) || !line.trim()) return line;
+    const sub = subPoint(line) !== undefined, bullet = /^\s*[-•]\s/.test(line);
+    let next = line;
+    if (by === 1 && !sub && (bullet || !bulletsOnly)) next = bullet ? `  ${line.trimStart()}` : `  - ${line.trimStart()}`;
+    else if (by === -1 && sub) next = line.trimStart();
+    if (next === line) return line;
+    changed = true;
+    const moved = next.length - line.length;
+    if (head < start) from += Math.max(moved, head - start);
+    else if (head === start && moved > 0 && start === end) from += moved;
+    if (head < end || (head === end && start === end)) to += Math.max(moved, head - end);
+    return next;
+  });
+  return changed ? { text: out.join("\n"), start: from, end: to } : null;
 }
 
 /** The checks speak of shares as fractions of 1; the form has percents. */

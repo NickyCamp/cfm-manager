@@ -311,6 +311,19 @@ test("search keeps the matching sections and lines", async () => {
   assert.equal(picks.checks!.blocks[0].lines.length, 1);
 });
 
+test("sub-points reach the page nested, and search keeps the line one is under", async () => {
+  const r = presetRules("blank");
+  r.sections = [{ title: "Quidditch", body: "- Fourth down\n  - Exceptions: overtime\n  - One freebie\n- Onside only when losing" }];
+  const v = await viewOf({ rules: r });
+  assert.deepEqual(section(v, "Quidditch").blocks, [{ list: true, lines: ["Fourth down", "Onside only when losing"], subs: { 0: ["Exceptions: overtime", "One freebie"] } }]);
+  const found = (q: string) => searchGroups(v.groups, q).flatMap((g) => g.sections).flatMap((s) => s.blocks);
+  assert.deepEqual(found("freebie"), [{ list: true, lines: ["Fourth down"], subs: { 0: ["One freebie"] } }]);
+  // the line itself brings everything under it
+  assert.deepEqual(found("fourth"), [{ list: true, lines: ["Fourth down"], subs: { 0: ["Exceptions: overtime", "One freebie"] } }]);
+  assert.deepEqual(found("onside"), [{ list: true, lines: ["Onside only when losing"] }]);
+  assert.deepEqual(found("quidditch"), section(v, "Quidditch").blocks);
+});
+
 test("search finds what's drawn instead of written by its headings and the words the drawing left out", async () => {
   for (const settings of [{ ...storeSettings, rules: structuredClone(SAVED_DOC) }, {}]) {
     const v = await viewOf(settings, true);

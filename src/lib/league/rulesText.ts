@@ -259,16 +259,41 @@ export function rulesToText(rules: LeagueRules, opts: { store?: string[] | null;
 /** A section's id on the Rules page, for links to it. */
 export const sectionAnchor = (title: string, index: number) => `r${index + 1}-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
 
-export type RulesBlock = { list: boolean; lines: string[] };
-/** A section's lines as paragraphs and bullet lists: every line of a checked one is a bullet; a written one's "- " lines are. */
+/** `subs`: the sub-points under a line, by its number in `lines`; left out where there are none. */
+export type RulesBlock = { list: boolean; lines: string[]; subs?: Record<number, string[]> };
+
+const SUB_POINT = /^(?: {2,}| *\t[ \t]*)[-•]\s+(.*)$/;
+/** The words of a line indented as a sub-point is (a bullet after two spaces or a tab). Else undefined. Whether it is one
+ *  depends on what's above it (nestLines). */
+export const subPoint = (line: string): string | undefined => SUB_POINT.exec(line)?.[1];
+
+/** A written section's lines with each indented bullet settled, for the pictures, the page and the text reply alike: under
+ *  the bullet above that isn't indented ("  - words", one level), or, with none in the same list, brought out to a bullet
+ *  like any other, so a text indented all through stays a plain list. Other lines as typed. */
+export function nestLines(lines: string[]): string[] {
+  let under = false; // there's a bullet for an indented one to go under
+  return lines.map((line) => {
+    const sub = subPoint(line);
+    if (sub !== undefined) return under ? `  - ${sub}` : line.trimStart();
+    under = /^\s*[-•]\s+/.test(line); // a paragraph or a blank line ends the list
+    return line;
+  });
+}
+
+/** A section's lines as paragraphs and bullet lists: every line of a checked one is a bullet; a written one's "- " lines are,
+ *  and its indented ones are sub-points where nestLines says so. */
 export function rulesBlocks(s: RulesSection): RulesBlock[] {
   const out: RulesBlock[] = [];
   let open = false; // the last block can take more
-  for (const line of s.lines) {
+  for (const line of s.checked ? s.lines : nestLines(s.lines)) {
     if (!line.trim()) { open = false; continue; }
     const bullet = s.checked ? line : /^\s*[-•]\s+(.*)$/.exec(line)?.[1];
     const last = out[out.length - 1];
-    if (bullet === undefined) out.push({ list: false, lines: [line] });
+    const sub = s.checked ? undefined : subPoint(line);
+    if (sub !== undefined && last?.list) {
+      const at = last.lines.length - 1;
+      (last.subs ??= {})[at] = [...(last.subs[at] ?? []), sub];
+    } else if (bullet === undefined) out.push({ list: false, lines: [line] });
     else if (open && last?.list) last.lines.push(bullet);
     else out.push({ list: true, lines: [bullet] });
     open = true;

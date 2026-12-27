@@ -4,12 +4,13 @@
 // that goes wrong stays inside this tab. The admin panel keeps it mounted while another tab is open, so unsaved changes stay.
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Component, useEffect, useState, type ReactNode } from "react";
+import { Component, Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { parseAbilityRules, parsePositionRules, unknownAbilityNames } from "@/lib/league/audit";
 import { money } from "@/lib/league/format";
+import { KNEEL_TIMES, KNEEL_TITLE, timeoutWords } from "@/lib/league/kneelChart";
 import { groupForTitle, isSectionGroup, SECTION_GROUP_LABEL, SECTION_GROUPS } from "@/lib/league/ruleGroups";
 import { ABILITY_TIERS, CAP_STATS, checkRules, isPreset, MAX_SECTIONS, presetRules, RULE_PRESETS, TEXT_MAX, TITLE_MAX, type CapStat, type LeagueRules, type PresetKey } from "@/lib/league/rules";
-import { basePreset, formErrors, fromForm, groupState, PRESET_HINT, PRESET_LABEL, resetGroup, RULE_GROUPS, templateOf, toForm, type GroupKey, type RulesForm } from "@/lib/league/rulesForm";
+import { basePreset, formErrors, fromForm, groupState, indentLines, PRESET_HINT, PRESET_LABEL, resetGroup, RULE_GROUPS, templateOf, toForm, type GroupKey, type RulesForm } from "@/lib/league/rulesForm";
 
 export type RulesEditorData = {
   rules: LeagueRules;
@@ -39,6 +40,38 @@ function Check({ label, checked, onChange, disabled }: { label: ReactNode; check
 
 function Num({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
   return <input inputMode="decimal" value={value} aria-label={label} onChange={(e) => onChange(e.target.value)} />;
+}
+
+/** A written section's text, with a way to put a line under the one above (a sub-point): the two buttons, or Tab and
+ *  Shift+Tab on a bullet line. On any other line Tab moves on as usual, so the box can always be left. */
+function SectionText({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  const indent = (by: 1 | -1, bulletsOnly: boolean) => {
+    const el = box.current;
+    if (!el) return false;
+    const next = indentLines(el.value, el.selectionStart, el.selectionEnd, by, bulletsOnly);
+    if (!next || next.text.length > TEXT_MAX) return false;
+    onChange(next.text);
+    // once the new text is in the box
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(next.start, next.end); });
+    return true;
+  };
+  return (
+    <>
+      <label className="rules-wide">
+        <span>Text</span>
+        <textarea
+          ref={box} className="prose" rows={8} maxLength={TEXT_MAX} value={value} onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey && indent(e.shiftKey ? -1 : 1, true)) e.preventDefault(); }}
+        />
+      </label>
+      <div className="admin-row">
+        <button type="button" className="btn btn-quiet" onClick={() => indent(1, false)}>Indent line</button>
+        <button type="button" className="btn btn-quiet" onClick={() => indent(-1, false)}>Outdent line</button>
+        <span className="muted small">An indented bullet shows under the bullet above it (the line above must start with a dash). Tab and Shift+Tab do the same on a bullet.</span>
+      </div>
+    </>
+  );
 }
 
 /** A rule with its switch and, under it, its numbers. */
@@ -93,7 +126,8 @@ function Editor({ slug, initial, onDirty }: { slug: string; initial: RulesEditor
   };
   const reset = (group: GroupKey, label: string) => {
     const next = resetGroup(form, group);
-    if (JSON.stringify(next[group]) === JSON.stringify(form[group])) return;
+    const shown = (f: RulesForm) => JSON.stringify([f[group], group === "sections" ? f.kneelChart : null]);
+    if (shown(next) === shown(form)) return;
     if (!window.confirm(`Put ${label.toLowerCase()} back to the ${PRESET_LABEL[basePreset(form.preset)]} template's?`)) return;
     setForm(next); setMsg(null); setOpenSection(null);
   };
@@ -137,6 +171,26 @@ function Editor({ slug, initial, onDirty }: { slug: string; initial: RulesEditor
     set((d) => { const [x] = d.sections.splice(i, 1); d.sections.splice(i + by, 0, x); });
     setOpenSection((cur) => (cur === i ? i + by : cur === i + by ? i : cur));
   };
+
+  // the kneel chart sits under the section about the mercy rule, which is where the Rules page and /rules show it
+  const mercy = sections.findIndex((s) => /mercy/i.test(s.title));
+  const kneelChart = (
+    <Rule label="Kneel-out chart, shown with the mercy rule on the Rules page and in /rules" on={form.kneelChart.on} onToggle={(on) => set((d) => { d.kneelChart.on = on; })}>
+      <p className="muted small">
+        By the defense&apos;s timeouts: the most time left at which the offense can kneel the game out from a fresh 1st down.
+        Type minutes and seconds (1:20), or <code>can&apos;t</code>.
+        {mercy < 0 && ` No section has “Mercy” in its title, so the chart shows as a section of its own, “${KNEEL_TITLE}”.`}
+      </p>
+      <div className="rules-grid rules-kneel-times">
+        {KNEEL_TIMES.map((_, n) => (
+          <label key={n}>
+            {timeoutWords(n)}
+            <input value={form.kneelChart.times[n]} maxLength={8} autoComplete="off" aria-label={`Kneel time with ${timeoutWords(n)}`} onChange={(e) => set((d) => { d.kneelChart.times[n] = e.target.value; })} />
+          </label>
+        ))}
+      </div>
+    </Rule>
+  );
 
   const body: Record<GroupKey, ReactNode> = {
     abilities: (
@@ -322,33 +376,34 @@ function Editor({ slug, initial, onDirty }: { slug: string; initial: RulesEditor
       <>
         <p className="muted small">
           Rules the site shows but doesn&apos;t check, in this order, on the Rules page and in <code>/rules</code>. Anyone can read them: no names or private notes.
-          Start a line with <code>- </code> for a bullet. A section titled &quot;Store items&quot; also lists the league&apos;s store items.
+          Start a line with <code>- </code> for a bullet, and indent a bullet to put it under the one above. A section titled &quot;Store items&quot; also lists the league&apos;s store items.
         </p>
         {sections.map((s, i) => (
-          <details key={i} className="rules-section" open={openSection === i} onToggle={(e) => { const open = e.currentTarget.open; setOpenSection((cur) => (open ? i : cur === i ? null : cur)); }}>
-            <summary>{i + 1}. {s.title || <span className="muted">No title</span>}</summary>
-            <label className="rules-wide">
-              <span>Title</span>
-              <input value={s.title} maxLength={TITLE_MAX} onChange={(e) => set((d) => { d.sections[i].title = e.target.value; })} />
-            </label>
-            <label className="rules-wide">
-              <span>Group on the Rules page</span>
-              <select value={s.group ?? ""} onChange={(e) => set((d) => { const g = e.target.value; if (isSectionGroup(g)) d.sections[i].group = g; else delete d.sections[i].group; })}>
-                <option value="">By its title ({SECTION_GROUP_LABEL[groupForTitle(s.title)]})</option>
-                {SECTION_GROUPS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-              </select>
-            </label>
-            <label className="rules-wide">
-              <span>Text</span>
-              <textarea className="prose" rows={8} maxLength={TEXT_MAX} value={s.body} onChange={(e) => set((d) => { d.sections[i].body = e.target.value; })} />
-            </label>
-            <div className="admin-row">
-              <button type="button" className="btn btn-quiet" disabled={i === 0} onClick={() => move(i, -1)}>Move up</button>
-              <button type="button" className="btn btn-quiet" disabled={i === sections.length - 1} onClick={() => move(i, 1)}>Move down</button>
-              <button type="button" className="btn btn-quiet" onClick={() => { if (window.confirm(`Delete "${s.title || "this section"}"?`)) { set((d) => { d.sections.splice(i, 1); }); setOpenSection(null); } }}>Delete</button>
-            </div>
-          </details>
+          <Fragment key={i}>
+            <details className="rules-section" open={openSection === i} onToggle={(e) => { const open = e.currentTarget.open; setOpenSection((cur) => (open ? i : cur === i ? null : cur)); }}>
+              <summary>{i + 1}. {s.title || <span className="muted">No title</span>}</summary>
+              <label className="rules-wide">
+                <span>Title</span>
+                <input value={s.title} maxLength={TITLE_MAX} onChange={(e) => set((d) => { d.sections[i].title = e.target.value; })} />
+              </label>
+              <label className="rules-wide">
+                <span>Group on the Rules page</span>
+                <select value={s.group ?? ""} onChange={(e) => set((d) => { const g = e.target.value; if (isSectionGroup(g)) d.sections[i].group = g; else delete d.sections[i].group; })}>
+                  <option value="">By its title ({SECTION_GROUP_LABEL[groupForTitle(s.title)]})</option>
+                  {SECTION_GROUPS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                </select>
+              </label>
+              <SectionText value={s.body} onChange={(v) => set((d) => { d.sections[i].body = v; })} />
+              <div className="admin-row">
+                <button type="button" className="btn btn-quiet" disabled={i === 0} onClick={() => move(i, -1)}>Move up</button>
+                <button type="button" className="btn btn-quiet" disabled={i === sections.length - 1} onClick={() => move(i, 1)}>Move down</button>
+                <button type="button" className="btn btn-quiet" onClick={() => { if (window.confirm(`Delete "${s.title || "this section"}"?`)) { set((d) => { d.sections.splice(i, 1); }); setOpenSection(null); } }}>Delete</button>
+              </div>
+            </details>
+          {i === mercy && kneelChart}
+          </Fragment>
         ))}
+        {mercy < 0 && kneelChart}
         <div className="admin-row">
           <button type="button" className="btn btn-quiet" disabled={sections.length >= MAX_SECTIONS} onClick={() => { set((d) => { d.sections.push({ title: "", body: "" }); }); setOpenSection(sections.length); }}>Add a section</button>
           <span className="muted small">{sections.length} of {MAX_SECTIONS}</span>

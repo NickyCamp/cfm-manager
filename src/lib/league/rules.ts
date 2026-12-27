@@ -10,6 +10,7 @@
 // AuditRules is the older, smaller shape the ability recommender uses; it is derived from the document (toAuditRules).
 // The Rules editor edits the document itself (rulesForm.ts, saveRules).
 
+import { defaultKneelChart, readKneelChart, type KneelChart } from "./kneelChart";
 import { isSectionGroup, type SectionGroup } from "./ruleGroups";
 import { TEMPLATE_SECTIONS } from "./templateSections";
 import type { StatLine } from "./types";
@@ -144,6 +145,8 @@ export type LeagueRules = {
   /** Not a rule: after each sync, post what the audits newly find in the Audits channels (discord/autoAudit.ts).
    *  Off in every template. */
   autoAudit: { on: boolean };
+  /** The kneel-out chart shown with the mercy rule (kneelChart.ts). Not a rule the audits check. */
+  kneelChart: KneelChart;
   /** Free-text rules nothing checks, shown as written. */
   sections: WrittenSection[];
 };
@@ -251,11 +254,12 @@ export const DEFAULT_RULES: LeagueRules = {
   names: { on: false },
   skillPoints: { on: false, limits: [{ season: 2, week: 2, points: 10 }, { season: 3, week: 3, points: 5 }] },
   autoAudit: { on: false },
+  kneelChart: defaultKneelChart(false),
   sections: [],
 };
 
-/** Basic: the default's checks, with the generic written sections to edit. */
-const BASIC: LeagueRules = { ...DEFAULT_RULES, sections: TEMPLATE_SECTIONS };
+/** Basic: the default's checks, with the generic written sections to edit, and the kneel chart under their mercy rule. */
+const BASIC: LeagueRules = { ...DEFAULT_RULES, sections: TEMPLATE_SECTIONS, kneelChart: defaultKneelChart(true) };
 
 /** Standard: the fuller set. Play calling, roster, cap, the position rules, stat limits against the CPU and the
  *  transaction-log rules. Team ability caps, duplicates, the winning margin, late leads and once-per-season elite moves stay off. */
@@ -291,6 +295,7 @@ const STANDARD: LeagueRules = {
   names: { on: true },
   skillPoints: { ...DEFAULT_RULES.skillPoints, on: true },
   autoAudit: { on: false },
+  kneelChart: defaultKneelChart(true),
   sections: TEMPLATE_SECTIONS,
 };
 
@@ -372,6 +377,7 @@ const BLANK: LeagueRules = {
   names: { on: false },
   skillPoints: { on: false, limits: [] },
   autoAudit: { on: false },
+  kneelChart: defaultKneelChart(false),
   sections: [],
 };
 
@@ -597,6 +603,10 @@ export function parseRules(input: unknown): { ok: true; rules: LeagueRules; note
     }
   }
 
+  // a chart that can't be read is left off, never an error that would cost the whole document (checkRules says what's wrong)
+  const kneel = readKneelChart(input.kneelChart);
+  out.kneelChart = kneel.errors.length ? defaultKneelChart(false) : kneel.chart;
+
   if (input.sections !== undefined) {
     const list = input.sections;
     if (!Array.isArray(list) || list.length > MAX_SECTIONS) errors.push(`Written sections should be a list of at most ${MAX_SECTIONS}.`);
@@ -741,11 +751,12 @@ export const auditRulesOf = (settings: Record<string, unknown> | null | undefine
 /** settings.rules is there but can't be read, so saving would throw it away. */
 export const unreadableRules = (settings: Record<string, unknown> | null | undefined) => settings?.rules != null && !parseRules(settings.rules).ok;
 
-/** parseRules, plus what the editor needs of the written sections: each has a title of its own (the Rules page and /rules go by it). */
+/** parseRules, plus what the editor needs of the written sections (each has a title of its own: the Rules page and /rules go by
+ *  it) and of the kneel chart (times that can be read). */
 export function checkRules(input: unknown): ReturnType<typeof parseRules> {
   const parsed = parseRules(input);
   if (!parsed.ok) return parsed;
-  const errors: string[] = [];
+  const errors: string[] = [...readKneelChart((input as Obj).kneelChart).errors];
   const seen = new Set<string>();
   parsed.rules.sections = parsed.rules.sections.map((s, i) => {
     const title = s.title.trim();

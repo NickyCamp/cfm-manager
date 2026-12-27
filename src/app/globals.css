@@ -1839,6 +1839,8 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .admin-panel .rules-editor textarea.prose { font: 400 1rem/1.5 var(--text); }
 .rules-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px 20px; margin: 8px 0; }
 .rules-grid label { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin: 0; }
+.rules-kneel-times label { white-space: nowrap; }
+.admin-panel .rules-kneel-times input { width: 7em; min-width: 0; }
 .rules-section { border: 1px solid var(--line); border-radius: var(--radius-control); padding: 8px 12px; margin: 8px 0; }
 .rules-section > summary { cursor: pointer; font-weight: 600; min-height: 32px; overflow-wrap: anywhere; }
 @media (max-width: 560px) { .rules-sub { margin-left: 8px; } }
@@ -1881,6 +1883,9 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .rules-text ul { padding-left: 20px; margin: 10px 0; }
 .rules-text li { margin: 9px 0; }
 .rules-text li::marker { color: var(--ink-soft); }
+/* sub-points: indented under their line, closer together, with a smaller bullet */
+.rules-text li > ul { margin: 5px 0 0; padding-left: 20px; list-style: circle; }
+.rules-text li li { margin: 4px 0; font-size: 0.95em; }
 .rules-card > :last-child, .rules-card > .rules-text:last-child > :last-child { margin-bottom: 0; }
 
 /* abilities */

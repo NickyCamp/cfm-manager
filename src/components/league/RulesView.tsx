@@ -3,6 +3,7 @@
 // a contents list and a search. It only draws what it's given (league/rulesView.ts). The server renders all of it; the
 // search and the "you are here" mark are what JavaScript adds.
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type SyntheticEvent } from "react";
+import { KNEEL_CAPTION, KNEEL_HEAD, kneelValue, type KneelRow } from "@/lib/league/kneelChart";
 import { boxed, searchGroups, searchWords } from "@/lib/league/rulesSearch";
 import { TIMELINE } from "@/lib/league/ruleTimeline";
 import { type CapTable, type Checks, type Chip, type Lane, type Move, type RulesView as View, type ViewGroup, type ViewSection } from "@/lib/league/rulesView";
@@ -162,10 +163,26 @@ function Caps({ caps }: { caps: CapTable }) {
   );
 }
 
+function Kneel({ rows }: { rows: KneelRow[] }) {
+  return (
+    <table className="tbl rules-caps">
+      <caption>{KNEEL_CAPTION}</caption>
+      <thead><tr><th scope="col">{KNEEL_HEAD[0]}</th><th scope="col" className="num">{KNEEL_HEAD[1]}</th></tr></thead>
+      <tbody>{rows.map((r) => <tr key={r.timeouts}><th scope="row">{r.timeouts}</th><td className="num">{kneelValue(r)}</td></tr>)}</tbody>
+    </table>
+  );
+}
+
 const Text = ({ blocks }: { blocks: RulesBlock[] }) => blocks.length > 0 && (
   <div className="rules-text">
     {blocks.map((b, j) => (b.list
-      ? <ul key={j}>{b.lines.map((l, k) => <li key={k}>{l}</li>)}</ul>
+      ? (
+        <ul key={j}>
+          {b.lines.map((l, k) => (
+            <li key={k}>{l}{b.subs?.[k] && <ul>{b.subs[k].map((x, n) => <li key={n}>{x}</li>)}</ul>}</li>
+          ))}
+        </ul>
+      )
       : <p key={j}>{b.lines.join("\n")}</p>))}
   </div>
 );
@@ -195,13 +212,14 @@ function Checked({ c }: { c: Checks }) {
 }
 
 function Section({ s }: { s: ViewSection }) {
-  const empty = !(s.checks || s.blocks.length || s.store || s.storeNote);
+  const empty = !(s.checks || s.blocks.length || s.kneel || s.store || s.storeNote);
   return (
     <section className="panel rules-card" id={s.id} data-rules-section>
       {s.aliases?.map((id) => <span key={id} id={id} className="rules-alias" />)}
       <h4>{s.title}</h4>
       {s.checks && <Checked c={s.checks} />}
       <Text blocks={s.blocks} />
+      {s.kneel && <Kneel rows={s.kneel} />}
       {s.store && (
         <ul className="rules-store" aria-label="Store items">
           {s.store.map((i, k) => (
