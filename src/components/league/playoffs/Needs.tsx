@@ -73,14 +73,16 @@ export function Needs({ data, picks, sim }: { data: ScData; picks: Picks; sim: S
 function Exact({ data, team, check, weeks }: { data: ScData; team: number; check: Check; weeks: boolean }) {
   const goals = useMemo(() => GOALS.map((g) => ({ ...g, need: exactNeed(check, team, g.bit) })), [check, team]);
   const help = (row: NeedRow) => {
-    if (row.help === "none needed") return "no other help needed.";
+    if (row.help === "none needed") return "clinches, no other help needed.";
     if (row.help === "no help is enough") return "not enough, whatever else happens.";
     if (row.help === "many results") return "needs several other results to go its way.";
-    return `${row.help.map((set) => set.map((r) => resultText(data, r, weeks)).join(" and ")).join(", or ")}${row.more ? " (other combinations also work)" : ""}.`;
+    return `clinches if ${row.help.map((set) => set.map((r) => resultText(data, r, weeks)).join(" and ")).join(", or if ")}${row.more ? " (other combinations also work)" : ""}.`;
   };
   return (
     <>
-      <p className="muted small">Every win or loss combination of the {check.games.length} unpicked {check.games.length === 1 ? "game" : "games"} was checked. Ties aren&apos;t counted here.</p>
+      <p className="muted small">
+        {check.games.length ? `Every win or loss combination of the ${check.games.length} unpicked ${check.games.length === 1 ? "game" : "games"} was checked. Ties aren't counted here.` : "Every game is picked."}
+      </p>
       <div className="pc-goals">
         {goals.map(({ goal, title, need }) => (
           <div className="panel" key={goal}>
@@ -90,11 +92,8 @@ function Exact({ data, team, check, weeks }: { data: ScData; team: number; check
               : (
                 <ul>
                   {need.rows.map((row, i) => {
-                    const own = ownText(data, team, row, need.ownGames);
-                    const sets = Array.isArray(row.help);
-                    return own
-                      ? <li key={i}><strong>{own}</strong>: {sets ? "needs " : ""}{help(row)}</li>
-                      : <li key={i}>{sets ? "Needs " : "It "}{help(row)}</li>;
+                    const own = ownText(data, team, row, need.ownGames), text = help(row);
+                    return own ? <li key={i}><strong>{own}</strong>: {text}</li> : <li key={i}>{text[0].toUpperCase() + text.slice(1)}</li>;
                   })}
                 </ul>
               )}
@@ -121,11 +120,13 @@ function Likely({ data, picks, team, sim }: { data: ScData; picks: Picks; team: 
           const always = rows.findIndex((r) => r.rate <= 0.995), firstNever = rows.findIndex((r) => r.rate < 0.005);
           const top = always === -1 ? rows.length : always, bottom = firstNever === -1 ? rows.length : firstNever;
           const n = likely.ownGames;
-          const lines = [
-            top > 0 && `Win ${rows[top - 1].wins}${rows[top - 1].wins === n ? " (win out)" : " or more"}: every time`,
-            ...rows.slice(top, bottom).map((r) => `Win ${r.wins} of ${n}: ${share(r.rate)}`),
-            bottom < rows.length && bottom >= top && `Win ${rows[bottom].wins}${rows[bottom].wins === 0 ? " (lose out)" : " or fewer"}: never`,
-          ].filter(Boolean) as string[];
+          const lines = rows.length && (top === rows.length || bottom === 0)
+            ? [`Whatever it does: ${top === rows.length ? "every time" : "never"}`]
+            : [
+              top > 0 && (rows[top - 1].wins === n ? "Win out: every time" : `Win ${rows[top - 1].wins} or more of ${n}: every time`),
+              ...rows.slice(top, bottom).map((r) => `Win ${r.wins} of ${n}: ${share(r.rate)}`),
+              bottom < rows.length && bottom >= top && (rows[bottom].wins === 0 ? "Lose out: never" : `Win ${rows[bottom].wins} or fewer of ${n}: never`),
+            ].filter(Boolean) as string[];
           return (
             <div className="panel" key={goal}>
               <h4>{title}</h4>

@@ -27,6 +27,7 @@ export function Calculator({ slug, data, code, version }: { slug: string; data: 
   const applied = appliedPicks(tree);
   const share = encodeScenario(data, picks, applied);
   const done = regularDone(data); // then the seeds are the real ones and only the bracket is left
+  const simulated = !done && openGames(data).every((g) => g.p != null); // the odds need the model's chance for every game left
   const open = openGames(data);
   const weeks = [...new Set(open.map((g) => g.w))];
   const picked = open.filter((g) => picks[g.id]).length;
@@ -68,7 +69,7 @@ export function Calculator({ slug, data, code, version }: { slug: string; data: 
           {done ? <><strong>{Object.keys(applied).length}</strong> of {playoffLeft} playoff games picked</> : <><strong>{picked}</strong> of {open.length} games picked</>}
         </p>
         <button type="button" className="btn btn-quiet pc-btn" onClick={reset} disabled={!share}>Reset</button>
-        <CopyLink code={share} />
+        <CopyLink code={share} picture={share ? scenarioImagePath(slug, share, version) : ""} />
         {share
           ? <a className="btn btn-quiet pc-btn" href={scenarioImagePath(slug, share, version)} download={`${slug}-playoff-scenario.png`}>Download picture</a>
           : <button type="button" className="btn btn-quiet pc-btn" disabled>Download picture</button>}
@@ -78,9 +79,18 @@ export function Calculator({ slug, data, code, version }: { slug: string; data: 
         {done ? "Tap the winner of each playoff game still to be played." : "Tap a winner (or Tie) for the games left and the seeds follow."} Tap a pick again to clear it. Your picks are saved only in the link.
       </p>
 
-      {!done && <SeedStrip pic={pic} />}
+      {!done && (
+        <nav className="pc-jump" aria-label="Jump to">
+          <a href="#pc-seeds">Seeds</a>
+          {tree && <a href="#pc-bracket">Bracket</a>}
+          {simulated && <><a href="#pc-odds">Odds</a><a href="#pc-needs">What my team needs</a></>}
+        </nav>
+      )}
 
-      {!done && <div className="pc-cols">
+      {/* the strip sticks only as far as the games and their seeds go */}
+      {!done && <div>
+      <SeedStrip pic={pic} />
+      <div className="pc-cols">
         <section aria-labelledby="pc-games-h">
           <h3 className="po-h" id="pc-games-h">Games left</h3>
           {weeks.map((w, i) => (
@@ -94,6 +104,7 @@ export function Calculator({ slug, data, code, version }: { slug: string; data: 
           </div>
           <p className="hint">{MARK_LEGEND} A picked game has no score, so the tiebreakers that use points count only games already played.</p>
         </section>
+      </div>
       </div>}
 
       {tree && (
@@ -103,8 +114,7 @@ export function Calculator({ slug, data, code, version }: { slug: string; data: 
         </section>
       )}
 
-      {/* the odds need the model's chance for every game left */}
-      {!done && open.every((g) => g.p != null) && <Chances data={data} picks={picks} pic={pic} />}
+      {simulated && <Chances data={data} picks={picks} pic={pic} />}
     </div>
   );
 }
@@ -167,9 +177,11 @@ function SeedStrip({ pic }: { pic: Picture }) {
   );
 }
 
-export function CopyLink({ code }: { code: string }) {
+function CopyLink({ code, picture }: { code: string; picture: string }) {
   const [state, setState] = useState<{ for: string; url?: string } | null>(null);
   const copy = async () => {
+    // Discord gives up on a slow preview: have the picture drawn (and cached) before the link is pasted
+    if (picture) fetch(picture, { credentials: "omit" }).catch(() => {});
     const url = `${window.location.origin}${window.location.pathname}${code ? `?s=${code}` : ""}`;
     try {
       await navigator.clipboard.writeText(url);

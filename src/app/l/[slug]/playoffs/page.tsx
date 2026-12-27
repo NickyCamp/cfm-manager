@@ -131,6 +131,7 @@ export default async function Playoffs({ params, searchParams }: Props) {
     <main className="page league-page">
       <div className="wrap">
         <h2>Playoff picture</h2>
+        {code && !calc && <p className="notice">This scenario link has nothing left to pick, so this is the real picture.</p>}
         {calc
           ? <PlayoffTabs startOn={code ? "calc" : "picture"} label={regularDone(calc) ? "Pick the bracket" : "Calculator"} picture={picture}><Calculator slug={slug} data={calc} code={code} version={scenarioVersion(d)} /></PlayoffTabs>
           : picture}

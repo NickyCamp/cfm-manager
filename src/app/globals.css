@@ -559,13 +559,14 @@ details.panel[open] summary { margin-bottom: 8px; }
 @media (max-width: 760px) { .po-confs { grid-template-columns: 1fr; } }
 
 /* Playoff calculator */
-.pc-tabs button { padding: 7px 18px; min-height: 44px; }
+.pc-tabs button { padding: 7px 18px; min-height: 48px; }
 .pc-tabs button[aria-pressed="true"] { background: var(--field); color: var(--on-accent); }
 .pc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .pc-count { margin: 0 auto 0 0; }
-.pc-btn { min-height: 44px; }
 .pc-url { flex: 1 1 100%; min-width: 0; font: 500 0.9rem var(--text); color: var(--ink); background: var(--paper); border: 1.5px solid var(--line); border-radius: var(--radius-control); padding: 8px 10px; }
 .pc-intro { max-width: 70ch; margin-top: 0; }
+.pc-jump { display: flex; flex-wrap: wrap; gap: 0 18px; margin-bottom: 8px; }
+.pc-jump a { display: inline-flex; align-items: center; min-height: 44px; }
 /* under the site header (Calculator.tsx measures it), so the seeds stay in view while picking */
 .pc-strip { position: sticky; top: 61px; z-index: 20; display: flex; flex-wrap: wrap; justify-content: space-around; gap: 4px 20px; padding: 6px 8px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-panel); color: inherit; text-decoration: none; }
 .pc-strip-conf { display: flex; align-items: flex-end; gap: 6px; }
@@ -598,7 +599,7 @@ details.panel[open] summary { margin-bottom: 8px; }
 .pc-side:disabled { cursor: default; }
 .pc-side:disabled[aria-pressed="false"] { color: var(--ink-soft); }
 .pc-side[aria-pressed="true"] .pc-seed { color: var(--on-accent); }
-.pc-champ { font: 700 1.2rem var(--display); }
+.pc-champ { font: 700 1.2rem var(--display); margin: 16px 0 0; }
 .pc-odds td, .pc-odds th { white-space: nowrap; }
 .pc-team { display: flex; flex-direction: column; gap: 4px; max-width: 320px; margin-bottom: 10px; }
 .pc-team select { font: 600 1rem var(--text); color: var(--ink); background: var(--paper); border: 1.5px solid var(--line); border-radius: var(--radius-control); padding: 9px 10px; min-height: 48px; width: 100%; }
@@ -613,7 +614,7 @@ details.panel[open] summary { margin-bottom: 8px; }
 @media (max-width: 860px) { .pc-cols { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 480px) {
   .pc-count { flex: 1 1 100%; }
-  .pc-bar .pc-btn { flex: 1 1 0; }
+  .pc-bar .pc-btn { flex: 1 0 auto; padding: 0 10px; font-size: 0.9rem; white-space: nowrap; }
   .pc-strip { padding: 6px 4px; }
   .pc-strip-conf { gap: 4px; }
   .pc-strip-conf b { width: 28px; }
