@@ -83,7 +83,7 @@ export function Calculator({ slug, data, code, version }: { slug: string; data: 
         <nav className="pc-jump" aria-label="Jump to">
           <a href="#pc-seeds">Seeds</a>
           {tree && <a href="#pc-bracket">Bracket</a>}
-          {simulated && <><a href="#pc-odds">Odds</a><a href="#pc-needs">What my team needs</a></>}
+          {simulated && <><a href="#pc-odds">Odds</a><a href="#pc-needs">My team</a></>}
         </nav>
       )}
 
