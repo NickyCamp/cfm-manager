@@ -126,6 +126,8 @@ at session end, so a cut-off session doesn't lose them.
 - Public repo: no secrets, member names or gamertags.
 - Read DESIGN.md and PRODUCT.md before UI work, and list them in the Read:
   line of any brief for UI work (pictures included).
+- A brief that adds page decorations (confetti, trim, art) says where they
+  may sit: never behind body text, and check phone width in screenshots.
 
 ## Folder map
 - src/app/          pages (l/[slug]/...) and API routes (api/...)
