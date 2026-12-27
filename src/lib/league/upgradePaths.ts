@@ -282,6 +282,12 @@ function pickBestBuckets(
   return picked;
 }
 
+/** The abilities the bucket, store and incentive summaries cover: those within 10 points, or all if none is. */
+export function focusAbilities<A extends { totalDelta: number }>(abilities: A[]): A[] {
+  const actionable = abilities.filter((a) => a.totalDelta <= 10);
+  return actionable.length > 0 ? actionable : abilities;
+}
+
 function classifyAddition(tip: BoostTip, buckets: XpBucket[]): UpgradeAddition {
   const gaps = tip.gaps.map((g) => classifyGap(g, buckets));
   const hasMadden = gaps.some((g) => g.via === "madden");
@@ -364,9 +370,9 @@ function buildPlayerUpgradePlan(rec: PlayerRecommendation, quickWinsOnly: boolea
     || (b.targetTier === "Gold" ? 1 : 0) - (a.targetTier === "Gold" ? 1 : 0),
   );
 
-  // Focus bucket/store synthesis on displayed abilities (or actionable <= 10 pts when showing all)
-  const actionable = quickWinsOnly ? abilities : abilities.filter((a) => a.totalDelta <= 10);
-  const focus = actionable.length > 0 ? actionable : abilities;
+  // Focus bucket/store synthesis on displayed abilities (or actionable <= 10 pts when showing all;
+  // quick wins are all within 10, so the one rule covers both views)
+  const focus = focusAbilities(abilities);
 
   const maddenBuckets = pickBestBuckets(focus, buckets);
 

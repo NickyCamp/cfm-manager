@@ -6,6 +6,7 @@ import { notFound } from "next/navigation";
 import { getLeagueData, leagueAuditRules, loadCycleLeagueSources } from "@/lib/league/load";
 import { buildTeamAbilityPlanInput } from "@/lib/league/abilityRecommenderData";
 import { AbilityRecommender } from "@/components/league/AbilityRecommender";
+import { isEmlSlug } from "@/lib/league/emlIncentives";
 import { lineupFilterParam, parseLineupFilter } from "@/lib/league/lineupView";
 import {
   indexes, inferredDeadCap, passerRating, record, rosterGroups, seasonTotals, teamCapProjection, teamPlayers, teamSchedule, weekTitle,
@@ -102,7 +103,7 @@ async function AbilitiesTab({ d, team, slug, show }: { d: LeagueData; team: Team
   // ?show=dl (a side or a position group): a value that is not one of ours shows the whole team
   const initialShow = parseLineupFilter(show) ?? "team";
   const teams = [...d.teams].sort((a, b) => a.city.localeCompare(b.city)).map((t) => ({ abbr: t.abbr, label: `${t.city} ${t.name}` }));
-  return <AbilityRecommender key={`${team.abbr}:${lineupFilterParam(initialShow)}`} input={plan} abbr={team.abbr} teams={teams} initialShow={initialShow} />;
+  return <AbilityRecommender key={`${team.abbr}:${lineupFilterParam(initialShow)}`} input={plan} abbr={team.abbr} teams={teams} initialShow={initialShow} eml={isEmlSlug(slug)} />;
 }
 
 async function MarketsTab({ d, team, slug }: { d: LeagueData; team: Team; slug: string }) {

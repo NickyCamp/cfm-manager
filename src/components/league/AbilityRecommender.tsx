@@ -15,6 +15,10 @@ import {
 import { playerStory, storyMayHaveBoosts, storyWatch, storyWorks } from "@/lib/league/abilityStory";
 import { planTeamUpgrades, type PlayerUpgradePlan, type UpgradeRoute } from "@/lib/league/upgradePaths";
 import {
+  describeRows, formatPoints, incentiveNotes, incentivesHelp, playerIncentives, teamLimitsText,
+  type PlayerIncentives,
+} from "@/lib/league/incentiveTargets";
+import {
   LINEUP_FILTER_LABEL, LINEUP_FILTERS, lineupFilterParam, playerInLineupFilter, type LineupFilter,
 } from "@/lib/league/lineupView";
 import { cardAnchor, LineupPanel } from "./LineupPanel";
@@ -71,7 +75,9 @@ function TeamSwitcher({ slug, abbr, teams, show }: { slug: string; abbr: string;
   );
 }
 
-export function AbilityRecommender({ input, abbr, teams = [], initialShow = "team" }: {
+type RouteFilter = "all" | "madden" | "store" | "incentives";
+
+export function AbilityRecommender({ input, abbr, teams = [], initialShow = "team", eml = false }: {
   input: TeamAbilityPlanInput;
   /** This team's abbreviation, to build the team switcher's addresses. */
   abbr?: string;
@@ -79,6 +85,8 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
   teams?: TeamChoice[];
   /** The filter the address asked for (`?show=dl`). */
   initialShow?: LineupFilter;
+  /** An EML league: also offer the incentive path (emlIncentives.ts). */
+  eml?: boolean;
 }) {
   const [offenseScheme, setOffenseScheme] = useState<OffenseScheme>("balanced");
   const [defenseScheme, setDefenseScheme] = useState<DefenseScheme>("balanced");
@@ -87,7 +95,7 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
   const [startersOnlyLimited, setStartersOnlyLimited] = useState(false);
   const [locks, setLocks] = useState<Record<string, string>>({});
   const [showAllLimited, setShowAllLimited] = useState(false);
-  const [upgradeRouteFilter, setUpgradeRouteFilter] = useState<"all" | "madden" | "store">("all");
+  const [upgradeRouteFilter, setUpgradeRouteFilter] = useState<RouteFilter>("all");
   const [upgradeQuickOnly, setUpgradeQuickOnly] = useState(true);
 
   const controls: PlannerControls = useMemo(
@@ -97,6 +105,12 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
 
   const rec = useMemo(() => recommendTeamAbilities(input, controls), [input, controls]);
   const upgradePlans = useMemo(() => planTeamUpgrades(rec, upgradeQuickOnly, controls), [rec, upgradeQuickOnly, controls]);
+
+  // Null outside EML: no incentive button, line or figure is rendered.
+  const incentives = useMemo(
+    () => (eml ? new Map(upgradePlans.map((u) => [u.playerId, playerIncentives(u)])) : null),
+    [eml, upgradePlans],
+  );
 
   const lockCount = Object.keys(locks).length;
 
@@ -219,6 +233,7 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
         || (u.abilities.length === 0 && u.additions.length === 0 && Boolean(u.nextSlotMilestone));
     }
     if (upgradeRouteFilter === "store") return u.storeTargets.length > 0 || u.additions.some((a) => a.route !== "madden");
+    if (upgradeRouteFilter === "incentives") return incentivesHelp(incentives?.get(u.playerId));
     return true;
   });
 
@@ -436,6 +451,7 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
         onRouteFilter={setUpgradeRouteFilter}
         quickOnly={upgradeQuickOnly}
         onQuickOnly={setUpgradeQuickOnly}
+        incentives={incentives}
       />
 
       {/* Per-Player Recommended Stacks */}
@@ -465,6 +481,30 @@ function RouteBadge({ route }: { route: UpgradeRoute }) {
   return <span className="abrec-st abrec-st-hybrid">XP + Store</span>;
 }
 
+/** The "Incentives:" line of a player's "How to upgrade" cell (EML only). */
+function IncentivePathLine({ figures }: { figures: PlayerIncentives | null | undefined }) {
+  const plan = figures?.abilities;
+  if (!plan) return null;
+  const notes = incentiveNotes(plan);
+  if (!plan.rows.length && !notes.length) return null;
+  return (
+    <div className="abrec-up-path">
+      <div>
+        <span className="abrec-up-k">Incentives:</span>{" "}
+        {plan.rows.length > 0 ? (
+          <>
+            <strong>{describeRows(plan)}</strong>{" "}
+            <span className="small muted">· {formatPoints(plan.totalCost)}</span>
+          </>
+        ) : (
+          <span className="small muted">can&apos;t close these</span>
+        )}
+      </div>
+      {notes.length > 0 && <div className="small muted">{notes.join(" · ")}</div>}
+    </div>
+  );
+}
+
 function UpgradesPanel({
   plans,
   totalCount,
@@ -473,21 +513,30 @@ function UpgradesPanel({
   onRouteFilter,
   quickOnly,
   onQuickOnly,
+  incentives,
 }: {
   plans: PlayerUpgradePlan[];
   totalCount: number;
   slug: string;
-  routeFilter: "all" | "madden" | "store";
-  onRouteFilter: (v: "all" | "madden" | "store") => void;
+  routeFilter: RouteFilter;
+  onRouteFilter: (v: RouteFilter) => void;
   quickOnly: boolean;
   onQuickOnly: (v: boolean) => void;
+  /** Each player's incentive figures; null outside EML. */
+  incentives: Map<number, PlayerIncentives | null> | null;
 }) {
+  const routes: [RouteFilter, string][] = [["all", "All paths"], ["madden", "Madden XP"], ["store", "Store"]];
+  if (incentives) routes.push(["incentives", "Incentives"]);
   return (
     <details className="panel abrec-up-panel" open>
       <summary className="abrec-lim-sum">
         <span>
           Recommended upgrades{" "}
-          <span className="muted small">· Madden XP archetype buckets &amp; league store targets for next tiers</span>
+          <span className="muted small">
+            {incentives
+              ? "· Madden XP archetype buckets, league store targets & incentives for next tiers"
+              : "· Madden XP archetype buckets & league store targets for next tiers"}
+          </span>
         </span>
         <span className="muted small">
           {plans.length} {plans.length === 1 ? "player" : "players"}
@@ -497,7 +546,7 @@ function UpgradesPanel({
 
       <div className="abrec-up-bar">
         <div className="seg" role="group" aria-label="Upgrade source filter">
-          {([["all", "All paths"], ["madden", "Madden XP"], ["store", "Store"]] as const).map(([k, label]) => (
+          {routes.map(([k, label]) => (
             <button key={k} type="button" aria-current={routeFilter === k ? "page" : undefined} onClick={() => onRouteFilter(k)}>
               {label}
             </button>
@@ -522,7 +571,7 @@ function UpgradesPanel({
               <tr>
                 <th style={{ width: 190 }}>Player</th>
                 <th>Next-tier unlocks</th>
-                <th>How to upgrade (Madden XP / Store)</th>
+                <th>{incentives ? "How to upgrade" : "How to upgrade (Madden XP / Store)"}</th>
               </tr>
             </thead>
             <tbody>
@@ -580,6 +629,11 @@ function UpgradesPanel({
                                 <span className="small muted"> · Madden XP: {a.maddenBuckets.join(" / ")}</span>
                               )}
                               {a.route !== "madden" && <span className="small muted"> · Store</span>}
+                              {incentives?.get(u.playerId)?.additions[ai]?.rows.length ? (
+                                <span className="small muted">
+                                  {` · Incentives: ${describeRows(incentives.get(u.playerId)!.additions[ai])} (${formatPoints(incentives.get(u.playerId)!.additions[ai].totalCost)})`}
+                                </span>
+                              ) : null}
                             </li>
                           ))}
                         </ul>
@@ -631,6 +685,7 @@ function UpgradesPanel({
                           </div>
                         </div>
                       )}
+                      {incentives && <IncentivePathLine figures={incentives.get(u.playerId)} />}
                       {u.maddenBuckets.length === 0 && u.storeTargets.length === 0 && u.nextSlotMilestone && (
                         <div className="abrec-up-path small muted">
                           Spend Madden XP in his highest-OVR archetype to push {u.ovr} → {u.nextSlotMilestone.unlockOvr} OVR.
@@ -648,6 +703,11 @@ function UpgradesPanel({
       <p className="hint" style={{ margin: "8px 0 0" }}>
         Madden XP buckets reliably train featured skill ratings (AWR, PRC, MCV/ZCV, PMV/FMV, BSH, TAK, route running, blocking). Physical stats (SPD, ACC, AGI, COD, STR, STA, JMP, TGH) only roll rarely in XP buckets and are flagged as league store targets.
       </p>
+      {incentives && (
+        <p className="hint" style={{ margin: "4px 0 0" }}>
+          Incentives: one purchase raises every rating in its row by a point, and the figure is the incentive-point cost. No balance or past purchases are tracked. Team limits per season: {teamLimitsText()}.
+        </p>
+      )}
     </details>
   );
 }
