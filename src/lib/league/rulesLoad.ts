@@ -12,7 +12,8 @@ import { DEFAULT_RULES, rulesFrom, unreadableRules, type LeagueRules } from "./r
 import { rulesToText, STORE_SECTION, type RulesSection } from "./rulesText";
 
 export type RulesLeague = { id: string; slug: string; name: string; settings: Record<string, unknown> };
-export type LeagueRulesText = { sections: RulesSection[]; note?: string };
+/** `rules`: what the sections were made from. */
+export type LeagueRulesText = { sections: RulesSection[]; note?: string; rules?: LeagueRules };
 
 export const RULES_UNREAD_NOTE = "This league's saved rules couldn't be read, so these are the site's default rules.";
 export const RULES_AUDIT_NOTE = "This league's full rules couldn't be read, so these come from its saved audit settings.";
@@ -70,7 +71,7 @@ function read(lg: RulesLeague, seesStore: boolean | undefined): { rules: LeagueR
 export async function leagueRulesText(lg: RulesLeague, opts: RulesTextOpts = {}): Promise<LeagueRulesText> {
   const { rules, note, listed, storeNote } = read(lg, opts.seesStore);
   const items = listed ? await (opts.store ?? storeLines)(lg).catch(() => null) : null;
-  return { sections: rulesToText(rules, { store: items, storeNote }), ...(note ? { note } : {}) };
+  return { rules, sections: rulesToText(rules, { store: items, storeNote }), ...(note ? { note } : {}) };
 }
 
 /** What the Rules page draws from: the sections without the store's items in their lines, the settings they were made

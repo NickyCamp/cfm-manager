@@ -1,9 +1,11 @@
 /** @jsxRuntime automatic */
-// The /rules pictures: an overview with one tile per section, and a section drawn as paragraphs and bullets. Same look as the store
+// The /rules pictures: an overview with one tile per section, and a section drawn as paragraphs, bullets and tables. Same look as the store
 // guide (storeInfoImage.tsx): dark ledger, Barlow Condensed, a header strip, 1000 px wide with text of 20 px and up. Satori needs the
 // height up front, so every text is measured from the fonts (fontMetrics.ts), and a long one is split over several pictures.
 import type { ReactElement } from "react";
 import { ImageResponse } from "next/og";
+import { SECTION_GROUPS } from "../league/ruleGroups";
+import { limitsOf, unchecked, type CapTable, type CardContent, type CheckedLine } from "../league/rulesCards";
 import { rulesBlocks, type RulesSection } from "../league/rulesText";
 import { cardFonts } from "./cardImage";
 import { woffMetrics, wrapCount, type FontMetrics } from "./fontMetrics";
@@ -112,6 +114,69 @@ function textBlocks(m: Measure, raw: string, bullet: boolean, gap: number): Bloc
   });
 }
 
+/** A small table of two columns: what, and its number. */
+type Table = { title: string; head: [string, string]; groups: { sub?: string; rows: [string, string][] }[] };
+const TABLE_W = 640, CELL_PAD = 16, VALUE_W = 220, ROW = 40, TABLE_TITLE = 42, TABLE_HEAD = 34;
+
+/** The whole table in one block: it is never split over two pictures. */
+function tableBlock(m: Measure, t: Table): Block {
+  const rows = t.groups.reduce((n, g) => n + g.rows.length, 0), subs = t.groups.filter((g) => g.sub).length;
+  const height = 4 + TABLE_TITLE + TABLE_HEAD + rows * ROW + subs * TABLE_HEAD;
+  const cell = (words: string, font: FontMetrics) => plain(font, words);
+  const head = (left: string, right: string, key: string) => (
+    <div key={key} style={{ display: "flex", flexShrink: 0, height: TABLE_HEAD, justifyContent: "space-between", alignItems: "center", padding: `0 ${CELL_PAD}px`, borderTop: `1px solid ${LINE}`, fontSize: 20, fontWeight: 700, color: SOFT }}>
+      <div style={{ display: "flex" }}>{cell(left, m.bold)}</div>
+      <div style={{ display: "flex" }}>{cell(right, m.bold)}</div>
+    </div>
+  );
+  return {
+    height: height + 18,
+    node: (
+      <div style={{ display: "flex", flexDirection: "column", flexShrink: 0, width: TABLE_W, height, marginBottom: 18, border: `2px solid ${LINE}`, borderRadius: 8, backgroundColor: PANEL }}>
+        <div style={{ display: "flex", flexShrink: 0, height: TABLE_TITLE, alignItems: "center", padding: `0 ${CELL_PAD}px`, fontSize: 26, fontWeight: 800 }}>{cell(t.title, m.heavy)}</div>
+        {head(t.head[0], t.head[1], "head")}
+        {t.groups.flatMap((g, i) => [
+          ...(g.sub ? [head(g.sub, "", `sub-${i}`)] : []),
+          ...g.rows.map(([label, value], k) => (
+            <div key={`${i}-${k}`} style={{ display: "flex", flexShrink: 0, height: ROW, justifyContent: "space-between", alignItems: "center", padding: `0 ${CELL_PAD}px`, borderTop: `1px solid ${LINE}` }}>
+              <div style={{ display: "flex", width: TABLE_W - 4 - 2 * CELL_PAD - VALUE_W, fontSize: 26, fontWeight: 700 }}>{cell(label, m.bold)}</div>
+              <div style={{ display: "flex", width: VALUE_W, justifyContent: "flex-end", fontSize: 28, fontWeight: 800 }}>{cell(value, m.heavy)}</div>
+            </div>
+          )),
+        ])}
+      </div>
+    ),
+  };
+}
+
+const capsTable = (c: CapTable): Table => ({
+  title: c.title,
+  head: ["Per player in one game", "Most"],
+  groups: [
+    { rows: c.players.map((r): [string, string] => [r.label, r.max.toLocaleString("en-US")]) },
+    ...(c.points === undefined ? [] : [{ sub: "For the whole team in one game", rows: [["Points a user's team scores", `${c.points}`]] as [string, string][] }]),
+  ],
+});
+
+/** Lines from the settings. The stat limits are one table where their sentences would be. */
+function limitBlocks(m: Measure, lines: CheckedLine[], caps?: CapTable): Block[] {
+  const out: Block[] = [];
+  let run: string[] = [], drawn = false;
+  const flush = () => { out.push(...bodyBlocks(m, { title: "", checked: true, lines: run })); run = []; };
+  for (const l of lines) {
+    if (!caps || l.part !== "caps") { run.push(l.text); continue; }
+    if (drawn) continue;
+    flush();
+    out.push(tableBlock(m, capsTable(caps)));
+    drawn = true;
+  }
+  flush();
+  return out;
+}
+
+/** `blocks` under a label, which never ends a picture by itself. */
+const labelled = (words: string, blocks: Block[]): Block[] => (blocks.length ? [together(label(words), blocks[0]), ...blocks.slice(1)] : []);
+
 function bodyBlocks(m: Measure, s: RulesSection): Block[] {
   return rulesBlocks(s).flatMap((b) => b.lines.flatMap((l, i) => textBlocks(m, l, b.list, b.list && i < b.lines.length - 1 ? 8 : 18)));
 }
@@ -190,52 +255,68 @@ function pictures(m: Measure, o: { leagueName: string; title: string; badge?: st
   });
 }
 
-/** Whether nothing checks line `i`: words typed under a checked section, and settings' lines that say so. */
-const unchecked = (s: RulesSection, i: number) => s.parts?.[i] === "manual" || s.parts?.[i] === "unchecked";
-/** Whether a section's tile and header say CHECKED: the site checks at least one of its lines. */
-const badged = (s: RulesSection) => Boolean(s.checked) && s.lines.some((_, i) => !unchecked(s, i));
+/** Whether a card's tile and header say CHECKED: the site checks at least one of its lines. */
+const badged = (s: CardContent) => limitsOf(s).some((l) => !unchecked(l.part));
 
-/** One tile per section, two to a row, in the order given: its title, how much is in it, and whether the site checks it. */
-export async function rulesOverviewPictures(leagueName: string, sections: RulesSection[], note?: string): Promise<RulesPicture[]> {
+/** One tile per section, two to a row, under the Rules page's group names when there's more than one: its title, how much is in
+ *  it, and whether the site checks it. */
+export async function rulesOverviewPictures(leagueName: string, sections: CardContent[], note?: string): Promise<RulesPicture[]> {
   const m = await metrics();
   const textW = TILE_W - 4 - 32;
-  const tiles = sections.map((s) => {
+  const lines = (s: RulesSection) => rulesBlocks(s).reduce((sum, b) => sum + b.lines.length, 0);
+  const tile = (s: CardContent) => {
     const title = chunks(m.heavy, plain(m.heavy, s.title) || "Untitled", 30, textW).join(" ");
-    const n = rulesBlocks(s).reduce((sum, b) => sum + b.lines.length, 0);
-    const word = s.checked ? "rule" : "line";
+    const limits = s.checked ? 0 : limitsOf(s).length;
+    const n = lines(s) + limits;
+    const word = s.checked || limits ? "rule" : "line";
     const count = n ? `${n} ${word}${n === 1 ? "" : "s"}` : "Nothing written yet";
     return { title, count, checked: badged(s), height: 4 + 16 + lineCount(m.heavy, title, 30, textW) * 34 + 4 + 28 };
-  });
-  const rows: Block[] = [];
-  for (let i = 0; i < tiles.length; i += 2) {
-    const pair = tiles.slice(i, i + 2);
-    const height = Math.max(...pair.map((t) => t.height));
-    rows.push({
-      height: height + GAP,
-      node: (
-        <div style={{ display: "flex", flexShrink: 0, height, marginBottom: GAP, gap: GAP }}>
-          {pair.map((t, k) => (
-            <div key={k} style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", width: TILE_W, height, padding: "8px 16px", borderRadius: 10, border: `2px solid ${t.checked ? GREEN : LINE}`, backgroundColor: PANEL }}>
-              <div style={{ display: "flex", width: textW, fontSize: 30, fontWeight: 800, lineHeight: 34 / 30, wordBreak: "break-word" }}>{t.title}</div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", height: 28 }}>
-                <span style={{ fontSize: 22, fontWeight: 700, color: SOFT }}>{t.count}</span>
-                {t.checked && <div style={{ display: "flex", padding: "1px 10px", borderRadius: 6, backgroundColor: GREEN, fontSize: 20, fontWeight: 800 }}>CHECKED</div>}
+  };
+  const tileRows = (list: CardContent[]): Block[] => {
+    const tiles = list.map(tile);
+    const rows: Block[] = [];
+    for (let i = 0; i < tiles.length; i += 2) {
+      const pair = tiles.slice(i, i + 2);
+      const height = Math.max(...pair.map((t) => t.height));
+      rows.push({
+        height: height + GAP,
+        node: (
+          <div style={{ display: "flex", flexShrink: 0, height, marginBottom: GAP, gap: GAP }}>
+            {pair.map((t, k) => (
+              <div key={k} style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", width: TILE_W, height, padding: "8px 16px", borderRadius: 10, border: `2px solid ${t.checked ? GREEN : LINE}`, backgroundColor: PANEL }}>
+                <div style={{ display: "flex", width: textW, fontSize: 30, fontWeight: 800, lineHeight: 34 / 30, wordBreak: "break-word" }}>{t.title}</div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", height: 28 }}>
+                  <span style={{ fontSize: 22, fontWeight: 700, color: SOFT }}>{t.count}</span>
+                  {t.checked && <div style={{ display: "flex", padding: "1px 10px", borderRadius: 6, backgroundColor: GREEN, fontSize: 20, fontWeight: 800 }}>CHECKED</div>}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
-      ),
-    });
-  }
+            ))}
+          </div>
+        ),
+      });
+    }
+    return rows;
+  };
+  const groups = SECTION_GROUPS.map(([key, name]) => ({ name, list: sections.filter((s) => (s.group ?? "other") === key) })).filter((g) => g.list.length);
+  const rows = groups.flatMap((g) => (groups.length > 1 ? labelled(g.name, tileRows(g.list)) : tileRows(g.list)));
   return pictures(m, { leagueName, title: "League rules", blocks: [...(note ? [noteBlock(m, note)] : []), ...rows] });
 }
 
-/** One section: its paragraphs and bullets. A checked section's lines that nothing checks are set apart, as the site's Rules page does. */
-export async function rulesSectionPictures(leagueName: string, s: RulesSection, note?: string): Promise<RulesPicture[]> {
+/** One section: its limits from the settings, then the league's own words. Lines that nothing checks are set apart, as the
+ *  site's Rules page does. */
+export async function rulesSectionPictures(leagueName: string, s: CardContent, note?: string): Promise<RulesPicture[]> {
   const m = await metrics();
-  const checked = bodyBlocks(m, { ...s, lines: s.lines.filter((_, i) => !unchecked(s, i)) });
-  const rest = bodyBlocks(m, { ...s, lines: s.lines.filter((_, i) => unchecked(s, i)).map((l) => l.replace(" (not checked by the site)", "")) });
-  const body = [...checked, ...(rest.length ? [together(label("Not checked by the site"), rest[0]), ...rest.slice(1)] : [])];
+  const limits = limitsOf(s);
+  const written = s.checked ? [] : s.lines;
+  const both = limits.length > 0 && written.some((l) => l.trim());
+  const checked = limitBlocks(m, limits.filter((l) => !unchecked(l.part)), s.caps);
+  const rest = limitBlocks(m, limits.filter((l) => unchecked(l.part)).map((l) => ({ ...l, text: l.text.replace(" (not checked by the site)", "") })), s.caps);
+  const own = bodyBlocks(m, { title: s.title, lines: written });
+  const body = [
+    ...(both ? labelled("Checked by the site", checked) : checked),
+    ...labelled("Not checked by the site", rest),
+    ...(both ? labelled("Written rules", own) : own),
+  ];
   const blocks = [...(note ? [noteBlock(m, note)] : []), ...(body.length ? body : textBlocks(m, "Nothing written here yet.", false, 0))];
   return pictures(m, { leagueName, title: s.title, badge: badged(s) ? "Checked" : undefined, blocks });
 }

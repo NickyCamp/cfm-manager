@@ -11,8 +11,10 @@ import { renderRulesPicture, RULES_MAX_H, RULES_MAX_PAGES, RULES_REST, rulesOver
 import type { Message } from "../src/lib/discord/api";
 import { checkRules, presetRules, RULE_PRESETS, rulesVersion, saveRules, type LeagueRules, type PresetKey } from "../src/lib/league/rules";
 import { basePreset, formErrors, fromForm, groupState, resetGroup, RULE_GROUPS, templateOf, toForm } from "../src/lib/league/rulesForm";
-import { leagueRulesText, RULES_AUDIT_NOTE, RULES_DEFAULT_NOTE, RULES_UNREAD_NOTE, rulesPageBySlug, STORE_SIGN_IN, storeLines, storeVisible, type RulesLeague } from "../src/lib/league/rulesLoad";
+import { leagueRulesPage, leagueRulesText, RULES_AUDIT_NOTE, RULES_DEFAULT_NOTE, RULES_UNREAD_NOTE, rulesPageBySlug, STORE_SIGN_IN, storeLines, storeVisible, type RulesLeague } from "../src/lib/league/rulesLoad";
 import { rulesBlocks, rulesToText, sectionAnchor } from "../src/lib/league/rulesText";
+import { cardsOrPlain } from "../src/lib/league/rulesCards";
+import { rulesView } from "../src/lib/league/rulesView";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc";
 import { SAVED_DOC, savedRules } from "./fixtures/savedRules";
 
@@ -287,20 +289,21 @@ test("/rules alone: the sections and the link, for everyone to see", async () =>
   assert.equal(reply.flags, undefined);
   const e = reply.embeds![0];
   assert.equal(e.url, `${BASE}/l/demo/rules`);
-  assert.match(e.description!, /• Game limits/);
+  assert.match(e.description!, /^\*\*Game day\*\*\n• Disconnections/);
+  assert.doesNotMatch(e.description!, /• Game limits/); // its lines are in the sections about them
   for (const s of SAVED_DOC.sections) assert.ok(e.description!.includes(`• ${s.title}`), s.title);
   assert.ok(e.description!.includes(`(${BASE}/l/demo/rules)`) && e.description!.length <= 4096);
 });
 
 test("/rules section: that section, by name whatever the capitals or by part of it", async () => {
   const lg = league({ rules: structuredClone(SAVED_DOC) });
-  for (const asked of ["Transaction limits", "transaction LIMITS", "transaction"]) {
+  for (const asked of ["Cuts and Waivers", "cuts AND waivers", "waiver"]) {
     const reply = textOf(await ask(lg, asked));
     assert.equal(reply.flags, undefined);
     assert.equal(reply.embeds!.length, 1, asked);
-    assert.equal(reply.embeds![0].title, "Transaction limits");
-    assert.match(reply.embeds![0].description!, /^• In the offseason/);
-    assert.match(reply.embeds![0].url!, /\/l\/demo\/rules#r\d+-transaction-limits$/);
+    assert.equal(reply.embeds![0].title, "Cuts and Waivers");
+    assert.match(reply.embeds![0].description!, /^\*\*Checked by the site\*\*\n• In the offseason[\s\S]*\n\*\*Written rules\*\*\n- /);
+    assert.match(reply.embeds![0].url!, /\/l\/demo\/rules#r\d+-cuts-and-waivers$/);
     assert.equal(reply.embeds![0].footer!.text, "Demo League rules");
   }
 });
@@ -348,7 +351,10 @@ test("a long saved section reaches Discord in two embeds", async () => {
 test("the section box offers at most 25 titles, filtered by what's typed", async () => {
   const lg = league({ rules: structuredClone(SAVED_DOC) });
   assert.equal(rulesChoices(lg, "").length, 25);
-  assert.deepEqual(rulesChoices(lg, "game lim"), [{ name: "Game limits", value: "Game limits" }]);
+  assert.deepEqual(rulesChoices(lg, "chew"), [{ name: "Chew Clock", value: "Chew Clock" }]);
+  assert.deepEqual(rulesChoices(lg, "game lim"), []);
+  // a league with no written sections keeps the checked sections themselves
+  assert.deepEqual(rulesChoices(league({}), "game lim"), [{ name: "Game limits", value: "Game limits" }]);
   const picks = await autocomplete({ application_id: "a", data: { name: "rules", options: [{ name: "section", value: "trad", focused: true, type: 3 }] }, forced: { ...lg, is_public: true } } as unknown as Interaction);
   assert.ok(picks.length && picks.every((c) => /trad/i.test(c.name) && c.name.length <= 100));
 });
@@ -384,14 +390,14 @@ test("/rules alone and /rules section reply with pictures, the text reply kept f
   assert.equal(overview.embeds![0].title, "Demo League: league rules");
   assert.equal(overview.embeds![0].url, `${BASE}/l/demo/rules`);
   assert.equal(overview.embeds!.at(-1)!.footer!.text, "/rules section: shows one here");
-  assert.match(overview.fileFallback!().embeds![0].description!, /• Game limits/);
+  assert.match(overview.fileFallback!().embeds![0].description!, /• Stat Padding and Breakouts/);
 
-  const one = await rulesCmd(lg, "transaction", { base: BASE, draw: fakeDraw });
+  const one = await rulesCmd(lg, "waiver", { base: BASE, draw: fakeDraw });
   assertPictures(one, 1);
-  assert.equal(one.embeds![0].title, "Transaction limits");
-  assert.match(one.embeds![0].url!, /\/l\/demo\/rules#r\d+-transaction-limits$/);
+  assert.equal(one.embeds![0].title, "Cuts and Waivers");
+  assert.match(one.embeds![0].url!, /\/l\/demo\/rules#r\d+-cuts-and-waivers$/);
   assert.equal(one.embeds![0].footer!.text, "Demo League rules");
-  assert.match(one.fileFallback!().embeds![0].description!, /^• In the offseason/);
+  assert.match(one.fileFallback!().embeds![0].description!, /^\*\*Checked by the site\*\*\n• In the offseason/);
 });
 
 test("a picture that can't be drawn leaves the text reply, also when it's only one of several", async () => {
@@ -494,6 +500,55 @@ test("a small section really draws to a PNG, 1000 px wide and as tall as its lay
     assert.equal(data.readUInt32BE(16), 1000);
     assert.equal(data.readUInt32BE(20), page.height);
   }
+});
+
+// ---------- the same cards as the Rules page ----------
+
+/** The site's cards in the order it draws them. */
+const siteCards = async (lg: RulesLeague) => rulesView(await leagueRulesPage(lg, { store: async () => null })).groups.flatMap((g) => g.sections);
+const cardsFor = (rules: LeagueRules) => cardsOrPlain(rulesToText(rules), rules);
+
+test("/rules has the Rules page's sections: the same titles, order and anchors", async () => {
+  for (const settings of [{ rules: structuredClone(SAVED_DOC) }, {}, { rules: presetRules("standard") }]) {
+    const lg = league(settings);
+    const site = await siteCards(lg);
+    const overview = textOf(await ask(lg)).embeds![0].description!;
+    assert.deepEqual(overview.split("\n").filter((l) => l.startsWith("• ")).map((l) => l.slice(2)), site.map((s) => s.title));
+    assert.deepEqual(rulesChoices(lg, "").map((c) => c.value), site.map((s) => s.title).slice(0, 25));
+    for (const s of site) assert.equal(textOf(await ask(lg, s.title)).embeds![0].url, `${BASE}/l/demo/rules#${s.id}`, s.title);
+  }
+});
+
+test("the CPU limits are under Playing the CPU: in words, and as a table in the picture", async () => {
+  const lg = league({ rules: structuredClone(SAVED_DOC) });
+  const text = textOf(await ask(lg, "Playing the CPU")).embeds![0].description!;
+  assert.match(text, /^\*\*Checked by the site\*\*\n• When playing the CPU, each player may have at most 405 passing yards/);
+  assert.match(text, /a user may score at most 49 points\.\n\*\*Written rules\*\*\n- Playing the CPU is optional\./);
+
+  const cpu = cardsFor(savedRules()).find((s) => s.title === "Playing the CPU")!;
+  const page = wordsOf(await rulesSectionPictures("Demo", cpu));
+  for (const words of ["Limits when playing the CPU", "Passing yards", '"405"', "Total TDs (RB/WR/TE)", "Points a user's team scores", '"49"', "Checked by the site", "Written rules", "Playing the CPU is optional."]) assert.ok(page.includes(words), words);
+  assert.ok(!page.includes("each player may have at most"));
+  assert.ok(page.indexOf("Limits when playing the CPU") < page.indexOf("Playing the CPU is optional."));
+  assert.ok(page.includes('"Checked"'));
+  // without the numbers, the sentences are drawn
+  const { caps: _caps, ...plain } = cpu;
+  assert.ok(wordsOf(await rulesSectionPictures("Demo", plain)).includes("each player may have at most"));
+});
+
+test("a card with only the league's own words draws with no labels, and the overview is grouped as the page is", async () => {
+  const cards = cardsFor(savedRules());
+  const chew = wordsOf(await rulesSectionPictures("Demo", cards.find((s) => s.title === "Chew Clock")!));
+  assert.ok(!chew.includes("Written rules") && !chew.includes("Checked"));
+  const overview = wordsOf(await rulesOverviewPictures("Demo", cards));
+  const at = ["Game day", "Roster & moves", "Abilities", "Stats & the CPU", "League conduct", "Store"].map((w) => overview.indexOf(`"${w}"`));
+  assert.ok(at.every((n, i) => n > (at[i - 1] ?? -1)), at.join());
+});
+
+test("the section box is answered from the settings alone", () => {
+  // no id or slug to read anything with
+  const lg = { id: "", slug: "", name: "", settings: { rules: structuredClone(SAVED_DOC) } };
+  assert.ok(rulesChoices(lg, "cpu").some((c) => c.value === "Playing the CPU"));
 });
 
 // ---------- the Discord import is gone ----------

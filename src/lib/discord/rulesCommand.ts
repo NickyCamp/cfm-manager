@@ -1,10 +1,13 @@
-// /rules [section]: the league's rules in Discord, from the same text as the site's Rules page (league/rulesText.ts).
+// /rules [section]: the league's rules in Discord, from the same text and the same cards as the site's Rules page
+// (league/rulesText.ts, rulesCards.ts).
 // No section: an overview picture of the sections. With one: that section as pictures (rulesImage.tsx). When a picture can't be
 // drawn or sent, the reply is the text one: the list of sections, or the section in as many embeds as Discord's limits allow.
 
+import { SECTION_GROUP_LABEL, SECTION_GROUPS } from "@/lib/league/ruleGroups";
 import { rulesFrom } from "@/lib/league/rules";
+import { cardsOrPlain, limitsOf, unchecked, type CardContent, type RulesCard } from "@/lib/league/rulesCards";
 import { leagueRulesText, type LeagueRulesText, type RulesLeague } from "@/lib/league/rulesLoad";
-import { rulesToText, sectionAnchor, type RulesSection } from "@/lib/league/rulesText";
+import { rulesToText } from "@/lib/league/rulesText";
 import { BRAND, clip, type Embed, type FileUpload, type Message } from "./api";
 import { drawPng } from "./pictures";
 import { renderRulesPicture, rulesOverviewPictures, rulesSectionPictures, type RulesPicture } from "./rulesImage";
@@ -26,14 +29,15 @@ const say = (content: string): Message => ({ content, allowed_mentions: { parse:
 /** The titles for the section box. Settings only: no database read, so it answers in time. */
 export function rulesChoices(lg: RulesLeague, typed: string): { name: string; value: string }[] {
   const q = typed.trim().toLowerCase();
-  return rulesToText(rulesFrom(lg.settings).rules)
+  const { rules } = rulesFrom(lg.settings);
+  return cardsOrPlain(rulesToText(rules), rules)
     .filter((s) => s.title.toLowerCase().includes(q))
     .slice(0, 25)
     .map((s) => ({ name: s.title, value: s.title }));
 }
 
 /** The section asked for: its title whatever the capitals, or the only one with those words in it. */
-function find(sections: RulesSection[], asked: string): number {
+function find(sections: RulesCard[], asked: string): number {
   const q = asked.trim().toLowerCase();
   const exact = sections.findIndex((s) => s.title.toLowerCase() === q);
   if (exact >= 0) return exact;
@@ -57,11 +61,31 @@ function pieces(text: string, max: number): string[] {
   return out;
 }
 
+/** A card's lines as the text reply writes them: its limits from the settings, then the league's own words. */
+function textLines(s: CardContent): string[] {
+  const limits = limitsOf(s);
+  if (s.checked) return limits.map((l) => `• ${l.text}`);
+  if (!limits.length) return s.lines;
+  if (!s.lines.some((l) => l.trim())) return limits.map((l) => `• ${l.text}`);
+  const checked = limits.filter((l) => !unchecked(l.part)), rest = limits.filter((l) => unchecked(l.part));
+  return [
+    ...(checked.length ? ["**Checked by the site**", ...checked.map((l) => `• ${l.text}`)] : []),
+    ...(rest.length ? ["**Not checked by the site**", ...rest.map((l) => `• ${l.text.replace(" (not checked by the site)", "")}`)] : []),
+    "**Written rules**", ...s.lines,
+  ];
+}
+
+/** The overview's list, under the Rules page's group names when there's more than one. */
+function sectionList(sections: RulesCard[]): string[] {
+  const groups = SECTION_GROUPS.map(([key]) => ({ key, titles: sections.filter((s) => s.group === key).map((s) => `• ${s.title}`) })).filter((g) => g.titles.length);
+  return groups.flatMap((g) => (groups.length > 1 ? [`**${SECTION_GROUP_LABEL[g.key]}**`, ...g.titles] : g.titles));
+}
+
 /** One section as embeds: each description within 4096 and everything within 6000, the rest left to the site. */
-export function sectionEmbeds(league: string, s: RulesSection, url: string, note?: string): Embed[] {
+export function sectionEmbeds(league: string, s: CardContent, url: string, note?: string): Embed[] {
   const footer = `${clip(league, 100)} rules`;
   const more = `\n… [The rest is on the site](${url})`;
-  const body = [note ? `*${note}*` : "", ...s.lines.map((l) => (s.checked ? `• ${l}` : l))].filter((l, i) => i > 0 || l).join("\n").trim() || "Nothing written here yet.";
+  const body = [note ? `*${note}*` : "", ...textLines(s)].filter((l, i) => i > 0 || l).join("\n").trim() || "Nothing written here yet.";
   let room = TOTAL_MAX - s.title.length - footer.length;
   const out: string[] = [];
   for (let rest = body; rest;) {
@@ -111,10 +135,11 @@ async function pictured(text: Message, layout: () => Promise<RulesPicture[]>, en
 export async function rulesCmd(lg: RulesLeague, asked: string, env: RulesEnv): Promise<Message> {
   const url = `${env.base}/l/${lg.slug}/rules`;
   try {
-    const { sections, note } = await (env.load ? env.load(lg) : leagueRulesText(lg, { seesStore: env.seesStore, store: env.store }));
+    const { sections: plain, note, rules } = await (env.load ? env.load(lg) : leagueRulesText(lg, { seesStore: env.seesStore, store: env.store }));
+    const sections = cardsOrPlain(plain, rules);
     if (!sections.length) return say(`**${lg.name}** has no rules written yet: ${url}`);
     if (!asked.trim()) {
-      const list = [note ? `*${note}*\n` : "", ...sections.map((s) => `• ${s.title}`)].filter(Boolean).join("\n");
+      const list = [note ? `*${note}*\n` : "", ...sectionList(sections)].filter(Boolean).join("\n");
       const link = `\n\n[Read them all on the site](${url})`;
       const text: Message = {
         embeds: [{ color: BRAND, title: clip(`${lg.name}: league rules`, 256), url, description: clip(list, DESCRIPTION_MAX - link.length) + link, footer: { text: "/rules section: shows one here" } }],
@@ -124,7 +149,7 @@ export async function rulesCmd(lg: RulesLeague, asked: string, env: RulesEnv): P
     }
     const i = find(sections, asked);
     if (i < 0) return say(`There's no section called **${clip(asked.replace(/[*`_~|]/g, ""), 100)}**. Pick one from the list as you type, or read them all: ${url}`);
-    const text: Message = { embeds: sectionEmbeds(lg.name, sections[i], `${url}#${sectionAnchor(sections[i].title, i)}`, note), allowed_mentions: { parse: [] } };
+    const text: Message = { embeds: sectionEmbeds(lg.name, sections[i], `${url}#${sections[i].anchor}`, note), allowed_mentions: { parse: [] } };
     return await pictured(text, () => rulesSectionPictures(lg.name, sections[i], note), env);
   } catch (e) {
     console.error(`/rules failed for ${lg.slug}`, (e as Error).message);
