@@ -74,7 +74,7 @@ const CONNECTIONS = (process.env.CONNECTIONS || "").split(",").map((x) => x.trim
 type League = {
   id: string; slug: string; name: string; ea_league_id: number; console: string;
   ea_connection_id: string | null; last_sync_key: string | null; last_synced_at: string | null; last_sync_status: string | null;
-  settings: { discord?: { guildId?: string; channelId?: string | null; videos?: Partial<Record<AlertEvent, AlertVideo>> }; marketChannels?: unknown; gameChannels?: unknown; activity?: unknown; tradeChannels?: TradeChannels; tradeBlock?: TradeBlockState; txChannels?: TxChannelsState; tradePicks?: TradePicks } | null;
+  settings: { discord?: { guildId?: string; channelId?: string | null; videos?: Partial<Record<AlertEvent, AlertVideo>> }; marketChannels?: unknown; gameChannels?: unknown; cpuGames?: unknown; activity?: unknown; tradeChannels?: TradeChannels; tradeBlock?: TradeBlockState; txChannels?: TxChannelsState; tradePicks?: TradePicks } | null;
 };
 
 const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").replace(/\/$/, "");
@@ -222,9 +222,10 @@ async function refreshActivity(lg: League, log: (s: string) => void, clock: Cloc
   }
 }
 
-/** Asks the site to post box scores in the game channels of games that just went final (only if /gamechannels was run). */
+/** Asks the site to post box scores in the game channels of games that just went final (only if /gamechannels was run),
+ *  and to check any /cpugame games. */
 async function refreshGameChannels(lg: League, log: (s: string) => void, clock: Clock) {
-  if (!lg.settings?.gameChannels || !process.env.EA_TOKEN_KEY) return;
+  if (!(lg.settings?.gameChannels || lg.settings?.cpuGames) || !process.env.EA_TOKEN_KEY) return;
   try {
     const { ts, sig } = signWorkerCall(lg.slug);
     const res = await fetch(`${APP_URL}/api/leagues/${lg.slug}/discord/games`, { method: "POST", headers: { "x-cfm-ts": ts, "x-cfm-sig": sig }, signal: siteWait(clock) });

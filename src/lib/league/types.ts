@@ -118,6 +118,7 @@ export type Game = {
   as: number;
   final: boolean;
   simmed: boolean | null; // null = unknown
+  eaSimmed?: boolean | null; // what EA said, kept when a /set force overlays simmed (simSeen.ts eaSimmedOf)
   hadUser?: { home: boolean; away: boolean }; // each side had a user when a sync first saw it played (build.ts recordGameUsers)
   gotw: boolean;
   disconnect?: boolean; // /set disconnect: both users get a game played (activity), bets void, result as EA reports it

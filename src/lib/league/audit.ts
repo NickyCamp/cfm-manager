@@ -34,6 +34,7 @@ import type { PickMove } from "./picks";
 import { logFindings, describeLogRules } from "./auditLog";
 import { cycleOf, firstSignings, RESIGN_TITLE, stageOf } from "./txStage";
 import { money } from "./format";
+import { eaSimmedOf } from "./simSeen";
 import { ABILITY_TIERS, approvalKey, CAP_STATS, fromAuditRules, playGrace, toAuditRules, type AuditRules, type CapStat, type DuplicateScope, type LeagueRules, type RuleApprovals } from "./rules";
 
 export { DEFAULT_AUDIT_RULES, auditRulesOf, type AuditRules, type LeagueRules } from "./rules";
@@ -145,6 +146,9 @@ export type Finding = { team: number; severity: "violation" | "watch" | "approva
 /** The logged move a position finding is about (approvalKey: player, from, to and when), for the automatic posts
  *  (auditKeys.ts). Kept beside the findings so what the audits return stays as it was. */
 export const findingMoves = new WeakMap<Finding, string>();
+/** The game a per-game finding is in, kept beside the findings for the same reason: /cpugame posts one game's
+ *  findings, and the automatic posts leave marked games to it. */
+export const findingGames = new WeakMap<Finding, number>();
 /** A move an admin approved: no finding any more, kept so it can be shown and undone. */
 /** `by` is the admin's user id ("" unknown): the audit's own words never name them. */
 export type Approved = { team: number; key: string; text: string; by: string };
@@ -480,7 +484,10 @@ export function auditPlayers(d: LeagueData, h: LeagueHistory | null, input: Leag
   return { kind: "players", findings, notes, checked: pos?.checked ?? `${teams.length} user teams`, ...(pos?.approved.length ? { approved: pos.approved } : {}) };
 }
 
-export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamId?: number): AuditResult {
+/** `cpuMarks` (/cpugame, cpuGames.ts): game id → the team whose user played it against the CPU. Such a game is checked
+ *  for that side only, under the rules for playing the CPU, and only when EA reports it played (a /set force shows it
+ *  simmed on the site). Season-long rules count it like any other game. */
+export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamId?: number, cpuMarks?: ReadonlyMap<number, number>): AuditResult {
   const rules = full(input);
   const g = rules.games, pad = rules.padding;
   const playerCaps = pad.playerCaps.on ? (Object.entries(pad.playerCaps.caps) as [CapStat, number][]) : [];
@@ -491,13 +498,15 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   // Season-long rules (catch share, pass/rush TD split) count every finished game, simmed or not (Nick, 2026-12-10);
   // only the per-game rules (catches in a game, play calling, padding) skip sims.
   const inScope = d.games.filter((x) => x.stage === 1 && x.final && x.home && x.away && (g.includePlayoffs || x.week < 18));
-  const games = inScope.filter((x) => x.simmed === false || (x.simmed == null && g.includeUnknown));
+  const marked = new Map<number, number>();
+  for (const x of inScope) { const t = cpuMarks?.get(x.id); if (t === x.home || t === x.away) marked.set(x.id, t); }
+  const games = inScope.filter((x) => (marked.has(x.id) ? eaSimmedOf(x) === false : x.simmed === false || (x.simmed == null && g.includeUnknown)));
   const gameById = new Map(games.map((x) => [x.id, x]));
   const seasonById = new Map(inScope.map((x) => [x.id, x]));
   const human = (t: Team | undefined) => Boolean(t?.user);
   const findings: Finding[] = [];
   const unknown = games.filter((x) => x.simmed == null).length;
-  const simmed = d.games.filter((x) => x.stage === 1 && x.final && x.simmed === true).length;
+  const simmed = d.games.filter((x) => x.stage === 1 && x.final && x.simmed === true && !(marked.has(x.id) && eaSimmedOf(x) === false)).length;
   const label = (id: number) => {
     const x = gameById.get(id)!;
     return `${x.week >= 18 ? ["Wild Card", "Divisional", "Conference", "", "Super Bowl"][x.week - 18] : `Wk ${x.week + 1}`} ${teams.get(x.away)?.abbr} @ ${teams.get(x.home)?.abbr}${x.simmed == null ? " (sim?)" : ""}`;
@@ -508,21 +517,24 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   const perGame = new Map<string, Agg>(), season = new Map<number, Agg>();
   const agg = (m: Map<string | number, Agg>, k: string | number) => m.get(k) || m.set(k, { rc: 0, ptd: 0, rtd: 0, pass: 0, run: 0, byP: new Map() }).get(k)!;
   for (const l of d.lines) {
-    if (!seasonById.has(l.g) || (teamId && l.t !== teamId) || !human(teams.get(l.t))) continue;
-    const targets = [agg(season as Map<string | number, Agg>, l.t)];
-    if (gameById.has(l.g)) targets.push(agg(perGame as Map<string | number, Agg>, `${l.g}:${l.t}`));
+    if (!seasonById.has(l.g) || (teamId && l.t !== teamId)) continue;
+    const user = human(teams.get(l.t)), only = marked.get(l.g);
+    const targets = user ? [agg(season as Map<string | number, Agg>, l.t)] : [];
+    if (gameById.has(l.g) && (only == null ? user : l.t === only)) targets.push(agg(perGame as Map<string | number, Agg>, `${l.g}:${l.t}`));
     for (const a of targets) {
       a.rc += l.rc || 0; a.ptd += l.ptd || 0; a.rtd += l.rtd || 0;
       a.pass += (l.pa || 0) + (l.psk || 0); a.run += l.ra || 0;
       if (l.rc) a.byP.set(l.p, (a.byP.get(l.p) || 0) + l.rc);
     }
   }
+  /** A finding about one game. */
+  const inGame = (gid: number, f: Finding) => { findingGames.set(f, gid); findings.push(f); };
   for (const [k, a] of perGame) {
     const [gid, tid] = k.split(":").map(Number);
     for (const [pid, rc] of g.catchGame.on ? a.byP : []) {
       if (rc < g.catchGame.catches || rc / a.rc <= g.catchGame.share) continue;
       const p = players.get(pid);
-      findings.push({ team: tid, severity: "violation", rule: "Catches in a game", players: [pid], text: `${p ? name(p) : pid} (${p?.pos ?? "?"}): ${rc} of ${a.rc} catches (${pct(rc / a.rc)}) in ${label(gid)}; limit ${pct(g.catchGame.share)} at ${g.catchGame.catches}+` });
+      inGame(gid, { team: tid, severity: "violation", rule: "Catches in a game", players: [pid], text: `${p ? name(p) : pid} (${p?.pos ?? "?"}): ${rc} of ${a.rc} catches (${pct(rc / a.rc)}) in ${label(gid)}; limit ${pct(g.catchGame.share)} at ${g.catchGame.catches}+` });
     }
   }
   const regDone = !d.games.some((x) => x.stage === 1 && x.week < 18 && x.home && x.away && !x.final);
@@ -563,14 +575,15 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
       const grace = playGrace(g.playCall) && Math.abs(behind) >= g.playCall.blowoutMargin && (passing ? behind > 0 : behind < 0);
       const limit = grace ? g.playCall.blowoutShare : g.playCall.share;
       if (share <= limit) continue;
-      findings.push({ team: tid, severity: "violation", rule: "Play-calling split", text: `${pct(share)} ${passing ? "passing" : "running"} (${a.pass} pass plays, ${a.run} runs) in ${label(gid)}${grace ? ` (${behind > 0 ? "lost" : "won"} by ${Math.abs(behind)}: limit ${pct(limit)})` : `; limit ${pct(limit)} either way`}` });
+      inGame(gid, { team: tid, severity: "violation", rule: "Play-calling split", text: `${pct(share)} ${passing ? "passing" : "running"} (${a.pass} pass plays, ${a.run} runs) in ${label(gid)}${grace ? ` (${behind > 0 ? "lost" : "won"} by ${Math.abs(behind)}: limit ${pct(limit)})` : `; limit ${pct(limit)} either way`}` });
     }
   }
   if (pad.blowout.on) {
     for (const x of games) {
       const margin = Math.abs(x.hs - x.as), winner = x.hs > x.as ? x.home : x.away;
-      if (margin <= pad.blowout.margin || !human(teams.get(winner)) || (teamId && winner !== teamId)) continue;
-      findings.push({ team: winner, severity: "violation", rule: "Blowout margin", text: `won ${label(x.id)} by ${margin} (${Math.max(x.hs, x.as)}–${Math.min(x.hs, x.as)}); limit ${pad.blowout.margin}` });
+      const theirs = marked.has(x.id) ? winner === marked.get(x.id) : human(teams.get(winner));
+      if (margin <= pad.blowout.margin || !theirs || (teamId && winner !== teamId)) continue;
+      inGame(x.id, { team: winner, severity: "violation", rule: "Blowout margin", text: `won ${label(x.id)} by ${margin} (${Math.max(x.hs, x.as)}–${Math.min(x.hs, x.as)}); limit ${pad.blowout.margin}` });
     }
   }
   // Stat limits: every game checked above, or only a user's games against the CPU that were really played
@@ -580,11 +593,11 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   const sides = (x: (typeof games)[number]) => x.hadUser ?? { home: human(teams.get(x.home)), away: human(teams.get(x.away)) };
   const oneUser = (x: (typeof games)[number]) => sides(x).home !== sides(x).away;
   const userIn = (x: (typeof games)[number], tid: number) =>
-    !vsCpu ? human(teams.get(tid)) : tid === x.home ? sides(x).home : tid === x.away && sides(x).away;
-  const sure = (x: (typeof games)[number]) => !vsCpu || Boolean(x.hadUser);
+    marked.has(x.id) ? tid === marked.get(x.id) : !vsCpu ? human(teams.get(tid)) : tid === x.home ? sides(x).home : tid === x.away && sides(x).away;
+  const sure = (x: (typeof games)[number]) => marked.has(x.id) || !vsCpu || Boolean(x.hadUser);
   const capSeverity = (x: (typeof games)[number]): Finding["severity"] => (sure(x) ? "violation" : "review");
   const unsureOwners = (x: (typeof games)[number]) => (sure(x) ? "" : " (user/CPU taken from current owners)");
-  const capGames = vsCpu ? new Set(games.filter((x) => x.simmed === false && oneUser(x)).map((x) => x.id)) : new Set(gameById.keys());
+  const capGames = vsCpu ? new Set(games.filter((x) => marked.has(x.id) || (x.simmed === false && oneUser(x))).map((x) => x.id)) : new Set(gameById.keys());
   const against = vsCpu ? " vs the CPU" : "";
   if (playerCaps.length) {
     for (const l of d.lines) {
@@ -596,7 +609,7 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
         if (cap.positions && !cap.positions.includes(p?.pos ?? "")) continue;
         const v = cap.fields.reduce((n, f) => n + (l[f] || 0), 0);
         if (v <= max) continue;
-        findings.push({ team: l.t, severity: capSeverity(x), rule: "Player game cap", players: [l.p], text: `${p ? name(p) : l.p} (${p?.pos ?? "?"}): ${v} ${cap.label} in ${label(l.g)}${against}; limit ${max}${unsureOwners(x)}` });
+        inGame(x.id, { team: l.t, severity: capSeverity(x), rule: "Player game cap", players: [l.p], text: `${p ? name(p) : l.p} (${p?.pos ?? "?"}): ${v} ${cap.label} in ${label(l.g)}${against}; limit ${max}${unsureOwners(x)}` });
       }
     }
   }
@@ -605,7 +618,7 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
       if (!capGames.has(x.id)) continue;
       for (const [tid, points] of [[x.home, x.hs], [x.away, x.as]] as const) {
         if (points <= teamPoints || !userIn(x, tid) || (teamId && tid !== teamId)) continue;
-        findings.push({ team: tid, severity: capSeverity(x), rule: "Team points cap", text: `scored ${points} in ${label(x.id)}${against}; limit ${teamPoints}${unsureOwners(x)}` });
+        inGame(x.id, { team: tid, severity: capSeverity(x), rule: "Team points cap", text: `scored ${points} in ${label(x.id)}${against}; limit ${teamPoints}${unsureOwners(x)}` });
       }
     }
   }
@@ -617,6 +630,7 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
     const unsure = inScope.filter((x) => x.simmed == null && oneUser(x)).length;
     notes.push(`Stat limits against the CPU: ${capGames.size} played game${capGames.size === 1 ? "" : "s"} checked${unsure ? `; ${unsure} left out because it isn't known whether ${unsure === 1 ? "it was" : "they were"} played or simmed` : ""}.`);
   }
+  if (marked.size) notes.push(`Marked as played vs the CPU with /cpugame: ${marked.size} game${marked.size === 1 ? "" : "s"}. Only that user's side is checked, and only when EA reports the game played.`);
   if (d.lineTeamFix?.fixed) notes.push(`${d.lineTeamFix.fixed} stat lines EA had moved to a player's new team were put back on the team he played for${d.lineTeamFix.unresolved ? ` (${d.lineTeamFix.unresolved} couldn't be placed)` : ""}.`);
   if (!regDone && (g.seasonCatch.on || g.tdSplit.on)) notes.push("Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers.");
   if (pad.lateLead.on) notes.push("Late-lead aggression is turned on but isn't checked: the league data has no play-by-play.");

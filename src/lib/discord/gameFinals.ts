@@ -6,11 +6,15 @@
 // 15 minutes (/api/cron/game-channels) deletes channels whose box score is 12+ hours old, and a week's category
 // once every channel in it is closed. After an advance, every earlier week's category is deleted outright. Closed channels stay in the saved state (closedAt), so running
 // /gamechannels again for that week never brings them back, and /set can still pick those games.
+//
+// Games an admin marked with /cpugame are checked here too (cpuChecks.ts), after the box scores and before any
+// channel is deleted.
 import { forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import type { Game, LeagueData, Team } from "@/lib/league/types";
 import { BRAND, hexColor, tidy, type Embed } from "./api";
+import { cpuGameChecks } from "./cpuChecks";
 import { leagueBySlug } from "./links";
 import type { gamePicture } from "./pictures";
 import { dc, dcWithFiles, isGone, sleep, withMaxWait } from "./rest";
@@ -160,7 +164,16 @@ async function closeWeek(wk: GameChannels["weeks"][string]): Promise<boolean> {
 /** Posts box scores for games that went final, then closes what's due. `withData` false = closing only (no data load). */
 export async function gameChannelFinals(slug: string, withData = true): Promise<string> {
   const lg = await leagueBySlug(slug);
-  if (!lg?.settings?.gameChannels) return "No game channels.";
+  if (!lg?.settings?.gameChannels) {
+    // /cpugame marks are still checked (#game-audits only), e.g. after /gamechannels action:Remove
+    if (withData && lg?.settings?.cpuGames) {
+      forgetLeagueData(slug);
+      const d = await getLeagueData(slug).catch(() => null);
+      const checked = d ? (await cpuGameChecks(slug, d, { weeks: {} })).log : [];
+      return ["No game channels.", ...checked].join("; ");
+    }
+    return "No game channels.";
+  }
   return withMaxWait(WAIT_CAP_MS, () => withLeagueLock(lg.id, "gameChannels", BUSY, async () => {
     const fresh = await leagueBySlug(slug);
     const state = readGameChannels(fresh?.settings?.gameChannels);
@@ -209,8 +222,15 @@ export async function gameChannelFinals(slug: string, withData = true): Promise<
             await sleep(300);
           }
         }
+        // /cpugame games: after the box scores, before a channel can be deleted below. Its own failures stay its own.
+        let cpuDone = true;
+        if (fresh?.settings?.cpuGames) {
+          const cpu = await cpuGameChecks(slug, d, state).catch((e: Error) => ({ ok: false, log: [`vs-CPU check failed: ${e.message}`] }));
+          cpuDone = cpu.ok;
+          log.push(...cpu.log);
+        }
         // finalsAt stops the cron looking again until the next sync, so only when nothing is left to post
-        if (allPosted) { state.finalsAt = new Date().toISOString(); changed = true; }
+        if (allPosted && cpuDone) { state.finalsAt = new Date().toISOString(); changed = true; }
         else console.error("game channel finals incomplete", slug, log.join("; "));
         // After an advance (Nick, 2026-11-22: "delete the previous week/s category when we advance"): every week
         // category before the league's current week goes, open channels and all.

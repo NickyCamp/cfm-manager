@@ -62,7 +62,7 @@ type Pick = { g: Game; channelId: string | null; category: string };
 /** The games /set can pick: every game with a channel in the game channel categories (any week built
  *  with /gamechannels, newest week first). Only if there are none, this week's games without channels.
  *  (Nick, 2026-11-19: it showed nothing when the league had moved past the current week's games.) */
-function candidates(lg: LinkedLeague, d: LeagueData): Pick[] {
+export function candidates(lg: LinkedLeague, d: LeagueData): Pick[] {
   const byId = new Map(d.games.map((g) => [String(g.id), g]));
   const weeks = Object.entries(readGameChannels(lg.settings?.gameChannels).weeks)
     .sort(([a], [b]) => b.localeCompare(a, undefined, { numeric: true }));

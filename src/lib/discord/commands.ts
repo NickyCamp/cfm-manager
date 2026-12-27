@@ -342,6 +342,16 @@ export const COMMANDS = [
     ],
   },
   {
+    // /cpugame (Nick): a forced user plays the opponent's team (on auto) against the CPU; their side is audited.
+    name: "cpugame",
+    description: "Admins: mark who's playing the CPU in a game, post the vs-CPU rules and audit them",
+    ...SERVER_ONLY,
+    options: [
+      { type: USER, name: "user", description: "The user playing the CPU (they run one of the two teams)", required: true },
+      { type: STRING, name: "game", description: "Leave empty in the game's channel; else pick the game (start typing a team)", required: false, autocomplete: true },
+    ],
+  },
+  {
     name: "gamechannels",
     description: "Admins: a new category per week (e.g. 2027 - Week 1) with a channel per game; empty = this week",
     ...SERVER_ONLY,
