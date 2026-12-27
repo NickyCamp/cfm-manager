@@ -47,7 +47,7 @@ function NameCell({ name }: { name: string }) {
   );
 }
 
-function Header({ title, sub, tint }: { title: string; sub: string; tint: string }) {
+export function Header({ title, sub, tint }: { title: string; sub: string; tint: string }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", justifyContent: "center", height: HEAD, padding: "0 32px", borderBottom: `2px solid ${LINE}`,
       backgroundImage: `linear-gradient(90deg, ${tint}, ${PANEL} 60%)` }}>
@@ -57,11 +57,11 @@ function Header({ title, sub, tint }: { title: string; sub: string; tint: string
   );
 }
 
-function Foot({ text }: { text: string }) {
+export function Foot({ text }: { text: string }) {
   return <div style={{ display: "flex", marginTop: "auto", padding: "12px 32px 18px", fontSize: 19, fontWeight: 700, color: SOFT }}>{text}</div>;
 }
 
-function ConfHead({ name }: { name: string }) {
+export function ConfHead({ name }: { name: string }) {
   return (
     <div style={{ display: "flex", alignItems: "center", height: CONF_H, fontSize: 40, fontWeight: 800, letterSpacing: 2, textTransform: "uppercase", borderBottom: `3px solid ${INK}`, marginBottom: 12 }}>{name}</div>
   );
@@ -175,7 +175,7 @@ function Mark({ mark }: { mark: string }) {
   );
 }
 
-function SeedRow({ s, h, logos, last, gb }: { s: Seed; h: number; logos: Logos; last?: boolean; gb?: string }) {
+export function SeedRow({ s, h, logos, last, gb }: { s: Seed; h: number; logos: Logos; last?: boolean; gb?: string }) {
   const t = s.c.team, hunt = gb != null;
   return (
     <div style={{ display: "flex", alignItems: "center", height: h, paddingRight: 12, borderBottom: last ? "none" : `1px solid ${LINE}` }}>

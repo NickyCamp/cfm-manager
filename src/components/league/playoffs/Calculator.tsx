@@ -6,7 +6,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { recText, type Picture } from "@/lib/league/playoffs";
-import { decodeScenario, encodeScenario, openGames, regularDone, scenarioPicture, type Pick3, type Picks, type ScData, type ScGame, type ScTeam } from "@/lib/league/scenario";
+import { decodeScenario, encodeScenario, openGames, regularDone, scenarioImagePath, scenarioPicture, type Pick3, type Picks, type ScData, type ScGame, type ScTeam } from "@/lib/league/scenario";
 import { appliedPicks, bracket, type BracketPicks } from "@/lib/league/scenarioBracket";
 import { TeamBadge } from "@/components/league/TeamBadge";
 import { BracketPicker } from "./BracketPicker";
@@ -15,7 +15,7 @@ import { MARK_LEGEND, SeedTable } from "./SeedTable";
 
 const STALE = "This scenario link doesn't match the current schedule, so its picks aren't applied.";
 
-export function Calculator({ slug, data, code }: { slug: string; data: ScData; code: string }) {
+export function Calculator({ slug, data, code, version }: { slug: string; data: ScData; code: string; version: string }) {
   const [start] = useState(() => (code ? decodeScenario(data, code) : null));
   const [picks, setPicks] = useState<Picks>(() => (start?.ok ? start.picks : {}));
   const [rounds, setRounds] = useState<BracketPicks>(() => (start?.ok ? start.bracket : {}));
@@ -69,6 +69,9 @@ export function Calculator({ slug, data, code }: { slug: string; data: ScData; c
         </p>
         <button type="button" className="btn btn-quiet pc-btn" onClick={reset} disabled={!share}>Reset</button>
         <CopyLink code={share} />
+        {share
+          ? <a className="btn btn-quiet pc-btn" href={scenarioImagePath(slug, share, version)} download={`${slug}-playoff-scenario.png`}>Download picture</a>
+          : <button type="button" className="btn btn-quiet pc-btn" disabled>Download picture</button>}
       </div>
       {note && <p className="notice" role="status">{note}</p>}
       <p className="muted pc-intro">

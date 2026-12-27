@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { headers } from "next/headers";
 import { getLeagueData } from "@/lib/league/load";
 import { playoffPicture, PLAYOFF_ROUNDS, recText, REG_WEEKS, tieNote } from "@/lib/league/playoffs";
 import { NoData, TeamBadge } from "@/components/league/bits";
@@ -9,10 +10,34 @@ import { PlayoffTabs } from "@/components/league/playoffs/PlayoffTabs";
 import { Calculator } from "@/components/league/playoffs/Calculator";
 import { scenarioData } from "@/lib/league/scenarioData";
 import { bracket } from "@/lib/league/scenarioBracket";
-import { regularDone, seasonOver, type ScData } from "@/lib/league/scenario";
+import { decodeScenario, regularDone, scenarioImagePath, scenarioVersion, seasonOver, type ScData } from "@/lib/league/scenario";
 
-export const metadata: Metadata = { title: "Playoff picture" };
 type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ s?: string | string[] }> };
+
+/** A scenario link (?s=…) previews as its own picture when pasted into Discord. */
+export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
+  const plain: Metadata = { title: "Playoff picture" };
+  try {
+    const [{ slug }, { s }] = await Promise.all([params, searchParams]);
+    if (typeof s !== "string" || !s) return plain;
+    const d = await getLeagueData(slug);
+    if (!d || !decodeScenario(scenarioData(d), s).ok) return plain;
+    const h = await headers();
+    const host = h.get("x-forwarded-host") ?? h.get("host");
+    if (!host) return plain;
+    const image = `${h.get("x-forwarded-proto") ?? "https"}://${host}${scenarioImagePath(slug, s, scenarioVersion(d))}`;
+    const title = `${slug.toUpperCase()} playoff scenario`;
+    const description = "Seeds and bracket with these picks. Open the link to change them.";
+    return {
+      title: "Playoff scenario", description,
+      openGraph: { title, description, images: [{ url: image }] },
+      twitter: { card: "summary_large_image", title, description, images: [image] },
+    };
+  } catch (e) {
+    console.error("playoff scenario preview", (e as Error).message);
+    return plain;
+  }
+}
 
 export default async function Playoffs({ params, searchParams }: Props) {
   const { slug } = await params;
@@ -107,7 +132,7 @@ export default async function Playoffs({ params, searchParams }: Props) {
       <div className="wrap">
         <h2>Playoff picture</h2>
         {calc
-          ? <PlayoffTabs startOn={code ? "calc" : "picture"} label={regularDone(calc) ? "Pick the bracket" : "Calculator"} picture={picture}><Calculator slug={slug} data={calc} code={code} /></PlayoffTabs>
+          ? <PlayoffTabs startOn={code ? "calc" : "picture"} label={regularDone(calc) ? "Pick the bracket" : "Calculator"} picture={picture}><Calculator slug={slug} data={calc} code={code} version={scenarioVersion(d)} /></PlayoffTabs>
           : picture}
       </div>
     </main>

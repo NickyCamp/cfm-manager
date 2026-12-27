@@ -7,6 +7,8 @@ import { playoffPicture, tieNote, type Picture } from "../src/lib/league/playoff
 import { decodeScenario, encodeScenario, openGames, regularDone, scenarioPicture, seasonOver, type Picks, type ScData, type ScGame, type ScTeam } from "../src/lib/league/scenario";
 import { appliedPicks, bracket, type BracketPicks } from "../src/lib/league/scenarioBracket";
 import { scenarioData } from "../src/lib/league/scenarioData";
+import { renderScenario, scenarioNode, scenarioView } from "../src/lib/discord/scenarioImage";
+import { scenarioImagePath, scenarioVersion } from "../src/lib/league/scenario";
 import { canCheckAll, everyOutcome, exactNeed, ownText, promises, resultText, simNeed, unpickedGames } from "../src/lib/league/scenarioNeeds";
 import { IN_PLAYOFFS, oddsText, simulation, TOP_SEED, WON_DIVISION } from "../src/lib/league/scenarioOdds";
 import { homeWinChances, marketBook } from "../src/lib/league/markets";
@@ -353,4 +355,35 @@ test("needs from the simulation: wins needed, help that matters, and only certai
   if (eliminated) assert.equal(promises(data, {}, eliminated.c.id).current, "e");
   const best = seeds[0].c.id;
   assert.ok(["*", "z", "x"].includes(promises(data, {}, best).winOut));
+});
+
+// ---------- the picture ----------
+
+test("the scenario picture is a PNG as tall as worked out, with and without a bracket", async () => {
+  const data = scenarioData(standingsLeague(16));
+  const picks: Picks = Object.fromEntries(openGames(data).map((g) => [g.id, "a"]));
+  const { picks: rounds } = playThrough(data, scenarioPicture(data, picks));
+  const code = encodeScenario(data, picks, rounds);
+  for (const s of [encodeScenario(data, picks), code, ""]) {
+    const res = await renderScenario(data, "Test League", s, "public, max-age=600");
+    const png = Buffer.from(await res.arrayBuffer());
+    assert.equal(res.headers.get("content-type"), "image/png");
+    assert.equal(res.headers.get("cache-control"), "public, max-age=600");
+    assert.ok(png.length > 1000);
+    assert.equal(png.subarray(1, 4).toString("latin1"), "PNG");
+    assert.equal(png.readUInt32BE(16), 1000);
+    assert.equal(png.readUInt32BE(20), scenarioNode(data, "Test League", s).height);
+  }
+  const full = scenarioView(data, code);
+  assert.equal(full.note, "16 games picked · 13 playoff picks");
+  assert.equal(full.tree!.slots[12].winner, rounds[12]);
+  assert.equal(scenarioView(data, encodeScenario(data, picks)).tree, null, "no bracket until one is picked");
+  assert.equal(scenarioView(data, "1.2028.16.nope.h").note, "This link is out of date: today's picture");
+  assert.deepEqual(rows(scenarioView(data, "garbage").pic), rows(scenarioPicture(data)));
+});
+
+test("the picture's address changes with the data", () => {
+  const a = scenarioVersion({ builtAt: "x", pulledAt: "1" }), b = scenarioVersion({ builtAt: "x", pulledAt: "2" });
+  assert.notEqual(a, b);
+  assert.equal(scenarioImagePath("ncl", "1.2028.15.abc.h-a", a), `/api/discord/scenario?l=ncl&s=1.2028.15.abc.h-a&v=${a}`);
 });

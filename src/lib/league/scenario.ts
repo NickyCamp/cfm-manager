@@ -51,6 +51,14 @@ export const regularDone = (data: ScData) => data.games.length > 0 && data.games
 /** The Super Bowl has been played: there is nothing left to pick. */
 export const seasonOver = (data: ScData) => data.playoff.some((g) => g.w === 22 && g.f);
 
+/** The scenario's picture: the page's link preview and its download. `version` changes with the data (and the drawing),
+ *  so a cached copy is never shown for a newer sync. */
+export const scenarioImagePath = (slug: string, code: string, version: string) =>
+  `/api/discord/scenario?l=${encodeURIComponent(slug)}&s=${encodeURIComponent(code)}&v=${version}`;
+
+const SCENARIO_RENDER = "1"; // bump when the picture's drawing changes
+export const scenarioVersion = (d: { builtAt: string; pulledAt: string }) => hashText(`${SCENARIO_RENDER}|${d.pulledAt}|${d.builtAt}`).toString(36);
+
 // ---------------------------------------------------------------- the link
 //
 // s=1.<year>.<from>.<check>.<picks>[.<bracket>]
