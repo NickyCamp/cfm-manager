@@ -1,0 +1,41 @@
+// /l/<slug>/archetypes?player=<id>&incentives=1, the Abilities tab's link: the page starts with "EML Incentives" ticked in an
+// EML league, and does nothing in any other. The real page over a made-up league (tests/fixtures/discordWorld.ts).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { discordWorld, smallLeague } from "./fixtures/discordWorld";
+import { ratings } from "./fixtures/playerChangesFixture";
+import ArchetypesPage from "../src/app/l/[slug]/archetypes/page";
+
+(globalThis as { React?: unknown }).React = React;
+
+const league = smallLeague();
+const data = { ...league, players: [{ ...league.players[0], id: 1, dev: 2 as const, ratings: ratings({}), slots: [] }] };
+const router = { push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} };
+
+/** The ticks on the fastest path panel, and whether each is ticked. */
+async function ticks(slug: string, incentives?: string | string[]) {
+  const page = await ArchetypesPage({ params: Promise.resolve({ slug }), searchParams: Promise.resolve({ player: "1", incentives: incentives as string }) });
+  const html = renderToStaticMarkup(React.createElement(AppRouterContext.Provider, { value: router as never }, page));
+  const found = [...html.matchAll(/<label class="ac-path-check"[^>]*><input type="checkbox"([^>]*)\/>(.*?)<\/label>/g)];
+  return Object.fromEntries(found.map(([, attrs, label]) => [label.replace(/<!-- -->/g, "").trim().split(/[ :]/)[0], /\bchecked=""/.test(attrs)]));
+}
+
+test("?incentives=1 starts an EML league with EML Incentives ticked, and neither store tick", async () => {
+  discordWorld({ slug: "eml27test", data });
+  assert.deepEqual(await ticks("eml27test", "1"), { "In-game": true, Store: false, Christmas: false, EML: true });
+});
+
+test("anything but 1 is off", async () => {
+  discordWorld({ slug: "eml27off", data });
+  for (const value of [undefined, "", "0", "true", "yes", "11", ["1", "1"]]) {
+    assert.deepEqual(await ticks("eml27off", value), { "In-game": true, Store: false, Christmas: false, EML: false }, JSON.stringify(value));
+  }
+});
+
+test("?incentives=1 does nothing for NCL", async () => {
+  discordWorld({ slug: "ncltest", data });
+  assert.deepEqual(await ticks("ncltest", "1"), { "In-game": true, Store: false, Christmas: false });
+});

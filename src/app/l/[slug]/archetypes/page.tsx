@@ -10,14 +10,14 @@ import { loadCalcStore } from "@/lib/store/site";
 import { ArchetypeTool, type CalcListPlayer, type CalcPlayer } from "./ArchetypeTool";
 
 export const metadata: Metadata = { title: "Archetype calculator" };
-type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ player?: string }> };
+type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ player?: string; incentives?: string }> };
 
 const OFFENSE = ["QB", "HB", "FB", "WR", "TE", "LT", "LG", "C", "RG", "RT"];
 const DEFENSE = ["LEDG", "REDG", "DT", "SAM", "MIKE", "WILL", "CB", "FS", "SS"];
 
 export default async function ArchetypesPage({ params, searchParams }: Props) {
   const { slug } = await params;
-  const { player } = await searchParams;
+  const { player, incentives } = await searchParams;
   const d = await getLeagueData(slug);
   if (!d) return <NoData />;
 
@@ -55,7 +55,7 @@ export default async function ArchetypesPage({ params, searchParams }: Props) {
           Pick a player, change any rating, and see his overall, every archetype rating and the abilities he qualifies for.
           Archetype ratings are estimated (EA doesn&apos;t export them); the formulas match in-game overall within a point for nearly every player.
         </p>
-        <ArchetypeTool key={selected?.id ?? 0} slug={slug} list={list} player={selected} arch={A} abilities={abilities} positions={positions} labels={RATING_LABEL} store={store} />
+        <ArchetypeTool key={selected?.id ?? 0} slug={slug} list={list} player={selected} arch={A} abilities={abilities} positions={positions} labels={RATING_LABEL} store={store} incentives={incentives} />
       </div>
     </main>
   );
