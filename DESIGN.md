@@ -85,6 +85,10 @@ Flat. Depth is Night → Panel → Rail with 1px Seam borders. Shadows are only 
 - **Site header:** solid Night bar, hairline seam, sticky.
 - **Player card:** unchanged (5:7, foil by dev trait, holo on the site only).
 
+## Seasonal looks
+
+The system above is the normal look. A season swaps the tokens for a date range, with no deploy when it ends: the dates are in `src/lib/theme.ts`, the `:root[data-theme="…"]` block and decorations in `globals.css`. Decorations are `aria-hidden`, sit behind content, never take clicks and stop for reduced motion. Current entry: New Year's (midnight and gold, silver and gold stripe, confetti, fireworks, Limelight on titles, menus and team names), through January 7, 2027; its glows and drifting confetti are the season's exception to the flat rule.
+
 ## Do's and Don'ts
 
 ### Do:
