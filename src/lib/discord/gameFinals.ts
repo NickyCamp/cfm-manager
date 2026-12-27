@@ -6,12 +6,16 @@
 // 15 minutes (/api/cron/game-channels) deletes channels whose box score is 12+ hours old, and a week's category
 // once every channel in it is closed. After an advance, every earlier week's category is deleted outright. Closed channels stay in the saved state (closedAt), so running
 // /gamechannels again for that week never brings them back, and /set can still pick those games.
+//
+// Games an admin marked with /cpugame are checked here too (cpuChecks.ts), after the box scores and before any
+// channel is deleted.
 import { forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import type { Game, LeagueData, Team } from "@/lib/league/types";
 import { BRAND, hexColor, tidy, type Embed } from "./api";
-import { leagueBySlug } from "./links";
+import { cpuGameChecks, type CpuCheckResult } from "./cpuChecks";
+import { leagueBySlugStrict, type LinkedLeague } from "./links";
 import type { gamePicture } from "./pictures";
 import { dc, dcWithFiles, isGone, sleep, withMaxWait } from "./rest";
 import { LOCK_UNREAD, withLeagueLock } from "./lock";
@@ -157,13 +161,41 @@ async function closeWeek(wk: GameChannels["weeks"][string]): Promise<boolean> {
   return true;
 }
 
+const LEAGUE_UNREAD = "Couldn't read the league just now; will try again.";
+const CPU_WAITS = "vs-CPU check waits: the league data couldn't be read";
+
+/** /cpugame marks in a league with no game channels (e.g. after /gamechannels action:Remove): #game-audits only. With no
+ *  channel state to hold finalsAt, settings.cpuCheck says whether the cron has to look again. */
+async function cpuWithoutChannels(lg: LinkedLeague): Promise<string> {
+  forgetLeagueData(lg.slug);
+  const d = await getLeagueData(lg.slug).catch(() => null);
+  const r: CpuCheckResult = d ? await cpuGameChecks(lg.slug, d, { weeks: {} }) : { ok: false, log: [CPU_WAITS], said: "" };
+  try {
+    const saved = await updateLeagueSettings(lg.id, (s) => { s.cpuCheck = { at: new Date().toISOString(), owed: !r.ok }; return s; });
+    if (!saved.ok) console.error("vs-CPU check time not saved", lg.slug, saved.error);
+  } catch (e) {
+    console.error("vs-CPU check time not saved", lg.slug, (e as Error).message);
+  }
+  return [...(d ? ["No game channels."] : []), ...r.log].join("; ");
+}
+
 /** Posts box scores for games that went final, then closes what's due. `withData` false = closing only (no data load). */
 export async function gameChannelFinals(slug: string, withData = true): Promise<string> {
-  const lg = await leagueBySlug(slug);
-  if (!lg?.settings?.gameChannels) return "No game channels.";
-  return withMaxWait(WAIT_CAP_MS, () => withLeagueLock(lg.id, "gameChannels", BUSY, async () => {
-    const fresh = await leagueBySlug(slug);
-    const state = readGameChannels(fresh?.settings?.gameChannels);
+  let lg: LinkedLeague | null;
+  try { lg = await leagueBySlugStrict(slug); }
+  catch (e) { console.error("game channel finals: couldn't read the league", slug, (e as Error).message); return LEAGUE_UNREAD; }
+  if (!lg?.settings?.gameChannels) {
+    if (withData && lg?.settings?.cpuGames) return cpuWithoutChannels(lg);
+    return "No game channels.";
+  }
+  const id = lg.id;
+  return withMaxWait(WAIT_CAP_MS, () => withLeagueLock(id, "gameChannels", BUSY, async () => {
+    // a read that fails must never look like "no channels": saving that would wipe the saved ones
+    let fresh: LinkedLeague | null;
+    try { fresh = await leagueBySlugStrict(slug); }
+    catch (e) { console.error("game channel finals: couldn't read the league", slug, (e as Error).message); return LEAGUE_UNREAD; }
+    if (!fresh?.settings?.gameChannels) return "No game channels.";
+    const state = readGameChannels(fresh.settings.gameChannels);
     const log: string[] = [];
     let changed = false, posted = 0, already = 0, open = 0, channels = 0;
     if (withData) {
@@ -209,8 +241,15 @@ export async function gameChannelFinals(slug: string, withData = true): Promise<
             await sleep(300);
           }
         }
+        // /cpugame games: after the box scores, before a channel can be deleted below. Its own failures stay its own.
+        let cpuDone = true;
+        if (fresh.settings.cpuGames) {
+          const cpu = await cpuGameChecks(slug, d, state).catch((e: Error) => ({ ok: false, log: [`vs-CPU check failed: ${e.message}`] }));
+          cpuDone = cpu.ok;
+          log.push(...cpu.log);
+        }
         // finalsAt stops the cron looking again until the next sync, so only when nothing is left to post
-        if (allPosted) { state.finalsAt = new Date().toISOString(); changed = true; }
+        if (allPosted && cpuDone) { state.finalsAt = new Date().toISOString(); changed = true; }
         else console.error("game channel finals incomplete", slug, log.join("; "));
         // After an advance (Nick, 2026-11-22: "delete the previous week/s category when we advance"): every week
         // category before the league's current week goes, open channels and all.
@@ -222,7 +261,7 @@ export async function gameChannelFinals(slug: string, withData = true): Promise<
           log.push(await closeWeek(wk) ? `deleted ${wk.name || key} (league advanced)` : `couldn't fully delete ${wk.name || key}; will retry`);
           changed = true;
         }
-      }
+      } else if (fresh.settings.cpuGames) log.push(CPU_WAITS);
     }
     for (const wk of Object.values(state.weeks)) for (const gc of Object.values(wk.games)) {
       if (gc.scoreName && !gc.renamed && !gc.closedAt) { await renameToScore(gc); if (gc.renamed) changed = true; }
@@ -237,7 +276,8 @@ export async function gameChannelFinals(slug: string, withData = true): Promise<
   });
 }
 
-/** The cron: every league with game channels. Box scores too when a sync landed since the last pass. */
+/** The cron: every league with game channels, and those with /cpugame marks but none. Box scores too when a sync landed
+ *  since the last pass. */
 export async function gameChannelsCron(): Promise<Record<string, string>> {
   const db = supabaseAdmin();
   const { data, error } = await db.from("leagues").select("slug, last_synced_at, settings").not("settings->gameChannels", "is", null);
@@ -253,6 +293,19 @@ export async function gameChannelsCron(): Promise<Record<string, string>> {
     // one league's failure doesn't skip the rest
     out[lg.slug as string] = await gameChannelFinals(lg.slug as string, needFinals).catch((e) => {
       console.error("game channel finals failed", lg.slug, (e as Error).message);
+      return `failed: ${(e as Error).message}`;
+    });
+  }
+  // only the marker is read, not the whole settings again (they're large)
+  const marked = await db.from("leagues").select("slug, last_synced_at, check:settings->cpuCheck").not("settings->cpuGames", "is", null).is("settings->gameChannels", null);
+  if (marked.error) console.error("game channels cron: couldn't list the leagues with /cpugame marks", marked.error.message);
+  for (const lg of marked.data || []) {
+    const last = lg.check as { at?: string; owed?: boolean } | null;
+    const synced = lg.last_synced_at ? Date.parse(lg.last_synced_at as string) : 0;
+    // never checked: no time to compare, so it's looked at
+    if (last && !last.owed && !(synced > Date.parse(last.at ?? ""))) continue;
+    out[lg.slug as string] = await gameChannelFinals(lg.slug as string).catch((e) => {
+      console.error("vs-CPU check failed", lg.slug, (e as Error).message);
       return `failed: ${(e as Error).message}`;
     });
   }

@@ -74,6 +74,7 @@ import { rulesChoices, rulesCmd } from "./rulesCommand";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "./gameChannels";
 import { gameOfChannel, removeForce, setChoices, setForce, setGameChoicesFast } from "./forceResult";
+import { cpuGameCmd } from "./cpuGame";
 import { after } from "next/server";
 import { activityChannelsCmd } from "./activity";
 import { storeTrackerCmd } from "./storeTracker";
@@ -585,8 +586,9 @@ export async function autocomplete(i: Interaction): Promise<{ name: string; valu
   if (i.data?.name === "redeem") return redeemAutocomplete(asked, lg.slug, redeemEnv(""), found.via);
   // /redemptionupdate's event box: admins in the league's own server only (it names drafts)
   if (i.data?.name === "redemptionupdate") return found.via === "server" ? redemptionEventChoices(asked, lg.id, String(i.data.options?.find((o) => o.focused)?.value ?? "")) : [];
-  // /set's game box: answer from the saved game channels, not the (slow to load) league data.
-  if (i.data?.name === "set" && i.data.options?.find((o) => o.focused)?.name === "game") {
+  // /set's and /cpugame's game box: answer from the saved game channels, not the (slow to load) league data.
+  const gameBox = i.data?.name === "set" || i.data?.name === "cpugame";
+  if (gameBox && i.data?.options?.find((o) => o.focused)?.name === "game") {
     void getLeagueData(lg.slug).catch(() => null); // warm it for the team/activity boxes and the command
     const fast = await setGameChoicesFast(lg, (i as { sub?: string }).sub, String(i.data.options.find((o) => o.focused)?.value ?? ""));
     if (fast) return fast;
@@ -595,7 +597,7 @@ export async function autocomplete(i: Interaction): Promise<{ name: string; valu
   if (!d) return [];
   const focused = i.data?.options?.find((o) => o.focused);
   const q = String(focused?.value ?? "");
-  if (i.data?.name === "set") return setChoices(lg, d, (i as { sub?: string }).sub, focused?.name || "", q, opt(i, "game"));
+  if (gameBox) return setChoices(lg, d, (i as { sub?: string }).sub, focused?.name || "", q, opt(i, "game"));
   if (focused?.name === "year" && i.data?.name === "gamelog") return gamelogYears(lg, d, opt(i, "player"), q);
   if (focused?.name === "year" && i.data?.name === "compare") return compareYears(lg, d, opt(i, "player1"), opt(i, "player2"), q);
   if (i.data?.name === "rivalry" && (focused?.name === "user" || focused?.name === "vs")) return rivalryChoices(lg, d, q, opt(i, focused.name === "vs" ? "user" : "vs"));
@@ -878,6 +880,11 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       if (f.sub === "sim") return reply(await setForce(lg, d, { game: opt(f, "game"), kind: "sim", team: null, by }));
       if (f.sub === "force") return reply(await setForce(lg, d, { game: opt(f, "game"), kind: opt(f, "result"), team: opt(f, "team"), activity: opt(f, "activity"), by }));
       return reply("Use `/set force`, `/set sim`, `/set disconnect`, `/set played` or `/set remove`.");
+    }
+    case "cpugame": {
+      if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+      if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
+      return reply(await cpuGameCmd(lg, d, { user: opt(i, "user"), game: opt(i, "game"), action: opt(i, "action"), channelId: i.channel_id, by: userId(i) }, { base }));
     }
     case "gamechannels": {
       if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");

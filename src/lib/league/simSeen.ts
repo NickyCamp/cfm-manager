@@ -59,6 +59,10 @@ export function applySimSeen(games: { id: number; stage: number; week: number; f
   return n;
 }
 
+/** What EA itself said (false: played, true: simmed, null: it never did), under a /set force's "simmed". */
+export const eaSimmedOf = (g: { simmed: boolean | null; forced?: unknown; eaSimmed?: boolean | null }): boolean | null =>
+  (g.forced ? g.eaSimmed ?? null : g.simmed);
+
 /** An admin's /set on a game (leagues.settings.forcedGames[year]), by scheduleId. */
 export type ForcedGames = Record<string, { kind: "win" | "loss" | "sim" | "dc" | "played"; team?: number; activity?: number | number[] }>;
 
@@ -70,6 +74,6 @@ export function applyForced(games: Game[], forced: ForcedGames | null | undefine
     if (f && g.stage === 1 && f.kind === "dc") { g.disconnect = true; if (f.team != null) g.disconnectWinner = f.team; }
     // /set played (Nick, 2026-11-22): EA never said, but both users played it; bets and audits treat it as played
     else if (f && g.stage === 1 && f.kind === "played") g.simmed = false;
-    else if (f && g.stage === 1) { g.forced = { kind: f.kind as "win" | "loss" | "sim", team: f.team, ...(f.activity != null ? { activity: f.activity } : {}) }; g.simmed = true; }
+    else if (f && g.stage === 1) { if (g.eaSimmed === undefined) g.eaSimmed = g.simmed; g.forced = { kind: f.kind as "win" | "loss" | "sim", team: f.team, ...(f.activity != null ? { activity: f.activity } : {}) }; g.simmed = true; }
   }
 }

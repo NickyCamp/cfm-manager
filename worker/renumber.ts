@@ -22,6 +22,16 @@ function movedForces(all: ForcedGames, m: Map<number, number>): ForcedGames {
   }]))]));
 }
 
+/** `o` with each value changed by `f`; anything that isn't an object is left as it is. */
+const each = (o: unknown, f: (v: unknown) => unknown): unknown =>
+  (o && typeof o === "object" && !Array.isArray(o) ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, f(v)])) : o);
+
+/** settings.cpuGames (season → game → mark): the marked team. An unreadable entry mustn't stop the sync's save. */
+const movedCpuGames = (all: unknown, m: Map<number, number>) => each(all, (games) => each(games, (c) => {
+  const team = (c as { team?: unknown } | null)?.team;
+  return typeof team === "number" ? { ...(c as object), team: m.get(team) ?? team } : c;
+}));
+
 /** settings.activity: who played each game counted so far, and each team's last seen user, both keyed by team id. */
 function movedActivity(a: ActivityState, m: Map<number, number>): ActivityState {
   return {
@@ -31,18 +41,20 @@ function movedActivity(a: ActivityState, m: Map<number, number>): ActivityState 
   };
 }
 
-/** The settings with tradePicks, pickMoves, forcedGames and activity on the new team ids, or null when there's nothing to move. */
+/** The settings with tradePicks, pickMoves, forcedGames, cpuGames and activity on the new team ids, or null when there's nothing to move. */
 export function settingsOnNewTeamIds(s: Record<string, unknown>, m: Map<number, number>): Record<string, unknown> | null {
   if (!m.size) return null;
   const tp = s.tradePicks as TradePicks | undefined;
   const moves = s.pickMoves as PickMove[] | undefined;
   const forced = s.forcedGames as ForcedGames | undefined;
   const activity = s.activity as ActivityState | undefined;
-  if (!tp && !moves?.length && !forced && !activity) return null;
+  const cpu = s.cpuGames;
+  if (!tp && !moves?.length && !forced && !activity && !cpu) return null;
   const out = { ...s };
   if (tp) out.tradePicks = remapTradePicks(tp, m);
   if (moves?.length) out.pickMoves = remapPickMoves(moves, m);
   if (forced) out.forcedGames = movedForces(forced, m);
   if (activity) out.activity = movedActivity(activity, m);
+  if (cpu) out.cpuGames = movedCpuGames(cpu, m);
   return JSON.stringify(out) === JSON.stringify(s) ? null : out;
 }

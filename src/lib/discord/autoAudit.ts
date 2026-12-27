@@ -19,8 +19,9 @@
 
 import type { Mutate } from "../leagueSettingsCore";
 import { withCorrectedAbilityTiers } from "../league/abilityTiers";
-import type { Finding } from "../league/audit";
+import { findingGames, type Finding } from "../league/audit";
 import { findingKey, isMoveFinding, isStateKey } from "../league/auditKeys";
+import { cpuAuditKeys, cpuMarks } from "../league/cpuGames";
 import type { LeagueHistory } from "../league/history";
 import { dropCopiedLines, fixLineTeams } from "../league/lineTeams";
 import { hasLongSnapperMoves, hasRenames } from "../league/longSnapper";
@@ -152,7 +153,11 @@ export async function postNewFindings(
           longSnapper: hasLongSnapperMoves(history) ? await timed("reading the store records", () => deps.storeUses("long_snapper")) : null,
           rookieName: hasRenames(history) ? await timed("reading the store records", () => deps.storeUses("rookie_name")) : null,
         } : undefined;
-        const { findings, notes } = runAudit(kind, d, history, settings, undefined, extras);
+        const run = runAudit(kind, d, history, settings, undefined, extras);
+        const { notes } = run;
+        // a /cpugame game's findings are posted by its own check (cpuChecks.ts), whether or not these posts are on
+        const marks = kind === "games" ? cpuMarks(settings, season) : null;
+        const findings = marks?.size ? run.findings.filter((f) => !marks.has(findingGames.get(f) ?? -1)) : run.findings;
         const keys = findings.map((f) => findingKey(kind, f, abbr.get(f.team) ?? String(f.team)));
         const had = posted[kind];
 
@@ -183,7 +188,9 @@ export async function postNewFindings(
         // a new season, or a breach that's over: written down even if nothing new gets posted
         const changed = had.season !== season || base.length !== had.keys.length;
         const seen = new Set(base);
-        const fresh = findings.map((_, i) => i).filter((i) => !seen.has(keys[i]));
+        // nor what a /cpugame check put there, if its mark has since been taken off or moved
+        const theirs = kind === "games" ? cpuAuditKeys(settings, season) : new Set<string>();
+        const fresh = findings.map((_, i) => i).filter((i) => !seen.has(keys[i]) && !theirs.has(keys[i]));
         if (changed) await keep(base, []);
         if (!fresh.length) continue;
         const channel = channels[kind];

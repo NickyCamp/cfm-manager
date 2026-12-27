@@ -11,6 +11,7 @@ import { getLeagueData, forgetLeagueData } from "@/lib/league/load";
 import { weekTitle } from "@/lib/league/derive";
 import { marketBook } from "@/lib/league/markets";
 import type { Game, LeagueData, Team } from "@/lib/league/types";
+import { cpuGamesFor, removeCpuMark } from "@/lib/league/cpuGames";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { settleFinished } from "@/lib/marketStore";
 import { bookKey, ticketsConfig } from "@/lib/tickets";
@@ -62,7 +63,7 @@ type Pick = { g: Game; channelId: string | null; category: string };
 /** The games /set can pick: every game with a channel in the game channel categories (any week built
  *  with /gamechannels, newest week first). Only if there are none, this week's games without channels.
  *  (Nick, 2026-11-19: it showed nothing when the league had moved past the current week's games.) */
-function candidates(lg: LinkedLeague, d: LeagueData): Pick[] {
+export function candidates(lg: LinkedLeague, d: LeagueData): Pick[] {
   const byId = new Map(d.games.map((g) => [String(g.id), g]));
   const weeks = Object.entries(readGameChannels(lg.settings?.gameChannels).weeks)
     .sort(([a], [b]) => b.localeCompare(a, undefined, { numeric: true }));
@@ -97,8 +98,9 @@ export function setChoices(lg: LinkedLeague, d: LeagueData, sub: string | undefi
     const all = focused === "activity" ? [...two, { name: "Both teams (both users played)", value: "both" }] : two;
     return all.filter((x) => !n || norm(x.name).includes(n));
   }
+  const marked = cpuGamesFor(lg.settings, d.season.year);
   return candidates(lg, d)
-    .filter(({ g }) => sub !== "remove" || forced[String(g.id)])
+    .filter(({ g }) => sub !== "remove" || forced[String(g.id)] || marked[String(g.id)])
     .map(({ g, channelId, category }) => {
       const a = teamOf(d, g.away)!, h = teamOf(d, g.home)!;
       const f = forced[String(g.id)];
@@ -129,8 +131,9 @@ export async function setGameChoicesFast(lg: LinkedLeague, sub: string | undefin
   const out: { name: string; value: string }[] = [];
   for (const [key, wk] of weeks) {
     const forced = forcedFor(lg.settings, Number(key.split(":")[0]));
+    const marked = cpuGamesFor(lg.settings, Number(key.split(":")[0]));
     for (const [id, gc] of Object.entries(wk.games)) {
-      if (sub === "remove" && !forced[id]) continue;
+      if (sub === "remove" && !forced[id] && !marked[id]) continue;
       // closed 12 hours after its box score (gameFinals.ts): still pickable, e.g. to credit activity
       if (gc.closedAt) {
         const label = `${wk.name || key} · ${gc.closedName ? `#${gc.closedName}` : `game ${id}`} (closed)`.slice(0, 100);
@@ -190,6 +193,8 @@ async function saveForced(lg: LinkedLeague, year: number, gameId: number, f: For
     if (f) yr[String(gameId)] = f; else delete yr[String(gameId)];
     if (Object.keys(yr).length) all[String(year)] = yr; else delete all[String(year)];
     if (Object.keys(all).length) settings.forcedGames = all; else delete settings.forcedGames;
+    // /set remove takes a /cpugame mark off with it (Nick)
+    if (!f) removeCpuMark(settings, year, gameId);
     return settings;
   });
   if (!r.ok) { console.error("/set not saved", lg.slug, r.error); return false; }
@@ -233,6 +238,8 @@ export async function setForce(lg: LinkedLeague, d: LeagueData, a: { game: unkno
   const missLine = kind === "sim" && !acts.length ? ` Activity: a miss for ${missWho.replace(/\*\*/g, "")}.` : "";
   if (!(await saveForced(lg, d.season.year, g.id, f))) return NOT_SAVED;
 
+  // /cpugame: the marked user's side is still checked, so "no audits" mustn't be said of it
+  const vsCpu = kind !== "sim" && cpuGamesFor(lg.settings, d.season.year)[String(g.id)] ? " (except the vs-CPU check set with /cpugame)" : "";
   let note = " This game has no open channel (not made yet, or closed after its box score).";
   const ch = pick.channelId;
   if (ch) {
@@ -241,11 +248,11 @@ export async function setForce(lg: LinkedLeague, d: LeagueData, a: { game: unkno
     if (!prev || prev.kind !== f.kind || prev.team !== f.team || JSON.stringify(prev.activity) !== JSON.stringify(f.activity)) {
       const actLine = acts.length ? ` For activity it counts as a game played for ${acts.map((t) => `**${t.city} ${t.name}**${t.user ? ` (${t.user})` : ""}`).join(" and ")}.`
         : kind === "sim" ? ` It won't be played: for activity it's a miss for ${missWho}.` : "";
-      await dc("POST", `/channels/${ch}/messages`, { content: `⚖️ An admin set **${label}** on this game. It's marked simmed on the site, so it doesn't count for bets (stakes come back) or audits.${actLine}`, allowed_mentions: { parse: [] } });
+      await dc("POST", `/channels/${ch}/messages`, { content: `⚖️ An admin set **${label}** on this game. It's marked simmed on the site, so it doesn't count for bets (stakes come back) or audits${vsCpu}.${actLine}`, allowed_mentions: { parse: [] } });
     }
   }
   await settleNow(lg);
-  return `**${label}** set on ${d.season.year} ${weekTitle(d, g.stage, g.week)}: ${away.abbr} @ ${home.abbr}. It's marked simmed on the site: its bets are voided (stakes back) and /audit leaves it out.${acts.length ? ` Activity: a game played for ${acts.map((t) => `${t.abbr}${t.user ? ` (${t.user})` : ""}`).join(" and ")}.` : missLine}${note}${await activityAfterForce(lg.slug, g.id)} Undo with \`/set remove\`.`;
+  return `**${label}** set on ${d.season.year} ${weekTitle(d, g.stage, g.week)}: ${away.abbr} @ ${home.abbr}. It's marked simmed on the site: its bets are voided (stakes back) and /audit leaves it out${vsCpu}.${acts.length ? ` Activity: a game played for ${acts.map((t) => `${t.abbr}${t.user ? ` (${t.user})` : ""}`).join(" and ")}.` : missLine}${note}${await activityAfterForce(lg.slug, g.id)} Undo with \`/set remove\`.`;
 }
 
 /** /set disconnect: both users get a game played; the result stands as EA reports it. Replaces a force on the game.
@@ -302,12 +309,19 @@ export async function removeForce(lg: LinkedLeague, d: LeagueData, a: { game: un
   const forced = forcedFor(lg.settings, d.season.year);
   const g = d.games.find((x) => String(x.id) === String(a.game ?? ""));
   const f = g ? forced[String(g.id)] : undefined;
+  const marked = cpuGamesFor(lg.settings, d.season.year);
+  // a /cpugame mark on a game with no force: taken off too (Nick)
+  if (g && !f && marked[String(g.id)]) {
+    if (!(await saveForced(lg, d.season.year, g.id, null))) return NOT_SAVED;
+    return `Removed the /cpugame mark from ${teamOf(d, g.away)?.abbr} @ ${teamOf(d, g.home)?.abbr}; anything it posted stays posted. The game had no force, so nothing else changed.`;
+  }
   if (!g || !f) {
     const list = Object.keys(forced).map((id) => d.games.find((x) => String(x.id) === id)).filter((x): x is Game => Boolean(x))
       .map((x) => `${teamOf(d, x.away)?.abbr} @ ${teamOf(d, x.home)?.abbr} (${describeForce(d, forced[String(x.id)])})`);
     return `That game doesn't have a force, disconnect or played mark.${list.length ? ` Forced this season: ${list.join(", ")}.` : ""}`;
   }
   const away = teamOf(d, g.away)!, home = teamOf(d, g.home)!;
+  const vsCpu = marked[String(g.id)] ? " The /cpugame mark is cleared too; anything it posted stays." : "";
   if (!(await saveForced(lg, d.season.year, g.id, null))) return NOT_SAVED;
   let note = "";
   const ch = candidates(lg, d).find((x) => x.g.id === g.id)?.channelId || null;
@@ -316,5 +330,5 @@ export async function removeForce(lg: LinkedLeague, d: LeagueData, a: { game: un
     note = renameNote(await rename(ch, name), ch, name);
     await dc("POST", `/channels/${ch}/messages`, { content: `↩️ An admin removed the **${describeForce(d, f)}** on this game.`, allowed_mentions: { parse: [] } });
   }
-  return `Removed **${describeForce(d, f)}** from ${away.abbr} @ ${home.abbr}. The game counts normally again (simmed or played as EA reports it).${note} Bets already voided stay refunded; new bets can be placed if the game is still open.${await activityAfterForce(lg.slug, g.id)}`;
+  return `Removed **${describeForce(d, f)}** from ${away.abbr} @ ${home.abbr}. The game counts normally again (simmed or played as EA reports it).${vsCpu}${note} Bets already voided stay refunded; new bets can be placed if the game is still open.${await activityAfterForce(lg.slug, g.id)}`;
 }
