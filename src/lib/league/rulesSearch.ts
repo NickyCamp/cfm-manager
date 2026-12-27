@@ -8,6 +8,23 @@ export const searchWords = (query: string) => query.toLowerCase().split(/\s+/).f
 const has = (text: string, words: string[]) => { const t = text.toLowerCase(); return words.every((w) => t.includes(w)); };
 const some = <T>(xs: T[] | undefined) => (xs?.length ? xs : undefined);
 
+/** A list's lines that match: a line brings its sub-points with it, and a matching sub-point keeps the line it's under. */
+function linesWith(b: RulesBlock, words: string[]): RulesBlock | undefined {
+  const lines: string[] = [], subs: Record<number, string[]> = {};
+  let whole = true;
+  b.lines.forEach((line, k) => {
+    const under = b.subs?.[k] ?? [];
+    const own = has(line, words);
+    const hits = own ? under : under.filter((x) => has(x, words));
+    if (!own && !hits.length) { whole = false; return; }
+    if (hits.length < under.length) whole = false;
+    if (hits.length) subs[lines.length] = hits;
+    lines.push(line);
+  });
+  if (whole) return b;
+  return lines.length ? { list: b.list, lines, ...(Object.keys(subs).length ? { subs } : {}) } : undefined;
+}
+
 /** The lines that match. A lead-in ("... when:") stays with the matches in its list, and brings its whole list when it
  *  matches itself. */
 function blocksWith(blocks: RulesBlock[], words: string[]): RulesBlock[] {
@@ -15,10 +32,10 @@ function blocksWith(blocks: RulesBlock[], words: string[]): RulesBlock[] {
   let lead: RulesBlock | undefined; // the paragraph ending in ":" just before
   for (const b of blocks) {
     const leadHit = lead !== undefined && has(lead.lines.join(" "), words);
-    const lines = leadHit && b.list ? b.lines : b.lines.filter((l) => has(l, words));
-    if (lines.length) {
+    const found = leadHit && b.list ? b : linesWith(b, words);
+    if (found) {
       if (b.list && lead && !out.includes(lead)) out.push(lead);
-      out.push(lines.length === b.lines.length ? b : { ...b, lines });
+      out.push(found);
     }
     lead = !b.list && b.lines[b.lines.length - 1]?.trimEnd().endsWith(":") ? b : undefined;
   }

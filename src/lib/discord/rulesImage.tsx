@@ -17,6 +17,8 @@ export const RULES_MAX_H = 1600, RULES_MAX_PAGES = 4;
 export const RULES_REST = "The rest is on the site.";
 const PAD = 32, INNER = RULES_W - 2 * PAD, BODY_PAD = 20;
 const TEXT = 28, TEXT_LINE = 36, MARK = 30;
+/** Sub-points: a little smaller, indented one bullet's width under their line. */
+const SUB_TEXT = 26, SUB_LINE = 34;
 /** A paragraph or bullet longer than this many lines is cut there, so it can go over two pictures. */
 const CHUNK = 12;
 const GAP = 12, TILE_W = (INNER - GAP) / 2;
@@ -86,31 +88,68 @@ function chunks(font: FontMetrics, text: string, size: number, width: number): s
   return out;
 }
 
+/** The width to wrap `text` at so its last line isn't a single word: a little narrower takes another word down with it. The
+ *  line count stays the same, so the height does. */
+export function noOrphan(font: FontMetrics, text: string, size: number, width: number): number {
+  const n = lineCount(font, text, size, width);
+  const head = text.slice(0, Math.max(0, text.lastIndexOf(" ")));
+  if (n < 2 || !head) return width;
+  // the last word is alone when the text without it takes a line less
+  const good = (w: number) => lineCount(font, text, size, w) === n && lineCount(font, head, size, w) === n;
+  if (good(width)) return width;
+  // room either side: the measure is a pixel or two from what's drawn
+  for (let w = width - 8; w > width * 0.7; w -= 8) if (good(w + 4) && good(w) && good(w - 4)) return w;
+  return width;
+}
+
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
 // ---------- the pieces ----------
 
-/** A paragraph (no `bullet`) or a bullet, in one block or, when very long, several. */
-function textBlocks(m: Measure, raw: string, bullet: boolean, gap: number): Block[] {
+/** A paragraph (no `level`), a bullet (0) or a sub-point (1), in one block or, when very long, several. */
+function textBlocks(m: Measure, raw: string, level: 0 | 1 | undefined, gap: number): Block[] {
+  const bullet = level !== undefined, sub = level === 1;
   const heading = !bullet && /^\s*#{1,3}\s+/.test(raw);
   const weight = heading ? 800 : 700;
   const font = heading ? m.heavy : m.bold;
   const text = plain(font, heading ? raw.replace(/^\s*#{1,3}\s+/, "") : raw);
   if (!text) return [];
-  const width = bullet ? INNER - MARK : INNER;
-  const parts = chunks(font, text, TEXT, width);
+  const size = sub ? SUB_TEXT : TEXT, lineH = sub ? SUB_LINE : TEXT_LINE, indent = sub ? MARK : 0;
+  const width = bullet ? INNER - MARK - indent : INNER;
+  const parts = chunks(font, text, size, width);
   return parts.map((part, i) => {
     const after = i === parts.length - 1 ? gap : 0;
-    const height = lineCount(font, part, TEXT, width) * TEXT_LINE + after;
+    const height = lineCount(font, part, size, width) * lineH + after;
     return {
       height,
       node: (
-        <div style={{ display: "flex", flexShrink: 0, paddingBottom: after }}>
-          {bullet && <div style={{ display: "flex", width: MARK }}>{i === 0 && <div style={{ display: "flex", width: 10, height: 10, marginTop: 13, borderRadius: 2, backgroundColor: GREEN }} />}</div>}
-          <div style={{ display: "flex", width, fontSize: TEXT, fontWeight: weight, lineHeight: TEXT_LINE / TEXT, wordBreak: "break-word" }}>{part}</div>
+        <div style={{ display: "flex", flexShrink: 0, paddingBottom: after, paddingLeft: indent }}>
+          {bullet && (
+            <div style={{ display: "flex", width: MARK }}>
+              {i === 0 && (sub
+                ? <div style={{ display: "flex", width: 9, height: 9, marginTop: 13, marginLeft: 1, borderRadius: 2, border: `2px solid ${SOFT}` }} />
+                : <div style={{ display: "flex", width: 10, height: 10, marginTop: 13, borderRadius: 2, backgroundColor: GREEN }} />)}
+            </div>
+          )}
+          <div style={{ display: "flex", width: noOrphan(font, part, size, width), fontSize: size, fontWeight: weight, lineHeight: lineH / size, wordBreak: "break-word" }}>{part}</div>
         </div>
       ),
     };
+  });
+}
+
+type Item = { text: string; subs: string[] };
+
+/** A bullet list. Lines with sub-points under them read as groups: more space between the groups than within one. */
+function listBlocks(m: Measure, items: Item[]): Block[] {
+  const nested = items.some((x) => x.subs.length);
+  return items.flatMap((item, i) => {
+    const after = i === items.length - 1 ? 18 : nested ? 14 : 8;
+    const line = textBlocks(m, item.text, 0, item.subs.length ? 5 : after);
+    const subs = item.subs.flatMap((x, k) => textBlocks(m, x, 1, k === item.subs.length - 1 ? after : 5));
+    if (!line.length || !subs.length) return [...line, ...subs];
+    // a line never ends a picture with its sub-points on the next
+    return [...line.slice(0, -1), together(line[line.length - 1], subs[0]), ...subs.slice(1)];
   });
 }
 
@@ -161,10 +200,16 @@ const capsTable = (c: CapTable): Table => ({
 /** Lines from the settings. The stat limits are one table where their sentences would be. */
 function limitBlocks(m: Measure, lines: CheckedLine[], caps?: CapTable): Block[] {
   const out: Block[] = [];
-  let run: string[] = [], drawn = false;
-  const flush = () => { out.push(...bodyBlocks(m, { title: "", checked: true, lines: run })); run = []; };
+  let run: Item[] = [], drawn = false;
+  const flush = () => { out.push(...listBlocks(m, run)); run = []; };
+  let moves: Item | undefined; // the allowed moves, under one line
   for (const l of lines) {
-    if (!caps || l.part !== "caps") { run.push(l.text); continue; }
+    if (l.part === "move") {
+      if (!moves || run[run.length - 1] !== moves) run.push(moves = { text: "Allowed moves:", subs: [] });
+      moves.subs.push(l.text.replace(/^Allowed: /, ""));
+      continue;
+    }
+    if (!caps || l.part !== "caps") { run.push({ text: l.text, subs: [] }); continue; }
     if (drawn) continue;
     flush();
     out.push(tableBlock(m, capsTable(caps)));
@@ -178,7 +223,9 @@ function limitBlocks(m: Measure, lines: CheckedLine[], caps?: CapTable): Block[]
 const labelled = (words: string, blocks: Block[]): Block[] => (blocks.length ? [together(label(words), blocks[0]), ...blocks.slice(1)] : []);
 
 function bodyBlocks(m: Measure, s: RulesSection): Block[] {
-  return rulesBlocks(s).flatMap((b) => b.lines.flatMap((l, i) => textBlocks(m, l, b.list, b.list && i < b.lines.length - 1 ? 8 : 18)));
+  return rulesBlocks(s).flatMap((b) => (b.list
+    ? listBlocks(m, b.lines.map((text, i) => ({ text, subs: b.subs?.[i] ?? [] })))
+    : b.lines.flatMap((l) => textBlocks(m, l, undefined, 18))));
 }
 
 /** The league's note about rules that aren't its saved ones, in a box. */
@@ -263,7 +310,7 @@ const badged = (s: CardContent) => limitsOf(s).some((l) => !unchecked(l.part));
 export async function rulesOverviewPictures(leagueName: string, sections: CardContent[], note?: string): Promise<RulesPicture[]> {
   const m = await metrics();
   const textW = TILE_W - 4 - 32;
-  const lines = (s: RulesSection) => rulesBlocks(s).reduce((sum, b) => sum + b.lines.length, 0);
+  const lines = (s: RulesSection) => rulesBlocks(s).reduce((sum, b) => sum + b.lines.length + Object.values(b.subs ?? {}).flat().length, 0);
   const tile = (s: CardContent) => {
     const title = chunks(m.heavy, plain(m.heavy, s.title) || "Untitled", 30, textW).join(" ");
     const limits = s.checked ? 0 : limitsOf(s).length;
@@ -317,7 +364,7 @@ export async function rulesSectionPictures(leagueName: string, s: CardContent, n
     ...labelled("Not checked by the site", rest),
     ...(both ? labelled("Written rules", own) : own),
   ];
-  const blocks = [...(note ? [noteBlock(m, note)] : []), ...(body.length ? body : textBlocks(m, "Nothing written here yet.", false, 0))];
+  const blocks = [...(note ? [noteBlock(m, note)] : []), ...(body.length ? body : textBlocks(m, "Nothing written here yet.", undefined, 0))];
   return pictures(m, { leagueName, title: s.title, badge: badged(s) ? "Checked" : undefined, blocks });
 }
 

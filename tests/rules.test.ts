@@ -10,7 +10,7 @@ import { rulesChoices, rulesCmd, sectionEmbeds, type RulesEnv } from "../src/lib
 import { renderRulesPicture, RULES_MAX_H, RULES_MAX_PAGES, RULES_REST, rulesOverviewPictures, rulesSectionPictures } from "../src/lib/discord/rulesImage";
 import type { Message } from "../src/lib/discord/api";
 import { checkRules, presetRules, RULE_PRESETS, rulesVersion, saveRules, type LeagueRules, type PresetKey } from "../src/lib/league/rules";
-import { basePreset, formErrors, fromForm, groupState, resetGroup, RULE_GROUPS, templateOf, toForm } from "../src/lib/league/rulesForm";
+import { basePreset, formErrors, fromForm, groupState, indentLines, resetGroup, RULE_GROUPS, templateOf, toForm } from "../src/lib/league/rulesForm";
 import { leagueRulesPage, leagueRulesText, RULES_AUDIT_NOTE, RULES_DEFAULT_NOTE, RULES_UNREAD_NOTE, rulesPageBySlug, STORE_SIGN_IN, storeLines, storeVisible, type RulesLeague } from "../src/lib/league/rulesLoad";
 import { rulesBlocks, rulesToText, sectionAnchor } from "../src/lib/league/rulesText";
 import { cardsOrPlain } from "../src/lib/league/rulesCards";
@@ -532,8 +532,7 @@ test("the CPU limits are under Playing the CPU: in words, and as a table in the 
   assert.ok(page.indexOf("Limits when playing the CPU") < page.indexOf("Playing the CPU is optional."));
   assert.ok(page.includes('"Checked"'));
   // without the numbers, the sentences are drawn
-  const { caps: _caps, ...plain } = cpu;
-  assert.ok(wordsOf(await rulesSectionPictures("Demo", plain)).includes("each player may have at most"));
+  assert.ok(wordsOf(await rulesSectionPictures("Demo", { ...cpu, caps: undefined })).includes("each player may have at most"));
 });
 
 test("a card with only the league's own words draws with no labels, and the overview is grouped as the page is", async () => {
@@ -549,6 +548,79 @@ test("the section box is answered from the settings alone", () => {
   // no id or slug to read anything with
   const lg = { id: "", slug: "", name: "", settings: { rules: structuredClone(SAVED_DOC) } };
   assert.ok(rulesChoices(lg, "cpu").some((c) => c.value === "Playing the CPU"));
+});
+
+// ---------- sub-points ----------
+
+const NESTED = "Lead\n- one\n  - under one\n\t- also under one\n- two\n    - under two\n\n  - after a gap\n - one space";
+
+test("an indented bullet is a sub-point of the bullet above; with none above it's a bullet", () => {
+  const s = { title: "T", lines: NESTED.split("\n") };
+  assert.deepEqual(rulesBlocks(s), [
+    { list: false, lines: ["Lead"] },
+    { list: true, lines: ["one", "two"], subs: { 0: ["under one", "also under one"], 1: ["under two"] } },
+    { list: true, lines: ["after a gap", "one space"] },
+  ]);
+  // under a paragraph there's nothing to go under
+  assert.deepEqual(rulesBlocks({ title: "T", lines: ["Chew when:", "  - a", "  - b"] }), [{ list: false, lines: ["Chew when:"] }, { list: true, lines: ["a"], subs: { 0: ["b"] } }]);
+  // a checked section's lines are never nested
+  assert.deepEqual(rulesBlocks({ title: "T", checked: true, lines: ["a", "  - b"] }), [{ list: true, lines: ["a", "  - b"] }]);
+});
+
+test("a body with no indentation reads as it did before sub-points", () => {
+  for (const s of rulesToText(savedRules()).filter((x) => !x.checked)) {
+    const blocks = rulesBlocks(s);
+    assert.ok(blocks.every((b) => !("subs" in b)), s.title);
+    const flat = s.lines.filter((l) => l.trim()).map((l) => l.replace(/^\s*[-•]\s+/, ""));
+    assert.deepEqual(blocks.flatMap((b) => b.lines), flat, s.title);
+  }
+});
+
+test("sub-points are indented in the text reply and in the picture, and counted on the tile", async () => {
+  const lg = written(NESTED, "Nest");
+  const text = textOf(await rulesCmd(lg, "Nest", { base: BASE, draw: fakeDraw })).embeds![0].description!;
+  assert.equal(text, "Lead\n- one\n  - under one\n  - also under one\n- two\n  - under two\n\n  - after a gap\n - one space");
+  const [page] = await rulesSectionPictures("Demo", { title: "Nest", lines: NESTED.split("\n") });
+  const drawn = wordsOf([page]);
+  for (const words of ["under one", "also under one", "under two"]) assert.ok(drawn.includes(`"children":"${words}"`), words);
+  assert.ok(!drawn.includes("- under one"));
+  // indented by a bullet's width
+  const [flat] = await rulesSectionPictures("Demo", { title: "Nest", lines: ["- one", "- under one"] });
+  assert.ok(drawn.includes('"paddingLeft":30') && !wordsOf([flat]).includes('"paddingLeft":30'));
+  assert.ok(wordsOf(await rulesOverviewPictures("Demo", [{ title: "Nest", lines: NESTED.split("\n") }])).includes("8 lines"));
+});
+
+test("a long list with sub-points still splits within the picture limits, losing nothing", async () => {
+  const lines = Array.from({ length: 40 }, (_, i) => [`- point ${i} of a long list`, `  - first under ${i}`, `  - second under ${i}`]).flat();
+  const pages = await rulesSectionPictures("Demo", { title: "Long", lines });
+  assert.ok(pages.length > 1 && pages.every((p) => p.height <= RULES_MAX_H));
+  for (let i = 0; i < 40; i++) assert.ok(wordsOf(pages).includes(`second under ${i}"`), `${i}`);
+  // a line is never on one picture and its first sub-point on the next
+  for (const p of pages.slice(0, -1)) assert.doesNotMatch(wordsOf([p]), /point (\d+) of a long list(?![\s\S]*first under \1")/);
+});
+
+test("Indent and Outdent in the editor", () => {
+  const text = "Intro\n- one\n- two\nplain\n\n- three";
+  const two = text.indexOf("- two"), plain = text.indexOf("plain");
+  const down = indentLines(text, two + 3, two + 3, 1)!;
+  assert.equal(down.text, "Intro\n- one\n  - two\nplain\n\n- three");
+  assert.equal(down.start, two + 5);
+  assert.equal(down.end, two + 5);
+  // again: nothing to do, so Tab leaves the box; back out puts it as it was
+  assert.equal(indentLines(down.text, down.start, down.end, 1), null);
+  assert.deepEqual(indentLines(down.text, down.start, down.end, -1), { text, start: two + 3, end: two + 3 });
+  assert.equal(indentLines(text, two, two, -1), null);
+  // a line with no dash gets one from the button, and is left alone by Tab
+  assert.equal(indentLines(text, plain, plain, 1)!.text, "Intro\n- one\n- two\n  - plain\n\n- three");
+  assert.equal(indentLines(text, plain, plain, 1, true), null);
+  assert.equal(indentLines(text, 0, 0, 1, true), null);
+  // several lines at once, blank ones skipped; a selection ending at a line's start leaves that line
+  assert.equal(indentLines(text, text.indexOf("- one"), text.length, 1)!.text, "Intro\n  - one\n  - two\n  - plain\n\n  - three");
+  const some = indentLines(text, text.indexOf("- one"), plain, 1)!;
+  assert.equal(some.text, "Intro\n  - one\n  - two\nplain\n\n- three");
+  assert.equal(some.text.slice(some.start, some.end), "  - one\n  - two\n"); // the selection still covers the lines
+  // both lines sit under the paragraph, so the first is their line
+  assert.deepEqual(rulesBlocks({ title: "", lines: some.text.split("\n") })[1], { list: true, lines: ["one"], subs: { 0: ["two"] } });
 });
 
 // ---------- the Discord import is gone ----------

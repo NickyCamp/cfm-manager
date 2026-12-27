@@ -7,7 +7,7 @@ import { SECTION_GROUP_LABEL, SECTION_GROUPS } from "@/lib/league/ruleGroups";
 import { rulesFrom } from "@/lib/league/rules";
 import { cardsOrPlain, limitsOf, unchecked, type CardContent, type RulesCard } from "@/lib/league/rulesCards";
 import { leagueRulesText, type LeagueRulesText, type RulesLeague } from "@/lib/league/rulesLoad";
-import { rulesToText } from "@/lib/league/rulesText";
+import { rulesToText, subPoint } from "@/lib/league/rulesText";
 import { BRAND, clip, type Embed, type FileUpload, type Message } from "./api";
 import { drawPng } from "./pictures";
 import { renderRulesPicture, rulesOverviewPictures, rulesSectionPictures, type RulesPicture } from "./rulesImage";
@@ -55,7 +55,7 @@ function pieces(text: string, max: number): string[] {
     if (cut < max / 2) cut = head.lastIndexOf(" ");
     if (cut < max / 2) cut = max;
     out.push(rest.slice(0, cut).trimEnd());
-    rest = rest.slice(cut).replace(/^\n+| +/, "");
+    rest = rest.slice(cut).replace(/^\n+|^ +/, ""); // only at the start: a later sub-point keeps its indent
   }
   if (rest.trim()) out.push(rest);
   return out;
@@ -65,13 +65,15 @@ function pieces(text: string, max: number): string[] {
 function textLines(s: CardContent): string[] {
   const limits = limitsOf(s);
   if (s.checked) return limits.map((l) => `• ${l.text}`);
-  if (!limits.length) return s.lines;
+  // sub-points as Discord nests them, however they were indented
+  const own = s.lines.map((l) => { const sub = subPoint(l); return sub === undefined ? l : `  - ${sub}`; });
+  if (!limits.length) return own;
   if (!s.lines.some((l) => l.trim())) return limits.map((l) => `• ${l.text}`);
   const checked = limits.filter((l) => !unchecked(l.part)), rest = limits.filter((l) => unchecked(l.part));
   return [
     ...(checked.length ? ["**Checked by the site**", ...checked.map((l) => `• ${l.text}`)] : []),
     ...(rest.length ? ["**Not checked by the site**", ...rest.map((l) => `• ${l.text.replace(" (not checked by the site)", "")}`)] : []),
-    "**Written rules**", ...s.lines,
+    "**Written rules**", ...own,
   ];
 }
 

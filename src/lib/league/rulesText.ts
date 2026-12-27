@@ -259,8 +259,15 @@ export function rulesToText(rules: LeagueRules, opts: { store?: string[] | null;
 /** A section's id on the Rules page, for links to it. */
 export const sectionAnchor = (title: string, index: number) => `r${index + 1}-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
 
-export type RulesBlock = { list: boolean; lines: string[] };
-/** A section's lines as paragraphs and bullet lists: every line of a checked one is a bullet; a written one's "- " lines are. */
+/** `subs`: the sub-points under a line, by its number in `lines`; left out where there are none. */
+export type RulesBlock = { list: boolean; lines: string[]; subs?: Record<number, string[]> };
+
+const SUB_POINT = /^(?: {2,}| *\t[ \t]*)[-•]\s+(.*)$/;
+/** The words of a sub-point: a bullet indented by two spaces or a tab, under the one above (one level). Else undefined. */
+export const subPoint = (line: string): string | undefined => SUB_POINT.exec(line)?.[1];
+
+/** A section's lines as paragraphs and bullet lists: every line of a checked one is a bullet; a written one's "- " lines are,
+ *  and its indented ones are sub-points of the bullet above. With none above, one is a bullet like any other. */
 export function rulesBlocks(s: RulesSection): RulesBlock[] {
   const out: RulesBlock[] = [];
   let open = false; // the last block can take more
@@ -268,7 +275,11 @@ export function rulesBlocks(s: RulesSection): RulesBlock[] {
     if (!line.trim()) { open = false; continue; }
     const bullet = s.checked ? line : /^\s*[-•]\s+(.*)$/.exec(line)?.[1];
     const last = out[out.length - 1];
-    if (bullet === undefined) out.push({ list: false, lines: [line] });
+    const sub = s.checked ? undefined : subPoint(line);
+    if (sub !== undefined && open && last?.list) {
+      const at = last.lines.length - 1;
+      (last.subs ??= {})[at] = [...(last.subs[at] ?? []), sub];
+    } else if (bullet === undefined) out.push({ list: false, lines: [line] });
     else if (open && last?.list) last.lines.push(bullet);
     else out.push({ list: true, lines: [bullet] });
     open = true;

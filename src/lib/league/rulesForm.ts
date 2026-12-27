@@ -2,6 +2,7 @@
 // emptied and retyped. fromForm gives back a document for checkRules, which says what's wrong; nothing is judged here. Pure.
 
 import { sectionGroup } from "./ruleGroups";
+import { subPoint } from "./rulesText";
 import { ABILITY_TIERS, CAP_STATS, isPreset, presetRules, RULE_PRESETS, type AbilityTier, type CapScope, type CapStat, type DuplicateScope, type LeagueRules, type PresetKey, type WrittenSection } from "./rules";
 
 export const PRESET_LABEL: Record<PresetKey, string> = { blank: "Blank", basic: "Basic", standard: "Standard", strict: "Strict" };
@@ -212,6 +213,34 @@ export function groupState(f: RulesForm, group: GroupKey): string {
     case "sections": return `${f.sections.length}`;
     default: return f[group].on ? "On" : "Off";
   }
+}
+
+/**
+ * The written section editor's Indent and Outdent: the lines the selection (`start` to `end`) touches, made sub-points of the
+ * line above (`by` 1: two spaces before the dash, which is added if the line has none) or brought back out (-1).
+ * `bulletsOnly`: lines without a dash are left alone (the Tab key, which must still leave the box from them). Gives the new
+ * text and selection; null when there's nothing to change.
+ */
+export function indentLines(text: string, start: number, end: number, by: 1 | -1, bulletsOnly = false): { text: string; start: number; end: number } | null {
+  let at = 0, from = start, to = end, changed = false;
+  const out = text.split("\n").map((line) => {
+    const head = at, tail = at + line.length;
+    at = tail + 1;
+    // a selection ending at the very start of a line doesn't take that line in
+    if (tail < start || head > end || (head === end && end > start) || !line.trim()) return line;
+    const sub = subPoint(line) !== undefined, bullet = /^\s*[-•]\s/.test(line);
+    let next = line;
+    if (by === 1 && !sub && (bullet || !bulletsOnly)) next = bullet ? `  ${line.trimStart()}` : `  - ${line.trimStart()}`;
+    else if (by === -1 && sub) next = line.trimStart();
+    if (next === line) return line;
+    changed = true;
+    const moved = next.length - line.length;
+    if (head < start) from += Math.max(moved, head - start);
+    else if (head === start && moved > 0 && start === end) from += moved;
+    if (head < end || (head === end && start === end)) to += Math.max(moved, head - end);
+    return next;
+  });
+  return changed ? { text: out.join("\n"), start: from, end: to } : null;
 }
 
 /** The checks speak of shares as fractions of 1; the form has percents. */

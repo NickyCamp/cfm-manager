@@ -4,12 +4,12 @@
 // that goes wrong stays inside this tab. The admin panel keeps it mounted while another tab is open, so unsaved changes stay.
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Component, useEffect, useState, type ReactNode } from "react";
+import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 import { parseAbilityRules, parsePositionRules, unknownAbilityNames } from "@/lib/league/audit";
 import { money } from "@/lib/league/format";
 import { groupForTitle, isSectionGroup, SECTION_GROUP_LABEL, SECTION_GROUPS } from "@/lib/league/ruleGroups";
 import { ABILITY_TIERS, CAP_STATS, checkRules, isPreset, MAX_SECTIONS, presetRules, RULE_PRESETS, TEXT_MAX, TITLE_MAX, type CapStat, type LeagueRules, type PresetKey } from "@/lib/league/rules";
-import { basePreset, formErrors, fromForm, groupState, PRESET_HINT, PRESET_LABEL, resetGroup, RULE_GROUPS, templateOf, toForm, type GroupKey, type RulesForm } from "@/lib/league/rulesForm";
+import { basePreset, formErrors, fromForm, groupState, indentLines, PRESET_HINT, PRESET_LABEL, resetGroup, RULE_GROUPS, templateOf, toForm, type GroupKey, type RulesForm } from "@/lib/league/rulesForm";
 
 export type RulesEditorData = {
   rules: LeagueRules;
@@ -39,6 +39,38 @@ function Check({ label, checked, onChange, disabled }: { label: ReactNode; check
 
 function Num({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
   return <input inputMode="decimal" value={value} aria-label={label} onChange={(e) => onChange(e.target.value)} />;
+}
+
+/** A written section's text, with a way to put a line under the one above (a sub-point): the two buttons, or Tab and
+ *  Shift+Tab on a bullet line. On any other line Tab moves on as usual, so the box can always be left. */
+function SectionText({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  const indent = (by: 1 | -1, bulletsOnly: boolean) => {
+    const el = box.current;
+    if (!el) return false;
+    const next = indentLines(el.value, el.selectionStart, el.selectionEnd, by, bulletsOnly);
+    if (!next || next.text.length > TEXT_MAX) return false;
+    onChange(next.text);
+    // once the new text is in the box
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(next.start, next.end); });
+    return true;
+  };
+  return (
+    <>
+      <label className="rules-wide">
+        <span>Text</span>
+        <textarea
+          ref={box} className="prose" rows={8} maxLength={TEXT_MAX} value={value} onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey && indent(e.shiftKey ? -1 : 1, true)) e.preventDefault(); }}
+        />
+      </label>
+      <div className="admin-row">
+        <button type="button" className="btn btn-quiet" onClick={() => indent(1, false)}>Indent line</button>
+        <button type="button" className="btn btn-quiet" onClick={() => indent(-1, false)}>Outdent line</button>
+        <span className="muted small">An indented line shows under the one above it. Tab and Shift+Tab do the same on a bullet.</span>
+      </div>
+    </>
+  );
 }
 
 /** A rule with its switch and, under it, its numbers. */
@@ -322,7 +354,7 @@ function Editor({ slug, initial, onDirty }: { slug: string; initial: RulesEditor
       <>
         <p className="muted small">
           Rules the site shows but doesn&apos;t check, in this order, on the Rules page and in <code>/rules</code>. Anyone can read them: no names or private notes.
-          Start a line with <code>- </code> for a bullet. A section titled &quot;Store items&quot; also lists the league&apos;s store items.
+          Start a line with <code>- </code> for a bullet, and indent a bullet to put it under the one above. A section titled &quot;Store items&quot; also lists the league&apos;s store items.
         </p>
         {sections.map((s, i) => (
           <details key={i} className="rules-section" open={openSection === i} onToggle={(e) => { const open = e.currentTarget.open; setOpenSection((cur) => (open ? i : cur === i ? null : cur)); }}>
@@ -338,10 +370,7 @@ function Editor({ slug, initial, onDirty }: { slug: string; initial: RulesEditor
                 {SECTION_GROUPS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
               </select>
             </label>
-            <label className="rules-wide">
-              <span>Text</span>
-              <textarea className="prose" rows={8} maxLength={TEXT_MAX} value={s.body} onChange={(e) => set((d) => { d.sections[i].body = e.target.value; })} />
-            </label>
+            <SectionText value={s.body} onChange={(v) => set((d) => { d.sections[i].body = v; })} />
             <div className="admin-row">
               <button type="button" className="btn btn-quiet" disabled={i === 0} onClick={() => move(i, -1)}>Move up</button>
               <button type="button" className="btn btn-quiet" disabled={i === sections.length - 1} onClick={() => move(i, 1)}>Move down</button>

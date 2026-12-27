@@ -165,7 +165,13 @@ function Caps({ caps }: { caps: CapTable }) {
 const Text = ({ blocks }: { blocks: RulesBlock[] }) => blocks.length > 0 && (
   <div className="rules-text">
     {blocks.map((b, j) => (b.list
-      ? <ul key={j}>{b.lines.map((l, k) => <li key={k}>{l}</li>)}</ul>
+      ? (
+        <ul key={j}>
+          {b.lines.map((l, k) => (
+            <li key={k}>{l}{b.subs?.[k] && <ul>{b.subs[k].map((x, n) => <li key={n}>{x}</li>)}</ul>}</li>
+          ))}
+        </ul>
+      )
       : <p key={j}>{b.lines.join("\n")}</p>))}
   </div>
 );
