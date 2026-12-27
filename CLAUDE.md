@@ -37,6 +37,10 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   - Gotchas: (lines from known-issues.md that touch this work)
   - Done when: (a check that can be run or seen). Commit after each fix
     round, so a worker stopped by a limit or a session end loses nothing.
+- When code infers from synced data whether something was already done
+  (applied, paid, typed in), the brief asks the engineer to list first every
+  order of the steps involved (admin actions, taps, syncs, new uses,
+  progression) and turn each into a test. The reviewer gets the same list.
 - When a rule of a new feature isn't settled (limits, caps, who can see it),
   ask Nick in the same question round instead of briefing an assumption.
   For anything that pays or grants (Tickets, items), settle all of these
@@ -92,7 +96,7 @@ Write a PR's known-issues.md and decisions.md lines when the PR opens, not
 at session end, so a cut-off session doesn't lose them.
 
 ## Checks
-- `npm test`
+- `npm test` (totals are the lines starting "ℹ tests", "ℹ pass", "ℹ fail")
 - `npx tsc --noEmit`
 - `npx eslint src scripts tests` (warnings exist; add no errors). Scratch
   scripts go in `.tmp/` (excluded in .git/info/exclude); plain `npm run lint`
@@ -108,6 +112,9 @@ at session end, so a cut-off session doesn't lose them.
   in the background and merge only if every check passes. If a test listed as
   flaky in known-issues.md fails, rerun the failed job once
   (`gh run rerun <id> --failed`) before looking into it.
+- Run gh/git commands whose text starts with "/" (a PR title like
+  "/rules …") with MSYS_NO_PATHCONV=1, or Git Bash rewrites it as a
+  Windows path.
 - Start every branch from a fresh fetch:
   `git fetch origin main && git switch -c <name> origin/main`.
 - Ask before applying a migration or changing live data.
@@ -117,7 +124,8 @@ at session end, so a cut-off session doesn't lose them.
   error) may only stop that feature, never a live one (store, Markets,
   sync). Say so in the brief when new code touches shared paths.
 - Public repo: no secrets, member names or gamertags.
-- Read DESIGN.md and PRODUCT.md before UI work.
+- Read DESIGN.md and PRODUCT.md before UI work, and list them in the Read:
+  line of any brief for UI work (pictures included).
 
 ## Folder map
 - src/app/          pages (l/[slug]/...) and API routes (api/...)
