@@ -186,8 +186,13 @@ test("a price that leaves an overall or archetype rating to get says which abili
   assert.deepEqual(mixed.ratingsOnly, ["Secure Tackler", "Strip Specialist"]);
   assert.deepEqual(mixed.leftOut, ["Out Of Reach"]);
 
-  // No priced ability has such a gap: nothing to add, whatever the unpriced ones need.
-  assert.deepEqual(figures(ratings, ability([gap("OVR", 89, 90)])).ratingsOnly, []);
+  // One ability on rating points alone, the other on an archetype rating alone: the price still doesn't cover both.
+  const split = figures(ratings, ability([gap("arch:Power Rusher", 85, 86)], "Edge Threat"));
+  assert.deepEqual(priced(split), [[["receiving", 1]], 1, []]);
+  assert.deepEqual(split.ratingsOnly, ["Edge Threat"]);
+
+  // No price at all: there is no figure to qualify.
+  assert.deepEqual(figures(ability([gap("OVR", 89, 90)])).ratingsOnly, []);
 });
 
 test("a stack addition is priced only when every rating it needs can be bought", () => {
@@ -324,6 +329,10 @@ test("the tab: a part price reads as rating gaps only and names the abilities th
   const part = twoAbilityHtml([gap("finesseMovesRating", 88, 90), gap("arch:Power Rusher", 85, 86)], tackle);
   assert.match(part, /· 2 points for rating gaps only<\/span>/);
   assert.match(part, /Also need an overall or archetype rating: Edge Threat</);
+
+  const split = twoAbilityHtml(tackle, [gap("arch:Power Rusher", 85, 86)]);
+  assert.match(split, /· 1 point for rating gaps only<\/span>/);
+  assert.match(split, /Also need an overall or archetype rating: Secure Tackler</);
 
   const whole = twoAbilityHtml([gap("finesseMovesRating", 88, 90)], tackle);
   assert.match(whole, /· 2 points<\/span>/);

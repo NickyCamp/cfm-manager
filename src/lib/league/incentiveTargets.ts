@@ -233,8 +233,8 @@ function clashes(gaps: readonly IncentiveGap[], priced: IncentivePlan): Incentiv
  * One price for several abilities, counting only those he can actually get: an ability with any rating incentives
  * can't deliver is left out whole, so no point is spent toward it. Abilities are taken in the order given (the
  * page's: quick wins and limited first), each only if it still fits with those before it. Overall and archetype
- * gaps don't leave an ability out, but where one is priced that also has such a gap, the price is only part of what
- * it takes: `ratingsOnly` then names every ability not left out that still needs an overall or archetype rating.
+ * gaps don't leave an ability out, but the price never covers them: when there is a price, `ratingsOnly` names every
+ * ability not left out that still needs an overall or archetype rating, with or without rating gaps of its own.
  */
 function planAbilities(abilities: readonly { abilityTitle: string; gaps: readonly IncentiveGap[] }[]) {
   const kept: IncentiveGap[] = [];
@@ -242,7 +242,6 @@ function planAbilities(abilities: readonly { abilityTitle: string; gaps: readonl
   const outOfReach: IncentiveMiss[] = [];
   const leftOut: string[] = [];
   const needCalculator: string[] = [];
-  let partPriced = false; // a priced ability also needs an overall or archetype rating
   let priced = planIncentives([]);
   let calculator = false;
   for (const a of abilities) {
@@ -252,10 +251,7 @@ function planAbilities(abilities: readonly { abilityTitle: string; gaps: readonl
     if (together && !missed(together)) {
       kept.push(...a.gaps);
       priced = together;
-      if (alone.calculator) {
-        needCalculator.push(a.abilityTitle);
-        partPriced ||= alone.rows.length > 0;
-      }
+      if (alone.calculator) needCalculator.push(a.abilityTitle);
       continue;
     }
     leftOut.push(a.abilityTitle);
@@ -263,7 +259,7 @@ function planAbilities(abilities: readonly { abilityTitle: string; gaps: readonl
     outOfReach.push(...(together ? clashes(a.gaps, priced) : alone.outOfReach));
   }
   const plan: IncentivePlan = { ...priced, unreachable: perRating(unreachable), outOfReach: perRating(outOfReach), calculator };
-  return { plan, leftOut, ratingsOnly: partPriced ? needCalculator : [] };
+  return { plan, leftOut, ratingsOnly: plan.rows.length ? needCalculator : [] };
 }
 
 /** What a "Would add to the stack" item says: a price only when incentives deliver every rating it needs. */
@@ -278,7 +274,7 @@ export type PlayerIncentives = {
   abilities: IncentivePlan | null;
   /** Titles of those abilities that the price does not cover. */
   leftOut: string[];
-  /** Filled when the price is for rating gaps only: the abilities that also need an overall or archetype rating. */
+  /** Filled when the price is for rating gaps only: the abilities that still need an overall or archetype rating. */
   ratingsOnly: string[];
   /** One per entry of the plan's `additions`, each priced on its own. */
   additions: IncentivePlan[];
