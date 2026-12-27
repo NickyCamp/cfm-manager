@@ -1,0 +1,101 @@
+// The playoff calculator's scenario (Nick, 2026-12-26): the little bit of a league it needs, the picks on top of it, and
+// the picks' URL code. Runs in the browser and on the server (the scenario picture), so it imports only the standings
+// logic. Nothing is stored: a scenario is its link.
+
+import { playoffPicture, REG_WEEKS, type PickedGame, type Picture, type PictureInput } from "./playoffs";
+import type { StatLine, Team } from "./types";
+
+export type ScTeam = Pick<Team, "id" | "abbr" | "city" | "name" | "conference" | "division" | "primary" | "secondary">;
+/** A game: w week (0-based), h/a team ids, f final, hs/as score, ht/at touchdowns (tiebreakers), p the home side's chance. */
+export type ScGame = { id: number; w: number; h: number; a: number; f?: 1; hs?: number; as?: number; ht?: number; at?: number; p?: number };
+export type ScData = {
+  year: number;
+  teams: ScTeam[];
+  games: ScGame[];     // regular season, by week then id
+  playoff: ScGame[];   // weeks 18 on, only games whose teams are set
+};
+
+/** A picked game: the away side wins, the home side wins, or a tie. */
+export type Pick3 = "a" | "h" | "t";
+export type Picks = Record<number, Pick3>;
+
+const HOME_RESULT: Record<Pick3, number> = { h: 1, t: 0.5, a: 0 };
+
+/** The league as the standings code reads it, with the picks as results. Played games keep their real result. */
+export function toLeague(data: ScData, picks: Picks = {}): PictureInput {
+  const lines: StatLine[] = [];
+  for (const g of data.games) {
+    if (g.ht) lines.push({ g: g.id, p: 0, t: g.h, rtd: g.ht });
+    if (g.at) lines.push({ g: g.id, p: 0, t: g.a, rtd: g.at });
+  }
+  const games: PickedGame[] = data.games.map((g) => {
+    const base = { id: g.id, stage: 1, week: g.w, home: g.h, away: g.a, hs: g.hs ?? 0, as: g.as ?? 0, final: Boolean(g.f), simmed: null, gotw: false };
+    const pick = g.f ? undefined : picks[g.id];
+    return pick ? { ...base, final: true, picked: HOME_RESULT[pick] } : base;
+  });
+  // the standings code reads only the teams' ids, names, conference and division
+  return { teams: data.teams as Team[], games, lines };
+}
+
+export function scenarioPicture(data: ScData, picks: Picks = {}): Picture {
+  return playoffPicture(toLeague(data, picks));
+}
+
+/** Games still to be played in the regular season, in order. */
+export const openGames = (data: ScData) => data.games.filter((g) => !g.f);
+
+/** Regular season over: every game played. */
+export const regularDone = (data: ScData) => data.games.length > 0 && data.games.every((g) => g.f);
+
+/** The Super Bowl has been played: there is nothing left to pick. */
+export const seasonOver = (data: ScData) => data.playoff.some((g) => g.w === 22 && g.f);
+
+// ---------------------------------------------------------------- the link
+//
+// s=1.<year>.<from>.<check>.<picks>
+// from: the first week that still had a game to play when the link was made. picks: one character for every
+// regular-season game from that week on ("a", "h", "t" or "-"), so games played since then keep their places.
+// check: a short hash of those games' matchups, so a changed schedule or another league's link is ignored.
+
+export function hashText(text: string) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return h >>> 0;
+}
+
+const gamesFrom = (data: ScData, from: number) => data.games.filter((g) => g.w >= from);
+export const scheduleCheck = (data: ScData, from: number) =>
+  hashText(`${data.year}|${gamesFrom(data, from).map((g) => `${g.id},${g.h},${g.a}`).join(";")}`).toString(36);
+
+const firstOpenWeek = (data: ScData) => Math.min(REG_WEEKS, ...openGames(data).map((g) => g.w));
+const trimmed = (s: string) => s.replace(/-+$/, "");
+
+/** The scenario's code for the URL; "" when nothing is picked. */
+export function encodeScenario(data: ScData, picks: Picks): string {
+  const from = firstOpenWeek(data);
+  const games = trimmed(gamesFrom(data, from).map((g) => (!g.f && picks[g.id]) || "-").join(""));
+  if (!games) return "";
+  return `1.${data.year}.${from}.${scheduleCheck(data, from)}.${games}`;
+}
+
+export type Decoded =
+  | { ok: false }
+  | { ok: true; picks: Picks; played: number }; // played: picked games that have been played since (their real result counts)
+
+export function decodeScenario(data: ScData, code: string): Decoded {
+  if (code.length > 400) return { ok: false };
+  const [ver, year, fromText, check, games, ...extra] = code.split(".");
+  const from = Number(fromText);
+  if (ver !== "1" || extra.length || Number(year) !== data.year || !/^\d{1,2}$/.test(fromText ?? "") || from > REG_WEEKS) return { ok: false };
+  if (check !== scheduleCheck(data, from)) return { ok: false };
+  const list = gamesFrom(data, from);
+  if (!games || !/^[aht-]+$/.test(games) || games.length > Math.max(1, list.length)) return { ok: false };
+  const picks: Picks = {};
+  let played = 0;
+  for (let i = 0; i < games.length && i < list.length; i++) {
+    if (games[i] === "-") continue;
+    if (list[i].f) played++;
+    else picks[list[i].id] = games[i] as Pick3;
+  }
+  return { ok: true, picks, played };
+}

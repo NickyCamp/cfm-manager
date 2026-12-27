@@ -1,0 +1,138 @@
+// The playoff calculator (Nick, 2026-12-26): the real picture is what it was, picks move the seeds, tiebreaks and marks,
+// and the picks' link reads back. Made-up leagues only.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { playoffPicture, tieNote, type Picture } from "../src/lib/league/playoffs";
+import { decodeScenario, encodeScenario, openGames, regularDone, scenarioPicture, seasonOver, type Picks, type ScData, type ScGame, type ScTeam } from "../src/lib/league/scenario";
+import { scenarioData } from "../src/lib/league/scenarioData";
+import { standingsLeague } from "./fixtures/standingsLeague";
+
+const rows = (pic: Picture) => Object.values(pic.conf).flat().map((s) => [s.c.id, s.seed, s.mark, s.how, s.story.map((x) => [x.label, x.detail ?? "", (x.out || []).map((c) => c.id)]), s.c.w, s.c.l, s.c.t, s.c.leagueRank, s.c.confRank]);
+const digest = (pic: Picture) => createHash("sha256").update(JSON.stringify(rows(pic))).digest("hex").slice(0, 16);
+
+test("the real picture is what it was before the calculator (seeds, marks, tiebreak notes, ranks)", () => {
+  // worked out with the standings code as it was before picks could be applied
+  assert.equal(digest(playoffPicture(standingsLeague(14))), "d7f48043f3e51cd8");
+  assert.equal(digest(playoffPicture(standingsLeague(17))), "8f5e7cc67d0a0f3b");
+  assert.equal(digest(playoffPicture(standingsLeague(3))), "27441c1a3951b5ba");
+});
+
+test("the calculator with no picks shows the real picture, from the cut-down data alone", () => {
+  for (const played of [0, 3, 14, 17]) {
+    const d = standingsLeague(played);
+    // touchdowns decide the last tiebreakers, so give some box scores
+    d.lines = d.games.filter((g) => g.final).flatMap((g) => [{ g: g.id, p: 1, t: g.home, rtd: g.hs % 4, dtd: 1 }, { g: g.id, p: 2, t: g.away, rctd: g.as % 3 }]);
+    const real = playoffPicture(d), sc = scenarioPicture(scenarioData(d));
+    assert.deepEqual(rows(sc), rows(real));
+    assert.deepEqual([...sc.divRows].map(([k, v]) => [k, v.map((r) => [r.c.id, tieNote(r)])]), [...real.divRows].map(([k, v]) => [k, v.map((r) => [r.c.id, tieNote(r)])]));
+    assert.equal(sc.throughWeek, real.throughWeek);
+  }
+});
+
+// ---------- a small hand-made league: two conferences, two divisions each, two teams each ----------
+
+const DIVS = ["AFC East", "AFC West", "NFC East", "NFC West"];
+const smallTeams: ScTeam[] = [1, 2, 3, 4, 5, 6, 7, 8].map((id) => ({
+  id, abbr: `T${id}`, city: "City", name: `Team${id}`, conference: id <= 4 ? "AFC" : "NFC", division: DIVS[Math.floor((id - 1) / 2)], primary: "#000000", secondary: "#ffffff",
+}));
+let gid = 0;
+const played = (w: number, h: number, a: number, homeWins: boolean): ScGame => ({ id: ++gid, w, h, a, f: 1, hs: homeWins ? 21 : 10, as: homeWins ? 10 : 21 });
+const toPlay = (id: number, w: number, h: number, a: number): ScGame => ({ id, w, h, a, p: 0.5 });
+const small: ScData = {
+  year: 2030, teams: smallTeams, playoff: [],
+  games: [
+    played(0, 1, 2, true), played(0, 3, 4, true), played(0, 5, 6, true), played(0, 7, 8, true),
+    played(1, 3, 1, true), played(1, 2, 4, true), played(1, 5, 7, true), played(1, 6, 8, true),
+    toPlay(101, 2, 1, 4), toPlay(102, 2, 2, 3), toPlay(103, 2, 5, 8), toPlay(104, 2, 6, 7),
+  ],
+};
+const east = (picks: Picks) => scenarioPicture(small, picks).divRows.get("AFC East")!;
+
+test("picks change records and the division winner; a tie pick counts half", () => {
+  // both East teams are 1-1; team 1 won the meeting
+  assert.equal(east({})[0].c.id, 1);
+  const two = east({ 101: "a", 102: "h" }); // 1 loses, 2 wins
+  assert.deepEqual(two.map((r) => [r.c.id, r.c.w, r.c.l, r.c.t]), [[2, 2, 1, 0], [1, 1, 2, 0]]);
+  const tied = east({ 101: "t", 102: "t" });
+  assert.deepEqual(tied.map((r) => [r.c.id, r.c.w, r.c.l, r.c.t]), [[1, 1, 1, 1], [2, 1, 1, 1]]);
+  assert.equal(tied[0].story.at(-1)!.label, "Head-to-head");
+  assert.match(tieNote(tied[0]), /^Ahead of T2 on head-to-head/);
+  // one tie, one loss: the tie is worth more than the loss
+  assert.equal(east({ 101: "a", 102: "t" })[0].c.id, 2);
+});
+
+test("a tie on record picks up the tiebreaker the picks create", () => {
+  const both = east({ 101: "h", 102: "h" }); // both 2-1, team 1 won the meeting
+  assert.equal(both[0].c.id, 1);
+  assert.equal(both[0].story.at(-1)!.label, "Head-to-head");
+});
+
+test("clinch marks belong to the scenario", () => {
+  // every game picked: the seeds are settled and the marks say so (every club is in this small field)
+  const all: Picks = { 101: "h", 102: "a", 103: "h", 104: "h" };
+  const pic = scenarioPicture(small, all);
+  for (const seeds of Object.values(pic.conf)) assert.deepEqual(seeds.map((s) => s.mark), ["*", "z", "x", "x"]);
+  assert.equal(pic.regularSeasonDone, true);
+
+  // a 32-team league with a week left: picking a result can clinch or knock out, and never touches the real picture
+  const d = standingsLeague(16), data = scenarioData(d);
+  const before = rows(playoffPicture(d));
+  const open = openGames(data);
+  const homeWins: Picks = Object.fromEntries(open.map((g) => [g.id, "h"]));
+  const settled = scenarioPicture(data, homeWins);
+  for (const seeds of Object.values(settled.conf)) {
+    assert.equal(seeds[0].mark, "*");
+    assert.deepEqual(seeds.slice(1, 4).map((s) => s.mark), ["z", "z", "z"]);
+    assert.deepEqual(seeds.slice(4, 7).map((s) => s.mark), ["x", "x", "x"]);
+    assert.ok(seeds.slice(7).every((s) => s.mark === "e"));
+  }
+  assert.deepEqual(rows(playoffPicture(d)), before);
+  // all but one game picked: the conservative marks, from the scenario's records
+  const most = { ...homeWins };
+  delete most[open[0].id];
+  const partial = Object.values(scenarioPicture(data, most).conf).flat();
+  const real = Object.values(playoffPicture(d).conf).flat();
+  assert.ok(partial.filter((s) => s.mark).length > real.filter((s) => s.mark).length, "picking games decides more clubs");
+});
+
+// ---------- the link ----------
+
+test("the link reads back, keeps only what is picked and never ends in a dash", () => {
+  const data = scenarioData(standingsLeague(15));
+  const open = openGames(data);
+  const picks: Picks = { [open[0].id]: "h", [open[3].id]: "t", [open[20].id]: "a" };
+  const code = encodeScenario(data, picks);
+  assert.match(code, /^1\.2028\.15\.[0-9a-z]+\.[aht-]+$/);
+  assert.ok(!/[-.]$/.test(code));
+  assert.deepEqual(decodeScenario(data, code), { ok: true, picks, played: 0 });
+  assert.equal(encodeScenario(data, {}), "");
+});
+
+test("a link made before games were played still applies; their real results count", () => {
+  const then = scenarioData(standingsLeague(15)), now = scenarioData(standingsLeague(16));
+  const first = openGames(then)[0], last = openGames(then).at(-1)!;
+  const code = encodeScenario(then, { [first.id]: "a", [last.id]: "h" });
+  assert.deepEqual(decodeScenario(now, code), { ok: true, picks: { [last.id]: "h" }, played: 1 });
+  // and a new link made from it starts at the new first week
+  assert.match(encodeScenario(now, { [last.id]: "h" }), /^1\.2028\.16\./);
+});
+
+test("a changed schedule, another season or a mangled link is ignored", () => {
+  const data = scenarioData(standingsLeague(15));
+  const code = encodeScenario(data, { [openGames(data)[0].id]: "h" });
+  const moved: ScData = { ...data, games: data.games.map((g, i) => (i === data.games.length - 1 ? { ...g, h: g.a, a: g.h } : g)) };
+  assert.deepEqual(decodeScenario(moved, code), { ok: false });
+  assert.deepEqual(decodeScenario({ ...data, year: 2029 }, code), { ok: false });
+  for (const bad of ["", "1", "2.2028.15.abc.h", "1.2028.99.abc.h", "1.2028.15.abc.h", code.replace(/h$/, "q"), `${code}.x.y`, `${code}${"h".repeat(500)}`, "<script>"]) {
+    assert.deepEqual(decodeScenario(data, bad), { ok: false }, bad.slice(0, 40));
+  }
+});
+
+test("when the calculator has nothing left to pick", () => {
+  assert.equal(regularDone(scenarioData(standingsLeague(17))), true);
+  assert.equal(regularDone(scenarioData(standingsLeague(16))), false);
+  const d = standingsLeague(17);
+  d.games.push({ id: 900, stage: 1, week: 22, home: 1, away: 17, hs: 30, as: 20, final: true, simmed: false, gotw: false });
+  assert.equal(seasonOver(scenarioData(d)), true);
+});

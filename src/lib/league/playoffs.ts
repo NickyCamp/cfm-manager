@@ -8,7 +8,7 @@
 // the box scores (return TDs aren't exported), and a coin toss is replaced by
 // alphabetical order.
 
-import type { LeagueData, Team } from "./types";
+import type { Game, LeagueData, Team } from "./types";
 
 export const REG_WEEKS = 18; // weeks 0-17 are the regular season; 18+ playoffs
 
@@ -34,7 +34,13 @@ const fmtNet = (n: number) => (n > 0 ? `+${n}` : `${n}`);
 const pct3 = (x: number) => x.toFixed(3).replace(/^0/, "");
 const EPS = 1e-9;
 
-function build(d: LeagueData) {
+/** What the picture is worked out from: the league's data, or a playoff calculator scenario of it (scenario.ts). */
+export type PictureInput = Pick<LeagueData, "teams" | "games" | "lines">;
+/** A game whose result was picked in the calculator: the home side's result (1 win, 0.5 tie, 0 loss). It has no score,
+ *  so a tiebreaker that uses points counts only the games actually played. */
+export type PickedGame = Game & { picked?: number };
+
+export function buildClubs(d: PictureInput) {
   const T = new Map<number, Club>();
   for (const t of d.teams) {
     T.set(t.id, {
@@ -48,25 +54,23 @@ function build(d: LeagueData) {
     const n = (s.rtd || 0) + (s.rctd || 0) + (s.dtd || 0);
     if (n) tds.set(`${s.g}:${s.t}`, (tds.get(`${s.g}:${s.t}`) || 0) + n);
   }
-  for (const g of d.games) {
+  for (const g of d.games as PickedGame[]) {
     if (g.stage !== 1 || g.week >= REG_WEEKS) continue;
     const h = T.get(g.home), a = T.get(g.away);
     if (!h || !a) continue;
     h.opps.push(a.id); a.opps.push(h.id);
     if (!g.final) { h.left++; a.left++; continue; }
-    const add = (me: Club, op: Club, pf: number, pa: number) => me.games.push({
-      opp: op.id, pf, pa, res: pf > pa ? 1 : pf < pa ? 0 : 0.5, conf: me.conf === op.conf, div: me.div === op.div,
+    const res = g.picked ?? (g.hs > g.as ? 1 : g.hs < g.as ? 0 : 0.5);
+    const add = (me: Club, op: Club, pf: number, pa: number, r: number) => me.games.push({
+      opp: op.id, pf, pa, res: r, conf: me.conf === op.conf, div: me.div === op.div,
       tdf: tds.get(`${g.id}:${me.id}`) || 0, tda: tds.get(`${g.id}:${op.id}`) || 0,
     });
-    add(h, a, g.hs, g.as);
-    add(a, h, g.as, g.hs);
+    add(h, a, g.hs, g.as, res);
+    add(a, h, g.as, g.hs, 1 - res);
   }
   const all = [...T.values()];
   for (const c of all) {
-    c.w = c.games.filter((g) => g.res === 1).length;
-    c.l = c.games.filter((g) => g.res === 0).length;
-    c.t = c.games.filter((g) => g.res === 0.5).length;
-    c.pts = c.w + c.t / 2; c.gp = c.games.length; c.pct = c.gp ? c.pts / c.gp : 0; c.maxPts = c.pts + c.left;
+    tally(c);
     c.pf = c.games.reduce((s, g) => s + g.pf, 0); c.pa = c.games.reduce((s, g) => s + g.pa, 0);
   }
   // combined ranking in points scored + points allowed (ties share a rank)
@@ -80,6 +84,14 @@ function build(d: LeagueData) {
     for (const c of cl) c.confRank = cpf.get(c.id)! + cpa.get(c.id)!;
   }
   return T;
+}
+
+/** A club's record from its games (and games left). */
+export function tally(c: Club) {
+  let w = 0, l = 0, t = 0;
+  for (const g of c.games) { if (g.res === 1) w++; else if (g.res === 0) l++; else t++; }
+  c.w = w; c.l = l; c.t = t;
+  c.pts = w + t / 2; c.gp = c.games.length; c.pct = c.gp ? c.pts / c.gp : 0; c.maxPts = c.pts + c.left;
 }
 
 type Measure = { label: string; val: (c: Club) => number | null; show: (c: Club) => string };
@@ -214,25 +226,40 @@ export type Picture = {
   regularSeasonDone: boolean;
 };
 
-const cache = new WeakMap<object, Picture>();
-export function playoffPicture(d: LeagueData): Picture {
-  const hit = cache.get(d);
-  if (hit) return hit;
-  const T = build(d);
-  const all = [...T.values()];
+/** Each division's clubs, best first. `only`: just that conference's divisions. */
+export function divisionOrder(T: Map<number, Club>, only?: string) {
+  const all = [...T.values()].filter((c) => !only || c.conf === only);
   const divOrder = new Map<string, Club[]>(), divRows = new Map<string, Ordered[]>();
   for (const div of [...new Set(all.map((c) => c.div))].sort()) {
     const rows = order(T, all.filter((c) => c.div === div), "div");
     divRows.set(div, rows);
     divOrder.set(div, rows.map((r) => r.c));
   }
+  return { divOrder, divRows };
+}
+
+/** One conference in seed order: the division winners, then everyone else. */
+export function conferenceOrder(T: Map<number, Club>, cf: string, divOrder: Map<string, Club[]>) {
+  const winners = [...divOrder.entries()].filter(([dv]) => T.get(divOrder.get(dv)![0].id)!.conf === cf).map(([, l]) => l[0]);
+  const winRows = order(T, winners, "wc", divOrder);
+  const restRows = order(T, [...T.values()].filter((c) => c.conf === cf && !winners.includes(c)), "wc", divOrder);
+  return { rows: [...winRows, ...restRows], winners: winRows.length };
+}
+
+const cache = new WeakMap<object, Picture>();
+export function playoffPicture(d: PictureInput): Picture {
+  const hit = cache.get(d);
+  if (hit) return hit;
+  const T = buildClubs(d);
+  const all = [...T.values()];
+  const { divOrder, divRows } = divisionOrder(T);
+  // a calculator scenario with every game decided has settled seeds, so its marks can say all of it
+  const settled = (d.games as PickedGame[]).some((g) => g.picked != null) && all.every((c) => c.left === 0);
   const conf: Record<string, Seed[]> = {};
   for (const cf of [...new Set(all.map((c) => c.conf))].sort()) {
-    const winners = [...divOrder.entries()].filter(([dv]) => T.get(divOrder.get(dv)![0].id)!.conf === cf).map(([, l]) => l[0]);
-    const winRows = order(T, winners, "wc", divOrder);
-    const restRows = order(T, all.filter((c) => c.conf === cf && !winners.includes(c)), "wc", divOrder);
+    const { rows, winners } = conferenceOrder(T, cf, divOrder);
     const cl = all.filter((c) => c.conf === cf);
-    const seeds: Seed[] = [...winRows, ...restRows].map((r, i) => ({ ...r, seed: i + 1, mark: "", how: i < winRows.length ? "Division winner" : "Wild card" }));
+    const seeds: Seed[] = rows.map((r, i) => ({ ...r, seed: i + 1, mark: "", how: i < winners ? "Division winner" : "Wild card" }));
     // clinch / elimination marks; conservative (ignores who plays whom in the games left)
     for (const s of seeds) {
       const c = s.c;
@@ -243,6 +270,7 @@ export function playoffPicture(d: LeagueData): Picture {
       else if (others.filter((o) => o.maxPts >= c.pts).length + new Set(cl.filter((o) => o.div !== c.div).map((o) => o.div)).size
         - new Set(others.filter((o) => o.div !== c.div && o.maxPts >= c.pts).map((o) => o.div)).size <= 6) s.mark = "x";
       else if (rivals.some((o) => o.pts > c.maxPts) && others.filter((o) => o.pts > c.maxPts).length >= 7) s.mark = "e";
+      if (settled) s.mark = s.seed === 1 ? "*" : s.seed <= winners ? "z" : s.seed <= 7 ? "x" : "e";
     }
     conf[cf] = seeds;
   }

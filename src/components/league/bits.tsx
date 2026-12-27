@@ -1,21 +1,13 @@
 import Link from "next/link";
 import type { Game, Player, Team } from "@/lib/league/types";
 import { DEV_LABEL } from "@/lib/league/types";
-import { onColor } from "@/lib/league/format";
 import { record } from "@/lib/league/derive";
 import { FlapNumber } from "@/components/league/FlapNumber";
-import { logoVar, teamLogo } from "@/lib/league/logos";
+import { TeamBadge } from "./TeamBadge";
 import { DevIcon } from "./DevIcon";
 import { AutoRefresh } from "./AutoRefresh";
 
-export function TeamBadge({ team, size = 28 }: { team: Team | undefined; size?: number }) {
-  if (!team) return <span className="team-badge tbd" style={{ width: size, height: size }}>?</span>;
-  return (
-    <span className={`team-badge${teamLogo(team) ? " has-logo" : ""}`} style={{ background: team.primary, color: onColor(team.primary), width: size, height: size, fontSize: size * 0.36, ...logoVar(teamLogo(team)) }} aria-hidden>
-      {team.abbr}
-    </span>
-  );
-}
+export { TeamBadge };
 
 export function TeamLink({ slug, team, showRecord = false }: { slug: string; team: Team | undefined; showRecord?: boolean }) {
   if (!team) return <span className="team-link">TBD</span>;
