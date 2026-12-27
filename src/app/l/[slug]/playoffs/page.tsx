@@ -1,74 +1,76 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { headers } from "next/headers";
 import { getLeagueData } from "@/lib/league/load";
-import { confRecord, divRecord, playoffPicture, PLAYOFF_ROUNDS, recText, REG_WEEKS, tieNote, type Club, type Seed } from "@/lib/league/playoffs";
+import { playoffPicture, PLAYOFF_ROUNDS, recText, REG_WEEKS, tieNote } from "@/lib/league/playoffs";
 import { NoData, TeamBadge } from "@/components/league/bits";
 import type { Team } from "@/lib/league/types";
+import { MARK_LEGEND, PoTeam, SeedTable } from "@/components/league/playoffs/SeedTable";
+import { PlayoffTabs } from "@/components/league/playoffs/PlayoffTabs";
+import { Calculator } from "@/components/league/playoffs/Calculator";
+import { scenarioData } from "@/lib/league/scenarioData";
+import { bracket } from "@/lib/league/scenarioBracket";
+import { decodeScenario, regularDone, scenarioImagePath, scenarioVersion, seasonOver, type ScData } from "@/lib/league/scenario";
 
-export const metadata: Metadata = { title: "Playoff picture" };
-type Props = { params: Promise<{ slug: string }> };
+type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ s?: string | string[] }> };
 
-const MARK_TITLE: Record<string, string> = { "*": "Clinched the #1 seed", z: "Clinched the division", x: "Clinched a playoff spot", e: "Eliminated" };
+/** A scenario link (?s=…) previews as its own picture when pasted into Discord. */
+export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
+  const plain: Metadata = { title: "Playoff picture" };
+  try {
+    const [{ slug }, { s }] = await Promise.all([params, searchParams]);
+    if (typeof s !== "string" || !s) return plain;
+    const d = await getLeagueData(slug);
+    if (!d || !decodeScenario(scenarioData(d, slug), s).ok) return plain;
+    const h = await headers();
+    const host = h.get("x-forwarded-host") ?? h.get("host");
+    if (!host) return plain;
+    const image = `${h.get("x-forwarded-proto") ?? "https"}://${host}${scenarioImagePath(slug, s, scenarioVersion(d))}`;
+    const title = `${slug.toUpperCase()} playoff scenario`;
+    const description = "Seeds and bracket with these picks. Open the link to change them.";
+    return {
+      title: "Playoff scenario", description,
+      openGraph: { title, description, images: [{ url: image }] },
+      twitter: { card: "summary_large_image", title, description, images: [image] },
+    };
+  } catch (e) {
+    console.error("playoff scenario preview", (e as Error).message);
+    return plain;
+  }
+}
 
-export default async function Playoffs({ params }: Props) {
+export default async function Playoffs({ params, searchParams }: Props) {
   const { slug } = await params;
+  const { s } = await searchParams;
+  const code = typeof s === "string" ? s : "";
   const d = await getLeagueData(slug);
   if (!d) return <NoData />;
   const pic = playoffPicture(d);
-  const teamHref = (t: Team) => `/l/${slug}/teams/${t.abbr.toLowerCase()}`;
-  const TeamCell = ({ c, mark }: { c: Club; mark?: string }) => (
-    <Link className="team-link" href={teamHref(c.team)}>
-      <TeamBadge team={c.team} size={22} /><span>{c.name}</span>
-      {mark && <span className="po-mark" title={MARK_TITLE[mark]}>{mark}</span>}
-    </Link>
-  );
   const realPO = d.games.filter((g) => g.stage === 1 && g.week >= REG_WEEKS && g.home && g.away);
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   const confs = Object.keys(pic.conf);
+  // the calculator is an extra: if it can't be set up, the page is the real picture alone
+  let calc: ScData | null = null, calcFailed = false;
+  try {
+    const data = scenarioData(d, slug);
+    // gone once the Super Bowl is played; after the regular season it's only the bracket, so it needs one
+    if (data.games.length && !seasonOver(data) && (!regularDone(data) || bracket(data, pic))) calc = data;
+  } catch (e) {
+    calcFailed = true;
+    console.error("playoff calculator data", slug, e);
+  }
 
-  return (
-    <main className="page league-page">
-      <div className="wrap">
-        <h2>Playoff picture</h2>
+  const picture = (
+      <>
         <p className="muted" style={{ maxWidth: "70ch" }}>
           {pic.regularSeasonDone ? "Final regular-season standings." : pic.throughWeek ? `If the season ended today, through Week ${pic.throughWeek}.` : "No regular-season games played yet."}{" "}
           Seeds and ties follow the NFL&apos;s tiebreaking procedures; the note under a team says which tiebreaker decided it.
         </p>
 
         <div className="po-confs">
-          {confs.map((cf) => {
-            const seeds = pic.conf[cf];
-            const seventh = seeds[6]?.c;
-            return (
-              <section className="panel tbl-wrap" key={cf}>
-                <table className="tbl">
-                  <caption>{cf}</caption>
-                  <thead><tr><th className="num">#</th><th>Team</th><th className="num">W-L</th><th className="num hide-sm">Div</th><th className="num hide-sm">Conf</th><th className="num">GB</th></tr></thead>
-                  <tbody>
-                    {seeds.map((s: Seed, i) => {
-                      const c = s.c;
-                      const why = i < 7 ? `${s.how}${i === 0 ? " · first-round bye" : ""}` : "";
-                      const note = [why, tieNote(s)].filter(Boolean).join(" · ");
-                      const gb = i < 7 || !seventh ? null : (seventh.w - c.w + (c.l - seventh.l)) / 2;
-                      return [
-                        i === 7 && <tr key="hunt" className="po-sep"><td colSpan={6}>In the hunt</td></tr>,
-                        <tr key={c.id} className={i >= 7 ? (s.mark === "e" ? "po-out" : "po-hunt") : undefined}>
-                          <td className="num strong">{i < 7 ? s.seed : ""}</td>
-                          <td><TeamCell c={c} mark={s.mark} />{note && <div className="po-note">{note}</div>}</td>
-                          <td className="num strong">{recText(c.w, c.l, c.t)}</td>
-                          <td className="num muted hide-sm">{divRecord(c)}</td>
-                          <td className="num muted hide-sm">{confRecord(c)}</td>
-                          <td className="num muted">{gb == null ? "" : gb === 0 ? "—" : gb}</td>
-                        </tr>,
-                      ];
-                    })}
-                  </tbody>
-                </table>
-              </section>
-            );
-          })}
+          {confs.map((cf) => <SeedTable key={cf} slug={slug} conf={cf} seeds={pic.conf[cf]} />)}
         </div>
-        <p className="hint">* clinched the #1 seed · z clinched the division · x clinched a playoff spot · e eliminated. The marks are conservative: they only appear once no remaining results could change them.</p>
+        <p className="hint">{MARK_LEGEND} The marks are conservative: they only appear once no remaining results could change them.</p>
 
         <h3 className="po-h">Bracket</h3>
         <div className="po-bracket">
@@ -108,7 +110,7 @@ export default async function Playoffs({ params }: Props) {
                     const c = r.c, gb = (lead.w - c.w + (c.l - lead.l)) / 2, note = tieNote(r);
                     return (
                       <li key={c.id}>
-                        <div><TeamCell c={c} />{note && <div className="po-note">{note}</div>}</div>
+                        <div><PoTeam slug={slug} c={c} />{note && <div className="po-note">{note}</div>}</div>
                         <span className="num">{recText(c.w, c.l, c.t)}{i > 0 && <span className="muted small"> {gb ? `${gb} GB` : "tied"}</span>}</span>
                       </li>
                     );
@@ -123,6 +125,17 @@ export default async function Playoffs({ params }: Props) {
           Two stand-ins: net touchdowns come from the box scores (return touchdowns aren&apos;t in EA&apos;s data), and a coin toss is replaced by alphabetical order.
           Madden&apos;s own seeds can differ when its tiebreakers do.
         </p>
+      </>
+  );
+
+  return (
+    <main className="page league-page">
+      <div className="wrap">
+        <h2>Playoff picture</h2>
+        {code && !calc && <p className="notice">{calcFailed ? "The calculator couldn't be set up, so this is the real picture." : "This scenario link has nothing left to pick, so this is the real picture."}</p>}
+        {calc
+          ? <PlayoffTabs startOn={code ? "calc" : "picture"} label={regularDone(calc) ? "Pick the bracket" : "Calculator"} picture={picture}><Calculator slug={slug} data={calc} code={code} version={scenarioVersion(d)} /></PlayoffTabs>
+          : picture}
       </div>
     </main>
   );

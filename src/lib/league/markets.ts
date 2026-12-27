@@ -145,6 +145,24 @@ function ratings(d: LeagueData, c: number) {
 const winProb = (r: Map<number, number>, home: number, away: number, neutral = false) =>
   phi(((r.get(home) || 0) - (r.get(away) || 0) + (neutral ? 0 : HFA)) / GAME_SD);
 
+/** The per-game model: ratings as of checkpoint c, and the home side's chance in a game. `live`: a team is weakened in
+ *  the weeks a starter is suspended (/suspendbet, suspensions.ts); only the live snapshot knows about it, so the price
+ *  history before the suspension stays as it was. */
+function gameModel(d: LeagueData, c: number, live: boolean) {
+  const R = ratings(d, c);
+  const susp = live ? suspensionPoints(d) : null;
+  const lossOf = (t: number, week: number) => susp?.get(t)?.get(week) || 0;
+  const gameP = (h: number, a: number, week: number, neutral = false) => !susp?.size ? winProb(R, h, a, neutral)
+    : phi(((R.get(h) || 0) - lossOf(h, week) - (R.get(a) || 0) + lossOf(a, week) + (neutral ? 0 : HFA)) / GAME_SD);
+  return { R, gameP };
+}
+
+/** The home side's chance in every unplayed regular-season game, as the live book has it (for the playoff calculator). */
+export function homeWinChances(d: LeagueData): Map<number, number> {
+  const { gameP } = gameModel(d, CP_NOW, true);
+  return new Map(d.games.filter((g) => isReg(g) && hasTeams(g) && !g.final).map((g) => [g.id, gameP(g.home, g.away, g.week)]));
+}
+
 /** Preseason expected wins from the overall-based prior over the full schedule (sets the win-total lines). */
 function preseasonWins(d: LeagueData) {
   const r = ratings(d, 0);
@@ -273,7 +291,7 @@ type Snap = {
 };
 
 function snapshot(d: LeagueData, c: number, sims: number, lines: Map<number, number>, expWins: Map<number, number>, now: boolean): Snap {
-  const R = ratings(d, c);
+  const { R, gameP } = gameModel(d, c, now);
   const teams = d.teams;
   const idx = new Map(teams.map((t, i) => [t.id, i]));
   const N = teams.length;
@@ -291,12 +309,6 @@ function snapshot(d: LeagueData, c: number, sims: number, lines: Map<number, num
       if (g.hs > g.as) baseW[h] += 1; else if (g.as > g.hs) baseW[a] += 1; else { baseW[h] += 0.5; baseW[a] += 0.5; }
     } else rest.push(g);
   }
-  // /suspendbet: a suspended starter weakens his team for that week's game (suspensions.ts); only the live
-  // snapshot knows about it, so the price history before the suspension stays as it was
-  const susp = now ? suspensionPoints(d) : null;
-  const lossOf = (t: number, week: number) => susp?.get(t)?.get(week) || 0;
-  const gameP = (h: number, a: number, week: number, neutral = false) => !susp?.size ? winProb(R, h, a, neutral)
-    : phi(((R.get(h) || 0) - lossOf(h, week) - (R.get(a) || 0) + lossOf(a, week) + (neutral ? 0 : HFA)) / GAME_SD);
   const restP = rest.map((g) => gameP(g.home, g.away, g.week));
   const restH = rest.map((g) => idx.get(g.home)!), restA = rest.map((g) => idx.get(g.away)!);
   const regDone = rest.length === 0 && played.some((x) => x > 0);

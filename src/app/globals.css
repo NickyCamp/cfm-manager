@@ -558,6 +558,70 @@ details.panel[open] summary { margin-bottom: 8px; }
 .po-why { white-space: normal; max-width: 42ch; }
 @media (max-width: 760px) { .po-confs { grid-template-columns: 1fr; } }
 
+/* Playoff calculator */
+.pc-tabs button { padding: 7px 18px; min-height: 48px; }
+.pc-tabs button[aria-pressed="true"] { background: var(--field); color: var(--on-accent); }
+.pc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.pc-count { margin: 0 auto 0 0; }
+.pc-url { flex: 1 1 100%; min-width: 0; font: 500 0.9rem var(--text); color: var(--ink); background: var(--paper); border: 1.5px solid var(--line); border-radius: var(--radius-control); padding: 8px 10px; }
+.pc-intro { max-width: 70ch; margin-top: 0; }
+.pc-jump { display: flex; flex-wrap: wrap; gap: 0 18px; margin-bottom: 8px; }
+.pc-jump a { display: inline-flex; align-items: center; min-height: 44px; }
+/* under the site header (Calculator.tsx measures it), so the seeds stay in view while picking */
+.pc-strip { position: sticky; top: 61px; z-index: 20; display: flex; flex-wrap: wrap; justify-content: space-around; gap: 4px 20px; padding: 6px 8px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-panel); color: inherit; text-decoration: none; }
+.pc-strip-conf { display: flex; align-items: flex-end; gap: 6px; }
+.pc-strip-conf b { font: 700 0.8rem var(--text); color: var(--ink-soft); width: 30px; align-self: center; }
+.pc-strip-seed { display: flex; flex-direction: column; align-items: center; gap: 1px; }
+.pc-strip-seed i { font: 600 0.68rem var(--text); font-style: normal; color: var(--ink-soft); line-height: 1; }
+/* a thin seam after the four division winners */
+.pc-strip-seed:nth-of-type(5) { margin-left: 8px; }
+.pc-cols { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 0 20px; align-items: start; }
+.pc-seeds { display: grid; gap: 16px; }
+.pc-seeds .panel { margin: 0; }
+#pc-seeds, #pc-bracket, #pc-odds, #pc-needs { scroll-margin-top: 150px; }
+.pc-week { border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--paper); margin-bottom: 10px; }
+.pc-week summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 48px; padding: 0 12px; cursor: pointer; font-family: var(--display); font-weight: 700; }
+.pc-week ul { list-style: none; margin: 0; padding: 0 8px 8px; }
+.pc-game { display: grid; grid-template-columns: minmax(0, 1fr) 52px minmax(0, 1fr); gap: 6px; padding: 4px 0; }
+.pc-side, .pc-tie { min-height: 48px; border: 1.5px solid var(--line); border-radius: var(--radius-control); background: var(--chalk); color: var(--ink); font: 600 0.95rem var(--text); cursor: pointer; }
+.pc-side { display: flex; align-items: center; gap: 8px; padding: 0 8px; min-width: 0; }
+.pc-tie { color: var(--ink-soft); font-size: 0.82rem; }
+.pc-rec { margin-left: auto; font-weight: 500; font-size: 0.8rem; color: var(--ink-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pc-side[aria-pressed="true"], .pc-tie[aria-pressed="true"] { background: var(--field); border-color: var(--field); color: var(--on-accent); }
+.pc-side[aria-pressed="true"] .pc-rec { color: var(--on-accent); }
+.pc-bracket { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.pc-bracket .panel { padding: 14px 10px; }
+.pc-conf { margin: 8px 0 4px; }
+.pc-match { display: grid; gap: 4px; padding: 6px 0; border-top: 1px solid var(--line); }
+.pc-match .pc-side { gap: 6px; width: 100%; text-align: left; }
+.pc-seed { width: 22px; flex: none; font-size: 0.75rem; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.pc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-side:disabled { cursor: default; }
+.pc-side:disabled[aria-pressed="false"] { color: var(--ink-soft); }
+.pc-side[aria-pressed="true"] .pc-seed { color: var(--on-accent); }
+.pc-champ { font: 700 1.2rem var(--display); margin: 16px 0 0; }
+.pc-odds td, .pc-odds th { white-space: nowrap; }
+.pc-team { display: flex; flex-direction: column; gap: 4px; max-width: 320px; margin-bottom: 10px; }
+.pc-team select { font: 600 1rem var(--text); color: var(--ink); background: var(--paper); border: 1.5px solid var(--line); border-radius: var(--radius-control); padding: 9px 10px; min-height: 48px; width: 100%; }
+.pc-goals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; }
+.pc-goals .panel { margin: 0; padding: 14px 16px; }
+.pc-goals h4 { margin: 0 0 8px; }
+.pc-goals p { margin: 0 0 6px; }
+.pc-goals ul { margin: 0 0 8px; padding-left: 18px; }
+.pc-goals li { margin-bottom: 4px; }
+@media (max-width: 960px) { .pc-bracket { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .pc-bracket { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 860px) { .pc-cols { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 480px) {
+  .pc-count { flex: 1 1 100%; }
+  .pc-bar .pc-btn { flex: 1 0 auto; padding: 0 10px; font-size: 0.9rem; white-space: nowrap; }
+  .pc-strip { padding: 6px 4px; }
+  .pc-strip-conf { gap: 4px; }
+  .pc-strip-conf b { width: 28px; }
+  /* the order says the seed; the numbers would cost a third of the strip's height */
+  .pc-strip-seed i { display: none; }
+}
+
 /* ================= macro builder ================= */
 
 .mb-promo { padding: 40px 0 0; }
