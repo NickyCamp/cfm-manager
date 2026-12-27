@@ -3,7 +3,7 @@
 // worst). A played game's real result always counts.
 
 import type { Picture } from "./playoffs";
-import type { ScData, ScGame } from "./scenario";
+import type { Decoded, ScData, ScGame } from "./scenario";
 
 /** 13 games: each conference's three Wild Card games, then two Divisional each, then its title game, then the Super Bowl. */
 export const BRACKET_SLOTS = 13;
@@ -55,29 +55,34 @@ export function bracket(data: ScData, pic: Picture, picks: BracketPicks = {}): B
     const missing = [...inWild].filter((id) => !field.includes(id));
     for (let k = field.length - 1; k > 0 && missing.length; k--) if (!inWild.has(field[k])) field[k] = missing.pop()!;
     // the bye is whoever Madden has in the Divisional round without a Wild Card game; before that, the best seed not in one
+    // (only a full Wild Card round says who sat it out)
     const bye = !wild.length ? field[0]
-      : divisional.flatMap((g) => [g.h, g.a]).find((id) => !inWild.has(id)) ?? field.find((id) => !inWild.has(id)) ?? field[0];
+      : (wild.length === 3 ? divisional.flatMap((g) => [g.h, g.a]).find((id) => !inWild.has(id)) : undefined) ?? field.find((id) => !inWild.has(id)) ?? field[0];
     const order = [bye, ...field.filter((id) => id !== bye)].slice(0, 7);
     order.forEach((id, i) => seedOf.set(id, i + 1));
     byes.push({ conf: cf, team: bye });
     const seed = (id: number) => seedOf.get(id) ?? 8;
     const better = (a: number | undefined, b: number | undefined) => [a, b].sort((x, y) => (x ? seed(x) : 99) - (y ? seed(y) : 99));
-    const bestIn = (g: ScGame) => Math.min(seed(g.h), seed(g.a));
-    const bySeed = (games: ScGame[]) => [...games].sort((x, y) => bestIn(x) - bestIn(y));
+    /** One round's games: Madden's where it has them, the teams left over paired best against worst; in order of the
+     *  best seed in each, so a game keeps its place as Madden fills the round in. */
+    const round = (reals: ScGame[], alive: number[], games: number) => {
+      const used = new Set(reals.flatMap((g) => [g.h, g.a]));
+      const rest = alive.filter((id) => !used.has(id));
+      const list: { home?: number; away?: number; real?: ScGame }[] = reals.slice(0, games).map((g) => ({ home: g.h, away: g.a, real: g }));
+      while (list.length < games) {
+        const home = rest.shift();
+        list.push({ home, away: rest.pop() });
+      }
+      const best = (g: { home?: number; away?: number }) => Math.min(...[g.home, g.away].map((id) => (id ? seed(id) : 99)));
+      return list.sort((x, y) => best(x) - best(y));
+    };
 
-    const pairs = [[1, 6], [2, 5], [3, 4]];
-    const wc = pairs.map(([h, a], i) => (wild.length
-      ? make(ci * 3 + i, 0, cf, undefined, undefined, bySeed(wild)[i])
-      : make(ci * 3 + i, 0, cf, order[h], order[a])));
+    const wc = round(wild, order.slice(1), 3).map((g, i) => make(ci * 3 + i, 0, cf, g.home, g.away, g.real));
 
     const winners = wc.map((s) => s.winner);
     const left = winners.every(Boolean) ? [bye, ...(winners as number[])].sort((a, b) => seed(a) - seed(b)) : null;
-    const div = [[0, 3], [1, 2]].map(([h, a], i) => {
-      const key = 6 + ci * 2 + i;
-      if (divisional.length) return make(key, 1, cf, undefined, undefined, bySeed(divisional)[i]);
-      if (left) return make(key, 1, cf, left[h], left[a]);
-      return make(key, 1, cf, i === 0 ? bye : undefined, undefined);
-    });
+    // until the Wild Card winners are known, only the bye's place in this round is
+    const div = round(divisional, left ?? [bye], 2).map((g, i) => make(6 + ci * 2 + i, 1, cf, g.home, g.away, g.real));
 
     const [home, away] = better(div[0].winner, div[1].winner);
     return make(10 + ci, 2, cf, home, away, title[0]).winner;
@@ -85,6 +90,22 @@ export function bracket(data: ScData, pic: Picture, picks: BracketPicks = {}): B
 
   make(12, 3, null, champs[1], champs[0], data.playoff.find((g) => g.w === 22));
   return { slots, seedOf, byes };
+}
+
+/** What a shared link couldn't apply, in words; "" when all of it applies. */
+export function linkNote(link: Decoded | null, tree: Bracket | null): string {
+  if (!link) return "";
+  if (!link.ok) return "This scenario link doesn't match the current schedule, so its picks aren't applied.";
+  let played = link.played, gone = 0; // played since; or a playoff pick for a team that isn't in that game now
+  for (const [key, team] of Object.entries(link.bracket)) {
+    const slot = tree?.slots[Number(key)];
+    if (slot?.real?.f) played++;
+    else if (slot?.winner !== team) gone++;
+  }
+  return [
+    played && `${played} of the games picked in this link ${played === 1 ? "has" : "have"} been played since, so the real ${played === 1 ? "result counts" : "results count"}.`,
+    gone && (gone === 1 ? "1 playoff pick in this link isn't applied: that team isn't in that game now." : `${gone} playoff picks in this link aren't applied: those teams aren't in those games now.`),
+  ].filter(Boolean).join(" ");
 }
 
 /** The picks that are doing something: a winner chosen for a game not yet played, between the teams it now has. */

@@ -21,7 +21,7 @@ export async function generateMetadata({ params, searchParams }: Props): Promise
     const [{ slug }, { s }] = await Promise.all([params, searchParams]);
     if (typeof s !== "string" || !s) return plain;
     const d = await getLeagueData(slug);
-    if (!d || !decodeScenario(scenarioData(d), s).ok) return plain;
+    if (!d || !decodeScenario(scenarioData(d, slug), s).ok) return plain;
     const h = await headers();
     const host = h.get("x-forwarded-host") ?? h.get("host");
     if (!host) return plain;
@@ -50,12 +50,13 @@ export default async function Playoffs({ params, searchParams }: Props) {
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   const confs = Object.keys(pic.conf);
   // the calculator is an extra: if it can't be set up, the page is the real picture alone
-  let calc: ScData | null = null;
+  let calc: ScData | null = null, calcFailed = false;
   try {
-    const data = scenarioData(d);
+    const data = scenarioData(d, slug);
     // gone once the Super Bowl is played; after the regular season it's only the bracket, so it needs one
     if (data.games.length && !seasonOver(data) && (!regularDone(data) || bracket(data, pic))) calc = data;
   } catch (e) {
+    calcFailed = true;
     console.error("playoff calculator data", slug, e);
   }
 
@@ -131,7 +132,7 @@ export default async function Playoffs({ params, searchParams }: Props) {
     <main className="page league-page">
       <div className="wrap">
         <h2>Playoff picture</h2>
-        {code && !calc && <p className="notice">This scenario link has nothing left to pick, so this is the real picture.</p>}
+        {code && !calc && <p className="notice">{calcFailed ? "The calculator couldn't be set up, so this is the real picture." : "This scenario link has nothing left to pick, so this is the real picture."}</p>}
         {calc
           ? <PlayoffTabs startOn={code ? "calc" : "picture"} label={regularDone(calc) ? "Pick the bracket" : "Calculator"} picture={picture}><Calculator slug={slug} data={calc} code={code} version={scenarioVersion(d)} /></PlayoffTabs>
           : picture}

@@ -102,6 +102,13 @@ export function simulation(data: ScData, picks: Picks, sims = ODDS_SIMS) {
   };
 }
 
+/** What a scenario's clinch mark already settles. */
+export function sureFrom(mark: string, key: keyof Odds): "in" | "out" | null {
+  if (mark === "e") return "out";
+  if (mark === "*" || (mark === "z" && key !== "top") || (mark === "x" && key === "playoffs")) return "in";
+  return null;
+}
+
 /** A chance as it's shown: 0% and 100% only when the scenario's marks say so. */
 export function oddsText(p: number, sure: "in" | "out" | null) {
   if (sure === "in") return "100%";

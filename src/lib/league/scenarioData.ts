@@ -7,7 +7,7 @@ import { REG_WEEKS } from "./playoffs";
 import type { ScData, ScGame } from "./scenario";
 import type { Game, LeagueData } from "./types";
 
-export function scenarioData(d: LeagueData): ScData {
+export function scenarioData(d: LeagueData, slug = ""): ScData {
   const tds = new Map<string, number>();
   for (const s of d.lines) {
     const n = (s.rtd || 0) + (s.rctd || 0) + (s.dtd || 0);
@@ -18,7 +18,7 @@ export function scenarioData(d: LeagueData): ScData {
   try {
     chances = homeWinChances(d);
   } catch (e) {
-    console.error("playoff calculator chances", (e as Error).message);
+    console.error("playoff calculator chances", slug, d.season.year, e);
   }
   const ids = new Set(d.teams.map((t) => t.id));
   const list = d.games.filter((g) => g.stage === 1 && ids.has(g.home) && ids.has(g.away)).sort((a, b) => a.week - b.week || a.id - b.id);

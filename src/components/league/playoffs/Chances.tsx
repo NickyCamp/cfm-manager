@@ -4,19 +4,21 @@
 // browser, a slice at a time so tapping stays quick.
 
 import { useEffect, useState } from "react";
-import type { Picture, Seed } from "@/lib/league/playoffs";
+import type { Picture } from "@/lib/league/playoffs";
 import type { Picks, ScData } from "@/lib/league/scenario";
-import { oddsText, simulation, type Odds, type Sim } from "@/lib/league/scenarioOdds";
+import { oddsText, simulation, sureFrom, type Odds, type Sim } from "@/lib/league/scenarioOdds";
 import { TeamBadge } from "@/components/league/TeamBadge";
 import { Needs } from "./Needs";
 
 /** Runs the scenario's seasons, restarting when the picks change. failed: the section says so and nothing else breaks. */
-function useSimulation(data: ScData, picks: Picks) {
+function useSimulation(data: ScData, picks: Picks, priced: boolean) {
   const [state, setState] = useState<{ sim: Sim; done: number } | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    if (!priced) return; // without the model's chances the numbers would be coin flips
     let timer: ReturnType<typeof setTimeout>;
     const start = () => {
+      setFailed(false);
       try {
         const sim = simulation(data, picks);
         const slice = () => {
@@ -32,27 +34,21 @@ function useSimulation(data: ScData, picks: Picks) {
     };
     timer = setTimeout(start, 150); // a few quick taps run once
     return () => clearTimeout(timer);
-  }, [data, picks]);
+  }, [data, picks, priced]);
   return { sim: state?.sim ?? null, done: state?.done ?? 0, failed };
 }
 
-/** What the scenario's marks already settle, so 100% and 0% are only said when they're certain. */
-function sure(seed: Seed, key: keyof Odds): "in" | "out" | null {
-  const m = seed.mark;
-  if (m === "e") return "out";
-  if (m === "*" || (m === "z" && key !== "top") || (m === "x" && key === "playoffs")) return "in";
-  return null;
-}
-
-export function Chances({ data, picks, pic }: { data: ScData; picks: Picks; pic: Picture }) {
-  const { sim, done, failed } = useSimulation(data, picks);
+/** priced: every unpicked game has the model's chance. Without it there are no odds; the exact needs still work. */
+export function Chances({ data, picks, pic, priced }: { data: ScData; picks: Picks; pic: Picture; priced: boolean }) {
+  const { sim, done, failed } = useSimulation(data, picks, priced);
+  const unavailable = !priced || failed;
   const running = !sim || done < sim.sims;
   const odds = sim?.odds();
   return (
     <>
     <section aria-labelledby="pc-odds-h" id="pc-odds">
       <h3 className="po-h" id="pc-odds-h">Playoff odds</h3>
-      {failed ? <p className="notice">The odds couldn&apos;t be worked out here. The seeds and bracket above aren&apos;t affected.</p> : (
+      {unavailable ? <p className="notice">Odds aren&apos;t available right now. The seeds and bracket above aren&apos;t affected.</p> : (
         <>
           <p className="muted small" aria-live="polite">
             {running ? `Simulating… ${sim ? Math.round((done / sim.sims) * 100) : 0}%`
@@ -72,7 +68,7 @@ export function Chances({ data, picks, pic }: { data: ScData; picks: Picks; pic:
                         return y.playoffs - x.playoffs || y.division - x.division || y.top - x.top || a.seed - b.seed;
                       }).map((s) => {
                         const o = odds.get(s.c.id)!;
-                        const cell = (key: keyof Odds) => <td className="num">{oddsText(o[key], sim!.games.length ? sure(s, key) : o[key] ? "in" : "out")}</td>;
+                        const cell = (key: keyof Odds) => <td className="num">{oddsText(o[key], sim!.games.length ? sureFrom(s.mark, key) : o[key] ? "in" : "out")}</td>;
                         return (
                           <tr key={s.c.id}>
                             <td><span className="team-link"><TeamBadge team={s.c.team} size={20} /><span>{s.c.team.name}</span></span></td>
@@ -89,7 +85,7 @@ export function Chances({ data, picks, pic }: { data: ScData; picks: Picks; pic:
         </>
       )}
     </section>
-    <Needs data={data} picks={picks} sim={running ? null : sim} />
+    <Needs data={data} picks={picks} sim={running ? null : sim} noSim={unavailable} />
     </>
   );
 }

@@ -229,6 +229,30 @@ export function simNeed(sim: Sim, team: number, bit: number): Likely {
   };
 }
 
+const share = (p: number) => (p === 1 ? "every time" : p === 0 ? "never" : p > 0.995 ? "over 99% of the time" : p < 0.005 ? "under 1% of the time" : `${Math.round(p * 100)}% of the time`);
+/** Fewest simulated seasons a win count needs before it's quoted. */
+const ENOUGH = 10;
+
+/** The simulation's "win N or more" lines. A run of win counts is only folded into "every time" or "never" when every
+ *  season in it went that way, however few there were: more wins don't always read better in a sample. */
+export function likelyLines({ byWins, ownGames: n }: Likely): string[] {
+  // byWins runs from the most wins down
+  const until = (rate: number, rows: Likely["byWins"]) => {
+    const i = rows.findIndex((r) => r.rate !== rate);
+    return (i === -1 ? rows : rows.slice(0, i)).filter((r) => r.seasons >= ENOUGH);
+  };
+  const always = until(1, byWins).at(-1)?.wins;                  // fewest wins it "always" reaches down to
+  const never = until(0, [...byWins].reverse()).at(-1)?.wins;    // most wins it "never" reaches up to
+  if (always === 0) return ["Whatever it does: every time"];
+  if (never === n) return ["Whatever it does: never"];
+  return [
+    always != null && (always === n ? "Win out: every time" : `Win ${always} or more of ${n}: every time`),
+    ...byWins.filter((r) => r.seasons >= ENOUGH && (always == null || r.wins < always) && (never == null || r.wins > never))
+      .map((r) => `Win ${r.wins} of ${n}: ${share(r.rate)}`),
+    never != null && (never === 0 ? "Lose out: never" : `Win ${never} or fewer of ${n}: never`),
+  ].filter(Boolean) as string[];
+}
+
 /** What the clinch marks can promise about the team's own games: what winning them all, or losing them all, settles. */
 export function promises(data: ScData, picks: Picks, team: number) {
   const own = unpickedGames(data, picks).filter((g) => involves(g, team));
@@ -261,6 +285,8 @@ export function ownText(data: ScData, team: number, row: NeedRow, ownGames: numb
     const text = `${won(r) ? "beat" : "lose to"} the ${opp(r)}`;
     return i ? text : text[0].toUpperCase() + text.slice(1);
   }).join(" and ");
+  // every result of its own games leads to the same place
+  if (row.own.length === 2 ** ownGames) return "Whatever it does";
   if (ownGames === 1) return one(row.own[0]);
   // a row is "these many wins" when it holds every way of getting them
   const ways = (k: number) => { let n = 1; for (let i = 0; i < k; i++) n = (n * (ownGames - i)) / (i + 1); return Math.round(n); };
@@ -269,7 +295,6 @@ export function ownText(data: ScData, team: number, row: NeedRow, ownGames: numb
   const run = counts.every((k, i) => !i || k === counts[i - 1] + 1);
   if (whole && run) {
     const lo = counts[0], hi = counts[counts.length - 1];
-    if (lo === 0 && hi === ownGames) return "Whatever it does";
     if (lo === hi) return lo === ownGames ? "Win out" : lo === 0 ? "Lose out" : `Win ${lo} of ${ownGames}`;
     if (hi === ownGames) return `Win ${lo} or more of ${ownGames}`;
     if (lo === 0) return `Win ${hi} or fewer of ${ownGames}`;

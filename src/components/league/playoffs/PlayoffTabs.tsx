@@ -1,9 +1,11 @@
 "use client";
 
 // The Playoffs page's two views: the real picture (drawn on the server) and the calculator. A calculator that breaks
-// takes only itself down.
+// takes only itself down: it's only ever drawn in the browser, inside its own error boundary.
 
-import { Component, useState, type ReactNode } from "react";
+import { Component, useState, useSyncExternalStore, type ReactNode } from "react";
+
+const never = () => () => {};
 
 class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -18,14 +20,16 @@ class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
 export function PlayoffTabs({ startOn, label, picture, children }: { startOn: "picture" | "calc"; label: string; picture: ReactNode; children: ReactNode }) {
   const [view, setView] = useState(startOn);
   const [opened, setOpened] = useState(startOn === "calc"); // the calculator isn't built until someone asks for it
+  const mounted = useSyncExternalStore(never, () => true, () => false); // false on the server and until hydrated
   return (
     <>
       <div className="seg pc-tabs" role="group" aria-label="View">
         <button type="button" aria-pressed={view === "picture"} onClick={() => setView("picture")}>Current</button>
         <button type="button" aria-pressed={view === "calc"} onClick={() => { setView("calc"); setOpened(true); }}>{label}</button>
       </div>
-      <div hidden={view !== "picture"}>{picture}</div>
-      {opened && <div hidden={view !== "calc"}><Guard>{children}</Guard></div>}
+      {!mounted && startOn === "calc" && <p className="muted small">Loading the calculator…</p>}
+      <div hidden={mounted && view !== "picture"}>{picture}</div>
+      {mounted && opened && <div hidden={view !== "calc"}><Guard>{children}</Guard></div>}
     </>
   );
 }

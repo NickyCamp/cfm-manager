@@ -7,13 +7,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { recText, type Picture } from "@/lib/league/playoffs";
 import { decodeScenario, encodeScenario, openGames, regularDone, scenarioImagePath, scenarioPicture, type Pick3, type Picks, type ScData, type ScGame, type ScTeam } from "@/lib/league/scenario";
-import { appliedPicks, bracket, type BracketPicks } from "@/lib/league/scenarioBracket";
+import { appliedPicks, bracket, linkNote, type BracketPicks } from "@/lib/league/scenarioBracket";
 import { TeamBadge } from "@/components/league/TeamBadge";
 import { BracketPicker } from "./BracketPicker";
 import { Chances } from "./Chances";
 import { MARK_LEGEND, SeedTable } from "./SeedTable";
-
-const STALE = "This scenario link doesn't match the current schedule, so its picks aren't applied.";
 
 export function Calculator({ slug, data, code, version }: { slug: string; data: ScData; code: string; version: string }) {
   const [start] = useState(() => (code ? decodeScenario(data, code) : null));
@@ -27,8 +25,8 @@ export function Calculator({ slug, data, code, version }: { slug: string; data: 
   const applied = appliedPicks(tree);
   const share = encodeScenario(data, picks, applied);
   const done = regularDone(data); // then the seeds are the real ones and only the bracket is left
-  const simulated = !done && openGames(data).every((g) => g.p != null); // the odds need the model's chance for every game left
   const open = openGames(data);
+  const priced = open.every((g) => g.p != null); // the odds need the model's chance for every game left
   const weeks = [...new Set(open.map((g) => g.w))];
   const picked = open.filter((g) => picks[g.id]).length;
   const playoffLeft = tree ? tree.slots.filter((s) => !s.real?.f).length : 0;
@@ -38,11 +36,7 @@ export function Calculator({ slug, data, code, version }: { slug: string; data: 
     if (touched) window.history.replaceState(null, "", share ? `?s=${share}` : window.location.pathname);
   }, [touched, share]);
 
-  // games the link picked that have been played since (bracket ones too)
-  const played = start?.ok ? start.played + Object.keys(start.bracket).filter((k) => tree?.slots[Number(k)]?.real?.f).length : 0;
-  const note = touched || !start ? ""
-    : !start.ok ? STALE
-    : played ? `${played} of the games picked in this link ${played === 1 ? "has" : "have"} been played since, so the real ${played === 1 ? "result counts" : "results count"}.` : "";
+  const note = touched ? "" : linkNote(start, tree);
 
   const pickGame = (id: number, v: Pick3) => {
     setTouched(true);
@@ -83,7 +77,8 @@ export function Calculator({ slug, data, code, version }: { slug: string; data: 
         <nav className="pc-jump" aria-label="Jump to">
           <a href="#pc-seeds">Seeds</a>
           {tree && <a href="#pc-bracket">Bracket</a>}
-          {simulated && <><a href="#pc-odds">Odds</a><a href="#pc-needs">My team</a></>}
+          <a href="#pc-odds">Odds</a>
+          <a href="#pc-needs">My team</a>
         </nav>
       )}
 
@@ -114,7 +109,7 @@ export function Calculator({ slug, data, code, version }: { slug: string; data: 
         </section>
       )}
 
-      {simulated && <Chances data={data} picks={picks} pic={pic} />}
+      {!done && <Chances data={data} picks={picks} pic={pic} priced={priced} />}
     </div>
   );
 }
