@@ -136,7 +136,7 @@ async function checkGame(lg: LinkedLeague, d: LeagueData, state: GameChannels, g
       const r = await send(channelId, { ...m.message, content: heading });
       if (r !== "sent") return r;
       // unsaved posts repeat on the next run: stop at one
-      if (!(await record({ [to]: m.findings.map((i) => keys[fresh[i]]) }))) return "unsaved";
+      if (!(await record({ [to]: m.findings.map((i) => keys[fresh[i]]) }))) { log.push(`vs-CPU check ${where}: couldn't save after a post, so no more are posted this run`); return "unsaved"; }
       sent += m.findings.length;
     }
     if (sent) log.push(`vs-CPU check ${where}: ${sent} finding${sent === 1 ? "" : "s"} posted in ${to === "audit" ? "#game-audits" : "the game channel"}`);
@@ -156,7 +156,8 @@ async function checkGame(lg: LinkedLeague, d: LeagueData, state: GameChannels, g
     else if (audits === "failed") { ok = false; log.push(`vs-CPU check ${where}: couldn't reach #game-audits`); }
     else {
       const r = await postIn(audits.id, "audit", posted.audit ?? []);
-      if (r !== "done") { ok = ok && r === "gone"; log.push(`vs-CPU check ${where}: couldn't post in #game-audits`); }
+      if (r === "unsaved") return false;
+      if (r === "failed") { ok = false; log.push(`vs-CPU check ${where}: couldn't post in #game-audits`); }
     }
   }
   return ok;

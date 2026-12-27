@@ -11,6 +11,7 @@ import { getLeagueData, forgetLeagueData } from "@/lib/league/load";
 import { weekTitle } from "@/lib/league/derive";
 import { marketBook } from "@/lib/league/markets";
 import type { Game, LeagueData, Team } from "@/lib/league/types";
+import { cpuGamesFor } from "@/lib/league/cpuGames";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { settleFinished } from "@/lib/marketStore";
 import { bookKey, ticketsConfig } from "@/lib/tickets";
@@ -233,6 +234,8 @@ export async function setForce(lg: LinkedLeague, d: LeagueData, a: { game: unkno
   const missLine = kind === "sim" && !acts.length ? ` Activity: a miss for ${missWho.replace(/\*\*/g, "")}.` : "";
   if (!(await saveForced(lg, d.season.year, g.id, f))) return NOT_SAVED;
 
+  // /cpugame: the marked user's side is still checked, so "no audits" mustn't be said of it
+  const vsCpu = kind !== "sim" && cpuGamesFor(lg.settings, d.season.year)[String(g.id)] ? " (except the vs-CPU check set with /cpugame)" : "";
   let note = " This game has no open channel (not made yet, or closed after its box score).";
   const ch = pick.channelId;
   if (ch) {
@@ -241,11 +244,11 @@ export async function setForce(lg: LinkedLeague, d: LeagueData, a: { game: unkno
     if (!prev || prev.kind !== f.kind || prev.team !== f.team || JSON.stringify(prev.activity) !== JSON.stringify(f.activity)) {
       const actLine = acts.length ? ` For activity it counts as a game played for ${acts.map((t) => `**${t.city} ${t.name}**${t.user ? ` (${t.user})` : ""}`).join(" and ")}.`
         : kind === "sim" ? ` It won't be played: for activity it's a miss for ${missWho}.` : "";
-      await dc("POST", `/channels/${ch}/messages`, { content: `⚖️ An admin set **${label}** on this game. It's marked simmed on the site, so it doesn't count for bets (stakes come back) or audits.${actLine}`, allowed_mentions: { parse: [] } });
+      await dc("POST", `/channels/${ch}/messages`, { content: `⚖️ An admin set **${label}** on this game. It's marked simmed on the site, so it doesn't count for bets (stakes come back) or audits${vsCpu}.${actLine}`, allowed_mentions: { parse: [] } });
     }
   }
   await settleNow(lg);
-  return `**${label}** set on ${d.season.year} ${weekTitle(d, g.stage, g.week)}: ${away.abbr} @ ${home.abbr}. It's marked simmed on the site: its bets are voided (stakes back) and /audit leaves it out.${acts.length ? ` Activity: a game played for ${acts.map((t) => `${t.abbr}${t.user ? ` (${t.user})` : ""}`).join(" and ")}.` : missLine}${note}${await activityAfterForce(lg.slug, g.id)} Undo with \`/set remove\`.`;
+  return `**${label}** set on ${d.season.year} ${weekTitle(d, g.stage, g.week)}: ${away.abbr} @ ${home.abbr}. It's marked simmed on the site: its bets are voided (stakes back) and /audit leaves it out${vsCpu}.${acts.length ? ` Activity: a game played for ${acts.map((t) => `${t.abbr}${t.user ? ` (${t.user})` : ""}`).join(" and ")}.` : missLine}${note}${await activityAfterForce(lg.slug, g.id)} Undo with \`/set remove\`.`;
 }
 
 /** /set disconnect: both users get a game played; the result stands as EA reports it. Replaces a force on the game.

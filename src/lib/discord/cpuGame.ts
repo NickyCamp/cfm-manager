@@ -4,6 +4,7 @@
 // for playing or a miss (/set and the activity tracker).
 import { weekTitle } from "@/lib/league/derive";
 import { cpuGamesFor, type CpuGame, type CpuGames } from "@/lib/league/cpuGames";
+import { rulesFrom } from "@/lib/league/rules";
 import { cardsOrPlain, type RulesCard } from "@/lib/league/rulesCards";
 import { leagueRulesText } from "@/lib/league/rulesLoad";
 import type { LeagueData, Team } from "@/lib/league/types";
@@ -101,11 +102,12 @@ export async function cpuGameCmd(lg: LinkedLeague, d: LeagueData, a: { user: unk
   }
   const fresh = await leagueBySlug(lg.slug);
   if (!(fresh?.settings?.auditChannels as AuditChannelsState | undefined)?.channels?.games) out.push("There's no #game-audits channel yet: run `/auditchannels` so violations post there too.");
-  if (!g.final) out.push("Their side is checked when the game syncs.");
+  if (g.week >= 18 && !rulesFrom(fresh?.settings).rules.games.includePlayoffs) out.push("This league's game audit leaves playoff games out, so this one won't be checked.");
+  else if (!g.final) out.push("Their side is checked when the game syncs.");
   else {
     const r = await cpuGameChecks(lg.slug, d, readGameChannels(fresh?.settings?.gameChannels), g.id);
     out.push(r.log.length ? `It's already final, so it was checked now:\n${r.log.map((l) => `• ${l}`).join("\n")}` : "It's already final, so it was checked now.");
-    if (!r.ok) out.push("Anything not posted is tried again shortly.");
+    if (!r.ok) out.push("Anything not posted goes out at the next sync, or run `/cpugame` again.");
   }
   return out.join(" ");
 }
