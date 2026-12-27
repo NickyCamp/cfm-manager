@@ -5,7 +5,7 @@
 
 import type { RatingGap } from "./abilityRecommender";
 import { EML_INCENTIVES, incentiveCap, rowsRaising, type IncentiveRow } from "./emlIncentives";
-import { RATING_SHORT } from "./ratings";
+import { RATING_LABEL, RATING_SHORT } from "./ratings";
 import { focusAbilities, type PlayerUpgradePlan } from "./upgradePaths";
 
 export type IncentiveGap = Pick<RatingGap, "key" | "short" | "min" | "have" | "delta">;
@@ -21,12 +21,12 @@ export type IncentivePurchase = {
   playerMax: number;
   /** Season limit for the whole team. A note only: nothing tracks or enforces it. */
   teamMax: number;
-  /** For a row that also lowers a rating (Bulk): what that costs him, e.g. "−1 SPD, +10 lbs". */
+  /** For a row that also lowers a rating (Bulk): what that costs him, in a sentence. */
   effect?: string;
 };
 
 export type IncentiveMissReason =
-  | "no-row" // nothing in the table raises it (OVR, Long Snap)
+  | "no-row" // a rating nothing in the table raises (Long Snap)
   | "ceiling" // the tier asks for more than an incentive may reach
   | "unknown" // the rating isn't on file, so the gap can't be measured
   | "player-max" // more points than one player may buy
@@ -52,7 +52,15 @@ export type IncentivePlan = {
   unreachable: IncentiveMiss[];
   /** Gaps a row raises, but not far enough for this player ("player-max", "conflict"). */
   outOfReach: IncentiveMiss[];
+  /**
+   * He also needs overall or archetype rating points. Incentives move those through the ratings, which the archetype
+   * calculator works out and this planner doesn't: neither priced nor unreachable here.
+   */
+  calculator: boolean;
 };
+
+/** A gap in the overall or an archetype rating (abilities.ts), not in a rating of its own. */
+const isCalculatorGap = (key: string) => key === "OVR" || key.startsWith("arch:");
 
 /** The most points one player can add to a rating, buying every row that raises it up to its playerMax. */
 const mostFor = (key: string): number => rowsRaising(key).reduce((a, r) => a + r.add[key] * r.playerMax, 0);
@@ -102,15 +110,25 @@ function bestCounts(rows: IncentiveRow[], reqs: IncentiveGap[]): Map<string, num
   return new Map(rows.map((r, i) => [r.key, best!.counts[i]]));
 }
 
-function purchase(row: IncentiveRow, count: number): IncentivePurchase {
-  const lowers = Object.entries(row.add)
-    .filter(([, n]) => n < 0)
-    .map(([k, n]) => `−${-n * count} ${RATING_SHORT[k] ?? k}`);
+/** What a row that lowers a rating costs him. `net` is what the whole plan does to a rating. */
+function sideEffect(row: IncentiveRow, count: number, net: (key: string) => number): string | undefined {
+  const costs = Object.entries(row.add).filter(([, n]) => n < 0).map(([k, n]) => {
+    const name = RATING_LABEL[k] ?? k, points = -n * count;
+    const cost = `${row.label} costs ${points} ${points === 1 ? "point" : "points"} of ${name} (${RATING_SHORT[k] ?? k} −${points})`;
+    return net(k) < 0
+      ? `${cost}, so he can lose a ${name} requirement he meets today`
+      : `${cost}, which the rest of this plan gives back`;
+  });
+  return costs.length ? `${costs.join("; ")}${row.note ? `; also ${row.note}` : ""}` : undefined;
+}
+
+function purchase(row: IncentiveRow, count: number, net: (key: string) => number): IncentivePurchase {
+  const effect = sideEffect(row, count, net);
   return {
     key: row.key, label: row.label, count,
     unitCost: row.cost, cost: (Math.round(row.cost * 2) * count) / 2,
     playerMax: row.playerMax, teamMax: row.teamMax,
-    ...(lowers.length ? { effect: [...lowers, ...(row.note ? [row.note] : [])].join(", ") } : {}),
+    ...(effect ? { effect } : {}),
   };
 }
 
@@ -133,9 +151,12 @@ export function planIncentives(gaps: readonly IncentiveGap[]): IncentivePlan {
   const unreachable: IncentiveMiss[] = [];
   const outOfReach: IncentiveMiss[] = [];
   const reqs = new Map<string, IncentiveGap>(); // gaps still worth trying, one per rating and size
+  let calculator = false;
 
   for (const g of gaps) {
+    if (g.key === "slot") continue; // the next-slot milestone line covers slots
     if (g.have != null && g.delta <= 0) continue;
+    if (isCalculatorGap(g.key)) { calculator = true; continue; }
     const miss = { key: g.key, short: g.short, min: g.min, delta: g.delta };
     if (!rowsRaising(g.key).length) unreachable.push({ ...miss, reason: "no-row" });
     else if (g.min > incentiveCap(g.key)) unreachable.push({ ...miss, reason: "ceiling", ceiling: incentiveCap(g.key) });
@@ -153,17 +174,18 @@ export function planIncentives(gaps: readonly IncentiveGap[]): IncentivePlan {
     for (const [key, n] of bestCounts(group, groupReqs)) counts.set(key, n);
   }
 
+  const net = (key: string) => relevant.reduce((a, r) => a + (r.add[key] ?? 0) * (counts.get(r.key) ?? 0), 0);
   for (const g of wanted) {
-    const gain = relevant.reduce((a, r) => a + (r.add[g.key] ?? 0) * (counts.get(r.key) ?? 0), 0);
-    if (gain < g.delta) outOfReach.push({ key: g.key, short: g.short, min: g.min, delta: g.delta, reason: "conflict" });
+    if (net(g.key) < g.delta) outOfReach.push({ key: g.key, short: g.short, min: g.min, delta: g.delta, reason: "conflict" });
   }
 
-  const rows = relevant.filter((r) => counts.get(r.key)).map((r) => purchase(r, counts.get(r.key)!));
+  const rows = relevant.filter((r) => counts.get(r.key)).map((r) => purchase(r, counts.get(r.key)!, net));
   return {
     rows,
     totalCost: rows.reduce((a, r) => a + Math.round(r.cost * 2), 0) / 2,
     unreachable: perRating(unreachable),
     outOfReach: perRating(outOfReach),
+    calculator,
   };
 }
 
@@ -187,10 +209,13 @@ export function describeMiss(m: IncentiveMiss): string {
   }
 }
 
-/** The short notes under a plan: what it can't close, then what it costs him besides points. */
+/** What a plan costs him besides points (Bulk's Speed). Shown wherever its rows are. */
+export const incentiveEffects = (plan: IncentivePlan): string[] => plan.rows.flatMap((r) => (r.effect ? [r.effect] : []));
+
+/** The short notes under a plan: what it can't close, then its side effects. The calculator note is a link: the page's. */
 export const incentiveNotes = (plan: IncentivePlan): string[] => [
   ...[...plan.unreachable, ...plan.outOfReach].map(describeMiss),
-  ...plan.rows.filter((r) => r.effect).map((r) => `${r.label}: ${r.effect}`),
+  ...incentiveEffects(plan),
 ];
 
 export type PlayerIncentives = {
@@ -214,9 +239,9 @@ export function playerIncentives(u: Pick<PlayerUpgradePlan, "playerId" | "abilit
   }
 }
 
-/** True when an incentive closes at least one of his gaps. */
+/** True when incentives can do something for him: a row to buy, or a goal to plan in the calculator. */
 export const incentivesHelp = (p: PlayerIncentives | null | undefined): boolean =>
-  Boolean(p && (p.abilities?.rows.length || p.additions.some((a) => a.rows.length)));
+  Boolean(p && (p.abilities?.rows.length || p.abilities?.calculator || p.additions.some((a) => a.rows.length)));
 
 /** The season's team limits, for the footnote (never enforced). */
 export const teamLimitsText = (): string => EML_INCENTIVES.map((r) => `${r.label} ${r.teamMax}`).join(", ");

@@ -65,9 +65,25 @@ test("a gap above a rating's ceiling names the ceiling", () => {
 });
 
 test("a rating no row raises is unreachable", () => {
-  const p = planIncentives([gap("longSnapRating", 40, 41), gap("OVR", 89, 90), gap("awareRating", 89, 90)]);
+  const p = planIncentives([gap("longSnapRating", 40, 41), gap("awareRating", 89, 90)]);
   assert.deepEqual(p.rows.map((r) => r.key), ["mind"]);
-  assert.deepEqual(p.unreachable.map(describeMiss), ["no incentive raises LS", "no incentive raises OVR"]);
+  assert.deepEqual(p.unreachable.map(describeMiss), ["no incentive raises LS"]);
+  assert.equal(p.calculator, false);
+});
+
+const slotGap: RatingGap = { key: "slot", label: "Ability slot 3", short: "Ability slot 3", have: null, min: 0, delta: 0 };
+
+test("overall and archetype gaps go to the calculator: not priced, not unreachable", () => {
+  const p = planIncentives([gap("OVR", 89, 90), gap("arch:Strong Arm", 80, 84), gap("arch:Improviser", 78, 80)]);
+  assert.equal(p.calculator, true);
+  assert.deepEqual([p.rows, p.totalCost, p.unreachable, p.outOfReach, incentiveNotes(p)], [[], 0, [], [], []]);
+});
+
+test("a slot gap produces no incentive note", () => {
+  for (const g of [slotGap, { ...slotGap, label: "X-Factor slot", min: 1, delta: 1 }]) {
+    const p = planIncentives([g]);
+    assert.deepEqual([p.rows, p.unreachable, p.outOfReach, incentiveNotes(p), p.calculator], [[], [], [], [], false]);
+  }
 });
 
 test("a rating that is not on file is not measured as a gap", () => {
@@ -78,10 +94,15 @@ test("a rating that is not on file is not measured as a gap", () => {
 
 test("Bulk is bought when it is the cheaper way to Strength, and says what it costs", () => {
   const p = planIncentives([gap("strengthRating", 80, 82)]);
-  assert.deepEqual(p.rows.map((r) => [r.key, r.count, r.cost, r.effect]), [["bulk", 1, 3, "−1 SPD, +10 lbs"]]);
-  assert.deepEqual(incentiveNotes(p), ["Bulk: −1 SPD, +10 lbs"]);
+  assert.deepEqual(p.rows.map((r) => [r.key, r.count, r.cost]), [["bulk", 1, 3]]);
+  assert.deepEqual(incentiveNotes(p), [
+    "Bulk costs 1 point of Speed (SPD −1), so he can lose a Speed requirement he meets today; also +10 lbs",
+  ]);
   // Three points of Strength takes the Speed row too, which gives the Speed point back.
   assert.deepEqual(bought([gap("strengthRating", 80, 83)]), [["speed", 1], ["bulk", 1]]);
+  assert.deepEqual(notes([gap("strengthRating", 80, 83)]), [
+    "Bulk costs 1 point of Speed (SPD −1), which the rest of this plan gives back; also +10 lbs",
+  ]);
   // With a Speed gap, Bulk would take the point back: only the Speed row helps.
   assert.deepEqual(bought([gap("strengthRating", 80, 81), gap("speedRating", 90, 91)]), [["speed", 1]]);
 });
@@ -133,12 +154,12 @@ test("figures that cannot be worked out give null instead of throwing", (t) => {
 
 // ---------------- the Abilities tab ----------------
 
-function input(slug: string): TeamAbilityPlanInput {
+function input(slug: string, missing: RatingGap[] = [gap("finesseMovesRating", 88, 90)]): TeamAbilityPlanInput {
   const cand: CandidateAbility = {
     key: "edgethreat", title: "Edge Threat", kind: "Superstar", ctUrl: null,
     slotTiers: { 1: { tier: "Silver", borderline: false } }, nextHint: null, triggers: [], effects: ["fx"],
     schemeTags: [], limitRuleId: null, statScore: 40, topLeaders: [], counterScore: 0, counters: [], leagueCount: 8,
-    nextUpgrade: { tier: "Gold", missing: [gap("finesseMovesRating", 88, 90)] },
+    nextUpgrade: { tier: "Gold", missing },
   };
   return {
     slug, teamAbbr: "CHI", teamName: "Chicago Bears", seasonLabel: "2028 Week 10", hasRatings: true, rules: [], violations: [],
@@ -148,8 +169,8 @@ function input(slug: string): TeamAbilityPlanInput {
     }],
   };
 }
-const html = (slug: string, eml?: boolean) =>
-  renderToStaticMarkup(React.createElement(AbilityRecommender, { input: input(slug), ...(eml === undefined ? {} : { eml }) }));
+const html = (slug: string, eml?: boolean, missing?: RatingGap[]) =>
+  renderToStaticMarkup(React.createElement(AbilityRecommender, { input: input(slug, missing), ...(eml === undefined ? {} : { eml }) }));
 
 test("an EML league gets the Incentives filter and line", () => {
   const out = html("eml27", isEmlSlug("eml27"));
@@ -163,4 +184,22 @@ test("NCL shows no incentive button, line or figure", () => {
   assert.doesNotMatch(out, /incentive/i);
   assert.match(out, /How to upgrade \(Madden XP \/ Store\)<\/th>/);
   assert.equal(out, html("ncl"), "the same page as with no eml prop at all");
+});
+
+test("a player whose only gaps are overall or archetype gets one calculator link and no unreachable line", () => {
+  const out = html("eml27", true, [gap("OVR", 90, 92), gap("arch:Power Rusher", 85, 86)]);
+  assert.equal(out.match(/Overall and archetype ratings: plan these in the/g)?.length, 1);
+  assert.match(out, /href="\/l\/eml27\/archetypes\?player=1&amp;incentives=1">archetype calculator<\/a>/);
+  assert.doesNotMatch(out, /no incentive raises|can&#x27;t close these/);
+});
+
+test("the tab: a slot gap adds no incentive line, a Long Snap gap is unreachable, Bulk says the Speed cost", () => {
+  assert.doesNotMatch(html("eml27", true, [slotGap]), />Incentives:<\/span>|no incentive raises/);
+  assert.match(html("eml27", true, [gap("longSnapRating", 40, 41)]), /no incentive raises LS/);
+  assert.match(html("eml27", true, [gap("strengthRating", 80, 82)]), /Bulk costs 1 point of Speed \(SPD −1\), so he can lose a Speed requirement/);
+});
+
+test("NCL gets no calculator link for overall or archetype gaps", () => {
+  const out = html("ncl", false, [gap("OVR", 90, 92), gap("arch:Power Rusher", 85, 86)]);
+  assert.doesNotMatch(out, /incentive|\/archetypes/i);
 });

@@ -15,7 +15,7 @@ import {
 import { playerStory, storyMayHaveBoosts, storyWatch, storyWorks } from "@/lib/league/abilityStory";
 import { planTeamUpgrades, type PlayerUpgradePlan, type UpgradeRoute } from "@/lib/league/upgradePaths";
 import {
-  describeRows, formatPoints, incentiveNotes, incentivesHelp, playerIncentives, teamLimitsText,
+  describeRows, formatPoints, incentiveEffects, incentiveNotes, incentivesHelp, playerIncentives, teamLimitsText,
   type PlayerIncentives,
 } from "@/lib/league/incentiveTargets";
 import {
@@ -482,11 +482,11 @@ function RouteBadge({ route }: { route: UpgradeRoute }) {
 }
 
 /** The "Incentives:" line of a player's "How to upgrade" cell (EML only). */
-function IncentivePathLine({ figures }: { figures: PlayerIncentives | null | undefined }) {
+function IncentivePathLine({ figures, slug, playerId }: { figures: PlayerIncentives | null | undefined; slug: string; playerId: number }) {
   const plan = figures?.abilities;
   if (!plan) return null;
   const notes = incentiveNotes(plan);
-  if (!plan.rows.length && !notes.length) return null;
+  if (!plan.rows.length && !notes.length && !plan.calculator) return null;
   return (
     <div className="abrec-up-path">
       <div>
@@ -497,10 +497,16 @@ function IncentivePathLine({ figures }: { figures: PlayerIncentives | null | und
             <span className="small muted">· {formatPoints(plan.totalCost)}</span>
           </>
         ) : (
-          <span className="small muted">can&apos;t close these</span>
+          !plan.calculator && <span className="small muted">can&apos;t close these</span>
         )}
       </div>
       {notes.length > 0 && <div className="small muted">{notes.join(" · ")}</div>}
+      {plan.calculator && (
+        <div className="small muted">
+          Overall and archetype ratings: plan these in the{" "}
+          <Link href={`/l/${slug}/archetypes?player=${playerId}&incentives=1`}>archetype calculator</Link> with EML Incentives ticked.
+        </div>
+      )}
     </div>
   );
 }
@@ -631,7 +637,10 @@ function UpgradesPanel({
                               {a.route !== "madden" && <span className="small muted"> · Store</span>}
                               {incentives?.get(u.playerId)?.additions[ai]?.rows.length ? (
                                 <span className="small muted">
-                                  {` · Incentives: ${describeRows(incentives.get(u.playerId)!.additions[ai])} (${formatPoints(incentives.get(u.playerId)!.additions[ai].totalCost)})`}
+                                  {[
+                                    ` · Incentives: ${describeRows(incentives.get(u.playerId)!.additions[ai])} (${formatPoints(incentives.get(u.playerId)!.additions[ai].totalCost)})`,
+                                    ...incentiveEffects(incentives.get(u.playerId)!.additions[ai]),
+                                  ].join(" · ")}
                                 </span>
                               ) : null}
                             </li>
@@ -685,7 +694,7 @@ function UpgradesPanel({
                           </div>
                         </div>
                       )}
-                      {incentives && <IncentivePathLine figures={incentives.get(u.playerId)} />}
+                      {incentives && <IncentivePathLine figures={incentives.get(u.playerId)} slug={slug} playerId={u.playerId} />}
                       {u.maddenBuckets.length === 0 && u.storeTargets.length === 0 && u.nextSlotMilestone && (
                         <div className="abrec-up-path small muted">
                           Spend Madden XP in his highest-OVR archetype to push {u.ovr} → {u.nextSlotMilestone.unlockOvr} OVR.
