@@ -1,11 +1,15 @@
-// The EML incentive planner (Nick, 2026-12-27): the fastest path's goal reached with incentive purchases alone, as cheaply
-// in incentive points as the search finds. Pure and client-safe, like archetypeCalc.ts, and the goal is read by the
-// same pathNeeds. Store rules don't apply: no season cap and nothing locked, only the incentive ceilings.
+// The EML incentive planner (Nick, 2026-12-27): the fastest path's goal reached with incentive purchases alone, for
+// the fewest incentive points there are (then the fewest purchases). Pure and client-safe, like archetypeCalc.ts, and the
+// goal is read by the same pathNeeds. Store rules don't apply: no season cap and nothing locked, only the incentive
+// ceilings.
 //
-// One purchase moves several ratings at once, so this isn't fastestPath's one-rating-at-a-time climb:
+// One purchase moves several ratings at once, so this isn't fastestPath's one-rating-at-a-time climb. It is an exact
+// search, not a greedy one:
 //  - the rows one player takes once (Speed, Throw Power, Bulk) are tried every way, on and off;
-//  - for each of those, the other rows are bought greedily, best gain per point first;
-//  - then every purchase the goal turns out not to need is taken back.
+//  - an overall goal is tried through each archetype;
+//  - for each, every number of each other row is tried, leaving a branch only when a lower bound on what it still has to
+//    spend shows it can't beat the best plan found (bound() below). The bound is never above the true cost, so nothing
+//    cheaper is ever skipped. tests/incentivePath.test.ts checks the plans against a brute force.
 // Costs are counted in tenths of a point, so halves add up exactly.
 import { RATING_KEYS, RATING_LABEL } from "./ratings";
 import { bestOf, pathNeeds, score, type CalcFormula, type PathInput, type PathTarget } from "./archetypeCalc";
@@ -28,8 +32,13 @@ const EPS = 1e-9;
 const ROWS = EML_INCENTIVES;
 const ALL = ROWS.map((_, i) => i);
 const ONCE = ALL.filter((i) => ROWS[i].playerMax === 1);
+/** The search counts on these only ever raising ratings (Bulk, which lowers one, is taken once). */
 const MANY = ALL.filter((i) => ROWS[i].playerMax > 1);
 const PRICE = ROWS.map((r) => Math.round(r.cost * 10));
+/** Every cost is a whole number of these tenths, so a bound can be rounded up to one. */
+const STEP = PRICE.reduce((a, b) => { while (b) [a, b] = [b, a % b]; return a; });
+/** A plan's rank is its tenths × UNIT + its purchases: cheapest first, then fewest purchases. */
+const UNIT = 1000;
 /** The order purchases are applied and listed in: the rows that lower a rating first. */
 const ORDER = [...ALL].sort((a, b) => Number(lowers(b)) - Number(lowers(a)));
 function lowers(i: number) { return Object.values(ROWS[i].add).some((n) => n < 0); }
@@ -53,9 +62,113 @@ function apply(start: number[], counts: number[]): number[] {
   return r;
 }
 
-/** An archetype score he has to reach (t), for an archetype goal (of) or as the route to an overall. */
+/** An archetype score he has to reach (t), for an archetype goal or as the route to an overall. */
 type Con = { name: string; f: CalcFormula; t: number; min: number; overall: boolean };
-type Attempt = { ok: boolean; counts: number[]; r: number[] };
+type Best = { rank: number; counts: number[] } | null;
+
+/**
+ * The cheapest way to finish from `preset` (the once-only rows, on or off) that beats `best`, else `best`. The caller has
+ * checked that buying everything reaches the goal. Exact: every count of every row that can help is either tried or ruled
+ * out by bound().
+ */
+function cheapest(start: number[], preset: number[], cons: Con[], mins: Map<number, number>, best: Best): Best {
+  const counts = [...preset];
+  const r = apply(start, preset);
+  // only positive weights can bring a score up
+  const weights = cons.map((c) => Object.entries(c.f.w).map(([k, w]) => [idx(k), w] as const).filter(([i, w]) => i >= 0 && w > 0));
+  const total = cons.map((c) => Object.entries(c.f.w).map(([k, w]) => [idx(k), w] as const).filter(([i]) => i >= 0));
+  const scoreOf = (ci: number) => total[ci].reduce((a, [i, w]) => a + w * (r[i] ?? 0), cons[ci].f.b);
+  const top = (i: number) => Math.max(r[i], incentiveCap(RATING_KEYS[i]));
+  const addsOf = (ri: number) => Object.entries(ROWS[ri].add).map(([k, d]) => [idx(k), d] as const);
+
+  // the rows that can help, the best value first so a good plan is found early
+  const value = (ri: number) => addsOf(ri).reduce((a, [i, d]) => a
+    + weights.reduce((w, c) => w + (c.find(([j]) => j === i)?.[1] ?? 0), 0) * Math.max(0, Math.min(top(i), r[i] + d) - r[i])
+    + (r[i] < (mins.get(i) ?? 0) ? 1 : 0), 0) / PRICE[ri];
+  const rows = MANY.map((ri) => ({ ri, v: value(ri) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v).map((x) => x.ri);
+  const adds = rows.map(addsOf);
+  const price = rows.map((ri) => PRICE[ri]);
+  const max = rows.map((ri) => ROWS[ri].playerMax);
+
+  // a minimum only one row can raise forces that many of it; one that two rows share (Impact Blocking) is bounded apart
+  const forced = rows.map(() => 0);
+  const shared: { i: number; min: number; from: number[] }[] = [];
+  for (const [i, min] of mins) {
+    if (r[i] >= min) continue;
+    const from = rows.map((_, j) => j).filter((j) => adds[j].some(([x]) => x === i));
+    if (from.length === 1) forced[from[0]] = Math.max(forced[from[0]], min - r[i]);
+    else if (from.length) shared.push({ i, min, from: from.sort((a, b) => price[a] - price[b]) });
+  }
+
+  // what the k-th purchase of each row adds to each score, on its own: never less than it adds beside other rows
+  const gain = (ci: number, j: number, k: number) => adds[j].reduce((a, [i, d]) => {
+    const w = weights[ci].find(([x]) => x === i)?.[1];
+    return w ? a + w * (Math.min(top(i), r[i] + k * d) - Math.min(top(i), r[i] + (k - 1) * d)) : a;
+  }, 0);
+  const units = cons.map((_, ci) => rows.flatMap((_, j) => Array.from({ length: max[j] }, (_, n) => ({ j, k: n + 1, g: gain(ci, j, n + 1) })))
+    .filter((u) => u.g > 0).sort((a, b) => b.g / price[b.j] - a.g / price[a.j]));
+  const forcedGain = units.map((list) => rows.map((_, j) => list.reduce((a, u) => (u.j === j && u.k <= forced[j] ? a + u.g : a), 0)));
+
+  /** The least the rows from `d` on can add to a plan's rank: their forced purchases, then for the hardest score (or
+   *  shared minimum) its missing amount bought at the best value going, part purchases allowed. Infinity: out of reach. */
+  function bound(d: number): number {
+    let cost = 0, n = 0, more = 0;
+    for (let j = d; j < rows.length; j++) { cost += forced[j] * price[j]; n += forced[j]; }
+    for (let ci = 0; ci < cons.length; ci++) {
+      let gap = cons[ci].t - EPS - scoreOf(ci);
+      for (let j = d; j < rows.length; j++) gap -= forcedGain[ci][j];
+      if (gap <= 0) continue;
+      let spend = 0;
+      for (const u of units[ci]) {
+        if (u.j < d || u.k <= forced[u.j]) continue;
+        spend += price[u.j] * Math.min(1, gap / u.g);
+        gap -= u.g;
+        if (gap <= 0) break;
+      }
+      if (gap > EPS) return Infinity;
+      more = Math.max(more, spend);
+    }
+    for (const m of shared) {
+      let gap = m.min - r[m.i];
+      for (const j of m.from) if (j >= d) gap -= forced[j];
+      let spend = 0;
+      for (const j of m.from) {
+        if (j < d || gap <= 0) continue;
+        const take = Math.min(gap, max[j] - forced[j]);
+        spend += take * price[j];
+        gap -= take;
+      }
+      if (gap > 0) return Infinity;
+      more = Math.max(more, spend);
+    }
+    return Math.ceil((cost + more) / STEP - 1e-6) * STEP * UNIT + n + (more > 0 ? 1 : 0);
+  }
+
+  const met = () => {
+    for (const [i, min] of mins) if (r[i] < min) return false;
+    for (let ci = 0; ci < cons.length; ci++) if (scoreOf(ci) < cons[ci].t - EPS) return false;
+    return true;
+  };
+
+  function walk(d: number, spent: number) {
+    if (best && spent >= best.rank) return;
+    if (met()) { best = { rank: spent, counts: [...counts] }; return; }
+    if (d === rows.length) return;
+    const least = bound(d);
+    if (least === Infinity || (best && spent + least >= best.rank)) return;
+    const ri = rows[d], was = adds[d].map(([i]) => r[i]);
+    for (let n = max[d]; n >= forced[d]; n--) {
+      counts[ri] = n;
+      adds[d].forEach(([i, step], x) => { r[i] = Math.min(Math.max(was[x], incentiveCap(RATING_KEYS[i])), was[x] + n * step); });
+      walk(d + 1, spent + n * (price[d] * UNIT + 1));
+    }
+    counts[ri] = 0;
+    adds[d].forEach(([i], x) => { r[i] = was[x]; });
+  }
+
+  walk(0, preset.reduce((a, n, ri) => a + n * (PRICE[ri] * UNIT + 1), 0));
+  return best;
+}
 
 /** Cheapest incentive purchases found that reach the target from `p.ratings`, or why it can't be done. */
 export function incentivePath(target: PathTarget, p: PathInput): IncentivePlan {
@@ -70,79 +183,29 @@ export function incentivePath(target: PathTarget, p: PathInput): IncentivePlan {
   const base: Con[] = [...archMins].map(([name, min]) => ({ name, f: formulas[name], t: min - 0.5, min, overall: false }));
   const routes: (Con | null)[] = ovrMin > 0 ? Object.entries(formulas).map(([name, f]) => ({ name, f, t: ovrAt, min: ovrMin, overall: true })) : [null];
 
-  const minsMet = (r: number[]) => [...mins].every(([i, m]) => r[i] >= m);
-  // the whole goal: the overall counts through any archetype, not only the one the plan was built for
-  const goalMet = (r: number[]) => minsMet(r) && base.every((c) => score(c.f, r) >= c.t - EPS)
-    && (ovrMin <= 0 || Object.values(formulas).some((f) => score(f, r) >= ovrAt - EPS));
-
-  function greedy(preset: number[], cons: Con[]): Attempt {
-    const counts = [...preset];
-    let r = apply(p.ratings, counts);
-    for (;;) {
-      const short = [...mins].filter(([i, m]) => r[i] < m);
-      const unmet = cons.filter((c) => score(c.f, r) < c.t - EPS);
-      if (!short.length && !unmet.length) return { ok: true, counts, r };
-      // gain per point, hard minimums first: they have to be bought anyway, and what they spill over counts afterwards
-      let best: { ri: number; m: number; s: number; r: number[] } | null = null;
-      for (const ri of MANY) {
-        if (counts[ri] >= ROWS[ri].playerMax) continue;
-        counts[ri]++;
-        const next = apply(p.ratings, counts);
-        counts[ri]--;
-        const m = short.reduce((a, [i, min]) => a + Math.min(next[i], min) - r[i], 0) / PRICE[ri];
-        const s = unmet.reduce((a, c) => a + Math.min(score(c.f, next), c.t) - score(c.f, r), 0) / PRICE[ri];
-        if (m <= EPS && s <= EPS) continue;
-        const better = !best || m > best.m + EPS
-          || (m > best.m - EPS && (s > best.s + EPS || (s > best.s - EPS && PRICE[ri] < PRICE[best.ri])));
-        if (better) best = { ri, m, s, r: next };
-      }
-      if (!best) return { ok: false, counts, r };
-      counts[best.ri]++;
-      r = best.r;
-    }
-  }
-
-  /** Takes back purchases the goal doesn't need, the dearest per unit of help first. */
-  function trim(counts: number[], cons: Con[]) {
-    const help = (ri: number) => Object.entries(ROWS[ri].add).reduce(
-      (a, [k, d]) => a + d * (cons.reduce((w, c) => w + (c.f.w[k] || 0), 0) + (mins.has(idx(k)) ? 1 : 0)), 0) / PRICE[ri];
-    const order = ALL.filter((ri) => counts[ri]).sort((a, b) => help(a) - help(b) || PRICE[b] - PRICE[a]);
-    // again until nothing moves: taking Bulk back gives Speed back, which can free another purchase
-    for (let changed = true; changed;) {
-      changed = false;
-      for (const ri of order) {
-        while (counts[ri] > 0) {
-          counts[ri]--;
-          if (!goalMet(apply(p.ratings, counts))) { counts[ri]++; break; }
-          changed = true;
-        }
-      }
-    }
-  }
-
-  let best: { counts: number[]; cost: number; n: number } | null = null;
+  let best: Best = null;
   // the nearest miss, to say what's short
-  let miss: { short: number; off: number; at: Attempt; cons: Con[] } | null = null;
+  let miss: { short: number; off: number; r: number[]; cons: Con[] } | null = null;
   for (const route of routes) {
     const cons = route ? [...base, route] : base;
     for (let mask = 0; mask < 1 << ONCE.length; mask++) {
       const preset = ROWS.map(() => 0);
       ONCE.forEach((ri, b) => { if (mask & (1 << b)) preset[ri] = 1; });
-      const at = greedy(preset, cons);
-      if (!at.ok) {
-        const short = [...mins].reduce((a, [i, m]) => a + Math.max(0, m - at.r[i]), 0);
-        const off = cons.reduce((a, c) => Math.max(a, c.t - score(c.f, at.r)), 0);
-        if (!miss || short < miss.short || (short === miss.short && off < miss.off - EPS)) miss = { short, off, at, cons };
+      // with everything bought: if that falls short, nothing less will do
+      const all = apply(p.ratings, preset.map((n, ri) => (ROWS[ri].playerMax > 1 ? ROWS[ri].playerMax : n)));
+      const short = [...mins].reduce((a, [i, m]) => a + Math.max(0, m - all[i]), 0);
+      const off = cons.reduce((a, c) => Math.max(a, c.t - score(c.f, all)), 0);
+      if (short > 0 || off > EPS) {
+        if (!miss || short < miss.short || (short === miss.short && off < miss.off - EPS)) miss = { short, off, r: all, cons };
         continue;
       }
-      trim(at.counts, cons);
-      const cost = at.counts.reduce((a, n, ri) => a + n * PRICE[ri], 0);
-      const n = at.counts.reduce((a, c) => a + c, 0);
-      if (!best || cost < best.cost || (cost === best.cost && n < best.n)) best = { counts: at.counts, cost, n };
+      best = cheapest(p.ratings, preset, cons, mins, best);
     }
   }
-  if (!best) return { ok: false, reason: miss ? why(miss.at, miss.cons, mins, p) : "can't get there", ...flag };
-  if (!best.n) return { ...nothing, already: "met", ...flag };
+  if (!best) return { ok: false, reason: miss ? why(miss.r, miss.cons, mins, p) : "can't get there", ...flag };
+  const n = best.counts.reduce((a, c) => a + c, 0);
+  if (!n) return { ...nothing, already: "met", ...flag };
+  const cost = best.counts.reduce((a, c, ri) => a + c * PRICE[ri], 0);
 
   // each purchase's from → to, on from the one before
   const soFar = ROWS.map(() => 0);
@@ -173,14 +236,14 @@ export function incentivePath(target: PathTarget, p: PathInput): IncentivePlan {
 
   const startBest = Math.round(bestOf(Object.fromEntries(Object.entries(formulas).map(([n, f]) => [n, score(f, p.ratings)])))[1]) + p.offset;
   const via = ovrMin > startBest ? bestOf(Object.fromEntries(Object.entries(formulas).map(([n, f]) => [n, score(f, r)])))[0] : null;
-  return { ok: true, purchases, cost: best.cost / 10, ratings: r, via, capped, notes, ...flag };
+  return { ok: true, purchases, cost: cost / 10, ratings: r, via, capped, notes, ...flag };
 }
 
 const label = (p: PathInput, key: string) => p.labels[key] || RATING_LABEL[key] || key;
 
 /** Why the nearest miss falls short: a hard minimum first, else the archetype score it couldn't reach. */
-function why(at: Attempt, cons: Con[], mins: Map<number, number>, p: PathInput): string {
-  const short = [...mins].find(([i, m]) => at.r[i] < m);
+function why(r: number[], cons: Con[], mins: Map<number, number>, p: PathInput): string {
+  const short = [...mins].find(([i, m]) => r[i] < m);
   if (short) {
     const [i, min] = short;
     const key = RATING_KEYS[i], name = label(p, key), cap = incentiveCap(key);
@@ -188,11 +251,11 @@ function why(at: Attempt, cons: Con[], mins: Map<number, number>, p: PathInput):
     if (!INCENTIVE_RATINGS.has(key)) return `needs ${name} ${min}, which no incentive raises`;
     if (p.ratings[i] >= min) return `Bulk's −1 would drop ${name} below the ${min} he needs`;
     const rows = rowsRaising(key).map((x) => `${x.label} at its player max of ${x.playerMax}`).join(" and ");
-    return `even ${rows} leaves ${name} ${min - at.r[i]} short`;
+    return `even ${rows} leaves ${name} ${min - r[i]} short`;
   }
-  const worst = [...cons].sort((a, b) => b.t - score(b.f, at.r) - (a.t - score(a.f, at.r)))[0];
-  const n = Math.max(1, Math.ceil(worst.t - score(worst.f, at.r) - EPS));
-  const stuck = Object.keys(worst.f.w).filter((k) => worst.f.w[k] > 0 && INCENTIVE_RATINGS.has(k) && at.r[idx(k)] >= incentiveCap(k));
+  const worst = [...cons].sort((a, b) => b.t - score(b.f, r) - (a.t - score(a.f, r)))[0];
+  const n = Math.max(1, Math.ceil(worst.t - score(worst.f, r) - EPS));
+  const stuck = Object.keys(worst.f.w).filter((k) => worst.f.w[k] > 0 && INCENTIVE_RATINGS.has(k) && r[idx(k)] >= incentiveCap(k));
   const ceilings = stuck.length ? `; ${stuck.map((k) => `${label(p, k)} is at its ${incentiveCap(k)} ceiling`).join(", ")}` : "";
   return `even every incentive at its player max leaves ${worst.name} ${n} short of ${worst.min}${worst.overall ? " overall" : ""}${ceilings}`;
 }

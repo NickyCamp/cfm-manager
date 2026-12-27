@@ -1,14 +1,11 @@
-// EML incentives in the archetype calculator: the table's guard, and the planner that reaches a goal with incentive
-// purchases alone. Made-up players and formulas; the last test runs the planner over the real formulas.
+// EML incentives in the archetype calculator: the table's check, and the planner that reaches a goal with incentive
+// purchases alone. Made-up players and formulas; the last test checks it against a brute force over the real formulas.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { score, type CalcAbility, type CalcArch, type CalcReq, type PathInput, type PathTarget } from "../src/lib/league/archetypeCalc";
+import abilityData from "../src/lib/league/abilities-data.json";
+import { abilityEligibility, archetypeScores, bestOf, pathNeeds, score, tierRank, type CalcAbility, type CalcArch, type CalcReq, type PathInput, type PathTarget } from "../src/lib/league/archetypeCalc";
 import arch from "../src/lib/league/archetypes.json";
-import { EML_INCENTIVES, incentiveCap, isEmlSlug } from "../src/lib/league/emlIncentives";
+import { EML_INCENTIVES, incentiveCap, incentiveTableProblems, isEmlSlug } from "../src/lib/league/emlIncentives";
 import { incentivePath, type IncentivePlan } from "../src/lib/league/incentivePath";
 import { RATING_KEYS, RATING_LABEL } from "../src/lib/league/ratings";
 
@@ -40,22 +37,17 @@ function bad(plan: IncentivePlan) {
 }
 const bought = (plan: IncentivePlan) => Object.fromEntries(good(plan).purchases.map((p) => [p.row, p.count]));
 
-test("every rating the incentive rows name is one EA exports, and the module refuses to load otherwise", async () => {
-  const known = new Set<string>(RATING_KEYS);
-  for (const row of EML_INCENTIVES) for (const k of Object.keys(row.add)) assert.ok(known.has(k), `${row.label}: ${k}`);
+test("the shipped incentive table has nothing wrong with it", () => {
+  assert.deepEqual(incentiveTableProblems(), []);
+});
 
-  const dir = mkdtempSync(join(tmpdir(), "eml-incentives-"));
-  try {
-    const src = (f: string) => readFileSync(new URL(`../src/lib/league/${f}`, import.meta.url), "utf8");
-    writeFileSync(join(dir, "package.json"), '{"type":"module"}');
-    writeFileSync(join(dir, "ratings.ts"), src("ratings.ts"));
-    const typo = src("emlIncentives.ts").replace("awareRating: 1", "awarenesRating: 1");
-    assert.notEqual(typo, src("emlIncentives.ts"));
-    writeFileSync(join(dir, "emlIncentives.ts"), typo);
-    await assert.rejects(import(pathToFileURL(join(dir, "emlIncentives.ts")).href), /Mind names an unknown rating "awarenesRating"/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("a broken incentive table is reported, not thrown", () => {
+  const mind = EML_INCENTIVES.find((r) => r.key === "mind")!;
+  const problems = (over: object) => incentiveTableProblems([{ ...mind, ...over }]).join("; ");
+  assert.match(problems({ add: { awarenesRating: 1 } }), /Mind names an unknown rating "awarenesRating"/);
+  assert.match(problems({ cost: 0.3 }), /Mind costs 0\.3, which isn't a multiple of 0\.5/);
+  assert.match(problems({ playerMax: 0 }), /Mind's player max is 0/);
+  assert.match(incentiveTableProblems([mind, mind]).join("; "), /two rows share the key "mind"/);
 });
 
 test("only EML leagues have incentives", () => {
@@ -104,6 +96,14 @@ test("Speed and Throw Power stop at 95", () => {
 
   const arm = input({ ratings: ratings({ throwPowerRating: 95 }), abilities: needs(["throwPowerRating", 96]) });
   assert.equal(bad(incentivePath(TARGET, arm)), "needs Throw Power 96, above its 95 ceiling");
+});
+
+test("only Speed and Throw Power stop at 95: Jumping and Strength go on up", () => {
+  const jump = good(incentivePath(TARGET, input({ ratings: ratings({ jumpRating: 95, speedRating: 95 }), abilities: needs(["jumpRating", 96]) })));
+  assert.equal(at(jump.ratings, "jumpRating"), 96);
+  const str = good(incentivePath(TARGET, input({ ratings: ratings({ strengthRating: 94 }), abilities: needs(["strengthRating", 96]) })));
+  assert.deepEqual(bought(str), { bulk: 1 });
+  assert.equal(at(str.ratings, "strengthRating"), 96);
 });
 
 test("a row raises its other ratings while the capped one stays at 95", () => {
@@ -192,53 +192,117 @@ test("the goal's own refusals come through, and estimated tiers are marked", () 
   assert.equal(good(incentivePath(TARGET, input({ abilities: a }))).estimated, true);
 });
 
-test("no plan holds a purchase the goal can do without", () => {
-  const A = arch as unknown as CalcArch;
-  let seed = 7;
-  const rand = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
-  const scores = (pos: string, r: number[]) => Object.entries(A.groups[A.positions[pos]]).map(([name, f]) => [name, score(f, r)] as const);
-  // the same purchases applied from scratch: what's lowered first, then raises up to the ceiling
-  const apply = (start: number[], counts: Record<string, number>) => start.map((v, i) => {
-    let up = 0, down = 0;
-    for (const row of EML_INCENTIVES) {
-      const d = (row.add[RATING_KEYS[i]] ?? 0) * (counts[row.key] ?? 0);
-      if (d > 0) up += d; else down -= d;
+// The planner promises the fewest incentive points, so it is checked against a search that shares none of its code: every
+// count of every row the goal reads, with its own rating arithmetic, pruned only by what has been spent. Ranked as the
+// planner ranks: tenths of a point, then purchases.
+const rankOf = (tenths: number, purchases: number) => tenths * 1000 + purchases;
+const ratingAt = (k: string) => RATING_KEYS.indexOf(k as never);
+
+/** The best rank under `limit` that reaches the goal, or null. */
+function bruteForce(A: CalcArch, target: PathTarget, p: PathInput, limit: number): number | null {
+  const need = pathNeeds(target, p);
+  assert.ok(need.ok);
+  const { formulas, mins, archMins, ovrMin } = need;
+  const read = [...(ovrMin > 0 ? Object.values(formulas) : []), ...[...archMins.keys()].map((n) => formulas[n])];
+  const rel = new Set([...mins.keys(), ...read.flatMap((f) => Object.keys(f.w).map(ratingAt))]);
+  const rows = EML_INCENTIVES.filter((r) => r.playerMax > 1 && Object.keys(r.add).some((k) => rel.has(ratingAt(k))));
+  const once = EML_INCENTIVES.filter((r) => r.playerMax === 1);
+  const price = (r: (typeof rows)[number]) => rankOf(Math.round(r.cost * 10), 1);
+  const full = [...p.ratings];
+  // the goal as flat lists, worked out once: this is asked at every node
+  const fast = (f: CalcArch["groups"][string][string], need: number) => ({ b: f.b, need: need - 0.5 - 1e-9, w: Object.entries(f.w).map(([k, w]) => [ratingAt(k), w] as const) });
+  const hard = [...mins], all = [...archMins].map(([n, m]) => fast(formulas[n], m));
+  const any = ovrMin > 0 ? Object.values(formulas).map((f) => fast(f, ovrMin - p.offset)) : [];
+  const reaches = (f: (typeof all)[number]) => { let s = f.b; for (const [i, w] of f.w) s += w * full[i]; return s >= f.need; };
+  const met = () => {
+    for (const [i, m] of hard) if (full[i] < m) return false;
+    for (const f of all) if (!reaches(f)) return false;
+    return !any.length || any.some(reaches);
+  };
+  let found: number | null = null, bound = limit;
+  for (let mask = 0; mask < 1 << once.length; mask++) {
+    const taken = once.filter((_, b) => mask & (1 << b));
+    for (const i of rel) {
+      const k = RATING_KEYS[i];
+      const up = taken.reduce((a, r) => a + Math.max(0, r.add[k] ?? 0), 0), down = taken.reduce((a, r) => a - Math.min(0, r.add[k] ?? 0), 0);
+      const v = p.ratings[i] - down;
+      full[i] = Math.min(Math.max(v, incentiveCap(k)), v + up);
     }
-    v -= down;
-    return Math.min(Math.max(v, incentiveCap(RATING_KEYS[i])), v + up);
-  });
+    const walk = (d: number, rank: number) => {
+      if (rank >= bound) return;
+      if (met()) { bound = found = rank; return; }
+      if (d === rows.length) return;
+      const moved = Object.entries(rows[d].add).map(([k, step]) => [ratingAt(k), step] as const).filter(([i]) => rel.has(i));
+      const was = moved.map(([i]) => full[i]);
+      for (let n = 0; n <= rows[d].playerMax && rank + n * price(rows[d]) < bound; n++) {
+        moved.forEach(([i, step], x) => { full[i] = Math.min(Math.max(was[x], incentiveCap(RATING_KEYS[i])), was[x] + n * step); });
+        walk(d + 1, rank + n * price(rows[d]));
+      }
+      moved.forEach(([i], x) => { full[i] = was[x]; });
+    };
+    walk(0, taken.reduce((a, r) => a + price(r), 0));
+  }
+  return found;
+}
 
-  let plans = 0;
-  for (let n = 0; n < 300; n++) {
-    const pos = Object.keys(A.positions)[rand(Object.keys(A.positions).length)];
-    const start = RATING_KEYS.map(() => 55 + rand(45));
-    const names = Object.keys(A.groups[A.positions[pos]]);
-    const name = names[rand(names.length)];
-    const best = Math.round(Math.max(...scores(pos, start).map((s) => s[1])));
-    const need: [string, number][] = Array.from({ length: 1 + rand(3) }, () => {
-      const k = Object.keys(EML_INCENTIVES[rand(EML_INCENTIVES.length)].add)[0];
-      return [k, Math.min(incentiveCap(k), at(start, k) + rand(5))];
-    });
-    const target: PathTarget = n % 3 === 0 ? { kind: "ovr", min: best + 1 + rand(3) }
-      : n % 3 === 1 ? { kind: "arch", name, min: Math.round(score(A.groups[A.positions[pos]][name], start)) + 1 + rand(3) }
-      : TARGET;
-    const abilities = needs(...need).map((a) => ({ ...a, tiers: [{ ...a.tiers[0], pos: [pos] }] }));
-    const plan = incentivePath(target, input({ arch: A, pos, ratings: start, abilities, slots: [1] }));
-    if (!plan.ok || !plan.purchases.length) continue;
-    plans++;
+test("no cheaper plan than the planner's exists, over seeded goals of every kind at every position", () => {
+  const A = arch as unknown as CalcArch;
+  const abilities = Object.entries((abilityData as unknown as { abilities: Record<string, Omit<CalcAbility, "key">> }).abilities).map(([key, a]) => ({ key, ...a }));
+  let seed = 3;
+  const rand = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  const PER = 6;
+  let checked = 0, refused = 0;
+  for (const pos of Object.keys(A.positions)) {
+    const formulas = A.groups[A.positions[pos]], names = Object.keys(formulas);
+    const mine = abilities.filter((a) => a.tiers.some((t) => t.pos.includes(pos)));
+    for (const kind of ["ovr", "arch", "ability"] as const) {
+      let have = 0;
+      for (let n = 0; n < 400 && have < PER; n++) {
+        const floor = 45 + rand(45), spread = 8 + rand(30), offset = rand(5) - 2;
+        const start = RATING_KEYS.map(() => Math.min(99, floor + rand(spread)));
+        let target: PathTarget;
+        if (kind === "ovr") target = { kind, min: Math.round(Math.max(...names.map((x) => score(formulas[x], start)))) + offset + 1 + rand(8) };
+        else if (kind === "arch") { const name = names[rand(names.length)]; target = { kind, name, min: Math.round(score(formulas[name], start)) + 1 + rand(10) }; }
+        else {
+          const a = mine[rand(mine.length)], tiers = a.tiers.filter((t) => t.pos.includes(pos));
+          for (const t of tiers) for (const [type, k, min] of t.reqs) if (type === "rating") start[ratingAt(k)] = Math.min(99, min - rand(8));
+          target = { kind, key: a.key, tier: tiers[rand(tiers.length)].tier };
+        }
+        const p = input({ arch: A, pos, dev: 3, ratings: start, offset, slots: [0, 70, 75, 80, 85, 90], abilities });
+        if (!pathNeeds(target, p).ok) continue;
+        const plan = incentivePath(target, p);
+        const where = `${pos} ${JSON.stringify(target)}`;
+        if (!plan.ok) { assert.equal(bruteForce(A, target, p, Infinity), null, `${where}: refused, but it can be bought`); refused++; continue; }
+        if (!plan.purchases.length) continue;
+        have++; checked++;
+        const counts = bought(plan);
+        const rank = rankOf(Math.round(plan.cost * 10), plan.purchases.reduce((a, x) => a + x.count, 0));
+        assert.equal(bruteForce(A, target, p, rank), null, `${where}: a cheaper plan than ${JSON.stringify(counts)} exists`);
 
-    const met = (r: number[]) => target.kind === "ovr" ? scores(pos, r).some(([, s]) => Math.round(s) >= target.min)
-      : target.kind === "arch" ? Math.round(score(A.groups[A.positions[pos]][target.name], r)) >= target.min
-      // (the open slot also wants an overall of 1, which anyone has)
-      : need.every(([k, min]) => at(r, k) >= min);
-    const counts = bought(plan);
-    assert.deepEqual(apply(start, counts), plan.ratings, `case ${n}: the ratings are what the purchases give`);
-    assert.ok(met(plan.ratings), `case ${n}: the goal is met`);
-    assert.equal(plan.cost, plan.purchases.reduce((a, p) => a + p.cost, 0), `case ${n}: cost`);
-    for (const p of plan.purchases) {
-      assert.ok(p.count <= EML_INCENTIVES.find((r) => r.key === p.row)!.playerMax, `case ${n}: ${p.row} over its player max`);
-      assert.ok(!met(apply(start, { ...counts, [p.row]: p.count - 1 })), `case ${n}: a ${p.label} purchase isn't needed`);
+        // and the plan is what it says: the purchases give these ratings, inside the player maxes, at this price
+        const rebuilt = start.map((v, i) => {
+          let up = 0, down = 0;
+          for (const row of EML_INCENTIVES) {
+            const d = (row.add[RATING_KEYS[i]] ?? 0) * (counts[row.key] ?? 0);
+            if (d > 0) up += d; else down -= d;
+          }
+          v -= down;
+          return Math.min(Math.max(v, incentiveCap(RATING_KEYS[i])), v + up);
+        });
+        assert.deepEqual(plan.ratings, rebuilt, where);
+        assert.equal(plan.cost, plan.purchases.reduce((a, x) => a + x.cost, 0), where);
+        for (const x of plan.purchases) assert.ok(x.count <= EML_INCENTIVES.find((r) => r.key === x.row)!.playerMax, where);
+        // the calculator's own ability list shows the tier once the plan is applied
+        if (target.kind === "ability") {
+          const scores = archetypeScores(A, pos, plan.ratings)!;
+          const ovr = Math.min(99, Math.round(bestOf(scores)[1]) + offset);
+          const shown = abilityEligibility(abilities, { pos, ovr, dev: 3, ratings: plan.ratings, scores, slots: p.slots, labels: RATING_LABEL }).eligible;
+          assert.ok(tierRank(shown.find((e) => e.ability.key === target.key)?.tier) >= tierRank(target.tier), `${where}: the tier isn't shown`);
+        }
+      }
+      assert.equal(have, PER, `${pos} ${kind}: too few goals to check`);
     }
   }
-  assert.ok(plans > 100, `only ${plans} plans to check`);
+  assert.equal(checked, Object.keys(A.positions).length * 3 * PER);
+  assert.ok(refused > 20, "refusals are checked too");
 });
