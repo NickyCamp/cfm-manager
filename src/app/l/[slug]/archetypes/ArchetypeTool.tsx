@@ -260,7 +260,7 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store, incent
         abilities={abilities} holds={holds} edited={changed} labels={labels} ovr={ovr} scores={scores} onApply={setRatings}
         storeOn={storeOn} setStoreOn={setStoreOn} christmasOn={christmasOn} setChristmasOn={setChristmasOn}
         eml={eml} incentivesOn={incentivesOn} setIncentivesOn={setIncentivesOn} applied={applied} onApplyIncentives={applyIncentives} cap={store?.cap ?? FALLBACK_CAP} season={store?.season ?? 0} storeLocked={store?.locked} />
-      {(storeOn || christmasOn) && store && <StorePlan slug={slug} store={store} p={p} ratings={ratings} pos={pos} dev={dev} labels={labels} christmasOn={christmasOn} applied={applied} />}
+      {(storeOn || christmasOn) && store && <StorePlan slug={slug} store={store} p={p} ratings={ratings} pos={pos} dev={dev} labels={labels} christmasOn={christmasOn} />}
 
       <div className="ac-grid">
         <section className="panel">

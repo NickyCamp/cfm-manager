@@ -2,9 +2,6 @@
 // purchases alone. Made-up players and formulas; the last test checks it against a brute force over the real formulas.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import React, { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { StorePlan } from "../src/app/l/[slug]/archetypes/StorePlan";
 import { calcSession, newSession, type CalcSession } from "../src/lib/league/incentiveApplied";
 import abilityData from "../src/lib/league/abilities-data.json";
 import { abilityEligibility, archetypeScores, bestOf, pathNeeds, score, tierRank, type CalcAbility, type CalcArch, type CalcReq, type PathInput, type PathTarget } from "../src/lib/league/archetypeCalc";
@@ -12,8 +9,6 @@ import arch from "../src/lib/league/archetypes.json";
 import { EML_INCENTIVES, incentiveCap, incentiveTableProblems, isEmlSlug } from "../src/lib/league/emlIncentives";
 import { incentivePath, type IncentivePlan } from "../src/lib/league/incentivePath";
 import { RATING_KEYS, RATING_LABEL } from "../src/lib/league/ratings";
-
-(globalThis as { React?: unknown }).React = React;
 
 const at = (r: number[], key: string) => r[RATING_KEYS.indexOf(key as never)];
 const ratings = (over: Record<string, number> = {}, base = 70) => RATING_KEYS.map((k) => over[k] ?? base);
@@ -222,23 +217,6 @@ test("what was applied survives a hand edit and a rating-point Apply, and only R
   now = calcSession(now, { type: "reset", ratings: ratings() });
   assert.deepEqual(now, newSession(ratings()));
   assert.deepEqual(bought(incentivePath(TARGET, input({ abilities: needs(["cITRating", 75]) }), now.applied)), { receiving: 5 });
-});
-
-test("the store panel says the ratings include incentive points only after an incentive Apply", () => {
-  const panel = (now: CalcSession) => renderToStaticMarkup(createElement(StorePlan, {
-    slug: "eml27", store: { season: 3, cap: 91, canAct: true, viewer: "1" }, pos: "WR", dev: 2, labels: RATING_LABEL, ratings: now.ratings, applied: now.applied,
-    p: { id: 1, n: "Made Up", pos: "WR", t: "CHI", ovr: 70, age: 24, dev: 2, ratings: ratings(), slots: [], held: [] },
-  }));
-  const NOTE = /These ratings include points applied from an incentive plan \(Receiving × 5\)\. The store would charge Tickets for them again\./;
-  const fresh = newSession(ratings());
-  assert.doesNotMatch(panel(fresh), /incentive/);
-  // a hand edit, or the rating-point path's Apply under Store rules
-  const edited = calcSession(fresh, { type: "edit", ratings: ratings({ cITRating: 75 }) });
-  assert.doesNotMatch(panel(edited), /incentive/);
-  const applied = applyPlan(fresh, ["cITRating", 75]);
-  assert.match(panel(applied), NOTE);
-  assert.match(panel(calcSession(applied, { type: "edit", ratings: ratings() })), NOTE);
-  assert.doesNotMatch(panel(calcSession(applied, { type: "reset", ratings: ratings() })), /incentive/);
 });
 
 test("the store's season cap doesn't apply", () => {

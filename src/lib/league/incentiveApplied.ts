@@ -1,6 +1,6 @@
 // What the calculator's incentive "Apply to ratings" has spent in this visit, kept beside the ratings it changed. Nothing
 // tracks what a player took in the league before (Nick: "No budget"); these are purchases the panel itself just applied
-// in front of the member, so the next plan counts from what is left and the store panel can say the ratings include them.
+// in front of the member, so the next plan counts from what is left.
 // Pure and small: the planner itself stays in incentivePath.ts, loaded only when it's used.
 import { EML_INCENTIVES } from "./emlIncentives";
 

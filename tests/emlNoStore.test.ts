@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AbilityRecommender } from "../src/components/league/AbilityRecommender";
 import { abilityRecModel, type AbilityRecFull } from "../src/lib/discord/abilityRec";
 import { abilityRecLayout, abilityRecMetrics, abilityRecNode } from "../src/lib/discord/abilityRecImage";
+import { abilityRecImageUrl, abilityRecLineupImageUrl } from "../src/lib/discord/cardLink";
 import type { CandidateAbility, RatingGap, TeamAbilityPlanInput } from "../src/lib/league/abilityRecommender";
 import { buildTeamAbilityPlanInput } from "../src/lib/league/abilityRecommenderData";
 import { DEFAULT_AUDIT_RULES } from "../src/lib/league/audit";
@@ -185,4 +186,15 @@ test("playabilityrec: an EML player whose only path was the store gets no empty 
   assert.match(ncl.picture, />UPGRADE PATH<.*>STORE</);
   assert.equal(eml.model.upgrade, null);
   assert.doesNotMatch(eml.picture, />UPGRADE PATH<|>STORE</);
+});
+
+test("playabilityrec: EML's player picture gets a new link, and NCL's stays as it was", () => {
+  process.env.EA_TOKEN_KEY = "test-key";
+  const version = (url: string) => new URL(url).searchParams.get("v");
+  const chart = (slug: string) => version(abilityRecImageUrl("https://example.test", slug, 1, "balanced", "data1"));
+  // the team picture never had Store rows, so its link is what both leagues' player links were built like before
+  const lineup = (slug: string) => version(abilityRecLineupImageUrl("https://example.test", slug, 1, "team", "balanced", "all", "data1"));
+  assert.equal(chart("ncl"), lineup("ncl"));
+  assert.equal(lineup("eml27"), lineup("ncl"));
+  assert.notEqual(chart("eml27"), lineup("eml27"));
 });
