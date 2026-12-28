@@ -112,11 +112,15 @@ function outOfTime(run: Run) {
   if (!run.log.includes(OUT_OF_TIME)) run.log.push(OUT_OF_TIME);
 }
 
+/** False: a game the league hasn't got to. In the regular season and playoffs one of a later week can't have been
+ *  played, so a final there is left over from last season. */
+export const reached = (d: LeagueData, g: { week: number }) => d.season.stage !== 1 || g.week <= d.season.week;
+
 /** One marked game. */
 async function checkGame(run: Run, gameId: number, mark: CpuGame): Promise<Checked> {
   const { lg, d, state, log } = run;
   const g = d.games.find((x) => x.id === gameId && x.stage === 1);
-  if (!g?.final) return { ok: true, said: "It isn't final yet, so there's nothing to check." };
+  if (!g?.final || !reached(d, g)) return { ok: true, said: "It isn't final yet, so there's nothing to check." };
   const away = d.teams.find((t) => t.id === g.away), home = d.teams.find((t) => t.id === g.home);
   const team = [away, home].find((t) => t?.id === mark.team);
   if (!away || !home || !team) return { ok: true, said: "The marked team isn't in this game, so nothing was checked." };

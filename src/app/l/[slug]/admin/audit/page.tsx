@@ -5,7 +5,7 @@ import { getLeagueData, getLeagueHistory } from "@/lib/league/load";
 import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { leagueBySlug } from "@/lib/discord/links";
 import {
-  auditAbilities, auditGames, auditPlayers, describeRules, knownAbilityTitles, parseAbilityRules, parsePositionRules,
+  auditAbilities, auditGames, auditPlayers, describeRules, knownAbilityTitles, NOT_CHECKED, parseAbilityRules, parsePositionRules,
   unknownAbilityNames, type AuditResult, type Finding,
 } from "@/lib/league/audit";
 import { cpuMarks } from "@/lib/league/cpuGames";
@@ -77,7 +77,7 @@ export default async function AuditPage({ params }: Props) {
           {results.map(([k, label, r]) => {
             const approval = r.findings.filter((f) => f.severity === "approval").length;
             const review = r.findings.filter((f) => f.severity === "review").length;
-            return <a key={k} href={`#${k}`}>{label} <span className="muted small">{r.findings.length - approval - review}{approval ? ` · ${approval} to approve` : ""}{review ? ` · ${review} to review` : ""}</span></a>;
+            return <a key={k} href={`#${k}`}>{label} <span className="muted small">{r.notChecked ? "not checked" : r.findings.length - approval - review}{approval ? ` · ${approval} to approve` : ""}{review ? ` · ${review} to review` : ""}</span></a>;
           })}
           <Link href={`/l/${slug}/admin?tab=rules`}>Edit rules</Link>
         </nav>
@@ -91,10 +91,10 @@ export default async function AuditPage({ params }: Props) {
             <section className="panel" id={k} key={k}>
               <h3>{label} <span className="muted small">{r.checked}</span></h3>
               <details>
-                <summary className="muted small">Rules checked</summary>
+                <summary className="muted small">{r.notChecked ? "Rules" : "Rules checked"}</summary>
                 <ul className="muted small">{describeRules(doc, r.kind).map((x, i) => <li key={i}>{x}</li>)}</ul>
               </details>
-              {!r.findings.length && <p>✅ No rule breaks found.</p>}
+              {r.notChecked ? <p>{NOT_CHECKED}</p> : !r.findings.length && <p>✅ No rule breaks found.</p>}
               <TeamFindings findings={main} teams={teams} slug={slug} />
               {approval.length > 0 && (
                 <>

@@ -47,22 +47,26 @@ const week1 = () => pull(2028, REGULAR, 0, [game(1, 0, false)]);
 const audit = (d: LeagueData, settings: Record<string, unknown> = {}) => runAudit("games", d, null, { rules: rules(), ...settings });
 const listed = (d: LeagueData) => audit(d).findings.map((f) => `${f.severity} ${f.rule}`);
 
-function fake(extra: Record<string, unknown> = {}) {
+function fake(extra: Record<string, unknown> = {}, use: LeagueRules = rules()) {
   const empty: Posted = { abilities: { season: 2027, keys: [] }, games: { season: 2027, keys: [] }, players: { season: 2027, keys: [] } };
   const state = {
-    settings: { rules: rules(), discord: { guildId: "g" }, auditChannels: { channels: { games: "ch-g" } }, auditPosted: empty, ...extra } as Record<string, unknown>,
+    settings: { rules: use, discord: { guildId: "g" }, auditChannels: { channels: { games: "ch-g" } }, auditPosted: empty, ...extra } as Record<string, unknown>,
     posts: [] as string[],
+    logs: [] as string[],
+    saveFails: false,
   };
   const deps: AutoAuditDeps = {
     settings: async () => structuredClone(state.settings),
-    save: async (mutate) => { const next = mutate(structuredClone(state.settings)); if (next) state.settings = next; return { ok: true }; },
+    save: async (mutate) => { if (state.saveFails) return { ok: false, error: "no database" }; const next = mutate(structuredClone(state.settings)); if (next) state.settings = next; return { ok: true }; },
     channelGuild: async () => "g",
     post: async (_channel: string, message: Message) => { state.posts.push(message.embeds![0].description!); return null; },
     storeUses: async () => new Set(),
   };
   const sync = async (d: LeagueData) => {
     const n = state.posts.length;
-    await postNewFindings({ slug: "demo", name: "Demo" }, d, null, "https://x.test", deps, () => {});
+    await postNewFindings({ slug: "demo", name: "Demo" }, d, null, "https://x.test", deps, (s) => state.logs.push(s));
+    // a step that broke would also post nothing
+    assert.ok(!state.logs.some((l) => /failed/.test(l)), state.logs.join("\n"));
     return state.posts.slice(n).join("\n");
   };
   const games = () => (state.settings.auditPosted as Posted).games!;
@@ -76,15 +80,16 @@ test("a. the finished regular season lists its season totals, up to the Super Bo
   assert.match(await fake().sync(week18()), /Season catch share/);
 });
 
-test("b. after the Super Bowl the games audit is empty: nothing posts, season keys go, game keys stay", async () => {
+test("b. after the Super Bowl /audit checks nothing, and the posts send nothing that was already sent", async () => {
   const t = fake();
   await t.sync(week18());
-  const had = t.games().keys;
-  assert.ok(had.some((k) => k.startsWith("s:")) && had.some((k) => !k.startsWith("s:")));
+  const had = structuredClone(t.games());
+  assert.ok(had.keys.some((k) => k.startsWith("s:")) && had.keys.some((k) => !k.startsWith("s:")));
+  assert.equal(had.regularYear, 2027);
   const r = audit(offseason());
-  assert.deepEqual([r.findings, r.notes, r.checked], [[], [OUT_OF_SEASON], "0 games"]);
+  assert.deepEqual([r.findings, r.notes, r.checked, r.notChecked], [[], [OUT_OF_SEASON], "0 games", true]);
   assert.equal(await t.sync(offseason()), "");
-  assert.deepEqual(t.games(), { season: 2027, keys: had.filter((k) => !k.startsWith("s:")) });
+  assert.deepEqual(t.games(), had);
 });
 
 test("c. a new year's first pull and preseason still listing last season's finals: nothing listed or posted", async () => {
@@ -95,7 +100,7 @@ test("c. a new year's first pull and preseason still listing last season's final
   assert.equal(first.games.filter((g) => g.final).length, 2, "the merge takes the new year's pull as it is");
   assert.deepEqual(listed(first), []);
   assert.equal(await t.sync(first), "");
-  assert.deepEqual(t.games(), { season: 2028, keys: [] });
+  assert.deepEqual(t.games(), { season: 2028, keys: [], regularYear: 2027 });
   // the next preseason pull lists game 1 as this season's, unplayed: the merge keeps last season's final
   const preseason = mergeHistory(first, pull(2028, PRESEASON, 1, [game(1, 0, false)]));
   assert.equal(preseason.games.find((g) => g.id === 1)!.final, true);
@@ -119,8 +124,10 @@ test("d. Week 1: last season's final kept under a reused id is still listed; a l
 });
 
 test("d. when the new year's pulls list those games unplayed, Week 1 is clean", () => {
-  const clean = mergeHistory(offseason(), pull(2028, PRESEASON, 0, [game(1, 0, false), game(2, 17, false)]));
-  assert.deepEqual(listed(mergeHistory(clean, week1())), []);
+  const clean = mergeHistory(offseason(), pull(2028, PRESEASON, 0, [game(1, 0, false), game(2, 17, false)], lastLines));
+  const d = mergeHistory(clean, week1());
+  assert.equal(d.lines.length, lastLines.length, "last season's lines are there to be ignored");
+  assert.deepEqual(listed(d), []);
 });
 
 test("e. this season's Week 1 game, once played, is listed and posts once", async () => {
@@ -129,12 +136,97 @@ test("e. this season's Week 1 game, once played, is listed and posts once", asyn
   await t.sync(offseason());
   const before = mergeHistory(mergeHistory(offseason(), pull(2028, PRESEASON, 0, [game(1, 0, false)])), week1());
   assert.equal(await t.sync(before), "");
-  const d = mergeHistory(before, pull(2028, REGULAR, 0, [game(1, 0, true)], catches(1, 4)));
+  const d = mergeHistory(before, pull(2028, REGULAR, 0, [game(1, 0, true)], [...catches(1, 4), { g: 1, p: 1, t: 1, rc: 2 }]));
+  assert.ok(d.lines.some((l) => l.g === 1 && l.p === 1), "player 1 has a line, under both limits");
   const posted = await t.sync(d);
-  assert.match(posted, /Catches in a game: Player No4 .*18 of 24/);
+  assert.match(posted, /Catches in a game: Player No4 .*18 of 26/);
   assert.match(posted, /Season catch share: Player No4/);
   assert.doesNotMatch(posted, /Player No1/);
   assert.equal(await t.sync(d), "");
+});
+
+// ---------- the offseason catch-up: what the posts still send once the league has moved on ----------
+
+const playoffRules = () => rules((r) => { r.games.includePlayoffs = true; });
+/** The first pull after the advance, with a Super Bowl no sync had seen: player 4 broke the per-game rule in it. */
+const superBowlUnseen = () => mergeHistory(week18(), pull(2027, OFFSEASON, 0, [game(3, 22, true)], catches(3, 4)));
+
+test("catch-up a. a Super Bowl the league moved on from before a sync saw it posts once", async () => {
+  const t = fake({}, playoffRules());
+  await t.sync(week18());
+  const d = superBowlUnseen();
+  assert.equal(runAudit("games", d, null, { rules: playoffRules() }).notChecked, true, "/audit and the site show nothing");
+  const posted = await t.sync(d);
+  assert.match(posted, /Catches in a game: Player No4 .*in Super Bowl/);
+  assert.doesNotMatch(posted, /Wk 1|Season catch share/);
+  assert.equal(await t.sync(d), "");
+  assert.equal(await t.sync(mergeHistory(d, pull(2027, OFFSEASON, 1, []))), "");
+});
+
+test("catch-up b. a season limit the last sync saw as a watch posts as a violation once", async () => {
+  // Week 18 still to be played at the last sync, and the next one is in the offseason
+  const before = pull(2027, REGULAR, 17, [game(1, 0, true), game(2, 17, false)], catches(1));
+  const t = fake();
+  assert.match(await t.sync(before), /⚠️ Season catch share/);
+  const after = mergeHistory(before, pull(2027, OFFSEASON, 0, [game(2, 17, true)], catches(2)));
+  assert.match(await t.sync(after), /🚫 Season catch share/);
+  assert.equal(await t.sync(after), "");
+});
+
+test("catch-up c. the year changing while still in the offseason posts nothing of the old season, then or later", async () => {
+  const t = fake({}, playoffRules());
+  await t.sync(week18());
+  await t.sync(offseason());
+  const flipped = mergeHistory(offseason(), pull(2028, OFFSEASON, 0, [...lastGames, game(3, 22, true)], [...lastLines, ...catches(3, 4)]));
+  assert.equal(await t.sync(flipped), "");
+  assert.deepEqual(t.games(), { season: 2028, keys: [], regularYear: 2027 });
+  assert.equal(await t.sync(flipped), "");
+  assert.equal(await t.sync(mergeHistory(flipped, pull(2028, OFFSEASON, 1, []))), "");
+});
+
+test("catch-up d. a record from before the season was kept posts nothing in the offseason", async () => {
+  const t = fake({ auditPosted: { games: { season: 2027, keys: ["s:000000000000", "111111111111"] } } }, playoffRules());
+  assert.equal(await t.sync(superBowlUnseen()), "");
+  assert.deepEqual(t.games(), { season: 2027, keys: ["111111111111"] }, "as an empty audit: season keys go, game keys stay");
+  assert.equal(await t.sync(superBowlUnseen()), "");
+});
+
+test("catch-up e. preseason posts nothing, whatever the record says", async () => {
+  for (const regularYear of [2027, 2028]) {
+    const t = fake({ auditPosted: { games: { season: regularYear, keys: [], regularYear } } }, playoffRules());
+    assert.equal(await t.sync(mergeHistory(offseason(), pull(2028, PRESEASON, 0, lastGames, lastLines))), "");
+  }
+});
+
+test("catch-up f. a save that fails never lets an old season's findings post later", async () => {
+  // the only sync of the season's games couldn't save: no year on record, so the offseason doesn't catch up
+  const a = fake({}, playoffRules());
+  a.state.saveFails = true;
+  await a.sync(week18());
+  a.state.saveFails = false;
+  assert.equal(await a.sync(superBowlUnseen()), "");
+
+  // the next season's syncs never saved: the record still names last season, which isn't the data's
+  const b = fake({}, playoffRules());
+  await b.sync(week18());
+  const flipped = mergeHistory(offseason(), pull(2028, OFFSEASON, 0, lastGames, lastLines));
+  for (const fails of [true, false]) {
+    b.state.saveFails = fails;
+    assert.equal(await b.sync(flipped), "", `year changed, saves ${fails ? "failing" : "working"}`);
+  }
+  b.state.saveFails = true;
+  await b.sync(pull(2028, REGULAR, 0, [game(1, 0, false)]));
+  b.state.saveFails = false;
+  assert.equal(await b.sync(pull(2028, OFFSEASON, 0, lastGames, lastLines)), "", "a year the record never saw played");
+
+  // a catch-up post that went out but wasn't recorded repeats, within the same season, until it saves
+  const c = fake({}, playoffRules());
+  await c.sync(week18());
+  c.state.saveFails = true;
+  assert.match(await c.sync(superBowlUnseen()), /in Super Bowl/);
+  c.state.saveFails = false;
+  assert.match(await c.sync(superBowlUnseen()), /in Super Bowl/);
+  assert.equal(await c.sync(superBowlUnseen()), "");
 });
 
 test("f. a /cpugame mark from last season doesn't apply to this season's game with the same id", () => {

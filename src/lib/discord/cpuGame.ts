@@ -13,7 +13,7 @@ import { teamsOfUser } from "@/lib/marketStore";
 import { userForDiscord } from "@/lib/tickets";
 import type { Message } from "./api";
 import type { AuditChannelsState } from "./auditChannels";
-import { cpuGameChecks, recordCpuPosts } from "./cpuChecks";
+import { cpuGameChecks, reached, recordCpuPosts } from "./cpuChecks";
 import { candidates } from "./forceResult";
 import { readGameChannels } from "./gameChannels";
 import { leagueBySlugStrict, type LinkedLeague } from "./links";
@@ -115,7 +115,7 @@ export async function cpuGameCmd(lg: LinkedLeague, d: LeagueData, a: { user: unk
   try { fresh = await leagueBySlugStrict(lg.slug); }
   catch (e) { console.error("/cpugame: couldn't read the league again", lg.slug, (e as Error).message); }
   if (fresh && !(fresh.settings?.auditChannels as AuditChannelsState | undefined)?.channels?.games) out.push("There's no #game-audits channel yet: run `/auditchannels` so violations post there too.");
-  if (!g.final) out.push("Their side is checked when the game syncs.");
+  if (!g.final || !reached(d, g)) out.push("Their side is checked when the game syncs.");
   else {
     const r = await cpuGameChecks(lg.slug, d, readGameChannels((fresh ?? lg).settings?.gameChannels), { only: g.id });
     out.push(`It's already final. ${r.said}`);

@@ -3,7 +3,7 @@
 // the rules document in league/rules.ts.
 import type { LeagueData } from "../league/types";
 import type { LeagueHistory } from "../league/history";
-import { auditAbilities, auditGames, auditPlayers, describeRules, type AuditResult, type Finding, type PlayerAuditExtras } from "../league/audit";
+import { auditAbilities, auditGames, auditPlayers, describeRules, NOT_CHECKED, type AuditResult, type Finding, type PlayerAuditExtras } from "../league/audit";
 import { cpuMarks } from "../league/cpuGames";
 import { approvalsOf, rulesFrom } from "../league/rules";
 import type { TradePicks } from "../league/history";
@@ -19,10 +19,12 @@ export type AuditKind = keyof typeof AUDIT_KINDS;
 
 const TITLE: Record<AuditKind, string> = { abilities: "🎖️ Ability audit", games: "🏈 Game audit", players: "🔀 Player audit" };
 const MAX_DESC = 3900;
+/** The audit's notes under the findings: room for every one of the games audit's at once. */
+const MAX_NOTES = 1200;
 
 /** The rules checked, as fields of their own so they take nothing from the findings: a field holds 1024
  *  characters, and what doesn't fit goes on in the next, as far as `room` (the embed stays under 6000). */
-function ruleFields(about: string[], room: number) {
+function ruleFields(about: string[], room: number, title: string) {
   const chunks: string[] = [];
   for (const line of about.map((a) => clip(`-# • ${a}`, 1024))) {
     const last = chunks[chunks.length - 1];
@@ -32,16 +34,17 @@ function ruleFields(about: string[], room: number) {
   const fields: { name: string; value: string }[] = [];
   for (const value of chunks) {
     if (fields.length && room < 200) break;
-    const name = fields.length ? "Rules checked (more)" : "Rules checked";
+    const name = fields.length ? `${title} (more)` : title;
     fields.push({ name, value: fields.length ? clip(value, room - name.length) : value });
     room -= name.length + fields[fields.length - 1].value.length;
   }
   return fields;
 }
 
-export function runAudit(kind: AuditKind, d: LeagueData, h: LeagueHistory | null, settings: Record<string, unknown> | null | undefined, teamId?: number, extras?: PlayerAuditExtras): AuditResult {
+/** `thisSeason` false: the games audit on everything in the data (the automatic posts' offseason catch-up). */
+export function runAudit(kind: AuditKind, d: LeagueData, h: LeagueHistory | null, settings: Record<string, unknown> | null | undefined, teamId?: number, extras?: PlayerAuditExtras, o: { thisSeason?: boolean } = {}): AuditResult {
   const { rules, note } = rulesFrom(settings);
-  const r = kind === "abilities" ? auditAbilities(d, rules, teamId) : kind === "games" ? auditGames(d, rules, teamId, cpuMarks(settings, d.season.year), { thisSeason: true })
+  const r = kind === "abilities" ? auditAbilities(d, rules, teamId) : kind === "games" ? auditGames(d, rules, teamId, cpuMarks(settings, d.season.year), { thisSeason: o.thisSeason ?? true })
     : auditPlayers(d, h, rules, teamId, {
       approvals: approvalsOf(settings),
       tradePicks: settings?.tradePicks as TradePicks | undefined, pickMoves: settings?.pickMoves as PickMove[] | undefined,
@@ -80,12 +83,13 @@ export function auditMessage(kind: AuditKind, r: AuditResult, d: LeagueData, o: 
 
   const counts = [violations || !extra.length ? `**${violations} violation${violations === 1 ? "" : "s"}**` : "**No violations**",
     ...(watch ? [`${watch} to watch`] : []), ...(approval ? [`${approval} to approve`] : []), ...(review ? [`${review} to review`] : [])];
-  const head = r.findings.length ? `${counts.join(" · ")} on ${onTeams} team${onTeams === 1 ? "" : "s"}` : "✅ **No rule breaks found.**";
-  const footNotes = clip(r.notes.map((n) => `_${n}_`).join("\n"), 900);
+  const head = r.notChecked ? `**${NOT_CHECKED}**`
+    : r.findings.length ? `${counts.join(" · ")} on ${onTeams} team${onTeams === 1 ? "" : "s"}` : "✅ **No rule breaks found.**";
+  const footNotes = clip(r.notes.map((n) => `_${n}_`).join("\n"), MAX_NOTES);
   const budget = MAX_DESC - footNotes.length - 120;
 
   /** Team blocks up to `room` characters; returns the lines and how many findings made it in. */
-  const blocks = (list: Finding[], room: number) => {
+  const fit = (list: Finding[], room: number) => {
     const out: string[] = [];
     let used = 0, shown = 0;
     outer: for (const [tid, fs] of grouped(list)) {
@@ -99,6 +103,18 @@ export function auditMessage(kind: AuditKind, r: AuditResult, d: LeagueData, o: 
       }
     }
     return { out, used, shown };
+  };
+  /** The same, giving violations the room first: while not everything fits, the last watch item listed is left out, so
+   *  watch items (season totals, near a limit too) never push a violation into "…and N more". */
+  const blocks = (list: Finding[], room: number) => {
+    let kept = list, b = fit(kept, room);
+    while (b.shown < kept.length) {
+      const last = grouped(kept).flatMap(([, fs]) => fs.sort((x, y) => RANK[x.severity] - RANK[y.severity])).filter((f) => f.severity === "watch").pop();
+      if (!last) break;
+      kept = kept.filter((f) => f !== last);
+      b = fit(kept, room);
+    }
+    return b;
   };
   // Keep some room for those groups so a long violation list can't push them out.
   const reserves = extra.map((g) => Math.min(blocks(g.list, Infinity).used + g.head.length, Math.floor(budget * 0.25)));
@@ -121,8 +137,8 @@ export function auditMessage(kind: AuditKind, r: AuditResult, d: LeagueData, o: 
     url: o.url(`/admin/audit?k=${kind}`),
     description,
     // 300: the title, the footer and some slack
-    ...(r.about?.length ? { fields: ruleFields(r.about, 6000 - description.length - 300) } : {}),
-    color: violations ? 0xd64545 : watch || extra.length ? 0xf2c200 : 0x2e9e5b,
+    ...(r.about?.length ? { fields: ruleFields(r.about, 6000 - description.length - 300, r.notChecked ? "Rules" : "Rules checked") } : {}),
+    color: r.notChecked ? 0x99a0a6 : violations ? 0xd64545 : watch || extra.length ? 0xf2c200 : 0x2e9e5b,
     footer: { text: `${o.footer.text} · rules: Admin → Rules` },
   };
   return { embeds: [embed], allowed_mentions: { parse: [] } };

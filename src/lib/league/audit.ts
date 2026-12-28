@@ -154,7 +154,8 @@ export const findingGames = new WeakMap<Finding, number>();
 /** `by` is the admin's user id ("" unknown): the audit's own words never name them. */
 export type Approved = { team: number; key: string; text: string; by: string };
 /** about: the rules that were checked, in words (describeRules), for whoever shows the result. */
-export type AuditResult = { kind: "abilities" | "games" | "players"; findings: Finding[]; notes: string[]; checked: string; about?: string[]; approved?: Approved[] };
+/** notChecked: the rules weren't run (the games audit outside the season), so no findings doesn't mean no rule breaks. */
+export type AuditResult = { kind: "abilities" | "games" | "players"; findings: Finding[]; notes: string[]; checked: string; about?: string[]; approved?: Approved[]; notChecked?: true };
 
 const OFFENSE = new Set(["QB", "HB", "FB", "WR", "TE", "LT", "LG", "C", "RG", "RT"]);
 const SPECIAL = new Set(["K", "P", "LS"]);
@@ -162,7 +163,7 @@ const sideOf = (pos: string) => (OFFENSE.has(pos) ? "offense" : SPECIAL.has(pos)
 const name = (p: Pick<Player, "first" | "last">) => `${p.first} ${p.last}`;
 const pct = (x: number) => `${Math.round(x * 1000) / 10}%`;
 
-/** While the regular season runs, the season limits (catch share, pass/rush TD split) also list who is this close
+/** While the regular season runs (stage 1, a game of it still to play), the season limits (catch share, pass/rush TD split) also list who is this close
  *  under one, as a share: 5 percentage points (Nick, 2026-12-28). */
 export const NEAR = 0.05;
 /** Ends a near item's words; auditKeys.ts knows one from an over-limit finding by it. */
@@ -495,16 +496,19 @@ export function auditPlayers(d: LeagueData, h: LeagueHistory | null, input: Leag
 }
 
 export const OUT_OF_SEASON = "Game rules are checked from Week 1 of the regular season through the Super Bowl.";
+/** What's shown instead of "no rule breaks" for a result that's notChecked. */
+export const NOT_CHECKED = "Game rules aren't checked right now.";
 
 /** `cpuMarks` (/cpugame, cpuGames.ts): game id → the team whose user played it against the CPU. Such a game is checked
  *  for that side only, under the rules for playing the CPU, and only when EA reports it played (a /set force shows it
  *  simmed on the site), in the playoffs too. Season-long rules count it like any other game.
  *  `thisSeason` (/audit, the site's Audit page, the automatic posts): only the season being played (Nick, 2026-12-28).
- *  Nothing is listed outside the regular season and playoffs, and a game of a later week than the league is in can't
+ *  Nothing is checked outside the regular season and playoffs (the automatic posts' offseason catch-up leaves it off:
+ *  autoAudit.ts), and a game of a later week than the league is in can't
  *  have been played, so a final there is left over from last season and counts as not played. /cpugame's check
  *  (cpuChecks.ts) leaves it off: it looks at one marked game, and an empty answer there reads as "no violations". */
 export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamId?: number, cpuMarks?: ReadonlyMap<number, number>, o: { thisSeason?: boolean } = {}): AuditResult {
-  if (o.thisSeason && d.season.stage !== 1) return { kind: "games", findings: [], notes: [OUT_OF_SEASON], checked: "0 games" };
+  if (o.thisSeason && d.season.stage !== 1) return { kind: "games", findings: [], notes: [OUT_OF_SEASON], checked: "0 games", notChecked: true };
   const played = (x: LeagueData["games"][number]) => x.final && !(o.thisSeason && x.week > d.season.week);
   const rules = full(input);
   const g = rules.games, pad = rules.padding;
@@ -560,6 +564,8 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   }
   const regDone = !d.games.some((x) => x.stage === 1 && x.week < 18 && x.home && x.away && !played(x));
   const sev: Finding["severity"] = regDone ? "violation" : "watch";
+  // near a limit is only news while it can still be crossed: an offseason pull can list an old game as unplayed
+  const running = !regDone && d.season.stage === 1;
   const tail = regDone ? "" : " so far";
   // Games behind each team's season totals, so a commissioner can see how many were sims.
   const basis = (tid: number) => {
@@ -571,14 +577,14 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
     for (const [pid, rc] of g.seasonCatch.on ? a.byP : []) {
       if (a.rc < 20) continue;
       const over = rc / a.rc > g.seasonCatch.share;
-      if (!over && (regDone || !nearLimit(rc / a.rc, g.seasonCatch.share))) continue;
+      if (!over && !(running && nearLimit(rc / a.rc, g.seasonCatch.share))) continue;
       const p = players.get(pid);
       findings.push({ team: tid, severity: sev, rule: "Season catch share", players: [pid], text: `${p ? name(p) : pid} (${p?.pos ?? "?"}): ${rc} of ${a.rc} team catches (${pct(rc / a.rc)})${tail}${basis(tid)}; limit ${pct(g.seasonCatch.share)}${over ? "" : ` · ${NEAR_LIMIT}`}` });
     }
     const tds = a.ptd + a.rtd;
     const max = g.tdSplit.passShare;
     const over = a.ptd / tds > max;
-    if (g.tdSplit.on && tds >= 5 && (over || (!regDone && nearLimit(a.ptd / tds, max)))) {
+    if (g.tdSplit.on && tds >= 5 && (over || (running && nearLimit(a.ptd / tds, max)))) {
       const need = Math.ceil(a.ptd * (1 - max) / max - a.rtd);
       findings.push({ team: tid, severity: sev, rule: "Pass/rush TD split", text: `${a.ptd} passing to ${a.rtd} rushing TDs (${pct(a.ptd / tds)} passing)${tail}${basis(tid)}; limit ${Math.round(max * 100)}/${Math.round(100 - max * 100)}${regDone ? "" : over ? ` · needs ${need} more rushing TD${need === 1 ? "" : "s"} at this pace` : ` · ${NEAR_LIMIT}`}` });
     }

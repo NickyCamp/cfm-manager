@@ -707,6 +707,7 @@ test("preseason games are refused", async () => {
 test("a marked playoff game is checked, though the league's audits leave playoff games out", async () => {
   const playoffs = unplayed();
   playoffs.games = playoffs.games.map((g) => (g.id === 3 ? { ...g, week: 18 } : g));
+  playoffs.season = { ...playoffs.season, week: 18, title: "Wild Card" };
   const x = world({ data: playoffs });
   assert.equal(rulesFrom(x.settings()).rules.games.includePlayoffs, false);
   assert.doesNotMatch(await x.mark(), /playoff/i);
@@ -715,6 +716,49 @@ test("a marked playoff game is checked, though the league's audits leave playoff
   await x.sync();
   assertCarFindings(x.checks(x.game));
   assertCarFindings(x.checks(x.audits));
+});
+
+// ---------- the season's end, and games not reached ----------
+
+test("a marked game checked after the league moved to the offseason still posts its violations", async () => {
+  const x = world();
+  await x.mark();
+  playIt(x.data);
+  x.data.season = { ...x.data.season, stage: 2, week: 0, title: "Offseason" };
+  await x.sync();
+  await x.sync();
+  assertCarFindings(x.checks(x.game));
+  assertCarFindings(x.checks(x.audits));
+  assert.ok(![...x.checks(x.game), ...x.checks(x.audits)].some((t) => /no violations/.test(t)));
+});
+
+test("a marked game of a later week than the league is in isn't checked as final", async () => {
+  const data = unplayed();
+  data.games = data.games.map((g) => (g.id === 3 ? { ...g, week: 2 } : g));
+  const x = world({ data });
+  playIt(x.data); // a final left over from last season under this game's id: the league is in Week 2
+  const said = await x.mark();
+  assert.match(said, /Their side is checked when the game syncs/);
+  assert.doesNotMatch(said, /already final/);
+  await x.sync();
+  assert.equal(x.checks(x.game).length + x.checks(x.audits).length, 0);
+  assert.deepEqual(x.marked().posted, { channel: [], audit: [] });
+  x.data.season = { ...x.data.season, week: 2, title: "Week 3" };
+  await x.sync();
+  assertCarFindings(x.checks(x.audits));
+});
+
+test("/audit games in the offseason says the rules aren't checked, never that there are no rule breaks", async () => {
+  const x = world({ final: true });
+  x.data.season = { ...x.data.season, stage: 2, week: 0, title: "Offseason" };
+  await x.load();
+  const reply = await runCommand({ type: 2, guild_id: x.guild, channel_id: x.game, data: { name: "audit", options: [{ type: 1, name: "games", options: [] }] }, member: { roles: ["role-admin"], user: { id: "admin-1", username: "admin" } } } as unknown as Interaction, BASE);
+  assert.equal(reply.content, `Posted in <#${x.audits}>. Game rules aren't checked right now.`);
+  const [post] = x.posts(x.audits);
+  const embed = (post.body.embeds as { description: string; color: number; fields?: { name: string }[] }[])[0];
+  assert.equal(embed.description, "**Game rules aren't checked right now.**\n\n_Game rules are checked from Week 1 of the regular season through the Super Bowl._");
+  assert.equal(embed.color, 0x99a0a6);
+  assert.equal(embed.fields![0].name, "Rules");
 });
 
 // ---------- failures stay here ----------

@@ -24,12 +24,13 @@ function limits(change: (r: LeagueRules) => void = () => {}): LeagueRules {
 
 /** `mine` of the team's `total` catches are player 1's (everyone else has one each); `pass` and `rush` TDs.
  *  done: the regular season's last game is final. */
-type Totals = { mine?: number; total?: number; pass?: number; rush?: number; done?: boolean };
-function league({ mine = 0, total = 0, pass = 0, rush = 0, done = false }: Totals): LeagueData {
+type Totals = { mine?: number; theirs?: number; total?: number; pass?: number; rush?: number; done?: boolean };
+function league({ mine = 0, theirs = 0, total = 0, pass = 0, rush = 0, done = false }: Totals): LeagueData {
   const players: Player[] = [makePlayer(1, 1, "WR"), makePlayer(500, 1, "QB"), makePlayer(501, 1, "HB")];
   const lines: StatLine[] = [{ g: 1, p: 500, t: 1, ptd: pass }, { g: 1, p: 501, t: 1, rtd: rush }];
   if (mine) lines.push({ g: 1, p: 1, t: 1, rc: mine });
-  for (let i = 0; i < total - mine; i++) {
+  if (theirs) { players.push(makePlayer(600, 1, "TE")); lines.push({ g: 1, p: 600, t: 1, rc: theirs }); }
+  for (let i = 0; i < total - mine - theirs; i++) {
     players.push(makePlayer(1000 + i, 1, "WR"));
     lines.push({ g: 1, p: 1000 + i, t: 1, rc: 1 });
   }
@@ -57,6 +58,7 @@ function fake(rules: LeagueRules = limits()) {
   const empty: Posted = { abilities: { season: 2028, keys: [] }, games: { season: 2028, keys: [] }, players: { season: 2028, keys: [] } };
   const state = {
     settings: { rules, discord: { guildId: "g" }, auditChannels: { channels: { games: "ch-g" } }, auditPosted: empty } as Record<string, unknown>,
+    logs: [] as string[],
     posts: [] as string[],
     fail: null as string | null,
   };
@@ -73,7 +75,9 @@ function fake(rules: LeagueRules = limits()) {
   /** One sync: what it posted, or "" for nothing. */
   const sync = async (t: Totals) => {
     const n = state.posts.length;
-    await postNewFindings({ slug: "demo", name: "Demo" }, league(t), null, "https://x.test", deps, () => {});
+    await postNewFindings({ slug: "demo", name: "Demo" }, league(t), null, "https://x.test", deps, (s) => state.logs.push(s));
+    // a step that broke would also post nothing
+    assert.ok(!state.logs.some((l) => /failed/.test(l)), state.logs.join("\n"));
     return state.posts.slice(n).join("\n");
   };
   const kept = () => (state.settings.auditPosted as Posted).games!.keys;
@@ -170,6 +174,26 @@ for (const s of SHAPES) {
     assert.match(await v.sync(s.near), /within 5 points of the limit/);
   });
 }
+
+test("one player near and one over on a team: when the near one crosses, only his over finding posts", async () => {
+  const t = fake();
+  const first = await t.sync({ mine: 45, theirs: 36, total: 100 });
+  assert.match(first, /Player No1 .*45%.*limit 40%\n/);
+  assert.match(first, /Player No600 .*36%.*within 5 points/);
+  const posted = await t.sync({ mine: 45, theirs: 46, total: 110 });
+  assert.match(posted, /Player No600 .*46 of 110/);
+  assert.doesNotMatch(posted, /Player No1 |within 5 points/);
+  assert.equal(t.kept().length, 2);
+});
+
+test("outside stage 1 nothing is near, even with a game of the season still unplayed", () => {
+  const d = league({ mine: 30, total: 80, pass: 30, rush: 9 });
+  d.season = { ...d.season, stage: 2, week: 0 };
+  assert.deepEqual(auditGames(d, limits()).findings, []);
+  const over = league({ mine: 36, total: 80 });
+  over.season = d.season;
+  assert.equal(auditGames(over, limits()).findings.length, 1);
+});
 
 test("g. exactly at the limit is near; exactly 5 points under it isn't", () => {
   assert.equal(stands({ mine: 8, total: 20 }, CATCH), "near"); // 40%
