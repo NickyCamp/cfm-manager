@@ -1,7 +1,7 @@
 // /playabilityrec: single-player Madden 27 ability stack recommendation, drawn as a chart.
 // Runs the full team-wide optimizer (same engine + cycle-long meta + league audit rules as the
 // site's Team Abilities tab) so limited-ability allocation, active X-Factor ranking, synergies,
-// and Madden XP / League Store upgrade paths always agree with the website.
+// and Madden XP / League Store upgrade paths always agree with the website (EML has no store path on either).
 //
 // abilityRecModel() does all the work once and returns a plain view model. The Discord embed
 // (playerAbilityRecEmbed, below) and the picture (abilityRecImage.tsx) both read that model, so they
@@ -23,6 +23,7 @@ import { buildTeamAbilityPlanInput, type CycleLeagueSource } from "@/lib/league/
 import { gapText, playerStory, type BoostTip } from "@/lib/league/abilityStory";
 import { planTeamUpgrades } from "@/lib/league/upgradePaths";
 import { DEFAULT_AUDIT_RULES, type AuditRules } from "@/lib/league/audit";
+import { isEmlSlug } from "@/lib/league/emlIncentives";
 import { fullName } from "@/lib/league/derive";
 import { standInArt } from "@/lib/league/headshots";
 import type { LeagueData, Player, Team } from "@/lib/league/types";
@@ -277,13 +278,14 @@ function boostOf(b: BoostTip): AbilityRecBoost {
   return { need, result: rest ? rest[0].toUpperCase() + rest.slice(1) : "" };
 }
 
-function upgradeOf(p: Player, rec: TeamRecommendation, pr: PlayerRecommendation): AbilityRecUpgrade | null {
+function upgradeOf(p: Player, rec: TeamRecommendation, pr: PlayerRecommendation, eml: boolean): AbilityRecUpgrade | null {
   const up = planTeamUpgrades(rec, false).find((u) => u.playerId === p.id);
   if (up) {
     const view: AbilityRecUpgrade = {
       allTop: false,
       madden: up.maddenBuckets.slice(0, 2).map((b) => ({ name: b.name, covers: b.covers, helps: b.helpsAbilities.slice(0, 2) })),
-      store: up.storeTargets.slice(0, 3).map((st) => {
+      // EML has no store path: no rows in the model, so neither the picture nor the embed can show one.
+      store: (eml ? [] : up.storeTargets.slice(0, 3)).map((st) => {
         const u = st.unlocks[0];
         return { label: st.label || st.short, delta: st.minDelta, have: st.have, need: st.minNeeded, unlock: `${u.abilityTitle} ${u.targetTier}${u.estimated ? " (estimated)" : ""}` };
       }),
@@ -413,7 +415,7 @@ export function abilityRecModel(v: PlayerAbilityRecView): AbilityRecModel {
     boosts: story.boosts.map(boostOf),
     overlaps: pr.overlaps.map((o) => `${o.a} + ${o.b}`),
     teammateHeld: standalone ? [] : teammateHeldOf(p, rec),
-    upgrade: upgradeOf(p, rec, pr),
+    upgrade: upgradeOf(p, rec, pr, isEmlSlug(slug)),
     metaScope: input.metaScope,
   };
 }

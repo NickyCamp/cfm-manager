@@ -4,7 +4,7 @@
 // switches scheme focus, reassigns scarce 1-per-roster limited abilities, or pins
 // specific abilities onto individual slots. Nothing is written to Madden.
 
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -14,6 +14,10 @@ import {
 } from "@/lib/league/abilityRecommender";
 import { playerStory, storyMayHaveBoosts, storyWatch, storyWorks } from "@/lib/league/abilityStory";
 import { planTeamUpgrades, type PlayerUpgradePlan, type UpgradeRoute } from "@/lib/league/upgradePaths";
+import {
+  describeAddition, describeRows, formatPoints, incentiveNotes, incentivesHelp, playerIncentives, teamLimitsText,
+  type PlayerIncentives,
+} from "@/lib/league/incentiveTargets";
 import {
   LINEUP_FILTER_LABEL, LINEUP_FILTERS, lineupFilterParam, playerInLineupFilter, type LineupFilter,
 } from "@/lib/league/lineupView";
@@ -71,7 +75,9 @@ function TeamSwitcher({ slug, abbr, teams, show }: { slug: string; abbr: string;
   );
 }
 
-export function AbilityRecommender({ input, abbr, teams = [], initialShow = "team" }: {
+type RouteFilter = "all" | "madden" | "store" | "incentives";
+
+export function AbilityRecommender({ input, abbr, teams = [], initialShow = "team", eml = false }: {
   input: TeamAbilityPlanInput;
   /** This team's abbreviation, to build the team switcher's addresses. */
   abbr?: string;
@@ -79,6 +85,8 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
   teams?: TeamChoice[];
   /** The filter the address asked for (`?show=dl`). */
   initialShow?: LineupFilter;
+  /** An EML league: offer the incentive path (emlIncentives.ts) and no store path at all. */
+  eml?: boolean;
 }) {
   const [offenseScheme, setOffenseScheme] = useState<OffenseScheme>("balanced");
   const [defenseScheme, setDefenseScheme] = useState<DefenseScheme>("balanced");
@@ -87,7 +95,7 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
   const [startersOnlyLimited, setStartersOnlyLimited] = useState(false);
   const [locks, setLocks] = useState<Record<string, string>>({});
   const [showAllLimited, setShowAllLimited] = useState(false);
-  const [upgradeRouteFilter, setUpgradeRouteFilter] = useState<"all" | "madden" | "store">("all");
+  const [upgradeRouteFilter, setUpgradeRouteFilter] = useState<RouteFilter>("all");
   const [upgradeQuickOnly, setUpgradeQuickOnly] = useState(true);
 
   const controls: PlannerControls = useMemo(
@@ -97,6 +105,12 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
 
   const rec = useMemo(() => recommendTeamAbilities(input, controls), [input, controls]);
   const upgradePlans = useMemo(() => planTeamUpgrades(rec, upgradeQuickOnly, controls), [rec, upgradeQuickOnly, controls]);
+
+  // Null outside EML: no incentive button, line or figure is rendered.
+  const incentives = useMemo(
+    () => (eml ? new Map(upgradePlans.map((u) => [u.playerId, playerIncentives(u)])) : null),
+    [eml, upgradePlans],
+  );
 
   const lockCount = Object.keys(locks).length;
 
@@ -212,13 +226,16 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
     .map(([title, active, bench]) => ({ title, active: active.filter((r) => inShow(r.player)), bench: bench.filter((r) => inShow(r.player)) }))
     .filter((b) => (show === "team" ? rec.activeXf.offense.length + rec.activeXf.defense.length > 0 : b.active.length + b.bench.length > 0));
 
+  // EML has no store path: it has no Store button, and a "store" filter would read as "all" there.
+  const routeFilter: RouteFilter = eml && upgradeRouteFilter === "store" ? "all" : upgradeRouteFilter;
   const visibleUpgrades = upgradePlans.filter((u) => {
     if (!inShow(u)) return false;
-    if (upgradeRouteFilter === "madden") {
+    if (routeFilter === "madden") {
       return u.maddenBuckets.length > 0 || u.additions.some((a) => a.route !== "store")
         || (u.abilities.length === 0 && u.additions.length === 0 && Boolean(u.nextSlotMilestone));
     }
-    if (upgradeRouteFilter === "store") return u.storeTargets.length > 0 || u.additions.some((a) => a.route !== "madden");
+    if (routeFilter === "store") return u.storeTargets.length > 0 || u.additions.some((a) => a.route !== "madden");
+    if (routeFilter === "incentives") return incentivesHelp(incentives?.get(u.playerId));
     return true;
   });
 
@@ -349,7 +366,7 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
 
       {/* Roster-Wide Limited Ability Board */}
       {rec.limited.length > 0 && (
-        <details className="panel abrec-lim-panel" open>
+        <details className="panel abrec-lim-panel">
           <summary className="abrec-lim-sum">
             <span>Limited ability board <span className="muted small">· 1 per roster (or per side) — reassign to re-optimize</span></span>
             <span className="muted small">
@@ -427,15 +444,17 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
         </details>
       )}
 
-      {/* Recommended Upgrades: Madden XP Buckets & League Store Targets */}
+      {/* Recommended Upgrades: Madden XP buckets, and league store targets (EML: incentives, no store) */}
       <UpgradesPanel
         plans={visibleUpgrades}
         totalCount={upgradePlans.length}
         slug={input.slug}
-        routeFilter={upgradeRouteFilter}
+        routeFilter={routeFilter}
         onRouteFilter={setUpgradeRouteFilter}
         quickOnly={upgradeQuickOnly}
         onQuickOnly={setUpgradeQuickOnly}
+        eml={eml}
+        incentives={incentives}
       />
 
       {/* Per-Player Recommended Stacks */}
@@ -459,10 +478,137 @@ export function AbilityRecommender({ input, abbr, teams = [], initialShow = "tea
   );
 }
 
-function RouteBadge({ route }: { route: UpgradeRoute }) {
-  if (route === "madden") return <span className="abrec-st abrec-st-xp">Madden XP</span>;
+function RouteBadge({ route, eml }: { route: UpgradeRoute; eml: boolean }) {
+  // EML has no store path: a "hybrid" player is Madden XP there, and a store-only one gets no badge.
+  if (route === "madden" || (eml && route === "hybrid")) return <span className="abrec-st abrec-st-xp">Madden XP</span>;
+  if (eml) return null;
   if (route === "store") return <span className="abrec-st abrec-st-store">Store</span>;
   return <span className="abrec-st abrec-st-hybrid">XP + Store</span>;
+}
+
+/** The "Incentives:" line of a player's "How to upgrade" cell (EML only); `fallback` when there is nothing to say. */
+function incentivePathLine({ figures, slug, playerId, fallback }: {
+  figures: PlayerIncentives | null | undefined; slug: string; playerId: number;
+  /** Shown instead when incentives have nothing to say about him. */
+  fallback: ReactNode;
+}) {
+  if (figures === null) {
+    return (
+      <div className="abrec-up-path">
+        <div><span className="abrec-up-k">Incentives:</span>{" "}<span className="small muted">couldn&apos;t work these out</span></div>
+      </div>
+    );
+  }
+  const plan = figures?.abilities;
+  if (!plan) return fallback;
+  const notes = incentiveNotes(plan);
+  const ratingsOnly = figures.ratingsOnly.length > 0;
+  if (ratingsOnly) notes.push(`Also need an overall or archetype rating: ${figures.ratingsOnly.join(", ")}`);
+  if (plan.rows.length && figures.leftOut.length) notes.push(`Not in this price: ${figures.leftOut.join(", ")}`);
+  if (!plan.rows.length && !notes.length && !plan.calculator) return fallback;
+  return (
+    <div className="abrec-up-path">
+      <div>
+        <span className="abrec-up-k">Incentives:</span>{" "}
+        {plan.rows.length > 0 ? (
+          <>
+            <strong>{describeRows(plan)}</strong>{" "}
+            <span className="small muted">· {formatPoints(plan.totalCost)}{ratingsOnly && " for rating gaps only"}</span>
+          </>
+        ) : (
+          !plan.calculator && <span className="small muted">can&apos;t close these</span>
+        )}
+      </div>
+      {notes.length > 0 && <div className="small muted">{notes.join(" · ")}</div>}
+      {plan.calculator && (
+        <div className="small muted">
+          Overall and archetype ratings: plan these in the{" "}
+          <Link href={`/l/${slug}/archetypes?player=${playerId}&incentives=1`}>archetype calculator</Link> with EML Incentives ticked.
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A player's "How to upgrade" cell: every path, or only the one picked in the filter. */
+function HowToUpgrade({ u, route, eml, incentives, slug }: {
+  u: PlayerUpgradePlan; route: RouteFilter; eml: boolean;
+  incentives: Map<number, PlayerIncentives | null> | null;
+  slug: string;
+}) {
+  const incentive = incentives
+    ? incentivePathLine({
+      figures: incentives.get(u.playerId), slug, playerId: u.playerId,
+      // without the Store line, the cell of a player whose only path was the store could be left empty
+      fallback: eml && u.route === "store" && !incentivesHelp(incentives.get(u.playerId))
+        ? <div className="abrec-up-path small muted">No Madden XP bucket or incentive reaches these ratings.</div>
+        : null,
+    })
+    : null;
+  // EML shows no Store line, so store targets don't fill the cell there
+  const nextSlot = u.maddenBuckets.length === 0 && (eml || u.storeTargets.length === 0) ? u.nextSlotMilestone : null;
+  const has = {
+    madden: u.maddenBuckets.length > 0 || Boolean(nextSlot),
+    store: !eml && u.storeTargets.length > 0,
+    incentives: Boolean(incentive),
+  };
+  // A player can be listed under a path that has nothing to put here (only a "would add" entry uses it): show every
+  // path then, so the filter never blanks a cell.
+  const only = route !== "all" && has[route] ? route : null;
+  // No path of his own: his upgrade is a "would add" entry, whose path is printed with it in the other column.
+  const bare = !has.madden && !has.store && !has.incentives && u.additions.length > 0;
+  const shows = (path: keyof typeof has) => only === null || only === path;
+  return (
+    <div className="abrec-up-paths">
+      {shows("madden") && u.maddenBuckets.map((b) => (
+        <div key={b.name} className="abrec-up-path">
+          <div>
+            <span className="abrec-up-k">Madden XP:</span>{" "}
+            <strong className="abrec-up-bucket">{b.name}</strong>{" "}
+            <span className="small muted">→ targets {b.covers.join(", ")}</span>
+          </div>
+          <div className="small muted">
+            Bucket usually upgrades: {b.usuallyUpgrades.join(", ")}
+          </div>
+        </div>
+      ))}
+      {shows("store") && has.store && (
+        <div className="abrec-up-path">
+          <div>
+            <span className="abrec-up-k">Store:</span>{" "}
+            {u.storeTargets.map((st, si) => (
+              <span key={st.key}>
+                {si > 0 && " · "}
+                <strong className="abrec-up-store">
+                  +{st.minDelta === st.maxDelta ? st.minDelta : `${st.minDelta}–${st.maxDelta}`} {st.short}
+                </strong>
+                {st.have != null && (
+                  <span className="small muted">
+                    {" "}({st.have}→{st.minNeeded === st.maxNeeded ? st.minNeeded : `${st.minNeeded}/${st.maxNeeded}`})
+                  </span>
+                )}
+              </span>
+            ))}
+          </div>
+          <div className="small muted">
+            Physical / rare XP roll
+            {u.storeTargets.some((s) => s.rareBuckets.length > 0) && (
+              <> · rare in {[...new Set(u.storeTargets.flatMap((s) => s.rareBuckets))].slice(0, 3).join(" / ")}</>
+            )}
+          </div>
+        </div>
+      )}
+      {shows("incentives") && incentive}
+      {shows("madden") && nextSlot && (
+        <div className="abrec-up-path small muted">
+          Spend Madden XP in his highest-OVR archetype to push {u.ovr} → {nextSlot.unlockOvr} OVR.
+        </div>
+      )}
+      {bare && (
+        <div className="abrec-up-path small muted">With each addition under Next-tier unlocks.</div>
+      )}
+    </div>
+  );
 }
 
 function UpgradesPanel({
@@ -473,21 +619,34 @@ function UpgradesPanel({
   onRouteFilter,
   quickOnly,
   onQuickOnly,
+  eml,
+  incentives,
 }: {
   plans: PlayerUpgradePlan[];
   totalCount: number;
   slug: string;
-  routeFilter: "all" | "madden" | "store";
-  onRouteFilter: (v: "all" | "madden" | "store") => void;
+  routeFilter: RouteFilter;
+  onRouteFilter: (v: RouteFilter) => void;
   quickOnly: boolean;
   onQuickOnly: (v: boolean) => void;
+  /** An EML league: nothing here names or offers the store. */
+  eml: boolean;
+  /** Each player's incentive figures; null outside EML. */
+  incentives: Map<number, PlayerIncentives | null> | null;
 }) {
+  const routes: [RouteFilter, string][] = [["all", "All paths"], ["madden", "Madden XP"]];
+  if (!eml) routes.push(["store", "Store"]);
+  if (incentives) routes.push(["incentives", "Incentives"]);
   return (
     <details className="panel abrec-up-panel" open>
       <summary className="abrec-lim-sum">
         <span>
           Recommended upgrades{" "}
-          <span className="muted small">· Madden XP archetype buckets &amp; league store targets for next tiers</span>
+          <span className="muted small">
+            {eml
+              ? "· Madden XP archetype buckets & incentives for next tiers"
+              : "· Madden XP archetype buckets & league store targets for next tiers"}
+          </span>
         </span>
         <span className="muted small">
           {plans.length} {plans.length === 1 ? "player" : "players"}
@@ -497,7 +656,7 @@ function UpgradesPanel({
 
       <div className="abrec-up-bar">
         <div className="seg" role="group" aria-label="Upgrade source filter">
-          {([["all", "All paths"], ["madden", "Madden XP"], ["store", "Store"]] as const).map(([k, label]) => (
+          {routes.map(([k, label]) => (
             <button key={k} type="button" aria-current={routeFilter === k ? "page" : undefined} onClick={() => onRouteFilter(k)}>
               {label}
             </button>
@@ -522,7 +681,7 @@ function UpgradesPanel({
               <tr>
                 <th style={{ width: 190 }}>Player</th>
                 <th>Next-tier unlocks</th>
-                <th>How to upgrade (Madden XP / Store)</th>
+                <th>{eml ? "How to upgrade" : "How to upgrade (Madden XP / Store)"}</th>
               </tr>
             </thead>
             <tbody>
@@ -535,7 +694,7 @@ function UpgradesPanel({
                       {!u.starter && <span className="tag">backup</span>}
                     </div>
                     <div className="abrec-up-badges">
-                      <RouteBadge route={u.route} />
+                      <RouteBadge route={u.route} eml={eml} />
                       {u.nextSlotMilestone && (
                         <span className="tag abrec-tag-slot" title={`Unlocks next ability slot at ${u.nextSlotMilestone.unlockOvr} OVR`}>
                           +{u.nextSlotMilestone.ovrNeeded} OVR → slot
@@ -573,15 +732,20 @@ function UpgradesPanel({
                       <div className="abrec-up-adds">
                         <div className="abrec-up-k">Would add to the stack</div>
                         <ul className="abrec-up-list">
-                          {u.additions.map((a, ai) => (
-                            <li key={ai}>
-                              {a.text}
-                              {a.maddenBuckets.length > 0 && (
-                                <span className="small muted"> · Madden XP: {a.maddenBuckets.join(" / ")}</span>
-                              )}
-                              {a.route !== "madden" && <span className="small muted"> · Store</span>}
-                            </li>
-                          ))}
+                          {u.additions.map((a, ai) => {
+                            const figure = incentives?.get(u.playerId)?.additions[ai];
+                            const incentive = figure ? describeAddition(figure) : null;
+                            return (
+                              <li key={ai}>
+                                {a.text}
+                                {a.maddenBuckets.length > 0 && (
+                                  <span className="small muted"> · Madden XP: {a.maddenBuckets.join(" / ")}</span>
+                                )}
+                                {!eml && a.route !== "madden" && <span className="small muted"> · Store</span>}
+                                {incentive && <span className="small muted">{` · ${incentive}`}</span>}
+                              </li>
+                            );
+                          })}
                         </ul>
                       </div>
                     )}
@@ -592,51 +756,7 @@ function UpgradesPanel({
                     )}
                   </td>
                   <td>
-                    <div className="abrec-up-paths">
-                      {u.maddenBuckets.map((b) => (
-                        <div key={b.name} className="abrec-up-path">
-                          <div>
-                            <span className="abrec-up-k">Madden XP:</span>{" "}
-                            <strong className="abrec-up-bucket">{b.name}</strong>{" "}
-                            <span className="small muted">→ targets {b.covers.join(", ")}</span>
-                          </div>
-                          <div className="small muted">
-                            Bucket usually upgrades: {b.usuallyUpgrades.join(", ")}
-                          </div>
-                        </div>
-                      ))}
-                      {u.storeTargets.length > 0 && (
-                        <div className="abrec-up-path">
-                          <div>
-                            <span className="abrec-up-k">Store:</span>{" "}
-                            {u.storeTargets.map((st, si) => (
-                              <span key={st.key}>
-                                {si > 0 && " · "}
-                                <strong className="abrec-up-store">
-                                  +{st.minDelta === st.maxDelta ? st.minDelta : `${st.minDelta}–${st.maxDelta}`} {st.short}
-                                </strong>
-                                {st.have != null && (
-                                  <span className="small muted">
-                                    {" "}({st.have}→{st.minNeeded === st.maxNeeded ? st.minNeeded : `${st.minNeeded}/${st.maxNeeded}`})
-                                  </span>
-                                )}
-                              </span>
-                            ))}
-                          </div>
-                          <div className="small muted">
-                            Physical / rare XP roll
-                            {u.storeTargets.some((s) => s.rareBuckets.length > 0) && (
-                              <> · rare in {[...new Set(u.storeTargets.flatMap((s) => s.rareBuckets))].slice(0, 3).join(" / ")}</>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                      {u.maddenBuckets.length === 0 && u.storeTargets.length === 0 && u.nextSlotMilestone && (
-                        <div className="abrec-up-path small muted">
-                          Spend Madden XP in his highest-OVR archetype to push {u.ovr} → {u.nextSlotMilestone.unlockOvr} OVR.
-                        </div>
-                      )}
-                    </div>
+                    <HowToUpgrade u={u} route={routeFilter} eml={eml} incentives={incentives} slug={slug} />
                   </td>
                 </tr>
               ))}
@@ -646,8 +766,13 @@ function UpgradesPanel({
       )}
 
       <p className="hint" style={{ margin: "8px 0 0" }}>
-        Madden XP buckets reliably train featured skill ratings (AWR, PRC, MCV/ZCV, PMV/FMV, BSH, TAK, route running, blocking). Physical stats (SPD, ACC, AGI, COD, STR, STA, JMP, TGH) only roll rarely in XP buckets and are flagged as league store targets.
+        {`Madden XP buckets reliably train featured skill ratings (AWR, PRC, MCV/ZCV, PMV/FMV, BSH, TAK, route running, blocking). Physical stats (SPD, ACC, AGI, COD, STR, STA, JMP, TGH) only roll rarely in XP buckets${eml ? "; the incentive rows cover those." : " and are flagged as league store targets."}`}
       </p>
+      {incentives && (
+        <p className="hint" style={{ margin: "4px 0 0" }}>
+          Incentives: one purchase raises every rating in its row by a point, and the figure is the incentive-point cost. No balance or past purchases are tracked. Team limits per season: {teamLimitsText()}.
+        </p>
+      )}
     </details>
   );
 }

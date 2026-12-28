@@ -1,6 +1,7 @@
 // Signed links to card images (one card, or a pack of cards), so only links the
 // bot hands out work: cards can carry members-only art. Signed with a key derived from EA_TOKEN_KEY.
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { isEmlSlug } from "@/lib/league/emlIncentives";
 
 const LINK_DAYS = 30; // Discord keeps its own copy once shown; this only has to outlast a slow first view.
 
@@ -123,11 +124,14 @@ export const abilityRecLinkKey = (playerId: number, scheme: string) => `ar${play
 // ABILITY_REC_RENDER changes the link whenever the chart's drawing or layout changes (2026-12-14: first chart).
 // 2026-12-14: team lineup pictures added; picks changed (links between players), a special teams part, larger change words.
 const ABILITY_REC_RENDER = "2026-12-14-chart-2";
+// EML's player chart lost its Store rows (2026-12-27): new links there, so Discord doesn't keep the old picture.
+// NCL's links are unchanged.
+const playerChartRender = (slug: string) => (isEmlSlug(slug) ? `${ABILITY_REC_RENDER}|eml-no-store` : ABILITY_REC_RENDER);
 
 /** The /playabilityrec chart for one player and scheme. v: abilityRecVersion() (league data, rules, meta sources, nicknames). */
 export function abilityRecImageUrl(base: string, slug: string, playerId: number, scheme: string, v?: string) {
   const exp = expiry(), key = abilityRecLinkKey(playerId, scheme);
-  return `${base}/api/discord/abilityrec?l=${encodeURIComponent(slug)}&p=${playerId}&m=${encodeURIComponent(scheme)}&e=${exp}&s=${sig(slug, key, exp)}${ver(`${ABILITY_REC_RENDER}|${v ?? ""}`)}`;
+  return `${base}/api/discord/abilityrec?l=${encodeURIComponent(slug)}&p=${playerId}&m=${encodeURIComponent(scheme)}&e=${exp}&s=${sig(slug, key, exp)}${ver(`${playerChartRender(slug)}|${v ?? ""}`)}`;
 }
 
 /**
