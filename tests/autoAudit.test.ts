@@ -150,7 +150,7 @@ test("the first run posts nothing and records what's there; after that only what
   const t = fake();
   await t.run();
   assert.equal(t.state.posts.length, 0);
-  for (const kind of KINDS) assert.deepEqual(t.posted()[kind], { season: 2028, keys: [...new Set(keysOf(kind, auditLeague()).keys)] }, kind);
+  for (const kind of KINDS) assert.deepEqual(t.posted()[kind], { season: 2028, keys: [...new Set(keysOf(kind, auditLeague()).keys)], ...(kind === "games" ? { regularYear: 2028 } : {}) }, kind);
 
   const saves = t.state.saves;
   await t.run();
@@ -221,7 +221,8 @@ test("a key is kept only once its message was posted, and a failure doesn't get 
   const broken = fake(on(), { auditPosted: structuredClone(empty) });
   broken.deps.post = async () => { throw new Error("network down"); };
   await broken.run();
-  assert.deepEqual(broken.posted(), empty);
+  // nothing posted, so no keys; the games record still says which season was being played
+  assert.deepEqual(broken.posted(), { ...empty, games: { season: 2028, keys: [], regularYear: 2028 } });
   assert.equal(broken.state.logs.filter((l) => l.includes("network down")).length, 3);
   const unread = fake();
   unread.deps.settings = async () => { throw new Error("no database"); };

@@ -103,7 +103,7 @@
   "notes": [
    "2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only).",
    "1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\".",
-   "Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers."
+   "Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers. Until then, players and teams within 5 points of a limit are listed too."
   ],
   "checked": "2 games"
  },

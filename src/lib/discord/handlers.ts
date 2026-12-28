@@ -69,6 +69,7 @@ import { activeFloater, addFloater, isFloater, leagueFloaters, removeFloater } f
 import { discordStreams, parseLink, writeDiscordStream, writeStreamLink } from "@/lib/streamStore";
 import { activeLinks, liveStatus, PLATFORM_NAME, streamUrl, type LiveInfo, type StreamLink } from "@/lib/streams";
 import { AUDIT_KINDS, auditMessage, runAudit, type AuditKind } from "./audit";
+import { NOT_CHECKED } from "@/lib/league/audit";
 import { auditChannelsCmd, postAudit } from "./auditChannels";
 import { hasLongSnapperMoves, hasRenames, longSnapperPlayers, rookieNamePlayers } from "@/lib/league/longSnapper";
 import { rulesChoices, rulesCmd } from "./rulesCommand";
@@ -966,6 +967,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
       const v = r.findings.filter((x) => x.severity === "violation").length;
       const count = (s: string) => r.findings.filter((x) => x.severity === s).length;
       const watch = count("watch"), approval = count("approval"), review = count("review");
+      if (r.notChecked) return reply(`Posted in <#${posted.channelId}>. ${NOT_CHECKED}`);
       return reply(`Posted in <#${posted.channelId}>: ${v ? `${v} violation${v === 1 ? "" : "s"}` : "no rule breaks"}${watch ? `, ${watch} to watch` : ""}${approval ? `, ${approval} waiting for approval` : ""}${review ? `, ${review} for an admin to review` : ""}.`);
     }
     case "tradechannels": {

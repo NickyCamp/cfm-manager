@@ -12,12 +12,13 @@
 //   - kind, severity (a season total's "watch" and its final "violation" are both news), rule, team (its
 //     abbreviation: EA can renumber team ids), the players' ids, and which ability or side it is. Counts, ratings,
 //     percentages and money are left out, so a finding that only moves its numbers keeps its key. Team-wide
-//     ability caps also leave the players out: any roster move would change them.
+//     ability caps also leave the players out: any roster move would change them. A season limit's "close to it"
+//     item and its "over it" finding are told apart, so going near, over and near again is each news.
 //
 // The ability, side, game and stat are read from the finding's words (the rule names and texts in audit.ts). Pure.
 
 import { createHash } from "node:crypto";
-import { findingMoves, type AuditResult, type Finding } from "./audit";
+import { findingMoves, NEAR_LIMIT, type AuditResult, type Finding } from "./audit";
 
 const GAME_RULES = new Set(["Catches in a game", "Blowout margin", "Team points cap", "Play-calling split", "Player game cap"]);
 const TEAM_WIDE = new Set(["Team ability cap", "Ability tier cap", "Ability side cap"]);
@@ -40,9 +41,10 @@ function which(f: Finding): string {
     case "Ability side cap": return sideOf(f.text);
     case "Team ability cap":
     case "Roster size":
-    case "Cap space":
+    case "Cap space": return "";
+    // "" for over the limit, as it has always been, so what's posted already isn't posted again
     case "Pass/rush TD split":
-    case "Season catch share": return "";
+    case "Season catch share": return f.text.endsWith(NEAR_LIMIT) ? "near" : "";
     case "Catches in a game":
     case "Blowout margin":
     case "Team points cap": return gameOf(f.text);

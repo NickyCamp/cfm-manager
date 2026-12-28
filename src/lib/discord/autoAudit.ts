@@ -3,6 +3,9 @@
 //
 // What has been posted is kept in leagues.settings.auditPosted, per audit: the season and the findings' keys
 // (league/auditKeys.ts: short hashes of ids, never names; settings are world-readable).
+//   - In the offseason /audit and the site check no games, but these posts still send what's new from the season just
+//     ended (Nick, 2026-12-28): a Super Bowl the league moved on from before a sync saw it. Only when the games record
+//     says a run saw this same year's games being played (regularYear), so it doesn't matter when EA changes the year.
 //   - An audit with nothing kept yet (the first run with the switch on) posts nothing and keeps what it finds.
 //   - A new season clears the keys. Position changes from last season are still listed by the audit, so the
 //     keys of the ones already posted stay.
@@ -21,6 +24,7 @@ import type { Mutate } from "../leagueSettingsCore";
 import { withCorrectedAbilityTiers } from "../league/abilityTiers";
 import { findingGames, type Finding } from "../league/audit";
 import { findingKey, isMoveFinding, isStateKey } from "../league/auditKeys";
+import { OFFSEASON_STAGE } from "../league/phase";
 import { cpuAuditKeys, cpuMarks } from "../league/cpuGames";
 import type { LeagueHistory } from "../league/history";
 import { dropCopiedLines, fixLineTeams } from "../league/lineTeams";
@@ -44,7 +48,9 @@ const KINDS: AuditKind[] = ["abilities", "games", "players"];
 const PARTIAL = /^(The transaction log couldn't be read|Draft pick ownership couldn't be worked out|Cap data missing)/;
 const CHANNEL_NAME: Record<AuditKind, string> = { abilities: "#ability-audits", games: "#game-audits", players: "#player-audits" };
 
-export type Posted = Partial<Record<AuditKind, { season: number; keys: string[] }>>;
+/** regularYear (games only): the season of the last run made in the regular season or playoffs. Records from before
+ *  it was kept don't have it. */
+export type Posted = Partial<Record<AuditKind, { season: number; keys: string[]; regularYear?: number }>>;
 
 export type AutoAuditDeps = {
   /** The league's settings, read fresh. Throws when they can't be read. */
@@ -153,13 +159,15 @@ export async function postNewFindings(
           longSnapper: hasLongSnapperMoves(history) ? await timed("reading the store records", () => deps.storeUses("long_snapper")) : null,
           rookieName: hasRenames(history) ? await timed("reading the store records", () => deps.storeUses("rookie_name")) : null,
         } : undefined;
-        const run = runAudit(kind, d, history, settings, undefined, extras);
+        const had = posted[kind];
+        const catchUp = kind === "games" && data.season.stage === OFFSEASON_STAGE && had?.regularYear === season;
+        const run = runAudit(kind, d, history, settings, undefined, extras, { thisSeason: !catchUp });
         const { notes } = run;
         // a /cpugame game's findings are posted by its own check (cpuChecks.ts), whether or not these posts are on
         const marks = kind === "games" ? cpuMarks(settings, season) : null;
         const findings = marks?.size ? run.findings.filter((f) => !marks.has(findingGames.get(f) ?? -1)) : run.findings;
         const keys = findings.map((f) => findingKey(kind, f, abbr.get(f.team) ?? String(f.team)));
-        const had = posted[kind];
+        const playing = kind === "games" && data.season.stage === 1;
 
         // a whole audit says which breaches are over; part of one doesn't
         const current = new Set(keys), whole = !notes.some((n) => PARTIAL.test(n));
@@ -171,7 +179,8 @@ export async function postNewFindings(
             if (!rulesFrom(s).rules.autoAudit.on) return null;
             const all = { ...((s.auditPosted as Posted | undefined) || {}) };
             const now = all[kind]?.season === season ? all[kind]!.keys.filter(stays) : base;
-            all[kind] = { season, keys: [...new Set([...now, ...add])].slice(-MAX_POSTED) };
+            const regularYear = playing ? season : all[kind]?.regularYear;
+            all[kind] = { season, keys: [...new Set([...now, ...add])].slice(-MAX_POSTED), ...(regularYear != null ? { regularYear } : {}) };
             s.auditPosted = all;
             return s;
           });
@@ -185,8 +194,8 @@ export async function postNewFindings(
         }
         const moves = had.season === season ? null : new Set(keys.filter((_, i) => isMoveFinding(findings[i])));
         const base = had.keys.filter((k) => (moves ? moves.has(k) : stays(k)));
-        // a new season, or a breach that's over: written down even if nothing new gets posted
-        const changed = had.season !== season || base.length !== had.keys.length;
+        // a new season, a breach that's over or the first run of a season's games: written down even if nothing new gets posted
+        const changed = had.season !== season || base.length !== had.keys.length || (playing && had.regularYear !== season);
         const seen = new Set(base);
         // nor what a /cpugame check put there, if its mark has since been taken off or moved
         const theirs = kind === "games" ? cpuAuditKeys(settings, season) : new Set<string>();

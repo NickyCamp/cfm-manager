@@ -17,8 +17,9 @@
 //                              CB -> S if AGE >= 30 or SPD <= 87
 //                              CB -> S (needs approval)     (an admin approves or rejects each one)
 //
-// Findings: "violation" breaks a rule, "watch" will if it holds (season totals), "approval" waits for an
-// admin to approve or reject it, "review" is one the data can't settle, so an admin checks it.
+// Findings: "violation" breaks a rule, "watch" will if it holds (season totals) or is a season total close to
+// its limit (NEAR), "approval" waits for an admin to approve or reject it, "review" is one the data can't
+// settle, so an admin checks it.
 //
 // The transaction-log rules (cuts, trades, signings, name changes) are in auditLog.ts.
 //
@@ -153,13 +154,23 @@ export const findingGames = new WeakMap<Finding, number>();
 /** `by` is the admin's user id ("" unknown): the audit's own words never name them. */
 export type Approved = { team: number; key: string; text: string; by: string };
 /** about: the rules that were checked, in words (describeRules), for whoever shows the result. */
-export type AuditResult = { kind: "abilities" | "games" | "players"; findings: Finding[]; notes: string[]; checked: string; about?: string[]; approved?: Approved[] };
+/** notChecked: the rules weren't run (the games audit outside the season), so no findings doesn't mean no rule breaks. */
+export type AuditResult = { kind: "abilities" | "games" | "players"; findings: Finding[]; notes: string[]; checked: string; about?: string[]; approved?: Approved[]; notChecked?: true };
 
 const OFFENSE = new Set(["QB", "HB", "FB", "WR", "TE", "LT", "LG", "C", "RG", "RT"]);
 const SPECIAL = new Set(["K", "P", "LS"]);
 const sideOf = (pos: string) => (OFFENSE.has(pos) ? "offense" : SPECIAL.has(pos) ? "special teams" : "defense");
 const name = (p: Pick<Player, "first" | "last">) => `${p.first} ${p.last}`;
 const pct = (x: number) => `${Math.round(x * 1000) / 10}%`;
+
+/** While the regular season runs (stage 1, a game of it still to play), the season limits (catch share, pass/rush TD split) also list who is this close
+ *  under one, as a share: 5 percentage points (Nick, 2026-12-28). */
+export const NEAR = 0.05;
+/** Ends a near item's words; auditKeys.ts knows one from an over-limit finding by it. */
+export const NEAR_LIMIT = `within ${NEAR * 100} points of the limit`;
+/** At the limit or less than NEAR under it. The margin is for float error: 0.35 - 0.05 comes out just under 0.3,
+ *  and a share exactly NEAR under the limit isn't near. */
+const nearLimit = (share: number, limit: number) => share <= limit && share - (limit - NEAR) > 1e-9;
 
 const rosterOf = (d: LeagueData, teamId?: number) => d.players.filter((p) => !p.gone && p.team && (!teamId || p.team === teamId));
 
@@ -484,10 +495,21 @@ export function auditPlayers(d: LeagueData, h: LeagueHistory | null, input: Leag
   return { kind: "players", findings, notes, checked: pos?.checked ?? `${teams.length} user teams`, ...(pos?.approved.length ? { approved: pos.approved } : {}) };
 }
 
+export const OUT_OF_SEASON = "Game rules are checked from Week 1 of the regular season through the Super Bowl.";
+/** What's shown instead of "no rule breaks" for a result that's notChecked. */
+export const NOT_CHECKED = "Game rules aren't checked right now.";
+
 /** `cpuMarks` (/cpugame, cpuGames.ts): game id → the team whose user played it against the CPU. Such a game is checked
  *  for that side only, under the rules for playing the CPU, and only when EA reports it played (a /set force shows it
- *  simmed on the site), in the playoffs too. Season-long rules count it like any other game. */
-export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamId?: number, cpuMarks?: ReadonlyMap<number, number>): AuditResult {
+ *  simmed on the site), in the playoffs too. Season-long rules count it like any other game.
+ *  `thisSeason` (/audit, the site's Audit page, the automatic posts): only the season being played (Nick, 2026-12-28).
+ *  Nothing is checked outside the regular season and playoffs (the automatic posts' offseason catch-up leaves it off:
+ *  autoAudit.ts), and a game of a later week than the league is in can't
+ *  have been played, so a final there is left over from last season and counts as not played. /cpugame's check
+ *  (cpuChecks.ts) leaves it off: it looks at one marked game, and an empty answer there reads as "no violations". */
+export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamId?: number, cpuMarks?: ReadonlyMap<number, number>, o: { thisSeason?: boolean } = {}): AuditResult {
+  if (o.thisSeason && d.season.stage !== 1) return { kind: "games", findings: [], notes: [OUT_OF_SEASON], checked: "0 games", notChecked: true };
+  const played = (x: LeagueData["games"][number]) => x.final && !(o.thisSeason && x.week > d.season.week);
   const rules = full(input);
   const g = rules.games, pad = rules.padding;
   const playerCaps = pad.playerCaps.on ? (Object.entries(pad.playerCaps.caps) as [CapStat, number][]) : [];
@@ -497,7 +519,7 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   const players = new Map(d.players.map((p) => [p.id, p]));
   // Season-long rules (catch share, pass/rush TD split) count every finished game, simmed or not (Nick, 2026-12-10);
   // only the per-game rules (catches in a game, play calling, padding) skip sims.
-  const finals = d.games.filter((x) => x.stage === 1 && x.final && x.home && x.away);
+  const finals = d.games.filter((x) => x.stage === 1 && played(x) && x.home && x.away);
   const counted = (x: (typeof finals)[number]) => g.includePlayoffs || x.week < 18;
   const inScope = finals.filter(counted);
   // a /cpugame game is checked in the playoffs too, whatever the league's other games do (Nick)
@@ -509,7 +531,7 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   const human = (t: Team | undefined) => Boolean(t?.user);
   const findings: Finding[] = [];
   const unknown = games.filter((x) => x.simmed == null).length;
-  const simmed = d.games.filter((x) => x.stage === 1 && x.final && x.simmed === true && !(marked.has(x.id) && eaSimmedOf(x) === false)).length;
+  const simmed = d.games.filter((x) => x.stage === 1 && played(x) && x.simmed === true && !(marked.has(x.id) && eaSimmedOf(x) === false)).length;
   const label = (id: number) => {
     const x = gameById.get(id)!;
     return `${x.week >= 18 ? ["Wild Card", "Divisional", "Conference", "", "Super Bowl"][x.week - 18] : `Wk ${x.week + 1}`} ${teams.get(x.away)?.abbr} @ ${teams.get(x.home)?.abbr}${x.simmed == null ? " (sim?)" : ""}`;
@@ -540,8 +562,10 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
       inGame(gid, { team: tid, severity: "violation", rule: "Catches in a game", players: [pid], text: `${p ? name(p) : pid} (${p?.pos ?? "?"}): ${rc} of ${a.rc} catches (${pct(rc / a.rc)}) in ${label(gid)}; limit ${pct(g.catchGame.share)} at ${g.catchGame.catches}+` });
     }
   }
-  const regDone = !d.games.some((x) => x.stage === 1 && x.week < 18 && x.home && x.away && !x.final);
+  const regDone = !d.games.some((x) => x.stage === 1 && x.week < 18 && x.home && x.away && !played(x));
   const sev: Finding["severity"] = regDone ? "violation" : "watch";
+  // near a limit is only news while it can still be crossed: an offseason pull can list an old game as unplayed
+  const running = !regDone && d.season.stage === 1;
   const tail = regDone ? "" : " so far";
   // Games behind each team's season totals, so a commissioner can see how many were sims.
   const basis = (tid: number) => {
@@ -551,15 +575,18 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   };
   for (const [tid, a] of season) {
     for (const [pid, rc] of g.seasonCatch.on ? a.byP : []) {
-      if (a.rc < 20 || rc / a.rc <= g.seasonCatch.share) continue;
+      if (a.rc < 20) continue;
+      const over = rc / a.rc > g.seasonCatch.share;
+      if (!over && !(running && nearLimit(rc / a.rc, g.seasonCatch.share))) continue;
       const p = players.get(pid);
-      findings.push({ team: tid, severity: sev, rule: "Season catch share", players: [pid], text: `${p ? name(p) : pid} (${p?.pos ?? "?"}): ${rc} of ${a.rc} team catches (${pct(rc / a.rc)})${tail}${basis(tid)}; limit ${pct(g.seasonCatch.share)}` });
+      findings.push({ team: tid, severity: sev, rule: "Season catch share", players: [pid], text: `${p ? name(p) : pid} (${p?.pos ?? "?"}): ${rc} of ${a.rc} team catches (${pct(rc / a.rc)})${tail}${basis(tid)}; limit ${pct(g.seasonCatch.share)}${over ? "" : ` · ${NEAR_LIMIT}`}` });
     }
     const tds = a.ptd + a.rtd;
     const max = g.tdSplit.passShare;
-    if (g.tdSplit.on && tds >= 5 && a.ptd / tds > max) {
+    const over = a.ptd / tds > max;
+    if (g.tdSplit.on && tds >= 5 && (over || (running && nearLimit(a.ptd / tds, max)))) {
       const need = Math.ceil(a.ptd * (1 - max) / max - a.rtd);
-      findings.push({ team: tid, severity: sev, rule: "Pass/rush TD split", text: `${a.ptd} passing to ${a.rtd} rushing TDs (${pct(a.ptd / tds)} passing)${tail}${basis(tid)}; limit ${Math.round(max * 100)}/${Math.round(100 - max * 100)}${regDone ? "" : ` · needs ${need} more rushing TD${need === 1 ? "" : "s"} at this pace`}` });
+      findings.push({ team: tid, severity: sev, rule: "Pass/rush TD split", text: `${a.ptd} passing to ${a.rtd} rushing TDs (${pct(a.ptd / tds)} passing)${tail}${basis(tid)}; limit ${Math.round(max * 100)}/${Math.round(100 - max * 100)}${regDone ? "" : over ? ` · needs ${need} more rushing TD${need === 1 ? "" : "s"} at this pace` : ` · ${NEAR_LIMIT}`}` });
     }
   }
   // Play calling: either way over the share, in a played game. A game decided by blowoutMargin or more (0: never) lets
@@ -635,7 +662,7 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   }
   if (marked.size) notes.push(`Marked as played vs the CPU with /cpugame: ${marked.size} game${marked.size === 1 ? "" : "s"}. Only that user's side is checked, and only when EA reports the game played.`);
   if (d.lineTeamFix?.fixed) notes.push(`${d.lineTeamFix.fixed} stat lines EA had moved to a player's new team were put back on the team he played for${d.lineTeamFix.unresolved ? ` (${d.lineTeamFix.unresolved} couldn't be placed)` : ""}.`);
-  if (!regDone && (g.seasonCatch.on || g.tdSplit.on)) notes.push("Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers.");
+  if (!regDone && (g.seasonCatch.on || g.tdSplit.on)) notes.push(`Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers. Until then, players and teams within ${NEAR * 100} points of a limit are listed too.`);
   if (pad.lateLead.on) notes.push("Late-lead aggression is turned on but isn't checked: the league data has no play-by-play.");
   return { kind: "games", findings, notes, checked: `${games.length} games` };
 }
