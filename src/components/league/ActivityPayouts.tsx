@@ -221,7 +221,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                       {view.streak.on && (
                         <td className="small">
                           {r.held ? "Unknown" : r.bonus ? `+${n0(r.bonus)}` : "No bonus"}
-                          {r.streak != null && <div className="muted">{r.streak} in a row{r.streak < 2 && r.streakWhy ? `: ${r.streakWhy}` : ""}</div>}
+                          {r.streak != null && <div className="muted">{r.streak}{r.streak >= 4 ? "+" : ""} in a row{r.streak < 2 && r.streakWhy ? `: ${r.streakWhy}` : ""}</div>}
                         </td>
                       )}
                       <td className="num">{n0(r.payout)}{r.status === "paid" && r.paid !== r.payout && <div className="muted small">paid {n0(r.paid)}</div>}</td>

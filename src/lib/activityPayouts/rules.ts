@@ -223,7 +223,7 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     // a paid season keeps the bonus it was paid with: a streak that changes later is never sent
     const bonus = first ? Math.max(...paidRecords.map(paidBonus)) : s?.known ? s.bonus : 0;
     const payout = u ? payoutFor(misses, rates) + bonus : paid;
-    const held = !first && s && !s.known ? `Their No Miss streak can't be worked out: ${s.why}.` : "";
+    const held = !first && !paying && s && !s.known ? `Their No Miss streak can't be worked out: ${s.why}.` : "";
     const left = u?.here === "left";
     const here = u?.here === "yes";
     const status: RowStatus = !o.records ? "unknown" : paying ? "paying" : paid ? "paid" : left ? "left" : !o.payable ? "projected"

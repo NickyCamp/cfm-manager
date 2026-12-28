@@ -17,7 +17,7 @@ export async function renderPayouts(o: PayoutPicture, teams: Team[]): Promise<Re
   const withStatus = o.rows.some((r) => r.status);
   const withStreak = o.rows.some((r) => r.streak !== undefined);
   // a narrower table with the streak column, so it stays readable scaled to a phone's width
-  const [user, team, status] = withStreak ? [200, 100, 250] : [240, 150, 300];
+  const [user, team, status] = withStreak ? [200, 100, 300] : [240, 150, 300];
   const cols: [string, number][] = [["#", 46], ["", 40], ["User", user], ["Team", team], ["Misses", 90], ...(withStreak ? [["No Miss bonus", 210] as [string, number]] : []), ["Payout", 130], ...(withStatus ? [["Status", status] as [string, number]] : [])];
   const W = Math.max(900, cols.reduce((s, [, w]) => s + w, 0) + 64);
   const teamOf = (abbr: string | undefined) => teams.find((t) => t.abbr === abbr);
