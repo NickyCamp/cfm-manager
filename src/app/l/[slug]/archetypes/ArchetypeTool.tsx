@@ -105,10 +105,13 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store, incent
   const [pos, setPos] = useState(p.pos);
   const [dev, setDev] = useState(p.dev);
   const [showAll, setShowAll] = useState(false);
-  const [storeOn, setStoreOn] = useState(false);
+  const [storeTicked, setStoreOn] = useState(false);
   // Local-only: planning display only, no server change. Caps at 99 (no season cap) while keeping the store's locked ratings.
-  const [christmasOn, setChristmasOn] = useState(false);
+  const [christmasTicked, setChristmasOn] = useState(false);
   const eml = isEmlSlug(slug);
+  // EML has no store path: neither store tick is offered there, and neither can be on.
+  const storeOn = !eml && storeTicked;
+  const christmasOn = !eml && christmasTicked;
   const [incentivesOn, setIncentivesOn] = useState(eml && incentives === "1");
 
   const group = arch.positions[pos];
@@ -324,8 +327,8 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds,
   storeOn: boolean; setStoreOn: (on: boolean) => void;
   /** Local-only Christmas Bonus: no season cap (99), store locked ratings kept. */
   christmasOn: boolean; setChristmasOn: (on: boolean) => void; cap: number; season: number;
-  /** An EML league: offer "EML Incentives". Ticked, the path is incentive purchases alone, so it unticks the store's two
-   *  (and they untick it). */
+  /** An EML league: offer "EML Incentives" (ticked, the path is incentive purchases alone) and neither of the store's
+   *  two ticks. */
   eml: boolean; incentivesOn: boolean; setIncentivesOn: (on: boolean) => void;
   /** The incentive purchases already applied here, and the incentive path's Apply. */
   applied: AppliedIncentives; onApplyIncentives: (r: number[], purchases: IncentivePurchase[]) => void;
@@ -402,9 +405,9 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds,
           </label>
         </> : <span className="muted small">No abilities for {pos}s.</span>)}
         <label className="ac-path-check" title={incentives ? "Incentives aren't in-game upgrades, so this does nothing while EML Incentives is ticked" : "Leaves out ratings Madden's archetype upgrades rarely raise"}><input type="checkbox" checked={upgrades} disabled={incentives} onChange={(e) => setUpgrades(e.target.checked)} /> In-game upgrades (no {upLocked.map((k) => SHORT[k] || labels[k] || k).join(", ")})</label>
-        <label className="ac-path-check"><input type="checkbox" checked={store} onChange={(e) => { setStore(e.target.checked); if (e.target.checked) setIncentivesOn(false); }} /> Store rules: {season >= 1 ? `S${season} cap ${cap}` : `max ${cap}`}, {codes.length === 0 ? "any rating" : codes.length > 10 ? `${codes.length} ratings left out` : `no ${codes.join(", ")}`}</label>
-        <label className="ac-path-check"><input type="checkbox" checked={christmasOn} onChange={(e) => { setChristmasOn(e.target.checked); if (e.target.checked) setIncentivesOn(false); }} /> Christmas Bonus rules: No cap</label>
-        {eml && <label className="ac-path-check" title="Plans the goal with the league's incentives alone: no store cap, ratings go to 99 (Speed and Throw Power to 95)"><input type="checkbox" checked={incentivesOn} onChange={(e) => { setIncentivesOn(e.target.checked); if (e.target.checked) { setStore(false); setChristmasOn(false); } }} /> EML Incentives</label>}
+        {!eml && <label className="ac-path-check"><input type="checkbox" checked={store} onChange={(e) => setStore(e.target.checked)} /> Store rules: {season >= 1 ? `S${season} cap ${cap}` : `max ${cap}`}, {codes.length === 0 ? "any rating" : codes.length > 10 ? `${codes.length} ratings left out` : `no ${codes.join(", ")}`}</label>}
+        {!eml && <label className="ac-path-check"><input type="checkbox" checked={christmasOn} onChange={(e) => setChristmasOn(e.target.checked)} /> Christmas Bonus rules: No cap</label>}
+        {eml && <label className="ac-path-check" title="Plans the goal with the league's incentives alone: no season cap, ratings go to 99 (Speed and Throw Power to 95)"><input type="checkbox" checked={incentivesOn} onChange={(e) => setIncentivesOn(e.target.checked)} /> EML Incentives</label>}
       </div>
       {incentives && target && <IncentiveGuard>
         <IncentiveOutput target={target} arch={arch} pos={pos} dev={dev} ratings={ratings} offset={offset} slots={slots} abilities={abilities} labels={labels} has={has} ovr={ovr} edited={edited} applied={applied} onApply={onApplyIncentives} />

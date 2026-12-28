@@ -1,0 +1,172 @@
+// EML has no store path (Nick): not on the team Abilities tab, not in the /playabilityrec picture. NCL keeps both.
+// The limited ability board starts closed in both. Made-up players only; the calculator's ticks are in
+// archetypeIncentivesParam.test.ts. Run with `npm test`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AbilityRecommender } from "../src/components/league/AbilityRecommender";
+import { abilityRecModel, playerAbilityRecEmbed, type AbilityRecFull } from "../src/lib/discord/abilityRec";
+import { abilityRecLayout, abilityRecMetrics, abilityRecNode } from "../src/lib/discord/abilityRecImage";
+import type { CandidateAbility, RatingGap, TeamAbilityPlanInput } from "../src/lib/league/abilityRecommender";
+import { buildTeamAbilityPlanInput } from "../src/lib/league/abilityRecommenderData";
+import { DEFAULT_AUDIT_RULES } from "../src/lib/league/audit";
+import { isEmlSlug } from "../src/lib/league/emlIncentives";
+import { RATING_SHORT } from "../src/lib/league/ratings";
+import type { LeagueData } from "../src/lib/league/types";
+import { player, ratings, TIERS_NEXT } from "./fixtures/playerChangesFixture";
+
+(globalThis as { React?: unknown }).React = React;
+
+const gap = (key: string, have: number, min: number): RatingGap => ({
+  key, label: key, short: RATING_SHORT[key] ?? key, have, min, delta: Math.max(0, min - have),
+});
+const slotGap: RatingGap = { key: "slot", label: "Ability slot 3", short: "Ability slot 3", have: null, min: 0, delta: 0 };
+
+type Tier = "Bronze" | "Silver" | "Gold";
+function ability(key: string, title: string, statScore: number, tier: Tier, missing?: RatingGap[]): CandidateAbility {
+  return {
+    key, title, kind: "Superstar", ctUrl: null, slotTiers: { 1: { tier, borderline: false }, 2: { tier, borderline: false } },
+    nextHint: null, triggers: [], effects: [`fx_${key}`], schemeTags: [], limitRuleId: null, statScore, topLeaders: [],
+    counterScore: 0, counters: [], leagueCount: 8, nextUpgrade: missing ? { tier: tier === "Bronze" ? "Silver" : "Gold", missing } : undefined,
+  };
+}
+function rusher(id: number, name: string, candidates: CandidateAbility[], slots = 1): TeamAbilityPlanInput["players"][number] {
+  return {
+    id, name, pos: "LEDG", cohort: "LEDG", side: "defense", ovr: 90, dev: 2, jersey: id, age: 25, starter: true, priority: id,
+    statLine: null, slots: [75, 80].slice(0, slots).map((ovr, i) => ({ n: i + 1, ovr, title: "", key: "", tier: "" })), lockedOvrs: [], candidates,
+  };
+}
+const planInput = (slug: string, players: TeamAbilityPlanInput["players"]): TeamAbilityPlanInput => ({
+  slug, teamAbbr: "CHI", teamName: "Chicago Bears", seasonLabel: "2028 Week 10", hasRatings: true, rules: [], violations: [], players,
+});
+/** The tab as the team page renders it. */
+const tab = (input: TeamAbilityPlanInput) => renderToStaticMarkup(React.createElement(AbilityRecommender, { input, eml: isEmlSlug(input.slug) }));
+/** Each upgrade row by player name: his badges and his "How to upgrade" cell. */
+function rows(html: string) {
+  const found = html.match(/<tr><td><div class="abrec-up-pid">.*?<\/tr>/g) ?? [];
+  return Object.fromEntries(found.map((r) => [r.match(/class="strong"[^>]*>(.*?)<\/a>/)![1], {
+    badges: r.match(/<div class="abrec-up-badges">(.*?)<\/div><\/td>/)![1],
+    how: r.match(/<td><div class="abrec-up-paths">(.*)<\/div><\/td><\/tr>$/)![1].replace(/\u00a0/g, " "),
+    all: r,
+  }]));
+}
+const NOTHING = '<div class="abrec-up-path small muted">No Madden XP bucket or incentive reaches these ratings.</div>';
+const BADGE = {
+  madden: '<span class="abrec-st abrec-st-xp">Madden XP</span>',
+  store: '<span class="abrec-st abrec-st-store">Store</span>',
+  hybrid: '<span class="abrec-st abrec-st-hybrid">XP + Store</span>',
+};
+
+/** An addition: Xray would replace Bravo if he had these ratings. */
+const addition = (id: number, name: string, missing: RatingGap[]) => rusher(id, name, [
+  ability("alpha", "Alpha", 40, "Gold"), ability("bravo", "Bravo", 40, "Silver"), ability("xray", "Xray", 60, "Bronze", missing),
+], 2);
+
+const roster = () => [
+  rusher(1, "Speed Only", [ability("a", "Edge Threat", 40, "Silver", [gap("speedRating", 90, 91)])]),
+  rusher(2, "Both Paths", [ability("b", "Speedster", 40, "Silver", [gap("speedRating", 90, 91), gap("finesseMovesRating", 88, 90)])]),
+  rusher(3, "Xp Only", [ability("c", "Bender", 40, "Silver", [gap("finesseMovesRating", 88, 90)])]),
+  rusher(4, "Slot Gap", [ability("d", "Sleeper", 40, "Silver", [slotGap])]),
+  addition(5, "Adds Never", [gap("speedRating", 80, 82)]),
+  addition(6, "Adds Priced", [gap("speedRating", 80, 81)]),
+];
+const NAMES = ["Adds Never", "Adds Priced", "Both Paths", "Slot Gap", "Speed Only", "Xp Only"];
+
+test("the tab: EML names the store nowhere, and keeps every player", () => {
+  const eml = tab(planInput("eml27", roster()));
+  assert.doesNotMatch(eml, /\bstore/i); // "restores" in an ability's reasons is not the store
+  assert.deepEqual(Object.keys(rows(eml)).sort(), NAMES);
+  assert.match(eml, /role="group" aria-label="Upgrade source filter"><button type="button" aria-current="page">All paths<\/button><button type="button">Madden XP<\/button><button type="button">Incentives<\/button><\/div>/);
+  assert.match(eml, />· Madden XP archetype buckets &amp; incentives for next tiers<\/span>/);
+  assert.match(eml, />How to upgrade<\/th>/);
+  assert.match(eml, /only roll rarely in XP buckets; the incentive rows cover those\.<\/p>/);
+});
+
+test("the tab: an EML player's badge says Madden XP or nothing, and his cell is never blank for want of the store", () => {
+  const r = rows(tab(planInput("eml27", roster())));
+  assert.equal(r["Speed Only"].badges, "");
+  assert.match(r["Speed Only"].how, />Incentives:<\/span> <strong>Speed × 1<\/strong>/);
+  assert.equal(r["Both Paths"].badges, BADGE.madden);
+  assert.match(r["Both Paths"].how, />Madden XP:<\/span>.*>Incentives:<\/span>/);
+  assert.equal(r["Slot Gap"].how, NOTHING);
+  // an addition the incentives can't buy and the XP buckets don't train: nothing reaches it
+  assert.equal(r["Adds Never"].badges, "");
+  assert.equal(r["Adds Never"].how, NOTHING);
+  assert.match(r["Adds Never"].all, /Incentives can&#x27;t get this/);
+  // one they can buy: the price is on the addition, so the cell must not say nothing reaches it
+  assert.equal(r["Adds Priced"].how, "");
+  assert.match(r["Adds Priced"].all, /Incentives: Speed/);
+});
+
+test("the tab: an EML player with a slot coming keeps the Spend Madden XP line", () => {
+  const next = { ...rusher(1, "Nearly There", []), ovr: 93, lockedOvrs: [95] };
+  const r = rows(tab(planInput("eml27", [next])));
+  assert.equal(r["Nearly There"].how, '<div class="abrec-up-path small muted">Spend Madden XP in his highest-OVR archetype to push 93 → 95 OVR.</div>');
+});
+
+test("the tab: NCL still has the store button, badges, lines, header and footnote", () => {
+  const ncl = tab(planInput("ncl", roster()));
+  const r = rows(ncl);
+  assert.deepEqual(Object.keys(r).sort(), NAMES);
+  assert.match(ncl, /role="group" aria-label="Upgrade source filter"><button type="button" aria-current="page">All paths<\/button><button type="button">Madden XP<\/button><button type="button">Store<\/button><\/div>/);
+  assert.match(ncl, />· Madden XP archetype buckets &amp; league store targets for next tiers<\/span>/);
+  assert.match(ncl, />How to upgrade \(Madden XP \/ Store\)<\/th>/);
+  assert.match(ncl, /only roll rarely in XP buckets and are flagged as league store targets\.<\/p>/);
+  assert.equal(r["Speed Only"].badges, BADGE.store);
+  assert.equal(r["Speed Only"].how, '<div class="abrec-up-path"><div><span class="abrec-up-k">Store:</span> <span><strong class="abrec-up-store">+1 SPD</strong><span class="small muted"> (90→91)</span></span></div><div class="small muted">Physical / rare XP roll · rare in Speed Rusher</div></div>');
+  assert.equal(r["Both Paths"].badges, BADGE.hybrid);
+  assert.match(r["Both Paths"].how, />Madden XP:<\/span>.*>Store:<\/span>/);
+  assert.match(r["Slot Gap"].how, />Store:<\/span>/);
+  assert.match(r["Adds Never"].all, /<span class="small muted"> · Store<\/span><\/li>/);
+  assert.doesNotMatch(ncl, /incentive/i);
+});
+
+/** A league where one limited ability is in play and its next tier is short of a store rating. */
+function boardLeague(over: Record<string, number>) {
+  const p = player(1, { pos: "LEDG", ovr: 90, dev: 2, ratings: ratings(over), slots: [{ ovr: 75, locked: false, title: "", tier: "" }], abilities: [] });
+  const d: LeagueData = { ...TIERS_NEXT, players: [p] };
+  const rules = { ...DEFAULT_AUDIT_RULES, abilities: { ...DEFAULT_AUDIT_RULES.abilities, limited: "B.O.G.O." } };
+  return { d, p, rules };
+}
+
+test("the limited ability board starts closed in both leagues, with its contents still on the page", () => {
+  for (const slug of ["ncl", "eml27"]) {
+    const { d, rules } = boardLeague({ finesseMovesRating: 89, staminaRating: 88 });
+    const html = tab(buildTeamAbilityPlanInput(d, d.teams[0], slug, rules));
+    assert.match(html, /<details class="panel abrec-lim-panel"><summary class="abrec-lim-sum"><span>Limited ability board /, slug);
+    assert.match(html, /<table class="tbl abrec-lim-tbl">/, slug);
+    assert.match(html, /<details class="panel abrec-up-panel" open="">/, `${slug}: the upgrades panel stays open`);
+  }
+});
+
+/** The /playabilityrec model, its picture as markup and its embed, for one league. */
+async function card(slug: string, over: Record<string, number>) {
+  const { d, p, rules } = boardLeague(over);
+  const view = { d, p, slug, rules, url: (x = "") => x, footer: undefined };
+  const model = abilityRecModel(view) as AbilityRecFull;
+  assert.equal(model.kind, "full");
+  const picture = renderToStaticMarkup(abilityRecNode(abilityRecLayout(await abilityRecMetrics(), model)));
+  return { model, picture, embed: JSON.stringify(playerAbilityRecEmbed({ ...view, model })) };
+}
+
+test("playabilityrec: EML drops the Store rows and keeps the Madden XP ones", async () => {
+  const both = { finesseMovesRating: 80, staminaRating: 80 };
+  const ncl = await card("ncl", both), eml = await card("eml27", both);
+  assert.ok(ncl.model.upgrade!.store.length > 0 && ncl.model.upgrade!.madden.length > 0, "the player has both paths");
+  assert.match(ncl.picture, />STORE</);
+  assert.deepEqual(eml.model.upgrade, { ...ncl.model.upgrade, store: [] });
+  assert.match(eml.picture, />UPGRADE PATH</);
+  assert.match(eml.picture, />MADDEN XP</);
+  assert.doesNotMatch(eml.picture, />STORE</);
+  assert.doesNotMatch(eml.embed, /\bstore/i);
+});
+
+test("playabilityrec: an EML player whose only path was the store gets no empty Upgrade path panel", async () => {
+  const staminaOnly = { finesseMovesRating: 89, staminaRating: 88 };
+  const ncl = await card("ncl", staminaOnly), eml = await card("eml27", staminaOnly);
+  assert.ok(ncl.model.upgrade!.store.length > 0 && !ncl.model.upgrade!.madden.length && !ncl.model.upgrade!.nextSlot, "store is his only path");
+  assert.match(ncl.picture, />UPGRADE PATH<.*>STORE</);
+  assert.equal(eml.model.upgrade, null);
+  assert.doesNotMatch(eml.picture, />UPGRADE PATH<|>STORE</);
+});
