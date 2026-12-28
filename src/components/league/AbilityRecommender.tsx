@@ -723,7 +723,8 @@ function UpgradesPanel({
                             : null}
                         />
                       )}
-                      {u.maddenBuckets.length === 0 && u.storeTargets.length === 0 && u.nextSlotMilestone && (
+                      {/* EML shows no Store line, so store targets don't fill the cell there */}
+                      {u.maddenBuckets.length === 0 && (eml || u.storeTargets.length === 0) && u.nextSlotMilestone && (
                         <div className="abrec-up-path small muted">
                           Spend Madden XP in his highest-OVR archetype to push {u.ovr} → {u.nextSlotMilestone.unlockOvr} OVR.
                         </div>
