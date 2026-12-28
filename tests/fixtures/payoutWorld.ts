@@ -109,6 +109,7 @@ export function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[
     // the real rule, over this world's settings; noWallet is a league storeWalletConfig has nothing for
     usesTickets: (slug) => usesTickets(slug, { wallet: async () => (w.noWallet ? null : {}), league: async () => ({ settings: w.settings }) }),
     saveRates: async (_l, rates: Rates) => { w.settings = { ...w.settings, activityPayout: rates }; return null; },
+    saveStreak: async (_l, cfg) => { w.settings = { ...w.settings, activityStreakBonus: cfg }; return null; },
     saveChannel: async (_l, on) => { w.settings = { ...w.settings, activityPayoutPosting: on }; return null; },
     saveMark: async (_l, edit) => { edit(w.st); return null; },
     removeChannel: async () => ({}),

@@ -66,6 +66,11 @@ export type ActivityState = {
   /** A finished season's regular season weeks, for the weekly bonuses (its games aren't kept): year → week → [user games,
    *  forced or simmed, unknown]. */
   weekGames?: Record<string, Record<string, [number, number, number]>>;
+  /** This season's bye weeks from the schedule, team id → bits (bit 0 = Week 1): kept for the rollover, when the new season's
+   *  schedule has replaced this one. */
+  byes?: { year: number; teams: Record<string, number> };
+  /** A finished season week by week, for the No Miss streak (its games aren't kept): year → seasonWeeks. */
+  historyWeeks?: Record<string, SeasonWeeks>;
   /** A commissioner's answer on a flagged early advance: "year:week". */
   earlyDecisions?: Record<string, "confirmed" | "rejected">;
   /** The bonus weeks announced in the news channel (bonusNews.ts): "year:week:kind". */
@@ -691,6 +696,9 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   if (d.overlaysUnread) throw new Error(FLAGS_UNREAD);
   const notes: string[] = [];
   noteOwners(st, d);
+  // for the No Miss streak only (no-op in a new season's first run: the rollover below needs the old season's byes)
+  try { noteByes(st, d); }
+  catch (e) { console.error("activity: the bye weeks weren't noted", lg.slug, (e as Error).message); }
   // for the early advance bonus only: never in the way of the tracker
   try { noteAdvance(st, d, scheduleOf(lg.settings)); }
   catch (e) { console.error("activity: the advance time wasn't noted", lg.slug, (e as Error).message); }
@@ -1008,6 +1016,11 @@ export function keepSeason(st: ActivityState, d: LeagueData): boolean {
   // worked out first: it reads the season's games, which only count while the season isn't in history
   const weeks = weekResults(st, st.season);
   if (weeks.length) st.weekGames = { ...(st.weekGames || {}), [year]: Object.fromEntries(weeks.map((w) => [String(w.week), [w.games, w.spoiled, w.unknown] as [number, number, number]])) };
+  // for the No Miss streak only: without it that season's streaks show as unknown
+  try {
+    const byWeek = seasonWeeks(st, d, st.season);
+    if (byWeek) st.historyWeeks = { ...(st.historyWeeks || {}), [year]: byWeek };
+  } catch (e) { console.error("activity: the season's weeks weren't kept", year, (e as Error).message); }
   const tags = Object.fromEntries(last.filter(([u]) => u.startsWith("name:")).map(([u]) => [u, seasonAccounts(st, d, st.season, u)]));
   st.historyTags = { ...(st.historyTags || {}), [year]: tags };
   st.historyTeams = { ...(st.historyTeams || {}), [year]: Object.fromEntries(last.map(([u, e]) => [u, [...e.teams]])) };
@@ -1094,8 +1107,80 @@ export function unwrappedWeeks(st: ActivityState, d: LeagueData): string[] {
   return [...new Set([...due, ...Object.values(st.games).map((r) => r.wk)])].filter((w) => !st.wrapped.includes(w));
 }
 
+// ---------- week by week, for the No Miss streak bonus (src/lib/activityPayouts/streak.ts) ----------
+
+const weekBit = (week: number) => 1 << week;
+const weekCount = (bits: number) => bits.toString(2).split("1").length - 1;
+
+/** Each team's bye weeks in this season's schedule (bits). A team without a whole schedule (a game in all but one week) is left out. */
+function byesOf(d: LeagueData): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const t of d.teams) {
+    let plays = 0;
+    for (const g of d.games) if (g.stage === 1 && g.week >= 0 && g.week <= REG_SEASON_LAST_WEEK && (g.home === t.id || g.away === t.id)) plays |= weekBit(g.week);
+    if (weekCount(plays) === REG_SEASON_LAST_WEEK) out[String(t.id)] = (weekBit(REG_SEASON_LAST_WEEK + 1) - 1) & ~plays;
+  }
+  return out;
+}
+
+/** Keeps the season's byes while its schedule is still the league's. Changes `st.byes` only. */
+export function noteByes(st: ActivityState, d: LeagueData): void {
+  if (d.season.year !== st.season) return;
+  const known = byesOf(d);
+  if (Object.keys(known).length) st.byes = { year: st.season, teams: { ...(st.byes?.year === st.season ? st.byes.teams : {}), ...known } };
+}
+
+/** A season's regular season weeks as bits (bit 0 = Week 1). counted: the weeks wrapped up. users: per person (the same keys as
+ *  seasonUsers) → [the weeks covered: a game counted for them, or nothing to count for a team they ran (its bye, a side an admin
+ *  set to "doesn't count"); 1 when one of their teams' byes couldn't be told]. */
+export type SeasonWeeks = { counted: number; users: Record<string, [number, 0 | 1]> };
+
+/** null: that season's weeks weren't kept (it closed before they were). */
+export function seasonWeeks(st: ActivityState, d: LeagueData, year: number): SeasonWeeks | null {
+  if (st.history?.[String(year)] || year !== st.season) return st.historyWeeks?.[String(year)] ?? null;
+  const byes = { ...(st.byes?.year === year ? st.byes.teams : {}), ...(d.season.year === year ? byesOf(d) : {}) };
+  let counted = 0;
+  for (const wk of st.wrapped) {
+    const [stage, week] = wk.split(":").map(Number);
+    if (isRegular(stage, week)) counted |= weekBit(week);
+  }
+  const people = new Map<string, { covered: number; teams: Set<string> }>();
+  for (const r of Object.values(st.games)) {
+    const week = regWeek(r.wk);
+    for (const [tid, x] of Object.entries(r.by)) {
+      const { key } = personOf(st, d, tid, x.u, r.wk);
+      const p = people.get(key) || { covered: 0, teams: new Set<string>() };
+      if (isRegular(1, week)) p.covered |= weekBit(week);
+      p.teams.add(tid);
+      people.set(key, p);
+    }
+  }
+  const excused: Record<string, number> = {};
+  for (const f of st.admin?.fixes || []) {
+    const week = f.year === year && f.s === "none" ? regWeek(st.games[f.game]?.wk ?? "") : -1;
+    const t = d.teams.find((x) => x.abbr === f.team);
+    if (t && isRegular(1, week)) excused[String(t.id)] = (excused[String(t.id)] || 0) | weekBit(week);
+  }
+  return {
+    counted,
+    users: Object.fromEntries([...people].map(([key, p]) => {
+      let covered = p.covered, unsure: 0 | 1 = 0;
+      for (const tid of p.teams) {
+        covered |= (byes[tid] ?? 0) | (excused[tid] ?? 0);
+        if (byes[tid] === undefined) unsure = 1;
+      }
+      return [key, [covered, unsure] as [number, 0 | 1]];
+    })),
+  };
+}
+
+/** The past-seasons sheet's rows under the same person keys as the charts (cycleRows). */
+export function sheetPeople(st: ActivityState): { key: string; tags: string[]; row: SheetRow }[] {
+  return (sheetOf(st)?.rows || []).map((row) => ({ key: row.ea ? keyOfEa(st, row.ea) : `name:${row.name.toLowerCase()}`, tags: row.ea ? [row.ea.toLowerCase()] : [], row }));
+}
+
 /** For tests. */
-export const _test = { judge, line, countedTeams, totalsEmbed, seasonRows, cycleRows, totals, personOf, noteOwners, recountNote, applyBackfill };
+export const _test = { judge, line, countedTeams, totalsEmbed, seasonRows, cycleRows, totals, personOf, noteOwners, recountNote, applyBackfill, runActivity };
 
 /** A commissioner's edit from the site (Admin → Activity, activityAdmin.ts): under the activity lock, applies
  *  `edit` to the saved state, logs it, posts a note in #activity-tracker-week, then recounts and redraws. */

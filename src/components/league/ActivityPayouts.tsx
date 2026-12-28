@@ -1,14 +1,16 @@
 "use client";
-// The admin panel's Activity tab: each user's season activity and payout, the Pay and "paid by hand" buttons, the two amounts and the
-// switch for Discord's #activity-payouts.
+// The admin panel's Activity tab: each user's season activity and payout, the Pay and "paid by hand" buttons, the two amounts, the
+// No Miss streak bonus and the switch for Discord's #activity-payouts.
 // Reads and writes /api/leagues/<slug>/admin/activity-payouts (src/lib/activityPayouts).
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PayoutView } from "@/lib/activityPayouts/api";
-import { oneAtATime, toMark, type PayoutRow } from "@/lib/activityPayouts/rules";
+import { oneAtATime, tierAmounts, toMark, type PayoutRow } from "@/lib/activityPayouts/rules";
 
 type Answer = { ok?: boolean; result?: string; text?: string; error?: string };
 type Line = { ok: boolean; text: string };
+/** "bonus": the streak bonus a paid line was sent without. */
+type Kind = "pay" | "difference" | "bonus";
 
 const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
 const when = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -37,6 +39,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState<Line[]>([]);
   const [base, setBase] = useState(""), [perMiss, setPerMiss] = useState("");
+  const [streak, setStreak] = useState({ on: false, two: "", three: "", four: "" });
   const asked = useRef(0);
 
   const load = useCallback(async (s: number | null) => {
@@ -47,6 +50,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
     if (!body?.ok) { setError(body?.error || "Couldn't reach the server."); return; }
     setError(""); setView(body); setSeason(body.season);
     setBase(String(body.rates.base)); setPerMiss(String(body.rates.perMiss));
+    setStreak({ on: body.streak.on, two: String(body.streak.two), three: String(body.streak.three), four: String(body.streak.four) });
   }, [api]);
   useEffect(() => { void load(null); }, [load]);
   // the old season's rows go away at once, so a Pay can't be aimed at the wrong season
@@ -58,15 +62,17 @@ export function ActivityPayouts({ slug }: { slug: string }) {
     return body || { ok: false, result: "unsure", error: "No answer from the server. Reload and check before trying again." };
   };
 
-  const payOne = async (r: PayoutRow, kind: "pay" | "difference") => {
-    const amount = kind === "pay" ? r.payout : r.difference;
+  const amountOf = (r: PayoutRow, kind: Kind) => (kind === "pay" ? r.payout : kind === "difference" ? r.difference : r.topUp);
+
+  const payOne = async (r: PayoutRow, kind: Kind) => {
+    const amount = amountOf(r, kind);
     const a = await post({ op: "pay", season: view?.season, key: r.key, kind, expect: amount });
     setLog((l) => [...l, { ok: Boolean(a.ok), text: `${r.name}: ${a.text || a.error || "That didn't work."}` }]);
     return a;
   };
 
-  const markOne = async (r: PayoutRow) => {
-    const a = await post({ op: "mark", season: view?.season, key: r.key, expect: toMark(r) });
+  const markOne = async (r: PayoutRow, bonus = false, amount = bonus ? r.topUp : toMark(r)) => {
+    const a = await post({ op: "mark", season: view?.season, key: r.key, expect: amount, ...(bonus ? { kind: "bonus" } : {}) });
     setLog((l) => [...l, { ok: Boolean(a.ok), text: `${r.name}: ${a.text || a.error || "That didn't work."}` }]);
     return a;
   };
@@ -76,9 +82,11 @@ export function ActivityPayouts({ slug }: { slug: string }) {
     try { await work(); await load(view?.season ?? season); } finally { setBusy(false); }
   };
 
-  const confirmPay = (r: PayoutRow, kind: "pay" | "difference") => {
-    const amount = kind === "pay" ? r.payout : r.difference;
-    if (confirm(`Send ${n0(amount)} Tickets to ${r.name}${r.discordName ? ` (Discord: ${r.discordName})` : ""} for ${view?.season}?`)) void run(() => payOne(r, kind));
+  const confirmPay = (r: PayoutRow, kind: Kind) => {
+    const bonus = kind === "bonus" ? " This is their No Miss streak bonus."
+      : kind === "pay" && r.bonus ? ` This includes the ${n0(r.bonus)} No Miss streak bonus.`
+      : kind === "pay" && r.bonusPending ? " Their No Miss bonus is still pending and isn't included; it can be sent from this row once it's settled." : "";
+    if (confirm(`Send ${n0(amountOf(r, kind))} Tickets to ${r.name}${r.discordName ? ` (Discord: ${r.discordName})` : ""} for ${view?.season}?${bonus}`)) void run(() => payOne(r, kind));
   };
 
   const due = view?.rows.filter((r) => r.canPay) ?? [];
@@ -86,7 +94,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
 
   const payAll = () => {
     // who gets what, by the Discord account it goes to
-    const list = due.map((r) => `${r.name} (Discord: ${r.discordName || "name unknown"}): ${n0(r.payout)}`).join("\n");
+    const list = due.map((r) => `${r.name} (Discord: ${r.discordName || "name unknown"}): ${n0(r.payout)}${r.bonusPending ? " (streak bonus pending, not included)" : ""}`).join("\n");
     if (!confirm(`Send ${n0(dueTotal)} Tickets to ${due.length} user${due.length === 1 ? "" : "s"} for ${view?.season}?\n\n${list}`)) return;
     void run(async () => {
       const left = await oneAtATime(due, (r) => payOne(r, "pay"));
@@ -98,6 +106,20 @@ export function ActivityPayouts({ slug }: { slug: string }) {
     if (confirm(`Record ${n0(toMark(r))} Tickets to ${r.name} for ${view?.season} as already paid outside the site? No Tickets are sent, and this can't be undone here.`)) void run(() => markOne(r));
   };
 
+  const confirmMarkBonus = (r: PayoutRow) => {
+    if (confirm(`Record the ${n0(r.topUp)} No Miss streak bonus to ${r.name} for ${view?.season} as already paid outside the site? No Tickets are sent, and this can't be undone here.`)) void run(() => markOne(r, true));
+  };
+
+  /** With the streak bonus on, a paid row is marked too: "Now plays as" on an old gamertag's row is what settles a later streak. */
+  const marksStreak = (r: PayoutRow) => Boolean(view?.streak.on) && r.status === "paid";
+
+  /** A pending bonus paid outside the site: the admin says which tier amount it was. */
+  const recordPaidBonus = (r: PayoutRow, amount: number) => {
+    if (confirm(`Record a ${n0(amount)} No Miss streak bonus to ${r.name} for ${view?.season} as already paid outside the site? No Tickets are sent, and this can't be undone here.`)) {
+      void run(() => markOne(r, true, amount));
+    }
+  };
+
   const unmarked = view?.rows.filter((r) => r.canMark) ?? [];
   const unmarkedTotal = unmarked.reduce((s, r) => s + toMark(r), 0);
 
@@ -105,7 +127,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
     const gone = unmarked.filter((r) => r.status === "left").length;
     if (!confirm(`Record all ${unmarked.length} unpaid payout${unmarked.length === 1 ? "" : "s"} for ${view?.season} (${n0(unmarkedTotal)} Tickets) as already paid outside the site?${gone ? ` ${gone} of them ${gone === 1 ? "is for a user who has left or isn't" : "are for users who have left or aren't"} on a team now.` : ""} No Tickets are sent, and this can't be undone here.`)) return;
     void run(async () => {
-      const left = await oneAtATime(unmarked, markOne);
+      const left = await oneAtATime(unmarked, (r) => markOne(r));
       if (left) setLog((l) => [...l, { ok: false, text: `Stopped there: ${left} not marked.` }]);
     });
   };
@@ -139,6 +161,15 @@ export function ActivityPayouts({ slug }: { slug: string }) {
     setLog([{ ok: Boolean(a.ok), text: a.text || a.error || "That didn't work." }]);
   });
 
+  const saveStreak = () => run(async () => {
+    const a = await post({ op: "streak", ...streak });
+    setLog([{ ok: Boolean(a.ok), text: a.text || a.error || "That didn't work." }]);
+  });
+  const streakChanged = Boolean(view) && (streak.on !== view!.streak.on || (["two", "three", "four"] as const).some((k) => Number(streak[k]) !== view!.streak[k]));
+  const amountField = (k: "two" | "three" | "four", label: string) => (
+    <label>{label} <input inputMode="numeric" value={streak[k]} onChange={(e) => setStreak({ ...streak, [k]: e.target.value.replace(/\D/g, "") })} /> Tickets</label>
+  );
+
   const setChannel = (on: boolean) => {
     if (!on && !confirm("Turn off #activity-payouts? The bot deletes the channel and its posts in Discord. Payment records are kept.")) return;
     void run(async () => {
@@ -148,6 +179,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
   };
 
   const rows = view?.rows ?? [];
+  const pending = rows.filter((r) => r.bonusPending && !r.left).length;
   const sum = (f: (r: PayoutRow) => number) => n0(rows.reduce((s, r) => s + f(r), 0));
 
   return (
@@ -174,6 +206,15 @@ export function ActivityPayouts({ slug }: { slug: string }) {
             <label>Less per miss <input inputMode="numeric" value={perMiss} onChange={(e) => setPerMiss(e.target.value.replace(/\D/g, ""))} /> Tickets</label>
             <button className="btn ghost" disabled={busy || !base || !perMiss || (Number(base) === view.rates.base && Number(perMiss) === view.rates.perMiss)}>Save amounts</button>
           </form>
+          <form className="admin-row" onSubmit={(e) => { e.preventDefault(); void saveStreak(); }}>
+            <label>
+              <input type="checkbox" checked={streak.on} disabled={busy} onChange={(e) => setStreak({ ...streak, on: e.target.checked })} />
+              Pay a No Miss streak bonus
+            </label>
+            {streak.on && <>{amountField("two", "2 seasons in a row")}{amountField("three", "3 in a row")}{amountField("four", "4 or more in a row")}</>}
+            <button className="btn ghost" disabled={busy || !streak.two || !streak.three || !streak.four || !streakChanged}>Save streak bonus</button>
+          </form>
+          {streak.on && <p className="muted small">A No Miss season is a team all season, from Week 1, with 0 misses. Only the highest amount reached is paid, on top of the season payout, in the same payment. A season out of the league starts the streak over.</p>}
           <div className="admin-row">
             <label>
               {/* without Tickets it can't be turned on; one that is on can still be turned off */}
@@ -184,10 +225,11 @@ export function ActivityPayouts({ slug }: { slug: string }) {
           {!view.channel.tickets && <p className="muted small">This needs Tickets set up for the league (Markets setup or /marketmode), with UnbelievaBoat and the league&apos;s linked Discord server (/link). Nothing is posted without them.</p>}
           {view.why && <p className="notice">{view.why}</p>}
           {view.blocked && <p className="notice error">{view.blocked}</p>}
+          {pending > 0 && <p className="notice">{pending === 1 ? "1 user's No Miss bonus is" : `${pending} users' No Miss bonuses are`} pending: the streak can&apos;t be worked out yet, and each row says what&apos;s missing. The rest of their payout isn&apos;t held; once a streak is settled, send the bonus from that row. A bonus paid outside the site is recorded there too.</p>}
           {rows.length ? (
             <div className="tbl-wrap">
               <table className="tbl mk-audit">
-                <thead><tr><th scope="col">User</th><th scope="col">Teams</th><th className="num" scope="col">Games</th><th className="num" scope="col">Misses</th><th className="num" scope="col">Payout</th><th scope="col">Status</th><th scope="col"><span className="muted">Actions</span></th></tr></thead>
+                <thead><tr><th scope="col">User</th><th scope="col">Teams</th><th className="num" scope="col">Games</th><th className="num" scope="col">Misses</th>{view.streak.on && <th scope="col">No Miss streak</th>}<th className="num" scope="col">Payout</th><th scope="col">Status</th><th scope="col"><span className="muted">Actions</span></th></tr></thead>
                 <tbody>
                   {rows.map((r, i) => (
                     <tr key={r.key || `gone-${i}`}>
@@ -195,6 +237,12 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                       <td>{r.teams.join(", ")}</td>
                       <td className="num">{r.games}</td>
                       <td className="num">{r.misses}</td>
+                      {view.streak.on && (
+                        <td className="small">
+                          {r.bonusPending ? `Pending: ${r.bonusPending}` : r.topUp ? `+${n0(r.topUp)} not sent yet` : r.bonus ? `+${n0(r.bonus)}` : "No bonus"}
+                          {r.streak != null && <div className="muted">{r.streak}{r.streak >= 4 ? "+" : ""} in a row{r.streak < 2 && r.streakWhy ? `: ${r.streakWhy}` : ""}</div>}
+                        </td>
+                      )}
                       <td className="num">{n0(r.payout)}{r.status === "paid" && r.paid !== r.payout && <div className="muted small">paid {n0(r.paid)}</div>}</td>
                       <td className="small">
                         {statusText(r)}
@@ -210,14 +258,22 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                               <button type="button" className="btn ghost" disabled={busy} onClick={() => resolve(r, "failed")}>Mark failed</button>
                             </>
                           )) : r.status !== "paid" && r.status !== "left" && <button type="button" className="btn ghost" disabled={busy || !r.canPay} onClick={() => confirmPay(r, "pay")}>Pay</button>}
-                        {!r.markedLeft && (r.status === "left" || (r.left && r.difference > 0)) && <>{" "}
+                        {r.canTopUp && <>{" "}<button type="button" className="btn ghost" disabled={busy} onClick={() => confirmPay(r, "bonus")}>Send {n0(r.topUp)} bonus</button></>}
+                        {r.canMarkTopUp && <>{" "}<button type="button" className="btn ghost" disabled={busy} onClick={() => confirmMarkBonus(r)}>Mark bonus paid by hand</button></>}
+                        {r.canEnterBonus && <>{" "}
+                          <select aria-label={`Mark ${r.name}'s bonus paid by hand`} value="" disabled={busy} onChange={(e) => recordPaidBonus(r, Number(e.target.value))}>
+                            <option value="" disabled>Mark bonus paid by hand…</option>
+                            {tierAmounts(view.streak).map((x) => <option key={x} value={x}>{n0(x)}</option>)}
+                          </select>
+                        </>}
+                        {!r.markedLeft && (r.status === "left" || (r.left && (r.difference > 0 || marksStreak(r)))) && <>{" "}
                           <select aria-label={`${r.name} now plays as`} value="" disabled={busy || !view.current} onChange={(e) => playsAs(r, e.target.value)}>
                             <option value="" disabled>Now plays as…</option>
                             {view.teamUsers.map((t) => <option key={`${t.team}-${t.name}`} value={t.name}>{t.name} ({t.team})</option>)}
                           </select>
                         </>}
-                        {r.playsAs && (r.status !== "paid" || r.difference > 0) && <>{" "}<button type="button" className="btn ghost" disabled={busy} onClick={() => sendMark(r, "here", false)}>Undo now plays as</button></>}
-                        {r.key && !r.markedLeft && r.status !== "paying" && (r.status !== "paid" || r.difference > 0) && <>{" "}<button type="button" className="btn ghost" disabled={busy} onClick={() => markLeft(r)}>Left the league</button></>}
+                        {r.playsAs && (r.status !== "paid" || r.difference > 0 || marksStreak(r)) && <>{" "}<button type="button" className="btn ghost" disabled={busy} onClick={() => sendMark(r, "here", false)}>Undo now plays as</button></>}
+                        {r.key && !r.markedLeft && r.status !== "paying" && (r.status !== "paid" || r.difference > 0 || (r.left && marksStreak(r))) && <>{" "}<button type="button" className="btn ghost" disabled={busy} onClick={() => markLeft(r)}>Left the league</button></>}
                         {r.markedLeft && <>{" "}<button type="button" className="btn ghost" disabled={busy} onClick={() => sendMark(r, "left", false)}>Undo left the league</button></>}
                         {r.canMark && <>{" "}<button type="button" className="btn ghost" disabled={busy} onClick={() => confirmMark(r)}>Mark paid by hand</button></>}
                       </td>
@@ -229,6 +285,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                     <th scope="row">Total ({rows.length})</th><td></td>
                     <td className="num">{sum((r) => r.games)}</td>
                     <td className="num">{sum((r) => r.misses)}</td>
+                    {view.streak.on && <td className="small">{sum((r) => r.bonus)} bonus</td>}
                     <td className="num">{sum((r) => r.payout)}</td>
                     <td className="small">{sum((r) => r.paid)} paid</td><td></td>
                   </tr>

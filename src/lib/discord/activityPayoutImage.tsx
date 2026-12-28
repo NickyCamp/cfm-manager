@@ -4,17 +4,21 @@ import type { Team } from "../league/types";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
 
-export type PayoutPictureRow = { name: string; teams: string[]; misses: number; payout: number; /** "": no status to show (projected). */ status: string };
+export type PayoutPictureRow = { name: string; teams: string[]; misses: number; payout: number; /** "": no status to show (projected). */ status: string;
+  /** The No Miss streak bonus; left out when the league has none. */ streak?: string };
 export type PayoutPicture = { title: string; subtitle: string; rows: PayoutPictureRow[]; total: number };
 
-const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
+const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", WARN = "#ffb547";
 const ROW = 40;
 const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
 const tint = (status: string) => (status.startsWith("Waiting") || status.endsWith("owed") ? "#9a8a1f55" : status.startsWith("Paid") ? "#1f7a4d55" : status === "Not linked" ? "#9a3a2455" : "transparent");
 
 export async function renderPayouts(o: PayoutPicture, teams: Team[]): Promise<Response> {
   const withStatus = o.rows.some((r) => r.status);
-  const cols: [string, number][] = [["#", 46], ["", 40], ["User", 240], ["Team", 150], ["Misses", 90], ["Payout", 130], ...(withStatus ? [["Status", 300] as [string, number]] : [])];
+  const withStreak = o.rows.some((r) => r.streak !== undefined);
+  // a narrower table with the streak column, so it stays readable scaled to a phone's width
+  const [user, team, status] = withStreak ? [200, 100, 300] : [240, 150, 300];
+  const cols: [string, number][] = [["#", 46], ["", 40], ["User", user], ["Team", team], ["Misses", 90], ...(withStreak ? [["No Miss bonus", 210] as [string, number]] : []), ["Payout", 130], ...(withStatus ? [["Status", status] as [string, number]] : [])];
   const W = Math.max(900, cols.reduce((s, [, w]) => s + w, 0) + 64);
   const teamOf = (abbr: string | undefined) => teams.find((t) => t.abbr === abbr);
   const shown = [...new Set(o.rows.map((r) => teamOf(r.teams[0])).filter((t): t is Team => Boolean(t)))];
@@ -23,7 +27,7 @@ export async function renderPayouts(o: PayoutPicture, teams: Team[]): Promise<Re
   const cell = (w: number, child: React.ReactNode, opts: { left?: boolean; bold?: boolean; color?: string } = {}) => (
     <div style={{ width: w, display: "flex", justifyContent: opts.left ? "flex-start" : "center", alignItems: "center", fontSize: 22, fontWeight: opts.bold ? 800 : 700, color: opts.color || INK, overflow: "hidden", whiteSpace: "nowrap" }}>{child}</div>
   );
-  const left = (k: number) => k === 2 || k === 3 || k === 6;
+  const left = (k: number) => ["User", "Team", "Status"].includes(cols[k][0]);
   const node = (
     <div style={{ width: W, height, display: "flex", flexDirection: "column", backgroundColor: BG, color: INK, fontFamily: "Barlow Condensed" }}>
       <div style={{ display: "flex", flexDirection: "column", padding: "22px 32px", borderBottom: `2px solid ${LINE}`, backgroundImage: `linear-gradient(90deg, #1f7a4d44, ${PANEL} 60%)` }}>
@@ -41,11 +45,12 @@ export async function renderPayouts(o: PayoutPicture, teams: Team[]): Promise<Re
             <div key={i} style={{ display: "flex", height: ROW, alignItems: "center", borderBottom: `1px solid ${LINE}`, backgroundColor: tint(r.status) }}>
               {cell(46, String(i + 1), { color: SOFT })}
               {cell(40, t ? <Badge t={t} logo={logos.get(t.id)} size={30} /> : "")}
-              {cell(240, r.name, { left: true, bold: true })}
-              {cell(150, r.teams.join(", "), { left: true, color: SOFT })}
+              {cell(user, r.name, { left: true, bold: true })}
+              {cell(team, r.teams.join(", "), { left: true, color: SOFT })}
               {cell(90, String(r.misses))}
+              {withStreak ? cell(210, r.streak ?? "", { color: r.streak === "—" ? SOFT : r.streak === "Pending" ? WARN : INK }) : null}
               {cell(130, n0(r.payout), { bold: true })}
-              {withStatus ? cell(300, r.status, { left: true }) : null}
+              {withStatus ? cell(status, r.status, { left: true }) : null}
             </div>
           );
         })}

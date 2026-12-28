@@ -38,6 +38,7 @@ function movedActivity(a: ActivityState, m: Map<number, number>): ActivityState 
     ...a,
     ...(a.games ? { games: Object.fromEntries(Object.entries(a.games).map(([id, rec]) => [id, { ...rec, by: rekey(rec.by, m) }])) } : {}),
     ...(a.owners ? { owners: rekey(a.owners, m) } : {}),
+    ...(a.byes?.teams ? { byes: { ...a.byes, teams: rekey(a.byes.teams, m) } } : {}),
   };
 }
 
