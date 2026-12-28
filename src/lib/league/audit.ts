@@ -494,10 +494,18 @@ export function auditPlayers(d: LeagueData, h: LeagueHistory | null, input: Leag
   return { kind: "players", findings, notes, checked: pos?.checked ?? `${teams.length} user teams`, ...(pos?.approved.length ? { approved: pos.approved } : {}) };
 }
 
+export const OUT_OF_SEASON = "Game rules are checked from Week 1 of the regular season through the Super Bowl.";
+
 /** `cpuMarks` (/cpugame, cpuGames.ts): game id → the team whose user played it against the CPU. Such a game is checked
  *  for that side only, under the rules for playing the CPU, and only when EA reports it played (a /set force shows it
- *  simmed on the site), in the playoffs too. Season-long rules count it like any other game. */
-export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamId?: number, cpuMarks?: ReadonlyMap<number, number>): AuditResult {
+ *  simmed on the site), in the playoffs too. Season-long rules count it like any other game.
+ *  `thisSeason` (/audit, the site's Audit page, the automatic posts): only the season being played (Nick, 2026-12-28).
+ *  Nothing is listed outside the regular season and playoffs, and a game of a later week than the league is in can't
+ *  have been played, so a final there is left over from last season and counts as not played. /cpugame's check
+ *  (cpuChecks.ts) leaves it off: it looks at one marked game, and an empty answer there reads as "no violations". */
+export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamId?: number, cpuMarks?: ReadonlyMap<number, number>, o: { thisSeason?: boolean } = {}): AuditResult {
+  if (o.thisSeason && d.season.stage !== 1) return { kind: "games", findings: [], notes: [OUT_OF_SEASON], checked: "0 games" };
+  const played = (x: LeagueData["games"][number]) => x.final && !(o.thisSeason && x.week > d.season.week);
   const rules = full(input);
   const g = rules.games, pad = rules.padding;
   const playerCaps = pad.playerCaps.on ? (Object.entries(pad.playerCaps.caps) as [CapStat, number][]) : [];
@@ -507,7 +515,7 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   const players = new Map(d.players.map((p) => [p.id, p]));
   // Season-long rules (catch share, pass/rush TD split) count every finished game, simmed or not (Nick, 2026-12-10);
   // only the per-game rules (catches in a game, play calling, padding) skip sims.
-  const finals = d.games.filter((x) => x.stage === 1 && x.final && x.home && x.away);
+  const finals = d.games.filter((x) => x.stage === 1 && played(x) && x.home && x.away);
   const counted = (x: (typeof finals)[number]) => g.includePlayoffs || x.week < 18;
   const inScope = finals.filter(counted);
   // a /cpugame game is checked in the playoffs too, whatever the league's other games do (Nick)
@@ -519,7 +527,7 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   const human = (t: Team | undefined) => Boolean(t?.user);
   const findings: Finding[] = [];
   const unknown = games.filter((x) => x.simmed == null).length;
-  const simmed = d.games.filter((x) => x.stage === 1 && x.final && x.simmed === true && !(marked.has(x.id) && eaSimmedOf(x) === false)).length;
+  const simmed = d.games.filter((x) => x.stage === 1 && played(x) && x.simmed === true && !(marked.has(x.id) && eaSimmedOf(x) === false)).length;
   const label = (id: number) => {
     const x = gameById.get(id)!;
     return `${x.week >= 18 ? ["Wild Card", "Divisional", "Conference", "", "Super Bowl"][x.week - 18] : `Wk ${x.week + 1}`} ${teams.get(x.away)?.abbr} @ ${teams.get(x.home)?.abbr}${x.simmed == null ? " (sim?)" : ""}`;
@@ -550,7 +558,7 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
       inGame(gid, { team: tid, severity: "violation", rule: "Catches in a game", players: [pid], text: `${p ? name(p) : pid} (${p?.pos ?? "?"}): ${rc} of ${a.rc} catches (${pct(rc / a.rc)}) in ${label(gid)}; limit ${pct(g.catchGame.share)} at ${g.catchGame.catches}+` });
     }
   }
-  const regDone = !d.games.some((x) => x.stage === 1 && x.week < 18 && x.home && x.away && !x.final);
+  const regDone = !d.games.some((x) => x.stage === 1 && x.week < 18 && x.home && x.away && !played(x));
   const sev: Finding["severity"] = regDone ? "violation" : "watch";
   const tail = regDone ? "" : " so far";
   // Games behind each team's season totals, so a commissioner can see how many were sims.

@@ -41,7 +41,7 @@ function ruleFields(about: string[], room: number) {
 
 export function runAudit(kind: AuditKind, d: LeagueData, h: LeagueHistory | null, settings: Record<string, unknown> | null | undefined, teamId?: number, extras?: PlayerAuditExtras): AuditResult {
   const { rules, note } = rulesFrom(settings);
-  const r = kind === "abilities" ? auditAbilities(d, rules, teamId) : kind === "games" ? auditGames(d, rules, teamId, cpuMarks(settings, d.season.year))
+  const r = kind === "abilities" ? auditAbilities(d, rules, teamId) : kind === "games" ? auditGames(d, rules, teamId, cpuMarks(settings, d.season.year), { thisSeason: true })
     : auditPlayers(d, h, rules, teamId, {
       approvals: approvalsOf(settings),
       tradePicks: settings?.tradePicks as TradePicks | undefined, pickMoves: settings?.pickMoves as PickMove[] | undefined,

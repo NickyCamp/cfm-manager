@@ -45,7 +45,7 @@ export default async function AuditPage({ params }: Props) {
   const errors = [...parseAbilityRules(rules.abilities).errors, ...parsePositionRules(rules.positions.changes).errors];
   const results: [string, string, AuditResult][] = [
     ["abilities", "Abilities", auditAbilities(d, doc)],
-    ["games", "Games", auditGames(d, doc, undefined, cpuMarks(lg.settings, d.season.year))],
+    ["games", "Games", auditGames(d, doc, undefined, cpuMarks(lg.settings, d.season.year), { thisSeason: true })],
     ["players", "Players", auditPlayers(d, h, doc, undefined, {
       longSnapper, rookieName, approvals: approvalsOf(lg.settings),
       tradePicks: lg.settings?.tradePicks as TradePicks | undefined, pickMoves: lg.settings?.pickMoves as PickMove[] | undefined,
