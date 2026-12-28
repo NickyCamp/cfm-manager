@@ -555,6 +555,8 @@ function HowToUpgrade({ u, route, eml, incentives, slug }: {
   // A player can be listed under a path that has nothing to put here (only a "would add" entry uses it): show every
   // path then, so the filter never blanks a cell.
   const only = route !== "all" && has[route] ? route : null;
+  // No path of his own: his upgrade is a "would add" entry, whose path is printed with it in the other column.
+  const bare = !has.madden && !has.store && !has.incentives && u.additions.length > 0;
   const shows = (path: keyof typeof has) => only === null || only === path;
   return (
     <div className="abrec-up-paths">
@@ -601,6 +603,9 @@ function HowToUpgrade({ u, route, eml, incentives, slug }: {
         <div className="abrec-up-path small muted">
           Spend Madden XP in his highest-OVR archetype to push {u.ovr} → {nextSlot.unlockOvr} OVR.
         </div>
+      )}
+      {bare && (
+        <div className="abrec-up-path small muted">With each addition under Next-tier unlocks.</div>
       )}
     </div>
   );

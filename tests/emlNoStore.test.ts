@@ -52,6 +52,7 @@ function rows(html: string) {
   }]));
 }
 const NOTHING = '<div class="abrec-up-path small muted">No Madden XP bucket or incentive reaches these ratings.</div>';
+const POINTER = '<div class="abrec-up-path small muted">With each addition under Next-tier unlocks.</div>';
 const BADGE = {
   madden: '<span class="abrec-st abrec-st-xp">Madden XP</span>',
   store: '<span class="abrec-st abrec-st-store">Store</span>',
@@ -97,8 +98,8 @@ test("the tab: an EML player's badge says Madden XP or nothing, and his cell is 
   assert.equal(r["Adds Never"].badges, "");
   assert.equal(r["Adds Never"].how, NOTHING);
   assert.match(r["Adds Never"].all, /Incentives can&#x27;t get this/);
-  // one they can buy: the price is on the addition, so the cell must not say nothing reaches it
-  assert.equal(r["Adds Priced"].how, "");
+  // one they can buy: the price is on the addition, and the cell says where to look
+  assert.equal(r["Adds Priced"].how, POINTER);
   assert.match(r["Adds Priced"].all, /Incentives: Speed/);
 });
 
@@ -290,13 +291,24 @@ test("filter: it narrows the cell only, never who is listed", (t) => {
   assert.deepEqual(names("ncl", "store"), without("Xp Only", "No Gaps"));
 });
 
-test("filter: NCL under All paths is as it was, cell for cell", () => {
+test("filter: NCL under All paths keeps every store and XP cell, cell for cell", () => {
   const xp = '<div class="abrec-up-path"><div><span class="abrec-up-k">Madden XP:</span> <strong class="abrec-up-bucket">Speed Rusher</strong> <span class="small muted">→ targets FMV</span></div><div class="small muted">Bucket usually upgrades: FMV, TAK, PUR, AWR, PRC, POW</div></div>';
   const speed = (n: number) => `<div class="abrec-up-path"><div><span class="abrec-up-k">Store:</span> <span><strong class="abrec-up-store">+${n} SPD</strong><span class="small muted"> (90→${90 + n})</span></span></div><div class="small muted">Physical / rare XP roll · rare in Speed Rusher</div></div>`;
   const spend = '<div class="abrec-up-path small muted">Spend Madden XP in his highest-OVR archetype to push 93 → 95 OVR.</div>';
   const cells = Object.fromEntries(Object.entries(rows(tab(planInput("ncl", filterRoster())))).map(([name, r]) => [name, r.how]));
   assert.deepEqual(cells, {
-    "Speed Only": speed(1), "Both Paths": xp + speed(1), "Xp Only": xp, "Too Fast": speed(2), "Adds Never": "", "Adds Priced": "",
+    "Speed Only": speed(1), "Both Paths": xp + speed(1), "Xp Only": xp, "Too Fast": speed(2), "Adds Never": POINTER, "Adds Priced": POINTER,
     "Slot Soon": speed(1), "Xp Extra": speed(1), "Store Extra": xp, "Priced Soon": spend, "No Gaps": spend, "Xp Extra Soon": speed(1),
   });
+});
+
+
+test("the tab: a player whose only upgrade is a would-add entry is pointed at it, not left blank", () => {
+  const eml = rows(tab(planInput("eml27", roster()))), ncl = rows(tab(planInput("ncl", roster())));
+  assert.equal(eml["Adds Priced"].how, POINTER);
+  // one the incentives can't reach says so instead, which is the more useful line
+  assert.equal(eml["Adds Never"].how, NOTHING);
+  for (const name of ["Adds Never", "Adds Priced"]) assert.equal(ncl[name].how, POINTER, name);
+  // a player with a path of his own keeps it and is told nothing extra
+  for (const r of [eml, ncl]) assert.doesNotMatch(r["Both Paths"].how, /With each addition/);
 });
