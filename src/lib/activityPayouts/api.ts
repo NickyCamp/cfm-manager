@@ -13,7 +13,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { payoutDb, type PayoutDb } from "./db";
 import { markByHand, markDifference, resolvePayout, sendPayout, type Sent } from "./pay";
-import { currentAccounts, parseRates, parseStreak, payoutRows, payUsers, postingOn, ratesOf, recordsOf, streakCfgOf, toMark, seasonState, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates, type StreakCfg } from "./rules";
+import { bonusMark, currentAccounts, parseRates, parseStreak, payoutRows, payUsers, postingOn, ratesOf, recordsOf, streakCfgOf, toMark, seasonState, tierAmounts, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates, type StreakCfg } from "./rules";
 import { safeStreaks } from "./streak";
 
 export type PayoutView = {
@@ -186,7 +186,9 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const streaks = streak.on ? safeStreaks({ slug, st, d, season, users, members, cfg: streak }) : undefined;
   const rows = payoutRows({ users, records, rates, streaks, payable: state.payable, now: deps.now().getTime() })
     // recording a payment made by hand needs the table, not Tickets
-    .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canTopUp: r.canTopUp && !blocked, canMark: r.canMark && !dbError, canMarkTopUp: r.canMarkTopUp && !dbError }));
+    .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canTopUp: r.canTopUp && !blocked, canMark: r.canMark && !dbError,
+      // with no way to send Tickets, a bonus paid outside is recorded instead
+      canMarkTopUp: (r.canMarkTopUp || (r.canTopUp && !wallet)) && !dbError, canEnterBonus: r.canEnterBonus && !dbError }));
   return { view: { setup: true, season, seasons, rates, streak, payable: state.payable, why: state.why, blocked, rows, current: Boolean(current), teamUsers, channel: { on, tickets } }, users, records: records || [], wallet, dbError, noData: false };
 }
 
@@ -282,11 +284,17 @@ async function mark(slug: string, who: Admin, input: Record<string, unknown>, de
   if (!l.view.payable) return refuse(409, l.view.why);
   if (!row || !user) return skip("That user isn't on the season's list any more. Reload.");
   const bonusOnly = input.kind === "bonus";
-  if (!(bonusOnly ? row.canMarkTopUp : row.canMark)) return skip(withPending(bonusOnly && row.status === "paid" && !row.topUp ? NO_BONUS_DUE : statusText(row), row));
-  const amount = bonusOnly ? row.topUp : toMark(row);
-  if (amount !== input.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
+  // while the streak can't be told, the admin says which tier amount they paid
+  const typed = bonusOnly && row.canEnterBonus;
+  if (!(bonusOnly ? row.canMarkTopUp || typed : row.canMark)) return skip(withPending(bonusOnly && row.status === "paid" && !row.topUp ? NO_BONUS_DUE : statusText(row), row));
+  const amount = typed ? input.expect : bonusOnly ? row.topUp : toMark(row);
+  if (typed) {
+    const tiers = tierAmounts(l.view.streak);
+    if (!tiers.includes(amount)) return refuse(400, `A No Miss bonus is one of ${tiers.map((x) => x.toLocaleString("en-US")).join(", ")}.`);
+  } else if (amount !== input.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
   const out = await (row.status === "paid" ? markDifference : markByHand)({
     db: deps.db, leagueId: who.leagueId, season, user, records: recordsOf(user, l.records), amount, rates: l.view.rates, by: await deps.adminName(who.userId), now: deps.now, bonusOnly,
+    ...(bonusOnly ? { mark: bonusMark(typed, row.bonus + amount) } : {}),
   });
   const status = out.result === "taken" ? 409 : out.result === "error" ? 503 : 200;
   return reply(status, { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: `${out.text}${row.status === "paid" ? "" : leftOut(row)}` } : { error: out.text }) });
@@ -343,7 +351,7 @@ async function channelSwitch(slug: string, who: Admin, on: unknown, deps: Payout
   return reply(200, { ok: true, text: problem ? `Turned off. ${problem}` : "Turned off. The bot's #activity-payouts channel and its posts are gone." });
 }
 
-/** POST { op: "streak", on, two, three, four } | { op: "pay", season, key, kind: "pay" | "difference" | "bonus", expect } | { op: "mark", season, key, expect, kind?: "bonus" } | { op: "resolve", season, id, as }
+/** POST { op: "streak", on, two, three, four } | { op: "pay", season, key, kind: "pay" | "difference" | "bonus", expect } | { op: "mark", season, key, expect, kind?: "bonus" } (on a pending bonus, `expect` is the tier amount paid outside) | { op: "resolve", season, id, as }
  *  | { op: "rates", base, perMiss } | { op: "channel", on }
  *  | { op: "here", season, key, on, tag? } | { op: "left", season, key, on }. */
 export async function postPayouts(slug: string, input: Record<string, unknown> | null, deps: PayoutDeps = realDeps): Promise<PayoutReply> {

@@ -179,6 +179,8 @@ export type PayoutRow = {
   topUp: number; canTopUp: boolean;
   /** That bonus can be recorded as paid outside the site, where it can't be sent from here. */
   canMarkTopUp: boolean;
+  /** A paid row whose bonus can't be told: an amount (one of the tiers) paid outside the site can be recorded on it. */
+  canEnterBonus: boolean;
   status: RowStatus;
   /** They're on no team right now, or marked as left (a paid row keeps status "paid"). */
   left: boolean;
@@ -211,6 +213,15 @@ export function recordsOf<R extends Pick<PayoutRecord, "discord_user_id" | "user
 /** The streak bonus a paid record included: what was sent over the season's own figure. */
 export const paidBonus = (r: Pick<PayoutRecord, "amount" | "misses" | "base" | "per_miss">) => Math.max(0, r.amount - payoutFor(r.misses, { base: r.base, perMiss: r.per_miss }));
 
+/** A bonus recorded by hand is also written among the record's aliases (no name or account can look like this), as the total
+ *  recorded so far: what two records hold can't always be told from their amounts. "typed": the admin gave the amount while the
+ *  streak couldn't be told, so anything a later streak gives over it is still owed. */
+export const bonusMark = (typed: boolean, total: number) => `bonus:${typed ? "typed" : "known"}:${total}`;
+const BONUS_MARK = /^bonus:(typed|known):(\d+)$/;
+
+/** The amounts an admin can record as a bonus paid outside the site. */
+export const tierAmounts = (c: StreakCfg) => [...new Set([c.two, c.three, c.four])].filter((x) => x > 0 && x <= c.four);
+
 /** `streaks`: by user key, only when the league has the bonus on. */
 export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null; rates: Rates; payable: boolean; now: number; streaks?: ReadonlyMap<string, Streak> }): PayoutRow[] {
   const used = new Set<string>();
@@ -225,28 +236,30 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     const misses = u ? u.misses : (first || records[0]).misses;
     const s = u ? o.streaks?.get(u.key) : undefined;
     // a paid season keeps the bonus it was paid with; one paid without a bonus can still be topped up (below)
-    const recorded = first ? Math.max(...paidRecords.map(paidBonus)) : 0;
+    const marks = paidRecords.flatMap((r) => r.aliases).flatMap((a) => { const m = BONUS_MARK.exec(a); return m ? [{ typed: m[1] === "typed", total: Number(m[2]) }] : []; });
+    const recorded = first ? Math.max(0, ...paidRecords.map(paidBonus), ...marks.map((m) => m.total)) : 0;
     const bonus = first ? recorded : s?.known ? s.bonus : 0;
     const payout = u ? payoutFor(misses, rates) + bonus : paid;
     const bonusPending = s && !s.known && !recorded ? s.why : "";
-    const due = first && !recorded && s?.known ? s.bonus : 0;
+    const due = first && s?.known && (!recorded || marks.some((m) => m.typed)) ? Math.max(0, s.bonus - recorded) : 0;
     const left = u?.here === "left";
     const here = u?.here === "yes";
     const status: RowStatus = !o.records ? "unknown" : paying ? "paying" : paid ? "paid" : left ? "left" : !o.payable ? "projected"
       : !u?.account ? "unlinked" : payout === 0 ? "nothing" : failed ? "failed" : "unpaid";
     const difference = status === "paid" ? payout - paid : 0;
     const sameAccount = Boolean(first && u?.account && u.account.discordId === first.discord_user_id);
-    // on one record only: with two, what a top-up would add to can't be told
-    const topUp = status === "paid" && paidRecords.length === 1 ? due : 0;
+    const topUp = status === "paid" ? due : 0;
+    // sent only onto a single record: with two, which one holds the bonus can't be read back from what was sent
+    const sendable = here && sameAccount && paidRecords.length === 1;
     const notes = [
       !u ? "Not on this season's activity list any more." : "",
       u?.playsAs.length ? `Marked: now plays as ${u.playsAs.join(", ")}.` : "",
       u && u.keys.length > 1 ? `Counts ${u.keys.length} activity names as one user.` : "",
       u && records[0] && !u.keys.includes(records[0].user_key) ? `Paid under the name ${records[0].user_name}.` : "",
       status === "unlinked" ? u!.unlinked : "",
-      recorded && s?.known && s.bonus > recorded ? `Their No Miss streak now gives ${s.bonus.toLocaleString("en-US")} (paid with ${recorded.toLocaleString("en-US")}): the difference isn't sent from here.` : "",
+      recorded && !due && s?.known && s.bonus > recorded ? `Their No Miss streak now gives ${s.bonus.toLocaleString("en-US")} (paid with ${recorded.toLocaleString("en-US")}): the difference isn't sent from here.` : "",
       recorded && s?.known && s.bonus < recorded ? `Paid with a ${recorded.toLocaleString("en-US")} streak bonus; the counts now give ${s.bonus.toLocaleString("en-US")}.` : "",
-      due && paidRecords.length > 1 ? `Paid in two records: send the ${due.toLocaleString("en-US")} streak bonus by hand.` : "",
+      topUp && !left && paidRecords.length > 1 ? "Paid in two records: send the streak bonus by hand, then record it here." : "",
       topUp && left ? "Not on a team now, so the streak bonus isn't sent." : "",
       topUp && !left && !sameAccount ? "The payment on record isn't to their linked Discord account: send the streak bonus by hand." : "",
       paying?.error || (status === "failed" ? failed?.error : status === "paid" ? first?.error : "") || "",
@@ -254,8 +267,9 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     ];
     return {
       key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, payout, bonus, streak: s?.known ? s.seasons : null, streakWhy: s?.known ? s.why : "", bonusPending, topUp, status, left,
-      canTopUp: o.payable && here && topUp > 0 && sameAccount,
-      canMarkTopUp: o.payable && topUp > 0 && !(here && sameAccount), playsAs: u?.playsAs[0] ?? null, markedLeft: Boolean(u?.markedLeft),
+      canTopUp: o.payable && topUp > 0 && sendable,
+      canMarkTopUp: o.payable && topUp > 0 && !sendable,
+      canEnterBonus: o.payable && status === "paid" && Boolean(bonusPending), playsAs: u?.playsAs[0] ?? null, markedLeft: Boolean(u?.markedLeft),
       discordName: u?.account?.discordName ?? null, whoUnknown: status === "unlinked" && !u!.tags.length,
       paid, paidAt: first?.paid_at ?? null, paidBy: first?.paid_by ?? null, byHand: first?.source === "manual", difference,
       recordId: paying?.id ?? null, pending: paying?.pending_amount ?? null, stuck: Boolean(paying && isStuck(paying, o.now)),

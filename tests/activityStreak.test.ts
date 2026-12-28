@@ -553,12 +553,151 @@ test("history that can't be read leaves every bonus pending, logs why, and the b
   for (const name of ["Alpha", "Bravo"]) {
     const r = await x.row(name);
     assert.deepEqual([r.canPay, r.bonus], [true, 0], name);
-    assert.match(r.bonusPending, /the streak history couldn't be read/);
+    // Alpha missed a game this season: certainly no bonus, so nothing is pending for him
+    if (name === "Alpha") assert.equal(r.bonusPending, "");
+    else assert.match(r.bonusPending, /the streak history couldn't be read/);
   }
   assert.equal((await x.pay("alpha", 85_000)).status, 200);
   const [message, detail] = logged.mock.calls.at(-1)!.arguments as [string, string];
   assert.match(message, /tst, 2027 season/);
   assert.match(detail, /TypeError[\s\S]*\n\s+at /);
+});
+
+// ---------- a bonus paid outside the site ----------
+
+const bonusByHand = (x: X, expect: number, season = 2027, key = "alpha") => postPayouts("tst", { op: "mark", season, key, expect, kind: "bonus" }, x.deps);
+/** A second paid record for Alpha's season, as two accounts paid apart and joined since would leave. */
+function twoRecords(x: X, first: number, second: number) {
+  x.w.rows[0].amount = first;
+  x.w.rows.push({ ...structuredClone(x.w.rows[0]), id: "p9", user_key: "alpha-old", user_name: "Alpha-old", discord_user_id: "discord-7", amount: second });
+}
+
+test("a bonus owed across two records: shown, never sent, recorded once by hand on the first", async () => {
+  for (const [first, second] of [[100_000, 100_000], [60_000, 30_000]]) { // the second pair: both short of a season's figure
+    const x = await paidPending();
+    twoRecords(x, first, second);
+    x.settle();
+    const r = await x.row("Alpha");
+    assert.deepEqual([r.topUp, r.canTopUp, r.canMarkTopUp, r.canEnterBonus], [10_000, false, true, false], `${first} + ${second}`);
+    assert.match(r.note, /Paid in two records/);
+    assert.equal((await topUp(x)).status, 409);
+    const both = await Promise.all([bonusByHand(x, 10_000), bonusByHand(x, 10_000)]);
+    assert.deepEqual(both.map((b) => b.status).sort(), [200, 409]);
+    assert.equal((await bonusByHand(x, 10_000)).status, 409);
+    assert.deepEqual(x.w.rows.map((p) => p.amount), [first + 10_000, second]);
+    const after = await x.row("Alpha");
+    assert.deepEqual([after.bonus, after.topUp, after.canTopUp, after.canMarkTopUp, after.paid], [10_000, 0, false, false, first + second + 10_000]);
+    x.w.settings = { activityStreakBonus: { on: true, two: 40_000 } };
+    assert.equal((await x.row("Alpha")).topUp, 0, "an amount recorded from a known streak isn't reopened");
+    assert.equal(x.w.calls.length, 1);
+  }
+});
+
+/** Each way a paid line can be left with a bonus that can't be told. */
+const PENDING: [string, RegExp, number, () => Promise<X>][] = [
+  ["no week-by-week record", /no week-by-week record of 2027/, 2028, async () => {
+    const st = counted({ 1: { u: "Alpha" }, 2: { u: "Bravo" } });
+    roll(st, counted({ 1: { u: "Alpha" }, 2: { u: "Bravo" } }, 2028));
+    delete st.historyWeeks;
+    return base({ st: withSheet(st, CLEAN_S1()), d: league({ year: 2028 }) });
+  }],
+  ["a week never counted", /Week 1 of 2027 wasn't counted/, 2027, async () => {
+    const st = withSheet(clean2027(), CLEAN_S1());
+    delete st.games["100"];
+    st.wrapped = st.wrapped.slice(1);
+    st.start = "1:1";
+    return base({ st });
+  }],
+  ["an unprovable name in a tracked year", /which account played under their name in 2027/, 2028, async () => {
+    const st = clean2027();
+    st.seed = { seasons: [], gamesPerSeason: 17, rows: [], teamNames: { AAA: "Lee" } };
+    roll(st, counted({ 1: { u: "Alpha" }, 2: { u: "Bravo" } }, 2028), onAAA("Alpha", { year: 2028 }));
+    st.historyTags = { "2027": { "name:lee": [] } };
+    return base({ st, d: onAAA("Alpha", { year: 2028 }) });
+  }],
+  ["an unlinked sheet row", /isn't linked to their gamertag|has no gamertag|relink the gamertag/, 2027, async () =>
+    base({ st: withSheet(clean2027(), [row("Alpha", "AAA", [0], { ea: null }), row("Bravo", "BBB", [0])]) })],
+];
+
+for (const [what, why, season, make] of PENDING) {
+  test(`${what}: the tier amount paid outside is recorded once on the paid line`, async () => {
+    const x = await make();
+    const find = async () => (await x.view(season)).rows.find((r) => r.key === "alpha" || r.key === "name:lee")!;
+    const before = await find();
+    assert.match(before.bonusPending, why);
+    assert.equal(before.canEnterBonus, false, "the season payout is recorded first");
+    assert.equal((await bonusByHand(x, 10_000, season, before.key)).status, 409);
+    assert.equal((await x.pay(before.key, before.payout, "pay", season)).status, 200);
+    const paid = await find();
+    assert.deepEqual([paid.canEnterBonus, paid.canTopUp, paid.canMarkTopUp], [true, false, false]);
+    for (const wrong of [0, 5_000, 60_000, 100_000]) assert.equal((await bonusByHand(x, wrong, season, paid.key)).status, 400, String(wrong));
+    const both = await Promise.all([bonusByHand(x, 25_000, season, paid.key), bonusByHand(x, 25_000, season, paid.key)]);
+    assert.deepEqual(both.map((b) => b.status).sort(), [200, 409]);
+    assert.equal((await bonusByHand(x, 10_000, season, paid.key)).status, 409);
+    const after = await find();
+    assert.deepEqual([after.bonus, after.paid, after.bonusPending, after.canEnterBonus, after.topUp], [25_000, 125_000, "", false, 0]);
+    assert.equal(x.w.rows.length, 1);
+    assert.equal(x.w.calls.length, 1);
+  });
+}
+
+test("marked by hand, then the streak becomes known: nothing is sent, or only what's over", async () => {
+  for (const [typed, two, owed] of [[10_000, 10_000, 0], [25_000, 10_000, 0], [10_000, 25_000, 15_000]]) {
+    const x = await paidPending();
+    assert.equal((await bonusByHand(x, typed)).status, 200);
+    x.w.settings = { activityStreakBonus: { on: true, two } };
+    x.settle();
+    const r = await x.row("Alpha");
+    assert.deepEqual([r.bonus, r.topUp, r.canTopUp], [typed, owed, owed > 0], `typed ${typed}, known ${two}`);
+    assert.equal((await topUp(x, "alpha", two)).status, two === owed ? 200 : 409);
+    if (owed) assert.equal((await topUp(x, "alpha", owed)).status, 200);
+    assert.equal((await topUp(x, "alpha", owed || two)).status, 409);
+    assert.equal((await bonusByHand(x, owed || two)).status, 409);
+    assert.deepEqual(x.w.calls.map((c) => c.amount), owed ? [100_000, owed] : [100_000]);
+    assert.equal((await x.row("Alpha")).paid, 100_000 + typed + owed);
+  }
+});
+
+test("a recorded bonus stays recorded through a later base difference", async () => {
+  const x = base({ st: withSheet(counted({ 1: { u: "Alpha" }, 2: { u: "Bravo" } }), [row("Alpha", "AAA", [0], { ea: null }), row("Bravo", "BBB", [0])]) });
+  await x.pay("alpha", 100_000);
+  assert.equal((await bonusByHand(x, 10_000)).status, 200);
+  x.w.st.games["100"].by["1"].s = "M";
+  assert.equal((await x.row("Alpha")).difference, -15_000);
+  x.w.st.games["100"].by["1"].s = "P";
+  x.w.rows[0].misses = 1;
+  x.w.rows[0].amount = 95_000; // as if it had been paid while the miss still stood
+  const r = await x.row("Alpha");
+  assert.deepEqual([r.bonus, r.difference], [10_000, 15_000]);
+  assert.equal((await x.pay("alpha", 15_000, "difference")).status, 200);
+  x.w.st.seed!.rows[0].ea = "Alpha";
+  const after = await x.row("Alpha");
+  assert.deepEqual([after.bonus, after.paid, after.difference, after.topUp], [10_000, 110_000, 0, 0]);
+});
+
+test("with Tickets not set up a known bonus is recorded by hand instead", async () => {
+  const x = await paidPending();
+  x.settle();
+  x.w.noWallet = true;
+  const r = await x.row("Alpha");
+  assert.deepEqual([r.canTopUp, r.canMarkTopUp], [false, true]);
+  assert.equal((await bonusByHand(x, 10_000)).status, 200);
+  assert.equal((await bonusByHand(x, 10_000)).status, 409);
+  assert.equal(x.w.calls.length, 1);
+});
+
+test("a miss this season: the bonus is certainly nothing, never pending", async () => {
+  // two accounts under one name and an earlier season that can't be told either, with a miss
+  const shared = sharedName("Ay", "Bee");
+  Object.assign(shared.seed!, { seasons: ["Season 1"], rows: [row("Lee", "AAA", [0], { ea: null })] });
+  shared.games["100"].by["1"].s = "M";
+  const lee = await base({ st: shared, d: onAAA("Bee"), members: [member(1, "bee"), member(2, "bravo")] }).row("Lee");
+  assert.deepEqual([lee.bonus, lee.bonusPending, lee.canEnterBonus], [0, "", false]);
+  // and on an unlinked sheet row that would otherwise leave it open
+  const x = base({ st: withSheet(counted({ 1: { u: "Alpha", miss: [2] }, 2: { u: "Bravo" } }), [row("Alpha", "AAA", [0], { ea: null }), row("Bravo", "BBB", [0])]) });
+  const r = await x.row("Alpha");
+  assert.deepEqual([r.bonusPending, ...figures(r)], ["", 0, 0, 85_000]);
+  assert.match(r.streakWhy, /1 miss in 2027/);
 });
 
 // ---------- the same name, another person ----------

@@ -5,7 +5,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PayoutView } from "@/lib/activityPayouts/api";
-import { oneAtATime, toMark, type PayoutRow } from "@/lib/activityPayouts/rules";
+import { oneAtATime, tierAmounts, toMark, type PayoutRow } from "@/lib/activityPayouts/rules";
 
 type Answer = { ok?: boolean; result?: string; text?: string; error?: string };
 type Line = { ok: boolean; text: string };
@@ -71,8 +71,8 @@ export function ActivityPayouts({ slug }: { slug: string }) {
     return a;
   };
 
-  const markOne = async (r: PayoutRow, bonus = false) => {
-    const a = await post({ op: "mark", season: view?.season, key: r.key, expect: bonus ? r.topUp : toMark(r), ...(bonus ? { kind: "bonus" } : {}) });
+  const markOne = async (r: PayoutRow, bonus = false, amount = bonus ? r.topUp : toMark(r)) => {
+    const a = await post({ op: "mark", season: view?.season, key: r.key, expect: amount, ...(bonus ? { kind: "bonus" } : {}) });
     setLog((l) => [...l, { ok: Boolean(a.ok), text: `${r.name}: ${a.text || a.error || "That didn't work."}` }]);
     return a;
   };
@@ -112,6 +112,13 @@ export function ActivityPayouts({ slug }: { slug: string }) {
 
   /** With the streak bonus on, a paid row is marked too: "Now plays as" on an old gamertag's row is what settles a later streak. */
   const marksStreak = (r: PayoutRow) => Boolean(view?.streak.on) && r.status === "paid";
+
+  /** A pending bonus paid outside the site: the admin says which tier amount it was. */
+  const recordPaidBonus = (r: PayoutRow, amount: number) => {
+    if (confirm(`Record a ${n0(amount)} No Miss streak bonus to ${r.name} for ${view?.season} as already paid outside the site? No Tickets are sent, and this can't be undone here.`)) {
+      void run(() => markOne(r, true, amount));
+    }
+  };
 
   const unmarked = view?.rows.filter((r) => r.canMark) ?? [];
   const unmarkedTotal = unmarked.reduce((s, r) => s + toMark(r), 0);
@@ -218,7 +225,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
           {!view.channel.tickets && <p className="muted small">This needs Tickets set up for the league (Markets setup or /marketmode), with UnbelievaBoat and the league&apos;s linked Discord server (/link). Nothing is posted without them.</p>}
           {view.why && <p className="notice">{view.why}</p>}
           {view.blocked && <p className="notice error">{view.blocked}</p>}
-          {pending > 0 && <p className="notice">{pending === 1 ? "1 user's No Miss bonus is" : `${pending} users' No Miss bonuses are`} pending: the streak can&apos;t be worked out yet, and each row says what&apos;s missing. The rest of their payout isn&apos;t held; once a streak is settled, send the bonus from that row.</p>}
+          {pending > 0 && <p className="notice">{pending === 1 ? "1 user's No Miss bonus is" : `${pending} users' No Miss bonuses are`} pending: the streak can&apos;t be worked out yet, and each row says what&apos;s missing. The rest of their payout isn&apos;t held; once a streak is settled, send the bonus from that row. A bonus paid outside the site is recorded there too.</p>}
           {rows.length ? (
             <div className="tbl-wrap">
               <table className="tbl mk-audit">
@@ -253,6 +260,12 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                           )) : r.status !== "paid" && r.status !== "left" && <button type="button" className="btn ghost" disabled={busy || !r.canPay} onClick={() => confirmPay(r, "pay")}>Pay</button>}
                         {r.canTopUp && <>{" "}<button type="button" className="btn ghost" disabled={busy} onClick={() => confirmPay(r, "bonus")}>Send {n0(r.topUp)} bonus</button></>}
                         {r.canMarkTopUp && <>{" "}<button type="button" className="btn ghost" disabled={busy} onClick={() => confirmMarkBonus(r)}>Mark bonus paid by hand</button></>}
+                        {r.canEnterBonus && <>{" "}
+                          <select aria-label={`Mark ${r.name}'s bonus paid by hand`} value="" disabled={busy} onChange={(e) => recordPaidBonus(r, Number(e.target.value))}>
+                            <option value="" disabled>Mark bonus paid by hand…</option>
+                            {tierAmounts(view.streak).map((x) => <option key={x} value={x}>{n0(x)}</option>)}
+                          </select>
+                        </>}
                         {!r.markedLeft && (r.status === "left" || (r.left && (r.difference > 0 || marksStreak(r)))) && <>{" "}
                           <select aria-label={`${r.name} now plays as`} value="" disabled={busy || !view.current} onChange={(e) => playsAs(r, e.target.value)}>
                             <option value="" disabled>Now plays as…</option>

@@ -27,6 +27,9 @@ const broken = (why: string): Result => ({ state: "broken", why });
 const unknown = (why: string): Result => ({ state: "unknown", why });
 const missed = (n: number, year: number) => broken(`${n} miss${n === 1 ? "" : "es"} in ${year}`);
 
+/** No streak: they missed a game in the season being paid. */
+const none = (u: PayUser, season: number): Streak => ({ seasons: 0, known: true, bonus: 0, why: missed(u.misses, season).why });
+
 /** A season's entry for one name or account: who it was tied to, and the teams it was on. */
 type Entry = { key: string; tags: string[]; teams: string[] };
 const byName = (e: Entry) => e.key.startsWith("name:");
@@ -134,6 +137,8 @@ export function streaksFor({ st, d, season, users, members, cfg }: StreakInput):
   };
 
   const streak = (u: PayUser): Streak => {
+    // a miss in the season being paid: certainly no streak, whatever else can't be told
+    if (u.misses > 0) return none(u, season);
     const ids = idsOf(u);
     // low: unknown seasons taken as broken; high: taken as No Miss
     let low = 0, high = 0, certain = true, why = "", doubt = "";
@@ -158,6 +163,6 @@ export function safeStreaks(input: StreakInput): Map<string, Streak> {
   try { return streaksFor(input); }
   catch (e) {
     console.error(`activity payouts: the streaks couldn't be worked out (${input.slug}, ${input.season} season)`, e instanceof Error ? e.stack : e);
-    return new Map(input.users.map((u) => [u.key, { seasons: 0, known: false, bonus: 0, why: "the streak history couldn't be read" }]));
+    return new Map(input.users.map((u) => [u.key, u.misses > 0 ? none(u, input.season) : { seasons: 0, known: false, bonus: 0, why: "the streak history couldn't be read" }]));
   }
 }

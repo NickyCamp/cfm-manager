@@ -89,7 +89,7 @@ const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
 /** A user's status on the post; "" while the season is only projected. No admin's name: the channel is public. */
 export function statusLabel(r: PayoutRow): string {
   switch (r.status) {
-    case "paid": return `${r.byHand ? "Paid by hand" : "Paid"}${r.paid !== r.payout ? ` ${n0(r.paid)}` : ""}${r.difference > 0 ? (r.left ? (r.markedLeft ? " · left the league" : " · not on a team") : ` · ${n0(r.difference)} owed`) : ""}`;
+    case "paid": return `${r.byHand ? "Paid by hand" : "Paid"}${r.paid !== r.payout ? ` ${n0(r.paid)}` : ""}${notSent(r) ? (r.markedLeft ? " · left the league" : " · not on a team") : r.difference > 0 ? ` · ${n0(r.difference)} owed` : ""}`;
     case "left": return r.markedLeft ? "Left the league" : "Not on a team now";
     case "unpaid": case "failed": return "Unpaid";
     case "unlinked": return "Not linked";
@@ -100,10 +100,10 @@ export function statusLabel(r: PayoutRow): string {
 }
 
 /** A user on no team now or marked as left, with money on their row that would otherwise be sent. */
-const notSent = (r: PayoutRow) => r.status === "left" || (r.status === "paid" && r.left && r.difference > 0);
+const notSent = (r: PayoutRow) => r.status === "left" || (r.status === "paid" && r.left && (r.difference > 0 || r.topUp > 0));
 
 /** The picture's streak column. */
-const streakLabel = (r: PayoutRow) => (r.topUp ? `+${n0(r.topUp)} not sent` : r.bonus ? `${r.streak != null && r.streak >= 2 ? `${r.streak}${r.streak >= 4 ? "+" : ""} in a row · ` : ""}+${n0(r.bonus)}` : r.bonusPending ? "Pending" : "—");
+const streakLabel = (r: PayoutRow) => (r.topUp && !r.left ? `+${n0(r.topUp)} not sent` : r.bonus ? `${r.streak != null && r.streak >= 2 ? `${r.streak}${r.streak >= 4 ? "+" : ""} in a row · ` : ""}+${n0(r.bonus)}` : r.bonusPending ? "Pending" : "—");
 
 /** Nobody on a finished season's table can still be paid, a paid user whose season turned out to be worth more included, or who
  *  has a streak bonus still to be sent. */
@@ -125,7 +125,7 @@ export function postModel(v: PayoutView, o: { slug: string; leagueName: string }
     .map((r) => ({ name: r.name, teams: r.teams, misses: r.misses, payout: r.payout, status: statusLabel(r), ...(streak.on ? { streak: streakLabel(r) } : {}) }));
   const total = v.rows.reduce((s, r) => s + r.payout, 0);
   const paid = v.rows.reduce((s, r) => s + r.paid, 0);
-  const owed = v.rows.reduce((s, r) => s + (r.status === "unpaid" || r.status === "failed" || r.status === "unlinked" ? r.payout : notSent(r) ? 0 : Math.max(0, r.difference)), 0);
+  const owed = v.rows.reduce((s, r) => s + (r.status === "unpaid" || r.status === "failed" || r.status === "unlinked" ? r.payout : notSent(r) ? 0 : Math.max(0, r.difference) + r.topUp), 0);
   const content = [
     `**${label}**`,
     `${rates}. Total: ${n0(total)} Tickets.`,
@@ -264,19 +264,30 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
     const current = state.posts.find((p) => p.season === cur.season);
     const older = state.posts.filter((p) => p.season < cur.season);
     const opening = !current && (!older.length || cur.rows.length > 0);
-    let reuse: string | null = null;
+    // The current season is drawn first, so earlier posts can't use up its time. Only the newest earlier one is looked at before
+    // it: a finished, paid-up one is what a new season's post takes over.
+    const newest = opening ? older[older.length - 1] : undefined;
+    const newestView = newest ? await deps.view(slug, lg.id, newest.season) : null;
+    const reuse = newest && newestView!.setup && (newestView!.season !== newest.season || settled(newestView!)) ? newest : null;
+    if (current) {
+      const made = await update(cur, current.messageId || null);
+      if (typeof made === "object") current.messageId = made.id;
+    } else if (opening) {
+      const made = await update(cur, reuse?.messageId || null);
+      if (reuse) drop(reuse);
+      // listed even if it failed, so it's tried again; a replaced message is kept under the new season to be edited then
+      state.posts.push({ season: cur.season, messageId: typeof made === "object" ? made.id : (reuse?.messageId ?? "") });
+    }
+    // on record before the earlier posts take any time; a failure here is met again by the save at the end
+    if (older.length) await deps.save(lg.id, structuredClone(state)).catch(() => {});
     for (const p of older) {
-      const v = await deps.view(slug, lg.id, p.season);
+      if (p === reuse) continue;
+      const v = p === newest ? newestView! : await deps.view(slug, lg.id, p.season);
       // no league data: nothing is known about that season, so its post is neither replaced nor dropped
       if (!v.setup) { problems.push("couldn't read the league's data"); continue; }
       const there = v.season === p.season; // false: nothing was counted that season
       const done = !there || settled(v);
-      if (done && opening && p === older[older.length - 1]) {
-        reuse = p.messageId || null;
-        drop(p);
-        continue;
-      }
-      // kept while someone on it is owed, or while there's no newer post below it
+      // kept while someone on it is owed, or while there's no newer post
       const keep = !done || !(current || opening);
       if (!there) { if (!keep) drop(p); continue; }
       let res = p.messageId ? await put(v, p.messageId) : "gone";
@@ -288,14 +299,6 @@ async function redraw(slug: string, repair: boolean, deps: ChannelDeps): Promise
       if (typeof res === "object") p.messageId = res.id;
       // once a newer post is below it, a paid-up one stays as it is
       if (!keep && res !== "failed") drop(p);
-    }
-    if (current) {
-      const made = await update(cur, current.messageId || null);
-      if (typeof made === "object") current.messageId = made.id;
-    } else if (opening) {
-      const made = await update(cur, reuse);
-      // listed even if it failed, so it's tried again; a replaced message is kept under the new season to be edited then
-      state.posts.push({ season: cur.season, messageId: typeof made === "object" ? made.id : (reuse ?? "") });
     }
   } finally {
     await deps.save(lg.id, state);

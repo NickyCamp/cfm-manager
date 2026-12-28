@@ -27,7 +27,8 @@ export type PayArgs = ClaimArgs & {
   kind: "pay" | "difference" | "bonus";
   amount: number; by: string; token: string; now: () => Date; send: Send;
 };
-export type MarkArgs = ClaimArgs & { amount: number; by: string; now: () => Date; bonusOnly?: boolean };
+export type MarkArgs = ClaimArgs & { amount: number; by: string; now: () => Date; bonusOnly?: boolean;
+  /** Written with a bonus recorded by hand (rules.ts bonusMark). */ mark?: string };
 export type PayResult = { result: "paid" | "failed" | "unsure" | "taken" | "error"; text: string };
 
 const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
@@ -148,7 +149,7 @@ export async function markDifference(a: MarkArgs): Promise<PayResult> {
   const r = a.records.find((x) => x.status === "paid" && x.amount > 0);
   if (!r) return TAKEN;
   const done = await a.db.update(a.leagueId, r.id, { status: "paid", amount: r.amount }, {
-    amount: r.amount + a.amount, misses: a.bonusOnly ? r.misses : a.user.misses, aliases: aliasesOf(a.user, r.aliases), error: null, paid_at: a.now().toISOString(), paid_by: `${a.by} (${a.bonusOnly ? "bonus" : "difference"} by hand)`,
+    amount: r.amount + a.amount, misses: a.bonusOnly ? r.misses : a.user.misses, aliases: [...aliasesOf(a.user, r.aliases), ...(a.mark ? [a.mark] : [])], error: null, paid_at: a.now().toISOString(), paid_by: `${a.by} (${a.bonusOnly ? "bonus" : "difference"} by hand)`,
   });
   if (!done.ok) return done.taken ? TAKEN : { result: "error", text: "Couldn't save the payout record." };
   return done.changed ? { result: "paid", text: `Marked the ${n0(a.amount)} ${a.bonusOnly ? "bonus" : "difference"} as paid by hand. Nothing was sent.` } : TAKEN;

@@ -280,6 +280,45 @@ test("an older post stays while a streak bonus on it is still to be sent", async
   assert.equal(old.picture.rows.find((r) => /alpha/i.test(r.name))!.streak, "+10,000 not sent");
 });
 
+test("a bonus across two records is shown as not sent and counted as owed; one for someone who left is neither", async () => {
+  const st = cleanSeason();
+  st.seed!.rows[0].ea = null;
+  const x = server({ settings: STREAK, st });
+  await x.redraw();
+  await x.press();
+  x.w.st.seed!.rows[0].ea = "Alpha";
+  x.w.rows.push({ ...structuredClone(x.w.rows.find((r) => r.user_key === "alpha")!), id: "p9", user_key: "alpha-old", user_name: "Alpha-old", aliases: ["alpha"], discord_user_id: "discord-7" });
+  await x.redraw();
+  const alpha = () => x.s.messages[0].picture.rows.find((r) => r.name === "Alpha")!;
+  assert.equal(alpha().streak, "+10,000 not sent");
+  assert.match(x.s.messages[0].content, /still unpaid 10,000\./);
+  x.w.d = league({}, [team(1, "AAA", "Someone"), team(2, "BBB", "Bravo")]);
+  await x.redraw();
+  assert.deepEqual([alpha().streak, alpha().status.endsWith(" · not on a team")], ["—", true]);
+  assert.match(x.s.messages[0].content, /still unpaid 0\./);
+});
+
+// ---------- old posts never cost the current one its draw ----------
+
+test("with several old posts the current season's is drawn and on record, however slow they are", async () => {
+  for (const opening of [false, true]) {
+    const x = server();
+    x.s.channels.push({ id: "chan-0", name: "activity-payouts", type: 0, parent_id: "cat" } as (typeof x.s.channels)[number]);
+    const seasons = [2024, 2025, 2026, ...(opening ? [] : [2027])];
+    x.s.messages = seasons.map((season) => ({ id: `old-${season}`, content: `**${season} activity payouts**`, components: [], picture: { title: "", subtitle: "", rows: [], total: 0 }, edits: 0 }));
+    x.s.saved = { channelId: "chan-0", posts: seasons.map((season) => ({ season, messageId: `old-${season}` })) };
+    const view = x.chan.view;
+    // opening: the newest earlier season is the one post looked at before the current one
+    x.chan.view = (slug, id, season) => (season !== null && season < (opening ? 2026 : 2027) ? new Promise<never>(() => {}) : view(slug, id, season));
+    const res = await redrawPayoutPost(SLUG, { ms: 200 }, x.chan);
+    assert.match(res.problem!, /Ran out of time/, String(opening));
+    const taken = x.s.messages.find((m) => m.id === (opening ? "old-2026" : "old-2027"))!;
+    assert.match(taken.content, /^\*\*2027 activity payouts/);
+    assert.equal(taken.edits, 1);
+    assert.equal(x.s.saved!.posts.find((p) => p.season === 2027)!.messageId, taken.id);
+  }
+});
+
 // ---------- failures stay here ----------
 
 test("without the table there is no button, and a press says the database isn't ready", async () => {
@@ -503,7 +542,7 @@ test("a finished season's unpaid post comes back when it's deleted, or its chann
   x.s.channels = x.s.channels.filter((c) => c.id === "cat");
   x.s.messages = [];
   await x.redraw();
-  assert.deepEqual(x.s.messages.map((m) => m.content.slice(2, 6)), ["2027", "2028"]);
+  assert.deepEqual(x.s.messages.map((m) => m.content.slice(2, 6)), ["2028", "2027"]); // the current season is drawn first
   await x.redraw();
   assert.equal(x.s.messages.length, 2);
 });
@@ -824,6 +863,7 @@ test("a pending bonus: Pay all pays the base without it, never tops it up, and t
   x.w.st.seed!.rows[0] = { name: "Alpha", team: "AAA", ea: "Alpha", misses: [0] };
   await x.redraw();
   assert.equal(x.s.messages[0].picture.rows.find((r) => r.name === "Alpha")!.streak, "+10,000 not sent");
+  assert.match(x.s.messages[0].content, /Paid 210,000 · still unpaid 10,000\./);
   assert.deepEqual(buttons(x.s.messages[0]), []);
   assert.match((await x.press(id)).reply, /figures changed|paid 0/);
   assert.match((await x.press(`actpay|2027|${SLUG}`)).reply, /figures changed/);
