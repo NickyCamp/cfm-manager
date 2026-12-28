@@ -217,7 +217,7 @@
         "2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only).",
         "1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\".",
         "Stat limits against the CPU: 0 played games checked; 1 left out because it isn't known whether it was played or simmed.",
-        "Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers."
+        "Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers. Until then, players and teams within 5 points of a limit are listed too."
       ],
       "checked": "2 games",
       "about": [
@@ -234,7 +234,7 @@
         {
           "title": "🏈 Game audit",
           "url": "https://x.test/l/demo/admin/audit?k=games",
-          "description": "**3 violations** · 2 to watch on 1 team\n\n**AAA Team 1** · user-one\n🚫 Catches in a game: Player No3 (WR): 12 of 15 catches (80%) in Wk 1 BBB @ AAA; limit 50% at 10+\n🚫 Catches in a game: Player No3 (WR): 11 of 12 catches (91.7%) in Wk 3 CCC @ AAA (sim?); limit 50% at 10+\n🚫 Play-calling split: 88% passing (22 pass plays, 3 runs) in Wk 1 BBB @ AAA; limit 80% either way\n⚠️ Season catch share: Player No3 (WR): 37 of 41 team catches (90.2%) so far (3 games, 1 simmed); limit 40%\n⚠️ Pass/rush TD split: 6 passing to 0 rushing TDs (100% passing) so far (3 games, 1 simmed); limit 80/20 · needs 2 more rushing TDs at this pace\n\n_2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only)._\n_1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\"._\n_Stat limits against the CPU: 0 played games checked; 1 left out because it isn't known whether it was played or simmed._\n_Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers._",
+          "description": "**3 violations** · 2 to watch on 1 team\n\n**AAA Team 1** · user-one\n🚫 Catches in a game: Player No3 (WR): 12 of 15 catches (80%) in Wk 1 BBB @ AAA; limit 50% at 10+\n🚫 Catches in a game: Player No3 (WR): 11 of 12 catches (91.7%) in Wk 3 CCC @ AAA (sim?); limit 50% at 10+\n🚫 Play-calling split: 88% passing (22 pass plays, 3 runs) in Wk 1 BBB @ AAA; limit 80% either way\n⚠️ Season catch share: Player No3 (WR): 37 of 41 team catches (90.2%) so far (3 games, 1 simmed); limit 40%\n⚠️ Pass/rush TD split: 6 passing to 0 rushing TDs (100% passing) so far (3 games, 1 simmed); limit 80/20 · needs 2 more rushing TDs at this pace\n\n_2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only)._\n_1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\"._\n_Stat limits against the CPU: 0 played games checked; 1 left out because it isn't known whether it was played or simmed._\n_Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers. Until then, players and teams within 5 points of a limit are listed too._",
           "fields": [
             {
               "name": "Rules checked",
@@ -300,7 +300,7 @@
         "2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only).",
         "1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\".",
         "Stat limits against the CPU: 0 played games checked; 1 left out because it isn't known whether it was played or simmed.",
-        "Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers."
+        "Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers. Until then, players and teams within 5 points of a limit are listed too."
       ],
       "checked": "2 games",
       "about": [
@@ -317,7 +317,7 @@
         {
           "title": "🏈 Game audit",
           "url": "https://x.test/l/demo/admin/audit?k=games",
-          "description": "**3 violations** · 2 to watch on 1 team\n\n**AAA Team 1** · user-one\n🚫 Catches in a game: Player No3 (WR): 12 of 15 catches (80%) in Wk 1 BBB @ AAA; limit 50% at 10+\n🚫 Catches in a game: Player No3 (WR): 11 of 12 catches (91.7%) in Wk 3 CCC @ AAA (sim?); limit 50% at 10+\n🚫 Play-calling split: 88% passing (22 pass plays, 3 runs) in Wk 1 BBB @ AAA; limit 80% either way\n⚠️ Season catch share: Player No3 (WR): 37 of 41 team catches (90.2%) so far (3 games, 1 simmed); limit 40%\n⚠️ Pass/rush TD split: 6 passing to 0 rushing TDs (100% passing) so far (3 games, 1 simmed); limit 80/20 · needs 2 more rushing TDs at this pace\n\n_2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only)._\n_1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\"._\n_Stat limits against the CPU: 0 played games checked; 1 left out because it isn't known whether it was played or simmed._\n_Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers._",
+          "description": "**3 violations** · 2 to watch on 1 team\n\n**AAA Team 1** · user-one\n🚫 Catches in a game: Player No3 (WR): 12 of 15 catches (80%) in Wk 1 BBB @ AAA; limit 50% at 10+\n🚫 Catches in a game: Player No3 (WR): 11 of 12 catches (91.7%) in Wk 3 CCC @ AAA (sim?); limit 50% at 10+\n🚫 Play-calling split: 88% passing (22 pass plays, 3 runs) in Wk 1 BBB @ AAA; limit 80% either way\n⚠️ Season catch share: Player No3 (WR): 37 of 41 team catches (90.2%) so far (3 games, 1 simmed); limit 40%\n⚠️ Pass/rush TD split: 6 passing to 0 rushing TDs (100% passing) so far (3 games, 1 simmed); limit 80/20 · needs 2 more rushing TDs at this pace\n\n_2 played games checked for per-game rules; 1 simmed game left out of those but counted in season totals (regular season only)._\n_1 game's sim status was never seen by a sync, so it's counted as user games and marked \"sim?\"._\n_Stat limits against the CPU: 0 played games checked; 1 left out because it isn't known whether it was played or simmed._\n_Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers. Until then, players and teams within 5 points of a limit are listed too._",
           "fields": [
             {
               "name": "Rules checked",

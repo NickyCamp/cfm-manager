@@ -17,8 +17,9 @@
 //                              CB -> S if AGE >= 30 or SPD <= 87
 //                              CB -> S (needs approval)     (an admin approves or rejects each one)
 //
-// Findings: "violation" breaks a rule, "watch" will if it holds (season totals), "approval" waits for an
-// admin to approve or reject it, "review" is one the data can't settle, so an admin checks it.
+// Findings: "violation" breaks a rule, "watch" will if it holds (season totals) or is a season total close to
+// its limit (NEAR), "approval" waits for an admin to approve or reject it, "review" is one the data can't
+// settle, so an admin checks it.
 //
 // The transaction-log rules (cuts, trades, signings, name changes) are in auditLog.ts.
 //
@@ -160,6 +161,15 @@ const SPECIAL = new Set(["K", "P", "LS"]);
 const sideOf = (pos: string) => (OFFENSE.has(pos) ? "offense" : SPECIAL.has(pos) ? "special teams" : "defense");
 const name = (p: Pick<Player, "first" | "last">) => `${p.first} ${p.last}`;
 const pct = (x: number) => `${Math.round(x * 1000) / 10}%`;
+
+/** While the regular season runs, the season limits (catch share, pass/rush TD split) also list who is this close
+ *  under one, as a share: 5 percentage points (Nick, 2026-12-28). */
+export const NEAR = 0.05;
+/** Ends a near item's words; auditKeys.ts knows one from an over-limit finding by it. */
+export const NEAR_LIMIT = `within ${NEAR * 100} points of the limit`;
+/** At the limit or less than NEAR under it. The margin is for float error: 0.35 - 0.05 comes out just under 0.3,
+ *  and a share exactly NEAR under the limit isn't near. */
+const nearLimit = (share: number, limit: number) => share <= limit && share - (limit - NEAR) > 1e-9;
 
 const rosterOf = (d: LeagueData, teamId?: number) => d.players.filter((p) => !p.gone && p.team && (!teamId || p.team === teamId));
 
@@ -551,15 +561,18 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   };
   for (const [tid, a] of season) {
     for (const [pid, rc] of g.seasonCatch.on ? a.byP : []) {
-      if (a.rc < 20 || rc / a.rc <= g.seasonCatch.share) continue;
+      if (a.rc < 20) continue;
+      const over = rc / a.rc > g.seasonCatch.share;
+      if (!over && (regDone || !nearLimit(rc / a.rc, g.seasonCatch.share))) continue;
       const p = players.get(pid);
-      findings.push({ team: tid, severity: sev, rule: "Season catch share", players: [pid], text: `${p ? name(p) : pid} (${p?.pos ?? "?"}): ${rc} of ${a.rc} team catches (${pct(rc / a.rc)})${tail}${basis(tid)}; limit ${pct(g.seasonCatch.share)}` });
+      findings.push({ team: tid, severity: sev, rule: "Season catch share", players: [pid], text: `${p ? name(p) : pid} (${p?.pos ?? "?"}): ${rc} of ${a.rc} team catches (${pct(rc / a.rc)})${tail}${basis(tid)}; limit ${pct(g.seasonCatch.share)}${over ? "" : ` · ${NEAR_LIMIT}`}` });
     }
     const tds = a.ptd + a.rtd;
     const max = g.tdSplit.passShare;
-    if (g.tdSplit.on && tds >= 5 && a.ptd / tds > max) {
+    const over = a.ptd / tds > max;
+    if (g.tdSplit.on && tds >= 5 && (over || (!regDone && nearLimit(a.ptd / tds, max)))) {
       const need = Math.ceil(a.ptd * (1 - max) / max - a.rtd);
-      findings.push({ team: tid, severity: sev, rule: "Pass/rush TD split", text: `${a.ptd} passing to ${a.rtd} rushing TDs (${pct(a.ptd / tds)} passing)${tail}${basis(tid)}; limit ${Math.round(max * 100)}/${Math.round(100 - max * 100)}${regDone ? "" : ` · needs ${need} more rushing TD${need === 1 ? "" : "s"} at this pace`}` });
+      findings.push({ team: tid, severity: sev, rule: "Pass/rush TD split", text: `${a.ptd} passing to ${a.rtd} rushing TDs (${pct(a.ptd / tds)} passing)${tail}${basis(tid)}; limit ${Math.round(max * 100)}/${Math.round(100 - max * 100)}${regDone ? "" : over ? ` · needs ${need} more rushing TD${need === 1 ? "" : "s"} at this pace` : ` · ${NEAR_LIMIT}`}` });
     }
   }
   // Play calling: either way over the share, in a played game. A game decided by blowoutMargin or more (0: never) lets
@@ -635,7 +648,7 @@ export function auditGames(d: LeagueData, input: LeagueRules | AuditRules, teamI
   }
   if (marked.size) notes.push(`Marked as played vs the CPU with /cpugame: ${marked.size} game${marked.size === 1 ? "" : "s"}. Only that user's side is checked, and only when EA reports the game played.`);
   if (d.lineTeamFix?.fixed) notes.push(`${d.lineTeamFix.fixed} stat lines EA had moved to a player's new team were put back on the team he played for${d.lineTeamFix.unresolved ? ` (${d.lineTeamFix.unresolved} couldn't be placed)` : ""}.`);
-  if (!regDone && (g.seasonCatch.on || g.tdSplit.on)) notes.push("Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers.");
+  if (!regDone && (g.seasonCatch.on || g.tdSplit.on)) notes.push(`Season limits are marked ⚠️ until the regular season ends, since they apply to final numbers. Until then, players and teams within ${NEAR * 100} points of a limit are listed too.`);
   if (pad.lateLead.on) notes.push("Late-lead aggression is turned on but isn't checked: the league data has no play-by-play.");
   return { kind: "games", findings, notes, checked: `${games.length} games` };
 }
