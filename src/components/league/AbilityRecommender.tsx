@@ -486,8 +486,8 @@ function RouteBadge({ route, eml }: { route: UpgradeRoute; eml: boolean }) {
   return <span className="abrec-st abrec-st-hybrid">XP + Store</span>;
 }
 
-/** The "Incentives:" line of a player's "How to upgrade" cell (EML only). */
-function IncentivePathLine({ figures, slug, playerId, fallback }: {
+/** The "Incentives:" line of a player's "How to upgrade" cell (EML only); `fallback` when there is nothing to say. */
+function incentivePathLine({ figures, slug, playerId, fallback }: {
   figures: PlayerIncentives | null | undefined; slug: string; playerId: number;
   /** Shown instead when incentives have nothing to say about him. */
   fallback: ReactNode;
@@ -524,6 +524,82 @@ function IncentivePathLine({ figures, slug, playerId, fallback }: {
         <div className="small muted">
           Overall and archetype ratings: plan these in the{" "}
           <Link href={`/l/${slug}/archetypes?player=${playerId}&incentives=1`}>archetype calculator</Link> with EML Incentives ticked.
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A player's "How to upgrade" cell: every path, or only the one picked in the filter. */
+function HowToUpgrade({ u, route, eml, incentives, slug }: {
+  u: PlayerUpgradePlan; route: RouteFilter; eml: boolean;
+  incentives: Map<number, PlayerIncentives | null> | null;
+  slug: string;
+}) {
+  const incentive = incentives
+    ? incentivePathLine({
+      figures: incentives.get(u.playerId), slug, playerId: u.playerId,
+      // without the Store line, the cell of a player whose only path was the store could be left empty
+      fallback: eml && u.route === "store" && !incentivesHelp(incentives.get(u.playerId))
+        ? <div className="abrec-up-path small muted">No Madden XP bucket or incentive reaches these ratings.</div>
+        : null,
+    })
+    : null;
+  // EML shows no Store line, so store targets don't fill the cell there
+  const nextSlot = u.maddenBuckets.length === 0 && (eml || u.storeTargets.length === 0) ? u.nextSlotMilestone : null;
+  const has = {
+    madden: u.maddenBuckets.length > 0 || Boolean(nextSlot),
+    store: !eml && u.storeTargets.length > 0,
+    incentives: Boolean(incentive),
+  };
+  // A player can be listed under a path that has nothing to put here (only a "would add" entry uses it): show every
+  // path then, so the filter never blanks a cell.
+  const only = route !== "all" && has[route] ? route : null;
+  const shows = (path: keyof typeof has) => only === null || only === path;
+  return (
+    <div className="abrec-up-paths">
+      {shows("madden") && u.maddenBuckets.map((b) => (
+        <div key={b.name} className="abrec-up-path">
+          <div>
+            <span className="abrec-up-k">Madden XP:</span>{" "}
+            <strong className="abrec-up-bucket">{b.name}</strong>{" "}
+            <span className="small muted">→ targets {b.covers.join(", ")}</span>
+          </div>
+          <div className="small muted">
+            Bucket usually upgrades: {b.usuallyUpgrades.join(", ")}
+          </div>
+        </div>
+      ))}
+      {shows("store") && has.store && (
+        <div className="abrec-up-path">
+          <div>
+            <span className="abrec-up-k">Store:</span>{" "}
+            {u.storeTargets.map((st, si) => (
+              <span key={st.key}>
+                {si > 0 && " · "}
+                <strong className="abrec-up-store">
+                  +{st.minDelta === st.maxDelta ? st.minDelta : `${st.minDelta}–${st.maxDelta}`} {st.short}
+                </strong>
+                {st.have != null && (
+                  <span className="small muted">
+                    {" "}({st.have}→{st.minNeeded === st.maxNeeded ? st.minNeeded : `${st.minNeeded}/${st.maxNeeded}`})
+                  </span>
+                )}
+              </span>
+            ))}
+          </div>
+          <div className="small muted">
+            Physical / rare XP roll
+            {u.storeTargets.some((s) => s.rareBuckets.length > 0) && (
+              <> · rare in {[...new Set(u.storeTargets.flatMap((s) => s.rareBuckets))].slice(0, 3).join(" / ")}</>
+            )}
+          </div>
+        </div>
+      )}
+      {shows("incentives") && incentive}
+      {shows("madden") && nextSlot && (
+        <div className="abrec-up-path small muted">
+          Spend Madden XP in his highest-OVR archetype to push {u.ovr} → {nextSlot.unlockOvr} OVR.
         </div>
       )}
     </div>
@@ -675,61 +751,7 @@ function UpgradesPanel({
                     )}
                   </td>
                   <td>
-                    <div className="abrec-up-paths">
-                      {u.maddenBuckets.map((b) => (
-                        <div key={b.name} className="abrec-up-path">
-                          <div>
-                            <span className="abrec-up-k">Madden XP:</span>{" "}
-                            <strong className="abrec-up-bucket">{b.name}</strong>{" "}
-                            <span className="small muted">→ targets {b.covers.join(", ")}</span>
-                          </div>
-                          <div className="small muted">
-                            Bucket usually upgrades: {b.usuallyUpgrades.join(", ")}
-                          </div>
-                        </div>
-                      ))}
-                      {!eml && u.storeTargets.length > 0 && (
-                        <div className="abrec-up-path">
-                          <div>
-                            <span className="abrec-up-k">Store:</span>{" "}
-                            {u.storeTargets.map((st, si) => (
-                              <span key={st.key}>
-                                {si > 0 && " · "}
-                                <strong className="abrec-up-store">
-                                  +{st.minDelta === st.maxDelta ? st.minDelta : `${st.minDelta}–${st.maxDelta}`} {st.short}
-                                </strong>
-                                {st.have != null && (
-                                  <span className="small muted">
-                                    {" "}({st.have}→{st.minNeeded === st.maxNeeded ? st.minNeeded : `${st.minNeeded}/${st.maxNeeded}`})
-                                  </span>
-                                )}
-                              </span>
-                            ))}
-                          </div>
-                          <div className="small muted">
-                            Physical / rare XP roll
-                            {u.storeTargets.some((s) => s.rareBuckets.length > 0) && (
-                              <> · rare in {[...new Set(u.storeTargets.flatMap((s) => s.rareBuckets))].slice(0, 3).join(" / ")}</>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                      {incentives && (
-                        <IncentivePathLine
-                          figures={incentives.get(u.playerId)} slug={slug} playerId={u.playerId}
-                          // without the Store line, the cell of a player whose only path was the store could be left empty
-                          fallback={eml && u.route === "store" && !incentivesHelp(incentives.get(u.playerId))
-                            ? <div className="abrec-up-path small muted">No Madden XP bucket or incentive reaches these ratings.</div>
-                            : null}
-                        />
-                      )}
-                      {/* EML shows no Store line, so store targets don't fill the cell there */}
-                      {u.maddenBuckets.length === 0 && (eml || u.storeTargets.length === 0) && u.nextSlotMilestone && (
-                        <div className="abrec-up-path small muted">
-                          Spend Madden XP in his highest-OVR archetype to push {u.ovr} → {u.nextSlotMilestone.unlockOvr} OVR.
-                        </div>
-                      )}
-                    </div>
+                    <HowToUpgrade u={u} route={routeFilter} eml={eml} incentives={incentives} slug={slug} />
                   </td>
                 </tr>
               ))}
