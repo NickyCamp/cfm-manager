@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { depsForAdmin, getPayouts, NO_CURRENT, NO_TICKETS, NOT_READY, postPayouts, redrawAfter, seasonView, type PayoutView } from "../src/lib/activityPayouts/api";
-import { payoutPostStep } from "../src/lib/discord/activity";
+import { keepSeason, payoutPostStep } from "../src/lib/discord/activity";
 import { FIGURES_CHANGED, ONLY_ADMINS, POSTING_OFF, payAllTap, realChannelDeps, redrawPayoutPost, removePayoutChannel, type ChannelDeps, type PayAllEnv, type PayAllTap, type PayoutChannel } from "../src/lib/discord/activityPayoutChannel";
 import { removeActivityChannels } from "../src/lib/discord/activity";
 import type { PayoutPicture } from "../src/lib/discord/activityPayoutImage";
@@ -258,6 +258,26 @@ test("next season, someone unpaid: the finished post stays with its button and t
   await x.redraw();
   assert.deepEqual([x.statuses(old), buttons(old), x.s.messages.length], [{ alpha: "Paid", bravo: "Paid" }, [], 2]);
   assert.deepEqual(x.s.saved!.posts, [{ season: 2028, messageId: "msg-2" }], "a paid-up older post is left as it is");
+});
+
+test("an older post stays while a streak bonus on it is still to be sent", async () => {
+  const st = cleanSeason();
+  st.seed!.rows[0].ea = null;
+  const x = server({ settings: STREAK, st });
+  await x.redraw();
+  await x.press();
+  x.w.st.seed!.rows[0].ea = "Alpha";
+  // the real rollover, so the season keeps its accounts and weeks and the past-seasons sheet stays
+  const closed = x.w.st;
+  keepSeason(closed, league({ year: 2028, stage: 1 }));
+  nextSeason(x, true);
+  const { history, historyTeams, historyTags, historyWeeks, seed } = closed;
+  Object.assign(x.w.st, { history, historyTeams, historyTags, historyWeeks, seed });
+  await x.redraw();
+  const [old] = x.s.messages;
+  assert.equal(x.s.messages.length, 2);
+  assert.match(old.content, /^\*\*2027 activity payouts\*\*/);
+  assert.equal(old.picture.rows.find((r) => /alpha/i.test(r.name))!.streak, "+10,000 not sent");
 });
 
 // ---------- failures stay here ----------
@@ -771,32 +791,60 @@ test("the projected post has the streak column and the bonus in the payout", asy
   assert.equal(m.picture.total, 210_000);
 });
 
-test("Pay all sends the bonus in the one payment, and a later streak change sends nothing", async () => {
+test("Pay all sends the bonus in the one payment, and pressing again after the streak changes sends nothing", async () => {
   const x = server({ settings: STREAK, st: cleanSeason() });
   await x.redraw();
-  assert.match((await x.press()).reply, /paid 2 \(220,000 Tickets\)/);
+  const id = buttons(x.s.messages[0])[0].custom_id; // the real button, from before the first press
+  assert.match((await x.press(id)).reply, /paid 2 \(220,000 Tickets\)/);
   assert.deepEqual(x.w.calls.map((c) => c.amount), [110_000, 110_000]);
-  x.w.st.seed!.rows[0].misses = [2];
-  await x.redraw();
-  assert.match((await x.press(`actpay|2027|${SLUG}`)).reply, /figures changed|paid 0/);
+  for (const misses of [2, 0]) {
+    x.w.st.seed!.rows[0].misses = [misses];
+    await x.redraw();
+    assert.match((await x.press(id)).reply, /figures changed|paid 0/);
+    for (const [kind, expect] of [["pay", 110_000], ["pay", 100_000], ["difference", 10_000]] as const) {
+      assert.equal((await x.pay("alpha", expect, kind)).status, 409, `${kind} ${expect}`);
+    }
+    assert.equal((await postPayouts(SLUG, { op: "pay", season: 2027, key: "alpha", kind: "bonus", expect: 10_000 }, x.deps)).status, 409);
+  }
   assert.equal(x.w.calls.length, 2);
   assert.deepEqual(x.statuses(), { Alpha: "Paid", Bravo: "Paid" });
 });
 
-test("a user whose streak can't be told is held: shown, not paid, and a press from before can't pay them once it's known", async () => {
+test("a pending bonus: Pay all pays the base without it, never tops it up, and the row does, once", async () => {
   const st = cleanSeason();
-  st.seed!.rows[0] = { name: "Al", team: "AAA", ea: null, misses: [0] };
+  st.seed!.rows[0] = { name: "Alpha", team: "AAA", ea: null, misses: [0] };
   const x = server({ settings: STREAK, st });
   await x.redraw();
-  assert.deepEqual(x.statuses(), { Alpha: "Streak unknown", Bravo: "Unpaid" });
-  assert.equal(x.s.messages[0].picture.rows.find((r) => r.name === "Alpha")!.streak, "Unknown");
+  assert.match(x.s.messages[0].content, /Pending: that bonus can't be worked out yet/);
+  assert.deepEqual(x.statuses(), { Alpha: "Unpaid", Bravo: "Unpaid" });
+  assert.equal(x.s.messages[0].picture.rows.find((r) => r.name === "Alpha")!.streak, "Pending");
   const id = buttons(x.s.messages[0])[0].custom_id;
-  assert.match((await x.press()).reply, /paid 1 \(110,000 Tickets\)[\s\S]*streak unknown 1 \(held/);
-  assert.equal(x.w.calls.length, 1);
-  // linked on the sheet, but with a miss: same payout as the held line showed, so only the hold differs
-  x.w.st.seed!.rows[0] = { name: "Alpha", team: "AAA", ea: "Alpha", misses: [1] };
-  assert.match((await x.press(id)).reply, /figures changed/);
-  assert.equal(x.w.calls.length, 1);
+  assert.match((await x.press(id)).reply, /paid 2 \(210,000 Tickets\)[\s\S]*streak bonus pending 1 \(not included/);
+  // settled: the table says it wasn't sent, and there's nothing for Pay all to press
+  x.w.st.seed!.rows[0] = { name: "Alpha", team: "AAA", ea: "Alpha", misses: [0] };
+  await x.redraw();
+  assert.equal(x.s.messages[0].picture.rows.find((r) => r.name === "Alpha")!.streak, "+10,000 not sent");
+  assert.deepEqual(buttons(x.s.messages[0]), []);
+  assert.match((await x.press(id)).reply, /figures changed|paid 0/);
+  assert.match((await x.press(`actpay|2027|${SLUG}`)).reply, /figures changed/);
+  assert.equal(x.w.calls.length, 2);
+  const top = () => postPayouts(SLUG, { op: "pay", season: 2027, key: "alpha", kind: "bonus", expect: 10_000 }, x.deps);
+  assert.equal((await top()).status, 200);
+  assert.equal((await top()).status, 409);
+  assert.deepEqual(x.w.calls.map((c) => c.amount).sort(), [10_000, 100_000, 110_000]);
+});
+
+test("Pay all with a base difference and a bonus both due sends the difference only", async () => {
+  const st = cleanSeason();
+  st.games["100"].by["1"].s = "M";
+  const x = server({ settings: STREAK, st });
+  await x.redraw();
+  await x.press();
+  x.w.st.games["100"].by["1"].s = "P";
+  await x.redraw();
+  assert.match((await x.press()).reply, /paid 1 \(15,000 Tickets\)/);
+  assert.deepEqual(x.w.calls.map((c) => c.amount).sort(), [110_000, 15_000, 85_000].sort());
+  assert.equal((await x.row("Alpha")).topUp, 10_000);
 });
 
 test("with the bonus off the table has no column for it", async () => {

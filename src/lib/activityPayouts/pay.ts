@@ -22,11 +22,12 @@ export type Columns = { row: Fields; claim: Fields };
 
 type ClaimArgs = { db: PayoutDb; leagueId: string; season: number; user: PayUser; records: PayoutRecord[]; rates: Rates };
 export type PayArgs = ClaimArgs & {
-  /** "difference": what a paid season is still short after its activity was corrected. */
-  kind: "pay" | "difference";
+  /** "difference": what a paid season is still short after its activity was corrected. "bonus": the No Miss streak bonus a paid
+   *  season was sent without; its misses stay as they were paid, so what each part was stays readable from the record. */
+  kind: "pay" | "difference" | "bonus";
   amount: number; by: string; token: string; now: () => Date; send: Send;
 };
-export type MarkArgs = ClaimArgs & { amount: number; by: string; now: () => Date };
+export type MarkArgs = ClaimArgs & { amount: number; by: string; now: () => Date; bonusOnly?: boolean };
 export type PayResult = { result: "paid" | "failed" | "unsure" | "taken" | "error"; text: string };
 
 const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
@@ -37,7 +38,8 @@ export const UNSURE_NOTE = "No clear answer from UnbelievaBoat: check UnbelievaB
 /** A clear refusal (UnbelievaBoat's 4xx, or the move was never logged) means nothing moved. Anything else may have gone through. */
 const refused = (error: string) => /^UnbelievaBoat (?!408)4\d\d|^Couldn't log/.test(error);
 
-export type Claimed = { id: string; prior: number };
+export type Claimed = { id: string; prior: number;
+  /** A bonus top-up: the misses the paid record already has, which it keeps. */ misses?: number };
 const aliasesOf = (u: Payee, old: string[]) => [...new Set([...old, ...u.keys, ...u.tags])];
 
 /** Takes the payment for a user nothing has been paid to, writing `fields` in one step: a new row (the table's unique keys refuse a
@@ -131,30 +133,31 @@ async function claim(a: PayArgs): Promise<Claimed | PayResult> {
   if (a.kind === "pay") return claimUnpaid(a, columnsOf(a), { ...pending, source: "ub" });
   const r = a.records.find((x) => x.status === "paid" && x.amount > 0 && x.discord_user_id === a.user.account!.discordId);
   if (!r) return TAKEN;
-  const done = await a.db.update(a.leagueId, r.id, { status: "paid", amount: r.amount }, { ...pending, error: null, aliases: aliasesOf(a.user, r.aliases) });
+  const misses = a.kind === "bonus" ? r.misses : a.user.misses;
+  const done = await a.db.update(a.leagueId, r.id, { status: "paid", amount: r.amount }, { ...pending, pending_misses: misses, error: null, aliases: aliasesOf(a.user, r.aliases) });
   if (!done.ok) return done.taken ? TAKEN : NOT_SAVED;
-  return done.changed ? { id: r.id, prior: r.amount } : TAKEN;
+  return done.changed ? { id: r.id, prior: r.amount, misses } : TAKEN;
 }
 
 /** Records a payout an admin made outside the site: paid, for what the season is worth now. */
 export const markByHand = (a: MarkArgs): Promise<PayResult> => markClaimed(a, columnsOf(a), { misses: a.user.misses });
 
-/** Records the difference a paid season is still short as sent outside the site. No Tickets are sent. One conditional update on the paid
+/** Records the difference a paid season is still short (bonusOnly: its streak bonus) as sent outside the site. No Tickets are sent. One conditional update on the paid
  *  row's amount, so it and a "Pay difference" can't both happen. */
 export async function markDifference(a: MarkArgs): Promise<PayResult> {
   const r = a.records.find((x) => x.status === "paid" && x.amount > 0);
   if (!r) return TAKEN;
   const done = await a.db.update(a.leagueId, r.id, { status: "paid", amount: r.amount }, {
-    amount: r.amount + a.amount, misses: a.user.misses, aliases: aliasesOf(a.user, r.aliases), error: null, paid_at: a.now().toISOString(), paid_by: `${a.by} (difference by hand)`,
+    amount: r.amount + a.amount, misses: a.bonusOnly ? r.misses : a.user.misses, aliases: aliasesOf(a.user, r.aliases), error: null, paid_at: a.now().toISOString(), paid_by: `${a.by} (${a.bonusOnly ? "bonus" : "difference"} by hand)`,
   });
   if (!done.ok) return done.taken ? TAKEN : { result: "error", text: "Couldn't save the payout record." };
-  return done.changed ? { result: "paid", text: `Marked the ${n0(a.amount)} difference as paid by hand. Nothing was sent.` } : TAKEN;
+  return done.changed ? { result: "paid", text: `Marked the ${n0(a.amount)} ${a.bonusOnly ? "bonus" : "difference"} as paid by hand. Nothing was sent.` } : TAKEN;
 }
 
 export async function sendPayout(a: PayArgs): Promise<PayResult> {
   const got = await claim(a);
   if ("result" in got) return got;
-  return sendClaimed({ ...a, paid: { misses: a.user.misses, pending_misses: null }, dropped: { pending_misses: null } }, got);
+  return sendClaimed({ ...a, paid: { misses: got.misses ?? a.user.misses, pending_misses: null }, dropped: { pending_misses: null } }, got);
 }
 
 export async function resolvePayout(a: { db: PayoutDb; leagueId: string; record: PayoutRecord; as: "paid" | "failed"; by: string; now: () => Date }): Promise<{ ok: boolean; text: string }> {

@@ -5,11 +5,11 @@
 //
 // A person is matched across seasons by what the payouts already go by (payUsers): their season names and EA accounts, the accounts
 // under their linked Discord, and the "Now plays as" marks. Where the data can't say whether a season was a No Miss one, and that
-// changes the bonus, the streak is unknown: the line is held, never paid a guess.
+// changes the bonus, the bonus is pending: the rest of the payout isn't held, and the bonus is topped up once it can be told.
 import { seasonUsers, seasonWeeks, sheetOf, sheetPeople, type ActivityState, type SeasonUser, type SeasonWeeks } from "@/lib/discord/activity";
 import { REG_SEASON_LAST_WEEK } from "@/lib/league/derive";
 import type { LeagueData } from "@/lib/league/types";
-import { STREAK_MAX, streakBonus, type Member, type PayUser, type Streak, type StreakCfg } from "./rules";
+import { currentAccounts, STREAK_MAX, streakBonus, type Member, type PayUser, type Streak, type StreakCfg } from "./rules";
 
 /** Madden 27's first season: the sheet's first column, and where "this cycle" starts. */
 export const CYCLE_FIRST_YEAR = 2026;
@@ -27,12 +27,16 @@ const broken = (why: string): Result => ({ state: "broken", why });
 const unknown = (why: string): Result => ({ state: "unknown", why });
 const missed = (n: number, year: number) => broken(`${n} miss${n === 1 ? "" : "es"} in ${year}`);
 
-export type StreakInput = { st: ActivityState; d: LeagueData; season: number; users: PayUser[]; members: Member[]; cfg: StreakCfg };
+/** A season's entry for one name or account: who it was tied to, and the teams it was on. */
+type Entry = { key: string; tags: string[]; teams: string[] };
+const byName = (e: Entry) => e.key.startsWith("name:");
+
+export type StreakInput = { slug: string; st: ActivityState; d: LeagueData; season: number; users: PayUser[]; members: Member[]; cfg: StreakCfg };
 
 /** The user's key → their streak going into `season`'s payout. */
 export function streaksFor({ st, d, season, users, members, cfg }: StreakInput): Map<string, Streak> {
   const sheet = sheetOf(st);
-  const rows = sheetPeople(st);
+  const rows = sheetPeople(st).map((r) => ({ ...r, teams: [r.row.team] }));
   const botYears = new Set([...Object.keys(st.history || {}).map(Number), st.season]);
   const sheetSeasons = sheet ? sheet.count || sheet.seasons.length : 0;
   const firstData = Math.min(...botYears, ...(sheetSeasons ? [CYCLE_FIRST_YEAR] : []));
@@ -41,9 +45,6 @@ export function streaksFor({ st, d, season, users, members, cfg }: StreakInput):
     if (!seasons.has(year)) seasons.set(year, { users: seasonUsers(st, d, year), weeks: seasonWeeks(st, d, year) });
     return seasons.get(year)!;
   };
-  // sheet rows nobody can be matched to (no gamertag, not marked as gone): a team's newer user could be the one they're about
-  const current = new Set(users.flatMap((u) => u.keys));
-  const unlinked = rows.filter((r) => !r.tags.length && !r.row.left && !current.has(r.key));
   const marks = Object.values(st.stillHere || {}).flatMap((m) => Object.entries(m));
 
   /** Every name and account the user goes by. */
@@ -56,6 +57,19 @@ export function streaksFor({ st, d, season, users, members, cfg }: StreakInput):
     }
     return ids;
   };
+  const matches = (e: Entry, ids: Set<string>) => ids.has(e.key) || e.tags.some((t) => ids.has(t));
+
+  // An entry nobody here can be matched to, and that isn't recorded as someone who is gone, may be one of them under an old
+  // gamertag. "Gone": marked left (on the sheet or for a season), or recorded as a team's earlier user (a user change, a handoff).
+  const live = currentAccounts(d.teams);
+  const gone = new Set([
+    ...Object.values(st.leftLeague || {}).flat(),
+    ...(st.admin?.changes || []).map((c) => (c.before || "").toLowerCase()),
+    ...(st.seed?.handoffs || []).map((h) => h.before.toLowerCase()),
+  ].filter(Boolean));
+  const here = users.filter((u) => !u.markedLeft && [...u.tags, ...u.playsAs].some((t) => live.has(t)));
+  const claimed = new Set(here.flatMap((u) => [...idsOf(u)]));
+  const orphan = (e: Entry) => !matches(e, gone) && !matches(e, claimed) && !e.tags.some((t) => live.has(t));
 
   /** A season the tracker counted, for the names `keys` with `misses` between them. */
   const counted = (year: number, keys: string[], misses: number): Result => {
@@ -73,53 +87,77 @@ export function streaksFor({ st, d, season, users, members, cfg }: StreakInput):
     return broken(`not a full season in ${year} (no game counted in Week ${firstWeek(left)})`);
   };
 
+  /** `own`, unless an orphan on one of the user's teams would turn a broken season into a No Miss one: then it can't be told. */
+  const orOrphan = <E extends Entry>(u: PayUser, own: E[], others: E[], judge: (list: E[]) => Result, fix: string): Result => {
+    const result = judge(own);
+    if (result.state !== "broken") return result;
+    const loose = others.filter((e) => !own.includes(e) && orphan(e) && e.teams.some((t) => u.teams.includes(t)));
+    return loose.length && judge([...own, ...loose]).state !== "broken" ? unknown(fix) : result;
+  };
+
+  /** The season being paid. */
+  const paidSeason = (u: PayUser, ids: Set<string>): Result => {
+    // two accounts played under one name, or none can be told: it may not all be theirs
+    if (!u.tags.length && u.keys.some((k) => k.startsWith("name:"))) return unknown(`which account played under their name in ${season} can't be told`);
+    const entries = users.filter((v) => v !== u).map((v) => ({ key: v.key, tags: v.tags, teams: v.teams, keys: v.keys, misses: v.misses }));
+    const self = { key: u.key, tags: [...ids], teams: u.teams, keys: u.keys, misses: u.misses };
+    return orOrphan(u, [self], entries, (list) => counted(season, list.flatMap((e) => e.keys), list.reduce((s, e) => s + e.misses, 0)),
+      `an old gamertag on their team may be them in ${season}: mark that row "Now plays as", or "Left the league" if it was someone else`);
+  };
+
   const earlier = (u: PayUser, ids: Set<string>, year: number): Result => {
+    // a team's name can pass to someone else: a record under it counts only when an account of theirs is on it
+    const unproven = (list: Entry[]) => list.some((e) => byName(e) && !e.tags.some((t) => ids.has(t)));
     if (botYears.has(year)) {
-      const mine = botSeason(year).users.filter((x) => ids.has(x.key) || x.tags.some((t) => ids.has(t)));
-      if (!mine.length) return broken(`not in the league in ${year}`);
-      // a team's name can pass to someone else: the same name on two different accounts isn't taken for one person
-      if (u.tags.length && mine.some((x) => x.key.startsWith("name:") && x.tags.length && !x.tags.some((t) => ids.has(t)))) return unknown(`another account played under their name in ${year}`);
-      return counted(year, mine.map((x) => x.key), mine.reduce((s, x) => s + x.missed, 0));
+      const all = botSeason(year).users.map((x) => ({ key: x.key, tags: x.tags, teams: x.teams, misses: x.missed }));
+      const mine = all.filter((e) => matches(e, ids));
+      // a season the tracker kept can't be relinked on the Past seasons sheet: an old row in it is marked on that year's payouts
+      if (unproven(mine)) return unknown(`which account played under their name in ${year} can't be told from the site's records: if the bonus is due, send it outside the site`);
+      return orOrphan(u, mine, all, (list) => (list.length ? counted(year, list.map((e) => e.key), list.reduce((s, e) => s + e.misses, 0)) : broken(`not in the league in ${year}`)),
+        `an old gamertag may be them in ${year}: on the ${year} payouts, mark that row "Now plays as" (or "Left the league" if it was someone else)`);
     }
     const k = year - CYCLE_FIRST_YEAR;
     if (year < firstData) return { state: "before", why: "" };
     if (!sheet || k >= sheetSeasons) return unknown(`there's no activity on record for ${year}`);
     if (sheetSeasons !== sheet.seasons.length) return unknown(`the past-seasons sheet adds ${year} together with other seasons`);
-    const games = (r: (typeof rows)[number]["row"]) => (k < r.misses.length ? r.games?.[k] ?? sheet.gamesPerSeason : 0);
-    const mine = rows.filter((r) => (ids.has(r.key) || r.tags.some((t) => ids.has(t))) && games(r.row) > 0);
-    if (!mine.length) {
-      const loose = unlinked.find((r) => u.teams.includes(r.row.team) && games(r.row) > 0);
-      return loose ? unknown(`the ${loose.row.team} row for ${year} on the past-seasons sheet has no gamertag`) : broken(`not in the league in ${year}`);
-    }
-    const misses = mine.reduce((s, r) => s + r.row.misses[k], 0);
-    if (misses > 0) return missed(misses, year);
-    return mine.reduce((s, r) => s + games(r.row), 0) >= sheet.gamesPerSeason ? CLEAN : broken(`not a full season in ${year}`);
+    const games = (e: (typeof rows)[number]) => (k < e.row.misses.length ? e.row.games?.[k] ?? sheet.gamesPerSeason : 0);
+    const all = rows.filter((e) => games(e) > 0);
+    const mine = all.filter((e) => matches(e, ids));
+    if (unproven(mine)) return unknown(`the sheet's row under their name for ${year} isn't linked to their gamertag: relink the gamertag under Admin → Activity → Past seasons`);
+    // a row marked left is someone who is gone, whatever it's linked to
+    return orOrphan(u, mine, all.filter((e) => !e.row.left), (list) => {
+      if (!list.length) return broken(`not in the league in ${year}`);
+      const misses = list.reduce((s, e) => s + e.row.misses[k], 0);
+      if (misses > 0) return missed(misses, year);
+      return list.reduce((s, e) => s + games(e), 0) >= sheet.gamesPerSeason ? CLEAN : broken(`not a full season in ${year}`);
+    }, `an old gamertag may be them in ${year}: relink the gamertag under Admin → Activity → Past seasons (tick Left if it was someone else)`);
   };
 
   const streak = (u: PayUser): Streak => {
     const ids = idsOf(u);
-    // low: unknown seasons taken as broken; high: taken as No Miss. Equal bonuses: it doesn't matter which they were
+    // low: unknown seasons taken as broken; high: taken as No Miss
     let low = 0, high = 0, certain = true, why = "", doubt = "";
     for (let year = season; year >= CYCLE_FIRST_YEAR && high < STREAK_MAX; year--) {
-      const r = year === season ? counted(year, u.keys, u.misses) : earlier(u, ids, year);
+      const r = year === season ? paidSeason(u, ids) : earlier(u, ids, year);
       if (r.state === "clean") { high++; if (certain) low++; }
       else if (r.state === "unknown") { high++; certain = false; doubt ||= r.why; }
       else { why = r.why; break; }
     }
-    const known = streakBonus(low, cfg) === streakBonus(high, cfg);
-    return { seasons: low, known, bonus: known ? streakBonus(low, cfg) : 0, why: known ? why : doubt };
+    // every length it could be must pay the same: the amounts needn't rise with the length
+    const bonus = streakBonus(low, cfg);
+    let known = true;
+    for (let n = low + 1; n <= high; n++) known &&= streakBonus(n, cfg) === bonus;
+    return { seasons: low, known, bonus: known ? bonus : 0, why: known ? why : doubt };
   };
   return new Map(users.map((u) => [u.key, streak(u)]));
 }
 
-/** streaksFor, never throwing: when the history can't be read, a user with misses this season still has a streak of 0, and
- *  everyone else's is unknown. A problem here costs the bonus, never the season payout's own figures. */
+/** streaksFor, never throwing: when the history can't be read every bonus is pending. A problem here costs the bonus for now,
+ *  never the rest of the payout. */
 export function safeStreaks(input: StreakInput): Map<string, Streak> {
   try { return streaksFor(input); }
   catch (e) {
-    console.error("activity payouts: the streaks couldn't be worked out", (e as Error).message);
-    return new Map(input.users.map((u) => [u.key, u.misses > 0
-      ? { seasons: 0, known: true, bonus: 0, why: "" }
-      : { seasons: 0, known: false, bonus: 0, why: "the streak history couldn't be read" }]));
+    console.error(`activity payouts: the streaks couldn't be worked out (${input.slug}, ${input.season} season)`, e instanceof Error ? e.stack : e);
+    return new Map(input.users.map((u) => [u.key, { seasons: 0, known: false, bonus: 0, why: "the streak history couldn't be read" }]));
   }
 }

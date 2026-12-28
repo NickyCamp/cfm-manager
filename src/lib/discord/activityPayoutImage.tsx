@@ -8,10 +8,10 @@ export type PayoutPictureRow = { name: string; teams: string[]; misses: number; 
   /** The No Miss streak bonus; left out when the league has none. */ streak?: string };
 export type PayoutPicture = { title: string; subtitle: string; rows: PayoutPictureRow[]; total: number };
 
-const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
+const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", WARN = "#ffb547";
 const ROW = 40;
 const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
-const tint = (status: string) => (status.startsWith("Waiting") || status.endsWith("owed") || status === "Streak unknown" ? "#9a8a1f55" : status.startsWith("Paid") ? "#1f7a4d55" : status === "Not linked" ? "#9a3a2455" : "transparent");
+const tint = (status: string) => (status.startsWith("Waiting") || status.endsWith("owed") ? "#9a8a1f55" : status.startsWith("Paid") ? "#1f7a4d55" : status === "Not linked" ? "#9a3a2455" : "transparent");
 
 export async function renderPayouts(o: PayoutPicture, teams: Team[]): Promise<Response> {
   const withStatus = o.rows.some((r) => r.status);
@@ -48,7 +48,7 @@ export async function renderPayouts(o: PayoutPicture, teams: Team[]): Promise<Re
               {cell(user, r.name, { left: true, bold: true })}
               {cell(team, r.teams.join(", "), { left: true, color: SOFT })}
               {cell(90, String(r.misses))}
-              {withStreak ? cell(210, r.streak ?? "", { color: r.streak === "—" ? SOFT : INK }) : null}
+              {withStreak ? cell(210, r.streak ?? "", { color: r.streak === "—" ? SOFT : r.streak === "Pending" ? WARN : INK }) : null}
               {cell(130, n0(r.payout), { bold: true })}
               {withStatus ? cell(status, r.status, { left: true }) : null}
             </div>

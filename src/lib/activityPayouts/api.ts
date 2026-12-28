@@ -183,10 +183,10 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const blocked = dbError || (!current ? NO_CURRENT : wallet ? "" : NO_WALLET);
   // no table yet means nothing was ever paid; a failed read means nobody knows
   const records = stored.ok ? stored.rows : stored.missing ? [] : null;
-  const streaks = streak.on ? safeStreaks({ st, d, season, users, members, cfg: streak }) : undefined;
+  const streaks = streak.on ? safeStreaks({ slug, st, d, season, users, members, cfg: streak }) : undefined;
   const rows = payoutRows({ users, records, rates, streaks, payable: state.payable, now: deps.now().getTime() })
     // recording a payment made by hand needs the table, not Tickets
-    .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canMark: r.canMark && !dbError }));
+    .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canTopUp: r.canTopUp && !blocked, canMark: r.canMark && !dbError, canMarkTopUp: r.canMarkTopUp && !dbError }));
   return { view: { setup: true, season, seasons, rates, streak, payable: state.payable, why: state.why, blocked, rows, current: Boolean(current), teamUsers, channel: { on, tickets } }, users, records: records || [], wallet, dbError, noData: false };
 }
 
@@ -233,11 +233,16 @@ const statusText = (r: PayoutRow) => ({
   unlinked: "They haven't linked Discord (/connect).", paying: "A payment to them is already waiting.", paid: "They're already paid.", unknown: "Couldn't read the payout records.",
   left: HAS_LEFT,
 }[r.status]);
-/** statusText, or for a line held on an unknown streak, what's missing. */
-const refusal = (r: PayoutRow) => (r.held && (r.status === "unpaid" || r.status === "failed") ? r.held : statusText(r));
+/** A refusal, and why their streak bonus is still pending when it is. */
+const withPending = (text: string, r: PayoutRow) => (r.bonusPending ? `${text} Their No Miss bonus is still pending: ${r.bonusPending}.` : text);
+/** What a payment or a mark says when the bonus wasn't in it. */
+const leftOut = (r: PayoutRow) => (r.bonusPending ? ` Their No Miss bonus is still pending, so it isn't included: ${r.bonusPending}.` : "");
+type Kind = "pay" | "difference" | "bonus";
+const kindOf = (x: unknown): Kind => (x === "difference" || x === "bonus" ? x : "pay");
+const NO_BONUS_DUE = "There's no streak bonus waiting to be sent to them.";
 
 async function pay(slug: string, who: Admin, input: Record<string, unknown>, deps: PayoutDeps): Promise<PayoutReply> {
-  const season = seasonOf(input.season), key = String(input.key || ""), kind = input.kind === "difference" ? "difference" : "pay";
+  const season = seasonOf(input.season), key = String(input.key || ""), kind = kindOf(input.kind);
   if (season == null || !key || typeof input.expect !== "number") return refuse(400, "That request wasn't understood.");
   const l = await load(slug, who.leagueId, season, deps);
   if (l.noData) return refuse(503, NO_CURRENT);
@@ -247,11 +252,11 @@ async function pay(slug: string, who: Admin, input: Record<string, unknown>, dep
   const user = l.users.find((u) => u.key === key);
   if (!l.view.payable) return refuse(409, l.view.why);
   if (!row || !user) return skip("That user isn't on the season's list any more. Reload.");
-  if (!(kind === "pay" ? row.canPay : row.canPayDifference) || !user.account || !l.wallet) {
-    const gone = row.status === "left" || (kind === "difference" && row.left && row.difference > 0);
-    return skip(gone ? (row.markedLeft ? MARKED_LEFT : HAS_LEFT) : refusal(row));
+  const amount = kind === "pay" ? row.payout : kind === "difference" ? row.difference : row.topUp;
+  if (!(kind === "pay" ? row.canPay : kind === "difference" ? row.canPayDifference : row.canTopUp) || !user.account || !l.wallet) {
+    const gone = row.status === "left" || (kind !== "pay" && row.left && amount > 0);
+    return skip(withPending(gone ? (row.markedLeft ? MARKED_LEFT : HAS_LEFT) : kind === "bonus" && row.status === "paid" && !row.topUp ? NO_BONUS_DUE : statusText(row), row));
   }
-  const amount = kind === "pay" ? row.payout : row.difference;
   if (amount !== input.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
   const by = await deps.adminName(who.userId);
   const cfg = l.wallet, account = user.account;
@@ -262,7 +267,7 @@ async function pay(slug: string, who: Admin, input: Record<string, unknown>, dep
     send: () => deps.send({ cfg, leagueId: who.leagueId, season, userId: account.userId, discordId: account.discordId, amount, reason: `CFM Manager activity payout, ${season} season` }),
   });
   const status = out.result === "taken" ? 409 : out.result === "error" ? 503 : 200;
-  return reply(status, { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: out.text } : { error: out.text }) });
+  return reply(status, { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: `${out.text}${kind === "pay" ? leftOut(row) : ""}` } : { error: out.text }) });
 }
 
 async function mark(slug: string, who: Admin, input: Record<string, unknown>, deps: PayoutDeps): Promise<PayoutReply> {
@@ -276,14 +281,15 @@ async function mark(slug: string, who: Admin, input: Record<string, unknown>, de
   const user = l.users.find((u) => u.key === key);
   if (!l.view.payable) return refuse(409, l.view.why);
   if (!row || !user) return skip("That user isn't on the season's list any more. Reload.");
-  if (!row.canMark) return skip(refusal(row));
-  const amount = toMark(row);
+  const bonusOnly = input.kind === "bonus";
+  if (!(bonusOnly ? row.canMarkTopUp : row.canMark)) return skip(withPending(bonusOnly && row.status === "paid" && !row.topUp ? NO_BONUS_DUE : statusText(row), row));
+  const amount = bonusOnly ? row.topUp : toMark(row);
   if (amount !== input.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
   const out = await (row.status === "paid" ? markDifference : markByHand)({
-    db: deps.db, leagueId: who.leagueId, season, user, records: recordsOf(user, l.records), amount, rates: l.view.rates, by: await deps.adminName(who.userId), now: deps.now,
+    db: deps.db, leagueId: who.leagueId, season, user, records: recordsOf(user, l.records), amount, rates: l.view.rates, by: await deps.adminName(who.userId), now: deps.now, bonusOnly,
   });
   const status = out.result === "taken" ? 409 : out.result === "error" ? 503 : 200;
-  return reply(status, { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: out.text } : { error: out.text }) });
+  return reply(status, { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: `${out.text}${row.status === "paid" ? "" : leftOut(row)}` } : { error: out.text }) });
 }
 
 /** "Now plays as…" (op "here") and "Left the league" (op "left") on a row, and their undos. Neither sends nor records a payment:
@@ -337,7 +343,7 @@ async function channelSwitch(slug: string, who: Admin, on: unknown, deps: Payout
   return reply(200, { ok: true, text: problem ? `Turned off. ${problem}` : "Turned off. The bot's #activity-payouts channel and its posts are gone." });
 }
 
-/** POST { op: "streak", on, two, three, four } | { op: "pay", season, key, kind, expect } | { op: "mark", season, key, expect } | { op: "resolve", season, id, as }
+/** POST { op: "streak", on, two, three, four } | { op: "pay", season, key, kind: "pay" | "difference" | "bonus", expect } | { op: "mark", season, key, expect, kind?: "bonus" } | { op: "resolve", season, id, as }
  *  | { op: "rates", base, perMiss } | { op: "channel", on }
  *  | { op: "here", season, key, on, tag? } | { op: "left", season, key, on }. */
 export async function postPayouts(slug: string, input: Record<string, unknown> | null, deps: PayoutDeps = realDeps): Promise<PayoutReply> {
@@ -352,7 +358,7 @@ export async function postPayouts(slug: string, input: Record<string, unknown> |
       const cfg = parseStreak(input.on, input.two, input.three, input.four);
       if (!cfg) return refuse(400, "Each bonus must be a whole number from 0 to 10,000,000.");
       const error = await deps.saveStreak(who.leagueId, cfg);
-      return error ? refuse(500, error) : reply(200, { ok: true, text: `${cfg.on ? "No Miss streak bonus saved." : "No Miss streak bonus turned off."} Seasons already paid keep what they were paid.` });
+      return error ? refuse(500, error) : reply(200, { ok: true, text: cfg.on ? "No Miss streak bonus saved. A bonus already paid stays as it was; a line paid without one can be topped up from its row." : "No Miss streak bonus turned off. Seasons already paid keep what they were paid." });
     }
     if (input?.op === "rates") {
       const rates = parseRates(input.base, input.perMiss);
