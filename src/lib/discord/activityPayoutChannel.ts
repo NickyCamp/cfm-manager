@@ -2,6 +2,8 @@
 // payout table as a picture. Only for a league that uses Tickets (tickets.ts usesTickets) and has switched it on in Admin → Activity (off by default):
 // otherwise nothing is made, posted or paid from here. Switching it off deletes the channel. Until the season can be paid it says "Projected" and has no button. After the Super Bowl, with the counts
 // final, it has an admin-only "Pay all unpaid" button that goes through the site's pay path (lib/activityPayouts) and each user's status.
+// Where the league has the No Miss streak bonus on, the table has a column for it and the payout includes it; a user whose streak
+// can't be told shows "Streak unknown" and isn't paid from here.
 // Only users who run a team right now are paid: the rest show "Not on a team now" (left, or renamed: the site's tab can mark them), or
 // "Left the league" when an admin marked them so, and don't hold a finished season's post open.
 //  - Redrawn (edited in place) after every activity update: each sync and advance, /activitychannels, /set, site activity fixes, and
@@ -89,7 +91,7 @@ export function statusLabel(r: PayoutRow): string {
   switch (r.status) {
     case "paid": return `${r.byHand ? "Paid by hand" : "Paid"}${r.paid !== r.payout ? ` ${n0(r.paid)}` : ""}${r.difference > 0 ? (r.left ? (r.markedLeft ? " · left the league" : " · not on a team") : ` · ${n0(r.difference)} owed`) : ""}`;
     case "left": return r.markedLeft ? "Left the league" : "Not on a team now";
-    case "unpaid": case "failed": return "Unpaid";
+    case "unpaid": case "failed": return r.held ? "Streak unknown" : "Unpaid";
     case "unlinked": return "Not linked";
     case "paying": return "Waiting (check UnbelievaBoat)";
     case "nothing": return "Nothing to pay";
@@ -100,33 +102,39 @@ export function statusLabel(r: PayoutRow): string {
 /** A user on no team now or marked as left, with money on their row that would otherwise be sent. */
 const notSent = (r: PayoutRow) => r.status === "left" || (r.status === "paid" && r.left && r.difference > 0);
 
+/** The picture's streak column. */
+const streakLabel = (r: PayoutRow) => (r.bonus ? `${r.streak != null && r.streak >= 2 ? `${r.streak}${r.streak >= 4 ? "+" : ""} in a row · ` : ""}+${n0(r.bonus)}` : r.held ? "Unknown" : "—");
+
 /** Nobody on a finished season's table can still be paid, a paid user whose season turned out to be worth more included. */
 const settled = (v: PayoutView) => v.payable && v.rows.every((r) => (r.status === "paid" && r.difference <= 0) || r.status === "nothing" || notSent(r));
 
 /** A short fingerprint of the figures a table shows: each user's payout, who's left out as on no team, and the two amounts. It goes in the
  *  button's id, so someone who is back since the table was drawn isn't paid by a press that didn't show them. */
 const figures = (v: PayoutView) => createHash("sha256")
-  .update(JSON.stringify([v.rates.base, v.rates.perMiss, v.rows.map((r) => `${r.key || r.name}:${r.payout}${notSent(r) ? ":left" : ""}`).sort()])).digest("hex").slice(0, 12);
+  .update(JSON.stringify([v.rates.base, v.rates.perMiss, v.rows.map((r) => `${r.key || r.name}:${r.payout}${notSent(r) ? ":left" : ""}${r.held ? ":held" : ""}`).sort()])).digest("hex").slice(0, 12);
 
 export type PostModel = { picture: PayoutPicture; content: string; components: unknown[] };
 
 export function postModel(v: PayoutView, o: { slug: string; leagueName: string }): PostModel {
   const rates = `${n0(v.rates.base)} − ${n0(v.rates.perMiss)} per miss`;
   const label = `${v.season} activity payouts${v.payable ? "" : " · Projected"}`;
+  const { streak } = v;
+  const bonuses = streak.on ? `No Miss streak bonus: 2 in a row ${n0(streak.two)} · 3 in a row ${n0(streak.three)} · 4+ ${n0(streak.four)} (highest only)` : "";
   const rows = [...v.rows].sort((a, b) => a.misses - b.misses || a.name.localeCompare(b.name))
-    .map((r) => ({ name: r.name, teams: r.teams, misses: r.misses, payout: r.payout, status: statusLabel(r) }));
+    .map((r) => ({ name: r.name, teams: r.teams, misses: r.misses, payout: r.payout, status: statusLabel(r), ...(streak.on ? { streak: streakLabel(r) } : {}) }));
   const total = v.rows.reduce((s, r) => s + r.payout, 0);
   const paid = v.rows.reduce((s, r) => s + r.paid, 0);
   const owed = v.rows.reduce((s, r) => s + (r.status === "unpaid" || r.status === "failed" || r.status === "unlinked" ? r.payout : notSent(r) ? 0 : Math.max(0, r.difference)), 0);
   const content = [
     `**${label}**`,
     `${rates}. Total: ${n0(total)} Tickets.`,
+    bonuses ? `${bonuses}.` : "",
     v.payable ? `Paid ${n0(paid)} · still unpaid ${n0(owed)}.` : v.why,
     v.payable && v.blocked ? "Tickets can't be sent from here right now." : "",
   ].filter(Boolean).join("\n");
   const button = v.payable && v.rows.some((r) => r.canPay || r.canPayDifference);
   return {
-    picture: { title: label, subtitle: `${o.leagueName} · ${rates}`, rows, total },
+    picture: { title: label, subtitle: `${o.leagueName} · ${rates}${streak.on ? " + No Miss streak bonus" : ""}`, rows, total },
     content,
     components: button ? [{ type: 1, components: [{ type: 2, style: 3, label: "Pay all unpaid", custom_id: `${PAY_ALL_PREFIX}${v.season}|${o.slug}|${figures(v)}` }] }] : [],
   };
@@ -386,10 +394,11 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
     const count = (status: PayoutRow["status"]) => after?.rows.filter((r) => r.status === status).length;
     const rest = after ? ` · failed ${count("failed")} · waiting ${count("paying")} (check UnbelievaBoat) · not linked ${count("unlinked")}` : "";
     const gone = after?.rows.filter(notSent).length;
+    const held = after?.rows.filter((r) => r.held && !notSent(r)).length;
     return {
       slug,
       reply: [
-        `**${season} payouts**: paid ${paid} (${n0(sent)} Tickets)${rest}${gone ? ` · left or not on a team ${gone} (not paid)` : ""}.`,
+        `**${season} payouts**: paid ${paid} (${n0(sent)} Tickets)${rest}${gone ? ` · left or not on a team ${gone} (not paid)` : ""}${held ? ` · streak unknown ${held} (held: see Admin → Activity)` : ""}.`,
         skipped ? `Skipped ${skipped}: already paid or being paid, the figure changed, or they're no longer counted as in the league.` : "",
         stopped ? `${stopped}${left ? ` Stopped there: ${left} not tried.` : ""}` : "",
         // oneAtATime's count leaves out the one it stopped on

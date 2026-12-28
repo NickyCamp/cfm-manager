@@ -1,6 +1,7 @@
-// The activity payout (Nick, 2026-12-22): per user per season, a base amount less an amount per miss, never below 0. No proration and
-// no bonuses. Only users who run a team in the league right now are paid. Pure: no database, no network, safe in the browser. The users and their totals come from the activity tracker
-// (seasonUsers in discord/activity.ts).
+// The activity payout (Nick, 2026-12-22): per user per season, a base amount less an amount per miss, never below 0. No proration.
+// Added into the same payment, where the league has it on: the No Miss streak bonus (Nick, 2026-12-28; streak.ts). Only users who run a
+// team in the league right now are paid. Pure: no database, no network, safe in the browser. The users and their totals come from the
+// activity tracker (seasonUsers in discord/activity.ts).
 import type { SeasonUser } from "@/lib/discord/activity";
 
 export type Rates = { base: number; perMiss: number };
@@ -15,14 +16,41 @@ export function ratesOf(settings: Record<string, unknown> | null | undefined): R
   return { base: amountOk(r.base) ? r.base : DEFAULT_RATES.base, perMiss: amountOk(r.perMiss) ? r.perMiss : DEFAULT_RATES.perMiss };
 }
 
+/** The No Miss streak bonus (leagues.settings.activityStreakBonus): 2, 3, and 4 or more No Miss seasons in a row. Only the highest
+ *  one reached is paid: they don't stack. */
+export type StreakCfg = { on: boolean; two: number; three: number; four: number };
+export const DEFAULT_STREAK = { two: 10_000, three: 25_000, four: 50_000 };
+export const STREAK_MAX = 4;
+
+/** On for NCL unless switched off; off for any other league unless switched on. */
+export function streakCfgOf(settings: Record<string, unknown> | null | undefined, slug: string): StreakCfg {
+  const s = (settings?.activityStreakBonus || {}) as Partial<StreakCfg>;
+  const amount = (x: unknown, fallback: number) => (amountOk(x) ? x : fallback);
+  return { on: typeof s.on === "boolean" ? s.on : slug === "ncl", two: amount(s.two, DEFAULT_STREAK.two), three: amount(s.three, DEFAULT_STREAK.three), four: amount(s.four, DEFAULT_STREAK.four) };
+}
+
+export const streakBonus = (seasons: number, c: StreakCfg) => (!c.on || seasons < 2 ? 0 : seasons === 2 ? c.two : seasons === 3 ? c.three : c.four);
+
+/** A whole amount typed into the tab (or already a number), else null. */
+const typed = (x: unknown) => { const n = typeof x === "string" && /^\d+$/.test(x.trim()) ? Number(x) : x; return amountOk(n) ? n : null; };
+
+/** The streak form, or null when it can't be used. */
+export function parseStreak(on: unknown, two: unknown, three: unknown, four: unknown): StreakCfg | null {
+  const a = typed(two), b = typed(three), c = typed(four);
+  return typeof on === "boolean" && a != null && b != null && c != null ? { on, two: a, three: b, four: c } : null;
+}
+
+/** A user's No Miss streak going into a season's payout (streak.ts). known false: it can't be told, and the bonus depends on it;
+ *  `why` says what's missing (when known: what ended the streak). */
+export type Streak = { seasons: number; known: boolean; bonus: number; why: string };
+
 /** The tab's "Post payouts in #activity-payouts" switch (leagues.settings.activityPayoutPosting), off unless turned on. */
 export const postingOn = (settings: Record<string, unknown> | null | undefined) => settings?.activityPayoutPosting === true;
 
 /** The amounts typed into the tab, or null when they can't be used. */
 export function parseRates(base: unknown, perMiss: unknown): Rates | null {
-  const n = (x: unknown) => (typeof x === "string" && /^\d+$/.test(x.trim()) ? Number(x) : x);
-  const b = n(base), p = n(perMiss);
-  return amountOk(b) && amountOk(p) ? { base: b, perMiss: p } : null;
+  const b = typed(base), p = typed(perMiss);
+  return b != null && p != null ? { base: b, perMiss: p } : null;
 }
 
 export const payoutFor = (misses: number, r: Rates) => Math.max(0, r.base - r.perMiss * misses);
@@ -138,8 +166,15 @@ export type PayoutRow = {
   /** "": a payment whose user is no longer on the season's activity list. */
   key: string;
   name: string; teams: string[]; games: number; misses: number;
-  /** What the season is worth on the activity counted now. */
+  /** What the season is worth on the activity counted now, `bonus` included. */
   payout: number;
+  /** The No Miss streak bonus in `payout`: a paid row keeps the one it was paid with. */
+  bonus: number;
+  /** No Miss seasons in a row ending with this one; null: not worked out (switched off, can't be told, or no user). `streakWhy`:
+   *  what ended it. */
+  streak: number | null; streakWhy: string;
+  /** Why this line can't be paid or marked: the streak can't be told ("" otherwise). */
+  held: string;
   status: RowStatus;
   /** They're on no team right now, or marked as left (a paid row keeps status "paid"). */
   left: boolean;
@@ -169,7 +204,11 @@ export function recordsOf<R extends Pick<PayoutRecord, "discord_user_id" | "user
   return records.filter((r) => (u.account && r.discord_user_id === u.account.discordId) || mine.has(r.user_key) || r.aliases.some((a) => mine.has(a)));
 }
 
-export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null; rates: Rates; payable: boolean; now: number }): PayoutRow[] {
+/** The streak bonus a paid record included: what was sent over the season's own figure. */
+export const paidBonus = (r: Pick<PayoutRecord, "amount" | "misses" | "base" | "per_miss">) => Math.max(0, r.amount - payoutFor(r.misses, { base: r.base, perMiss: r.per_miss }));
+
+/** `streaks`: by user key, only when the league has the bonus on. */
+export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null; rates: Rates; payable: boolean; now: number; streaks?: ReadonlyMap<string, Streak> }): PayoutRow[] {
   const used = new Set<string>();
   const row = (u: PayUser | null, records: PayoutRecord[]): PayoutRow => {
     const paying = records.find((r) => r.status === "paying");
@@ -180,11 +219,15 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     // a paid season keeps the amounts it was paid with: only the activity can change what it's worth
     const rates = first ? { base: first.base, perMiss: first.per_miss } : o.rates;
     const misses = u ? u.misses : (first || records[0]).misses;
-    const payout = u ? payoutFor(misses, rates) : paid;
+    const s = u ? o.streaks?.get(u.key) : undefined;
+    // a paid season keeps the bonus it was paid with: a streak that changes later is never sent
+    const bonus = first ? Math.max(...paidRecords.map(paidBonus)) : s?.known ? s.bonus : 0;
+    const payout = u ? payoutFor(misses, rates) + bonus : paid;
+    const held = !first && s && !s.known ? `Their No Miss streak can't be worked out: ${s.why}.` : "";
     const left = u?.here === "left";
     const here = u?.here === "yes";
     const status: RowStatus = !o.records ? "unknown" : paying ? "paying" : paid ? "paid" : left ? "left" : !o.payable ? "projected"
-      : !u?.account ? "unlinked" : payout === 0 ? "nothing" : failed ? "failed" : "unpaid";
+      : !u?.account ? "unlinked" : payout === 0 && !held ? "nothing" : failed ? "failed" : "unpaid";
     const difference = status === "paid" ? payout - paid : 0;
     const sameAccount = Boolean(first && u?.account && u.account.discordId === first.discord_user_id);
     const notes = [
@@ -193,20 +236,23 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
       u && u.keys.length > 1 ? `Counts ${u.keys.length} activity names as one user.` : "",
       u && records[0] && !u.keys.includes(records[0].user_key) ? `Paid under the name ${records[0].user_name}.` : "",
       status === "unlinked" ? u!.unlinked : "",
+      held,
+      first && s?.known && s.bonus > bonus ? `Their No Miss streak now gives ${s.bonus.toLocaleString("en-US")} (paid with ${bonus.toLocaleString("en-US")}): the difference isn't sent from here.` : "",
+      first && s?.known && s.bonus < bonus ? `Paid with a ${bonus.toLocaleString("en-US")} streak bonus; the counts now give ${s.bonus.toLocaleString("en-US")}.` : "",
       paying?.error || (status === "failed" ? failed?.error : status === "paid" ? first?.error : "") || "",
       difference > 0 && !sameAccount && !left ? (first.discord_user_id ? "The linked Discord account isn't the one that was paid: send any difference by hand." : "No Discord account was recorded with this payment: send any difference by hand.") : "",
     ];
     return {
-      key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, payout, status, left, playsAs: u?.playsAs[0] ?? null, markedLeft: Boolean(u?.markedLeft),
+      key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, payout, bonus, streak: s?.known ? s.seasons : null, streakWhy: s?.known ? s.why : "", held, status, left, playsAs: u?.playsAs[0] ?? null, markedLeft: Boolean(u?.markedLeft),
       discordName: u?.account?.discordName ?? null, whoUnknown: status === "unlinked" && !u!.tags.length,
       paid, paidAt: first?.paid_at ?? null, paidBy: first?.paid_by ?? null, byHand: first?.source === "manual", difference,
       recordId: paying?.id ?? null, pending: paying?.pending_amount ?? null, stuck: Boolean(paying && isStuck(paying, o.now)),
       note: notes.filter(Boolean).join(" "),
-      canPay: o.payable && here && (status === "unpaid" || status === "failed"),
+      canPay: o.payable && here && !held && (status === "unpaid" || status === "failed"),
       canPayDifference: o.payable && here && difference > 0 && sameAccount,
       // recording a payment sends nothing, so it's open for someone who has left
       // and for a difference Pay can't send (another Discord account or none on record, or they've left), so it doesn't show owed forever
-      canMark: o.payable && payout > 0 && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left" || (difference > 0 && !(here && sameAccount))),
+      canMark: o.payable && payout > 0 && !held && (status === "unpaid" || status === "failed" || status === "unlinked" || status === "left" || (difference > 0 && !(here && sameAccount))),
     };
   };
   const rows = o.users.map((u) => {

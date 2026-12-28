@@ -751,3 +751,58 @@ test("the button doesn't pay a user marked Left the league, and the post doesn't
   assert.deepEqual([x.statuses(), buttons(x.s.messages[0])], [{ Alpha: "Paid", Bravo: "Left the league" }, []]);
   assert.match(x.s.messages[0].content, /still unpaid 0/);
 });
+
+// ---------- the No Miss streak bonus (lib/activityPayouts/streak.ts) ----------
+
+const STREAK = { ...TICKETS, activityPayoutPosting: true, activityStreakBonus: { on: true } };
+/** Both users with a game in all 18 weeks of this season and none missed; Season 1 is the sheet's. */
+function cleanSeason(alphaBefore = 0) {
+  const st = state(Array.from({ length: 18 }, () => ({ 1: ["Alpha", "P"], 2: ["Bravo", "P"] }) as Record<number, [string, "P" | "M"]>));
+  st.seed = { seasons: ["Season 1"], gamesPerSeason: 17, rows: [{ name: "Alpha", team: "AAA", ea: "Alpha", misses: [alphaBefore] }, { name: "Bravo", team: "BBB", ea: "Bravo", misses: [0] }] };
+  return st;
+}
+
+test("the projected post has the streak column and the bonus in the payout", async () => {
+  const x = server({ settings: STREAK, st: cleanSeason(1), d: league({ stage: 1, week: 18 }) });
+  await x.redraw();
+  const [m] = x.s.messages;
+  assert.match(m.content, /No Miss streak bonus: 2 in a row 10,000 · 3 in a row 25,000 · 4\+ 50,000 \(highest only\)/);
+  assert.deepEqual(m.picture.rows.map((r) => [r.name, r.streak, r.payout]), [["Alpha", "—", 100_000], ["Bravo", "2 in a row · +10,000", 110_000]]);
+  assert.equal(m.picture.total, 210_000);
+});
+
+test("Pay all sends the bonus in the one payment, and a later streak change sends nothing", async () => {
+  const x = server({ settings: STREAK, st: cleanSeason() });
+  await x.redraw();
+  assert.match((await x.press()).reply, /paid 2 \(220,000 Tickets\)/);
+  assert.deepEqual(x.w.calls.map((c) => c.amount), [110_000, 110_000]);
+  x.w.st.seed!.rows[0].misses = [2];
+  await x.redraw();
+  assert.match((await x.press(`actpay|2027|${SLUG}`)).reply, /figures changed|paid 0/);
+  assert.equal(x.w.calls.length, 2);
+  assert.deepEqual(x.statuses(), { Alpha: "Paid", Bravo: "Paid" });
+});
+
+test("a user whose streak can't be told is held: shown, not paid, and a press from before can't pay them once it's known", async () => {
+  const st = cleanSeason();
+  st.seed!.rows[0] = { name: "Al", team: "AAA", ea: null, misses: [0] };
+  const x = server({ settings: STREAK, st });
+  await x.redraw();
+  assert.deepEqual(x.statuses(), { Alpha: "Streak unknown", Bravo: "Unpaid" });
+  assert.equal(x.s.messages[0].picture.rows.find((r) => r.name === "Alpha")!.streak, "Unknown");
+  const id = buttons(x.s.messages[0])[0].custom_id;
+  assert.match((await x.press()).reply, /paid 1 \(110,000 Tickets\)[\s\S]*streak unknown 1 \(held/);
+  assert.equal(x.w.calls.length, 1);
+  // linked on the sheet, but with a miss: same payout as the held line showed, so only the hold differs
+  x.w.st.seed!.rows[0] = { name: "Alpha", team: "AAA", ea: "Alpha", misses: [1] };
+  assert.match((await x.press(id)).reply, /figures changed/);
+  assert.equal(x.w.calls.length, 1);
+});
+
+test("with the bonus off the table has no column for it", async () => {
+  const x = server({ st: cleanSeason() });
+  await x.redraw();
+  const [m] = x.s.messages;
+  assert.ok(m.picture.rows.every((r) => !("streak" in r)));
+  assert.doesNotMatch(m.content, /streak/i);
+});

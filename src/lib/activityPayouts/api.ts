@@ -1,5 +1,5 @@
 // The admin panel's Activity tab (app/api/leagues/[slug]/admin/activity-payouts) and Discord's #activity-payouts (discord/activityPayoutChannel.ts): the season's activity and payout per user, paying it,
-// recording one paid outside the site, marking a stuck payment, a renamed user or one who left, and the two amounts. The commissioner only. Every payment is worked out again here from the activity and the
+// recording one paid outside the site, marking a stuck payment, a renamed user or one who left, the two amounts and the No Miss streak bonus. The commissioner only. Every payment is worked out again here from the activity and the
 // payout records, and who runs a team right now (only they are paid); the page only says which user, and the figure it showed. What this needs from outside is passed in, for the tests.
 // Nothing here writes the activity tracker's state: a failure costs this tab only.
 import { confirmLeagueData, forgetLeagueData, getLeagueData } from "@/lib/league/load";
@@ -13,13 +13,16 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { payoutDb, type PayoutDb } from "./db";
 import { markByHand, markDifference, resolvePayout, sendPayout, type Sent } from "./pay";
-import { currentAccounts, parseRates, payoutRows, payUsers, postingOn, ratesOf, recordsOf, toMark, seasonState, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates } from "./rules";
+import { currentAccounts, parseRates, parseStreak, payoutRows, payUsers, postingOn, ratesOf, recordsOf, streakCfgOf, toMark, seasonState, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates, type StreakCfg } from "./rules";
+import { safeStreaks } from "./streak";
 
 export type PayoutView = {
   /** False: /activitychannels hasn't been run, so there's nothing to show. */
   setup: boolean;
   season: number; seasons: number[];
   rates: Rates;
+  /** The No Miss streak bonus: whether the league has it on, and its amounts. */
+  streak: StreakCfg;
   payable: boolean;
   /** Why this season can't be paid yet ("" when it can). */
   why: string;
@@ -48,6 +51,7 @@ export type PayoutDeps = {
   usesTickets(slug: string): Promise<boolean>;
   send(a: { cfg: TicketsConfig; leagueId: string; season: number; userId: string; discordId: string; amount: number; reason: string }): Promise<Sent>;
   saveRates(leagueId: string, rates: Rates): Promise<string | null>;
+  saveStreak(leagueId: string, cfg: StreakCfg): Promise<string | null>;
   /** Changes the payout marks in the league's activity state. */
   saveMark(leagueId: string, edit: (st: ActivityState) => void): Promise<string | null>;
   saveChannel(leagueId: string, on: boolean): Promise<string | null>;
@@ -106,6 +110,10 @@ export const realDeps: PayoutDeps = {
     const r = await updateLeagueSettings(leagueId, (s) => { s.activityPayout = rates; return s; });
     return r.ok ? null : r.error || "Couldn't save that.";
   },
+  saveStreak: async (leagueId, cfg) => {
+    const r = await updateLeagueSettings(leagueId, (s) => { s.activityStreakBonus = cfg; return s; });
+    return r.ok ? null : r.error || "Couldn't save that.";
+  },
   // under the activity lock: an activity run saves the whole state back, and would drop a mark made while it ran
   saveMark: (leagueId, edit) => withLeagueLock<string | null>(leagueId, "activity", "Activity tracking is updating. Try again in a minute.", async () => {
     const r = await updateLeagueSettings(leagueId, (s) => {
@@ -154,10 +162,11 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const { st, d, settings, confirmed } = await deps.league(slug);
   const rates = ratesOf(settings);
   const on = postingOn(settings);
+  const streak = streakCfgOf(settings, slug);
   if (!st || !d) {
     // tracking is set up but there's no data to read: not the same as not set up
     const noData = Boolean(st);
-    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], rates, payable: false, why: "", blocked: noData ? NO_CURRENT : "", rows: [], current: false, teamUsers: [], channel: { on, tickets: false } };
+    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], rates, streak, payable: false, why: "", blocked: noData ? NO_CURRENT : "", rows: [], current: false, teamUsers: [], channel: { on, tickets: false } };
     return { view, users: [], records: [], wallet: null, dbError: "", noData };
   }
   const seasons = seasonYears(st, d);
@@ -174,10 +183,11 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const blocked = dbError || (!current ? NO_CURRENT : wallet ? "" : NO_WALLET);
   // no table yet means nothing was ever paid; a failed read means nobody knows
   const records = stored.ok ? stored.rows : stored.missing ? [] : null;
-  const rows = payoutRows({ users, records, rates, payable: state.payable, now: deps.now().getTime() })
+  const streaks = streak.on ? safeStreaks({ st, d, season, users, members, cfg: streak }) : undefined;
+  const rows = payoutRows({ users, records, rates, streaks, payable: state.payable, now: deps.now().getTime() })
     // recording a payment made by hand needs the table, not Tickets
     .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canMark: r.canMark && !dbError }));
-  return { view: { setup: true, season, seasons, rates, payable: state.payable, why: state.why, blocked, rows, current: Boolean(current), teamUsers, channel: { on, tickets } }, users, records: records || [], wallet, dbError, noData: false };
+  return { view: { setup: true, season, seasons, rates, streak, payable: state.payable, why: state.why, blocked, rows, current: Boolean(current), teamUsers, channel: { on, tickets } }, users, records: records || [], wallet, dbError, noData: false };
 }
 
 const seasonOf = (x: unknown) => { const n = Number(x); return x != null && x !== "" && Number.isInteger(n) ? n : null; };
@@ -223,6 +233,8 @@ const statusText = (r: PayoutRow) => ({
   unlinked: "They haven't linked Discord (/connect).", paying: "A payment to them is already waiting.", paid: "They're already paid.", unknown: "Couldn't read the payout records.",
   left: HAS_LEFT,
 }[r.status]);
+/** statusText, or for a line held on an unknown streak, what's missing. */
+const refusal = (r: PayoutRow) => (r.held && (r.status === "unpaid" || r.status === "failed") ? r.held : statusText(r));
 
 async function pay(slug: string, who: Admin, input: Record<string, unknown>, deps: PayoutDeps): Promise<PayoutReply> {
   const season = seasonOf(input.season), key = String(input.key || ""), kind = input.kind === "difference" ? "difference" : "pay";
@@ -237,7 +249,7 @@ async function pay(slug: string, who: Admin, input: Record<string, unknown>, dep
   if (!row || !user) return skip("That user isn't on the season's list any more. Reload.");
   if (!(kind === "pay" ? row.canPay : row.canPayDifference) || !user.account || !l.wallet) {
     const gone = row.status === "left" || (kind === "difference" && row.left && row.difference > 0);
-    return skip(gone ? (row.markedLeft ? MARKED_LEFT : HAS_LEFT) : statusText(row));
+    return skip(gone ? (row.markedLeft ? MARKED_LEFT : HAS_LEFT) : refusal(row));
   }
   const amount = kind === "pay" ? row.payout : row.difference;
   if (amount !== input.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
@@ -264,7 +276,7 @@ async function mark(slug: string, who: Admin, input: Record<string, unknown>, de
   const user = l.users.find((u) => u.key === key);
   if (!l.view.payable) return refuse(409, l.view.why);
   if (!row || !user) return skip("That user isn't on the season's list any more. Reload.");
-  if (!row.canMark) return skip(statusText(row));
+  if (!row.canMark) return skip(refusal(row));
   const amount = toMark(row);
   if (amount !== input.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
   const out = await (row.status === "paid" ? markDifference : markByHand)({
@@ -325,7 +337,7 @@ async function channelSwitch(slug: string, who: Admin, on: unknown, deps: Payout
   return reply(200, { ok: true, text: problem ? `Turned off. ${problem}` : "Turned off. The bot's #activity-payouts channel and its posts are gone." });
 }
 
-/** POST { op: "pay", season, key, kind, expect } | { op: "mark", season, key, expect } | { op: "resolve", season, id, as }
+/** POST { op: "streak", on, two, three, four } | { op: "pay", season, key, kind, expect } | { op: "mark", season, key, expect } | { op: "resolve", season, id, as }
  *  | { op: "rates", base, perMiss } | { op: "channel", on }
  *  | { op: "here", season, key, on, tag? } | { op: "left", season, key, on }. */
 export async function postPayouts(slug: string, input: Record<string, unknown> | null, deps: PayoutDeps = realDeps): Promise<PayoutReply> {
@@ -336,6 +348,12 @@ export async function postPayouts(slug: string, input: Record<string, unknown> |
     if (input?.op === "mark") return await mark(slug, who, input, deps);
     if (input?.op === "channel") return await channelSwitch(slug, who, input.on, deps);
     if (input?.op === "here" || input?.op === "left") return await markUser(slug, who, input, deps);
+    if (input?.op === "streak") {
+      const cfg = parseStreak(input.on, input.two, input.three, input.four);
+      if (!cfg) return refuse(400, "Each bonus must be a whole number from 0 to 10,000,000.");
+      const error = await deps.saveStreak(who.leagueId, cfg);
+      return error ? refuse(500, error) : reply(200, { ok: true, text: `${cfg.on ? "No Miss streak bonus saved." : "No Miss streak bonus turned off."} Seasons already paid keep what they were paid.` });
+    }
     if (input?.op === "rates") {
       const rates = parseRates(input.base, input.perMiss);
       if (!rates) return refuse(400, "Both amounts must be whole numbers from 0 to 10,000,000.");
