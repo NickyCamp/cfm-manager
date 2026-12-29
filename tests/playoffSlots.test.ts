@@ -104,3 +104,12 @@ test("mergeArchived: a saved bye final doesn't block the matchup, a real final s
   const kept = mergeArchived(season(played()), season(matchup())).games[0];
   assert.deepEqual([kept.final, kept.hs], [true, 24]);
 });
+
+test("an opponent-less slot EA's hub calls played doesn't pause season-long bets", async () => {
+  const { dataBehind } = await import("../src/lib/eaLive");
+  const live = { at: Date.now(), played: new Set([ID]), week: null, newPlayed: 0 };
+  const data = (g: { home: number; away: number; final: boolean }) => ({ season: { stage: 1, week: 19 }, pulledAt: new Date(0).toISOString(), games: [{ id: ID, ...g }] });
+  assert.equal(dataBehind("slot-a", live, data({ home: SEED, away: 0, final: false })), false);
+  // a real game EA says is played but the data doesn't have final yet still pauses
+  assert.equal(dataBehind("slot-b", live, data({ home: SEED, away: OPP, final: false })), true);
+});

@@ -149,11 +149,12 @@ const firstSeenPlayed = new Map<string, number>();
  * A sync that pulled after we first saw the game played but still doesn't show it final means EA's
  * two answers disagree; that game is then ignored so the markets can't stay paused for good.
  */
-export function dataBehind(slug: string, live: LiveWeek, d: { season: { stage: number; week: number }; pulledAt: string; games: { id: number; final: boolean }[] }) {
+export function dataBehind(slug: string, live: LiveWeek, d: { season: { stage: number; week: number }; pulledAt: string; games: { id: number; final: boolean; home?: number; away?: number }[] }) {
   if (weekMoved(live, d.season)) return true;
   if (!live.played.size) return false;
   const pulled = Date.parse(d.pulledAt) || 0;
-  const final = new Map(d.games.map((g) => [g.id, g.final]));
+  // a playoff slot with no opponent yet (an EA bye placeholder) is not a game we carry
+  const final = new Map(d.games.filter((g) => g.home !== 0 && g.away !== 0).map((g) => [g.id, g.final]));
   let behind = false;
   for (const id of live.played) {
     const key = `${slug}:${id}`;
