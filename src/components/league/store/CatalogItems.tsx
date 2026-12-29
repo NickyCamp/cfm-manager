@@ -8,7 +8,7 @@ import { CHOICE_KEY_MAX, ITEM_KEY_MAX, PLAYERS_MAX } from "@/lib/store/catalogDo
 import type { Catalog, CatalogItem, DevEffect, EffectKind, FixedChoice, FixedEffect, ItemEffect, PointsEffect } from "@/lib/store/catalogDoc/types";
 import { Check, Errors, errorsOf, Field, NumberInput, Picks } from "./CatalogFields";
 import type { CatalogKind } from "./catalogKind";
-import { addItem, changeItem, DEV_STEP_NAMES, effectLine, effectOfKind, inGroup, KIND_NAMES, moveItem, keyTaken, newItemKey, RATING_OPTIONS, ratingRowsError, regroup, removeItem, restoreItem, without, type NewItem, type Problem } from "./catalogEdit";
+import { addItem, changeItem, DEV_STEP_NAMES, effectLine, effectOfKind, inGroup, KIND_NAMES, moveItem, keyTaken, newItemKey, RATING_OPTIONS, regroup, removeItem, restoreItem, without, type NewItem, type Problem, blankItemForm, newItemOf, type NewItemForm } from "./catalogEdit";
 
 export type Change = (next: (c: Catalog) => Catalog) => void;
 
@@ -127,10 +127,10 @@ function RatingRows({ name, rows, set }: { name: string; rows: [string, number][
  *  once it is added. */
 function AddItem({ kind, catalog, saved, add }: { kind: CatalogKind; catalog: Catalog; saved: Catalog | null; add: (n: NewItem) => void }) {
   const { prefix, sold } = kind;
-  const [form, setForm] = useState<{ label: string; /** The key after the prefix when typed by hand; null: made from the name. */ key: string | null; group: string; price: number; kind: EffectKind; /** A fixed boost's lines. */ rows: [string, number][] } | null>(null);
+  const [form, setForm] = useState<NewItemForm | null>(null);
   const [tried, setTried] = useState(false);
   if (!form) {
-    return <p><button type="button" className="btn btn-quiet" onClick={() => { setForm({ label: "", key: null, group: catalog.groups[0]?.key ?? "", price: sold ? 1_000 : 0, kind: "fixed", rows: [["", 1]] }); setTried(false); }}>Add item</button></p>;
+    return <p><button type="button" className="btn btn-quiet" onClick={() => { setForm(blankItemForm(catalog, sold)); setTried(false); }}>Add item</button></p>;
   }
   const set = (patch: Partial<NonNullable<typeof form>>) => setForm({ ...form, ...patch });
   // the suggested key skips the saved ones too, removed from the draft or not
@@ -138,18 +138,13 @@ function AddItem({ kind, catalog, saved, add }: { kind: CatalogKind; catalog: Ca
   const key = form.key === null ? (form.label.trim() ? newItemKey(form.label, used, prefix) : prefix) : prefix + form.key;
   const taken = keyTaken(key, catalog, saved);
   const group = catalog.groups.some((g) => g.key === form.group) ? form.group : catalog.groups[0]?.key ?? "";
-  const errors = {
-    label: form.label.trim() ? [] : ["Give it a name."],
-    key: key === prefix ? ["Give it a key."] : taken ? [taken] : [],
-    price: Number.isInteger(form.price) && form.price >= 0 ? [] : ["The price is a whole number of Tickets."],
-    rows: form.kind === "fixed" ? [ratingRowsError(form.rows)].filter((x): x is string => x != null) : [],
-  };
+  const { errors, item } = newItemOf(form, { key, prefix, group, taken });
   const show = (e: string[]) => (tried ? e : []);
   return (
     <form className="cat-new" aria-labelledby={`${kind.id}cat-new-h`} noValidate onSubmit={(e) => {
       e.preventDefault();
-      if (errors.label.length || errors.key.length || errors.price.length || errors.rows.length) { setTried(true); return; }
-      add({ key, label: form.label, group, price: form.price, kind: form.kind, ...(form.kind === "fixed" ? { add: Object.fromEntries(form.rows) } : {}) });
+      if (!item) { setTried(true); return; }
+      add(item);
       setForm(null);
     }}>
       <h4 id={`${kind.id}cat-new-h`}>New item</h4>

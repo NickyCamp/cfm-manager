@@ -219,8 +219,18 @@ export function upgradeLocked(arch: CalcArch, pos: string, name?: string): strin
   return [...UPGRADE_LOCKED, ...UPGRADE_PHYSICAL.filter((k) => !keys.has(k))];
 }
 
-/** cap: highest a rating may go. locked: ratings that can't move; why[key] says why (default: the store can't raise it). */
-export type PathRules = { cap: number; locked: string[]; why?: Record<string, string> };
+/** cap: highest a single point may take a rating. locked: ratings points can't move; why[key] says why (default: the store can't
+ *  raise it). boosts: the store's stat upgrades (rating key: how much it adds). They go where a single point can't, on a locked
+ *  rating or past the cap, in whole upgrades and up to 99 (only OTAs have the season cap). */
+export type PathRules = { cap: number; locked: string[]; why?: Record<string, string>; boosts?: Record<string, number>[] };
+/** The fastest path's rules for the ticks that are on. The store's upgrades come only with its rules (or the Christmas Bonus's) on,
+ *  and they aren't Madden's in-game upgrades, so "In-game upgrades" doesn't hold them back. */
+export function pathRules(o: { upgrades: boolean; upLocked: string[]; store: boolean; christmas: boolean; cap: number; locked: string[]; boosts: Record<string, number>[] }): PathRules {
+  const why: Record<string, string> = {};
+  if (o.upgrades) for (const k of o.upLocked) why[k] = "in-game upgrades rarely raise";
+  if (o.store || o.christmas) for (const k of o.locked) why[k] = "the store can't raise";
+  return { cap: o.cap, locked: Object.keys(why), why, ...((o.store || o.christmas) && o.boosts.length ? { boosts: o.boosts } : {}) };
+}
 export type PathTarget =
   | { kind: "ovr"; min: number }
   | { kind: "arch"; name: string; min: number }
@@ -242,13 +252,52 @@ const AWR_MIN_SHARE = 0.5;
 
 function solve(start: number[], mins: Map<number, number>, cons: { f: CalcFormula; t: number }[], rules: PathRules, labels: Record<string, string>): { r: number[]; capped: number[] } | { reason: string } {
   const locked = new Set(rules.locked.map(idx));
-  const cap = (i: number) => (locked.has(i) ? start[i] : Math.max(start[i], rules.cap));
-  const r = [...start];
+  const boosts = (rules.boosts || []).map((b) => Object.entries(b).map(([k, n]) => [idx(k), n] as const))
+    .filter((b) => b.length > 0 && b.every(([i, n]) => i >= 0 && n > 0));
+  const boosted = new Set(boosts.flatMap((b) => b.map(([i]) => i)));
+  /** The highest a single point may take a rating, and the highest it may end up at. */
+  const single = (i: number) => (locked.has(i) ? start[i] : Math.max(start[i], rules.cap));
+  const top = (i: number) => Math.max(start[i], 99);
+  const cap = (i: number) => (boosted.has(i) ? top(i) : single(i));
+  let r = [...start];
+  const units = boosts.map(() => 0);
+  /** What the upgrades in the path add to a rating. */
+  const given = (i: number) => boosts.reduce((a, b, j) => a + units[j] * (b.find(([x]) => x === i)?.[1] ?? 0), 0);
+  /** The ratings with `k` more (or fewer) of upgrade `j`: an upgrade goes on first, so single points only keep the room left under
+   *  the cap. null: a rating would pass 99. */
+  const withUnits = (j: number, k: number) => {
+    const next = [...r];
+    for (const [i, n] of boosts[j]) {
+      const had = given(i), now = had + k * n, points = r[i] - start[i] - had;
+      next[i] = start[i] + now + Math.min(points, Math.max(0, single(i) - start[i] - now));
+      if (next[i] > top(i)) return null;
+    }
+    return next;
+  };
+  /** The fewest of upgrade `j` that take rating `i` to at least `to`. */
+  const raise = (j: number, i: number, to: number) => {
+    if (!boosts[j].some(([x]) => x === i)) return null;
+    for (let k = 1; ; k++) {
+      const next = withUnits(j, k);
+      if (!next) return null;
+      if (next[i] >= to) return { j, k, next };
+    }
+  };
+  const moved = (next: number[]) => next.reduce((a, v, x) => a + v - r[x], 0);
   const capped = new Set<number>();
   for (const [i, min] of mins) {
     if (r[i] >= min) continue;
-    if (min > cap(i)) return { reason: `needs ${labels[RATING_KEYS[i]] || RATING_KEYS[i]} ${min}${locked.has(i) ? `, which ${rules.why?.[RATING_KEYS[i]] || "the store can't raise"}` : `, above the ${rules.cap} cap`}` };
-    r[i] = min;
+    const label = labels[RATING_KEYS[i]] || RATING_KEYS[i];
+    if (min > cap(i)) return { reason: `needs ${label} ${min}${locked.has(i) && !boosted.has(i) ? `, which ${rules.why?.[RATING_KEYS[i]] || "the store can't raise"}` : `, above the ${boosted.has(i) ? 99 : rules.cap} cap`}` };
+    if (min <= single(i)) { r[i] = min; continue; }
+    // only a stat upgrade gets there: the one that moves the fewest points
+    let got: ReturnType<typeof raise> = null;
+    for (let j = 0; j < boosts.length; j++) {
+      const x = raise(j, i, min);
+      if (x && (!got || moved(x.next) < moved(got.next))) got = x;
+    }
+    if (!got) return { reason: `needs ${label} ${min}, which no store upgrade reaches without passing 99` };
+    units[got.j] += got.k; r = got.next;
   }
   const weights = cons.map((c) => Object.entries(c.f.w).map(([k, w]) => [idx(k), w] as const).filter(([i, w]) => i >= 0 && w > 0));
   const met = (rr: number[]) => cons.map((c) => score(c.f, rr) >= c.t - EPS);
@@ -257,23 +306,47 @@ function solve(start: number[], mins: Map<number, number>, cons: { f: CalcFormul
     if (m.every(Boolean)) break;
     const gain = new Map<number, number>();
     const all = new Map<number, number>();
-    cons.forEach((_, ci) => { if (!m[ci]) for (const [i, w] of weights[ci]) { all.set(i, (all.get(i) || 0) + w); if (r[i] < cap(i)) gain.set(i, (gain.get(i) || 0) + w); } });
+    cons.forEach((_, ci) => { if (!m[ci]) for (const [i, w] of weights[ci]) { all.set(i, (all.get(i) || 0) + w); if (r[i] < single(i)) gain.set(i, (gain.get(i) || 0) + w); } });
     let best = -1, bg = 0;
     for (const [i, g] of gain) if (g > bg) { bg = g; best = i; }
-    if (best < 0) return { reason: "can't get there: the ratings that feed it are maxed out" };
     // A better rating is at the cap (not store-locked): spill into Awareness instead.
     const ag = gain.get(AWR) || 0;
-    if (rules.cap < 99 && best !== AWR && ag > 0 && ag >= AWR_MIN_SHARE * bg) {
+    if (best >= 0 && rules.cap < 99 && best !== AWR && ag > 0 && ag >= AWR_MIN_SHARE * bg) {
       const stuck = [...all].filter(([i, g]) => i !== AWR && !locked.has(i) && r[i] >= cap(i) && g > ag).map(([i]) => i);
       if (stuck.length) { best = AWR; stuck.forEach((i) => capped.add(i)); }
     }
+    // a stat upgrade, where a single point can't go: taken when it adds more per point moved than the best single point
+    // (neither counts past what a target still needs: a whole upgrade can overshoot where one point would finish)
+    const useful = (next: number[]) => cons.reduce((a, c, ci) => a + (m[ci] ? 0 : Math.min(c.t - score(c.f, r), score(c.f, next) - score(c.f, r))), 0) / moved(next);
+    let up: ReturnType<typeof raise> = null, upGain = best < 0 || !boosts.length ? 0 : useful(r.map((v, i) => (i === best ? v + 1 : v)));
+    for (let j = 0; j < boosts.length; j++) {
+      for (const [i] of boosts[j]) {
+        if (r[i] < single(i)) continue;
+        const x = raise(j, i, r[i] + 1);
+        if (!x) continue;
+        const g = useful(x.next);
+        if (g > upGain + EPS) { upGain = g; up = x; }
+      }
+    }
+    if (up) { units[up.j] += up.k; r = up.next; continue; }
+    if (best < 0) return { reason: "can't get there: the ratings that feed it are maxed out" };
     r[best]++;
   }
   // Take back points that turned out not to be needed (cheapest-weight ratings first).
   const total = (i: number) => cons.reduce((a, c) => a + (c.f.w[RATING_KEYS[i]] || 0), 0);
+  // whole upgrades first, then single points
+  const enough = (next: number[]) => [...mins].every(([i, min]) => next[i] >= min) && met(next).every(Boolean);
+  for (let j = 0; j < boosts.length; j++) {
+    while (units[j] > 0) {
+      const next = withUnits(j, -1)!; // taking one out only lowers ratings
+      if (!enough(next)) break;
+      units[j]--; r = next;
+    }
+  }
+  const points = (i: number) => r[i] - start[i] - given(i);
   const raised = r.map((v, i) => i).filter((i) => r[i] > start[i]).sort((a, b) => total(a) - total(b));
   for (const i of raised) {
-    while (r[i] > start[i] && r[i] > (mins.get(i) ?? -1)) {
+    while (points(i) > 0 && r[i] > (mins.get(i) ?? -1)) {
       r[i]--;
       if (!met(r).every(Boolean)) { r[i]++; break; }
     }

@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "@/components/league/Toaster";
 import { PlayerBlock, Problems, Sheet, addOf, fmt, newId, type Pick } from "@/components/league/store/StoreClient";
-import { sendRun, stopSummary, unansweredBuy, unansweredGrant, unansweredUse, type RunStopped } from "@/lib/store/post";
+import { keptRun, unansweredIn, sendRun, stopSummary, type RunStopped } from "@/lib/store/post";
 import { calcPanel } from "@/lib/redemptions/calcPanel";
 import type { SourceStep } from "@/lib/redemptions/calcPlan";
 import { DEV_NAMES } from "@/lib/store/eligibility";
@@ -144,7 +144,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
     <section className="panel ac-store" aria-labelledby="ac-store-h">
       <h3 id="ac-store-h" className="ac-h">Do this with the store</h3>
       <p className="muted small" style={{ margin: "0 0 8px" }}>
-        {p.n} is on your team. {christmasOn ? <>Christmas Bonus rules: no cap (ratings stop at 99, instead of season {store.season}&apos;s cap of {store.cap}).</> : <>Season {store.season}&apos;s cap is {store.cap}; {mixed ? "store OTAs" : "OTAs"} can&apos;t take a rating above it.{boosted ? " Stat upgrades aren't planned above it either." : ""}</>}{" "}
+        {p.n} is on your team. {christmasOn ? <>Christmas Bonus rules: no cap (ratings stop at 99, instead of season {store.season}&apos;s cap of {store.cap}).</> : <>Season {store.season}&apos;s cap is {store.cap}; {mixed ? "store OTAs" : "OTAs"} can&apos;t take a rating above it.</>}{" "}
         {mixed ? "Redeemed items go by the redemption rules instead. Pick where each step comes from:" : "What this plan needs, using what you already hold first:"}
       </p>
       {empty && <p className="ac-path-msg">{calc.covered > 0 || calc.devCovered ? "Nothing more to buy: what the plan needs is already used." : "Nothing to buy yet. Apply a path above or change some ratings, and the store items it takes show up here."}</p>}
@@ -215,7 +215,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
         </div>
       )}
       {dlg && <RunDialog key={dlg.run.n} slug={slug} viewer={store.viewer ?? ""} playerId={p.id} name={p.n} steps={dlg.steps} run={dlg.run} balance={mine.balance}
-        onClose={() => setDlg(null)} onChanged={() => { setPicks({}); reload(); }} onFinished={() => { if (runRef.current === dlg.run) runRef.current = null; }} />}
+        onClose={() => setDlg(null)} onChanged={() => { setPicks({}); runRef.current = keptRun(slug, runRef.current, dlg.steps, store.viewer ?? ""); reload(); }} onFinished={() => { if (runRef.current === dlg.run) runRef.current = null; }} />}
     </section>
   );
 }
@@ -276,7 +276,7 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
   const sent = stopped?.reply.code === "duplicate";
   const stuck = stopped != null && (stopped.reply.needsAdmin || sent);
   // a buy or use of one of these that never got an answer, from here, the store page or before a reload
-  const unsure = !busy && !stuck && steps.some((s, i) => (s.buy && !run.bought.has(i) && unansweredBuy(slug, s.key, viewer) !== undefined) || (!run.done.has(i) && s.ubItemId !== null && unansweredUse(slug, s.ubItemId, viewer) !== undefined) || (!run.done.has(i) && s.grant !== undefined && unansweredGrant(slug, s.grant, viewer) !== undefined));
+  const unsure = !busy && !stuck && unansweredIn(slug, run, steps, viewer);
   // a price changed while this was open: the plan shows the old one, so it can only be closed (which loads the new one)
   const repriced = stopped?.reply.code === "price_changed";
 
@@ -285,7 +285,7 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
   // Tickets or items may have changed: ask for them again. (Closing is refused while a request is going through: Sheet's `locked`.)
   // a redeemed item refused may be used up, expired or over a limit by now
   const refusedGrant = stopped != null && !stopped.reply.lost && Boolean(steps[stopped.at]?.grant);
-  const reloads = stuck || repriced || unsure || refusedGrant;
+  const reloads = stuck || repriced || moved || unsure || refusedGrant;
   const close = () => { if (run.bought.size || run.done.size || reloads) onChanged(); onClose(); };
 
   const go = async () => {
@@ -323,7 +323,7 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
               <strong>{s.label}</strong>
               <span className="small muted">{s.grant ? "use redeemed" : run.bought.has(i) || !s.buy ? "use" : `buy ${fmt(s.price)}, then use`}</span>
             </div>
-            <div className="small">{s.add ? <>{s.second ? `${name}: ` : ""}{Object.entries(s.add).map(([a, n]) => `${a} +${n}`).join(", ")}</> : "dev trait up one step"}</div>
+            <div className="small">{s.add ? <>{s.second ? `${name}: ` : ""}{Object.entries(s.add).map(([a, n]) => `${a} +${n}`).join(", ")}{lbs(s.weight)}</> : "dev trait up one step"}</div>
             {s.second && <div className="small">{s.second.name}: {Object.entries(s.second.add).map(([a, n]) => `${a} +${n}`).join(", ")}</div>}
             <div className="small muted" aria-live="polite">{prog[i] === "buying" ? "Buying…" : prog[i] === "using" ? "Using…" : prog[i] === "done" ? "Done" : stopped?.at === i ? "Stopped here" : finished ? "" : "Waiting"}</div>
           </li>

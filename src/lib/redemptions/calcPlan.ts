@@ -148,7 +148,8 @@ const perRating = (n: number | null) => (n == null ? "any amount on one rating" 
 function storeRules(key: string, ctx: Pick<SourceContext, "catalog" | "season" | "noSeasonCap">): string {
   const ota = pointsEffect(ctx.catalog, key), limits = limitNames(ctx.catalog, [key]);
   const cap = (on: boolean) => (on && !ctx.noSeasonCap ? `season ${ctx.season} cap ${otaSeasonCap(ctx.season, ctx.catalog)}` : "no season cap");
-  const parts = ota ? [cap(ota.seasonCap), perRating(ota.perAttribute)] : fixedEffect(ctx.catalog, key) ? [cap(true)] : [];
+  // only OTAs have the season's cap: a stat upgrade has none
+  const parts = ota ? [cap(ota.seasonCap), perRating(ota.perAttribute)] : fixedEffect(ctx.catalog, key) ? [cap(false)] : [];
   return `Store rules: ${[...parts, limits.length ? `counts toward the store's ${limits.join(", ")} limit` : "no store limit"].join(", ")}`;
 }
 
@@ -169,7 +170,7 @@ function storeFits(step: ShapeStep, key: string, players: Map<number, PlayerInfo
     const e = devEffect(ctx.catalog, key);
     return Boolean(e) && eligiblePlayers(key, [p], ctx.catalog).length === 1 && devTarget(e!, p.dev) === step.to;
   }
-  // only the item the plan picked: it checked the ratings against the season's cap, and boosts run first
+  // only the item the plan picked (it kept the ratings at 99 or under)
   if (step.kind === "boost") return key === step.key;
   if (!pointsEffect(ctx.catalog, key)) return false;
   const allocations = (playersOf(step, ctx.player.id) as { id: number; add: Record<string, number> }[]).map(({ id, add }) => {
@@ -458,7 +459,7 @@ function runOf(steps: ShapeStep[], chosen: Chosen, ctx: SourceContext): { steps:
     if (!storeKeyed(c)) return;
     const price = byKey(ctx.catalog, c.key)!.price;
     if (s.kind === "ota") ota.push({ key: c.key as OtaKey, label: c.label, price, fromHeld: c.type === "held", add: s.add, points: 0, leftover: 0, ...(s.second ? { second: s.second } : {}), ...(s.more ? { more: s.more } : {}) });
-    else if (s.kind === "boost") ota.push({ key: c.key as OtaKey, label: c.label, price, fromHeld: c.type === "held", add: s.add, points: 0, leftover: 0, boost: { ...(s.choice ? { choice: s.choice } : {}) } });
+    else if (s.kind === "boost") ota.push({ key: c.key as OtaKey, label: c.label, price, fromHeld: c.type === "held", add: s.add, points: 0, leftover: 0, boost: { ...(s.choice ? { choice: s.choice } : {}), ...(s.weight ? { weight: s.weight } : {}) } });
     else dev.push({ key: c.key, label: c.label, price, fromHeld: c.type === "held", from: s.from, to: s.to });
   });
   const store = runSteps(ota, dev, ctx.held, ctx.ubIds);

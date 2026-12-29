@@ -1,4 +1,4 @@
-// POST /api/leagues/<slug>/store/use  { ubItemId, requestId, players: [{ id, add? }], choice?, note? }
+// POST /api/leagues/<slug>/store/use  { ubItemId, requestId, players: [{ id, add? }], choice?, note?, expect? }
 // Uses an item the member holds on players of their own team: takes it from their UnbelievaBoat inventory and records a pending use
 // for an admin to apply in Madden (src/lib/store/actions.ts consumeItem).
 import { NextResponse } from "next/server";

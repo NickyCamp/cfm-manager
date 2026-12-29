@@ -10,7 +10,7 @@ import { RATING_KEY } from "@/lib/store/eligibility";
 import type { CalcStore } from "@/lib/store/site";
 import { StorePlan } from "./StorePlan";
 import {
-  abilityEligibility, archetypeScores, bestOf, fastestPath, heldStill, numberSlots, pickerTiers, slotLayout, STORE_LOCKED, tierRank, upgradeLocked,
+  abilityEligibility, archetypeScores, bestOf, fastestPath, heldStill, numberSlots, pathRules, pickerTiers, slotLayout, STORE_LOCKED, tierRank, upgradeLocked,
   type CalcAbility, type CalcArch, type CalcEligibility, type CalcHeld, type CalcShortfall, type CalcTierName, type PathTarget,
 } from "@/lib/league/archetypeCalc";
 import { isEmlSlug } from "@/lib/league/emlIncentives";
@@ -259,7 +259,7 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store, incent
       <FastestPath arch={arch} pos={pos} dev={dev} ratings={ratings} offset={sameGroup ? offset : 0} slots={layout.slots}
         abilities={abilities} holds={holds} edited={changed} labels={labels} ovr={ovr} scores={scores} onApply={setRatings}
         storeOn={storeOn} setStoreOn={setStoreOn} christmasOn={christmasOn} setChristmasOn={setChristmasOn}
-        eml={eml} incentivesOn={incentivesOn} setIncentivesOn={setIncentivesOn} applied={applied} onApplyIncentives={applyIncentives} cap={store?.cap ?? FALLBACK_CAP} season={store?.season ?? 0} storeLocked={store?.locked} />
+        eml={eml} incentivesOn={incentivesOn} setIncentivesOn={setIncentivesOn} applied={applied} onApplyIncentives={applyIncentives} cap={store?.cap ?? FALLBACK_CAP} season={store?.season ?? 0} storeLocked={store?.locked} storeBoosts={store?.boosts} />
       {(storeOn || christmasOn) && store && <StorePlan slug={slug} store={store} p={p} ratings={ratings} pos={pos} dev={dev} labels={labels} christmasOn={christmasOn} />}
 
       <div className="ac-grid">
@@ -316,7 +316,7 @@ function Calculator({ slug, p, arch, abilities, positions, labels, store, incent
   );
 }
 
-function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds, edited, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, christmasOn, setChristmasOn, eml, incentivesOn, setIncentivesOn, applied, onApplyIncentives, cap, season, storeLocked }: {
+function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds, edited, labels, ovr, scores, onApply, storeOn: store, setStoreOn: setStore, christmasOn, setChristmasOn, eml, incentivesOn, setIncentivesOn, applied, onApplyIncentives, cap, season, storeLocked, storeBoosts }: {
   arch: CalcArch; pos: string; dev: number; ratings: number[]; offset: number; slots: number[]; abilities: CalcAbility[];
   /** The tier he still holds each of his abilities at. */
   holds: Map<string, CalcTierName | null>;
@@ -334,6 +334,8 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds,
   applied: AppliedIncentives; onApplyIncentives: (r: number[], purchases: IncentivePurchase[]) => void;
   /** The rating codes this league's store can't raise (left out: the usual ones). */
   storeLocked?: string[];
+  /** The store's stat upgrades (rating code: how much it adds): what they raise can be planned too, up to 99. */
+  storeBoosts?: Record<string, number>[];
 }) {
   const [kind, setKind] = useState<PathTarget["kind"]>("ovr");
   const [ovrGoal, setOvrGoal] = useState(Math.min(99, ovr + 1));
@@ -352,14 +354,15 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds,
   // An archetype goal only gets that archetype's upgrades (e.g. Throw Power only through Strong Arm).
   const upLocked = useMemo(() => upgradeLocked(arch, pos, kind === "arch" ? name : undefined), [arch, pos, kind, name]);
   const locked = useMemo(() => (storeLocked ? storeLocked.flatMap((c) => (RATING_KEY[c] ? [RATING_KEY[c]] : [])) : STORE_LOCKED), [storeLocked]);
-  const codes = storeLocked ?? Object.keys(OTA_EXCLUDED);
+  const boosts = useMemo(() => (storeBoosts || []).map((b) => Object.fromEntries(Object.entries(b).flatMap(([c, n]) => (RATING_KEY[c] ? [[RATING_KEY[c], n]] : [])))), [storeBoosts]);
+  const upgraded = useMemo(() => [...new Set((storeBoosts || []).flatMap((b) => Object.keys(b)))], [storeBoosts]);
+  const codes = (storeLocked ?? Object.keys(OTA_EXCLUDED)).filter((c) => !upgraded.includes(c));
+  // "In-game upgrades" is about what Madden's upgrades raise; a store upgrade isn't one, so what it raises stays in the path
+  const stillBought = store || christmasOn ? upLocked.filter((k) => boosts.some((b) => k in b)) : [];
+  const names = (keys: string[]) => keys.map((k) => SHORT[k] || labels[k] || k).join(", ");
   const effectiveCap = christmasOn ? 99 : (store ? cap : 99);
-  const rules = useMemo(() => {
-    const why: Record<string, string> = {};
-    if (upgrades) for (const k of upLocked) why[k] = "in-game upgrades rarely raise";
-    if (store || christmasOn) for (const k of locked) why[k] = "the store can't raise";
-    return { cap: effectiveCap, locked: Object.keys(why), why };
-  }, [upgrades, upLocked, store, christmasOn, effectiveCap, locked]);
+  const rules = useMemo(() => pathRules({ upgrades, upLocked, store, christmas: christmasOn, cap: effectiveCap, locked, boosts }),
+    [upgrades, upLocked, store, christmasOn, effectiveCap, locked, boosts]);
 
   const target: PathTarget | null = kind === "ovr" ? { kind, min: ovrGoal }
     : kind === "arch" ? { kind, name, min: archGoal }
@@ -404,8 +407,8 @@ function FastestPath({ arch, pos, dev, ratings, offset, slots, abilities, holds,
             </select>
           </label>
         </> : <span className="muted small">No abilities for {pos}s.</span>)}
-        <label className="ac-path-check" title={incentives ? "Incentives aren't in-game upgrades, so this does nothing while EML Incentives is ticked" : "Leaves out ratings Madden's archetype upgrades rarely raise"}><input type="checkbox" checked={upgrades} disabled={incentives} onChange={(e) => setUpgrades(e.target.checked)} /> In-game upgrades (no {upLocked.map((k) => SHORT[k] || labels[k] || k).join(", ")})</label>
-        {!eml && <label className="ac-path-check"><input type="checkbox" checked={store} onChange={(e) => setStore(e.target.checked)} /> Store rules: {season >= 1 ? `S${season} cap ${cap}` : `max ${cap}`}, {codes.length === 0 ? "any rating" : codes.length > 10 ? `${codes.length} ratings left out` : `no ${codes.join(", ")}`}</label>}
+        <label className="ac-path-check" title={incentives ? "Incentives aren't in-game upgrades, so this does nothing while EML Incentives is ticked" : "Leaves out ratings Madden's archetype upgrades rarely raise"}><input type="checkbox" checked={upgrades} disabled={incentives} onChange={(e) => setUpgrades(e.target.checked)} /> In-game upgrades ({[names(upLocked.filter((k) => !stillBought.includes(k))), stillBought.length > 0 && `store upgrades still raise ${names(stillBought)}`].flatMap((x, i) => (x ? [i ? x : `no ${x}`] : [])).join("; ")})</label>
+        {!eml && <label className="ac-path-check"><input type="checkbox" checked={store} onChange={(e) => setStore(e.target.checked)} /> Store rules: {season >= 1 ? `S${season} ${upgraded.length ? "OTA " : ""}cap ${cap}` : `max ${cap}`}, {codes.length === 0 ? "any rating" : codes.length > 10 ? `${codes.length} ratings left out` : `no ${codes.join(", ")}`}{upgraded.length > 0 && `; stat upgrades raise ${upgraded.length > 10 ? `${upgraded.length} ratings` : upgraded.join(", ")} to 99`}</label>}
         {!eml && <label className="ac-path-check"><input type="checkbox" checked={christmasOn} onChange={(e) => setChristmasOn(e.target.checked)} /> Christmas Bonus rules: No cap</label>}
         {eml && <label className="ac-path-check" title="Plans the goal with the league's incentives alone: no season cap, ratings go to 99 (Speed and Throw Power to 95)"><input type="checkbox" checked={incentivesOn} onChange={(e) => setIncentivesOn(e.target.checked)} /> EML Incentives</label>}
       </div>

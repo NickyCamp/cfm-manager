@@ -78,6 +78,25 @@ export const addedKeys = (draft: Catalog, saved: Catalog | null, prefix = SITE_P
 /** `add`: a fixed boost's ratings and amounts, when picked in the New item form. */
 export type NewItem = { key: string; label: string; group: string; price: number; kind: EffectKind; add?: Record<string, number> };
 
+/** The "New item" form: a store starts on a fixed boost (the calculator plans it); an event's item can be a name alone, for the admin
+ *  to do. rows: a fixed boost's lines. */
+export type NewItemForm = { label: string; /** The key after the prefix when typed by hand; null: made from the name. */ key: string | null; group: string; price: number; kind: EffectKind; rows: [string, number][] };
+export const blankItemForm = (c: Catalog, sold: boolean): NewItemForm => ({ label: "", key: null, group: c.groups[0]?.key ?? "", price: sold ? 1_000 : 0, kind: sold ? "fixed" : "manual", rows: [["", 1]] });
+
+/** What's wrong with each part of the form, and what submitting it adds: nothing while anything is wrong (a blank rating line included).
+ *  `key` and `group` are the ones it would be added with; `taken`: why that key can't be used. */
+export function newItemOf(form: NewItemForm, at: { key: string; prefix: string; group: string; taken: string | null }) {
+  const errors = {
+    label: form.label.trim() ? [] : ["Give it a name."],
+    key: at.key === at.prefix ? ["Give it a key."] : at.taken ? [at.taken] : [],
+    price: Number.isInteger(form.price) && form.price >= 0 ? [] : ["The price is a whole number of Tickets."],
+    rows: form.kind === "fixed" ? [ratingRowsError(form.rows)].filter((x): x is string => x != null) : [],
+  };
+  const item: NewItem | null = Object.values(errors).some((e) => e.length) ? null
+    : { key: at.key, label: form.label, group: at.group, price: form.price, kind: form.kind, ...(form.kind === "fixed" ? { add: Object.fromEntries(form.rows) } : {}) };
+  return { errors, item };
+}
+
 /** Adds an item at the end of its group. A fixed boost takes the ratings picked with it; anything else starts plain and the item's
  *  editor sets it up. */
 export function addItem(c: Catalog, n: NewItem): Catalog {
