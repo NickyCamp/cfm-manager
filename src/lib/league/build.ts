@@ -11,7 +11,7 @@
 import { eaPhase, OFFSEASON_STAGE } from "./phase";
 import { RATING_KEYS } from "./ratings";
 import { summarizeSeason } from "./prevSeason";
-import { DATA_VERSION, type Game, type LeagueData, type Player, type StatLine, type Team, type TeamGame, type Week } from "./types";
+import { DATA_VERSION, realFinal, type Game, type LeagueData, type Player, type StatLine, type Team, type TeamGame, type Week } from "./types";
 import { dropCopiedLines } from "./lineTeams";
 import { leagueCap } from "./cap";
 
@@ -91,9 +91,11 @@ export function buildLeagueData(files: Raw): LeagueData {
       }
       const isCurrent = g.stageIndex === phase.stage && g.weekIndex === phase.week;
       const simmed = isCurrent ? simmedByMatchup.get(`${g.homeTeamId}:${g.awayTeamId}`) : undefined;
+      const home = g.homeTeamId || 0, away = g.awayTeamId || 0;
       games.push({
-        id: g.scheduleId, stage: g.stageIndex, week: g.weekIndex, home: g.homeTeamId || 0, away: g.awayTeamId || 0,
-        hs: num(g.homeScore), as: num(g.awayScore), final: num(g.status) >= 2, simmed: simmed ?? null, gotw: Boolean(g.isGameOfTheWeek),
+        id: g.scheduleId, stage: g.stageIndex, week: g.weekIndex, home, away,
+        // EA's status alone isn't enough: a 1 seed's bye slot (no opponent yet) read as finished (EML, 2028 Divisional)
+        hs: num(g.homeScore), as: num(g.awayScore), final: realFinal({ final: num(g.status) >= 2, home, away }), simmed: simmed ?? null, gotw: Boolean(g.isGameOfTheWeek),
       });
     }
   }
@@ -321,7 +323,8 @@ export function mergeHistory(prev: LeagueData | null, next: LeagueData): LeagueD
   const tgKey = (t: TeamGame) => `${t.g}:${t.t}`;
   const teamGames = new Map(prev.teamGames.map((t) => [tgKey(t), t]));
   for (const t of next.teamGames) teamGames.set(tgKey(t), t);
-  const games = new Map(prev.games.map((g) => [g.id, g]));
+  // A saved "final" with a team missing is dropped to unplayed, so it can't block EA's later entry with the opponent.
+  const games = new Map(prev.games.map((g) => [g.id, { ...g, final: realFinal(g) }]));
   for (const g of next.games) {
     const old = games.get(g.id);
     // A later pull can still list a finished game as unplayed (EA's offseason leftovers): keep the final, as
@@ -355,7 +358,7 @@ export function mergeHistory(prev: LeagueData | null, next: LeagueData): LeagueD
  */
 export function recordGameUsers(prev: LeagueData | null, data: LeagueData): void {
   if (!prev || prev.season.year !== data.season.year) return;
-  const unplayed = new Set(prev.games.filter((g) => !g.final).map((g) => g.id));
+  const unplayed = new Set(prev.games.filter((g) => !realFinal(g)).map((g) => g.id));
   const user = new Map(data.teams.map((t) => [t.id, Boolean(t.user)]));
   for (const g of data.games) {
     if (g.final && !g.hadUser && g.home && g.away && unplayed.has(g.id)) g.hadUser = { home: Boolean(user.get(g.home)), away: Boolean(user.get(g.away)) };

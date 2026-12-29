@@ -3,7 +3,7 @@
 // season's games into league-data/<slug>/seasons.json.gz on every sync; once
 // the league moves to a new year, the old year stays in the file.
 
-import type { Game, LeagueData, Week } from "./types";
+import { realFinal, type Game, type LeagueData, type Week } from "./types";
 
 /** user: who ran the team (EA account; the last one seen that season), saved from 2026-12-07 on for power rankings. */
 export type ArchivedTeam = { id: number; abbr: string; city: string; name: string; primary: string; user?: string };
@@ -38,8 +38,9 @@ export function mergeArchived(under: ArchivedSeason | undefined, over: ArchivedS
   const games = new Map(under.games.map((g) => [g.id, g]));
   for (const g of over.games) {
     const was = games.get(g.id);
-    // A later pull can still list a finished game as unplayed (EA's leftovers): keep the final.
-    if (was?.final && !g.final) continue;
+    // A later pull can still list a finished game as unplayed (EA's leftovers): keep the final. A "final" with a
+    // team missing was never played (realFinal), so it's replaced.
+    if (was && realFinal(was) && !g.final) continue;
     games.set(g.id, { ...g, simmed: g.simmed ?? was?.simmed ?? null });
   }
   const weeks = new Map(under.weeks.map((w) => [`${w.stage}:${w.week}`, w]));

@@ -126,6 +126,10 @@ export type Game = {
   forced?: { kind: "win" | "loss" | "sim"; team?: number; activity?: number | number[] }; // activity: team id(s) credited with a game played // an admin's /set (overlaid at load; simmed is true too)
 };
 
+/** A final with both teams. A slot still waiting for a team (a 1 seed's bye) was never played, though data saved
+ *  before 2026-12-28 can call it final. */
+export const realFinal = (g: Pick<Game, "final" | "home" | "away">): boolean => Boolean(g.final && g.home && g.away);
+
 // One player's line in one game. Only the fields a line actually has are present.
 export type StatLine = {
   g: number; p: number; t: number;
