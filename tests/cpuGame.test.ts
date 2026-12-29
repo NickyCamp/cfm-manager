@@ -25,6 +25,7 @@ import { gameChannelFinals, gameChannelsCron } from "../src/lib/discord/gameFina
 import type { GameChannels } from "../src/lib/discord/gameChannels";
 import { syncActivity, type ActivityState } from "../src/lib/discord/activity";
 import { postNewFindings } from "../src/lib/discord/autoAudit";
+import { findingKey } from "../src/lib/league/auditKeys";
 import type { Message } from "../src/lib/discord/api";
 import { autocomplete, runCommand, type Interaction } from "../src/lib/discord/handlers";
 import { NOT_ADMIN } from "../src/lib/discord/admin";
@@ -138,6 +139,7 @@ async function autoAudit(x: ReturnType<typeof world>): Promise<string> {
     save: (mutate) => updateLeagueSettings(x.id, mutate),
     channelGuild: async () => x.guild,
     post: async (_c, msg: Message) => { auto.push(`${msg.embeds![0].description}`); return null; },
+    video: async () => null,
     storeUses: async () => null,
   }, () => {});
   return auto.join("\n");
@@ -664,6 +666,7 @@ test("automatic audit posts off or on: the marked game posts once, and the autom
       save: (mutate) => updateLeagueSettings(x.id, mutate),
       channelGuild: async () => x.guild,
       post: async (_c, msg: Message) => { auto.push(`${msg.embeds![0].description}`); return null; },
+      video: async () => null,
       storeUses: async () => null,
     }, () => {});
     await run();
@@ -1052,4 +1055,203 @@ test("/cpugame is registered with a Remove action, and /help explains it", () =>
   assert.match(help, /League admins/);
   assert.match(help, /only that user's side is checked/);
   assert.match(JSON.stringify(helpReply({})), /\/cpugame/);
+});
+
+// ---------- alert videos (/alertvideo) ----------
+
+type ClipEvent = "catches" | "playcall" | "statcap" | "blowout";
+
+/** A marked game that's final, with clips saved for `events`. `storage`: what the clip store answers. */
+function clipWorld(events: ClipEvent[] = ["playcall", "statcap"], o: { storage?: (path: string) => Response | "hang" | undefined } = {}) {
+  const x = world({ final: true });
+  const videos = Object.fromEntries(events.map((e) => [e, { path: `${x.slug}/discord/${e}.mp4`, filename: `${e}.mp4`, contentType: "video/mp4", size: 3 }]));
+  (x.settings().discord as Row).videos = videos;
+  x.settings().cpuGames = { "2027": { "3": { team: 1, user: x.car, by: "admin-1", at: "2027-09-10T00:00:00Z" } } } satisfies CpuGames;
+  const reads: string[] = [];
+  const inner = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = String(input);
+    const path = url.startsWith(STORE) ? /\/(\w+)\.mp4/.exec(url)?.[1] : undefined;
+    if (!path) return inner(input, init);
+    if (init.method !== "HEAD") reads.push(path);
+    const own = o.storage?.(path);
+    if (own === "hang") return new Promise<Response>(() => {});
+    return own?.clone() ?? new Response("mp4", { headers: { "content-type": "video/mp4" } });
+  }) as typeof fetch;
+  const check = async (opts: { budgetMs?: number; clipMs?: number } = {}) => cpuGameChecks(x.slug, await x.load(), x.state(), opts);
+  const fileOf = (c: Call) => (c.body.attachments as { filename: string }[] | undefined)?.[0].filename;
+  /** Each check post asked of a channel: "clip: rules". */
+  const shape = (ch: string) => x.posts(ch).map((c) => {
+    const t = x.text(c);
+    const found = [["catches", /Catches in a game:/], ["playcall", /Play-calling split:/], ["statcap", /(Player game cap|Team points cap):/]].filter(([, re]) => (re as RegExp).test(t)).map(([n]) => n);
+    return `${fileOf(c) ?? "-"}: ${found.join(" ")}`;
+  });
+  const keys = (to: "channel" | "audit") => x.marked().posted?.[to]?.length ?? 0;
+  return { ...x, reads, check, shape, keys, fileOf };
+}
+const SPLIT = ["-: catches", "playcall.mp4: playcall", "statcap.mp4: statcap"];
+const BARE = ["-: catches", "-: playcall", "-: statcap"];
+const clipPost = (c: { body: Row }) => Boolean(c.body.attachments);
+
+test("videos: each kind with a clip posts on its own, in the game channel and in #game-audits, once", async () => {
+  const x = clipWorld();
+  assert.equal((await x.check()).ok, true);
+  assert.deepEqual([x.shape(x.game), x.shape(x.audits)], [SPLIT, SPLIT]);
+  assert.deepEqual(x.reads.sort(), ["playcall", "statcap"], "each clip is read once for both places");
+  assert.deepEqual([x.keys("channel"), x.keys("audit")], [5, 5]);
+  for (const c of [...x.posts(x.game), ...x.posts(x.audits)]) assert.match(x.text(c), /vs-CPU check.*playing the CPU as \*\*CAR\*\*/);
+  await x.check();
+  assert.equal(x.posts(x.game).length + x.posts(x.audits).length, 6);
+});
+
+test("videos: none saved posts one message a place as before, and reads nothing; one added later posts nothing again", async () => {
+  const x = clipWorld([]);
+  await x.check();
+  assert.deepEqual([x.shape(x.game), x.shape(x.audits)], [["-: catches playcall statcap"], ["-: catches playcall statcap"]]);
+  x.change((s) => { (s.discord as Row).videos = { catches: { path: `${x.slug}/discord/catches.mp4`, filename: "catches.mp4", contentType: "video/mp4", size: 3 } }; });
+  await x.check();
+  assert.deepEqual([x.posts(x.game).length, x.posts(x.audits).length, x.reads], [1, 1, []]);
+});
+
+test("videos: a clip that isn't in storage is left off its post; the other clip still goes", async () => {
+  const x = clipWorld(undefined, { storage: (p) => (p === "playcall" ? new Response("", { status: 404 }) : undefined) });
+  const r = await x.check();
+  assert.equal(r.ok, true);
+  const want = ["-: catches", "-: playcall", "statcap.mp4: statcap"];
+  assert.deepEqual([x.shape(x.game), x.shape(x.audits)], [want, want]);
+  assert.equal(r.log.filter((l) => /playcall video couldn't be read from storage/.test(l)).length, 1, "asked for once a pass, both places");
+});
+
+test("videos: a clip read that hangs is given up on; everything posts without clips", { timeout: 5000 }, async () => {
+  const x = clipWorld(undefined, { storage: () => "hang" });
+  const r = await x.check({ clipMs: 40 });
+  assert.equal(r.ok, true);
+  assert.deepEqual([x.shape(x.game), x.shape(x.audits)], [BARE, BARE]);
+  assert.equal(x.reads.length, 0, "stopped at the first request");
+  assert.equal(r.log.filter((l) => /couldn't be read/.test(l)).length, 1, "one wait a pass, not one a clip");
+  assert.equal(r.log.filter((l) => l === "vs-CPU check: no more videos are tried this pass").length, 1, r.log.join("\n"));
+  assert.deepEqual([x.keys("channel"), x.keys("audit")], [5, 5]);
+});
+
+test("videos: refused in the game channel (no Attach Files), it posts bare there and #game-audits still gets the clip", async () => {
+  for (const status of [403, 413, 400]) {
+    const x = clipWorld();
+    x.discord.on = (_m, path, body) => (clipPost({ body }) && path === `/channels/${x.game}/messages` ? json({ code: 50013 }, status) : undefined);
+    const r = await x.check();
+    assert.equal(r.ok, true, String(status));
+    assert.deepEqual(x.shape(x.game), ["-: catches", "playcall.mp4: playcall", "-: playcall", "statcap.mp4: statcap", "-: statcap"]);
+    assert.deepEqual(x.shape(x.audits), SPLIT);
+    assert.deepEqual([x.keys("channel"), x.keys("audit")], [5, 5]);
+    const said = `the game channel: the playcall video post failed (Discord ${status}); sent without the video. If this repeats, the bot owner runs /removealertvideo.`;
+    assert.ok(r.log.some((l) => l.includes(said)), r.log.join("\n"));
+    assert.ok(!r.log.some((l) => /no more videos/.test(l)));
+  }
+});
+
+test("videos: a clip post that gets no answer or a 500 is sent again bare, and no more clips go this pass", async () => {
+  for (const bad of ["throw", "500"] as const) {
+    const x = clipWorld();
+    x.discord.on = (_m, _p, body) => (clipPost({ body }) ? (bad === "throw" ? "throw" : json({}, 500)) : undefined);
+    const r = await x.check();
+    assert.equal(r.ok, true, bad);
+    assert.deepEqual(x.shape(x.game), ["-: catches", "playcall.mp4: playcall", "-: playcall", "-: statcap"]);
+    assert.deepEqual(x.shape(x.audits), BARE);
+    assert.deepEqual([x.keys("channel"), x.keys("audit")], [5, 5]);
+    const said = bad === "throw" ? "may not have gone up (no answer)" : "failed (Discord 500)";
+    assert.ok(r.log.some((l) => l.includes(`the game channel: the playcall video post ${said}; sent without the video.`)), r.log.join("\n"));
+    assert.equal(r.log.filter((l) => l === "vs-CPU check: no more videos are tried this pass").length, 1);
+  }
+});
+
+test("videos: a rate limited clip post is sent bare, and no more clips go this pass", async () => {
+  const x = clipWorld();
+  x.discord.on = (_m, _p, body) => (clipPost({ body }) ? json({ retry_after: 600 }, 429) : undefined);
+  const r = await x.check();
+  assert.equal(r.ok, true);
+  assert.deepEqual(x.shape(x.game), ["-: catches", "playcall.mp4: playcall", "-: playcall", "-: statcap"]);
+  assert.deepEqual(x.shape(x.audits), BARE);
+  assert.deepEqual([x.keys("channel"), x.keys("audit")], [5, 5]);
+  assert.ok(r.log.some((l) => l.includes("the playcall video post failed (Discord 429); sent without the video.")), r.log.join("\n"));
+});
+
+test("videos: a clip removed between runs: what was owed goes without it, and it isn't read again", async () => {
+  const x = clipWorld(["playcall"]);
+  x.discord.on = (method, path, body) => (method === "POST" && path === `/channels/${x.game}/messages` && /Play-calling split:/.test(JSON.stringify(body)) ? json({}, 403) : undefined);
+  assert.equal((await x.check()).ok, false);
+  x.discord.on = undefined;
+  x.change((s) => { (s.discord as Row).videos = {}; });
+  const before = x.posts(x.game).length, reads = x.reads.length;
+  assert.equal((await x.check()).ok, true);
+  assert.deepEqual(x.shape(x.game).slice(before), ["-: playcall"]);
+  assert.equal(x.reads.length, reads);
+  assert.equal(x.keys("channel"), 5);
+});
+
+test("videos: a clip read that leaves no time to upload: posted without it, and it says so", async () => {
+  const real = Date.now;
+  let ahead = 0;
+  // 20 s into the 30 s pass: too little left for an upload, not yet out of time
+  const x = clipWorld(undefined, { storage: () => { ahead = 20_000; return undefined; } });
+  Date.now = () => real() + ahead;
+  let r;
+  try { r = await x.check(); }
+  finally { Date.now = real; }
+  assert.equal(r.ok, true);
+  assert.deepEqual([x.shape(x.game), x.shape(x.audits)], [BARE, BARE]);
+  assert.equal(r.log.filter((l) => /not enough time left for the playcall video/.test(l)).length, 1, r.log.join("\n"));
+  assert.ok(!x.reads.includes("statcap"), "no later clip is read");
+});
+
+test("videos: the clip post and the bare one both failing leaves it owed, and the next run sends the clip", async () => {
+  for (const status of [403, 500]) {
+    const x = clipWorld(["playcall"]);
+    x.discord.on = (method, path, body) => (method === "POST" && path === `/channels/${x.game}/messages` && /Play-calling split:/.test(JSON.stringify(body)) ? json({}, status) : undefined);
+    assert.equal((await x.check()).ok, false, String(status));
+    assert.equal(x.keys("channel"), 4, "the plain post is kept");
+    x.discord.on = undefined;
+    const before = x.posts(x.game).length;
+    assert.equal((await x.check()).ok, true);
+    assert.deepEqual(x.shape(x.game).slice(before), ["playcall.mp4: playcall"]);
+    assert.equal(x.keys("channel"), 5);
+  }
+});
+
+test("videos: a clip post finding the game channel gone still reaches #game-audits", async () => {
+  const x = clipWorld();
+  x.discord.on = (_m, path, body) => (clipPost({ body }) && path === `/channels/${x.game}/messages` ? json({}, 404) : undefined);
+  assert.equal((await x.check()).ok, true);
+  assert.deepEqual(x.shape(x.game), ["-: catches", "playcall.mp4: playcall"], "not resent to a channel that isn't there");
+  assert.deepEqual(x.shape(x.audits), SPLIT);
+});
+
+test("videos: a clip post that can't be recorded stops the pass", async () => {
+  const x = clipWorld();
+  x.failSave((next) => (cpuGamesFor(next, 2027)["3"]?.posted?.channel?.length ?? 0) > 1);
+  const r = await x.check();
+  assert.equal(r.ok, false);
+  assert.deepEqual([x.shape(x.game), x.shape(x.audits)], [SPLIT.slice(0, 2), []]);
+});
+
+test("videos: time running out between the split posts leaves the rest owed, and they go next run with their clips", { timeout: 5000 }, async () => {
+  const x = clipWorld();
+  const real = Date.now;
+  let ahead = 0;
+  x.discord.on = (_m, _p, body) => { if (clipPost({ body })) ahead = 60_000; return undefined; };
+  Date.now = () => real() + ahead;
+  try { assert.equal((await x.check()).ok, false); }
+  finally { Date.now = real; }
+  assert.deepEqual([x.shape(x.game), x.shape(x.audits)], [SPLIT.slice(0, 2), []]);
+  x.discord.on = undefined;
+  assert.equal((await x.check()).ok, true);
+  assert.deepEqual([x.shape(x.game), x.shape(x.audits)], [SPLIT, SPLIT]);
+});
+
+test("videos: what the automatic audit already posted isn't repeated in #game-audits; the game channel gets the clips", async () => {
+  const x = clipWorld();
+  const d = await x.load();
+  const car = d.teams.find((t) => t.id === 1)!;
+  const keys = auditGames(d, rules(), undefined, new Map([[3, 1]])).findings.filter((f) => findingGames.get(f) === 3).map((f) => findingKey("games", f, car.abbr));
+  x.settings().auditPosted = { games: { season: 2027, keys } };
+  await x.check();
+  assert.deepEqual([x.shape(x.game), x.shape(x.audits)], [SPLIT, []]);
 });

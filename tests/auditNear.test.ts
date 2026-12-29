@@ -70,6 +70,7 @@ function fake(rules: LeagueRules = limits()) {
       if (!state.fail) state.posts.push(message.embeds![0].description!);
       return state.fail;
     },
+    video: async () => null,
     storeUses: async () => new Set(),
   };
   /** One sync: what it posted, or "" for nothing. */

@@ -119,6 +119,7 @@ function fake(rules: unknown = on(), extra: Record<string, unknown> = {}) {
       if (!err) state.posts.push({ channel, message });
       return err;
     },
+    video: async () => null,
     storeUses: async () => new Set(),
   };
   const run = (d: LeagueData = auditLeague(), h: LeagueHistory | null = auditHistory(), limits?: { callMs?: number; budgetMs?: number }) =>

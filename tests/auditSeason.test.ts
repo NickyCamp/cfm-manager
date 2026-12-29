@@ -60,6 +60,7 @@ function fake(extra: Record<string, unknown> = {}, use: LeagueRules = rules()) {
     save: async (mutate) => { if (state.saveFails) return { ok: false, error: "no database" }; const next = mutate(structuredClone(state.settings)); if (next) state.settings = next; return { ok: true }; },
     channelGuild: async () => "g",
     post: async (_channel: string, message: Message) => { state.posts.push(message.embeds![0].description!); return null; },
+    video: async () => null,
     storeUses: async () => new Set(),
   };
   const sync = async (d: LeagueData) => {

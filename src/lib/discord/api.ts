@@ -37,9 +37,25 @@ export type Message = {
   attachments?: unknown[]; // Discord attachment metadata; [] clears files on a fallback edit
 };
 
-/** League events a server can attach a video to (/alertvideo). */
-export const ALERT_EVENTS = { overcap: "A team goes over the cap", trade: "A trade goes through", advance: "The league advances" } as const;
+/** League events a server can attach a video to (/alertvideo). Each label reads after "when" / "every time". */
+export const ALERT_EVENTS = {
+  overcap: "A team goes over the cap", trade: "A trade goes through", advance: "The league advances",
+  seasonrule: "A season-long rule is broken", playcall: "The play-calling split is broken", blowout: "The blowout margin is broken",
+  catches: "A catches-in-a-game limit is broken", statcap: "A game stat limit is broken", ability: "An ability rule is broken",
+} as const;
 export type AlertEvent = keyof typeof ALERT_EVENTS;
+/** The audit rules (their names in league/audit.ts) with a video of their own. The others have none. */
+const RULE_EVENTS = new Map<string, AlertEvent>([
+  ["Pass/rush TD split", "seasonrule"], ["Season catch share", "seasonrule"],
+  ["Play-calling split", "playcall"], ["Blowout margin", "blowout"], ["Catches in a game", "catches"],
+  ["Player game cap", "statcap"], ["Team points cap", "statcap"],
+  ["Banned ability", "ability"], ["Limited ability", "ability"], ["Duplicate ability", "ability"],
+  ["Team ability cap", "ability"], ["Ability tier cap", "ability"], ["Ability side cap", "ability"],
+]);
+/** Which video goes with an audit finding's post. Only a violation has one: never something to watch, review or
+ *  approve, so a season-long rule's plays only once the regular season is over (Nick: "Final only"). */
+export const findingAlert = (f: { rule: string; severity: string }): AlertEvent | undefined =>
+  (f.severity === "violation" ? RULE_EVENTS.get(f.rule) : undefined);
 export type AlertVideo = { path: string; filename: string; contentType: string; size: number; setAt?: string };
 /** Discord's upload limit for bots in a server without boosts. */
 export const MAX_VIDEO_BYTES = 10 * 1024 * 1024;
@@ -137,6 +153,10 @@ export async function followUpPrivate(appId: string, token: string, content: str
   if (!res.ok) console.error("discord follow-up failed", res.status, await res.text().catch(() => ""));
 }
 
+const GONE = "That channel no longer exists, or the bot can't see it.";
+/** Did a post fail because the channel is gone? `error`: what postToChannel returned. */
+export const postGone = (error: string) => error === GONE;
+
 /** Posts a message as the bot in a channel, optionally with a file (e.g. a video) attached.
  *  Needs DISCORD_BOT_TOKEN. Returns Discord's error text on failure.
  *  `signal` (optional): gives up, by throwing, when it aborts, including during a rate-limit wait. */
@@ -160,7 +180,7 @@ export async function postToChannel(botToken: string, channelId: string, msg: Me
   if (res.ok) return null;
   const text = await res.text().catch(() => "");
   if (res.status === 403) return "The bot can't post in that channel. Give the CFM Manager role View Channel and Send Messages there.";
-  if (res.status === 404) return "That channel no longer exists, or the bot can't see it.";
+  if (res.status === 404) return GONE;
   if (res.status === 413) return "The video is too big for Discord (10 MB limit for bots).";
   return `Discord said ${res.status}: ${text.slice(0, 200)}`;
 }

@@ -54,9 +54,10 @@ export async function dc(method: string, path: string, body?: unknown, files?: F
  * the channel or message is really gone) the same message is sent again without files, with the embeds `withLinks()` builds
  * (the pictures as links to our image routes). A PATCH then also sends `attachments: []`, so the old file is cleared.
  * `linked`: the message went out with the links. A failure of the link send is returned as `ok: false`, status 0 if it threw.
+ * `refusal`: with `linked`, what the upload got (0: no answer).
  * `withLinks` null: nothing is resent; the first result comes back (status 0: no answer) for a caller with its own fallback.
  */
-export async function dcWithFiles(method: string, path: string, body: object, files: FileUpload[] | undefined, withLinks: (() => object) | null): Promise<{ ok: boolean; status: number; data: Record<string, unknown>; linked: boolean }> {
+export async function dcWithFiles(method: string, path: string, body: object, files: FileUpload[] | undefined, withLinks: (() => object) | null): Promise<{ ok: boolean; status: number; data: Record<string, unknown>; linked: boolean; refusal?: number }> {
   const safe = async (b: object, f?: FileUpload[]) => {
     try { return await dc(method, path, b, f); }
     catch (e) { console.error(`${method} ${path} failed`, (e as Error).message); return { ok: false, status: 0, data: { message: (e as Error).message } as Record<string, unknown> }; }
@@ -68,7 +69,7 @@ export async function dcWithFiles(method: string, path: string, body: object, fi
   let links: object;
   try { links = withLinks(); } // building a signed link throws without EA_TOKEN_KEY
   catch (e) { console.error(`${method} ${path}: no link fallback`, (e as Error).message); return { ...first, linked: false }; }
-  return { ...(await safe(method === "PATCH" ? { ...links, attachments: [] } : links)), linked: true };
+  return { ...(await safe(method === "PATCH" ? { ...links, attachments: [] } : links)), linked: true, refusal: first.status };
 }
 
 type DcResult = { ok: boolean; status: number };
