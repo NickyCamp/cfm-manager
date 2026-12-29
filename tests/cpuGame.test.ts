@@ -1128,7 +1128,8 @@ test("videos: a clip read that hangs is given up on; everything posts without cl
   assert.equal(r.ok, true);
   assert.deepEqual([x.shape(x.game), x.shape(x.audits)], [BARE, BARE]);
   assert.equal(x.reads.length, 0, "stopped at the first request");
-  assert.equal(r.log.filter((l) => /video/.test(l)).length, 1, "one wait a pass, not one a clip");
+  assert.equal(r.log.filter((l) => /couldn't be read/.test(l)).length, 1, "one wait a pass, not one a clip");
+  assert.equal(r.log.filter((l) => l === "vs-CPU check: no more videos are tried this pass").length, 1, r.log.join("\n"));
   assert.deepEqual([x.keys("channel"), x.keys("audit")], [5, 5]);
 });
 
@@ -1141,6 +1142,9 @@ test("videos: refused in the game channel (no Attach Files), it posts bare there
     assert.deepEqual(x.shape(x.game), ["-: catches", "playcall.mp4: playcall", "-: playcall", "statcap.mp4: statcap", "-: statcap"]);
     assert.deepEqual(x.shape(x.audits), SPLIT);
     assert.deepEqual([x.keys("channel"), x.keys("audit")], [5, 5]);
+    const said = `the game channel: the playcall video post failed (Discord ${status}); sent without the video. If this repeats, the bot owner runs /removealertvideo.`;
+    assert.ok(r.log.some((l) => l.includes(said)), r.log.join("\n"));
+    assert.ok(!r.log.some((l) => /no more videos/.test(l)));
   }
 });
 
@@ -1153,7 +1157,49 @@ test("videos: a clip post that gets no answer or a 500 is sent again bare, and n
     assert.deepEqual(x.shape(x.game), ["-: catches", "playcall.mp4: playcall", "-: playcall", "-: statcap"]);
     assert.deepEqual(x.shape(x.audits), BARE);
     assert.deepEqual([x.keys("channel"), x.keys("audit")], [5, 5]);
+    const said = bad === "throw" ? "may not have gone up (no answer)" : "failed (Discord 500)";
+    assert.ok(r.log.some((l) => l.includes(`the game channel: the playcall video post ${said}; sent without the video.`)), r.log.join("\n"));
+    assert.equal(r.log.filter((l) => l === "vs-CPU check: no more videos are tried this pass").length, 1);
   }
+});
+
+test("videos: a rate limited clip post is sent bare, and no more clips go this pass", async () => {
+  const x = clipWorld();
+  x.discord.on = (_m, _p, body) => (clipPost({ body }) ? json({ retry_after: 600 }, 429) : undefined);
+  const r = await x.check();
+  assert.equal(r.ok, true);
+  assert.deepEqual(x.shape(x.game), ["-: catches", "playcall.mp4: playcall", "-: playcall", "-: statcap"]);
+  assert.deepEqual(x.shape(x.audits), BARE);
+  assert.deepEqual([x.keys("channel"), x.keys("audit")], [5, 5]);
+  assert.ok(r.log.some((l) => l.includes("the playcall video post failed (Discord 429); sent without the video.")), r.log.join("\n"));
+});
+
+test("videos: a clip removed between runs: what was owed goes without it, and it isn't read again", async () => {
+  const x = clipWorld(["playcall"]);
+  x.discord.on = (method, path, body) => (method === "POST" && path === `/channels/${x.game}/messages` && /Play-calling split:/.test(JSON.stringify(body)) ? json({}, 403) : undefined);
+  assert.equal((await x.check()).ok, false);
+  x.discord.on = undefined;
+  x.change((s) => { (s.discord as Row).videos = {}; });
+  const before = x.posts(x.game).length, reads = x.reads.length;
+  assert.equal((await x.check()).ok, true);
+  assert.deepEqual(x.shape(x.game).slice(before), ["-: playcall"]);
+  assert.equal(x.reads.length, reads);
+  assert.equal(x.keys("channel"), 5);
+});
+
+test("videos: a clip read that leaves no time to upload: posted without it, and it says so", async () => {
+  const real = Date.now;
+  let ahead = 0;
+  // 20 s into the 30 s pass: too little left for an upload, not yet out of time
+  const x = clipWorld(undefined, { storage: () => { ahead = 20_000; return undefined; } });
+  Date.now = () => real() + ahead;
+  let r;
+  try { r = await x.check(); }
+  finally { Date.now = real; }
+  assert.equal(r.ok, true);
+  assert.deepEqual([x.shape(x.game), x.shape(x.audits)], [BARE, BARE]);
+  assert.equal(r.log.filter((l) => /not enough time left for the playcall video/.test(l)).length, 1, r.log.join("\n"));
+  assert.ok(!x.reads.includes("statcap"), "no later clip is read");
 });
 
 test("videos: the clip post and the bare one both failing leaves it owed, and the next run sends the clip", async () => {

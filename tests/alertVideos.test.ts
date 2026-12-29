@@ -7,7 +7,7 @@ import fs from "node:fs";
 import React from "react";
 import { discordWorld, json } from "./fixtures/discordWorld";
 import { auditLeague, makePlayer } from "./fixtures/auditLeague";
-import { ALERT_EVENTS, findingAlert, postToChannel, uploadRefused, type AlertEvent, type AlertVideo, type FileUpload, type Message } from "../src/lib/discord/api";
+import { ALERT_EVENTS, findingAlert, postGone, postToChannel, type AlertEvent, type AlertVideo, type FileUpload, type Message } from "../src/lib/discord/api";
 import { alertMessages, auditView, newMessages, postNewFindings, type AutoAuditDeps, type Posted } from "../src/lib/discord/autoAudit";
 import { runAudit, type AuditKind } from "../src/lib/discord/audit";
 import { COMMANDS } from "../src/lib/discord/commands";
@@ -188,6 +188,15 @@ test("while the season runs its rules are only watched, so no video; the final v
   assert.deepEqual(await t.run(league()), []);
 });
 
+test("Season catch share on its own also replays with the clip at final", async () => {
+  const t = fake(["seasonrule"], { rules: rules((r) => { r.games.tdSplit.on = false; }) });
+  const soFar = await t.run(inSeason());
+  assert.ok(gamePosts(soFar).some((p) => rulesIn(p.message).includes("Season catch share")));
+  assert.deepEqual(soFar.filter((p) => p.file), []);
+  const final = await t.run(league());
+  assert.deepEqual(final.filter((p) => p.file).map((p) => [p.file, rulesIn(p.message)]), [["seasonrule.mp4", ["Season catch share"]]]);
+});
+
 test("a finding only to review has no video", () => {
   const d = auditLeague();
   const findings = [{ team: 1, severity: "review" as const, rule: "Player game cap", text: "x" }];
@@ -245,21 +254,22 @@ test("a kind too long for one message: each has the clip, downloaded once a sync
 
 // ---------- each step failing ----------
 
-test("a clip that won't go up is tried once a sync, however many messages its kind fills", { timeout: 5000 }, async () => {
+test("a clip that won't go up is tried once a sync, however many messages its kind fills; all of them post", { timeout: 5000 }, async () => {
   const d = league();
   for (let i = 0; i < 90; i++) d.players.push(makePlayer(1000 + i, 1 + (i % 2), "QB", ["Film Study"]));
   const t = fake(["ability"], { rules: rules((r) => { r.abilities.teamCaps.on = false; r.abilities.duplicates.on = false; }) });
   t.state.answer = (p) => (p.file ? "Discord said 500: oops" : null);
-  await t.run(d);
-  assert.equal(t.state.tried.filter((p) => p.channel === "ch-a").length, 1);
-  assert.deepEqual(t.keys("abilities"), []);
+  const posts = (await t.run(d)).filter((p) => p.channel === "ch-a");
+  assert.ok(posts.length > 1 && posts.every((p) => !p.file));
+  assert.equal(t.state.tried.filter((p) => p.file).length, 1);
+  assert.equal(t.keys("abilities").length, posts.reduce((n, p) => n + linesIn(p.message), 0));
 });
 
 test("a clip that can't be downloaded, isn't there or hangs: posted without it, recorded, logged", { timeout: 5000 }, async () => {
   for (const [load, said] of [
-    [async () => { throw new Error("storage 500"); }, /couldn't be read, so it's posted without it/],
-    [async () => null, /is missing from storage, so it's posted without it/],
-    [() => new Promise<null>(() => {}), /couldn't be read, so it's posted without it/],
+    [async () => { throw new Error("storage 500"); }, /blowout video couldn't be read \(storage 500\); posted without it/],
+    [async () => null, /blowout video is missing from storage; posted without it/],
+    [() => new Promise<null>(() => {}), /blowout video couldn't be read \(reading the video timed out\); posted without it/],
   ] as [() => Promise<null>, RegExp][]) {
     const t = fake(["blowout"]);
     t.state.load = load;
@@ -286,36 +296,63 @@ test("a clip Discord refuses (no Attach Files, too big, not accepted): the post 
     const posts = await t.run();
     assert.deepEqual(shape(posts).slice(-1), ["-: Blowout margin"], refusal);
     same(t.keys("games"), gameKeys(league()));
-    assert.ok(t.state.logs.some((l) => l.includes("wasn't accepted")));
+    assert.ok(t.state.logs.includes(`- Audit posts: #game-audits: the blowout video post failed (${refusal}); sent without the video. If this repeats, the bot owner runs /removealertvideo.`), t.state.logs.join("\n"));
   }
 });
 
-test("a channel that refuses the post with and without the clip: unrecorded, tried again next sync", async () => {
-  const t = fake(["blowout", "catches"]);
-  const blowout = (p: Post) => p.channel === "ch-g" && rulesIn(p.message).includes("Blowout margin");
-  t.state.answer = (p) => (blowout(p) ? REFUSALS[0] : null);
-  const posts = await t.run();
-  // the other kind's clip still goes up
-  assert.deepEqual(shape(posts).map((s) => s.split(":")[0]), ["-", "catches.mp4"]);
-  same(t.keys("games"), gameKeys(league(), (r) => r !== "Blowout margin"));
-  t.state.answer = () => null;
-  assert.deepEqual(shape(await t.run()), ["blowout.mp4: Blowout margin"]);
-  same(t.keys("games"), gameKeys(league()));
-});
+const hang = () => new Promise<string>(() => {});
+const down = () => { throw new Error("network down"); };
+/** Ways a post fails that aren't the channel being gone, and whether it may have arrived. */
+const FAILURES: [() => string | Promise<string>, string][] = [
+  [() => "Discord said 429: slow down", "failed (Discord said 429: slow down)"],
+  [() => "Discord said 500: oops", "failed (Discord said 500: oops)"],
+  [down, "may not have gone up (network down)"],
+  [hang, "may not have gone up (the post timed out)"],
+];
 
-test("a clip post that fails another way (404, 429, 500, no answer) isn't sent bare: it waits, and the rest post", { timeout: 5000 }, async () => {
-  const gone = "That channel no longer exists, or the bot can't see it.";
-  const hang = () => new Promise<string>(() => {});
-  for (const bad of [() => gone, () => "Discord said 429: slow down", () => "Discord said 500: oops", () => { throw new Error("network down"); }, hang] as (() => string | Promise<string>)[]) {
+test("a clip post that times out, is rate limited, hits a 500 or throws: sent bare in the same run and recorded", { timeout: 5000 }, async () => {
+  for (const [bad, said] of FAILURES) {
     const t = fake(["blowout", "catches"]);
     t.state.answer = (p) => (p.file === "blowout.mp4" ? bad() : null);
     const posts = await t.run(league(), { videoMs: 40 });
-    assert.deepEqual(shape(posts).map((s) => s.split(":")[0]), ["-", "catches.mp4"], String(bad));
-    assert.equal(t.state.tried.filter((p) => p.channel === "ch-g" && rulesIn(p.message).includes("Blowout margin")).length, 1, "not sent again without it");
+    assert.deepEqual(shape(posts).slice(1), ["-: Blowout margin", "catches.mp4: Catches in a game"], said);
+    same(t.keys("games"), gameKeys(league()));
+    assert.ok(t.state.logs.some((l) => l.includes(`#game-audits: the blowout video post ${said}; sent without the video.`)), t.state.logs.join("\n"));
+    assert.deepEqual(await t.run(), [], "nothing is owed");
+  }
+});
+
+test("a clip post and the bare one both failing: unrecorded, and the next sync sends it with the clip", { timeout: 5000 }, async () => {
+  for (const [bad, said] of FAILURES) {
+    const t = fake(["blowout", "catches"]);
+    t.state.answer = (p) => (p.file === "blowout.mp4" ? bad() : p.channel === "ch-g" && rulesIn(p.message).includes("Blowout margin") ? "Discord said 502: no" : null);
+    const posts = await t.run(league(), { videoMs: 40 });
+    assert.deepEqual(shape(posts).map((s) => s.split(":")[0]), ["-", "catches.mp4"], said);
     same(t.keys("games"), gameKeys(league(), (r) => r !== "Blowout margin"));
+    assert.ok(t.state.logs.some((l) => l.includes(`the blowout video post ${said}; sending without the video failed too.`)), t.state.logs.join("\n"));
     t.state.answer = () => null;
     assert.deepEqual(shape(await t.run()), ["blowout.mp4: Blowout margin"]);
   }
+});
+
+test("a clip post finding the channel gone (404) isn't sent again", async () => {
+  const t = fake(["blowout"]);
+  t.state.answer = (p) => (p.file ? "That channel no longer exists, or the bot can't see it." : null);
+  await t.run();
+  assert.equal(t.state.tried.filter((p) => p.channel === "ch-g" && rulesIn(p.message).includes("Blowout margin")).length, 1);
+  same(t.keys("games"), gameKeys(league(), (r) => r !== "Blowout margin"));
+});
+
+test("two hung clips don't stop a later kind: time is kept back to send without them", { timeout: 5000 }, async () => {
+  const t = fake(["ability", "seasonrule", "blowout"]);
+  t.state.answer = (p) => (p.file === "ability.mp4" || p.file === "seasonrule.mp4" ? hang() : null);
+  const posts = await t.run(league(), { videoMs: 300, budgetMs: 600 });
+  assert.equal(t.state.tried.filter((p) => p.file === "ability.mp4" || p.file === "seasonrule.mp4").length, 2);
+  assert.deepEqual(gamePosts(posts).map((p) => rulesIn(p.message).join(", ")), [
+    "Catches in a game, Play-calling split, Player game cap, Team points cap", "Pass/rush TD split, Season catch share", "Blowout margin",
+  ]);
+  same(t.keys("games"), gameKeys(league()));
+  assert.ok(t.keys("abilities").length);
 });
 
 test("a post with a clip gets longer than other calls", { timeout: 5000 }, async () => {
@@ -327,36 +364,62 @@ test("a post with a clip gets longer than other calls", { timeout: 5000 }, async
 
 test("clips go after every audit's other posts, so a hung one delays none of them", { timeout: 5000 }, async () => {
   const t = fake(["ability"]);
-  t.state.answer = (p) => (p.file ? new Promise<string>(() => {}) : null);
-  await t.run(league(), { budgetMs: 200 });
-  assert.equal(t.state.tried[t.state.tried.length - 1].file, "ability.mp4");
-  assert.deepEqual(gamePosts(t.state.posts).length, 1, "abilities come first in the run, and games still posted");
+  t.state.answer = (p) => (p.file ? hang() : null);
+  await t.run(league(), { budgetMs: 400 });
+  const clipAt = t.state.tried.findIndex((p) => p.file);
+  assert.ok(clipAt > t.state.tried.findIndex((p) => p.channel === "ch-g"), "abilities come first in the run, and games posted before its clip");
   same(t.keys("games"), gameKeys(league()));
-  assert.deepEqual(t.keys("abilities"), []);
+  assert.ok(t.keys("abilities").length, "and then without it");
 });
 
-test("time running out between the split posts: the rest wait, unrecorded, and post next sync", { timeout: 5000 }, async () => {
+/** Runs `go` with a clock `later()` can move on. */
+async function clock(go: (later: (ms: number) => void) => Promise<void>) {
+  const real = Date.now;
+  let ahead = 0;
+  Date.now = () => real() + ahead;
+  try { await go((ms) => { ahead += ms; }); }
+  finally { Date.now = real; }
+}
+
+test("time running out between the split posts: the rest wait, unrecorded, and post next sync", async () => {
   const t = fake(["seasonrule", "blowout", "catches"]);
-  t.state.answer = (p) => (p.file === "blowout.mp4" ? new Promise<string>(() => {}) : null);
-  const posts = await t.run(league(), { budgetMs: 150 });
-  assert.deepEqual(shape(posts).map((s) => s.split(":")[0]), ["-", "seasonrule.mp4"]);
+  await clock(async (later) => {
+    t.state.answer = (p) => {
+      if (p.channel !== "ch-g" || !rulesIn(p.message).includes("Blowout margin")) return null;
+      if (!p.file) later(120_000);
+      return "Discord said 500: oops";
+    };
+    const posts = await t.run();
+    assert.deepEqual(shape(posts).map((s) => s.split(":")[0]), ["-", "seasonrule.mp4"]);
+  });
   assert.ok(!t.state.tried.some((p) => p.file === "catches.mp4"));
   assert.ok(t.state.logs.some((l) => l.includes("the rest of #game-audits waits for the next sync")), t.state.logs.join("\n"));
-  // no time left isn't a clip that couldn't be read
-  assert.ok(!t.state.logs.some((l) => l.includes("video")), t.state.logs.join("\n"));
   same(t.keys("games"), gameKeys(league(), (r) => r !== "Blowout margin" && r !== "Catches in a game"));
   t.state.answer = () => null;
   assert.deepEqual(shape(await t.run()).map((s) => s.split(":")[0]), ["blowout.mp4", "catches.mp4"]);
 });
 
-test("a download that takes the rest of the time: nothing is sent late, and no time is spent on later clips", { timeout: 5000 }, async () => {
+test("a download that leaves no time to upload: the post goes bare, and no later clip is read", async () => {
   const t = fake(["seasonrule", "blowout"]);
-  t.state.load = () => new Promise(() => {});
-  await t.run(league(), { budgetMs: 100 });
+  await clock(async (later) => {
+    t.state.load = async (v) => { later(50_000); return { data: Buffer.from("mp4"), filename: v.filename, contentType: v.contentType }; };
+    await t.run();
+  });
   assert.equal(t.state.loads.length, 1);
-  assert.equal(t.state.tried.filter((p) => p.channel === "ch-g").length, 1, "the plain one");
-  assert.ok(t.state.logs.some((l) => l.includes("#game-audits: out of time")));
-  same(t.keys("games"), gameKeys(league(), (r) => !["Blowout margin", "Pass/rush TD split", "Season catch share"].includes(r)));
+  assert.ok(!t.state.tried.some((p) => p.file));
+  same(t.keys("games"), gameKeys(league()));
+  for (const event of ["seasonrule", "blowout"]) assert.ok(t.state.logs.includes(`- Audit posts: the ${event} video wasn't tried (not enough time left); posted without it.`), t.state.logs.join("\n"));
+});
+
+test("the budget running out in a download: nothing is sent, and it isn't said to have posted without the clip", async () => {
+  const t = fake(["blowout"]);
+  await clock(async (later) => {
+    t.state.load = async () => { later(120_000); return null; };
+    await t.run();
+  });
+  same(t.keys("games"), gameKeys(league(), (r) => r !== "Blowout margin"));
+  assert.ok(!t.state.logs.some((l) => l.includes("without")), t.state.logs.join("\n"));
+  assert.ok(t.state.logs.some((l) => l.includes("#game-audits: out of time")), t.state.logs.join("\n"));
 });
 
 test("a channel that loses the plain post isn't sent clips that run", async () => {
@@ -403,12 +466,12 @@ test("no audit channel: no clip is read", async () => {
   assert.deepEqual([t.state.tried, t.state.loads], [[], []]);
 });
 
-test("uploadRefused knows postToChannel's own words", async (c) => {
+test("postGone knows postToChannel's own words", async (c) => {
   let status = 403;
   c.mock.method(globalThis, "fetch", async () => new Response("{}", { status }));
-  for (const [code, refused] of [[403, true], [413, true], [400, true], [404, false], [500, false]] as const) {
+  for (const [code, gone] of [[403, false], [413, false], [400, false], [404, true], [500, false]] as const) {
     status = code;
-    assert.equal(uploadRefused((await postToChannel("t", "c", { content: "x" }))!), refused, String(code));
+    assert.equal(postGone((await postToChannel("t", "c", { content: "x" }))!), gone, String(code));
   }
 });
 
@@ -463,6 +526,15 @@ test("/alertvideo says an audit event's clip plays with the audit posts, not in 
       assert.deepEqual(x.files, [`${x.w.slug}/discord/${event}.mp4`]);
       assert.ok(x.saved![event]);
     }
+  }
+});
+
+test("/alertvideo says to make the audit channel when none is saved", async () => {
+  for (const event of AUDIT_EVENTS) {
+    const name = event === "ability" ? "#ability-audits" : "#game-audits";
+    const want = `There's no ${name} channel saved yet: run \`/auditchannels\` (or \`/audit\`) once.`;
+    for (const notify of [true, false]) assert.ok((await command(event, { notify })).reply.includes(want), event);
+    assert.doesNotMatch((await command(event, { channels: true })).reply, /saved yet|auditchannels/);
   }
 });
 

@@ -22,9 +22,11 @@
 // Alert videos (/alertvideo): violations of a kind that has a saved clip get their own message(s) with it, and the rest
 // post as they would without one. A clip never costs a post:
 //   - posts with a clip go last, after every audit's others, so a slow upload takes no time from those;
-//   - a clip that can't be downloaded is left off; so is one Discord refuses (no Attach Files, too big), by sending the
-//     message again without it;
-//   - a post with a clip that fails any other way, or times out (it may have arrived), is left for the next sync.
+//   - a clip that can't be downloaded is left off;
+//   - a post with a clip that fails (refused, rate limited, an outage, no answer) is sent again without it in the same
+//     run, and only if that fails too is it left for the next sync. Only a channel that's gone isn't tried again. A
+//     post that timed out may have arrived, so it can then show twice;
+//   - part of the step's time is kept back from reading and uploading clips, for those posts without them.
 // No Next.js imports: the worker is plain Node.
 
 import type { Mutate } from "../leagueSettingsCore";
@@ -40,7 +42,7 @@ import { rulesFrom, unreadableRules } from "../league/rules";
 import { applyForced, applySimSeen, type ForcedGames } from "../league/simSeen";
 import type { LeagueData } from "../league/types";
 import { auditMessage, runAudit, type AuditKind } from "./audit";
-import { ALERT_EVENTS, clip, findingAlert, uploadRefused, type AlertEvent, type AlertVideo, type FileUpload, type Message } from "./api";
+import { ALERT_EVENTS, clip, findingAlert, postGone, type AlertEvent, type AlertVideo, type FileUpload, type Message } from "./api";
 
 export const AUTO_HEADING = "**New since the last sync**";
 /** The most keys kept per audit; the oldest go first. */
@@ -152,18 +154,27 @@ export async function postNewFindings(
     within(Math.min(ms, left()), left() < ms ? outOfTime : `${what} timed out`, call);
   /** Recording what happened still has to be tried once the budget is spent. */
   const save = (mutate: Mutate) => within(callMs, "saving timed out", () => deps.save(mutate));
+  /** Time a clip's download and upload leave over, so the post can still go without it. */
+  const spare = Math.min(callMs, budgetMs / 4);
+  /** A clip's file, or why there's none. */
+  type Clip = { file?: FileUpload; why?: string };
+  const NO_TIME: Clip = { why: "wasn't tried (not enough time left)" };
   /** Each clip is downloaded once, however many messages or audits it goes with. */
-  const clips = new Map<string, Promise<FileUpload | null>>();
-  const clipFile = (event: AlertEvent, v: AlertVideo) => {
-    let file = clips.get(v.path);
-    if (!file) {
-      const left_off = (why: string) => { log(`- Audit posts: the ${event} video ${why}, so it's posted without it.`); return null; };
-      file = timed("reading the video", () => deps.video(v))
-        .then((f) => f ?? left_off("is missing from storage"), () => left_off("couldn't be read"));
-      clips.set(v.path, file);
-    }
-    return file;
+  const clips = new Map<string, Promise<Clip>>();
+  const clipFile = (v: AlertVideo): Promise<Clip> => {
+    let found = clips.get(v.path);
+    if (found) return found;
+    const ms = Math.min(callMs, left() - spare);
+    if (ms <= 0) return Promise.resolve(NO_TIME);
+    found = timed("reading the video", () => deps.video(v), ms).then(
+      (f): Clip => (f ? { file: f } : { why: "is missing from storage" }),
+      (e: Error): Clip => ({ why: `couldn't be read (${e.message})` }),
+    );
+    clips.set(v.path, found);
+    return found;
   };
+  /** Events already logged as posted without their video. */
+  const told = new Set<AlertEvent>();
   /** The posts with a clip, run once every audit's other posts are done. */
   const withClips: { kind: AuditKind; run: () => Promise<void> }[] = [];
   try {
@@ -247,31 +258,41 @@ export async function postNewFindings(
         const messages = alertMessages(kind, fresh.map((i) => findings[i]), d, o, (e) => Boolean(videos[e]?.path));
         const clipped = messages.filter((m) => m.event);
         let posts = 0;
+        /** `unsure`: no answer, so the message may have arrived. */
+        const post = (msg: Message, ms: number, file?: FileUpload) =>
+          timed("the post", (signal) => deps.post(channel, msg, signal, file), ms).then(
+            (error) => ({ error, unsure: false }),
+            (e: Error) => ({ error: e.message as string | null, unsure: true }),
+          );
         /** Posts these, keeping what got there. False: one without a clip didn't, or the time ran out. */
         const send = async (list: typeof messages) => {
           const done: string[] = [];
-          /** Events whose clip just failed to go up: their other messages wait too. */
-          const failed = new Set<AlertEvent>();
+          /** Events whose video post failed: their other messages go without it. */
+          const dropped = new Set<AlertEvent>();
           try {
             for (const m of list) {
-              if (m.event && failed.has(m.event)) continue;
               if (left() <= 0) { log(`- Audit posts: ${outOfTime}; the rest of ${CHANNEL_NAME[kind]} waits for the next sync.`); return false; }
-              const file = m.event ? await clipFile(m.event, videos[m.event]!) : null;
+              const found = m.event && !dropped.has(m.event) ? await clipFile(videos[m.event]!) : undefined;
+              const room = left() - spare;
+              const file = room > 0 ? found?.file : undefined;
               // a post that timed out or threw isn't recorded, so it's tried again
-              const plain = () => timed("the post", (signal) => deps.post(channel, m.message, signal)).catch((e: Error) => e.message);
-              let err: string | null;
-              if (file) {
-                err = await timed("the post", (signal) => deps.post(channel, m.message, signal, file), videoMs).catch((e: Error) => e.message);
-                if (err && uploadRefused(err)) {
-                  log(`- Audit posts: ${CHANNEL_NAME[kind]}: the ${m.event} video wasn't accepted (${err}), so it's sent without it.`);
-                  err = await plain();
-                }
-              } else err = await plain();
-              if (err) {
-                log(`- Audit posts: ${CHANNEL_NAME[kind]}: ${err}`);
+              let r = await post(m.message, file ? Math.min(videoMs, room) : callMs, file);
+              let lost: typeof r | undefined;
+              if (file && r.error && !postGone(r.error)) {
+                lost = r;
+                dropped.add(m.event!);
+                r = await post(m.message, callMs);
+              }
+              if (lost) log(`- Audit posts: ${CHANNEL_NAME[kind]}: the ${m.event} video post ${lost.unsure ? "may not have gone up" : "failed"} (${lost.error}); ${r.error ? "sending without the video failed too" : "sent without the video"}. If this repeats, the bot owner runs /removealertvideo.`);
+              if (r.error) {
+                log(`- Audit posts: ${CHANNEL_NAME[kind]}: ${r.error}`);
                 if (!m.event) return false;
-                failed.add(m.event); // another kind's clip may still go up
-                continue;
+                continue; // another kind's post may still get there
+              }
+              const why = found?.file ? (file ? undefined : NO_TIME.why) : found?.why;
+              if (why && !told.has(m.event!)) {
+                told.add(m.event!);
+                log(`- Audit posts: the ${m.event} video ${why}; posted without it.`);
               }
               done.push(...m.findings.map((i) => keys[fresh[i]]));
             }

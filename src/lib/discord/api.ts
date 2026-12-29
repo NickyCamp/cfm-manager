@@ -153,11 +153,9 @@ export async function followUpPrivate(appId: string, token: string, content: str
   if (!res.ok) console.error("discord follow-up failed", res.status, await res.text().catch(() => ""));
 }
 
-const NO_ACCESS = "The bot can't post in that channel. Give the CFM Manager role View Channel and Send Messages there.";
-const TOO_BIG = "The video is too big for Discord (10 MB limit for bots).";
-/** Did Discord turn a post down for something its file can cause (no Attach Files, too big, not accepted)? Then it
- *  wasn't posted, and the same message can be sent without the file. `error`: what postToChannel returned. */
-export const uploadRefused = (error: string) => error === NO_ACCESS || error === TOO_BIG || error.startsWith("Discord said 400:");
+const GONE = "That channel no longer exists, or the bot can't see it.";
+/** Did a post fail because the channel is gone? `error`: what postToChannel returned. */
+export const postGone = (error: string) => error === GONE;
 
 /** Posts a message as the bot in a channel, optionally with a file (e.g. a video) attached.
  *  Needs DISCORD_BOT_TOKEN. Returns Discord's error text on failure.
@@ -181,9 +179,9 @@ export async function postToChannel(botToken: string, channelId: string, msg: Me
   if (!res) return "No response from Discord.";
   if (res.ok) return null;
   const text = await res.text().catch(() => "");
-  if (res.status === 403) return NO_ACCESS;
-  if (res.status === 404) return "That channel no longer exists, or the bot can't see it.";
-  if (res.status === 413) return TOO_BIG;
+  if (res.status === 403) return "The bot can't post in that channel. Give the CFM Manager role View Channel and Send Messages there.";
+  if (res.status === 404) return GONE;
+  if (res.status === 413) return "The video is too big for Discord (10 MB limit for bots).";
   return `Discord said ${res.status}: ${text.slice(0, 200)}`;
 }
 

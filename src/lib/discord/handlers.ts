@@ -1263,15 +1263,16 @@ async function alertVideo(i: Interaction, lg: LinkedLeague): Promise<Message> {
   if (cur.channelId) {
     const err = await postToChannel(token, cur.channelId, { embeds: [{ color: BRAND, title: `🎬 New alert video: ${label}`, description: audit ? `This plays in ${audit.where} from now on.` : "This plays with that update from now on." }] }, { data, filename: att.filename, contentType: type });
     if (err) return reply(`Saved, but the test post failed: ${err}`);
-    if (audit) return reply(`Saved. It'll play in ${audit.where} every time ${label}.${audit.off} I posted it in <#${cur.channelId}> once so you can see it.`);
+    if (audit) return reply(`Saved. It'll play in ${audit.where} every time ${label}.${audit.todo} I posted it in <#${cur.channelId}> once so you can see it.`);
     return reply(`Saved. It'll post in <#${cur.channelId}> every time ${label}. I posted it there once so you can see it.`);
   }
-  if (audit) return reply(`Saved. It'll play in ${audit.where} every time ${label}.${audit.off}`);
+  if (audit) return reply(`Saved. It'll play in ${audit.where} every time ${label}.${audit.todo}`);
   return reply(`Saved. It'll post every time ${label}, once updates are on: run \`/notify channel:#channel\`.`);
 }
 
-/** Where an audit event's clip plays, and what to say while automatic audit posts are off. Null: not an audit event. */
-function auditPlace(lg: LinkedLeague, event: AlertEvent): { where: string; off: string } | null {
+/** Where an audit event's clip plays, and what's still to do before it can (no channel saved, automatic audit posts
+ *  off). Null: not an audit event. */
+function auditPlace(lg: LinkedLeague, event: AlertEvent): { where: string; todo: string } | null {
   if (event === "overcap" || event === "trade" || event === "advance") return null;
   const kind = event === "ability" ? "abilities" : "games";
   const id = (lg.settings?.auditChannels as AuditChannelsState | undefined)?.channels?.[kind];
@@ -1281,7 +1282,8 @@ function auditPlace(lg: LinkedLeague, event: AlertEvent): { where: string; off: 
   const off = rulesFrom(lg.settings).rules.autoAudit.on ? ""
     : ` Automatic audit posts are off, so ${cpu ? "only `/cpugame` checks post it" : "it won't play"} until they're turned on in Admin → Rules.`;
   const also = cpu ? " (and in the game's channel for a `/cpugame` game)" : event === "seasonrule" ? " (once the regular season is over)" : "";
-  return { where: `the automatic audit posts in ${channel}${also}`, off };
+  const make = id ? "" : ` There's no ${channel} channel saved yet: run \`/auditchannels\` (or \`/audit\`) once.`;
+  return { where: `the automatic audit posts in ${channel}${also}`, todo: `${make}${off}` };
 }
 
 // ---------- packs ----------

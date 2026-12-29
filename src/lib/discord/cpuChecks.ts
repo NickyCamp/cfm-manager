@@ -7,7 +7,8 @@
 // still closes channels and saves. A refusal (no permission) is instant, so the other places are still tried.
 //
 // Alert videos (/alertvideo): findings whose kind has a saved clip post in messages of their own with it, in both places.
-// A clip that can't be read in time is left off; a post with one that Discord doesn't take is sent again without it.
+// A clip that can't be read in time, or that there's no longer time to upload, is left off; a post with one that Discord
+// doesn't take is sent again without it (one that got no answer may have arrived, so it can then show twice).
 // After a slow one (a read or post with no answer, rate limited, a Discord outage) the pass tries no more clips. A
 // plain refusal (no Attach Files there) or a clip that isn't in storage says nothing about the others.
 import { auditGames, findingGames } from "@/lib/league/audit";
@@ -33,6 +34,8 @@ const WAIT_CAP_MS = 10_000;
 export const CPU_BUDGET_MS = 30_000;
 /** The longest a saved clip may take to read. */
 export const CLIP_LOAD_MS = 8_000;
+/** What has to be left of the pass to upload a clip: the 15 s dc gives a post, and a little to send it again without. */
+const CLIP_ROOM_MS = 17_000;
 
 /** ok false: something is still owed, so try again before the next sync. `log` goes into the sync's report, which is
  *  public: team abbreviations only, no names or ids. `said`: what became of the game asked for, for /cpugame's reply. */
@@ -82,16 +85,16 @@ const refused = (status: number): Failed => ({
   down: !status || status === 429 || status >= 500,
 });
 
-/** `file`: an alert video. `dropped`: it didn't go up (with that status; 0: no answer), so the message was sent, or
- *  tried, without it. */
-async function send(channelId: string, msg: Message, file?: FileUpload | null, dropped?: (status: number) => void): Promise<"sent" | "gone" | Failed> {
+/** `file`: an alert video. `dropped`: it didn't go up (with that status; 0: no answer), so the message was sent again
+ *  without it, which worked or didn't (`sent`). */
+async function send(channelId: string, msg: Message, file?: FileUpload | null, dropped?: (status: number, sent: boolean) => void): Promise<"sent" | "gone" | Failed> {
   const path = `/channels/${channelId}/messages`;
   try {
     let r: { ok: boolean; status: number };
     if (file) {
       // refused or timed out, it's sent again without the clip; status 0: no answer
       const sent = await dcWithFiles("POST", path, msg, [file], () => msg);
-      if (sent.linked) dropped?.(sent.refusal ?? 0);
+      if (sent.linked) dropped?.(sent.refusal ?? 0, sent.ok);
       r = sent;
     } else r = await dc("POST", path, msg);
     if (r.ok) return "sent";
@@ -103,21 +106,31 @@ async function send(channelId: string, msg: Message, file?: FileUpload | null, d
   }
 }
 
+const NO_MORE_CLIPS = "vs-CPU check: no more videos are tried this pass";
+const say = (run: Run, line: string) => { if (!run.log.includes(line)) run.log.push(line); };
+const noTime = (run: Run, event: AlertEvent): null => { say(run, `vs-CPU check: not enough time left for the ${event} video, so it's posted without it`); return null; };
+
 /** The saved clip for `event`, read once a pass; null: post without one. */
-function clipFor(run: Run, event: AlertEvent): Promise<FileUpload | null> {
+async function clipFor(run: Run, event: AlertEvent): Promise<FileUpload | null> {
   const v = discordOf(run.lg)?.videos?.[event];
-  if (!v?.path || run.noClips) return Promise.resolve(null);
+  if (!v?.path) return null;
+  if (run.noClips) { say(run, NO_MORE_CLIPS); return null; }
+  const room = () => run.deadline - Date.now() - CLIP_ROOM_MS;
   let file = run.clips.get(v.path);
   if (!file) {
+    const ms = Math.min(run.clipMs, room());
+    if (ms <= 0) return noTime(run, event);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timed out")), run.clipMs); });
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timed out")), ms); });
     file = Promise.race([loadAlertVideo(v), late]).then(
       (f) => f ?? noClip(run, event, "couldn't be read from storage", false),
       (e: Error) => { console.error("vs-CPU: couldn't read a video", v.path, e.message); return noClip(run, event, "couldn't be read from storage"); },
     ).finally(() => clearTimeout(timer));
     run.clips.set(v.path, file);
   }
-  return file;
+  const clip = await file;
+  // reading it may have used the time an upload needs
+  return clip && room() < 0 ? noTime(run, event) : clip;
 }
 function noClip(run: Run, event: AlertEvent, why: string, slow = true): null {
   run.noClips ||= slow;
@@ -235,8 +248,10 @@ async function checkGame(run: Run, gameId: number, mark: CpuGame): Promise<Check
     for (const m of alertMessages("games", fresh.map((i) => findings[i]), d, o, (e) => Boolean(discordOf(lg)?.videos?.[e]?.path))) {
       if (late(run)) { outOfTime(run); ok = false; done(); if (!sent) outcome.push(`Not posted in ${name} yet.`); return; }
       const file = m.event ? await clipFor(run, m.event) : null;
-      const r = await send(channelId, { ...m.message, content: heading }, file,
-        (status) => noClip(run, m.event!, `didn't go up in ${name}`, !status || status === 429 || status >= 500));
+      const r = await send(channelId, { ...m.message, content: heading }, file, (status, ok) => {
+        run.noClips ||= !status || status === 429 || status >= 500;
+        log.push(`vs-CPU check ${where}: ${name}: the ${m.event} video post ${status ? `failed (Discord ${status})` : "may not have gone up (no answer)"}; ${ok ? "sent without the video" : "sending without the video failed too"}. If this repeats, the bot owner runs /removealertvideo.`);
+      });
       if (r === "gone") { done(); return "gone"; }
       if (r !== "sent") {
         ok = false;
