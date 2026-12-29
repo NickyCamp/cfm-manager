@@ -1,6 +1,6 @@
 // The Store tab's changes to a catalog document, and where each of the parser's messages belongs (pure). The document's rules are in
 // lib/store/catalogDoc/parse.ts; nothing here decides what is allowed.
-import { OL_POSITIONS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
+import { MAX_RATING, OL_POSITIONS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
 import { DEFAULT_CATALOG } from "@/lib/store/catalogDoc/defaults";
 import { orderedItems, SITE_PREFIX } from "@/lib/store/catalogDoc/lookup";
 import { ITEM_KEY_MAX } from "@/lib/store/catalogDoc/parse";
@@ -75,12 +75,16 @@ export function keyTaken(key: string, draft: Catalog, saved: Catalog | null): st
 export const addedKeys = (draft: Catalog, saved: Catalog | null, prefix = SITE_PREFIX): string[] =>
   draft.items.filter((i) => i.key.startsWith(prefix) && !saved?.items.some((s) => s.key === i.key)).map((i) => i.key);
 
-export type NewItem = { key: string; label: string; group: string; price: number; kind: EffectKind };
+/** `add`: a fixed boost's ratings and amounts, when picked in the New item form. */
+export type NewItem = { key: string; label: string; group: string; price: number; kind: EffectKind; add?: Record<string, number> };
 
-/** Adds an item at the end of its group. Its effect starts plain: the item's editor sets it up. */
+/** Adds an item at the end of its group. A fixed boost takes the ratings picked with it; anything else starts plain and the item's
+ *  editor sets it up. */
 export function addItem(c: Catalog, n: NewItem): Catalog {
   const base = { key: n.key, label: n.label.trim(), group: n.group, price: n.price, enabled: true, archived: false, order: last(c), holding: "site" as const, refundable: true };
-  return { ...c, items: [...c.items, { ...base, effect: effectOfKind(n.kind, { ...base, effect: { kind: "manual", text: "", note: true } }) }] };
+  const plain = effectOfKind(n.kind, { ...base, effect: { kind: "manual", text: "", note: true } });
+  const effect: ItemEffect = plain.kind === "fixed" && n.add ? { ...plain, choices: [{ ...plain.choices[0], add: n.add }] } : plain;
+  return { ...c, items: [...c.items, { ...base, effect }] };
 }
 
 /**
@@ -142,9 +146,16 @@ export function effectOfKind(kind: EffectKind, item: CatalogItem, saved?: ItemEf
   return { kind, text: item.description || item.label, note: true };
 }
 
+/** In the order the pickers list them. */
 export const KIND_NAMES: Record<EffectKind, string> = {
-  points: "Points to spend on ratings", fixed: "Fixed rating boost", dev: "Dev trait step", manual: "Admin does it as written",
+  fixed: "Fixed rating boost", points: "Points to spend on ratings", dev: "Dev trait step", manual: "Admin does it as written (not checked)",
 };
+
+/** What is wrong with the ratings picked in the New item form, or null. */
+export function ratingRowsError(rows: [string, number][]): string | null {
+  const ok = rows.length > 0 && rows.every(([code, n]) => code !== "" && Number.isInteger(n) && n !== 0 && Math.abs(n) <= MAX_RATING);
+  return ok ? null : "Pick a rating and how much it changes (not 0) on each line.";
+}
 const TRAITS = ["Normal", "Star", "Superstar", "X-Factor"];
 export const DEV_STEP_NAMES = { N: `${TRAITS[0]} to ${TRAITS[1]}`, S: `${TRAITS[1]} to ${TRAITS[2]}`, SS: `${TRAITS[2]} to ${TRAITS[3]}` };
 

@@ -7,7 +7,7 @@
 // With no redeemed item that fits any step, sourcePlan gives null and the calculator does what it did before.
 import { when } from "@/components/league/redemptions/text";
 import type { HeldRow } from "@/lib/store/catalog";
-import { attributesOf, byKey, isSiteKey, listedItems, forSale, pointsEffect, devEffect, itemLabel, positionAllows } from "@/lib/store/catalogDoc/lookup";
+import { attributesOf, byKey, fixedEffect, isSiteKey, listedItems, forSale, pointsEffect, devEffect, itemLabel, positionAllows } from "@/lib/store/catalogDoc/lookup";
 import type { Catalog, CatalogItem } from "@/lib/store/catalogDoc/types";
 import { devTarget, eligiblePlayers, type PlayerInfo } from "@/lib/store/eligibility";
 import type { LimitRow } from "@/lib/store/limits";
@@ -42,6 +42,8 @@ export type CalcRedeemed = Redeemed | { ok: false; error: string };
 /** One step of a plan, before it is said where it comes from. `key`/`label`/`price`: what the planner had in mind. */
 export type ShapeStep =
   | { kind: "ota"; key: string; label: string; price: number; add: Record<string, number>; second?: SecondShare; more?: SecondShare[] }
+  /** A stat upgrade of the store's (a custom fixed boost): only that item does it. `waste`: of what it raises, what nobody asked for. */
+  | { kind: "boost"; key: string; label: string; price: number; add: Record<string, number>; choice?: string; weight?: number; waste: number }
   | { kind: "dev"; key: string | null; label: string; price: number; from: number; to: number };
 
 export type Source = {
@@ -127,7 +129,7 @@ function before(steps: ShapeStep[], ctx: Pick<SourceContext, "player" | "teammat
     const seen = now;
     now = new Map(now);
     if (s.kind === "dev") now.set(ctx.player.id, { ...now.get(ctx.player.id)!, dev: s.to });
-    else for (const { id, add } of playersOf(s, ctx.player.id) as { id: number; add: Record<string, number> }[]) {
+    else for (const { id, add } of (s.kind === "boost" ? [{ id: ctx.player.id, add: s.add }] : playersOf(s, ctx.player.id)) as { id: number; add: Record<string, number> }[]) {
       const p = now.get(id);
       if (!p) continue;
       const ratings = { ...p.ratings };
@@ -145,7 +147,8 @@ const perRating = (n: number | null) => (n == null ? "any amount on one rating" 
 
 function storeRules(key: string, ctx: Pick<SourceContext, "catalog" | "season" | "noSeasonCap">): string {
   const ota = pointsEffect(ctx.catalog, key), limits = limitNames(ctx.catalog, [key]);
-  const parts = ota ? [ota.seasonCap && !ctx.noSeasonCap ? `season ${ctx.season} cap ${otaSeasonCap(ctx.season, ctx.catalog)}` : "no season cap", perRating(ota.perAttribute)] : [];
+  const cap = (on: boolean) => (on && !ctx.noSeasonCap ? `season ${ctx.season} cap ${otaSeasonCap(ctx.season, ctx.catalog)}` : "no season cap");
+  const parts = ota ? [cap(ota.seasonCap), perRating(ota.perAttribute)] : fixedEffect(ctx.catalog, key) ? [cap(true)] : [];
   return `Store rules: ${[...parts, limits.length ? `counts toward the store's ${limits.join(", ")} limit` : "no store limit"].join(", ")}`;
 }
 
@@ -166,6 +169,8 @@ function storeFits(step: ShapeStep, key: string, players: Map<number, PlayerInfo
     const e = devEffect(ctx.catalog, key);
     return Boolean(e) && eligiblePlayers(key, [p], ctx.catalog).length === 1 && devTarget(e!, p.dev) === step.to;
   }
+  // only the item the plan picked: it checked the ratings against the season's cap, and boosts run first
+  if (step.kind === "boost") return key === step.key;
   if (!pointsEffect(ctx.catalog, key)) return false;
   const allocations = (playersOf(step, ctx.player.id) as { id: number; add: Record<string, number> }[]).map(({ id, add }) => {
     const who = players.get(id);
@@ -194,6 +199,7 @@ function storeSources(step: ShapeStep, players: Map<number, PlayerInfo>, ctx: So
 /** The redeemed line's source for a step, or why it can't do it with `uses` already counted. */
 function redeemedSource(step: ShapeStep, g: CalcGrant, players: Map<number, PlayerInfo>, uses: RedeemedUse[], ctx: SourceContext): Source | { error: string } {
   const r = ctx.redeemed, catalog = r.catalog, kind = grantKind(g.grantKey, catalog);
+  if (step.kind === "boost") return { error: "" };
   if (step.kind === "ota" ? kind !== "ota" : kind !== "dev" && kind !== "dev_step") return { error: "" };
   const p = players.get(ctx.player.id)!;
   // the server takes no redeemed upgrade while one waits on him, so it can only be the plan's first dev step
@@ -267,7 +273,9 @@ export function redeemedKinds(r: Redeemed, position: string, store: Catalog): { 
   return { catalog: { ...store, items: [...store.items, ...list.map((k) => k.item)] }, held: Object.fromEntries(list.map((k) => [k.item.key, k.units])) };
 }
 
-const otaStep = (i: PlanItem): ShapeStep => ({ kind: "ota", key: i.key, label: i.label, price: i.price, add: i.add, ...(i.second ? { second: i.second } : {}), ...(i.more ? { more: i.more } : {}) });
+const otaStep = (i: PlanItem): ShapeStep => (i.boost
+  ? { kind: "boost", key: i.key, label: i.label, price: i.price, add: i.add, waste: i.leftover, ...i.boost }
+  : { kind: "ota", key: i.key, label: i.label, price: i.price, add: i.add, ...(i.second ? { second: i.second } : {}), ...(i.more ? { more: i.more } : {}) });
 const devStepOf = (s: DevStep): ShapeStep => ({ kind: "dev", key: s.key, label: s.label, price: s.price, from: s.from, to: s.to });
 export const shapeOf = (ota: readonly PlanItem[], dev: readonly ShapeStep[]): ShapeStep[] => [...ota.map(otaStep), ...dev];
 
@@ -438,7 +446,7 @@ export function sourcePlan(steps: ShapeStep[], ctx: SourceContext, picks: Readon
     steps: out, run: run.steps, missing: run.missing, blockers, picked,
     complete: steps.every((_, i) => deferred[i] || chosen[i] != null),
     cost: run.steps.reduce((a, s) => a + (s.buy ? s.price : 0), 0),
-    wasted: shaped.reduce((a, s, i) => a + (s.kind === "ota" && chosen[i] ? chosen[i]!.points - pointsUsed(s) : 0), 0),
+    wasted: shaped.reduce((a, s, i) => a + (!chosen[i] ? 0 : s.kind === "ota" ? chosen[i]!.points - pointsUsed(s) : s.kind === "boost" ? s.waste : 0), 0),
   };
 }
 
@@ -450,17 +458,19 @@ function runOf(steps: ShapeStep[], chosen: Chosen, ctx: SourceContext): { steps:
     if (!storeKeyed(c)) return;
     const price = byKey(ctx.catalog, c.key)!.price;
     if (s.kind === "ota") ota.push({ key: c.key as OtaKey, label: c.label, price, fromHeld: c.type === "held", add: s.add, points: 0, leftover: 0, ...(s.second ? { second: s.second } : {}), ...(s.more ? { more: s.more } : {}) });
+    else if (s.kind === "boost") ota.push({ key: c.key as OtaKey, label: c.label, price, fromHeld: c.type === "held", add: s.add, points: 0, leftover: 0, boost: { ...(s.choice ? { choice: s.choice } : {}) } });
     else dev.push({ key: c.key, label: c.label, price, fromHeld: c.type === "held", from: s.from, to: s.to });
   });
   const store = runSteps(ota, dev, ctx.held, ctx.ubIds);
-  const nextOta = store.steps.filter((s) => s.kind === "ota"), nextDev = store.steps.filter((s) => s.kind === "dev");
+  const next = (kind: RunStep["kind"]) => store.steps.filter((s) => s.kind === kind);
+  const queues = { ota: next("ota"), boost: next("boost"), dev: next("dev") };
   const who = (x: SecondShare) => ({ id: x.id, name: x.name, add: x.add });
   return {
     missing: store.missing,
     steps: steps.flatMap((s, i): RunStep[] => {
       const c = chosen[i];
       if (!c) return [];
-      if (c.type !== "redeemed") return [(s.kind === "ota" ? nextOta : nextDev).shift()!];
+      if (c.type !== "redeemed") return [queues[s.kind].shift()!];
       return [{
         kind: s.kind, key: c.key, label: `${c.label} (${c.grant!.event})`, price: 0, buy: false, ubItemId: null, grant: c.grant!,
         ...(s.kind === "ota" ? { add: s.add, ...(s.second ? { second: who(s.second) } : {}), ...(s.more ? { more: s.more.map(who) } : {}) } : {}),

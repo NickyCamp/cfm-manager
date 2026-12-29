@@ -117,7 +117,10 @@ export async function sendRun(slug: string, playerId: number, steps: RunStep[], 
     mark(i, "using");
     // a shared OTA goes in one request with both players' points (the server checks them together).
     // Through sendUse, so it shares the kept id with the Use dialog: a use lost there isn't sent as a new one here, or the other way round.
-    const request = { players: [{ id: playerId, ...(s.add ? { add: s.add } : {}) }, ...(s.second ? [{ id: s.second.id, add: s.second.add }] : [])] };
+    // a stat upgrade goes on the one player with the choice the plan picked: what it raises is the item's, not the request's
+    const request = s.kind === "boost"
+      ? { players: [{ id: playerId }], ...(s.choice ? { choice: s.choice } : {}) }
+      : { players: [{ id: playerId, ...(s.add ? { add: s.add } : {}) }, ...(s.second ? [{ id: s.second.id, add: s.second.add }] : [])] };
     // a redeemed dev upgrade says which step it was planned as: the server refuses it if the player's dev trait has moved since
     const { reply, unsure } = s.grant
       ? await sendGrantUse(slug, s.grant, s.kind === "dev" ? { ...request, expectItemKey: s.key } : request, id.use, viewer, send)

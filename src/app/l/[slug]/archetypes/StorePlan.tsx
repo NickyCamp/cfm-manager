@@ -93,7 +93,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
     [mine, p, ratings, dev, labels, store.season, store.cap, christmasOn, other, picks, storeOnly, stale],
   );
 
-  const { base, second, ota, devPlan, run, mixed, catalog, cost, blockers, empty, unpicked, canRun, effectiveCap } = calc;
+  const { base, second, ota, otaLeft, devPlan, run, mixed, catalog, cost, blockers, empty, unpicked, canRun, effectiveCap } = calc;
   const buys = run.steps.filter((s) => s.buy);
   const storeSteps = run.steps.filter((s) => !s.grant);
 
@@ -102,13 +102,15 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   const runningSecond: Record<string, number> = { ...(second?.ratings ?? {}) };
   const line = (r: Record<string, number>, add: Record<string, number>) =>
     Object.entries(add).map(([a, n]) => { const from = r[a]; r[a] = (from ?? 0) + n; return `${RATING_NAMES[a] || a} +${n}${typeof from === "number" ? ` (${from} → ${from + n})` : ""}`; }).join(", ");
-  const otaLines = mixed ? [] : ota.items.map((it) => ({ it, text: line(running, it.add), textSecond: it.second ? line(runningSecond, it.second.add) : "" }));
+  const otaLines = mixed ? [] : ota.items.map((it) => ({ it, text: line(running, it.add) + lbs(it.boost?.weight), textSecond: it.second ? line(runningSecond, it.second.add) : "" }));
   const mixedLines = (mixed?.steps ?? []).map((s) => (s.shape.kind === "ota"
     ? { s, text: line(running, s.shape.add), textSecond: s.shape.second ? line(runningSecond, s.shape.second.add) : "" }
+    : s.shape.kind === "boost" ? { s, text: line(running, s.shape.add) + lbs(s.shape.weight), textSecond: "" }
     : { s, text: `Dev trait ${DEV_NAMES[s.shape.from]} → ${DEV_NAMES[s.shape.to]}`, textSecond: "" }));
 
   // the leftover on another player: how many of the points that player can take (an OL-OTA's only go to linemen), and how many are still free
-  const usable = second ? usableLeftover(base, second.pos, catalog) : base.leftover;
+  const usable = second ? usableLeftover(base, second.pos, catalog) : otaLeft;
+  const boosted = run.steps.some((s) => s.kind === "boost");
   const given = other ? other.rows.reduce((a, r) => a + (Number(r.pts) || 0), 0) : 0;
   const spare = base.items.filter((it) => it.leftover > 0).flatMap((it) => { const rule = pointsEffect(catalog, it.key); return rule && Math.min(OTA_MAX_PLAYERS, rule.maxPlayers) > 1 ? [{ it, rule }] : []; });
   const shareCodes = [...new Set(spare.flatMap((x) => attributesOf(x.rule, catalog)))];
@@ -134,6 +136,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   if (Object.keys(mine.player.ratings).length === 0) notes.push("His ratings aren't in the league data yet (they arrive with the next sync), so an OTA can't be planned for him.");
   for (const w of devPlan?.warnings ?? []) notes.push(w);
   for (const x of mine.problems) notes.push(x);
+  for (const x of calc.ota.notes ?? []) notes.push(x);
   if (mine.redeemed && !mine.redeemed.ok) notes.push(mine.redeemed.error);
   if (calc.redeemedFailed) notes.push("Couldn't plan with your redeemed items, so this plan uses store items only. You can still use them on the Redeem page.");
 
@@ -141,7 +144,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
     <section className="panel ac-store" aria-labelledby="ac-store-h">
       <h3 id="ac-store-h" className="ac-h">Do this with the store</h3>
       <p className="muted small" style={{ margin: "0 0 8px" }}>
-        {p.n} is on your team. {christmasOn ? <>Christmas Bonus rules: no cap (ratings stop at 99, instead of season {store.season}&apos;s cap of {store.cap}).</> : <>Season {store.season}&apos;s cap is {store.cap}; {mixed ? "store OTAs" : "OTAs"} can&apos;t take a rating above it.</>}{" "}
+        {p.n} is on your team. {christmasOn ? <>Christmas Bonus rules: no cap (ratings stop at 99, instead of season {store.season}&apos;s cap of {store.cap}).</> : <>Season {store.season}&apos;s cap is {store.cap}; {mixed ? "store OTAs" : "OTAs"} can&apos;t take a rating above it.{boosted ? " Stat upgrades aren't planned above it either." : ""}</>}{" "}
         {mixed ? "Redeemed items go by the redemption rules instead. Pick where each step comes from:" : "What this plan needs, using what you already hold first:"}
       </p>
       {empty && <p className="ac-path-msg">{calc.covered > 0 || calc.devCovered ? "Nothing more to buy: what the plan needs is already used." : "Nothing to buy yet. Apply a path above or change some ratings, and the store items it takes show up here."}</p>}
@@ -184,8 +187,8 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
           ) : (
             <>
               <p className="muted small" style={{ margin: 0 }}>
-                {base.leftover} point{base.leftover === 1 ? "" : "s"} would be wasted. Give them to another player on your team: {limitText}, and nothing goes above {christmasOn ? "99 (Christmas Bonus rules: no cap)" : mixed && effectiveCap === 99 ? "the cap of the item each step comes from" : `season ${store.season}'s cap of ${store.cap}`}.
-                {second && usable < base.leftover ? ` ${base.leftover - usable} of them are on an OL-OTA, which only offensive linemen can use.` : ""}{" "}
+                {otaLeft} point{otaLeft === 1 ? "" : "s"} would be wasted. Give them to another player on your team: {limitText}, and nothing goes above {christmasOn ? "99 (Christmas Bonus rules: no cap)" : mixed && effectiveCap === 99 ? "the cap of the item each step comes from" : `season ${store.season}'s cap of ${store.cap}`}.
+                {second && usable < otaLeft ? ` ${otaLeft - usable} of them are on an OL-OTA, which only offensive linemen can use.` : ""}{" "}
                 <strong className={given > usable ? "store-bad" : undefined}>{usable - given} left for {second ? second.name : "them"}.</strong>
               </p>
               <PlayerBlock index={1} pick={other} choices={mine.teammates} player={second} ota cap={effectiveCap} attributes={shareCodes} max={sharePoints}
@@ -198,7 +201,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
         <dl className="store-sum">
           <div><dt>To buy</dt><dd>{unpicked ? (buys.length ? `${fmt(cost)} Tickets so far` : "Pick a source for each step") : buys.length ? `${fmt(cost)} Tickets` : "Nothing: you hold it all"}</dd></div>
           <div><dt>Your Tickets</dt><dd>{mine.balance == null ? "?" : buys.length && mine.balance >= cost ? `${fmt(mine.balance)} → ${fmt(mine.balance - cost)}` : fmt(mine.balance)}</dd></div>
-          <div><dt>Wasted OTA points</dt><dd>{mixed ? (unpicked ? "?" : mixed.wasted) : ota.leftover}</dd></div>
+          <div><dt>{boosted ? "Wasted points" : "Wasted OTA points"}</dt><dd>{mixed ? (unpicked ? "?" : mixed.wasted) : ota.leftover}</dd></div>
         </dl>
       )}
       {failed}
@@ -235,6 +238,7 @@ function MixedStep({ step: s, index, name, text, textSecond, onPick }: { step: S
         </>
       ) : <div className="small">{text}</div>}
       {chosen && shape.kind === "ota" && <div className="small muted">{used} of {chosen.points} points used{chosen.points > used ? `, ${chosen.points - used} wasted` : ""}</div>}
+      {shape.kind === "boost" && shape.waste > 0 && <div className="small muted">{shape.waste} point{shape.waste === 1 ? "" : "s"} wasted</div>}
       {s.deferred && <div className="small muted">Not now: he can&apos;t take another dev upgrade until the redeemed one is applied.</div>}
       {!s.deferred && s.options.length > 0 && (
         <fieldset className="store-choice sp-source">
@@ -250,6 +254,8 @@ function MixedStep({ step: s, index, name, text, textSecond, onPick }: { step: S
     </li>
   );
 }
+
+const lbs = (weight?: number) => (weight ? `, +${weight} lbs` : "");
 
 type Prog = "wait" | "buying" | "using" | "done";
 const BOUGHT_TEXT = "That request was already sent, so it wasn't done again. Check your items and Tickets (they reload when you close this), then plan again.";

@@ -354,10 +354,10 @@ export const DEFAULT_STORE_CAP = 91;
 /** What the member can do from the calculator for one player on their own team. Loaded when Store rules is ticked (loadCalcMine). */
 export type CalcMine = {
   balance: number | null;
-  /** Only OTAs and dev upgrades (what a plan can use). */
+  /** Only OTAs, dev upgrades and added stat upgrades (what a plan can use). */
   held: HeldRow[];
   /** Catalog key -> the id the use of a bought one goes by: UnbelievaBoat's item id, or "site:<key>" for an item held on the site. For the
-   *  OTAs and dev upgrades on sale. */
+   *  items a plan can use that are on sale. */
   ubIds: Record<string, string>;
   /** The player as the store sees him: OTA ratings by attribute code, waiting uses applied. */
   player: PlayerInfo;
@@ -453,7 +453,8 @@ export async function loadCalcMine(slug: string, playerId: number, deps: CalcMin
     if (!g.ok) return fail(403, g.note);
     // loadCalcRedeemed never throws: a failure there is only said
     const [m, roster, redeemed] = await Promise.all([deps.member(setup, g.who.discordId), deps.roster(slug, true), deps.redeemed(setup.lg.id, g.who.discordId, { playerId: p.id, starts: setup.starts })]);
-    const relevant = (k: string) => kindOfUse(k, m.catalog) === "ota" || kindOfUse(k, m.catalog) === "dev";
+    // an added stat upgrade (a custom fixed boost) is planned too; the built-in Steroid and Bulking Diet aren't
+    const relevant = (k: string) => { const kind = kindOfUse(k, m.catalog); return kind === "ota" || kind === "dev" || (kind === "physical" && isSiteKey(k)); };
     const ubIds: Record<string, string> = {};
     // only what is on sale has a store id: the planner can't buy a hidden or deleted item
     for (const it of listedItems(m.catalog)) {

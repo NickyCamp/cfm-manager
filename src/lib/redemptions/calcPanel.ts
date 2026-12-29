@@ -47,6 +47,8 @@ export type Panel = {
   run: { steps: RunStep[]; missing: string[] };
   /** Redeemed items changed which OTAs the plan is made of. */
   swapped: boolean;
+  /** Leftover points another player could be given: what a stat upgrade raises unasked can't move. */
+  otaLeft: number;
   redeemedFailed: boolean;
   lowered: string[];
   covered: number;
@@ -63,13 +65,13 @@ export type Panel = {
 const fmt = (n: number) => n.toLocaleString("en-US");
 
 /** A step as far as the member's pick for it goes: the same step keeps its pick, with or without a second player on it. */
-export const stepSig = (s: ShapeStep, i: number) => JSON.stringify([i, s.kind, s.kind === "ota" ? s.add : [s.from, s.to]]);
+export const stepSig = (s: ShapeStep, i: number) => JSON.stringify([i, s.kind, s.kind === "ota" ? s.add : s.kind === "boost" ? [s.key, s.choice, s.add] : [s.from, s.to]]);
 
 export function calcPanel(input: PanelInput): Panel {
   const { mine, p, ratings, dev, labels, season, cap, christmasOn = false, other = null, picks = {}, storeShape = false, stale = false } = input;
   const catalog = mine.catalog;
-  const { increases, lowered, covered } = increasesFromRatings({ keys: RATING_KEYS, target: ratings, original: p.ratings, current: mine.player.ratings, labels, catalog });
   const held = heldCounts(mine.held);
+  const { increases, lowered, covered } = increasesFromRatings({ keys: RATING_KEYS, target: ratings, original: p.ratings, current: mine.player.ratings, labels, catalog, held });
   const otaInput = { position: p.pos, ratings: mine.player.ratings, increases, season, held, limits: mine.limits, catalog, noSeasonCap: christmasOn };
   const teammate = other?.id ? mine.teammates.find((t) => String(t.id) === other.id) : undefined;
   // the dev upgrades are judged against every limit holding them; on a season's first day the server may count one in the season before,
@@ -136,6 +138,7 @@ export function calcPanel(input: PanelInput): Panel {
   const unpicked = Boolean(mixed && !mixed.complete);
   return {
     ...plan, ...rest, redeemedFailed, cost, blockers, empty, unpicked,
+    otaLeft: base.leftover - base.items.reduce((a, i) => a + (i.boost ? i.leftover : 0), 0),
     canRun: !empty && !unpicked && blockers.length === 0 && !stale, // not while the items and Tickets shown are out of date
     effectiveCap: christmasOn || uncapped ? 99 : cap,
   };
