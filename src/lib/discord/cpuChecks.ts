@@ -5,6 +5,11 @@
 //
 // It keeps to a time budget, and stops at the first sign Discord is slow or down, so the box score pass it sits in
 // still closes channels and saves. A refusal (no permission) is instant, so the other places are still tried.
+//
+// Alert videos (/alertvideo): findings whose kind has a saved clip post in messages of their own with it, in both places.
+// A clip that can't be read in time is left off; a post with one that Discord doesn't take is sent again without it.
+// After a slow one (a read or post with no answer, rate limited, a Discord outage) the pass tries no more clips. A
+// plain refusal (no Attach Files there) or a clip that isn't in storage says nothing about the others.
 import { auditGames, findingGames } from "@/lib/league/audit";
 import { findingKey } from "@/lib/league/auditKeys";
 import { cpuEntry, cpuGamesFor, putCpuEntry, type CpuGame, type CpuNote } from "@/lib/league/cpuGames";
@@ -13,19 +18,21 @@ import { rulesFrom, unreadableRules } from "@/lib/league/rules";
 import { eaSimmedOf } from "@/lib/league/simSeen";
 import type { LeagueData } from "@/lib/league/types";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
-import type { Message } from "./api";
+import type { AlertEvent, FileUpload, Message } from "./api";
 import type { AuditChannelsState } from "./auditChannels";
-import { newMessages, type Posted } from "./autoAudit";
+import { alertMessages, type Posted } from "./autoAudit";
 import type { GameChannels } from "./gameChannels";
-import { discordOf, leagueBySlugStrict, type LinkedLeague } from "./links";
+import { discordOf, leagueBySlugStrict, loadAlertVideo, type LinkedLeague } from "./links";
 import { withLeagueLock } from "./lock";
-import { dc, withMaxWait } from "./rest";
+import { dc, dcWithFiles, withMaxWait } from "./rest";
 
 const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").replace(/\/$/, "");
 /** The same cap as the box score pass: a longer Discord rate limit fails the call, and the next run tries again. */
 const WAIT_CAP_MS = 10_000;
 /** The longest one pass keeps starting posts. */
 export const CPU_BUDGET_MS = 30_000;
+/** The longest a saved clip may take to read. */
+export const CLIP_LOAD_MS = 8_000;
 
 /** ok false: something is still owed, so try again before the next sync. `log` goes into the sync's report, which is
  *  public: team abbreviations only, no names or ids. `said`: what became of the game asked for, for /cpugame's reply. */
@@ -75,16 +82,47 @@ const refused = (status: number): Failed => ({
   down: !status || status === 429 || status >= 500,
 });
 
-async function send(channelId: string, msg: Message): Promise<"sent" | "gone" | Failed> {
+/** `file`: an alert video. `dropped`: it didn't go up (with that status; 0: no answer), so the message was sent, or
+ *  tried, without it. */
+async function send(channelId: string, msg: Message, file?: FileUpload | null, dropped?: (status: number) => void): Promise<"sent" | "gone" | Failed> {
+  const path = `/channels/${channelId}/messages`;
   try {
-    const r = await dc("POST", `/channels/${channelId}/messages`, msg);
+    let r: { ok: boolean; status: number };
+    if (file) {
+      // refused or timed out, it's sent again without the clip; status 0: no answer
+      const sent = await dcWithFiles("POST", path, msg, [file], () => msg);
+      if (sent.linked) dropped?.(sent.refusal ?? 0);
+      r = sent;
+    } else r = await dc("POST", path, msg);
     if (r.ok) return "sent";
     console.error("vs-CPU post refused", channelId, r.status);
-    return r.status === 404 ? "gone" : refused(r.status);
+    return r.status === 404 ? "gone" : r.status ? refused(r.status) : NO_ANSWER;
   } catch (e) {
     console.error("vs-CPU post failed", channelId, (e as Error).message);
     return NO_ANSWER;
   }
+}
+
+/** The saved clip for `event`, read once a pass; null: post without one. */
+function clipFor(run: Run, event: AlertEvent): Promise<FileUpload | null> {
+  const v = discordOf(run.lg)?.videos?.[event];
+  if (!v?.path || run.noClips) return Promise.resolve(null);
+  let file = run.clips.get(v.path);
+  if (!file) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timed out")), run.clipMs); });
+    file = Promise.race([loadAlertVideo(v), late]).then(
+      (f) => f ?? noClip(run, event, "couldn't be read from storage", false),
+      (e: Error) => { console.error("vs-CPU: couldn't read a video", v.path, e.message); return noClip(run, event, "couldn't be read from storage"); },
+    ).finally(() => clearTimeout(timer));
+    run.clips.set(v.path, file);
+  }
+  return file;
+}
+function noClip(run: Run, event: AlertEvent, why: string, slow = true): null {
+  run.noClips ||= slow;
+  run.log.push(`vs-CPU check: the ${event} video ${why}, so it's posted without it`);
+  return null;
 }
 
 /** The league's saved #game-audits. Never makes one: that's /audit and /auditchannels. */
@@ -102,7 +140,10 @@ async function auditsChannel(lg: LinkedLeague): Promise<{ id: string } | "missin
   }
 }
 
-type Run = { lg: LinkedLeague; d: LeagueData; state: GameChannels; log: string[]; deadline: number; stop: boolean };
+type Run = {
+  lg: LinkedLeague; d: LeagueData; state: GameChannels; log: string[]; deadline: number; stop: boolean;
+  clips: Map<string, Promise<FileUpload | null>>; clipMs: number; noClips: boolean;
+};
 type Checked = { ok: boolean; said: string };
 
 const late = (run: Run) => Date.now() >= run.deadline;
@@ -191,9 +232,11 @@ async function checkGame(run: Run, gameId: number, mark: CpuGame): Promise<Check
       log.push(`vs-CPU check ${where}: ${count(sent)} posted in ${name}`);
       outcome.push(sent === fresh.length ? `Posted in ${name}.` : `Only ${sent} of ${fresh.length} posted in ${name} so far.`);
     };
-    for (const m of newMessages("games", fresh.map((i) => findings[i]), d, o)) {
+    for (const m of alertMessages("games", fresh.map((i) => findings[i]), d, o, (e) => Boolean(discordOf(lg)?.videos?.[e]?.path))) {
       if (late(run)) { outOfTime(run); ok = false; done(); if (!sent) outcome.push(`Not posted in ${name} yet.`); return; }
-      const r = await send(channelId, { ...m.message, content: heading });
+      const file = m.event ? await clipFor(run, m.event) : null;
+      const r = await send(channelId, { ...m.message, content: heading }, file,
+        (status) => noClip(run, m.event!, `didn't go up in ${name}`, !status || status === 429 || status >= 500));
       if (r === "gone") { done(); return "gone"; }
       if (r !== "sent") {
         ok = false;
@@ -247,7 +290,7 @@ async function checkGame(run: Run, gameId: number, mark: CpuGame): Promise<Check
 }
 
 /** Every marked game of this season that's final (`only`: just that one). Never throws. */
-export async function cpuGameChecks(slug: string, d: LeagueData, state: GameChannels, o: { only?: number; budgetMs?: number } = {}): Promise<CpuCheckResult> {
+export async function cpuGameChecks(slug: string, d: LeagueData, state: GameChannels, o: { only?: number; budgetMs?: number; clipMs?: number } = {}): Promise<CpuCheckResult> {
   const log: string[] = [];
   let said = "";
   const failed = (why: string, reply: string): CpuCheckResult => ({ ok: false, log: [...log, `vs-CPU check ${why}`], said: reply });
@@ -261,7 +304,7 @@ export async function cpuGameChecks(slug: string, d: LeagueData, state: GameChan
       // without /set's results a forced game could read as played by both users
       if (d.overlaysUnread) return failed("waits: the /set results couldn't be read", "Not checked yet: the /set results couldn't be read.");
       if (unreadableRules(lg.settings)) return { ok: true, log: [...log, "vs-CPU check skipped: the league's rules couldn't be read"], said: "Not checked: the league's rules couldn't be read." };
-      const run: Run = { lg, d, state, log, deadline: Date.now() + (o.budgetMs ?? CPU_BUDGET_MS), stop: false };
+      const run: Run = { lg, d, state, log, deadline: Date.now() + (o.budgetMs ?? CPU_BUDGET_MS), stop: false, clips: new Map(), clipMs: o.clipMs ?? CLIP_LOAD_MS, noClips: false };
       let ok = true;
       for (const [id, mark] of Object.entries(cpuGamesFor(lg.settings, d.season.year))) {
         if (o.only != null && Number(id) !== o.only) continue;

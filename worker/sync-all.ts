@@ -188,7 +188,11 @@ async function postAuditFindings(lg: League, data: LeagueData, history: LeagueHi
         if (isGone(r)) return null;
         throw new Error(`Discord said ${r.status} looking up the channel.`);
       },
-      post: (channel, msg, signal) => postToChannel(token, channel, msg, undefined, signal),
+      post: (channel, msg, signal, file) => postToChannel(token, channel, msg, file, signal),
+      video: async (v) => {
+        const clip = await download(v.path);
+        return clip ? { data: clip, filename: v.filename, contentType: v.contentType } : null;
+      },
       storeUses: (item) => (item === "long_snapper" ? longSnapperPlayers(db, lg.id) : rookieNamePlayers(db, lg.id)),
     }, log, { budgetMs: Math.max(0, Math.min(STEP_BUDGET_MS, clock.left())) });
   } catch (e) {

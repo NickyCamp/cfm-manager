@@ -18,6 +18,13 @@
 // The sync worker runs this last (worker/sync-all.ts). It never throws, and writes nothing but auditPosted.
 // It can't hold the sync up for long: every outside call has a timeout, and a league's whole step has a budget.
 // When that runs out it stops and keeps only what was posted; recording that may take one more call's timeout.
+//
+// Alert videos (/alertvideo): violations of a kind that has a saved clip get their own message(s) with it, and the rest
+// post as they would without one. A clip never costs a post:
+//   - posts with a clip go last, after every audit's others, so a slow upload takes no time from those;
+//   - a clip that can't be downloaded is left off; so is one Discord refuses (no Attach Files, too big), by sending the
+//     message again without it;
+//   - a post with a clip that fails any other way, or times out (it may have arrived), is left for the next sync.
 // No Next.js imports: the worker is plain Node.
 
 import type { Mutate } from "../leagueSettingsCore";
@@ -33,7 +40,7 @@ import { rulesFrom, unreadableRules } from "../league/rules";
 import { applyForced, applySimSeen, type ForcedGames } from "../league/simSeen";
 import type { LeagueData } from "../league/types";
 import { auditMessage, runAudit, type AuditKind } from "./audit";
-import { clip, type Message } from "./api";
+import { ALERT_EVENTS, clip, findingAlert, uploadRefused, type AlertEvent, type AlertVideo, type FileUpload, type Message } from "./api";
 
 export const AUTO_HEADING = "**New since the last sync**";
 /** The most keys kept per audit; the oldest go first. */
@@ -42,6 +49,8 @@ const MAX_FINDING = 1500;
 /** The longest one outside call may take, and the longest a league's whole step may spend reading and posting. */
 export const CALL_TIMEOUT_MS = 15_000;
 export const STEP_BUDGET_MS = 60_000;
+/** A post with a clip (up to 10 MB) gets longer than other calls, inside the same budget. */
+export const VIDEO_TIMEOUT_MS = 30_000;
 
 const KINDS: AuditKind[] = ["abilities", "games", "players"];
 /** An audit's notes saying part of it couldn't be checked: what's missing from it then isn't fixed. */
@@ -59,7 +68,9 @@ export type AutoAuditDeps = {
   /** The Discord server a channel is in; null: it isn't there any more. Throws when Discord can't say. */
   channelGuild: (channelId: string, signal: AbortSignal) => Promise<string | null>;
   /** Discord's error text, or null once posted. `signal` aborts when the call has taken too long. */
-  post: (channelId: string, msg: Message, signal: AbortSignal) => Promise<string | null>;
+  post: (channelId: string, msg: Message, signal: AbortSignal, file?: FileUpload) => Promise<string | null>;
+  /** A saved alert video's file; null: it isn't in storage. Throws when it can't be read. */
+  video: (v: AlertVideo) => Promise<FileUpload | null>;
   /** Who a store item was used on (longSnapper.ts); null: couldn't be read. */
   storeUses: (item: "long_snapper" | "rookie_name") => Promise<Set<number> | null>;
 };
@@ -118,19 +129,43 @@ export function newMessages(kind: AuditKind, findings: Finding[], d: LeagueData,
   }));
 }
 
+/** newMessages, with each kind of violation that has a video (`has`) in messages of its own, listed after the rest.
+ *  `findings`: positions in the list given, as newMessages returns them. */
+export function alertMessages(kind: AuditKind, findings: Finding[], d: LeagueData, o: { url: (p?: string) => string; footer: { text: string } }, has: (e: AlertEvent) => boolean) {
+  const own = findings.map((f) => { const e = findingAlert(f); return e && has(e) ? e : undefined; });
+  return [undefined, ...(Object.keys(ALERT_EVENTS) as AlertEvent[])].flatMap((event) => {
+    const at = own.flatMap((e, i) => (e === event ? [i] : []));
+    return newMessages(kind, at.map((i) => findings[i]), d, o).map((m) => ({ event, message: m.message, findings: m.findings.map((i) => at[i]) }));
+  });
+}
+
 export async function postNewFindings(
   lg: { slug: string; name: string }, data: LeagueData, history: LeagueHistory | null, appUrl: string,
-  deps: AutoAuditDeps, log: (s: string) => void, limits: { callMs?: number; budgetMs?: number } = {},
+  deps: AutoAuditDeps, log: (s: string) => void, limits: { callMs?: number; videoMs?: number; budgetMs?: number } = {},
 ): Promise<void> {
-  const callMs = limits.callMs ?? CALL_TIMEOUT_MS, budgetMs = limits.budgetMs ?? STEP_BUDGET_MS;
+  const callMs = limits.callMs ?? CALL_TIMEOUT_MS, videoMs = limits.videoMs ?? VIDEO_TIMEOUT_MS, budgetMs = limits.budgetMs ?? STEP_BUDGET_MS;
   const deadline = Date.now() + budgetMs;
   const left = () => deadline - Date.now();
   const outOfTime = `out of time (${budgetMs / 1000} s for the step)`;
   /** An outside call: its own timeout, or what's left of the step's budget if that's less. */
-  const timed = <T>(what: string, call: (signal: AbortSignal) => Promise<T>) =>
-    within(Math.min(callMs, left()), left() < callMs ? outOfTime : `${what} timed out`, call);
+  const timed = <T>(what: string, call: (signal: AbortSignal) => Promise<T>, ms = callMs) =>
+    within(Math.min(ms, left()), left() < ms ? outOfTime : `${what} timed out`, call);
   /** Recording what happened still has to be tried once the budget is spent. */
   const save = (mutate: Mutate) => within(callMs, "saving timed out", () => deps.save(mutate));
+  /** Each clip is downloaded once, however many messages or audits it goes with. */
+  const clips = new Map<string, Promise<FileUpload | null>>();
+  const clipFile = (event: AlertEvent, v: AlertVideo) => {
+    let file = clips.get(v.path);
+    if (!file) {
+      const left_off = (why: string) => { log(`- Audit posts: the ${event} video ${why}, so it's posted without it.`); return null; };
+      file = timed("reading the video", () => deps.video(v))
+        .then((f) => f ?? left_off("is missing from storage"), () => left_off("couldn't be read"));
+      clips.set(v.path, file);
+    }
+    return file;
+  };
+  /** The posts with a clip, run once every audit's other posts are done. */
+  const withClips: { kind: AuditKind; run: () => Promise<void> }[] = [];
   try {
     const settings = await timed("reading the settings", () => deps.settings());
     // rules that can't be read say nothing about the switch: post nothing and forget nothing
@@ -149,6 +184,7 @@ export async function postNewFindings(
     const posted = (settings.auditPosted || {}) as Posted;
     const channels = (settings.auditChannels as { channels?: Partial<Record<AuditKind, string>> } | undefined)?.channels || {};
     const guildId = (settings.discord as { guildId?: string } | undefined)?.guildId;
+    const videos = (settings.discord as { videos?: Partial<Record<AlertEvent, AlertVideo>> } | undefined)?.videos || {};
 
     for (const kind of KINDS) {
       if (left() <= 0) { log(`- Audit posts: ${outOfTime}; the rest waits for the next sync.`); break; }
@@ -208,22 +244,59 @@ export async function postNewFindings(
           log(`- Audit posts: ${n} not posted, because there's no ${CHANNEL_NAME[kind]} channel in the league's server. An admin runs /auditchannels (or /audit) there once.`);
           continue;
         }
-        const done: string[] = [];
-        try {
-          for (const m of newMessages(kind, fresh.map((i) => findings[i]), d, o)) {
-            if (left() <= 0) { log(`- Audit posts: ${outOfTime}; the rest of ${CHANNEL_NAME[kind]} waits for the next sync.`); break; }
-            // a post that timed out or threw isn't recorded, so it's tried again
-            const err = await timed("the post", (signal) => deps.post(channel, m.message, signal)).catch((e: Error) => e.message);
-            if (err) { log(`- Audit posts: ${CHANNEL_NAME[kind]}: ${err}`); break; }
-            done.push(...m.findings.map((i) => keys[fresh[i]]));
+        const messages = alertMessages(kind, fresh.map((i) => findings[i]), d, o, (e) => Boolean(videos[e]?.path));
+        const clipped = messages.filter((m) => m.event);
+        let posts = 0;
+        /** Posts these, keeping what got there. False: one didn't, or the time ran out. */
+        const send = async (list: typeof messages) => {
+          const done: string[] = [];
+          /** Events whose clip just failed to go up: their other messages wait too. */
+          const failed = new Set<AlertEvent>();
+          const over = () => {
+            if (left() > 0) return false;
+            log(`- Audit posts: ${outOfTime}; the rest of ${CHANNEL_NAME[kind]} waits for the next sync.`);
+            return true;
+          };
+          try {
+            for (const m of list) {
+              if (m.event && failed.has(m.event)) continue;
+              if (over()) return false;
+              const file = m.event ? await clipFile(m.event, videos[m.event]!) : null;
+              if (file && over()) return false; // the clip took the rest of the time
+              // a post that timed out or threw isn't recorded, so it's tried again
+              const plain = () => timed("the post", (signal) => deps.post(channel, m.message, signal)).catch((e: Error) => e.message);
+              let err: string | null;
+              if (file) {
+                err = await timed("the post", (signal) => deps.post(channel, m.message, signal, file), videoMs).catch((e: Error) => e.message);
+                if (err && uploadRefused(err)) {
+                  log(`- Audit posts: ${CHANNEL_NAME[kind]}: the ${m.event} video wasn't accepted (${err}), so it's sent without it.`);
+                  err = await plain();
+                }
+              } else err = await plain();
+              if (err) {
+                log(`- Audit posts: ${CHANNEL_NAME[kind]}: ${err}`);
+                if (!m.event) return false;
+                failed.add(m.event); // another kind's clip may still go up
+                continue;
+              }
+              done.push(...m.findings.map((i) => keys[fresh[i]]));
+            }
+            return !failed.size;
+          } finally {
+            if (done.length) { await keep(base, done); posts += done.length; }
           }
-        } finally {
-          if (done.length) await keep(base, done);
-        }
-        if (done.length) log(`- Audit posts: ${done.length} of ${n} posted in ${CHANNEL_NAME[kind]}.`);
+        };
+        const total = () => { if (posts) log(`- Audit posts: ${posts} of ${n} posted in ${CHANNEL_NAME[kind]}.`); };
+        // a channel that just refused or lost a post isn't tried again this run
+        if ((await send(messages.filter((m) => !m.event))) && clipped.length) withClips.push({ kind, run: async () => { await send(clipped); total(); } });
+        else total();
       } catch (e) {
         log(`- Audit posts: the ${kind} audit failed: ${(e as Error).message}`);
       }
+    }
+    for (const { kind, run } of withClips) {
+      try { await run(); }
+      catch (e) { log(`- Audit posts: the ${kind} audit failed: ${(e as Error).message}`); }
     }
   } catch (e) {
     log(`- Audit posts failed: ${(e as Error).message}`);

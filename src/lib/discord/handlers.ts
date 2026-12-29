@@ -70,8 +70,9 @@ import { discordStreams, parseLink, writeDiscordStream, writeStreamLink } from "
 import { activeLinks, liveStatus, PLATFORM_NAME, streamUrl, type LiveInfo, type StreamLink } from "@/lib/streams";
 import { AUDIT_KINDS, auditMessage, runAudit, type AuditKind } from "./audit";
 import { NOT_CHECKED } from "@/lib/league/audit";
-import { auditChannelsCmd, postAudit } from "./auditChannels";
+import { auditChannelsCmd, postAudit, type AuditChannelsState } from "./auditChannels";
 import { hasLongSnapperMoves, hasRenames, longSnapperPlayers, rookieNamePlayers } from "@/lib/league/longSnapper";
+import { rulesFrom } from "@/lib/league/rules";
 import { rulesChoices, rulesCmd } from "./rulesCommand";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { refreshGameChannelMessage, removeGameChannels, syncGameChannels } from "./gameChannels";
@@ -1256,13 +1257,31 @@ async function alertVideo(i: Interaction, lg: LinkedLeague): Promise<Message> {
   videos[event] = { path, filename: att.filename, contentType: type, size: data.length, setAt: new Date().toISOString() };
   await setDiscord(lg.id, { ...cur, videos });
 
+  // An audit event's clip plays with the audit posts, not in the update channel: say where.
+  const audit = auditPlace(lg, event);
   // Show it once in the update channel so everyone sees what it'll look like.
   if (cur.channelId) {
-    const err = await postToChannel(token, cur.channelId, { embeds: [{ color: BRAND, title: `🎬 New alert video: ${label}`, description: "This plays with that update from now on." }] }, { data, filename: att.filename, contentType: type });
+    const err = await postToChannel(token, cur.channelId, { embeds: [{ color: BRAND, title: `🎬 New alert video: ${label}`, description: audit ? `This plays in ${audit.where} from now on.` : "This plays with that update from now on." }] }, { data, filename: att.filename, contentType: type });
     if (err) return reply(`Saved, but the test post failed: ${err}`);
+    if (audit) return reply(`Saved. It'll play in ${audit.where} every time ${label}.${audit.off} I posted it in <#${cur.channelId}> once so you can see it.`);
     return reply(`Saved. It'll post in <#${cur.channelId}> every time ${label}. I posted it there once so you can see it.`);
   }
+  if (audit) return reply(`Saved. It'll play in ${audit.where} every time ${label}.${audit.off}`);
   return reply(`Saved. It'll post every time ${label}, once updates are on: run \`/notify channel:#channel\`.`);
+}
+
+/** Where an audit event's clip plays, and what to say while automatic audit posts are off. Null: not an audit event. */
+function auditPlace(lg: LinkedLeague, event: AlertEvent): { where: string; off: string } | null {
+  if (event === "overcap" || event === "trade" || event === "advance") return null;
+  const kind = event === "ability" ? "abilities" : "games";
+  const id = (lg.settings?.auditChannels as AuditChannelsState | undefined)?.channels?.[kind];
+  const channel = id ? `<#${id}>` : kind === "abilities" ? "#ability-audits" : "#game-audits";
+  // /cpugame checks one game for these, whether or not the automatic posts are on
+  const cpu = event === "playcall" || event === "blowout" || event === "catches" || event === "statcap";
+  const off = rulesFrom(lg.settings).rules.autoAudit.on ? ""
+    : ` Automatic audit posts are off, so ${cpu ? "only `/cpugame` checks post it" : "it won't play"} until they're turned on in Admin → Rules.`;
+  const also = cpu ? " (and in the game's channel for a `/cpugame` game)" : event === "seasonrule" ? " (once the regular season is over)" : "";
+  return { where: `the automatic audit posts in ${channel}${also}`, off };
 }
 
 // ---------- packs ----------

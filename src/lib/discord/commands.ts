@@ -76,7 +76,7 @@ const PLAIN = [
   },
   {
     name: "alertvideo",
-    description: "Bot owner only: upload a video that plays with an update (e.g. a team over the cap)",
+    description: "Bot owner only: upload a video that plays with an update or a rule break (e.g. over the cap)",
     default_member_permissions: MANAGE_SERVER,
     ...SERVER_ONLY,
     options: [
@@ -86,7 +86,7 @@ const PLAIN = [
   },
   {
     name: "removealertvideo",
-    description: "Bot owner only: stop playing the video for an update",
+    description: "Bot owner only: stop playing the video for an update or a rule break",
     default_member_permissions: MANAGE_SERVER,
     ...SERVER_ONLY,
     options: [{ type: STRING, name: "event", description: "Which update", required: true, choices: Object.entries(ALERT_EVENTS).map(([value, name]) => ({ name, value })) }],
