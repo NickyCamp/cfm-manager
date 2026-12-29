@@ -41,6 +41,8 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   (applied, paid, typed in), the brief asks the engineer to list first every
   order of the steps involved (admin actions, taps, syncs, new uses,
   progression) and turn each into a test. The reviewer gets the same list.
+  The engineer then removes each new guard once, confirms a test fails, and
+  reports it.
   For code that posts to Discord and records that it posted, the list also
   covers each step failing or timing out (403, 404, a failed read or save, a
   post that sent but wasn't recorded), and the brief gives the work a time
@@ -50,7 +52,8 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   For anything that pays or grants (Tickets, items), settle all of these
   before briefing: who receives it (and joiners, leavers, renames), the
   defaults (on/off, limits), which leagues it applies to, whether bonuses
-  stack, what counts, and when it becomes payable.
+  stack, what counts, and when it becomes payable. When Nick names seasons
+  ("S2"), map them to the data's years from the notes before asking.
 - Before offering an option in a question round, check it can be built as
   described (sizes, run time), and that no two options in the round
   contradict each other; if they can, ask how they combine in the same round.
@@ -136,7 +139,9 @@ at session end, so a cut-off session doesn't lose them.
   before the next: two in the same second collide on schema_migrations.
 - A new feature's failure (an unreadable new table, a stuck lock, a Discord
   error) may only stop that feature, never a live one (store, Markets,
-  sync). Say so in the brief when new code touches shared paths.
+  sync). Say so in the brief when new code touches shared paths. A bonus
+  added to a live payout counts: if the bonus can't be settled, the base
+  still pays and the bonus waits.
 - Public repo: no secrets, member names or gamertags.
 - Read DESIGN.md and PRODUCT.md before UI work, and list them in the Read:
   line of any brief for UI work (pictures included).
