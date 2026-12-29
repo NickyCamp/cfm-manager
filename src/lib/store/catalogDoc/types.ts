@@ -69,7 +69,8 @@ export type CatalogItem = {
   description?: string;
   /** Off: not sold. The planners still use the ones a member holds. */
   enabled: boolean;
-  /** Put away: not sold, listed or planned. Held ones can still be used, and old records keep their name. */
+  /** Put away: not sold, listed or planned (the calculator does still plan a held stat upgrade of the league's own). Held ones can
+   *  still be used, and old records keep their name. */
   archived: boolean;
   /** Position within the catalog, smallest first. */
   order: number;

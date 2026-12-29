@@ -183,7 +183,7 @@ function AddItem({ kind, catalog, saved, add }: { kind: CatalogKind; catalog: Ca
             <div className="cat-tools">
               {form.rows.length < RATING_OPTIONS.length && <button type="button" className="btn btn-quiet" onClick={() => set({ rows: [...form.rows, ["", 1]] })}>Add rating</button>}
             </div>
-            <p className="hint small">{sold ? "For example Speed 2. The archetype calculator plans it (one that lowers a rating it leaves to the member)." : "For example Speed 2. A minus number lowers the rating."}</p>
+            <p className="hint small">{sold ? "For example, Speed and 2 makes a +2 Speed upgrade. The archetype calculator plans it, unless it lowers a rating." : "For example, Speed and 2 gives +2 Speed. A minus number lowers the rating."}</p>
             <Errors errors={show(errors.rows)} />
           </fieldset>
         )}
