@@ -26,7 +26,8 @@
 //   - a post with a clip that fails (refused, rate limited, an outage, no answer) is sent again without it in the same
 //     run, and only if that fails too is it left for the next sync. Only a channel that's gone isn't tried again. A
 //     post that timed out may have arrived, so it can then show twice;
-//   - part of the step's time is kept back from reading and uploading clips, for those posts without them.
+//   - part of the step's time is kept back from reading and uploading clips, for those posts without them, and a clip
+//     isn't uploaded at all with less than MIN_UPLOAD_MS to do it in.
 // No Next.js imports: the worker is plain Node.
 
 import type { Mutate } from "../leagueSettingsCore";
@@ -53,6 +54,8 @@ export const CALL_TIMEOUT_MS = 15_000;
 export const STEP_BUDGET_MS = 60_000;
 /** A post with a clip (up to 10 MB) gets longer than other calls, inside the same budget. */
 export const VIDEO_TIMEOUT_MS = 30_000;
+/** The least time worth starting a clip's upload with: in less it would only time out, and blame the clip. */
+export const MIN_UPLOAD_MS = 10_000;
 
 const KINDS: AuditKind[] = ["abilities", "games", "players"];
 /** An audit's notes saying part of it couldn't be checked: what's missing from it then isn't fixed. */
@@ -143,9 +146,10 @@ export function alertMessages(kind: AuditKind, findings: Finding[], d: LeagueDat
 
 export async function postNewFindings(
   lg: { slug: string; name: string }, data: LeagueData, history: LeagueHistory | null, appUrl: string,
-  deps: AutoAuditDeps, log: (s: string) => void, limits: { callMs?: number; videoMs?: number; budgetMs?: number } = {},
+  deps: AutoAuditDeps, log: (s: string) => void, limits: { callMs?: number; videoMs?: number; uploadMs?: number; budgetMs?: number } = {},
 ): Promise<void> {
   const callMs = limits.callMs ?? CALL_TIMEOUT_MS, videoMs = limits.videoMs ?? VIDEO_TIMEOUT_MS, budgetMs = limits.budgetMs ?? STEP_BUDGET_MS;
+  const uploadMs = limits.uploadMs ?? MIN_UPLOAD_MS;
   const deadline = Date.now() + budgetMs;
   const left = () => deadline - Date.now();
   const outOfTime = `out of time (${budgetMs / 1000} s for the step)`;
@@ -274,7 +278,7 @@ export async function postNewFindings(
               if (left() <= 0) { log(`- Audit posts: ${outOfTime}; the rest of ${CHANNEL_NAME[kind]} waits for the next sync.`); return false; }
               const found = m.event && !dropped.has(m.event) ? await clipFile(videos[m.event]!) : undefined;
               const room = left() - spare;
-              const file = room > 0 ? found?.file : undefined;
+              const file = room >= uploadMs ? found?.file : undefined;
               // a post that timed out or threw isn't recorded, so it's tried again
               let r = await post(m.message, file ? Math.min(videoMs, room) : callMs, file);
               let lost: typeof r | undefined;

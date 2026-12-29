@@ -88,7 +88,7 @@ function fake(saved: AlertEvent[] = [], o: { rules?: LeagueRules; posted?: Poste
     video: async (v) => { state.loads.push(v.path); return state.load(v); },
     storeUses: async () => new Set(),
   };
-  const run = async (d: LeagueData = league(), limits?: { callMs?: number; videoMs?: number; budgetMs?: number }) => {
+  const run = async (d: LeagueData = league(), limits?: { callMs?: number; videoMs?: number; uploadMs?: number; budgetMs?: number }) => {
     const n = state.posts.length;
     await postNewFindings({ slug: "demo", name: "Demo" }, d, null, "https://x.test", deps, (s) => state.logs.push(s), limits);
     return state.posts.slice(n);
@@ -346,7 +346,7 @@ test("a clip post finding the channel gone (404) isn't sent again", async () => 
 test("two hung clips don't stop a later kind: time is kept back to send without them", { timeout: 5000 }, async () => {
   const t = fake(["ability", "seasonrule", "blowout"]);
   t.state.answer = (p) => (p.file === "ability.mp4" || p.file === "seasonrule.mp4" ? hang() : null);
-  const posts = await t.run(league(), { videoMs: 300, budgetMs: 600 });
+  const posts = await t.run(league(), { videoMs: 900, uploadMs: 300, budgetMs: 1800 });
   assert.equal(t.state.tried.filter((p) => p.file === "ability.mp4" || p.file === "seasonrule.mp4").length, 2);
   assert.deepEqual(gamePosts(posts).map((p) => rulesIn(p.message).join(", ")), [
     "Catches in a game, Play-calling split, Player game cap, Team points cap", "Pass/rush TD split, Season catch share", "Blowout margin",
@@ -365,7 +365,7 @@ test("a post with a clip gets longer than other calls", { timeout: 5000 }, async
 test("clips go after every audit's other posts, so a hung one delays none of them", { timeout: 5000 }, async () => {
   const t = fake(["ability"]);
   t.state.answer = (p) => (p.file ? hang() : null);
-  await t.run(league(), { budgetMs: 400 });
+  await t.run(league(), { uploadMs: 300, budgetMs: 1200 });
   const clipAt = t.state.tried.findIndex((p) => p.file);
   assert.ok(clipAt > t.state.tried.findIndex((p) => p.channel === "ch-g"), "abilities come first in the run, and games posted before its clip");
   same(t.keys("games"), gameKeys(league()));
@@ -409,6 +409,32 @@ test("a download that leaves no time to upload: the post goes bare, and no later
   assert.ok(!t.state.tried.some((p) => p.file));
   same(t.keys("games"), gameKeys(league()));
   for (const event of ["seasonrule", "blowout"]) assert.ok(t.state.logs.includes(`- Audit posts: the ${event} video wasn't tried (not enough time left); posted without it.`), t.state.logs.join("\n"));
+});
+
+test("a hung download is given up on in time to post without the clip", { timeout: 8000 }, async () => {
+  const t = fake(["blowout"]);
+  t.state.load = () => new Promise(() => {});
+  const posts = await t.run(league(), { budgetMs: 2000 });
+  assert.equal(t.state.loads.length, 1);
+  assert.equal(shape(posts).length, 2);
+  assert.equal(shape(posts)[1], "-: Blowout margin", "its own post, without the clip");
+  same(t.keys("games"), gameKeys(league()));
+  assert.ok(t.state.logs.some((l) => l.includes("reading the video timed out")), t.state.logs.join("\n"));
+});
+
+test("too little time left to upload a clip: the post goes bare, and the clip isn't blamed", async () => {
+  // of the 60 s step, 15 s is kept back: 40 s in there are 5 s for an upload, 30 s in there are 15 s
+  for (const [spent, file] of [[40_000, undefined], [30_000, "blowout.mp4"]] as const) {
+    const t = fake(["blowout"]);
+    await clock(async (later) => {
+      t.state.load = async (v) => { later(spent); return { data: Buffer.from("mp4"), filename: v.filename, contentType: v.contentType }; };
+      await t.run();
+    });
+    assert.equal(gamePosts(t.state.tried).find((p) => rulesIn(p.message).includes("Blowout margin"))!.file, file, String(spent));
+    same(t.keys("games"), gameKeys(league()));
+    assert.equal(t.state.logs.includes("- Audit posts: the blowout video wasn't tried (not enough time left); posted without it."), !file, t.state.logs.join("\n"));
+    assert.ok(!t.state.logs.some((l) => l.includes("/removealertvideo")), t.state.logs.join("\n"));
+  }
 });
 
 test("the budget running out in a download: nothing is sent, and it isn't said to have posted without the clip", async () => {
