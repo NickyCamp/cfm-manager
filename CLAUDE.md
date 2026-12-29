@@ -67,6 +67,9 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   commit, including fix commits, before the PR is offered for merge.
 - Before telling Nick what he'll see after a deploy, trace the order the code
   runs in (e.g. which sync phase comes first), not just what the PR does.
+  A change to how synced data is built shows only after a full sync (/sync,
+  the site's Sync button, or the workflow with mode full): a scheduled sync
+  skips when EA's league hasn't changed.
 - After a merge, check that Vercel's production deploy is on the merge commit
   and READY (list_deployments target=production) before saying it's live.
   Builds take about 8 minutes: check every 3 minutes, not one long sleep,
@@ -75,7 +78,9 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
   For a live check of a new route, read its parameters first; don't guess them.
 - For a review, run `git fetch origin main`, `git add -N .`, then
   `git diff --output=.git/review.diff origin/main`, and give reviewer that
-  path and the brief.
+  path and the brief. Start the extra reviewers the list above calls for in
+  the same message; work that touches sync, pays or grants always gets
+  test-reviewer.
 
 ## Finding things
 - Code: use the codebase-memory search tools first, if connected, before
