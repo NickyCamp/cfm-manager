@@ -245,6 +245,16 @@ test("a kind too long for one message: each has the clip, downloaded once a sync
 
 // ---------- each step failing ----------
 
+test("a clip that won't go up is tried once a sync, however many messages its kind fills", { timeout: 5000 }, async () => {
+  const d = league();
+  for (let i = 0; i < 90; i++) d.players.push(makePlayer(1000 + i, 1 + (i % 2), "QB", ["Film Study"]));
+  const t = fake(["ability"], { rules: rules((r) => { r.abilities.teamCaps.on = false; r.abilities.duplicates.on = false; }) });
+  t.state.answer = (p) => (p.file ? "Discord said 500: oops" : null);
+  await t.run(d);
+  assert.equal(t.state.tried.filter((p) => p.channel === "ch-a").length, 1);
+  assert.deepEqual(t.keys("abilities"), []);
+});
+
 test("a clip that can't be downloaded, isn't there or hangs: posted without it, recorded, logged", { timeout: 5000 }, async () => {
   for (const [load, said] of [
     [async () => { throw new Error("storage 500"); }, /couldn't be read, so it's posted without it/],
@@ -331,7 +341,9 @@ test("time running out between the split posts: the rest wait, unrecorded, and p
   const posts = await t.run(league(), { budgetMs: 150 });
   assert.deepEqual(shape(posts).map((s) => s.split(":")[0]), ["-", "seasonrule.mp4"]);
   assert.ok(!t.state.tried.some((p) => p.file === "catches.mp4"));
-  assert.ok(t.state.logs.some((l) => l.includes("#game-audits: out of time")), t.state.logs.join("\n"));
+  assert.ok(t.state.logs.some((l) => l.includes("the rest of #game-audits waits for the next sync")), t.state.logs.join("\n"));
+  // no time left isn't a clip that couldn't be read
+  assert.ok(!t.state.logs.some((l) => l.includes("video")), t.state.logs.join("\n"));
   same(t.keys("games"), gameKeys(league(), (r) => r !== "Blowout margin" && r !== "Catches in a game"));
   t.state.answer = () => null;
   assert.deepEqual(shape(await t.run()).map((s) => s.split(":")[0]), ["blowout.mp4", "catches.mp4"]);

@@ -247,22 +247,16 @@ export async function postNewFindings(
         const messages = alertMessages(kind, fresh.map((i) => findings[i]), d, o, (e) => Boolean(videos[e]?.path));
         const clipped = messages.filter((m) => m.event);
         let posts = 0;
-        /** Posts these, keeping what got there. False: one didn't, or the time ran out. */
+        /** Posts these, keeping what got there. False: one without a clip didn't, or the time ran out. */
         const send = async (list: typeof messages) => {
           const done: string[] = [];
           /** Events whose clip just failed to go up: their other messages wait too. */
           const failed = new Set<AlertEvent>();
-          const over = () => {
-            if (left() > 0) return false;
-            log(`- Audit posts: ${outOfTime}; the rest of ${CHANNEL_NAME[kind]} waits for the next sync.`);
-            return true;
-          };
           try {
             for (const m of list) {
               if (m.event && failed.has(m.event)) continue;
-              if (over()) return false;
+              if (left() <= 0) { log(`- Audit posts: ${outOfTime}; the rest of ${CHANNEL_NAME[kind]} waits for the next sync.`); return false; }
               const file = m.event ? await clipFile(m.event, videos[m.event]!) : null;
-              if (file && over()) return false; // the clip took the rest of the time
               // a post that timed out or threw isn't recorded, so it's tried again
               const plain = () => timed("the post", (signal) => deps.post(channel, m.message, signal)).catch((e: Error) => e.message);
               let err: string | null;
@@ -281,7 +275,7 @@ export async function postNewFindings(
               }
               done.push(...m.findings.map((i) => keys[fresh[i]]));
             }
-            return !failed.size;
+            return true;
           } finally {
             if (done.length) { await keep(base, done); posts += done.length; }
           }

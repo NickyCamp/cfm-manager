@@ -1119,7 +1119,7 @@ test("videos: a clip that isn't in storage is left off its post; the other clip 
   assert.equal(r.ok, true);
   const want = ["-: catches", "-: playcall", "statcap.mp4: statcap"];
   assert.deepEqual([x.shape(x.game), x.shape(x.audits)], [want, want]);
-  assert.ok(r.log.some((l) => /playcall video couldn't be read from storage/.test(l)), r.log.join("\n"));
+  assert.equal(r.log.filter((l) => /playcall video couldn't be read from storage/.test(l)).length, 1, "asked for once a pass, both places");
 });
 
 test("videos: a clip read that hangs is given up on; everything posts without clips", { timeout: 5000 }, async () => {
