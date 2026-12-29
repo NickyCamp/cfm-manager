@@ -2,7 +2,7 @@
 // sync newly recorded: scores, dev changes, injuries, ability changes, rating and trait changes,
 // cuts, signings (added 2026-11-19), extensions, trades and position changes. This file is pure (prev build vs next build →
 // messages per channel); txChannels.ts makes the channels and the sync worker posts.
-import type { LeagueData, Player } from "../league/types";
+import { realFinal, type LeagueData, type Player } from "../league/types";
 import { devMark, devName } from "./devEmoji";
 import { money } from "../league/format";
 import { weekTitle } from "../league/derive";
@@ -81,7 +81,7 @@ export function transactionPosts(prev: LeagueData | null, next: LeagueData, o: O
   // Scores: games that went final since the last sync (same season), one post per week.
   if (prev.season.year === next.season.year) {
     const was = new Map(prev.games.map((g) => [g.id, g]));
-    const finals = next.games.filter((g) => g.final && g.home && g.away && !was.get(g.id)?.final && known(g));
+    const finals = next.games.filter((g) => { const old = was.get(g.id); return realFinal(g) && !(old && realFinal(old)) && known(g); });
     const byWeek = new Map<string, typeof finals>();
     for (const g of finals) { const k = weekTitle(next, g.stage, g.week); byWeek.set(k, [...(byWeek.get(k) || []), g]); }
     const msgs: Message[] = [];
@@ -283,7 +283,7 @@ export function backlogPosts(h: LeagueHistory | null, prev: LeagueData | null, n
   if (prev) {
     // Taken from this sync's games (same ids, teams as EA numbers them now): the previous sync's copies can carry
     // team ids from before EA renumbered them, which printed every team as "?".
-    const wasFinal = new Set(prev.games.filter((g) => g.final).map((g) => g.id));
+    const wasFinal = new Set(prev.games.filter(realFinal).map((g) => g.id));
     const finals = next.games.filter((g) => wasFinal.has(g.id) && g.final && g.home && g.away && g.stage === 1 && prev.season.year === next.season.year && known(g));
     const lines: string[] = [];
     let wk = "";
