@@ -20,6 +20,7 @@ import type { CalcRedeemed } from "@/lib/redemptions/calcPlan";
 import { heldRows, storeItemFor, type HeldRow, type UbItem } from "./catalog";
 import { applyPending, cleanAdd, RATING_KEY, kindOfUse, type PendingUse, type BoostExpect, type PlayerInfo, type UseKind, type UseRequest } from "./eligibility";
 import { boostOptions, heldCounts } from "./plan";
+import type { PathBoost, PathLimit } from "@/lib/league/archetypeCalc";
 import { otaSeasonCap } from "./rules";
 import { catalogOrDefault, loadCatalog } from "./catalogDoc/db";
 import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
@@ -389,7 +390,7 @@ export type CalcMine = {
  * starts) and whether the signed-in member can act on this player. `canAct`: the player is on their team, so the panel asks for
  * their items and Tickets (`/store/calc`) once Store rules is ticked. `note`: why there is nothing to do for this player.
  */
-export type CalcStore = { season: number; cap: number; /** The rating codes no points item of this league raises. */ locked?: string[]; /** The stat upgrades (rating code: how much it adds) on sale, or held by the member: what they raise counts as raisable. */ boosts?: Record<string, number>[]; note?: string; canAct?: boolean; /** The signed-in user (their own id, for keying what the page caches per person). */ viewer?: string } | null;
+export type CalcStore = { season: number; cap: number; /** The rating codes no points item of this league raises. */ locked?: string[]; /** The stat upgrades (rating code: how much it adds) the member can get, on sale or held: what they raise counts as raisable. */ boosts?: PathBoost[]; /** How many of them can be had. */ limits?: PathLimit[]; note?: string; canAct?: boolean; /** The signed-in user (their own id, for keying what the page caches per person). */ viewer?: string } | null;
 export type CalcMineReply = { ok: true; season: number; cap: number; mine: CalcMine } | { ok: false; error: string };
 
 type Gate = { ok: true; setup: Setup; who: Extract<Who, { ok: true }>; season: number; cap: number } | { ok: false; season: number; cap: number; note: string };
@@ -400,25 +401,32 @@ const lockedCodes = (catalog: Catalog): string[] => {
   return Object.keys(RATING_NAMES).filter((c) => !raisable.has(c));
 };
 
-/** What the calculator's fastest path may use of the league's stat upgrades. */
-const boostAdds = (catalog: Catalog, held: Partial<Record<string, number>>): { boosts?: Record<string, number>[] } => {
-  const adds = boostOptions(catalog, held).options.map((o) => o.add);
-  return adds.length ? { boosts: adds } : {};
-};
-
-/** What the member holds of the custom stat upgrades that aren't on sale (the ones on sale count whoever holds them). Read from the
- *  site's own records; a failure only leaves them out. */
-async function heldBoosts(leagueId: string, discordId: string, catalog: Catalog, held: typeof siteHeldOf): Promise<Partial<Record<string, number>>> {
-  if (!catalog.items.some((i) => isSiteKey(i.key) && i.effect.kind === "fixed" && !forSale(i))) return {};
-  try { return heldCounts(await held(leagueId, discordId, catalog)); } catch (e) {
-    console.error("store: the calculator couldn't read the member's held stat upgrades", e);
-    return {};
+/** What the calculator's fastest path may use of the league's stat upgrades, and how many of each can be had: of one not on sale
+ *  what is held, and no more than the limits leave (`rows`, with the member's uses and purchases counted). */
+export function pathUpgrades(catalog: Catalog, held: Partial<Record<string, number>>, rows: LimitRow[]): { boosts?: PathBoost[]; limits?: PathLimit[] } {
+  const options = boostOptions(catalog, held).options;
+  const has = (key: string) => Math.max(0, Math.floor(held[key] ?? 0));
+  const limits: PathLimit[] = [...new Map(options.filter((o) => !forSale(o.item)).map((o) => [o.key, { items: [o.key], most: has(o.key) }])).values()];
+  for (const row of rows) {
+    const items = [...new Set(options.map((o) => o.key))].filter((k) => row.keys.includes(k));
+    // a limit on purchases alone leaves what is held free to use
+    if (items.length) limits.push({ items, most: Math.max(0, row.limit - row.used), ...(row.counts === "purchases" ? { held: Object.fromEntries(items.map((k) => [k, has(k)])) } : {}) });
   }
+  const none = (key: string) => limits.some((l) => l.items.includes(key) && l.most + (l.held?.[key] ?? 0) <= 0);
+  const boosts = options.filter((o) => !none(o.key)).map((o) => ({ item: o.key as string, add: o.add }));
+  return boosts.length ? { boosts, limits } : {};
+}
+
+/** The member's own records that decide how many stat upgrades he can get, read from the site alone. Throws when they can't be. */
+async function upgradeRecordsOf(leagueId: string, discordId: string, catalog: Catalog): Promise<{ held: Partial<Record<string, number>>; uses: StoredUse[]; purchases: StoredPurchase[] }> {
+  const db = siteDb(leagueId);
+  const [held, uses, purchases] = await Promise.all([siteHeldOf(leagueId, discordId, catalog), db.uses(discordId), db.purchases(discordId)]);
+  return { held: heldCounts(held), uses, purchases };
 }
 
 /** What loadCalcStore reads through; a test stands in for it. */
-export type CalcStoreDeps = { setup: typeof storeSetup; catalog: typeof catalogOrDefault; gate: typeof calcGate; held: typeof siteHeldOf };
-const calcStoreDeps: CalcStoreDeps = { setup: storeSetup, catalog: catalogOrDefault, gate: calcGate, held: siteHeldOf };
+export type CalcStoreDeps = { setup: typeof storeSetup; catalog: typeof catalogOrDefault; gate: typeof calcGate; records: typeof upgradeRecordsOf };
+const calcStoreDeps: CalcStoreDeps = { setup: storeSetup, catalog: catalogOrDefault, gate: calcGate, records: upgradeRecordsOf };
 
 /** Can the signed-in member act on `p` from the calculator? No UnbelievaBoat call. */
 async function calcGate(slug: string, setup: Setup, p: Player, catalog: Catalog): Promise<Gate> {
@@ -442,16 +450,27 @@ export async function loadCalcStore(slug: string, p: Player, deps: CalcStoreDeps
     return { season: 0, cap: DEFAULT_STORE_CAP, note: "Couldn't read this league's store settings just now, so the cap shown is the default 91, not the season's. Reload to try again." };
   }
   if (!setup) return null;
-  const catalog = await deps.catalog(setup.lg.id), locked = lockedCodes(catalog);
+  const catalog = await deps.catalog(setup.lg.id), locked = lockedCodes(catalog), starts = setup.starts;
+  // for someone who isn't acting, or whose records can't be read: what is on sale, with nothing of any limit used
+  const onSale = () => pathUpgrades(catalog, {}, limitRows(starts, new Date(), [], catalog, []).rows);
   try {
     const g = await deps.gate(slug, setup, p, catalog);
-    if (!g.ok) return { season: g.season, cap: g.cap, locked, ...boostAdds(catalog, {}), note: g.note };
-    const held = await heldBoosts(setup.lg.id, g.who.discordId, catalog, deps.held);
-    return { season: g.season, cap: g.cap, locked, ...boostAdds(catalog, held), canAct: true, viewer: g.who.userId };
+    if (!g.ok) return { season: g.season, cap: g.cap, locked, ...onSale(), note: g.note };
+    let upgrades = onSale();
+    // the member's records are read only when they can change the answer: an upgrade that is off sale or under a limit
+    if (catalog.items.some((i) => isSiteKey(i.key) && i.effect.kind === "fixed" && (!forSale(i) || catalog.limits.some((l) => l.keys.includes(i.key))))) {
+      try {
+        const m = await deps.records(setup.lg.id, g.who.discordId, catalog);
+        upgrades = pathUpgrades(catalog, m.held, limitRows(starts, new Date(), m.uses, catalog, m.purchases).rows);
+      } catch (e) {
+        console.error("store: the calculator couldn't read the member's stat upgrades and limits", e);
+      }
+    }
+    return { season: g.season, cap: g.cap, locked, ...upgrades, canAct: true, viewer: g.who.userId };
   } catch (e) {
     console.error("store: the archetype calculator's store check failed", e);
     const season = seasonOf(new Date(), setup.starts);
-    return { season, cap: season >= 1 ? otaSeasonCap(season, catalog) : DEFAULT_STORE_CAP, locked, ...boostAdds(catalog, {}), note: "Couldn't check your store access just now. Reload to try again." };
+    return { season, cap: season >= 1 ? otaSeasonCap(season, catalog) : DEFAULT_STORE_CAP, locked, ...onSale(), note: "Couldn't check your store access just now. Reload to try again." };
   }
 }
 

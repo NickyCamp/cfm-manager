@@ -294,7 +294,7 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   const onlyItem = (o: BoostOption) => attrs.some((a, i) => beyondOtas[i] && o.add[a] && new Set(candidates.filter((x) => x.add[a]).map((x) => x.key)).size === 1);
   const tried: { o: BoostOption; most: number }[] = [];
   /** Left out, or searched over fewer units, because there are too many upgrades to compare. */
-  const crowded: BoostOption[] = [], dropped: string[] = [];
+  const crowded: BoostOption[] = [], dropped: string[] = [], partly: string[] = [];
   let boostCombos = 1;
   // searched first: what nothing else can deliver, then what the member holds, then the cheapest per point
   for (const o of [...candidates].sort((a, b) => Number(onlyItem(b)) - Number(onlyItem(a)) || Number(heldOfKey(b.key) > 0) - Number(heldOfKey(a.key) > 0) || perPoint(a) - perPoint(b))) {
@@ -310,12 +310,15 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
     if (boostCombos > 1 && most > fitting) {
       crowded.push(o);
       if (!needed || fitting < 1) { dropped.push(o.item.label); continue; }
+      // fewer of the held ones than the plan could use: what it buys instead needs a reason
+      if (fitting < Math.min(most, heldOfKey(o.key))) partly.push(o.item.label);
       most = fitting;
     }
     tried.push({ o, most });
     boostCombos *= most + 1;
   }
   if (dropped.length) notes.push(`Too many stat upgrades to compare at once, so this plan leaves out ${[...new Set(dropped)].join(", ")}.`);
+  if (partly.length) notes.push(`Too many stat upgrades to compare at once, so this plan uses only some of the ${[...new Set(partly)].join(", ")} you hold.`);
   /** What the OTAs are asked for after the upgrades: all that is left, or as far as they can go. */
   const forOtas = (gained: Record<string, number>) => demand.map((d, i) => {
     const left = d - Math.min(gained[attrs[i]] ?? 0, d);

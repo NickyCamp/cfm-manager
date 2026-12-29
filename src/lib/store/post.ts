@@ -109,6 +109,18 @@ export function stopSummary(steps: RunStep[], run: Run, stop: RunStopped): { don
   };
 }
 
+/** The line under a stopped run's reason: what was done, what was bought and not used, what wasn't done, and what to do now. */
+export function stopLine(steps: RunStep[], run: Run, stop: RunStopped): string {
+  const s = stopSummary(steps, run, stop), code = stop.reply.code;
+  const next = code === "duplicate" ? "" : stop.reply.needsAdmin ? " Stop here and give an admin the request id above."
+    : code === "price_changed" ? " Close this to see the new price." : code === "changed" ? " Close this to see the plan as it is now." : " Nothing is charged twice if you tap again.";
+  return `Done so far: ${s.done.length ? s.done.join(", ") : "nothing"}.`
+    + (s.boughtOnly.length ? ` Bought but not used yet: ${s.boughtOnly.join(", ")} (it's in your items).` : "")
+    + (s.maybe ? ` ${s.maybe} may have gone through: check ${stop.buying ? "your items and Tickets" : "Your uses"}.` : "")
+    + (s.notDone.length ? ` Not done: ${s.notDone.join(", ")}.` : "")
+    + next;
+}
+
 /**
  * Buys and uses a plan's steps in order for one player, from where `run` got to; the first refusal or lost answer stops it. A redeemed
  * item's step goes to the redemption route, the others to the store's.

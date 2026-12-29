@@ -12,11 +12,11 @@ import type { HeldRow } from "../src/lib/store/catalog";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
 import { parseCatalog } from "../src/lib/store/catalogDoc/parse";
 import type { Catalog, CatalogItem, CatalogLimit, FixedChoice } from "../src/lib/store/catalogDoc/types";
-import { boostMoved, RATING_KEY, type PlayerInfo } from "../src/lib/store/eligibility";
+import { BOOST_MOVED_TEXT, boostMoved, RATING_KEY, type PlayerInfo } from "../src/lib/store/eligibility";
 import { DEFAULT_SEASON_STARTS } from "../src/lib/store/items";
 import { limitRows } from "../src/lib/store/limits";
 import { boostOptions, increasesFromRatings, openRun, planOtas, runSignature, runSteps, splitLeftover, type OtaPlan, type OtaPlanInput, type Run, type RunStep } from "../src/lib/store/plan";
-import { keptRun, sendBuy, sendRun, sendUse, unansweredBuy, unansweredUse, type post, type Reply } from "../src/lib/store/post";
+import { keptRun, sendBuy, sendRun, stopLine, sendUse, unansweredBuy, unansweredUse, type post, type Reply } from "../src/lib/store/post";
 import { loadCalcMine, parseUse, type CalcMine, type CalcMineDeps } from "../src/lib/store/site";
 import { UbError, type UbPort } from "../src/lib/store/ub";
 
@@ -304,6 +304,47 @@ test("an item edited between the plan and Run is refused before anything is boug
   assert.deepEqual([u.ok ? "" : u.code, have.U], ["changed", []]);
   const same = await consumeItem(have.deps, { ...uses({ players: [{ id: 1 }] }, "site:c_speed"), requestId: rid(4), expect: { add: { SPD: 3 }, weight: 0 } });
   assert.equal(same.ok, true);
+});
+
+test("a use refused as changed after its buy went through doesn't say nothing was bought", async () => {
+  const before = store([SPD()]);
+  const { steps } = runSteps(plan(before, { SPD: 2 }).items, [], [], { c_speed: "site:c_speed" });
+  const shop = fakes(before);
+  const send: typeof post = async (_slug, path, body) => {
+    const b = body as Record<string, unknown>;
+    // the admin edits the item between the buy and the use
+    const r = path === "buy"
+      ? await buyItem(shop.deps, { discordId: ME, itemKey: b.itemKey as string, requestId: rid(21), expectPrice: b.price as number, expect: b.expect as never })
+      : await consumeItem({ ...shop.deps, catalog: store([SPD(3)]) }, { ...uses({ players: [{ id: 1 }] }, "site:c_speed"), requestId: rid(22), expect: b.expect as never });
+    return { ok: r.ok, status: r.ok ? 200 : 409, code: r.ok ? "" : r.code, error: r.ok ? "" : r.error, errors: [], needsAdmin: false, lost: false, body: {} };
+  };
+  const run = newRun(steps), stop = await sendRun("moved", 1, steps, run, () => {}, ME, send);
+  assert.deepEqual([stop?.buying, stop?.reply.code, shop.P.length, shop.U.length], [false, "changed", 1, 0]);
+  assert.equal(stop!.reply.error, BOOST_MOVED_TEXT);
+  assert.equal(BOOST_MOVED_TEXT, "That stat upgrade was changed in the store since the plan was made, so this step wasn't done. Plan again to see what it does.");
+  assert.equal(stopLine(steps, run, stop!), "Done so far: nothing. Bought but not used yet: SPEED (it's in your items). Not done: SPEED. Close this to see the plan as it is now.");
+});
+
+test("the line under a stopped run says what to do next by why it stopped", () => {
+  const steps = oneStep(), run = newRun(steps);
+  const line = (reply: Partial<Reply>, unsure = false) => stopLine(steps, run, { at: 0, buying: true, unsure, reply: { ...refused("limit"), ...reply } });
+  assert.equal(line({}), "Done so far: nothing. Not done: SPEED. Nothing is charged twice if you tap again.");
+  assert.equal(line({ code: "price_changed" }), "Done so far: nothing. Not done: SPEED. Close this to see the new price.");
+  assert.equal(line({ needsAdmin: true }), "Done so far: nothing. SPEED may have gone through: check your items and Tickets. Stop here and give an admin the request id above.");
+  assert.equal(line({ code: "duplicate" }), "Done so far: nothing. SPEED may have gone through: check your items and Tickets.");
+});
+
+test("held upgrades the search has no room for are named, so a purchase beside them is explained", () => {
+  const codes = ["AWR", "PBK", "RBK", "CAR", "CAT"];
+  const catalog = store(codes.map((c, i) => boost(`c_h${i}`, 100, [choice("a", { [c]: 1 })])));
+  const ratings = { ...RATINGS, RBK: 70, CAR: 70, CAT: 70 }, wanted = Object.fromEntries(codes.map((c) => [c, 4]));
+  const held = { c_h0: 4, c_h1: 4, c_h2: 4, c_h3: 4, c_h4: 4 };
+  const p = plan(catalog, wanted, { ratings, held });
+  assert.deepEqual(p.notes, ["Too many stat upgrades to compare at once, so this plan uses only some of the H4 you hold."]);
+  assert.equal(p.items.filter((i) => (i.key as string) === "c_h4" && i.fromHeld).length, 2);
+  assert.ok(p.cost > 0);
+  // as many held as the search has room for: every one of them is used, and nothing is said
+  assert.equal(plan(catalog, wanted, { ratings, held: { ...held, c_h4: 2 } }).notes, undefined);
 });
 
 test("what counts as the same boost: the chosen choice's ratings and pounds", () => {

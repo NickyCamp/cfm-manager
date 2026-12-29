@@ -79,7 +79,7 @@ export type UseRequest = {
   expect?: BoostExpect;
 };
 
-export const BOOST_MOVED_TEXT = "That stat upgrade was changed in the store since the plan was made, so it wasn't bought or used now. Plan again to see what it does.";
+export const BOOST_MOVED_TEXT = "That stat upgrade was changed in the store since the plan was made, so this step wasn't done. Plan again to see what it does.";
 
 /** A stat upgrade that no longer does what the plan showed: the choice the request names (the only one, when it has one) adds other
  *  ratings or pounds, or isn't there any more. */

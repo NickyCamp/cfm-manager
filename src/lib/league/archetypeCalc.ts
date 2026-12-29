@@ -219,17 +219,22 @@ export function upgradeLocked(arch: CalcArch, pos: string, name?: string): strin
   return [...UPGRADE_LOCKED, ...UPGRADE_PHYSICAL.filter((k) => !keys.has(k))];
 }
 
+/** A stat upgrade the path may propose: the item it is (its choices share what can be had) and what one adds, by rating. */
+export type PathBoost = { item: string; add: Record<string, number> };
+/** No more than `most` across `items`, not counting what is `held` of each. */
+export type PathLimit = { items: string[]; most: number; held?: Record<string, number> };
+
 /** cap: highest a single point may take a rating. locked: ratings points can't move; why[key] says why (default: the store can't
  *  raise it). boosts: the store's stat upgrades (rating key: how much it adds). They go where a single point can't, on a locked
- *  rating or past the cap, in whole upgrades and up to 99 (only OTAs have the season cap). */
-export type PathRules = { cap: number; locked: string[]; why?: Record<string, string>; boosts?: Record<string, number>[] };
+ *  rating or past the cap, in whole upgrades and up to 99 (only OTAs have the season cap). limits: how many of them can be had. */
+export type PathRules = { cap: number; locked: string[]; why?: Record<string, string>; boosts?: PathBoost[]; limits?: PathLimit[] };
 /** The fastest path's rules for the ticks that are on. The store's upgrades come only with its rules (or the Christmas Bonus's) on,
  *  and they aren't Madden's in-game upgrades, so "In-game upgrades" doesn't hold them back. */
-export function pathRules(o: { upgrades: boolean; upLocked: string[]; store: boolean; christmas: boolean; cap: number; locked: string[]; boosts: Record<string, number>[] }): PathRules {
+export function pathRules(o: { upgrades: boolean; upLocked: string[]; store: boolean; christmas: boolean; cap: number; locked: string[]; boosts: PathBoost[]; limits?: PathLimit[] }): PathRules {
   const why: Record<string, string> = {};
   if (o.upgrades) for (const k of o.upLocked) why[k] = "in-game upgrades rarely raise";
   if (o.store || o.christmas) for (const k of o.locked) why[k] = "the store can't raise";
-  return { cap: o.cap, locked: Object.keys(why), why, ...((o.store || o.christmas) && o.boosts.length ? { boosts: o.boosts } : {}) };
+  return { cap: o.cap, locked: Object.keys(why), why, ...((o.store || o.christmas) && o.boosts.length ? { boosts: o.boosts, limits: o.limits ?? [] } : {}) };
 }
 export type PathTarget =
   | { kind: "ovr"; min: number }
@@ -252,8 +257,9 @@ const AWR_MIN_SHARE = 0.5;
 
 function solve(start: number[], mins: Map<number, number>, cons: { f: CalcFormula; t: number }[], rules: PathRules, labels: Record<string, string>): { r: number[]; capped: number[] } | { reason: string } {
   const locked = new Set(rules.locked.map(idx));
-  const boosts = (rules.boosts || []).map((b) => Object.entries(b).map(([k, n]) => [idx(k), n] as const))
-    .filter((b) => b.length > 0 && b.every(([i, n]) => i >= 0 && n > 0));
+  const usable = (rules.boosts || []).map((b) => ({ item: b.item, add: Object.entries(b.add).map(([k, n]) => [idx(k), n] as const) }))
+    .filter((b) => b.add.length > 0 && b.add.every(([i, n]) => i >= 0 && n > 0));
+  const boosts = usable.map((b) => b.add);
   const boosted = new Set(boosts.flatMap((b) => b.map(([i]) => i)));
   /** The highest a single point may take a rating, and the highest it may end up at. */
   const single = (i: number) => (locked.has(i) ? start[i] : Math.max(start[i], rules.cap));
@@ -266,8 +272,16 @@ function solve(start: number[], mins: Map<number, number>, cons: { f: CalcFormul
   /** Can another single point go on rating `i`? They go on before any upgrade, so what an upgrade adds takes none of the room under
    *  the cap; 99 is as far as any rating goes. */
   const pointRoom = (i: number) => r[i] - given(i) < single(i) && r[i] < top(i);
-  /** The ratings with `k` more (or fewer) of upgrade `j`, on top of the single points. null: a rating would pass 99. */
+  /** Are there `k` more of upgrade `j` to be had, on top of the path's? */
+  const inStock = (j: number, k: number) => (rules.limits || []).every((l) => l.items.reduce((a, item) => {
+    const inPath = usable.reduce((n, b, x) => n + (b.item === item ? units[x] + (x === j ? k : 0) : 0), 0);
+    return a + Math.max(0, inPath - (l.held?.[item] ?? 0));
+  }, 0) <= l.most);
+  let short = false; // a path was turned down because no more of an upgrade can be had
+  /** The ratings with `k` more (or fewer) of upgrade `j`, on top of the single points. null: a rating would pass 99, or there
+   *  aren't that many. */
   const withUnits = (j: number, k: number) => {
+    if (k > 0 && !inStock(j, k)) { short = true; return null; }
     const next = [...r];
     for (const [i, n] of boosts[j]) {
       next[i] += k * n;
@@ -292,14 +306,20 @@ function solve(start: number[], mins: Map<number, number>, cons: { f: CalcFormul
     const reach = Math.min(min, single(i) + given(i));
     r[i] = Math.max(r[i], reach);
     if (r[i] >= min) continue;
-    // only a stat upgrade gets the rest of the way: the one that moves the fewest points
-    let got: ReturnType<typeof raise> = null;
-    for (let j = 0; j < boosts.length; j++) {
-      const x = raise(j, i, min);
-      if (x && (!got || moved(x.next) < moved(got.next))) got = x;
+    // only stat upgrades get the rest of the way: the one that gets there moving the fewest points, else one more of the biggest
+    // there still is, and again
+    while (r[i] < min) {
+      let got: ReturnType<typeof raise> = null, big: ReturnType<typeof raise> = null;
+      for (let j = 0; j < boosts.length; j++) {
+        const x = raise(j, i, min);
+        if (x) { if (!got || moved(x.next) < moved(got.next)) got = x; continue; }
+        const one = raise(j, i, r[i] + 1);
+        if (one && (!big || one.next[i] > big.next[i])) big = one;
+      }
+      const up = got ?? big;
+      if (!up) return { reason: `needs ${label} ${min}, which ${short ? "takes more store upgrades than you can get" : "no store upgrade reaches without passing 99"}` };
+      units[up.j] += up.k; r = up.next;
     }
-    if (!got) return { reason: `needs ${label} ${min}, which no store upgrade reaches without passing 99` };
-    units[got.j] += got.k; r = got.next;
   }
   const weights = cons.map((c) => Object.entries(c.f.w).map(([k, w]) => [idx(k), w] as const).filter(([i, w]) => i >= 0 && w > 0));
   const met = (rr: number[]) => cons.map((c) => score(c.f, rr) >= c.t - EPS);
@@ -331,7 +351,7 @@ function solve(start: number[], mins: Map<number, number>, cons: { f: CalcFormul
       }
     }
     if (up) { units[up.j] += up.k; r = up.next; continue; }
-    if (best < 0) return { reason: "can't get there: the ratings that feed it are maxed out" };
+    if (best < 0) return { reason: `can't get there: ${short ? "it takes more store upgrades than you can get" : "the ratings that feed it are maxed out"}` };
     r[best]++;
   }
   // Take back points that turned out not to be needed (cheapest-weight ratings first).

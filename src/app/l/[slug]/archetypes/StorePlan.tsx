@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "@/components/league/Toaster";
 import { PlayerBlock, Problems, Sheet, addOf, fmt, newId, type Pick } from "@/components/league/store/StoreClient";
-import { keptRun, unansweredIn, sendRun, stopSummary, type RunStopped } from "@/lib/store/post";
+import { keptRun, unansweredIn, sendRun, stopLine, type RunStopped } from "@/lib/store/post";
 import { calcPanel } from "@/lib/redemptions/calcPanel";
 import type { SourceStep } from "@/lib/redemptions/calcPlan";
 import { DEV_NAMES } from "@/lib/store/eligibility";
@@ -306,7 +306,6 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
     toast("Done. An admin will apply it in Madden.");
   };
 
-  const summary = stopped ? stopSummary(steps, run, stopped) : null;
   const started = run.bought.size > 0 || run.done.size > 0;
   const secondNames = [...new Set(steps.flatMap((s) => (s.second ? [s.second.name] : [])))];
 
@@ -335,15 +334,10 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
         </dl>
       )}
       {unsure && !(stopped && !stopped.reply.lost) && <div className="notice error store-err" role="alert"><p style={{ margin: 0 }}>{LOST_TEXT}</p></div>}
-      {stopped && summary && (
+      {stopped && (
         <>
           <Problems error={sent ? (stopped.buying ? BOUGHT_TEXT : UNSURE_TEXT) : stopped.reply.lost ? "" : stopped.reply.error} errors={sent ? [] : stopped.reply.errors} />
-          <p className="small">
-            Done so far: {summary.done.length ? summary.done.join(", ") : "nothing"}.{summary.boughtOnly.length ? ` Bought but not used yet: ${summary.boughtOnly.join(", ")} (it's in your items).` : ""}
-            {summary.maybe ? ` ${summary.maybe} may have gone through: check ${stopped.buying ? "your items and Tickets" : "Your uses"}.` : ""}
-            {summary.notDone.length ? ` Not done: ${summary.notDone.join(", ")}.` : ""}
-            {stuck ? (sent ? "" : " Stop here and give an admin the request id above.") : repriced ? " Close this to see the new price." : moved ? " Close this to see the plan as it is now." : " Nothing is charged twice if you tap again."}
-          </p>
+          <p className="small">{stopLine(steps, run, stopped)}</p>
         </>
       )}
       <p className="muted small">This can&apos;t be undone from the site.</p>
