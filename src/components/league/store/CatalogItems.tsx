@@ -8,7 +8,7 @@ import { CHOICE_KEY_MAX, ITEM_KEY_MAX, PLAYERS_MAX } from "@/lib/store/catalogDo
 import type { Catalog, CatalogItem, DevEffect, EffectKind, FixedChoice, FixedEffect, ItemEffect, PointsEffect } from "@/lib/store/catalogDoc/types";
 import { Check, Errors, errorsOf, Field, NumberInput, Picks } from "./CatalogFields";
 import type { CatalogKind } from "./catalogKind";
-import { addItem, changeItem, DEV_STEP_NAMES, effectLine, effectOfKind, inGroup, KIND_NAMES, moveItem, keyTaken, newItemKey, RATING_OPTIONS, regroup, removeItem, restoreItem, without, type NewItem, type Problem } from "./catalogEdit";
+import { addItem, changeItem, DEV_STEP_NAMES, effectLine, effectOfKind, inGroup, KIND_NAMES, moveItem, keyTaken, newItemKey, RATING_OPTIONS, regroup, removeItem, restoreItem, without, type NewItem, type Problem, blankItemForm, newItemOf, type NewItemForm } from "./catalogEdit";
 
 export type Change = (next: (c: Catalog) => Catalog) => void;
 
@@ -79,7 +79,7 @@ export function CatalogItems({ kind, catalog, saved, change, open, toggle, probl
       <AddItem kind={kind} catalog={catalog} saved={saved} add={(n) => {
         change((c) => addItem(c, n));
         if (!open.has(n.key)) toggle(n.key);
-        say(`${n.label.trim()} added. Set up what it does below, then Save.`);
+        say(n.add ? `${n.label.trim()} added. Check it below, then Save.` : `${n.label.trim()} added. Set up what it does below, then Save.`);
         requestAnimationFrame(() => document.getElementById(`${kind.id}cat-item-${n.key}`)?.scrollIntoView({ block: "start" }));
       }} />
 
@@ -106,13 +106,31 @@ export function CatalogItems({ kind, catalog, saved, change, open, toggle, probl
   );
 }
 
-/** A new item's name, key, group, price and kind. The rest is set in its editor, which opens once it is added. */
+/** One line per rating a boost changes: the rating from a list and by how much. `name`: what the lines belong to, for their labels.
+ *  A line with no rating yet ("") only comes from the New item form. */
+function RatingRows({ name, rows, set }: { name: string; rows: [string, number][]; set: (rows: [string, number][]) => void }) {
+  const used = new Set(rows.map((r) => r[0]));
+  // by place, not by rating: the row must stay the same element when its rating changes, or the select loses focus
+  return rows.map(([code, amount], i) => (
+    <div key={i} className="cat-rating">
+      <select aria-label={`${name}, rating ${i + 1}`} value={code} onChange={(x) => set(rows.map((r, j) => (j === i ? [x.target.value, r[1]] : r)))}>
+        {code === "" && <option value="">Pick a rating…</option>}
+        {RATING_OPTIONS.filter((o) => o.value === code || !used.has(o.value)).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+      <NumberInput aria-label={`${name}, change to ${code || `rating ${i + 1}`} (minus lowers it)`} min={-99} max={99} value={amount} onChange={(v) => set(rows.map((r, j) => (j === i ? [r[0], v] : r)))} />
+      <button type="button" className="btn btn-quiet cat-icon" aria-label={`Remove ${code || `rating ${i + 1}`} from ${name.toLowerCase()}`} title="Remove rating" onClick={() => set(rows.filter((_, j) => j !== i))}>×</button>
+    </div>
+  ));
+}
+
+/** A new item's name, key, group, price and kind, and for a fixed boost the ratings it changes. The rest is set in its editor, which opens
+ *  once it is added. */
 function AddItem({ kind, catalog, saved, add }: { kind: CatalogKind; catalog: Catalog; saved: Catalog | null; add: (n: NewItem) => void }) {
   const { prefix, sold } = kind;
-  const [form, setForm] = useState<{ label: string; /** The key after the prefix when typed by hand; null: made from the name. */ key: string | null; group: string; price: number; kind: EffectKind } | null>(null);
+  const [form, setForm] = useState<NewItemForm | null>(null);
   const [tried, setTried] = useState(false);
   if (!form) {
-    return <p><button type="button" className="btn btn-quiet" onClick={() => { setForm({ label: "", key: null, group: catalog.groups[0]?.key ?? "", price: sold ? 1_000 : 0, kind: "manual" }); setTried(false); }}>Add item</button></p>;
+    return <p><button type="button" className="btn btn-quiet" onClick={() => { setForm(blankItemForm(catalog, sold)); setTried(false); }}>Add item</button></p>;
   }
   const set = (patch: Partial<NonNullable<typeof form>>) => setForm({ ...form, ...patch });
   // the suggested key skips the saved ones too, removed from the draft or not
@@ -120,17 +138,13 @@ function AddItem({ kind, catalog, saved, add }: { kind: CatalogKind; catalog: Ca
   const key = form.key === null ? (form.label.trim() ? newItemKey(form.label, used, prefix) : prefix) : prefix + form.key;
   const taken = keyTaken(key, catalog, saved);
   const group = catalog.groups.some((g) => g.key === form.group) ? form.group : catalog.groups[0]?.key ?? "";
-  const errors = {
-    label: form.label.trim() ? [] : ["Give it a name."],
-    key: key === prefix ? ["Give it a key."] : taken ? [taken] : [],
-    price: Number.isInteger(form.price) && form.price >= 0 ? [] : ["The price is a whole number of Tickets."],
-  };
+  const { errors, item } = newItemOf(form, { key, prefix, group, taken });
   const show = (e: string[]) => (tried ? e : []);
   return (
     <form className="cat-new" aria-labelledby={`${kind.id}cat-new-h`} noValidate onSubmit={(e) => {
       e.preventDefault();
-      if (errors.label.length || errors.key.length || errors.price.length) { setTried(true); return; }
-      add({ key, label: form.label, group, price: form.price, kind: form.kind });
+      if (!item) { setTried(true); return; }
+      add(item);
       setForm(null);
     }}>
       <h4 id={`${kind.id}cat-new-h`}>New item</h4>
@@ -152,11 +166,22 @@ function AddItem({ kind, catalog, saved, add }: { kind: CatalogKind; catalog: Ca
           </select>
         )}</Field>
         {sold && <Field label="Price (Tickets)" errors={show(errors.price)}>{(a) => <NumberInput {...a} min={0} value={form.price} onChange={(price) => set({ price })} />}</Field>}
-        <Field label="What it does" wide>{(a) => (
+        <Field label="What it does" wide hint={form.kind === "manual" ? (sold ? "You type what the admin does. The site doesn't check it and the archetype calculator doesn't use it." : "You type what the admin does. The site doesn't check it.") : undefined}>{(a) => (
           <select {...a} value={form.kind} onChange={(e) => set({ kind: e.target.value as EffectKind })}>
             {(Object.keys(KIND_NAMES) as EffectKind[]).map((k) => <option key={k} value={k}>{KIND_NAMES[k]}</option>)}
           </select>
         )}</Field>
+        {form.kind === "fixed" && (
+          <fieldset className="cat-set cat-wide">
+            <legend>Ratings it changes</legend>
+            <RatingRows name="Boost" rows={form.rows} set={(rows) => set({ rows })} />
+            <div className="cat-tools">
+              {form.rows.length < RATING_OPTIONS.length && <button type="button" className="btn btn-quiet" onClick={() => set({ rows: [...form.rows, ["", 1]] })}>Add rating</button>}
+            </div>
+            <p className="hint small">{sold ? "For example, Speed and 2 makes a +2 Speed upgrade. The archetype calculator plans it, unless it lowers a rating." : "For example, Speed and 2 gives +2 Speed. A minus number lowers the rating."}</p>
+            <Errors errors={show(errors.rows)} />
+          </fieldset>
+        )}
       </div>
       <div className="cat-tools">
         <button type="submit" className="btn btn-primary">Add</button>
@@ -211,7 +236,7 @@ function ItemEditor({ kind, item, catalog, saved, change, problems }: { kind: Ca
           <>
             <Field label="What the admin does" wide errors={err("text")}>{(a) => <textarea {...a} maxLength={300} value={e.text} onChange={(x) => setEffect({ ...e, text: x.target.value })} />}</Field>
             <div className="cat-wide"><Check label="Ask the member for a note saying what they want" checked={e.note} onChange={(note) => setEffect({ ...e, note })} /></div>
-            <p className="hint small cat-wide">The Madden check doesn&apos;t look at these.</p>
+            <p className="hint small cat-wide">The Madden check doesn&apos;t look at these{kind.sold ? ", and the archetype calculator doesn't use them" : ""}.</p>
           </>
         );
       })()}
@@ -308,16 +333,7 @@ function Choice({ n, choice: c, set, remove, kept }: { n: number; choice: FixedC
           </Field>
         )}
         <div className="cat-wide">
-          {rows.map(([code, amount], i) => (
-            // by place, not by rating: the row must stay the same element when its rating changes, or the select loses focus
-            <div key={i} className="cat-rating">
-              <select aria-label={`Choice ${n}, rating ${i + 1}`} value={code} onChange={(x) => setAdd(rows.map((r, j) => (j === i ? [x.target.value, r[1]] : r)))}>
-                {RATING_OPTIONS.filter((o) => o.value === code || !(o.value in c.add)).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-              </select>
-              <NumberInput aria-label={`Choice ${n}, change to ${code} (minus lowers it)`} min={-99} max={99} value={amount} onChange={(v) => setAdd(rows.map((r, j) => (j === i ? [r[0], v] : r)))} />
-              <button type="button" className="btn btn-quiet cat-icon" aria-label={`Remove ${code} from choice ${n}`} title="Remove rating" onClick={() => setAdd(rows.filter((_, j) => j !== i))}>×</button>
-            </div>
-          ))}
+          <RatingRows name={`Choice ${n}`} rows={rows} set={setAdd} />
           <div className="cat-tools">
             {unused.length > 0 && <button type="button" className="btn btn-quiet" onClick={() => setAdd([...rows, [unused[0].value, 1]])}>Add rating</button>}
             {remove && <button type="button" className="btn btn-quiet" onClick={remove}>Remove choice {n}</button>}

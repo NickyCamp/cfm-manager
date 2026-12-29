@@ -23,13 +23,13 @@ import { needsUbHeld, siteBalances, siteHeld, siteKeyOfId } from "./siteHeld";
 import { heldRows, storeItemFor, type UbHeld } from "./catalog";
 import { heldCounts } from "./plan";
 import { refundableOf, type SitePurchase } from "./refund";
-import { applyPending, checkUse, kindOfUse, type PendingUse, type PlayerInfo, type UseDetails, type UseRequest } from "./eligibility";
+import { BOOST_MOVED_TEXT, boostMoved, applyPending, checkUse, kindOfUse, type PendingUse, type PlayerInfo, type UseDetails, type BoostExpect, type UseRequest } from "./eligibility";
 import { buyBlock, limitErrorForUse } from "./limits";
 import { seasonOf, type StoredPurchase, type StoredUse } from "./report";
 import { UbError, ubMessage, type UbPort } from "./ub";
 import type { Snapshot } from "./verify";
 
-export type ErrCode = "bad" | "unavailable" | "permission" | "not_in_store" | "not_held" | "invalid" | "limit" | "funds" | "duplicate" | "busy" | "ub" | "refund_failed" | "unconfirmed" | "needs_admin" | "not_refundable" | "price_changed";
+export type ErrCode = "bad" | "unavailable" | "permission" | "not_in_store" | "not_held" | "invalid" | "limit" | "funds" | "duplicate" | "busy" | "ub" | "refund_failed" | "unconfirmed" | "needs_admin" | "not_refundable" | "price_changed" | "changed";
 
 export type Fail = {
   ok: false; code: ErrCode; error: string;
@@ -117,7 +117,7 @@ export type Deps = {
 export function httpStatus(code: ErrCode): number {
   switch (code) {
     case "bad": case "invalid": return 400;
-    case "not_held": case "limit": case "funds": case "duplicate": case "busy": case "needs_admin": case "not_refundable": case "price_changed": return 409;
+    case "not_held": case "limit": case "funds": case "duplicate": case "busy": case "needs_admin": case "not_refundable": case "price_changed": case "changed": return 409;
     case "permission": case "unavailable": case "not_in_store": return 503;
     default: return 502;
   }
@@ -205,7 +205,7 @@ async function refund(deps: Deps, discordId: string, price: number, label: strin
 }
 
 /** Buys one `itemKey` for `discordId`. */
-export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: string; requestId: string; /** The Tickets the member was shown (the site's Buy and /store buy send it): another price now charges nothing. */ expectPrice?: number }): Promise<BuyDone | Fail> {
+export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: string; requestId: string; /** The Tickets the member was shown (the site's Buy and /store buy send it): another price now charges nothing. */ expectPrice?: number; /** A planned stat upgrade: what the plan showed it adding. */ expect?: BoostExpect & { choice?: string } }): Promise<BuyDone | Fail> {
   const deps: Deps = { ...deps0, member: req.discordId };
   if (deps.catalog === null) return fail("unavailable", CATALOG_UNREAD);
   const catalog = deps.catalog ?? DEFAULT_CATALOG;
@@ -221,7 +221,7 @@ export async function buyItem(deps0: Deps, req: { discordId: string; itemKey: st
       // under the member's lock no honest request of theirs is still in progress, so a row marked for review is a stuck one: stop before anything moves
       if (await db.blocked(req.discordId)) return blockedFail();
       if (await db.exists("purchase", messageId)) return fail("duplicate", "That purchase was already sent. Reload the page to see where it stands.");
-      if (item.holding === "site") return await buySite(deps, catalog, item, req.discordId, rid);
+      if (item.holding === "site") return await buySite(deps, catalog, item, req.discordId, rid, req.expect);
       const [found, inv] = await Promise.all([ub.storeItems(), ub.inventory(req.discordId)]); // reading the inventory also proves the app may use it
       const [purchases, uses] = await Promise.all([db.purchases(req.discordId), db.uses(req.discordId)]);
       const ubItem = storeItemFor(req.itemKey, found, catalog);
@@ -302,7 +302,7 @@ async function charge(deps: Deps, discordId: string, item: CatalogItem, messageI
 
 /** Buying an item an admin added: the Tickets are taken and the purchase row is the item (nothing goes into UnbelievaBoat's inventory).
  *  Under the member's lock, after the needs_review and repeat checks. */
-async function buySite(deps: Deps, catalog: Catalog, item: CatalogItem, discordId: string, rid: string): Promise<BuyDone | Fail> {
+async function buySite(deps: Deps, catalog: Catalog, item: CatalogItem, discordId: string, rid: string, expect?: BoostExpect & { choice?: string }): Promise<BuyDone | Fail> {
   const { ub, db } = deps, messageId = `site:${rid}`;
   // what is held comes from these rows, refunds included: without them (migration 0020) the item can't be held, so it isn't sold
   const rows = await db.sitePurchases(discordId);
@@ -329,6 +329,7 @@ async function buySite(deps: Deps, catalog: Catalog, item: CatalogItem, discordI
   const changed = !fresh ? fail("unavailable", CATALOG_UNREAD)
     : !now || !forSale(now) ? fail("limit", `${item.label} is no longer sold.`)
     : now.price !== item.price ? fail("price_changed", `The price changed to ${now.price.toLocaleString("en-US")} Tickets; check and buy again.`)
+    : expect && boostMoved(now, expect.choice, expect) ? fail("changed", BOOST_MOVED_TEXT)
     : null;
   if (changed) { await dropRow(deps, "purchase", messageId, rid, "the item changed in the store before the charge"); return changed; }
   const charged = await charge(deps, discordId, item, messageId, rid, bal);
@@ -346,6 +347,7 @@ async function buySite(deps: Deps, catalog: Catalog, item: CatalogItem, discordI
  */
 export function checkUseRequest(starts: string[], now: Date, key: string, season: number, uses: StoredUse[], pending: PendingUse[], roster: Map<number, PlayerInfo>, req: UseRequest, catalog: Catalog = DEFAULT_CATALOG): { ok: true; details: UseDetails } | Fail {
   const adjusted = new Map([...roster].map(([id, p]) => [id, applyPending(p, pending, catalog)] as const));
+  if (req.expect && boostMoved(byKey(catalog, key), req.choice, req.expect)) return fail("changed", BOOST_MOVED_TEXT);
   const check = checkUse(key, season, req, adjusted, {}, catalog);
   if (!check.ok) return fail("invalid", check.errors[0], check.errors);
   const limit = limitErrorForUse(starts, now, uses, key, 1, catalog);
@@ -391,7 +393,7 @@ export async function consumeItem(deps0: Deps, req: UseInput): Promise<UseDone |
       const [uses, pending] = await Promise.all([db.uses(req.discordId), db.pending(req.discordId)]);
       const applied = await db.applied(req.discordId, req.syncedAt ?? null);
 
-      const check = checkUseRequest(deps.starts, now, row.key, season, uses, [...applied, ...pending], req.roster, { players: req.players, choice: req.choice, note: req.note }, catalog);
+      const check = checkUseRequest(deps.starts, now, row.key, season, uses, [...applied, ...pending], req.roster, { players: req.players, choice: req.choice, note: req.note, expect: req.expect }, catalog);
       if (!check.ok) return check;
 
       const at = now.toISOString();
@@ -436,7 +438,7 @@ async function consumeSite(deps: Deps, catalog: Catalog, key: string, req: UseIn
   const now = deps.now(), season = seasonOf(now, deps.starts);
   if (season < 1) return fail("limit", "No season has started yet, so nothing can be used.");
   if (!kindOfUse(key, catalog)) return fail("invalid", `${row.name} can't be used from the site.`);
-  const check = checkUseRequest(deps.starts, now, key, season, uses, [...applied, ...pending], req.roster, { players: req.players, choice: req.choice, note: req.note }, catalog);
+  const check = checkUseRequest(deps.starts, now, key, season, uses, [...applied, ...pending], req.roster, { players: req.players, choice: req.choice, note: req.note, expect: req.expect }, catalog);
   if (!check.ok) return check;
 
   const at = now.toISOString();

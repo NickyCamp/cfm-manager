@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "@/components/league/Toaster";
 import { PlayerBlock, Problems, Sheet, addOf, fmt, newId, type Pick } from "@/components/league/store/StoreClient";
-import { sendRun, stopSummary, unansweredBuy, unansweredGrant, unansweredUse, type RunStopped } from "@/lib/store/post";
+import { keptRun, unansweredIn, sendRun, stopLine, type RunStopped } from "@/lib/store/post";
 import { calcPanel } from "@/lib/redemptions/calcPanel";
 import type { SourceStep } from "@/lib/redemptions/calcPlan";
 import { DEV_NAMES } from "@/lib/store/eligibility";
@@ -93,7 +93,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
     [mine, p, ratings, dev, labels, store.season, store.cap, christmasOn, other, picks, storeOnly, stale],
   );
 
-  const { base, second, ota, devPlan, run, mixed, catalog, cost, blockers, empty, unpicked, canRun, effectiveCap } = calc;
+  const { base, second, ota, otaLeft, devPlan, run, mixed, catalog, cost, blockers, empty, unpicked, canRun, effectiveCap } = calc;
   const buys = run.steps.filter((s) => s.buy);
   const storeSteps = run.steps.filter((s) => !s.grant);
 
@@ -102,13 +102,15 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   const runningSecond: Record<string, number> = { ...(second?.ratings ?? {}) };
   const line = (r: Record<string, number>, add: Record<string, number>) =>
     Object.entries(add).map(([a, n]) => { const from = r[a]; r[a] = (from ?? 0) + n; return `${RATING_NAMES[a] || a} +${n}${typeof from === "number" ? ` (${from} → ${from + n})` : ""}`; }).join(", ");
-  const otaLines = mixed ? [] : ota.items.map((it) => ({ it, text: line(running, it.add), textSecond: it.second ? line(runningSecond, it.second.add) : "" }));
+  const otaLines = mixed ? [] : ota.items.map((it) => ({ it, text: line(running, it.add) + lbs(it.boost?.weight), textSecond: it.second ? line(runningSecond, it.second.add) : "" }));
   const mixedLines = (mixed?.steps ?? []).map((s) => (s.shape.kind === "ota"
     ? { s, text: line(running, s.shape.add), textSecond: s.shape.second ? line(runningSecond, s.shape.second.add) : "" }
+    : s.shape.kind === "boost" ? { s, text: line(running, s.shape.add) + lbs(s.shape.weight), textSecond: "" }
     : { s, text: `Dev trait ${DEV_NAMES[s.shape.from]} → ${DEV_NAMES[s.shape.to]}`, textSecond: "" }));
 
   // the leftover on another player: how many of the points that player can take (an OL-OTA's only go to linemen), and how many are still free
-  const usable = second ? usableLeftover(base, second.pos, catalog) : base.leftover;
+  const usable = second ? usableLeftover(base, second.pos, catalog) : otaLeft;
+  const boosted = run.steps.some((s) => s.kind === "boost");
   const given = other ? other.rows.reduce((a, r) => a + (Number(r.pts) || 0), 0) : 0;
   const spare = base.items.filter((it) => it.leftover > 0).flatMap((it) => { const rule = pointsEffect(catalog, it.key); return rule && Math.min(OTA_MAX_PLAYERS, rule.maxPlayers) > 1 ? [{ it, rule }] : []; });
   const shareCodes = [...new Set(spare.flatMap((x) => attributesOf(x.rule, catalog)))];
@@ -134,6 +136,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
   if (Object.keys(mine.player.ratings).length === 0) notes.push("His ratings aren't in the league data yet (they arrive with the next sync), so an OTA can't be planned for him.");
   for (const w of devPlan?.warnings ?? []) notes.push(w);
   for (const x of mine.problems) notes.push(x);
+  for (const x of calc.ota.notes ?? []) notes.push(x);
   if (mine.redeemed && !mine.redeemed.ok) notes.push(mine.redeemed.error);
   if (calc.redeemedFailed) notes.push("Couldn't plan with your redeemed items, so this plan uses store items only. You can still use them on the Redeem page.");
 
@@ -184,8 +187,8 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
           ) : (
             <>
               <p className="muted small" style={{ margin: 0 }}>
-                {base.leftover} point{base.leftover === 1 ? "" : "s"} would be wasted. Give them to another player on your team: {limitText}, and nothing goes above {christmasOn ? "99 (Christmas Bonus rules: no cap)" : mixed && effectiveCap === 99 ? "the cap of the item each step comes from" : `season ${store.season}'s cap of ${store.cap}`}.
-                {second && usable < base.leftover ? ` ${base.leftover - usable} of them are on an OL-OTA, which only offensive linemen can use.` : ""}{" "}
+                {otaLeft} point{otaLeft === 1 ? "" : "s"} would be wasted. Give them to another player on your team: {limitText}, and nothing goes above {christmasOn ? "99 (Christmas Bonus rules: no cap)" : mixed && effectiveCap === 99 ? "the cap of the item each step comes from" : `season ${store.season}'s cap of ${store.cap}`}.
+                {second && usable < otaLeft ? ` ${otaLeft - usable} of them are on an OL-OTA, which only offensive linemen can use.` : ""}{" "}
                 <strong className={given > usable ? "store-bad" : undefined}>{usable - given} left for {second ? second.name : "them"}.</strong>
               </p>
               <PlayerBlock index={1} pick={other} choices={mine.teammates} player={second} ota cap={effectiveCap} attributes={shareCodes} max={sharePoints}
@@ -198,7 +201,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
         <dl className="store-sum">
           <div><dt>To buy</dt><dd>{unpicked ? (buys.length ? `${fmt(cost)} Tickets so far` : "Pick a source for each step") : buys.length ? `${fmt(cost)} Tickets` : "Nothing: you hold it all"}</dd></div>
           <div><dt>Your Tickets</dt><dd>{mine.balance == null ? "?" : buys.length && mine.balance >= cost ? `${fmt(mine.balance)} → ${fmt(mine.balance - cost)}` : fmt(mine.balance)}</dd></div>
-          <div><dt>Wasted OTA points</dt><dd>{mixed ? (unpicked ? "?" : mixed.wasted) : ota.leftover}</dd></div>
+          <div><dt>{boosted ? "Wasted points" : "Wasted OTA points"}</dt><dd>{mixed ? (unpicked ? "?" : mixed.wasted) : ota.leftover}</dd></div>
         </dl>
       )}
       {failed}
@@ -212,7 +215,7 @@ function PlanBody({ slug, store, mine, stale, failed, reload, p, ratings, pos, d
         </div>
       )}
       {dlg && <RunDialog key={dlg.run.n} slug={slug} viewer={store.viewer ?? ""} playerId={p.id} name={p.n} steps={dlg.steps} run={dlg.run} balance={mine.balance}
-        onClose={() => setDlg(null)} onChanged={() => { setPicks({}); reload(); }} onFinished={() => { if (runRef.current === dlg.run) runRef.current = null; }} />}
+        onClose={() => setDlg(null)} onChanged={() => { setPicks({}); runRef.current = keptRun(slug, runRef.current, dlg.steps, store.viewer ?? ""); reload(); }} onFinished={() => { if (runRef.current === dlg.run) runRef.current = null; }} />}
     </section>
   );
 }
@@ -235,6 +238,7 @@ function MixedStep({ step: s, index, name, text, textSecond, onPick }: { step: S
         </>
       ) : <div className="small">{text}</div>}
       {chosen && shape.kind === "ota" && <div className="small muted">{used} of {chosen.points} points used{chosen.points > used ? `, ${chosen.points - used} wasted` : ""}</div>}
+      {shape.kind === "boost" && shape.waste > 0 && <div className="small muted">{shape.waste} point{shape.waste === 1 ? "" : "s"} wasted</div>}
       {s.deferred && <div className="small muted">Not now: he can&apos;t take another dev upgrade until the redeemed one is applied.</div>}
       {!s.deferred && s.options.length > 0 && (
         <fieldset className="store-choice sp-source">
@@ -250,6 +254,8 @@ function MixedStep({ step: s, index, name, text, textSecond, onPick }: { step: S
     </li>
   );
 }
+
+const lbs = (weight?: number) => (weight ? `, +${weight} lbs` : "");
 
 type Prog = "wait" | "buying" | "using" | "done";
 const BOUGHT_TEXT = "That request was already sent, so it wasn't done again. Check your items and Tickets (they reload when you close this), then plan again.";
@@ -270,7 +276,7 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
   const sent = stopped?.reply.code === "duplicate";
   const stuck = stopped != null && (stopped.reply.needsAdmin || sent);
   // a buy or use of one of these that never got an answer, from here, the store page or before a reload
-  const unsure = !busy && !stuck && steps.some((s, i) => (s.buy && !run.bought.has(i) && unansweredBuy(slug, s.key, viewer) !== undefined) || (!run.done.has(i) && s.ubItemId !== null && unansweredUse(slug, s.ubItemId, viewer) !== undefined) || (!run.done.has(i) && s.grant !== undefined && unansweredGrant(slug, s.grant, viewer) !== undefined));
+  const unsure = !busy && !stuck && unansweredIn(slug, run, steps, viewer);
   // a price changed while this was open: the plan shows the old one, so it can only be closed (which loads the new one)
   const repriced = stopped?.reply.code === "price_changed";
 
@@ -279,7 +285,7 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
   // Tickets or items may have changed: ask for them again. (Closing is refused while a request is going through: Sheet's `locked`.)
   // a redeemed item refused may be used up, expired or over a limit by now
   const refusedGrant = stopped != null && !stopped.reply.lost && Boolean(steps[stopped.at]?.grant);
-  const reloads = stuck || repriced || unsure || refusedGrant;
+  const reloads = stuck || repriced || moved || unsure || refusedGrant;
   const close = () => { if (run.bought.size || run.done.size || reloads) onChanged(); onClose(); };
 
   const go = async () => {
@@ -300,7 +306,6 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
     toast("Done. An admin will apply it in Madden.");
   };
 
-  const summary = stopped ? stopSummary(steps, run, stopped) : null;
   const started = run.bought.size > 0 || run.done.size > 0;
   const secondNames = [...new Set(steps.flatMap((s) => (s.second ? [s.second.name] : [])))];
 
@@ -317,7 +322,7 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
               <strong>{s.label}</strong>
               <span className="small muted">{s.grant ? "use redeemed" : run.bought.has(i) || !s.buy ? "use" : `buy ${fmt(s.price)}, then use`}</span>
             </div>
-            <div className="small">{s.add ? <>{s.second ? `${name}: ` : ""}{Object.entries(s.add).map(([a, n]) => `${a} +${n}`).join(", ")}</> : "dev trait up one step"}</div>
+            <div className="small">{s.add ? <>{s.second ? `${name}: ` : ""}{Object.entries(s.add).map(([a, n]) => `${a} +${n}`).join(", ")}{lbs(s.weight)}</> : "dev trait up one step"}</div>
             {s.second && <div className="small">{s.second.name}: {Object.entries(s.second.add).map(([a, n]) => `${a} +${n}`).join(", ")}</div>}
             <div className="small muted" aria-live="polite">{prog[i] === "buying" ? "Buying…" : prog[i] === "using" ? "Using…" : prog[i] === "done" ? "Done" : stopped?.at === i ? "Stopped here" : finished ? "" : "Waiting"}</div>
           </li>
@@ -329,15 +334,10 @@ function RunDialog({ slug, viewer, playerId, name, steps, run, balance, onClose,
         </dl>
       )}
       {unsure && !(stopped && !stopped.reply.lost) && <div className="notice error store-err" role="alert"><p style={{ margin: 0 }}>{LOST_TEXT}</p></div>}
-      {stopped && summary && (
+      {stopped && (
         <>
           <Problems error={sent ? (stopped.buying ? BOUGHT_TEXT : UNSURE_TEXT) : stopped.reply.lost ? "" : stopped.reply.error} errors={sent ? [] : stopped.reply.errors} />
-          <p className="small">
-            Done so far: {summary.done.length ? summary.done.join(", ") : "nothing"}.{summary.boughtOnly.length ? ` Bought but not used yet: ${summary.boughtOnly.join(", ")} (it's in your items).` : ""}
-            {summary.maybe ? ` ${summary.maybe} may have gone through: check ${stopped.buying ? "your items and Tickets" : "Your uses"}.` : ""}
-            {summary.notDone.length ? ` Not done: ${summary.notDone.join(", ")}.` : ""}
-            {stuck ? (sent ? "" : " Stop here and give an admin the request id above.") : repriced ? " Close this to see the new price." : moved ? " Close this to see the plan as it is now." : " Nothing is charged twice if you tap again."}
-          </p>
+          <p className="small">{stopLine(steps, run, stopped)}</p>
         </>
       )}
       <p className="muted small">This can&apos;t be undone from the site.</p>

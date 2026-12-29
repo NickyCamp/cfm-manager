@@ -18,8 +18,9 @@ import { buyBlock, limitRows, type LimitRow } from "./limits";
 import { loadCalcRedeemed } from "@/lib/redemptions/calcLoad";
 import type { CalcRedeemed } from "@/lib/redemptions/calcPlan";
 import { heldRows, storeItemFor, type HeldRow, type UbItem } from "./catalog";
-import { applyPending, cleanAdd, RATING_KEY, kindOfUse, type PendingUse, type PlayerInfo, type UseKind, type UseRequest } from "./eligibility";
-import { heldCounts } from "./plan";
+import { applyPending, cleanAdd, RATING_KEY, kindOfUse, type PendingUse, type BoostExpect, type PlayerInfo, type UseKind, type UseRequest } from "./eligibility";
+import { boostOptions, heldCounts } from "./plan";
+import type { PathBoost, PathLimit } from "@/lib/league/archetypeCalc";
 import { otaSeasonCap } from "./rules";
 import { catalogOrDefault, loadCatalog } from "./catalogDoc/db";
 import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
@@ -354,10 +355,10 @@ export const DEFAULT_STORE_CAP = 91;
 /** What the member can do from the calculator for one player on their own team. Loaded when Store rules is ticked (loadCalcMine). */
 export type CalcMine = {
   balance: number | null;
-  /** Only OTAs and dev upgrades (what a plan can use). */
+  /** Only OTAs, dev upgrades and added stat upgrades (what a plan can use). */
   held: HeldRow[];
   /** Catalog key -> the id the use of a bought one goes by: UnbelievaBoat's item id, or "site:<key>" for an item held on the site. For the
-   *  OTAs and dev upgrades on sale. */
+   *  items a plan can use that are on sale. */
   ubIds: Record<string, string>;
   /** The player as the store sees him: OTA ratings by attribute code, waiting uses applied. */
   player: PlayerInfo;
@@ -389,7 +390,7 @@ export type CalcMine = {
  * starts) and whether the signed-in member can act on this player. `canAct`: the player is on their team, so the panel asks for
  * their items and Tickets (`/store/calc`) once Store rules is ticked. `note`: why there is nothing to do for this player.
  */
-export type CalcStore = { season: number; cap: number; /** The rating codes no points item of this league raises. */ locked?: string[]; note?: string; canAct?: boolean; /** The signed-in user (their own id, for keying what the page caches per person). */ viewer?: string } | null;
+export type CalcStore = { season: number; cap: number; /** The rating codes no points item of this league raises. */ locked?: string[]; /** The stat upgrades (rating code: how much it adds) the member can get, on sale or held: what they raise counts as raisable. */ boosts?: PathBoost[]; /** How many of them can be had. */ limits?: PathLimit[]; note?: string; canAct?: boolean; /** The signed-in user (their own id, for keying what the page caches per person). */ viewer?: string } | null;
 export type CalcMineReply = { ok: true; season: number; cap: number; mine: CalcMine } | { ok: false; error: string };
 
 type Gate = { ok: true; setup: Setup; who: Extract<Who, { ok: true }>; season: number; cap: number } | { ok: false; season: number; cap: number; note: string };
@@ -399,6 +400,33 @@ const lockedCodes = (catalog: Catalog): string[] => {
   const raisable = new Set(listedItems(catalog).flatMap((i) => (i.effect.kind === "points" ? attributesOf(i.effect, catalog) : [])));
   return Object.keys(RATING_NAMES).filter((c) => !raisable.has(c));
 };
+
+/** What the calculator's fastest path may use of the league's stat upgrades, and how many of each can be had: of one not on sale
+ *  what is held, and no more than the limits leave (`rows`, with the member's uses and purchases counted). */
+export function pathUpgrades(catalog: Catalog, held: Partial<Record<string, number>>, rows: LimitRow[]): { boosts?: PathBoost[]; limits?: PathLimit[] } {
+  const options = boostOptions(catalog, held).options;
+  const has = (key: string) => Math.max(0, Math.floor(held[key] ?? 0));
+  const limits: PathLimit[] = [...new Map(options.filter((o) => !forSale(o.item)).map((o) => [o.key, { items: [o.key], most: has(o.key) }])).values()];
+  for (const row of rows) {
+    const items = [...new Set(options.map((o) => o.key))].filter((k) => row.keys.includes(k));
+    // a limit on purchases alone leaves what is held free to use
+    if (items.length) limits.push({ items, most: Math.max(0, row.limit - row.used), ...(row.counts === "purchases" ? { held: Object.fromEntries(items.map((k) => [k, has(k)])) } : {}) });
+  }
+  const none = (key: string) => limits.some((l) => l.items.includes(key) && l.most + (l.held?.[key] ?? 0) <= 0);
+  const boosts = options.filter((o) => !none(o.key)).map((o) => ({ item: o.key as string, add: o.add }));
+  return boosts.length ? { boosts, limits } : {};
+}
+
+/** The member's own records that decide how many stat upgrades he can get, read from the site alone. Throws when they can't be. */
+async function upgradeRecordsOf(leagueId: string, discordId: string, catalog: Catalog): Promise<{ held: Partial<Record<string, number>>; uses: StoredUse[]; purchases: StoredPurchase[] }> {
+  const db = siteDb(leagueId);
+  const [held, uses, purchases] = await Promise.all([siteHeldOf(leagueId, discordId, catalog), db.uses(discordId), db.purchases(discordId)]);
+  return { held: heldCounts(held), uses, purchases };
+}
+
+/** What loadCalcStore reads through; a test stands in for it. */
+export type CalcStoreDeps = { setup: typeof storeSetup; catalog: typeof catalogOrDefault; gate: typeof calcGate; records: typeof upgradeRecordsOf };
+const calcStoreDeps: CalcStoreDeps = { setup: storeSetup, catalog: catalogOrDefault, gate: calcGate, records: upgradeRecordsOf };
 
 /** Can the signed-in member act on `p` from the calculator? No UnbelievaBoat call. */
 async function calcGate(slug: string, setup: Setup, p: Player, catalog: Catalog): Promise<Gate> {
@@ -415,21 +443,34 @@ async function calcGate(slug: string, setup: Setup, p: Player, catalog: Catalog)
 
 /** The store's side of the archetype calculator for `p`, without asking UnbelievaBoat anything. Whatever fails, the season's cap still
  *  comes from the tracker's season starts (a failure after that only drops the "can act" part). */
-export async function loadCalcStore(slug: string, p: Player): Promise<CalcStore> {
+export async function loadCalcStore(slug: string, p: Player, deps: CalcStoreDeps = calcStoreDeps): Promise<CalcStore> {
   let setup: Setup | null;
-  try { setup = await storeSetup(slug); } catch (e) {
+  try { setup = await deps.setup(slug); } catch (e) {
     console.error("store: couldn't read the league's store settings for the archetype calculator", e);
     return { season: 0, cap: DEFAULT_STORE_CAP, note: "Couldn't read this league's store settings just now, so the cap shown is the default 91, not the season's. Reload to try again." };
   }
   if (!setup) return null;
-  const catalog = await catalogOrDefault(setup.lg.id), locked = lockedCodes(catalog);
+  const catalog = await deps.catalog(setup.lg.id), locked = lockedCodes(catalog), starts = setup.starts;
+  // for someone who isn't acting, or whose records can't be read: what is on sale, with nothing of any limit used
+  const onSale = () => pathUpgrades(catalog, {}, limitRows(starts, new Date(), [], catalog, []).rows);
   try {
-    const g = await calcGate(slug, setup, p, catalog);
-    return g.ok ? { season: g.season, cap: g.cap, locked, canAct: true, viewer: g.who.userId } : { season: g.season, cap: g.cap, locked, note: g.note };
+    const g = await deps.gate(slug, setup, p, catalog);
+    if (!g.ok) return { season: g.season, cap: g.cap, locked, ...onSale(), note: g.note };
+    let upgrades = onSale();
+    // the member's records are read only when they can change the answer: an upgrade that is off sale or under a limit
+    if (catalog.items.some((i) => isSiteKey(i.key) && i.effect.kind === "fixed" && (!forSale(i) || catalog.limits.some((l) => l.keys.includes(i.key))))) {
+      try {
+        const m = await deps.records(setup.lg.id, g.who.discordId, catalog);
+        upgrades = pathUpgrades(catalog, m.held, limitRows(starts, new Date(), m.uses, catalog, m.purchases).rows);
+      } catch (e) {
+        console.error("store: the calculator couldn't read the member's stat upgrades and limits", e);
+      }
+    }
+    return { season: g.season, cap: g.cap, locked, ...upgrades, canAct: true, viewer: g.who.userId };
   } catch (e) {
     console.error("store: the archetype calculator's store check failed", e);
     const season = seasonOf(new Date(), setup.starts);
-    return { season, cap: season >= 1 ? otaSeasonCap(season, catalog) : DEFAULT_STORE_CAP, locked, note: "Couldn't check your store access just now. Reload to try again." };
+    return { season, cap: season >= 1 ? otaSeasonCap(season, catalog) : DEFAULT_STORE_CAP, locked, ...onSale(), note: "Couldn't check your store access just now. Reload to try again." };
   }
 }
 
@@ -453,7 +494,8 @@ export async function loadCalcMine(slug: string, playerId: number, deps: CalcMin
     if (!g.ok) return fail(403, g.note);
     // loadCalcRedeemed never throws: a failure there is only said
     const [m, roster, redeemed] = await Promise.all([deps.member(setup, g.who.discordId), deps.roster(slug, true), deps.redeemed(setup.lg.id, g.who.discordId, { playerId: p.id, starts: setup.starts })]);
-    const relevant = (k: string) => kindOfUse(k, m.catalog) === "ota" || kindOfUse(k, m.catalog) === "dev";
+    // an added stat upgrade (a custom fixed boost) is planned too; the built-in Steroid and Bulking Diet aren't
+    const relevant = (k: string) => { const kind = kindOfUse(k, m.catalog); return kind === "ota" || kind === "dev" || (kind === "physical" && isSiteKey(k)); };
     const ubIds: Record<string, string> = {};
     // only what is on sale has a store id: the planner can't buy a hidden or deleted item
     for (const it of listedItems(m.catalog)) {
@@ -514,9 +556,9 @@ const failReply = (f: Fail): ActionReply => ({ status: httpStatus(f.code), body:
 type Actor = { setup: Setup; discordId: string };
 
 /** Buys one item for the actor (the site's POST .../store/buy and /store buy both come here), then announces it. */
-async function buyFor(a: Actor, itemKey: string, requestId: string, price: number): Promise<ActionReply> {
+async function buyFor(a: Actor, itemKey: string, requestId: string, price: number, expect?: BoostExpect & { choice?: string }): Promise<ActionReply> {
   const loaded = await loadCatalog(a.setup.lg.id), catalog = loaded.ok ? loaded.catalog : null;
-  const r: BuyDone | Fail = await buyItem(depsFor(a.setup, catalog), { discordId: a.discordId, itemKey, requestId, expectPrice: price });
+  const r: BuyDone | Fail = await buyItem(depsFor(a.setup, catalog), { discordId: a.discordId, itemKey, requestId, expectPrice: price, expect });
   if (!r.ok) return failReply(r);
   // after the Tickets and the item are confirmed: announcing can't change or fail the purchase (announce.ts never throws)
   const notice = { leagueId: a.setup.lg.id, discordId: a.discordId, itemKey, qty: 1, price: r.price, balance: r.balance, at: new Date().toISOString(), ...(catalog ? { catalog } : {}) };
@@ -524,18 +566,28 @@ async function buyFor(a: Actor, itemKey: string, requestId: string, price: numbe
   return { status: 200, body: { ok: true, item: r.item, price: r.price, balance: r.balance ?? null } };
 }
 
-/** POST .../store/buy  { itemKey, requestId, price }: `price` is the Tickets the member was shown; another price now charges nothing. */
-export async function siteBuy(slug: string, input: { itemKey?: unknown; requestId?: unknown; price?: unknown }): Promise<ActionReply> {
+/** What a planned stat upgrade was shown to add, as the calculator's run sends it (none sent: nothing to compare). One that can't be
+ *  read matches no item, so it is refused rather than skipped. */
+function parseExpect(v: unknown): (BoostExpect & { choice?: string }) | undefined {
+  if (v === undefined) return undefined;
+  const e = (v && typeof v === "object" ? v : {}) as { add?: unknown; weight?: unknown; choice?: unknown };
+  const add = e.add && typeof e.add === "object" ? Object.fromEntries(Object.entries(e.add).slice(0, 60).map(([k, n]) => [k.slice(0, 8), Number(n)])) : {};
+  return { add, weight: Number(e.weight), ...(typeof e.choice === "string" ? { choice: e.choice.slice(0, 20) } : {}) };
+}
+
+/** POST .../store/buy  { itemKey, requestId, price, expect? }: `price` is the Tickets the member was shown; another price now charges
+ *  nothing, and neither does a stat upgrade that changed since `expect`. */
+export async function siteBuy(slug: string, input: { itemKey?: unknown; requestId?: unknown; price?: unknown; expect?: unknown }): Promise<ActionReply> {
   const who = await whoIsAsking(slug);
   if (!who.ok) return { status: who.status, body: { ok: false, error: who.error } };
   if (typeof input.itemKey !== "string" || !isRequestId(input.requestId)) return { status: 400, body: { ok: false, error: "That request wasn't understood." } };
   // a page opened before the price was sent along
   if (typeof input.price !== "number" || !Number.isInteger(input.price) || input.price < 0) return { status: 400, body: { ok: false, error: "Reload the page and try again." } };
-  return buyFor(who, input.itemKey, input.requestId, input.price);
+  return buyFor(who, input.itemKey, input.requestId, input.price, parseExpect(input.expect));
 }
 
 /** Reads the use form's fields (the site's JSON, or what /store use builds): an error text, or the checked fields. */
-function parseUse(input: Record<string, unknown>): { error: string } | { ubItemId: string; requestId: string; players: UseRequest["players"]; choice?: string; note?: string } {
+export function parseUse(input: Record<string, unknown>): { error: string } | { ubItemId: string; requestId: string; players: UseRequest["players"]; choice?: string; note?: string; expect?: BoostExpect } {
   const bad = (error: string) => ({ error });
   if (typeof input.ubItemId !== "string" || !input.ubItemId || input.ubItemId.length > 40 || !isRequestId(input.requestId)) return bad("That request wasn't understood.");
   const playersIn = Array.isArray(input.players) ? input.players : null;
@@ -556,7 +608,7 @@ function parseUse(input: Record<string, unknown>): { error: string } | { ubItemI
   }
   const choice = typeof input.choice === "string" ? input.choice.slice(0, 20) : undefined;
   const note = typeof input.note === "string" ? input.note.slice(0, 1000) : undefined;
-  return { ubItemId: input.ubItemId, requestId: input.requestId as string, players, choice, note };
+  return { ubItemId: input.ubItemId, requestId: input.requestId as string, players, choice, note, expect: parseExpect(input.expect) };
 }
 
 /** Uses one held item for the actor on players of `roster` (their own team's, never anyone else's), then announces it. The site's POST .../store/use and /store use both come here. */
@@ -569,7 +621,7 @@ async function consumeFor(a: Actor, input: Record<string, unknown>, roster: { te
   const before = league ? snapshotOf(league.players, parsed.players.map((p) => String(p.id)), "use", league.pulledAt) : null;
   const loaded = await loadCatalog(a.setup.lg.id), catalog = loaded.ok ? loaded.catalog : null;
   const r: UseDone | Fail = await consumeItem(depsFor(a.setup, catalog), {
-    discordId: a.discordId, ubItemId: parsed.ubItemId, requestId: parsed.requestId, players: parsed.players, choice: parsed.choice, note: parsed.note,
+    discordId: a.discordId, ubItemId: parsed.ubItemId, requestId: parsed.requestId, players: parsed.players, choice: parsed.choice, note: parsed.note, expect: parsed.expect,
     roster: new Map(roster.players.map((p) => [p.id, p] as const)),
     team: roster.team.abbr, before, syncedAt: roster.syncedAt ?? league?.pulledAt ?? null,
   });

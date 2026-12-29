@@ -5,7 +5,7 @@ import { OTA_MAX_PLAYERS } from "@/lib/store/catalogDoc/codes";
 import { isSiteKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import type { PlayerInfo } from "@/lib/store/eligibility";
-import { heldCounts, increasesFromRatings, planDev, planOtas, runSteps, splitLeftover, type DevPlan, type OtaPlan, type RunStep } from "@/lib/store/plan";
+import { canShareLeftover, heldCounts, increasesFromRatings, noRoom, planDev, planOtas, runSteps, shortOf, splitLeftover, type DevPlan, type OtaPlan, type RunStep } from "@/lib/store/plan";
 import type { CalcMine } from "@/lib/store/site";
 import { devShape, otaShape, shapeOf, sourcePlan, type ShapeStep, type SourceContext, type SourcePlan } from "./calcPlan";
 
@@ -47,6 +47,8 @@ export type Panel = {
   run: { steps: RunStep[]; missing: string[] };
   /** Redeemed items changed which OTAs the plan is made of. */
   swapped: boolean;
+  /** Leftover points another player could be given: what a stat upgrade raises unasked can't move. */
+  otaLeft: number;
   redeemedFailed: boolean;
   lowered: string[];
   covered: number;
@@ -63,13 +65,27 @@ export type Panel = {
 const fmt = (n: number) => n.toLocaleString("en-US");
 
 /** A step as far as the member's pick for it goes: the same step keeps its pick, with or without a second player on it. */
-export const stepSig = (s: ShapeStep, i: number) => JSON.stringify([i, s.kind, s.kind === "ota" ? s.add : [s.from, s.to]]);
+export const stepSig = (s: ShapeStep, i: number) => JSON.stringify([i, s.kind, s.kind === "ota" ? s.add : s.kind === "boost" ? [s.key, s.choice, s.add] : [s.from, s.to]]);
+
+/** A limit shared by dev upgrades and rating items is judged on both together: each planner only counts its own steps, and the run
+ *  would buy an upgrade whose use the server then refuses. */
+function sharedLimits(mine: CalcMine, run: RunStep[]): string[] {
+  const tally = (steps: RunStep[]) => steps.reduce<Record<string, number>>((a, s) => ({ ...a, [s.key]: (a[s.key] ?? 0) + 1 }), {});
+  return mine.limits.flatMap((row) => {
+    const mineSteps = run.filter((s) => row.keys.includes(s.key));
+    if (!mineSteps.some((s) => s.kind === "dev") || !mineSteps.some((s) => s.kind !== "dev")) return [];
+    // on a season's first day the server decides which season a dev upgrade counts in (planDev does the same)
+    if (mine.startDay && mine.catalog.startDayCarryback && row.scope === "season") return [];
+    const short = shortOf(row, tally(mineSteps), tally(mineSteps.filter((s) => s.buy)), heldCounts(mine.held), mine.catalog);
+    return short ? [noRoom(row, short.left, short.needed)] : [];
+  });
+}
 
 export function calcPanel(input: PanelInput): Panel {
   const { mine, p, ratings, dev, labels, season, cap, christmasOn = false, other = null, picks = {}, storeShape = false, stale = false } = input;
   const catalog = mine.catalog;
-  const { increases, lowered, covered } = increasesFromRatings({ keys: RATING_KEYS, target: ratings, original: p.ratings, current: mine.player.ratings, labels, catalog });
   const held = heldCounts(mine.held);
+  const { increases, lowered, covered } = increasesFromRatings({ keys: RATING_KEYS, target: ratings, original: p.ratings, current: mine.player.ratings, labels, catalog, held });
   const otaInput = { position: p.pos, ratings: mine.player.ratings, increases, season, held, limits: mine.limits, catalog, noSeasonCap: christmasOn };
   const teammate = other?.id ? mine.teammates.find((t) => String(t.id) === other.id) : undefined;
   // the dev upgrades are judged against every limit holding them; on a season's first day the server may count one in the season before,
@@ -99,7 +115,7 @@ export function calcPanel(input: PanelInput): Panel {
   // no redeemed item fits any step: the store's own plan
   if (!planned) {
     const base = planOtas(otaInput);
-    const second = base.leftover > 0 ? teammate : undefined;
+    const second = canShareLeftover(base, catalog) ? teammate : undefined;
     const ota = second ? splitLeftover(base, mine.player, second, other!.add, season, catalog, christmasOn) : base;
     planned = { mixed: null, sigs: [], base, catalog, ota, second, run: runSteps(ota.items, devPlan?.steps || [], mine.held, mine.ubIds), swapped: false, devBlockers: devPlan?.blockers ?? [] };
   }
@@ -116,6 +132,8 @@ export function calcPanel(input: PanelInput): Panel {
   if (!mine.pendingRead) blockers.push(PENDING_UNREAD_TEXT);
   if (mine.blocked && (!mixed || storeSteps.length)) blockers.push("A previous store request of yours needs an admin before you can buy or use again. Ask an admin to check the \"Needs an admin\" list on the admin Store page.");
   blockers.push(...ota.blockers, ...devBlockers, ...(mixed?.blockers ?? []));
+  // with sources picked per step, sourcePlan has judged them together already
+  if (!mixed) blockers.push(...sharedLimits(mine, run.steps));
   for (const n of ota.notFromStore) blockers.push(`${n.attr} +${n.points}: ${n.reason}. Take it out of the plan to buy the rest.`);
   // an item held on the site has no id only when it can't be bought just now; an UnbelievaBoat one when its store doesn't have it
   const missingUb = run.missing.filter((label) => !run.steps.some((s) => s.label === label && isSiteKey(s.key)));
@@ -136,6 +154,7 @@ export function calcPanel(input: PanelInput): Panel {
   const unpicked = Boolean(mixed && !mixed.complete);
   return {
     ...plan, ...rest, redeemedFailed, cost, blockers, empty, unpicked,
+    otaLeft: base.leftover - base.items.reduce((a, i) => a + (i.boost ? i.leftover : 0), 0),
     canRun: !empty && !unpicked && blockers.length === 0 && !stale, // not while the items and Tickets shown are out of date
     effectiveCap: christmasOn || uncapped ? 99 : cap,
   };

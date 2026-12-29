@@ -68,12 +68,29 @@ export const steroidText = (c: unknown): string | undefined => (isSteroidChoice(
 /** The longest note on a customization item. */
 export const NOTE_MAX = 300;
 
+/** What the calculator showed a stat upgrade adding, sent back with its buy and its use. */
+export type BoostExpect = { add: Record<string, number>; weight: number };
+
 export type UseRequest = {
   /** Player ids; for an OTA also the points per attribute for each. */
   players: { id: number; add?: Record<string, number> }[];
   choice?: string;
   note?: string;
+  expect?: BoostExpect;
 };
+
+export const BOOST_MOVED_TEXT = "That stat upgrade was changed in the store since the plan was made, so this step wasn't done. Plan again to see what it does.";
+
+/** A stat upgrade that no longer does what the plan showed: the choice the request names (the only one, when it has one) adds other
+ *  ratings or pounds, or isn't there any more. */
+export function boostMoved(item: CatalogItem | undefined, choice: string | undefined, expect: BoostExpect): boolean {
+  if (item?.effect.kind !== "fixed") return true;
+  const { choices } = item.effect;
+  const now = choices.length > 1 ? choices.find((c) => c.key === choice) : choices[0];
+  if (!now) return true;
+  const same = (add: Record<string, number>) => JSON.stringify(Object.entries(cleanAdd(add)).sort());
+  return same(now.add) !== same(expect.add) || (now.weight ?? 0) !== expect.weight;
+}
 
 /** What is recorded with a use (store_uses.details), for the admin who applies it in Madden. */
 export type UseDetails = {

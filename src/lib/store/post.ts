@@ -39,8 +39,8 @@ export const unansweredRefund = (slug: string, itemKey: string, viewer: string):
 // refundItem). The others can come before that look (the price changed, no longer sold or refundable, a request still going through,
 // signed out), so after a lost try they say nothing about it.
 const AFTER_THE_LOOK: Record<Kind, readonly string[]> = {
-  buy: ["funds", "not_in_store", "permission", "ub"],
-  use: ["not_held", "limit", "invalid", "permission", "ub"],
+  buy: ["funds", "not_in_store", "permission", "ub", "changed"],
+  use: ["not_held", "limit", "invalid", "permission", "ub", "changed"],
   refund: ["permission", "ub"],
   // a redeemed item's use (redemptions/use.ts looks for the request id right after it takes the member's lock)
   grant: ["not_found", "not_held", "expired", "limit", "invalid", "changed"],
@@ -63,8 +63,9 @@ async function sendKept(kind: Kind, k: string, freshId: string, send: (requestId
   return { reply, retry, unsure: kept(k) === requestId };
 }
 
-export const sendBuy = (slug: string, item: { key: string; price: number }, freshId: string, viewer: string, send: typeof post = post): Promise<Sent> =>
-  sendKept("buy", slot("buy", slug, item.key, viewer), freshId, (requestId) => send(slug, "buy", { itemKey: item.key, requestId, price: item.price }));
+/** `expect`: a planned stat upgrade's choice and what it was shown to add (the server refuses it if the item changed since). */
+export const sendBuy = (slug: string, item: { key: string; price: number; expect?: Record<string, unknown> }, freshId: string, viewer: string, send: typeof post = post): Promise<Sent> =>
+  sendKept("buy", slot("buy", slug, item.key, viewer), freshId, (requestId) => send(slug, "buy", { itemKey: item.key, requestId, price: item.price, ...(item.expect ? { expect: item.expect } : {}) }));
 
 /** `request`: the use form's players, choice and note. A retry sends what the form says now with the earlier id. */
 export const sendUse = (slug: string, ubItemId: string, request: Record<string, unknown>, freshId: string, viewer: string, send: typeof post = post): Promise<Sent> =>
@@ -83,6 +84,15 @@ export const sendGrantUse = (slug: string, grant: NonNullable<RunStep["grant"]>,
 
 // ---------- the calculator's "Buy and use" ----------
 
+/** Has a buy or a use of one of the run's open steps had no certain answer (from here, the store page or before a reload)? */
+export const unansweredIn = (slug: string, run: Run, steps: RunStep[], viewer: string): boolean =>
+  steps.some((s, i) => (s.buy && !run.bought.has(i) && unansweredBuy(slug, s.key, viewer) !== undefined) || (!run.done.has(i) && s.ubItemId !== null && unansweredUse(slug, s.ubItemId, viewer) !== undefined) || (!run.done.has(i) && s.grant !== undefined && unansweredGrant(slug, s.grant, viewer) !== undefined));
+
+/** What is kept of a run once the items and Tickets are read again: only one with a request still unanswered, which the next tap must
+ *  send with the same ids. Any other plan after that is a new run, even one that reads the same as the stopped one. */
+export const keptRun = (slug: string, run: Run | null, steps: RunStep[], viewer: string): Run | null =>
+  (run && unansweredIn(slug, run, steps, viewer) ? run : null);
+
 export type RunStopped = { at: number; reply: Reply; /** It stopped at a purchase, not a use. */ buying: boolean; /** It still isn't known whether that request did anything. */ unsure: boolean };
 
 /**
@@ -99,6 +109,18 @@ export function stopSummary(steps: RunStep[], run: Run, stop: RunStopped): { don
   };
 }
 
+/** The line under a stopped run's reason: what was done, what was bought and not used, what wasn't done, and what to do now. */
+export function stopLine(steps: RunStep[], run: Run, stop: RunStopped): string {
+  const s = stopSummary(steps, run, stop), code = stop.reply.code;
+  const next = code === "duplicate" ? "" : stop.reply.needsAdmin ? " Stop here and give an admin the request id above."
+    : code === "price_changed" ? " Close this to see the new price." : code === "changed" ? " Close this to see the plan as it is now." : " Nothing is charged twice if you tap again.";
+  return `Done so far: ${s.done.length ? s.done.join(", ") : "nothing"}.`
+    + (s.boughtOnly.length ? ` Bought but not used yet: ${s.boughtOnly.join(", ")} (it's in your items).` : "")
+    + (s.maybe ? ` ${s.maybe} may have gone through: check ${stop.buying ? "your items and Tickets" : "Your uses"}.` : "")
+    + (s.notDone.length ? ` Not done: ${s.notDone.join(", ")}.` : "")
+    + next;
+}
+
 /**
  * Buys and uses a plan's steps in order for one player, from where `run` got to; the first refusal or lost answer stops it. A redeemed
  * item's step goes to the redemption route, the others to the store's.
@@ -108,16 +130,21 @@ export async function sendRun(slug: string, playerId: number, steps: RunStep[], 
   for (let i = 0; i < steps.length; i++) {
     if (run.done.has(i)) continue;
     const s = steps[i], id = run.ids[i];
+    // a stat upgrade is bought and used only while it still does what the plan showed
+    const expect = s.kind === "boost" ? { add: s.add ?? {}, weight: s.weight ?? 0 } : undefined;
     if (s.buy && !run.bought.has(i)) {
       mark(i, "buying");
-      const { reply, unsure } = await sendBuy(slug, s, id.buy, viewer, send);
+      const { reply, unsure } = await sendBuy(slug, { key: s.key, price: s.price, ...(expect ? { expect: { ...expect, ...(s.choice ? { choice: s.choice } : {}) } } : {}) }, id.buy, viewer, send);
       if (!reply.ok) return { at: i, reply, buying: true, unsure };
       run.bought.add(i);
     }
     mark(i, "using");
     // a shared OTA goes in one request with both players' points (the server checks them together).
     // Through sendUse, so it shares the kept id with the Use dialog: a use lost there isn't sent as a new one here, or the other way round.
-    const request = { players: [{ id: playerId, ...(s.add ? { add: s.add } : {}) }, ...(s.second ? [{ id: s.second.id, add: s.second.add }] : [])] };
+    // a stat upgrade goes on the one player with the choice the plan picked: what it raises is the item's, not the request's
+    const request = s.kind === "boost"
+      ? { players: [{ id: playerId }], ...(s.choice ? { choice: s.choice } : {}), expect }
+      : { players: [{ id: playerId, ...(s.add ? { add: s.add } : {}) }, ...(s.second ? [{ id: s.second.id, add: s.second.add }] : [])] };
     // a redeemed dev upgrade says which step it was planned as: the server refuses it if the player's dev trait has moved since
     const { reply, unsure } = s.grant
       ? await sendGrantUse(slug, s.grant, s.kind === "dev" ? { ...request, expectItemKey: s.key } : request, id.use, viewer, send)
