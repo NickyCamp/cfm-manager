@@ -64,10 +64,10 @@ test("an OTA that is cheaper is used and the boost isn't suggested", () => {
   assert.equal(p.cost, 15_000);
 });
 
-test("boosts and OTAs share a plan: each covers what it is cheapest at, boosts first", () => {
+test("boosts and OTAs share a plan: each covers what it is cheapest at, OTAs first", () => {
   const catalog = store([AWR2(100), SPD2()], [limit(["c_film"], 1)]);
   const p = plan(catalog, { AWR: 6, SPD: 2 }, { limits: rows(catalog) });
-  assert.deepEqual(shape(p), [["c_speed", false, { SPD: 2 }], ["c_film", false, { AWR: 2 }], ["ota", false, { AWR: 4 }]]);
+  assert.deepEqual(shape(p), [["ota", false, { AWR: 4 }], ["c_speed", false, { SPD: 2 }], ["c_film", false, { AWR: 2 }]]);
   assert.equal(p.cost, 20_100);
   assert.deepEqual(p.blockers, []);
 });
@@ -108,25 +108,41 @@ test("a boost stops at 99, asked for or not", () => {
   assert.match(t.blockers.join(" "), /only give \+2 of \+3/);
 });
 
-test("an OTA stays under the cap with a boost in the plan, and its room counts what the boost adds", () => {
+test("the OTA goes on first, on the room under the cap, and the boost then takes it past", () => {
+  const catalog = store([AWR2(100)], [limit(["c_film"], 1)]);
+  // AWR 88, cap 91, +5 with one +2 upgrade: an OTA to 91, then the upgrade to 93
+  const p = plan(catalog, { AWR: 5 }, { ratings: { AWR: 88 }, limits: rows(catalog) });
+  assert.deepEqual([shape(p), p.cost, p.blockers], [[["ota", false, { AWR: 3 }], ["c_film", false, { AWR: 2 }]], 15_100, []]);
+  const { steps } = runSteps(p.items, [], [], { ota: "u1", c_film: "site:c_film" });
+  assert.deepEqual(steps.map((s) => s.kind), ["ota", "boost"]);
+  // the server takes them in that order, and would refuse the OTA once the upgrade is waiting
+  const awr88 = new Map([[1, { ...me, ratings: { AWR: 88 } }]]);
+  const ota = { players: [{ id: 1, add: { AWR: 3 } }] };
+  const first = checkUseRequest(STARTS, NOW, "ota", 3, [], [], awr88, ota, catalog);
+  assert.ok(first.ok, first.ok ? "" : first.error);
+  const then = checkUseRequest(STARTS, NOW, "c_film", 3, [], [{ itemKey: "ota", details: first.details }], awr88, { players: [{ id: 1 }] }, catalog);
+  assert.ok(then.ok, then.ok ? "" : then.error);
+  assert.equal(checkUseRequest(STARTS, NOW, "ota", 3, [], [{ itemKey: "c_film", details: then.details }], awr88, ota, catalog).ok, false);
+});
+
+test("an OTA stays under the cap with a boost in the plan, and the boost takes none of its room", () => {
   const catalog = store([AWR2(100), FREE(3, 1_000)], [limit(["c_film"], 1), { ...limit(["c_free"], 1), id: "free" }]);
-  // AWR 86, +8: the boost takes it to 88, the capped OTA has room for 3 (not 5), the uncapped one for the other 3
-  const p = plan(catalog, { AWR: 8 }, { ratings: { AWR: 86 }, limits: rows(catalog) });
-  assert.deepEqual(shape(p), [["c_film", false, { AWR: 2 }], ["ota", false, { AWR: 3 }], ["c_free", false, { AWR: 3 }]]);
+  // AWR 88, +8: the capped OTA to 91, the uncapped one to 94, the upgrade to 96
+  const p = plan(catalog, { AWR: 8 }, { ratings: { AWR: 88 }, limits: rows(catalog) });
+  assert.deepEqual(shape(p), [["ota", false, { AWR: 3 }], ["c_free", false, { AWR: 3 }], ["c_film", false, { AWR: 2 }]]);
   assert.deepEqual(p.blockers, []);
   // no uncapped OTA: what neither can add is left out and said, and the rest of the plan stands
   const capped = store([AWR2(100)], [limit(["c_film"], 1)]);
   const q = plan(capped, { AWR: 5, PBK: 2 }, { ratings: { AWR: 90, PBK: 70 }, limits: rows(capped) });
-  assert.deepEqual(q.items.map((i) => i.key), ["c_film", "ota"]);
-  assert.deepEqual(q.items[1].add, { PBK: 2 });
-  assert.deepEqual(q.blockers, ["AWR (Awareness): only +2 of +5 can be added here: OTAs stop at season 3's cap of 91. Only 1 Upgrade is left this season, and this needs 2."]);
+  assert.deepEqual(shape(q), [["ota", false, { AWR: 1, PBK: 2 }], ["c_film", false, { AWR: 2 }]]);
+  assert.deepEqual(q.blockers, ["AWR (Awareness): only +3 of +5 can be added here: OTAs stop at season 3's cap of 91. Only 1 Upgrade is left this season, and this needs 2."]);
   // Christmas Bonus display: no season cap for OTAs either
   assert.deepEqual(plan(capped, { AWR: 5 }, { ratings: { AWR: 88 }, limits: rows(capped), noSeasonCap: true }).blockers, []);
 });
 
 test("an OTA with no season cap and a boost both pass the cap", () => {
   const p = plan(store([FREE(5, 1_000), AWR2(600)]), { AWR: 7 }, { ratings: { AWR: 89 } });
-  assert.deepEqual(shape(p), [["c_film", false, { AWR: 2 }], ["c_free", false, { AWR: 5 }]]);
+  assert.deepEqual(shape(p), [["c_free", false, { AWR: 5 }], ["c_film", false, { AWR: 2 }]]);
   assert.deepEqual(p.blockers, []);
 });
 
@@ -204,7 +220,7 @@ test("a boost that can't be read is left out with a note, and the rest of the pl
   for (const effect of [{ kind: "fixed", choices: [{ key: "a", label: "a", add: { XYZ: 2, SPD: 2 } }] }, { kind: "fixed", choices: null }]) {
     const bad: Catalog = { ...good, items: good.items.map((i) => (i.key === "c_speed" ? { ...i, effect: effect as unknown as CatalogItem["effect"] } : i)) };
     const p = plan(bad, { AWR: 6, SPD: 2 }, { limits: rows(bad) });
-    assert.deepEqual(p.items.map((i) => i.key), ["c_film", "ota"]);
+    assert.deepEqual(p.items.map((i) => i.key), ["ota", "c_film"]);
     assert.deepEqual(p.notes, ["SPEED: its rating boost couldn't be read, so this plan leaves it out."]);
     assert.deepEqual(p.notFromStore.map((n) => n.attr), ["SPD"]);
   }
@@ -267,7 +283,7 @@ function panelInput(m: CalcMine, add: Record<string, number>, o: Partial<PanelIn
 
 test("the panel can run a plan with a boost in it, at the boost's price", () => {
   const got = calcPanel(panelInput(mine(DRILL()), { ACC: 2, AWR: 4 }));
-  assert.deepEqual(got.run.steps.map((s) => [s.kind, s.key, s.choice]), [["boost", "c_drill", "acc"], ["ota", "ota", undefined]]);
+  assert.deepEqual(got.run.steps.map((s) => [s.kind, s.key, s.choice]), [["ota", "ota", undefined], ["boost", "c_drill", "acc"]]);
   assert.deepEqual([got.cost, got.blockers, got.canRun], [20_000, [], true]);
 });
 
@@ -282,10 +298,10 @@ test("with redeemed items in the plan a boost step is picked like any other, fro
   assert.match(none.mixed.steps[at].options[0].rules, /^Store rules: no season cap, counts toward the store's Upgrades limit/);
   const picks = { [none.sigs[at]]: "held:c_drill", [none.sigs[1 - at]]: "redeemed:o" };
   const picked = calcPanel({ ...input, picks });
-  assert.deepEqual(picked.run.steps.map((s) => [s.kind, s.key, s.buy, s.choice, Boolean(s.grant)]), [["boost", "c_drill", false, "acc", false], ["ota", "ota_xl", false, undefined, true]]);
+  assert.deepEqual(picked.run.steps.map((s) => [s.kind, s.key, s.buy, s.choice, Boolean(s.grant)]), [["ota", "ota_xl", false, undefined, true], ["boost", "c_drill", false, "acc", false]]);
   assert.deepEqual([picked.cost, picked.blockers, picked.canRun, picked.mixed!.wasted], [0, [], true, 3]);
   const bought = calcPanel({ ...input, picks: { ...picks, [none.sigs[at]]: "buy:c_drill" } });
-  assert.deepEqual([bought.run.steps[0].buy, bought.run.steps[0].choice, bought.cost], [true, "acc", 5_000]);
+  assert.deepEqual([bought.run.steps[1].buy, bought.run.steps[1].choice, bought.cost], [true, "acc", 5_000]);
 });
 
 test("a boost step offers its own item only, never another upgrade or a redeemed item", () => {

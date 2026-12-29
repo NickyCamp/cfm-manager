@@ -10,8 +10,8 @@
 //   2. the full price of the OTAs used (don't burn an expensive held one when a cheaper one does it),
 //   3. leftover points, 4. how many OTAs.
 // A league's own stat-upgrade items (custom fixed boosts, "+2 SPD") are planned in the same search: whole units of one choice, held
-// first, bought when that is cheapest. Only OTAs have the season's cap (Nick, 2026-12-28): a stat upgrade goes to 99. The upgrades run
-// first, so an OTA's room under the cap counts what they add. The points they raise that nobody asked for count as leftover.
+// first, bought when that is cheapest. Only OTAs have the season's cap (Nick, 2026-12-28): a stat upgrade goes to 99. So the OTAs run
+// first, on the room under the cap, and the upgrades go on top of them. The points they raise that nobody asked for count as leftover.
 import { RATING_KEY, cleanAdd, devTarget, devWaitingText, eligiblePlayers, type PlayerInfo } from "./eligibility";
 import type { HeldRow } from "./catalog";
 import type { LimitRow } from "./limits";
@@ -281,13 +281,13 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   const boostOnly = attrs.map((a) => !kinds.some((k) => k.attributes.has(a)));
   /** A rating a stat upgrade raises here (asked for, or on the side of another). */
   const boosting = attrs.map((a) => boosts.options.some((o) => (o.add[a] ?? 0) > 0));
-  /** What OTAs can still add to a rating once the upgrades have put `gained` on it. */
-  const otaRoom = (i: number, gained: number) => {
+  /** What OTAs can add to a rating. They go on before any upgrade, so an upgrade takes none of this room. */
+  const otaRoom = (i: number) => {
     const bound = kinds.filter((k) => k.attributes.has(attrs[i])).every((k) => k.rule.seasonCap);
-    return boostOnly[i] ? 0 : Math.max(0, (bound ? seasonCap : MAX_RATING) - (have(attrs[i]) as number) - gained);
+    return boostOnly[i] ? 0 : Math.max(0, (bound ? seasonCap : MAX_RATING) - (have(attrs[i]) as number));
   };
   /** A rating OTAs alone can't take as far as asked: only a stat upgrade gets the rest. */
-  const beyondOtas = demand.map((d, i) => boostOnly[i] || d > otaRoom(i, 0));
+  const beyondOtas = demand.map((d, i) => boostOnly[i] || d > otaRoom(i));
   const perPoint = (o: BoostOption) => o.item.price / attrs.reduce((n, a, i) => n + Math.min(o.add[a] ?? 0, demand[i]), 0);
   const candidates = boosts.options.filter((x) => attrs.some((a) => (x.add[a] ?? 0) > 0));
   /** The one item on the list for a rating OTAs can't deliver. */
@@ -319,7 +319,7 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   /** What the OTAs are asked for after the upgrades: all that is left, or as far as they can go. */
   const forOtas = (gained: Record<string, number>) => demand.map((d, i) => {
     const left = d - Math.min(gained[attrs[i]] ?? 0, d);
-    return boosting[i] ? Math.min(left, otaRoom(i, gained[attrs[i]] ?? 0)) : left;
+    return boosting[i] ? Math.min(left, otaRoom(i)) : left;
   });
 
   // only limits on an item this plan can use matter. On a season's first day they are judged by the new season too, which is never
@@ -357,7 +357,6 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
     const value = Object.entries(units).reduce((a, [key, n]) => a + n * itemOfKey(key).price, 0);
     const waste = Object.values(gained).reduce((a, b) => a + b, 0) - covered.reduce((a, b) => a + b, 0);
     const used = boostCounts.reduce((a, b) => a + b, 0);
-    const room = underCap.map((r, i) => Math.max(0, r - (gained[attrs[i]] ?? 0)));
     const visit = (i: number) => {
       if (i === kinds.length) {
         const capacity = counts.reduce((a, c, j) => a + c * kinds[j].rule.points, 0);
@@ -369,7 +368,7 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
         const score: Candidate["score"] = [short, spend + buyCost, value + price, capacity - need + waste, used + counts.reduce((a, c) => a + c, 0)];
         if (!better(score, best?.score ?? null) || !fits(counts, units)) return;
         const bins = kinds.flatMap((k, j) => new Array(counts[j]).fill(binOf(k)));
-        if (!split(rest, bins, room)) return;
+        if (!split(rest, bins, underCap)) return;
         best = { counts: [...counts], boosts: [...boostCounts], score };
         return;
       }
@@ -407,7 +406,6 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   }
   const chosen = best as Candidate;
 
-  // the boosts first: a season-capped OTA is judged with them already on
   const remaining = [...demand], gained: Record<string, number> = {};
   const heldLeft = new Map<string, number>(tried.map((t) => [t.o.key, heldOfKey(t.o.key)]));
   const boosted: PlanItem[] = tried
@@ -426,8 +424,6 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
     })
     .sort((a, b) => Number(b.fromHeld) - Number(a.fromHeld));
   const open = forOtas(gained);
-  const after = { ...ratings };
-  for (const [code, n] of Object.entries(gained)) after[code] = (have(code) as number) + n;
   // what neither the upgrades nor the OTAs can add: said, with what is in the way
   attrs.forEach((a, i) => {
     const got = Math.min(gained[a] ?? 0, demand[i]) + open[i];
@@ -449,7 +445,7 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
   });
 
   const bins = kinds.flatMap((k, j) => new Array(chosen.counts[j]).fill(null).map(() => k));
-  const alloc = split(open, bins.map(binOf), underCap.map((r, i) => Math.max(0, r - (gained[attrs[i]] ?? 0))))!;
+  const alloc = split(open, bins.map(binOf), underCap)!;
   const left = new Map(kinds.map((k, j) => [k.key, held[j]] as const));
   const items: PlanItem[] = bins.map(({ key, item, rule }, j) => {
     const add: Record<string, number> = {};
@@ -466,13 +462,14 @@ export function planOtas(input: OtaPlanInput): OtaPlan {
 
   // the rules have the last word: anything checkOtaUse refuses is a blocker, not a plan
   for (const it of items) {
-    const errs = checkOtaUse(it.key, season, [{ playerId: "plan", position, ratings: after, add: it.add }], input.noSeasonCap ? { seasonCap: false } : {}, catalog);
+    const errs = checkOtaUse(it.key, season, [{ playerId: "plan", position, ratings, add: it.add }], input.noSeasonCap ? { seasonCap: false } : {}, catalog);
     for (const e of errs) blockers.push(e);
   }
 
   const boostBuys = Object.entries(boostUnits(chosen.boosts)).map(([key, n]) => ({ key: key as OtaKey, label: itemOfKey(key).label, qty: Math.max(0, n - heldOfKey(key)), price: itemOfKey(key).price }));
   const buy = [...boostBuys, ...kinds.map((k, j) => ({ key: k.key, label: k.item.label, qty: Math.max(0, chosen.counts[j] - held[j]), price: k.item.price }))].filter((b) => b.qty > 0);
-  items.unshift(...boosted);
+  // the upgrades after every OTA: an OTA can't go on a rating an upgrade has already taken past the cap
+  items.push(...boosted);
   return withNotes({
     ...base, items, buy,
     cost: buy.reduce((a, b) => a + b.qty * b.price, 0),

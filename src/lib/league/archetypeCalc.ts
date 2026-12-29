@@ -263,25 +263,24 @@ function solve(start: number[], mins: Map<number, number>, cons: { f: CalcFormul
   const units = boosts.map(() => 0);
   /** What the upgrades in the path add to a rating. */
   const given = (i: number) => boosts.reduce((a, b, j) => a + units[j] * (b.find(([x]) => x === i)?.[1] ?? 0), 0);
-  /** The ratings with `k` more (or fewer) of upgrade `j`: an upgrade goes on first, so single points only keep the room left under
-   *  the cap. null: a rating would pass 99. */
+  /** Can another single point go on rating `i`? They go on before any upgrade, so what an upgrade adds takes none of the room under
+   *  the cap; 99 is as far as any rating goes. */
+  const pointRoom = (i: number) => r[i] - given(i) < single(i) && r[i] < top(i);
+  /** The ratings with `k` more (or fewer) of upgrade `j`, on top of the single points. null: a rating would pass 99. */
   const withUnits = (j: number, k: number) => {
     const next = [...r];
     for (const [i, n] of boosts[j]) {
-      const had = given(i), now = had + k * n, points = r[i] - start[i] - had;
-      next[i] = start[i] + now + Math.min(points, Math.max(0, single(i) - start[i] - now));
+      next[i] += k * n;
       if (next[i] > top(i)) return null;
     }
     return next;
   };
   /** The fewest of upgrade `j` that take rating `i` to at least `to`. */
   const raise = (j: number, i: number, to: number) => {
-    if (!boosts[j].some(([x]) => x === i)) return null;
-    for (let k = 1; ; k++) {
-      const next = withUnits(j, k);
-      if (!next) return null;
-      if (next[i] >= to) return { j, k, next };
-    }
+    const n = boosts[j].find(([x]) => x === i)?.[1];
+    if (!n) return null;
+    const k = Math.max(1, Math.ceil((to - r[i]) / n)), next = withUnits(j, k);
+    return next && { j, k, next };
   };
   const moved = (next: number[]) => next.reduce((a, v, x) => a + v - r[x], 0);
   const capped = new Set<number>();
@@ -289,8 +288,11 @@ function solve(start: number[], mins: Map<number, number>, cons: { f: CalcFormul
     if (r[i] >= min) continue;
     const label = labels[RATING_KEYS[i]] || RATING_KEYS[i];
     if (min > cap(i)) return { reason: `needs ${label} ${min}${locked.has(i) && !boosted.has(i) ? `, which ${rules.why?.[RATING_KEYS[i]] || "the store can't raise"}` : `, above the ${boosted.has(i) ? 99 : rules.cap} cap`}` };
-    if (min <= single(i)) { r[i] = min; continue; }
-    // only a stat upgrade gets there: the one that moves the fewest points
+    // single points as far as they go (under the cap), then the upgrades on top
+    const reach = Math.min(min, single(i) + given(i));
+    r[i] = Math.max(r[i], reach);
+    if (r[i] >= min) continue;
+    // only a stat upgrade gets the rest of the way: the one that moves the fewest points
     let got: ReturnType<typeof raise> = null;
     for (let j = 0; j < boosts.length; j++) {
       const x = raise(j, i, min);
@@ -306,7 +308,7 @@ function solve(start: number[], mins: Map<number, number>, cons: { f: CalcFormul
     if (m.every(Boolean)) break;
     const gain = new Map<number, number>();
     const all = new Map<number, number>();
-    cons.forEach((_, ci) => { if (!m[ci]) for (const [i, w] of weights[ci]) { all.set(i, (all.get(i) || 0) + w); if (r[i] < single(i)) gain.set(i, (gain.get(i) || 0) + w); } });
+    cons.forEach((_, ci) => { if (!m[ci]) for (const [i, w] of weights[ci]) { all.set(i, (all.get(i) || 0) + w); if (pointRoom(i)) gain.set(i, (gain.get(i) || 0) + w); } });
     let best = -1, bg = 0;
     for (const [i, g] of gain) if (g > bg) { bg = g; best = i; }
     // A better rating is at the cap (not store-locked): spill into Awareness instead.
@@ -321,7 +323,7 @@ function solve(start: number[], mins: Map<number, number>, cons: { f: CalcFormul
     let up: ReturnType<typeof raise> = null, upGain = best < 0 || !boosts.length ? 0 : useful(r.map((v, i) => (i === best ? v + 1 : v)));
     for (let j = 0; j < boosts.length; j++) {
       for (const [i] of boosts[j]) {
-        if (r[i] < single(i)) continue;
+        if (pointRoom(i)) continue;
         const x = raise(j, i, r[i] + 1);
         if (!x) continue;
         const g = useful(x.next);

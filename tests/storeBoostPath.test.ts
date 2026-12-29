@@ -6,7 +6,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { ArchetypeTool } from "../src/app/l/[slug]/archetypes/ArchetypeTool";
-import { fastestPath, pathRules, type CalcAbility, type CalcArch, type PathRules, type PathTarget } from "../src/lib/league/archetypeCalc";
+import { fastestPath, pathRules, type CalcAbility, type CalcArch, type CalcReq, type PathRules, type PathTarget } from "../src/lib/league/archetypeCalc";
 import realArch from "../src/lib/league/archetypes.json";
 import { RATING_KEYS, RATING_LABEL } from "../src/lib/league/ratings";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
@@ -59,11 +59,25 @@ test("only single points stop at the season's cap: an upgrade goes on past it, t
   assert.deepEqual(steps(path(W, { [SPD]: 98, [AWR]: 91 }, { boosts: [{ [SPD]: 2 }] }, 96)), "can't get there: the ratings that feed it are maxed out");
 });
 
-test("an upgrade goes on first, so single points only keep the room left under the cap", () => {
-  // AWR 89: two points to the cap, then one +3 upgrade lands on 92, not 94
-  assert.deepEqual(steps(path({ [AWR]: 1 }, { [AWR]: 89 }, { boosts: [{ [AWR]: 3 }] }, 92)), { [AWR]: 92 });
-  // the next one up is two upgrades: 93 isn't a number he can get to
-  assert.deepEqual(steps(path({ [AWR]: 1 }, { [AWR]: 89 }, { boosts: [{ [AWR]: 3 }] }, 93)), { [AWR]: 95 });
+test("single points go on first, under the cap, and the upgrade goes on top of them", () => {
+  const awr = (from: number, to: number, add = 2) => steps(path({ [AWR]: 1 }, { [AWR]: from }, { boosts: [{ [AWR]: add }] }, to));
+  // AWR 88, cap 91, +5 and a +2 upgrade: points to 91, the upgrade to 93
+  assert.deepEqual(awr(88, 93), { [AWR]: 93 });
+  assert.deepEqual([awr(89, 92, 3), awr(89, 94, 3), awr(89, 95, 3)], [{ [AWR]: 92 }, { [AWR]: 94 }, { [AWR]: 95 }]);
+});
+
+test("a single point still has its room after an upgrade has raised the rating, never past 99", () => {
+  const w = { [SPD]: 0.5, [AWR]: 0.5 }, both = [{ [SPD]: 2, [AWR]: 1 }];
+  const need = (...reqs: CalcReq[]): CalcAbility[] => [{ key: "a", title: "A", kind: "Superstar", tiers: [{ tier: "Bronze", pos: ["WR"], slots: [1], reqs }] }];
+  const go = (abilities: CalcAbility[], have: Record<string, number>, cap: number) =>
+    fastestPath({ kind: "ability", key: "a", tier: "Bronze" }, { arch: arch(w), pos: "WR", dev: 2, ratings: at(have), offset: 0, slots: [50], abilities, labels: RATING_LABEL }, { cap, locked: [SPD], boosts: both });
+  // the upgrade takes AWR to 91; the archetype still needs a little, and AWR's one point under the cap is still there
+  assert.deepEqual(steps(go(need(["rating", SPD, 83], ["arch", "Made", 88]), { [SPD]: 81, [AWR]: 90 }, 91)), { [SPD]: 83, [AWR]: 92 });
+  // a requirement on the rating an upgrade already raised takes a point, not another upgrade
+  assert.deepEqual(steps(go(need(["rating", SPD, 82], ["rating", AWR, 92]), { [SPD]: 80, [AWR]: 90 }, 91)), { [SPD]: 82, [AWR]: 92 });
+  // Christmas Bonus: the cap is 99, and points on top of an upgrade stop there too (only a 100th point would reach 93)
+  const xmas = fastestPath({ kind: "ability", key: "a", tier: "Bronze" }, { arch: arch({ [SPD]: 0.4, [AWR]: 0.6 }), pos: "WR", dev: 2, ratings: at({ [SPD]: 80, [AWR]: 98 }), offset: 0, slots: [50], abilities: need(["rating", SPD, 82], ["arch", "Made", 93]), labels: RATING_LABEL }, { cap: 99, locked: [SPD], boosts: both });
+  assert.equal(xmas.ok, false);
 });
 
 test("what an upgrade also raises comes with it, and stops it at 99", () => {
@@ -77,6 +91,8 @@ test("an ability's rating requirement is met by upgrades, or refused at 99", () 
   const go = (abilities: CalcAbility[], have: Record<string, number>, boosts: Record<string, number>[]) =>
     fastestPath({ kind: "ability", key: "a", tier: "Bronze" }, { arch: arch(W), pos: "WR", dev: 2, ratings: at(have), offset: 0, slots: [50], abilities, labels: RATING_LABEL }, { cap: 91, locked: [SPD, ACC], boosts });
   assert.deepEqual(steps(go(need([SPD, 83]), HAVE, [{ [SPD]: 2 }])), { [SPD]: 84 });
+  // a requirement past the cap: single points fill up to it (91), then the upgrade goes on top (93, not 94)
+  assert.deepEqual(steps(go(need([AWR, 93]), { ...HAVE, [AWR]: 88 }, [{ [AWR]: 2 }])), { [AWR]: 93 });
   // the upgrade that moves the fewest points
   assert.deepEqual(steps(go(need([SPD, 81]), HAVE, [{ [SPD]: 5 }, { [SPD]: 2 }])), { [SPD]: 82 });
   assert.equal(steps(go(need([SPD, 99]), { ...HAVE, [SPD]: 98 }, [{ [SPD]: 2 }])), "needs Speed 99, which no store upgrade reaches without passing 99");

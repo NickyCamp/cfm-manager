@@ -81,10 +81,10 @@ test("points only a stat upgrade wastes can't go to a teammate, and one picked e
 test("leftover still goes to a teammate with a boost in the plan, on the right OTA", () => {
   const catalog = store([SPD()]);
   const base = plan(catalog, { SPD: 2, AWR: 2 });
-  assert.deepEqual(base.items.map((i) => i.key), ["c_speed", "ota"]);
+  assert.deepEqual(base.items.map((i) => i.key), ["ota", "c_speed"]);
   const split = splitLeftover(base, me, mate, { PBK: 3 }, 3, catalog);
-  assert.deepEqual([split.blockers, split.items[0].second, split.items[1].second?.add], [[], undefined, { PBK: 3 }]);
-  // the same through the source picker: the share sits on the OTA step, not one along for the boost before it
+  assert.deepEqual([split.blockers, split.items[0].second?.add, split.items[1].second], [[], { PBK: 3 }, undefined]);
+  // the same through the source picker, whatever order the steps come in: the share sits on the OTA step
   const steps: ShapeStep[] = [
     { kind: "boost", key: "c_speed", label: "SPEED", price: 5_000, add: { SPD: 2 }, waste: 0 },
     { kind: "ota", key: "ota", label: "OTA", price: 15_000, add: { AWR: 2 }, points: 2, leftover: 5 },
