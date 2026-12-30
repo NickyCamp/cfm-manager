@@ -86,6 +86,7 @@ import { redemptionChannelsCmd } from "./redemptionChannels";
 import { isWheelCommand, wheelChoices, wheelCmd } from "./wheelCommands";
 import { redemptionEventChoices, redemptionUpdateCmd } from "./redemptionCommands";
 import { realEnv as redeemEnv, redeemAutocomplete, redeemCmd } from "./redeemCommands";
+import { freeMissCmd } from "./freeMiss";
 import { tradeChannelsCmd } from "./tradeChannels";
 import { txChannelsCmd } from "./txChannels";
 import { packChannelProblem, packChannelsCmd } from "./packChannels";
@@ -925,6 +926,10 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
     case "store": {
       if (via !== "server") return reply("Run /store in the league's own Discord server (linked with `/link`).");
       return storeCmd(i, lg.slug, storeEnv(base));
+    }
+    case "freemiss": {
+      if (via !== "server") return reply("Run /freemiss in the league's own Discord server (linked with `/link`).");
+      return freeMissCmd(i, lg.slug);
     }
     case "redeem": {
       if (via !== "server") return reply("Run /redeem in the league's own Discord server (linked with `/link`).");

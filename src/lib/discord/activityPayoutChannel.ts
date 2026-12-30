@@ -90,6 +90,7 @@ const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
 export function statusLabel(r: PayoutRow): string {
   switch (r.status) {
     case "paid": return `${r.byHand ? "Paid by hand" : "Paid"}${r.paid !== r.payout ? ` ${n0(r.paid)}` : ""}${notSent(r) ? (r.markedLeft ? " · left the league" : " · not on a team") : r.difference > 0 ? ` · ${n0(r.difference)} owed` : ""}`;
+    case "final": return "";
     case "left": return r.markedLeft ? "Left the league" : "Not on a team now";
     case "unpaid": case "failed": return "Unpaid";
     case "unlinked": return "Not linked";
@@ -107,7 +108,7 @@ const streakLabel = (r: PayoutRow) => (r.topUp && !r.left ? `+${n0(r.topUp)} not
 
 /** Nobody on a finished season's table can still be paid, a paid user whose season turned out to be worth more included, or who
  *  has a streak bonus still to be sent. */
-const settled = (v: PayoutView) => v.payable && v.rows.every((r) => (r.status === "paid" && r.difference <= 0 && !(r.topUp > 0 && !r.left)) || r.status === "nothing" || notSent(r));
+const settled = (v: PayoutView) => v.final || v.payable && v.rows.every((r) => (r.status === "paid" && r.difference <= 0 && !(r.topUp > 0 && !r.left)) || r.status === "nothing" || notSent(r));
 
 /** A short fingerprint of the figures a table shows: each user's payout, who's left out as on no team, and the two amounts. It goes in the
  *  button's id, so someone who is back since the table was drawn isn't paid by a press that didn't show them. */
@@ -118,11 +119,16 @@ export type PostModel = { picture: PayoutPicture; content: string; components: u
 
 export function postModel(v: PayoutView, o: { slug: string; leagueName: string }): PostModel {
   const rates = `${n0(v.rates.base)} − ${n0(v.rates.perMiss)} per miss`;
-  const label = `${v.season} activity payouts${v.payable ? "" : " · Projected"}`;
+  // the table explains a payout, so only the free misses that count for it; with no payout, all of them
+  const freeShown = (r: PayoutRow) => r.free + (v.final ? r.spent + r.endFree : 0);
+  const label = `${v.season} activity payouts${v.final ? " · No payout" : v.payable ? "" : " · Projected"}`;
   const { streak } = v;
   const bonuses = streak.on ? `No Miss streak bonus: 2 in a row ${n0(streak.two)} · 3 in a row ${n0(streak.three)} · 4+ ${n0(streak.four)} (highest only)` : "";
   const rows = [...v.rows].sort((a, b) => a.misses - b.misses || a.name.localeCompare(b.name))
-    .map((r) => ({ name: r.name, teams: r.teams, misses: r.misses, payout: r.payout, status: statusLabel(r), ...(streak.on ? { streak: streakLabel(r) } : {}) }));
+    .map((r) => ({ name: r.name, teams: r.teams, misses: r.misses, ...(v.rows.some((x) => freeShown(x)) ? { free: freeShown(r) } : {}), payout: r.payout, status: statusLabel(r), ...(streak.on ? { streak: streakLabel(r) } : {}) }));
+  if (v.final) {
+    return { picture: { title: label, subtitle: `${o.leagueName} · final season`, rows, total: 0, noPayout: true }, content: [`**${label}**`, v.why, v.freeNote].filter(Boolean).join("\n"), components: [] };
+  }
   const total = v.rows.reduce((s, r) => s + r.payout, 0);
   const paid = v.rows.reduce((s, r) => s + r.paid, 0);
   const owed = v.rows.reduce((s, r) => s + (r.status === "unpaid" || r.status === "failed" || r.status === "unlinked" ? r.payout : notSent(r) ? 0 : Math.max(0, r.difference) + r.topUp), 0);
@@ -130,6 +136,7 @@ export function postModel(v: PayoutView, o: { slug: string; leagueName: string }
     `**${label}**`,
     `${rates}. Total: ${n0(total)} Tickets.`,
     bonuses ? `${bonuses}.` : "",
+    v.freeNote,
     v.rows.some((r) => r.bonusPending) ? "Pending: that bonus can't be worked out yet. The rest of the payout isn't held." : "",
     v.payable ? `Paid ${n0(paid)} · still unpaid ${n0(owed)}.` : v.why,
     v.payable && v.blocked ? "Tickets can't be sent from here right now." : "",

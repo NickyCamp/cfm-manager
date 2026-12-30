@@ -91,6 +91,8 @@ export function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[
     time: new Date("2027-03-01T12:00:00.000Z"), noWallet: Boolean(o.noWallet),
     /** Storage can't be asked, so `d` is only a copy from before. */
     stale: false, noData: false,
+    /** A top-up holds the lock. waits: how often one was waited for. */
+    held: false, waits: 0,
     answer: (async () => ({ ok: true, id: 7 })) as () => Promise<Sent>,
   };
   const deps: PayoutDeps = {
@@ -102,7 +104,7 @@ export function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[
     db: payoutDb(db.client),
     wallet: async () => (w.noWallet ? null : { guildId: "guild", field: "cash" }),
     send: async (a) => {
-      assert.equal(w.rows.find((r) => r.discord_user_id === a.discordId)?.status, "paying", "the row is claimed before UnbelievaBoat is called");
+      assert.equal(w.rows.find((r) => r.discord_user_id === a.discordId && r.season === a.season)?.status, "paying", "the row is claimed before UnbelievaBoat is called");
       w.calls.push(a);
       return w.answer();
     },
@@ -111,6 +113,14 @@ export function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[
     saveRates: async (_l, rates: Rates) => { w.settings = { ...w.settings, activityPayout: rates }; return null; },
     saveStreak: async (_l, cfg) => { w.settings = { ...w.settings, activityStreakBonus: cfg }; return null; },
     saveChannel: async (_l, on) => { w.settings = { ...w.settings, activityPayoutPosting: on }; return null; },
+    // one at a time, as the league's lock is: a second asker is told it's busy
+    lock: async (_l, busy, fn) => {
+      if (w.held) return busy;
+      w.held = true;
+      try { return await fn(); }
+      finally { w.held = false; }
+    },
+    sleep: async () => { w.waits++; await new Promise((done) => setTimeout(done, 5)); },
     saveMark: async (_l, edit) => { edit(w.st); return null; },
     removeChannel: async () => ({}),
     now: () => w.time,

@@ -5,7 +5,7 @@ import type { Team } from "../league/types";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
 
-export type ActivityRow = { user: string; /** EA gamertag, shown beside the name (Nick, 2026-12-02) */ tag?: string | null; key?: string; team?: Team; teamAbbr: string; played: number; missed: number; seasons?: number; perSeason?: (number | null)[] };
+export type ActivityRow = { user: string; /** EA gamertag, shown beside the name (Nick, 2026-12-02) */ tag?: string | null; key?: string; team?: Team; teamAbbr: string; played: number; missed: number; /** Free misses used on those (the payout and streak take them off; `missed` doesn't). */ free?: number; seasons?: number; perSeason?: (number | null)[] };
 
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
 const ROW = 40;
@@ -27,7 +27,7 @@ export async function renderActivity(o: { title: string; subtitle: string; rows:
   const seasonCols = o.seasonLabels || [];
   const cycle = seasonCols.length > 0;
   const cols: [string, number][] = [["#", 46], ["", 40], ["User", 180], ["Gamertag", 220], ["Team", 70], ["Miss %", 100], ["Games", 80],
-    ...(cycle ? [["Seasons", 86] as [string, number]] : [["Played", 80] as [string, number]]), ["Misses", 84], ...seasonCols.map((l) => [l, 92] as [string, number])];
+    ...(cycle ? [["Seasons", 86] as [string, number]] : [["Played", 80] as [string, number]]), ["Misses", 84], ["Free", 70], ...seasonCols.map((l) => [l, 92] as [string, number])];
   const W = Math.max(900, cols.reduce((s, [, w]) => s + w, 0) + 64);
   const teams = [...new Map(o.rows.filter((r) => r.team).map((r) => [r.team!.id, r.team!])).values()];
   const logos = new Map(await Promise.all(teams.map(async (t) => [t.id, await logoOf(t).catch(() => undefined)] as const)));
@@ -61,6 +61,7 @@ export async function renderActivity(o: { title: string; subtitle: string; rows:
               {cell(80, String(games))}
               {cycle ? cell(86, (r.seasons ?? 0).toFixed(1)) : cell(80, String(r.played))}
               {cell(84, String(r.missed), { bold: true })}
+              {cell(70, r.free ? String(r.free) : "—", { color: r.free ? INK : SOFT })}
               {seasonCols.map((_, k) => <div key={k} style={{ display: "flex" }}>{cell(92, r.perSeason?.[k] == null ? "—" : String(r.perSeason[k]), { color: SOFT })}</div>)}
             </div>
           );

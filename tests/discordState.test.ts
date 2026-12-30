@@ -250,7 +250,7 @@ test("/set: a post that times out doesn't lose the recount of a wrapped week", a
   assert.equal(x.st().games["2"].how, "missed");
   writeData(x.slug, { ...x.data, games: x.data.games.map((g) => (g.id === 2 ? { ...g, final: true, simmed: false, as: 3, hs: 7 } : g)) });
   x.discord.on = (m) => (m === "POST" || m === "PATCH" ? "throw" : undefined);
-  assert.equal(await activityAfterForce(x.slug, 2), " Activity tracker updated.");
+  assert.match(await activityAfterForce(x.slug, 2), /^ Activity tracker updated\. Activity charts couldn't be posted: .*; the next advance or an admin edit draws them again\.$/);
   assert.equal(x.st().games["2"].how, "played");
 });
 

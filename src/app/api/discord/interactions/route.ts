@@ -21,6 +21,7 @@ import { findPlayerModal, pickSpotModal, tradeBuilderTap } from "@/lib/discord/t
 import { helpAutocomplete, helpReply, webReply } from "@/lib/discord/help";
 import { realEnv as storeEnv, storeTap } from "@/lib/discord/storeCommands";
 import { isRedeemTap, realEnv as redeemEnv, redeemTap } from "@/lib/discord/redeemCommands";
+import { freeMissAck, freeMissTap, isFreeMissTap } from "@/lib/discord/freeMiss";
 import { QUEUE_APPLY, QUEUE_CANCEL, QUEUE_MODAL, queueCancelGate, queueTap, realQueueEnv } from "@/lib/discord/storeQueue";
 import { grantQueueEnv } from "@/lib/discord/redemptionCommands";
 import { GRANT_QUEUE_IDS } from "@/lib/discord/redemptionTracker";
@@ -218,6 +219,24 @@ export async function POST(req: Request) {
     });
     return NextResponse.json({ type: 6 });
   }
+  // /freemiss: a season, Confirm and Cancel (private). The same way: answer at once, then edit the message.
+  if (i.type === COMPONENT && isFreeMissTap(cid)) {
+    const ack = freeMissAck(i as ComponentInteraction);
+    after(async () => {
+      try {
+        const r = await freeMissTap(i as ComponentInteraction);
+        if (r.message) await editOriginal(i.application_id, i.token, r.message);
+        if (r.reply) await followUpPrivate(i.application_id, i.token, r.reply);
+      } catch (e) {
+        console.error("discord free miss tap failed", e);
+        const failed = "Something went wrong. Run `/freemiss` again to see whether it went through.";
+        // a confirmation already says it's working, so that message is the one to change
+        if (ack.type === 7) await editOriginal(i.application_id, i.token, { content: failed, components: [] });
+        else await followUpPrivate(i.application_id, i.token, failed);
+      }
+    });
+    return NextResponse.json(ack);
+  }
   // #trade-proposals: Approve / Reject (admins). Answer at once, then save the vote and edit the post.
   if (i.type === COMPONENT && cid.startsWith("tv|")) {
     after(async () => {
@@ -299,7 +318,7 @@ export async function POST(req: Request) {
       if (problem) return NextResponse.json({ type: 4, data: { content: problem, flags: 1 << 6 } });
     }
     // Settings changes reply only to the person who ran them; everything else is public.
-    const quiet = ["link", "unlink", "notify", "myleague", "alertvideo", "removealertvideo", "connect", "marketchannels", "gamechannels", "set", "cpugame", "activitychannels", "tradechannels", "transactionchannels", "auditchannels", "storetracker", "store", "redeem", "redemptionchannels", "redemptionupdate", "wheelassign", "wheeldouble", "wheelbust", "packchannels", "trade", "balance", "bets", "payouts"].includes(i.data?.name || "")
+    const quiet = ["link", "unlink", "notify", "myleague", "alertvideo", "removealertvideo", "connect", "marketchannels", "gamechannels", "set", "cpugame", "activitychannels", "tradechannels", "transactionchannels", "auditchannels", "storetracker", "store", "redeem", "freemiss", "redemptionchannels", "redemptionupdate", "wheelassign", "wheeldouble", "wheelbust", "packchannels", "trade", "balance", "bets", "payouts"].includes(i.data?.name || "")
       // /audit: the results post in the Audits category; the runner gets a private pointer to them
       || i.data?.name === "audit";
     after(async () => {

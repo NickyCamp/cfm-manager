@@ -4,7 +4,7 @@
 // Nothing here writes the activity tracker's state: a failure costs this tab only.
 import { confirmLeagueData, forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import type { LeagueData } from "@/lib/league/types";
-import { markLeftLeague, markPlaysAs, readActivity, seasonUsers, seasonYears, unwrappedWeeks, type ActivityState } from "@/lib/discord/activity";
+import { markLeftLeague, markPlaysAs, readActivity, safeFreeLedger, seasonUsers, seasonYears, unwrappedWeeks, readFree, type ActivityState } from "@/lib/discord/activity";
 import { leagueBySlug } from "@/lib/discord/links";
 import { LOCK_UNREAD, withLeagueLock } from "@/lib/discord/lock";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
@@ -12,8 +12,9 @@ import { bookKey, discordLinkOf, moveTickets, storeWalletConfig, usesTickets, ty
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { payoutDb, type PayoutDb } from "./db";
-import { markByHand, markDifference, resolvePayout, sendPayout, type Sent } from "./pay";
-import { bonusMark, currentAccounts, parseRates, parseStreak, payoutRows, payUsers, postingOn, ratesOf, recordsOf, streakCfgOf, toMark, seasonState, tierAmounts, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates, type StreakCfg } from "./rules";
+import { claimPayout, finishPayout, markByHand, markDifference, resolvePayout, type PayArgs, type PayResult, type Sent } from "./pay";
+import { PAYMENT_BUSY, payoutLock } from "./paidOn";
+import { bonusMark, unsentMark, currentAccounts, parseRates, parseStreak, payoutRows, payUsers, postingOn, ratesOf, recordsOf, streakCfgOf, toMark, seasonState, tierAmounts, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates, type StreakCfg } from "./rules";
 import { safeStreaks } from "./streak";
 
 export type PayoutView = {
@@ -24,11 +25,15 @@ export type PayoutView = {
   /** The No Miss streak bonus: whether the league has it on, and its amounts. */
   streak: StreakCfg;
   payable: boolean;
+  /** The cycle's last season: it has no payout. */
+  final: boolean;
   /** Why this season can't be paid yet ("" when it can). */
   why: string;
   /** Why no payment can be sent at all ("" when one can): the database or Tickets aren't ready. */
   blocked: string;
   rows: PayoutRow[];
+  /** Why the free misses aren't in the figures ("" when they are). */
+  freeNote: string;
   /** False: who runs each team right now couldn't be read, so nobody can be paid and nobody is shown as having left. */
   current: boolean;
   /** EA's user on each team right now, for "Now plays as…". */
@@ -55,6 +60,9 @@ export type PayoutDeps = {
   /** Changes the payout marks in the league's activity state. */
   saveMark(leagueId: string, edit: (st: ActivityState) => void): Promise<string | null>;
   saveChannel(leagueId: string, on: boolean): Promise<string | null>;
+  /** One bonus top-up at a time reads its figures and takes its row, and no free miss is undone meanwhile (paidOn.ts). */
+  lock: typeof payoutLock;
+  sleep(ms: number): Promise<void>;
   /** Deletes #activity-payouts and forgets its posts. */
   removeChannel(slug: string): Promise<{ problem?: string }>;
   now(): Date;
@@ -128,11 +136,14 @@ export const realDeps: PayoutDeps = {
     const r = await updateLeagueSettings(leagueId, (s) => { s.activityPayoutPosting = on; return s; });
     return r.ok ? null : r.error || "Couldn't save that.";
   },
+  lock: payoutLock,
+  sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
   // loaded when used: the channel's code reads this file
   removeChannel: async (slug) => (await import("@/lib/discord/activityPayoutChannel")).removePayoutChannel(slug),
   now: () => new Date(),
 };
 
+export const FINAL_WHY = "This is the cycle's final season, so it has no payout: these numbers are for the record only.";
 export const NOT_READY = "The database isn't ready for payouts yet: migration 0028 hasn't been applied.";
 const UNREAD = "Couldn't read the payout records, so nothing can be paid right now. Reload in a moment.";
 const NO_WALLET = "Tickets aren't set up: the site needs UnbelievaBoat and the league's linked Discord server (/link).";
@@ -166,30 +177,47 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   if (!st || !d) {
     // tracking is set up but there's no data to read: not the same as not set up
     const noData = Boolean(st);
-    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], rates, streak, payable: false, why: "", blocked: noData ? NO_CURRENT : "", rows: [], current: false, teamUsers: [], channel: { on, tickets: false } };
+    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], rates, streak, payable: false, final: false, why: "", blocked: noData ? NO_CURRENT : "", rows: [], freeNote: "", current: false, teamUsers: [], channel: { on, tickets: false } };
     return { view, users: [], records: [], wallet: null, dbError: "", noData };
   }
   const seasons = seasonYears(st, d);
   const season = asked != null && seasons.includes(asked) ? asked : d.season.year;
   const activity = seasonUsers(st, d, season);
-  const [members, stored, wallet, tickets] = await Promise.all([deps.members(leagueId), deps.db.list(leagueId, season), deps.wallet(slug).catch(() => null), deps.usesTickets(slug).catch(() => false)]);
+  // every season's records: a free miss a payment used stays with the season it paid
+  const [members, all, wallet, tickets] = await Promise.all([deps.members(leagueId), deps.db.list(leagueId, null), deps.wallet(slug).catch(() => null), deps.usesTickets(slug).catch(() => false)]);
+  const stored = all.ok ? { ok: true as const, rows: all.rows.filter((r) => r.season === season) } : all;
   // no user on any team is a bad read, not a league everyone left
   const accounts = confirmed ? currentAccounts(d.teams) : null;
   const current = accounts?.size ? accounts : null;
-  const users = payUsers(activity, members, current, { playsAs: st.stillHere?.[String(season)], left: st.leftLeague?.[String(season)] });
+  const listed = payUsers(activity, members, current, { playsAs: st.stillHere?.[String(season)], left: st.leftLeague?.[String(season)] });
+  // no table means nothing was paid; after a failed read nobody knows what's been used, so no free misses are counted
+  const free = readFree(safeFreeLedger(st, d, members, all.ok ? all.rows : all.missing ? [] : null), (ledger) =>
+    listed.map((u) => ({ ...u, free: ledger?.freeFor(season, u.keys) ?? 0, spent: ledger?.spentFor(season, u.keys) ?? 0, endFree: ledger?.endFor(season, u.keys) ?? 0 })));
+  const users = free.value;
   const teamUsers = current ? d.teams.map((t) => ({ name: (t.user || "").trim(), team: t.abbr })).filter((t) => t.name).sort((a, b) => a.name.localeCompare(b.name)) : [];
-  const state = seasonState({ season, now: d.season, activitySeason: st.season, unwrapped: unwrappedWeeks(st, d).length });
+  const final = st.admin?.finalSeason?.year === season;
+  const state = final ? { payable: false, why: FINAL_WHY } : seasonState({ season, now: d.season, activitySeason: st.season, unwrapped: unwrappedWeeks(st, d).length });
   const dbError = stored.ok ? "" : stored.missing ? NOT_READY : UNREAD;
   const blocked = dbError || (!current ? NO_CURRENT : wallet ? "" : NO_WALLET);
   // no table yet means nothing was ever paid; a failed read means nobody knows
   const records = stored.ok ? stored.rows : stored.missing ? [] : null;
-  const streaks = streak.on ? safeStreaks({ slug, st, d, season, users, members, cfg: streak }) : undefined;
-  const rows = payoutRows({ users, records, rates, streaks, payable: state.payable, now: deps.now().getTime() })
+  const streaks = streak.on ? safeStreaks({ slug, st, d, season, users, members, cfg: streak, free: free.ledger }) : undefined;
+  // the streaks counting the end-of-cycle free misses too: shown, while every bonus still goes by `streaks`
+  const ledger = free.ledger;
+  const endStreaks = streak.on && ledger?.last != null
+    ? safeStreaks({ slug, st, d, season, members, cfg: streak, users: users.map((u) => ({ ...u, free: u.free + u.endFree })), free: { ...ledger, freeFor: (y, k) => ledger.freeFor(y, k) + ledger.endFor(y, k) } })
+    : undefined;
+  // and without the spends, to tell what a spend has added to a bonus already paid. The covering ones are only there when the
+  // saved spends were read. Only the ledger changes: a streak nets every season, the paid one too, from its spentFor.
+  const unspentStreaks = streak.on && ledger?.covering.size
+    ? safeStreaks({ slug, st, d, season, members, cfg: streak, users, free: { ...ledger, spentFor: () => 0 } })
+    : undefined;
+  const rows = payoutRows({ users, records, rates, streaks, endStreaks, unspentStreaks, final, payable: state.payable, now: deps.now().getTime() })
     // recording a payment made by hand needs the table, not Tickets
     .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canTopUp: r.canTopUp && !blocked, canMark: r.canMark && !dbError,
       // with no way to send Tickets, a bonus paid outside is recorded instead
       canMarkTopUp: (r.canMarkTopUp || (r.canTopUp && !wallet)) && !dbError, canEnterBonus: r.canEnterBonus && !dbError }));
-  return { view: { setup: true, season, seasons, rates, streak, payable: state.payable, why: state.why, blocked, rows, current: Boolean(current), teamUsers, channel: { on, tickets } }, users, records: records || [], wallet, dbError, noData: false };
+  return { view: { setup: true, season, seasons, rates, streak, payable: state.payable, final, why: state.why, blocked, rows, freeNote: free.note, current: Boolean(current), teamUsers, channel: { on, tickets } }, users, records: records || [], wallet, dbError, noData: false };
 }
 
 const seasonOf = (x: unknown) => { const n = Number(x); return x != null && x !== "" && Number.isInteger(n) ? n : null; };
@@ -233,7 +261,7 @@ export async function getPayouts(slug: string, season: string | null, deps: Payo
 const statusText = (r: PayoutRow) => ({
   projected: "This season isn't over yet.", unpaid: "That can't be paid right now.", failed: "That can't be paid right now.", nothing: "There's nothing to pay them.",
   unlinked: "They haven't linked Discord (/connect).", paying: "A payment to them is already waiting.", paid: "They're already paid.", unknown: "Couldn't read the payout records.",
-  left: HAS_LEFT,
+  left: HAS_LEFT, final: FINAL_WHY,
 }[r.status]);
 /** A refusal, and why their streak bonus is still pending when it is. */
 const withPending = (text: string, r: PayoutRow) => (r.bonusPending ? `${text} Their No Miss bonus is still pending: ${r.bonusPending}.` : text);
@@ -243,9 +271,42 @@ type Kind = "pay" | "difference" | "bonus";
 const kindOf = (x: unknown): Kind => (x === "difference" || x === "bonus" ? x : "pay");
 const NO_BONUS_DUE = "There's no streak bonus waiting to be sent to them.";
 
+/** What a payment record keeps as its misses: the ones that were paid for, free misses off. paidBonus and a later difference read
+ *  it back, so it has to match the amount. */
+const paidFor = (u: PayUser, r: PayoutRow) => ({ ...u, misses: r.misses - r.free, paidFree: { misses: r.misses - r.free, used: r.free } });
+/** What a top-up of `amount` leaves out, as its note (unsentMark). */
+const unsentOf = (r: PayoutRow, amount: number) => (r.unsent ? [unsentMark(r.bonus + amount, r.unsent)] : []);
+
+/** How often a top-up looks again for the one ahead of it, and how long it waits in between. */
+const TRIES = 20, WAIT_MS = 500;
+
+/** `fn` with no other top-up of the league's being read or taken, and no free miss being undone. One already going is waited for. */
+async function alone<T>(who: Admin, deps: PayoutDeps, fn: () => Promise<T>): Promise<T | PayoutReply> {
+  const busy = refuse(409, PAYMENT_BUSY);
+  for (let left = TRIES; ; left--) {
+    const out = await deps.lock<T | PayoutReply>(who.leagueId, busy, fn, refuse(503, LOCK_UNREAD));
+    if (out !== busy || left <= 1) return out;
+    await deps.sleep(WAIT_MS);
+  }
+}
+
 async function pay(slug: string, who: Admin, input: Record<string, unknown>, deps: PayoutDeps): Promise<PayoutReply> {
   const season = seasonOf(input.season), key = String(input.key || ""), kind = kindOf(input.kind);
   if (season == null || !key || typeof input.expect !== "number") return refuse(400, "That request wasn't understood.");
+  const claim = () => claimFor(slug, who, { season, key, kind, expect: input.expect as number }, deps);
+  // A top-up's figures are read and its row taken under the lock; the Tickets are sent after it, the row already saying they're on
+  // the way. A payment and a difference don't take it: the row's own claim keeps them single.
+  const taken = await (kind === "bonus" ? alone(who, deps, claim) : claim());
+  if ("status" in taken) return taken;
+  return payReply(await finishPayout(taken.args, taken.got), kind, taken.leftOut);
+}
+
+const payReply = (out: PayResult, kind: Kind, note: string) => reply(out.result === "taken" ? 409 : out.result === "error" ? 503 : 200,
+  { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: `${out.text}${kind === "pay" ? note : ""}` } : { error: out.text }) });
+
+/** pay's checks and its claim: the row taken and what's to be sent, or the reply that says why not. */
+async function claimFor(slug: string, who: Admin, o: { season: number; key: string; kind: Kind; expect: number }, deps: PayoutDeps) {
+  const { season, key, kind } = o;
   const l = await load(slug, who.leagueId, season, deps);
   if (l.noData) return refuse(503, NO_CURRENT);
   if (l.view.season !== season) return refuse(400, "There's no activity for that season.");
@@ -259,17 +320,17 @@ async function pay(slug: string, who: Admin, input: Record<string, unknown>, dep
     const gone = row.status === "left" || (kind !== "pay" && row.left && amount > 0);
     return skip(withPending(gone ? (row.markedLeft ? MARKED_LEFT : HAS_LEFT) : kind === "bonus" && row.status === "paid" && !row.topUp ? NO_BONUS_DUE : statusText(row), row));
   }
-  if (amount !== input.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
+  if (amount !== o.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
   const by = await deps.adminName(who.userId);
   const cfg = l.wallet, account = user.account;
-  const out = await sendPayout({
-    db: deps.db, leagueId: who.leagueId, season, user, records: recordsOf(user, l.records), kind, amount, rates: l.view.rates, by,
-    token: crypto.randomUUID(), now: deps.now,
+  const args: PayArgs = {
+    db: deps.db, leagueId: who.leagueId, season, user: paidFor(user, row), records: recordsOf(user, l.records), kind, amount, rates: l.view.rates, by,
+    token: crypto.randomUUID(), now: deps.now, marks: kind === "bonus" ? unsentOf(row, amount) : [],
     // the reason shows in the public trade log and in UnbelievaBoat: it never names the admin (activity_payouts keeps that)
     send: () => deps.send({ cfg, leagueId: who.leagueId, season, userId: account.userId, discordId: account.discordId, amount, reason: `CFM Manager activity payout, ${season} season` }),
-  });
-  const status = out.result === "taken" ? 409 : out.result === "error" ? 503 : 200;
-  return reply(status, { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: `${out.text}${kind === "pay" ? leftOut(row) : ""}` } : { error: out.text }) });
+  };
+  const got = await claimPayout(args);
+  return "result" in got ? payReply(got, kind, "") : { args, got, leftOut: leftOut(row) };
 }
 
 async function mark(slug: string, who: Admin, input: Record<string, unknown>, deps: PayoutDeps): Promise<PayoutReply> {
@@ -293,8 +354,8 @@ async function mark(slug: string, who: Admin, input: Record<string, unknown>, de
     if (!tiers.includes(amount)) return refuse(400, `A No Miss bonus is one of ${tiers.map((x) => x.toLocaleString("en-US")).join(", ")}.`);
   } else if (amount !== input.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
   const out = await (row.status === "paid" ? markDifference : markByHand)({
-    db: deps.db, leagueId: who.leagueId, season, user, records: recordsOf(user, l.records), amount, rates: l.view.rates, by: await deps.adminName(who.userId), now: deps.now, bonusOnly,
-    ...(bonusOnly ? { mark: bonusMark(typed, row.bonus + amount) } : {}),
+    db: deps.db, leagueId: who.leagueId, season, user: paidFor(user, row), records: recordsOf(user, l.records), amount, rates: l.view.rates, by: await deps.adminName(who.userId), now: deps.now, bonusOnly,
+    marks: bonusOnly ? [bonusMark(typed, row.bonus + amount), ...unsentOf(row, amount)] : [],
   });
   const status = out.result === "taken" ? 409 : out.result === "error" ? 503 : 200;
   return reply(status, { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: `${out.text}${row.status === "paid" ? "" : leftOut(row)}` } : { error: out.text }) });
@@ -359,7 +420,10 @@ export async function postPayouts(slug: string, input: Record<string, unknown> |
     const who = await commissioner(slug, deps);
     if ("status" in who) return who;
     if (input?.op === "pay") return await pay(slug, who, input, deps);
-    if (input?.op === "mark") return await mark(slug, who, input, deps);
+    if (input?.op === "mark") {
+      const record = () => mark(slug, who, input, deps);
+      return await (input.kind === "bonus" ? alone(who, deps, record) : record());
+    }
     if (input?.op === "channel") return await channelSwitch(slug, who, input.on, deps);
     if (input?.op === "here" || input?.op === "left") return await markUser(slug, who, input, deps);
     if (input?.op === "streak") {

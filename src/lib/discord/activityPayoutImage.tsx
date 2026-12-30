@@ -4,9 +4,9 @@ import type { Team } from "../league/types";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
 
-export type PayoutPictureRow = { name: string; teams: string[]; misses: number; payout: number; /** "": no status to show (projected). */ status: string;
+export type PayoutPictureRow = { name: string; teams: string[]; misses: number; /** Free misses taken off them; left out when nobody has any. */ free?: number; payout: number; /** "": no status to show (projected). */ status: string;
   /** The No Miss streak bonus; left out when the league has none. */ streak?: string };
-export type PayoutPicture = { title: string; subtitle: string; rows: PayoutPictureRow[]; total: number };
+export type PayoutPicture = { title: string; subtitle: string; rows: PayoutPictureRow[]; total: number; /** The cycle's final season: no amounts. */ noPayout?: boolean };
 
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", WARN = "#ffb547";
 const ROW = 40;
@@ -16,9 +16,10 @@ const tint = (status: string) => (status.startsWith("Waiting") || status.endsWit
 export async function renderPayouts(o: PayoutPicture, teams: Team[]): Promise<Response> {
   const withStatus = o.rows.some((r) => r.status);
   const withStreak = o.rows.some((r) => r.streak !== undefined);
+  const withFree = o.rows.some((r) => r.free !== undefined);
   // a narrower table with the streak column, so it stays readable scaled to a phone's width
   const [user, team, status] = withStreak ? [200, 100, 300] : [240, 150, 300];
-  const cols: [string, number][] = [["#", 46], ["", 40], ["User", user], ["Team", team], ["Misses", 90], ...(withStreak ? [["No Miss bonus", 210] as [string, number]] : []), ["Payout", 130], ...(withStatus ? [["Status", status] as [string, number]] : [])];
+  const cols: [string, number][] = [["#", 46], ["", 40], ["User", user], ["Team", team], ["Misses", 90], ...(withFree ? [["Free", 70] as [string, number]] : []), ...(withStreak ? [["No Miss bonus", 210] as [string, number]] : []), ...(o.noPayout ? [] : [["Payout", 130] as [string, number]]), ...(withStatus ? [["Status", status] as [string, number]] : [])];
   const W = Math.max(900, cols.reduce((s, [, w]) => s + w, 0) + 64);
   const teamOf = (abbr: string | undefined) => teams.find((t) => t.abbr === abbr);
   const shown = [...new Set(o.rows.map((r) => teamOf(r.teams[0])).filter((t): t is Team => Boolean(t)))];
@@ -48,14 +49,15 @@ export async function renderPayouts(o: PayoutPicture, teams: Team[]): Promise<Re
               {cell(user, r.name, { left: true, bold: true })}
               {cell(team, r.teams.join(", "), { left: true, color: SOFT })}
               {cell(90, String(r.misses))}
+              {withFree ? cell(70, r.free ? String(r.free) : "—", { color: r.free ? INK : SOFT }) : null}
               {withStreak ? cell(210, r.streak ?? "", { color: r.streak === "—" ? SOFT : r.streak === "Pending" ? WARN : INK }) : null}
-              {cell(130, n0(r.payout), { bold: true })}
+              {o.noPayout ? null : cell(130, n0(r.payout), { bold: true })}
               {withStatus ? cell(status, r.status, { left: true }) : null}
             </div>
           );
         })}
       </div>
-      <div style={{ display: "flex", height: 56, alignItems: "center", padding: "0 32px", borderTop: `2px solid ${LINE}`, fontSize: 28, fontWeight: 800 }}>{`Total: ${n0(o.total)} Tickets`}</div>
+      <div style={{ display: "flex", height: 56, alignItems: "center", padding: "0 32px", borderTop: `2px solid ${LINE}`, fontSize: 28, fontWeight: 800 }}>{o.noPayout ? "Final season: no payout" : `Total: ${n0(o.total)} Tickets`}</div>
     </div>
   );
   return new ImageResponse(node, { width: W, height, fonts: await cardFonts() });

@@ -49,6 +49,15 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
   // users: names shown on the charts
   const [names, setNames] = useState<Record<string, string>>(() => Object.fromEntries(D.users.map((u) => [u.key, u.name])));
 
+  // free misses: `fSeason` is "on:<year>" (that season on) or "only:<year>"
+  const [fPerson, setFPerson] = useState(""), [fCount, setFCount] = useState("1"), [fLabel, setFLabel] = useState("");
+  const latest = D.free.seasons[D.free.seasons.length - 1];
+  const [fSeason, setFSeason] = useState(latest ? `on:${latest.year}` : "");
+  const held = [...D.free.grants.reduce((m, g) => (g.left ? m.set(g.name, (m.get(g.name) || 0) + g.left) : m), new Map<string, number>())];
+  const [finalYear, setFinalYear] = useState(D.free.final ? String(D.free.final.year) : "");
+  // the old miss picked for each holder (their first season with one until then)
+  const [useOn, setUseOn] = useState<Record<string, string>>({});
+
   // past seasons
   const [sheet, setSheet] = useState<Sheet>(() => structuredClone(D.sheet || { seasons: [], gamesPerSeason: 17, rows: [] }));
   const setRow = (i: number, patch: Partial<Sheet["rows"][number]>) => setSheet((s) => ({ ...s, rows: s.rows.map((r, k) => (k === i ? { ...r, ...patch } : r)) }));
@@ -135,6 +144,120 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
             ))}
           </ul>
         )}
+      </section>
+
+      <section className="panel mk-setup">
+        <h3>Free misses</h3>
+        <p className="muted small">
+          A free miss cancels one regular season miss for the season payout and the No Miss streak; playoff misses always count. The charts still show the games actually missed, with a Free column beside them.
+          One that isn&apos;t needed yet is held and used on the user&apos;s next regular season miss. For a single past season, pick that season &quot;only&quot;.
+        </p>
+        <form className="admin-row" onSubmit={(e) => {
+          e.preventDefault();
+          const [kind, year] = fSeason.split(":");
+          run("free", { op: "free", person: fPerson, count: fCount, label: fLabel, season: year, onward: kind === "on" })
+            .then((ok) => { if (ok) { setFPerson(""); setFCount("1"); } });
+        }}>
+          <select value={fPerson} onChange={(e) => setFPerson(e.target.value)} aria-label="User to give free misses" required>
+            <option value="">User…</option>
+            {D.free.people.map((p) => <option key={p.key} value={p.key}>{p.name} · {p.team}</option>)}
+          </select>
+          <input style={{ width: "4.5em" }} inputMode="numeric" value={fCount} onChange={(e) => setFCount(e.target.value.replace(/\D/g, ""))} aria-label="How many free misses" required />
+          <input value={fLabel} onChange={(e) => setFLabel(e.target.value)} placeholder="What for, e.g. Vibes Wheel" aria-label="What the free misses are for" maxLength={40} required />
+          <select value={fSeason} onChange={(e) => setFSeason(e.target.value)} aria-label="Which seasons they apply to" required>
+            {[...D.free.seasons].reverse().map((s) => <option key={`on:${s.year}`} value={`on:${s.year}`}>{s.label} on</option>)}
+            {[...D.free.seasons].reverse().filter((s) => s.over).map((s) => <option key={`only:${s.year}`} value={`only:${s.year}`}>{s.label} only</option>)}
+          </select>
+          <button className="btn" disabled={busy === "free"}>Add</button>
+          {note("free")}
+        </form>
+        {D.free.note && <p className="notice error">{D.free.note}</p>}
+        {held.length > 0 && <p className="small">Held now: {held.map(([name, n]) => `${name} ${n}`).join(", ")}</p>}
+        {D.free.grants.length > 0 && (
+          <div className="tbl-wrap">
+            <table className="tbl mk-audit">
+              <thead><tr><th scope="col">User</th><th scope="col">For</th><th className="num" scope="col">Granted</th><th scope="col">Applies to</th><th scope="col">Used</th><th className="num" scope="col">Held</th><th scope="col"><span className="muted">Actions</span></th></tr></thead>
+              <tbody>
+                {D.free.grants.map((g) => (
+                  <tr key={g.at}>
+                    <td>{g.name}</td>
+                    <td>{g.label}<div className="muted small">{g.by}, {when(g.at)}</div></td>
+                    <td className="num">{g.bad ? "—" : g.count}</td>
+                    <td className="small">{g.applies}</td>
+                    <td className="small">{g.used === null ? "Unknown" : g.used || "None yet"}</td>
+                    <td className="num">{g.left ?? "—"}</td>
+                    <td>
+                      <button type="button" className="btn ghost" disabled={busy === `f${g.at}`} onClick={() => { if (confirm(g.bad ? "Remove this unreadable free miss entry?" : `Remove ${g.name}'s ${g.count} free miss${g.count === 1 ? "" : "es"} (${g.label})? Any misses they covered count again.`)) run(`f${g.at}`, { op: "unfree", at: g.at }); }}>Remove</button>
+                      {note(`f${g.at}`)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {D.free.holders.length > 0 && (
+          <>
+            <h3>Use on an old miss</h3>
+            <p className="muted small">A held free miss can go on a missed game from any season of this cycle (users can do it themselves with <code>/freemiss</code>). It counts for the No Miss streak and the charts, never for that season&apos;s base pay. A bonus that rises can be sent from that season&apos;s payouts: if one was paid outside the site, record it there first.</p>
+            <div className="tbl-wrap">
+              <table className="tbl mk-audit">
+                <thead><tr><th scope="col">User</th><th className="num" scope="col">Held</th><th scope="col">Missed game</th></tr></thead>
+                <tbody>
+                  {D.free.holders.map((h) => {
+                    const key = `u${h.grant}:${h.person}`;
+                    const picked = h.open.find((o) => String(o.year) === useOn[key]) ?? h.open[0];
+                    return (
+                      <tr key={key}>
+                        <td>{h.name}</td>
+                        <td className="num">{h.held}</td>
+                        <td>
+                          {picked ? (
+                            <div className="admin-row">
+                              <select value={String(picked.year)} onChange={(e) => setUseOn((m) => ({ ...m, [key]: e.target.value }))} aria-label={`Season for ${h.name}'s free miss`}>
+                                {h.open.map((o) => <option key={o.year} value={o.year}>{o.label} ({o.year}) · {o.misses} missed</option>)}
+                              </select>
+                              <button type="button" className="btn ghost" disabled={busy === key} onClick={() => { if (confirm(`Use one of ${h.name}'s free misses on a missed game in ${picked.label} (${picked.year})? It counts for the No Miss streak, which can raise a streak bonus; that season's base pay doesn't change.`)) run(key, { op: "spend", grant: h.grant, person: h.person, season: picked.year }); }}>Use on an old miss</button>
+                            </div>
+                          ) : <span className="muted small">No old missed game to use it on</span>}
+                          {note(key)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+        {D.free.spends.length > 0 && (
+          <>
+            <h3>Used on old misses</h3>
+            <ul className="small">
+              {D.free.spends.map((s) => (
+                <li key={s.id}>
+                  {s.name}: {s.season} {s.by && <span className="muted">· {s.by}, {when(s.at)}</span>}
+                  {s.state === "held" && <span className="muted"> · nothing left there to cover, so it&apos;s held again</span>}
+                  {s.state === "released" && <span className="muted"> · nothing was left there to cover, so it&apos;s theirs again</span>}
+                  {s.state === "undone" && <span className="muted"> · undone</span>}{" "}
+                  {s.state !== "undone" && s.state !== "released" && <button type="button" className="btn ghost" disabled={busy === `s${s.id}`} onClick={() => { if (confirm(s.bad ? "Remove this unreadable entry?" : `Undo ${s.name}'s free miss on ${s.season}? The miss counts again. It's refused once a payment has included the streak bonus this free miss raised.`)) run(`s${s.id}`, { op: "unspend", id: s.id }); }}>{s.bad ? "Remove" : "Undo"}</button>}
+                  {note(`s${s.id}`)}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        <h3>Final season of this cycle</h3>
+        <p className="muted small">The last season the league plays. It has no payout: its numbers are for the record only. Once it&apos;s over, free misses still held clear earlier missed games, the most recent season first. That changes the charts and streak counts, never a payout.</p>
+        <div className="admin-row">
+          <select value={finalYear} onChange={(e) => setFinalYear(e.target.value)} aria-label="Final season of this cycle">
+            <option value="">Not marked</option>
+            {D.free.finalChoices.map((s) => <option key={s.year} value={s.year}>{s.label} ({s.year})</option>)}
+          </select>
+          <button type="button" className="btn ghost" disabled={busy === "final" || finalYear === (D.free.final ? String(D.free.final.year) : "")} onClick={() => run("final", { op: "final", season: finalYear })}>Save</button>
+          {note("final")}
+        </div>
+        {D.free.final && <p className="small">{D.free.final.label} ({D.free.final.year}) is marked <span className="muted">· {D.free.final.by}, {when(D.free.final.at)}</span></p>}
       </section>
 
       <section className="panel mk-setup">
