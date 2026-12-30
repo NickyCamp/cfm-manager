@@ -6,6 +6,8 @@
 // of earlier seasons, most recent first. Those are for the numbers only ("end"): no payout amount ever changes with them.
 // Spends (Nick, 2026-12-30): a held free miss can be put on an old miss instead of waiting for the next one, by the member (/freemiss)
 // or an admin for them; only an admin undoes it. It counts for the No Miss streak and the charts, never for that season's base pay.
+// One with nothing left to cover (its miss was fixed to played) is released for good: its free miss is held again, and it never takes
+// it back, even if the miss returns.
 // Pure: no database, no network, safe in the browser. The misses come from the activity tracker (freeEntries in discord/activity.ts).
 
 /** Madden 27's first season: the past-seasons sheet's first column, and where "this cycle" starts. */
@@ -18,15 +20,15 @@ export const MAX_FREE = 20;
  *  misses and any later one's, until used up; else that season's only. */
 export type FreeGrant = { person: string; tags?: string[]; name: string; count: number; label: string; season: number; onward: boolean; at: string; by: string };
 /** A held free miss put on a missed game of `season`. It comes out of one grant: `grant` is that grant's `at`, `person` its person.
- *  `id`: the request's own, so a confirmation tapped twice spends once. */
-export type FreeSpend = { id: string; person: string; grant: string; name: string; season: number; at: string; by: string; undone?: { at: string; by: string } };
+ *  `id`: the request's own, so a confirmation tapped twice spends once. released: it had nothing to cover, and is over for good. */
+export type FreeSpend = { id: string; person: string; grant: string; name: string; season: number; at: string; by: string; undone?: { at: string; by: string }; released?: { at: string } };
 /** One person's regular season misses in a season. */
 export type SeasonMisses = { year: number; misses: number };
 /** used: year → misses covered as the seasons went (these count for pay). end: year → covered at the end of the cycle (numbers only). */
 export type GrantUse = { grant: FreeGrant; used: Record<number, number>; spent: Record<number, number>; end: Record<number, number>; left: number };
 /** The same over all the grants. left: still held. spent: put on old misses (streak and charts only). covering: the spends that
- *  cover a miss; one with nothing to cover isn't counted, and its free miss is held again. */
-export type FreeApplied = { used: Record<number, number>; spent: Record<number, number>; end: Record<number, number>; left: number; grants: GrantUse[]; covering: FreeSpend[] };
+ *  cover a miss. idle: the ones with nothing left to cover, to be released. */
+export type FreeApplied = { used: Record<number, number>; spent: Record<number, number>; end: Record<number, number>; left: number; grants: GrantUse[]; covering: FreeSpend[]; idle: FreeSpend[] };
 
 /** A saved entry that can be counted. */
 export function isGrant(x: unknown): x is FreeGrant {
@@ -51,11 +53,11 @@ export function grantsOf(raw: unknown): FreeGrant[] {
 export function isSpend(x: unknown): x is FreeSpend {
   const s = x as Partial<FreeSpend> | null;
   return Boolean(s) && typeof s!.id === "string" && s!.id !== "" && typeof s!.person === "string" && typeof s!.grant === "string"
-    && Number.isInteger(s!.season) && typeof s!.at === "string" && (s!.undone === undefined || typeof s!.undone === "object");
+    && Number.isInteger(s!.season) && typeof s!.at === "string" && (s!.undone === undefined || typeof s!.undone === "object")
+    && (s!.released === undefined || typeof s!.released === "object");
 }
 
-/** The saved spends. Throws when any of them can't be read: then no free misses are applied at all, as a spent one that couldn't be
- *  seen would be used a second time. */
+/** The saved spends. Throws when any of them can't be read: then none are counted, and grants apply as if nothing had been spent. */
 export function spendsOf(raw: unknown): FreeSpend[] {
   if (raw == null) return [];
   const bad = () => new Error("the free misses used on old misses couldn't be read");
@@ -80,13 +82,16 @@ const leastUseFirst = (a: FreeGrant, b: FreeGrant) => Number(a.onward) - Number(
  * can't use it again), and covers its season only where nothing else does.
  */
 export function applyFreeMisses(grants: readonly FreeGrant[], seasons: readonly SeasonMisses[], last: number | null = null, paid: Readonly<Record<number, number>> = {}, spends: readonly FreeSpend[] = []): FreeApplied {
-  let live = spends.filter((s) => !s.undone && grants.some((g) => g.at === s.grant && g.person === s.person))
+  let live = spends.filter((s) => !s.undone && !s.released && grants.some((g) => g.at === s.grant && g.person === s.person))
     .sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
-  // one with nothing to cover is left out and everything is worked out again: what it held back is there for the others
+  const idle: FreeSpend[] = [];
+  // One with nothing left to cover is left out and everything is worked out again: what it held back is there for the others. One
+  // still waiting for a free miss stays in, as that may be the one it gets.
   for (;;) {
     const out = allot(grants, seasons, last, paid, live);
-    if (out.covering.length === live.length) return out;
-    live = out.covering;
+    if (!out.idle.length) return { ...out, idle };
+    idle.push(...out.idle);
+    live = live.filter((s) => !out.idle.includes(s));
   }
 }
 
@@ -132,11 +137,16 @@ function allot(grants: readonly FreeGrant[], seasons: readonly SeasonMisses[], l
     spent[year] = (spent[year] ?? 0) + 1;
     covering.push(spend);
   }
+  const idle = spends.filter((s) => !covering.includes(s) && (byYear.get(s.season) ?? 0) - (used[s.season] ?? 0) - (spent[s.season] ?? 0) < 1);
   if (last != null) {
     for (const [year, misses] of years.reverse()) if (year <= last) cover(year, misses - (used[year] ?? 0) - (spent[year] ?? 0), () => true, "end");
   }
-  return { used, spent, end, left: out.reduce((s, g) => s + g.left, 0), grants: out, covering };
+  return { used, spent, end, left: out.reduce((s, g) => s + g.left, 0), grants: out, covering, idle };
 }
+
+/** The saved spends with the idle ones released. */
+export const releaseSpends = (spends: readonly FreeSpend[], idle: ReadonlySet<string>, at: string): FreeSpend[] =>
+  spends.map((s) => (idle.has(s.id) ? { ...s, released: { at } } : s));
 
 /** A season's regular season misses under one activity name; `tags`: the EA accounts behind it that season. `aka`: another name
  *  it has been listed under (a sheet row's own name). */
@@ -154,8 +164,10 @@ export type Holding = { held: number; open: { year: number; misses: number }[]; 
 export type FreeLedger = {
   /** How many of the season's misses under these names are free: what the payout and streak bonus take off. */
   freeFor(year: number, keys: readonly string[]): number;
-  /** How many more a spend covers: the streak and charts take them off too, the base pay doesn't. */
-  spentFor(year: number, keys: readonly string[]): number;
+  /** How many more a spend covers: the streak and charts take them off too, the base pay doesn't. `without`: spend ids to leave out. */
+  spentFor(year: number, keys: readonly string[], without?: ReadonlySet<string>): number;
+  /** The ids of the spends covering a miss of these people's, in this season or an earlier one. */
+  spendsUpTo(year: number, keys: readonly string[]): string[];
   /** How many more were cleared at the end of the cycle: shown, never paid for. */
   endFor(year: number, keys: readonly string[]): number;
   /** The cycle is over and leftovers have been applied (the final season's year), else null. */
@@ -164,6 +176,8 @@ export type FreeLedger = {
   grants: GrantUse[];
   /** The ids of the spends that cover a miss. */
   covering: ReadonlySet<string>;
+  /** The ids of the spends with nothing left to cover. */
+  idle: ReadonlySet<string>;
   /** What the person with these EA accounts, or with this grant, holds. */
   holding(who: { accounts: readonly string[] } | { grant: string; person: string }): Holding;
   /** Everyone holding one, under the name on their grant. */
@@ -230,14 +244,16 @@ export function freeLedger(grants: readonly FreeGrant[], entries: readonly FreeE
   };
   const everyone = () => [...new Set(held.map((g) => g.root))];
   // Keys of two people not yet known as one (an old gamertag that may be them) are worked out together, as if they were
-  const share = (year: number, keys: readonly string[]) => {
-    const asked = new Set(keys);
+  const rootsOf = (year: number, asked: ReadonlySet<string>) =>
     // a name means whoever was under it that season
-    const roots = new Set([...list.filter((e) => e.year === year && asked.has(e.key)).map(rootOf), ...[...asked].filter((k) => !isName(k)).map(find)]);
+    new Set([...list.filter((e) => e.year === year && asked.has(e.key)).map(rootOf), ...[...asked].filter((k) => !isName(k)).map(find)]);
+  const share = (year: number, keys: readonly string[], without?: ReadonlySet<string>) => {
+    const asked = new Set(keys), roots = rootsOf(year, asked);
     const mine = { used: 0, spent: 0, end: 0 };
     if (!held.some((g) => roots.has(g.root))) return mine;
     const p = personOf(roots);
     let used = p.applied.used[year] ?? 0, spent = p.applied.spent[year] ?? 0, end = p.applied.end[year] ?? 0;
+    if (without) spent -= p.applied.covering.filter((s) => s.season === year && without.has(s.id)).length;
     const perKey = new Map<string, number>();
     for (const e of p.entries) if (e.year === year) perKey.set(e.key, (perKey.get(e.key) ?? 0) + e.misses);
     // shared out by name, so every name's row adds up to the person's total
@@ -252,11 +268,16 @@ export function freeLedger(grants: readonly FreeGrant[], entries: readonly FreeE
   };
   return {
     freeFor: (year, keys) => share(year, keys).used,
-    spentFor: (year, keys) => share(year, keys).spent,
+    spentFor: (year, keys, without) => share(year, keys, without).spent,
+    spendsUpTo: (year, keys) => {
+      const roots = rootsOf(year, new Set(keys));
+      return held.some((g) => roots.has(g.root)) ? personOf(roots).applied.covering.filter((s) => s.season <= year).map((s) => s.id) : [];
+    },
     endFor: (year, keys) => share(year, keys).end,
     last,
     grants: everyone().flatMap((root) => personOf(new Set([root])).applied.grants),
     covering: new Set(everyone().flatMap((root) => personOf(new Set([root])).applied.covering.map((s) => s.id))),
+    idle: new Set(everyone().flatMap((root) => personOf(new Set([root])).applied.idle.map((s) => s.id))),
     holding: (who) => holdingOf(new Set("accounts" in who ? who.accounts.map(find)
       : held.filter((g) => g.grant.at === who.grant && g.grant.person === who.person).map((g) => g.root))),
     holders: () => everyone().flatMap((root) => {

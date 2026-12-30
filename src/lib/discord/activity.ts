@@ -22,7 +22,7 @@
 import { getLeagueData, forgetLeagueData } from "@/lib/league/load";
 import { REG_SEASON_LAST_WEEK, weekTitle } from "@/lib/league/derive";
 import { dueAdvance, isEarly, scheduleOf, type AdvanceSchedule } from "@/lib/activityPayouts/schedule";
-import { CYCLE_FIRST_YEAR, freeLedger, grantsOf, spendsOf, type FreeSpend, type FreeEntry, type FreeGrant, type FreeLedger, type FreeLink, type FreePin } from "@/lib/activityPayouts/freeMisses";
+import { CYCLE_FIRST_YEAR, freeLedger, grantsOf, releaseSpends, spendsOf, type FreeSpend, type FreeEntry, type FreeGrant, type FreeLedger, type FreeLink, type FreePin } from "@/lib/activityPayouts/freeMisses";
 import { payoutDb } from "@/lib/activityPayouts/db";
 import { freeUsed, seasonState, type Member, type PayoutRecord } from "@/lib/activityPayouts/rules";
 import type { Game, LeagueData, Team } from "@/lib/league/types";
@@ -705,6 +705,19 @@ const endedFor = (st: ActivityState, d: LeagueData) => (st.admin?.freeMisses?.le
 // ---------- free misses (src/lib/activityPayouts/freeMisses.ts) ----------
 
 export const FREE_UNREAD = "Free misses couldn't be worked out just now, so none are counted.";
+export const SPENDS_UNREAD = "Free misses used on old misses couldn't be read, so they aren't counted; grants still are.";
+
+/** Releases the spends with nothing left to cover (changes `st`), so one never takes its free miss back. Nothing is released
+ *  without a ledger. */
+export function releaseIdle(st: ActivityState, ledger: FreeLedger | null): void {
+  if (ledger?.idle.size) st.admin!.freeSpends = releaseSpends(st.admin!.freeSpends!, ledger.idle, new Date().toISOString());
+}
+
+/** releaseIdle after the counts have changed, reading the members and payments only when a spend is live. Never throws. */
+async function releaseAfterCount(leagueId: string, st: ActivityState, d: LeagueData, ms = MEMBERS_MS): Promise<void> {
+  const raw: unknown = st.admin?.freeSpends;
+  if (Array.isArray(raw) && raw.some((s) => !s?.undone && !s?.released)) releaseIdle(st, (await chartFree(leagueId, st, d, undefined, ms)).ledger);
+}
 
 /** The seasons the all-seasons chart has, oldest first, under its names: the sheet's (only when it has a column a season), then each
  *  season the tracker counted. */
@@ -779,7 +792,7 @@ function freePins(records: readonly PayoutRecord[], members: readonly Member[]):
     const used = Math.max(r.amount > 0 ? freeUsed(r, r.misses) : 0, r.status === "paying" ? freeUsed(r, r.pending_misses ?? r.misses) : 0);
     if (!used) return [];
     const linked = r.discord_user_id ? members.filter((m) => m.discordId === r.discord_user_id).flatMap((m) => m.tags) : [];
-    return [{ year: r.season, used, ids: [...r.aliases.filter((x) => !/^(bonus|free):/.test(x)), r.user_key, ...linked] }];
+    return [{ year: r.season, used, ids: [...r.aliases.filter((x) => !/^(bonus|free|spendup):/.test(x)), r.user_key, ...linked] }];
   });
 }
 
@@ -789,13 +802,19 @@ export function safeFreeLedger(st: ActivityState, d: LeagueData, members: readon
   try {
     const grants = grantsOf(st.admin?.freeMisses);
     if (!grants.length) return { ledger: null, note: "" };
-    const spends = spendsOf(st.admin?.freeSpends);
+    // a spend that can't be read leaves the spends out, never the grants
+    let spends: FreeSpend[] = [], note = "";
+    try { spends = spendsOf(st.admin?.freeSpends); }
+    catch (e) {
+      console.error("activity: the free misses used on old misses weren't read", (e as Error).message);
+      note = SPENDS_UNREAD;
+    }
     if (!records) return { ledger: null, note: FREE_UNREAD };
     const marks: FreeLink[] = Object.entries(st.stillHere || {}).flatMap(([year, m]) => Object.entries(m).map(([old, now]) => [old, now, Number(year)] as const));
     const accounts = new Map<string, string[]>();
     for (const m of members) if (m.discordId) accounts.set(m.discordId, [...(accounts.get(m.discordId) || []), ...m.tags]);
     const linked = [...accounts.values()].flatMap((tags) => tags.slice(1).map((t) => [tags[0], t] as const));
-    return { ledger: freeLedger(grants, freeEntries(st, d), [...marks, ...linked], cycleEnd(st, d), freePins(records, members), spends), note: "" };
+    return { ledger: freeLedger(grants, freeEntries(st, d), [...marks, ...linked], cycleEnd(st, d), freePins(records, members), spends), note };
   } catch (e) {
     console.error("activity: the free misses couldn't be worked out", e instanceof Error ? e.stack : e);
     return { ledger: null, note: FREE_UNREAD };
@@ -1052,6 +1071,8 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   const ended = endedFor(st, d);
   if (ended == null) { delete st.cycleEndDrawn; delete st.cycleEndPost; }
   const due = ended != null && st.cycleEndDrawn !== ended;
+  // a free miss used on a miss that's been counted away is held again, for good
+  if (changed || redraw) await releaseAfterCount(lg.id, st, d, endsAt == null ? MEMBERS_MS : Math.min(MEMBERS_MS, endsAt - Date.now() - ROUTE_SPARE_MS));
   // the games and wrap-ups are saved before any chart is drawn: a slow or failing chart never loses them
   await save(lg, st);
   // the season and cycle charts: after each advance (a wrap-up), and when asked
@@ -1261,6 +1282,7 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
     // neither post may lose the save below
     await say(st.channelId, { content: `✏️ **Updated after /set** · ${weekTitle(d, g.stage, g.week)} · ${st.games[String(g.id)] ? line(d, g, next) : `${label(d.teams.find((t) => t.id === g.away))} @ ${label(d.teams.find((t) => t.id === g.home))}: counted again in this week's wrap-up after the advance`}` }, "the /set update");
     await refreshTotals(st, d).catch((e) => console.error("activity totals", (e as Error).message));
+    await releaseAfterCount(fresh.id, st, d);
     await save(fresh, st);
     updated = true;
     if (!st.wrapped.includes(w)) return " Activity tracker updated.";

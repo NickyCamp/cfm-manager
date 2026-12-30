@@ -52,7 +52,7 @@ export type ActivityAdminData = {
     holders: { grant: string; person: string; name: string; held: number; open: { year: number; label: string; misses: number }[] }[];
     /** Free misses put on old misses. state: covering a miss, or held again (nothing left there to cover), or undone; "" when it
      *  couldn't be worked out. */
-    spends: { id: string; name: string; season: string; by: string; at: string; state: "covering" | "held" | "undone" | ""; bad?: boolean }[];
+    spends: { id: string; name: string; season: string; by: string; at: string; state: "covering" | "held" | "released" | "undone" | ""; bad?: boolean }[];
     note: string;
     final: (NonNullable<ActivityAdmin["finalSeason"]> & { label: string }) | null;
     finalChoices: { year: number; label: string }[];
@@ -169,9 +169,11 @@ async function freeData(leagueId: string, st: ActivityState, d: LeagueData): Pro
   const holders = (ledger?.holders() ?? []).map((h) => ({
     grant: h.from.at, person: h.from.person, name: h.name, held: h.held, open: h.open.map((x) => ({ ...x, label: label(x.year) })),
   })).sort((a, b) => a.name.localeCompare(b.name));
+  // one entry that can't be read and none are counted, so the others' state can't be told
+  const readable = savedSpends(st.admin).every(isSpend);
   const spends = savedSpends(st.admin).map((x, i): ActivityAdminData["free"]["spends"][number] => {
-    if (!isSpend(x)) return { id: `bad:${i}`, name: "Unreadable entry", season: "No free misses are counted while it's saved.", by: "", at: "", state: "", bad: true };
-    const state = x.undone ? "undone" as const : !ledger ? "" as const : ledger.covering.has(x.id) ? "covering" as const : "held" as const;
+    if (!isSpend(x)) return { id: `bad:${i}`, name: "Unreadable entry", season: "No used free misses are counted while it's saved; grants still are.", by: "", at: "", state: "", bad: true };
+    const state = x.undone ? "undone" as const : x.released ? "released" as const : !ledger || !readable ? "" as const : ledger.covering.has(x.id) ? "covering" as const : "held" as const;
     return { id: x.id, name: x.name, season: label(x.season), by: x.by, at: x.at, state };
   }).reverse();
   return { people: freePeople(st, d), seasons: seasons.map((s) => ({ ...s, over: over(s.year) })), grants, holders, spends, note, final: final ? { ...final, label: label(final.year) } : null, finalChoices };
