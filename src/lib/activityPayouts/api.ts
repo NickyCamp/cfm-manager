@@ -203,11 +203,12 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
     : undefined;
   // and without the spends, to tell what a spend has added to a bonus already paid; then without only those whose free miss has
   // paid for a top-up already, to tell what can still be sent. The covering ones are only there when the saved spends were read.
+  // Only the ledger changes: a streak nets every season, the paid one too, from its spentFor.
   let unspentStreaks: typeof streaks, eligibleStreaks: typeof streaks, funding = users;
   if (streak.on && ledger?.covering.size) {
     const barred = barredSpends(st.admin!.freeSpends!, ledger.covering, fundedSpends(all.ok ? all.rows : []));
-    unspentStreaks = safeStreaks({ slug, st, d, season, members, cfg: streak, users: users.map((u) => ({ ...u, spent: 0 })), free: { ...ledger, spentFor: () => 0 } });
-    if (barred.size) eligibleStreaks = safeStreaks({ slug, st, d, season, members, cfg: streak, users: users.map((u) => ({ ...u, spent: ledger.spentFor(season, u.keys, barred) })), free: { ...ledger, spentFor: (y, k) => ledger.spentFor(y, k, barred) } });
+    unspentStreaks = safeStreaks({ slug, st, d, season, members, cfg: streak, users, free: { ...ledger, spentFor: () => 0 } });
+    if (barred.size) eligibleStreaks = safeStreaks({ slug, st, d, season, members, cfg: streak, users, free: { ...ledger, spentFor: (y, k) => ledger.spentFor(y, k, barred) } });
     funding = users.map((u) => ({ ...u, funds: ledger.spendsUpTo(season, u.keys) }));
   }
   const rows = payoutRows({ users: funding, records, rates, streaks, endStreaks, unspentStreaks, eligibleStreaks, final, payable: state.payable, now: deps.now().getTime() })
