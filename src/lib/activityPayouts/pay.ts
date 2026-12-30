@@ -3,7 +3,7 @@
 // is recorded through the same claim, so it and a Pay can't both happen. The season payouts and the weekly bonuses (bonusApi.ts) both
 // go through here; each says which columns of its own go along (Columns).
 import type { Match, NewPayout, PayoutDb } from "./db";
-import { isStuck, type Account, type PayoutRecord, type PayUser, type Rates } from "./rules";
+import { freeMark, isStuck, type Account, type PayoutRecord, type PayUser, type Rates } from "./rules";
 
 export type Sent = { ok: boolean; id: number | null; error?: string };
 export type Send = () => Promise<Sent>;
@@ -16,7 +16,9 @@ export type ClaimStore = {
   update(leagueId: string, id: string, match: Match, patch: Fields): Promise<{ ok: true; changed: boolean } | { ok: false; taken: boolean }>;
 };
 /** Who is being paid. */
-export type Payee = { key: string; keys: string[]; tags: string[]; name: string; account: Account | null };
+export type Payee = { key: string; keys: string[]; tags: string[]; name: string; account: Account | null;
+  /** The misses a season payment is for, and the free ones taken off them: kept on the record. */
+  paidFree?: { misses: number; used: number } };
 /** A table's own columns. row: what a new row is for. claim: written again whenever a row is taken. */
 export type Columns = { row: Fields; claim: Fields };
 
@@ -41,7 +43,12 @@ const refused = (error: string) => /^UnbelievaBoat (?!408)4\d\d|^Couldn't log/.t
 
 export type Claimed = { id: string; prior: number;
   /** A bonus top-up: the misses the paid record already has, which it keeps. */ misses?: number };
-const aliasesOf = (u: Payee, old: string[]) => [...new Set([...old, ...u.keys, ...u.tags])];
+function aliasesOf(u: Payee, old: string[]) {
+  const f = u.paidFree;
+  // an earlier mark for the same misses is replaced
+  const kept = f ? old.filter((a) => !a.startsWith(freeMark(f.misses, 0).slice(0, -1))) : old;
+  return [...new Set([...kept, ...u.keys, ...u.tags, ...(f && f.used > 0 ? [freeMark(f.misses, f.used)] : [])])];
+}
 
 /** Takes the payment for a user nothing has been paid to, writing `fields` in one step: a new row (the table's unique keys refuse a
  *  second one) or a failed row that still says failed. Paying and marking both go through here, so only one of them can win. */
@@ -135,7 +142,9 @@ async function claim(a: PayArgs): Promise<Claimed | PayResult> {
   const r = a.records.find((x) => x.status === "paid" && x.amount > 0 && x.discord_user_id === a.user.account!.discordId);
   if (!r) return TAKEN;
   const misses = a.kind === "bonus" ? r.misses : a.user.misses;
-  const done = await a.db.update(a.leagueId, r.id, { status: "paid", amount: r.amount }, { ...pending, pending_misses: misses, error: null, aliases: aliasesOf(a.user, r.aliases) });
+  // a bonus changes neither the misses nor the free ones the season was paid with
+  const user = a.kind === "bonus" ? { ...a.user, paidFree: undefined } : a.user;
+  const done = await a.db.update(a.leagueId, r.id, { status: "paid", amount: r.amount }, { ...pending, pending_misses: misses, error: null, aliases: aliasesOf(user, r.aliases) });
   if (!done.ok) return done.taken ? TAKEN : NOT_SAVED;
   return done.changed ? { id: r.id, prior: r.amount, misses } : TAKEN;
 }
@@ -148,8 +157,9 @@ export const markByHand = (a: MarkArgs): Promise<PayResult> => markClaimed(a, co
 export async function markDifference(a: MarkArgs): Promise<PayResult> {
   const r = a.records.find((x) => x.status === "paid" && x.amount > 0);
   if (!r) return TAKEN;
+  const user = a.bonusOnly ? { ...a.user, paidFree: undefined } : a.user;
   const done = await a.db.update(a.leagueId, r.id, { status: "paid", amount: r.amount }, {
-    amount: r.amount + a.amount, misses: a.bonusOnly ? r.misses : a.user.misses, aliases: [...aliasesOf(a.user, r.aliases), ...(a.mark ? [a.mark] : [])], error: null, paid_at: a.now().toISOString(), paid_by: `${a.by} (${a.bonusOnly ? "bonus" : "difference"} by hand)`,
+    amount: r.amount + a.amount, misses: a.bonusOnly ? r.misses : a.user.misses, aliases: [...aliasesOf(user, r.aliases), ...(a.mark ? [a.mark] : [])], error: null, paid_at: a.now().toISOString(), paid_by: `${a.by} (${a.bonusOnly ? "bonus" : "difference"} by hand)`,
   });
   if (!done.ok) return done.taken ? TAKEN : { result: "error", text: "Couldn't save the payout record." };
   return done.changed ? { result: "paid", text: `Marked the ${n0(a.amount)} ${a.bonusOnly ? "bonus" : "difference"} as paid by hand. Nothing was sent.` } : TAKEN;

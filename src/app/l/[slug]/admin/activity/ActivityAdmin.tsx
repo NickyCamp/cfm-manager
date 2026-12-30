@@ -49,6 +49,13 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
   // users: names shown on the charts
   const [names, setNames] = useState<Record<string, string>>(() => Object.fromEntries(D.users.map((u) => [u.key, u.name])));
 
+  // free misses: `fSeason` is "on:<year>" (that season on) or "only:<year>"
+  const [fPerson, setFPerson] = useState(""), [fCount, setFCount] = useState("1"), [fLabel, setFLabel] = useState("");
+  const latest = D.free.seasons[D.free.seasons.length - 1];
+  const [fSeason, setFSeason] = useState(latest ? `on:${latest.year}` : "");
+  const held = [...D.free.grants.reduce((m, g) => (g.left ? m.set(g.name, (m.get(g.name) || 0) + g.left) : m), new Map<string, number>())];
+  const [finalYear, setFinalYear] = useState(D.free.final ? String(D.free.final.year) : "");
+
   // past seasons
   const [sheet, setSheet] = useState<Sheet>(() => structuredClone(D.sheet || { seasons: [], gamesPerSeason: 17, rows: [] }));
   const setRow = (i: number, patch: Partial<Sheet["rows"][number]>) => setSheet((s) => ({ ...s, rows: s.rows.map((r, k) => (k === i ? { ...r, ...patch } : r)) }));
@@ -135,6 +142,69 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
             ))}
           </ul>
         )}
+      </section>
+
+      <section className="panel mk-setup">
+        <h3>Free misses</h3>
+        <p className="muted small">
+          A free miss cancels one regular season miss for the season payout and the No Miss streak; playoff misses always count. The charts still show the games actually missed, with a Free column beside them.
+          One that isn&apos;t needed yet is held and used on the user&apos;s next regular season miss. For a single past season, pick that season &quot;only&quot;.
+        </p>
+        <form className="admin-row" onSubmit={(e) => {
+          e.preventDefault();
+          const [kind, year] = fSeason.split(":");
+          run("free", { op: "free", person: fPerson, count: fCount, label: fLabel, season: year, onward: kind === "on" })
+            .then((ok) => { if (ok) { setFPerson(""); setFCount("1"); } });
+        }}>
+          <select value={fPerson} onChange={(e) => setFPerson(e.target.value)} aria-label="User to give free misses" required>
+            <option value="">User…</option>
+            {D.free.people.map((p) => <option key={p.key} value={p.key}>{p.name} · {p.team}</option>)}
+          </select>
+          <input style={{ width: "4.5em" }} inputMode="numeric" value={fCount} onChange={(e) => setFCount(e.target.value.replace(/\D/g, ""))} aria-label="How many free misses" required />
+          <input value={fLabel} onChange={(e) => setFLabel(e.target.value)} placeholder="What for, e.g. Vibes Wheel" aria-label="What the free misses are for" maxLength={40} required />
+          <select value={fSeason} onChange={(e) => setFSeason(e.target.value)} aria-label="Which seasons they apply to" required>
+            {[...D.free.seasons].reverse().map((s) => <option key={`on:${s.year}`} value={`on:${s.year}`}>{s.label} on</option>)}
+            {[...D.free.seasons].reverse().filter((s) => s.over).map((s) => <option key={`only:${s.year}`} value={`only:${s.year}`}>{s.label} only</option>)}
+          </select>
+          <button className="btn" disabled={busy === "free"}>Add</button>
+          {note("free")}
+        </form>
+        {D.free.note && <p className="notice error">{D.free.note}</p>}
+        {held.length > 0 && <p className="small">Held now: {held.map(([name, n]) => `${name} ${n}`).join(", ")}</p>}
+        {D.free.grants.length > 0 && (
+          <div className="tbl-wrap">
+            <table className="tbl mk-audit">
+              <thead><tr><th scope="col">User</th><th scope="col">For</th><th className="num" scope="col">Granted</th><th scope="col">Applies to</th><th scope="col">Used</th><th className="num" scope="col">Held</th><th scope="col"><span className="muted">Actions</span></th></tr></thead>
+              <tbody>
+                {D.free.grants.map((g) => (
+                  <tr key={g.at}>
+                    <td>{g.name}</td>
+                    <td>{g.label}<div className="muted small">{g.by}, {when(g.at)}</div></td>
+                    <td className="num">{g.bad ? "—" : g.count}</td>
+                    <td className="small">{g.applies}</td>
+                    <td className="small">{g.used === null ? "Unknown" : g.used || "None yet"}</td>
+                    <td className="num">{g.left ?? "—"}</td>
+                    <td>
+                      <button type="button" className="btn ghost" disabled={busy === `f${g.at}`} onClick={() => { if (confirm(g.bad ? "Remove this unreadable free miss entry?" : `Remove ${g.name}'s ${g.count} free miss${g.count === 1 ? "" : "es"} (${g.label})? Any misses they covered count again.`)) run(`f${g.at}`, { op: "unfree", at: g.at }); }}>Remove</button>
+                      {note(`f${g.at}`)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <h3>Final season of this cycle</h3>
+        <p className="muted small">The last season the league plays. It has no payout: its numbers are for the record only. Once it&apos;s over, free misses still held clear earlier missed games, the most recent season first. That changes the charts and streak counts, never a payout.</p>
+        <div className="admin-row">
+          <select value={finalYear} onChange={(e) => setFinalYear(e.target.value)} aria-label="Final season of this cycle">
+            <option value="">Not marked</option>
+            {D.free.finalChoices.map((s) => <option key={s.year} value={s.year}>{s.label} ({s.year})</option>)}
+          </select>
+          <button type="button" className="btn ghost" disabled={busy === "final" || finalYear === (D.free.final ? String(D.free.final.year) : "")} onClick={() => run("final", { op: "final", season: finalYear })}>Save</button>
+          {note("final")}
+        </div>
+        {D.free.final && <p className="small">{D.free.final.label} ({D.free.final.year}) is marked <span className="muted">· {D.free.final.by}, {when(D.free.final.at)}</span></p>}
       </section>
 
       <section className="panel mk-setup">

@@ -9,10 +9,8 @@
 import { seasonUsers, seasonWeeks, sheetOf, sheetPeople, type ActivityState, type SeasonUser, type SeasonWeeks } from "@/lib/discord/activity";
 import { REG_SEASON_LAST_WEEK } from "@/lib/league/derive";
 import type { LeagueData } from "@/lib/league/types";
+import { CYCLE_FIRST_YEAR, type FreeLedger } from "./freeMisses";
 import { currentAccounts, STREAK_MAX, streakBonus, type Member, type PayUser, type Streak, type StreakCfg } from "./rules";
-
-/** Madden 27's first season: the sheet's first column, and where "this cycle" starts. */
-export const CYCLE_FIRST_YEAR = 2026;
 
 const ALL_WEEKS = (1 << (REG_SEASON_LAST_WEEK + 1)) - 1;
 /** 1-based number of the first week in `bits`. */
@@ -27,17 +25,21 @@ const broken = (why: string): Result => ({ state: "broken", why });
 const unknown = (why: string): Result => ({ state: "unknown", why });
 const missed = (n: number, year: number) => broken(`${n} miss${n === 1 ? "" : "es"} in ${year}`);
 
+/** The misses of the season being paid that no free miss covers. */
+const counting = (u: PayUser) => u.misses - (u.free ?? 0);
 /** No streak: they missed a game in the season being paid. */
-const none = (u: PayUser, season: number): Streak => ({ seasons: 0, known: true, bonus: 0, why: missed(u.misses, season).why });
+const none = (u: PayUser, season: number): Streak => ({ seasons: 0, known: true, bonus: 0, why: missed(counting(u), season).why });
 
 /** A season's entry for one name or account: who it was tied to, and the teams it was on. */
 type Entry = { key: string; tags: string[]; teams: string[] };
 const byName = (e: Entry) => e.key.startsWith("name:");
 
-export type StreakInput = { slug: string; st: ActivityState; d: LeagueData; season: number; users: PayUser[]; members: Member[]; cfg: StreakCfg };
+export type StreakInput = { slug: string; st: ActivityState; d: LeagueData; season: number; users: PayUser[]; members: Member[]; cfg: StreakCfg;
+  /** Free misses: a season they bring to 0 misses counts as a No Miss one. */
+  free?: FreeLedger | null };
 
 /** The user's key → their streak going into `season`'s payout. */
-export function streaksFor({ st, d, season, users, members, cfg }: StreakInput): Map<string, Streak> {
+export function streaksFor({ st, d, season, users, members, cfg, free }: StreakInput): Map<string, Streak> {
   const sheet = sheetOf(st);
   const rows = sheetPeople(st).map((r) => ({ ...r, teams: [r.row.team] }));
   const botYears = new Set([...Object.keys(st.history || {}).map(Number), st.season]);
@@ -74,9 +76,13 @@ export function streaksFor({ st, d, season, users, members, cfg }: StreakInput):
   const claimed = new Set(here.flatMap((u) => [...idsOf(u)]));
   const orphan = (e: Entry) => !matches(e, gone) && !matches(e, claimed) && !e.tags.some((t) => live.has(t));
 
+  /** `misses` under `keys` in a season, less the free ones. */
+  const net = (year: number, keys: string[], misses: number) => Math.max(0, misses - (free?.freeFor(year, keys) ?? 0));
+
   /** A season the tracker counted, for the names `keys` with `misses` between them. */
   const counted = (year: number, keys: string[], misses: number): Result => {
-    if (misses > 0) return missed(misses, year);
+    const left = net(year, keys, misses);
+    if (left > 0) return missed(left, year);
     const { weeks } = botSeason(year);
     if (!weeks) return unknown(`there's no week-by-week record of ${year}`);
     const over = year < d.season.year || (year === d.season.year && d.season.stage >= 2);
@@ -84,10 +90,10 @@ export function streaksFor({ st, d, season, users, members, cfg }: StreakInput):
     const gap = required & ~weeks.counted;
     if (gap) return unknown(`Week ${firstWeek(gap)} of ${year} wasn't counted`);
     const mine = keys.flatMap((k) => (Object.prototype.hasOwnProperty.call(weeks.users, k) ? [weeks.users[k]] : []));
-    const left = required & ~mine.reduce((bits, [covered]) => bits | covered, 0);
-    if (!left) return CLEAN;
-    if (!mine.length || mine.some(([, unsure]) => unsure)) return unknown(`Week ${firstWeek(left)} of ${year} has no game for them, and their bye week can't be told`);
-    return broken(`not a full season in ${year} (no game counted in Week ${firstWeek(left)})`);
+    const open = required & ~mine.reduce((bits, [covered]) => bits | covered, 0);
+    if (!open) return CLEAN;
+    if (!mine.length || mine.some(([, unsure]) => unsure)) return unknown(`Week ${firstWeek(open)} of ${year} has no game for them, and their bye week can't be told`);
+    return broken(`not a full season in ${year} (no game counted in Week ${firstWeek(open)})`);
   };
 
   /** `own`, unless an orphan on one of the user's teams would turn a broken season into a No Miss one: then it can't be told. */
@@ -130,7 +136,7 @@ export function streaksFor({ st, d, season, users, members, cfg }: StreakInput):
     // a row marked left is someone who is gone, whatever it's linked to
     return orOrphan(u, mine, all.filter((e) => !e.row.left), (list) => {
       if (!list.length) return broken(`not in the league in ${year}`);
-      const misses = list.reduce((s, e) => s + e.row.misses[k], 0);
+      const misses = net(year, list.map((e) => e.key), list.reduce((s, e) => s + e.row.misses[k], 0));
       if (misses > 0) return missed(misses, year);
       return list.reduce((s, e) => s + games(e), 0) >= sheet.gamesPerSeason ? CLEAN : broken(`not a full season in ${year}`);
     }, `an old gamertag may be them in ${year}: relink the gamertag under Admin → Activity → Past seasons (tick Left if it was someone else)`);
@@ -138,7 +144,7 @@ export function streaksFor({ st, d, season, users, members, cfg }: StreakInput):
 
   const streak = (u: PayUser): Streak => {
     // a miss in the season being paid: certainly no streak, whatever else can't be told
-    if (u.misses > 0) return none(u, season);
+    if (counting(u) > 0) return none(u, season);
     const ids = idsOf(u);
     // low: unknown seasons taken as broken; high: taken as No Miss
     let low = 0, high = 0, certain = true, why = "", doubt = "";
@@ -163,6 +169,6 @@ export function safeStreaks(input: StreakInput): Map<string, Streak> {
   try { return streaksFor(input); }
   catch (e) {
     console.error(`activity payouts: the streaks couldn't be worked out (${input.slug}, ${input.season} season)`, e instanceof Error ? e.stack : e);
-    return new Map(input.users.map((u) => [u.key, u.misses > 0 ? none(u, input.season) : { seasons: 0, known: false, bonus: 0, why: "the streak history couldn't be read" }]));
+    return new Map(input.users.map((u) => [u.key, counting(u) > 0 ? none(u, input.season) : { seasons: 0, known: false, bonus: 0, why: "the streak history couldn't be read" }]));
   }
 }

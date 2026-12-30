@@ -27,7 +27,7 @@ export default async function ActivityAdminPage({ params }: Props) {
       <div className="wrap">
         <h2>Activity</h2>
         <p className="muted" style={{ maxWidth: "75ch" }}>
-          Fix activity tracking when the league changes: a team&apos;s new user, a team that was a CPU, one game&apos;s count, or past seasons.
+          Fix activity tracking when the league changes: a team&apos;s new user, a team that was a CPU, one game&apos;s count, past seasons, or give out free misses.
           Every change is logged, posted in #activity-tracker-week, and the counts and charts are redone right away.{" "}
           <Link href={`/l/${slug}/admin?tab=activity`}>Season totals and payouts</Link>
         </p>

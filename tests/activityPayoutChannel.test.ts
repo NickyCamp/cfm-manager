@@ -894,3 +894,16 @@ test("with the bonus off the table has no column for it", async () => {
   assert.ok(m.picture.rows.every((r) => !("streak" in r)));
   assert.doesNotMatch(m.content, /streak/i);
 });
+
+test("a final season's post says there's no payout, and gives way to a newer season's rather than waiting on anyone", async () => {
+  const x = server();
+  x.w.st.admin = { finalSeason: { year: 2027, at: "", by: "Commish" } };
+  await x.redraw();
+  assert.match(x.s.messages[0].content, /2027 activity payouts · No payout/);
+  assert.deepEqual(buttons(x.s.messages[0]), []);
+  nextSeason(x, true);
+  x.w.st.admin = { finalSeason: { year: 2027, at: "", by: "Commish" } };
+  await x.redraw();
+  assert.equal(x.s.messages.length, 1);
+  assert.match(x.s.messages[0].content, /2028 activity payouts · Projected/);
+});

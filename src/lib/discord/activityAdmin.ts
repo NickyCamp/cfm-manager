@@ -9,13 +9,17 @@
 //    to the user's EA gamertag.
 //  - Users (Nick, 2026-12-02: "include username associated with the teams and nicknames or other names like people
 //    first names … admins can edit or change those too"): every user's name and gamertag; renaming is display only.
+//  - Free misses (Nick, 2026-12-30): prizes that each cancel a miss for the payout and the No Miss streak
+//    (activityPayouts/freeMisses.ts). Granted and removed here; what's still held shows here too.
+//  - Final season of the cycle: it has no payout, and once it's over the free misses still held clear earlier misses (numbers only).
 // Everything is saved in leagues.settings.activity.admin (activity.ts reads it), logged, noted in
 // #activity-tracker-week, and the counts and charts are redone right away.
 import type { Game, LeagueData, Team } from "@/lib/league/types";
 import { getLeagueData } from "@/lib/league/load";
 import { weekTitle } from "@/lib/league/derive";
 import { leagueBySlug } from "./links";
-import { activityAdminRun, activityView, readActivity, type ActivityAdmin, type ActivityState, type Sheet, type SheetRow } from "./activity";
+import { grantsOf, isGrant, MAX_FREE, type FreeGrant } from "@/lib/activityPayouts/freeMisses";
+import { activityAdminRun, activityView, chartFree, finalSeasonChoices, freeEntries, readActivity, seasonList, type ActivityAdmin, type ActivityState, type Sheet, type SheetRow } from "./activity";
 
 const MAX_WEEK = 23; // stage-1 weeks: regular season 0–17, playoffs after
 
@@ -34,6 +38,18 @@ export type ActivityAdminData = {
   tags: string[];
   games: { id: number; w: number; final: boolean; score: string | null; sides: { abbr: string; who: string | null; s: "P" | "M" | null; fix: "P" | "M" | "none" | null }[] }[];
   log: NonNullable<ActivityAdmin["log"]>;
+  free: {
+    /** Who can be granted one. */
+    people: { key: string; name: string; team: string }[];
+    /** over: its playoffs are done, so a grant can be for that season alone. */
+    seasons: { year: number; label: string; over: boolean }[];
+    /** used, left: null when they couldn't be worked out (`note` says so). bad: a saved entry that can't be read, listed so it
+     *  can be removed. */
+    grants: { at: string; by: string; name: string; label: string; count: number; applies: string; used: string | null; left: number | null; bad?: boolean }[];
+    note: string;
+    final: (NonNullable<ActivityAdmin["finalSeason"]> & { label: string }) | null;
+    finalChoices: { year: number; label: string }[];
+  };
 };
 
 const wkLabel = (d: LeagueData, w: number) => weekTitle(d, 1, w);
@@ -74,6 +90,7 @@ export async function activityAdminData(slug: string): Promise<ActivityAdminData
       }),
     };
   });
+  const free = await freeData(lg!.id, st, d);
   const gameName = (id: string) => { const g = d.games.find((x) => String(x.id) === id); return g ? `${teamAbbr(d, g.away)} @ ${teamAbbr(d, g.home)} · ${wkLabel(d, g.week)}` : `game ${id}`; };
   return {
     year, current: `${year} ${d.season.title}`, weeks, teams,
@@ -81,12 +98,58 @@ export async function activityAdminData(slug: string): Promise<ActivityAdminData
     changes: (st.admin?.changes || []).map((c) => ({ ...c, label: `${c.team} → ${c.name} from ${c.year} ${wkLabel(d, c.week)}${c.before ? ` (earlier games: ${c.before})` : ""}` })),
     cpu: (st.admin?.cpu || []).map((c) => ({ ...c, label: `${c.team} CPU ${c.year} ${wkLabel(d, c.from)}${c.to == null ? " on" : c.to === c.from ? " only" : ` to ${wkLabel(d, c.to)}`}` })),
     fixes: (st.admin?.fixes || []).map((f) => ({ ...f, label: `${gameName(f.game)} · ${f.team}: ${f.s === "P" ? "played" : f.s === "M" ? "missed" : "doesn't count"}` })),
-    games, log: st.admin?.log || [],
+    games, log: st.admin?.log || [], free,
     users: activityView.cycleRows(d, st).rows.filter((r) => r.key).map((r) => ({ key: r.key!, name: r.user, tag: r.tag ?? null, team: r.teamAbbr, renamed: Boolean(st.admin?.display?.[r.key!]) }))
       .sort((a, b) => a.team.localeCompare(b.team) || a.name.localeCompare(b.name)),
     tags: [...new Set([...d.teams.map((t) => t.user), ...Object.values(st.owners || {}), ...Object.values(st.games).flatMap((r) => Object.values(r.by).map((x) => x.u))]
       .filter((x): x is string => Boolean(x)))].sort((a, b) => a.localeCompare(b)),
   };
+}
+
+/** Everyone on the activity charts, and every user on a team now (someone new has no games yet, and can still be granted one). */
+function freePeople(st: ActivityState, d: LeagueData): ActivityAdminData["free"]["people"] {
+  const out = new Map(activityView.cycleRows(d, st).rows.filter((r) => r.key).map((r) => [r.key!, { key: r.key!, name: r.user, team: r.teamAbbr }]));
+  const curWk = activityView.wkOf(d.season.stage, d.season.week);
+  for (const t of d.teams) {
+    if (!t.user) continue;
+    const p = activityView.personOf(st, d, t.id, t.user, curWk);
+    if (!out.has(p.key)) out.set(p.key, { key: p.key, name: p.name, team: t.abbr });
+  }
+  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The EA accounts known to be `key`'s: the ones listed under it in `year`, else its team's user now, else its latest ones. */
+function accountsOf(st: ActivityState, d: LeagueData, key: string, year: number): string[] {
+  const under = freeEntries(st, d).filter((e) => e.key === key && e.tags.length).sort((a, b) => b.year - a.year);
+  const curWk = activityView.wkOf(d.season.stage, d.season.week);
+  const team = d.teams.find((t) => t.user && activityView.personOf(st, d, t.id, t.user, curWk).key === key);
+  return under.find((e) => e.year === year)?.tags ?? (team?.user ? [team.user.toLowerCase()] : under[0]?.tags ?? []);
+}
+
+/** The saved free miss entries as they are, readable or not. */
+function savedGrants(A: ActivityAdmin | undefined): unknown[] {
+  const raw: unknown = A?.freeMisses;
+  return raw == null ? [] : Array.isArray(raw) ? raw : [raw];
+}
+
+async function freeData(leagueId: string, st: ActivityState, d: LeagueData): Promise<ActivityAdminData["free"]> {
+  const seasons = seasonList(st), finalChoices = finalSeasonChoices(st);
+  const label = (year: number) => [...seasons, ...finalChoices].find((s) => s.year === year)?.label ?? String(year);
+  const { ledger, note } = await chartFree(leagueId, st, d);
+  const grants = savedGrants(st.admin).map((g, i) => {
+    if (!isGrant(g)) return { at: `bad:${i}`, by: "", name: "Unreadable entry", label: "No free misses are counted while it's saved.", count: 0, applies: "—", used: null, left: null, bad: true };
+    const use = ledger?.grants.find((x) => x.grant === g);
+    const list = (by: Record<number, number>, how: string) => Object.entries(by).map(([y, n]) => `${n} in ${label(Number(y))}${how}`);
+    return {
+      at: g.at, by: g.by, name: g.name, label: g.label, count: g.count,
+      applies: g.onward ? `${label(g.season)} on` : `${label(g.season)} only`,
+      used: use ? [...list(use.used, ""), ...list(use.end, " (cycle end, no pay)")].join(", ") : null,
+      left: use ? use.left : null,
+    };
+  });
+  const final = st.admin?.finalSeason;
+  const over = (year: number) => year < d.season.year || (year === d.season.year && d.season.stage >= 2);
+  return { people: freePeople(st, d), seasons: seasons.map((s) => ({ ...s, over: over(s.year) })), grants, note, final: final ? { ...final, label: label(final.year) } : null, finalChoices };
 }
 
 const teamAbbr = (d: LeagueData, id: number) => d.teams.find((t) => t.id === id)?.abbr ?? "?";
@@ -218,6 +281,43 @@ export async function activityAdminAction(slug: string, by: string, b: Record<st
         A.display = { ...(A.display || {}) };
         if (name) A.display[key] = name; else delete A.display[key];
         return name ? `**${was}** now shows as **${name}**${person.tag ? ` (${person.tag})` : ""}.` : `**${was}** goes back to his usual name.`;
+      }
+      case "free": {
+        // not through clean(): it strips the _ a gamertag key can hold
+        const who = freePeople(st, d).find((p) => p.key === String(b.person || ""));
+        const count = int(b.count);
+        const label = clean(b.label);
+        const season = seasonList(st).find((s) => s.year === int(b.season));
+        const onward = b.onward === true;
+        try { grantsOf(A.freeMisses); }
+        catch { return { error: "The free miss grants saved now can't be read, so nothing was added. Remove the unreadable entry first." }; }
+        if (!who) return { error: "Pick the user." };
+        if (!(count >= 1 && count <= MAX_FREE)) return { error: `Free misses must be 1–${MAX_FREE}.` };
+        if (!label) return { error: "Say what they're for (e.g. Vibes Wheel)." };
+        if (!season) return { error: "Pick the season." };
+        A.freeMisses = [...(A.freeMisses || []), { person: who.key, tags: accountsOf(st, d, who.key, season.year), name: who.name, count, label, season: season.year, onward, at, by }];
+        return `**${who.name}** gets ${count} free miss${count === 1 ? "" : "es"} (${label}) for ${season.label} ${onward ? "on" : "only"}.`;
+      }
+      case "unfree": {
+        const list = savedGrants(A);
+        // an entry that can't be read has no id of its own: its place in the list, and only while it still can't be read
+        const i = list.findIndex((x, k) => (isGrant(x) ? x.at === b.at : b.at === `bad:${k}`));
+        if (i < 0) return { error: "That's already gone." };
+        const g = list[i];
+        A.freeMisses = list.filter((_, k) => k !== i) as FreeGrant[];
+        if (!isGrant(g)) return "Removed an unreadable free miss entry.";
+        return `Removed ${g.name}'s ${g.count} free miss${g.count === 1 ? "" : "es"} (${g.label}).`;
+      }
+      case "final": {
+        if (b.season === "" || b.season == null) {
+          if (!A.finalSeason) return { error: "No final season is marked." };
+          delete A.finalSeason;
+          return "No season is marked as the cycle's last now.";
+        }
+        const season = finalSeasonChoices(st).find((s) => s.year === int(b.season));
+        if (!season) return { error: "Pick the season." };
+        A.finalSeason = { year: season.year, at, by };
+        return `**${season.label}** (${season.year}) is marked as the cycle's final season: it has no payout, and once it's over, free misses still held clear earlier misses (numbers only).`;
       }
       default:
         return { error: "Unknown activity action." };
