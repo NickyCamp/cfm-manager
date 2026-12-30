@@ -40,8 +40,8 @@ export function EventStatus({ slug, row, items, startEditing = false }: { slug: 
             </ul>
             <div className="rd-tools">
               <button type="button" className="btn btn-quiet store-btn" onClick={() => { setEditing(true); setRefused(false); }}>{locked ? "Edit title or dates" : "Edit"}</button>
-              {!live && <PostButton slug={slug} eventId={event.id} title={event.title} />}
               {!live && picks.length === 0 && <DeleteDraft slug={slug} eventId={event.id} title={event.title} onDeleted={() => router.replace(`/l/${slug}/admin?tab=redemptions`)} />}
+              {!live && <PostButton slug={slug} eventId={event.id} title={event.title} />}
               {live && !locked && <PostButton slug={slug} eventId={event.id} title={event.title} hide />}
             </div>
           </>
