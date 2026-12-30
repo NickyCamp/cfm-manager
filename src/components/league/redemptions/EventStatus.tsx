@@ -1,6 +1,6 @@
 "use client";
 // One redemption event's page: its dates and options, Edit, Back to draft (or Post and Delete for a draft), and who redeemed, with Cancel pick.
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
 import type { AdminEvent, AdminItem, AdminPick } from "@/lib/redemptions/site";
@@ -11,6 +11,15 @@ import { PHASE_TEXT, when } from "./text";
 
 const never = () => () => {};
 
+/** Takes the query off the address, so a reload doesn't open the editor again. Call it once, as the page comes up, never after a save: Next
+ *  treats a replaceState as a restore and drops a router.refresh() still on its way, and the page would go on showing the old event.
+ *  A tick late, because on a first load Next patches history in a parent's effect, which runs after this one. Returns how to call it off. */
+export function dropQuery(win: { location: { search: string; pathname: string }; history: Pick<History, "replaceState"> }): () => void {
+  if (!win.location.search) return () => {};
+  const later = setTimeout(() => win.history.replaceState(null, "", win.location.pathname));
+  return () => clearTimeout(later);
+}
+
 export function EventStatus({ slug, row, items, startEditing = false }: { slug: string; row: AdminEvent; items: AdminItem[]; /** Opened from a draft's Edit button. */ startEditing?: boolean }) {
   const { event, phase, locked, picks } = row;
   const router = useRouter();
@@ -20,8 +29,8 @@ export function EventStatus({ slug, row, items, startEditing = false }: { slug: 
   const mounted = useSyncExternalStore(never, () => true, () => false);
   const active = picks.filter((p) => p.status === "active").length;
   const live = event.publishedAt != null;
-  // without this a reload would open the editor again
-  const close = () => { setEditing(false); if (window.location.search) window.history.replaceState(null, "", window.location.pathname); };
+  useEffect(() => dropQuery(window), []);
+  const close = () => setEditing(false);
   return (
     <section className="panel" aria-labelledby="rd-event">
       <h3 id="rd-event" className="rd-h">{event.title} <span className={`status${live ? " synced" : ""}`}>{live ? "Live" : "Draft"}</span> <span className="chip-note">{PHASE_TEXT[phase]}</span></h3>

@@ -9,7 +9,9 @@ import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.s
 import { discordWorld, type Row } from "./fixtures/discordWorld";
 import { standInSupabaseUser } from "../src/lib/supabase/server";
 import { getLeagueData } from "../src/lib/league/load";
-import { loadAdminEvent, loadAdminRedemptions, redemptionSummary, type RedemptionSummary } from "../src/lib/redemptions/site";
+import { loadAdminEvent, loadAdminEventForm, loadAdminRedemptions, redemptionSummary, type AdminEvent, type RedemptionSummary } from "../src/lib/redemptions/site";
+import { dropQuery, EventStatus } from "../src/components/league/redemptions/EventStatus";
+import { EventEditor } from "../src/components/league/redemptions/EventEditor";
 import { AdminPanel, type AdminData } from "../src/components/league/AdminPanel";
 
 (globalThis as { React?: unknown }).React = React;
@@ -125,6 +127,15 @@ test("redemption pages: nothing for someone who isn't the commissioner", async (
   await signIn(t, w, "member");
   assert.deepEqual(await loadAdminEvent(w.slug, DRAFT), { state: "forbidden" });
   assert.deepEqual(await loadAdminRedemptions(w.slug), { state: "forbidden" });
+  assert.deepEqual(await loadAdminEventForm(w.slug), { state: "forbidden" });
+});
+
+test("new event page: the commissioner gets the items an option can grant", async (t: TestContext) => {
+  const w = world();
+  await signIn(t, w, "owner");
+  const page = await loadAdminEventForm(w.slug);
+  assert.ok(page.state === "ready");
+  assert.ok(page.items.length > 0);
 });
 
 test("redemption pages: signed out is asked to sign in", async (t: TestContext) => {
@@ -132,4 +143,52 @@ test("redemption pages: signed out is asked to sign in", async (t: TestContext) 
   await signIn(t, w, null);
   assert.deepEqual(await loadAdminEvent(w.slug, DRAFT), { state: "signin" });
   assert.deepEqual(await loadAdminRedemptions(w.slug), { state: "signin" });
+  assert.deepEqual(await loadAdminEventForm(w.slug), { state: "signin" });
+});
+
+const withRouter = (child: React.ReactElement) => renderToStaticMarkup(React.createElement(AppRouterContext.Provider, { value: { refresh() {}, replace() {} } as never }, child));
+const eventRow = (published: boolean): AdminEvent["event"] => ({
+  id: LIVE, title: "An event", opensAt: "2027-01-01T05:00:00.000Z", closesAt: "2027-02-01T05:00:00.000Z", useBy: null, publishedAt: published ? "2026-12-28T00:00:00.000Z" : null,
+  options: [{ id: "o", label: "Option A", items: [{ id: "i", grantKey: "ota_xl", label: "OTA-XL", qty: 2, special: null }] }],
+});
+const cancelled = { id: "p", member: "Alex Example", option: "Option A", redeemedAt: "2027-01-02T00:00:00.000Z", status: "cancelled" as const };
+const buttons = (published: boolean, picks: AdminEvent["picks"]) =>
+  [...withRouter(React.createElement(EventStatus, { slug: "x", items: [], row: { event: eventRow(published), phase: "open", locked: picks.length > 0, picks } }))
+    .matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
+
+test("event page buttons: Delete only with no picks, Back to draft only while unlocked", () => {
+  assert.deepEqual(buttons(false, []), ["Edit", "Delete", "Post"]);
+  assert.deepEqual(buttons(false, [cancelled]), ["Edit title or dates", "Post"]);
+  assert.deepEqual(buttons(true, []), ["Edit", "Back to draft"]);
+  assert.deepEqual(buttons(true, [cancelled]), ["Edit title or dates"]);
+});
+
+test("editor: a locked event's options can't be changed", () => {
+  const form = (locked: boolean) => withRouter(React.createElement(EventEditor, { slug: "x", items: [], event: eventRow(true), locked, onClose() {} }));
+  const open = form(false), shut = form(true);
+  assert.match(open, /Add item/);
+  assert.match(open, /Add option/);
+  assert.doesNotMatch(open, /<fieldset[^>]*disabled/);
+  assert.match(shut, /<fieldset[^>]*disabled=""/);
+  assert.match(shut, /the options can&#x27;t change/);
+  assert.doesNotMatch(shut, /Add item|Add option|Remove option/);
+});
+
+test("?edit comes off the address a tick after the page is up, once, and not at all without a query", async () => {
+  const win = (search: string) => {
+    const calls: unknown[][] = [];
+    return { calls, location: { search, pathname: "/l/x/admin/redemptions/1" }, history: { replaceState: (...a: unknown[]) => { calls.push(a); } } };
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  const opened = win("?edit");
+  dropQuery(opened);
+  assert.equal(opened.calls.length, 0); // never in the same tick: Next may not have patched history yet
+  await tick();
+  assert.deepEqual(opened.calls, [[null, "", "/l/x/admin/redemptions/1"]]);
+  const plain = win("");
+  dropQuery(plain);
+  const left = win("?edit");
+  dropQuery(left)(); // the page was left before the tick
+  await tick();
+  assert.equal(plain.calls.length + left.calls.length, 0);
 });

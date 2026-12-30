@@ -60,7 +60,8 @@ export function EventEditor({ slug, items, event, locked = false, onClose, onLoc
     // a locked event sends only what can still change
     const body = event ? { action: "update", eventId: event.id, event: locked ? head : { ...head, ...rest } } : { action: "create", event: { ...head, ...rest } };
     const r = await postRedemption(slug, "admin", body);
-    setBusy(false);
+    // a new event's form stays busy until the page has moved on: a second tap would make a second draft
+    if (event || !r.ok) setBusy(false);
     // someone redeemed while the form was open: nothing was saved, and the form holds changes that can't be made any more, so it closes
     if (!r.ok && r.code === "locked" && event) { router.refresh(); onLocked?.(); return; }
     if (!r.ok) { setErr(r); return; }
