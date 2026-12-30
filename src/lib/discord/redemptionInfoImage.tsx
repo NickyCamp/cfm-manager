@@ -102,7 +102,7 @@ function card(m: Measure, option: RedemptionOption, width: number, catalog?: Cat
 export async function redemptionInfoLayout(event: RedemptionEvent, o: RedemptionPictureOptions): Promise<Block> {
   const m = await metrics();
 
-  const league = para(m, `${o.leagueName} · Holiday redemption`.toUpperCase(), INNER, { size: 22, line: 28, weight: 700, color: SOFT }, "l");
+  const league = para(m, `${o.leagueName} · Special redemption`.toUpperCase(), INNER, { size: 22, line: 28, weight: 700, color: SOFT }, "l");
   const title = para(m, event.title.toUpperCase(), INNER, { size: 46, line: 50, weight: 800 }, "t");
   const headH = 24 + league.height + title.height + 22;
 

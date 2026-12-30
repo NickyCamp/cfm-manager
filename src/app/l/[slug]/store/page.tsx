@@ -40,7 +40,7 @@ export default async function StorePage({ params }: Props) {
       </p>
       {redeem && (
         <p className="notice">
-          {redeem === "open" ? "A holiday redemption is open. " : "Holiday redemption items. "}
+          {redeem === "open" ? "A special redemption is open. " : "Special redemption items. "}
           <Link href={`/l/${slug}/redeem`}>{redeem === "open" ? "Pick yours" : "See what you hold"}</Link>
         </p>
       )}

@@ -75,7 +75,7 @@ export function EventEditor({ slug, items, event, locked = false, onClose, onLoc
         {!event ? "Saved as a draft: members don't see it until you post it." : event.publishedAt ? "Live: members see your changes as soon as you save." : "Draft: members don't see it yet."}
       </p>
       <div className="admin-row">
-        <label className="rd-wide">Title <input type="text" required maxLength={TITLE_MAX} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Holiday redemption" /></label>
+        <label className="rd-wide">Title <input type="text" required maxLength={TITLE_MAX} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Special redemption" /></label>
       </div>
       <div className="admin-row">
         <label>Picking opens <input type="datetime-local" required value={opens} onChange={(e) => setOpens(e.target.value)} /></label>

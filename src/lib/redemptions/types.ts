@@ -1,4 +1,4 @@
-// Holiday redemptions (migration 0024): the data as the code passes it around. An admin makes an event with options and publishes it; a
+// Special redemptions (migration 0024): the data as the code passes it around. An admin makes an event with options and publishes it; a
 // member picks one option; what they hold is derived from it (holdings.ts).
 
 /** What a special grant is. `custom`: an admin does the text as written. */

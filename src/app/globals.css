@@ -2536,7 +2536,7 @@ h3 { font-weight: 700; letter-spacing: 0.01em; line-height: 1.1; font-size: 1.4r
   .ny-sky .ny-burst { animation: none; opacity: .25; }
 }
 
-/* ---------- holiday redemptions (/redeem and admin/redemptions) ---------- */
+/* ---------- special redemptions (/redeem and admin/redemptions) ---------- */
 .league-page .panel h3.rd-h { margin: 0 0 10px; }
 .league-page .panel h4.rd-h4 { margin: 20px 0 8px; }
 .rd-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; margin-top: 12px; }
@@ -2549,6 +2549,17 @@ h3 { font-weight: 700; letter-spacing: 0.01em; line-height: 1.1; font-size: 1.4r
 .rd-does { display: block; }
 .rd-summary { padding-left: 18px; margin: 8px 0 12px; }
 .rd-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+/* the Redemptions tab: one line per event; on a phone a draft's buttons go under its title */
+.rd-queue-link { margin: 16px 0 0; }
+.admin-panel ul.rd-list { list-style: none; margin: 0; padding: 0; }
+.admin-panel .rd-list li { margin: 0; border-top: 1px solid var(--line); }
+.rd-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 48px; padding: 8px 0; }
+.rd-title { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.rd-line .btn { padding: 0 14px; font-size: 0.95rem; }
+.rd-tools .store-bad { flex-basis: 100%; }
+a.rd-open { color: inherit; text-decoration: none; }
+a.rd-open:hover { background: var(--rail); }
+.rd-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--ink-soft); }
 .rd-fields { border: 0; padding: 0; margin: 12px 0; min-width: 0; }
 .rd-fields:disabled { opacity: 0.75; }
 .rd-check { display: flex; gap: 10px; align-items: center; min-height: 48px; }
