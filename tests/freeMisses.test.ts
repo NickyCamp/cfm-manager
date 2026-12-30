@@ -1777,6 +1777,9 @@ test("spend: the cycle's end clears with what's left after the spends", () => {
   assert.deepEqual(figures(applyFreeMisses([g], seasons, 2029)), [{}, { 2027: 2 }, 0]);
   const r = applyFreeMisses([g], seasons, 2029, {}, [spend(g, 2026)]);
   assert.deepEqual([r.used, r.spent, r.end, r.left], [{}, { 2026: 1 }, { 2027: 1 }, 0]);
+  // the most recent season's miss is already covered by the spend: the leftover goes further back
+  const recent = applyFreeMisses([g], misses([2026, 1], [2027, 1]), 2029, {}, [spend(g, 2027)]);
+  assert.deepEqual([recent.spent, recent.end, recent.left], [{ 2027: 1 }, { 2026: 1 }, 0]);
 });
 
 test("spend: saved ones that can't be read count none at all", () => {
@@ -2118,4 +2121,15 @@ test("spend: it comes out of the grant later misses could least want", () => {
   const from = (...g: FreeGrant[]) => freeLedger(g, [under(2027, "a", ["a"], 0)]).holding({ accounts: ["a"] }).from;
   assert.equal(from(wide, one, late), one);
   assert.equal(from(wide, late), late);
+});
+
+test("one used on this season shows in this season's Free column", async () => {
+  // Season 1's own free miss with nothing to do there: this season's miss stays open for it
+  const x = await inventory({ sheetMisses: 0, count: 1 });
+  await x.remove();
+  await x.add("user3", 1, 2026, false);
+  const row = () => _test.seasonRows(x.data(), x.st(), x.full()).find((r) => r.key === "user3")!;
+  assert.deepEqual([row().missed, row().free], [1, 0]);
+  assert.equal((await x.use(2027)).ok, true);
+  assert.deepEqual([row().missed, row().free], [1, 1]);
 });
