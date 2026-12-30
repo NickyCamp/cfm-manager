@@ -8,6 +8,7 @@ import { addOf, choiceLine, newId, PlayerBlock, Problems, Sheet, type Pick } fro
 import { checkGrantUse, devStepKey, grantKind, grantPlayer, grantPlayers, grantUseKeys, type GrantRequest } from "@/lib/redemptions/grantCheck";
 import type { HeldGrant } from "@/lib/redemptions/holdings";
 import { redemptionLimitErrors } from "@/lib/redemptions/limitUses";
+import { uncapped, wheelUseByText } from "@/lib/redemptions/wheel";
 import { unitsText } from "@/lib/redemptions/specials";
 import type { UseData } from "@/lib/redemptions/site";
 import { NOTE_MAX, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
@@ -19,7 +20,7 @@ import { seasonOf } from "@/lib/store/report";
 import { sendGrantUse } from "@/lib/store/post";
 import { when } from "./text";
 
-type Props = { slug: string; /** The signed-in user's id. */ viewer: string; eventId: string; held: HeldGrant[]; use: UseData | null; /** The event has no date yet: the Super Bowl advance sets it. */ superBowl?: boolean };
+type Props = { slug: string; /** The signed-in user's id. */ viewer: string; eventId: string; held: HeldGrant[]; use: UseData | null; /** The event has no date yet: the Super Bowl advance sets it. */ superBowl?: boolean; /** A wheel reward, and its use-by week: no limits, no rating caps. */ wheelWeek?: number };
 
 /** Why the redemption limits leave nothing to do with this item now, or null. A Dev Increase depends on the player: the form says. */
 function limitReached(h: HeldGrant, use: UseData): string | null {
@@ -32,7 +33,8 @@ function limitReached(h: HeldGrant, use: UseData): string | null {
   return errors.every(Boolean) ? errors[0] : null;
 }
 
-export function HeldGrants({ slug, viewer, eventId, held, use, superBowl = false }: Props) {
+export function HeldGrants({ slug, viewer, eventId, held, use: data, superBowl = false, wheelWeek }: Props) {
+  const use = useMemo(() => (data && wheelWeek != null ? { ...data, catalog: uncapped(data.catalog) } : data), [data, wheelWeek]);
   const router = useRouter();
   const [open, setOpen] = useState<string | null>(null);
   const line = held.find((h) => h.optionItemId === open);
@@ -48,7 +50,7 @@ export function HeldGrants({ slug, viewer, eventId, held, use, superBowl = false
             return (
               <tr key={h.optionItemId}>
                 <td>
-                  {h.label}<div className="muted small">{h.unlocked ? "Unlocked by an admin" : h.returned ? "Refunded after the use-by: no deadline" : !h.useBy ? (superBowl ? "Use by the advance after the Super Bowl" : "No use-by date") : h.expired ? `Expired ${when(h.useBy)}` : `Use by ${when(h.useBy)}`}</div>
+                  {h.label}<div className="muted small">{h.busted ? "Wiped by the coin flip" : h.unlocked ? "Unlocked by an admin" : h.returned ? "Refunded after the use-by: no deadline" : !h.useBy ? (wheelWeek != null ? wheelUseByText(wheelWeek) : superBowl ? "Use by the advance after the Super Bowl" : "No use-by date") : h.expired ? `Expired ${when(h.useBy)}` : `Use by ${when(h.useBy)}`}</div>
                   {other && <div className="muted small">Each one can be used as an {itemLabel(use!.catalog, other)} instead.</div>}
                 </td>
                 <td className="num">{h.left} of {h.granted}{h.expired && h.left > 0 ? " expired" : ""}</td>

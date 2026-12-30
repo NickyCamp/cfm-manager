@@ -464,6 +464,36 @@ export const COMMANDS = [
     ],
   },
   {
+    // Wheel redemptions (Nick, 2026-12-29): the wheel is spun outside the bot; these record what came of it (wheelCommands.ts).
+    name: "wheelassign",
+    description: "Admins: give a member the wheel reward their roll landed on",
+    ...SERVER_ONLY,
+    options: [
+      { type: USER, name: "user", description: "The member who rolled", required: true },
+      { type: STRING, name: "wheel", description: "A posted wheel (leave out when only one is posted)", required: false, autocomplete: true },
+      { type: STRING, name: "reward", description: "The reward their roll landed on, listed with its roll numbers", required: false, autocomplete: true },
+      { type: INTEGER, name: "roll", description: "Or the number they rolled, instead of picking the reward", required: false, min_value: 0, max_value: 10000 },
+    ],
+  },
+  {
+    name: "wheeldouble",
+    description: "Admins: coin flip won, double a member's unused wheel reward",
+    ...SERVER_ONLY,
+    options: [
+      { type: USER, name: "user", description: "The member who flipped", required: true },
+      { type: STRING, name: "wheel", description: "A posted wheel (leave out when only one is posted)", required: false, autocomplete: true },
+    ],
+  },
+  {
+    name: "wheelbust",
+    description: "Admins: coin flip lost, wipe a member's unused wheel reward",
+    ...SERVER_ONLY,
+    options: [
+      { type: USER, name: "user", description: "The member who flipped", required: true },
+      { type: STRING, name: "wheel", description: "A posted wheel (leave out when only one is posted)", required: false, autocomplete: true },
+    ],
+  },
+  {
     // /storetracker (Nick, 2026-12-16): #store-tracker, each member's store purchases per season from the store audit log.
     name: "storetracker",
     description: "Admins: make the Store category: #store-guide (the guide), #store-tracker, #store-purchases",

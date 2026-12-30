@@ -45,6 +45,8 @@ async function allRows(what: string, page: (from: number, to: number) => Promise
 const iso = (x: unknown) => new Date(String(x)).toISOString();
 const isoOrNull = (x: unknown) => (x == null ? null : iso(x));
 const EVENT_COLS = "id, title, opens_at, closes_at, use_by, published_at, redemption_options(id, position, label, redemption_option_items(id, position, grant_key, label, qty, special))";
+// what migration 0037 (wheels) adds: the event's columns, and the roll numbers on each option
+const WHEEL_EVENT_COLS = EVENT_COLS.replace("published_at, ", "published_at, kind, use_by_week, use_by_season, ").replace("position, label, ", "position, label, roll_min, roll_max, ");
 const byPosition = (a: Row, b: Row) => Number(a.position) - Number(b.position);
 
 export function eventOf(r: Row): RedemptionEvent {
@@ -52,8 +54,10 @@ export function eventOf(r: Row): RedemptionEvent {
     id: String(r.id), title: String(r.title), opensAt: iso(r.opens_at), closesAt: iso(r.closes_at), useBy: isoOrNull(r.use_by),
     publishedAt: isoOrNull(r.published_at),
     ...(r.use_by_super_bowl === true ? { useBySuperBowl: true } : {}),
+    ...(r.kind === "wheel" ? { kind: "wheel" as const, useByWeek: Number(r.use_by_week), ...(r.use_by_season == null ? {} : { useBySeason: Number(r.use_by_season) }) } : {}),
     options: [...((r.redemption_options as Row[] | null) || [])].sort(byPosition).map((o) => ({
       id: String(o.id), label: String(o.label),
+      ...(o.roll_min == null || o.roll_max == null ? {} : { roll: { min: Number(o.roll_min), max: Number(o.roll_max) } }),
       items: [...((o.redemption_option_items as Row[] | null) || [])].sort(byPosition).map((i) => ({
         id: String(i.id), grantKey: String(i.grant_key), label: String(i.label), qty: Number(i.qty), special: (i.special as SpecialDef | null) ?? null,
       })),
@@ -65,6 +69,7 @@ const REDEMPTION_COLS = "id, event_id, discord_user_id, option_id, status, redee
 const redemptionOf = (r: Row): Redemption => ({
   id: String(r.id), eventId: String(r.event_id), discordUserId: String(r.discord_user_id), optionId: String(r.option_id),
   status: r.status === "cancelled" ? "cancelled" : "active", redeemedAt: iso(r.redeemed_at),
+  ...(r.flip === "doubled" || r.flip === "busted" ? { flip: r.flip } : {}),
 });
 
 const USE_COLS = "redemption_id, option_item_id, qty, status, used_at, applied_at";
@@ -77,6 +82,21 @@ const useOf = (r: Row): GrantUse => ({
 
 const noColumn = (e: DbError | null | undefined) => isMissing(e) || e?.code === "42703" || e?.code === "PGRST204";
 
+// Without migration 0037 the wheel columns aren't there: events and picks are then read with the old columns (no wheel can exist). As with
+// the Super Bowl columns, any other failed read throws, so a wheel is never read as a special event, nor a wiped reward as a held one.
+const wheelColsMissing = new WeakMap<Client, number>();
+const knownMissing = (m: WeakMap<Client, number>, client: Client) => (m.get(client) ?? 0) > Date.now();
+
+/** A read of the picks: with the coin flip, then (once it's known to be missing for this client) without. */
+async function pickRead<T>(client: Client, extra: string, read: (cols: string) => PromiseLike<{ data: T; error: DbError | null }>, wheelExtra = ""): Promise<{ data: T; error: DbError | null }> {
+  if (!knownMissing(wheelColsMissing, client)) {
+    const r = await read(`${REDEMPTION_COLS}, flip${wheelExtra}${extra}`);
+    if (!r.error || !noColumn(r.error) || isMissing(r.error)) return r;
+    wheelColsMissing.set(client, Date.now() + COLS_MISSING_MS);
+  }
+  return read(`${REDEMPTION_COLS}${extra}`);
+}
+
 // The Super Bowl setting is read with the event itself when migration 0036's columns are there; without them (42703 / PGRST204) the event
 // is read with the old columns and the setting is off. Any other failed read throws, so the setting is never read as "off" by mistake (an
 // editor saved then would switch it off and drop a stamped date), and there is no second query that could fail the whole list.
@@ -88,7 +108,14 @@ const COLS_MISSING_MS = 30_000;
 
 /** Runs `read` with the new columns, then (once they're known to be missing for this client) with the old ones. */
 async function eventRead<T>(client: Client, what: string, read: (cols: string) => PromiseLike<{ data: T; error: DbError | null }>): Promise<T> {
-  if (!((superBowlColsMissing.get(client) ?? 0) > Date.now())) {
+  // wheels need 0036 too (the season column), so they are only asked for along with the Super Bowl setting
+  if (!knownMissing(superBowlColsMissing, client) && !knownMissing(wheelColsMissing, client)) {
+    const r = await read(WHEEL_EVENT_COLS + SUPER_BOWL_COLS);
+    if (!r.error) return r.data;
+    if (!noColumn(r.error) || isMissing(r.error)) return unavailable(what, r.error);
+    wheelColsMissing.set(client, Date.now() + COLS_MISSING_MS);
+  }
+  if (!knownMissing(superBowlColsMissing, client)) {
     const r = await read(EVENT_COLS + SUPER_BOWL_COLS);
     if (!r.error) return r.data;
     if (!noColumn(r.error) || isMissing(r.error)) return unavailable(what, r.error);
@@ -141,11 +168,11 @@ export async function loadEvents(leagueId: string, o: { publishedOnly?: boolean 
 
 /** The league's picks, oldest first; `discordId`: one member's only. */
 export async function loadRedemptions(leagueId: string, discordId?: string, client: Client = supabaseAdmin, o: { strictUnlocks?: boolean } = {}): Promise<Redemption[]> {
-  const rows = await allRows("the picks", (from, to) => {
-    let q = client().from("redemptions").select(REDEMPTION_COLS).eq("league_id", leagueId);
+  const rows = await allRows("the picks", (from, to) => pickRead(client, "", (cols) => {
+    let q = client().from("redemptions").select(cols).eq("league_id", leagueId);
     if (discordId) q = q.eq("discord_user_id", discordId);
     return q.order("redeemed_at").order("id").range(from, to);
-  });
+  }));
   if (!rows.length) return [];
   const unlocks = await loadUnlocks(leagueId, client, o.strictUnlocks);
   return rows.map((r) => withUnlocks(redemptionOf(r), unlocks));
@@ -220,23 +247,23 @@ export function redemptionDb(leagueId: string, client: Client = supabaseAdmin): 
       return (data?.length ?? 0) === 1;
     },
     async activeRedemption(eventId, discordId) {
-      const { data, error } = await db().from("redemptions").select(REDEMPTION_COLS)
-        .eq("league_id", leagueId).eq("event_id", eventId).eq("discord_user_id", discordId).eq("status", "active").maybeSingle();
+      const { data, error } = await pickRead(db, "", (cols) => db().from("redemptions").select(cols)
+        .eq("league_id", leagueId).eq("event_id", eventId).eq("discord_user_id", discordId).eq("status", "active").maybeSingle());
       if (error) return unavailable("your pick", error);
-      return data ? withUnlocks(redemptionOf(data as Row), await loadUnlocks(leagueId, db)) : null;
+      return data ? withUnlocks(redemptionOf(data as unknown as Row), await loadUnlocks(leagueId, db)) : null;
     },
     async addRedemption({ eventId, discordId, optionId }) {
       const { error } = await db().from("redemptions").insert({ league_id: leagueId, event_id: eventId, discord_user_id: discordId, option_id: optionId });
       if (!error) return "ok";
       if (error.code === "23505") return "already"; // redemptions_one_active
       if (error.code === "23503") return "changed"; // the option (or event) was replaced a moment ago
-      if (error.code === "RD001") return "hidden"; // redemptions_need_published: it went back to draft a moment ago
+      if (error.code === "RD001" || error.code === "RD002") return "hidden"; // back to draft a moment ago, or a wheel (0037)
       return unavailable("saving your pick", error);
     },
     async redemption(id) {
-      const { data, error } = await db().from("redemptions").select(REDEMPTION_COLS).eq("league_id", leagueId).eq("id", id).maybeSingle();
+      const { data, error } = await pickRead(db, "", (cols) => db().from("redemptions").select(cols).eq("league_id", leagueId).eq("id", id).maybeSingle());
       if (error) return unavailable("the pick", error);
-      return data ? withUnlocks(redemptionOf(data as Row), await loadUnlocks(leagueId, db)) : null;
+      return data ? withUnlocks(redemptionOf(data as unknown as Row), await loadUnlocks(leagueId, db)) : null;
     },
     async addUnlock({ redemptionId, optionItemId, by, at }) {
       const { error } = await db().from("redemption_unlocks").insert({ league_id: leagueId, redemption_id: redemptionId, option_item_id: optionItemId, unlocked_by: by, unlocked_at: at });
@@ -423,7 +450,13 @@ export async function loadPassedDates(now: Date, client: Client = supabaseAdmin)
 }
 
 export type PostUse = { row: QueueRow; eventId: string; logMessageId: string | null };
-export type PostPick = Redemption & { logMessageId: string | null };
+export type PostPick = Redemption & {
+  logMessageId: string | null;
+  /** A wheel reward's: who gave it, who recorded the flip, and the flip's log line. */
+  assignedBy?: string; flippedBy?: string; flipLogMessageId?: string;
+};
+/** What a wheel reward's posts read besides (migration 0037). */
+const WHEEL_PICK_COLS = ", assigned_by, flipped_by, flip_log_message_id";
 
 /** The database side of the Discord posts, for one league. Methods throw RedemptionsUnavailable when something can't be read or saved. */
 export type PostDb = {
@@ -442,6 +475,9 @@ export type PostDb = {
   pick(redemptionId: string): Promise<PostPick | null>;
   activePick(eventId: string, discordId: string): Promise<PostPick | null>;
   savePickLog(redemptionId: string, messageId: string): Promise<void>;
+  saveFlipLog(redemptionId: string, messageId: string): Promise<void>;
+  /** The #redemption-log messages saved on any of one member's picks (rewards and flips). */
+  memberLogs(discordId: string): Promise<Set<string>>;
   use(messageId: string): Promise<PostUse | null>;
   /** The league's uses that aren't cancelled, store and redeemed (loadStackableUses). */
   others(): Promise<QueueRow[]>;
@@ -458,6 +494,46 @@ const postsOf = (x: unknown): EventPosts => {
   const p = (x && typeof x === "object" ? x : {}) as { info?: unknown; tracker?: unknown };
   return { info: strings(p.info), tracker: strings(p.tracker) };
 };
+
+/** A wheel's line on the admin panel's Redemptions tab, as stored. */
+export type WheelRow = { id: string; title: string; publishedAt: string | null; useBy: string | null; useByWeek: number; useBySeason?: number; /** Rewards given and not cancelled. */ given: number; /** Rewards given, cancelled ones too. */ ever: number };
+
+/** The league's wheels, newest first, with how many rewards each has. Its own reads, apart from the events'. Throws without migration 0037
+ *  too. */
+export async function loadWheelRows(leagueId: string, client: Client = supabaseAdmin): Promise<WheelRow[] | null> {
+  let missing = false;
+  const events = await allRows("the wheels", async (from, to) => {
+    const r = await client().from("redemption_events").select("id, title, published_at, use_by, use_by_week, use_by_season")
+      .eq("league_id", leagueId).eq("kind", "wheel").order("opens_at", { ascending: false }).order("id").range(from, to);
+    // without migration 0037 there are no wheels to show: null, not an error
+    if (!noColumn(r.error)) return r;
+    missing = true;
+    return { data: [], error: null };
+  });
+  if (missing) return null;
+  if (!events.length) return [];
+  const given = await allRows("the wheels' rewards", (from, to) => client().from("redemptions").select("id, event_id, status")
+    .eq("league_id", leagueId).in("event_id", events.map((e) => String(e.id))).order("id").range(from, to));
+  return events.map((e) => {
+    const own = given.filter((r) => r.event_id === e.id);
+    return {
+      id: String(e.id), title: String(e.title), publishedAt: isoOrNull(e.published_at), useBy: isoOrNull(e.use_by), useByWeek: Number(e.use_by_week),
+      ...(e.use_by_season == null ? {} : { useBySeason: Number(e.use_by_season) }),
+      given: own.filter((r) => r.status === "active").length, ever: own.length,
+    };
+  });
+}
+
+/** The uses of several events at once (the Wheels page), by event. */
+export async function loadEventsUses(leagueId: string, eventIds: readonly string[], client: Client = supabaseAdmin): Promise<Map<string, GrantUse[]>> {
+  const out = new Map<string, GrantUse[]>();
+  if (!eventIds.length) return out;
+  const rows = await allRows("the events' uses", (from, to) => client().from("redemption_uses").select(`${USE_COLS}, event_id`)
+    .eq("league_id", leagueId).in("event_id", [...eventIds]).order("used_at").order("message_id").range(from, to));
+  const uses = rows.map(useOf);
+  rows.forEach((r, n) => out.set(String(r.event_id), [...(out.get(String(r.event_id)) ?? []), uses[n]]));
+  return out;
+}
 
 export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmin): PostDb {
   const base = redemptionDb(leagueId, client);
@@ -478,7 +554,11 @@ export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmi
     }
     return false;
   };
-  const pickRow = (r: Row): PostPick => ({ ...redemptionOf(r), logMessageId: r.log_message_id == null ? null : String(r.log_message_id) });
+  const pickRow = (r: Row): PostPick => ({
+    ...redemptionOf(r), logMessageId: r.log_message_id == null ? null : String(r.log_message_id),
+    ...(r.assigned_by == null ? {} : { assignedBy: String(r.assigned_by) }), ...(r.flipped_by == null ? {} : { flippedBy: String(r.flipped_by) }),
+    ...(r.flip_log_message_id == null ? {} : { flipLogMessageId: String(r.flip_log_message_id) }),
+  });
   return {
     events: () => loadEvents(leagueId, {}, client),
     event: base.event,
@@ -495,8 +575,8 @@ export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmi
       await changePosts(eventId, "recording a passed date", (old) => ({ ...(old as Row | null), ...postsOf(old), ...dates }));
     },
     async picks(eventId) {
-      const rows = await allRows("the event's picks", (from, to) => client().from("redemptions").select(REDEMPTION_COLS)
-        .eq("league_id", leagueId).eq("event_id", eventId).order("redeemed_at").order("id").range(from, to));
+      const rows = await allRows("the event's picks", (from, to) => pickRead(client, "", (cols) => client().from("redemptions").select(cols)
+        .eq("league_id", leagueId).eq("event_id", eventId).order("redeemed_at").order("id").range(from, to)));
       const unlocks = await loadUnlocks(leagueId, client);
       return rows.map((r) => withUnlocks(redemptionOf(r), unlocks));
     },
@@ -506,19 +586,28 @@ export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmi
       return rows.map(useOf);
     },
     async pick(redemptionId) {
-      const { data, error } = await client().from("redemptions").select(`${REDEMPTION_COLS}, log_message_id`).eq("league_id", leagueId).eq("id", redemptionId).maybeSingle();
+      const { data, error } = await pickRead(client, ", log_message_id", (cols) => client().from("redemptions").select(cols).eq("league_id", leagueId).eq("id", redemptionId).maybeSingle(), WHEEL_PICK_COLS);
       if (error) return unavailable("the pick", error);
       return data ? pickRow(data as unknown as Row) : null;
     },
     async activePick(eventId, discordId) {
-      const { data, error } = await client().from("redemptions").select(`${REDEMPTION_COLS}, log_message_id`)
-        .eq("league_id", leagueId).eq("event_id", eventId).eq("discord_user_id", discordId).eq("status", "active").maybeSingle();
+      const { data, error } = await pickRead(client, ", log_message_id", (cols) => client().from("redemptions").select(cols)
+        .eq("league_id", leagueId).eq("event_id", eventId).eq("discord_user_id", discordId).eq("status", "active").maybeSingle(), WHEEL_PICK_COLS);
       if (error) return unavailable("the pick", error);
       return data ? pickRow(data as unknown as Row) : null;
     },
     async savePickLog(redemptionId, messageId) {
       const { error } = await client().from("redemptions").update({ log_message_id: messageId }).eq("league_id", leagueId).eq("id", redemptionId);
       if (error) return unavailable("saving the pick's log line", error);
+    },
+    async saveFlipLog(redemptionId, messageId) {
+      const { error } = await client().from("redemptions").update({ flip_log_message_id: messageId }).eq("league_id", leagueId).eq("id", redemptionId);
+      if (error) return unavailable("saving the coin flip's log line", error);
+    },
+    async memberLogs(discordId) {
+      const rows = await allRows("the member's log lines", (from, to) => client().from("redemptions").select("id, log_message_id, flip_log_message_id")
+        .eq("league_id", leagueId).eq("discord_user_id", discordId).order("id").range(from, to));
+      return new Set(rows.flatMap((r) => [r.log_message_id, r.flip_log_message_id]).filter((x) => x != null).map(String));
     },
     async use(messageId) {
       const { data, error } = await client().from("redemption_uses").select(POST_USE_COLS).eq("league_id", leagueId).eq("message_id", messageId).maybeSingle();

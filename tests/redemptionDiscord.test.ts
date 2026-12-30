@@ -240,11 +240,11 @@ const SERVER: Chan[] = [
   { id: "12", name: "store", type: 0, parent_id: "10", position: 2 },
 ];
 
-test("/redemptionchannels makes the category and four read-only channels once, adopts #admin-redemptions untouched and posts nothing", async () => {
+test("/redemptionchannels makes the category, four read-only channels and #spins once, adopts #admin-redemptions untouched and posts nothing", async () => {
   const s = setup(SERVER);
   const first = await s.run();
   const made = s.discord.calls.filter((c) => c.method === "POST");
-  assert.deepEqual(made.map((c) => c.body!.name), ["Redemption", "redemption-info", "redemption-log", "redemption-tracker", "redemption-completed"]);
+  assert.deepEqual(made.map((c) => c.body!.name), ["Redemption", "redemption-info", "redemption-log", "redemption-tracker", "redemption-completed", "spins"]);
   assert.ok(made.slice(1).every((c) => Array.isArray(c.body!.permission_overwrites)), "never made without its own permissions");
   const cfg = s.lg.settings.redemption as RedemptionChannels;
   assert.equal(cfg.queueChannelId, "11");
@@ -275,6 +275,117 @@ test("/redemptionchannels without #admin-redemptions says so and sets up the res
   assert.equal(s.discord.chans.filter((c) => c.name === "admin-redemptions").length, 0, "the bot never makes it");
   s.lg.settings.discord = { guildId: "900000000000000002" };
   assert.equal(channelsOf(s.lg), null);
+});
+
+// ---------- #spins (Nick, 2026-12-29) ----------
+
+const posts = (s: ReturnType<typeof setup>) => s.discord.calls.filter((c) => c.method === "POST" && c.path === `/guilds/${GUILD}/channels`);
+const spinsPosts = (s: ReturnType<typeof setup>) => posts(s).filter((c) => c.body!.name === "spins");
+type Ow = { id: string; type: number; allow: string; deny: string };
+const TALK = (BigInt(1) << BigInt(11)) | (BigInt(1) << BigInt(16)), VIEW = BigInt(1) << BigInt(10);
+
+test("#spins is made in the Redemption category, writable by everyone who sees it, and nothing is posted in it", async () => {
+  const s = setup([]);
+  const reply = await s.run();
+  const cfg = s.lg.settings.redemption as RedemptionChannels;
+  const [made] = spinsPosts(s);
+  assert.equal(spinsPosts(s).length, 1);
+  assert.equal(made.body!.parent_id, cfg.categoryId);
+  const everyone = (made.body!.permission_overwrites as Ow[]).find((o) => o.id === GUILD)!;
+  assert.equal(BigInt(everyone.allow) & TALK, TALK, "can send and read");
+  assert.equal(BigInt(everyone.deny) & TALK, BigInt(0));
+  assert.ok(cfg.spinsChannelId && reply.includes(`<#${cfg.spinsChannelId}>`));
+  assert.match(reply, /bot posts nothing in it/);
+  assert.ok(!s.discord.calls.some((c) => c.path.startsWith(`/channels/${cfg.spinsChannelId}`)));
+});
+
+test("#spins keeps the category's permissions: a role that sees it may talk, one it is hidden from stays hidden", async () => {
+  const s = setup([{ id: "20", name: "Redemption", type: 4, permission_overwrites: [
+    { id: GUILD, type: 0, allow: "0", deny: String(VIEW | TALK) },
+    { id: "55", type: 0, allow: String(VIEW), deny: String(TALK) },
+    { id: "66", type: 0, allow: "0", deny: String(TALK) },
+  ] } as Chan]);
+  await s.run();
+  const ows = spinsPosts(s)[0].body!.permission_overwrites as Ow[];
+  const of = (id: string) => { const o = ows.find((x) => x.id === id)!; return [BigInt(o.allow), BigInt(o.deny)]; };
+  assert.deepEqual(of(GUILD), [TALK, VIEW], "still hidden from everyone, as the category is");
+  assert.deepEqual(of("55"), [VIEW, BigInt(0)], "can see it, so can talk");
+  assert.deepEqual(of("66"), [BigInt(0), TALK], "a mute stays");
+});
+
+test("an existing #spins is adopted by name, neither moved nor re-permissioned, and a re-run makes no second one", async () => {
+  const own: Chan = { id: "30", name: "spins", type: 0, parent_id: "10", position: 3 };
+  const s = setup([...SERVER, own]);
+  const reply = await s.run();
+  assert.equal(spinsPosts(s).length, 0);
+  assert.equal((s.lg.settings.redemption as RedemptionChannels).spinsChannelId, "30");
+  assert.match(reply, /Using the existing <#30>/);
+  await s.run();
+  assert.equal(spinsPosts(s).length, 0);
+  assert.ok(!s.discord.calls.some((c) => c.path.startsWith("/channels/30")), "never written to");
+  assert.deepEqual(s.discord.chans.find((c) => c.id === "30"), own);
+});
+
+test("a made #spins is found again by a re-run, even when its id wasn't saved", async () => {
+  const s = setup([]);
+  await s.run();
+  const id = (s.lg.settings.redemption as RedemptionChannels).spinsChannelId!;
+  await s.run();
+  delete (s.lg.settings.redemption as RedemptionChannels).spinsChannelId;
+  await s.run();
+  assert.equal(spinsPosts(s).length, 1);
+  assert.equal((s.lg.settings.redemption as RedemptionChannels).spinsChannelId, id);
+});
+
+test("#spins that can't be made says so and the other channels are still set up", async () => {
+  for (const how of ["refused", "no answer"] as const) {
+    const s = setup([]);
+    const inner = s.discord.dc;
+    const tried: unknown[] = [];
+    const deps: SetupDeps = {
+      dc: (async (method: string, path: string, body?: Row) => {
+        if (method === "POST" && body?.name === "spins") {
+          tried.push(body.permission_overwrites);
+          if (how === "no answer") throw new Error("timed out");
+          return { ok: false, status: 403, data: {} };
+        }
+        return inner(method, path, body);
+      }) as never,
+      lock: async () => [{ id: GUILD, type: 0, allow: "0", deny: "0" }],
+      league: async () => s.lg,
+      save: async (_id, cfg) => { s.lg.settings.redemption = cfg; return { ok: true }; },
+      serial: (_id, _busy, work) => work(),
+    };
+    const reply = await redemptionChannelsCmd("test", deps);
+    assert.match(reply, /couldn't make #spins/);
+    assert.match(reply, /are set up/);
+    const cfg = s.lg.settings.redemption as RedemptionChannels;
+    assert.ok(cfg.infoChannelId && cfg.logChannelId && cfg.trackerChannelId && cfg.completedChannelId);
+    assert.equal(cfg.spinsChannelId, undefined);
+    // a refusal is tried once more without its own permissions
+    assert.equal(tried.length, how === "refused" ? 2 : 1);
+  }
+});
+
+test("#spins whose permissions Discord refuses is made without them, and the reply asks for a check instead of calling it open", async (t) => {
+  const s = setup([]);
+  const inner = s.discord.dc;
+  const deps: SetupDeps = {
+    dc: (async (method: string, path: string, body?: Row) => (method === "POST" && body?.name === "spins" && body.permission_overwrites
+      ? { ok: false, status: 403, data: {} } : inner(method, path, body))) as never,
+    lock: async () => [{ id: GUILD, type: 0, allow: "0", deny: "0" }],
+    league: async () => s.lg,
+    save: async (_id, cfg) => { s.lg.settings.redemption = cfg; return { ok: true }; },
+    serial: (_id, _busy, work) => work(),
+  };
+  const said: string[] = [];
+  t.mock.method(console, "error", (...a: unknown[]) => { said.push(a.map(String).join(" ")); });
+  const reply = await redemptionChannelsCmd("test", deps);
+  const id = (s.lg.settings.redemption as RedemptionChannels).spinsChannelId;
+  assert.ok(id);
+  assert.ok(reply.includes(`Made <#${id}>, but Discord refused the channel's permissions; check that members can send messages in #spins.`), reply);
+  assert.doesNotMatch(reply, /members can talk there/);
+  assert.ok(said.some((l) => /Discord refused the permissions of #spins/.test(l)), said.join("\n"));
 });
 
 test("the two commands are registered with short descriptions", () => {

@@ -9,6 +9,7 @@ import { TicketsSettingForm } from "@/components/league/markets/TicketsSettingFo
 import { CatalogEditor } from "@/components/league/store/CatalogEditor";
 import { RedemptionItems } from "@/components/league/redemptions/RedemptionItems";
 import { SpecialRedemptions } from "@/components/league/redemptions/SpecialRedemptions";
+import { WheelRedemptions } from "@/components/league/redemptions/WheelRedemptions";
 import { RulesEditor, type RulesEditorData } from "@/components/league/RulesEditor";
 import { BOT_INVITE_URL } from "@/lib/discord/invite";
 import type { BetCaps } from "@/lib/marketStore";
@@ -16,6 +17,7 @@ import type { Economy } from "@/lib/league/marketTypes";
 import type { PrizeRules } from "@/lib/marketMode";
 import type { OwedMember } from "@/lib/payoutLines";
 import type { RedemptionSummary } from "@/lib/redemptions/site";
+import type { SummaryWheel } from "@/lib/redemptions/wheelSite";
 
 export type AdminData = {
   slug: string; tickets: boolean; field: "cash" | "bank"; caps: BetCaps; eco: Economy;
@@ -30,6 +32,7 @@ export type AdminData = {
   awardsOpen: boolean;    // regular season still being played
   prize: PrizeRules | null; // the weekly prize league (Option B) is on: /betcap doesn't apply
   redemptions: RedemptionSummary; // special redemption events (src/lib/redemptions)
+  wheels: SummaryWheel[] | null | "error"; // null: no migration yet, and the section is left out; "error": it says it couldn't read them
   rules: RulesEditorData | null; // the Rules tab; null: it couldn't be loaded
 };
 
@@ -294,6 +297,7 @@ export function AdminPanel({ data }: { data: AdminData }) {
               </Link>
             </p>
             <SpecialRedemptions slug={data.slug} data={data.redemptions} />
+            {data.wheels && <WheelRedemptions slug={data.slug} wheels={data.wheels} />}
           </>
         )}
 

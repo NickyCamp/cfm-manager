@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import { EPHEMERAL, type Embed, type Message } from "./api";
 import type { Interaction } from "./handlers";
 import type { ComponentInteraction } from "./marketButtons";
-import { RedemptionsUnavailable } from "@/lib/redemptions/actions";
+import { RedemptionsUnavailable, WHEEL_PICK_TEXT } from "@/lib/redemptions/actions";
 import { isRequestId } from "@/lib/store/actions";
 import { noUnfurl } from "@/lib/store/announce";
 import { DEV_NAMES, effectOfUse, NOTE_MAX, type PendingUse, type PlayerInfo } from "@/lib/store/eligibility";
@@ -29,6 +29,7 @@ import { grantViewOf } from "@/lib/redemptions/queue";
 import { DEFAULT_REDEMPTION_CATALOG, grantDescription } from "@/lib/redemptions/inventory";
 import { alternativesOf, DEV_STEP_KEY, MINI_OR_BULK_KEY, unitsText } from "@/lib/redemptions/specials";
 import type { GrantUse, Redemption, RedemptionEvent, RedemptionOption } from "@/lib/redemptions/types";
+import { wheelUseByText } from "@/lib/redemptions/wheel";
 import type { ActionReply, MemberTeam, UseForm } from "@/lib/redemptions/site";
 import type { RedeemedUse } from "@/lib/redemptions/limitUses";
 
@@ -216,6 +217,7 @@ export async function redeemCmd(i: Interaction, slug: string, env: RedeemEnv): P
 
 /** Why this member can't pick from the event now, or null. */
 function notPickable(event: RedemptionEvent, data: RedeemData, now: Date): string | null {
+  if (event.kind === "wheel") return WHEEL_PICK_TEXT;
   const mine = data.picks.find((p) => p.eventId === event.id && p.status === "active");
   if (mine) {
     const label = event.options.find((o) => o.id === mine.optionId)?.label;
@@ -301,7 +303,8 @@ function summary(line: Line, check: Extract<GrantCheck, { ok: true }>, team: str
     ...what,
     `From **${plain(event.title)}** (${plain(line.option)}): ${line.held.left - check.qty} of ${line.held.granted} would be left.`,
     ...(line.held.unlocked ? ["An admin unlocked this item past its use-by date."] : line.held.useBy ? [`Your items from this event expire ${at(line.held.useBy)}.`]
-      : event.useBySuperBowl ? ["Your items from this event expire at the advance after the Super Bowl."] : []),
+      : event.useBySuperBowl ? ["Your items from this event expire at the advance after the Super Bowl."]
+      : event.kind === "wheel" ? [`${wheelUseByText(event.useByWeek!)}.`] : []),
     ...(hint ? [hint] : []),
     `It's recorded for an admin, who applies it in Madden.${d.note ? "\nYour note is below." : ""}`,
   ].join("\n");
@@ -313,6 +316,7 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
   if (!line) return say("Pick an item you hold from the list as you type. `/redeem mine` shows what you hold.");
   const own = await env.port.catalog?.(who), catalog = own ?? DEFAULT_REDEMPTION_CATALOG;
   const { held } = line, label = `**${plain(held.label)}**`, kind = grantKind(held.grantKey, catalog);
+  if (held.busted) return say(`Your reward from **${plain(line.event.title)}** was wiped by the coin flip, so there's nothing to use.`);
   if (held.expired) return say(expiredText(plain(line.event.title)));
   if (held.left < 1) return say(`You've used all of your ${label}.`);
   if (!kind) return say(`${label} can't be used from here. Ask an admin.`);
@@ -372,7 +376,7 @@ async function startUse(slug: string, who: RedeemMember, data: RedeemData, opts:
   // the checks the server makes under the lock on Confirm, read-only here, so an ineligible use is refused up front
   const ctx = await env.port.useContext(slug, who);
   const check = checkGrantUse(held.grantKey, held.label, held.left, form,
-    { roster: new Map(team.players.map((x) => [x.id, x] as const)), pending: ctx.pending, applied: ctx.applied, uses: ctx.uses, starts: ctx.starts, now: env.now(), catalog, catalogUnread: own === null });
+    { roster: new Map(team.players.map((x) => [x.id, x] as const)), pending: ctx.pending, applied: ctx.applied, uses: ctx.uses, starts: ctx.starts, now: env.now(), catalog, catalogUnread: own === null, ...(line.event.kind === "wheel" ? { wheel: true } : {}) });
   if (!check.ok) return say(clip([`❌ ${check.errors.join(" ")}`, asHint(catalog, held.grantKey, useAs)].filter(Boolean).join("\n"), 1900));
 
   const rid = env.newId();
@@ -398,10 +402,14 @@ async function mine(slug: string, who: RedeemMember, data: RedeemData, env: Rede
       lines.push(e.phase === "open" ? `${title}: you haven't picked yet. Picking closes ${at(e.event.closesAt)} (\`/redeem pick\`).` : `${title}: picking opens ${at(e.event.opensAt)}.`);
       continue;
     }
-    lines.push(`${title} · you picked **${plain(e.mine.option)}**`);
+    const wheel = e.event.kind === "wheel";
+    lines.push(wheel
+      ? `${title} · your wheel reward: **${plain(e.mine.option)}**${e.mine.flip === "doubled" ? " (doubled)" : ""}`
+      : `${title} · you picked **${plain(e.mine.option)}**`);
+    if (e.mine.flip === "busted") { lines.push("Wiped by the coin flip: nothing to use."); continue; }
     for (const h of e.mine.held) lines.push(`• ${plain(h.label)}: ${h.used} used, ${h.left} ${h.expired && h.left ? "expired" : h.returned ? "left (refunded after the use-by, no deadline)" : "left"}`);
     // past the use-by with nothing expired: what's left was unlocked by an admin or came back with a refund, and has no date
-    lines.push(!e.event.useBy ? (e.event.useBySuperBowl ? "Use by the advance after the Super Bowl." : "No use-by date.") : e.mine.held.some((h) => h.expired && h.left > 0) ? `Expired ${at(e.event.useBy)}: what's left can't be used.`
+    lines.push(!e.event.useBy ? (wheel ? `${wheelUseByText(e.event.useByWeek!)}.` : e.event.useBySuperBowl ? "Use by the advance after the Super Bowl." : "No use-by date.") : e.mine.held.some((h) => h.expired && h.left > 0) ? `Expired ${at(e.event.useBy)}: what's left can't be used.`
       : isExpired(e.event.useBy, new Date()) ? `The use-by passed ${at(e.event.useBy)}; what's left can still be used (unlocked by an admin, or brought back by a refund).` : `Use by ${at(e.event.useBy)}.`);
     for (const u of waiting.filter((x) => x.eventId === e.event.id)) {
       const v = grantViewOf(u.row, { catalog });

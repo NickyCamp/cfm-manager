@@ -10,6 +10,7 @@ import { seasonOf } from "@/lib/store/report";
 import { builtInFirst, DEFAULT_REDEMPTION_CATALOG, grantLabel, isManualGrant } from "./inventory";
 import { redemptionLimitErrors, type RedeemedUse, type Wanted } from "./limitUses";
 import { alternativesOf, DEV_STEP_KEY, GRANT_ALTERNATIVES, MINI_OR_BULK_KEY } from "./specials";
+import { uncapped } from "./wheel";
 
 export type GrantRequest = UseRequest & {
   /** Mini Steroid / Special Bulk: how many of each, on the one player. */
@@ -35,6 +36,8 @@ export type GrantContext = {
   catalog?: Catalog;
   /** The league's own couldn't be read and `catalog` is the built-in stand-in, which can't say what else an item may be used as: nothing is. */
   catalogUnread?: boolean;
+  /** A wheel reward: no limits and no rating caps apply to it (wheel.ts). */
+  wheel?: boolean;
 };
 
 export type GrantCheck =
@@ -98,7 +101,9 @@ const count = (n: unknown): n is number => typeof n === "number" && Number.isInt
  * A grant used as an alternative (`req.as`) goes by that item's form, rules and limits, and `itemKey` is that item.
  */
 export function checkGrantUse(grantKey: string, label: string, left: number, req: GrantRequest, ctx: GrantContext): GrantCheck {
-  const catalog = ctx.catalog ?? DEFAULT_REDEMPTION_CATALOG;
+  const own = ctx.catalog ?? DEFAULT_REDEMPTION_CATALOG;
+  // without caps in the inventory the use goes by, the effect saved with it has none either, so the check against Madden has none
+  const catalog = ctx.wheel ? uncapped(own) : own;
   const kind = grantKind(grantKey, catalog);
   if (!kind) return no([`${label} can't be used from the site.`]);
   if (left < 1) return no([`You've used all of your ${label}.`]);

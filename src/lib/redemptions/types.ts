@@ -5,7 +5,9 @@
 export type SpecialDef = { kind: "mini_or_bulk" } | { kind: "custom"; text: string };
 
 export type OptionItem = { id: string; grantKey: string; label: string; qty: number; special: SpecialDef | null };
-export type RedemptionOption = { id: string; label: string; items: OptionItem[] };
+/** The roll numbers that land on a wheel's reward. */
+export type Roll = { min: number; max: number };
+export type RedemptionOption = { id: string; label: string; items: OptionItem[]; /** A wheel's reward only. */ roll?: Roll };
 export type RedemptionEvent = {
   id: string;
   title: string;
@@ -19,6 +21,11 @@ export type RedemptionEvent = {
   options: RedemptionOption[];
   /** "Use by the advance after the Super Bowl": `useBy` is stamped when that comes (superBowl.ts). Only set when on. */
   useBySuperBowl?: boolean;
+  /** A wheel (wheel.ts): members are given its rewards by an admin and never pick. Left out: a special event. */
+  kind?: "wheel";
+  /** A wheel's use-by: the advance out of this regular-season week, of `useBySeason` (set when it is posted). `useBy` is stamped then. */
+  useByWeek?: number;
+  useBySeason?: number;
 };
 
 export type Redemption = {
@@ -30,7 +37,10 @@ export type Redemption = {
   redeemedAt: string;
   /** The option items an admin unlocked past the use-by (unlock.ts). Only set when there are any. */
   unlocked?: string[];
+  /** A wheel reward's coin flip: final once set. "doubled": twice the items; "busted": none. */
+  flip?: Flip;
 };
+export type Flip = "doubled" | "busted";
 
 export type GrantUseStatus = "pending" | "applied" | "cancelling" | "cancelled" | "refunded";
 /** A granted item used on a player, as far as holdings need it. */
@@ -63,6 +73,8 @@ export type RedemptionChannels = {
   logChannelId: string;
   trackerChannelId: string;
   completedChannelId: string;
+  /** #spins: members' own channel; the bot posts nothing in it. */
+  spinsChannelId?: string;
   /** The admins' own queue channel, adopted by name; never made, moved or locked. Absent: it wasn't found. */
   queueChannelId?: string;
   /** Channels found by name rather than made: their permissions are left alone. */

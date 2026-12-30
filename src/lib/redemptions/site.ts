@@ -28,6 +28,10 @@ import type { RedeemedUse } from "./limitUses";
 import { afterEventChanged, afterEventDeleted, afterGrantApplied, afterGrantCancelled, afterGrantUse, afterPick, afterPickCancelled } from "./hooks";
 import { cancelGrantUse, resolveGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type GrantQueueDeps } from "./queue";
 import type { EventPosts, RedemptionEvent } from "./types";
+import { seasonNow } from "./seasonNow";
+import { seasonOk } from "./wheel";
+import { createWheel, postWheel, updateWheel } from "./wheelActions";
+import { wheelDb } from "./wheelDb";
 import { GRANT_PREFIX, useGrant, type GrantUseDb, type UseGrantInput } from "./use";
 
 export type ActionReply = { status: number; body: Record<string, unknown> };
@@ -67,7 +71,8 @@ export async function deleteAndUnpost(db: Parameters<typeof deleteEvent>[0], pos
 // ---------- the routes ----------
 
 /** POST .../redemptions/admin  { action: "create", event } | { action: "update", eventId, event } | { action: "publish" | "unpublish", eventId }
- *  | { action: "delete", eventId } | { action: "cancel", redemptionId } */
+ *  | { action: "delete", eventId } | { action: "cancel", redemptionId }, and for a wheel { action: "wheel_create", wheel }
+ *  | { action: "wheel_update", eventId, wheel } | { action: "wheel_publish", eventId } (its draft, delete and cancel are the ones above) */
 export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>): Promise<ActionReply> {
   return answer(async () => {
     // the admin panel's check (api/leagues/[slug]/admin)
@@ -85,13 +90,21 @@ export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>
       case "create": return done(await createEvent(db, input.event, by, await inventoryOrDefault(leagueId)));
       case "update": return changed(await updateEvent(db, input.eventId, input.event, by, await inventoryOrDefault(leagueId)));
       case "publish": return done(await publishAndPost(db, new Date(), { eventId: input.eventId, by }, follow));
-      case "unpublish": return changed(await unpublishEvent(db, { eventId: input.eventId }));
+      case "unpublish": return changed(await unpublishEvent(db, { eventId: input.eventId }, () => seasonNow(slug)));
       case "delete":
         return done(await deleteAndUnpost(db, redemptionPostDb(leagueId), input.eventId, (posts) => afterResponse(() => afterEventDeleted({ leagueId, posts }))));
       case "cancel": {
         const r = await cancelRedemption(db, new Date(), { redemptionId: input.redemptionId, by, requestId: crypto.randomUUID() });
         if (r.ok) afterResponse(() => afterPickCancelled({ leagueId, redemptionId: String(input.redemptionId), by }));
         return done(r);
+      }
+      case "wheel_create": return done(await createWheel(wheelDb(leagueId), input.wheel, by, await inventoryOrDefault(leagueId)));
+      case "wheel_update": return changed(await updateWheel(wheelDb(leagueId), input.eventId, input.wheel, by, () => seasonNow(slug), await inventoryOrDefault(leagueId)));
+      case "wheel_publish": {
+        const r = await postWheel(wheelDb(leagueId), new Date(), await seasonNow(slug), { eventId: input.eventId, by });
+        if (!r.ok) return failReply(r);
+        follow(r.id);
+        return { status: 200, body: { ok: true, id: r.id, season: r.season, nextSeason: r.nextSeason } };
       }
       default: return refuse(400, "That request wasn't understood.");
     }
@@ -157,7 +170,7 @@ export type ActionDeps = {
   /** The league's redemption inventory; null when it can't be read (never throws): redeeming then goes by the built-in one. Left out
    *  (tests): the built-in one. */
   catalog?(leagueId: string): Promise<Catalog | null>;
-  leagueData(slug: string): Promise<{ players: Player[]; pulledAt: string } | null>;
+  leagueData(slug: string): Promise<{ players: Player[]; pulledAt: string; season?: { year: number; stage: number; week: number } } | null>;
   now(): Date;
   /** After the answer: the Discord posts (hooks.ts). */
   picked(e: { leagueId: string; eventId: string; discordId: string }): void;
@@ -207,6 +220,7 @@ export function grantUseFor(who: { leagueId: string; discordId: string }, slug: 
     const r = await useGrant(deps.useDb(who.leagueId), () => deps.now(), {
       ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, starts, catalog: own ?? undefined, catalogUnread: own === null,
       syncedAt: team.syncedAt ?? league?.pulledAt ?? null,
+      season: seasonOk(league?.season) ? league.season : null,
       // the players' ratings as the last sync has them, for the check against Madden
       before: league ? snapshotOf(league.players, form.players.map((p) => String(p.id)), "use", league.pulledAt) : null,
     });
@@ -421,7 +435,7 @@ export type AdminEventForm = AdminRefusal | { state: "ready"; items: AdminItem[]
 export type AdminQueue = { pending: QueueView[]; history: QueueView[]; /** Applied in the last 30 days but never seen in Madden (null: couldn't be read). */ notMatched: QueueView[] | null } | { error: string };
 
 /** The names the store tracker knows, else the linked site account's. */
-async function namesFor(ids: string[], cached: Record<string, string>): Promise<Map<string, string>> {
+export async function namesFor(ids: string[], cached: Record<string, string>): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const users = new Map<string, string>(); // Discord id -> site user, for those the tracker has no name for
   for (const id of ids) {
@@ -473,7 +487,8 @@ export function loadAdminRedemptions(slug: string): Promise<AdminRedemptions> {
 /** One event's status page: the event (draft or live), who redeemed, and what its editor offers. */
 export function loadAdminEvent(slug: string, eventId: string): Promise<AdminEventPage> {
   return adminPage(slug, async (leagueId) => {
-    const event = (await loadEvents(leagueId)).find((e) => e.id === eventId);
+    // a wheel is not a Special event: this page would offer it an event's editor and buttons
+    const event = (await loadEvents(leagueId)).find((e) => e.id === eventId && e.kind !== "wheel");
     if (!event) return { state: "missing" as const };
     const own = (await loadRedemptions(leagueId)).filter((p) => p.eventId === event.id);
     const names = await namesFor([...new Set(own.map((p) => p.discordUserId))], own.length ? await storedNames(slug) : {});
@@ -499,9 +514,9 @@ export type SummaryEvent = { id: string; title: string; live: boolean; phase: Ev
 export type RedemptionSummary = { events: SummaryEvent[]; waiting: number | null } | { error: string };
 
 /** How many redeemed uses wait under To apply (the queue page's own filter), without reading them. null: unknown. */
-async function waitingGrantUses(leagueId: string): Promise<number | null> {
+async function waitingGrantUses(leagueId: string, client = supabaseAdmin): Promise<number | null> {
   try {
-    const { count, error } = await supabaseAdmin().from("redemption_uses").select("message_id", { head: true, count: "exact" })
+    const { count, error } = await client().from("redemption_uses").select("message_id", { head: true, count: "exact" })
       .eq("league_id", leagueId).eq("source", "site").eq("status", "pending").eq("needs_review", false);
     if (error) console.error(`redemptions: the admin panel couldn't count the waiting uses: ${error.message}`);
     return error ? null : (count ?? null);
@@ -512,11 +527,12 @@ async function waitingGrantUses(leagueId: string): Promise<number | null> {
 }
 
 /** The caller has checked the admin (drafts are included). Never throws. */
-export async function redemptionSummary(leagueId: string): Promise<RedemptionSummary> {
+export async function redemptionSummary(leagueId: string, client = supabaseAdmin): Promise<RedemptionSummary> {
   try {
-    const counted = waitingGrantUses(leagueId);
-    const events = await loadEvents(leagueId);
-    const picks = events.length ? await loadRedemptions(leagueId) : [];
+    const counted = waitingGrantUses(leagueId, client);
+    // wheels have their own section and page (wheelSite.ts)
+    const events = (await loadEvents(leagueId, {}, client)).filter((e) => e.kind !== "wheel");
+    const picks = events.length ? await loadRedemptions(leagueId, undefined, client) : [];
     const now = new Date();
     return {
       waiting: await counted,

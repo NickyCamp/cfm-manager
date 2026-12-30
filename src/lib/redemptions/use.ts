@@ -11,6 +11,7 @@ import { checkGrantUse, type GrantRequest } from "./grantCheck";
 import { holdings, isPublished } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
 import type { RedeemedUse } from "./limitUses";
+import { asOfUseBy, type SeasonNow } from "./wheel";
 
 /** What a use's message id starts with in redemption_uses (the store's site uses start "site:"). */
 export const GRANT_PREFIX = "grant:";
@@ -69,6 +70,9 @@ export type UseGrantInput = GrantRequest & {
   catalog?: Catalog;
   /** It couldn't be read (grantCheck.ts). */
   catalogUnread?: boolean;
+  /** Where the league stands in the synced data, for a wheel reward whose use-by isn't stamped yet (left out: it couldn't be read, and
+   *  the stamped date alone decides). */
+  season?: SeasonNow | null;
 };
 export type UseGrantDone = { ok: true; messageId: string; item: string; itemKey: string; details: UseDetails };
 
@@ -96,20 +100,24 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       const option = pick && event.options.find((o) => o.id === pick.optionId);
       if (!pick || !option) return fail("not_held", "You don't hold that item. Reload the page.");
       const at = now();
-      const line = holdings(pick, option.items, await db.usesOf(pick.id), event.useBy, at).find((h) => h.optionItemId === optionItemId);
+      // a wheel's week can be over before the cron has stamped the date (wheel.ts asOfUseBy)
+      const useBy = asOfUseBy(event, input.season ?? null, at);
+      const line = holdings(pick, option.items, await db.usesOf(pick.id), useBy, at).find((h) => h.optionItemId === optionItemId);
       if (!line) return fail("not_held", "You don't hold that item. Reload the page.");
+      if (line.busted) return fail("not_held", `Your reward from ${event.title} was wiped by the coin flip, so there's nothing to use.`);
       if (line.expired) return fail("expired", `Your items from ${event.title} expired, so nothing new can be used.`);
       if (line.left < 1) return fail("not_held", `You've used all of your ${line.label}.`);
 
       const catalog = input.catalog ?? DEFAULT_REDEMPTION_CATALOG;
+      const wheel = event.kind === "wheel";
       const [pending, uses] = await Promise.all([db.pending(discordId), db.limitUses(discordId)]);
       const applied = await db.applied(discordId, input.syncedAt ?? null); // after pending: see StoreDb.applied
       const check = checkGrantUse(line.grantKey, line.label, line.left, { players: input.players, choice: input.choice, note: input.note, units: input.units, as: input.as },
-        { roster: input.roster, pending, applied, uses, starts: input.starts, now: at, catalog, catalogUnread: input.catalogUnread });
+        { roster: input.roster, pending, applied, uses, starts: input.starts, now: at, catalog, catalogUnread: input.catalogUnread, ...(wheel ? { wheel } : {}) });
       if (!check.ok) return fail(check.code, check.errors[0], check.errors);
       if (input.expectItemKey && check.itemKey !== input.expectItemKey) return fail("changed", stepChanged(check.itemKey, check.details.players[0]?.name, catalog, input.fromSite));
 
-      const details: UseDetails = { ...check.details, ...(input.team ? { team: input.team } : {}) };
+      const details: UseDetails = { ...check.details, ...(input.team ? { team: input.team } : {}), ...(wheel ? { wheel } : {}) };
       const added = await db.addUse({
         messageId, eventId: event.id, redemptionId: pick.id, optionItemId: line.optionItemId, discordUserId: discordId, grantKey: line.grantKey, itemKey: check.itemKey,
         rawName: line.label, qty: check.qty, usedAt: at.toISOString(), details, before: input.before ?? null,

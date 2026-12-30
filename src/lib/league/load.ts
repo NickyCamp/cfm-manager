@@ -193,6 +193,14 @@ export async function confirmLeagueData(slug: string): Promise<boolean> {
   }
 }
 
+/** The league's data as storage has it now, for work that places something in time (a wheel's use-by week). null: storage couldn't be
+ *  asked (or has no file), and the good copy the pages use is kept. */
+export async function confirmedLeagueData(slug: string): Promise<LeagueData | null> {
+  if (!(await confirmLeagueData(slug))) return null;
+  forgetLeagueData(slug);
+  return getLeagueData(slug);
+}
+
 /** True only when storage says there's no data file for this league (nothing synced yet). False: there is one, or it couldn't be asked. */
 export async function leagueHasNoData(slug: string): Promise<boolean> {
   const local = process.env.LOCAL_LEAGUE_DATA;

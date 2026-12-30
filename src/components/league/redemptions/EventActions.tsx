@@ -1,19 +1,21 @@
 "use client";
-// Post, Back to draft and Delete for one redemption event, shared by the Redemptions tab's lines and the event's own page. Each asks first.
+// Post, Back to draft and Delete for one redemption, shared by the Redemptions tab's lines and the event's own page. Each asks first.
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
 import { postRedemption } from "./post";
 
-/** "Post" for a draft, "Back to draft" (`hide`) for a live event nobody has picked from. */
-export function PostButton({ slug, eventId, title, hide = false }: { slug: string; eventId: string; title: string; hide?: boolean }) {
+/** "Post" for a draft, "Back to draft" (`hide`) for a live event nobody has picked from. `wheel`: a wheel's draft, posted its own way. */
+export function PostButton({ slug, eventId, title, hide = false, wheel = false }: { slug: string; eventId: string; title: string; hide?: boolean; wheel?: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const go = async () => {
-    if (!confirm(hide ? `Hide "${title}"? Members won't see it until you post it again.` : `Post "${title}"? Members will see it right away.`)) return;
+    const ask = hide ? `Hide "${title}"? Members won't see it until you post it again.`
+      : wheel ? `Post "${title}"? Admins can then give its rewards with /wheelassign, and its tracker goes up in Discord.` : `Post "${title}"? Members will see it right away.`;
+    if (!confirm(ask)) return;
     setBusy(true); setErr("");
-    const r = await postRedemption(slug, "admin", { action: hide ? "unpublish" : "publish", eventId });
+    const r = await postRedemption(slug, "admin", { action: hide ? "unpublish" : wheel ? "wheel_publish" : "publish", eventId });
     setBusy(false);
     if (r.ok) toast(hide ? "Back to draft" : "Posted"); else setErr(r.error);
     router.refresh();

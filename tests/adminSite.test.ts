@@ -95,7 +95,7 @@ test("admin panel: unread caps and house rules are said, and can't be saved over
   const data: AdminData = {
     slug: "x", tickets: false, field: "cash", caps: { perBet: 50, perUserWeek: null }, eco: { cut: 0, floor: 0.03, cashoutFee: 0 }, owed: [], week: [], finals: [],
     discord: { linked: false, markets: false, games: false, gameWeeks: [] }, seasonTitle: "2027", awards: [], awardsOpen: false, prize: null,
-    redemptions: {} as AdminData["redemptions"], rules: null,
+    redemptions: {} as AdminData["redemptions"], wheels: null, rules: null,
   };
   const render = (unread?: AdminData["unread"]) => renderToStaticMarkup(
     React.createElement(AppRouterContext.Provider, { value: { refresh() {} } as never },

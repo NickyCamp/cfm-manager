@@ -6,7 +6,7 @@ import type { StoredUse } from "@/lib/store/report";
 import { alternativesOf, DEV_STEP_KEY, MINI_OR_BULK_KEY } from "./specials";
 
 /** A redemption_uses row, as far as the limits need it. */
-export type GrantLimitRow = { discord_user_id: string; grant_key: string; item_key: string; raw_name: string; qty: number; used_at: string; details: { units?: { mini?: number; bulk?: number } } | null };
+export type GrantLimitRow = { discord_user_id: string; grant_key: string; item_key: string; raw_name: string; qty: number; used_at: string; details: { units?: { mini?: number; bulk?: number }; /** A wheel reward's use. */ wheel?: boolean } | null };
 
 /** A redeemed use as a limit counts it. `aka`: the grant it came off when that isn't what it was used as, which a limit may name instead. */
 export type RedeemedUse = StoredUse & { aka?: string };
@@ -14,9 +14,10 @@ export type RedeemedUse = StoredUse & { aka?: string };
 export type Wanted = { keys: string[]; qty: number };
 
 /** The rows as uses. A Mini Steroid counts as a Steroid and a Special Bulk as a Bulking Diet (Nick, 2026-12-21); a Dev Increase as the
- *  step it resolved to ('sss', say); an OTA-XL used as an OL-OTA-XL as both. */
+ *  step it resolved to ('sss', say); an OTA-XL used as an OL-OTA-XL as both. A wheel reward's use counts toward no limit (wheel.ts). */
 export function redeemedUses(rows: readonly GrantLimitRow[]): RedeemedUse[] {
   return rows.flatMap((r) => {
+    if (r.details?.wheel) return [];
     const use = (itemKey: string, qty: number, aka?: string): RedeemedUse => ({ discordUserId: r.discord_user_id, itemKey, rawName: r.raw_name, qty, carried: false, usedAt: r.used_at, ...(aka ? { aka } : {}) });
     const swapped = (r.grant_key === DEV_STEP_KEY && r.item_key !== DEV_STEP_KEY) || alternativesOf(r.grant_key).includes(r.item_key);
     if (r.item_key !== MINI_OR_BULK_KEY) return [use(r.item_key, Number(r.qty), swapped ? r.grant_key : undefined)];

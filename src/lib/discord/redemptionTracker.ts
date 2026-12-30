@@ -4,6 +4,8 @@
 //   #redemption-log        a line per pick, per use and per admin cancel
 //   #admin-redemptions     each use with Applied and Cancel buttons (the admins' own channel; the store queue's code, storeQueue.ts)
 //   #redemption-completed  a post tagging the member once a use is applied
+// A wheel (redemptions/wheel.ts) has no info post: its tracker post says who got which reward, the coin flip and whether it was used,
+// and the log has a line per reward given, per flip and per cancel.
 // Events are surprises: nothing is ever posted about a draft. A league without the channels gets nothing, silently.
 //
 // Everything runs after the answer has gone out (the site) or inside the admin's own command, and nothing here throws into the caller: a
@@ -22,8 +24,9 @@ import { oneAtATime } from "@/lib/store/actions";
 import { noUnfurl } from "@/lib/store/announce";
 import { isStacked, othersFor } from "@/lib/store/boostText";
 import type { QueueRow } from "@/lib/store/queueText";
-import { redemptionPostDb, type PostDb } from "@/lib/redemptions/db";
-import { eventPhase, holdings, isExpired, isPublished } from "@/lib/redemptions/holdings";
+import { redemptionPostDb, type PostDb, type PostPick } from "@/lib/redemptions/db";
+import { countsAsGrantUse, eventPhase, holdings, isExpired, isPublished } from "@/lib/redemptions/holdings";
+import { rollText, wheelUseByText } from "@/lib/redemptions/wheel";
 import { grantViewOf } from "@/lib/redemptions/queue";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { DEFAULT_REDEMPTION_CATALOG, grantDescription, isManualGrant } from "@/lib/redemptions/inventory";
@@ -212,6 +215,26 @@ export function trackerLines(event: RedemptionEvent, picks: readonly Redemption[
   ];
 }
 
+/** The #redemption-tracker post of one wheel: who got which reward, the coin flip, and whether it was used. */
+export function wheelTrackerLines(event: RedemptionEvent, picks: readonly Redemption[], uses: readonly GrantUse[], now: Date): string[] {
+  const rows = picks.flatMap((p) => {
+    const option = p.status === "active" ? event.options.find((o) => o.id === p.optionId) : undefined;
+    if (!option) return [];
+    const who = `• <@${p.discordUserId}> · **${plain(option.label)}**${option.roll ? ` (roll ${rollText(option.roll)})` : ""}`;
+    if (p.flip === "busted") return [`${who} · busted: wiped`];
+    const own = uses.filter((u) => u.redemptionId === p.id);
+    const used = own.some((u) => countsAsGrantUse(u.status)) ? "used" : own.length ? "not used (a use was cancelled or refunded)" : "not used";
+    const held = holdings(p, option.items, uses, event.useBy, now).map((h) => `${plain(h.label)}: ${h.used} used, ${h.left} ${h.expired && h.left ? "expired" : "left"}`);
+    return [`${who} · ${p.flip === "doubled" ? "doubled" : "not flipped"} · ${used} · ${held.join(" · ")}`];
+  });
+  return [
+    `🎡 **${plain(event.title)}** · wheel rewards (${rows.length})`,
+    isExpired(event.useBy, now) ? `The use-by (the advance out of Week ${event.useByWeek}) has passed: what's left can't be used any more, except items an admin unlocked or a refund brought back.`
+      : `${wheelUseByText(event.useByWeek!)}${event.useBySeason ? ` (${event.useBySeason} season)` : ""}.`,
+    ...(rows.length ? rows : ["Nobody has a reward yet."]),
+  ];
+}
+
 const NO_PINGS = { parse: [] as string[] };
 
 // ---------- posting and editing ----------
@@ -279,10 +302,14 @@ async function upsertMessages(deps: PostDeps, channel: string, store: Store, mes
       if (!(await save())) { if (!(await theirs())) return; i--; continue; }
       await removeMessages(deps, channel, later);
     }
-    let r = await deps.dc("POST", `/channels/${channel}/messages`, body, files);
-    if (files && arrived && (r.status === 0 || r.status >= 500)) {
+    // a plain call throws when Discord doesn't answer: with a way to look for the post, that counts as no answer (status 0)
+    let r = await deps.dc("POST", `/channels/${channel}/messages`, body, files).catch((e: Error) => {
+      if (!arrived) throw e;
+      return { ok: false, status: 0, data: {} } as Reply;
+    });
+    if (arrived && (r.status === 0 || r.status >= 500)) {
       const id = await arrived();
-      if (id === undefined) throw new LeftAsItIs(`couldn't tell whether the picture arrived (Discord said ${r.status})`);
+      if (id === undefined) throw new LeftAsItIs(`couldn't tell whether the ${files ? "picture" : "post"} arrived (Discord said ${r.status})`);
       if (id) r = { ok: true, status: 200, data: { id } };
     }
     if (!r.ok || !r.data?.id) throw refused("post", r.status);
@@ -314,7 +341,8 @@ async function step(deps: PostDeps, what: string, problems: string[], work: () =
 }
 
 /** Runs `work` for a league that has the channels. null: no channels. Never throws. It doesn't wait its turn: log lines and the admins'
- *  queue posts go out at once (the site's routes have 60 s), and only the posts that are edited in place go through inTurn. */
+ *  queue posts go out at once (the site's routes have 60 s), and only the posts that are edited in place go through inTurn (a wheel's log
+ *  lines too, so two runs don't both post one). */
 async function posting(leagueId: string, deps: PostDeps, what: string, work: (ctx: Ctx, problems: string[]) => Promise<void>): Promise<string[] | null> {
   const problems: string[] = [];
   try {
@@ -340,8 +368,27 @@ async function inTurn(leagueId: string, deps: PostDeps, work: (ctx: Ctx) => Prom
 
 async function syncTracker(deps: PostDeps, ctx: Ctx, event: RedemptionEvent): Promise<void> {
   const [picks, uses] = await Promise.all([ctx.db.picks(event.id), ctx.db.uses(event.id)]);
-  const messages = splitMessages(trackerLines(event, picks, uses, deps.now())).map((content) => ({ content }));
-  await upsertMessages(deps, ctx.cfg.trackerChannelId, storeFor(ctx.db, event.id, "tracker"), messages);
+  const channel = ctx.cfg.trackerChannelId, wheel = event.kind === "wheel";
+  const lines = wheel ? wheelTrackerLines(event, picks, uses, deps.now()) : trackerLines(event, picks, uses, deps.now());
+  const messages = splitMessages(lines).map((content): Post => ({ content, ...(wheel ? { arrived: () => findText(deps, ctx, channel, content) } : {}) }));
+  await upsertMessages(deps, channel, storeFor(ctx.db, event.id, "tracker"), messages);
+}
+
+/** The bot's own recent post with these words that no event has saved as its tracker: a post that arrived though Discord never said so.
+ *  null: it isn't there. undefined: the channel couldn't be read, so there's no telling. */
+async function findText(deps: PostDeps, ctx: Ctx, channel: string, content: string): Promise<string | null | undefined> {
+  try {
+    const [me, list] = await Promise.all([deps.dc("GET", "/users/@me"), deps.dc("GET", `/channels/${channel}/messages?limit=20`)]);
+    if (!me.ok || !list.ok || !Array.isArray(list.data)) return undefined;
+    const saved = new Set<string>();
+    for (const e of await ctx.db.events()) for (const id of (await ctx.db.posts(e.id)).tracker) saved.add(id);
+    const found = (list.data as { id: string; content?: string; author?: { id?: string } }[])
+      .find((m) => m.author?.id === me.data.id && m.content === content && !saved.has(m.id));
+    return found?.id ?? null;
+  } catch (e) {
+    deps.log(`redemptions: couldn't look in the tracker channel for a post that may have arrived: ${(e as Error).message}`);
+    return undefined;
+  }
 }
 
 /** The tracker post of one event, when it is published. */
@@ -410,7 +457,8 @@ async function syncEvent(deps: PostDeps, ctx: Ctx, leagueId: string, eventId: st
     return;
   }
   const name = plain(event.title);
-  await step(deps, `#redemption-info (${name})`, problems, () => syncInfo(deps, ctx, leagueId, event));
+  // a wheel has nothing to pick, so no info post
+  if (event.kind !== "wheel") await step(deps, `#redemption-info (${name})`, problems, () => syncInfo(deps, ctx, leagueId, event));
   await step(deps, `#redemption-tracker (${name})`, problems, () => syncTracker(deps, ctx, event));
 }
 
@@ -550,6 +598,23 @@ async function logLine(deps: PostDeps, ctx: Ctx, content: string): Promise<strin
   return String(r.data.id);
 }
 
+/** How far the database's clock and Discord's may differ. */
+const CLOCK_SLACK_MS = 60_000;
+
+/** A wheel's line in #redemption-log, posted once. An identical line of the bot's that no pick of the member has saved, no older than the
+ *  reward, is taken for it: one that was sent but not saved, or delivered though Discord never said so. Returns the message's id. */
+async function wheelLogLine(deps: PostDeps, ctx: Ctx, pick: PostPick, content: string): Promise<string> {
+  const text = splitMessages([content])[0];
+  const [me, list] = await Promise.all([deps.dc("GET", "/users/@me"), deps.dc("GET", `/channels/${ctx.cfg.logChannelId}/messages?limit=50`)]);
+  // a channel the bot may not read (or that is gone) can't be looked in: the post says what is wrong with it
+  if (list.status === 403 || list.status === 404) return logLine(deps, ctx, content);
+  if (!me.ok || !list.ok || !Array.isArray(list.data)) throw new Error(`couldn't check for the line already there (Discord said ${list.ok ? me.status : list.status})`);
+  const saved = await ctx.db.memberLogs(pick.discordUserId), since = Date.parse(pick.redeemedAt) - CLOCK_SLACK_MS;
+  const there = (list.data as { id: string; content?: string; timestamp?: string; author?: { id?: string } }[])
+    .find((m) => m.author?.id === me.data.id && m.content === text && !saved.has(m.id) && !(Date.parse(m.timestamp ?? "") < since));
+  return there?.id ?? logLine(deps, ctx, content);
+}
+
 /** After a member picked: a log line and the tracker. */
 export async function postPick(leagueId: string, eventId: string, discordId: string, deps: PostDeps = realPostDeps()): Promise<void> {
   await posting(leagueId, deps, "posting a pick", async (ctx, problems) => {
@@ -572,9 +637,46 @@ export async function postPickCancelled(leagueId: string, redemptionId: string, 
       const event = await ctx.db.event(pick.eventId);
       if (!event || !isPublished(event)) return;
       const option = event.options.find((o) => o.id === pick.optionId);
-      await logLine(deps, ctx, `↩️ ${byWhom(by)} cancelled <@${pick.discordUserId}>'s pick of **${plain(option?.label ?? "an option")}** in **${plain(event.title)}**.`);
+      await logLine(deps, ctx, event.kind === "wheel"
+        ? `↩️ ${byWhom(by)} cancelled <@${pick.discordUserId}>'s wheel reward **${plain(option?.label ?? "a reward")}** from **${plain(event.title)}**.`
+        : `↩️ ${byWhom(by)} cancelled <@${pick.discordUserId}>'s pick of **${plain(option?.label ?? "an option")}** in **${plain(event.title)}**.`);
     });
     await refreshTracker(deps, leagueId, pick.eventId, problems);
+  });
+}
+
+/** After an admin gave a member a wheel reward (`by`: their Discord id): a log line and the tracker. Returns what didn't go out (null: the
+ *  league has no redemption channels). Never throws. */
+export async function postWheelReward(leagueId: string, eventId: string, discordId: string, by: string, deps: PostDeps = realPostDeps()): Promise<string[] | null> {
+  return posting(leagueId, deps, "posting a wheel reward", async (ctx, problems) => {
+    // in the league's turn, with the pick read there: a second run waits, then finds the line saved
+    await step(deps, "#redemption-log", problems, () => inTurn(leagueId, deps, async (turn) => {
+      const [event, pick] = await Promise.all([turn.db.event(eventId), turn.db.activePick(eventId, discordId)]);
+      const option = pick && event?.options.find((o) => o.id === pick.optionId);
+      if (!event || !isPublished(event) || !pick || !option || pick.logMessageId) return;
+      const roll = option.roll ? ` (roll ${rollText(option.roll)})` : "";
+      await turn.db.savePickLog(pick.id, await wheelLogLine(deps, turn, pick, `🎡 ${byWhom(pick.assignedBy ?? by)} gave <@${discordId}> **${plain(option.label)}**${roll} from **${plain(event.title)}**.`));
+    }));
+    await refreshTracker(deps, leagueId, eventId, problems);
+  });
+}
+
+/** After a coin flip was recorded: a log line (once) and the tracker. Returns what didn't go out, as postWheelReward. Never throws. */
+export async function postWheelFlip(leagueId: string, redemptionId: string, by: string, deps: PostDeps = realPostDeps()): Promise<string[] | null> {
+  return posting(leagueId, deps, "posting a coin flip", async (ctx, problems) => {
+    const found = await ctx.db.pick(redemptionId);
+    if (!found?.flip) return;
+    await step(deps, "#redemption-log", problems, () => inTurn(leagueId, deps, async (turn) => {
+      const pick = await turn.db.pick(redemptionId); // read in the league's turn, as a reward's is
+      if (!pick?.flip) return;
+      const event = await turn.db.event(pick.eventId);
+      if (!event || !isPublished(event) || pick.flipLogMessageId) return;
+      const label = plain(event.options.find((o) => o.id === pick.optionId)?.label ?? "a reward"), who = byWhom(pick.flippedBy ?? by);
+      await turn.db.saveFlipLog(pick.id, await wheelLogLine(deps, turn, pick, pick.flip === "doubled"
+        ? `🪙 <@${pick.discordUserId}>'s **${label}** from **${plain(event.title)}** was doubled (recorded by ${who}).`
+        : `💥 <@${pick.discordUserId}>'s **${label}** from **${plain(event.title)}** was wiped: bust (recorded by ${who}).`));
+    }));
+    await refreshTracker(deps, leagueId, found.eventId, problems);
   });
 }
 

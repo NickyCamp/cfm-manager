@@ -9,10 +9,14 @@ import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.s
 import { discordWorld, type Row } from "./fixtures/discordWorld";
 import { standInSupabaseUser } from "../src/lib/supabase/server";
 import { getLeagueData } from "../src/lib/league/load";
-import { loadAdminEvent, loadAdminEventForm, loadAdminRedemptions, redemptionSummary, type AdminEvent, type RedemptionSummary } from "../src/lib/redemptions/site";
+import { loadAdminEvent, loadAdminEventForm, loadAdminRedemptions, redemptionSummary, siteRedemptionAdmin, type AdminEvent, type RedemptionSummary } from "../src/lib/redemptions/site";
+import { siteRefunds } from "../src/lib/refunds/site";
+import { loadInventory } from "../src/lib/refunds/inventory";
+import { fakeClient } from "./wheelWorld";
 import { dropQuery, EventStatus } from "../src/components/league/redemptions/EventStatus";
 import { EventEditor } from "../src/components/league/redemptions/EventEditor";
 import { AdminPanel, type AdminData } from "../src/components/league/AdminPanel";
+import { loadAdminWheels, type SummaryWheel } from "../src/lib/redemptions/wheelSite";
 
 (globalThis as { React?: unknown }).React = React;
 afterEach(() => standInSupabaseUser(null));
@@ -60,10 +64,10 @@ test("tab summary: a count that fails keeps the events; events that can't be rea
   assert.match(bad.error, /Couldn't read the database \(the events\)/);
 });
 
-const render = (redemptions: RedemptionSummary) => {
+const render = (redemptions: RedemptionSummary, wheels: SummaryWheel[] | null | "error" = []) => {
   const data: AdminData = {
     slug: "x", tickets: false, field: "cash", caps: { perBet: null, perUserWeek: null }, eco: { cut: 0, floor: 0.03, cashoutFee: 0 }, owed: [], week: [], finals: [],
-    discord: { linked: false, markets: false, games: false, gameWeeks: [] }, seasonTitle: "2027", awards: [], awardsOpen: false, prize: null, redemptions, rules: null,
+    discord: { linked: false, markets: false, games: false, gameWeeks: [] }, seasonTitle: "2027", awards: [], awardsOpen: false, prize: null, redemptions, wheels, rules: null,
   };
   return renderToStaticMarkup(
     React.createElement(AppRouterContext.Provider, { value: { refresh() {} } as never },
@@ -191,4 +195,154 @@ test("?edit comes off the address a tick after the page is up, once, and not at 
   dropQuery(left)(); // the page was left before the tick
   await tick();
   assert.equal(plain.calls.length + left.calls.length, 0);
+});
+
+// ---------- wheels: their own section and page, never a Special line ----------
+
+const WHEEL = uuid(5);
+function wheelledWorld() {
+  const w = world();
+  w.db.tables.redemption_events.push({
+    league_id: w.id, id: WHEEL, title: "Spin night", kind: "wheel", use_by_week: 3, use_by_season: 2027, opens_at: "2026-12-28T00:00:00.000Z", closes_at: "2026-12-28T00:00:00.000Z",
+    use_by: "2026-12-28T12:00:00.000Z", published_at: "2026-12-28T00:00:00.000Z",
+    redemption_options: [{ id: uuid(101), position: 0, label: "Jackpot", roll_min: 1, roll_max: 10, redemption_option_items: [{ id: uuid(201), position: 0, grant_key: "ota_xl", label: "OTA-XL", qty: 1, special: null }] }],
+  });
+  return w;
+}
+
+test("a wheel is not a Special line, and the event page doesn't open one", async (t: TestContext) => {
+  const w = wheelledWorld();
+  const s = await redemptionSummary(w.id);
+  assert.ok(!("error" in s));
+  assert.deepEqual(s.events.map((e) => e.title).sort(), ["Fresh draft", "Live one", "Old draft"]);
+  await signIn(t, w, "owner");
+  assert.deepEqual(await loadAdminEvent(w.slug, WHEEL), { state: "missing" });
+});
+
+test("Wheels page: the commissioner gets the wheels only, with a passed week held; nobody else gets anything", async (t: TestContext) => {
+  const w = wheelledWorld();
+  // not stamped, but of a season long gone: only the league data says so
+  w.db.tables.redemption_events.push({ ...w.db.tables.redemption_events.at(-1)!, id: uuid(6), title: "Old spin", use_by: null, use_by_season: 2000 });
+  await signIn(t, w, "owner");
+  const page = await loadAdminWheels(w.slug);
+  assert.ok(page.state === "ready");
+  assert.deepEqual(page.wheels.map((x) => [x.event.title, x.weekHeld]).sort(), [["Old spin", "passed"], ["Spin night", "passed"]]);
+  standInSupabaseUser({ from: w.db.client.from, auth: { getUser: async () => ({ data: { user: { id: "member" } } }) } });
+  assert.deepEqual(await loadAdminWheels(w.slug), { state: "forbidden" });
+});
+
+test("Redemptions tab: the Wheels section sits below Special, a draft with its buttons and a posted wheel as a link", () => {
+  const events = { waiting: 0, events: [] };
+  const html = render(events, [
+    { id: DRAFT, title: "Next spin", live: false, week: 4, closed: false, given: 0, deletable: true },
+    { id: WHEEL, title: "Spin night", live: true, week: 3, closed: true, given: 2, deletable: false },
+  ]);
+  assert.ok(html.indexOf("Special redemptions") < html.indexOf(">Wheels<"));
+  assert.match(html, /href="\/l\/x\/admin\/wheels\?new">New wheel</);
+  assert.ok(html.includes(`href="/l/x/admin/wheels?edit=${DRAFT}#wh-${DRAFT}"`));
+  assert.equal(html.match(/>Delete</g)?.length, 1);
+  assert.equal(html.match(/>Post</g)?.length, 1);
+  assert.ok(html.includes(`class="rd-line rd-open" href="/l/x/admin/wheels#wh-${WHEEL}"`));
+  assert.match(html, />Closed<\/span> <span class="num">Week 3 · 2 given</);
+  assert.match(render(events, []), /No wheels yet\./);
+});
+
+test("Redemptions tab: without the wheel migration the section is left out; a failed read says so, and only that section goes", () => {
+  const html = render({ waiting: 0, events: [] }, null);
+  assert.doesNotMatch(html, /Wheels|New wheel/);
+  assert.match(html, /Special redemptions[\s\S]*New redemption/);
+  const unread = render({ waiting: 0, events: [] }, "error");
+  assert.match(unread, />Wheels<[\s\S]*Couldn&#x27;t read the wheels/);
+  assert.doesNotMatch(unread, /New wheel|No wheels yet/);
+  assert.match(unread, /Special redemptions[\s\S]*New redemption/);
+});
+
+// ---------- the routes: wheels made, posted and changed as the site's buttons do it ----------
+
+const REWARDS = [{ label: "Jackpot", rollMin: 1, rollMax: 10, items: [{ grantKey: "steroid", qty: 2 }] }];
+const CHANNELS = (guildId: string) => ({ guildId, infoChannelId: "111", logChannelId: "222", trackerChannelId: "333", completedChannelId: "444" });
+
+/** A league with nothing redeemable yet, redemption channels, the wheel's save function, and storage serving its data file (what the
+ *  season of a wheel is read from once the pages aren't in local mode). */
+async function routeWorld(t: TestContext, userId: string) {
+  const w = discordWorld();
+  Object.assign(w.settings(), { redemption: CHANNELS(w.guild) });
+  Object.assign(w.db.tables, { redemption_events: [], redemptions: [], redemption_uses: [], redemption_unlocks: [] });
+  const saves = fakeClient(w.db.tables, { now: null }, () => new Date())() as unknown as { rpc(name: string, args: Row): never };
+  w.db.hooks.rpc = (name, args) => saves.rpc(name, args);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (!String(input).includes(`/league-data/${w.slug}/data.json.gz`)) return realFetch(input, init);
+    const body = JSON.stringify(w.data);
+    return new Response(init?.method === "HEAD" ? null : body, { status: 200, headers: { "last-modified": "one", "content-length": String(Buffer.byteLength(body)) } });
+  }) as typeof fetch;
+  await signIn(t, w, userId);
+  return w;
+}
+const until = async (done: () => boolean) => {
+  for (let n = 0; n < 200 && !done(); n++) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(done(), "the post after the answer didn't happen");
+};
+
+test("the admin route makes, posts and changes a wheel, and posts and redraws its tracker itself", async (t: TestContext) => {
+  const w = await routeWorld(t, "owner");
+  const made = await siteRedemptionAdmin(w.slug, { action: "wheel_create", wheel: { title: "Spin", useByWeek: 9, options: REWARDS } });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  const [event] = w.db.tables.redemption_events;
+  assert.deepEqual([event.id, event.league_id, event.kind, event.title, event.use_by_week, event.published_at], [made.body.id, w.id, "wheel", "Spin", 9, null]);
+  assert.deepEqual((event.redemption_options as Row[]).map((o) => [o.label, o.roll_min, o.roll_max]), [["Jackpot", 1, 10]]);
+  assert.equal(w.discord.sent("POST", /channels\/333\/messages/).length, 0, "a draft posts nothing");
+
+  const posted = await siteRedemptionAdmin(w.slug, { action: "wheel_publish", eventId: made.body.id });
+  assert.equal(posted.status, 200, JSON.stringify(posted.body));
+  assert.deepEqual([posted.body.season, posted.body.nextSeason], [2027, false]);
+  assert.ok(event.published_at);
+  assert.deepEqual([event.published_by, event.use_by_season, event.use_by], ["owner", 2027, null]);
+  await until(() => w.discord.sent("POST", /channels\/333\/messages/).length === 1 && Boolean((event.info_message_ids as { tracker?: string[] } | null)?.tracker?.length));
+  assert.match(String(w.discord.sent("POST", /channels\/333\/messages/)[0].body.content), /Spin/);
+
+  const changed = await siteRedemptionAdmin(w.slug, { action: "wheel_update", eventId: made.body.id, wheel: { title: "Spin again", useByWeek: 11 } });
+  assert.equal(changed.status, 200, JSON.stringify(changed.body));
+  assert.deepEqual([event.title, event.use_by_week, event.use_by_season], ["Spin again", 11, 2027]);
+  await until(() => w.discord.sent("PATCH", /channels\/333\/messages/).length >= 1);
+  assert.match(String(w.discord.sent("PATCH", /channels\/333\/messages/)[0].body.content), /Spin again/);
+
+  const back = await siteRedemptionAdmin(w.slug, { action: "unpublish", eventId: made.body.id });
+  assert.equal(back.status, 200, JSON.stringify(back.body));
+  assert.equal(event.published_at, null);
+  await until(() => w.discord.sent("DELETE", /channels\/333\/messages/).length >= 1);
+});
+
+test("the admin route refuses every wheel action to someone who isn't the commissioner, and changes nothing", async (t: TestContext) => {
+  const w = await routeWorld(t, "member");
+  const wheel = { league_id: w.id, id: WHEEL, kind: "wheel", title: "Spin night", use_by_week: 9, use_by_season: null, use_by: null, published_at: null, opens_at: "2026-12-28T00:00:00.000Z", closes_at: "2026-12-28T00:00:00.000Z", redemption_options: [] };
+  w.db.tables.redemption_events.push(structuredClone(wheel));
+  const before = structuredClone([w.db.tables.redemption_events, w.db.tables.redemptions]);
+  for (const input of [
+    { action: "wheel_create", wheel: { title: "Spin", useByWeek: 9, options: REWARDS } }, { action: "wheel_publish", eventId: WHEEL },
+    { action: "wheel_update", eventId: WHEEL, wheel: { title: "Mine", useByWeek: 9 } },
+  ]) {
+    const r = await siteRedemptionAdmin(w.slug, input);
+    assert.equal(r.status, 403, `${input.action}: ${JSON.stringify(r.body)}`);
+  }
+  assert.deepEqual([w.db.tables.redemption_events, w.db.tables.redemptions], before);
+  assert.equal(w.discord.calls.length, 0);
+});
+
+test("the Unlock button's route reads the synced week, so a passed wheel can be unlocked before the cron stamps it", async (t: TestContext) => {
+  const w = await routeWorld(t, "owner");
+  w.data.season.week = 9;
+  w.db.tables.redemption_events.push({ league_id: w.id, id: WHEEL, kind: "wheel", title: "Spin night", use_by_week: 9, use_by_season: 2027, use_by: null, published_at: "2026-12-28T00:00:00.000Z",
+    opens_at: "2026-12-28T00:00:00.000Z", closes_at: "2026-12-28T00:00:00.000Z",
+    redemption_options: [{ id: uuid(101), position: 0, label: "Jackpot", roll_min: 1, roll_max: 10, redemption_option_items: [{ id: uuid(201), position: 0, grant_key: "ota_xl", label: "OTA-XL", qty: 1, special: null }] }] });
+  w.db.tables.redemptions.push({ league_id: w.id, id: uuid(301), event_id: WHEEL, discord_user_id: "d1", option_id: uuid(101), status: "active", redeemed_at: "2026-12-28T01:00:00.000Z" });
+  // the team's inventory tab offers the button: d1 runs the Panthers
+  w.db.tables.league_members = [{ league_id: w.id, user_id: "u1", team_abbr: "CAR" }];
+  w.db.users.push({ id: "u1", app_metadata: { discord_id: "d1" } });
+  const inventory = await loadInventory(w.slug, w.id, w.data, w.data.teams[0]);
+  assert.ok(inventory.state === "ready" && inventory.events);
+  assert.deepEqual(inventory.events.map((e) => e.items.map((i) => [i.expired, i.canUnlock])), [[[true, true]]]);
+  const r = await siteRefunds(w.slug, { action: "unlock", redemptionId: uuid(301), optionItemId: uuid(201) });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(w.db.tables.redemption_unlocks.length, 1);
 });

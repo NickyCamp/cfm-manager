@@ -5,6 +5,7 @@ import { countsAsGrantUse, eventPhase, isExpired, isPublished } from "./holdings
 import { DEFAULT_REDEMPTION_CATALOG, grantChoices, grantLabel } from "./inventory";
 import { CUSTOM_KEY, CUSTOM_TEXT_MAX, specialOf } from "./specials";
 import type { GrantUse, Redemption, RedemptionEvent, RedemptionOption, SpecialDef } from "./types";
+import { weekHeld, type SeasonNow } from "./wheel";
 
 export const TITLE_MAX = 80;
 export const LABEL_MAX = 40;
@@ -63,6 +64,8 @@ const invalid = (errors: string[]): Fail => fail("invalid", errors[0], errors);
 
 export const isId = (x: unknown): x is string => typeof x === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
 
+export const WHEEL_HERE_TEXT = "That's a wheel. Change and post it on the Wheels page.";
+export const WHEEL_PICK_TEXT = "Wheel rewards are given by an admin after your roll, so there's nothing to pick.";
 export const LOCKED_TEXT = "Someone has already redeemed, so the options can't change. The title and dates still can.";
 /** Also what a member is told about a draft: nothing may give away that it exists. */
 export const NO_EVENT_TEXT = "That event doesn't exist any more. Reload the page.";
@@ -188,6 +191,7 @@ export async function updateEvent(db: RedemptionDb, eventId: unknown, raw: unkno
   if (!isId(eventId)) return badRequest();
   const current = await db.event(eventId);
   if (!current) return noEvent();
+  if (current.kind === "wheel") return fail("bad", WHEEL_HERE_TEXT);
   const r = record(raw);
   // left out: the setting stays as it is
   const was = Boolean(current.useBySuperBowl), superBowl = r.useBySuperBowl === undefined ? was : r.useBySuperBowl === true;
@@ -222,6 +226,8 @@ export async function publishEvent(db: RedemptionDb, now: Date, input: { eventId
   if (!isId(input.eventId)) return badRequest();
   const event = await db.event(input.eventId);
   if (!event) return noEvent();
+  // a wheel is posted with the season its use-by week is in (wheelActions.ts postWheel)
+  if (event.kind === "wheel") return fail("bad", WHEEL_HERE_TEXT);
   const already = () => fail("already", `${event.title} is already live.`);
   if (isPublished(event)) return already();
   return (await db.publishEvent(event.id, input.by, now.toISOString())) ? { ok: true, id: event.id, title: event.title } : already();
@@ -237,15 +243,21 @@ export async function publishAndPost(db: RedemptionDb, now: Date, input: { event
   return done;
 }
 
-/** Hides a live event again, only while nobody has picked from it. */
-export async function unpublishEvent(db: RedemptionDb, input: { eventId: unknown }): Promise<PublishDone | Fail> {
+/** Hides a live event again, only while nobody has picked from it. A wheel whose week has passed stays as it is (Nick, 2026-12-29), so it
+ *  needs `season` (where the league stands in the synced data) unless it is stamped. */
+export async function unpublishEvent(db: RedemptionDb, input: { eventId: unknown }, season?: () => Promise<SeasonNow | null>): Promise<PublishDone | Fail> {
   if (!isId(input.eventId)) return badRequest();
   const event = await db.event(input.eventId);
   if (!event) return noEvent();
   if (!isPublished(event)) return fail("already", `${event.title} is already a draft.`);
+  if (event.kind === "wheel") {
+    const held = weekHeld(event, event.useBy == null && season ? await season() : null);
+    if (held === "passed") return fail("locked", `${event.title}'s use-by (the advance out of Week ${event.useByWeek}) has passed, so it can't go back to a draft. A passed wheel stays closed: make a new one.`);
+    if (held === "unknown") return fail("unavailable", `Couldn't read the league data, which says whether Week ${event.useByWeek} has passed. Nothing was changed. Try again in a minute.`);
+  }
   const done = await db.unpublishEvent(event.id);
   if (done === "not_found") return noEvent();
-  if (done === "redeemed") return fail("locked", "Someone has already redeemed, so this event can't go back to a draft.");
+  if (done === "redeemed") return fail("locked", event.kind === "wheel" ? "Someone has been given a reward from this wheel, so it can't go back to a draft." : "Someone has already redeemed, so this event can't go back to a draft.");
   return { ok: true, id: event.id, title: event.title };
 }
 
@@ -270,6 +282,7 @@ export async function redeem(db: RedemptionDb, now: Date, input: { discordId: st
   const event = await db.event(eventId);
   // a draft answers exactly like an event that isn't there, before anything else is looked at
   if (!event || !isPublished(event)) return noEvent();
+  if (event.kind === "wheel") return fail("not_open", WHEEL_PICK_TEXT);
   const mine = await db.activeRedemption(eventId, discordId);
   const already = (label?: string) => fail("already", label ? `You already picked ${label} for ${event.title}.` : `You already picked for ${event.title}.`);
   if (mine) return already(event.options.find((o) => o.id === mine.optionId)?.label);
