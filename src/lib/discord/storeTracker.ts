@@ -693,7 +693,7 @@ export async function refreshStoreGuide(slug: string): Promise<string> {
   }, { unread: LOCK_UNREAD });
 }
 
-/** Holiday redemptions' part of the cron (redemptions/cron.ts) goes first and takes at most this much of the run. */
+/** Special redemptions' part of the cron (redemptions/cron.ts) goes first and takes at most this much of the run. */
 const REDEMPTION_MS = 60_000;
 
 /** The 15-minute cron: redeemed items for every league, then every league with the tracker on, inside one overall deadline. */

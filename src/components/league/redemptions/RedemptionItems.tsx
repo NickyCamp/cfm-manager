@@ -16,7 +16,7 @@ export const REDEMPTION_KIND: CatalogKind = {
   keepsShape: (key) => key === DEV_STEP_KEY || key === MINI_OR_BULK_KEY,
   title: "Redemption items", name: "redemption inventory",
   intro: "What redemption events can grant, with their own limits and rating caps (none until you add them). Separate from the store: changing one never changes the other. Changes take effect when you save.",
-  link: ["admin/redemptions", "Open redemption events"],
+  link: ["admin/redemptions", "Open the redemption queue"],
 };
 
 export function RedemptionItems({ slug, onDirty }: { slug: string; onDirty: (dirty: boolean) => void }) {
