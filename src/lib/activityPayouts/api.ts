@@ -60,8 +60,9 @@ export type PayoutDeps = {
   /** Changes the payout marks in the league's activity state. */
   saveMark(leagueId: string, edit: (st: ActivityState) => void): Promise<string | null>;
   saveChannel(leagueId: string, on: boolean): Promise<string | null>;
-  /** One payment at a time reads its figures and takes its row, and no free miss is undone meanwhile (paidOn.ts). */
+  /** One bonus top-up at a time reads its figures and takes its row, and no free miss is undone meanwhile (paidOn.ts). */
   lock: typeof payoutLock;
+  sleep(ms: number): Promise<void>;
   /** Deletes #activity-payouts and forgets its posts. */
   removeChannel(slug: string): Promise<{ problem?: string }>;
   now(): Date;
@@ -136,6 +137,7 @@ export const realDeps: PayoutDeps = {
     return r.ok ? null : r.error || "Couldn't save that.";
   },
   lock: payoutLock,
+  sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
   // loaded when used: the channel's code reads this file
   removeChannel: async (slug) => (await import("@/lib/discord/activityPayoutChannel")).removePayoutChannel(slug),
   now: () => new Date(),
@@ -273,15 +275,26 @@ const NO_BONUS_DUE = "There's no streak bonus waiting to be sent to them.";
  *  it back, so it has to match the amount. */
 const paidFor = (u: PayUser, r: PayoutRow) => ({ ...u, misses: r.misses - r.free, paidFree: { misses: r.misses - r.free, used: r.free } });
 
-/** `fn` with the league's payments to itself. */
-const alone = <T>(who: Admin, deps: PayoutDeps, fn: () => Promise<T>) =>
-  deps.lock<T | PayoutReply>(who.leagueId, refuse(409, PAYMENT_BUSY), fn, refuse(503, LOCK_UNREAD));
+/** How often a top-up looks again for the one ahead of it, and how long it waits in between. */
+const TRIES = 20, WAIT_MS = 500;
+
+/** `fn` with no other top-up of the league's being read or taken, and no free miss being undone. One already going is waited for. */
+async function alone<T>(who: Admin, deps: PayoutDeps, fn: () => Promise<T>): Promise<T | PayoutReply> {
+  const busy = refuse(409, PAYMENT_BUSY);
+  for (let left = TRIES; ; left--) {
+    const out = await deps.lock<T | PayoutReply>(who.leagueId, busy, fn, refuse(503, LOCK_UNREAD));
+    if (out !== busy || left <= 1) return out;
+    await deps.sleep(WAIT_MS);
+  }
+}
 
 async function pay(slug: string, who: Admin, input: Record<string, unknown>, deps: PayoutDeps): Promise<PayoutReply> {
   const season = seasonOf(input.season), key = String(input.key || ""), kind = kindOf(input.kind);
   if (season == null || !key || typeof input.expect !== "number") return refuse(400, "That request wasn't understood.");
-  // the figures are read and the row taken under the lock; the Tickets are sent after it, the row already saying they're on the way
-  const taken = await alone(who, deps, () => claimFor(slug, who, { season, key, kind, expect: input.expect as number }, deps));
+  const claim = () => claimFor(slug, who, { season, key, kind, expect: input.expect as number }, deps);
+  // A top-up's figures are read and its row taken under the lock; the Tickets are sent after it, the row already saying they're on
+  // the way. A payment and a difference don't take it: the row's own claim keeps them single.
+  const taken = await (kind === "bonus" ? alone(who, deps, claim) : claim());
   if ("status" in taken) return taken;
   return payReply(await finishPayout(taken.args, taken.got), kind, taken.leftOut);
 }
@@ -405,7 +418,10 @@ export async function postPayouts(slug: string, input: Record<string, unknown> |
     const who = await commissioner(slug, deps);
     if ("status" in who) return who;
     if (input?.op === "pay") return await pay(slug, who, input, deps);
-    if (input?.op === "mark") return await alone(who, deps, () => mark(slug, who, input, deps));
+    if (input?.op === "mark") {
+      const record = () => mark(slug, who, input, deps);
+      return await (input.kind === "bonus" ? alone(who, deps, record) : record());
+    }
     if (input?.op === "channel") return await channelSwitch(slug, who, input.on, deps);
     if (input?.op === "here" || input?.op === "left") return await markUser(slug, who, input, deps);
     if (input?.op === "streak") {

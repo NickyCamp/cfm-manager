@@ -30,7 +30,7 @@ import { renderActivity } from "../src/lib/discord/activityImage";
 import { renderPayouts } from "../src/lib/discord/activityPayoutImage";
 import { forgetLeagueData } from "../src/lib/league/load";
 import { PAYMENT_BUSY, paidSpends, payoutLock } from "../src/lib/activityPayouts/paidOn";
-import { withLeagueLock } from "../src/lib/discord/lock";
+import { LOCK_UNREAD, withLeagueLock } from "../src/lib/discord/lock";
 import type { LeagueData } from "../src/lib/league/types";
 
 (globalThis as { React?: unknown }).React = React; // the pictures are .tsx
@@ -2392,32 +2392,69 @@ test("Admin -> Activity: the undo and the grant's removal are refused once a pay
   assert.match(await x.act({ op: "unspend", id }), /^Undid/);
 });
 
-// ---------- one payment at a time ----------
+// ---------- one top-up at a time ----------
 
-test("a payment reads its figures and takes its row under the league's payment lock, and sends after it", async () => {
+const bonusMarkOf = (x: ReturnType<typeof cycleOfThree>, expect: number, season: number) =>
+  postPayouts("tst", { op: "mark", kind: "bonus", season, key: "alpha", expect }, x.deps);
+
+test("a top-up reads its figures and takes its row under the league's payment lock, and sends after it", async () => {
   const x = cycleOfThree(1, 0);
+  await x.pay("alpha", 110_000, "pay", 2028);
+  x.use(2026);
   const held: boolean[] = [];
   const { members, send } = x.deps;
   x.deps.members = async (l) => { held.push(x.w.held); return members(l); };
   x.deps.send = async (a) => { held.push(x.w.held); return send(a); };
-  assert.equal((await x.pay("alpha", 110_000, "pay", 2028)).status, 200);
+  assert.equal((await x.send("bonus", 15_000, "alpha", 2028)).status, 200);
   assert.deepEqual(held, [true, false]);
-  x.w.held = true;
-  for (const r of [await x.pay("alpha", 100_000, "pay", 2027), await x.mark("alpha", 100_000, 2027)]) assert.deepEqual([r.status, r.body.error], [409, PAYMENT_BUSY]);
-  assert.equal(x.w.rows.length, 1);
   assert.equal(realDeps.lock, payoutLock);
 });
 
-test("two top-ups for one person's two seasons at the same moment: one waits its turn, and each rise is paid once", async () => {
+test("a payment, a difference and a mark of the base don't wait for a top-up", async () => {
+  const x = cycleOfThree(1, 0);
+  x.w.held = true;
+  assert.equal((await x.pay("alpha", 110_000, "pay", 2028)).status, 200);
+  assert.equal((await x.mark("alpha", 100_000, 2027)).status, 200);
+  assert.notEqual((await x.pay("alpha", 5_000, "difference", 2028)).body.error, PAYMENT_BUSY);
+  assert.deepEqual([x.w.rows.length, x.w.waits], [2, 0]);
+});
+
+test("a top-up waits for the one ahead of it, sent or marked, and says so when that never finishes", async () => {
+  const x = cycleOfThree(1, 0);
+  await x.pay("alpha", 110_000, "pay", 2028);
+  x.use(2026);
+  x.w.held = true;
+  for (const ask of [() => x.send("bonus", 15_000, "alpha", 2028), () => bonusMarkOf(x, 15_000, 2028)]) {
+    x.w.waits = 0;
+    const r = await ask();
+    assert.deepEqual([r.status, r.body.error], [409, PAYMENT_BUSY]);
+    assert.ok(x.w.waits > 3);
+  }
+  assert.deepEqual(x.sent(), [110_000]);
+  // the one ahead finishes while it's waiting
+  x.w.waits = 0;
+  x.deps.sleep = async () => { if (++x.w.waits === 3) x.w.held = false; };
+  assert.equal((await x.send("bonus", 15_000, "alpha", 2028)).status, 200);
+  assert.deepEqual([x.sent(), x.w.waits], [[110_000, 15_000], 3]);
+});
+
+test("a top-up whose lock can't be checked isn't waited for: it says so", async () => {
+  const x = cycleOfThree(1, 0);
+  await x.pay("alpha", 110_000, "pay", 2028);
+  x.use(2026);
+  x.deps.lock = async (_l, _busy, _fn, unread) => unread;
+  const r = await x.send("bonus", 15_000, "alpha", 2028);
+  assert.deepEqual([r.status, r.body.error, x.w.waits], [503, LOCK_UNREAD, 0]);
+});
+
+test("two top-ups for one person's two seasons at the same moment: both go, one after the other, and each rise is paid once", async () => {
   const x = cycleOfThree(1, 0);
   await x.pay("alpha", 100_000, "pay", 2027);
   await x.pay("alpha", 110_000, "pay", 2028);
   x.use(2026);
-  const asks = [[10_000, 2027], [15_000, 2028]] as const;
-  const both = await Promise.all(asks.map(([n, y]) => x.send("bonus", n, "alpha", y)));
-  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
-  const [n, y] = asks[both.findIndex((r) => r.status === 409)];
-  assert.equal((await x.send("bonus", n, "alpha", y)).status, 200);
+  const both = await Promise.all([x.send("bonus", 10_000, "alpha", 2027), x.send("bonus", 15_000, "alpha", 2028)]);
+  assert.deepEqual(both.map((r) => r.status), [200, 200]);
+  assert.ok(x.w.waits > 0);
   assert.deepEqual([...x.sent()].sort((a, b) => a - b), [10_000, 15_000, 100_000, 110_000]);
   assert.deepEqual([(await x.figuresOf(2027)).topUp, (await x.figuresOf(2028)).topUp], [0, 0]);
 });

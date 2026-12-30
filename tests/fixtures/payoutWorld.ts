@@ -91,8 +91,8 @@ export function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[
     time: new Date("2027-03-01T12:00:00.000Z"), noWallet: Boolean(o.noWallet),
     /** Storage can't be asked, so `d` is only a copy from before. */
     stale: false, noData: false,
-    /** A payment holds the lock. */
-    held: false,
+    /** A top-up holds the lock. waits: how often one was waited for. */
+    held: false, waits: 0,
     answer: (async () => ({ ok: true, id: 7 })) as () => Promise<Sent>,
   };
   const deps: PayoutDeps = {
@@ -120,6 +120,7 @@ export function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[
       try { return await fn(); }
       finally { w.held = false; }
     },
+    sleep: async () => { w.waits++; await new Promise((done) => setTimeout(done, 5)); },
     saveMark: async (_l, edit) => { edit(w.st); return null; },
     removeChannel: async () => ({}),
     now: () => w.time,
