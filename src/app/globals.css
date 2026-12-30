@@ -2555,6 +2555,7 @@ h3 { font-weight: 700; letter-spacing: 0.01em; line-height: 1.1; font-size: 1.4r
 .admin-panel .rd-editor input:not([type="checkbox"]), .admin-panel .rd-editor select { min-height: 48px; }
 .admin-panel .rd-check input { width: 20px; height: 20px; min-height: 0; accent-color: var(--field); }
 .rd-option-edit { border-top: 1px solid var(--line); padding: 10px 0 14px; }
+.admin-panel .rd-editor .rd-roll input { width: 6.5em; }
 /* item, quantity and remove stay on one line, phone included; a custom item's text and a grant's description go underneath */
 .rd-item-row { display: grid; grid-template-columns: minmax(0, 320px) 3.5em 48px; gap: 8px; align-items: center; margin: 0 0 10px; }
 .admin-panel .rd-item-row select, .admin-panel .rd-item-row input { width: 100%; min-width: 0; }
