@@ -37,7 +37,7 @@ export const seasonName = (st: ActivityState, year: number) => {
   return label ? `${label} (${year})` : String(year);
 };
 
-type Outside = { members: Member[]; records: PayoutRecord[] };
+export type Outside = { members: Member[]; records: PayoutRecord[] };
 /** The members and every payment, or null when they can't be read in time: then nothing can be used. */
 async function outside(leagueId: string, env: SpendEnv): Promise<Outside | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -72,7 +72,21 @@ export function holdingFor(st: ActivityState, d: LeagueData, o: Outside, who: Sp
   }
 }
 
-/** Puts one held free miss on a missed game of `season`. `id`: the request's own, so asking twice uses one. `where`: the season's
+/** Adds the spend to `st`, or says why not. `id`: the request's own, so asking twice uses one. */
+export function addSpend(st: ActivityState, d: LeagueData, read: Outside, who: SpendWho, season: number, id: string, by: string): { spend: FreeSpend; where: string } | { error: string } {
+  const A = (st.admin ||= {});
+  if (Array.isArray(A.freeSpends) && A.freeSpends.some((s) => s?.id === id)) return { error: ALREADY_USED };
+  const h = holdingFor(st, d, read, who);
+  if ("error" in h) return h;
+  const { from, open } = h.holding;
+  if (!from) return { error: NONE_HELD };
+  if (!open.some((x) => x.year === season)) return { error: NO_MISS_LEFT };
+  const spend: FreeSpend = { id, person: from.person, grant: from.at, name: from.name, season, at: new Date().toISOString(), by };
+  A.freeSpends = [...(A.freeSpends || []), spend];
+  return { spend, where: seasonName(st, season) };
+}
+
+/** addSpend for the live league: under the activity lock, noted in the tracker channel, the charts redrawn. `where`: the season's
  *  name, once it's done. */
 export async function spendFreeMiss(slug: string, by: string, who: SpendWho, season: number, id: string, env: SpendEnv = spendEnv): Promise<{ ok: boolean; text: string; where?: string }> {
   const lg = await leagueBySlug(slug);
@@ -82,17 +96,10 @@ export async function spendFreeMiss(slug: string, by: string, who: SpendWho, sea
   let where = "";
   // under the activity lock, on the state as it is then: two spends of one held free miss can't both get it
   const r = await activityAdminRun(slug, by, (st, d) => {
-    const A = st.admin!;
-    if (Array.isArray(A.freeSpends) && A.freeSpends.some((s) => s?.id === id)) return { error: ALREADY_USED };
-    const h = holdingFor(st, d, read, who);
-    if ("error" in h) return h;
-    const { from, open } = h.holding;
-    if (!from) return { error: NONE_HELD };
-    if (!open.some((x) => x.year === season)) return { error: NO_MISS_LEFT };
-    const spend: FreeSpend = { id, person: from.person, grant: from.at, name: from.name, season, at: new Date().toISOString(), by };
-    A.freeSpends = [...(A.freeSpends || []), spend];
-    where = seasonName(st, season);
-    return `**${from.name}** used a free miss on a missed game in ${where}. ${RULE}`;
+    const done = addSpend(st, d, read, who, season, id, by);
+    if ("error" in done) return done;
+    where = done.where;
+    return `**${done.spend.name}** used a free miss on a missed game in ${where}. ${RULE}`;
   }, "discordId" in who ? (res) => `🎟️ ${res}` : undefined);
   return r.saved ? { ok: true, text: r.text, where } : { ok: false, text: r.text };
 }
