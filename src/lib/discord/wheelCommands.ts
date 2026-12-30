@@ -91,7 +91,7 @@ export async function wheelCmd(leagueId: string, i: WheelInteraction, deps: Whee
     if (!r.ok) return r.error;
     const problems = await deps.flipped(leagueId, r.redemptionId, by);
     return (flip === "doubled"
-      ? `🪙 Doubled <@${member}>'s **${plain(r.option)}** from **${plain(r.title)}**: ${items(r.items)}.${r.expired ? " The use-by has passed, so these stay expired." : ""}`
+      ? `🪙 Doubled <@${member}>'s **${plain(r.option)}** from **${plain(r.title)}**: ${items(r.items)}.`
       : `💥 Wiped <@${member}>'s **${plain(r.option)}** from **${plain(r.title)}**.`)
       + postsNote(problems);
   } catch (e) {

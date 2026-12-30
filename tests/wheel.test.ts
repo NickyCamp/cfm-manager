@@ -191,15 +191,21 @@ test("O13 the sync passes the week before anyone is assigned: the use-by is stam
   assert.equal(w.picks().length, 0);
 });
 
-test("O14 assigned, then the week passes before the flip: the flip is recorded and the items stay expired", async () => {
+test("O14 assigned, then the week passes before the flip: no flip either way, nothing posted, and the items are expired", async () => {
   const w = world();
   await w.assign();
   await passWeek(w);
   assert.deepEqual(line(w), [2, 0, 2, true]);
-  assert.match(await w.double(), /Doubled .*4 × Steroid.*stay expired/);
-  assert.deepEqual(line(w), [4, 0, 4, true]);
+  const calls = w.discord.calls.length;
+  for (const said of [await w.double(), await w.bust()]) assert.match(said, /use-by \(the advance out of Week 10\) has passed, so there's no coin flip any more\. Nothing was changed/);
+  assert.equal(w.active()!.flip, null);
+  assert.equal(w.discord.calls.length, calls);
+  assert.deepEqual(line(w), [2, 0, 2, true]);
   const r = await w.use();
   assert.ok(!r.ok && r.code === "expired");
+  // an admin moving the week later reopens it
+  assert.ok((await updateWheel(w.db, WHEEL, { title: "Spin Night", useByWeek: 12 }, ADMIN)).ok);
+  assert.match(await w.double(), /Doubled .*4 × Steroid/);
 });
 
 test("O15 doubled, then the week passes: the doubled items expire", async () => {
@@ -209,6 +215,9 @@ test("O15 doubled, then the week passes: the doubled items expire", async () => 
   await passWeek(w);
   assert.deepEqual(line(w), [4, 0, 4, true]);
   assert.match(w.tracker(), /has passed[\s\S]*doubled · not used · Steroid: 0 used, 4 expired/);
+  // the use-by is what it answers, even for a reward already flipped
+  assert.match(await w.bust(), /has passed, so there's no coin flip any more/);
+  assert.equal(w.active()!.flip, "doubled");
 });
 
 test("O16 used, then the week passes: the rest expires, and a use refunded afterwards comes back", async () => {

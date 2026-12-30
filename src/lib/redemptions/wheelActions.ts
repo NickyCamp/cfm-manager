@@ -198,15 +198,19 @@ export async function assignReward(db: WheelDb, now: Date, input: { eventId: unk
 
 // ---------- the coin flip ----------
 
-export type Flipped = { ok: true; redemptionId: string; title: string; option: string; /** What they hold from it now. */ items: RewardItem[]; /** The use-by has passed: the flip is recorded, the items stay expired. */ expired: boolean };
+export type Flipped = { ok: true; redemptionId: string; title: string; option: string; /** What they hold from it now. */ items: RewardItem[] };
 
-/** Double or nothing, once, and only while nothing from the reward has ever been used (a cancelled or refunded use counts: they used it). */
+/** Double or nothing, once, before the use-by, and only while nothing from the reward has ever been used (a cancelled or refunded use
+ *  counts: they used it). */
 export async function flipReward(db: WheelDb, now: Date, input: { eventId: unknown; discordId: string; flip: Flip; by: string; requestId: string }): Promise<Flipped | Fail> {
   const { eventId, discordId, flip, by, requestId } = input;
   if (!isId(eventId) || !discordId || !by) return badRequest();
   const wheel = await wheelOf(db, eventId);
   if (!wheel) return noWheel();
   if (!isPublished(wheel)) return fail("not_open", `${wheel.title} isn't posted yet.`);
+  if (isExpired(wheel.useBy, now)) {
+    return fail("expired", `${wheel.title}'s use-by (the advance out of Week ${wheel.useByWeek}) has passed, so there's no coin flip any more. Nothing was changed. Change the wheel's week on the site to record one.`);
+  }
   // held from here to the write: a use can't be made in between, nor the other side of the coin recorded
   if ((await db.lock(discordId, requestId)) !== "ok") return fail("busy", BUSY_TEXT);
   try {
@@ -221,7 +225,7 @@ export async function flipReward(db: WheelDb, now: Date, input: { eventId: unkno
       return after?.flip ? final(after.flip) : fail("changed", "That reward changed just now. Try again.");
     }
     const items = option.items.map((i) => ({ label: i.label, qty: flip === "doubled" ? i.qty * 2 : 0 }));
-    return { ok: true, redemptionId: mine.id, title: wheel.title, option: option.label, items, expired: isExpired(wheel.useBy, now) };
+    return { ok: true, redemptionId: mine.id, title: wheel.title, option: option.label, items };
   } finally {
     await db.unlock(discordId, requestId);
   }
