@@ -1,4 +1,4 @@
-// What the bot posts about holiday redemptions, in the channels /redemptionchannels set up (redemptionChannels.ts):
+// What the bot posts about special redemptions, in the channels /redemptionchannels set up (redemptionChannels.ts):
 //   #redemption-info       one post per published event: a picture of what can be picked and when (redemptionInfoImage.tsx), and the link
 //   #redemption-tracker    one post per published event, edited on every change: who picked what, used and left
 //   #redemption-log        a line per pick, per use and per admin cancel
@@ -660,7 +660,7 @@ export async function postWheelFlip(leagueId: string, redemptionId: string, by: 
 export async function postVerifyFlag(leagueId: string, n: { discordId: string; requestId: string; note: string }, deps: PostDeps = realPostDeps()): Promise<void> {
   await posting(leagueId, deps, "posting a use that isn't showing in Madden", async (ctx) => {
     if (!ctx.cfg.queueChannelId) return;
-    const content = `⚠️ <@${n.discordId}>'s redeemed item (request id \`${n.requestId}\`) was applied but isn't showing in Madden: ${plain(n.note)}\nCheck it was applied to the right player and the league has synced; the Redemptions admin page lists it under "Applied but not seen in Madden".`;
+    const content = `⚠️ <@${n.discordId}>'s redeemed item (request id \`${n.requestId}\`) was applied but isn't showing in Madden: ${plain(n.note)}\nCheck it was applied to the right player and the league has synced; the site's Redemption queue page lists it under "Applied but not seen in Madden".`;
     const r = await deps.dc("POST", `/channels/${ctx.cfg.queueChannelId}/messages`, { content: splitMessages([content])[0], allowed_mentions: NO_PINGS });
     if (!r.ok) throw new Error(`couldn't post (Discord said ${r.status})`);
   });

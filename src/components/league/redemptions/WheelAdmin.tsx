@@ -1,19 +1,21 @@
 "use client";
 // The commissioner's Wheels page: make a wheel, edit it, post it, put it back to draft or delete it, and see who got which reward, the
 // coin flip and whether it was used (with Cancel). Rewards are given in Discord (/wheelassign).
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
 import type { AdminWheel, AdminWheelPick } from "@/lib/redemptions/wheelSite";
 import { rollText } from "@/lib/redemptions/wheel";
+import { dropQuery } from "./EventStatus";
 import { postRedemption } from "./post";
 import { when } from "./text";
 import { WheelEditor, type WheelItemChoice } from "./WheelEditor";
 
 const USED = { yes: "Used", no: "Not used", returned: "Use returned" } as const;
 
-export function WheelAdmin({ slug, wheels, items }: { slug: string; wheels: AdminWheel[]; items: WheelItemChoice[] }) {
-  const [editing, setEditing] = useState<string | null>(null);
+export function WheelAdmin({ slug, wheels, items, open = null }: { slug: string; wheels: AdminWheel[]; items: WheelItemChoice[]; /** The form to start with: "new", or a wheel's id. */ open?: string | null }) {
+  const [editing, setEditing] = useState<string | null>(open);
+  useEffect(() => dropQuery(window), []);
   return (
     <div className="admin-panel">
       <section className="panel" aria-labelledby="wh-new">
@@ -24,22 +26,23 @@ export function WheelAdmin({ slug, wheels, items }: { slug: string; wheels: Admi
       </section>
 
       {wheels.length === 0 && <p className="muted">No wheels yet.</p>}
-      {wheels.map(({ event, live, expired, locked, picks }) => (
+      {wheels.map(({ event, live, expired, locked, weekHeld, picks }) => (
         <section key={event.id} className="panel" aria-labelledby={`wh-${event.id}`}>
           <h3 id={`wh-${event.id}`} className="rd-h">{event.title} <span className={`status${live ? " synced" : ""}`}>{live ? "Posted" : "Draft"}</span></h3>
           <p className="muted small">
-            {expired ? `The use-by (the advance out of Week ${event.useByWeek}) passed ${when(event.useBy!)}.` : `Use by the advance out of Week ${event.useByWeek}${live && event.useBySeason ? `, ${event.useBySeason} season` : ""}.`}
+            {expired ? `The use-by (the advance out of Week ${event.useByWeek}) passed ${when(event.useBy!)}.`
+              : weekHeld === "passed" ? `The use-by (the advance out of Week ${event.useByWeek}) has passed.` : `Use by the advance out of Week ${event.useByWeek}${live && event.useBySeason ? `, ${event.useBySeason} season` : ""}.`}
           </p>
           {editing === event.id
-            // keyed on the lock: if it closes while the form is open, the form starts again from the saved wheel
-            ? <WheelEditor key={String(locked)} slug={slug} items={items} wheel={event} locked={locked} onClose={() => setEditing(null)} />
+            // keyed on the locks: if one closes while the form is open, the form starts again from the saved wheel
+            ? <WheelEditor key={`${locked} ${weekHeld}`} slug={slug} items={items} wheel={event} locked={locked} weekHeld={weekHeld} onClose={() => setEditing(null)} />
             : (
               <>
                 <ul className="rd-summary">
                   {event.options.map((o) => <li key={o.id}><strong>{o.roll ? `${rollText(o.roll)} · ` : ""}{o.label}:</strong> {o.items.map((i) => `${i.qty} × ${i.label}`).join(", ")}</li>)}
                 </ul>
                 <div className="rd-tools">
-                  <button type="button" className="btn btn-quiet store-btn" onClick={() => setEditing(event.id)}>{locked ? "Edit title or week" : "Edit"}</button>
+                  <button type="button" className="btn btn-quiet store-btn" onClick={() => setEditing(event.id)}>{!locked ? "Edit" : weekHeld ? "Edit title" : "Edit title or week"}</button>
                   {!live && <Act slug={slug} eventId={event.id} action="wheel_publish" label="Post" ask="Post this wheel? Admins can then give its rewards with /wheelassign, and its tracker goes up in Discord." done="Posted" primary />}
                   {!live && !locked && <Act slug={slug} eventId={event.id} action="delete" label="Delete" ask="Delete this draft? This can't be undone." done="Draft deleted" />}
                   {live && !locked && <Act slug={slug} eventId={event.id} action="unpublish" label="Back to draft" ask="Put this wheel back to draft? /wheelassign won't offer it until you post it again." done="Back to draft" />}
@@ -51,14 +54,15 @@ export function WheelAdmin({ slug, wheels, items }: { slug: string; wheels: Admi
               <h4 className="rd-h4">Who got what ({picks.filter((p) => p.status === "active").length})</h4>
               {picks.length === 0 ? <p className="muted store-note">Nobody yet. Give rewards in Discord with /wheelassign.</p> : (
                 <div className="tbl-wrap"><table className="tbl">
-                  <thead><tr><th scope="col">Member</th><th scope="col">Reward</th><th scope="col">Flip and use</th><th scope="col" aria-label="Cancel" /></tr></thead>
+                  <thead><tr><th scope="col">Member</th><th scope="col">Reward, flip and use</th></tr></thead>
                   <tbody>
                     {picks.map((p) => (
                       <tr key={p.id}>
                         <td>{p.member}<div className="muted small">{when(p.assignedAt)}</div></td>
-                        <td>{p.option}{p.roll && <span className="muted small"> (roll {p.roll})</span>}{p.held && <div className="muted small">{p.held}</div>}</td>
-                        <td>{p.flip === "doubled" ? "Doubled" : p.flip === "busted" ? "Busted" : "Not flipped"}<div className="muted small">{USED[p.used]}</div></td>
-                        <td className="num">{p.status === "cancelled" ? <span className="muted small">Cancelled</span> : p.cancellable ? <CancelReward slug={slug} pick={p} /> : <span className="muted small">Used: cancel its uses first</span>}</td>
+                        <td>{p.option}{p.roll && <span className="muted small"> (roll {p.roll})</span>}{p.held && <div className="muted small">{p.held}</div>}
+                          <div className="muted small">{p.flip === "doubled" ? "Doubled" : p.flip === "busted" ? "Busted" : "Not flipped"} · {USED[p.used]}</div>
+                          {/* under the reward, not in a column of its own: on a phone that column was cut off */}
+                          <div className="rd-wheel-act">{p.status === "cancelled" ? <span className="muted small">Cancelled</span> : p.cancellable ? <CancelReward slug={slug} pick={p} /> : <span className="muted small">Used: cancel its uses first</span>}</div></td>
                       </tr>
                     ))}
                   </tbody>

@@ -62,10 +62,10 @@ create trigger redemptions_wheel before insert on public.redemptions for each ro
 -- Creates a wheel (p_event null; always a draft) or saves one, with its rewards, all or nothing. p_options null leaves the rewards alone;
 -- otherwise they replace the old ones: [{"label": "...", "roll_min": 1, "roll_max": 10, "items": [{"grant_key": "...", "label": "...",
 -- "qty": 2, "special": null}]}]. The event row is locked first, and a reward being given takes a share of that lock, so the two can't
--- cross. Once anyone has been given a reward (cancelled ones count too) the rewards can't change: {"status": "locked"}. Moving the use-by
--- week drops a stamped date and takes p_season as the season it is in; the cron stamps it again when the new week has passed. A posted
--- wheel's week can't move without a season ({"status": "changed"}: it was posted after the caller read it). A wheel's opens_at and
--- closes_at are when it was made: members never pick from it.
+-- cross. Once anyone has been given a reward (cancelled ones count too) the rewards can't change: {"status": "locked"}. A week whose
+-- use-by has been stamped stays ({"status": "closed"}: the stamp can land after the caller read it). Moving the week takes p_season as the
+-- season it is in; a posted wheel's week can't move without one ({"status": "changed"}: it was posted after the caller read it). A
+-- wheel's opens_at and closes_at are when it was made: members never pick from it.
 create or replace function public.redemption_save_wheel(
   p_league uuid, p_event uuid, p_title text, p_week integer, p_created_by text, p_options jsonb, p_season integer default null
 ) returns jsonb
@@ -89,12 +89,14 @@ begin
     if new_options and exists (select 1 from public.redemptions where event_id = v_id) then
       return jsonb_build_object('status', 'locked');
     end if;
+    if v_old.use_by is not null and v_old.use_by_week is distinct from p_week then
+      return jsonb_build_object('status', 'closed');
+    end if;
     if v_old.published_at is not null and v_old.use_by_week is distinct from p_week and p_season is null then
       return jsonb_build_object('status', 'changed');
     end if;
     update public.redemption_events
       set title = p_title, use_by_week = p_week,
-        use_by = case when v_old.use_by_week is distinct from p_week then null else use_by end,
         use_by_season = case when v_old.use_by_week is distinct from p_week then coalesce(p_season, use_by_season) else use_by_season end
       where id = v_id;
   end if;

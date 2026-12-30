@@ -74,7 +74,7 @@ export async function wheelCmd(league: { id: string; slug: string }, i: WheelInt
     if (eventId && !isId(eventId)) return "Pick the wheel from the list as you type.";
     if (!eventId) {
       const only = onlyWheel(await deps.events(leagueId), deps.now());
-      if ("none" in only) return "No wheel is posted. Make one on the site (Admin, Wheels) and post it first.";
+      if ("none" in only) return "No wheel is posted. Make one on the site (Admin, Redemptions tab, Wheels) and post it first.";
       if ("many" in only) return "More than one wheel is posted: choose it with `wheel:`.";
       eventId = only.id;
     }

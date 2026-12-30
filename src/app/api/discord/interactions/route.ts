@@ -168,7 +168,7 @@ export async function POST(req: Request) {
         if (r.reply) await followUpPrivate(i.application_id, i.token, r.reply);
       } catch (e) {
         console.error("discord redemption queue tap failed", e);
-        await followUpPrivate(i.application_id, i.token, "Something went wrong. Check the Redemptions admin page on the site before you try again: it may have gone through.");
+        await followUpPrivate(i.application_id, i.token, "Something went wrong. Check the Redemption queue page on the site before you try again: it may have gone through.");
       }
     });
     return NextResponse.json({ type: 6 });

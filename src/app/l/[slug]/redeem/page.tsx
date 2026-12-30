@@ -15,7 +15,7 @@ export const metadata: Metadata = { title: "Redeem" };
 export const dynamic = "force-dynamic";
 type Props = { params: Promise<{ slug: string }> };
 
-// Holiday redemptions (Nick, 2026-12-21): a member picks one option of an open event (final) and sees what they hold from it. Drafts are
+// Special redemptions (Nick, 2026-12-21): a member picks one option of an open event (final) and sees what they hold from it. Drafts are
 // never loaded here (events are surprises). The rules are in src/lib/redemptions.
 export default async function RedeemPage({ params }: Props) {
   const { slug } = await params;

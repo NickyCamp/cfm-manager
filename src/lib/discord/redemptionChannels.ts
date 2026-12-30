@@ -173,7 +173,7 @@ async function setUp(leagueId: string, guildId: string, here: RedemptionChannels
     ...notes,
     queue
       ? `The admins' redemption queue is <#${queue.id}>: each use of a redeemed item is posted there with Applied and Cancel buttons. I left its permissions and place as they are; the bot needs to see and post in it.`
-      : `I couldn't find #${REDEMPTION_QUEUE_NAMES[0]}, so uses aren't posted for the admins in Discord yet (they are on the site's Redemptions admin page). Make the channel, let the bot see and post in it, and run /redemptionchannels again.`,
+      : `I couldn't find #${REDEMPTION_QUEUE_NAMES[0]}, so uses aren't posted for the admins in Discord yet (they are on the site's Redemption queue page). Make the channel, let the bot see and post in it, and run /redemptionchannels again.`,
     "Run /redemptionupdate to post the events that are live, or to publish a draft.",
   ].filter(Boolean).join("\n");
 }

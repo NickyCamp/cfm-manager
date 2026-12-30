@@ -1,6 +1,6 @@
 "use client";
 // The commissioner's form for one wheel: title, use-by week and the rewards (a name, the roll numbers that land on it and its items).
-// Once someone has been given a reward, the rewards are read-only (the server refuses a change too).
+// Once someone has been given a reward, the rewards are read-only, and once the week has passed so is the week (the server refuses both).
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
@@ -21,8 +21,9 @@ let nextId = 0;
 const blankItem = (): ItemRow => ({ id: ++nextId, grantKey: "", qty: "1", text: "" });
 const blankReward = (): RewardRow => ({ id: ++nextId, label: "", rollMin: "", rollMax: "", items: [blankItem()] });
 
-export function WheelEditor({ slug, items, wheel, locked = false, onClose }: {
-  slug: string; items: WheelItemChoice[]; /** Absent: a new wheel. */ wheel?: RedemptionEvent; locked?: boolean; onClose: () => void;
+export function WheelEditor({ slug, items, wheel, locked = false, weekHeld = null, onClose }: {
+  slug: string; items: WheelItemChoice[]; /** Absent: a new wheel. */ wheel?: RedemptionEvent; locked?: boolean;
+  /** Why the week can't change (wheel.ts). */ weekHeld?: "passed" | "unknown" | null; onClose: () => void;
 }) {
   const router = useRouter();
   const [title, setTitle] = useState(wheel?.title ?? "");
@@ -62,14 +63,20 @@ export function WheelEditor({ slug, items, wheel, locked = false, onClose }: {
       <div className="admin-row">
         <label className="rd-wide">Title <input type="text" required maxLength={TITLE_MAX} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Week 4 wheel" /></label>
         <label>Use items by the advance out of
-          <select required value={week} onChange={(e) => setWeek(e.target.value)}>
+          <select required value={week} disabled={weekHeld != null} aria-describedby={weekHeld ? "wh-week-held" : undefined} onChange={(e) => setWeek(e.target.value)}>
             <option value="">Pick a week</option>
             {Array.from({ length: WHEEL_WEEKS }, (_, i) => <option key={i + 1} value={i + 1}>Week {i + 1}</option>)}
           </select>
         </label>
       </div>
 
-      {locked && <p className="notice">Someone has already been given a reward, so the rewards and roll numbers can&apos;t change. The title and week still can.</p>}
+      {weekHeld && (
+        <p className="notice" id="wh-week-held">
+          {weekHeld === "passed" ? `Week ${wheel!.useByWeek} has passed, so this wheel stays closed. To give rewards for a later week, make a new wheel.`
+            : "Couldn't read the league data, so the week can't be changed right now. Reload to try again."}
+        </p>
+      )}
+      {locked && <p className="notice">Someone has already been given a reward, so the rewards and roll numbers can&apos;t change. {weekHeld ? "The title still can." : "The title and week still can."}</p>}
       <fieldset className="rd-fields" disabled={locked}>
         {rewards.map((o, n) => (
           <div key={o.id} className="rd-option-edit">

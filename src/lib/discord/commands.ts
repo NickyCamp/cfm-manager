@@ -427,7 +427,7 @@ export const COMMANDS = [
   {
     // /redeem (Nick, 2026-12-21, redemptions phase 4): the site's Redeem page from Discord. Replies are private; Confirm buttons do the work.
     name: "redeem",
-    description: "Holiday redemptions: pick an option, use your items, see what you hold",
+    description: "Special redemptions: pick an option, use your items, see what you hold",
     ...SERVER_ONLY,
     options: [
       { type: SUB_COMMAND, name: "pick", description: "Pick one option of an open event (you confirm first; the pick is final)", options: [
@@ -449,7 +449,7 @@ export const COMMANDS = [
     ],
   },
   {
-    // Holiday redemptions (Nick, 2026-12-21): the Discord channels, and pushing an event live. Nothing about a draft is ever posted.
+    // Special redemptions (Nick, 2026-12-21): the Discord channels, and pushing an event live. Nothing about a draft is ever posted.
     name: "redemptionchannels",
     description: "Admins: make the Redemption channels (info, log, tracker, completed). Posts no events",
     ...SERVER_ONLY,

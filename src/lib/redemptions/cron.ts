@@ -1,4 +1,4 @@
-// Holiday redemptions' part of the 15-minute cron (discord/storeTracker.ts storeTrackerCron). It runs for every league, with or without the
+// Special redemptions' part of the 15-minute cron (discord/storeTracker.ts storeTrackerCron). It runs for every league, with or without the
 // store tracker, since any league can redeem. Five jobs:
 //  - an event with "use by the advance after the Super Bowl" gets its use-by stamped once the league moves into that offseason
 //    (superBowl.ts). This is here and not in the sync worker, which knows nothing of redemptions;

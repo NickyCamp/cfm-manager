@@ -19,7 +19,7 @@ import { DEFAULT_REDEMPTION_CATALOG } from "../src/lib/redemptions/inventory";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
 import { seasonAtPost, uncapped, weekPassed } from "../src/lib/redemptions/wheel";
 import { assignReward, cleanRewards, createWheel, flipReward, postWheel, updateWheel } from "../src/lib/redemptions/wheelActions";
-import { adminWheel } from "../src/lib/redemptions/wheelSite";
+import { adminWheel, wheelSummary } from "../src/lib/redemptions/wheelSite";
 import { wheelDb } from "../src/lib/redemptions/wheelDb";
 import type { Catalog } from "../src/lib/store/catalogDoc/types";
 import {
@@ -203,9 +203,10 @@ test("O14 assigned, then the week passes before the flip: no flip either way, no
   assert.deepEqual(line(w), [2, 0, 2, true]);
   const r = await w.use();
   assert.ok(!r.ok && r.code === "expired");
-  // an admin moving the week later reopens it
-  assert.ok((await updateWheel(w.db, WHEEL, { title: "Spin Night", useByWeek: 12 }, ADMIN, w.season)).ok);
-  assert.match(await w.double(), /Doubled .*4 × Steroid/);
+  // and it stays closed: an admin can't move the week later
+  const moved = await w.edit(12);
+  assert.ok(!moved.ok && moved.code === "locked");
+  assert.match(await w.double(), /has passed/);
 });
 
 test("O15 doubled, then the week passes: the doubled items expire", async () => {
@@ -307,22 +308,25 @@ test("O21 once someone has a reward, the wheel can't be deleted or put back to d
   assert.equal(del.ok, false);
 });
 
-test("O22 the week changed after the stamp: the use-by is cleared, and stamped again by the new week", async () => {
+test("O22 the week moved before it passed goes by the new week, and after the stamp it can't move", async () => {
   const w = world();
   await w.assign();
+  assert.ok((await w.edit(12)).ok);
   await passWeek(w);
-  assert.equal(line(w)[3], true);
-  assert.ok((await updateWheel(w.db, WHEEL, { title: "Spin Night", useByWeek: 12 }, ADMIN, w.season)).ok);
   assert.equal(w.event().use_by, null);
   assert.equal(line(w)[3], false);
-  await w.cron();
-  assert.equal(w.event().use_by, null);
   await passWeek(w, 12);
   assert.ok(w.event().use_by);
-  // the title alone keeps the date
   const stamped = w.event().use_by;
-  assert.ok((await updateWheel(w.db, WHEEL, { title: "Renamed", useByWeek: 12 }, ADMIN, w.season)).ok);
-  assert.equal(w.event().use_by, stamped);
+  for (const week of [14, 11]) {
+    const r = await w.edit(week);
+    assert.ok(!r.ok && r.code === "locked");
+    assert.match(r.error, /use-by \(the advance out of Week 12\) has passed, so its week can't change\. Nothing was saved\. Make a new wheel instead/);
+  }
+  assert.deepEqual([...weekOf(w), w.event().use_by], [12, 2027, stamped]);
+  // the title alone still saves, and keeps the date
+  assert.ok((await w.edit(12, "Renamed")).ok);
+  assert.deepEqual([w.event().title, w.event().use_by], ["Renamed", stamped]);
 });
 
 test("O22b a stamp for a week an admin has just moved writes nothing", async () => {
@@ -662,10 +666,10 @@ test("the site's status page: who got what, the roll, the flip, used, and Cancel
   await usedOk(w);
   const events = await loadEvents(LEAGUE, {}, w.client);
   const uses = await (await import("../src/lib/redemptions/db")).redemptionPostDb(LEAGUE, w.client).uses(WHEEL);
-  const view = () => adminWheel(events[0], [], uses, new Map(), w.now());
+  const view = () => adminWheel(events[0], [], uses, new Map(), w.now(), w.state.season);
   assert.equal(view().locked, false);
   const picks = await loadRedemptions(LEAGUE, undefined, w.client);
-  const rows = adminWheel(events[0], picks, uses, new Map([[ME, "Alex"]]), w.now()).picks;
+  const rows = adminWheel(events[0], picks, uses, new Map([[ME, "Alex"]]), w.now(), w.state.season).picks;
   assert.deepEqual(rows.map((p) => [p.member, p.option, p.roll, p.flip, p.used, p.cancellable]), [
     ["Alex", "Jackpot", "1-10", null, "yes", false],
     [YOU, "Consolation", "11-20", "doubled", "no", true],
@@ -881,7 +885,7 @@ test("O35 league data that can't be read: a posted wheel's week can't move, its 
   assert.equal(draft.event().use_by_week, 12);
 });
 
-test("O36 last season's wheel: nothing new on it, and a later week moves it to this season's", async () => {
+test("O36 last season's wheel stays closed: nothing new on it, and its week can't move", async () => {
   const w = world();
   await w.assign();
   await passWeek(w);
@@ -889,22 +893,99 @@ test("O36 last season's wheel: nothing new on it, and a later week moves it to t
   const finished = /ran to Week 10 of the 2027 season, which is over/;
   const given = await w.assign(OTHER);
   assert.match(given, finished);
-  assert.match(given, /Nothing was given\. Make a new wheel for this season/);
+  assert.match(given, /Nothing was given\. Make a new wheel for this season\.$/);
   const flipped = await w.double();
   assert.match(flipped, finished);
   assert.match(flipped, /no coin flip any more\. Nothing was changed/);
-  assert.ok((await w.edit(12)).ok);
-  assert.deepEqual([...weekOf(w), w.event().use_by], [12, 2028, null]);
-  await w.cron(); // 2028's Week 12 hasn't passed: not stamped again straight away
-  assert.equal(w.event().use_by, null);
-  assert.match(await w.double(), /Doubled/);
+  const stamped = w.event().use_by;
+  const r = await w.edit(12);
+  assert.ok(!r.ok && r.code === "locked");
+  assert.deepEqual([...weekOf(w), w.event().use_by], [10, 2027, stamped]);
+  const used = await w.use();
+  assert.ok(!used.ok && used.code === "expired");
 });
 
-test("O36b the week moved in the playoffs is next season's, as posting would make it", async () => {
-  const w = world();
+test("O36b a wheel for next season, its week moved in the playoffs, stays next season's", async () => {
+  const w = world({ posted: false });
   w.state.season = { year: 2027, stage: 1, week: 19 };
-  assert.ok((await w.edit(12)).ok);
-  assert.deepEqual(weekOf(w), [12, 2028]);
+  assert.ok((await postWheel(w.db, w.now(), w.state.season, { eventId: WHEEL, by: ADMIN })).ok);
+  assert.ok((await w.edit(3)).ok);
+  assert.deepEqual(weekOf(w), [3, 2028]);
+});
+
+test("O42 the league is past the week before the stamp: the week is held all the same", async () => {
+  const w = world();
+  await w.assign();
+  for (const season of [{ year: 2027, stage: 1, week: 10 }, { year: 2027, stage: 2, week: 0 }, { year: 2028, stage: 1, week: 0 }]) {
+    w.state.season = season;
+    const r = await w.edit(17);
+    assert.ok(!r.ok && r.code === "locked", JSON.stringify(season));
+    assert.match(r.error, /so its week can't change/);
+  }
+  assert.deepEqual([...weekOf(w), w.event().use_by], [10, 2027, null]);
+  assert.ok((await w.edit(10, "Renamed")).ok);
+});
+
+test("O43 a stamp that lands between the read and the save keeps the week", async () => {
+  const w = world();
+  const db: typeof w.db = { ...w.db, saveWheel: (...a) => { w.event().use_by = w.now().toISOString(); return w.db.saveWheel(...a); } };
+  const r = await updateWheel(db, WHEEL, { title: "Spin Night", useByWeek: 12 }, ADMIN, w.season);
+  assert.ok(!r.ok && r.code === "locked");
+  assert.match(r.error, /so its week can't change/);
+  assert.deepEqual(weekOf(w), [10, 2027]);
+});
+
+test("O44 a passed wheel nobody had a reward from, back to draft, still keeps its week", async () => {
+  const w = world();
+  await passWeek(w);
+  assert.ok((await unpublishEvent(w.rdb, { eventId: WHEEL })).ok);
+  w.state.data = "none"; // the stamp says it, whatever can be read
+  const r = await w.edit(12);
+  assert.ok(!r.ok && r.code === "locked");
+  assert.deepEqual(weekOf(w), [10, 2027]);
+});
+
+test("the Wheels page says why a week is held", async () => {
+  const w = world();
+  const view = (season: { year: number; stage: number; week: number } | null) => adminWheel((events[0]), [], [], new Map(), w.now(), season).weekHeld;
+  const events = await loadEvents(LEAGUE, {}, w.client);
+  assert.equal(view({ year: 2027, stage: 1, week: 9 }), null);
+  assert.equal(view({ year: 2027, stage: 1, week: 10 }), "passed");
+  assert.equal(view(null), "unknown");
+  events[0].useBy = w.now().toISOString();
+  assert.equal(view({ year: 2027, stage: 1, week: 3 }), "passed");
+  Object.assign(events[0], { useBy: null, publishedAt: null });
+  assert.equal(view(null), null);
+});
+
+test("the Redemptions tab's wheels: rewards given, what can be deleted, which have closed", async () => {
+  const w = world();
+  await w.assign();
+  await w.assign(OTHER);
+  assert.equal((await w.cancel(OTHER)).ok, true);
+  w.tables.redemption_events.push({ ...wheelRow(), id: uuid(61), title: "Next spin", published_at: null, opens_at: "2027-01-01T00:00:00.000Z" });
+  w.tables.redemption_events.push(specialRow()); // a Special event is no wheel
+  const rows = () => wheelSummary(LEAGUE, w.state.season, w.client);
+  assert.deepEqual(await rows(), [
+    { id: uuid(61), title: "Next spin", live: false, week: 10, closed: false, given: 0, deletable: true },
+    { id: WHEEL, title: "Spin Night", live: true, week: 10, closed: false, given: 1, deletable: false },
+  ]);
+  // a draft that has had a reward, even a cancelled one, offers no Delete
+  w.tables.redemptions.push({ league_id: LEAGUE, id: uuid(62), event_id: uuid(61), discord_user_id: ME, status: "cancelled" });
+  assert.deepEqual((await rows())!.map((r) => [r.given, r.deletable]), [[0, false], [1, false]]);
+  w.state.season = { year: 2027, stage: 1, week: 10 };
+  assert.deepEqual((await rows())!.map((r) => r.closed), [false, true]);
+  assert.deepEqual((await wheelSummary(LEAGUE, null, w.client))!.map((r) => r.closed), [false, false]);
+});
+
+test("the Redemptions tab's wheels can't be read: null, so only that section goes", async () => {
+  const w = world();
+  for (const table of ["redemption_events", "redemptions"]) {
+    w.fault.now = (t, op) => (t === table && op === "select" ? { code: "42703", message: "column does not exist" } : null);
+    assert.equal(await wheelSummary(LEAGUE, w.state.season, w.client), null, table);
+  }
+  w.fault.now = null;
+  assert.equal((await wheelSummary(LEAGUE, w.state.season, w.client))!.length, 1);
 });
 
 test("O37 a wheel posted between the read and the save keeps its week", async () => {
@@ -933,7 +1014,7 @@ test("O39 the league is past the week but the cron hasn't stamped it: no reward,
   await w.assign();
   w.state.season = { year: 2027, stage: 1, week: 10 };
   const calls = w.discord.calls.length;
-  assert.match(await w.assign(OTHER), /use-by \(the advance out of Week 10\) has passed, so a reward from it would already be expired\. Nothing was given\. Set a later week/);
+  assert.match(await w.assign(OTHER), /use-by \(the advance out of Week 10\) has passed, so a reward from it would already be expired\. Nothing was given\. A passed wheel stays closed: make a new one/);
   assert.equal(w.picks(OTHER).length, 0);
   for (const said of [await w.double(), await w.bust()]) assert.match(said, /has passed, so there's no coin flip any more\. Nothing was changed/);
   assert.equal(w.active()!.flip ?? null, null);
@@ -983,7 +1064,7 @@ test("O40 league data that can't be read: no reward and no flip, a use goes by t
   w.state.data = "ok";
   await passWeek(w);
   w.state.data = "none";
-  assert.match(await w.double(), /has passed[\s\S]*Set a later week/);
+  assert.match(await w.double(), /has passed[\s\S]*A passed wheel stays closed/);
   const r = await w.use();
   assert.ok(!r.ok && r.code === "expired");
 });

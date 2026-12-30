@@ -39,7 +39,7 @@ export function wheelDb(leagueId: string, client: Client = supabaseAdmin): Wheel
       if (error) return unavailable("saving the wheel", error);
       const r = (data || {}) as { status?: string; id?: string };
       if (r.status === "ok" && r.id) return { status: "ok", id: r.id };
-      if (r.status === "locked" || r.status === "not_found" || r.status === "changed") return { status: r.status };
+      if (r.status === "locked" || r.status === "not_found" || r.status === "changed" || r.status === "closed") return { status: r.status };
       return unavailable("saving the wheel", { message: "an unexpected answer" });
     },
     async publishWheel(eventId, by, at, season, week) {

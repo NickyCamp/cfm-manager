@@ -41,7 +41,7 @@ const COMMISH = [
 
 // The store tab: only for leagues with UnbelievaBoat and the store tracker on (layout.tsx decides).
 const STORE_TAB = ["store", "Store"] as const;
-// Holiday redemptions: only while this member has something to pick or items to use (layout.tsx decides), so events stay a surprise.
+// Special redemptions: only while this member has something to pick or items to use (layout.tsx decides), so events stay a surprise.
 const REDEEM_TAB = ["redeem", "Redeem"] as const;
 
 export type MyTeam = { abbr: string; name: string } | null;

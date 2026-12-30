@@ -1,15 +1,17 @@
-// The commissioner's Wheels page: what it shows. Its actions are the redemption admin route's (site.ts siteRedemptionAdmin).
-import { currentUser } from "@/lib/supabase/server";
+// The commissioner's Wheels page and the Wheels section of the admin panel: what they show. Their actions are the redemption admin
+// route's (site.ts siteRedemptionAdmin).
+import { currentUser, supabaseAdmin } from "@/lib/supabase/server";
 import { leagueBySlug } from "@/lib/discord/links";
+import { getLeagueData } from "@/lib/league/load";
 import { isCommissioner, viewer } from "@/lib/marketStore";
 import { RedemptionsUnavailable } from "./actions";
-import { loadEvents, loadEventsUses, loadRedemptions } from "./db";
+import { loadEvents, loadEventsUses, loadRedemptions, loadWheelRows } from "./db";
 import { countsAsGrantUse, holdings, isExpired, isPublished } from "./holdings";
 import { grantChoices, grantDescription, type GrantChoice } from "./inventory";
 import { inventoryOrDefault } from "./inventoryDb";
 import { namesFor } from "./site";
 import type { GrantUse, Redemption, RedemptionEvent } from "./types";
-import { rollText } from "./wheel";
+import { rollText, seasonOk, weekHeld, type SeasonNow } from "./wheel";
 
 export type AdminWheelPick = {
   id: string; member: string; option: string; roll: string; assignedAt: string; status: "active" | "cancelled";
@@ -20,7 +22,7 @@ export type AdminWheelPick = {
   held: string;
   cancellable: boolean;
 };
-export type AdminWheel = { event: RedemptionEvent; live: boolean; expired: boolean; /** Someone has been given a reward: the rewards can't change. */ locked: boolean; picks: AdminWheelPick[] };
+export type AdminWheel = { event: RedemptionEvent; live: boolean; expired: boolean; /** Someone has been given a reward: the rewards can't change. */ locked: boolean; /** Why the week can't change (wheel.ts). */ weekHeld: "passed" | "unknown" | null; picks: AdminWheelPick[] };
 export type AdminWheels =
   | { state: "signin" }
   | { state: "forbidden" }
@@ -28,9 +30,9 @@ export type AdminWheels =
   | { state: "ready"; wheels: AdminWheel[]; items: (GrantChoice & { description?: string })[] };
 
 /** One wheel as the page shows it (pure). `picks` and `uses` are that wheel's. */
-export function adminWheel(event: RedemptionEvent, picks: readonly Redemption[], uses: readonly GrantUse[], names: ReadonlyMap<string, string>, now: Date): AdminWheel {
+export function adminWheel(event: RedemptionEvent, picks: readonly Redemption[], uses: readonly GrantUse[], names: ReadonlyMap<string, string>, now: Date, season: SeasonNow | null): AdminWheel {
   return {
-    event, live: isPublished(event), expired: isExpired(event.useBy, now), locked: picks.length > 0,
+    event, live: isPublished(event), expired: isExpired(event.useBy, now), locked: picks.length > 0, weekHeld: weekHeld(event, season),
     picks: picks.map((p) => {
       const option = event.options.find((o) => o.id === p.optionId);
       const own = uses.filter((u) => u.redemptionId === p.id);
@@ -47,6 +49,22 @@ export function adminWheel(event: RedemptionEvent, picks: readonly Redemption[],
   };
 }
 
+/** A wheel's line on the admin panel's Redemptions tab. `closed`: its week has passed. `given`: rewards not cancelled. */
+export type SummaryWheel = { id: string; title: string; live: boolean; week: number; closed: boolean; given: number; deletable: boolean };
+
+/** The Wheels section of the admin panel's Redemptions tab; the caller has checked the admin. `season`: the synced one, if it could be
+ *  read. null: the wheels couldn't be read, and the section is left out. Never throws. */
+export async function wheelSummary(leagueId: string, season: SeasonNow | null, client = supabaseAdmin): Promise<SummaryWheel[] | null> {
+  try {
+    return (await loadWheelRows(leagueId, client)).map((w) => ({
+      id: w.id, title: w.title, live: isPublished(w), week: w.useByWeek, closed: weekHeld(w, season) === "passed", given: w.given, deletable: w.ever === 0,
+    }));
+  } catch (e) {
+    console.error(`redemptions: the admin panel couldn't read the wheels: ${(e as Error).message}`);
+    return null;
+  }
+}
+
 export async function loadAdminWheels(slug: string): Promise<AdminWheels> {
   const v = await viewer(slug);
   const user = v.userId ?? (await currentUser().catch(() => null))?.id ?? null;
@@ -61,11 +79,13 @@ export async function loadAdminWheels(slug: string): Promise<AdminWheels> {
     const uses = await loadEventsUses(leagueId, events.map((e) => e.id));
     const cached = (lg?.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
     const names = await namesFor([...new Set(picks.filter((p) => events.some((e) => e.id === p.eventId)).map((p) => p.discordUserId))], cached);
-    const now = new Date();
+    // the cached copy is enough to show the page; saving reads it fresh
+    const data = await getLeagueData(slug).catch(() => null);
+    const now = new Date(), season = seasonOk(data?.season) ? data.season : null;
     return {
       state: "ready",
       items: grantChoices(catalog).map((c) => ({ ...c, description: grantDescription(c.key, catalog) })),
-      wheels: events.map((event) => adminWheel(event, picks.filter((p) => p.eventId === event.id), uses.get(event.id) ?? [], names, now)),
+      wheels: events.map((event) => adminWheel(event, picks.filter((p) => p.eventId === event.id), uses.get(event.id) ?? [], names, now, season)),
     };
   } catch (e) {
     if (e instanceof RedemptionsUnavailable) return { state: "unavailable", error: e.message };

@@ -1,4 +1,4 @@
-// The site's side of holiday redemptions: who may do what, what the pages show, and the routes' work. The rules are actions.ts and
+// The site's side of special redemptions: who may do what, what the pages show, and the routes' work. The rules are actions.ts and
 // holdings.ts (pure, tested); this connects them to the signed-in user and the database (db.ts). No store is needed: any league can redeem.
 import { cache } from "react";
 import { currentUser, supabaseAdmin } from "@/lib/supabase/server";
@@ -428,15 +428,18 @@ export const redeemLink = cache(async (slug: string): Promise<"open" | "held" | 
   } catch { return null; }
 });
 
-// ---------- the admin page ----------
+// ---------- the admin pages ----------
 
 export type AdminPick = { id: string; member: string; option: string; redeemedAt: string; status: "active" | "cancelled" };
 export type AdminEvent = { event: RedemptionEvent; phase: EventPhase; locked: boolean; picks: AdminPick[] };
-export type AdminRedemptions =
-  | { state: "signin" }
-  | { state: "forbidden" }
-  | { state: "unavailable"; error: string }
-  | { state: "ready"; events: AdminEvent[]; /** What an option can grant, from the redemption inventory. */ items: (GrantChoice & { description?: string })[]; queue: AdminQueue };
+/** What an option can grant, from the redemption inventory. */
+export type AdminItem = GrantChoice & { description?: string };
+/** Why an admin page shows nothing. */
+export type AdminRefusal = { state: "signin" } | { state: "forbidden" } | { state: "unavailable"; error: string };
+
+export type AdminRedemptions = AdminRefusal | { state: "ready"; queue: AdminQueue };
+export type AdminEventPage = AdminRefusal | { state: "missing" } | { state: "ready"; row: AdminEvent; items: AdminItem[] };
+export type AdminEventForm = AdminRefusal | { state: "ready"; items: AdminItem[] };
 
 /** Redeemed items' uses: waiting (oldest first) and the latest handled; `error`: couldn't be read. */
 export type AdminQueue = { pending: QueueView[]; history: QueueView[]; /** Applied in the last 30 days but never seen in Madden (null: couldn't be read). */ notMatched: QueueView[] | null } | { error: string };
@@ -455,55 +458,99 @@ export async function namesFor(ids: string[], cached: Record<string, string>): P
   return out;
 }
 
-export async function loadAdminRedemptions(slug: string): Promise<AdminRedemptions> {
+const storedNames = async (slug: string): Promise<Record<string, string>> =>
+  ((await leagueBySlug(slug))?.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
+const editorItems = (catalog: Catalog): AdminItem[] => grantChoices(catalog).map((c) => ({ ...c, description: grantDescription(c.key, catalog) }));
+
+/** Every admin page's check: `load` runs only for a signed-in commissioner of this league. */
+async function adminPage<T>(slug: string, load: (leagueId: string) => Promise<T>): Promise<T | AdminRefusal> {
   const v = await viewer(slug);
   const user = v.userId ?? (await currentUser().catch(() => null))?.id ?? null;
   if (!user) return { state: "signin" };
   if (!v.leagueId || !(await isCommissioner(v.leagueId, user).catch(() => false))) return { state: "forbidden" };
-  const leagueId = v.leagueId;
   try {
-    // wheels have their own page (wheelSite.ts); their uses still show in the queue here
-    const events = (await loadEvents(leagueId)).filter((e) => e.kind !== "wheel");
-    const [picks, lg, lists] = await Promise.all([
-      loadRedemptions(leagueId), leagueBySlug(slug),
-      loadQueueLists(leagueId, supabaseAdmin, "redemption_uses").then(
-        (l) => ({ ok: true as const, ...l }),
-        (e) => ({ ok: false as const, error: e instanceof StoreUnavailable ? e.message : "Couldn't read the queue. Try again in a minute." })),
-    ]);
-    const cached = (lg?.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
-    const used = lists.ok ? [...lists.pending, ...lists.history, ...(lists.notMatched ?? [])] : [];
-    const names = await namesFor([...new Set([...picks, ...used].map((p) => p.discordUserId))], cached);
-    const catalog = await inventoryOrDefault(leagueId);
-    const views = { names: Object.fromEntries(names), catalog, others: await othersFor(used, catalog, () => loadStackableUses(leagueId)) };
-    const now = new Date();
-    return {
-      state: "ready",
-      items: grantChoices(catalog).map((c) => ({ ...c, description: grantDescription(c.key, catalog) })),
-      queue: lists.ok ? { pending: lists.pending.map((r) => grantViewOf(r, views)), history: lists.history.map((r) => grantViewOf(r, views)), notMatched: lists.notMatched?.map((r) => grantViewOf(r, views)) ?? null } : { error: lists.error },
-      events: events.map((event) => {
-        const own = picks.filter((p) => p.eventId === event.id);
-        return {
-          event, phase: eventPhase(event, now), locked: isLocked(own),
-          picks: own.map((p) => ({ id: p.id, member: names.get(p.discordUserId) ?? p.discordUserId, option: event.options.find((o) => o.id === p.optionId)?.label ?? "?", redeemedAt: p.redeemedAt, status: p.status })),
-        };
-      }),
-    };
+    return await load(v.leagueId);
   } catch (e) {
     if (e instanceof RedemptionsUnavailable) return { state: "unavailable", error: e.message };
     throw e;
   }
 }
 
-/** The admin panel's Redemptions tab. `error`: couldn't be read (says why). */
-export type RedemptionSummary = { events: { id: string; title: string; live: boolean; phase: EventPhase; picked: number }[] } | { error: string };
+/** The redemption queue page: redeemed items' uses. */
+export function loadAdminRedemptions(slug: string): Promise<AdminRedemptions> {
+  return adminPage(slug, async (leagueId) => {
+    const lists = await loadQueueLists(leagueId, supabaseAdmin, "redemption_uses").then(
+      (l) => ({ ok: true as const, ...l }),
+      (e) => ({ ok: false as const, error: e instanceof StoreUnavailable ? e.message : "Couldn't read the queue. Try again in a minute." }));
+    if (!lists.ok) return { state: "ready" as const, queue: { error: lists.error } };
+    const used = [...lists.pending, ...lists.history, ...(lists.notMatched ?? [])];
+    const names = await namesFor([...new Set(used.map((p) => p.discordUserId))], await storedNames(slug));
+    const catalog = await inventoryOrDefault(leagueId);
+    const views = { names: Object.fromEntries(names), catalog, others: await othersFor(used, catalog, () => loadStackableUses(leagueId)) };
+    return {
+      state: "ready" as const,
+      queue: { pending: lists.pending.map((r) => grantViewOf(r, views)), history: lists.history.map((r) => grantViewOf(r, views)), notMatched: lists.notMatched?.map((r) => grantViewOf(r, views)) ?? null },
+    };
+  });
+}
+
+/** One event's status page: the event (draft or live), who redeemed, and what its editor offers. */
+export function loadAdminEvent(slug: string, eventId: string): Promise<AdminEventPage> {
+  return adminPage(slug, async (leagueId) => {
+    // a wheel is not a Special event: this page would offer it an event's editor and buttons
+    const event = (await loadEvents(leagueId)).find((e) => e.id === eventId && e.kind !== "wheel");
+    if (!event) return { state: "missing" as const };
+    const own = (await loadRedemptions(leagueId)).filter((p) => p.eventId === event.id);
+    const names = await namesFor([...new Set(own.map((p) => p.discordUserId))], own.length ? await storedNames(slug) : {});
+    return {
+      state: "ready" as const,
+      items: editorItems(await inventoryOrDefault(leagueId)),
+      row: {
+        event, phase: eventPhase(event, new Date()), locked: isLocked(own),
+        picks: own.map((p) => ({ id: p.id, member: names.get(p.discordUserId) ?? p.discordUserId, option: event.options.find((o) => o.id === p.optionId)?.label ?? "?", redeemedAt: p.redeemedAt, status: p.status })),
+      },
+    };
+  });
+}
+
+/** The new event page: what its options can grant. */
+export function loadAdminEventForm(slug: string): Promise<AdminEventForm> {
+  return adminPage(slug, async (leagueId) => ({ state: "ready" as const, items: editorItems(await inventoryOrDefault(leagueId)) }));
+}
+
+/** One event's line on the admin panel's Redemptions tab. `deletable`: nobody has ever picked from it (a cancelled pick counts). */
+export type SummaryEvent = { id: string; title: string; live: boolean; phase: EventPhase; picked: number; deletable: boolean };
+/** The admin panel's Redemptions tab. `waiting`: uses to apply (null: couldn't be counted). `error`: the events couldn't be read (says why). */
+export type RedemptionSummary = { events: SummaryEvent[]; waiting: number | null } | { error: string };
+
+/** How many redeemed uses wait under To apply (the queue page's own filter), without reading them. null: unknown. */
+async function waitingGrantUses(leagueId: string, client = supabaseAdmin): Promise<number | null> {
+  try {
+    const { count, error } = await client().from("redemption_uses").select("message_id", { head: true, count: "exact" })
+      .eq("league_id", leagueId).eq("source", "site").eq("status", "pending").eq("needs_review", false);
+    if (error) console.error(`redemptions: the admin panel couldn't count the waiting uses: ${error.message}`);
+    return error ? null : (count ?? null);
+  } catch (e) {
+    console.error(`redemptions: the admin panel couldn't count the waiting uses: ${(e as Error).message}`);
+    return null;
+  }
+}
 
 /** The caller has checked the admin (drafts are included). Never throws. */
 export async function redemptionSummary(leagueId: string, client = supabaseAdmin): Promise<RedemptionSummary> {
   try {
+    const counted = waitingGrantUses(leagueId, client);
+    // wheels have their own section and page (wheelSite.ts)
     const events = (await loadEvents(leagueId, {}, client)).filter((e) => e.kind !== "wheel");
     const picks = events.length ? await loadRedemptions(leagueId, undefined, client) : [];
     const now = new Date();
-    return { events: events.map((e) => ({ id: e.id, title: e.title, live: isPublished(e), phase: eventPhase(e, now), picked: picks.filter((p) => p.eventId === e.id && p.status === "active").length })) };
+    return {
+      waiting: await counted,
+      events: events.map((e) => {
+        const own = picks.filter((p) => p.eventId === e.id);
+        return { id: e.id, title: e.title, live: isPublished(e), phase: eventPhase(e, now), picked: own.filter((p) => p.status === "active").length, deletable: !isLocked(own) };
+      }),
+    };
   } catch (e) {
     return { error: e instanceof RedemptionsUnavailable ? e.message : "Couldn't read the redemption events just now." };
   }

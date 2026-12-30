@@ -78,7 +78,7 @@ test("only an admin's insert gives a wheel reward, once posted, one per member, 
   assert.equal((await rows<{ flip: string | null }>("select flip from public.redemptions where id = $1", [again.id]))[0].flip, null);
 });
 
-test("rewards are locked once one is given; a new week drops the stamped use-by and a same week keeps it", async () => {
+test("rewards are locked once one is given; a stamped week stays, and a posted wheel's week needs a season", async () => {
   const id = (await save(null, "Wheel 3", 6, [reward("A", 1, 10)])).id!;
   assert.equal((await save(id, "Wheel 3", 6, [reward("B", 1, 5)])).status, "ok"); // nobody has one yet
   const [o] = await optionsOf(id);
@@ -87,21 +87,23 @@ test("rewards are locked once one is given; a new week drops the stamped use-by 
   await give(id, "m1", o.id);
   assert.equal((await save(id, "Renamed", 6, [reward("C", 1, 5)])).status, "locked");
   assert.deepEqual((await optionsOf(id)).map((x) => x.label), ["B"]);
-  const stamp = () => rows("update public.redemption_events set use_by = now() where id = $1", [id]);
-  const useBy = async () => (await rows<{ use_by: string | null; title: string }>("select use_by, title from public.redemption_events where id = $1", [id]))[0];
-  await stamp();
-  assert.equal((await save(id, "Renamed", 6, null)).status, "ok");
-  assert.ok((await useBy()).use_by);
-  assert.equal((await useBy()).title, "Renamed");
-  const season = async () => (await rows<{ w: number; s: number }>("select use_by_week as w, use_by_season as s from public.redemption_events where id = $1", [id]))[0];
+  const state = async () => (await rows<{ w: number; s: number; stamped: boolean; title: string }>("select use_by_week as w, use_by_season as s, use_by is not null as stamped, title from public.redemption_events where id = $1", [id]))[0];
   // a posted wheel's week can't move with no season to put it in
   assert.equal((await save(id, "Renamed", 7, null)).status, "changed");
-  assert.deepEqual([await season(), Boolean((await useBy()).use_by)], [{ w: 6, s: 2027 }, true]);
+  assert.deepEqual(await state(), { w: 6, s: 2027, stamped: false, title: "Wheel 3" });
   assert.equal((await save(id, "Renamed", 7, null, LEAGUE, 2028)).status, "ok");
-  assert.deepEqual([await season(), (await useBy()).use_by], [{ w: 7, s: 2028 }, null]);
+  assert.deepEqual(await state(), { w: 7, s: 2028, stamped: false, title: "Renamed" });
   // the same week leaves the season alone, whatever is passed
   assert.equal((await save(id, "Again", 7, null, LEAGUE, 2031)).status, "ok");
-  assert.equal((await season()).s, 2028);
+  assert.equal((await state()).s, 2028);
+  // once stamped the week stays, posted or back in draft; the title still saves and the date is kept
+  await rows("update public.redemption_events set use_by = now() where id = $1", [id]);
+  assert.equal((await save(id, "Late", 9, null, LEAGUE, 2029)).status, "closed");
+  assert.deepEqual(await state(), { w: 7, s: 2028, stamped: true, title: "Again" });
+  assert.equal((await save(id, "Late", 7, null)).status, "ok");
+  assert.deepEqual(await state(), { w: 7, s: 2028, stamped: true, title: "Late" });
+  await rows("update public.redemption_events set published_at = null where id = $1", [id]);
+  assert.equal((await save(id, "Late", 9, null)).status, "closed");
 });
 
 test("redemption_save_wheel touches only this league's wheels, and only the service role may run it", async () => {

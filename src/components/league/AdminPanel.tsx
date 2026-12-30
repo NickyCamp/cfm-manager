@@ -8,6 +8,8 @@ import { ActivityPayouts } from "@/components/league/ActivityPayouts";
 import { TicketsSettingForm } from "@/components/league/markets/TicketsSettingForm";
 import { CatalogEditor } from "@/components/league/store/CatalogEditor";
 import { RedemptionItems } from "@/components/league/redemptions/RedemptionItems";
+import { SpecialRedemptions } from "@/components/league/redemptions/SpecialRedemptions";
+import { WheelRedemptions } from "@/components/league/redemptions/WheelRedemptions";
 import { RulesEditor, type RulesEditorData } from "@/components/league/RulesEditor";
 import { BOT_INVITE_URL } from "@/lib/discord/invite";
 import type { BetCaps } from "@/lib/marketStore";
@@ -15,7 +17,7 @@ import type { Economy } from "@/lib/league/marketTypes";
 import type { PrizeRules } from "@/lib/marketMode";
 import type { OwedMember } from "@/lib/payoutLines";
 import type { RedemptionSummary } from "@/lib/redemptions/site";
-import { PHASE_TEXT } from "./redemptions/text";
+import type { SummaryWheel } from "@/lib/redemptions/wheelSite";
 
 export type AdminData = {
   slug: string; tickets: boolean; field: "cash" | "bank"; caps: BetCaps; eco: Economy;
@@ -29,7 +31,8 @@ export type AdminData = {
   awards: { key: string; title: string; pos: boolean; winner: string | null; choices: { id: string; label: string }[] }[];
   awardsOpen: boolean;    // regular season still being played
   prize: PrizeRules | null; // the weekly prize league (Option B) is on: /betcap doesn't apply
-  redemptions: RedemptionSummary; // holiday redemption events (src/lib/redemptions)
+  redemptions: RedemptionSummary; // special redemption events (src/lib/redemptions)
+  wheels: SummaryWheel[] | null; // null: couldn't be read, and the Wheels section is left out
   rules: RulesEditorData | null; // the Rules tab; null: it couldn't be loaded
 };
 
@@ -286,20 +289,16 @@ export function AdminPanel({ data }: { data: AdminData }) {
         {itemsOpened && <div hidden={tab !== "redemption-items"}><RedemptionItems slug={data.slug} onDirty={setItemsDirty} /></div>}
 
         {tab === "redemptions" && (
-          <section className="panel mk-setup">
-            <h3>Holiday redemptions</h3>
-            <p className="muted small">Give members a choice of free item bundles for a holiday. Each member picks one option per event. A new event is a hidden draft until you post it.</p>
-            {"error" in data.redemptions ? <p className="muted">{data.redemptions.error}</p> : (
-              <>
-                {data.redemptions.events.length ? (
-                  <ul className="rd-summary">
-                    {data.redemptions.events.slice(0, 5).map((e) => <li key={e.id}><strong>{e.title}</strong> <span className="muted small">{e.live ? `Live · ${PHASE_TEXT[e.phase]} · ${e.picked} redeemed` : "Draft"}</span></li>)}
-                  </ul>
-                ) : <p className="muted">No events yet.</p>}
-                <div className="admin-row"><Link className="btn btn-primary" href={`/l/${data.slug}/admin/redemptions`}>Manage redemptions</Link></div>
-              </>
-            )}
-          </section>
+          <>
+            {/* the queue is shared by every redemption type; each type has its own section below */}
+            <p className="rd-queue-link">
+              <Link className="btn btn-quiet" href={`/l/${data.slug}/admin/redemptions`}>
+                Redemption queue{"waiting" in data.redemptions && data.redemptions.waiting != null ? ` · ${data.redemptions.waiting} to apply` : ""}
+              </Link>
+            </p>
+            <SpecialRedemptions slug={data.slug} data={data.redemptions} />
+            {data.wheels && <WheelRedemptions slug={data.slug} wheels={data.wheels} />}
+          </>
         )}
 
         {rulesOpened && <div hidden={tab !== "rules"}><RulesEditor slug={data.slug} initial={data.rules} onDirty={setRulesDirty} /></div>}

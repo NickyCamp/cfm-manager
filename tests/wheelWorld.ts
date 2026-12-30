@@ -91,11 +91,12 @@ export function fakeClient(tables: Record<string, Row[]>, fault: { now: DbFault 
     if (a.p_event && !event) return { data: { status: "not_found" }, error: null };
     if (event && a.p_options && picked(event.id)) return { data: { status: "locked" }, error: null };
     const moved = Boolean(event) && event!.use_by_week !== a.p_week;
+    if (moved && event!.use_by != null) return { data: { status: "closed" }, error: null };
     if (moved && event!.published_at && a.p_season == null) return { data: { status: "changed" }, error: null };
     if (!event) {
       event = { league_id: a.p_league, id: uuid(++ids), kind: "wheel", opens_at: now().toISOString(), closes_at: now().toISOString(), use_by: null, published_at: null, info_message_ids: null, redemption_options: [] };
       tables.redemption_events.push(event);
-    } else if (moved) Object.assign(event, { use_by: null, use_by_season: a.p_season ?? event.use_by_season });
+    } else if (moved) Object.assign(event, { use_by_season: a.p_season ?? event.use_by_season });
     Object.assign(event, { title: a.p_title, use_by_week: a.p_week });
     if (a.p_options) {
       event.redemption_options = (a.p_options as { label: string; roll_min: number; roll_max: number; items: Row[] }[]).map((o, n) => ({

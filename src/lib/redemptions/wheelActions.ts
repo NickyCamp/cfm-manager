@@ -7,7 +7,7 @@ import {
 import { isExpired, isPublished } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
 import type { Flip, RedemptionEvent, RedemptionOption, Roll } from "./types";
-import { optionForRoll, ROLL_MAX, rollText, seasonAtPost, weekPassed, WHEEL_OPTIONS_MAX, WHEEL_WEEKS, type SeasonNow } from "./wheel";
+import { optionForRoll, ROLL_MAX, rollText, seasonAtPost, weekPassed, WHEEL_OPTIONS_MAX, WHEEL_WEEKS, weekHeld, type SeasonNow } from "./wheel";
 
 export type WheelFields = { title: string; useByWeek: number };
 export type CleanReward = { label: string; roll: Roll; items: CleanItem[] };
@@ -18,9 +18,9 @@ export type SeasonRead = () => Promise<SeasonNow | null>;
 /** The database side, for one league. Methods throw RedemptionsUnavailable when something can't be read or saved. */
 export type WheelDb = Pick<RedemptionDb, "event" | "hasRedemption" | "activeRedemption" | "lock" | "unlock"> & {
   /** Creates (eventId null; a draft) or saves a wheel, all or nothing. options null: leave them. "locked": someone has a reward and the
-   *  rewards would have changed. A changed week drops a stamped use-by and takes `season` as the season it is in; "changed": the week of
-   *  a posted wheel would change with no season given (it was posted a moment ago). */
-  saveWheel(eventId: string | null, fields: WheelFields, options: CleanReward[] | null, by: string, season?: number): Promise<SaveResult | { status: "changed" }>;
+   *  rewards would have changed. A changed week takes `season` as the season it is in; "closed": the use-by is stamped, so the week stays;
+   *  "changed": the week of a posted wheel would change with no season given (it was posted a moment ago). */
+  saveWheel(eventId: string | null, fields: WheelFields, options: CleanReward[] | null, by: string, season?: number): Promise<SaveResult | { status: "changed" } | { status: "closed" }>;
   /** One conditional update, draft -> posted, with the season its use-by week is in (any earlier use-by is dropped). False when it
    *  wasn't a draft, or its week isn't `week` any more. */
   publishWheel(eventId: string, by: string, at: string, season: number, week: number): Promise<boolean>;
@@ -114,8 +114,11 @@ export async function createWheel(db: WheelDb, raw: unknown, by: string, catalog
   return saved.status === "ok" ? { ok: true, id: saved.id } : fail("bad", "The wheel couldn't be saved.");
 }
 
-/** The title and week can change. A posted wheel's new week is placed in a season as posting does: a week the regular season is already
- *  past is refused, and in the playoffs or the offseason it is next season's. `options` may be left out; once anyone has a reward they
+const weekClosed = (wheel: RedemptionEvent) =>
+  fail("locked", `${wheel.title}'s use-by (the advance out of Week ${wheel.useByWeek}) has passed, so its week can't change. Nothing was saved. Make a new wheel instead; the title can still be changed.`);
+
+/** The title can always change. The week can change until it has passed (wheel.ts weekHeld); a posted wheel's new week is placed in a
+ *  season as posting does, and one the regular season is already past is refused. `options` may be left out; once anyone has a reward they
  *  can't change at all. */
 export async function updateWheel(db: WheelDb, eventId: unknown, raw: unknown, by: string, season: SeasonRead, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): Promise<WheelSaved | Fail> {
   if (!isId(eventId)) return badRequest();
@@ -129,14 +132,20 @@ export async function updateWheel(db: WheelDb, eventId: unknown, raw: unknown, b
   if (changed && (await db.hasRedemption(eventId))) return fail("locked", LOCKED_REWARDS_TEXT);
   let to: number | undefined;
   const week = head.value.useByWeek;
-  if (isPublished(current) && week !== current.useByWeek) {
-    const now = await season();
-    if (!now) return fail("unavailable", `Couldn't read the league data, which says where Week ${week} stands. Nothing was saved. Try again in a minute.`);
-    const at = seasonAtPost(now, week);
-    if ("passed" in at) return fail("bad", `The league is already in Week ${now.week + 1}, past the end of Week ${week}. Set a later use-by week. Nothing was saved.`);
-    to = at.season;
+  if (week !== current.useByWeek) {
+    // the league data is only needed for a posted wheel that isn't stamped
+    const now = isPublished(current) && current.useBy == null ? await season() : null;
+    const held = weekHeld(current, now);
+    if (held === "passed") return weekClosed(current);
+    if (held === "unknown") return fail("unavailable", `Couldn't read the league data, which says whether Week ${current.useByWeek} has passed. Nothing was saved. Try again in a minute.`);
+    if (now) {
+      const at = seasonAtPost(now, week);
+      if ("passed" in at) return fail("bad", `The league is already in Week ${now.week + 1}, past the end of Week ${week}. Set a later use-by week. Nothing was saved.`);
+      to = at.season;
+    }
   }
   const saved = await db.saveWheel(eventId, head.value, changed, by, to);
+  if (saved.status === "closed") return weekClosed(current);
   if (saved.status === "changed") return fail("changed", "The wheel changed just now. Nothing was saved. Reload the page and save again.");
   if (saved.status === "locked") return fail("locked", LOCKED_REWARDS_TEXT);
   if (saved.status === "not_found") return noWheel();
@@ -177,12 +186,12 @@ async function closed(wheel: RedemptionEvent, now: Date, season: SeasonRead, not
     if (!at) return fail("unavailable", `Couldn't read the league data, so there's no telling whether Week ${week} has passed. ${nothing} Try again in a minute.`);
     if (was == null || !weekPassed(at, was, week)) return null;
   }
-  // over: a week set now would be in a later season than the wheel's
+  // over, for good (weekHeld): the message only says which way
   const next = at ? seasonAtPost(at, WHEEL_WEEKS) : null;
   if (was != null && next && "season" in next && next.season > was) {
-    return fail("expired", `${wheel.title} ran to Week ${week} of the ${was} season, which is over, so ${instead}. ${nothing} Make a new wheel for this season. (Changing this wheel's week on the site moves it to the new season, which also reopens the unused rewards already on it.)`);
+    return fail("expired", `${wheel.title} ran to Week ${week} of the ${was} season, which is over, so ${instead}. ${nothing} Make a new wheel for this season.`);
   }
-  return fail("expired", `${wheel.title}'s use-by (the advance out of Week ${week}) has passed, so ${instead}. ${nothing} Set a later week on the site first.`);
+  return fail("expired", `${wheel.title}'s use-by (the advance out of Week ${week}) has passed, so ${instead}. ${nothing} A passed wheel stays closed: make a new one.`);
 }
 
 // ---------- giving a reward ----------

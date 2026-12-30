@@ -486,6 +486,27 @@ const postsOf = (x: unknown): EventPosts => {
   return { info: strings(p.info), tracker: strings(p.tracker) };
 };
 
+/** A wheel's line on the admin panel's Redemptions tab, as stored. */
+export type WheelRow = { id: string; title: string; publishedAt: string | null; useBy: string | null; useByWeek: number; useBySeason?: number; /** Rewards given and not cancelled. */ given: number; /** Rewards given, cancelled ones too. */ ever: number };
+
+/** The league's wheels, newest first, with how many rewards each has. Its own reads, apart from the events'. Throws without migration 0037
+ *  too. */
+export async function loadWheelRows(leagueId: string, client: Client = supabaseAdmin): Promise<WheelRow[]> {
+  const events = await allRows("the wheels", (from, to) => client().from("redemption_events").select("id, title, published_at, use_by, use_by_week, use_by_season")
+    .eq("league_id", leagueId).eq("kind", "wheel").order("opens_at", { ascending: false }).order("id").range(from, to));
+  if (!events.length) return [];
+  const given = await allRows("the wheels' rewards", (from, to) => client().from("redemptions").select("id, event_id, status")
+    .eq("league_id", leagueId).in("event_id", events.map((e) => String(e.id))).order("id").range(from, to));
+  return events.map((e) => {
+    const own = given.filter((r) => r.event_id === e.id);
+    return {
+      id: String(e.id), title: String(e.title), publishedAt: isoOrNull(e.published_at), useBy: isoOrNull(e.use_by), useByWeek: Number(e.use_by_week),
+      ...(e.use_by_season == null ? {} : { useBySeason: Number(e.use_by_season) }),
+      given: own.filter((r) => r.status === "active").length, ever: own.length,
+    };
+  });
+}
+
 /** The uses of several events at once (the Wheels page), by event. */
 export async function loadEventsUses(leagueId: string, eventIds: readonly string[], client: Client = supabaseAdmin): Promise<Map<string, GrantUse[]>> {
   const out = new Map<string, GrantUse[]>();

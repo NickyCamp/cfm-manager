@@ -11,6 +11,8 @@ import { AdminPanel, type AdminData } from "@/components/league/AdminPanel";
 import { prizeRulesOf } from "@/lib/marketMode";
 import { listGameWeeks, readGameChannels } from "@/lib/discord/gameChannels";
 import { redemptionSummary } from "@/lib/redemptions/site";
+import { seasonOk } from "@/lib/redemptions/wheel";
+import { wheelSummary } from "@/lib/redemptions/wheelSite";
 import { knownAbilityTitles } from "@/lib/league/audit";
 import { rulesFrom, rulesVersion, unreadableRules } from "@/lib/league/rules";
 import abilitiesData from "@/lib/league/abilities-data.json";
@@ -39,10 +41,11 @@ export default async function AdminPage({ params }: Props) {
   const tickets = Boolean(cfg);
   const teams = new Map(d.teams.map((t) => [t.id, t.abbr]));
   const name = (g: (typeof d.games)[number]) => `${teams.get(g.away) ?? "?"} @ ${teams.get(g.home) ?? "?"}`;
-  const [caps, eco, closes, unapplied, redemptions] = await Promise.all([
+  const [caps, eco, closes, unapplied, redemptions, wheels] = await Promise.all([
     readBetCaps(v.leagueId, tickets), readEconomy(v.leagueId), closeTimes(v.leagueId, d.season.year),
     tickets ? ledgerRows(v.leagueId, { unapplied: true }) : Promise.resolve([]),
     redemptionSummary(v.leagueId),
+    wheelSummary(v.leagueId, seasonOk(d.season) ? d.season : null),
   ]);
   if (eco.error) console.error("admin page house rules", slug, eco.error);
   // members owed / owing; lines that may already have been sent are kept out of what's owed (payoutLines.ts)
@@ -77,7 +80,7 @@ export default async function AdminPage({ params }: Props) {
     rules: rulesEditorData(lg.settings, d),
     awards, awardsOpen: d.games.some((g) => g.stage === 1 && g.week <= 17 && g.home && g.away && !g.final),
     slug, tickets, field: cfg?.field ?? own?.field ?? "cash",
-    redemptions,
+    redemptions, wheels,
     caps: caps.caps, eco: eco.economy,
     unread: { tickets: ticketsUnread, caps: Boolean(caps.error), eco: Boolean(eco.error) },
     owed: owed.sort((a, b) => a.name.localeCompare(b.name)),
