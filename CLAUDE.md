@@ -40,7 +40,9 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 - When code infers from synced data whether something was already done
   (applied, paid, typed in), the brief asks the engineer to list first every
   order of the steps involved (admin actions, taps, syncs, new uses,
-  progression) and turn each into a test. The reviewer gets the same list.
+  progression) and turn each into a test. A deadline (use-by week, close
+  time) counts as a step: place it before, between and after each other
+  step, including after the advance but before the cron records it. The reviewer gets the same list.
   The engineer then removes each new guard once, confirms a test fails, and
   reports it.
   For code that posts to Discord and records that it posted, the list also
@@ -134,7 +136,10 @@ at session end, so a cut-off session doesn't lose them.
   and only the squash message lands on main.
 - Start every branch from a fresh fetch:
   `git fetch origin main && git switch -c <name> origin/main`.
-- Ask before applying a migration or changing live data.
+- Ask before applying a migration or changing live data. Supabase's
+  apply_migration then shows Nick its own prompt, which expires after 10
+  minutes: when asking, say that prompt will appear. If it expires, check
+  nothing was applied and ask Nick to be at the screen before sending again.
 - Apply migrations one call at a time and check each (to_regclass / pg_proc)
   before the next: two in the same second collide on schema_migrations.
 - A new feature's failure (an unreadable new table, a stuck lock, a Discord
