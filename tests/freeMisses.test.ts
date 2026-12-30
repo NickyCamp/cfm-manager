@@ -2290,6 +2290,25 @@ test("paid on: not by a payment whose bonus didn't depend on it, and yes once it
   assert.deepEqual(paidOf(x, a.id), [a.id]);
 });
 
+test("paid on: each one is judged on its own, so one stays undoable while another is paid on", async () => {
+  const x = cycleOfThree(1, 1, { grants: [grant("alpha", 2, 2029)] });
+  x.w.settings = THREE_UP;
+  await x.pay("alpha", 100_000, "pay", 2028);
+  const a = x.use(2027);
+  await x.send("bonus", 10_000, "alpha", 2028);
+  const b = x.use(2026);
+  assert.deepEqual([paidOf(x, a.id), paidOf(x, b.id)], [[a.id], []]);
+});
+
+test("paid on: a bonus the record's note says it holds counts, over what its own amount shows", async () => {
+  const x = cycleOfThree(1, 0);
+  await x.pay("alpha", 110_000, "pay", 2028);
+  const a = x.use(2026);
+  assert.deepEqual(paidOf(x, a.id), []);
+  (x.w.rows[0].aliases as string[]).push("bonus:known:15000");
+  assert.deepEqual(paidOf(x, a.id), [a.id]);
+});
+
 test("paid on: while a top-up is still waiting, not after it's refused or marked not sent", async () => {
   const x = cycleOfThree(1, 0);
   await x.pay("alpha", 110_000, "pay", 2028);
