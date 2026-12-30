@@ -21,7 +21,7 @@ import { findPlayerModal, pickSpotModal, tradeBuilderTap } from "@/lib/discord/t
 import { helpAutocomplete, helpReply, webReply } from "@/lib/discord/help";
 import { realEnv as storeEnv, storeTap } from "@/lib/discord/storeCommands";
 import { isRedeemTap, realEnv as redeemEnv, redeemTap } from "@/lib/discord/redeemCommands";
-import { freeMissTap, isFreeMissTap } from "@/lib/discord/freeMiss";
+import { freeMissAck, freeMissTap, isFreeMissTap } from "@/lib/discord/freeMiss";
 import { QUEUE_APPLY, QUEUE_CANCEL, QUEUE_MODAL, queueCancelGate, queueTap, realQueueEnv } from "@/lib/discord/storeQueue";
 import { grantQueueEnv } from "@/lib/discord/redemptionCommands";
 import { GRANT_QUEUE_IDS } from "@/lib/discord/redemptionTracker";
@@ -221,6 +221,7 @@ export async function POST(req: Request) {
   }
   // /freemiss: a season, Confirm and Cancel (private). The same way: answer at once, then edit the message.
   if (i.type === COMPONENT && isFreeMissTap(cid)) {
+    const ack = freeMissAck(i as ComponentInteraction);
     after(async () => {
       try {
         const r = await freeMissTap(i as ComponentInteraction);
@@ -228,10 +229,13 @@ export async function POST(req: Request) {
         if (r.reply) await followUpPrivate(i.application_id, i.token, r.reply);
       } catch (e) {
         console.error("discord free miss tap failed", e);
-        await followUpPrivate(i.application_id, i.token, "Something went wrong. Run `/freemiss` again to see whether it went through.");
+        const failed = "Something went wrong. Run `/freemiss` again to see whether it went through.";
+        // a confirmation already says it's working, so that message is the one to change
+        if (ack.type === 7) await editOriginal(i.application_id, i.token, { content: failed, components: [] });
+        else await followUpPrivate(i.application_id, i.token, failed);
       }
     });
-    return NextResponse.json({ type: 6 });
+    return NextResponse.json(ack);
   }
   // #trade-proposals: Approve / Reject (admins). Answer at once, then save the vote and edit the post.
   if (i.type === COMPONENT && cid.startsWith("tv|")) {

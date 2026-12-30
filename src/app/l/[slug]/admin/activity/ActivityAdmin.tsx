@@ -217,7 +217,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
                               <select value={String(picked.year)} onChange={(e) => setUseOn((m) => ({ ...m, [key]: e.target.value }))} aria-label={`Season for ${h.name}'s free miss`}>
                                 {h.open.map((o) => <option key={o.year} value={o.year}>{o.label} ({o.year}) · {o.misses} missed</option>)}
                               </select>
-                              <button type="button" className="btn ghost" disabled={busy === key} onClick={() => { if (confirm(`Use one of ${h.name}'s free misses on a missed game in ${picked.label} (${picked.year})? It counts for the No Miss streak; that season's pay doesn't change.`)) run(key, { op: "spend", grant: h.grant, person: h.person, season: picked.year }); }}>Use on an old miss</button>
+                              <button type="button" className="btn ghost" disabled={busy === key} onClick={() => { if (confirm(`Use one of ${h.name}'s free misses on a missed game in ${picked.label} (${picked.year})? It counts for the No Miss streak, which can raise a streak bonus; that season's base pay doesn't change.`)) run(key, { op: "spend", grant: h.grant, person: h.person, season: picked.year }); }}>Use on an old miss</button>
                             </div>
                           ) : <span className="muted small">No old missed game to use it on</span>}
                           {note(key)}
@@ -238,8 +238,9 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
                 <li key={s.id}>
                   {s.name}: {s.season} {s.by && <span className="muted">· {s.by}, {when(s.at)}</span>}
                   {s.state === "held" && <span className="muted"> · nothing left there to cover, so it&apos;s held again</span>}
+                  {s.state === "released" && <span className="muted"> · nothing was left there to cover, so it&apos;s theirs again</span>}
                   {s.state === "undone" && <span className="muted"> · undone</span>}{" "}
-                  {s.state !== "undone" && <button type="button" className="btn ghost" disabled={busy === `s${s.id}`} onClick={() => { if (confirm(s.bad ? "Remove this unreadable entry?" : `Undo ${s.name}'s free miss on ${s.season}? The miss counts again. A bonus already sent stays sent.`)) run(`s${s.id}`, { op: "unspend", id: s.id }); }}>{s.bad ? "Remove" : "Undo"}</button>}
+                  {s.state !== "undone" && s.state !== "released" && <button type="button" className="btn ghost" disabled={busy === `s${s.id}`} onClick={() => { if (confirm(s.bad ? "Remove this unreadable entry?" : `Undo ${s.name}'s free miss on ${s.season}? The miss counts again. A bonus already sent stays sent.`)) run(`s${s.id}`, { op: "unspend", id: s.id }); }}>{s.bad ? "Remove" : "Undo"}</button>}
                   {note(`s${s.id}`)}
                 </li>
               ))}

@@ -7,12 +7,12 @@
 // them. Everything is worked out again when a button is tapped, and the spend itself inside the activity lock.
 import { forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import type { LeagueData } from "@/lib/league/types";
-import { freeLedger, type FreeSpend, type Holding } from "@/lib/activityPayouts/freeMisses";
+import { freeLedger, type FreeLedger, type FreeSpend, type Holding } from "@/lib/activityPayouts/freeMisses";
 import type { Member, PayoutRecord } from "@/lib/activityPayouts/rules";
 import { EPHEMERAL, type Message } from "./api";
 import type { Interaction } from "./handlers";
 import type { ComponentInteraction } from "./marketButtons";
-import { activityAdminRun, MEMBERS_MS, readActivity, safeFreeLedger, seasonList, siteMembers, siteRecords, type ActivityState } from "./activity";
+import { activityAdminRun, MEMBERS_MS, readActivity, releaseIdle, safeFreeLedger, seasonList, siteMembers, siteRecords, type ActivityState } from "./activity";
 import { leagueBySlug } from "./links";
 
 /** What a spend needs from outside the activity state. */
@@ -29,7 +29,7 @@ export const SPEND_SHARED = "Another Discord account is linked to your gamertag 
 export const NONE_HELD = "No free miss is being held, so there's nothing to use.";
 export const NO_MISS_LEFT = "There's no missed game left to use it on in that season.";
 export const ALREADY_USED = "That one is already used.";
-const RULE = "It counts for the No Miss streak; that season's pay doesn't change.";
+const RULE = "It counts for the No Miss streak, which can raise a streak bonus; that season's base pay doesn't change.";
 
 /** "Season 1 (2026)". */
 export const seasonName = (st: ActivityState, year: number) => {
@@ -54,7 +54,7 @@ async function outside(leagueId: string, env: SpendEnv): Promise<Outside | null>
 }
 
 /** What `who` holds and where it can go, or why that can't be said. Never throws. */
-export function holdingFor(st: ActivityState, d: LeagueData, o: Outside, who: SpendWho): { holding: Holding } | { error: string } {
+export function holdingFor(st: ActivityState, d: LeagueData, o: Outside, who: SpendWho): { holding: Holding; ledger: FreeLedger | null } | { error: string } {
   try {
     let accounts: string[] = [];
     if ("discordId" in who) {
@@ -65,7 +65,7 @@ export function holdingFor(st: ActivityState, d: LeagueData, o: Outside, who: Sp
     const { ledger, note } = safeFreeLedger(st, d, o.members, o.records);
     if (note) return { error: SPEND_UNREAD };
     // nothing has ever been granted
-    return { holding: (ledger ?? freeLedger([], [])).holding("discordId" in who ? { accounts } : who) };
+    return { holding: (ledger ?? freeLedger([], [])).holding("discordId" in who ? { accounts } : who), ledger };
   } catch (e) {
     console.error("free miss: what's held couldn't be worked out", e instanceof Error ? e.stack : e);
     return { error: SPEND_UNREAD };
@@ -81,6 +81,8 @@ export function addSpend(st: ActivityState, d: LeagueData, read: Outside, who: S
   const { from, open } = h.holding;
   if (!from) return { error: NONE_HELD };
   if (!open.some((x) => x.year === season)) return { error: NO_MISS_LEFT };
+  // one left with nothing to cover is over, so it can't take back the free miss this one is about to use
+  releaseIdle(st, h.ledger);
   const spend: FreeSpend = { id, person: from.person, grant: from.at, name: from.name, season, at: new Date().toISOString(), by };
   A.freeSpends = [...(A.freeSpends || []), spend];
   return { spend, where: seasonName(st, season) };
@@ -115,6 +117,11 @@ export const freeMissEnv: FreeMissEnv = {
 };
 
 export const isFreeMissTap = (customId: string) => /^fm[pyx]\|/.test(customId);
+/** The answer sent at once. Their own confirmation loses its buttons then and there, so Cancel can't be tapped while it's being used. */
+export function freeMissAck(i: ComponentInteraction): { type: number; data?: { content: string; components: never[] } } {
+  const [kind, owner, , requestId] = String(i.data?.custom_id || "").split("|");
+  return kind === "fmy" && requestId && owner === userOf(i) ? { type: 7, data: { content: "Working on it...", components: [] } } : { type: 6 };
+}
 const button = (style: number, label: string, customId: string) => ({ type: 2, style, label, custom_id: customId });
 const row = (...components: unknown[]) => ({ type: 1, components });
 /** Always sends components, so an edit after a tap leaves no old buttons behind. */
@@ -147,7 +154,7 @@ export async function freeMissCmd(i: Interaction, slug: string, env: FreeMissEnv
   if (!open.length) return say(`${holding} You have no old missed game to use one on, so it's used by itself on your next regular season miss.`);
   const buttons = open.slice(-25).map((x) => button(1, `${seasonName(now.st, x.year)} · ${x.misses} missed`, `fmp|${uid}|${x.year}`));
   const rows = Array.from({ length: Math.ceil(buttons.length / 5) }, (_, k) => row(...buttons.slice(k * 5, k * 5 + 5)));
-  return say(`${holding} Left alone, it's used by itself on your next regular season miss. Or use one now on an old missed game: it counts for your No Miss streak, and that season's pay doesn't change.\nPick the season:`, rows);
+  return say(`${holding} Left alone, it's used by itself on your next regular season miss. Or use one now on an old missed game: it counts for your No Miss streak, which can raise a streak bonus, and that season's base pay doesn't change.\nPick the season:`, rows);
 }
 
 /** A tap under /freemiss. */
@@ -164,7 +171,7 @@ export async function freeMissTap(i: ComponentInteraction, env: FreeMissEnv = fr
     if ("error" in now) return { message: say(now.error) };
     if (!now.holding.held) return { message: say("You're not holding a free miss.") };
     if (!now.holding.open.some((x) => x.year === season)) return { message: say(NO_MISS_LEFT) };
-    return { message: say(`Use 1 free miss on a missed game in **${seasonName(now.st, season)}**?\nIt counts for your No Miss streak. That season's pay doesn't change. Only an admin can undo this.`,
+    return { message: say(`Use 1 free miss on a missed game in **${seasonName(now.st, season)}**?\nIt counts for your No Miss streak, which can raise a streak bonus. That season's base pay doesn't change. Only an admin can undo this.`,
       [row(button(3, "Use it", `fmy|${uid}|${season}|${env.newId()}`), button(2, "Cancel", `fmx|${uid}`))]) };
   }
   if (kind !== "fmy" || !requestId) return { reply: "That button isn't one of /freemiss's." };

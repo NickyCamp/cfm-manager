@@ -32,6 +32,11 @@ function statusText(r: PayoutRow) {
   }
 }
 
+/** A row's free misses: all of them, then the ones that aren't part of the pay. */
+export function FreeCell({ r, final }: { r: Pick<PayoutRow, "free" | "spent" | "endFree">; final: boolean }) {
+  return <td className="num">{r.free + r.spent + r.endFree || "—"}{r.spent > 0 && <div className="muted small">{r.spent} used later, streak only</div>}{r.endFree > 0 && <div className="muted small">{r.endFree} at cycle end{final ? "" : ", not paid for"}</div>}</td>;
+}
+
 export function ActivityPayouts({ slug }: { slug: string }) {
   const api = `/api/leagues/${encodeURIComponent(slug)}/admin/activity-payouts`;
   const [view, setView] = useState<PayoutView | null>(null);
@@ -239,7 +244,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                       <td>{r.teams.join(", ")}</td>
                       <td className="num">{r.games}</td>
                       <td className="num">{r.misses}</td>
-                      <td className="num">{r.free + r.spent + r.endFree || "—"}{r.spent > 0 && <div className="muted small">{r.spent} used later, streak only</div>}{r.endFree > 0 && <div className="muted small">{r.endFree} at cycle end{view.final ? "" : ", not paid for"}</div>}</td>
+                      <FreeCell r={r} final={view.final} />
                       {view.streak.on && (
                         <td className="small">
                           {view.final ? "No payout" : r.bonusPending ? `Pending: ${r.bonusPending}` : r.topUp ? `+${n0(r.topUp)} not sent yet` : r.bonus ? `+${n0(r.bonus)}` : "No bonus"}
