@@ -597,26 +597,28 @@ async function redrawChart(token: string, channelId: string, filename: string, c
   if (ms <= 0) return "there was no time left";
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let clearing = false;
-  const late = new Promise<string>((done) => {
-    timer = setTimeout(() => { stop.abort(); done(clearing ? "it ran out of time (the channel may be left empty)" : "it ran out of time"); }, ms);
-  });
+  // from the start of the clearing until it says nothing was deleted, the old chart may be gone
+  let emptied = false;
+  const left = (why: string) => (emptied ? `${why.replace(/\.$/, "")} (the channel may be left empty)` : why);
+  const late = new Promise<string>((done) => { timer = setTimeout(() => { stop.abort(); done("it ran out of time"); }, ms); });
   const post = async () => {
     // drawn first: a note about the free misses may only be known once the rows have been worked out
     const png = await draw();
     stop.signal.throwIfAborted();
-    clearing = true;
-    if ((await withMaxWait(ms, () => clearChannel(channelId))) < 0) console.error("activity chart: couldn't clear the old one", channelId);
+    emptied = true;
+    const cleared = await withMaxWait(ms, () => clearChannel(channelId));
+    emptied = cleared > 0;
+    if (cleared < 0) console.error("activity chart: couldn't clear the old one", channelId);
     stop.signal.throwIfAborted();
     return postToChannel(token, channelId, { content: content(), allowed_mentions: { parse: [] } }, { data: png, filename, contentType: "image/png" }, stop.signal);
   };
   try {
     const problem = await Promise.race([post(), late]);
     if (problem) console.error("activity chart not posted", channelId, problem);
-    return problem;
+    return problem && left(problem);
   } catch (e) {
     console.error("activity chart failed", filename, (e as Error).message);
-    return (e as Error).message;
+    return left((e as Error).message);
   } finally {
     clearTimeout(timer);
   }
@@ -671,7 +673,8 @@ function chartsDrawn(st: ActivityState, ended: number | null, posted: Posted, so
   const bare = (x: string) => x.replace(/\.$/, "");
   const why = chartsOf(st).map((c) => posted.charts[c]).find(Boolean);
   const failed = why ? `couldn't be posted: ${bare(why)}` : "";
-  const unread = posted.unread ? `went up without the free misses: ${bare(posted.unread)}` : "";
+  const up = chartsOf(st).some((c) => posted.charts[c] === null);
+  const unread = posted.unread && up ? `went up without the free misses: ${bare(posted.unread)}` : "";
   if (ended == null) {
     return [failed ? `Activity charts ${failed}; the next advance or an admin edit draws them again` : "", unread ? `Activity charts ${unread}` : ""].filter(Boolean);
   }

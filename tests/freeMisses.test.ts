@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
-import { discordWorld, smallLeague, type Row } from "./fixtures/discordWorld";
+import { discordWorld, type Answer, smallLeague, type Row } from "./fixtures/discordWorld";
 import { league, member, state, team, world } from "./fixtures/payoutWorld";
 import { applyFreeMisses, freeLedger, grantsOf, type FreeGrant } from "../src/lib/activityPayouts/freeMisses";
 import { FINAL_WHY, postPayouts } from "../src/lib/activityPayouts/api";
@@ -988,11 +988,11 @@ test("the games and wrap-ups are saved before any chart is drawn, and a chart th
   t.mock.method(console, "error", () => {});
   const x = await atTheEnd();
   let savedFirst: unknown = null;
-  x.discord.on = (m, p) => {
+  oldCharts(x, (m, p) => {
     if (m !== "POST" || !x.path(x.channels.cycle).test(p)) return undefined;
     savedFirst = [...x.st().wrapped];
     return "hang";
-  };
+  });
   const started = Date.now();
   const out = await syncActivity(x.slug, { endsAt: Date.now() + 18_000 });
   assert.ok(Date.now() - started < 13_000, "gave up with time to spare");
@@ -1445,7 +1445,7 @@ test("a wrap-up's charts that go up without the free misses, or don't go up, are
 test("running out of time after a chart's channel was cleared is said", async (t) => {
   t.mock.method(console, "error", () => {});
   const x = tracked();
-  x.discord.on = (m, p) => (m === "POST" && p === `/channels/${x.channels.season}/messages` ? "hang" : undefined);
+  oldCharts(x, (m, p) => (m === "POST" && p === `/channels/${x.channels.season}/messages` ? "hang" : undefined));
   const out = await syncActivity(x.slug, { endsAt: Date.now() + 18_000 });
   assert.match(out, /Activity charts couldn't be posted: it ran out of time \(the channel may be left empty\)/);
 });
@@ -1494,6 +1494,7 @@ test("payments that are slow to read get only the time the route has left", { ti
   const out = await syncActivity(x.slug, { endsAt: Date.now() + 12_000 });
   assert.ok(Date.now() - started < 6_000);
   assert.match(out, /Activity charts couldn't be posted: there was no time left/);
+  assert.doesNotMatch(out, /went up without/, "nothing went up");
 });
 
 test("playoff misses that can't be recorded at the rollover are said in the update's notes", async (t) => {
@@ -1662,4 +1663,54 @@ test("a grant for a season whose row under the name has no account stays on that
   await x.add("name:rook", 1, 2027, false);
   assert.deepEqual(x.st().admin!.freeMisses![1].tags, ["user3"]);
   assert.equal(x.ledger().freeFor(2027, ["name:rook"]), 1);
+});
+
+test("a grant saved with accounts of its own never goes to the name's earlier holder while they have no game", () => {
+  const g = grant("name:pat", 1, 2028, { tags: ["second"] });
+  const before = [under(2027, "name:pat", ["first"]), under(2028, "first", ["first"], 2)];
+  const waiting = freeLedger([g], before);
+  assert.deepEqual([waiting.freeFor(2028, ["first"]), waiting.grants[0].left], [0, 1]);
+  const after = freeLedger([g], [...before, under(2028, "name:pat", ["second"])]);
+  assert.deepEqual([after.freeFor(2028, ["name:pat"]), after.freeFor(2028, ["first"])], [1, 0]);
+  // nor through a sheet row that used to carry the name
+  const row = freeLedger([g], [{ ...under(2027, "name:row", ["first"]), aka: "name:pat" }, under(2028, "first", ["first"], 2)]);
+  assert.equal(row.freeFor(2028, ["first"]), 0);
+  // held for their own account: not moved on to a later season under the name whose account can't be told
+  const later = freeLedger([g], [under(2027, "name:pat", ["first"]), under(2029, "name:pat", [], 1)]);
+  assert.deepEqual([later.freeFor(2029, ["name:pat"]), later.grants[0].left], [0, 1]);
+  // with nobody else known under the name, such a season is still theirs to take
+  const untold = freeLedger([g], [under(2028, "name:pat", [], 1)]);
+  assert.equal(untold.freeFor(2028, ["name:pat"]), 1);
+});
+
+/** #activity-tracker-season and -cycle each hold an old chart; `then` answers whatever else is asked. */
+function oldCharts(x: ReturnType<typeof tracked>, then: (method: string, path: string) => Answer) {
+  x.discord.on = (m, p) => then(m, p)
+    ?? (m === "GET" && /\/messages/.test(p) ? new Response(JSON.stringify([{ id: "1" }]))
+    : m === "DELETE" ? new Response(null, { status: 204 }) : undefined);
+}
+
+test("a chart that was cleared and then didn't go up says the channel may be left empty", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = tracked();
+  await x.sync();
+  const posting = (m: string, p: string) => m === "POST" && p === `/channels/${x.channels.season}/messages`;
+  const said = () => x.add("user3", 1);
+  const empty = /Activity charts couldn't be posted: .*\(the channel may be left empty\); the next advance/;
+  for (const answer of [() => new Response("{}", { status: 403 }), () => new Response("{}", { status: 500 }), () => "throw" as const]) {
+    oldCharts(x, (m, p) => (posting(m, p) ? answer() : undefined));
+    assert.match(await said(), empty);
+  }
+  oldCharts(x, (m) => (m === "DELETE" ? "throw" : undefined));
+  assert.match(await said(), empty, "timed out while clearing");
+  // nothing was deleted: the channel couldn't be read, had nothing in it, or wouldn't let the old one go
+  const refused = () => new Response("{}", { status: 403 });
+  for (const [method, answer] of [["GET", refused], ["GET", () => new Response("[]")], ["DELETE", refused]] as const) {
+    oldCharts(x, (m, p) => (posting(m, p) ? refused() : m === method && /\/messages/.test(p) ? answer() : undefined));
+    const out = await said();
+    assert.match(out, /couldn't be posted: The bot can't post/, method);
+    assert.doesNotMatch(out, /left empty/, method);
+  }
+  oldCharts(x, () => undefined);
+  assert.doesNotMatch(await said(), /couldn't be posted|left empty/);
 });
