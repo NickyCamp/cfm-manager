@@ -91,6 +91,8 @@ export function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[
     time: new Date("2027-03-01T12:00:00.000Z"), noWallet: Boolean(o.noWallet),
     /** Storage can't be asked, so `d` is only a copy from before. */
     stale: false, noData: false,
+    /** A payment holds the lock. */
+    held: false,
     answer: (async () => ({ ok: true, id: 7 })) as () => Promise<Sent>,
   };
   const deps: PayoutDeps = {
@@ -111,6 +113,13 @@ export function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[
     saveRates: async (_l, rates: Rates) => { w.settings = { ...w.settings, activityPayout: rates }; return null; },
     saveStreak: async (_l, cfg) => { w.settings = { ...w.settings, activityStreakBonus: cfg }; return null; },
     saveChannel: async (_l, on) => { w.settings = { ...w.settings, activityPayoutPosting: on }; return null; },
+    // one at a time, as the league's lock is: a second asker is told it's busy
+    lock: async (_l, busy, fn) => {
+      if (w.held) return busy;
+      w.held = true;
+      try { return await fn(); }
+      finally { w.held = false; }
+    },
     saveMark: async (_l, edit) => { edit(w.st); return null; },
     removeChannel: async () => ({}),
     now: () => w.time,

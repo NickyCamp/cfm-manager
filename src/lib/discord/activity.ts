@@ -713,10 +713,14 @@ export function releaseIdle(st: ActivityState, ledger: FreeLedger | null): void 
   if (ledger?.idle.size) st.admin!.freeSpends = releaseSpends(st.admin!.freeSpends!, ledger.idle, new Date().toISOString());
 }
 
-/** releaseIdle after the counts have changed, reading the members and payments only when a spend is live. Never throws. */
-async function releaseAfterCount(leagueId: string, st: ActivityState, d: LeagueData, ms = MEMBERS_MS): Promise<void> {
+/** releaseIdle on every run, reading the members and payments only when a spend is live: one that couldn't be checked (no time,
+ *  an unread) is tried again at the next. Never throws. */
+async function releaseLive(leagueId: string, st: ActivityState, d: LeagueData, ms = MEMBERS_MS): Promise<void> {
   const raw: unknown = st.admin?.freeSpends;
-  if (Array.isArray(raw) && raw.some((s) => !s?.undone && !s?.released)) releaseIdle(st, (await chartFree(leagueId, st, d, undefined, ms)).ledger);
+  if (!Array.isArray(raw) || !raw.some((s) => !s?.undone && !s?.released)) return;
+  const read = await chartFree(leagueId, st, d, undefined, ms);
+  if (read.note) console.error("activity: the used free misses weren't checked for release, it's tried again at the next update", leagueId, ms <= 0 ? "(no time left)" : read.note);
+  releaseIdle(st, read.ledger);
 }
 
 /** The seasons the all-seasons chart has, oldest first, under its names: the sheet's (only when it has a column a season), then each
@@ -792,7 +796,7 @@ function freePins(records: readonly PayoutRecord[], members: readonly Member[]):
     const used = Math.max(r.amount > 0 ? freeUsed(r, r.misses) : 0, r.status === "paying" ? freeUsed(r, r.pending_misses ?? r.misses) : 0);
     if (!used) return [];
     const linked = r.discord_user_id ? members.filter((m) => m.discordId === r.discord_user_id).flatMap((m) => m.tags) : [];
-    return [{ year: r.season, used, ids: [...r.aliases.filter((x) => !/^(bonus|free|spendup):/.test(x)), r.user_key, ...linked] }];
+    return [{ year: r.season, used, ids: [...r.aliases.filter((x) => !/^(bonus|free):/.test(x)), r.user_key, ...linked] }];
   });
 }
 
@@ -1072,7 +1076,7 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   if (ended == null) { delete st.cycleEndDrawn; delete st.cycleEndPost; }
   const due = ended != null && st.cycleEndDrawn !== ended;
   // a free miss used on a miss that's been counted away is held again, for good
-  if (changed || redraw) await releaseAfterCount(lg.id, st, d, endsAt == null ? MEMBERS_MS : Math.min(MEMBERS_MS, endsAt - Date.now() - ROUTE_SPARE_MS));
+  await releaseLive(lg.id, st, d, endsAt == null ? MEMBERS_MS : Math.min(MEMBERS_MS, endsAt - Date.now() - ROUTE_SPARE_MS));
   // the games and wrap-ups are saved before any chart is drawn: a slow or failing chart never loses them
   await save(lg, st);
   // the season and cycle charts: after each advance (a wrap-up), and when asked
@@ -1282,7 +1286,7 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
     // neither post may lose the save below
     await say(st.channelId, { content: `✏️ **Updated after /set** · ${weekTitle(d, g.stage, g.week)} · ${st.games[String(g.id)] ? line(d, g, next) : `${label(d.teams.find((t) => t.id === g.away))} @ ${label(d.teams.find((t) => t.id === g.home))}: counted again in this week's wrap-up after the advance`}` }, "the /set update");
     await refreshTotals(st, d).catch((e) => console.error("activity totals", (e as Error).message));
-    await releaseAfterCount(fresh.id, st, d);
+    await releaseLive(fresh.id, st, d);
     await save(fresh, st);
     updated = true;
     if (!st.wrapped.includes(w)) return " Activity tracker updated.";
@@ -1482,10 +1486,15 @@ export function sheetPeople(st: ActivityState): { key: string; tags: string[]; r
 /** For tests. */
 export const _test = { judge, line, countedTeams, totalsEmbed, seasonRows, cycleRows, totals, personOf, noteOwners, recountNote, applyBackfill, runActivity };
 
+/** An admin edit's write: what it says once saved, or why nothing changed. */
+export type Written = { res: string } | { error: string };
+
 /** A commissioner's edit from the site (Admin → Activity, activityAdmin.ts): under the activity lock, applies
  *  `edit` to the saved state, logs it, posts a note in #activity-tracker-week, then recounts and redraws. */
 export async function activityAdminRun(slug: string, by: string, edit: (st: ActivityState, d: LeagueData) => string | { error: string },
-  note: (res: string) => string = (res) => `🛠️ **${by}** (site admin): ${res}`): Promise<{ ok: boolean; text: string; saved?: true }> {
+  note: (res: string) => string = (res) => `🛠️ **${by}** (site admin): ${res}`,
+  /** Wraps the edit and its save, for one that needs a lock or a read first: `write` makes them. */
+  around: (lg: LinkedLeague, write: () => Promise<Written>) => Promise<Written> = (_lg, write) => write()): Promise<{ ok: boolean; text: string; saved?: true }> {
   const lg0 = await leagueBySlug(slug);
   if (!lg0 || !readActivity(lg0)) return { ok: false, text: "Activity tracking isn't set up for this league yet: an admin runs /activitychannels in its Discord first." };
   const result = await withLeagueLock<{ ok: boolean; text: string; saved?: true }>(lg0.id, "activity", { ok: false, text: BUSY }, async () => {
@@ -1495,18 +1504,27 @@ export async function activityAdminRun(slug: string, by: string, edit: (st: Acti
     const d = await getLeagueData(slug);
     if (!lg || !st || !d) return { ok: false, text: "No league data yet." };
     st.admin ||= {};
-    const res = edit(st, d);
-    if (typeof res !== "string") return { ok: false, text: res.error };
-    st.admin.log = [{ at: new Date().toISOString(), by, text: res }, ...(st.admin.log || [])].slice(0, 100);
-    // saved before anything is posted: the note and the recount only follow an edit that's really in
-    try { await save(lg, st); }
-    catch (e) {
-      console.error("activity admin edit", slug, (e as Error).message);
-      return { ok: false, text: "Couldn't save that. Nothing was changed. Try again." };
-    }
+    const admin = st.admin;
+    const written = await around(lg, async () => {
+      const res = edit(st, d);
+      if (typeof res !== "string") return res;
+      admin.log = [{ at: new Date().toISOString(), by, text: res }, ...(admin.log || [])].slice(0, 100);
+      // saved before anything is posted: the note and the recount only follow an edit that's really in
+      try { await save(lg, st); }
+      catch (e) {
+        console.error("activity admin edit", slug, (e as Error).message);
+        return { error: "Couldn't save that. Nothing was changed. Try again." };
+      }
+      return { res };
+    });
+    if ("error" in written) return { ok: false, text: written.error };
+    const { res } = written;
     if (st.channelId) await say(st.channelId, { content: note(res) }, "the site admin note");
     try { return { ok: true, saved: true as const, text: `${res} ${await runActivity(lg, st, d, true)}` }; }
-    catch (e) { return { ok: false, saved: true as const, text: `${res} That edit is saved, but the tracker couldn't be updated: ${(e as Error).message}` }; }
+    catch (e) {
+      console.error("activity: the recount after an admin edit failed", slug, (e as Error).message);
+      return { ok: false, saved: true as const, text: `${res} That edit is saved, but the tracker couldn't be updated: ${(e as Error).message}` };
+    }
   }, { unread: { ok: false, text: LOCK_UNREAD } }).catch((e) => ({ ok: false, text: `Activity failed: ${(e as Error).message}` }));
   if (result.ok) { await payoutPostStep(slug); await bonusNewsStep(slug); }
   return result;

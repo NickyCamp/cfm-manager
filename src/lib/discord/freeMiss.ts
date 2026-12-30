@@ -29,6 +29,7 @@ export const SPEND_SHARED = "Another Discord account is linked to your gamertag 
 export const NONE_HELD = "No free miss is being held, so there's nothing to use.";
 export const NO_MISS_LEFT = "There's no missed game left to use it on in that season.";
 export const ALREADY_USED = "That one is already used.";
+const UNDO_UNTIL = "and not once a payment has included a streak bonus it raised";
 const RULE = "It counts for the No Miss streak, which can raise a streak bonus; that season's base pay doesn't change.";
 
 /** "Season 1 (2026)". */
@@ -38,8 +39,8 @@ export const seasonName = (st: ActivityState, year: number) => {
 };
 
 export type Outside = { members: Member[]; records: PayoutRecord[] };
-/** The members and every payment, or null when they can't be read in time: then nothing can be used. */
-async function outside(leagueId: string, env: SpendEnv): Promise<Outside | null> {
+/** The members and every payment, or null when they can't be read in time: then nothing can be used or taken back. */
+export async function outside(leagueId: string, env: SpendEnv): Promise<Outside | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error("out of time")), MEMBERS_MS); });
@@ -90,7 +91,7 @@ export function addSpend(st: ActivityState, d: LeagueData, read: Outside, who: S
 
 /** addSpend for the live league: under the activity lock, noted in the tracker channel, the charts redrawn. `where`: the season's
  *  name, once it's done. */
-export async function spendFreeMiss(slug: string, by: string, who: SpendWho, season: number, id: string, env: SpendEnv = spendEnv): Promise<{ ok: boolean; text: string; where?: string }> {
+export async function spendFreeMiss(slug: string, by: string, who: SpendWho, season: number, id: string, env: SpendEnv = spendEnv): Promise<{ ok: boolean; text: string; where?: string; late?: true }> {
   const lg = await leagueBySlug(slug);
   if (!lg || !readActivity(lg)) return { ok: false, text: NOT_SET_UP };
   const read = await outside(lg.id, env);
@@ -103,7 +104,8 @@ export async function spendFreeMiss(slug: string, by: string, who: SpendWho, sea
     where = done.where;
     return `**${done.spend.name}** used a free miss on a missed game in ${where}. ${RULE}`;
   }, "discordId" in who ? (res) => `🎟️ ${res}` : undefined);
-  return r.saved ? { ok: true, text: r.text, where } : { ok: false, text: r.text };
+  // late: it's in, but the recount after it failed
+  return r.saved ? { ok: true, text: r.text, where, ...(r.ok ? {} : { late: true as const }) } : { ok: false, text: r.text };
 }
 
 // ---------- /freemiss ----------
@@ -171,11 +173,11 @@ export async function freeMissTap(i: ComponentInteraction, env: FreeMissEnv = fr
     if ("error" in now) return { message: say(now.error) };
     if (!now.holding.held) return { message: say("You're not holding a free miss.") };
     if (!now.holding.open.some((x) => x.year === season)) return { message: say(NO_MISS_LEFT) };
-    return { message: say(`Use 1 free miss on a missed game in **${seasonName(now.st, season)}**?\nIt counts for your No Miss streak, which can raise a streak bonus. That season's base pay doesn't change. Only an admin can undo this.`,
+    return { message: say(`Use 1 free miss on a missed game in **${seasonName(now.st, season)}**?\nIt counts for your No Miss streak, which can raise a streak bonus. That season's base pay doesn't change. Only an admin can undo this, ${UNDO_UNTIL}.`,
       [row(button(3, "Use it", `fmy|${uid}|${season}|${env.newId()}`), button(2, "Cancel", `fmx|${uid}`))]) };
   }
   if (kind !== "fmy" || !requestId) return { reply: "That button isn't one of /freemiss's." };
   const who = i.member?.user || i.user;
   const r = await spendFreeMiss(slug, who?.global_name || who?.username || "a member", { discordId: uid }, season, requestId, env);
-  return { message: say(r.ok ? `Done. You used a free miss on a missed game in ${r.where}. ${RULE} Only an admin can undo it.` : r.text) };
+  return { message: say(r.ok ? `Done. You used a free miss on a missed game in ${r.where}. ${RULE} Only an admin can undo it, ${UNDO_UNTIL}.${r.late ? " The counts will update at the next sync." : ""}` : r.text) };
 }

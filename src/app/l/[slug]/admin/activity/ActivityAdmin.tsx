@@ -240,7 +240,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
                   {s.state === "held" && <span className="muted"> · nothing left there to cover, so it&apos;s held again</span>}
                   {s.state === "released" && <span className="muted"> · nothing was left there to cover, so it&apos;s theirs again</span>}
                   {s.state === "undone" && <span className="muted"> · undone</span>}{" "}
-                  {s.state !== "undone" && s.state !== "released" && <button type="button" className="btn ghost" disabled={busy === `s${s.id}`} onClick={() => { if (confirm(s.bad ? "Remove this unreadable entry?" : `Undo ${s.name}'s free miss on ${s.season}? The miss counts again. A bonus already sent stays sent.`)) run(`s${s.id}`, { op: "unspend", id: s.id }); }}>{s.bad ? "Remove" : "Undo"}</button>}
+                  {s.state !== "undone" && s.state !== "released" && <button type="button" className="btn ghost" disabled={busy === `s${s.id}`} onClick={() => { if (confirm(s.bad ? "Remove this unreadable entry?" : `Undo ${s.name}'s free miss on ${s.season}? The miss counts again. It's refused once a payment has included the streak bonus this free miss raised.`)) run(`s${s.id}`, { op: "unspend", id: s.id }); }}>{s.bad ? "Remove" : "Undo"}</button>}
                   {note(`s${s.id}`)}
                 </li>
               ))}

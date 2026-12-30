@@ -193,7 +193,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
       <h3>Activity payouts</h3>
       <p className="muted small">
         Games played and missed in a season, and the payout for each user: the base amount less the amount for each miss, never below 0.
-        Teams and misses are added up per user. A free miss takes one miss off the payout and the streak (one used later on an old miss: the streak only); grant them under <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link>. Only users who run a team in the league right now can be paid. On their row, mark who a renamed user now plays as, or that someone has left. <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link> if a count is wrong.
+        Teams and misses are added up per user. A free miss takes one miss off the payout and the streak (one used later on an old miss: the streak and its bonus, not base pay); grant them under <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link>. Only users who run a team in the league right now can be paid. On their row, mark who a renamed user now plays as, or that someone has left. <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link> if a count is wrong.
       </p>
       {error && <p className="mk-msg err" role="alert">{error} <button type="button" className="btn ghost" onClick={() => void load(season)}>Try again</button></p>}
       {!view ? (error ? null : <p className="muted">Loading…</p>) : !view.setup ? (

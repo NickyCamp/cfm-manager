@@ -20,8 +20,10 @@ import { getLeagueData } from "@/lib/league/load";
 import { weekTitle } from "@/lib/league/derive";
 import { leagueBySlug } from "./links";
 import { grantsOf, isGrant, isSpend, MAX_FREE, type FreeGrant, type FreeSpend } from "@/lib/activityPayouts/freeMisses";
-import { seasonName, spendFreeMiss } from "./freeMiss";
-import { activityAdminRun, activityView, chartFree, finalSeasonChoices, freeEntries, readActivity, seasonList, type ActivityAdmin, type ActivityState, type Sheet, type SheetRow } from "./activity";
+import { outside, seasonName, spendEnv, spendFreeMiss, type Outside } from "./freeMiss";
+import { PAYMENT_BUSY, paidSpends, payoutLock } from "@/lib/activityPayouts/paidOn";
+import { activityAdminRun, activityView, chartFree, finalSeasonChoices, freeEntries, readActivity, seasonList, type ActivityAdmin, type ActivityState, type Sheet, type SheetRow, type Written } from "./activity";
+import { LOCK_UNREAD } from "./lock";
 
 const MAX_WEEK = 23; // stage-1 weeks: regular season 0–17, playoffs after
 
@@ -195,11 +197,29 @@ function defaultBefore(st: ActivityState, d: LeagueData, t: Team, week: number):
   return recs.find((x) => x.r.how === "played")?.r.by[String(t.id)].u || recs[0]?.r.by[String(t.id)].u || st.owners?.[String(t.id)] || t.user || null;
 }
 
+export const UNDO_PAID = "A payment already included the streak bonus this free miss raised, so it can't be undone.";
+export const GRANT_PAID = "A payment already included the streak bonus a free miss from this grant raised, so it can't be removed.";
+export const PAID_UNCHECKED = "Couldn't check the payments just now, so nothing was changed. Try again in a minute.";
+
 /** POST { action: "activity", op, ... } from the admin panel. */
 export async function activityAdminAction(slug: string, by: string, b: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
   const op = String(b.op || "");
   // needs the members and payments as well, so it goes its own way (freeMiss.ts)
   if (op === "spend") return spendFreeMiss(slug, by, { grant: String(b.grant || ""), person: String(b.person || "") }, int(b.season), crypto.randomUUID());
+  // taking a used free miss back (or its grant away) is refused once a payment has included the bonus it raised: the members and
+  // payments are read, and the change saved, with no payment being taken meanwhile
+  const takesBack = op === "unspend" || op === "unfree";
+  let read: Outside | null = null, settings: Record<string, unknown> = {};
+  /** Why those spends can't be taken back, or "". */
+  const whyNot = (st: ActivityState, d: LeagueData, ids: string[], paid: string) => {
+    if (!ids.length) return "";
+    if (!read) return PAID_UNCHECKED;
+    try { return paidSpends({ slug, st, d, settings, ...read, ids }).size ? paid : ""; }
+    catch (e) {
+      console.error("activity: whether a used free miss was paid for couldn't be told", slug, (e as Error).message);
+      return PAID_UNCHECKED;
+    }
+  };
   return activityAdminRun(slug, by, (st, d) => {
     const A = st.admin!;
     const year = d.season.year;
@@ -333,6 +353,8 @@ export async function activityAdminAction(slug: string, by: string, b: Record<st
         const i = list.findIndex((x, k) => (isGrant(x) ? x.at === b.at : b.at === `bad:${k}`));
         if (i < 0) return { error: "That's already gone." };
         const g = list[i];
+        const stays = isGrant(g) ? whyNot(st, d, savedSpends(A).filter(isSpend).filter((s) => !s.undone && !s.released && s.grant === g.at && s.person === g.person).map((s) => s.id), GRANT_PAID) : "";
+        if (stays) return { error: stays };
         A.freeMisses = list.filter((_, k) => k !== i) as FreeGrant[];
         if (!isGrant(g)) return "Removed an unreadable free miss entry.";
         return `Removed ${g.name}'s ${g.count} free miss${g.count === 1 ? "" : "es"} (${g.label}).`;
@@ -343,6 +365,8 @@ export async function activityAdminAction(slug: string, by: string, b: Record<st
         if (i < 0) return { error: "That's already undone or gone." };
         const x = list[i];
         if (!isSpend(x)) { A.freeSpends = list.filter((_, k) => k !== i) as FreeSpend[]; return "Removed an unreadable entry from the used free misses."; }
+        const paid = whyNot(st, d, [x.id], UNDO_PAID);
+        if (paid) return { error: paid };
         // kept, marked: who did what stays on record
         A.freeSpends = list.map((s, k) => (k === i ? { ...x, undone: { at, by } } : s)) as FreeSpend[];
         return `Undid **${x.name}**'s free miss on ${seasonName(st, x.season)}: it's theirs to use again.`;
@@ -361,5 +385,9 @@ export async function activityAdminAction(slug: string, by: string, b: Record<st
       default:
         return { error: "Unknown activity action." };
     }
-  });
+  }, undefined, takesBack ? (lg, write) => payoutLock<Written>(lg.id, { error: PAYMENT_BUSY }, async () => {
+    settings = lg.settings || {};
+    read = await outside(lg.id, spendEnv);
+    return write();
+  }, { error: LOCK_UNREAD }) : undefined);
 }
