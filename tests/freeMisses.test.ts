@@ -2230,9 +2230,58 @@ test("over a paid bonus only the part the free miss caused is offered, not anoth
   assert.deepEqual([r.topUp, r.canTopUp], [10_000, true]);
   assert.match(r.note, /only 10,000 of the difference is sent from here/);
   assert.equal((await x.send("bonus", 10_000, "alpha", 2028)).status, 200);
-  // the rule goes by what's recorded and what there'd be with no free miss: once that send is recorded, the other 5,000 is above both
-  assert.deepEqual(pick(await x.figuresOf(2028), "paid", "topUp"), [120_000, 5_000]);
+  // the other 5,000 is the tiers', not the free miss's: nothing more is offered, then or on asking
+  assert.deepEqual(pick(await x.figuresOf(2028), "paid", "topUp", "canTopUp"), [120_000, 0, false]);
+  assert.match((await x.row("Alpha", 2028)).note, /now gives 25,000 \(paid with 20,000\): the difference isn't sent from here/);
+  await x.send("bonus", 5_000, "alpha", 2028);
   assert.deepEqual(x.sent(), [110_000, 10_000]);
+});
+
+/** Paid with a 10,000 bonus, then the tiers go to `two` and `three`, and a free miss makes it three seasons. */
+async function raisedThenUsed(two: number, three: number) {
+  const x = cycleOfThree(1, 0);
+  await x.pay("alpha", 110_000, "pay", 2028);
+  const tiers = (a: number, b: number) => { x.w.settings = { activityStreakBonus: { on: true, two: a, three: b, four: 50_000 } }; };
+  tiers(two, three);
+  const spend = x.use(2026);
+  const topUp = async (by: "send" | "mark", n: number) => {
+    x.w.noWallet = by === "mark";
+    const r = by === "send" ? await x.send("bonus", n, "alpha", 2028) : await postPayouts("tst", { op: "mark", kind: "bonus", season: 2028, key: "alpha", expect: n }, x.deps);
+    x.w.noWallet = false;
+    return r;
+  };
+  return { ...x, tiers, spend, topUp };
+}
+
+for (const by of ["send", "mark"] as const) {
+  test(`what a top-up left out is never offered again (${by})`, async () => {
+    const x = await raisedThenUsed(25_000, 50_000);
+    assert.equal((await x.figuresOf(2028)).topUp, 25_000);
+    assert.equal((await x.topUp(by, 25_000)).status, 200);
+    assert.deepEqual(pick(await x.figuresOf(2028), "paid", "topUp"), [135_000, 0]);
+    assert.match((await x.row("Alpha", 2028)).note, /now gives 50,000 \(paid with 35,000\): the difference isn't sent from here/);
+  });
+
+  test(`a top-up that was refused leaves no note behind (${by} after it)`, async () => {
+    const x = await raisedThenUsed(15_000, 25_000);
+    x.w.answer = async () => ({ ok: false, id: null, error: "UnbelievaBoat 400: no" });
+    assert.equal((await x.topUp("send", 10_000)).body.ok, false);
+    x.w.answer = async () => ({ ok: true, id: 8 });
+    assert.equal((await x.figuresOf(2028)).topUp, 10_000);
+    // the tiers come back down and it goes through for that; then the three-season one goes up again, which the free miss earns
+    x.tiers(10_000, 20_000);
+    assert.equal((await x.topUp(by, 10_000)).status, 200);
+    x.tiers(10_000, 25_000);
+    assert.equal((await x.figuresOf(2028)).topUp, 5_000);
+  });
+}
+
+test("paid on: a top-up that left part of the rise out still has the free miss's part in it", async () => {
+  // with no free miss it would be 25,000, more than the 15,000 the record holds: 5,000 of that is the free miss's all the same
+  const x = await raisedThenUsed(25_000, 30_000);
+  assert.deepEqual(paidOf(x, x.spend.id), []);
+  assert.equal((await x.topUp("send", 5_000)).status, 200);
+  assert.deepEqual(paidOf(x, x.spend.id), [x.spend.id]);
 });
 
 test("a free miss used on the paid season itself can bring back the bonus a later miss took", async () => {

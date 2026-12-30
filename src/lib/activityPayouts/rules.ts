@@ -186,6 +186,8 @@ export type PayoutRow = {
   bonusPending: string;
   /** A paid row that was sent no bonus and has earned one: what an admin can still send, on its own (never part of Pay all). */
   topUp: number; canTopUp: boolean;
+  /** The part of their streak's rise that top-up leaves out, noted on the record with it (unsentMark). */
+  unsent: number;
   /** That bonus can be recorded as paid outside the site, where it can't be sent from here. */
   canMarkTopUp: boolean;
   /** A paid row whose bonus can't be told: an amount (one of the tiers) paid outside the site can be recorded on it. */
@@ -232,6 +234,17 @@ export const paidBonus = (r: Pick<PayoutRecord, "amount" | "misses" | "base" | "
  *  streak couldn't be told, so anything a later streak gives over it is still owed. */
 export const bonusMark = (typed: boolean, total: number) => `bonus:${typed ? "typed" : "known"}:${total}`;
 const BONUS_MARK = /^bonus:(typed|known):(\d+)$/;
+
+/** A streak bonus top-up also notes what it left out: the part of what their streak gave then that no free miss had caused, tied to
+ *  the total the record holds once it's in. That part is never sent from here afterwards. */
+export const unsentMark = (total: number, unsent: number) => `unsent:${total}:${unsent}`;
+const UNSENT_MARK = /^unsent:(\d+):(\d+)$/;
+/** The note of a top-up that never went in, on a record holding `held`: dropped when the record is next written. */
+export const staleUnsent = (alias: string, held: number) => Number(UNSENT_MARK.exec(alias)?.[1] ?? 0) > held;
+/** What the records' `held` bonus stands for: itself, or with what a top-up left out. */
+export function coveredBonus(records: readonly Pick<PayoutRecord, "aliases">[], held: number): number {
+  return Math.max(held, ...records.flatMap((r) => r.aliases).flatMap((a) => { const m = UNSENT_MARK.exec(a); return m && Number(m[1]) <= held ? [Number(m[1]) + Number(m[2])] : []; }));
+}
 
 /** The free misses a payment used, among the record's aliases like the bonus mark. Kept with the misses it paid for, so the mark of
  *  a difference that didn't go through (the row keeps its old misses) isn't the one read back. */
@@ -283,12 +296,14 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     const payout = u && !o.final ? payoutFor(misses - free, rates) + bonus : paid;
     const bonusPending = s && !s.known && !recorded ? s.why : "";
     // A free miss put on an old miss raised what their streak gives: on top of a bonus already paid, only the rise over both what
-    // was paid and what they'd get with no spends at all is sent. (Paid with no bonus: all of it, the usual way.)
+    // was paid (with what an earlier top-up left out) and what they'd get with no spends at all is sent. (Paid with no bonus: all
+    // of it, the usual way.)
     const plain = u ? o.unspentStreaks?.get(u.key) : undefined;
     const reach = s?.known ? s.bonus : 0;
     const without = plain?.known ? plain.bonus : recorded;
     const due = !first || !s?.known ? 0 : !recorded || marks.some((m) => m.typed) ? Math.max(0, reach - recorded)
-      : plain ? Math.max(0, reach - Math.max(recorded, without)) : 0;
+      : plain ? Math.max(0, reach - Math.max(coveredBonus(paidRecords, recorded), without)) : 0;
+    const unsent = due ? reach - recorded - due : 0;
     const left = u?.here === "left";
     const here = u?.here === "yes";
     const status: RowStatus = !o.records ? "unknown" : paying ? "paying" : paid ? "paid" : o.final ? "final" : left ? "left" : !o.payable ? "projected"
@@ -314,7 +329,7 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     ];
     return {
       key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, free, spent, endFree, payout, bonus, streak: count?.known ? count.seasons : null, streakWhy: count?.known ? count.why : "",
-      endStreak: !o.final && ended?.known && count?.known && ended.seasons !== count.seasons ? ended.seasons : null, bonusPending, topUp, status, left,
+      endStreak: !o.final && ended?.known && count?.known && ended.seasons !== count.seasons ? ended.seasons : null, bonusPending, topUp, unsent: status === "paid" ? unsent : 0, status, left,
       canTopUp: o.payable && topUp > 0 && sendable,
       canMarkTopUp: o.payable && topUp > 0 && !sendable,
       canEnterBonus: o.payable && status === "paid" && Boolean(bonusPending), playsAs: u?.playsAs[0] ?? null, markedLeft: Boolean(u?.markedLeft),

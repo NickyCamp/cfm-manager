@@ -14,7 +14,7 @@ import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { payoutDb, type PayoutDb } from "./db";
 import { claimPayout, finishPayout, markByHand, markDifference, resolvePayout, type PayArgs, type PayResult, type Sent } from "./pay";
 import { PAYMENT_BUSY, payoutLock } from "./paidOn";
-import { bonusMark, currentAccounts, parseRates, parseStreak, payoutRows, payUsers, postingOn, ratesOf, recordsOf, streakCfgOf, toMark, seasonState, tierAmounts, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates, type StreakCfg } from "./rules";
+import { bonusMark, unsentMark, currentAccounts, parseRates, parseStreak, payoutRows, payUsers, postingOn, ratesOf, recordsOf, streakCfgOf, toMark, seasonState, tierAmounts, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates, type StreakCfg } from "./rules";
 import { safeStreaks } from "./streak";
 
 export type PayoutView = {
@@ -274,6 +274,8 @@ const NO_BONUS_DUE = "There's no streak bonus waiting to be sent to them.";
 /** What a payment record keeps as its misses: the ones that were paid for, free misses off. paidBonus and a later difference read
  *  it back, so it has to match the amount. */
 const paidFor = (u: PayUser, r: PayoutRow) => ({ ...u, misses: r.misses - r.free, paidFree: { misses: r.misses - r.free, used: r.free } });
+/** What a top-up of `amount` leaves out, as its note (unsentMark). */
+const unsentOf = (r: PayoutRow, amount: number) => (r.unsent ? [unsentMark(r.bonus + amount, r.unsent)] : []);
 
 /** How often a top-up looks again for the one ahead of it, and how long it waits in between. */
 const TRIES = 20, WAIT_MS = 500;
@@ -323,7 +325,7 @@ async function claimFor(slug: string, who: Admin, o: { season: number; key: stri
   const cfg = l.wallet, account = user.account;
   const args: PayArgs = {
     db: deps.db, leagueId: who.leagueId, season, user: paidFor(user, row), records: recordsOf(user, l.records), kind, amount, rates: l.view.rates, by,
-    token: crypto.randomUUID(), now: deps.now,
+    token: crypto.randomUUID(), now: deps.now, marks: kind === "bonus" ? unsentOf(row, amount) : [],
     // the reason shows in the public trade log and in UnbelievaBoat: it never names the admin (activity_payouts keeps that)
     send: () => deps.send({ cfg, leagueId: who.leagueId, season, userId: account.userId, discordId: account.discordId, amount, reason: `CFM Manager activity payout, ${season} season` }),
   };
@@ -353,7 +355,7 @@ async function mark(slug: string, who: Admin, input: Record<string, unknown>, de
   } else if (amount !== input.expect) return skip(`The figure changed to ${amount.toLocaleString("en-US")} since you loaded the list. Reload and check it.`);
   const out = await (row.status === "paid" ? markDifference : markByHand)({
     db: deps.db, leagueId: who.leagueId, season, user: paidFor(user, row), records: recordsOf(user, l.records), amount, rates: l.view.rates, by: await deps.adminName(who.userId), now: deps.now, bonusOnly,
-    ...(bonusOnly ? { mark: bonusMark(typed, row.bonus + amount) } : {}),
+    marks: bonusOnly ? [bonusMark(typed, row.bonus + amount), ...unsentOf(row, amount)] : [],
   });
   const status = out.result === "taken" ? 409 : out.result === "error" ? 503 : 200;
   return reply(status, { ok: out.result === "paid", result: out.result, ...(out.result === "paid" ? { text: `${out.text}${row.status === "paid" ? "" : leftOut(row)}` } : { error: out.text }) });

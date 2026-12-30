@@ -4,7 +4,7 @@
 import { safeFreeLedger, seasonUsers, type ActivityState } from "@/lib/discord/activity";
 import { namedLock } from "@/lib/discord/lock";
 import type { LeagueData } from "@/lib/league/types";
-import { payUsers, recordedBonus, recordsOf, streakCfgOf, type Member, type PayoutRecord } from "./rules";
+import { coveredBonus, payUsers, recordedBonus, recordsOf, streakCfgOf, type Member, type PayoutRecord } from "./rules";
 import { safeStreaks } from "./streak";
 
 /** Held while a bonus top-up reads its figures and takes its row, and while a free miss is taken back, so neither slips past the other. */
@@ -21,8 +21,10 @@ export function paidSpends(o: { slug: string; st: ActivityState; d: LeagueData; 
   // counted as on even when the league has switched it off since: what was paid was worked out with it on
   const cfg = { ...streakCfgOf(o.settings, slug), on: true };
   for (const r of records) {
-    const bonus = recordedBonus(r);
-    if (!bonus) continue;
+    const held = recordedBonus(r);
+    if (!held) continue;
+    // a top-up that left part of the rise out still has the free miss's part in it
+    const bonus = coveredBonus([r], held);
     const season = r.season;
     const linked = r.discord_user_id ? members.filter((m) => m.discordId === r.discord_user_id).flatMap((m) => m.tags) : [];
     const theirs = ledger.spendsUpTo(season, [r.user_key, ...r.aliases, ...linked]).filter((id) => o.ids.includes(id));

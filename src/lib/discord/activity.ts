@@ -796,7 +796,7 @@ function freePins(records: readonly PayoutRecord[], members: readonly Member[]):
     const used = Math.max(r.amount > 0 ? freeUsed(r, r.misses) : 0, r.status === "paying" ? freeUsed(r, r.pending_misses ?? r.misses) : 0);
     if (!used) return [];
     const linked = r.discord_user_id ? members.filter((m) => m.discordId === r.discord_user_id).flatMap((m) => m.tags) : [];
-    return [{ year: r.season, used, ids: [...r.aliases.filter((x) => !/^(bonus|free):/.test(x)), r.user_key, ...linked] }];
+    return [{ year: r.season, used, ids: [...r.aliases.filter((x) => !/^(bonus|free|unsent):/.test(x)), r.user_key, ...linked] }];
   });
 }
 
