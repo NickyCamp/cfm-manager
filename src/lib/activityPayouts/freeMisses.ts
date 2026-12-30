@@ -54,11 +54,13 @@ export function applyFreeMisses(grants: readonly FreeGrant[], seasons: readonly 
   for (const s of seasons) byYear.set(s.year, (byYear.get(s.year) ?? 0) + Math.max(0, s.misses));
   const out: GrantUse[] = grants.map((grant) => ({ grant, used: {}, end: {}, left: grant.count }));
   const order = [...out].sort((a, b) => Number(a.grant.onward) - Number(b.grant.onward) || a.grant.season - b.grant.season || a.grant.at.localeCompare(b.grant.at));
+  // a paid season's own go from the grants least use to earlier seasons: that season's alone, then the latest to start
+  const paidOrder = [...order].sort((a, b) => Number(a.grant.onward) - Number(b.grant.onward) || (a.grant.onward ? b.grant.season - a.grant.season : 0));
   const used: Record<number, number> = {}, end: Record<number, number> = {};
   /** Covers up to `need` of a season's misses with the grants `fits` allows, noting it under `into`. */
-  const cover = (year: number, need: number, fits: (g: FreeGrant) => boolean, into: "used" | "end") => {
+  const cover = (year: number, need: number, fits: (g: FreeGrant) => boolean, into: "used" | "end", from = order) => {
     const total = into === "used" ? used : end;
-    for (const g of order) {
+    for (const g of from) {
       const take = fits(g.grant) ? Math.min(need, g.left) : 0;
       if (!take) continue;
       g.left -= take;
@@ -71,7 +73,7 @@ export function applyFreeMisses(grants: readonly FreeGrant[], seasons: readonly 
   const fits = (year: number) => (g: FreeGrant) => (g.onward ? g.season <= year : g.season === year);
   // a paid season they're no longer listed in keeps its own too: nobody can tell that its misses went away
   for (const [year, n] of Object.entries(paid).map(([y, n]) => [Number(y), n]).sort((a, b) => a[0] - b[0])) {
-    cover(year, Math.min(n, byYear.get(year) ?? n), fits(year), "used");
+    cover(year, Math.min(n, byYear.get(year) ?? n), fits(year), "used", paidOrder);
   }
   for (const [year, misses] of years) cover(year, misses - (used[year] ?? 0), fits(year), "used");
   if (last != null) {
@@ -105,8 +107,9 @@ const isName = (x: string) => x.startsWith("name:");
 
 /**
  * Everyone's grants against everyone's misses. A person is their EA accounts: the ones a season shows under one name together, and
- * the ones `links` pairs ("Now plays as" marks, and the accounts under one Discord account). A name joins them only while every
- * season under it points at the same person: a name passed on to someone else never joins the two.
+ * the ones `links` pairs ("Now plays as" marks, and the accounts under one Discord account). A name by itself never joins them: a
+ * season under a name whose account can't be told is nobody else's, as the streaks count it (seasons like that under one name
+ * are taken together).
  */
 export function freeLedger(grants: readonly FreeGrant[], entries: readonly FreeEntry[], links: readonly FreeLink[] = [], last: number | null = null, pins: readonly FreePin[] = []): FreeLedger {
   const up = new Map<string, string>();
@@ -121,18 +124,12 @@ export function freeLedger(grants: readonly FreeGrant[], entries: readonly FreeE
   const list = entries.map((e) => ({ ...e, tags: [...e.tags.filter(Boolean), ...links.filter(([old, , year]) => isName(old) && old === e.key && year === e.year).map(([, now]) => now)] }));
   for (const e of list) for (const t of e.tags) union(e.tags[0], t);
   for (const [a, b] of links) if (a && b && !isName(a)) union(a, b);
-  const holders = new Map<string, Set<string>>();
-  for (const e of list) if (isName(e.key)) for (const t of e.tags) holders.set(e.key, (holders.get(e.key) ?? new Set<string>()).add(find(t)));
-  const shared = new Set([...holders].filter(([, who]) => who.size > 1).map(([name]) => name));
-  for (const [name, who] of holders) if (who.size === 1) union(name, [...who][0]);
-
   const rootOf = (e: { key: string; tags: string[] }) => find(e.tags[0] ?? e.key);
   const known = new Set(list.map(rootOf));
-  /** Who `key` means in `year`: a shared name goes by its holder then, or the nearest season it has one. */
+  /** Who `key` means in `year`: a name goes by whoever was under it then, or in the nearest season it has. */
   const meant = (key: string, year: number) => {
-    if (!shared.has(key)) return find(key);
-    const near = list.filter((e) => e.key === key).sort((a, b) => Number(a.year > year) - Number(b.year > year) || Math.abs(a.year - year) - Math.abs(b.year - year));
-    return rootOf(near[0]);
+    const near = isName(key) ? list.filter((e) => e.key === key).sort((a, b) => Number(a.year > year) - Number(b.year > year) || Math.abs(a.year - year) - Math.abs(b.year - year)) : [];
+    return near.length ? rootOf(near[0]) : find(key);
   };
   /** The person behind a grant or a payment: an account of theirs, else the name, else the one person whose sheet row has it. */
   const owner = (accounts: readonly string[], names: readonly string[], year: number) => {
@@ -156,7 +153,7 @@ export function freeLedger(grants: readonly FreeGrant[], entries: readonly FreeE
   const share = (year: number, keys: readonly string[]) => {
     const asked = new Set(keys);
     // a name means whoever was under it that season
-    const roots = new Set([...list.filter((e) => e.year === year && asked.has(e.key)).map(rootOf), ...[...asked].filter((k) => !shared.has(k)).map(find)]);
+    const roots = new Set([...list.filter((e) => e.year === year && asked.has(e.key)).map(rootOf), ...[...asked].filter((k) => !isName(k)).map(find)]);
     const mine = { used: 0, end: 0 };
     if (!held.some((g) => roots.has(g.root))) return mine;
     const p = personOf(roots);
