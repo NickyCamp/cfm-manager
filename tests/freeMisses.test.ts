@@ -2471,10 +2471,13 @@ test("a top-up reads its figures and takes its row under the league's payment lo
   x.use(2026);
   const held: boolean[] = [];
   const { members, send } = x.deps;
+  const { update } = x.deps.db;
   x.deps.members = async (l) => { held.push(x.w.held); return members(l); };
+  x.deps.db = { ...x.deps.db, update: (l, id, match, patch) => { if (patch.status === "paying") held.push(x.w.held); return update(l, id, match, patch); } };
   x.deps.send = async (a) => { held.push(x.w.held); return send(a); };
   assert.equal((await x.send("bonus", 15_000, "alpha", 2028)).status, 200);
-  assert.deepEqual(held, [true, false]);
+  // the figures, the row taken, the send
+  assert.deepEqual(held, [true, true, false]);
   assert.equal(realDeps.lock, payoutLock);
 });
 
