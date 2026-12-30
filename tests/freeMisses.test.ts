@@ -18,7 +18,7 @@ import { runCommand } from "../src/lib/discord/handlers";
 import type { Member, PayoutRecord } from "../src/lib/activityPayouts/rules";
 import { FINAL_WHY, postPayouts, realDeps } from "../src/lib/activityPayouts/api";
 import { _test, chartFree, cycleEnd, finalSeasonChoices, FREE_UNREAD, keepSeason, MEMBERS_MS, releaseIdle, SPENDS_UNREAD, markLeftLeague, markPlaysAs, safeFreeLedger, seasonList, syncActivity, readFree, activityAfterForce, activityChannelsCmd, type ActivityState, type SheetRow } from "../src/lib/discord/activity";
-import { activityAdminAction, activityAdminData, GRANT_PAID, PAID_UNCHECKED, UNDO_PAID } from "../src/lib/discord/activityAdmin";
+import { activityAdminAction, activityAdminData, ENTRY_UNREAD, GRANT_PAID, PAID_UNCHECKED, UNDO_PAID } from "../src/lib/discord/activityAdmin";
 import { postModel } from "../src/lib/discord/activityPayoutChannel";
 import { DEFAULT_RATES, freeUsed, offersPlaysAs, payoutRows } from "../src/lib/activityPayouts/rules";
 import { payoutDb } from "../src/lib/activityPayouts/db";
@@ -2444,6 +2444,15 @@ test("Admin -> Activity: the undo and the grant's removal are refused once a pay
   assert.deepEqual(await ask({ op: "unspend", id }), [false, UNDO_PAID]);
   assert.deepEqual(await ask({ op: "unfree", at: grantAt }), [false, GRANT_PAID]);
   assert.deepEqual([x.stored()[0].undone, x.st().admin!.freeMisses!.length], [undefined, 1]);
+  // a saved entry that can't be read: it has to go first, and it can
+  for (const [list, op] of [["freeSpends", { op: "unspend", id: "bad:1" }], ["freeMisses", { op: "unfree", at: "bad:1" }]] as const) {
+    (x.st().admin![list] as unknown[]).push({});
+    x.row().settings_rev = Number(x.row().settings_rev) + 1;
+    assert.deepEqual(await ask({ op: "unspend", id }), [false, ENTRY_UNREAD]);
+    assert.deepEqual(await ask({ op: "unfree", at: grantAt }), [false, ENTRY_UNREAD]);
+    await x.act(op);
+    assert.deepEqual(await ask({ op: "unspend", id }), [false, UNDO_PAID]);
+  }
   // nobody knows what's been paid
   x.db.hooks.fail = (op) => (op.table === "activity_payouts" ? { message: "down" } : null);
   assert.deepEqual(await ask({ op: "unspend", id }), [false, PAID_UNCHECKED]);
@@ -2499,6 +2508,7 @@ test("a top-up waits for the one ahead of it, sent or marked, and says so when t
     x.w.waits = 0;
     const r = await ask();
     assert.deepEqual([r.status, r.body.error], [409, PAYMENT_BUSY]);
+    assert.match(PAYMENT_BUSY, /it clears by itself within 11 minutes\.$/);
     assert.ok(x.w.waits > 3);
   }
   assert.deepEqual(x.sent(), [110_000]);
@@ -2556,12 +2566,12 @@ test("release: one that couldn't be checked is logged and tried again at the nex
   assert.deepEqual(releasedNow(x), [true]);
 });
 
-test("spend: a recount that fails after it's saved is logged, and the member is told the counts come at the next sync", async (t) => {
+test("spend: a recount that fails after it's saved is logged, and the member is told the payouts are right and when the charts follow", async (t) => {
   const logged = t.mock.method(console, "error", () => {});
   const x = await inventory();
   x.failSave((_next, now) => Boolean((now.activity as ActivityState).admin?.freeSpends?.length));
   const done = (await x.tap(`fmy|${D3}|2026|r1`)).message!;
-  assert.match(String(done.content), /^Done\. .*The counts will update at the next sync\.$/);
+  assert.match(String(done.content), /^Done\. .*The payouts are already right; the charts catch up after the next advance or an admin edit\.$/);
   assert.equal(x.stored().length, 1);
   assert.ok(logged.mock.calls.some((c) => /recount after an admin edit failed/.test(String(c.arguments[0]))));
 });

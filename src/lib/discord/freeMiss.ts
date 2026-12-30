@@ -179,5 +179,5 @@ export async function freeMissTap(i: ComponentInteraction, env: FreeMissEnv = fr
   if (kind !== "fmy" || !requestId) return { reply: "That button isn't one of /freemiss's." };
   const who = i.member?.user || i.user;
   const r = await spendFreeMiss(slug, who?.global_name || who?.username || "a member", { discordId: uid }, season, requestId, env);
-  return { message: say(r.ok ? `Done. You used a free miss on a missed game in ${r.where}. ${RULE} Only an admin can undo it, ${UNDO_UNTIL}.${r.late ? " The counts will update at the next sync." : ""}` : r.text) };
+  return { message: say(r.ok ? `Done. You used a free miss on a missed game in ${r.where}. ${RULE} Only an admin can undo it, ${UNDO_UNTIL}.${r.late ? " The payouts are already right; the charts catch up after the next advance or an admin edit." : ""}` : r.text) };
 }
