@@ -212,7 +212,9 @@ export async function assignReward(db: WheelDb, now: Date, input: { eventId: unk
   if (!wheel) return noWheel();
   if (!isPublished(wheel)) return fail("not_open", `${wheel.title} isn't posted yet. Post it on the site first.`);
   const over = await closed(wheel, now, input.season, "Nothing was given.", "a reward from it would already be expired");
-  if (over) return over;
+  // A reward they hold already is answered even on a closed wheel or with the season unread: running the command again is how a post it
+  // missed goes out, and it must never read as "nothing was given"
+  if (over && !(await db.activeRedemption(wheel.id, discordId))) return over;
 
   const hasRoll = input.roll != null && input.roll !== "", hasPick = input.optionId != null && input.optionId !== "";
   if (!hasRoll && !hasPick) return fail("bad", "Pick the reward, or type the number they rolled.");
@@ -239,8 +241,9 @@ export async function assignReward(db: WheelDb, now: Date, input: { eventId: unk
     const mine = await db.activeRedemption(wheel.id, discordId);
     if (mine) {
       const label = wheel.options.find((o) => o.id === mine.optionId)?.label ?? "a reward";
-      return fail("already", `They already have ${label} from ${wheel.title}. Cancel it on the site to give another.`);
+      return fail("already", `They already have ${label} from ${wheel.title}.${over ? "" : " Cancel it on the site to give another."}`);
     }
+    if (over) return over; // cancelled while this waited
     const added = await db.assign({ eventId: wheel.id, discordId, optionId: option.id, by });
     if (added === "already") return held();
     if (added === "changed") return fail("changed", "The rewards changed just now. Pick from the list again.");
@@ -264,7 +267,8 @@ export async function flipReward(db: WheelDb, now: Date, input: { eventId: unkno
   if (!wheel) return noWheel();
   if (!isPublished(wheel)) return fail("not_open", `${wheel.title} isn't posted yet.`);
   const over = await closed(wheel, now, input.season, "Nothing was changed.", "there's no coin flip any more");
-  if (over) return over;
+  // the same flip, recorded already, is answered whatever the wheel: a run again for a missed post
+  if (over && (await db.activeRedemption(wheel.id, discordId))?.flip !== flip) return over;
   // held from here to the write: a use can't be made in between, nor the other side of the coin recorded
   if ((await db.lock(discordId, requestId)) !== "ok") return fail("busy", BUSY_TEXT);
   try {
@@ -273,6 +277,7 @@ export async function flipReward(db: WheelDb, now: Date, input: { eventId: unkno
     if (!mine || !option) return fail("not_held", `They don't have a reward from ${wheel.title}.`);
     const final = (was: Flip, id: string) => ({ ...fail("already", `${option.label} was already ${was}. There's one coin flip, so it's final.`), ...(was === flip ? { same: id } : {}) });
     if (mine.flip) return final(mine.flip, mine.id);
+    if (over) return over; // cancelled while this waited
     if (await db.hasUsed(wheel.id, discordId)) return fail("has_uses", `Something from ${wheel.title} has already been used, so it can't be flipped. A cancelled use counts.`);
     if (!(await db.flip(mine.id, flip, by, now.toISOString()))) {
       const after = await db.activeRedemption(wheel.id, discordId);

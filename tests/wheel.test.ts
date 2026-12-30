@@ -847,6 +847,10 @@ test("D7 the log line went out but couldn't be recorded: the reward stands, the 
   w.fault.now = null;
   await refreshLiveEvents(LEAGUE, w.posts);
   assert.equal(w.logLines().length, 1, "log lines aren't posted again");
+  assert.match(await w.assign(), /already have Jackpot/);
+  assert.equal(w.logLines().length, 1, "a rerun takes the line that is there");
+  const sent = w.discord.inChannel("C-log")[0].id;
+  assert.equal(w.active()!.log_message_id, sent);
 });
 
 test("D9 a server with no redemption channels: recorded, and the reply says nothing was posted", async () => {

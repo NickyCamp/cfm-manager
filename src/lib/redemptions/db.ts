@@ -476,6 +476,8 @@ export type PostDb = {
   activePick(eventId: string, discordId: string): Promise<PostPick | null>;
   savePickLog(redemptionId: string, messageId: string): Promise<void>;
   saveFlipLog(redemptionId: string, messageId: string): Promise<void>;
+  /** The #redemption-log messages saved on any of one member's picks (rewards and flips). */
+  memberLogs(discordId: string): Promise<Set<string>>;
   use(messageId: string): Promise<PostUse | null>;
   /** The league's uses that aren't cancelled, store and redeemed (loadStackableUses). */
   others(): Promise<QueueRow[]>;
@@ -601,6 +603,11 @@ export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmi
     async saveFlipLog(redemptionId, messageId) {
       const { error } = await client().from("redemptions").update({ flip_log_message_id: messageId }).eq("league_id", leagueId).eq("id", redemptionId);
       if (error) return unavailable("saving the coin flip's log line", error);
+    },
+    async memberLogs(discordId) {
+      const rows = await allRows("the member's log lines", (from, to) => client().from("redemptions").select("id, log_message_id, flip_log_message_id")
+        .eq("league_id", leagueId).eq("discord_user_id", discordId).order("id").range(from, to));
+      return new Set(rows.flatMap((r) => [r.log_message_id, r.flip_log_message_id]).filter((x) => x != null).map(String));
     },
     async use(messageId) {
       const { data, error } = await client().from("redemption_uses").select(POST_USE_COLS).eq("league_id", leagueId).eq("message_id", messageId).maybeSingle();

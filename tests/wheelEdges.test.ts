@@ -24,7 +24,7 @@ import { DEFAULT_REDEMPTION_CATALOG } from "../src/lib/redemptions/inventory";
 import { seasonNow } from "../src/lib/redemptions/seasonNow";
 import type { UseData } from "../src/lib/redemptions/site";
 import { unlockItem } from "../src/lib/redemptions/unlock";
-import { assignReward, cleanRewards, cleanWheelHeader, createWheel, updateWheel } from "../src/lib/redemptions/wheelActions";
+import { assignReward, cleanRewards, cleanWheelHeader, createWheel, flipReward, updateWheel } from "../src/lib/redemptions/wheelActions";
 import { loadWaitingWheels } from "../src/lib/redemptions/wheelDb";
 import { adminWheel } from "../src/lib/redemptions/wheelSite";
 import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
@@ -297,6 +297,177 @@ test("a reward or a flip saved though the answer was lost: the retry posts its l
   assert.equal(flips(w).length, 0);
   assert.match(await wheelCmd(league, by(double, other), w.cmdDeps), /already doubled/);
   assert.deepEqual(flips(w), [`🪙 <@${ME}>'s **Jackpot** from **Spin Night** was doubled (recorded by <@${ADMIN}>).`]);
+});
+
+// ---------- one log line, however the posting went ----------
+
+const minutes = (w: World, n: number) => { w.clock.at = new Date(w.clock.at.getTime() + n * 60_000); };
+const logged403 = (w: World) => w.discord.fail("POST", CFG.logChannelId, 403);
+const unsaved = (table: string, op: string) => (table === "redemptions" && op === "update" ? { code: "57014", message: "timeout" } : null);
+
+test("a line that was delivered though Discord never said so is taken, not posted again", async () => {
+  const w = world();
+  w.discord.fail("POST", CFG.logChannelId, "arrives");
+  assert.match(await w.assign(), /Gave[\s\S]*a post didn't go out/);
+  w.discord.heal();
+  minutes(w, 30);
+  await w.assign();
+  assert.equal(gave(w).length, 1);
+  assert.ok(w.active()!.log_message_id);
+
+  w.discord.fail("POST", CFG.logChannelId, "arrives");
+  assert.match(await w.double(), /Doubled[\s\S]*a post didn't go out/);
+  w.discord.heal();
+  await w.double();
+  assert.equal(flips(w).length, 1);
+  assert.ok(w.active()!.flip_log_message_id);
+});
+
+test("a flip line that went out but wasn't saved is taken by the rerun", async () => {
+  const w = world();
+  await w.assign();
+  // the flip itself is saved; the save of its line's id, the next write, is not
+  w.fault.now = (table, op) => (w.active()!.flip ? unsaved(table, op) : null);
+  assert.match(await w.double(), /Doubled[\s\S]*a post didn't go out/);
+  w.fault.now = null;
+  await w.double();
+  assert.equal(flips(w).length, 1);
+  assert.ok(w.active()!.flip_log_message_id);
+});
+
+for (const [name, first, lines] of [
+  ["a reward", (w: World) => w.assign(), gave],
+  ["a coin flip", (w: World) => w.double(), flips],
+] as const) {
+  test(`${name}: run again while the first run is still posting its line, it is posted once`, async () => {
+    const w = world();
+    if (name === "a coin flip") await w.assign();
+    let open!: () => void, reached!: () => void;
+    const held = new Promise<void>((r) => { open = r; }), at = new Promise<void>((r) => { reached = r; });
+    const dc = w.posts.dc;
+    let gated = false;
+    w.posts.dc = async (method, path, body, files) => {
+      if (!gated && method === "POST" && path === `/channels/${CFG.logChannelId}/messages`) { gated = true; reached(); await held; }
+      return dc(method, path, body, files);
+    };
+    const one = first(w);
+    await at;
+    const two = first(w);
+    await new Promise((r) => setTimeout(r, 50));
+    open();
+    assert.match(await one, /Gave|Doubled/);
+    assert.match(await two, /already/);
+    assert.equal(lines(w).length, 1);
+  });
+}
+
+test("the same line of a cancelled reward isn't taken for the new one's", async () => {
+  const w = world();
+  await w.assign();
+  await w.double();
+  assert.equal((await w.cancel()).ok, true);
+  await w.assign();
+  await w.double();
+  assert.equal(gave(w).length, 2);
+  assert.equal(flips(w).length, 2);
+
+  // nor is one that was never saved, once it is older than the new reward
+  const lost = world();
+  lost.fault.now = unsaved;
+  await lost.assign();
+  lost.fault.now = null;
+  minutes(lost, 5);
+  assert.equal((await lost.cancel()).ok, true);
+  await lost.assign();
+  assert.equal(gave(lost).length, 2);
+});
+
+test("the same words typed by someone else aren't the bot's line, and nothing is posted unchecked", async () => {
+  const w = world();
+  logged403(w);
+  await w.assign();
+  w.discord.heal();
+  w.discord.say(CFG.logChannelId, `🎡 <@${ADMIN}> gave <@${ME}> **Jackpot** (roll 1-10) from **Spin Night**.`, YOU);
+  await w.assign();
+  assert.equal(gave(w).length, 2, "theirs and the bot's");
+
+  // the channel or the bot's own id can't be read: no telling whether it is there, so it waits for the next run
+  for (const [channel, how] of [[CFG.logChannelId, 500], ["", 500]] as const) {
+    const u = world();
+    u.discord.fail("POST", CFG.logChannelId, "arrives");
+    await u.assign();
+    u.discord.heal();
+    u.discord.fail("GET", channel, how);
+    assert.match(await u.assign(), /a post didn't go out/);
+    assert.equal(gave(u).length, 1);
+  }
+  // a bot that may not read the channel still posts its lines
+  const blind = world();
+  blind.discord.fail("GET", CFG.logChannelId, 403);
+  assert.doesNotMatch(await blind.assign(), /didn't go out/);
+  assert.equal(gave(blind).length, 1);
+});
+
+// ---------- running the command again after the wheel closed ----------
+
+for (const [name, close] of [
+  ["the cron has stamped it", async (w: World) => { w.state.season = WEEK10; await w.cron(); }],
+  ["the week has passed, not stamped", async (w: World) => { w.state.season = WEEK10; }],
+  ["the season can't be read", async (w: World) => { w.state.data = "none"; }],
+] as const) {
+  test(`a missed log line is posted by the same command after ${name}`, async () => {
+    const w = world();
+    logged403(w);
+    await w.assign();
+    w.discord.heal();
+    await close(w);
+    assert.equal(await w.assign(), "They already have Jackpot from Spin Night.");
+    assert.equal(gave(w).length, 1);
+    // someone with no reward is still refused
+    assert.match(await w.assign(YOU), /Nothing was given/);
+
+    const f = world();
+    await f.assign();
+    logged403(f);
+    await f.double();
+    f.discord.heal();
+    await close(f);
+    assert.equal(await f.double(), "Jackpot was already doubled. There's one coin flip, so it's final.");
+    assert.equal(flips(f).length, 1);
+    assert.match(await f.bust(), /Nothing was changed/, "the other side is no rerun");
+    assert.equal(flips(f).length, 1);
+  });
+}
+
+test("a reward cancelled while a rerun waited for the member's lock: a closed wheel gives and flips nothing", async () => {
+  const w = world();
+  await w.assign();
+  w.state.season = WEEK10;
+  const given = await assignReward({ ...w.db, lock: async (id, request) => { await w.cancel(); return w.db.lock(id, request); } }, w.now(),
+    { eventId: WHEEL, discordId: ME, optionId: BIG, by: ADMIN, requestId: rid(1), season: w.season });
+  assert.equal(given.ok === false && given.code, "expired");
+  assert.equal(w.picks().filter((p) => p.status === "active").length, 0);
+
+  const f = world();
+  await f.assign();
+  await f.double();
+  f.state.season = WEEK10;
+  const flipped = await flipReward({ ...f.db, lock: async (id, request) => { f.active()!.flip = null; return f.db.lock(id, request); } }, f.now(),
+    { eventId: WHEEL, discordId: ME, flip: "doubled", by: ADMIN, requestId: rid(2), season: f.season });
+  assert.equal(flipped.ok === false && flipped.code, "expired");
+  assert.equal(f.active()!.flip, null);
+});
+
+test("unlock on a wheel that isn't stamped, with the season unread: it says so instead of \"hasn't expired\"", async () => {
+  const w = world();
+  await w.assign();
+  w.state.data = "none";
+  const r = await unlock(w, true);
+  assert.equal(r.ok === false && r.code, "unavailable");
+  assert.match(r.ok ? "" : r.error, /Couldn't read the league data[\s\S]*Try again/);
+  w.state.data = "ok";
+  const read = await unlock(w, true);
+  assert.match(read.ok ? "" : read.error, /hasn't expired/);
 });
 
 test("a failed link check and a tracker that can't be read back are logged, and so is a cron with no wheel columns, once", async (t) => {

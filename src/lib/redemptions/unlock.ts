@@ -3,7 +3,7 @@
 import { isId, type ErrCode } from "./actions";
 import { holdings, isExpired } from "./holdings";
 import type { GrantUse, Redemption, RedemptionEvent } from "./types";
-import { asOfUseBy, type SeasonNow } from "./wheel";
+import { asOfUseBy, weekHeld, type SeasonNow } from "./wheel";
 
 export type UnlockDb = {
   redemption(id: string): Promise<Redemption | null>;
@@ -26,14 +26,19 @@ export async function unlockItem(db: UnlockDb, now: Date, input: { redemptionId:
   const option = event?.options.find((o) => o.id === pick!.optionId);
   if (!pick || !event || !option || pick.status !== "active") return fail("not_found", "That item doesn't exist any more. Reload the page.");
   // a wheel whose week has passed is expired before the cron has stamped it, as a use counts it (wheel.ts asOfUseBy)
-  const useBy = asOfUseBy(event, event.useBy == null && event.useBySeason != null && season ? await season() : null, now);
+  const synced = event.useBy == null && event.useBySeason != null && season ? await season() : null;
+  const useBy = asOfUseBy(event, synced, now);
   const line = holdings(pick, option.items, await db.usesOf(pick.id), useBy, now).find((h) => h.optionItemId === optionItemId);
   if (!line) return fail("not_found", "That item doesn't exist any more. Reload the page.");
   // a line partly brought back by a late refund still carries the units that expired unused
   const expiredLeft = line.expired ? line.left : line.returned ? line.expiredLeft ?? 0 : 0;
   if (line.left < 1 && expiredLeft < 1) return fail("not_held", "All of that item has been used.");
   if (expiredLeft < 1) {
-    if (!isExpired(useBy, now)) return fail("changed", "That item hasn't expired, so there is nothing to unlock.");
+    if (!isExpired(useBy, now)) {
+      // a wheel not stamped yet, with no synced week to go by: whether it has expired can't be told
+      if (weekHeld(event, synced) === "unknown") return fail("unavailable", `Couldn't read the league data, which says whether Week ${event.useByWeek} has passed. Nothing was unlocked. Try again in a minute.`);
+      return fail("changed", "That item hasn't expired, so there is nothing to unlock.");
+    }
     return fail("changed", line.unlocked ? "That item is unlocked already." : "None of that item expired unused, so there is nothing to unlock.");
   }
   if ((await db.addUnlock({ redemptionId: pick.id, optionItemId, by, at: now.toISOString() })) === "already") return fail("changed", "That item is unlocked already.");

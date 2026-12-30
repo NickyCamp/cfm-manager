@@ -128,11 +128,11 @@ export const specialRow = (over: Row = {}): Row => ({
   ...over,
 });
 
-type Msg = { channel: string; content: string };
+type Msg = { channel: string; content: string; timestamp: string; author?: string };
 /** How a Discord call goes wrong: a status, "throw" (no answer, nothing arrived) or "arrives" (a post lands, then no answer). */
 export type Failure = number | "throw" | "arrives";
 
-export function fakeDiscord() {
+export function fakeDiscord(now: () => Date = () => new Date()) {
   const messages = new Map<string, Msg>();
   const calls: { method: string; path: string }[] = [];
   let next = 7000000000000;
@@ -147,22 +147,24 @@ export function fakeDiscord() {
       return reply(rule.how);
     }
     if (path === "/users/@me") return reply(200, { id: BOT });
-    if (/\/messages\?limit=\d+$/.test(path)) return reply(200, [...messages].filter(([, m]) => m.channel === channel).reverse().map(([id, m]) => ({ id, content: m.content, author: { id: BOT } })));
+    if (/\/messages\?limit=\d+$/.test(path)) return reply(200, [...messages].filter(([, m]) => m.channel === channel).reverse().map(([id, m]) => ({ id, content: m.content, timestamp: m.timestamp, author: { id: m.author ?? BOT } })));
     const id = /\/messages\/([^/]+)$/.exec(path)?.[1] ?? "";
     if (method === "POST") {
       const made = String(++next);
-      messages.set(made, { channel, content: (body as { content: string }).content });
+      messages.set(made, { channel, content: (body as { content: string }).content, timestamp: now().toISOString() });
       if (rule?.how === "arrives") throw new Error("Discord didn't answer");
       return reply(200, { id: made });
     }
     if (messages.get(id)?.channel !== channel) return reply(404);
     if (method === "DELETE") messages.delete(id);
-    else if (method === "PATCH") messages.set(id, { channel, content: (body as { content: string }).content });
+    else if (method === "PATCH") messages.set(id, { ...messages.get(id)!, content: (body as { content: string }).content });
     return reply(200);
   };
   const inChannel = (channel: string) => [...messages].filter(([, m]) => m.channel === channel).map(([id, m]) => ({ id, ...m }));
   return {
     dc, messages, calls, inChannel,
+    /** A message someone else typed. */
+    say: (channel: string, content: string, author: string) => { messages.set(String(++next), { channel, content, author, timestamp: now().toISOString() }); },
     fail: (method: string, channel: string, how: Failure) => { rules.push({ method, channel, how }); },
     heal: () => { rules.length = 0; },
   };
@@ -189,8 +191,9 @@ export function world(o: { events?: Row[]; posted?: boolean; cfg?: RedemptionCha
   const tables: Record<string, Row[]> = { redemption_events: events, redemptions: [], redemption_uses: [], store_uses: [], leagues: [{ id: LEAGUE, slug: "test", last_synced_at: null, starts: [], settings: {} }] };
   const fault: { now: DbFault | null } = { now: null };
   const client = fakeClient(tables, fault, now);
-  const discord = fakeDiscord();
+  const discord = fakeDiscord(now);
   const logs: string[] = [];
+  let turn: Promise<unknown> = Promise.resolve();
   const state: { season: SeasonNow | null; data: "ok" | "none" | "throw" } = { season: o.season === undefined ? { year: 2027, stage: 1, week: 3 } : o.season, data: "ok" };
   const cfg = o.cfg === undefined ? CFG : o.cfg;
   const settings = { value: {} as Record<string, unknown> };
@@ -204,7 +207,8 @@ export function world(o: { events?: Row[]; posted?: boolean; cfg?: RedemptionCha
     draw: async () => ({ data: Buffer.alloc(10), filename: "redemption.png", contentType: "image/png" }),
     db: () => redemptionPostDb(LEAGUE, client),
     dc: discord.dc as PostDeps["dc"],
-    serial: (_l, work) => work(),
+    // one run at a time, as the league's posting lock keeps them
+    serial: (_l, work) => { const next = turn.then(work); turn = next.catch(() => {}); return next; },
     base: "https://example.test",
     now,
     log: (m) => logs.push(m),
