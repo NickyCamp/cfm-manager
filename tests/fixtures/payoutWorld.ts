@@ -102,7 +102,7 @@ export function world(o: { st?: ActivityState; d?: LeagueData; members?: Member[
     db: payoutDb(db.client),
     wallet: async () => (w.noWallet ? null : { guildId: "guild", field: "cash" }),
     send: async (a) => {
-      assert.equal(w.rows.find((r) => r.discord_user_id === a.discordId)?.status, "paying", "the row is claimed before UnbelievaBoat is called");
+      assert.equal(w.rows.find((r) => r.discord_user_id === a.discordId && r.season === a.season)?.status, "paying", "the row is claimed before UnbelievaBoat is called");
       w.calls.push(a);
       return w.answer();
     },

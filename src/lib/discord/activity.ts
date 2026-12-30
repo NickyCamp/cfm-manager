@@ -597,11 +597,15 @@ async function redrawChart(token: string, channelId: string, filename: string, c
   if (ms <= 0) return "there was no time left";
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<string>((done) => { timer = setTimeout(() => { stop.abort(); done("it ran out of time"); }, ms); });
+  let clearing = false;
+  const late = new Promise<string>((done) => {
+    timer = setTimeout(() => { stop.abort(); done(clearing ? "it ran out of time (the channel may be left empty)" : "it ran out of time"); }, ms);
+  });
   const post = async () => {
     // drawn first: a note about the free misses may only be known once the rows have been worked out
     const png = await draw();
     stop.signal.throwIfAborted();
+    clearing = true;
     if ((await withMaxWait(ms, () => clearChannel(channelId))) < 0) console.error("activity chart: couldn't clear the old one", channelId);
     stop.signal.throwIfAborted();
     return postToChannel(token, channelId, { content: content(), allowed_mentions: { parse: [] } }, { data: png, filename, contentType: "image/png" }, stop.signal);
@@ -618,21 +622,26 @@ async function redrawChart(token: string, channelId: string, filename: string, c
   }
 }
 
-/** Clears #activity-tracker-season and #activity-tracker-cycle and posts fresh charts (`only`: just these), within `ms`. Returns
- *  each one tried: null once it's up, else why it isn't. A chart without its free misses worked out says so and counts as up. */
-async function postCharts(lg: LinkedLeague, st: ActivityState, d: LeagueData, o: { ms?: number; only?: readonly Chart[] } = {}): Promise<Partial<Record<Chart, string | null>>> {
+/** charts: each one tried, null once it's up, else why it isn't. unread: the note on charts that went up without their free misses
+ *  because the members or payments couldn't be read (another try may get them). */
+type Posted = { charts: Partial<Record<Chart, string | null>>; unread: string };
+
+/** Clears #activity-tracker-season and #activity-tracker-cycle and posts fresh charts (`only`: just these), within `ms`. A chart
+ *  without its free misses worked out says so. */
+async function postCharts(lg: LinkedLeague, st: ActivityState, d: LeagueData, o: { ms?: number; only?: readonly Chart[] } = {}): Promise<Posted> {
   const token = process.env.DISCORD_BOT_TOKEN;
   const wanted = chartsOf(st).filter((c) => !o.only || o.only.includes(c));
-  if (!token) return Object.fromEntries(wanted.map((c) => [c, "the bot's token isn't set"]));
+  if (!token) return { charts: Object.fromEntries(wanted.map((c) => [c, "the bot's token isn't set"])), unread: "" };
   const deadline = Date.now() + (o.ms ?? CHARTS_MS);
-  let free = await chartFree(lg.id, st, d);
+  const read = await chartFree(lg.id, st, d, undefined, Math.min(MEMBERS_MS, deadline - Date.now()));
+  let free: { ledger: FreeLedger | null; note: string } = read;
   const note = () => (free.note ? ` ${free.note}` : "");
   const rowsOf = <T,>(read: (ledger: FreeLedger | null) => T) => {
     const out = readFree(free, read);
     free = out;
     return out.value;
   };
-  const out: Partial<Record<Chart, string | null>> = {};
+  const out: Posted["charts"] = {};
   if (wanted.includes("season")) {
     out.season = await redrawChart(token, st.seasonChannelId!, "activity-season.png", () => `**${d.season.year} season activity** (regular season and playoffs; preseason doesn't count). Redrawn after each advance.${note()}`,
       () => renderActivity({ title: `${d.season.year} season activity`, subtitle: `${lg.name} · games played and missed · through ${d.season.title}`, rows: rowsOf((l) => seasonRows(d, st, l)) }), deadline - Date.now());
@@ -644,10 +653,49 @@ async function postCharts(lg: LinkedLeague, st: ActivityState, d: LeagueData, o:
         return renderActivity({ title: "Activity: all seasons", subtitle: `${lg.name} · total games played and missed · misses per season`, rows, seasonLabels: labels });
       }, deadline - Date.now());
   }
-  return out;
+  return { charts: out, unread: read.unread ? read.note : "" };
 }
 
 const chartsOf = (st: ActivityState): Chart[] => [...(st.seasonChannelId ? ["season" as const] : []), ...(st.cycleChannelId ? ["cycle" as const] : [])];
+
+/** postCharts, never throwing. */
+const tryCharts = (lg: LinkedLeague, st: ActivityState, d: LeagueData, o: { ms?: number; only?: readonly Chart[] } = {}): Promise<Posted> =>
+  postCharts(lg, st, d, o).catch((e) => {
+    console.error("activity charts", (e as Error).message);
+    return { charts: Object.fromEntries(chartsOf(st).map((c) => [c, (e as Error).message])), unread: "" };
+  });
+
+/** After the charts were drawn: what to tell the admins and, once the cycle has `ended`, what's left to try. Changes `st`.
+ *  sofar: the earlier tries this one adds to. sync: only syncs use up the tries, like the wrap-ups. Returns the notes (no names). */
+function chartsDrawn(st: ActivityState, ended: number | null, posted: Posted, sofar: ActivityState["cycleEndPost"] | null, sync: boolean): string[] {
+  const bare = (x: string) => x.replace(/\.$/, "");
+  const why = chartsOf(st).map((c) => posted.charts[c]).find(Boolean);
+  const failed = why ? `couldn't be posted: ${bare(why)}` : "";
+  const unread = posted.unread ? `went up without the free misses: ${bare(posted.unread)}` : "";
+  if (ended == null) {
+    return [failed ? `Activity charts ${failed}; the next advance or an admin edit draws them again` : "", unread ? `Activity charts ${unread}` : ""].filter(Boolean);
+  }
+  // each chart is tried until it's up with its free misses, without posting a good one again, then left alone
+  const done = [...new Set([...(sofar?.done ?? []), ...chartsOf(st).filter((c) => posted.charts[c] === null && !posted.unread)])];
+  if (chartsOf(st).every((c) => done.includes(c))) {
+    st.cycleEndDrawn = ended;
+    delete st.cycleEndPost;
+    return [];
+  }
+  const tries = (sofar?.tries ?? 0) + (sync ? 1 : 0);
+  const problem = `End-of-cycle activity charts ${failed || unread || "couldn't be posted"}`;
+  if (tries < WRAP_RETRIES) {
+    delete st.cycleEndDrawn;
+    st.cycleEndPost = { year: ended, done, tries };
+    return [`${problem}; a /sync or an admin edit tries again`];
+  }
+  st.cycleEndDrawn = ended;
+  delete st.cycleEndPost;
+  return [`${problem}; it stopped after ${WRAP_RETRIES} syncs (an admin edit draws them again)`];
+}
+
+/** The year the cycle ended, when that changes anything (something was granted). */
+const endedFor = (st: ActivityState, d: LeagueData) => (st.admin?.freeMisses?.length ? cycleEnd(st, d) : null);
 
 // ---------- free misses (src/lib/activityPayouts/freeMisses.ts) ----------
 
@@ -769,9 +817,10 @@ async function siteRecords(leagueId: string): Promise<PayoutRecord[]> {
 /** safeFreeLedger for somewhere without the members and payment records to hand: read only when something has been granted.
  *  Never throws. */
 export async function chartFree(leagueId: string, st: ActivityState, d: LeagueData, load: (leagueId: string) => Promise<Member[]> = siteMembers, ms = MEMBERS_MS,
-  records: (leagueId: string) => Promise<PayoutRecord[]> = siteRecords): Promise<{ ledger: FreeLedger | null; note: string }> {
+  records: (leagueId: string) => Promise<PayoutRecord[]> = siteRecords): Promise<{ ledger: FreeLedger | null; note: string; unread?: true }> {
   const raw: unknown = st.admin?.freeMisses;
   if (raw == null || (Array.isArray(raw) && !raw.length)) return { ledger: null, note: "" };
+  if (ms <= 0) return { ledger: null, note: FREE_UNREAD, unread: true };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error("out of time")), ms); });
@@ -779,7 +828,7 @@ export async function chartFree(leagueId: string, st: ActivityState, d: LeagueDa
     return safeFreeLedger(st, d, members, paid);
   } catch (e) {
     console.error("activity: the free misses couldn't be worked out, the members or payments weren't read", (e as Error).message);
-    return { ledger: null, note: FREE_UNREAD };
+    return { ledger: null, note: FREE_UNREAD, unread: true };
   } finally {
     clearTimeout(timer);
   }
@@ -896,7 +945,7 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   catch (e) { console.error("activity: the advance time wasn't noted", lg.slug, (e as Error).message); }
   // a new season: keep last season's totals, start over
   if (st.season !== d.season.year) {
-    if (keepSeason(st, d)) {
+    if (keepSeason(st, d, notes)) {
       await say(st.channelId, { content: `**${st.season} season done.** Final activity totals are kept; counting starts over for ${d.season.year}.` }, "the season-done note");
     }
     Object.assign(st, { season: d.season.year, start: wkOf(d.season.stage, d.season.week), games: {}, wrapped: [], totalsMessageId: null });
@@ -994,7 +1043,7 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   // a totals message that can't be updated mustn't lose the save below
   if (changed || !st.totalsMessageId) await refreshTotals(st, d).catch((e) => console.error("activity totals", (e as Error).message));
   // the cycle just ended: held free misses now clear earlier ones, so the charts are redrawn even with nothing to wrap up
-  const ended = st.admin?.freeMisses?.length ? cycleEnd(st, d) : null;
+  const ended = endedFor(st, d);
   if (ended == null) { delete st.cycleEndDrawn; delete st.cycleEndPost; }
   const due = ended != null && st.cycleEndDrawn !== ended;
   // the games and wrap-ups are saved before any chart is drawn: a slow or failing chart never loses them
@@ -1004,30 +1053,12 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   if (!all && !due) return result();
   const sofar = !all && st.cycleEndPost?.year === ended ? st.cycleEndPost : null;
   const ms = endsAt == null ? CHARTS_MS : Math.min(CHARTS_MS, endsAt - Date.now() - ROUTE_SPARE_MS);
-  const posted = await postCharts(lg, st, d, { ms, only: all ? undefined : chartsOf(st).filter((c) => !sofar?.done.includes(c)) })
-    .catch((e) => { console.error("activity charts", (e as Error).message); return Object.fromEntries(chartsOf(st).map((c) => [c, (e as Error).message])) as Partial<Record<Chart, string | null>>; });
-  if (ended == null) return result();
-  // the end of the cycle: each chart is tried until it's up, without posting the other one again, then left alone
-  const done = [...new Set([...(sofar?.done ?? []), ...chartsOf(st).filter((c) => posted[c] === null)])];
-  const why = chartsOf(st).map((c) => posted[c]).find(Boolean);
-  if (chartsOf(st).every((c) => done.includes(c))) {
-    st.cycleEndDrawn = ended;
-    delete st.cycleEndPost;
-  } else {
-    // only syncs use up the tries, like the wrap-ups
-    const tries = (sofar?.tries ?? 0) + (sync ? 1 : 0);
-    if (tries < WRAP_RETRIES) {
-      delete st.cycleEndDrawn;
-      st.cycleEndPost = { year: ended, done, tries };
-      notes.push(`End-of-cycle activity charts couldn't be posted: ${why}; a /sync or an admin edit tries again`);
-    } else {
-      st.cycleEndDrawn = ended;
-      delete st.cycleEndPost;
-      notes.push(`End-of-cycle activity charts couldn't be posted: ${why}; it stopped after ${WRAP_RETRIES} syncs (an admin edit draws them again)`);
-    }
+  const posted = await tryCharts(lg, st, d, { ms, only: all ? undefined : chartsOf(st).filter((c) => !sofar?.done.includes(c)) });
+  for (const note of chartsDrawn(st, ended, posted, sofar, sync)) notes.push(note);
+  if (ended != null) {
+    try { await save(lg, st); }
+    catch (e) { console.error("activity: the end of the cycle's charts weren't noted", lg.slug, (e as Error).message); }
   }
-  try { await save(lg, st); }
-  catch (e) { console.error("activity: the end of the cycle's charts weren't noted", lg.slug, (e as Error).message); }
   return result();
 }
 
@@ -1195,6 +1226,7 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
   const lg = await leagueBySlug(slug);
   const st0 = lg ? readActivity(lg) : null;
   if (!lg || !st0) return "";
+  let updated = false;
   const out = await withLeagueLock(lg.id, "activity", " Activity tracking was busy; the change counts at the next sync's wrap-up if that week isn't wrapped up yet.", async () => {
     const fresh = await leagueBySlug(slug);
     const st = fresh ? readActivity(fresh) : null;
@@ -1221,19 +1253,24 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
     await say(st.channelId, { content: `✏️ **Updated after /set** · ${weekTitle(d, g.stage, g.week)} · ${st.games[String(g.id)] ? line(d, g, next) : `${label(d.teams.find((t) => t.id === g.away))} @ ${label(d.teams.find((t) => t.id === g.home))}: counted again in this week's wrap-up after the advance`}` }, "the /set update");
     await refreshTotals(st, d).catch((e) => console.error("activity totals", (e as Error).message));
     await save(fresh, st);
-    if (st.wrapped.includes(w)) await postCharts(fresh, st, d).catch((e) => console.error("activity charts", (e as Error).message));
-    return " Activity tracker updated.";
+    updated = true;
+    if (!st.wrapped.includes(w)) return " Activity tracker updated.";
+    // after the cycle's end a chart that doesn't go up is left for the syncs to try, like the end's own
+    const ended = endedFor(st, d);
+    const notes = chartsDrawn(st, ended, await tryCharts(fresh, st, d), null, false);
+    if (ended != null) await save(fresh, st).catch((e) => console.error("activity: the end of the cycle's charts weren't noted", slug, (e as Error).message));
+    return [" Activity tracker updated.", ...notes.map((n) => `${n}.`)].join(" ");
   }, { unread: " Activity tracking couldn't be checked just now; the change counts at the next sync's wrap-up if that week isn't wrapped up yet." }).catch((e) => {
     console.error("activity after /set", slug, (e as Error).message);
     return " The activity tracker couldn't be updated just now.";
   });
-  if (out === " Activity tracker updated.") { await payoutPostStep(slug); await bonusNewsStep(slug); }
+  if (updated) { await payoutPostStep(slug); await bonusNewsStep(slug); }
   return out;
 }
 
 /** Saves the season being counted, before the next one starts. False when nothing was counted (tracking began in its offseason):
- *  that isn't a season of its own. */
-export function keepSeason(st: ActivityState, d: LeagueData): boolean {
+ *  that isn't a season of its own. `problems`: gets what an admin should be told. */
+export function keepSeason(st: ActivityState, d: LeagueData, problems: string[] = []): boolean {
   const last = [...totals(d, st)];
   if (!last.length) return false;
   const year = String(st.season);
@@ -1252,7 +1289,10 @@ export function keepSeason(st: ActivityState, d: LeagueData): boolean {
   try {
     const playoff = playoffMisses(st, d, st.season);
     if (Object.keys(playoff).length) st.historyPlayoffMisses = { ...(st.historyPlayoffMisses || {}), [year]: playoff };
-  } catch (e) { console.error("activity: the season's playoff misses weren't kept", year, (e as Error).message); }
+  } catch (e) {
+    console.error("activity: the season's playoff misses weren't kept", year, (e as Error).message);
+    problems.push(`${year}'s playoff misses couldn't be recorded, so a free miss could be used on one: check that season's free misses`);
+  }
   st.history = { ...(st.history || {}), [year]: Object.fromEntries(last.map(([u, e]) => [u, [e.p, e.m] as [number, number]])) };
   return true;
 }

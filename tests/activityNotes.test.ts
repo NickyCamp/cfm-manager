@@ -26,8 +26,12 @@ test("a run's returned notes are built from counts, week names and that note", (
   const source = fs.readFileSync("src/lib/discord/activity.ts", "utf8");
   const run = source.slice(source.indexOf("async function runActivity("), source.indexOf("async function applyBackfill("));
   const notes = run.split("\n").filter((l) => l.includes("notes.push("));
-  // two of them: a wrap-up Discord wouldn't take, and one dropped (week names only); two for the cycle's end charts (why only)
-  assert.equal(notes.length, 7);
+  // two of them: a wrap-up Discord wouldn't take, and one dropped (week names only); one for what the charts' draw found
+  assert.equal(notes.length, 6);
   assert.ok(notes.some((l) => l.includes("notes.push(recountNote(d, g))")));
-  for (const l of notes) assert.doesNotMatch(l, /label\(|\.user\b|\.name\b/);
+  // the notes made elsewhere and pushed there: the charts' and the rollover's
+  const made = source.slice(source.indexOf("function chartsDrawn("), source.indexOf("const endedFor"));
+  const rollover = source.split("\n").filter((l) => l.includes("playoff misses couldn't be recorded"));
+  assert.equal(rollover.length, 1);
+  for (const l of [...notes, ...rollover, ...made.split("\n")]) assert.doesNotMatch(l, /label\(|\.user\b|\.name\b/);
 });

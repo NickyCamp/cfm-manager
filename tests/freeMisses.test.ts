@@ -16,6 +16,7 @@ import { _test, chartFree, cycleEnd, finalSeasonChoices, FREE_UNREAD, keepSeason
 import { activityAdminAction, activityAdminData } from "../src/lib/discord/activityAdmin";
 import { postModel } from "../src/lib/discord/activityPayoutChannel";
 import { DEFAULT_RATES, freeUsed, offersPlaysAs, payoutRows } from "../src/lib/activityPayouts/rules";
+import { payoutDb } from "../src/lib/activityPayouts/db";
 import { ActivityAdmin } from "../src/app/l/[slug]/admin/activity/ActivityAdmin";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -120,9 +121,31 @@ test("a team's name passed to another account: the two are never one person, whi
   assert.deepEqual([l.freeFor(2027, ["name:pat"]), l.freeFor(2028, ["name:pat"])], [1, 0]);
 });
 
-test("one account every time under a name, and two accounts in one season's entry, are still one person", () => {
-  const same = freeLedger([grant("acct", 5, 2027)], [under(2027, "name:pat", ["acct"]), under(2028, "name:pat", []), under(2028, "acct", ["acct"], 0)]);
-  assert.deepEqual([same.freeFor(2027, ["name:pat"]), same.freeFor(2028, ["name:pat"])], [1, 1]);
+test("a season under a name whose account can't be told isn't the one other holder's", () => {
+  const entries = [under(2027, "name:pat", ["acct"]), under(2028, "name:pat", []), under(2028, "acct", ["acct"], 0)];
+  const l = freeLedger([grant("acct", 5, 2027)], entries);
+  assert.deepEqual([l.freeFor(2027, ["name:pat"]), l.freeFor(2028, ["name:pat"])], [1, 0]);
+  // a grant under the name for that season is for whoever was under it then
+  const named = freeLedger([grant("name:pat", 5, 2028)], entries);
+  assert.deepEqual([named.freeFor(2027, ["name:pat"]), named.freeFor(2028, ["name:pat"])], [0, 1]);
+  // a name nobody's account is known for is one person, season to season
+  const unknown = freeLedger([grant("name:pat", 5, 2027)], [under(2027, "name:pat", []), under(2028, "name:pat", [])]);
+  assert.deepEqual([unknown.freeFor(2027, ["name:pat"]), unknown.freeFor(2028, ["name:pat"])], [1, 1]);
+});
+
+test("two accounts that played under a name in one season: it can't be told, so it isn't the earlier holder's", () => {
+  const miss = (wk: string, u: string) => ({ wk, how: "missed" as const, by: { 1: { u, s: "M" as const } } });
+  const st = { season: 2028, start: "1:0", wrapped: ["1:0", "1:1"], games: { 200: miss("1:0", "First"), 201: miss("1:1", "Second") },
+    history: { "2027": { "name:pat": [1, 1] as [number, number] } }, historyTags: { "2027": { "name:pat": ["first"] } },
+    admin: { names: { first: "Pat", second: "Pat" }, freeMisses: [grant("first", 5, 2027)] } } as unknown as ActivityState;
+  const d = league({ year: 2028, stage: 1, week: 2 }, [team(1, "AAA", "Second")]);
+  const free = () => { const l = safeFreeLedger(st, d, [], []).ledger!; return [l.freeFor(2027, ["name:pat"]), l.freeFor(2028, ["name:pat"])]; };
+  assert.deepEqual(free(), [1, 0]);
+  st.admin!.freeMisses = [grant("name:pat", 5, 2028)];
+  assert.deepEqual(free(), [0, 2]);
+});
+
+test("one account under a name, and two accounts in one season's entry, are still one person", () => {
   const both = freeLedger([grant("old", 5, 2027)], [under(2027, "name:pat", ["old", "new"]), under(2028, "new", ["new"])]);
   assert.deepEqual([both.freeFor(2027, ["name:pat"]), both.freeFor(2028, ["new"])], [1, 1]);
 });
@@ -260,7 +283,7 @@ test("payment records that can't be read leave the free misses out with a note, 
   const x = twoNames();
   assert.equal(safeFreeLedger(x.w.st, x.w.d, x.members, null).note, FREE_UNREAD);
   const read = async () => { throw new Error("down"); };
-  assert.deepEqual(await chartFree("league-a", x.w.st, x.w.d, async () => x.members, 20, read), { ledger: null, note: FREE_UNREAD });
+  assert.deepEqual(await chartFree("league-a", x.w.st, x.w.d, async () => x.members, 20, read), { ledger: null, note: FREE_UNREAD, unread: true });
 });
 
 test("a free miss reading that fails is read again without any, with the note: it never stops the figures", (t) => {
@@ -500,7 +523,7 @@ test("members that can't be read, or are too slow, leave the free misses out wit
   const st = { season: 2027, games: {}, wrapped: [], admin: { freeMisses: [grant("user3", 1, 2027)] } } as unknown as ActivityState;
   const d = smallLeague();
   for (const load of [async () => { throw new Error("down"); }, () => new Promise<never>(() => {})]) {
-    assert.deepEqual(await chartFree("league-a", st, d, load, 20, async () => []), { ledger: null, note: FREE_UNREAD });
+    assert.deepEqual(await chartFree("league-a", st, d, load, 20, async () => []), { ledger: null, note: FREE_UNREAD, unread: true });
   }
   assert.equal((await chartFree("league-a", st, d, async () => [], 20, async () => [])).note, "");
   // with nothing granted they aren't read at all
@@ -971,10 +994,10 @@ test("the games and wrap-ups are saved before any chart is drawn, and a chart th
     return "hang";
   };
   const started = Date.now();
-  const out = await syncActivity(x.slug, { endsAt: Date.now() + 14_000 });
-  assert.ok(Date.now() - started < 9_000, "gave up with time to spare");
+  const out = await syncActivity(x.slug, { endsAt: Date.now() + 18_000 });
+  assert.ok(Date.now() - started < 13_000, "gave up with time to spare");
   assert.deepEqual(savedFirst, ["1:0", "1:1"]);
-  assert.match(out, /End-of-cycle activity charts couldn't be posted: it ran out of time; a \/sync or an admin edit tries again/);
+  assert.match(out, /End-of-cycle activity charts couldn't be posted: it ran out of time \(the channel may be left empty\); a \/sync or an admin edit tries again/);
   assert.deepEqual([x.st().cycleEndDrawn, x.st().cycleEndPost!.done], [undefined, ["season"]]);
 });
 
@@ -982,13 +1005,21 @@ test("a chart whose clearing outlasts the time isn't posted afterwards", async (
   t.mock.method(console, "error", () => {});
   const x = await atTheEnd();
   const real = globalThis.fetch;
+  let read = false, answered = () => {};
+  const late = new Promise<void>((r) => { answered = r; });
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
-    if ((init?.method ?? "GET") === "GET" && String(input).includes(`/channels/${x.channels.season}/messages`)) await new Promise((r) => setTimeout(r, 3_500));
+    if ((init?.method ?? "GET") !== "GET" || !String(input).includes(`/channels/${x.channels.season}/messages`)) return real(input, init);
+    read = true;
+    await new Promise((r) => setTimeout(r, 5_000));
+    answered();
     return real(input, init);
   }) as typeof fetch;
   const before = x.posts(x.channels.season);
-  await syncActivity(x.slug, { endsAt: Date.now() + 12_500 });
-  await new Promise((r) => setTimeout(r, 2_500));
+  const out = await syncActivity(x.slug, { endsAt: Date.now() + 14_000 });
+  assert.equal(read, true, "the time ran out while the channel was being cleared, not before");
+  assert.match(out, /the channel may be left empty/);
+  await late;
+  await new Promise((r) => setTimeout(r, 300));
   globalThis.fetch = real;
   assert.equal(x.posts(x.channels.season), before);
 });
@@ -1329,4 +1360,289 @@ test("a payment's free miss follows the account it was sent to, when nothing els
 test("a paid season they're no longer listed in keeps the free miss it used", () => {
   const r = applyFreeMisses([grant("a", 1, 2027)], misses([2028, 1]), null, { 2029: 1 });
   assert.deepEqual([r.used, r.left], [{ 2029: 1 }, 0]);
+});
+
+// ---------- which free miss a payment keeps ----------
+
+test("a paid season keeps the grants least use to earlier seasons", () => {
+  const g = [grant("a", 1, 2027), grant("a", 1, 2028)];
+  const seasons = misses([2027, 1], [2028, 1]);
+  for (const paid of [{ 2028: 1 }, { 2027: 1 }, { 2027: 1, 2028: 1 }] as Record<number, number>[]) {
+    assert.deepEqual(applyFreeMisses(g, seasons, null, paid).used, { 2027: 1, 2028: 1 }, JSON.stringify(paid));
+  }
+  // that season's own grant before any that could serve another season
+  assert.deepEqual(applyFreeMisses([only("a", 1, 2028), grant("a", 1, 2028)], misses([2028, 1], [2029, 1]), null, { 2028: 1 }).used, { 2028: 1, 2029: 1 });
+});
+
+/** Alpha missed once in 2027 (kept) and once in 2028 (over), with a grant from each season on. */
+function twoSeasons() {
+  const x = paying([], { settings: {}, st: state([{ 1: ["Alpha", "M"] }]), d: league({}, [team(1, "AAA", "Alpha")]) });
+  x.w.st.seed!.rows = [];
+  assert.equal(keepSeason(x.w.st, x.w.d), true);
+  Object.assign(x.w.st, { season: 2028, start: "1:0", games: { 200: { wk: "1:0", how: "played", by: { 1: { u: "Alpha", s: "M" } } } }, wrapped: ["1:0"] });
+  x.w.d = league({ year: 2028 }, [team(1, "AAA", "Alpha")]);
+  x.give(grant("alpha", 1, 2027), grant("alpha", 1, 2028));
+  return x;
+}
+
+test("order: two seasons with a grant each, paid in either order: both keep a free miss and are paid in full", async () => {
+  for (const order of [[2028, 2027], [2027, 2028]]) {
+    const x = twoSeasons();
+    for (const season of order) assert.equal((await x.pay("alpha", DEFAULT_RATES.base, "pay", season)).status, 200, `${order}: ${season}`);
+    for (const season of order) {
+      const r = (await x.view(season)).rows.find((row) => row.key === "alpha")!;
+      assert.deepEqual([r.free, r.paid, r.difference], [1, DEFAULT_RATES.base, 0], `${order}: ${season}`);
+    }
+  }
+});
+
+// ---------- reads that fail or run out of time ----------
+
+/** Every read of `table` from now on is never answered. */
+function hang(x: ReturnType<typeof tracked>, table: string) {
+  const client = x.db.client as unknown as { from: (t: string) => unknown };
+  const from = client.from;
+  const never: object = new Proxy({}, { get: (_t, k) => (k === "then" ? () => {} : () => never) });
+  client.from = (t) => (t === table ? never : from(t));
+}
+const failReads = (x: ReturnType<typeof tracked>) => { x.db.hooks.fail = (op) => (op.table === "activity_payouts" ? { message: "timeout" } : null); };
+const UNREAD_NOTE = /End-of-cycle activity charts went up without the free misses: Free misses couldn.t be worked out just now, so none are counted; a \/sync or an admin edit tries again/;
+
+test("the end of the cycle isn't done while the payments can't be read: said, tried again, and given up after five syncs", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = await atTheEnd();
+  failReads(x);
+  assert.match(String(await x.sync()), UNREAD_NOTE);
+  assert.deepEqual([x.st().cycleEndDrawn, x.st().cycleEndPost], [undefined, { year: 2027, done: [], tries: 1 }]);
+  x.db.hooks.fail = undefined;
+  await x.sync();
+  assert.equal(x.st().cycleEndDrawn, 2027);
+  assert.doesNotMatch(String(x.discord.sent("POST", x.path(x.channels.cycle)).at(-1)!.body.content), /Free misses/);
+
+  const y = await atTheEnd();
+  failReads(y);
+  for (let tries = 1; tries < 5; tries++) assert.match(String(await y.sync()), UNREAD_NOTE);
+  assert.match(String(await y.sync()), /went up without the free misses.*it stopped after 5 syncs/);
+  assert.equal(y.st().cycleEndDrawn, 2027);
+});
+
+test("a wrap-up's charts that go up without the free misses, or don't go up, are said", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = beforeAnyMiss();
+  await x.sync();
+  await x.add("user3", 1);
+  failReads(x);
+  assert.match(String(await x.act({ op: "free", person: "user4", count: 1, label: "x", season: 2027, onward: true })),
+    /Activity charts went up without the free misses: Free misses couldn.t be worked out/);
+  x.db.hooks.fail = undefined;
+  x.discord.on = (m, p) => (m === "POST" && p === `/channels/${x.channels.cycle}/messages` ? new Response("{}", { status: 403 }) : undefined);
+  const note = /Activity charts couldn't be posted: The bot can't post in that channel\..*; the next advance or an admin edit draws them again\./;
+  assert.match(await x.act({ op: "final", season: 2027 }), note);
+  x.use({ ...smallLeague(), season: { ...x.data().season, week: 1, title: "Week 2" } });
+  assert.match(String(await x.sync()), note);
+});
+
+test("running out of time after a chart's channel was cleared is said", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = tracked();
+  x.discord.on = (m, p) => (m === "POST" && p === `/channels/${x.channels.season}/messages` ? "hang" : undefined);
+  const out = await syncActivity(x.slug, { endsAt: Date.now() + 18_000 });
+  assert.match(out, /Activity charts couldn't be posted: it ran out of time \(the channel may be left empty\)/);
+});
+
+test("/set after the cycle's end: a chart that doesn't go up is said, and left for the syncs", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = await atTheEnd();
+  await x.sync();
+  assert.equal(x.st().cycleEndDrawn, 2027);
+  // a league with a wallet and the payout post switched on, so the redraw after /set can be seen
+  const token = process.env.UNBELIEVABOAT_TOKEN;
+  process.env.UNBELIEVABOAT_TOKEN = "test";
+  t.after(() => { if (token === undefined) delete process.env.UNBELIEVABOAT_TOKEN; else process.env.UNBELIEVABOAT_TOKEN = token; });
+  Object.assign(x.settings(), { activityPayoutPosting: true, tickets: { enabled: false, field: "cash", mode: "prize" } });
+  x.row().settings_rev = Number(x.row().settings_rev) + 1;
+  x.use({ ...x.data(), games: x.data().games.map((g) => (g.id === 2 ? { ...g, final: true, simmed: false, as: 3, hs: 7 } : g)) });
+  x.refuse();
+  const listed = () => x.discord.sent("GET", /^\/guilds\/[^/]+\/channels$/).length;
+  const before = listed();
+  assert.match(await activityAfterForce(x.slug, 2), /^ Activity tracker updated\. End-of-cycle activity charts couldn't be posted: .*; a \/sync or an admin edit tries again\.$/);
+  assert.ok(listed() > before, "the payout post is still redrawn");
+  assert.deepEqual([x.st().cycleEndDrawn, x.st().cycleEndPost], [undefined, { year: 2027, done: ["season"], tries: 0 }]);
+  x.ok();
+  const season = x.posts(x.channels.season), cycle = x.posts();
+  await x.sync();
+  assert.deepEqual([x.posts(x.channels.season) - season, x.posts() - cycle, x.st().cycleEndDrawn], [0, 1, 2027]);
+});
+
+test("with no time left the members and payments aren't read", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let reads = 0;
+  const st = { season: 2027, games: {}, wrapped: [], admin: { freeMisses: [grant("user3", 1, 2027)] } } as unknown as ActivityState;
+  const read = async () => { reads++; return []; };
+  for (const ms of [0, -5]) assert.deepEqual(await chartFree("league-a", st, smallLeague(), read, ms, read), { ledger: null, note: FREE_UNREAD, unread: true });
+  assert.equal(reads, 0);
+});
+
+test("payments that are slow to read get only the time the route has left", { timeout: 30_000 }, async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = beforeAnyMiss();
+  await x.sync();
+  await x.add("user3", 1);
+  hang(x, "activity_payouts");
+  x.use({ ...smallLeague(), season: { ...x.data().season, week: 1, title: "Week 2" } });
+  const started = Date.now();
+  const out = await syncActivity(x.slug, { endsAt: Date.now() + 12_000 });
+  assert.ok(Date.now() - started < 6_000);
+  assert.match(out, /Activity charts couldn't be posted: there was no time left/);
+});
+
+test("playoff misses that can't be recorded at the rollover are said in the update's notes", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const w = discordWorld();
+  const x = playoffs();
+  const rec = Object.values(x.st.games)[1], by = rec.by;
+  Object.defineProperty(rec, "by", { enumerable: true, get: () => { if (new Error().stack!.includes("playoffMisses")) throw new Error("bad record"); return by; } });
+  const out = await _test.runActivity(w.lg(), x.st, league({ year: 2028, stage: 1, week: 0 }, [team(1, "AAA", "Alpha")]));
+  assert.match(out, /2027's playoff misses couldn't be recorded, so a free miss could be used on one/);
+});
+
+// ---------- the record's free: mark ----------
+
+test("order: a refused payment's mark is replaced when the retry uses no free miss, so the next grant lands where it should", async () => {
+  const x = paying([grant("alpha", 1, 2027)]);
+  x.w.st.seed!.rows[0].misses = [1];
+  x.w.answer = async () => ({ ok: false, id: null, error: "UnbelievaBoat 400: no" });
+  await x.pay("alpha", 70_000);
+  x.take();
+  Object.values(x.w.st.games)[0].by["1"].s = "P";
+  x.w.answer = async () => ({ ok: true, id: 9 });
+  assert.equal((await x.pay("alpha", 70_000)).status, 200);
+  assert.deepEqual(x.w.rows.map((r) => [r.amount, r.misses, freeUsed(r as never, 2)]), [[70_000, 2, 0]]);
+  x.give(grant("alpha", 1, 2026));
+  const ledger = safeFreeLedger(x.w.st, x.w.d, [], x.w.rows as never).ledger!;
+  assert.equal(ledger.freeFor(2026, ["alpha"]), 1);
+  assert.equal((await x.row("Alpha")).difference, 0);
+});
+
+test("order: a difference still waiting on UnbelievaBoat keeps its free miss; settled as not sent, it's free to move", async () => {
+  for (const [as, old] of [["paid", 0], ["failed", 1]] as const) {
+    const x = twoNames([]);
+    await x.payOld();
+    await x.payNew();
+    x.give(grant("new", 1, 2027));
+    x.w.answer = async () => { throw new Error("timed out"); };
+    await x.send("difference", (await x.of("new", 2028)).difference, "new", 2028);
+    x.links.mark();
+    assert.equal((await x.of("old", 2027)).free, 0, "it may have gone through");
+    const row = x.w.rows.find((r) => r.status === "paying")!;
+    assert.equal((await postPayouts("tst", { op: "resolve", season: 2028, id: row.id, as }, x.deps)).status, 200);
+    assert.equal((await x.of("old", 2027)).free, old, as);
+  }
+});
+
+test("a free: mark that isn't whole reads as none used", () => {
+  for (const a of ["free:2:", "free:x:1", "free:2:1x", "free:2", "xfree:2:1", "free:21:1"]) assert.equal(freeUsed({ aliases: [a] }, 2), 0, a);
+  assert.equal(freeUsed({ aliases: ["free:2:1", "free:3:2"] }, 2), 1);
+});
+
+test("every season's payment records are read, past the first page", async () => {
+  const rows = Array.from({ length: 1001 }, (_, i) => ({
+    id: String(i).padStart(5, "0"), league_id: "l", season: i === 1000 ? 2028 : i % 2 ? 2027 : 2029, status: "paid", amount: i === 1000 ? 1 : 0, misses: 0,
+    user_key: i === 1000 ? "new" : `u${i}`, aliases: i === 1000 ? ["new", "free:0:1"] : [], discord_user_id: null,
+  }));
+  const client = { from: () => {
+    const tests: ((r: Record<string, unknown>) => boolean)[] = [];
+    let span = [0, 999];
+    const q = {
+      select: () => q, order: () => q, range: (a: number, b: number) => { span = [a, b]; return q; },
+      eq: (c: string, v: unknown) => { tests.push((r) => r[c] === v); return q; },
+      then: (ok: (v: unknown) => unknown) => Promise.resolve({ data: rows.filter((r) => tests.every((f) => f(r))).slice(span[0], span[1] + 1), error: null }).then(ok),
+    };
+    return q;
+  } };
+  const db = payoutDb(() => client as never);
+  const all = await db.list("l", null), one = await db.list("l", 2027);
+  assert.ok(all.ok && one.ok);
+  assert.deepEqual([all.rows.length, one.rows.length, one.rows.every((r) => r.season === 2027)], [1001, 500, true]);
+  const x = twoNames();
+  x.links.mark();
+  assert.equal(safeFreeLedger(x.w.st, x.w.d, x.members, all.rows).ledger!.freeFor(2027, ["old"]), 0, "the one on the second page is pinned");
+});
+
+// ---------- a reading that fails never takes the tab or the charts with it ----------
+
+/** A grant that reads well until the ledger is asked for a season's figure. */
+function breaking(person: string): FreeGrant {
+  const g = grant(person, 1, 2027);
+  return Object.defineProperty(g, "count", { enumerable: true, get: () => { if (new Error().stack!.includes("freeFor")) throw new Error("bad ledger"); return 1; } });
+}
+
+test("a ledger that fails as it's read: the payout tab still shows, with the note and no free misses", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = paying([breaking("alpha")]);
+  const view = await x.view();
+  assert.equal(view.freeNote, FREE_UNREAD);
+  assert.deepEqual(money(view.rows.find((r) => r.name === "Alpha")!), [3, 0, 55_000]);
+});
+
+test("a ledger that fails as it's read: the charts are still posted, with the note", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const w = discordWorld();
+  const ids = ["activity-tracker-week", "activity-tracker-season", "activity-tracker-cycle"].map((name) => w.discord.add({ name }));
+  const st: ActivityState = { categoryId: "cat", channelId: ids[0], seasonChannelId: ids[1], cycleChannelId: ids[2], totalsMessageId: "totals", season: 2027, start: "1:0", games: {}, wrapped: [], admin: { freeMisses: [breaking("user3")] } };
+  const out = await _test.runActivity(w.lg(), st, smallLeague(), true);
+  assert.doesNotMatch(out, /couldn't be posted/);
+  for (const id of ids.slice(1)) assert.match(String(w.discord.sent("POST", new RegExp(`${id}/messages`))[0].body.content), /Free misses couldn.t be worked out/);
+});
+
+// ---------- the last week's wrap-up and the admin's edits ----------
+
+/** user1 missed once in 2026 and holds two; the league has advanced to the offseason and nothing has synced since. */
+async function advanced(o: { final: boolean; held: boolean }) {
+  const x = tracked({ history: { "2026": { user1: [1, 1] } } });
+  await x.sync();
+  if (o.held) await x.add("user1", 2);
+  if (o.final) await x.act({ op: "final", season: 2027 });
+  x.use({ ...x.data(), season: { ...x.data().season, stage: 2, week: 1, title: "Offseason" } });
+  assert.equal(cycleEnd(x.st(), x.data()), null, "nothing is over until the last week is counted");
+  assert.deepEqual(x.st().wrapped, ["1:0"]);
+  const figures = () => { const l = x.ledger(); return [l.freeFor(2027, ["user1"]), l.endFor(2026, ["user1"]), x.st().cycleEndDrawn]; };
+  return { ...x, figures };
+}
+
+test("order: after the advance, before the sync: the final mark set or cleared, a grant added or removed", async () => {
+  const set = await advanced({ final: false, held: true });
+  await set.act({ op: "final", season: 2027 });
+  assert.deepEqual([set.st().wrapped, set.figures()], [["1:0", "1:1"], [1, 1, 2027]], "marked");
+  const cleared = await advanced({ final: true, held: true });
+  await cleared.act({ op: "final", season: "" });
+  assert.deepEqual(cleared.figures(), [1, 0, undefined], "cleared");
+  const added = await advanced({ final: true, held: false });
+  await added.add("user1", 2);
+  assert.deepEqual(added.figures(), [1, 1, 2027], "added");
+  const removed = await advanced({ final: true, held: true });
+  await removed.remove();
+  assert.deepEqual([removed.st().wrapped, safeFreeLedger(removed.st(), removed.data(), [], []).ledger, removed.st().cycleEndDrawn], [["1:0", "1:1"], null, undefined], "removed");
+});
+
+test("order: the final mark over a refused or unanswered payment, then settled as not sent", async () => {
+  for (const how of ["refused", "unanswered"]) {
+    const x = paying([grant("alpha", 1, 2027)]);
+    x.w.answer = how === "refused" ? async () => ({ ok: false, id: null, error: "UnbelievaBoat 400: no" }) : async () => { throw new Error("timed out"); };
+    await x.pay("alpha", 70_000);
+    const mark = (year: number | null) => { x.w.st.admin = { ...x.w.st.admin, finalSeason: year == null ? null : { year, at: "", by: "Commish" } }; };
+    mark(2027);
+    if (how === "unanswered") {
+      assert.equal((await x.row("Alpha")).status, "paying");
+      assert.equal((await postPayouts("tst", { op: "resolve", season: 2027, id: x.w.rows[0].id, as: "failed" }, x.deps)).status, 200);
+    }
+    const r = await x.row("Alpha");
+    assert.deepEqual([r.status, r.free, r.canPay, r.canMark, r.paid], ["final", 1, false, false, 0], how);
+    assert.equal((await x.pay("alpha", 70_000)).status, 409, how);
+    assert.equal(x.w.calls.length, 1, how);
+    mark(null);
+    x.w.answer = async () => ({ ok: true, id: 9 });
+    assert.equal((await x.pay("alpha", 70_000)).status, 200, how);
+    assert.deepEqual(x.w.rows.map((row) => [row.amount, row.misses, freeUsed(row as never, 2)]), [[70_000, 2, 1]], how);
+  }
 });
