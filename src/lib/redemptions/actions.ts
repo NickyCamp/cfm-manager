@@ -5,6 +5,7 @@ import { countsAsGrantUse, eventPhase, isExpired, isPublished } from "./holdings
 import { DEFAULT_REDEMPTION_CATALOG, grantChoices, grantLabel } from "./inventory";
 import { CUSTOM_KEY, CUSTOM_TEXT_MAX, specialOf } from "./specials";
 import type { GrantUse, Redemption, RedemptionEvent, RedemptionOption, SpecialDef } from "./types";
+import { weekHeld, type SeasonNow } from "./wheel";
 
 export const TITLE_MAX = 80;
 export const LABEL_MAX = 40;
@@ -242,12 +243,18 @@ export async function publishAndPost(db: RedemptionDb, now: Date, input: { event
   return done;
 }
 
-/** Hides a live event again, only while nobody has picked from it. */
-export async function unpublishEvent(db: RedemptionDb, input: { eventId: unknown }): Promise<PublishDone | Fail> {
+/** Hides a live event again, only while nobody has picked from it. A wheel whose week has passed stays as it is (Nick, 2026-12-29), so it
+ *  needs `season` (where the league stands in the synced data) unless it is stamped. */
+export async function unpublishEvent(db: RedemptionDb, input: { eventId: unknown }, season?: () => Promise<SeasonNow | null>): Promise<PublishDone | Fail> {
   if (!isId(input.eventId)) return badRequest();
   const event = await db.event(input.eventId);
   if (!event) return noEvent();
   if (!isPublished(event)) return fail("already", `${event.title} is already a draft.`);
+  if (event.kind === "wheel") {
+    const held = weekHeld(event, event.useBy == null && season ? await season() : null);
+    if (held === "passed") return fail("locked", `${event.title}'s use-by (the advance out of Week ${event.useByWeek}) has passed, so it can't go back to a draft. A passed wheel stays closed: make a new one.`);
+    if (held === "unknown") return fail("unavailable", `Couldn't read the league data, which says whether Week ${event.useByWeek} has passed. Nothing was changed. Try again in a minute.`);
+  }
   const done = await db.unpublishEvent(event.id);
   if (done === "not_found") return noEvent();
   if (done === "redeemed") return fail("locked", event.kind === "wheel" ? "Someone has been given a reward from this wheel, so it can't go back to a draft." : "Someone has already redeemed, so this event can't go back to a draft.");

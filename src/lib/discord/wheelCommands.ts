@@ -38,7 +38,7 @@ const realDeps: WheelCmdDeps = {
   events: async (leagueId) => (await import("@/lib/redemptions/db")).loadEvents(leagueId),
   linked: async (discordId) => (await (await import("@/lib/tickets")).userForDiscord(discordId)) != null,
   now: () => new Date(),
-  season: async (slug) => (await import("@/lib/redemptions/site")).seasonNow(slug),
+  season: async (slug) => (await import("@/lib/redemptions/seasonNow")).seasonNow(slug),
   assigned: (leagueId, eventId, discordId, by) => postWheelReward(leagueId, eventId, discordId, by),
   flipped: (leagueId, redemptionId, by) => postWheelFlip(leagueId, redemptionId, by),
 };
@@ -57,7 +57,7 @@ function onlyWheel(events: readonly RedemptionEvent[], now: Date): { id: string 
 
 function postsNote(problems: string[] | null): string {
   if (problems == null) return "\nThere are no Redemption channels in this server, so nothing was posted (/redemptionchannels makes them).";
-  return problems.length ? `\n⚠️ Recorded, but a post didn't go out (${problems.slice(0, 3).join("; ")}). /redemptionupdate redraws the tracker.` : "";
+  return problems.length ? `\n⚠️ Recorded, but a post didn't go out (${problems.slice(0, 3).join("; ")}). Run the same command again to post what's missing; /redemptionupdate redraws the tracker.` : "";
 }
 
 const items = (list: readonly { label: string; qty: number }[]) => list.map((i) => `${i.qty} × ${plain(i.label)}`).join(", ");
@@ -83,8 +83,14 @@ export async function wheelCmd(league: { id: string; slug: string }, i: WheelInt
       const reward = value(i, "reward"), roll = value(i, "roll");
       if (reward != null && !isId(reward)) return "Pick the reward from the list as you type, or give the number they rolled with `roll:`.";
       const r = await assignReward(db, deps.now(), { eventId, discordId: member, optionId: reward, roll, by, requestId: randomUUID(), season });
-      if (!r.ok) return r.error;
-      const linked = await deps.linked(member).catch(() => true); // a failed check says nothing
+      if (!r.ok) {
+        // they have one already: a retry after a post failed, or after the answer to the save was lost, posts what is missing
+        if (r.code !== "already") return r.error;
+        const missed = await deps.assigned(leagueId, eventId, member, by);
+        return r.error + (missed?.length ? postsNote(missed) : "");
+      }
+      // a failed check says nothing to the admin
+      const linked = await deps.linked(member).catch((e: Error) => { console.error(`discord /${name}: couldn't check whether ${member} is linked: ${e.message}`); return true; });
       const problems = await deps.assigned(leagueId, eventId, member, by);
       return `🎡 Gave <@${member}> **${plain(r.option)}** (roll ${rollText(r.roll)}) from **${plain(r.title)}**: ${items(r.items)}. ${wheelUseByText(r.week)}.`
         + (linked ? "" : "\nThey haven't linked their Discord account yet: they need /connect before they can use it.")
@@ -92,7 +98,12 @@ export async function wheelCmd(league: { id: string; slug: string }, i: WheelInt
     }
     const flip: Flip = name === "wheeldouble" ? "doubled" : "busted";
     const r = await flipReward(db, deps.now(), { eventId, discordId: member, flip, by, requestId: randomUUID(), season });
-    if (!r.ok) return r.error;
+    if (!r.ok) {
+      if (!r.same) return r.error;
+      // this very flip is recorded already: post what is missing of it
+      const missed = await deps.flipped(leagueId, r.same, by);
+      return r.error + (missed?.length ? postsNote(missed) : "");
+    }
     const problems = await deps.flipped(leagueId, r.redemptionId, by);
     return (flip === "doubled"
       ? `🪙 Doubled <@${member}>'s **${plain(r.option)}** from **${plain(r.title)}**: ${items(r.items)}.`

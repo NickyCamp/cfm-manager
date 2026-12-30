@@ -32,7 +32,7 @@ export type AdminData = {
   awardsOpen: boolean;    // regular season still being played
   prize: PrizeRules | null; // the weekly prize league (Option B) is on: /betcap doesn't apply
   redemptions: RedemptionSummary; // special redemption events (src/lib/redemptions)
-  wheels: SummaryWheel[] | null; // null: couldn't be read, and the Wheels section is left out
+  wheels: SummaryWheel[] | null | "error"; // null: no migration yet, and the section is left out; "error": it says it couldn't read them
   rules: RulesEditorData | null; // the Rules tab; null: it couldn't be loaded
 };
 

@@ -367,6 +367,27 @@ test("#spins that can't be made says so and the other channels are still set up"
   }
 });
 
+test("#spins whose permissions Discord refuses is made without them, and the reply asks for a check instead of calling it open", async (t) => {
+  const s = setup([]);
+  const inner = s.discord.dc;
+  const deps: SetupDeps = {
+    dc: (async (method: string, path: string, body?: Row) => (method === "POST" && body?.name === "spins" && body.permission_overwrites
+      ? { ok: false, status: 403, data: {} } : inner(method, path, body))) as never,
+    lock: async () => [{ id: GUILD, type: 0, allow: "0", deny: "0" }],
+    league: async () => s.lg,
+    save: async (_id, cfg) => { s.lg.settings.redemption = cfg; return { ok: true }; },
+    serial: (_id, _busy, work) => work(),
+  };
+  const said: string[] = [];
+  t.mock.method(console, "error", (...a: unknown[]) => { said.push(a.map(String).join(" ")); });
+  const reply = await redemptionChannelsCmd("test", deps);
+  const id = (s.lg.settings.redemption as RedemptionChannels).spinsChannelId;
+  assert.ok(id);
+  assert.ok(reply.includes(`Made <#${id}>, but Discord refused the channel's permissions; check that members can send messages in #spins.`), reply);
+  assert.doesNotMatch(reply, /members can talk there/);
+  assert.ok(said.some((l) => /Discord refused the permissions of #spins/.test(l)), said.join("\n"));
+});
+
 test("the two commands are registered with short descriptions", () => {
   for (const name of ["redemptionchannels", "redemptionupdate"]) {
     const c = COMMANDS.find((x) => x.name === name) as { description: string; options?: { name: string; description: string; autocomplete?: boolean }[] };

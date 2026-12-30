@@ -72,6 +72,7 @@ test("only an admin's insert gives a wheel reward, once posted, one per member, 
   await refused(() => give(id, "m1", o.id), "23505");
   await refused(() => rows("update public.redemptions set flip = 'tripled' where id = $1", [r.id]), "23514");
   await rows("update public.redemptions set flip = 'doubled' where id = $1", [r.id]);
+  await rows("update public.redemptions set flip_log_message_id = 'log-1' where id = $1", [r.id]); // the flip's line in #redemption-log
   // cancelled: the member can be given another, not flipped
   await rows("update public.redemptions set status = 'cancelled' where id = $1", [r.id]);
   const [again] = await give(id, "m1", o.id);

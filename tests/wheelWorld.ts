@@ -57,7 +57,8 @@ export function fakeClient(tables: Record<string, Row[]>, fault: { now: DbFault 
       if (change) hit.forEach((r) => Object.assign(r, structuredClone(change!)));
       for (const s of [...sorts].reverse()) hit = [...hit].sort((a, b) => String(a[s.col] ?? "").localeCompare(String(b[s.col] ?? "")) * (s.asc ? 1 : -1));
       if (window) hit = hit.slice(window[0], window[1] + 1);
-      return { data: structuredClone(hit), count: hit.length, error: null };
+      // as the real database: no more than 1,000 rows come back to one read
+      return { data: structuredClone(hit.slice(0, 1000)), count: hit.length, error: null };
     };
     const q = {
       select: (list?: string) => { cols = list ?? ""; return q; },
@@ -65,6 +66,7 @@ export function fakeClient(tables: Record<string, Row[]>, fault: { now: DbFault 
       update: (patch: Row) => { change = patch; return q; },
       delete: () => { removing = true; return q; },
       eq: (col: string, v: unknown) => { tests.push((r) => (r[col] && typeof r[col] === "object" ? isDeepStrictEqual(r[col], JSON.parse(String(v))) : r[col] === v)); return q; },
+      neq: (col: string, v: unknown) => { tests.push((r) => r[col] !== v); return q; },
       is: (col: string, v: unknown) => { tests.push((r) => (r[col] ?? null) === v); return q; },
       in: (col: string, list: unknown[]) => { tests.push((r) => list.includes(r[col])); return q; },
       not: (col: string) => { tests.push((r) => r[col] != null); return q; },
@@ -260,6 +262,10 @@ export function world(o: { events?: Row[]; posted?: boolean; cfg?: RedemptionCha
     data: async () => {
       if (state.data === "throw") throw new Error("storage is down");
       return state.data === "none" || !state.season ? null : { players: [], season: state.season };
+    },
+    season: async () => {
+      if (state.data === "throw") throw new Error("storage is down");
+      return state.data === "ok" ? state.season : null;
     },
     posts, now, log: (m) => logs.push(m),
   };

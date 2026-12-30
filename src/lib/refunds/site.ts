@@ -294,7 +294,8 @@ async function askForRefund(league: League, who: Requester, input: { kind: Refun
 async function unlockFor(league: League, by: string, input: { redemptionId: unknown; optionItemId: unknown }): Promise<ActionReply> {
   try {
     const db = redemptionDb(league.id);
-    const r = await unlockItem({ redemption: db.redemption, event: db.event, usesOf: db.usesOf, addUnlock: db.addUnlock! }, new Date(), { ...input, by });
+    const season = async () => (await import("@/lib/redemptions/seasonNow")).seasonNow(league.slug);
+    const r = await unlockItem({ redemption: db.redemption, event: db.event, usesOf: db.usesOf, addUnlock: db.addUnlock! }, new Date(), { ...input, by }, season);
     if (!r.ok) { console.error(`redemptions: ${by} couldn't unlock ${String(input.optionItemId)} of pick ${String(input.redemptionId)}: ${r.error}`); return reply(r.code === "bad" ? 400 : r.code === "not_found" ? 404 : 409, r.error); }
     console.error(`redemptions: ${by} unlocked ${String(input.optionItemId)} of pick ${String(input.redemptionId)}`);
     afterResponse(async () => { const { postUnlock } = await import("@/lib/discord/redemptionTracker"); await postUnlock(league.id, { eventId: r.eventId, event: r.event, discordId: r.discordId, by, item: r.item, left: r.left }); });

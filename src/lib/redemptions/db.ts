@@ -88,9 +88,9 @@ const wheelColsMissing = new WeakMap<Client, number>();
 const knownMissing = (m: WeakMap<Client, number>, client: Client) => (m.get(client) ?? 0) > Date.now();
 
 /** A read of the picks: with the coin flip, then (once it's known to be missing for this client) without. */
-async function pickRead<T>(client: Client, extra: string, read: (cols: string) => PromiseLike<{ data: T; error: DbError | null }>): Promise<{ data: T; error: DbError | null }> {
+async function pickRead<T>(client: Client, extra: string, read: (cols: string) => PromiseLike<{ data: T; error: DbError | null }>, wheelExtra = ""): Promise<{ data: T; error: DbError | null }> {
   if (!knownMissing(wheelColsMissing, client)) {
-    const r = await read(`${REDEMPTION_COLS}, flip${extra}`);
+    const r = await read(`${REDEMPTION_COLS}, flip${wheelExtra}${extra}`);
     if (!r.error || !noColumn(r.error) || isMissing(r.error)) return r;
     wheelColsMissing.set(client, Date.now() + COLS_MISSING_MS);
   }
@@ -450,7 +450,13 @@ export async function loadPassedDates(now: Date, client: Client = supabaseAdmin)
 }
 
 export type PostUse = { row: QueueRow; eventId: string; logMessageId: string | null };
-export type PostPick = Redemption & { logMessageId: string | null };
+export type PostPick = Redemption & {
+  logMessageId: string | null;
+  /** A wheel reward's: who gave it, who recorded the flip, and the flip's log line. */
+  assignedBy?: string; flippedBy?: string; flipLogMessageId?: string;
+};
+/** What a wheel reward's posts read besides (migration 0037). */
+const WHEEL_PICK_COLS = ", assigned_by, flipped_by, flip_log_message_id";
 
 /** The database side of the Discord posts, for one league. Methods throw RedemptionsUnavailable when something can't be read or saved. */
 export type PostDb = {
@@ -469,6 +475,7 @@ export type PostDb = {
   pick(redemptionId: string): Promise<PostPick | null>;
   activePick(eventId: string, discordId: string): Promise<PostPick | null>;
   savePickLog(redemptionId: string, messageId: string): Promise<void>;
+  saveFlipLog(redemptionId: string, messageId: string): Promise<void>;
   use(messageId: string): Promise<PostUse | null>;
   /** The league's uses that aren't cancelled, store and redeemed (loadStackableUses). */
   others(): Promise<QueueRow[]>;
@@ -491,9 +498,17 @@ export type WheelRow = { id: string; title: string; publishedAt: string | null; 
 
 /** The league's wheels, newest first, with how many rewards each has. Its own reads, apart from the events'. Throws without migration 0037
  *  too. */
-export async function loadWheelRows(leagueId: string, client: Client = supabaseAdmin): Promise<WheelRow[]> {
-  const events = await allRows("the wheels", (from, to) => client().from("redemption_events").select("id, title, published_at, use_by, use_by_week, use_by_season")
-    .eq("league_id", leagueId).eq("kind", "wheel").order("opens_at", { ascending: false }).order("id").range(from, to));
+export async function loadWheelRows(leagueId: string, client: Client = supabaseAdmin): Promise<WheelRow[] | null> {
+  let missing = false;
+  const events = await allRows("the wheels", async (from, to) => {
+    const r = await client().from("redemption_events").select("id, title, published_at, use_by, use_by_week, use_by_season")
+      .eq("league_id", leagueId).eq("kind", "wheel").order("opens_at", { ascending: false }).order("id").range(from, to);
+    // without migration 0037 there are no wheels to show: null, not an error
+    if (!noColumn(r.error)) return r;
+    missing = true;
+    return { data: [], error: null };
+  });
+  if (missing) return null;
   if (!events.length) return [];
   const given = await allRows("the wheels' rewards", (from, to) => client().from("redemptions").select("id, event_id, status")
     .eq("league_id", leagueId).in("event_id", events.map((e) => String(e.id))).order("id").range(from, to));
@@ -537,7 +552,11 @@ export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmi
     }
     return false;
   };
-  const pickRow = (r: Row): PostPick => ({ ...redemptionOf(r), logMessageId: r.log_message_id == null ? null : String(r.log_message_id) });
+  const pickRow = (r: Row): PostPick => ({
+    ...redemptionOf(r), logMessageId: r.log_message_id == null ? null : String(r.log_message_id),
+    ...(r.assigned_by == null ? {} : { assignedBy: String(r.assigned_by) }), ...(r.flipped_by == null ? {} : { flippedBy: String(r.flipped_by) }),
+    ...(r.flip_log_message_id == null ? {} : { flipLogMessageId: String(r.flip_log_message_id) }),
+  });
   return {
     events: () => loadEvents(leagueId, {}, client),
     event: base.event,
@@ -565,19 +584,23 @@ export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmi
       return rows.map(useOf);
     },
     async pick(redemptionId) {
-      const { data, error } = await pickRead(client, ", log_message_id", (cols) => client().from("redemptions").select(cols).eq("league_id", leagueId).eq("id", redemptionId).maybeSingle());
+      const { data, error } = await pickRead(client, ", log_message_id", (cols) => client().from("redemptions").select(cols).eq("league_id", leagueId).eq("id", redemptionId).maybeSingle(), WHEEL_PICK_COLS);
       if (error) return unavailable("the pick", error);
       return data ? pickRow(data as unknown as Row) : null;
     },
     async activePick(eventId, discordId) {
       const { data, error } = await pickRead(client, ", log_message_id", (cols) => client().from("redemptions").select(cols)
-        .eq("league_id", leagueId).eq("event_id", eventId).eq("discord_user_id", discordId).eq("status", "active").maybeSingle());
+        .eq("league_id", leagueId).eq("event_id", eventId).eq("discord_user_id", discordId).eq("status", "active").maybeSingle(), WHEEL_PICK_COLS);
       if (error) return unavailable("the pick", error);
       return data ? pickRow(data as unknown as Row) : null;
     },
     async savePickLog(redemptionId, messageId) {
       const { error } = await client().from("redemptions").update({ log_message_id: messageId }).eq("league_id", leagueId).eq("id", redemptionId);
       if (error) return unavailable("saving the pick's log line", error);
+    },
+    async saveFlipLog(redemptionId, messageId) {
+      const { error } = await client().from("redemptions").update({ flip_log_message_id: messageId }).eq("league_id", leagueId).eq("id", redemptionId);
+      if (error) return unavailable("saving the coin flip's log line", error);
     },
     async use(messageId) {
       const { data, error } = await client().from("redemption_uses").select(POST_USE_COLS).eq("league_id", leagueId).eq("message_id", messageId).maybeSingle();

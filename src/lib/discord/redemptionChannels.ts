@@ -121,7 +121,7 @@ async function setUp(leagueId: string, guildId: string, here: RedemptionChannels
   // #spins: one that exists (the saved one, or one of that name) is used as it is, never moved or re-permissioned. A failure only adds a
   // note: the other channels are set up all the same
   let spinsId = here?.spinsChannelId ? text.find((c) => c.id === here.spinsChannelId)?.id : undefined;
-  let spinsFound = false, spinsMade = false;
+  let spinsFound = false, spinsMade = false, spinsRefused = false;
   if (!spinsId) {
     const named = text.filter((c) => c.name === SPINS_NAME);
     spinsId = (named.find((c) => c.parent_id === categoryId) ?? named[0])?.id;
@@ -140,8 +140,12 @@ async function setUp(leagueId: string, guildId: string, here: RedemptionChannels
         const body = { name: SPINS_NAME, type: 0, parent_id: categoryId, topic: SPINS_TOPIC };
         const own = (chans.find((c) => c.id === categoryId) as { permission_overwrites?: Overwrite[] } | undefined)?.permission_overwrites ?? [];
         let r = await deps.dc("POST", `/guilds/${guildId}/channels`, { ...body, permission_overwrites: spinsOverwrites(own, guildId) });
-        // overwrites Discord won't let the bot set: the channel then takes the category's own
-        if (!r.ok && r.status === 403) r = await deps.dc("POST", `/guilds/${guildId}/channels`, body);
+        // overwrites Discord won't let the bot set: the channel then takes the category's own, which may not let members talk
+        if (!r.ok && r.status === 403) {
+          console.error(`redemptionchannels: Discord refused the permissions of #spins in server ${guildId}; made with the category's own`);
+          spinsRefused = true;
+          r = await deps.dc("POST", `/guilds/${guildId}/channels`, body);
+        }
         if (r.ok) { spinsId = String(r.data.id); spinsMade = true; }
         else failed(why(r));
       }
@@ -168,7 +172,8 @@ async function setUp(leagueId: string, guildId: string, here: RedemptionChannels
     `<#${ids.infoChannelId}> (what can be redeemed), <#${ids.logChannelId}>, <#${ids.trackerChannelId}> and <#${ids.completedChannelId}>.`,
     made.length ? `Made ${made.join(", ")}: everyone can read, only the bot posts.` : "",
     adopted.length ? `Using existing ${adopted.join(", ")} (found by name); permissions left as they are, so check that everyone can read them and only the bot posts.` : "",
-    !spinsId ? "" : spinsMade ? `Made <#${spinsId}>: members can talk there about their spins. The bot posts nothing in it.`
+    !spinsId ? "" : spinsRefused && spinsMade ? `Made <#${spinsId}>, but Discord refused the channel's permissions; check that members can send messages in #spins.`
+      : spinsMade ? `Made <#${spinsId}>: members can talk there about their spins. The bot posts nothing in it.`
       : spinsFound ? `Using the existing <#${spinsId}> (found by name); its permissions and place were left as they are.` : `<#${spinsId}>: members' channel for their spins.`,
     ...notes,
     queue

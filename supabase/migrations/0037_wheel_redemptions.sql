@@ -8,7 +8,7 @@
 --    A wheel never has the Super Bowl setting or the two old cap switches.
 --  - redemption_options.roll_min / roll_max: the roll numbers that land on a wheel's reward (null on a special event).
 --  - redemptions.assigned_by (the admin who gave the reward), flip ('doubled' | 'busted'; null: not flipped), flipped_at, flipped_by
---    (src/lib/redemptions/wheelDb.ts).
+--    (src/lib/redemptions/wheelDb.ts) and flip_log_message_id (the flip's line in #redemption-log).
 --  - a trigger: a reward of a wheel can only be added by an admin (assigned_by set), so no pick path can ever take one.
 --  - redemption_save_wheel(): a wheel with its rewards in one transaction; the rewards are locked once anyone has been given one.
 -- redemption_save_event, redemption_unpublish_event and the published trigger of 0024 are not changed. The one-active-pick index
@@ -44,6 +44,8 @@ alter table public.redemptions add column if not exists assigned_by text;
 alter table public.redemptions add column if not exists flip text;
 alter table public.redemptions add column if not exists flipped_at timestamptz;
 alter table public.redemptions add column if not exists flipped_by text;
+-- the flip's line in #redemption-log, so a retry posts it only when it is missing
+alter table public.redemptions add column if not exists flip_log_message_id text;
 alter table public.redemptions drop constraint if exists redemptions_flip_check;
 alter table public.redemptions add constraint redemptions_flip_check check (flip is null or flip in ('doubled', 'busted'));
 

@@ -11,7 +11,7 @@ import { checkGrantUse, type GrantRequest } from "./grantCheck";
 import { holdings, isPublished } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
 import type { RedeemedUse } from "./limitUses";
-import { weekPassed, type SeasonNow } from "./wheel";
+import { asOfUseBy, type SeasonNow } from "./wheel";
 
 /** What a use's message id starts with in redemption_uses (the store's site uses start "site:"). */
 export const GRANT_PREFIX = "grant:";
@@ -100,10 +100,9 @@ export async function useGrant(db: GrantUseDb, now: () => Date, input: UseGrantI
       const option = pick && event.options.find((o) => o.id === pick.optionId);
       if (!pick || !option) return fail("not_held", "You don't hold that item. Reload the page.");
       const at = now();
-      // a wheel's week can be over before the cron has stamped the date: it counts as stamped now (an admin unlock still lifts it). Once
-      // stamped, the date alone decides.
-      const over = !event.useBy && event.useBySeason != null && input.season != null && weekPassed(input.season, event.useBySeason, event.useByWeek!);
-      const line = holdings(pick, option.items, await db.usesOf(pick.id), over ? at.toISOString() : event.useBy, at).find((h) => h.optionItemId === optionItemId);
+      // a wheel's week can be over before the cron has stamped the date (wheel.ts asOfUseBy)
+      const useBy = asOfUseBy(event, input.season ?? null, at);
+      const line = holdings(pick, option.items, await db.usesOf(pick.id), useBy, at).find((h) => h.optionItemId === optionItemId);
       if (!line) return fail("not_held", "You don't hold that item. Reload the page.");
       if (line.busted) return fail("not_held", `Your reward from ${event.title} was wiped by the coin flip, so there's nothing to use.`);
       if (line.expired) return fail("expired", `Your items from ${event.title} expired, so nothing new can be used.`);

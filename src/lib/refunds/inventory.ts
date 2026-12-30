@@ -19,6 +19,7 @@ import { makeUbPort } from "@/lib/store/ub";
 import { loadEvents, loadRedemptions, loadStackableUses } from "@/lib/redemptions/db";
 import { holdings, type HeldGrant } from "@/lib/redemptions/holdings";
 import { inventoryOrDefault } from "@/lib/redemptions/inventoryDb";
+import { seasonOk, asOfUseBy, type SeasonNow } from "@/lib/redemptions/wheel";
 import { grantViewOf } from "@/lib/redemptions/queue";
 import type { Redemption, RedemptionEvent } from "@/lib/redemptions/types";
 import { loadAllMemberUses, loadRefunds, type MemberUse } from "./db";
@@ -95,7 +96,7 @@ export function inventoryLine(o: LineInput): UseLine {
 }
 
 /** The items of one member's picks, with whether each can be unlocked (pure). */
-export function grantLines(event: RedemptionEvent, pick: Redemption, uses: readonly MemberUse[], admin: boolean, now: Date, unlockOn = true): { option: string; items: GrantItemLine[] } | null {
+export function grantLines(event: RedemptionEvent, pick: Redemption, uses: readonly MemberUse[], admin: boolean, now: Date, unlockOn = true, season: SeasonNow | null = null): { option: string; items: GrantItemLine[] } | null {
   const option = event.options.find((o) => o.id === pick.optionId);
   if (!option || pick.status !== "active") return null;
   const spent = uses.map((u) => ({
@@ -103,8 +104,9 @@ export function grantLines(event: RedemptionEvent, pick: Redemption, uses: reado
     // a refunded use's appliedAt is when the refund was applied
     ...(u.row.status === "refunded" ? { refundedAt: u.row.appliedAt } : {}),
   }));
-  const items = holdings(pick, option.items, spent, event.useBy, now).map((h: HeldGrant): GrantItemLine => ({
-    redemptionId: pick.id, optionItemId: h.optionItemId, label: h.label, granted: h.granted, used: h.used, left: h.left, useBy: h.useBy,
+  // a wheel whose week has passed shows as expired (and can be unlocked) before the cron has stamped it
+  const items = holdings(pick, option.items, spent, asOfUseBy(event, season, now), now).map((h: HeldGrant): GrantItemLine => ({
+    redemptionId: pick.id, optionItemId: h.optionItemId, label: h.label, granted: h.granted, used: h.used, left: h.left, useBy: event.useBy,
     expired: h.expired, unlocked: Boolean(h.unlocked), returned: Boolean(h.returned),
     canUnlock: unlockOn && admin && ((h.expired && h.left > 0) || (Boolean(h.returned) && (h.expiredLeft ?? 0) > 0)),
   }));
@@ -153,7 +155,7 @@ export async function loadInventory(slug: string, leagueId: string, d: LeagueDat
     events = all.flatMap((event) => {
       const pick = picks.find((p) => p.eventId === event.id && p.status === "active");
       // the unlock is migration 0036's, as refunds are: no Unlock button while they can't be read
-      const held = pick && grantLines(event, pick, uses, asker.admin, now, refundsOn);
+      const held = pick && grantLines(event, pick, uses, asker.admin, now, refundsOn, seasonOk(d.season) ? d.season : null);
       if (!pick || !held) return [];
       return [{
         id: event.id, title: event.title, useBy: event.useBy, superBowl: Boolean(event.useBySuperBowl), ...(event.kind === "wheel" ? { wheelWeek: event.useByWeek } : {}), ...held,

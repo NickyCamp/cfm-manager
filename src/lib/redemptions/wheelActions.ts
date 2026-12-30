@@ -117,7 +117,8 @@ export async function createWheel(db: WheelDb, raw: unknown, by: string, catalog
 const weekClosed = (wheel: RedemptionEvent) =>
   fail("locked", `${wheel.title}'s use-by (the advance out of Week ${wheel.useByWeek}) has passed, so its week can't change. Nothing was saved. Make a new wheel instead; the title can still be changed.`);
 
-/** The title can always change. The week can change until it has passed (wheel.ts weekHeld); a posted wheel's new week is placed in a
+/** The title can always change. The week can change until it has passed (wheel.ts weekHeld); the new week of a wheel that has been posted
+ *  (live, or back in draft) is placed in a
  *  season as posting does, and one the regular season is already past is refused. `options` may be left out; once anyone has a reward they
  *  can't change at all. */
 export async function updateWheel(db: WheelDb, eventId: unknown, raw: unknown, by: string, season: SeasonRead, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): Promise<WheelSaved | Fail> {
@@ -133,8 +134,8 @@ export async function updateWheel(db: WheelDb, eventId: unknown, raw: unknown, b
   let to: number | undefined;
   const week = head.value.useByWeek;
   if (week !== current.useByWeek) {
-    // the league data is only needed for a posted wheel that isn't stamped
-    const now = isPublished(current) && current.useBy == null ? await season() : null;
+    // the league data is only needed for a wheel that has been posted and isn't stamped
+    const now = current.useBy == null && current.useBySeason != null ? await season() : null;
     const held = weekHeld(current, now);
     if (held === "passed") return weekClosed(current);
     if (held === "unknown") return fail("unavailable", `Couldn't read the league data, which says whether Week ${current.useByWeek} has passed. Nothing was saved. Try again in a minute.`);
@@ -163,6 +164,10 @@ export async function postWheel(db: WheelDb, now: Date, season: SeasonNow | null
   const already = () => fail("already", `${wheel.title} is already posted.`);
   if (isPublished(wheel)) return already();
   const week = wheel.useByWeek!;
+  // posted once, pulled back, and its week has passed since: it stays closed (Nick, 2026-12-29)
+  if (weekHeld(wheel, season) === "passed") {
+    return fail("expired", `${wheel.title}'s use-by (the advance out of Week ${week}) has passed, so it can't be posted again. Nothing was posted. A passed wheel stays closed: make a new one.`);
+  }
   if (!season) return fail("unavailable", `Couldn't read the league data, which says where Week ${week} stands. Nothing was posted. Try again in a minute.`);
   const at = seasonAtPost(season, week);
   if ("passed" in at) return fail("bad", `The league is already in Week ${season.week + 1}, past the end of Week ${week}. Set a later use-by week, then post it.`);
@@ -252,7 +257,7 @@ export type Flipped = { ok: true; redemptionId: string; title: string; option: s
 
 /** Double or nothing, once, before the use-by, and only while the member has never used anything from this wheel: a cancelled or refunded
  *  use counts, and so does one from an earlier reward of theirs that was cancelled. */
-export async function flipReward(db: WheelDb, now: Date, input: { eventId: unknown; discordId: string; flip: Flip; by: string; requestId: string; season: SeasonRead }): Promise<Flipped | Fail> {
+export async function flipReward(db: WheelDb, now: Date, input: { eventId: unknown; discordId: string; flip: Flip; by: string; requestId: string; season: SeasonRead }): Promise<Flipped | (Fail & { /** The reward, when this very flip is recorded already. */ same?: string })> {
   const { eventId, discordId, flip, by, requestId } = input;
   if (!isId(eventId) || !discordId || !by) return badRequest();
   const wheel = await wheelOf(db, eventId);
@@ -266,12 +271,12 @@ export async function flipReward(db: WheelDb, now: Date, input: { eventId: unkno
     const mine = await db.activeRedemption(wheel.id, discordId);
     const option = mine && wheel.options.find((o) => o.id === mine.optionId);
     if (!mine || !option) return fail("not_held", `They don't have a reward from ${wheel.title}.`);
-    const final = (was: Flip) => fail("already", `${option.label} was already ${was}. There's one coin flip, so it's final.`);
-    if (mine.flip) return final(mine.flip);
+    const final = (was: Flip, id: string) => ({ ...fail("already", `${option.label} was already ${was}. There's one coin flip, so it's final.`), ...(was === flip ? { same: id } : {}) });
+    if (mine.flip) return final(mine.flip, mine.id);
     if (await db.hasUsed(wheel.id, discordId)) return fail("has_uses", `Something from ${wheel.title} has already been used, so it can't be flipped. A cancelled use counts.`);
     if (!(await db.flip(mine.id, flip, by, now.toISOString()))) {
       const after = await db.activeRedemption(wheel.id, discordId);
-      return after?.flip ? final(after.flip) : fail("changed", "That reward changed just now. Try again.");
+      return after?.flip ? final(after.flip, after.id) : fail("changed", "That reward changed just now. Try again.");
     }
     const items = option.items.map((i) => ({ label: i.label, qty: flip === "doubled" ? i.qty * 2 : 0 }));
     return { ok: true, redemptionId: mine.id, title: wheel.title, option: option.label, items };

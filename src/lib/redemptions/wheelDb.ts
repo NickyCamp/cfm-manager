@@ -43,8 +43,9 @@ export function wheelDb(leagueId: string, client: Client = supabaseAdmin): Wheel
       return unavailable("saving the wheel", { message: "an unexpected answer" });
     },
     async publishWheel(eventId, by, at, season, week) {
-      const { data, error } = await client().from("redemption_events").update({ published_at: at, published_by: by, use_by: null, use_by_season: season })
-        .eq("league_id", leagueId).eq("id", eventId).eq("kind", "wheel").eq("use_by_week", week).is("published_at", null).select("id");
+      const { data, error } = await client().from("redemption_events").update({ published_at: at, published_by: by, use_by_season: season })
+        // a stamped wheel is never posted again
+        .eq("league_id", leagueId).eq("id", eventId).eq("kind", "wheel").eq("use_by_week", week).is("published_at", null).is("use_by", null).select("id");
       if (error) return unavailable("posting the wheel", error);
       return (data?.length ?? 0) === 1;
     },
@@ -69,6 +70,9 @@ export function wheelDb(leagueId: string, client: Client = supabaseAdmin): Wheel
 
 export type WaitingWheel = { leagueId: string; eventId: string; week: number; season: number | null };
 
+/** The clients already told that the wheels can't be read yet, so the cron says so once and not every run. */
+const noWheelsLogged = new WeakSet<Client>();
+
 /** Posted wheels whose use-by isn't stamped yet. None without migration 0037. */
 export async function loadWaitingWheels(client: Client = supabaseAdmin): Promise<WaitingWheel[]> {
   const out: WaitingWheel[] = [];
@@ -76,7 +80,11 @@ export async function loadWaitingWheels(client: Client = supabaseAdmin): Promise
     const { data, error } = await client().from("redemption_events").select("id, league_id, use_by_week, use_by_season")
       .eq("kind", "wheel").is("use_by", null).not("published_at", "is", null).order("id").range(from, from + 999);
     if (error) {
-      if (noColumn(error)) return out;
+      if (noColumn(error)) {
+        if (!noWheelsLogged.has(client)) console.error(`redemptions: no wheels to check until migration 0037 is run: ${error.message || error.code}`);
+        noWheelsLogged.add(client);
+        return out;
+      }
       return unavailable("the wheels", error);
     }
     for (const r of (data || []) as Row[]) out.push({ leagueId: String(r.league_id), eventId: String(r.id), week: Number(r.use_by_week), season: r.use_by_season == null ? null : Number(r.use_by_season) });

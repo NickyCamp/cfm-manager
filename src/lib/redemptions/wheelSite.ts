@@ -53,15 +53,17 @@ export function adminWheel(event: RedemptionEvent, picks: readonly Redemption[],
 export type SummaryWheel = { id: string; title: string; live: boolean; week: number; closed: boolean; given: number; deletable: boolean };
 
 /** The Wheels section of the admin panel's Redemptions tab; the caller has checked the admin. `season`: the synced one, if it could be
- *  read. null: the wheels couldn't be read, and the section is left out. Never throws. */
-export async function wheelSummary(leagueId: string, season: SeasonNow | null, client = supabaseAdmin): Promise<SummaryWheel[] | null> {
+ *  read. null: the migration hasn't been run, and the section is left out. "error": the wheels couldn't be read, and the section says so.
+ *  Never throws. */
+export async function wheelSummary(leagueId: string, season: SeasonNow | null, client = supabaseAdmin): Promise<SummaryWheel[] | null | "error"> {
   try {
-    return (await loadWheelRows(leagueId, client)).map((w) => ({
+    const rows = await loadWheelRows(leagueId, client);
+    return rows && rows.map((w) => ({
       id: w.id, title: w.title, live: isPublished(w), week: w.useByWeek, closed: weekHeld(w, season) === "passed", given: w.given, deletable: w.ever === 0,
     }));
   } catch (e) {
     console.error(`redemptions: the admin panel couldn't read the wheels: ${(e as Error).message}`);
-    return null;
+    return "error";
   }
 }
 

@@ -21,7 +21,8 @@ import { freshLeagueData, stackedUses, verifyApplied, type VerifyDeps } from "@/
 import { inventoryOrDefault } from "./inventoryDb";
 import { loadPassedDates, loadSuperBowlEvents, loadWaitingGrantVerify, redemptionPostDb, saveSuperBowlStep } from "./db";
 import { superBowlPlan } from "./superBowl";
-import { seasonOk, weekPassed } from "./wheel";
+import { seasonNow } from "./seasonNow";
+import { weekPassed, type SeasonNow } from "./wheel";
 import { loadWaitingWheels, stampWheel } from "./wheelDb";
 
 /** How long after a date passed a post that won't go up is still tried again. */
@@ -32,6 +33,8 @@ export type CronDeps = {
   client(): SupabaseClient;
   /** The league's synced data, read afresh. */
   data(slug: string): Promise<{ players: Player[]; pulledAt?: string | null; season?: { year: number; stage: number; week?: number } } | null>;
+  /** Where the league stands, for a wheel's use-by week: read without dropping the copy the pages use. Left out: seasonNow. */
+  season?(slug: string): Promise<SeasonNow | null>;
   posts: PostDeps;
   now(): Date;
   log(message: string): void;
@@ -134,9 +137,9 @@ async function wheelWeeks(deadline: number | undefined, deps: CronDeps, out: Rec
   for (const league of await leaguesById(deps, [...byLeague.keys()])) {
     if (deps.now().getTime() >= (deadline ?? Infinity)) { deps.log("redemption wheel weeks: out of time; the rest is done next run"); break; }
     try {
-      const season = (await deps.data(league.slug))?.season;
+      const season = await (deps.season ?? seasonNow)(league.slug);
       // logged every run: a wheel that is never stamped never expires
-      if (!seasonOk(season)) { deps.log(`redemption wheel weeks: ${league.slug}'s league data couldn't be read; its wheels are checked next run`); continue; }
+      if (!season) { deps.log(`redemption wheel weeks: ${league.slug}'s league data couldn't be read; its wheels are checked next run`); continue; }
       for (const w of byLeague.get(league.id)!) {
         if (w.season == null) { deps.log(`redemption wheel weeks: wheel ${w.eventId} of ${league.slug} has no season recorded; an admin should put it back to draft and post it again`); continue; }
         if (!weekPassed(season, w.season, w.week)) continue;

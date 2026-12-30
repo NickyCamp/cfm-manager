@@ -13,7 +13,7 @@ import { WheelEditor, type WheelItemChoice } from "./WheelEditor";
 
 const USED = { yes: "Used", no: "Not used", returned: "Use returned" } as const;
 
-export function WheelAdmin({ slug, wheels, items, open = null }: { slug: string; wheels: AdminWheel[]; items: WheelItemChoice[]; /** The form to start with: "new", or a wheel's id. */ open?: string | null }) {
+export function WheelAdmin({ slug, wheels, items, open = null, asking = null }: { slug: string; wheels: AdminWheel[]; items: WheelItemChoice[]; /** The form to start with: "new", or a wheel's id. */ open?: string | null; /** The reward whose "Cancel it?" question is already up. */ asking?: string | null }) {
   const [editing, setEditing] = useState<string | null>(open);
   useEffect(() => dropQuery(window), []);
   return (
@@ -26,12 +26,16 @@ export function WheelAdmin({ slug, wheels, items, open = null }: { slug: string;
       </section>
 
       {wheels.length === 0 && <p className="muted">No wheels yet.</p>}
-      {wheels.map(({ event, live, expired, locked, weekHeld, picks }) => (
+      {wheels.map(({ event, live, expired, locked, weekHeld, picks }) => {
+        // a passed wheel stays closed: no Post and no Back to draft
+        const closed = weekHeld === "passed";
+        return (
         <section key={event.id} className="panel" aria-labelledby={`wh-${event.id}`}>
           <h3 id={`wh-${event.id}`} className="rd-h">{event.title} <span className={`status${live ? " synced" : ""}`}>{live ? "Posted" : "Draft"}</span></h3>
           <p className="muted small">
             {expired ? `The use-by (the advance out of Week ${event.useByWeek}) passed ${when(event.useBy!)}.`
-              : weekHeld === "passed" ? `The use-by (the advance out of Week ${event.useByWeek}) has passed.` : `Use by the advance out of Week ${event.useByWeek}${live && event.useBySeason ? `, ${event.useBySeason} season` : ""}.`}
+              : closed ? `The use-by (the advance out of Week ${event.useByWeek}) has passed.` : `Use by the advance out of Week ${event.useByWeek}${live && event.useBySeason ? `, ${event.useBySeason} season` : ""}.`}
+            {closed && !live && " A passed wheel stays closed: make a new one."}
           </p>
           {editing === event.id
             // keyed on the locks: if one closes while the form is open, the form starts again from the saved wheel
@@ -43,9 +47,9 @@ export function WheelAdmin({ slug, wheels, items, open = null }: { slug: string;
                 </ul>
                 <div className="rd-tools">
                   <button type="button" className="btn btn-quiet store-btn" onClick={() => setEditing(event.id)}>{!locked ? "Edit" : weekHeld ? "Edit title" : "Edit title or week"}</button>
-                  {!live && <Act slug={slug} eventId={event.id} action="wheel_publish" label="Post" ask="Post this wheel? Admins can then give its rewards with /wheelassign, and its tracker goes up in Discord." done="Posted" primary />}
+                  {!live && !closed && <Act slug={slug} eventId={event.id} action="wheel_publish" label="Post" ask="Post this wheel? Admins can then give its rewards with /wheelassign, and its tracker goes up in Discord." done="Posted" primary />}
                   {!live && !locked && <Act slug={slug} eventId={event.id} action="delete" label="Delete" ask="Delete this draft? This can't be undone." done="Draft deleted" />}
-                  {live && !locked && <Act slug={slug} eventId={event.id} action="unpublish" label="Back to draft" ask="Put this wheel back to draft? /wheelassign won't offer it until you post it again." done="Back to draft" />}
+                  {live && !locked && !closed && <Act slug={slug} eventId={event.id} action="unpublish" label="Back to draft" ask="Put this wheel back to draft? /wheelassign won't offer it until you post it again." done="Back to draft" />}
                 </div>
               </>
             )}
@@ -62,7 +66,7 @@ export function WheelAdmin({ slug, wheels, items, open = null }: { slug: string;
                         <td>{p.option}{p.roll && <span className="muted small"> (roll {p.roll})</span>}{p.held && <div className="muted small">{p.held}</div>}
                           <div className="muted small">{p.flip === "doubled" ? "Doubled" : p.flip === "busted" ? "Busted" : "Not flipped"} · {USED[p.used]}</div>
                           {/* under the reward, not in a column of its own: on a phone that column was cut off */}
-                          <div className="rd-wheel-act">{p.status === "cancelled" ? <span className="muted small">Cancelled</span> : p.cancellable ? <CancelReward slug={slug} pick={p} /> : <span className="muted small">Used: cancel its uses first</span>}</div></td>
+                          <div className="rd-wheel-act">{p.status === "cancelled" ? <span className="muted small">Cancelled</span> : p.cancellable ? <CancelReward slug={slug} pick={p} closed={closed} start={asking === p.id} /> : <span className="muted small">Used: cancel its uses first</span>}</div></td>
                       </tr>
                     ))}
                   </tbody>
@@ -71,7 +75,8 @@ export function WheelAdmin({ slug, wheels, items, open = null }: { slug: string;
             </>
           )}
         </section>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -97,9 +102,15 @@ function Act({ slug, eventId, action, label, ask, done, primary = false }: { slu
   );
 }
 
-function CancelReward({ slug, pick }: { slug: string; pick: AdminWheelPick }) {
+export const cancelAsk = (member: string, option: string, closed: boolean): string =>
+  closed
+    ? `Cancel ${member}'s ${option}? This wheel is closed, so they can't get another reward from it: the items are lost for good.`
+    : `Cancel ${member}'s ${option}? They lose its items. You can then give them another with /wheelassign.`;
+
+/** `closed`: the wheel's week has passed, so no other reward can be given in its place. */
+function CancelReward({ slug, pick, closed, start }: { slug: string; pick: AdminWheelPick; closed: boolean; start: boolean }) {
   const router = useRouter();
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState(start);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const go = async () => {
@@ -113,7 +124,7 @@ function CancelReward({ slug, pick }: { slug: string; pick: AdminWheelPick }) {
   if (!asking) return <button type="button" className="btn btn-quiet store-btn" onClick={() => setAsking(true)}>Cancel reward</button>;
   return (
     <div className="rd-confirm">
-      <p className="small">Cancel {pick.member}&apos;s {pick.option}? They lose its items. You can then give them another with /wheelassign.</p>
+      <p className="small">{cancelAsk(pick.member, pick.option, closed)}</p>
       {err && <p className="small store-bad" role="alert">{err}</p>}
       <div className="store-actions">
         <button type="button" className="btn btn-primary store-btn" disabled={busy} onClick={go}>{busy ? "Saving…" : "Yes, cancel it"}</button>

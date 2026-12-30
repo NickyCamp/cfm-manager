@@ -384,7 +384,10 @@ async function findText(deps: PostDeps, ctx: Ctx, channel: string, content: stri
     const found = (list.data as { id: string; content?: string; author?: { id?: string } }[])
       .find((m) => m.author?.id === me.data.id && m.content === content && !saved.has(m.id));
     return found?.id ?? null;
-  } catch { return undefined; }
+  } catch (e) {
+    deps.log(`redemptions: couldn't look in the tracker channel for a post that may have arrived: ${(e as Error).message}`);
+    return undefined;
+  }
 }
 
 /** The tracker post of one event, when it is published. */
@@ -633,24 +636,24 @@ export async function postWheelReward(leagueId: string, eventId: string, discord
       const option = pick && event?.options.find((o) => o.id === pick.optionId);
       if (!event || !isPublished(event) || !pick || !option || pick.logMessageId) return;
       const roll = option.roll ? ` (roll ${rollText(option.roll)})` : "";
-      await ctx.db.savePickLog(pick.id, await logLine(deps, ctx, `🎡 ${byWhom(by)} gave <@${discordId}> **${plain(option.label)}**${roll} from **${plain(event.title)}**.`));
+      await ctx.db.savePickLog(pick.id, await logLine(deps, ctx, `🎡 ${byWhom(pick.assignedBy ?? by)} gave <@${discordId}> **${plain(option.label)}**${roll} from **${plain(event.title)}**.`));
     });
     await refreshTracker(deps, leagueId, eventId, problems);
   });
 }
 
-/** After a coin flip was recorded: a log line and the tracker. Returns what didn't go out, as postWheelReward. Never throws. */
+/** After a coin flip was recorded: a log line (once) and the tracker. Returns what didn't go out, as postWheelReward. Never throws. */
 export async function postWheelFlip(leagueId: string, redemptionId: string, by: string, deps: PostDeps = realPostDeps()): Promise<string[] | null> {
   return posting(leagueId, deps, "posting a coin flip", async (ctx, problems) => {
     const pick = await ctx.db.pick(redemptionId);
     if (!pick?.flip) return;
     await step(deps, "#redemption-log", problems, async () => {
       const event = await ctx.db.event(pick.eventId);
-      if (!event || !isPublished(event)) return;
-      const label = plain(event.options.find((o) => o.id === pick.optionId)?.label ?? "a reward");
-      await logLine(deps, ctx, pick.flip === "doubled"
-        ? `🪙 <@${pick.discordUserId}>'s **${label}** from **${plain(event.title)}** was doubled (recorded by ${byWhom(by)}).`
-        : `💥 <@${pick.discordUserId}>'s **${label}** from **${plain(event.title)}** was wiped: bust (recorded by ${byWhom(by)}).`);
+      if (!event || !isPublished(event) || pick.flipLogMessageId) return;
+      const label = plain(event.options.find((o) => o.id === pick.optionId)?.label ?? "a reward"), who = byWhom(pick.flippedBy ?? by);
+      await ctx.db.saveFlipLog(pick.id, await logLine(deps, ctx, pick.flip === "doubled"
+        ? `🪙 <@${pick.discordUserId}>'s **${label}** from **${plain(event.title)}** was doubled (recorded by ${who}).`
+        : `💥 <@${pick.discordUserId}>'s **${label}** from **${plain(event.title)}** was wiped: bust (recorded by ${who}).`));
     });
     await refreshTracker(deps, leagueId, pick.eventId, problems);
   });

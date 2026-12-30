@@ -28,7 +28,8 @@ import type { RedeemedUse } from "./limitUses";
 import { afterEventChanged, afterEventDeleted, afterGrantApplied, afterGrantCancelled, afterGrantUse, afterPick, afterPickCancelled } from "./hooks";
 import { cancelGrantUse, resolveGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type GrantQueueDeps } from "./queue";
 import type { EventPosts, RedemptionEvent } from "./types";
-import { seasonOk, type SeasonNow } from "./wheel";
+import { seasonNow } from "./seasonNow";
+import { seasonOk } from "./wheel";
 import { createWheel, postWheel, updateWheel } from "./wheelActions";
 import { wheelDb } from "./wheelDb";
 import { GRANT_PREFIX, useGrant, type GrantUseDb, type UseGrantInput } from "./use";
@@ -89,7 +90,7 @@ export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>
       case "create": return done(await createEvent(db, input.event, by, await inventoryOrDefault(leagueId)));
       case "update": return changed(await updateEvent(db, input.eventId, input.event, by, await inventoryOrDefault(leagueId)));
       case "publish": return done(await publishAndPost(db, new Date(), { eventId: input.eventId, by }, follow));
-      case "unpublish": return changed(await unpublishEvent(db, { eventId: input.eventId }));
+      case "unpublish": return changed(await unpublishEvent(db, { eventId: input.eventId }, () => seasonNow(slug)));
       case "delete":
         return done(await deleteAndUnpost(db, redemptionPostDb(leagueId), input.eventId, (posts) => afterResponse(() => afterEventDeleted({ leagueId, posts }))));
       case "cancel": {
@@ -108,17 +109,6 @@ export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>
       default: return refuse(400, "That request wasn't understood.");
     }
   });
-}
-
-/** Where the league stands, read fresh: what a wheel's use-by week is placed by. null: couldn't be read. */
-export async function seasonNow(slug: string): Promise<SeasonNow | null> {
-  try {
-    const data = await (await import("@/lib/store/verifyRun")).freshLeagueData(slug);
-    return seasonOk(data?.season) ? data.season : null;
-  } catch (e) {
-    console.error("redemptions: couldn't read the league data for a wheel", slug, e);
-    return null;
-  }
 }
 
 // ---------- who is asking ----------
