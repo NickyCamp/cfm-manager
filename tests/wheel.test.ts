@@ -13,8 +13,10 @@ import { grantUseDb, loadEvents, loadRedemptions, redemptionDb } from "../src/li
 import { holdings, memberEvents, storeLink } from "../src/lib/redemptions/holdings";
 import { redeemedUses, redemptionLimitErrors } from "../src/lib/redemptions/limitUses";
 import { redemptionSummary } from "../src/lib/redemptions/site";
+import { loadCalcRedeemed } from "../src/lib/redemptions/calcLoad";
 import { redeemedKinds, type CalcGrant, type Redeemed } from "../src/lib/redemptions/calcPlan";
 import { DEFAULT_REDEMPTION_CATALOG } from "../src/lib/redemptions/inventory";
+import { DEFAULT_CATALOG } from "../src/lib/store/catalogDoc/defaults";
 import { seasonAtPost, uncapped, weekPassed } from "../src/lib/redemptions/wheel";
 import { assignReward, cleanRewards, createWheel, flipReward, updateWheel } from "../src/lib/redemptions/wheelActions";
 import { adminWheel } from "../src/lib/redemptions/wheelSite";
@@ -27,7 +29,10 @@ import {
 const rid = (n: number) => `abcdef0123456789${String(n).padStart(4, "0")}`;
 /** The catalog with a season limit of one Steroid and one OTA-XL. */
 const limit = (key: string, label: string) => ({ id: key, label, keys: [key], scope: "season" as const, counts: "uses" as const, limit: 1 });
-const LIMITED: Catalog = { ...DEFAULT_REDEMPTION_CATALOG, limits: [limit("steroid", "Steroid"), limit("ota_xl", "OTA-XL")] };
+const LIMITED: Catalog = {
+  ...DEFAULT_REDEMPTION_CATALOG, limits: [limit("steroid", "Steroid"), limit("ota_xl", "OTA-XL")],
+  items: DEFAULT_REDEMPTION_CATALOG.items.map((i) => DEFAULT_CATALOG.items.find((s) => s.key === i.key) ?? i),
+};
 const held = (w: ReturnType<typeof world>, member = ME) => {
   const pick = w.active(member)!;
   const event = w.tables.redemption_events.find((e) => e.id === pick.event_id)!;
@@ -371,8 +376,9 @@ test("O25 assign while a cancel is going through: told to try again, then it wor
   const slow = { ...w.rdb, usesOf: async (id: string) => { at.open(); await g.wait; return w.rdb.usesOf(id); } };
   const cancelling = cancelRedemption(slow, w.now(), { redemptionId: w.active()!.id, by: ADMIN, requestId: rid(2) });
   await at.wait;
-  assert.match(await w.assign(), /request going through/);
-  g.open();
+  // the gate is opened whatever happens, or a failure here would leave the cancel waiting for ever
+  const during = await w.assign().finally(g.open);
+  assert.match(during, /request going through/);
   assert.equal((await cancelling).ok, true);
   assert.match(await w.assign(), /Gave/);
   assert.equal(w.picks().filter((p) => p.status === "active").length, 1);
@@ -386,11 +392,20 @@ test("O26 a flip while a use is going through is refused, so nothing is both use
   w.useDb.addUse = async (row) => { at.open(); await g.wait; return addUse(row); };
   const using = w.use();
   await at.wait;
-  assert.match(await w.double(), /request going through/);
-  g.open();
+  // the gate is opened whatever happens: uses are queued per member, so one left waiting would hang every test after it
+  const during = await w.double().finally(g.open);
+  assert.match(during, /request going through/);
   assert.ok((await using).ok);
   assert.match(await w.double(), /already been used/);
   assert.equal(w.active()!.flip, null);
+});
+
+test("O7b a flipped reward that has since been used still answers that it was flipped", async () => {
+  const w = world();
+  await w.assign();
+  await w.double();
+  await usedOk(w);
+  assert.match(await w.bust(), /already doubled\. There's one coin flip/);
 });
 
 // ---------- Special paths refuse a wheel ----------
@@ -425,6 +440,9 @@ test("O27b /redeem: a member never sees a wheel to pick from, and holding a rewa
   } as unknown as RedeemEnv;
   const events = await loadEvents(LEAGUE, { publishedOnly: true }, w.client);
   assert.deepEqual(memberEvents(events, [], [], w.now()), []);
+  // a wheel made a moment ago by a database clock a little ahead is not "picking opens soon"
+  const ahead = new Date(w.now().getTime() + 5000).toISOString();
+  assert.deepEqual(memberEvents(events.map((e) => ({ ...e, opensAt: ahead, closesAt: ahead })), [], [], w.now()), []);
   assert.equal(storeLink(events, [], [], w.now()), null);
   const say = async (sub: string, options: unknown[] = []) => JSON.stringify(await redeemCmd({ guild_id: CFG.guildId, member: { user: { id: ME } }, data: { name: "redeem", options: [{ type: 1, name: sub, options }] } } as never, "test", env));
   assert.match(await say("pick", [{ name: "event", value: WHEEL }]), /Pick an event from the list|nothing to pick/);
@@ -460,8 +478,10 @@ test("O27d a Special pick still posts and logs as before, with an info post", as
 
 test("O28 without migration 0037: special events and picks read as before, no wheel is found, saving one says it isn't switched on", async () => {
   const w = world({ events: [specialRow()] });
-  w.fault.now = (table, op, cols) => (/use_by_week|roll_min|flip|kind/.test(cols) || (table === "redemption_events" && op === "select" && cols.includes("use_by_week")) ? { code: "42703", message: "column does not exist" }
+  w.fault.now = (table, _op, cols) => (/use_by_week|roll_min|flip|kind/.test(cols) ? { code: "42703", message: "column does not exist" }
     : table === "redemption_save_wheel" ? { code: "PGRST202", message: "no function" } : null);
+  // the picks read first, before anything has found the columns missing
+  assert.deepEqual(await loadRedemptions(LEAGUE, ME, w.client), []);
   assert.deepEqual((await loadEvents(LEAGUE, {}, w.client)).map((e) => [e.title, e.kind]), [["Draft Day", undefined]]);
   assert.ok((await redeem(w.rdb, w.now(), { discordId: ME, eventId: SPECIAL, optionId: SPECIAL_OPTION })).ok);
   assert.equal((await loadRedemptions(LEAGUE, ME, w.client)).length, 1);
@@ -525,6 +545,28 @@ test("O30b the calculator: a wheel line isn't held to the redemption limits and 
   const count = (items: CalcGrant[]) => Object.values(redeemedKinds(r(items), "WR", DEFAULT_REDEMPTION_CATALOG)!.held);
   assert.deepEqual(count([grant({})]), [1]);
   assert.deepEqual(count([grant({ wheel: true, week: 10 })]), [3]);
+});
+
+test("O30c /redeem use on a wheel item previews it with no caps, and the calculator is told it is a wheel's", async () => {
+  const w = world();
+  await w.assign(ME, { reward: SMALL });
+  const env = {
+    port: {
+      who: async () => ({ ok: true, who: { leagueId: LEAGUE, discordId: ME, userId: "u" } }),
+      data: async () => ({ events: await loadEvents(LEAGUE, { publishedOnly: true }, w.client), picks: await loadRedemptions(LEAGUE, ME, w.client), uses: [] }),
+      team: async () => ({ team: { id: 1, abbr: "AAA", name: "A" }, players: [...roster().values()] }),
+      catalog: async () => LIMITED,
+      useContext: async () => ({ pending: [], applied: [], uses: [], starts: ["2026-12-01T00:00:00.000Z"] }),
+    },
+    slugFor: async () => "test", now: w.now, base: "https://example.test", newId: () => rid(1),
+  } as unknown as RedeemEnv;
+  const options = [{ name: "item", value: OTA }, { name: "player", value: "1" }, { name: "ratings", value: "CAT+1" }];
+  const said = JSON.stringify(await redeemCmd({ guild_id: CFG.guildId, member: { user: { id: ME } }, data: { name: "redeem", options: [{ type: 1, name: "use", options }] } } as never, "test", env));
+  assert.match(said, /Use \*\*OTA-XL\*\*/);
+  assert.doesNotMatch(said, /❌/);
+  const calc = await loadCalcRedeemed(LEAGUE, ME, { playerId: 1, starts: [], now: w.now() }, w.client as never);
+  assert.ok(calc.ok, calc.ok ? "" : calc.error);
+  assert.deepEqual(calc.items.map((i) => [i.label, i.wheel, i.week]), [["OTA-XL", true, 10]]);
 });
 
 // ---------- rewards and rolls ----------
@@ -695,6 +737,17 @@ test("D6b no answer and nothing arrived: reported, and posted by the next change
   w.discord.heal();
   await w.double();
   assert.equal(w.discord.inChannel("C-track").length, 1);
+});
+
+test("D6c another wheel's tracker with the very same words is not mistaken for the one that didn't answer", async () => {
+  const up = "2026-12-02T00:00:00.000Z";
+  const w = world({ events: [wheelRow({ published_at: up, use_by_season: 2027 }), wheelRow({ id: uuid(200), published_at: up, use_by_season: 2027 })] });
+  await postEvent(LEAGUE, WHEEL, w.posts);
+  w.discord.fail("POST", "C-track", "throw");
+  await postEvent(LEAGUE, uuid(200), w.posts);
+  w.discord.heal();
+  assert.equal(w.discord.inChannel("C-track").length, 1);
+  assert.deepEqual((w.event(uuid(200)).info_message_ids as { tracker?: string[] } | null)?.tracker ?? [], []);
 });
 
 test("D8 no answer and the channel can't be read back: left alone and reported", async () => {

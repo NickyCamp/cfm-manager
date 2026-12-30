@@ -190,7 +190,7 @@ function topicHelp(key: string): Embed | null {
       "• `/transactionchannels`: scores, injuries, rating changes, cuts, trades",
       "• `/auditchannels`: rule audit results",
       "• `/packchannels`: card packs only work in there",
-      "• `/redemptionchannels`: holiday redemptions (info, log, tracker, completed) and #spins",
+      "• `/redemptionchannels`: holiday redemptions (info, log, tracker, completed)",
       "Every admin command is also on the site's league **Admin** page.",
     ].join("\n"),
     lookups: [

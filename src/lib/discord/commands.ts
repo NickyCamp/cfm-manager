@@ -451,7 +451,7 @@ export const COMMANDS = [
   {
     // Holiday redemptions (Nick, 2026-12-21): the Discord channels, and pushing an event live. Nothing about a draft is ever posted.
     name: "redemptionchannels",
-    description: "Admins: make the Redemption channels (info, log, tracker, completed, spins). Posts no events",
+    description: "Admins: make the Redemption channels (info, log, tracker, completed). Posts no events",
     ...SERVER_ONLY,
   },
   {
