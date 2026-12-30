@@ -132,15 +132,18 @@ export function freeLedger(grants: readonly FreeGrant[], entries: readonly FreeE
     const near = isName(key) ? list.filter((e) => e.key === key).sort((a, b) => Number(a.year > year) - Number(b.year > year) || Math.abs(a.year - year) - Math.abs(b.year - year)) : [];
     return near.length ? rootOf(near[0]) : find(key);
   };
-  /** The person behind a grant or a payment: an account of theirs, else the name, else the one person whose sheet row has it. */
-  const owner = (accounts: readonly string[], names: readonly string[], year: number) => {
+  /** The person behind a grant or a payment: an account of theirs, else the name, else the one person whose sheet row has it.
+   *  `recorded`: the accounts a grant was saved with. A name never hands those to a season of another account: the grant waits
+   *  for its own account to have a game. */
+  const owner = (accounts: readonly string[], names: readonly string[], year: number, recorded: readonly string[] = []) => {
     const account = accounts.map(find).find((r) => known.has(r));
     if (account) return account;
-    for (const name of names) if (known.has(meant(name, year))) return meant(name, year);
-    const renamed = new Set(list.filter((e) => e.aka && names.includes(e.aka)).map(rootOf));
-    return renamed.size === 1 ? [...renamed][0] : find(names[0] ?? accounts[0] ?? "");
+    const others = new Set(recorded.length ? list.filter((e) => e.tags.length).map(rootOf) : []);
+    for (const name of names) if (known.has(meant(name, year)) && !others.has(meant(name, year))) return meant(name, year);
+    const renamed = new Set(list.filter((e) => e.aka && names.includes(e.aka)).map(rootOf).filter((r) => !others.has(r)));
+    return renamed.size === 1 ? [...renamed][0] : find(recorded[0] ?? names[0] ?? accounts[0] ?? "");
   };
-  const held = grants.map((grant) => ({ grant, root: owner([...(grant.tags ?? []), ...(isName(grant.person) ? [] : [grant.person])], isName(grant.person) ? [grant.person] : [], grant.season) }));
+  const held = grants.map((grant) => ({ grant, root: owner([...(grant.tags ?? []), ...(isName(grant.person) ? [] : [grant.person])], isName(grant.person) ? [grant.person] : [], grant.season, grant.tags) }));
   const paid = pins.filter((p) => p.used > 0 && p.ids.length).map((p) => ({ ...p, root: owner(p.ids.filter((x) => !isName(x)), p.ids.filter(isName), p.year) }));
 
   /** The grants and seasons of everyone under `roots`. */
