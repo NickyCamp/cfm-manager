@@ -15,6 +15,7 @@ import { heldCounts, noRoom, planOtas, runSteps, shortOf, splitLeftover, type De
 import { checkOtaUse, otaSeasonCap, type OtaKey } from "@/lib/store/rules";
 import { checkGrantUse, grantKind, grantUseKeys } from "./grantCheck";
 import { redemptionLimitErrors, type RedeemedUse } from "./limitUses";
+import { uncapped } from "./wheel";
 
 /** One line of redeemed items the member can still use (held, not expired, or unlocked or returned). */
 export type CalcGrant = {
@@ -22,6 +23,8 @@ export type CalcGrant = {
   /** The event's title. */
   event: string;
   useBy: string | null; superBowl?: boolean; unlocked?: boolean; returned?: boolean;
+  /** A wheel reward (no limits, no rating caps) and its use-by week. */
+  wheel?: boolean; week?: number;
   left: number;
 };
 export type Redeemed = {
@@ -111,10 +114,13 @@ export type SourceContext = {
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 
-export function deadlineText(g: Pick<CalcGrant, "useBy" | "superBowl" | "unlocked" | "returned">): string {
+/** The inventory this line is used by: a wheel reward has no limits and no rating caps. */
+const rulesFor = (g: Pick<CalcGrant, "wheel">, r: Pick<Redeemed, "catalog">): Catalog => (g.wheel ? uncapped(r.catalog) : r.catalog);
+
+export function deadlineText(g: Pick<CalcGrant, "useBy" | "superBowl" | "unlocked" | "returned" | "week">): string {
   if (g.unlocked) return "unlocked by an admin";
   if (g.returned) return "refunded: no deadline";
-  if (!g.useBy) return g.superBowl ? "use by the Super Bowl advance" : "no use-by date";
+  if (!g.useBy) return g.week ? `use by the advance out of Week ${g.week}` : g.superBowl ? "use by the Super Bowl advance" : "no use-by date";
   return `use by ${when(g.useBy)}`;
 }
 
@@ -154,7 +160,8 @@ function storeRules(key: string, ctx: Pick<SourceContext, "catalog" | "season" |
 }
 
 function redeemedRules(g: CalcGrant, key: string, ctx: Pick<SourceContext, "season" | "redeemed">): string {
-  const catalog = ctx.redeemed.catalog, ota = pointsEffect(catalog, key), limits = limitNames(catalog, [key, g.grantKey]);
+  const catalog = rulesFor(g, ctx.redeemed), ota = pointsEffect(catalog, key), limits = limitNames(catalog, [key, g.grantKey]);
+  if (g.wheel) return `Wheel rules: ${[...(ota ? ["no season cap", perRating(ota.perAttribute)] : []), "no limits"].join(", ")}`;
   const seasoned = ctx.redeemed.starts.length > 0 && ctx.season >= 1;
   const parts = ota ? [ota.seasonCap && seasoned ? `season ${ctx.season} cap ${otaSeasonCap(ctx.season, catalog)}` : "no season cap", perRating(ota.perAttribute)] : [];
   // the redemption inventory's, the same for every event (the events' own switches are unused since migration 0027)
@@ -199,7 +206,7 @@ function storeSources(step: ShapeStep, players: Map<number, PlayerInfo>, ctx: So
 
 /** The redeemed line's source for a step, or why it can't do it with `uses` already counted. */
 function redeemedSource(step: ShapeStep, g: CalcGrant, players: Map<number, PlayerInfo>, uses: RedeemedUse[], ctx: SourceContext): Source | { error: string } {
-  const r = ctx.redeemed, catalog = r.catalog, kind = grantKind(g.grantKey, catalog);
+  const r = ctx.redeemed, catalog = rulesFor(g, r), kind = grantKind(g.grantKey, catalog);
   if (step.kind === "boost") return { error: "" };
   if (step.kind === "ota" ? kind !== "ota" : kind !== "dev" && kind !== "dev_step") return { error: "" };
   const p = players.get(ctx.player.id)!;
@@ -240,7 +247,7 @@ const grantOf = (s: Source, r: Redeemed): CalcGrant => r.items.find((x) => x.opt
 /** How many more of this line the redemption limits allow now, with `uses` already counted. */
 function allowed(g: CalcGrant, key: string, r: Redeemed, uses: RedeemedUse[]): number {
   let n = g.left;
-  while (n > 0 && redemptionLimitErrors(r.starts, r.now, uses, [{ keys: [key, g.grantKey], qty: n }], r.catalog).length) n--;
+  while (n > 0 && redemptionLimitErrors(r.starts, r.now, uses, [{ keys: [key, g.grantKey], qty: n }], rulesFor(g, r)).length) n--;
   return n;
 }
 
@@ -253,7 +260,7 @@ export function redeemedKinds(r: Redeemed, position: string, store: Catalog): { 
   const lines = r.items.flatMap((g) => {
     if (grantKind(g.grantKey, r.catalog) !== "ota") return [];
     const best = grantUseKeys(g.grantKey, r.catalog)
-      .flatMap((key) => { const e = pointsEffect(r.catalog, key); return e && positionAllows(position, e.positions) ? [{ key, e }] : []; })
+      .flatMap((key) => { const e = pointsEffect(rulesFor(g, r), key); return e && positionAllows(position, e.positions) ? [{ key, e }] : []; })
       .sort((a, b) => b.e.points - a.e.points)[0];
     return best ? [{ g, best }] : [];
   });
@@ -262,7 +269,7 @@ export function redeemedKinds(r: Redeemed, position: string, store: Catalog): { 
   for (const { g, best } of lines.sort((a, b) => b.best.e.points - a.best.e.points || Number(a.best.e.seasonCap) - Number(b.best.e.seasonCap))) {
     const units = allowed(g, best.key, r, uses);
     if (!units) continue;
-    uses.push(asUse(best.key, g.label, g.grantKey, units, r.now));
+    if (!g.wheel) uses.push(asUse(best.key, g.label, g.grantKey, units, r.now)); // a wheel's counts toward no limit
     const effect = { ...best.e, attributes: attributesOf(best.e, r.catalog) };
     const sig = JSON.stringify(effect), has = kinds.get(sig);
     if (has) { has.units += units; continue; }
@@ -300,7 +307,7 @@ export function otaShape(input: OtaPlanInput & { catalog: Catalog }, ctx: Source
     for (const { i, price } of store.items.map((it, i) => ({ i, price: it.fromHeld ? 0 : it.price })).sort((a, b) => b.price - a.price)) {
       if (!price) continue;
       const s = redeemedSources(shape[i], players[i], ctx, uses).find((x) => (left.get(x.id) ?? 0) > 0);
-      if (s) { left.set(s.id, left.get(s.id)! - 1); uses.push(asUse(s.key, s.label, grantOf(s, ctx.redeemed).grantKey, 1, ctx.redeemed.now)); saved += price; }
+      if (s) { left.set(s.id, left.get(s.id)! - 1); const g = grantOf(s, ctx.redeemed); if (!g.wheel) uses.push(asUse(s.key, s.label, g.grantKey, 1, ctx.redeemed.now)); saved += price; }
     }
     if (mixed.cost >= store.cost - saved) return keep;
   }
@@ -351,7 +358,7 @@ function taken(i: number, s: Source, steps: ShapeStep[], players: Map<number, Pl
   if (s.type === "redeemed") {
     const g = grantOf(s, ctx.redeemed);
     if (others.filter((x) => x.id === s.id).length >= g.left) return "Another step uses it.";
-    const uses = [...ctx.redeemed.uses, ...others.filter((x) => x.type === "redeemed").map((x) => asUse(x.key, x.label, grantOf(x, ctx.redeemed).grantKey, 1, ctx.redeemed.now))];
+    const uses = [...ctx.redeemed.uses, ...others.filter((x) => x.type === "redeemed" && !grantOf(x, ctx.redeemed).wheel).map((x) => asUse(x.key, x.label, grantOf(x, ctx.redeemed).grantKey, 1, ctx.redeemed.now))];
     const again = redeemedSource(steps[i], g, players[i], uses, ctx);
     return "error" in again ? again.error : undefined;
   }
@@ -371,7 +378,7 @@ function pickedPlan(steps: ShapeStep[], chosen: Chosen, ctx: SourceContext): { p
     if (s.kind !== "ota") return;
     const c = chosen[i], key = `pick~${i}`, used = pointsUsed(s);
     if (c) {
-      const from = c.type === "redeemed" ? ctx.redeemed.catalog : ctx.catalog, effect = pointsEffect(from, c.key)!;
+      const from = c.type === "redeemed" ? rulesFor(grantOf(c, ctx.redeemed), ctx.redeemed) : ctx.catalog, effect = pointsEffect(from, c.key)!;
       const uncapped = c.type === "redeemed" && !ctx.redeemed.starts.length; // no season calendar, no season cap
       own.push({ ...byKey(from, c.key)!, key, effect: { ...effect, attributes: attributesOf(effect, from), ...(uncapped ? { seasonCap: false } : {}) } });
     }

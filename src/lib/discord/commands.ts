@@ -451,7 +451,7 @@ export const COMMANDS = [
   {
     // Holiday redemptions (Nick, 2026-12-21): the Discord channels, and pushing an event live. Nothing about a draft is ever posted.
     name: "redemptionchannels",
-    description: "Admins: make the Redemption channels (info, log, tracker, completed). Posts no events",
+    description: "Admins: make the Redemption channels (info, log, tracker, completed, spins). Posts no events",
     ...SERVER_ONLY,
   },
   {
@@ -461,6 +461,36 @@ export const COMMANDS = [
     options: [
       { type: STRING, name: "event", description: "A draft to publish now (or a live event). Empty: only refresh the live ones", required: false, autocomplete: true },
       { type: BOOLEAN, name: "redraw", description: "Also edit the admins' and completed posts of uses already made", required: false },
+    ],
+  },
+  {
+    // Wheel redemptions (Nick, 2026-12-29): the wheel is spun outside the bot; these record what came of it (wheelCommands.ts).
+    name: "wheelassign",
+    description: "Admins: give a member the wheel reward their roll landed on",
+    ...SERVER_ONLY,
+    options: [
+      { type: USER, name: "user", description: "The member who rolled", required: true },
+      { type: STRING, name: "wheel", description: "A posted wheel (leave out when only one is posted)", required: false, autocomplete: true },
+      { type: STRING, name: "reward", description: "The reward their roll landed on, listed with its roll numbers", required: false, autocomplete: true },
+      { type: INTEGER, name: "roll", description: "Or the number they rolled, instead of picking the reward", required: false, min_value: 0, max_value: 10000 },
+    ],
+  },
+  {
+    name: "wheeldouble",
+    description: "Admins: coin flip won, double a member's unused wheel reward",
+    ...SERVER_ONLY,
+    options: [
+      { type: USER, name: "user", description: "The member who flipped", required: true },
+      { type: STRING, name: "wheel", description: "A posted wheel (leave out when only one is posted)", required: false, autocomplete: true },
+    ],
+  },
+  {
+    name: "wheelbust",
+    description: "Admins: coin flip lost, wipe a member's unused wheel reward",
+    ...SERVER_ONLY,
+    options: [
+      { type: USER, name: "user", description: "The member who flipped", required: true },
+      { type: STRING, name: "wheel", description: "A posted wheel (leave out when only one is posted)", required: false, autocomplete: true },
     ],
   },
   {

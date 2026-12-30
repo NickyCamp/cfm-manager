@@ -100,6 +100,8 @@ export async function redemptionEventChoices(i: AdminCheckable, leagueId: string
     if (!(await deps.isAdmin(i))) return [];
     const q = typed.trim().toLowerCase();
     return (await deps.events(leagueId))
+      // a wheel is posted on its own page: its draft can't be published here
+      .filter((e) => e.kind !== "wheel" || isPublished(e))
       .filter((e) => !q || e.title.toLowerCase().includes(q))
       .sort((a, b) => Number(isPublished(a)) - Number(isPublished(b))) // drafts first
       .slice(0, 25)

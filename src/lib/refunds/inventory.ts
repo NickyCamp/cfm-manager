@@ -44,7 +44,7 @@ export type GrantItemLine = {
   /** The viewer is an admin and this is expired with some left. */
   canUnlock: boolean;
 };
-export type GrantEventLines = { id: string; title: string; useBy: string | null; superBowl: boolean; option: string; items: GrantItemLine[]; uses: UseLine[] };
+export type GrantEventLines = { id: string; title: string; useBy: string | null; superBowl: boolean; /** A wheel's use-by week. */ wheelWeek?: number; option: string; items: GrantItemLine[]; uses: UseLine[] };
 
 export type Inventory =
   | { state: "cpu" }
@@ -108,7 +108,7 @@ export function grantLines(event: RedemptionEvent, pick: Redemption, uses: reado
     expired: h.expired, unlocked: Boolean(h.unlocked), returned: Boolean(h.returned),
     canUnlock: unlockOn && admin && ((h.expired && h.left > 0) || (Boolean(h.returned) && (h.expiredLeft ?? 0) > 0)),
   }));
-  return { option: option.label, items };
+  return { option: pick.flip ? `${option.label} (${pick.flip === "doubled" ? "doubled" : "wiped by the coin flip"})` : option.label, items };
 }
 
 /** Who is looking: their Discord id, whether they're a league admin, and their own players. All empty when signed out. */
@@ -156,7 +156,7 @@ export async function loadInventory(slug: string, leagueId: string, d: LeagueDat
       const held = pick && grantLines(event, pick, uses, asker.admin, now, refundsOn);
       if (!pick || !held) return [];
       return [{
-        id: event.id, title: event.title, useBy: event.useBy, superBowl: Boolean(event.useBySuperBowl), ...held,
+        id: event.id, title: event.title, useBy: event.useBy, superBowl: Boolean(event.useBySuperBowl), ...(event.kind === "wheel" ? { wheelWeek: event.useByWeek } : {}), ...held,
         uses: uses.filter((u) => u.eventId === event.id).map((u) => inventoryLine({
           kind: "grant", use: u, view: grantViewOf(u.row, { catalog: catalog!, others }), refund: live.get(u.row.messageId), asker, useBy: event.useBy, catalog: catalog!, refundsOn, now,
         })),

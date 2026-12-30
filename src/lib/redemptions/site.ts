@@ -28,6 +28,9 @@ import type { RedeemedUse } from "./limitUses";
 import { afterEventChanged, afterEventDeleted, afterGrantApplied, afterGrantCancelled, afterGrantUse, afterPick, afterPickCancelled } from "./hooks";
 import { cancelGrantUse, resolveGrantUse, grantApplyDeps, grantViewOf, type GrantQueueDb, type GrantQueueDeps } from "./queue";
 import type { EventPosts, RedemptionEvent } from "./types";
+import { seasonOk, type SeasonNow } from "./wheel";
+import { createWheel, postWheel, updateWheel } from "./wheelActions";
+import { wheelDb } from "./wheelDb";
 import { GRANT_PREFIX, useGrant, type GrantUseDb, type UseGrantInput } from "./use";
 
 export type ActionReply = { status: number; body: Record<string, unknown> };
@@ -67,7 +70,8 @@ export async function deleteAndUnpost(db: Parameters<typeof deleteEvent>[0], pos
 // ---------- the routes ----------
 
 /** POST .../redemptions/admin  { action: "create", event } | { action: "update", eventId, event } | { action: "publish" | "unpublish", eventId }
- *  | { action: "delete", eventId } | { action: "cancel", redemptionId } */
+ *  | { action: "delete", eventId } | { action: "cancel", redemptionId }, and for a wheel { action: "wheel_create", wheel }
+ *  | { action: "wheel_update", eventId, wheel } | { action: "wheel_publish", eventId } (its draft, delete and cancel are the ones above) */
 export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>): Promise<ActionReply> {
   return answer(async () => {
     // the admin panel's check (api/leagues/[slug]/admin)
@@ -93,9 +97,28 @@ export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>
         if (r.ok) afterResponse(() => afterPickCancelled({ leagueId, redemptionId: String(input.redemptionId), by }));
         return done(r);
       }
+      case "wheel_create": return done(await createWheel(wheelDb(leagueId), input.wheel, by, await inventoryOrDefault(leagueId)));
+      case "wheel_update": return changed(await updateWheel(wheelDb(leagueId), input.eventId, input.wheel, by, await inventoryOrDefault(leagueId)));
+      case "wheel_publish": {
+        const r = await postWheel(wheelDb(leagueId), new Date(), await seasonNow(slug), { eventId: input.eventId, by });
+        if (!r.ok) return failReply(r);
+        follow(r.id);
+        return { status: 200, body: { ok: true, id: r.id, season: r.season, nextSeason: r.nextSeason } };
+      }
       default: return refuse(400, "That request wasn't understood.");
     }
   });
+}
+
+/** Where the league stands, read fresh: what a wheel's use-by week is placed by. null: couldn't be read. */
+async function seasonNow(slug: string): Promise<SeasonNow | null> {
+  try {
+    const data = await (await import("@/lib/store/verifyRun")).freshLeagueData(slug);
+    return seasonOk(data?.season) ? data.season : null;
+  } catch (e) {
+    console.error("redemptions: couldn't read the league data for a wheel", slug, e);
+    return null;
+  }
 }
 
 // ---------- who is asking ----------
@@ -418,7 +441,7 @@ export type AdminRedemptions =
 export type AdminQueue = { pending: QueueView[]; history: QueueView[]; /** Applied in the last 30 days but never seen in Madden (null: couldn't be read). */ notMatched: QueueView[] | null } | { error: string };
 
 /** The names the store tracker knows, else the linked site account's. */
-async function namesFor(ids: string[], cached: Record<string, string>): Promise<Map<string, string>> {
+export async function namesFor(ids: string[], cached: Record<string, string>): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const users = new Map<string, string>(); // Discord id -> site user, for those the tracker has no name for
   for (const id of ids) {
@@ -438,7 +461,8 @@ export async function loadAdminRedemptions(slug: string): Promise<AdminRedemptio
   if (!v.leagueId || !(await isCommissioner(v.leagueId, user).catch(() => false))) return { state: "forbidden" };
   const leagueId = v.leagueId;
   try {
-    const events = await loadEvents(leagueId);
+    // wheels have their own page (wheelSite.ts); their uses still show in the queue here
+    const events = (await loadEvents(leagueId)).filter((e) => e.kind !== "wheel");
     const [picks, lg, lists] = await Promise.all([
       loadRedemptions(leagueId), leagueBySlug(slug),
       loadQueueLists(leagueId, supabaseAdmin, "redemption_uses").then(
@@ -473,10 +497,10 @@ export async function loadAdminRedemptions(slug: string): Promise<AdminRedemptio
 export type RedemptionSummary = { events: { id: string; title: string; live: boolean; phase: EventPhase; picked: number }[] } | { error: string };
 
 /** The caller has checked the admin (drafts are included). Never throws. */
-export async function redemptionSummary(leagueId: string): Promise<RedemptionSummary> {
+export async function redemptionSummary(leagueId: string, client = supabaseAdmin): Promise<RedemptionSummary> {
   try {
-    const events = await loadEvents(leagueId);
-    const picks = events.length ? await loadRedemptions(leagueId) : [];
+    const events = (await loadEvents(leagueId, {}, client)).filter((e) => e.kind !== "wheel");
+    const picks = events.length ? await loadRedemptions(leagueId, undefined, client) : [];
     const now = new Date();
     return { events: events.map((e) => ({ id: e.id, title: e.title, live: isPublished(e), phase: eventPhase(e, now), picked: picks.filter((p) => p.eventId === e.id && p.status === "active").length })) };
   } catch (e) {

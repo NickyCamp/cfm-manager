@@ -41,6 +41,8 @@ export type HeldGrant = {
   returned?: boolean;
   /** With `returned`: the units left that expired unused (an admin can unlock them). */
   expiredLeft?: number;
+  /** A wheel reward wiped by the coin flip: nothing granted. Only set then. */
+  busted?: boolean;
 };
 
 /** Units of one item that came back after the use-by (`at`): uses made in time and refunded after it, less the uses made after it (they
@@ -58,16 +60,19 @@ function lateBack(redemptionId: string, optionItemId: string, uses: readonly Gra
 }
 
 /** One line per item of the picked option (`items`), used-up lines included (`left` 0). A cancelled pick holds nothing. */
-export function holdings(redemption: Pick<Redemption, "id" | "status" | "unlocked">, items: readonly OptionItem[], uses: readonly GrantUse[], useBy: string | null, now: Date): HeldGrant[] {
+export function holdings(redemption: Pick<Redemption, "id" | "status" | "unlocked" | "flip">, items: readonly OptionItem[], uses: readonly GrantUse[], useBy: string | null, now: Date): HeldGrant[] {
   if (redemption.status !== "active") return [];
   const used = new Map<string, number>();
   for (const u of uses) {
     if (u.redemptionId === redemption.id && countsAsGrantUse(u.status)) used.set(u.optionItemId, (used.get(u.optionItemId) ?? 0) + u.qty);
   }
   const expired = isExpired(useBy, now);
+  // a wheel reward's coin flip (nothing was used before it: wheelActions.ts flipReward)
+  const times = redemption.flip === "doubled" ? 2 : redemption.flip === "busted" ? 0 : 1;
   return items.map((i) => {
-    const n = used.get(i.id) ?? 0, left = Math.max(0, i.qty - n);
-    const line = { optionItemId: i.id, grantKey: i.grantKey, label: i.label, special: i.special, granted: i.qty, used: n, left, useBy };
+    const n = used.get(i.id) ?? 0, granted = i.qty * times, left = Math.max(0, granted - n);
+    const line = { optionItemId: i.id, grantKey: i.grantKey, label: i.label, special: i.special, granted, used: n, left, useBy };
+    if (redemption.flip === "busted") return { ...line, expired: false, busted: true };
     // an admin's unlock makes an expired item usable again, with no new date
     const lifted = expired && Boolean(redemption.unlocked?.includes(i.id));
     if (!expired || lifted) return { ...line, expired: false, ...(lifted ? { unlocked: true } : {}) };
@@ -85,19 +90,20 @@ export type MemberEvent = {
   event: RedemptionEvent;
   phase: EventPhase;
   /** The member's pick and what is left of it; null: they haven't picked. */
-  mine: { option: string; redeemedAt: string; held: HeldGrant[] } | null;
+  mine: { option: string; redeemedAt: string; held: HeldGrant[]; /** A wheel reward's coin flip. */ flip?: Redemption["flip"] } | null;
 };
 
-/** What one member sees: published events that are coming or open, and the ones they picked from (their items). Never a draft.
- *  `picks` and `uses` are that member's own. */
+/** What one member sees: published events that are coming or open, and the ones they picked from (their items). Never a draft, and a wheel
+ *  only once they have a reward from it (there is nothing to pick). `picks` and `uses` are that member's own. */
 export function memberEvents(events: readonly RedemptionEvent[], picks: readonly Redemption[], uses: readonly GrantUse[], now: Date): MemberEvent[] {
   const out: MemberEvent[] = [];
   for (const event of events) {
     if (!isPublished(event)) continue;
-    const phase = eventPhase(event, now);
+    const wheel = event.kind === "wheel";
+    const phase = wheel ? "closed" : eventPhase(event, now);
     const pick = picks.find((r) => r.eventId === event.id && r.status === "active");
     const option = pick && event.options.find((o) => o.id === pick.optionId);
-    const mine = pick && option ? { option: option.label, redeemedAt: pick.redeemedAt, held: holdings(pick, option.items, uses, event.useBy, now) } : null;
+    const mine = pick && option ? { option: option.label, redeemedAt: pick.redeemedAt, held: holdings(pick, option.items, uses, event.useBy, now), ...(pick.flip ? { flip: pick.flip } : {}) } : null;
     if (phase !== "closed" || mine) out.push({ event, phase, mine });
   }
   return out;

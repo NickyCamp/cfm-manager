@@ -105,6 +105,8 @@ export type UseDetails = {
   team?: string;
   /** A redemption's Mini Steroid / Special Bulk: how many of each went on the player. */
   units?: { mini: number; bulk: number };
+  /** A wheel reward's use (redemptions/wheel.ts): it counts toward no redemption limit. */
+  wheel?: boolean;
   /** What the item did when it was used (effectSnapshot). The checks go by this, so a later catalog edit or delete doesn't change an
    *  earlier use. Absent on older rows: see effectOfUse. */
   effect?: ItemEffect;

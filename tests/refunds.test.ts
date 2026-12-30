@@ -933,14 +933,15 @@ test("events read the Super Bowl setting in the same query, falling back to the 
     const events = await loadEvents(LEAGUE, {}, client as never);
     assert.deepEqual([events.length, events[0].useBySuperBowl], [1, undefined], "missing column = off");
     assert.ok((await redemptionDb(LEAGUE, client as never).event(EVENT))!.id === EVENT);
-    assert.equal(asked.filter((c) => c.includes("use_by_super_bowl")).length, 1, "asked once per client, then the old columns");
+    // twice: with the wheel's columns (0037), which need 0036 too, then with 0036's alone
+    assert.equal(asked.filter((c) => c.includes("use_by_super_bowl")).length, 2, "asked once each per client, then the old columns");
     // 30 s later it is asked again (the migration may have been run)
     const realNow = Date.now;
     try {
       Date.now = () => realNow() + 31_000;
       await loadEvents(LEAGUE, {}, client as never);
     } finally { Date.now = realNow; }
-    assert.equal(asked.filter((c) => c.includes("use_by_super_bowl")).length, 2);
+    assert.equal(asked.filter((c) => c.includes("use_by_super_bowl")).length, 4);
   }
   const on = await loadEvents(LEAGUE, {}, fakeClient({ redemption_events: [eventRow()] }) as never);
   assert.equal(on[0].useBySuperBowl, true);

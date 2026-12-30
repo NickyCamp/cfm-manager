@@ -1,6 +1,7 @@
 // /redemptionchannels: the Redemption category with #redemption-info, #redemption-log, #redemption-tracker and #redemption-completed
 // (public, read-only, the bot posts: the Store category's permissions), and the admins' own #admin-redemptions, which is adopted by name
-// and never made, moved or re-permissioned. It only sets up channels: events are surprises, so it posts nothing about any of them.
+// and never made, moved or re-permissioned; and #spins, members' own channel for their wheel spins (Nick, 2026-12-29): adopted by name or
+// made writable, and the bot posts nothing in it. It only sets up channels: events are surprises, so it posts nothing about any of them.
 // Running it again finds everything and makes nothing. The ids are kept in leagues.settings.redemption.
 import { findQueueChannel, lockTracker, publicReadOnly, realChannelDeps, type Chan, type StoreChannelDeps } from "./storeTracker";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
@@ -10,6 +11,20 @@ import type { RedemptionChannels } from "@/lib/redemptions/types";
 
 export const REDEMPTION_CATEGORY_NAME = "Redemption";
 export const REDEMPTION_QUEUE_NAMES = ["admin-redemptions"];
+export const SPINS_NAME = "spins";
+const SPINS_TOPIC = "Comment your named spins here.";
+const VIEW = BigInt(1 << 10), TALK = BigInt(1 << 11) | BigInt(1 << 16); // send messages, read history
+type Overwrite = { id: string; type: number; allow: string; deny: string };
+
+/** The category's permissions, with everyone who can see it able to read and talk. A role the category hides it from is left as it is. */
+export function spinsOverwrites(category: readonly Overwrite[], guildId: string): Overwrite[] {
+  const all = category.some((o) => o.id === guildId) ? category : [...category, { id: guildId, type: 0, allow: "0", deny: "0" }];
+  return all.map((o) => {
+    const everyone = o.id === guildId, allow = BigInt(o.allow || "0"), deny = BigInt(o.deny || "0");
+    if (!everyone && !(allow & VIEW)) return { id: o.id, type: o.type, allow: String(allow), deny: String(deny) };
+    return { id: o.id, type: o.type, allow: String(everyone ? allow | TALK : allow), deny: String(deny & ~TALK) };
+  });
+}
 
 type Key = "infoChannelId" | "logChannelId" | "trackerChannelId" | "completedChannelId";
 const CHANNELS: { key: Key; name: string; topic: string }[] = [
@@ -103,11 +118,45 @@ async function setUp(leagueId: string, guildId: string, here: RedemptionChannels
     done.push(`made #${ch.name}`);
   }
 
+  // #spins: one that exists (the saved one, or one of that name) is used as it is, never moved or re-permissioned. A failure only adds a
+  // note: the other channels are set up all the same
+  let spinsId = here?.spinsChannelId ? text.find((c) => c.id === here.spinsChannelId)?.id : undefined;
+  let spinsFound = false, spinsMade = false;
+  if (!spinsId) {
+    const named = text.filter((c) => c.name === SPINS_NAME);
+    spinsId = (named.find((c) => c.parent_id === categoryId) ?? named[0])?.id;
+    spinsFound = Boolean(spinsId);
+  }
+  if (!spinsId) {
+    const failed = (why: string) => notes.push(`I couldn't make #${SPINS_NAME} (${why}). The other Redemption channels are set up; run /redemptionchannels again.`);
+    const why = (r: { status: number }) => (r.status === 403 ? "the bot needs the Manage Channels permission" : `Discord said ${r.status}`);
+    try {
+      if (!categoryId) {
+        const r = await deps.dc("POST", `/guilds/${guildId}/channels`, { name: REDEMPTION_CATEGORY_NAME, type: 4 });
+        if (!r.ok) failed(why(r));
+        else { categoryId = String(r.data.id); categoryMade = true; }
+      }
+      if (categoryId) {
+        const body = { name: SPINS_NAME, type: 0, parent_id: categoryId, topic: SPINS_TOPIC };
+        const own = (chans.find((c) => c.id === categoryId) as { permission_overwrites?: Overwrite[] } | undefined)?.permission_overwrites ?? [];
+        let r = await deps.dc("POST", `/guilds/${guildId}/channels`, { ...body, permission_overwrites: spinsOverwrites(own, guildId) });
+        // overwrites Discord won't let the bot set: the channel then takes the category's own
+        if (!r.ok && r.status === 403) r = await deps.dc("POST", `/guilds/${guildId}/channels`, body);
+        if (r.ok) { spinsId = String(r.data.id); spinsMade = true; }
+        else failed(why(r));
+      }
+    } catch (e) {
+      console.error("redemptionchannels: making #spins failed", e);
+      failed((e as Error).message);
+    }
+  }
+
   // the admins' channel is theirs: found, never made, moved or locked
   const queue = findQueueChannel(text, here?.queueChannelId, REDEMPTION_QUEUE_NAMES);
   const cfg: RedemptionChannels = {
     guildId, ...(categoryId ? { categoryId } : {}), ...ids,
     ...(queue ? { queueChannelId: queue.id } : {}),
+    ...(spinsId ? { spinsChannelId: spinsId } : {}),
     ...(adoptedIds.size ? { adoptedChannelIds: [...adoptedIds].filter((id) => Object.values(ids).includes(id)) } : {}),
   };
   const saved = await deps.save(leagueId, cfg);
@@ -119,6 +168,8 @@ async function setUp(leagueId: string, guildId: string, here: RedemptionChannels
     `<#${ids.infoChannelId}> (what can be redeemed), <#${ids.logChannelId}>, <#${ids.trackerChannelId}> and <#${ids.completedChannelId}>.`,
     made.length ? `Made ${made.join(", ")}: everyone can read, only the bot posts.` : "",
     adopted.length ? `Using existing ${adopted.join(", ")} (found by name); permissions left as they are, so check that everyone can read them and only the bot posts.` : "",
+    !spinsId ? "" : spinsMade ? `Made <#${spinsId}>: members can talk there about their spins. The bot posts nothing in it.`
+      : spinsFound ? `Using the existing <#${spinsId}> (found by name); its permissions and place were left as they are.` : `<#${spinsId}>: members' channel for their spins.`,
     ...notes,
     queue
       ? `The admins' redemption queue is <#${queue.id}>: each use of a redeemed item is posted there with Applied and Cancel buttons. I left its permissions and place as they are; the bot needs to see and post in it.`

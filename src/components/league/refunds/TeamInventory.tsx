@@ -2,14 +2,16 @@
 import type { Team } from "@/lib/league/types";
 import type { GrantEventLines, Inventory, UseLine } from "@/lib/refunds/inventory";
 import { SUPER_BOWL_USE_BY } from "@/lib/redemptions/superBowl";
+import { wheelUseByText } from "@/lib/redemptions/wheel";
 import { RefundButton, UnlockButton } from "./InventoryButtons";
 
 const ET = { timeZone: "America/New_York" } as const;
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { ...ET, month: "short", day: "numeric" });
 const when = (iso: string) => new Date(iso).toLocaleString("en-US", { ...ET, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
 
-function useByText(e: { useBy: string | null; superBowl: boolean }): string | null {
+function useByText(e: { useBy: string | null; superBowl: boolean; wheelWeek?: number }): string | null {
   if (e.useBy) return `Use by ${when(e.useBy)}`;
+  if (e.wheelWeek != null) return wheelUseByText(e.wheelWeek);
   return e.superBowl ? SUPER_BOWL_USE_BY : null;
 }
 
@@ -59,7 +61,7 @@ function Event({ slug, event }: { slug: string; event: GrantEventLines }) {
               <td>{i.label}</td>
               <td className="num">{i.left}<span className="muted">/{i.granted}</span></td>
               <td className="num">{i.used}</td>
-              <td>{i.unlocked ? "Unlocked by an admin" : i.returned ? "Refunded after the use-by: still usable" : i.expired ? "Expired" : i.useBy ? day(i.useBy) : event.superBowl ? "Super Bowl advance" : "No date"}</td>
+              <td>{i.unlocked ? "Unlocked by an admin" : i.returned ? "Refunded after the use-by: still usable" : i.expired ? "Expired" : i.useBy ? day(i.useBy) : event.wheelWeek != null ? `Week ${event.wheelWeek} advance` : event.superBowl ? "Super Bowl advance" : "No date"}</td>
               <td>{i.canUnlock && <UnlockButton slug={slug} redemptionId={i.redemptionId} optionItemId={i.optionItemId} item={i.label} />}</td>
             </tr>
           ))}

@@ -83,6 +83,7 @@ import { activityChannelsCmd } from "./activity";
 import { storeTrackerCmd } from "./storeTracker";
 import { realEnv as storeEnv, storeAutocomplete, storeCmd } from "./storeCommands";
 import { redemptionChannelsCmd } from "./redemptionChannels";
+import { isWheelCommand, wheelChoices, wheelCmd } from "./wheelCommands";
 import { redemptionEventChoices, redemptionUpdateCmd } from "./redemptionCommands";
 import { realEnv as redeemEnv, redeemAutocomplete, redeemCmd } from "./redeemCommands";
 import { tradeChannelsCmd } from "./tradeChannels";
@@ -589,6 +590,8 @@ export async function autocomplete(i: Interaction): Promise<{ name: string; valu
   if (i.data?.name === "redeem") return redeemAutocomplete(asked, lg.slug, redeemEnv(""), found.via);
   // /redemptionupdate's event box: admins in the league's own server only (it names drafts)
   if (i.data?.name === "redemptionupdate") return found.via === "server" ? redemptionEventChoices(asked, lg.id, String(i.data.options?.find((o) => o.focused)?.value ?? "")) : [];
+  // the wheel commands' boxes: posted wheels and their rewards, for admins in the league's own server
+  if (isWheelCommand(i.data?.name)) return found.via === "server" ? wheelChoices(lg.id, asked) : [];
   // /set's and /cpugame's game box: answer from the saved game channels, not the (slow to load) league data.
   const gameBox = i.data?.name === "set" || i.data?.name === "cpugame";
   if (gameBox && i.data?.options?.find((o) => o.focused)?.name === "game") {
@@ -666,6 +669,10 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
   }
 
   if (name === "sync") return syncCmd(i, lg, base);
+  if (isWheelCommand(name)) { // no league data needed
+    if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+    return reply(await wheelCmd(lg.id, i)); // checks the admin role itself
+  }
   if (name === "rules") return rulesCmd(lg, String(opt(i, "section") ?? ""), { base, seesStore: via === "server" }); // no league data needed
   if (name === "prizerules") { // no league data needed: the rules can be set before the first sync
     if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
