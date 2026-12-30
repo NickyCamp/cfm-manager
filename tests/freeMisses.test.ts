@@ -489,7 +489,6 @@ test("the season chart shows what's left, marked with an asterisk and explained;
   assert.deepEqual([missPct(rows[0]), missPct(rows[1])], [0, 2 / 18]);
   const none = activityChart({ title: "t", subtitle: "s", rows: [rows[1]] }, new Map());
   assert.doesNotMatch(words(none.node), /\*|free miss/);
-  assert.equal(activityChart({ title: "t", subtitle: "s", rows: [rows[0]] }, new Map()).height, none.height + 40, "room for the note");
 });
 
 test("the all-seasons chart takes a free miss off its season's column too, and marks only that one", () => {

@@ -46,7 +46,7 @@ export function activityChart(o: Chart, logos: ReadonlyMap<number, Awaited<Retur
     ...(cycle ? [["Seasons", 86] as [string, number]] : [["Played", 80] as [string, number]]), ["Misses", 84], ...seasonCols.map((l) => [l, 92] as [string, number])];
   const W = Math.max(900, cols.reduce((s, [, w]) => s + w, 0) + 64);
   const anyUsed = o.rows.some((r) => r.free);
-  const height = 120 + 44 + Math.max(1, o.rows.length) * ROW + 40 + (anyUsed ? 40 : 0);
+  const height = 120 + 44 + Math.max(1, o.rows.length) * ROW + 40;
   const cell = (w: number, child: React.ReactNode, opts: { left?: boolean; bold?: boolean; color?: string } = {}) => (
     <div style={{ width: w, display: "flex", justifyContent: opts.left ? "flex-start" : "center", alignItems: "center", fontSize: 22, fontWeight: opts.bold ? 800 : 600, color: opts.color || INK, overflow: "hidden" }}>{child}</div>
   );
