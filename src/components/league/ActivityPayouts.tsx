@@ -188,7 +188,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
       <h3>Activity payouts</h3>
       <p className="muted small">
         Games played and missed in a season, and the payout for each user: the base amount less the amount for each miss, never below 0.
-        Teams and misses are added up per user. A free miss takes one miss off the payout and the streak; grant them under <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link>. Only users who run a team in the league right now can be paid. On their row, mark who a renamed user now plays as, or that someone has left. <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link> if a count is wrong.
+        Teams and misses are added up per user. A free miss takes one miss off the payout and the streak (one used later on an old miss: the streak only); grant them under <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link>. Only users who run a team in the league right now can be paid. On their row, mark who a renamed user now plays as, or that someone has left. <Link href={`/l/${slug}/admin/activity`}>Fix activity tracking</Link> if a count is wrong.
       </p>
       {error && <p className="mk-msg err" role="alert">{error} <button type="button" className="btn ghost" onClick={() => void load(season)}>Try again</button></p>}
       {!view ? (error ? null : <p className="muted">Loading…</p>) : !view.setup ? (
@@ -239,7 +239,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                       <td>{r.teams.join(", ")}</td>
                       <td className="num">{r.games}</td>
                       <td className="num">{r.misses}</td>
-                      <td className="num">{r.free + r.endFree || "—"}{r.endFree > 0 && <div className="muted small">{r.endFree} at cycle end{view.final ? "" : ", not paid for"}</div>}</td>
+                      <td className="num">{r.free + r.spent + r.endFree || "—"}{r.spent > 0 && <div className="muted small">{r.spent} used later, streak only</div>}{r.endFree > 0 && <div className="muted small">{r.endFree} at cycle end{view.final ? "" : ", not paid for"}</div>}</td>
                       {view.streak.on && (
                         <td className="small">
                           {view.final ? "No payout" : r.bonusPending ? `Pending: ${r.bonusPending}` : r.topUp ? `+${n0(r.topUp)} not sent yet` : r.bonus ? `+${n0(r.bonus)}` : "No bonus"}
@@ -289,7 +289,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                     <th scope="row">Total ({rows.length})</th><td></td>
                     <td className="num">{sum((r) => r.games)}</td>
                     <td className="num">{sum((r) => r.misses)}</td>
-                    <td className="num">{sum((r) => r.free + r.endFree)}</td>
+                    <td className="num">{sum((r) => r.free + r.spent + r.endFree)}</td>
                     {view.streak.on && <td className="small">{sum((r) => r.bonus)} bonus</td>}
                     <td className="num">{sum((r) => r.payout)}</td>
                     <td className="small">{sum((r) => r.paid)} paid</td><td></td>

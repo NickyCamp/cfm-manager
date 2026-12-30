@@ -11,6 +11,7 @@
 //    first names … admins can edit or change those too"): every user's name and gamertag; renaming is display only.
 //  - Free misses (Nick, 2026-12-30): prizes that each cancel a miss for the payout and the No Miss streak
 //    (activityPayouts/freeMisses.ts). Granted and removed here; what's still held shows here too.
+//  - A held free miss put on an old miss (freeMiss.ts), for a member; and undoing one, which only admins can.
 //  - Final season of the cycle: it has no payout, and once it's over the free misses still held clear earlier misses (numbers only).
 // Everything is saved in leagues.settings.activity.admin (activity.ts reads it), logged, noted in
 // #activity-tracker-week, and the counts and charts are redone right away.
@@ -18,7 +19,8 @@ import type { Game, LeagueData, Team } from "@/lib/league/types";
 import { getLeagueData } from "@/lib/league/load";
 import { weekTitle } from "@/lib/league/derive";
 import { leagueBySlug } from "./links";
-import { grantsOf, isGrant, MAX_FREE, type FreeGrant } from "@/lib/activityPayouts/freeMisses";
+import { grantsOf, isGrant, isSpend, MAX_FREE, type FreeGrant, type FreeSpend } from "@/lib/activityPayouts/freeMisses";
+import { seasonName, spendFreeMiss } from "./freeMiss";
 import { activityAdminRun, activityView, chartFree, finalSeasonChoices, freeEntries, readActivity, seasonList, type ActivityAdmin, type ActivityState, type Sheet, type SheetRow } from "./activity";
 
 const MAX_WEEK = 23; // stage-1 weeks: regular season 0–17, playoffs after
@@ -46,6 +48,11 @@ export type ActivityAdminData = {
     /** used, left: null when they couldn't be worked out (`note` says so). bad: a saved entry that can't be read, listed so it
      *  can be removed. */
     grants: { at: string; by: string; name: string; label: string; count: number; applies: string; used: string | null; left: number | null; bad?: boolean }[];
+    /** Who's holding one, with the seasons it could be used on. grant, person: what the spend comes out of. */
+    holders: { grant: string; person: string; name: string; held: number; open: { year: number; label: string; misses: number }[] }[];
+    /** Free misses put on old misses. state: covering a miss, or held again (nothing left there to cover), or undone; "" when it
+     *  couldn't be worked out. */
+    spends: { id: string; name: string; season: string; by: string; at: string; state: "covering" | "held" | "undone" | ""; bad?: boolean }[];
     note: string;
     final: (NonNullable<ActivityAdmin["finalSeason"]> & { label: string }) | null;
     finalChoices: { year: number; label: string }[];
@@ -136,6 +143,12 @@ function savedGrants(A: ActivityAdmin | undefined): unknown[] {
   return raw == null ? [] : Array.isArray(raw) ? raw : [raw];
 }
 
+/** The saved spends as they are, readable or not. */
+function savedSpends(A: ActivityAdmin | undefined): unknown[] {
+  const raw: unknown = A?.freeSpends;
+  return raw == null ? [] : Array.isArray(raw) ? raw : [raw];
+}
+
 async function freeData(leagueId: string, st: ActivityState, d: LeagueData): Promise<ActivityAdminData["free"]> {
   const seasons = seasonList(st), finalChoices = finalSeasonChoices(st);
   const label = (year: number) => [...seasons, ...finalChoices].find((s) => s.year === year)?.label ?? String(year);
@@ -147,13 +160,21 @@ async function freeData(leagueId: string, st: ActivityState, d: LeagueData): Pro
     return {
       at: g.at, by: g.by, name: g.name, label: g.label, count: g.count,
       applies: g.onward ? `${label(g.season)} on` : `${label(g.season)} only`,
-      used: use ? [...list(use.used, ""), ...list(use.end, " (cycle end, no pay)")].join(", ") : null,
+      used: use ? [...list(use.used, ""), ...list(use.spent, " (old miss, streak only)"), ...list(use.end, " (cycle end, no pay)")].join(", ") : null,
       left: use ? use.left : null,
     };
   });
   const final = st.admin?.finalSeason;
   const over = (year: number) => year < d.season.year || (year === d.season.year && d.season.stage >= 2);
-  return { people: freePeople(st, d), seasons: seasons.map((s) => ({ ...s, over: over(s.year) })), grants, note, final: final ? { ...final, label: label(final.year) } : null, finalChoices };
+  const holders = (ledger?.holders() ?? []).map((h) => ({
+    grant: h.from.at, person: h.from.person, name: h.name, held: h.held, open: h.open.map((x) => ({ ...x, label: label(x.year) })),
+  })).sort((a, b) => a.name.localeCompare(b.name));
+  const spends = savedSpends(st.admin).map((x, i): ActivityAdminData["free"]["spends"][number] => {
+    if (!isSpend(x)) return { id: `bad:${i}`, name: "Unreadable entry", season: "No free misses are counted while it's saved.", by: "", at: "", state: "", bad: true };
+    const state = x.undone ? "undone" as const : !ledger ? "" as const : ledger.covering.has(x.id) ? "covering" as const : "held" as const;
+    return { id: x.id, name: x.name, season: label(x.season), by: x.by, at: x.at, state };
+  }).reverse();
+  return { people: freePeople(st, d), seasons: seasons.map((s) => ({ ...s, over: over(s.year) })), grants, holders, spends, note, final: final ? { ...final, label: label(final.year) } : null, finalChoices };
 }
 
 const teamAbbr = (d: LeagueData, id: number) => d.teams.find((t) => t.id === id)?.abbr ?? "?";
@@ -175,6 +196,8 @@ function defaultBefore(st: ActivityState, d: LeagueData, t: Team, week: number):
 /** POST { action: "activity", op, ... } from the admin panel. */
 export async function activityAdminAction(slug: string, by: string, b: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
   const op = String(b.op || "");
+  // needs the members and payments as well, so it goes its own way (freeMiss.ts)
+  if (op === "spend") return spendFreeMiss(slug, by, { grant: String(b.grant || ""), person: String(b.person || "") }, int(b.season), crypto.randomUUID());
   return activityAdminRun(slug, by, (st, d) => {
     const A = st.admin!;
     const year = d.season.year;
@@ -311,6 +334,16 @@ export async function activityAdminAction(slug: string, by: string, b: Record<st
         A.freeMisses = list.filter((_, k) => k !== i) as FreeGrant[];
         if (!isGrant(g)) return "Removed an unreadable free miss entry.";
         return `Removed ${g.name}'s ${g.count} free miss${g.count === 1 ? "" : "es"} (${g.label}).`;
+      }
+      case "unspend": {
+        const list = savedSpends(A);
+        const i = list.findIndex((x, k) => (isSpend(x) ? x.id === b.id && !x.undone : b.id === `bad:${k}`));
+        if (i < 0) return { error: "That's already undone or gone." };
+        const x = list[i];
+        if (!isSpend(x)) { A.freeSpends = list.filter((_, k) => k !== i) as FreeSpend[]; return "Removed an unreadable entry from the used free misses."; }
+        // kept, marked: who did what stays on record
+        A.freeSpends = list.map((s, k) => (k === i ? { ...x, undone: { at, by } } : s)) as FreeSpend[];
+        return `Undid **${x.name}**'s free miss on ${seasonName(st, x.season)}: it's theirs to use again.`;
       }
       case "final": {
         if (b.season === "" || b.season == null) {

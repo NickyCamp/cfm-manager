@@ -401,6 +401,12 @@ export const COMMANDS = [
     ],
   },
   {
+    // /freemiss (Nick, 2026-12-30): put a held free miss on an old missed game (freeMiss.ts). Replies are private; only admins undo.
+    name: "freemiss",
+    description: "Your free misses: see what you're holding, or use one on an old missed game",
+    ...SERVER_ONLY,
+  },
+  {
     // /store (Nick, 2026-12-16, store rebuild phase 4): the site's store from Discord. Replies are private; Confirm buttons do the work.
     name: "store",
     description: "The league store: your Tickets and items, buy, refund, or use items on your own players",

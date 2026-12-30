@@ -55,6 +55,8 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
   const [fSeason, setFSeason] = useState(latest ? `on:${latest.year}` : "");
   const held = [...D.free.grants.reduce((m, g) => (g.left ? m.set(g.name, (m.get(g.name) || 0) + g.left) : m), new Map<string, number>())];
   const [finalYear, setFinalYear] = useState(D.free.final ? String(D.free.final.year) : "");
+  // the old miss picked for each holder (their first season with one until then)
+  const [useOn, setUseOn] = useState<Record<string, string>>({});
 
   // past seasons
   const [sheet, setSheet] = useState<Sheet>(() => structuredClone(D.sheet || { seasons: [], gamesPerSeason: 17, rows: [] }));
@@ -193,6 +195,56 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
               </tbody>
             </table>
           </div>
+        )}
+        {D.free.holders.length > 0 && (
+          <>
+            <h3>Use on an old miss</h3>
+            <p className="muted small">A held free miss can go on a missed game from any season of this cycle (users can do it themselves with <code>/freemiss</code>). It counts for the No Miss streak and the charts, never for that season&apos;s base pay. A bonus that rises can be sent from that season&apos;s payouts: if one was paid outside the site, record it there first.</p>
+            <div className="tbl-wrap">
+              <table className="tbl mk-audit">
+                <thead><tr><th scope="col">User</th><th className="num" scope="col">Held</th><th scope="col">Missed game</th></tr></thead>
+                <tbody>
+                  {D.free.holders.map((h) => {
+                    const key = `u${h.grant}:${h.person}`;
+                    const picked = h.open.find((o) => String(o.year) === useOn[key]) ?? h.open[0];
+                    return (
+                      <tr key={key}>
+                        <td>{h.name}</td>
+                        <td className="num">{h.held}</td>
+                        <td>
+                          {picked ? (
+                            <div className="admin-row">
+                              <select value={String(picked.year)} onChange={(e) => setUseOn((m) => ({ ...m, [key]: e.target.value }))} aria-label={`Season for ${h.name}'s free miss`}>
+                                {h.open.map((o) => <option key={o.year} value={o.year}>{o.label} ({o.year}) · {o.misses} missed</option>)}
+                              </select>
+                              <button type="button" className="btn ghost" disabled={busy === key} onClick={() => { if (confirm(`Use one of ${h.name}'s free misses on a missed game in ${picked.label} (${picked.year})? It counts for the No Miss streak; that season's pay doesn't change.`)) run(key, { op: "spend", grant: h.grant, person: h.person, season: picked.year }); }}>Use on an old miss</button>
+                            </div>
+                          ) : <span className="muted small">No old missed game to use it on</span>}
+                          {note(key)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+        {D.free.spends.length > 0 && (
+          <>
+            <h3>Used on old misses</h3>
+            <ul className="small">
+              {D.free.spends.map((s) => (
+                <li key={s.id}>
+                  {s.name}: {s.season} {s.by && <span className="muted">· {s.by}, {when(s.at)}</span>}
+                  {s.state === "held" && <span className="muted"> · nothing left there to cover, so it&apos;s held again</span>}
+                  {s.state === "undone" && <span className="muted"> · undone</span>}{" "}
+                  {s.state !== "undone" && <button type="button" className="btn ghost" disabled={busy === `s${s.id}`} onClick={() => { if (confirm(s.bad ? "Remove this unreadable entry?" : `Undo ${s.name}'s free miss on ${s.season}? The miss counts again. A bonus already sent stays sent.`)) run(`s${s.id}`, { op: "unspend", id: s.id }); }}>{s.bad ? "Remove" : "Undo"}</button>}
+                  {note(`s${s.id}`)}
+                </li>
+              ))}
+            </ul>
+          </>
         )}
         <h3>Final season of this cycle</h3>
         <p className="muted small">The last season the league plays. It has no payout: its numbers are for the record only. Once it&apos;s over, free misses still held clear earlier missed games, the most recent season first. That changes the charts and streak counts, never a payout.</p>
