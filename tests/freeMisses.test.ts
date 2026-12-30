@@ -25,6 +25,7 @@ import { payoutDb } from "../src/lib/activityPayouts/db";
 import { ActivityAdmin } from "../src/app/l/[slug]/admin/activity/ActivityAdmin";
 import { FreeCell } from "../src/components/league/ActivityPayouts";
 import { activityChart, missPct, netMissed } from "../src/lib/discord/activityImage";
+import { payoutChart } from "../src/lib/discord/activityPayoutImage";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { renderActivity } from "../src/lib/discord/activityImage";
@@ -799,6 +800,10 @@ test("grants that can't be read: the tab says so and counts none, and the differ
   assert.equal(v.freeNote, FREE_UNREAD);
   assert.deepEqual(money(v.rows.find((r) => r.name === "Alpha")!), [3, 0, 55_000]);
   assert.match(postModel(v, { slug: "tst", leagueName: "Test" }).content, /Free misses couldn.t be worked out/);
+  // the misses as they were, none marked
+  const said = words(payoutChart(postModel(v, { slug: "tst", leagueName: "Test" }).picture, [], new Map()).node);
+  assert.match(said, /\|Alpha\|AAA\|3\|/);
+  assert.doesNotMatch(said, /\*|free miss/);
   assert.equal((await x.pay("alpha", 55_000)).status, 200);
   x.w.st.admin = { freeMisses: [grant("alpha", 1, 2027)] };
   const r = await x.row("Alpha");
@@ -971,12 +976,18 @@ test("a payout row never takes off more free misses than were missed, whatever i
   assert.deepEqual([r.free, r.endFree, r.payout], [1, 0, DEFAULT_RATES.base]);
 });
 
-test("the pictures: the payout post gets a Free column only when someone has one, and the activity chart draws with its own", async () => {
+test("the pictures: the payout post shows the misses left, marked and explained, and both pictures draw", async () => {
   const x = paying();
-  assert.equal("free" in postModel(await x.view(), { slug: "tst", leagueName: "Test" }).picture.rows[0], false);
+  const said = (p: ReturnType<typeof postModel>["picture"]) => words(payoutChart(p, [], new Map()).node);
+  const before = postModel(await x.view(), { slug: "tst", leagueName: "Test" }).picture;
+  assert.doesNotMatch(said(before), /\*|free miss|\|Free\|/);
   x.give(grant("alpha", 1, 2027));
   const post = postModel(await x.view(), { slug: "tst", leagueName: "Test" });
-  assert.deepEqual(post.picture.rows.map((r) => [r.name, r.misses, r.free]), [["Bravo", 0, 0], ["Alpha", 3, 1]]);
+  assert.deepEqual(post.picture.rows.map((r) => [r.name, r.misses, r.used]), [["Bravo", 0, undefined], ["Alpha", 2, true]]);
+  assert.match(said(post.picture), /\|Bravo\|BBB\|0\|/);
+  assert.match(said(post.picture), /\|Alpha\|AAA\|2\*\|/);
+  assert.match(said(post.picture), /\|\* a free miss was used\|/);
+  assert.doesNotMatch(said(post.picture), /\|Free\|/);
   const drawn = [
     await (await renderPayouts(post.picture, [])).arrayBuffer(),
     await renderActivity({ title: "t", subtitle: "s", rows: [{ user: "A", teamAbbr: "AAA", played: 1, missed: 2, free: 1 }, { user: "B", teamAbbr: "BBB", played: 3, missed: 0 }] }),
@@ -2160,13 +2171,13 @@ test("/freemiss through the bot's own routing and the site's accounts", async ()
   assert.match(route, /isFreeMissTap\(cid\)[\s\S]*?await freeMissTap\(/);
 });
 
-test("the payout post counts a used one only where there's no payout", async () => {
+test("the payout post takes a used one off the misses, though the base pay still counts it", async () => {
   const x = cycleOfThree(0, 1);
   x.use(2027);
-  const post = async () => postModel(await x.view(2027), { slug: "tst", leagueName: "Test" }).picture.rows[0].free;
-  assert.equal(await post(), undefined, "it explains the pay, which the spend isn't part of");
+  const post = async () => { const r = postModel(await x.view(2027), { slug: "tst", leagueName: "Test" }).picture.rows[0]; return [r.misses, r.used, r.payout]; };
+  assert.deepEqual(await post(), [0, true, 95_000], "85,000 base and the 10,000 streak bonus");
   x.w.st.admin = { ...x.w.st.admin, finalSeason: { year: 2027, at: "", by: "Commish" } };
-  assert.equal(await post(), 1);
+  assert.deepEqual((await post()).slice(0, 2), [0, true]);
 });
 
 test("spend: it comes out of the grant later misses could least want", () => {

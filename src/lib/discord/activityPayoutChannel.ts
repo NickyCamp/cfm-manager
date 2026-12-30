@@ -17,7 +17,7 @@
 // Everything here is apart from activity tracking: a failure costs this channel only.
 import { createHash } from "node:crypto";
 import { depsForAdmin, NO_TICKETS, postPayouts, seasonView, type PayoutDeps, type PayoutView } from "@/lib/activityPayouts/api";
-import { oneAtATime, postingOn, type PayoutRow } from "@/lib/activityPayouts/rules";
+import { oneAtATime, postingOn, remaining, type PayoutRow } from "@/lib/activityPayouts/rules";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { getLeagueData } from "@/lib/league/load";
 import type { Team } from "@/lib/league/types";
@@ -119,13 +119,11 @@ export type PostModel = { picture: PayoutPicture; content: string; components: u
 
 export function postModel(v: PayoutView, o: { slug: string; leagueName: string }): PostModel {
   const rates = `${n0(v.rates.base)} − ${n0(v.rates.perMiss)} per miss`;
-  // the table explains a payout, so only the free misses that count for it; with no payout, all of them
-  const freeShown = (r: PayoutRow) => r.free + (v.final ? r.spent + r.endFree : 0);
   const label = `${v.season} activity payouts${v.final ? " · No payout" : v.payable ? "" : " · Projected"}`;
   const { streak } = v;
   const bonuses = streak.on ? `No Miss streak bonus: 2 in a row ${n0(streak.two)} · 3 in a row ${n0(streak.three)} · 4+ ${n0(streak.four)} (highest only)` : "";
-  const rows = [...v.rows].sort((a, b) => a.misses - b.misses || a.name.localeCompare(b.name))
-    .map((r) => ({ name: r.name, teams: r.teams, misses: r.misses, ...(v.rows.some((x) => freeShown(x)) ? { free: freeShown(r) } : {}), payout: r.payout, status: statusLabel(r), ...(streak.on ? { streak: streakLabel(r) } : {}) }));
+  const rows = [...v.rows].sort((a, b) => remaining(a).misses - remaining(b).misses || a.name.localeCompare(b.name))
+    .map((r) => ({ name: r.name, teams: r.teams, misses: remaining(r).misses, ...(remaining(r).used ? { used: true } : {}), payout: r.payout, status: statusLabel(r), ...(streak.on ? { streak: streakLabel(r) } : {}) }));
   if (v.final) {
     return { picture: { title: label, subtitle: `${o.leagueName} · final season`, rows, total: 0, noPayout: true }, content: [`**${label}**`, v.why, v.freeNote].filter(Boolean).join("\n"), components: [] };
   }
