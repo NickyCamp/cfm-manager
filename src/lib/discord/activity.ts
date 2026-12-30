@@ -34,7 +34,7 @@ import { dc, isGone, sleep, withMaxWait } from "./rest";
 import { botAndAdmins, makeChannel } from "./tradeChannels";
 import { postToChannel } from "./api";
 import { clearChannel } from "./marketChannels";
-import { missPct, renderActivity, type ActivityRow } from "./activityImage";
+import { missPct, netMissed, renderActivity, type ActivityRow } from "./activityImage";
 import { seedFor } from "./activitySeeds";
 
 type Status = "P" | "M"; // played, missed
@@ -517,14 +517,6 @@ export function teamUserName(st: ActivityState | null | undefined, d: LeagueData
 /** This season, one row per team (CPU teams included, with no counts). */
 function seasonRows(d: LeagueData, st: ActivityState, ledger: FreeLedger | null = null): ActivityRow[] {
   const curWk = wkOf(d.season.stage, d.season.week);
-  // a person's free misses not yet shown on a row (they may run two teams)
-  const unshown = new Map<string, number>();
-  const freeOn = (key: string, missed: number) => {
-    const have = unshown.get(key) ?? (ledger ? ledger.freeFor(st.season, [key]) + ledger.spentFor(st.season, [key]) + ledger.endFor(st.season, [key]) : 0);
-    const free = Math.min(have, missed);
-    unshown.set(key, have - free);
-    return free;
-  };
   const rows: ActivityRow[] = d.teams.map((t) => {
     let played = 0, missed = 0;
     // a CPU right now by an admin's say-so, or a team with no user and no one named for it
@@ -535,9 +527,24 @@ function seasonRows(d: LeagueData, st: ActivityState, ledger: FreeLedger | null 
       const x = r.by[String(t.id)];
       if (x && personOf(st, d, t.id, x.u, r.wk).key === me.key) { if (x.s === "P") played++; else missed++; }
     }
-    return { user: me.name, tag: t.user || tagOf(st, d, me.key), key: me.key, team: t, teamAbbr: t.abbr, played, missed, free: freeOn(me.key, missed) };
+    return { user: me.name, tag: t.user || tagOf(st, d, me.key), key: me.key, team: t, teamAbbr: t.abbr, played, missed, free: 0 };
   });
-  return rows.sort((a, b) => Number(a.user === "CPU") - Number(b.user === "CPU") || missPct(a) - missPct(b) || a.missed - b.missed || b.played - a.played || a.user.localeCompare(b.user));
+  if (ledger) {
+    // A person's misses on no row here (another team they ran) take their free misses first: a row only comes down when what's
+    // left of all their misses is less than what it shows.
+    const all = totals(d, st);
+    const shownOn = new Map<string, number>();
+    for (const r of rows) if (r.key) shownOn.set(r.key, (shownOn.get(r.key) ?? 0) + r.missed);
+    const spare = new Map<string, number>();
+    for (const r of rows) {
+      if (!r.key) continue;
+      const k = r.key;
+      const have = spare.get(k) ?? Math.max(0, ledger.freeFor(st.season, [k]) + ledger.spentFor(st.season, [k]) + ledger.endFor(st.season, [k]) - Math.max(0, (all.get(k)?.m ?? 0) - shownOn.get(k)!));
+      r.free = Math.min(have, r.missed);
+      spare.set(k, have - r.free);
+    }
+  }
+  return rows.sort((a, b) => Number(a.user === "CPU") - Number(b.user === "CPU") || missPct(a) - missPct(b) || netMissed(a) - netMissed(b) || b.played - a.played || a.user.localeCompare(b.user));
 }
 
 /** Every season: the sheet's seasons, then each season the bot counted (this one included). */
@@ -577,16 +584,22 @@ function cycleRows(d: LeagueData, st: ActivityState, ledger: FreeLedger | null =
       p.per[seedCols + i] = { p: pl, m: mi };
     }
   });
+  // the season each of a person's counts is from: the sheet's columns only when it has one a season, and not one the bot counted
+  const yearOf = (k: number) => (k >= seedCols ? years[k - seedCols] : seedN === seedCols && !st.history?.[String(CYCLE_FIRST_YEAR + k)] && st.season !== CYCLE_FIRST_YEAR + k ? CYCLE_FIRST_YEAR + k : null);
   const rows: ActivityRow[] = [...people.values()].map((p) => {
     const t = p.key.startsWith("name:") ? d.teams.find((x) => x.abbr === p.teamAbbr) : d.teams.find((x) => x.user && x.user.toLowerCase() === p.key);
     const played = p.per.reduce((s, x) => s + (x?.p || 0), 0), missed = p.per.reduce((s, x) => s + (x?.m || 0), 0);
     // the sheet's columns count as games / a season's games (EML's sheet: 12 games = 0.7), the bot's seasons as 1 each
     const seasons = p.per.reduce((s, x, k) => s + (!x || x.p + x.m <= 0 ? 0 : k < seedCols ? (x.p + x.m) / (sheet!.gamesPerSeason || 17) : 1), 0);
     // newest season first, like the sheet
-    const free = ledger ? seasonList(st).reduce((s, x) => s + ledger.freeFor(x.year, [p.key]) + ledger.spentFor(x.year, [p.key]) + ledger.endFor(x.year, [p.key]), 0) : 0;
-    return { user: p.name, tag: tagOf(st, d, p.key), key: p.key, team: t, teamAbbr: t?.abbr || p.teamAbbr || "—", played, missed, free, seasons, perSeason: [...p.per].reverse().map((x) => (x ? x.m : null)) };
+    const freePer = p.per.map((x, k) => {
+      const year = yearOf(k);
+      return ledger && x && year != null ? Math.min(x.m, ledger.freeFor(year, [p.key]) + ledger.spentFor(year, [p.key]) + ledger.endFor(year, [p.key])) : 0;
+    });
+    const free = freePer.reduce((s, n) => s + n, 0);
+    return { user: p.name, tag: tagOf(st, d, p.key), key: p.key, team: t, teamAbbr: t?.abbr || p.teamAbbr || "—", played, missed, free, seasons, perSeason: [...p.per].reverse().map((x) => (x ? x.m : null)), freePer: freePer.reverse() };
   }).filter((r) => r.played + r.missed > 0 || r.team);
-  rows.sort((a, b) => missPct(a) - missPct(b) || a.missed - b.missed || a.user.localeCompare(b.user));
+  rows.sort((a, b) => missPct(a) - missPct(b) || netMissed(a) - netMissed(b) || a.user.localeCompare(b.user));
   return { rows, labels: [...labels].reverse() };
 }
 

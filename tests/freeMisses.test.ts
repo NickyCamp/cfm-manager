@@ -24,6 +24,7 @@ import { DEFAULT_RATES, freeUsed, offersPlaysAs, payoutRows } from "../src/lib/a
 import { payoutDb } from "../src/lib/activityPayouts/db";
 import { ActivityAdmin } from "../src/app/l/[slug]/admin/activity/ActivityAdmin";
 import { FreeCell } from "../src/components/league/ActivityPayouts";
+import { activityChart, missPct, netMissed } from "../src/lib/discord/activityImage";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { renderActivity } from "../src/lib/discord/activityImage";
@@ -458,7 +459,10 @@ test("a playoff miss never uses one, this season or after the rollover", async (
   assert.deepEqual(x.of(), [0, 2]);
 });
 
-test("charts: a Free column beside the real misses, per team this season and per person over every season", async () => {
+/** What a picture says, cell by cell. */
+const words = (el: React.ReactElement) => renderToStaticMarkup(el).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+
+test("charts: what's left after free misses, per team this season and per person over every season", async () => {
   const x = tracked();
   await x.sync();
   await x.add("user3", 2);
@@ -469,9 +473,57 @@ test("charts: a Free column beside the real misses, per team this season and per
   await nextWeek(x);
   const all = _test.cycleRows(x.data(), x.st(), x.ledger());
   const row = all.rows.find((r) => r.key === "user3")!;
-  assert.deepEqual([row.missed, row.free, row.perSeason], [2, 2, [1, 1]], "the season columns stay the games missed");
+  assert.deepEqual([row.missed, row.free, row.perSeason, row.freePer], [2, 2, [1, 1], [1, 1]]);
   assert.equal(_test.seasonRows(x.data(), x.st(), x.ledger()).find((r) => r.teamAbbr === "PIT")!.free, 1);
   assert.equal(_test.cycleRows(x.data(), x.st()).rows.find((r) => r.key === "user3")!.free, 0);
+});
+
+test("the season chart shows what's left, marked with an asterisk and explained; a row without a free miss isn't", () => {
+  const rows = [{ user: "Ann", teamAbbr: "AAA", played: 17, missed: 1, free: 1 }, { user: "Bea", teamAbbr: "BBB", played: 16, missed: 2, free: 0 }];
+  const said = words(activityChart({ title: "t", subtitle: "s", rows }, new Map()).node);
+  assert.doesNotMatch(said, /\|Free\|/);
+  // # user team miss% games played misses: the games and games played stay what they were
+  assert.match(said, /\|Ann\|AAA\|0\.000\*\|18\|17\|0\*\|/);
+  assert.match(said, /\|Bea\|BBB\|0\.111\|18\|16\|2\|/);
+  assert.match(said, /\|\* a free miss was used\|/);
+  assert.deepEqual([missPct(rows[0]), missPct(rows[1])], [0, 2 / 18]);
+  const none = activityChart({ title: "t", subtitle: "s", rows: [rows[1]] }, new Map());
+  assert.doesNotMatch(words(none.node), /\*|free miss/);
+  assert.equal(activityChart({ title: "t", subtitle: "s", rows: [rows[0]] }, new Map()).height, none.height + 40, "room for the note");
+});
+
+test("the all-seasons chart takes a free miss off its season's column too, and marks only that one", () => {
+  const rows = [{ user: "Ann", teamAbbr: "AAA", played: 49, missed: 3, free: 2, seasons: 3, perSeason: [2, null, 1], freePer: [1, 0, 1] }];
+  const said = words(activityChart({ title: "t", subtitle: "s", rows, seasonLabels: ["Season 3", "Season 2", "Season 1"] }, new Map()).node);
+  assert.match(said, /\|0\.019\*\|52\|3\.0\|1\*\|1\*\|—\|0\*\|/);
+});
+
+test("free misses that couldn't be worked out leave the games missed, with no asterisk", async () => {
+  const x = tracked();
+  await x.sync();
+  await x.add("user3", 2);
+  const d = x.data(), st = x.st();
+  for (const rows of [_test.seasonRows(d, st, null), _test.cycleRows(d, st, null).rows]) {
+    const row = rows.find((r) => r.key === "user3")!;
+    assert.deepEqual([row.missed, netMissed(row), row.free], [1, 1, 0]);
+    const said = words(activityChart({ title: "t", subtitle: "s", rows }, new Map()).node);
+    assert.doesNotMatch(said, /\*|free miss/);
+  }
+});
+
+test("charts: a person's misses on another team take their free misses first, so a row never looks clearer than they are", () => {
+  const d = smallLeague();
+  d.teams[2].user = "";
+  d.teams[3].user = "user3"; // missed on PIT, then moved to MIA and missed there too
+  const games = { 2: { wk: "1:0", how: "missed", by: { 3: { u: "user3", s: "M" } } }, 3: { wk: "1:1", how: "missed", by: { 4: { u: "user3", s: "M" } } } };
+  const shown = (n: number) => {
+    const st = { season: 2027, start: "1:0", wrapped: ["1:0", "1:1"], games, admin: { freeMisses: [grant("user3", n, 2027)] } } as unknown as ActivityState;
+    const row = _test.seasonRows(d, st, safeFreeLedger(st, d, [], []).ledger).find((r) => r.teamAbbr === "MIA")!;
+    return [row.missed, row.free, netMissed(row)];
+  };
+  // one free miss leaves them one miss: the row's own
+  assert.deepEqual(shown(1), [1, 0, 1]);
+  assert.deepEqual(shown(2), [1, 1, 0]);
 });
 
 test("charts: one free miss is shown once across a person's teams", () => {

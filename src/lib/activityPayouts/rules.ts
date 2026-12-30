@@ -262,6 +262,15 @@ export function recordedBonus(r: Pick<PayoutRecord, "aliases" | "status" | "amou
   return Math.max(0, r.amount > 0 ? paidBonus(r) : 0, waiting, ...marked);
 }
 
+// Misses are shown after free misses everywhere (Nick, 2026-12-30): a number one lowered gets an asterisk, explained once.
+export const USED_NOTE = "* a free miss was used";
+export const starred = (n: number | string, used: boolean) => `${n}${used ? "*" : ""}`;
+/** A payout row's misses after every free miss on the season, and whether any was used. */
+export const remaining = (r: { misses: number; free: number; spent: number; endFree: number }) => {
+  const used = r.free + r.spent + r.endFree;
+  return { misses: r.misses - used, used: used > 0 };
+};
+
 /** The amounts an admin can record as a bonus paid outside the site. */
 export const tierAmounts = (c: StreakCfg) => [...new Set([c.two, c.three, c.four])].filter((x) => x > 0 && x <= c.four);
 
