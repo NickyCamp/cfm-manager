@@ -1788,7 +1788,8 @@ test("spend: the cycle's end clears with what's left after the spends", () => {
 
 test("spend: saved ones that can't be read count none at all", () => {
   assert.deepEqual(spendsOf(undefined), []);
-  for (const raw of ["x", [{ id: "a" }], [spend(grant("a", 1, 2027), 2026), null]]) assert.throws(() => spendsOf(raw));
+  const odd = { ...spend(grant("a", 1, 2027), 2026), released: "yes" };
+  for (const raw of ["x", [{ id: "a" }], [spend(grant("a", 1, 2027), 2026), null], [odd]]) assert.throws(() => spendsOf(raw));
 });
 
 // ---------- using one, on the tracker ----------
@@ -2323,6 +2324,23 @@ test("a top-up notes only the free misses used up to its season, so a later one 
   assert.equal((await x.send("bonus", 10_000, "alpha", 2027)).status, 200);
   assert.deepEqual(marks(x), [`spendup:110000:${first.id}`]);
   assert.equal((await x.figuresOf(2028)).topUp, 10_000);
+});
+
+test("order: a refused top-up, then a difference marked by hand: the refused one still used nothing up", async () => {
+  const x = cycleOfThree(1, 0, { grants: [only("alpha", 1, 2027)] });
+  Object.values(x.w.st.games)[0].by["1"].s = "M";
+  assert.equal((await x.pay("alpha", 85_000, "pay", 2028)).status, 200);
+  x.use(2028);
+  const ok = x.w.answer;
+  x.w.answer = async () => ({ ok: false, id: null, error: "UnbelievaBoat 400: no" });
+  await x.send("bonus", 10_000, "alpha", 2028);
+  x.w.answer = ok;
+  Object.values(x.w.st.games)[0].by["1"].s = "P";
+  // paid to another Discord account than theirs now, so the difference is only recorded
+  x.w.rows[0].discord_user_id = "discord-9";
+  assert.equal((await x.mark("alpha", 15_000, 2028)).status, 200);
+  x.use(2026);
+  assert.deepEqual([(await x.figuresOf(2028)).topUp, marks(x)], [25_000, []]);
 });
 
 test("a free miss that paid for a top-up and moved: only the same person's next one is held back", () => {
