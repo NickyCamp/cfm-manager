@@ -82,6 +82,8 @@ export type PayUser = { key: string; keys: string[]; tags: string[]; name: strin
   /** Free misses used on this season's (freeMisses.ts): the payout and streak take them off `misses`. spent: held ones put on it
    *  afterwards, which only the streak takes off. endFree: cleared after the cycle ended, for the numbers only. */
   free?: number; spent?: number; endFree?: number;
+  /** The spends a bonus top-up could come from. */
+  funds?: string[];
   /** The gamertags a commissioner says they now play as, and whether one marked them as having left. */
   playsAs: string[]; markedLeft: boolean };
 
@@ -186,6 +188,8 @@ export type PayoutRow = {
   bonusPending: string;
   /** A paid row that was sent no bonus and has earned one: what an admin can still send, on its own (never part of Pay all). */
   topUp: number; canTopUp: boolean;
+  /** The spends that top-up comes from, noted on the record when it's sent or marked (spendMark). */
+  funds: string[];
   /** That bonus can be recorded as paid outside the site, where it can't be sent from here. */
   canMarkTopUp: boolean;
   /** A paid row whose bonus can't be told: an amount (one of the tiers) paid outside the site can be recorded on it. */
@@ -242,13 +246,40 @@ export function freeUsed(r: Pick<PayoutRecord, "aliases">, misses: number): numb
   return marks.length ? marks[marks.length - 1] : 0;
 }
 
+/** A bonus top-up that free misses used on old misses made, among the record's aliases: what the record holds once it's in, and
+ *  the spend. It counts only once the record holds that much (a refused send leaves it short). */
+export const spendMark = (total: number, id: string) => `spendup:${total}:${id}`;
+const SPEND_MARK = /^spendup:(\d+):(.+)$/;
+/** A mark whose top-up never went through, for a record holding `amount`: dropped when the record is next written. */
+export const staleSpendMark = (alias: string, amount: number) => Number(SPEND_MARK.exec(alias)?.[1] ?? 0) > amount;
+/** The spends that have paid for a top-up, or may have (a send still waiting). */
+export function fundedSpends(records: readonly Pick<PayoutRecord, "aliases" | "amount" | "pending_amount" | "status">[]): Set<string> {
+  return new Set(records.flatMap((r) => r.aliases.flatMap((a) => {
+    const m = SPEND_MARK.exec(a);
+    return m && Number(m[1]) <= r.amount + (r.status === "paying" ? r.pending_amount ?? 0 : 0) ? [m[2]] : [];
+  })));
+}
+
+/** One free miss pays for one top-up at most. The covering spends that can't pay for one: those that have, and for each of those
+ *  that has since stopped covering (undone or released), the same person's next spend: that free miss is somewhere else now.
+ *  `spends`: every saved one, in the order they were made. */
+export function barredSpends(spends: readonly { id: string; person: string }[], covering: ReadonlySet<string>, funded: ReadonlySet<string>): Set<string> {
+  const out = new Set([...covering].filter((id) => funded.has(id)));
+  spends.forEach((gone, i) => {
+    if (!funded.has(gone.id) || covering.has(gone.id)) return;
+    const next = spends.slice(i + 1).find((s) => s.person === gone.person && covering.has(s.id) && !out.has(s.id));
+    if (next) out.add(next.id);
+  });
+  return out;
+}
+
 /** The amounts an admin can record as a bonus paid outside the site. */
 export const tierAmounts = (c: StreakCfg) => [...new Set([c.two, c.three, c.four])].filter((x) => x > 0 && x <= c.four);
 
 /** `streaks`: by user key, only when the league has the bonus on. endStreaks: the same counting the end-of-cycle free misses.
  *  unspentStreaks: the same without the spends, given only when one covers something.
  *  final: the cycle's last season, which has no payout: the numbers only. */
-export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null; rates: Rates; payable: boolean; now: number; streaks?: ReadonlyMap<string, Streak>; endStreaks?: ReadonlyMap<string, Streak>; unspentStreaks?: ReadonlyMap<string, Streak>; final?: boolean }): PayoutRow[] {
+export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null; rates: Rates; payable: boolean; now: number; streaks?: ReadonlyMap<string, Streak>; endStreaks?: ReadonlyMap<string, Streak>; unspentStreaks?: ReadonlyMap<string, Streak>; eligibleStreaks?: ReadonlyMap<string, Streak>; final?: boolean }): PayoutRow[] {
   const used = new Set<string>();
   const row = (u: PayUser | null, records: PayoutRecord[]): PayoutRow => {
     const paying = records.find((r) => r.status === "paying");
@@ -275,10 +306,15 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     const endFree = u ? Math.min(u.endFree ?? 0, misses - free - spent) : 0;
     const payout = u && !o.final ? payoutFor(misses - free, rates) + bonus : paid;
     const bonusPending = s && !s.known && !recorded ? s.why : "";
-    // a free miss put on an old miss raised what their streak gives: that rise can be sent on top of a bonus already paid
+    // A free miss put on an old miss raised what their streak gives: on top of a bonus already paid, only the part it caused can be
+    // sent. eligibleStreaks: without the spends that have paid for a top-up already (barredSpends).
     const plain = u ? o.unspentStreaks?.get(u.key) : undefined;
-    const raised = Boolean(plain && s?.known && s.bonus > (plain.known ? plain.bonus : recorded));
-    const due = first && s?.known && (!recorded || raised || marks.some((m) => m.typed)) ? Math.max(0, s.bonus - recorded) : 0;
+    const eligible = u ? o.eligibleStreaks?.get(u.key) ?? s : undefined;
+    const reach = eligible?.known ? eligible.bonus : 0;
+    const without = plain?.known ? plain.bonus : recorded;
+    const due = !first || !s?.known ? 0 : !recorded || marks.some((m) => m.typed) ? Math.max(0, reach - recorded)
+      : plain ? Math.max(0, reach - Math.max(recorded, without)) : 0;
+    const funds = due && plain && reach > without ? u!.funds ?? [] : [];
     const left = u?.here === "left";
     const here = u?.here === "yes";
     const status: RowStatus = !o.records ? "unknown" : paying ? "paying" : paid ? "paid" : o.final ? "final" : left ? "left" : !o.payable ? "projected"
@@ -294,7 +330,7 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
       u && u.keys.length > 1 ? `Counts ${u.keys.length} activity names as one user.` : "",
       u && records[0] && !u.keys.includes(records[0].user_key) ? `Paid under the name ${records[0].user_name}.` : "",
       status === "unlinked" ? u!.unlinked : "",
-      recorded && !due && s?.known && s.bonus > recorded ? `Their No Miss streak now gives ${s.bonus.toLocaleString("en-US")} (paid with ${recorded.toLocaleString("en-US")}): the difference isn't sent from here.` : "",
+      first && s?.known && s.bonus - recorded > due ? `Their No Miss streak now gives ${s.bonus.toLocaleString("en-US")} (paid with ${recorded.toLocaleString("en-US")}): ${due ? `only ${due.toLocaleString("en-US")} of the difference is sent from here` : "the difference isn't sent from here"}.` : "",
       recorded && s?.known && s.bonus < recorded ? `Paid with a ${recorded.toLocaleString("en-US")} streak bonus; the counts now give ${s.bonus.toLocaleString("en-US")}.` : "",
       topUp && !left && paidRecords.length > 1 ? "Paid in two records: send the streak bonus by hand, then record it here." : "",
       topUp && left ? "Not on a team now, so the streak bonus isn't sent." : "",
@@ -304,7 +340,7 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     ];
     return {
       key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, free, spent, endFree, payout, bonus, streak: count?.known ? count.seasons : null, streakWhy: count?.known ? count.why : "",
-      endStreak: !o.final && ended?.known && count?.known && ended.seasons !== count.seasons ? ended.seasons : null, bonusPending, topUp, status, left,
+      endStreak: !o.final && ended?.known && count?.known && ended.seasons !== count.seasons ? ended.seasons : null, bonusPending, topUp, funds, status, left,
       canTopUp: o.payable && topUp > 0 && sendable,
       canMarkTopUp: o.payable && topUp > 0 && !sendable,
       canEnterBonus: o.payable && status === "paid" && Boolean(bonusPending), playsAs: u?.playsAs[0] ?? null, markedLeft: Boolean(u?.markedLeft),

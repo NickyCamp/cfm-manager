@@ -13,7 +13,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { isCommissioner, memberNames, viewer } from "@/lib/marketStore";
 import { payoutDb, type PayoutDb } from "./db";
 import { markByHand, markDifference, resolvePayout, sendPayout, type Sent } from "./pay";
-import { bonusMark, currentAccounts, parseRates, parseStreak, payoutRows, payUsers, postingOn, ratesOf, recordsOf, streakCfgOf, toMark, seasonState, tierAmounts, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates, type StreakCfg } from "./rules";
+import { barredSpends, bonusMark, currentAccounts, fundedSpends, parseRates, parseStreak, payoutRows, payUsers, postingOn, ratesOf, recordsOf, streakCfgOf, toMark, seasonState, tierAmounts, type Member, type PayoutRecord, type PayoutRow, type PayUser, type Rates, type StreakCfg } from "./rules";
 import { safeStreaks } from "./streak";
 
 export type PayoutView = {
@@ -201,11 +201,16 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const endStreaks = streak.on && ledger?.last != null
     ? safeStreaks({ slug, st, d, season, members, cfg: streak, users: users.map((u) => ({ ...u, free: u.free + u.endFree })), free: { ...ledger, freeFor: (y, k) => ledger.freeFor(y, k) + ledger.endFor(y, k) } })
     : undefined;
-  // and without the spends, to tell what a spend has added to a bonus already paid
-  const unspentStreaks = streak.on && ledger?.covering.size
-    ? safeStreaks({ slug, st, d, season, members, cfg: streak, users: users.map((u) => ({ ...u, spent: 0 })), free: { ...ledger, spentFor: () => 0 } })
-    : undefined;
-  const rows = payoutRows({ users, records, rates, streaks, endStreaks, unspentStreaks, final, payable: state.payable, now: deps.now().getTime() })
+  // and without the spends, to tell what a spend has added to a bonus already paid; then without only those whose free miss has
+  // paid for a top-up already, to tell what can still be sent. The covering ones are only there when the saved spends were read.
+  let unspentStreaks: typeof streaks, eligibleStreaks: typeof streaks, funding = users;
+  if (streak.on && ledger?.covering.size) {
+    const barred = barredSpends(st.admin!.freeSpends!, ledger.covering, fundedSpends(all.ok ? all.rows : []));
+    unspentStreaks = safeStreaks({ slug, st, d, season, members, cfg: streak, users: users.map((u) => ({ ...u, spent: 0 })), free: { ...ledger, spentFor: () => 0 } });
+    if (barred.size) eligibleStreaks = safeStreaks({ slug, st, d, season, members, cfg: streak, users: users.map((u) => ({ ...u, spent: ledger.spentFor(season, u.keys, barred) })), free: { ...ledger, spentFor: (y, k) => ledger.spentFor(y, k, barred) } });
+    funding = users.map((u) => ({ ...u, funds: ledger.spendsUpTo(season, u.keys) }));
+  }
+  const rows = payoutRows({ users: funding, records, rates, streaks, endStreaks, unspentStreaks, eligibleStreaks, final, payable: state.payable, now: deps.now().getTime() })
     // recording a payment made by hand needs the table, not Tickets
     .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canTopUp: r.canTopUp && !blocked, canMark: r.canMark && !dbError,
       // with no way to send Tickets, a bonus paid outside is recorded instead
@@ -266,7 +271,7 @@ const NO_BONUS_DUE = "There's no streak bonus waiting to be sent to them.";
 
 /** What a payment record keeps as its misses: the ones that were paid for, free misses off. paidBonus and a later difference read
  *  it back, so it has to match the amount. */
-const paidFor = (u: PayUser, r: PayoutRow) => ({ ...u, misses: r.misses - r.free, paidFree: { misses: r.misses - r.free, used: r.free } });
+const paidFor = (u: PayUser, r: PayoutRow) => ({ ...u, misses: r.misses - r.free, paidFree: { misses: r.misses - r.free, used: r.free }, funds: r.funds });
 
 async function pay(slug: string, who: Admin, input: Record<string, unknown>, deps: PayoutDeps): Promise<PayoutReply> {
   const season = seasonOf(input.season), key = String(input.key || ""), kind = kindOf(input.kind);
