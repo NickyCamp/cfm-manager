@@ -118,12 +118,16 @@ function freePeople(st: ActivityState, d: LeagueData): ActivityAdminData["free"]
   return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** The EA accounts known to be `key`'s: the ones listed under it in `year`, else its team's user now, else its latest ones. */
+/** The EA accounts known to be `key`'s for a grant: the ones listed under it in `year` (none, when it's listed there and whose
+ *  account that was can't be told), else its team's user now, else its latest ones. */
 function accountsOf(st: ActivityState, d: LeagueData, key: string, year: number): string[] {
-  const under = freeEntries(st, d).filter((e) => e.key === key && e.tags.length).sort((a, b) => b.year - a.year);
+  const listed = freeEntries(st, d).filter((e) => e.key === key);
+  const there = listed.filter((e) => e.year === year);
+  if (there.length) return [...new Set(there.flatMap((e) => e.tags))];
+  const under = listed.filter((e) => e.tags.length).sort((a, b) => b.year - a.year);
   const curWk = activityView.wkOf(d.season.stage, d.season.week);
   const team = d.teams.find((t) => t.user && activityView.personOf(st, d, t.id, t.user, curWk).key === key);
-  return under.find((e) => e.year === year)?.tags ?? (team?.user ? [team.user.toLowerCase()] : under[0]?.tags ?? []);
+  return team?.user ? [team.user.toLowerCase()] : under[0]?.tags ?? [];
 }
 
 /** The saved free miss entries as they are, readable or not. */

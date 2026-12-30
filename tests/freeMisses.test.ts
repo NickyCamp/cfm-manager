@@ -1646,3 +1646,20 @@ test("order: the final mark over a refused or unanswered payment, then settled a
     assert.deepEqual(x.w.rows.map((row) => [row.amount, row.misses, freeUsed(row as never, 2)]), [[70_000, 2, 1]], how);
   }
 });
+
+test("a grant on a season whose account can't be told doesn't reach the later holder of the name when their figures are read", () => {
+  const l = freeLedger([grant("name:pat", 5, 2026)], [under(2026, "name:pat", [], 0), under(2027, "name:pat", ["acct"])]);
+  assert.equal(l.freeFor(2027, ["name:pat"]), 0);
+});
+
+test("a grant for a season whose row under the name has no account stays on that row", async () => {
+  const x = tracked({ admin: { names: { user3: "Rook" } }, seed: { seasons: ["Season 1"], gamesPerSeason: 17, rows: [{ ...sheetRow("Rook", "PIT", [1]), ea: "" }] } as unknown as ActivityState["seed"] });
+  await x.sync();
+  await x.add("name:rook", 1, 2026, false);
+  assert.deepEqual(x.st().admin!.freeMisses![0].tags, []);
+  assert.deepEqual([x.ledger().freeFor(2026, ["name:rook"]), x.ledger().freeFor(2027, ["name:rook"])], [1, 0]);
+  // and for the season the account is known in, the account is kept with it
+  await x.add("name:rook", 1, 2027, false);
+  assert.deepEqual(x.st().admin!.freeMisses![1].tags, ["user3"]);
+  assert.equal(x.ledger().freeFor(2027, ["name:rook"]), 1);
+});

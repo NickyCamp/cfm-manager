@@ -54,8 +54,9 @@ export function applyFreeMisses(grants: readonly FreeGrant[], seasons: readonly 
   for (const s of seasons) byYear.set(s.year, (byYear.get(s.year) ?? 0) + Math.max(0, s.misses));
   const out: GrantUse[] = grants.map((grant) => ({ grant, used: {}, end: {}, left: grant.count }));
   const order = [...out].sort((a, b) => Number(a.grant.onward) - Number(b.grant.onward) || a.grant.season - b.grant.season || a.grant.at.localeCompare(b.grant.at));
-  // a paid season's own go from the grants least use to earlier seasons: that season's alone, then the latest to start
-  const paidOrder = [...order].sort((a, b) => Number(a.grant.onward) - Number(b.grant.onward) || (a.grant.onward ? b.grant.season - a.grant.season : 0));
+  // a paid season's own come from the grants least use to earlier seasons: the latest to start, its own season's first among those
+  // (the sort is stable, and `order` has single-season grants ahead)
+  const paidOrder = [...order].sort((a, b) => b.grant.season - a.grant.season);
   const used: Record<number, number> = {}, end: Record<number, number> = {};
   /** Covers up to `need` of a season's misses with the grants `fits` allows, noting it under `into`. */
   const cover = (year: number, need: number, fits: (g: FreeGrant) => boolean, into: "used" | "end", from = order) => {
