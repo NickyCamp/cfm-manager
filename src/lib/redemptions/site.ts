@@ -98,7 +98,7 @@ export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>
         return done(r);
       }
       case "wheel_create": return done(await createWheel(wheelDb(leagueId), input.wheel, by, await inventoryOrDefault(leagueId)));
-      case "wheel_update": return changed(await updateWheel(wheelDb(leagueId), input.eventId, input.wheel, by, await inventoryOrDefault(leagueId)));
+      case "wheel_update": return changed(await updateWheel(wheelDb(leagueId), input.eventId, input.wheel, by, () => seasonNow(slug), await inventoryOrDefault(leagueId)));
       case "wheel_publish": {
         const r = await postWheel(wheelDb(leagueId), new Date(), await seasonNow(slug), { eventId: input.eventId, by });
         if (!r.ok) return failReply(r);
@@ -111,7 +111,7 @@ export function siteRedemptionAdmin(slug: string, input: Record<string, unknown>
 }
 
 /** Where the league stands, read fresh: what a wheel's use-by week is placed by. null: couldn't be read. */
-async function seasonNow(slug: string): Promise<SeasonNow | null> {
+export async function seasonNow(slug: string): Promise<SeasonNow | null> {
   try {
     const data = await (await import("@/lib/store/verifyRun")).freshLeagueData(slug);
     return seasonOk(data?.season) ? data.season : null;
@@ -180,7 +180,7 @@ export type ActionDeps = {
   /** The league's redemption inventory; null when it can't be read (never throws): redeeming then goes by the built-in one. Left out
    *  (tests): the built-in one. */
   catalog?(leagueId: string): Promise<Catalog | null>;
-  leagueData(slug: string): Promise<{ players: Player[]; pulledAt: string } | null>;
+  leagueData(slug: string): Promise<{ players: Player[]; pulledAt: string; season?: { year: number; stage: number; week: number } } | null>;
   now(): Date;
   /** After the answer: the Discord posts (hooks.ts). */
   picked(e: { leagueId: string; eventId: string; discordId: string }): void;
@@ -230,6 +230,7 @@ export function grantUseFor(who: { leagueId: string; discordId: string }, slug: 
     const r = await useGrant(deps.useDb(who.leagueId), () => deps.now(), {
       ...form, discordId: who.discordId, roster: new Map(team.players.map((p) => [p.id, p] as const)), team: team.team.abbr, starts, catalog: own ?? undefined, catalogUnread: own === null,
       syncedAt: team.syncedAt ?? league?.pulledAt ?? null,
+      season: seasonOk(league?.season) ? league.season : null,
       // the players' ratings as the last sync has them, for the check against Madden
       before: league ? snapshotOf(league.players, form.players.map((p) => String(p.id)), "use", league.pulledAt) : null,
     });

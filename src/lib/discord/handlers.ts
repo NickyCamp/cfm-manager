@@ -671,7 +671,7 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
   if (name === "sync") return syncCmd(i, lg, base);
   if (isWheelCommand(name)) { // no league data needed
     if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
-    return reply(await wheelCmd(lg.id, i)); // checks the admin role itself
+    return reply(await wheelCmd(lg, i)); // checks the admin role itself
   }
   if (name === "rules") return rulesCmd(lg, String(opt(i, "section") ?? ""), { base, seesStore: via === "server" }); // no league data needed
   if (name === "prizerules") { // no league data needed: the rules can be set before the first sync

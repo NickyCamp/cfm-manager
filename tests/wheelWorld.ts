@@ -12,7 +12,7 @@ import { afterPickCancelled } from "../src/lib/redemptions/hooks";
 import { cancelGrantUse } from "../src/lib/redemptions/queue";
 import type { RedemptionChannels } from "../src/lib/redemptions/types";
 import { useGrant, type UseGrantInput } from "../src/lib/redemptions/use";
-import { postWheel, type WheelDb } from "../src/lib/redemptions/wheelActions";
+import { postWheel, updateWheel, type WheelDb } from "../src/lib/redemptions/wheelActions";
 import { wheelDb } from "../src/lib/redemptions/wheelDb";
 import type { SeasonNow } from "../src/lib/redemptions/wheel";
 import type { PlayerInfo } from "../src/lib/store/eligibility";
@@ -90,10 +90,12 @@ export function fakeClient(tables: Record<string, Row[]>, fault: { now: DbFault 
     let event = tables.redemption_events.find((e) => e.id === a.p_event && e.kind === "wheel");
     if (a.p_event && !event) return { data: { status: "not_found" }, error: null };
     if (event && a.p_options && picked(event.id)) return { data: { status: "locked" }, error: null };
+    const moved = Boolean(event) && event!.use_by_week !== a.p_week;
+    if (moved && event!.published_at && a.p_season == null) return { data: { status: "changed" }, error: null };
     if (!event) {
       event = { league_id: a.p_league, id: uuid(++ids), kind: "wheel", opens_at: now().toISOString(), closes_at: now().toISOString(), use_by: null, published_at: null, info_message_ids: null, redemption_options: [] };
       tables.redemption_events.push(event);
-    } else if (event.use_by_week !== a.p_week) event.use_by = null;
+    } else if (moved) Object.assign(event, { use_by: null, use_by_season: a.p_season ?? event.use_by_season });
     Object.assign(event, { title: a.p_title, use_by_week: a.p_week });
     if (a.p_options) {
       event.redemption_options = (a.p_options as { label: string; roll_min: number; roll_max: number; items: Row[] }[]).map((o, n) => ({
@@ -219,10 +221,14 @@ export function world(o: { events?: Row[]; posted?: boolean; cfg?: RedemptionCha
     events: () => loadEvents(LEAGUE, {}, client),
     linked: async () => true,
     now,
+    season: async () => (state.data === "ok" ? state.season : null),
     assigned: (leagueId, eventId, discordId, by) => postWheelReward(leagueId, eventId, discordId, by, posts),
     flipped: (leagueId, redemptionId, by) => postWheelFlip(leagueId, redemptionId, by, posts),
   };
-  const run = (name: string, options: Record<string, unknown>) => wheelCmd(LEAGUE, interaction(name, options), cmdDeps);
+  const run = (name: string, options: Record<string, unknown>) => wheelCmd({ id: LEAGUE, slug: "test" }, interaction(name, options), cmdDeps);
+  const season = () => cmdDeps.season("test");
+  /** An admin saves the wheel's title and week on the site. */
+  const edit = (useByWeek: number, title = "Spin Night") => updateWheel(db, WHEEL, { title, useByWeek }, ADMIN, season);
   const assign = (member = ME, options: Record<string, unknown> = { reward: BIG }) => run("wheelassign", { user: member, ...options });
   const double = (member = ME) => run("wheeldouble", { user: member });
   const bust = (member = ME) => run("wheelbust", { user: member });
@@ -231,7 +237,8 @@ export function world(o: { events?: Row[]; posted?: boolean; cfg?: RedemptionCha
   let n = 0;
   /** The member uses one of an item of their reward on their WR. */
   const use = (over: Partial<UseGrantInput> = {}) => useGrant(useDb, now, {
-    discordId: ME, eventId: WHEEL, optionItemId: STEROID, requestId: uuid(900 + ++n), players: [{ id: 1 }], choice: "thp", roster: roster(), starts: [], ...over,
+    discordId: ME, eventId: WHEEL, optionItemId: STEROID, requestId: uuid(900 + ++n), players: [{ id: 1 }], choice: "thp", roster: roster(), starts: [],
+    season: state.data === "ok" ? state.season : null, ...over, // as site.ts passes it
   });
   /** An admin cancels a waiting use (the queue's Cancel). */
   const cancelUse = (messageId: string) => cancelGrantUse({ db: grantQueueDb(LEAGUE, client), now }, { requestId: messageId.replace("grant:", ""), by: ADMIN });
@@ -259,5 +266,5 @@ export function world(o: { events?: Row[]; posted?: boolean; cfg?: RedemptionCha
   const event = (id = WHEEL) => tables.redemption_events.find((e) => e.id === id)!;
   const tracker = () => discord.inChannel("C-track").map((m) => m.content).join("\n");
   const logLines = () => discord.inChannel("C-log").map((m) => m.content);
-  return { clock, now, tables, client, fault, discord, logs, state, posts, db, rdb, useDb, cmdDeps, run, assign, double, bust, picks, active, use, cancelUse, cancel, post, cron, cronDeps, event, tracker, logLines, settings, locks };
+  return { clock, now, tables, client, fault, discord, logs, state, posts, db, rdb, useDb, cmdDeps, run, assign, double, bust, picks, active, use, cancelUse, cancel, post, cron, cronDeps, event, tracker, logLines, settings, locks, season, edit };
 }

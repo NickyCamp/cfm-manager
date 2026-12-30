@@ -31,7 +31,8 @@ alter table public.redemption_events add constraint redemption_events_wheel_chec
     then use_by_week is not null and use_by_week between 1 and 18 and not use_by_super_bowl and not count_limits and not apply_rating_caps
     else use_by_week is null
   end);
-create index if not exists redemption_events_wheel on public.redemption_events (league_id) where kind = 'wheel';
+-- the cron's read of the wheels still waiting for their use-by
+create index if not exists redemption_events_wheel_waiting on public.redemption_events (id) where kind = 'wheel' and use_by is null;
 
 alter table public.redemption_options add column if not exists roll_min integer;
 alter table public.redemption_options add column if not exists roll_max integer;
@@ -54,6 +55,7 @@ begin
   end if;
   return new;
 end $$;
+revoke execute on function public.redemptions_wheel_assigned() from public, anon, authenticated;
 drop trigger if exists redemptions_wheel on public.redemptions;
 create trigger redemptions_wheel before insert on public.redemptions for each row execute function public.redemptions_wheel_assigned();
 
@@ -61,10 +63,11 @@ create trigger redemptions_wheel before insert on public.redemptions for each ro
 -- otherwise they replace the old ones: [{"label": "...", "roll_min": 1, "roll_max": 10, "items": [{"grant_key": "...", "label": "...",
 -- "qty": 2, "special": null}]}]. The event row is locked first, and a reward being given takes a share of that lock, so the two can't
 -- cross. Once anyone has been given a reward (cancelled ones count too) the rewards can't change: {"status": "locked"}. Moving the use-by
--- week drops a stamped date; the cron stamps it again when the new week has passed. A wheel's opens_at and closes_at are when it was made:
--- members never pick from it.
+-- week drops a stamped date and takes p_season as the season it is in; the cron stamps it again when the new week has passed. A posted
+-- wheel's week can't move without a season ({"status": "changed"}: it was posted after the caller read it). A wheel's opens_at and
+-- closes_at are when it was made: members never pick from it.
 create or replace function public.redemption_save_wheel(
-  p_league uuid, p_event uuid, p_title text, p_week integer, p_created_by text, p_options jsonb
+  p_league uuid, p_event uuid, p_title text, p_week integer, p_created_by text, p_options jsonb, p_season integer default null
 ) returns jsonb
 language plpgsql set search_path = public as $$
 declare
@@ -86,8 +89,13 @@ begin
     if new_options and exists (select 1 from public.redemptions where event_id = v_id) then
       return jsonb_build_object('status', 'locked');
     end if;
+    if v_old.published_at is not null and v_old.use_by_week is distinct from p_week and p_season is null then
+      return jsonb_build_object('status', 'changed');
+    end if;
     update public.redemption_events
-      set title = p_title, use_by_week = p_week, use_by = case when v_old.use_by_week is distinct from p_week then null else use_by end
+      set title = p_title, use_by_week = p_week,
+        use_by = case when v_old.use_by_week is distinct from p_week then null else use_by end,
+        use_by_season = case when v_old.use_by_week is distinct from p_week then coalesce(p_season, use_by_season) else use_by_season end
       where id = v_id;
   end if;
 
@@ -106,7 +114,7 @@ begin
   return jsonb_build_object('status', 'ok', 'id', v_id);
 end $$;
 
-revoke execute on function public.redemption_save_wheel(uuid, uuid, text, integer, text, jsonb) from public, anon, authenticated;
-grant execute on function public.redemption_save_wheel(uuid, uuid, text, integer, text, jsonb) to service_role;
+revoke execute on function public.redemption_save_wheel(uuid, uuid, text, integer, text, jsonb, integer) from public, anon, authenticated;
+grant execute on function public.redemption_save_wheel(uuid, uuid, text, integer, text, jsonb, integer) to service_role;
 
 notify pgrst, 'reload schema';

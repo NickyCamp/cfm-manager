@@ -1,9 +1,9 @@
 // The commissioner's Wheels page: what it shows. Its actions are the redemption admin route's (site.ts siteRedemptionAdmin).
-import { currentUser, supabaseAdmin } from "@/lib/supabase/server";
+import { currentUser } from "@/lib/supabase/server";
 import { leagueBySlug } from "@/lib/discord/links";
 import { isCommissioner, viewer } from "@/lib/marketStore";
 import { RedemptionsUnavailable } from "./actions";
-import { loadEvents, loadRedemptions, redemptionPostDb } from "./db";
+import { loadEvents, loadEventsUses, loadRedemptions } from "./db";
 import { countsAsGrantUse, holdings, isExpired, isPublished } from "./holdings";
 import { grantChoices, grantDescription, type GrantChoice } from "./inventory";
 import { inventoryOrDefault } from "./inventoryDb";
@@ -58,15 +58,14 @@ export async function loadAdminWheels(slug: string): Promise<AdminWheels> {
     const [picks, lg, catalog] = await Promise.all([
       events.length ? loadRedemptions(leagueId) : Promise.resolve([] as Redemption[]), leagueBySlug(slug), inventoryOrDefault(leagueId),
     ]);
-    const posts = redemptionPostDb(leagueId, supabaseAdmin);
-    const uses = await Promise.all(events.map((e) => (picks.some((p) => p.eventId === e.id) ? posts.uses(e.id) : Promise.resolve([] as GrantUse[]))));
+    const uses = await loadEventsUses(leagueId, events.map((e) => e.id));
     const cached = (lg?.settings?.storeTracker as { names?: Record<string, string> } | undefined)?.names || {};
     const names = await namesFor([...new Set(picks.filter((p) => events.some((e) => e.id === p.eventId)).map((p) => p.discordUserId))], cached);
     const now = new Date();
     return {
       state: "ready",
       items: grantChoices(catalog).map((c) => ({ ...c, description: grantDescription(c.key, catalog) })),
-      wheels: events.map((event, n) => adminWheel(event, picks.filter((p) => p.eventId === event.id), uses[n], names, now)),
+      wheels: events.map((event) => adminWheel(event, picks.filter((p) => p.eventId === event.id), uses.get(event.id) ?? [], names, now)),
     };
   } catch (e) {
     if (e instanceof RedemptionsUnavailable) return { state: "unavailable", error: e.message };

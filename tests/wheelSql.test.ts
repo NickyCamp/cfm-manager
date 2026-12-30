@@ -32,8 +32,8 @@ after(async () => (await ready).close());
 
 const rows = async <T = Record<string, unknown>>(q: string, p: unknown[] = []) => (await (await ready).query<T>(q, p)).rows;
 const reward = (label: string, min: number, max: number) => ({ label, roll_min: min, roll_max: max, items: [{ grant_key: "steroid", label: "Steroid", qty: 2, special: null }] });
-const save = async (event: string | null, title: string, week: number, options: unknown[] | null, league = LEAGUE) =>
-  (await rows<{ r: { status: string; id?: string } }>("select public.redemption_save_wheel($1, $2, $3, $4, 'admin', $5) as r", [league, event, title, week, options && JSON.stringify(options)]))[0].r;
+const save = async (event: string | null, title: string, week: number, options: unknown[] | null, league = LEAGUE, season: number | null = null) =>
+  (await rows<{ r: { status: string; id?: string } }>("select public.redemption_save_wheel($1, $2, $3, $4, 'admin', $5, $6) as r", [league, event, title, week, options && JSON.stringify(options), season]))[0].r;
 const give = (event: string, member: string, option: string, by: string | null = "admin") =>
   rows<{ id: string }>("insert into public.redemptions (league_id, event_id, discord_user_id, option_id, assigned_by) values ($1, $2, $3, $4, $5) returning id", [LEAGUE, event, member, option, by]);
 const optionsOf = (event: string) => rows<{ id: string; label: string; roll_min: number; roll_max: number }>("select id, label, roll_min, roll_max from public.redemption_options where event_id = $1 order by position", [event]);
@@ -93,8 +93,15 @@ test("rewards are locked once one is given; a new week drops the stamped use-by 
   assert.equal((await save(id, "Renamed", 6, null)).status, "ok");
   assert.ok((await useBy()).use_by);
   assert.equal((await useBy()).title, "Renamed");
-  assert.equal((await save(id, "Renamed", 7, null)).status, "ok");
-  assert.equal((await useBy()).use_by, null);
+  const season = async () => (await rows<{ w: number; s: number }>("select use_by_week as w, use_by_season as s from public.redemption_events where id = $1", [id]))[0];
+  // a posted wheel's week can't move with no season to put it in
+  assert.equal((await save(id, "Renamed", 7, null)).status, "changed");
+  assert.deepEqual([await season(), Boolean((await useBy()).use_by)], [{ w: 6, s: 2027 }, true]);
+  assert.equal((await save(id, "Renamed", 7, null, LEAGUE, 2028)).status, "ok");
+  assert.deepEqual([await season(), (await useBy()).use_by], [{ w: 7, s: 2028 }, null]);
+  // the same week leaves the season alone, whatever is passed
+  assert.equal((await save(id, "Again", 7, null, LEAGUE, 2031)).status, "ok");
+  assert.equal((await season()).s, 2028);
 });
 
 test("redemption_save_wheel touches only this league's wheels, and only the service role may run it", async () => {
@@ -102,7 +109,7 @@ test("redemption_save_wheel touches only this league's wheels, and only the serv
   assert.equal((await save(old.id, "Taken over", 3, null)).status, "not_found");
   const id = (await save(null, "Wheel 4", 6, [reward("A", 1, 10)])).id!;
   assert.equal((await save(id, "Theirs", 6, null, OTHER)).status, "not_found");
-  const [grant] = await rows<{ anon: boolean; service: boolean }>(
-    "select has_function_privilege('anon', 'public.redemption_save_wheel(uuid, uuid, text, integer, text, jsonb)', 'execute') as anon, has_function_privilege('service_role', 'public.redemption_save_wheel(uuid, uuid, text, integer, text, jsonb)', 'execute') as service");
-  assert.deepEqual(grant, { anon: false, service: true });
+  const [grant] = await rows<{ anon: boolean; service: boolean; trigger: boolean }>(
+    "select has_function_privilege('anon', 'public.redemption_save_wheel(uuid, uuid, text, integer, text, jsonb, integer)', 'execute') as anon, has_function_privilege('service_role', 'public.redemption_save_wheel(uuid, uuid, text, integer, text, jsonb, integer)', 'execute') as service, has_function_privilege('authenticated', 'public.redemptions_wheel_assigned()', 'execute') as trigger");
+  assert.deepEqual(grant, { anon: false, service: true, trigger: false });
 });

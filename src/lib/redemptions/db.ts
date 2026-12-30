@@ -486,6 +486,17 @@ const postsOf = (x: unknown): EventPosts => {
   return { info: strings(p.info), tracker: strings(p.tracker) };
 };
 
+/** The uses of several events at once (the Wheels page), by event. */
+export async function loadEventsUses(leagueId: string, eventIds: readonly string[], client: Client = supabaseAdmin): Promise<Map<string, GrantUse[]>> {
+  const out = new Map<string, GrantUse[]>();
+  if (!eventIds.length) return out;
+  const rows = await allRows("the events' uses", (from, to) => client().from("redemption_uses").select(`${USE_COLS}, event_id`)
+    .eq("league_id", leagueId).in("event_id", [...eventIds]).order("used_at").order("message_id").range(from, to));
+  const uses = rows.map(useOf);
+  rows.forEach((r, n) => out.set(String(r.event_id), [...(out.get(String(r.event_id)) ?? []), uses[n]]));
+  return out;
+}
+
 export function redemptionPostDb(leagueId: string, client: Client = supabaseAdmin): PostDb {
   const base = redemptionDb(leagueId, client);
   /** Changes info_message_ids without losing what another run saved: the write is guarded by what was just read, so a save in between is read

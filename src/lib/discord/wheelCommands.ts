@@ -6,7 +6,7 @@ import { postWheelFlip, postWheelReward } from "./redemptionTracker";
 import { isId, RedemptionsUnavailable } from "@/lib/redemptions/actions";
 import { isExpired, isPublished } from "@/lib/redemptions/holdings";
 import type { Flip, RedemptionEvent } from "@/lib/redemptions/types";
-import { rollText, wheelUseByText } from "@/lib/redemptions/wheel";
+import { rollText, wheelUseByText, type SeasonNow } from "@/lib/redemptions/wheel";
 import { assignReward, flipReward, type WheelDb } from "@/lib/redemptions/wheelActions";
 
 export const WHEEL_COMMANDS = ["wheelassign", "wheeldouble", "wheelbust"];
@@ -26,6 +26,8 @@ export type WheelCmdDeps = {
   /** Has the member linked their Discord account (/connect)? They need to, to use the reward. */
   linked(discordId: string): Promise<boolean>;
   now(): Date;
+  /** Where the league stands in the synced data, read fresh (null: it couldn't be read). */
+  season(slug: string): Promise<SeasonNow | null>;
   /** The posts; what didn't go out, or null when the league has no redemption channels. Never throw. */
   assigned(leagueId: string, eventId: string, discordId: string, by: string): Promise<string[] | null>;
   flipped(leagueId: string, redemptionId: string, by: string): Promise<string[] | null>;
@@ -36,6 +38,7 @@ const realDeps: WheelCmdDeps = {
   events: async (leagueId) => (await import("@/lib/redemptions/db")).loadEvents(leagueId),
   linked: async (discordId) => (await (await import("@/lib/tickets")).userForDiscord(discordId)) != null,
   now: () => new Date(),
+  season: async (slug) => (await import("@/lib/redemptions/site")).seasonNow(slug),
   assigned: (leagueId, eventId, discordId, by) => postWheelReward(leagueId, eventId, discordId, by),
   flipped: (leagueId, redemptionId, by) => postWheelFlip(leagueId, redemptionId, by),
 };
@@ -60,7 +63,8 @@ function postsNote(problems: string[] | null): string {
 const items = (list: readonly { label: string; qty: number }[]) => list.map((i) => `${i.qty} × ${plain(i.label)}`).join(", ");
 
 /** The command's private reply. */
-export async function wheelCmd(leagueId: string, i: WheelInteraction, deps: WheelCmdDeps = realDeps): Promise<string> {
+export async function wheelCmd(league: { id: string; slug: string }, i: WheelInteraction, deps: WheelCmdDeps = realDeps): Promise<string> {
+  const leagueId = league.id, season = () => deps.season(league.slug);
   const name = i.data?.name ?? "";
   if (!(await deps.isAdmin(i))) return notAdmin(i);
   const member = String(value(i, "user") ?? ""), by = userOf(i);
@@ -78,7 +82,7 @@ export async function wheelCmd(leagueId: string, i: WheelInteraction, deps: Whee
     if (name === "wheelassign") {
       const reward = value(i, "reward"), roll = value(i, "roll");
       if (reward != null && !isId(reward)) return "Pick the reward from the list as you type, or give the number they rolled with `roll:`.";
-      const r = await assignReward(db, deps.now(), { eventId, discordId: member, optionId: reward, roll, by, requestId: randomUUID() });
+      const r = await assignReward(db, deps.now(), { eventId, discordId: member, optionId: reward, roll, by, requestId: randomUUID(), season });
       if (!r.ok) return r.error;
       const linked = await deps.linked(member).catch(() => true); // a failed check says nothing
       const problems = await deps.assigned(leagueId, eventId, member, by);
@@ -87,7 +91,7 @@ export async function wheelCmd(leagueId: string, i: WheelInteraction, deps: Whee
         + postsNote(problems);
     }
     const flip: Flip = name === "wheeldouble" ? "doubled" : "busted";
-    const r = await flipReward(db, deps.now(), { eventId, discordId: member, flip, by, requestId: randomUUID() });
+    const r = await flipReward(db, deps.now(), { eventId, discordId: member, flip, by, requestId: randomUUID(), season });
     if (!r.ok) return r.error;
     const problems = await deps.flipped(leagueId, r.redemptionId, by);
     return (flip === "doubled"

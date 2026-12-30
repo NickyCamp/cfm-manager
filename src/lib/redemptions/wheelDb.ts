@@ -20,10 +20,17 @@ function unavailable(what: string, error: DbError): never {
 export function wheelDb(leagueId: string, client: Client = supabaseAdmin): WheelDb {
   const base = redemptionDb(leagueId, client);
   return {
-    event: base.event, hasRedemption: base.hasRedemption, activeRedemption: base.activeRedemption, usesOf: base.usesOf, lock: base.lock, unlock: base.unlock,
-    async saveWheel(eventId, f, options, by) {
+    event: base.event, hasRedemption: base.hasRedemption, activeRedemption: base.activeRedemption, lock: base.lock, unlock: base.unlock,
+    async hasUsed(eventId, discordId) {
+      const { count, error } = await client().from("redemption_uses").select("message_id", { head: true, count: "exact" })
+        .eq("league_id", leagueId).eq("event_id", eventId).eq("discord_user_id", discordId);
+      // a count that didn't come back must not read as "never used"
+      if (error || count == null) return unavailable("looking for uses", error ?? { message: "no count" });
+      return count > 0;
+    },
+    async saveWheel(eventId, f, options, by, season) {
       const { data, error } = await client().rpc("redemption_save_wheel", {
-        p_league: leagueId, p_event: eventId, p_title: f.title, p_week: f.useByWeek, p_created_by: by,
+        p_league: leagueId, p_event: eventId, p_title: f.title, p_week: f.useByWeek, p_created_by: by, p_season: season ?? null,
         p_options: options && options.map((o) => ({
           label: o.label, roll_min: o.roll.min, roll_max: o.roll.max,
           items: o.items.map((i) => ({ grant_key: i.grantKey, label: i.label, qty: i.qty, special: i.special })),
@@ -32,12 +39,12 @@ export function wheelDb(leagueId: string, client: Client = supabaseAdmin): Wheel
       if (error) return unavailable("saving the wheel", error);
       const r = (data || {}) as { status?: string; id?: string };
       if (r.status === "ok" && r.id) return { status: "ok", id: r.id };
-      if (r.status === "locked" || r.status === "not_found") return { status: r.status };
+      if (r.status === "locked" || r.status === "not_found" || r.status === "changed") return { status: r.status };
       return unavailable("saving the wheel", { message: "an unexpected answer" });
     },
-    async publishWheel(eventId, by, at, season) {
+    async publishWheel(eventId, by, at, season, week) {
       const { data, error } = await client().from("redemption_events").update({ published_at: at, published_by: by, use_by: null, use_by_season: season })
-        .eq("league_id", leagueId).eq("id", eventId).eq("kind", "wheel").is("published_at", null).select("id");
+        .eq("league_id", leagueId).eq("id", eventId).eq("kind", "wheel").eq("use_by_week", week).is("published_at", null).select("id");
       if (error) return unavailable("posting the wheel", error);
       return (data?.length ?? 0) === 1;
     },

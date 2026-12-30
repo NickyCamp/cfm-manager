@@ -7,19 +7,25 @@ import {
 import { isExpired, isPublished } from "./holdings";
 import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
 import type { Flip, RedemptionEvent, RedemptionOption, Roll } from "./types";
-import { optionForRoll, ROLL_MAX, rollText, seasonAtPost, WHEEL_OPTIONS_MAX, WHEEL_WEEKS, type SeasonNow } from "./wheel";
+import { optionForRoll, ROLL_MAX, rollText, seasonAtPost, weekPassed, WHEEL_OPTIONS_MAX, WHEEL_WEEKS, type SeasonNow } from "./wheel";
 
 export type WheelFields = { title: string; useByWeek: number };
 export type CleanReward = { label: string; roll: Roll; items: CleanItem[] };
 
+/** Reads where the league stands in the synced data, only when it is needed. null: it couldn't be read. */
+export type SeasonRead = () => Promise<SeasonNow | null>;
+
 /** The database side, for one league. Methods throw RedemptionsUnavailable when something can't be read or saved. */
-export type WheelDb = Pick<RedemptionDb, "event" | "hasRedemption" | "activeRedemption" | "usesOf" | "lock" | "unlock"> & {
+export type WheelDb = Pick<RedemptionDb, "event" | "hasRedemption" | "activeRedemption" | "lock" | "unlock"> & {
   /** Creates (eventId null; a draft) or saves a wheel, all or nothing. options null: leave them. "locked": someone has a reward and the
-   *  rewards would have changed. A changed week drops a stamped use-by. */
-  saveWheel(eventId: string | null, fields: WheelFields, options: CleanReward[] | null, by: string): Promise<SaveResult>;
+   *  rewards would have changed. A changed week drops a stamped use-by and takes `season` as the season it is in; "changed": the week of
+   *  a posted wheel would change with no season given (it was posted a moment ago). */
+  saveWheel(eventId: string | null, fields: WheelFields, options: CleanReward[] | null, by: string, season?: number): Promise<SaveResult | { status: "changed" }>;
   /** One conditional update, draft -> posted, with the season its use-by week is in (any earlier use-by is dropped). False when it
-   *  wasn't a draft. */
-  publishWheel(eventId: string, by: string, at: string, season: number): Promise<boolean>;
+   *  wasn't a draft, or its week isn't `week` any more. */
+  publishWheel(eventId: string, by: string, at: string, season: number, week: number): Promise<boolean>;
+  /** Has the member a use from this wheel, in any status, on any reward they have had from it? */
+  hasUsed(eventId: string, discordId: string): Promise<boolean>;
   /** "already": the member has a reward from this wheel (the unique index). "changed": that reward isn't there any more. "hidden": the
    *  wheel is a draft (again). */
   assign(row: { eventId: string; discordId: string; optionId: string; by: string }): Promise<"ok" | "already" | "changed" | "hidden">;
@@ -108,8 +114,10 @@ export async function createWheel(db: WheelDb, raw: unknown, by: string, catalog
   return saved.status === "ok" ? { ok: true, id: saved.id } : fail("bad", "The wheel couldn't be saved.");
 }
 
-/** The title and week can always change. `options` may be left out; once anyone has a reward they can't change at all. */
-export async function updateWheel(db: WheelDb, eventId: unknown, raw: unknown, by: string, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): Promise<WheelSaved | Fail> {
+/** The title and week can change. A posted wheel's new week is placed in a season as posting does: a week the regular season is already
+ *  past is refused, and in the playoffs or the offseason it is next season's. `options` may be left out; once anyone has a reward they
+ *  can't change at all. */
+export async function updateWheel(db: WheelDb, eventId: unknown, raw: unknown, by: string, season: SeasonRead, catalog: Catalog = DEFAULT_REDEMPTION_CATALOG): Promise<WheelSaved | Fail> {
   if (!isId(eventId)) return badRequest();
   const current = await wheelOf(db, eventId);
   if (!current) return noWheel();
@@ -119,7 +127,17 @@ export async function updateWheel(db: WheelDb, eventId: unknown, raw: unknown, b
   // unchanged rewards aren't rewritten: their ids stay, so a reward an admin is about to give is still there
   const changed = rewards?.ok && !sameRewards(current.options, rewards.value) ? rewards.value : null;
   if (changed && (await db.hasRedemption(eventId))) return fail("locked", LOCKED_REWARDS_TEXT);
-  const saved = await db.saveWheel(eventId, head.value, changed, by);
+  let to: number | undefined;
+  const week = head.value.useByWeek;
+  if (isPublished(current) && week !== current.useByWeek) {
+    const now = await season();
+    if (!now) return fail("unavailable", `Couldn't read the league data, which says where Week ${week} stands. Nothing was saved. Try again in a minute.`);
+    const at = seasonAtPost(now, week);
+    if ("passed" in at) return fail("bad", `The league is already in Week ${now.week + 1}, past the end of Week ${week}. Set a later use-by week. Nothing was saved.`);
+    to = at.season;
+  }
+  const saved = await db.saveWheel(eventId, head.value, changed, by, to);
+  if (saved.status === "changed") return fail("changed", "The wheel changed just now. Nothing was saved. Reload the page and save again.");
   if (saved.status === "locked") return fail("locked", LOCKED_REWARDS_TEXT);
   if (saved.status === "not_found") return noWheel();
   return { ok: true, id: saved.id };
@@ -139,8 +157,32 @@ export async function postWheel(db: WheelDb, now: Date, season: SeasonNow | null
   if (!season) return fail("unavailable", `Couldn't read the league data, which says where Week ${week} stands. Nothing was posted. Try again in a minute.`);
   const at = seasonAtPost(season, week);
   if ("passed" in at) return fail("bad", `The league is already in Week ${season.week + 1}, past the end of Week ${week}. Set a later use-by week, then post it.`);
-  if (!(await db.publishWheel(wheel.id, input.by, now.toISOString(), at.season))) return already();
+  if (!(await db.publishWheel(wheel.id, input.by, now.toISOString(), at.season, week))) {
+    // posted by someone else, or its week was edited between the read and the write
+    const after = await wheelOf(db, wheel.id);
+    return after && !isPublished(after) ? fail("changed", "The wheel changed just now. Nothing was posted. Reload the page and post it again.") : already();
+  }
   return { ok: true, id: wheel.id, title: wheel.title, week, season: at.season, nextSeason: at.season > season.year };
+}
+
+// ---------- the use-by ----------
+
+/** Why nothing can be given or flipped on this wheel any more, or null. The stamped date decides, and so does the synced league data
+ *  before the cron has stamped it. Data that can't be read refuses too: the week may be over. */
+async function closed(wheel: RedemptionEvent, now: Date, season: SeasonRead, nothing: string, instead: string): Promise<Fail | null> {
+  const week = wheel.useByWeek!, was = wheel.useBySeason;
+  const stamped = isExpired(wheel.useBy, now);
+  const at = await season();
+  if (!stamped) {
+    if (!at) return fail("unavailable", `Couldn't read the league data, so there's no telling whether Week ${week} has passed. ${nothing} Try again in a minute.`);
+    if (was == null || !weekPassed(at, was, week)) return null;
+  }
+  // over: a week set now would be in a later season than the wheel's
+  const next = at ? seasonAtPost(at, WHEEL_WEEKS) : null;
+  if (was != null && next && "season" in next && next.season > was) {
+    return fail("expired", `${wheel.title} ran to Week ${week} of the ${was} season, which is over, so ${instead}. ${nothing} Make a new wheel for this season. (Changing this wheel's week on the site moves it to the new season, which also reopens the unused rewards already on it.)`);
+  }
+  return fail("expired", `${wheel.title}'s use-by (the advance out of Week ${week}) has passed, so ${instead}. ${nothing} Set a later week on the site first.`);
 }
 
 // ---------- giving a reward ----------
@@ -149,15 +191,14 @@ export type RewardItem = { label: string; qty: number };
 export type Assigned = { ok: true; title: string; option: string; roll: Roll; items: RewardItem[]; week: number };
 
 /** The member's reward from a posted wheel: the one picked from the list, or the one their roll number lands on (both must then agree). */
-export async function assignReward(db: WheelDb, now: Date, input: { eventId: unknown; discordId: string; optionId?: unknown; roll?: unknown; by: string; requestId: string }): Promise<Assigned | Fail> {
+export async function assignReward(db: WheelDb, now: Date, input: { eventId: unknown; discordId: string; optionId?: unknown; roll?: unknown; by: string; requestId: string; season: SeasonRead }): Promise<Assigned | Fail> {
   const { eventId, discordId, by, requestId } = input;
   if (!isId(eventId) || !discordId || !by) return badRequest();
   const wheel = await wheelOf(db, eventId);
   if (!wheel) return noWheel();
   if (!isPublished(wheel)) return fail("not_open", `${wheel.title} isn't posted yet. Post it on the site first.`);
-  if (isExpired(wheel.useBy, now)) {
-    return fail("expired", `${wheel.title}'s use-by (the advance out of Week ${wheel.useByWeek}) has passed, so the reward would already be expired. Change the wheel's week on the site to give it.`);
-  }
+  const over = await closed(wheel, now, input.season, "Nothing was given.", "a reward from it would already be expired");
+  if (over) return over;
 
   const hasRoll = input.roll != null && input.roll !== "", hasPick = input.optionId != null && input.optionId !== "";
   if (!hasRoll && !hasPick) return fail("bad", "Pick the reward, or type the number they rolled.");
@@ -200,17 +241,16 @@ export async function assignReward(db: WheelDb, now: Date, input: { eventId: unk
 
 export type Flipped = { ok: true; redemptionId: string; title: string; option: string; /** What they hold from it now. */ items: RewardItem[] };
 
-/** Double or nothing, once, before the use-by, and only while nothing from the reward has ever been used (a cancelled or refunded use
- *  counts: they used it). */
-export async function flipReward(db: WheelDb, now: Date, input: { eventId: unknown; discordId: string; flip: Flip; by: string; requestId: string }): Promise<Flipped | Fail> {
+/** Double or nothing, once, before the use-by, and only while the member has never used anything from this wheel: a cancelled or refunded
+ *  use counts, and so does one from an earlier reward of theirs that was cancelled. */
+export async function flipReward(db: WheelDb, now: Date, input: { eventId: unknown; discordId: string; flip: Flip; by: string; requestId: string; season: SeasonRead }): Promise<Flipped | Fail> {
   const { eventId, discordId, flip, by, requestId } = input;
   if (!isId(eventId) || !discordId || !by) return badRequest();
   const wheel = await wheelOf(db, eventId);
   if (!wheel) return noWheel();
   if (!isPublished(wheel)) return fail("not_open", `${wheel.title} isn't posted yet.`);
-  if (isExpired(wheel.useBy, now)) {
-    return fail("expired", `${wheel.title}'s use-by (the advance out of Week ${wheel.useByWeek}) has passed, so there's no coin flip any more. Nothing was changed. Change the wheel's week on the site to record one.`);
-  }
+  const over = await closed(wheel, now, input.season, "Nothing was changed.", "there's no coin flip any more");
+  if (over) return over;
   // held from here to the write: a use can't be made in between, nor the other side of the coin recorded
   if ((await db.lock(discordId, requestId)) !== "ok") return fail("busy", BUSY_TEXT);
   try {
@@ -219,7 +259,7 @@ export async function flipReward(db: WheelDb, now: Date, input: { eventId: unkno
     if (!mine || !option) return fail("not_held", `They don't have a reward from ${wheel.title}.`);
     const final = (was: Flip) => fail("already", `${option.label} was already ${was}. There's one coin flip, so it's final.`);
     if (mine.flip) return final(mine.flip);
-    if ((await db.usesOf(mine.id)).length) return fail("has_uses", `Something from ${option.label} has already been used, so it can't be flipped.`);
+    if (await db.hasUsed(wheel.id, discordId)) return fail("has_uses", `Something from ${wheel.title} has already been used, so it can't be flipped. A cancelled use counts.`);
     if (!(await db.flip(mine.id, flip, by, now.toISOString()))) {
       const after = await db.activeRedemption(wheel.id, discordId);
       return after?.flip ? final(after.flip) : fail("changed", "That reward changed just now. Try again.");
