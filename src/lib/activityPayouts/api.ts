@@ -186,7 +186,7 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const listed = payUsers(activity, members, current, { playsAs: st.stillHere?.[String(season)], left: st.leftLeague?.[String(season)] });
   // no table means nothing was paid; after a failed read nobody knows what's been used, so no free misses are counted
   const free = readFree(safeFreeLedger(st, d, members, all.ok ? all.rows : all.missing ? [] : null), (ledger) =>
-    listed.map((u) => ({ ...u, free: ledger?.freeFor(season, u.keys) ?? 0, endFree: ledger?.endFor(season, u.keys) ?? 0 })));
+    listed.map((u) => ({ ...u, free: ledger?.freeFor(season, u.keys) ?? 0, spent: ledger?.spentFor(season, u.keys) ?? 0, endFree: ledger?.endFor(season, u.keys) ?? 0 })));
   const users = free.value;
   const teamUsers = current ? d.teams.map((t) => ({ name: (t.user || "").trim(), team: t.abbr })).filter((t) => t.name).sort((a, b) => a.name.localeCompare(b.name)) : [];
   const final = st.admin?.finalSeason?.year === season;
@@ -201,7 +201,11 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const endStreaks = streak.on && ledger?.last != null
     ? safeStreaks({ slug, st, d, season, members, cfg: streak, users: users.map((u) => ({ ...u, free: u.free + u.endFree })), free: { ...ledger, freeFor: (y, k) => ledger.freeFor(y, k) + ledger.endFor(y, k) } })
     : undefined;
-  const rows = payoutRows({ users, records, rates, streaks, endStreaks, final, payable: state.payable, now: deps.now().getTime() })
+  // and without the spends, to tell what a spend has added to a bonus already paid
+  const unspentStreaks = streak.on && ledger?.covering.size
+    ? safeStreaks({ slug, st, d, season, members, cfg: streak, users: users.map((u) => ({ ...u, spent: 0 })), free: { ...ledger, spentFor: () => 0 } })
+    : undefined;
+  const rows = payoutRows({ users, records, rates, streaks, endStreaks, unspentStreaks, final, payable: state.payable, now: deps.now().getTime() })
     // recording a payment made by hand needs the table, not Tickets
     .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canTopUp: r.canTopUp && !blocked, canMark: r.canMark && !dbError,
       // with no way to send Tickets, a bonus paid outside is recorded instead

@@ -120,7 +120,7 @@ export type PostModel = { picture: PayoutPicture; content: string; components: u
 export function postModel(v: PayoutView, o: { slug: string; leagueName: string }): PostModel {
   const rates = `${n0(v.rates.base)} − ${n0(v.rates.perMiss)} per miss`;
   // the table explains a payout, so only the free misses that count for it; with no payout, all of them
-  const freeShown = (r: PayoutRow) => r.free + (v.final ? r.endFree : 0);
+  const freeShown = (r: PayoutRow) => r.free + (v.final ? r.spent + r.endFree : 0);
   const label = `${v.season} activity payouts${v.final ? " · No payout" : v.payable ? "" : " · Projected"}`;
   const { streak } = v;
   const bonuses = streak.on ? `No Miss streak bonus: 2 in a row ${n0(streak.two)} · 3 in a row ${n0(streak.three)} · 4+ ${n0(streak.four)} (highest only)` : "";

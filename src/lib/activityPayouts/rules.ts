@@ -79,9 +79,9 @@ export type Here = "yes" | "left" | "unknown";
 
 /** One person to pay: activity users who turn out to be the same Discord account are one, their misses added up. */
 export type PayUser = { key: string; keys: string[]; tags: string[]; name: string; teams: string[]; played: number; misses: number; account: Account | null; unlinked: string; here: Here;
-  /** Free misses used on this season's (freeMisses.ts): the payout and streak take them off `misses`. endFree: cleared after the
-   *  cycle ended, for the numbers only. */
-  free?: number; endFree?: number;
+  /** Free misses used on this season's (freeMisses.ts): the payout and streak take them off `misses`. spent: held ones put on it
+   *  afterwards, which only the streak takes off. endFree: cleared after the cycle ended, for the numbers only. */
+  free?: number; spent?: number; endFree?: number;
   /** The gamertags a commissioner says they now play as, and whether one marked them as having left. */
   playsAs: string[]; markedLeft: boolean };
 
@@ -170,8 +170,9 @@ export type PayoutRow = {
   /** "": a payment whose user is no longer on the season's activity list. */
   key: string;
   name: string; teams: string[]; games: number;
-  /** The games actually missed, and how many of them free misses cover. endFree: cleared at the end of the cycle, never paid for. */
-  misses: number; free: number; endFree: number;
+  /** The games actually missed, and how many of them free misses cover. spent: put on them later, for the streak only. endFree:
+   *  cleared at the end of the cycle, never paid for. */
+  misses: number; free: number; spent: number; endFree: number;
   /** No Miss seasons in a row counting those too, when that's not `streak` (no bonus goes by it). */
   endStreak: number | null;
   /** What the season is worth on the activity counted now, `bonus` included. */
@@ -245,8 +246,9 @@ export function freeUsed(r: Pick<PayoutRecord, "aliases">, misses: number): numb
 export const tierAmounts = (c: StreakCfg) => [...new Set([c.two, c.three, c.four])].filter((x) => x > 0 && x <= c.four);
 
 /** `streaks`: by user key, only when the league has the bonus on. endStreaks: the same counting the end-of-cycle free misses.
+ *  unspentStreaks: the same without the spends, given only when one covers something.
  *  final: the cycle's last season, which has no payout: the numbers only. */
-export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null; rates: Rates; payable: boolean; now: number; streaks?: ReadonlyMap<string, Streak>; endStreaks?: ReadonlyMap<string, Streak>; final?: boolean }): PayoutRow[] {
+export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null; rates: Rates; payable: boolean; now: number; streaks?: ReadonlyMap<string, Streak>; endStreaks?: ReadonlyMap<string, Streak>; unspentStreaks?: ReadonlyMap<string, Streak>; final?: boolean }): PayoutRow[] {
   const used = new Set<string>();
   const row = (u: PayUser | null, records: PayoutRecord[]): PayoutRow => {
     const paying = records.find((r) => r.status === "paying");
@@ -269,10 +271,14 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
     const bonus = first ? recorded : s?.known ? s.bonus : 0;
     // never more than were missed: a free miss pays nothing by itself
     const free = u ? Math.min(u.free ?? 0, misses) : goneFree;
-    const endFree = u ? Math.min(u.endFree ?? 0, misses - free) : 0;
+    const spent = u ? Math.min(u.spent ?? 0, misses - free) : 0;
+    const endFree = u ? Math.min(u.endFree ?? 0, misses - free - spent) : 0;
     const payout = u && !o.final ? payoutFor(misses - free, rates) + bonus : paid;
     const bonusPending = s && !s.known && !recorded ? s.why : "";
-    const due = first && s?.known && (!recorded || marks.some((m) => m.typed)) ? Math.max(0, s.bonus - recorded) : 0;
+    // a free miss put on an old miss raised what their streak gives: that rise can be sent on top of a bonus already paid
+    const plain = u ? o.unspentStreaks?.get(u.key) : undefined;
+    const raised = Boolean(plain && s?.known && s.bonus > (plain.known ? plain.bonus : recorded));
+    const due = first && s?.known && (!recorded || raised || marks.some((m) => m.typed)) ? Math.max(0, s.bonus - recorded) : 0;
     const left = u?.here === "left";
     const here = u?.here === "yes";
     const status: RowStatus = !o.records ? "unknown" : paying ? "paying" : paid ? "paid" : o.final ? "final" : left ? "left" : !o.payable ? "projected"
@@ -297,7 +303,7 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
       difference > 0 && !sameAccount && !left ? (first.discord_user_id ? "The linked Discord account isn't the one that was paid: send any difference by hand." : "No Discord account was recorded with this payment: send any difference by hand.") : "",
     ];
     return {
-      key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, free, endFree, payout, bonus, streak: count?.known ? count.seasons : null, streakWhy: count?.known ? count.why : "",
+      key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, free, spent, endFree, payout, bonus, streak: count?.known ? count.seasons : null, streakWhy: count?.known ? count.why : "",
       endStreak: !o.final && ended?.known && count?.known && ended.seasons !== count.seasons ? ended.seasons : null, bonusPending, topUp, status, left,
       canTopUp: o.payable && topUp > 0 && sendable,
       canMarkTopUp: o.payable && topUp > 0 && !sendable,

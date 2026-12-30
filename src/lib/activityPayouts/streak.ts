@@ -25,8 +25,8 @@ const broken = (why: string): Result => ({ state: "broken", why });
 const unknown = (why: string): Result => ({ state: "unknown", why });
 const missed = (n: number, year: number) => broken(`${n} miss${n === 1 ? "" : "es"} in ${year}`);
 
-/** The misses of the season being paid that no free miss covers. */
-const counting = (u: PayUser) => u.misses - (u.free ?? 0);
+/** The misses of the season being paid that no free miss covers, spent ones included. */
+const counting = (u: PayUser) => u.misses - (u.free ?? 0) - (u.spent ?? 0);
 /** No streak: they missed a game in the season being paid. */
 const none = (u: PayUser, season: number): Streak => ({ seasons: 0, known: true, bonus: 0, why: missed(counting(u), season).why });
 
@@ -76,8 +76,8 @@ export function streaksFor({ st, d, season, users, members, cfg, free }: StreakI
   const claimed = new Set(here.flatMap((u) => [...idsOf(u)]));
   const orphan = (e: Entry) => !matches(e, gone) && !matches(e, claimed) && !e.tags.some((t) => live.has(t));
 
-  /** `misses` under `keys` in a season, less the free ones. */
-  const net = (year: number, keys: string[], misses: number) => Math.max(0, misses - (free?.freeFor(year, keys) ?? 0));
+  /** `misses` under `keys` in a season, less the free ones, spent ones included. */
+  const net = (year: number, keys: string[], misses: number) => Math.max(0, misses - (free?.freeFor(year, keys) ?? 0) - (free?.spentFor(year, keys) ?? 0));
 
   /** A season the tracker counted, for the names `keys` with `misses` between them. */
   const counted = (year: number, keys: string[], misses: number): Result => {

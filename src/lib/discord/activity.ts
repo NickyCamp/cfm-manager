@@ -22,7 +22,7 @@
 import { getLeagueData, forgetLeagueData } from "@/lib/league/load";
 import { REG_SEASON_LAST_WEEK, weekTitle } from "@/lib/league/derive";
 import { dueAdvance, isEarly, scheduleOf, type AdvanceSchedule } from "@/lib/activityPayouts/schedule";
-import { CYCLE_FIRST_YEAR, freeLedger, grantsOf, type FreeEntry, type FreeGrant, type FreeLedger, type FreeLink, type FreePin } from "@/lib/activityPayouts/freeMisses";
+import { CYCLE_FIRST_YEAR, freeLedger, grantsOf, spendsOf, type FreeSpend, type FreeEntry, type FreeGrant, type FreeLedger, type FreeLink, type FreePin } from "@/lib/activityPayouts/freeMisses";
 import { payoutDb } from "@/lib/activityPayouts/db";
 import { freeUsed, seasonState, type Member, type PayoutRecord } from "@/lib/activityPayouts/rules";
 import type { Game, LeagueData, Team } from "@/lib/league/types";
@@ -128,6 +128,8 @@ export type ActivityAdmin = {
   display?: Record<string, string>;
   /** Free misses granted to users (activityPayouts/freeMisses.ts). */
   freeMisses?: FreeGrant[];
+  /** Held free misses put on old misses (freeMissSpend.ts). Undone ones stay, marked. */
+  freeSpends?: FreeSpend[];
   /** The cycle's last season: it has no payout, and once it's over, free misses still held clear earlier misses (numbers only). */
   finalSeason?: { year: number; at: string; by: string } | null;
   /** Games to recount on the next run (an edit touched them). */
@@ -518,7 +520,7 @@ function seasonRows(d: LeagueData, st: ActivityState, ledger: FreeLedger | null 
   // a person's free misses not yet shown on a row (they may run two teams)
   const unshown = new Map<string, number>();
   const freeOn = (key: string, missed: number) => {
-    const have = unshown.get(key) ?? (ledger ? ledger.freeFor(st.season, [key]) + ledger.endFor(st.season, [key]) : 0);
+    const have = unshown.get(key) ?? (ledger ? ledger.freeFor(st.season, [key]) + ledger.spentFor(st.season, [key]) + ledger.endFor(st.season, [key]) : 0);
     const free = Math.min(have, missed);
     unshown.set(key, have - free);
     return free;
@@ -581,7 +583,7 @@ function cycleRows(d: LeagueData, st: ActivityState, ledger: FreeLedger | null =
     // the sheet's columns count as games / a season's games (EML's sheet: 12 games = 0.7), the bot's seasons as 1 each
     const seasons = p.per.reduce((s, x, k) => s + (!x || x.p + x.m <= 0 ? 0 : k < seedCols ? (x.p + x.m) / (sheet!.gamesPerSeason || 17) : 1), 0);
     // newest season first, like the sheet
-    const free = ledger ? seasonList(st).reduce((s, x) => s + ledger.freeFor(x.year, [p.key]) + ledger.endFor(x.year, [p.key]), 0) : 0;
+    const free = ledger ? seasonList(st).reduce((s, x) => s + ledger.freeFor(x.year, [p.key]) + ledger.spentFor(x.year, [p.key]) + ledger.endFor(x.year, [p.key]), 0) : 0;
     return { user: p.name, tag: tagOf(st, d, p.key), key: p.key, team: t, teamAbbr: t?.abbr || p.teamAbbr || "—", played, missed, free, seasons, perSeason: [...p.per].reverse().map((x) => (x ? x.m : null)) };
   }).filter((r) => r.played + r.missed > 0 || r.team);
   rows.sort((a, b) => missPct(a) - missPct(b) || a.missed - b.missed || a.user.localeCompare(b.user));
@@ -766,9 +768,9 @@ export function freeEntries(st: ActivityState, d: LeagueData): FreeEntry[] {
 }
 
 /** The most the charts wait for the members' accounts and the payment records. */
-const MEMBERS_MS = 8_000;
+export const MEMBERS_MS = 8_000;
 // loaded when used: the payouts' code reads this file
-const siteMembers = async (leagueId: string) => (await import("@/lib/activityPayouts/api")).realDeps.members(leagueId);
+export const siteMembers = async (leagueId: string) => (await import("@/lib/activityPayouts/api")).realDeps.members(leagueId);
 
 /** What the payments already made used (nothing is used by a row that was never sent). `members`: the accounts under the Discord
  *  account a payment went to. */
@@ -787,12 +789,13 @@ export function safeFreeLedger(st: ActivityState, d: LeagueData, members: readon
   try {
     const grants = grantsOf(st.admin?.freeMisses);
     if (!grants.length) return { ledger: null, note: "" };
+    const spends = spendsOf(st.admin?.freeSpends);
     if (!records) return { ledger: null, note: FREE_UNREAD };
     const marks: FreeLink[] = Object.entries(st.stillHere || {}).flatMap(([year, m]) => Object.entries(m).map(([old, now]) => [old, now, Number(year)] as const));
     const accounts = new Map<string, string[]>();
     for (const m of members) if (m.discordId) accounts.set(m.discordId, [...(accounts.get(m.discordId) || []), ...m.tags]);
     const linked = [...accounts.values()].flatMap((tags) => tags.slice(1).map((t) => [tags[0], t] as const));
-    return { ledger: freeLedger(grants, freeEntries(st, d), [...marks, ...linked], cycleEnd(st, d), freePins(records, members)), note: "" };
+    return { ledger: freeLedger(grants, freeEntries(st, d), [...marks, ...linked], cycleEnd(st, d), freePins(records, members), spends), note: "" };
   } catch (e) {
     console.error("activity: the free misses couldn't be worked out", e instanceof Error ? e.stack : e);
     return { ledger: null, note: FREE_UNREAD };
@@ -810,7 +813,7 @@ export function readFree<T>(free: { ledger: FreeLedger | null; note: string }, r
 }
 
 /** Every season's payment records; none while the table isn't there. */
-async function siteRecords(leagueId: string): Promise<PayoutRecord[]> {
+export async function siteRecords(leagueId: string): Promise<PayoutRecord[]> {
   const r = await payoutDb().list(leagueId, null);
   if (r.ok) return r.rows;
   if (r.missing) return [];
@@ -1203,12 +1206,15 @@ export async function activityChannelsCmd(slug: string, remove: boolean): Promis
   }
   let ran = false;
   const out = await withLeagueLock(lg.id, "activity", BUSY, async () => {
+    // read again with the lock held: a free miss used in between would be written over
+    const fresh = await leagueBySlug(slug);
+    if (!fresh) return "Couldn't read the league just now. Try again in a minute.";
     const d = await getLeagueData(slug);
     if (!d) return "No league data yet.";
-    const isNew = !readActivity(lg);
-    const st = await ensureChannel(lg, d, true);
+    const isNew = !readActivity(fresh);
+    const st = await ensureChannel(fresh, d, true);
     if (typeof st === "string") return st;
-    const res = await runActivity(lg, st, d, true);
+    const res = await runActivity(fresh, st, d, true);
     ran = true;
     return [
       isNew ? `Activity tracking is on: <#${st.channelId}>, <#${st.seasonChannelId}> and <#${st.cycleChannelId}> (bot-only). Counting starts with ${d.season.year} ${weekTitle(d, ...(st.start.split(":").map(Number) as [number, number]))}; preseason never counts.` : `<#${st.channelId}>, <#${st.seasonChannelId}> and <#${st.cycleChannelId}> repaired and up to date.`,
@@ -1456,10 +1462,11 @@ export const _test = { judge, line, countedTeams, totalsEmbed, seasonRows, cycle
 
 /** A commissioner's edit from the site (Admin → Activity, activityAdmin.ts): under the activity lock, applies
  *  `edit` to the saved state, logs it, posts a note in #activity-tracker-week, then recounts and redraws. */
-export async function activityAdminRun(slug: string, by: string, edit: (st: ActivityState, d: LeagueData) => string | { error: string }): Promise<{ ok: boolean; text: string }> {
+export async function activityAdminRun(slug: string, by: string, edit: (st: ActivityState, d: LeagueData) => string | { error: string },
+  note: (res: string) => string = (res) => `🛠️ **${by}** (site admin): ${res}`): Promise<{ ok: boolean; text: string; saved?: true }> {
   const lg0 = await leagueBySlug(slug);
   if (!lg0 || !readActivity(lg0)) return { ok: false, text: "Activity tracking isn't set up for this league yet: an admin runs /activitychannels in its Discord first." };
-  const result = await withLeagueLock<{ ok: boolean; text: string }>(lg0.id, "activity", { ok: false, text: BUSY }, async () => {
+  const result = await withLeagueLock<{ ok: boolean; text: string; saved?: true }>(lg0.id, "activity", { ok: false, text: BUSY }, async () => {
     const lg = await leagueBySlug(slug);
     const st = lg ? readActivity(lg) : null;
     forgetLeagueData(slug);
@@ -1475,9 +1482,9 @@ export async function activityAdminRun(slug: string, by: string, edit: (st: Acti
       console.error("activity admin edit", slug, (e as Error).message);
       return { ok: false, text: "Couldn't save that. Nothing was changed. Try again." };
     }
-    if (st.channelId) await say(st.channelId, { content: `🛠️ **${by}** (site admin): ${res}` }, "the site admin note");
-    try { return { ok: true, text: `${res} ${await runActivity(lg, st, d, true)}` }; }
-    catch (e) { return { ok: false, text: `${res} That edit is saved, but the tracker couldn't be updated: ${(e as Error).message}` }; }
+    if (st.channelId) await say(st.channelId, { content: note(res) }, "the site admin note");
+    try { return { ok: true, saved: true as const, text: `${res} ${await runActivity(lg, st, d, true)}` }; }
+    catch (e) { return { ok: false, saved: true as const, text: `${res} That edit is saved, but the tracker couldn't be updated: ${(e as Error).message}` }; }
   }, { unread: { ok: false, text: LOCK_UNREAD } }).catch((e) => ({ ok: false, text: `Activity failed: ${(e as Error).message}` }));
   if (result.ok) { await payoutPostStep(slug); await bonusNewsStep(slug); }
   return result;
