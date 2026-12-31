@@ -457,7 +457,7 @@ test("a playoff miss uses one like any other, this season and after the rollover
   await x.add("user3", 2);
   assert.deepEqual(x.of(), [1, 1]);
   await rollOver(x);
-  assert.deepEqual([x.st().historyPlayoffsFree, x.st().historyPlayoffMisses], [{ 2027: true }, undefined]);
+  assert.equal(x.st().historyPlayoffMisses, undefined);
   assert.deepEqual(x.of(), [1, 1]);
 });
 
@@ -1220,7 +1220,7 @@ test("a playoff miss uses one while the season is counted and after it's kept", 
   assert.equal(keepSeason(x.st, x.d), true);
   Object.assign(x.st, { season: 2028, games: {}, wrapped: [] });
   x.d.season.year = 2028;
-  assert.deepEqual(x.st.historyPlayoffsFree, { "2027": true });
+  assert.equal(x.st.historyPlayoffMisses, undefined);
   assert.equal(x.free(), 2, "after the rollover");
 });
 
@@ -1230,11 +1230,7 @@ test("a season closed before free misses covered playoff misses keeps them uncov
   Object.assign(x.st, { season: 2028, games: {}, wrapped: [] });
   x.d.season.year = 2028;
   // as the code before this one kept it
-  delete x.st.historyPlayoffsFree;
   x.st.historyPlayoffMisses = { "2027": { alpha: 1 } };
-  assert.equal(x.free(), 1);
-  // a later season kept now doesn't open the old one
-  x.st.historyPlayoffsFree = { "2028": true };
   assert.equal(x.free(), 1);
 });
 

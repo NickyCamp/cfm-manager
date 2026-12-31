@@ -668,7 +668,6 @@ test("rollover while on, then off: the kept season stays as recorded", async () 
   await rollOver(x);
   const before = structuredClone(kept(x));
   assert.deepEqual(before, [ON_TOTALS, undefined]);
-  assert.deepEqual(x.st().historyPlayoffsFree, { 2027: true });
   await x.off();
   assert.deepEqual(kept(x), before);
   assert.deepEqual(seasonUsers(x.st(), x.data(), 2027).map((u) => [u.key, u.missed]).sort(), [["user1", 0], ["user2", 1], ["user3", 1], ["user4", 2]]);
@@ -1334,10 +1333,10 @@ for (const [from, to] of MOVES) {
 
     const after = await start();
     await rollOver(after);
-    const kept2027 = structuredClone([after.st().history!["2027"], after.st().historyPlayoffsFree, coverable(after, ["user4"])]);
+    const kept2027 = structuredClone([after.st().history!["2027"], after.st().historyPlayoffMisses, coverable(after, ["user4"])]);
     await after.choose(to);
-    assert.deepEqual([after.st().history!["2027"], after.st().historyPlayoffsFree, coverable(after, ["user4"])], kept2027);
-    assert.deepEqual(kept2027, [TOTALS[from], { 2027: true }, [covers(from)]]);
+    assert.deepEqual([after.st().history!["2027"], after.st().historyPlayoffMisses, coverable(after, ["user4"])], kept2027);
+    assert.deepEqual(kept2027, [TOTALS[from], undefined, [covers(from)]]);
   });
 }
 
@@ -1413,7 +1412,6 @@ test("order: a season closed before this never gets a free miss on a playoff mis
   // as the code before this one kept it
   edit(x, (s) => {
     const st = s.activity as ActivityState;
-    delete st.historyPlayoffsFree;
     st.historyPlayoffMisses = { "2027": { user2: 1, user4: 1 } };
   });
   for (const to of ["misses", "played", "none", "all"] as const) {
@@ -1490,19 +1488,20 @@ for (const [from, to] of MOVES) {
 }
 
 test("misses only pays what all does: the same misses, payout and streak, with playoff-only users still paid", async () => {
-  // Alpha played every regular week and one playoff game; Bravo missed a playoff game; Charlie only played in the playoffs
+  // Alpha played every regular week and one playoff game; Bravo missed a playoff game; Charlie and Dana are only in the playoffs,
+  // where Charlie played and Dana missed
   const st = year();
-  st.games["118"] = { wk: "1:18", how: "played", by: { 1: { u: "Alpha", s: "P" }, 2: { u: "Bravo", s: "M" }, 3: { u: "Charlie", s: "P" } } };
-  const teamsNow = league({}, [team(1, "AAA", "Alpha"), team(2, "BBB", "Bravo"), team(3, "CCC", "Charlie")]);
+  st.games["118"] = { wk: "1:18", how: "played", by: { 1: { u: "Alpha", s: "P" }, 2: { u: "Bravo", s: "M" }, 3: { u: "Charlie", s: "P" }, 4: { u: "Dana", s: "M" } } };
+  const teamsNow = league({}, [team(1, "AAA", "Alpha"), team(2, "BBB", "Bravo"), team(3, "CCC", "Charlie"), team(4, "DDD", "Dana")]);
   const read = async (from: Choice) => {
-    const x = money({ st: structuredClone(st), d: teamsNow, members, settings: { ...SAVED[from], activityStreakBonus: { on: true } } });
+    const x = money({ st: structuredClone(st), d: teamsNow, members: [...members, member(4, "dana")], settings: { ...SAVED[from], activityStreakBonus: { on: true } } });
     return (await x.view(2027)).rows.map((r) => [r.key, r.misses, r.free, r.payout, r.streak, r.bonus, r.status, r.canPay]);
   };
   const all = await read("all");
   assert.deepEqual(await read("misses"), all);
-  assert.deepEqual(all.map((r) => r[0]), ["alpha", "bravo", "charlie"]);
-  assert.deepEqual(all.map((r) => r[1]), [0, 1, 0]);
-  // under games played only, the playoff miss goes and nobody else changes
+  assert.deepEqual(all.map((r) => r[0]), ["alpha", "bravo", "charlie", "dana"]);
+  assert.deepEqual(all.map((r) => r[1]), [0, 1, 0, 1]);
+  // under games played only, the playoff misses go, and someone with nothing else isn't listed
   assert.deepEqual((await read("played")).map((r) => [r[0], r[1]]), [["alpha", 0], ["bravo", 0], ["charlie", 0]]);
   assert.deepEqual((await read("none")).map((r) => r[0]), ["alpha", "bravo"]);
 });

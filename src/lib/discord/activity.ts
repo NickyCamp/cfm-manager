@@ -58,11 +58,9 @@ export type ActivityState = {
   unsent?: { week: string; title: string; text: string; tries: number }[];
   /** Earlier seasons' totals: year → user → [played, missed]. */
   history?: Record<string, Record<string, [number, number]>>;
-  /** How many of an earlier season's misses were in the playoffs, in a season closed before free misses covered those (no longer
-   *  written): year → user → n. */
+  /** How many of an earlier season's misses were in the playoffs: year → user → n. Only seasons closed before free misses covered
+   *  playoff misses have it (nothing writes it now): those misses stay uncovered. */
   historyPlayoffMisses?: Record<string, Record<string, number>>;
-  /** The earlier seasons whose playoff misses free misses cover: every one that wasn't in history yet when they started to. */
-  historyPlayoffsFree?: Record<string, true>;
   /** The teams each user played for in an earlier season: year → user → team abbrs. Seasons finished before 2026-12-22 have none. */
   historyTeams?: Record<string, Record<string, string[]>>;
   /** The EA accounts behind each named user (`name:` key) in an earlier season, as its games showed them: year → key → accounts
@@ -881,13 +879,6 @@ export function finalSeasonChoices(st: ActivityState): { year: number; label: st
   return latest && n ? [...have, ...Array.from({ length: 8 }, (_, i) => ({ year: latest.year + i + 1, label: `Season ${n + i + 1}` }))] : have;
 }
 
-/** Each user's misses in a season that a free miss can't cover: the playoff ones of a season closed before free misses covered
- *  them. The season being counted, and every one kept since, has none. */
-function uncoverable(st: ActivityState, year: number): Record<string, number> {
-  const closed = st.history?.[String(year)] && !st.historyPlayoffsFree?.[String(year)];
-  return closed ? st.historyPlayoffMisses?.[String(year)] ?? {} : {};
-}
-
 /** The seasons the tracker counted. */
 const countedByTracker = (st: ActivityState) => new Set([...Object.keys(st.history || {}).map(Number), st.season]);
 
@@ -897,7 +888,8 @@ export function freeEntries(st: ActivityState, d: LeagueData, badSheet?: () => v
   const out: FreeEntry[] = [];
   const bot = countedByTracker(st);
   for (const year of bot) {
-    const left = uncoverable(st, year);
+    // the playoff misses of a season closed before free misses covered them; the season being counted, and any kept since, has none
+    const left = st.historyPlayoffMisses?.[String(year)] ?? {};
     for (const u of seasonUsers(st, d, year)) out.push({ year, key: u.key, tags: u.tags, misses: Math.max(0, u.missed - (left[u.key] ?? 0)) });
   }
   try {
@@ -1515,8 +1507,6 @@ export function keepSeason(st: ActivityState, d: LeagueData): boolean {
   const tags = Object.fromEntries(last.filter(([u]) => u.startsWith("name:")).map(([u]) => [u, seasonAccounts(st, d, st.season, u)]));
   st.historyTags = { ...(st.historyTags || {}), [year]: tags };
   st.historyTeams = { ...(st.historyTeams || {}), [year]: Object.fromEntries(last.map(([u, e]) => [u, [...e.teams]])) };
-  // free misses covered this season's playoff misses while it was being counted, and go on doing so
-  st.historyPlayoffsFree = { ...(st.historyPlayoffsFree || {}), [year]: true };
   st.history = { ...(st.history || {}), [year]: Object.fromEntries(last.map(([u, e]) => [u, [e.p, e.m] as [number, number]])) };
   return true;
 }
