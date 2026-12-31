@@ -47,7 +47,7 @@ function placedText(r: OkTrade, side: "yes" | "no", asked?: number) {
 }
 
 /** "1000", "1,000", "1k", "2.5k", "1m" → Tickets; anything else (negative, words) → NaN. */
-export function parseAmount(raw: string): number {
+function parseAmount(raw: string): number {
   const m = /^\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*([km])?\s*$/i.exec(raw);
   if (!m) return NaN;
   const n = Number(m[1].replace(/,/g, "")) * (m[2]?.toLowerCase() === "k" ? 1_000 : m[2]?.toLowerCase() === "m" ? 1_000_000 : 1);
@@ -55,7 +55,7 @@ export function parseAmount(raw: string): number {
 }
 
 /** The amount box Discord shows when a Yes/No button is tapped (must answer within 3 seconds, so no lookups). */
-export function betModal(i: ComponentInteraction) {
+function betModal(i: ComponentInteraction) {
   const [, market, outcome, side, team] = String(i.data?.custom_id || "").split("|");
   const what = (i.message?.content || "").match(/\*\*(.+?)\*\*/)?.[1] || "this line";
   const title = (team ? `${team} to win` : `${side === "no" ? "No" : "Yes"} · ${what}`).slice(0, 45);
@@ -128,7 +128,7 @@ export async function payoutFromButton(i: ComponentInteraction) {
 // ---------------------------------------------------------------- #futures pickers (Nick, 2026-11-14)
 
 /** A team/player picked from a #futures menu ("mksel|<market>…"): opens the same amount box as a Yes button. */
-export function selectModal(i: ComponentInteraction) {
+function selectModal(i: ComponentInteraction) {
   const market = String(i.data?.custom_id || "").split("|")[1];
   const outcome = i.data?.values?.[0] || "";
   const label = i.message?.components?.flatMap((r) => r.components || []).flatMap((c) => c.options || []).find((o) => o.value === outcome)?.label || "";

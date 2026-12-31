@@ -12,7 +12,7 @@ import { cardFonts } from "./cardImage";
 import { woffMetrics, wrapCount, type FontMetrics } from "./fontMetrics";
 
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", GREEN = "#1f7a4d";
-export const RULES_W = 1000;
+const RULES_W = 1000;
 /** The tallest one picture gets, and the most pictures one reply carries. */
 export const RULES_MAX_H = 1600, RULES_MAX_PAGES = 4;
 export const RULES_REST = "The rest is on the site.";

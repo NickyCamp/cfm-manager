@@ -44,7 +44,7 @@ export type GrantCheck =
   | { ok: true; /** The store key it resolved to, or the special's own key. */ itemKey: string; qty: number; details: UseDetails }
   | { ok: false; code: "invalid" | "limit" | "unavailable"; errors: string[] };
 
-export const UNREAD_CHOICE_TEXT = "Couldn't read this league's redemption items; try again in a minute.";
+const UNREAD_CHOICE_TEXT = "Couldn't read this league's redemption items; try again in a minute.";
 
 export type GrantKind = "dev_step" | "mini_or_bulk" | "custom_grant" | UseKind;
 /** The form an item takes. A custom grant, or a key the inventory doesn't know, is one an admin does as written. */

@@ -95,7 +95,7 @@ export const eaServerLog = (e: unknown): unknown[] => (e instanceof EaError ? [e
 
 /** Pulls the code out of whatever the user pasted: the full
  *  http://127.0.0.1/success?code=... address, or just the code. */
-export function extractCode(pasted: string): string {
+function extractCode(pasted: string): string {
   const t = pasted.trim();
   const m = t.match(/[?&]code=([^&\s]+)/);
   return m ? m[1] : t;

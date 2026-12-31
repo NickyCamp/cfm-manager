@@ -9,7 +9,7 @@ import { cardFonts } from "./cardImage";
 
 const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2";
 const GREEN = "#1f7a4d", RED = "#8a2230", DANGER = "#ff7a85";
-export const INFO_W = 1000;
+const INFO_W = 1000;
 const PAD = 32, HEAD = 112;
 
 /** What each picture is called in its header. */

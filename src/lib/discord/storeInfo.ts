@@ -43,7 +43,7 @@ export async function syncGuideStep(st: InfoState, lg: League, now: Date, save: 
   return notes;
 }
 
-export const realInfoDeps: InfoDeps = {
+const realInfoDeps: InfoDeps = {
   send: async (method, path, body, files, textBody) => {
     if (method === "DELETE") return dc("DELETE", path);
     return dcWithFiles(method, path, body ?? {}, files, () => textBody ?? {});
@@ -53,7 +53,7 @@ export const realInfoDeps: InfoDeps = {
 };
 
 /** What the guide shows now: the data, where its text points, and one hash per post. No Discord call. */
-export function infoContext(st: InfoState, lg: League, now: Date, base = APP_URL, catalog?: Catalog) {
+function infoContext(st: InfoState, lg: League, now: Date, base = APP_URL, catalog?: Catalog) {
   const info = buildStoreInfo(seasonOf(now, st.seasonStarts), catalog);
   const links: GuideLinks = { base, slug: lg.slug, trackerId: st.trackerChannelId, purchasesId: st.purchasesChannelId };
   return { info, links, hashes: infoHashes(info, lg.name, links) };

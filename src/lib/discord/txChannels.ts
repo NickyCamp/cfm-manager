@@ -11,7 +11,7 @@ import { MANUAL_COOLDOWN_MS, requestSync } from "@/lib/sync";
 const stateOf = (lg: LinkedLeague) => (lg.settings?.txChannels as TxChannelsState | undefined) || null;
 
 /** Makes (or finds again, and locks) the Transactions category and its channels. Returns the state or an error. */
-export async function ensureTxChannels(lg: LinkedLeague): Promise<TxChannelsState | string> {
+async function ensureTxChannels(lg: LinkedLeague): Promise<TxChannelsState | string> {
   const guildId = discordOf(lg)?.guildId;
   if (!guildId) return "This league isn't linked to a Discord server yet (an admin runs /link there).";
   const list = await dc("GET", `/guilds/${guildId}/channels`);

@@ -85,7 +85,7 @@ function score(p: Player, r: Row) {
 }
 
 /** The nflverse row for a league player, or undefined if there's no confident match. */
-export function headshotRow(p: Player): Row | undefined {
+function headshotRow(p: Player): Row | undefined {
   return matchRow(p, lookup());
 }
 
@@ -120,7 +120,7 @@ export function headshotUrl(p: Player): string | undefined {
   return `${HOST}${kind}/${TRANSFORM}/${rest.join("/")}`;
 }
 
-export const isHeadshotUrl = (u: string | undefined) => Boolean(u?.startsWith(HOST));
+const isHeadshotUrl = (u: string | undefined) => Boolean(u?.startsWith(HOST));
 
 /** Stand-in card art when nothing was uploaded: NFL.com headshot, else EA's in-game portrait
  *  (covers generated draft-class players). Both are transparent cut-outs. */

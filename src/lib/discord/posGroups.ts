@@ -34,7 +34,7 @@ type Rankable = { pos: string; ovr: number; ps: boolean };
 
 /** A team's group: starters (best OVR per slot, practice squad left out), their average, and the score the
  *  league rank uses (starters full weight, backups a quarter). */
-export function groupStarters<P extends Rankable>(players: P[], g: DiscordPosGroup) {
+function groupStarters<P extends Rankable>(players: P[], g: DiscordPosGroup) {
   const starters: P[] = [], backups: P[] = [];
   let sSum = 0, sN = 0, wSum = 0, wN = 0;
   for (const [pos, count, depth] of g.slots) {
@@ -97,7 +97,7 @@ export function rosterBoard<T extends { id: number }>(teams: T[], playersOf: (id
 export type PlayerSort = { key: string; label: string; short: string; dir: "desc" | "asc" };
 
 /** "ovr", height (inches), weight (lb) and age (Nick, 2026-12-21), and every EA rating, for the rating box's autocomplete. */
-export const SORT_RATINGS: { key: string; label: string; short: string }[] = [
+const SORT_RATINGS: { key: string; label: string; short: string }[] = [
   { key: "ovr", label: "Overall", short: "OVR" },
   { key: "height", label: "Height", short: "HT" },
   { key: "weight", label: "Weight", short: "WT" },

@@ -21,7 +21,7 @@ export function onColor(hex: string) {
 }
 
 /** A team's color that still shows on a white page (falls back to the secondary, then ink). */
-export function teamInk(primary: string, secondary: string) {
+function teamInk(primary: string, secondary: string) {
   const lum = (hex: string) => {
     const n = parseInt(hex.replace("#", ""), 16);
     return 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);

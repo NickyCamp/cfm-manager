@@ -51,8 +51,8 @@ export type GrantUse = { redemptionId: string; optionItemId: string; qty: number
 
 // ---------- what the editor sends ----------
 
-export type ItemInput = { grantKey: string; qty: number; /** 'special:custom' only: what the admin does. */ text?: string };
-export type OptionInput = { label?: string; items: ItemInput[] };
+type ItemInput = { grantKey: string; qty: number; /** 'special:custom' only: what the admin does. */ text?: string };
+type OptionInput = { label?: string; items: ItemInput[] };
 export type EventInput = {
   title: string;
   /** ISO times with a time zone. */

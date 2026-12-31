@@ -42,7 +42,7 @@ export type StorePort = {
 };
 
 /** The real thing, loaded only when /store runs (site.ts reaches the database and the session code). */
-export const realPort: StorePort = {
+const realPort: StorePort = {
   who: async (slug, id, o) => (await import("@/lib/store/site")).whoIsDiscord(slug, id, o),
   catalog: async (slug) => (await import("@/lib/store/site")).discordCatalog(slug),
   snapshot: async (who) => (await import("@/lib/store/site")).discordSnapshot(who),
@@ -492,4 +492,4 @@ function result(r: ActionReply, rid: string, ok: (body: Record<string, unknown>)
 }
 
 /** For tests. */
-export const _test = { tapped, buttons, effectLine };
+const _test = { tapped, buttons, effectLine };

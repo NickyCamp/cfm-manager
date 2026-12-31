@@ -49,7 +49,7 @@ const EVENT_COLS = "id, title, opens_at, closes_at, use_by, published_at, redemp
 const WHEEL_EVENT_COLS = EVENT_COLS.replace("published_at, ", "published_at, kind, use_by_week, use_by_season, ").replace("position, label, ", "position, label, roll_min, roll_max, ");
 const byPosition = (a: Row, b: Row) => Number(a.position) - Number(b.position);
 
-export function eventOf(r: Row): RedemptionEvent {
+function eventOf(r: Row): RedemptionEvent {
   return {
     id: String(r.id), title: String(r.title), opensAt: iso(r.opens_at), closesAt: iso(r.closes_at), useBy: isoOrNull(r.use_by),
     publishedAt: isoOrNull(r.published_at),
@@ -449,7 +449,7 @@ export async function loadPassedDates(now: Date, client: Client = supabaseAdmin)
   });
 }
 
-export type PostUse = { row: QueueRow; eventId: string; logMessageId: string | null };
+type PostUse = { row: QueueRow; eventId: string; logMessageId: string | null };
 export type PostPick = Redemption & {
   logMessageId: string | null;
   /** A wheel reward's: who gave it, who recorded the flip, and the flip's log line. */

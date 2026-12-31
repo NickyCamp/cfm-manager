@@ -28,9 +28,9 @@ const ROUND: Record<number, string> = { 18: "Wild Card", 19: "Divisional", 20: "
 const ROUND_SHORT: Record<number, string> = { 18: "WC", 19: "DIV", 20: "CONF", 22: "SB" };
 
 /** One counted result: an opponent, how it went (1 win, 0.5 tie, 0 loss) and how much it counts. */
-export type PowerResult = { opp: number; res: number; w: number; week: number; us: number; them: number; simmed: boolean };
+type PowerResult = { opp: number; res: number; w: number; week: number; us: number; them: number; simmed: boolean };
 
-export type TeamSeason = {
+type TeamSeason = {
   id: number;
   gp: number;                            // counted games: played (not simmed), vs user teams (a CPU team's: vs users)
   all: number;                           // every final, CPU games included
@@ -75,7 +75,7 @@ function zScores(vals: Map<number, number>): Map<number, number> {
  * against users only); simmed games don't count either.
  * Regular season and playoffs. `through`: only games up to this week (the week-by-week trend).
  */
-export function rateSeason(input: PowerSeasonInput, teamIds: number[], through?: number, prior?: Map<number, number>): Map<number, TeamSeason> {
+function rateSeason(input: PowerSeasonInput, teamIds: number[], through?: number, prior?: Map<number, number>): Map<number, TeamSeason> {
   const games = input.games.filter((g) => fin(g) && (through == null || g.week <= through)).sort((a, b) => a.week - b.week || a.id - b.id);
   const ids = new Set(teamIds);
   for (const g of games) { ids.add(g.home); ids.add(g.away); }
@@ -137,7 +137,7 @@ export function rateSeason(input: PowerSeasonInput, teamIds: number[], through?:
 }
 
 /** A team's best wins and worst losses of a season, by the opponent's rating. */
-export function keyResults(rows: Map<number, TeamSeason>, id: number, n = 3) {
+function keyResults(rows: Map<number, TeamSeason>, id: number, n = 3) {
   const r = rows.get(id);
   if (!r) return { best: [], worst: [] };
   const withOpp = r.results.map((x) => ({ ...x, oppRating: rows.get(x.opp)!.rating }));
@@ -147,8 +147,8 @@ export function keyResults(rows: Map<number, TeamSeason>, id: number, n = 3) {
   };
 }
 
-export type PowerPart = { z: number; rank: number };
-export type PowerHistory = { year: number; w: number; l: number; t: number; pw: number; pl: number; uw: number; ul: number; ut: number; rating: number; rank: number; finish: string; champ: boolean; weight: number };
+type PowerPart = { z: number; rank: number };
+type PowerHistory = { year: number; w: number; l: number; t: number; pw: number; pl: number; uw: number; ul: number; ut: number; rating: number; rank: number; finish: string; champ: boolean; weight: number };
 export type PowerRow = {
   team: Team;
   rank: number;
@@ -173,15 +173,15 @@ export type PowerRankings = {
 };
 
 export const TIERS: [min: number, label: string][] = [[1.0, "Elite"], [0.4, "Contenders"], [-0.2, "In the hunt"], [-0.8, "Middle of the pack"], [-Infinity, "Rebuilding"]];
-export const tierOf = (z: number) => TIERS.find(([min]) => z >= min)![1];
-export const displayScore = (z: number) => Math.max(1, Math.min(99, Math.round(50 + 16 * z)));
+const tierOf = (z: number) => TIERS.find(([min]) => z >= min)![1];
+const displayScore = (z: number) => Math.max(1, Math.min(99, Math.round(50 + 16 * z)));
 
 /** "Week 13", "Wild Card"… for a 0-based stage-1 week. */
-export function weekName(w: number) {
+function weekName(w: number) {
   return ROUND[w] ?? `Week ${w + 1}`;
 }
 /** "W13", "WC"… (chart labels). */
-export const weekShort = (w: number) => ROUND_SHORT[w] ?? `W${w + 1}`;
+const weekShort = (w: number) => ROUND_SHORT[w] ?? `W${w + 1}`;
 
 function weightsFor(gp: number, hasHistory: boolean) {
   const seasons = 1 - ROSTER_SHARE;

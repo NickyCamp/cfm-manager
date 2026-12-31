@@ -18,7 +18,7 @@
 // abilitySynergy.ts). Each rule's `evidence` lists the effect / trigger / stop ids in abilities-data.json
 // that back it; tests check they are really there.
 
-export type LinkKind =
+type LinkKind =
   /** A giver ability helps receiver abilities on other players. */
   | "support"
   /** Abilities cover different areas; a new area beats a repeat (repeats of an area earn nothing). */
@@ -264,7 +264,7 @@ const tierScale = (t: string | undefined) => (t ? TIER_SCALE[t] ?? 1 : 1);
 const TIER_RANK: Record<string, number> = { Bronze: 1, Silver: 2, Gold: 3, Single: 4 };
 
 /** The top 3 X-Factors per side, ranked like the recommender's Active X-Factor list. */
-export const ACTIVE_XF_PER_SIDE = 3;
+const ACTIVE_XF_PER_SIDE = 3;
 
 /**
  * The order of the Active X-Factor ranking, best first. The recommender's board (rankXf) and the lineup links
@@ -399,7 +399,7 @@ function dedupeExclusive(raws: RawLink[]): RawLink[] {
 }
 
 /** Each further player a giver helps through the same rule counts this much of a link (the first counts in full). */
-export const EXTRA_RECEIVER_FACTOR = 0.5;
+const EXTRA_RECEIVER_FACTOR = 0.5;
 
 /**
  * A giver that helps several players through one rule gets full value for the best of them and half for each

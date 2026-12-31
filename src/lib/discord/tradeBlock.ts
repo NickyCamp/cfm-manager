@@ -23,7 +23,7 @@ const teamAbbr = (d: LeagueData, id: number) => d.teams.find((t) => t.id === id)
 const yrs = (n: number) => `${n} yr${n === 1 ? "" : "s"}`;
 
 /** One player's line: pos, linked name, team, OVR, UR, dev, age, cap hit and years left. */
-export function blockLine(d: LeagueData, p: Player, slug: string, ur?: number, showTeam = true) {
+function blockLine(d: LeagueData, p: Player, slug: string, ur?: number, showTeam = true) {
   const c = p.contract;
   return `${p.pos} [${fullName(p)}](${APP_URL}/l/${slug}/players/${p.id})${showTeam ? ` · ${teamAbbr(d, p.team)}` : ""} · **${p.ovr}**`
     + `${ur ? ` · UR ${ur}` : ""}${devMark(p.dev)} · age ${p.age} · ${money(c.capHit)}, ${yrs(c.yearsLeft)} left`

@@ -39,7 +39,7 @@ export type StreakInput = { slug: string; st: ActivityState; d: LeagueData; seas
   free?: FreeLedger | null };
 
 /** The user's key → their streak going into `season`'s payout. */
-export function streaksFor({ st, d, season, users, members, cfg, free }: StreakInput): Map<string, Streak> {
+function streaksFor({ st, d, season, users, members, cfg, free }: StreakInput): Map<string, Streak> {
   const sheet = sheetOf(st);
   const rows = sheetPeople(st).map((r) => ({ ...r, teams: [r.row.team] }));
   const botYears = new Set([...Object.keys(st.history || {}).map(Number), st.season]);

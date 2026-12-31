@@ -85,9 +85,9 @@ export type SavedCatalog =
   | { ok: true; catalog: Catalog; version: number; note?: string }
   | { ok: false; code: "invalid" | "conflict" | "not_ready" | "unavailable"; error: string; errors?: string[] };
 
-export const CONFLICT_TEXT = "Someone else saved the store since you opened it. Reload and make your changes again.";
-export const NOT_READY_TEXT = "The store's settings can't be saved yet: a database update (migration 0025) hasn't been applied.";
-export const UNCHECKED_TEXT = "Couldn't check what members have bought, so nothing was saved. Try again shortly.";
+const CONFLICT_TEXT = "Someone else saved the store since you opened it. Reload and make your changes again.";
+const NOT_READY_TEXT = "The store's settings can't be saved yet: a database update (migration 0025) hasn't been applied.";
+const UNCHECKED_TEXT = "Couldn't check what members have bought, so nothing was saved. Try again shortly.";
 const LATE_UNCHECKED_TEXT = "Couldn't check whether anyone bought a removed item while you were saving.";
 
 // ---------- an added item somebody bought stays in the document ----------

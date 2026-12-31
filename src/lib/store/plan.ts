@@ -21,7 +21,7 @@ import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
 import { attributesOf, choiceShort, devCapKeys, devEffect, forSale, isLineOnly, isSiteKey, orderedItems, pointsEffect, positionAllows } from "./catalogDoc/lookup";
 import type { Catalog, CatalogItem, FixedChoice, PointsEffect } from "./catalogDoc/types";
 /** The most points one plan is searched for (a player never needs more than this from the store at once). */
-export const PLAN_MAX_POINTS = 150;
+const PLAN_MAX_POINTS = 150;
 
 /** How many combinations of the OTAs a league added the search tries (the built-in ones are always searched in full). */
 const ADDED_MAX_COMBOS = 500;
@@ -88,7 +88,7 @@ export type PlanItem = {
 };
 /** What a second player gets from one OTA. */
 export type SecondShare = { id: number; name: string; position: string; add: Record<string, number>; points: number };
-export type NotFromStore = { attr: string; points: number; reason: string };
+type NotFromStore = { attr: string; points: number; reason: string };
 export type OtaPlan = {
   /** Held ones first. */
   items: PlanItem[];
@@ -130,7 +130,7 @@ export type OtaPlanInput = {
 };
 
 /** The OTA kinds a player can use: OL players can also use the regular ones. */
-export const otaKindsFor = (position: string, catalog: Catalog = DEFAULT_CATALOG): OtaKey[] =>
+const otaKindsFor = (position: string, catalog: Catalog = DEFAULT_CATALOG): OtaKey[] =>
   otaItems(catalog).filter((k) => positionAllows(position, k.rule.positions)).map((k) => k.key);
 
 // ---------- from the calculator's ratings ----------

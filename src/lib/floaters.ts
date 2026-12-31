@@ -12,7 +12,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { leagueSettingsById, updateLeagueSettings } from "@/lib/leagueSettings";
 import { allUsers, linkDiscord, userForDiscord } from "@/lib/tickets";
 
-export type Stint = { since: string; until?: string };
+type Stint = { since: string; until?: string };
 export type Floater = { discord: string; name: string; stints: Stint[]; by?: string };
 
 export function floatersOf(settings: Record<string, unknown> | null | undefined): Record<string, Floater> {

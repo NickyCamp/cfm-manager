@@ -72,7 +72,7 @@ export const getRivalries = cache(async (slug: string): Promise<Rivalries | null
 type SeasonIn = { year: number; games: Game[]; teamGames: TeamGame[]; users: Map<number, string> };
 
 /** Pure: the league's user vs user games and everyone who played in them. */
-export function buildRivalries(d: LeagueData, seasons: SeasonIn[], act: ActivityState | null): Rivalries {
+function buildRivalries(d: LeagueData, seasons: SeasonIn[], act: ActivityState | null): Rivalries {
   const year = d.season.year;
   const sheet = (act?.admin?.sheet ?? act?.seed) as { seasons: string[]; count?: number; gamesPerSeason: number; rows: Row[] } | undefined;
   const owners = historyOwners(d, Object.fromEntries(seasons.filter((s) => s.year < year).map((s) => [String(s.year), { year: s.year, savedAt: "", weeks: [], games: s.games,

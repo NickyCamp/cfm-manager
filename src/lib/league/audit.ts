@@ -38,7 +38,7 @@ import { money } from "./format";
 import { eaSimmedOf } from "./simSeen";
 import { ABILITY_TIERS, approvalKey, CAP_STATS, fromAuditRules, playGrace, toAuditRules, type AuditRules, type CapStat, type DuplicateScope, type LeagueRules, type RuleApprovals } from "./rules";
 
-export { DEFAULT_AUDIT_RULES, auditRulesOf, type AuditRules, type LeagueRules } from "./rules";
+export { DEFAULT_AUDIT_RULES, type AuditRules, type LeagueRules } from "./rules";
 export { firstSignings } from "./txStage";
 
 /** The checks take the league's rules document, or the older AuditRules (which has none of the newer checks). */
@@ -105,7 +105,7 @@ export function parseAbilityRules(r: AuditRules["abilities"]) {
   return { banned, limited, errors };
 }
 
-export const POS_GROUPS: Record<string, string[]> = {
+const POS_GROUPS: Record<string, string[]> = {
   OL: ["LT", "LG", "C", "RG", "RT"], OT: ["LT", "RT"], OG: ["LG", "RG"], IOL: ["LG", "C", "RG"],
   LB: ["MIKE", "WILL", "SAM", "MLB", "LOLB", "ROLB"], OLB: ["WILL", "SAM", "LOLB", "ROLB"],
   EDGE: ["LEDG", "REDG", "LE", "RE"], DE: ["LEDG", "REDG", "LE", "RE"], DL: ["LEDG", "REDG", "LE", "RE", "DT"],
@@ -115,7 +115,7 @@ const posSet = (x: string) => POS_GROUPS[x.toUpperCase()] || [x.toUpperCase()];
 
 /** conds all have to hold ("or" makes one rule per side). approval: set when fitting it isn't enough and an
  *  admin has to approve the move (the note to show). */
-export type ChangeRule = { from: string[]; to: string[]; conds: Cond[]; text: string; approval?: string };
+type ChangeRule = { from: string[]; to: string[]; conds: Cond[]; text: string; approval?: string };
 const APPROVAL_SUFFIX = /\s+(?:\(\s*needs approval(?:\s*:\s*(.*?))?\s*\)|needs approval)$/i;
 
 export function parsePositionRules(text: string) {
@@ -152,7 +152,7 @@ export const findingMoves = new WeakMap<Finding, string>();
 export const findingGames = new WeakMap<Finding, number>();
 /** A move an admin approved: no finding any more, kept so it can be shown and undone. */
 /** `by` is the admin's user id ("" unknown): the audit's own words never name them. */
-export type Approved = { team: number; key: string; text: string; by: string };
+type Approved = { team: number; key: string; text: string; by: string };
 /** about: the rules that were checked, in words (describeRules), for whoever shows the result. */
 /** notChecked: the rules weren't run (the games audit outside the season), so no findings doesn't mean no rule breaks. */
 export type AuditResult = { kind: "abilities" | "games" | "players"; findings: Finding[]; notes: string[]; checked: string; about?: string[]; approved?: Approved[]; notChecked?: true };
@@ -165,7 +165,7 @@ const pct = (x: number) => `${Math.round(x * 1000) / 10}%`;
 
 /** While the regular season runs (stage 1, a game of it still to play), the season limits (catch share, pass/rush TD split) also list who is this close
  *  under one, as a share: 5 percentage points (Nick, 2026-12-28). */
-export const NEAR = 0.05;
+const NEAR = 0.05;
 /** Ends a near item's words; auditKeys.ts knows one from an over-limit finding by it. */
 export const NEAR_LIMIT = `within ${NEAR * 100} points of the limit`;
 /** At the limit or less than NEAR under it. The margin is for float error: 0.35 - 0.05 comes out just under 0.3,

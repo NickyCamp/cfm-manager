@@ -23,7 +23,7 @@ import type { GameChannel, GameChannels } from "./gameChannels";
 import { readGameChannels } from "./gameChannels";
 import { rename } from "./forceResult";
 
-export const CLOSE_AFTER_MS = 12 * 3_600_000;
+const CLOSE_AFTER_MS = 12 * 3_600_000;
 const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").replace(/\/$/, "");
 // The drawing code is loaded only when a picture is drawn (gameChannels.ts is imported by the admin page for its state helpers).
 const pictures = () => import("./pictures");
@@ -35,7 +35,7 @@ const WAIT_CAP_MS = 10_000;
 
 /** The box score as a picture: scoreboard, team stat bars and leaders (the /tws image for a finished game).
  *  image: from gamePicture (attachment://matchup-<game>.png when drawn). The post is not edited later. */
-export function boxScoreEmbed(slug: string, d: LeagueData, g: Game, a: Team, h: Team, image: string): Embed {
+function boxScoreEmbed(slug: string, d: LeagueData, g: Game, a: Team, h: Team, image: string): Embed {
   const winner = g.as === g.hs ? null : g.as > g.hs ? a : h;
   const tags = [g.simmed ? "sim" : "", g.forced ? `forced ${g.forced.kind}` : "", g.disconnect ? "disconnect" : ""].filter(Boolean);
   return {
@@ -50,7 +50,7 @@ export function boxScoreEmbed(slug: string, d: LeagueData, g: Game, a: Team, h: 
 const slugName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 /** "eagles-31-at-saints-17", plus "-sim", "-force-win-eagles", "-force-sim" or "-disconnect" (Nick, 2026-11-20). */
-export function scoreChannelName(g: Game, a: Team, h: Team): string {
+function scoreChannelName(g: Game, a: Team, h: Team): string {
   const f = g.forced, who = f?.team === a.id ? a : f?.team === h.id ? h : undefined;
   const dw = g.disconnectWinner === a.id ? a : g.disconnectWinner === h.id ? h : undefined;
   const tag = g.disconnect ? `-disconnect${dw ? `-win-${slugName(dw.name)}` : ""}`

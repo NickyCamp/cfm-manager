@@ -144,8 +144,8 @@ export type QueueLists = {
   /** Applied in the last 30 days but never seen in Madden, newest first. null: that list couldn't be read. */
   notMatched: QueueRow[] | null;
 };
-export const HISTORY_LIMIT = 50;
-export const PENDING_LIMIT = 200;
+const HISTORY_LIMIT = 50;
+const PENDING_LIMIT = 200;
 
 /** The admin page's lists. Throws StoreUnavailable when migration 0019's columns aren't there. */
 export async function loadQueueLists(leagueId: string, client: Client = supabaseAdmin, table: UseTable = "store_uses"): Promise<QueueLists> {

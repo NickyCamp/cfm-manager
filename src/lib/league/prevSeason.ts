@@ -10,15 +10,15 @@
 import type { LeagueData, StatLine } from "./types";
 
 /** The stats props use. td = rush + receiving TDs. */
-export const PREV_KEYS = ["py", "pa", "pc", "ptd", "pint", "ry", "ra", "rcy", "rc", "td", "sk"] as const;
-export type PrevKey = (typeof PREV_KEYS)[number];
+const PREV_KEYS = ["py", "pa", "pc", "ptd", "pint", "ry", "ra", "rcy", "rc", "td", "sk"] as const;
+type PrevKey = (typeof PREV_KEYS)[number];
 
 /** One player's regular season: games with a line, the team he had most games for, and per stat
  *  the sum and sum of squares (so a mean and a game-to-game spread can be worked out). */
 export type PrevPlayer = { n: number; t: number; s: Partial<Record<PrevKey, number>>; q: Partial<Record<PrevKey, number>> };
 export type PrevSeason = { year: number; players: Record<string, PrevPlayer> };
 
-export const prevVal = (l: StatLine, k: PrevKey) => (k === "td" ? (l.rtd || 0) + (l.rctd || 0) : (l[k] as number | undefined) || 0);
+const prevVal = (l: StatLine, k: PrevKey) => (k === "td" ? (l.rtd || 0) + (l.rctd || 0) : (l[k] as number | undefined) || 0);
 
 /** Summarises a season's regular-season lines (stage 1, weeks 0–17 as EA numbers them). Players with none of the stats are left out. */
 export function summarizeSeason(d: Pick<LeagueData, "season" | "games" | "lines">): PrevSeason {

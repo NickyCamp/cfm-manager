@@ -12,7 +12,7 @@ const HOST = "https://ratings-images-prod.pulse.ea.com/";
 const GAMES = [27, 26];
 const folder = (game: number) => `madden-nfl-${game}`;
 /** The longest one sync spends looking portraits up. What's left is looked up by a later sync. */
-export const PORTRAIT_BUDGET_MS = 60_000;
+const PORTRAIT_BUDGET_MS = 60_000;
 /** A timer can fire a moment before the clock reads the deadline: this close counts as past it. */
 const NEARLY = 20;
 

@@ -9,7 +9,7 @@ import { AutoRefresh } from "./AutoRefresh";
 
 export { TeamBadge };
 
-export function TeamLink({ slug, team, showRecord = false }: { slug: string; team: Team | undefined; showRecord?: boolean }) {
+function TeamLink({ slug, team, showRecord = false }: { slug: string; team: Team | undefined; showRecord?: boolean }) {
   if (!team) return <span className="team-link">TBD</span>;
   return (
     <Link className="team-link" href={`/l/${slug}/teams/${team.abbr.toLowerCase()}`}>

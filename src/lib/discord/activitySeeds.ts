@@ -10,18 +10,18 @@
 // count: how many league seasons the columns cover, when it isn't one column per season.
 // ea: the row's EA account when it isn't the team's user at load time (a user who left mid-season keeps his
 // own account, so this season's games he played merge into his row).
-export type SeedRow = { name: string; team: string; misses: number[]; games?: number[]; left?: boolean; ea?: string };
+type SeedRow = { name: string; team: string; misses: number[]; games?: number[]; left?: boolean; ea?: string };
 // handoffs: a team that changed users mid-season. Its games before `week` (1-based, regular season, the new
 // user's first week) in `year` count for `before` (the old user's EA account), forced games included; from
 // `week` on, for whoever runs the team. Without this a forced game counts for the team's current user.
-export type Handoff = { team: string; year: number; week: number; before: string };
+type Handoff = { team: string; year: number; week: number; before: string };
 // cpuWeeks: weeks (1-based, regular season) a team was a CPU, so its side of that game counts for no one, forced
 // games included. Each such game is recounted on the next run.
-export type CpuWeek = { team: string; year: number; week: number };
+type CpuWeek = { team: string; year: number; week: number };
 // backfill: results the league set before it used /set, for weeks of the current season the bot didn't count
 // (week is 1-based, regular season; teams by nickname). Applied once per version: each becomes a /set force
 // on the game, and counting starts back at the earliest of these weeks, so that week gets a wrap-up.
-export type Backfill = { week: number; teams: [string, string]; kind: "win" | "sim"; winner?: string };
+type Backfill = { week: number; teams: [string, string]; kind: "win" | "sim"; winner?: string };
 export type Seed = { version: number; seasons: string[]; count?: number; gamesPerSeason: number; rows: SeedRow[]; teamNames?: Record<string, string>; backfill?: Backfill[]; handoffs?: Handoff[]; cpuWeeks?: CpuWeek[] };
 
 /** misses: [Season 1, Season 2] */

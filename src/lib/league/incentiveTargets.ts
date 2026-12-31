@@ -10,7 +10,7 @@ import { focusAbilities, type PlayerUpgradePlan } from "./upgradePaths";
 
 export type IncentiveGap = Pick<RatingGap, "key" | "short" | "min" | "have" | "delta">;
 
-export type IncentivePurchase = {
+type IncentivePurchase = {
   /** The row's key in EML_INCENTIVES. */
   key: string;
   label: string;
@@ -21,7 +21,7 @@ export type IncentivePurchase = {
   effect?: string;
 };
 
-export type IncentiveMissReason =
+type IncentiveMissReason =
   | "no-row" // a rating nothing in the table raises (Long Snap)
   | "ceiling" // the tier asks for more than an incentive may reach
   | "unknown" // the rating isn't on file, so the gap can't be measured
@@ -205,7 +205,7 @@ export function describeMiss(m: IncentiveMiss): string {
 }
 
 /** What a plan costs him besides points (Bulk's Speed). Shown wherever its rows are. */
-export const incentiveEffects = (plan: IncentivePlan): string[] => plan.rows.flatMap((r) => (r.effect ? [r.effect] : []));
+const incentiveEffects = (plan: IncentivePlan): string[] => plan.rows.flatMap((r) => (r.effect ? [r.effect] : []));
 
 /** The short notes under a plan: what it can't close, then its side effects. The calculator note is a link: the page's. */
 export const incentiveNotes = (plan: IncentivePlan): string[] => [

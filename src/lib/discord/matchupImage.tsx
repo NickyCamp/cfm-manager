@@ -53,7 +53,7 @@ function Header({ d, g, away, home, logos, final }: { d: LeagueData; g: Game; aw
 }
 
 /** Height of the rivalry band (with its bottom rule), added to the picture only when it is drawn. */
-export const RIVALRY_BAND = 54;
+const RIVALRY_BAND = 54;
 
 /** One row under the header: RIVALRY, the user vs user record (sims aside), and the last meeting. */
 function RivalryBand({ x }: { x: MatchupRivalry }) {

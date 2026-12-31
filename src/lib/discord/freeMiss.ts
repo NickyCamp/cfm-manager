@@ -23,7 +23,7 @@ export const spendEnv: SpendEnv = { members: siteMembers, records: siteRecords }
 /** A member by their Discord account, or (for an admin) the person a grant is for. */
 export type SpendWho = { discordId: string } | { grant: string; person: string };
 
-export const NOT_SET_UP = "Activity tracking isn't set up for this league.";
+const NOT_SET_UP = "Activity tracking isn't set up for this league.";
 export const SPEND_UNREAD = "Free misses couldn't be worked out just now, so none can be used. Try again in a minute.";
 export const SPEND_UNLINKED = "Link your Discord with `/connect` and connect your EA account on the site first: that's how your free misses are found.";
 export const SPEND_SHARED = "Another Discord account is linked to your gamertag too, so your free misses can't be told apart. Ask an admin.";
@@ -63,7 +63,7 @@ export async function outside(leagueId: string, env: SpendEnv): Promise<Outside 
 }
 
 /** What `who` holds and where it can go, or why that can't be said. Never throws. */
-export function holdingFor(st: ActivityState, d: LeagueData, o: Outside, who: SpendWho): { holding: Holding; ledger: FreeLedger | null } | { error: string } {
+function holdingFor(st: ActivityState, d: LeagueData, o: Outside, who: SpendWho): { holding: Holding; ledger: FreeLedger | null } | { error: string } {
   try {
     let accounts: string[] = [];
     if ("discordId" in who) {
@@ -151,7 +151,7 @@ export async function spendFreeMiss(slug: string, by: string, who: SpendWho, sea
 // custom_id: "fmp|<discord id>|<year>" (a season picked), "fmy|<discord id>|<year>|<request id>" (confirm), "fmx|<discord id>" (cancel).
 
 export type FreeMissEnv = SpendEnv & { slugFor: (guildId: string | undefined) => Promise<string | null>; newId: () => string };
-export const freeMissEnv: FreeMissEnv = {
+const freeMissEnv: FreeMissEnv = {
   ...spendEnv,
   slugFor: async (guildId) => (guildId ? (await (await import("./links")).leagueForGuild(guildId).catch(() => null))?.slug ?? null : null),
   newId: () => crypto.randomUUID().replace(/-/g, ""),

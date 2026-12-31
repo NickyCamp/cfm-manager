@@ -53,7 +53,7 @@ export type RatingGap = {
   delta: number;
 };
 
-export type NextTierReq = {
+type NextTierReq = {
   tier: TierName;
   missing: RatingGap[];
   /** Those requirements are estimated from league data. */
@@ -329,7 +329,7 @@ export function isAutoPickAllowed(c: CandidateAbility, p: RecommenderPlayer): bo
   return isRecommendedPositionAllowed(c.key, p.pos, c.triggers, p.slotCb) && !tiresTooFastForDon(c.key, p.stamina);
 }
 
-export function quotaKey(rule: LimitRuleInput, side: Side): string {
+function quotaKey(rule: LimitRuleInput, side: Side): string {
   return rule.perSide ? `${rule.id}:${side}` : rule.id;
 }
 
@@ -357,7 +357,7 @@ const STRICT_SUPERSETS: Record<string, ReadonlySet<string>> = {
   humanjoystick: new Set(["grabngo"]),
 };
 
-export function isStrictSuperset(supKey: string, subKey: string): boolean {
+function isStrictSuperset(supKey: string, subKey: string): boolean {
   return Boolean(STRICT_SUPERSETS[supKey]?.has(subKey));
 }
 

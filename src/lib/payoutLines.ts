@@ -19,7 +19,7 @@ export const CONFIRMED = "confirmed not sent";
 /** The note marketStore writes on a credit for a send that may have gone through. */
 const FLAGGED = /check UnbelievaBoat first/i;
 /** A bit longer than the watcher waits for the command (4 minutes). */
-export const WAIT_FRESH_MS = 5 * 60_000;
+const WAIT_FRESH_MS = 5 * 60_000;
 
 /** Lines marketStore.ts placeTrade flags because it got no clear answer. applied_by is "check UnbelievaBoat · <kind> <ref>":
  *    stake    a stake was taken for a bet that may or may not be recorded

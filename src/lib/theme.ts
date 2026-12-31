@@ -6,7 +6,7 @@ export type SeasonTheme = { name: string; from: string; until: string; color: st
 /** The normal look's browser bar color (--night). */
 export const DEFAULT_COLOR = "#0a1224";
 
-export const SEASON_THEMES: SeasonTheme[] = [
+const SEASON_THEMES: SeasonTheme[] = [
   { name: "newyear", from: "2026-12-26T00:00:00-05:00", until: "2027-01-08T00:00:00-05:00", color: "#070b1c" },
 ];
 

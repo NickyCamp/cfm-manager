@@ -291,7 +291,7 @@ function maddenAdmins(hub: Any, teams: Team[]): NonNullable<LeagueData["admins"]
  * previous build had for the same season, with this pull winning on conflicts.
  */
 /** Each team's regular-season points for and against, from the finished games. */
-export function pointsByTeam(games: Game[]): Map<number, { pf: number; pa: number }> {
+function pointsByTeam(games: Game[]): Map<number, { pf: number; pa: number }> {
   const pts = new Map<number, { pf: number; pa: number }>();
   for (const g of games) {
     if (g.stage !== 1 || g.week > 17 || !g.final) continue;
@@ -371,7 +371,7 @@ export function recordGameUsers(prev: LeagueData | null, data: LeagueData): void
  * season's while calendarYear stays the same (NCL, 2026-11-16: years left all dropped
  * by one and every team's cap became $349.51M, the 2028 cap).
  */
-export function detectCapYear(prev: LeagueData | null, next: LeagueData): number {
+function detectCapYear(prev: LeagueData | null, next: LeagueData): number {
   const year = next.season.year;
   if (next.season.stage !== OFFSEASON_STAGE) return year;
   if (prev && prev.season.year === year && (prev.season.capYear ?? year) > year) return prev.season.capYear!;

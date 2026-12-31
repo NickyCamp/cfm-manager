@@ -101,7 +101,7 @@ const QUIP_KEEP = { h: 7, t: 45, u: 14 } as const;
 const qid = (q: string) => createHash("sha1").update(q).digest("base64url").slice(0, 5);
 type Kind = "h" | "t" | "u";
 /** Fill a fact's quip tokens, skipping quips in `mem`; returns the text and the ids used. */
-export function resolveQuips(text: string, mem: QuipMemory = {}): { text: string; used: QuipMemory } {
+function resolveQuips(text: string, mem: QuipMemory = {}): { text: string; used: QuipMemory } {
   const used: QuipMemory = {};
   const fill = (kind: Kind, pool: readonly string[]) => {
     const seen = new Set(Array.isArray(mem[kind]) ? mem[kind] : []);

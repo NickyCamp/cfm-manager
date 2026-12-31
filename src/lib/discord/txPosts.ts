@@ -44,7 +44,7 @@ const DESC_MAX = 3900;
 const SHORT = RATING_SHORT;
 // Confidence is skipped by the shared diff (playerChanges.ts SKIP_RATINGS).
 /** Trait names live with the shared diff; re-exported for anything that imported them from here. */
-export { traitLabel };
+
 
 /** Team id → abbreviation, from this sync's teams, falling back to the previous sync's when EA sent an empty or partial team list. */
 function teamAbbr(prev: LeagueData | null, next: LeagueData) {

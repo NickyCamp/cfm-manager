@@ -11,7 +11,7 @@ import { REFUND_IDS, refundAskedText, refundCancelledText, refundCompletedMessag
 import type { RefundKind } from "@/lib/refunds/rules";
 import { NOT_READY as REFUNDS_NOT_READY } from "@/lib/refunds/db";
 
-export type RefundChannels = { queue?: string | null; log?: string | null; completed?: string | null };
+type RefundChannels = { queue?: string | null; log?: string | null; completed?: string | null };
 type Reply = { ok: boolean; status: number; data?: unknown };
 
 /** What posting needs from outside (a fake stands in for it in the tests). */
@@ -24,7 +24,7 @@ export type RefundPostDeps = {
   log(message: string): void;
 };
 
-export const realRefundPostDeps = (): RefundPostDeps => ({
+const realRefundPostDeps = (): RefundPostDeps => ({
   async channels(leagueId, kind) {
     if (kind === "store") {
       const { leagueSettingsById } = await import("@/lib/leagueSettings");

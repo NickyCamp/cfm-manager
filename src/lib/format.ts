@@ -5,7 +5,7 @@ export function syncStatusText(status: string | null, at: string | null): string
   return `Synced ${timeAgo(at)}`;
 }
 
-export function timeAgo(iso: string): string {
+function timeAgo(iso: string): string {
   const mins = Math.round((Date.now() - Date.parse(iso)) / 60000);
   if (mins < 1) return "just now";
   if (mins < 60) return `${mins} min ago`;

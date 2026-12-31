@@ -5,7 +5,7 @@
 /** A market whose settled bets should have gone to `winners`. */
 export type Correction = { market: string; winners: Set<string>; title: string };
 /** A bet already corrected once that needs a second change: `due` is what's still to add (+) or take back (−) by hand. */
-export type Stuck = { userId: string; trade: number; due: number };
+type Stuck = { userId: string; trade: number; due: number };
 /** `writtenOff`: what play wallets didn't have, so couldn't be taken back. */
 export type Corrected = { fixed: number; stuck: Stuck[]; failed: number; users: Set<string>; writtenOff: number };
 

@@ -106,17 +106,17 @@ export type QueueView = {
   verifyNote: string | null;
 };
 
-export const CANCELLED_PREFIX = "cancelled";
+const CANCELLED_PREFIX = "cancelled";
 /** What the note of a cancel an admin settled by hand starts with ("Mark resolved" on a 'cancelling' use). It isn't "cancelled: <reason>", so it never reads as a reason. */
 export const CANCEL_BY_HAND = "cancelled, settled by hand";
-export const settledByHand = (row: Pick<QueueRow, "status" | "reviewNote">): boolean => row.status === "cancelled" && Boolean(row.reviewNote?.startsWith(CANCEL_BY_HAND));
+const settledByHand = (row: Pick<QueueRow, "status" | "reviewNote">): boolean => row.status === "cancelled" && Boolean(row.reviewNote?.startsWith(CANCEL_BY_HAND));
 /** Was this use ever flagged for an admin? Its note stays after "Mark resolved" (a clean use never has one). Such a use can't be cancelled from the queue:
  *  nobody can say what happened to the member's inventory, so the item is given back by hand. (Same idea as refunds refusing flagged purchases.) */
 export const wasFlagged = (row: Pick<QueueRow, "reviewNote">): boolean => Boolean(row.reviewNote && row.reviewNote.trim());
 /** Can Cancel be offered for this use? */
 export const canCancel = (row: Pick<QueueRow, "status" | "needsReview" | "reviewNote">): boolean => row.status === "pending" && !row.needsReview && !wasFlagged(row);
 /** The reason inside a cancelled use's review note ("cancelled: <reason>"), or null. */
-export function reasonOf(row: Pick<QueueRow, "status" | "reviewNote">): string | null {
+function reasonOf(row: Pick<QueueRow, "status" | "reviewNote">): string | null {
   if (row.status !== "cancelled" || !row.reviewNote) return null;
   const m = /^cancelled(?::\s*([\s\S]*))?$/.exec(row.reviewNote.trim());
   return m?.[1]?.trim() ? m[1].trim() : null;

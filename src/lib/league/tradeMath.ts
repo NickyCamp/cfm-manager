@@ -156,13 +156,13 @@ export const GROUP_NAME: Record<string, string> = {
 };
 
 /** Starters a team plays at each group (4-3 base, 3 WR, nickel). */
-export const STARTERS: Record<string, number> = {
+const STARTERS: Record<string, number> = {
   QB: 1, HB: 1, FB: 1, WR: 3, TE: 1, OT: 2, IOL: 3, EDGE: 2, DT: 2, OLB: 2, MIKE: 1, CB: 3, S: 2, K: 1, P: 1, LS: 1,
 };
 
 /** How much a position swings games in a user league. QBs, receivers, corners and pass rushers
  *  decide user games; interior line, fullbacks and kickers much less. */
-export const POS_VALUE: Record<string, number> = {
+const POS_VALUE: Record<string, number> = {
   QB: 1.5, WR: 1.15, CB: 1.15, EDGE: 1.1, HB: 1.0, S: 0.95, MIKE: 0.95, TE: 0.9, OT: 0.9,
   DT: 0.85, OLB: 0.8, IOL: 0.7, FB: 0.3, K: 0.35, P: 0.25, LS: 0.1,
 };
@@ -229,11 +229,11 @@ export function pickSlot(k: Pick, owner: PickOwner, firstDraft: number): { slot:
   if (later === 1) return { slot: Math.round((owner.slot + 16.5) / 2), how: "estimate" };
   return { slot: 16, how: "estimate" };
 }
-export const overallPick = (r: number, slot: number) => (r - 1) * 32 + slot;
+const overallPick = (r: number, slot: number) => (r - 1) * 32 + slot;
 
 /** Draft pick value by overall pick number: 45 for #1, ~18 for #32, ~7 for #64, under 1 by the late rounds;
  *  ×0.85 for each year out. */
-export function pickValue(k: Pick, owner: PickOwner, firstYear: number) {
+function pickValue(k: Pick, owner: PickOwner, firstYear: number) {
   const { slot } = pickSlot(k, owner, firstYear);
   const n = overallPick(k.r, slot);
   const later = Math.max(0, k.y - firstYear);
@@ -260,7 +260,7 @@ export type AssetScore = {
   worth: number;      // value × fit
   note: string;       // "New WR1 (was 64)", "Backup behind 2 better CBs", "Leaves a hole at CB"
 };
-export type NeedChange = { g: string; before: number; after: number }; // average starter UR at a group
+type NeedChange = { g: string; before: number; after: number }; // average starter UR at a group
 export type TeamScore = {
   team: TradeTeam;
   gets: AssetScore[]; gives: AssetScore[];

@@ -9,7 +9,7 @@ import type { Player, StatLine } from "./types";
 
 /** A real game line: StatLine's keys, plus targets and tackles for loss. */
 export type RealLine = Omit<StatLine, "g" | "p" | "t"> & { tgt?: number; tfl?: number };
-export type RealGame = { id: string; season: number; week: number; post: boolean; away: string; as: number; home: string; hs: number };
+type RealGame = { id: string; season: number; week: number; post: boolean; away: string; as: number; home: string; hs: number };
 export type RealEntry = { game: RealGame; team: string; line: RealLine };
 
 type IndexRow = [...Row, number[]];
@@ -17,7 +17,7 @@ type SeasonFile = { games: [string, number, string, string, number, string, numb
 
 const rows = (index as unknown as { players: IndexRow[] }).players;
 const match = rowMatcher(rows as unknown as Row[]);
-export const realStatsUpdated = (index as unknown as { updated: string }).updated;
+const realStatsUpdated = (index as unknown as { updated: string }).updated;
 
 const seasonFiles = new Map<number, Promise<SeasonFile>>();
 function seasonFile(year: number): Promise<SeasonFile> {

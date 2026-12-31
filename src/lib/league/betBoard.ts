@@ -31,7 +31,7 @@ export type BoardRow = {
   prize: number;   // Option B: Ticket prizes won in this range
 };
 
-export type WorstBet = ClosedBet & { name: string; team: string; pick: string; where: string };
+type WorstBet = ClosedBet & { name: string; team: string; pick: string; where: string };
 
 export type BetBoard = {
   sort: BoardSort;
@@ -88,7 +88,7 @@ export function closedBets(trades: TradeIn[], voids: Map<number, number>, ctx: C
 
 const round = (x: number) => Math.round(x * 100) / 100;
 
-export function inRange(b: { season: number; week: number | null }, sort: BoardSort, season: number, week: number | null) {
+function inRange(b: { season: number; week: number | null }, sort: BoardSort, season: number, week: number | null) {
   if (sort === "all") return true;
   if (b.season !== season) return false;
   return sort === "season" || (week != null && b.week === week);
@@ -98,7 +98,7 @@ export function inRange(b: { season: number; week: number | null }, sort: BoardS
  *  - a game line or prop cancelled before kickoff isn't a bet that was decided (cancels cost at most a chip or two)
  *  - voided bets (/voidbets, sims, tied games) come back at exactly the stake: net 0, nothing was won or lost
  *  Season-long cash-outs still count: that's a real result. */
-export const counts = (b: ClosedBet) => {
+const counts = (b: ClosedBet) => {
   if (!b.settled && /^(game|props)-/.test(b.market)) return false;
   return Math.abs(b.net) >= 0.5;
 };

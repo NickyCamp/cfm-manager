@@ -23,7 +23,8 @@ import { woffMetrics, wrapCount, type FontMetrics } from "./fontMetrics";
 export const W = 1000;
 export const PAD = 28;
 export const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT = "#8a93b2", GOLD = "#ffd54a", SUB = "#cfd5ea";
-export const GREEN = "#5fe6b5", AMBER = "#ffb547", BLUE = "#6ab7ff", TEAL = "#2de2d0", RED = "#ff7a85", VIOLET = "#b78bff";
+export const GREEN = "#5fe6b5", AMBER = "#ffb547", BLUE = "#6ab7ff", TEAL = "#2de2d0", RED = "#ff7a85";
+const VIOLET = "#b78bff";
 /** Room left at the bottom beyond the worked-out height. */
 const SLACK = 16;
 /** Smallest text in the picture (px). */
@@ -81,11 +82,11 @@ export function para(c: Ctx, text: string, o: { size: number; weight?: Weight; c
 }
 
 export type ChipStyle = { bg: string; ink: string; border: string };
-export const CHIP_SIZE = 26, CHIP_PAD = 10, CHIP_BORDER = 2, CHIP_LH = 1.15;
+const CHIP_SIZE = 26, CHIP_PAD = 10, CHIP_BORDER = 2, CHIP_LH = 1.15;
 const CHIP_H = CHIP_SIZE * CHIP_LH + CHIP_BORDER * 2;
 
 /** A small label chip. Returns its width too, so rows of chips can be wrapped by hand. */
-export function chip(c: Ctx, text: string, st: ChipStyle, size = CHIP_SIZE): Blk & { w: number } {
+function chip(c: Ctx, text: string, st: ChipStyle, size = CHIP_SIZE): Blk & { w: number } {
   const t = safeText(c.m, text);
   const w = c.m[800].width(t, size) * 1.005 + CHIP_PAD * 2 + CHIP_BORDER * 2;
   return {
@@ -96,7 +97,7 @@ export function chip(c: Ctx, text: string, st: ChipStyle, size = CHIP_SIZE): Blk
   };
 }
 
-export const solid = (bg: string, ink: string): ChipStyle => ({ bg, ink, border: bg });
+const solid = (bg: string, ink: string): ChipStyle => ({ bg, ink, border: bg });
 export const outline = (color: string): ChipStyle => ({ bg: "transparent", ink: color, border: color });
 
 export const TIER_CHIP: Record<string, ChipStyle> = {
@@ -296,8 +297,8 @@ function lockedRow(c: Ctx, ovrs: number[]): Blk {
 
 // ---------------------------------------------------------------- panels
 
-export const PANEL_PAD = 20, PANEL_BORDER = 1;
-export const PANEL_IN = INNER - 2 * (PANEL_PAD + PANEL_BORDER);
+const PANEL_PAD = 20, PANEL_BORDER = 1;
+const PANEL_IN = INNER - 2 * (PANEL_PAD + PANEL_BORDER);
 const ROW_GAP = 8;
 
 export function panel(c: Ctx, title: string, color: string, rows: Blk[]): Blk {

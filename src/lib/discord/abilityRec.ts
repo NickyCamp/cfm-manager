@@ -84,7 +84,7 @@ export function pickSlotReason(r: NonNullable<SlotRecommendation["recommended"]>
 // ---------------------------------------------------------------- view model
 
 /** What the Action column says for each slot status. */
-export const ACTION_LABEL: Record<SlotRecommendation["status"], string> = {
+const ACTION_LABEL: Record<SlotRecommendation["status"], string> = {
   keep: "Keep", swap: "Swap", upgrade: "Upgrade", fill: "Fill", fix: "Fix", empty: "None",
 };
 
@@ -102,14 +102,14 @@ export type AbilityRecRow = {
   rec: { title: string; tier: string; estimated?: boolean; limited: boolean; limitLabel: string | null; borderline: boolean; reason: string } | null;
 };
 
-export type AbilityRecBoost = {
+type AbilityRecBoost = {
   /** The rating points needed, e.g. "+1 Stamina (to 85)". */
   need: string;
   /** What that does to the stack, e.g. "Double Or Nothing Silver". */
   result: string;
 };
 
-export type AbilityRecUpgrade = {
+type AbilityRecUpgrade = {
   /** Every recommended ability is already at its top tier (nothing else to list). */
   allTop: boolean;
   madden: { name: string; covers: string[]; helps: string[] }[];
@@ -117,10 +117,10 @@ export type AbilityRecUpgrade = {
   nextSlot: { ovrNeeded: number; unlockOvr: number; ovr: number } | null;
 };
 
-export type AbilityRecChanges = { count: number; hasRuleFix: boolean; bits: string[] };
+type AbilityRecChanges = { count: number; hasRuleFix: boolean; bits: string[] };
 
 /** A player who has no ability slots to plan (Normal or Star dev): just the short text reply. */
-export type AbilityRecShort = { kind: "short"; embed: Embed };
+type AbilityRecShort = { kind: "short"; embed: Embed };
 
 export type AbilityRecFull = {
   kind: "full";

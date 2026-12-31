@@ -33,10 +33,10 @@ import { wheelUseByText } from "@/lib/redemptions/wheel";
 import type { ActionReply, MemberTeam, UseForm } from "@/lib/redemptions/site";
 import type { RedeemedUse } from "@/lib/redemptions/limitUses";
 
-export type RedeemMember = { leagueId: string; userId: string; discordId: string };
+type RedeemMember = { leagueId: string; userId: string; discordId: string };
 /** The league's published events and this member's own picks and uses. */
-export type RedeemData = { events: RedemptionEvent[]; picks: Redemption[]; uses: GrantUse[] };
-export type UseContext = { starts: string[]; pending: PendingUse[]; applied: PendingUse[]; uses: RedeemedUse[] };
+type RedeemData = { events: RedemptionEvent[]; picks: Redemption[]; uses: GrantUse[] };
+type UseContext = { starts: string[]; pending: PendingUse[]; applied: PendingUse[]; uses: RedeemedUse[] };
 
 /** What /redeem needs from the site (src/lib/redemptions/discordPort.ts). */
 export type RedeemPort = {
@@ -56,7 +56,7 @@ export type RedeemPort = {
 
 /** The real thing, loaded only when /redeem runs. */
 const real = async () => (await import("@/lib/redemptions/discordPort")).redeemPort();
-export const realPort: RedeemPort = {
+const realPort: RedeemPort = {
   who: async (slug, id) => (await real()).who(slug, id),
   data: async (who) => (await real()).data(who),
   team: async (slug, who, ratings) => (await real()).team(slug, who, ratings),

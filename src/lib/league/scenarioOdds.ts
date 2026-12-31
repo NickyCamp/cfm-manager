@@ -6,7 +6,7 @@ import { buildClubs, conferenceOrder, divisionOrder, tally, type Club } from "./
 import { hashText, openGames, scheduleCheck, toLeague, type Picks, type ScData, type ScGame } from "./scenario";
 
 /** Seasons simulated per scenario: about 1.6 points of noise at 50%, and about a second on a phone. */
-export const ODDS_SIMS = 1000;
+const ODDS_SIMS = 1000;
 
 export const IN_PLAYOFFS = 1, WON_DIVISION = 2, TOP_SEED = 4;
 

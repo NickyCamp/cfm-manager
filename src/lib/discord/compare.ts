@@ -15,9 +15,9 @@ export type CompareBy = "stats" | "ratings";
 /** season: one season · career: every league season · all: league seasons + real NFL seasons. */
 export type CompareView = "season" | "career" | "all";
 /** Which player's cell gets the green: 0 = first, 1 = second, -1 = neither (tie or not compared). */
-export type Side = 0 | 1 | -1;
+type Side = 0 | 1 | -1;
 export type CmpRow = { label: string; a: string; b: string; win: Side; text?: boolean };
-export type CmpSection = { title: string; rows: CmpRow[] };
+type CmpSection = { title: string; rows: CmpRow[] };
 export type Comparison = { title: string; sections: CmpSection[]; notes: string[]; edges: [number, number] };
 
 const fmt = (n: number, dp = 0) => n.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp });
@@ -30,7 +30,7 @@ function side(a: number | null, b: number | null, low = false): Side {
 // ---------- seasons in scope ----------
 
 /** The league season with that year, else his real NFL one ("2025" finds 2025 NCL first, then 2025 NFL). */
-export function findSeason(seasons: StatSeason[], want: string): StatSeason | undefined {
+function findSeason(seasons: StatSeason[], want: string): StatSeason | undefined {
   const w = want.trim().toLowerCase();
   const yr = w.replace(/\D/g, "");
   return seasons.find((s) => seasonKey(s) === w)

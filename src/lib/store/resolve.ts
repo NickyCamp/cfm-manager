@@ -11,7 +11,7 @@ export const IN_PROGRESS_MS = 2 * 60_000;
 export const CANCEL_IN_PROGRESS_MS = 11 * 60_000;
 
 /** The row an admin is about to resolve, as far as the checks need it. */
-export type ReviewFound = {
+type ReviewFound = {
   discordUserId: string; /** When the purchase or use was made (ISO). */ at: string; note: string | null;
   /** A purchase row's refund state; "refunding" means a refund is waiting for an admin (resolved with an outcome, not plainly). */
   refundState?: "refunding" | "refunded" | null;
@@ -19,7 +19,7 @@ export type ReviewFound = {
   amount?: number;
 };
 /** What an admin found when they checked a stuck refund: "finished" (the item is gone and the Tickets were given) or "not_refunded" (the member still has the item and no Tickets). */
-export type RefundOutcome = "finished" | "not_refunded";
+type RefundOutcome = "finished" | "not_refunded";
 
 /** Is this row a request still going through, too young to call stuck? A refund's row is the purchase's, made long before the refund: its
  *  note says when the refund started ("refund started <ISO time>"), and that is the time that counts. */

@@ -33,7 +33,7 @@ export function blockRows(d: LeagueData, st: TradeBlockState | null | undefined)
 }
 
 /** Is this player on the block (either source)? */
-export function onBlock(p: Player, st: TradeBlockState | null | undefined) {
+function onBlock(p: Player, st: TradeBlockState | null | undefined) {
   return Boolean(p.block) || entryLive(p, st?.manual?.[String(p.id)]);
 }
 

@@ -7,8 +7,8 @@ import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
 import { attributesOf, byKey, countsPurchases, countsUses, isLineOnly, limitValue, pointsEffect, positionAllows } from "./catalogDoc/lookup";
 import type { Catalog } from "./catalogDoc/types";
 
-export { ITEMS, ITEM_BY_KEY, DEV_CAP_ITEMS, ONE_PER_SEASON, ONE_PER_CYCLE };
-export { MAX_RATING, OL_POSITIONS, OTA_ATTRIBUTES, OTA_EXCLUDED, OTA_MAX_PLAYERS };
+
+export { MAX_RATING, OTA_ATTRIBUTES, OTA_EXCLUDED, OTA_MAX_PLAYERS };
 
 // ---------- limits ----------
 
@@ -26,7 +26,7 @@ export function seasonGroups(season: number, catalog: Catalog = DEFAULT_CATALOG,
 }
 
 /** Amnesty (any variant, the old 50% one too): 1 per Madden cycle, across every season. (The built-in figure; a catalog has its own.) */
-export const CYCLE_LIMIT = DEFAULT_CATALOG.limits.find((l) => l.scope === "cycle")!.limit as number;
+const CYCLE_LIMIT = DEFAULT_CATALOG.limits.find((l) => l.scope === "cycle")!.limit as number;
 
 // ---------- OTA rules ----------
 
@@ -42,7 +42,7 @@ export type OtaRule = {
 /** The built-in OTAs' rules. A catalog's own are read with pointsEffect (catalogDoc/lookup.ts). */
 export const OTA_RULES = Object.fromEntries(DEFAULT_CATALOG.items.flatMap((i) => (i.effect.kind === "points"
   ? [[i.key, { points: i.effect.points, perAttribute: i.effect.perAttribute, olOnly: isLineOnly(i.effect.positions) }]] : []))) as Record<OtaKey, OtaRule>;
-export const isOtaKey = (k: string): k is OtaKey => Object.prototype.hasOwnProperty.call(OTA_RULES, k);
+const isOtaKey = (k: string): k is OtaKey => Object.prototype.hasOwnProperty.call(OTA_RULES, k);
 
 /** Season → the highest an OTA can take an attribute: S1 85, S2 88, S3 91, S4 95, S5 99 (and 99 after that). */
 export const OTA_SEASON_CAPS = DEFAULT_CATALOG.seasonCaps;

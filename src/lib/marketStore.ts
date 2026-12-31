@@ -18,7 +18,7 @@ import { leagueSettingsById, updateLeagueSettings } from "@/lib/leagueSettings";
 import { bookYear, isPrizeBook, isTicketsBook, marketModeOf, openPrizeBooks, PRIZE_UNIT, prizeBook, prizeBookWeek, prizeFor, nextPrize, bookForMarket, gameIdOf, picksBook, prizeRulesOf, rulesForBook, weekStartOf, weekProtected, type MarketMode, type PrizeRules } from "@/lib/marketMode";
 import { weekTitle } from "@/lib/league/derive";
 
-export const START_CASH = 1000;
+const START_CASH = 1000;
 const poolKey = (m: string, o: string) => `${m}|${o}`;
 /** [market, outcome] for every pool (outcome ids never contain "|"; market keys don't either). */
 const poolPairs = (pools: Map<string, unknown>) => [...pools.keys()].map((k) => { const i = k.lastIndexOf("|"); return [k.slice(0, i), k.slice(i + 1)] as [string, string]; });
@@ -77,7 +77,7 @@ async function readPools(leagueId: string, season: number, db: Db) {
 
 /** The book with crowd prices. Bets move related prices too: in one-winner markets every
  *  outcome (they always add up to 100¢), in prop ladders the player's other lines. */
-export function withCrowd(book: MarketBook, pools: Map<string, { net: number; volume: number }>, prize = false): MarketBook {
+function withCrowd(book: MarketBook, pools: Map<string, { net: number; volume: number }>, prize = false): MarketBook {
   if (!pools.size) return book;
   const markets: Market[] = book.markets.map((m) => {
     const nets = new Map<string, number>();
@@ -355,7 +355,7 @@ export async function correctAwardBets(a: { leagueId: string; book: number; corr
   return out;
 }
 
-export type SharedFill = { at: number; m: string; o: string; side: "yes" | "no"; qty: number; price: number; kind: "buy" | "sell" | "settle"; amount: number };
+type SharedFill = { at: number; m: string; o: string; side: "yes" | "no"; qty: number; price: number; kind: "buy" | "sell" | "settle"; amount: number };
 export type SharedState = {
   member: boolean;
   signedIn: boolean;
@@ -596,7 +596,7 @@ export const isFutures = (marketKey: string) => !/^(game|props)-/.test(marketKey
 /** Positions a new bet may not sit beside (each is [outcome, side]): the other side of the same line;
  *  in a two-team game, the other team; in a prop ladder, the opposite direction on the player's other lines.
  *  Holding both sides is how a cancel could be turned into a sure profit. */
-export function conflictsFor(m: Market, outcome: string, side: "yes" | "no"): [string, string][] {
+function conflictsFor(m: Market, outcome: string, side: "yes" | "no"): [string, string][] {
   const other = side === "yes" ? "no" : "yes";
   const out: [string, string][] = [[outcome, other]];
   if (m.kind === "exclusive" && m.gameId && m.outcomes.length === 2) {
@@ -1031,7 +1031,7 @@ export async function marketsForPage(slug: string, book: MarketBook, season: num
 }
 
 /** Pools of several books in one map (Option B: this week's and next week's games; market keys never repeat across weeks). */
-export async function loadPoolsMany(leagueId: string, books: number[]) {
+async function loadPoolsMany(leagueId: string, books: number[]) {
   return (await readPoolsMany(leagueId, books)).pools;
 }
 /** The same, saying when a book's pools couldn't be read (that book is then at the model's prices). */
@@ -1181,7 +1181,7 @@ export async function pickLog(leagueId: string, season: number, market?: string)
   return (data || []).map((r) => ({ id: Number(r.id), user: names.get(r.user_id) || "Member", market: r.market_key, outcome: r.outcome_id, label: r.label as string, price: Number(r.price), at: r.created_at as string }));
 }
 
-export { gameIdOf };
+
 
 // ---------------------------------------------------------------- kickoff / close times
 
@@ -1302,7 +1302,7 @@ export async function teamsOfUser(leagueId: string, userId: string): Promise<str
   return out;
 }
 /** The team a site user runs in this league (abbreviation), if any. */
-export async function teamOfUser(leagueId: string, userId: string): Promise<string | null> {
+async function teamOfUser(leagueId: string, userId: string): Promise<string | null> {
   return (await teamsOfUser(leagueId, userId))[0] ?? null;
 }
 /** Who may set a game's kickoff (Fable's review, 2026-11-14): the two teams' managers or an admin;
@@ -1521,7 +1521,7 @@ const lastRecorded = new Map<string, number>();
 
 /** Writes the current price of every season-long market that moved since its last row.
  *  Throttled per server instance; called from page loads, so the weekly model moves get caught. */
-export async function recordPrices(leagueId: string, book: number, crowd: MarketBook, cause: "sync" | "bet" = "sync", only?: string, admin: Db = supabaseAdmin()) {
+async function recordPrices(leagueId: string, book: number, crowd: MarketBook, cause: "sync" | "bet" = "sync", only?: string, admin: Db = supabaseAdmin()) {
   const tk = `${leagueId}:${book}`;
   if (!only && Date.now() - (lastRecorded.get(tk) || 0) < 5 * 60_000) return;
   if (!only) lastRecorded.set(tk, Date.now());

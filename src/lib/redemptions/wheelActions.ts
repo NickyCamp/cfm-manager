@@ -36,10 +36,10 @@ export type WheelDb = Pick<RedemptionDb, "event" | "hasRedemption" | "activeRede
 const fail = (code: ErrCode, error: string, errors?: string[]): Fail => ({ ok: false, code, error, ...(errors ? { errors } : {}) });
 const invalid = (errors: string[]): Fail => fail("invalid", errors[0], errors);
 const badRequest = () => fail("bad", "That request wasn't understood.");
-export const NO_WHEEL_TEXT = "That wheel doesn't exist any more. Reload the page.";
+const NO_WHEEL_TEXT = "That wheel doesn't exist any more. Reload the page.";
 const noWheel = () => fail("not_found", NO_WHEEL_TEXT);
-export const BUSY_TEXT = "That member has a request going through. Try again in a minute.";
-export const LOCKED_REWARDS_TEXT = "Someone has already been given a reward, so the rewards and roll numbers can't change. The title and week still can.";
+const BUSY_TEXT = "That member has a request going through. Try again in a minute.";
+const LOCKED_REWARDS_TEXT = "Someone has already been given a reward, so the rewards and roll numbers can't change. The title and week still can.";
 
 async function wheelOf(db: Pick<RedemptionDb, "event">, eventId: string): Promise<RedemptionEvent | null> {
   const event = await db.event(eventId);
@@ -96,7 +96,7 @@ export function cleanRewards(raw: unknown, catalog: Catalog = DEFAULT_REDEMPTION
 }
 
 /** The same names, roll numbers, items, quantities and custom texts, in the same order? */
-export function sameRewards(saved: readonly RedemptionOption[], next: readonly CleanReward[]): boolean {
+function sameRewards(saved: readonly RedemptionOption[], next: readonly CleanReward[]): boolean {
   const shape = (os: readonly { label: string; roll?: Roll; items: readonly CleanItem[] }[]) =>
     JSON.stringify(os.map((o) => [o.label, o.roll?.min, o.roll?.max, o.items.map((i) => [i.grantKey, i.qty, i.special?.kind === "custom" ? i.special.text : ""])]));
   return shape(saved) === shape(next);
@@ -201,7 +201,7 @@ async function closed(wheel: RedemptionEvent, now: Date, season: SeasonRead, not
 
 // ---------- giving a reward ----------
 
-export type RewardItem = { label: string; qty: number };
+type RewardItem = { label: string; qty: number };
 export type Assigned = { ok: true; title: string; option: string; roll: Roll; items: RewardItem[]; week: number };
 
 /** The member's reward from a posted wheel: the one picked from the list, or the one their roll number lands on (both must then agree). */

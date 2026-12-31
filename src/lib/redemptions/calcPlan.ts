@@ -49,7 +49,7 @@ export type ShapeStep =
   | { kind: "boost"; key: string; label: string; price: number; add: Record<string, number>; choice?: string; weight?: number; waste: number }
   | { kind: "dev"; key: string | null; label: string; price: number; from: number; to: number };
 
-export type Source = {
+type Source = {
   /** "held:<key>", "buy:<key>" or "redeemed:<option item id>". */
   id: string;
   type: "held" | "buy" | "redeemed";
@@ -117,7 +117,7 @@ const fmt = (n: number) => n.toLocaleString("en-US");
 /** The inventory this line is used by: a wheel reward has no limits and no rating caps. */
 const rulesFor = (g: Pick<CalcGrant, "wheel">, r: Pick<Redeemed, "catalog">): Catalog => (g.wheel ? uncapped(r.catalog) : r.catalog);
 
-export function deadlineText(g: Pick<CalcGrant, "useBy" | "superBowl" | "unlocked" | "returned" | "week">): string {
+function deadlineText(g: Pick<CalcGrant, "useBy" | "superBowl" | "unlocked" | "returned" | "week">): string {
   if (g.unlocked) return "unlocked by an admin";
   if (g.returned) return "refunded: no deadline";
   if (!g.useBy) return g.week ? `use by the advance out of Week ${g.week}` : g.superBowl ? "use by the Super Bowl advance" : "no use-by date";

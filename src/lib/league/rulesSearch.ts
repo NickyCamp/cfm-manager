@@ -80,7 +80,7 @@ function checksWith(c: Checks | undefined, words: string[]): Checks | undefined 
 }
 
 /** The section with only what matches, or null if nothing does. A matching title keeps the whole section. */
-export function searchSection(s: ViewSection, words: string[]): ViewSection | null {
+function searchSection(s: ViewSection, words: string[]): ViewSection | null {
   if (!words.length || has(s.title, words)) return s;
   const out: ViewSection = {
     ...s,

@@ -52,7 +52,7 @@ async function answer(work: () => Promise<ActionReply>): Promise<ActionReply> {
 /** When the league's seasons start: what the redemption inventory's season limits and season rating cap go by. The store tracker keeps the
  *  calendar; it counts whether or not the store is on. Empty: the league has none. Throws when the settings can't be read: a failed read
  *  must never look like "no calendar" and drop the caps. */
-export async function seasonStarts(leagueId: string): Promise<string[]> {
+async function seasonStarts(leagueId: string): Promise<string[]> {
   const held = await cachedSettingsWithRev(supabaseAdmin(), leagueId).catch((e: Error) => { console.error("redemptions: season calendar", leagueId, e.message); return null; });
   if (!held) throw new RedemptionsUnavailable("Couldn't read the league's season calendar. Try again in a minute.");
   const starts = (held.settings?.storeTracker as { seasonStarts?: unknown } | undefined)?.seasonStarts;
@@ -206,7 +206,7 @@ export function siteRedeem(slug: string, input: Record<string, unknown>): Promis
 
 // ---------- using an item ----------
 
-export const NO_TEAM_TEXT = "You don't run a team in this league, so there's no one to use an item on.";
+const NO_TEAM_TEXT = "You don't run a team in this league, so there's no one to use an item on.";
 
 export type UseForm = Pick<UseGrantInput, "eventId" | "optionItemId" | "requestId" | "players" | "choice" | "note" | "units" | "as" | "expectItemKey" | "fromSite">;
 /** The member's own team and its players, never anyone else's. */
@@ -336,7 +336,7 @@ export type UseData = {
   catalog: Catalog;
 };
 /** One of the member's own uses of redeemed items. */
-export type MyGrantUse = { requestId: string; item: string; /** "Alex Example (QB): what was asked for". */ players: string[]; note: string | null; usedAt: string; status: UseStatus; text: string };
+type MyGrantUse = { requestId: string; item: string; /** "Alex Example (QB): what was asked for". */ players: string[]; note: string | null; usedAt: string; status: UseStatus; text: string };
 
 export type RedeemPage =
   | { state: "missing" | "signin" | "notMember" | "nolink" }

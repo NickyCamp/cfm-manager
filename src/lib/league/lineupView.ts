@@ -11,7 +11,7 @@ import {
 export type LineupGroup = "QB" | "RB" | "WR" | "TE" | "OL" | "DL" | "LB" | "DB";
 export type LineupFilter = "team" | "offense" | "defense" | LineupGroup;
 
-export const LINEUP_GROUPS: readonly LineupGroup[] = ["QB", "RB", "WR", "TE", "OL", "DL", "LB", "DB"];
+const LINEUP_GROUPS: readonly LineupGroup[] = ["QB", "RB", "WR", "TE", "OL", "DL", "LB", "DB"];
 export const LINEUP_FILTERS: readonly LineupFilter[] = ["team", "offense", "defense", ...LINEUP_GROUPS];
 
 /**
@@ -39,7 +39,7 @@ const orderOf = (pos: string) => {
   return i < 0 ? LINEUP_ORDER.length : i;
 };
 
-export type LineupGap = { id: string; text: string };
+type LineupGap = { id: string; text: string };
 
 export type LineupView = {
   filter: LineupFilter;
@@ -55,7 +55,7 @@ export type LineupView = {
   gaps: LineupGap[];
 };
 
-export const LINEUP_MAX_GAPS = 3;
+const LINEUP_MAX_GAPS = 3;
 
 /** Whether a player (by side and position) is in a filter. The site's lists and the lineup view use this one rule. */
 export function playerInLineupFilter(p: { side: string; pos: string }, filter: LineupFilter): boolean {

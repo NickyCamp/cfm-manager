@@ -22,7 +22,7 @@ import { verifyLine } from "@/lib/store/verify";
 export const QUEUE_APPLY = "sqa|", QUEUE_CANCEL = "sqc|", QUEUE_MODAL = "sqm|";
 /** The custom_id prefixes of a queue's buttons and reason box. Redeemed items' queue has its own (redemptionTracker.ts). */
 export type QueueIds = { apply: string; cancel: string; modal: string };
-export const STORE_QUEUE_IDS: QueueIds = { apply: QUEUE_APPLY, cancel: QUEUE_CANCEL, modal: QUEUE_MODAL };
+const STORE_QUEUE_IDS: QueueIds = { apply: QUEUE_APPLY, cancel: QUEUE_CANCEL, modal: QUEUE_MODAL };
 const LIMIT = 1900;
 const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
 const secs = (iso: string) => Math.floor(Date.parse(iso) / 1000);
@@ -277,8 +277,8 @@ export async function postFlagNotice(leagueId: string, n: FlagNotice, deps: Queu
 
 // ---------- taps ----------
 
-export type QueueActReply = { status: number; body: Record<string, unknown> };
-export type QueuePort = {
+type QueueActReply = { status: number; body: Record<string, unknown> };
+type QueuePort = {
   /** Runs Applied or Cancel for the league linked to `guildId` (queueSite.ts discordQueueAction). `by`: the tapper's Discord id. */
   act(guildId: string, action: "apply" | "cancel", requestId: string, by: string, reason?: string): Promise<QueueActReply>;
 };

@@ -35,7 +35,7 @@ export type RefundDb = {
 };
 
 /** The store's side: the member's lock, and for a store use its purchases, uses and the refund claim. */
-export type RefundStore = Pick<StoreDb, "lock" | "unlock" | "blocked" | "sitePurchases" | "uses" | "claimRefund" | "releaseRefund" | "finishRefund" | "flag">;
+type RefundStore = Pick<StoreDb, "lock" | "unlock" | "blocked" | "sitePurchases" | "uses" | "claimRefund" | "releaseRefund" | "finishRefund" | "flag">;
 
 export type RefundDeps = {
   db: RefundDb;

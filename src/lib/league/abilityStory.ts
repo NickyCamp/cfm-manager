@@ -21,7 +21,7 @@ import {
   DON_MIN_STAMINA, stackSynergies, staminaReliefFactor, staysSharpBonus, tiredAwareness, type StackEntry,
 } from "./abilitySynergy";
 
-export type BoostAbility = {
+type BoostAbility = {
   title: string;
   tier: TierName;
   /** Reaching that tier rests on estimated requirements. */
@@ -44,11 +44,11 @@ export type BoostTip = {
 
 export type PlayerStory = { works: string[]; watch: string[]; boosts: BoostTip[] };
 
-export const STORY_MAX_WORKS = 3;
-export const STORY_MAX_WATCH = 3;
-export const STORY_MAX_BOOSTS = 3;
+const STORY_MAX_WORKS = 3;
+const STORY_MAX_WATCH = 3;
+const STORY_MAX_BOOSTS = 3;
 /** A boost never asks for more than this many rating points in total. */
-export const STORY_MAX_BOOST_POINTS = 5;
+const STORY_MAX_BOOST_POINTS = 5;
 
 const TIER_RANK: Record<string, number> = { Bronze: 1, Silver: 2, Gold: 3, Single: 4 };
 const rank = (t: string | undefined) => (t ? TIER_RANK[t] ?? 0 : 0);

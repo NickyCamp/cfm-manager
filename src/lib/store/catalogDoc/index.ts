@@ -3,4 +3,4 @@ export * from "./types";
 export * from "./codes";
 export * from "./lookup";
 export { DEFAULT_CATALOG } from "./defaults";
-export { parseCatalog, type ParsedCatalog } from "./parse";
+export { parseCatalog } from "./parse";

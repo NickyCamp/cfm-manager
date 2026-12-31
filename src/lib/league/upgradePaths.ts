@@ -7,7 +7,7 @@
 import type { PlannerControls, PlayerRecommendation, RatingGap, TeamRecommendation, TierName } from "./abilityRecommender";
 import { storyAdditions, type BoostTip } from "./abilityStory";
 
-export type XpBucket = {
+type XpBucket = {
   name: string;
   /** Featured ratings reliably upgraded when spending Madden Franchise XP in this bucket. */
   primary: string[];
@@ -17,7 +17,7 @@ export type XpBucket = {
 
 export type UpgradeRoute = "madden" | "store" | "hybrid";
 
-export type ClassifiedGap = RatingGap & {
+type ClassifiedGap = RatingGap & {
   via: "madden" | "store";
   /** Madden XP buckets that reliably upgrade this rating for the player's position. */
   maddenBuckets: string[];
@@ -25,7 +25,7 @@ export type ClassifiedGap = RatingGap & {
   rareBuckets: string[];
 };
 
-export type AbilityUpgradeItem = {
+type AbilityUpgradeItem = {
   abilityKey: string;
   abilityTitle: string;
   currentTier: TierName;
@@ -45,14 +45,14 @@ export type AbilityUpgradeItem = {
 };
 
 /** A small rating boost that would add an ability to the player's stack (see abilityStory.ts). */
-export type UpgradeAddition = Omit<BoostTip, "gaps"> & {
+type UpgradeAddition = Omit<BoostTip, "gaps"> & {
   gaps: ClassifiedGap[];
   route: UpgradeRoute;
   /** Madden XP buckets that reliably train the needed ratings. */
   maddenBuckets: string[];
 };
 
-export type BucketRecommendation = {
+type BucketRecommendation = {
   name: string;
   /** Short rating labels covered across this player's recommended ability upgrades (e.g. ["AWR", "FMV"]). */
   covers: string[];
@@ -62,7 +62,7 @@ export type BucketRecommendation = {
   usuallyUpgrades: string[];
 };
 
-export type StoreTarget = {
+type StoreTarget = {
   key: string;
   label: string;
   short: string;
@@ -103,7 +103,7 @@ export type PlayerUpgradePlan = {
 };
 
 /** Ratings that Madden Franchise XP buckets rarely (~1-5%) or never upgrade reliably — best targeted in a league store. */
-export const STORE_PREFERRED_RATINGS = new Set<string>([
+const STORE_PREFERRED_RATINGS = new Set<string>([
   "speedRating",
   "accelRating",
   "agilityRating",
@@ -132,7 +132,7 @@ const SHORT_LABEL: Record<string, string> = {
 };
 
 /** Madden 27 Franchise XP upgrade archetype buckets per position group (key attributes from Madden Tools / archetypes.json). */
-export const MADDEN_XP_BUCKETS: Record<string, XpBucket[]> = {
+const MADDEN_XP_BUCKETS: Record<string, XpBucket[]> = {
   QB: [
     { name: "Field General", primary: ["throwAccMidRating", "throwAccShortRating", "throwAccDeepRating", "throwUnderPressureRating", "playActionRating", "awareRating"] },
     { name: "Improviser", primary: ["throwOnRunRating", "throwUnderPressureRating", "throwAccDeepRating", "throwAccShortRating", "throwAccMidRating", "breakSackRating"], rare: ["agilityRating", "changeOfDirectionRating", "speedRating"] },
@@ -195,7 +195,7 @@ export const MADDEN_XP_BUCKETS: Record<string, XpBucket[]> = {
   ],
 };
 
-export function bucketGroupForPos(pos: string): string {
+function bucketGroupForPos(pos: string): string {
   if (pos === "LT" || pos === "RT" || pos === "LG" || pos === "RG" || pos === "C") return "OL";
   if (pos === "LEDG" || pos === "REDG" || pos === "LE" || pos === "RE") return "EDGE";
   if (pos === "WILL" || pos === "SAM" || pos === "LOLB" || pos === "ROLB") return "OLB";
@@ -204,7 +204,7 @@ export function bucketGroupForPos(pos: string): string {
   return pos;
 }
 
-export function xpBucketsForPos(pos: string): XpBucket[] {
+function xpBucketsForPos(pos: string): XpBucket[] {
   return MADDEN_XP_BUCKETS[bucketGroupForPos(pos)] || [];
 }
 

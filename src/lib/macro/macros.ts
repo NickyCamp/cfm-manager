@@ -8,7 +8,7 @@
 import type { Player } from "./layout";
 
 export type Ellipse = { x: number; y: number; rx: number; ry: number };
-export type ZoneDrop = "flats" | "curls" | "hooks";
+type ZoneDrop = "flats" | "curls" | "hooks";
 
 /* ============================== colors ============================== */
 
@@ -96,7 +96,7 @@ const OPT: Record<string, DefOption> = {
 };
 
 // Same lists, same order as the game.
-export const ROLE_OPTIONS: Record<DefRole, string[]> = {
+const ROLE_OPTIONS: Record<DefRole, string[]> = {
   CB: ["outside-third", "cloud-flat", "hard-flat", "curl-flat", "deep-half", "blitz", "outside-quarter", "soft-squat"],
   SLCB: ["seam-flat", "vertical-hook", "hard-flat", "curl-flat", "deep-half", "blitz", "qb-spy", "hook-curl"],
   S: ["middle-read", "hook-curl", "inside-third", "curl-flat", "deep-half", "blitz", "outside-third", "inside-quarter"],
@@ -125,7 +125,7 @@ export function zoneFor(o: DefOption, p: Player, c: DefCtx): Ellipse | null {
 /* ====================== defense: team settings ====================== */
 
 export type Cat = { cat: string; label: string; options: { key: string; label: string }[] };
-export type Section = { title: string; cats: Cat[] };
+type Section = { title: string; cats: Cat[] };
 
 const slug = (l: string) => l.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "x";
 const c = (cat: string, label: string, opts: string[]): Cat => ({ cat, label, options: opts.map((o) => ({ key: slug(o), label: o })) });
@@ -136,7 +136,7 @@ const BUNCH4 = ["Default", "Box", "Bingo", "Point Triangle", "Zone It"];
 const STUB = ["Default", "Stubbie", "Stump", "Zone It"];
 const SKATE = ["Default", "Skate", "Skinny", "Skinny Meg", "Zone It"];
 
-export const DEF_SECTIONS: Section[] = [
+const DEF_SECTIONS: Section[] = [
   { title: "General", cats: [
     c("sb", "Show Blitz", ["Linebackers", "Secondary", "Both"]),
     c("cs", "Coverage Shading", ["Overtop", "Underneath", "Inside", "Outside"]),
@@ -225,7 +225,7 @@ export const DEF_SECTIONS: Section[] = [
 const DEF_SLOTS = ["SS", "FS", "SLCB1", "SLCB2", "SAM", "WILL", "MIKE", "SLB1", "SLB2", "DT1", "DT2", "REDG", "LEDG", "NT"];
 
 // Same sections, settings and options, in the same order, as the game's offensive Create Adjustment screen.
-export const OFF_SECTIONS: Section[] = [
+const OFF_SECTIONS: Section[] = [
   { title: "Offensive Line", cats: [
     c("olt", "Technique", ["Empty", "Base", "Max Protect", "Half Slide Left", "Half Slide Right", "Full Slide Left", "Full Slide Right"]),
     c("dbl", "Double Team", ["Highest OVR", "SAM", "WILL", "DT2", "DT1", "REDG", "LEDG"]),
@@ -385,7 +385,7 @@ export function stuntMoves(stunt: string, dl: Player[]): StuntMove[] {
 // (so a route flips correctly for a receiver on either side), dy is downfield.
 // "abs" paths (Swing Left/Right) use screen directions instead.
 
-export type RoutePath = { pts: [number, number][]; curve?: boolean; abs?: boolean };
+type RoutePath = { pts: [number, number][]; curve?: boolean; abs?: boolean };
 
 export type OffOption = {
   key: string;

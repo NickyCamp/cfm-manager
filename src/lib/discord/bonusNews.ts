@@ -33,10 +33,10 @@ export const FIGURES_CHANGED = "The figures changed; the post was refreshed, che
 
 /** An announced week. messageId "": the post isn't known to have arrived. shown: a fingerprint of what it last said. done: it is
  *  left as it is. */
-export type BonusPost = { channelId: string; messageId: string; roleId: string | null; title: string; amount: number; shown?: string; done?: boolean };
-export type BonusPosts = Record<string, BonusPost>;
+type BonusPost = { channelId: string; messageId: string; roleId: string | null; title: string; amount: number; shown?: string; done?: boolean };
+type BonusPosts = Record<string, BonusPost>;
 /** The Activity tab's switch, off unless turned on. */
-export const newsOn = (settings: Record<string, unknown> | null | undefined) => Boolean(newsFromOf(settings));
+const newsOn = (settings: Record<string, unknown> | null | undefined) => Boolean(newsFromOf(settings));
 const keyOf = (season: number, week: number, kind: BonusKind) => `${season}:${week}:${kind}`;
 
 type Reply = { ok: boolean; status: number; data: Record<string, unknown> };
@@ -54,7 +54,7 @@ export type NewsDeps = {
   posts(leagueId: string, edit: (posts: BonusPosts) => boolean): Promise<boolean | null>;
 };
 
-export const realNewsDeps: NewsDeps = {
+const realNewsDeps: NewsDeps = {
   league: leagueBySlug,
   view: (slug, leagueId, season) => bonusView(slug, leagueId, season),
   usesTickets: (slug) => usesTickets(slug),
@@ -91,7 +91,7 @@ const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
 const users = (n: number) => `${n} user${n === 1 ? "" : "s"}`;
 
 /** The congratulations line itself. */
-export function congratulations(kind: BonusKind, title: string, amount: number, roleId: string | null): string {
+function congratulations(kind: BonusKind, title: string, amount: number, roleId: string | null): string {
   const what = {
     clean: `Clean week! Every user game in ${title} was played.`,
     canadian: `Canadian clean week! Only one user game in ${title} was forced or simmed.`,
@@ -105,10 +105,10 @@ export function congratulations(kind: BonusKind, title: string, amount: number, 
 const figures = (season: number, e: BonusEvent) => createHash("sha256")
   .update(JSON.stringify([season, e.week, e.kind, e.amount, e.rows.map((r) => r.key).filter(Boolean).sort()])).digest("hex").slice(0, 12);
 
-export type PostModel = { content: string; components: unknown[]; done: boolean };
+type PostModel = { content: string; components: unknown[]; done: boolean };
 
 /** What an announced week's post should say now; null when that can't be told, so it's left as it is. `event`: the week's. */
-export function postModel(o: { slug: string; season: number; kind: BonusKind; post: BonusPost; event: BonusEvent | undefined }): PostModel | null {
+function postModel(o: { slug: string; season: number; kind: BonusKind; post: BonusPost; event: BonusEvent | undefined }): PostModel | null {
   const { event: e, post, kind } = o;
   const same = Boolean(e && e.kind === kind && e.payable);
   const text = congratulations(kind, post.title, same ? e!.amount : post.amount, post.roleId);
@@ -286,7 +286,7 @@ export type BonusTapEnv = {
   /** The site's pay path, as this admin of the server. */
   pay(leagueId: string, discordUserId: string, by: string): BonusDeps;
 };
-export const realBonusTapEnv = (): BonusTapEnv => ({
+const realBonusTapEnv = (): BonusTapEnv => ({
   isAdmin: isLeagueAdmin, league: leagueBySlug, usesTickets: (slug) => usesTickets(slug),
   // the button has already checked that the presser holds the server's admin role (the site asks for the commissioner)
   pay: (leagueId, userId, by) => ({ ...realBonusDeps, viewer: async () => ({ userId: `discord:${userId}`, leagueId }), isAdmin: async () => true, adminName: async () => by }),

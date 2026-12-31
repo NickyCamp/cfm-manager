@@ -19,7 +19,7 @@ export function ratesOf(settings: Record<string, unknown> | null | undefined): R
 /** The No Miss streak bonus (leagues.settings.activityStreakBonus): 2, 3, and 4 or more No Miss seasons in a row. Only the highest
  *  one reached is paid: they don't stack. */
 export type StreakCfg = { on: boolean; two: number; three: number; four: number };
-export const DEFAULT_STREAK = { two: 10_000, three: 25_000, four: 50_000 };
+const DEFAULT_STREAK = { two: 10_000, three: 25_000, four: 50_000 };
 export const STREAK_MAX = 4;
 
 /** On for NCL unless switched off; off for any other league unless switched on. */
@@ -75,7 +75,7 @@ export type Account = { userId: string; discordId: string; discordName: string }
 
 /** Whether a user runs a team in the league right now. "unknown": who runs the teams couldn't be read, or which account this user was
  *  can't be told. Only "yes" is ever paid. */
-export type Here = "yes" | "left" | "unknown";
+type Here = "yes" | "left" | "unknown";
 
 /** One person to pay: activity users who turn out to be the same Discord account are one, their misses added up. */
 export type PayUser = { key: string; keys: string[]; tags: string[]; name: string; teams: string[]; played: number; misses: number; account: Account | null; unlinked: string; here: Here;
@@ -168,7 +168,7 @@ export const STUCK_MS = 2 * 60_000;
 export const isStuck = (r: Pick<PayoutRecord, "status" | "error" | "claimed_at">, now: number) => r.status === "paying" && (Boolean(r.error) || !r.claimed_at || now - Date.parse(r.claimed_at) > STUCK_MS);
 
 /** "left": on no team in EA's data (they left, or renamed) or marked as left, and nothing was sent to them. */
-export type RowStatus = "final" | "projected" | "unpaid" | "nothing" | "unlinked" | "paying" | "paid" | "failed" | "unknown" | "left";
+type RowStatus = "final" | "projected" | "unpaid" | "nothing" | "unlinked" | "paying" | "paid" | "failed" | "unknown" | "left";
 export type PayoutRow = {
   /** "": a payment whose user is no longer on the season's activity list. */
   key: string;
@@ -238,7 +238,7 @@ export function recordsOf<R extends Pick<PayoutRecord, "id" | "discord_user_id" 
   return records.filter((r) => u.adopted?.includes(r.id) || (u.account && r.discord_user_id === u.account.discordId) || mine.has(r.user_key) || r.aliases.some((a) => mine.has(a)));
 }
 
-export const ON_ANOTHER_ROW = "A free miss on this row is already recorded as paid on another row: check that one before paying anything here.";
+const ON_ANOTHER_ROW = "A free miss on this row is already recorded as paid on another row: check that one before paying anything here.";
 
 /** A payment that took a used free miss in stays with that use, however its row has been renamed or relinked since. Each row keeps
  *  just as many spend ids as it has used ones (those on its own payments first). A payment no row matches goes
@@ -273,7 +273,7 @@ export function settleSpends<U extends PayUser>(users: U[], records: readonly Pa
 }
 
 /** The streak bonus a paid record included: what was sent over the season's own figure. */
-export const paidBonus = (r: Pick<PayoutRecord, "amount" | "misses" | "base" | "per_miss">) => Math.max(0, r.amount - payoutFor(r.misses, { base: r.base, perMiss: r.per_miss }));
+const paidBonus = (r: Pick<PayoutRecord, "amount" | "misses" | "base" | "per_miss">) => Math.max(0, r.amount - payoutFor(r.misses, { base: r.base, perMiss: r.per_miss }));
 
 /** A bonus recorded by hand is also written among the record's aliases (no name or account can look like this), as the total
  *  recorded so far: what two records hold can't always be told from their amounts. "typed": the admin gave the amount while the

@@ -5,7 +5,7 @@ import type { Team } from "../league/types";
 import { cardFonts } from "./cardImage";
 import { Badge, logoOf } from "./matchupImage";
 
-export type PayoutPictureRow = { name: string; teams: string[]; /** What's left after free misses; used: one was taken off. */ misses: number; used?: boolean; payout: number; /** "": no status to show (projected). */ status: string;
+type PayoutPictureRow = { name: string; teams: string[]; /** What's left after free misses; used: one was taken off. */ misses: number; used?: boolean; payout: number; /** "": no status to show (projected). */ status: string;
   /** The No Miss streak bonus; left out when the league has none. */ streak?: string };
 export type PayoutPicture = { title: string; subtitle: string; rows: PayoutPictureRow[]; total: number; /** The cycle's final season: no amounts. */ noPayout?: boolean };
 

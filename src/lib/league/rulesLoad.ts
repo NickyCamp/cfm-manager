@@ -26,7 +26,7 @@ const realStore: StoreDeps = { load: loadCatalog, now: () => new Date() };
 export type StoreRow = { name: string; price: number; effect: string; limit: string };
 
 /** The league's store items; null: no store, or its catalog can't be read. */
-export async function storeRows(lg: RulesLeague, deps: StoreDeps = realStore): Promise<StoreRow[] | null> {
+async function storeRows(lg: RulesLeague, deps: StoreDeps = realStore): Promise<StoreRow[] | null> {
   try {
     const starts = trackerStarts(lg.settings); // only a league whose store is on
     if (!starts) return null;

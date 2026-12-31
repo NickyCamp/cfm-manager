@@ -14,8 +14,8 @@ import type { Catalog, CatalogItem, CatalogLimit } from "./catalogDoc/types";
 export const INFO_PARTS = ["catalog", "ota", "ratings", "rules"] as const;
 export type InfoPart = (typeof INFO_PARTS)[number];
 
-export type InfoLimit = { main: string; sub?: string };
-export type InfoItem = { key: string; label: string; price: number; limit: InfoLimit; effect: string };
+type InfoLimit = { main: string; sub?: string };
+type InfoItem = { key: string; label: string; price: number; limit: InfoLimit; effect: string };
 export type StoreInfo = {
   /** The current season (0 before the first starts). */
   season: number;
@@ -35,7 +35,7 @@ export type StoreInfo = {
 };
 
 /** A limit in a few words: "S3: 3 per season", "2 per Madden cycle", "1 bought ever". `season` 0: before the first one. */
-export function limitText(limit: CatalogLimit, season: number): string {
+function limitText(limit: CatalogLimit, season: number): string {
   const period = limit.scope === "season" ? "per season" : limit.scope === "cycle" ? "per Madden cycle" : "ever";
   const bought = limit.counts === "purchases" ? "bought " : "";
   const value = limit.limit, fixed = typeof value === "number";

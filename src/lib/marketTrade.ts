@@ -63,7 +63,7 @@ export type BetDeps = ReturnType<typeof betChecks> & {
   /** After the answer has gone out. */
   later: (work: () => unknown) => void;
 };
-export const realBets = (): BetDeps => ({
+const realBets = (): BetDeps => ({
   ...betChecks(), shared: marketsShared, canBet, data: getLeagueData, league: leagueBySlug, liveForBet: liveWeekForBet, live: liveWeek,
   teams: teamsOfUser, stakes: prizeStakes, place: placeTrade, later: after,
 });

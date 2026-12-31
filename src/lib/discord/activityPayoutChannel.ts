@@ -32,7 +32,7 @@ import { drawPng } from "./pictures";
 import { dc, dcWithFiles, sleep, withMaxWait } from "./rest";
 import { botOnly, botUserId, makeChannel } from "./tradeChannels";
 
-export const PAYOUT_CHANNEL = "activity-payouts";
+const PAYOUT_CHANNEL = "activity-payouts";
 const TOPIC = "Season activity payouts per user. Projected until the season is over; redrawn after each sync.";
 export const PAY_ALL_PREFIX = "actpay|";
 export const ONLY_ADMINS = "Only admins can pay.";
@@ -40,9 +40,9 @@ export const POSTING_OFF = "Posting payouts in Discord is turned off for this le
 export const FIGURES_CHANGED = "The figures changed; the table was refreshed, check it and press again";
 
 /** messageId "": this season should have a post and has none (it's posted at the next redraw). */
-export type PayoutPost = { season: number; messageId: string };
+type PayoutPost = { season: number; messageId: string };
 export type PayoutChannel = { channelId: string; posts: PayoutPost[] };
-export const readPayoutChannel = (lg: Pick<LinkedLeague, "settings">) => (lg.settings?.activityPayoutPost as PayoutChannel | undefined) || null;
+const readPayoutChannel = (lg: Pick<LinkedLeague, "settings">) => (lg.settings?.activityPayoutPost as PayoutChannel | undefined) || null;
 
 type Reply = { ok: boolean; status: number; data: Record<string, unknown> };
 export type ChannelDeps = {
@@ -88,7 +88,7 @@ export const realChannelDeps: ChannelDeps = {
 const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
 
 /** A user's status on the post; "" while the season is only projected. No admin's name: the channel is public. */
-export function statusLabel(r: PayoutRow): string {
+function statusLabel(r: PayoutRow): string {
   switch (r.status) {
     case "paid": return `${r.byHand ? "Paid by hand" : "Paid"}${r.paid !== r.payout ? ` ${n0(r.paid)}` : ""}${notSent(r) ? (r.markedLeft ? " · left the league" : " · not on a team") : r.difference > 0 ? ` · ${n0(r.difference)} owed` : ""}`;
     case "final": return "";
@@ -152,7 +152,7 @@ export function postModel(v: PayoutView, o: { slug: string; leagueName: string }
 
 export type RedrawResult = { channelId?: string; problem?: string };
 /** The most a redraw takes, and the little longer it may need to let its lock go. */
-export const PAYOUT_STEP_MS = 20_000;
+const PAYOUT_STEP_MS = 20_000;
 const RELEASE_MS = 3_000;
 const BUSY: RedrawResult = { problem: "It's already being redrawn; it updates again at the next sync." };
 const LATE: RedrawResult = { problem: "Ran out of time; it's redrawn at the next update." };
@@ -355,7 +355,7 @@ export type PayAllEnv = {
 };
 /** Left of the interaction's 10 minutes, the rest is for the reply and the post's redraw (as bonusNews.ts TAP_MS). */
 const TAP_MS = 8 * 60_000;
-export const realPayAllEnv = (): PayAllEnv => ({ isAdmin: isLeagueAdmin, league: leagueBySlug, usesTickets: (slug) => usesTickets(slug), pay: depsForAdmin });
+const realPayAllEnv = (): PayAllEnv => ({ isAdmin: isLeagueAdmin, league: leagueBySlug, usesTickets: (slug) => usesTickets(slug), pay: depsForAdmin });
 
 export type PayAllTap = AdminCheckable & { data?: { custom_id?: string }; member?: { user?: { id: string; username: string; global_name?: string | null } } };
 

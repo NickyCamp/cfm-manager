@@ -262,7 +262,7 @@ function noteOwners(st: ActivityState, d: LeagueData) {
 /** Teams whose users get a game played on a forced game: the `activity` pick, or with none picked
  *  (Nick, 2026-11-22: "clear force win lions" counted both users as missed) the team the force went to:
  *  Force Win → that team, Force Loss → the other team. Force Sim with no pick credits nobody. */
-export function creditedTeams(g: Pick<Game, "home" | "away" | "forced">): number[] {
+function creditedTeams(g: Pick<Game, "home" | "away" | "forced">): number[] {
   const f = g.forced;
   if (!f) return [];
   const picked = activityTeams(f);
@@ -965,7 +965,7 @@ export async function chartFree(leagueId: string, st: ActivityState, d: LeagueDa
  *  since recording began, this season and last. at: the first sync that showed it. after: the last sync that still showed the week
  *  before. schedule: the advance schedule at the time, kept when the week before is a regular season week seen from its start (so it
  *  can be measured; which slot it was due on is worked out when read, so a later Reject counts). */
-export type Advances = { week: string; pulledAt: string; seen: Record<string, { at: string; after: string; schedule?: AdvanceSchedule }> };
+type Advances = { week: string; pulledAt: string; seen: Record<string, { at: string; after: string; schedule?: AdvanceSchedule }> };
 
 const isRegular = (stage: number, week: number) => stage === 1 && week >= 0 && week <= REG_SEASON_LAST_WEEK;
 

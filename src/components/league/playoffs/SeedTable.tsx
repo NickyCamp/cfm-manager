@@ -4,7 +4,7 @@ import Link from "next/link";
 import { confRecord, divRecord, recText, tieNote, type Club, type Seed } from "@/lib/league/playoffs";
 import { TeamBadge } from "@/components/league/TeamBadge";
 
-export const MARK_TITLE: Record<string, string> = { "*": "Clinched the #1 seed", z: "Clinched the division", x: "Clinched a playoff spot", e: "Eliminated" };
+const MARK_TITLE: Record<string, string> = { "*": "Clinched the #1 seed", z: "Clinched the division", x: "Clinched a playoff spot", e: "Eliminated" };
 export const MARK_LEGEND = "* clinched the #1 seed · z clinched the division · x clinched a playoff spot · e eliminated.";
 
 export function PoTeam({ slug, c, mark }: { slug: string; c: Club; mark?: string }) {

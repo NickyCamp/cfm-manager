@@ -16,7 +16,7 @@ export type Row = [name: string, length: number, yearsLeft: number, salary: numb
 export type ScreenFile = { year: number; unit: number; rows: Row[] };
 
 /** Recorded screens by league slug, newest recording last. */
-export const SCREEN_FILES: Record<string, ScreenFile[]> = {
+const SCREEN_FILES: Record<string, ScreenFile[]> = {
   ncl: [ncl2027 as unknown as ScreenFile, ncl2028 as unknown as ScreenFile],
 };
 

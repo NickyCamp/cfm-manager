@@ -9,15 +9,15 @@ import { LOCK_UNREAD, withLeagueLock } from "./lock";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import type { RedemptionChannels } from "@/lib/redemptions/types";
 
-export const REDEMPTION_CATEGORY_NAME = "Redemption";
-export const REDEMPTION_QUEUE_NAMES = ["admin-redemptions"];
-export const SPINS_NAME = "spins";
+const REDEMPTION_CATEGORY_NAME = "Redemption";
+const REDEMPTION_QUEUE_NAMES = ["admin-redemptions"];
+const SPINS_NAME = "spins";
 const SPINS_TOPIC = "Comment your named spins here.";
 const VIEW = BigInt(1 << 10), TALK = BigInt(1 << 11) | BigInt(1 << 16); // send messages, read history
 type Overwrite = { id: string; type: number; allow: string; deny: string };
 
 /** The category's permissions, with everyone who can see it able to read and talk. A role the category hides it from is left as it is. */
-export function spinsOverwrites(category: readonly Overwrite[], guildId: string): Overwrite[] {
+function spinsOverwrites(category: readonly Overwrite[], guildId: string): Overwrite[] {
   const all = category.some((o) => o.id === guildId) ? category : [...category, { id: guildId, type: 0, allow: "0", deny: "0" }];
   return all.map((o) => {
     const everyone = o.id === guildId, allow = BigInt(o.allow || "0"), deny = BigInt(o.deny || "0");

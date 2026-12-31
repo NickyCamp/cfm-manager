@@ -18,7 +18,7 @@ import arch from "./archetypes.json";
 import { RATING_KEYS, RATING_LABEL } from "./ratings";
 import type { Player } from "./types";
 
-export type TierName = "Bronze" | "Silver" | "Gold" | "Single";
+type TierName = "Bronze" | "Silver" | "Gold" | "Single";
 type Req = [type: "arch" | "rating" | "ovr", key: string, min: number];
 /** estimated: our own numbers from league data, not Madden School's (scripts/abilities/input/estimates.json). */
 type Tier = { tier: TierName; pos: string[]; slots: number[] | null; reqs: Req[]; estimated?: boolean };
@@ -60,7 +60,7 @@ export function slotInfo(p: Player) {
 }
 
 // ---------- eligibility ----------
-export type Shortfall = { key?: string; label: string; min: number; have: number | null; estimated?: boolean };
+type Shortfall = { key?: string; label: string; min: number; have: number | null; estimated?: boolean };
 export type Eligibility = {
   ability: Ability;
   tier: TierName;               // best tier he qualifies for

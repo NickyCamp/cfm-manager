@@ -10,15 +10,15 @@ import { weekKey, weekOrder, type TxEvent, type TxWeek } from "./history";
  * Ratings left out of the diff. Confidence moves with every game, so it would add a line to nearly every
  * sync and bury the rest. Discord has always left it out, and the site's Changes tab follows it.
  */
-export const SKIP_RATINGS = new Set(["confRating"]);
+const SKIP_RATINGS = new Set(["confRating"]);
 
 /** A rating or trait that changed, by EA's key name (never by array index, so a later reorder can't corrupt saved history). */
 export type KeyChange = { k: string; from: number; to: number };
 /** An ability at a tier: gained (from null), lost (to null) or moved tier (both set). A tier EA left blank is "". */
-export type AbilityChange = { title: string; from: string | null; to: string | null };
+type AbilityChange = { title: string; from: string | null; to: string | null };
 export type PlayerChange = { ratings: KeyChange[]; traits: KeyChange[]; abilities: AbilityChange[] };
 
-export const hasChanges = (c: PlayerChange) => c.ratings.length > 0 || c.traits.length > 0 || c.abilities.length > 0;
+const hasChanges = (c: PlayerChange) => c.ratings.length > 0 || c.traits.length > 0 || c.abilities.length > 0;
 
 const TRAIT_LABEL: Record<string, string> = {
   bigHitTrait: "Big Hitter", clutchTrait: "Clutch", coverBallTrait: "Covers Ball", dLBullRushTrait: "DL Bull Rush", dLSpinTrait: "DL Spin",
@@ -116,7 +116,7 @@ export type TimelineItem =
   | { type: "position"; from: string; to: string };
 
 /** Everything one sync detected (or, with `at` null, changes the log has no sync time for). */
-export type TimelineGroup = { at: string | null; items: TimelineItem[] };
+type TimelineGroup = { at: string | null; items: TimelineItem[] };
 export type TimelineWeek = { key: string; wk: TxWeek; groups: TimelineGroup[] };
 
 const ms = (at: string | null) => (at ? Date.parse(at) : NaN);
