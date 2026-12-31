@@ -40,18 +40,6 @@ export async function canSeeCardArt(): Promise<boolean> {
   return Boolean(await currentUser().catch(() => null));
 }
 
-/** The signed-in user's id if they own or belong to the league, else null. */
-async function leagueMemberId(slug: string): Promise<string | null> {
-  const user = await currentUser().catch(() => null);
-  if (!user) return null;
-  const admin = supabaseAdmin();
-  const { data: lg } = await admin.from("leagues").select("id, owner_id").eq("slug", slug).maybeSingle();
-  if (!lg) return null;
-  if (lg.owner_id === user.id) return user.id;
-  const { data: m } = await admin.from("league_members").select("user_id").eq("league_id", lg.id).eq("user_id", user.id).maybeSingle();
-  return m ? user.id : null;
-}
-
 const normName = (s: string) => s.trim().toLowerCase();
 
 /**

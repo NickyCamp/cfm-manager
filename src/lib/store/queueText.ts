@@ -106,7 +106,6 @@ export type QueueView = {
   verifyNote: string | null;
 };
 
-const CANCELLED_PREFIX = "cancelled";
 /** What the note of a cancel an admin settled by hand starts with ("Mark resolved" on a 'cancelling' use). It isn't "cancelled: <reason>", so it never reads as a reason. */
 export const CANCEL_BY_HAND = "cancelled, settled by hand";
 const settledByHand = (row: Pick<QueueRow, "status" | "reviewNote">): boolean => row.status === "cancelled" && Boolean(row.reviewNote?.startsWith(CANCEL_BY_HAND));

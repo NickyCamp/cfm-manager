@@ -127,14 +127,6 @@ export async function payoutFromButton(i: ComponentInteraction) {
 
 // ---------------------------------------------------------------- #futures pickers (Nick, 2026-11-14)
 
-/** A team/player picked from a #futures menu ("mksel|<market>…"): opens the same amount box as a Yes button. */
-function selectModal(i: ComponentInteraction) {
-  const market = String(i.data?.custom_id || "").split("|")[1];
-  const outcome = i.data?.values?.[0] || "";
-  const label = i.message?.components?.flatMap((r) => r.components || []).flatMap((c) => c.options || []).find((o) => o.value === outcome)?.label || "";
-  return betModal({ ...i, data: { ...i.data, custom_id: `mk|${market}|${outcome}|yes|${label}`.slice(0, 100) } } as ComponentInteraction);
-}
-
 /** "Any other player…" on an award ("mkany|<market>"): asks for a name and an amount. */
 export function anyPlayerModal(i: ComponentInteraction) {
   const market = String(i.data?.custom_id || "").split("|")[1];

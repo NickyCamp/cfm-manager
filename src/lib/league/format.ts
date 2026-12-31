@@ -20,17 +20,6 @@ export function onColor(hex: string) {
   return 0.299 * r + 0.587 * g + 0.114 * b > 160 ? "#111" : "#fff";
 }
 
-/** A team's color that still shows on a white page (falls back to the secondary, then ink). */
-function teamInk(primary: string, secondary: string) {
-  const lum = (hex: string) => {
-    const n = parseInt(hex.replace("#", ""), 16);
-    return 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
-  };
-  if (lum(primary) < 200) return primary;
-  if (lum(secondary) < 200) return secondary;
-  return "#12201a";
-}
-
 /** No standings row and no league cap to go by: the space isn't known, and is never shown as $0. */
 export const capUnknown = (cap: Team["cap"]) => Boolean(cap.fromContracts && !cap.room);
 /** A team's cap space this season, or "unknown". */

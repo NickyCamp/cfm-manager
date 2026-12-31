@@ -2,7 +2,7 @@
 // The site's store checks every use here before anything is taken from a member's inventory (src/lib/store/actions.ts), and the
 // page runs the same checks in the browser for quick feedback. The limits per season (how many) are in limits.ts; the OTA
 // arithmetic is rules.ts checkOtaUse. What an item is and does comes from a catalog document (the built-in one unless passed).
-import { checkOtaUse, isOffensiveLine, OTA_ATTRIBUTES, OTA_MAX_PLAYERS, type CapOpts, type OtaAllocation } from "./rules";
+import { checkOtaUse, isOffensiveLine, type CapOpts, type OtaAllocation } from "./rules";
 import { MAX_RATING, DEV_STEPS, normPosition } from "./catalogDoc/codes";
 import { MINI_OR_BULK_KEY, MINI_STEROID, SPECIAL_BULK } from "../redemptions/specials";
 import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
@@ -62,8 +62,6 @@ export const BULKING_EFFECT = choiceShort(fixedEffect(DEFAULT_CATALOG, "bulking"
 
 /** Is this one of the Steroid's choices? Own keys only: "constructor", "__proto__" and "toString" are not choices. */
 export const isSteroidChoice = (c: unknown): c is string => typeof c === "string" && Object.hasOwn(STEROID_CHOICES, c);
-/** What a Steroid choice does, or undefined for anything else. */
-const steroidText = (c: unknown): string | undefined => (isSteroidChoice(c) ? STEROID_CHOICES[c] : undefined);
 
 /** The longest note on a customization item. */
 export const NOTE_MAX = 300;

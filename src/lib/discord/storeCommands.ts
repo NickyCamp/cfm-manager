@@ -491,5 +491,3 @@ function result(r: ActionReply, rid: string, ok: (body: Record<string, unknown>)
   return done(failText(b));
 }
 
-/** For tests. */
-const _test = { tapped, buttons, effectLine };

@@ -4,8 +4,6 @@
 
 import data from "./alignments.json";
 
-type Side = "O" | "D";
-
 /** Offensive personnel: running backs, tight ends, wide receivers. */
 export type OPers = [rb: number, te: number, wr: number];
 /** Defensive personnel: down linemen, linebackers, cornerbacks, safeties. */

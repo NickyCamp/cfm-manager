@@ -169,8 +169,7 @@ export type ContractLike = {
   cap?: number;
 };
 
-let GTD_SHARE = 0.5;
-function _setGtdShare(v: number) { GTD_SHARE = v; } // research hook
+const GTD_SHARE = 0.5;
 
 export type ContractKind = "standard" | "extension-pending" | "extension-guaranteed" | "extension";
 

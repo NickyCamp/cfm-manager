@@ -79,7 +79,6 @@ export function nextPrize(profit: number, r: PrizeRules = DEFAULT_PRIZE_RULES): 
 }
 export const prizeTable = (r: PrizeRules = DEFAULT_PRIZE_RULES) =>
   Array.from({ length: Math.floor(r.cap / PRIZE_STEP) }, (_, i) => ({ tickets: (i + 1) * PRIZE_STEP, profit: prizeThreshold(i + 1, r) }));
-const PRIZE_TABLE = prizeTable();
 
 /** Playoff rounds (Nick, 2026-12-31): fewer games each round, so the profit needed for the top prize shrinks
  *  with the games (Wild Card as normal, +9,000 for 15,000; Divisional +6,000; Conference +3,000; Super Bowl

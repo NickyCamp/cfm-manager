@@ -1,8 +1,8 @@
 // The store's rules as code (Nick, 2026-12-16): the limits and the OTA rules, read from a catalog document (catalogDoc/; the built-in
 // one unless a league's own is passed). Pure: no Discord, no database.
 // Used to judge limits on USES (buying early and holding is fine), by the tracker's chart now and by the site store later.
-import { DEV_CAP_ITEMS, ITEMS, ITEM_BY_KEY, ONE_PER_CYCLE, ONE_PER_SEASON, type StoreItem } from "./items";
 import { MAX_RATING, OL_POSITIONS, OTA_ATTRIBUTES, OTA_EXCLUDED, OTA_MAX_PLAYERS, normPosition } from "./catalogDoc/codes";
+import type { StoreItem } from "./items";
 import { DEFAULT_CATALOG } from "./catalogDoc/defaults";
 import { attributesOf, byKey, countsPurchases, countsUses, isLineOnly, limitValue, pointsEffect, positionAllows } from "./catalogDoc/lookup";
 import type { Catalog } from "./catalogDoc/types";
@@ -25,9 +25,6 @@ export function seasonGroups(season: number, catalog: Catalog = DEFAULT_CATALOG,
     .map((l) => ({ keys: l.keys, limit: limitValue(l.limit, season), label: l.label }));
 }
 
-/** Amnesty (any variant, the old 50% one too): 1 per Madden cycle, across every season. (The built-in figure; a catalog has its own.) */
-const CYCLE_LIMIT = DEFAULT_CATALOG.limits.find((l) => l.scope === "cycle")!.limit as number;
-
 // ---------- OTA rules ----------
 
 export type OtaKey = "ota" | "ota_xl" | "ol_ota" | "ol_ota_xl";
@@ -42,7 +39,6 @@ export type OtaRule = {
 /** The built-in OTAs' rules. A catalog's own are read with pointsEffect (catalogDoc/lookup.ts). */
 export const OTA_RULES = Object.fromEntries(DEFAULT_CATALOG.items.flatMap((i) => (i.effect.kind === "points"
   ? [[i.key, { points: i.effect.points, perAttribute: i.effect.perAttribute, olOnly: isLineOnly(i.effect.positions) }]] : []))) as Record<OtaKey, OtaRule>;
-const isOtaKey = (k: string): k is OtaKey => Object.prototype.hasOwnProperty.call(OTA_RULES, k);
 
 /** Season → the highest an OTA can take an attribute: S1 85, S2 88, S3 91, S4 95, S5 99 (and 99 after that). */
 export const OTA_SEASON_CAPS = DEFAULT_CATALOG.seasonCaps;

@@ -6,7 +6,7 @@ import { currentUser, supabaseAdmin, supabaseConfigured } from "@/lib/supabase/s
 import { getLeagueData, getLeagueRow } from "@/lib/league/load";
 import { dataBehind, eaSaysOver, liveWeekCached, PAUSED_STATUS, refreshLiveWeek, type LiveWeek } from "@/lib/eaLive";
 import { requestSync } from "@/lib/sync";
-import { DEFAULT_ECONOMY, ladderGroup, liquidityFor, MAX_BET_DOLLARS, MAX_BET_TICKETS, pricedP, pricerFor, quoteBuyFloored, quoteBuyP, quoteSellP, type Economy, type Market, type MarketBook, type PriceIndex } from "@/lib/league/marketTypes";
+import { DEFAULT_ECONOMY, ladderGroup, liquidityFor, MAX_BET_DOLLARS, MAX_BET_TICKETS, pricedP, pricerFor, quoteBuyFloored, quoteSellP, type Economy, type Market, type MarketBook, type PriceIndex } from "@/lib/league/marketTypes";
 import { after } from "next/server";
 import { bookKey, discordLinkOf, discordOfUser, moveTickets, REFUSED, ticketBalance, TICKETS_PER_CONTRACT, type TicketsConfig } from "@/lib/tickets";
 import { flagMark, maybeSent } from "@/lib/payoutLines";
@@ -1300,10 +1300,6 @@ export async function teamsOfUser(leagueId: string, userId: string): Promise<str
     for (const t of d?.teams || []) if (t.user && names.has(t.user.trim().toLowerCase())) add(t.abbr);
   }
   return out;
-}
-/** The team a site user runs in this league (abbreviation), if any. */
-async function teamOfUser(leagueId: string, userId: string): Promise<string | null> {
-  return (await teamsOfUser(leagueId, userId))[0] ?? null;
 }
 /** Who may set a game's kickoff (Fable's review, 2026-11-14): the two teams' managers or an admin;
  *  once the kickoff in force has passed, only an admin (so nobody can reopen a game that's under way).

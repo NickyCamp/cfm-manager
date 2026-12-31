@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "../Toaster";
-import { post, sendBuy, sendRefund, sendUse, unansweredBuy, unansweredRefund, unansweredUse, type Reply } from "@/lib/store/post";
+import { post, sendBuy, sendRefund, sendUse, unansweredBuy, unansweredRefund, unansweredUse } from "@/lib/store/post";
 import { checkUse, eligiblePlayers, DEV_NAMES, NOTE_MAX, kindOfUse, type PlayerInfo, type UseDetails } from "@/lib/store/eligibility";
 import { MAX_RATING, OTA_MAX_PLAYERS, RATING_NAMES } from "@/lib/store/catalogDoc/codes";
 import { attributesOf, byKey, chosen, fixedEffect, isSiteKey, pointsEffect } from "@/lib/store/catalogDoc/lookup";

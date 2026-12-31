@@ -32,11 +32,6 @@ export function blockRows(d: LeagueData, st: TradeBlockState | null | undefined)
   return rows.sort((a, b) => b.p.ovr - a.p.ovr || a.p.last.localeCompare(b.p.last));
 }
 
-/** Is this player on the block (either source)? */
-function onBlock(p: Player, st: TradeBlockState | null | undefined) {
-  return Boolean(p.block) || entryLive(p, st?.manual?.[String(p.id)]);
-}
-
 /** What changed in Madden's flag between two syncs (manual adds post when they're made). */
 export function maddenBlockChanges(prev: LeagueData | null, next: LeagueData, st: TradeBlockState | null | undefined) {
   if (!next.blockKey) return { on: [] as Player[], off: [] as { p: Player; moved: boolean }[] };

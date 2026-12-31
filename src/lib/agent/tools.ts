@@ -13,7 +13,7 @@ import {
   passerRating, record, seasonTotals, streakText, teamCapProjection, teamPlayers, weekTitle, type Totals,
 } from "@/lib/league/derive";
 import { projectPlayer } from "@/lib/league/projection";
-import { playoffPicture, draftOrder, REG_WEEKS } from "@/lib/league/playoffs";
+import { playoffPicture, draftOrder } from "@/lib/league/playoffs";
 import { buildDevTracker, STAT_LABEL } from "@/lib/league/dev";
 import { RATING_KEYS, RATING_LABEL } from "@/lib/league/ratings";
 import { lineText, playerSeasons, seasonLabel, seasonLog, seasonRow, totalsText } from "@/lib/league/playerSeasons";
