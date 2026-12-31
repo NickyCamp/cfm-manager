@@ -274,7 +274,7 @@ export async function postTradeProposal(slug: string, query: Record<string, stri
   const askedA = asked(query.ka, a.team), askedB = asked(query.kb, b.team);
   if (askedA > a.picks.length || askedB > b.picks.length) {
     const who = askedA > a.picks.length ? query.a : query.b;
-    throw new Error(`${who} doesn't hold one of those picks per the league's pick tracker (Draft picks page). If the tracker is wrong, a commissioner fixes it there first.`);
+    throw new Error(`${who} doesn't hold one of those picks per the league's pick tracker (the site's Draft page). If the tracker is wrong, a commissioner fixes it first, under Admin, Draft.`);
   }
   if (!a.players.length && !a.picks.length && !b.players.length && !b.picks.length) throw new Error("Add what each team sends first.");
   const s = scoreTrade({ players: td.players, teams: td.teams, years: td.years, firstDraft: td.firstDraft, a, b, orderFinal: td.orderFinal });
@@ -585,7 +585,7 @@ function approvalTail(p: TradeProposal, picks: ApprovalNote, transactionsId?: st
   const picksOnly = !p.pa.length && !p.pb.length;
   if (picksOnly) return picks === "picks-recorded"
     ? "picks only, so the league's pick tracker has moved the picks already (a sync can't see pick-only trades)."
-    : "picks only, and a sync can't see pick-only trades. The pick tracker couldn't record it, so a commissioner needs to record the picks on the site's Draft picks page.";
+    : "picks only, and a sync can't see pick-only trades. The pick tracker couldn't record it, so a commissioner needs to record the picks on the site under Admin, Draft.";
   return picks === "synced-recorded"
     ? "it's already in the transaction log, and its picks are now in the pick tracker."
     : `it shows up in <#${transactionsId}> after the next sync.`;

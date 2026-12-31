@@ -47,6 +47,9 @@ import { renderRivalry, weekText } from "./rivalryImage";
 import { ODDS, PACK_SIZE, RARITY, cardPoints, luckLabel, openPack, packHits, type PackUser, type TopPack } from "./packs";
 import { loadPackStats, recordPack } from "./packStore";
 import { DISCORD_POS_GROUPS, findSortRating, sortRankWord, sortRatingChoices, type DiscordPosGroup, type PlayerSort } from "./posGroups";
+import { rookiesEmbed } from "./rookies";
+import { draftChannelsCmd, setDraftDate } from "./draft";
+import { draftSyncCmd } from "./draftSync";
 import { playersKey, playersView, type PlayersQuery, type PlayersView } from "./playersView";
 import { comparePlayers, seasonKeyFor, type CompareBy, type CompareView } from "./compare";
 import { resolveStatCat, statCatChoices, statLeaders, type StatCat } from "./stats";
@@ -92,7 +95,7 @@ import { txChannelsCmd } from "./txChannels";
 import { packChannelProblem, packChannelsCmd } from "./packChannels";
 import { tradeBuilderStart } from "./tradeBuilder";
 import { blockStateOf, setManualBlock, tradeBlockEmbed } from "./tradeBlock";
-import { MANUAL_COOLDOWN_MS, requestSync } from "@/lib/sync";
+import { MANUAL_COOLDOWN_MS, requestSync, waitForRun } from "@/lib/sync";
 import { supabaseAdmin as admin2 } from "@/lib/supabase/server";
 import { clearMarketChannels, discordOf, leagueBySlug, leagueForGuild, leagueForUser, leaguesForDiscordUser, setDiscord, setUserLeague, type LinkedLeague } from "./links";
 
@@ -670,9 +673,21 @@ export async function runCommand(i: Interaction, base: string): Promise<Message>
   }
 
   if (name === "sync") return syncCmd(i, lg, base);
+  if (name === "draftsync") {
+    if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+    return draftSyncCmd(i, lg, base); // checks the admin role itself
+  }
   if (isWheelCommand(name)) { // no league data needed
     if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
     return reply(await wheelCmd(lg, i)); // checks the admin role itself
+  }
+  if (name === "draftchannels" || name === "draft") { // reads the league itself
+    if (via !== "server") return reply("Run this in the league's own Discord server (linked with `/link`).");
+    if (!(await isLeagueAdmin(i))) return reply(notAdmin(i));
+    if (name === "draftchannels") return reply(await draftChannelsCmd(lg.slug, opt(i, "action") === "remove"));
+    const f = flattenSub(i);
+    if (f.sub !== "set") return reply("Use `/draft set` with a date and a time.");
+    return reply((await setDraftDate(lg.slug, String(opt(f, "date") ?? ""), String(opt(f, "time") ?? ""))).message);
   }
   if (name === "rules") return rulesCmd(lg, String(opt(i, "section") ?? ""), { base, seesStore: via === "server" }); // no league data needed
   if (name === "prizerules") { // no league data needed: the rules can be set before the first sync
@@ -1647,41 +1662,8 @@ function expiringEmbed(d: LeagueData, t: Team, url: Url, footer: Footer): Embed 
   };
 }
 
-/** Rookies of the newest draft class (real dev traits, which Madden hides in game). League-wide: the top 10 by
- *  overall, rostered players only. One team (Nick, 2026-11-18): the team's whole class in draft order, then
- *  undrafted rookies by overall, practice squad included. group: only that position group's rookies. */
-export function rookiesEmbed(d: LeagueData, t: Team | undefined, url: Url, footer: Footer, year?: number, group?: DiscordPosGroup): Embed {
-  // The newest draft class by EA's rookieYear, not "0 years pro": around the draft Madden may still show last
-  // year's rookies at 0 years pro, which would mix two classes. Players without a rookieYear fall back to yearsPro.
-  const newest = d.players.reduce((m, p) => (!p.gone && p.draft.year > m ? p.draft.year : m), 0);
-  const cls = year || newest;
-  // A past class (year given) matches by draft year only; the newest class also takes players with no rookieYear at 0 years pro.
-  const isRookie = (p: Player) => (p.draft.year ? p.draft.year === cls : !year && p.yearsPro === 0);
-  const rookies = d.players
-    .filter((p) => isRookie(p) && !p.gone && (!group || group.positions.includes(p.pos)) && (t ? p.team === t.id : p.team > 0))
-    .sort(t
-      ? (a, b) => (a.draft.round || 99) - (b.draft.round || 99) || a.draft.pick - b.draft.pick || b.ovr - a.ovr || b.dev - a.dev
-      : (a, b) => b.ovr - a.ovr || b.dev - a.dev || a.draft.round - b.draft.round || a.draft.pick - b.draft.pick)
-    .slice(0, t ? undefined : 10);
-  const pick = (p: Player) => (p.draft.round > 0 && p.draft.round < 8 ? `Rd ${p.draft.round}, #${p.draft.pick}` : "Undrafted");
-  const lines = rookies.map((p, k) => {
-    const team = t ? "" : ` · ${teamOf(d, p.team)?.abbr || "FA"}`;
-    const extra = [devMark(p.dev, ""), pick(p), p.ps ? "PS" : ""].filter(Boolean).join(" · ");
-    return `**${k + 1}.** ${p.pos} [${fullName(p)}](${url(`/players/${p.id}`)})${team} · **${p.ovr}** · ${extra}`;
-  });
-  // Discord caps an embed description at 4096 characters; a big class with links could pass it.
-  const teamUrl = t ? url(`/teams/${t.abbr.toLowerCase()}`) : url();
-  let shown = lines.length;
-  const body = (n: number) => lines.slice(0, n).join("\n") + (n < lines.length ? `\n\n+${lines.length - n} more on the [team page](${teamUrl}).` : "");
-  while (shown > 0 && body(shown).length > 4000) shown--;
-  const count = t && rookies.length ? ` (${rookies.length})` : "";
-  return {
-    title: `${t ? `${teamLabel(t)}:` : "Top"}${cls ? ` ${cls}` : ""} ${year && year !== newest ? "draft class" : "rookies"}${t ? count : " in the league"}${group ? ` · ${group.label}` : ""}`,
-    url: teamUrl,
-    color: t ? hexColor(t.primary) : BRAND, footer,
-    description: body(shown) || (group ? `No ${cls ? `${cls} ` : ""}rookies at ${group.name} on ${t ? `the ${teamLabel(t)}` : "any roster"}.` : year ? `No ${year} draft picks on ${t ? `the ${teamLabel(t)}` : "any roster"}.` : t ? `No rookies on the ${teamLabel(t)}.` : "No rookies on any roster yet."),
-  };
-}
+// /rookie's embed lives in rookies.ts, so the draft recap (draftRun.ts) posts the same content.
+export { rookiesEmbed };
 
 /** The game /tws means: a preseason week, a regular-season/playoff week, or (neither) this week's game, else the next one. */
 function twsGame(d: LeagueData, t: Team, weekNum?: number, preWeek?: number): { game: Game | null | undefined; bye: boolean } {
@@ -2104,13 +2086,13 @@ function picksEmbed(d: LeagueData, l: PickLedger, t: Team | null, year: number |
       const out = gone.filter((p) => p.y === y).map((p) => `~~${R[p.r]}~~ → ${abbr(p.owner)}`);
       return { name: `${y} draft (${held.filter((p) => p.y === y).length} picks)`, value: [own.length ? `Own: ${own.map((r) => R[r]).join(", ")}` : "None of its own", ...extra, ...out].join("\n").slice(0, 1024), inline: true };
     });
-    return { title: `${t.city} ${t.name}: draft picks`, url: url(`/picks?team=${t.abbr.toLowerCase()}`), color: hexColor(t.primary), fields, footer };
+    return { title: `${t.city} ${t.name}: draft picks`, url: url(`/draft?team=${t.abbr.toLowerCase()}`), color: hexColor(t.primary), fields, footer };
   }
   const moved = [...l.picks.values()].filter((p) => years.includes(p.y) && p.owner !== p.o).sort((a, b) => a.y - b.y || a.r - b.r || abbr(a.o).localeCompare(abbr(b.o)));
   const lines = moved.map((p) => `${p.y} ${R[p.r]} (${abbr(p.o)}) → **${abbr(p.owner)}**`);
   return {
     title: "Draft picks that changed hands",
-    url: url("/picks"),
+    url: url("/draft"),
     description: (lines.length ? lines.join("\n") : "No picks have changed hands in these drafts.").slice(0, 4000),
     fields: l.notes.length ? [{ name: "⚠️ For a commissioner to check", value: l.notes.slice(0, 5).map((n) => `• ${n}`).join("\n").slice(0, 1024) }] : [],
     footer: { text: `${footer.text} · add team: for one team's full list` },
@@ -2497,23 +2479,15 @@ async function syncCmd(i: Interaction, lg: LinkedLeague, base: string): Promise<
   return {
     content: started,
     followUp: async () => {
-      const db = admin2();
-      const deadline = startedAt + 570_000;
-      while (Date.now() < deadline) {
-        await new Promise((res) => setTimeout(res, 15_000));
-        const { data: run } = await db.from("sync_runs").select("started_at, finished_at, result")
-          .eq("league_id", lg.id).gte("started_at", new Date(startedAt - 5_000).toISOString())
-          .order("started_at", { ascending: false }).limit(1).maybeSingle();
-        if (!run?.finished_at) continue;
-        if (run.result === "failed") return { content: `⚠️ **${lg.name}** sync failed (EA may be down or the login expired). Try again later, or check the league page: ${url}` };
-        const secs = Math.round((Date.parse(run.finished_at) - Date.parse(run.started_at)) / 1000);
-        return {
-          content: run.result === "unchanged"
-            ? `✅ **${lg.name}** is up to date: nothing changed in EA since the last sync (${secs}s). ${url}`
-            : `✅ **${lg.name}** synced (${secs}s). New data shows on the site within ~2 minutes and in bot commands right after. ${url}`,
-        };
-      }
-      return { content: `${started}\nStill running; the site updates when it's done. ${url}` };
+      const run = await waitForRun(lg.id, startedAt, startedAt + 570_000);
+      if (!run?.finished_at) return { content: `${started}\nStill running; the site updates when it's done. ${url}` };
+      if (run.result === "failed") return { content: `⚠️ **${lg.name}** sync failed (EA may be down or the login expired). Try again later, or check the league page: ${url}` };
+      const secs = Math.round((Date.parse(run.finished_at) - Date.parse(run.started_at)) / 1000);
+      return {
+        content: run.result === "unchanged"
+          ? `✅ **${lg.name}** is up to date: nothing changed in EA since the last sync (${secs}s). ${url}`
+          : `✅ **${lg.name}** synced (${secs}s). New data shows on the site within ~2 minutes and in bot commands right after. ${url}`,
+      };
     },
   };
 }

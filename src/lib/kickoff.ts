@@ -110,6 +110,25 @@ export function parseKickoffPast(raw: string, tz = "America/New_York", now = Dat
   return new Date(t);
 }
 
+/** An exact US Eastern date and time of day ("1/16" + "8pm", "2027-01-16" + "20:00"), any time ahead up to a year: the
+ *  draft (lib/draft/state.ts). No am/pm on 1-11 reads as evening, as for kickoffs. Null: unreadable, past or too far. */
+export function parseEasternWhen(dateRaw: string, timeRaw: string, now = Date.now()): Date | null {
+  const tz = "America/New_York";
+  const dp = parseDateParts(dateRaw, tz, now);
+  const m = /^(?:at )?(\d{1,2})(?::(\d{2}))? ?(am|pm|a|p)?$/.exec(timeRaw.trim().toLowerCase().replace(/\s+/g, " ").replace(/\./g, ""));
+  if (!dp || !m) return null;
+  let h = Number(m[1]); const min = Number(m[2] || 0);
+  const ap = m[3]?.[0];
+  if (min > 59 || h > 23 || (ap && (h < 1 || h > 12))) return null;
+  if (ap === "p" && h < 12) h += 12;
+  if (ap === "a" && h === 12) h = 0;
+  // a 24-hour time written with a leading zero ("09:00") is the morning
+  if (!ap && h >= 1 && h <= 11 && !m[1].startsWith("0")) h += 12;
+  const t = zoned(dp.y, dp.m, dp.d, h, min, tz);
+  if (t <= now || t - now > 366 * 86400_000) return null;
+  return new Date(t);
+}
+
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
 /** Reads an exact calendar date: "12/14", "12/14/2026", "2026-12-14", "dec 14", "14 dec", "dec 14th".

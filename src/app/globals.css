@@ -1621,6 +1621,43 @@ input[type="text"], input[type="email"], input[type="password"], input[type="sea
 .admin-panel input, .admin-panel select { min-height: 34px; padding: 4px 8px; background: var(--rail); color: inherit; border: 1px solid var(--line, rgba(255,255,255,.15)); border-radius: 6px; color-scheme: dark; }
 .admin-panel input[inputmode] { width: 7em; }
 .admin-panel .admin-row select { max-width: 100%; }
+/* Admin → Draft (DraftAdmin.tsx): phone first, one pick per two lines */
+.draft-admin input:not([type="checkbox"]), .draft-admin select { min-height: 44px; max-width: 100%; }
+.draft-when { font: 700 1.35rem var(--display); margin: 4px 0 10px; }
+.draft-people, .draft-picks { list-style: none; margin: 0; padding: 0; }
+/* each team's picks as small chips that wrap: the public Draft tab and a team page's Draft tab */
+.draft-holdings td:first-child { white-space: nowrap; width: 1%; vertical-align: top; }
+.draft-held { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.draft-held li { border: 1px solid var(--line); border-radius: var(--radius-chip); padding: 2px 8px; font-size: 0.85rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.draft-held li.traded { border-color: currentColor; font-weight: 700; }
+.draft-people li { display: grid; grid-template-columns: 4ch minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 40px; border-bottom: 1px solid var(--line); }
+.draft-people li:last-child { border-bottom: 0; }
+.draft-user { overflow-wrap: anywhere; }
+.draft-mark { font-size: 0.8rem; font-weight: 700; padding: 1px 8px; border-radius: var(--radius-chip); border: 1px solid var(--line); color: var(--ink-soft); white-space: nowrap; justify-self: end; }
+.draft-mark.skip { color: var(--danger); border-color: currentColor; }
+.draft-mark.in { color: var(--ink); }
+.draft-round { border-top: 1px solid var(--line); }
+.draft-round summary { cursor: pointer; font: 700 1.1rem var(--display); min-height: 48px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.draft-round summary::before { content: "▸"; color: var(--ink-soft); }
+.draft-round[open] summary::before { content: "▾"; }
+.draft-picks li { display: grid; grid-template-columns: 3.5ch minmax(0, 1fr) minmax(0, 1fr) 8ch; gap: 4px 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.draft-picks li.edited { background: var(--rail); }
+.draft-no { text-align: right; font-weight: 700; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.draft-detail { grid-column: 2 / -1; overflow-wrap: anywhere; }
+.draft-trade { grid-column: 2 / -1; min-width: 0; max-width: 100%; }
+.draft-trade select { width: 100%; }
+.draft-trade p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.draft-save { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 0; background: var(--paper); border-top: 1px solid var(--line); }
+.draft-set { border: 0; border-top: 1px solid var(--line); margin: 0 0 14px; padding: 8px 0 0; display: grid; gap: 8px; }
+.draft-set legend { font-weight: 700; padding: 0 6px 0 0; }
+.draft-set label { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; min-height: 44px; max-width: 420px; }
+.draft-set label.draft-check { justify-content: flex-start; flex-wrap: nowrap; }
+.draft-check input { width: 20px; height: 20px; flex: none; }
+.draft-status { margin: 0; }
+.draft-status div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.draft-status div:last-child { border-bottom: 0; }
+.draft-status dt { color: var(--ink-soft); }
+.draft-status dd { margin: 0; }
 .admin-panel .admin-game { min-width: 16em; }
 .admin-panel .pages-list { padding-left: 0; }
 .admin-panel form.admin-row + form.admin-row { border-top: 1px solid var(--line, rgba(255,255,255,.08)); padding-top: 10px; }

@@ -11,8 +11,8 @@ import type { LeagueData } from "../src/lib/league/types";
 
 const WHY: Record<Unmatched, string> = {
   "no-trade": "isn't in the transaction log, so its picks aren't recorded yet. They will be if it shows up in a later sync.",
-  taken: "matches only a trade that another approved proposal was recorded as, so its picks weren't added. If it was a separate trade, a commissioner can record them by hand.",
-  unreadable: "has picks that can't be read now, so they weren't recorded. A commissioner can record them by hand.",
+  taken: "matches only a trade that another approved proposal was recorded as, so its picks weren't added. If it was a separate trade, a commissioner can record them under Admin, Draft on the site.",
+  unreadable: "has picks that can't be read now, so they weren't recorded. A commissioner can record them under Admin, Draft on the site.",
 };
 
 /** Returns the league's settings as saved, or null when nothing was written. Never fails the sync. */

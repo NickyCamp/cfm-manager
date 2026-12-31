@@ -28,6 +28,8 @@ import { GRANT_QUEUE_IDS } from "@/lib/discord/redemptionTracker";
 import { realRefundEnv, refundCancelModal, refundTap } from "@/lib/discord/refundQueue";
 import { REFUND_IDS } from "@/lib/refunds/text";
 import { isLeagueAdmin } from "@/lib/discord/admin";
+import { draftTap, realDraftDeps } from "@/lib/discord/draft";
+import { runDraft } from "@/lib/discord/draftRun";
 
 export const runtime = "nodejs";
 export const maxDuration = 600; // /sync waits for its run to finish; /marketchannels can post a whole week of bet lines
@@ -237,6 +239,18 @@ export async function POST(req: Request) {
     });
     return NextResponse.json(ack);
   }
+  // #draft: Attending / Missing. A private "thinking…", the answer, then the board is drawn again.
+  if (i.type === COMPONENT && cid.startsWith("dr|")) {
+    after(async () => {
+      const tap = i as ComponentInteraction;
+      const who = tap.member?.user || tap.user;
+      const r = await draftTap(cid, who ? { id: who.id, roles: tap.member?.roles ?? [] } : null, i.guild_id)
+        .catch((e) => { console.error("discord draft button failed", e); return { reply: "Something went wrong saving your answer. Press it again in a minute." } as { reply: string; slug?: string }; });
+      await editOriginal(i.application_id, i.token, { content: r.reply });
+      if (r.slug) await runDraft(r.slug, { from: "button" }, realDraftDeps());
+    });
+    return NextResponse.json({ type: 5, data: { flags: 1 << 6 } });
+  }
   // #trade-proposals: Approve / Reject (admins). Answer at once, then save the vote and edit the post.
   if (i.type === COMPONENT && cid.startsWith("tv|")) {
     after(async () => {
@@ -318,7 +332,7 @@ export async function POST(req: Request) {
       if (problem) return NextResponse.json({ type: 4, data: { content: problem, flags: 1 << 6 } });
     }
     // Settings changes reply only to the person who ran them; everything else is public.
-    const quiet = ["link", "unlink", "notify", "myleague", "alertvideo", "removealertvideo", "connect", "marketchannels", "gamechannels", "set", "cpugame", "activitychannels", "tradechannels", "transactionchannels", "auditchannels", "storetracker", "store", "redeem", "freemiss", "redemptionchannels", "redemptionupdate", "wheelassign", "wheeldouble", "wheelbust", "packchannels", "trade", "balance", "bets", "payouts"].includes(i.data?.name || "")
+    const quiet = ["link", "unlink", "notify", "myleague", "alertvideo", "removealertvideo", "connect", "marketchannels", "gamechannels", "set", "cpugame", "activitychannels", "draftchannels", "draft", "draftsync", "tradechannels", "transactionchannels", "auditchannels", "storetracker", "store", "redeem", "freemiss", "redemptionchannels", "redemptionupdate", "wheelassign", "wheeldouble", "wheelbust", "packchannels", "trade", "balance", "bets", "payouts"].includes(i.data?.name || "")
       // /audit: the results post in the Audits category; the runner gets a private pointer to them
       || i.data?.name === "audit";
     after(async () => {

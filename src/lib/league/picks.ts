@@ -7,7 +7,7 @@
 //      settings.tradePicks: filled in by the worker from the admin-approved proposal the trade matches,
 //      or added by a commissioner on the Transactions tab.
 //   3. settings.pickMoves: approved pick-only trades (no player moves, so a sync can never see them) and
-//      moves a commissioner records or fixes by hand on the Draft picks page.
+//      moves a commissioner records or fixes by hand on the admin panel's Draft tab.
 // Nothing is stored as "the standing": change or remove a move and the standing follows.
 //
 // A pick is (draft year, round, original team). Imported MyMadden picks without a year belong to the draft
@@ -75,7 +75,7 @@ export function parsePickText(s: string): { y?: number; r: number; n?: number; v
  * The one team a name in a pick text points at (abbreviation, "City Nickname", nickname or city, each only when it
  * matches exactly one team), or undefined when it matches none or several (an old abbreviation, "New York").
  */
-function teamFromText(teams: Pick<Team, "id" | "abbr" | "city" | "name">[], text: string): number | undefined {
+export function teamFromText(teams: Pick<Team, "id" | "abbr" | "city" | "name">[], text: string): number | undefined {
   const k = text.trim().toLowerCase().replace(/\s+/g, " ");
   if (!k) return undefined;
   const tries: ((t: Pick<Team, "id" | "abbr" | "city" | "name">) => string)[] = [(t) => t.abbr, (t) => `${t.city} ${t.name}`, (t) => t.name, (t) => t.city];
@@ -212,7 +212,7 @@ export function buildPickLedger({ d, events, tradePicks = {}, moves = [] }: Ledg
 }
 
 /**
- * Who holds each team's pick in one round of one draft: original team id → holder. The Draft page ("Held by") and
+ * Who holds each team's pick in one round of one draft: original team id → holder. The draft order picture and
  * /draftorder both read it, so they always agree. Only the draft the ledger starts at (nextDraftYear) is tracked;
  * for any other year every team holds its own.
  */
