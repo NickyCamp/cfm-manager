@@ -1522,3 +1522,52 @@ test("a free miss on a playoff miss makes the season a No Miss one and is paid f
     assert.deepEqual(x.sent(), [110_000]);
   }
 });
+
+// ---------- what's posted when a record changes under a one-sided choice ----------
+
+const totalsEdits = (x: ReturnType<typeof tracked>) => x.discord.sent("PATCH", /\/messages\/totals$/).map((c) => JSON.stringify(c.body));
+
+test("misses only: a playoff game recorded with a miss isn't posted on its own, and the totals message is updated", async () => {
+  const x = chosen("misses");
+  await x.sync();
+  x.use(data(18, { g3: { final: true } }));
+  // the commissioner's fix is in before any sync records the game
+  edit(x, (s) => { (s.activity as ActivityState).admin = { fixes: [{ game: "3", year: 2027, team: "PIT", s: "M", at: force.at, by: "Commish" }] }; });
+  x.clear();
+  await x.sync();
+  assert.deepEqual(x.posts(), []);
+  assert.match(totalsEdits(x).join(), /\(PIT\): 0 played · 2 missed/);
+});
+
+test("misses only: a recount with no miss before or after it says nothing; one that takes a miss away is posted", async () => {
+  const x = chosen("misses");
+  await x.sync();
+  x.use(data(19, { g3: { final: true }, g4: { final: true } }));
+  await x.sync();
+  x.clear();
+  // both users credited: played before and after
+  const both = { kind: "win" as const, team: 3, activity: [3, 1], by: "Commish", at: force.at };
+  x.use(data(19, { g3: { final: true, forced: both as never }, g4: { final: true } }));
+  assert.equal(await x.sync(), "Activity: nothing new.");
+  assert.deepEqual(x.posts(), []);
+  assert.equal(x.st().games["3"].how, "forced");
+
+  const miss = chosen("misses");
+  await miss.sync();
+  miss.use(advanced());
+  await miss.sync();
+  miss.clear();
+  miss.use(data(19, { g3: { final: true }, g4: { forced: { ...force, activity: [4, 2] } as never } }));
+  await miss.sync();
+  assert.match(miss.posts().join(), /Recounted.*only misses count/);
+  assert.deepEqual(miss.totals().user4, [0, 1]);
+});
+
+test("/set before the advance doesn't promise a count for a playoff result that won't be", async () => {
+  for (const [to, kind, games, args] of [["played", "sim", SETS[0][1], SETS[0][2]], ["misses", "played", SETS[3][1], SETS[3][2]], ["none", "sim", SETS[0][1], SETS[0][2]]] as const) {
+    const x = setting({ ...SAVED[to] });
+    await x.sync();
+    const r = await slashSet(x, 4, kind, data(18, games), args);
+    assert.doesNotMatch(r.reply, /counts it in that week's wrap-up/, `${to} ${kind}: ${r.reply}`);
+  }
+});

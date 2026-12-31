@@ -1465,8 +1465,8 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
     const prev = st.games[String(g.id)];
     const { note } = ruleFor(st, w);
     if (!prev && !st.wrapped.includes(w)) {
-      // a force or disconnect whose result doesn't count here won't be counted at the wrap-up either
-      const never = notCounted(st, w) || (Boolean(g.forced || g.disconnect) && unsaid(st, w, judge(d, g, st)));
+      // a result already decided (forced, disconnected or played) that doesn't count here won't be at the wrap-up either
+      const never = notCounted(st, w) || (Boolean(g.forced || g.disconnect || g.final) && unsaid(st, w, judge(d, g, st)));
       return never ? note : " Activity counts it in that week's wrap-up after the advance.";
     }
     if (rankOf(w) < rankOf(st.start)) return "";
