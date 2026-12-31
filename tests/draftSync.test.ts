@@ -153,11 +153,17 @@ test("the class found: it is posted and the reply says how many teams", async ()
   assert.equal(w.messages("draftrecap").length, 8);
 });
 
-test("the sync's own update posted it first: the reply still says so", async () => {
+test("the sync's own update only holds it: /draftsync posts it", async () => {
   const w = await world();
   const { d } = deps(w, { after: () => arrive(w.data) });
   const wait = d.waitFor;
-  d.waitFor = async (...a) => { const run = await wait(...a); const { runDraft } = await import("../src/lib/discord/draftRun"); await runDraft("test", { from: "sync" }, w.deps); return run; };
+  d.waitFor = async (...a) => {
+    const run = await wait(...a);
+    const { runDraft } = await import("../src/lib/discord/draftRun");
+    await runDraft("test", { from: "sync" }, w.deps);
+    assert.equal(w.messages("draftrecap").length, 0);
+    return run;
+  };
   assert.match(await finish(await send(w, d)), /8 teams posted/);
   assert.equal(w.messages("draftrecap").length, 8);
 });
@@ -226,7 +232,7 @@ test("an earlier draft's recap still posting is named, and isn't called the new 
   w.fail((m, p) => m === "POST" && p.includes(w.state().recapId!), "403", 99);
   arrive(w.data);
   const { runDraft } = await import("../src/lib/discord/draftRun");
-  await runDraft("test", { from: "sync" }, w.deps);
+  await runDraft("test", { from: "draftsync" }, w.deps);
   w.data.season.year = 2029;
   await setDraftDate("test", "3/20/2030", "8pm", w.deps);
   assert.equal(w.state().recap!.apart, 2029);
@@ -234,4 +240,47 @@ test("an earlier draft's recap still posting is named, and isn't called the new 
   assert.match(text, /The 2029 draft class is still being posted: 0 of 8 teams so far/);
   assert.match(text, /no new draft class in this export yet/);
   assert.doesNotMatch(text, /draft class is in/);
+});
+
+test("a class a sync already holds stays open to /draftsync after the season turns", async () => {
+  const w = await world();
+  arrive(w.data);
+  const { runDraft } = await import("../src/lib/discord/draftRun");
+  await runDraft("test", { from: "sync" }, w.deps);
+  w.data.season.year = 2029;
+  w.data.season.stage = 0;
+  for (const p of w.data.players) p.yearsPro = 1;
+  assert.match(await finish(await send(w, deps(w, { result: "unchanged" }).d)), /2029 draft class is in: 8 teams posted/);
+});
+
+test("the channels stay busy: the reply says the class isn't posted and to run it again", async () => {
+  const w = await world();
+  const { runDraft } = await import("../src/lib/discord/draftRun");
+  const { d } = deps(w, { after: () => arrive(w.data) });
+  const wait = d.waitFor;
+  d.waitFor = async (...a) => { const run = await wait(...a); await runDraft("test", { from: "sync" }, w.deps); w.busy = true; return run; };
+  const text = await finish(await send(w, d));
+  assert.match(text, /2029 draft class is in, but it isn't posted yet\. Run `\/draftsync` again/);
+  // the cron doesn't start it
+  w.busy = false;
+  await runDraft("test", { from: "cron" }, w.deps);
+  assert.equal(w.messages("draftrecap").length, 0);
+  w.now += 10 * MIN;
+  assert.match(await finish(await send(w, deps(w).d)), /8 teams posted/);
+});
+
+test("an older class posted and the new one stuck: the reply reports the one still going", async () => {
+  const w = await world();
+  arrive(w.data);
+  const { runDraft } = await import("../src/lib/discord/draftRun");
+  w.fail((m, p) => m === "POST" && p.includes(w.state().recapId!), "403", 1);
+  await runDraft("test", { from: "draftsync" }, w.deps);
+  w.data.season.year = 2029;
+  await setDraftDate("test", "3/20/2030", "8pm", w.deps);
+  const text = await finish(await send(w, deps(w, { after: () => {
+    for (let r = 1; r <= 7; r++) for (let t = 1; t <= 32; t++) w.data.players.push(drafted(9000 + r * 100 + t, t, r, t, 2030));
+    w.fail((m, _p, b) => m === "POST" && String(b.content).includes("2030 draft class"), "403", 99);
+  } }).d));
+  assert.equal(w.said("draftrecap", "your 2029 draft class").length, 8);
+  assert.match(text, /0 of 8 teams are posted so far/);
 });

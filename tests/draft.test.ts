@@ -22,6 +22,8 @@ console.error = () => {};
 const START = Date.parse(DRAFT_AT);
 const at = (w: World, minutesBefore: number) => { w.now = START - minutesBefore * MIN; };
 const run = (w: World, from: RunFrom = "cron") => runDraft("test", { from }, w.deps);
+/** The draft step of /draftsync: the only run that starts posting the classes. */
+const draftsync = (w: World) => run(w, "draftsync");
 const setUp = (w: World) => draftChannelsCmd("test", false, w.deps);
 const setDate = (w: World, date = "4/20", time = "8pm") => setDraftDate("test", date, time, w.deps);
 /** Channels set up and the date set, days ahead. */
@@ -577,7 +579,7 @@ test("the synced class: one message per user team with its role, CPU teams skipp
   await save(w, { "1-9": 1 });
   at(w, -200);
   arrive(w.data);
-  await run(w, "sync");
+  await draftsync(w);
   const posts = w.messages("draftrecap");
   assert.equal(posts.length, 8);
   assert.match(posts[0].content, /<@&70011> \*\*Buffalo Bisons\*\*: your 2029 draft class\./);
@@ -674,7 +676,7 @@ async function stuckRecap(w: World) {
   w.fail((m, p) => m === "POST" && p.includes(w.state().recapId!), "403", 1000);
   w.now = Date.parse(DRAFT_AT) + 24 * 60 * MIN;
   arrive(w.data);
-  await run(w, "sync");
+  await draftsync(w);
   assert.equal(w.messages("draftrecap").length, 0);
 }
 const NEXT_AT = "2029-06-02T00:00:00.000Z";
@@ -687,7 +689,6 @@ test("a recap that keeps failing doesn't hold back the next draft's post, tag, e
   const r = await setDate(w, "6/1");
   assert.equal(r.ok, true);
   assert.match(r.message, /Updated: the #draft post, the calendar event, the board\./);
-  assert.match(r.message, /Some draft classes are still to be posted/);
   assert.equal(w.state().at, NEXT_AT);
   assert.equal(w.state().year, 2030);
   assert.equal(w.state().lastYear, 2029);
@@ -706,8 +707,8 @@ test("a recap that keeps failing doesn't hold back the next draft's post, tag, e
   w.fails.length = 0;
   await press(w, "u2", "out");
   const before = { post: w.state().post?.id, answers: JSON.stringify(w.state().answers), rem: JSON.stringify(w.state().rem) };
-  await run(w, "sync");
-  await run(w, "sync");
+  await run(w);
+  await run(w);
   assert.equal(w.said("draftrecap", "your 2029 draft class").length, 8);
   assert.equal(w.messages("draftrecap").length, 8);
   assert.equal(w.state().recap, undefined);
@@ -722,11 +723,11 @@ test("a recap stuck part-way keeps what it posted when the next date is set", as
   w.fail((m, _p, b) => m === "POST" && String(b.content).includes("Miami"), "timeout", 1000);
   w.now = Date.parse(DRAFT_AT) + 24 * 60 * MIN;
   arrive(w.data);
-  await run(w, "sync");
+  await draftsync(w);
   assert.equal(w.messages("draftrecap").length, 7);
   await setDate(w, "6/1");
   w.fails.length = 0;
-  await run(w, "sync");
+  await run(w);
   assert.equal(w.messages("draftrecap").length, 8);
   assert.equal(w.state().last?.teams, 8);
 });
@@ -756,6 +757,8 @@ test("a date set while another run holds the lock still keeps the old class to p
   assert.doesNotMatch(r.message, /Updated:/);
   w.busy = false;
   await run(w, "sync");
+  assert.equal(w.messages("draftrecap").length, 0);
+  await draftsync(w);
   assert.equal(w.said("draftrecap", "your 2029 draft class").length, 8);
   assert.equal(w.state().at, NEXT_AT);
   assert.equal(w.said("draft", "**2030 draft**:").length, 1);
@@ -810,18 +813,23 @@ test("an empty export gives no draft year, rookie baseline or order", async () =
 test("a draft run before its date: the recap posts, the event comes off the calendar, no reminders follow", async () => {
   const w = await ready();
   arrive(w.data);
-  await run(w, "sync");
+  await draftsync(w);
   assert.equal(w.messages("draftrecap").length, 8);
   assert.equal(w.events.length, 0);
   at(w, 60); await run(w);
   assert.equal(reminders(w, "reminder:"), 0);
 });
 
-test("recap off: nothing posted, the draft still clears", async () => {
+test("recap off: a sync holds the class, and /draftsync finishes the draft without posting", async () => {
   const w = await ready({ draft: { opts: { recap: false } } });
   arrive(w.data);
   await run(w, "sync");
+  assert.equal(w.state().at, DRAFT_AT);
+  assert.equal(w.state().held?.year, 2029);
+  await draftsync(w);
   assert.equal(w.messages("draftrecap").length, 0);
+  assert.equal(w.state().held, undefined);
+  assert.equal(w.state().recap, undefined);
   assert.equal(w.state().at, undefined);
   assert.equal(w.state().last!.off, true);
 });
@@ -830,7 +838,7 @@ test("the next draft: a date set after the recap makes a fresh post, and the old
   const w = await ready();
   at(w, -200);
   arrive(w.data);
-  await run(w, "sync");
+  await draftsync(w);
   w.data.season.year = 2029;
   const r = await setDate(w, "3/20/2030", "8pm");
   assert.equal(r.ok, true);
@@ -840,15 +848,17 @@ test("the next draft: a date set after the recap makes a fresh post, and the old
   assert.match((await draftAnswer("test", "out", 0, user(w, "u1", "BUF"), GUILD, w.deps)).message, /earlier draft/);
 });
 
-test("a date set while last draft's recap is still unfinished finishes that one first", async () => {
+test("a date set while last draft's recap is still unfinished: the cron finishes that one", async () => {
   const w = await ready();
   at(w, -200);
   arrive(w.data);
   w.fail((m, p) => m === "POST" && p.includes(w.state().recapId!), "403");
-  await run(w, "sync");
+  await draftsync(w);
   assert.equal(w.messages("draftrecap").length, 0);
   w.data.season.year = 2029;
   await setDate(w, "3/20/2030", "8pm");
+  assert.equal(w.messages("draftrecap").length, 0);
+  assert.equal((await cron(w)).length, 1);
   assert.equal(w.messages("draftrecap").length, 8);
   assert.equal(w.state().at, "2030-03-21T00:00:00.000Z");
   assert.equal(w.state().year, 2030);
@@ -859,27 +869,52 @@ test("an old recap that was stuck posts its own class, also once a newer class i
   at(w, -200);
   arrive(w.data);
   w.fail((m, p) => m === "POST" && p.includes(w.state().recapId!), "403", 99);
-  await run(w, "sync");
+  await draftsync(w);
   w.data.season.year = 2029;
   await setDate(w, "3/20/2030", "8pm");
   assert.equal(w.state().recap!.apart, 2029);
   for (let r = 1; r <= 7; r++) for (let t = 1; t <= 32; t++) w.data.players.push(drafted(9000 + r * 100 + t, t, r, t, 2030));
-  w.fails.length = 0;
   await run(w, "sync");
+  assert.equal(w.state().held?.year, 2030);
+  w.fails.length = 0;
+  // the cron finishes only the one /draftsync started
+  await run(w);
+  await run(w);
+  assert.equal(w.messages("draftrecap").length, 8);
+  assert.equal(w.state().held?.year, 2030);
+  await draftsync(w);
+  assert.equal(w.said("draftrecap", "your 2030 draft class").length, 8);
   const post = w.messages("draftrecap").find((m) => m.content.includes("Buffalo") && m.content.includes("your 2029 draft class"))!;
   assert.match(post.embeds![0].title!, /2029 draft class \(7\)/);
   assert.match(post.embeds![0].description!, /Rookie5101\b/);
   assert.doesNotMatch(post.embeds![0].description!, /Rookie9101\b/);
 });
 
+test("/draftsync with an older class still unposted posts it, then the new one, in one go", async () => {
+  const w = await ready();
+  at(w, -200);
+  arrive(w.data);
+  await run(w, "sync");
+  w.data.season.year = 2029;
+  await setDate(w, "3/20/2030", "8pm");
+  w.fail((m, p) => m === "POST" && p.includes(w.state().recapId!), "403", 1);
+  await draftsync(w);
+  assert.equal(w.state().recap?.apart, 2029);
+  for (let r = 1; r <= 7; r++) for (let t = 1; t <= 32; t++) w.data.players.push(drafted(9000 + r * 100 + t, t, r, t, 2030));
+  await draftsync(w);
+  assert.equal(w.said("draftrecap", "your 2029 draft class").length, 8);
+  assert.equal(w.said("draftrecap", "your 2030 draft class").length, 8);
+  assert.deepEqual([w.state().held, w.state().recap, w.state().lastYear], [undefined, undefined, 2030]);
+});
+
 test("a later sync with a newer rookie year never posts a team twice", async () => {
   const w = await ready();
   w.fail((m, p, b) => m === "POST" && String(b.content).includes("Miami"), "timeout");
   arrive(w.data);
-  await run(w, "sync");
+  await draftsync(w);
   assert.equal(w.messages("draftrecap").length, 7);
   w.data.players.push({ ...w.data.players.at(-1)!, id: 99999, draft: { round: 7, pick: 1, year: 2029, ea: 2030 } });
-  await run(w, "sync");
+  await run(w);
   assert.equal(w.messages("draftrecap").length, 8);
   assert.equal(classOf(w, "Buffalo").length, 1);
 });
@@ -888,7 +923,7 @@ test("a team without a role is still posted, and the admin is told", async () =>
   const w = await ready();
   w.roles = w.roles.filter((r) => r.name !== "Bisons");
   arrive(w.data);
-  const r = await run(w, "admin");
+  const r = await draftsync(w);
   assert.equal(w.messages("draftrecap").length, 8);
   assert.match(r.notes.join(" "), /No Discord role for BUF/);
 });
@@ -898,18 +933,250 @@ test("a recap that runs out of time carries on next run, each team once", async 
   arrive(w.data);
   const dc = w.deps.dc;
   w.deps.dc = async (...a) => { if (a[0] === "POST") w.now += 20_000; return dc(...a); };
-  await runDraft("test", { from: "sync", endsAt: w.now + 50_000 }, w.deps);
+  await runDraft("test", { from: "draftsync", endsAt: w.now + 50_000 }, w.deps);
   const first = w.messages("draftrecap").length;
   assert.ok(first > 0 && first < 8, String(first));
   assert.ok(w.state().retry);
-  await run(w, "sync");
-  await run(w, "sync");
+  await run(w);
+  await run(w);
   assert.equal(w.messages("draftrecap").length, 8);
+});
+
+// ---------- only /draftsync posts the classes ----------
+
+const cron = (w: World) => draftCron([{ slug: "test", draft: w.state() }], w.deps);
+const answer = (w: World) => draftAnswer("test", "out", w.state().seq ?? 0, user(w, "u1", "BUF"), GUILD, w.deps);
+/** Days after the draft, the class is in and a sync has seen it. */
+async function waiting() {
+  const w = await ready();
+  await press(w, "u2", "out");
+  await save(w, { "1-9": 1 });
+  w.now = START + 24 * 60 * MIN;
+  arrive(w.data);
+  await run(w, "sync");
+  return w;
+}
+
+test("an ordinary run with the whole class posts nothing, clears nothing and shows it waiting", async () => {
+  const w = await ready();
+  await press(w, "u2", "out");
+  await save(w, { "1-9": 1 });
+  at(w, -200);
+  const before = { seen: snapshot(w), drawn: w.drawn.length };
+  arrive(w.data);
+  for (const from of ["sync", "cron", "admin", "button"] as const) {
+    const r = await run(w, from);
+    assert.deepEqual([r.failed, r.notes], [false, []], from);
+  }
+  await setUp(w);
+  await saveDraftSettings("test", { attend: true }, w.deps);
+  assert.equal(w.messages("draftrecap").length, 0);
+  assert.equal(snapshot(w), before.seen);
+  assert.equal(w.drawn.length, before.drawn);
+  const st = w.state();
+  assert.deepEqual([st.held, st.recap, st.retry], [{ year: 2029, ea: 2029 }, undefined, undefined]);
+  assert.deepEqual([st.at, Object.keys(st.answers!), st.verified?.year, st.lastYear], [DRAFT_AT, ["1"], 2029, undefined]);
+  const view = (await draftView("test", w.deps))!;
+  assert.equal(view.waiting, 2029);
+  assert.equal(view.status.find((s) => s.label === "Draft class recap")!.value, "Waiting for /draftsync");
+  await draftsync(w);
+  await draftsync(w);
+  await run(w, "sync");
+  assert.equal(w.said("draftrecap", "your 2029 draft class").length, 8);
+  assert.equal(w.messages("draftrecap").length, 8);
+  assert.deepEqual([w.state().at, w.state().held, w.state().last?.teams], [undefined, undefined, 8]);
+  assert.equal((await draftView("test", w.deps))!.waiting, null);
+});
+
+test("/draftsync before the class is in posts and holds nothing", async () => {
+  const w = await ready();
+  partClass(w, 6, 31);
+  await draftsync(w);
+  assert.equal(w.messages("draftrecap").length, 0);
+  assert.deepEqual([w.state().held, w.state().recap, w.state().at], [undefined, undefined, DRAFT_AT]);
+});
+
+test("a class in before the draft's time: no reminder, and the cron never starts the recap", async () => {
+  const w = await ready();
+  arrive(w.data);
+  await run(w, "sync");
+  at(w, 55);
+  await cron(w);
+  w.lg.settings.draft = { ...w.state(), retry: new Date(w.now + 60 * MIN).toISOString() };
+  assert.equal((await cron(w)).length, 1);
+  assert.equal(reminders(w, "reminder:"), 0);
+  assert.equal(w.messages("draftrecap").length, 0);
+  assert.equal(w.state().recap, undefined);
+});
+
+test("a recap /draftsync started and that fails part-way is finished by the cron, each team once", async () => {
+  const w = await ready();
+  arrive(w.data);
+  await run(w, "sync");
+  w.fail(posting("Miami"), "timeout", 2);
+  await draftsync(w);
+  assert.equal(w.messages("draftrecap").length, 7);
+  // other runs neither post the rest nor stop the cron trying
+  for (const from of ["sync", "admin", "button"] as const) await run(w, from);
+  await saveDraftSettings("test", { attend: true }, w.deps);
+  assert.equal(w.messages("draftrecap").length, 7);
+  assert.ok(w.state().retry);
+  await cron(w);
+  assert.equal(w.messages("draftrecap").length, 7);
+  await cron(w);
+  assert.equal(w.messages("draftrecap").length, 8);
+  assert.equal(classOf(w, "Miami").length, 1);
+  // nor was it held a second time, to be posted again
+  assert.deepEqual([w.state().recap, w.state().held, w.state().retry, w.state().last?.teams], [undefined, undefined, undefined, 8]);
+  assert.equal((await cron(w)).length, 0);
+});
+
+test("the cron's retry is set before the first class is sent, for a run that is cut off", async () => {
+  const w = await ready();
+  arrive(w.data);
+  const dc = w.deps.dc;
+  let during: boolean | undefined;
+  w.deps.dc = async (...a) => { if (a[0] === "POST" && a[1].includes(w.state().recapId!)) during ??= draftDue(w.state(), w.now); return dc(...a); };
+  await draftsync(w);
+  assert.equal(during, true);
+});
+
+test("a recap stuck past the retry time says to run /draftsync", async () => {
+  const w = await ready();
+  await stuckRecap(w);
+  const value = async () => (await draftView("test", w.deps))!.status.find((s) => s.label === "Draft class recap")!.value;
+  assert.equal(await value(), "0 of 8 teams posted");
+  w.now += 3 * 60 * MIN;
+  assert.equal(await value(), "0 of 8 teams posted (run /draftsync to post the rest)");
+});
+
+for (const [name, at_] of [["/draftchannels", async (w: World) => { await setUp(w); await setDate(w); }], ["/draft set", async (w: World) => { await setDate(w); await setUp(w); }]] as const) {
+  test(`a class already in when ${name} is first run is never posted`, async () => {
+    const w = draftWorld();
+    arrive(w.data);
+    w.data.season.year = 2029;
+    await at_(w);
+    await run(w, "sync");
+    await draftsync(w);
+    await run(w);
+    assert.equal(w.messages("draftrecap").length, 0);
+    assert.deepEqual([w.state().held, w.state().recap, w.state().at], [undefined, undefined, DRAFT_AT]);
+  });
+}
+
+test("a waiting class stays waiting when a round 7 rookie leaves the export", async () => {
+  const w = await waiting();
+  w.data.players.find((p) => p.id === 5701 + 31)!.gone = true;
+  assert.equal(classArrived(w.data, 2028), false);
+  const drawn = w.drawn.length;
+  trade(w, 1, 10, 2); // the board isn't redrawn for it
+  await saveDraftSettings("test", { times: [0, 0, 0, 0, 0, 0, 0] }, w.deps); // nor the post
+  await run(w, "sync");
+  assert.equal(w.drawn.length, drawn);
+  assert.equal((await draftView("test", w.deps))!.waiting, 2029);
+  assert.match((await answer(w)).message, /draft is over/);
+  assert.match((await save(w, { "1-9": 2 })).message, /over or has changed/);
+  await draftsync(w);
+  assert.equal(w.messages("draftrecap").length, 8);
+});
+
+test("a date set for a waiting class that no longer looks whole still keeps it for /draftsync", async () => {
+  const w = await waiting();
+  w.data.players.find((p) => p.id === 5701 + 31)!.gone = true;
+  w.data.season.year = 2029;
+  await setDate(w, "3/20/2030", "8pm");
+  assert.deepEqual(w.state().held, { year: 2029, ea: 2029, apart: true });
+  assert.deepEqual([w.state().year, w.state().answers, w.state().verified], [2030, undefined, undefined]);
+  await draftsync(w);
+  assert.equal(w.said("draftrecap", "your 2029 draft class").length, 8);
+  assert.equal(w.state().at, "2030-03-21T00:00:00.000Z");
+});
+
+test("the class seen but the settings not readable just then: that draft's page is still left alone", async () => {
+  const w = await ready();
+  arrive(w.data);
+  trade(w, 1, 10, 2);
+  const drawn = w.drawn.length;
+  const update = w.deps.update;
+  let n = 0;
+  // the run's third read of the settings is the one that would hold the class
+  w.deps.update = async (id, mutate) => (++n === 3 ? { ok: false, error: "read failed" } : update(id, mutate));
+  const r = await run(w, "sync");
+  assert.match(r.notes.join(" "), /Couldn't save that the draft class is in/);
+  assert.equal(w.drawn.length, drawn);
+});
+
+test("a waiting class outlives the season: the draft year, the post and the board stay", async () => {
+  const w = await waiting();
+  const before = snapshot(w);
+  w.data.season.year = 2029;
+  for (const p of w.data.players) p.yearsPro = 1;
+  await run(w, "sync");
+  await setUp(w);
+  assert.equal(w.state().year, 2029);
+  assert.equal(snapshot(w), before);
+  await draftsync(w);
+  assert.equal(w.said("draftrecap", "your 2029 draft class").length, 8);
+  assert.equal(w.state().lastYear, 2029);
+});
+
+test("a date set while the class waits is the next draft's, and the class goes on waiting", async () => {
+  const w = await waiting();
+  w.data.season.year = 2029;
+  const r = await setDate(w, "3/20/2030", "8pm");
+  assert.match(r.message, /2029 draft class is still waiting for `\/draftsync`/);
+  await run(w, "sync");
+  await run(w);
+  assert.equal(w.messages("draftrecap").length, 0);
+  assert.deepEqual(w.state().held, { year: 2029, ea: 2029, apart: true });
+  assert.equal(w.said("draft", "**2030 draft**:").length, 1);
+  assert.equal((await answer(w)).saved, true);
+  assert.equal((await save(w)).ok, false); // the helper saves the 2029 order
+  await draftsync(w);
+  assert.equal(w.said("draftrecap", "your 2029 draft class").length, 8);
+  assert.deepEqual([w.state().at, w.state().year, Object.keys(w.state().answers!)], ["2030-03-21T00:00:00.000Z", 2030, ["1"]]);
+});
+
+test("/draft set landing as /draftsync starts the recap: the new date is kept", async () => {
+  const w = await waiting();
+  const update = w.deps.update;
+  w.deps.update = async (id, mutate) => {
+    // just before the write that starts the recap, the held class becomes the earlier draft's
+    const probe = mutate(structuredClone(w.lg.settings)) as { draft?: { recap?: unknown } } | null;
+    if (probe?.draft?.recap && w.state().held && !w.state().held!.apart) w.lg.settings.draft = { ...w.state(), held: { ...w.state().held!, apart: true }, at: NEXT_AT };
+    return update(id, mutate);
+  };
+  await draftsync(w);
+  assert.equal(w.messages("draftrecap").length, 8);
+  assert.equal(w.state().at, NEXT_AT);
+});
+
+test("a class never posted makes way for the next one", async () => {
+  const w = await waiting();
+  w.data.season.year = 2029;
+  await setDate(w, "3/20/2030", "8pm");
+  for (let r = 1; r <= 7; r++) for (let t = 1; t <= 32; t++) w.data.players.push(drafted(9000 + r * 100 + t, t, r, t, 2030));
+  await run(w, "sync");
+  assert.deepEqual(w.state().held, { year: 2030, ea: 2030 });
+  await draftsync(w);
+  assert.equal(w.said("draftrecap", "your 2030 draft class").length, 8);
+  assert.equal(w.messages("draftrecap").length, 8);
+});
+
+test("a sync that can't save that the class is in says so and tries again", async () => {
+  const w = await ready();
+  arrive(w.data);
+  w.writeFails = (next) => next.held !== undefined;
+  const r = await run(w, "sync");
+  assert.equal(r.failed, true);
+  assert.match(r.notes.join(" "), /Couldn't save that the draft class is in/);
+  assert.ok(w.state().retry);
+  assert.equal(w.messages("draftrecap").length, 0);
 });
 
 // ---------- every recorded send, every way it can fail ----------
 
-type Send = { name: string; before: () => Promise<World>; due: (w: World) => void; is: (method: string, path: string, body: Record<string, unknown>) => boolean; count: (w: World) => number; record: (next: import("../src/lib/draft/state").DraftState) => boolean };
+type Send = { name: string; before: () => Promise<World>; due: (w: World) => void; is: (method: string, path: string, body: Record<string, unknown>) => boolean; count: (w: World) => number; record: (next: import("../src/lib/draft/state").DraftState) => boolean; /** The run that starts it (unset: the cron). */ first?: RunFrom };
 const posting = (needle: string) => (method: string, _p: string, body: Record<string, unknown>) => method === "POST" && String(body.content ?? "").includes(needle);
 const SENDS: Send[] = [
   { name: "the #draft post", before: async () => { const w = draftWorld(); w.fail(posting("**2029 draft**:"), "403"); await setUp(w); return w; }, due: () => {}, is: posting("**2029 draft**:"), count: (w) => w.said("draft", "**2029 draft**:").length, record: (s) => Boolean(s.post?.id) },
@@ -918,7 +1185,7 @@ const SENDS: Send[] = [
   { name: "the new-time line", before: async () => { const w = await ready(); w.fail(posting("New draft time"), "403"); await setDate(w, "4/22"); return w; }, due: () => {}, is: posting("New draft time"), count: (w) => w.said("draft", "New draft time").length, record: (s) => Boolean(s.line?.id && s.line.at !== DRAFT_AT) },
   { name: "the 1-hour reminder", before: () => ready(), due: (w) => at(w, 58), is: posting("1-hour reminder"), count: (w) => reminders(w, "1-hour reminder"), record: (s) => Boolean(s.rem?.["60"]?.id) },
   { name: "the 10-minute reminder", before: () => ready(), due: (w) => at(w, 9), is: posting("10-minute reminder"), count: (w) => reminders(w, "10-minute reminder"), record: (s) => Boolean(s.rem?.["10"]?.id) },
-  { name: "a team's recap", before: () => ready(), due: (w) => arrive(w.data), is: posting("Buffalo"), count: (w) => (w.channel("draftrecap") ? classOf(w, "Buffalo").length : 0), record: (s) => Boolean(s.recap?.posts["1"]?.id) },
+  { name: "a team's recap", before: () => ready(), due: (w) => arrive(w.data), is: posting("Buffalo"), count: (w) => (w.channel("draftrecap") ? classOf(w, "Buffalo").length : 0), record: (s) => Boolean(s.recap?.posts["1"]?.id), first: "draftsync" },
 ];
 
 for (const s of SENDS) {
@@ -927,7 +1194,7 @@ for (const s of SENDS) {
       const w = await s.before();
       s.due(w);
       w.fail(s.is, mode);
-      const r = await run(w);
+      const r = await run(w, s.first);
       assert.equal(r.failed, true, "the run says something is left");
       assert.equal(s.count(w), mode === "lost" ? 1 : 0);
       await run(w);
@@ -942,10 +1209,10 @@ for (const s of SENDS) {
     s.due(w);
     w.readFails = true;
     const calls = w.calls.filter((c) => c.startsWith("POST")).length;
-    await run(w);
+    await run(w, s.first);
     assert.equal(w.calls.filter((c) => c.startsWith("POST")).length, calls);
     w.readFails = false;
-    await run(w);
+    await run(w, s.first);
     assert.equal(s.count(w), 1);
   });
 
@@ -953,11 +1220,11 @@ for (const s of SENDS) {
     const w = await s.before();
     s.due(w);
     w.writeFails = () => true;
-    const r = await run(w);
+    const r = await run(w, s.first);
     assert.equal(r.failed, true);
     assert.equal(s.count(w), 0);
     w.writeFails = null;
-    await run(w);
+    await run(w, s.first);
     assert.equal(s.count(w), 1);
   });
 
@@ -966,7 +1233,7 @@ for (const s of SENDS) {
     s.due(w);
     let refusing = true;
     w.writeFails = (next) => refusing && s.record(next);
-    await run(w);
+    await run(w, s.first);
     assert.equal(s.count(w), 1);
     await run(w);
     assert.equal(s.count(w), 1);
@@ -980,7 +1247,7 @@ for (const s of SENDS) {
     const w = await s.before();
     s.due(w);
     w.fail(s.is, "lost");
-    await run(w);
+    await run(w, s.first);
     w.fail((m, p) => m === "GET" && p.endsWith("/messages?limit=100"), "403", 20);
     await run(w);
     await run(w);
@@ -1054,10 +1321,11 @@ test("a recap channel deleted halfway: the new one gets every team", async () =>
   const w = await ready();
   w.fail(posting("Miami"), "timeout");
   arrive(w.data);
-  await run(w, "sync");
+  await draftsync(w);
   w.channels = w.channels.filter((c) => c.name !== "draftrecap");
   await run(w);
   await setUp(w);
+  await run(w);
   assert.equal(w.messages("draftrecap").length, 8);
 });
 
@@ -1282,6 +1550,8 @@ test("once the class has synced, saves and presses are refused and the board is 
   assert.match((await save(w, { "1-9": 1 })).message, /over or has changed/);
   await run(w, "sync");
   assert.equal(w.drawn.length, drawn);
+  assert.match((await draftAnswer("test", "out", 0, user(w, "u1", "BUF"), GUILD, w.deps)).message, /draft is over/);
+  await draftsync(w);
   assert.match((await draftAnswer("test", "out", 0, user(w, "u1", "BUF"), GUILD, w.deps)).message, /earlier draft/);
 });
 
@@ -1384,20 +1654,23 @@ test("a date set for the next draft while the recap is still posting is kept", a
   const w = await ready();
   at(w, -200);
   arrive(w.data);
-  w.fail((m, p) => m === "POST" && p.includes(w.state().recapId!), "403", 2);
-  await run(w, "sync");
+  w.fail((m, p) => m === "POST" && p.includes(w.state().recapId!), "403", 1);
+  await draftsync(w);
   w.data.season.year = 2029;
   await setDate(w, "3/20/2030", "8pm");
+  await run(w);
   assert.equal(w.messages("draftrecap").length, 8);
   assert.equal(w.state().at, "2030-03-21T00:00:00.000Z");
 });
 
-test("a date set before the sync's call has run the recap is kept too", async () => {
+test("a date set before any run has seen the class keeps both, and posts nothing", async () => {
   const w = await ready();
   at(w, -200);
   arrive(w.data);
   w.data.season.year = 2029;
   await setDate(w, "3/20/2030", "8pm");
+  assert.equal(w.messages("draftrecap").length, 0);
+  await draftsync(w);
   assert.equal(w.messages("draftrecap").length, 8);
   assert.equal(w.state().at, "2030-03-21T00:00:00.000Z");
 });

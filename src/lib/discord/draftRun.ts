@@ -447,13 +447,14 @@ async function sendRecap(ctx: Ctx): Promise<void> {
   const ea = rookieBase(d);
   // an unfinished recap is finished as it was started, whatever a later sync says: no team is posted twice
   if (!st.recap) {
-    const held = st.held;
-    if (ctx.from !== "draftsync" || !held) return;
+    if (!st.held) return;
     const act = readActivity(ctx.lg);
     const todo = d.teams.filter((t) => userRunTeam(act, d, t)).map((t) => t.id);
     const made = await ctx.patch((s) => {
-      if (s.recap || !s.held) return false;
-      s.recap = { ea: held.ea, todo, posts: {}, ...(held.apart ? { apart: held.year } : { at: s.at }) };
+      // as it is now: /draft set may just have made it the earlier draft's (it takes no lock)
+      const now = s.held;
+      if (s.recap || !now) return false;
+      s.recap = { ea: now.ea, todo, posts: {}, ...(now.apart ? { apart: now.year } : { at: s.at }) };
       delete s.held;
       // set before anything is sent: a run that is cut off is still finished by the cron
       s.retry = new Date(ctx.deps.now() + RETRY_MS).toISOString();
@@ -563,7 +564,8 @@ async function pass(ctx: Ctx): Promise<void> {
     if (arrived) {
       // remembered once seen: a later export (a rookie gone, the next season) mustn't lose it
       const held = await ctx.patch((s) => {
-        if ((s.recap && !s.recap.apart) || (s.held && !classArrived(d, s.held.ea))) return false;
+        // never over a recap that is running: it would be posted a second time
+        if (s.recap && !s.recap.apart) return false;
         s.held = { year: s.year ?? newestClass(d), ea: rookieBase(d) };
       });
       if (!held.saved) ctx.fail("Couldn't save that the draft class is in.");
