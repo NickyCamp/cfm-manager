@@ -2926,7 +2926,8 @@ test("pay: used, then its miss fixed to played: unpaid it just counts the games;
 });
 
 test("sheet season: a used one is owed there, sent once from its row, and a second is a difference at the same amount", async () => {
-  const x = pays(2, 0, { grants: [grant("alpha", 2, 2029)] });
+  // Bravo missed one there too and used nothing: no row
+  const x = pays(2, 0, { grants: [grant("alpha", 2, 2029)], bravo: true });
   assert.deepEqual((await x.view()).seasons, [2028, 2027]);
   const a = x.use(2026);
   const v = await x.view(2026);
