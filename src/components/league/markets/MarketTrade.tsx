@@ -3,7 +3,6 @@ import type React from "react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { prices, quoteBuy, type PriceIndex, MAX_BET_DOLLARS, MAX_BET_TICKETS } from "@/lib/league/marketTypes";
-import { rulesForBook } from "@/lib/marketMode";
 import type { SharedState } from "@/lib/marketStore";
 import { Chance, Delta, MiniBadge, type TeamLite } from "./bits";
 import type { BoardOutcome } from "./MarketsBoard";
@@ -33,7 +32,7 @@ export function MarketTrade({ slug, mkey, title, settled, closed, status, outcom
   // Option B limits (/prizerules): room left on this game and on this player prop, from the viewer's open bets
   // playoff rounds scale the caps by the game's own week (rulesForBook)
   const base = B ? shared?.prize?.rules : undefined;
-  const rules = base && week ? rulesForBook(base, week.book) : base;
+  const rules = week?.rules ?? base;
   const isProp = mkey.startsWith("props-");
   const stakeOn = (f: (p: { m: string; o: string }) => boolean) => (shared?.positions || []).filter(f).reduce((a, p) => a + Math.max(0, p.cost), 0);
   const propGroup = (oid: string) => oid.split(":").slice(0, 2).join(":");
