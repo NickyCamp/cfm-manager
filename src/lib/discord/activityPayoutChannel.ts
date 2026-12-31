@@ -17,6 +17,7 @@
 // Everything here is apart from activity tracking: a failure costs this channel only.
 import { createHash } from "node:crypto";
 import { depsForAdmin, NO_TICKETS, postPayouts, seasonView, type PayoutDeps, type PayoutView } from "@/lib/activityPayouts/api";
+import { PAYMENT_BUSY } from "@/lib/activityPayouts/paidOn";
 import { inPayAll, oneAtATime, postingOn, remaining, type PayoutRow } from "@/lib/activityPayouts/rules";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { getLeagueData } from "@/lib/league/load";
@@ -26,7 +27,7 @@ import { isLeagueAdmin, notAdmin, type AdminCheckable } from "./admin";
 import type { FileUpload } from "./api";
 import { renderPayouts, type PayoutPicture } from "./activityPayoutImage";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
-import { LOCK_UNCHECKED, namedLock } from "./lock";
+import { LOCK_UNCHECKED, LOCK_UNREAD, namedLock } from "./lock";
 import { drawPng } from "./pictures";
 import { dc, dcWithFiles, sleep, withMaxWait } from "./rest";
 import { botOnly, botUserId, makeChannel } from "./tradeChannels";
@@ -389,6 +390,8 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
     const due = before.rows.filter(inPayAll);
 
     let paid = 0, sent = 0, skipped = 0;
+    // the ones the lock kept waiting, by why
+    const waiting = new Map<string, number>();
     let stopped = "", outOfTime = false;
     tried = true;
     const left = await oneAtATime(due, async (r) => {
@@ -396,6 +399,7 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
       const kind = r.canPay ? "pay" : "difference", amount = r.canPay ? r.payout : r.difference;
       const a = (await postPayouts(slug, { op: "pay", season, key: r.key, kind, expect: amount }, deps)).body as { result?: string; error?: string };
       if (a.result === "paid") { paid++; sent += amount; }
+      else if (a.error === PAYMENT_BUSY || a.error === LOCK_UNREAD) waiting.set(a.error, (waiting.get(a.error) ?? 0) + 1);
       else if (a.result === "skipped" || a.result === "taken") skipped++;
       else if (a.result !== "failed") stopped = a.error || "No clear answer.";
       return a;
@@ -411,6 +415,7 @@ export async function payAllTap(i: PayAllTap, env: PayAllEnv = realPayAllEnv()):
       reply: [
         `**${season} payouts**: paid ${paid} (${n0(sent)} Tickets)${rest}${gone ? ` · left or not on a team ${gone} (not paid)` : ""}${pending ? ` · streak bonus pending ${pending} (not included: see Admin → Activity)` : ""}.`,
         skipped ? `Skipped ${skipped}: already paid or being paid, the figure changed, or they're no longer counted as in the league.` : "",
+        ...[...waiting].map(([why, n]) => `Not paid ${n}: ${why}`),
         stopped ? `${stopped}${left ? ` Stopped there: ${left} not tried.` : ""}` : "",
         // oneAtATime's count leaves out the one it stopped on
         outOfTime ? `Out of time: ${left + 1} not tried. Tap Pay all unpaid again for the rest.` : "",

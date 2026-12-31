@@ -3103,6 +3103,20 @@ test("two rows of one person share their uses: each keeps its own, so paying one
   assert.deepEqual(settleSpends(users, [paid]).map((u) => [u.key, u.spendIds, u.adopted, u.elsewhere]), [["b", ["s2"], [], false], ["a", ["s1"], [], false]]);
 });
 
+test("pay: Discord's Pay all says why someone the lock kept waiting wasn't paid, not that they were already paid", async () => {
+  for (const why of [PAYMENT_BUSY, LOCK_UNREAD]) {
+    const x = pays(0, 1, { bravo: true });
+    x.w.settings = { activityPayoutPosting: true };
+    x.use(2027);
+    const lock = x.deps.lock;
+    x.deps.lock = (why === PAYMENT_BUSY ? async (_l: string, busy: unknown) => busy : async (_l: string, _b: unknown, _f: unknown, unread: unknown) => unread) as typeof lock;
+    const reply = (await pressPayAll(x)).reply;
+    assert.ok(reply.split("\n").includes(`Not paid 1: ${why}`), reply);
+    assert.doesNotMatch(reply, /Skipped|already paid|Nobody was left/);
+    assert.match(reply, /paid 1 \(100,000 Tickets\)/);
+  }
+});
+
 test("pay: a lock that can't be had holds up the user with a used one only: Pay all goes on, on the site and in Discord", async () => {
   for (const how of ["site", "discord"] as const) {
     // both unpaid; Alpha's takes in a used one, so it waits for the lock
@@ -3120,7 +3134,7 @@ test("pay: a lock that can't be had holds up the user with a used one only: Pay 
       });
       assert.deepEqual([left, got], [0, [["Alpha", "skipped"], ["Bravo", "paid"]]]);
     } else {
-      assert.match((await pressPayAll(x)).reply, /paid 1 \(100,000 Tickets\)[\s\S]*Skipped 1/);
+      assert.match((await pressPayAll(x)).reply, /paid 1 \(100,000 Tickets\)[\s\S]*Not paid 1: A payment is being recorded right now/);
     }
     assert.deepEqual(x.sent(), [100_000], how);
   }
