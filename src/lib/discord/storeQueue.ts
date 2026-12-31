@@ -193,7 +193,6 @@ export async function refreshQueueMessage(leagueId: string, messageId: string, d
     return false;
   }
 }
-export const postQueueUse = refreshQueueMessage;
 
 /**
  * Posts (or edits) the use's line in #store-completed once an admin has applied it. Never throws; false when nothing was posted or edited. It runs after
