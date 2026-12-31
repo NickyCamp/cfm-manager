@@ -15,6 +15,8 @@
 //  - #activity-payouts: the season's payout table, redrawn after each of these runs, in a league that has Tickets and switched it
 //    on (activityPayoutChannel.ts, its own state; its failure never stops the tracker).
 //  - Regular season and playoffs only (stage 1); preseason games never count.
+//  - A league can switch playoff games off (Admin -> Activity; playoffsCount). They're still recorded and wrapped up, so switching
+//    them back on restores them, but they count for nothing and aren't posted while off.
 // Only user-run teams count; CPU teams have no one to track.
 //
 // State: leagues.settings.activity (see ActivityState). Runs after every sync (the worker calls
@@ -53,7 +55,7 @@ export type ActivityState = {
   /** Weeks that are wrapped up: their misses are counted ("stage:week"). */
   wrapped: string[];
   /** Wrap-up posts Discord didn't take. The week counts already; only the post is tried again. */
-  unsent?: { week: string; title: string; text: string; tries: number }[];
+  unsent?: { week: string; title: string; text: string; tries: number; playoff?: true }[];
   /** Earlier seasons' totals: year → user → [played, missed]. */
   history?: Record<string, Record<string, [number, number]>>;
   /** How many of an earlier season's misses were in the playoffs (free misses cover the regular season only): year → user → n. */
@@ -106,6 +108,8 @@ export type ActivityState = {
   backfilled?: number;
   /** Fixes commissioners make on the site's Admin → Activity page (activityAdmin.ts). */
   admin?: ActivityAdmin;
+  /** The league has playoff games switched off. Never saved: withPlayoffRule sets it from the league's settings on each read. */
+  playoffsOff?: true;
 };
 
 export type SheetRow = { name: string; team: string; ea: string | null; misses: number[]; games?: number[]; left?: boolean };
@@ -143,6 +147,21 @@ export function sheetOf(st: ActivityState | null | undefined): Sheet | null {
   return st?.seed ? { seasons: st.seed.seasons, gamesPerSeason: st.seed.gamesPerSeason, count: st.seed.count, rows: st.seed.rows } : null;
 }
 const regWeek = (wk: string) => { const [s, w] = wk.split(":").map(Number); return s === 1 ? w : -1; };
+/** leagues.settings.activityPlayoffs: whether playoff games count for activity. Its own key, outside settings.activity, so
+ *  /activitychannels Remove keeps it. On unless switched off. */
+export const playoffsCount = (settings: Record<string, unknown> | null | undefined) => settings?.activityPlayoffs !== false;
+/** The state with the league's playoff rule on it, for the counting. */
+function withPlayoffRule(st: ActivityState, settings: Record<string, unknown> | null | undefined): ActivityState {
+  if (!playoffsCount(settings)) return { ...st, playoffsOff: true };
+  if (!st.playoffsOff) return st;
+  const rest = { ...st };
+  delete rest.playoffsOff;
+  return rest;
+}
+/** A week ("stage:week") whose games count for nothing: a playoff one, with playoffs switched off. */
+const notCounted = (st: ActivityState, wk: string) => Boolean(st.playoffsOff) && regWeek(wk) > REG_SEASON_LAST_WEEK;
+/** The saved records that count. */
+const countedRecs = (st: ActivityState) => Object.values(st.games).filter((r) => !notCounted(st, r.wk));
 /** The admin user change in effect for a team at a week (latest one starting at or before it). */
 function changeAt(st: ActivityState | null | undefined, abbr: string, year: number, week: number) {
   return (st?.admin?.changes || []).filter((c) => c.team === abbr && c.year === year && week >= 0 && c.week <= week).sort((a, b) => b.week - a.week)[0];
@@ -160,18 +179,26 @@ function keyOfEa(st: ActivityState | null | undefined, ea: string): string {
 const CHANNEL = "activity-tracker-week";
 const TOPIC = "User activity: games played and missed each week. Posted by the bot after every sync and advance.";
 const SEASON_CH = "activity-tracker-season", CYCLE_CH = "activity-tracker-cycle";
-const SEASON_TOPIC = "Every team's user: games played and missed this season (regular season + playoffs). Redrawn after each advance.";
+const seasonTopic = (playoffs: boolean) => `Every team's user: games played and missed this season (${playoffs ? "regular season + playoffs" : "regular season only"}). Redrawn after each advance.`;
 const CYCLE_TOPIC = "Every user's games played and missed over every season. Redrawn after each advance.";
 const wkOf = (stage: number, week: number) => `${stage}:${week}`;
 const rankOf = (wk: string) => { const [s, w] = wk.split(":").map(Number); return (s || 0) * 100 + (w || 0); };
 const FLAGS_UNREAD = "Couldn't read the league's forced and disconnected games, so nothing was counted. The next update tries again.";
 const BUSY = "Activity tracking is already updating (a sync or another command). Try again in a minute.";
 
-export const readActivity = (lg: LinkedLeague) => (lg.settings?.activity as ActivityState | undefined) || null;
+export const readActivity = (lg: LinkedLeague) => {
+  const st = lg.settings?.activity as ActivityState | undefined;
+  return st ? withPlayoffRule(st, lg.settings) : null;
+};
 
-/** Throws when it didn't save: nothing may report success then. */
-async function save(lg: LinkedLeague, st: ActivityState | null) {
-  const r = await updateLeagueSettings(lg.id, (s) => { if (st) s.activity = st; else delete s.activity; return s; });
+/** Throws when it didn't save: nothing may report success then. `also`: another settings change in the same write. */
+async function save(lg: LinkedLeague, st: ActivityState | null, also?: (s: Record<string, unknown>) => void) {
+  const r = await updateLeagueSettings(lg.id, (s) => {
+    if (st) { const kept = { ...st }; delete kept.playoffsOff; s.activity = kept; }
+    else delete s.activity;
+    also?.(s);
+    return s;
+  });
   if (!r.ok) throw new Error(`couldn't save the activity tracker (${r.error})`);
 }
 
@@ -362,7 +389,7 @@ function nameOfKey(st: ActivityState, key: string): string {
 type Totals = Map<string, { name: string; p: number; m: number; teams: Set<string> }>;
 function totals(d: LeagueData, st: ActivityState): Totals {
   const out: Totals = new Map();
-  for (const r of Object.values(st.games)) {
+  for (const r of countedRecs(st)) {
     for (const [tid, x] of Object.entries(r.by)) {
       const who = personOf(st, d, tid, x.u, r.wk);
       const e = out.get(who.key) || { name: who.name, p: 0, m: 0, teams: new Set<string>() };
@@ -440,13 +467,13 @@ async function ensureChannel(lg: LinkedLeague, d: LeagueData, repair: boolean): 
   let ch: string, seasonCh: string, cycleCh: string;
   try {
     ch = await one(old?.channelId, CHANNEL, TOPIC);
-    seasonCh = await one(old?.seasonChannelId, SEASON_CH, SEASON_TOPIC);
+    seasonCh = await one(old?.seasonChannelId, SEASON_CH, seasonTopic(playoffsCount(lg.settings)));
     cycleCh = await one(old?.cycleChannelId, CYCLE_CH, CYCLE_TOPIC);
   } catch (e) { return (e as Error).message; }
   const fresh = Boolean(made[CHANNEL]);
   const st: ActivityState = old
     ? { ...old, lock: 2, categoryId: cat, channelId: ch, seasonChannelId: seasonCh, cycleChannelId: cycleCh, totalsMessageId: fresh ? null : old.totalsMessageId }
-    : { lock: 2, categoryId: cat, channelId: ch, seasonChannelId: seasonCh, cycleChannelId: cycleCh, totalsMessageId: null, season: d.season.year, start: wkOf(d.season.stage, d.season.week), games: {}, wrapped: [] };
+    : withPlayoffRule({ lock: 2, categoryId: cat, channelId: ch, seasonChannelId: seasonCh, cycleChannelId: cycleCh, totalsMessageId: null, season: d.season.year, start: wkOf(d.season.stage, d.season.week), games: {}, wrapped: [] }, lg.settings);
   // the league's sheet for the seasons before the bot (once)
   // (again when the sheet in activitySeeds.ts changes version, e.g. a user leaving: Melo → Lee on the Saints)
   const seed = seedFor(lg.slug, lg.name);
@@ -523,7 +550,7 @@ function seasonRows(d: LeagueData, st: ActivityState, ledger: FreeLedger | null 
     if (!userRunTeam(st, d, t)) return { user: "CPU", team: t, teamAbbr: t.abbr, played, missed };
     // the team's current person (a name set for it, or its EA user); only that person's games of this team count here
     const me = personOf(st, d, t.id, t.user || "", curWk);
-    for (const r of Object.values(st.games)) {
+    for (const r of countedRecs(st)) {
       const x = r.by[String(t.id)];
       if (x && personOf(st, d, t.id, x.u, r.wk).key === me.key) { if (x.s === "P") played++; else missed++; }
     }
@@ -553,7 +580,7 @@ function cycleRows(d: LeagueData, st: ActivityState, ledger: FreeLedger | null =
   const seedN = sheet?.count || sheet?.seasons.length || 0;
   const seedCols = sheet?.seasons.length || 0;
   // this season gets a column once anything counts (or the season is under way), not while it's an empty offseason
-  const live = Object.keys(st.games).length > 0 || d.season.stage <= 1;
+  const live = countedRecs(st).length > 0 || d.season.stage <= 1;
   const years = [...Object.keys(st.history || {}).map(Number), ...(live ? [st.season] : [])].filter((y, i, a) => a.indexOf(y) === i).sort((a, b) => a - b);
   const labels = [...(sheet?.seasons || []), ...years.map((y, i) => `Season ${seedN + i + 1}`)];
   type P = { key: string; name: string; teamAbbr: string; team?: Team; per: ({ p: number; m: number } | null)[] };
@@ -660,7 +687,8 @@ async function postCharts(lg: LinkedLeague, st: ActivityState, d: LeagueData, o:
   };
   const out: Posted["charts"] = {};
   if (wanted.includes("season")) {
-    out.season = await redrawChart(token, st.seasonChannelId!, "activity-season.png", () => `**${d.season.year} season activity** (regular season and playoffs; preseason doesn't count). Redrawn after each advance.${note()}`,
+    const counts = st.playoffsOff ? "regular season only; playoffs and preseason don't count" : "regular season and playoffs; preseason doesn't count";
+    out.season = await redrawChart(token, st.seasonChannelId!, "activity-season.png", () => `**${d.season.year} season activity** (${counts}). Redrawn after each advance.${note()}`,
       () => renderActivity({ title: `${d.season.year} season activity`, subtitle: `${lg.name} · games played and missed · through ${d.season.title}`, rows: rowsOf((l) => seasonRows(d, st, l)) }), deadline - Date.now());
   }
   if (wanted.includes("cycle")) {
@@ -768,7 +796,8 @@ function playoffMisses(st: ActivityState, d: LeagueData, year: number): Record<s
   if (st.history?.[String(year)]) return st.historyPlayoffMisses?.[String(year)] ?? {};
   const out: Record<string, number> = {};
   if (year !== st.season) return out;
-  for (const r of Object.values(st.games)) {
+  // none with playoffs switched off: they aren't in the season's misses to begin with
+  for (const r of countedRecs(st)) {
     if (regWeek(r.wk) <= REG_SEASON_LAST_WEEK) continue;
     for (const [tid, x] of Object.entries(r.by)) {
       if (x.s !== "M") continue;
@@ -1032,7 +1061,7 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
     if (st.games[String(g.id)] || !(playedNow(g) || (g.disconnect && g.final))) continue;
     const r = judge(d, g, st);
     st.games[String(g.id)] = r;
-    played.push(`**${weekTitle(d, g.stage, g.week)}** · ${line(d, g, r)}`);
+    if (!notCounted(st, r.wk)) played.push(`**${weekTitle(d, g.stage, g.week)}** · ${line(d, g, r)}`);
   }
   for (let k = 0; k < played.length; k += 15) { await say(st.channelId, { content: played.slice(k, k + 15).join("\n") }, "the played games"); await sleep(250); }
   if (played.length) { changed = true; notes.push(`${played.length} game${played.length === 1 ? "" : "s"} played`); }
@@ -1051,6 +1080,7 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
     const next = judge(d, g, st);
     if (prev && sameRec(prev, next)) continue;
     st.games[String(g.id)] = next;
+    if (notCounted(st, w)) continue;
     await say(st.channelId, { content: `✏️ **Recounted** · ${weekTitle(d, g.stage, g.week)} · ${line(d, g, next)}` }, "a recount");
     changed = true; redraw = true;
     notes.push(recountNote(d, g));
@@ -1063,6 +1093,8 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
   // wrap-up posts Discord didn't take earlier, oldest first
   const unsent: NonNullable<ActivityState["unsent"]> = [];
   for (const u of st.unsent || []) {
+    // a playoff week's wrap-up isn't posted once playoffs don't count
+    if (u.playoff && st.playoffsOff) continue;
     // the text is as first written: a /set or an admin edit since then isn't in it
     if (await say(st.channelId, wrapUpBody(u.title, `${u.text}\n\nResults may have changed since; see the totals.`), `the ${u.week} wrap-up`)) continue;
     // only syncs use up the retries: a few site edits in a row mustn't drop it
@@ -1099,13 +1131,15 @@ async function runActivity(lg: LinkedLeague, st: ActivityState, d: LeagueData, r
     ].filter(Boolean);
     // the week counts whether or not Discord takes the post: bonuses, payouts and the season totals all read it
     st.wrapped.push(w);
-    const title = `📋 ${d.season.year} ${weekTitle(d, s, wk)}: activity wrap-up`, text = parts.join("\n\n").slice(0, 4000);
-    if (!(await say(st.channelId, wrapUpBody(title, text), `the ${weekTitle(d, s, wk)} wrap-up`))) {
-      unsent.push({ week: weekTitle(d, s, wk), title, text, tries: 0 });
-      notes.push(`${weekTitle(d, s, wk)} wrap-up couldn't be posted (it's tried again at the next update)`);
-    }
     wrappedNow++;
     changed = true;
+    // a playoff week that doesn't count: wrapped like any other (switching playoffs on restores it), and said nowhere
+    if (notCounted(st, w)) continue;
+    const title = `📋 ${d.season.year} ${weekTitle(d, s, wk)}: activity wrap-up`, text = parts.join("\n\n").slice(0, 4000);
+    if (!(await say(st.channelId, wrapUpBody(title, text), `the ${weekTitle(d, s, wk)} wrap-up`))) {
+      unsent.push({ week: weekTitle(d, s, wk), title, text, tries: 0, ...(wk > REG_SEASON_LAST_WEEK ? { playoff: true as const } : {}) });
+      notes.push(`${weekTitle(d, s, wk)} wrap-up couldn't be posted (it's tried again at the next update)`);
+    }
     notes.push(`${weekTitle(d, s, wk)} wrapped up (${forced.length} forced, ${missed.length} missed${unknown.length ? `, ${unknown.length} unknown` : ""})`);
   }
 
@@ -1284,7 +1318,7 @@ export async function activityChannelsCmd(slug: string, remove: boolean): Promis
     const res = await runActivity(fresh, st, d, true);
     ran = true;
     return [
-      isNew ? `Activity tracking is on: <#${st.channelId}>, <#${st.seasonChannelId}> and <#${st.cycleChannelId}> (bot-only). Counting starts with ${d.season.year} ${weekTitle(d, ...(st.start.split(":").map(Number) as [number, number]))}; preseason never counts.` : `<#${st.channelId}>, <#${st.seasonChannelId}> and <#${st.cycleChannelId}> repaired and up to date.`,
+      isNew ? `Activity tracking is on: <#${st.channelId}>, <#${st.seasonChannelId}> and <#${st.cycleChannelId}> (bot-only). Counting starts with ${d.season.year} ${weekTitle(d, ...(st.start.split(":").map(Number) as [number, number]))}; ${st.playoffsOff ? "preseason and playoff games never count (playoffs are switched off in Admin, Activity)" : "preseason never counts"}.` : `<#${st.channelId}>, <#${st.seasonChannelId}> and <#${st.cycleChannelId}> repaired and up to date.`,
       st.seed ? `The all-seasons chart starts from the league's sheet (${st.seed.seasons.join(", ")}): ${st.seed.rows.filter((r) => !r.ea).length ? `couldn't match ${st.seed.rows.filter((r) => !r.ea).map((r) => r.name).join(", ")} to a team with a user` : "every row matched to its team's user"}.` : "",
       "It updates after every sync: played games right away, and after each advance a wrap-up with admin forces (/set, with the `activity` team getting a game played) and every other game counted as played unless an admin sets Force Sim (a miss for both users).",
       res,
@@ -1296,6 +1330,8 @@ export async function activityChannelsCmd(slug: string, remove: boolean): Promis
   return [out, pay.channelId ? `<#${pay.channelId}> shows the season's payouts: projected until the season is over, then admins can pay from it.` : "",
     pay.problem ? `#activity-payouts: ${pay.problem}` : ""].filter(Boolean).join("\n");
 }
+
+const PLAYOFFS_OFF = " Playoff games don't count for activity in this league.";
 
 /** After /set changes a force: if that game was already counted (played, or its week wrapped up), recount it and post the change. */
 export async function activityAfterForce(slug: string, gameId: number): Promise<string> {
@@ -1318,13 +1354,16 @@ export async function activityAfterForce(slug: string, gameId: number): Promise<
     }
     const w = wkOf(g.stage, g.week);
     const prev = st.games[String(g.id)];
-    if (!prev && !st.wrapped.includes(w)) return " Activity counts it in that week's wrap-up after the advance.";
+    const off = notCounted(st, w);
+    if (!prev && !st.wrapped.includes(w)) return off ? PLAYOFFS_OFF : " Activity counts it in that week's wrap-up after the advance.";
     if (rankOf(w) < rankOf(st.start)) return "";
     const next = judge(d, g, st);
     // the week isn't over and the force was taken off: it isn't decided yet
     if (!st.wrapped.includes(w) && next.how !== "played" && !(next.how === "disconnect" && g.final)) { delete st.games[String(g.id)]; }
     else st.games[String(g.id)] = next;
-    if (sameRec(prev, st.games[String(g.id)])) return "";
+    if (sameRec(prev, st.games[String(g.id)])) return off ? PLAYOFFS_OFF : "";
+    // kept up to date for if playoffs are switched back on; no count changed, so nothing is posted or redrawn
+    if (off) { await save(fresh, st); return PLAYOFFS_OFF; }
     // neither post may lose the save below
     await say(st.channelId, { content: `✏️ **Updated after /set** · ${weekTitle(d, g.stage, g.week)} · ${st.games[String(g.id)] ? line(d, g, next) : `${label(d.teams.find((t) => t.id === g.away))} @ ${label(d.teams.find((t) => t.id === g.home))}: counted again in this week's wrap-up after the advance`}` }, "the /set update");
     await refreshTotals(st, d).catch((e) => console.error("activity totals", (e as Error).message));
@@ -1385,7 +1424,7 @@ function seasonAccounts(st: ActivityState, d: LeagueData, year: number, key: str
   const linked = [...new Set(changes.flatMap((c) => (c.ea ? [c.ea.toLowerCase()] : [])))];
   if (linked.length) return linked;
   if (year !== st.season || st.history?.[String(year)]) return []; // that season's games aren't kept
-  const seen = new Set(Object.values(st.games).flatMap((r) => Object.entries(r.by)
+  const seen = new Set(countedRecs(st).flatMap((r) => Object.entries(r.by)
     .filter(([tid, x]) => personOf(st, d, tid, x.u, r.wk).key === key).map(([, x]) => x.u.toLowerCase())));
   // not the user he replaced, and not the name itself (the stand-in for a team EA showed as a CPU)
   const replaced = new Set(changes.map((c) => (c.before || "").toLowerCase()));
@@ -1513,7 +1552,7 @@ export function seasonWeeks(st: ActivityState, d: LeagueData, year: number): Sea
     if (isRegular(stage, week)) counted |= weekBit(week);
   }
   const people = new Map<string, { covered: number; teams: Set<string> }>();
-  for (const r of Object.values(st.games)) {
+  for (const r of countedRecs(st)) {
     const week = regWeek(r.wk);
     for (const [tid, x] of Object.entries(r.by)) {
       const { key } = personOf(st, d, tid, x.u, r.wk);
@@ -1558,7 +1597,9 @@ export type Written = { res: string } | { error: string };
 export async function activityAdminRun(slug: string, by: string, edit: (st: ActivityState, d: LeagueData) => string | { error: string },
   note: (res: string) => string = (res) => `🛠️ **${by}** (site admin): ${res}`,
   /** Wraps the edit and its save, for one that needs a lock or a read first: `write` makes them. */
-  around: (lg: LinkedLeague, write: () => Promise<Written>) => Promise<Written> = (_lg, write) => write()): Promise<{ ok: boolean; text: string; saved?: true }> {
+  around: (lg: LinkedLeague, write: () => Promise<Written>) => Promise<Written> = (_lg, write) => write(),
+  /** playoffs: the edit switches whether playoff games count, saved with it. */
+  o: { playoffs?: boolean } = {}): Promise<{ ok: boolean; text: string; saved?: true }> {
   const lg0 = await leagueBySlug(slug);
   if (!lg0 || !readActivity(lg0)) return { ok: false, text: "Activity tracking isn't set up for this league yet: an admin runs /activitychannels in its Discord first." };
   const result = await withLeagueLock<{ ok: boolean; text: string; saved?: true }>(lg0.id, "activity", { ok: false, text: BUSY }, async () => {
@@ -1574,7 +1615,8 @@ export async function activityAdminRun(slug: string, by: string, edit: (st: Acti
       if (typeof res !== "string") return res;
       admin.log = [{ at: new Date().toISOString(), by, text: res }, ...(admin.log || [])].slice(0, 100);
       // saved before anything is posted: the note and the recount only follow an edit that's really in
-      try { await save(lg, st); }
+      const also = o.playoffs == null ? undefined : (s: Record<string, unknown>) => { if (o.playoffs) delete s.activityPlayoffs; else s.activityPlayoffs = false; };
+      try { await save(lg, st, also); }
       catch (e) {
         console.error("activity admin edit", slug, (e as Error).message);
         return { error: "Couldn't save that. Nothing was changed. Try again." };
@@ -1584,6 +1626,7 @@ export async function activityAdminRun(slug: string, by: string, edit: (st: Acti
     if ("error" in written) return { ok: false, text: written.error };
     const { res } = written;
     if (st.channelId) await say(st.channelId, { content: note(res) }, "the site admin note");
+    if (o.playoffs != null) await showPlayoffRule(st, d);
     try { return { ok: true, saved: true as const, text: `${res} ${await runActivity(lg, st, d, true)}` }; }
     catch (e) {
       console.error("activity: the recount after an admin edit failed", slug, (e as Error).message);
@@ -1594,5 +1637,15 @@ export async function activityAdminRun(slug: string, by: string, edit: (st: Acti
   return result;
 }
 
+/** After playoffs are switched: the totals message (no game changed, so the recount leaves it alone) and the season channel's topic.
+ *  Never throws. */
+async function showPlayoffRule(st: ActivityState, d: LeagueData): Promise<void> {
+  await refreshTotals(st, d).catch((e) => console.error("activity totals", (e as Error).message));
+  if (!st.seasonChannelId) return;
+  // Discord allows two topic changes in 10 minutes and asks for minutes after that: not waited for (/activitychannels sets it too)
+  await dc("PATCH", `/channels/${st.seasonChannelId}`, { topic: seasonTopic(!st.playoffsOff) }, undefined, { maxWaitMs: 2_000 })
+    .catch((e) => console.error("activity: the season channel's topic wasn't changed", (e as Error).message));
+}
+
 /** Read-only helpers for the admin page. */
-export const activityView = { judge, personOf, wkOf, regWeek, sheetOf, countedTeams, earlierUser, ownerOf, cycleRows, tagOf };
+export const activityView = { judge, personOf, wkOf, regWeek, sheetOf, countedTeams, earlierUser, ownerOf, cycleRows, tagOf, notCounted };

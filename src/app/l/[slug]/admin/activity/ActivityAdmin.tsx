@@ -150,7 +150,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
       <section className="panel mk-setup">
         <h3>Free misses</h3>
         <p className="muted small">
-          A free miss cancels one regular season miss for the season payout and the No Miss streak; playoff misses always count. The charts and the payouts tab show the misses left after free misses, marked * where one was used.
+          A free miss cancels one regular season miss for the season payout and the No Miss streak; {D.playoffs ? "playoff misses always count" : "playoff games don't count for activity in this league"}. The charts and the payouts tab show the misses left after free misses, marked * where one was used.
           One that isn&apos;t needed yet is held and used on the user&apos;s next regular season miss. For a single past season, pick that season &quot;only&quot;.
         </p>
         <form className="admin-row" onSubmit={(e) => {
@@ -294,6 +294,7 @@ export function ActivityAdmin({ slug, data }: { slug: string; data: ActivityAdmi
 
       <section className="panel mk-setup">
         <h3>Fix one game</h3>
+        {!D.playoffs && <p className="muted small">Playoff games don&apos;t count for activity in this league (switched off on the admin panel&apos;s Activity tab).</p>}
         <p className="muted small">Set either side of a game to played, missed or doesn&apos;t count. For a game still to be played or forced, <code>/set</code> in Discord is still the way.</p>
         <div className="admin-row">
           <select value={gWeek} onChange={(e) => setGWeek(e.target.value)} aria-label="Week">
