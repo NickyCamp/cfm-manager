@@ -67,11 +67,19 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 - Before accepting any output, run its check yourself. If it fails, send it
   back with the failure. If a Haiku worker fails the same check twice, give
   the job to engineer. Never pass on a worker's report unchecked.
+- After a review, a fix round takes only blockers, wrong amounts and anything
+  a member would see as wrong. Put other findings in known-issues.md, not in
+  another round: every fix round can add new bugs.
 - Code that sends Tickets or grants items gets a reviewer pass on its final
   commit, including fix commits, before the PR is offered for merge.
 - Keep display-only changes on their own PR from changes that pay or grant:
   one reviewer pass, fix only blockers, merge. When one request mixes both,
   ship the display first and tell Nick the paying part takes longer.
+- Size the review by what a live league can be paid, not by which files a
+  change touches. A change that is off by default, or that only turns on in
+  leagues without Tickets, gets the display-only treatment, even inside
+  payout code. Check the live settings before briefing, and say which
+  treatment applies in the brief.
 - Before telling Nick what he'll see after a deploy, trace the order the code
   runs in (e.g. which sync phase comes first), not just what the PR does.
 - After a merge, check that Vercel's production deploy is on the merge commit
@@ -87,6 +95,9 @@ docs/private/known-issues.md. They are not in Git; if missing, say so.
 ## Finding things
 - Code: use the codebase-memory search tools first, if connected, before
   reading whole files.
+- Before briefing a change to how something counts (activity, misses,
+  payouts), grep src for its user-visible words ("for activity", "a miss
+  for") and put every file found in the brief's Read: line.
 - Before saying a feature or a piece of data doesn't exist (a code comment
   saying so counts too: comments go stale), also search commit messages
   (`git log --oneline -i --grep=<word>`) and the code for the words a user
