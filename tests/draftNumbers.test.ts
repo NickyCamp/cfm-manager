@@ -253,3 +253,32 @@ test("EA renumbering the teams moves the typed numbers onto the new ids", () => 
   const moved = settingsOnNewTeamIds({ draft: { verified: { owners: {}, skips: {}, numbers: { "1-1": 7, "3-2": 70 } } } }, new Map([[1, 101], [2, 102]]))!;
   assert.deepEqual((moved.draft as { verified: { numbers: object } }).verified.numbers, { "1-101": 7, "3-102": 70 });
 });
+
+test("a team's picks of one round are listed in the order of their numbers", async () => {
+  const w = await ready();
+  const [a, b] = await firsts(w);
+  w.trades.set(pickId(2029, 1, Number(b.split("-")[1])), { owner: Number(a.split("-")[1]) });
+  await save(w, (rows) => type(rows, { [a]: 2, [b]: 1 }));
+  const held = holdings(w.data, { year: 2029, ledger: { picks: w.trades } as never, state: w.state(), numbered: true })!;
+  assert.deepEqual(held.get(Number(a.split("-")[1]))!.filter((p) => p.round === 1).map((p) => p.pick), [1, 2]);
+});
+
+test("a number retyped draws the board again even when no row moves", async () => {
+  const w = await ready();
+  const [a] = await firsts(w);
+  await save(w, (rows) => type(rows, { [a]: 1 }));
+  const drawn = w.drawn.length;
+  await save(w, (rows) => type(rows, { [a]: 2 }));
+  assert.equal(w.drawn.length, drawn + 1);
+  assert.equal(drawnPick(w, a), 2);
+});
+
+test("a pick moved back to the tracker's owner is sent with no trade and isn't held over the tracker", async () => {
+  const w = await ready();
+  await save(w);
+  w.trades.set(pickId(2029, 1, 9), { owner: 1 }); // traded since the save: the tab differs from the tracker
+  const rows = await rowsOf(w);
+  const e = chooseTrade(movePick(NO_EDITS, row(rows, "1-9"), 1), "1-9", "some trade");
+  const body = orderPayload(rows, e);
+  assert.deepEqual([body.owners["1-9"], body.attach, body.fixed], [1, {}, []]);
+});

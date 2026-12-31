@@ -195,7 +195,7 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
         )}
         {mode === "team" ? <ByTeam {...order} team={teamId} setTeam={setTeam} /> : <ByRound {...order} />}
         <div className="draft-save">
-          <button type="button" className="btn" disabled={busy !== null || view.trackerDown || bad.length > 0} onClick={() => void saveOrder()}>{busy === "order" ? "Saving…" : "Save and verify order"}</button>
+          <button type="button" className="btn btn-primary" disabled={busy !== null || view.trackerDown || bad.length > 0} onClick={() => void saveOrder()}>{busy === "order" ? "Saving…" : "Save and verify order"}</button>
           {dirty > 0 && <button type="button" className="btn btn-quiet" disabled={busy !== null} onClick={() => setEdits(NO_EDITS)}>Discard changes</button>}
           <span className="muted small">{dirty > 0 ? `${dirty} unsaved change${dirty === 1 ? "" : "s"}` : "No unsaved changes"}</span>
           {bad.length > 0 && <span className="small neg">Pick numbers run from 1 to {rows.length}: check {bad.slice(0, 3).map(pickName).join(", ")}.</span>}
