@@ -3147,6 +3147,55 @@ test("sheet season: a second one's difference can be marked paid by hand too", a
   assert.deepEqual([x.w.rows.map((w) => [w.amount, w.misses]), x.sent(), (await x.line(2026)).difference], [[[30_000, 2]], [15_000], 0]);
 });
 
+test("sheet season: records, grants or uses that can't be read don't make it vanish or say nothing is owed", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const broken = async (x: ReturnType<typeof pays>, what: RegExp) => {
+    const v = await x.view(2026);
+    assert.deepEqual([v.season, v.owed, v.seasons.includes(2026)], [2026, true, true]);
+    assert.match(v.freeNote || v.blocked, what);
+    for (const out of [await x.send("pay", 15_000, "alpha", 2026), await x.mark("alpha", 15_000, 2026)]) {
+      assert.equal(out.status, 503);
+      assert.match(String(out.body.error), what);
+    }
+    assert.deepEqual(x.sent(), []);
+    return v;
+  };
+  const records = pays(1, 0);
+  records.use(2026);
+  records.deps.db = { ...records.deps.db, list: async () => ({ ok: false, missing: false }) };
+  await broken(records, /free miss|payout records/i);
+
+  const grants = pays(1, 0);
+  grants.use(2026);
+  grants.w.st.admin!.freeMisses = {} as never;
+  await broken(grants, /free miss/i);
+
+  for (const bad of [(s: unknown[]) => [...s, { id: "x" }], () => ({})]) {
+    const uses = pays(1, 0);
+    uses.use(2026);
+    uses.w.st.admin!.freeSpends = bad(uses.w.st.admin!.freeSpends!) as never;
+    await broken(uses, /used on old misses/i);
+  }
+
+  // one already paid isn't called overpaid, and can't be marked
+  const paid = pays(2, 0, { grants: [grant("alpha", 2, 2029)] });
+  paid.use(2026);
+  await paid.send("pay", 15_000, "alpha", 2026);
+  paid.w.st.admin!.freeMisses = {} as never;
+  assert.deepEqual(pick(await paid.line(2026), "paid", "payout", "difference", "canPay", "canMark"), [15_000, 15_000, 0, false, false]);
+  assert.match(fs.readFileSync("src/components/league/ActivityPayouts.tsx", "utf8"), /view\.freeNote \|\| view\.blocked \? "What's owed for this season can't be told just now\."/);
+});
+
+test("a season that isn't listed while something can't be read says why, not that there's no activity", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = pays(1, 0);
+  x.deps.db = { ...x.deps.db, list: async () => ({ ok: false, missing: false }) };
+  for (const out of [await x.send("pay", 15_000, "alpha", 2026), await x.mark("alpha", 15_000, 2026), await postPayouts("tst", { op: "left", season: 2026, key: "alpha", on: true }, x.deps)]) {
+    assert.equal(out.status, 503);
+    assert.doesNotMatch(String(out.body.error), /no activity/);
+  }
+});
+
 test("the words for a use: the league's amount per miss, and nothing to pay in the final season", () => {
   const st = state([]);
   assert.match(spendEffect(st, { activityPayout: { base: 100_000, perMiss: 20_000 } }, 2027), /^It adds back that season's pay for the miss \(20,000 Tickets; an admin pays it if the season was already paid\)/);

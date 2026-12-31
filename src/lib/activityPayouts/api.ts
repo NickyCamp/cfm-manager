@@ -190,8 +190,11 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   // a past-seasons sheet year is listed once a free miss is used on one of its old misses (or was, and paid)
   const tracked = seasonYears(st, d);
   const saved: unknown = st.admin?.freeSpends;
-  const usedOn = new Set((Array.isArray(saved) ? saved : []).filter((s) => freed.ledger?.covering.has(s?.id)).map((s) => s.season as number));
-  const owedYears = [...new Set([...sheetYears(st, d).filter((y) => usedOn.has(y)), ...(all.ok ? all.rows : []).filter((r) => r.aliases.includes(SHEET_MARK)).map((r) => r.season)])]
+  // while the free misses can't be worked out, a year with a use still saved stays listed (every sheet year, if none of them can be
+  // read), so it says why rather than vanishing
+  const usedOn = new Set((Array.isArray(saved) ? saved : []).filter((s) => (freed.note ? s && !s.undone && !s.released : freed.ledger?.covering.has(s?.id))).map((s) => s.season as number));
+  const unlisted = Boolean(freed.note) && saved != null && !Array.isArray(saved);
+  const owedYears = [...new Set([...sheetYears(st, d).filter((y) => unlisted || usedOn.has(y)), ...(all.ok ? all.rows : []).filter((r) => r.aliases.includes(SHEET_MARK)).map((r) => r.season)])]
     .filter((y) => !tracked.includes(y));
   const seasons = [...tracked, ...owedYears].sort((a, b) => b - a);
   const season = asked != null && seasons.includes(asked) ? asked : d.season.year;
@@ -225,7 +228,7 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
     ? safeStreaks({ slug, st, d, season, members, cfg: streak, users, free: { ...ledger, spentFor: () => 0 } })
     : undefined;
   const now = deps.now().getTime();
-  const rows = (owed ? owedRows({ users, records, perMiss: rates.perMiss, now }) : payoutRows({ users, records, rates, streaks, endStreaks, unspentStreaks, final, payable: state.payable, now }))
+  const rows = (owed ? owedRows({ users, records, perMiss: rates.perMiss, now, unread: Boolean(free.note) }) : payoutRows({ users, records, rates, streaks, endStreaks, unspentStreaks, final, payable: state.payable, now }))
     // recording a payment made by hand needs the table, not Tickets
     .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canTopUp: r.canTopUp && !blocked, canMark: r.canMark && !dbError,
       // with no way to send Tickets, a bonus paid outside is recorded instead
@@ -293,6 +296,11 @@ const paidFor = (u: PayUser, r: PayoutRow, owed: boolean) => {
   const misses = r.misses - r.free - r.spent;
   return { ...u, misses, paidFree: { misses, used: r.free }, spends };
 };
+/** A season that isn't listed: why it can't be told, when something couldn't be read. */
+function noSeason(l: Loaded): PayoutReply {
+  const why = l.dbError || l.view.freeNote;
+  return why ? refuse(503, why) : refuse(400, "There's no activity for that season.");
+}
 /** A new record's amounts: a sheet year has no base payout, only the amount per used free miss. */
 const ratesFor = (v: PayoutView): Rates => (v.owed ? { base: 0, perMiss: v.rates.perMiss } : v.rates);
 /** What a top-up of `amount` leaves out, as its note (unsentMark). */
@@ -339,8 +347,9 @@ async function claimFor(slug: string, who: Admin, o: { season: number; key: stri
   const { season, key, kind } = o;
   const l = await load(slug, who.leagueId, season, deps);
   if (l.noData) return refuse(503, NO_CURRENT);
-  if (l.view.season !== season) return refuse(400, "There's no activity for that season.");
+  if (l.view.season !== season) return noSeason(l);
   if (l.view.blocked) return refuse(503, l.view.blocked);
+  if (l.view.owed && l.view.freeNote) return refuse(503, l.view.freeNote);
   const row = l.view.rows.find((r) => r.key === key);
   const user = l.users.find((u) => u.key === key);
   if (!l.view.payable) return refuse(409, l.view.why);
@@ -369,8 +378,9 @@ async function mark(slug: string, who: Admin, input: Record<string, unknown>, de
   if (season == null || !key || typeof input.expect !== "number") return refuse(400, "That request wasn't understood.");
   const l = await load(slug, who.leagueId, season, deps);
   if (l.noData) return refuse(503, NO_CURRENT);
-  if (l.view.season !== season) return refuse(400, "There's no activity for that season.");
+  if (l.view.season !== season) return noSeason(l);
   if (l.dbError) return refuse(503, l.dbError);
+  if (l.view.owed && l.view.freeNote) return refuse(503, l.view.freeNote);
   const row = l.view.rows.find((r) => r.key === key);
   const user = l.users.find((u) => u.key === key);
   if (!l.view.payable) return refuse(409, l.view.why);
@@ -400,7 +410,7 @@ async function markUser(slug: string, who: Admin, input: Record<string, unknown>
   if (season == null || !key || typeof on !== "boolean") return refuse(400, "That request wasn't understood.");
   const l = await load(slug, who.leagueId, season, deps);
   if (l.noData) return refuse(503, NO_CURRENT);
-  if (l.view.season !== season) return refuse(400, "There's no activity for that season.");
+  if (l.view.season !== season) return noSeason(l);
   const row = l.view.rows.find((r) => r.key === key);
   const user = l.users.find((u) => u.key === key);
   if (!row || !user) return refuse(409, "That user isn't on the season's list any more. Reload.");

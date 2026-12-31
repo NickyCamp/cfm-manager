@@ -319,7 +319,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                 </tfoot>
               </table>
             </div>
-          ) : <p className="muted">{view.owed ? "Nothing is owed for this season." : "No games counted for this season yet."}</p>}
+          ) : <p className="muted">{!view.owed ? "No games counted for this season yet." : view.freeNote || view.blocked ? "What's owed for this season can't be told just now." : "Nothing is owed for this season."}</p>}
           <UsedNote rows={rows} />
           {!view.final && !view.owed && (
             <div className="admin-row">
