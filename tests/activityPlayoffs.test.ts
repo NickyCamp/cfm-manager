@@ -537,3 +537,58 @@ test("/activitychannels Remove keeps the switch, and the new channels and counts
   assert.equal("playoffsOff" in (x.settings().activity as Row), false);
   assert.deepEqual(x.totals(), {});
 });
+
+// ---------- between a step and the sync that records it ----------
+
+test("switched off after a playoff game is played but before a sync records it: recorded by the switch's run, never posted", async () => {
+  const x = tracked();
+  await x.sync();
+  x.use(played());
+  x.clear();
+  await x.off();
+  assert.ok(x.st().games["3"]);
+  assert.doesNotMatch(x.posts().join(), /PIT \(user3\)/);
+  assert.deepEqual(x.totals(), OFF_TOTALS);
+});
+
+test("switched on after a playoff game played while off but before a sync records it: the switch's run posts and counts it", async () => {
+  const x = tracked(data(18), { activityPlayoffs: false });
+  await x.sync();
+  x.use(played());
+  x.clear();
+  await x.on();
+  assert.match(x.posts().join(), /PIT \(user3\)/);
+  assert.deepEqual(x.totals().user1, [2, 0]);
+});
+
+// the season is kept by whichever run sees the new one first, under the switch as it is then
+test("switched after the new season's data arrives but before a sync keeps the old one: it's kept the new way", async () => {
+  const x = tracked();
+  await season(x);
+  const next = data(0, { year: 2028 });
+  x.use({ ...next, games: next.games.map((g) => ({ ...g, week: g.week - 17, final: false, simmed: null })) });
+  await x.off();
+  assert.deepEqual(kept(x), [{ user1: [1, 0], user2: [1, 0], user3: [0, 1], user4: [0, 1] }, undefined]);
+});
+
+// switching off a paid season offers what an admin fixing that playoff miss to played would, and no more
+test("paid with no streak bonus, then off: the same difference and bonus as an admin fix, each sent once", async () => {
+  const streak = () => money({ st: year(), settings: { activityStreakBonus: { on: true } } });
+  const x = streak(), fixed = streak();
+  for (const w of [x, fixed]) assert.equal((await w.pay("alpha", 85_000)).status, 200);
+  x.flip(false);
+  fixed.w.st.games["118"].by["1"].s = "P";
+  const offered = async (w: ReturnType<typeof money>) => {
+    const r = await w.row("Alpha");
+    return [r.payout, r.difference, r.canPayDifference, r.topUp, r.canTopUp];
+  };
+  assert.deepEqual(await offered(x), await offered(fixed));
+  assert.deepEqual(await offered(x), [100_000, 15_000, true, 10_000, true]);
+  assert.equal((await x.send("difference", 15_000)).status, 200);
+  assert.equal((await x.send("bonus", 10_000)).status, 200);
+  for (const on of [true, false]) {
+    x.flip(on);
+    for (const [kind, expect] of [["pay", 110_000], ["difference", 15_000], ["bonus", 10_000]] as const) assert.equal((await x.send(kind, expect)).status, 409, `${on} ${kind}`);
+  }
+  assert.deepEqual(x.sent(), [85_000, 15_000, 10_000]);
+});
