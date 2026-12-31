@@ -1,4 +1,4 @@
-// The wheel's reads and writes (migration 0037). Service role only. Until the migration has been run no wheel can exist: saving one says
+// The wheel's reads and writes (migrations 0037 and 0038). Service role only. Until the migration has been run no wheel can exist: saving one says
 // redemptions aren't switched on, and the cron's read finds none.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/server";
@@ -29,17 +29,24 @@ export function wheelDb(leagueId: string, client: Client = supabaseAdmin): Wheel
       return count > 0;
     },
     async saveWheel(eventId, f, options, by, season) {
-      const { data, error } = await client().rpc("redemption_save_wheel", {
+      const args = {
         p_league: leagueId, p_event: eventId, p_title: f.title, p_week: f.useByWeek, p_created_by: by, p_season: season ?? null,
         p_options: options && options.map((o) => ({
           label: o.label, roll_min: o.roll.min, roll_max: o.roll.max,
           items: o.items.map((i) => ({ grant_key: i.grantKey, label: i.label, qty: i.qty, special: i.special })),
         })),
-      });
+      };
+      let { data, error } = await client().rpc("redemption_save_wheel", f.storeCaps === undefined ? args : { ...args, p_caps: f.storeCaps });
+      // Before migration 0038 the function takes no p_caps. No wheel can follow the store's caps yet, so "off" is saved the old way;
+      // "on" saves nothing rather than a wheel without the caps the admin asked for.
+      if (error && isMissing(error) && f.storeCaps !== undefined) {
+        if (f.storeCaps) return { status: "caps_not_ready" };
+        ({ data, error } = await client().rpc("redemption_save_wheel", args));
+      }
       if (error) return unavailable("saving the wheel", error);
       const r = (data || {}) as { status?: string; id?: string };
       if (r.status === "ok" && r.id) return { status: "ok", id: r.id };
-      if (r.status === "locked" || r.status === "not_found" || r.status === "changed" || r.status === "closed") return { status: r.status };
+      if (r.status === "locked" || r.status === "not_found" || r.status === "changed" || r.status === "closed" || r.status === "caps_locked") return { status: r.status };
       return unavailable("saving the wheel", { message: "an unexpected answer" });
     },
     async publishWheel(eventId, by, at, season, week) {

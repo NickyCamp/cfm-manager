@@ -26,6 +26,8 @@ export type RedemptionEvent = {
   /** A wheel's use-by: the advance out of this regular-season week, of `useBySeason` (set when it is posted). `useBy` is stamped then. */
   useByWeek?: number;
   useBySeason?: number;
+  /** A wheel that follows the store's OTA caps (wheel.ts storeCapped). Only set when on. */
+  storeCaps?: boolean;
 };
 
 export type Redemption = {

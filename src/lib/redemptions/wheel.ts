@@ -1,7 +1,9 @@
-// Wheel redemptions (Nick, 2026-12-29): the words, the season arithmetic and the no-caps rule. The wheel is spun outside the bot; an admin
-// gives the member the reward their roll landed on. A wheel reward is held and used like any redeemed item, with no limits and no rating
-// caps, until the advance out of the wheel's use-by week. Pure; the browser loads it.
+// Wheel redemptions (Nick, 2026-12-29): the words, the season arithmetic and the caps rule. The wheel is spun outside the bot; an admin
+// gives the member the reward their roll landed on. A wheel reward is held and used like any redeemed item, with no limits, until the
+// advance out of the wheel's use-by week. It has no rating caps either, unless the wheel follows the store's OTA caps (Nick, 2026-12-31).
+// Pure; the browser loads it.
 import { OFFSEASON_STAGE } from "@/lib/league/phase";
+import { pointsEffect } from "@/lib/store/catalogDoc/lookup";
 import type { Catalog } from "@/lib/store/catalogDoc/types";
 import type { RedemptionOption, Roll } from "./types";
 
@@ -50,6 +52,21 @@ export function asOfUseBy(event: { useBy: string | null; useBySeason?: number; u
 export function seasonAtPost(now: SeasonNow, week: number): { season: number } | { passed: true } {
   if (now.stage >= OFFSEASON_STAGE || (now.stage === 1 && now.week >= WHEEL_WEEKS)) return { season: now.year + 1 };
   return weekPassed(now, now.year, week) ? { passed: true } : { season: now.year };
+}
+
+/** What an OTA of a wheel that follows the store's caps is refused with when the store's catalog can't be read. */
+export const STORE_CAPS_UNREAD = "Couldn't read the store's OTA caps, which this wheel follows. Try again in a minute.";
+
+/** The inventory as a wheel that follows the store's OTA caps goes by it: still no limits; every points item takes the store's season
+ *  rating caps, and the limit per rating of the store's item with the same key (none there: the season cap only). The inventory's own
+ *  caps don't count. */
+export function storeCapped(catalog: Catalog, store: Catalog): Catalog {
+  return {
+    ...catalog,
+    limits: [],
+    seasonCaps: store.seasonCaps,
+    items: catalog.items.map((i) => (i.effect.kind === "points" ? { ...i, effect: { ...i.effect, perAttribute: pointsEffect(store, i.key)?.perAttribute ?? null, seasonCap: true } } : i)),
+  };
 }
 
 /** The inventory as a wheel reward goes by it: no limits, no season rating cap, no limit per rating (ratings still stop at 99). */

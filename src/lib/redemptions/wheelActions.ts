@@ -9,7 +9,7 @@ import { DEFAULT_REDEMPTION_CATALOG } from "./inventory";
 import type { Flip, RedemptionEvent, RedemptionOption, Roll } from "./types";
 import { optionForRoll, ROLL_MAX, rollText, seasonAtPost, weekPassed, WHEEL_OPTIONS_MAX, WHEEL_WEEKS, weekHeld, type SeasonNow } from "./wheel";
 
-export type WheelFields = { title: string; useByWeek: number };
+export type WheelFields = { title: string; useByWeek: number; /** Follow the store's OTA caps (wheel.ts). Left out: as it is (a new wheel: no). */ storeCaps?: boolean };
 export type CleanReward = { label: string; roll: Roll; items: CleanItem[] };
 
 /** Reads where the league stands in the synced data, only when it is needed. null: it couldn't be read. */
@@ -19,8 +19,9 @@ export type SeasonRead = () => Promise<SeasonNow | null>;
 export type WheelDb = Pick<RedemptionDb, "event" | "hasRedemption" | "activeRedemption" | "lock" | "unlock"> & {
   /** Creates (eventId null; a draft) or saves a wheel, all or nothing. options null: leave them. "locked": someone has a reward and the
    *  rewards would have changed. A changed week takes `season` as the season it is in; "closed": the use-by is stamped, so the week stays;
-   *  "changed": the week of a posted wheel would change with no season given (it was posted a moment ago). */
-  saveWheel(eventId: string | null, fields: WheelFields, options: CleanReward[] | null, by: string, season?: number): Promise<SaveResult | { status: "changed" } | { status: "closed" }>;
+   *  "changed": the week of a posted wheel would change with no season given (it was posted a moment ago). "caps_locked": the store caps
+   *  setting of a posted wheel would change. "caps_not_ready": it would be turned on before migration 0038 is run. */
+  saveWheel(eventId: string | null, fields: WheelFields, options: CleanReward[] | null, by: string, season?: number): Promise<SaveResult | { status: "changed" } | { status: "closed" } | { status: "caps_locked" } | { status: "caps_not_ready" }>;
   /** One conditional update, draft -> posted, with the season its use-by week is in (any earlier use-by is dropped). False when it
    *  wasn't a draft, or its week isn't `week` any more. */
   publishWheel(eventId: string, by: string, at: string, season: number, week: number): Promise<boolean>;
@@ -39,6 +40,10 @@ const badRequest = () => fail("bad", "That request wasn't understood.");
 const NO_WHEEL_TEXT = "That wheel doesn't exist any more. Reload the page.";
 const noWheel = () => fail("not_found", NO_WHEEL_TEXT);
 const BUSY_TEXT = "That member has a request going through. Try again in a minute.";
+const CAPS_LOCKED_TEXT = "This wheel is posted, so whether it follows the store's OTA caps can't change. Nothing was saved. That can only be changed while the wheel is a draft.";
+const CAPS_NOT_READY_TEXT = "Following the store's OTA caps needs a database update (migration 0038) that hasn't been applied. Nothing was saved. Untick it to save the wheel, or tell the site's owner.";
+const capsLocked = () => fail("locked", CAPS_LOCKED_TEXT);
+const capsNotReady = () => fail("unavailable", CAPS_NOT_READY_TEXT);
 const LOCKED_REWARDS_TEXT = "Someone has already been given a reward, so the rewards and roll numbers can't change. The title and week still can.";
 
 async function wheelOf(db: Pick<RedemptionDb, "event">, eventId: string): Promise<RedemptionEvent | null> {
@@ -63,7 +68,8 @@ export function cleanWheelHeader(raw: unknown): Checked<WheelFields> {
   else if (title.length > TITLE_MAX) errors.push(`The title is too long (${TITLE_MAX} characters at most).`);
   const week = whole(r.useByWeek);
   if (week == null || week < 1 || week > WHEEL_WEEKS) errors.push(`Set the use-by week (1 to ${WHEEL_WEEKS}).`);
-  return errors.length || week == null ? { ok: false, errors } : { ok: true, value: { title, useByWeek: week } };
+  const storeCaps = typeof r.storeCaps === "boolean" ? { storeCaps: r.storeCaps } : {};
+  return errors.length || week == null ? { ok: false, errors } : { ok: true, value: { title, useByWeek: week, ...storeCaps } };
 }
 
 /** The rewards: a name, a roll range and items each. Ranges may leave gaps but never overlap. `had`: the wheel's own rewards, whose items
@@ -111,13 +117,14 @@ export async function createWheel(db: WheelDb, raw: unknown, by: string, catalog
   const head = cleanWheelHeader(raw), rewards = cleanRewards(record(raw).options, catalog);
   if (!head.ok || !rewards.ok) return invalid([...(head.ok ? [] : head.errors), ...(rewards.ok ? [] : rewards.errors)]);
   const saved = await db.saveWheel(null, head.value, rewards.value, by);
+  if (saved.status === "caps_not_ready") return capsNotReady();
   return saved.status === "ok" ? { ok: true, id: saved.id } : fail("bad", "The wheel couldn't be saved.");
 }
 
 const weekClosed = (wheel: RedemptionEvent) =>
   fail("locked", `${wheel.title}'s use-by (the advance out of Week ${wheel.useByWeek}) has passed, so its week can't change. Nothing was saved. Make a new wheel instead; the title can still be changed.`);
 
-/** The title can always change. The week can change until it has passed (wheel.ts weekHeld); the new week of a wheel that has been posted
+/** The title can always change; whether the wheel follows the store's OTA caps only while it is a draft. The week can change until it has passed (wheel.ts weekHeld); the new week of a wheel that has been posted
  *  (live, or back in draft) is placed in a
  *  season as posting does, and one the regular season is already past is refused. `options` may be left out; once anyone has a reward they
  *  can't change at all. */
@@ -128,6 +135,8 @@ export async function updateWheel(db: WheelDb, eventId: unknown, raw: unknown, b
   const head = cleanWheelHeader(raw), r = record(raw);
   const rewards = r.options === undefined ? null : cleanRewards(r.options, catalog, current.options);
   if (!head.ok || (rewards && !rewards.ok)) return invalid([...(head.ok ? [] : head.errors), ...(rewards && !rewards.ok ? rewards.errors : [])]);
+  // a reward a member holds never changes its rules (Nick, 2026-12-31); the database refuses it too, for one posted a moment ago
+  if (head.value.storeCaps !== undefined && head.value.storeCaps !== Boolean(current.storeCaps) && isPublished(current)) return capsLocked();
   // unchanged rewards aren't rewritten: their ids stay, so a reward an admin is about to give is still there
   const changed = rewards?.ok && !sameRewards(current.options, rewards.value) ? rewards.value : null;
   if (changed && (await db.hasRedemption(eventId))) return fail("locked", LOCKED_REWARDS_TEXT);
@@ -150,6 +159,8 @@ export async function updateWheel(db: WheelDb, eventId: unknown, raw: unknown, b
   if (saved.status === "changed") return fail("changed", "The wheel changed just now. Nothing was saved. Reload the page and save again.");
   if (saved.status === "locked") return fail("locked", LOCKED_REWARDS_TEXT);
   if (saved.status === "not_found") return noWheel();
+  if (saved.status === "caps_locked") return capsLocked();
+  if (saved.status === "caps_not_ready") return capsNotReady();
   return { ok: true, id: saved.id };
 }
 

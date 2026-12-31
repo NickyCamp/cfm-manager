@@ -45,8 +45,9 @@ async function allRows(what: string, page: (from: number, to: number) => Promise
 const iso = (x: unknown) => new Date(String(x)).toISOString();
 const isoOrNull = (x: unknown) => (x == null ? null : iso(x));
 const EVENT_COLS = "id, title, opens_at, closes_at, use_by, published_at, redemption_options(id, position, label, redemption_option_items(id, position, grant_key, label, qty, special))";
-// what migration 0037 (wheels) adds: the event's columns, and the roll numbers on each option
-const WHEEL_EVENT_COLS = EVENT_COLS.replace("published_at, ", "published_at, kind, use_by_week, use_by_season, ").replace("position, label, ", "position, label, roll_min, roll_max, ");
+// what migration 0037 (wheels) adds: the event's columns, and the roll numbers on each option. apply_rating_caps is older (0024); it means
+// something on a wheel only: it follows the store's OTA caps (0038)
+const WHEEL_EVENT_COLS = EVENT_COLS.replace("published_at, ", "published_at, kind, use_by_week, use_by_season, apply_rating_caps, ").replace("position, label, ", "position, label, roll_min, roll_max, ");
 const byPosition = (a: Row, b: Row) => Number(a.position) - Number(b.position);
 
 function eventOf(r: Row): RedemptionEvent {
@@ -54,7 +55,7 @@ function eventOf(r: Row): RedemptionEvent {
     id: String(r.id), title: String(r.title), opensAt: iso(r.opens_at), closesAt: iso(r.closes_at), useBy: isoOrNull(r.use_by),
     publishedAt: isoOrNull(r.published_at),
     ...(r.use_by_super_bowl === true ? { useBySuperBowl: true } : {}),
-    ...(r.kind === "wheel" ? { kind: "wheel" as const, useByWeek: Number(r.use_by_week), ...(r.use_by_season == null ? {} : { useBySeason: Number(r.use_by_season) }) } : {}),
+    ...(r.kind === "wheel" ? { kind: "wheel" as const, useByWeek: Number(r.use_by_week), ...(r.use_by_season == null ? {} : { useBySeason: Number(r.use_by_season) }), ...(r.apply_rating_caps === true ? { storeCaps: true } : {}) } : {}),
     options: [...((r.redemption_options as Row[] | null) || [])].sort(byPosition).map((o) => ({
       id: String(o.id), label: String(o.label),
       ...(o.roll_min == null || o.roll_max == null ? {} : { roll: { min: Number(o.roll_min), max: Number(o.roll_max) } }),
@@ -496,14 +497,14 @@ const postsOf = (x: unknown): EventPosts => {
 };
 
 /** A wheel's line on the admin panel's Redemptions tab, as stored. */
-export type WheelRow = { id: string; title: string; publishedAt: string | null; useBy: string | null; useByWeek: number; useBySeason?: number; /** Rewards given and not cancelled. */ given: number; /** Rewards given, cancelled ones too. */ ever: number };
+export type WheelRow = { id: string; title: string; publishedAt: string | null; useBy: string | null; useByWeek: number; useBySeason?: number; storeCaps?: boolean; /** Rewards given and not cancelled. */ given: number; /** Rewards given, cancelled ones too. */ ever: number };
 
 /** The league's wheels, newest first, with how many rewards each has. Its own reads, apart from the events'. Throws without migration 0037
  *  too. */
 export async function loadWheelRows(leagueId: string, client: Client = supabaseAdmin): Promise<WheelRow[] | null> {
   let missing = false;
   const events = await allRows("the wheels", async (from, to) => {
-    const r = await client().from("redemption_events").select("id, title, published_at, use_by, use_by_week, use_by_season")
+    const r = await client().from("redemption_events").select("id, title, published_at, use_by, use_by_week, use_by_season, apply_rating_caps")
       .eq("league_id", leagueId).eq("kind", "wheel").order("opens_at", { ascending: false }).order("id").range(from, to);
     // without migration 0037 there are no wheels to show: null, not an error
     if (!noColumn(r.error)) return r;
@@ -518,7 +519,7 @@ export async function loadWheelRows(leagueId: string, client: Client = supabaseA
     const own = given.filter((r) => r.event_id === e.id);
     return {
       id: String(e.id), title: String(e.title), publishedAt: isoOrNull(e.published_at), useBy: isoOrNull(e.use_by), useByWeek: Number(e.use_by_week),
-      ...(e.use_by_season == null ? {} : { useBySeason: Number(e.use_by_season) }),
+      ...(e.use_by_season == null ? {} : { useBySeason: Number(e.use_by_season) }), ...(e.apply_rating_caps === true ? { storeCaps: true } : {}),
       given: own.filter((r) => r.status === "active").length, ever: own.length,
     };
   });
