@@ -9,9 +9,10 @@ import fs from "node:fs";
 import path from "node:path";
 import React from "react";
 import { discordWorld, smallLeague, type Row } from "./fixtures/discordWorld";
-import { league, state, team, world } from "./fixtures/payoutWorld";
+import { league, member, state, team, world } from "./fixtures/payoutWorld";
 import { _test, activityAfterForce, activityChannelsCmd, freeEntries, keepSeason, playoffsCount, readActivity, safeFreeLedger, seasonUsers, seasonWeeks, syncActivity, weekResults, type ActivityState } from "../src/lib/discord/activity";
 import { activityAdminAction, activityAdminData } from "../src/lib/discord/activityAdmin";
+import { setForce } from "../src/lib/discord/forceResult";
 import { postPayouts, realDeps } from "../src/lib/activityPayouts/api";
 import { forgetLeagueData } from "../src/lib/league/load";
 import type { LeagueData } from "../src/lib/league/types";
@@ -20,18 +21,18 @@ import type { LeagueData } from "../src/lib/league/types";
 
 // ---------- the tracker's league ----------
 
-type Game = { final?: boolean; forced?: { kind: "win" | "sim"; team?: number; by: string; at: string } };
+type Game = { final?: boolean; disconnect?: boolean; forced?: { kind: "win" | "sim"; team?: number; by: string; at: string } };
 /** Week index 17 is the last regular season week, 18 the first playoff week. Game 1 (LA @ CAR) was played and game 2 (MIA @ PIT)
  *  wasn't; in the playoffs game 3 (PIT @ CAR) and game 4 (MIA @ LA) are as given. */
-function data(week: number, o: { g3?: Game; g4?: Game; year?: number; stage?: number } = {}): LeagueData {
+function data(week: number, o: { g2?: Game; g3?: Game; g4?: Game; year?: number; stage?: number } = {}): LeagueData {
   const base = smallLeague();
   const game = (id: number, w: number, away: number, home: number, g: Game = {}) =>
-    ({ id, stage: 1, week: w, away, home, as: g.final ? 17 : 0, hs: g.final ? 21 : 0, final: Boolean(g.final), simmed: g.final ? false : null, gotw: false, ...(g.forced ? { forced: g.forced } : {}) });
+    ({ id, stage: 1, week: w, away, home, as: g.final ? 17 : 0, hs: g.final ? 21 : 0, final: Boolean(g.final), simmed: g.final ? false : null, gotw: false, ...(g.forced ? { forced: g.forced } : {}), ...(g.disconnect ? { disconnect: true } : {}) });
   const stage = o.stage ?? 1;
   return {
     ...base, pulledAt: `2027-12-${10 + week}T00:00:00.000Z`,
     season: { year: o.year ?? 2027, stage, week, title: stage === 2 ? "Offseason" : `Week ${week + 1}`, secsSinceAdvance: null },
-    games: [game(1, 17, 2, 1, { final: true }), game(2, 17, 4, 3), game(3, 18, 3, 1, o.g3), game(4, 18, 4, 2, o.g4)],
+    games: [game(1, 17, 2, 1, { final: true }), game(2, 17, 4, 3, o.g2), game(3, 18, 3, 1, o.g3), game(4, 18, 4, 2, o.g4)],
   } as LeagueData;
 }
 const force = { kind: "sim" as const, by: "Commish", at: "2027-12-28T00:00:00.000Z" };
@@ -62,7 +63,7 @@ function tracked(first: LeagueData = data(18), settings: Row = {}) {
   return {
     ...w, use, act, st, totals, chart, data: () => now, sync: () => syncActivity(w.slug),
     off: () => act({ op: "playoffs", on: false }), on: () => act({ op: "playoffs", on: true }),
-    posts: () => texts(week), weekSaid: embeds, seasonPosts: () => texts(season), channels: { week, season, cycle },
+    posts: () => texts(week), weekSaid: embeds, seasonPosts: () => texts(season), cyclePosts: () => texts(cycle), channels: { week, season, cycle },
     /** Drops what's been sent so far, so the next look is at what came after. */
     clear: () => { w.discord.calls.length = 0; },
   };
@@ -313,8 +314,9 @@ test("off: an admin's fix on a playoff game is kept, says it changes no count, a
   assert.equal((await activityAdminData(x.slug))!.playoffs, true);
 });
 
-test("a playoff wrap-up Discord didn't take isn't tried again once switched off", async (t) => {
+test("a playoff wrap-up Discord didn't take waits while switched off, using no try, and is posted once switched back on", async (t) => {
   t.mock.method(console, "error", () => {});
+  const log = t.mock.method(console, "log", () => {});
   const x = tracked();
   await x.sync();
   x.discord.on = (method, p, body) => (method === "POST" && p === `/channels/${x.channels.week}/messages` && JSON.stringify(body).includes("wrap-up") ? new Response("{}", { status: 500 }) : undefined);
@@ -324,8 +326,224 @@ test("a playoff wrap-up Discord didn't take isn't tried again once switched off"
   x.discord.on = undefined;
   x.clear();
   await x.off();
+  for (let k = 0; k < 7; k++) await x.sync();
   assert.doesNotMatch(x.weekSaid().join(), /wrap-up/);
+  assert.deepEqual(x.st().unsent!.map((u) => [u.week, u.tries]), [["Week 19", 0]]);
+  assert.ok(log.mock.calls.some((c) => /isn't posted while playoffs don't count/.test(String(c.arguments[0]))));
+  await x.on();
+  assert.match(x.posts().join(), /Week 19: activity wrap-up/);
   assert.equal(x.st().unsent, undefined);
+});
+
+test("while off, a kept regular season wrap-up is still posted; a playoff one is told by its week, numbered or named", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const named = { ...data(19), weeks: [{ stage: 1, week: 0, title: "Kickoff", games: 2, played: 2 }, { stage: 1, week: 17, title: "Week 18", games: 2, played: 1 }, { stage: 1, week: 18, title: "Wild Card", games: 2, played: 0 }] } as unknown as LeagueData;
+  for (const d of [named, data(19)]) {
+    const x = tracked(d, { activityPlayoffs: false });
+    // a regular season week under another name is known from the league's weeks
+    const regularName = d === named ? ["Kickoff"] : [];
+    const kept = [...regularName, "Week 18", "Wild Card", "Week 19", "Divisional"].map((week) => ({ week, title: `kept ${week}`, text: "kept", tries: 0 }));
+    Object.assign(x.settings().activity as ActivityState, { wrapped: ["1:17", "1:18"], unsent: kept });
+    await x.sync();
+    assert.match(x.posts().join(), /kept Week 18/);
+    for (const week of regularName) assert.match(x.posts().join(), new RegExp(`kept ${week}`));
+    assert.doesNotMatch(x.posts().join(), /kept (Wild Card|Week 19|Divisional)/);
+    assert.deepEqual(x.st().unsent!.map((u) => u.week), ["Wild Card", "Week 19", "Divisional"]);
+  }
+});
+
+// ---------- a redraw that doesn't all go up ----------
+
+const chartPosts = (x: ReturnType<typeof tracked>) => [x.seasonPosts().length, x.cyclePosts().length];
+const due = (x: ReturnType<typeof tracked>) => (x.settings().activity as ActivityState).redrawDue;
+
+test("a switch that redraws everything leaves no mark; an ordinary edit never sets one", async () => {
+  const x = tracked();
+  await x.sync();
+  await x.act({ op: "fix", game: 2, team: "PIT", s: "P" });
+  assert.equal("redrawDue" in (x.settings().activity as Row), false);
+  await x.off();
+  assert.equal(due(x), undefined);
+});
+
+test("the switch is saved but the recount throws: it says so, and the next sync redraws both charts and clears the mark", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const x = tracked();
+  await x.sync();
+  x.use({ ...data(18), overlaysUnread: true });
+  x.clear();
+  const r = await activityAdminAction(x.slug, "Commish", { op: "playoffs", on: false });
+  assert.equal(r.ok, false);
+  assert.match(r.text, /That edit is saved, but the tracker couldn't be updated/);
+  assert.equal(x.settings().activityPlayoffs, false);
+  assert.equal(due(x), true, "saved in the same write as the switch");
+  assert.deepEqual(chartPosts(x), [0, 0]);
+  x.use(data(18));
+  x.clear();
+  await x.sync();
+  assert.deepEqual(chartPosts(x), [1, 1]);
+  assert.match(x.seasonPosts().join(), /regular season only/);
+  assert.equal(x.discord.sent("PATCH", /\/messages\/totals$/).length, 1);
+  assert.equal(due(x), undefined);
+  x.clear();
+  await x.sync();
+  assert.deepEqual(chartPosts(x), [0, 0], "nothing left to redraw");
+});
+
+for (const which of ["season", "cycle"] as const) {
+  test(`a ${which} chart that doesn't go up after a switch is tried by each sync until it does`, async (t) => {
+    t.mock.method(console, "error", () => {});
+    const x = tracked();
+    await x.sync();
+    x.discord.on = (method, p) => (method === "POST" && p === `/channels/${x.channels[which]}/messages` ? new Response("{}", { status: 500 }) : undefined);
+    assert.match(await x.off(), /Activity charts couldn't be posted: .*; the next update tries again/);
+    assert.equal(due(x), true);
+    x.clear();
+    await x.sync();
+    assert.deepEqual(chartPosts(x), [1, 1]);
+    assert.equal(due(x), true);
+    x.discord.on = undefined;
+    x.clear();
+    await x.sync();
+    assert.deepEqual(chartPosts(x), [1, 1]);
+    assert.equal(due(x), undefined);
+  });
+}
+
+test("a totals message Discord won't update keeps the mark, and is updated by a later sync", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  const x = tracked();
+  await x.sync();
+  x.discord.on = (method, p) => (method === "PATCH" && p.endsWith("/messages/totals") ? new Response("{}", { status: 500 }) : undefined);
+  await x.off();
+  assert.equal(due(x), true);
+  assert.ok(log.mock.calls.some((c) => /totals message wasn't updated \(Discord 500\)/.test(String(c.arguments[0]))));
+  x.discord.on = undefined;
+  x.clear();
+  await x.sync();
+  assert.equal(x.discord.sent("PATCH", /\/messages\/totals$/).length, 1);
+  assert.equal(due(x), undefined);
+});
+
+test("a topic rate limit isn't waited for, on the switch or /activitychannels, and is logged", { timeout: 30_000 }, async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  const x = tracked();
+  await x.sync();
+  x.discord.on = (method, p, body) => (method === "PATCH" && p === `/channels/${x.channels.season}` && "topic" in body ? new Response(JSON.stringify({ retry_after: 60 }), { status: 429 }) : undefined);
+  await x.off();
+  const said = () => log.mock.calls.map((c) => String(c.arguments[0]));
+  assert.ok(said().includes("activity: the season channel's topic wasn't changed (Discord 429)"), said().join("\n"));
+  assert.equal(due(x), undefined, "the topic alone doesn't keep the charts redrawing");
+  await activityChannelsCmd(x.slug, false);
+  assert.ok(said().includes("activity: #activity-tracker-season wasn't repaired (Discord 429)"), said().join("\n"));
+});
+
+test("each switch redraws the all-seasons chart, with that way's totals", async () => {
+  const x = tracked();
+  await season(x);
+  const all = () => Object.fromEntries(_test.cycleRows(x.data(), x.st()).rows.map((r) => [r.user, [r.played, r.missed]]));
+  for (const [flip, want] of [[x.off, OFF_TOTALS], [x.on, ON_TOTALS], [x.off, OFF_TOTALS]] as const) {
+    x.clear();
+    await flip();
+    assert.equal(x.cyclePosts().length, 1);
+    assert.deepEqual(all(), want);
+  }
+});
+
+test("#activity-payouts is redrawn after a switch", async (t) => {
+  const had = process.env.UNBELIEVABOAT_TOKEN;
+  process.env.UNBELIEVABOAT_TOKEN = "test";
+  t.after(() => { if (had === undefined) delete process.env.UNBELIEVABOAT_TOKEN; else process.env.UNBELIEVABOAT_TOKEN = had; });
+  const x = tracked(data(18), { tickets: { enabled: true, mode: "play" }, activityPayoutPosting: true });
+  x.discord.channels.push({ id: "cat", name: "Activity", type: 4 });
+  await x.sync();
+  const channel = x.discord.channels.find((c) => c.name === "activity-payouts")!;
+  assert.ok(channel, "made by the sync");
+  const drawn = () => x.discord.calls.filter((c) => c.method !== "GET" && c.path.startsWith(`/channels/${channel.id}/messages`));
+  x.clear();
+  await x.off();
+  assert.ok(drawn().length > 0);
+});
+
+// ---------- the week channel's first message ----------
+
+test("a new week channel's first message says playoffs don't count only when they don't", async () => {
+  for (const [settings, says] of [[{}, false], [{ activityPlayoffs: false }, true]] as const) {
+    const w = discordWorld({ settings, data: data(18) });
+    await activityChannelsCmd(w.slug, false);
+    const first = w.discord.sent("POST", /\/messages$/).find((c) => JSON.stringify(c.body).includes("**User activity.**"))!;
+    assert.equal(/Playoff games don't count in this league/.test(JSON.stringify(first.body)), says);
+  }
+});
+
+// ---------- /set ----------
+
+/** /set run on the playoff game 4 or the regular season game 2, both with a game channel. The data file already shows the force,
+ *  as the overlay would once it's saved. */
+async function slashSet(x: ReturnType<typeof tracked>, game: 2 | 4, kind: "sim" | "win" | "dc" | "played", after: LeagueData, o: { team?: string; activity?: string } = {}) {
+  x.use(after);
+  x.clear();
+  const reply = await setForce(x.lg() as never, after, { game, kind, team: o.team ?? null, activity: o.activity, by: "an admin" });
+  const said = x.discord.sent("POST", new RegExp(`/channels/g${game}/messages$`)).map((c) => String((c.body as { content?: string }).content));
+  return { reply, said: said.join("\n"), week: x.posts().join("\n") };
+}
+function setting(settings: Row = {}) {
+  const x = tracked(data(18), { gameChannels: { weeks: { "2027:1:18": { categoryId: "gc", name: "", games: { "2": { channelId: "g2" }, "4": { channelId: "g4" } } } } }, ...settings });
+  for (const id of ["g2", "g4"]) x.discord.channels.push({ id, name: id, type: 0 });
+  return x;
+}
+const OFF_NOTE = /Playoff games don't count for activity in this league\./;
+const CREDIT = /a miss for|counts as a game played|[Aa] game played|get a game played|get credit/;
+/** The force on game 4 in each way /set takes it. */
+const SETS = [
+  ["sim", { g4: { forced: force } }, {}, /it's a miss for/, /Activity: a miss for/],
+  ["win", { g4: { forced: { ...force, kind: "win" as const, team: 4 } } }, { team: "MIA", activity: "MIA" }, /counts as a game played for/, /Activity: a game played for/],
+  ["dc", { g4: { disconnect: true } }, { team: "MIA" }, /get credit for playing it/, /Both users get a game played/],
+  ["played", { g4: { final: true } }, {}, /marked this game as \*\*played\*\*/, /It counts as a game played/],
+] as const;
+
+test("/set on a playoff game while off: neither the game channel nor the reply says a miss or a game played", async () => {
+  for (const [kind, games, args] of SETS) {
+    const x = setting({ activityPlayoffs: false });
+    await x.sync();
+    const r = await slashSet(x, 4, kind, data(18, games), args);
+    assert.doesNotMatch(r.reply, CREDIT, `${kind} reply: ${r.reply}`);
+    assert.doesNotMatch(r.said, CREDIT, `${kind} post: ${r.said}`);
+    assert.equal(r.reply.match(/Playoff games don't count/g)!.length, 1, r.reply);
+    if (kind !== "played") assert.match(r.said, OFF_NOTE, kind);
+    assert.equal(r.week, "", `${kind}: nothing in the tracker channel`);
+  }
+});
+
+test("/set on a playoff game while on says what it always has", async () => {
+  for (const [kind, games, args, post, reply] of SETS) {
+    const x = setting();
+    await x.sync();
+    const r = await slashSet(x, 4, kind, data(18, games), args);
+    assert.match(r.said, post, kind);
+    assert.match(r.reply, reply, kind);
+    assert.doesNotMatch(r.reply + r.said, /Playoff games don't count/, kind);
+  }
+});
+
+test("/set disconnect winner changed on a playoff game while off says nothing about credit", async () => {
+  const x = setting({ activityPlayoffs: false, forcedGames: { "2027": { "4": { kind: "dc", by: "an admin", at: force.at } } } });
+  await x.sync();
+  const r = await slashSet(x, 4, "dc", data(18, { g4: { disconnect: true } }), { team: "MIA" });
+  assert.match(r.said, /Disconnect winner set: \*\*Miami Dolphins\*\* \(for tracking\)\./);
+});
+
+test("/set on a regular season game while off still says, posts and redraws as before", async () => {
+  const x = setting({ activityPlayoffs: false });
+  await x.sync();
+  assert.deepEqual(x.totals().user3, [0, 1]);
+  const r = await slashSet(x, 2, "win", data(18, { g2: { forced: { ...force, kind: "win", team: 3 } } }), { team: "PIT", activity: "PIT" });
+  assert.match(r.said, /counts as a game played for/);
+  assert.match(r.reply, /Activity: a game played for PIT \(user3\)\./);
+  assert.match(r.reply, /Activity tracker updated/);
+  assert.match(r.week, /Updated after \/set/);
+  assert.deepEqual(chartPosts(x), [1, 1]);
+  assert.deepEqual(x.totals().user3, [1, 0]);
 });
 
 // ---------- the season rollover ----------
@@ -428,15 +646,15 @@ test("off: a playoff game doesn't say which account played under a team's name",
 
 const RATES = { base: 100_000, perMiss: 15_000 };
 /** Alpha misses one regular season week and both playoff weeks: 55,000 with playoffs, 85,000 without. */
-function money(o: { off?: boolean; settings?: Record<string, unknown>; st?: ActivityState; d?: LeagueData } = {}) {
+function money(o: { off?: boolean; settings?: Record<string, unknown>; st?: ActivityState; d?: LeagueData; members?: ReturnType<typeof member>[] } = {}) {
   const st = o.st ?? state([{ 1: ["Alpha", "M"] }, { 1: ["Alpha", "M"] }, { 1: ["Alpha", "M"] }]);
   if (!o.st) Object.values(st.games).forEach((g, i) => { g.wk = `1:${17 + i}`; });
   if (!o.st) st.wrapped = ["1:17", "1:18", "1:19"];
-  const x = world({ st, d: o.d, settings: { activityPayout: RATES, ...(o.off ? { activityPlayoffs: false } : {}), ...o.settings } });
+  const x = world({ st, d: o.d, members: o.members, settings: { activityPayout: RATES, ...(o.off ? { activityPlayoffs: false } : {}), ...o.settings } });
   // as the site reads it: the league's rule on the state (realDeps.league is checked below)
   x.deps.league = async () => ({ st: readActivity({ settings: { ...x.w.settings, activity: x.w.st } } as never), d: x.w.d, settings: x.w.settings, confirmed: true });
   const flip = (on: boolean) => { x.w.settings = { ...x.w.settings, activityPlayoffs: on }; };
-  const send = (kind: string, expect: number, season = 2027) => postPayouts("tst", { op: "pay", season, key: "alpha", kind, expect }, x.deps);
+  const send = (kind: string, expect: number, season = 2027, key = "alpha") => postPayouts("tst", { op: "pay", season, key, kind, expect }, x.deps);
   const sent = () => x.w.calls.map((c) => c.amount);
   const look = async () => { const r = (await x.view(2027)).rows.find((v) => v.key === "alpha")!; return [r.misses, r.payout, r.paid, r.difference]; };
   return { ...x, flip, send, sent, look };
@@ -536,6 +754,13 @@ test("/activitychannels Remove keeps the switch, and the new channels and counts
   assert.match(season["topic" as "name"], /\(regular season only\)/);
   assert.equal("playoffsOff" in (x.settings().activity as Row), false);
   assert.deepEqual(x.totals(), {});
+  const week = x.discord.channels.find((c) => c.name === "activity-tracker-week" && c.id !== x.channels.week)!;
+  const posted = () => x.discord.sent("POST", new RegExp(`/channels/${week.id}/messages$`)).map((c) => JSON.stringify(c.body));
+  x.discord.calls.length = 0;
+  x.use(advanced());
+  await x.sync();
+  assert.deepEqual(x.st().wrapped, ["1:18"]);
+  assert.deepEqual(posted(), [], "no played game, no wrap-up");
 });
 
 // ---------- between a step and the sync that records it ----------
@@ -591,4 +816,158 @@ test("paid with no streak bonus, then off: the same difference and bonus as an a
     for (const [kind, expect] of [["pay", 110_000], ["difference", 15_000], ["bonus", 10_000]] as const) assert.equal((await x.send(kind, expect)).status, 409, `${on} ${kind}`);
   }
   assert.deepEqual(x.sent(), [85_000, 15_000, 10_000]);
+});
+
+// ---------- money: sends that didn't go through, joiners, renames, free misses, hand marks ----------
+
+const fails = (error: string) => async () => ({ ok: false as const, id: 5, error });
+const works = async () => ({ ok: true as const, id: 7 });
+
+test("a send that was refused, then off: the higher figure is sent once", async () => {
+  const x = money();
+  x.w.answer = fails("UnbelievaBoat 404: Unknown user");
+  assert.equal((await x.send("pay", 55_000)).body.result, "failed");
+  x.flip(false);
+  x.w.answer = works;
+  assert.equal((await x.send("pay", 55_000)).status, 409, "the old figure");
+  assert.equal((await x.send("pay", 85_000)).status, 200);
+  await refuses(x, "sent");
+  assert.deepEqual(x.w.rows.map((r) => [r.status, r.amount]), [["paid", 85_000]]);
+});
+
+test("a send with no clear answer, then off and on: nothing more is sent", async () => {
+  for (const error of ["The operation was aborted due to timeout", "UnbelievaBoat 502: bad gateway"]) {
+    const x = money();
+    x.w.answer = fails(error);
+    assert.equal((await x.send("pay", 55_000)).body.result, "unsure");
+    x.w.answer = works;
+    for (const on of [false, true, false]) { x.flip(on); await refuses(x, `${error} ${on}`); }
+    assert.deepEqual(x.sent(), [55_000]);
+  }
+});
+
+test("a refused difference, then on and off: it's offered again and sent once", async () => {
+  const x = money();
+  await x.pay("alpha", 55_000);
+  x.flip(false);
+  x.w.answer = fails("UnbelievaBoat 403: no access");
+  assert.equal((await x.send("difference", 30_000)).body.result, "failed");
+  x.flip(true);
+  assert.deepEqual(await x.look(), [3, 55_000, 55_000, 0]);
+  await refuses(x, "on");
+  x.flip(false);
+  assert.deepEqual(await x.look(), [1, 85_000, 55_000, 30_000]);
+  x.w.answer = works;
+  assert.equal((await x.send("difference", 30_000)).status, 200);
+  await refuses(x, "sent");
+  assert.deepEqual(x.sent(), [55_000, 30_000, 30_000], "the refused try and the one that went");
+  assert.equal(x.w.rows[0].amount, 85_000);
+});
+
+/** Week 18 played by Alpha and Bravo, then two playoff weeks where `third` (on CCC) missed both. */
+function joined(third: string, team3 = 3) {
+  const st = state([{ 1: ["Alpha", "M"], 2: ["Bravo", "P"] }, { [team3]: [third, "M"], 2: ["Bravo", "P"] }, { [team3]: [third, "M"], 2: ["Bravo", "P"] }]);
+  Object.values(st.games).forEach((g, i) => { g.wk = `1:${17 + i}`; });
+  st.wrapped = ["1:17", "1:18", "1:19"];
+  return st;
+}
+const teams = (third: string) => league({}, [team(1, "AAA", "Alpha"), team(2, "BBB", "Bravo"), team(3, "CCC", third)]);
+const members = [member(1, "alpha"), member(2, "bravo"), member(3, "charlie")];
+
+test("a user who only played in the playoffs: no row while off, and can't be paid", async () => {
+  const x = money({ st: joined("Charlie"), d: teams("Charlie"), members, off: true });
+  assert.equal((await x.view()).rows.find((r) => r.key === "charlie"), undefined);
+  assert.equal((await x.send("pay", 70_000, 2027, "charlie")).status, 409);
+  assert.equal(x.w.calls.length, 0);
+});
+
+test("a user who only played in the playoffs, paid while on, then off: the paid row stays and nothing more can be sent", async () => {
+  const x = money({ st: joined("Charlie"), d: teams("Charlie"), members });
+  assert.equal((await x.send("pay", 70_000, 2027, "charlie")).status, 200);
+  x.flip(false);
+  const row = (await x.view()).rows.find((r) => r.paid === 70_000)!;
+  assert.deepEqual([row.status, row.paid, row.difference, row.canPay, row.canPayDifference, row.canTopUp], ["paid", 70_000, 0, false, false, false]);
+  for (const [kind, expect] of [["pay", 70_000], ["pay", 100_000], ["difference", 30_000]] as const) assert.equal((await x.send(kind, expect, 2027, "charlie")).status, 409, kind);
+  assert.deepEqual(x.sent(), [70_000]);
+});
+
+test("renamed during the playoffs, paid as one row, then off: only the difference, never a second payout", async () => {
+  const x = money({ st: joined("Alpha-PC", 1), d: teams(""), members: [{ ...member(1, "alpha"), tags: ["alpha", "alpha-pc"] }, member(2, "bravo")] });
+  x.w.d.teams[0].user = "Alpha-PC";
+  const send = (kind: string, expect: number, key = "alpha-pc") => x.send(kind, expect, 2027, key);
+  assert.equal((await send("pay", 55_000)).status, 200);
+  x.flip(false);
+  const rows = (await x.view()).rows.filter((r) => r.key.startsWith("alpha"));
+  assert.deepEqual(rows.map((r) => [r.key, r.status, r.payout, r.paid, r.difference, r.canPay]), [["alpha", "paid", 85_000, 55_000, 30_000, false]], "the playoff-only name is gone from the key, not from the payment");
+  for (const key of ["alpha-pc", "alpha"]) for (const expect of [85_000, 100_000]) assert.equal((await send("pay", expect, key)).status, 409, `${key} ${expect}`);
+  assert.equal((await send("difference", 30_000, "alpha")).status, 200);
+  for (const [kind, expect] of [["pay", 85_000], ["difference", 30_000]] as const) assert.equal((await send(kind, expect, "alpha")).status, 409, kind);
+  x.flip(true);
+  for (const [kind, expect] of [["pay", 55_000], ["difference", 30_000]] as const) assert.equal((await send(kind, expect)).status, 409, `on again, ${kind}`);
+  assert.deepEqual(x.sent(), [55_000, 30_000]);
+});
+
+test("with a free miss granted, paid on then off: the difference is the playoff misses only, once, and the grant is as it was", async () => {
+  const st = money().w.st;
+  st.admin = { freeMisses: [{ person: "alpha", name: "Alpha", count: 2, label: "Vibes Wheel", season: 2027, onward: true, at: "2027-01-01T00:00:00.000Z", by: "Commish" }] };
+  const x = money({ st });
+  const grant = structuredClone(st.admin.freeMisses);
+  const held = () => safeFreeLedger(x.w.st, x.w.d, [], []).ledger!.grants[0].left;
+  assert.equal(held(), 1);
+  assert.equal((await x.pay("alpha", 70_000)).status, 200);
+  x.flip(false);
+  assert.deepEqual(await x.look(), [1, 100_000, 70_000, 30_000]);
+  assert.equal((await x.send("difference", 30_000)).status, 200);
+  await refuses(x, "settled");
+  assert.deepEqual(x.sent(), [70_000, 30_000]);
+  assert.deepEqual([x.w.st.admin!.freeMisses, held()], [grant, 1]);
+});
+
+test("paid with a streak bonus while off, then on: bonus, difference and pay are all refused", async () => {
+  const x = money({ st: year(), off: true, settings: { activityStreakBonus: { on: true } } });
+  assert.equal((await x.pay("alpha", 110_000)).status, 200);
+  x.flip(true);
+  const r = await x.row("Alpha");
+  assert.deepEqual([r.paid, r.difference, r.topUp, r.canPayDifference], [110_000, -15_000, 0, false]);
+  for (const [kind, expect] of [["bonus", 10_000], ["difference", 15_000], ["difference", -15_000], ["pay", 95_000], ["pay", 110_000]] as const) assert.equal((await x.send(kind, expect)).status, 409, `${kind} ${expect}`);
+  assert.deepEqual(x.sent(), [110_000]);
+});
+
+test("paid by hand, then off: the difference is offered once", async () => {
+  const x = money();
+  assert.equal((await x.mark("alpha", 55_000)).status, 200);
+  x.flip(false);
+  assert.deepEqual(await x.look(), [1, 85_000, 55_000, 30_000]);
+  assert.equal((await x.send("difference", 30_000)).status, 200);
+  await refuses(x, "settled");
+  assert.deepEqual(x.sent(), [30_000]);
+});
+
+test("off after paying, the bonus top-up sent before the difference: each once, then nothing", async () => {
+  const x = money({ st: year(), settings: { activityStreakBonus: { on: true } } });
+  await x.pay("alpha", 85_000);
+  x.flip(false);
+  assert.equal((await x.send("bonus", 10_000)).status, 200);
+  assert.equal((await x.send("difference", 15_000)).status, 200);
+  for (const [kind, expect] of [["bonus", 10_000], ["difference", 15_000], ["pay", 110_000]] as const) assert.equal((await x.send(kind, expect)).status, 409, kind);
+  assert.deepEqual(x.sent(), [85_000, 10_000, 15_000]);
+  assert.equal(x.w.rows[0].amount, 110_000);
+});
+
+test("paid, then off, rolled over, then on: the difference can be sent once", async () => {
+  const x = money();
+  await x.pay("alpha", 55_000);
+  x.flip(false);
+  x.w.st.playoffsOff = true;
+  keepSeason(x.w.st, x.w.d);
+  delete x.w.st.playoffsOff;
+  Object.assign(x.w.st, { season: 2028, games: {}, wrapped: [] });
+  x.w.d = league({ year: 2028, stage: 1, week: 0 });
+  x.flip(true);
+  assert.deepEqual(await x.look(), [1, 85_000, 55_000, 30_000]);
+  assert.equal((await x.send("difference", 30_000)).status, 200);
+  await refuses(x, "settled");
+  x.flip(false);
+  await refuses(x, "off again");
+  assert.deepEqual(x.sent(), [55_000, 30_000]);
 });
