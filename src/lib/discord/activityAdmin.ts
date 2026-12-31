@@ -12,6 +12,7 @@
 //  - Free misses (Nick, 2026-12-30): prizes that each cancel a miss for the payout and the No Miss streak
 //    (activityPayouts/freeMisses.ts). Granted and removed here; what's still held shows here too.
 //  - A held free miss put on an old miss (freeMiss.ts), for a member; and undoing one, which only admins can.
+//  - Playoffs: whether playoff games count for activity (leagues.settings.activityPlayoffs; switched on the panel's Activity tab).
 //  - Final season of the cycle: it has no payout, and once it's over the free misses still held clear earlier misses (numbers only).
 // Everything is saved in leagues.settings.activity.admin (activity.ts reads it), logged, noted in
 // #activity-tracker-week, and the counts and charts are redone right away.
@@ -42,6 +43,8 @@ export type ActivityAdminData = {
   tags: string[];
   games: { id: number; w: number; final: boolean; score: string | null; sides: { abbr: string; who: string | null; s: "P" | "M" | null; fix: "P" | "M" | "none" | null }[] }[];
   log: NonNullable<ActivityAdmin["log"]>;
+  /** Whether playoff games count for activity. */
+  playoffs: boolean;
   free: {
     /** Who can be granted one. */
     people: { key: string; name: string; team: string }[];
@@ -95,7 +98,7 @@ export async function activityAdminData(slug: string): Promise<ActivityAdminData
         const t = d.teams.find((x) => x.id === id)!;
         const x = rec?.by[String(id)];
         const fix = (st.admin?.fixes || []).find((f) => f.game === String(g.id) && f.year === year && f.team === t.abbr)?.s ?? null;
-        return { abbr: t?.abbr ?? "?", who: x ? activityView.personOf(st, d, id, x.u, rec!.wk).name : null, s: x?.s ?? null, fix };
+        return { abbr: t?.abbr ?? "?", who: x ? activityView.personOf(st, d, id, x.u, rec!.wk).name : null, s: x && !activityView.notCounted(st, rec!.wk) ? x.s : null, fix };
       }),
     };
   });
@@ -107,7 +110,7 @@ export async function activityAdminData(slug: string): Promise<ActivityAdminData
     changes: (st.admin?.changes || []).map((c) => ({ ...c, label: `${c.team} → ${c.name} from ${c.year} ${wkLabel(d, c.week)}${c.before ? ` (earlier games: ${c.before})` : ""}` })),
     cpu: (st.admin?.cpu || []).map((c) => ({ ...c, label: `${c.team} CPU ${c.year} ${wkLabel(d, c.from)}${c.to == null ? " on" : c.to === c.from ? " only" : ` to ${wkLabel(d, c.to)}`}` })),
     fixes: (st.admin?.fixes || []).map((f) => ({ ...f, label: `${gameName(f.game)} · ${f.team}: ${f.s === "P" ? "played" : f.s === "M" ? "missed" : "doesn't count"}` })),
-    games, log: st.admin?.log || [], free,
+    games, log: st.admin?.log || [], free, playoffs: !st.playoffsOff,
     users: activityView.cycleRows(d, st).rows.filter((r) => r.key).map((r) => ({ key: r.key!, name: r.user, tag: r.tag ?? null, team: r.teamAbbr, renamed: Boolean(st.admin?.display?.[r.key!]) }))
       .sort((a, b) => a.team.localeCompare(b.team) || a.name.localeCompare(b.name)),
     tags: [...new Set([...d.teams.map((t) => t.user), ...Object.values(st.owners || {}), ...Object.values(st.games).flatMap((r) => Object.values(r.by).map((x) => x.u))]
@@ -306,7 +309,8 @@ export async function activityAdminAction(slug: string, by: string, b: Record<st
         if (s !== "auto") A.fixes.push({ game: String(g.id), year, team: t.abbr, s: s as "P" | "M" | "none", at, by });
         dirty(st, [String(g.id)]);
         const name = `${teamAbbr(d, g.away)} @ ${teamAbbr(d, g.home)} (${wkLabel(d, g.week)})`;
-        return s === "auto" ? `${name}: ${t.abbr}'s side counts the usual way again.` : `${name}: ${t.abbr}'s side is set to **${s === "P" ? "played" : s === "M" ? "missed" : "doesn't count"}**.`;
+        const off = activityView.notCounted(st, activityView.wkOf(g.stage, g.week)) ? " Playoff games don't count for activity right now, so this changes no count." : "";
+        return (s === "auto" ? `${name}: ${t.abbr}'s side counts the usual way again.` : `${name}: ${t.abbr}'s side is set to **${s === "P" ? "played" : s === "M" ? "missed" : "doesn't count"}**.`) + off;
       }
       case "sheet": {
         const raw = b.sheet as Partial<Sheet> | undefined;
@@ -390,6 +394,12 @@ export async function activityAdminAction(slug: string, by: string, b: Record<st
         A.finalSeason = { year: season.year, at, by };
         return `**${season.label}** (${season.year}) is marked as the cycle's final season: it has no payout, and once it's over, free misses still held clear earlier misses (numbers only).`;
       }
+      case "playoffs": {
+        if (typeof b.on !== "boolean") return { error: "Say whether playoff games count." };
+        if (b.on === !st.playoffsOff) return { error: `Playoff games already ${b.on ? "count" : "don't count"}. Reload the page.` };
+        if (b.on) delete st.playoffsOff; else st.playoffsOff = true;
+        return b.on ? "Playoff games **count** for activity again: the saved ones are back in the counts." : "Playoff games **don't count** for activity now: no game played and no miss. Regular season only.";
+      }
       default:
         return { error: "Unknown activity action." };
     }
@@ -397,5 +407,5 @@ export async function activityAdminAction(slug: string, by: string, b: Record<st
     settings = lg.settings || {};
     read = await outside(lg.id, spendEnv);
     return write();
-  }, { error: LOCK_UNREAD }) : undefined);
+  }, { error: LOCK_UNREAD }) : undefined, op === "playoffs" && typeof b.on === "boolean" ? { playoffs: b.on } : {});
 }

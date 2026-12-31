@@ -1,7 +1,8 @@
 "use client";
 // The admin panel's Activity tab: each user's season activity and payout, the Pay and "paid by hand" buttons, the two amounts, the
-// No Miss streak bonus and the switch for Discord's #activity-payouts.
-// Reads and writes /api/leagues/<slug>/admin/activity-payouts (src/lib/activityPayouts).
+// No Miss streak bonus, whether playoff games count, and the switch for Discord's #activity-payouts.
+// Reads and writes /api/leagues/<slug>/admin/activity-payouts (src/lib/activityPayouts); the playoffs switch is an activity edit
+// (/api/leagues/<slug>/admin, discord/activityAdmin.ts), so the charts are redrawn with it.
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PayoutView } from "@/lib/activityPayouts/api";
@@ -201,6 +202,19 @@ export function ActivityPayouts({ slug }: { slug: string }) {
     });
   };
 
+  const setPlayoffs = (on: boolean) => {
+    const ask = on ? "Count playoff games for activity again? Saved playoff games go back into the counts and the charts are redrawn."
+      : "Stop counting playoff games for activity? They drop out of the counts and the charts are redrawn.";
+    if (!confirm(`${ask} A season already paid may then show a difference.`)) return;
+    void run(async () => {
+      setLog([{ ok: true, text: "Working… (recounting and redrawing the charts)" }]);
+      const res = await fetch(`/api/leagues/${encodeURIComponent(slug)}/admin`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "activity", op: "playoffs", on }) }).catch(() => null);
+      const body = (await res?.json().catch(() => null)) as Answer | null;
+      const said = res?.ok ? body?.text || "Done." : body?.error || "No answer from the server. Reload and check before trying again.";
+      setLog([{ ok: Boolean(res?.ok), text: said.replace(/\*\*/g, "") }]);
+    });
+  };
+
   const rows = view?.rows ?? [];
   const streaked = Boolean(view?.streak.on && !view.owed);
   const pending = rows.filter((r) => r.bonusPending && !r.left).length;
@@ -218,6 +232,13 @@ export function ActivityPayouts({ slug }: { slug: string }) {
         <p className="muted">Activity tracking isn&apos;t set up yet: an admin runs <code>/activitychannels</code> in the league&apos;s Discord first.</p>
       ) : (
         <>
+          <div className="admin-row">
+            <label>
+              <input type="checkbox" checked={view.playoffs} disabled={busy} onChange={(e) => setPlayoffs(e.target.checked)} />
+              Playoff games count for activity
+            </label>
+          </div>
+          <p className="muted small">Off: a playoff game is neither played nor missed, in the counts, charts, payouts and No Miss streak. Saved ones come back if you turn this on again. Seasons already closed stay as recorded.</p>
           <div className="admin-row">
             <label>Season{" "}
               <select value={view.season} disabled={busy} onChange={(e) => pick(Number(e.target.value))}>

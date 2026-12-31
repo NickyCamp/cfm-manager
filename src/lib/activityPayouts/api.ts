@@ -4,7 +4,7 @@
 // Nothing here writes the activity tracker's state: a failure costs this tab only.
 import { confirmLeagueData, forgetLeagueData, getLeagueData } from "@/lib/league/load";
 import type { LeagueData } from "@/lib/league/types";
-import { markLeftLeague, markPlaysAs, readActivity, safeFreeLedger, seasonUsers, seasonYears, sheetUsers, sheetYears, unwrappedWeeks, readFree, type ActivityState } from "@/lib/discord/activity";
+import { markLeftLeague, markPlaysAs, playoffsCount, readActivity, safeFreeLedger, seasonUsers, seasonYears, sheetUsers, sheetYears, unwrappedWeeks, readFree, type ActivityState } from "@/lib/discord/activity";
 import { leagueBySlug } from "@/lib/discord/links";
 import { LOCK_UNREAD, withLeagueLock } from "@/lib/discord/lock";
 import { updateLeagueSettings } from "@/lib/leagueSettings";
@@ -27,6 +27,8 @@ export type PayoutView = {
   payable: boolean;
   /** The cycle's last season: it has no payout. */
   final: boolean;
+  /** Whether playoff games count for activity (the league's switch). */
+  playoffs: boolean;
   /** A past-seasons sheet year, paid by hand before the site: only free misses used on its old misses are owed, sent or marked a
    *  row at a time (no Pay all). */
   owed: boolean;
@@ -179,11 +181,12 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
   const { st, d, settings, confirmed } = await deps.league(slug);
   const rates = ratesOf(settings);
   const on = postingOn(settings);
+  const playoffs = playoffsCount(settings);
   const streak = streakCfgOf(settings, slug);
   if (!st || !d) {
     // tracking is set up but there's no data to read: not the same as not set up
     const noData = Boolean(st);
-    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], rates, streak, payable: false, final: false, owed: false, why: "", blocked: noData ? NO_CURRENT : "", rows: [], freeNote: "", sheetNote: "", current: false, teamUsers: [], channel: { on, tickets: false } };
+    const view = { setup: false, season: d?.season.year ?? 0, seasons: [], rates, streak, playoffs, payable: false, final: false, owed: false, why: "", blocked: noData ? NO_CURRENT : "", rows: [], freeNote: "", sheetNote: "", current: false, teamUsers: [], channel: { on, tickets: false } };
     return { view, users: [], records: [], wallet: null, dbError: "", noData };
   }
   // every season's records: a free miss a payment used stays with the season it paid
@@ -246,7 +249,7 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
     .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canTopUp: r.canTopUp && !blocked, canMark: r.canMark && !dbError,
       // with no way to send Tickets, a bonus paid outside is recorded instead
       canMarkTopUp: (r.canMarkTopUp || (r.canTopUp && !wallet)) && !dbError, canEnterBonus: r.canEnterBonus && !dbError }));
-  return { view: { setup: true, season, seasons, rates, streak, payable: state.payable, final, owed, why: state.why, blocked, rows, freeNote: free.note, sheetNote, current: Boolean(current), teamUsers, channel: { on, tickets } }, users, records: records || [], wallet, dbError, noData: false };
+  return { view: { setup: true, season, seasons, rates, streak, playoffs, payable: state.payable, final, owed, why: state.why, blocked, rows, freeNote: free.note, sheetNote, current: Boolean(current), teamUsers, channel: { on, tickets } }, users, records: records || [], wallet, dbError, noData: false };
 }
 
 const seasonOf = (x: unknown) => { const n = Number(x); return x != null && x !== "" && Number.isInteger(n) ? n : null; };
