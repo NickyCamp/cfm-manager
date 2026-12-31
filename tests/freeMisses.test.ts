@@ -23,7 +23,7 @@ import { postModel } from "../src/lib/discord/activityPayoutChannel";
 import { DEFAULT_RATES, freeUsed, offersPlaysAs, payoutRows } from "../src/lib/activityPayouts/rules";
 import { payoutDb } from "../src/lib/activityPayouts/db";
 import { ActivityAdmin } from "../src/app/l/[slug]/admin/activity/ActivityAdmin";
-import { FreeCell } from "../src/components/league/ActivityPayouts";
+import { MissesCell, MissesTotal, UsedNote } from "../src/components/league/ActivityPayouts";
 import { activityChart, missPct, netMissed } from "../src/lib/discord/activityImage";
 import { payoutChart } from "../src/lib/discord/activityPayoutImage";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -2726,9 +2726,19 @@ test("the cycle's end after a use changes no payout and no difference", async ()
   assert.deepEqual(await money27(), before);
 });
 
-test("the payouts tab's Free column says which weren't part of the pay", () => {
-  assert.match(fs.readFileSync("src/components/league/ActivityPayouts.tsx", "utf8"), /\(one used later on an old miss: the streak and its bonus, not base pay\)/);
-  const cell = (free: number, used: number, endFree: number, final = false) => renderToStaticMarkup(React.createElement(FreeCell, { r: { free, spent: used, endFree }, final })).replace(/<[^>]+>/g, "|");
-  assert.equal(cell(0, 0, 0), "|—|");
-  assert.match(cell(1, 1, 1), /\|3\|1 used later, streak only\|\|1 at cycle end, not paid for\|/);
+test("the payouts tab shows the misses left after every free miss, marked and explained, with no Free column", () => {
+  const source = fs.readFileSync("src/components/league/ActivityPayouts.tsx", "utf8");
+  assert.match(source, /\(one used later on an old miss: the streak and its bonus, not base pay\)/);
+  assert.doesNotMatch(source, />Free<\/th>/);
+  for (const used of [/<MissesCell r=\{r\} \/>/, /<MissesTotal rows=\{rows\} \/>/, /<UsedNote rows=\{rows\} \/>/]) assert.match(source, used);
+  const row = (misses: number, free = 0, spent = 0, endFree = 0) => ({ misses, free, spent, endFree });
+  const said = (el: React.ReactElement) => renderToStaticMarkup(el).replace(/<[^>]+>/g, "|");
+  // used in season, on an old miss, and at the cycle's end all come off
+  assert.equal(said(React.createElement(MissesCell, { r: row(1, 1) })), "|0*|");
+  assert.equal(said(React.createElement(MissesCell, { r: row(4, 1, 1, 1) })), "|1*|");
+  assert.equal(said(React.createElement(MissesCell, { r: row(2) })), "|2|");
+  assert.equal(said(React.createElement(MissesTotal, { rows: [row(1, 1), row(2)] })), "|2*|");
+  assert.equal(said(React.createElement(MissesTotal, { rows: [row(3), row(2)] })), "|5|");
+  assert.equal(said(React.createElement(UsedNote, { rows: [row(1, 0, 1), row(2)] })), "|* a free miss was used|");
+  assert.equal(said(React.createElement(UsedNote, { rows: [row(2)] })), "");
 });

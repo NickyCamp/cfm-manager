@@ -5,7 +5,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PayoutView } from "@/lib/activityPayouts/api";
-import { offersPlaysAs, oneAtATime, tierAmounts, toMark, type PayoutRow } from "@/lib/activityPayouts/rules";
+import { offersPlaysAs, oneAtATime, remaining, starred, tierAmounts, toMark, USED_NOTE, type PayoutRow } from "@/lib/activityPayouts/rules";
 
 type Answer = { ok?: boolean; result?: string; text?: string; error?: string };
 type Line = { ok: boolean; text: string };
@@ -32,9 +32,23 @@ function statusText(r: PayoutRow) {
   }
 }
 
-/** A row's free misses: all of them, then the ones that aren't part of the pay. */
-export function FreeCell({ r, final }: { r: Pick<PayoutRow, "free" | "spent" | "endFree">; final: boolean }) {
-  return <td className="num">{r.free + r.spent + r.endFree || "—"}{r.spent > 0 && <div className="muted small">{r.spent} used later, streak only</div>}{r.endFree > 0 && <div className="muted small">{r.endFree} at cycle end{final ? "" : ", not paid for"}</div>}</td>;
+type Misses = Pick<PayoutRow, "misses" | "free" | "spent" | "endFree">;
+
+/** A row's misses: what's left after free misses, marked when one was used. */
+export function MissesCell({ r }: { r: Misses }) {
+  const left = remaining(r);
+  return <td className="num">{starred(left.misses, left.used)}</td>;
+}
+
+/** The same for the rows added up. */
+export function MissesTotal({ rows }: { rows: readonly Misses[] }) {
+  const left = rows.map(remaining);
+  return <td className="num">{starred(n0(left.reduce((s, x) => s + x.misses, 0)), left.some((x) => x.used))}</td>;
+}
+
+/** What the asterisk means, under a table that has one. */
+export function UsedNote({ rows }: { rows: readonly Misses[] }) {
+  return rows.some((r) => remaining(r).used) ? <p className="muted small">{USED_NOTE}</p> : null;
 }
 
 export function ActivityPayouts({ slug }: { slug: string }) {
@@ -236,15 +250,14 @@ export function ActivityPayouts({ slug }: { slug: string }) {
           {rows.length ? (
             <div className="tbl-wrap">
               <table className="tbl mk-audit">
-                <thead><tr><th scope="col">User</th><th scope="col">Teams</th><th className="num" scope="col">Games</th><th className="num" scope="col">Misses</th><th className="num" scope="col">Free</th>{view.streak.on && <th scope="col">No Miss streak</th>}<th className="num" scope="col">Payout</th><th scope="col">Status</th><th scope="col"><span className="muted">Actions</span></th></tr></thead>
+                <thead><tr><th scope="col">User</th><th scope="col">Teams</th><th className="num" scope="col">Games</th><th className="num" scope="col">Misses</th>{view.streak.on && <th scope="col">No Miss streak</th>}<th className="num" scope="col">Payout</th><th scope="col">Status</th><th scope="col"><span className="muted">Actions</span></th></tr></thead>
                 <tbody>
                   {rows.map((r, i) => (
                     <tr key={r.key || `gone-${i}`}>
                       <td>{r.name}{r.discordName && <div className="muted small">Discord: {r.discordName}</div>}</td>
                       <td>{r.teams.join(", ")}</td>
                       <td className="num">{r.games}</td>
-                      <td className="num">{r.misses}</td>
-                      <FreeCell r={r} final={view.final} />
+                      <MissesCell r={r} />
                       {view.streak.on && (
                         <td className="small">
                           {view.final ? "No payout" : r.bonusPending ? `Pending: ${r.bonusPending}` : r.topUp ? `+${n0(r.topUp)} not sent yet` : r.bonus ? `+${n0(r.bonus)}` : "No bonus"}
@@ -293,8 +306,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
                   <tr>
                     <th scope="row">Total ({rows.length})</th><td></td>
                     <td className="num">{sum((r) => r.games)}</td>
-                    <td className="num">{sum((r) => r.misses)}</td>
-                    <td className="num">{sum((r) => r.free + r.spent + r.endFree)}</td>
+                    <MissesTotal rows={rows} />
                     {view.streak.on && <td className="small">{sum((r) => r.bonus)} bonus</td>}
                     <td className="num">{sum((r) => r.payout)}</td>
                     <td className="small">{sum((r) => r.paid)} paid</td><td></td>
@@ -303,6 +315,7 @@ export function ActivityPayouts({ slug }: { slug: string }) {
               </table>
             </div>
           ) : <p className="muted">No games counted for this season yet.</p>}
+          <UsedNote rows={rows} />
           {!view.final && (
             <div className="admin-row">
               <button type="button" className="btn" disabled={busy || !due.length} onClick={payAll}>{busy ? "Working…" : `Pay all unpaid${due.length ? ` (${due.length} · ${n0(dueTotal)} Tickets)` : ""}`}</button>
