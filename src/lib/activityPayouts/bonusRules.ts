@@ -100,7 +100,7 @@ export function newsFromOf(settings: Record<string, unknown> | null | undefined)
 export const endsAfter = (from: NewsFrom, season: number, week: number) =>
   season > from.season || (season === from.season && (from.stage === 0 || (from.stage === 1 && week >= from.week)));
 
-export type BonusStatus = "unpaid" | "failed" | "unlinked" | "paying" | "paid" | "unknown";
+type BonusStatus = "unpaid" | "failed" | "unlinked" | "paying" | "paid" | "unknown";
 export type BonusRow = {
   /** "": a payment whose user isn't on a team any more. */
   key: string;

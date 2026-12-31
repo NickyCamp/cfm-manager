@@ -64,9 +64,9 @@ const invalid = (errors: string[]): Fail => fail("invalid", errors[0], errors);
 
 export const isId = (x: unknown): x is string => typeof x === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
 
-export const WHEEL_HERE_TEXT = "That's a wheel. Change and post it on the Wheels page.";
+const WHEEL_HERE_TEXT = "That's a wheel. Change and post it on the Wheels page.";
 export const WHEEL_PICK_TEXT = "Wheel rewards are given by an admin after your roll, so there's nothing to pick.";
-export const LOCKED_TEXT = "Someone has already redeemed, so the options can't change. The title and dates still can.";
+const LOCKED_TEXT = "Someone has already redeemed, so the options can't change. The title and dates still can.";
 /** Also what a member is told about a draft: nothing may give away that it exists. */
 export const NO_EVENT_TEXT = "That event doesn't exist any more. Reload the page.";
 const noEvent = () => fail("not_found", NO_EVENT_TEXT);
@@ -99,7 +99,7 @@ function isoTime(x: unknown): string | null {
 type Checked<T> = { ok: true; value: T } | { ok: false; errors: string[] };
 
 /** The title and the three times. */
-export function cleanHeader(raw: unknown): Checked<Pick<EventFields, "title" | "opensAt" | "closesAt" | "useBy">> {
+function cleanHeader(raw: unknown): Checked<Pick<EventFields, "title" | "opensAt" | "closesAt" | "useBy">> {
   const r = record(raw), errors: string[] = [];
   const title = typeof r.title === "string" ? r.title.trim() : "";
   if (!title) errors.push("Give the event a title.");
@@ -157,7 +157,7 @@ export function cleanOptions(raw: unknown, catalog: Catalog = DEFAULT_REDEMPTION
 }
 
 /** Do the options offer the same things (names, items, quantities, custom texts, in the same order)? */
-export function sameOptions(saved: RedemptionOption[], next: CleanOption[]): boolean {
+function sameOptions(saved: RedemptionOption[], next: CleanOption[]): boolean {
   const shape = (os: { label: string; items: { grantKey: string; qty: number; special: SpecialDef | null }[] }[]) =>
     JSON.stringify(os.map((o) => [o.label, o.items.map((i) => [i.grantKey, i.qty, i.special?.kind === "custom" ? i.special.text : ""])]));
   return shape(saved) === shape(next);

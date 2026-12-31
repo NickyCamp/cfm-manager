@@ -41,7 +41,7 @@ export async function canSeeCardArt(): Promise<boolean> {
 }
 
 /** The signed-in user's id if they own or belong to the league, else null. */
-export async function leagueMemberId(slug: string): Promise<string | null> {
+async function leagueMemberId(slug: string): Promise<string | null> {
   const user = await currentUser().catch(() => null);
   if (!user) return null;
   const admin = supabaseAdmin();
@@ -99,7 +99,7 @@ function artSig(slug: string, playerId: number, frame: boolean, exp: number) {
 }
 
 /** Link to a player's uploaded art (or custom border) for the site. Works for a day or two; the same all day. */
-export function cardArtLink(slug: string, playerId: number, frame = false) {
+function cardArtLink(slug: string, playerId: number, frame = false) {
   const exp = (Math.floor(Date.now() / 1000 / DAY) + 2) * DAY;
   return `/api/leagues/${encodeURIComponent(slug)}/card-art/${playerId}/img?${frame ? "f=1&" : ""}e=${exp}&s=${artSig(slug, playerId, frame, exp)}`;
 }

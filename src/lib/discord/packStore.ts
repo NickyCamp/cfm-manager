@@ -11,15 +11,15 @@ export type Pull = { name: string; points: number; legendaries: number; bestPull
 export type UserRow = {
   name: string; points: number; packs: number; best: number; legendaries: number; best_pull: string | null; last_at: string | null; imported_at: string | null;
 };
-export const USER_COLS = "name, points, packs, best, legendaries, best_pull, last_at, imported_at";
+const USER_COLS = "name, points, packs, best, legendaries, best_pull, last_at, imported_at";
 
 const WRITE_TRIES = 8;
 
-export const toPackUser = (r: UserRow): PackUser => ({
+const toPackUser = (r: UserRow): PackUser => ({
   name: r.name, points: r.points, packs: r.packs, best: r.best, legendaries: r.legendaries, last: r.last_at || "", bestPull: r.best_pull || undefined,
 });
 
-export async function userRow(db: SupabaseClient, leagueId: string, uid: string): Promise<UserRow | null> {
+async function userRow(db: SupabaseClient, leagueId: string, uid: string): Promise<UserRow | null> {
   const { data, error } = await db.from("pack_users").select(USER_COLS).eq("league_id", leagueId).eq("discord_user_id", uid).maybeSingle();
   if (error) throw new Error(`Couldn't read pack stats: ${error.message}`);
   return (data as UserRow | null) ?? null;
@@ -50,7 +50,7 @@ export async function changeUserRow(db: SupabaseClient, leagueId: string, uid: s
 }
 
 /** The league's all-time board: highest points first, the earlier pack winning ties. */
-export async function loadTopPacks(leagueId: string, db: SupabaseClient = supabaseAdmin()): Promise<TopPack[]> {
+async function loadTopPacks(leagueId: string, db: SupabaseClient = supabaseAdmin()): Promise<TopPack[]> {
   const { data, error } = await db.from("pack_pulls").select("discord_user_id, name, points, hits, pulled_at")
     .eq("league_id", leagueId).order("points", { ascending: false }).order("pulled_at", { ascending: true }).limit(TOP_PACKS_KEPT);
   if (error) throw new Error(`Couldn't read the pack board: ${error.message}`);

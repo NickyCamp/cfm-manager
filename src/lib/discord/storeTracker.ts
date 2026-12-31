@@ -40,7 +40,7 @@ import { drawPng } from "./pictures";
 import { infoDue, syncGuideStep } from "./storeInfo";
 import { movedLine, movedUseLine, renderStoreChart } from "./storeTrackerImage";
 
-export type StoreTrackerState = {
+type StoreTrackerState = {
   /** Switched off (/storetracker remove, or the league moved to another server): only what must survive is kept (season starts, EA year). */
   off?: boolean;
   /** The server the channel ids belong to; a league linked to another server stops the tracker until /storetracker is run there. */
@@ -103,11 +103,11 @@ export type StoreTrackerState = {
 };
 type Active = StoreTrackerState & { auditChannelId: string; trackerChannelId: string };
 
-export const readStoreTracker = (lg: Pick<LinkedLeague, "settings">) => (lg.settings?.storeTracker as StoreTrackerState | undefined) || null;
+const readStoreTracker = (lg: Pick<LinkedLeague, "settings">) => (lg.settings?.storeTracker as StoreTrackerState | undefined) || null;
 /** The state when the tracker is on (channels set, not switched off). */
-export const activeTracker = (st: StoreTrackerState | null | undefined): Active | null => (st && !st.off && st.auditChannelId && st.trackerChannelId ? (st as Active) : null);
+const activeTracker = (st: StoreTrackerState | null | undefined): Active | null => (st && !st.off && st.auditChannelId && st.trackerChannelId ? (st as Active) : null);
 /** What survives /storetracker remove or a move to another server: the seasons, so a later set-up doesn't fold new seasons into old ones. */
-export const offState = (st: StoreTrackerState): StoreTrackerState => ({
+const offState = (st: StoreTrackerState): StoreTrackerState => ({
   off: true, seasonStarts: st.seasonStarts, charts: {},
   ...(st.eaYear != null ? { eaYear: st.eaYear } : {}), ...(st.eaCheckedAt ? { eaCheckedAt: st.eaCheckedAt } : {}), ...(st.names ? { names: st.names } : {}),
   ...(st.guildId ? { guildId: st.guildId } : {}), ...(st.auditChannelId ? { auditChannelId: st.auditChannelId } : {}), ...(st.purchasesChannelId ? { purchasesChannelId: st.purchasesChannelId } : {}), ...(st.queueChannelId ? { queueChannelId: st.queueChannelId } : {}), ...(st.completedChannelId ? { completedChannelId: st.completedChannelId } : {}), ...(st.adoptedChannelIds?.length ? { adoptedChannelIds: st.adoptedChannelIds } : {}),
@@ -139,7 +139,7 @@ type Update = (mutate: (s: Record<string, unknown>) => Record<string, unknown> |
  * Writes the state back to leagues.settings only when it changed since the last write (the settings blob is big and is read all
  * day: leagueRowCache.ts), and never brings back a tracker that was removed or set up again meanwhile. A failed write throws.
  */
-export function makeSaver(st: Active, update: Update) {
+function makeSaver(st: Active, update: Update) {
   let last = JSON.stringify(st);
   return async (): Promise<boolean> => {
     const now = JSON.stringify(st);
@@ -193,7 +193,7 @@ export async function markStoreDirty(leagueId: string, at: string): Promise<void
 
 type Page = { ok: boolean; status: number; data: unknown };
 /** `catalog`: the prices and names the lines are read with (the built-in ones when left out). */
-export type ReadDeps = { fetchPage: (after: string) => Promise<Page>; insert: (ps: Purchase[]) => ReturnType<typeof insertPurchases>; catalog?: Catalog };
+type ReadDeps = { fetchPage: (after: string) => Promise<Page>; insert: (ps: Purchase[]) => ReturnType<typeof insertPurchases>; catalog?: Catalog };
 type ReadResult = { saved: number; scanned: number; error?: string };
 
 /**
@@ -201,7 +201,7 @@ type ReadResult = { saved: number; scanned: number; error?: string };
  * moves in the same step, as soon as a page's rows are saved, so a run that stops half-way (an error, or the function cut off after
  * `persist`) still redraws the charts it changed. Never throws: a failure is returned as `error` (the next run goes on from the cursor).
  */
-export async function readNew(st: StoreTrackerState, deadline: number, persist: () => Promise<unknown>, deps: ReadDeps): Promise<ReadResult> {
+async function readNew(st: StoreTrackerState, deadline: number, persist: () => Promise<unknown>, deps: ReadDeps): Promise<ReadResult> {
   let saved = 0, scanned = 0;
   try {
     let after = st.lastMessageId || snowflakeAt(Date.parse(st.seasonStarts[0]));
@@ -239,10 +239,10 @@ const realDeps = (lg: LinkedLeague, st: Active, catalog: Catalog): ReadDeps => (
   insert: (ps) => insertPurchases(lg.id, ps),
 });
 
-export type UseReadDeps = { fetchPage: (after: string) => Promise<Page>; insert: (us: Use[]) => ReturnType<typeof insertUses>; catalog?: Catalog };
+type UseReadDeps = { fetchPage: (after: string) => Promise<Page>; insert: (us: Use[]) => ReturnType<typeof insertUses>; catalog?: Catalog };
 
 /** The same as readNew for #self-checkout: reads the use replies forward from the last one read and saves them (cursor `lastUseMessageId`, `usesCaughtUp`). Never throws. */
-export async function readNewUses(st: StoreTrackerState, deadline: number, persist: () => Promise<unknown>, deps: UseReadDeps): Promise<ReadResult> {
+async function readNewUses(st: StoreTrackerState, deadline: number, persist: () => Promise<unknown>, deps: UseReadDeps): Promise<ReadResult> {
   let saved = 0, scanned = 0;
   try {
     let after = st.lastUseMessageId || snowflakeAt(Date.parse(st.seasonStarts[0]));
@@ -301,7 +301,7 @@ const listGuildMembers = (guildId: string) =>
   listAllMembers((after) => dc("GET", `/guilds/${guildId}/members?limit=1000${after ? `&after=${after}` : ""}`));
 
 /** What membersFor's Discord calls come to (replaceable in tests). */
-export type MemberDeps = {
+type MemberDeps = {
   listAll: (guildId: string) => Promise<Map<string, MemberInfo> | null>;
   lookUp: (guildId: string, ids: string[]) => Promise<Map<string, MemberInfo>>;
   /** Linked site accounts: team abbr (lowercase) -> Discord id. */
@@ -355,7 +355,7 @@ async function membersFor(lg: LinkedLeague, d: LeagueData | null, guildId: strin
 // ---------- drawing and posting ----------
 
 /** A plain-text version of a report, for when the picture can't be drawn or attached. */
-export function chartText(r: Report, final: boolean, updated?: string, catalog: Catalog = DEFAULT_CATALOG): string {
+function chartText(r: Report, final: boolean, updated?: string, catalog: Catalog = DEFAULT_CATALOG): string {
   const label = new Map<string, string>([...catalog.items.map((i) => [i.key, i.label] as [string, string]), [OTHER_KEY, "Other"]]);
   const list = (m: Record<string, number> | undefined, over: string[] = []) => Object.entries(m || {}).filter(([, n]) => n > 0).map(([k, n]) => `${n}x ${label.get(k) || k}${over.includes(k) ? " (over)" : ""}`).join(", ");
   const lines = r.rows.filter((x) => (r.usesMode ? x.tickets > 0 || Object.values(x.used || {}).some((n) => n > 0) : x.tickets > 0)).map((x) => {
@@ -641,7 +641,7 @@ async function needsRun(st: Active, syncedAt: string | null | undefined, now: Da
 
 /** One league's run (the cron, and /storetracker after it sets up). `syncedAt`: the league's last EA sync (undefined: always check the season).
  *  `pre`: the saved state the cron already read: when there's nothing to do the run ends before taking the lock (which writes the settings). */
-export async function syncStoreTracker(slug: string, syncedAt?: string | null, o: { deadline?: number; pre?: StoreTrackerState } = {}): Promise<string> {
+async function syncStoreTracker(slug: string, syncedAt?: string | null, o: { deadline?: number; pre?: StoreTrackerState } = {}): Promise<string> {
   try {
     const lg = await leagueBySlug(slug);
     const pre = activeTracker(o.pre || (lg ? readStoreTracker(lg) : null));
@@ -786,13 +786,13 @@ export function findQueueChannel(text: Chan[], savedId?: string, names: readonly
 }
 
 /** What /storetracker says about the admins' queue channel: found (left as it is) or not found (named, so it can be made). */
-export function queueLine(queue: Chan | undefined): string {
+function queueLine(queue: Chan | undefined): string {
   return queue
     ? `The admins' store queue is <#${queue.id}>: every new store use is posted there with Applied and Cancel buttons, and a line when a store request is flagged for an admin. I left its permissions and place as they are.`
     : `I couldn't find the admins' queue channel (#${QUEUE_CHANNEL_NAMES[0]}), so nothing is posted in Discord for the admins yet. Uses still work and the site's Store queue page (/admin/store) shows them. Make the channel (the bot needs to see and post in it) and run /storetracker again.`;
 }
 
-export type StorePlaced = { ok: true; categoryId: string; trackerId: string; purchasesId: string; completedId: string; infoId: string; /** Ids of channels adopted by name: saved so a later run still leaves their permissions alone. */ adoptedIds: string[]; lines: string[]; notes: string[] } | { ok: false; message: string };
+type StorePlaced = { ok: true; categoryId: string; trackerId: string; purchasesId: string; completedId: string; infoId: string; /** Ids of channels adopted by name: saved so a later run still leaves their permissions alone. */ adoptedIds: string[]; lines: string[]; notes: string[] } | { ok: false; message: string };
 
 /**
  * The Store category (Nick, 2026-12-16, phase 4): finds it by name (any case; made when missing), moves UnbelievaBoat's audit log and
@@ -801,7 +801,7 @@ export type StorePlaced = { ok: true; categoryId: string; trackerId: string; pur
  * they are. Running it again finds everything and makes or moves nothing.
  * The first thing Discord refuses (no Manage Channels) stops it: nothing after that is touched, and the message says what was already done.
  */
-export async function placeStoreChannels(guildId: string, chans: Chan[], want: { audit: Chan; trackerId?: string; purchasesId?: string; completedId?: string; infoId?: string; adopted?: string[]; /** The admins' queue channel: never given a position here. */ queueId?: string }, deps: StoreChannelDeps = realChannelDeps): Promise<StorePlaced> {
+async function placeStoreChannels(guildId: string, chans: Chan[], want: { audit: Chan; trackerId?: string; purchasesId?: string; completedId?: string; infoId?: string; adopted?: string[]; /** The admins' queue channel: never given a position here. */ queueId?: string }, deps: StoreChannelDeps = realChannelDeps): Promise<StorePlaced> {
   const text = chans.filter((c) => c.type === 0);
   const done: string[] = [];
   const stop = (what: string, r: { status: number; data: Record<string, unknown> }): StorePlaced => ({

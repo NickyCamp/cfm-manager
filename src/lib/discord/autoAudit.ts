@@ -47,15 +47,15 @@ import { ALERT_EVENTS, clip, findingAlert, postGone, type AlertEvent, type Alert
 
 export const AUTO_HEADING = "**New since the last sync**";
 /** The most keys kept per audit; the oldest go first. */
-export const MAX_POSTED = 2000;
+const MAX_POSTED = 2000;
 const MAX_FINDING = 1500;
 /** The longest one outside call may take, and the longest a league's whole step may spend reading and posting. */
-export const CALL_TIMEOUT_MS = 15_000;
+const CALL_TIMEOUT_MS = 15_000;
 export const STEP_BUDGET_MS = 60_000;
 /** A post with a clip (up to 10 MB) gets longer than other calls, inside the same budget. */
-export const VIDEO_TIMEOUT_MS = 30_000;
+const VIDEO_TIMEOUT_MS = 30_000;
 /** The least time worth starting a clip's upload with: in less it would only time out, and blame the clip. */
-export const MIN_UPLOAD_MS = 10_000;
+const MIN_UPLOAD_MS = 10_000;
 
 const KINDS: AuditKind[] = ["abilities", "games", "players"];
 /** An audit's notes saying part of it couldn't be checked: what's missing from it then isn't fixed. */

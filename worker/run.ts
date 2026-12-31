@@ -51,7 +51,7 @@ export async function longestWaitingFirst<L>(leagues: L[], lastRun: (lg: L) => P
 }
 
 /** How long after its last pull an unchanged league is pulled again (trades and signings don't move the key). */
-export const STALE_HOURS = 20;
+const STALE_HOURS = 20;
 
 /** Whether an automatic sync can skip the pull. A failed last sync never skips: its moves aren't saved yet. */
 export function nothingNew(lg: { last_sync_key: string | null; last_synced_at: string | null; last_sync_status?: string | null }, syncKey: string, now = Date.now()): boolean {

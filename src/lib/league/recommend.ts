@@ -41,21 +41,21 @@ const GROUP_LABEL: Record<string, string> = {
 };
 const round50k = (v: number) => Math.round(v / 50_000) * 50_000;
 
-export const posGroup = (pos: string) => GROUP[pos] || pos;
+const posGroup = (pos: string) => GROUP[pos] || pos;
 export const groupLabel = (pos: string) => GROUP_LABEL[posGroup(pos)] || `${pos}s`;
 const total = (p: MarketPlayer) => p.c[2] + p.c[3];
 export const apyOf = (p: MarketPlayer) => (p.c[0] > 0 ? total(p) / p.c[0] : 0);
 /** Rookie-scale deal: signed when he entered the league, 3+ years. */
-export const isRookieDeal = (p: MarketPlayer) => p.c[0] >= 3 && p.c[0] - p.c[1] === p.yp;
+const isRookieDeal = (p: MarketPlayer) => p.c[0] >= 3 && p.c[0] - p.c[1] === p.yp;
 
 /** Length teams actually give by age (median of the logged extensions): young players get long deals. */
-export function lengthForAge(age: number) {
+function lengthForAge(age: number) {
   return age <= 25 ? 5 : age <= 26 ? 4 : age <= 30 ? 3 : age <= 32 ? 2 : 1;
 }
 
 // ---- The extension model (fit 2026-11-24 on NCL + EML27 extensions, both leagues' cap ≈ $349.5M) ----
 /** The league cap the fit was made at; asks scale with the league's cap for the season the deal starts. */
-export const REF_CAP = 349_510_000;
+const REF_CAP = 349_510_000;
 const BASE = 16.4052;
 const SLOPE_BELOW = 0.0934; // per OVR point under 85
 const SLOPE_ABOVE = 0.0596; // per OVR point over 85
@@ -73,7 +73,7 @@ const DEFAULT_BONUS_SHARE = 0.47;
 const capScale = (cap?: number) => (cap && cap > REF_CAP * 0.6 && cap < REF_CAP * 1.6 ? cap / REF_CAP : 1); // cap-off leagues: no scaling
 
 /** New money per year Madden's extensions land at for this player, before any league adjustment. */
-export function modelApy(pos: string, ovr: number, dev: number, length: number, cap?: number) {
+function modelApy(pos: string, ovr: number, dev: number, length: number, cap?: number) {
   const [lvl, extra] = GROUP_FIT[posGroup(pos)] ?? [0, 0];
   const o = ovr - 85;
   const x = BASE + lvl + (SLOPE_BELOW + extra) * Math.min(o, 0) + (SLOPE_ABOVE + extra) * Math.max(o, 0)

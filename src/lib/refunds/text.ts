@@ -45,7 +45,7 @@ const who = (id: string | null) => (/^\d{15,22}$/.test(id || "") ? `<@${id}>` : 
 const tickets = (n: number) => n.toLocaleString("en-US");
 
 /** "**Name** (QB): AWR -4 (82 → 78); **Other** (WR): AWR -2". */
-export const undoWords = (players: readonly UndoLine[]) => players.map((p) => `**${p.name}** (${p.position}): ${p.todo}`).join("; ");
+const undoWords = (players: readonly UndoLine[]) => players.map((p) => `**${p.name}** (${p.position}): ${p.todo}`).join("; ");
 
 /** What tapping Applied gives back. */
 export function willGive(v: Pick<Refund, "kind" | "pay" | "amount">): string {
@@ -56,7 +56,7 @@ export function willGive(v: Pick<Refund, "kind" | "pay" | "amount">): string {
 }
 
 /** What was given back, said to the member. */
-export function gave(v: Pick<Refund, "kind" | "pay" | "amount">): string {
+function gave(v: Pick<Refund, "kind" | "pay" | "amount">): string {
   if (v.kind === "grant") return "It's back in your redeemed items.";
   if (v.pay === "tickets" && v.amount) return `${tickets(v.amount)} Tickets given back.`;
   return "The item is back in your inventory.";

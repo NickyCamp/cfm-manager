@@ -16,7 +16,7 @@ import type { Game, TeamGame } from "./types";
 export type RivalPerson = { key: string; tag: string; name?: string; team?: string; current: boolean };
 
 /** One side of one game: the team and whoever ran it then. */
-export type RivalSide = { team: number; user: string; pts: number; tg?: TeamGame };
+type RivalSide = { team: number; user: string; pts: number; tg?: TeamGame };
 
 export type RivalGame = {
   id: number; year: number; week: number;
@@ -63,7 +63,7 @@ export const weekText = (w: number) => (w >= 18 ? ROUND[w] ?? "Playoffs" : `Week
 
 // ---------- one user vs everyone ----------
 
-export type VsRow = { opp: RivalPerson; rec: Rec; sim: SimRec; pf: number; pa: number; games: number; last?: RivalGame };
+type VsRow = { opp: RivalPerson; rec: Rec; sim: SimRec; pf: number; pa: number; games: number; last?: RivalGame };
 export type VsEveryone = { me: RivalPerson; rows: VsRow[]; total: Rec; sim: SimRec; years: number[] };
 
 /** Every other user, the current 31 first (even with no games yet), then former users he played. */

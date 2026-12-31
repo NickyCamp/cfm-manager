@@ -6,11 +6,11 @@ import { updateLeagueSettings } from "@/lib/leagueSettings";
 import { discordOf, leagueBySlug, type LinkedLeague } from "./links";
 import { dc } from "./rest";
 
-export type PackChannelsState = { categoryId: string; channelId: string };
-export const PACK_CATEGORY = "Packs";
+type PackChannelsState = { categoryId: string; channelId: string };
+const PACK_CATEGORY = "Packs";
 const OPENING = { name: "pack-opening", topic: "Open packs with /pack · leaderboard with /packs. Packs only work in this category." };
 
-export const packStateOf = (lg: LinkedLeague | null | undefined) =>
+const packStateOf = (lg: LinkedLeague | null | undefined) =>
   (lg?.settings?.packChannels as PackChannelsState | undefined) || null;
 
 /** The channel a command ran in, as Discord sends it with the interaction. */

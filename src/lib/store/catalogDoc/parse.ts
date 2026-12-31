@@ -42,7 +42,7 @@ export type ParseRules = {
   /** Anything else an item has to be; null: fine. */
   check?(item: CatalogItem): string | null;
 };
-export const STORE_RULES: ParseRules = {
+const STORE_RULES: ParseRules = {
   builtIn: DEFAULT_CATALOG, prefix: SITE_PREFIX, reserved: [OTHER_KEY, "dev_step"], noun: "store", originals: "The store's original items",
   kept: (k) => `"${k}" is one of the store's original items, so it stays built-in and held in UnbelievaBoat.`,
 };

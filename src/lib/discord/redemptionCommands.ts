@@ -141,7 +141,7 @@ const realTapDeps: TapDeps = {
 
 /** Applied or Cancel from a button: the rules are the site's queue (redemptions/queue.ts). The caller has checked the tapper's admin role;
  *  the use is looked for in the server's own league only. */
-export async function grantQueueAction(guildId: string, by: string, action: "apply" | "cancel", requestId: string, reason: string | undefined, deps: TapDeps = realTapDeps) {
+async function grantQueueAction(guildId: string, by: string, action: "apply" | "cancel", requestId: string, reason: string | undefined, deps: TapDeps = realTapDeps) {
   const leagueId = await deps.leagueId(guildId);
   if (!leagueId) return { status: 404, body: { ok: false, error: "This server isn't linked to a league." } as Record<string, unknown> };
   const work: GrantQueueDeps = { db: await deps.db(leagueId), now: () => deps.now(), log: (m) => console.error(m) };

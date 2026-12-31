@@ -29,7 +29,7 @@ import { suspensionPoints } from "./suspensions";
 import { OFFSEASON_STAGE } from "./phase";
 import type { Game, LeagueData, Player, Team } from "./types";
 
-export const REG_LAST = 17;               // last regular-season week (0-based)
+const REG_LAST = 17;               // last regular-season week (0-based)
 const HFA = 1.5;
 const GAME_SD = 13;
 const PRIOR_GAMES = 5;
@@ -519,8 +519,8 @@ function snapshot(d: LeagueData, c: number, sims: number, lines: Map<number, num
 const cache = new Map<string, MarketBook>();
 
 /** A game an admin forced with /set (or marked a disconnect, Nick 2026-11-19): no trading, every stake comes back. */
-export const DC_STATUS = "Disconnect (admin): void, every stake comes back";
-export const FORCED_STATUS = "Forced result (admin): void, every stake comes back";
+const DC_STATUS = "Disconnect (admin): void, every stake comes back";
+const FORCED_STATUS = "Forced result (admin): void, every stake comes back";
 
 /** Everything the book depends on. Same key = same book (the simulation's random numbers are seeded). */
 export function marketBookKey(d: LeagueData): string {
@@ -833,13 +833,13 @@ function labelLong(cp: Checkpoint) {
 // Award markets list the simulation's contenders, but any eligible player can be bet on. A player
 // who isn't listed is added as his own outcome at a small starting chance (AWARD_EXTRA_P) the
 // first time someone looks him up or bets on him; once bet on, his pool keeps him in the market.
-export const AWARD_EXTRA_P = 0.002;
+const AWARD_EXTRA_P = 0.002;
 /** A player award (any player can be bet on); Coach of the Year is on teams. */
 export const isAwardMarket = (key: string) => /^award-[a-z]+(-[a-z]+)?$/.test(key) && key !== "award-coy";
 export const awardDef = (d: Pick<LeagueData, "teams">, key: string) => awardDefs(d).find((a) => a.key === key);
 
 /** Can this player win the award? On a team in the award's conference, at its position(s), a rookie for the ROY awards. */
-export function awardEligible(d: LeagueData, marketKey: string, p: Player | undefined): boolean {
+function awardEligible(d: LeagueData, marketKey: string, p: Player | undefined): boolean {
   const a = awardDef(d, marketKey);
   if (!a || !p || p.team === 0 || p.gone) return false;
   if (a.rookie && p.yearsPro !== 0) return false;

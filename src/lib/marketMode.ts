@@ -19,9 +19,9 @@ export type ModeInfo =
   | { mode: "play"; tickets: null; payout: null };
 
 /** Option B defaults (Nick, 2026-12-06). Admins change them with /prizerules (leagues.settings.prizeRules). */
-export const PRIZE_START = 10_000;   // fresh balance per member per game week
+const PRIZE_START = 10_000;   // fresh balance per member per game week
 export const PRIZE_UNIT = 100;       // what a winning contract pays (same feel as Tickets)
-export const PRIZE_CAP = 15_000;     // most one member can win in Tickets in one week
+const PRIZE_CAP = 15_000;     // most one member can win in Tickets in one week
 export const PRIZE_STEP = 500;       // prizes come in steps of 500 Tickets
 
 /** How steeply the profit needed per prize step grows (/prizerules scale). */
@@ -38,8 +38,8 @@ export const PRIZE_CURVES: Record<PrizeCurve, { label: string; c: number }> = {
 /** Bet limits (Nick, 2026-12-07): every bet at least minBet; at most perProp on any one player-prop line
  *  and perGame on one game altogether (its lines and props), per member per game week. 0 = no limit. */
 export type PrizeRules = { start: number; cap: number; curve: PrizeCurve; top: number; minBet: number; perProp: number; perGame: number };
-export const PRIZE_TOP = 9_000;
-export const PRIZE_LIMITS = { minBet: 100, perProp: 1_000, perGame: 2_500 };
+const PRIZE_TOP = 9_000;
+const PRIZE_LIMITS = { minBet: 100, perProp: 1_000, perGame: 2_500 };
 export const DEFAULT_PRIZE_RULES: PrizeRules = { start: PRIZE_START, cap: PRIZE_CAP, curve: "harder", top: PRIZE_TOP, ...PRIZE_LIMITS };
 
 /** The league's Option B rules, defaults filled in. */
@@ -79,13 +79,13 @@ export function nextPrize(profit: number, r: PrizeRules = DEFAULT_PRIZE_RULES): 
 }
 export const prizeTable = (r: PrizeRules = DEFAULT_PRIZE_RULES) =>
   Array.from({ length: Math.floor(r.cap / PRIZE_STEP) }, (_, i) => ({ tickets: (i + 1) * PRIZE_STEP, profit: prizeThreshold(i + 1, r) }));
-export const PRIZE_TABLE = prizeTable();
+const PRIZE_TABLE = prizeTable();
 
 /** Playoff rounds (Nick, 2026-12-31): fewer games each round, so the profit needed for the top prize shrinks
  *  with the games (Wild Card as normal, +9,000 for 15,000; Divisional +6,000; Conference +3,000; Super Bowl
  *  +1,500) and the per-prop and per-game caps (moneylines included) grow by the same ratio (Divisional ×1.5,
  *  Conference ×3, Super Bowl ×6), never past the weekly balance. Game-week index: 18 Wild Card, 19 Divisional, 20 Conference, 22 Super Bowl. */
-export const PLAYOFF_SCALE: Record<number, number> = { 18: 1, 19: 1.5, 20: 3, 22: 6 };
+const PLAYOFF_SCALE: Record<number, number> = { 18: 1, 19: 1.5, 20: 3, 22: 6 };
 export function rulesForWeek(r: PrizeRules, week: number | null | undefined): PrizeRules {
   const s = week == null ? 1 : PLAYOFF_SCALE[week] ?? 1;
   if (s === 1) return r;
@@ -114,7 +114,7 @@ export const isPrizeBook = (b: number) => b > 999_999 && b % 10 === 2;
 export const prizeBookWeek = (b: number) => Math.floor(b / 10) % 100;
 /** The rules for one weekly book: playoff rounds scale (rulesForWeek). */
 export const rulesForBook = (r: PrizeRules, b: number) => rulesForWeek(r, isPrizeBook(b) ? prizeBookWeek(b) : null);
-export const prizeBookYear = (b: number) => Math.floor(b / 1000);
+const prizeBookYear = (b: number) => Math.floor(b / 1000);
 export const picksBook = (season: number) => season * 10 + 3;
 /** The season a book belongs to, whatever its kind. */
 export const bookYear = (b: number) => (isPrizeBook(b) ? prizeBookYear(b) : b > 9999 ? Math.floor(b / 10) : b);

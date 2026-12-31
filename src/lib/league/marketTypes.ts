@@ -105,11 +105,11 @@ const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
 const softplus = (x: number) => (x > 30 ? x : Math.log1p(Math.exp(x)));
 
 /** Yes chance after the crowd's buying and selling. */
-export function crowdP(model: number, net: number, b = LIQUIDITY) {
+function crowdP(model: number, net: number, b = LIQUIDITY) {
   return sigmoid(logit(clampP(model)) + net / b);
 }
 /** Dollars to buy n contracts of one side, starting from `net`. */
-export function buyCostBinary(model: number, net: number, side: "yes" | "no", n: number, b = LIQUIDITY) { return buyCost(model, net, side, n, b); }
+function buyCostBinary(model: number, net: number, side: "yes" | "no", n: number, b = LIQUIDITY) { return buyCost(model, net, side, n, b); }
 function buyCost(model: number, net: number, side: "yes" | "no", n: number, b = LIQUIDITY) {
   const x0 = logit(clampP(model));
   if (side === "yes") return b * (softplus(x0 + (net + n) / b) - softplus(x0 + net / b));

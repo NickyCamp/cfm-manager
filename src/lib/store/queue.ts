@@ -70,7 +70,7 @@ export type QueueFail = {
 };
 export type QueueOk = { ok: true; outcome: "applied" | "cancelled"; row: QueueRow };
 
-export const REASON_MAX = 200;
+const REASON_MAX = 200;
 export const cleanReason = (s: unknown): string => (typeof s === "string" ? s.replace(/\s+/g, " ").trim().slice(0, REASON_MAX) : "");
 
 export const CANCEL_OFF = "Cancelling isn't switched on yet: it needs a database update (migration 0021). Mark it Applied, or ask the site's owner to run the update.";
@@ -93,7 +93,7 @@ const unclear = (e: unknown): boolean => !(e instanceof UbError) || e.ambiguous;
 const qtyIn = (inv: { itemId: string; quantity: number }[], itemId: string) => inv.filter((i) => i.itemId === itemId).reduce((a, i) => a + i.quantity, 0);
 
 /** Who handled a use, in words. */
-export const handledText = (row: QueueRow): string => {
+const handledText = (row: QueueRow): string => {
   const who = row.appliedBy ? (/^\d{15,22}$/.test(row.appliedBy) ? `<@${row.appliedBy}>` : "an admin") : "an admin";
   if (row.status === "applied") return `That use was already applied by ${who}.`;
   if (row.status === "cancelled") return `That use was already cancelled by ${who}.`;

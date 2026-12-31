@@ -14,15 +14,15 @@ import { playGrace, type LeagueRules } from "./rules";
 import type { LeagueRulesPage, StoreRow } from "./rulesLoad";
 import { APPROVAL_DEFAULT, condWords, moveLine, moveTexts, readMove, rulesBlocks, STORE_SECTION, type Cond, type RulesBlock } from "./rulesText";
 
-export { capTableOf, TIMELINE };
+export { TIMELINE };
 export type { CapTable };
 
 export type Tile = { key: string; label: string; value: string; sub: string };
 
 /** "deadline": open until a date the game sets, which the site doesn't know. */
-export type SegmentState = "open" | "permit" | "closed" | "deadline";
+type SegmentState = "open" | "permit" | "closed" | "deadline";
 /** `mark`: it has too few columns for its words, so the box shows this letter and the words are listed under the bar. */
-export type Segment = { from: number; to: number; state: SegmentState; what: string; when: string; mark?: string };
+type Segment = { from: number; to: number; state: SegmentState; what: string; when: string; mark?: string };
 export type Lane = { key: "positions" | "cuts" | "trades" | "signings"; label: string; segments: Segment[] };
 
 /** `words`: the rule's longer wording, for the search. */
@@ -101,7 +101,7 @@ const throughWeek = (start: string, last: number) => (last < 1 ? `${start} and p
 const lineAfter = (last: number) => TIMELINE.week(last + 1);
 const week = (n: number) => Math.min(18, Math.max(0, Math.floor(n)));
 
-export function timelineOf(r: LeagueRules): Lane[] {
+function timelineOf(r: LeagueRules): Lane[] {
   const out: Lane[] = [];
   const { positions: pos, cuts, trades, signings } = r;
 
@@ -168,7 +168,7 @@ export function timelineOf(r: LeagueRules): Lane[] {
 const SIGN: Record<Cond["op"], string> = { ">=": "≥", "<=": "≤", ">": ">", "<": "<", "=": "=" };
 const condShort = (c: Cond) => `${c.term} ${SIGN[c.op]} ${c.term === "HT" ? heightText(c.value) : c.value}`;
 
-export function moveOf(line: string): Move {
+function moveOf(line: string): Move {
   const x = readMove(line);
   const words = moveLine(line);
   if (!x) return { words };

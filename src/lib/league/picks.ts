@@ -26,7 +26,7 @@ import { parsePickParam } from "./tradeMath";
 export const PICK_ROUNDS = [1, 2, 3, 4, 5, 6, 7];
 const ROUND = ["", "1st", "2nd", "3rd", "4th", "5th", "6th", "7th"];
 /** How many drafts ahead the standing covers (the Trade Tool offers the same ones). */
-export const PICK_YEARS = 3;
+const PICK_YEARS = 3;
 
 /** A pick move a commissioner recorded (or an approved pick-only trade): leagues.settings.pickMoves. */
 export type PickMove = {
@@ -55,7 +55,7 @@ export type PickLedger = {
 export const pickId = (y: number, r: number, o: number) => `${y}-${r}-${o}`;
 
 /** "2029 2nd round pick (#12, via PHI)": the text stored for a pick and parsed back by parsePickText. */
-export function pickText(k: { y: number; r: number; n?: number }, via?: string | null) {
+function pickText(k: { y: number; r: number; n?: number }, via?: string | null) {
   const extra = [k.n ? `#${k.n}` : "", via ? `via ${via}` : ""].filter(Boolean).join(", ");
   return `${k.y} ${ROUND[k.r] || k.r} round pick${extra ? ` (${extra})` : ""}`;
 }
@@ -75,7 +75,7 @@ export function parsePickText(s: string): { y?: number; r: number; n?: number; v
  * The one team a name in a pick text points at (abbreviation, "City Nickname", nickname or city, each only when it
  * matches exactly one team), or undefined when it matches none or several (an old abbreviation, "New York").
  */
-export function teamFromText(teams: Pick<Team, "id" | "abbr" | "city" | "name">[], text: string): number | undefined {
+function teamFromText(teams: Pick<Team, "id" | "abbr" | "city" | "name">[], text: string): number | undefined {
   const k = text.trim().toLowerCase().replace(/\s+/g, " ");
   if (!k) return undefined;
   const tries: ((t: Pick<Team, "id" | "abbr" | "city" | "name">) => string)[] = [(t) => t.abbr, (t) => `${t.city} ${t.name}`, (t) => t.name, (t) => t.city];
@@ -300,7 +300,7 @@ export function proposalMatchesTrade(p: { a: string; b: string; pa: number[]; pb
  * the sync that saw the trade: between its two teams, in a sync after the proposal was created, with all its players
  * (proposalMatchesTrade). The earliest such trade whose key isn't in `taken` (a trade that already has picks recorded).
  */
-export function syncedTradeForProposal(p: { a: string; b: string; pa: number[]; pb: number[]; at?: string }, teams: Pick<Team, "id" | "abbr">[], events: TxEvent[], taken: Set<string> = new Set()): string | null {
+function syncedTradeForProposal(p: { a: string; b: string; pa: number[]; pb: number[]; at?: string }, teams: Pick<Team, "id" | "abbr">[], events: TxEvent[], taken: Set<string> = new Set()): string | null {
   const created = Date.parse(p.at || "");
   const abbr = new Map(teams.map((t) => [t.id, t.abbr]));
   const groups = new Map<string, TxEvent[]>();

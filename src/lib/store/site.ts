@@ -54,7 +54,7 @@ export function trackerStarts(settings: Record<string, unknown> | null | undefin
 }
 
 /** The store exists for a league with UnbelievaBoat set up (a token and a linked Discord server) and the store tracker on: the tracker knows the seasons. */
-export async function storeSetup(slug: string): Promise<Setup | null> {
+async function storeSetup(slug: string): Promise<Setup | null> {
   const cfg = await storeWalletConfig(slug).catch(() => null); // not ticketsConfig: Markets may bet play money while the store spends Tickets
   if (!cfg) return null;
   const lg = await leagueBySlug(slug);
@@ -77,10 +77,10 @@ export const storeEnabled = async (slug: string): Promise<boolean> => Boolean(aw
 
 // ---------- who is asking ----------
 
-export type Who = { ok: true; setup: Setup; userId: string; discordId: string } | { ok: false; state: "off" | "signin" | "notMember" | "nolink"; status: number; error: string };
+type Who = { ok: true; setup: Setup; userId: string; discordId: string } | { ok: false; state: "off" | "signin" | "notMember" | "nolink"; status: number; error: string };
 
 /** The signed-in member and their own linked Discord account. The Discord id never comes from the request. */
-export async function whoIsAsking(slug: string, known?: Setup | null): Promise<Who> {
+async function whoIsAsking(slug: string, known?: Setup | null): Promise<Who> {
   const setup = known === undefined ? await storeSetup(slug) : known;
   if (!setup) return { ok: false, state: "off", status: 404, error: "This league doesn't have a store yet." };
   const user = await currentUser().catch(() => null);
@@ -183,7 +183,7 @@ type Settled<T> = { ok: true; v: T } | { ok: false; e: unknown };
 const settle = <T,>(p: Promise<T>): Promise<Settled<T>> => p.then((v) => ({ ok: true as const, v }), (e) => ({ ok: false as const, e }));
 
 /** A player the way the checks read him: ratings by the store's rating codes. */
-export function playerInfo(p: Player, withRatings: boolean): PlayerInfo {
+function playerInfo(p: Player, withRatings: boolean): PlayerInfo {
   const ratings: Record<string, number> = {};
   if (withRatings && p.ratings) for (const [code, key] of Object.entries(RATING_KEY)) { const v = p.ratings[RATING_KEYS.indexOf(key as (typeof RATING_KEYS)[number])]; if (typeof v === "number") ratings[code] = v; }
   return { id: p.id, name: `${p.first} ${p.last}`.trim(), pos: p.pos, dev: p.dev, ratings };
@@ -350,7 +350,7 @@ const heldView = (h: HeldRow, catalog: Catalog): HeldView => ({ ...h, label: ite
 // ---------- the archetype calculator's side (phase 3) ----------
 
 /** The OTA cap with store rules when the league has no store (or its season isn't known): what the calculator used before. */
-export const DEFAULT_STORE_CAP = 91;
+const DEFAULT_STORE_CAP = 91;
 
 /** What the member can do from the calculator for one player on their own team. Loaded when Store rules is ticked (loadCalcMine). */
 export type CalcMine = {
@@ -630,14 +630,14 @@ async function consumeFor(a: Actor, input: Record<string, unknown>, roster: { te
   // the use is saved by now, so the exact numbers can be read from it
   afterResponse(() => announceUse(notice));
   // the admins' queue: the use is posted with Applied / Cancel buttons (after the response: it can't fail or delay the use)
-  afterResponse(async () => { const { postQueueUse } = await import("@/lib/discord/storeQueue"); await postQueueUse(a.setup.lg.id, `site:${parsed.requestId}`); });
+  afterResponse(async () => { const { refreshQueueMessage } = await import("@/lib/discord/storeQueue"); await refreshQueueMessage(a.setup.lg.id, `site:${parsed.requestId}`); });
   return { status: 200, body: { ok: true, item: r.item, details: r.details } };
 }
 
 const isAmount = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n > 0 && n < 1e12;
 
 /** What a refund says until migration 0020 has been run. */
-export const REFUNDS_OFF = "Refunds aren't switched on yet. An admin has to finish setting them up.";
+const REFUNDS_OFF = "Refunds aren't switched on yet. An admin has to finish setting them up.";
 
 /** Refunds one item the actor bought in the new store (the site's POST .../store/refund and /store refund both come here), then announces it. */
 async function refundFor(a: Actor, itemKey: string, requestId: string, amount: number): Promise<ActionReply> {
@@ -699,7 +699,7 @@ export async function whoIsDiscord(slug: string, discordId: string, o: { team?: 
   return { ok: true, who: { setup, userId, discordId, team: mine.team, players: mine.players, syncedAt: mine.syncedAt } };
 }
 
-export const NO_TEAM_FOR_DISCORD = "I can't tell which team is yours: connect your EA account on the site (or ask an admin to set your team), then try again.";
+const NO_TEAM_FOR_DISCORD = "I can't tell which team is yours: connect your EA account on the site (or ask an admin to set your team), then try again.";
 
 /** The team a site user runs in this league and its players (ownRoster for someone who isn't the signed-in visitor: /store, /redeem). */
 export async function rosterOfUser(slug: string, leagueId: string, userId: string, withRatings: boolean): Promise<{ team: { id: number; abbr: string; name: string } | null; players: PlayerInfo[]; syncedAt?: string }> {

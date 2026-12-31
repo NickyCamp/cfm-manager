@@ -63,7 +63,7 @@ export const BULKING_EFFECT = choiceShort(fixedEffect(DEFAULT_CATALOG, "bulking"
 /** Is this one of the Steroid's choices? Own keys only: "constructor", "__proto__" and "toString" are not choices. */
 export const isSteroidChoice = (c: unknown): c is string => typeof c === "string" && Object.hasOwn(STEROID_CHOICES, c);
 /** What a Steroid choice does, or undefined for anything else. */
-export const steroidText = (c: unknown): string | undefined => (isSteroidChoice(c) ? STEROID_CHOICES[c] : undefined);
+const steroidText = (c: unknown): string | undefined => (isSteroidChoice(c) ? STEROID_CHOICES[c] : undefined);
 
 /** The longest note on a customization item. */
 export const NOTE_MAX = 300;
@@ -249,7 +249,7 @@ export function checkUse(key: string, season: number, req: UseRequest, roster: M
 }
 
 /** An OTA attribute code as the rules and the details know it: trimmed, upper case ("awr " is AWR). */
-export const normAttr = (raw: string): string => String(raw).trim().toUpperCase();
+const normAttr = (raw: string): string => String(raw).trim().toUpperCase();
 
 /** Points per attribute: codes normalized, the same attribute written twice added together, empty entries dropped and non-numbers kept as
  *  NaN so the OTA check names them. This is also what gets stored, so a waiting use is always found by the same code. */
@@ -273,4 +273,4 @@ export function eligiblePlayers(key: string, roster: PlayerInfo[], catalog: Cata
   return kindOfUse(key, catalog) ? roster : [];
 }
 
-export { OTA_ATTRIBUTES, OTA_MAX_PLAYERS };
+

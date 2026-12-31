@@ -15,9 +15,9 @@ const TABLE = "redemption_catalogs";
 const noTable = (e: { code?: string }) => e.code === "42P01" || e.code === "PGRST205";
 const builtIn = (): LoadedCatalog => ({ ok: true, catalog: DEFAULT_REDEMPTION_CATALOG, version: 0, saved: false });
 
-export const UNREAD_TEXT = "Couldn't read the redemption inventory. Try again shortly.";
-export const CONFLICT_TEXT = "Someone else saved the redemption items since you opened them. Reload and make your changes again.";
-export const NOT_READY_TEXT = "Redemption items can't be saved yet: a database update (migration 0027) hasn't been applied.";
+const UNREAD_TEXT = "Couldn't read the redemption inventory. Try again shortly.";
+const CONFLICT_TEXT = "Someone else saved the redemption items since you opened them. Reload and make your changes again.";
+const NOT_READY_TEXT = "Redemption items can't be saved yet: a database update (migration 0027) hasn't been applied.";
 
 /** Never throws. */
 export async function loadInventory(leagueId: string, client: () => SupabaseClient = supabaseAdmin): Promise<LoadedCatalog> {

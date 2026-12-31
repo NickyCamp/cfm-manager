@@ -35,7 +35,7 @@ export function remapLeagueTeams(d: LeagueData, m: Map<number, number>): LeagueD
   };
 }
 
-export function remapEvent(e: TxEvent, m: Map<number, number>): TxEvent {
+function remapEvent(e: TxEvent, m: Map<number, number>): TxEvent {
   const r = re(m);
   const out: TxEvent = { ...e };
   if (e.from) out.from = r(e.from);

@@ -42,4 +42,4 @@ export function heldRows(inventory: UbHeld[], store?: UbItem[], catalog: Catalog
 }
 
 /** How many of a catalog item a member holds (every UnbelievaBoat item that is it, the old Extra OTA ones too). */
-export const heldOf = (key: string, held: HeldRow[]): number => held.filter((h) => h.key === key).reduce((a, h) => a + h.qty, 0);
+const heldOf = (key: string, held: HeldRow[]): number => held.filter((h) => h.key === key).reduce((a, h) => a + h.qty, 0);

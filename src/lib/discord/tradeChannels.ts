@@ -136,7 +136,7 @@ export async function makeChannel(guildId: string, body: Record<string, unknown>
 const why = (r: { data: Record<string, unknown> }) => (r.data?.message ? ` (Discord: ${String(r.data.message)})` : "");
 
 /** Makes (or finds again) the Trades category and its three channels. Returns the state or an error. */
-export async function ensureTradeChannels(lg: LinkedLeague): Promise<(TradeChannels & { unlocked?: string[] }) | string> {
+async function ensureTradeChannels(lg: LinkedLeague): Promise<(TradeChannels & { unlocked?: string[] }) | string> {
   const guildId = discordOf(lg)?.guildId;
   if (!guildId) return "This league isn't linked to a Discord server yet (an admin runs /link there).";
   const old = stateOf(lg);
@@ -405,7 +405,7 @@ export async function postTradeProposal(slug: string, query: Record<string, stri
  * Copies every still-open proposal that has no admin copy yet into the admin channel, with its current
  * votes and buttons (picture downloaded from the #trade-proposals post). Run when the admin channel is set.
  */
-export async function backfillAdminCopies(slug: string): Promise<{ posted: number; failed: number }> {
+async function backfillAdminCopies(slug: string): Promise<{ posted: number; failed: number }> {
   const lg = await leagueBySlug(slug);
   const st = lg ? stateOf(lg) : null;
   if (!lg || !st?.adminChannelId) return { posted: 0, failed: 0 };
@@ -546,7 +546,7 @@ export async function tradeVote(i: ComponentInteraction): Promise<VoteResult> {
 }
 
 /** What recording an approved trade's picks in the pick tracker did: nothing to do, recorded (picks only), recorded on a trade a sync had already seen, or a commissioner has to record them. */
-export type ApprovalNote = "none" | "picks-recorded" | "synced-recorded" | "picks-manual";
+type ApprovalNote = "none" | "picks-recorded" | "synced-recorded" | "picks-manual";
 
 /** The pick tracker's part of an approved proposal's write: records what planApprovalPicks says, and reports what really got saved. */
 async function recordApprovedPicks(leagueId: string, slug: string, p: TradeProposal): Promise<ApprovalNote> {

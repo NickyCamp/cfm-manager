@@ -12,7 +12,7 @@ import type { Player } from "./types";
  * madden: recorded off Madden's cap screens. real*: his real NFL contract. formula: worked out from
  * the export. restructured: any of those with a logged restructure on top (see withRestructure).
  */
-export type ProjectionSource = RealSource | "madden" | "formula" | "restructured";
+type ProjectionSource = RealSource | "madden" | "formula" | "restructured";
 
 export type Projection = {
   hits: Record<number, number>; dead: Record<number, number>; source: ProjectionSource;
@@ -21,7 +21,7 @@ export type Projection = {
 };
 
 /** Sources whose numbers are Madden's or the real contract's, not a guess. */
-export const isRecordedSource = (s: ProjectionSource) => s !== "formula" && s !== "restructured";
+const isRecordedSource = (s: ProjectionSource) => s !== "formula" && s !== "restructured";
 
 function plainProjection(p: Player, currentYear: number, cap?: number): Projection {
   const c = contractInput(p, cap);

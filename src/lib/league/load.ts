@@ -248,7 +248,7 @@ export const leagueAwardsByYear = cache(async (slug: string): Promise<Record<str
 });
 
 /** settings.suspensions (/suspendbet): season → stage-1 week index → player id → who and when. */
-export type Suspensions = Record<string, Record<string, Record<string, { by: string; at: string }>>>;
+type Suspensions = Record<string, Record<string, Record<string, { by: string; at: string }>>>;
 /** From leagues.settings for this season: Madden's award winners a commissioner entered (awards[year]),
  *  the results admins forced with /set (forcedGames[year]) and the rest a load lays over the data file. */
 type Overlays = { awards: Record<string, string> | null; forced: ForcedGames | null; simSeen?: unknown; suspended?: Record<string, number[]>; propCal?: PropCalibration | null };

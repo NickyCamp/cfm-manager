@@ -22,7 +22,7 @@ const C = { blue: 0x3e8bff, green: 0x2fd69c, gold: 0xffb547, red: 0xff4d63, purp
 const f = (name: string, value: string, inline = true) => ({ name, value, inline });
 
 /** The link to a guide chart (the fallback image; the post's own copy is drawn from this same link, so the two always match). */
-export const guideChartImageUrl = (g: GuideInput, k: "flow" | "payout" | "ladder", mode: MarketMode, eco: Economy) => {
+const guideChartImageUrl = (g: GuideInput, k: "flow" | "payout" | "ladder", mode: MarketMode, eco: Economy) => {
   const r = g.prizeRules ?? DEFAULT_PRIZE_RULES;
   const rules = mode === "prize" ? `&s=${r.start}&cap=${r.cap}&cv=${r.curve}&top=${r.top}` : "";
   return `${g.appUrl}/api/discord/guide-chart?k=${k}&m=${mode}&cut=${Math.round(eco.cut * 100)}${rules}&v=4`;

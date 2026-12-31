@@ -27,7 +27,7 @@ export const tableOf = (kind: RefundKind): UseTable => (kind === "store" ? "stor
 const COLS = "request_id, kind, use_message_id, discord_user_id, requested_by, requested_at, use_applied_at, status, pay, give_state, amount, handled_by, handled_at, reason, needs_review, note, undo, queue_message_id, completed_message_id, log_message_id";
 const str = (v: unknown) => (v == null ? null : String(v));
 
-export function refundOf(r: Row): Refund {
+function refundOf(r: Row): Refund {
   return {
     requestId: String(r.request_id), kind: r.kind === "grant" ? "grant" : "store", useMessageId: String(r.use_message_id), discordUserId: String(r.discord_user_id),
     requestedBy: String(r.requested_by), requestedAt: String(r.requested_at), useAppliedAt: str(r.use_applied_at), status: r.status as Refund["status"],

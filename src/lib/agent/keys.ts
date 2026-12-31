@@ -22,7 +22,7 @@ export type ApiKeyRow = {
   revokedAt?: string;
 };
 
-export const KEY_RE = /^cfm_([a-z0-9][a-z0-9-]{1,38}[a-z0-9])_([0-9a-f]{40})$/;
+const KEY_RE = /^cfm_([a-z0-9][a-z0-9-]{1,38}[a-z0-9])_([0-9a-f]{40})$/;
 const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 
 export function newKey(slug: string) {

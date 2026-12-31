@@ -9,7 +9,7 @@ import { botOnly, makeChannel } from "./tradeChannels";
 import { postToChannel, type Message } from "./api";
 import type { AuditKind } from "./audit";
 
-export const AUDIT_CHANNELS: { key: AuditKind; name: string; topic: string }[] = [
+const AUDIT_CHANNELS: { key: AuditKind; name: string; topic: string }[] = [
   { key: "abilities", name: "ability-audits", topic: "Results of /audit abilities: banned abilities and limited-ability duplicates. Posted by the bot." },
   { key: "games", name: "game-audits", topic: "Results of /audit games: catch shares, TD split, play calling and padding rules in user games. Posted by the bot." },
   { key: "players", name: "player-audits", topic: "Results of /audit players: position changes, roster size and cap space. Posted by the bot." },
@@ -20,7 +20,7 @@ type Chan = { id: string; name: string; type: number; parent_id?: string };
 
 /** Finds or makes the Audits category and its channels (bot-only). Returns the state, or an error to show.
  *  repair: also lock existing channels again and reset their topics (/auditchannels). */
-export async function ensureAuditChannels(lg: LinkedLeague, repair = false): Promise<AuditChannelsState | string> {
+async function ensureAuditChannels(lg: LinkedLeague, repair = false): Promise<AuditChannelsState | string> {
   const guildId = discordOf(lg)?.guildId;
   if (!guildId) return "This league isn't linked to a Discord server yet (an admin runs /link there).";
   const old = (lg.settings?.auditChannels as AuditChannelsState | undefined) || null;

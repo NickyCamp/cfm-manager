@@ -10,9 +10,9 @@ export type CalcArch = { positions: Record<string, string>; groups: Record<strin
 export type CalcTierName = "Bronze" | "Silver" | "Gold" | "Single";
 export type CalcReq = [type: "arch" | "rating" | "ovr", key: string, min: number];
 /** estimated: our own numbers from league data, not published ones. */
-export type CalcTier = { tier: CalcTierName; pos: string[]; slots: number[] | null; reqs: CalcReq[]; estimated?: boolean };
+type CalcTier = { tier: CalcTierName; pos: string[]; slots: number[] | null; reqs: CalcReq[]; estimated?: boolean };
 export type CalcAbility = { key: string; title: string; kind: string; tiers: CalcTier[] };
-export type CalcSlot = { ovr: number; locked: boolean };
+type CalcSlot = { ovr: number; locked: boolean };
 
 const idx = (k: string) => RATING_KEYS.indexOf(k as never);
 
@@ -203,12 +203,12 @@ export const STORE_LOCKED = ["throwPowerRating", "speedRating", "accelRating", "
  * weight them heavily, since they matter for the overall, but a path built on them
  * isn't one you can follow in game.
  */
-export const UPGRADE_LOCKED = ["speedRating", "accelRating", "agilityRating", "changeOfDirectionRating"];
+const UPGRADE_LOCKED = ["speedRating", "accelRating", "agilityRating", "changeOfDirectionRating"];
 /** Physical ratings that only move in game where they're one of the archetype's key ratings (e.g. STR for O-line pass protectors, JMP for man corners, THP for strong-arm QBs). */
 const UPGRADE_PHYSICAL = ["strengthRating", "jumpRating", "throwPowerRating"];
 
 /** Madden's key ratings for one archetype, or for every archetype at the position. */
-export function upgradeRatings(arch: CalcArch, pos: string, name?: string): string[] {
+function upgradeRatings(arch: CalcArch, pos: string, name?: string): string[] {
   const f = arch.groups[arch.positions[pos]] || {};
   return [...new Set((name ? [f[name]] : Object.values(f)).flatMap((x) => x?.k || []))];
 }
@@ -240,7 +240,7 @@ export type PathTarget =
   | { kind: "ovr"; min: number }
   | { kind: "arch"; name: string; min: number }
   | { kind: "ability"; key: string; tier: CalcTierName };
-export type PathStep = { key: string; from: number; to: number };
+type PathStep = { key: string; from: number; to: number };
 /** estimated: the ability tier asked for rests on estimated requirements. */
 export type PathResult = { estimated?: boolean } & (
   | { ok: true; ratings: number[]; steps: PathStep[]; points: number; via: string | null; capped: string[]; already?: boolean }

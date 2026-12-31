@@ -12,7 +12,7 @@ import type { QueueRow } from "@/lib/store/queueText";
 
 export type RefundKind = "store" | "grant";
 /** "applying": an admin's Applied is going through, or stopped half-way (then `needsReview` and `note` say what to check). */
-export type RefundStatus = "pending" | "applying" | "applied" | "cancelled";
+type RefundStatus = "pending" | "applying" | "applied" | "cancelled";
 /** What Applied gives back: the Tickets the use cost, the item through UnbelievaBoat, or nothing to move ("held": it is the member's again
  *  because the use no longer counts). */
 export type RefundPay = "tickets" | "item" | "held";
@@ -49,7 +49,7 @@ export type Refund = {
   logMessageId: string | null;
 };
 
-export const STORE_WINDOW_MS = 24 * 3_600_000;
+const STORE_WINDOW_MS = 24 * 3_600_000;
 
 export type Window = { open: true; /** null: no end set. */ until: string | null } | { open: false; why: string };
 

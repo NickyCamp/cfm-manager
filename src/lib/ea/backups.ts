@@ -1,5 +1,5 @@
 /** How many other members' accounts a sync tries when the usual one fails. */
-export const MAX_BACKUPS = 2;
+const MAX_BACKUPS = 2;
 
 export type BackupRow = { id: string; user_id: string; console: string };
 

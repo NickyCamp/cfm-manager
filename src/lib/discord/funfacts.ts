@@ -19,7 +19,7 @@ export type { Fact } from "./factFormat";
 
 const regGame = (g: Game | undefined) => Boolean(g && g.stage === 1 && g.week <= REG_SEASON_LAST_WEEK);
 
-export type Ctx = {
+type Ctx = {
   d: LeagueData;
   games: Map<number, Game>;
   totals: Map<number, Totals & { team: number }>;
@@ -242,7 +242,7 @@ export function teamFacts(d: LeagueData, team: Team): Fact[] {
 }
 
 /** How many recent facts per player/team /funfact remembers and skips. */
-export const RECENT_KEEP = 12;
+const RECENT_KEEP = 12;
 
 /** One fact, picked at random by weight, skipping the ones shown recently (`recent`: factId list,
  *  newest last). If everything on file was shown recently, it picks among the ones shown longest ago. */

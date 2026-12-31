@@ -56,8 +56,8 @@ export const tradeKey = (e: Pick<TxEvent, "at" | "from" | "to">) => `${e.at}:${[
 export type TradePicks = Record<string, Record<string, string[]>>;
 
 const capOf = (d: LeagueData) => d.season.capYear ?? d.season.year;
-export const toC = (c: Contract): C => [c.length, c.yearsLeft, c.salary, c.bonus, c.capHit];
-export const fromC = (c: C): Contract => ({ length: c[0], yearsLeft: c[1], salary: c[2], bonus: c[3], capHit: c[4], releasePenalty: 0, releaseSavings: 0 });
+const toC = (c: Contract): C => [c.length, c.yearsLeft, c.salary, c.bonus, c.capHit];
+const fromC = (c: C): Contract => ({ length: c[0], yearsLeft: c[1], salary: c[2], bonus: c[3], capHit: c[4], releasePenalty: 0, releaseSavings: 0 });
 export const weekKey = (w: TxWeek) => `${w.year}:${w.stage}:${w.week}`;
 const weekOf = (d: LeagueData): TxWeek => ({ year: d.season.year, stage: d.season.stage, week: d.season.week, title: d.season.title });
 
@@ -242,7 +242,7 @@ export function isRestructure(e: TxEvent): boolean {
  * The restructure behind each player's current deal, when the log saw it:
  * the latest restructure whose resulting deal is still his deal.
  */
-export function restructures(h: LeagueHistory | null): Map<number, { e: TxEvent }> {
+function restructures(h: LeagueHistory | null): Map<number, { e: TxEvent }> {
   const out = new Map<number, { e: TxEvent }>();
   if (!h) return out;
   for (const e of h.events) if (e.p && isRestructure(e)) out.set(e.p, { e });
@@ -282,7 +282,7 @@ export function extensionInfo(e: TxEvent): ExtensionInfo | null {
   return k >= 1 && e.after[4] > 0 ? { k, first: e.after[4] } : { k };
 }
 
-export function extensions(h: LeagueHistory | null): Map<number, { e: TxEvent; info: ExtensionInfo }> {
+function extensions(h: LeagueHistory | null): Map<number, { e: TxEvent; info: ExtensionInfo }> {
   const out = new Map<number, { e: TxEvent; info: ExtensionInfo }>();
   if (!h) return out;
   for (const e of h.events) {

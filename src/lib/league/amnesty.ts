@@ -41,7 +41,7 @@ export type AmnestyInput = {
   ps: boolean;
 };
 
-export type AmnestyFlag = { kind: "none" | "lastYear" | "moreNow" | "void" | "other" | "overCap" | "rounded"; text: string };
+type AmnestyFlag = { kind: "none" | "lastYear" | "moreNow" | "void" | "other" | "overCap" | "rounded"; text: string };
 
 export type AmnestyPlan = {
   pen: number;

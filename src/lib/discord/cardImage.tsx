@@ -10,7 +10,7 @@ import type { PlayerCardProps } from "@/components/league/CardFront";
 import { cardFont, stockFrame, stockFramePath, type CardLayerKey, type CardLayout } from "@/lib/league/cardLayout";
 import { abilityInitials, abScale, backScale, ovrArt, posArt, initialsSize, sortAbilities, tierClass, TILE_ART, xfLetter } from "@/components/league/CardFront";
 
-export const CARD_W = 750, CARD_H = 1050;
+const CARD_W = 750, CARD_H = 1050;
 
 // Border (dev trait) and ability medallion gradients, from globals.css.
 const FACE: Record<number, string> = {
@@ -255,7 +255,7 @@ const ABIL_CHIP: Record<string, { bg: string; color: string }> = {
 };
 
 /** The card back as a Satori element, W pixels wide. Mirrors CardBackInner + the .kb-* CSS. */
-export function cardBackNode(p: PlayerCardProps, W = CARD_W) {
+function cardBackNode(p: PlayerCardProps, W = CARD_W) {
   const H = Math.round(W * 1.4), U0 = W / 100;
   const U = U0 * backScale(p); // body sizes shrink when there's more to fit; the frame and header keep U0
   const tier = p.dev ?? 0;
@@ -330,7 +330,7 @@ export function cardBackNode(p: PlayerCardProps, W = CARD_W) {
 }
 
 /** Front and back side by side, each W wide, as one Satori element. */
-export function cardPairNode(p: PlayerCardProps, art?: string, cutout = false, W = 600) {
+function cardPairNode(p: PlayerCardProps, art?: string, cutout = false, W = 600) {
   const gap = 24, padding = 20;
   return (
     <div style={{ display: "flex", gap, padding, backgroundColor: "#070a14", width: 2 * W + gap + 2 * padding, height: Math.round(W * 1.4) + 2 * padding }}>
@@ -339,7 +339,7 @@ export function cardPairNode(p: PlayerCardProps, art?: string, cutout = false, W
     </div>
   );
 }
-export const pairSize = (W = 600) => ({ width: 2 * W + 24 + 40, height: Math.round(W * 1.4) + 40 });
+const pairSize = (W = 600) => ({ width: 2 * W + 24 + 40, height: Math.round(W * 1.4) + 40 });
 
 /** The card as a PNG: the front alone (750×1050), or front and back side by side. */
 export async function renderCard(p: PlayerCardProps, art?: string, cutout = false, side: "front" | "both" = "front") {

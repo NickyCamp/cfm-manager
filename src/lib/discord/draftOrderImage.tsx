@@ -24,7 +24,7 @@ export type Logos = Map<number, string | undefined>;
 export const FOOT_TEXT = "Traded picks come from trades logged on the site; EA's export doesn't list picks.";
 /** Shown under the subtitle when the pick tracker couldn't be read: the order is drawn with every team on its own pick. */
 export const TRACKER_DOWN = "Pick tracker unavailable: traded picks not shown.";
-export const FOOT_NOTE = "Record is the team whose pick it was originally.";
+const FOOT_NOTE = "Record is the team whose pick it was originally.";
 
 function Badge({ t, logo, size }: { t: Team; logo?: string; size: number }) {
   if (logo) {
@@ -40,7 +40,7 @@ async function logosFor(teams: Team[]): Promise<Logos> {
   return new Map(await Promise.all(teams.map(async (t) => [t.id, await logoOf(t)] as const)));
 }
 
-export type DraftRow = {
+type DraftRow = {
   pick: number;
   group: number;
   /** the team that holds the pick now */

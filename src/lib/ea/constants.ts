@@ -14,8 +14,8 @@ export const AUTH_SOURCE = 317239;
 export const REDIRECT_URL = "http://127.0.0.1/success";
 export const CLIENT_ID = "MCA_27_COMP_APP";
 export const MACHINE_KEY = "444d362e8e067fe2";
-export const MADDEN_TWO = "27";
-export const MADDEN_YEAR = "2027";
+const MADDEN_TWO = "27";
+const MADDEN_YEAR = "2027";
 export const HIGH_LOAD = 1073807360;
 
 export function clientSecret(): string {

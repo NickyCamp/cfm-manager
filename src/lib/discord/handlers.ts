@@ -99,7 +99,7 @@ import { clearMarketChannels, discordOf, leagueBySlug, leagueForGuild, leagueFor
 /** How many players/teams /funfact remembers recent facts for, per league. */
 const FUNFACT_SUBJECTS = 80;
 
-export type Option = { name: string; type: number; value?: string | number | boolean; focused?: boolean; options?: Option[] };
+type Option = { name: string; type: number; value?: string | number | boolean; focused?: boolean; options?: Option[] };
 export type Interaction = {
   type: number;
   id: string;
@@ -208,7 +208,7 @@ function fitLines(lines: string[]) {
   return out.join("\n");
 }
 
-export async function gameLogCmd(lg: LinkedLeague, d: LeagueData, p: Player, year: unknown, url: (path?: string) => string, footer: Embed["footer"], base?: string): Promise<Message> {
+async function gameLogCmd(lg: LinkedLeague, d: LeagueData, p: Player, year: unknown, url: (path?: string) => string, footer: Embed["footer"], base?: string): Promise<Message> {
   const seasons = await playerSeasons(lg.slug, d, p);
   const league = leagueShort(lg.name, lg.slug);
   const want = String(year ?? "").trim().toLowerCase();
@@ -253,7 +253,7 @@ export async function gameLogCmd(lg: LinkedLeague, d: LeagueData, p: Player, yea
   }] };
 }
 
-export async function yearLogCmd(lg: LinkedLeague, d: LeagueData, p: Player, url: (path?: string) => string, footer: Embed["footer"], base?: string): Promise<Message> {
+async function yearLogCmd(lg: LinkedLeague, d: LeagueData, p: Player, url: (path?: string) => string, footer: Embed["footer"], base?: string): Promise<Message> {
   const seasons = await playerSeasons(lg.slug, d, p);
   const league = leagueShort(lg.name, lg.slug);
   const rows = seasons.map((s) => seasonRow(s, p)).filter((r): r is SeasonRow => Boolean(r));

@@ -207,7 +207,7 @@ function baseBonus(rule: SynergyRule, pos: string): number {
 }
 
 /** Value of one pair. `tierA` / `tierB` are the tiers of rule.a / rule.b in the stack. */
-export function synergyPairValue(
+function synergyPairValue(
   rule: SynergyRule,
   tierA: string | undefined,
   tierB: string | undefined,

@@ -48,7 +48,7 @@ export const DEFAULT_REDEMPTION_CATALOG: Catalog = {
   limits: [],
 };
 
-export const REDEMPTION_RULES: ParseRules = {
+const REDEMPTION_RULES: ParseRules = {
   builtIn: DEFAULT_REDEMPTION_CATALOG, prefix: REDEMPTION_PREFIX, reserved: [OTHER_KEY], noun: "redemption inventory", originals: "The built-in items",
   kept: (k) => `"${k}" is one of the built-in items, so it stays built-in.`,
   // the two that have their own form keep their shape; what they give can change

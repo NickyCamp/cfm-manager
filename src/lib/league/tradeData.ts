@@ -133,7 +133,7 @@ export type TradeData = ReturnType<typeof buildTradeData>;
  * page (and Madden) had them 8th; it used its own simpler order before. final = the Super Bowl has been
  * played. Once the draft has happened and no games are played yet, everyone sits mid-round.
  */
-export function teamDraftSlots(d: LeagueData, firstDraft: number): { slots: Map<number, number[]>; final: boolean } {
+function teamDraftSlots(d: LeagueData, firstDraft: number): { slots: Map<number, number[]>; final: boolean } {
   const played = d.teams.some((t) => t.rec.w + t.rec.l + t.rec.t > 0);
   if (firstDraft > d.season.year + 1 && !played) return { slots: new Map(d.teams.map((t) => [t.id, Array(8).fill(16)])), final: false };
   const { slots: order } = draftOrder(d);

@@ -17,7 +17,7 @@ import { allRows, settlePrizeBooks } from "@/lib/marketStore";
 import { floaterAt, floatersOf } from "@/lib/floaters";
 
 /** Is a week over for prizes: every game with both teams set is final (or forced/disconnect, which void). */
-export function weekDone(d: LeagueData, week: number) {
+function weekDone(d: LeagueData, week: number) {
   const gs = d.games.filter((g) => g.stage === 1 && g.week === week && g.home && g.away);
   return gs.length > 0 && gs.every((g) => g.final || g.forced || g.disconnect);
 }

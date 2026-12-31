@@ -16,7 +16,7 @@ import type { RefundView } from "@/lib/store/refund";
 export const fmt = (n: number) => n.toLocaleString("en-US");
 export const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-0000`);
 
-export { post, type Reply };
+export { post };
 
 type Dlg = { mode: "buy"; item: CatalogRow } | { mode: "use"; held: HeldView } | { mode: "refund"; refund: RefundView };
 

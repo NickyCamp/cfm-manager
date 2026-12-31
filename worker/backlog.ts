@@ -28,7 +28,7 @@ export type TxDeps = {
 };
 
 /** The saved history isn't claimed with less time than this left: posts cut off after the claim aren't retried. */
-export const BACKLOG_MIN_MS = 2 * 60_000;
+const BACKLOG_MIN_MS = 2 * 60_000;
 
 /** Marks the saved history as posted (all of it, or in the channels `only`). Null when another run already has. */
 const claim = (only: TxKey[] | null): Mutate => (s) => {

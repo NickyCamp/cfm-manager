@@ -15,7 +15,7 @@ export type StoredUse = { discordUserId: string; itemKey: string; rawName: strin
 /** A person who gets a row even with no purchases (a team's user with a linked Discord). */
 export type Member = { discordId: string; name: string; teamAbbr?: string; /** No longer in the server (Discord said 404). */ former?: boolean };
 
-export type ReportRow = {
+type ReportRow = {
   discordId: string;
   name: string;
   teamAbbr?: string;
@@ -173,7 +173,7 @@ export function placeUses(starts: string[], uses: StoredUse[], catalog: Catalog 
 
 /** How the chart reads, like the activity chart: people on a team first (by team abbr), then buyers with no team (most Tickets spent),
  *  then people who left the server. */
-export function compareRows(a: ReportRow, b: ReportRow): number {
+function compareRows(a: ReportRow, b: ReportRow): number {
   const group = (r: ReportRow) => (r.teamAbbr ? 0 : r.former ? 2 : 1);
   const name = (r: ReportRow) => r.name || r.discordId;
   return group(a) - group(b)

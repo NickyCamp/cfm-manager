@@ -175,7 +175,7 @@ export function StaticCard(p: PlayerCardProps & { className?: string }) {
   );
 }
 
-export function Nameplate({ first, last, small = false, rookie = false, gold = false }: { first: string; last: string; small?: boolean; rookie?: boolean; gold?: boolean }) {
+function Nameplate({ first, last, small = false, rookie = false, gold = false }: { first: string; last: string; small?: boolean; rookie?: boolean; gold?: boolean }) {
   return (
     <div className={`pcard-name ${small ? "small" : ""} ${gold ? "gold" : ""}`}>
       <span className="first">{first}</span>

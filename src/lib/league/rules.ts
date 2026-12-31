@@ -670,7 +670,7 @@ export const toAuditRules = (r: LeagueRules): AuditRules =>
 export const editorRules = (r: LeagueRules): AuditRules => view(r, r.abilities.banned.text, r.abilities.limited.text);
 
 /** `cur` with the older shape's fields put in; everything it doesn't have stays. */
-export function withAuditRules(cur: LeagueRules, a: AuditRules): LeagueRules {
+function withAuditRules(cur: LeagueRules, a: AuditRules): LeagueRules {
   const r = structuredClone(cur);
   r.abilities.banned.text = a.abilities.banned;
   r.abilities.limited.text = a.abilities.limited;
@@ -782,8 +782,8 @@ export function rulesVersion(settings: Record<string, unknown> | null | undefine
   return `${(h >>> 0).toString(16)}-${text.length}`;
 }
 
-export const RULES_CONFLICT = "Someone else saved the rules since you opened them. Reload and make your changes again.";
-export const RULES_UNREADABLE = "The league's saved rules can't be read, so nothing was changed. Reload the page and choose to replace them.";
+const RULES_CONFLICT = "Someone else saved the rules since you opened them. Reload and make your changes again.";
+const RULES_UNREADABLE = "The league's saved rules can't be read, so nothing was changed. Reload the page and choose to replace them.";
 
 export type SaveRulesResult =
   | { ok: true; rules: LeagueRules; version: string; note?: string }
@@ -810,7 +810,7 @@ export function saveRules(settings: Record<string, unknown>, input: unknown, ver
 
 /** An admin's answer on a position change whose rule line says "needs approval" (leagues.settings.ruleApprovals). */
 /** `by` is the admin's user id, never a name: leagues.settings is world-readable for a public league. */
-export type RuleApproval = { status: "approved" | "rejected"; by: string; at: string };
+type RuleApproval = { status: "approved" | "rejected"; by: string; at: string };
 export type RuleApprovals = Record<string, RuleApproval>;
 /** One decision per logged move: player, from -> to, and the log entry's league year, stage, week and sync
  *  time, so the same move made again later needs its own. */

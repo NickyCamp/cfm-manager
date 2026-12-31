@@ -4,7 +4,7 @@
 
 import data from "./alignments.json";
 
-export type Side = "O" | "D";
+type Side = "O" | "D";
 
 /** Offensive personnel: running backs, tight ends, wide receivers. */
 export type OPers = [rb: number, te: number, wr: number];
@@ -12,10 +12,10 @@ export type OPers = [rb: number, te: number, wr: number];
 export type DPers = [dl: number, lb: number, cb: number, s: number];
 
 /** [id, label, group, x, y] — x 0–100 across the field, y yards from the line (+ toward the defense). */
-export type RawPlayer = [string, string, string, number, number];
+type RawPlayer = [string, string, string, number, number];
 
-export type OSet = { name: string; p: OPers; players: RawPlayer[] };
-export type DSet = { name: string; p: DPers; players: RawPlayer[] };
+type OSet = { name: string; p: OPers; players: RawPlayer[] };
+type DSet = { name: string; p: DPers; players: RawPlayer[] };
 export type OFamily = { id: string; name: string; sets: OSet[] };
 export type DFamily = { id: string; name: string; sets: DSet[] };
 

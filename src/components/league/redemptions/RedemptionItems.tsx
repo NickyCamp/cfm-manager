@@ -11,7 +11,7 @@ import type { Catalog } from "@/lib/store/catalogDoc/types";
 import { DEFAULT_REDEMPTION_CATALOG, parseInventory, REDEMPTION_PREFIX } from "@/lib/redemptions/inventory";
 import { DEV_STEP_KEY, MINI_OR_BULK_KEY } from "@/lib/redemptions/specials";
 
-export const REDEMPTION_KIND: CatalogKind = {
+const REDEMPTION_KIND: CatalogKind = {
   id: "r", api: "redemptions/catalog", builtIn: DEFAULT_REDEMPTION_CATALOG, prefix: REDEMPTION_PREFIX, parse: parseInventory, sold: false,
   keepsShape: (key) => key === DEV_STEP_KEY || key === MINI_OR_BULK_KEY,
   title: "Redemption items", name: "redemption inventory",

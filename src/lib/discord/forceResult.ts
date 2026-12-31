@@ -26,8 +26,8 @@ import { activityAfterForce, activityTeams, afterForceNote, PLAYOFFS_OFF, playof
 // "played" (/set played, Nick 2026-11-22): EA never said whether the game was played or simmed (it finished
 // after the last sync but before the advance), but both users played it. It counts as played everywhere
 // (activity, audits); bets stand, the result is EA's, and the channel keeps its name.
-export type ForceKind = "win" | "loss" | "sim" | "dc" | "played";
-export type ForcedGame = { kind: ForceKind; team?: number; activity?: number | number[]; by: string; at: string };
+type ForceKind = "win" | "loss" | "sim" | "dc" | "played";
+type ForcedGame = { kind: ForceKind; team?: number; activity?: number | number[]; by: string; at: string };
 /** settings.forcedGames: season → game id → the forced result. */
 export type ForcedGames = Record<string, Record<string, ForcedGame>>;
 
@@ -35,12 +35,12 @@ const KIND_LABEL: Record<ForceKind, string> = { win: "Force Win", loss: "Force L
 const slugName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 
-export function forcedFor(settings: Record<string, unknown> | null | undefined, year: number): Record<string, ForcedGame> {
+function forcedFor(settings: Record<string, unknown> | null | undefined, year: number): Record<string, ForcedGame> {
   return ((settings?.forcedGames as ForcedGames | undefined) || {})[String(year)] || {};
 }
 
 /** "eagles-at-saints", plus "-force-win-eagles" / "-force-loss-saints" / "-force-sim" when forced. */
-export function channelNameFor(a: Team, h: Team, f?: { kind: ForceKind; team?: number }): string {
+function channelNameFor(a: Team, h: Team, f?: { kind: ForceKind; team?: number }): string {
   const base = slugName(`${a.name}-at-${h.name}`);
   if (!f || f.kind === "played") return base.slice(0, 100);
   const who = f.team === a.id ? a : f.team === h.id ? h : undefined;
@@ -49,7 +49,7 @@ export function channelNameFor(a: Team, h: Team, f?: { kind: ForceKind; team?: n
   return `${base}-force-${f.kind}${f.kind !== "sim" && who ? `-${slugName(who.name)}` : ""}`.slice(0, 100);
 }
 
-export function describeForce(d: LeagueData, f: { kind: ForceKind; team?: number; activity?: number | number[] }): string {
+function describeForce(d: LeagueData, f: { kind: ForceKind; team?: number; activity?: number | number[] }): string {
   const t = d.teams.find((x) => x.id === f.team);
   if (f.kind === "dc") return `Disconnect (both users played)${t ? `, winner set: ${t.city} ${t.name}` : ""}`;
   if (f.kind === "played") return "Played (both users)";

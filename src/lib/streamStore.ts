@@ -8,7 +8,7 @@ import type { LeagueData } from "@/lib/league/types";
 
 const norm = (s: string) => s.trim().toLowerCase();
 
-export async function leagueSettingsBySlug(slug: string): Promise<{ id: string; settings: Record<string, unknown> } | null> {
+async function leagueSettingsBySlug(slug: string): Promise<{ id: string; settings: Record<string, unknown> } | null> {
   const { data } = await supabaseAdmin().from("leagues").select("id, settings").eq("slug", slug).maybeSingle();
   return data ? { id: data.id as string, settings: (data.settings || {}) as Record<string, unknown> } : null;
 }

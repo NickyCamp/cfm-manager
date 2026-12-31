@@ -8,7 +8,7 @@ import { DISCORD_POS_GROUPS, ROSTER_GROUPS, findSortRating, groupBoard, sortRank
 
 export type PlayersQuery = { teamId?: number; group?: string; dev?: number; sort?: { key: string; dir: "asc" | "desc" } };
 
-export type PlayersSection = { key?: string; title: string; rank?: number; players: Player[] };
+type PlayersSection = { key?: string; title: string; rank?: number; players: Player[] };
 
 export type PlayersView = {
   d: LeagueData;
@@ -30,7 +30,7 @@ export type PlayersView = {
   league?: { total: number; unrated: number };
 };
 
-export const LEAGUE_LIST = 25;
+const LEAGUE_LIST = 25;
 
 /** Every position in depth-chart order, for a whole roster. */
 const ALL_POSITIONS = [...new Set(DISCORD_POS_GROUPS.flatMap((x) => x.positions))];

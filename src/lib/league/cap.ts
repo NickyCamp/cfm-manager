@@ -100,7 +100,7 @@ export function yearlyRaise(length: number, avgSalary: number) {
 }
 
 /** Salary by year for a new deal: a straight line around the average. */
-export function salarySchedule(totalSalary: number, length: number): number[] {
+function salarySchedule(totalSalary: number, length: number): number[] {
   if (length <= 1) return [totalSalary];
   const avg = totalSalary / length;
   const d = yearlyRaise(length, avg);
@@ -117,7 +117,7 @@ export type OfferInput = {
   guaranteedYears?: number; // base salary years that also become dead money if cut
 };
 
-export type OfferRow = {
+type OfferRow = {
   year: number; isVoid: boolean; baseSalary: number; bonus: number; capHit: number;
   deadIfCutAfter: number;   // dead money if released after this season
 };
@@ -170,7 +170,7 @@ export type ContractLike = {
 };
 
 let GTD_SHARE = 0.5;
-export function _setGtdShare(v: number) { GTD_SHARE = v; } // research hook
+function _setGtdShare(v: number) { GTD_SHARE = v; } // research hook
 
 export type ContractKind = "standard" | "extension-pending" | "extension-guaranteed" | "extension";
 
@@ -266,7 +266,7 @@ function projectLegacy(c: ContractLike, currentYear: number): Record<number, num
 // and LEVELS[N] is a staircase of "levels" 1..8 (the last year is always level 8). It is not a straight line:
 // a 5-year deal climbs 1,3,5,7,8 and a 3-year deal 2,5,8.
 
-export const SALARY_LEVELS: Record<number, number[]> = {
+const SALARY_LEVELS: Record<number, number[]> = {
   1: [1], 2: [1, 2], 3: [2, 5, 8], 4: [2, 4, 6, 8], 5: [1, 3, 5, 7, 8], 6: [1, 3, 4, 6, 7, 8],
   7: [1, 2, 4, 5, 6, 8, 8], 8: [1, 2, 3, 4, 6, 7, 8, 8], 9: [1, 2, 3, 4, 5, 6, 7, 8, 8],
 };

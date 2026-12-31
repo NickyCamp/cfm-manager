@@ -31,9 +31,9 @@ const APP_URL = (process.env.APP_URL || "https://cfm-manager-delta.vercel.app").
 /** The same cap as the box score pass: a longer Discord rate limit fails the call, and the next run tries again. */
 const WAIT_CAP_MS = 10_000;
 /** The longest one pass keeps starting posts. */
-export const CPU_BUDGET_MS = 30_000;
+const CPU_BUDGET_MS = 30_000;
 /** The longest a saved clip may take to read. */
-export const CLIP_LOAD_MS = 8_000;
+const CLIP_LOAD_MS = 8_000;
 /** What has to be left of the pass to upload a clip: the 15 s dc gives a post, and a little to send it again without. */
 const CLIP_ROOM_MS = 17_000;
 
@@ -42,7 +42,7 @@ const CLIP_ROOM_MS = 17_000;
 export type CpuCheckResult = { ok: boolean; log: string[]; said: string };
 
 /** The game's channel this season, if it's still open. */
-export function openGameChannel(state: GameChannels, year: number, gameId: number): string | null {
+function openGameChannel(state: GameChannels, year: number, gameId: number): string | null {
   for (const [key, wk] of Object.entries(state.weeks)) {
     if (Number(key.split(":")[0]) !== year || wk.closedAt) continue;
     const gc = wk.games[String(gameId)];

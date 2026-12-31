@@ -114,7 +114,7 @@ const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "
 
 /** Reads an exact calendar date: "12/14", "12/14/2026", "2026-12-14", "dec 14", "14 dec", "dec 14th".
  *  No year = the next time that date comes around (this year, or next if it's long past). */
-export function parseDateParts(raw: string, tz = "America/New_York", now = Date.now()): { y: number; m: number; d: number } | null {
+function parseDateParts(raw: string, tz = "America/New_York", now = Date.now()): { y: number; m: number; d: number } | null {
   const s = raw.trim().toLowerCase().replace(/\s+/g, " ").replace(/,/g, "").replace(/(\d)(st|nd|rd|th)\b/g, "$1");
   const today = parts(now, tz);
   let y: number | undefined, m: number, d: number, x: RegExpExecArray | null;

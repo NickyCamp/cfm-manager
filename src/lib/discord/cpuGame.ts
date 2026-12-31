@@ -24,7 +24,7 @@ import { dcWithFiles } from "./rest";
 export const cpuCard = (cards: RulesCard[]): RulesCard | undefined => cards.find((c) => /\bcpu\b/i.test(c.title)) ?? cards.find((c) => c.caps);
 
 /** The post in the game channel: who is playing, then that section as /rules draws it. */
-export async function cpuRulesPost(lg: LinkedLeague, user: string, team: Team, env: { base: string; draw?: RulesEnv["draw"] }) {
+async function cpuRulesPost(lg: LinkedLeague, user: string, team: Team, env: { base: string; draw?: RulesEnv["draw"] }) {
   let rules: Message | null = null;
   try {
     const text = await leagueRulesText(lg, { seesStore: false });

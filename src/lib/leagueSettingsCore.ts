@@ -17,7 +17,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cachedSettingsWithRev, rememberWrite } from "./leagueRowCache";
 
-export type Settings = Record<string, unknown>;
+type Settings = Record<string, unknown>;
 /** Return the new settings, or null to leave them alone (nothing to change, or a claim someone else holds). */
 export type Mutate = (current: Settings) => Settings | null;
 export type SettingsResult = { ok: boolean; changed: boolean; settings: Settings | null; error?: string };

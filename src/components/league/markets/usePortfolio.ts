@@ -14,8 +14,8 @@ import type { SharedState } from "@/lib/marketStore";
 
 export const START_CASH = 1000;
 export type Side = "yes" | "no";
-export type Position = { m: string; o: string; side: Side; qty: number; cost: number };
-export type Fill = { at: number; m: string; o: string; side: Side; qty: number; price: number; kind: "buy" | "sell" | "settle"; amount: number };
+type Position = { m: string; o: string; side: Side; qty: number; cost: number };
+type Fill = { at: number; m: string; o: string; side: Side; qty: number; price: number; kind: "buy" | "sell" | "settle"; amount: number };
 export type Wallet = { v: 1; cash: number; positions: Position[]; fills: Fill[]; started: number };
 export type TradeResult = { ok: boolean; text: string };
 
@@ -184,7 +184,7 @@ export function usePortfolio(slug: string, index: PriceIndex, shared?: SharedSta
   };
 }
 
-export const fmtAmount = (x: number, currency: "usd" | "tickets" | "chips") =>
+const fmtAmount = (x: number, currency: "usd" | "tickets" | "chips") =>
   currency === "tickets" ? `${x < 0 ? "−" : ""}${Math.round(Math.abs(x)).toLocaleString("en-US")} Tickets`
     : currency === "chips" ? `${x < 0 ? "−" : ""}${Math.round(Math.abs(x)).toLocaleString("en-US")} chips` : money(x);
 export const money = (x: number) => `${x < 0 ? "−" : ""}$${Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

@@ -26,7 +26,7 @@ export type FreeSpend = { id: string; person: string; grant: string; name: strin
 /** One person's regular season misses in a season. */
 export type SeasonMisses = { year: number; misses: number };
 /** used: year → misses covered as the seasons went (these count for pay). end: year → covered at the end of the cycle (numbers only). */
-export type GrantUse = { grant: FreeGrant; used: Record<number, number>; spent: Record<number, number>; end: Record<number, number>; left: number };
+type GrantUse = { grant: FreeGrant; used: Record<number, number>; spent: Record<number, number>; end: Record<number, number>; left: number };
 /** The same over all the grants. left: still held. spent: put on old misses. covering: the spends that
  *  cover a miss. idle: the ones with nothing left to cover, to be released. */
 export type FreeApplied = { used: Record<number, number>; spent: Record<number, number>; end: Record<number, number>; left: number; grants: GrantUse[]; covering: FreeSpend[]; idle: FreeSpend[] };

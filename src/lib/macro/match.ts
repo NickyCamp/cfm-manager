@@ -29,10 +29,10 @@ export function familyFromShell(shell: string | undefined): MatchFamily {
   return "c3";
 }
 
-export type Kind = "lock" | "match" | "bracket" | "zone" | "help";
-export type Pt = { x: number; y: number };
-export type MatchLine = { from: string; to: Pt; kind: Kind; tag: string };
-export type Rec = { id: string; x: number; y: number; n: number };
+type Kind = "lock" | "match" | "bracket" | "zone" | "help";
+type Pt = { x: number; y: number };
+type MatchLine = { from: string; to: Pt; kind: Kind; tag: string };
+type Rec = { id: string; x: number; y: number; n: number };
 export type MatchPlan = {
   lines: MatchLine[];
   recs: Rec[];

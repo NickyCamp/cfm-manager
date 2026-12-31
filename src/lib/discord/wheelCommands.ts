@@ -9,7 +9,7 @@ import type { Flip, RedemptionEvent } from "@/lib/redemptions/types";
 import { rollText, wheelUseByText, type SeasonNow } from "@/lib/redemptions/wheel";
 import { assignReward, flipReward, type WheelDb } from "@/lib/redemptions/wheelActions";
 
-export const WHEEL_COMMANDS = ["wheelassign", "wheeldouble", "wheelbust"];
+const WHEEL_COMMANDS = ["wheelassign", "wheeldouble", "wheelbust"];
 export const isWheelCommand = (name: string | undefined): boolean => WHEEL_COMMANDS.includes(name ?? "");
 
 export type WheelInteraction = AdminCheckable & {

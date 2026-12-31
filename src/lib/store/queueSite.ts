@@ -24,7 +24,7 @@ const namesOf = (setup: Setup) => (setup.lg.settings?.storeTracker as { names?: 
  * checked the admin. After the answer has gone out, the use's post in the admins' channel is posted or edited, and a cancelled use
  * marks its season's chart to be drawn again (its use no longer counts).
  */
-export async function runQueueAction(setup: Setup, by: string, action: "apply" | "cancel", requestId: string, reason?: unknown): Promise<ActionReply> {
+async function runQueueAction(setup: Setup, by: string, action: "apply" | "cancel", requestId: string, reason?: unknown): Promise<ActionReply> {
   const leagueId = setup.lg.id, messageId = `site:${requestId}`;
   // the queue goes on with the built-in catalog when the league's can't be read
   const catalog = await catalogOrDefault(leagueId);

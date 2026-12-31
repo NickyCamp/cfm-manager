@@ -104,7 +104,7 @@ function remember(slug: string, v: LiveWeek) {
 /** For bets on a game: EA's answer now, or (if EA can't be reached right now) its last good answer from
  *  the past few minutes, so a short EA hiccup doesn't block betting (Nick, 2026-12-08: some bets on a
  *  game were refused with "Couldn't check with EA" while others on the same game went through). */
-export const LIVE_FALLBACK_MS = 5 * 60_000;
+const LIVE_FALLBACK_MS = 5 * 60_000;
 export async function liveWeekForBet(slug: string): Promise<{ live: LiveWeek; stale: boolean } | null> {
   const v = await liveWeek(slug, { fresh: true });
   if (v) return { live: v, stale: false };
@@ -117,7 +117,7 @@ export async function liveWeekForBet(slug: string): Promise<{ live: LiveWeek; st
 }
 
 /** EA has moved past the week our data shows (an advance happened since the last sync). */
-export function weekMoved(live: LiveWeek, data: { stage: number; week: number }) {
+function weekMoved(live: LiveWeek, data: { stage: number; week: number }) {
   if (!live.week) return false;
   // EA weekType: 0 preseason, 1 regular season, 2-6 playoffs (data stage 1 covers both), then offseason (stage 2)
   const ph = eaPhase({ seasonWeekType: live.week.type, seasonWeek: live.week.week });

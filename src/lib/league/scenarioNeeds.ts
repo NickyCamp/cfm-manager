@@ -103,7 +103,7 @@ export function everyOutcome(data: ScData, picks: Picks, team: number) {
 /** One result: the home side wins, or the away side. */
 export type Result = { game: ScGame; home: boolean };
 /** What the other games must do: nothing, nothing can help, one of these sets, or more than a short list can say. */
-export type Help = "none needed" | "no help is enough" | "many results" | Result[][];
+type Help = "none needed" | "no help is enough" | "many results" | Result[][];
 export type NeedRow = { own: Result[][]; wins: number[]; help: Help; more: boolean };
 export type Need = { status: "clinched" | "out" | "open"; rows: NeedRow[]; ownGames: number };
 

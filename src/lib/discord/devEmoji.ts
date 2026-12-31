@@ -39,7 +39,7 @@ export async function loadDevEmojis(appId?: string): Promise<void> {
 }
 
 /** The dev icon as a Discord emoji, or "" before the emojis are uploaded. */
-export function devIcon(dev: number | undefined): string {
+function devIcon(dev: number | undefined): string {
   const k = dev ?? 0, id = ids[k];
   return id ? `<:${DEV_EMOJI_NAMES[k]}:${id}>` : "";
 }

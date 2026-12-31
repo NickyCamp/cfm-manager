@@ -45,7 +45,7 @@ export const DEV_RULES: Rule[] = [
   { group: "Safety", pos: ["FS", "SS"], sets: [["pd", "int"]], cut: { A: 3, B: 5, C: 5 } },
 ];
 export const DEV_GROUPS = ["QB", "HB", "WR", "TE", "DT", "Edge", "LB", "CB", "Safety"];
-export const SEASON_GAMES = 17;
+const SEASON_GAMES = 17;
 export const STAR_STARTS = 8;
 export const SUPERSTAR_STARTS = 10;
 const CLOSE_WINDOW = 2;

@@ -13,7 +13,7 @@ const BG = "#070a14", PANEL = "#0d1324", LINE = "#222a44", INK = "#eceff8", SOFT
 const ROW = 40;
 
 /** Green at 0% misses, then yellow, orange, red (like the sheet's colour scale). */
-export function missColor(pct: number): string {
+function missColor(pct: number): string {
   if (pct <= 0) return "#1f7a4d";
   if (pct < 0.04) return "#5f8a2c";
   if (pct < 0.07) return "#9a8a1f";

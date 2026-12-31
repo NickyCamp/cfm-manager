@@ -44,7 +44,7 @@ function componentTexts(c: unknown, out: string[], depth = 0): void {
 }
 
 /** Every text a message shows. */
-export function messageTexts(m: UseMessage): string[] {
+function messageTexts(m: UseMessage): string[] {
   const out: string[] = [];
   if (typeof m.content === "string") out.push(m.content);
   for (const e of Array.isArray(m.embeds) ? m.embeds : []) {

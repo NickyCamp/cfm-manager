@@ -25,15 +25,15 @@ import { weekDigest } from "./digest";
 // ---------- small formatters ----------
 
 export const $m = (n: number | null | undefined) => (n == null ? null : `${n < 0 ? "-" : ""}$${(Math.abs(n) / 1e6).toFixed(Math.abs(n) >= 1e7 ? 1 : 2)}M`);
-export const teamName = (t?: Team) => (t ? `${t.city} ${t.name}` : "Free agent");
+const teamName = (t?: Team) => (t ? `${t.city} ${t.name}` : "Free agent");
 export const pname = (p?: Player) => (p ? (p.nick ? `${p.first} "${p.nick}" ${p.last}` : `${p.first} ${p.last}`) : "Unknown");
-export const devName = (dev: number) => DEV_LABEL[dev] ?? "Normal";
+const devName = (dev: number) => DEV_LABEL[dev] ?? "Normal";
 const heightText = (inches: number) => (inches ? `${Math.floor(inches / 12)}'${inches % 12}"` : null);
 
 export class ToolError extends Error {}
 
 /** Short player card used in lists. */
-export function playerBrief(d: LeagueData, p: Player) {
+function playerBrief(d: LeagueData, p: Player) {
   const t = d.teams.find((x) => x.id === p.team);
   return {
     id: p.id, name: pname(p), pos: p.pos, team: t?.abbr ?? "FA", ovr: p.ovr, dev: devName(p.dev), age: p.age,
@@ -44,7 +44,7 @@ export function playerBrief(d: LeagueData, p: Player) {
 
 // ---------- lookups ----------
 
-export function findTeam(d: LeagueData, q: unknown): Team {
+function findTeam(d: LeagueData, q: unknown): Team {
   const s = String(q ?? "").trim().toLowerCase();
   if (!s) throw new ToolError("Name a team (abbreviation like PHI, or a name like Eagles).");
   const t = d.teams.find((t) => String(t.id) === s || t.abbr.toLowerCase() === s)
@@ -56,7 +56,7 @@ export function findTeam(d: LeagueData, q: unknown): Team {
 
 const norm = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
 
-export function findPlayers(d: LeagueData, q: string, team?: Team): Player[] {
+function findPlayers(d: LeagueData, q: string, team?: Team): Player[] {
   const s = norm(q);
   if (!s) return [];
   if (/^\d+$/.test(s)) { const p = d.players.find((x) => x.id === Number(s)); return p ? [p] : []; }
@@ -78,7 +78,7 @@ function onePlayer(d: LeagueData, q: unknown, teamQ?: unknown): Player {
 const PLAYOFF_NAMES: Record<string, number> = { wildcard: 18, "wild card": 18, divisional: 19, conference: 20, "conference championship": 20, superbowl: 22, "super bowl": 22 };
 
 /** Week args: week (1-based, as people say it, or a playoff round name) + stage ("regular", "preseason"). Default: the latest week with a final. */
-export function resolveWeek(d: LeagueData, a: Record<string, unknown>): { stage: number; week: number } {
+function resolveWeek(d: LeagueData, a: Record<string, unknown>): { stage: number; week: number } {
   const w = a.week;
   const stageArg = String(a.stage ?? "").toLowerCase();
   if (w == null || w === "" || String(w).toLowerCase() === "latest") return defaultScoresWeek(d);

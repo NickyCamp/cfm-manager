@@ -174,7 +174,7 @@ export function edges(a: Team, aS: TeamStats, b: Team, bS: TeamStats, max = 3) {
 
 // ---------- structured matchup, for the charts (site game page + /tws image) ----------
 
-export type MatchRow = { label: string; off: { v: string; rank: number }; def: { v: string; rank: number }; edge: "off" | "def" | null };
+type MatchRow = { label: string; off: { v: string; rank: number }; def: { v: string; rank: number }; edge: "off" | "def" | null };
 export type MatchSide = { off: Team; def: Team; rows: MatchRow[] };
 
 /** Each offense against the other defense, row by row, with the side holding a 10+ rank edge marked. */

@@ -46,7 +46,7 @@ export function gamesForWeek(d: LeagueData, stage: number, week: number): Game[]
   return d.games.filter((g) => g.stage === stage && g.week === week);
 }
 
-export function weeksWithGames(d: LeagueData): Week[] {
+function weeksWithGames(d: LeagueData): Week[] {
   const have = new Set(d.games.filter((g) => g.home || g.away).map((g) => weekKey(g.stage, g.week)));
   return d.weeks.filter((w) => have.has(weekKey(w.stage, w.week)));
 }
@@ -172,7 +172,7 @@ export function leaders(d: LeagueData, n = 5) {
 
 // ---------- rosters & cap ----------
 
-export const POS_GROUPS: { label: string; positions: string[] }[] = [
+const POS_GROUPS: { label: string; positions: string[] }[] = [
   { label: "Quarterbacks", positions: ["QB"] },
   { label: "Running backs", positions: ["HB", "FB"] },
   { label: "Receivers", positions: ["WR", "TE"] },

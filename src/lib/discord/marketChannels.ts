@@ -161,7 +161,7 @@ const GREEN = 3, RED = 4, GREY = 2;
 const MY_BETS_ROW = { type: 1, components: [{ type: 2, style: 1, label: "🎟️ My bets", custom_id: "mkmy" }] };
 
 /** One message per bet line for a game: who wins (both teams as buttons), then each player prop with Yes/No. */
-export function gameEntries(g: Game, markets: Market[], closed: boolean): EntryMsg[] {
+function gameEntries(g: Game, markets: Market[], closed: boolean): EntryMsg[] {
   const out: EntryMsg[] = [];
   const main = markets.find((m) => m.key === `game-${g.id}`);
   if (main) {
@@ -199,7 +199,7 @@ export function gameEntries(g: Game, markets: Market[], closed: boolean): EntryM
 const stamped = (e: EntryMsg) => `${e.content}\n-# odds updated ${new Date().toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" })} ET`;
 const sigOf = (e: EntryMsg) => createHash("sha1").update(JSON.stringify([e.content, e.components])).digest("base64url").slice(0, 12);
 
-export function gameEmbed(slug: string, d: LeagueData, g: Game, markets: Market[], cur: Cur): Embed {
+function gameEmbed(slug: string, d: LeagueData, g: Game, markets: Market[], cur: Cur): Embed {
   const teams = new Map(d.teams.map((t) => [t.id, t]));
   const h = teams.get(g.home) as Team, a = teams.get(g.away) as Team;
   const main = markets.find((m) => m.key === `game-${g.id}`);
@@ -227,7 +227,7 @@ export function gameEmbed(slug: string, d: LeagueData, g: Game, markets: Market[
 const FUTURE_AWARD = /^award-(mvp|(opoy|dpoy|oroy|droy)-[a-z]+)$/;
 const pctOf = (p: number) => `${p > 0 && p < 0.01 ? "<1" : Math.round(p * 100)}%`;
 
-export function futuresEntries(d: LeagueData, markets: Market[], cur: Cur): EntryMsg[] {
+function futuresEntries(d: LeagueData, markets: Market[], cur: Cur): EntryMsg[] {
   const out: EntryMsg[] = [];
   const conf = new Map(d.teams.map((t) => [t.id, t.conference]));
   const abbr = new Map(d.teams.map((t) => [t.id, t.abbr]));
@@ -366,7 +366,7 @@ export async function lockMarketChannels(guildId: string, state: MarketChannels,
 
 /** Keeps the category in order: #market-feed, #futures, #previous-week-payouts, game channels, #transactions last.
  *  stopAt: starts no Discord call after this time (the sync's hard stop); the next run orders them. */
-export async function orderMarketChannels(guildId: string, state: MarketChannels, stopAt = Infinity) {
+async function orderMarketChannels(guildId: string, state: MarketChannels, stopAt = Infinity) {
   if (Date.now() > stopAt) return;
   const r = await dc("GET", `/guilds/${guildId}/channels`);
   if (!r.ok || !Array.isArray(r.data)) return;

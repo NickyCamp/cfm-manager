@@ -9,7 +9,7 @@ import type { Rivalries } from "./rivalry-load";
 import { headToHead, recText, simText, weekText, type Rec, type RivalPerson } from "./rivalry";
 import type { Game, Team } from "./types";
 
-export type MatchupRivalryLast = {
+type MatchupRivalryLast = {
   year: number; week: number; weekText: string;
   awayAbbr: string; awayPts: number; homeAbbr: string; homePts: number;
   sim: boolean;

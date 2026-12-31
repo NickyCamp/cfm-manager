@@ -50,7 +50,7 @@ export function stakeBets(trades: TradeIn[], voids: Map<number, number>, unit: n
   return out;
 }
 
-export type SideTotal = { bets: number; members: number; staked: number };
+type SideTotal = { bets: number; members: number; staked: number };
 export type StakesSummary = {
   bets: number; members: number; staked: number;      // cancelled bets are left out (the stake came back)
   cancelled: number;

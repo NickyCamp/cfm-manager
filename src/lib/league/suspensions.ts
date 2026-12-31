@@ -32,7 +32,7 @@ const OL = ["LT", "LG", "C", "RG", "RT"];
 const PASS_RUSH = ["LEDG", "REDG", "LE", "RE", "DT", "SAM", "WILL", "LOLB", "ROLB"];
 const SECONDARY = ["CB", "FS", "SS"];
 
-export type SuspensionLoss = { player: Player; replacement: Player | null; drop: number; pts: number };
+type SuspensionLoss = { player: Player; replacement: Player | null; drop: number; pts: number };
 export type TeamEffect = {
   /** Team strength lost for the week, in the season sim's points. */
   pts: number;

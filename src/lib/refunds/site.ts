@@ -233,7 +233,7 @@ export type RefundSiteDeps = {
   ask(league: League, who: Requester, input: { kind: RefundKind; useId: string }): Promise<ActionReply>;
   unlock(league: League, by: string, input: { redemptionId: unknown; optionItemId: unknown }): Promise<ActionReply>;
 };
-export type Requester = { userId: string; discordId: string | null; admin: boolean };
+type Requester = { userId: string; discordId: string | null; admin: boolean };
 
 async function teamPlayers(league: League, userId: string): Promise<Set<string> | null> {
   try {

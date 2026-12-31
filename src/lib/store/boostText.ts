@@ -12,7 +12,7 @@ import type { QueueRow } from "./queueText";
 import { readAt, riseOf } from "./verify";
 
 /** Is this use a fixed boost (so its numbers need the other uses)? */
-export function isBoost(row: Pick<QueueRow, "itemKey" | "details">, catalog: Catalog): boolean {
+function isBoost(row: Pick<QueueRow, "itemKey" | "details">, catalog: Catalog): boolean {
   return Boolean(row.details.units) || effectOfUse(row.itemKey, row.details, catalog)?.kind === "fixed";
 }
 

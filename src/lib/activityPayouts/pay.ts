@@ -38,7 +38,7 @@ export type PayResult = { result: "paid" | "failed" | "unsure" | "taken" | "erro
 const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
 export const TAKEN: PayResult = { result: "taken", text: "Someone is already paying this, or it's paid. Reload the list." };
 const NOT_SAVED: PayResult = { result: "error", text: "Couldn't save the payout record, so nothing was sent." };
-export const UNSURE_NOTE = "No clear answer from UnbelievaBoat: check UnbelievaBoat before retrying.";
+const UNSURE_NOTE = "No clear answer from UnbelievaBoat: check UnbelievaBoat before retrying.";
 
 /** A clear refusal (UnbelievaBoat's 4xx, or the move was never logged) means nothing moved. Anything else may have gone through. */
 const refused = (error: string) => /^UnbelievaBoat (?!408)4\d\d|^Couldn't log/.test(error);

@@ -25,7 +25,7 @@ export const CARD_FONTS = [
   { key: "graduate", label: "Varsity", family: "Graduate", weight: 400 },
   { key: "cinzel", label: "Cinzel", family: "Cinzel", weight: 900 },
 ] as const;
-export type FontKey = (typeof CARD_FONTS)[number]["key"];
+type FontKey = (typeof CARD_FONTS)[number]["key"];
 export const cardFont = (k: string) => CARD_FONTS.find((f) => f.key === k) ?? CARD_FONTS[0];
 
 /** Stock borders anyone can pick (Nick's 16-style pack, 2026-11-13): public/frames/stock/<key>.webp (site) and .png (Discord),
@@ -84,7 +84,7 @@ export const layoutDiff = (l: CardLayout) =>
 export const isDefaultLayout = (l: CardLayout) => Object.keys(layoutDiff(l)).length === 0;
 
 /** The border image a card uses instead of its dev-trait frame: a stock border, else its upload (frameArt = signed URL), else none. */
-export const effectiveFrame = (l?: CardLayout, frameArt?: string) =>
+const effectiveFrame = (l?: CardLayout, frameArt?: string) =>
   !l ? undefined : l.stockFrame ? stockFramePath(l.stockFrame) : l.customFrame ? frameArt : undefined;
 
 /** Classes on the .pcard root: hidden layers, a stock/uploaded border, text numbers. */

@@ -27,7 +27,7 @@ function Frame({ title, kicker, height, children, foot }: { title: string; kicke
 }
 
 /** Option B: profit → prize ladder (every step), bars sized by the prize. */
-export async function renderLadder(r: PrizeRules = DEFAULT_PRIZE_RULES) {
+async function renderLadder(r: PrizeRules = DEFAULT_PRIZE_RULES) {
   const all = prizeTable(r);
   const PRIZE_START = r.start, PRIZE_CAP = r.cap;
   // up to 30 rows; a bigger cap shows every other step (always the first and the cap)
@@ -57,7 +57,7 @@ export async function renderLadder(r: PrizeRules = DEFAULT_PRIZE_RULES) {
 }
 
 /** What a stake pays at each price (after the house cut on the profit), in the league's money. */
-export async function renderPayout(mode: "tickets" | "prize" | "play", cut: number) {
+async function renderPayout(mode: "tickets" | "prize" | "play", cut: number) {
   const stake = mode === "play" ? 10 : 1000;
   const unit = mode === "tickets" ? "Tickets" : mode === "prize" ? "chips" : "$";
   const money = (x: number) => (mode === "play" ? `$${x.toFixed(0)}` : `${n0(x)} ${unit}`);
@@ -88,7 +88,7 @@ export async function renderPayout(mode: "tickets" | "prize" | "play", cut: numb
 }
 
 /** The life of a bet (Option A) or of a game week (Option B), as numbered steps. */
-export async function renderFlow(mode: "tickets" | "prize" | "play", r: PrizeRules = DEFAULT_PRIZE_RULES) {
+async function renderFlow(mode: "tickets" | "prize" | "play", r: PrizeRules = DEFAULT_PRIZE_RULES) {
   const PRIZE_START = r.start;
   const steps: { icon: string; title: string; text: string; color: string }[] = mode === "prize" ? [
     { icon: "1", title: "New week", text: `Everyone gets ${n0(PRIZE_START)} chips for this game week`, color: BLUE },
@@ -130,7 +130,7 @@ export async function renderFlow(mode: "tickets" | "prize" | "play", r: PrizeRul
 
 // ---------------------------------------------------------------- one chart from its link's query
 
-export type GuideChartKind = "flow" | "payout" | "ladder";
+type GuideChartKind = "flow" | "payout" | "ladder";
 export type GuideChartSpec = { k: GuideChartKind; mode: "tickets" | "prize" | "play"; cut: number; rules: PrizeRules };
 
 /** The chart a /api/discord/guide-chart?k=&m=&cut=&s=&cap=&cv=&top= link asks for (null: not a chart). Checked and defaulted. */

@@ -16,7 +16,7 @@ import { bestOf, pathNeeds, score, type CalcFormula, type PathInput, type PathTa
 import { EML_INCENTIVES, INCENTIVE_RATINGS, incentiveCap, rowsRaising } from "./emlIncentives";
 import { appliedText, hasApplied, type AppliedIncentives } from "./incentiveApplied";
 
-export type IncentiveChange = { key: string; from: number; to: number };
+type IncentiveChange = { key: string; from: number; to: number };
 /** cost: incentive points for all `count` purchases of the row. changes: only the ratings it moved. */
 export type IncentivePurchase = { row: string; label: string; count: number; cost: number; changes: IncentiveChange[] };
 /**
