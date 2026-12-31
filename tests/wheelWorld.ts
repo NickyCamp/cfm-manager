@@ -95,11 +95,13 @@ export function fakeClient(tables: Record<string, Row[]>, fault: { now: DbFault 
     const moved = Boolean(event) && event!.use_by_week !== a.p_week;
     if (moved && event!.use_by != null) return { data: { status: "closed" }, error: null };
     if (moved && event!.published_at && a.p_season == null) return { data: { status: "changed" }, error: null };
+    // 0038 (wheelCapsSql.test.ts checks the real one): the caps of a posted wheel stay
+    if (event?.published_at && a.p_caps != null && a.p_caps !== Boolean(event.apply_rating_caps)) return { data: { status: "caps_locked" }, error: null };
     if (!event) {
       event = { league_id: a.p_league, id: uuid(++ids), kind: "wheel", opens_at: now().toISOString(), closes_at: now().toISOString(), use_by: null, published_at: null, info_message_ids: null, redemption_options: [] };
       tables.redemption_events.push(event);
     } else if (moved) Object.assign(event, { use_by_season: a.p_season ?? event.use_by_season });
-    Object.assign(event, { title: a.p_title, use_by_week: a.p_week });
+    Object.assign(event, { title: a.p_title, use_by_week: a.p_week, apply_rating_caps: a.p_caps ?? event.apply_rating_caps ?? false });
     if (a.p_options) {
       event.redemption_options = (a.p_options as { label: string; roll_min: number; roll_max: number; items: Row[] }[]).map((o, n) => ({
         id: uuid(++ids), position: n + 1, label: o.label, roll_min: o.roll_min, roll_max: o.roll_max,
