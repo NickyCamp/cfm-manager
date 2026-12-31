@@ -20,7 +20,7 @@ import { depsForAdmin, FINAL_WHY, postPayouts, realDeps } from "../src/lib/activ
 import { _test, chartFree, cycleEnd, finalSeasonChoices, FREE_UNREAD, keepSeason, MEMBERS_MS, releaseIdle, SPENDS_UNREAD, markLeftLeague, markPlaysAs, safeFreeLedger, seasonList, syncActivity, readFree, sheetUsers, activityAfterForce, activityChannelsCmd, type ActivityState, type SheetRow } from "../src/lib/discord/activity";
 import { activityAdminAction, activityAdminData, ENTRY_UNREAD, GRANT_PAID, PAID_UNCHECKED, UNDO_PAID } from "../src/lib/discord/activityAdmin";
 import { payAllTap, postModel, type PayAllEnv, type PayAllTap } from "../src/lib/discord/activityPayoutChannel";
-import { DEFAULT_RATES, freeUsed, inPayAll, oneAtATime, offersPlaysAs, payoutRows, recordedBonus, settleSpends } from "../src/lib/activityPayouts/rules";
+import { DEFAULT_RATES, freeUsed, inMarkAll, inPayAll, oneAtATime, offersPlaysAs, payoutRows, recordedBonus, settleSpends } from "../src/lib/activityPayouts/rules";
 import { payoutDb } from "../src/lib/activityPayouts/db";
 import { ActivityAdmin } from "../src/app/l/[slug]/admin/activity/ActivityAdmin";
 import { MissesCell, MissesTotal, UsedNote } from "../src/components/league/ActivityPayouts";
@@ -3111,6 +3111,18 @@ test("pay: a paid row's ordinary difference takes no lock, though one of its use
   x.w.st.history!["2027"].alpha = [17, 1];
   x.w.held = true;
   assert.equal((await x.send("difference", 15_000, "alpha", 2027)).status, 200);
+});
+
+test("the bulk mark by hand leaves a used one's difference on a paid season to its row", async () => {
+  // someone who left: the difference can only be recorded by hand
+  const x = pays(0, 1);
+  await x.pay("alpha", 85_000, "pay", 2027);
+  x.use(2027);
+  x.w.d = league({ year: 2028 }, [team(2, "BBB", "Bravo")]);
+  const r = await x.line(2027);
+  assert.deepEqual([r.spendDue, r.canMark, inMarkAll(r)], [true, true, false]);
+  assert.equal(inMarkAll({ canMark: true, spendDue: false }), true);
+  assert.match(fs.readFileSync("src/components/league/ActivityPayouts.tsx", "utf8"), /const unmarked = view\?\.rows\.filter\(inMarkAll\)/);
 });
 
 test("the words for a use: the league's amount per miss, and nothing to pay in the final season", () => {

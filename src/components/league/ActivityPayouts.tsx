@@ -5,7 +5,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PayoutView } from "@/lib/activityPayouts/api";
-import { inPayAll, offersPlaysAs, oneAtATime, remaining, starred, tierAmounts, toMark, USED_NOTE, type PayoutRow } from "@/lib/activityPayouts/rules";
+import { inMarkAll, inPayAll, offersPlaysAs, oneAtATime, remaining, starred, tierAmounts, toMark, USED_NOTE, type PayoutRow } from "@/lib/activityPayouts/rules";
 
 type Answer = { ok?: boolean; result?: string; text?: string; error?: string };
 type Line = { ok: boolean; text: string };
@@ -142,7 +142,8 @@ export function ActivityPayouts({ slug }: { slug: string }) {
     }
   };
 
-  const unmarked = view?.rows.filter((r) => r.canMark) ?? [];
+  // like Pay all, never a used free miss's money on a season already paid: that's marked from its own row
+  const unmarked = view?.rows.filter(inMarkAll) ?? [];
   const unmarkedTotal = unmarked.reduce((s, r) => s + toMark(r), 0);
 
   const markAll = () => {

@@ -328,6 +328,8 @@ export const remaining = (r: { misses: number; free: number; spent: number; endF
 
 /** Whether Pay all sends a row's payout or difference. */
 export const inPayAll = (r: Pick<PayoutRow, "canPay" | "canPayDifference" | "spendDue">) => !r.spendDue && (r.canPay || r.canPayDifference);
+/** Whether "Mark season paid by hand" records it. */
+export const inMarkAll = (r: Pick<PayoutRow, "canMark" | "spendDue">) => !r.spendDue && r.canMark;
 
 /** The amounts an admin can record as a bonus paid outside the site. */
 export const tierAmounts = (c: StreakCfg) => [...new Set([c.two, c.three, c.four])].filter((x) => x > 0 && x <= c.four);
