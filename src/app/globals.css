@@ -372,6 +372,12 @@ a.game-card:hover { border-color: var(--field); }
 .cap-meter span { display: block; height: 100%; }
 details.panel summary { cursor: pointer; font: 700 1.15rem var(--display); }
 details.panel[open] summary { margin-bottom: 8px; }
+/* admin Activity tab: the whole heading line folds its category, tall enough to tap */
+.panel.act-sec { padding-top: 8px; padding-bottom: 8px; }
+details.panel.act-sec > summary { padding: 10px 0; }
+.act-sec[open] { padding-bottom: 22px; }
+.act-sec > summary > h3 { display: inline; margin: 0; font: inherit; }
+details.panel.act-sec details summary { font: inherit; margin-bottom: 0; } /* a list inside a section keeps its own size */
 .res { font-weight: 700; text-decoration: none; }
 .res-W { color: var(--ok); }
 .res-L { color: var(--danger); }
