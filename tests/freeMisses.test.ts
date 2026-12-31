@@ -3237,6 +3237,7 @@ test("a past-seasons sheet that can't be read drops its own years only, and says
   paid.use(2026);
   await paid.send("pay", 15_000, "alpha", 2026);
   paid.w.st.admin = { ...paid.w.st.admin, sheet: { seasons: ["Season 1"], gamesPerSeason: 17, rows: [{ name: "Alpha", team: "AAA", ea: "Alpha" }] } as never };
+  assert.match(fs.readFileSync("src/components/league/ActivityPayouts.tsx", "utf8"), /\{view\.sheetNote && <p className="notice error">\{view\.sheetNote\}<\/p>\}/);
   const old = await paid.view(2026);
   assert.deepEqual([old.sheetNote, old.rows.map((r) => [r.name, r.paid, r.difference, r.canPay, r.canMark])], [SHEET_UNREAD, [["Alpha", 15_000, 0, false, false]]]);
 });
@@ -3382,6 +3383,7 @@ test("the admin's confirm and /freemiss say the amount that season would add", a
   const asked = (await x.tap(buttons(await x.cmd())[0].custom_id)).message!;
   assert.match(String(asked.content), /\(20,000 Tickets;/);
   assert.match((await activityAdminData(x.slug))!.free.holders[0].open[0].effect, /\(20,000 Tickets;/);
+  assert.match(fs.readFileSync("src/app/l/[slug]/admin/activity/ActivityAdmin.tsx", "utf8"), /\(\$\{picked\.year\}\)\? \$\{picked\.effect\}`/);
 });
 
 test("the payouts tab leaves a used one's money out of Pay all, and hides it for a sheet season", () => {

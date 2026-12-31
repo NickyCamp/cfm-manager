@@ -241,7 +241,7 @@ async function load(slug: string, leagueId: string, asked: number | null, deps: 
     ? safeStreaks({ slug, st, d, season, members, cfg: streak, users, free: { ...ledger, spentFor: () => 0 } })
     : undefined;
   const now = deps.now().getTime();
-  const rows = (owed ? owedRows({ users, records, perMiss: rates.perMiss, now, unread: Boolean(free.note || sheetNote) }) : payoutRows({ users, records, rates, streaks, endStreaks, unspentStreaks, final, payable: state.payable, now }))
+  const rows = (owed ? owedRows({ users, records, perMiss: rates.perMiss, now, unread: Boolean(free.note) }) : payoutRows({ users, records, rates, streaks, endStreaks, unspentStreaks, final, payable: state.payable, now }))
     // recording a payment made by hand needs the table, not Tickets
     .map((r) => ({ ...r, canPay: r.canPay && !blocked, canPayDifference: r.canPayDifference && !blocked, canTopUp: r.canTopUp && !blocked, canMark: r.canMark && !dbError,
       // with no way to send Tickets, a bonus paid outside is recorded instead

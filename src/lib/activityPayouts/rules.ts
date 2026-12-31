@@ -438,7 +438,8 @@ export function payoutRows(o: { users: PayUser[]; records: PayoutRecord[] | null
 /** A past-seasons sheet year's table (Nick, 2026-12-30): those seasons were paid by hand before the site, so all that's owed is
  *  perMiss for each free miss used on one of their old misses (a grant's owes nothing). Sent or marked one row at a time, never by
  *  Pay all. Only users with one, or with a payment, are listed. `users`: the sheet's (sheetUsers in discord/activity.ts).
- *  unread: the free misses couldn't be worked out, so nothing is said to be owed or overpaid, and nothing can be sent or marked. */
+ *  unread: the free misses couldn't be worked out, so what was paid isn't said to be short or over. None are counted then, so only
+ *  paid rows are listed, with nothing to send or mark. */
 export function owedRows(o: { users: PayUser[]; records: PayoutRecord[] | null; perMiss: number; now: number; unread?: boolean }): PayoutRow[] {
   const used = new Set<string>();
   const sent = (r: PayoutRecord) => r.amount > 0 || r.status === "paying";
@@ -472,7 +473,7 @@ export function owedRows(o: { users: PayUser[]; records: PayoutRecord[] | null; 
       u && records[0] && !u.keys.includes(records[0].user_key) ? `Paid under the name ${records[0].user_name}.` : "",
       u?.elsewhere ? ON_ANOTHER_ROW : "",
     ];
-    const open = !u?.elsewhere && !o.unread;
+    const open = !u?.elsewhere;
     return {
       key: u?.key ?? "", name: u?.name ?? records[0].user_name, teams: u?.teams ?? [], games: u ? u.played + u.misses : 0, misses, free, spent, endFree, payout,
       bonus: 0, streak: null, streakWhy: "", endStreak: null, bonusPending: "", topUp: 0, unsent: 0, canTopUp: false, canMarkTopUp: false, canEnterBonus: false,
