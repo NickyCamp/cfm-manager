@@ -1,6 +1,6 @@
 // What Admin → Draft has changed and not saved yet, shared by its "By team" and "By round" views. Every pick has exactly
 // one owner here (its saved one or the changed one), so moving picks never loses or doubles one. Pure, used in the browser.
-import type { PickNumbers } from "./numbers";
+import { shownNumbers, type PickNumbers } from "./numbers";
 
 /** A pick as the admin tab was given it. `pick`: the site's estimate; `num`: the saved Madden number. */
 export type EditRow = { key: string; pick: number; num: number | null; orig: number; owner: number; auto: number; skip: boolean | null };
@@ -27,6 +27,18 @@ export const chooseTrade = (e: Edits, key: string, trade: string): Edits => ({ .
 export function typedNumbers(rows: EditRow[], e: Edits): PickNumbers {
   return Object.fromEntries(rows.flatMap((r) => { const n = numberOf(e, r); return n === null ? [] : [[r.key, n]]; }));
 }
+
+/** How a pick's number reads in a list: "#5" once typed from Madden, else "est. #5", else "" (its estimate was typed on
+ *  another pick). */
+export function numberLabels(rows: EditRow[], e: Edits): (r: EditRow) => string {
+  const typed = typedNumbers(rows, e);
+  const shown = shownNumbers(rows.map((r) => ({ key: r.key, est: r.pick })), typed);
+  return (r) => (typed[r.key] !== undefined ? `#${typed[r.key]}` : shown.get(r.key) === null ? "" : `est. #${r.pick}`);
+}
+
+/** The picks the tracker gives to someone else than the saved order, leaving out any whose owner was changed on this page:
+ *  the admin's own moves aren't listed as differences, or undone by "Use the tracker's owners". */
+export const trackerDiffers = <T extends EditRow>(rows: T[], e: Edits): T[] => rows.filter((r) => !(r.key in e.owners) && r.owner !== r.auto);
 
 /** The picks a number can't be saved for: anything but 1 to the number of picks. */
 export const badNumbers = (rows: EditRow[], e: Edits) => Object.entries(typedNumbers(rows, e)).filter(([, n]) => n < 1 || n > rows.length).map(([k]) => k);

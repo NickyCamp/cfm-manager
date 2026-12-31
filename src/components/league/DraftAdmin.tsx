@@ -8,7 +8,7 @@ import { ActivitySection } from "@/components/league/ActivitySection";
 import { ByRound, ByTeam, type OrderProps, type Pick } from "./DraftOrderViews";
 import { PickMovesEditor } from "./PickMovesEditor";
 import type { DraftView } from "@/lib/discord/draft";
-import { badNumbers, chooseTrade, editCount, movePick, NO_EDITS, numberOf, orderPayload, ownerOf, setNumber, setSkip, typedNumbers, type Edits } from "@/lib/draft/adminEdits";
+import { badNumbers, chooseTrade, editCount, movePick, NO_EDITS, numberOf, orderPayload, setNumber, setSkip, trackerDiffers, typedNumbers, type Edits } from "@/lib/draft/adminEdits";
 import { flagLines, flagsOf, numberFlags } from "@/lib/draft/numbers";
 import { clockText, PICK_MAX, PICK_STEP, ROUNDS, whenET } from "@/lib/draft/state";
 
@@ -97,7 +97,7 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
   const abbr = new Map(view.teams.map((t) => [t.id, t.abbr]));
   const rows = view.rounds.flatMap((r) => r.picks);
   const compare = Boolean(view.verified) && !view.trackerDown;
-  const differs = compare ? rows.filter((p) => ownerOf(edits, p) !== p.auto) : [];
+  const differs = compare ? trackerDiffers(rows, edits) : [];
   const move = (p: Pick, to: number) => { fromTracker.current.delete(p.key); setEdits((e) => movePick(e, p, to)); };
   const acceptTracker = () => differs.forEach((p) => { move(p, p.auto); fromTracker.current.add(p.key); });
   const order: OrderProps = {
@@ -177,7 +177,7 @@ export function DraftAdmin({ slug, onDirty }: { slug: string; onDirty: (dirty: b
           <div className="notice">
             <p>The pick tracker now gives {differs.length === 1 ? "1 pick" : `${differs.length} picks`} to a different team than this order:</p>
             <ul>
-              {differs.slice(0, 8).map((p) => <li key={p.key}>Pick {numberOf(edits, p) ?? p.pick} (R{p.key[0]}, {abbr.get(p.orig)}&apos;s): tracker says {abbr.get(p.auto)}, this order says {abbr.get(ownerOf(edits, p))}</li>)}
+              {differs.slice(0, 8).map((p) => <li key={p.key}>Pick {numberOf(edits, p) ?? p.pick} (R{p.key[0]}, {abbr.get(p.orig)}&apos;s): tracker says {abbr.get(p.auto)}, this order says {abbr.get(p.owner)}</li>)}
               {differs.length > 8 && <li>and {differs.length - 8} more, marked in the rounds under By round</li>}
             </ul>
             <button type="button" className="btn btn-quiet" onClick={acceptTracker}>Use the tracker&apos;s owners</button> <span className="muted small">then save to accept.</span>

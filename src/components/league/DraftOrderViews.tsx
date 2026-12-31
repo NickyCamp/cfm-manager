@@ -3,7 +3,7 @@
 // team in Madden) and every round in order. DraftAdmin.tsx holds the changes and saves them.
 import { TradeChoice } from "./TradeChoice";
 import type { DraftView } from "@/lib/discord/draft";
-import { numberOf, ownerOf, picksElsewhere, skipOf, teamPicks, type Edits } from "@/lib/draft/adminEdits";
+import { numberLabels, numberOf, ownerOf, picksElsewhere, skipOf, teamPicks, type Edits } from "@/lib/draft/adminEdits";
 import { flagsOf, type NumberFlags } from "@/lib/draft/numbers";
 
 export type Pick = DraftView["rounds"][number]["picks"][number];
@@ -50,7 +50,7 @@ export function ByTeam({ view, edits, flags, move, number, trade, team, setTeam 
   const { held, gone } = teamPicks(rows, edits, team);
   const groups = picksElsewhere(rows, edits, team, view.teams.map((t) => t.id));
   const name = (p: Pick) => `Round ${roundOf(p)}, ${abbr(p.orig)}'s pick`;
-  const shown = (p: Pick) => numberOf(edits, p) ?? p.pick;
+  const numbered = numberLabels(rows, edits);
   return (
     <div className="draft-team">
       <label className="draft-team-select">Team
@@ -85,7 +85,7 @@ export function ByTeam({ view, edits, flags, move, number, trade, team, setTeam 
           <ul className="draft-picks draft-mine">
             {gone.map((p) => (
               <li key={p.key} className="edited">
-                <span className="draft-pick-name"><strong>Round {roundOf(p)}</strong> <span className="muted small">#{shown(p)}{p.orig !== team && ` · via ${abbr(p.orig)}`} · now with {abbr(ownerOf(edits, p))}</span></span>
+                <span className="draft-pick-name"><strong>Round {roundOf(p)}</strong> <span className="muted small">{[numbered(p), p.orig !== team && `via ${abbr(p.orig)}`, `now with ${abbr(ownerOf(edits, p))}`].filter(Boolean).join(" · ")}</span></span>
                 <button type="button" className="btn btn-quiet" onClick={() => move(p, team)}>Undo</button>
                 <Trade p={p} view={view} edits={edits} trade={trade} label={`${name(p)}: which trade?`} />
               </li>
@@ -98,7 +98,7 @@ export function ByTeam({ view, edits, flags, move, number, trade, team, setTeam 
           <option value="">Choose from another team&apos;s picks…</option>
           {groups.map((g) => (
             <optgroup key={g.holder} label={`Held by ${abbr(g.holder)}`}>
-              {g.picks.map((p) => <option key={p.key} value={p.key}>Round {roundOf(p)} · #{shown(p)} · {abbr(p.orig)}&apos;s pick</option>)}
+              {g.picks.map((p) => <option key={p.key} value={p.key}>{[`Round ${roundOf(p)}`, numbered(p), `${abbr(p.orig)}'s pick`].filter(Boolean).join(" · ")}</option>)}
             </optgroup>
           ))}
         </select>

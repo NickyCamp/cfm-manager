@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { draftChannelsCmd, draftView, saveDraftOrder, setDraftDate } from "../src/lib/discord/draft";
 import { draftBoardNode } from "../src/lib/discord/draftImage";
 import {
-  badNumbers, chooseTrade, movePick, NO_EDITS, orderPayload, ownerOf, picksElsewhere, setNumber, teamPicks, typedNumbers, type Edits,
+  badNumbers, chooseTrade, movePick, NO_EDITS, numberLabels, orderPayload, ownerOf, picksElsewhere, setNumber, teamPicks, trackerDiffers, typedNumbers, type Edits,
 } from "../src/lib/draft/adminEdits";
 import { boardText, buildBoard } from "../src/lib/draft/board";
 import { holdings, numbersLabel } from "../src/lib/draft/holdings";
@@ -126,10 +126,13 @@ test("flags: the same number on two picks, also in different rounds", () => {
   assert.deepEqual(flagsOf(f, "b"), ["Overlapping"]);
 });
 
-test("flags: a number out of order within its round, or not one of its round's", () => {
-  assert.deepEqual(numberFlags(rounds, { a: 1, b: 3, c: 2, d: 4 }).order, ["b", "c"]);
-  // across the picks with none in between
-  assert.deepEqual(numberFlags(rounds, { a: 3, d: 2 }).order, ["a", "d"]);
+test("flags: a swapped pair typed as Madden has it is not flagged", () => {
+  // the site lists a then b as #1 and #2; Madden has b #1 and a #2
+  const f = numberFlags(rounds, { a: 2, b: 1, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 });
+  assert.deepEqual(f, { overlap: [], order: [], missing: [] });
+});
+
+test("flags: a number that isn't one of its round's", () => {
   assert.deepEqual(numberFlags(rounds, { a: 5 }).order, ["a"]);
   assert.deepEqual(numberFlags(rounds, { e: 4 }).order, ["e"]);
   assert.deepEqual(numberFlags(rounds, { e: 5, h: 8 }).order, []);
@@ -139,6 +142,8 @@ test("flags: once any are typed, every pick with none", () => {
   const f = numberFlags(rounds, { f: 6 });
   assert.deepEqual(f.missing, ["a", "b", "c", "d", "e", "g", "h"]);
   assert.deepEqual(flagLines(f, (k) => k.toUpperCase()), ["No number: 7 picks (A, B, C, D, E, G and 1 more)."]);
+  // listed above the picks only: no row, team marker or count goes by them
+  assert.deepEqual(f.missing.flatMap((k) => flagsOf(f, k)), []);
 });
 
 test("a number that isn't 1 to 224 can't be saved, on the page or by the site", async () => {
@@ -281,4 +286,27 @@ test("a pick moved back to the tracker's owner is sent with no trade and isn't h
   const e = chooseTrade(movePick(NO_EDITS, row(rows, "1-9"), 1), "1-9", "some trade");
   const body = orderPayload(rows, e);
   assert.deepEqual([body.owners["1-9"], body.attach, body.fixed], [1, {}, []]);
+});
+
+test("the admin's own unsaved moves aren't listed as tracker differences, or undone by the tracker's owners", async () => {
+  const w = await ready();
+  await save(w);
+  w.trades.set(pickId(2029, 1, 9), { owner: 2 }); // traded since the save
+  w.trades.set(pickId(2029, 1, 11), { owner: 4 });
+  const rows = await rowsOf(w);
+  const differ = (e: Edits) => trackerDiffers(rows, e).map((r) => r.key).sort();
+  assert.deepEqual(differ(NO_EDITS), ["1-11", "1-9"]);
+  // a move of the admin's own, and one of a pick the tracker also moved
+  const e = movePick(movePick(NO_EDITS, row(rows, "3-10"), 1), row(rows, "1-9"), 5);
+  assert.deepEqual(differ(e), ["1-11"]);
+  const accepted = trackerDiffers(rows, e).reduce((out, r) => movePick(out, r, r.auto), e);
+  assert.deepEqual([ownerOf(accepted, row(rows, "3-10")), ownerOf(accepted, row(rows, "1-9")), ownerOf(accepted, row(rows, "1-11"))], [1, 5, 4]);
+});
+
+test("Add a pick and Moved off call an untyped number an estimate, and drop one typed on another pick", async () => {
+  const w = await ready();
+  const [a, b, c] = await firsts(w);
+  const rows = await rowsOf(w);
+  const label = numberLabels(rows, type(rows, { [a]: 2 }));
+  assert.deepEqual([a, b, c].map((k) => label(row(rows, k))), ["#2", "", "est. #3"]);
 });

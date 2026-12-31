@@ -13,26 +13,23 @@ export function shownNumbers(picks: { key: string; est: number }[], typed: PickN
 export type NumberFlags = {
   /** numbers typed on two or more picks */
   overlap: { n: number; keys: string[] }[];
-  /** typed out of step with the typed pick listed next to it in its round, or not one of that round's numbers */
+  /** not one of that round's numbers. Not compared with the site's order: correcting a swapped pair is no flag */
   order: string[];
   /** picks with none, once any are typed */
   missing: string[];
 };
 
-/** `rounds`: each round's picks in the order they are listed. */
+/** `rounds`: each round's picks. */
 export function numberFlags(rounds: { key: string }[][], typed: PickNumbers): NumberFlags {
   const by = new Map<number, string[]>();
   const order = new Set<string>(), missing: string[] = [];
   let before = 0;
   for (const picks of rounds) {
-    let last: { key: string; n: number } | null = null;
     for (const { key } of picks) {
       const n = typed[key];
       if (n === undefined) { missing.push(key); continue; }
       by.set(n, [...(by.get(n) ?? []), key]);
       if (n <= before || n > before + picks.length) order.add(key);
-      if (last && n < last.n) { order.add(last.key); order.add(key); }
-      last = { key, n };
     }
     before += picks.length;
   }
@@ -40,11 +37,11 @@ export function numberFlags(rounds: { key: string }[][], typed: PickNumbers): Nu
   return { overlap, order: [...order], missing: missing.length === before ? [] : missing };
 }
 
-/** The flags on one pick, as the words its row shows. */
+/** The flags on one pick, as the words its row shows: what its team's marker and the counts go by. A pick with no number
+ *  isn't one: those are only listed above the picks and asked about before a save. */
 export const flagsOf = (f: NumberFlags, key: string): string[] => [
   ...(f.overlap.some((o) => o.keys.includes(key)) ? ["Overlapping"] : []),
   ...(f.order.includes(key) ? ["Out of order"] : []),
-  ...(f.missing.includes(key) ? ["No number"] : []),
 ];
 
 const LISTED = 6;
